@@ -23,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
@@ -36,7 +37,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
-const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID  [--orchestrator FILE] [--app FILE] [--config DIR] [--work DIR] [--state DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID  [--orchestrator FILE] [--app FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd}
@@ -84,6 +85,7 @@ func loadConfig(path string) (config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return config{}, fmt.Errorf("parse %s: %w", path, err)
 	}
+	c.Label = strings.TrimSpace(c.Label)
 	if c.Label == "" {
 		c.Label = "AGY"
 	}
@@ -93,21 +95,32 @@ func loadConfig(path string) (config, error) {
 	if c.MaxAttempts == 0 {
 		c.MaxAttempts = 3
 	}
-	if _, err := time.ParseDuration(c.Every); err != nil {
+	if every, err := time.ParseDuration(c.Every); err != nil {
 		return config{}, fmt.Errorf("every: %w", err)
+	} else if every < minEvery {
+		return config{}, fmt.Errorf("every %s is under %s: each pass calls GitHub, Jira and the models", every, minEvery)
 	}
 	if len(c.GitHub) == 0 && c.Jira == nil {
 		return config{}, errors.New("no ticket sources: set github, jira or both")
 	}
-	if j := c.Jira; j != nil && (j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0) {
-		return config{}, errors.New("jira needs base_url, email, token_file and projects")
+	if j := c.Jira; j != nil {
+		if j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0 {
+			return config{}, errors.New("jira needs base_url, email, token_file and projects")
+		}
+		// The owner's API token travels in every request's header.
+		if !strings.HasPrefix(j.BaseURL, "https://") {
+			return config{}, fmt.Errorf("jira base_url %q must be https", j.BaseURL)
+		}
 	}
 	return c, nil
 }
 
+// minEvery is the shortest time between passes.
+const minEvery = 30 * time.Second
+
 // env is where things are, and the parts built from them.
 type env struct {
-	orchPath, appPath, configDir, workRoot, stateRoot, queueDir string
+	orchPath, appPath, configDir, stateRoot, outputs, queueDir string
 }
 
 func newFlags(name string) (*flag.FlagSet, *env) {
@@ -118,10 +131,31 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
 	fs.StringVar(&e.appPath, "app", filepath.Join(root, "github-app.json"), "the GitHub App config")
 	fs.StringVar(&e.configDir, "config", "config/repos", "directory of repo configs")
-	fs.StringVar(&e.workRoot, "work", filepath.Join(root, "work"), "the worker's checkouts")
-	fs.StringVar(&e.stateRoot, "state", filepath.Join(root, "state"), "the worker's outputs, the task table and locks")
+	fs.StringVar(&e.stateRoot, "state", filepath.Join(root, "orchestrator"), "the orchestrator's own state: the task table, publish records, planned rounds and locks")
+	fs.StringVar(&e.outputs, "outputs", filepath.Join(root, "state"), "the worker's state root, read for its results and never trusted")
 	fs.StringVar(&e.queueDir, "queue", filepath.Join(root, "queue"), "the task queue the worker serves")
 	return fs, e
+}
+
+// dirs resolves the two roots, which must be separate: the worker writes
+// one, and the other must be out of its reach.
+func (e *env) dirs() (flow.Dirs, error) {
+	own, err := filepath.Abs(e.stateRoot)
+	if err != nil {
+		return flow.Dirs{}, err
+	}
+	outputs, err := filepath.Abs(e.outputs)
+	if err != nil {
+		return flow.Dirs{}, err
+	}
+	inside := func(a, b string) bool { return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) }
+	if inside(own, outputs) || inside(outputs, own) {
+		return flow.Dirs{}, fmt.Errorf("--state %s and --outputs %s must be separate", own, outputs)
+	}
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		return flow.Dirs{}, err
+	}
+	return flow.Dirs{Outputs: run.Layout{State: outputs}, Own: own}, nil
 }
 
 // build assembles the orchestrator, and takes the lock that keeps it alone.
@@ -134,19 +168,19 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	layout, err := run.NewLayout(e.workRoot, e.stateRoot)
+	dirs, err := e.dirs()
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := lock.Acquire(filepath.Join(layout.State, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
 	if err != nil {
 		return nil, nil, err
 	}
 	repos := func(name string) (repoconfig.Config, error) { return repoconfig.Load(e.configDir, name) }
 	o := &orchestrator.Orchestrator{
-		Table:       store.Dir{Root: filepath.Join(layout.State, "table")},
+		Table:       store.Dir{Root: filepath.Join(dirs.Own, "table")},
 		Queue:       queue.Dir{Root: e.queueDir},
-		GitHub:      githubFlows{ac: ac, repos: repos, layout: layout},
+		GitHub:      githubFlows{ac: ac, repos: repos, dirs: dirs},
 		Sources:     sources(c, ac, repos),
 		Repos:       repos,
 		MaxAttempts: c.MaxAttempts,
@@ -176,7 +210,7 @@ func sources(c config, ac app.Config, repos func(string) (repoconfig.Config, err
 				errs = append(errs, fmt.Errorf("jira: %w", err))
 			} else {
 				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
-				out = append(out, tickets.Jira{BaseURL: j.BaseURL, Auth: auth, Projects: j.Projects, Label: c.Label})
+				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, Auth: auth, Projects: j.Projects, Label: c.Label})
 			}
 		}
 		return out, errors.Join(errs...)
@@ -216,14 +250,18 @@ func readSecret(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(b)), nil
+	secret := strings.TrimSpace(string(b))
+	if secret == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return secret, nil
 }
 
 // githubFlows is the orchestrator's side of publishing and review rounds.
 type githubFlows struct {
-	ac     app.Config
-	repos  func(string) (repoconfig.Config, error)
-	layout run.Layout
+	ac    app.Config
+	repos func(string) (repoconfig.Config, error)
+	dirs  flow.Dirs
 }
 
 func (g githubFlows) Publish(ctx context.Context, t task.Task) (flow.Published, error) {
@@ -231,7 +269,7 @@ func (g githubFlows) Publish(ctx context.Context, t task.Task) (flow.Published, 
 	if err != nil {
 		return flow.Published{}, err
 	}
-	p, err := flow.Publish(ctx, g.ac, t, cfg, g.layout)
+	p, err := flow.Publish(ctx, g.ac, t, cfg, g.dirs)
 	if errors.Is(err, flow.ErrAlreadyPublished) {
 		// A pass that published and then stopped before saving its record.
 		return p, nil
@@ -244,7 +282,15 @@ func (g githubFlows) PlanRound(ctx context.Context, repo string, number int) (fl
 	if err != nil {
 		return flow.Plan{}, err
 	}
-	return flow.PlanRound(ctx, g.ac, cfg, g.layout, number)
+	return flow.PlanRound(ctx, g.ac, cfg, g.dirs, number)
+}
+
+func (g githubFlows) HandOff(ctx context.Context, repo string, number int, why string) error {
+	cfg, err := g.repos(repo)
+	if err != nil {
+		return err
+	}
+	return flow.HandOff(ctx, g.ac, cfg, number, why)
 }
 
 func (g githubFlows) State(ctx context.Context, repo string, number int) (flow.PRState, error) {
@@ -309,22 +355,33 @@ func listCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	layout, err := run.NewLayout(e.workRoot, e.stateRoot)
+	dirs, err := e.dirs()
 	if err != nil {
 		return 1, err
 	}
-	recs, err := store.Dir{Root: filepath.Join(layout.State, "table")}.List()
-	if err != nil {
-		return 1, err
-	}
+	recs, err := store.Dir{Root: filepath.Join(dirs.Own, "table")}.List()
 	for _, r := range recs {
 		pr := ""
 		if r.PR != 0 {
 			pr = fmt.Sprintf(" #%d", r.PR)
 		}
-		fmt.Printf("%-28s %-10s%s  %s  %s\n", r.ID, r.State, pr, r.Updated.Format("2006-01-02 15:04"), r.Reason)
+		fmt.Printf("%-28s %-10s%s  %s  %s\n", printable(r.ID), r.State, pr, r.Updated.Format("2006-01-02 15:04"), printable(r.Reason))
+	}
+	if err != nil {
+		return 1, err
 	}
 	return 0, nil
+}
+
+// printable drops control characters, so text a ticket or the agent wrote
+// can't drive the operator's terminal with escape sequences.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func retryCmd(args []string) (int, error) {
@@ -336,16 +393,16 @@ func retryCmd(args []string) (int, error) {
 	if *id == "" {
 		return 1, errors.New("--id is required")
 	}
-	layout, err := run.NewLayout(e.workRoot, e.stateRoot)
+	dirs, err := e.dirs()
 	if err != nil {
 		return 1, err
 	}
-	release, err := lock.Acquire(filepath.Join(layout.State, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
 	if err != nil {
 		return 1, fmt.Errorf("the orchestrator is running; stop it first: %w", err)
 	}
 	defer release()
-	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(layout.State, "table")}, Now: time.Now}
+	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}
 	if err := o.Retry(*id); err != nil {
 		return 1, err
 	}

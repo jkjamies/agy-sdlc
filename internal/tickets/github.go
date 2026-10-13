@@ -91,11 +91,13 @@ func (g GitHub) Comment(ctx context.Context, key, text string) error {
 	return g.API.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/issues/%d/comments", g.Owner, g.Repository, n), map[string]any{"body": text}, nil)
 }
 
-// Link comments with the pull request's link. A pull request whose body says
-// "Closes owner/repo#N" is linked by GitHub as well; the comment makes the
-// link visible from the issue at once.
-func (g GitHub) Link(ctx context.Context, key, title, url string) error {
-	return g.Comment(ctx, key, fmt.Sprintf("Opened %s: %s", url, title))
+// Link comments with the pull request's URL alone. GitHub shows the pull
+// request's title beside the link by itself, and a title written here would
+// be ticket text rendered as the App's markdown. A pull request whose body
+// says "Closes owner/repo#N" is linked by GitHub as well; the comment makes
+// the link visible from the issue at once.
+func (g GitHub) Link(ctx context.Context, key, _, url string) error {
+	return g.Comment(ctx, key, fmt.Sprintf("Opened %s.", url))
 }
 
 func (g GitHub) qualify(is ghIssue) (Ticket, bool) {

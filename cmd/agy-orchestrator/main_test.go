@@ -32,6 +32,9 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if c.Label != "AGY" || c.Every != "2m" || c.MaxAttempts != 3 {
 		t.Fatalf("defaults not applied: %+v", c)
 	}
+	if c, _ := loadConfig(writeFile(t, "o.json", `{"github":[{"repo":"x"}],"label":"   "}`, 0o600)); c.Label != "AGY" {
+		t.Fatalf("a blank label must default, got %q", c.Label)
+	}
 	for name, body := range map[string]string{
 		"no sources":      `{}`,
 		"incomplete jira": `{"jira":{"base_url":"https://x.atlassian.net"}}`,
@@ -51,6 +54,9 @@ func TestSecretsMustBePrivate(t *testing.T) {
 	if got, err := readSecret(writeFile(t, "token", "abc\n", 0o600)); err != nil || got != "abc" {
 		t.Fatalf("readSecret() = %q, %v", got, err)
 	}
+	if _, err := readSecret(writeFile(t, "token", "  \n", 0o600)); err == nil {
+		t.Fatal("an empty token must be refused")
+	}
 }
 
 func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
@@ -60,9 +66,28 @@ func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	if err != nil || len(srcs) != 1 {
 		t.Fatalf("sources() = %v, %v", srcs, err)
 	}
-	j, ok := srcs[0].(tickets.Jira)
+	j, ok := srcs[0].(*tickets.Jira)
 	// base64("me@x.com:tok")
 	if !ok || j.Auth != "Basic bWVAeC5jb206dG9r" || j.Projects["KW"] != "kodalitywasm" || j.Label != "AGY" {
 		t.Fatalf("source = %#v", srcs[0])
+	}
+}
+
+func TestListPrintsNoControlCharacters(t *testing.T) {
+	got := printable("ok \x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\ \x1b[2J done\u009b")
+	if strings.ContainsAny(got, "\x1b\u009b") {
+		t.Fatalf("printable() = %q", got)
+	}
+}
+
+func TestStateAndOutputsMustBeSeparate(t *testing.T) {
+	root := t.TempDir()
+	e := &env{stateRoot: filepath.Join(root, "out", "own"), outputs: filepath.Join(root, "out")}
+	if _, err := e.dirs(); err == nil {
+		t.Fatal("the orchestrator's state inside the worker's outputs was accepted")
+	}
+	e = &env{stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "out")}
+	if d, err := e.dirs(); err != nil || d.Own != filepath.Join(root, "own") {
+		t.Fatalf("dirs() = %+v, %v", d, err)
 	}
 }

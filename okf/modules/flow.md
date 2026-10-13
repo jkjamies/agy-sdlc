@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # flow
@@ -17,9 +17,21 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
 
 | Function | Does | Described in |
 |---|---|---|
-| `Publish(ctx, appConfig, task, repoConfig, layout)` | puts a result on GitHub, step by step, with `published.json` recording each step. A finished record returns `ErrAlreadyPublished` along with itself, which the orchestrator takes as success after a crash | [publish](/workflows/publish.md) |
-| `PlanRound(ctx, appConfig, repoConfig, layout, number)` | decides on a pull request's review, and writes a fix round's task file or hands the pull request off. It returns a `Plan` with the decision, the task and the reason | [resolve](/workflows/resolve.md) |
+| `Publish(ctx, appConfig, task, repoConfig, dirs)` | puts a result on GitHub, step by step, recording each step in the publisher's own state. A finished record returns `ErrAlreadyPublished` along with itself, which the orchestrator takes as success after a crash | [publish](/workflows/publish.md) |
+| `PlanRound(ctx, appConfig, repoConfig, dirs, number)` | decides on a pull request's review, and writes a fix round's task file or hands the pull request off. It returns a `Plan` with the decision, the task and the reason | [resolve](/workflows/resolve.md) |
 | `State(ctx, appConfig, repoConfig, number)` | whether a pull request is open, merged or closed | |
+| `HandOff(ctx, appConfig, repoConfig, number, why)` | labels a pull request for the owner, assigns it to them and says why | |
+
+`Dirs` names two places:
+- **`Outputs`**, the worker's state root, holding its results, patches and
+  logs. It is only read, and nothing in it is trusted.
+- **`Own`**, the publisher's state: its records, planned rounds, locks and
+  scratch clones.
+
+On a single-user pilot they can share a root. In production `Own` belongs to
+a user the worker can't write as. Every file the package writes is created
+fresh under a random name and renamed into place, so a link planted where a
+fixed temporary name would go can't redirect it.
 
 Each takes the locks its command used to take: the task's lock for
 `Publish`, and the pull request's then the task's for `PlanRound`. Callers

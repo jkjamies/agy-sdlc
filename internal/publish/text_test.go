@@ -129,3 +129,17 @@ func TestTicketNote(t *testing.T) {
 		t.Fatalf("an empty reason must add no block: %q", got)
 	}
 }
+
+func TestMessagesStayInsideCommentLimits(t *testing.T) {
+	long := strings.Repeat("blocked because ", 20000)
+	if got := TicketNote("The agent needs a person.", long); len(got) > 2*maxQuote || !strings.Contains(got, "(cut)") {
+		t.Fatalf("TicketNote() is %d bytes", len(got))
+	}
+	var open []Open
+	for i := 0; i < 100; i++ {
+		open = append(open, Open{URL: "https://github.com/o/r/pull/7#discussion_r9", Location: "a.ts:1", Note: long})
+	}
+	if got := Handoff(long, open); len(got) > 60000 || !strings.Contains(got, "And 70 more.") {
+		t.Fatalf("Handoff() is %d bytes", len(got))
+	}
+}

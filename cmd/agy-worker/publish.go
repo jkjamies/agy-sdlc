@@ -30,10 +30,14 @@ func publishCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	dirs, err := e.dirs(layout)
+	if err != nil {
+		return 1, err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	p, err := flow.Publish(ctx, ac, t, cfg, layout)
+	p, err := flow.Publish(ctx, ac, t, cfg, dirs)
 	if p.Commit != "" {
 		fmt.Printf("pushed %s to %s\n", p.Commit, p.Branch)
 	}

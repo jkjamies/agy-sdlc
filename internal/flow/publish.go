@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
@@ -22,13 +24,35 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
+// Dirs says where publishing reads and writes.
+//
+// Outputs is the worker's state root, holding results, patches and logs.
+// Publishing only reads it, and trusts none of it: code the agent wrote ran
+// as the user that writes it.
+//
+// Own is the publisher's own state: its records of what it did, the fix
+// rounds it planned, its locks and its scratch clones. Nothing the worker
+// runs can write it when the publisher has a user of its own, and nothing
+// the publisher acts on comes from anywhere else.
+type Dirs struct {
+	Outputs run.Layout
+	Own     string
+}
+
+func (d Dirs) out(id string) string { return d.Outputs.For(id).Out }
+func (d Dirs) locks() string        { return filepath.Join(d.Own, "locks") }
+func (d Dirs) tasks() string        { return filepath.Join(d.Own, "tasks") }
+func (d Dirs) record(id string) string {
+	return filepath.Join(d.Own, "published", strings.ToLower(id)+".json")
+}
+
 // ErrAlreadyPublished comes back, with the record, from publishing a task
 // whose every step is done. A caller retrying after a crash can take it as
 // success.
 var ErrAlreadyPublished = errors.New("already published")
 
-// Published is what publishing a task did, saved as published.json beside
-// result.json, one step at a time. The next publish redoes only the steps
+// Published is what publishing a task did, saved in the publisher's own
+// state one step at a time. The next publish redoes only the steps
 // that haven't happened; once all have, it refuses to publish again. Each
 // step is a field of its own, so a crash between two steps leaves a record
 // that says exactly what's missing.
@@ -50,17 +74,30 @@ type Published struct {
 // thread by thread. A resolve task that needs a person hands its pull request
 // to the owner. Nothing in the worker's output is taken on trust: the change
 // must sit on the base branch, and the patch and every text are checked again.
-func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Config, layout run.Layout) (Published, error) {
-	release, err := lock.Acquire(filepath.Join(layout.State, "locks"), "task-"+t.ID)
+func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Config, dirs Dirs) (Published, error) {
+	release, err := lock.Acquire(dirs.locks(), "task-"+t.ID)
 	if err != nil {
 		return Published{}, err
 	}
 	defer release()
-	out := layout.For(t.ID).Out
-	marker := filepath.Join(out, "published.json")
+	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	if err != nil {
+		return Published{}, err
+	}
+	out := dirs.out(t.ID)
+	marker := dirs.record(t.ID)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		return Published{}, err
+	}
 	p, err := readPublished(marker)
 	if err != nil {
 		return p, err
+	}
+	// The record is the publisher's own, but it decides what is pushed,
+	// opened and replied, so it must still say only what this publisher
+	// could have written for this task.
+	if err := p.check(t, owner, repo); err != nil {
+		return Published{}, fmt.Errorf("%s: %w", marker, err)
 	}
 	if p.done(t) {
 		return p, fmt.Errorf("%s was %w; see %s", t.ID, ErrAlreadyPublished, marker)
@@ -68,10 +105,6 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	p.Problems = nil
 
 	res, err := readResult(out, t)
-	if err != nil {
-		return p, err
-	}
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
 	if err != nil {
 		return p, err
 	}
@@ -122,7 +155,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		if err != nil {
 			return p, err
 		}
-		scratch, err := os.MkdirTemp(layout.State, "publish-")
+		scratch, err := os.MkdirTemp(dirs.Own, "publish-")
 		if err != nil {
 			return p, err
 		}
@@ -337,17 +370,75 @@ func saveProblems(path string, p Published) error {
 	return err
 }
 
-// writeJSON writes v through a temporary file and a rename.
+// writeJSON writes v through a new temporary file and a rename. The
+// temporary file is created fresh, never opened by a known name, so a file
+// or link planted where it would go can't redirect the write.
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	_, werr := f.Write(append(b, '\n'))
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
+}
+
+var (
+	fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	prURL   = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$`)
+)
+
+// check refuses a record that says anything this publisher couldn't have
+// written for t: a commit that isn't a full SHA, a branch other than the
+// task's, another pull request, a URL elsewhere, or a thread the task
+// doesn't have.
+func (p Published) check(t task.Task, owner, repo string) error {
+	if p.Commit != "" && !fullSHA.MatchString(p.Commit) {
+		return fmt.Errorf("the recorded commit %q is not a full SHA", p.Commit)
+	}
+	branch := publish.BranchFor(t.Ticket.Key)
+	if t.Kind == task.KindResolve {
+		branch = t.PR.HeadRef
+	}
+	if p.Branch != "" && p.Branch != branch {
+		return fmt.Errorf("the recorded branch %q is not %q", p.Branch, branch)
+	}
+	if p.PR < 0 || (t.Kind == task.KindResolve && p.PR != 0 && p.PR != t.PR.Number) {
+		return fmt.Errorf("the recorded pull request #%d is not this task's", p.PR)
+	}
+	if p.URL != "" {
+		m := prURL.FindStringSubmatch(p.URL)
+		if m == nil || !strings.EqualFold(m[1], owner) || !strings.EqualFold(m[2], repo) || m[3] != strconv.Itoa(p.PR) {
+			return fmt.Errorf("the recorded URL %q is not pull request #%d in %s/%s", p.URL, p.PR, owner, repo)
+		}
+	}
+	if len(p.Replied) > 0 {
+		ids := map[string]bool{}
+		if t.PR != nil {
+			for _, th := range t.PR.Threads {
+				ids[th.ID] = true
+			}
+		}
+		for _, id := range p.Replied {
+			if !ids[id] {
+				return fmt.Errorf("the record answered a thread %q the task doesn't have", id)
+			}
+		}
+	}
+	return nil
 }
 
 // PRState is where a pull request stands on GitHub.
@@ -387,4 +478,23 @@ func State(ctx context.Context, ac app.Config, cfg repoconfig.Config, number int
 		return PRClosed, nil
 	}
 	return PROpen, nil
+}
+
+// HandOff labels a pull request for a person, assigns it to the owner and
+// says why, for a caller that decided to stop, such as after fix rounds that
+// keep failing.
+func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, number int, why string) error {
+	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	if err != nil {
+		return err
+	}
+	s, err := app.NewSession(ac, owner, repo)
+	if err != nil {
+		return err
+	}
+	w, _, err := s.Client(ctx, map[string]string{"pull_requests": "write", "issues": "write"})
+	if err != nil {
+		return err
+	}
+	return publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
 }

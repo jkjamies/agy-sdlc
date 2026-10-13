@@ -94,8 +94,8 @@ func TestGitHubGetCommentAndLink(t *testing.T) {
 	if err := g.Link(ctx, "o/r#7", "KW-7: x", "https://github.com/o/r/pull/9"); err != nil {
 		t.Fatal(err)
 	}
-	if f.calls[len(f.calls)-1] != "POST /repos/o/r/issues/7/comments" || !strings.Contains(f.bodies[len(f.bodies)-1]["body"].(string), "https://github.com/o/r/pull/9") {
-		t.Fatalf("calls = %v, body = %v", f.calls, f.bodies[len(f.bodies)-1])
+	if f.calls[len(f.calls)-1] != "POST /repos/o/r/issues/7/comments" || f.bodies[len(f.bodies)-1]["body"] != "Opened https://github.com/o/r/pull/9." {
+		t.Fatalf("calls = %v, body = %v; the link comment carries the URL alone", f.calls, f.bodies[len(f.bodies)-1])
 	}
 }
 
@@ -122,8 +122,12 @@ func (j *jiraServer) start(t *testing.T) *httptest.Server {
 			}
 			w.Write([]byte(j.pages[0]))
 			j.pages = j.pages[1:]
+		case r.URL.Path == "/rest/api/3/myself":
+			w.Write([]byte(`{"accountId":"me"}`))
 		case r.URL.Path == "/rest/api/3/issue/KW-404":
 			http.Error(w, `{"errorMessages":["Issue does not exist"]}`, http.StatusNotFound)
+		case r.URL.Path == "/rest/api/3/issue/KW-9":
+			w.Write([]byte(jiraIssueJSON("KW-9", "KW", []string{"AGY"}, "new", "someone-else")))
 		default:
 			w.Write([]byte(`{}`))
 		}
@@ -132,19 +136,23 @@ func (j *jiraServer) start(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func jiraIssueJSON(key, project string, labels []string, category string) string {
+func jiraIssueJSON(key, project string, labels []string, category string, assignee ...string) string {
 	ls, _ := json.Marshal(labels)
+	who := "me"
+	if len(assignee) > 0 {
+		who = assignee[0]
+	}
 	return fmt.Sprintf(`{"key":%q,"fields":{"summary":"Fix %s","labels":%s,"updated":"2026-10-13T12:00:00.000-0600",
-	  "project":{"key":%q},"status":{"statusCategory":{"key":%q}},
+	  "project":{"key":%q},"status":{"statusCategory":{"key":%q}},"assignee":{"accountId":%q},
 	  "description":{"type":"doc","version":1,"content":[
 	    {"type":"paragraph","content":[{"type":"text","text":"First line."},{"type":"hardBreak"},{"type":"text","text":"Second, see "},{"type":"inlineCard","attrs":{"url":"https://example.com/x"}}]},
 	    {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"one"}]}]},
 	                                   {"type":"listItem","content":[{"type":"paragraph","content":[{"type":"mention","attrs":{"text":"@Jason"}}]}]}]}]}}}`,
-		key, key, ls, project, category)
+		key, key, ls, project, category, who)
 }
 
-func newJira(url string) Jira {
-	return Jira{BaseURL: url, Auth: "Basic c2VjcmV0", Projects: map[string]string{"KW": "kodalitywasm"}, Label: "AGY"}
+func newJira(url string) *Jira {
+	return &Jira{BaseURL: url, Auth: "Basic c2VjcmV0", Projects: map[string]string{"KW": "kodalitywasm"}, Label: "AGY"}
 }
 
 func TestJiraFindsQualifyingIssuesAcrossPages(t *testing.T) {
@@ -152,7 +160,8 @@ func TestJiraFindsQualifyingIssuesAcrossPages(t *testing.T) {
 		`{"issues":[` + jiraIssueJSON("KW-1", "KW", []string{"Agy"}, "indeterminate") + `,` +
 			jiraIssueJSON("KW-2", "KW", []string{"other"}, "new") + `,` +
 			jiraIssueJSON("ZZ-3", "ZZ", []string{"AGY"}, "new") + `],"nextPageToken":"p2"}`,
-		`{"issues":[` + jiraIssueJSON("KW-4", "KW", []string{"AGY"}, "new") + `],"isLast":true}`,
+		`{"issues":[` + jiraIssueJSON("KW-4", "KW", []string{"AGY"}, "new") + `,` +
+			jiraIssueJSON("KW-5", "KW", []string{"AGY"}, "new", "someone-else") + `],"isLast":true}`,
 	}}
 	srv := js.start(t)
 	got, err := newJira(srv.URL).Find(ctx)
@@ -166,8 +175,8 @@ func TestJiraFindsQualifyingIssuesAcrossPages(t *testing.T) {
 	if got[0].Body != want {
 		t.Fatalf("body = %q, want %q", got[0].Body, want)
 	}
-	if got[0].URL != srv.URL+"/browse/KW-1" || !strings.Contains(js.requests[1], `"nextPageToken":"p2"`) {
-		t.Fatalf("url %q, second request %q", got[0].URL, js.requests[1])
+	if got[0].URL != srv.URL+"/browse/KW-1" || !strings.Contains(js.requests[2], `"nextPageToken":"p2"`) {
+		t.Fatalf("url %q, requests %q", got[0].URL, js.requests)
 	}
 }
 
@@ -178,7 +187,8 @@ func TestJiraStopsWhenATokenRepeats(t *testing.T) {
 	if _, err := newJira(srv.URL).Find(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(js.requests) != 2 {
+	// One for the account, two for the pages.
+	if len(js.requests) != 3 {
 		t.Fatalf("%d requests; a repeated token must end the search", len(js.requests))
 	}
 }
@@ -207,5 +217,22 @@ func TestJiraCommentLinkAndErrors(t *testing.T) {
 	_, _, err := j.Get(ctx, "KW-404")
 	if err == nil || !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "c2VjcmV0") {
 		t.Fatalf("Get() error = %v", err)
+	}
+}
+
+func TestJiraRereadChecksTheAssignee(t *testing.T) {
+	js := &jiraServer{}
+	srv := js.start(t)
+	_, ok, err := newJira(srv.URL).Get(ctx, "KW-9")
+	if err != nil || ok {
+		t.Fatalf("Get() = %v, %v; an issue reassigned away from the owner no longer qualifies", ok, err)
+	}
+}
+
+func TestADFSkipsAttributesOfOddTypes(t *testing.T) {
+	raw := []byte(`{"type":"doc","content":[{"type":"paragraph","content":[
+	  {"type":"text","text":"Keep this."},{"type":"mention","attrs":{"text":42}},{"type":"inlineCard","attrs":{"url":["x"]}}]}]}`)
+	if got := adfText(raw); got != "Keep this." {
+		t.Fatalf("adfText() = %q; one odd attribute must not blank the description", got)
 	}
 }

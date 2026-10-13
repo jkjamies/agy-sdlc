@@ -39,6 +39,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/agy"
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
@@ -72,6 +73,7 @@ type env struct {
 	configDir string
 	workRoot  string
 	stateRoot string
+	outputs   string
 	appPath   string
 	sandbox   bool
 }
@@ -84,11 +86,27 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.workRoot, "work", filepath.Join(home, ".agy-sdlc", "work"), "checkouts; agy must be allowed to write here and nowhere else")
 	fs.StringVar(&e.stateRoot, "state", filepath.Join(home, ".agy-sdlc", "state"), "git directories and outputs; must be outside --work")
 	fs.StringVar(&e.appPath, "app", filepath.Join(home, ".agy-sdlc", "github-app.json"), "the GitHub App config, for publish and resolve")
+	fs.StringVar(&e.outputs, "outputs", "", "for publish and resolve: the worker's state root, to read results from; --state by default")
 	fs.BoolVar(&e.sandbox, "sandbox", true, "run agy with --sandbox")
 	return fs, e
 }
 
 func (e *env) layout() (run.Layout, error) { return run.NewLayout(e.workRoot, e.stateRoot) }
+
+// dirs is where publish and resolve read the worker's results and keep
+// their own records: one state root on a single-user pilot, two in
+// production.
+func (e *env) dirs(layout run.Layout) (flow.Dirs, error) {
+	outputs := layout
+	if e.outputs != "" {
+		abs, err := filepath.Abs(e.outputs)
+		if err != nil {
+			return flow.Dirs{}, err
+		}
+		outputs = run.Layout{State: abs}
+	}
+	return flow.Dirs{Outputs: outputs, Own: layout.State}, nil
+}
 
 // keyGuard refuses to run agent-written code as a user that can read the
 // GitHub App key, unless shared says this is a single-user pilot.

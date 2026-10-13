@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # Security
@@ -124,7 +124,10 @@ finds is never printed or logged.
   for a single-user pilot, with a warning on every run.
 - **The orchestrator holds the key and never runs agent code.** Its queue is
   how it reaches the worker. A result in the queue says only what the worker
-  claims, and publishing re-verifies it.
+  claims. It moves only the record waiting for that task, and publishing
+  re-verifies it. Every comment it posts on a ticket is defused, scanned and
+  clipped. The GitHub link comment carries the pull request's URL alone, and
+  Jira's link title is defused and scanned.
 - **The Jira token** is the owner's API token. It lives in a file that only
   its owner can read, or it is refused. It reaches only the Authorization
   header, and never appears in an error.
@@ -157,5 +160,8 @@ finds is never printed or logged.
   after the review stops it from changing what ships, but not from running.
 - **Output on disk.** The worker's outputs live under the same user as the
   agent's checks, so code a check left behind could rewrite them after `run`
-  ends. That is why [publish](/workflows/publish.md) re-verifies them, and why
-  the publisher belongs to another user.
+  ends. [publish](/workflows/publish.md) re-verifies them, keeps its own
+  records in its own state and checks those too. The orchestrator lets a
+  worker's report move only the record waiting for it. On a shared user, the
+  publisher's state is as writable as the worker's, which is why the
+  publisher belongs to another user.

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # publish
@@ -25,7 +25,7 @@ rewritten the output after `run` ended.
 
 ## What it does
 
-1. **Takes the task's lock** and reads `published.json`
+1. **Takes the task's lock** and reads its own record of the task
    ([the record](#the-record)).
 2. **Reads `result.json`,** which must be for this task. It then mints an
    installation token for the one repo, with Contents, Pull requests and Issues
@@ -82,9 +82,15 @@ All quoted text is defused ([publish package](/modules/publish.md)).
 
 ## The record
 
-`published.json`, beside `result.json`, records each step as it happens: the
-push, the pull request, the review request, the threads answered, the
-handoff, and what failed in the last attempt.
+The publisher records each step as it happens, in its own state at
+`<state>/published/<task>.json`: the push, the pull request, the review
+request, the threads answered, the handoff, and what failed in the last
+attempt. The record lives apart from the worker's outputs, which agent code
+could rewrite. It decides what is pushed, opened and replied, so it is
+checked on every read as well. A commit that isn't a full SHA is refused, and
+so is any of these that isn't the task's own: a branch, a pull request, a
+URL, or a thread. With `--outputs`, the worker's state root can be a
+different one, which in production belongs to another user.
 
 A record is done only when every step for its task is:
 - a new task's pull request is open and its review requested;

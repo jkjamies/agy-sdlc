@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # tickets
@@ -40,8 +40,9 @@ from the App.
   which the issues API also returns, are skipped. It pages 100 at a time.
 - **Keys:** `owner/repo#12`. The pull request body then starts with
   `Closes owner/repo#12`, so GitHub links and closes the issue on merge.
-- **`Link`:** a comment naming the pull request, so the link shows on the
-  issue at once.
+- **`Link`:** a comment with the pull request's URL and nothing else.
+  GitHub shows the title beside the link by itself, and a title written here
+  would be ticket text rendered as the App's markdown.
 
 ## Jira Cloud
 
@@ -52,13 +53,19 @@ token, kept in a file that only its owner can read.
   `assignee = currentUser() AND statusCategory != Done`. The token belongs to
   the owner, so `currentUser()` is the owner. The label and the project are
   matched in code.
+- **The assignee:** every issue, whether found or read again, must be
+  assigned to the token's account, which is read once from `/myself`. An
+  issue reassigned away from the owner stops qualifying.
 - **Paging:** `nextPageToken`, at most 20 pages. A token that comes back twice
   ends the search, since this endpoint has been seen to loop.
 - **Projects:** the config maps each Jira project to a repo config, such as
   `KW` to `kodalitywasm`. Tickets in other projects don't qualify.
 - **Descriptions:** Jira sends them in Atlassian Document Format, flattened
   here to plain text. Blocks become lines, list items get a dash, and mentions
-  and links become their text.
+  and links become their text. An attribute of an unexpected type is skipped
+  rather than losing the rest.
+- **A search that stops early,** at the page cap, still gives the tickets it
+  found.
 - **Comments:** written as ADF paragraphs.
 - **`Link`:** a remote link whose global ID is the pull request's URL, so
   linking twice updates it rather than adding a second.

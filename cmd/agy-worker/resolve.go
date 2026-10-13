@@ -37,10 +37,14 @@ func resolveCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	dirs, err := e.dirs(layout)
+	if err != nil {
+		return 1, err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	p, err := flow.PlanRound(ctx, ac, cfg, layout, *number)
+	p, err := flow.PlanRound(ctx, ac, cfg, dirs, *number)
 	if err != nil {
 		return 1, err
 	}

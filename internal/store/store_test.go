@@ -1,6 +1,8 @@
 package store
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -52,5 +54,16 @@ func TestFinalStates(t *testing.T) {
 		if s.Final() != final {
 			t.Errorf("%s.Final() = %v", s, !final)
 		}
+	}
+}
+
+func TestOneBadFileDoesntHideTheRest(t *testing.T) {
+	d := Dir{Root: t.TempDir()}
+	d.Put(Record{ID: "KW-1", Created: at(1)})
+	os.WriteFile(filepath.Join(d.Root, "bad name!.json"), []byte("{}"), 0o600)
+	os.WriteFile(filepath.Join(d.Root, "kw-2.json"), []byte("{not json"), 0o600)
+	got, err := d.List()
+	if err == nil || len(got) != 1 || got[0].ID != "KW-1" {
+		t.Fatalf("List() = %+v, %v", got, err)
 	}
 }

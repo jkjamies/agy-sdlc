@@ -15,16 +15,36 @@ import (
 
 // Jira finds qualifying issues in Jira Cloud. Auth is the Authorization
 // header value: "Basic " plus base64 of email:api-token, for a token that
-// belongs to the owner, since the search asks for currentUser()'s issues.
+// belongs to the owner. The owner is the token's account, read once from
+// /myself, and every issue, found or read again, must be assigned to it.
 type Jira struct {
 	BaseURL  string            // such as https://company.atlassian.net
 	Auth     string            // the Authorization header; never logged
 	Projects map[string]string // Jira project key to the repo config its work belongs to
 	Label    string            // the trigger label, such as "AGY"
 	HTTP     *http.Client
+	owner    string // the token's account ID, once read
 }
 
-func (j Jira) Name() string { return "jira" }
+func (j *Jira) Name() string { return "jira" }
+
+// ownerID reads the token's account ID, once.
+func (j *Jira) ownerID(ctx context.Context) (string, error) {
+	if j.owner != "" {
+		return j.owner, nil
+	}
+	var me struct {
+		AccountID string `json:"accountId"`
+	}
+	if err := j.do(ctx, "GET", "/rest/api/3/myself", nil, &me); err != nil {
+		return "", fmt.Errorf("read the token's account: %w", err)
+	}
+	if me.AccountID == "" {
+		return "", fmt.Errorf("Jira named no account for the token")
+	}
+	j.owner = me.AccountID
+	return j.owner, nil
+}
 
 // The issue search returns Jira's own JQL fields; only these are read.
 var jiraFields = []string{"summary", "description", "labels", "updated", "project", "status", "assignee"}
@@ -44,6 +64,9 @@ type jiraIssue struct {
 				Key string `json:"key"`
 			} `json:"statusCategory"`
 		} `json:"status"`
+		Assignee *struct {
+			AccountID string `json:"accountId"`
+		} `json:"assignee"`
 	} `json:"fields"`
 }
 
@@ -54,7 +77,11 @@ const maxJiraPages = 20
 // Find lists the owner's open issues with the trigger label, in the
 // configured projects. The label and project are matched here, not in the
 // JQL, so case doesn't matter and the query needs no escaping.
-func (j Jira) Find(ctx context.Context) ([]Ticket, error) {
+func (j *Jira) Find(ctx context.Context) ([]Ticket, error) {
+	owner, err := j.ownerID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out []Ticket
 	seen := map[string]bool{}
 	token := ""
@@ -76,7 +103,7 @@ func (j Jira) Find(ctx context.Context) ([]Ticket, error) {
 			return nil, fmt.Errorf("search Jira: %w", err)
 		}
 		for _, is := range resp.Issues {
-			if t, ok := j.qualify(is); ok {
+			if t, ok := j.qualify(is, owner); ok {
 				out = append(out, t)
 			}
 		}
@@ -92,21 +119,25 @@ func (j Jira) Find(ctx context.Context) ([]Ticket, error) {
 var jiraKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,19}-[0-9]{1,9}$`)
 
 // Get reads one issue by its key.
-func (j Jira) Get(ctx context.Context, key string) (Ticket, bool, error) {
+func (j *Jira) Get(ctx context.Context, key string) (Ticket, bool, error) {
 	if !jiraKey.MatchString(key) {
 		return Ticket{}, false, fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	owner, err := j.ownerID(ctx)
+	if err != nil {
+		return Ticket{}, false, err
 	}
 	var is jiraIssue
 	path := "/rest/api/3/issue/" + key + "?fields=" + url.QueryEscape(strings.Join(jiraFields, ","))
 	if err := j.do(ctx, "GET", path, nil, &is); err != nil {
 		return Ticket{}, false, fmt.Errorf("read %s: %w", key, err)
 	}
-	t, ok := j.qualify(is)
+	t, ok := j.qualify(is, owner)
 	return t, ok, nil
 }
 
 // Comment posts text on the issue as plain paragraphs.
-func (j Jira) Comment(ctx context.Context, key, text string) error {
+func (j *Jira) Comment(ctx context.Context, key, text string) error {
 	if !jiraKey.MatchString(key) {
 		return fmt.Errorf("%q is not a Jira issue key", key)
 	}
@@ -115,7 +146,7 @@ func (j Jira) Comment(ctx context.Context, key, text string) error {
 
 // Link adds the pull request as a remote link. The link's global ID is its
 // URL, so adding it twice updates it rather than adding a second one.
-func (j Jira) Link(ctx context.Context, key, title, link string) error {
+func (j *Jira) Link(ctx context.Context, key, title, link string) error {
 	if !jiraKey.MatchString(key) {
 		return fmt.Errorf("%q is not a Jira issue key", key)
 	}
@@ -123,9 +154,10 @@ func (j Jira) Link(ctx context.Context, key, title, link string) error {
 	return j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/remotelink", body, nil)
 }
 
-func (j Jira) qualify(is jiraIssue) (Ticket, bool) {
+func (j *Jira) qualify(is jiraIssue, owner string) (Ticket, bool) {
 	repo, ok := j.Projects[is.Fields.Project.Key]
-	if !ok || !jiraKey.MatchString(is.Key) || is.Fields.Status.StatusCategory.Key == "done" || !hasLabel(is.Fields.Labels, j.Label) {
+	assigned := is.Fields.Assignee != nil && is.Fields.Assignee.AccountID == owner
+	if !ok || !assigned || !jiraKey.MatchString(is.Key) || is.Fields.Status.StatusCategory.Key == "done" || !hasLabel(is.Fields.Labels, j.Label) {
 		return Ticket{}, false
 	}
 	updated, _ := time.Parse("2006-01-02T15:04:05.000-0700", is.Fields.Updated)
@@ -138,7 +170,7 @@ func (j Jira) qualify(is jiraIssue) (Ticket, bool) {
 
 // do sends one request. Errors carry the status and the start of the body,
 // never the Authorization header.
-func (j Jira) do(ctx context.Context, method, path string, body, out any) error {
+func (j *Jira) do(ctx context.Context, method, path string, body, out any) error {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -184,7 +216,8 @@ func (j Jira) do(ctx context.Context, method, path string, body, out any) error 
 
 // adfText flattens an Atlassian Document Format value to plain text: blocks
 // on their own lines, list items with a dash, and mentions and links by
-// their text. Anything it doesn't recognize contributes its children.
+// their text. Anything it doesn't recognize contributes its children, and an
+// attribute of an unexpected type is skipped rather than losing the rest.
 func adfText(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
@@ -199,13 +232,15 @@ func adfText(raw json.RawMessage) string {
 }
 
 type adfNode struct {
-	Type    string    `json:"type"`
-	Text    string    `json:"text"`
-	Content []adfNode `json:"content"`
-	Attrs   struct {
-		Text string `json:"text"`
-		URL  string `json:"url"`
-	} `json:"attrs"`
+	Type    string         `json:"type"`
+	Text    string         `json:"text"`
+	Content []adfNode      `json:"content"`
+	Attrs   map[string]any `json:"attrs"`
+}
+
+func (n adfNode) attr(name string) string {
+	s, _ := n.Attrs[name].(string)
+	return s
 }
 
 func (n adfNode) write(b *strings.Builder) {
@@ -217,10 +252,10 @@ func (n adfNode) write(b *strings.Builder) {
 		b.WriteString("\n")
 		return
 	case "mention", "emoji":
-		b.WriteString(n.Attrs.Text)
+		b.WriteString(n.attr("text"))
 		return
 	case "inlineCard", "blockCard":
-		b.WriteString(n.Attrs.URL)
+		b.WriteString(n.attr("url"))
 		return
 	case "listItem":
 		b.WriteString("- ")

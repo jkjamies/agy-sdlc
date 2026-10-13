@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/store
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # store
@@ -36,7 +36,11 @@ record:
 - names are lowercased, so they behave the same on macOS file systems that
   ignore case;
 - IDs must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`;
-- `List` returns records oldest first.
+- `List` returns records oldest first, then by ID. A file it can't read is
+  reported, and doesn't hide the other records.
+
+Records also count the failures that send work to a person, and hold the
+messages waiting to be posted ([orchestrate](/workflows/orchestrate.md)).
 
 One orchestrator writes the table at a time, behind its lock. In the cloud the
 table is Firestore ([Target architecture](/orientation/target-architecture.md)).

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/queue
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # queue
@@ -32,8 +32,16 @@ parts:
 - **`Results` and `Ack`** hand the reports to the orchestrator, and remove
   each once it has been applied.
 
-Every name is checked against the item pattern before a file is touched, so
-a task ID can't reach outside the queue. Items are mode 600.
+- **Names** are checked against the item pattern before a file is touched,
+  so a task ID can't reach outside the queue. A task matches by its whole ID,
+  never as a suffix of another.
+- **The queue's own directories** must be real directories, since a link
+  would send its files anywhere.
+- **`Finished`** tells the orchestrator a report is waiting to be collected,
+  so a task that just finished isn't taken for lost.
+- **A file the queue can't use** is moved to `rejected/` and doesn't hold up
+  the rest: one that isn't a regular file, one over 256 KB, one that isn't
+  JSON, or a report naming a task other than its own. Items are mode 600.
 
 A report says only what the worker claims happened: publishing re-verifies
 the result itself ([Security](/standards/security.md)). In the cloud the

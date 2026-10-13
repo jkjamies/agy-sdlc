@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # orchestrate
@@ -36,11 +36,40 @@ others:
    `found`. Records are keyed by the ticket (a Jira key as it is, or a GitHub
    issue's owner, repo and number), so a ticket never starts twice.
 2. **Results.** Each report the worker left in the [queue](/modules/queue.md)
-   moves its record on, and is then removed.
+   moves its record on, and is then removed. A report moves only the record
+   waiting for that very task, `queued` for a new task or `fixing` for a fix
+   round, and only once. A report that is stale, forged, unreadable or for a
+   record that isn't waiting moves nothing.
 3. **Steps.** Every record that isn't finished takes at most one step.
 
-Each step is saved before the next begins, and each is safe to repeat. A
-restart, or a pass that stops halfway, resumes where it was.
+Each step is saved before the next begins, so a restart, or a pass that
+stops halfway, resumes where it was.
+
+## Two rules for running unattended
+
+**Nothing the worker writes is a fact about a record.** The worker runs
+agent-written code, so its reports, results and patches are claims. A report
+can move only the record waiting for it, and [publishing](/workflows/publish.md)
+re-checks the rest. The orchestrator keeps its own records apart from the
+worker's outputs.
+
+**Every step that can fail has a limit, after which a person takes over:**
+
+| What fails | Limit | Then |
+|---|---|---|
+| a new task's run, including a task lost from the queue | `max_attempts`, 3 | a note on the ticket, `waiting` |
+| a fix round, counted on one pull request head, whether or not the worker left a result | 3 | the pull request is handed off, `waiting` |
+| triage or planning, in a row | 3 | a note, `waiting` |
+| publishing, in a row | 10, since GitHub's outages are usually short | a note, or a handoff on the pull request, `waiting` |
+| posting one message | 5 | dropped, with the reason in the record's history |
+| linking the pull request on the ticket | 5 | left unlinked; GitHub links it through `Closes` anyway |
+
+**Messages never hold the work back.** A note for the ticket or a handoff for
+the pull request is saved with the record, which moves on at once, and is
+posted on this pass or a later one. A crash between posting and saving can
+post a message twice, but never loses it. Every message is defused, scanned
+for credentials and clipped to fit the comment limits
+([publish package](/modules/publish.md)).
 
 ## The states
 
@@ -50,10 +79,10 @@ restart, or a pass that stops halfway, resumes where it was.
 | `triaged` | A plan is written, when a planner is configured |
 | `planned` | Work that needs the owner's approval gets a note asking for `/approve` (`approval`); anything else becomes a [task](/modules/task.md) in the queue (`queued`) |
 | `approval` | Once approved, the task is queued |
-| `queued` | The worker runs it. A task that left the queue without a result is queued again |
+| `queued` | The worker runs it. A task that left the queue without a result is queued again, within its limit |
 | `verified` | The change is [published](/workflows/publish.md): the pull request opens, and is linked on the ticket |
 | `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`) |
-| `fixing` | The worker runs the fix round, which is then published like the first change |
+| `fixing` | The worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one |
 | `waiting` | A person has it. With a pull request, the owner's next review starts a round again; without one, only `retry` restarts it |
 | `merged`, `closed`, `declined` | Finished. The record stays, so the ticket never starts again |
 
@@ -63,7 +92,7 @@ Worker outcomes:
 |---|---|---|
 | `ready_for_pr` | `verified` | `verified` |
 | `needs_human` | a note on the ticket, then `waiting` | `verified`, so publishing hands the pull request to the owner with the agent's notes |
-| `failed` | queued again, up to `max_attempts` (3), then a note and `waiting` | `published`, so the next plan counts the failure and hands off after 3 |
+| `failed` | queued again, up to `max_attempts` (3), then a note and `waiting` | counted on the pull request's head, then `published` to plan the round again; the third failure hands the pull request off |
 
 *Why `retry` is explicit:* a ticket's update time can't tell the owner's
 edit from the agent's own comment, so restarting on a change could loop.
@@ -80,7 +109,9 @@ way.
 
 | Thing | Where |
 |---|---|
-| The task table | `<state>/table/`, one [record](/modules/store.md) per ticket, with every state change and its reason |
+| The task table | `~/.agy-sdlc/orchestrator/table/`, one [record](/modules/store.md) per ticket, with every state change and its reason |
+| Its publish records and planned rounds | `~/.agy-sdlc/orchestrator/published/` and `tasks/`, the orchestrator's own state (`--state`) |
+| The worker's results | `~/.agy-sdlc/state/`, read and never trusted (`--outputs`) |
 | The queue | `~/.agy-sdlc/queue/`, holding `pending/`, `claimed/` and `done/` |
 | Its config | `~/.agy-sdlc/orchestrator.json` ([Machine setup](/tooling/machine-setup.md)) |
 | A lock | `orchestrator`, so only one runs |

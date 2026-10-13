@@ -17,7 +17,6 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publish"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/resolve"
-	"github.com/jkjamies/agy-sdlc/internal/run"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
@@ -43,13 +42,13 @@ type Plan struct {
 // plans it as a task file, or hands the pull request to a person. It never
 // runs the agent: it needs the App's key to read the pull request and to
 // hand it off, and the agent must run as a user that can't read that key.
-func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, layout run.Layout, number int) (Plan, error) {
+func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs, number int) (Plan, error) {
 	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
 	if err != nil {
 		return Plan{}, err
 	}
 	p := Plan{Owner: owner, Repo: repo, Number: number}
-	locks := filepath.Join(layout.State, "locks")
+	locks := dirs.locks()
 	// One resolver run at a time per pull request.
 	release, err := lock.Acquire(locks, fmt.Sprintf("pr-%s-%d", cfg.Name, number))
 	if err != nil {
@@ -111,12 +110,12 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, layout
 		return p, err
 	}
 	defer releaseTask()
-	tasks := filepath.Join(layout.State, "tasks")
+	tasks := dirs.tasks()
 	if err := os.MkdirAll(tasks, 0o700); err != nil {
 		return p, err
 	}
 	name := strings.ToLower(t.ID)
-	a, err := countFailure(filepath.Join(tasks, name+".attempts.json"), layout.For(t.ID).Out, t)
+	a, err := countFailure(filepath.Join(tasks, name+".attempts.json"), dirs.out(t.ID), t)
 	if err != nil {
 		return p, err
 	}

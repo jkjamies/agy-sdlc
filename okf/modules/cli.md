@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/cmd/agy-worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # CLI
@@ -33,6 +33,7 @@ The orchestrator, `cmd/agy-orchestrator`, calls the same functions.
 | `--sandbox` | `true` | run agy with `--sandbox` (`run` and `serve`) |
 | `--shared-user` | `false` | let `run` or `serve` start although its user can read the App key, for a single-user pilot |
 | `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from |
+| `--outputs` | `--state` | for `publish` and `resolve`: the worker's state root, to read results from when it is not the publisher's own |
 
 ## The key guard
 

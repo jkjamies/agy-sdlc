@@ -3,9 +3,11 @@
 // one is an atomic rename, so two workers never take the same item and a
 // restart loses nothing.
 //
-// The orchestrator and the worker trust each other's items no further than
-// their contents warrant: a result says what the worker claims happened, and
-// publishing re-verifies it.
+// Neither side trusts the other's files. A result says only what the worker
+// claims happened, and publishing re-verifies it. A file that can't be read,
+// is too big, or isn't a regular file is moved to rejected/ rather than
+// holding up the rest, and the queue's own directories must be real
+// directories, not links that could send its files elsewhere.
 package queue
 
 import (
@@ -43,7 +45,10 @@ type Dir struct {
 	Now  func() time.Time
 }
 
-var namePattern = regexp.MustCompile(`^[0-9]{20}-[a-z0-9][a-z0-9._-]{0,63}\.json$`)
+var namePattern = regexp.MustCompile(`^[0-9]{20}-([a-z0-9][a-z0-9._-]{0,63})\.json$`)
+
+// maxItem caps an item or a report; anything bigger is rejected unread.
+const maxItem = 256 << 10
 
 func (d Dir) now() time.Time {
 	if d.Now != nil {
@@ -52,9 +57,47 @@ func (d Dir) now() time.Time {
 	return time.Now()
 }
 
+// dir returns one of the queue's directories, made if missing. It and the
+// queue root must be real directories: a link could send the queue's files
+// anywhere its user can write.
 func (d Dir) dir(name string) (string, error) {
 	p := filepath.Join(d.Root, name)
-	return p, os.MkdirAll(p, 0o700)
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		return "", err
+	}
+	for _, q := range []string{d.Root, p} {
+		info, err := os.Lstat(q)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("%s is not a directory; the queue won't use a link", q)
+		}
+	}
+	return p, nil
+}
+
+// read reads a queue file, refusing anything that isn't a regular file
+// small enough to be an item.
+func read(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxItem {
+		return nil, fmt.Errorf("%s is not a regular file under %d bytes", filepath.Base(path), maxItem)
+	}
+	return os.ReadFile(path)
+}
+
+// reject moves a file that can't be used to rejected/, so it holds nothing
+// up and stays for a person to look at.
+func (d Dir) reject(path string) error {
+	rejected, err := d.dir("rejected")
+	if err != nil {
+		return err
+	}
+	return os.Rename(path, filepath.Join(rejected, fmt.Sprintf("%d-%s", d.now().UnixNano(), filepath.Base(path))))
 }
 
 // Push adds a task. Items are named by time, so they're claimed in order.
@@ -72,7 +115,8 @@ func (d Dir) Push(t task.Task) error {
 }
 
 // Claim takes the oldest pending item. ok is false when there is none. The
-// rename that claims it is atomic, so of two claimers only one gets it.
+// rename that claims it is atomic, so of two claimers only one gets it. An
+// item that can't be read is rejected, and the next one is tried.
 func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
 	pending, err := d.dir("pending")
 	if err != nil {
@@ -93,12 +137,15 @@ func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
 		} else if err != nil {
 			return Item{}, "", false, err
 		}
-		b, err := os.ReadFile(to)
-		if err != nil {
-			return Item{}, "", false, err
+		b, err := read(to)
+		if err == nil {
+			err = json.Unmarshal(b, &it)
 		}
-		if err := json.Unmarshal(b, &it); err != nil {
-			return Item{}, "", false, fmt.Errorf("queue item %s: %w", name, err)
+		if err != nil {
+			if rerr := d.reject(to); rerr != nil {
+				return Item{}, "", false, errors.Join(err, rerr)
+			}
+			continue
 		}
 		return it, name, true, nil
 	}
@@ -144,7 +191,8 @@ func (d Dir) Requeue() (int, error) {
 }
 
 // Results returns the finished reports, oldest first, with the names to
-// pass to Ack once each is handled.
+// pass to Ack once each is handled. A report that can't be read is
+// rejected, and the rest still come back.
 func (d Dir) Results() ([]Done, []string, error) {
 	doneDir, err := d.dir("done")
 	if err != nil {
@@ -155,18 +203,29 @@ func (d Dir) Results() ([]Done, []string, error) {
 		return nil, nil, err
 	}
 	var out []Done
+	var kept []string
+	var errs []error
 	for _, name := range names {
-		b, err := os.ReadFile(filepath.Join(doneDir, name))
-		if err != nil {
-			return nil, nil, err
-		}
+		path := filepath.Join(doneDir, name)
+		b, err := read(path)
 		var r Done
-		if err := json.Unmarshal(b, &r); err != nil {
-			return nil, nil, fmt.Errorf("result %s: %w", name, err)
+		if err == nil {
+			err = json.Unmarshal(b, &r)
+		}
+		if err == nil && strings.ToLower(r.TaskID) != idOf(name) {
+			err = fmt.Errorf("report %s is for task %q", name, r.TaskID)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			if rerr := d.reject(path); rerr != nil {
+				errs = append(errs, rerr)
+			}
+			continue
 		}
 		out = append(out, r)
+		kept = append(kept, name)
 	}
-	return out, names, nil
+	return out, kept, errors.Join(errs...)
 }
 
 // Ack removes a handled report.
@@ -182,9 +241,14 @@ func (d Dir) Ack(name string) error {
 }
 
 // Pending reports whether a task is waiting or claimed, so it isn't pushed twice.
-func (d Dir) Pending(id string) (bool, error) {
-	suffix := "-" + strings.ToLower(id) + ".json"
-	for _, sub := range []string{"pending", "claimed"} {
+func (d Dir) Pending(id string) (bool, error) { return d.has(id, "pending", "claimed") }
+
+// Finished reports whether a report for a task is waiting to be collected.
+func (d Dir) Finished(id string) (bool, error) { return d.has(id, "done") }
+
+func (d Dir) has(id string, subs ...string) (bool, error) {
+	want := strings.ToLower(id)
+	for _, sub := range subs {
 		dir, err := d.dir(sub)
 		if err != nil {
 			return false, err
@@ -194,12 +258,21 @@ func (d Dir) Pending(id string) (bool, error) {
 			return false, err
 		}
 		for _, n := range names {
-			if strings.HasSuffix(n, suffix) {
+			// The whole task ID, not a suffix of it: WEB-12 is not ACME-WEB-12.
+			if idOf(n) == want {
 				return true, nil
 			}
 		}
 	}
 	return false, nil
+}
+
+// idOf reads the task ID out of an item's name.
+func idOf(name string) string {
+	if m := namePattern.FindStringSubmatch(name); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 func list(dir string) ([]string, error) {

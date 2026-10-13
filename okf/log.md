@@ -2,6 +2,24 @@
 
 ## 2026-10-13
 
+* **Update**: [orchestrate](/workflows/orchestrate.md), [publish](/workflows/publish.md),
+  [flow](/modules/flow.md), [queue](/modules/queue.md), [store](/modules/store.md),
+  [tickets](/modules/tickets.md), [Security](/standards/security.md),
+  [CLI](/modules/cli.md) and [Machine setup](/tooling/machine-setup.md), after
+  an independent review of the orchestrator.
+  - The publisher keeps its records in its own state, and checks them on
+    every read.
+  - A worker's report moves only the record waiting for it.
+  - Every failing step has a limit before a person takes over, and fix-round
+    failures are counted by the orchestrator.
+  - Messages are saved and posted later, so none holds the work back.
+  - The queue rejects files it can't use.
+  - Jira checks the assignee when it reads a ticket again.
+* **Correction**: [Security](/standards/security.md) said every text the
+  publisher posts is scanned for credentials, but the GitHub link comment
+  wasn't. The comment now carries only the pull request's URL. The
+  orchestrator also said linking twice changes nothing; that holds for
+  Jira's links, not for GitHub's comments.
 * **Creation**: [orchestrate](/workflows/orchestrate.md),
   [tickets](/modules/tickets.md), [store](/modules/store.md),
   [queue](/modules/queue.md), [flow](/modules/flow.md) and

@@ -59,6 +59,21 @@ type Record struct {
 	PR       int       `json:"pr,omitempty"`
 	PRURL    string    `json:"pr_url,omitempty"`
 	Linked   bool      `json:"linked,omitempty"` // the pull request is linked on the ticket
+	// Failures counts the current step's consecutive failures, such as
+	// triage, planning or publishing, so a step that keeps failing goes to
+	// a person instead of retrying forever.
+	Failures int `json:"failures,omitempty"`
+	// FixHead and FixFailures count failed fix rounds on one pull request
+	// head, since a failure leaves nothing on GitHub to count.
+	FixHead     string `json:"fix_head,omitempty"`
+	FixFailures int    `json:"fix_failures,omitempty"`
+	// Note and HandOff are messages waiting to be posted: a comment for the
+	// ticket, and a handoff for the pull request. A state change never waits
+	// on GitHub or Jira; the message goes out on a later pass.
+	Note         string `json:"note,omitempty"`
+	HandOff      string `json:"hand_off,omitempty"`
+	PostAttempts int    `json:"post_attempts,omitempty"`
+	LinkAttempts int    `json:"link_attempts,omitempty"`
 	// Tokens is what the work has cost so far, against its budget.
 	Tokens  int64     `json:"tokens"`
 	Reason  string    `json:"reason,omitempty"` // why it is in its state
@@ -151,7 +166,8 @@ func (d Dir) Put(r Record) error {
 	return werr
 }
 
-// List returns every record, oldest first.
+// List returns every record, oldest first and then by ID. A file it can't
+// read is reported in the error, and every other record is still returned.
 func (d Dir) List() ([]Record, error) {
 	entries, err := os.ReadDir(d.Root)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -161,6 +177,7 @@ func (d Dir) List() ([]Record, error) {
 		return nil, err
 	}
 	var out []Record
+	var bad []error
 	for _, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
@@ -168,12 +185,19 @@ func (d Dir) List() ([]Record, error) {
 		}
 		r, ok, err := d.Get(strings.TrimSuffix(name, ".json"))
 		if err != nil {
-			return nil, err
+			// One unreadable file doesn't hide every other record.
+			bad = append(bad, err)
+			continue
 		}
 		if ok {
 			out = append(out, r)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Created.Before(out[j].Created) })
-	return out, nil
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Created.Equal(out[j].Created) {
+			return out[i].Created.Before(out[j].Created)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, errors.Join(bad...)
 }

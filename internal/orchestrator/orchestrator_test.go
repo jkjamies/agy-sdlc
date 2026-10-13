@@ -21,10 +21,11 @@ var ctx = context.Background()
 
 // fakeSource is a ticket system holding tickets in memory.
 type fakeSource struct {
-	tickets  map[string]tickets.Ticket
-	comments []string
-	links    []string
-	linkErr  error
+	tickets    map[string]tickets.Ticket
+	comments   []string
+	links      []string
+	linkErr    error
+	commentErr error
 }
 
 func (f *fakeSource) Name() string { return "jira" }
@@ -40,6 +41,9 @@ func (f *fakeSource) Get(_ context.Context, key string) (tickets.Ticket, bool, e
 	return t, ok, nil
 }
 func (f *fakeSource) Comment(_ context.Context, key, text string) error {
+	if f.commentErr != nil {
+		return f.commentErr
+	}
 	f.comments = append(f.comments, key+": "+text)
 	return nil
 }
@@ -58,6 +62,13 @@ type fakeGitHub struct {
 	handOff    bool
 	plans      []flow.Plan
 	state      flow.PRState
+	handOffs   []string
+	stateCalls int
+}
+
+func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) error {
+	g.handOffs = append(g.handOffs, why)
+	return nil
 }
 
 func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, error) {
@@ -79,6 +90,7 @@ func (g *fakeGitHub) PlanRound(context.Context, string, int) (flow.Plan, error) 
 	return p, nil
 }
 func (g *fakeGitHub) State(context.Context, string, int) (flow.PRState, error) {
+	g.stateCalls++
 	if g.state == "" {
 		return flow.PROpen, nil
 	}
@@ -387,9 +399,198 @@ func TestResultsForUnknownTasksAreDropped(t *testing.T) {
 }
 
 func TestRecordIDs(t *testing.T) {
-	for key, want := range map[string]string{"KW-12": "KW-12", "jkjamies/KodalityWasm#12": "jkjamies-KodalityWasm-12"} {
-		if got := RecordID(tickets.Ticket{Key: key}); got != want {
-			t.Errorf("RecordID(%q) = %q, want %q", key, got, want)
+	if got := RecordID(tickets.Ticket{Key: "KW-12"}); got != "KW-12" {
+		t.Errorf("RecordID(KW-12) = %q", got)
+	}
+	got := RecordID(tickets.Ticket{Key: "jkjamies/KodalityWasm#12"})
+	if !strings.HasPrefix(got, "jkjamies-KodalityWasm-12-") || len(got) != len("jkjamies-KodalityWasm-12-")+12 || !idOK(got) {
+		t.Errorf("RecordID(jkjamies/KodalityWasm#12) = %q", got)
+	}
+}
+
+// toPublished runs a ticket through to an open pull request.
+func toPublished(t *testing.T, e *env) {
+	t.Helper()
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.ReadyForPR, "clean")
+	e.tick(t)
+	e.want(t, store.Published)
+}
+
+// finishLike writes a report into done/ as if the worker had run task id.
+func finishLike(t *testing.T, e *env, id string, outcome task.Outcome) {
+	t.Helper()
+	if err := e.q.Push(task.Task{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	_, claim, ok, err := e.q.Claim()
+	if err != nil || !ok {
+		t.Fatalf("claim: %v", err)
+	}
+	if err := e.q.Finish(claim, queue.Done{TaskID: id, Outcome: outcome, Reason: "forged"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAResultMovesOnlyTheRecordWaitingForIt(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	e.gh.state = flow.PRMerged
+	e.tick(t)
+	e.want(t, store.Merged)
+	// A report for the merged record's old task, stale or forged, changes nothing.
+	finishLike(t, e, "KW-12", task.ReadyForPR)
+	e.tick(t)
+	e.want(t, store.Merged)
+	if len(e.gh.published) != 1 {
+		t.Fatalf("published %d times; a stale result must not publish again", len(e.gh.published))
+	}
+	if results, _, _ := e.q.Results(); len(results) != 0 {
+		t.Fatal("the stale report was kept")
+	}
+}
+
+func TestAResultWithNoTaskMovesNothing(t *testing.T) {
+	e := newEnv(t)
+	e.o.Triager = decline{}
+	e.tick(t)
+	e.want(t, store.Declined) // never dispatched: its task ID is empty
+	if err := os.WriteFile(filepath.Join(e.q.Root, "done", "00000000000000000001-x.json"),
+		[]byte(`{"task_id":"","outcome":"needs_human","reason":"forged"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The report is rejected, which the pass reports.
+	if err := e.o.Tick(ctx); err == nil {
+		t.Fatal("a rejected report must be reported")
+	}
+	if r := e.want(t, store.Declined); strings.Contains(r.Reason, "forged") {
+		t.Fatalf("record = %+v", r)
+	}
+}
+
+func TestAPoisonReportDoesntStormTheQueue(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	// The worker's report is garbage. It is rejected, the task counts as
+	// lost, and it is retried only up to the limit.
+	_, claim, _, _ := e.q.Claim()
+	os.WriteFile(filepath.Join(e.q.Root, "done", claim), []byte("{garbage"), 0o600)
+	os.Remove(filepath.Join(e.q.Root, "claimed", claim))
+	for i := 0; i < 10; i++ {
+		e.o.Tick(ctx)
+		if it, c, ok, _ := e.q.Claim(); ok {
+			os.Remove(filepath.Join(e.q.Root, "claimed", c))
+			_ = it
 		}
 	}
+	r := e.want(t, store.Waiting)
+	if r.Attempts != 3 {
+		t.Fatalf("attempts = %d; a lost task must stop at the limit", r.Attempts)
+	}
+}
+
+func TestANoteThatWontPostDoesntHoldTheWork(t *testing.T) {
+	e := newEnv(t)
+	e.o.Triager = decline{}
+	e.src.commentErr = errors.New("comment too long")
+	e.o.Tick(ctx)
+	r := e.want(t, store.Declined)
+	if r.Note == "" {
+		t.Fatal("the note was dropped at once instead of kept for another try")
+	}
+	for i := 0; i < postAttempts+1; i++ {
+		e.o.Tick(ctx)
+	}
+	r = e.want(t, store.Declined)
+	if r.Note != "" || !strings.Contains(r.History[len(r.History)-1].Why, "gave up posting") {
+		t.Fatalf("record = %+v; the note must be dropped after its tries, with a reason", r)
+	}
+}
+
+func TestFixRoundFailuresAreCountedHere(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	fix := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1, HeadSHA: "abc"}}
+	for i := 0; i < fixFailures; i++ {
+		e.gh.plans = append(e.gh.plans, flow.Plan{Task: &fix})
+	}
+	for i := 0; i < fixFailures; i++ {
+		e.tick(t)
+		e.want(t, store.Fixing)
+		// The worker failed before it could write a result: only the report says so.
+		e.work(t, task.Failed, "repo config unreadable")
+	}
+	e.tick(t)
+	r := e.want(t, store.Waiting)
+	if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "failed 3 times") || r.HandOff != "" {
+		t.Fatalf("handoffs = %v, record = %+v", e.gh.handOffs, r)
+	}
+}
+
+func TestAFailingLinkDoesntStallThePullRequest(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.ReadyForPR, "clean")
+	e.src.linkErr = errors.New("the ticket was deleted")
+	e.gh.state = flow.PRMerged
+	e.o.Tick(ctx)
+	e.o.Tick(ctx)
+	if r := e.want(t, store.Merged); r.Linked {
+		t.Fatal("linked although every link failed")
+	}
+}
+
+func TestPublishingThatKeepsFailingGoesToAPerson(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.ReadyForPR, "clean")
+	e.gh.publishErr = errors.New("lease rejected")
+	for i := 0; i < publishFailures; i++ {
+		e.o.Tick(ctx)
+	}
+	e.want(t, store.Waiting)
+	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "publishing failed") {
+		t.Fatalf("comments = %v", e.src.comments)
+	}
+}
+
+func TestRecordIDsNeverCollide(t *testing.T) {
+	a := RecordID(tickets.Ticket{Key: "acme-web/app#1"})
+	b := RecordID(tickets.Ticket{Key: "acme/web-app#1"})
+	if a == b {
+		t.Fatalf("%q and %q share a record", "acme-web/app#1", "acme/web-app#1")
+	}
+	long := RecordID(tickets.Ticket{Key: strings.Repeat("organization", 8) + "/" + strings.Repeat("repository", 8) + "#123456"})
+	if len(long) > 64 || !idOK(long) {
+		t.Fatalf("RecordID() = %q (%d)", long, len(long))
+	}
+	if RecordID(tickets.Ticket{Key: "KW-12"}) != "KW-12" {
+		t.Fatal("a Jira key must be used as it is")
+	}
+}
+
+func idOK(id string) bool { return plainID.MatchString(id) }
+
+type partialSource struct{ fakeSource }
+
+func (p *partialSource) Find(ctx context.Context) ([]tickets.Ticket, error) {
+	found, _ := p.fakeSource.Find(ctx)
+	return found, errors.New("still more results after 20 pages")
+}
+
+func TestAPartialSearchStillTakesWhatItFound(t *testing.T) {
+	e := newEnv(t)
+	ps := &partialSource{fakeSource: *e.src}
+	if err := e.o.intake(ctx, []tickets.Source{ps}); err == nil {
+		t.Fatal("the partial search must be reported")
+	}
+	e.want(t, store.Found)
 }
