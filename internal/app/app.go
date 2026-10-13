@@ -1,4 +1,7 @@
-package main
+// Package app is the GitHub App the framework acts as, and the person it
+// works for: the App config, a session that mints installation tokens for
+// one repo, and the checks that keep the App's key out of the agent's reach.
+package app
 
 import (
 	"context"
@@ -14,9 +17,9 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publish"
 )
 
-// appConfig is the GitHub App the framework acts as, and the person it works
+// Config is the GitHub App the framework acts as, and the person it works
 // for. It lives outside any repo, at ~/.agy-sdlc/github-app.json by default.
-type appConfig struct {
+type Config struct {
 	ClientID   string `json:"client_id"`
 	PrivateKey string `json:"private_key"` // path to the App's PEM key; a leading ~/ is expanded
 	// Owner is the person the agent works for: the reviewer it requests,
@@ -29,14 +32,14 @@ type appConfig struct {
 	API        string   `json:"api,omitempty"`        // default https://api.github.com
 }
 
-func loadAppConfig(path string) (appConfig, error) {
+func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return appConfig{}, fmt.Errorf("read the App config: %w", err)
+		return Config{}, fmt.Errorf("read the App config: %w", err)
 	}
-	var c appConfig
+	var c Config
 	if err := json.Unmarshal(b, &c); err != nil {
-		return appConfig{}, fmt.Errorf("parse %s: %w", path, err)
+		return Config{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if c.MaxRounds == 0 {
 		c.MaxRounds = 3
@@ -54,10 +57,10 @@ func loadAppConfig(path string) (appConfig, error) {
 	return c, errors.Join(errs...)
 }
 
-// app loads the private key. Like ssh, it refuses a key that other users
+// App loads the private key. Like ssh, it refuses a key that other users
 // can read.
-func (c appConfig) app() (githubapp.App, error) {
-	path := expandHome(c.PrivateKey)
+func (c Config) App() (githubapp.App, error) {
+	path := ExpandHome(c.PrivateKey)
 	info, err := os.Stat(path)
 	if err != nil {
 		return githubapp.App{}, err
@@ -72,23 +75,23 @@ func (c appConfig) app() (githubapp.App, error) {
 	return githubapp.App{ClientID: c.ClientID, Key: key, API: c.API}, nil
 }
 
-// session is the App acting on one repo.
-type session struct {
+// Session is the App acting on one repo.
+type Session struct {
 	app         githubapp.App
 	api         string
 	owner, repo string
 }
 
-func newSession(c appConfig, owner, repo string) (session, error) {
-	app, err := c.app()
+func NewSession(c Config, owner, repo string) (Session, error) {
+	app, err := c.App()
 	if err != nil {
-		return session{}, err
+		return Session{}, err
 	}
-	return session{app: app, api: c.API, owner: owner, repo: repo}, nil
+	return Session{app: app, api: c.API, owner: owner, repo: repo}, nil
 }
 
-// client returns a client and its token, limited to this repo and perms.
-func (s session) client(ctx context.Context, perms map[string]string) (githubapp.Client, githubapp.Token, error) {
+// Client returns a client and its token, limited to this repo and perms.
+func (s Session) Client(ctx context.Context, perms map[string]string) (githubapp.Client, githubapp.Token, error) {
 	tok, err := s.app.InstallationToken(ctx, s.owner, s.repo, perms)
 	if err != nil {
 		return githubapp.Client{}, githubapp.Token{}, err
@@ -96,8 +99,8 @@ func (s session) client(ctx context.Context, perms map[string]string) (githubapp
 	return githubapp.ForToken(tok, s.api, nil), tok, nil
 }
 
-// bot looks up the App's bot user.
-func (s session) bot(ctx context.Context, withToken githubapp.Client) (publish.Bot, error) {
+// Bot looks up the App's bot user.
+func (s Session) Bot(ctx context.Context, withToken githubapp.Client) (publish.Bot, error) {
 	jwt, err := s.app.JWT()
 	if err != nil {
 		return publish.Bot{}, err
@@ -105,17 +108,17 @@ func (s session) bot(ctx context.Context, withToken githubapp.Client) (publish.B
 	return publish.BotFor(ctx, githubapp.Client{Auth: "Bearer " + jwt, API: s.api}, withToken)
 }
 
-// readableKey returns the App key this user can read, if any: the one the
+// ReadableKey returns the App key this user can read, if any: the one the
 // App config names, or the default location. The worker's checks run code
 // the agent wrote as this user, so a key it can read is a key they can read.
-func readableKey(appPath string) (string, bool) {
-	candidates := []string{expandHome("~/.agy-sdlc/secrets/github-app.pem")}
+func ReadableKey(appPath string) (string, bool) {
+	candidates := []string{ExpandHome("~/.agy-sdlc/secrets/github-app.pem")}
 	if b, err := os.ReadFile(appPath); err == nil {
 		var c struct {
 			PrivateKey string `json:"private_key"`
 		}
 		if json.Unmarshal(b, &c) == nil && c.PrivateKey != "" {
-			candidates = append([]string{expandHome(c.PrivateKey)}, candidates...)
+			candidates = append([]string{ExpandHome(c.PrivateKey)}, candidates...)
 		}
 	}
 	for _, p := range candidates {
@@ -129,8 +132,8 @@ func readableKey(appPath string) (string, bool) {
 
 var githubURL = regexp.MustCompile(`^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.git)?/?$`)
 
-// githubRepo reads the owner and name from a github.com clone URL.
-func githubRepo(cloneURL string) (owner, repo string, err error) {
+// GitHubRepo reads the owner and name from a github.com clone URL.
+func GitHubRepo(cloneURL string) (owner, repo string, err error) {
 	m := githubURL.FindStringSubmatch(cloneURL)
 	if m == nil {
 		return "", "", fmt.Errorf("clone_url %q is not a github.com repo", cloneURL)
@@ -138,7 +141,7 @@ func githubRepo(cloneURL string) (owner, repo string, err error) {
 	return m[1], m[2], nil
 }
 
-func expandHome(p string) string {
+func ExpandHome(p string) string {
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, rest)

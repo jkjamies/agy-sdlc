@@ -1,0 +1,354 @@
+// Command agy-orchestrator decides when work starts and moves it along.
+//
+//	agy-orchestrator tick               one pass: tickets in, results in, every record a step on
+//	agy-orchestrator serve [--every D]  a pass every D, two minutes by default, until stopped
+//	agy-orchestrator list               the task table
+//	agy-orchestrator retry --id ID      start a stopped record over, at the owner's word
+//
+// It holds the GitHub App's key: it reads tickets, publishes, plans fix
+// rounds and hands pull requests off. It never runs agent-written code; the
+// worker does that, through the queue, as a user that can't read the key.
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/flow"
+	"github.com/jkjamies/agy-sdlc/internal/lock"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/queue"
+	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/run"
+	"github.com/jkjamies/agy-sdlc/internal/store"
+	"github.com/jkjamies/agy-sdlc/internal/task"
+	"github.com/jkjamies/agy-sdlc/internal/tickets"
+)
+
+const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID  [--orchestrator FILE] [--app FILE] [--config DIR] [--work DIR] [--state DIR] [--queue DIR]"
+
+func main() {
+	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd}
+	var cmd func([]string) (int, error)
+	if len(os.Args) > 1 {
+		cmd = commands[os.Args[1]]
+	}
+	if cmd == nil {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(1)
+	}
+	code, err := cmd(os.Args[2:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agy-orchestrator:", err)
+	}
+	os.Exit(code)
+}
+
+// config is the orchestrator's own settings, at ~/.agy-sdlc/orchestrator.json.
+type config struct {
+	Label       string       `json:"label"`        // the trigger label; default AGY
+	Every       string       `json:"every"`        // the polling interval; default 2m
+	MaxAttempts int          `json:"max_attempts"` // failures of a new task before a person takes over; default 3
+	GitHub      []githubRepo `json:"github"`       // repos whose issues are tickets
+	Jira        *jiraConfig  `json:"jira,omitempty"`
+}
+
+type githubRepo struct {
+	Repo string `json:"repo"` // a repo config name
+}
+
+type jiraConfig struct {
+	BaseURL   string            `json:"base_url"`
+	Email     string            `json:"email"`
+	TokenFile string            `json:"token_file"` // an API token of the owner's; readable by its owner only
+	Projects  map[string]string `json:"projects"`   // Jira project key to repo config name
+}
+
+func loadConfig(path string) (config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return config{}, fmt.Errorf("read the orchestrator config: %w", err)
+	}
+	var c config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return config{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if c.Label == "" {
+		c.Label = "AGY"
+	}
+	if c.Every == "" {
+		c.Every = "2m"
+	}
+	if c.MaxAttempts == 0 {
+		c.MaxAttempts = 3
+	}
+	if _, err := time.ParseDuration(c.Every); err != nil {
+		return config{}, fmt.Errorf("every: %w", err)
+	}
+	if len(c.GitHub) == 0 && c.Jira == nil {
+		return config{}, errors.New("no ticket sources: set github, jira or both")
+	}
+	if j := c.Jira; j != nil && (j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0) {
+		return config{}, errors.New("jira needs base_url, email, token_file and projects")
+	}
+	return c, nil
+}
+
+// env is where things are, and the parts built from them.
+type env struct {
+	orchPath, appPath, configDir, workRoot, stateRoot, queueDir string
+}
+
+func newFlags(name string) (*flag.FlagSet, *env) {
+	home, _ := os.UserHomeDir()
+	root := filepath.Join(home, ".agy-sdlc")
+	e := &env{}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
+	fs.StringVar(&e.appPath, "app", filepath.Join(root, "github-app.json"), "the GitHub App config")
+	fs.StringVar(&e.configDir, "config", "config/repos", "directory of repo configs")
+	fs.StringVar(&e.workRoot, "work", filepath.Join(root, "work"), "the worker's checkouts")
+	fs.StringVar(&e.stateRoot, "state", filepath.Join(root, "state"), "the worker's outputs, the task table and locks")
+	fs.StringVar(&e.queueDir, "queue", filepath.Join(root, "queue"), "the task queue the worker serves")
+	return fs, e
+}
+
+// build assembles the orchestrator, and takes the lock that keeps it alone.
+func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	ac, err := app.Load(e.appPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	layout, err := run.NewLayout(e.workRoot, e.stateRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	release, err := lock.Acquire(filepath.Join(layout.State, "locks"), "orchestrator")
+	if err != nil {
+		return nil, nil, err
+	}
+	repos := func(name string) (repoconfig.Config, error) { return repoconfig.Load(e.configDir, name) }
+	o := &orchestrator.Orchestrator{
+		Table:       store.Dir{Root: filepath.Join(layout.State, "table")},
+		Queue:       queue.Dir{Root: e.queueDir},
+		GitHub:      githubFlows{ac: ac, repos: repos, layout: layout},
+		Sources:     sources(c, ac, repos),
+		Repos:       repos,
+		MaxAttempts: c.MaxAttempts,
+		Label:       c.Label,
+		Now:         time.Now,
+	}
+	return o, release, nil
+}
+
+// sources builds the ticket sources for one pass. Installation tokens last
+// an hour, so each pass mints its own.
+func sources(c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
+	return func(ctx context.Context) ([]tickets.Source, error) {
+		var out []tickets.Source
+		var errs []error
+		for _, g := range c.GitHub {
+			src, err := githubSource(ctx, c, ac, repos, g.Repo)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("github %s: %w", g.Repo, err))
+				continue
+			}
+			out = append(out, src)
+		}
+		if j := c.Jira; j != nil {
+			token, err := readSecret(app.ExpandHome(j.TokenFile))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("jira: %w", err))
+			} else {
+				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
+				out = append(out, tickets.Jira{BaseURL: j.BaseURL, Auth: auth, Projects: j.Projects, Label: c.Label})
+			}
+		}
+		return out, errors.Join(errs...)
+	}
+}
+
+func githubSource(ctx context.Context, c config, ac app.Config, repos func(string) (repoconfig.Config, error), name string) (tickets.Source, error) {
+	rc, err := repos(name)
+	if err != nil {
+		return nil, err
+	}
+	owner, repo, err := app.GitHubRepo(rc.CloneURL)
+	if err != nil {
+		return nil, err
+	}
+	s, err := app.NewSession(ac, owner, repo)
+	if err != nil {
+		return nil, err
+	}
+	client, _, err := s.Client(ctx, map[string]string{"issues": "write"})
+	if err != nil {
+		return nil, err
+	}
+	return tickets.GitHub{API: client, Owner: owner, Repository: repo, RepoConfig: rc.Name, Assignee: ac.Owner, Label: c.Label}, nil
+}
+
+// readSecret reads a token file, refusing one that other users can read.
+func readSecret(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("%s is readable by other users; run chmod 600 on it", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// githubFlows is the orchestrator's side of publishing and review rounds.
+type githubFlows struct {
+	ac     app.Config
+	repos  func(string) (repoconfig.Config, error)
+	layout run.Layout
+}
+
+func (g githubFlows) Publish(ctx context.Context, t task.Task) (flow.Published, error) {
+	cfg, err := g.repos(t.Repo)
+	if err != nil {
+		return flow.Published{}, err
+	}
+	p, err := flow.Publish(ctx, g.ac, t, cfg, g.layout)
+	if errors.Is(err, flow.ErrAlreadyPublished) {
+		// A pass that published and then stopped before saving its record.
+		return p, nil
+	}
+	return p, err
+}
+
+func (g githubFlows) PlanRound(ctx context.Context, repo string, number int) (flow.Plan, error) {
+	cfg, err := g.repos(repo)
+	if err != nil {
+		return flow.Plan{}, err
+	}
+	return flow.PlanRound(ctx, g.ac, cfg, g.layout, number)
+}
+
+func (g githubFlows) State(ctx context.Context, repo string, number int) (flow.PRState, error) {
+	cfg, err := g.repos(repo)
+	if err != nil {
+		return "", err
+	}
+	return flow.State(ctx, g.ac, cfg, number)
+}
+
+func tickCmd(args []string) (int, error) {
+	fs, e := newFlags("tick")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	o, release, err := e.build()
+	if err != nil {
+		return 1, err
+	}
+	defer release()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := o.Tick(ctx); err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+func serveCmd(args []string) (int, error) {
+	fs, e := newFlags("serve")
+	every := fs.Duration("every", 0, "the time between passes; the config's every by default")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	o, release, err := e.build()
+	if err != nil {
+		return 1, err
+	}
+	defer release()
+	interval := *every
+	if interval == 0 {
+		c, _ := loadConfig(e.orchPath)
+		interval, _ = time.ParseDuration(c.Every)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	for ctx.Err() == nil {
+		if err := o.Tick(ctx); err != nil {
+			// One record's trouble doesn't stop the others; it is retried next pass.
+			fmt.Fprintf(os.Stderr, "%s: %v\n", time.Now().Format(time.RFC3339), err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(interval):
+		}
+	}
+	return 0, nil
+}
+
+func listCmd(args []string) (int, error) {
+	fs, e := newFlags("list")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	layout, err := run.NewLayout(e.workRoot, e.stateRoot)
+	if err != nil {
+		return 1, err
+	}
+	recs, err := store.Dir{Root: filepath.Join(layout.State, "table")}.List()
+	if err != nil {
+		return 1, err
+	}
+	for _, r := range recs {
+		pr := ""
+		if r.PR != 0 {
+			pr = fmt.Sprintf(" #%d", r.PR)
+		}
+		fmt.Printf("%-28s %-10s%s  %s  %s\n", r.ID, r.State, pr, r.Updated.Format("2006-01-02 15:04"), r.Reason)
+	}
+	return 0, nil
+}
+
+func retryCmd(args []string) (int, error) {
+	fs, e := newFlags("retry")
+	id := fs.String("id", "", "the record to start over")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if *id == "" {
+		return 1, errors.New("--id is required")
+	}
+	layout, err := run.NewLayout(e.workRoot, e.stateRoot)
+	if err != nil {
+		return 1, err
+	}
+	release, err := lock.Acquire(filepath.Join(layout.State, "locks"), "orchestrator")
+	if err != nil {
+		return 1, fmt.Errorf("the orchestrator is running; stop it first: %w", err)
+	}
+	defer release()
+	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(layout.State, "table")}, Now: time.Now}
+	if err := o.Retry(*id); err != nil {
+		return 1, err
+	}
+	fmt.Printf("%s starts over on the next pass\n", *id)
+	return 0, nil
+}

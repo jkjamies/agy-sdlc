@@ -1,0 +1,390 @@
+// Package flow is what the commands do on GitHub, as functions the CLI and
+// the orchestrator share: publishing a result, and planning a fix round.
+package flow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/lock"
+	"github.com/jkjamies/agy-sdlc/internal/publish"
+	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/run"
+	"github.com/jkjamies/agy-sdlc/internal/task"
+)
+
+// ErrAlreadyPublished comes back, with the record, from publishing a task
+// whose every step is done. A caller retrying after a crash can take it as
+// success.
+var ErrAlreadyPublished = errors.New("already published")
+
+// Published is what publishing a task did, saved as published.json beside
+// result.json, one step at a time. The next publish redoes only the steps
+// that haven't happened; once all have, it refuses to publish again. Each
+// step is a field of its own, so a crash between two steps leaves a record
+// that says exactly what's missing.
+type Published struct {
+	PR              int      `json:"pr,omitempty"`
+	URL             string   `json:"url,omitempty"`
+	Branch          string   `json:"branch,omitempty"`
+	Commit          string   `json:"commit,omitempty"`
+	Files           []string `json:"files,omitempty"`
+	ReviewRequested bool     `json:"review_requested,omitempty"` // a new pull request's review was requested
+	Replied         []string `json:"replied,omitempty"`          // threads answered with the fixing commit
+	Answered        bool     `json:"answered,omitempty"`         // every fixed thread was answered, and any handoff made
+	HandedOff       bool     `json:"handed_off,omitempty"`       // the pull request went to a person
+	Problems        []string `json:"problems,omitempty"`         // what failed in the last attempt
+}
+
+// Publish puts a task's result on GitHub as the App. A verified change is
+// pushed and then opened as a pull request, or for a resolve task, answered
+// thread by thread. A resolve task that needs a person hands its pull request
+// to the owner. Nothing in the worker's output is taken on trust: the change
+// must sit on the base branch, and the patch and every text are checked again.
+func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Config, layout run.Layout) (Published, error) {
+	release, err := lock.Acquire(filepath.Join(layout.State, "locks"), "task-"+t.ID)
+	if err != nil {
+		return Published{}, err
+	}
+	defer release()
+	out := layout.For(t.ID).Out
+	marker := filepath.Join(out, "published.json")
+	p, err := readPublished(marker)
+	if err != nil {
+		return p, err
+	}
+	if p.done(t) {
+		return p, fmt.Errorf("%s was %w; see %s", t.ID, ErrAlreadyPublished, marker)
+	}
+	p.Problems = nil
+
+	res, err := readResult(out, t)
+	if err != nil {
+		return p, err
+	}
+	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	if err != nil {
+		return p, err
+	}
+	s, err := app.NewSession(ac, owner, repo)
+	if err != nil {
+		return p, err
+	}
+	client, tok, err := s.Client(ctx, map[string]string{"contents": "write", "pull_requests": "write", "issues": "write"})
+	if err != nil {
+		return p, err
+	}
+
+	switch {
+	case t.Kind == task.KindResolve && res.Outcome == task.NeedsHuman:
+		p.PR = t.PR.Number
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
+			publish.Handoff(res.Reason, openThreads(t, res, owner, repo))); err != nil {
+			p.Problems = append(p.Problems, "hand off: "+err.Error())
+		} else {
+			p.HandedOff = true
+		}
+		return p, saveProblems(marker, p)
+	case res.Outcome != task.ReadyForPR:
+		return p, fmt.Errorf("%s is %s, not ready for a pull request: %s", t.ID, res.Outcome, res.Reason)
+	}
+
+	var title, body string
+	if t.Kind == task.KindNew {
+		findings, err := reviewFindings(out, res)
+		if err != nil {
+			return p, fmt.Errorf("read the review's findings: %w", err)
+		}
+		title, body = publish.Title(t), publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds)
+	}
+	// Checked on every attempt, since a resumed one opens the pull request too.
+	if err := publish.CheckOutgoing(title, body); err != nil {
+		return p, err
+	}
+	if p.Commit == "" {
+		change, err := change(ctx, client, t, res, out, owner, repo, cfg)
+		if err != nil {
+			return p, err
+		}
+		if err := publish.CheckOutgoing(change.Message); err != nil {
+			return p, err
+		}
+		bot, err := s.Bot(ctx, client)
+		if err != nil {
+			return p, err
+		}
+		scratch, err := os.MkdirTemp(layout.State, "publish-")
+		if err != nil {
+			return p, err
+		}
+		defer os.RemoveAll(scratch)
+		pushed, err := publish.Push(ctx, tok, bot, change, scratch)
+		if err != nil {
+			return p, err
+		}
+		p.Branch, p.Commit, p.Files = change.Branch, pushed.SHA, pushed.Files
+		// Record the push before anything else can fail. The record isn't
+		// done until the steps after it are, so a crash from here on is
+		// resumed by the next publish.
+		if err := writeJSON(marker, p); err != nil {
+			return p, fmt.Errorf("pushed %s to %s, but recording it failed: %w", p.Commit, p.Branch, err)
+		}
+	}
+
+	if t.Kind == task.KindNew {
+		if p.PR == 0 {
+			// A crash after opening the pull request but before recording it
+			// leaves it open: adopt it rather than fail to open a second one.
+			opened, found, err := publish.FindPR(ctx, client, owner, repo, p.Branch)
+			if err == nil && !found {
+				opened, err = publish.OpenPR(ctx, client, publish.PR{
+					Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body,
+				})
+			}
+			if err != nil {
+				p.Problems = append(p.Problems, err.Error())
+				return p, saveProblems(marker, p)
+			}
+			p.PR, p.URL = opened.Number, opened.URL
+			if err := writeJSON(marker, p); err != nil {
+				return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
+			}
+		}
+		if !p.ReviewRequested {
+			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, []string{ac.Owner}); err != nil {
+				p.Problems = append(p.Problems, err.Error())
+			} else {
+				p.ReviewRequested = true
+			}
+		}
+	} else {
+		p.PR = t.PR.Number
+		answerThreads(ctx, client, ac, owner, repo, t, res, &p)
+	}
+	return p, saveProblems(marker, p)
+}
+
+// change is the verified patch and where it goes. For a new task the parent
+// must be a commit on the base branch, so a doctored result can't bring in
+// commits whose changes the patch doesn't show.
+func change(ctx context.Context, client githubapp.Client, t task.Task, res task.Result, out, owner, repo string, cfg repoconfig.Config) (publish.Change, error) {
+	if res.Patch == "" {
+		return publish.Change{}, errors.New("result.json names no patch")
+	}
+	patch, err := os.ReadFile(filepath.Join(out, filepath.Base(res.Patch)))
+	if err != nil {
+		return publish.Change{}, err
+	}
+	ch := publish.Change{Owner: owner, Repo: repo, Patch: patch, Protected: cfg.Protected}
+	if t.Kind == task.KindResolve {
+		if res.BaseSHA != t.PR.HeadSHA {
+			return ch, fmt.Errorf("the fix was made on %s, not on the pull request's head %s", res.BaseSHA, t.PR.HeadSHA)
+		}
+		ch.Parent, ch.Branch, ch.Message = t.PR.HeadSHA, t.PR.HeadRef, publish.FixMessage(t, t.PR.Number, t.PR.Round)
+		return ch, nil
+	}
+	on, err := publish.OnBranch(ctx, client, owner, repo, t.BaseRef, res.BaseSHA)
+	if err != nil {
+		return ch, err
+	}
+	if !on {
+		return ch, fmt.Errorf("the change was made on %s, which is not on %s", res.BaseSHA, t.BaseRef)
+	}
+	ch.Parent, ch.Branch, ch.NewBranch, ch.Message = res.BaseSHA, publish.BranchFor(t.Ticket.Key), true, publish.CommitMessage(t)
+	return ch, nil
+}
+
+// answerThreads replies on each thread the agent fixed with the fixing
+// commit, and hands the pull request to a person for the threads it didn't.
+// Comment IDs come from the task, never from the worker's result. It marks
+// the record answered once every step has succeeded.
+func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, owner, repo string, t task.Task, res task.Result, p *Published) {
+	failures := len(p.Problems)
+	defer func() { p.Answered = len(p.Problems) == failures }()
+	threads := map[string]task.Thread{}
+	for _, th := range t.PR.Threads {
+		threads[th.ID] = th
+	}
+	replied := map[string]bool{}
+	for _, id := range p.Replied {
+		replied[id] = true
+	}
+	for _, o := range res.Threads {
+		th, ok := threads[o.ID]
+		if !ok || !o.Fixed || replied[o.ID] {
+			continue
+		}
+		if err := publish.Reply(ctx, client, owner, repo, t.PR.Number, th.CommentID, publish.FixedReply(p.Commit)); err != nil {
+			p.Problems = append(p.Problems, fmt.Sprintf("reply on %s: %v", o.ID, err))
+			continue
+		}
+		p.Replied = append(p.Replied, o.ID)
+	}
+	open := openThreads(t, res, owner, repo)
+	if len(open) > 0 && !p.HandedOff {
+		why := fmt.Sprintf("The agent pushed %s but did not fix %d of the threads.", p.Commit, len(open))
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
+			p.Problems = append(p.Problems, "hand off: "+err.Error())
+		} else {
+			p.HandedOff = true
+		}
+	}
+}
+
+// openThreads lists the task's threads the agent didn't fix, with its notes.
+func openThreads(t task.Task, res task.Result, owner, repo string) []publish.Open {
+	outcomes := map[string]task.ThreadOutcome{}
+	for _, o := range res.Threads {
+		outcomes[o.ID] = o
+	}
+	var open []publish.Open
+	for _, th := range t.PR.Threads {
+		o, ok := outcomes[th.ID]
+		if ok && o.Fixed && res.Outcome == task.ReadyForPR {
+			continue
+		}
+		note := o.Note
+		if !ok {
+			note = "the agent did not answer this thread"
+		}
+		open = append(open, publish.Open{
+			URL:      fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", owner, repo, t.PR.Number, th.CommentID),
+			Location: location(th), Note: note,
+		})
+	}
+	return open
+}
+
+func location(th task.Thread) string {
+	if th.Line > 0 {
+		return fmt.Sprintf("%s:%d", th.Path, th.Line)
+	}
+	return th.Path
+}
+
+// readResult reads a task's result.json and checks that it belongs to the
+// task.
+func readResult(out string, t task.Task) (task.Result, error) {
+	var res task.Result
+	b, err := os.ReadFile(filepath.Join(out, "result.json"))
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(b, &res); err != nil {
+		return res, fmt.Errorf("parse result.json: %w", err)
+	}
+	if res.TaskID != t.ID {
+		return res, fmt.Errorf("result.json is for task %s, not %s", res.TaskID, t.ID)
+	}
+	return res, nil
+}
+
+// reviewFindings reads the findings of the review that passed the change.
+// None of them were blocking, or the result wouldn't be ready.
+func reviewFindings(out string, res task.Result) ([]coderabbit.Finding, error) {
+	n := len(res.Rounds)
+	if n == 0 || res.Rounds[n-1].Review == nil {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(out, "logs", filepath.Base(res.Rounds[n-1].Review.Log)))
+	if err != nil {
+		return nil, err
+	}
+	return coderabbit.Parse(raw).Findings, nil
+}
+
+func readPublished(path string) (Published, error) {
+	var p Published
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return p, nil
+	}
+	if err != nil {
+		return p, err
+	}
+	return p, json.Unmarshal(b, &p)
+}
+
+// done reports whether every step of publishing t has happened: a handoff
+// without a push, or a push followed by an open pull request with its review
+// requested, or by every thread answered.
+func (p Published) done(t task.Task) bool {
+	switch {
+	case p.Commit == "":
+		return p.HandedOff
+	case t.Kind == task.KindNew:
+		return p.PR != 0 && p.ReviewRequested
+	default:
+		return p.Answered
+	}
+}
+
+// saveProblems records p, and turns its problems into the error.
+func saveProblems(path string, p Published) error {
+	err := writeJSON(path, p)
+	if len(p.Problems) > 0 {
+		return errors.Join(fmt.Errorf("these steps failed and run again on the next publish: %s", strings.Join(p.Problems, "; ")), err)
+	}
+	return err
+}
+
+// writeJSON writes v through a temporary file and a rename.
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// PRState is where a pull request stands on GitHub.
+type PRState string
+
+const (
+	PROpen   PRState = "open"
+	PRMerged PRState = "merged"
+	PRClosed PRState = "closed"
+)
+
+// State reads whether a pull request is open, merged or closed.
+func State(ctx context.Context, ac app.Config, cfg repoconfig.Config, number int) (PRState, error) {
+	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	if err != nil {
+		return "", err
+	}
+	s, err := app.NewSession(ac, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	client, _, err := s.Client(ctx, map[string]string{"pull_requests": "read"})
+	if err != nil {
+		return "", err
+	}
+	var pr struct {
+		State  string `json:"state"`
+		Merged bool   `json:"merged"`
+	}
+	if err := client.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, number), nil, &pr); err != nil {
+		return "", fmt.Errorf("read %s/%s#%d: %w", owner, repo, number, err)
+	}
+	switch {
+	case pr.Merged:
+		return PRMerged, nil
+	case pr.State == "closed":
+		return PRClosed, nil
+	}
+	return PROpen, nil
+}

@@ -1,0 +1,195 @@
+package flow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/lock"
+	"github.com/jkjamies/agy-sdlc/internal/publish"
+	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/resolve"
+	"github.com/jkjamies/agy-sdlc/internal/run"
+	"github.com/jkjamies/agy-sdlc/internal/task"
+)
+
+// maxFailures is how often a fix round may fail on the same commit before
+// the pull request goes to a person. A failure leaves nothing on GitHub, so
+// without a limit the same failing round would run on every trigger.
+const maxFailures = 3
+
+// Plan is what planning a fix round decided.
+type Plan struct {
+	Owner, Repo string
+	Number      int
+	Decision    resolve.Decision
+	// Task and TaskFile are set when a round was planned.
+	Task     *task.Task
+	TaskFile string
+	// HandedOff means the pull request went to a person instead.
+	HandedOff bool
+	Reason    string
+}
+
+// PlanRound decides whether a pull request's review starts a fix round, and
+// plans it as a task file, or hands the pull request to a person. It never
+// runs the agent: it needs the App's key to read the pull request and to
+// hand it off, and the agent must run as a user that can't read that key.
+func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, layout run.Layout, number int) (Plan, error) {
+	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	if err != nil {
+		return Plan{}, err
+	}
+	p := Plan{Owner: owner, Repo: repo, Number: number}
+	locks := filepath.Join(layout.State, "locks")
+	// One resolver run at a time per pull request.
+	release, err := lock.Acquire(locks, fmt.Sprintf("pr-%s-%d", cfg.Name, number))
+	if err != nil {
+		return p, err
+	}
+	defer release()
+
+	s, err := app.NewSession(ac, owner, repo)
+	if err != nil {
+		return p, err
+	}
+	reader, _, err := s.Client(ctx, map[string]string{"contents": "read", "pull_requests": "read", "issues": "read"})
+	if err != nil {
+		return p, err
+	}
+	bot, err := s.Bot(ctx, reader)
+	if err != nil {
+		return p, err
+	}
+	pr, err := resolve.Fetch(ctx, reader, owner, repo, number, ac.CapLabel)
+	if err != nil {
+		return p, err
+	}
+	d := resolve.Decide(pr, resolve.Policy{
+		Bot: bot.Login, Reviewers: append([]string{ac.Owner}, ac.ReviewBots...), FollowUps: []string{ac.Owner},
+		Owner: ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
+		HandoffMarker: publish.HandoffMarker,
+	})
+	p.Decision, p.Reason = d, d.Reason
+	if !d.Act && !d.Cap {
+		return p, nil
+	}
+	// Installation tokens last an hour, so each write gets a fresh one.
+	writer := func() (githubapp.Client, error) {
+		c, _, err := s.Client(ctx, map[string]string{"pull_requests": "write", "issues": "write"})
+		return c, err
+	}
+	handOff := func(why string) (Plan, error) {
+		w, err := writer()
+		if err != nil {
+			return p, err
+		}
+		if err := publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil)); err != nil {
+			return p, err
+		}
+		p.HandedOff, p.Reason = true, why
+		return p, nil
+	}
+	if d.Cap {
+		return handOff(d.Reason)
+	}
+
+	t := resolveTask(cfg, pr, d)
+	if err := t.Validate(); err != nil {
+		return p, fmt.Errorf("resolve task: %w", err)
+	}
+	releaseTask, err := lock.Acquire(locks, "task-"+t.ID)
+	if err != nil {
+		return p, err
+	}
+	defer releaseTask()
+	tasks := filepath.Join(layout.State, "tasks")
+	if err := os.MkdirAll(tasks, 0o700); err != nil {
+		return p, err
+	}
+	name := strings.ToLower(t.ID)
+	a, err := countFailure(filepath.Join(tasks, name+".attempts.json"), layout.For(t.ID).Out, t)
+	if err != nil {
+		return p, err
+	}
+	if a.Failures >= maxFailures {
+		return handOff(fmt.Sprintf("Fix round %d failed %d times on %s. The last failure: %s", t.PR.Round, a.Failures, pr.HeadSHA, a.Reason))
+	}
+	if d.Unlabel {
+		w, err := writer()
+		if err != nil {
+			return p, err
+		}
+		if err := publish.Unlabel(ctx, w, owner, repo, number, ac.CapLabel); err != nil {
+			return p, fmt.Errorf("take the %s label off: %w", ac.CapLabel, err)
+		}
+	}
+	taskFile := filepath.Join(tasks, name+".json")
+	if err := writeJSON(taskFile, t); err != nil {
+		return p, err
+	}
+	p.Task, p.TaskFile = &t, taskFile
+	return p, nil
+}
+
+// attempts counts the failed runs of one fix round on one commit.
+type attempts struct {
+	HeadSHA  string    `json:"head_sha"`
+	Failures int       `json:"failures"`
+	Counted  time.Time `json:"counted"` // when the last counted failure finished
+	Reason   string    `json:"reason"`
+}
+
+// countFailure records the round's last result if it failed and hasn't been
+// counted yet. A new head commit starts the count again.
+func countFailure(path, out string, t task.Task) (attempts, error) {
+	var a attempts
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &a); err != nil {
+			return a, fmt.Errorf("parse %s: %w", path, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return a, err
+	}
+	if a.HeadSHA != t.PR.HeadSHA {
+		a = attempts{HeadSHA: t.PR.HeadSHA}
+	}
+	if res, err := readResult(out, t); err == nil && res.Outcome == task.Failed && res.FinishedAt.After(a.Counted) {
+		a.Failures++
+		a.Counted, a.Reason = res.FinishedAt, res.Reason
+	}
+	return a, writeJSON(path, a)
+}
+
+// resolveTask turns a decision into a task for the worker. The task is
+// numbered by the round's place in the pull request's life, so a later round
+// never reuses an earlier round's directories. Threads get short IDs the
+// agent can answer by.
+func resolveTask(cfg repoconfig.Config, pr resolve.PR, d resolve.Decision) task.Task {
+	t := task.Task{
+		ID:      fmt.Sprintf("%s-pr%d-r%d", cfg.Name, pr.Number, d.Seq),
+		Kind:    task.KindResolve,
+		Repo:    cfg.Name,
+		BaseRef: pr.BaseRef,
+		Ticket: task.Ticket{Source: "github-pr", Key: strings.TrimPrefix(pr.HeadRef, publish.BranchPrefix),
+			URL: pr.URL, Title: pr.Title, Body: pr.Body},
+		Budget: task.Budget{AgentTimeout: task.Duration(20 * time.Minute)},
+		PR:     &task.PullRequest{Number: pr.Number, HeadRef: pr.HeadRef, HeadSHA: pr.HeadSHA, Round: d.Seq},
+	}
+	for i, th := range d.Threads {
+		tt := task.Thread{ID: fmt.Sprintf("T%d", i+1), NodeID: th.ID, CommentID: th.Root().DatabaseID, Path: th.Path, Line: th.Line}
+		for _, c := range th.Pending {
+			tt.Asks = append(tt.Asks, task.Ask{Author: c.Author, Body: c.Body})
+		}
+		t.PR.Threads = append(t.PR.Threads, tt)
+	}
+	return t
+}

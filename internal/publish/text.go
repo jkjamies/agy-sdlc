@@ -159,6 +159,18 @@ func Handoff(reason string, open []Open) string {
 	return b.String()
 }
 
+// TicketNote is a comment on a ticket: a lead line the framework wrote, and
+// a reason quoted as a code block, defused, and withheld if it looks like it
+// holds a credential.
+func TicketNote(lead, reason string) string {
+	var b strings.Builder
+	b.WriteString(defuse(oneLine(lead)) + "\n\n")
+	if reason != "" {
+		b.WriteString(codeBlock(scrub(reason)))
+	}
+	return b.String()
+}
+
 // CheckOutgoing refuses texts that look like they hold a credential.
 func CheckOutgoing(texts ...string) error {
 	var found []string

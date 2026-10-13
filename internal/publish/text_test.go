@@ -119,3 +119,13 @@ func TestCheckOutgoing(t *testing.T) {
 		t.Fatalf("CheckOutgoing() = %v", err)
 	}
 }
+
+func TestTicketNote(t *testing.T) {
+	got := TicketNote("The agent needs a person @someone", "blocked: fixes #3 "+leaked)
+	if strings.Contains(got, "@someone") || strings.Contains(got, leaked) || !strings.Contains(got, withheld) {
+		t.Fatalf("TicketNote() = %q", got)
+	}
+	if got := TicketNote("Opened the pull request", ""); strings.Contains(got, "```") {
+		t.Fatalf("an empty reason must add no block: %q", got)
+	}
+}
