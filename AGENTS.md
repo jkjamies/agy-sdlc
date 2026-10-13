@@ -1,0 +1,66 @@
+# agy-sdlc
+
+A repo-agnostic framework that turns a ticket into a pull request. Antigravity
+(`agy`) makes the change on a Mac, the target repo's own checks and a
+CodeRabbit review verify it, a GitHub App publishes it, and review threads on
+the pull request become fix rounds. One Go binary, `cmd/agy-worker`, with the
+commands `run`, `publish` and `resolve`.
+
+## Knowledge — start here
+
+**The framework's knowledge lives in the [`/okf`](okf/index.md) bundle**, in
+the Open Knowledge Format v0.2: markdown concepts with YAML frontmatter,
+cross-linked. Start at [`okf/index.md`](okf/index.md) and follow links; read
+only the concepts a task needs. Before touching the agent, the checks, git or
+anything that reaches GitHub, read [Security](okf/standards/security.md).
+
+Read a concept as a claim to verify, not as scripture. The conformance tests
+check structure and can't check truth. If a concept is wrong, correct it in
+the same commit and log a **Correction**
+([OKF format](okf/standards/okf-format.md)).
+
+Everything below holds even when the bundle is never opened. This file is
+loaded on its own; the bundle isn't.
+
+## The gate
+
+```sh
+gofmt -l .        # must print nothing
+go vet ./...
+go test ./...     # includes the bundle's conformance tests
+```
+
+CI runs exactly these on every pull request
+([CI](okf/tooling/ci-gates.md)). Run them before proposing a change.
+
+## Must obey
+
+- **Target repos never change.** Nothing about the framework, its loop or its
+  agent goes into a repo it works on. Everything it knows about a repo lives
+  in `config/repos/`.
+- **Untrusted text stays data.** Tickets, pull request text, review comments
+  and the agent's output are fenced in prompts, never passed to a shell, and
+  defused before anything is posted to GitHub. Start every process from an
+  argv list.
+- **The agent only edits.** It never holds a token or key, never runs git to
+  change anything, and nothing it reports is trusted. The worker reads the
+  tree. `run` never runs as a user that can read the App key, except on a
+  single-user pilot with `--shared-user`.
+- **Secrets are never printed, logged or committed.** Credential findings
+  name the rule, never the match. Mask `agy mcp list` output: it prints API
+  keys.
+- **Never merge or approve a pull request without the owner's go-ahead for
+  that pull request.** Never force-push or overwrite a branch, and never
+  weaken branch protection or required checks.
+- **Standard library only.** A new module dependency needs the owner's
+  agreement.
+- **Pin GitHub Actions to full commit SHAs**, with the version in a comment.
+- **`docs/agents/` stays out of git.** It holds the working brief and build
+  log, and is excluded locally; never reference it from code or the bundle.
+- **Knowledge moves with the change.** A change that alters how something
+  works updates its concept and [`okf/log.md`](okf/log.md) in the same commit.
+
+## Conventions
+
+Commit messages follow Conventional Commits (`feat:`, `fix:`, `ci:`, `docs:`)
+with a body that explains why. Match the surrounding history.

@@ -1,0 +1,30 @@
+---
+type: Platform-Package
+title: lock
+description: The locks that keep one run per task or pull request and one agent per machine.
+tags: [concurrency, locks]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/lock
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# lock
+
+`Acquire(dir, name)` takes an exclusive `flock` on `<dir>/<name>.lock` without
+waiting, and returns `ErrBusy` if another run holds it. The operating system
+drops the lock when the process exits, however it exits, so a crashed run
+never leaves a stale lock. Names are lowercased, to match macOS file systems,
+and must match `^[a-z0-9][a-z0-9._-]{0,127}$`.
+
+The locks live in `<state>/locks/`:
+
+| Lock | Held by | Why |
+|---|---|---|
+| `task-<id>` | `run`, `publish`, and `resolve` while it writes a task | one run per task, so a publish never reads a result mid-write |
+| `pr-<repo>-<n>` | `resolve` | one resolver run per pull request |
+| `agent` | `run`, for the whole loop | `agy`'s write permission covers the entire work root, so two agents at once could write into each other's checkouts |
+
+They are always taken in that order, pull request then task then agent, so
+they can't deadlock.

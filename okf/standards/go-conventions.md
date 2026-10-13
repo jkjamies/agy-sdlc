@@ -1,0 +1,90 @@
+---
+type: Standard
+title: Go conventions
+description: How the code is written and checked, from the standard-library-only rule and the gate to processes, files, errors and tests.
+tags: [go, conventions, testing, style]
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# Go conventions
+
+## The module
+
+`github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. One binary,
+`cmd/agy-worker`, built from packages under `internal/`. Repo configs live in
+`config/repos/`, example tasks in `examples/tasks/`, and this bundle in
+`okf/`.
+
+**Standard library only.** `go.mod` requires nothing, and a new dependency
+needs the owner's agreement. *Why:* the code handles credentials, untrusted
+text and a GitHub identity, and every dependency is attack surface and review
+cost. For the same reason repo configs and tasks are JSON rather than YAML,
+and the bundle's tests read frontmatter without a YAML library.
+
+## The gate
+
+```sh
+gofmt -l .        # prints nothing
+go vet ./...
+go test ./...
+```
+
+CI runs exactly these on every pull request ([CI](/tooling/ci-gates.md)). Run
+them before proposing a change.
+
+## Processes
+
+- Start every external program with `exec.CommandContext` and an argv list.
+  Never use a shell, so no untrusted text is ever parsed by one.
+- Wrap it with `proc.Group`, which puts it in its own process group and kills
+  the whole group on timeout. Call `proc.KillGroup` after it exits when it ran
+  code the agent wrote, such as a check that started a server.
+- Give it a scrubbed environment from `proc.CleanEnv` plus exactly what it
+  needs ([proc](/modules/proc.md)).
+- Every external call has a timeout.
+
+## Git
+
+The worker runs git only through [gitx](/modules/gitx.md), and the publisher
+only through its own runner in [publish](/modules/publish.md). Both pass the
+hardening flags described in [Security](/standards/security.md). Never run git
+in a checkout with its default configuration.
+
+## Files
+
+- Outputs others read, such as `result.json`, `change.patch` and
+  `published.json`, are written through a temporary file and a rename, so a
+  reader never sees half a file.
+- Files the framework writes are mode 600, and its directories 700.
+- Directory names derived from task IDs are lowercased, because macOS file
+  systems usually ignore case.
+
+## Errors
+
+- Wrap errors with what was being done: `fmt.Errorf("push %s: %w", ...)`.
+- Fail closed. An incomplete review counts as no review, an unknown severity
+  blocks, a stream the parser had to skip lines of can't be trusted, and a
+  missing check is a refusal rather than a pass.
+- Never put a secret in an error. Mask tokens in any output from git, and
+  report credential findings by rule name only.
+
+## Tests
+
+- Deterministic, and with no network. GitHub is an `httptest` server or a
+  fake, a remote is a local bare repo, and `agy` and CodeRabbit are scripted
+  fakes.
+- Use real git in temporary directories wherever behaviour depends on git.
+- A security property gets a test that would fail without it. A test that
+  reproduced a review finding stays, as the guard against it coming back.
+- Test names state the behaviour, for example
+  `TestPushNeverOverwritesABranch`.
+
+## Comments and commits
+
+- A package comment says what the package does and what it trusts. Other
+  comments explain why, not what.
+- Commit messages follow Conventional Commits, such as `feat:`, `fix:`,
+  `ci:` or `docs:`, with a body that explains the change.

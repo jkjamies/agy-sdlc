@@ -1,0 +1,96 @@
+---
+type: Workflow
+title: publish
+description: How a result reaches GitHub as the App, re-verified, pushed without overwriting, opened as a pull request or answered thread by thread, and resumed after a failure.
+tags: [publisher, github-app, pull-requests, push]
+resource: https://github.com/jkjamies/agy-sdlc/blob/main/cmd/agy-worker/publish.go
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# publish
+
+```sh
+agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json] [--config ...] [--state ...]
+```
+
+`publish` puts a task's result on GitHub as the GitHub App. It never touches
+the agent's checkout, and it takes nothing in `run`'s output on trust: the
+checks ran agent-written code as the worker's user, and that code could have
+rewritten the output after `run` ended.
+
+## What it does
+
+1. **Takes the task's lock** and reads `published.json`
+   ([the record](#the-record)).
+2. **Reads `result.json`,** which must be for this task. It then mints an
+   installation token for the one repo, with Contents, Pull requests and Issues
+   write ([githubapp](/modules/githubapp.md)).
+3. **Hands off a resolve task that needs a person.** The pull request is
+   labeled, assigned to the owner, and given a comment with the reason and the
+   agent's notes on every open thread. The command exits `2`.
+4. **Refuses** anything else that isn't `ready_for_pr`.
+5. **Builds the pull request's title and body** for a new task, and scans them
+   for credentials on every attempt.
+6. **Pushes, unless an earlier attempt already did:**
+   - **The patch** is read from the output directory by its base name only.
+   - **The parent:**
+     - A resolve task's change must have been made on the pull request's head.
+     - A new task's parent must be on the base branch, checked through
+       GitHub's compare API, so a doctored result can't bring in commits the
+       patch doesn't show.
+   - **The branch:**
+     - A fix goes to the pull request's branch.
+     - A new change goes to `agy/<ticket key>`, keeping the key's case
+       because Jira links branches by the uppercase key.
+   - **The commit message** is scanned for credentials, and the App's bot
+     user is looked up.
+   - **The push itself** is [Push](/modules/publish.md):
+     - a fresh clone of the parent, with the patch applied
+     - protected paths re-checked, and symlinks and submodules refused
+     - every changed file scanned for credentials
+     - one commit by the bot, pushed with a lease that refuses to overwrite
+       anything
+   - **The record:** the push is recorded at once.
+7. **A new task: opens the pull request** with the ticket key first in the
+   title, so Jira's GitHub integration links it, and requests the owner's
+   review.
+8. **A resolve task: answers the threads.**
+   - Each fixed thread gets the reply `Fixed in <sha>.` through the comment
+     that started it, using the comment ID from the task, never from the
+     result.
+   - Threads the agent didn't fix hand the pull request to the owner, with
+     its notes.
+
+## The pull request
+
+| Part | Holds |
+|---|---|
+| Title | `<KEY>: <ticket title>`, defused |
+| First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
+| What the agent says it did | its summary, in a code block |
+| How the worker verified it | the last round's checks, then the review's result, with any non-blocking findings in a collapsed list |
+| Footer | the task ID, rounds, reviews and tokens, and how review rounds work |
+
+All quoted text is defused ([publish package](/modules/publish.md)).
+
+## The record
+
+`published.json`, beside `result.json`, records the pull request, the branch,
+the commit, the files, the threads answered, whether the pull request was
+handed off, and the steps that failed.
+
+- **A step failed after the push:** say opening the pull request returned a
+  502. The record keeps the failure, and the next `publish` redoes only the
+  missing steps.
+- **Every step succeeded:** the record stops a second publish.
+- **A crash between the push and the record:** the retry's push meets the
+  lease, sees the branch already holds an identical commit (the same tree,
+  parent, author and message), and adopts it.
+
+## Exit codes
+
+`0` when published, `2` when handed to a person, `1` when a step failed or
+the result wasn't ready.

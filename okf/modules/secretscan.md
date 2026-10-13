@@ -1,0 +1,66 @@
+---
+type: Platform-Package
+title: secretscan
+description: The credential rules, how a credential counts as added, and why only rule names are ever reported.
+tags: [security, credentials, scanning]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/secretscan
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# secretscan
+
+An agent can read files outside its checkout, and the repo's checks run code
+it wrote, so a key could end up in the working tree or in the agent's own
+report. `internal/secretscan` finds credentials before they leave the machine.
+
+## Rules
+
+The rules are few and specific, so they rarely misfire on ordinary code:
+
+| Rule | Matches |
+|---|---|
+| private key | a whole PEM private-key block, and the header alone |
+| private key | the base64 body of an RSA, EC, Ed25519 or OpenSSH private key, header or not, to the end of the base64 run |
+| GitHub token | `ghp_`, `gho_`, `ghu_`, `ghs_` and `ghr_` tokens, and fine-grained `github_pat_` tokens |
+| Google API key | `AIza…` |
+| Google OAuth client secret | `GOCSPX-…` |
+| AWS access key | `AKIA…` and `ASIA…` |
+| Slack token | `xoxa-`, `xoxb-`, `xoxp-`, `xoxo-`, `xoxs-` and `xoxr-` |
+| Anthropic API key | `sk-ant-…` |
+| OpenAI API key | `sk-proj-…`, `sk-svcacct-…` and `sk-admin-…` |
+| Atlassian API token | `ATATT3…` |
+
+*Why whole blocks and bodies:* every RSA key has the same header line. A rule
+that matched only the header would let a real key hide behind a test fixture
+already in the file, and would miss a key pasted without its header. The body
+prefixes come from keys generated for the purpose, one per format.
+
+Tokens are matched anywhere, even glued to other characters, as in `x_ghs_…`.
+
+## API
+
+- `Added(before, after)` names the rules that match in `after` but not in
+  `before`. Matches are compared by sha256, so a credential a file already
+  held, such as a fixture, doesn't count against a change; a different one
+  added beside it does. Pass a nil `before` for a new file.
+- `Found(text)` names the rules that match anywhere in a text about to be
+  posted.
+
+Only rule names leave this package. A secret it finds is never printed,
+logged or returned.
+
+## Where it runs
+
+- **The worker** ([run](/workflows/run.md)):
+  - before the CodeRabbit review, comparing each changed file with its version
+    at the base;
+  - on every patch it is about to write, whatever the outcome.
+- **The publisher** ([publish package](/modules/publish.md)):
+  - on every staged file before the commit;
+  - on every text it posts.
+
+**Limit:** an encoded or split copy of a credential passes. Keeping the key
+out of the agent's reach is the real defence ([Security](/standards/security.md)).
