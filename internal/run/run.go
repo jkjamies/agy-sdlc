@@ -25,6 +25,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/proc"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
@@ -137,12 +138,19 @@ type runner struct {
 	p         Paths
 	repo      gitx.Repo
 	res       task.Result
-	protected map[string]string // fingerprints of protected files after setup
+	protected map[string]string  // fingerprints of protected files after setup
+	threads   []agy.ThreadReport // the agent's latest answers to a resolve task's threads
 	writeErr  error
 }
 
 func (r *runner) execute(ctx context.Context) task.Result {
-	if err := r.d.Clone(ctx, r.cfg.CloneURL, r.t.BaseRef, r.repo); err != nil {
+	// A resolve task works on the pull request's branch, from the commit its
+	// threads were read at.
+	branch := r.t.BaseRef
+	if r.t.PR != nil {
+		branch = r.t.PR.HeadRef
+	}
+	if err := r.d.Clone(ctx, r.cfg.CloneURL, branch, r.repo); err != nil {
 		return r.finish(task.Failed, "checkout: "+err.Error())
 	}
 	base, err := r.repo.HeadSHA(ctx)
@@ -150,6 +158,10 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		return r.finish(task.Failed, "read base commit: "+err.Error())
 	}
 	r.res.BaseSHA = base
+	if r.t.PR != nil && base != r.t.PR.HeadSHA {
+		return r.finish(task.Failed, fmt.Sprintf("%s is at %s, not at %s where its threads were read; read them again",
+			branch, short(base), short(r.t.PR.HeadSHA)))
+	}
 
 	for i, argv := range r.cfg.Setup {
 		if err := r.exec(ctx, argv, defaultCheckTimeout, fmt.Sprintf("setup-%d.log", i+1)); err != nil {
@@ -163,6 +175,9 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	}
 
 	prompt := Brief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
+	if r.t.Kind == task.KindResolve {
+		prompt = ResolveBrief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
+	}
 	conversation := ""
 	rounds := r.t.Budget.FixRounds() + 1
 	for n := 1; n <= rounds; n++ {
@@ -223,6 +238,9 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	if run.Report.Summary != "" {
 		r.res.AgentSummary = run.Report.Summary
 	}
+	if len(run.Report.Threads) > 0 {
+		r.threads = run.Report.Threads
+	}
 	if problem := run.Problem(); problem != "" {
 		round.Verdict = "agent run untrusted: " + problem
 		reason := round.Verdict
@@ -276,16 +294,31 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	}
 	// The checks just ran code the agent may have written. Anything it wrote
 	// into a protected path ends the task here.
-	if _, hits, err := r.inspect(ctx); err != nil {
+	changed, hits, err = r.inspect(ctx)
+	if err != nil {
 		round.Verdict = "could not read the working tree"
 		return "", stop(task.Failed, "read changes after checks: "+err.Error())
-	} else if len(hits) > 0 {
+	}
+	if len(hits) > 0 {
 		round.Verdict = "checks changed protected paths"
 		return "", stopWithPatch(task.NeedsHuman, "running the checks changed protected paths: "+strings.Join(hits, ", "))
 	}
 	if failed != nil {
 		round.Verdict = fmt.Sprintf("check %s failed", failed.Name)
-		return CheckFeedback(*failed, tail), nil
+		return r.followUp(CheckFeedback(*failed, tail)), nil
+	}
+
+	// The review sends the change to CodeRabbit, so this is the last point
+	// where a credential can be stopped from leaving the machine. The patch
+	// isn't written either, since it would hold the credential.
+	found, err := r.secrets(ctx, changed)
+	if err != nil {
+		round.Verdict = "could not scan the change"
+		return "", stop(task.Failed, "scan for credentials: "+err.Error())
+	}
+	if len(found) > 0 {
+		round.Verdict = "credential in the change"
+		return "", stop(task.NeedsHuman, "the change adds what looks like a credential, so it was not sent for review: "+strings.Join(found, "; "))
 	}
 
 	started = r.d.Now()
@@ -315,7 +348,77 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 		return "", stopWithPatch(task.ReadyForPR, "every check passed and the CodeRabbit review was clean")
 	}
 	round.Verdict = fmt.Sprintf("%d blocking findings", len(blocking))
-	return ReviewFeedback(blocking), nil
+	return r.followUp(ReviewFeedback(blocking)), nil
+}
+
+// followUp adds what every fix-round prompt of a resolve task needs.
+func (r *runner) followUp(prompt string) string {
+	if r.t.Kind == task.KindResolve {
+		return prompt + ThreadReminder
+	}
+	return prompt
+}
+
+// secrets lists the changed files that gained a credential, comparing each
+// file on disk with its version at base.
+func (r *runner) secrets(ctx context.Context, changed []string) ([]string, error) {
+	var found []string
+	for _, p := range changed {
+		after, ok, err := readTreeFile(r.p.Checkout, p)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		before, err := r.repo.Blob(ctx, r.res.BaseSHA, p)
+		if err != nil {
+			return nil, err
+		}
+		if rules := secretscan.Added(before, after); len(rules) > 0 {
+			found = append(found, p+" ("+strings.Join(rules, ", ")+")")
+		}
+	}
+	return found, nil
+}
+
+// readTreeFile reads a file in the checkout, or a symlink's target, without
+// following links. ok is false when nothing scannable is there.
+func readTreeFile(root, rel string) (b []byte, ok bool, err error) {
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	info, err := os.Lstat(abs)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(abs)
+		return []byte(target), err == nil, err
+	case info.Mode().IsRegular():
+		b, err := os.ReadFile(abs)
+		return b, err == nil, err
+	}
+	return nil, false, nil
+}
+
+// threadOutcomes pairs each of a resolve task's threads with the agent's
+// latest answer to it. A thread it never answered counts as not fixed.
+func (r *runner) threadOutcomes() []task.ThreadOutcome {
+	answers := map[string]agy.ThreadReport{}
+	for _, a := range r.threads {
+		answers[a.ID] = a
+	}
+	out := make([]task.ThreadOutcome, 0, len(r.t.PR.Threads))
+	for _, th := range r.t.PR.Threads {
+		a, ok := answers[th.ID]
+		o := task.ThreadOutcome{ID: th.ID, CommentID: th.CommentID, Fixed: ok && a.Fixed, Note: a.Note}
+		if !ok {
+			o.Note = "the agent did not answer this thread"
+		}
+		out = append(out, o)
+	}
+	return out
 }
 
 // inspect lists what changed against base and which of it is protected, by
@@ -434,6 +537,9 @@ func (r *runner) finishWithPatch(ctx context.Context, o task.Outcome, reason str
 
 func (r *runner) finish(o task.Outcome, reason string) task.Result {
 	r.res.Outcome, r.res.Reason, r.res.FinishedAt = o, reason, r.d.Now()
+	if r.t.PR != nil {
+		r.res.Threads = r.threadOutcomes()
+	}
 	b, err := json.MarshalIndent(r.res, "", "  ")
 	if err == nil {
 		err = writeAtomic(filepath.Join(r.p.Out, "result.json"), append(b, '\n'))
