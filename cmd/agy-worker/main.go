@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -64,9 +63,9 @@ func runCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	layout := run.Layout{Work: filepath.Clean(*workRoot), State: filepath.Clean(*stateRoot)}
-	if rel, err := filepath.Rel(layout.Work, layout.State); err == nil && !strings.HasPrefix(rel, "..") {
-		return 1, errors.New("--state must not be inside --work, where agy can write")
+	layout, err := run.NewLayout(*workRoot, *stateRoot)
+	if err != nil {
+		return 1, err
 	}
 	schemaDir := filepath.Join(layout.State, "schemas")
 	if err := os.MkdirAll(schemaDir, 0o700); err != nil {

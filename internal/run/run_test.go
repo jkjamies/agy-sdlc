@@ -397,3 +397,33 @@ func TestLayoutKeepsGitAndOutputsOutOfTheWorkTree(t *testing.T) {
 		t.Fatalf("paths = %+v", p)
 	}
 }
+
+func TestAgentCannotTuneTheReviewer(t *testing.T) {
+	// .coderabbit.yml isn't in this repo's protected list; it is protected anyway.
+	agent := &fakeAgent{t: t, steps: []step{{edit: both(write(".coderabbit.yml", "reviews:\n  path_filters: [\"!**\"]\n"), write("site.txt", "hello\n")), outcome: "done"}}}
+	res, _ := execute(t, agent, &fakeReviewer{results: []string{clean}}, checkScript{})
+	if res.Outcome != task.NeedsHuman || !strings.Contains(res.Reason, ".coderabbit.yml") || res.ReviewsUsed != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestNewLayoutFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	if _, err := NewLayout(filepath.Join(root, "w"), filepath.Join(root, "w", "state")); err == nil {
+		t.Fatal("a state root inside the work root must be refused")
+	}
+	if _, err := NewLayout(filepath.Join(root, "w2", "inner"), filepath.Join(root, "w2")); err == nil {
+		t.Fatal("a work root inside the state root must be refused")
+	}
+	// A symlink that leads back into the work root is caught too.
+	if err := os.Symlink(filepath.Join(root, "w"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewLayout(filepath.Join(root, "w"), filepath.Join(root, "link", "state")); err == nil {
+		t.Fatal("a state root reached through a symlink into the work root must be refused")
+	}
+	l, err := NewLayout(filepath.Join(root, "a"), filepath.Join(root, "b"))
+	if err != nil || !filepath.IsAbs(l.Work) || !filepath.IsAbs(l.State) {
+		t.Fatalf("NewLayout() = %+v, %v", l, err)
+	}
+}

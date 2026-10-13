@@ -42,3 +42,10 @@ func TestLoadRejectsUnsafeNames(t *testing.T) {
 		t.Fatal("a repo name with a path separator must be rejected")
 	}
 }
+
+func TestReviewerConfigIsAlwaysProtected(t *testing.T) {
+	c := Config{} // nothing configured
+	if got := c.Protected([]string{".coderabbit.yml", ".coderabbit.yaml", "src/x.ts"}); len(got) != 2 {
+		t.Fatalf("Protected() = %v; CodeRabbit's config files are protected in every repo", got)
+	}
+}

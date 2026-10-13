@@ -108,3 +108,15 @@ func TestRealStream(t *testing.T) {
 		t.Fatalf("Parse() = %+v", res)
 	}
 }
+
+// The policy check receives a normalized severity, so it can compare exactly.
+func TestSeverityIsNormalized(t *testing.T) {
+	res := Parse([]byte(`{"type":"finding","severity":"Major","fileName":"x"}` + "\n" + `{"type":"complete","status":"review_completed","findings":1}`))
+	exact := func(s string) bool { return s == "critical" || s == "major" }
+	if b := res.Blocking(exact); len(b) != 1 {
+		t.Fatalf("Blocking() = %v; \"Major\" must block under a lowercase policy", b)
+	}
+	if res.BySeverity()["major"] != 1 {
+		t.Fatalf("BySeverity() = %v", res.BySeverity())
+	}
+}

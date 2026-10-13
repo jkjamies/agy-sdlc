@@ -25,7 +25,7 @@ type Task struct {
 	ID      string `json:"id"`
 	Kind    Kind   `json:"kind"`
 	Repo    string `json:"repo"`     // key into the framework's repo config
-	BaseRef string `json:"base_ref"` // branch or commit the work starts from
+	BaseRef string `json:"base_ref"` // the branch the work starts from (a branch name, not a commit)
 	Ticket  Ticket `json:"ticket"`
 	Budget  Budget `json:"budget"`
 }

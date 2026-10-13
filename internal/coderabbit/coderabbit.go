@@ -164,7 +164,8 @@ var knownSeverities = map[string]bool{"critical": true, "major": true, "minor": 
 func (res Result) Blocking(blocks func(severity string) bool) []Finding {
 	var out []Finding
 	for _, f := range res.Findings {
-		if blocks(f.Severity) || !knownSeverities[strings.ToLower(f.Severity)] {
+		sev := normalize(f.Severity)
+		if blocks(sev) || !knownSeverities[sev] {
 			out = append(out, f)
 		}
 	}
@@ -175,10 +176,13 @@ func (res Result) Blocking(blocks func(severity string) bool) []Finding {
 func (res Result) BySeverity() map[string]int {
 	m := map[string]int{}
 	for _, f := range res.Findings {
-		m[f.Severity]++
+		m[normalize(f.Severity)]++
 	}
 	return m
 }
+
+// normalize makes "Major", " major" and "MAJOR" the same severity.
+func normalize(severity string) string { return strings.ToLower(strings.TrimSpace(severity)) }
 
 func truncate(s string, n int) string {
 	if len(s) <= n {

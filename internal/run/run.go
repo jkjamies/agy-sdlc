@@ -61,6 +61,33 @@ type Layout struct {
 	State string
 }
 
+// NewLayout makes both roots, resolves them to absolute real paths, and
+// refuses any arrangement where one is inside the other: agy may write the work
+// root, so the state root must be out of its reach. Any error fails closed.
+func NewLayout(work, state string) (Layout, error) {
+	var abs [2]string
+	for i, p := range []string{work, state} {
+		if p == "" {
+			return Layout{}, errors.New("work and state roots are required")
+		}
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			return Layout{}, err
+		}
+		a, err := filepath.Abs(p)
+		if err != nil {
+			return Layout{}, err
+		}
+		if abs[i], err = filepath.EvalSymlinks(a); err != nil {
+			return Layout{}, err
+		}
+	}
+	inside := func(a, b string) bool { return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) }
+	if inside(abs[1], abs[0]) || inside(abs[0], abs[1]) {
+		return Layout{}, fmt.Errorf("state root %s and work root %s must be separate: agy can write the work root", abs[1], abs[0])
+	}
+	return Layout{Work: abs[0], State: abs[1]}, nil
+}
+
 // Paths are one task's directories.
 type Paths struct {
 	Checkout string
@@ -131,7 +158,7 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	}
 	// Fingerprint protected paths after setup, straight off disk, so later
 	// changes are caught even where git can't see them.
-	if r.protected, err = snapshot(r.p.Checkout, r.cfg.ProtectedPaths); err != nil {
+	if r.protected, err = snapshot(r.p.Checkout, r.cfg.AllProtected()); err != nil {
 		return r.finish(task.Failed, "fingerprint protected paths: "+err.Error())
 	}
 
@@ -297,7 +324,7 @@ func (r *runner) inspect(ctx context.Context) (changed, protected []string, err 
 	if changed, err = r.repo.Changed(ctx, r.res.BaseSHA); err != nil {
 		return nil, nil, err
 	}
-	now, err := snapshot(r.p.Checkout, r.cfg.ProtectedPaths)
+	now, err := snapshot(r.p.Checkout, r.cfg.AllProtected())
 	if err != nil {
 		return nil, nil, err
 	}

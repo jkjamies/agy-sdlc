@@ -117,12 +117,22 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// AlwaysProtected are paths no agent may change in any repo: the CodeRabbit
+// CLI reads its config from the working tree, so an agent that could edit it
+// could tune the review of its own change.
+var AlwaysProtected = []string{".coderabbit.yaml", ".coderabbit.yml"}
+
+// AllProtected is the repo's protected paths plus AlwaysProtected.
+func (c Config) AllProtected() []string {
+	return append(append([]string{}, c.ProtectedPaths...), AlwaysProtected...)
+}
+
 // Protected reports which of the given repo-relative paths are protected.
 func (c Config) Protected(paths []string) []string {
 	var hits []string
 	for _, p := range paths {
 		p = filepath.ToSlash(strings.TrimPrefix(p, "./"))
-		for _, pattern := range c.ProtectedPaths {
+		for _, pattern := range c.AllProtected() {
 			if matchProtected(pattern, p) {
 				hits = append(hits, p)
 				break
