@@ -1,0 +1,56 @@
+package store
+
+import (
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/tickets"
+)
+
+func at(min int) time.Time { return time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC) }
+
+func TestRecordsRoundTripAndKeepTheirHistory(t *testing.T) {
+	d := Dir{Root: t.TempDir()}
+	r := Record{ID: "KW-12", Source: "jira", Ticket: tickets.Ticket{Key: "KW-12", Title: "x"}, Created: at(0)}
+	r.Move(Found, "assigned to the owner and labeled AGY", at(1))
+	r.Move(Queued, "handed to the worker", at(2))
+	if err := d.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	// IDs are case-insensitive on disk.
+	got, ok, err := d.Get("kw-12")
+	if err != nil || !ok || got.State != Queued || len(got.History) != 2 || got.History[1].From != Found || got.Reason != "handed to the worker" {
+		t.Fatalf("Get() = %+v, %v, %v", got, ok, err)
+	}
+	if _, ok, _ := d.Get("KW-13"); ok {
+		t.Fatal("found a record that was never written")
+	}
+}
+
+func TestListIsOldestFirst(t *testing.T) {
+	d := Dir{Root: t.TempDir()}
+	for i, id := range []string{"KW-3", "KW-1", "KW-2"} {
+		d.Put(Record{ID: id, Created: at([]int{3, 1, 2}[i])})
+	}
+	got, err := d.List()
+	if err != nil || len(got) != 3 || got[0].ID != "KW-1" || got[2].ID != "KW-3" {
+		t.Fatalf("List() = %+v, %v", got, err)
+	}
+}
+
+func TestRejectsIDsThatArentNames(t *testing.T) {
+	d := Dir{Root: t.TempDir()}
+	for _, bad := range []string{"../x", "a/b", "", ".hidden"} {
+		if err := d.Put(Record{ID: bad}); err == nil {
+			t.Errorf("Put(%q) was accepted", bad)
+		}
+	}
+}
+
+func TestFinalStates(t *testing.T) {
+	for s, final := range map[State]bool{Merged: true, Closed: true, Declined: true, Waiting: false, Published: false} {
+		if s.Final() != final {
+			t.Errorf("%s.Final() = %v", s, !final)
+		}
+	}
+}

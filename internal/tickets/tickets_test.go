@@ -1,0 +1,211 @@
+package tickets
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+var ctx = context.Background()
+
+// fakeGitHub answers GET with canned JSON per path and records every call.
+type fakeGitHub struct {
+	mu      sync.Mutex
+	answers map[string]string
+	calls   []string
+	bodies  []map[string]any
+}
+
+func (f *fakeGitHub) Do(_ context.Context, method, path string, body, out any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, method+" "+path)
+	m, _ := body.(map[string]any)
+	f.bodies = append(f.bodies, m)
+	if a, ok := f.answers[path]; ok && out != nil {
+		return json.Unmarshal([]byte(a), out)
+	}
+	return nil
+}
+
+func issue(n int, labels, assignees []string, extra string) string {
+	var ls, as []string
+	for _, l := range labels {
+		ls = append(ls, fmt.Sprintf(`{"name":%q}`, l))
+	}
+	for _, a := range assignees {
+		as = append(as, fmt.Sprintf(`{"login":%q}`, a))
+	}
+	return fmt.Sprintf(`{"number":%d,"title":"t%d","body":"b%d","html_url":"https://github.com/o/r/issues/%d","state":"open",
+	  "updated_at":"2026-10-13T12:00:00Z","labels":[%s],"assignees":[%s]%s}`, n, n, n, n, strings.Join(ls, ","), strings.Join(as, ","), extra)
+}
+
+func newGitHub(f *fakeGitHub) GitHub {
+	return GitHub{API: f, Owner: "o", Repository: "r", RepoConfig: "demo", Assignee: "jkjamies", Label: "AGY"}
+}
+
+func TestGitHubFindsQualifyingIssues(t *testing.T) {
+	list := "[" + strings.Join([]string{
+		issue(1, []string{"agy"}, []string{"jkjamies"}, ""),                            // the label in another case
+		issue(2, []string{"bug"}, []string{"jkjamies"}, ""),                            // no trigger label
+		issue(3, []string{"AGY"}, []string{"someone"}, ""),                             // someone else's
+		issue(4, []string{"AGY"}, []string{"jkjamies"}, `,"pull_request":{"url":"x"}`), // a pull request
+	}, ",") + "]"
+	f := &fakeGitHub{answers: map[string]string{"/repos/o/r/issues?assignee=jkjamies&page=1&per_page=100&state=open": list}}
+	got, err := newGitHub(f).Find(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Key != "o/r#1" || got[0].Repo != "demo" || got[0].Source != "github" || got[0].URL != "https://github.com/o/r/issues/1" {
+		t.Fatalf("Find() = %+v", got)
+	}
+}
+
+func TestGitHubPages(t *testing.T) {
+	var page1 []string
+	for n := 1; n <= ghPageSize; n++ {
+		page1 = append(page1, issue(n, []string{"AGY"}, []string{"jkjamies"}, ""))
+	}
+	f := &fakeGitHub{answers: map[string]string{
+		"/repos/o/r/issues?assignee=jkjamies&page=1&per_page=100&state=open": "[" + strings.Join(page1, ",") + "]",
+		"/repos/o/r/issues?assignee=jkjamies&page=2&per_page=100&state=open": "[" + issue(101, []string{"AGY"}, []string{"jkjamies"}, "") + "]",
+	}}
+	got, err := newGitHub(f).Find(ctx)
+	if err != nil || len(got) != 101 {
+		t.Fatalf("Find() = %d tickets, %v", len(got), err)
+	}
+}
+
+func TestGitHubGetCommentAndLink(t *testing.T) {
+	f := &fakeGitHub{answers: map[string]string{"/repos/o/r/issues/7": issue(7, []string{"AGY"}, []string{"jkjamies"}, "")}}
+	g := newGitHub(f)
+	if tk, ok, err := g.Get(ctx, "o/r#7"); err != nil || !ok || tk.Title != "t7" {
+		t.Fatalf("Get() = %+v, %v, %v", tk, ok, err)
+	}
+	if _, _, err := g.Get(ctx, "other/repo#7"); err == nil {
+		t.Fatal("a key for another repository must be refused")
+	}
+	if err := g.Link(ctx, "o/r#7", "KW-7: x", "https://github.com/o/r/pull/9"); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls[len(f.calls)-1] != "POST /repos/o/r/issues/7/comments" || !strings.Contains(f.bodies[len(f.bodies)-1]["body"].(string), "https://github.com/o/r/pull/9") {
+		t.Fatalf("calls = %v, body = %v", f.calls, f.bodies[len(f.bodies)-1])
+	}
+}
+
+// jiraServer serves canned search pages in order and records requests.
+type jiraServer struct {
+	mu       sync.Mutex
+	pages    []string
+	requests []string
+	auth     []string
+}
+
+func (j *jiraServer) start(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.requests = append(j.requests, r.Method+" "+r.URL.Path+" "+string(b))
+		j.auth = append(j.auth, r.Header.Get("Authorization"))
+		switch {
+		case r.URL.Path == "/rest/api/3/search/jql":
+			if len(j.pages) == 0 {
+				w.Write([]byte(`{"issues":[],"isLast":true}`))
+				return
+			}
+			w.Write([]byte(j.pages[0]))
+			j.pages = j.pages[1:]
+		case r.URL.Path == "/rest/api/3/issue/KW-404":
+			http.Error(w, `{"errorMessages":["Issue does not exist"]}`, http.StatusNotFound)
+		default:
+			w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func jiraIssueJSON(key, project string, labels []string, category string) string {
+	ls, _ := json.Marshal(labels)
+	return fmt.Sprintf(`{"key":%q,"fields":{"summary":"Fix %s","labels":%s,"updated":"2026-10-13T12:00:00.000-0600",
+	  "project":{"key":%q},"status":{"statusCategory":{"key":%q}},
+	  "description":{"type":"doc","version":1,"content":[
+	    {"type":"paragraph","content":[{"type":"text","text":"First line."},{"type":"hardBreak"},{"type":"text","text":"Second, see "},{"type":"inlineCard","attrs":{"url":"https://example.com/x"}}]},
+	    {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"one"}]}]},
+	                                   {"type":"listItem","content":[{"type":"paragraph","content":[{"type":"mention","attrs":{"text":"@Jason"}}]}]}]}]}}}`,
+		key, key, ls, project, category)
+}
+
+func newJira(url string) Jira {
+	return Jira{BaseURL: url, Auth: "Basic c2VjcmV0", Projects: map[string]string{"KW": "kodalitywasm"}, Label: "AGY"}
+}
+
+func TestJiraFindsQualifyingIssuesAcrossPages(t *testing.T) {
+	js := &jiraServer{pages: []string{
+		`{"issues":[` + jiraIssueJSON("KW-1", "KW", []string{"Agy"}, "indeterminate") + `,` +
+			jiraIssueJSON("KW-2", "KW", []string{"other"}, "new") + `,` +
+			jiraIssueJSON("ZZ-3", "ZZ", []string{"AGY"}, "new") + `],"nextPageToken":"p2"}`,
+		`{"issues":[` + jiraIssueJSON("KW-4", "KW", []string{"AGY"}, "new") + `],"isLast":true}`,
+	}}
+	srv := js.start(t)
+	got, err := newJira(srv.URL).Find(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Key != "KW-1" || got[1].Key != "KW-4" || got[0].Repo != "kodalitywasm" {
+		t.Fatalf("Find() = %+v", got)
+	}
+	want := "First line.\nSecond, see https://example.com/x\n\n- one\n- @Jason"
+	if got[0].Body != want {
+		t.Fatalf("body = %q, want %q", got[0].Body, want)
+	}
+	if got[0].URL != srv.URL+"/browse/KW-1" || !strings.Contains(js.requests[1], `"nextPageToken":"p2"`) {
+		t.Fatalf("url %q, second request %q", got[0].URL, js.requests[1])
+	}
+}
+
+func TestJiraStopsWhenATokenRepeats(t *testing.T) {
+	page := `{"issues":[],"nextPageToken":"same"}`
+	js := &jiraServer{pages: []string{page, page, page, page}}
+	srv := js.start(t)
+	if _, err := newJira(srv.URL).Find(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(js.requests) != 2 {
+		t.Fatalf("%d requests; a repeated token must end the search", len(js.requests))
+	}
+}
+
+func TestJiraCommentLinkAndErrors(t *testing.T) {
+	js := &jiraServer{}
+	srv := js.start(t)
+	j := newJira(srv.URL)
+	if err := j.Comment(ctx, "KW-1", "line one\nline two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Link(ctx, "KW-1", "KW-1: Fix", "https://github.com/o/r/pull/9"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(js.requests[0], `"text":"line two"`) || !strings.Contains(js.requests[1], `"globalId":"https://github.com/o/r/pull/9"`) {
+		t.Fatalf("requests = %v", js.requests)
+	}
+	if js.auth[0] != "Basic c2VjcmV0" {
+		t.Fatalf("auth = %q", js.auth[0])
+	}
+	for _, bad := range []string{"../../admin", "KW-1/../x", "kw-1"} {
+		if err := j.Comment(ctx, bad, "x"); err == nil {
+			t.Errorf("key %q was accepted", bad)
+		}
+	}
+	_, _, err := j.Get(ctx, "KW-404")
+	if err == nil || !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "c2VjcmV0") {
+		t.Fatalf("Get() error = %v", err)
+	}
+}

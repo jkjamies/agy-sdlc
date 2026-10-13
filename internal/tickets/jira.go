@@ -1,0 +1,251 @@
+package tickets
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Jira finds qualifying issues in Jira Cloud. Auth is the Authorization
+// header value: "Basic " plus base64 of email:api-token, for a token that
+// belongs to the owner, since the search asks for currentUser()'s issues.
+type Jira struct {
+	BaseURL  string            // such as https://company.atlassian.net
+	Auth     string            // the Authorization header; never logged
+	Projects map[string]string // Jira project key to the repo config its work belongs to
+	Label    string            // the trigger label, such as "AGY"
+	HTTP     *http.Client
+}
+
+func (j Jira) Name() string { return "jira" }
+
+// The issue search returns Jira's own JQL fields; only these are read.
+var jiraFields = []string{"summary", "description", "labels", "updated", "project", "status", "assignee"}
+
+type jiraIssue struct {
+	Key    string `json:"key"`
+	Fields struct {
+		Summary     string          `json:"summary"`
+		Description json.RawMessage `json:"description"` // Atlassian Document Format
+		Labels      []string        `json:"labels"`
+		Updated     string          `json:"updated"`
+		Project     struct {
+			Key string `json:"key"`
+		} `json:"project"`
+		Status struct {
+			StatusCategory struct {
+				Key string `json:"key"`
+			} `json:"statusCategory"`
+		} `json:"status"`
+	} `json:"fields"`
+}
+
+// maxJiraPages bounds a search: the token-based pagination has been seen to
+// hand back a token it already gave, and a loop must not run forever.
+const maxJiraPages = 20
+
+// Find lists the owner's open issues with the trigger label, in the
+// configured projects. The label and project are matched here, not in the
+// JQL, so case doesn't matter and the query needs no escaping.
+func (j Jira) Find(ctx context.Context) ([]Ticket, error) {
+	var out []Ticket
+	seen := map[string]bool{}
+	token := ""
+	for page := 0; page < maxJiraPages; page++ {
+		body := map[string]any{
+			"jql":        "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+			"fields":     jiraFields,
+			"maxResults": 50,
+		}
+		if token != "" {
+			body["nextPageToken"] = token
+		}
+		var resp struct {
+			Issues        []jiraIssue `json:"issues"`
+			NextPageToken string      `json:"nextPageToken"`
+			IsLast        bool        `json:"isLast"`
+		}
+		if err := j.do(ctx, "POST", "/rest/api/3/search/jql", body, &resp); err != nil {
+			return nil, fmt.Errorf("search Jira: %w", err)
+		}
+		for _, is := range resp.Issues {
+			if t, ok := j.qualify(is); ok {
+				out = append(out, t)
+			}
+		}
+		if resp.IsLast || resp.NextPageToken == "" || seen[resp.NextPageToken] {
+			return out, nil
+		}
+		seen[resp.NextPageToken] = true
+		token = resp.NextPageToken
+	}
+	return out, fmt.Errorf("search Jira: still more results after %d pages", maxJiraPages)
+}
+
+var jiraKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,19}-[0-9]{1,9}$`)
+
+// Get reads one issue by its key.
+func (j Jira) Get(ctx context.Context, key string) (Ticket, bool, error) {
+	if !jiraKey.MatchString(key) {
+		return Ticket{}, false, fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	var is jiraIssue
+	path := "/rest/api/3/issue/" + key + "?fields=" + url.QueryEscape(strings.Join(jiraFields, ","))
+	if err := j.do(ctx, "GET", path, nil, &is); err != nil {
+		return Ticket{}, false, fmt.Errorf("read %s: %w", key, err)
+	}
+	t, ok := j.qualify(is)
+	return t, ok, nil
+}
+
+// Comment posts text on the issue as plain paragraphs.
+func (j Jira) Comment(ctx context.Context, key, text string) error {
+	if !jiraKey.MatchString(key) {
+		return fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	return j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/comment", map[string]any{"body": adfDoc(text)}, nil)
+}
+
+// Link adds the pull request as a remote link. The link's global ID is its
+// URL, so adding it twice updates it rather than adding a second one.
+func (j Jira) Link(ctx context.Context, key, title, link string) error {
+	if !jiraKey.MatchString(key) {
+		return fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	body := map[string]any{"globalId": link, "object": map[string]any{"url": link, "title": title}}
+	return j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/remotelink", body, nil)
+}
+
+func (j Jira) qualify(is jiraIssue) (Ticket, bool) {
+	repo, ok := j.Projects[is.Fields.Project.Key]
+	if !ok || !jiraKey.MatchString(is.Key) || is.Fields.Status.StatusCategory.Key == "done" || !hasLabel(is.Fields.Labels, j.Label) {
+		return Ticket{}, false
+	}
+	updated, _ := time.Parse("2006-01-02T15:04:05.000-0700", is.Fields.Updated)
+	return Ticket{
+		Source: "jira", Key: is.Key, URL: strings.TrimSuffix(j.BaseURL, "/") + "/browse/" + is.Key,
+		Title: is.Fields.Summary, Body: adfText(is.Fields.Description), Repo: repo,
+		Labels: is.Fields.Labels, Updated: updated,
+	}, true
+}
+
+// do sends one request. Errors carry the status and the start of the body,
+// never the Authorization header.
+func (j Jira) do(ctx context.Context, method, path string, body, out any) error {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(j.BaseURL, "/")+path, r)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", j.Auth)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	hc := j.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 60 * time.Second}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		msg := string(b)
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return fmt.Errorf("Jira %s %s: %d: %s", method, strings.SplitN(path, "?", 2)[0], resp.StatusCode, msg)
+	}
+	if out != nil && len(b) > 0 {
+		return json.Unmarshal(b, out)
+	}
+	return nil
+}
+
+// adfText flattens an Atlassian Document Format value to plain text: blocks
+// on their own lines, list items with a dash, and mentions and links by
+// their text. Anything it doesn't recognize contributes its children.
+func adfText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var root adfNode
+	if json.Unmarshal(raw, &root) != nil {
+		return ""
+	}
+	var b strings.Builder
+	root.write(&b)
+	return strings.TrimSpace(regexp.MustCompile(`\n{3,}`).ReplaceAllString(b.String(), "\n\n"))
+}
+
+type adfNode struct {
+	Type    string    `json:"type"`
+	Text    string    `json:"text"`
+	Content []adfNode `json:"content"`
+	Attrs   struct {
+		Text string `json:"text"`
+		URL  string `json:"url"`
+	} `json:"attrs"`
+}
+
+func (n adfNode) write(b *strings.Builder) {
+	switch n.Type {
+	case "text":
+		b.WriteString(n.Text)
+		return
+	case "hardBreak":
+		b.WriteString("\n")
+		return
+	case "mention", "emoji":
+		b.WriteString(n.Attrs.Text)
+		return
+	case "inlineCard", "blockCard":
+		b.WriteString(n.Attrs.URL)
+		return
+	case "listItem":
+		b.WriteString("- ")
+	case "bulletList", "orderedList", "table":
+		// A blank line sets a list or table off from the text before it.
+		b.WriteString("\n")
+	}
+	for _, c := range n.Content {
+		c.write(b)
+	}
+	switch n.Type {
+	case "paragraph", "heading", "codeBlock", "blockquote", "rule":
+		b.WriteString("\n")
+	}
+}
+
+// adfDoc wraps plain text as an ADF document, one paragraph per line.
+func adfDoc(text string) map[string]any {
+	var paras []map[string]any
+	for _, line := range strings.Split(text, "\n") {
+		p := map[string]any{"type": "paragraph"}
+		if line != "" {
+			p["content"] = []map[string]any{{"type": "text", "text": line}}
+		}
+		paras = append(paras, p)
+	}
+	return map[string]any{"type": "doc", "version": 1, "content": paras}
+}

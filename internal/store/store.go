@@ -1,0 +1,179 @@
+// Package store is the orchestrator's task table: one record per piece of
+// work, from the ticket that started it to the pull request that ends it.
+// Every state change is kept with its reason, so a record explains itself.
+// The local table is a directory with one JSON file per record, each
+// written atomically; the cloud table is Firestore.
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/task"
+	"github.com/jkjamies/agy-sdlc/internal/tickets"
+)
+
+// State is where a piece of work is.
+type State string
+
+const (
+	Found     State = "found"     // a qualifying ticket, not started
+	Triaged   State = "triaged"   // judged workable, with a kind of work and a risk
+	Planned   State = "planned"   // a plan for the change exists
+	Approval  State = "approval"  // waiting for the owner to approve the plan
+	Queued    State = "queued"    // handed to the worker
+	Verified  State = "verified"  // the worker's change is ready to publish
+	Published State = "published" // the pull request is open
+	Fixing    State = "fixing"    // a fix round is with the worker
+	Waiting   State = "waiting"   // handed to a person; nothing runs until they act
+	Declined  State = "declined"  // judged not workable, with a note on the ticket
+	Merged    State = "merged"    // the pull request merged
+	Closed    State = "closed"    // the pull request or the ticket closed without a merge
+)
+
+// Final reports whether no further work happens in s.
+func (s State) Final() bool { return s == Declined || s == Merged || s == Closed }
+
+// Record is one piece of work.
+type Record struct {
+	ID     string         `json:"id"`
+	State  State          `json:"state"`
+	Source string         `json:"source"` // the ticket source's name
+	Ticket tickets.Ticket `json:"ticket"`
+	// Kind, Risk and Plan come from triage and planning.
+	Kind string `json:"kind,omitempty"`
+	Risk string `json:"risk,omitempty"`
+	Plan string `json:"plan,omitempty"`
+	// Task is the task last handed to the worker; Attempts counts how often
+	// it was handed over.
+	Task     task.Task `json:"task"`
+	Attempts int       `json:"attempts"`
+	PR       int       `json:"pr,omitempty"`
+	PRURL    string    `json:"pr_url,omitempty"`
+	Linked   bool      `json:"linked,omitempty"` // the pull request is linked on the ticket
+	// Tokens is what the work has cost so far, against its budget.
+	Tokens  int64     `json:"tokens"`
+	Reason  string    `json:"reason,omitempty"` // why it is in its state
+	History []Event   `json:"history"`
+	Created time.Time `json:"created"`
+	Updated time.Time `json:"updated"`
+}
+
+// Event is one state change.
+type Event struct {
+	At   time.Time `json:"at"`
+	From State     `json:"from,omitempty"`
+	To   State     `json:"to"`
+	Why  string    `json:"why"`
+}
+
+// Move changes the record's state and records why.
+func (r *Record) Move(to State, why string, now time.Time) {
+	r.History = append(r.History, Event{At: now, From: r.State, To: to, Why: why})
+	r.State, r.Reason, r.Updated = to, why, now
+}
+
+// Dir is a task table in a directory.
+type Dir struct {
+	Root string
+}
+
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func (d Dir) path(id string) (string, error) {
+	if !idPattern.MatchString(id) {
+		return "", fmt.Errorf("record ID %q must match %s", id, idPattern)
+	}
+	if err := os.MkdirAll(d.Root, 0o700); err != nil {
+		return "", err
+	}
+	// Lowercased, like every name the framework puts on disk: macOS file
+	// systems usually ignore case.
+	return filepath.Join(d.Root, strings.ToLower(id)+".json"), nil
+}
+
+// Get reads a record. ok is false when there is none.
+func (d Dir) Get(id string) (Record, bool, error) {
+	p, err := d.path(id)
+	if err != nil {
+		return Record{}, false, err
+	}
+	b, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Record{}, false, nil
+	}
+	if err != nil {
+		return Record{}, false, err
+	}
+	var r Record
+	if err := json.Unmarshal(b, &r); err != nil {
+		return Record{}, false, fmt.Errorf("record %s: %w", id, err)
+	}
+	return r, true, nil
+}
+
+// Put writes a record whole, through a temporary file and a rename.
+func (d Dir) Put(r Record) error {
+	p, err := d.path(r.ID)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(d.Root, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(append(b, '\n'))
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp, 0o600)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, p)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
+}
+
+// List returns every record, oldest first.
+func (d Dir) List() ([]Record, error) {
+	entries, err := os.ReadDir(d.Root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Record
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		r, ok, err := d.Get(strings.TrimSuffix(name, ".json"))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.Before(out[j].Created) })
+	return out, nil
+}
