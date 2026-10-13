@@ -5,23 +5,25 @@
 package run
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/agy"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/proc"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
@@ -31,34 +33,49 @@ type Agent interface {
 	Run(ctx context.Context, dir, prompt, conversationID string) (agy.Run, error)
 }
 
-// Reviewer reviews the working tree against a base commit.
+// Reviewer reviews the working tree against a base commit. env points it at
+// the checkout's trusted git directory.
 type Reviewer interface {
-	Review(ctx context.Context, dir, baseSHA string) (coderabbit.Result, error)
+	Review(ctx context.Context, dir, baseSHA string, env ...string) (coderabbit.Result, error)
 }
 
 // Deps are the effects the loop needs. Tests replace them.
 type Deps struct {
 	Agent    Agent
 	Reviewer Reviewer
-	Clone    func(ctx context.Context, url, branch, dir string) error
-	HeadSHA  func(ctx context.Context, dir string) (string, error)
-	Changed  func(ctx context.Context, dir string) ([]string, error)
-	Patch    func(ctx context.Context, dir, base string) ([]byte, []string, error)
+	Clone    func(ctx context.Context, url, branch string, repo gitx.Repo) error
 	Exec     func(ctx context.Context, dir string, env, argv []string, log io.Writer) error
 	Now      func() time.Time
 }
 
 // DefaultDeps wires the real git, process and clock implementations.
 func DefaultDeps(agent Agent, reviewer Reviewer) Deps {
-	return Deps{
-		Agent:    agent,
-		Reviewer: reviewer,
-		Clone:    gitx.Clone,
-		HeadSHA:  gitx.HeadSHA,
-		Changed:  gitx.Changed,
-		Patch:    gitx.Patch,
-		Exec:     execCommand,
-		Now:      time.Now,
+	return Deps{Agent: agent, Reviewer: reviewer, Clone: gitx.Clone, Exec: execCommand, Now: time.Now}
+}
+
+// Layout says where a task's files go. Work holds only checkouts, which agy is
+// allowed to write. State holds each checkout's git directory and the task's
+// outputs, which agy must not be able to write.
+type Layout struct {
+	Work  string
+	State string
+}
+
+// Paths are one task's directories.
+type Paths struct {
+	Checkout string
+	GitDir   string
+	Out      string
+}
+
+// For returns the directories for a task ID. Names are lowercased because
+// macOS file systems are usually case-insensitive.
+func (l Layout) For(id string) Paths {
+	name := strings.ToLower(id)
+	return Paths{
+		Checkout: filepath.Join(l.Work, name),
+		GitDir:   filepath.Join(l.State, name, "git"),
+		Out:      filepath.Join(l.State, name, "out"),
 	}
 }
 
@@ -67,38 +84,41 @@ const (
 	logTailBytes        = 8 * 1024
 )
 
-// Execute runs t in <workRoot>/<t.ID>, writes result.json, the patch and the
-// logs to <workRoot>/<t.ID>/out, and returns the result.
-func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, workRoot string, d Deps) task.Result {
-	r := &runner{t: t, cfg: cfg, d: d}
+// Execute runs t and writes result.json, the patch and the logs to its output
+// directory. The error is non-nil only if result.json could not be written.
+func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout Layout, d Deps) (task.Result, error) {
+	p := layout.For(t.ID)
+	r := &runner{t: t, cfg: cfg, d: d, p: p, repo: gitx.Repo{GitDir: p.GitDir, WorkTree: p.Checkout}}
 	r.res = task.Result{TaskID: t.ID, StartedAt: d.Now()}
-	taskDir := filepath.Join(workRoot, t.ID)
-	r.out = filepath.Join(taskDir, "out")
-	r.checkout = filepath.Join(taskDir, "repo")
 
-	if err := os.RemoveAll(taskDir); err != nil {
-		return r.finish(task.Failed, "clear work directory: "+err.Error())
+	for _, dir := range []string{p.Checkout, filepath.Dir(p.GitDir)} {
+		if err := os.RemoveAll(dir); err != nil {
+			return r.finish(task.Failed, "clear old task files: "+err.Error()), r.writeErr
+		}
 	}
-	if err := os.MkdirAll(filepath.Join(r.out, "logs"), 0o700); err != nil {
-		return r.finish(task.Failed, "create work directory: "+err.Error())
+	if err := os.MkdirAll(filepath.Join(p.Out, "logs"), 0o700); err != nil {
+		return r.finish(task.Failed, "create output directory: "+err.Error()), r.writeErr
 	}
-	return r.execute(ctx)
+	res := r.execute(ctx)
+	return res, r.writeErr
 }
 
 type runner struct {
-	t        task.Task
-	cfg      repoconfig.Config
-	d        Deps
-	res      task.Result
-	out      string
-	checkout string
+	t         task.Task
+	cfg       repoconfig.Config
+	d         Deps
+	p         Paths
+	repo      gitx.Repo
+	res       task.Result
+	protected map[string]string // fingerprints of protected files after setup
+	writeErr  error
 }
 
 func (r *runner) execute(ctx context.Context) task.Result {
-	if err := r.d.Clone(ctx, r.cfg.CloneURL, r.t.BaseRef, r.checkout); err != nil {
+	if err := r.d.Clone(ctx, r.cfg.CloneURL, r.t.BaseRef, r.repo); err != nil {
 		return r.finish(task.Failed, "checkout: "+err.Error())
 	}
-	base, err := r.d.HeadSHA(ctx, r.checkout)
+	base, err := r.repo.HeadSHA(ctx)
 	if err != nil {
 		return r.finish(task.Failed, "read base commit: "+err.Error())
 	}
@@ -109,14 +129,22 @@ func (r *runner) execute(ctx context.Context) task.Result {
 			return r.finish(task.Failed, fmt.Sprintf("setup `%s`: %v", strings.Join(argv, " "), err))
 		}
 	}
+	// Fingerprint protected paths after setup, straight off disk, so later
+	// changes are caught even where git can't see them.
+	if r.protected, err = snapshot(r.p.Checkout, r.cfg.ProtectedPaths); err != nil {
+		return r.finish(task.Failed, "fingerprint protected paths: "+err.Error())
+	}
 
-	prompt := Brief(r.t, r.cfg, r.checkout, r.instructionFiles())
+	prompt := Brief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
 	conversation := ""
-	rounds := r.t.Budget.MaxFixRounds + 1
+	rounds := r.t.Budget.FixRounds() + 1
 	for n := 1; n <= rounds; n++ {
 		round := task.Round{N: n}
 		next, end := r.round(ctx, &round, prompt, &conversation)
 		r.res.Rounds = append(r.res.Rounds, round)
+		if ctx.Err() != nil {
+			return r.finish(task.Failed, "canceled: "+ctx.Err().Error())
+		}
 		if end != nil {
 			if end.withPatch {
 				return r.finishWithPatch(ctx, end.outcome, end.reason)
@@ -126,7 +154,7 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		prompt = next
 	}
 	return r.finishWithPatch(ctx, task.NeedsHuman,
-		fmt.Sprintf("the change still failed verification after %d fix rounds", r.t.Budget.MaxFixRounds))
+		fmt.Sprintf("the change still failed verification after %d fix rounds", r.t.Budget.FixRounds()))
 }
 
 // ending is how a round ended the task. withPatch packages the working tree
@@ -148,7 +176,7 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	// Keep exactly what the agent was told, for audit and debugging.
 	r.writeLog(fmt.Sprintf("prompt-%d.txt", round.N), []byte(prompt))
 	started := r.d.Now()
-	run, err := r.d.Agent.Run(ctx, r.checkout, prompt, *conversation)
+	run, err := r.d.Agent.Run(ctx, r.p.Checkout, prompt, *conversation)
 	round.AgentSeconds = r.d.Now().Sub(started).Seconds()
 	r.writeLog(fmt.Sprintf("agent-%d.json", round.N), run.Stdout)
 	r.writeLog(fmt.Sprintf("agent-%d.stderr.log", round.N), []byte(run.Stderr))
@@ -179,13 +207,24 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 		return "", stop(task.Failed, reason)
 	}
 
-	changed, err := r.d.Changed(ctx, r.checkout)
+	// The agent's git is read-only, so HEAD must not have moved. If it did,
+	// the agent committed or switched branches, and the run can't be trusted.
+	head, err := r.repo.HeadSHA(ctx)
+	if err != nil {
+		round.Verdict = "could not read HEAD"
+		return "", stop(task.Failed, "read HEAD: "+err.Error())
+	}
+	if head != r.res.BaseSHA {
+		round.Verdict = "agent moved HEAD"
+		return "", stopWithPatch(task.NeedsHuman, "the agent moved HEAD from "+short(r.res.BaseSHA)+" to "+short(head)+"; it must not commit or switch branches")
+	}
+	changed, hits, err := r.inspect(ctx)
 	if err != nil {
 		round.Verdict = "could not read the working tree"
 		return "", stop(task.Failed, "read changes: "+err.Error())
 	}
 	round.FilesChanged = changed
-	if hits := r.cfg.Protected(changed); len(hits) > 0 {
+	if len(hits) > 0 {
 		round.Verdict = "changed protected paths"
 		return "", stopWithPatch(task.NeedsHuman, "the agent changed protected paths: "+strings.Join(hits, ", "))
 	}
@@ -204,13 +243,26 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 		return "", stop(task.NeedsHuman, "the agent finished without changing anything")
 	}
 
-	if failed, tail := r.checks(ctx, round); failed != nil {
+	failed, tail := r.checks(ctx, round)
+	if ctx.Err() != nil {
+		return "", nil // the caller reports the cancellation
+	}
+	// The checks just ran code the agent may have written. Anything it wrote
+	// into a protected path ends the task here.
+	if _, hits, err := r.inspect(ctx); err != nil {
+		round.Verdict = "could not read the working tree"
+		return "", stop(task.Failed, "read changes after checks: "+err.Error())
+	} else if len(hits) > 0 {
+		round.Verdict = "checks changed protected paths"
+		return "", stopWithPatch(task.NeedsHuman, "running the checks changed protected paths: "+strings.Join(hits, ", "))
+	}
+	if failed != nil {
 		round.Verdict = fmt.Sprintf("check %s failed", failed.Name)
 		return CheckFeedback(*failed, tail), nil
 	}
 
 	started = r.d.Now()
-	review, err := r.d.Reviewer.Review(ctx, r.checkout, r.res.BaseSHA)
+	review, err := r.d.Reviewer.Review(ctx, r.p.Checkout, r.res.BaseSHA, r.repo.Env()...)
 	r.res.ReviewsUsed++
 	logName := fmt.Sprintf("review-%d.ndjson", round.N)
 	r.writeLog(logName, review.Raw)
@@ -239,6 +291,27 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	return ReviewFeedback(blocking), nil
 }
 
+// inspect lists what changed against base and which of it is protected, by
+// git and by the on-disk fingerprints together.
+func (r *runner) inspect(ctx context.Context) (changed, protected []string, err error) {
+	if changed, err = r.repo.Changed(ctx, r.res.BaseSHA); err != nil {
+		return nil, nil, err
+	}
+	now, err := snapshot(r.p.Checkout, r.cfg.ProtectedPaths)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := map[string]bool{}
+	for _, p := range append(r.cfg.Protected(changed), differences(r.protected, now)...) {
+		if !seen[p] {
+			seen[p] = true
+			protected = append(protected, p)
+		}
+	}
+	sort.Strings(protected)
+	return changed, protected, nil
+}
+
 // checks runs the repo checks in order and stops at the first failure.
 func (r *runner) checks(ctx context.Context, round *task.Round) (*repoconfig.Check, string) {
 	for _, ch := range r.cfg.Checks {
@@ -260,19 +333,22 @@ func (r *runner) checks(ctx context.Context, round *task.Round) (*repoconfig.Che
 	return nil, ""
 }
 
+// exec runs a setup command or a check with a scrubbed environment, pointed
+// at the trusted git directory.
 func (r *runner) exec(ctx context.Context, argv []string, timeout time.Duration, logName string) error {
-	f, err := os.OpenFile(filepath.Join(r.out, "logs", logName), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(filepath.Join(r.p.Out, "logs", logName), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return r.d.Exec(ctx, r.checkout, envList(r.cfg.Env), argv, f)
+	env := proc.CleanEnv(append(envList(r.cfg.Env), r.repo.Env()...)...)
+	return r.d.Exec(ctx, r.p.Checkout, env, argv, f)
 }
 
 func (r *runner) tail(logName string) string {
-	b, err := os.ReadFile(filepath.Join(r.out, "logs", logName))
+	b, err := os.ReadFile(filepath.Join(r.p.Out, "logs", logName))
 	if err != nil {
 		return "(log unavailable)"
 	}
@@ -285,7 +361,7 @@ func (r *runner) tail(logName string) string {
 func (r *runner) instructionFiles() []string {
 	var present []string
 	for _, f := range r.cfg.InstructionFiles {
-		if _, err := os.Stat(filepath.Join(r.checkout, f)); err == nil {
+		if info, err := os.Lstat(filepath.Join(r.p.Checkout, f)); err == nil && info.Mode().IsRegular() {
 			present = append(present, f)
 		}
 	}
@@ -293,13 +369,16 @@ func (r *runner) instructionFiles() []string {
 }
 
 func (r *runner) writeLog(name string, b []byte) {
-	_ = os.WriteFile(filepath.Join(r.out, "logs", name), b, 0o600)
+	_ = os.WriteFile(filepath.Join(r.p.Out, "logs", name), b, 0o600)
 }
 
 // finishWithPatch packages the working tree as change.patch before finishing,
 // so a person can inspect what the agent did whatever the outcome.
 func (r *runner) finishWithPatch(ctx context.Context, o task.Outcome, reason string) task.Result {
-	patch, files, err := r.d.Patch(ctx, r.checkout, r.res.BaseSHA)
+	if ctx.Err() != nil {
+		return r.finish(task.Failed, "canceled: "+ctx.Err().Error())
+	}
+	patch, files, err := r.repo.Patch(ctx, r.res.BaseSHA)
 	switch {
 	case err != nil:
 		reason += "; packaging the patch failed: " + err.Error()
@@ -309,7 +388,11 @@ func (r *runner) finishWithPatch(ctx context.Context, o task.Outcome, reason str
 	case len(patch) == 0 && o == task.ReadyForPR:
 		o, reason = task.Failed, "the verified change produced an empty patch"
 	case len(patch) > 0:
-		if werr := os.WriteFile(filepath.Join(r.out, "change.patch"), patch, 0o600); werr != nil {
+		// The patch is what gets published, so check it last of all.
+		if hits := r.cfg.Protected(files); len(hits) > 0 && o == task.ReadyForPR {
+			o, reason = task.NeedsHuman, "the patch touches protected paths: "+strings.Join(hits, ", ")
+		}
+		if werr := writeAtomic(filepath.Join(r.p.Out, "change.patch"), patch); werr != nil {
 			reason += "; writing the patch failed: " + werr.Error()
 			if o == task.ReadyForPR {
 				o = task.Failed
@@ -324,10 +407,129 @@ func (r *runner) finishWithPatch(ctx context.Context, o task.Outcome, reason str
 
 func (r *runner) finish(o task.Outcome, reason string) task.Result {
 	r.res.Outcome, r.res.Reason, r.res.FinishedAt = o, reason, r.d.Now()
-	if b, err := json.MarshalIndent(r.res, "", "  "); err == nil {
-		_ = os.WriteFile(filepath.Join(r.out, "result.json"), append(b, '\n'), 0o600)
+	b, err := json.MarshalIndent(r.res, "", "  ")
+	if err == nil {
+		err = writeAtomic(filepath.Join(r.p.Out, "result.json"), append(b, '\n'))
 	}
+	r.writeErr = err
 	return r.res
+}
+
+// writeAtomic writes through a temporary file and a rename, so a reader never
+// sees a half-written result.
+func writeAtomic(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(b)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp, 0o600)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
+}
+
+// snapshot fingerprints every file under the protected directories, and each
+// protected file, straight off disk. Git alone can't be trusted for this: an
+// agent can hide a file from it with a .gitignore. "**/name" patterns are left
+// to the git-based check and the final check on the patch.
+func snapshot(root string, patterns []string) (map[string]string, error) {
+	fp := map[string]string{}
+	add := func(abs string) error {
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		info, err := os.Lstat(abs)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(abs)
+			if err != nil {
+				return err
+			}
+			fp[rel] = "link:" + target
+		case info.Mode().IsRegular():
+			b, err := os.ReadFile(abs)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(b)
+			fp[rel] = "file:" + hex.EncodeToString(sum[:])
+		default:
+			fp[rel] = "other:" + info.Mode().String()
+		}
+		return nil
+	}
+	for _, pattern := range patterns {
+		if strings.HasPrefix(pattern, "**/") {
+			continue
+		}
+		abs := filepath.Join(root, filepath.FromSlash(strings.TrimSuffix(pattern, "/")))
+		info, err := os.Lstat(abs)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			if err := add(abs); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		err = filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			return add(path)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return fp, nil
+}
+
+// differences lists the paths that were added, removed or changed.
+func differences(before, after map[string]string) []string {
+	var out []string
+	for p, v := range after {
+		if before[p] != v {
+			out = append(out, p)
+		}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func short(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
 }
 
 func envList(m map[string]string) []string {
@@ -343,22 +545,22 @@ func envList(m map[string]string) []string {
 	return env
 }
 
-// execCommand runs argv without a shell, in its own process group, so a
-// timeout also stops anything it started, such as a preview server.
+// execCommand runs argv without a shell, in its own process group. A timeout
+// kills the whole group, and so does a normal exit, so nothing a check started
+// (a preview server, say) outlives it.
 func execCommand(ctx context.Context, dir string, env, argv []string, log io.Writer) error {
 	if len(argv) == 0 {
 		return errors.New("empty command")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = append(cmd.Environ(), env...)
-	var buf bytes.Buffer
+	cmd.Env = env
 	if log == nil {
-		log = &buf
+		log = io.Discard
 	}
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 10 * time.Second
-	return cmd.Run()
+	proc.Group(cmd, 10*time.Second)
+	err := cmd.Run()
+	proc.KillGroup(cmd)
+	return err
 }

@@ -60,10 +60,35 @@ func TestIncompleteReviews(t *testing.T) {
 	}
 }
 
-func TestParseToleratesNoise(t *testing.T) {
-	res := Parse([]byte("\nnot json\n{\"type\":\"some_future_event\"}\n{\"type\":\"complete\",\"status\":\"review_completed\"}\n"))
-	if res.BadLines != 1 || res.Complete == nil {
-		t.Fatalf("Parse() = %+v", res)
+func TestUnknownEventTypesAreIgnored(t *testing.T) {
+	res := Parse([]byte("\n{\"type\":\"some_future_event\"}\n{\"type\":\"complete\",\"status\":\"review_completed\"}\n"))
+	if why := res.Incomplete(); why != "" {
+		t.Fatalf("Incomplete() = %q; blank lines and new event types are fine", why)
+	}
+}
+
+// Anything the parser had to drop could have been a blocking finding, so the
+// review must not count as clean.
+func TestDroppedContentFailsClosed(t *testing.T) {
+	cases := map[string]struct{ raw, want string }{
+		"a line that isn't JSON": {"not json\n" + `{"type":"complete","status":"review_completed"}`, "unreadable"},
+		// startLine as a string fails to decode into an int.
+		"a finding that doesn't decode": {`{"type":"finding","severity":"critical","startLine":"3"}` + "\n" + `{"type":"complete","status":"review_completed","findings":1}`, "unreadable"},
+		"fewer findings than reported":  {`{"type":"complete","status":"review_completed","findings":1}`, "reported 1 findings but 0 arrived"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if why := Parse([]byte(c.raw)).Incomplete(); !strings.Contains(why, c.want) {
+				t.Fatalf("Incomplete() = %q, want it to mention %q", why, c.want)
+			}
+		})
+	}
+}
+
+func TestUnknownSeverityBlocks(t *testing.T) {
+	res := Parse([]byte(`{"type":"finding","severity":"severe","fileName":"x"}` + "\n" + `{"type":"complete","status":"review_completed","findings":1}`))
+	if b := res.Blocking(blocksMajor); len(b) != 1 {
+		t.Fatalf("Blocking() = %v; a severity CodeRabbit doesn't document must block", b)
 	}
 }
 

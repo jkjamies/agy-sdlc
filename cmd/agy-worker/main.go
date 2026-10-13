@@ -2,7 +2,8 @@
 // lets agy make the change, verifies it with the repo's checks and a
 // CodeRabbit review, and writes a result, a patch and logs.
 //
-//	agy-worker run --task task.json [--config config/repos] [--work ~/.agy-sdlc/work]
+//	agy-worker run --task task.json [--config config/repos]
+//	               [--work ~/.agy-sdlc/work] [--state ~/.agy-sdlc/state]
 //
 // Exit codes: 0 ready for a PR, 2 needs a person, 1 failed.
 package main
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,7 +31,7 @@ const defaultModel = "gemini-3.8-flash-high"
 
 func main() {
 	if len(os.Args) < 2 || os.Args[1] != "run" {
-		fmt.Fprintln(os.Stderr, "usage: agy-worker run --task FILE [--config DIR] [--work DIR] [--sandbox=true]")
+		fmt.Fprintln(os.Stderr, "usage: agy-worker run --task FILE [--config DIR] [--work DIR] [--state DIR] [--sandbox=true]")
 		os.Exit(1)
 	}
 	code, err := runCmd(os.Args[2:])
@@ -44,7 +46,8 @@ func runCmd(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	taskPath := fs.String("task", "", "task JSON file")
 	configDir := fs.String("config", "config/repos", "directory of repo configs")
-	workRoot := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "work directory; agy must be allowed to write here")
+	workRoot := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "checkouts; agy must be allowed to write here and nowhere else")
+	stateRoot := fs.String("state", filepath.Join(home, ".agy-sdlc", "state"), "git directories and outputs; must be outside --work")
 	sandbox := fs.Bool("sandbox", true, "run agy with --sandbox")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
@@ -61,7 +64,11 @@ func runCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	schemaDir := filepath.Join(*workRoot, ".schemas")
+	layout := run.Layout{Work: filepath.Clean(*workRoot), State: filepath.Clean(*stateRoot)}
+	if rel, err := filepath.Rel(layout.Work, layout.State); err == nil && !strings.HasPrefix(rel, "..") {
+		return 1, errors.New("--state must not be inside --work, where agy can write")
+	}
+	schemaDir := filepath.Join(layout.State, "schemas")
 	if err := os.MkdirAll(schemaDir, 0o700); err != nil {
 		return 1, err
 	}
@@ -89,9 +96,12 @@ func runCmd(args []string) (int, error) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	res := run.Execute(ctx, t, cfg, *workRoot, run.DefaultDeps(agent, reviewer))
+	res, err := run.Execute(ctx, t, cfg, layout, run.DefaultDeps(agent, reviewer))
+	if err != nil {
+		return 1, fmt.Errorf("%s: %s, but result.json could not be written: %w", t.ID, res.Outcome, err)
+	}
 
-	out := filepath.Join(*workRoot, t.ID, "out")
+	out := layout.For(t.ID).Out
 	fmt.Printf("%s: %s (%s)\n", t.ID, res.Outcome, res.Reason)
 	fmt.Printf("rounds %d, reviews %d, tokens %d\n", len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
 	fmt.Printf("result: %s\n", filepath.Join(out, "result.json"))

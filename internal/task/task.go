@@ -46,8 +46,20 @@ type Budget struct {
 	AgentTimeout Duration `json:"agent_timeout,omitempty"`
 	// MaxFixRounds is how many times the worker may send failures back to the
 	// agent. Every CodeRabbit review counts against the hourly CLI quota, so
-	// a task uses at most MaxFixRounds+1 reviews.
-	MaxFixRounds int `json:"max_fix_rounds"`
+	// a task uses at most MaxFixRounds+1 reviews. It is a pointer so that an
+	// explicit 0 (no fix rounds) is not mistaken for "not set".
+	MaxFixRounds *int `json:"max_fix_rounds,omitempty"`
+}
+
+// DefaultFixRounds applies when a task does not set max_fix_rounds.
+const DefaultFixRounds = 2
+
+// FixRounds returns MaxFixRounds, or DefaultFixRounds when it is not set.
+func (b Budget) FixRounds() int {
+	if b.MaxFixRounds == nil {
+		return DefaultFixRounds
+	}
+	return *b.MaxFixRounds
 }
 
 // Duration is a time.Duration that reads and writes JSON strings such as "20m".
@@ -93,9 +105,6 @@ func (t *Task) applyDefaults() {
 	if t.Budget.AgentTimeout == 0 {
 		t.Budget.AgentTimeout = Duration(20 * time.Minute)
 	}
-	if t.Budget.MaxFixRounds == 0 {
-		t.Budget.MaxFixRounds = 2
-	}
 }
 
 // Validate rejects tasks the worker must not run. The ID becomes a directory
@@ -120,8 +129,8 @@ func (t Task) Validate() error {
 	if t.Ticket.Title == "" && t.Ticket.Body == "" {
 		errs = append(errs, errors.New("ticket needs a title or a body"))
 	}
-	if t.Budget.MaxFixRounds < 0 || t.Budget.MaxFixRounds > 5 {
-		errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 5", t.Budget.MaxFixRounds))
+	if n := t.Budget.FixRounds(); n < 0 || n > 5 {
+		errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 5", n))
 	}
 	return errors.Join(errs...)
 }

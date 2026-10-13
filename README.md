@@ -25,21 +25,26 @@ go build -o bin/agy-worker ./cmd/agy-worker
 
 For each task (see `internal/task`), the worker:
 
-1. Clones the repo at the base branch into `~/.agy-sdlc/work/<task-id>/repo` and
-   runs the repo's setup.
+1. Clones the repo at the base branch into `~/.agy-sdlc/work/<task-id>`, with
+   the git directory under `~/.agy-sdlc/state/<task-id>/git`, outside anything
+   the agent can write. It then runs the repo's setup and fingerprints every
+   protected path on disk.
 2. Runs `agy -p` headless with a brief. The brief points at the repo's own
    instruction files (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`) and fences the
-   ticket text as data rather than instructions.
+   ticket text, using a random marker, as data rather than instructions.
 3. Decides for itself whether the agent's run can be trusted. Headless `agy`
-   exits 0 and can report `SUCCESS` even when it auto-denied a tool or returned
-   no structured output, so the worker checks for both and reads the actual
-   working tree.
-4. Fails the task straight away if a protected path changed.
-5. Runs the repo's checks, then `coderabbit review --agent`. Blocking findings
-   or a failed check go back into the same `agy` conversation, at most
-   `max_fix_rounds` times.
-6. Writes `result.json`, `change.patch` and the logs to
-   `~/.agy-sdlc/work/<task-id>/out`.
+   can report `SUCCESS` after auto-denying a tool or without structured output,
+   so the worker checks for both and reads the actual working tree. HEAD must
+   not move, and no protected path may change, whether by git's view or by the
+   on-disk fingerprints.
+4. Runs the repo's checks with a scrubbed environment, then checks the
+   protected paths again: the checks run code the agent may have changed.
+   Next it runs `coderabbit review --agent`, which is trusted only when it
+   completed in full. Blocking findings or a failed check go back into the same
+   `agy` conversation, at most `max_fix_rounds` times.
+5. Checks the final patch's file list against the protected paths once more,
+   then writes `result.json`, `change.patch` and the logs to
+   `~/.agy-sdlc/state/<task-id>/out`.
 
 Exit codes: `0` ready for a PR, `2` needs a person, `1` failed.
 
@@ -53,26 +58,36 @@ and the worker makes every decision about the change.
   ```json
   { "permissions": { "allow": [
     "write_file(/Users/<you>/.agy-sdlc/work/)",
-    "command(regex:^npm run (check|build|okf)$)",
-    "command(regex:^git (status|diff|log|show)( [A-Za-z0-9_./:=@~^-]+)*$)"
+    "command(regex:^npm run okf$)"
   ] } }
   ```
 
-  - Headless runs can't write files without the `write_file` rule.
-  - The command rules must cover the checks the repo config marks
+  - Headless runs can't write files without the `write_file` rule. It must
+    cover the work root only: the git directories and outputs live under
+    `~/.agy-sdlc/state`, which the agent must not be able to write.
+  - The command rules must cover exactly the checks the repo config marks
     `agent_may_run`. A denied command can end the agent's turn with no output.
+  - The agent doesn't need git. A `git diff` rule isn't read-only:
+    `--output`, `--no-index` and `--ext-diff` all reach beyond the tree.
   - Keep checks that can't run inside agy's `--sandbox` off `agent_may_run`;
     the worker runs them itself. That includes KodalityWasm's Vite-based
     `check` and `build`, which need to write `node_modules/.vite`. When a
     sandboxed command fails, agy asks to re-run it outside the sandbox,
     headless mode denies that, and the turn ends.
-  - Keep the work directory out of `trustedWorkspaces`.
-
+  - Keep `~/.agy-sdlc` out of `trustedWorkspaces`.
 - `coderabbit` signed in. Every review counts against the account's hourly CLI
   quota: 3 an hour on the Free plan. A task can use up to `max_fix_rounds + 1`
   reviews.
 - `git` access to the target repo, plus the repo's own toolchain (Node 22 for
   KodalityWasm).
+
+### What the checks can reach
+
+The repo's checks run code the agent may have written. The worker gives them
+a scrubbed environment with no SSH agent and no tokens, and points git at the
+trusted directory. They still run as the worker's macOS user, though, so the
+worker belongs under its own user, with no credentials worth taking, before it
+runs tickets written by other people.
 
 ## Layout
 
@@ -82,7 +97,8 @@ internal/task/         the run contract: Task in, Result out
 internal/repoconfig/   per-repo config: setup, checks, instruction files, protected paths
 internal/agy/          headless agy runs and when to trust them
 internal/coderabbit/   the CodeRabbit agent-mode NDJSON stream and when to trust it
-internal/gitx/         the git operations the worker does itself
+internal/gitx/         the git operations the worker does itself, against a git directory the agent can't write
+internal/proc/         process groups and scrubbed environments for everything the worker starts
 internal/run/          the loop
 config/repos/          one JSON file per target repo
 examples/tasks/        hand-written tasks for trying the worker

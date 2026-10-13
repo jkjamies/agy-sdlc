@@ -25,12 +25,14 @@ func TestProblems(t *testing.T) {
 		want string
 	}{
 		// Seen in testing: SUCCESS, but the structured output was null.
-		"null structured output":    {Run{Stdout: []byte(`{"status":"SUCCESS","structured_output":null}`)}, "no structured output"},
-		"missing structured output": {Run{Stdout: []byte(`{"status":"SUCCESS"}`)}, "no structured output"},
-		"error status":              {Run{Stdout: []byte(`{"status":"ERROR","error":"boom"}`)}, `status "ERROR"`},
-		"non-zero exit":             {Run{ExitCode: 1, Stdout: []byte(`{"status":"SUCCESS"}`)}, "exited 1"},
-		"unparseable stdout":        {Run{Stdout: []byte(`not json`)}, `status ""`},
-		"unknown outcome":           {Run{Stdout: []byte(`{"status":"SUCCESS","structured_output":{"outcome":"maybe"}}`)}, `outcome "maybe"`},
+		"null structured output":    {Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":null}`)}, "no structured output"},
+		"missing structured output": {Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS"}`)}, "no structured output"},
+		// A fix round would start a fresh conversation that never saw the brief.
+		"no conversation id": {Run{Stdout: []byte(`{"status":"SUCCESS","structured_output":{"outcome":"done"}}`)}, "no conversation id"},
+		"error status":       {Run{Stdout: []byte(`{"status":"ERROR","error":"boom"}`)}, `status "ERROR"`},
+		"non-zero exit":      {Run{ExitCode: 1, Stdout: []byte(`{"status":"SUCCESS"}`)}, "exited 1"},
+		"unparseable stdout": {Run{Stdout: []byte(`not json`)}, `status ""`},
+		"unknown outcome":    {Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"outcome":"maybe"}}`)}, `outcome "maybe"`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

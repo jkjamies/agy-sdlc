@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/proc"
 )
 
 // Runner starts one headless agy turn.
@@ -23,7 +25,7 @@ type Runner struct {
 	Timeout    time.Duration // passed to --print-timeout
 	SchemaPath string        // passed to --json-schema
 	Sandbox    bool
-	Env        []string // added to the inherited environment
+	Env        []string // added to a scrubbed environment
 }
 
 // Envelope is the JSON agy prints with --output-format json.
@@ -83,6 +85,10 @@ func (r Run) Problem() string {
 		return fmt.Sprintf("agy exited %d", r.ExitCode)
 	case r.Envelope.Status != "SUCCESS":
 		return fmt.Sprintf("agy status %q", r.Envelope.Status)
+	case r.Envelope.ConversationID == "":
+		// Without it a fix round would start a fresh conversation that never
+		// saw the brief's rules.
+		return "agy returned no conversation id"
 	case len(r.Envelope.StructuredOutput) == 0 || string(r.Envelope.StructuredOutput) == "null":
 		return "agy returned no structured output"
 	case r.Report.Outcome != "done" && r.Report.Outcome != "blocked":
@@ -115,7 +121,10 @@ func (r Runner) Run(ctx context.Context, dir, prompt, conversationID string) (Ru
 
 	cmd := exec.CommandContext(ctx, r.Bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(cmd.Environ(), r.Env...)
+	cmd.Env = proc.CleanEnv(r.Env...)
+	// The group is killed only on timeout: after a normal exit agy may still
+	// be replacing its own binary in the background, which must not be cut off.
+	proc.Group(cmd, 10*time.Second)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
