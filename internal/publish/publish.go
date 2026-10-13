@@ -290,23 +290,24 @@ func Reply(ctx context.Context, api API, owner, repo string, number int, comment
 }
 
 // Escalate hands a pull request to a person: it adds the label, assigns
-// them, and says why in a comment. It tries every step and reports any
-// that failed.
+// them, and then says why in a comment. Adding a label or an assignee twice
+// changes nothing, but a comment posted twice is posted twice. So the comment
+// comes last, only once both have succeeded, and a retry after a failure
+// can't post it again.
 func Escalate(ctx context.Context, api API, owner, repo string, number int, label, assignee, why string) error {
 	base := fmt.Sprintf("/repos/%s/%s/issues/%d", owner, repo, number)
-	var errs []error
 	if err := api.Do(ctx, "POST", base+"/labels", map[string]any{"labels": []string{label}}, nil); err != nil {
-		errs = append(errs, fmt.Errorf("add label %s: %w", label, err))
+		return fmt.Errorf("add label %s: %w", label, err)
 	}
 	if assignee != "" {
 		if err := api.Do(ctx, "POST", base+"/assignees", map[string]any{"assignees": []string{assignee}}, nil); err != nil {
-			errs = append(errs, fmt.Errorf("assign %s: %w", assignee, err))
+			return fmt.Errorf("assign %s: %w", assignee, err)
 		}
 	}
 	if err := api.Do(ctx, "POST", base+"/comments", map[string]any{"body": why}, nil); err != nil {
-		errs = append(errs, fmt.Errorf("comment: %w", err))
+		return fmt.Errorf("comment: %w", err)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // Unlabel takes a label off a pull request. A label that isn't there is

@@ -2,6 +2,11 @@
 
 ## 2026-10-13
 
+* **Update**: [publish package](/modules/publish.md). A handoff posts its
+  comment only after the label and the assignment succeed, so a retry after a
+  partial failure can't post it twice, and the resolver can't take a handoff
+  that has a comment but no label as already done. Found by the CodeRabbit
+  CLI review.
 * **Update**: [publish](/workflows/publish.md) and the
   [publish package](/modules/publish.md). A record is done only when every
   step for its task is, so a crash after the push no longer strands the pull

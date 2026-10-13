@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:58:00Z }
 ---
 
 # publish package
@@ -60,7 +60,7 @@ returned.
 | `FindPR(ctx, api, owner, repo, branch)` | the open pull request from a branch in the same repo, if any, so a retry adopts one an earlier attempt opened |
 | `RequestReview(ctx, api, owner, repo, number, reviewers)` | asks for reviews, as a step of its own that can be retried |
 | `Reply(ctx, api, owner, repo, number, commentID, body)` | answers a review thread through the comment that started it |
-| `Escalate(...)` | adds the label, assigns the person and comments, trying every step and reporting any that failed |
+| `Escalate(...)` | adds the label and assigns the person, then comments. Labels and assignees can be added twice harmlessly, but a comment can't, so the comment comes last and only after both succeed. A retry after a failure never posts it twice |
 | `Unlabel(...)` | takes a label off; a label that isn't there isn't an error |
 | `BotFor(ctx, asApp, withToken)` | the App's bot login and user ID, for commit authorship |
 | `BranchFor(key)` | `agy/` plus the ticket key, made safe for git while keeping its case |

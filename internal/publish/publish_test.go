@@ -336,6 +336,34 @@ func TestReplyAndEscalate(t *testing.T) {
 	}
 }
 
+// failingAPI fails every call to a path containing fail.
+type failingAPI struct {
+	fakeAPI
+	fail string
+}
+
+func (f *failingAPI) Do(ctx context.Context, method, path string, body, out any) error {
+	f.calls = append(f.calls, method+" "+path)
+	if strings.Contains(path, f.fail) {
+		return &githubapp.Error{Status: 502, Body: "bad gateway"}
+	}
+	return nil
+}
+
+func TestEscalateCommentsOnlyAfterTheLabelAndAssignee(t *testing.T) {
+	for _, fail := range []string{"/labels", "/assignees"} {
+		api := &failingAPI{fail: fail}
+		if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
+			t.Fatalf("%s failing: Escalate succeeded", fail)
+		}
+		for _, c := range api.calls {
+			if strings.HasSuffix(c, "/comments") {
+				t.Fatalf("%s failing: the comment was posted anyway, so a retry would post it twice", fail)
+			}
+		}
+	}
+}
+
 type notFoundAPI struct{}
 
 func (notFoundAPI) Do(context.Context, string, string, any, any) error {
