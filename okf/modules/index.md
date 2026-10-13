@@ -1,0 +1,17 @@
+# Modules
+
+The Go packages under `internal/`, and the CLI that wires them together.
+
+* [task](task.md) - The run contract between whoever plans work and the worker, covering the task file, its validation, the resolve block, and the result the worker writes back.
+* [repoconfig](repoconfig.md) - What the framework knows about each target repo, in config/repos, covering setup, checks, instruction files, protected paths and how they match.
+* [run package](run.md) - The loop behind agy-worker run, covering Execute, the layout of work and state roots, the injectable effects, and the brief and feedback prompts.
+* [agy](agy.md) - Running Antigravity's CLI headless and deciding whether a run can be trusted, covering the envelope, the report schemas and denied tools.
+* [coderabbit](coderabbit.md) - Running the CodeRabbit CLI in agent mode and reading its NDJSON stream, covering when a review counts as complete and which findings block.
+* [gitx](gitx.md) - The git operations the worker performs itself, against a git directory the agent can't write, with every way config could run a program switched off.
+* [proc](proc.md) - Process groups and scrubbed environments for every program the framework starts.
+* [githubapp](githubapp.md) - Signing in as the GitHub App, covering the JWT, installation tokens scoped to one repo, and the REST and GraphQL client.
+* [publish package](publish.md) - Push, open, reply, escalate and unlabel as the App, and the text helpers that keep quoted text inert on GitHub.
+* [resolve package](resolve.md) - Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
+* [secretscan](secretscan.md) - The credential rules, how a credential counts as added, and why only rule names are ever reported.
+* [lock](lock.md) - The locks that keep one run per task or pull request and one agent per machine.
+* [CLI](cli.md) - The agy-worker binary, covering its commands, shared flags, the App config, the key guard, schemas and exit codes.

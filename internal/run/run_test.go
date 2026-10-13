@@ -23,6 +23,7 @@ import (
 type step struct {
 	edit    func(t *testing.T, dir string)
 	outcome string // "done", "blocked", or "" for a run with no structured output
+	threads string // a JSON array of thread answers, for resolve tasks
 	stderr  string
 }
 
@@ -45,7 +46,11 @@ func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, e
 	}
 	out := `{"conversation_id":"conv-1","status":"SUCCESS","structured_output":null}`
 	if s.outcome != "" {
-		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]},"usage":{"total_tokens":100}}`, s.outcome, n+1)
+		threads := ""
+		if s.threads != "" {
+			threads = `,"threads":` + s.threads
+		}
+		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s},"usage":{"total_tokens":100}}`, s.outcome, n+1, threads)
 	}
 	return agy.Parse(agy.Run{Stdout: []byte(out), Stderr: s.stderr}), nil
 }
@@ -53,10 +58,14 @@ func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, e
 type fakeReviewer struct {
 	results []string
 	envs    [][]string
+	during  func(dir string) // runs while the review is in progress
 }
 
-func (r *fakeReviewer) Review(_ context.Context, _, _ string, env ...string) (coderabbit.Result, error) {
+func (r *fakeReviewer) Review(_ context.Context, dir, _ string, env ...string) (coderabbit.Result, error) {
 	r.envs = append(r.envs, env)
+	if r.during != nil {
+		r.during(dir)
+	}
 	if len(r.results) == 0 {
 		return coderabbit.Result{}, errors.New("no review scripted")
 	}
@@ -104,8 +113,10 @@ func newDeps(t *testing.T, agent *fakeAgent, reviewer *fakeReviewer, cs checkScr
 	calls := map[string]int{}
 	clock := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	git := func(dir string, args ...string) error {
-		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Dir = dir
+		// Fixed dates make the fake clone's commit the same every time.
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2026-10-13T12:00:00Z", "GIT_COMMITTER_DATE=2026-10-13T12:00:00Z")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("%v: %s", err, out)
 		}
@@ -170,13 +181,30 @@ func newTask() task.Task {
 
 func executeTask(t *testing.T, ctx context.Context, tk task.Task, agent *fakeAgent, reviewer *fakeReviewer, cs checkScript) (task.Result, Paths) {
 	t.Helper()
+	return executeIn(t, ctx, tk, agent, reviewer, cs, nil)
+}
+
+// executeWith runs a task with deps adjusted by tweak, if it isn't nil.
+func executeWith(t *testing.T, tk task.Task, agent *fakeAgent, reviewer *fakeReviewer, cs checkScript, tweak func(*Deps)) (task.Result, Paths) {
+	t.Helper()
+	return executeIn(t, context.Background(), tk, agent, reviewer, cs, tweak)
+}
+
+func executeIn(t *testing.T, ctx context.Context, tk task.Task, agent *fakeAgent, reviewer *fakeReviewer, cs checkScript, tweak func(*Deps)) (task.Result, Paths) {
+	t.Helper()
 	layout := Layout{Work: t.TempDir(), State: t.TempDir()}
-	res, err := Execute(ctx, tk, config(), layout, newDeps(t, agent, reviewer, cs))
+	d := newDeps(t, agent, reviewer, cs)
+	if tweak != nil {
+		tweak(&d)
+	}
+	res, err := Execute(ctx, tk, config(), layout, d)
 	if err != nil {
 		t.Fatalf("result.json not written: %v", err)
 	}
 	return res, layout.For(tk.ID)
 }
+
+func readFile(dir, name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) }
 
 func execute(t *testing.T, agent *fakeAgent, reviewer *fakeReviewer, cs checkScript) (task.Result, string) {
 	t.Helper()
@@ -206,8 +234,12 @@ func TestCleanOnFirstRound(t *testing.T) {
 			t.Errorf("brief is missing %q", want)
 		}
 	}
-	if strings.Contains(brief, "CLAUDE.md") || strings.Contains(brief, "npm run a11y") {
-		t.Error("brief names a file the repo lacks, or a check the agent may not run")
+	if !strings.Contains(brief, "instructions in AGENTS.md and follow them") || strings.Contains(brief, "npm run a11y") {
+		t.Error("brief points at an instruction file the repo lacks, or names a check the agent may not run")
+	}
+	// The instruction files are protected, present or not.
+	if !strings.Contains(brief, "Do not change these paths: .github/, **/CODEOWNERS, AGENTS.md, CLAUDE.md, .coderabbit.yaml") {
+		t.Errorf("brief doesn't protect the instruction files:\n%s", brief)
 	}
 	// The reviewer must use the trusted git directory, not the work tree's .git.
 	if env := strings.Join(reviewer.envs[0], " "); !strings.Contains(env, "GIT_DIR=") || !strings.Contains(env, "GIT_CONFIG_GLOBAL=/dev/null") {

@@ -1,105 +1,52 @@
 # agy-sdlc
 
-A framework that connects ticket sources (GitHub Issues and Jira) to GitHub repos.
-- **When it runs:** for a ticket assigned to Jason and labeled `AGY`.
-- **What it does:** it turns the ticket into work and has [Antigravity](https://antigravity.google) (`agy`) make the change. It verifies the change with the repo's own checks and a CodeRabbit review.
-- **What it delivers:** a pull request. It then iterates on the reviews that pull request receives.
+A framework that connects ticket sources (GitHub Issues and Jira) to GitHub
+repos.
+- **When it runs:** for a ticket assigned to its owner and labeled `AGY`.
+- **What it does:** [Antigravity](https://antigravity.google) (`agy`) makes the
+  change on a Mac, and the repo's own checks and a CodeRabbit review verify it.
+- **What it delivers:** a pull request authored by a GitHub App. Review
+  threads on that pull request become fix rounds, up to a cap, and then go to
+  a person.
 
 Target repos stay unchanged. Everything the framework knows about a repo lives
 here, in `config/repos/`.
 
-| Part | Job | Status |
+| Part | Job | Read |
 | --- | --- | --- |
-| Ticket source adapters | Find the work: GitHub Issues and Jira | Step 3 |
-| Orchestrator (ADK) | Decide when to start and what the work is; track state and rounds | Step 3 |
-| **Worker** | **Do the work on a Mac: `agy` edits; the worker checks, reviews and iterates** | **Step 1** |
-| Publisher | Open the PR as a GitHub App and link it on the ticket | Step 2 |
-| Resolver | Turn review threads into fix rounds, up to a cap, then `needs-human` | Step 2 |
+| Worker | `agy` edits; the worker runs the checks and the review, and feeds failures back | [run](okf/workflows/run.md) |
+| Publisher | Opens the pull request as the GitHub App, or pushes a fix and answers its threads | [publish](okf/workflows/publish.md) |
+| Resolver | Turns review threads into fix rounds, up to a cap, then hands off to `needs-human` | [resolve](okf/workflows/resolve.md) |
+| Orchestrator and ticket sources | Find the work and drive the commands, with ADK | [target architecture](okf/orientation/target-architecture.md) |
 
-## The worker
+## Quick start
 
 ```sh
 go build -o bin/agy-worker ./cmd/agy-worker
+
 ./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
+./bin/agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json
+
+./bin/agy-worker resolve --repo kodalitywasm --pr 51    # plans a fix round
 ```
 
-For each task (see `internal/task`), the worker:
+`run` refuses to start as a user that can read the GitHub App's key. On a
+single-user pilot, pass `--shared-user` to accept that risk.
+[Machine setup](okf/tooling/machine-setup.md) covers what the machine needs:
+agy's permissions, CodeRabbit, the GitHub App and its key.
 
-1. Clones the repo at the base branch into `~/.agy-sdlc/work/<task-id>`, with
-   the git directory under `~/.agy-sdlc/state/<task-id>/git`, outside anything
-   the agent can write. It then runs the repo's setup and fingerprints every
-   protected path on disk.
-2. Runs `agy -p` headless with a brief. The brief points at the repo's own
-   instruction files (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`) and fences the
-   ticket text, using a random marker, as data rather than instructions.
-3. Decides for itself whether the agent's run can be trusted. Headless `agy`
-   can report `SUCCESS` after auto-denying a tool or without structured output,
-   so the worker checks for both and reads the actual working tree. HEAD must
-   not move, and no protected path may change, whether by git's view or by the
-   on-disk fingerprints.
-4. Runs the repo's checks with a scrubbed environment, then checks the
-   protected paths again: the checks run code the agent may have changed.
-   Next it runs `coderabbit review --agent`, which is trusted only when it
-   completed in full. Blocking findings or a failed check go back into the same
-   `agy` conversation, at most `max_fix_rounds` times.
-5. Checks the final patch's file list against the protected paths once more,
-   then writes `result.json`, `change.patch` and the logs to
-   `~/.agy-sdlc/state/<task-id>/out`.
+## Knowledge
 
-Exit codes: `0` ready for a PR, `2` needs a person, `1` failed.
-
-The agent only ever edits files. It never commits, pushes or runs CodeRabbit,
-and the worker makes every decision about the change.
-
-### What the machine needs
-
-- `agy` signed in, with these rules in `~/.gemini/antigravity-cli/settings.json`:
-
-  ```json
-  { "permissions": { "allow": [
-    "write_file(/Users/<you>/.agy-sdlc/work/)",
-    "command(regex:^npm run okf$)"
-  ] } }
-  ```
-
-  - Headless runs can't write files without the `write_file` rule. It must
-    cover the work root only: the git directories and outputs live under
-    `~/.agy-sdlc/state`, which the agent must not be able to write.
-  - The command rules must cover exactly the checks the repo config marks
-    `agent_may_run`. A denied command can end the agent's turn with no output.
-  - The agent doesn't need git. A `git diff` rule isn't read-only:
-    `--output`, `--no-index` and `--ext-diff` all reach beyond the tree.
-  - Keep checks that can't run inside agy's `--sandbox` off `agent_may_run`;
-    the worker runs them itself. That includes KodalityWasm's Vite-based
-    `check` and `build`, which need to write `node_modules/.vite`. When a
-    sandboxed command fails, agy asks to re-run it outside the sandbox,
-    headless mode denies that, and the turn ends.
-  - Keep `~/.agy-sdlc` out of `trustedWorkspaces`.
-- `coderabbit` signed in. Every review counts against the account's hourly CLI
-  quota: 3 an hour on the Free plan. A task can use up to `max_fix_rounds + 1`
-  reviews.
-- `git` access to the target repo, plus the repo's own toolchain (Node 22 for
-  KodalityWasm).
-
-### What the checks can reach
-
-The repo's checks run code the agent may have written. The worker gives them
-a scrubbed environment with no SSH agent and no tokens, and points git at the
-trusted directory. They still run as the worker's macOS user, though, so the
-worker belongs under its own user, with no credentials worth taking, before it
-runs tickets written by other people.
-
-## Layout
+The framework's knowledge, for people and agents alike, lives in the
+[`okf/`](okf/index.md) bundle, in the Open Knowledge Format v0.2.
+[`AGENTS.md`](AGENTS.md) is the entry point for coding agents. Start with
+[what this is](okf/orientation/what-this-is.md) and
+[security](okf/standards/security.md).
 
 ```text
-cmd/agy-worker/        the worker CLI
-internal/task/         the run contract: Task in, Result out
-internal/repoconfig/   per-repo config: setup, checks, instruction files, protected paths
-internal/agy/          headless agy runs and when to trust them
-internal/coderabbit/   the CodeRabbit agent-mode NDJSON stream and when to trust it
-internal/gitx/         the git operations the worker does itself, against a git directory the agent can't write
-internal/proc/         process groups and scrubbed environments for everything the worker starts
-internal/run/          the loop
-config/repos/          one JSON file per target repo
-examples/tasks/        hand-written tasks for trying the worker
+cmd/agy-worker/   the CLI: run, publish, resolve
+internal/         the packages, one concept each in okf/modules/
+config/repos/     one JSON file per target repo
+examples/tasks/   hand-written tasks
+okf/              the knowledge bundle
 ```

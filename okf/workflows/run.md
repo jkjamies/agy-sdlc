@@ -1,0 +1,110 @@
+---
+type: Workflow
+title: run
+description: The worker loop, from checkout to verified patch, with every check the change passes, the outcomes, the budget and the layout on disk.
+tags: [worker, loop, agy, coderabbit, verification]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# run
+
+```sh
+agy-worker run --task FILE [--config config/repos] [--work ~/.agy-sdlc/work]
+               [--state ~/.agy-sdlc/state] [--sandbox=true] [--app FILE] [--shared-user]
+```
+
+`run` makes one change and verifies it. The agent edits; everything else in
+this concept is plain code in `internal/run`, which decides every outcome.
+
+## Before anything runs
+
+1. **The key guard.** If this user can read the GitHub App key, `run` refuses
+   to start, unless `--shared-user` accepts that for a single-user pilot. The
+   key is the one named in the App config at `--app`, or the default at
+   `~/.agy-sdlc/secrets/github-app.pem` ([Security](/standards/security.md)).
+2. **Locks.** First the task's lock, then the machine-wide agent lock, both
+   taken without waiting ([lock](/modules/lock.md)).
+3. **A clean slate.** The task's checkout and state directory are removed and
+   recreated.
+
+## The loop
+
+1. **Checkout.** A shallow clone of one branch: the task's `base_ref`, or for
+   a resolve task its pull request's branch. The git directory lives at
+   `<state>/<task>/git`, outside anything the agent can write
+   ([gitx](/modules/gitx.md)). A resolve task fails if the branch's head is no
+   longer the commit its threads were read at.
+2. **Setup.** The repo config's setup commands, such as `npm ci`, each in a
+   scrubbed environment. Then every protected path is fingerprinted on disk.
+3. **The brief.** A new task gets the ticket, fenced. A resolve task gets the
+   pull request's text and the threads, each fenced, with short IDs (`T1`,
+   `T2`…) it must answer by. Both point the agent at the repo's instruction
+   files, list the protected paths and the only commands it may run, and ask
+   for a JSON report against a schema ([agy](/modules/agy.md)).
+4. **Rounds,** at most `max_fix_rounds + 1` of them, in the same `agy`
+   conversation. Each round runs the agent, then:
+
+| Check | If it fails |
+|---|---|
+| exit code `0`, status `SUCCESS`, a conversation ID, structured output with a valid outcome | `failed`, naming any tool `agy` denied |
+| HEAD hasn't moved | `needs_human`: the agent committed or switched branch |
+| no protected path changed, by git or by fingerprint | `needs_human` |
+| the agent didn't report the ticket blocked | `needs_human`, with its open questions |
+| something changed | `failed` if a tool was denied, else `needs_human` |
+| each repo check passes, in order | the end of its log goes back to the agent as the next round's prompt |
+| still no protected path changed, now that the checks ran agent code | `needs_human` |
+| no symlink in the change | `needs_human` |
+| the change adds no credential | `needs_human`, and no patch is written |
+| CodeRabbit's review completed in full | `failed`: a broken review is not the agent's fault, so it isn't fed back |
+| no blocking finding | the findings go back to the agent as the next round's prompt |
+
+   Before the review the worker packages the patch. After a clean review it
+   packages it again and checks protected paths once more. If anything
+   changed, the outcome is `needs_human`: a process a check left running
+   altered the tree, and the review no longer covers it. Otherwise the outcome
+   is `ready_for_pr`, with the exact patch the review saw.
+
+5. **Out of budget.** If the last round still fails, the outcome is
+   `needs_human`, with the patch for a person to inspect.
+
+Fix-round prompts quote the failure in a fresh fence, at most 24 KB of it.
+For a resolve task they also ask for every thread's status again, and the
+latest answer for each thread wins.
+
+## Outcomes
+
+| Outcome | Exit | Meaning |
+|---|---|---|
+| `ready_for_pr` | `0` | every check passed and the review was clean |
+| `needs_human` | `2` | the agent couldn't get there within budget, touched something it mustn't, or said the work can't be done as written |
+| `failed` | `1` | a tool or the worker failed, independent of the change |
+
+## Budget
+
+- `max_fix_rounds`: 2 by default, 0 to 5. An explicit 0 means no fix rounds.
+- Each round can spend one CodeRabbit CLI review, which counts against the
+  account's hourly quota.
+- `agent_timeout`: 20 minutes by default, passed to `agy --print-timeout`.
+- Each check has its own timeout, 10 minutes by default. The review has 40.
+- The model is the task's, else the repo config's, else
+  `gemini-3.8-flash-high`.
+
+## On disk
+
+```text
+~/.agy-sdlc/work/<task>/                 the checkout; agy may write here
+~/.agy-sdlc/state/<task>/git/            its git directory
+~/.agy-sdlc/state/<task>/out/result.json the result
+~/.agy-sdlc/state/<task>/out/change.patch the patch, when there is one
+~/.agy-sdlc/state/<task>/out/logs/       prompts, agy output, setup, checks, reviews
+~/.agy-sdlc/state/schemas/               the report schemas passed to agy
+~/.agy-sdlc/state/locks/                 lock files
+```
+
+Task directories are lowercased. The work root and the state root must be
+separate trees: `run` refuses any layout that puts one inside the other,
+because `agy` may write anywhere in the work root ([run package](/modules/run.md)).

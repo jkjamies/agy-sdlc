@@ -28,6 +28,37 @@ type Task struct {
 	BaseRef string `json:"base_ref"` // the branch the work starts from (a branch name, not a commit)
 	Ticket  Ticket `json:"ticket"`
 	Budget  Budget `json:"budget"`
+	// PR is the pull request a resolve task fixes. New tasks have none.
+	PR *PullRequest `json:"pr,omitempty"`
+}
+
+// PullRequest is the pull request a resolve task fixes, as it stood when its
+// threads were read.
+type PullRequest struct {
+	Number  int    `json:"number"`
+	HeadRef string `json:"head_ref"` // the agent's branch
+	// HeadSHA is the commit the threads were read at. The fix builds on it,
+	// and is pushed only if the branch still points at it.
+	HeadSHA string   `json:"head_sha"`
+	Round   int      `json:"round"` // the resolver round, from 1
+	Threads []Thread `json:"threads"`
+}
+
+// Thread is one review thread to fix. Asks are untrusted text, like the
+// ticket's.
+type Thread struct {
+	ID        string `json:"id"`         // what the agent calls it: T1, T2, ...
+	NodeID    string `json:"node_id"`    // GitHub's ID for the thread
+	CommentID int64  `json:"comment_id"` // the comment that started it, which replies go through
+	Path      string `json:"path"`
+	Line      int    `json:"line,omitempty"`
+	Asks      []Ask  `json:"asks"` // what the reviewers asked since the agent last answered
+}
+
+// Ask is one reviewer comment.
+type Ask struct {
+	Author string `json:"author"`
+	Body   string `json:"body"`
 }
 
 // Ticket is the work item as the ticket source described it. Title and Body
@@ -82,7 +113,10 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var (
+	idPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	shaPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
 
 // Load reads a task file and fills in defaults.
 func Load(path string) (Task, error) {
@@ -117,8 +151,13 @@ func (t Task) Validate() error {
 	if t.Kind != KindNew && t.Kind != KindResolve {
 		errs = append(errs, fmt.Errorf("kind %q must be %q or %q", t.Kind, KindNew, KindResolve))
 	}
-	if t.Kind == KindResolve {
-		errs = append(errs, errors.New("resolve tasks arrive in Step 2"))
+	switch {
+	case t.Kind == KindResolve && t.PR == nil:
+		errs = append(errs, errors.New("a resolve task needs pr"))
+	case t.Kind == KindResolve:
+		errs = append(errs, t.PR.validate()...)
+	case t.PR != nil:
+		errs = append(errs, errors.New("only resolve tasks have pr"))
 	}
 	if t.Repo == "" {
 		errs = append(errs, errors.New("repo is required"))
@@ -133,6 +172,27 @@ func (t Task) Validate() error {
 		errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 5", n))
 	}
 	return errors.Join(errs...)
+}
+
+func (p PullRequest) validate() []error {
+	var errs []error
+	if p.Number < 1 || p.HeadRef == "" || p.Round < 1 {
+		errs = append(errs, errors.New("pr needs a number, a head_ref and a round"))
+	}
+	if !shaPattern.MatchString(p.HeadSHA) {
+		errs = append(errs, fmt.Errorf("pr head_sha %q must be a full commit SHA", p.HeadSHA))
+	}
+	if len(p.Threads) == 0 {
+		errs = append(errs, errors.New("pr needs at least one thread"))
+	}
+	seen := map[string]bool{}
+	for _, th := range p.Threads {
+		if th.ID == "" || seen[th.ID] || th.CommentID < 1 || len(th.Asks) == 0 {
+			errs = append(errs, fmt.Errorf("thread %q needs a unique id, a comment_id and at least one ask", th.ID))
+		}
+		seen[th.ID] = true
+	}
+	return errs
 }
 
 // Outcome is the worker's verdict on a task.
@@ -150,18 +210,29 @@ const (
 
 // Result is what the worker writes to result.json.
 type Result struct {
-	TaskID       string    `json:"task_id"`
-	Outcome      Outcome   `json:"outcome"`
-	Reason       string    `json:"reason"`
-	BaseSHA      string    `json:"base_sha,omitempty"`
-	AgentSummary string    `json:"agent_summary,omitempty"`
-	FilesChanged []string  `json:"files_changed,omitempty"`
-	Rounds       []Round   `json:"rounds,omitempty"`
-	ReviewsUsed  int       `json:"reviews_used"`
-	TotalTokens  int64     `json:"total_tokens"`
-	Patch        string    `json:"patch,omitempty"` // file name inside the output directory
-	StartedAt    time.Time `json:"started_at"`
-	FinishedAt   time.Time `json:"finished_at"`
+	TaskID       string   `json:"task_id"`
+	Outcome      Outcome  `json:"outcome"`
+	Reason       string   `json:"reason"`
+	BaseSHA      string   `json:"base_sha,omitempty"`
+	AgentSummary string   `json:"agent_summary,omitempty"`
+	FilesChanged []string `json:"files_changed,omitempty"`
+	Rounds       []Round  `json:"rounds,omitempty"`
+	ReviewsUsed  int      `json:"reviews_used"`
+	TotalTokens  int64    `json:"total_tokens"`
+	Patch        string   `json:"patch,omitempty"` // file name inside the output directory
+	// Threads says, for a resolve task, which threads the agent fixed.
+	Threads    []ThreadOutcome `json:"threads,omitempty"`
+	StartedAt  time.Time       `json:"started_at"`
+	FinishedAt time.Time       `json:"finished_at"`
+}
+
+// ThreadOutcome is the agent's answer to one thread. Note is the agent's own
+// text, so it is untrusted too.
+type ThreadOutcome struct {
+	ID        string `json:"id"`
+	CommentID int64  `json:"comment_id"`
+	Fixed     bool   `json:"fixed"`
+	Note      string `json:"note,omitempty"`
 }
 
 // Round is one agent run and the verification that followed it.

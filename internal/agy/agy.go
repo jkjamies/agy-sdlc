@@ -51,6 +51,15 @@ type Report struct {
 	FilesChanged  []string `json:"files_changed"`
 	ChecksRun     []string `json:"checks_run"`
 	OpenQuestions []string `json:"open_questions"`
+	// Threads answers each review thread, in resolve runs only.
+	Threads []ThreadReport `json:"threads,omitempty"`
+}
+
+// ThreadReport is the agent's answer to one review thread.
+type ThreadReport struct {
+	ID    string `json:"id"`
+	Fixed bool   `json:"fixed"`
+	Note  string `json:"note"`
 }
 
 // ReportSchema is passed to --json-schema. It is the shape of Report, and the
@@ -64,6 +73,33 @@ const ReportSchema = `{
     "files_changed": { "type": "array", "items": { "type": "string" } },
     "checks_run": { "type": "array", "items": { "type": "string" } },
     "open_questions": { "type": "array", "items": { "type": "string" } }
+  }
+}
+`
+
+// ResolveSchema is ReportSchema plus an answer to every review thread, for
+// runs that fix a pull request's threads.
+const ResolveSchema = `{
+  "type": "object",
+  "required": ["outcome", "summary", "files_changed", "checks_run", "threads"],
+  "properties": {
+    "outcome": { "enum": ["done", "blocked"] },
+    "summary": { "type": "string" },
+    "files_changed": { "type": "array", "items": { "type": "string" } },
+    "checks_run": { "type": "array", "items": { "type": "string" } },
+    "open_questions": { "type": "array", "items": { "type": "string" } },
+    "threads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "fixed", "note"],
+        "properties": {
+          "id": { "type": "string" },
+          "fixed": { "type": "boolean" },
+          "note": { "type": "string" }
+        }
+      }
+    }
   }
 }
 `

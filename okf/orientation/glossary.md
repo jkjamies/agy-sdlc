@@ -1,0 +1,36 @@
+---
+type: Reference
+title: Glossary
+description: The vocabulary used across the bundle, from task and round to lease, handoff and shared user.
+tags: [glossary, vocabulary]
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# Glossary
+
+| Term | Meaning |
+|---|---|
+| **Task** | One unit of work for the worker, as a JSON file: the repo, the base branch, the ticket's text and a budget ([task](/modules/task.md)) |
+| **New task** | A task that starts from the base branch and ends in a new pull request |
+| **Resolve task** | A task that fixes review threads on an existing agent pull request, from its current head |
+| **Round** | One `agy` run inside a task, and the checks and review after it. A task has at most `max_fix_rounds + 1` rounds |
+| **Fix round** | One resolve task's worth of work on a pull request, ending in one commit with an `Agy-Round` trailer. Capped per pull request |
+| **Brief** | The first prompt of a task. It points the agent at the repo's instruction files and states the rules of the run |
+| **Fence** | A random marker around untrusted text in a prompt, which the text can't predict and so can't close |
+| **Protected path** | A path the agent must never change: the repo's configured ones, its instruction files, and CodeRabbit's config files in every repo |
+| **Instruction files** | The repo's own agent instructions, such as `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` |
+| **Work root** | `~/.agy-sdlc/work`, which holds checkouts and is the only place `agy` may write |
+| **State root** | `~/.agy-sdlc/state`, which holds git directories, outputs, task files and locks, out of the agent's reach |
+| **Outcome** | The worker's verdict: `ready_for_pr`, `needs_human` or `failed` |
+| **Owner** | The person the framework works for. Their threads count, they are asked to review, and their new review restarts the round count |
+| **Review bots** | Bot reviewers whose threads count too, such as CodeRabbit |
+| **Last word** | Whether the agent answered a thread last. A thread counts until it has, and after that only the owner's follow-up reopens it |
+| **Cap** | The most fix rounds a pull request gets since the owner's last review, 3 by default |
+| **Handoff** | Labeling a pull request `needs-human`, assigning it to the owner and explaining why in a comment. Nothing more runs on it until the owner reviews |
+| **Lease** | The condition a push carries: the branch must not exist yet, or must still be at the commit the change was made on. A push never overwrites anything |
+| **Adopt** | Accepting a branch that already holds the exact change being pushed, left by an earlier attempt that stopped before recording it |
+| **Shared user** | Running `run` as a user that can read the App key, accepted only for a single-user pilot with `--shared-user` |
+| **Defuse** | Making quoted text inert on GitHub: breaking mentions and closing keywords, removing skip directives, and quoting it as code |

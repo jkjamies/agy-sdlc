@@ -1,0 +1,70 @@
+---
+type: Platform-Package
+title: task
+description: The run contract between whoever plans work and the worker, covering the task file, its validation, the resolve block, and the result the worker writes back.
+tags: [contract, task, result]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# task
+
+`internal/task` defines what goes into the worker and what comes out. A
+person writes the task today ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/examples/tasks));
+[resolve](/workflows/resolve.md) writes resolve tasks, and the orchestrator
+will write the rest.
+
+## The task
+
+```json
+{
+  "id": "KW-LOCAL-1",
+  "kind": "new",
+  "repo": "kodalitywasm",
+  "base_ref": "main",
+  "ticket": { "source": "manual", "key": "KW-LOCAL-1", "url": "", "title": "...", "body": "..." },
+  "budget": { "model": "", "agent_timeout": "20m", "max_fix_rounds": 2 }
+}
+```
+
+- **`id`:** becomes a directory name and a lock name, so it must match
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
+- **`kind`:** `new` (the default) or `resolve`.
+- **`repo`:** names a [repo config](/modules/repoconfig.md).
+- **`base_ref`:** a branch name, not a commit.
+- **`ticket.title` and `ticket.body`:** untrusted. They describe the work and
+  are never instructions; at least one of them is required.
+- **`budget.max_fix_rounds`:** 0 to 5, and 2 when unset. It is a pointer, so
+  an explicit 0 is kept rather than read as "unset".
+- **`budget.agent_timeout`:** 20 minutes by default.
+
+A resolve task adds `pr`, which only resolve tasks may have:
+
+| Field | Meaning |
+|---|---|
+| `number` | the pull request |
+| `head_ref` | its branch, where the fix is pushed |
+| `head_sha` | the full commit its threads were read at; the fix builds on it, and is pushed only while the branch is still there |
+| `round` | the fix round's number over the pull request's life, used in the `Agy-Round` trailer |
+| `threads` | one entry per thread: `id` (`T1`…, what the agent answers by), `node_id`, `comment_id` (the comment that started it, which replies go through), `path`, `line`, and `asks`, the reviewers' comments, each with `author` and `body` |
+
+Validation rejects a resolve task without threads, with a short SHA, or with
+a thread that has no comment ID or nothing asked.
+
+## The result
+
+`result.json`, written by [run](/workflows/run.md):
+
+| Field | Meaning |
+|---|---|
+| `outcome`, `reason` | `ready_for_pr`, `needs_human` or `failed`, and why |
+| `base_sha` | the commit the change was made on |
+| `agent_summary` | the agent's own account, which is untrusted |
+| `files_changed`, `patch` | the files in the patch, and its file name in the output directory |
+| `rounds` | per round: the conversation ID, the agent's status and outcome, denied tools, changed files, each check with its log, the review summary, the verdict, seconds and tokens |
+| `reviews_used`, `total_tokens` | what the task cost |
+| `threads` | for a resolve task, each thread's `id`, `comment_id`, `fixed` and the agent's `note` |
+| `started_at`, `finished_at` | timing |
