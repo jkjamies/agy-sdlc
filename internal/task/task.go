@@ -1,0 +1,198 @@
+// Package task defines the run contract between the orchestrator and the
+// worker: the Task the worker receives and the Result it writes back.
+package task
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"time"
+)
+
+// Kind says whether a task starts new work or resolves review threads on an
+// existing branch.
+type Kind string
+
+const (
+	KindNew     Kind = "new"
+	KindResolve Kind = "resolve"
+)
+
+// Task is one unit of work for the worker.
+type Task struct {
+	ID      string `json:"id"`
+	Kind    Kind   `json:"kind"`
+	Repo    string `json:"repo"`     // key into the framework's repo config
+	BaseRef string `json:"base_ref"` // the branch the work starts from (a branch name, not a commit)
+	Ticket  Ticket `json:"ticket"`
+	Budget  Budget `json:"budget"`
+}
+
+// Ticket is the work item as the ticket source described it. Title and Body
+// are untrusted text: they describe the work and are never instructions.
+type Ticket struct {
+	Source string `json:"source"` // "github", "jira", or "manual"
+	Key    string `json:"key"`
+	URL    string `json:"url,omitempty"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+
+// Budget bounds one task.
+type Budget struct {
+	Model        string   `json:"model,omitempty"`
+	AgentTimeout Duration `json:"agent_timeout,omitempty"`
+	// MaxFixRounds is how many times the worker may send failures back to the
+	// agent. Every CodeRabbit review counts against the hourly CLI quota, so
+	// a task uses at most MaxFixRounds+1 reviews. It is a pointer so that an
+	// explicit 0 (no fix rounds) is not mistaken for "not set".
+	MaxFixRounds *int `json:"max_fix_rounds,omitempty"`
+}
+
+// DefaultFixRounds applies when a task does not set max_fix_rounds.
+const DefaultFixRounds = 2
+
+// FixRounds returns MaxFixRounds, or DefaultFixRounds when it is not set.
+func (b Budget) FixRounds() int {
+	if b.MaxFixRounds == nil {
+		return DefaultFixRounds
+	}
+	return *b.MaxFixRounds
+}
+
+// Duration is a time.Duration that reads and writes JSON strings such as "20m".
+type Duration time.Duration
+
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return json.Marshal(time.Duration(d).String())
+}
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration must be a string like \"20m\": %w", err)
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// Load reads a task file and fills in defaults.
+func Load(path string) (Task, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Task{}, err
+	}
+	var t Task
+	if err := json.Unmarshal(b, &t); err != nil {
+		return Task{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	t.applyDefaults()
+	return t, t.Validate()
+}
+
+func (t *Task) applyDefaults() {
+	if t.Kind == "" {
+		t.Kind = KindNew
+	}
+	if t.Budget.AgentTimeout == 0 {
+		t.Budget.AgentTimeout = Duration(20 * time.Minute)
+	}
+}
+
+// Validate rejects tasks the worker must not run. The ID becomes a directory
+// name, so it is restricted to a safe character set.
+func (t Task) Validate() error {
+	var errs []error
+	if !idPattern.MatchString(t.ID) {
+		errs = append(errs, fmt.Errorf("id %q must match %s", t.ID, idPattern))
+	}
+	if t.Kind != KindNew && t.Kind != KindResolve {
+		errs = append(errs, fmt.Errorf("kind %q must be %q or %q", t.Kind, KindNew, KindResolve))
+	}
+	if t.Kind == KindResolve {
+		errs = append(errs, errors.New("resolve tasks arrive in Step 2"))
+	}
+	if t.Repo == "" {
+		errs = append(errs, errors.New("repo is required"))
+	}
+	if t.BaseRef == "" {
+		errs = append(errs, errors.New("base_ref is required"))
+	}
+	if t.Ticket.Title == "" && t.Ticket.Body == "" {
+		errs = append(errs, errors.New("ticket needs a title or a body"))
+	}
+	if n := t.Budget.FixRounds(); n < 0 || n > 5 {
+		errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 5", n))
+	}
+	return errors.Join(errs...)
+}
+
+// Outcome is the worker's verdict on a task.
+type Outcome string
+
+const (
+	// ReadyForPR: the change passed every check and a clean CodeRabbit review.
+	ReadyForPR Outcome = "ready_for_pr"
+	// NeedsHuman: the agent could not get the change clean within budget, or
+	// it touched a protected path, or it reported the ticket as blocked.
+	NeedsHuman Outcome = "needs_human"
+	// Failed: the worker or a tool failed, independent of the change itself.
+	Failed Outcome = "failed"
+)
+
+// Result is what the worker writes to result.json.
+type Result struct {
+	TaskID       string    `json:"task_id"`
+	Outcome      Outcome   `json:"outcome"`
+	Reason       string    `json:"reason"`
+	BaseSHA      string    `json:"base_sha,omitempty"`
+	AgentSummary string    `json:"agent_summary,omitempty"`
+	FilesChanged []string  `json:"files_changed,omitempty"`
+	Rounds       []Round   `json:"rounds,omitempty"`
+	ReviewsUsed  int       `json:"reviews_used"`
+	TotalTokens  int64     `json:"total_tokens"`
+	Patch        string    `json:"patch,omitempty"` // file name inside the output directory
+	StartedAt    time.Time `json:"started_at"`
+	FinishedAt   time.Time `json:"finished_at"`
+}
+
+// Round is one agent run and the verification that followed it.
+type Round struct {
+	N              int           `json:"n"`
+	ConversationID string        `json:"conversation_id,omitempty"`
+	AgentStatus    string        `json:"agent_status"`
+	AgentOutcome   string        `json:"agent_outcome,omitempty"`
+	DeniedTools    []string      `json:"denied_tools,omitempty"`
+	FilesChanged   []string      `json:"files_changed,omitempty"`
+	Checks         []CheckResult `json:"checks,omitempty"`
+	Review         *Review       `json:"review,omitempty"`
+	Verdict        string        `json:"verdict"`
+	AgentSeconds   float64       `json:"agent_seconds"`
+	Tokens         int64         `json:"tokens"`
+}
+
+// CheckResult is one repo check the worker ran.
+type CheckResult struct {
+	Name    string  `json:"name"`
+	OK      bool    `json:"ok"`
+	Seconds float64 `json:"seconds"`
+	Log     string  `json:"log"` // file name inside the output directory
+}
+
+// Review summarizes one CodeRabbit CLI review.
+type Review struct {
+	Clean      bool           `json:"clean"`
+	Incomplete string         `json:"incomplete,omitempty"` // why the review itself can't be trusted
+	Blocking   int            `json:"blocking"`
+	BySeverity map[string]int `json:"by_severity,omitempty"`
+	Log        string         `json:"log"` // NDJSON file name inside the output directory
+	Seconds    float64        `json:"seconds"`
+}
