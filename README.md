@@ -25,7 +25,7 @@ here, in `config/repos/`.
 go build -o bin/ ./cmd/...
 
 ./bin/agy-orchestrator serve        # finds tickets and drives the work; holds the App key
-./bin/agy-worker serve              # runs the agent, as a user that can't read the key
+./bin/agy-worker serve --shared-user   # runs the agent; today as the owner, later as agent-runner
 
 # or one step at a time, by hand:
 ./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json

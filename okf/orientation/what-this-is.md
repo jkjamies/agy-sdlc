@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
 ---
 
 # What this is
@@ -56,13 +56,18 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 ## How it is driven
 
 The orchestrator polls the ticket sources and drives everything else through
-a queue that the worker serves, as two processes under two users:
+a queue that the worker serves, as two processes:
 
 ```sh
 go build -o bin/ ./cmd/...
-./bin/agy-orchestrator serve     # holds the App key; never runs agent code
-./bin/agy-worker serve           # runs the agent and the checks; can't read the key
+./bin/agy-orchestrator serve             # holds the App key; never runs agent code
+./bin/agy-worker serve --shared-user     # runs the agent and the checks
 ```
+
+Today both run as the owner, which `--shared-user` acknowledges: the checks
+could read the App key. They are designed to run as two users, the worker as
+`agent-runner`. That needs a queue and outputs shared through a group, which
+arrives with that user ([Target architecture](/orientation/target-architecture.md)).
 
 Each command also runs by hand, with a hand-written [task](/modules/task.md):
 

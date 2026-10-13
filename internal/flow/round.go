@@ -115,9 +115,17 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return p, err
 	}
 	name := strings.ToLower(t.ID)
-	a, err := countFailure(filepath.Join(tasks, name+".attempts.json"), dirs.out(t.ID), t)
+	attemptsPath := filepath.Join(tasks, name+".attempts.json")
+	a, err := countFailure(attemptsPath, dirs.out(t.ID), t)
 	if err != nil {
 		return p, err
+	}
+	if d.Unlabel && a.Failures > 0 {
+		// The owner's review restarts the round: earlier failures don't count.
+		a = attempts{HeadSHA: t.PR.HeadSHA, Counted: a.Counted}
+		if err := writeJSON(attemptsPath, a); err != nil {
+			return p, err
+		}
 	}
 	if a.Failures >= maxFailures {
 		return handOff(fmt.Sprintf("Fix round %d failed %d times on %s. The last failure: %s", t.PR.Round, a.Failures, pr.HeadSHA, a.Reason))

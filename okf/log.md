@@ -2,6 +2,14 @@
 
 ## 2026-10-13
 
+* **Correction**: [What this is](/orientation/what-this-is.md),
+  [Machine setup](/tooling/machine-setup.md) and
+  [orchestrate](/workflows/orchestrate.md) said the orchestrator and the
+  worker run as two users sharing a queue. The code makes every directory 700
+  and every file 600, so they run as one user today, with `--shared-user`. The
+  two-user split, with group-shared queue and outputs, is in
+  [Target architecture](/orientation/target-architecture.md). Found by the
+  CodeRabbit CLI review.
 * **Update**: [orchestrate](/workflows/orchestrate.md), [publish](/workflows/publish.md),
   [flow](/modules/flow.md), [queue](/modules/queue.md), [store](/modules/store.md),
   [tickets](/modules/tickets.md), [Security](/standards/security.md),

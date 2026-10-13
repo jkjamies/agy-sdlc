@@ -350,3 +350,24 @@ func TestWritesDontFollowAPlantedLink(t *testing.T) {
 		t.Fatalf("readPublished() = %+v, %v", p, err)
 	}
 }
+
+func TestTheOwnersReviewRestartsAFailingRound(t *testing.T) {
+	pr, d := decision()
+	tk := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "a.json"), filepath.Join(dir, "out")
+	for min := 1; min <= 3; min++ {
+		writeResult(t, out, task.Result{TaskID: tk.ID, Outcome: task.Failed, FinishedAt: time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC)})
+		countFailure(path, out, tk)
+	}
+	a, _ := countFailure(path, out, tk)
+	if a.Failures != 3 {
+		t.Fatalf("failures = %d", a.Failures)
+	}
+	// What PlanRound does when the owner's review lifted the cap label.
+	a = attempts{HeadSHA: tk.PR.HeadSHA, Counted: a.Counted}
+	writeJSON(path, a)
+	if again, _ := countFailure(path, out, tk); again.Failures != 0 {
+		t.Fatalf("failures = %d after the owner's review; the old result must not count again", again.Failures)
+	}
+}

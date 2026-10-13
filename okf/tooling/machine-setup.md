@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
 ---
 
 # Machine setup
@@ -101,15 +101,18 @@ refused.
 
 ## Users and directories
 
-- **`run` and `agy-worker serve`** belong to a user that can't read the App
-  key. On a single-user pilot they run as the owner with `--shared-user`,
-  accepting that the checks could read the key
-  ([Security](/standards/security.md)).
-- **`agy-orchestrator`, `publish` and `resolve`** run as the user that holds
-  the key. The orchestrator keeps its own state in `~/.agy-sdlc/orchestrator`
-  (`--state`), and reads the worker's results from `~/.agy-sdlc/state`
+Everything runs as the owner today:
+- **The worker:** `run` and `agy-worker serve` pass `--shared-user`, accepting
+  that the checks could read the App key ([Security](/standards/security.md)).
+- **The orchestrator:** it keeps its own state in `~/.agy-sdlc/orchestrator`
+  (`--state`) and reads the worker's results from `~/.agy-sdlc/state`
   (`--outputs`). The two must be separate.
-- **The queue** at `~/.agy-sdlc/queue` is shared: the orchestrator writes
-  tasks there, and the worker writes results.
-- **The directories:** the worker creates `~/.agy-sdlc/work` and
-  `~/.agy-sdlc/state` with mode 700 on first use.
+- **The queue:** at `~/.agy-sdlc/queue`, written by both.
+- **Directories and files:** the framework creates its directories with mode
+  700 and its files with mode 600, so only their owner can use them.
+
+Those modes are also why two users can't share the queue or the worker's
+outputs yet. Running the worker as its own user, `agent-runner`, needs a
+group that both users belong to, setgid directories, and group modes on the
+queue and outputs. That comes with the user
+([Target architecture](/orientation/target-architecture.md)).

@@ -6,7 +6,7 @@ tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
 ---
 
 # Target architecture
@@ -59,6 +59,10 @@ Schedule      ─┘                          │      ▲                    �
 - **Worker.** [run](/workflows/run.md), under a dedicated macOS user,
   `agent-runner`, that holds no credentials worth taking. It pulls tasks from
   the queue rather than being pushed to.
+  - **Sharing:** the queue and the worker's outputs are shared with the
+    orchestrator's user through a group, with setgid directories and group
+    modes. Today the framework makes every directory 700 and every file 600,
+    which only works for one user.
 - **Publisher.** [publish](/workflows/publish.md) and
   [resolve](/workflows/resolve.md) run on the orchestrator's side, where the
   App's key lives in Secret Manager.

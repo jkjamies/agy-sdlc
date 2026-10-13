@@ -335,6 +335,9 @@ func serveCmd(args []string) (int, error) {
 		c, _ := loadConfig(e.orchPath)
 		interval, _ = time.ParseDuration(c.Every)
 	}
+	if interval < minEvery {
+		return 1, fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", interval, minEvery)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for ctx.Err() == nil {

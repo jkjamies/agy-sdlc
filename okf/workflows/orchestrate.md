@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
 ---
 
 # orchestrate
@@ -17,13 +17,14 @@ agy-orchestrator tick               # one pass
 agy-orchestrator serve [--every 2m] # a pass every interval, until stopped
 agy-orchestrator list               # the task table
 agy-orchestrator retry --id KW-12   # start a stopped record over
-agy-worker serve [--queue DIR]      # the worker side, as its own user
+agy-worker serve [--queue DIR]      # the worker side
 ```
 
 The orchestrator decides when work starts and moves it along. It holds the
 GitHub App's key and never runs agent-written code. The worker runs that,
-taking tasks from the queue as a user that can't read the key
-([Security](/standards/security.md)).
+taking tasks from the queue. It is designed to run as a user that can't read
+the key; today it runs as the owner with `--shared-user`
+([Machine setup](/tooling/machine-setup.md)).
 
 ## A pass
 
