@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:55:00Z }
 ---
 
 # publish package
@@ -56,7 +56,9 @@ returned.
 | Function | Does |
 |---|---|
 | `OnBranch(ctx, api, owner, repo, branch, sha)` | whether `sha` is the branch's tip or one of its ancestors, by the compare API |
-| `OpenPR(ctx, api, pr)` | opens the pull request and requests review. If the review request fails, the opened pull request is still returned |
+| `OpenPR(ctx, api, pr)` | opens the pull request |
+| `FindPR(ctx, api, owner, repo, branch)` | the open pull request from a branch in the same repo, if any, so a retry adopts one an earlier attempt opened |
+| `RequestReview(ctx, api, owner, repo, number, reviewers)` | asks for reviews, as a step of its own that can be retried |
 | `Reply(ctx, api, owner, repo, number, commentID, body)` | answers a review thread through the comment that started it |
 | `Escalate(...)` | adds the label, assigns the person and comments, trying every step and reporting any that failed |
 | `Unlabel(...)` | takes a label off; a label that isn't there isn't an error |

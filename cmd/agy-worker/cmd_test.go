@@ -68,6 +68,7 @@ type recorder struct {
 	mu     sync.Mutex
 	calls  []string
 	status string // what the compare endpoint answers
+	fail   string // a path fragment that gets a 502
 }
 
 func (r *recorder) server(t *testing.T) *httptest.Server {
@@ -76,6 +77,10 @@ func (r *recorder) server(t *testing.T) *httptest.Server {
 		r.mu.Lock()
 		r.calls = append(r.calls, req.Method+" "+req.URL.Path+" "+string(body))
 		r.mu.Unlock()
+		if r.fail != "" && strings.Contains(req.URL.Path, r.fail) {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
 		if strings.Contains(req.URL.Path, "/compare/") {
 			json.NewEncoder(w).Encode(map[string]string{"status": r.status})
 			return
@@ -141,7 +146,7 @@ func TestAnswerThreads(t *testing.T) {
 	p := &published{Commit: "abc123"}
 	answerThreads(context.Background(), client, appConfig{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
 
-	if len(p.Problems) > 0 || !p.HandedOff || strings.Join(p.Replied, ",") != "T1" {
+	if len(p.Problems) > 0 || !p.HandedOff || !p.Answered || strings.Join(p.Replied, ",") != "T1" {
 		t.Fatalf("published = %+v", p)
 	}
 	all := strings.Join(rec.calls, "\n")
@@ -170,22 +175,51 @@ func TestAnswerThreads(t *testing.T) {
 	}
 }
 
-func TestPublishedRecord(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "published.json")
-	if p, err := readPublished(path); err != nil || p.done() {
-		t.Fatalf("no record: %+v, %v", p, err)
+func TestAFailedReplyLeavesThreadsUnanswered(t *testing.T) {
+	pr, d := decision()
+	tk := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Fixed: true}}}
+	rec := &recorder{fail: "/replies"}
+	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
+	p := &published{Commit: "abc123"}
+	answerThreads(context.Background(), client, appConfig{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	if p.Answered || len(p.Replied) != 0 || len(p.Problems) != 1 || p.done(tk) {
+		t.Fatalf("published = %+v; a failed reply must leave the record to resume", p)
 	}
+}
+
+func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
+	newTask := task.Task{ID: "KW-1", Kind: task.KindNew}
+	pr, d := decision()
+	fix := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	cases := []struct {
+		name string
+		tk   task.Task
+		p    published
+		done bool
+	}{
+		{"nothing yet", newTask, published{}, false},
+		// A crash right after the push was recorded.
+		{"pushed, no pull request", newTask, published{Commit: "abc"}, false},
+		// Opened, but the request for review failed.
+		{"opened, review not requested", newTask, published{Commit: "abc", PR: 7}, false},
+		{"opened and review requested", newTask, published{Commit: "abc", PR: 7, ReviewRequested: true}, true},
+		{"fix pushed, threads not answered", fix, published{Commit: "abc", Replied: []string{"T1"}}, false},
+		{"fix pushed and answered", fix, published{Commit: "abc", Answered: true}, true},
+		{"handed off without a push", fix, published{HandedOff: true}, true},
+	}
+	for _, c := range cases {
+		if got := c.p.done(c.tk); got != c.done {
+			t.Errorf("%s: done() = %v, want %v", c.name, got, c.done)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "published.json")
 	if err := saveProblems(path, published{Commit: "abc", Problems: []string{"open the pull request: 502"}}); err == nil {
 		t.Fatal("problems must come back as an error")
 	}
-	if p, _ := readPublished(path); p.done() || p.Commit != "abc" {
-		t.Fatalf("a record with problems must be resumed: %+v", p)
-	}
-	if err := saveProblems(path, published{Commit: "abc", PR: 7}); err != nil {
-		t.Fatal(err)
-	}
-	if p, _ := readPublished(path); !p.done() {
-		t.Fatalf("a finished record must stop a second publish: %+v", p)
+	if p, err := readPublished(path); err != nil || p.Commit != "abc" || p.done(newTask) {
+		t.Fatalf("readPublished() = %+v, %v", p, err)
 	}
 }
 

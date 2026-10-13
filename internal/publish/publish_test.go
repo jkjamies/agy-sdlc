@@ -2,6 +2,7 @@ package publish
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -280,20 +281,41 @@ func TestPushValidatesItsInput(t *testing.T) {
 	}
 }
 
-func TestOpenPRRequestsReview(t *testing.T) {
+func TestOpenFindAndRequestReview(t *testing.T) {
 	api := &fakeAPI{}
-	got, err := OpenPR(ctx, api, PR{Owner: "o", Repo: "r", Head: "agy/KW-1", Base: "main", Title: "KW-1: Greet", Body: "b", Reviewers: []string{"jkjamies"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Number != 7 {
-		t.Fatalf("opened = %+v", got)
-	}
-	if want := "POST /repos/o/r/pulls,POST /repos/o/r/pulls/7/requested_reviewers"; strings.Join(api.calls, ",") != want {
-		t.Fatalf("calls = %v", api.calls)
+	got, err := OpenPR(ctx, api, PR{Owner: "o", Repo: "r", Head: "agy/KW-1", Base: "main", Title: "KW-1: Greet", Body: "b"})
+	if err != nil || got.Number != 7 {
+		t.Fatalf("OpenPR() = %+v, %v", got, err)
 	}
 	if api.bodies[0]["head"] != "agy/KW-1" || api.bodies[0]["base"] != "main" {
 		t.Fatalf("PR request = %v", api.bodies[0])
+	}
+	if err := RequestReview(ctx, api, "o", "r", 7, []string{"jkjamies"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := FindPR(ctx, api, "o", "r", "agy/KW-1"); err != nil {
+		t.Fatal(err)
+	}
+	want := "POST /repos/o/r/pulls,POST /repos/o/r/pulls/7/requested_reviewers,GET /repos/o/r/pulls?state=open&head=o%3Aagy%2FKW-1"
+	if strings.Join(api.calls, ",") != want {
+		t.Fatalf("calls = %v", api.calls)
+	}
+}
+
+type listAPI struct{ body string }
+
+func (l listAPI) Do(_ context.Context, _, _ string, _, out any) error {
+	return json.Unmarshal([]byte(l.body), out)
+}
+
+func TestFindPRMatchesTheHeadBranchOnly(t *testing.T) {
+	api := listAPI{`[{"number":3,"html_url":"u3","head":{"ref":"agy/KW-10"}},{"number":4,"html_url":"u4","head":{"ref":"agy/KW-1"}}]`}
+	got, ok, err := FindPR(ctx, api, "o", "r", "agy/KW-1")
+	if err != nil || !ok || got.Number != 4 {
+		t.Fatalf("FindPR() = %+v, %v, %v", got, ok, err)
+	}
+	if _, ok, _ := FindPR(ctx, listAPI{`[]`}, "o", "r", "agy/KW-1"); ok {
+		t.Fatal("found a pull request in an empty list")
 	}
 }
 

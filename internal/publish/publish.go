@@ -209,17 +209,16 @@ type PR struct {
 	Owner, Repo string
 	Head, Base  string
 	Title, Body string
-	Reviewers   []string
 }
 
-// Opened is the pull request that was opened.
+// Opened is a pull request on GitHub.
 type Opened struct {
 	Number int    `json:"number"`
 	URL    string `json:"url"`
 }
 
-// OpenPR opens the pull request and requests reviews. If the request for
-// reviews fails, the pull request is still returned along with the error.
+// OpenPR opens the pull request. Requesting reviews is a separate step,
+// RequestReview, so a failure there can be retried on its own.
 func OpenPR(ctx context.Context, api API, pr PR) (Opened, error) {
 	var resp struct {
 		Number  int    `json:"number"`
@@ -229,14 +228,38 @@ func OpenPR(ctx context.Context, api API, pr PR) (Opened, error) {
 	if err := api.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/pulls", pr.Owner, pr.Repo), body, &resp); err != nil {
 		return Opened{}, fmt.Errorf("open the pull request: %w", err)
 	}
-	out := Opened{Number: resp.Number, URL: resp.HTMLURL}
-	if len(pr.Reviewers) > 0 {
-		path := fmt.Sprintf("/repos/%s/%s/pulls/%d/requested_reviewers", pr.Owner, pr.Repo, resp.Number)
-		if err := api.Do(ctx, "POST", path, map[string]any{"reviewers": pr.Reviewers}, nil); err != nil {
-			return out, fmt.Errorf("the pull request is open but requesting review failed: %w", err)
+	return Opened{Number: resp.Number, URL: resp.HTMLURL}, nil
+}
+
+// FindPR returns the open pull request from branch, in the same repo, if
+// there is one: one an earlier attempt opened before it could record it.
+func FindPR(ctx context.Context, api API, owner, repo, branch string) (Opened, bool, error) {
+	var prs []struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+		Head    struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	path := fmt.Sprintf("/repos/%s/%s/pulls?state=open&head=%s", owner, repo, url.QueryEscape(owner+":"+branch))
+	if err := api.Do(ctx, "GET", path, nil, &prs); err != nil {
+		return Opened{}, false, fmt.Errorf("look for an open pull request from %s: %w", branch, err)
+	}
+	for _, pr := range prs {
+		if pr.Head.Ref == branch {
+			return Opened{Number: pr.Number, URL: pr.HTMLURL}, true, nil
 		}
 	}
-	return out, nil
+	return Opened{}, false, nil
+}
+
+// RequestReview asks people to review a pull request.
+func RequestReview(ctx context.Context, api API, owner, repo string, number int, reviewers []string) error {
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/requested_reviewers", owner, repo, number)
+	if err := api.Do(ctx, "POST", path, map[string]any{"reviewers": reviewers}, nil); err != nil {
+		return fmt.Errorf("request review on #%d: %w", number, err)
+	}
+	return nil
 }
 
 var refName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)

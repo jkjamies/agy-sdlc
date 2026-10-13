@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/blob/main/cmd/agy-worker/publish.
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:55:00Z }
 ---
 
 # publish
@@ -55,8 +55,10 @@ rewritten the output after `run` ended.
        anything
    - **The record:** the push is recorded at once.
 7. **A new task: opens the pull request** with the ticket key first in the
-   title, so Jira's GitHub integration links it, and requests the owner's
-   review.
+   title, so Jira's GitHub integration links it. If an open pull request from
+   the branch already exists, opened by an attempt that crashed before
+   recording it, that one is adopted instead. Then, as a step of its own, it
+   requests the owner's review.
 8. **A resolve task: answers the threads.**
    - Each fixed thread gets the reply `Fixed in <sha>.` through the comment
      that started it, using the comment ID from the task, never from the
@@ -78,14 +80,24 @@ All quoted text is defused ([publish package](/modules/publish.md)).
 
 ## The record
 
-`published.json`, beside `result.json`, records the pull request, the branch,
-the commit, the files, the threads answered, whether the pull request was
-handed off, and the steps that failed.
+`published.json`, beside `result.json`, records each step as it happens: the
+push, the pull request, the review request, the threads answered, the
+handoff, and what failed in the last attempt.
 
-- **A step failed after the push:** say opening the pull request returned a
-  502. The record keeps the failure, and the next `publish` redoes only the
-  missing steps.
-- **Every step succeeded:** the record stops a second publish.
+A record is done only when every step for its task is:
+- a new task's pull request is open and its review requested;
+- every one of a resolve task's fixed threads is answered, and any handoff
+  is made;
+- or a resolve task that needed a person was handed off.
+
+Until then, the next `publish` redoes only the missing steps. Once a record
+is done, it refuses to publish again.
+
+- **A step failed:** say requesting review returned a 502. The record keeps
+  the pull request, and the next `publish` requests review again.
+- **A crash after the push was recorded:** the record shows no pull request
+  yet, so the next `publish` opens one, or adopts the one the crashed attempt
+  opened.
 - **A crash between the push and the record:** the retry's push meets the
   lease, sees the branch already holds an identical commit (the same tree,
   parent, author and message), and adopts it.

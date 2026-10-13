@@ -22,18 +22,21 @@ import (
 )
 
 // published is what publishing a task did, saved as published.json beside
-// result.json. A record with problems is resumed by the next publish, which
-// redoes only the steps that didn't happen; a record without them stops a
-// second publish.
+// result.json, one step at a time. The next publish redoes only the steps
+// that haven't happened; once all have, it refuses to publish again. Each
+// step is a field of its own, so a crash between two steps leaves a record
+// that says exactly what's missing.
 type published struct {
-	PR        int      `json:"pr,omitempty"`
-	URL       string   `json:"url,omitempty"`
-	Branch    string   `json:"branch,omitempty"`
-	Commit    string   `json:"commit,omitempty"`
-	Files     []string `json:"files,omitempty"`
-	Replied   []string `json:"replied,omitempty"`    // threads answered with the fixing commit
-	HandedOff bool     `json:"handed_off,omitempty"` // the pull request went to a person
-	Problems  []string `json:"problems,omitempty"`   // steps that failed in the last attempt
+	PR              int      `json:"pr,omitempty"`
+	URL             string   `json:"url,omitempty"`
+	Branch          string   `json:"branch,omitempty"`
+	Commit          string   `json:"commit,omitempty"`
+	Files           []string `json:"files,omitempty"`
+	ReviewRequested bool     `json:"review_requested,omitempty"` // a new pull request's review was requested
+	Replied         []string `json:"replied,omitempty"`          // threads answered with the fixing commit
+	Answered        bool     `json:"answered,omitempty"`         // every fixed thread was answered, and any handoff made
+	HandedOff       bool     `json:"handed_off,omitempty"`       // the pull request went to a person
+	Problems        []string `json:"problems,omitempty"`         // what failed in the last attempt
 }
 
 func publishCmd(args []string) (int, error) {
@@ -94,7 +97,7 @@ func (e *env) publish(ctx context.Context, app appConfig, t task.Task, cfg repoc
 	if err != nil {
 		return p, err
 	}
-	if p.done() {
+	if p.done(t) {
 		return p, fmt.Errorf("%s was already published; see %s", t.ID, marker)
 	}
 	p.Problems = nil
@@ -164,7 +167,9 @@ func (e *env) publish(ctx context.Context, app appConfig, t task.Task, cfg repoc
 			return p, err
 		}
 		p.Branch, p.Commit, p.Files = change.Branch, pushed.SHA, pushed.Files
-		// Record the push before anything else can fail.
+		// Record the push before anything else can fail. The record isn't
+		// done until the steps after it are, so a crash from here on is
+		// resumed by the next publish.
 		if err := writeJSON(marker, p); err != nil {
 			return p, fmt.Errorf("pushed %s to %s, but recording it failed: %w", p.Commit, p.Branch, err)
 		}
@@ -172,12 +177,28 @@ func (e *env) publish(ctx context.Context, app appConfig, t task.Task, cfg repoc
 
 	if t.Kind == task.KindNew {
 		if p.PR == 0 {
-			opened, err := publish.OpenPR(ctx, client, publish.PR{
-				Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body, Reviewers: []string{app.Owner},
-			})
-			p.PR, p.URL = opened.Number, opened.URL
+			// A crash after opening the pull request but before recording it
+			// leaves it open: adopt it rather than fail to open a second one.
+			opened, found, err := publish.FindPR(ctx, client, owner, repo, p.Branch)
+			if err == nil && !found {
+				opened, err = publish.OpenPR(ctx, client, publish.PR{
+					Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body,
+				})
+			}
 			if err != nil {
 				p.Problems = append(p.Problems, err.Error())
+				return p, saveProblems(marker, p)
+			}
+			p.PR, p.URL = opened.Number, opened.URL
+			if err := writeJSON(marker, p); err != nil {
+				return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
+			}
+		}
+		if !p.ReviewRequested {
+			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, []string{app.Owner}); err != nil {
+				p.Problems = append(p.Problems, err.Error())
+			} else {
+				p.ReviewRequested = true
 			}
 		}
 	} else {
@@ -219,8 +240,11 @@ func (e *env) change(ctx context.Context, client githubapp.Client, t task.Task, 
 
 // answerThreads replies on each thread the agent fixed with the fixing
 // commit, and hands the pull request to a person for the threads it didn't.
-// Comment IDs come from the task, never from the worker's result.
+// Comment IDs come from the task, never from the worker's result. It marks
+// the record answered once every step has succeeded.
 func answerThreads(ctx context.Context, client githubapp.Client, app appConfig, owner, repo string, t task.Task, res task.Result, p *published) {
+	failures := len(p.Problems)
+	defer func() { p.Answered = len(p.Problems) == failures }()
 	threads := map[string]task.Thread{}
 	for _, th := range t.PR.Threads {
 		threads[th.ID] = th
@@ -325,9 +349,18 @@ func readPublished(path string) (published, error) {
 	return p, json.Unmarshal(b, &p)
 }
 
-// done means a previous publish finished every step.
-func (p published) done() bool {
-	return len(p.Problems) == 0 && (p.Commit != "" || p.HandedOff)
+// done reports whether every step of publishing t has happened: a handoff
+// without a push, or a push followed by an open pull request with its review
+// requested, or by every thread answered.
+func (p published) done(t task.Task) bool {
+	switch {
+	case p.Commit == "":
+		return p.HandedOff
+	case t.Kind == task.KindNew:
+		return p.PR != 0 && p.ReviewRequested
+	default:
+		return p.Answered
+	}
 }
 
 // saveProblems records p, and turns its problems into the error.
