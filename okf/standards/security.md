@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
 ---
 
 # Security
@@ -119,9 +119,15 @@ finds is never printed or logged.
   - The key file must be readable by its owner only, or it is refused.
   - A token reaches git only through its environment, never in arguments or
     on disk ([githubapp](/modules/githubapp.md)).
-- **The user that runs `run`:** `run` refuses to start as a user that can
-  read the App key. `--shared-user` overrides that for a single-user pilot,
-  with a warning on every run.
+- **The user that runs `run`:** `run` and `agy-worker serve` refuse to
+  start as a user that can read the App key. `--shared-user` overrides that
+  for a single-user pilot, with a warning on every run.
+- **The orchestrator holds the key and never runs agent code.** Its queue is
+  how it reaches the worker. A result in the queue says only what the worker
+  claims, and publishing re-verifies it.
+- **The Jira token** is the owner's API token. It lives in a file that only
+  its owner can read, or it is refused. It reaches only the Authorization
+  header, and never appears in an error.
 
 ### Writes to GitHub
 

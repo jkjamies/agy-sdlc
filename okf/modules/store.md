@@ -1,0 +1,42 @@
+---
+type: Platform-Package
+title: store
+description: The orchestrator's task table, with one record per ticket from intake to merge, every state change kept with its reason, and the states a record moves through.
+tags: [state, task-table, records]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/store
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+---
+
+# store
+
+`internal/store` is the [orchestrator's](/workflows/orchestrate.md) task
+table. A record holds:
+- the ticket and the source that found it;
+- triage's kind and risk, and the plan;
+- the task last handed to the worker, with how often it was handed over;
+- the pull request, and whether it is linked on the ticket;
+- the tokens spent, the reason for the record's current state, and its whole
+  history.
+
+`Move(to, why, now)` is the only way a record changes state, and it appends
+an event with the old and new states, the time and the reason. A record
+explains itself: `agy-orchestrator list` shows each one's state and why.
+
+The states are `found`, `triaged`, `planned`, `approval`, `queued`,
+`verified`, `published`, `fixing` and `waiting`, and finally `merged`,
+`closed` or `declined`. A finished record stays in the table, so its ticket
+never starts again.
+
+**The local table** is a directory, `<state>/table/`, with one JSON file per
+record:
+- each file is written through a temporary file and a rename;
+- names are lowercased, so they behave the same on macOS file systems that
+  ignore case;
+- IDs must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`;
+- `List` returns records oldest first.
+
+One orchestrator writes the table at a time, behind its lock. In the cloud the
+table is Firestore ([Target architecture](/orientation/target-architecture.md)).

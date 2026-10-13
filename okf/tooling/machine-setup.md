@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
 ---
 
 # Machine setup
@@ -76,11 +76,38 @@ chmod 600 ~/.agy-sdlc/secrets/github-app.pem
 
 The config goes in `~/.agy-sdlc/github-app.json` ([CLI](/modules/cli.md)).
 
+## The orchestrator
+
+`~/.agy-sdlc/orchestrator.json` names the ticket sources:
+
+```json
+{
+  "label": "AGY",
+  "every": "2m",
+  "max_attempts": 3,
+  "github": [{ "repo": "kodalitywasm" }],
+  "jira": {
+    "base_url": "https://<company>.atlassian.net",
+    "email": "<owner's email>",
+    "token_file": "~/.agy-sdlc/secrets/jira-token",
+    "projects": { "KW": "kodalitywasm" }
+  }
+}
+```
+
+`github` lists repo configs whose issues are tickets. `jira` is optional; its
+token is an API token of the owner's, in a file with mode 600, or it is
+refused.
+
 ## Users and directories
 
-- **`run`** belongs to a user that can't read the App key. On a single-user
-  pilot it runs as the owner with `--shared-user`, accepting that the checks
-  could read the key ([Security](/standards/security.md)).
-- **`publish` and `resolve`** run as the user that holds the key.
+- **`run` and `agy-worker serve`** belong to a user that can't read the App
+  key. On a single-user pilot they run as the owner with `--shared-user`,
+  accepting that the checks could read the key
+  ([Security](/standards/security.md)).
+- **`agy-orchestrator`, `publish` and `resolve`** run as the user that holds
+  the key.
+- **The queue** at `~/.agy-sdlc/queue` is shared: the orchestrator writes
+  tasks there, and the worker writes results.
 - **The directories:** the worker creates `~/.agy-sdlc/work` and
   `~/.agy-sdlc/state` with mode 700 on first use.

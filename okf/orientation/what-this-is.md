@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
 ---
 
 # What this is
@@ -25,7 +25,7 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 | Worker | Clone the repo, let `agy` edit, run the checks and the review, feed failures back, and package the result | [run](/workflows/run.md) |
 | Publisher | Put a verified change on GitHub as the App: push, open the pull request, answer threads, hand off | [publish](/workflows/publish.md) |
 | Resolver | Decide when review threads start a fix round, and plan it as a task | [resolve](/workflows/resolve.md) |
-| Orchestrator and ticket sources | Find work in GitHub Issues and Jira, and drive the three commands | [target architecture](/orientation/target-architecture.md) |
+| Orchestrator | Find work in GitHub Issues and Jira, hand it to the worker, publish it, link it on the ticket, and run review rounds to the end | [orchestrate](/workflows/orchestrate.md) |
 
 ## Principles
 
@@ -53,17 +53,24 @@ headless on a Mac. Everything else is plain Go with no AI in it.
   Antigravity sign-in. A personal repo proves the mechanics: the pilot is
   KodalityWasm, an Astro site, through `config/repos/kodalitywasm.json`.
 
-## How it is driven today
+## How it is driven
 
-By hand, with the three commands of one binary, `agy-worker`:
+The orchestrator polls the ticket sources and drives everything else through
+a queue that the worker serves, as two processes under two users:
 
 ```sh
-go build -o bin/agy-worker ./cmd/agy-worker
+go build -o bin/ ./cmd/...
+./bin/agy-orchestrator serve     # holds the App key; never runs agent code
+./bin/agy-worker serve           # runs the agent and the checks; can't read the key
+```
+
+Each command also runs by hand, with a hand-written [task](/modules/task.md):
+
+```sh
 ./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
 ./bin/agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json
 ./bin/agy-worker resolve --repo kodalitywasm --pr 51
 ```
 
-Tasks are hand-written JSON files ([task](/modules/task.md)); `resolve` writes
-its own. The orchestrator that finds tickets and drives these commands on its
-own is designed in [Target architecture](/orientation/target-architecture.md).
+Triage and planning on models, webhooks, and cloud hosting are designed in
+[Target architecture](/orientation/target-architecture.md).

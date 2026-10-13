@@ -3,11 +3,11 @@ type: Workflow
 title: publish
 description: How a result reaches GitHub as the App, re-verified, pushed without overwriting, opened as a pull request or answered thread by thread, and resumed after a failure.
 tags: [publisher, github-app, pull-requests, push]
-resource: https://github.com/jkjamies/agy-sdlc/blob/main/cmd/agy-worker/publish.go
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
 ---
 
 # publish
@@ -16,7 +16,9 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:55:00Z }
 agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json] [--config ...] [--state ...]
 ```
 
-`publish` puts a task's result on GitHub as the GitHub App. It never touches
+`publish` puts a task's result on GitHub as the GitHub App. The
+[orchestrator](/workflows/orchestrate.md) runs the same steps through
+[flow](/modules/flow.md). It never touches
 the agent's checkout, and it takes nothing in `run`'s output on trust: the
 checks ran agent-written code as the worker's user, and that code could have
 rewritten the output after `run` ended.

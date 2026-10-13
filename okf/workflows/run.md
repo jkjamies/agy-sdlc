@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
 ---
 
 # run
@@ -17,7 +17,8 @@ agy-worker run --task FILE [--config config/repos] [--work ~/.agy-sdlc/work]
                [--state ~/.agy-sdlc/state] [--sandbox=true] [--app FILE] [--shared-user]
 ```
 
-`run` makes one change and verifies it. The agent edits; everything else in
+`run` makes one change and verifies it. `agy-worker serve` runs tasks from
+the orchestrator's queue the same way ([orchestrate](/workflows/orchestrate.md)). The agent edits; everything else in
 this concept is plain code in `internal/run`, which decides every outcome.
 
 ## Before anything runs

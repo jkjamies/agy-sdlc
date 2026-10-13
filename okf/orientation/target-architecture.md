@@ -6,15 +6,17 @@ tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
 ---
 
 # Target architecture
 
 This concept is written ahead of the code it describes, which is what its
-`draft` status means. The commands in [Workflows](/workflows/index.md) are the
-pieces it drives; their contracts are designed so that the orchestrator calls
-them instead of a person.
+`draft` status means. The orchestrator's state machine, the ticket sources,
+the task table and the queue are in code and described in
+[orchestrate](/workflows/orchestrate.md). What follows is the design around
+them: models at the triage and plan steps, webhooks, cloud hosting and the
+worker's own user.
 
 ```text
 GitHub Issues ─┐ assigned to the owner,
@@ -27,27 +29,39 @@ Schedule      ─┘                          │      ▲                    �
 
 ## The parts
 
-- **Ticket sources.** GitHub Issues and Jira, behind adapters that share one
-  interface: find qualifying tickets, read one, mark it started, and link the
-  result. A ticket qualifies when it is assigned to the owner and labeled
-  `AGY`, matched case-insensitively.
-- **Other triggers.** Pull request reviews, which reach
-  [resolve](/workflows/resolve.md), and a nightly schedule for maintenance
-  work such as dependency bumps.
-- **Intake.** Verifies each event by a signature, a shared secret or the
-  poller's own credentials, dedupes it, records the task and queues it.
-- **Orchestrator.** Google's Agent Development Kit, in Go. Its graph is
-  intake, triage on a fast model, plan on a stronger one, an approval pause
-  for work types not on an allowlist, dispatch, evaluate and resolve. A person
-  always merges. It keeps a task table, a budget per task and a round cap,
-  and runs one task at a time per ticket or pull request.
+- **Triggers.** Locally, the orchestrator polls the ticket sources and its
+  open pull requests, so it needs no public endpoint. On Cloud Run, GitHub
+  and Jira webhooks reach an intake endpoint that does three things:
+  - verifies each event: GitHub's `X-Hub-Signature-256` HMAC compared in
+    constant time, or a shared secret for Jira;
+  - dedupes events by delivery ID;
+  - hands each one to the same pass that polling feeds.
+
+  A nightly schedule adds maintenance work, such as dependency bumps.
+- **Triage and plan on models.** Google's Agent Development Kit (ADK) for Go
+  runs at the two steps that need judgement:
+  - **Triage** runs on a fast model and returns the kind of work, its risk,
+    and whether it is workable.
+  - **Plan** runs on a stronger one and returns a plan the agent gets with
+    the ticket, fenced as untrusted text, since the ticket shaped it.
+  - **Output and input:** both return JSON against an output schema. The
+    ticket text goes in the user content, never in an agent's instruction,
+    because ADK fills `{name}` placeholders in instructions from session state,
+    and a ticket containing braces would break the run.
+  - **Models:** Ollama locally, through a small adapter to ADK's model
+    interface; Vertex AI Gemini in the company project; a fake in tests.
+- **The approval pause.** Work types off an allowlist wait in `approval`
+  until the owner comments `/approve` on the ticket. The pause lives in the
+  task table, so it survives any restart and needs nothing from ADK's own
+  interrupts.
+- **A budget per task.** Tokens and reviews counted against a cap, alongside
+  the round cap that already holds.
 - **Worker.** [run](/workflows/run.md), under a dedicated macOS user,
   `agent-runner`, that holds no credentials worth taking. It pulls tasks from
   the queue rather than being pushed to.
 - **Publisher.** [publish](/workflows/publish.md) and
-  [resolve](/workflows/resolve.md), on the orchestrator's side, where the
-  App's key lives in Secret Manager. It also links the pull request on the
-  ticket.
+  [resolve](/workflows/resolve.md) run on the orchestrator's side, where the
+  App's key lives in Secret Manager.
 
 *Why the orchestrator decides and the worker only executes:* the inner loop
 of edit, check, review and fix is deterministic code, so it behaves the same
@@ -56,9 +70,11 @@ act on GitHub.
 
 ## Hosting, and the local mode
 
-The services target Cloud Run, with Pub/Sub as the queue and Firestore as the
-task table. Each service picks its backends from environment variables, so
-moving between local and cloud changes configuration, not code.
+The services target Cloud Run, with Pub/Sub as the [queue](/modules/queue.md)
+and Firestore as the [task table](/modules/store.md), behind the interfaces
+the local directories already implement. Each service picks its backends from
+environment variables, so moving between local and cloud changes
+configuration, not code.
 
 | Cloud piece | Local stand-in |
 |---|---|

@@ -3,11 +3,11 @@ type: Workflow
 title: resolve
 description: How review on an agent's pull request becomes a planned fix round or a handoff, covering whose threads count, the cap, failures and the task it writes.
 tags: [resolver, review, fix-rounds, cap]
-resource: https://github.com/jkjamies/agy-sdlc/blob/main/cmd/agy-worker/resolve.go
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
 ---
 
 # resolve
@@ -18,7 +18,9 @@ agy-worker run --task <state>/tasks/<repo>-pr<N>-r<seq>.json       # as the work
 agy-worker publish --task <state>/tasks/<repo>-pr<N>-r<seq>.json   # as the publisher's
 ```
 
-`resolve` plans one fix round; it never runs the agent. It needs the App's key
+`resolve` plans one fix round; it never runs the agent. The
+[orchestrator](/workflows/orchestrate.md) plans rounds the same way, through
+[flow](/modules/flow.md), and queues them for the worker. It needs the App's key
 to read the pull request and to hand it off, and the agent must run as a user
 that can't read that key. So the round itself is the two commands after it.
 

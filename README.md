@@ -17,21 +17,24 @@ here, in `config/repos/`.
 | Worker | `agy` edits; the worker runs the checks and the review, and feeds failures back | [run](okf/workflows/run.md) |
 | Publisher | Opens the pull request as the GitHub App, or pushes a fix and answers its threads | [publish](okf/workflows/publish.md) |
 | Resolver | Turns review threads into fix rounds, up to a cap, then hands off to `needs-human` | [resolve](okf/workflows/resolve.md) |
-| Orchestrator and ticket sources | Find the work and drive the commands, with ADK | [target architecture](okf/orientation/target-architecture.md) |
+| Orchestrator | Polls GitHub Issues and Jira, hands tasks to the worker, publishes, links the ticket, and runs review rounds | [orchestrate](okf/workflows/orchestrate.md) |
 
 ## Quick start
 
 ```sh
-go build -o bin/agy-worker ./cmd/agy-worker
+go build -o bin/ ./cmd/...
 
+./bin/agy-orchestrator serve        # finds tickets and drives the work; holds the App key
+./bin/agy-worker serve              # runs the agent, as a user that can't read the key
+
+# or one step at a time, by hand:
 ./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
 ./bin/agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json
-
 ./bin/agy-worker resolve --repo kodalitywasm --pr 51    # plans a fix round
 ```
 
-`run` refuses to start as a user that can read the GitHub App's key. On a
-single-user pilot, pass `--shared-user` to accept that risk.
+`run` and `serve` refuse to start as a user that can read the GitHub App's
+key. On a single-user pilot, pass `--shared-user` to accept that risk.
 [Machine setup](okf/tooling/machine-setup.md) covers what the machine needs:
 agy's permissions, CodeRabbit, the GitHub App and its key.
 
@@ -44,8 +47,9 @@ The framework's knowledge, for people and agents alike, lives in the
 [security](okf/standards/security.md).
 
 ```text
-cmd/agy-worker/   the CLI: run, publish, resolve
-internal/         the packages, one concept each in okf/modules/
+cmd/agy-orchestrator/  tick, serve, list, retry
+cmd/agy-worker/        run, publish, resolve, serve
+internal/              the packages, one concept each in okf/modules/
 config/repos/     one JSON file per target repo
 examples/tasks/   hand-written tasks
 okf/              the knowledge bundle
