@@ -147,16 +147,60 @@ const withheld = "(withheld: it looked like it held a credential)"
 func Handoff(reason string, open []Open) string {
 	var b strings.Builder
 	b.WriteString(HandoffMarker + "\nThe agent stopped working on this pull request and assigned it to its owner.\n\n")
-	b.WriteString(codeBlock(scrub(reason)))
+	b.WriteString(codeBlock(clipQuote(scrub(reason))))
 	if len(open) > 0 {
 		b.WriteString("\nIt did not fix these threads. Its notes:\n")
-		for _, o := range open {
-			fmt.Fprintf(&b, "\n%s at %s\n\n", o.URL, codeSpan(scrub(o.Location)))
-			b.WriteString(codeBlock(scrub(o.Note)))
+		for i, o := range open {
+			if i == maxThreadsListed {
+				fmt.Fprintf(&b, "\nAnd %d more.\n", len(open)-maxThreadsListed)
+				break
+			}
+			fmt.Fprintf(&b, "\n%s at %s\n\n", o.URL, codeSpan(clip(scrub(o.Location), 300)))
+			b.WriteString(codeBlock(clipTo(scrub(o.Note), maxNote)))
 		}
 	}
 	b.WriteString("\nA new review from the owner starts the agent again and takes the label off.\n")
 	return b.String()
+}
+
+// TicketNote is a comment on a ticket: a lead line the framework wrote, and
+// a reason quoted as a code block, defused, and withheld if it looks like it
+// holds a credential.
+func TicketNote(lead, reason string) string {
+	var b strings.Builder
+	b.WriteString(defuse(oneLine(lead)) + "\n\n")
+	if reason != "" {
+		b.WriteString(codeBlock(clipQuote(scrub(reason))))
+	}
+	return b.String()
+}
+
+// Quoted text is clipped so that every comment stays far inside GitHub's
+// and Jira's limits, about 65,000 and 32,000 characters. A comment that
+// can't be posted would otherwise stall whatever waits on it.
+const (
+	maxQuote         = 4000
+	maxNote          = 1500 // per thread in a handoff, which can list 30
+	maxThreadsListed = 30
+)
+
+func clipQuote(s string) string { return clipTo(s, maxQuote) }
+
+func clipTo(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return clip(s, n) + "\n(cut)"
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // CheckOutgoing refuses texts that look like they hold a credential.

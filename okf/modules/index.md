@@ -14,4 +14,9 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [resolve package](resolve.md) - Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
 * [secretscan](secretscan.md) - The credential rules, how a credential counts as added, and why only rule names are ever reported.
 * [lock](lock.md) - The locks that keep one run per task or pull request and one agent per machine.
-* [CLI](cli.md) - The agy-worker binary, covering its commands, shared flags, the App config, the key guard, schemas and exit codes.
+* [tickets](tickets.md) - The ticket sources, GitHub Issues through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
+* [store](store.md) - The orchestrator's task table, with one record per ticket from intake to merge, every state change kept with its reason, and the states a record moves through.
+* [queue](queue.md) - The hand-off between the orchestrator and the worker, a directory where claiming a task is an atomic rename, results come back the same way, and a restart loses nothing.
+* [flow](flow.md) - What the commands do on GitHub, as functions the CLI and the orchestrator share, covering Publish, PlanRound and a pull request's state.
+* [app](app.md) - The GitHub App the framework acts as and the person it works for, covering the App config, sessions that mint tokens for one repo, and the guard that keeps the key from agent-written code.
+* [CLI](cli.md) - The agy-worker binary, covering its commands, shared flags, the key guard, schemas and exit codes.

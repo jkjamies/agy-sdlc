@@ -6,7 +6,7 @@ tags: [glossary, vocabulary]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
 ---
 
 # Glossary
@@ -33,4 +33,7 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
 | **Lease** | The condition a push carries: the branch must not exist yet, or must still be at the commit the change was made on. A push never overwrites anything |
 | **Adopt** | Accepting a branch that already holds the exact change being pushed, left by an earlier attempt that stopped before recording it |
 | **Shared user** | Running `run` as a user that can read the App key, accepted only for a single-user pilot with `--shared-user` |
+| **Record** | The orchestrator's row for one ticket, from intake to merge, with every state change and its reason ([store](/modules/store.md)) |
+| **Pass** | One `agy-orchestrator tick`: tickets in, worker results in, and at most one step for every unfinished record |
+| **Source** | A ticket system the orchestrator reads, GitHub Issues or Jira ([tickets](/modules/tickets.md)) |
 | **Defuse** | Making quoted text inert on GitHub: breaking mentions and closing keywords, removing skip directives, and quoting it as code |

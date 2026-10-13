@@ -128,11 +128,14 @@ func Load(path string) (Task, error) {
 	if err := json.Unmarshal(b, &t); err != nil {
 		return Task{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	t.applyDefaults()
+	t.ApplyDefaults()
 	return t, t.Validate()
 }
 
-func (t *Task) applyDefaults() {
+// ApplyDefaults fills in what a task file may leave out. Load applies them;
+// a task that arrives another way, such as through the queue, applies them
+// itself.
+func (t *Task) ApplyDefaults() {
 	if t.Kind == "" {
 		t.Kind = KindNew
 	}
