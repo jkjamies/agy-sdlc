@@ -1,0 +1,459 @@
+// Package publish moves a verified change onto GitHub as the App's bot user.
+// It never touches the agent's checkout: it fetches the parent commit into a
+// fresh directory, applies the patch, checks protected paths and credentials
+// again, and pushes one commit. A push never overwrites anything: a new branch
+// must not exist yet, and a fix round lands only while the branch still points
+// at the commit the agent worked from.
+package publish
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/proc"
+	"github.com/jkjamies/agy-sdlc/internal/secretscan"
+)
+
+// API is the GitHub calls the publisher makes, so tests can replace them.
+type API interface {
+	Do(ctx context.Context, method, path string, body, out any) error
+}
+
+// Bot is the App's bot user, used as the commit author.
+type Bot struct {
+	Login string // e.g. "agy-sdlc-jkjamies[bot]"
+	ID    int64
+}
+
+// Email is GitHub's noreply address for the bot, which links commits to it.
+func (b Bot) Email() string { return fmt.Sprintf("%d+%s@users.noreply.github.com", b.ID, b.Login) }
+
+// BotFor looks up the App's slug and its bot user's ID.
+func BotFor(ctx context.Context, asApp, anyAuth API) (Bot, error) {
+	var app struct {
+		Slug string `json:"slug"`
+	}
+	if err := asApp.Do(ctx, "GET", "/app", nil, &app); err != nil {
+		return Bot{}, fmt.Errorf("read the App: %w", err)
+	}
+	login := app.Slug + "[bot]"
+	var user struct {
+		ID int64 `json:"id"`
+	}
+	if err := anyAuth.Do(ctx, "GET", "/users/"+url.PathEscape(login), nil, &user); err != nil {
+		return Bot{}, fmt.Errorf("read the App's bot user: %w", err)
+	}
+	return Bot{Login: login, ID: user.ID}, nil
+}
+
+// BranchPrefix starts every branch the framework pushes.
+const BranchPrefix = "agy/"
+
+var (
+	branchPattern = regexp.MustCompile(`^agy/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$`)
+	shaPattern    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	unsafeRef     = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	dots          = regexp.MustCompile(`\.{2,}`)
+)
+
+// BranchFor returns the work branch for a ticket key, such as agy/KW-12. It
+// keeps the key's case: Jira links branches to tickets by the uppercase key.
+func BranchFor(key string) string {
+	slug := dots.ReplaceAllString(unsafeRef.ReplaceAllString(key, "-"), "-")
+	slug = strings.Trim(strings.TrimSuffix(slug, ".lock"), "-.")
+	if len(slug) > 80 {
+		slug = strings.Trim(slug[:80], "-.")
+	}
+	return BranchPrefix + slug
+}
+
+func validBranch(b string) bool {
+	return branchPattern.MatchString(b) && !strings.Contains(b, "..") && !strings.HasSuffix(b, ".lock") && !strings.HasSuffix(b, ".")
+}
+
+// Change is one verified patch and where it lands.
+type Change struct {
+	Owner, Repo string
+	Remote      string // defaults to https://github.com/<Owner>/<Repo>.git; tests use a local path
+	Parent      string // the full SHA the patch was made against
+	Branch      string
+	// NewBranch creates Branch, which must not exist yet. Otherwise Branch
+	// must still point at Parent, and the new commit fast-forwards it.
+	NewBranch bool
+	Message   string
+	Patch     []byte
+	// Protected returns which of the given paths are protected.
+	Protected func(paths []string) []string
+}
+
+// Pushed is the commit that landed.
+type Pushed struct {
+	SHA   string   `json:"sha"`
+	Files []string `json:"files"`
+	// Adopted means the branch already held this exact change, pushed by an
+	// earlier attempt that stopped before it could record the push.
+	Adopted bool `json:"adopted,omitempty"`
+}
+
+// Push applies the change to a fresh clone of its parent commit and pushes it
+// as one commit by the bot. dir must be an empty scratch directory. token must
+// be an installation token for Owner/Repo with contents write access.
+func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir string) (Pushed, error) {
+	switch {
+	case !validBranch(ch.Branch):
+		return Pushed{}, fmt.Errorf("branch %q is not an %s work branch", ch.Branch, BranchPrefix)
+	case !shaPattern.MatchString(ch.Parent):
+		return Pushed{}, fmt.Errorf("parent %q is not a full commit SHA", ch.Parent)
+	case len(ch.Patch) == 0:
+		return Pushed{}, errors.New("empty patch")
+	case ch.Protected == nil:
+		return Pushed{}, errors.New("no protected-path check")
+	}
+	g := gitRunner{dir: dir, token: token.Value}
+	remote := ch.Remote
+	if remote == "" {
+		remote = fmt.Sprintf("https://github.com/%s/%s.git", ch.Owner, ch.Repo)
+	}
+	steps := [][]string{
+		{"init", "--quiet", "--initial-branch", "agy-publish"},
+		{"remote", "add", "origin", remote},
+		{"fetch", "--quiet", "--depth", "1", "origin", ch.Parent},
+		{"checkout", "--quiet", "--detach", "FETCH_HEAD"},
+	}
+	for _, args := range steps {
+		if _, err := g.run(ctx, nil, args...); err != nil {
+			return Pushed{}, err
+		}
+	}
+	patchFile := filepath.Join(dir, ".git", "agy-change.patch")
+	if err := os.WriteFile(patchFile, ch.Patch, 0o600); err != nil {
+		return Pushed{}, err
+	}
+	if _, err := g.run(ctx, nil, "apply", "--index", "--whitespace=nowarn", patchFile); err != nil {
+		return Pushed{}, fmt.Errorf("apply the patch to %s: %w", short(ch.Parent), err)
+	}
+	staged, err := g.staged(ctx)
+	if err != nil {
+		return Pushed{}, err
+	}
+	if len(staged) == 0 {
+		return Pushed{}, errors.New("the patch changes nothing")
+	}
+	files := make([]string, 0, len(staged))
+	var links []string
+	for _, f := range staged {
+		files = append(files, f.path)
+		// A symlink can carry a protected path under another name: a
+		// .claude link to an innocent directory puts hooks in .claude when
+		// the branch is checked out. Submodules can point anywhere.
+		if f.mode == "120000" || f.mode == "160000" || f.oldMode == "160000" {
+			links = append(links, f.path)
+		}
+	}
+	// The worker checked all of this already. The publisher checks again
+	// because it is the last step before anything reaches GitHub.
+	if len(links) > 0 {
+		return Pushed{}, fmt.Errorf("refusing to publish symlinks or submodules: %s", strings.Join(links, ", "))
+	}
+	if hits := ch.Protected(files); len(hits) > 0 {
+		return Pushed{}, fmt.Errorf("refusing to publish changes to protected paths: %s", strings.Join(hits, ", "))
+	}
+	if found, err := g.secrets(ctx, staged); err != nil {
+		return Pushed{}, err
+	} else if len(found) > 0 {
+		return Pushed{}, fmt.Errorf("refusing to publish what looks like a credential: %s", strings.Join(found, "; "))
+	}
+	author := []string{
+		"GIT_AUTHOR_NAME=" + bot.Login, "GIT_AUTHOR_EMAIL=" + bot.Email(),
+		"GIT_COMMITTER_NAME=" + bot.Login, "GIT_COMMITTER_EMAIL=" + bot.Email(),
+	}
+	if _, err := g.run(ctx, author, "commit", "--quiet", "--no-verify", "-m", ch.Message); err != nil {
+		return Pushed{}, err
+	}
+	sha, err := g.run(ctx, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return Pushed{}, err
+	}
+	// The lease makes the push conditional on the branch's current state on
+	// GitHub: absent for a new branch, or still at Parent for a fix round.
+	// Either way nothing anyone else pushed can be overwritten.
+	lease := "--force-with-lease=refs/heads/" + ch.Branch + ":"
+	if !ch.NewBranch {
+		lease += ch.Parent
+	}
+	if _, err := g.run(ctx, nil, "push", "--quiet", lease, "origin", "HEAD:refs/heads/"+ch.Branch); err != nil {
+		if tip, ok := g.adoptable(ctx, ch.Branch); ok {
+			return Pushed{SHA: tip, Files: files, Adopted: true}, nil
+		}
+		if ch.NewBranch {
+			return Pushed{}, fmt.Errorf("push %s (does the branch already exist?): %w", ch.Branch, err)
+		}
+		return Pushed{}, fmt.Errorf("push %s (has it moved past %s?): %w", ch.Branch, short(ch.Parent), err)
+	}
+	return Pushed{SHA: strings.TrimSpace(string(sha)), Files: files}, nil
+}
+
+// PR is a pull request to open.
+type PR struct {
+	Owner, Repo string
+	Head, Base  string
+	Title, Body string
+}
+
+// Opened is a pull request on GitHub.
+type Opened struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+// OpenPR opens the pull request. Requesting reviews is a separate step,
+// RequestReview, so a failure there can be retried on its own.
+func OpenPR(ctx context.Context, api API, pr PR) (Opened, error) {
+	var resp struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+	}
+	body := map[string]any{"title": pr.Title, "head": pr.Head, "base": pr.Base, "body": pr.Body}
+	if err := api.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/pulls", pr.Owner, pr.Repo), body, &resp); err != nil {
+		return Opened{}, fmt.Errorf("open the pull request: %w", err)
+	}
+	return Opened{Number: resp.Number, URL: resp.HTMLURL}, nil
+}
+
+// FindPR returns the open pull request from branch, in the same repo, if
+// there is one: one an earlier attempt opened before it could record it.
+func FindPR(ctx context.Context, api API, owner, repo, branch string) (Opened, bool, error) {
+	var prs []struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+		Head    struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	path := fmt.Sprintf("/repos/%s/%s/pulls?state=open&head=%s", owner, repo, url.QueryEscape(owner+":"+branch))
+	if err := api.Do(ctx, "GET", path, nil, &prs); err != nil {
+		return Opened{}, false, fmt.Errorf("look for an open pull request from %s: %w", branch, err)
+	}
+	for _, pr := range prs {
+		if pr.Head.Ref == branch {
+			return Opened{Number: pr.Number, URL: pr.HTMLURL}, true, nil
+		}
+	}
+	return Opened{}, false, nil
+}
+
+// RequestReview asks people to review a pull request.
+func RequestReview(ctx context.Context, api API, owner, repo string, number int, reviewers []string) error {
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/requested_reviewers", owner, repo, number)
+	if err := api.Do(ctx, "POST", path, map[string]any{"reviewers": reviewers}, nil); err != nil {
+		return fmt.Errorf("request review on #%d: %w", number, err)
+	}
+	return nil
+}
+
+var refName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// OnBranch reports whether commit sha is on branch: its tip or an ancestor.
+func OnBranch(ctx context.Context, api API, owner, repo, branch, sha string) (bool, error) {
+	if !shaPattern.MatchString(sha) {
+		return false, fmt.Errorf("%q is not a full commit SHA", sha)
+	}
+	if !refName.MatchString(branch) || strings.Contains(branch, "..") {
+		return false, fmt.Errorf("%q is not a plain branch name", branch)
+	}
+	var cmp struct {
+		Status string `json:"status"`
+	}
+	path := fmt.Sprintf("/repos/%s/%s/compare/%s...%s?per_page=1", owner, repo, sha, branch)
+	if err := api.Do(ctx, "GET", path, nil, &cmp); err != nil {
+		return false, fmt.Errorf("compare %s with %s: %w", short(sha), branch, err)
+	}
+	// The status describes the branch relative to the commit.
+	return cmp.Status == "ahead" || cmp.Status == "identical", nil
+}
+
+// Reply answers a review thread, through the comment that started it.
+func Reply(ctx context.Context, api API, owner, repo string, number int, commentID int64, body string) error {
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/comments/%d/replies", owner, repo, number, commentID)
+	return api.Do(ctx, "POST", path, map[string]any{"body": body}, nil)
+}
+
+// Escalate hands a pull request to a person: it adds the label, assigns
+// them, and then says why in a comment. Adding a label or an assignee twice
+// changes nothing, but a comment posted twice is posted twice. So the comment
+// comes last, only once both have succeeded, and a retry after a failure
+// can't post it again.
+func Escalate(ctx context.Context, api API, owner, repo string, number int, label, assignee, why string) error {
+	base := fmt.Sprintf("/repos/%s/%s/issues/%d", owner, repo, number)
+	if err := api.Do(ctx, "POST", base+"/labels", map[string]any{"labels": []string{label}}, nil); err != nil {
+		return fmt.Errorf("add label %s: %w", label, err)
+	}
+	if assignee != "" {
+		if err := api.Do(ctx, "POST", base+"/assignees", map[string]any{"assignees": []string{assignee}}, nil); err != nil {
+			return fmt.Errorf("assign %s: %w", assignee, err)
+		}
+	}
+	if err := api.Do(ctx, "POST", base+"/comments", map[string]any{"body": why}, nil); err != nil {
+		return fmt.Errorf("comment: %w", err)
+	}
+	return nil
+}
+
+// Unlabel takes a label off a pull request. A label that isn't there is
+// not an error.
+func Unlabel(ctx context.Context, api API, owner, repo string, number int, label string) error {
+	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels/%s", owner, repo, number, url.PathEscape(label))
+	err := api.Do(ctx, "DELETE", path, nil, nil)
+	var gh *githubapp.Error
+	if errors.As(err, &gh) && gh.Status == 404 {
+		return nil
+	}
+	return err
+}
+
+// gitRunner runs git in the publisher's own clone. The token reaches git
+// only through its environment, never through arguments or a config file, so
+// it does not show in the process list or land on disk.
+type gitRunner struct {
+	dir   string
+	token string
+}
+
+func (g gitRunner) run(ctx context.Context, extraEnv []string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	full := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Dir = g.dir
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
+	env := proc.CleanEnv("GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+basic)
+	cmd.Env = append(env, extraEnv...)
+	proc.Group(cmd, 5*time.Second)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.NewReplacer(g.token, "<token>", basic, "<token>").Replace(stderr.String())
+		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(msg))
+	}
+	return stdout.Bytes(), nil
+}
+
+// adoptable reports whether the branch on the remote already holds this
+// very change: the same tree, parent, author and message as the commit just
+// made, from an earlier attempt that stopped before it could record the push.
+func (g gitRunner) adoptable(ctx context.Context, branch string) (string, bool) {
+	out, err := g.run(ctx, nil, "ls-remote", "origin", "refs/heads/"+branch)
+	if err != nil {
+		return "", false
+	}
+	tip, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
+	if !shaPattern.MatchString(tip) {
+		return "", false
+	}
+	if _, err := g.run(ctx, nil, "fetch", "--quiet", "--depth", "1", "origin", tip); err != nil {
+		return "", false
+	}
+	theirs, err1 := g.identity(ctx, tip)
+	ours, err2 := g.identity(ctx, "HEAD")
+	if err1 != nil || err2 != nil || theirs != ours {
+		return "", false
+	}
+	return tip, true
+}
+
+// identity is a commit without its timestamps: tree, parents, author and
+// committer emails, and message. It reads the raw object, because a shallow
+// clone hides the parents of its boundary commits from git log.
+func (g gitRunner) identity(ctx context.Context, rev string) (string, error) {
+	raw, err := g.run(ctx, nil, "cat-file", "commit", rev)
+	if err != nil {
+		return "", err
+	}
+	header, message, _ := strings.Cut(string(raw), "\n\n")
+	var keep []string
+	for _, line := range strings.Split(header, "\n") {
+		field, value, _ := strings.Cut(line, " ")
+		switch field {
+		case "tree", "parent":
+			keep = append(keep, line)
+		case "author", "committer":
+			// "Name <email> 1760000000 -0600": drop the time.
+			if i := strings.LastIndex(value, ">"); i >= 0 {
+				keep = append(keep, field+" "+value[:i+1])
+			}
+		}
+	}
+	return strings.Join(keep, "\n") + "\n\n" + message, nil
+}
+
+type stagedFile struct {
+	status  byte // A, M, D or T
+	oldMode string
+	mode    string // 120000 is a symlink, 160000 a submodule
+	path    string
+}
+
+// staged lists the staged changes against HEAD, with their file modes.
+func (g gitRunner) staged(ctx context.Context) ([]stagedFile, error) {
+	out, err := g.run(ctx, nil, "diff", "--cached", "--no-ext-diff", "--raw", "-z", "--no-renames", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	// Each entry is ":<old mode> <new mode> <old id> <new id> <status>" then
+	// the path, each ending in a NUL.
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	var files []stagedFile
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta := strings.Fields(strings.TrimPrefix(fields[i], ":"))
+		if len(meta) != 5 || meta[4] == "" {
+			return nil, fmt.Errorf("unexpected diff entry %q", fields[i])
+		}
+		files = append(files, stagedFile{status: meta[4][0], oldMode: meta[0], mode: meta[1], path: fields[i+1]})
+	}
+	return files, nil
+}
+
+// secrets scans each added or changed file, as staged, against its version
+// in the parent commit, and says which files gained a credential.
+func (g gitRunner) secrets(ctx context.Context, files []stagedFile) ([]string, error) {
+	var found []string
+	for _, f := range files {
+		if f.status == 'D' {
+			continue
+		}
+		after, err := g.run(ctx, nil, "cat-file", "blob", ":0:"+f.path)
+		if err != nil {
+			return nil, err
+		}
+		var before []byte
+		if f.status != 'A' {
+			if before, err = g.run(ctx, nil, "cat-file", "blob", "HEAD:"+f.path); err != nil {
+				return nil, err
+			}
+		}
+		if rules := secretscan.Added(before, after); len(rules) > 0 {
+			found = append(found, f.path+" ("+strings.Join(rules, ", ")+")")
+		}
+	}
+	return found, nil
+}
+
+func short(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}

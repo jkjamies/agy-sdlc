@@ -119,3 +119,19 @@ func (r Repo) Patch(ctx context.Context, base string) ([]byte, []string, error) 
 	}
 	return patch, files, nil
 }
+
+// Blob returns a file's content at rev, or nil when rev has no file at path.
+func (r Repo) Blob(ctx context.Context, rev, path string) ([]byte, error) {
+	// Literal pathspecs, so a path such as ":/x" or ":(glob)*" is a name.
+	out, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", rev, "--", path)
+	if err != nil {
+		return nil, err
+	}
+	// Each entry is "<mode> <type> <object>\t<path>".
+	meta, _, ok := strings.Cut(string(out), "\t")
+	fields := strings.Fields(meta)
+	if !ok || len(fields) != 3 || fields[1] != "blob" {
+		return nil, nil
+	}
+	return r.git(ctx, "cat-file", "blob", fields[2])
+}

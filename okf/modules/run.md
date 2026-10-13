@@ -1,0 +1,63 @@
+---
+type: Platform-Package
+title: run package
+description: The loop behind agy-worker run, covering Execute, the layout of work and state roots, the injectable effects, and the brief and feedback prompts.
+tags: [worker, loop, prompts, layout]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# run package
+
+`internal/run` holds the loop that [run](/workflows/run.md) describes end to
+end. This concept covers its API and the choices inside it.
+
+## API
+
+- `Execute(ctx, task, config, layout, deps) (task.Result, error)` runs one
+  task and writes `result.json`, the patch and the logs. The error is non-nil
+  only when `result.json` couldn't be written; every other problem is an
+  outcome.
+- `NewLayout(work, state)` creates both roots and resolves them to real
+  absolute paths. It refuses any arrangement where one is inside the other,
+  and it fails closed on any error. `Layout.For(id)` gives a task's checkout,
+  git directory and output directory, with lowercased names.
+- `Deps` are the effects: the agent, the reviewer, clone, exec and the clock.
+  `DefaultDeps` wires the real ones, and tests replace them all.
+
+## Prompts
+
+- **`Brief`** (new tasks) and **`ResolveBrief`** (fix rounds):
+  - They state the rules of the run: edit the working tree only, never use
+    git to change anything, keep away from the protected paths, run only the
+    listed commands, and answer with the JSON the schema asks for.
+  - They point at whichever instruction files exist in the checkout.
+  - *Why the commands are listed:* headless agy ends its turn with no result
+    when a command is refused.
+- **`fenced`** wraps untrusted text in `<<<LABEL-<16 hex>` and
+  `LABEL-<16 hex>>>>`. The random part comes from `crypto/rand` per prompt,
+  and any copy of the marker is stripped from the text, so text can't close
+  its own fence and append instructions.
+- **`CheckFeedback` and `ReviewFeedback`** quote a failed check's last 8 KB of
+  log, or the blocking findings, at most 24 KB, as a fenced report of problems.
+  The prompt says not to run anything the report suggests.
+- **`ThreadReminder`** follows every fix-round prompt of a resolve task, so
+  the final answer covers every thread.
+
+## Inside the loop
+
+- **Fingerprints.** A sha256 of every file under each protected path, taken
+  straight off disk after setup and compared after every step. `**/name`
+  patterns are left to the git-based check.
+- **Patches.** `gitx.Patch` stages the tree into the worker's own index and
+  diffs it in binary against the base. For a ready result, the patch packaged
+  before the review is the one written, after an identical patch is packaged
+  again once the review is done.
+- **Writes.** `result.json` and `change.patch` are written through a
+  temporary file and a rename. Logs are mode 600.
+- **Thread outcomes.** For a resolve task, each thread's latest answer from
+  the agent, keyed by its `T` ID. A thread never answered counts as not fixed,
+  with a note saying so, and IDs the agent invents are ignored.

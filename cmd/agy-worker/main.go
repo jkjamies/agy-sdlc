@@ -1,11 +1,25 @@
-// Command agy-worker runs one task on this machine: it checks out the repo,
-// lets agy make the change, verifies it with the repo's checks and a
-// CodeRabbit review, and writes a result, a patch and logs.
+// Command agy-worker does the framework's work on this machine.
 //
-//	agy-worker run --task task.json [--config config/repos]
-//	               [--work ~/.agy-sdlc/work] [--state ~/.agy-sdlc/state]
+//	agy-worker run --task FILE
+//	    Check out the repo, let agy make the change, and verify it with the
+//	    repo's checks and a CodeRabbit review. Writes a result, a patch and logs.
+//	agy-worker publish --task FILE
+//	    Publish a verified result as the GitHub App: open the pull request for
+//	    a new task, or push a resolve task's fixes and answer its threads.
+//	agy-worker resolve --repo NAME --pr N
+//	    Plan a fix round for the unanswered review threads on an agent's pull
+//	    request, as a task file for run and publish, or hand the pull request
+//	    to a person at the round cap.
 //
-// Exit codes: 0 ready for a PR, 2 needs a person, 1 failed.
+// Every command takes --config DIR, --work DIR, --state DIR and --app FILE.
+// run also takes --sandbox and --shared-user.
+//
+// publish and resolve hold the GitHub App's key; run executes code the agent
+// wrote. So run refuses to start as a user that can read the key, unless
+// --shared-user accepts that for a pilot.
+//
+// Exit codes: 0 done (ready for a PR, published, or nothing to do), 2 needs a
+// person, 1 failed.
 package main
 
 import (
@@ -21,61 +35,148 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/agy"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
-const defaultModel = "gemini-3.8-flash-high"
+const (
+	defaultModel = "gemini-3.8-flash-high"
+	usage        = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
+)
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "run" {
-		fmt.Fprintln(os.Stderr, "usage: agy-worker run --task FILE [--config DIR] [--work DIR] [--state DIR] [--sandbox=true]")
+	commands := map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd}
+	var cmd func([]string) (int, error)
+	if len(os.Args) > 1 {
+		cmd = commands[os.Args[1]]
+	}
+	if cmd == nil {
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(1)
 	}
-	code, err := runCmd(os.Args[2:])
+	code, err := cmd(os.Args[2:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "agy-worker:", err)
 	}
 	os.Exit(code)
 }
 
-func runCmd(args []string) (int, error) {
+// env is what every command shares: where things are on this machine.
+type env struct {
+	configDir string
+	workRoot  string
+	stateRoot string
+	appPath   string
+	sandbox   bool
+}
+
+func newFlags(name string) (*flag.FlagSet, *env) {
 	home, _ := os.UserHomeDir()
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	e := &env{}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.StringVar(&e.configDir, "config", "config/repos", "directory of repo configs")
+	fs.StringVar(&e.workRoot, "work", filepath.Join(home, ".agy-sdlc", "work"), "checkouts; agy must be allowed to write here and nowhere else")
+	fs.StringVar(&e.stateRoot, "state", filepath.Join(home, ".agy-sdlc", "state"), "git directories and outputs; must be outside --work")
+	fs.StringVar(&e.appPath, "app", filepath.Join(home, ".agy-sdlc", "github-app.json"), "the GitHub App config, for publish and resolve")
+	fs.BoolVar(&e.sandbox, "sandbox", true, "run agy with --sandbox")
+	return fs, e
+}
+
+func (e *env) layout() (run.Layout, error) { return run.NewLayout(e.workRoot, e.stateRoot) }
+
+func (e *env) locks(l run.Layout) string { return filepath.Join(l.State, "locks") }
+
+// loadTask reads a task file and its repo config.
+func (e *env) loadTask(path string) (task.Task, repoconfig.Config, error) {
+	if path == "" {
+		return task.Task{}, repoconfig.Config{}, errors.New("--task is required")
+	}
+	t, err := task.Load(path)
+	if err != nil {
+		return task.Task{}, repoconfig.Config{}, err
+	}
+	cfg, err := repoconfig.Load(e.configDir, t.Repo)
+	return t, cfg, err
+}
+
+func runCmd(args []string) (int, error) {
+	fs, e := newFlags("run")
 	taskPath := fs.String("task", "", "task JSON file")
-	configDir := fs.String("config", "config/repos", "directory of repo configs")
-	workRoot := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "checkouts; agy must be allowed to write here and nowhere else")
-	stateRoot := fs.String("state", filepath.Join(home, ".agy-sdlc", "state"), "git directories and outputs; must be outside --work")
-	sandbox := fs.Bool("sandbox", true, "run agy with --sandbox")
+	shared := fs.Bool("shared-user", false, "run even though this user can read the GitHub App key; for a pilot only")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	if *taskPath == "" {
-		return 1, errors.New("--task is required")
+	if key, ok := readableKey(e.appPath); ok {
+		if !*shared {
+			return 1, fmt.Errorf("this user can read the GitHub App key at %s, and the checks run code the agent wrote as this user. "+
+				"Run the worker as a user that can't read the key, or pass --shared-user to accept the risk for a pilot", key)
+		}
+		fmt.Fprintf(os.Stderr, "agy-worker: warning: the checks can read the GitHub App key at %s (--shared-user)\n", key)
 	}
+	t, cfg, err := e.loadTask(*taskPath)
+	if err != nil {
+		return 1, err
+	}
+	layout, err := e.layout()
+	if err != nil {
+		return 1, err
+	}
+	release, err := lock.Acquire(e.locks(layout), "task-"+t.ID)
+	if err != nil {
+		return 1, err
+	}
+	defer release()
 
-	t, err := task.Load(*taskPath)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := e.execute(ctx, t, cfg, layout)
 	if err != nil {
 		return 1, err
 	}
-	cfg, err := repoconfig.Load(*configDir, t.Repo)
+	report(res, layout)
+	return exitCode(res.Outcome), nil
+}
+
+// execute runs one task. The caller holds the task's lock; execute adds the
+// machine-wide agent lock, so only one agent runs at a time.
+func (e *env) execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout run.Layout) (task.Result, error) {
+	release, err := lock.Acquire(e.locks(layout), "agent")
 	if err != nil {
-		return 1, err
+		return task.Result{}, fmt.Errorf("another agent is running on this machine: %w", err)
 	}
-	layout, err := run.NewLayout(*workRoot, *stateRoot)
+	defer release()
+	agent, err := e.agent(t, cfg, layout)
 	if err != nil {
-		return 1, err
+		return task.Result{}, err
 	}
+	reviewer := coderabbit.Runner{
+		Bin: "coderabbit", Timeout: 40 * time.Minute,
+		// Versions are pinned per machine; the CLI must not update mid-run.
+		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
+	}
+	res, err := run.Execute(ctx, t, cfg, layout, run.DefaultDeps(agent, reviewer))
+	if err != nil {
+		return res, fmt.Errorf("%s: %s, but result.json could not be written: %w", t.ID, res.Outcome, err)
+	}
+	return res, nil
+}
+
+// agent configures agy for a task, with the report schema for its kind.
+func (e *env) agent(t task.Task, cfg repoconfig.Config, layout run.Layout) (agy.Runner, error) {
 	schemaDir := filepath.Join(layout.State, "schemas")
 	if err := os.MkdirAll(schemaDir, 0o700); err != nil {
-		return 1, err
+		return agy.Runner{}, err
 	}
-	schemaPath := filepath.Join(schemaDir, "agent-report.json")
-	if err := os.WriteFile(schemaPath, []byte(agy.ReportSchema), 0o600); err != nil {
-		return 1, err
+	name, schema := "agent-report.json", agy.ReportSchema
+	if t.Kind == task.KindResolve {
+		name, schema = "agent-report-resolve.json", agy.ResolveSchema
 	}
-
+	schemaPath := filepath.Join(schemaDir, name)
+	if err := os.WriteFile(schemaPath, []byte(schema), 0o600); err != nil {
+		return agy.Runner{}, err
+	}
 	model := t.Budget.Model
 	if model == "" {
 		model = cfg.Model
@@ -83,34 +184,26 @@ func runCmd(args []string) (int, error) {
 	if model == "" {
 		model = defaultModel
 	}
-	agent := agy.Runner{
+	return agy.Runner{
 		Bin: "agy", Model: model, Timeout: time.Duration(t.Budget.AgentTimeout),
-		SchemaPath: schemaPath, Sandbox: *sandbox, Env: envFrom(cfg.Env),
-	}
-	reviewer := coderabbit.Runner{
-		Bin: "coderabbit", Timeout: 40 * time.Minute,
-		// Versions are pinned per machine; the CLI must not update mid-run.
-		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
-	}
+		SchemaPath: schemaPath, Sandbox: e.sandbox, Env: envFrom(cfg.Env),
+	}, nil
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	res, err := run.Execute(ctx, t, cfg, layout, run.DefaultDeps(agent, reviewer))
-	if err != nil {
-		return 1, fmt.Errorf("%s: %s, but result.json could not be written: %w", t.ID, res.Outcome, err)
-	}
-
-	out := layout.For(t.ID).Out
-	fmt.Printf("%s: %s (%s)\n", t.ID, res.Outcome, res.Reason)
+func report(res task.Result, layout run.Layout) {
+	fmt.Printf("%s: %s (%s)\n", res.TaskID, res.Outcome, res.Reason)
 	fmt.Printf("rounds %d, reviews %d, tokens %d\n", len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
-	fmt.Printf("result: %s\n", filepath.Join(out, "result.json"))
-	switch res.Outcome {
+	fmt.Printf("result: %s\n", filepath.Join(layout.For(res.TaskID).Out, "result.json"))
+}
+
+func exitCode(o task.Outcome) int {
+	switch o {
 	case task.ReadyForPR:
-		return 0, nil
+		return 0
 	case task.NeedsHuman:
-		return 2, nil
+		return 2
 	default:
-		return 1, nil
+		return 1
 	}
 }
 

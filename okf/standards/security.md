@@ -1,0 +1,155 @@
+---
+type: Standard
+title: Security
+description: The threat model and the rules that answer it, covering untrusted text, the agent's reach, protected paths, git, credentials, identities, writes to GitHub, and the risks that remain.
+tags: [security, threat-model, trust-boundaries]
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+---
+
+# Security
+
+The framework runs an AI agent on text written by other people, then runs
+code that agent wrote, then acts on GitHub with a bot identity. Every rule
+here exists because one of those steps can be turned against the next.
+
+## The threat model
+
+**Untrusted inputs:** ticket titles and bodies, pull request titles and
+descriptions, review comments, the agent's own reports and everything it
+writes, and, as seen from [publish](/workflows/publish.md), everything
+[run](/workflows/run.md) wrote. The repo's checks run agent-written code, so
+`run`'s outputs are only as trustworthy as that code.
+
+**What an attacker wants:** a prompt injected into a ticket or a review
+comment, or code planted by an earlier round, could aim to
+
+- change a protected path: CI, CodeRabbit's config, CODEOWNERS, or an agent's
+  settings and hooks, which run on a developer's machine;
+- leak a credential through the patch, the review upload or the pull request
+  text;
+- tamper with the review, or with what ships after it;
+- make the bot act on GitHub: page people, command CodeRabbit, close issues,
+  skip CI, or overwrite a branch;
+- leave instructions for the agent's later rounds.
+
+## The rules
+
+### Untrusted text stays data
+
+- In prompts it sits inside a [fence](/orientation/glossary.md) whose random
+  marker it can't predict, and any copy of the marker is stripped from it. The
+  brief labels it as a description, not instructions.
+- It is never passed to a shell. Every process starts from an argv list.
+- Before it is posted to GitHub it is defused: mentions and closing keywords
+  are broken with a zero-width space, skip directives such as `[skip ci]` lose
+  their brackets, and quoted blocks go in code blocks and spans. This holds
+  for titles too, because GitHub copies a pull request's title, and with some
+  settings its description, into the merge or squash commit on the default
+  branch ([publish](/modules/publish.md)).
+
+### The agent's reach is minimal
+
+- `agy` runs headless with `--sandbox`. Its `write_file` permission covers the
+  work root only. The only commands it may run are the checks the repo config
+  marks `agent_may_run`, and those must match its allowlist exactly, because
+  a denied command can end its turn with no result.
+- It has no git permission. A `git diff` rule isn't read-only: `--output`,
+  `--no-index` and `--ext-diff` all reach beyond the tree.
+- Its environment is scrubbed to a short allowlist: no SSH agent, no tokens
+  ([proc](/modules/proc.md)).
+- Only one agent runs on the machine at a time, because the write permission
+  covers the whole work root and two agents could write into each other's
+  checkouts ([lock](/modules/lock.md)).
+
+### The worker trusts nothing the agent says
+
+Headless `agy` can report `SUCCESS` after auto-denying a tool, or return a
+previous turn's report unchanged. So [run](/workflows/run.md) checks the
+envelope, then reads the tree itself: HEAD must not move, and no protected path
+may change. It checks again after the repo's checks have run, refuses
+symlinks, packages the patch before the review and requires the identical
+patch after it.
+
+### Protected paths
+
+The agent may never change:
+- the repo config's `protected_paths`;
+- the repo's instruction files, because the agent is told to follow them, and
+  in a fix round it reads them from its own pull request;
+- `.coderabbit.yaml` and `.coderabbit.yml` in every repo, because the CLI
+  reads its config from the working tree.
+
+Matching ignores case: on macOS, `.CodeRabbit.yaml` is `.coderabbit.yaml`
+to anything that opens it there. Changes are caught both by git and by
+fingerprints taken straight off disk after setup, since an agent can hide a
+file from git with a `.gitignore` ([repoconfig](/modules/repoconfig.md)).
+
+### Git can't be turned against the worker
+
+The agent can write a `.git` file or directory into the work tree, and the
+worker's git runs outside the sandbox. So:
+- the git directory lives under the state root;
+- every call names it explicitly and switches off `core.fsmonitor` and hooks;
+- system and global config are ignored;
+- diffs take no external drivers or text conversions;
+- path lookups take paths literally ([gitx](/modules/gitx.md)).
+
+### Credentials never leave the machine
+
+The [credential scan](/modules/secretscan.md) runs:
+- before the review, the change's first exit from the machine;
+- on every patch the worker writes, whatever the outcome;
+- on every changed file before a push;
+- on every text the publisher posts.
+
+A credential counts only if the change adds it, so a test fixture already in a
+file doesn't stop work. Results name the rule, never the match, so a secret it
+finds is never printed or logged.
+
+### Identities
+
+- **The GitHub App:**
+  - It has Contents, Pull requests and Issues write, and no Workflows
+    permission, so it can't change CI.
+  - Installation tokens are scoped to one repo and the permissions a step
+    needs, and are minted just before use, since they last an hour.
+  - The key file must be readable by its owner only, or it is refused.
+  - A token reaches git only through its environment, never in arguments or
+    on disk ([githubapp](/modules/githubapp.md)).
+- **The user that runs `run`:** `run` refuses to start as a user that can
+  read the App key. `--shared-user` overrides that for a single-user pilot,
+  with a warning on every run.
+
+### Writes to GitHub
+
+- **Pushes never overwrite.** A new branch must not exist yet, and a fix round
+  lands only while the branch is still at the commit the agent worked from.
+  The push's lease enforces both on GitHub's side.
+- **Pushes go only to `agy/` branches.** Before a push, the publisher checks
+  that the parent commit is on the base branch. It also re-checks protected
+  paths and refuses symlinks and submodules.
+- **The framework never merges or approves**, and never touches branch
+  protection or required checks.
+- **Only the owner's and CodeRabbit's threads count.** A bot can't reopen a
+  thread the agent answered, so CodeRabbit's acknowledgement of a fix can't buy
+  another round. Rounds are capped, and repeated failures and disagreements go
+  to a person ([resolve](/workflows/resolve.md)).
+- **Agents reply only "Fixed in <sha>".** CodeRabbit learns from replies in
+  its threads, and people teach it, not agents.
+
+## What remains
+
+- **A shared user.** On a single-user pilot, the checks run as the same user
+  that holds the App key, unsandboxed and with network access. They could read
+  the key, and an encoded copy would pass every scan. The `agent-runner` user
+  in [Target architecture](/orientation/target-architecture.md) removes this.
+- **Processes that outlive their check.** A process a check starts in a new
+  session survives the process-group kill. Comparing the patch before and
+  after the review stops it from changing what ships, but not from running.
+- **Output on disk.** The worker's outputs live under the same user as the
+  agent's checks, so code a check left behind could rewrite them after `run`
+  ends. That is why [publish](/workflows/publish.md) re-verifies them, and why
+  the publisher belongs to another user.

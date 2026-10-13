@@ -122,9 +122,13 @@ func (c Config) Validate() error {
 // could tune the review of its own change.
 var AlwaysProtected = []string{".coderabbit.yaml", ".coderabbit.yml"}
 
-// AllProtected is the repo's protected paths plus AlwaysProtected.
+// AllProtected is the repo's protected paths, its instruction files and
+// AlwaysProtected. The instruction files are protected because the agent
+// is told to follow them: in a resolve round it reads them from its own pull
+// request, so one it edited could give its later rounds instructions.
 func (c Config) AllProtected() []string {
-	return append(append([]string{}, c.ProtectedPaths...), AlwaysProtected...)
+	out := append(append([]string{}, c.ProtectedPaths...), c.InstructionFiles...)
+	return append(out, AlwaysProtected...)
 }
 
 // Protected reports which of the given repo-relative paths are protected.
