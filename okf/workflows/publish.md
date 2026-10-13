@@ -3,11 +3,11 @@ type: Workflow
 title: publish
 description: How a result reaches GitHub as the App, re-verified, pushed without overwriting, opened as a pull request or answered thread by thread, and resumed after a failure.
 tags: [publisher, github-app, pull-requests, push]
-resource: https://github.com/jkjamies/agy-sdlc/blob/main/cmd/agy-worker/publish.go
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # publish
@@ -16,14 +16,16 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:55:00Z }
 agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json] [--config ...] [--state ...]
 ```
 
-`publish` puts a task's result on GitHub as the GitHub App. It never touches
+`publish` puts a task's result on GitHub as the GitHub App. The
+[orchestrator](/workflows/orchestrate.md) runs the same steps through
+[flow](/modules/flow.md). It never touches
 the agent's checkout, and it takes nothing in `run`'s output on trust: the
 checks ran agent-written code as the worker's user, and that code could have
 rewritten the output after `run` ended.
 
 ## What it does
 
-1. **Takes the task's lock** and reads `published.json`
+1. **Takes the task's lock** and reads its own record of the task
    ([the record](#the-record)).
 2. **Reads `result.json`,** which must be for this task. It then mints an
    installation token for the one repo, with Contents, Pull requests and Issues
@@ -80,9 +82,15 @@ All quoted text is defused ([publish package](/modules/publish.md)).
 
 ## The record
 
-`published.json`, beside `result.json`, records each step as it happens: the
-push, the pull request, the review request, the threads answered, the
-handoff, and what failed in the last attempt.
+The publisher records each step as it happens, in its own state at
+`<state>/published/<task>.json`: the push, the pull request, the review
+request, the threads answered, the handoff, and what failed in the last
+attempt. The record lives apart from the worker's outputs, which agent code
+could rewrite. It decides what is pushed, opened and replied, so it is
+checked on every read as well. A commit that isn't a full SHA is refused, and
+so is any of these that isn't the task's own: a branch, a pull request, a
+URL, or a thread. With `--outputs`, the worker's state root can be a
+different one, which in production belongs to another user.
 
 A record is done only when every step for its task is:
 - a new task's pull request is open and its review requested;

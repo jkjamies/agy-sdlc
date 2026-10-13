@@ -1,0 +1,317 @@
+// Package queue hands tasks from the orchestrator to the worker and results
+// back. The local queue is a directory: an item is a JSON file, and claiming
+// one is an atomic rename, so two workers never take the same item and a
+// restart loses nothing.
+//
+// Neither side trusts the other's files. A result says only what the worker
+// claims happened, and publishing re-verifies it. A file that can't be read,
+// is too big, or isn't a regular file is moved to rejected/ rather than
+// holding up the rest, and the queue's own directories must be real
+// directories, not links that could send its files elsewhere.
+package queue
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/task"
+)
+
+// Item is one task handed to a worker.
+type Item struct {
+	Task     task.Task `json:"task"`
+	Enqueued time.Time `json:"enqueued"`
+}
+
+// Done is a worker's report on an item.
+type Done struct {
+	TaskID   string       `json:"task_id"`
+	Outcome  task.Outcome `json:"outcome"`
+	Reason   string       `json:"reason"`
+	Finished time.Time    `json:"finished"`
+}
+
+// Dir is a queue in a directory, with pending/, claimed/ and done/ under it.
+type Dir struct {
+	Root string
+	Now  func() time.Time
+}
+
+var namePattern = regexp.MustCompile(`^[0-9]{20}-([a-z0-9][a-z0-9._-]{0,63})\.json$`)
+
+// maxItem caps an item or a report; anything bigger is rejected unread.
+const maxItem = 256 << 10
+
+func (d Dir) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+// dir returns one of the queue's directories, made if missing. It and the
+// queue root must be real directories: a link could send the queue's files
+// anywhere its user can write.
+func (d Dir) dir(name string) (string, error) {
+	p := filepath.Join(d.Root, name)
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		return "", err
+	}
+	for _, q := range []string{d.Root, p} {
+		info, err := os.Lstat(q)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("%s is not a directory; the queue won't use a link", q)
+		}
+	}
+	return p, nil
+}
+
+// read reads a queue file, refusing anything that isn't a regular file
+// small enough to be an item.
+func read(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxItem {
+		return nil, fmt.Errorf("%s is not a regular file under %d bytes", filepath.Base(path), maxItem)
+	}
+	return os.ReadFile(path)
+}
+
+// reject moves a file that can't be used to rejected/, so it holds nothing
+// up and stays for a person to look at.
+func (d Dir) reject(path string) error {
+	rejected, err := d.dir("rejected")
+	if err != nil {
+		return err
+	}
+	return os.Rename(path, filepath.Join(rejected, fmt.Sprintf("%d-%s", d.now().UnixNano(), filepath.Base(path))))
+}
+
+// Push adds a task. Items are named by time, so they're claimed in order.
+func (d Dir) Push(t task.Task) error {
+	pending, err := d.dir("pending")
+	if err != nil {
+		return err
+	}
+	now := d.now()
+	name := fmt.Sprintf("%020d-%s.json", now.UnixNano(), strings.ToLower(t.ID))
+	if !namePattern.MatchString(name) {
+		return fmt.Errorf("task ID %q can't name a queue item", t.ID)
+	}
+	return writeAtomic(filepath.Join(pending, name), Item{Task: t, Enqueued: now})
+}
+
+// Claim takes the oldest pending item. ok is false when there is none. The
+// rename that claims it is atomic, so of two claimers only one gets it. An
+// item that can't be read is rejected, and the next one is tried.
+func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
+	pending, err := d.dir("pending")
+	if err != nil {
+		return Item{}, "", false, err
+	}
+	claimed, err := d.dir("claimed")
+	if err != nil {
+		return Item{}, "", false, err
+	}
+	names, err := list(pending)
+	if err != nil {
+		return Item{}, "", false, err
+	}
+	for _, name := range names {
+		to := filepath.Join(claimed, name)
+		if err := os.Rename(filepath.Join(pending, name), to); errors.Is(err, fs.ErrNotExist) {
+			continue // another claimer won it
+		} else if err != nil {
+			return Item{}, "", false, err
+		}
+		b, err := read(to)
+		if err == nil {
+			err = json.Unmarshal(b, &it)
+		}
+		if err != nil {
+			if rerr := d.reject(to); rerr != nil {
+				return Item{}, "", false, errors.Join(err, rerr)
+			}
+			continue
+		}
+		return it, name, true, nil
+	}
+	return Item{}, "", false, nil
+}
+
+// Finish reports on a claimed item and retires it.
+func (d Dir) Finish(claim string, done Done) error {
+	if !namePattern.MatchString(claim) {
+		return fmt.Errorf("%q is not a claim", claim)
+	}
+	doneDir, err := d.dir("done")
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(doneDir, claim), done); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(d.Root, "claimed", claim))
+}
+
+// Requeue puts every claimed item back, for a worker starting up after a
+// crash: an item it had claimed never finished.
+func (d Dir) Requeue() (int, error) {
+	claimed, err := d.dir("claimed")
+	if err != nil {
+		return 0, err
+	}
+	pending, err := d.dir("pending")
+	if err != nil {
+		return 0, err
+	}
+	names, err := list(claimed)
+	if err != nil {
+		return 0, err
+	}
+	for _, name := range names {
+		if err := os.Rename(filepath.Join(claimed, name), filepath.Join(pending, name)); err != nil {
+			return 0, err
+		}
+	}
+	return len(names), nil
+}
+
+// Results returns the finished reports, oldest first, with the names to
+// pass to Ack once each is handled. A report that can't be read is
+// rejected, and the rest still come back.
+func (d Dir) Results() ([]Done, []string, error) {
+	doneDir, err := d.dir("done")
+	if err != nil {
+		return nil, nil, err
+	}
+	names, err := list(doneDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []Done
+	var kept []string
+	var errs []error
+	for _, name := range names {
+		path := filepath.Join(doneDir, name)
+		b, err := read(path)
+		var r Done
+		if err == nil {
+			err = json.Unmarshal(b, &r)
+		}
+		if err == nil && strings.ToLower(r.TaskID) != idOf(name) {
+			err = fmt.Errorf("report %s is for task %q", name, r.TaskID)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			if rerr := d.reject(path); rerr != nil {
+				errs = append(errs, rerr)
+			}
+			continue
+		}
+		out = append(out, r)
+		kept = append(kept, name)
+	}
+	return out, kept, errors.Join(errs...)
+}
+
+// Ack removes a handled report.
+func (d Dir) Ack(name string) error {
+	if !namePattern.MatchString(name) {
+		return fmt.Errorf("%q is not a result", name)
+	}
+	err := os.Remove(filepath.Join(d.Root, "done", name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// Pending reports whether a task is waiting or claimed, so it isn't pushed twice.
+func (d Dir) Pending(id string) (bool, error) { return d.has(id, "pending", "claimed") }
+
+// Finished reports whether a report for a task is waiting to be collected.
+func (d Dir) Finished(id string) (bool, error) { return d.has(id, "done") }
+
+func (d Dir) has(id string, subs ...string) (bool, error) {
+	want := strings.ToLower(id)
+	for _, sub := range subs {
+		dir, err := d.dir(sub)
+		if err != nil {
+			return false, err
+		}
+		names, err := list(dir)
+		if err != nil {
+			return false, err
+		}
+		for _, n := range names {
+			// The whole task ID, not a suffix of it: WEB-12 is not ACME-WEB-12.
+			if idOf(n) == want {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// idOf reads the task ID out of an item's name.
+func idOf(name string) string {
+	if m := namePattern.FindStringSubmatch(name); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func list(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && namePattern.MatchString(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func writeAtomic(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(append(b, '\n'))
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp, 0o600)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
+}

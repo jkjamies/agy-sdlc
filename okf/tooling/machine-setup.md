@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
 ---
 
 # Machine setup
@@ -76,11 +76,43 @@ chmod 600 ~/.agy-sdlc/secrets/github-app.pem
 
 The config goes in `~/.agy-sdlc/github-app.json` ([CLI](/modules/cli.md)).
 
+## The orchestrator
+
+`~/.agy-sdlc/orchestrator.json` names the ticket sources:
+
+```json
+{
+  "label": "AGY",
+  "every": "2m",
+  "max_attempts": 3,
+  "github": [{ "repo": "kodalitywasm" }],
+  "jira": {
+    "base_url": "https://<company>.atlassian.net",
+    "email": "<owner's email>",
+    "token_file": "~/.agy-sdlc/secrets/jira-token",
+    "projects": { "KW": "kodalitywasm" }
+  }
+}
+```
+
+`github` lists repo configs whose issues are tickets. `jira` is optional; its
+token is an API token of the owner's, in a file with mode 600, or it is
+refused.
+
 ## Users and directories
 
-- **`run`** belongs to a user that can't read the App key. On a single-user
-  pilot it runs as the owner with `--shared-user`, accepting that the checks
-  could read the key ([Security](/standards/security.md)).
-- **`publish` and `resolve`** run as the user that holds the key.
-- **The directories:** the worker creates `~/.agy-sdlc/work` and
-  `~/.agy-sdlc/state` with mode 700 on first use.
+Everything runs as the owner today:
+- **The worker:** `run` and `agy-worker serve` pass `--shared-user`, accepting
+  that the checks could read the App key ([Security](/standards/security.md)).
+- **The orchestrator:** it keeps its own state in `~/.agy-sdlc/orchestrator`
+  (`--state`) and reads the worker's results from `~/.agy-sdlc/state`
+  (`--outputs`). The two must be separate.
+- **The queue:** at `~/.agy-sdlc/queue`, written by both.
+- **Directories and files:** the framework creates its directories with mode
+  700 and its files with mode 600, so only their owner can use them.
+
+Those modes are also why two users can't share the queue or the worker's
+outputs yet. Running the worker as its own user, `agent-runner`, needs a
+group that both users belong to, setgid directories, and group modes on the
+queue and outputs. That comes with the user
+([Target architecture](/orientation/target-architecture.md)).

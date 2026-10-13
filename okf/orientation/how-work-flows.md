@@ -6,7 +6,7 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 ---
 
 # How work flows
@@ -37,7 +37,7 @@ flowchart TD
 | task JSON | a person, or `resolve` into `~/.agy-sdlc/state/tasks/` | `run`, `publish` | the [task](/modules/task.md): repo, base branch, ticket text, budget, and for a fix round the pull request and its threads |
 | `result.json` | `run` | `publish`, `resolve` | the outcome, the reason, every round's checks and review, tokens, and for a fix round which threads were fixed |
 | `change.patch` | `run` | `publish` | the binary diff of the verified change against its parent commit |
-| `published.json` | `publish` | `publish` | what was pushed and opened, and which steps failed, so a retry redoes only those |
+| the publish record | `publish`, in its own state | `publish` | what was pushed and opened, and which steps failed, so a retry redoes only those |
 | `<task>.attempts.json` | `resolve` | `resolve` | how often a fix round has failed on one commit |
 
 Checkouts live under the **work root**, `~/.agy-sdlc/work/<task>`, the only

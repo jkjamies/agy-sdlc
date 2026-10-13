@@ -10,9 +10,12 @@
 //	    Plan a fix round for the unanswered review threads on an agent's pull
 //	    request, as a task file for run and publish, or hand the pull request
 //	    to a person at the round cap.
+//	agy-worker serve [--queue DIR]
+//	    Take tasks from the orchestrator's queue one at a time, run each as
+//	    run does, and report the outcome back through the queue.
 //
 // Every command takes --config DIR, --work DIR, --state DIR and --app FILE.
-// run also takes --sandbox and --shared-user.
+// run and serve also take --sandbox and --shared-user.
 //
 // publish and resolve hold the GitHub App's key; run executes code the agent
 // wrote. So run refuses to start as a user that can read the key, unless
@@ -34,7 +37,9 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/agy"
+	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
@@ -43,11 +48,11 @@ import (
 
 const (
 	defaultModel = "gemini-3.8-flash-high"
-	usage        = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
+	usage        = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N | serve [--queue DIR]  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
 )
 
 func main() {
-	commands := map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd}
+	commands := map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd, "serve": serveCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]
@@ -68,6 +73,7 @@ type env struct {
 	configDir string
 	workRoot  string
 	stateRoot string
+	outputs   string
 	appPath   string
 	sandbox   bool
 }
@@ -80,11 +86,42 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.workRoot, "work", filepath.Join(home, ".agy-sdlc", "work"), "checkouts; agy must be allowed to write here and nowhere else")
 	fs.StringVar(&e.stateRoot, "state", filepath.Join(home, ".agy-sdlc", "state"), "git directories and outputs; must be outside --work")
 	fs.StringVar(&e.appPath, "app", filepath.Join(home, ".agy-sdlc", "github-app.json"), "the GitHub App config, for publish and resolve")
+	fs.StringVar(&e.outputs, "outputs", "", "for publish and resolve: the worker's state root, to read results from; --state by default")
 	fs.BoolVar(&e.sandbox, "sandbox", true, "run agy with --sandbox")
 	return fs, e
 }
 
 func (e *env) layout() (run.Layout, error) { return run.NewLayout(e.workRoot, e.stateRoot) }
+
+// dirs is where publish and resolve read the worker's results and keep
+// their own records: one state root on a single-user pilot, two in
+// production.
+func (e *env) dirs(layout run.Layout) (flow.Dirs, error) {
+	outputs := layout
+	if e.outputs != "" {
+		abs, err := filepath.Abs(e.outputs)
+		if err != nil {
+			return flow.Dirs{}, err
+		}
+		outputs = run.Layout{State: abs}
+	}
+	return flow.Dirs{Outputs: outputs, Own: layout.State}, nil
+}
+
+// keyGuard refuses to run agent-written code as a user that can read the
+// GitHub App key, unless shared says this is a single-user pilot.
+func (e *env) keyGuard(shared bool) error {
+	key, ok := app.ReadableKey(e.appPath)
+	if !ok {
+		return nil
+	}
+	if !shared {
+		return fmt.Errorf("this user can read the GitHub App key at %s, and the checks run code the agent wrote as this user. "+
+			"Run the worker as a user that can't read the key, or pass --shared-user to accept the risk for a pilot", key)
+	}
+	fmt.Fprintf(os.Stderr, "agy-worker: warning: the checks can read the GitHub App key at %s (--shared-user)\n", key)
+	return nil
+}
 
 func (e *env) locks(l run.Layout) string { return filepath.Join(l.State, "locks") }
 
@@ -108,12 +145,8 @@ func runCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	if key, ok := readableKey(e.appPath); ok {
-		if !*shared {
-			return 1, fmt.Errorf("this user can read the GitHub App key at %s, and the checks run code the agent wrote as this user. "+
-				"Run the worker as a user that can't read the key, or pass --shared-user to accept the risk for a pilot", key)
-		}
-		fmt.Fprintf(os.Stderr, "agy-worker: warning: the checks can read the GitHub App key at %s (--shared-user)\n", key)
+	if err := e.keyGuard(*shared); err != nil {
+		return 1, err
 	}
 	t, cfg, err := e.loadTask(*taskPath)
 	if err != nil {

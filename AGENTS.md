@@ -3,8 +3,11 @@
 A repo-agnostic framework that turns a ticket into a pull request. Antigravity
 (`agy`) makes the change on a Mac, the target repo's own checks and a
 CodeRabbit review verify it, a GitHub App publishes it, and review threads on
-the pull request become fix rounds. One Go binary, `cmd/agy-worker`, with the
-commands `run`, `publish` and `resolve`.
+the pull request become fix rounds. Two Go binaries:
+- `cmd/agy-orchestrator` finds tickets and drives the work. It holds the
+  GitHub App's key and never runs agent code.
+- `cmd/agy-worker` runs the agent: `run` and `serve`, plus `publish` and
+  `resolve` by hand.
 
 ## Knowledge — start here
 

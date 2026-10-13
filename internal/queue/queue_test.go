@@ -1,0 +1,169 @@
+package queue
+
+import (
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/task"
+)
+
+func clock() func() time.Time {
+	t := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
+	return func() time.Time { t = t.Add(time.Second); return t }
+}
+
+func TestItemsAreClaimedInOrderAndOnce(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	for _, id := range []string{"KW-1", "KW-2", "KW-3"} {
+		if err := q.Push(task.Task{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, _ := q.Pending("kw-2"); !ok {
+		t.Fatal("KW-2 should be pending")
+	}
+	var mu sync.Mutex
+	got := map[string]int{}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if it, _, ok, err := q.Claim(); err == nil && ok {
+				mu.Lock()
+				got[it.Task.ID]++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(got) != 3 || got["KW-1"] != 1 || got["KW-2"] != 1 || got["KW-3"] != 1 {
+		t.Fatalf("claims = %v; each item must be claimed exactly once", got)
+	}
+	if _, _, ok, _ := q.Claim(); ok {
+		t.Fatal("claimed from an empty queue")
+	}
+}
+
+func TestFinishResultsAndAck(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	q.Push(task.Task{ID: "KW-1"})
+	it, claim, ok, err := q.Claim()
+	if err != nil || !ok || it.Task.ID != "KW-1" {
+		t.Fatalf("Claim() = %+v, %v, %v", it, ok, err)
+	}
+	if err := q.Finish(claim, Done{TaskID: "KW-1", Outcome: task.ReadyForPR}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := q.Pending("KW-1"); ok {
+		t.Fatal("a finished item is still pending")
+	}
+	results, names, err := q.Results()
+	if err != nil || len(results) != 1 || results[0].Outcome != task.ReadyForPR {
+		t.Fatalf("Results() = %+v, %v", results, err)
+	}
+	if err := q.Ack(names[0]); err != nil {
+		t.Fatal(err)
+	}
+	if results, _, _ := q.Results(); len(results) != 0 {
+		t.Fatal("an acknowledged result came back")
+	}
+}
+
+func TestRequeueAfterACrash(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	q.Push(task.Task{ID: "KW-1"})
+	if _, _, ok, _ := q.Claim(); !ok {
+		t.Fatal("no claim")
+	}
+	if n, err := q.Requeue(); err != nil || n != 1 {
+		t.Fatalf("Requeue() = %d, %v", n, err)
+	}
+	if it, _, ok, _ := q.Claim(); !ok || it.Task.ID != "KW-1" {
+		t.Fatal("the requeued item wasn't claimable")
+	}
+}
+
+func TestRejectsNamesOutsideTheQueue(t *testing.T) {
+	q := Dir{Root: t.TempDir()}
+	if err := q.Push(task.Task{ID: "../escape"}); err == nil {
+		t.Error("a task ID with a path in it named a queue item")
+	}
+	for _, bad := range []string{"../x.json", "x"} {
+		if err := q.Ack(bad); err == nil {
+			t.Errorf("Ack(%q) was accepted", bad)
+		}
+		if err := q.Finish(bad, Done{}); err == nil {
+			t.Errorf("Finish(%q) was accepted", bad)
+		}
+	}
+}
+
+func TestBadFilesAreRejectedAndTheRestStillFlow(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	q.Push(task.Task{ID: "KW-1"})
+	q.Push(task.Task{ID: "KW-2"})
+	pending := filepath.Join(q.Root, "pending")
+	names, _ := os.ReadDir(pending)
+	// The oldest item is garbage: it is set aside, and the next is claimed.
+	os.WriteFile(filepath.Join(pending, names[0].Name()), []byte("{not json"), 0o600)
+	it, claim, ok, err := q.Claim()
+	if err != nil || !ok || it.Task.ID != "KW-2" {
+		t.Fatalf("Claim() = %+v, %v, %v", it.Task, ok, err)
+	}
+	// Reports: one fine, one garbage, one too big, one for another task.
+	q.Finish(claim, Done{TaskID: "KW-2", Outcome: task.ReadyForPR})
+	done := filepath.Join(q.Root, "done")
+	os.WriteFile(filepath.Join(done, "00000000000000000001-kw-3.json"), []byte("{"), 0o600)
+	os.WriteFile(filepath.Join(done, "00000000000000000002-kw-4.json"), make([]byte, maxItem+1), 0o600)
+	os.WriteFile(filepath.Join(done, "00000000000000000003-kw-5.json"), []byte(`{"task_id":"KW-2","outcome":"ready_for_pr"}`), 0o600)
+	results, kept, err := q.Results()
+	if err == nil || len(results) != 1 || results[0].TaskID != "KW-2" || len(kept) != 1 {
+		t.Fatalf("Results() = %+v, %v, %v", results, kept, err)
+	}
+	rejected, _ := os.ReadDir(filepath.Join(q.Root, "rejected"))
+	if len(rejected) != 4 {
+		t.Fatalf("%d files rejected, want 4", len(rejected))
+	}
+	// A second look finds only the good report: the bad ones are gone.
+	if results, _, err := q.Results(); err != nil || len(results) != 1 {
+		t.Fatalf("Results() again = %+v, %v", results, err)
+	}
+}
+
+func TestIDsMatchWhole(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	q.Push(task.Task{ID: "acme-WEB-12"})
+	if ok, _ := q.Pending("WEB-12"); ok {
+		t.Fatal("WEB-12 matched acme-web-12")
+	}
+	if ok, _ := q.Pending("ACME-web-12"); !ok {
+		t.Fatal("the same ID in another case must match")
+	}
+	_, claim, _, _ := q.Claim()
+	q.Finish(claim, Done{TaskID: "acme-WEB-12", Outcome: task.Failed})
+	if ok, _ := q.Finished("acme-web-12"); !ok {
+		t.Fatal("Finished() missed a waiting report")
+	}
+	if ok, _ := q.Finished("web-12"); ok {
+		t.Fatal("Finished() matched a suffix")
+	}
+}
+
+func TestTheQueueWontFollowALink(t *testing.T) {
+	root := t.TempDir()
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(root, "pending")); err != nil {
+		t.Fatal(err)
+	}
+	q := Dir{Root: root, Now: clock()}
+	if err := q.Push(task.Task{ID: "KW-1"}); err == nil {
+		t.Fatal("Push wrote through a linked pending/")
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Fatal("a file landed outside the queue")
+	}
+}
