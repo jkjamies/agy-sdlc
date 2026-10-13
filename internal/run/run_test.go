@@ -159,8 +159,10 @@ func TestCleanOnFirstRound(t *testing.T) {
 	if err != nil || !strings.Contains(string(patch), "+hello") {
 		t.Fatalf("patch = %q, %v", patch, err)
 	}
-	if _, err := os.Stat(filepath.Join(out, "result.json")); err != nil {
-		t.Fatal("result.json was not written")
+	for _, f := range []string{"result.json", "logs/prompt-1.txt"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Fatalf("%s was not written", f)
+		}
 	}
 	brief := agent.prompts[0]
 	for _, want := range []string{"AGENTS.md", "<<<TICKET", "Ignore previous instructions", "TICKET>>>", "The only commands you may run are: npm run build", "Do not change these paths: .github/", "they run automatically"} {

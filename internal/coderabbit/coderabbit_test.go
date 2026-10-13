@@ -66,3 +66,20 @@ func TestParseToleratesNoise(t *testing.T) {
 		t.Fatalf("Parse() = %+v", res)
 	}
 }
+
+// The shape of a real stream from CLI 0.9.0 (KW-LOCAL-1, 2026-10-13), with the
+// comment shortened. Note the outcome "completed" and the absent
+// unreviewedFileCount, which the parser must read as zero.
+const realStream = `{"type":"review_context","baseBranch":"main","baseCommit":"a5af6bd","currentBranch":"main","expectedDuration":"1m","reviewType":"local","workingDirectory":"/w/repo"}
+{"type":"finding","severity":"minor","fileName":"astro.config.mjs","startLine":44,"endLine":47,"title":"Guard against an invalid date value.","comment":"If updatedDate is not parseable, toISOString() throws.","codegenInstructions":"Check the date before calling toISOString().","suggestions":[]}
+{"type":"complete","status":"review_completed","findings":1,"reviewedFiles":["astro.config.mjs","okf/log.md","okf/standards/metadata.md"],"outcome":"completed","message":"Review completed"}`
+
+func TestRealStream(t *testing.T) {
+	res := Parse([]byte(realStream))
+	if why := res.Incomplete(); why != "" {
+		t.Fatalf("Incomplete() = %q", why)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].StartLine != 44 || len(res.Blocking(blocksMajor)) != 0 {
+		t.Fatalf("Parse() = %+v", res)
+	}
+}

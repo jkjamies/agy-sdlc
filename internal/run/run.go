@@ -145,6 +145,8 @@ func stopWithPatch(o task.Outcome, reason string) *ending {
 // round runs the agent once and verifies the result. It returns the next
 // prompt, or how the task ended. The caller records the round either way.
 func (r *runner) round(ctx context.Context, round *task.Round, prompt string, conversation *string) (string, *ending) {
+	// Keep exactly what the agent was told, for audit and debugging.
+	r.writeLog(fmt.Sprintf("prompt-%d.txt", round.N), []byte(prompt))
 	started := r.d.Now()
 	run, err := r.d.Agent.Run(ctx, r.checkout, prompt, *conversation)
 	round.AgentSeconds = r.d.Now().Sub(started).Seconds()
