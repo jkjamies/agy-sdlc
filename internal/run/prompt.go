@@ -104,9 +104,7 @@ func instructions(b *strings.Builder, files []string) {
 func rules(b *strings.Builder, cfg repoconfig.Config) {
 	b.WriteString("How to work in this run:\n")
 	b.WriteString("- Edit files in the working tree only. Do not commit, push, create branches, or run any git command that changes anything.\n")
-	if len(cfg.ProtectedPaths) > 0 {
-		fmt.Fprintf(b, "- Do not change these paths: %s.\n", strings.Join(cfg.ProtectedPaths, ", "))
-	}
+	fmt.Fprintf(b, "- Do not change these paths: %s.\n", strings.Join(cfg.AllProtected(), ", "))
 	// Headless agy ends the turn with no result when a command is refused, so
 	// the brief is explicit about the only commands that can run.
 	if checks := cfg.AgentChecks(); len(checks) > 0 {

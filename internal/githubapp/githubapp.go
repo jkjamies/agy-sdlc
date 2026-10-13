@@ -21,6 +21,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // App is a GitHub App identity.
@@ -196,9 +197,13 @@ func (c Client) GraphQL(ctx context.Context, query string, vars map[string]any, 
 	return json.Unmarshal(resp.Data, out)
 }
 
+// truncate shortens s to at most n bytes, on a character boundary.
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "…"
 }

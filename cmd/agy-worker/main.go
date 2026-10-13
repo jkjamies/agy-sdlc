@@ -7,11 +7,16 @@
 //	    Publish a verified result as the GitHub App: open the pull request for
 //	    a new task, or push a resolve task's fixes and answer its threads.
 //	agy-worker resolve --repo NAME --pr N
-//	    Fix the unanswered review threads on an agent's pull request and
-//	    publish the fix, or hand the pull request to a person at the round cap.
+//	    Plan a fix round for the unanswered review threads on an agent's pull
+//	    request, as a task file for run and publish, or hand the pull request
+//	    to a person at the round cap.
 //
-// Every command takes --config DIR, --work DIR, --state DIR and --sandbox;
-// publish and resolve also take --app FILE.
+// Every command takes --config DIR, --work DIR, --state DIR and --app FILE.
+// run also takes --sandbox and --shared-user.
+//
+// publish and resolve hold the GitHub App's key; run executes code the agent
+// wrote. So run refuses to start as a user that can read the key, unless
+// --shared-user accepts that for a pilot.
 //
 // Exit codes: 0 done (ready for a PR, published, or nothing to do), 2 needs a
 // person, 1 failed.
@@ -99,8 +104,16 @@ func (e *env) loadTask(path string) (task.Task, repoconfig.Config, error) {
 func runCmd(args []string) (int, error) {
 	fs, e := newFlags("run")
 	taskPath := fs.String("task", "", "task JSON file")
+	shared := fs.Bool("shared-user", false, "run even though this user can read the GitHub App key; for a pilot only")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
+	}
+	if key, ok := readableKey(e.appPath); ok {
+		if !*shared {
+			return 1, fmt.Errorf("this user can read the GitHub App key at %s, and the checks run code the agent wrote as this user. "+
+				"Run the worker as a user that can't read the key, or pass --shared-user to accept the risk for a pilot", key)
+		}
+		fmt.Fprintf(os.Stderr, "agy-worker: warning: the checks can read the GitHub App key at %s (--shared-user)\n", key)
 	}
 	t, cfg, err := e.loadTask(*taskPath)
 	if err != nil {

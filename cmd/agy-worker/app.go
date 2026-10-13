@@ -105,6 +105,28 @@ func (s session) bot(ctx context.Context, withToken githubapp.Client) (publish.B
 	return publish.BotFor(ctx, githubapp.Client{Auth: "Bearer " + jwt, API: s.api}, withToken)
 }
 
+// readableKey returns the App key this user can read, if any: the one the
+// App config names, or the default location. The worker's checks run code
+// the agent wrote as this user, so a key it can read is a key they can read.
+func readableKey(appPath string) (string, bool) {
+	candidates := []string{expandHome("~/.agy-sdlc/secrets/github-app.pem")}
+	if b, err := os.ReadFile(appPath); err == nil {
+		var c struct {
+			PrivateKey string `json:"private_key"`
+		}
+		if json.Unmarshal(b, &c) == nil && c.PrivateKey != "" {
+			candidates = append([]string{expandHome(c.PrivateKey)}, candidates...)
+		}
+	}
+	for _, p := range candidates {
+		if f, err := os.Open(p); err == nil {
+			f.Close()
+			return p, true
+		}
+	}
+	return "", false
+}
+
 var githubURL = regexp.MustCompile(`^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.git)?/?$`)
 
 // githubRepo reads the owner and name from a github.com clone URL.

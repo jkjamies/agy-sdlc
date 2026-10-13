@@ -101,6 +101,9 @@ type Change struct {
 type Pushed struct {
 	SHA   string   `json:"sha"`
 	Files []string `json:"files"`
+	// Adopted means the branch already held this exact change, pushed by an
+	// earlier attempt that stopped before it could record the push.
+	Adopted bool `json:"adopted,omitempty"`
 }
 
 // Push applies the change to a fresh clone of its parent commit and pushes it
@@ -148,11 +151,21 @@ func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir st
 		return Pushed{}, errors.New("the patch changes nothing")
 	}
 	files := make([]string, 0, len(staged))
+	var links []string
 	for _, f := range staged {
 		files = append(files, f.path)
+		// A symlink can carry a protected path under another name: a
+		// .claude link to an innocent directory puts hooks in .claude when
+		// the branch is checked out. Submodules can point anywhere.
+		if f.mode == "120000" || f.mode == "160000" || f.oldMode == "160000" {
+			links = append(links, f.path)
+		}
 	}
 	// The worker checked all of this already. The publisher checks again
 	// because it is the last step before anything reaches GitHub.
+	if len(links) > 0 {
+		return Pushed{}, fmt.Errorf("refusing to publish symlinks or submodules: %s", strings.Join(links, ", "))
+	}
 	if hits := ch.Protected(files); len(hits) > 0 {
 		return Pushed{}, fmt.Errorf("refusing to publish changes to protected paths: %s", strings.Join(hits, ", "))
 	}
@@ -180,6 +193,9 @@ func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir st
 		lease += ch.Parent
 	}
 	if _, err := g.run(ctx, nil, "push", "--quiet", lease, "origin", "HEAD:refs/heads/"+ch.Branch); err != nil {
+		if tip, ok := g.adoptable(ctx, ch.Branch); ok {
+			return Pushed{SHA: tip, Files: files, Adopted: true}, nil
+		}
 		if ch.NewBranch {
 			return Pushed{}, fmt.Errorf("push %s (does the branch already exist?): %w", ch.Branch, err)
 		}
@@ -221,6 +237,27 @@ func OpenPR(ctx context.Context, api API, pr PR) (Opened, error) {
 		}
 	}
 	return out, nil
+}
+
+var refName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// OnBranch reports whether commit sha is on branch: its tip or an ancestor.
+func OnBranch(ctx context.Context, api API, owner, repo, branch, sha string) (bool, error) {
+	if !shaPattern.MatchString(sha) {
+		return false, fmt.Errorf("%q is not a full commit SHA", sha)
+	}
+	if !refName.MatchString(branch) || strings.Contains(branch, "..") {
+		return false, fmt.Errorf("%q is not a plain branch name", branch)
+	}
+	var cmp struct {
+		Status string `json:"status"`
+	}
+	path := fmt.Sprintf("/repos/%s/%s/compare/%s...%s?per_page=1", owner, repo, sha, branch)
+	if err := api.Do(ctx, "GET", path, nil, &cmp); err != nil {
+		return false, fmt.Errorf("compare %s with %s: %w", short(sha), branch, err)
+	}
+	// The status describes the branch relative to the commit.
+	return cmp.Status == "ahead" || cmp.Status == "identical", nil
 }
 
 // Reply answers a review thread, through the comment that started it.
@@ -290,24 +327,77 @@ func (g gitRunner) run(ctx context.Context, extraEnv []string, args ...string) (
 	return stdout.Bytes(), nil
 }
 
-type stagedFile struct {
-	status byte // A, M, D or T
-	path   string
+// adoptable reports whether the branch on the remote already holds this
+// very change: the same tree, parent, author and message as the commit just
+// made, from an earlier attempt that stopped before it could record the push.
+func (g gitRunner) adoptable(ctx context.Context, branch string) (string, bool) {
+	out, err := g.run(ctx, nil, "ls-remote", "origin", "refs/heads/"+branch)
+	if err != nil {
+		return "", false
+	}
+	tip, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
+	if !shaPattern.MatchString(tip) {
+		return "", false
+	}
+	if _, err := g.run(ctx, nil, "fetch", "--quiet", "--depth", "1", "origin", tip); err != nil {
+		return "", false
+	}
+	theirs, err1 := g.identity(ctx, tip)
+	ours, err2 := g.identity(ctx, "HEAD")
+	if err1 != nil || err2 != nil || theirs != ours {
+		return "", false
+	}
+	return tip, true
 }
 
-// staged lists the staged changes against HEAD.
+// identity is a commit without its timestamps: tree, parents, author and
+// committer emails, and message. It reads the raw object, because a shallow
+// clone hides the parents of its boundary commits from git log.
+func (g gitRunner) identity(ctx context.Context, rev string) (string, error) {
+	raw, err := g.run(ctx, nil, "cat-file", "commit", rev)
+	if err != nil {
+		return "", err
+	}
+	header, message, _ := strings.Cut(string(raw), "\n\n")
+	var keep []string
+	for _, line := range strings.Split(header, "\n") {
+		field, value, _ := strings.Cut(line, " ")
+		switch field {
+		case "tree", "parent":
+			keep = append(keep, line)
+		case "author", "committer":
+			// "Name <email> 1760000000 -0600": drop the time.
+			if i := strings.LastIndex(value, ">"); i >= 0 {
+				keep = append(keep, field+" "+value[:i+1])
+			}
+		}
+	}
+	return strings.Join(keep, "\n") + "\n\n" + message, nil
+}
+
+type stagedFile struct {
+	status  byte // A, M, D or T
+	oldMode string
+	mode    string // 120000 is a symlink, 160000 a submodule
+	path    string
+}
+
+// staged lists the staged changes against HEAD, with their file modes.
 func (g gitRunner) staged(ctx context.Context) ([]stagedFile, error) {
-	out, err := g.run(ctx, nil, "diff", "--cached", "--no-ext-diff", "--name-status", "-z", "--no-renames", "HEAD")
+	out, err := g.run(ctx, nil, "diff", "--cached", "--no-ext-diff", "--raw", "-z", "--no-renames", "HEAD")
 	if err != nil {
 		return nil, err
 	}
+	// Each entry is ":<old mode> <new mode> <old id> <new id> <status>" then
+	// the path, each ending in a NUL.
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	var files []stagedFile
 	for i := 0; i+1 < len(fields); i += 2 {
-		if fields[i] == "" {
-			continue
+		meta := strings.Fields(strings.TrimPrefix(fields[i], ":"))
+		if len(meta) != 5 || meta[4] == "" {
+			return nil, fmt.Errorf("unexpected diff entry %q", fields[i])
 		}
-		files = append(files, stagedFile{status: fields[i][0], path: fields[i+1]})
+		files = append(files, stagedFile{status: meta[4][0], oldMode: meta[0], mode: meta[1], path: fields[i+1]})
 	}
 	return files, nil
 }

@@ -58,10 +58,14 @@ func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, e
 type fakeReviewer struct {
 	results []string
 	envs    [][]string
+	during  func(dir string) // runs while the review is in progress
 }
 
-func (r *fakeReviewer) Review(_ context.Context, _, _ string, env ...string) (coderabbit.Result, error) {
+func (r *fakeReviewer) Review(_ context.Context, dir, _ string, env ...string) (coderabbit.Result, error) {
 	r.envs = append(r.envs, env)
+	if r.during != nil {
+		r.during(dir)
+	}
 	if len(r.results) == 0 {
 		return coderabbit.Result{}, errors.New("no review scripted")
 	}
@@ -230,8 +234,12 @@ func TestCleanOnFirstRound(t *testing.T) {
 			t.Errorf("brief is missing %q", want)
 		}
 	}
-	if strings.Contains(brief, "CLAUDE.md") || strings.Contains(brief, "npm run a11y") {
-		t.Error("brief names a file the repo lacks, or a check the agent may not run")
+	if !strings.Contains(brief, "instructions in AGENTS.md and follow them") || strings.Contains(brief, "npm run a11y") {
+		t.Error("brief points at an instruction file the repo lacks, or names a check the agent may not run")
+	}
+	// The instruction files are protected, present or not.
+	if !strings.Contains(brief, "Do not change these paths: .github/, **/CODEOWNERS, AGENTS.md, CLAUDE.md, .coderabbit.yaml") {
+		t.Errorf("brief doesn't protect the instruction files:\n%s", brief)
 	}
 	// The reviewer must use the trusted git directory, not the work tree's .git.
 	if env := strings.Join(reviewer.envs[0], " "); !strings.Contains(env, "GIT_DIR=") || !strings.Contains(env, "GIT_CONFIG_GLOBAL=/dev/null") {

@@ -1,12 +1,15 @@
-// Package secretscan finds credentials a change adds, before the change
-// leaves the machine. An agent can read files outside its checkout, and the
-// repo's checks run code it wrote, so a key could be copied into the working
-// tree. The worker scans before CodeRabbit sees the change and the publisher
-// scans again before anything reaches GitHub.
+// Package secretscan finds credentials before they leave the machine. An
+// agent can read files outside its checkout, and the repo's checks run code
+// it wrote, so a key could be copied into the working tree or into the
+// agent's own report. The worker scans the change before CodeRabbit sees it;
+// the publisher scans the change and every text it posts before anything
+// reaches GitHub.
 //
-// The rules are few and specific, so they rarely misfire. Matches are
-// compared by hash, and only rule names are ever reported, so a secret found
-// here is never printed or logged.
+// The rules are few and specific, so they rarely misfire. A private key is
+// matched as its whole PEM block and as its base64 body, so a key pasted
+// without its header lines is still found, and one key can't hide behind
+// another's identical header. Matches are compared by hash, and only rule
+// names are ever reported, so a secret found here is never printed or logged.
 package secretscan
 
 import (
@@ -20,16 +23,22 @@ type rule struct {
 	re   *regexp.Regexp
 }
 
+const privateKey = "private key"
+
 var rules = []rule{
-	{"private key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)},
-	{"GitHub token", regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
-	{"Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
-	{"Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`)},
-	{"AWS access key", regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)},
-	{"Slack token", regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
-	{"Anthropic API key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
-	{"OpenAI API key", regexp.MustCompile(`\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`)},
-	{"Atlassian API token", regexp.MustCompile(`\bATATT3[A-Za-z0-9_=-]{20,}`)},
+	{privateKey, regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)},
+	{privateKey, regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)},
+	// The base64 bodies of RSA (PKCS#1 and PKCS#8), EC (SEC1 and PKCS#8),
+	// Ed25519 and OpenSSH private keys, matched to the end of the base64 run.
+	{privateKey, regexp.MustCompile(`(MII[A-Za-z0-9+/]{3}IBA(AK|DANBgkqhkiG9w0BAQEFAAS)|MHcCAQEEI|MIGkAgEBBD|MIG[A-Za-z0-9+/]AgEAMB[A-Za-z0-9+/]GByqGSM49AgE|MC4CAQAwBQYDK2VwBCIEI|b3BlbnNzaC1rZXktdjE)[A-Za-z0-9+/=\r\n]{20,}`)},
+	{"GitHub token", regexp.MustCompile(`(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
+	{"Google API key", regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`)},
+	{"Google OAuth client secret", regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{28}`)},
+	{"AWS access key", regexp.MustCompile(`(AKIA|ASIA)[0-9A-Z]{16}\b`)},
+	{"Slack token", regexp.MustCompile(`xox[abposr]-[A-Za-z0-9-]{10,}`)},
+	{"Anthropic API key", regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{20,}`)},
+	{"OpenAI API key", regexp.MustCompile(`sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`)},
+	{"Atlassian API token", regexp.MustCompile(`ATATT3[A-Za-z0-9_=-]{20,}`)},
 }
 
 // Added returns the names of the rules that match in after but not in
@@ -37,19 +46,26 @@ var rules = []rule{
 // not count against the change. Pass a nil before for a new file.
 func Added(before, after []byte) []string {
 	old := map[[32]byte]bool{}
-	for _, h := range matches(before) {
-		old[h.sum] = true
+	for _, m := range matches(before) {
+		old[m.sum] = true
 	}
-	seen := map[string]bool{}
-	var names []string
-	for _, h := range matches(after) {
-		if !old[h.sum] && !seen[h.rule] {
-			seen[h.rule] = true
-			names = append(names, h.rule)
+	var found []string
+	for _, m := range matches(after) {
+		if !old[m.sum] {
+			found = append(found, m.rule)
 		}
 	}
-	sort.Strings(names)
-	return names
+	return names(found)
+}
+
+// Found returns the names of the rules that match anywhere in text, for
+// text that is about to be posted.
+func Found(text string) []string {
+	var found []string
+	for _, m := range matches([]byte(text)) {
+		found = append(found, m.rule)
+	}
+	return names(found)
 }
 
 type match struct {
@@ -64,5 +80,19 @@ func matches(b []byte) []match {
 			out = append(out, match{rule: r.name, sum: sha256.Sum256(m)})
 		}
 	}
+	return out
+}
+
+// names sorts and dedupes rule names.
+func names(found []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range found {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
 	return out
 }

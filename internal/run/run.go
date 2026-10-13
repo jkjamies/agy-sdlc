@@ -5,6 +5,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -189,22 +190,25 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		}
 		if end != nil {
 			if end.withPatch {
-				return r.finishWithPatch(ctx, end.outcome, end.reason)
+				return r.finishWithPatch(ctx, *end)
 			}
 			return r.finish(end.outcome, end.reason)
 		}
 		prompt = next
 	}
-	return r.finishWithPatch(ctx, task.NeedsHuman,
-		fmt.Sprintf("the change still failed verification after %d fix rounds", r.t.Budget.FixRounds()))
+	return r.finishWithPatch(ctx, ending{outcome: task.NeedsHuman,
+		reason: fmt.Sprintf("the change still failed verification after %d fix rounds", r.t.Budget.FixRounds())})
 }
 
 // ending is how a round ended the task. withPatch packages the working tree
-// so a person can inspect what the agent did.
+// so a person can inspect what the agent did. A verified ending carries the
+// exact patch the review saw, so the tree is never packaged again after it.
 type ending struct {
 	outcome   task.Outcome
 	reason    string
 	withPatch bool
+	patch     []byte
+	files     []string
 }
 
 func stop(o task.Outcome, reason string) *ending { return &ending{outcome: o, reason: reason} }
@@ -308,6 +312,12 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 		return r.followUp(CheckFeedback(*failed, tail)), nil
 	}
 
+	// A symlink can point anywhere, and the review could follow one out of
+	// the repository when it uploads the change.
+	if links := symlinks(r.p.Checkout, changed); len(links) > 0 {
+		round.Verdict = "symlinks in the change"
+		return "", stopWithPatch(task.NeedsHuman, "the change adds symlinks, which the worker refuses because they can point outside the repository: "+strings.Join(links, ", "))
+	}
 	// The review sends the change to CodeRabbit, so this is the last point
 	// where a credential can be stopped from leaving the machine. The patch
 	// isn't written either, since it would hold the credential.
@@ -319,6 +329,14 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	if len(found) > 0 {
 		round.Verdict = "credential in the change"
 		return "", stop(task.NeedsHuman, "the change adds what looks like a credential, so it was not sent for review: "+strings.Join(found, "; "))
+	}
+
+	// Package the change now, so what gets published is exactly what the
+	// review saw.
+	patch, files, err := r.repo.Patch(ctx, r.res.BaseSHA)
+	if err != nil {
+		round.Verdict = "could not package the change"
+		return "", stop(task.Failed, "package the change: "+err.Error())
 	}
 
 	started = r.d.Now()
@@ -344,8 +362,25 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	summary.BySeverity = review.BySeverity()
 	summary.Clean = len(blocking) == 0
 	if summary.Clean {
+		// A process a check left behind could have changed the tree while
+		// the review ran. Then the review doesn't cover what would ship.
+		after, _, err := r.repo.Patch(ctx, r.res.BaseSHA)
+		if err != nil {
+			round.Verdict = "could not package the change"
+			return "", stop(task.Failed, "package the change after review: "+err.Error())
+		}
+		_, hits, err := r.inspect(ctx)
+		if err != nil {
+			round.Verdict = "could not read the working tree"
+			return "", stop(task.Failed, "read changes after review: "+err.Error())
+		}
+		if !bytes.Equal(after, patch) || len(hits) > 0 {
+			round.Verdict = "tree changed during review"
+			return "", stopWithPatch(task.NeedsHuman, "the working tree changed while CodeRabbit was reviewing it, so the review doesn't cover the change")
+		}
 		round.Verdict = "clean"
-		return "", stopWithPatch(task.ReadyForPR, "every check passed and the CodeRabbit review was clean")
+		return "", &ending{outcome: task.ReadyForPR, reason: "every check passed and the CodeRabbit review was clean",
+			withPatch: true, patch: patch, files: files}
 	}
 	round.Verdict = fmt.Sprintf("%d blocking findings", len(blocking))
 	return r.followUp(ReviewFeedback(blocking)), nil
@@ -380,6 +415,17 @@ func (r *runner) secrets(ctx context.Context, changed []string) ([]string, error
 		}
 	}
 	return found, nil
+}
+
+// symlinks lists the changed paths that are symlinks in the checkout.
+func symlinks(root string, changed []string) []string {
+	var links []string
+	for _, p := range changed {
+		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p))); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			links = append(links, p)
+		}
+	}
+	return links
 }
 
 // readTreeFile reads a file in the checkout, or a symlink's target, without
@@ -502,13 +548,32 @@ func (r *runner) writeLog(name string, b []byte) {
 	_ = os.WriteFile(filepath.Join(r.p.Out, "logs", name), b, 0o600)
 }
 
-// finishWithPatch packages the working tree as change.patch before finishing,
-// so a person can inspect what the agent did whatever the outcome.
-func (r *runner) finishWithPatch(ctx context.Context, o task.Outcome, reason string) task.Result {
+// finishWithPatch writes change.patch before finishing, so a person can
+// inspect what the agent did whatever the outcome. A verified ending brings
+// its patch; any other packages the tree as it is now.
+func (r *runner) finishWithPatch(ctx context.Context, end ending) task.Result {
+	o, reason := end.outcome, end.reason
 	if ctx.Err() != nil {
 		return r.finish(task.Failed, "canceled: "+ctx.Err().Error())
 	}
-	patch, files, err := r.repo.Patch(ctx, r.res.BaseSHA)
+	patch, files, err := end.patch, end.files, error(nil)
+	if patch == nil {
+		patch, files, err = r.repo.Patch(ctx, r.res.BaseSHA)
+	}
+	if err == nil && len(patch) > 0 {
+		// The patch stays on this machine, but it still mustn't hold a
+		// credential: nothing the worker writes should.
+		found, serr := r.secrets(ctx, files)
+		switch {
+		case serr != nil:
+			err = fmt.Errorf("scan for credentials: %w", serr)
+		case len(found) > 0:
+			if o == task.ReadyForPR {
+				o = task.NeedsHuman
+			}
+			return r.finish(o, reason+"; the patch was not written, because the change adds what looks like a credential: "+strings.Join(found, "; "))
+		}
+	}
 	switch {
 	case err != nil:
 		reason += "; packaging the patch failed: " + err.Error()
@@ -521,6 +586,9 @@ func (r *runner) finishWithPatch(ctx context.Context, o task.Outcome, reason str
 		// The patch is what gets published, so check it last of all.
 		if hits := r.cfg.Protected(files); len(hits) > 0 && o == task.ReadyForPR {
 			o, reason = task.NeedsHuman, "the patch touches protected paths: "+strings.Join(hits, ", ")
+		}
+		if links := symlinks(r.p.Checkout, files); len(links) > 0 && o == task.ReadyForPR {
+			o, reason = task.NeedsHuman, "the patch adds symlinks: "+strings.Join(links, ", ")
 		}
 		if werr := writeAtomic(filepath.Join(r.p.Out, "change.patch"), patch); werr != nil {
 			reason += "; writing the patch failed: " + werr.Error()

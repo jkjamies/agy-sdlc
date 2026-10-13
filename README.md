@@ -23,6 +23,11 @@ go build -o bin/agy-worker ./cmd/agy-worker
 ./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
 ```
 
+`run` refuses to start if its user can read the GitHub App's key, since the
+checks run code the agent wrote as that user. On a single-user pilot, pass
+`--shared-user` to accept that risk; see
+[What the checks can reach](#what-the-checks-can-reach).
+
 For each task (see `internal/task`), the worker:
 
 1. Clones the repo at the base branch into `~/.agy-sdlc/work/<task-id>`, with
@@ -36,16 +41,22 @@ For each task (see `internal/task`), the worker:
    can report `SUCCESS` after auto-denying a tool or without structured output,
    so the worker checks for both and reads the actual working tree. HEAD must
    not move, and no protected path may change, whether by git's view or by the
-   on-disk fingerprints.
+   on-disk fingerprints. The protected paths always include the repo's
+   instruction files and CodeRabbit's config.
 4. Runs the repo's checks with a scrubbed environment, then checks the
    protected paths again: the checks run code the agent may have changed.
-   It scans the changed files for credentials, since the review is where the
-   change first leaves the machine. Next it runs `coderabbit review --agent`,
-   which is trusted only when it completed in full. Blocking findings or a failed check go back into the same
-   `agy` conversation, at most `max_fix_rounds` times.
-5. Checks the final patch's file list against the protected paths once more,
-   then writes `result.json`, `change.patch` and the logs to
-   `~/.agy-sdlc/state/<task-id>/out`.
+   - Before the review, the change's first exit from the machine, it refuses
+     symlinks, which could point anywhere. It also scans the changed files for
+     credentials.
+   - It packages the patch, then runs `coderabbit review --agent`, which is
+     trusted only when it completed in full.
+   - Blocking findings or a failed check go back into the same `agy`
+     conversation, at most `max_fix_rounds` times.
+5. After a clean review, it packages the tree again and requires the same
+   patch: a process a check left behind must not change what the review saw.
+   It checks the patch's file list once more, then writes `result.json`,
+   `change.patch` and the logs to `~/.agy-sdlc/state/<task-id>/out`. A patch
+   holding a credential is never written, whatever the outcome.
 
 Exit codes, for every command: `0` done (ready for a PR, published, or
 nothing to do), `2` needs a person, `1` failed.
@@ -89,70 +100,101 @@ and the worker makes every decision about the change.
 
 The repo's checks run code the agent may have written. The worker gives them
 a scrubbed environment with no SSH agent and no tokens, and points git at the
-trusted directory. They still run as the worker's macOS user, though, and so
-does `publish`, whose GitHub App key sits on that user's disk. A planted check
-could read the key.
+trusted directory. They still run as the worker's macOS user, without a
+sandbox and with network access. A process a check starts can also outlive
+the check, since a new session escapes the process-group kill.
 
-agy itself runs sandboxed with its network blocked, and the credential scan
-stops a plain copy of the key from leaving through the patch or the review.
-An encoded copy would get past it. So the worker belongs under its own user,
-with no credentials worth taking, before it runs tickets written by other
-people. The App key then stays with the user that publishes.
+So `run` belongs to its own user, with no credentials worth taking and
+nothing of the publisher's it can write, before it runs tickets written by
+other people. `run` refuses to start as a user that can read the App key
+unless `--shared-user` says this is a single-user pilot.
+
+On a shared user, a planted check could read the key. The credential scans
+stop a plain copy from leaving through the patch, the review or the pull
+request text, but not an encoded one. Its other route out is the check's own
+network access.
 
 ## Publishing and review rounds
 
 ```sh
 ./bin/agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json
-./bin/agy-worker resolve --repo kodalitywasm --pr 51
+
+./bin/agy-worker resolve --repo kodalitywasm --pr 51   # plans a round: writes a task file
+./bin/agy-worker run --task ~/.agy-sdlc/state/tasks/kodalitywasm-pr51-r1.json
+./bin/agy-worker publish --task ~/.agy-sdlc/state/tasks/kodalitywasm-pr51-r1.json
 ```
 
+`publish` and `resolve` hold the App's key, and `run` executes code the agent
+wrote, so they are separate commands. In production, `run` belongs to a user
+that can't read the key.
+
 `publish` turns a result the worker marked `ready_for_pr` into a pull request
-authored by the GitHub App:
+authored by the GitHub App. It takes nothing in the worker's output on trust:
+the checks ran agent-written code as the worker's user, and that code could
+have rewritten the output afterwards.
 
 1. It mints an installation token limited to the one repo, which lasts an hour.
-2. It fetches the base commit into a fresh directory, never the agent's
-   checkout, and applies the patch there. It checks the protected paths again,
-   and scans every changed file for credentials.
-3. It commits as the App's bot user and pushes to `agy/<ticket key>`. The push
+2. It checks that the change's parent commit is on the base branch, so a
+   doctored result can't bring in commits the patch doesn't show.
+3. It scans every text it will post for credentials.
+4. It fetches the parent into a fresh directory, never the agent's checkout,
+   and applies the patch there. It then checks protected paths again, refuses
+   symlinks and submodules, and scans every changed file for credentials.
+5. It commits as the App's bot user and pushes to `agy/<ticket key>`. The push
    only creates a branch: if `agy/<key>` already exists, it fails rather than
-   overwrite it.
-4. It opens the pull request with the ticket key first in the title, so Jira's
+   overwrite it. An identical commit from an earlier attempt is reused instead.
+6. It opens the pull request with the ticket key first in the title, so Jira's
    GitHub integration links it, and requests the owner's review.
-5. It writes `published.json`, which stops a second publish of the same task.
+7. It records each step in `published.json`. If a step after the push fails,
+   the next `publish` redoes only that step. Once every step has succeeded,
+   the record stops a second publish.
 
 The pull request quotes text that people and the agent wrote: the ticket
-title, the agent's summary, and CodeRabbit's findings. That text can't act on
-GitHub:
+title, the agent's summary, its notes, and CodeRabbit's findings. That text
+can't act on GitHub, either now or once GitHub copies the title or description
+into a merge or squash commit on the default branch:
 - Mentions are broken, so they can't notify anyone or command a bot.
   `@coderabbitai ignore`, for example, would skip CodeRabbit's review.
-- Quoted text goes in code blocks, where GitHub doesn't act on closing
-  keywords or links.
-- Square brackets never reach a commit message, so `[skip ci]` can't switch
-  the checks off.
+- Closing keywords are broken, so merging can't close an unrelated issue.
+- Skip directives such as `[skip ci]` lose their brackets, so they can't
+  switch the checks off.
+- Quoted text goes in code blocks and spans, where GitHub renders no links or
+  images.
+- Text that looks like it holds a credential is refused or withheld.
 
-`resolve` runs one review round on an agent's pull request. It acts only on
-open pull requests the App opened from an `agy/` branch in the same repo, on
-threads that the owner or CodeRabbit started. A thread counts while it is
-unresolved and the agent doesn't have the last word in it. Other people's
-comments are ignored.
+`resolve` plans one review round on an agent's pull request. It acts only on
+open pull requests the App opened from an `agy/` branch in the same repo.
 
-- **Unanswered threads:** the worker runs a resolve task on the pull request's
-  branch, from its current head. If the change verifies, it is pushed as one
-  commit with an `Agy-Round: N` trailer. The push lands only if the branch is
-  still at the commit the agent worked from. Each fixed thread gets the reply
-  `Fixed in <sha>.`, and nothing else: CodeRabbit learns from replies, and
-  people teach it, not agents.
-- **Threads the agent disagrees with:** the pull request is labeled
-  `needs-human` and assigned to the owner. A comment quotes the agent's
-  reasons.
+**Which threads count:** threads the owner or CodeRabbit started.
+- A thread counts while it is unresolved and the agent hasn't answered it.
+- After the agent's reply, only a follow-up from the owner reopens it.
+  CodeRabbit acknowledges fixes by default, and those acknowledgements must
+  not buy more rounds.
+- Other people's comments are ignored.
+
+- **Unanswered threads:** `resolve` writes a resolve task for the pull
+  request's branch at its current head. `run` makes and verifies the fix, and
+  `publish` pushes it as one commit with an `Agy-Round: N` trailer.
+  - The push lands only if the branch is still at the commit the agent
+    worked from.
+  - Each fixed thread gets the reply `Fixed in <sha>.`, and nothing else:
+    CodeRabbit learns from replies, and people teach it, not agents.
+- **Threads the agent disagrees with, or a round that needs a person:** the
+  pull request is labeled `needs-human` and assigned to the owner. A comment
+  quotes the agent's reasons.
 - **The cap:** after `max_rounds` fix rounds (3) since the owner's last
-  review, the pull request is labeled and assigned the same way, and nothing
-  more runs on it. A new review from the owner starts the count again and
-  takes the label off.
+  review, the pull request is handed off the same way, and nothing more runs
+  on it. A new review from the owner starts the count again and takes the
+  label off.
+- **Failures:** a round that fails 3 times on the same commit is handed off
+  too, since a failure leaves nothing on GitHub to stop the next trigger.
+  So is a pull request with more review threads than the resolver reads.
 
-Rounds are counted from the `Agy-Round` trailers on the branch, so no state is
-kept outside GitHub. Each run takes a lock per pull request, and only one
-agent runs on the machine at a time.
+Rounds are counted from the `Agy-Round` trailers on the branch, by author
+date, which survives a rebase. So no round state is kept outside GitHub. A
+handoff is posted once, not again on every trigger. Each command takes a lock
+for its task or pull request, and only one agent runs on the machine at a
+time.
 
 ### The GitHub App
 

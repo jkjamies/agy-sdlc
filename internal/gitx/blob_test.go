@@ -19,3 +19,15 @@ func TestBlob(t *testing.T) {
 		}
 	}
 }
+
+func TestBlobTakesPathsLiterally(t *testing.T) {
+	r, base := newRepo(t)
+	ctx := context.Background()
+	// ":/ci.yml" is pathspec magic for "ci.yml from the top"; as a literal
+	// name it doesn't exist at base, and neither does a glob.
+	for _, p := range []string{":/.github/ci.yml", ":(glob)**/ci.yml", ".github/*.yml"} {
+		if got, err := r.Blob(ctx, base, p); err != nil || got != nil {
+			t.Errorf("Blob(%q) = %q, %v; want nil, nil", p, got, err)
+		}
+	}
+}

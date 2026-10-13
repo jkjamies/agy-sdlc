@@ -5,24 +5,34 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
 // Everything published here quotes text that people or the agent wrote: the
-// ticket's title, the agent's summary, CodeRabbit's findings. That text must
-// not act on GitHub. A mention could page someone or give CodeRabbit a
-// command, such as "@coderabbitai ignore", which skips its review. A closing
-// keyword could close an unrelated issue on merge, and "[skip ci]" in a
-// commit message skips the workflows. So mentions are broken with a
-// zero-width space, quoted text goes in code blocks, where GitHub acts on
-// neither, and square brackets never reach a commit message.
+// ticket's title, the agent's summary and notes, CodeRabbit's findings, file
+// paths. That text must not act on GitHub, now or later, when GitHub copies a
+// pull request's title, or its whole description, into a merge or squash
+// commit on the default branch. So, in quoted text:
+//   - mentions are broken, so nobody is paged and no bot is commanded:
+//     "@coderabbitai ignore", for one, would skip CodeRabbit's review;
+//   - closing keywords are broken, so merging can't close an unrelated issue;
+//   - skip directives such as "[skip ci]" lose their brackets, so they can't
+//     switch the checks off;
+//   - quoted blocks go in code blocks and spans, where GitHub doesn't render
+//     links or images.
+// Every text is also scanned for credentials before it is posted.
 
 var (
 	keyPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._#/-]{0,99}$`)
 	issuePattern = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+$`)
-	urlPattern   = regexp.MustCompile(`^https://[^\s()<>\[\]"'` + "`" + `]+$`)
+	// A plain https URL: no user info, spaces, quotes, brackets or parentheses.
+	urlPattern     = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~%/?#=&+:-]*)?$`)
+	closingKeyword = regexp.MustCompile(`(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b`)
+	skipDirective  = regexp.MustCompile(`(?i)\[\s*(skip[ -]ci|ci[ -]skip|no[ -]ci|skip[ -]actions|actions[ -]skip)\s*\]`)
 )
 
 // Key returns the ticket key if it has the shape ticket systems use, and
@@ -41,7 +51,7 @@ func Title(t task.Task) string {
 	if title == "" {
 		title = "agent change"
 	}
-	return truncate(defuse(Key(t)+": "+title), 200)
+	return truncate(Key(t)+": "+defuse(title), 200)
 }
 
 // CommitMessage is the message of the commit that opens a pull request.
@@ -52,7 +62,7 @@ func CommitMessage(t task.Task) string {
 // FixMessage is the message of a fix round's commit. The Agy-Round trailer
 // is how rounds are counted.
 func FixMessage(t task.Task, number, round int) string {
-	return fmt.Sprintf("%s: address review on #%d, round %d\n\nAgy-Task: %s\nAgy-Round: %d\n", Key(t), number, round, t.ID, round)
+	return fmt.Sprintf("%s: address review on #%d, fix round %d\n\nAgy-Task: %s\nAgy-Round: %d\n", Key(t), number, round, t.ID, round)
 }
 
 // Body is the pull request description: the ticket, what the agent says it
@@ -83,7 +93,7 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 				if !c.OK {
 					result = "failed"
 				}
-				fmt.Fprintf(&b, "| `%s` | %s | %s |\n", c.Name, result, time.Duration(c.Seconds*float64(time.Second)).Round(time.Second))
+				fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(c.Name), result, time.Duration(c.Seconds*float64(time.Second)).Round(time.Second))
 			}
 			b.WriteString("\n")
 		}
@@ -105,8 +115,8 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		b.WriteString("\n</details>\n")
 	}
 
-	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task `%s`, after %d agent rounds and %d CodeRabbit CLI reviews (%d tokens). ",
-		t.ID, len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
+	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds and %d CodeRabbit CLI reviews (%d tokens). ",
+		codeSpan(t.ID), len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and a new review from the owner starts the count again.\n", maxRounds)
 	return b.String()
@@ -117,59 +127,114 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 // agents.
 func FixedReply(sha string) string { return "Fixed in " + sha + "." }
 
+// HandoffMarker tags handoff comments, so the resolver can tell that it has
+// already handed a pull request to a person.
+const HandoffMarker = "<!-- agy-sdlc:handoff -->"
+
 // Open is a thread the agent didn't fix, for a handoff comment.
 type Open struct {
-	URL      string // the thread's first comment on GitHub
-	Location string // path:line
+	URL      string // the thread's first comment on GitHub, built from numbers
+	Location string // path:line, untrusted
 	Note     string // the agent's reason, untrusted
 }
 
+// withheld replaces untrusted text that looks like it holds a credential.
+const withheld = "(withheld: it looked like it held a credential)"
+
 // Handoff is the comment that hands a pull request to a person: why the
-// agent stopped, and its notes on the threads it didn't fix.
+// agent stopped, and its notes on the threads it didn't fix. Text that looks
+// like it holds a credential is withheld rather than posted.
 func Handoff(reason string, open []Open) string {
 	var b strings.Builder
-	b.WriteString("The agent stopped working on this pull request and assigned it to its owner.\n\n")
-	b.WriteString(codeBlock(reason))
+	b.WriteString(HandoffMarker + "\nThe agent stopped working on this pull request and assigned it to its owner.\n\n")
+	b.WriteString(codeBlock(scrub(reason)))
 	if len(open) > 0 {
 		b.WriteString("\nIt did not fix these threads. Its notes:\n")
 		for _, o := range open {
-			fmt.Fprintf(&b, "\n[%s](%s)\n\n", oneLine(defuse(o.Location)), o.URL)
-			b.WriteString(codeBlock(o.Note))
+			fmt.Fprintf(&b, "\n%s at %s\n\n", o.URL, codeSpan(scrub(o.Location)))
+			b.WriteString(codeBlock(scrub(o.Note)))
 		}
 	}
 	b.WriteString("\nA new review from the owner starts the agent again and takes the label off.\n")
 	return b.String()
 }
 
-// defuse breaks mentions so quoted text can't notify anyone or command a bot.
-func defuse(s string) string { return strings.ReplaceAll(s, "@", "@​") }
+// CheckOutgoing refuses texts that look like they hold a credential.
+func CheckOutgoing(texts ...string) error {
+	var found []string
+	for _, t := range texts {
+		found = append(found, secretscan.Found(t)...)
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("refusing to post text that looks like it holds a credential (%s)", strings.Join(dedupe(found), ", "))
+	}
+	return nil
+}
 
-// commitSubject keeps skip directives such as "[skip ci]" out of commits.
+// none stands in for empty text, which code blocks and spans can't hold.
+const none = "(none)"
+
+func scrub(s string) string {
+	if len(secretscan.Found(s)) > 0 {
+		return withheld
+	}
+	return s
+}
+
+// defuse makes quoted text inert on GitHub, as described at the top of this
+// file. Zero-width spaces keep it readable.
+func defuse(s string) string {
+	s = strings.ReplaceAll(s, "@", "@​")
+	s = skipDirective.ReplaceAllStringFunc(s, func(m string) string {
+		return "(" + strings.TrimSpace(m[1:len(m)-1]) + ")"
+	})
+	return closingKeyword.ReplaceAllStringFunc(s, func(m string) string {
+		_, size := utf8.DecodeRuneInString(m)
+		return m[:size] + "​" + m[size:]
+	})
+}
+
+// commitSubject keeps every square bracket out of commit messages.
 func commitSubject(s string) string {
 	return strings.NewReplacer("[", "(", "]", ")").Replace(oneLine(s))
 }
 
-// codeBlock fences text so GitHub renders it literally: no mentions, links,
-// images or closing keywords. The fence is longer than any run of backticks
-// in the text, so the text can't close it.
+// codeBlock fences text so GitHub renders it literally. The fence is longer
+// than any run of backticks in the text, so the text can't close it.
 func codeBlock(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		text = "(none)"
+		text = none
 	}
+	fence := strings.Repeat("`", max(3, longestRun(text, '`')+1))
+	return fence + "text\n" + defuse(text) + "\n" + fence + "\n"
+}
+
+// codeSpan is codeBlock for one line of text.
+func codeSpan(text string) string {
+	text = defuse(oneLine(text))
+	if text == "" {
+		text = none
+	}
+	fence := strings.Repeat("`", longestRun(text, '`')+1)
+	return fence + " " + text + " " + fence
+}
+
+// cell is codeSpan for a table cell. A pipe ends a cell even inside a code
+// span, unless it is escaped.
+func cell(text string) string { return strings.ReplaceAll(codeSpan(text), "|", `\|`) }
+
+func longestRun(s string, c rune) int {
 	longest, run := 0, 0
-	for _, r := range text {
-		if r == '`' {
+	for _, r := range s {
+		if r == c {
 			run++
-			if run > longest {
-				longest = run
-			}
+			longest = max(longest, run)
 		} else {
 			run = 0
 		}
 	}
-	fence := strings.Repeat("`", max(3, longest+1))
-	return fence + "text\n" + defuse(text) + "\n" + fence + "\n"
+	return longest
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -179,10 +244,20 @@ func truncate(s string, n int) string {
 		return s
 	}
 	cut := n
-	for cut > 0 && !utf8RuneStart(s[cut]) {
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
 	return s[:cut] + "…"
 }
 
-func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
+func dedupe(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
