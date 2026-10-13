@@ -37,6 +37,16 @@ func TestProtected(t *testing.T) {
 	}
 }
 
+func TestProtectedIgnoresCase(t *testing.T) {
+	// macOS file systems are usually case-insensitive, so to anything that
+	// opens them there, these are the protected files.
+	c := Config{ProtectedPaths: []string{".github/", "**/CODEOWNERS", ".claude/settings.json"}}
+	in := []string{".CodeRabbit.yaml", ".CODERABBIT.YML", ".GitHub/workflows/x.yml", "docs/codeowners", ".Claude/Settings.json"}
+	if got := c.Protected(in); !reflect.DeepEqual(got, in) {
+		t.Fatalf("Protected() = %v, want all of %v", got, in)
+	}
+}
+
 func TestLoadRejectsUnsafeNames(t *testing.T) {
 	if _, err := Load("../../config/repos", "../etc"); err == nil {
 		t.Fatal("a repo name with a path separator must be rejected")

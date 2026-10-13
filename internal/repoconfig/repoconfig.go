@@ -38,7 +38,7 @@ type Config struct {
 
 	// ProtectedPaths are paths the agent must never change. "dir/" matches
 	// everything under dir, "**/name" matches name in any directory, and any
-	// other entry matches that exact path.
+	// other entry matches that exact path. Matching ignores case.
 	ProtectedPaths []string `json:"protected_paths"`
 
 	// BlockingSeverities are the CodeRabbit severities that fail a review.
@@ -142,14 +142,18 @@ func (c Config) Protected(paths []string) []string {
 	return hits
 }
 
+// matchProtected ignores case. macOS file systems usually do, so to anything
+// that opens it there, ".CodeRabbit.yaml" is ".coderabbit.yaml" and
+// ".Claude/settings.json" is ".claude/settings.json". That holds even when
+// the change was made on a case-sensitive machine.
 func matchProtected(pattern, p string) bool {
 	switch {
 	case strings.HasSuffix(pattern, "/"):
-		return strings.HasPrefix(p, pattern)
+		return strings.HasPrefix(strings.ToLower(p), strings.ToLower(pattern))
 	case strings.HasPrefix(pattern, "**/"):
-		return path.Base(p) == strings.TrimPrefix(pattern, "**/")
+		return strings.EqualFold(path.Base(p), strings.TrimPrefix(pattern, "**/"))
 	default:
-		return p == pattern
+		return strings.EqualFold(p, pattern)
 	}
 }
 
