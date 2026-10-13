@@ -1,0 +1,30 @@
+{
+  "name": "kodalitywasm",
+  "clone_url": "git@github.com:jkjamies/KodalityWasm.git",
+  "base_branch": "main",
+  "env": {
+    "ASTRO_TELEMETRY_DISABLED": "1",
+    "NO_UPDATE_NOTIFIER": "1"
+  },
+  "setup": [
+    ["npm", "ci", "--no-fund", "--no-audit"]
+  ],
+  "checks": [
+    { "name": "check", "command": ["npm", "run", "check"], "timeout": "10m" },
+    { "name": "build", "command": ["npm", "run", "build"], "timeout": "10m" },
+    { "name": "okf", "command": ["npm", "run", "okf"], "timeout": "5m", "agent_may_run": true },
+    { "name": "a11y", "command": ["npm", "run", "a11y"], "timeout": "10m" },
+    { "name": "focus", "command": ["npm", "run", "focus"], "timeout": "10m" }
+  ],
+  "instruction_files": ["AGENTS.md", "CLAUDE.md", "GEMINI.md"],
+  "protected_paths": [
+    ".github/",
+    ".agents/",
+    ".coderabbit.yaml",
+    "**/CODEOWNERS",
+    ".claude/settings.json",
+    ".claude/hooks/"
+  ],
+  "blocking_severities": ["critical", "major"],
+  "model": "gemini-3.8-flash-high"
+}

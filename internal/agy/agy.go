@@ -1,0 +1,169 @@
+// Package agy runs the Antigravity CLI headless and decides whether a run
+// can be trusted. Headless agy exits 0 even when it soft-denies a tool, and a
+// SUCCESS envelope can arrive without structured output, so the exit code is
+// never enough on its own.
+package agy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/proc"
+)
+
+// Runner starts one headless agy turn.
+type Runner struct {
+	Bin        string // usually "agy"
+	Model      string
+	Timeout    time.Duration // passed to --print-timeout
+	SchemaPath string        // passed to --json-schema
+	Sandbox    bool
+	Env        []string // added to a scrubbed environment
+}
+
+// Envelope is the JSON agy prints with --output-format json.
+type Envelope struct {
+	ConversationID   string          `json:"conversation_id"`
+	Status           string          `json:"status"`
+	Response         string          `json:"response"`
+	Error            json.RawMessage `json:"error"`
+	DurationSeconds  float64         `json:"duration_seconds"`
+	NumTurns         int             `json:"num_turns"`
+	StructuredOutput json.RawMessage `json:"structured_output"`
+	Usage            struct {
+		TotalTokens int64 `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+// Report is the structured output the brief's schema asks the agent for.
+// The worker records it but verifies the change itself: in testing, a
+// resumed conversation returned its previous turn's report unchanged.
+type Report struct {
+	Outcome       string   `json:"outcome"` // "done" or "blocked"
+	Summary       string   `json:"summary"`
+	FilesChanged  []string `json:"files_changed"`
+	ChecksRun     []string `json:"checks_run"`
+	OpenQuestions []string `json:"open_questions"`
+}
+
+// ReportSchema is passed to --json-schema. It is the shape of Report, and the
+// two must change together.
+const ReportSchema = `{
+  "type": "object",
+  "required": ["outcome", "summary", "files_changed", "checks_run"],
+  "properties": {
+    "outcome": { "enum": ["done", "blocked"] },
+    "summary": { "type": "string" },
+    "files_changed": { "type": "array", "items": { "type": "string" } },
+    "checks_run": { "type": "array", "items": { "type": "string" } },
+    "open_questions": { "type": "array", "items": { "type": "string" } }
+  }
+}
+`
+
+// Run is the outcome of one agy process.
+type Run struct {
+	Envelope Envelope
+	Report   Report
+	Stdout   []byte
+	Stderr   string
+	ExitCode int
+	Denied   []string // permissions agy auto-denied, from stderr
+}
+
+// Problem explains why a run cannot be trusted, or returns "" if it can.
+func (r Run) Problem() string {
+	switch {
+	case r.ExitCode != 0:
+		return fmt.Sprintf("agy exited %d", r.ExitCode)
+	case r.Envelope.Status != "SUCCESS":
+		return fmt.Sprintf("agy status %q", r.Envelope.Status)
+	case r.Envelope.ConversationID == "":
+		// Without it a fix round would start a fresh conversation that never
+		// saw the brief's rules.
+		return "agy returned no conversation id"
+	case len(r.Envelope.StructuredOutput) == 0 || string(r.Envelope.StructuredOutput) == "null":
+		return "agy returned no structured output"
+	case r.Report.Outcome != "done" && r.Report.Outcome != "blocked":
+		return fmt.Sprintf("agy report has outcome %q", r.Report.Outcome)
+	}
+	return ""
+}
+
+// Run starts agy in dir. A non-empty conversationID resumes that conversation.
+func (r Runner) Run(ctx context.Context, dir, prompt, conversationID string) (Run, error) {
+	args := []string{
+		"-p", prompt,
+		"--output-format", "json",
+		"--json-schema", r.SchemaPath,
+		"--print-timeout", r.Timeout.String(),
+	}
+	if r.Model != "" {
+		args = append(args, "--model", r.Model)
+	}
+	if r.Sandbox {
+		args = append(args, "--sandbox")
+	}
+	if conversationID != "" {
+		args = append(args, "--conversation", conversationID)
+	}
+	// Give the process a little longer than its own print timeout, so agy
+	// reports the timeout itself instead of being killed mid-write.
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout+2*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, r.Bin, args...)
+	cmd.Dir = dir
+	cmd.Env = proc.CleanEnv(r.Env...)
+	// The group is killed only on timeout: after a normal exit agy may still
+	// be replacing its own binary in the background, which must not be cut off.
+	proc.Group(cmd, 10*time.Second)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+
+	run := Run{Stdout: stdout.Bytes(), Stderr: stderr.String()}
+	var exitErr *exec.ExitError
+	switch {
+	case errors.As(err, &exitErr):
+		run.ExitCode = exitErr.ExitCode()
+	case err != nil:
+		return run, fmt.Errorf("start agy: %w", err)
+	}
+	return Parse(run), nil
+}
+
+// Parse fills in the envelope, report and denials from raw output.
+func Parse(run Run) Run {
+	_ = json.Unmarshal(run.Stdout, &run.Envelope)
+	if len(run.Envelope.StructuredOutput) > 0 {
+		_ = json.Unmarshal(run.Envelope.StructuredOutput, &run.Report)
+	}
+	run.Denied = Denials(run.Stderr)
+	return run
+}
+
+var deniedPermission = regexp.MustCompile(`required the "([^"]+)" permission`)
+
+// Denials lists what agy auto-denied, as reported on stderr.
+func Denials(stderr string) []string {
+	var out []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if !strings.Contains(line, "denied") {
+			continue
+		}
+		if m := deniedPermission.FindStringSubmatch(line); m != nil {
+			out = append(out, m[1])
+		} else {
+			out = append(out, strings.TrimSpace(line))
+		}
+	}
+	return out
+}

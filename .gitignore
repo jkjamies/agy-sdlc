@@ -1,0 +1,9 @@
+# Build output
+/bin/
+
+# Secrets never belong in this repo
+*.pem
+.env
+
+# macOS
+.DS_Store
