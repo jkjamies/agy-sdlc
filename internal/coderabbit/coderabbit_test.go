@@ -1,0 +1,68 @@
+package coderabbit
+
+import (
+	"strings"
+	"testing"
+)
+
+func blocksMajor(s string) bool { return s == "critical" || s == "major" }
+
+func TestCleanReview(t *testing.T) {
+	res := Parse([]byte(strings.Join([]string{
+		`{"type":"review_context","expectedDuration":"5m"}`,
+		`{"type":"heartbeat"}`,
+		`{"type":"finding","severity":"minor","fileName":"a.ts","title":"nit","comment":"rename"}`,
+		`{"type":"complete","status":"review_completed","outcome":"completed_with_warnings","findings":1,"unreviewedFileCount":0}`,
+	}, "\n")))
+	if why := res.Incomplete(); why != "" {
+		t.Fatalf("Incomplete() = %q, want complete", why)
+	}
+	if b := res.Blocking(blocksMajor); len(b) != 0 {
+		t.Fatalf("Blocking() = %v, want none", b)
+	}
+	if res.BySeverity()["minor"] != 1 {
+		t.Fatalf("BySeverity() = %v", res.BySeverity())
+	}
+}
+
+func TestBlockingFindings(t *testing.T) {
+	res := Parse([]byte(`{"type":"finding","severity":"major","fileName":"astro.config.mjs","startLine":3,"endLine":9,"codegenInstructions":"Handle a missing pubDate."}
+{"type":"finding","severity":"trivial","fileName":"x"}
+{"type":"complete","status":"review_completed","findings":2}`))
+	b := res.Blocking(blocksMajor)
+	if len(b) != 1 || b[0].FileName != "astro.config.mjs" || b[0].StartLine != 3 {
+		t.Fatalf("Blocking() = %+v", b)
+	}
+}
+
+func TestIncompleteReviews(t *testing.T) {
+	cases := map[string]struct {
+		raw  string
+		exit int
+		want string
+	}{
+		"no complete event": {`{"type":"heartbeat"}`, 0, "without a complete event"},
+		"error event":       {`{"type":"error","errorType":"interrupted","elapsedSeconds":900}` + "\n" + `{"type":"complete","status":"review_completed"}`, 0, "error"},
+		"skipped":           {`{"type":"complete","status":"review_skipped","message":"No changes detected","findings":0}`, 0, "review_skipped"},
+		"failed outcome":    {`{"type":"complete","status":"review_completed","outcome":"failed"}`, 0, "outcome failed"},
+		"unreviewed files":  {`{"type":"complete","status":"review_completed","unreviewedFileCount":2}`, 0, "2 files"},
+		// Exit code 1 means failed or incomplete even if findings arrived.
+		"exit 1": {`{"type":"finding","severity":"minor"}` + "\n" + `{"type":"complete","status":"review_completed"}`, 1, "exited 1"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			res := Parse([]byte(c.raw))
+			res.ExitCode = c.exit
+			if why := res.Incomplete(); !strings.Contains(why, c.want) {
+				t.Fatalf("Incomplete() = %q, want it to mention %q", why, c.want)
+			}
+		})
+	}
+}
+
+func TestParseToleratesNoise(t *testing.T) {
+	res := Parse([]byte("\nnot json\n{\"type\":\"some_future_event\"}\n{\"type\":\"complete\",\"status\":\"review_completed\"}\n"))
+	if res.BadLines != 1 || res.Complete == nil {
+		t.Fatalf("Parse() = %+v", res)
+	}
+}

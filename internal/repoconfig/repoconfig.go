@@ -1,0 +1,165 @@
+// Package repoconfig holds what the framework knows about each target repo.
+// Target repos stay unchanged: everything the worker needs to know about a
+// repo lives here, in the framework.
+package repoconfig
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Config describes one target repo.
+type Config struct {
+	Name       string `json:"name"`
+	CloneURL   string `json:"clone_url"`
+	BaseBranch string `json:"base_branch"`
+
+	// Env is added to the environment of setup commands, checks and the agent.
+	Env map[string]string `json:"env,omitempty"`
+
+	// Setup runs once after checkout, before the agent starts.
+	Setup []Command `json:"setup"`
+
+	// Checks run in order after every agent round; the first failure stops
+	// the rest. AgentMayRun marks the fast checks the agent is allowed to run
+	// itself; those must also be in the agent's permission allowlist.
+	Checks []Check `json:"checks"`
+
+	// InstructionFiles are the repo's own agent instructions, pointed at in
+	// the brief when they exist. Antigravity does not read CLAUDE.md by itself.
+	InstructionFiles []string `json:"instruction_files"`
+
+	// ProtectedPaths are paths the agent must never change. "dir/" matches
+	// everything under dir, "**/name" matches name in any directory, and any
+	// other entry matches that exact path.
+	ProtectedPaths []string `json:"protected_paths"`
+
+	// BlockingSeverities are the CodeRabbit severities that fail a review.
+	BlockingSeverities []string `json:"blocking_severities"`
+
+	Model string `json:"model"`
+}
+
+// Command is an argv list, run without a shell.
+type Command []string
+
+// Check is one named repo check.
+type Check struct {
+	Name        string   `json:"name"`
+	Command     Command  `json:"command"`
+	Timeout     Duration `json:"timeout,omitempty"`
+	AgentMayRun bool     `json:"agent_may_run,omitempty"`
+}
+
+// Duration reads JSON strings such as "10m".
+type Duration time.Duration
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	v, err := time.ParseDuration(s)
+	*d = Duration(v)
+	return err
+}
+
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+// Load reads <dir>/<name>.json.
+func Load(dir, name string) (Config, error) {
+	if !namePattern.MatchString(name) {
+		return Config{}, fmt.Errorf("repo name %q must match %s", name, namePattern)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, name+".json"))
+	if err != nil {
+		return Config{}, err
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return Config{}, fmt.Errorf("parse %s config: %w", name, err)
+	}
+	if c.Name != name {
+		return Config{}, fmt.Errorf("config file %s.json names repo %q", name, c.Name)
+	}
+	return c, c.Validate()
+}
+
+// Validate checks the fields the worker depends on.
+func (c Config) Validate() error {
+	var errs []error
+	if c.CloneURL == "" {
+		errs = append(errs, errors.New("clone_url is required"))
+	}
+	if c.BaseBranch == "" {
+		errs = append(errs, errors.New("base_branch is required"))
+	}
+	if len(c.Checks) == 0 {
+		errs = append(errs, errors.New("at least one check is required"))
+	}
+	for i, ch := range c.Checks {
+		if ch.Name == "" || len(ch.Command) == 0 {
+			errs = append(errs, fmt.Errorf("check %d needs a name and a command", i))
+		}
+	}
+	if len(c.BlockingSeverities) == 0 {
+		errs = append(errs, errors.New("blocking_severities is required"))
+	}
+	return errors.Join(errs...)
+}
+
+// Protected reports which of the given repo-relative paths are protected.
+func (c Config) Protected(paths []string) []string {
+	var hits []string
+	for _, p := range paths {
+		p = filepath.ToSlash(strings.TrimPrefix(p, "./"))
+		for _, pattern := range c.ProtectedPaths {
+			if matchProtected(pattern, p) {
+				hits = append(hits, p)
+				break
+			}
+		}
+	}
+	return hits
+}
+
+func matchProtected(pattern, p string) bool {
+	switch {
+	case strings.HasSuffix(pattern, "/"):
+		return strings.HasPrefix(p, pattern)
+	case strings.HasPrefix(pattern, "**/"):
+		return path.Base(p) == strings.TrimPrefix(pattern, "**/")
+	default:
+		return p == pattern
+	}
+}
+
+// AgentChecks lists the commands the agent may run, for the brief.
+func (c Config) AgentChecks() []string {
+	var out []string
+	for _, ch := range c.Checks {
+		if ch.AgentMayRun {
+			out = append(out, strings.Join(ch.Command, " "))
+		}
+	}
+	return out
+}
+
+// Blocking reports whether a CodeRabbit severity blocks the change.
+func (c Config) Blocking(severity string) bool {
+	for _, s := range c.BlockingSeverities {
+		if strings.EqualFold(s, severity) {
+			return true
+		}
+	}
+	return false
+}

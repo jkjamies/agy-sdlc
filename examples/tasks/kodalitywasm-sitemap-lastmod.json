@@ -1,0 +1,13 @@
+{
+  "id": "KW-LOCAL-1",
+  "kind": "new",
+  "repo": "kodalitywasm",
+  "base_ref": "main",
+  "ticket": {
+    "source": "manual",
+    "key": "KW-LOCAL-1",
+    "title": "Sitemap: add lastmod to log entries",
+    "body": "The sitemap lists every published page, but no URL carries a <lastmod>, so crawlers can't tell when a post changed.\n\nAdd <lastmod> to each published log entry's URL in the generated sitemap. Use the entry's updatedDate when it has one, otherwise its pubDate. Other pages stay as they are, and drafts must still be left out of the sitemap.\n\nDone when:\n- After `npm run build`, every /log/<slug>/ URL in dist/sitemap-0.xml has a <lastmod> matching that entry's updatedDate or pubDate.\n- The other URLs are unchanged.\n- The \"Sitemap and feed\" section of the metadata standard in okf/ describes the new behaviour, and okf/log.md has a dated entry for it.\n- `npm run check`, `npm run build` and `npm run okf` pass."
+  },
+  "budget": { "agent_timeout": "20m", "max_fix_rounds": 2 }
+}
