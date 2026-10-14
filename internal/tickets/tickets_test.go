@@ -102,7 +102,7 @@ func TestGitHubGetCommentAndLink(t *testing.T) {
 	if err := g.Link(ctx, "o/r#7", "KW-7: x", "https://github.com/o/r/pull/9"); err != nil {
 		t.Fatal(err)
 	}
-	if f.calls[len(f.calls)-1] != "POST /repos/o/r/issues/7/comments" || f.bodies[len(f.bodies)-1]["body"] != "Opened https://github.com/o/r/pull/9." {
+	if f.calls[len(f.calls)-1] != "POST /repos/o/r/issues/7/comments" || f.bodies[len(f.bodies)-1]["body"] != "The agent opened https://github.com/o/r/pull/9." {
 		t.Fatalf("calls = %v, body = %v; the link comment carries the URL alone", f.calls, f.bodies[len(f.bodies)-1])
 	}
 	calls := len(f.calls)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -368,5 +369,18 @@ func TestTheIntakeServerBoundsEveryConnection(t *testing.T) {
 	srv := intakeServer(http.NotFoundHandler())
 	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.WriteTimeout == 0 || srv.IdleTimeout == 0 || srv.MaxHeaderBytes == 0 || srv.MaxHeaderBytes > 64<<10 {
 		t.Fatalf("server = %+v; every timeout and the header limit must be set", srv)
+	}
+}
+
+func TestNotificationsAreForMacsAndCanBeTurnedOff(t *testing.T) {
+	off := false
+	if (config{Notify: &off}).notifier() != nil {
+		t.Fatal("notify false still notifies")
+	}
+	if on := (config{}).notifier() != nil; on != (runtime.GOOS == "darwin") {
+		t.Fatalf("by default on %s, notifying = %v", runtime.GOOS, on)
+	}
+	if c, err := loadConfig(writeFile(t, "o.json", `{"github":[{"repo":"x"}],"notify":false}`, 0o600)); err != nil || c.notifier() != nil {
+		t.Fatalf("loadConfig() = %+v, %v", c, err)
 	}
 }

@@ -1,12 +1,12 @@
 ---
 type: Tooling
 title: Machine setup
-description: What the Mac running the framework needs, covering agy's permissions, CodeRabbit, git access, the GitHub App and its key, and the directories.
+description: What the Mac running the framework needs, covering agy's permissions, CodeRabbit, git access, the GitHub App and the owner's login, notifications, and the directories.
 tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:25:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # Machine setup
@@ -53,22 +53,20 @@ reviews.
 **Its GitHub app, on the agent's pull requests.** They open as drafts and go
 ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
 - **What it skips:** CodeRabbit's GitHub app skips pull requests opened by
-  bots ("Bot user detected"), and by default drafts. No setting in its
-  configuration schema changes the first, so for each head of a draft the
-  App asks for the review itself, with `@coderabbitai review`. A request
-  overrides both skips, though whether it takes one from a bot is untested.
-  Without a review in 30 minutes, the draft goes ready on the CLI review
-  alone, with a note saying so.
+  bots ("Bot user detected"), and by default drafts. The agent's pull
+  requests are in the owner's name, so only drafts are skipped, and for
+  each head of a draft the agent asks for the review itself, with
+  `@coderabbitai review`. Without a review in 30 minutes, the draft goes
+  ready on the CLI review alone, with a note saying so.
 - **On the Free plan:** it writes only a summary for private repositories,
   with no threads, and its summaries say it includes one review an hour. A
   push past that gets a rate-limit notice, and the draft goes ready after
   its wait.
 - **Permissions:** marking a draft ready goes through GraphQL's
-  `markPullRequestReadyForReview`, which GitHub refuses to an App token
-  without Contents write, even with Pull requests write ("Resource not
-  accessible by integration"). So a token with Contents write, which the
-  App already has for its pushes, is minted for that step alone. No live
-  promotion has run yet: if one fails, the orchestrator hands the pull
+  `markPullRequestReadyForReview`, which GitHub refuses to a token without
+  Contents write, even with Pull requests write ("Resource not accessible by
+  integration"). The App has Contents write for pushes, so a login through
+  it can. If marking ready keeps failing, the orchestrator hands the pull
   request off after 10 tries in a row, and the handoff says it may still be
   a draft.
 - **What asking costs:** each request for a review uses one of CodeRabbit's
@@ -82,34 +80,69 @@ The worker clones target repos over SSH, using the SSH agent for the clone
 alone. Each target repo's toolchain must be installed, such as Node 22 for
 KodalityWasm.
 
-## The GitHub App
+## The GitHub App and the login
 
-Create it once, under the account's (or the organization's) **Settings →
-Developer settings → GitHub Apps**:
+The App is the door the owner logs in through, and what limits the login.
+It never acts as itself. Create it once, under the account's (or the
+organization's) **Settings → Developer settings → GitHub Apps**:
 
 - **Repository permissions:** Contents, Issues and Pull requests set to
-  **Read and write**. Everything else stays at no access, Workflows included.
+  **Read and write**. Everything else stays at no access, Workflows
+  included.
+- **Logging in:** tick **Enable Device Flow**, so the owner can log in from
+  a terminal, and leave **Expire user authorization tokens** ticked, so a
+  login lasts 8 hours at a time and renews itself. No callback URL is
+  needed.
 - **Webhook:** off while the orchestrator polls, as it does locally. Where
   GitHub can reach it, set the URL to `https://<host>/webhooks/github` and a
   long random secret, and subscribe to Issues, Issue comment, Pull request,
   Pull request review, Pull request review comment and Pull request review
   thread (see Webhooks below).
 - **Installation:** **Install App**, in the App's left sidebar, then only
-  the repos the framework works on.
+  the repos the framework works on. A login reaches no others.
 - **Client ID:** on the App's settings page, the General tab. It goes in the
-  config.
-- **Private key:** on the App's **Credentials** tab, in the left sidebar,
-  not on General. Under **Key pairs**, **New key** downloads a `.pem`.
+  config, and is public by design.
+- **No private key and no client secret.** Logging in and renewing take the
+  client ID alone, so neither is made, and nothing secret ships with the
+  tool.
 
-Then save the key and the config. The config isn't secret; the key is.
+The config goes in `~/.agy-sdlc/github-app.json` ([app](/modules/app.md)):
 
-```sh
-mkdir -p ~/.agy-sdlc/secrets && chmod 700 ~/.agy-sdlc/secrets
-mv ~/Downloads/<app>.*.private-key.pem ~/.agy-sdlc/secrets/github-app.pem
-chmod 600 ~/.agy-sdlc/secrets/github-app.pem
+```json
+{
+  "client_id": "Iv23li...",
+  "owner": "<your login>",
+  "review_bots": ["coderabbitai[bot]"]
+}
 ```
 
-The config goes in `~/.agy-sdlc/github-app.json` ([CLI](/modules/cli.md)).
+Where the organization's push rules accept only commits whose author is one
+of its people, add `"commit_author": "owner"`: the owner authors the
+agent's commits, and the App's bot is credited as co-author.
+
+Then log in, as the owner:
+
+```sh
+agy-orchestrator login    # shows a code to enter at github.com/login/device
+```
+
+- **The code:** enter only a code you started yourself. Whoever gets you to
+  enter theirs gets your login.
+- **The login** lands in `~/.agy-sdlc/secrets/github-user.json`, mode 600 in
+  a mode 700 directory, and renews itself for 6 months. After that, or once
+  GitHub refuses its refresh token, run `login` again.
+- **`whoami`** says whose it is. **`logout`** forgets it here; revoking it
+  is done on GitHub, under **Settings → Applications → Authorized GitHub
+  Apps**.
+
+**One App for everyone.** Each person who runs the tool logs in through the
+same App, as themselves. Their agent's work shows in their own name, with
+the App's badge, its bot as the commits' author and the `agent-authored`
+label ([publish](/workflows/publish.md)).
+
+**An App key from before logins** is used by nothing, but the worker's guard
+still refuses a user that can read one. Delete it from the machine, and
+revoke it on the App's page under **Private keys**.
 
 ## The orchestrator
 
@@ -133,6 +166,13 @@ The config goes in `~/.agy-sdlc/github-app.json` ([CLI](/modules/cli.md)).
 `github` lists repo configs whose issues are tickets. `jira` is optional; its
 token is an API token of the owner's, in a file with mode 600, or it is
 refused.
+
+`"notify": false` turns off the macOS notifications the orchestrator shows
+when a ticket needs the owner or a pull request goes ready
+([orchestrate](/workflows/orchestrate.md)). They are on by default on a Mac.
+macOS shows them as Script Editor's, the app behind `osascript`: if none
+appear, allow notifications for Script Editor in **System Settings →
+Notifications**.
 
 Triage and planning on models, and the approval policy, are optional too:
 
@@ -190,7 +230,8 @@ goes on regardless.
 
 **One user, the pilot today.** Everything runs as the owner:
 - **The worker:** `run` and `agy-worker serve` pass `--shared-user`, accepting
-  that the checks could read the App key ([Security](/standards/security.md)).
+  that the checks could read the owner's GitHub login
+  ([Security](/standards/security.md)).
 - **The orchestrator:** it keeps its own state in `~/.agy-sdlc/orchestrator`
   (`--state`) and reads the worker's results from `~/.agy-sdlc/state`
   (`--outputs`). The two must be separate.
@@ -199,7 +240,7 @@ goes on regardless.
   them.
 
 **Two users, the target.** The worker runs as `agent-runner`, which can't
-read the App key, and touches no file of the owner's: it reaches the queue
+read the owner's login, and touches no file of the owner's: it reaches the queue
 through a socket the orchestrator serves ([queue](/modules/queue.md)). The
 code is ready. The user and the group are system changes the owner makes:
 
@@ -215,7 +256,8 @@ chmod 700 ~
   homes readable by group `staff`, which every user, `agent-runner` too, is
   in. Left as it is, code a check runs could read whatever in the owner's
   home is readable by the group: repos, shell profiles, git and tool
-  configs. The App key is safe either way, in `~/.agy-sdlc`, mode 700.
+  configs. The owner's GitHub login is safe either way: its file is mode
+  600.
 - **`agy-sdlc`** is a group just for the two users. The socket refuses a
   group every user is in, such as `staff`.
 
@@ -227,7 +269,7 @@ such as Node 22. Start the two sides:
 # as the owner: the queue and the outputs stay the owner's, mode 700
 agy-orchestrator serve --worker-socket /Users/Shared/agy-sdlc/worker.sock --group agy-sdlc --outputs ~/.agy-sdlc/worker-outputs
 # as agent-runner, without --shared-user
-agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-key /Users/<owner>/.agy-sdlc/secrets/github-app.pem
+agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Users/<owner>/.agy-sdlc/secrets/github-user.json
 ```
 
 - **The socket's directory** is made by the orchestrator in `/Users/Shared`,
@@ -236,10 +278,10 @@ agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-key /Users
 - **`--outputs`** and the queue must be the owner's alone, mode 700: the
   orchestrator keeps the files each report brings in `--outputs`, and
   publishing reads them.
-- **`--owner-key`** on the worker names the owner's App key. `agent-runner`
-  must not be able to read it, or the worker refuses to start. It is
-  required with `--connect`, since `agent-runner` can't read the owner's App
-  config to learn where the key is.
+- **`--owner-login`** on the worker names the owner's GitHub login.
+  `agent-runner` must not be able to read it, or the worker refuses to
+  start. It is required with `--connect`, since `agent-runner` can't read
+  the owner's App config to learn where the login is.
 - **What `agent-runner` can still change:** its own home, so code a check
   runs can alter its tools and settings for later tasks. Install
   `agy-worker`, `config/repos` and agy's permission settings where it can

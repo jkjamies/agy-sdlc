@@ -6,13 +6,13 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T21:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # Security
 
 The framework runs an AI agent on text written by other people, then runs
-code that agent wrote, then acts on GitHub with a bot identity. Every rule
+code that agent wrote, then acts on GitHub in its owner's name. Every rule
 here exists because one of those steps can be turned against the next.
 
 ## The threat model
@@ -31,8 +31,8 @@ comment, or code planted by an earlier round, could aim to
 - leak a credential through the patch, the review upload or the pull request
   text;
 - tamper with the review, or with what ships after it;
-- make the bot act on GitHub: page people, command CodeRabbit, close issues,
-  skip CI, or overwrite a branch;
+- make the agent act on GitHub as the owner: page people, command
+  CodeRabbit, close issues, skip CI, or overwrite a branch;
 - leave instructions for the agent's later rounds.
 
 ## The rules
@@ -49,7 +49,7 @@ comment, or code planted by an earlier round, could aim to
   for titles too, because GitHub copies a pull request's title, and with some
   settings its description, into the merge or squash commit on the default
   branch ([publish](/modules/publish.md)).
-- The one command the App gives a bot is its own fixed `@coderabbitai
+- The one command the agent gives a bot is its own fixed `@coderabbitai
   review`, once for each head of its own drafts
   ([resolve](/workflows/resolve.md)). Nothing untrusted reaches that comment.
 
@@ -155,42 +155,52 @@ finds is never printed or logged.
 
 ### Identities
 
-- **The GitHub App:**
-  - It has Contents, Pull requests and Issues write, and no Workflows
-    permission, so it can't change CI.
-  - Installation tokens are scoped to one repo and the permissions a step
-    needs, and are minted just before use, since they last an hour. Making
-    a draft ready needs Contents write, so a token with it is minted for
-    that step alone, and only when there is a draft to ready.
-  - Its own comments are recognized by its bot account, never by login
-    alone, which a user could take.
-  - The key file must be readable by its owner only, or it is refused.
-  - A token reaches git only through its environment, never in arguments or
-    on disk ([githubapp](/modules/githubapp.md)).
-- **The user that runs `run`:** `run` and `agy-worker serve` refuse to
-  start as a user that can read the App key. `--shared-user` overrides that
-  for a single-user pilot, with a warning on every run.
-- **The orchestrator holds the key and never runs agent code.** Its queue is
-  how it reaches the worker. A result in the queue says only what the worker
-  claims. It moves only the record waiting for that task, and publishing
-  re-verifies it. Every comment it posts on a ticket is defused, scanned and
-  clipped. The GitHub link comment carries the pull request's URL alone, and
-  Jira's link title is defused and scanned.
-- **The Jira token** is the owner's API token. It lives in a file that only
-  its owner can read, or it is refused. It reaches only the Authorization
-  header, and never appears in an error.
-- **The owner's GitHub login** comes from `agy-orchestrator login`
-  ([githubauth](/modules/githubauth.md)).
+- **The owner's GitHub login** is how the framework acts on GitHub. It
+  comes from `agy-orchestrator login` ([githubauth](/modules/githubauth.md)).
   - It is a token that acts as the owner, with the App's badge. It is
     limited to the owner's access, the App's permissions and the App's
     repositories, and lasts 8 hours, with a 6-month refresh token that is
     replaced on every use.
-  - Logging in takes only the App's client ID, which is public, so no App
-    secret ships with the tool.
+  - Logging in takes only the App's client ID, which is public. No App
+    secret or key ships with the tool or sits on the machine.
   - The login file is the owner's alone, or it is refused. It prints as
     the owner's login, never the tokens.
+  - A login that isn't the configured owner's is refused before any call.
+  - It reaches git only through its environment, never in arguments or on
+    disk ([publish](/modules/publish.md)).
   - Whoever gets a person to enter their device code gets that person's
     login, so `login` says to enter only a code you started yourself.
+- **The GitHub App is the door, not an actor.** It never acts as itself.
+  It has Contents, Pull requests and Issues write and no Workflows
+  permission, so no login through it can change CI, whatever its user may
+  do in the browser.
+- **The agent's work is marked as its own**, since it is in the owner's
+  name ([publish](/workflows/publish.md)):
+  - each pull request opens with a banner saying the agent wrote it, and
+    carries the `agent-authored` label;
+  - its commits name the App's bot as author and the owner as committer,
+    or, where a push rule refuses that, the owner as author with the bot
+    as co-author;
+  - every comment it posts on a pull request carries a hidden marker, and
+    every one on a ticket says it is the agent's.
+- **The agent's own comments are known by marker and author together.**
+  Only a comment by the owner's account that carries the marker is the
+  agent's. Anyone can type the marker, so it proves nothing alone, and the
+  owner's comments without it are the owner's review
+  ([resolve](/workflows/resolve.md)).
+- **The user that runs `run`:** `run` and `agy-worker serve` refuse to
+  start as a user that can read the owner's GitHub login, or an App key left
+  from before logins. `--shared-user` overrides that on a single-user
+  machine, with a warning on every run.
+- **The orchestrator holds the login and never runs agent code.** Its queue
+  is how it reaches the worker. A result in the queue says only what the
+  worker claims. It moves only the record waiting for that task, and
+  publishing re-verifies it. Every comment it posts on a ticket is defused,
+  scanned and clipped. The GitHub link comment carries the pull request's
+  URL alone, and Jira's link title is defused and scanned.
+- **The Jira token** is the owner's API token. It lives in a file that only
+  its owner can read, or it is refused. It reaches only the Authorization
+  header, and never appears in an error.
 
 ### Writes to GitHub
 
@@ -215,11 +225,20 @@ finds is never printed or logged.
   the owner's Jira token, and so might any other integration given it. Jira
   can't tell those comments from the owner's own, so a tool holding that
   token can approve.
-- **A shared user.** On a single-user pilot, the checks run as the same user
-  that holds the App key, unsandboxed and with network access. They could read
-  the key, and an encoded copy would pass every scan. Running the worker as
+- **A shared user.** On a single-user machine, the checks run as the same
+  user that holds the owner's GitHub login, unsandboxed and with network
+  access. They could read the login, and an encoded copy would pass every
+  scan. What bounds it is the token's own limits: the owner's access, the
+  App's permissions and repositories, 8 hours at a time, and a refresh token
+  whose theft breaks the next renewal here. Running the worker as
   `agent-runner`, which reaches the orchestrator only through its socket,
   removes this ([Machine setup](/tooling/machine-setup.md)).
+- **The owner's name on the agent's work.** GitHub shows the agent's pull
+  requests, comments and pushes as the owner's, with the App's badge. The
+  banner, the label and the commits' author say whose work it is, but a
+  reader who skips them sees the owner. And GitHub doesn't notify people of
+  their own actions, so the owner hears of the agent's through a macOS
+  notification ([orchestrate](/workflows/orchestrate.md)).
 - **What `agent-runner` keeps between tasks.** Code a check runs can change
   anything `agent-runner` can write, such as its tools, its settings and the
   worker's own outputs, and so shape later tasks. Everything it hands the
@@ -229,8 +248,8 @@ finds is never printed or logged.
   and any MCP keys, are within reach of the code its checks run. So is
   anything of the owner's that other users can read: macOS opens homes to
   group `staff`, which every user is in, until the owner closes theirs with
-  `chmod 700 ~` ([Machine setup](/tooling/machine-setup.md)). The App key is
-  safe either way.
+  `chmod 700 ~` ([Machine setup](/tooling/machine-setup.md)). The owner's
+  GitHub login is safe either way.
 - **Processes that outlive their check.** A process a check starts in a new
   session survives the process-group kill. Comparing the patch before and
   after the review stops it from changing what ships, but not from running.

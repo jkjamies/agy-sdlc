@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/githubauth
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T21:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # githubauth
@@ -28,12 +28,14 @@ The token acts as the person who logged in:
 - It can do only what three things all allow: the person's own access, the
   App's permissions, and the App's installation.
 
-Publishing acts as the App, and nothing else uses the login yet
-([publish](/workflows/publish.md)).
+Everything the framework does on GitHub uses it: reading tickets, publishing,
+fix rounds and handoffs ([app](/modules/app.md)).
 
 ## Logging in
 
-1. **`Start`** asks GitHub for a code, with the App's client ID alone.
+1. **`Start`** asks GitHub for a code, with the App's client ID alone. A
+   reply that doesn't say how long the code lasts is refused, since the code
+   would read as expired before anyone entered it.
 2. **The person** opens `github.com/login/device`, enters the code, and
    approves the App.
 3. **`Wait`** polls at the interval GitHub gives:

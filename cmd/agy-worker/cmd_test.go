@@ -2,10 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"net/http"
 	"os"
@@ -20,36 +16,32 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
-// writeConfig writes an App config naming a fresh key with keyMode.
-func writeConfig(t *testing.T, keyMode os.FileMode, body string) string {
+// writeConfig writes an App config naming a login file, which it writes
+// too.
+func writeConfig(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(dir, "app.pem")
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	if err := os.WriteFile(keyPath, pemBytes, keyMode); err != nil {
+	login := filepath.Join(dir, "github-user.json")
+	if err := os.WriteFile(login, []byte(`{"login":"jkjamies","access_token":"ghu_test"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "github-app.json")
-	if err := os.WriteFile(path, []byte(strings.ReplaceAll(body, "KEY", keyPath)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(body, "LOGIN", login)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
 }
 
-func TestRunRefusesAUserWhoCanReadTheKey(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // so the guard sees only this test's key
-	appPath := writeConfig(t, 0o600, `{"client_id":"Iv23test","private_key":"KEY","owner":"jkjamies"}`)
+func TestRunRefusesAUserWhoCanReadTheLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // so the guard sees only this test's login
+	appPath := writeConfig(t, `{"client_id":"Iv23test","login":"LOGIN","owner":"jkjamies"}`)
 	code, err := runCmd([]string{"--app", appPath, "--task", "unused.json"})
-	if code != 1 || err == nil || !strings.Contains(err.Error(), "can read the GitHub App key") {
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "a GitHub credential of the owner's") {
 		t.Fatalf("runCmd() = %d, %v", code, err)
 	}
 	// --shared-user gets past the guard, to the missing task file.
 	code, err = runCmd([]string{"--app", appPath, "--task", "unused.json", "--shared-user"})
-	if code != 1 || err == nil || strings.Contains(err.Error(), "GitHub App key") {
+	if code != 1 || err == nil || strings.Contains(err.Error(), "credential") {
 		t.Fatalf("runCmd(--shared-user) = %d, %v", code, err)
 	}
 }
@@ -113,27 +105,27 @@ func TestStartingWaitsForTheOrchestrator(t *testing.T) {
 	}
 }
 
-func TestConnectNeedsTheOwnersKey(t *testing.T) {
+func TestConnectNeedsTheOwnersLogin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()
 	code, err := serveCmd([]string{"--work", filepath.Join(root, "work"), "--state", filepath.Join(root, "state"),
 		"--app", filepath.Join(root, "no-app.json"), "--connect", filepath.Join(root, "worker.sock"), "--once"})
-	if code != 1 || err == nil || !strings.Contains(err.Error(), "--owner-key") {
-		t.Fatalf("serveCmd() = %d, %v; the guard must be told where the owner's key is", code, err)
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "--owner-login") {
+		t.Fatalf("serveCmd() = %d, %v; the guard must be told where the owner's login is", code, err)
 	}
 }
 
-func TestTheOwnersKeyIsChecked(t *testing.T) {
+func TestTheOwnersLoginIsChecked(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	key := filepath.Join(t.TempDir(), "github-app.pem")
-	if err := os.WriteFile(key, []byte("not really a key"), 0o600); err != nil {
+	login := filepath.Join(t.TempDir(), "github-user.json")
+	if err := os.WriteFile(login, []byte("not really a login"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{appPath: filepath.Join(t.TempDir(), "none.json"), ownerKey: key}
-	if err := e.keyGuard(false); err == nil || !strings.Contains(err.Error(), key) {
-		t.Fatalf("keyGuard() = %v; a readable owner's key must stop the worker", err)
+	e := &env{appPath: filepath.Join(t.TempDir(), "none.json"), ownerLogin: login}
+	if err := e.keyGuard(false); err == nil || !strings.Contains(err.Error(), login) {
+		t.Fatalf("keyGuard() = %v; a readable owner's login must stop the worker", err)
 	}
-	e.ownerKey = filepath.Join(t.TempDir(), "elsewhere.pem") // one this user can't open
+	e.ownerLogin = filepath.Join(t.TempDir(), "elsewhere.json") // one this user can't open
 	if err := e.keyGuard(false); err != nil {
 		t.Fatalf("keyGuard() = %v", err)
 	}

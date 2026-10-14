@@ -103,6 +103,9 @@ func (a App) Start(ctx context.Context) (Code, error) {
 	if r.DeviceCode == "" || r.UserCode == "" || r.VerificationURI == "" {
 		return Code{}, errors.New("GitHub answered the login request without a code")
 	}
+	if r.ExpiresIn <= 0 {
+		return Code{}, errors.New("GitHub answered the login request without saying how long its code lasts")
+	}
 	interval := time.Duration(r.Interval) * time.Second
 	if interval <= 0 {
 		interval = 5 * time.Second

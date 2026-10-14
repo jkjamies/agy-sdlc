@@ -6,17 +6,18 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # How work flows
 
 Two processes share the work. The **orchestrator** finds tickets, holds the
-GitHub App's key and does everything on GitHub, and never runs agent code.
-The **worker** runs the agent, the repo's checks and the CodeRabbit CLI. It
-holds no GitHub token, and not the App's key. Tasks reach the worker through a queue and come back
-as reports, with the files publishing reads. Neither trusts what the other
-wrote ([orchestrate](/workflows/orchestrate.md)).
+owner's GitHub login and does everything on GitHub in their name, and never
+runs agent code. The **worker** runs the agent, the repo's checks and the
+CodeRabbit CLI. It holds no GitHub token, and can't read the owner's login.
+Tasks reach the worker through a queue and come back as reports, with the
+files publishing reads. Neither trusts what the other wrote
+([orchestrate](/workflows/orchestrate.md)).
 
 ```mermaid
 flowchart TD
@@ -24,7 +25,7 @@ flowchart TD
     ORCH -->|task| Q[(queue)]
     Q --> RUN["worker: run<br/>clone, agy edits, checks, CodeRabbit CLI"]
     RUN -->|a new task that needs a person, or failed 3 times| NOTE[a note on the ticket]
-    RUN -->|ready_for_pr| PUB["orchestrator: publish<br/>re-verify, push as the App"]
+    RUN -->|ready_for_pr| PUB["orchestrator: publish<br/>re-verify, push in the owner's name"]
     PUB --> PR["pull request on agy/KEY,<br/>a draft until CodeRabbit has had its say"]
     PR --> RES["orchestrator: resolve, every pass<br/>ask CodeRabbit, make ready, plan a round"]
     RES -->|threads to fix| Q
@@ -34,19 +35,23 @@ flowchart TD
 ## A pull request's life
 
 1. **A draft.** Publishing opens the pull request as a draft, or ready where
-   the repository can't have drafts ([publish](/workflows/publish.md)).
-   CodeRabbit skips pull requests a bot opened unless asked, so the
+   the repository can't have drafts ([publish](/workflows/publish.md)). It
+   is in the owner's name, through the App, and marked as the agent's work
+   by a banner, the `agent-authored` label and the bot as the commits'
+   author. CodeRabbit doesn't review a draft unless asked, so the
    orchestrator asks it once per head, with `@coderabbitai review`.
 2. **Ready for review.** Once CodeRabbit has reviewed the head and nothing
    is left to fix, or 30 minutes pass without a review, the draft goes ready
-   and the owner is asked to review it.
+   and the repository's reviewers are asked. The owner, its author in
+   GitHub's eyes, hears through a notification on their Mac.
 3. **Fix rounds.** Unresolved threads from the owner or CodeRabbit become a
    fix round: a resolve task, through the queue, which the worker runs on
    the pull request's branch with the same checks. Publishing pushes the fix
    and answers each fixed thread with its commit
    ([resolve](/workflows/resolve.md)).
 4. **A handoff.** The pull request goes to the owner, labeled `needs-human`,
-   assigned to them, and with a comment that says why. That happens:
+   assigned to them, and with a comment that says why, and the owner is
+   notified. That happens:
    - at 3 rounds since the owner's last review, or at the ticket's spend
      cap;
    - when a round needs a person, or the agent declines a thread;
@@ -90,24 +95,15 @@ Where they live:
 
 | Process | Runs agent-written code | Holds | Trusts |
 |---|---|---|---|
-| the worker: `agy-worker serve`, or `run` by hand | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token, and not the App key: it refuses to start as a user that can read the key, unless `--shared-user` says this is a pilot | nothing the agent says; it reads the working tree |
-| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | no | the App key, from which it mints one-hour installation tokens for one repo, each with only what its step needs | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started |
-
-The tokens it mints:
-- **Publishing:** Contents, Pull requests and Issues write: to push, open
-  the pull request, reply and label.
-- **Reading a review:** Contents, Pull requests and Issues read.
-- **Acting on a review:** Pull requests and Issues write, for labels,
-  comments and review requests.
-- **Readying a draft:** Contents and Pull requests write, since GitHub won't
-  mark a pull request ready for an App without Contents write.
+| the worker: `agy-worker serve`, or `run` by hand | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token: it refuses to start as a user that can read the owner's login, unless `--shared-user` says this is a single-user machine | nothing the agent says; it reads the working tree |
+| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | no | the owner's GitHub login, an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow ([githubauth](/modules/githubauth.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started |
 
 *Why the split:* the worker executes code the agent wrote, as its own user
 and with network access, and a process it starts can outlive it. On the same
-user as the App key, that code could read the key. So the worker belongs to
-a user that can't, and the orchestrator, which needs the key, never runs
-agent code ([Security](/standards/security.md)). On a single-user pilot both
-run as the owner, which `--shared-user` acknowledges.
+user as the owner's login, that code could read the login. So the worker
+belongs to a user that can't, and the orchestrator, which needs the login,
+never runs agent code ([Security](/standards/security.md)). On a single-user
+machine both run as the owner, which `--shared-user` acknowledges.
 
 ## By hand
 
@@ -115,7 +111,7 @@ Each step also runs as a command of its own, joined by the same files:
 
 ```sh
 agy-worker run --task FILE                # as the worker's user
-agy-worker publish --task FILE            # needs the App key
+agy-worker publish --task FILE            # needs the owner's GitHub login
 agy-worker resolve --repo NAME --pr N     # plans a round into <state>/tasks/
 ```
 

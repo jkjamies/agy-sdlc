@@ -1,14 +1,9 @@
 package app
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"os"
 	"os/user"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -34,23 +29,9 @@ func TestGitHubRepo(t *testing.T) {
 	}
 }
 
-func writeConfig(t *testing.T, keyMode os.FileMode, body string) string {
+func writeConfig(t *testing.T, body string) string {
 	t.Helper()
-	dir := t.TempDir()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(dir, "app.pem")
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	if err := os.WriteFile(keyPath, pemBytes, keyMode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(keyPath, keyMode); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "github-app.json")
-	body = strings.ReplaceAll(body, "KEY", keyPath)
+	path := filepath.Join(t.TempDir(), "github-app.json")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -58,48 +39,70 @@ func writeConfig(t *testing.T, keyMode os.FileMode, body string) string {
 }
 
 func TestAppConfig(t *testing.T) {
-	path := writeConfig(t, 0o600, `{"client_id":"Iv23test","private_key":"KEY","owner":"jkjamies","review_bots":["coderabbitai[bot]"]}`)
-	c, err := Load(path)
+	// No key, and no secret of any kind: the login is a file of its own.
+	c, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","review_bots":["coderabbitai[bot]"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.MaxRounds != 3 || c.CapLabel != "needs-human" {
+	if c.MaxRounds != 3 || c.CapLabel != "needs-human" || c.CommitAuthor != "bot" {
 		t.Fatalf("defaults not applied: %+v", c)
 	}
-	if _, err := c.App(); err != nil {
-		t.Fatalf("App(): %v", err)
+	if c.LoginPath() != ExpandHome(DefaultLogin) {
+		t.Fatalf("LoginPath() = %q", c.LoginPath())
+	}
+	c, err = Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","login":"~/elsewhere/login.json","commit_author":"owner"}`))
+	if err != nil || c.LoginPath() != ExpandHome("~/elsewhere/login.json") || c.CommitAuthor != "owner" {
+		t.Fatalf("Load() = %+v, %v", c, err)
 	}
 }
 
-func TestAppConfigRefusesAnExposedKey(t *testing.T) {
-	path := writeConfig(t, 0o644, `{"client_id":"Iv23test","private_key":"KEY","owner":"jkjamies"}`)
-	c, err := Load(path)
-	if err != nil {
+func TestAppConfigChecksItsSettings(t *testing.T) {
+	for name, body := range map[string]string{
+		"no owner":           `{"client_id":"Iv23test"}`,
+		"no client ID":       `{"owner":"jkjamies"}`,
+		"an unknown author":  `{"client_id":"Iv23test","owner":"jkjamies","commit_author":"agent"}`,
+		"a plain-http API":   `{"client_id":"Iv23test","owner":"jkjamies","api":"http://github.example.com"}`,
+		"a plain-http login": `{"client_id":"Iv23test","owner":"jkjamies","web":"http://github.example.com"}`,
+	} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestTheGuardFindsTheOwnersCredentials(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	none := filepath.Join(t.TempDir(), "missing.json")
+	login := filepath.Join(t.TempDir(), "github-user.json")
+	if err := os.WriteFile(login, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.App(); err == nil || !strings.Contains(err.Error(), "chmod 600") {
-		t.Fatalf("App() = %v; a key other users can read must be refused", err)
+	if got, ok := ReadableSecret(none, login); !ok || got != login {
+		t.Fatalf("ReadableSecret() = %q, %v; a login it is told of and can read must be found", got, ok)
 	}
-}
-
-func TestAppConfigNeedsTheEssentials(t *testing.T) {
-	path := writeConfig(t, 0o600, `{"client_id":"Iv23test","private_key":"KEY"}`)
-	if _, err := Load(path); err == nil {
-		t.Fatal("a config without an owner must be refused")
+	if _, ok := ReadableSecret(none, filepath.Join(t.TempDir(), "absent.json")); ok {
+		t.Fatal("a login that isn't there was found")
 	}
-}
-
-func TestTheKeyGuardLooksWhereItIsTold(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	key := filepath.Join(t.TempDir(), "owner.pem")
+	// The App config names the login, and an App key left from before.
+	key := filepath.Join(t.TempDir(), "github-app.pem")
 	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := ReadableKey(filepath.Join(t.TempDir(), "missing.json"), key); !ok || got != key {
-		t.Fatalf("ReadableKey() = %q, %v; a key it is told of and can read must be found", got, ok)
+	for _, cfg := range []string{`{"login":"` + login + `"}`, `{"private_key":"` + key + `"}`} {
+		if _, ok := ReadableSecret(writeConfig(t, cfg)); !ok {
+			t.Errorf("ReadableSecret(%s) found nothing", cfg)
+		}
 	}
-	if _, ok := ReadableKey(filepath.Join(t.TempDir(), "missing.json"), filepath.Join(t.TempDir(), "absent.pem")); ok {
-		t.Fatal("a key that isn't there was found")
+	// And the default login, in this user's home.
+	def := ExpandHome(DefaultLogin)
+	if err := os.MkdirAll(filepath.Dir(def), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(def, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := ReadableSecret(none); !ok || got != def {
+		t.Fatalf("ReadableSecret() = %q, %v; the default login must be found", got, ok)
 	}
 }
 

@@ -5,10 +5,13 @@
 //	agy-orchestrator list               the task table
 //	agy-orchestrator retry --id ID      start a stopped record over, at the owner's word
 //	agy-orchestrator approve --id ID    approve a record's plan, as a /approve comment would
+//	agy-orchestrator login              log the owner in to GitHub, through the App
+//	agy-orchestrator logout | whoami    forget the login here, or say whose it is
 //
-// It holds the GitHub App's key: it reads tickets, publishes, plans fix
-// rounds and hands pull requests off. It never runs agent-written code; the
-// worker does that, through the queue, as a user that can't read the key.
+// It holds the owner's GitHub login: it reads tickets, publishes, plans fix
+// rounds and hands pull requests off, in the owner's name. It never runs
+// agent-written code; the worker does that, through the queue, as a user
+// that can't read the login.
 package main
 
 import (
@@ -24,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +42,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/intake"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/models"
+	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
@@ -82,6 +87,19 @@ type config struct {
 	// Webhooks makes serve listen for GitHub and Jira events, which start a
 	// pass sooner. Polling goes on regardless.
 	Webhooks *webhooks `json:"webhooks,omitempty"`
+	// Notify shows a macOS notification when a ticket needs the owner or a
+	// pull request goes ready for review; GitHub doesn't tell people about
+	// their own actions, and the agent's are in the owner's name. It
+	// defaults to true on macOS, and can't be turned on anywhere else.
+	Notify *bool `json:"notify,omitempty"`
+}
+
+// notifier is how the owner is told, or nil when they aren't.
+func (c config) notifier() func(ctx context.Context, subtitle, message string) error {
+	if runtime.GOOS != "darwin" || (c.Notify != nil && !*c.Notify) {
+		return nil
+	}
+	return notify.Mac{}.Notify
 }
 
 // webhooks is the intake, for hosting that GitHub and Jira can reach.
@@ -284,6 +302,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Label:         c.Label,
 		NeedsApproval: c.needsApproval(),
 		Now:           time.Now,
+		Notify:        c.notifier(),
 	}
 	if agents != nil {
 		o.Triager, o.Planner = agents, agents
@@ -291,8 +310,8 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	return o, release, nil
 }
 
-// sources builds the ticket sources for one pass. Installation tokens last
-// an hour, so each pass mints its own.
+// sources builds the ticket sources for one pass, each with the login's
+// token as it stands then, renewed if it's due.
 func sources(c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
 	return func(ctx context.Context) ([]tickets.Source, error) {
 		var out []tickets.Source
@@ -327,11 +346,7 @@ func githubSource(ctx context.Context, c config, ac app.Config, repos func(strin
 	if err != nil {
 		return nil, err
 	}
-	s, err := app.NewSession(ac, owner, repo)
-	if err != nil {
-		return nil, err
-	}
-	client, _, err := s.Client(ctx, map[string]string{"issues": "write"})
+	client, _, err := app.NewSession(ac).Client(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -72,6 +72,7 @@ type Published struct {
 	// review when it goes ready. One that opened ready, where the repository
 	// can't have drafts, asks as it opens, and ReviewRequested says it has.
 	Draft           bool     `json:"draft,omitempty"`
+	Labeled         bool     `json:"labeled,omitempty"` // the agent-authored label is on
 	ReviewRequested bool     `json:"review_requested,omitempty"`
 	Replied         []string `json:"replied,omitempty"`    // threads answered with the fixing commit
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
@@ -82,11 +83,12 @@ type Published struct {
 	Issued time.Time `json:"issued,omitzero"`
 }
 
-// Publish puts a task's result on GitHub as the App. A verified change is
-// pushed and then opened as a pull request, or for a resolve task, answered
-// thread by thread. A resolve task that needs a person hands its pull request
-// to the owner. Nothing in the worker's output is taken on trust: the change
-// must sit on the base branch, and the patch and every text are checked again.
+// Publish puts a task's result on GitHub in the owner's name. A verified
+// change is pushed and then opened as a pull request, or for a resolve task,
+// answered thread by thread. A resolve task that needs a person hands its
+// pull request to the owner. Nothing in the worker's output is taken on
+// trust: the change must sit on the base branch, and the patch and every text
+// are checked again.
 func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Config, dirs Dirs) (Published, error) {
 	release, err := lock.Acquire(dirs.locks(), "task-"+t.ID)
 	if err != nil {
@@ -133,11 +135,8 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		return p, err
 	}
 
-	s, err := app.NewSession(ac, owner, repo)
-	if err != nil {
-		return p, err
-	}
-	client, tok, err := s.Client(ctx, map[string]string{"contents": "write", "pull_requests": "write", "issues": "write"})
+	s := app.NewSession(ac)
+	client, tok, err := s.Client(ctx)
 	if err != nil {
 		return p, err
 	}
@@ -145,7 +144,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	switch {
 	case t.Kind == task.KindResolve && res.Outcome == task.NeedsHuman:
 		p.PR = t.PR.Number
-		if err := publish.Escalate(ctx, client, readyWith(client), owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
 			publish.Handoff(res.Reason, openThreads(t, res, owner, repo))); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
@@ -183,12 +182,18 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		if err != nil {
 			return p, err
 		}
+		me, err := s.Me()
+		if err != nil {
+			return p, err
+		}
+		var author publish.Account
+		author, change.Message = authorship(s.CommitAuthor(), bot, me, change.Message)
 		scratch, err := os.MkdirTemp(dirs.Own, "publish-")
 		if err != nil {
 			return p, err
 		}
 		defer os.RemoveAll(scratch)
-		pushed, err := publish.Push(ctx, tok, bot, change, scratch)
+		pushed, err := publish.Push(ctx, tok, author, me, change, scratch)
 		if err != nil {
 			return p, err
 		}
@@ -220,8 +225,15 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 				return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
 			}
 		}
+		if !p.Labeled {
+			if err := publish.AddLabel(ctx, client, owner, repo, p.PR, publish.AgentLabel); err != nil {
+				p.Problems = append(p.Problems, err.Error())
+				return p, saveProblems(marker, p)
+			}
+			p.Labeled = true
+		}
 		if !p.Draft && !p.ReviewRequested {
-			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, []string{ac.Owner}); err != nil {
+			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, cfg.ReviewersBut(ac.Owner)); err != nil {
 				p.Problems = append(p.Problems, err.Error())
 				return p, saveProblems(marker, p)
 			}
@@ -247,10 +259,17 @@ func open(ctx context.Context, client publish.API, pr publish.PR, readyBody stri
 	return opened, err
 }
 
-// readyWith readies drafts with client, which publishing mints with
-// Contents write already, for its push.
-func readyWith(client githubapp.Client) publish.Readier {
-	return func() (publish.GraphQL, error) { return client, nil }
+// authorship is whom a commit names as its author, and its message. The
+// App's bot authors the agent's commits and the owner commits them, so the
+// work is plainly the agent's under the owner's name. With mode "owner", for
+// push rules that accept only people's addresses, the owner authors them
+// too, and the bot is credited in a Co-authored-by trailer, in the trailer
+// block the message ends with.
+func authorship(mode string, bot, owner publish.Account, message string) (publish.Account, string) {
+	if mode != "owner" {
+		return bot, message
+	}
+	return owner, strings.TrimRight(message, "\n") + "\nCo-authored-by: " + bot.Login + " <" + bot.Email() + ">\n"
 }
 
 // change is the verified patch and where it goes. For a new task the parent
@@ -312,7 +331,7 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 	open := openThreads(t, res, owner, repo)
 	if len(open) > 0 && !p.HandedOff {
 		why := fmt.Sprintf("The agent pushed %s but did not fix %d of the threads.", p.Commit, len(open))
-		if err := publish.Escalate(ctx, client, readyWith(client), owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
 			p.HandedOff = true
@@ -406,14 +425,14 @@ func readPublished(path string) (Published, error) {
 }
 
 // done reports whether every step of publishing t has happened: a handoff
-// without a push, or a push followed by an open pull request that is a
-// draft or has asked for review, or by every thread answered.
+// without a push, or a push followed by an open, labeled pull request that
+// is a draft or has asked for review, or by every thread answered.
 func (p Published) done(t task.Task) bool {
 	switch {
 	case p.Commit == "":
 		return p.HandedOff
 	case t.Kind == task.KindNew:
-		return p.PR != 0 && (p.Draft || p.ReviewRequested)
+		return p.PR != 0 && p.Labeled && (p.Draft || p.ReviewRequested)
 	default:
 		return p.Answered
 	}
@@ -514,11 +533,7 @@ func State(ctx context.Context, ac app.Config, cfg repoconfig.Config, number int
 	if err != nil {
 		return "", err
 	}
-	s, err := app.NewSession(ac, owner, repo)
-	if err != nil {
-		return "", err
-	}
-	client, _, err := s.Client(ctx, map[string]string{"pull_requests": "read"})
+	client, _, err := app.NewSession(ac).Client(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -546,19 +561,9 @@ func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, number i
 	if err != nil {
 		return err
 	}
-	s, err := app.NewSession(ac, owner, repo)
+	w, _, err := app.NewSession(ac).Client(ctx)
 	if err != nil {
 		return err
 	}
-	w, _, err := s.Client(ctx, map[string]string{"pull_requests": "write", "issues": "write"})
-	if err != nil {
-		return err
-	}
-	// Readying a draft takes Contents write too, so it gets a token of its
-	// own, minted only if there is a draft to ready.
-	ready := func() (publish.GraphQL, error) {
-		c, _, err := s.Client(ctx, map[string]string{"contents": "write", "pull_requests": "write"})
-		return c, err
-	}
-	return publish.Escalate(ctx, w, ready, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
+	return publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
 }

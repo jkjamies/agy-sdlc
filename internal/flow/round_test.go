@@ -2,13 +2,8 @@ package flow
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +17,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/publish"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/resolve"
@@ -29,8 +25,8 @@ import (
 )
 
 // fakeGitHub is GitHub for one pull request, #7 in o/r: it answers the
-// App's sign-in, the resolver's read of the pull request with pr, and
-// records every write.
+// resolver's read of the pull request with pr, and records every call and
+// the login it was made with.
 type fakeGitHub struct {
 	t       *testing.T
 	mu      sync.Mutex
@@ -41,25 +37,20 @@ type fakeGitHub struct {
 	readied bool   // the pull request has been ready before
 	// noDrafts refuses to open drafts, as some repositories must.
 	noDrafts bool
-	// perms are what each installation token was minted with.
-	perms map[string]map[string]string
+	// auths are the Authorization header each call was made with.
+	auths map[string]string
 	// posted are the comments that went up, in order.
 	posted []string
-	// forget leaves the App's comments off the pull request it reads, as if
+	// forget leaves the agent's comments off the pull request it reads, as if
 	// they had scrolled out of the recent ones.
 	forget bool
 	// pull is #7 as the REST API answers for it.
 	pull map[string]any
-	// scopes are the permissions of the token each call was made with.
-	scopes map[string]map[string]string
 }
 
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	call := r.Method + " " + r.URL.Path
-	f.mu.Lock()
-	scope := f.perms[strings.TrimPrefix(r.Header.Get("Authorization"), "token ")]
-	f.mu.Unlock()
 	if r.URL.Path == "/graphql" {
 		switch q := string(b); {
 		case strings.Contains(q, "markPullRequestReadyForReview"):
@@ -72,10 +63,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.calls, f.bodies = append(f.calls, call), append(f.bodies, string(b))
-	if f.scopes == nil {
-		f.scopes = map[string]map[string]string{}
+	if f.auths == nil {
+		f.auths = map[string]string{}
 	}
-	f.scopes[call] = scope
+	f.auths[call] = r.Header.Get("Authorization")
 	f.mu.Unlock()
 	if f.failOn != "" && strings.Contains(call, f.failOn) {
 		http.Error(w, `{"message":"no"}`, http.StatusBadGateway)
@@ -102,34 +93,22 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 	}
 	if call == "POST /repos/o/r/issues/7/comments" && f.pr != nil && !f.forget {
-		// The App's comment is on the pull request from now on.
+		// The agent's comment, posted as the owner, is on the pull request
+		// from now on.
 		var c struct{ Body string }
 		json.Unmarshal(b, &c)
 		f.mu.Lock()
 		comments := f.pr["comments"].(map[string]any)
 		nodes, _ := comments["nodes"].([]any)
 		comments["nodes"] = append(nodes, map[string]any{"databaseId": 50 + len(nodes),
-			"author": map[string]any{"login": "agy-sdlc-test", "__typename": "Bot"}, "body": c.Body,
+			"author": map[string]any{"login": "jkjamies", "__typename": "User"}, "body": c.Body,
 			"createdAt": "2026-10-13T12:10:00Z", "updatedAt": "2026-10-13T12:10:00Z"})
 		f.mu.Unlock()
 	}
 	reply := func(v any) { json.NewEncoder(w).Encode(v) }
 	switch {
-	case call == "GET /repos/o/r/installation":
-		reply(map[string]any{"id": 42})
-	case call == "POST /app/installations/42/access_tokens":
-		var asked struct{ Permissions map[string]string }
-		json.Unmarshal(b, &asked)
-		f.mu.Lock()
-		if f.perms == nil {
-			f.perms = map[string]map[string]string{}
-		}
-		token := fmt.Sprintf("ghs_test%d", len(f.perms))
-		f.perms[token] = asked.Permissions
-		f.mu.Unlock()
-		reply(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour)})
-	case call == "GET /app":
-		reply(map[string]any{"slug": "agy-sdlc-test"})
+	case call == "GET /user/installations":
+		reply(map[string]any{"installations": []any{map[string]any{"app_slug": "agy-sdlc-test"}}})
 	case strings.HasPrefix(call, "GET /users/"):
 		reply(map[string]any{"id": 1})
 	case strings.HasSuffix(call, " read"):
@@ -141,10 +120,6 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
 			"id": f.pr["id"], "isDraft": f.pr["isDraft"], "readied": map[string]any{"nodes": readied}}}}})
-	case strings.HasSuffix(call, " ready") && scope["contents"] != "write":
-		// As GitHub does: the mutation needs Contents write as well.
-		reply(map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN",
-			"message": "Resource not accessible by integration"}}})
 	case strings.HasSuffix(call, " ready"):
 		reply(map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
 	case call == "GET /repos/o/r/pulls":
@@ -178,6 +153,18 @@ func (f *fakeGitHub) writes() []string {
 	return out
 }
 
+// body is what the first call named call sent.
+func (f *fakeGitHub) body(call string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, c := range f.calls {
+		if c == call {
+			return f.bodies[i]
+		}
+	}
+	return ""
+}
+
 // commentBodies are the comments that went up, in order.
 func (f *fakeGitHub) commentBodies() []string {
 	f.mu.Lock()
@@ -185,7 +172,8 @@ func (f *fakeGitHub) commentBodies() []string {
 	return append([]string(nil), f.posted...)
 }
 
-// draftOnGitHub is a draft the App opened at sha, with nothing to fix.
+// draftOnGitHub is a draft the agent opened at sha, as the owner, with
+// nothing to fix.
 func draftOnGitHub(comments ...map[string]any) map[string]any {
 	nodes := []any{}
 	for _, c := range comments {
@@ -194,7 +182,8 @@ func draftOnGitHub(comments ...map[string]any) map[string]any {
 	return map[string]any{
 		"id": "PR_kw", "isDraft": true, "number": 7, "url": "https://github.com/o/r/pull/7", "title": "KW-1: Greet",
 		"state": "OPEN", "headRefName": "agy/KW-1", "headRefOid": sha, "baseRefName": "main",
-		"author": map[string]any{"login": "agy-sdlc-test"}, "labels": map[string]any{"nodes": []any{}},
+		"author": map[string]any{"login": "jkjamies", "__typename": "User"}, "body": publish.AgentMarker + "\nThe change.",
+		"labels":        map[string]any{"nodes": []any{}},
 		"timelineItems": map[string]any{"nodes": []any{}}, "readied": map[string]any{"nodes": []any{}},
 		"reviews":       map[string]any{"nodes": []any{}},
 		"commits":       map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": sha, "message": "KW-1: Greet", "authoredDate": "2026-10-13T12:00:00Z"}}}},
@@ -219,39 +208,40 @@ func reviewedSummary() map[string]any {
 		"createdAt": "2026-10-13T12:01:00Z", "updatedAt": "2026-10-13T12:05:00Z"}
 }
 
-// askComment is the App's request, long ago, that CodeRabbit review sha.
+// askComment is the agent's request, long ago, that CodeRabbit review sha.
 func askComment() map[string]any {
-	return map[string]any{"databaseId": 10, "author": map[string]any{"login": "agy-sdlc-test", "__typename": "Bot"},
+	return map[string]any{"databaseId": 10, "author": map[string]any{"login": "jkjamies", "__typename": "User"},
 		"body": publish.AskCodeRabbit(sha), "createdAt": "2026-10-13T12:02:00Z", "updatedAt": "2026-10-13T12:02:00Z"}
 }
 
-// planOn sets up the App against f and returns PlanRound for #7.
+// loginToken is the owner's access token in tests.
+const loginToken = "ghu_test"
+
+// planOn sets up the owner's login against f and returns PlanRound for #7.
 func planOn(t *testing.T, f *fakeGitHub, bots ...string) (func() (Plan, error), Dirs) {
 	t.Helper()
 	ac, cfg, dirs := appOn(t, f, bots...)
 	return func() (Plan, error) { return PlanRound(context.Background(), ac, cfg, dirs, 7) }, dirs
 }
 
-// appOn sets up the App and the repo o/r against f.
+// appOn sets up the owner's login and the repo o/r against f, with a
+// teammate to review.
 func appOn(t *testing.T, f *fakeGitHub, bots ...string) (app.Config, repoconfig.Config, Dirs) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(t.TempDir(), "app.pem")
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	if err := os.WriteFile(keyPath, pemBytes, 0o600); err != nil {
+	// The owner's login, as agy-orchestrator login keeps it.
+	login := filepath.Join(t.TempDir(), "github-user.json")
+	if err := (githubauth.Store{Path: login}).Save(githubauth.Tokens{Login: "jkjamies", ID: 69278911,
+		Access: loginToken, AccessExpires: time.Now().Add(8 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if bots == nil {
 		bots = []string{"coderabbitai[bot]"}
 	}
-	ac := app.Config{ClientID: "Iv1.test", PrivateKey: keyPath, Owner: "jkjamies", ReviewBots: bots, MaxRounds: 3,
-		CapLabel: "needs-human", API: srv.URL}
-	cfg := repoconfig.Config{Name: "kw", CloneURL: "https://github.com/o/r.git"}
+	ac := app.Config{ClientID: "Iv1.test", Login: login, Owner: "jkjamies", ReviewBots: bots, MaxRounds: 3,
+		CapLabel: "needs-human", CommitAuthor: "bot", API: srv.URL, Web: srv.URL}
+	cfg := repoconfig.Config{Name: "kw", CloneURL: "https://github.com/o/r.git", Reviewers: []string{"teammate"}}
 	return ac, cfg, dirsFor(t)
 }
 
@@ -304,11 +294,33 @@ func publishFix(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
 func TestANewPullRequestOpensAsADraft(t *testing.T) {
 	f := &fakeGitHub{t: t}
 	p, err := publishPushed(t, f, Published{})
-	if err != nil || p.PR != 7 || !p.Draft || p.ReviewRequested {
+	if err != nil || p.PR != 7 || !p.Draft || !p.Labeled || p.ReviewRequested {
 		t.Fatalf("Publish() = %+v, %v", p, err)
 	}
-	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/pulls" || !strings.Contains(f.bodies[len(f.bodies)-1], `"draft":true`) {
-		t.Fatalf("writes = %v; it opens a draft and asks for no review yet", w)
+	want := "POST /repos/o/r/pulls|POST /repos/o/r/issues/7/labels"
+	if got := strings.Join(f.writes(), "|"); got != want {
+		t.Fatalf("writes = %v, want %v: it opens a draft, labels it, and asks for no review yet", got, want)
+	}
+	if !strings.Contains(f.body("POST /repos/o/r/pulls"), `"draft":true`) {
+		t.Fatalf("opened %s", f.body("POST /repos/o/r/pulls"))
+	}
+	if label := f.body("POST /repos/o/r/issues/7/labels"); !strings.Contains(label, `["`+publish.AgentLabel+`"]`) {
+		t.Fatalf("labeled %s", label)
+	}
+}
+
+func TestALabelThatFailedIsPutOnByTheNextPass(t *testing.T) {
+	f := &fakeGitHub{t: t, failOn: "/issues/7/labels"}
+	p, err := publishPushed(t, f, Published{})
+	if err == nil || p.PR != 7 || p.Labeled {
+		t.Fatalf("Publish() = %+v, %v; the label is a step of its own", p, err)
+	}
+	f = &fakeGitHub{t: t}
+	if p, err = publishPushed(t, f, p); err != nil || !p.Labeled {
+		t.Fatalf("Publish() = %+v, %v", p, err)
+	}
+	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/issues/7/labels" {
+		t.Fatalf("writes = %v; it labels the draft it opened, and opens no other", w)
 	}
 }
 
@@ -318,9 +330,12 @@ func TestWithoutDraftsANewPullRequestAsksForReviewAtOnce(t *testing.T) {
 	if err != nil || p.PR != 7 || p.Draft || !p.ReviewRequested {
 		t.Fatalf("Publish() = %+v, %v", p, err)
 	}
-	want := "POST /repos/o/r/pulls|POST /repos/o/r/pulls|POST /repos/o/r/pulls/7/requested_reviewers"
+	want := "POST /repos/o/r/pulls|POST /repos/o/r/pulls|POST /repos/o/r/issues/7/labels|POST /repos/o/r/pulls/7/requested_reviewers"
 	if got := strings.Join(f.writes(), "|"); got != want {
 		t.Fatalf("writes = %v, want %v", got, want)
+	}
+	if asked := f.body("POST /repos/o/r/pulls/7/requested_reviewers"); !strings.Contains(asked, `"reviewers":["teammate"]`) {
+		t.Fatalf("asked %s; the repository's reviewers review it", asked)
 	}
 }
 
@@ -328,11 +343,12 @@ func TestARecordFromBeforeDraftsAsksForReview(t *testing.T) {
 	// Opened ready by an earlier version, which crashed before asking.
 	f := &fakeGitHub{t: t}
 	p, err := publishPushed(t, f, Published{PR: 7, URL: "https://github.com/o/r/pull/7"})
-	if err != nil || !p.ReviewRequested {
+	if err != nil || !p.Labeled || !p.ReviewRequested {
 		t.Fatalf("Publish() = %+v, %v", p, err)
 	}
-	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/pulls/7/requested_reviewers" {
-		t.Fatalf("writes = %v; it only asks for the review it missed", w)
+	want := "POST /repos/o/r/issues/7/labels|POST /repos/o/r/pulls/7/requested_reviewers"
+	if got := strings.Join(f.writes(), "|"); got != want {
+		t.Fatalf("writes = %v, want %v: it does only what it missed", got, want)
 	}
 }
 
@@ -382,7 +398,7 @@ func TestOnlyTheTaskSaysWhichRunARecordIsFor(t *testing.T) {
 	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR, BaseSHA: sha, Patch: "change.patch",
 		FinishedAt: issued.Add(48 * time.Hour)})
 	os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700)
-	done := Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://github.com/o/r/pull/7", Draft: true, Issued: issued}
+	done := Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://github.com/o/r/pull/7", Draft: true, Labeled: true, Issued: issued}
 	if err := writeJSON(dirs.record(tk.ID), done); err != nil {
 		t.Fatal(err)
 	}
@@ -425,10 +441,29 @@ func TestADraftCodeRabbitReviewedGoesReady(t *testing.T) {
 	}
 	want := "POST /repos/o/r/pulls/7/requested_reviewers|POST /repos/o/r/issues/7/comments|POST /graphql ready"
 	if got := strings.Join(f.writes(), "|"); got != want {
-		t.Fatalf("writes = %v, want %v: the owner is asked and told why before the draft goes ready, last", got, want)
+		t.Fatalf("writes = %v, want %v: the reviewers are asked, and told why, before the draft goes ready, last", got, want)
+	}
+	if asked := f.body("POST /repos/o/r/pulls/7/requested_reviewers"); !strings.Contains(asked, `"reviewers":["teammate"]`) {
+		t.Fatalf("asked %s", asked)
 	}
 	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.ReadyMarker(sha)) || !strings.Contains(notes[0], "reviewed 0123456") {
 		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestADraftWithNobodyToAskGoesReady(t *testing.T) {
+	// The owner is the only reviewer named, and GitHub won't ask them to
+	// review a pull request in their own name.
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary())}
+	ac, cfg, dirs := appOn(t, f)
+	cfg.Reviewers = []string{"JKJamies"}
+	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
+	if err != nil || !p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	want := "POST /repos/o/r/issues/7/comments|POST /graphql ready"
+	if got := strings.Join(f.writes(), "|"); got != want {
+		t.Fatalf("writes = %v, want %v", got, want)
 	}
 }
 
@@ -592,7 +627,7 @@ func TestAPendingHandoffIsFinishedOnlyWhileItStillApplies(t *testing.T) {
 		pr["reviews"] = map[string]any{"nodes": []any{}}
 		comments := pr["comments"].(map[string]any)
 		comments["nodes"] = append(comments["nodes"].([]any), map[string]any{"databaseId": 30,
-			"author": map[string]any{"login": "agy-sdlc-test", "__typename": "Bot"}, "body": publish.Handoff("stale reason", nil),
+			"author": map[string]any{"login": "jkjamies", "__typename": "User"}, "body": publish.Handoff("stale reason", nil),
 			"createdAt": "2026-10-13T12:07:00Z", "updatedAt": "2026-10-13T12:07:00Z"})
 		return pr
 	}
@@ -726,7 +761,7 @@ func TestPromotingWritesNothingUntilTheNoteIsChecked(t *testing.T) {
 	w := githubapp.Client{Auth: "token x", API: srv.URL}
 	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
 	leak := "ghp_" + strings.Repeat("a1B2", 9)
-	if err := promote(context.Background(), w, readyWith(w), "o", "r", pr, "jkjamies", resolve.Decision{Promote: true, Note: leak}); err == nil {
+	if err := promote(context.Background(), w, "o", "r", pr, []string{"teammate"}, resolve.Decision{Promote: true, Note: leak}); err == nil {
 		t.Fatal("a note that looks like it holds a credential must be refused")
 	}
 	if len(f.calls) != 0 {
@@ -735,18 +770,18 @@ func TestPromotingWritesNothingUntilTheNoteIsChecked(t *testing.T) {
 }
 
 func TestAPromotionRetriedPostsItsNoteOnce(t *testing.T) {
-	f := &fakeGitHub{t: t, failOn: " ready", perms: map[string]map[string]string{"x": {"contents": "write"}}}
+	f := &fakeGitHub{t: t, failOn: " ready"}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	w := githubapp.Client{Auth: "token x", API: srv.URL}
 	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
 	d := resolve.Decision{Promote: true, Note: "CodeRabbit skipped reviewing this pull request."}
-	if err := promote(context.Background(), w, readyWith(w), "o", "r", pr, "jkjamies", d); err == nil {
+	if err := promote(context.Background(), w, "o", "r", pr, []string{"teammate"}, d); err == nil {
 		t.Fatal("a draft that didn't go ready must be reported")
 	}
 	// The next try finds the note (Decide sets Noted) and doesn't post it again.
 	f.failOn, d.Noted = "", true
-	if err := promote(context.Background(), w, readyWith(w), "o", "r", pr, "jkjamies", d); err != nil {
+	if err := promote(context.Background(), w, "o", "r", pr, []string{"teammate"}, d); err != nil {
 		t.Fatal(err)
 	}
 	if notes := f.commentBodies(); len(notes) != 1 {
@@ -804,12 +839,12 @@ func TestStateReadsWhereAPullRequestStands(t *testing.T) {
 		if got, err := State(t.Context(), ac, cfg, 7); err != nil || got != c.want {
 			t.Errorf("State() = %q, %v; want %q for %v", got, err, c.want, c.pull)
 		}
-		// Each pass reads it, with a token that can do nothing else.
+		// Each pass reads it as the owner, with their login.
 		f.mu.Lock()
-		scope := f.scopes["GET /repos/o/r/pulls/7"]
+		auth := f.auths["GET /repos/o/r/pulls/7"]
 		f.mu.Unlock()
-		if len(scope) != 1 || scope["pull_requests"] != "read" {
-			t.Errorf("State read #7 with a token for %v", scope)
+		if auth != "Bearer "+loginToken {
+			t.Errorf("State read #7 with %q", auth)
 		}
 	}
 	f := &fakeGitHub{t: t, failOn: "GET /repos/o/r/pulls/7"}

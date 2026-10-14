@@ -71,6 +71,7 @@ func FixMessage(t task.Task, number, round int) string {
 // repository can have drafts.
 func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int, draft bool) string {
 	var b strings.Builder
+	b.WriteString(AgentMarker + "\n" + Banner + "\n\n")
 	key := Key(t)
 	switch {
 	case t.Ticket.Source == "github" && issuePattern.MatchString(key):
@@ -120,16 +121,28 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		codeSpan(t.ID), len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
 	if draft {
 		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
-			"with nothing left to fix; then it goes ready for review and asks the owner for one. ")
+			"with nothing left to fix; then it goes ready for review and asks the repository's reviewers for one. ")
 	} else {
-		b.WriteString("This repository can't have drafts, so it asks the owner for a review as it opens. ")
+		b.WriteString("This repository can't have drafts, so it asks the repository's reviewers for a review as it opens. ")
 	}
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and a new review from the owner starts the count again.\n", maxRounds)
 	return b.String()
 }
 
-// headMarker tags a comment the App posts once per head, so a later run
+// Banner opens every pull request the agent writes, so nobody mistakes its
+// work for its owner's, whose name the pull request carries.
+const Banner = "🤖 **Written by the agy-sdlc agent**, which opened this pull request in its owner's name, through a GitHub App. Review it as you would anyone's."
+
+// AgentMarker tags everything the agent posts on a pull request: its
+// description and every comment and reply. The agent acts as its owner, so
+// the account says nothing of who wrote a comment. The resolver takes a
+// comment as the agent's only when the owner's account posted it and it
+// carries this mark, so nobody else can pass for the agent, and the
+// owner's own comments, which don't carry it, stay theirs.
+const AgentMarker = "<!-- agy-sdlc:agent -->"
+
+// headMarker tags a comment the agent posts once per head, so a later run
 // finds it and doesn't post it again. The head goes in only as a full SHA.
 func headMarker(kind, head string) string {
 	if !shaPattern.MatchString(head) {
@@ -144,17 +157,17 @@ func ReadyMarker(head string) string { return headMarker("ready", head) }
 // AskMarker tags the comment that asked CodeRabbit to review head.
 func AskMarker(head string) string { return headMarker("review-asked", head) }
 
-// AskCodeRabbit asks CodeRabbit to review a draft at head: on its own it
-// skips pull requests opened by bots. It is the one command the App gives a
-// bot, fixed text with nothing quoted in it.
+// AskCodeRabbit asks CodeRabbit to review a draft at head: it doesn't
+// review a draft on its own. It is the one command the agent gives a bot,
+// fixed text with nothing quoted in it.
 func AskCodeRabbit(head string) string {
-	return "@coderabbitai review\n\n" + AskMarker(head) + "\n"
+	return "@coderabbitai review\n\n" + AskMarker(head) + "\n" + AgentMarker + "\n"
 }
 
 // ReadyNote says why a draft is ready for review at head now. note is the
 // resolver's own text, defused all the same.
 func ReadyNote(head, note string) string {
-	return ReadyMarker(head) + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
+	return ReadyMarker(head) + "\n" + AgentMarker + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
 }
 
 // notReadied ends a handoff whose draft couldn't be readied.
@@ -163,7 +176,7 @@ const notReadied = "If it is still a draft, it needs marking ready for review: t
 // FixedReply answers a thread the agent fixed. Agents reply only with the
 // fixing commit: CodeRabbit learns from replies, and people teach it, not
 // agents.
-func FixedReply(sha string) string { return "Fixed in " + sha + "." }
+func FixedReply(sha string) string { return "Fixed in " + sha + ".\n\n" + AgentMarker + "\n" }
 
 // HandoffMarker tags handoff comments, so the resolver can tell that it has
 // already handed a pull request to a person.
@@ -184,7 +197,7 @@ const withheld = "(withheld: it looked like it held a credential)"
 // like it holds a credential is withheld rather than posted.
 func Handoff(reason string, open []Open) string {
 	var b strings.Builder
-	b.WriteString(HandoffMarker + "\nThe agent stopped working on this pull request and assigned it to its owner.\n\n")
+	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\nThe agent stopped working on this pull request and assigned it to its owner.\n\n")
 	b.WriteString(codeBlock(clipQuote(scrub(reason))))
 	if len(open) > 0 {
 		b.WriteString("\nIt did not fix these threads. Its notes:\n")

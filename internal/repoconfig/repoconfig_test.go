@@ -142,3 +142,21 @@ func TestReviewerConfigIsAlwaysProtected(t *testing.T) {
 		t.Fatalf("Protected() = %v; CodeRabbit's config files are protected in every repo", got)
 	}
 }
+
+func TestReviewersAreLoginsOrTeamsAndNeverTheOwner(t *testing.T) {
+	base := Config{CloneURL: "git@github.com:o/r.git", BaseBranch: "main", Checks: []Check{{Name: "t", Command: Command{"true"}}},
+		BlockingSeverities: []string{"major"}, Reviewers: []string{"teammate", "o/reviewers", "JKJamies"}}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+	if got := base.ReviewersBut("jkjamies"); !reflect.DeepEqual(got, []string{"teammate", "o/reviewers"}) {
+		t.Fatalf("ReviewersBut() = %v; GitHub won't ask a pull request's author", got)
+	}
+	for _, bad := range []string{"", "-lead", "a b", "o/", "o/t/x", "@teammate", strings.Repeat("a", 40)} {
+		c := base
+		c.Reviewers = []string{bad}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "reviewers") {
+			t.Errorf("Validate() with reviewer %q = %v", bad, err)
+		}
+	}
+}
