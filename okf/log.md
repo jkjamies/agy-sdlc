@@ -2,6 +2,14 @@
 
 ## 2026-10-14
 
+* **Correction**: [agy](/modules/agy.md) showed `--model` and `--sandbox` on
+  every run, but each is passed only when it is set.
+* **Update**: [agy](/modules/agy.md) says what `Run` promises, and that its
+  promises now have tests: the exact arguments, a prompt that reaches agy as
+  one argument with no shell between, a scrubbed environment, the checkout
+  as its directory, and agy's exit code as the run's own. Before, nothing
+  tested `Run`.
+
 * **Correction**: [task](/modules/task.md) said a person writes new tasks
   and the orchestrator will, though it has since the orchestrator was built.
 * **Correction**: [orchestrate](/workflows/orchestrate.md) said every step
