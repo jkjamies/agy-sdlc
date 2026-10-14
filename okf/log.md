@@ -23,6 +23,10 @@
   - A result that says it finished more than an hour from now counts nothing
     toward the spend cap. Counted, it would leave every later one uncounted.
 
+* **Update**: [proc](/modules/proc.md) says `Group` needs a command from
+  `exec.CommandContext`, as every caller's is, and that its promises now
+  have tests of their own, where before only its callers' tests touched it.
+
 * **Update**: [orchestrate](/workflows/orchestrate.md) and
   [store](/modules/store.md). Reading a published pull request that fails on
   every pass for a day, with none that worked between, hands it to a person
