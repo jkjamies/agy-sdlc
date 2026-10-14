@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T18:04:00Z }
 ---
 
 # run package
@@ -27,6 +27,11 @@ end. This concept covers its API and the choices inside it.
   git directory and output directory, with lowercased names.
 - `Deps` are the effects: the agent, the reviewer, clone, exec and the clock.
   `DefaultDeps` wires the real ones, and tests replace them all.
+- The real exec runs a setup command or a check in the checkout, with exactly
+  the environment it is given, and logs its output and errors. It runs in
+  its own group, which is stopped at the command's timeout and killed once
+  the command exits, so nothing it started outlives it. Tests of its own
+  hold it to that.
 
 ## Prompts
 
