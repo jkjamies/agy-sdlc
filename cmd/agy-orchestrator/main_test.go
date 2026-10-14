@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/store"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
@@ -89,5 +91,28 @@ func TestStateAndOutputsMustBeSeparate(t *testing.T) {
 	e = &env{stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "out")}
 	if d, err := e.dirs(); err != nil || d.Own != filepath.Join(root, "own") {
 		t.Fatalf("dirs() = %+v, %v", d, err)
+	}
+}
+
+func TestApprovalPolicy(t *testing.T) {
+	rec := func(kind, risk string) store.Record { return store.Record{Kind: kind, Risk: risk} }
+	// Without models there is no kind or risk to judge, so no approval step.
+	if (config{}).needsApproval() != nil {
+		t.Fatal("approval without models must be off unless asked for")
+	}
+	withModels := config{Models: &models.Config{Provider: "ollama", Fast: "a", Strong: "b"}}
+	needs := withModels.needsApproval()
+	if needs == nil || needs(rec("docs", "low")) || !needs(rec("feature", "low")) || !needs(rec("docs", "medium")) {
+		t.Fatal("with models, only the default skip list goes ahead unasked")
+	}
+	off := false
+	withModels.Approval.Required = &off
+	if withModels.needsApproval() != nil {
+		t.Fatal("required: false must turn approval off")
+	}
+	on := true
+	custom := config{Approval: approval{Required: &on, Skip: []string{" Feature:Low "}}}
+	if n := custom.needsApproval(); n(rec("feature", "low")) || !n(rec("docs", "low")) {
+		t.Fatal("a custom skip list replaces the default")
 	}
 }

@@ -91,6 +91,37 @@ func (g GitHub) Comment(ctx context.Context, key, text string) error {
 	return g.API.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/issues/%d/comments", g.Owner, g.Repository, n), map[string]any{"body": text}, nil)
 }
 
+// Comments lists the issue's comments since a time. GitHub filters by the
+// time a comment was last updated; the result keeps only those made since.
+func (g GitHub) Comments(ctx context.Context, key string, since time.Time) ([]Remark, error) {
+	n, err := g.number(key)
+	if err != nil {
+		return nil, err
+	}
+	var out []Remark
+	for page := 1; ; page++ {
+		var comments []struct {
+			Body      string    `json:"body"`
+			CreatedAt time.Time `json:"created_at"`
+			User      struct {
+				Login string `json:"login"`
+			} `json:"user"`
+		}
+		q := url.Values{"since": {since.UTC().Format(time.RFC3339)}, "per_page": {strconv.Itoa(ghPageSize)}, "page": {strconv.Itoa(page)}}
+		if err := g.API.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/issues/%d/comments?%s", g.Owner, g.Repository, n, q.Encode()), nil, &comments); err != nil {
+			return nil, fmt.Errorf("read comments on %s: %w", key, err)
+		}
+		for _, c := range comments {
+			if !c.CreatedAt.Before(since) {
+				out = append(out, Remark{ByOwner: strings.EqualFold(c.User.Login, g.Assignee), Body: c.Body, Created: c.CreatedAt})
+			}
+		}
+		if len(comments) < ghPageSize {
+			return out, nil
+		}
+	}
+}
+
 // Link comments with the pull request's URL alone. GitHub shows the pull
 // request's title beside the link by itself, and a title written here would
 // be ticket text rendered as the App's markdown. A pull request whose body

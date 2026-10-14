@@ -6,7 +6,7 @@ tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
 ---
 
 # Go conventions
@@ -18,11 +18,18 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
 `config/repos/`, example tasks in `examples/tasks/`, and this bundle in
 `okf/`.
 
-**Standard library only.** `go.mod` requires nothing, and a new dependency
-needs the owner's agreement. *Why:* the code handles credentials, untrusted
-text and a GitHub identity, and every dependency is attack surface and review
-cost. For the same reason repo configs and tasks are JSON rather than YAML,
-and the bundle's tests read frontmatter without a YAML library.
+**Standard library, plus ADK at the model steps.** The only modules are
+Google's Agent Development Kit (`google.golang.org/adk/v2`) and genai. Only
+[models](/modules/models.md) and [triage](/modules/triage.md) import them,
+and only the orchestrator links them. The worker, which runs agent-written
+code, is standard library alone. [The architecture tests](/tooling/architecture-tests.md)
+hold both lines. A new dependency needs the owner's agreement.
+
+*Why:* the code handles credentials, untrusted text and a GitHub identity,
+and every dependency is attack surface and review cost. ADK earns its place
+because the orchestrator is an ADK orchestrator by design. For the same
+reason repo configs and tasks are JSON rather than YAML, and the bundle's
+tests read frontmatter without a YAML library.
 
 ## The gate
 

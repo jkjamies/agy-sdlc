@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
 ---
 
 # Security
@@ -49,6 +49,16 @@ comment, or code planted by an earlier round, could aim to
   for titles too, because GitHub copies a pull request's title, and with some
   settings its description, into the merge or squash commit on the default
   branch ([publish](/modules/publish.md)).
+
+### Model answers are untrusted too
+
+The ticket shapes what triage and planning answer.
+- **Instructions:** the ticket never reaches an agent's instruction, which
+  ADK would fill from session state ([triage](/modules/triage.md)).
+- **Checking:** each answer is checked against its schema before it is used.
+- **Triage's reason** reaches the ticket defused and scanned.
+- **The plan** reaches the coding agent fenced, as a suggestion that the
+  ticket and the repository's instructions outrank.
 
 ### The agent's reach is minimal
 

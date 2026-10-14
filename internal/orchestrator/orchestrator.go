@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/flow"
@@ -100,7 +101,8 @@ type Orchestrator struct {
 	// NeedsApproval says whether a planned change waits for the owner's
 	// approval before the agent starts. Nil means never.
 	NeedsApproval func(store.Record) bool
-	// Approved reports whether the owner approved a record's plan.
+	// Approved reports whether the owner approved a record's plan. Nil
+	// means the owner's /approve comment on the ticket.
 	Approved func(ctx context.Context, rec store.Record) (bool, error)
 	// MaxAttempts is how often a new task may be dispatched before a person
 	// takes over.
@@ -420,10 +422,13 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		return o.start(rec)
 
 	case store.Approval:
-		if o.Approved == nil {
-			return nil
+		approved := o.Approved
+		if approved == nil {
+			approved = func(ctx context.Context, rec store.Record) (bool, error) {
+				return o.approvedOnTicket(ctx, rec, sources)
+			}
 		}
-		ok, err := o.Approved(ctx, *rec)
+		ok, err := approved(ctx, *rec)
 		if err != nil || !ok {
 			return err
 		}
@@ -528,6 +533,42 @@ func (o *Orchestrator) stepFailed(rec *store.Record, step string, limit int, err
 	return fmt.Errorf("%s: %w", step, err)
 }
 
+// approvalSkew allows for the orchestrator's clock running ahead of the
+// ticket system's, so an approval right after the request still counts.
+const approvalSkew = 2 * time.Minute
+
+// approvedOnTicket reports whether the owner commented /approve on the
+// ticket since the record asked for approval. Nobody else's comment counts.
+func (o *Orchestrator) approvedOnTicket(ctx context.Context, rec store.Record, sources []tickets.Source) (bool, error) {
+	var asked time.Time
+	for _, ev := range rec.History {
+		if ev.To == store.Approval {
+			asked = ev.At
+		}
+	}
+	src, err := find(sources, rec.Source)
+	if err != nil {
+		return false, err
+	}
+	remarks, err := src.Comments(ctx, rec.Ticket.Key, asked.Add(-approvalSkew))
+	if err != nil {
+		return false, err
+	}
+	for _, r := range remarks {
+		if r.ByOwner && isApproval(r.Body) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// isApproval reports whether a comment's first line is /approve.
+func isApproval(body string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	first = strings.ToLower(strings.TrimSpace(first))
+	return first == "/approve" || strings.HasPrefix(first, "/approve ")
+}
+
 // start turns a ready record into a task for the worker.
 func (o *Orchestrator) start(rec *store.Record) error {
 	cfg, err := o.Repos(rec.Ticket.Repo)
@@ -538,6 +579,7 @@ func (o *Orchestrator) start(rec *store.Record) error {
 		ID: rec.ID, Kind: task.KindNew, Repo: cfg.Name, BaseRef: cfg.BaseBranch,
 		Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, URL: rec.Ticket.URL,
 			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
+		Plan:   rec.Plan,
 		Budget: task.Budget{AgentTimeout: task.Duration(20 * time.Minute)},
 	}
 	if err := rec.Task.Validate(); err != nil {

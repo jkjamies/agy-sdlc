@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
 ---
 
 # tickets
@@ -23,8 +23,13 @@ type Source interface {
 	Get(ctx, key) (Ticket, bool, error)      // one ticket again; false once it stops qualifying
 	Comment(ctx, key, text) error            // a note, defused and scanned by the caller
 	Link(ctx, key, title, url) error         // the pull request
+	Comments(ctx, key, since) ([]Remark, error) // comments made since, oldest first, the owner's marked
 }
 ```
+
+`Comments` is how the orchestrator reads the owner's `/approve`
+([orchestrate](/workflows/orchestrate.md)). On GitHub the owner is the
+assignee login. On Jira it is the token's account.
 
 What happens between finding a ticket and reporting on it lives in the
 [task table](/modules/store.md), not on the ticket. A source needs no write

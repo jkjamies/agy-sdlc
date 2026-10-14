@@ -28,6 +28,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
+	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
@@ -35,6 +36,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/store"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/triage"
 )
 
 const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID  [--orchestrator FILE] [--app FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
@@ -63,6 +65,41 @@ type config struct {
 	MaxAttempts int          `json:"max_attempts"` // failures of a new task before a person takes over; default 3
 	GitHub      []githubRepo `json:"github"`       // repos whose issues are tickets
 	Jira        *jiraConfig  `json:"jira,omitempty"`
+	// Models runs triage and planning on ADK agents. Without it, every
+	// ticket is taken as workable and goes to the agent as written.
+	Models   *models.Config `json:"models,omitempty"`
+	Approval approval       `json:"approval"`
+}
+
+// approval says which planned work waits for the owner's /approve.
+type approval struct {
+	// Required defaults to true when models are configured: their kind and
+	// risk are what the skip list reads.
+	Required *bool `json:"required,omitempty"`
+	// Skip lists kind:risk pairs that go ahead without approval.
+	Skip []string `json:"skip,omitempty"`
+}
+
+var defaultSkip = []string{"docs:low", "test:low", "deps:low"}
+
+// needsApproval turns the approval config into the orchestrator's policy.
+func (c config) needsApproval() func(store.Record) bool {
+	required := c.Models != nil
+	if c.Approval.Required != nil {
+		required = *c.Approval.Required
+	}
+	if !required {
+		return nil
+	}
+	skip := map[string]bool{}
+	list := c.Approval.Skip
+	if list == nil {
+		list = defaultSkip
+	}
+	for _, s := range list {
+		skip[strings.ToLower(strings.TrimSpace(s))] = true
+	}
+	return func(r store.Record) bool { return !skip[r.Kind+":"+r.Risk] }
 }
 
 type githubRepo struct {
@@ -177,15 +214,28 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		return nil, nil, err
 	}
 	repos := func(name string) (repoconfig.Config, error) { return repoconfig.Load(e.configDir, name) }
+	var agents *triage.Agents
+	if c.Models != nil {
+		pair, err := models.New(context.Background(), *c.Models)
+		if err != nil {
+			release()
+			return nil, nil, fmt.Errorf("models: %w", err)
+		}
+		agents = &triage.Agents{Fast: pair.Fast, Strong: pair.Strong}
+	}
 	o := &orchestrator.Orchestrator{
-		Table:       store.Dir{Root: filepath.Join(dirs.Own, "table")},
-		Queue:       queue.Dir{Root: e.queueDir},
-		GitHub:      githubFlows{ac: ac, repos: repos, dirs: dirs},
-		Sources:     sources(c, ac, repos),
-		Repos:       repos,
-		MaxAttempts: c.MaxAttempts,
-		Label:       c.Label,
-		Now:         time.Now,
+		Table:         store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Queue:         queue.Dir{Root: e.queueDir},
+		GitHub:        githubFlows{ac: ac, repos: repos, dirs: dirs},
+		Sources:       sources(c, ac, repos),
+		Repos:         repos,
+		MaxAttempts:   c.MaxAttempts,
+		Label:         c.Label,
+		NeedsApproval: c.needsApproval(),
+		Now:           time.Now,
+	}
+	if agents != nil {
+		o.Triager, o.Planner = agents, agents
 	}
 	return o, release, nil
 }

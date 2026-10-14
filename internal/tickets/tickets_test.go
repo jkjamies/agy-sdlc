@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 var ctx = context.Background()
@@ -126,6 +127,11 @@ func (j *jiraServer) start(t *testing.T) *httptest.Server {
 			w.Write([]byte(`{"accountId":"me"}`))
 		case r.URL.Path == "/rest/api/3/issue/KW-404":
 			http.Error(w, `{"errorMessages":["Issue does not exist"]}`, http.StatusNotFound)
+		case r.URL.Path == "/rest/api/3/issue/KW-1/comment" && r.Method == "GET":
+			w.Write([]byte(`{"comments":[
+			  {"author":{"accountId":"me"},"created":"2026-10-13T12:05:00.000+0000","body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"/approve"}]}]}},
+			  {"author":{"accountId":"other"},"created":"2026-10-13T12:04:00.000+0000","body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"/approve"}]}]}},
+			  {"author":{"accountId":"me"},"created":"2026-10-13T11:00:00.000+0000","body":{"type":"doc","content":[]}}]}`))
 		case r.URL.Path == "/rest/api/3/issue/KW-9":
 			w.Write([]byte(jiraIssueJSON("KW-9", "KW", []string{"AGY"}, "new", "someone-else")))
 		default:
@@ -234,5 +240,31 @@ func TestADFSkipsAttributesOfOddTypes(t *testing.T) {
 	  {"type":"text","text":"Keep this."},{"type":"mention","attrs":{"text":42}},{"type":"inlineCard","attrs":{"url":["x"]}}]}]}`)
 	if got := adfText(raw); got != "Keep this." {
 		t.Fatalf("adfText() = %q; one odd attribute must not blank the description", got)
+	}
+}
+
+func TestGitHubComments(t *testing.T) {
+	f := &fakeGitHub{answers: map[string]string{
+		"/repos/o/r/issues/7/comments?page=1&per_page=100&since=2026-10-13T12%3A00%3A00Z": `[
+		  {"body":"/approve","created_at":"2026-10-13T12:05:00Z","user":{"login":"JKJamies"}},
+		  {"body":"/approve","created_at":"2026-10-13T12:06:00Z","user":{"login":"teammate"}},
+		  {"body":"edited later","created_at":"2026-10-13T11:00:00Z","user":{"login":"jkjamies"}}]`,
+	}}
+	got, err := newGitHub(f).Comments(ctx, "o/r#7", time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC))
+	if err != nil || len(got) != 2 || !got[0].ByOwner || got[1].ByOwner {
+		t.Fatalf("Comments() = %+v, %v; only comments made since count, and only the owner's are the owner's", got, err)
+	}
+}
+
+func TestJiraComments(t *testing.T) {
+	js := &jiraServer{}
+	srv := js.start(t)
+	got, err := newJira(srv.URL).Comments(ctx, "KW-1", time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Comments() = %+v, %v", got, err)
+	}
+	// Oldest first: the other account's, then the owner's.
+	if got[0].ByOwner || !got[1].ByOwner || got[1].Body != "/approve" {
+		t.Fatalf("Comments() = %+v", got)
 	}
 }

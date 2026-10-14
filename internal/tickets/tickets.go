@@ -39,8 +39,18 @@ type Source interface {
 	Get(ctx context.Context, key string) (t Ticket, ok bool, err error)
 	// Comment posts a note on the ticket.
 	Comment(ctx context.Context, key, text string) error
+	// Comments lists the ticket's comments made at or after since, oldest
+	// first, marking the owner's.
+	Comments(ctx context.Context, key string, since time.Time) ([]Remark, error)
 	// Link records a pull request on the ticket.
 	Link(ctx context.Context, key, title, url string) error
+}
+
+// Remark is one comment on a ticket. Its body is untrusted.
+type Remark struct {
+	ByOwner bool
+	Body    string
+	Created time.Time
 }
 
 // hasLabel reports whether labels holds label, ignoring case.

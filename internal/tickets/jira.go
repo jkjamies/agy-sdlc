@@ -144,6 +144,39 @@ func (j *Jira) Comment(ctx context.Context, key, text string) error {
 	return j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/comment", map[string]any{"body": adfDoc(text)}, nil)
 }
 
+// Comments lists the issue's comments since a time, newest 100 at most.
+func (j *Jira) Comments(ctx context.Context, key string, since time.Time) ([]Remark, error) {
+	if !jiraKey.MatchString(key) {
+		return nil, fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	owner, err := j.ownerID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Comments []struct {
+			Author struct {
+				AccountID string `json:"accountId"`
+			} `json:"author"`
+			Body    json.RawMessage `json:"body"`
+			Created string          `json:"created"`
+		} `json:"comments"`
+	}
+	if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"/comment?orderBy=-created&maxResults=100", nil, &resp); err != nil {
+		return nil, fmt.Errorf("read comments on %s: %w", key, err)
+	}
+	var out []Remark
+	for i := len(resp.Comments) - 1; i >= 0; i-- {
+		c := resp.Comments[i]
+		created, err := time.Parse("2006-01-02T15:04:05.000-0700", c.Created)
+		if err != nil || created.Before(since) {
+			continue
+		}
+		out = append(out, Remark{ByOwner: c.Author.AccountID == owner, Body: adfText(c.Body), Created: created})
+	}
+	return out, nil
+}
+
 // Link adds the pull request as a remote link. The link's global ID is its
 // URL, so adding it twice updates it rather than adding a second one.
 func (j *Jira) Link(ctx context.Context, key, title, link string) error {

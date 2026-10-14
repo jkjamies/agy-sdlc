@@ -99,6 +99,19 @@ The config goes in `~/.agy-sdlc/github-app.json` ([CLI](/modules/cli.md)).
 token is an API token of the owner's, in a file with mode 600, or it is
 refused.
 
+Triage and planning on models, and the approval policy, are optional too:
+
+```json
+{
+  "models": { "provider": "ollama", "fast": "gemma4:12b", "strong": "gemma4:26b" },
+  "approval": { "required": true, "skip": ["docs:low", "test:low", "deps:low"] }
+}
+```
+
+For `ollama`, the models must be pulled (`ollama pull gemma4:26b`) and the
+server running, by default at `http://127.0.0.1:11434`. For `gemini`, genai
+reads its environment ([models](/modules/models.md)).
+
 ## Users and directories
 
 Everything runs as the owner today:

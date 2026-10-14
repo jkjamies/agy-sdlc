@@ -117,6 +117,24 @@ way.
 | Its config | `~/.agy-sdlc/orchestrator.json` ([Machine setup](/tooling/machine-setup.md)) |
 | A lock | `orchestrator`, so only one runs |
 
-Triage and planning take every ticket as workable and write no plan until a
-model is configured. The design for those steps is in
-[Target architecture](/orientation/target-architecture.md).
+## Triage, plans and approval
+
+With `models` in the config, [triage](/modules/triage.md) judges each ticket
+on the fast model: whether it is workable, its kind and risk, and a reason.
+Planning then writes a short plan on the strong model.
+- **Without `models`:** every ticket is taken as workable and goes to the
+  agent as written.
+- **A declined ticket** gets a note saying why.
+- **The plan** goes to the agent with the task, fenced as a suggestion
+  ([run](/workflows/run.md)).
+
+**Approval.** Work that needs approval waits in `approval` after a note that
+asks the owner to comment `/approve`.
+- **What counts:** only the owner's comment counts, made after the request
+  (allowing two minutes for clock differences), with `/approve` as its first
+  line.
+- **What needs it:** with models configured, everything does, except the kind
+  and risk pairs in `approval.skip`. Those are `docs:low`, `test:low` and
+  `deps:low` unless set.
+- **Turning it off:** `approval.required: false`.
+- **Without models:** nothing does, since there is no kind or risk to read.

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
 ---
 
 # run package
@@ -37,6 +37,9 @@ end. This concept covers its API and the choices inside it.
   - They point at whichever instruction files exist in the checkout.
   - *Why the commands are listed:* headless agy ends its turn with no result
     when a command is refused.
+- **A task's plan,** when it has one, follows the ticket in a fence of its
+  own. It is labelled as a suggestion that the ticket and the repository's
+  instructions outrank.
 - **`fenced`** wraps untrusted text in `<<<LABEL-<16 hex>` and
   `LABEL-<16 hex>>>>`. The random part comes from `crypto/rand` per prompt,
   and any copy of the marker is stripped from the text, so text can't close

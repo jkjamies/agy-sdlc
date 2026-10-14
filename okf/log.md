@@ -2,6 +2,20 @@
 
 ## 2026-10-13
 
+* **Creation**: [models](/modules/models.md), [triage](/modules/triage.md)
+  and [Architecture tests](/tooling/architecture-tests.md).
+  - Triage and planning run as ADK Go v2 agents, on Ollama locally through
+    a standard-library adapter, or on Gemini through genai.
+  - The owner's `/approve` comment releases work that needs approval.
+  - The plan reaches the coding agent fenced.
+  - ADK and genai are the module's first dependencies, held by tests to the
+    two packages that use them, and out of the worker.
+* **Update**: [orchestrate](/workflows/orchestrate.md),
+  [Target architecture](/orientation/target-architecture.md),
+  [Go conventions](/standards/go-conventions.md), [Security](/standards/security.md),
+  [task](/modules/task.md), [run package](/modules/run.md),
+  [tickets](/modules/tickets.md) and [Machine setup](/tooling/machine-setup.md),
+  for the models, approval and the plan.
 * **Correction**: [What this is](/orientation/what-this-is.md),
   [Machine setup](/tooling/machine-setup.md) and
   [orchestrate](/workflows/orchestrate.md) said the orchestrator and the

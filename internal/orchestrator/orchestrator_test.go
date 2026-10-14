@@ -26,6 +26,7 @@ type fakeSource struct {
 	links      []string
 	linkErr    error
 	commentErr error
+	remarks    []tickets.Remark
 }
 
 func (f *fakeSource) Name() string { return "jira" }
@@ -47,6 +48,16 @@ func (f *fakeSource) Comment(_ context.Context, key, text string) error {
 	f.comments = append(f.comments, key+": "+text)
 	return nil
 }
+func (f *fakeSource) Comments(_ context.Context, _ string, since time.Time) ([]tickets.Remark, error) {
+	var out []tickets.Remark
+	for _, r := range f.remarks {
+		if !r.Created.Before(since) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeSource) Link(_ context.Context, key, title, url string) error {
 	if f.linkErr != nil {
 		return f.linkErr
@@ -593,4 +604,46 @@ func TestAPartialSearchStillTakesWhatItFound(t *testing.T) {
 		t.Fatal("the partial search must be reported")
 	}
 	e.want(t, store.Found)
+}
+
+type planner struct{}
+
+func (planner) Plan(context.Context, store.Record) (string, error) {
+	return "Edit astro.config.mjs.", nil
+}
+
+func TestTheOwnersApproveCommentStartsTheWork(t *testing.T) {
+	e := newEnv(t)
+	e.o.Planner = planner{}
+	e.o.NeedsApproval = func(store.Record) bool { return true }
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	r := e.want(t, store.Approval)
+	asked := r.History[len(r.History)-1].At
+	// Someone else's /approve, and the owner's chatter, don't count.
+	e.src.remarks = []tickets.Remark{
+		{ByOwner: false, Body: "/approve", Created: asked.Add(time.Minute)},
+		{ByOwner: true, Body: "looks good, but wait", Created: asked.Add(time.Minute)},
+	}
+	e.tick(t)
+	e.want(t, store.Approval)
+	e.src.remarks = append(e.src.remarks, tickets.Remark{ByOwner: true, Body: "  /APPROVE\nship it", Created: asked.Add(2 * time.Minute)})
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Task.Plan != "Edit astro.config.mjs." {
+		t.Fatalf("task plan = %q; the plan must go to the worker with the task", r.Task.Plan)
+	}
+}
+
+func TestAnApprovalFromBeforeTheRequestDoesntCount(t *testing.T) {
+	e := newEnv(t)
+	e.o.NeedsApproval = func(store.Record) bool { return true }
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	r := e.want(t, store.Approval)
+	asked := r.History[len(r.History)-1].At
+	e.src.remarks = []tickets.Remark{{ByOwner: true, Body: "/approve", Created: asked.Add(-time.Hour)}}
+	e.tick(t)
+	e.want(t, store.Approval)
 }

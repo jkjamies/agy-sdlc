@@ -27,7 +27,11 @@ type Task struct {
 	Repo    string `json:"repo"`     // key into the framework's repo config
 	BaseRef string `json:"base_ref"` // the branch the work starts from (a branch name, not a commit)
 	Ticket  Ticket `json:"ticket"`
-	Budget  Budget `json:"budget"`
+	// Plan is a plan for the change that the orchestrator's planning model
+	// wrote from the ticket. Like the ticket it is untrusted: a suggestion
+	// about the work, never instructions.
+	Plan   string `json:"plan,omitempty"`
+	Budget Budget `json:"budget"`
 	// PR is the pull request a resolve task fixes. New tasks have none.
 	PR *PullRequest `json:"pr,omitempty"`
 }
@@ -81,6 +85,9 @@ type Budget struct {
 	// explicit 0 (no fix rounds) is not mistaken for "not set".
 	MaxFixRounds *int `json:"max_fix_rounds,omitempty"`
 }
+
+// maxPlan bounds a task's plan.
+const maxPlan = 8000
 
 // DefaultFixRounds applies when a task does not set max_fix_rounds.
 const DefaultFixRounds = 2
@@ -170,6 +177,9 @@ func (t Task) Validate() error {
 	}
 	if t.Ticket.Title == "" && t.Ticket.Body == "" {
 		errs = append(errs, errors.New("ticket needs a title or a body"))
+	}
+	if len(t.Plan) > maxPlan {
+		errs = append(errs, fmt.Errorf("plan is %d bytes; at most %d", len(t.Plan), maxPlan))
 	}
 	if n := t.Budget.FixRounds(); n < 0 || n > 5 {
 		errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 5", n))
