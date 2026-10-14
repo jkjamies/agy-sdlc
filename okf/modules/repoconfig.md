@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/repoconfig
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:39:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:45:00Z }
 ---
 
 # repoconfig
@@ -30,7 +30,7 @@ unnoticed.
 | `protected_paths` | paths the agent must never change |
 | `blocking_severities` | the CodeRabbit severities that fail a review |
 | `model` | the agy model for this repo, unless the task names one |
-| `budget` | the [task budget](/modules/task.md) the orchestrator gives each task for this repo: `max_fix_rounds`, `max_tokens`, `max_reviews` and `agent_timeout`, each taking the task's default when left out. It is checked like a task's, and holds no model, which is `model`'s |
+| `budget` | the [task budget](/modules/task.md) the orchestrator gives each task for this repo: `max_fix_rounds`, `max_tokens`, `max_reviews`, `agent_timeout` and `max_duration`, each taking the task's default when left out. It is checked like a task's, and holds no model, which is `model`'s |
 | `spend` | what one ticket may use over all its runs, its first change, retries and every fix round of its pull request: `max_tokens`, 10,000,000 by default and 10,000 to 200,000,000, and `max_reviews`, 15 by default and 1 to 60. About five runs at the default budget, and at least one run's `budget`, which it couldn't otherwise stop in time ([orchestrate](/workflows/orchestrate.md)) |
 
 ## Protected paths
@@ -63,5 +63,5 @@ was made on a case-sensitive machine.
 - **Protected:** `.github/`, `.agents/`, CodeRabbit's config, every
   `CODEOWNERS`, and Claude's settings and hooks.
 - **Budget:** the defaults, written out: 2 fix rounds, 2,000,000 tokens, 3
-  reviews and 20 minutes an agent run.
+  reviews, 20 minutes an agent turn and 2 hours a run.
 - **Blocking:** CodeRabbit's critical and major findings.

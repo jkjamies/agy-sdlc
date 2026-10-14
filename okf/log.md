@@ -2,6 +2,13 @@
 
 ## 2026-10-14
 
+* **Update**: [task](/modules/task.md), [run](/workflows/run.md),
+  [repoconfig](/modules/repoconfig.md) and
+  [orchestrate](/workflows/orchestrate.md), for a wall-clock cap per run.
+  A task's budget gains `max_duration`, 2 hours by default: once a run has
+  taken it, no further fix round starts, and the task goes to a person with
+  the work so far. A round already running finishes.
+
 * **Update**: [orchestrate](/workflows/orchestrate.md),
   [repoconfig](/modules/repoconfig.md), [store](/modules/store.md),
   [flow](/modules/flow.md), [run](/workflows/run.md) and
