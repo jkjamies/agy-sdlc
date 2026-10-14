@@ -31,8 +31,9 @@ updates this file.
   and `whoami` read `--github-login`, while the rest acted with the App
   config's `login`.
 
-  A pull request merges on green CI, a clean CodeRabbit CLI review, and
-  CodeRabbit's GitHub summary, or 30 minutes without one.
+  A pull request merges once CI is green and the CodeRabbit CLI review is
+  clean, and then after CodeRabbit's GitHub summary, or 30 minutes without
+  one. The wait stands in for the summary alone.
 
 ## Next
 
