@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:22:00Z }
 ---
 
 # run
@@ -104,8 +104,8 @@ latest answer for each thread wins.
 - `agent_timeout`: 20 minutes by default, at most 2 hours, passed to
   `agy --print-timeout`.
 - The budget bounds one run. A run that fails is tried again from the
-  start, with a fresh budget, so a spend cap across runs, per pull request,
-  is still to come.
+  start, with a fresh budget. The repo's spend cap bounds a ticket's runs
+  together ([orchestrate](/workflows/orchestrate.md)).
 - Each check has its own timeout, 10 minutes by default. The review has 40.
 - The model is the task's, else the repo config's, else
   `gemini-3.8-flash-high`.

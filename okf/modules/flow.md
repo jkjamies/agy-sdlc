@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:22:00Z }
 ---
 
 # flow
@@ -24,7 +24,9 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
 
 `Dirs` names two places:
 - **`Outputs`**, the worker's state root, holding its results, patches and
-  logs. It is only read, and nothing in it is trusted.
+  logs. It is only read, and nothing in it is trusted. `Dirs.Result(id)`
+  reads one task's result, refusing one that names another task, so the
+  orchestrator can count what its run used.
 - **`Own`**, the publisher's state: its records, planned rounds, locks and
   scratch clones, and for each pull request (`prs/`) when it first saw the
   head, when it asked CodeRabbit to review that head, and any handoff it

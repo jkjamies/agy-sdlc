@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:22:00Z }
 ---
 
 # task
@@ -55,7 +55,8 @@ will write the rest.
 
 `Budget.Validate` checks the budget's ranges, for a task and for a
 [repo config](/modules/repoconfig.md)'s budget alike. They bound a run: a run
-that fails and is tried again starts afresh.
+that fails and is tried again starts afresh, and the repo config's spend cap
+bounds a ticket's runs together.
 
 A resolve task adds `pr`, which only resolve tasks may have:
 
