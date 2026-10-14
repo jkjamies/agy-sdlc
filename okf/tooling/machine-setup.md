@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
 ---
 
 # Machine setup
@@ -51,12 +51,21 @@ them. The worker sets `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` for its
 reviews.
 
 **Its GitHub app, on the agent's pull requests.** They open as drafts and go
-ready once CodeRabbit's review is clean ([resolve](/workflows/resolve.md)).
-By default CodeRabbit's GitHub app doesn't review pull requests opened by
-bots, or drafts, so it skips them, and they go ready on the CLI review alone,
-with a note saying so. To have it review them too, allow both in
-CodeRabbit's settings, its dashboard rather than the repo. The App needs no
-extra permission either way.
+ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
+- **What it skips:** by default CodeRabbit's GitHub app doesn't review pull
+  requests opened by bots, or drafts. So it skips them, and they go ready on
+  the CLI review alone, with a note saying so. To have it review them too,
+  allow both in CodeRabbit's settings, its dashboard rather than the repo.
+- **On the Free plan:** it writes only a summary for private repositories,
+  with no threads, and its summaries say it includes one review an hour. A
+  push past that gets a rate-limit notice, and the draft goes ready after
+  its wait.
+- **Permissions:** marking a draft ready goes through GraphQL's
+  `markPullRequestReadyForReview`, which the App's pull requests write
+  permission should allow. That is not yet tested on a live pull request,
+  and the first promotion is the test: if it fails, the orchestrator hands
+  the pull request off after 10 tries, and the handoff says it may still be
+  a draft.
 
 ## Git and toolchains
 

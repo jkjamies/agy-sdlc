@@ -1,0 +1,470 @@
+package flow
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/publish"
+	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/resolve"
+	"github.com/jkjamies/agy-sdlc/internal/task"
+)
+
+// fakeGitHub is GitHub for one pull request, #7 in o/r: it answers the
+// App's sign-in, the resolver's read of the pull request with pr, and
+// records every write.
+type fakeGitHub struct {
+	t       *testing.T
+	mu      sync.Mutex
+	pr      map[string]any // the pull request, as the resolver's query reads it
+	calls   []string
+	bodies  []string
+	failOn  string // a call that gets a 502
+	readied bool   // the pull request has been ready before
+	// noDrafts refuses to open drafts, as some repositories must.
+	noDrafts bool
+}
+
+func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	call := r.Method + " " + r.URL.Path
+	if r.URL.Path == "/graphql" {
+		switch q := string(b); {
+		case strings.Contains(q, "markPullRequestReadyForReview"):
+			call += " ready"
+		case strings.Contains(q, "reviewThreads"):
+			call += " read"
+		default:
+			call += " draft?"
+		}
+	}
+	f.mu.Lock()
+	f.calls, f.bodies = append(f.calls, call), append(f.bodies, string(b))
+	f.mu.Unlock()
+	if f.failOn != "" && strings.Contains(call, f.failOn) {
+		http.Error(w, `{"message":"no"}`, http.StatusBadGateway)
+		return
+	}
+	if call == "POST /repos/o/r/issues/7/comments" && f.pr != nil {
+		// The App's comment is on the pull request from now on.
+		var c struct{ Body string }
+		json.Unmarshal(b, &c)
+		f.mu.Lock()
+		comments := f.pr["comments"].(map[string]any)
+		nodes, _ := comments["nodes"].([]any)
+		comments["nodes"] = append(nodes, map[string]any{"databaseId": 50 + len(nodes),
+			"author": map[string]any{"login": "agy-sdlc-test", "__typename": "Bot"}, "body": c.Body,
+			"createdAt": "2026-10-13T12:10:00Z", "updatedAt": "2026-10-13T12:10:00Z"})
+		f.mu.Unlock()
+	}
+	reply := func(v any) { json.NewEncoder(w).Encode(v) }
+	switch {
+	case call == "GET /repos/o/r/installation":
+		reply(map[string]any{"id": 42})
+	case call == "POST /app/installations/42/access_tokens":
+		reply(map[string]any{"token": "ghs_test", "expires_at": time.Now().Add(time.Hour)})
+	case call == "GET /app":
+		reply(map[string]any{"slug": "agy-sdlc-test"})
+	case strings.HasPrefix(call, "GET /users/"):
+		reply(map[string]any{"id": 1})
+	case strings.HasSuffix(call, " read"):
+		reply(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": f.pr}}})
+	case strings.HasSuffix(call, " draft?"):
+		readied := []any{}
+		if f.readied {
+			readied = append(readied, map[string]any{"__typename": "ReadyForReviewEvent"})
+		}
+		reply(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+			"id": f.pr["id"], "isDraft": f.pr["isDraft"], "readied": map[string]any{"nodes": readied}}}}})
+	case strings.HasSuffix(call, " ready"):
+		reply(map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
+	case call == "GET /repos/o/r/pulls":
+		w.Write([]byte(`[]`))
+	case call == "POST /repos/o/r/pulls":
+		var open struct{ Draft bool }
+		json.Unmarshal(b, &open)
+		if open.Draft && f.noDrafts {
+			http.Error(w, `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom",`+
+				`"message":"Draft pull requests are not supported in this repository."}]}`, http.StatusUnprocessableEntity)
+			return
+		}
+		reply(map[string]any{"number": 7, "html_url": "https://github.com/o/r/pull/7", "draft": open.Draft})
+	default:
+		w.Write([]byte(`{}`))
+	}
+}
+
+// writes are the calls that change something on GitHub, in order.
+func (f *fakeGitHub) writes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "POST /repos/") || strings.HasSuffix(c, " ready") || strings.HasPrefix(c, "DELETE ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// commentBodies are the comments posted, in order.
+func (f *fakeGitHub) commentBodies() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for i, c := range f.calls {
+		if c == "POST /repos/o/r/issues/7/comments" {
+			var m struct{ Body string }
+			json.Unmarshal([]byte(f.bodies[i]), &m)
+			out = append(out, m.Body)
+		}
+	}
+	return out
+}
+
+// draftOnGitHub is a draft the App opened at sha, with nothing to fix.
+func draftOnGitHub(comments ...map[string]any) map[string]any {
+	nodes := []any{}
+	for _, c := range comments {
+		nodes = append(nodes, c)
+	}
+	return map[string]any{
+		"id": "PR_kw", "isDraft": true, "number": 7, "url": "https://github.com/o/r/pull/7", "title": "KW-1: Greet",
+		"state": "OPEN", "headRefName": "agy/KW-1", "headRefOid": sha, "baseRefName": "main",
+		"author": map[string]any{"login": "agy-sdlc-test"}, "labels": map[string]any{"nodes": []any{}},
+		"timelineItems": map[string]any{"nodes": []any{}}, "readied": map[string]any{"nodes": []any{}},
+		"reviews":       map[string]any{"nodes": []any{}},
+		"commits":       map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": sha, "message": "KW-1: Greet", "authoredDate": "2026-10-13T12:00:00Z"}}}},
+		"comments":      map[string]any{"nodes": nodes},
+		"reviewThreads": map[string]any{"totalCount": 0, "nodes": []any{}},
+	}
+}
+
+// skipSummary is CodeRabbit's summary when it skips the pull request.
+func skipSummary() map[string]any {
+	return map[string]any{"databaseId": 9, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"},
+		"body":      "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\nReview skipped",
+		"createdAt": "2026-10-13T12:01:00Z", "updatedAt": "2026-10-13T12:01:00Z"}
+}
+
+// planOn sets up the App against f and returns PlanRound for #7.
+func planOn(t *testing.T, f *fakeGitHub, bots ...string) (func() (Plan, error), Dirs) {
+	t.Helper()
+	ac, cfg, dirs := appOn(t, f, bots...)
+	return func() (Plan, error) { return PlanRound(context.Background(), ac, cfg, dirs, 7) }, dirs
+}
+
+// appOn sets up the App and the repo o/r against f.
+func appOn(t *testing.T, f *fakeGitHub, bots ...string) (app.Config, repoconfig.Config, Dirs) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "app.pem")
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	if err := os.WriteFile(keyPath, pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if bots == nil {
+		bots = []string{"coderabbitai[bot]"}
+	}
+	ac := app.Config{ClientID: "Iv1.test", PrivateKey: keyPath, Owner: "jkjamies", ReviewBots: bots, MaxRounds: 3,
+		CapLabel: "needs-human", API: srv.URL}
+	cfg := repoconfig.Config{Name: "kw", CloneURL: "https://github.com/o/r.git"}
+	return ac, cfg, dirsFor(t)
+}
+
+// publishPushed publishes a new task whose change was already pushed, as
+// rec records, so only the pull request is left to do.
+func publishPushed(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
+	t.Helper()
+	ac, cfg, dirs := appOn(t, f)
+	tk := task.Task{ID: "KW-1", Kind: task.KindNew, Repo: "kw", BaseRef: "main", Ticket: task.Ticket{Source: "jira", Key: "KW-1", Title: "Greet"}}
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR, AgentSummary: "greeted"})
+	rec.Commit, rec.Branch = sha, "agy/KW-1"
+	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(dirs.record(tk.ID), rec); err != nil {
+		t.Fatal(err)
+	}
+	return Publish(context.Background(), ac, tk, cfg, dirs)
+}
+
+func TestANewPullRequestOpensAsADraft(t *testing.T) {
+	f := &fakeGitHub{t: t}
+	p, err := publishPushed(t, f, Published{})
+	if err != nil || p.PR != 7 || !p.Draft || p.ReviewRequested {
+		t.Fatalf("Publish() = %+v, %v", p, err)
+	}
+	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/pulls" || !strings.Contains(f.bodies[len(f.bodies)-1], `"draft":true`) {
+		t.Fatalf("writes = %v; it opens a draft and asks for no review yet", w)
+	}
+}
+
+func TestWithoutDraftsANewPullRequestAsksForReviewAtOnce(t *testing.T) {
+	f := &fakeGitHub{t: t, noDrafts: true}
+	p, err := publishPushed(t, f, Published{})
+	if err != nil || p.PR != 7 || p.Draft || !p.ReviewRequested {
+		t.Fatalf("Publish() = %+v, %v", p, err)
+	}
+	want := "POST /repos/o/r/pulls|POST /repos/o/r/pulls|POST /repos/o/r/pulls/7/requested_reviewers"
+	if got := strings.Join(f.writes(), "|"); got != want {
+		t.Fatalf("writes = %v, want %v", got, want)
+	}
+}
+
+func TestARecordFromBeforeDraftsAsksForReview(t *testing.T) {
+	// Opened ready by an earlier version, which crashed before asking.
+	f := &fakeGitHub{t: t}
+	p, err := publishPushed(t, f, Published{PR: 7, URL: "https://github.com/o/r/pull/7"})
+	if err != nil || !p.ReviewRequested {
+		t.Fatalf("Publish() = %+v, %v", p, err)
+	}
+	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/pulls/7/requested_reviewers" {
+		t.Fatalf("writes = %v; it only asks for the review it missed", w)
+	}
+}
+
+func TestADraftCodeRabbitSkippedGoesReady(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary())}
+	plan, _ := planOn(t, f)
+	p, err := plan()
+	if err != nil || !p.Promoted || p.Task != nil || p.HandedOff {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	want := "POST /repos/o/r/pulls/7/requested_reviewers|POST /repos/o/r/issues/7/comments|POST /graphql ready"
+	if got := strings.Join(f.writes(), "|"); got != want {
+		t.Fatalf("writes = %v, want %v: the owner is asked and told why before the draft goes ready, last", got, want)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.ReadyMarker(sha)) || !strings.Contains(notes[0], "skipped") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestADraftThatFailedToGoReadyIsNotNotedTwice(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), failOn: " ready"}
+	plan, _ := planOn(t, f)
+	if _, err := plan(); err == nil {
+		t.Fatal("a draft that didn't go ready must be reported")
+	}
+	f.failOn = ""
+	if p, err := plan(); err != nil || !p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 {
+		t.Fatalf("notes = %q; the retry must find the note the first try posted", notes)
+	}
+}
+
+func TestADraftWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	plan, dirs := planOn(t, f)
+	before := time.Now()
+	p, err := plan()
+	if err != nil || p.Promoted || !strings.Contains(p.Reason, "waiting") {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if w := f.writes(); len(w) != 0 {
+		t.Fatalf("writes = %v; a waiting draft is left alone", w)
+	}
+	first, err := headSeen(dirs.pr("kw", 7), sha, time.Now())
+	if err != nil || first.Before(before) || first.After(time.Now()) {
+		t.Fatalf("first seen %v, %v; PlanRound records when it first saw the head", first, err)
+	}
+	if _, err := plan(); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := headSeen(dirs.pr("kw", 7), sha, time.Now()); !again.Equal(first) {
+		t.Fatalf("first seen moved from %v to %v; the wait counts from the first sight", first, again)
+	}
+}
+
+func TestADraftSeenLongAgoGoesReadyWithoutCodeRabbit(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	plan, dirs := planOn(t, f)
+	long := time.Now().Add(-reviewGrace - time.Minute)
+	if err := os.MkdirAll(filepath.Dir(dirs.pr("kw", 7)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(dirs.pr("kw", 7), seenHead{HeadSHA: sha, At: long}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := plan()
+	if err != nil || !p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v; the wait counts from when the head was first seen", p, err)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(notes[0], "hasn't reviewed") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestOnlyCodeRabbitsReviewIsWaitedFor(t *testing.T) {
+	// Another bot listed first, whose review of the head isn't CodeRabbit's.
+	pr := draftOnGitHub()
+	pr["reviews"] = map[string]any{"nodes": []any{map[string]any{"author": map[string]any{"login": "otherbot", "__typename": "Bot"},
+		"state": "COMMENTED", "submittedAt": "2026-10-13T12:02:00Z", "commit": map[string]any{"oid": sha}}}}
+	f := &fakeGitHub{t: t, pr: pr}
+	plan, _ := planOn(t, f, "otherbot[bot]", "coderabbitai[bot]")
+	if p, err := plan(); err != nil || p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v; another bot's review must not stand in for CodeRabbit's", p, err)
+	}
+}
+
+func TestADraftHandedOffGoesReadyWithTheHandoff(t *testing.T) {
+	for name, c := range map[string]struct {
+		readied bool
+		ready   bool
+	}{
+		"the draft it opened":           {false, true},
+		"a draft that was ready before": {true, false},
+	} {
+		f := &fakeGitHub{t: t, pr: draftAtTheCap(), readied: c.readied}
+		plan, _ := planOn(t, f)
+		p, err := plan()
+		if err != nil || !p.HandedOff || p.Promoted {
+			t.Fatalf("%s: PlanRound() = %+v, %v", name, p, err)
+		}
+		want := "POST /repos/o/r/issues/7/labels|POST /repos/o/r/issues/7/assignees|POST /repos/o/r/issues/7/comments"
+		if c.ready {
+			want = "POST /repos/o/r/issues/7/labels|POST /repos/o/r/issues/7/assignees|POST /graphql ready|POST /repos/o/r/issues/7/comments"
+		}
+		if got := strings.Join(f.writes(), "|"); got != want {
+			t.Errorf("%s: writes = %v, want %v", name, got, want)
+		}
+		if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.HandoffMarker) {
+			t.Errorf("%s: comments = %q; the handoff says why, and no ready note goes with it", name, notes)
+		}
+	}
+}
+
+// draftAtTheCap is a draft with the owner's thread open after three rounds.
+func draftAtTheCap() map[string]any {
+	pr := draftOnGitHub(skipSummary())
+	var commits []any
+	for n := 1; n <= 3; n++ {
+		commits = append(commits, map[string]any{"commit": map[string]any{"oid": sha,
+			"message": "KW-1: address review\n\nAgy-Round: " + strconv.Itoa(n), "authoredDate": "2026-10-13T12:0" + strconv.Itoa(n) + ":00Z"}})
+	}
+	pr["commits"] = map[string]any{"nodes": commits}
+	pr["reviewThreads"] = map[string]any{"totalCount": 1, "nodes": []any{map[string]any{"id": "T1", "isResolved": false, "path": "a.ts", "line": 3,
+		"first":  map[string]any{"nodes": []any{map[string]any{"databaseId": 1, "author": map[string]any{"login": "jkjamies", "__typename": "User"}, "body": "rename", "createdAt": "2026-10-13T12:05:00Z"}}},
+		"recent": map[string]any{"nodes": []any{}}}}}
+	return pr
+}
+
+func TestPromotingWritesNothingUntilTheNoteIsChecked(t *testing.T) {
+	f := &fakeGitHub{t: t}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	w := githubapp.Client{Auth: "token x", API: srv.URL}
+	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
+	leak := "ghp_" + strings.Repeat("a1B2", 9)
+	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", resolve.Decision{Promote: true, Note: leak}); err == nil {
+		t.Fatal("a note that looks like it holds a credential must be refused")
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("calls = %v; nothing is written before the note is checked", f.calls)
+	}
+}
+
+func TestAPromotionRetriedPostsItsNoteOnce(t *testing.T) {
+	f := &fakeGitHub{t: t, failOn: " ready"}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	w := githubapp.Client{Auth: "token x", API: srv.URL}
+	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
+	d := resolve.Decision{Promote: true, Note: "CodeRabbit skipped reviewing this pull request."}
+	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", d); err == nil {
+		t.Fatal("a draft that didn't go ready must be reported")
+	}
+	// The next try finds the note (Decide sets Noted) and doesn't post it again.
+	f.failOn, d.Noted = "", true
+	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", d); err != nil {
+		t.Fatal(err)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 {
+		t.Fatalf("notes = %q; one promotion posts one note", notes)
+	}
+	if w := f.writes(); w[len(w)-1] != "POST /graphql ready" {
+		t.Fatalf("writes = %v; going ready comes last", w)
+	}
+}
+
+// noDraftsAPI refuses drafts the way a repository that can't have them does.
+type noDraftsAPI struct{ opened []map[string]any }
+
+func (a *noDraftsAPI) Do(_ context.Context, method, path string, body, out any) error {
+	m, _ := body.(map[string]any)
+	a.opened = append(a.opened, m)
+	if m["draft"] == true {
+		return &githubapp.Error{Status: 422, Body: `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom",` +
+			`"message":"Draft pull requests are not supported in this repository."}]}`}
+	}
+	return json.Unmarshal([]byte(`{"number":7,"html_url":"https://github.com/o/r/pull/7","draft":false}`), out)
+}
+
+func TestARepositoryWithoutDraftsGetsAReadyPullRequest(t *testing.T) {
+	api := &noDraftsAPI{}
+	opened, err := open(context.Background(), api, publish.PR{Owner: "o", Repo: "r", Head: "agy/KW-1", Base: "main", Title: "t", Body: "draft body", Draft: true}, "ready body")
+	if err != nil || opened.Number != 7 || opened.Draft {
+		t.Fatalf("open() = %+v, %v", opened, err)
+	}
+	if len(api.opened) != 2 || api.opened[1]["draft"] != false || api.opened[1]["body"] != "ready body" {
+		t.Fatalf("requests = %v; the second must be ready, with the body that says so", api.opened)
+	}
+	// Any other refusal is just an error.
+	other := &githubapp.Error{Status: 422, Body: "A pull request already exists"}
+	if _, err := open(context.Background(), failAPI{other}, publish.PR{Draft: true}, "ready body"); !errors.Is(err, other) {
+		t.Fatalf("open() = %v", err)
+	}
+}
+
+type failAPI struct{ err error }
+
+func (f failAPI) Do(context.Context, string, string, any, any) error { return f.err }
+
+func TestHeadSeen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prs", "kw-7.json")
+	t0 := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
+	if got, err := headSeen(path, sha, t0); err != nil || !got.Equal(t0) {
+		t.Fatalf("first sight = %v, %v", got, err)
+	}
+	if got, _ := headSeen(path, sha, t0.Add(time.Hour)); !got.Equal(t0) {
+		t.Fatalf("the same head seen again = %v, want %v", got, t0)
+	}
+	other := strings.Repeat("f", 40)
+	if got, _ := headSeen(path, other, t0.Add(time.Hour)); !got.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("a new head = %v; it starts its own wait", got)
+	}
+	// A time ahead of now, as a clock that went back leaves, starts again.
+	if got, _ := headSeen(path, other, t0); !got.Equal(t0) {
+		t.Fatalf("a recorded time in the future = %v, want now", got)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := headSeen(path, sha, t0); err == nil {
+		t.Fatal("a record that doesn't parse must be an error")
+	}
+}

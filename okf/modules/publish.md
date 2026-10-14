@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
 ---
 
 # publish package
@@ -56,13 +56,13 @@ returned.
 | Function | Does |
 |---|---|
 | `OnBranch(ctx, api, owner, repo, branch, sha)` | whether `sha` is the branch's tip or one of its ancestors, by the compare API |
-| `OpenPR(ctx, api, pr)` | opens the pull request, as a draft when `pr.Draft` |
+| `OpenPR(ctx, api, pr)` | opens the pull request, as a draft when `pr.Draft`, and says whether GitHub made a draft. `NoDrafts(err)` says it refused one because the repository can't have drafts |
 | `MarkReady(ctx, gql, nodeID)` | takes a draft out of draft, by its GraphQL node ID: GitHub offers this only through GraphQL |
 | `Comment(ctx, api, owner, repo, number, body)` | posts a comment; the caller defuses and scans the text |
-| `FindPR(ctx, api, owner, repo, branch)` | the open pull request from a branch in the same repo, if any, so a retry adopts one an earlier attempt opened |
+| `FindPR(ctx, api, owner, repo, branch)` | the open pull request from a branch in the same repo, if any, and whether it is a draft, so a retry adopts one an earlier attempt opened |
 | `RequestReview(ctx, api, owner, repo, number, reviewers)` | asks for reviews, as a step of its own that can be retried |
 | `Reply(ctx, api, owner, repo, number, commentID, body)` | answers a review thread through the comment that started it |
-| `Escalate(...)` | adds the label and assigns the person, then comments. Labels and assignees can be added twice harmlessly, but a comment can't, so the comment comes last and only after both succeed. A retry after a failure never posts it twice |
+| `Escalate(...)` | adds the label, assigns the person, takes the draft the agent opened out of draft, then comments. A draft that has been ready before is someone's choice and stays one. Labels, assignees and readying can be done twice harmlessly, but a comment can't, so the comment comes last and only after the label and assignee are on. A retry after a failure never posts it twice. A draft that can't be readied doesn't hold the handoff back: the comment says so. It takes a `Writer`, REST and GraphQL both |
 | `Unlabel(...)` | takes a label off; a label that isn't there isn't an error |
 | `BotFor(ctx, asApp, withToken)` | the App's bot login and user ID, for commit authorship |
 | `BranchFor(key)` | `agy/` plus the ticket key, made safe for git while keeping its case |
@@ -91,5 +91,7 @@ or squash commit on the default branch.
 `FixedReply(sha)` is `Fixed in <sha>.`, the only thing an agent says in a
 review thread.
 
-`ReadyNote(note)` is the comment that says why a draft went ready, tagged
-with `ReadyMarker` and defused like every other text the App posts.
+`ReadyNote(head, note)` is the comment that says why a draft went ready at
+`head`, tagged with `ReadyMarker(head)`, so a retry finds the note it posted.
+The marker holds the head only as a full SHA, and the note is defused like
+every other text the App posts.

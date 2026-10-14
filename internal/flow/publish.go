@@ -42,6 +42,9 @@ type Dirs struct {
 func (d Dirs) out(id string) string { return d.Outputs.For(id).Out }
 func (d Dirs) locks() string        { return filepath.Join(d.Own, "locks") }
 func (d Dirs) tasks() string        { return filepath.Join(d.Own, "tasks") }
+func (d Dirs) pr(repo string, number int) string {
+	return filepath.Join(d.Own, "prs", fmt.Sprintf("%s-%d.json", strings.ToLower(repo), number))
+}
 func (d Dirs) record(id string) string {
 	return filepath.Join(d.Own, "published", strings.ToLower(id)+".json")
 }
@@ -62,8 +65,10 @@ type Published struct {
 	Branch string   `json:"branch,omitempty"`
 	Commit string   `json:"commit,omitempty"`
 	Files  []string `json:"files,omitempty"`
-	// ReviewRequested was set when a new pull request asked for review as it
-	// opened. It opens as a draft now, and asks when it goes ready.
+	// Draft says the new pull request opened as a draft, which asks for
+	// review when it goes ready. One that opened ready, where the repository
+	// can't have drafts, asks as it opens, and ReviewRequested says it has.
+	Draft           bool     `json:"draft,omitempty"`
 	ReviewRequested bool     `json:"review_requested,omitempty"`
 	Replied         []string `json:"replied,omitempty"`    // threads answered with the fixing commit
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
@@ -133,16 +138,19 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		return p, fmt.Errorf("%s is %s, not ready for a pull request: %s", t.ID, res.Outcome, res.Reason)
 	}
 
-	var title, body string
+	// A new pull request's body, for a draft and for one that opens ready.
+	var title, body, readyBody string
 	if t.Kind == task.KindNew {
 		findings, err := reviewFindings(out, res)
 		if err != nil {
 			return p, fmt.Errorf("read the review's findings: %w", err)
 		}
-		title, body = publish.Title(t), publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds)
+		title = publish.Title(t)
+		body = publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds, true)
+		readyBody = publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds, false)
 	}
 	// Checked on every attempt, since a resumed one opens the pull request too.
-	if err := publish.CheckOutgoing(title, body); err != nil {
+	if err := publish.CheckOutgoing(title, body, readyBody); err != nil {
 		return p, err
 	}
 	if p.Commit == "" {
@@ -181,26 +189,44 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			// leaves it open: adopt it rather than fail to open a second one.
 			opened, found, err := publish.FindPR(ctx, client, owner, repo, p.Branch)
 			if err == nil && !found {
-				// A draft: review comes once CodeRabbit's review of it is
-				// clean, when the resolver makes it ready.
-				opened, err = publish.OpenPR(ctx, client, publish.PR{
+				opened, err = open(ctx, client, publish.PR{
 					Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body, Draft: true,
-				})
+				}, readyBody)
 			}
 			if err != nil {
 				p.Problems = append(p.Problems, err.Error())
 				return p, saveProblems(marker, p)
 			}
-			p.PR, p.URL = opened.Number, opened.URL
+			p.PR, p.URL, p.Draft = opened.Number, opened.URL, opened.Draft
 			if err := writeJSON(marker, p); err != nil {
 				return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
 			}
+		}
+		if !p.Draft && !p.ReviewRequested {
+			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, []string{ac.Owner}); err != nil {
+				p.Problems = append(p.Problems, err.Error())
+				return p, saveProblems(marker, p)
+			}
+			p.ReviewRequested = true
 		}
 	} else {
 		p.PR = t.PR.Number
 		answerThreads(ctx, client, ac, owner, repo, t, res, &p)
 	}
 	return p, saveProblems(marker, p)
+}
+
+// open opens a new pull request as a draft: review comes once CodeRabbit
+// has had its say, when the resolver makes it ready. A repository that
+// can't have drafts gets one ready from the start, with readyBody, which
+// says it asks for review at once.
+func open(ctx context.Context, client publish.API, pr publish.PR, readyBody string) (publish.Opened, error) {
+	opened, err := publish.OpenPR(ctx, client, pr)
+	if pr.Draft && publish.NoDrafts(err) {
+		pr.Body, pr.Draft = readyBody, false
+		opened, err = publish.OpenPR(ctx, client, pr)
+	}
+	return opened, err
 }
 
 // change is the verified patch and where it goes. For a new task the parent
@@ -345,14 +371,14 @@ func readPublished(path string) (Published, error) {
 }
 
 // done reports whether every step of publishing t has happened: a handoff
-// without a push, or a push followed by an open pull request, or by every
-// thread answered.
+// without a push, or a push followed by an open pull request that is a
+// draft or has asked for review, or by every thread answered.
 func (p Published) done(t task.Task) bool {
 	switch {
 	case p.Commit == "":
 		return p.HandedOff
 	case t.Kind == task.KindNew:
-		return p.PR != 0
+		return p.PR != 0 && (p.Draft || p.ReviewRequested)
 	default:
 		return p.Answered
 	}

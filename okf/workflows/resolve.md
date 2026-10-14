@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
 ---
 
 # resolve
@@ -29,8 +29,9 @@ that can't read that key. So the round itself is the two commands after it.
 1. **Locks the pull request.** One resolver at a time per pull request.
 2. **Reads the pull request** with a read-only token, using one GraphQL query
    ([resolve package](/modules/resolve.md)): the labels, when the cap label
-   was last added, the reviews, the commits, the recent comments and the
-   review threads.
+   was last added, whether it has been ready for review before, the reviews,
+   the commits, the recent comments and the review threads. It records when
+   it first saw the head commit, in its own state (`prs/<repo>-<N>.json`).
 3. **Decides,** as below.
 4. **Plans the round, if there is one:**
    - **The task:** a resolve task with ID `<repo>-pr<N>-r<seq>`, where `seq`
@@ -52,27 +53,51 @@ same repo, on an `agy/` branch. Anything else is left alone.
 **When it waits:** while the cap label is on and the owner hasn't reviewed
 since it was added, nothing runs. "Run nothing more on it" means exactly that.
 
-**A draft goes ready when its review is clean.** A new pull request opens as
-a draft ([publish](/workflows/publish.md)), and nobody is asked to review it
-until CodeRabbit's review of its head is clean:
-- **Threads to fix:** CodeRabbit's threads on the draft start fix rounds,
-  as below. Each round ran the CodeRabbit CLI clean before it was pushed.
-- **Clean:** CodeRabbit reviewed the head, by a review of that commit or by
-  its summary comment edited since the head was pushed, and nothing is left
-  to fix. The draft goes ready.
-- **No review coming:** CodeRabbit's summary says it skipped the pull
-  request (it doesn't review ones opened by bots, or drafts, unless set to)
-  or was rate-limited, or 30 minutes pass with no review of the head. The
-  draft goes ready, and the note says the CodeRabbit CLI review was clean.
-- **Going ready** asks the owner to review first, while it is still a
-  draft, then marks it ready, then says why in one comment. A failure
-  before it is ready leaves a draft to try again; asking twice is harmless.
-- **At the cap,** a draft handed to a person goes ready too, so it reaches
-  their reviews.
+**A draft goes ready once CodeRabbit has had its say.** A new pull request
+opens as a draft ([publish](/workflows/publish.md)), and nobody is asked to
+review it until then:
+- **Threads to fix:** the owner's and CodeRabbit's threads on the draft
+  start fix rounds, as below. Each round ran the CodeRabbit CLI clean before
+  it was pushed.
+- **Reviewed:** CodeRabbit reviewed the head, and nothing is left to fix.
+  That takes positive evidence about that very commit:
+  - a review of it, which paid plans post;
+  - or the head as the newest commit of the recent-review section in the
+    summary comment CodeRabbit edits in place, once that summary has stood
+    for 2 minutes, so the threads of the review it describes have landed.
 
-CodeRabbit is the first of the App config's `review_bots`. Its state comes
-from what the App can already read: its reviews, and the markers in the
-summary comment it edits in place.
+  A summary that doesn't name the head, as while a review is in progress or
+  after one failed, is no review. Nor is the commit range in its
+  rate-limit notice, which names the commits it would have reviewed.
+- **Skipped:** CodeRabbit's summary says it skipped the pull request. It
+  goes ready at once.
+- **No review in time:** rate-limited, or nothing about the head, for 30
+  minutes from when the resolver first saw the head. That time is its own,
+  since no date on a commit says when it was pushed. It goes ready.
+- **Made a draft again:** a pull request that has been ready before is a
+  draft by someone's choice. The resolver leaves it alone.
+- **Going ready:**
+  1. checks the note that says why for credentials, before writing anything;
+  2. asks the owner to review;
+  3. posts the note, tagged with the head;
+  4. marks it ready, last.
+
+  A failure leaves a draft to try again. Asking twice is harmless, and a
+  retry finds the note it already posted, so each head gets one. A
+  promotion that keeps failing goes to a person, as publishing does
+  ([orchestrate](/workflows/orchestrate.md)).
+- **Handed off,** at the cap or for any reason below, a draft the agent
+  opened goes ready with the handoff, which says why. One that can't be
+  readied doesn't hold the handoff back: the comment says so.
+
+CodeRabbit is `coderabbitai[bot]` in the App config's `review_bots`, wherever
+it is listed. Without it, a draft goes ready once nothing is left to fix.
+Only its bot's own comments count, and its summary is its first comment
+that starts with the summary marker, so a later reply can't stand in for it.
+
+On the Free plan, CodeRabbit's GitHub app writes only a summary for private
+repositories, with no threads. So the review that can find something to fix
+is the CLI's, before every push; threads on GitHub come with a paid plan.
 
 **Which threads count.** The owner or a review bot (CodeRabbit) started the
 thread, it is unresolved, and the agent doesn't have the last word.
@@ -96,18 +121,22 @@ author date, which survives a rebase, unlike the commit date.
 - **Posted once:** the marker lets later runs see that the handoff was already
   posted and nothing has happened since. Removing the label alone doesn't
   restart the rounds; only the owner's review does.
+- **A draft** the agent opened goes ready for review with it.
 - **Other triggers:**
   - a pull request with more than 100 review threads, more than the resolver
     reads, so some could go unseen;
   - a round that fails 3 times;
   - from [publish](/workflows/publish.md), a round that ends `needs_human`,
-    or threads the agent declined.
+    or threads the agent declined;
+  - from the [orchestrator](/workflows/orchestrate.md), fix rounds or review
+    steps that keep failing.
 
 ## Configuration
 
 From the App config ([CLI](/modules/cli.md)):
 - `owner`, whose threads count and whose review restarts the count;
-- `review_bots`, such as `coderabbitai[bot]`;
+- `review_bots`, such as `coderabbitai[bot]`, whose threads count, and
+  CodeRabbit among them the reviewer a draft waits for;
 - `max_rounds`, 3 by default and between 1 and 10;
 - `cap_label`, `needs-human` by default.
 

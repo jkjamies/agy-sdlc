@@ -509,8 +509,16 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		}
 		plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR)
 		if err != nil {
-			return errors.Join(linkErr, fmt.Errorf("plan a fix round: %w", err))
+			err = fmt.Errorf("plan a fix round: %w", err)
+			if rec.State == store.Published {
+				// Reading the review, or acting on it, such as making a
+				// draft ready, that keeps failing goes to a person, as
+				// publishing does. A record waiting for one is already there.
+				err = o.stepFailed(rec, "reviewing the pull request", publishFailures, err)
+			}
+			return errors.Join(linkErr, err)
 		}
+		rec.Failures = 0
 		switch {
 		case plan.Task != nil:
 			if rec.State == store.Waiting {

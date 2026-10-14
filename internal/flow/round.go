@@ -41,8 +41,13 @@ type Plan struct {
 }
 
 // reviewGrace is how long a draft waits for CodeRabbit's review of a new
-// head before it goes ready without one.
-const reviewGrace = 30 * time.Minute
+// head, from when the resolver first saw it, before it goes ready without
+// one. reviewSettle is how long CodeRabbit's summary of a review stands
+// before the review counts, so the review's threads have landed.
+const (
+	reviewGrace  = 30 * time.Minute
+	reviewSettle = 2 * time.Minute
+)
 
 // PlanRound decides whether a pull request's review starts a fix round, and
 // plans it as a task file, or hands the pull request to a person. It never
@@ -78,13 +83,16 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	if err != nil {
 		return p, err
 	}
+	now := time.Now()
+	seen, err := headSeen(dirs.pr(cfg.Name, number), pr.HeadSHA, now)
+	if err != nil {
+		return p, err
+	}
 	policy := resolve.Policy{
 		Bot: bot.Login, Reviewers: append([]string{ac.Owner}, ac.ReviewBots...), FollowUps: []string{ac.Owner},
 		Owner: ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
-		HandoffMarker: publish.HandoffMarker, Grace: reviewGrace, Now: time.Now(),
-	}
-	if len(ac.ReviewBots) > 0 {
-		policy.ReviewBot = ac.ReviewBots[0] // the code reviewer drafts wait for
+		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
+		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: seen, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 	}
 	d := resolve.Decide(pr, policy)
 	p.Decision, p.Reason = d, d.Reason
@@ -112,13 +120,11 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		if err != nil {
 			return p, err
 		}
-		if err := promote(ctx, w, owner, repo, pr, ac.Owner, d.Note); err != nil {
+		if err := promote(ctx, w, owner, repo, pr, ac.Owner, d); err != nil {
 			return p, err
 		}
 		p.Promoted, p.Reason = true, "ready for review: "+d.Reason
-		if !d.Cap {
-			return p, nil
-		}
+		return p, nil
 	}
 	if d.Cap {
 		return handOff(d.Reason)
@@ -170,22 +176,54 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	return p, nil
 }
 
-// promote takes a draft out of draft and asks the owner to review it. The
-// request comes first, while it is still a draft, since only a draft is
-// promoted: a request that failed after it went ready would never be made.
-// Asking twice is harmless. The note saying why comes last, once.
-func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr resolve.PR, reviewer, note string) error {
-	if err := publish.RequestReview(ctx, w, owner, repo, pr.Number, []string{reviewer}); err != nil {
-		return err
-	}
-	if err := publish.MarkReady(ctx, w, pr.ID); err != nil {
-		return err
-	}
-	body := publish.ReadyNote(note)
+// promote takes a draft out of draft and asks the owner to review it, with
+// a note saying why. The note is checked before anything is written. Taking
+// it out of draft comes last, since only a draft is promoted: a step that
+// failed after it went ready would never be tried again. Asking twice is
+// harmless, and the note goes out once per head: a retry finds the one an
+// earlier try posted.
+func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr resolve.PR, reviewer string, d resolve.Decision) error {
+	body := publish.ReadyNote(pr.HeadSHA, d.Note)
 	if err := publish.CheckOutgoing(body); err != nil {
 		return err
 	}
-	return publish.Comment(ctx, w, owner, repo, pr.Number, body)
+	if err := publish.RequestReview(ctx, w, owner, repo, pr.Number, []string{reviewer}); err != nil {
+		return err
+	}
+	if !d.Noted {
+		if err := publish.Comment(ctx, w, owner, repo, pr.Number, body); err != nil {
+			return err
+		}
+	}
+	return publish.MarkReady(ctx, w, pr.ID)
+}
+
+// seenHead is when the resolver first saw a pull request's head. A draft's
+// wait for CodeRabbit counts from then: no date on a commit says when it was
+// pushed, and whoever made the commit set its dates.
+type seenHead struct {
+	HeadSHA string    `json:"head_sha"`
+	At      time.Time `json:"at"`
+}
+
+// headSeen returns when head was first seen, recording now if it is new. A
+// time ahead of now, left by a clock that went back, starts again from now.
+func headSeen(path, head string, now time.Time) (time.Time, error) {
+	var s seenHead
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &s); err != nil {
+			return time.Time{}, fmt.Errorf("parse %s: %w", path, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, err
+	}
+	if s.HeadSHA == head && !s.At.IsZero() && !s.At.After(now) {
+		return s.At, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return time.Time{}, err
+	}
+	return now, writeJSON(path, seenHead{HeadSHA: head, At: now})
 }
 
 // attempts counts the failed runs of one fix round on one commit.

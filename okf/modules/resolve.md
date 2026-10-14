@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
 ---
 
 # resolve package
@@ -66,10 +66,24 @@ The tests pin each rule, including two cases an independent review found: a bot'
 acknowledgement reopening a thread, and a rebase making old rounds count
 again.
 
-**Drafts.** `Policy.ReviewBot` is the code reviewer a draft waits for,
-CodeRabbit, with `Grace` and `Now` to judge how long it has waited.
-`Decision.Promote`, with `Note`, says a draft should go ready: its review is
-clean, or none is coming ([resolve](/workflows/resolve.md)). The fetch reads
-what that takes: the pull request's node ID and draft state, the commit each
-review was of, when each commit was committed, and when each comment was
-last edited.
+**Drafts.** `Decision.Promote`, with `Note`, says a draft should go ready
+([resolve](/workflows/resolve.md)).
+- **Who it waits for:** `Policy.ReviewBot`, which `ReviewBotFrom(bots)` sets
+  to `CodeRabbit` when it is among the App's review bots, wherever it is
+  listed. Only a bot's own reviews and comments count (`AuthorType`), and
+  its summary is its first comment that starts with the summary marker.
+- **What counts as its review:** a review of the head, or the head as the
+  newest commit in the summary's recent-review section, once it has stood
+  for `Settle`. Its rate-limit notice names commits too, so the rest of the
+  summary is never read for one.
+- **How long:** `HeadSeen`, `Grace` and `Now`. A zero `HeadSeen`, or one
+  after `Now`, waits.
+- **Once per head:** `Decision.Noted` says the bot already posted the note
+  tagged `ReadyMarker`, on a try that failed after it.
+- **What the fetch adds:** the node ID and draft state; `WasReady`, from the
+  pull request's ready-for-review and convert-to-draft events (the
+  connection's counts ignore its type filter, so the nodes say); the commit
+  each review was of; and who wrote each review and comment.
+
+The draft tests read CodeRabbit's real summaries, trimmed and with their IDs
+zeroed, from `testdata/`.

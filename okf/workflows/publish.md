@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
 ---
 
 # publish
@@ -60,9 +60,11 @@ rewritten the output after `run` ended.
    first in the title, so Jira's GitHub integration links it. If an open pull
    request from the branch already exists, opened by an attempt that crashed
    before recording it, that one is adopted instead. It asks nobody to
-   review it yet: it stays a draft until CodeRabbit's review of it is clean,
-   and then [resolve](/workflows/resolve.md) makes it ready and asks the
-   owner.
+   review it yet: it stays a draft until CodeRabbit has had its say, and
+   then [resolve](/workflows/resolve.md) makes it ready and asks the owner.
+   A repository that can't have drafts, as private ones on some plans
+   can't, refuses one with a 422. Then the pull request opens ready, its
+   footer says so, and it asks the owner for review at once.
 8. **A resolve task: answers the threads.**
    - Each fixed thread gets the reply `Fixed in <sha>.` through the comment
      that started it, using the comment ID from the task, never from the
@@ -78,14 +80,15 @@ rewritten the output after `run` ended.
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
 | How the worker verified it | the last round's checks, then the review's result, with any non-blocking findings in a collapsed list |
-| Footer | the task ID, rounds, reviews and tokens, that it stays a draft until CodeRabbit's review is clean, and how review rounds work |
+| Footer | the task ID, rounds, reviews and tokens, when it goes ready for review (or that it asked as it opened, where drafts can't be), and how review rounds work |
 
 All quoted text is defused ([publish package](/modules/publish.md)).
 
 ## The record
 
 The publisher records each step as it happens, in its own state at
-`<state>/published/<task>.json`: the push, the pull request, the threads
+`<state>/published/<task>.json`: the push, the pull request and whether it
+opened as a draft, the review request of one that opened ready, the threads
 answered, the handoff, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
 could rewrite. It decides what is pushed, opened and replied, so it is
 checked on every read as well. A commit that isn't a full SHA is refused, and

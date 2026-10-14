@@ -205,7 +205,10 @@ func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
 		// A crash right after the push was recorded.
 		{"pushed, no pull request", newTask, Published{Commit: "abc"}, false},
 		// Opened as a draft: review is asked for when it goes ready.
-		{"opened as a draft", newTask, Published{Commit: "abc", PR: 7}, true},
+		{"opened as a draft", newTask, Published{Commit: "abc", PR: 7, Draft: true}, true},
+		// Opened ready, where drafts can't be, or before drafts: it asks now.
+		{"opened ready, review not asked", newTask, Published{Commit: "abc", PR: 7}, false},
+		{"opened ready, review asked", newTask, Published{Commit: "abc", PR: 7, ReviewRequested: true}, true},
 		{"fix pushed, threads not answered", fix, Published{Commit: "abc", Replied: []string{"T1"}}, false},
 		{"fix pushed and answered", fix, Published{Commit: "abc", Answered: true}, true},
 		{"handed off without a push", fix, Published{HandedOff: true}, true},
@@ -368,57 +371,5 @@ func TestTheOwnersReviewRestartsAFailingRound(t *testing.T) {
 	writeJSON(path, a)
 	if again, _ := countFailure(path, out, tk); again.Failures != 0 {
 		t.Fatalf("failures = %d after the owner's review; the old result must not count again", again.Failures)
-	}
-}
-
-// fakeGitHubServer records the calls made to it, answering each with ok.
-func fakeGitHubServer(t *testing.T, failOn string) (*httptest.Server, *[]string) {
-	var calls []string
-	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		call := r.Method + " " + r.URL.Path
-		if r.URL.Path == "/graphql" && strings.Contains(string(b), "markPullRequestReadyForReview") {
-			call += " ready"
-		}
-		calls = append(calls, call)
-		mu.Unlock()
-		if failOn != "" && strings.Contains(call, failOn) {
-			http.Error(w, `{"message":"no"}`, http.StatusBadGateway)
-			return
-		}
-		if r.URL.Path == "/graphql" {
-			w.Write([]byte(`{"data":{"markPullRequestReadyForReview":{"pullRequest":{"isDraft":false}}}}`))
-			return
-		}
-		w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &calls
-}
-
-func TestPromotingAsksForReviewFirstAndSaysWhyLast(t *testing.T) {
-	srv, calls := fakeGitHubServer(t, "")
-	w := githubapp.Client{Auth: "token x", API: srv.URL}
-	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true}
-	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", "CodeRabbit's review of abc1234 is clean."); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"POST /repos/o/r/pulls/7/requested_reviewers", "POST /graphql ready", "POST /repos/o/r/issues/7/comments"}
-	if strings.Join(*calls, "|") != strings.Join(want, "|") {
-		t.Fatalf("calls = %v, want %v", *calls, want)
-	}
-	// A failure before the draft goes ready leaves it a draft, to be tried
-	// again; nothing is said until it is ready.
-	srv, calls = fakeGitHubServer(t, "ready")
-	w = githubapp.Client{Auth: "token x", API: srv.URL}
-	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", "x"); err == nil {
-		t.Fatal("a failed promotion must be reported")
-	}
-	for _, c := range *calls {
-		if strings.Contains(c, "/comments") {
-			t.Fatalf("calls = %v; nothing is said before the draft is ready", *calls)
-		}
 	}
 }

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
 ---
 
 # orchestrate
@@ -75,6 +75,7 @@ worker's outputs.
 | reading the ticket or its comments while it waits for approval, in a row | 10 | a note, `waiting` |
 | edits to the ticket while it waits for approval, each triaged and planned again | 5 | a note, `waiting` |
 | publishing, in a row | 10, since GitHub's outages are usually short | a note, or a handoff on the pull request, `waiting` |
+| reading a published pull request's review, or acting on it, such as making a draft ready, in a row | 10 | the pull request is handed off, `waiting` |
 | posting one message | 5 | dropped, with the reason in the record's history |
 | linking the pull request on the ticket | 5 | left unlinked; GitHub links it through `Closes` anyway |
 
@@ -95,7 +96,7 @@ for credentials and clipped to fit the comment limits
 | `approval` | Each pass reads the ticket again. One that stops qualifying is `closed`; an edit sends it back to `found`, to be triaged and planned again. Once the owner approves, the task is queued |
 | `queued` | The worker runs it. A task that left the queue without a result is queued again, within its limit |
 | `verified` | The change is [published](/workflows/publish.md): the pull request opens, and is linked on the ticket |
-| `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`). A draft whose CodeRabbit review is clean goes ready for review, and the owner is asked; the record's history says so |
+| `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`). A draft goes ready for review once CodeRabbit has had its say, and the owner is asked; the record's history says so |
 | `fixing` | The worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one |
 | `waiting` | A person has it. With a pull request, the owner's next review starts a round again; without one, only `retry` restarts it |
 | `merged`, `closed`, `declined` | Finished. The record stays, so the ticket never starts again |

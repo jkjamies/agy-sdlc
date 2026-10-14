@@ -67,8 +67,9 @@ func FixMessage(t task.Task, number, round int) string {
 
 // Body is the pull request description: the ticket, what the agent says it
 // did, how the worker verified it, and what CodeRabbit found that didn't
-// block it.
-func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int) string {
+// block it. draft says whether it opens as a draft, as it does wherever the
+// repository can have drafts.
+func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int, draft bool) string {
 	var b strings.Builder
 	key := Key(t)
 	switch {
@@ -117,20 +118,34 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 
 	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds and %d CodeRabbit CLI reviews (%d tokens). ",
 		codeSpan(t.ID), len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
-	b.WriteString("It stays a draft until CodeRabbit's review of it is clean, then asks the owner for a review. ")
+	if draft {
+		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, skipped it or not reviewed it in time, " +
+			"with nothing left to fix; then it goes ready for review and asks the owner for one. ")
+	} else {
+		b.WriteString("This repository can't have drafts, so it asked the owner for a review as it opened. ")
+	}
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and a new review from the owner starts the count again.\n", maxRounds)
 	return b.String()
 }
 
-// ReadyMarker tags the comment that says why a draft went ready.
-const ReadyMarker = "<!-- agy-sdlc:ready -->"
-
-// ReadyNote says why a draft is ready for review now. note is the
-// resolver's own text, defused all the same.
-func ReadyNote(note string) string {
-	return ReadyMarker + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
+// ReadyMarker tags the comment that says why a draft went ready at head,
+// so a retry finds the note it posted and doesn't post it again.
+func ReadyMarker(head string) string {
+	if !shaPattern.MatchString(head) {
+		head = "unknown"
+	}
+	return "<!-- agy-sdlc:ready " + head + " -->"
 }
+
+// ReadyNote says why a draft is ready for review at head now. note is the
+// resolver's own text, defused all the same.
+func ReadyNote(head, note string) string {
+	return ReadyMarker(head) + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
+}
+
+// notReadied ends a handoff whose draft couldn't be readied.
+const notReadied = "If it is still a draft, it needs marking ready for review: the agent couldn't."
 
 // FixedReply answers a thread the agent fixed. Agents reply only with the
 // fixing commit: CodeRabbit learns from replies, and people teach it, not
