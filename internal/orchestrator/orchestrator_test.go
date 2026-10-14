@@ -81,6 +81,9 @@ type fakeGitHub struct {
 	state      flow.PRState
 	handOffs   []string
 	stateCalls int
+	// planFails is how many of the next PlanRound calls fail, with planErr.
+	planFails int
+	planErr   error
 }
 
 func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) error {
@@ -99,6 +102,10 @@ func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, er
 	return flow.Published{PR: 7, URL: "https://github.com/o/r/pull/7", Commit: "abc"}, nil
 }
 func (g *fakeGitHub) PlanRound(context.Context, string, int) (flow.Plan, error) {
+	if g.planFails > 0 {
+		g.planFails--
+		return flow.Plan{}, g.planErr
+	}
 	if len(g.plans) == 0 {
 		return flow.Plan{Reason: "no unanswered threads"}, nil
 	}
@@ -885,4 +892,67 @@ type planner struct{}
 
 func (planner) Plan(context.Context, store.Record) (string, error) {
 	return "Edit astro.config.mjs.", nil
+}
+
+func TestAReviewStepThatKeepsFailingGoesToAPerson(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	// Reads that fail are tried again, however often.
+	e.gh.planFails, e.gh.planErr = 2*publishFailures, errors.New("read the pull request: GitHub API 502")
+	for i := 0; i < 2*publishFailures; i++ {
+		e.o.Tick(ctx)
+	}
+	if r := e.want(t, store.Published); r.Failures != 0 || len(e.gh.handOffs) != 0 {
+		t.Fatalf("failures = %d, handoffs %q; a failed read isn't counted", r.Failures, e.gh.handOffs)
+	}
+	// Failures to act short of the limit, then one that works: the count starts again.
+	e.gh.planFails, e.gh.planErr = publishFailures-1, fmt.Errorf("%w: mark the pull request ready: GitHub API 403", flow.ErrActing)
+	for i := 0; i < publishFailures-1; i++ {
+		if err := e.o.Tick(ctx); err == nil {
+			t.Fatal("a failed review step must be reported")
+		}
+	}
+	e.tick(t)
+	if r := e.want(t, store.Published); r.Failures != 0 {
+		t.Fatalf("failures = %d after a review step that worked", r.Failures)
+	}
+	// As many in a row as publishing gets: the pull request goes to a person.
+	e.gh.planFails = publishFailures
+	for i := 0; i < publishFailures; i++ {
+		e.o.Tick(ctx)
+	}
+	e.want(t, store.Waiting)
+	if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "403") {
+		t.Fatalf("handoffs = %q; the owner must be told why", e.gh.handOffs)
+	}
+	// Waiting for a person, failures are reported but not counted again.
+	e.gh.planFails = publishFailures
+	for i := 0; i < publishFailures; i++ {
+		e.o.Tick(ctx)
+	}
+	if len(e.gh.handOffs) != 1 {
+		t.Fatalf("handoffs = %q; a pull request with a person isn't handed off again", e.gh.handOffs)
+	}
+}
+
+func TestAskingCodeRabbitIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	e.gh.plans = []flow.Plan{{Asked: true, Reason: "asking CodeRabbit to review abc1234"}}
+	e.tick(t)
+	r := e.want(t, store.Published)
+	if last := r.History[len(r.History)-1]; !strings.Contains(last.Why, "asking CodeRabbit") {
+		t.Fatalf("history ends with %+v; asking CodeRabbit must be recorded", last)
+	}
+}
+
+func TestADraftGoingReadyIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	e.gh.plans = []flow.Plan{{Promoted: true, Reason: "ready for review: CodeRabbit reviewed abc1234, and nothing is left to do"}}
+	e.tick(t)
+	r := e.want(t, store.Published)
+	if last := r.History[len(r.History)-1]; !strings.Contains(last.Why, "ready for review") {
+		t.Fatalf("history ends with %+v; going ready must be recorded", last)
+	}
 }

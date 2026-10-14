@@ -3,6 +3,7 @@ package queue
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,5 +166,103 @@ func TestTheQueueWontFollowALink(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
 		t.Fatal("a file landed outside the queue")
+	}
+}
+
+func TestAnItemThatKeepsDyingIsReportedFailed(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= maxClaims; i++ {
+		it, _, ok, err := q.Claim()
+		if err != nil || !ok || it.Claims != i {
+			t.Fatalf("claim %d: %+v, %v, %v", i, it, ok, err)
+		}
+		// The worker died: a restart puts the claim back.
+		if _, err := q.Requeue(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, ok, err := q.Claim(); err != nil || ok {
+		t.Fatalf("Claim() = %v, %v; an item past its claims must not run again", ok, err)
+	}
+	results, _, err := q.Results()
+	if err != nil || len(results) != 1 || results[0].Outcome != task.Failed || !strings.Contains(results[0].Reason, "without a report") {
+		t.Fatalf("Results() = %+v, %v", results, err)
+	}
+}
+
+func TestOnlyALiveClaimCanBeReportedOn(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	if err := q.Finish("00000000000000000001-kw-1.json", Done{TaskID: "KW-1", Outcome: task.ReadyForPR}); err == nil {
+		t.Fatal("a report was taken for an item never claimed")
+	}
+	if results, _, _ := q.Results(); len(results) != 0 {
+		t.Fatalf("Results() = %+v", results)
+	}
+}
+
+func TestAReportWithAnUnknownOutcomeIsRejected(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
+		t.Fatal(err)
+	}
+	_, claim, _, _ := q.Claim()
+	if err := q.Finish(claim, Done{TaskID: "KW-1", Outcome: "merged"}); err != nil {
+		t.Fatal(err)
+	}
+	// Applied, it would fail every pass and never be acknowledged.
+	results, _, err := q.Results()
+	if err == nil || len(results) != 0 {
+		t.Fatalf("Results() = %+v, %v; an unknown outcome must be rejected", results, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(q.Root, "rejected")); len(entries) != 1 {
+		t.Fatalf("rejected/ holds %d files", len(entries))
+	}
+}
+
+func TestASharedLockKeepsPendingExact(t *testing.T) {
+	lock := &sync.Mutex{}
+	q := Dir{Root: t.TempDir(), Now: clock(), Lock: lock}
+	if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := q.dir("pending")
+	claimed, _ := q.dir("claimed")
+	names, _ := list(pending)
+	// A client flips the item between pending/ and claimed/, as claims and
+	// requeues do under the lock, while the orchestrator asks whether it
+	// is still queued.
+	flip := func(from, to string) {
+		lock.Lock()
+		defer lock.Unlock()
+		os.Rename(filepath.Join(from, names[0]), filepath.Join(to, names[0]))
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			flip(pending, claimed)
+			flip(claimed, pending)
+		}
+	}()
+	misses := 0
+	for i := 0; i < 2000; i++ {
+		if ok, err := q.Pending("KW-1"); err != nil || !ok {
+			misses++
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if misses != 0 {
+		t.Fatalf("Pending missed a queued task %d times", misses)
 	}
 }

@@ -3,6 +3,8 @@ package resolve
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +17,15 @@ var policy = Policy{Bot: "agy-sdlc-test[bot]", Reviewers: []string{"jkjamies", "
 
 func at(min int) time.Time { return time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC) }
 
+// bots are the logins tests use for GitHub Apps' bot accounts.
+var bots = map[string]bool{"agy-sdlc-test": true, "agy-sdlc-test[bot]": true, "coderabbitai": true, "coderabbitai[bot]": true}
+
 func comment(id int64, author, body string) Comment {
-	return Comment{DatabaseID: id, Author: author, Body: body, CreatedAt: at(int(id))}
+	c := Comment{DatabaseID: id, Author: author, Body: body, CreatedAt: at(int(id))}
+	if bots[author] {
+		c.AuthorType = "Bot"
+	}
+	return c
 }
 
 func thread(comments ...Comment) Thread {
@@ -160,7 +169,7 @@ func TestHandsOffOnlyOnce(t *testing.T) {
 		t.Fatalf("Decide() = %+v", d)
 	}
 	// Someone other than the owner took the label off after the handoff.
-	pr.Comments = []Comment{{Author: "agy-sdlc-test", Body: marker + "\nThe agent stopped", CreatedAt: at(14)}}
+	pr.Comments = []Comment{{Author: "agy-sdlc-test", AuthorType: "Bot", Body: marker + "\nThe agent stopped", CreatedAt: at(14)}}
 	if d := Decide(pr, policy); d.Act || d.Cap || !strings.HasPrefix(d.Reason, "already handed to a person") {
 		t.Fatalf("Decide() = %+v; the handoff must not be posted again", d)
 	}
@@ -186,12 +195,14 @@ func (f fakeGraphQL) GraphQL(_ context.Context, _ string, _ map[string]any, out 
 }
 
 func TestFetch(t *testing.T) {
-	data := `{"repository":{"pullRequest":{"number":7,"state":"OPEN","headRefName":"agy/KW-1","headRefOid":"abc",
+	data := `{"repository":{"pullRequest":{"id":"PR_kw","isDraft":true,"number":7,"state":"OPEN","headRefName":"agy/KW-1","headRefOid":"abc",
 	  "baseRefName":"main","author":{"login":"agy-sdlc-test"},"labels":{"nodes":[{"name":"needs-human"}]},
 	  "timelineItems":{"nodes":[{"createdAt":"2026-10-13T12:05:00Z","label":{"name":"needs-human"}},
 	                            {"createdAt":"2026-10-13T12:09:00Z","label":{"name":"other"}},{}]},
-	  "reviews":{"nodes":[]},"commits":{"nodes":[{"commit":{"oid":"abc","message":"m","authoredDate":"2026-10-13T12:00:00Z"}}]},
-	  "comments":{"nodes":[{"databaseId":5,"author":{"login":"agy-sdlc-test"},"body":"hi","createdAt":"2026-10-13T12:03:00Z"}]},
+	  "readied":{"nodes":[{"__typename":"ReadyForReviewEvent"}]},
+	  "reviews":{"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"state":"COMMENTED","submittedAt":"2026-10-13T12:04:00Z","commit":{"oid":"abc"}}]},
+	  "commits":{"nodes":[{"commit":{"oid":"abc","message":"m","authoredDate":"2026-10-13T12:00:00Z"}}]},
+	  "comments":{"nodes":[{"databaseId":5,"author":{"login":"coderabbitai","__typename":"Bot"},"body":"hi","createdAt":"2026-10-13T12:03:00Z","updatedAt":"2026-10-13T12:06:00Z"}]},
 	  "reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","isResolved":false,"path":"a.ts","line":null,"originalLine":9,
 	    "first":{"nodes":[{"databaseId":1,"author":{"login":"jkjamies"},"body":"a","createdAt":"2026-10-13T12:01:00Z"}]},
 	    "recent":{"nodes":[{"databaseId":1,"author":{"login":"jkjamies"},"body":"a","createdAt":"2026-10-13T12:01:00Z"},
@@ -203,6 +214,17 @@ func TestFetch(t *testing.T) {
 	if !pr.CapLabeledAt.Equal(at(5)) || pr.ThreadsTruncated || len(pr.Comments) != 1 || !pr.Commits[0].AuthoredAt.Equal(at(0)) {
 		t.Fatalf("Fetch() = %+v", pr)
 	}
+	// What a draft's decision reads: its ID and state, whether it was ready
+	// before, what each review was of, whether a bot wrote each review and
+	// comment, and when a comment was last edited.
+	if pr.ID != "PR_kw" || !pr.IsDraft || !pr.WasReady || pr.Reviews[0].Commit != "abc" || pr.Reviews[0].AuthorType != "Bot" ||
+		pr.Comments[0].AuthorType != "Bot" || !pr.Comments[0].UpdatedAt.Equal(at(6)) {
+		t.Fatalf("Fetch() = %+v", pr)
+	}
+	never := strings.Replace(data, `"readied":{"nodes":[{"__typename":"ReadyForReviewEvent"}]}`, `"readied":{"nodes":[]}`, 1)
+	if pr, err := Fetch(context.Background(), fakeGraphQL{never}, "o", "r", 7, "needs-human"); err != nil || pr.WasReady {
+		t.Fatalf("a draft never ready must say so: %v %v", pr.WasReady, err)
+	}
 	if len(pr.Threads) != 1 || len(pr.Threads[0].Comments) != 2 || pr.Threads[0].Line != 9 || pr.HeadSHA != "abc" {
 		t.Fatalf("Fetch() threads = %+v", pr.Threads)
 	}
@@ -212,5 +234,351 @@ func TestFetch(t *testing.T) {
 	}
 	if _, err := Fetch(context.Background(), fakeGraphQL{`{"repository":{"pullRequest":null}}`}, "o", "r", 8, "needs-human"); err == nil {
 		t.Fatal("a missing pull request must be an error")
+	}
+}
+
+// The heads one of CodeRabbit's real summaries talks about, from this
+// repo's own pull request for the socket step, before its history was
+// rewritten: it reviewed reviewed, and was rate-limited on limited, the
+// head after it.
+const (
+	reviewed = "76726c56a82ff6e109eabd3da5c9aeeb92355c21"
+	limited  = "8aeadfb612e89b75eb0d7d95f3a23ebcc12f28a9"
+)
+
+// draftPR is a draft with nothing to fix, at head.
+func draftPR(head string) PR {
+	pr := basePR()
+	pr.IsDraft, pr.ID, pr.HeadSHA = true, "PR_node", head
+	pr.Reviews, pr.Threads = nil, nil
+	pr.Commits = []Commit{{SHA: head, Message: "KW-1: add lastmod"}}
+	return pr
+}
+
+// draftPolicy waits for CodeRabbit from minute 0, as of minute nowMin.
+func draftPolicy(nowMin int) Policy {
+	p := policy
+	p.ReviewBot, p.HeadSeen, p.Grace, p.Settle, p.Now = CodeRabbit, at(0), 30*time.Minute, 2*time.Minute, at(nowMin)
+	p.ReadyMarker = "<!-- agy-sdlc:ready -->"
+	return p
+}
+
+// fixture is one of CodeRabbit's real summary comments, trimmed.
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// byCodeRabbit is a comment from CodeRabbit's bot, made at minute 0.
+func byCodeRabbit(body string, updated int) Comment {
+	return Comment{DatabaseID: 99, Author: "coderabbitai", AuthorType: "Bot", Body: body, CreatedAt: at(0), UpdatedAt: at(updated)}
+}
+
+const summaryHead = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+
+// recentReview is a summary whose recent-review section says CodeRabbit
+// reviewed up to head, with other markers before it.
+func recentReview(head string, marks ...string) string {
+	body := summaryHead
+	for _, m := range marks {
+		body += "<!-- This is an auto-generated comment: " + m + " by coderabbit.ai -->\n"
+	}
+	return body + "<!-- recent_review_start -->\nReviewing files that changed from the base of the PR and between " +
+		"059e0a04e291ccd8917489a6fc3ef9ec6c647a0e and " + head + ".\n<!-- recent_review_end -->\n"
+}
+
+func TestADraftGoesReadyOnlyOnceCodeRabbitReviewedItsHead(t *testing.T) {
+	limitedSummary := fixture(t, "summary-limited.md")
+	for name, c := range map[string]struct {
+		head     string
+		comments []Comment
+		reviews  []Review
+		now      int
+		promote  bool
+	}{
+		"nothing from CodeRabbit yet": {head: reviewed, now: 5},
+		"its summary of this head":    {head: reviewed, comments: []Comment{byCodeRabbit(limitedSummary, 3)}, now: 6, promote: true},
+		// The rate-limit block names the head it would have reviewed; only
+		// the recent-review section is evidence of a review.
+		"rate-limited on this head": {head: limited, comments: []Comment{byCodeRabbit(limitedSummary, 3)}, now: 6},
+		"its summary of the head before": {head: limited,
+			comments: []Comment{byCodeRabbit(recentReview(reviewed), 3)}, now: 6},
+		"a review in progress": {head: limited,
+			comments: []Comment{byCodeRabbit(recentReview(reviewed, "review in progress"), 3)}, now: 6},
+		"a review that failed": {head: limited,
+			comments: []Comment{byCodeRabbit(recentReview(reviewed, "failure"), 3)}, now: 6},
+		"a summary that names the head only outside its review section": {head: limited,
+			comments: []Comment{byCodeRabbit(summaryHead+"between "+reviewed+" and "+limited+"\n"+recentReview(reviewed)[len(summaryHead):], 3)}, now: 6},
+		"a summary of this head, just edited": {head: reviewed, comments: []Comment{byCodeRabbit(limitedSummary, 5)}, now: 6},
+		"a paid plan's review of this head": {head: limited,
+			reviews: []Review{{Author: "coderabbitai", AuthorType: "Bot", State: "COMMENTED", SubmittedAt: at(4), Commit: limited}}, now: 5, promote: true},
+		"a paid plan's review of an older commit": {head: limited,
+			reviews: []Review{{Author: "coderabbitai", AuthorType: "Bot", State: "COMMENTED", SubmittedAt: at(4), Commit: reviewed}}, now: 5},
+		"a review of the head by a user who isn't the bot": {head: limited,
+			reviews: []Review{{Author: "coderabbitai", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(4), Commit: limited}}, now: 5},
+	} {
+		pr := draftPR(c.head)
+		pr.Comments, pr.Reviews = c.comments, c.reviews
+		d := Decide(pr, draftPolicy(c.now))
+		if d.Promote != c.promote || d.Act || d.Cap {
+			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		}
+		if d.Promote && !strings.Contains(d.Note, "reviewed "+c.head[:7]) {
+			t.Errorf("%s: the note must say which head CodeRabbit reviewed: %q", name, d.Note)
+		}
+	}
+}
+
+func TestOnlyCodeRabbitsOwnSummaryCounts(t *testing.T) {
+	limitedSummary := fixture(t, "summary-limited.md")
+	for name, comments := range map[string][]Comment{
+		"a user's comment that copies it": {{Author: "coderabbitai", AuthorType: "User", Body: recentReview(limited), CreatedAt: at(0), UpdatedAt: at(1)}},
+		"another bot's":                   {{Author: "someone-else", AuthorType: "Bot", Body: recentReview(limited), CreatedAt: at(0), UpdatedAt: at(1)}},
+		"a reply that quotes the marker":  {byCodeRabbit("You asked me to say: "+recentReview(limited), 1)},
+		// The summary is CodeRabbit's first comment that starts with the
+		// marker: a later reply made to look like one is not it.
+		"a later reply made to look like it": {byCodeRabbit(limitedSummary, 1),
+			{DatabaseID: 100, Author: "coderabbitai", AuthorType: "Bot", Body: recentReview(limited), CreatedAt: at(2), UpdatedAt: at(2)}},
+	} {
+		pr := draftPR(limited)
+		pr.Comments = comments
+		if d := Decide(pr, draftPolicy(10)); d.Promote {
+			t.Errorf("%s: Decide() = %+v; only CodeRabbit's own summary counts", name, d)
+		}
+	}
+}
+
+func TestADraftGoesReadyWhenNoReviewIsComing(t *testing.T) {
+	skipped, limitedSummary := fixture(t, "summary-skipped.md"), fixture(t, "summary-limited.md")
+	for name, c := range map[string]struct {
+		comments []Comment
+		now      int
+		promote  bool
+		want     string
+	}{
+		"skipped":                       {[]Comment{byCodeRabbit(skipped, 1)}, 2, true, "skipped"},
+		"rate-limited, within the wait": {[]Comment{byCodeRabbit(limitedSummary, 1)}, 29, false, ""},
+		"rate-limited, past the wait":   {[]Comment{byCodeRabbit(limitedSummary, 1)}, 30, true, "rate-limited"},
+		"nothing, within the wait":      {nil, 29, false, ""},
+		"nothing, past the wait":        {nil, 30, true, "hasn't reviewed"},
+	} {
+		pr := draftPR(limited)
+		pr.Comments = c.comments
+		d := Decide(pr, draftPolicy(c.now))
+		if d.Promote != c.promote {
+			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+			continue
+		}
+		if c.promote && (!strings.Contains(d.Note, c.want) || !strings.Contains(d.Note, "CLI review")) {
+			t.Errorf("%s: the note %q must say why, and that the CLI review was clean", name, d.Note)
+		}
+		if !c.promote && !strings.Contains(d.Reason, "waiting") {
+			t.Errorf("%s: Decide() = %+v; it must say it is waiting", name, d)
+		}
+	}
+}
+
+func TestTheWaitCountsFromWhenTheHeadWasSeen(t *testing.T) {
+	pr := draftPR(limited)
+	for name, c := range map[string]struct {
+		seen    time.Time
+		now     int
+		promote bool
+	}{
+		"seen 29 minutes ago":  {at(0), 29, false},
+		"seen 30 minutes ago":  {at(0), 30, true},
+		"never seen":           {time.Time{}, 59, false},
+		"seen after it is now": {at(40), 35, false},
+	} {
+		p := draftPolicy(c.now)
+		p.HeadSeen = c.seen
+		if d := Decide(pr, p); d.Promote != c.promote {
+			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		}
+	}
+}
+
+func TestADraftWithCodeRabbitsThreadsGetsAFixRound(t *testing.T) {
+	pr := draftPR(reviewed)
+	pr.Comments = []Comment{byCodeRabbit(fixture(t, "summary-limited.md"), 1)}
+	pr.Threads = []Thread{thread(comment(1, "coderabbitai", "null check"))}
+	if d := Decide(pr, draftPolicy(10)); !d.Act || d.Promote {
+		t.Fatalf("Decide() = %+v; threads to fix come before going ready", d)
+	}
+}
+
+func TestAHandedOffDraftIsNotPromotedByTheResolver(t *testing.T) {
+	// Escalate readies a draft it hands off, saying why in the handoff, so
+	// the decision is a handoff alone.
+	atCap := draftPR(reviewed)
+	atCap.Threads = []Thread{thread(comment(1, "coderabbitai", "null check"))}
+	atCap.Commits = append(atCap.Commits, round(1, 1), round(2, 2), round(3, 3))
+	tooMany := draftPR(reviewed)
+	tooMany.ThreadsTruncated = true
+	for name, pr := range map[string]PR{"at the cap": atCap, "with too many threads": tooMany} {
+		if d := Decide(pr, draftPolicy(40)); !d.Cap || d.Promote || d.Act {
+			t.Errorf("%s: Decide() = %+v", name, d)
+		}
+	}
+}
+
+func TestADraftThatWasReadyStaysADraft(t *testing.T) {
+	// Made a draft again since it was ready: that is the owner's choice,
+	// whatever CodeRabbit says.
+	for name, comments := range map[string][]Comment{
+		"reviewed":     {byCodeRabbit(fixture(t, "summary-limited.md"), 1)},
+		"skipped":      {byCodeRabbit(fixture(t, "summary-skipped.md"), 1)},
+		"long waiting": nil,
+	} {
+		pr := draftPR(reviewed)
+		pr.WasReady, pr.Comments = true, comments
+		if d := Decide(pr, draftPolicy(90)); d.Promote {
+			t.Errorf("%s: Decide() = %+v", name, d)
+		}
+	}
+}
+
+func TestAReadyPullRequestIsNeverPromotedAgain(t *testing.T) {
+	pr := draftPR(reviewed)
+	pr.IsDraft = false
+	pr.Comments = []Comment{byCodeRabbit(fixture(t, "summary-limited.md"), 1)}
+	if d := Decide(pr, draftPolicy(10)); d.Promote {
+		t.Fatalf("Decide() = %+v", d)
+	}
+}
+
+func TestTheReadyNoteGoesOutOncePerHead(t *testing.T) {
+	note := func(author, head string) Comment {
+		return Comment{Author: author, AuthorType: "Bot", Body: "<!-- agy-sdlc:ready " + head + " -->\nReady for review.", CreatedAt: at(2)}
+	}
+	for name, c := range map[string]struct {
+		comments []Comment
+		noted    bool
+	}{
+		"no note yet":                     {nil, false},
+		"the bot's note on this head":     {[]Comment{note("agy-sdlc-test", reviewed)}, true},
+		"the bot's note on an older head": {[]Comment{note("agy-sdlc-test", limited)}, false},
+		"someone else's copy of it":       {[]Comment{note("someone", reviewed)}, false},
+	} {
+		pr := draftPR(reviewed)
+		pr.Comments = append([]Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1)}, c.comments...)
+		p := draftPolicy(5)
+		p.ReadyMarker = "<!-- agy-sdlc:ready " + reviewed + " -->"
+		d := Decide(pr, p)
+		if !d.Promote || d.Noted != c.noted {
+			t.Errorf("%s: Decide() = %+v, want Noted %v", name, d, c.noted)
+		}
+	}
+}
+
+// askedFor is the bot's request that CodeRabbit review head, made at min.
+func askedFor(head string, min int) Comment {
+	return Comment{Author: "agy-sdlc-test", AuthorType: "Bot", CreatedAt: at(min),
+		Body: "@coderabbitai review\n\n<!-- agy-sdlc:review-asked " + head + " -->\n"}
+}
+
+func TestADraftAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
+	skipped := fixture(t, "summary-skipped.md")
+	for name, c := range map[string]struct {
+		comments     []Comment
+		now          int
+		ask, promote bool
+		note         string
+	}{
+		"not asked, skipped":            {comments: []Comment{byCodeRabbit(skipped, 1)}, now: 2, ask: true},
+		"not asked, nothing from it":    {now: 2, ask: true},
+		"asked about an older head":     {comments: []Comment{askedFor(reviewed, 2)}, now: 3, ask: true},
+		"someone else's copy of an ask": {comments: []Comment{{Author: "someone", Body: askedFor(limited, 2).Body, CreatedAt: at(2)}}, now: 3, ask: true},
+		"asked, the skip from before":   {comments: []Comment{byCodeRabbit(skipped, 1), askedFor(limited, 2)}, now: 20},
+		"asked, nothing in 30 minutes":  {comments: []Comment{byCodeRabbit(skipped, 1), askedFor(limited, 2)}, now: 32, promote: true, note: "within 30 minutes of being asked"},
+		// Asked long after the head was first seen: the wait counts from the ask.
+		"asked late": {comments: []Comment{askedFor(limited, 40)}, now: 60},
+		// CodeRabbit edits its one summary in place: the skip becomes a review.
+		"reviewed after being asked": {comments: []Comment{askedFor(limited, 2), byCodeRabbit(recentReview(limited), 5)},
+			now: 10, promote: true, note: "reviewed 8aeadfb"},
+	} {
+		pr := draftPR(limited)
+		pr.Comments = c.comments
+		p := draftPolicy(c.now)
+		p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
+		d := Decide(pr, p)
+		if d.Ask != c.ask || d.Promote != c.promote || d.Act || d.Cap {
+			t.Errorf("%s: Decide() = %+v, want Ask %v, Promote %v", name, d, c.ask, c.promote)
+		}
+		if c.promote && !strings.Contains(d.Note, c.note) {
+			t.Errorf("%s: note %q lacks %q", name, d.Note, c.note)
+		}
+	}
+}
+
+func TestWithoutCodeRabbitADraftGoesReadyAtOnce(t *testing.T) {
+	p := draftPolicy(1)
+	p.ReviewBot = ""
+	if d := Decide(draftPR(reviewed), p); !d.Promote || !strings.Contains(d.Note, "Nothing is left to do") {
+		t.Fatalf("Decide() = %+v", d)
+	}
+}
+
+func TestAUserWithTheBotsLoginIsNotTheBot(t *testing.T) {
+	// The bare name of an App's bot can be taken by a user.
+	impostor := func(id int64, body string) Comment {
+		return Comment{DatabaseID: id, Author: "agy-sdlc-test", AuthorType: "User", Body: body, CreatedAt: at(int(id))}
+	}
+	pr := basePR()
+	pr.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"), impostor(2, "Fixed in abc."))}
+	if d := Decide(pr, policy); !d.Act {
+		t.Fatalf("Decide() = %+v; a user's reply doesn't answer for the bot", d)
+	}
+	capped := basePR()
+	capped.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"))}
+	capped.Commits = []Commit{round(1, 11), round(2, 12), round(3, 13)}
+	capped.Comments = []Comment{impostor(20, marker+" handed off")}
+	if d := Decide(capped, policy); !d.Cap {
+		t.Fatalf("Decide() = %+v; a user's copy of a handoff doesn't stop one", d)
+	}
+	draft := draftPR(reviewed)
+	draft.Comments = []Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1), impostor(3, "<!-- agy-sdlc:ready -->")}
+	if d := Decide(draft, draftPolicy(5)); !d.Promote || d.Noted {
+		t.Fatalf("Decide() = %+v; a user's copy of the ready note isn't the bot's", d)
+	}
+}
+
+func TestTheReviewedHeadIsReadOnlyInItsSection(t *testing.T) {
+	for name, c := range map[string]struct {
+		head, body string
+		now        int
+		promote    bool
+	}{
+		"named after the section ends": {limited, summaryHead + "<!-- recent_review_start -->\nno range here\n<!-- recent_review_end -->\n" +
+			"between " + reviewed + " and " + limited + "\n", 10, false},
+		"a section that never ends": {limited, summaryHead + "<!-- recent_review_start -->\nbetween " + reviewed + " and " + limited + "\n", 10, false},
+		"no head, no section":       {"", summaryHead + "Walkthrough", 10, false},
+		"settled to the minute":     {limited, recentReview(limited), 3, true},
+	} {
+		pr := draftPR(c.head)
+		pr.Comments = []Comment{byCodeRabbit(c.body, 1)}
+		if d := Decide(pr, draftPolicy(c.now)); d.Promote != c.promote {
+			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		}
+	}
+}
+
+func TestReviewBotFrom(t *testing.T) {
+	for _, c := range []struct {
+		bots []string
+		want string
+	}{
+		{[]string{"someone[bot]", "coderabbitai[bot]"}, CodeRabbit},
+		{[]string{"CodeRabbitAI"}, CodeRabbit},
+		{[]string{"someone[bot]"}, ""},
+		{nil, ""},
+	} {
+		if got := ReviewBotFrom(c.bots); got != c.want {
+			t.Errorf("ReviewBotFrom(%q) = %q, want %q", c.bots, got, c.want)
+		}
 	}
 }

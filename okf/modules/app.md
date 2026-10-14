@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
 ---
 
 # app
@@ -25,6 +25,9 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
 }
 ```
 
+- **`review_bots`:** bots whose review threads count. CodeRabbit,
+  `coderabbitai[bot]`, wherever it is listed, is also the reviewer a draft
+  waits for ([resolve](/workflows/resolve.md)).
 - **`Load(path)`:**
   - requires `client_id`, `private_key` and `owner`;
   - defaults `max_rounds` to 3 and `cap_label` to `needs-human`;

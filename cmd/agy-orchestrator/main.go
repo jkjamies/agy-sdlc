@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -201,6 +202,9 @@ const minEvery = 30 * time.Second
 // env is where things are, and the parts built from them.
 type env struct {
 	orchPath, appPath, configDir, stateRoot, outputs, queueDir string
+	// queueLock is shared by the passes and the worker socket, when serve
+	// offers one, so they use the queue one at a time.
+	queueLock *sync.Mutex
 }
 
 func newFlags(name string) (*flag.FlagSet, *env) {
@@ -268,7 +272,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	}
 	o := &orchestrator.Orchestrator{
 		Table:         store.Dir{Root: filepath.Join(dirs.Own, "table")},
-		Queue:         queue.Dir{Root: e.queueDir},
+		Queue:         queue.Dir{Root: e.queueDir, Lock: e.queueLock},
 		GitHub:        githubFlows{ac: ac, repos: repos, dirs: dirs},
 		Sources:       sources(c, ac, repos),
 		Repos:         repos,
@@ -415,8 +419,13 @@ func tickCmd(args []string) (int, error) {
 func serveCmd(args []string) (int, error) {
 	fs, e := newFlags("serve")
 	every := fs.Duration("every", 0, "the time between passes; the config's every by default")
+	workerSocket := fs.String("worker-socket", "", "serve the queue here to a worker that runs as another user, in --group; the queue stays this user's own")
+	group := fs.String("group", "", "the group the worker on --worker-socket runs in")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
+	}
+	if *workerSocket != "" {
+		e.queueLock = &sync.Mutex{}
 	}
 	o, release, err := e.build()
 	if err != nil {
@@ -433,6 +442,13 @@ func serveCmd(args []string) (int, error) {
 	}
 	if interval < minEvery {
 		return 1, fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", interval, minEvery)
+	}
+	if *workerSocket != "" {
+		stopWorker, err := e.serveWorker(*workerSocket, *group)
+		if err != nil {
+			return 1, err
+		}
+		defer stopWorker()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -564,6 +580,59 @@ func intakeServer(h http.Handler) *http.Server {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+}
+
+// serveWorker serves the queue to a worker that runs as another user, over
+// a socket only their shared group may use. The queue and --outputs, where
+// the files its reports bring are kept, must then be this user's alone:
+// the worker reaches nothing of the orchestrator's but the socket.
+func (e *env) serveWorker(path, group string) (func(), error) {
+	dirs, err := e.dirs()
+	if err != nil {
+		return nil, err
+	}
+	for flag, dir := range map[string]string{"--outputs": dirs.Outputs.State, "--queue": e.queueDir} {
+		if err := private(dir); err != nil {
+			return nil, fmt.Errorf("%s %s: %w, when the worker runs as another user", flag, dir, err)
+		}
+	}
+	ln, err := queue.ListenUnix(path, group)
+	if err != nil {
+		return nil, fmt.Errorf("--worker-socket: %w", err)
+	}
+	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
+	srv := (&queue.Server{Queue: q, Outputs: dirs.Outputs.State, Logf: func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printable(fmt.Sprintf(format, args...)))
+	}}).HTTPServer()
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "worker socket: %v\n", err)
+		}
+	}()
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			_ = srv.Close()
+		}
+	}, nil
+}
+
+// private makes dir if it is missing, and refuses one that isn't this
+// user's alone: a real directory, owned by this user, mode 700.
+func private(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || int(st.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
+		return errors.New("it must be a directory of this user's alone, mode 700")
+	}
+	return nil
 }
 
 func listCmd(args []string) (int, error) {

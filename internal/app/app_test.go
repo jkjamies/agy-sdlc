@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -85,5 +86,42 @@ func TestAppConfigNeedsTheEssentials(t *testing.T) {
 	path := writeConfig(t, 0o600, `{"client_id":"Iv23test","private_key":"KEY"}`)
 	if _, err := Load(path); err == nil {
 		t.Fatal("a config without an owner must be refused")
+	}
+}
+
+func TestTheKeyGuardLooksWhereItIsTold(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	key := filepath.Join(t.TempDir(), "owner.pem")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := ReadableKey(filepath.Join(t.TempDir(), "missing.json"), key); !ok || got != key {
+		t.Fatalf("ReadableKey() = %q, %v; a key it is told of and can read must be found", got, ok)
+	}
+	if _, ok := ReadableKey(filepath.Join(t.TempDir(), "missing.json"), filepath.Join(t.TempDir(), "absent.pem")); ok {
+		t.Fatal("a key that isn't there was found")
+	}
+}
+
+func TestATildeInTheConfigIsItsOwnersHome(t *testing.T) {
+	// HOME says one thing; the config's owner, this user, has another home
+	// in the user database. The key path follows the owner.
+	t.Setenv("HOME", t.TempDir())
+	cfg := filepath.Join(t.TempDir(), "github-app.json")
+	if err := os.WriteFile(cfg, []byte(`{"private_key":"~/.agy-sdlc/secrets/github-app.pem"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ownerHome(cfg); got != me.HomeDir {
+		t.Fatalf("ownerHome() = %q, want the owner's home %q, not $HOME", got, me.HomeDir)
+	}
+	if got := expandFor("~/a/b.pem", "/Users/owner"); got != "/Users/owner/a/b.pem" {
+		t.Fatalf("expandFor() = %q", got)
+	}
+	if got := expandFor("/abs/b.pem", "/Users/owner"); got != "/abs/b.pem" {
+		t.Fatalf("expandFor() = %q", got)
 	}
 }

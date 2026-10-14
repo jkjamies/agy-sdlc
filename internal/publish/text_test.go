@@ -46,7 +46,7 @@ func TestTitleAndCommitMessageAreDefused(t *testing.T) {
 
 func TestBodyQuotesUntrustedTextInertly(t *testing.T) {
 	tk, res := sample()
-	body := Body(tk, res, []coderabbit.Finding{{Severity: "Minor", FileName: "src/a.ts", StartLine: 3, Title: "Use @const; fixes #9"}}, []string{"critical", "major"}, 3)
+	body := Body(tk, res, []coderabbit.Finding{{Severity: "Minor", FileName: "src/a.ts", StartLine: 3, Title: "Use @const; fixes #9"}}, []string{"critical", "major"}, 3, true)
 	for _, want := range []string{
 		"Ticket: [KW-12](https://example.atlassian.net/browse/KW-12)",
 		"````text\n", // longer than the summary's own fence
@@ -68,20 +68,31 @@ func TestBodyQuotesUntrustedTextInertly(t *testing.T) {
 	}
 }
 
+func TestTheBodySaysHowItGoesReady(t *testing.T) {
+	tk, res := sample()
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.Contains(body, "It is a draft until CodeRabbit has reviewed its newest commit") {
+		t.Errorf("a draft's body = %q", body)
+	}
+	if body := Body(tk, res, nil, []string{"major"}, 3, false); strings.Contains(body, "draft until") ||
+		!strings.Contains(body, "asks the owner for a review as it opens") {
+		t.Errorf("a ready pull request's body = %q", body)
+	}
+}
+
 func TestBodyLinksTheTicket(t *testing.T) {
 	tk, res := sample()
 	tk.Ticket = task.Ticket{Source: "github", Key: "jkjamies/KodalityWasm#12"}
-	if body := Body(tk, res, nil, []string{"major"}, 3); !strings.HasPrefix(body, "Closes jkjamies/KodalityWasm#12\n") {
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, "Closes jkjamies/KodalityWasm#12\n") {
 		t.Fatalf("body = %q", body)
 	}
 	for _, url := range []string{"javascript:alert(1)", "https://github.com@evil.example/x", "https://a\vb", "https://a b", "https://a\x00b", "https://x/(y)"} {
 		tk.Ticket = task.Ticket{Source: "jira", Key: "KW-1", URL: url}
-		if body := Body(tk, res, nil, []string{"major"}, 3); !strings.HasPrefix(body, "Ticket: KW-1\n") {
+		if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, "Ticket: KW-1\n") {
 			t.Errorf("URL %q became a link: %q", url, body[:40])
 		}
 	}
 	tk.Ticket = task.Ticket{Source: "jira", Key: "](evil) @someone"}
-	if body := Body(tk, res, nil, []string{"major"}, 3); !strings.HasPrefix(body, "Ticket: ticket\n") {
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, "Ticket: ticket\n") {
 		t.Fatalf("a malformed key must not be used: %q", body)
 	}
 }

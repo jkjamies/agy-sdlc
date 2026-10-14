@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/publish"
@@ -108,19 +111,28 @@ func (s Session) Bot(ctx context.Context, withToken githubapp.Client) (publish.B
 	return publish.BotFor(ctx, githubapp.Client{Auth: "Bearer " + jwt, API: s.api}, withToken)
 }
 
-// ReadableKey returns the App key this user can read, if any: the one the
-// App config names, or the default location. The worker's checks run code
-// the agent wrote as this user, so a key it can read is a key they can read.
-func ReadableKey(appPath string) (string, bool) {
-	candidates := []string{ExpandHome("~/.agy-sdlc/secrets/github-app.pem")}
+// ReadableKey returns an App key this user can read, if any. It looks at
+// the keys it is told of, such as the owner's when the worker runs as
+// another user; at the one the App config names, where ~ means the home of
+// whoever owns the config, not this user's; and at the default place in
+// this user's home. The worker's checks run code the agent wrote as this
+// user, so a key it can read is a key they can read.
+func ReadableKey(appPath string, also ...string) (string, bool) {
+	var candidates []string
+	for _, p := range also {
+		if p != "" {
+			candidates = append(candidates, ExpandHome(p))
+		}
+	}
 	if b, err := os.ReadFile(appPath); err == nil {
 		var c struct {
 			PrivateKey string `json:"private_key"`
 		}
 		if json.Unmarshal(b, &c) == nil && c.PrivateKey != "" {
-			candidates = append([]string{ExpandHome(c.PrivateKey)}, candidates...)
+			candidates = append(candidates, expandFor(c.PrivateKey, ownerHome(appPath)))
 		}
 	}
+	candidates = append(candidates, ExpandHome("~/.agy-sdlc/secrets/github-app.pem"))
 	for _, p := range candidates {
 		if f, err := os.Open(p); err == nil {
 			f.Close()
@@ -128,6 +140,28 @@ func ReadableKey(appPath string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ownerHome is the home directory of whoever owns path, or this user's if
+// that can't be told.
+func ownerHome(path string) string {
+	if info, err := os.Stat(path); err == nil {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if u, err := user.LookupId(strconv.FormatUint(uint64(st.Uid), 10)); err == nil && u.HomeDir != "" {
+				return u.HomeDir
+			}
+		}
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+// expandFor expands a leading ~/ to home.
+func expandFor(p, home string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok && home != "" {
+		return filepath.Join(home, rest)
+	}
+	return p
 }
 
 var githubURL = regexp.MustCompile(`^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.git)?/?$`)
