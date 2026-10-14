@@ -2,6 +2,13 @@
 
 ## 2026-10-14
 
+* **Update**: [orchestrate](/workflows/orchestrate.md) and
+  [store](/modules/store.md). Reading a published pull request that fails on
+  every pass for a day, with none that worked between, hands it to a person
+  with the last error. Before, it was retried forever and told nobody, so a
+  review too large to read, or a broken record of the publisher's, stalled
+  its pull request unseen.
+
 * **Update**: [task](/modules/task.md), [run](/workflows/run.md),
   [repoconfig](/modules/repoconfig.md) and
   [orchestrate](/workflows/orchestrate.md), for a wall-clock cap per run.

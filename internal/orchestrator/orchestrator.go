@@ -92,6 +92,13 @@ const (
 	linkAttempts     = 5  // tries to link the pull request on the ticket
 )
 
+// readFailureLimit is how long reading a published pull request may keep
+// failing before it goes to a person. A failed read is usually GitHub's
+// outage, which passes, so it isn't counted pass by pass as acting is. One
+// that fails for a day is likely this pull request's own trouble, such as a
+// review too large to read, or a broken record of the publisher's.
+const readFailureLimit = 24 * time.Hour
+
 // Orchestrator holds what a tick needs.
 type Orchestrator struct {
 	Table   Table
@@ -392,7 +399,8 @@ func changed(a, b store.Record) bool {
 	return len(a.History) != len(b.History) || a.Linked != b.Linked || a.Note != b.Note || a.HandOff != b.HandOff ||
 		a.PostAttempts != b.PostAttempts || a.LinkAttempts != b.LinkAttempts || a.Failures != b.Failures ||
 		a.Attempts != b.Attempts || a.PR != b.PR || a.Plan != b.Plan || !a.AskedAt.Equal(b.AskedAt) ||
-		a.ApprovedLocally != b.ApprovedLocally || a.Replans != b.Replans || a.Tokens != b.Tokens || a.Reviews != b.Reviews
+		a.ApprovedLocally != b.ApprovedLocally || a.Replans != b.Replans || a.Tokens != b.Tokens || a.Reviews != b.Reviews ||
+		!a.ReadFailingSince.Equal(b.ReadFailingSince)
 }
 
 // usesModel reports whether a record's next step calls a model.
@@ -538,7 +546,7 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		linkErr := o.link(ctx, rec, sources)
 		state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR)
 		if err != nil {
-			return errors.Join(linkErr, err)
+			return errors.Join(linkErr, o.readFailed(rec, err))
 		}
 		switch state {
 		case flow.PRMerged:
@@ -554,16 +562,20 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR)
 		if err != nil {
 			err = fmt.Errorf("plan a fix round: %w", err)
-			if rec.State == store.Published && errors.Is(err, flow.ErrActing) {
+			if !errors.Is(err, flow.ErrActing) {
+				return errors.Join(linkErr, o.readFailed(rec, err))
+			}
+			// The pull request was read; acting on its review failed.
+			rec.ReadFailingSince = time.Time{}
+			if rec.State == store.Published {
 				// Acting on the review, such as making a draft ready, that
-				// keeps failing goes to a person, as publishing does. A read
-				// that fails is simply tried again, and a record waiting for
-				// a person is already there.
+				// keeps failing goes to a person, as publishing does. A
+				// record waiting for a person is already there.
 				err = o.stepFailed(rec, "acting on the review", publishFailures, err)
 			}
 			return errors.Join(linkErr, err)
 		}
-		rec.Failures = 0
+		rec.Failures, rec.ReadFailingSince = 0, time.Time{}
 		switch {
 		case plan.Task != nil:
 			if rec.State == store.Waiting {
@@ -588,6 +600,30 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		return linkErr
 	}
 	return nil
+}
+
+// readFailed notes that reading a published pull request failed, and hands
+// the pull request to a person once reads have failed for readFailureLimit
+// with none that worked between. A record already waiting for a person
+// isn't counted.
+func (o *Orchestrator) readFailed(rec *store.Record, err error) error {
+	if rec.State != store.Published {
+		return err
+	}
+	now := o.Now()
+	if rec.ReadFailingSince.IsZero() {
+		rec.ReadFailingSince = now
+		return err
+	}
+	if now.Sub(rec.ReadFailingSince) < readFailureLimit {
+		return err
+	}
+	why := fmt.Sprintf("Reading the pull request has failed since %s, on every pass: %v",
+		rec.ReadFailingSince.UTC().Format(time.RFC3339), err)
+	rec.ReadFailingSince = time.Time{}
+	rec.HandOff, rec.PostAttempts = why, 0
+	rec.Move(store.Waiting, why, now)
+	return err
 }
 
 // stepFailed counts a step's failure, and after limit failures in a row

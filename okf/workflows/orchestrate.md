@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:56:00Z }
 ---
 
 # orchestrate
@@ -79,6 +79,7 @@ worker's outputs.
 | edits to the ticket while it waits for approval, each triaged and planned again | 5 | a note, `waiting` |
 | publishing, in a row | 10, since GitHub's outages are usually short | a note, or a handoff on the pull request, `waiting` |
 | acting on a published pull request's review on GitHub, such as making a draft ready, in a row; a read that fails is retried without counting | 10 | the pull request is handed off, `waiting` |
+| reading a published pull request, its state or its review, failing on every pass with none that worked between, as no outage lasts | 24 hours | the pull request is handed off with the last error, `waiting` |
 | posting one message | 5 | dropped, with the reason in the record's history |
 | linking the pull request on the ticket | 5 | left unlinked; GitHub links it through `Closes` anyway |
 
