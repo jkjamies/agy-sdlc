@@ -3,6 +3,28 @@
 ## 2026-10-13
 
 * **Update**: [queue](/modules/queue.md), [Machine setup](/tooling/machine-setup.md),
+  [Security](/standards/security.md), [CLI](/modules/cli.md) and
+  [Target architecture](/orientation/target-architecture.md), after an
+  independent review of the worker socket.
+  - The socket checks a report's claim before reading it, takes one report
+    at a time, holds at most 4 connections, and logs what it refuses. It
+    goes only in a directory it makes, under ones nobody else could change,
+    for a group just for the two users.
+  - An item claimed 3 times without a report is reported failed; a report
+    with an unknown outcome is rejected; the orchestrator's passes and the
+    socket share one lock on the queue.
+  - The worker waits out an orchestrator restart, doesn't retry a refusal,
+    and sends a report without its files, as a failure, when it can't read
+    them.
+  - The key guard checks the owner's key, named by `--owner-key`.
+* **Correction**: [Security](/standards/security.md) said `agent-runner`
+  can't reach the owner's files, and [Machine setup](/tooling/machine-setup.md)
+  that `--app` made the key guard check the real key. macOS opens homes to
+  every user's group until the owner runs `chmod 700 ~`, and `agent-runner`
+  can't read the owner's App config, so the guard checked nothing. Also,
+  [Target architecture](/orientation/target-architecture.md) said the
+  intake dedupes by delivery ID; it dedupes by signed body.
+* **Update**: [queue](/modules/queue.md), [Machine setup](/tooling/machine-setup.md),
   [Target architecture](/orientation/target-architecture.md),
   [Security](/standards/security.md), [CLI](/modules/cli.md),
   [orchestrate](/workflows/orchestrate.md) and

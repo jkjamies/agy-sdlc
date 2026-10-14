@@ -31,6 +31,14 @@ func serveCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
+	if *connect != "" && flagSet(fs, "queue") {
+		return 1, errors.New("--connect and --queue are two ways to the queue; give one")
+	}
+	if *connect != "" && e.ownerKey == "" && !*shared {
+		// This user can't read the owner's App config to learn where the
+		// key is, so the guard has to be told.
+		return 1, errors.New("--connect needs --owner-key, the owner's App key, so the key guard can check that this user can't read it")
+	}
 	if err := e.keyGuard(*shared); err != nil {
 		return 1, err
 	}
@@ -46,33 +54,37 @@ func serveCmd(args []string) (int, error) {
 	defer release()
 	var q workQueue = localQueue{queue.Dir{Root: *queueDir}}
 	if *connect != "" {
-		if flagSet(fs, "queue") {
-			return 1, errors.New("--connect and --queue are two ways to the queue; give one")
-		}
 		q = queue.Remote{Socket: *connect}
 	}
-	// Anything claimed but unfinished belonged to a worker that died.
-	if n, err := q.Requeue(); err != nil {
-		return 1, err
-	} else if n > 0 {
-		fmt.Printf("requeued %d tasks a previous worker left unfinished\n", n)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Anything claimed but unfinished belonged to a worker that died.
+	n, err := requeue(ctx, q, *idle)
+	if err != nil {
+		return 1, err
+	}
+	if n > 0 {
+		fmt.Printf("requeued %d tasks a previous worker left unfinished\n", n)
+	}
+	failures := 0
 	for ctx.Err() == nil {
 		it, claim, ok, err := q.Claim()
 		if err != nil {
-			return 1, err
+			// The orchestrator's socket is gone while it restarts, as it
+			// is when the owner runs approve or retry; wait for it.
+			if failures++; failures >= maxQueueFailures {
+				return 1, fmt.Errorf("the queue failed %d times in a row: %w", failures, err)
+			}
+			fmt.Fprintf(os.Stderr, "agy-worker: claiming failed (%d in a row): %v\n", failures, err)
+			pause(ctx, *idle)
+			continue
 		}
+		failures = 0
 		if !ok {
 			if *once {
 				return 0, nil
 			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(*idle):
-			}
+			pause(ctx, *idle)
 			continue
 		}
 		done, out := e.work(ctx, it.Task, layout)
@@ -81,11 +93,44 @@ func serveCmd(args []string) (int, error) {
 			break
 		}
 		if err := finish(ctx, q, claim, done, out); err != nil {
+			if queue.Refused(err) {
+				// Turned down, not lost: asking again won't change that, and
+				// the next task needn't wait for it.
+				fmt.Fprintf(os.Stderr, "agy-worker: the orchestrator refused the report on %s: %v\n", done.TaskID, err)
+				continue
+			}
 			return 1, err
 		}
 		fmt.Printf("%s: %s (%s)\n", done.TaskID, done.Outcome, done.Reason)
 	}
 	return 0, nil
+}
+
+// maxQueueFailures is how often in a row the queue may fail before the
+// worker gives up: at the default idle, about ten minutes.
+const maxQueueFailures = 20
+
+// requeue puts back what a crashed worker left claimed, waiting out an
+// orchestrator that is restarting.
+func requeue(ctx context.Context, q workQueue, idle time.Duration) (int, error) {
+	for failures := 1; ; failures++ {
+		n, err := q.Requeue()
+		if err == nil {
+			return n, nil
+		}
+		if failures >= maxQueueFailures || ctx.Err() != nil {
+			return 0, err
+		}
+		fmt.Fprintf(os.Stderr, "agy-worker: requeueing failed (%d in a row): %v\n", failures, err)
+		pause(ctx, idle)
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
 }
 
 // workQueue is the queue as the worker uses it: the directory itself when
@@ -105,8 +150,10 @@ type workQueue interface {
 func finish(ctx context.Context, q workQueue, claim string, done queue.Done, out string) error {
 	var err error
 	for try := 1; try <= finishTries; try++ {
-		if err = q.Finish(claim, done, out); err == nil {
-			return nil
+		if err = q.Finish(claim, done, out); err == nil || queue.Refused(err) {
+			// Done, or turned down: a refusal is the orchestrator's answer,
+			// and asking again won't change it.
+			return err
 		}
 		fmt.Fprintf(os.Stderr, "agy-worker: reporting on %s failed (try %d of %d): %v\n", done.TaskID, try, finishTries, err)
 		select {
@@ -139,8 +186,9 @@ func flagSet(fs *flag.FlagSet, name string) bool {
 }
 
 // work runs one task from the queue and says how it went, and where its
-// outputs are: none for a task too malformed to have any. A task that can't
-// even start is a failure, reported like any other.
+// outputs are: none for a task that failed before it ran, so nothing an
+// earlier run left goes with the report. A task that can't even start is a
+// failure, reported like any other.
 func (e *env) work(ctx context.Context, t task.Task, layout run.Layout) (queue.Done, string) {
 	out := ""
 	fail := func(err error) (queue.Done, string) {
@@ -151,13 +199,8 @@ func (e *env) work(ctx context.Context, t task.Task, layout run.Layout) (queue.D
 	if err := t.Validate(); err != nil {
 		return fail(fmt.Errorf("invalid task: %w", err))
 	}
-	// The ID is checked by now, so the path stays under the state root. What
-	// an earlier run left there must not go with this report, if this one
-	// fails before it writes its own.
-	out = layout.For(t.ID).Out
-	if err := os.RemoveAll(out); err != nil {
-		return fail(err)
-	}
+	// The ID is checked by now, so the path stays under the state root.
+	dir := layout.For(t.ID).Out
 	cfg, err := repoconfig.Load(e.configDir, t.Repo)
 	if err != nil {
 		return fail(err)
@@ -167,6 +210,14 @@ func (e *env) work(ctx context.Context, t task.Task, layout run.Layout) (queue.D
 		return fail(err)
 	}
 	defer release()
+	// What an earlier run left must not go with this report, if this one
+	// fails before it writes its own. Under the task's lock, so a run of
+	// the same task by hand keeps its outputs.
+	if err := os.RemoveAll(dir); err != nil {
+		return fail(err)
+	}
+	// From here, whatever is in the outputs is this run's.
+	out = dir
 	res, err := e.execute(ctx, t, cfg, layout)
 	if err != nil {
 		return fail(err)

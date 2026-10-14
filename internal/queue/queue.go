@@ -20,16 +20,23 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
-// Item is one task handed to a worker.
+// Item is one task handed to a worker. Claims counts how often a worker
+// took it: one that keeps dying on a task must not run it forever.
 type Item struct {
 	Task     task.Task `json:"task"`
 	Enqueued time.Time `json:"enqueued"`
+	Claims   int       `json:"claims,omitempty"`
 }
+
+// maxClaims is how often an item may be claimed without a report. Past it,
+// the queue reports it failed itself, and the orchestrator's limit applies.
+const maxClaims = 3
 
 // Done is a worker's report on an item.
 type Done struct {
@@ -43,6 +50,20 @@ type Done struct {
 type Dir struct {
 	Root string
 	Now  func() time.Time
+	// Lock, when set, makes the operations of every Dir sharing it run one
+	// at a time. The orchestrator shares one between its passes and the
+	// worker socket, so a client flipping claims back and forth can't make
+	// Pending miss a task between listing pending/ and claimed/.
+	Lock *sync.Mutex
+}
+
+// lock takes the Dir's lock, if it has one, and returns how to let it go.
+func (d Dir) lock() func() {
+	if d.Lock == nil {
+		return func() {}
+	}
+	d.Lock.Lock()
+	return d.Lock.Unlock
 }
 
 var namePattern = regexp.MustCompile(`^[0-9]{20}-([a-z0-9][a-z0-9._-]{0,63})\.json$`)
@@ -102,6 +123,7 @@ func (d Dir) reject(path string) error {
 
 // Push adds a task. Items are named by time, so they're claimed in order.
 func (d Dir) Push(t task.Task) error {
+	defer d.lock()()
 	pending, err := d.dir("pending")
 	if err != nil {
 		return err
@@ -118,6 +140,7 @@ func (d Dir) Push(t task.Task) error {
 // rename that claims it is atomic, so of two claimers only one gets it. An
 // item that can't be read is rejected, and the next one is tried.
 func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
+	defer d.lock()()
 	pending, err := d.dir("pending")
 	if err != nil {
 		return Item{}, "", false, err
@@ -137,6 +160,7 @@ func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
 		} else if err != nil {
 			return Item{}, "", false, err
 		}
+		it = Item{}
 		b, err := read(to)
 		if err == nil {
 			err = json.Unmarshal(b, &it)
@@ -147,6 +171,17 @@ func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
 			}
 			continue
 		}
+		it.Claims++
+		if it.Claims > maxClaims {
+			why := fmt.Sprintf("claimed %d times without a report: the worker keeps stopping on it", maxClaims)
+			if err := d.finish(name, Done{TaskID: it.Task.ID, Outcome: task.Failed, Reason: why, Finished: d.now()}); err != nil {
+				return Item{}, "", false, err
+			}
+			continue
+		}
+		if err := writeAtomic(to, it); err != nil {
+			return Item{}, "", false, err
+		}
 		return it, name, true, nil
 	}
 	return Item{}, "", false, nil
@@ -155,6 +190,11 @@ func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
 // Finish reports on a claimed item and retires it. Only an item that is
 // claimed now can be reported on.
 func (d Dir) Finish(claim string, done Done) error {
+	defer d.lock()()
+	return d.finish(claim, done)
+}
+
+func (d Dir) finish(claim string, done Done) error {
 	if !namePattern.MatchString(claim) {
 		return fmt.Errorf("%q is not a claim", claim)
 	}
@@ -178,6 +218,7 @@ func (d Dir) Finish(claim string, done Done) error {
 // Requeue puts every claimed item back, for a worker starting up after a
 // crash: an item it had claimed never finished.
 func (d Dir) Requeue() (int, error) {
+	defer d.lock()()
 	claimed, err := d.dir("claimed")
 	if err != nil {
 		return 0, err
@@ -202,6 +243,7 @@ func (d Dir) Requeue() (int, error) {
 // pass to Ack once each is handled. A report that can't be read is
 // rejected, and the rest still come back.
 func (d Dir) Results() ([]Done, []string, error) {
+	defer d.lock()()
 	doneDir, err := d.dir("done")
 	if err != nil {
 		return nil, nil, err
@@ -223,6 +265,10 @@ func (d Dir) Results() ([]Done, []string, error) {
 		if err == nil && strings.ToLower(r.TaskID) != idOf(name) {
 			err = fmt.Errorf("report %s is for task %q", name, r.TaskID)
 		}
+		if err == nil && !knownOutcome(r.Outcome) {
+			// Applied, it would fail every pass and never be acknowledged.
+			err = fmt.Errorf("report %s has an unknown outcome %.40q", name, r.Outcome)
+		}
 		if err != nil {
 			errs = append(errs, err)
 			if rerr := d.reject(path); rerr != nil {
@@ -236,8 +282,15 @@ func (d Dir) Results() ([]Done, []string, error) {
 	return out, kept, errors.Join(errs...)
 }
 
+// knownOutcome reports whether a report's outcome is one the orchestrator
+// knows what to do with.
+func knownOutcome(o task.Outcome) bool {
+	return o == task.ReadyForPR || o == task.NeedsHuman || o == task.Failed
+}
+
 // Ack removes a handled report.
 func (d Dir) Ack(name string) error {
+	defer d.lock()()
 	if !namePattern.MatchString(name) {
 		return fmt.Errorf("%q is not a result", name)
 	}
@@ -249,10 +302,16 @@ func (d Dir) Ack(name string) error {
 }
 
 // Pending reports whether a task is waiting or claimed, so it isn't pushed twice.
-func (d Dir) Pending(id string) (bool, error) { return d.has(id, "pending", "claimed") }
+func (d Dir) Pending(id string) (bool, error) {
+	defer d.lock()()
+	return d.has(id, "pending", "claimed")
+}
 
 // Finished reports whether a report for a task is waiting to be collected.
-func (d Dir) Finished(id string) (bool, error) { return d.has(id, "done") }
+func (d Dir) Finished(id string) (bool, error) {
+	defer d.lock()()
+	return d.has(id, "done")
+}
 
 func (d Dir) has(id string, subs ...string) (bool, error) {
 	want := strings.ToLower(id)

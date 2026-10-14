@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/queue
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:50:08Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:08Z }
 ---
 
 # queue
@@ -24,7 +24,10 @@ parts:
 
 - **`Claim`** renames the oldest pending item into `claimed/`. A rename is
   atomic, so of two claimers exactly one wins. A test claims from six
-  goroutines at once to prove it.
+  goroutines at once to prove it. Each claim is counted on the item: one
+  claimed 3 times without a report is reported failed by the queue itself,
+  so a worker that keeps dying on a task can't run it forever, and the
+  orchestrator's attempt limit applies.
 - **`Requeue`** puts every claimed item back. A worker calls it on start,
   since anything claimed then belonged to a worker that died.
 - **`Pending`** tells the orchestrator a task is already waiting or running,
@@ -32,6 +35,24 @@ parts:
 - **`Results` and `Ack`** hand the reports to the orchestrator, and remove
   each once it has been applied.
 - **`Finish`** takes a report only for an item that is claimed now.
+- **Names** are checked against the item pattern before a file is touched,
+  so a task ID can't reach outside the queue. A task matches by its whole ID,
+  never as a suffix of another.
+- **The queue's own directories** must be real directories, since a link
+  would send its files anywhere.
+- **`Finished`** tells the orchestrator a report is waiting to be collected,
+  so a task that just finished isn't taken for lost.
+- **A file the queue can't use** is moved to `rejected/` and doesn't hold up
+  the rest: one that isn't a regular file, one over 256 KB, one that isn't
+  JSON, a report naming a task other than its own, or one with an outcome
+  nobody knows, which would otherwise fail every pass. Items are mode 600.
+- **`Lock`,** when set, makes the operations of every `Dir` sharing it run
+  one at a time. The orchestrator shares one between its passes and the
+  worker socket.
+
+A report says only what the worker claims happened: publishing re-verifies
+the result itself ([Security](/standards/security.md)). In the cloud the
+queue is Pub/Sub ([Target architecture](/orientation/target-architecture.md)).
 
 ## Two users: the socket
 
@@ -44,35 +65,42 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
 |---|---|
 | `POST /v1/requeue` | puts back what a crashed worker left claimed |
 | `POST /v1/claim` | claims the oldest task, or answers 204 when there is none |
-| `POST /v1/finish` | hands in a report, with the files publishing reads |
+| `POST /v1/finish/<claim>` | hands in a report on a claim, with the files publishing reads |
 
-- **The socket:** mode 660 in one group, the one both users share, in a
-  directory the orchestrator's user owns and nobody else may write, 750. So
-  only the group may connect, and nobody can put another socket in its
-  place. A stale socket of this user's is replaced; anything else in its
-  place is refused.
-- **A report's files:** only `result.json`, the patch it names, and its last
-  round's review log, capped at 1, 16 and 8 MB. Each must be a plain name,
-  or a plain name under `logs/`. The worker reads them as regular files,
-  never through a link and never from outside the task's output directory.
-- **Where they go:** the orchestrator keeps them as `<outputs>/<task>/out/`,
-  mode 600, in a directory of its own. That is where publishing reads the
-  worker's outputs, so it never reads a path the worker's user controls.
-- **What it trusts:** nothing. The task is the one the claim's own name
-  says, the claim must be live, and the report must name the same task. The
-  files are re-verified by publishing like any outputs.
-
-- **Names** are checked against the item pattern before a file is touched,
-  so a task ID can't reach outside the queue. A task matches by its whole ID,
-  never as a suffix of another.
-- **The queue's own directories** must be real directories, since a link
-  would send its files anywhere.
-- **`Finished`** tells the orchestrator a report is waiting to be collected,
-  so a task that just finished isn't taken for lost.
-- **A file the queue can't use** is moved to `rejected/` and doesn't hold up
-  the rest: one that isn't a regular file, one over 256 KB, one that isn't
-  JSON, or a report naming a task other than its own. Items are mode 600.
-
-A report says only what the worker claims happened: publishing re-verifies
-the result itself ([Security](/standards/security.md)). In the cloud the
-queue is Pub/Sub ([Target architecture](/orientation/target-architecture.md)).
+- **The socket:** mode 660 in a group just for the two users, in a
+  directory `ListenUnix` makes for it: owned by the orchestrator's user, mode
+  750 in the group, in an existing directory that only root, this user, or
+  a sticky bit governs, such as `/Users/Shared`. So only the group may
+  connect, and nobody can put another socket in its place.
+  - A group every user is in (`staff`, `everyone`, `admin` and the like), or
+    the user's own primary group, is refused.
+  - An existing directory is used only if it is already exactly that, so
+    pointing the socket at another directory changes nothing about it.
+  - A stale socket of this user's is replaced; anything else in its place
+    is refused.
+- **What a request may cost:** the claim, in the path, is checked before the
+  body is read; one report is taken at a time; at most 4 connections are
+  open at once, each closed after its answer, with read and idle timeouts.
+  Every refusal is logged.
+- **A report:**
+  - It must name the claimed task, with an outcome the orchestrator knows.
+    The task is the one the claim's own name says, and the claim must be
+    live.
+  - It brings at most `result.json`, the patch it names, and its last
+    round's review log, capped at 1, 16 and 8 MB. Names are plain and
+    lowercase, so two can't be one file on macOS.
+  - A report sent again after its answer was lost is taken as done. A
+    worker that can't read its own files sends the report without them, as
+    a failure, so the claim still closes.
+- **Where the files go:** the orchestrator keeps them as
+  `<outputs>/<task>/out/`, mode 600, in a directory of its own, which is
+  where publishing reads the worker's outputs. It never reads a path the
+  worker's user controls.
+- **The worker's side:** it reads its files as regular files, from within
+  the task's output directory. That is hygiene, not a boundary: the
+  worker's user owns the directory and could write anything there, which is
+  why the orchestrator trusts none of it and publishing re-verifies it all.
+- **When the orchestrator restarts,** as it does when the owner runs
+  `approve` or `retry`, the worker waits for the socket, about ten minutes
+  at most, and tries a report again for a minute. A refusal isn't tried
+  again: the worker logs it and moves on.

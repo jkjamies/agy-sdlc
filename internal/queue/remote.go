@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,7 +31,8 @@ import (
 // Over it the worker puts back what a crash left claimed, claims a task,
 // and hands in its report with the files publishing reads, which the
 // orchestrator keeps in a directory of its own. Everything the worker sends
-// is a claim, checked like any report and never trusted.
+// is a claim, checked like any report and never trusted, and checked
+// before it costs the orchestrator anything.
 
 // What a report may bring.
 const (
@@ -41,11 +43,14 @@ const (
 	// maxFinish bounds a finish request: the files, base64 in JSON, and room
 	// for the rest.
 	maxFinish = (maxResultFile+maxPatchFile+maxLogFile)/3*4 + maxItem
+	// maxConns bounds the connections open on the socket at once.
+	maxConns = 4
 )
 
-// fileName is what a file a report brings may be called: a plain name in
-// the task's output directory, or in its logs directory.
-var fileName = regexp.MustCompile(`^(logs/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+// fileName is what a file a report brings may be called: a plain lowercase
+// name in the task's output directory, or in its logs directory. Lowercase,
+// because names that differ only in case are one file on macOS.
+var fileName = regexp.MustCompile(`^(logs/)?[a-z0-9][a-z0-9._-]{0,127}$`)
 
 // File is one file a report brings.
 type File struct {
@@ -58,8 +63,9 @@ type claimResponse struct {
 	Item  Item   `json:"item"`
 }
 
+// finishRequest is a report and its files. The claim it is for is in the
+// path, so it is checked before the body is read.
 type finishRequest struct {
-	Claim string `json:"claim"`
 	Done  Done   `json:"done"`
 	Files []File `json:"files"`
 }
@@ -70,26 +76,38 @@ type finishRequest struct {
 type Server struct {
 	Queue   Dir
 	Outputs string
+	// Logf records what the server refuses, as an audit trail. Nil logs
+	// nothing.
+	Logf func(format string, args ...any)
+
+	finishing sync.Mutex // one finish at a time
 }
 
-func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *Server) refuse(w http.ResponseWriter, r *http.Request, code int, why string) {
+	if s.Logf != nil {
+		s.Logf("worker socket: refused %s %.80q: %d %s", r.Method, r.URL.Path, code, why)
+	}
+	http.Error(w, why, code)
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		s.refuse(w, r, http.StatusMethodNotAllowed, "POST only")
 		return
 	}
-	switch r.URL.Path {
-	case "/v1/requeue":
+	switch {
+	case r.URL.Path == "/v1/requeue":
 		n, err := s.Queue.Requeue()
 		if err != nil {
-			http.Error(w, "requeue failed", http.StatusInternalServerError)
+			s.refuse(w, r, http.StatusInternalServerError, "requeue failed")
 			return
 		}
 		writeJSON(w, map[string]int{"requeued": n})
-	case "/v1/claim":
+	case r.URL.Path == "/v1/claim":
 		it, claim, ok, err := s.Queue.Claim()
 		if err != nil {
-			http.Error(w, "claim failed", http.StatusInternalServerError)
+			s.refuse(w, r, http.StatusInternalServerError, "claim failed")
 			return
 		}
 		if !ok {
@@ -97,22 +115,26 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, claimResponse{Claim: claim, Item: it})
-	case "/v1/finish":
-		var req finishRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFinish))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			http.Error(w, "unreadable report", http.StatusBadRequest)
-			return
-		}
-		if err := s.finish(req); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		writeJSON(w, map[string]bool{"ok": true})
+	case strings.HasPrefix(r.URL.Path, "/v1/finish/"):
+		s.finish(w, r, strings.TrimPrefix(r.URL.Path, "/v1/finish/"))
 	default:
-		http.NotFound(w, r)
+		s.refuse(w, r, http.StatusNotFound, "no such request")
 	}
+}
+
+// HTTPServer is the server to run s with. Every connection closes after its
+// answer, so an idle one holds none of the few connection slots, and the
+// timeouts free the slots of a client that stalls.
+func (s *Server) HTTPServer() *http.Server {
+	srv := &http.Server{
+		Handler:           s,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       10 * time.Second,
+	}
+	srv.SetKeepAlivesEnabled(false)
+	return srv
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -120,19 +142,65 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// finish keeps a report's files, then the report. The task is the one the
-// claim's own name says, whatever the report says.
-func (s Server) finish(req finishRequest) error {
-	m := namePattern.FindStringSubmatch(req.Claim)
+// finish takes a report: the claim first, then the body, then the files,
+// then the report. The task is the one the claim's own name says, whatever
+// the report says.
+func (s *Server) finish(w http.ResponseWriter, r *http.Request, claim string) {
+	m := namePattern.FindStringSubmatch(claim)
 	if m == nil {
-		return errors.New("not a claim")
+		s.refuse(w, r, http.StatusBadRequest, "not a claim")
+		return
 	}
 	id := m[1]
+	if !s.finishing.TryLock() {
+		s.refuse(w, r, http.StatusServiceUnavailable, "another report is being taken")
+		return
+	}
+	defer s.finishing.Unlock()
+	if regular(filepath.Join(s.Queue.Root, "done", claim)) {
+		// Taken already: a retry after the answer was lost.
+		writeJSON(w, map[string]bool{"ok": true})
+		return
+	}
+	if !regular(filepath.Join(s.Queue.Root, "claimed", claim)) {
+		s.refuse(w, r, http.StatusConflict, "not claimed")
+		return
+	}
+	var req finishRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFinish))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		s.refuse(w, r, http.StatusBadRequest, "unreadable report")
+		return
+	}
+	if err := s.check(id, req); err != nil {
+		s.refuse(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.keep(id, req.Files); err != nil {
+		s.refuse(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.Queue.Finish(claim, req.Done); err != nil {
+		s.refuse(w, r, http.StatusConflict, "can't take the report")
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func regular(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// check refuses a report that isn't for the claimed task, has an outcome
+// nobody knows, or brings files it may not.
+func (s *Server) check(id string, req finishRequest) error {
 	if strings.ToLower(req.Done.TaskID) != id {
 		return errors.New("the report is for another task")
 	}
-	if info, err := os.Lstat(filepath.Join(s.Queue.Root, "claimed", req.Claim)); err != nil || !info.Mode().IsRegular() {
-		return errors.New("not claimed")
+	if !knownOutcome(req.Done.Outcome) {
+		return errors.New("an unknown outcome")
 	}
 	if len(req.Files) > maxFiles {
 		return fmt.Errorf("a report brings at most %d files", maxFiles)
@@ -145,6 +213,11 @@ func (s Server) finish(req finishRequest) error {
 			return fmt.Errorf("%s is over %d bytes", f.Name, limit)
 		}
 	}
+	return nil
+}
+
+// keep replaces the task's outputs with the report's files.
+func (s *Server) keep(id string, files []File) error {
 	task := filepath.Join(s.Outputs, id)
 	if err := os.RemoveAll(task); err != nil {
 		return errors.New("can't clear the task's outputs")
@@ -153,13 +226,10 @@ func (s Server) finish(req finishRequest) error {
 	if err := os.MkdirAll(filepath.Join(out, "logs"), 0o700); err != nil {
 		return errors.New("can't keep the task's outputs")
 	}
-	for _, f := range req.Files {
+	for _, f := range files {
 		if err := os.WriteFile(filepath.Join(out, filepath.FromSlash(f.Name)), f.Data, 0o600); err != nil {
 			return errors.New("can't keep the task's outputs")
 		}
-	}
-	if err := s.Queue.Finish(req.Claim, req.Done); err != nil {
-		return errors.New("can't take the report")
 	}
 	return nil
 }
@@ -175,16 +245,37 @@ func fileLimit(name string) int {
 	}
 }
 
-// ListenUnix listens on a socket that only one group may connect to, made
-// in a directory this user owns and nobody else may write, so that nobody
-// else can put another socket in its place.
+// broadGroups are groups every account, or every person's account, is in.
+// A socket open to one of them is open to every user on the machine.
+var broadGroups = []string{"staff", "everyone", "admin", "wheel", "users", "localaccounts", "root"}
+
+// ListenUnix listens on a socket that only one group may connect to: a
+// group of the two users' own, not one every user is in. The socket's
+// directory is made by this call, in an existing one that nobody else could
+// use to put another in its place, and owned by this user with mode 750 in
+// the group. An existing directory is used only if it is already exactly
+// that, so pointing this at another directory changes nothing about it.
 func ListenUnix(path, group string) (net.Listener, error) {
 	gid, err := memberOf(group)
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(filepath.Dir(path)))
+	if err != nil {
+		return nil, fmt.Errorf("the socket's directory goes in an existing one: %w", err)
+	}
+	if err := safeAncestors(parent); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(parent, filepath.Base(filepath.Dir(path)))
+	path = filepath.Join(dir, filepath.Base(path))
+	switch err := os.Mkdir(dir, 0o700); {
+	case err == nil:
+		if err := intoGroup(dir, gid); err != nil {
+			return nil, err
+		}
+	case errors.Is(err, fs.ErrExist):
+	default:
 		return nil, err
 	}
 	info, err := os.Lstat(dir)
@@ -192,14 +283,8 @@ func ListenUnix(path, group string) (net.Listener, error) {
 		return nil, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || int(st.Uid) != os.Getuid() {
-		return nil, fmt.Errorf("%s must be a directory of this user's, not a link or another user's", dir)
-	}
-	if err := os.Lchown(dir, -1, gid); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(dir, 0o750); err != nil {
-		return nil, err
+	if !ok || !info.IsDir() || int(st.Uid) != os.Getuid() || int(st.Gid) != gid || info.Mode().Perm() != 0o750 {
+		return nil, fmt.Errorf("%s isn't a socket directory this made: it must be this user's, in group %s, mode 750. Give the socket a directory of its own", dir, group)
 	}
 	if info, err := os.Lstat(path); err == nil {
 		st, _ := info.Sys().(*syscall.Stat_t)
@@ -215,7 +300,7 @@ func ListenUnix(path, group string) (net.Listener, error) {
 		return nil, err
 	}
 	// The socket is made with this process's umask, which leaves the group
-	// out; these only let the group in.
+	// out. Nobody else can write the directory, so the path is the socket.
 	if err := os.Lchown(path, -1, gid); err != nil {
 		ln.Close()
 		return nil, err
@@ -224,13 +309,55 @@ func ListenUnix(path, group string) (net.Listener, error) {
 		ln.Close()
 		return nil, err
 	}
-	return ln, nil
+	return &limited{Listener: ln, slots: make(chan struct{}, maxConns), done: make(chan struct{})}, nil
 }
 
-// memberOf finds a group the current user belongs to.
+// intoGroup gives a directory this call made to the group, mode 750,
+// through the directory itself rather than a path that could be swapped.
+func intoGroup(dir string, gid int) error {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Chown(-1, gid); err != nil {
+		return err
+	}
+	return f.Chmod(0o750)
+}
+
+// safeAncestors refuses a directory that someone other than this user or
+// root could change the meaning of: one they own, or one they may write
+// that isn't sticky.
+func safeAncestors(dir string) error {
+	for p := dir; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("can't read who owns %s", p)
+		}
+		owner := int(st.Uid) == 0 || int(st.Uid) == os.Getuid()
+		openToOthers := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSticky == 0
+		if !owner || openToOthers {
+			return fmt.Errorf("%s could be changed by another user, so a socket under it could be replaced", p)
+		}
+		if filepath.Dir(p) == p {
+			return nil
+		}
+	}
+}
+
+// memberOf finds a group the current user belongs to, refusing one every
+// user is in.
 func memberOf(group string) (int, error) {
 	if group == "" {
 		return 0, errors.New("a worker socket needs the group its worker runs in")
+	}
+	if slices.Contains(broadGroups, strings.ToLower(group)) {
+		return 0, fmt.Errorf("group %s holds other users too; make a group just for the two", group)
 	}
 	g, err := user.LookupGroup(group)
 	if err != nil {
@@ -247,7 +374,69 @@ func memberOf(group string) (int, error) {
 	if !slices.Contains(ids, g.Gid) {
 		return 0, fmt.Errorf("%s isn't in group %s", me.Username, group)
 	}
+	if g.Gid == me.Gid {
+		return 0, fmt.Errorf("group %s is %s's own primary group; make a group just for the two", group, me.Username)
+	}
 	return strconv.Atoi(g.Gid)
+}
+
+// limited holds at most cap(slots) connections open at once; past that, a
+// new one waits to be accepted.
+type limited struct {
+	net.Listener
+	slots chan struct{}
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *limited) Accept() (net.Conn, error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.slots
+		return nil, err
+	}
+	return &slotConn{Conn: c, free: func() { <-l.slots }}, nil
+}
+
+func (l *limited) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.Listener.Close()
+}
+
+type slotConn struct {
+	net.Conn
+	once sync.Once
+	free func()
+}
+
+func (c *slotConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.free)
+	return err
+}
+
+// StatusError is the orchestrator's answer when it isn't OK. Asking again
+// doesn't change a 4xx answer, unlike a lost connection.
+type StatusError struct {
+	Code int
+	Msg  string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("the orchestrator: %d: %s", e.Code, e.Msg) }
+
+// Refused reports whether the orchestrator turned the request down, rather
+// than failing to answer it.
+func (e *StatusError) Refused() bool { return e.Code >= 400 && e.Code < 500 }
+
+// Refused reports whether err is the orchestrator turning a request down.
+func Refused(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Refused()
 }
 
 // Remote is the queue at the other end of the orchestrator's socket.
@@ -260,9 +449,11 @@ func (q Remote) client() *http.Client {
 	if q.HTTP != nil {
 		return q.HTTP
 	}
+	// One connection per request, closed after it: the socket serves only
+	// a few at once, and an idle one would hold a slot.
 	return &http.Client{
 		Timeout: 5 * time.Minute,
-		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", q.Socket)
 		}},
@@ -297,7 +488,7 @@ func (q Remote) call(path string, body, out any) (ok bool, err error) {
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		return false, fmt.Errorf("the orchestrator: %d: %s", resp.StatusCode, msg)
+		return false, &StatusError{Code: resp.StatusCode, Msg: msg}
 	}
 	return true, json.Unmarshal(b, out)
 }
@@ -323,20 +514,25 @@ func (q Remote) Claim() (Item, string, bool, error) {
 }
 
 // Finish hands in a report with the files publishing reads from out: the
-// result, the patch it names, and its last round's review log.
+// result, the patch it names, and its last round's review log. If they
+// can't be read, the report goes without them, as a failure, so the claim
+// still closes and the orchestrator's limits apply.
 func (q Remote) Finish(claim string, done Done, out string) error {
 	files, err := reportFiles(out)
 	if err != nil {
-		return err
+		done = Done{TaskID: done.TaskID, Outcome: task.Failed, Reason: "the worker couldn't hand over its outputs: " + err.Error(), Finished: done.Finished}
+		files = nil
 	}
-	_, err = q.call("/v1/finish", finishRequest{Claim: claim, Done: done, Files: files}, &struct {
+	_, err = q.call("/v1/finish/"+claim, finishRequest{Done: done, Files: files}, &struct {
 		OK bool `json:"ok"`
 	}{})
 	return err
 }
 
 // reportFiles reads the files a report brings from a task's output
-// directory. None may be a link, or lead out of the directory.
+// directory, as regular files and from within the directory. That is
+// hygiene, not a boundary: the worker's user owns the directory and could
+// write anything there, which is why the orchestrator trusts none of it.
 func reportFiles(out string) ([]File, error) {
 	if out == "" {
 		return nil, nil // a task too malformed to have outputs
