@@ -13,7 +13,14 @@
   handoff. The owner's review or `retry` starts the count again.
 * **Correction**: [store](/modules/store.md) said a record held the tokens
   spent, but nothing ever filled its `tokens` field. It does now.
-
+* **Update**: [Machine setup](/tooling/machine-setup.md) says where GitHub
+  keeps an App's private key now, on its Credentials tab rather than General,
+  along with its Client ID and how to install it.
+* **Update**: [Conformance](/tooling/okf-conformance.md)'s check of the root
+  AGENTS.md now resolves its every relative link, including the new
+  `ROADMAP.md`, where the build's status lives outside the bundle, and
+  refuses one that leaves the repo. Both link checks now also read links
+  with titles and reference definitions, and ignore a link's query.
 * **Update**: [task](/modules/task.md), [run](/workflows/run.md),
   [repoconfig](/modules/repoconfig.md) and
   [orchestrate](/workflows/orchestrate.md), for per-task budgets.
