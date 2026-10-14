@@ -6,7 +6,7 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:02:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:46:00Z }
 ---
 
 # How work flows
@@ -51,7 +51,10 @@ flowchart TD
      cap;
    - when a round needs a person, or the agent declines a thread;
    - when a round fails 3 times on one head;
-   - or when the pull request has more threads than the resolver reads.
+   - when the pull request has more threads than the resolver reads;
+   - or when the orchestrator's own steps on it keep failing: publishing,
+     or acting on its review, 10 times in a row, or reading it for a day
+     ([orchestrate](/workflows/orchestrate.md)).
 
    The owner's next review starts rounds again.
 5. **The end.** Once the pull request is merged or closed, its record ends,
