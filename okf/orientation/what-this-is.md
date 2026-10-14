@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:50:08Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:46:00Z }
 ---
 
 # What this is
@@ -23,8 +23,8 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 | Part | Job | Where |
 |---|---|---|
 | Worker | Clone the repo, let `agy` edit, run the checks and the review, feed failures back, and package the result | [run](/workflows/run.md) |
-| Publisher | Put a verified change on GitHub as the App: push, open the pull request, answer threads, hand off | [publish](/workflows/publish.md) |
-| Resolver | Decide when review threads start a fix round, and plan it as a task | [resolve](/workflows/resolve.md) |
+| Publisher | Put a verified change on GitHub as the App: push, open the pull request as a draft, or ready and asking for review where the repository can't have drafts, answer threads, hand off | [publish](/workflows/publish.md) |
+| Resolver | Ask CodeRabbit to review each head of a draft, make it ready for the owner once CodeRabbit has had its say, and decide when review threads start a fix round, planned as a task | [resolve](/workflows/resolve.md) |
 | Orchestrator | Find work in GitHub Issues and Jira, hand it to the worker, publish it, link it on the ticket, and run review rounds to the end | [orchestrate](/workflows/orchestrate.md) |
 
 ## Principles
@@ -55,8 +55,9 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 
 ## How it is driven
 
-The orchestrator polls the ticket sources and drives everything else through
-a queue that the worker serves, as two processes:
+The orchestrator polls the ticket sources and drives everything else. The
+worker takes tasks from the orchestrator's queue and runs them. They are two
+processes ([How work flows](/orientation/how-work-flows.md)):
 
 ```sh
 go build -o bin/ ./cmd/...
@@ -80,5 +81,6 @@ Each command also runs by hand, with a hand-written [task](/modules/task.md):
 
 With models configured, the orchestrator triages and plans each ticket on
 ADK agents, and waits for the owner's approval of the plan before the agent
-starts ([orchestrate](/workflows/orchestrate.md)). Webhooks and cloud hosting
-are designed in [Target architecture](/orientation/target-architecture.md).
+starts ([orchestrate](/workflows/orchestrate.md)). Signed GitHub and Jira
+webhooks can start a pass sooner ([intake](/modules/intake.md)). Cloud
+hosting is designed in [Target architecture](/orientation/target-architecture.md).

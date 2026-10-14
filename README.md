@@ -8,8 +8,9 @@ repos.
 - **What it delivers:** a pull request authored by a GitHub App. It opens as
   a draft, asks CodeRabbit to review it, and goes ready for the owner's
   review once CodeRabbit has had its say. Review threads on it become fix
-  rounds, up to a cap, and then go to a person. Each run, and each ticket
-  over all its runs, has a budget of tokens, CodeRabbit reviews and time.
+  rounds, up to a cap, and then go to a person. Each run has a budget of
+  tokens, CodeRabbit reviews and time, and each ticket a cap on the tokens
+  and reviews of all its runs.
 
 Target repos stay unchanged. Everything the framework knows about a repo lives
 here, in `config/repos/`.
