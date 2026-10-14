@@ -2,6 +2,19 @@
 
 ## 2026-10-14
 
+* **Correction**: [What this is](/orientation/what-this-is.md) and
+  [Target architecture](/orientation/target-architecture.md) still called
+  webhooks, and a budget per task, design ahead of the code, though both have
+  shipped. What this is also had the worker serving a queue, which the
+  orchestrator keeps, and left drafts out of the publisher's and the
+  resolver's jobs. Found by a review of the whole system.
+* **Update**: [How work flows](/orientation/how-work-flows.md), rewritten for
+  the system as it is: the orchestrator and the worker joined by the queue, a
+  pull request's life from draft to handoff, the records each side keeps,
+  and the tokens each step mints. It described only the hand-run commands
+  joined by files, and its resolve row left out the Contents write that
+  readying a draft needs.
+
 * **Update**: [proc](/modules/proc.md) says `Group` needs a command from
   `exec.CommandContext`, as every caller's is, and that its promises now
   have tests of their own, where before only its callers' tests touched it.

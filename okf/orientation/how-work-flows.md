@@ -1,65 +1,120 @@
 ---
 type: Architecture
 title: How work flows
-description: How a task becomes a pull request and review becomes fix rounds, the files passed between the commands, and the trust boundary each command sits behind.
+description: How a ticket becomes a pull request and review becomes fix rounds, the files and records passed between the orchestrator and the worker, and the trust boundary each sits behind.
 tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:50:00Z }
 ---
 
 # How work flows
 
-Three commands, joined by files on disk. Each command trusts nothing the one
-before it wrote.
+Two processes share the work. The **orchestrator** finds tickets, holds the
+GitHub App's key and does everything on GitHub, and never runs agent code.
+The **worker** runs the agent, the repo's checks and the CodeRabbit CLI, and
+holds no token or key. Tasks reach the worker through a queue and come back
+as reports, with the files publishing reads. Neither trusts what the other
+wrote ([orchestrate](/workflows/orchestrate.md)).
 
 ```mermaid
 flowchart TD
-    T[task file] --> RUN["run<br/>clone, agy edits, checks, CodeRabbit"]
-    RUN -->|ready_for_pr| OUT[(result.json + change.patch)]
-    RUN -->|needs_human or failed| STOP[a person decides]
-    OUT --> PUB["publish<br/>re-verify, push as the App, open the PR"]
-    PUB --> PR[pull request on agy/KEY]
-    PR --> REV[owner and CodeRabbit review]
-    REV --> RES["resolve<br/>decide, plan a fix round"]
-    RES -->|unanswered threads| RT[resolve task file]
-    RT --> RUN
-    OUT -->|resolve task| PUB2["publish<br/>push the fix, reply Fixed in sha"]
-    PUB2 --> PR
-    RES -->|cap, disagreement or repeated failure| HO["handoff<br/>needs-human label, assigned to the owner"]
+    TK["ticket, assigned to the owner and labeled AGY"] --> ORCH["orchestrator: triage, plan,<br/>the owner's approval when needed"]
+    ORCH -->|task| Q[(queue)]
+    Q --> RUN["worker: run<br/>clone, agy edits, checks, CodeRabbit CLI"]
+    RUN -->|a new task that needs a person, or failed 3 times| NOTE[a note on the ticket]
+    RUN -->|ready_for_pr| PUB["orchestrator: publish<br/>re-verify, push as the App"]
+    PUB --> PR["pull request on agy/KEY,<br/>a draft until CodeRabbit has had its say"]
+    PR --> RES["orchestrator: resolve, every pass<br/>ask CodeRabbit, make ready, plan a round"]
+    RES -->|threads to fix| Q
+    RES -->|a cap, a declined thread or repeated failure| HO["handoff: needs-human,<br/>assigned to the owner"]
 ```
 
-## The files
+## A pull request's life
+
+1. **A draft.** Publishing opens the pull request as a draft, or ready where
+   the repository can't have drafts ([publish](/workflows/publish.md)).
+   CodeRabbit skips pull requests a bot opened unless asked, so the
+   orchestrator asks it once per head, with `@coderabbitai review`.
+2. **Ready for review.** Once CodeRabbit has reviewed the head and nothing
+   is left to fix, or 30 minutes pass without a review, the draft goes ready
+   and the owner is asked to review it.
+3. **Fix rounds.** Unresolved threads from the owner or CodeRabbit become a
+   fix round: a resolve task, through the queue, which the worker runs on
+   the pull request's branch with the same checks. Publishing pushes the fix
+   and answers each fixed thread with its commit
+   ([resolve](/workflows/resolve.md)).
+4. **A handoff.** The pull request goes to the owner, labeled `needs-human`,
+   assigned to them, and with a comment that says why. That happens:
+   - at 3 rounds since the owner's last review, or at the ticket's spend
+     cap;
+   - when a round needs a person, or the agent declines a thread;
+   - when a round fails 3 times on one head;
+   - or when the pull request has more threads than the resolver reads.
+
+   The owner's next review starts rounds again.
+5. **The end.** Once the pull request is merged or closed, its record ends,
+   and the ticket never starts again.
+
+## The files and records
 
 | File | Written by | Read by | Holds |
 |---|---|---|---|
-| task JSON | a person, or `resolve` into `~/.agy-sdlc/state/tasks/` | `run`, `publish` | the [task](/modules/task.md): repo, base branch, ticket text, budget, and for a fix round the pull request and its threads |
-| `result.json` | `run` | `publish`, `resolve` | the outcome, the reason, every round's checks and review, tokens, and for a fix round which threads were fixed |
-| `change.patch` | `run` | `publish` | the binary diff of the verified change against its parent commit |
-| the publish record | `publish`, in its own state | `publish` | what was pushed and opened, and which steps failed, so a retry redoes only those |
-| `<task>.attempts.json` | `resolve` | `resolve` | how often a fix round has failed on one commit |
+| the task | the orchestrator, into the queue, or `resolve` into a task file; or a person | the worker | the [task](/modules/task.md): repo, base branch, ticket text, plan, budget, and for a fix round the pull request and its threads |
+| the report | the worker, into the queue | the orchestrator | the task, the outcome and the reason, which move only the record waiting for them |
+| `result.json` | the worker | the orchestrator, publishing and resolve | the outcome, the reason, every round's checks and review, the tokens and reviews used, and for a fix round which threads were fixed |
+| `change.patch` | the worker | publishing | the binary diff of the verified change against its parent commit |
+| the task table | the orchestrator | the orchestrator | a [record](/modules/store.md) per ticket: its state and history, its pull request, its spend, and the messages waiting to be posted |
+| the publish record | publishing | publishing | which run's result it publishes, what was pushed and opened, and which steps failed, so a retry redoes only those |
+| `prs/<repo>-<N>.json` | resolve | resolve | when it first saw the pull request's head, when it asked CodeRabbit about it, and a handoff it hasn't finished |
+| `<task>.attempts.json` | resolve | resolve | how often a fix round has failed on one commit |
 
-Checkouts live under the **work root**, `~/.agy-sdlc/work/<task>`, the only
-place `agy` may write. Git directories and every file above live under the
-**state root**, `~/.agy-sdlc/state`, out of the agent's reach
-([run](/workflows/run.md) has the layout).
+Where they live:
+- **The worker's checkouts** are under the **work root**,
+  `~/.agy-sdlc/work/<task>`, the only place `agy` may write.
+- **Its git directories and outputs** are under the **state root**,
+  `~/.agy-sdlc/state`, out of the agent's reach ([run](/workflows/run.md)).
+- **The queue** is `~/.agy-sdlc/queue`. When the worker runs as its own
+  user, the queue stays the orchestrator's: the worker claims tasks and
+  hands in reports, with the outputs publishing reads, through a Unix socket
+  the orchestrator serves ([queue](/modules/queue.md)).
+- **Everything else** is in the orchestrator's own state,
+  `~/.agy-sdlc/orchestrator`: the table, the publish records, the planned
+  rounds, `prs/` and the locks.
 
 ## Trust boundaries
 
-| Command | Runs agent-written code | Holds | Trusts |
+| Process | Runs agent-written code | Holds | Trusts |
 |---|---|---|---|
-| `run` | yes: the agent itself, the repo's setup and checks | no token and no key; it refuses to start as a user that can read the App key, unless `--shared-user` says this is a pilot | nothing the agent says; it reads the working tree |
-| `publish` | no | a one-hour installation token for one repo, minted from the App key | nothing in `run`'s output: it re-checks the parent commit, the patch and every text it posts |
-| `resolve` | no | a read token, and write tokens for labels and handoffs | only threads the owner or CodeRabbit started; the pull request's own commits for the round count |
+| the worker: `agy-worker serve`, or `run` by hand | yes: the agent itself, the repo's setup and checks | no token and no key; it refuses to start as a user that can read the App key, unless `--shared-user` says this is a pilot | nothing the agent says; it reads the working tree |
+| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | no | the App key, from which it mints one-hour installation tokens for one repo, each with only what its step needs | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started |
 
-*Why the split:* `run` executes code the agent wrote, as its own user and
-with network access, and a process it starts can outlive it. On the same user
-as the App key, that code could read the key. So `run` belongs to a user that
-can't, and `publish` and `resolve`, which need the key, never run agent code
-([Security](/standards/security.md)).
+The tokens it mints:
+- **Publishing:** Contents, Pull requests and Issues write: to push, open
+  the pull request, reply and label.
+- **Reading a review:** Contents, Pull requests and Issues read.
+- **Acting on a review:** Pull requests and Issues write, for labels,
+  comments and review requests.
+- **Readying a draft:** Contents and Pull requests write, since GitHub won't
+  mark a pull request ready for an App without Contents write.
 
-## Exit codes
+*Why the split:* the worker executes code the agent wrote, as its own user
+and with network access, and a process it starts can outlive it. On the same
+user as the App key, that code could read the key. So the worker belongs to
+a user that can't, and the orchestrator, which needs the key, never runs
+agent code ([Security](/standards/security.md)). On a single-user pilot both
+run as the owner, which `--shared-user` acknowledges.
 
-Every command exits `0` when done: ready for a pull request, published, or
-nothing to do. It exits `2` when a person is needed, and `1` when it failed.
+## By hand
+
+Each step also runs as a command of its own, joined by the same files:
+
+```sh
+agy-worker run --task FILE                # as the worker's user
+agy-worker publish --task FILE            # needs the App key
+agy-worker resolve --repo NAME --pr N     # plans a round into <state>/tasks/
+```
+
+They exit `0` when done: ready for a pull request, published, or nothing to
+do. They exit `2` when a person is needed, and `1` when they failed.
