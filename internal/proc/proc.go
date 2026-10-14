@@ -13,7 +13,9 @@ import (
 
 // Group puts cmd in its own process group and kills the whole group when
 // cmd's context is done. waitDelay bounds how long Wait lingers on pipes a
-// child kept open after the context ended.
+// child kept open after the context ended. cmd must come from
+// exec.CommandContext: exec refuses to start one with a kill of its own
+// otherwise.
 func Group(cmd *exec.Cmd, waitDelay time.Duration) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd) }
