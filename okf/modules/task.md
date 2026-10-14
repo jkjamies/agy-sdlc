@@ -7,15 +7,15 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T16:47:00Z }
 ---
 
 # task
 
-`internal/task` defines what goes into the worker and what comes out. A
-person writes the task today ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/examples/tasks));
-[resolve](/workflows/resolve.md) writes resolve tasks, and the orchestrator
-will write the rest.
+`internal/task` defines what goes into the worker and what comes out. The
+[orchestrator](/workflows/orchestrate.md) writes new tasks,
+[resolve](/workflows/resolve.md) writes fix rounds, and a person can write
+one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/examples/tasks)).
 
 ## The task
 
@@ -55,6 +55,11 @@ will write the rest.
 - **`plan`:** optional, at most 8,000 bytes. The orchestrator's planning
   model wrote it from the ticket, so it is untrusted like the ticket, and the
   brief fences it as a suggestion.
+- **`issued`:** when the orchestrator, or the resolver, made this run of the
+  task. A task's ID runs again, as after a retry, so
+  [publishing](/workflows/publish.md) keeps its record for one run, by this
+  time, which nothing the worker writes can change. A hand-written task may
+  leave it out.
 
 `Budget.Validate` checks the budget's ranges, for a task and for a
 [repo config](/modules/repoconfig.md)'s budget alike. They bound a run: a run

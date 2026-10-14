@@ -354,6 +354,20 @@ func TestAForgedRecordStopsPublishing(t *testing.T) {
 	}
 }
 
+func TestARecordThatDoesntParseSaysNothing(t *testing.T) {
+	dirs := dirsFor(t)
+	tk := task.Task{ID: "KW-1", Kind: task.KindNew, Ticket: task.Ticket{Key: "KW-1"}}
+	os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700)
+	// The pull request parses before the commit fails to.
+	if err := os.WriteFile(dirs.record(tk.ID), []byte(`{"pr": 5, "commit": 123}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Publish(context.Background(), app.Config{}, tk, repoconfig.Config{CloneURL: "git@github.com:o/r.git"}, dirs)
+	if err == nil || p.PR != 0 {
+		t.Fatalf("Publish() = %+v, %v; the orchestrator takes a pull request from what comes back", p, err)
+	}
+}
+
 func TestWritesDontFollowAPlantedLink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(t.TempDir(), "elsewhere.json")

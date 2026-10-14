@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
@@ -59,6 +60,8 @@ var ErrAlreadyPublished = errors.New("already published")
 // that haven't happened; once all have, it refuses to publish again. Each
 // step is a field of its own, so a crash between two steps leaves a record
 // that says exactly what's missing.
+//
+// A record is for one run of its task, the one issued at Issued.
 type Published struct {
 	PR     int      `json:"pr,omitempty"`
 	URL    string   `json:"url,omitempty"`
@@ -74,6 +77,9 @@ type Published struct {
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
 	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
 	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
+	// Issued names the run this publishes, by when its task was issued:
+	// zero in a record from before records named their run.
+	Issued time.Time `json:"issued,omitzero"`
 }
 
 // Publish puts a task's result on GitHub as the App. A verified change is
@@ -100,6 +106,17 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	if err != nil {
 		return p, err
 	}
+	// A record is for one run of its task, named by when the task was
+	// issued, which only the orchestrator and the resolver set. So another
+	// run starts it over, done or not, before anything in it counts: one
+	// the owner retried, or a fix round planned again under the same ID
+	// after a handoff that pushed nothing. What an earlier run did is not
+	// this run's. If its branch is still on GitHub, this run's push fails
+	// and names it. A record from before records named their run is taken
+	// as this run's, as it was then.
+	if !p.Issued.IsZero() && !p.Issued.Equal(t.Issued) {
+		p = Published{}
+	}
 	// The record is the publisher's own, but it decides what is pushed,
 	// opened and replied, so it must still say only what this publisher
 	// could have written for this task.
@@ -109,12 +126,13 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	if p.done(t) {
 		return p, fmt.Errorf("%s was %w; see %s", t.ID, ErrAlreadyPublished, marker)
 	}
-	p.Problems = nil
+	p.Issued, p.Problems = t.Issued, nil
 
 	res, err := readResult(out, t)
 	if err != nil {
 		return p, err
 	}
+
 	s, err := app.NewSession(ac, owner, repo)
 	if err != nil {
 		return p, err
@@ -370,6 +388,8 @@ func reviewFindings(out string, res task.Result) ([]coderabbit.Finding, error) {
 	return coderabbit.Parse(raw).Findings, nil
 }
 
+// readPublished reads the record at path. One that doesn't parse says
+// nothing: what json fills in before the error was never checked.
 func readPublished(path string) (Published, error) {
 	var p Published
 	b, err := os.ReadFile(path)
@@ -379,7 +399,10 @@ func readPublished(path string) (Published, error) {
 	if err != nil {
 		return p, err
 	}
-	return p, json.Unmarshal(b, &p)
+	if err := json.Unmarshal(b, &p); err != nil {
+		return Published{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return p, nil
 }
 
 // done reports whether every step of publishing t has happened: a handoff

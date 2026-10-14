@@ -19,7 +19,9 @@ updates this file.
 | 3c-3 | Per-run caps on tokens and CodeRabbit reviews | `23421d0` |
 | 3c, drafts | The agent's pull requests open as drafts, ask CodeRabbit to review each head, and go ready once it has had its say | `4b486c7` |
 | 3c-4 | A spend cap per ticket, over all its runs: retries and every fix round of its pull request | `4468bab` |
-| 3c-5 | A wall-clock cap per run | #6 |
+| 3c-5 | A wall-clock cap per run | `bc6f62a` |
+| 3c-6 | A pull request that can't be read for a day goes to a person | `3c12163` |
+| 3c, review | Fixes from a review of the whole system: a limit on the clone, a publish record bound to one run, and a pull request a failing publish opened kept on its ticket | #9 |
 
 ## In review
 
@@ -48,6 +50,9 @@ Nothing else. A step merges on green CI and a clean CodeRabbit CLI review.
 - On CodeRabbit's Free plan its GitHub reviews of private repositories are
   summaries without threads. The CLI review before each push is the one that
   can block a change.
+- A record waiting on a pull request that GitHub no longer shows, as when
+  its repository is deleted or the App loses access to it, fails on every
+  pass, and nobody is told.
 - Enterprise cutover: an org-owned App, a company GCP project, agy through
   Gemini Enterprise, CodeRabbit seats, Jira automation and the mobile
   toolchain.

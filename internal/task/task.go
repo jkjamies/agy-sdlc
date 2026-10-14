@@ -34,6 +34,11 @@ type Task struct {
 	Budget Budget `json:"budget"`
 	// PR is the pull request a resolve task fixes. New tasks have none.
 	PR *PullRequest `json:"pr,omitempty"`
+	// Issued is when the orchestrator, or the resolver, made this run of the
+	// task. A task's ID is run again, as by a retry, so publishing keeps its
+	// record for one run, by this time, which nothing the worker writes can
+	// change. A hand-written task may leave it out.
+	Issued time.Time `json:"issued,omitzero"`
 }
 
 // PullRequest is the pull request a resolve task fixes, as it stood when its
