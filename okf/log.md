@@ -25,12 +25,19 @@
     review it missed.
   - CodeRabbit is picked out of `review_bots` by name. Only its bot's own
     comments count, and its summary is its first.
+  - CodeRabbit skips the App's pull requests as a bot's, so the App asks it,
+    with `@coderabbitai review`, once for each head of a draft, and the wait
+    counts from the request. [Security](/standards/security.md) names that
+    fixed comment as the one command the App gives a bot.
 * **Correction**: the first version of those concepts said a CodeRabbit
   summary edited after the head's commit date was a review of it. Whoever
   made the commit set that date, and CodeRabbit edits its summary when a
   review starts and when it is rate-limited, too. They also said a draft went
   ready at the cap, when no other handoff readied one, and that the App needed
   no extra permission to ready a draft, which no live pull request has tested.
+  [Machine setup](/tooling/machine-setup.md) said CodeRabbit's dashboard could
+  allow reviews of pull requests opened by bots; no setting in its schema
+  does.
 
 ## 2026-10-13
 

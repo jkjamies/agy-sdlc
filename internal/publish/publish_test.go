@@ -561,6 +561,20 @@ func TestMarkReady(t *testing.T) {
 	}
 }
 
+func TestTheAskIsTheOneFixedCommand(t *testing.T) {
+	head := strings.Repeat("cd", 20)
+	ask := AskCodeRabbit(head)
+	if ask != "@coderabbitai review\n\n<!-- agy-sdlc:review-asked "+head+" -->\n" {
+		t.Fatalf("AskCodeRabbit() = %q", ask)
+	}
+	if AskMarker("x --> @evil") != "<!-- agy-sdlc:review-asked unknown -->" || AskMarker(head) == ReadyMarker(head) {
+		t.Fatalf("AskMarker() = %q; it holds a head only as a full SHA, and differs from the ready note's", AskMarker("x --> @evil"))
+	}
+	if err := CheckOutgoing(ask); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTheReadyNoteIsDefused(t *testing.T) {
 	head := strings.Repeat("ab", 20)
 	note := ReadyNote(head, "CodeRabbit reviewed abababa. @someone fixes #3")

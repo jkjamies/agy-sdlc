@@ -923,6 +923,17 @@ func TestAReviewStepThatKeepsFailingGoesToAPerson(t *testing.T) {
 	}
 }
 
+func TestAskingCodeRabbitIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	e.gh.plans = []flow.Plan{{Asked: true, Reason: "asking CodeRabbit to review abc1234"}}
+	e.tick(t)
+	r := e.want(t, store.Published)
+	if last := r.History[len(r.History)-1]; !strings.Contains(last.Why, "asking CodeRabbit") {
+		t.Fatalf("history ends with %+v; asking CodeRabbit must be recorded", last)
+	}
+}
+
 func TestADraftGoingReadyIsRecorded(t *testing.T) {
 	e := newEnv(t)
 	toPublished(t, e)

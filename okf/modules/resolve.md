@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
 ---
 
 # resolve package
@@ -78,6 +78,10 @@ again.
   summary is never read for one.
 - **How long:** `HeadSeen`, `Grace` and `Now`. A zero `HeadSeen`, or one
   after `Now`, waits.
+- **Asking:** with `AskReview`, a draft whose head CodeRabbit hasn't
+  reviewed gets `Decision.Ask` until the bot's request tagged `AskMarker` is
+  on the pull request. The wait then counts from the later of `HeadSeen` and
+  that request.
 - **Once per head:** `Decision.Noted` says the bot already posted the note
   tagged `ReadyMarker`, on a try that failed after it.
 - **What the fetch adds:** the node ID and draft state; `WasReady`, from the

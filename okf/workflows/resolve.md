@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
 ---
 
 # resolve
@@ -69,11 +69,17 @@ review it until then:
   A summary that doesn't name the head, as while a review is in progress or
   after one failed, is no review. Nor is the commit range in its
   rate-limit notice, which names the commits it would have reviewed.
-- **Skipped:** CodeRabbit's summary says it skipped the pull request. It
-  goes ready at once.
-- **No review in time:** rate-limited, or nothing about the head, for 30
-  minutes from when the resolver first saw the head. That time is its own,
-  since no date on a commit says when it was pushed. It goes ready.
+- **Asked:** CodeRabbit skips pull requests opened by bots ("Bot user
+  detected") unless asked, and no setting changes that. So for each head of
+  the agent's draft the App asks once, with the fixed comment
+  `@coderabbitai review`, tagged with the head, and waits for that review.
+  A skip from before it asked is no review. Whether CodeRabbit takes the
+  request from a bot is untested; if it doesn't, the draft goes ready when
+  the wait runs out.
+- **No review in time:** rate-limited, skipped, or nothing about the head,
+  for 30 minutes from the later of when the resolver first saw the head and
+  when it asked. The first time is its own, since no date on a commit says
+  when it was pushed. It goes ready.
 - **Made a draft again:** a pull request that has been ready before is a
   draft by someone's choice. The resolver leaves it alone.
 - **Going ready:**
@@ -91,7 +97,8 @@ review it until then:
   readied doesn't hold the handoff back: the comment says so.
 
 CodeRabbit is `coderabbitai[bot]` in the App config's `review_bots`, wherever
-it is listed. Without it, a draft goes ready once nothing is left to fix.
+it is listed. Without it, nobody is asked, and a draft goes ready once
+nothing is left to fix.
 Only its bot's own comments count, and its summary is its first comment
 that starts with the summary marker, so a later reply can't stand in for it.
 

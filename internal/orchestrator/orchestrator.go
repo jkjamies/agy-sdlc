@@ -529,8 +529,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			return errors.Join(linkErr, o.dispatch(rec, store.Fixing, fmt.Sprintf("fix round %d: %s", plan.Task.PR.Round, plan.Reason)))
 		case plan.HandedOff && rec.State != store.Waiting:
 			rec.Move(store.Waiting, plan.Reason, now)
-		case plan.Promoted:
-			// The draft is ready for review, and the owner asked.
+		case plan.Promoted, plan.Asked:
+			// The draft is ready for review, and the owner asked; or
+			// CodeRabbit was asked to review it.
 			rec.Move(rec.State, plan.Reason, now)
 		}
 		return linkErr

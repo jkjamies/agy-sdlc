@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
 ---
 
 # flow
@@ -18,7 +18,7 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
 | Function | Does | Described in |
 |---|---|---|
 | `Publish(ctx, appConfig, task, repoConfig, dirs)` | puts a result on GitHub, step by step, recording each step in the publisher's own state. A finished record returns `ErrAlreadyPublished` along with itself, which the orchestrator takes as success after a crash | [publish](/workflows/publish.md) |
-| `PlanRound(ctx, appConfig, repoConfig, dirs, number)` | decides on a pull request's review, and writes a fix round's task file, hands the pull request off, or makes a draft ready and asks the owner to review it. It records when it first saw each head. It returns a `Plan` with the decision, the task, `HandedOff` or `Promoted`, and the reason | [resolve](/workflows/resolve.md) |
+| `PlanRound(ctx, appConfig, repoConfig, dirs, number)` | decides on a pull request's review, and writes a fix round's task file, hands the pull request off, or makes a draft ready and asks the owner to review it, or asks CodeRabbit to review a draft's head. It records when it first saw each head. It returns a `Plan` with the decision, the task, `HandedOff`, `Promoted` or `Asked`, and the reason | [resolve](/workflows/resolve.md) |
 | `State(ctx, appConfig, repoConfig, number)` | whether a pull request is open, merged or closed | |
 | `HandOff(ctx, appConfig, repoConfig, number, why)` | labels a pull request for the owner, assigns it to them, takes the draft the agent opened out of draft, and says why | |
 

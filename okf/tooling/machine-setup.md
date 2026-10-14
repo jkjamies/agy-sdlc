@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
 ---
 
 # Machine setup
@@ -52,10 +52,13 @@ reviews.
 
 **Its GitHub app, on the agent's pull requests.** They open as drafts and go
 ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
-- **What it skips:** by default CodeRabbit's GitHub app doesn't review pull
-  requests opened by bots, or drafts. So it skips them, and they go ready on
-  the CLI review alone, with a note saying so. To have it review them too,
-  allow both in CodeRabbit's settings, its dashboard rather than the repo.
+- **What it skips:** CodeRabbit's GitHub app skips pull requests opened by
+  bots ("Bot user detected"), and by default drafts. No setting in its
+  configuration schema changes the first, so for each head of a draft the
+  App asks for the review itself, with `@coderabbitai review`. A request
+  overrides both skips, though whether it takes one from a bot is untested.
+  Without a review in 30 minutes, the draft goes ready on the CLI review
+  alone, with a note saying so.
 - **On the Free plan:** it writes only a summary for private repositories,
   with no threads, and its summaries say it includes one review an hour. A
   push past that gets a rate-limit notice, and the draft goes ready after

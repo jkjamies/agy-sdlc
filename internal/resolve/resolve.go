@@ -116,6 +116,11 @@ type Policy struct {
 	// ReadyMarker tags the bot's note saying why this head went ready, so a
 	// promotion retried after the note went out doesn't post it again.
 	ReadyMarker string
+	// AskReview says the bot asks the review bot to review each head of a
+	// draft, since CodeRabbit skips pull requests opened by bots on its own.
+	// AskMarker tags that request for this head, so it is made once.
+	AskReview bool
+	AskMarker string
 	// ReviewBot is the code reviewer a draft waits for: CodeRabbit, when it
 	// is among the review bots (see ReviewBotFrom). Without one, a draft
 	// goes ready as soon as nothing is left to fix.
@@ -156,6 +161,8 @@ type Decision struct {
 	Promote bool
 	Note    string
 	Noted   bool
+	// Ask asks the review bot to review the draft's head, once.
+	Ask bool
 	// Round counts fix rounds since the owner's last review, this one
 	// included. Seq numbers this round over the pull request's whole life,
 	// for its trailer and its task ID.
@@ -303,47 +310,65 @@ func promoteOrWait(pr PR, p Policy) Decision {
 		return Decision{Reason: "a draft again since it was ready, which is the owner's to undo"}
 	}
 	ready := func(reason, note string) Decision {
-		return Decision{Promote: true, Reason: reason, Note: note, Noted: posted(pr, p.Bot, p.ReadyMarker)}
+		_, noted := postedAt(pr, p.Bot, p.ReadyMarker)
+		return Decision{Promote: true, Reason: reason, Note: note, Noted: noted}
 	}
 	if p.ReviewBot == "" {
 		return ready("no review bot to wait for", "Nothing is left to fix. "+cliClean)
 	}
 	state, at := reviewOf(pr, p.ReviewBot)
-	switch state {
-	case reviewDone:
-		if !at.IsZero() && p.Now.Sub(at) < p.Settle {
-			return Decision{Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
-		}
+	askedAt, asked := postedAt(pr, p.Bot, p.AskMarker)
+	switch {
+	case state == reviewDone && !at.IsZero() && p.Now.Sub(at) < p.Settle:
+		return Decision{Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
+	case state == reviewDone:
 		return ready("CodeRabbit reviewed "+head+", and nothing is left to fix",
 			"CodeRabbit reviewed "+head+", and nothing is left to fix. "+cliClean)
-	case reviewSkipped:
+	case p.AskReview && !asked:
+		// It skips pull requests opened by bots unless asked, so ask, once
+		// for each head.
+		return Decision{Ask: true, Reason: "asking CodeRabbit to review " + head}
+	case state == reviewSkipped && !p.AskReview:
 		return ready("CodeRabbit skipped its review",
 			"CodeRabbit skipped reviewing this pull request, and its summary says why. "+cliClean)
 	}
-	// No review of the head yet, or one rate-limited for now: wait for it,
-	// from when this head was first seen, which no commit date can move.
-	if p.HeadSeen.IsZero() || p.Now.Sub(p.HeadSeen) < p.Grace {
+	// No review of the head yet, one rate-limited for now, or a skip from
+	// before it was asked: wait for it, from when this head was first seen,
+	// which no commit date can move, or from when CodeRabbit was asked, if
+	// that was later.
+	since := p.HeadSeen
+	if asked && askedAt.After(since) {
+		since = askedAt
+	}
+	if p.HeadSeen.IsZero() || p.Now.Sub(since) < p.Grace {
 		reason := "waiting for CodeRabbit's review of " + head
 		if state == reviewLimited {
 			reason += ", rate-limited for now"
 		}
 		return Decision{Reason: reason}
 	}
-	note := fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s. %s", head, p.Grace, cliClean)
-	if state == reviewLimited {
-		note = fmt.Sprintf("CodeRabbit's review of %s was rate-limited, and none came within %s. %s", head, p.Grace, cliClean)
+	wait := fmt.Sprintf("%d minutes", int(p.Grace.Minutes()))
+	note := fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s. %s", head, wait, cliClean)
+	switch {
+	case state == reviewLimited:
+		note = fmt.Sprintf("CodeRabbit's review of %s was rate-limited, and none came within %s. %s", head, wait, cliClean)
+	case p.AskReview:
+		note = fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s of being asked. %s", head, wait, cliClean)
 	}
 	return ready("no review from CodeRabbit of "+head, note)
 }
 
-// posted reports whether bot commented with marker on the pull request.
-func posted(pr PR, bot, marker string) bool {
+// postedAt reports whether bot commented with marker on the pull request,
+// and when it first did.
+func postedAt(pr PR, bot, marker string) (time.Time, bool) {
+	var first time.Time
+	found := false
 	for _, c := range pr.Comments {
-		if marker != "" && sameLogin(c.Author, bot) && strings.Contains(c.Body, marker) {
-			return true
+		if marker != "" && sameLogin(c.Author, bot) && strings.Contains(c.Body, marker) && (!found || c.CreatedAt.Before(first)) {
+			first, found = c.CreatedAt, true
 		}
 	}
-	return false
+	return first, found
 }
 
 // handOff is a Cap decision, unless the bot already handed the pull request

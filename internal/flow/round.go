@@ -37,7 +37,9 @@ type Plan struct {
 	HandedOff bool
 	// Promoted means a draft went ready for review, with the owner asked.
 	Promoted bool
-	Reason   string
+	// Asked means CodeRabbit was asked to review a draft's head.
+	Asked  bool
+	Reason string
 }
 
 // reviewGrace is how long a draft waits for CodeRabbit's review of a new
@@ -93,10 +95,13 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		Owner: ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: seen, Grace: reviewGrace, Settle: reviewSettle, Now: now,
+		AskMarker: publish.AskMarker(pr.HeadSHA),
 	}
+	// CodeRabbit skips the App's pull requests, opened by a bot, unless asked.
+	policy.AskReview = policy.ReviewBot != ""
 	d := resolve.Decide(pr, policy)
 	p.Decision, p.Reason = d, d.Reason
-	if !d.Act && !d.Cap && !d.Promote {
+	if !d.Act && !d.Cap && !d.Promote && !d.Ask {
 		return p, nil
 	}
 	// Installation tokens last an hour, so each write gets a fresh one.
@@ -113,6 +118,21 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 			return p, err
 		}
 		p.HandedOff, p.Reason = true, why
+		return p, nil
+	}
+	if d.Ask {
+		body := publish.AskCodeRabbit(pr.HeadSHA)
+		if err := publish.CheckOutgoing(body); err != nil {
+			return p, err
+		}
+		w, err := writer()
+		if err != nil {
+			return p, err
+		}
+		if err := publish.Comment(ctx, w, owner, repo, number, body); err != nil {
+			return p, err
+		}
+		p.Asked = true
 		return p, nil
 	}
 	if d.Promote {

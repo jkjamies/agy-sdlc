@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
 ---
 
 # Security
@@ -49,6 +49,9 @@ comment, or code planted by an earlier round, could aim to
   for titles too, because GitHub copies a pull request's title, and with some
   settings its description, into the merge or squash commit on the default
   branch ([publish](/modules/publish.md)).
+- The one command the App gives a bot is its own fixed `@coderabbitai
+  review`, once for each head of its own drafts
+  ([resolve](/workflows/resolve.md)). Nothing untrusted reaches that comment.
 
 ### Model answers are untrusted too
 

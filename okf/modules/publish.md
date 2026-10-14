@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
 ---
 
 # publish package
@@ -93,5 +93,7 @@ review thread.
 
 `ReadyNote(head, note)` is the comment that says why a draft went ready at
 `head`, tagged with `ReadyMarker(head)`, so a retry finds the note it posted.
-The marker holds the head only as a full SHA, and the note is defused like
-every other text the App posts.
+The note is defused like every other text the App posts.
+`AskCodeRabbit(head)` asks CodeRabbit to review a draft at `head`: the fixed
+`@coderabbitai review`, tagged with `AskMarker(head)`, the one command the App
+gives a bot. Both markers hold the head only as a full SHA.

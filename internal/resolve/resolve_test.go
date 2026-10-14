@@ -466,6 +466,46 @@ func TestTheReadyNoteGoesOutOncePerHead(t *testing.T) {
 	}
 }
 
+// askedFor is the bot's request that CodeRabbit review head, made at min.
+func askedFor(head string, min int) Comment {
+	return Comment{Author: "agy-sdlc-test", AuthorType: "Bot", CreatedAt: at(min),
+		Body: "@coderabbitai review\n\n<!-- agy-sdlc:review-asked " + head + " -->\n"}
+}
+
+func TestADraftAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
+	skipped := fixture(t, "summary-skipped.md")
+	for name, c := range map[string]struct {
+		comments     []Comment
+		now          int
+		ask, promote bool
+		note         string
+	}{
+		"not asked, skipped":            {comments: []Comment{byCodeRabbit(skipped, 1)}, now: 2, ask: true},
+		"not asked, nothing from it":    {now: 2, ask: true},
+		"asked about an older head":     {comments: []Comment{askedFor(reviewed, 2)}, now: 3, ask: true},
+		"someone else's copy of an ask": {comments: []Comment{{Author: "someone", Body: askedFor(limited, 2).Body, CreatedAt: at(2)}}, now: 3, ask: true},
+		"asked, the skip from before":   {comments: []Comment{byCodeRabbit(skipped, 1), askedFor(limited, 2)}, now: 20},
+		"asked, nothing in 30 minutes":  {comments: []Comment{byCodeRabbit(skipped, 1), askedFor(limited, 2)}, now: 32, promote: true, note: "within 30 minutes of being asked"},
+		// Asked long after the head was first seen: the wait counts from the ask.
+		"asked late": {comments: []Comment{askedFor(limited, 40)}, now: 60},
+		// CodeRabbit edits its one summary in place: the skip becomes a review.
+		"reviewed after being asked": {comments: []Comment{askedFor(limited, 2), byCodeRabbit(recentReview(limited), 5)},
+			now: 10, promote: true, note: "reviewed 8aeadfb"},
+	} {
+		pr := draftPR(limited)
+		pr.Comments = c.comments
+		p := draftPolicy(c.now)
+		p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
+		d := Decide(pr, p)
+		if d.Ask != c.ask || d.Promote != c.promote || d.Act || d.Cap {
+			t.Errorf("%s: Decide() = %+v, want Ask %v, Promote %v", name, d, c.ask, c.promote)
+		}
+		if c.promote && !strings.Contains(d.Note, c.note) {
+			t.Errorf("%s: note %q lacks %q", name, d.Note, c.note)
+		}
+	}
+}
+
 func TestWithoutCodeRabbitADraftGoesReadyAtOnce(t *testing.T) {
 	p := draftPolicy(1)
 	p.ReviewBot = ""

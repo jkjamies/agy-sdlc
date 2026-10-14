@@ -119,7 +119,7 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds and %d CodeRabbit CLI reviews (%d tokens). ",
 		codeSpan(t.ID), len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
 	if draft {
-		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, skipped it or not reviewed it in time, " +
+		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
 			"with nothing left to fix; then it goes ready for review and asks the owner for one. ")
 	} else {
 		b.WriteString("This repository can't have drafts, so it asked the owner for a review as it opened. ")
@@ -129,13 +129,26 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	return b.String()
 }
 
-// ReadyMarker tags the comment that says why a draft went ready at head,
-// so a retry finds the note it posted and doesn't post it again.
-func ReadyMarker(head string) string {
+// headMarker tags a comment the App posts once per head, so a later run
+// finds it and doesn't post it again. The head goes in only as a full SHA.
+func headMarker(kind, head string) string {
 	if !shaPattern.MatchString(head) {
 		head = "unknown"
 	}
-	return "<!-- agy-sdlc:ready " + head + " -->"
+	return "<!-- agy-sdlc:" + kind + " " + head + " -->"
+}
+
+// ReadyMarker tags the comment that says why a draft went ready at head.
+func ReadyMarker(head string) string { return headMarker("ready", head) }
+
+// AskMarker tags the comment that asked CodeRabbit to review head.
+func AskMarker(head string) string { return headMarker("review-asked", head) }
+
+// AskCodeRabbit asks CodeRabbit to review a draft at head: on its own it
+// skips pull requests opened by bots. It is the one command the App gives a
+// bot, fixed text with nothing quoted in it.
+func AskCodeRabbit(head string) string {
+	return "@coderabbitai review\n\n" + AskMarker(head) + "\n"
 }
 
 // ReadyNote says why a draft is ready for review at head now. note is the

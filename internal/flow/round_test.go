@@ -164,6 +164,21 @@ func skipSummary() map[string]any {
 		"createdAt": "2026-10-13T12:01:00Z", "updatedAt": "2026-10-13T12:01:00Z"}
 }
 
+// reviewedSummary is CodeRabbit's summary after it reviewed sha, long ago.
+func reviewedSummary() map[string]any {
+	return map[string]any{"databaseId": 9, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"},
+		"body": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- recent_review_start -->\n" +
+			"Reviewing files that changed from the base of the PR and between 059e0a04e291ccd8917489a6fc3ef9ec6c647a0e and " + sha + ".\n" +
+			"<!-- recent_review_end -->\n",
+		"createdAt": "2026-10-13T12:01:00Z", "updatedAt": "2026-10-13T12:05:00Z"}
+}
+
+// askComment is the App's request, long ago, that CodeRabbit review sha.
+func askComment() map[string]any {
+	return map[string]any{"databaseId": 10, "author": map[string]any{"login": "agy-sdlc-test", "__typename": "Bot"},
+		"body": publish.AskCodeRabbit(sha), "createdAt": "2026-10-13T12:02:00Z", "updatedAt": "2026-10-13T12:02:00Z"}
+}
+
 // planOn sets up the App against f and returns PlanRound for #7.
 func planOn(t *testing.T, f *fakeGitHub, bots ...string) (func() (Plan, error), Dirs) {
 	t.Helper()
@@ -246,8 +261,8 @@ func TestARecordFromBeforeDraftsAsksForReview(t *testing.T) {
 	}
 }
 
-func TestADraftCodeRabbitSkippedGoesReady(t *testing.T) {
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary())}
+func TestADraftCodeRabbitReviewedGoesReady(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary())}
 	plan, _ := planOn(t, f)
 	p, err := plan()
 	if err != nil || !p.Promoted || p.Task != nil || p.HandedOff {
@@ -257,13 +272,34 @@ func TestADraftCodeRabbitSkippedGoesReady(t *testing.T) {
 	if got := strings.Join(f.writes(), "|"); got != want {
 		t.Fatalf("writes = %v, want %v: the owner is asked and told why before the draft goes ready, last", got, want)
 	}
-	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.ReadyMarker(sha)) || !strings.Contains(notes[0], "skipped") {
+	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.ReadyMarker(sha)) || !strings.Contains(notes[0], "reviewed 0123456") {
 		t.Fatalf("notes = %q", notes)
 	}
 }
 
+func TestADraftAsksCodeRabbitToReviewItsHeadOnce(t *testing.T) {
+	// CodeRabbit skipped it, as it does pull requests opened by bots.
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary())}
+	plan, _ := planOn(t, f)
+	p, err := plan()
+	if err != nil || !p.Asked || p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	asks := f.commentBodies()
+	if len(asks) != 1 || !strings.HasPrefix(asks[0], "@coderabbitai review\n") || !strings.Contains(asks[0], publish.AskMarker(sha)) {
+		t.Fatalf("comments = %q; it asks CodeRabbit, tagged with the head", asks)
+	}
+	// The next pass finds the request and waits for the review.
+	if p, err := plan(); err != nil || p.Asked || p.Promoted || !strings.Contains(p.Reason, "waiting") {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if n := len(f.commentBodies()); n != 1 {
+		t.Fatalf("%d comments; a head is asked about once", n)
+	}
+}
+
 func TestADraftThatFailedToGoReadyIsNotNotedTwice(t *testing.T) {
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), failOn: " ready"}
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), failOn: " ready"}
 	plan, _ := planOn(t, f)
 	if _, err := plan(); err == nil {
 		t.Fatal("a draft that didn't go ready must be reported")
@@ -278,7 +314,7 @@ func TestADraftThatFailedToGoReadyIsNotNotedTwice(t *testing.T) {
 }
 
 func TestADraftWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
-	f := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(askComment())}
 	plan, dirs := planOn(t, f)
 	before := time.Now()
 	p, err := plan()
@@ -301,7 +337,7 @@ func TestADraftWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
 }
 
 func TestADraftSeenLongAgoGoesReadyWithoutCodeRabbit(t *testing.T) {
-	f := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(askComment())}
 	plan, dirs := planOn(t, f)
 	long := time.Now().Add(-reviewGrace - time.Minute)
 	if err := os.MkdirAll(filepath.Dir(dirs.pr("kw", 7)), 0o700); err != nil {
