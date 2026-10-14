@@ -24,7 +24,8 @@ agy-worker serve [--queue DIR]      # the worker side
 The orchestrator decides when work starts and moves it along. It holds the
 GitHub App's key and never runs agent-written code. The worker runs that,
 taking tasks from the queue. It is designed to run as a user that can't read
-the key; today it runs as the owner with `--shared-user`
+the key, reaching the queue through a socket `serve --worker-socket` offers
+it; today it runs as the owner with `--shared-user`
 ([Machine setup](/tooling/machine-setup.md)).
 
 ## A pass

@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:30Z }
 ---
 
 # Security
@@ -198,8 +198,20 @@ finds is never printed or logged.
   token can approve.
 - **A shared user.** On a single-user pilot, the checks run as the same user
   that holds the App key, unsandboxed and with network access. They could read
-  the key, and an encoded copy would pass every scan. The `agent-runner` user
-  in [Target architecture](/orientation/target-architecture.md) removes this.
+  the key, and an encoded copy would pass every scan. Running the worker as
+  `agent-runner`, which reaches the orchestrator only through its socket,
+  removes this ([Machine setup](/tooling/machine-setup.md)).
+- **What `agent-runner` keeps between tasks.** Code a check runs can change
+  anything `agent-runner` can write, such as its tools, its settings and the
+  worker's own outputs, and so shape later tasks. Everything it hands the
+  orchestrator is re-verified; installing the worker, its repo configs and
+  agy's permissions where it can't write them narrows the rest.
+- **What `agent-runner` can read.** Its own sign-ins, to agy and CodeRabbit,
+  and any MCP keys, are within reach of the code its checks run. So is
+  anything of the owner's that other users can read: macOS opens homes to
+  group `staff`, which every user is in, until the owner closes theirs with
+  `chmod 700 ~` ([Machine setup](/tooling/machine-setup.md)). The App key is
+  safe either way.
 - **Processes that outlive their check.** A process a check starts in a new
   session survives the process-group kill. Comparing the patch before and
   after the review stops it from changing what ships, but not from running.

@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:30Z }
 ---
 
 # Machine setup
@@ -157,18 +157,62 @@ goes on regardless.
 
 ## Users and directories
 
-Everything runs as the owner today:
+**One user, the pilot today.** Everything runs as the owner:
 - **The worker:** `run` and `agy-worker serve` pass `--shared-user`, accepting
   that the checks could read the App key ([Security](/standards/security.md)).
 - **The orchestrator:** it keeps its own state in `~/.agy-sdlc/orchestrator`
   (`--state`) and reads the worker's results from `~/.agy-sdlc/state`
   (`--outputs`). The two must be separate.
-- **The queue:** at `~/.agy-sdlc/queue`, written by both.
-- **Directories and files:** the framework creates its directories with mode
-  700 and its files with mode 600, so only their owner can use them.
+- **The queue:** at `~/.agy-sdlc/queue`, used by both.
+- **Directories and files:** mode 700 and 600, so only their owner can use
+  them.
 
-Those modes are also why two users can't share the queue or the worker's
-outputs yet. Running the worker as its own user, `agent-runner`, needs a
-group that both users belong to, setgid directories, and group modes on the
-queue and outputs. That comes with the user
-([Target architecture](/orientation/target-architecture.md)).
+**Two users, the target.** The worker runs as `agent-runner`, which can't
+read the App key, and touches no file of the owner's: it reaches the queue
+through a socket the orchestrator serves ([queue](/modules/queue.md)). The
+code is ready. The user and the group are system changes the owner makes:
+
+```sh
+sudo sysadminctl -addUser agent-runner -fullName "Agent Runner" -password -
+sudo dseditgroup -o create agy-sdlc
+sudo dseditgroup -o edit -a "$USER" -t user agy-sdlc
+sudo dseditgroup -o edit -a agent-runner -t user agy-sdlc
+chmod 700 ~
+```
+
+- **`chmod 700 ~`** closes the owner's home to other users. macOS makes
+  homes readable by group `staff`, which every user, `agent-runner` too, is
+  in. Left as it is, code a check runs could read whatever in the owner's
+  home is readable by the group: repos, shell profiles, git and tool
+  configs. The App key is safe either way, in `~/.agy-sdlc`, mode 700.
+- **`agy-sdlc`** is a group just for the two users. The socket refuses a
+  group every user is in, such as `staff`.
+
+Group membership takes effect at the next sign-in. Then, as `agent-runner`,
+sign in to `agy` and CodeRabbit, and install the toolchain the checks need,
+such as Node 22. Start the two sides:
+
+```sh
+# as the owner: the queue and the outputs stay the owner's, mode 700
+agy-orchestrator serve --worker-socket /Users/Shared/agy-sdlc/worker.sock --group agy-sdlc --outputs ~/.agy-sdlc/worker-outputs
+# as agent-runner, without --shared-user
+agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-key /Users/<owner>/.agy-sdlc/secrets/github-app.pem
+```
+
+- **The socket's directory** is made by the orchestrator in `/Users/Shared`,
+  which lets anyone make a directory and keeps it theirs. It is owned by
+  the owner, mode 750 in the group, so the socket can't be replaced.
+- **`--outputs`** and the queue must be the owner's alone, mode 700: the
+  orchestrator keeps the files each report brings in `--outputs`, and
+  publishing reads them.
+- **`--owner-key`** on the worker names the owner's App key. `agent-runner`
+  must not be able to read it, or the worker refuses to start. It is
+  required with `--connect`, since `agent-runner` can't read the owner's App
+  config to learn where the key is.
+- **What `agent-runner` can still change:** its own home, so code a check
+  runs can alter its tools and settings for later tasks. Install
+  `agy-worker`, `config/repos` and agy's permission settings where it can
+  read but not write them.
+- **What `agent-runner` holds:** its own sign-ins, to agy and CodeRabbit,
+  and any MCP keys it is given. Code a check runs can reach those, so give
+  it accounts and keys that are worth little on their own.

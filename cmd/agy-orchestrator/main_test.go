@@ -5,8 +5,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -162,6 +164,69 @@ func TestApprovalPolicy(t *testing.T) {
 	custom := config{Approval: approval{Required: &on, Skip: []string{" Feature:Low "}}}
 	if n := custom.needsApproval(); n(rec("feature", "low")) || !n(rec("docs", "low")) {
 		t.Fatal("a skip list lets only what it names go ahead unasked")
+	}
+}
+
+// socketGroup is a group the current user is in that a worker socket may
+// use: not its primary group, and not one every user is in.
+func socketGroup(t *testing.T) string {
+	t.Helper()
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := me.GroupIds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		g, err := user.LookupGroupId(id)
+		if err != nil || id == me.Gid {
+			continue
+		}
+		switch strings.ToLower(g.Name) {
+		case "staff", "everyone", "admin", "wheel", "users", "localaccounts", "root":
+			continue
+		}
+		return g.Name
+	}
+	t.Skip("this user is in no group a socket could be shared through")
+	return ""
+}
+
+func TestTheWorkerSocketKeepsTheOrchestratorsDirectoriesPrivate(t *testing.T) {
+	group := socketGroup(t)
+	short, err := os.MkdirTemp("/tmp", "agyo-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(short) })
+	root := t.TempDir()
+	e := &env{stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "outputs"), queueDir: filepath.Join(root, "queue")}
+	stop, err := e.serveWorker(filepath.Join(short, "a", "worker.sock"), group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	for _, dir := range []string{e.outputs, e.queueDir} {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v, %v; want a 700 directory", dir, info.Mode(), err)
+		}
+	}
+	// A directory other users can reach could be the worker's own, or planted.
+	for i, dir := range []string{e.outputs, e.queueDir} {
+		if err := os.Chmod(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.serveWorker(filepath.Join(short, fmt.Sprint("b", i), "worker.sock"), group); err == nil {
+			t.Fatalf("%s, readable by the group, was accepted", dir)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.serveWorker(filepath.Join(short, "c", "worker.sock"), ""); err == nil {
+		t.Fatal("a worker socket without a group was served")
 	}
 }
 
