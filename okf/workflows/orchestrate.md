@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:27Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:30:22Z }
 ---
 
 # orchestrate
@@ -49,6 +49,11 @@ others:
 
 Each step is saved before the next begins, so a restart, or a pass that
 stops halfway, resumes where it was.
+
+**When passes run:** `serve` runs one every interval, two minutes by
+default. With `webhooks` in the config it also listens, and a signed event
+from GitHub or Jira starts a pass sooner ([intake](/modules/intake.md)).
+Polling goes on either way, so a lost event only means a later pass.
 
 ## Two rules for running unattended
 

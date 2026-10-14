@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:37:49Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:30:22Z }
 ---
 
 # Security
@@ -64,6 +64,14 @@ The ticket shapes what triage and planning answer.
 - **Triage's reason** reaches the ticket defused and scanned.
 - **The plan** reaches the coding agent fenced, as a suggestion that the
   ticket and the repository's instructions outrank.
+
+### Webhooks are hints, and signed
+
+An event from GitHub or Jira only starts a pass sooner; the pass reads
+everything from the source again, so nothing in an event is trusted. Each
+must carry an HMAC-SHA256 of its body under its source's secret, compared in
+constant time, and a source without a secret takes nothing. A delivery seen
+before starts nothing ([intake](/modules/intake.md)).
 
 ### The owner approves what runs
 
