@@ -61,6 +61,17 @@ func (c Config) LoginPath() string {
 	return ExpandHome(c.Login)
 }
 
+// LoginFile is the login file the App config at path names, or
+// DefaultLogin. It needs nothing else from the config, so logging out works
+// with one that is incomplete, or missing.
+func LoginFile(path string) string {
+	var c Config
+	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &c) != nil {
+		c = Config{}
+	}
+	return c.LoginPath()
+}
+
 // Load reads the App config at path, with its defaults, and checks it.
 func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)

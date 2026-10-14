@@ -158,3 +158,24 @@ func TestALoginSendsNothingInTheClear(t *testing.T) {
 		}
 	}
 }
+
+func TestTheLoginFileComesFromTheConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	path := filepath.Join(dir, "github-app.json")
+	if got := LoginFile(path); got != ExpandHome(DefaultLogin) {
+		t.Fatalf("LoginFile(missing) = %q; without a config it is the default", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"login":"~/logins/me.json"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoginFile(path); got != ExpandHome("~/logins/me.json") {
+		t.Fatalf("LoginFile() = %q", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"login":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoginFile(path); got != ExpandHome(DefaultLogin) {
+		t.Fatalf("LoginFile(unparsable) = %q", got)
+	}
+}

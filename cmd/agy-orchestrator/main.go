@@ -234,12 +234,32 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
 	fs.StringVar(&e.appPath, "app", filepath.Join(root, "github-app.json"), "the GitHub App config")
-	fs.StringVar(&e.loginPath, "github-login", filepath.Join(root, "secrets", "github-user.json"), "your GitHub login, from agy-orchestrator login; readable only by you")
+	fs.StringVar(&e.loginPath, "github-login", "", "your GitHub login, from agy-orchestrator login, readable only by you; by default the one the App config names, or "+app.DefaultLogin)
 	fs.StringVar(&e.configDir, "config", "config/repos", "directory of repo configs")
 	fs.StringVar(&e.stateRoot, "state", filepath.Join(root, "orchestrator"), "the orchestrator's own state: the task table, publish records, planned rounds and locks")
 	fs.StringVar(&e.outputs, "outputs", filepath.Join(root, "state"), "the worker's state root, read for its results and never trusted")
 	fs.StringVar(&e.queueDir, "queue", filepath.Join(root, "queue"), "the task queue the worker serves")
 	return fs, e
+}
+
+// login is the owner's login file, for every command: --github-login when
+// given, or else the one the App config names. So logging in, and every
+// command that acts on GitHub, use the same file.
+func (e *env) login() string {
+	if e.loginPath != "" {
+		return app.ExpandHome(e.loginPath)
+	}
+	return app.LoginFile(e.appPath)
+}
+
+// appConfig loads the App config, with the login file login names.
+func (e *env) appConfig() (app.Config, error) {
+	ac, err := app.Load(e.appPath)
+	if err != nil {
+		return ac, err
+	}
+	ac.Login = e.login()
+	return ac, nil
 }
 
 // dirs resolves the two roots, which must be separate: the worker writes
@@ -269,7 +289,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ac, err := app.Load(e.appPath)
+	ac, err := e.appConfig()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -744,10 +764,11 @@ func loginCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if err := (githubauth.Store{Path: e.loginPath}).Save(t); err != nil {
+	path := e.login()
+	if err := (githubauth.Store{Path: path}).Save(t); err != nil {
 		return 1, fmt.Errorf("logged in, but couldn't save the login: %w", err)
 	}
-	fmt.Printf("Logged in as %s. The login is in %s, readable only by you, and it renews itself.\n", printable(t.Login), e.loginPath)
+	fmt.Printf("Logged in as %s. The login is in %s, readable only by you, and it renews itself.\n", printable(t.Login), path)
 	return 0, nil
 }
 
@@ -758,7 +779,7 @@ func logoutCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	if err := (githubauth.Store{Path: e.loginPath}).Remove(); err != nil {
+	if err := (githubauth.Store{Path: e.login()}).Remove(); err != nil {
 		return 1, err
 	}
 	fmt.Println("Logged out here. The App stays authorized on GitHub until you revoke it: https://github.com/settings/apps/authorizations")
@@ -777,7 +798,7 @@ func whoamiCmd(args []string) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	src := githubauth.Source{App: a, Store: githubauth.Store{Path: e.loginPath}}
+	src := githubauth.Source{App: a, Store: githubauth.Store{Path: e.login()}}
 	login, err := src.Who(ctx)
 	if err != nil {
 		return 1, err

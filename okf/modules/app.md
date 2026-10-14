@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T23:15:00Z }
 ---
 
 # app
@@ -39,7 +39,9 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
   - `owner`: the owner, with the bot in a `Co-authored-by` line, for
     repositories whose push rules accept only people's addresses.
 - **`login`:** the login file, `~/.agy-sdlc/secrets/github-user.json` by
-  default.
+  default. `LoginFile(path)` reads it from a config that may be incomplete,
+  so `logout` works without the rest, and the orchestrator's
+  `--github-login` overrides it for every command.
 - **`web` and `api`:** where GitHub is, `https://github.com` and
   `https://api.github.com` by default.
 - **`Load(path)`:**

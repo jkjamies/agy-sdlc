@@ -23,23 +23,16 @@ updates this file.
 | 3c-6 | A pull request that can't be read for a day goes to a person | `3c12163` |
 | 3c, review | Fixes from a review of the whole system: a limit on the clone, a publish record bound to one run, and a pull request a failing publish opened kept on its ticket | `e9c6599` |
 | 3d-1 | Logging in to GitHub as yourself, through the App, with the device flow | `41e0fd6` |
+| 3d-2 | Acting on GitHub as the owner instead of as the App, with the agent's work marked as its own, reviewers from the repo config, and macOS notifications | `4db62db` |
 
 ## In review
 
-- **3d-2, acting on GitHub as the owner instead of as the App:** #13.
-  - Everything on GitHub goes through the owner's login, and the App never
-    acts as itself, so no App key is needed anywhere.
-  - The agent's work is marked as its own: a banner and the
-    `agent-authored` label on each pull request, the App's bot as the
-    commits' author, and a hidden marker that tells its comments from the
-    owner's.
-  - Reviewers come from the repo config, since GitHub won't ask a pull
-    request's author.
-  - The owner hears through macOS notifications, since GitHub doesn't tell
-    people about their own actions.
+- **One login file for every orchestrator command:** #14. `login`, `logout`
+  and `whoami` read `--github-login`, while the rest acted with the App
+  config's `login`.
 
-  A step merges on green CI, a clean CodeRabbit CLI review, and CodeRabbit's
-  GitHub summary, or 30 minutes without one.
+  A pull request merges on green CI, a clean CodeRabbit CLI review, and
+  CodeRabbit's GitHub summary, or 30 minutes without one.
 
 ## Next
 

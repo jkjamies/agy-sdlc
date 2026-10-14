@@ -60,3 +60,36 @@ func TestLoginKeepsTheLoginWhereOnlyTheOwnerCanReadIt(t *testing.T) {
 		t.Fatalf("the login is still there after logout: %v", err)
 	}
 }
+
+func TestEveryCommandUsesTheLoginTheAppConfigNames(t *testing.T) {
+	srv := loginServer(t)
+	dir := t.TempDir()
+	loginPath := filepath.Join(dir, "elsewhere", "login.json")
+	appPath := filepath.Join(dir, "github-app.json")
+	b, _ := json.Marshal(map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL, "login": loginPath})
+	if err := os.WriteFile(appPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := loginCmd([]string{"--app", appPath}); code != 0 || err != nil {
+		t.Fatalf("login = %d, %v", code, err)
+	}
+	if code, err := whoamiCmd([]string{"--app", appPath}); code != 0 || err != nil {
+		t.Fatalf("whoami = %d, %v; it reads the login where login wrote it", code, err)
+	}
+	// The orchestrator acts with the same file, unless --github-login names
+	// another for every command.
+	e := &env{appPath: appPath}
+	if ac, err := e.appConfig(); err != nil || ac.LoginPath() != loginPath {
+		t.Fatalf("appConfig() = %q, %v", ac.LoginPath(), err)
+	}
+	e.loginPath = filepath.Join(dir, "flag.json")
+	if ac, err := e.appConfig(); err != nil || ac.LoginPath() != e.loginPath {
+		t.Fatalf("with --github-login, appConfig() = %q, %v", ac.LoginPath(), err)
+	}
+	if code, err := logoutCmd([]string{"--app", appPath}); code != 0 || err != nil {
+		t.Fatalf("logout = %d, %v", code, err)
+	}
+	if _, err := os.Stat(loginPath); !os.IsNotExist(err) {
+		t.Fatalf("the login is still there after logout: %v", err)
+	}
+}

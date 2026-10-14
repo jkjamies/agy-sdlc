@@ -2,6 +2,14 @@
 
 ## 2026-10-14
 
+* **Correction**: [githubauth](/modules/githubauth.md) said
+  `--github-login` sets the login file, but only `login`, `logout` and
+  `whoami` read the flag, while the orchestrator acted with the App
+  config's `login`. Set apart, they would log in to one file and act with
+  another. Now every orchestrator command uses one: `--github-login` when
+  given, or else the App config's `login`
+  ([app](/modules/app.md)).
+
 * **Update**: acting on GitHub as the owner, in
   [publish](/workflows/publish.md), [resolve](/workflows/resolve.md),
   [orchestrate](/workflows/orchestrate.md), [Security](/standards/security.md),
