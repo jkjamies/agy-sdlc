@@ -186,6 +186,11 @@ func (r *runner) execute(ctx context.Context) task.Result {
 			return r.finishWithPatch(ctx, ending{outcome: task.NeedsHuman,
 				reason: fmt.Sprintf("the agent used %d tokens, and the task's budget is %d, so fix round %d didn't start", spent, budget, n-1)})
 		}
+		if took, budget := r.d.Now().Sub(r.res.StartedAt), r.t.Budget.Duration(); n > 1 && took >= budget {
+			return r.finishWithPatch(ctx, ending{outcome: task.NeedsHuman,
+				reason: fmt.Sprintf("the run took %s, and the task's budget is %s, so fix round %d didn't start",
+					took.Round(time.Second), budget, n-1)})
+		}
 		round := task.Round{N: n}
 		next, end := r.round(ctx, &round, prompt, &conversation)
 		r.res.Rounds = append(r.res.Rounds, round)

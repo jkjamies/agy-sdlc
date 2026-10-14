@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadsShippedConfigs(t *testing.T) {
@@ -27,7 +28,7 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Budget.Tokens() != 2_000_000 || c.Budget.Reviews() != 3 || c.Budget.FixRounds() != 2 {
+	if c.Budget.Tokens() != 2_000_000 || c.Budget.Reviews() != 3 || c.Budget.FixRounds() != 2 || c.Budget.Duration() != 2*time.Hour {
 		t.Fatalf("budget = %+v", c.Budget)
 	}
 	base := Config{CloneURL: "git@github.com:o/r.git", BaseBranch: "main", Checks: []Check{{Name: "t", Command: Command{"true"}}},
