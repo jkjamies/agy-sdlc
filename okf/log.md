@@ -22,9 +22,9 @@
   - The resolver knows the agent's pull requests and comments by the
     owner's account and the marker together. A review made only of the
     agent's replies isn't the owner's.
-  - The repo config's `reviewers` are asked when a draft goes ready, since
-    GitHub won't ask a pull request's author. The label is a publishing step
-    of its own.
+  - The repo config's `reviewers`, people or teams of the repository's own
+    organization, are asked when a draft goes ready, since GitHub won't ask
+    a pull request's author. The label is a publishing step of its own.
   - The worker's guard looks for the owner's login, named by
     `--owner-login`, which replaces `--owner-key`.
   - *Why:* CodeRabbit didn't act on a review request from the App's bot,

@@ -43,6 +43,15 @@ this concept is plain code in `internal/run`, which decides every outcome.
    longer the commit its threads were read at. The clone gets 10 minutes:
    a connection that dies mid-clone, as one can while the Mac sleeps, would
    otherwise hold the worker, and every task queued behind it, for good.
+   - **Always the newest base.** A new task's `base_ref` is a branch name,
+     never a commit, so each run starts from the branch's tip as it stands
+     when the run begins, however long the task waited, and a retry starts
+     from the newest tip again.
+   - **The agent never checks out or branches.** It has no git permission,
+     and the brief tells it not to commit, push, branch or run any git
+     command that changes anything. The publisher makes the
+     `agy/` branch from exactly the commit the run started on, so what is
+     pushed is what was verified ([publish](/workflows/publish.md)).
 2. **Setup.** The repo config's setup commands, such as `npm ci`, each in a
    scrubbed environment. Then every protected path is fingerprinted on disk.
 3. **The brief.** A new task gets the ticket, fenced, and the orchestrator's

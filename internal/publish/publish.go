@@ -369,13 +369,20 @@ func AddLabel(ctx context.Context, api API, owner, repo string, number int, labe
 }
 
 // RequestReview asks people and teams to review a pull request. A reviewer
-// written org/team is a team. With none to ask, it does nothing.
+// written org/team is a team, and it must belong to owner, the
+// repository's organization: GitHub looks a team up there by its slug
+// alone, so another organization's would ask the wrong team or fail. That
+// is refused before anything is asked. With none to ask, it does nothing.
 func RequestReview(ctx context.Context, api API, owner, repo string, number int, reviewers []string) error {
 	users, teams := []string{}, []string{}
 	for _, r := range reviewers {
-		if _, team, ok := strings.Cut(r, "/"); ok {
+		org, team, ok := strings.Cut(r, "/")
+		switch {
+		case ok && !strings.EqualFold(org, owner):
+			return fmt.Errorf("request review on #%d: %s is a team of %s, but GitHub asks only teams of %s, which owns the repository", number, r, org, owner)
+		case ok:
 			teams = append(teams, team)
-		} else if r != "" {
+		case r != "":
 			users = append(users, r)
 		}
 	}

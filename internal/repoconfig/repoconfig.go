@@ -58,9 +58,9 @@ type Config struct {
 	Spend Spend `json:"spend,omitzero"`
 
 	// Reviewers are asked to review the agent's pull requests once they go
-	// ready: logins, or org/team for a team. The owner isn't one: the agent
-	// opens pull requests in their name, and GitHub won't ask a pull
-	// request's author to review it.
+	// ready: logins, or org/team for a team of the repository's own
+	// organization. The owner isn't one: the agent opens pull requests in
+	// their name, and GitHub won't ask a pull request's author to review it.
 	Reviewers []string `json:"reviewers,omitempty"`
 }
 

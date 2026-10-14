@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -375,6 +376,28 @@ func TestOpenFindAndRequestReview(t *testing.T) {
 	want := "POST /repos/o/r/pulls,POST /repos/o/r/pulls/7/requested_reviewers,GET /repos/o/r/pulls?state=open&head=o%3Aagy%2FKW-1"
 	if strings.Join(api.calls, ",") != want {
 		t.Fatalf("calls = %v", api.calls)
+	}
+}
+
+func TestOnlyTheRepositorysOwnTeamsAreAsked(t *testing.T) {
+	api := &fakeAPI{}
+	if err := RequestReview(ctx, api, "o", "r", 7, []string{"teammate", "O/reviewers"}); err != nil {
+		t.Fatal(err)
+	}
+	if b := api.bodies[0]; fmt.Sprint(b["reviewers"]) != "[teammate]" || fmt.Sprint(b["team_reviewers"]) != "[reviewers]" {
+		t.Fatalf("asked %v; a team goes by its slug, in the repository's organization", b)
+	}
+	// GitHub would look another organization's team up in o.
+	api = &fakeAPI{}
+	if err := RequestReview(ctx, api, "o", "r", 7, []string{"teammate", "other/reviewers"}); err == nil || !strings.Contains(err.Error(), "other/reviewers") {
+		t.Fatalf("RequestReview() = %v", err)
+	}
+	if len(api.calls) != 0 {
+		t.Fatalf("calls = %v; nothing is asked", api.calls)
+	}
+	// Nobody to ask asks nothing.
+	if err := RequestReview(ctx, api, "o", "r", 7, nil); err != nil || len(api.calls) != 0 {
+		t.Fatalf("RequestReview(nil) = %v, calls %v", err, api.calls)
 	}
 }
 
