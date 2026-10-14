@@ -26,6 +26,8 @@ type step struct {
 	outcome string // "done", "blocked", or "" for a run with no structured output
 	threads string // a JSON array of thread answers, for resolve tasks
 	stderr  string
+	tokens  int64 // what agy reports the turn used; 100 if 0
+	noUsage bool  // agy reports no usage at all
 }
 
 type fakeAgent struct {
@@ -51,7 +53,15 @@ func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, e
 		if s.threads != "" {
 			threads = `,"threads":` + s.threads
 		}
-		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s},"usage":{"total_tokens":100}}`, s.outcome, n+1, threads)
+		tokens := s.tokens
+		if tokens == 0 {
+			tokens = 100
+		}
+		usage := fmt.Sprintf(`,"usage":{"total_tokens":%d}`, tokens)
+		if s.noUsage {
+			usage = ""
+		}
+		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s}%s}`, s.outcome, n+1, threads, usage)
 	}
 	return agy.Parse(agy.Run{Stdout: []byte(out), Stderr: s.stderr}), nil
 }
@@ -327,6 +337,53 @@ func TestExplicitZeroFixRounds(t *testing.T) {
 	}
 }
 
+func TestTheTokenBudgetStopsTheNextRound(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxTokens = 10_000
+	// Exactly the budget: it is spent.
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello?\n"), outcome: "done", tokens: 10_000}}}
+	res, p := executeTask(t, context.Background(), tk, agent, &fakeReviewer{}, checkScript{fail: map[string][]int{"a11y": {1}}})
+	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || len(agent.prompts) != 1 || res.TotalTokens != 10_000 {
+		t.Fatalf("result = %+v; no fix round starts once the tokens are spent", res)
+	}
+	if !strings.Contains(res.Reason, "10000 tokens") || !strings.Contains(res.Reason, "budget is 10000") {
+		t.Fatalf("reason = %q", res.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
+		t.Fatal("the work so far must be packaged for a person")
+	}
+}
+
+func TestARoundOverTheTokenBudgetStillFinishes(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxTokens = 10_000
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done", tokens: 12_000}}}
+	res, _ := executeTask(t, context.Background(), tk, agent, &fakeReviewer{results: []string{clean}}, checkScript{})
+	if res.Outcome != task.ReadyForPR {
+		t.Fatalf("result = %+v; the cap stops the next round, not the one that crossed it", res)
+	}
+}
+
+func TestTheReviewBudgetCanBindBeforeTheRounds(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxFixRounds, tk.Budget.MaxReviews = ptr(5), 2
+	var steps []step
+	for i := 0; i < 3; i++ {
+		steps = append(steps, step{edit: write("site.txt", fmt.Sprintf("attempt %d\n", i)), outcome: "done"})
+	}
+	agent := &fakeAgent{t: t, steps: steps}
+	res, p := executeTask(t, context.Background(), tk, agent, &fakeReviewer{results: []string{blocking, blocking}}, checkScript{})
+	if res.Outcome != task.NeedsHuman || res.ReviewsUsed != 2 || len(res.Rounds) != 3 {
+		t.Fatalf("result = %+v; the third round passes its checks with no review left", res)
+	}
+	if last := res.Rounds[2]; last.Verdict != "review budget spent" || last.Review != nil || !strings.Contains(res.Reason, "budget of CodeRabbit reviews, 2, is spent") {
+		t.Fatalf("round 3 = %+v, reason %q", last, res.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
+		t.Fatal("the work so far must be packaged for a person")
+	}
+}
+
 func TestProtectedPathStopsTheRun(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{{edit: write(".github/workflows/check.yml", "on: push\n"), outcome: "done"}}}
 	res, _ := execute(t, agent, &fakeReviewer{}, checkScript{})
@@ -403,6 +460,17 @@ func TestIncompleteReviewIsNotFedBack(t *testing.T) {
 	res, _ := execute(t, agent, &fakeReviewer{results: []string{broken}}, checkScript{})
 	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "review incomplete") || len(agent.prompts) != 1 {
 		t.Fatalf("result = %+v, agent calls = %d", res, len(agent.prompts))
+	}
+	if res.ReviewsUsed != 1 {
+		t.Fatalf("reviews used = %d; a review that came back incomplete still counts against the quota", res.ReviewsUsed)
+	}
+}
+
+func TestARunThatReportsNoTokensIsNotTrusted(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done", noUsage: true}}}
+	res, _ := execute(t, agent, &fakeReviewer{}, checkScript{})
+	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "no token usage") || res.ReviewsUsed != 0 {
+		t.Fatalf("result = %+v; the token budget can't be kept without agy's usage", res)
 	}
 }
 

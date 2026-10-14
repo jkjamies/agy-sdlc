@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/agy
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
 ---
 
 # agy
@@ -33,7 +33,10 @@ not be cut off.
 3. there's no `conversation_id`, without which a fix round would start a
    conversation that never saw the brief's rules;
 4. there's no structured output;
-5. the report's `outcome` isn't `done` or `blocked`.
+5. the report's `outcome` isn't `done` or `blocked`;
+6. there's no `usage` block, without which the task's token budget couldn't
+   be kept. Its `total_tokens` is input plus output; cache reads, reported
+   apart, can be many times that and aren't in it.
 
 *Why so many checks:* headless `agy` soft-denies a tool it lacks permission
 for. The run exits `0`, stderr says the tool was auto-denied, and a denied

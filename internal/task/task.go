@@ -80,17 +80,39 @@ type Budget struct {
 	Model        string   `json:"model,omitempty"`
 	AgentTimeout Duration `json:"agent_timeout,omitempty"`
 	// MaxFixRounds is how many times the worker may send failures back to the
-	// agent. Every CodeRabbit review counts against the hourly CLI quota, so
-	// a task uses at most MaxFixRounds+1 reviews. It is a pointer so that an
-	// explicit 0 (no fix rounds) is not mistaken for "not set".
+	// agent. It is a pointer so that an explicit 0 (no fix rounds) is not
+	// mistaken for "not set".
 	MaxFixRounds *int `json:"max_fix_rounds,omitempty"`
+	// MaxTokens caps the tokens the agent may use in one run of the task, as
+	// agy reports them: input plus output, not cache reads. Once they are
+	// spent no further round starts, and the task goes to a person with the
+	// work so far. A round already running finishes, so the cap can be
+	// passed by one round's worth. A run that fails and is tried again
+	// starts afresh. 0 means DefaultMaxTokens.
+	MaxTokens int64 `json:"max_tokens,omitempty"`
+	// MaxReviews caps one run's CodeRabbit CLI reviews, each of which counts
+	// against the hourly quota, including one that failed or came back
+	// incomplete. Rounds that fail a check use none, so it can bind below
+	// MaxFixRounds+1. A round whose checks pass once they are spent goes to
+	// a person instead. 0 means DefaultMaxReviews.
+	MaxReviews int `json:"max_reviews,omitempty"`
 }
 
 // maxPlan bounds a task's plan.
 const maxPlan = 8000
 
-// DefaultFixRounds applies when a task does not set max_fix_rounds.
-const DefaultFixRounds = 2
+// maxAgentTimeout bounds one agent run.
+const maxAgentTimeout = 2 * time.Hour
+
+// The defaults for what a task does not set. A small change took about
+// 300,000 tokens in one round on the pilot, so the token default leaves
+// room for a few rounds and stops a runaway one. Three CodeRabbit reviews
+// is the loop limit CodeRabbit's own guide for agent loops suggests.
+const (
+	DefaultFixRounds  = 2
+	DefaultMaxTokens  = 2_000_000
+	DefaultMaxReviews = 3
+)
 
 // FixRounds returns MaxFixRounds, or DefaultFixRounds when it is not set.
 func (b Budget) FixRounds() int {
@@ -98,6 +120,43 @@ func (b Budget) FixRounds() int {
 		return DefaultFixRounds
 	}
 	return *b.MaxFixRounds
+}
+
+// Tokens returns MaxTokens, or DefaultMaxTokens when it is not set.
+func (b Budget) Tokens() int64 {
+	if b.MaxTokens == 0 {
+		return DefaultMaxTokens
+	}
+	return b.MaxTokens
+}
+
+// Reviews returns MaxReviews, or DefaultMaxReviews when it is not set.
+func (b Budget) Reviews() int {
+	if b.MaxReviews == 0 {
+		return DefaultMaxReviews
+	}
+	return b.MaxReviews
+}
+
+// Validate rejects a budget out of range: every task is bounded, however
+// its budget was written.
+func (b Budget) Validate() error {
+	var errs []error
+	if n := b.FixRounds(); n < 0 || n > 5 {
+		errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 5", n))
+	}
+	if n := b.Tokens(); n < 10_000 || n > 20_000_000 {
+		errs = append(errs, fmt.Errorf("max_tokens %d must be between 10000 and 20000000", n))
+	}
+	if n := b.Reviews(); n < 1 || n > 6 {
+		errs = append(errs, fmt.Errorf("max_reviews %d must be between 1 and 6", n))
+	}
+	// A round's spend is bounded only by its run's timeout, since the token
+	// cap is checked between rounds.
+	if t := time.Duration(b.AgentTimeout); t < 0 || t > maxAgentTimeout {
+		errs = append(errs, fmt.Errorf("agent_timeout %s must be between 0 and %s", t, maxAgentTimeout))
+	}
+	return errors.Join(errs...)
 }
 
 // Duration is a time.Duration that reads and writes JSON strings such as "20m".
@@ -181,8 +240,8 @@ func (t Task) Validate() error {
 	if len(t.Plan) > maxPlan {
 		errs = append(errs, fmt.Errorf("plan is %d bytes; at most %d", len(t.Plan), maxPlan))
 	}
-	if n := t.Budget.FixRounds(); n < 0 || n > 5 {
-		errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 5", n))
+	if err := t.Budget.Validate(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

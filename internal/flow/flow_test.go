@@ -51,6 +51,11 @@ func TestResolveTask(t *testing.T) {
 	if time.Duration(tk.Budget.AgentTimeout) != 20*time.Minute {
 		t.Fatalf("agent timeout = %v", time.Duration(tk.Budget.AgentTimeout))
 	}
+	// A fix round gets the repo's budget.
+	cfg := repoconfig.Config{Name: "kodalitywasm", Budget: task.Budget{MaxTokens: 500_000, MaxReviews: 2}}
+	if b := resolveTask(cfg, pr, d).Budget; b.MaxTokens != 500_000 || b.MaxReviews != 2 || time.Duration(b.AgentTimeout) != 20*time.Minute {
+		t.Fatalf("budget = %+v", b)
+	}
 }
 
 func writeResult(t *testing.T, out string, res task.Result) {
