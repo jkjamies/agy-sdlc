@@ -71,6 +71,9 @@ type Record struct {
 	// triage, planning or publishing, so a step that keeps failing goes to
 	// a person instead of retrying forever.
 	Failures int `json:"failures,omitempty"`
+	// ReadFailingSince is when reading the pull request began to fail, with
+	// no read that worked since, so one that fails for long goes to a person.
+	ReadFailingSince time.Time `json:"read_failing_since,omitzero"`
 	// FixHead and FixFailures count failed fix rounds on one pull request
 	// head, since a failure leaves nothing on GitHub to count.
 	FixHead     string `json:"fix_head,omitempty"`

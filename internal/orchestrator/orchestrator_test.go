@@ -86,6 +86,8 @@ type fakeGitHub struct {
 	// planFails is how many of the next PlanRound calls fail, with planErr.
 	planFails int
 	planErr   error
+	// stateErr fails reading the pull request's state.
+	stateErr error
 }
 
 func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) error {
@@ -117,6 +119,9 @@ func (g *fakeGitHub) PlanRound(context.Context, string, int) (flow.Plan, error) 
 }
 func (g *fakeGitHub) State(context.Context, string, int) (flow.PRState, error) {
 	g.stateCalls++
+	if g.stateErr != nil {
+		return "", g.stateErr
+	}
 	if g.state == "" {
 		return flow.PROpen, nil
 	}
@@ -158,6 +163,12 @@ func newEnv(t *testing.T) *env {
 	}
 	e.used = map[string]task.Result{}
 	return e
+}
+
+// jump moves the orchestrator's clock on by d.
+func (e *env) jump(d time.Duration) {
+	t := e.o.Now().Add(d)
+	e.o.Now = func() time.Time { t = t.Add(time.Second); return t }
 }
 
 // uses scripts what task id's next run reports it used, finishing now.
@@ -983,6 +994,64 @@ func TestRetryStartsTheSpendAgain(t *testing.T) {
 	}
 	if r := e.want(t, store.Found); r.Tokens != 0 || r.Reviews != 0 {
 		t.Fatalf("record = %+v; a retry starts the spend again", r)
+	}
+}
+
+func TestAPullRequestThatCantBeReadGoesToAPersonADayOn(t *testing.T) {
+	for name, fail := range map[string]func(e *env){
+		"its review": func(e *env) { e.gh.planFails, e.gh.planErr = 1000, errors.New("GraphQL: the query is too complex") },
+		"its state":  func(e *env) { e.gh.stateErr = errors.New("GitHub API 502") },
+	} {
+		e := newEnv(t)
+		toPublished(t, e)
+		fail(e)
+		e.o.Tick(ctx)
+		if r := e.want(t, store.Published); r.ReadFailingSince.IsZero() {
+			t.Fatalf("%s: record = %+v; a failed read is noted", name, r)
+		}
+		e.jump(23 * time.Hour)
+		e.o.Tick(ctx)
+		e.want(t, store.Published)
+		e.jump(2 * time.Hour)
+		e.o.Tick(ctx)
+		r := e.want(t, store.Waiting)
+		if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "has failed since") || !r.ReadFailingSince.IsZero() {
+			t.Fatalf("%s: handoffs = %q, record = %+v; after a day the pull request goes to its owner", name, e.gh.handOffs, r)
+		}
+		// Waiting for its owner, failures aren't counted again, however long
+		// they last.
+		for i := 0; i < 3; i++ {
+			e.jump(25 * time.Hour)
+			e.o.Tick(ctx)
+		}
+		if r := e.record(t); len(e.gh.handOffs) != 1 || !r.ReadFailingSince.IsZero() {
+			t.Fatalf("%s: handoffs = %q; a pull request with a person isn't handed off again", name, e.gh.handOffs)
+		}
+	}
+}
+
+func TestAReadThatWorksStartsTheDayAgain(t *testing.T) {
+	for name, between := range map[string]func(e *env){
+		"a round planned":     func(e *env) { e.gh.planFails = 0 },
+		"acting failed after": func(e *env) { e.gh.planFails, e.gh.planErr = 1, fmt.Errorf("%w: GitHub API 403", flow.ErrActing) },
+	} {
+		e := newEnv(t)
+		toPublished(t, e)
+		e.gh.planFails, e.gh.planErr = 1, errors.New("GitHub API 502")
+		e.o.Tick(ctx)
+		between(e)
+		e.jump(time.Hour)
+		e.o.Tick(ctx)
+		if r := e.want(t, store.Published); !r.ReadFailingSince.IsZero() {
+			t.Fatalf("%s: record = %+v; a read that worked clears the failures", name, r)
+		}
+		// A day of failing from here is a day from the next failure on.
+		e.gh.planFails, e.gh.planErr = 1000, errors.New("GitHub API 502")
+		e.jump(23 * time.Hour)
+		e.o.Tick(ctx)
+		e.jump(23 * time.Hour)
+		e.o.Tick(ctx)
+		e.want(t, store.Published)
 	}
 }
 

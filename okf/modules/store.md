@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/store
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:39:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:56:00Z }
 ---
 
 # store
@@ -20,7 +20,8 @@ table. A record holds:
   given at the command line, and how often the ticket changed while it
   waited;
 - the task last handed to the worker, with how often it was handed over;
-- the pull request, and whether it is linked on the ticket;
+- the pull request, whether it is linked on the ticket, and since when
+  reading it has failed, if it is failing;
 - the tokens and CodeRabbit reviews its runs have used, as their results
   report, against the repo's spend cap, with when the last counted result
   finished, so each counts once;
