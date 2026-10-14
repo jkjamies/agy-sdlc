@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/models"
@@ -42,6 +43,10 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		"incomplete jira": `{"jira":{"base_url":"https://x.atlassian.net"}}`,
 		"bad interval":    `{"github":[{"repo":"x"}],"every":"soon"}`,
 		"not json":        `{`,
+		"unknown key":     `{"github":[{"repo":"x"}],"approval":{"skips":[]}}`,
+		"skip typo":       `{"github":[{"repo":"x"}],"approval":{"skip":["doc:low"]}}`,
+		"skip no risk":    `{"github":[{"repo":"x"}],"approval":{"skip":["docs"]}}`,
+		"two values":      `{"github":[{"repo":"x"}]} {}`,
 	} {
 		if _, err := loadConfig(writeFile(t, "o.json", body, 0o600)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -80,6 +85,36 @@ func TestListPrintsNoControlCharacters(t *testing.T) {
 	if strings.ContainsAny(got, "\x1b\u009b") {
 		t.Fatalf("printable() = %q", got)
 	}
+	// Joined errors keep their lines, and lose their escapes.
+	if got := printableLines("KW-1: a\x1b[2J\nKW-2: b"); got != "KW-1: a[2J\nKW-2: b" {
+		t.Fatalf("printableLines() = %q", got)
+	}
+}
+
+func TestApproveCommand(t *testing.T) {
+	root := t.TempDir()
+	flags := []string{"--state", filepath.Join(root, "own"), "--outputs", filepath.Join(root, "out")}
+	table := store.Dir{Root: filepath.Join(root, "own", "table")}
+	rec := store.Record{ID: "KW-12", State: store.Planned, Ticket: tickets.Ticket{Key: "KW-12", URL: "https://x.atlassian.net/browse/KW-12"}}
+	if err := table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := approveCmd(append(flags, "--id", "KW-12")); code == 0 || err == nil {
+		t.Fatal("approved a record that isn't waiting for approval")
+	}
+	rec.State, rec.AskedAt = store.Approval, time.Now()
+	if err := table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := approveCmd(append(flags, "--id", "KW-12")); code != 0 || err != nil {
+		t.Fatalf("approve = %d, %v", code, err)
+	}
+	if got, _, _ := table.Get("KW-12"); !got.ApprovedLocally {
+		t.Fatalf("record = %+v", got)
+	}
+	if code, err := approveCmd(flags); code == 0 || err == nil {
+		t.Fatal("--id must be required")
+	}
 }
 
 func TestStateAndOutputsMustBeSeparate(t *testing.T) {
@@ -102,8 +137,10 @@ func TestApprovalPolicy(t *testing.T) {
 	}
 	withModels := config{Models: &models.Config{Provider: "ollama", Fast: "a", Strong: "b"}}
 	needs := withModels.needsApproval()
-	if needs == nil || needs(rec("docs", "low")) || !needs(rec("feature", "low")) || !needs(rec("docs", "medium")) {
-		t.Fatal("with models, only the default skip list goes ahead unasked")
+	// A ticket can talk triage into any kind and risk, so nothing skips
+	// approval unless the owner lists it.
+	if needs == nil || !needs(rec("docs", "low")) || !needs(rec("deps", "low")) || !needs(rec("feature", "high")) {
+		t.Fatal("with models and no skip list, everything waits for approval")
 	}
 	off := false
 	withModels.Approval.Required = &off
@@ -113,6 +150,6 @@ func TestApprovalPolicy(t *testing.T) {
 	on := true
 	custom := config{Approval: approval{Required: &on, Skip: []string{" Feature:Low "}}}
 	if n := custom.needsApproval(); n(rec("feature", "low")) || !n(rec("docs", "low")) {
-		t.Fatal("a custom skip list replaces the default")
+		t.Fatal("a skip list lets only what it names go ahead unasked")
 	}
 }

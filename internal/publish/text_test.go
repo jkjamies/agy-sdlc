@@ -130,6 +130,23 @@ func TestTicketNote(t *testing.T) {
 	}
 }
 
+func TestPlanNoteShowsThePlanWholeOrNotAtAll(t *testing.T) {
+	plan := "1. Edit astro.config.mjs @someone.\n2. Run the build.\n" + strings.Repeat("x", 6000) + "\nThe end."
+	got, ok := PlanNote("The agent has a plan.", plan)
+	if !ok || !strings.Contains(got, "The end.") || strings.Contains(got, "@someone") || strings.Contains(got, "(cut)") {
+		t.Fatalf("PlanNote() = %v, %.80q; a plan under the limit is quoted whole, defused", ok, got)
+	}
+	if _, ok := PlanNote("lead", strings.Repeat("y", MaxPlan+1)); ok {
+		t.Fatal("a plan over the limit can't be shown whole, and must be refused rather than cut")
+	}
+	if got, ok := PlanNote("lead", "Use "+leaked+" to sign in."); ok || strings.Contains(got, leaked) {
+		t.Fatal("a plan that looks like it holds a credential must be refused, not withheld in place")
+	}
+	if got, ok := PlanNote("Waiting for approval.", ""); !ok || strings.Contains(got, "```") {
+		t.Fatalf("PlanNote() = %q; no plan adds no block", got)
+	}
+}
+
 func TestMessagesStayInsideCommentLimits(t *testing.T) {
 	long := strings.Repeat("blocked because ", 20000)
 	if got := TicketNote("The agent needs a person.", long); len(got) > 2*maxQuote || !strings.Contains(got, "(cut)") {

@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -81,12 +82,14 @@ type Planner interface {
 
 // Limits on retries. Past each, a person takes over.
 const (
-	defaultAttempts = 3  // dispatches of one task
-	stepFailures    = 3  // triage or planning failing in a row
-	publishFailures = 10 // publishing failing in a row; GitHub's outages are usually short
-	fixFailures     = 3  // failed fix rounds on one pull request head
-	postAttempts    = 5  // tries to post one message
-	linkAttempts    = 5  // tries to link the pull request on the ticket
+	defaultAttempts  = 3  // dispatches of one task
+	stepFailures     = 3  // triage or planning failing in a row
+	publishFailures  = 10 // publishing failing in a row; GitHub's outages are usually short
+	approvalFailures = 10 // reading the ticket failing in a row while it waits for approval
+	maxReplans       = 5  // edits to a ticket that waits for approval, each planned again
+	fixFailures      = 3  // failed fix rounds on one pull request head
+	postAttempts     = 5  // tries to post one message
+	linkAttempts     = 5  // tries to link the pull request on the ticket
 )
 
 // Orchestrator holds what a tick needs.
@@ -101,14 +104,15 @@ type Orchestrator struct {
 	// NeedsApproval says whether a planned change waits for the owner's
 	// approval before the agent starts. Nil means never.
 	NeedsApproval func(store.Record) bool
-	// Approved reports whether the owner approved a record's plan. Nil
-	// means the owner's /approve comment on the ticket.
-	Approved func(ctx context.Context, rec store.Record) (bool, error)
 	// MaxAttempts is how often a new task may be dispatched before a person
 	// takes over.
 	MaxAttempts int
 	Label       string // the trigger label, for the record's history
 	Now         func() time.Time
+
+	// modelDown is set when a model call fails during a pass; the records
+	// still waiting for one wait for the next pass.
+	modelDown bool
 }
 
 // Tick runs one pass: new tickets in, worker results in, then one step for
@@ -131,6 +135,10 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	// Steps that call a model go last, so a slow or hung model holds
+	// nothing else up, and after one model call fails the rest wait.
+	o.modelDown = false
+	sort.SliceStable(recs, func(i, j int) bool { return !o.usesModel(recs[i]) && o.usesModel(recs[j]) })
 	for i := range recs {
 		// A finished record still sends a message saved with it, such as
 		// the note saying why it was declined.
@@ -339,7 +347,13 @@ func (o *Orchestrator) advance(ctx context.Context, rec *store.Record, sources [
 func changed(a, b store.Record) bool {
 	return len(a.History) != len(b.History) || a.Linked != b.Linked || a.Note != b.Note || a.HandOff != b.HandOff ||
 		a.PostAttempts != b.PostAttempts || a.LinkAttempts != b.LinkAttempts || a.Failures != b.Failures ||
-		a.Attempts != b.Attempts || a.PR != b.PR || a.Plan != b.Plan
+		a.Attempts != b.Attempts || a.PR != b.PR || a.Plan != b.Plan || !a.AskedAt.Equal(b.AskedAt) ||
+		a.ApprovedLocally != b.ApprovedLocally || a.Replans != b.Replans
+}
+
+// usesModel reports whether a record's next step calls a model.
+func (o *Orchestrator) usesModel(r store.Record) bool {
+	return (r.State == store.Found && o.Triager != nil) || (r.State == store.Triaged && o.Planner != nil)
 }
 
 // post sends the messages saved with a record. Each gets a few tries, and is
@@ -378,6 +392,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 	now := o.Now()
 	switch rec.State {
 	case store.Found:
+		if o.Triager != nil && o.modelDown {
+			return nil
+		}
 		t, ok, err := o.reread(ctx, rec, sources)
 		if err != nil {
 			return err
@@ -390,6 +407,7 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		tr := Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}
 		if o.Triager != nil {
 			if tr, err = o.Triager.Triage(ctx, *rec); err != nil {
+				o.modelDown = true
 				return o.stepFailed(rec, "triage", stepFailures, err)
 			}
 		}
@@ -404,8 +422,12 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 
 	case store.Triaged:
 		if o.Planner != nil {
+			if o.modelDown {
+				return nil
+			}
 			plan, err := o.Planner.Plan(ctx, *rec)
 			if err != nil {
+				o.modelDown = true
 				return o.stepFailed(rec, "planning", stepFailures, err)
 			}
 			rec.Plan = plan
@@ -415,24 +437,14 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 
 	case store.Planned:
 		if o.NeedsApproval != nil && o.NeedsApproval(*rec) {
-			o.queueNote(rec, "The agent has a plan for this ticket and waits for the owner's approval. Comment /approve to start it.", rec.Plan)
+			rec.AskedAt, rec.ApprovedLocally = time.Time{}, false
 			rec.Move(store.Approval, fmt.Sprintf("%s work at %s risk needs the owner's approval", rec.Kind, rec.Risk), now)
-			return nil
+			return o.ask(ctx, rec, sources)
 		}
-		return o.start(rec)
+		return o.start(rec, "handed to the worker")
 
 	case store.Approval:
-		approved := o.Approved
-		if approved == nil {
-			approved = func(ctx context.Context, rec store.Record) (bool, error) {
-				return o.approvedOnTicket(ctx, rec, sources)
-			}
-		}
-		ok, err := approved(ctx, *rec)
-		if err != nil || !ok {
-			return err
-		}
-		return o.start(rec)
+		return o.approval(ctx, rec, sources)
 
 	case store.Queued, store.Fixing:
 		// The worker's result arrives through collect. A task that is neither
@@ -533,44 +545,151 @@ func (o *Orchestrator) stepFailed(rec *store.Record, step string, limit int, err
 	return fmt.Errorf("%s: %w", step, err)
 }
 
-// approvalSkew allows for the orchestrator's clock running ahead of the
-// ticket system's, so an approval right after the request still counts.
-const approvalSkew = 2 * time.Minute
-
-// approvedOnTicket reports whether the owner commented /approve on the
-// ticket since the record asked for approval. Nobody else's comment counts.
-func (o *Orchestrator) approvedOnTicket(ctx context.Context, rec store.Record, sources []tickets.Source) (bool, error) {
-	var asked time.Time
-	for _, ev := range rec.History {
-		if ev.To == store.Approval {
-			asked = ev.At
+// approval moves a record that waits for the owner's approval. Every pass
+// reads the ticket again: a ticket that stops qualifying closes the record,
+// and an edit sends it back through triage and planning, so the work that
+// starts is always the ticket as the owner last saw it, with the plan the
+// request showed. Then it looks for the approval: a new /approve comment
+// from the owner, made after the request, or approve at the command line.
+func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources []tickets.Source) error {
+	now := o.Now()
+	t, ok, err := o.reread(ctx, rec, sources)
+	if err != nil {
+		return o.stepFailed(rec, "checking for approval", approvalFailures, err)
+	}
+	if !ok {
+		rec.Move(store.Closed, "the ticket no longer qualifies", now)
+		return nil
+	}
+	if t.Title != rec.Ticket.Title || t.Body != rec.Ticket.Body {
+		// Whatever was approved, it wasn't this.
+		rec.Failures, rec.ApprovedLocally = 0, false
+		rec.Replans++
+		if rec.Replans > maxReplans {
+			o.queueNote(rec, fmt.Sprintf("The ticket changed %d times while the agent waited for approval, so it stopped. The owner can start it again with retry.", maxReplans), "")
+			rec.Move(store.Waiting, fmt.Sprintf("the ticket changed %d times while it waited for approval", maxReplans), now)
+			return nil
+		}
+		rec.Move(store.Found, "the ticket changed while it waited for approval; triage and planning again", now)
+		return nil
+	}
+	if rec.AskedAt.IsZero() {
+		return o.ask(ctx, rec, sources)
+	}
+	approved := rec.ApprovedLocally
+	if !approved {
+		if approved, err = o.approvedOnTicket(ctx, rec, sources); err != nil {
+			return o.stepFailed(rec, "checking for approval", approvalFailures, err)
 		}
 	}
+	rec.Failures = 0
+	if !approved {
+		return nil
+	}
+	rec.ApprovedLocally = false
+	return o.start(rec, "approved by the owner; handed to the worker")
+}
+
+// Approval requests. Each says how to approve, since only an exact,
+// unedited /approve from the owner counts.
+const (
+	askWithPlan = "The agent has a plan for this ticket, below, and waits for the owner's approval. To start it, add a new comment that says only /approve. If the ticket changes first, the agent plans again and asks again."
+	askNoPlan   = "The agent waits for the owner's approval to start on this ticket, working from the ticket as written. To start it, add a new comment that says only /approve. If the ticket changes first, the agent asks again."
+	askDropped  = "The agent's plan for this ticket can't be shown here, because it is too long or looks like it holds a credential, so the agent will work from the ticket alone. It waits for the owner's approval: to start it, add a new comment that says only /approve. If the ticket changes first, the agent plans again and asks again."
+)
+
+// ask posts the approval request. The plan it quotes is exactly the plan
+// the agent gets: one that can't be shown whole is dropped, and the agent
+// works from the ticket alone. The request's time is the ticket system's
+// own, so the owner's approval is compared on one clock.
+func (o *Orchestrator) ask(ctx context.Context, rec *store.Record, sources []tickets.Source) error {
+	lead, dropped := askWithPlan, false
+	if strings.TrimSpace(rec.Plan) == "" {
+		lead = askNoPlan
+	}
+	note, ok := publish.PlanNote(lead, rec.Plan)
+	if !ok {
+		dropped = true
+		note, _ = publish.PlanNote(askDropped, "")
+	}
+	src, err := find(sources, rec.Source)
+	if err == nil {
+		err = publish.CheckOutgoing(note)
+	}
+	var at time.Time
+	if err == nil {
+		at, err = src.Comment(ctx, rec.Ticket.Key, note)
+	}
+	if err != nil {
+		return o.stepFailed(rec, "asking for approval", postAttempts, err)
+	}
+	if at.IsZero() {
+		// The system didn't say when; this clock is the next best.
+		at = o.Now()
+	}
+	rec.Failures, rec.AskedAt = 0, at
+	why := "asked the owner to approve the plan"
+	if dropped {
+		rec.Plan = ""
+		why = "asked the owner to approve; the plan couldn't be shown, so it was dropped"
+	}
+	rec.Move(store.Approval, why, o.Now())
+	return nil
+}
+
+// approvedOnTicket reports whether the owner approved on the ticket after
+// the request. Only the owner's own comment counts, and only one that says
+// /approve and nothing else: a quote of it, an example in code, or a
+// comment someone else edited doesn't.
+func (o *Orchestrator) approvedOnTicket(ctx context.Context, rec *store.Record, sources []tickets.Source) (bool, error) {
 	src, err := find(sources, rec.Source)
 	if err != nil {
 		return false, err
 	}
-	remarks, err := src.Comments(ctx, rec.Ticket.Key, asked.Add(-approvalSkew))
+	remarks, err := src.Comments(ctx, rec.Ticket.Key, rec.AskedAt)
 	if err != nil {
 		return false, err
 	}
 	for _, r := range remarks {
-		if r.ByOwner && isApproval(r.Body) {
+		if r.ByOwner && r.Created.After(rec.AskedAt) && isApproval(r.Body) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// isApproval reports whether a comment's first line is /approve.
+// isApproval reports whether a comment says /approve and nothing else.
+// Leading spaces aren't trimmed: four of them make code in markdown.
 func isApproval(body string) bool {
-	first, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
-	first = strings.ToLower(strings.TrimSpace(first))
-	return first == "/approve" || strings.HasPrefix(first, "/approve ")
+	body = strings.TrimRight(strings.TrimLeft(body, "\r\n"), " \t\r\n")
+	return strings.EqualFold(body, "/approve")
+}
+
+// Approve approves a record's plan at the owner's word, from the command
+// line, as a /approve comment would. It needs the request posted, since the
+// request settles which plan the agent gets. The next pass starts the work
+// after the usual checks: the ticket still qualifies and hasn't changed.
+func (o *Orchestrator) Approve(id string) (store.Record, error) {
+	rec, ok, err := o.Table.Get(id)
+	if err != nil {
+		return store.Record{}, err
+	}
+	if !ok {
+		return store.Record{}, fmt.Errorf("no record %s", id)
+	}
+	if rec.State != store.Approval {
+		return store.Record{}, fmt.Errorf("%s is %s; only a record waiting for approval can be approved", id, rec.State)
+	}
+	if rec.AskedAt.IsZero() {
+		return store.Record{}, fmt.Errorf("%s hasn't posted its request for approval yet; approve after it has", id)
+	}
+	rec.ApprovedLocally = true
+	rec.Move(store.Approval, "approved by the owner at the command line", o.Now())
+	return rec, o.Table.Put(rec)
 }
 
 // start turns a ready record into a task for the worker.
-func (o *Orchestrator) start(rec *store.Record) error {
+func (o *Orchestrator) start(rec *store.Record, why string) error {
 	cfg, err := o.Repos(rec.Ticket.Repo)
 	if err != nil {
 		return err
@@ -586,7 +705,7 @@ func (o *Orchestrator) start(rec *store.Record) error {
 		return fmt.Errorf("task: %w", err)
 	}
 	rec.Attempts = 0
-	return o.dispatch(rec, store.Queued, "handed to the worker")
+	return o.dispatch(rec, store.Queued, why)
 }
 
 // dispatch queues the record's task, unless it is already queued.
@@ -633,7 +752,7 @@ func (o *Orchestrator) Retry(id string) error {
 	if rec.PR != 0 {
 		return fmt.Errorf("%s has pull request #%d; review it to start a fix round instead", id, rec.PR)
 	}
-	rec.Attempts, rec.Failures = 0, 0
+	rec.Attempts, rec.Failures, rec.Replans = 0, 0, 0
 	rec.Move(store.Found, "retried by the owner", o.Now())
 	return o.Table.Put(rec)
 }
@@ -683,7 +802,8 @@ func (o *Orchestrator) comment(ctx context.Context, rec *store.Record, sources [
 	if err := publish.CheckOutgoing(text); err != nil {
 		return err
 	}
-	return src.Comment(ctx, rec.Ticket.Key, text)
+	_, err = src.Comment(ctx, rec.Ticket.Key, text)
+	return err
 }
 
 func (o *Orchestrator) reread(ctx context.Context, rec *store.Record, sources []tickets.Source) (tickets.Ticket, bool, error) {

@@ -12,9 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/model/gemini"
@@ -41,11 +45,17 @@ func New(ctx context.Context, c Config) (Pair, error) {
 	if c.Fast == "" || c.Strong == "" {
 		return Pair{}, errors.New("models need fast and strong")
 	}
+	if c.NumCtx < 0 {
+		return Pair{}, fmt.Errorf("num_ctx %d must not be negative", c.NumCtx)
+	}
 	switch c.Provider {
 	case "ollama":
 		host := c.Host
 		if host == "" {
 			host = "http://127.0.0.1:11434"
+		}
+		if err := checkHost(host); err != nil {
+			return Pair{}, err
 		}
 		return Pair{Fast: Ollama{Host: host, Model: c.Fast, NumCtx: c.NumCtx}, Strong: Ollama{Host: host, Model: c.Strong, NumCtx: c.NumCtx}}, nil
 	case "gemini":
@@ -60,6 +70,24 @@ func New(ctx context.Context, c Config) (Pair, error) {
 		return Pair{Fast: fast, Strong: strong}, nil
 	}
 	return Pair{}, fmt.Errorf("model provider %q must be ollama or gemini", c.Provider)
+}
+
+// checkHost allows Ollama on this machine over http, or anywhere over
+// https: tickets travel in every request.
+func checkHost(host string) error {
+	u, err := url.Parse(host)
+	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("ollama host %q must be a scheme and a host, such as http://127.0.0.1:11434", host)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if h := u.Hostname(); h == "localhost" || net.ParseIP(h).IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("ollama host %q must be on this machine, or use https", host)
 }
 
 // Ollama is a model served by Ollama's /api/chat. It covers what the
@@ -77,8 +105,26 @@ var _ model.LLM = Ollama{}
 
 func (o Ollama) Name() string { return o.Model }
 
-// maxAnswer caps what a model may say, so a runaway answer can't fill memory.
-const maxAnswer = 1 << 20
+// maxAnswer caps what a model may say, so a runaway answer can't fill
+// memory. Errors are read and quoted only in part: they end up in records
+// and logs.
+const (
+	maxAnswer  = 1 << 20
+	maxError   = 64 << 10
+	maxErrText = 300
+)
+
+// clip shortens an error's text to maxErrText bytes.
+func clip(s string) string {
+	if len(s) <= maxErrText {
+		return s
+	}
+	n := maxErrText
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
 
 type ollamaMessage struct {
 	Role    string `json:"role"`
@@ -91,6 +137,12 @@ type ollamaRequest struct {
 	Stream   bool            `json:"stream"`
 	Format   any             `json:"format,omitempty"`
 	Options  map[string]any  `json:"options,omitempty"`
+	// Truncate and Shift are always false. By default Ollama fits a prompt
+	// that is too long by dropping its start, the instruction with it, and
+	// keeps generating by dropping more; a long ticket would then be all
+	// the model sees. Off, an oversized prompt is an error instead.
+	Truncate *bool `json:"truncate,omitempty"`
+	Shift    *bool `json:"shift,omitempty"`
 }
 
 type ollamaChunk struct {
@@ -136,8 +188,8 @@ func (o Ollama) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			var e ollamaChunk
-			_ = json.NewDecoder(resp.Body).Decode(&e)
-			yield(nil, fmt.Errorf("ollama %s: %d: %s", o.Model, resp.StatusCode, e.Error))
+			_ = json.NewDecoder(io.LimitReader(resp.Body, maxError)).Decode(&e)
+			yield(nil, fmt.Errorf("ollama %s: %d: %s", o.Model, resp.StatusCode, clip(e.Error)))
 			return
 		}
 		var text strings.Builder
@@ -150,7 +202,7 @@ func (o Ollama) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 				return
 			}
 			if c.Error != "" {
-				yield(nil, fmt.Errorf("ollama %s: %s", o.Model, c.Error))
+				yield(nil, fmt.Errorf("ollama %s: %s", o.Model, clip(c.Error)))
 				return
 			}
 			text.WriteString(c.Message.Content)
@@ -191,7 +243,8 @@ func (o Ollama) request(req *model.LLMRequest) (ollamaRequest, error) {
 	if len(req.Tools) > 0 {
 		return ollamaRequest{}, errors.New("ollama adapter: tools aren't supported")
 	}
-	out := ollamaRequest{Model: o.Model, Stream: true, Options: map[string]any{}}
+	off := false
+	out := ollamaRequest{Model: o.Model, Stream: true, Options: map[string]any{}, Truncate: &off, Shift: &off}
 	if req.Model != "" {
 		out.Model = req.Model
 	}

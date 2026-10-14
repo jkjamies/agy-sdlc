@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:27Z }
 ---
 
 # orchestrate
@@ -17,6 +17,7 @@ agy-orchestrator tick               # one pass
 agy-orchestrator serve [--every 2m] # a pass every interval, until stopped
 agy-orchestrator list               # the task table
 agy-orchestrator retry --id KW-12   # start a stopped record over
+agy-orchestrator approve --id KW-12 # approve a plan, as /approve would
 agy-worker serve [--queue DIR]      # the worker side
 ```
 
@@ -42,6 +43,9 @@ others:
    round, and only once. A report that is stale, forged, unreadable or for a
    record that isn't waiting moves nothing.
 3. **Steps.** Every record that isn't finished takes at most one step.
+   Steps that call a model go last, so a slow or hung model holds nothing
+   else up, and once one model call fails, the records still waiting for a
+   model wait for the next pass.
 
 Each step is saved before the next begins, so a restart, or a pass that
 stops halfway, resumes where it was.
@@ -61,6 +65,9 @@ worker's outputs.
 | a new task's run, including a task lost from the queue | `max_attempts`, 3 | a note on the ticket, `waiting` |
 | a fix round, counted on one pull request head, whether or not the worker left a result | 3 | the pull request is handed off, `waiting` |
 | triage or planning, in a row | 3 | a note, `waiting` |
+| posting the request for approval | 5 | a note, `waiting` |
+| reading the ticket or its comments while it waits for approval, in a row | 10 | a note, `waiting` |
+| edits to the ticket while it waits for approval, each triaged and planned again | 5 | a note, `waiting` |
 | publishing, in a row | 10, since GitHub's outages are usually short | a note, or a handoff on the pull request, `waiting` |
 | posting one message | 5 | dropped, with the reason in the record's history |
 | linking the pull request on the ticket | 5 | left unlinked; GitHub links it through `Closes` anyway |
@@ -78,8 +85,8 @@ for credentials and clipped to fit the comment limits
 |---|---|
 | `found` | The ticket is read again, and must still qualify, then triaged. Triage can decline it with a note on the ticket (`declined`) |
 | `triaged` | A plan is written, when a planner is configured |
-| `planned` | Work that needs the owner's approval gets a note asking for `/approve` (`approval`); anything else becomes a [task](/modules/task.md) in the queue (`queued`) |
-| `approval` | Once approved, the task is queued |
+| `planned` | Work that needs the owner's approval moves to `approval`, and the request goes on the ticket; anything else becomes a [task](/modules/task.md) in the queue (`queued`) |
+| `approval` | Each pass reads the ticket again. One that stops qualifying is `closed`; an edit sends it back to `found`, to be triaged and planned again. Once the owner approves, the task is queued |
 | `queued` | The worker runs it. A task that left the queue without a result is queued again, within its limit |
 | `verified` | The change is [published](/workflows/publish.md): the pull request opens, and is linked on the ticket |
 | `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`) |
@@ -128,13 +135,28 @@ Planning then writes a short plan on the strong model.
 - **The plan** goes to the agent with the task, fenced as a suggestion
   ([run](/workflows/run.md)).
 
-**Approval.** Work that needs approval waits in `approval` after a note that
-asks the owner to comment `/approve`.
-- **What counts:** only the owner's comment counts, made after the request
-  (allowing two minutes for clock differences), with `/approve` as its first
-  line.
-- **What needs it:** with models configured, everything does, except the kind
-  and risk pairs in `approval.skip`. Those are `docs:low`, `test:low` and
-  `deps:low` unless set.
-- **Turning it off:** `approval.required: false`.
-- **Without models:** nothing does, since there is no kind or risk to read.
+**Approval.** Work that needs approval waits in `approval`, after a request
+on the ticket that quotes the plan.
+- **What is approved is what runs.** The request quotes the whole plan, and
+  the agent gets exactly that plan. A plan that can't be shown whole, because
+  it is too long or looks like it holds a credential, is dropped, the request
+  says so, and the agent works from the ticket alone. Every pass reads the
+  ticket again, and an edit plans again and asks again, so the ticket that
+  runs is the one the owner last saw.
+- **What counts:** a new comment from the owner that says `/approve` and
+  nothing else, made after the request by the ticket system's own clock. A
+  quote of it, an example in code, a comment someone else edited, and on
+  GitHub any edited comment or one an app posted for the owner, don't count
+  ([tickets](/modules/tickets.md)). An approval never carries over to a later
+  request.
+- **At the command line:** `agy-orchestrator approve --id KW-12`, with the
+  orchestrator stopped, approves the plan in the posted request. The next
+  pass makes the same checks first.
+- **What needs it:** with models configured, everything does.
+  `approval.skip` lists kind and risk pairs, such as `docs:low`, that go
+  ahead unasked, and is empty unless set. *Why:* the kind and risk come from
+  a model that reads the ticket, and a ticket can talk it into any of them,
+  so each entry trusts whoever can write the tickets.
+- **Turning it on or off:** `approval.required`. It defaults to on with
+  models and off without them; on without models, everything waits, since
+  there is no kind or risk to skip on.

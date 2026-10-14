@@ -96,6 +96,10 @@ func TestOllamaStreamsAndCompletes(t *testing.T) {
 	if opts["num_ctx"].(float64) != 8192 || opts["temperature"].(float64) != 0 || (*got)["stream"] != true {
 		t.Fatalf("options = %v", opts)
 	}
+	// A prompt too long for the context must fail, never lose its start.
+	if (*got)["truncate"] != false || (*got)["shift"] != false {
+		t.Fatalf("truncate = %v, shift = %v; both must be sent, and false", (*got)["truncate"], (*got)["shift"])
+	}
 }
 
 func TestOllamaWithoutStreamingYieldsOnlyTheAnswer(t *testing.T) {
@@ -131,6 +135,22 @@ func TestOllamaFailures(t *testing.T) {
 	}
 }
 
+func TestOllamaErrorsAreBounded(t *testing.T) {
+	for name, c := range map[string]struct{ status, size int }{
+		"status, quoted":   {500, 32 << 10},
+		"status, past cap": {500, 8 << 20},
+		"error line":       {200, 1 << 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := fakeOllama(t, c.status, `{"error":"`+strings.Repeat("e", c.size)+`"}`)
+			_, err := collect(t, Ollama{Host: srv.URL, Model: "m"}.GenerateContent(context.Background(), request(), true))
+			if err == nil || len(err.Error()) > 2*maxErrText {
+				t.Fatalf("error is %d bytes; a server's error must be quoted only in part", len(err.Error()))
+			}
+		})
+	}
+}
+
 func TestOllamaCapsTheAnswer(t *testing.T) {
 	big := strings.Repeat("x", 64*1024)
 	var lines []string
@@ -154,6 +174,25 @@ func TestNewChoosesAProvider(t *testing.T) {
 	for _, bad := range []Config{{Provider: "ollama", Fast: "x"}, {Provider: "claude", Fast: "x", Strong: "y"}} {
 		if _, err := New(context.Background(), bad); err == nil {
 			t.Errorf("New(%+v) succeeded", bad)
+		}
+	}
+}
+
+func TestOllamaHostsAreLocalOrHTTPS(t *testing.T) {
+	for host, ok := range map[string]bool{
+		"http://127.0.0.1:11434":     true,
+		"http://localhost:11434":     true,
+		"http://[::1]:11434/":        true,
+		"https://ollama.example.com": true,
+		"http://ollama.example.com":  false, // tickets in clear text
+		"http://10.0.0.5:11434":      false,
+		"http://user:pw@127.0.0.1:1": false,
+		"127.0.0.1:11434":            false,
+		"http://127.0.0.1:11434/api": false,
+	} {
+		_, err := New(context.Background(), Config{Provider: "ollama", Host: host, Fast: "a", Strong: "b"})
+		if (err == nil) != ok {
+			t.Errorf("host %q: err = %v, want ok %v", host, err, ok)
 		}
 	}
 }

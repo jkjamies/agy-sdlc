@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:38:26Z }
 ---
 
 # Machine setup
@@ -103,14 +103,24 @@ Triage and planning on models, and the approval policy, are optional too:
 
 ```json
 {
-  "models": { "provider": "ollama", "fast": "gemma4:12b", "strong": "gemma4:26b" },
-  "approval": { "required": true, "skip": ["docs:low", "test:low", "deps:low"] }
+  "models": { "provider": "ollama", "fast": "gemma4:12b", "strong": "gemma4:26b", "num_ctx": 16384 },
+  "approval": { "required": true, "skip": [] }
 }
 ```
 
-For `ollama`, the models must be pulled (`ollama pull gemma4:26b`) and the
-server running, by default at `http://127.0.0.1:11434`. For `gemini`, genai
-reads its environment ([models](/modules/models.md)).
+- **`ollama`:** the models must be pulled (`ollama pull gemma4:26b`) and the
+  server running, by default at `http://127.0.0.1:11434`; another host must
+  use https. Prompts are never truncated, so `num_ctx` must hold the longest
+  ticket expected plus the instruction and the answer. Without it, Ollama's
+  own default applies, as little as 4,096 tokens, and a long ticket fails
+  triage instead.
+- **`gemini`:** genai reads its environment ([models](/modules/models.md)).
+- **Approval:** with models, every planned change waits for the owner's
+  `/approve`. Each `skip` entry, such as `"docs:low"`, lets that kind and
+  risk go ahead unasked, and trusts whoever can write the tickets to not
+  dress other work up as it ([orchestrate](/workflows/orchestrate.md)).
+- **Unknown keys are errors,** so a misspelt setting can't quietly leave its
+  default in place.
 
 ## Users and directories
 

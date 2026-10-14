@@ -144,4 +144,8 @@ func TestTheFenceCantBeForged(t *testing.T) {
 	if strings.Count(m, fence+">>>") != 2 || strings.Count(m, "<<<"+fence) != 2 {
 		t.Fatalf("the ticket forged its fence:\n%s", m)
 	}
+	// The task is restated after the ticket, where truncation can't reach.
+	if _, after, _ := strings.Cut(m, fence+">>>\n"); !strings.Contains(after, "triage it as your instruction says") {
+		t.Fatalf("no reminder after the ticket:\n%s", m)
+	}
 }

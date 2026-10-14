@@ -4,6 +4,7 @@
 //	agy-orchestrator serve [--every D]  a pass every D, two minutes by default, until stopped
 //	agy-orchestrator list               the task table
 //	agy-orchestrator retry --id ID      start a stopped record over, at the owner's word
+//	agy-orchestrator approve --id ID    approve a record's plan, as a /approve comment would
 //
 // It holds the GitHub App's key: it reads tickets, publishes, plans fix
 // rounds and hands pull requests off. It never runs agent-written code; the
@@ -11,6 +12,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -20,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -39,10 +42,10 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/triage"
 )
 
-const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID  [--orchestrator FILE] [--app FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID | approve --id ID  [--orchestrator FILE] [--app FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
-	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd}
+	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd, "approve": approveCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]
@@ -73,14 +76,14 @@ type config struct {
 
 // approval says which planned work waits for the owner's /approve.
 type approval struct {
-	// Required defaults to true when models are configured: their kind and
-	// risk are what the skip list reads.
+	// Required defaults to true when models are configured.
 	Required *bool `json:"required,omitempty"`
-	// Skip lists kind:risk pairs that go ahead without approval.
+	// Skip lists kind:risk pairs, such as "docs:low", that go ahead without
+	// approval. It is empty unless set: the kind and risk come from a model
+	// that reads the ticket, and a ticket can talk it into either, so each
+	// entry trusts whoever can write the tickets.
 	Skip []string `json:"skip,omitempty"`
 }
-
-var defaultSkip = []string{"docs:low", "test:low", "deps:low"}
 
 // needsApproval turns the approval config into the orchestrator's policy.
 func (c config) needsApproval() func(store.Record) bool {
@@ -92,14 +95,21 @@ func (c config) needsApproval() func(store.Record) bool {
 		return nil
 	}
 	skip := map[string]bool{}
-	list := c.Approval.Skip
-	if list == nil {
-		list = defaultSkip
-	}
-	for _, s := range list {
+	for _, s := range c.Approval.Skip {
 		skip[strings.ToLower(strings.TrimSpace(s))] = true
 	}
 	return func(r store.Record) bool { return !skip[r.Kind+":"+r.Risk] }
+}
+
+// checkSkip refuses a skip entry that can never match, such as a typo.
+func checkSkip(entries []string) error {
+	for _, e := range entries {
+		kind, risk, ok := strings.Cut(strings.ToLower(strings.TrimSpace(e)), ":")
+		if !ok || !slices.Contains(triage.Kinds, kind) || !slices.Contains(triage.Risks, risk) {
+			return fmt.Errorf("approval skip %q must be kind:risk, with a kind from %v and a risk from %v", e, triage.Kinds, triage.Risks)
+		}
+	}
+	return nil
 }
 
 type githubRepo struct {
@@ -118,9 +128,16 @@ func loadConfig(path string) (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("read the orchestrator config: %w", err)
 	}
+	// An unknown key is an error, not a default: a misspelt "skip" would
+	// otherwise leave approval as it was without a word.
 	var c config
-	if err := json.Unmarshal(b, &c); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
 		return config{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if dec.More() {
+		return config{}, fmt.Errorf("parse %s: more than one JSON value", path)
 	}
 	c.Label = strings.TrimSpace(c.Label)
 	if c.Label == "" {
@@ -139,6 +156,9 @@ func loadConfig(path string) (config, error) {
 	}
 	if len(c.GitHub) == 0 && c.Jira == nil {
 		return config{}, errors.New("no ticket sources: set github, jira or both")
+	}
+	if err := checkSkip(c.Approval.Skip); err != nil {
+		return config{}, err
 	}
 	if j := c.Jira; j != nil {
 		if j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0 {
@@ -393,7 +413,7 @@ func serveCmd(args []string) (int, error) {
 	for ctx.Err() == nil {
 		if err := o.Tick(ctx); err != nil {
 			// One record's trouble doesn't stop the others; it is retried next pass.
-			fmt.Fprintf(os.Stderr, "%s: %v\n", time.Now().Format(time.RFC3339), err)
+			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
 		}
 		select {
 		case <-ctx.Done():
@@ -424,6 +444,15 @@ func listCmd(args []string) (int, error) {
 		return 1, err
 	}
 	return 0, nil
+}
+
+// printableLines is printable for each line of a text, such as joined errors.
+func printableLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = printable(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // printable drops control characters, so text a ticket or the agent wrote
@@ -460,5 +489,32 @@ func retryCmd(args []string) (int, error) {
 		return 1, err
 	}
 	fmt.Printf("%s starts over on the next pass\n", *id)
+	return 0, nil
+}
+
+func approveCmd(args []string) (int, error) {
+	fs, e := newFlags("approve")
+	id := fs.String("id", "", "the record whose plan to approve")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if *id == "" {
+		return 1, errors.New("--id is required")
+	}
+	dirs, err := e.dirs()
+	if err != nil {
+		return 1, err
+	}
+	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	if err != nil {
+		return 1, fmt.Errorf("the orchestrator is running; stop it first: %w", err)
+	}
+	defer release()
+	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}
+	rec, err := o.Approve(*id)
+	if err != nil {
+		return 1, err
+	}
+	fmt.Printf("%s is approved, with the plan in its request on %s; it starts on the next pass unless the ticket changes first\n", printable(rec.ID), printable(rec.Ticket.URL))
 	return 0, nil
 }

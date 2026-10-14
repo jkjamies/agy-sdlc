@@ -6,15 +6,16 @@ tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:42Z }
 ---
 
 # Go conventions
 
 ## The module
 
-`github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. One binary,
-`cmd/agy-worker`, built from packages under `internal/`. Repo configs live in
+`github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. Two
+binaries, `cmd/agy-worker` and `cmd/agy-orchestrator`, built from packages
+under `internal/`. Repo configs live in
 `config/repos/`, example tasks in `examples/tasks/`, and this bundle in
 `okf/`.
 
@@ -22,8 +23,9 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
 Google's Agent Development Kit (`google.golang.org/adk/v2`) and genai. Only
 [models](/modules/models.md) and [triage](/modules/triage.md) import them,
 and only the orchestrator links them. The worker, which runs agent-written
-code, is standard library alone. [The architecture tests](/tooling/architecture-tests.md)
-hold both lines. A new dependency needs the owner's agreement.
+code, links the standard library and this module alone.
+[The architecture tests](/tooling/architecture-tests.md) hold both lines,
+through `go list`. A new dependency needs the owner's agreement.
 
 *Why:* the code handles credentials, untrusted text and a GitHub identity,
 and every dependency is attack surface and review cost. ADK earns its place

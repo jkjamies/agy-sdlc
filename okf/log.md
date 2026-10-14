@@ -2,6 +2,45 @@
 
 ## 2026-10-13
 
+* **Update**: [orchestrate](/workflows/orchestrate.md), [Security](/standards/security.md),
+  [tickets](/modules/tickets.md), [models](/modules/models.md),
+  [triage](/modules/triage.md), [store](/modules/store.md),
+  [Architecture tests](/tooling/architecture-tests.md) and
+  [Machine setup](/tooling/machine-setup.md), after an independent review of
+  triage, planning and approval.
+  - The owner approves exactly what runs. The request quotes the whole plan
+    or drops it, an edit to the ticket plans again and asks again, and only
+    a new, exact, unedited `/approve` from the owner after the request, by
+    the ticket system's clock, counts. `approve` does the same at the
+    command line.
+  - Nothing skips approval unless the owner lists it, since a ticket can
+    talk triage into any kind and risk. The default skip list is gone.
+  - Ollama never truncates a prompt, its errors are read only in part, and
+    its host must be this machine or use https.
+  - The architecture tests ask `go list`, for macOS and Linux, and hold the
+    worker to the standard library and this module.
+  - Steps that call a model go last in a pass, and one failed model call
+    leaves the rest for the next pass.
+  - The orchestrator's config refuses unknown keys and skip entries that
+    can't match.
+* **Correction**: the same review found concepts that said more than the
+  code did.
+  - [orchestrate](/workflows/orchestrate.md) said every step had a limit, but
+    waiting for approval had none. It said only an owner's comment with
+    `/approve` as its first line counted, but "/approve" followed by anything
+    counted, and so did a comment someone else edited.
+  - [Architecture tests](/tooling/architecture-tests.md) said every Go file
+    was read, but directories named `docs`, `okf` and `bin` were skipped, and
+    nothing tested that the worker links only the standard library.
+  - [models](/modules/models.md) said an answer stops at 1 MB, but error
+    bodies had no limit.
+  - [triage](/modules/triage.md) gave plans at most 300 words, which is only
+    asked of the model.
+  - [tickets](/modules/tickets.md) said the GitHub owner is the assignee, but
+    it is the App config's `owner` login.
+  - [What this is](/orientation/what-this-is.md) said triage and planning
+    were only designed, [Go conventions](/standards/go-conventions.md) named
+    one binary, and [run](/workflows/run.md) never mentioned the plan.
 * **Creation**: [models](/modules/models.md), [triage](/modules/triage.md)
   and [Architecture tests](/tooling/architecture-tests.md).
   - Triage and planning run as ADK Go v2 agents, on Ollama locally through

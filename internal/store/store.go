@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/task"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
@@ -52,6 +53,13 @@ type Record struct {
 	Kind string `json:"kind,omitempty"`
 	Risk string `json:"risk,omitempty"`
 	Plan string `json:"plan,omitempty"`
+	// AskedAt is when the ticket system recorded the request for the
+	// owner's approval, by its own clock; only an approval made after it
+	// counts. ApprovedLocally is an approval given at the command line.
+	// Replans counts how often the ticket changed while it waited.
+	AskedAt         time.Time `json:"asked_at,omitzero"`
+	ApprovedLocally bool      `json:"approved_locally,omitempty"`
+	Replans         int       `json:"replans,omitempty"`
 	// Task is the task last handed to the worker; Attempts counts how often
 	// it was handed over.
 	Task     task.Task `json:"task"`
@@ -90,8 +98,19 @@ type Event struct {
 	Why  string    `json:"why"`
 }
 
+// maxWhy bounds a reason. Reasons quote errors, which can carry whatever a
+// server sent, and the record is read again on every pass.
+const maxWhy = 1000
+
 // Move changes the record's state and records why.
 func (r *Record) Move(to State, why string, now time.Time) {
+	if len(why) > maxWhy {
+		n := maxWhy
+		for n > 0 && !utf8.RuneStart(why[n]) {
+			n--
+		}
+		why = why[:n] + "…"
+	}
 	r.History = append(r.History, Event{At: now, From: r.State, To: to, Why: why})
 	r.State, r.Reason, r.Updated = to, why, now
 }
