@@ -245,31 +245,49 @@ func appOn(t *testing.T, f *fakeGitHub, bots ...string) (app.Config, repoconfig.
 	return ac, cfg, dirsFor(t)
 }
 
-// finished is when the run whose result is published finished.
-var finished = time.Date(2026, 10, 13, 12, 30, 0, 0, time.UTC)
+// issued is when the orchestrator issued the run being published.
+var issued = time.Date(2026, 10, 13, 12, 30, 0, 0, time.UTC)
 
 // publishPushed publishes a new task whose change was already pushed, as
 // rec records, so only the pull request is left to do.
 func publishPushed(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
 	t.Helper()
-	rec.Commit, rec.Branch, rec.Result = sha, "agy/KW-1", finished
+	rec.Commit, rec.Branch, rec.Issued = sha, "agy/KW-1", issued
 	return publishOver(t, f, rec)
 }
 
-// publishOver publishes a new task's result, finished at finished, over the
-// record rec.
+// publishOver publishes the result of a new task's run, issued at issued,
+// over the record rec.
 func publishOver(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
 	t.Helper()
 	ac, cfg, dirs := appOn(t, f)
-	tk := task.Task{ID: "KW-1", Kind: task.KindNew, Repo: "kw", BaseRef: "main", Ticket: task.Ticket{Source: "jira", Key: "KW-1", Title: "Greet"}}
+	tk := task.Task{ID: "KW-1", Kind: task.KindNew, Repo: "kw", BaseRef: "main", Ticket: task.Ticket{Source: "jira", Key: "KW-1", Title: "Greet"}, Issued: issued}
 	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR, AgentSummary: "greeted",
-		BaseSHA: sha, Patch: "change.patch", FinishedAt: finished})
+		BaseSHA: sha, Patch: "change.patch"})
 	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeJSON(dirs.record(tk.ID), rec); err != nil {
 		t.Fatal(err)
 	}
+	return Publish(context.Background(), ac, tk, cfg, dirs)
+}
+
+// publishFix publishes a fix round's run, issued at issued, that needed a
+// person, over the record rec.
+func publishFix(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
+	t.Helper()
+	ac, cfg, dirs := appOn(t, f)
+	pr, d := decision()
+	tk := resolveTask(cfg, pr, d)
+	tk.Issued = issued
+	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(dirs.record(tk.ID), rec); err != nil {
+		t.Fatal(err)
+	}
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.NeedsHuman, Reason: "the ask is unclear"})
 	return Publish(context.Background(), ac, tk, cfg, dirs)
 }
 
@@ -310,9 +328,9 @@ func TestARecordFromBeforeDraftsAsksForReview(t *testing.T) {
 
 func TestALaterRunIsNotPublishedWithTheEarlierRunsCommit(t *testing.T) {
 	// An earlier run of the task pushed, and its pull request never opened.
-	// The owner retried the ticket, and this result is the new run's.
+	// The owner retried the ticket, and this is the new run.
 	f := &fakeGitHub{t: t}
-	_, err := publishOver(t, f, Published{Commit: sha, Branch: "agy/KW-1", Result: finished.Add(-time.Hour)})
+	_, err := publishOver(t, f, Published{Commit: sha, Branch: "agy/KW-1", Issued: issued.Add(-time.Hour)})
 	if w := f.writes(); len(w) != 0 {
 		t.Fatalf("writes = %v; the earlier run's commit is not this run's change", w)
 	}
@@ -327,18 +345,8 @@ func TestAFixRoundPlannedAgainAfterAHandoffIsPublished(t *testing.T) {
 	// The round needed a person and pushed nothing, so after the owner's
 	// review the round is planned again under the same task ID.
 	f := &fakeGitHub{t: t}
-	ac, cfg, dirs := appOn(t, f)
-	pr, d := decision()
-	tk := resolveTask(cfg, pr, d)
-	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeJSON(dirs.record(tk.ID), Published{PR: 7, HandedOff: true, Result: finished.Add(-time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.NeedsHuman, Reason: "the ask is unclear", FinishedAt: finished})
-	p, err := Publish(context.Background(), ac, tk, cfg, dirs)
-	if err != nil || !p.HandedOff || !p.Result.Equal(finished) {
+	p, err := publishFix(t, f, Published{PR: 7, HandedOff: true, Issued: issued.Add(-time.Hour)})
+	if err != nil || !p.HandedOff || !p.Issued.Equal(issued) {
 		t.Fatalf("Publish() = %+v, %v; the earlier run's handoff doesn't make this run published", p, err)
 	}
 	if c := f.commentBodies(); len(c) != 1 || !strings.Contains(c[0], "the ask is unclear") {
@@ -346,11 +354,55 @@ func TestAFixRoundPlannedAgainAfterAHandoffIsPublished(t *testing.T) {
 	}
 }
 
+func TestAnEarlierRunsRecordIsDroppedBeforeItIsChecked(t *testing.T) {
+	// The earlier run answered a thread this run's plan doesn't have.
+	f := &fakeGitHub{t: t}
+	p, err := publishFix(t, f, Published{PR: 7, Commit: sha, Branch: "agy/KW-1", Replied: []string{"T9"}, Issued: issued.Add(-time.Hour)})
+	if err != nil || !p.HandedOff {
+		t.Fatalf("Publish() = %+v, %v; what an earlier run did can't stop this one", p, err)
+	}
+}
+
+func TestOnlyTheTaskSaysWhichRunARecordIsFor(t *testing.T) {
+	// The worker wrote the result, so nothing in it, such as when it says
+	// it finished, can start a done record over.
+	f := &fakeGitHub{t: t}
+	ac, cfg, dirs := appOn(t, f)
+	tk := task.Task{ID: "KW-1", Kind: task.KindNew, Repo: "kw", BaseRef: "main", Ticket: task.Ticket{Source: "jira", Key: "KW-1", Title: "Greet"}, Issued: issued}
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR, BaseSHA: sha, Patch: "change.patch",
+		FinishedAt: issued.Add(48 * time.Hour)})
+	os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700)
+	done := Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://github.com/o/r/pull/7", Draft: true, Issued: issued}
+	if err := writeJSON(dirs.record(tk.ID), done); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Publish(context.Background(), ac, tk, cfg, dirs); !errors.Is(err, ErrAlreadyPublished) || len(f.writes()) != 0 {
+		t.Fatalf("Publish() = %v, writes = %v", err, f.writes())
+	}
+}
+
 func TestARecordFromBeforeRecordsNamedTheirRunIsResumed(t *testing.T) {
 	f := &fakeGitHub{t: t}
 	p, err := publishOver(t, f, Published{Commit: sha, Branch: "agy/KW-1"})
-	if err != nil || p.PR != 7 || p.Commit != sha || !p.Result.Equal(finished) {
+	if err != nil || p.PR != 7 || p.Commit != sha || !p.Issued.Equal(issued) {
 		t.Fatalf("Publish() = %+v, %v; its push is resumed, and the record is this run's from now on", p, err)
+	}
+}
+
+func TestAPlannedRoundSaysWhenItWasIssued(t *testing.T) {
+	comment := map[string]any{"databaseId": 41, "author": map[string]any{"login": "jkjamies", "__typename": "User"},
+		"body": "rename this", "createdAt": "2026-10-13T12:03:00Z", "updatedAt": "2026-10-13T12:03:00Z"}
+	pr := draftOnGitHub()
+	pr["isDraft"] = false
+	pr["reviewThreads"] = map[string]any{"totalCount": 1, "nodes": []any{map[string]any{
+		"id": "PRRT_x", "isResolved": false, "path": "a.ts", "line": 3,
+		"first": map[string]any{"nodes": []any{comment}}, "recent": map[string]any{"nodes": []any{comment}},
+	}}}
+	plan, _ := planOn(t, &fakeGitHub{t: t, pr: pr})
+	before := time.Now()
+	p, err := plan()
+	if err != nil || p.Task == nil || p.Task.Issued.Before(before) {
+		t.Fatalf("PlanRound() = %+v, %v; each round it plans is a run of its own", p, err)
 	}
 }
 

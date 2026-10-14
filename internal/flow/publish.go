@@ -61,7 +61,7 @@ var ErrAlreadyPublished = errors.New("already published")
 // step is a field of its own, so a crash between two steps leaves a record
 // that says exactly what's missing.
 //
-// A record is for one run's result, the one that finished at Result.
+// A record is for one run of its task, the one issued at Issued.
 type Published struct {
 	PR     int      `json:"pr,omitempty"`
 	URL    string   `json:"url,omitempty"`
@@ -77,9 +77,9 @@ type Published struct {
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
 	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
 	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
-	// Result is when the run whose result this publishes finished: zero in
-	// a record from before records named their run.
-	Result time.Time `json:"result,omitzero"`
+	// Issued names the run this publishes, by when its task was issued:
+	// zero in a record from before records named their run.
+	Issued time.Time `json:"issued,omitzero"`
 }
 
 // Publish puts a task's result on GitHub as the App. A verified change is
@@ -106,30 +106,32 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	if err != nil {
 		return p, err
 	}
+	// A record is for one run of its task, named by when the task was
+	// issued, which only the orchestrator and the resolver set. So another
+	// run starts it over, done or not, before anything in it counts: one
+	// the owner retried, or a fix round planned again under the same ID
+	// after a handoff that pushed nothing. What an earlier run did is not
+	// this run's. If its branch is still on GitHub, this run's push fails
+	// and names it. A record from before records named their run is taken
+	// as this run's, as it was then.
+	if !p.Issued.IsZero() && !p.Issued.Equal(t.Issued) {
+		p = Published{}
+	}
 	// The record is the publisher's own, but it decides what is pushed,
 	// opened and replied, so it must still say only what this publisher
 	// could have written for this task.
 	if err := p.check(t, owner, repo); err != nil {
 		return Published{}, fmt.Errorf("%s: %w", marker, err)
 	}
-	// A record is for one run's result, so another run of the task starts
-	// it over, done or not: one the owner retried, or a fix round planned
-	// again under the same ID after a handoff that pushed nothing. What an
-	// earlier run did is not this run's. If its branch is still on GitHub,
-	// this run's push fails and names it. A record from before records
-	// named their run is taken as this run's, as it was then. Without a
-	// result to compare, the record stands, so a done one still says so.
-	res, resErr := readResult(out, t)
-	if resErr == nil && !p.Result.IsZero() && !p.Result.Equal(res.FinishedAt) {
-		p = Published{}
-	}
 	if p.done(t) {
 		return p, fmt.Errorf("%s was %w; see %s", t.ID, ErrAlreadyPublished, marker)
 	}
-	if resErr != nil {
-		return p, resErr
+	p.Issued, p.Problems = t.Issued, nil
+
+	res, err := readResult(out, t)
+	if err != nil {
+		return p, err
 	}
-	p.Result, p.Problems = res.FinishedAt, nil
 
 	s, err := app.NewSession(ac, owner, repo)
 	if err != nil {

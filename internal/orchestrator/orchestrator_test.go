@@ -1016,6 +1016,31 @@ func TestRetryStartsTheSpendAgain(t *testing.T) {
 	}
 }
 
+func TestEachRunIsIssuedAnew(t *testing.T) {
+	e := newEnv(t)
+	e.spend = repoconfig.Spend{MaxTokens: 10_000}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	first := e.want(t, store.Queued).Task.Issued
+	if first.IsZero() {
+		t.Fatal("a queued task must say when it was issued: publishing keeps its record for one run")
+	}
+	e.uses("KW-12", 50_000, 1)
+	e.work(t, task.Failed, "too big")
+	e.tick(t)
+	e.want(t, store.Waiting)
+	if err := e.o.Retry("KW-12"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	if again := e.want(t, store.Queued).Task.Issued; !again.After(first) {
+		t.Fatalf("issued at %v, then at %v; a retry is a run of its own", first, again)
+	}
+}
+
 func TestAPullRequestThatCantBeReadGoesToAPersonADayOn(t *testing.T) {
 	for name, fail := range map[string]func(e *env){
 		"its review": func(e *env) { e.gh.planFails, e.gh.planErr = 1000, errors.New("GraphQL: the query is too complex") },

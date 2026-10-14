@@ -813,6 +813,7 @@ func (o *Orchestrator) start(rec *store.Record, why string) error {
 			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
 		Plan:   rec.Plan,
 		Budget: cfg.Budget,
+		Issued: o.Now(),
 	}
 	rec.Task.ApplyDefaults()
 	if err := rec.Task.Validate(); err != nil {
