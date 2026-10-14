@@ -8,21 +8,21 @@ updates this file.
 
 ## Built
 
-| Step | What | Pull request |
+| Step | What | Merged as |
 |---|---|---|
-| 1 | The run contract, repo configs, the agy and CodeRabbit adapters, and `agy-worker run` | #1 |
-| 2 | `publish` and `resolve`, acting as the GitHub App | #2 |
-| 3a | The orchestrator, the GitHub Issues and Jira sources, the store, the queue and polling | #3 |
-| 3b | Triage and planning with ADK, Ollama locally, and the owner's approval | #4 |
-| 3c-2 | Signed GitHub and Jira webhooks, to start a pass sooner | #6 |
+| 1 | The run contract, repo configs, the agy and CodeRabbit adapters, and `agy-worker run` | `59bc27a` |
+| 2 | `publish` and `resolve`, acting as the GitHub App | `e70290f` |
+| 3a | The orchestrator, the GitHub Issues and Jira sources, the store, the queue and polling | `2870d94` |
+| 3b | Triage and planning with ADK, Ollama locally, and the owner's approval | `5b85770` |
+| 3c-2 | Signed GitHub and Jira webhooks, to start a pass sooner | `8e2be5e` |
 
 ## In review
 
 | Step | What | Pull request |
 |---|---|---|
-| 3c-1 | The worker as a user of its own, reaching the queue over the orchestrator's Unix socket | #7 |
-| 3c | The agent's pull requests open as drafts and go ready once CodeRabbit has had its say | #8 |
-| 3c-3 | Per-task caps on tokens and CodeRabbit reviews | #9 |
+| 3c-1 | The worker as a user of its own, reaching the queue over the orchestrator's Unix socket | #1 |
+| 3c | The agent's pull requests open as drafts and go ready once CodeRabbit has had its say | #2 |
+| 3c-3 | Per-task caps on tokens and CodeRabbit reviews | #3 |
 
 Each merges on green CI and a clean CodeRabbit CLI review.
 
