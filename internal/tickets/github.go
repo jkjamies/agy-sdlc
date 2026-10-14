@@ -135,16 +135,17 @@ func (g GitHub) Comments(ctx context.Context, key string, since time.Time) ([]Re
 	return nil, fmt.Errorf("%s has more than %d comments since %s", key, maxCommentPages*ghPageSize, since.UTC().Format(time.RFC3339))
 }
 
-// Link comments with the pull request's URL alone. GitHub shows the pull
+// Link comments with the pull request's URL alone, saying the agent opened
+// it, since the comment is in the owner's name. GitHub shows the pull
 // request's title beside the link by itself, and a title written here would
-// be ticket text rendered as the App's markdown. A pull request whose body
-// says "Closes owner/repo#N" is linked by GitHub as well; the comment makes
-// the link visible from the issue at once.
+// be ticket text rendered as markdown in the owner's name. A pull request
+// whose body says "Closes owner/repo#N" is linked by GitHub as well; the
+// comment makes the link visible from the issue at once.
 func (g GitHub) Link(ctx context.Context, key, _, url string) error {
 	if err := checkPullURL(url); err != nil {
 		return err
 	}
-	_, err := g.Comment(ctx, key, fmt.Sprintf("Opened %s.", url))
+	_, err := g.Comment(ctx, key, fmt.Sprintf("The agent opened %s.", url))
 	return err
 }
 

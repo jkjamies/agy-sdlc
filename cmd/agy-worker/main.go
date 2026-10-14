@@ -4,8 +4,9 @@
 //	    Check out the repo, let agy make the change, and verify it with the
 //	    repo's checks and a CodeRabbit review. Writes a result, a patch and logs.
 //	agy-worker publish --task FILE
-//	    Publish a verified result as the GitHub App: open the pull request for
-//	    a new task, or push a resolve task's fixes and answer its threads.
+//	    Publish a verified result in the owner's name, through the GitHub App:
+//	    open the pull request for a new task, or push a resolve task's fixes
+//	    and answer its threads.
 //	agy-worker resolve --repo NAME --pr N
 //	    Plan a fix round for the unanswered review threads on an agent's pull
 //	    request, as a task file for run and publish, or hand the pull request
@@ -17,9 +18,9 @@
 // Every command takes --config DIR, --work DIR, --state DIR and --app FILE.
 // run and serve also take --sandbox and --shared-user.
 //
-// publish and resolve hold the GitHub App's key; run executes code the agent
-// wrote. So run refuses to start as a user that can read the key, unless
-// --shared-user accepts that for a pilot.
+// publish and resolve act with the owner's GitHub login; run executes code
+// the agent wrote. So run refuses to start as a user that can read the
+// login, unless --shared-user accepts that on a single-user machine.
 //
 // Exit codes: 0 done (ready for a PR, published, or nothing to do), 2 needs a
 // person, 1 failed.
@@ -70,13 +71,13 @@ func main() {
 
 // env is what every command shares: where things are on this machine.
 type env struct {
-	configDir string
-	workRoot  string
-	stateRoot string
-	outputs   string
-	appPath   string
-	sandbox   bool
-	ownerKey  string
+	configDir  string
+	workRoot   string
+	stateRoot  string
+	outputs    string
+	appPath    string
+	sandbox    bool
+	ownerLogin string
 }
 
 func newFlags(name string) (*flag.FlagSet, *env) {
@@ -89,7 +90,7 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.appPath, "app", filepath.Join(home, ".agy-sdlc", "github-app.json"), "the GitHub App config, for publish and resolve")
 	fs.StringVar(&e.outputs, "outputs", "", "for publish and resolve: the worker's state root, to read results from; --state by default")
 	fs.BoolVar(&e.sandbox, "sandbox", true, "run agy with --sandbox")
-	fs.StringVar(&e.ownerKey, "owner-key", "", "when this user isn't the orchestrator's: the owner's App key, which this user must not be able to read")
+	fs.StringVar(&e.ownerLogin, "owner-login", "", "when this user isn't the orchestrator's: the owner's GitHub login file, which this user must not be able to read")
 	return fs, e
 }
 
@@ -111,17 +112,18 @@ func (e *env) dirs(layout run.Layout) (flow.Dirs, error) {
 }
 
 // keyGuard refuses to run agent-written code as a user that can read the
-// GitHub App key, unless shared says this is a single-user pilot.
+// owner's GitHub login, or an App key left from before logins, unless
+// shared says this is a single-user machine.
 func (e *env) keyGuard(shared bool) error {
-	key, ok := app.ReadableKey(e.appPath, e.ownerKey)
+	secret, ok := app.ReadableSecret(e.appPath, e.ownerLogin)
 	if !ok {
 		return nil
 	}
 	if !shared {
-		return fmt.Errorf("this user can read the GitHub App key at %s, and the checks run code the agent wrote as this user. "+
-			"Run the worker as a user that can't read the key, or pass --shared-user to accept the risk for a pilot", key)
+		return fmt.Errorf("this user can read %s, a GitHub credential of the owner's, and the checks run code the agent wrote as this user. "+
+			"Run the worker as a user that can't read it, or pass --shared-user to accept the risk on a single-user machine", secret)
 	}
-	fmt.Fprintf(os.Stderr, "agy-worker: warning: the checks can read the GitHub App key at %s (--shared-user)\n", key)
+	fmt.Fprintf(os.Stderr, "agy-worker: warning: the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", secret)
 	return nil
 }
 
@@ -143,7 +145,7 @@ func (e *env) loadTask(path string) (task.Task, repoconfig.Config, error) {
 func runCmd(args []string) (int, error) {
 	fs, e := newFlags("run")
 	taskPath := fs.String("task", "", "task JSON file")
-	shared := fs.Bool("shared-user", false, "run even though this user can read the GitHub App key; for a pilot only")
+	shared := fs.Bool("shared-user", false, "run even though this user can read the owner's GitHub login; for a single-user machine")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}

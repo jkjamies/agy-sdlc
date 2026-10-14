@@ -1,13 +1,13 @@
 ---
 type: Workflow
 title: publish
-description: How a result reaches GitHub as the App, re-verified, pushed without overwriting, opened as a pull request or answered thread by thread, and resumed after a failure.
-tags: [publisher, github-app, pull-requests, push]
+description: How a result reaches GitHub in the owner's name, re-verified, pushed without overwriting, opened as a draft marked as the agent's or answered thread by thread, and resumed after a failure.
+tags: [publisher, github, pull-requests, push]
 resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T16:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # publish
@@ -16,7 +16,9 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T16:47:00Z }
 agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json] [--config ...] [--state ...]
 ```
 
-`publish` puts a task's result on GitHub as the GitHub App. The
+`publish` puts a task's result on GitHub in the owner's name, with their
+login, through the GitHub App ([app](/modules/app.md)), and marks it as the
+agent's ([whose work it shows as](#whose-work-it-shows-as)). The
 [orchestrator](/workflows/orchestrate.md) runs the same steps through
 [flow](/modules/flow.md). It never touches
 the agent's checkout, and it takes nothing in `run`'s output on trust: the
@@ -27,9 +29,9 @@ rewritten the output after `run` ended.
 
 1. **Takes the task's lock** and reads its own record of the task
    ([the record](#the-record)).
-2. **Reads `result.json`,** which must be for this task. It then mints an
-   installation token for the one repo, with Contents, Pull requests and Issues
-   write ([githubapp](/modules/githubapp.md)).
+2. **Reads `result.json`,** which must be for this task. It then takes the
+   owner's login, renewed if it's due, and refuses one that isn't the
+   owner's ([app](/modules/app.md)).
 3. **Hands off a resolve task that needs a person.** The pull request is
    labeled, assigned to the owner, and given a comment with the reason and the
    agent's notes on every open thread. The command exits `2`.
@@ -47,40 +49,70 @@ rewritten the output after `run` ended.
      - A fix goes to the pull request's branch.
      - A new change goes to `agy/<ticket key>`, keeping the key's case
        because Jira links branches by the uppercase key.
-   - **The commit message** is scanned for credentials, and the App's bot
-     user is looked up.
+   - **The commit's names:** the App's bot, looked up from the login,
+     authors the commit, and the owner commits it. With `commit_author:
+     owner`, for repositories whose push rules accept only people's
+     addresses, the owner is the author too, and the message credits the
+     bot in a `Co-authored-by` line.
+   - **The commit message** is scanned for credentials.
    - **The push itself** is [Push](/modules/publish.md):
      - a fresh clone of the parent, with the patch applied
      - protected paths re-checked, and symlinks and submodules refused
      - every changed file scanned for credentials
-     - one commit by the bot, pushed with a lease that refuses to overwrite
-       anything
+     - one commit, pushed with a lease that refuses to overwrite anything
    - **The record:** the push is recorded at once.
 7. **A new task: opens the pull request as a draft,** with the ticket key
    first in the title, so Jira's GitHub integration links it. If an open pull
    request from the branch already exists, opened by an attempt that crashed
-   before recording it, that one is adopted instead. It asks nobody to
-   review it yet: it stays a draft until CodeRabbit has had its say, and
-   then [resolve](/workflows/resolve.md) makes it ready and asks the owner.
-   A repository that can't have drafts, as private ones on some plans
-   can't, refuses one with a 422. Then the pull request opens ready, its
-   footer says so, and it asks the owner for review at once.
+   before recording it, that one is adopted instead. Then it is labeled
+   `agent-authored`, as a step of its own. It asks nobody to review it yet:
+   it stays a draft until CodeRabbit has had its say, and then
+   [resolve](/workflows/resolve.md) makes it ready and asks the repository's
+   reviewers. A repository that can't have drafts, as private ones on some
+   plans can't, refuses one with a 422. Then the pull request opens ready,
+   its footer says so, and it asks the reviewers at once.
 8. **A resolve task: answers the threads.**
-   - Each fixed thread gets the reply `Fixed in <sha>.` through the comment
-     that started it, using the comment ID from the task, never from the
-     result.
+   - Each fixed thread gets the reply `Fixed in <sha>.`, with the agent's
+     marker, through the comment that started it, using the comment ID from
+     the task, never from the result.
    - Threads the agent didn't fix hand the pull request to the owner, with
      its notes.
+
+## Whose work it shows as
+
+GitHub shows everything the publisher does as the owner's, with the App's
+badge beside their name. So the work carries marks of its own:
+- **The banner:** the description opens by saying the agent wrote the pull
+  request and opened it in its owner's name, through the App.
+- **The label:** `agent-authored`, so the agent's pull requests can be
+  listed apart.
+- **The commits:** authored by the App's bot, `<slug>[bot]`, unless the
+  repository's push rules call for the owner, with the bot as co-author.
+- **A hidden marker** in the description and in every comment, which is how
+  the resolver tells the agent's words from the owner's
+  ([resolve](/workflows/resolve.md)).
+
+*Why the owner's name and not the App's:* CodeRabbit skips a pull request a
+bot opens, and didn't act on the App's bot asking it to review one, live on
+KodalityWasm #54. And acting as the App took its private key on every
+machine that ran the tool.
+
+*Who reviews:* GitHub won't ask a pull request's author to review it, so the
+owner is never asked. The repo config's `reviewers` are
+([repoconfig](/modules/repoconfig.md)), and GitHub doesn't tell people about
+their own actions, so the owner hears through a macOS notification
+([orchestrate](/workflows/orchestrate.md)).
 
 ## The pull request
 
 | Part | Holds |
 |---|---|
 | Title | `<KEY>: <ticket title>`, defused |
+| Banner | the hidden marker, then that the agent wrote it in its owner's name |
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
 | How the worker verified it | the last round's checks, then the review's result, with any non-blocking findings in a collapsed list |
-| Footer | the task ID, rounds, reviews and tokens, when it goes ready for review (or that it asked as it opened, where drafts can't be), and how review rounds work |
+| Footer | the task ID, rounds, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), and how review rounds work |
 
 All quoted text is defused ([publish package](/modules/publish.md)).
 
@@ -89,7 +121,7 @@ All quoted text is defused ([publish package](/modules/publish.md)).
 The publisher records each step as it happens, in its own state at
 `<state>/published/<task>.json`: the run it publishes, by when its task
 was issued, the push, the pull request and whether it
-opened as a draft, the review request of one that opened ready, the threads
+opened as a draft, its label, the review request of one that opened ready, the threads
 answered, the handoff, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
 could rewrite. It decides what is pushed, opened and replied, so it is
 checked on every read as well. A record that doesn't parse is refused whole.
@@ -99,7 +131,7 @@ URL, or a thread. With `--outputs`, the worker's state root can be a
 different one, which in production belongs to another user.
 
 A record is done only when every step for its task is:
-- a new task's pull request is open;
+- a new task's pull request is open and labeled;
 - every one of a resolve task's fixed threads is answered, and any handoff
   is made;
 - or a resolve task that needed a person was handed off.

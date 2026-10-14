@@ -7,4 +7,4 @@ framework needs.
 * [OKF conformance](okf-conformance.md) - The Go tests that check this bundle's structure, split into what OKF v0.2 requires and what the house profile adds, and the line between structure and truth.
 * [Architecture tests](architecture-tests.md) - The Go tests that hold the module's import graph to its rules, through go list, covering which packages may use ADK and genai, why the worker links only the standard library and this module, and that no package imports a command.
 * [Code review](code-review.md) - How changes to this repo are reviewed before merging, through the CodeRabbit CLI, an independent agent review, and the owner.
-* [Machine setup](machine-setup.md) - What the Mac running the framework needs, covering agy's permissions, CodeRabbit, git access, the GitHub App and its key, and the directories.
+* [Machine setup](machine-setup.md) - What the Mac running the framework needs, covering agy's permissions, CodeRabbit, git access, the GitHub App and the owner's login, notifications, and the directories.

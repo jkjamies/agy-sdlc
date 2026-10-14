@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # resolve package
@@ -42,23 +42,25 @@ except when the publisher first saw its head, which comes in the `Policy`.
 
 The order:
 
-1. **Gates.** The pull request must be open, authored by the bot, not from a
-   fork, and on a `BranchPrefix` branch.
+1. **Gates.** The pull request must be open, the agent's, not from a fork,
+   and on a `BranchPrefix` branch. The agent's (`agentPR`) is one the
+   owner's account, a `User`, opened, with `AgentMarker` in its
+   description.
 2. **Waiting.** If the cap label is on and the owner hasn't reviewed since it
    was added, stop.
 3. **Truncation.** If there are more threads than were read, hand off.
 4. **Threads.** Keep those that are unresolved, were started by one of
    `Reviewers`, and still have something pending:
-   - Before the bot's first reply, any comment from `Reviewers` is pending.
+   - Before the agent's first reply, any comment from `Reviewers` is pending.
    - After a reply, only comments from `FollowUps` are, which is the owner
      alone.
    - Logins match the way GitHub reports them: REST says `name[bot]` where
      GraphQL says `name`.
 5. **Nothing to do** if no thread is left.
 6. **The cap.** Count commits with an `Agy-Round:` trailer authored after the
-   owner's last review. At `MaxRounds`, hand off, unless the bot already posted
-   a handoff (found by `HandoffMarker`) after both that review and the last
-   round.
+   owner's last review. At `MaxRounds`, hand off, unless the agent already
+   posted a handoff (found by `HandoffMarker`) after both that review and the
+   last round.
 7. **Act.** Otherwise act, with `Unlabel` set when the owner's review lifted
    the cap label.
 
@@ -69,8 +71,8 @@ again.
 **Drafts.** `Decision.Promote`, with `Note`, says a draft should go ready
 ([resolve](/workflows/resolve.md)).
 - **Who it waits for:** `Policy.ReviewBot`, which `ReviewBotFrom(bots)` sets
-  to `CodeRabbit` when it is among the App's review bots, wherever it is
-  listed. Only a bot's own reviews and comments count (`AuthorType`), and
+  to `CodeRabbit` when it is among the configured review bots, wherever it
+  is listed. Only a bot's own reviews and comments count (`AuthorType`), and
   its summary is its first comment that starts with the summary marker.
 - **What counts as its review:** a review of the head, or the head as the
   newest commit in the summary's recent-review section, once it has stood
@@ -78,22 +80,31 @@ again.
   summary is never read for one.
 - **How long:** `HeadSeen`, `Grace` and `Now`. A zero `HeadSeen`, or one
   after `Now`, waits.
-- **The App's own comments** count only from its bot account (`byBot`): its
-  replies, handoffs, ready notes and requests. A user can take the bot's
-  bare name.
+- **The agent's own comments** (`byAgent`) are comments by the owner's
+  account, a `User`, that carry `AgentMarker`: its replies, handoffs, ready
+  notes and requests. Anyone can type the marker, so it counts only from
+  the owner's account, and the owner's comments without it are the owner's.
+- **The agent's replies aren't the owner's reviews** (`agentReview`). GitHub
+  files each reply in a thread as a review by its author, the owner. A
+  review whose comments all carry the marker, and whose body is empty or
+  carries it too, is the agent's, so it neither restarts the round count
+  nor lifts the label. The fetch reads up to 20 comments of each review,
+  and one with more is the owner's.
 - **Asking:** with `AskReview`, a draft whose head CodeRabbit hasn't
-  reviewed gets `Decision.Ask` until the bot's request tagged `AskMarker` is
+  reviewed gets `Decision.Ask` until the agent's request tagged `AskMarker` is
   on the pull request, or the publisher recorded making it (`AskedAt`). The
   wait then counts from the later of `HeadSeen` and that request.
 - **Unfinished handoffs:** `Unfinished(pr, policy)` says whether a handoff
   the publisher recorded is still to finish: open, labeled, no owner review
-  since the label, and no handoff comment from the bot since.
-- **Once per head:** `Decision.Noted` says the bot already posted the note
+  since the label, and no handoff comment from the agent since.
+- **Once per head:** `Decision.Noted` says the agent already posted the note
   tagged `ReadyMarker`, on a try that failed after it.
 - **What the fetch adds:** the node ID and draft state; `WasReady`, from the
   pull request's ready-for-review and convert-to-draft events (the
   connection's counts ignore its type filter, so the nodes say); the commit
-  each review was of; and who wrote each review and comment.
+  each review was of; who wrote the pull request, each review and each
+  comment, and whether as a `User` or a `Bot`; the description; and each
+  review's body and comments.
 
 The draft tests read CodeRabbit's real summaries, trimmed and with their IDs
 zeroed, from `testdata/`.

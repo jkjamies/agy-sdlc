@@ -1272,3 +1272,83 @@ func TestADraftGoingReadyIsRecorded(t *testing.T) {
 		t.Fatalf("history ends with %+v; going ready must be recorded", last)
 	}
 }
+
+// told records what the owner is told, as subtitle: message.
+func (e *env) told() *[]string {
+	var got []string
+	e.o.Notify = func(_ context.Context, subtitle, message string) error {
+		got = append(got, subtitle+": "+message)
+		return nil
+	}
+	return &got
+}
+
+func TestTheOwnerIsToldOnceWhenATicketNeedsThem(t *testing.T) {
+	e := newEnv(t)
+	told := e.told()
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.NeedsHuman, "which feed?")
+	e.tick(t)
+	e.want(t, store.Waiting)
+	e.tick(t)
+	if len(*told) != 1 || !strings.HasPrefix((*told)[0], "KW-12 needs you: ") || !strings.Contains((*told)[0], "which feed?") {
+		t.Fatalf("told %q", *told)
+	}
+}
+
+func TestTheOwnerIsToldWhenAPullRequestGoesReady(t *testing.T) {
+	e := newEnv(t)
+	told := e.told()
+	toPublished(t, e)
+	if len(*told) != 0 {
+		t.Fatalf("told %q; a draft opening needs no one yet", *told)
+	}
+	e.gh.plans = []flow.Plan{{Promoted: true, Reason: "ready for review: CodeRabbit reviewed abc1234, and nothing is left to do"}}
+	e.tick(t)
+	if len(*told) != 1 || (*told)[0] != "KW-12 is ready for review: https://github.com/o/r/pull/7" {
+		t.Fatalf("told %q", *told)
+	}
+}
+
+func TestTheOwnerIsToldOfAHandoff(t *testing.T) {
+	e := newEnv(t)
+	told := e.told()
+	toPublished(t, e)
+	e.gh.plans = []flow.Plan{{HandedOff: true, Reason: "3 fix rounds ran, the most allowed"}}
+	e.tick(t)
+	e.want(t, store.Waiting)
+	if len(*told) != 1 || (*told)[0] != "KW-12 needs you: 3 fix rounds ran, the most allowed" {
+		t.Fatalf("told %q", *told)
+	}
+}
+
+func TestTheOwnerIsToldOfAnApprovalToGive(t *testing.T) {
+	e := newEnv(t)
+	e.o.Planner = planner{}
+	told := e.told()
+	toApproval(t, e)
+	e.tick(t)
+	if len(*told) != 1 || !strings.HasPrefix((*told)[0], "KW-12 waits for your approval: ") {
+		t.Fatalf("told %q", *told)
+	}
+}
+
+func TestANoticeThatFailsHoldsNothingUp(t *testing.T) {
+	e := newEnv(t)
+	e.o.Notify = func(context.Context, string, string) error {
+		return errors.New("show a notification: osascript failed")
+	}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.NeedsHuman, "which feed?")
+	if err := e.o.Tick(ctx); err == nil || !strings.Contains(err.Error(), "osascript failed") {
+		t.Fatalf("Tick() = %v; a failed notice is reported", err)
+	}
+	e.want(t, store.Waiting)
+	if len(e.src.comments) != 1 {
+		t.Fatalf("comments = %v; the note still goes out", e.src.comments)
+	}
+}

@@ -62,5 +62,6 @@ logged or returned.
   - on every staged file before the commit;
   - on every text it posts.
 
-**Limit:** an encoded or split copy of a credential passes. Keeping the key
-out of the agent's reach is the real defence ([Security](/standards/security.md)).
+**Limit:** an encoded or split copy of a credential passes. Keeping the
+owner's credentials out of the agent's reach is the real defence
+([Security](/standards/security.md)).

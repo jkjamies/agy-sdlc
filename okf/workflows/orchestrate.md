@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T21:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # orchestrate
@@ -25,11 +25,11 @@ agy-worker serve [--queue DIR]      # the worker side
 ```
 
 The orchestrator decides when work starts and moves it along. It holds the
-GitHub App's key and never runs agent-written code. The worker runs that,
-taking tasks from the queue. It is designed to run as a user that can't read
-the key, reaching the queue through a socket `serve --worker-socket` offers
-it; today it runs as the owner with `--shared-user`
-([Machine setup](/tooling/machine-setup.md)).
+owner's GitHub login, acts on GitHub in their name, and never runs
+agent-written code. The worker runs that, taking tasks from the queue. It is
+designed to run as a user that can't read the login, reaching the queue
+through a socket `serve --worker-socket` offers it; today it runs as the
+owner with `--shared-user` ([Machine setup](/tooling/machine-setup.md)).
 
 ## A pass
 
@@ -93,6 +93,23 @@ post a message twice, but never loses it. Every message is defused, scanned
 for credentials and clipped to fit the comment limits
 ([publish package](/modules/publish.md)).
 
+## Telling the owner
+
+The agent acts on GitHub in the owner's name, and GitHub doesn't notify
+people of their own actions. So the owner would hear nothing of a pull
+request going ready, or of one handed back to them. On a Mac, the
+orchestrator shows a notification ([notify](/modules/notify.md)) when:
+- a record comes to `waiting`, for any reason: "KW-12 needs you", and the
+  reason;
+- a record comes to `approval`: "KW-12 waits for your approval";
+- a draft goes ready for review: "KW-12 is ready for review", and the pull
+  request's URL.
+
+Each goes out once, as the record changes, named by the ticket's key. One
+that can't be shown is reported with the pass's errors and holds nothing
+back. They are on by default on macOS, and `"notify": false` in the config
+turns them off. Elsewhere there are none.
+
 ## The states
 
 | State | What happens next |
@@ -103,7 +120,7 @@ for credentials and clipped to fit the comment limits
 | `approval` | Each pass reads the ticket again. One that stops qualifying is `closed`; an edit sends it back to `found`, to be triaged and planned again. Once the owner approves, the task is queued |
 | `queued` | The worker runs it. A task that left the queue without a result is queued again, within its limit |
 | `verified` | The change is [published](/workflows/publish.md): the pull request opens, and is linked on the ticket |
-| `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`). CodeRabbit is asked to review each head of a draft, which goes ready for review once CodeRabbit has had its say, and the owner is asked; the record's history says both |
+| `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`). CodeRabbit is asked to review each head of a draft, which goes ready for review once CodeRabbit has had its say, and the repository's reviewers are asked; the record's history says both, and the owner is told |
 | `fixing` | The worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one |
 | `waiting` | A person has it. With a pull request, the owner's next review starts a round again; without one, only `retry` restarts it |
 | `merged`, `closed`, `declined` | Finished. The record stays, so the ticket never starts again |
@@ -122,7 +139,7 @@ edit from the agent's own comment, so restarting on a change could loop.
 ## The worker side
 
 `agy-worker serve` takes the oldest task, runs it exactly as
-[run](/workflows/run.md) does, behind the same key guard and locks, and
+[run](/workflows/run.md) does, behind the same credential guard and locks, and
 reports the outcome. Before its first claim, it puts back any task a previous
 worker claimed but never finished. An interrupted task goes back the same
 way.
@@ -132,6 +149,7 @@ way.
 | Thing | Where |
 |---|---|
 | The task table | `~/.agy-sdlc/orchestrator/table/`, one [record](/modules/store.md) per ticket, with every state change and its reason |
+| The owner's GitHub login | `~/.agy-sdlc/secrets/github-user.json`, from `login` ([githubauth](/modules/githubauth.md)) |
 | Its publish records and planned rounds | `~/.agy-sdlc/orchestrator/published/` and `tasks/`, the orchestrator's own state (`--state`) |
 | The worker's results | `~/.agy-sdlc/state/`, read and never trusted (`--outputs`) |
 | The queue | `~/.agy-sdlc/queue/`, holding `pending/`, `claimed/` and `done/` |

@@ -1,6 +1,7 @@
-// Package app is the GitHub App the framework acts as, and the person it
-// works for: the App config, a session that mints installation tokens for
-// one repo, and the checks that keep the App's key out of the agent's reach.
+// Package app is the GitHub App people log in through, and the person the
+// framework works for: the App config, a session that acts as the
+// logged-in owner on one repo, and the guard that keeps the owner's login,
+// and any App key left from before logins, out of the agent's reach.
 package app
 
 import (
@@ -23,25 +24,83 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publish"
 )
 
-// Config is the GitHub App the framework acts as, and the person it works
-// for. It lives outside any repo, at ~/.agy-sdlc/github-app.json by default.
+// Config is the GitHub App people log in through, and the person the
+// framework works for. It lives outside any repo, at
+// ~/.agy-sdlc/github-app.json by default. It holds no secret: the client ID
+// is public, and the login has a file of its own.
 type Config struct {
-	ClientID   string `json:"client_id"`
-	PrivateKey string `json:"private_key"` // path to the App's PEM key; a leading ~/ is expanded
-	// Owner is the person the agent works for: the reviewer it requests,
-	// whose threads count, and whose new review restarts the round count.
+	ClientID string `json:"client_id"`
+	// Login is the owner's GitHub login, from agy-orchestrator login; a
+	// leading ~/ is expanded. DefaultLogin when empty.
+	Login string `json:"login,omitempty"`
+	// Owner is the person the agent works for, and acts as: the login must
+	// be theirs. Their threads count, and their new review restarts the
+	// round count.
 	Owner string `json:"owner"`
 	// ReviewBots are bot reviewers whose threads count too, such as "coderabbitai[bot]".
 	ReviewBots []string `json:"review_bots"`
 	MaxRounds  int      `json:"max_rounds,omitempty"` // fix rounds per pull request before a person takes over; default 3
 	CapLabel   string   `json:"cap_label,omitempty"`  // default "needs-human"
-	API        string   `json:"api,omitempty"`        // default https://api.github.com
-	Web        string   `json:"web,omitempty"`        // where people log in; default https://github.com
+	// CommitAuthor is whom the agent's commits name as their author: "bot",
+	// the App's bot, with the owner as committer, or "owner", with the bot
+	// credited in a Co-authored-by line, for repositories whose push rules
+	// accept only people's addresses. Default "bot".
+	CommitAuthor string `json:"commit_author,omitempty"`
+	API          string `json:"api,omitempty"` // default https://api.github.com
+	Web          string `json:"web,omitempty"` // where people log in; default https://github.com
+}
+
+// DefaultLogin is where agy-orchestrator login keeps the owner's login.
+const DefaultLogin = "~/.agy-sdlc/secrets/github-user.json"
+
+// LoginPath is the login file, with a leading ~/ expanded.
+func (c Config) LoginPath() string {
+	if c.Login == "" {
+		return ExpandHome(DefaultLogin)
+	}
+	return ExpandHome(c.Login)
+}
+
+// Load reads the App config at path, with its defaults, and checks it.
+func Load(path string) (Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read the App config: %w", err)
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return Config{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if c.MaxRounds == 0 {
+		c.MaxRounds = 3
+	}
+	if c.CapLabel == "" {
+		c.CapLabel = "needs-human"
+	}
+	if c.CommitAuthor == "" {
+		c.CommitAuthor = "bot"
+	}
+	var errs []error
+	if c.ClientID == "" || c.Owner == "" {
+		errs = append(errs, errors.New("client_id and owner are required"))
+	}
+	if c.MaxRounds < 1 || c.MaxRounds > 10 {
+		errs = append(errs, fmt.Errorf("max_rounds %d must be between 1 and 10", c.MaxRounds))
+	}
+	if c.CommitAuthor != "bot" && c.CommitAuthor != "owner" {
+		errs = append(errs, fmt.Errorf("commit_author %q must be bot or owner", c.CommitAuthor))
+	}
+	for name, u := range map[string]string{"web": c.Web, "api": c.API} {
+		if err := secureURL(u); err != nil {
+			errs = append(errs, fmt.Errorf("%s %w", name, err))
+		}
+	}
+	return c, errors.Join(errs...)
 }
 
 // LoginApp reads what logging in needs from the App config at path: the
-// App's client ID, which is public, and where GitHub is. It needs none of
-// the App's secrets, so it works where the App's key isn't kept.
+// App's client ID, which is public, and where GitHub is. Nothing else in
+// the config is checked, so a login can come before the rest is set.
 func LoginApp(path string) (githubauth.App, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -82,89 +141,63 @@ func secureURL(raw string) error {
 	return fmt.Errorf("%q must be https", raw)
 }
 
-func Load(path string) (Config, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("read the App config: %w", err)
-	}
-	var c Config
-	if err := json.Unmarshal(b, &c); err != nil {
-		return Config{}, fmt.Errorf("parse %s: %w", path, err)
-	}
-	if c.MaxRounds == 0 {
-		c.MaxRounds = 3
-	}
-	if c.CapLabel == "" {
-		c.CapLabel = "needs-human"
-	}
-	var errs []error
-	if c.ClientID == "" || c.PrivateKey == "" || c.Owner == "" {
-		errs = append(errs, errors.New("client_id, private_key and owner are required"))
-	}
-	if c.MaxRounds < 1 || c.MaxRounds > 10 {
-		errs = append(errs, fmt.Errorf("max_rounds %d must be between 1 and 10", c.MaxRounds))
-	}
-	return c, errors.Join(errs...)
-}
-
-// App loads the private key. Like ssh, it refuses a key that other users
-// can read.
-func (c Config) App() (githubapp.App, error) {
-	path := ExpandHome(c.PrivateKey)
-	info, err := os.Stat(path)
-	if err != nil {
-		return githubapp.App{}, err
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return githubapp.App{}, fmt.Errorf("%s is readable by other users; run chmod 600 on it", path)
-	}
-	key, err := githubapp.LoadKey(path)
-	if err != nil {
-		return githubapp.App{}, err
-	}
-	return githubapp.App{ClientID: c.ClientID, Key: key, API: c.API}, nil
-}
-
-// Session is the App acting on one repo.
+// Session is the owner acting through the App, with their login. Unlike an
+// App's installation token, a login can't be limited to one repo: it
+// reaches every repo the App is installed on that the owner can.
 type Session struct {
-	app         githubapp.App
-	api         string
-	owner, repo string
+	cfg Config
+	src githubauth.Source
 }
 
-func NewSession(c Config, owner, repo string) (Session, error) {
-	app, err := c.App()
+func NewSession(c Config) Session {
+	a := githubauth.App{ClientID: c.ClientID, Web: c.Web, API: c.API}
+	return Session{cfg: c, src: githubauth.Source{App: a, Store: githubauth.Store{Path: c.LoginPath()}}}
+}
+
+// Client returns a client that acts as the owner, and its token, for git.
+// The login must be the owner's: anyone else's would act as them instead.
+func (s Session) Client(ctx context.Context) (githubapp.Client, string, error) {
+	tok, err := s.src.Token(ctx)
 	if err != nil {
-		return Session{}, err
+		return githubapp.Client{}, "", err
 	}
-	return Session{app: app, api: c.API, owner: owner, repo: repo}, nil
-}
-
-// Client returns a client and its token, limited to this repo and perms.
-func (s Session) Client(ctx context.Context, perms map[string]string) (githubapp.Client, githubapp.Token, error) {
-	tok, err := s.app.InstallationToken(ctx, s.owner, s.repo, perms)
+	me, err := s.Me()
 	if err != nil {
-		return githubapp.Client{}, githubapp.Token{}, err
+		return githubapp.Client{}, "", err
 	}
-	return githubapp.ForToken(tok, s.api, nil), tok, nil
+	if !strings.EqualFold(me.Login, s.cfg.Owner) {
+		return githubapp.Client{}, "", fmt.Errorf("the GitHub login is %s's, but the App config's owner is %s: log in as %s",
+			me.Login, s.cfg.Owner, s.cfg.Owner)
+	}
+	return githubapp.Client{Auth: "Bearer " + tok, API: s.cfg.API}, tok, nil
 }
 
-// Bot looks up the App's bot user.
-func (s Session) Bot(ctx context.Context, withToken githubapp.Client) (publish.Bot, error) {
-	jwt, err := s.app.JWT()
+// Me is the owner, as the login records them.
+func (s Session) Me() (publish.Account, error) {
+	t, err := s.src.Store.Load()
 	if err != nil {
-		return publish.Bot{}, err
+		return publish.Account{}, err
 	}
-	return publish.BotFor(ctx, githubapp.Client{Auth: "Bearer " + jwt, API: s.api}, withToken)
+	return publish.Account{Login: t.Login, ID: t.ID}, nil
 }
 
-// ReadableKey returns an App key this user can read, if any. It looks at
-// the keys it is told of, such as the owner's when the worker runs as
-// another user; at the one the App config names, where ~ means the home of
-// whoever owns the config, not this user's; and at the default place in
+// Bot finds the App's bot account, which authors the agent's commits.
+func (s Session) Bot(ctx context.Context, client githubapp.Client) (publish.Account, error) {
+	return publish.BotFor(ctx, client)
+}
+
+// CommitAuthor is whom the agent's commits name as their author: "bot" or
+// "owner".
+func (s Session) CommitAuthor() string { return s.cfg.CommitAuthor }
+
+// ReadableSecret returns a GitHub credential of the owner's that this user
+// can read, if any: their login, or an App key left from before logins. It
+// looks at the paths it is told of, such as the owner's when the worker
+// runs as another user; at the ones the App config names, where ~ means the
+// home of whoever owns the config, not this user's; and at the defaults in
 // this user's home. The worker's checks run code the agent wrote as this
-// user, so a key it can read is a key they can read.
-func ReadableKey(appPath string, also ...string) (string, bool) {
+// user, so a credential this user can read is one that code can read.
+func ReadableSecret(appPath string, also ...string) (string, bool) {
 	var candidates []string
 	for _, p := range also {
 		if p != "" {
@@ -173,13 +206,22 @@ func ReadableKey(appPath string, also ...string) (string, bool) {
 	}
 	if b, err := os.ReadFile(appPath); err == nil {
 		var c struct {
+			Login      string `json:"login"`
 			PrivateKey string `json:"private_key"`
 		}
-		if json.Unmarshal(b, &c) == nil && c.PrivateKey != "" {
-			candidates = append(candidates, expandFor(c.PrivateKey, ownerHome(appPath)))
+		if json.Unmarshal(b, &c) == nil {
+			home := ownerHome(appPath)
+			login := c.Login
+			if login == "" {
+				login = DefaultLogin
+			}
+			candidates = append(candidates, expandFor(login, home))
+			if c.PrivateKey != "" {
+				candidates = append(candidates, expandFor(c.PrivateKey, home))
+			}
 		}
 	}
-	candidates = append(candidates, ExpandHome("~/.agy-sdlc/secrets/github-app.pem"))
+	candidates = append(candidates, ExpandHome(DefaultLogin), ExpandHome("~/.agy-sdlc/secrets/github-app.pem"))
 	for _, p := range candidates {
 		if f, err := os.Open(p); err == nil {
 			f.Close()

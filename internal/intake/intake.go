@@ -35,7 +35,7 @@ const maxBody = 1 << 20
 const maxSeen = 4096
 
 // maxInFlight bounds the events being read at once, so a flood of slow
-// requests can't tie up the process that holds the App key.
+// requests can't tie up the process that holds the owner's GitHub login.
 const maxInFlight = 16
 
 // Handler serves POST /webhooks/github, POST /webhooks/jira and GET /healthz.

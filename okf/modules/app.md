@@ -1,53 +1,80 @@
 ---
 type: Platform-Package
 title: app
-description: The GitHub App the framework acts as and the person it works for, covering the App config, sessions that mint tokens for one repo, and the guard that keeps the key from agent-written code.
+description: The GitHub App people log in through and the person the framework works for, covering the App config, the owner's session, the commits' author, and the guard that keeps the owner's login from agent-written code.
 tags: [github-app, configuration, credentials]
 resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T21:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # app
 
-`internal/app` loads the App config and acts as the App.
+`internal/app` loads the App config and acts as the owner, through the App.
 
 ```json
 {
   "client_id": "Iv23li...",
-  "private_key": "~/.agy-sdlc/secrets/github-app.pem",
   "owner": "<login>",
   "review_bots": ["coderabbitai[bot]"],
   "max_rounds": 3,
-  "cap_label": "needs-human"
+  "cap_label": "needs-human",
+  "commit_author": "bot"
 }
 ```
 
+The config holds no secret. The client ID is public by design, and the
+owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
+
+- **`owner`:** the person the agent works for, and acts as. The login must
+  be theirs. Their threads count, and their new review restarts the round
+  count.
 - **`review_bots`:** bots whose review threads count. CodeRabbit,
   `coderabbitai[bot]`, wherever it is listed, is also the reviewer a draft
   waits for ([resolve](/workflows/resolve.md)).
+- **`commit_author`:** whom the agent's commits name as their author:
+  - `bot`, the default: the App's bot, with the owner as committer;
+  - `owner`: the owner, with the bot in a `Co-authored-by` line, for
+    repositories whose push rules accept only people's addresses.
+- **`login`:** the login file, `~/.agy-sdlc/secrets/github-user.json` by
+  default.
+- **`web` and `api`:** where GitHub is, `https://github.com` and
+  `https://api.github.com` by default.
 - **`Load(path)`:**
-  - requires `client_id`, `private_key` and `owner`;
-  - defaults `max_rounds` to 3 and `cap_label` to `needs-human`;
-  - keeps `max_rounds` between 1 and 10.
-- **`Config.App()`:** loads the key, and refuses a file other users can read,
-  as ssh does.
-- **`LoginApp(path)`:** reads only what logging in needs: the client ID,
-  which is public, and where GitHub is (`web`, default `https://github.com`,
-  and `api`). It needs no key, so `agy-orchestrator login` works where the
-  App's key isn't kept ([githubauth](/modules/githubauth.md)). It refuses a
-  `web` or `api` that isn't https, so codes and tokens never cross a network
-  in the clear. Plain http is allowed only on the loopback, as for tests.
-- **`NewSession(config, owner, repo)` with `Client(ctx, perms)`:** mints an
-  installation token for that one repo, limited to `perms`
-  ([githubapp](/modules/githubapp.md)).
-- **`Session.Bot(ctx, client)`:** finds the App's bot user, for commit
-  authorship.
+  - requires `client_id` and `owner`;
+  - defaults `max_rounds` to 3, `cap_label` to `needs-human` and
+    `commit_author` to `bot`;
+  - keeps `max_rounds` between 1 and 10;
+  - refuses a `web` or `api` that isn't https, so codes and tokens never
+    cross a network in the clear. Plain http is allowed only on the
+    loopback, as for tests.
+- **`LoginApp(path)`:** reads only what logging in needs, the client ID and
+  where GitHub is, with the same check on the addresses. So
+  `agy-orchestrator login` works before the rest of the config is set.
+- **`NewSession(config)` with `Client(ctx)`:** a client that acts as the
+  owner, with the login's token, renewed if it's due, and the token itself,
+  for git. It refuses a login that isn't the owner's, which would act as
+  someone else.
+  *Why there is no repo scope:* an App's installation token could be cut
+  down to one repo and the permissions a step needs. A person's login
+  can't be: it reaches every repo the App is installed on that the owner
+  can reach, with every permission the App has.
+- **`Session.Me()`:** the owner, as the login records them, who commits the
+  agent's changes.
+- **`Session.Bot(ctx, client)`:** the App's bot account, found from the
+  login: a person's token lists only the installations of the App it came
+  through, so the first one names the App ([publish](/modules/publish.md)).
 - **`GitHubRepo(cloneURL)`:** reads the owner and name from a github.com
   clone URL in SSH, `ssh://` or HTTPS form.
-- **`ReadableKey(configPath)`:** says whether this user can open the App key,
-  either the one the config names or the default at
-  `~/.agy-sdlc/secrets/github-app.pem`. The worker's key guard is built on it
-  ([CLI](/modules/cli.md)).
+- **`ReadableSecret(appPath, also...)`:** returns a GitHub credential of the
+  owner's that this user can open, if any: the login, or an App key left
+  from before logins. It looks at:
+  - the paths it is given, such as the owner's login when the worker runs as
+    another user;
+  - those the App config names, where `~` is the home of whoever owns the
+    config;
+  - the defaults in this user's home.
+
+  The worker's guard is built on it ([CLI](/modules/cli.md)).

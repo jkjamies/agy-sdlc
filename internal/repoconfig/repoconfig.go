@@ -56,6 +56,27 @@ type Config struct {
 
 	// Spend caps what one ticket may use over all its runs.
 	Spend Spend `json:"spend,omitzero"`
+
+	// Reviewers are asked to review the agent's pull requests once they go
+	// ready: logins, or org/team for a team of the repository's own
+	// organization. The owner isn't one: the agent opens pull requests in
+	// their name, and GitHub won't ask a pull request's author to review it.
+	Reviewers []string `json:"reviewers,omitempty"`
+}
+
+// reviewerPattern is a login, or an org/team slug pair.
+var reviewerPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,99})?$`)
+
+// ReviewersBut is Reviewers without the owner, whom GitHub won't ask to
+// review a pull request in their own name.
+func (c Config) ReviewersBut(owner string) []string {
+	var out []string
+	for _, r := range c.Reviewers {
+		if !strings.EqualFold(r, owner) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // Spend caps what one ticket may use over all its runs: its first change,
@@ -178,6 +199,11 @@ func (c Config) Validate() error {
 	}
 	if err := c.Budget.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("budget: %w", err))
+	}
+	for _, r := range c.Reviewers {
+		if !reviewerPattern.MatchString(r) {
+			errs = append(errs, fmt.Errorf("reviewers: %q is neither a login nor org/team", r))
+		}
 	}
 	if err := c.Spend.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("spend: %w", err))

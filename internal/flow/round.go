@@ -35,7 +35,8 @@ type Plan struct {
 	TaskFile string
 	// HandedOff means the pull request went to a person instead.
 	HandedOff bool
-	// Promoted means a draft went ready for review, with the owner asked.
+	// Promoted means a draft went ready for review, with the repository's
+	// reviewers asked.
 	Promoted bool
 	// Asked means CodeRabbit was asked to review a draft's head.
 	Asked  bool
@@ -77,15 +78,9 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	}
 	defer release()
 
-	s, err := app.NewSession(ac, owner, repo)
-	if err != nil {
-		return p, err
-	}
-	reader, _, err := s.Client(ctx, map[string]string{"contents": "read", "pull_requests": "read", "issues": "read"})
-	if err != nil {
-		return p, err
-	}
-	bot, err := s.Bot(ctx, reader)
+	// The agent acts as the owner, through the App, with their login.
+	s := app.NewSession(ac)
+	reader, _, err := s.Client(ctx)
 	if err != nil {
 		return p, err
 	}
@@ -100,24 +95,18 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return p, err
 	}
 	policy := resolve.Policy{
-		Bot: bot.Login, Reviewers: append([]string{ac.Owner}, ac.ReviewBots...), FollowUps: []string{ac.Owner},
+		AgentMarker: publish.AgentMarker, Reviewers: append([]string{ac.Owner}, ac.ReviewBots...), FollowUps: []string{ac.Owner},
 		Owner: ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
 	}
-	// CodeRabbit skips the App's pull requests, opened by a bot, unless asked.
+	// CodeRabbit doesn't review a draft unless asked.
 	policy.AskReview = policy.ReviewBot != ""
-	// Installation tokens last an hour, so each write gets a fresh one.
-	// Making a draft ready, which promoting and handing off can do, takes
-	// Contents write as well: GitHub refuses the mutation without it.
-	writer := func(perms map[string]string) (githubapp.Client, error) {
-		c, _, err := s.Client(ctx, perms)
+	// Each write takes the login's token afresh, renewed if it's due.
+	writer := func() (githubapp.Client, error) {
+		c, _, err := s.Client(ctx)
 		return c, err
-	}
-	commenting := map[string]string{"pull_requests": "write", "issues": "write"}
-	readier := func() (publish.GraphQL, error) {
-		return writer(map[string]string{"contents": "write", "pull_requests": "write"})
 	}
 	handOff := func(why string) (Plan, error) {
 		// Recorded first: the label it adds stops the resolver deciding
@@ -125,11 +114,11 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		if err := setHandoff(recPath, why); err != nil {
 			return p, err
 		}
-		w, err := writer(commenting)
+		w, err := writer()
 		if err != nil {
 			return p, acting(err)
 		}
-		if err := publish.Escalate(ctx, w, readier, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil)); err != nil {
+		if err := publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil)); err != nil {
 			return p, acting(err)
 		}
 		if err := setHandoff(recPath, ""); err != nil {
@@ -163,7 +152,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		if err := publish.CheckOutgoing(body); err != nil {
 			return p, err
 		}
-		w, err := writer(commenting)
+		w, err := writer()
 		if err != nil {
 			return p, acting(err)
 		}
@@ -174,11 +163,11 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return p, setAsked(recPath, now)
 	}
 	if d.Promote {
-		w, err := writer(commenting)
+		w, err := writer()
 		if err != nil {
 			return p, acting(err)
 		}
-		if err := promote(ctx, w, readier, owner, repo, pr, ac.Owner, d); err != nil {
+		if err := promote(ctx, w, owner, repo, pr, cfg.ReviewersBut(ac.Owner), d); err != nil {
 			return p, acting(err)
 		}
 		p.Promoted, p.Reason = true, "ready for review: "+d.Reason
@@ -219,7 +208,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return handOff(fmt.Sprintf("Fix round %d failed %d times on %s. The last failure: %s", t.PR.Round, a.Failures, pr.HeadSHA, a.Reason))
 	}
 	if d.Unlabel {
-		w, err := writer(commenting)
+		w, err := writer()
 		if err != nil {
 			return p, acting(err)
 		}
@@ -235,18 +224,18 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	return p, nil
 }
 
-// promote takes a draft out of draft and asks the owner to review it, with
-// a note saying why. The note is checked before anything is written. Taking
-// it out of draft comes last, since only a draft is promoted: a step that
-// failed after it went ready would never be tried again. Asking twice is
-// harmless, and the note goes out once per head: a retry finds the one an
-// earlier try posted.
-func promote(ctx context.Context, w githubapp.Client, ready publish.Readier, owner, repo string, pr resolve.PR, reviewer string, d resolve.Decision) error {
+// promote takes a draft out of draft and asks the repository's reviewers
+// to review it, with a note saying why. The note is checked before anything
+// is written. Taking it out of draft comes last, since only a draft is
+// promoted: a step that failed after it went ready would never be tried
+// again. Asking twice is harmless, and the note goes out once per head: a
+// retry finds the one an earlier try posted.
+func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr resolve.PR, reviewers []string, d resolve.Decision) error {
 	body := publish.ReadyNote(pr.HeadSHA, d.Note)
 	if err := publish.CheckOutgoing(body); err != nil {
 		return err
 	}
-	if err := publish.RequestReview(ctx, w, owner, repo, pr.Number, []string{reviewer}); err != nil {
+	if err := publish.RequestReview(ctx, w, owner, repo, pr.Number, reviewers); err != nil {
 		return err
 	}
 	if !d.Noted {
@@ -254,11 +243,7 @@ func promote(ctx context.Context, w githubapp.Client, ready publish.Readier, own
 			return err
 		}
 	}
-	g, err := ready()
-	if err != nil {
-		return err
-	}
-	return publish.MarkReady(ctx, g, pr.ID)
+	return publish.MarkReady(ctx, w, pr.ID)
 }
 
 // prRecord is the publisher's own state for one pull request: when the

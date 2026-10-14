@@ -23,7 +23,9 @@ type fakeGitHub struct {
 	// code, or "" for the token.
 	polls []string
 	// refuse is the error a renewal gets, if any.
-	refuse    string
+	refuse string
+	// noExpiry leaves out how long a login code lasts.
+	noExpiry  bool
 	forms     []url.Values
 	refreshes int
 	issued    int
@@ -55,8 +57,12 @@ func (f *fakeGitHub) serve(t *testing.T) *httptest.Server {
 		}
 		switch {
 		case r.URL.Path == "/login/device/code":
-			reply(map[string]any{"device_code": "dev-code", "user_code": "WDJB-MJHT",
-				"verification_uri": "https://github.com/login/device", "expires_in": 900, "interval": 5})
+			code := map[string]any{"device_code": "dev-code", "user_code": "WDJB-MJHT",
+				"verification_uri": "https://github.com/login/device", "expires_in": 900, "interval": 5}
+			if f.noExpiry {
+				delete(code, "expires_in")
+			}
+			reply(code)
 		case r.PostForm.Get("grant_type") == "refresh_token":
 			f.refreshes++
 			if f.refuse != "" {
@@ -117,6 +123,14 @@ func TestALoginWaitsForThePersonAndSlowsDownWhenTold(t *testing.T) {
 	if got.Login != "jkjamies" || got.ID != 69278911 || got.Access != "ghu_1" || got.Refresh != "ghr_1" ||
 		!got.AccessExpires.Equal(c.t.Add(8*time.Hour)) || !got.RefreshExpires.Equal(c.t.Add(15897600*time.Second)) {
 		t.Fatalf("Wait() = %#v %v %v", got, got.AccessExpires, got.RefreshExpires)
+	}
+}
+
+func TestACodeThatDoesntSayHowLongItLastsIsRefused(t *testing.T) {
+	// Without it the code would read as expired before anyone could enter it.
+	a, _ := newApp(t, &fakeGitHub{noExpiry: true}, &clock{start})
+	if _, err := a.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "how long its code lasts") {
+		t.Fatalf("Start() = %v", err)
 	}
 }
 

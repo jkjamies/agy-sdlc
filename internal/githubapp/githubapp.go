@@ -1,128 +1,25 @@
-// Package githubapp authenticates as a GitHub App and talks to the GitHub API
-// with short-lived installation tokens. Every token is scoped to one repo and
-// to the permissions the caller names, so nothing holds more than it needs.
+// Package githubapp talks to GitHub's REST and GraphQL APIs as the person
+// logged in through the framework's App, with the token githubauth keeps.
+// The App never acts as itself: it has no key here, and mints no tokens.
 package githubapp
 
 import (
 	"bytes"
 	"context"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// App is a GitHub App identity.
-type App struct {
-	ClientID string // the recommended JWT issuer
-	Key      *rsa.PrivateKey
-	API      string // defaults to https://api.github.com
-	HTTP     *http.Client
-	Now      func() time.Time
-}
-
-// LoadKey reads a PEM private key as GitHub issues it (PKCS#1), or PKCS#8.
-func LoadKey(path string) (*rsa.PrivateKey, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	block, _ := pem.Decode(b)
-	if block == nil {
-		return nil, errors.New("no PEM block in " + path)
-	}
-	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
-		return k, nil
-	}
-	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("parse private key: %w", err)
-	}
-	rk, ok := k.(*rsa.PrivateKey)
-	if !ok {
-		return nil, errors.New("private key is not RSA")
-	}
-	return rk, nil
-}
-
-// JWT returns a token that authenticates as the App itself. GitHub accepts a
-// lifetime of at most 10 minutes; iat is backdated for clock drift.
-func (a App) JWT() (string, error) {
-	now := a.now()
-	header := map[string]string{"alg": "RS256", "typ": "JWT"}
-	claims := map[string]any{"iat": now.Add(-60 * time.Second).Unix(), "exp": now.Add(9 * time.Minute).Unix(), "iss": a.ClientID}
-	hb, _ := json.Marshal(header)
-	cb, _ := json.Marshal(claims)
-	enc := base64.RawURLEncoding
-	signing := enc.EncodeToString(hb) + "." + enc.EncodeToString(cb)
-	sum := sha256.Sum256([]byte(signing))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, a.Key, crypto.SHA256, sum[:])
-	if err != nil {
-		return "", err
-	}
-	return signing + "." + enc.EncodeToString(sig), nil
-}
-
-// Token is an installation access token. It expires within an hour.
-type Token struct {
-	Value     string    `json:"token"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-// InstallationToken returns a token for owner/repo, limited to that repo and
-// to perms, for example {"contents": "write", "pull_requests": "write"}.
-func (a App) InstallationToken(ctx context.Context, owner, repo string, perms map[string]string) (Token, error) {
-	jwt, err := a.JWT()
-	if err != nil {
-		return Token{}, err
-	}
-	asApp := Client{Auth: "Bearer " + jwt, API: a.API, HTTP: a.HTTP}
-	var inst struct {
-		ID int64 `json:"id"`
-	}
-	if err := asApp.Do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/installation", owner, repo), nil, &inst); err != nil {
-		return Token{}, fmt.Errorf("find the App's installation on %s/%s: %w", owner, repo, err)
-	}
-	var tok Token
-	body := map[string]any{"repositories": []string{repo}, "permissions": perms}
-	if err := asApp.Do(ctx, http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", inst.ID), body, &tok); err != nil {
-		return Token{}, fmt.Errorf("create an installation token: %w", err)
-	}
-	if tok.Value == "" {
-		return Token{}, errors.New("GitHub returned an empty installation token")
-	}
-	return tok, nil
-}
-
-func (a App) now() time.Time {
-	if a.Now != nil {
-		return a.Now()
-	}
-	return time.Now()
-}
-
 // Client calls the REST and GraphQL APIs with one Authorization header.
 type Client struct {
-	Auth string // "Bearer <jwt>" or "token <installation token>"
+	Auth string // "Bearer <token>"
 	API  string
 	HTTP *http.Client
-}
-
-// ForToken returns a client that acts with an installation token.
-func ForToken(t Token, api string, hc *http.Client) Client {
-	return Client{Auth: "token " + t.Value, API: api, HTTP: hc}
 }
 
 // Error is a non-2xx API response.

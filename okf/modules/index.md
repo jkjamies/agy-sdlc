@@ -3,24 +3,25 @@
 The Go packages under `internal/`, and the CLI that wires them together.
 
 * [task](task.md) - The run contract between whoever plans work and the worker, covering the task file, its validation, the resolve block, and the result the worker writes back.
-* [repoconfig](repoconfig.md) - What the framework knows about each target repo, in config/repos, covering setup, checks, instruction files, protected paths and how they match.
+* [repoconfig](repoconfig.md) - What the framework knows about each target repo, in config/repos, covering setup, checks, reviewers, instruction files, protected paths and how they match.
 * [run package](run.md) - The loop behind agy-worker run, covering Execute, the layout of work and state roots, the injectable effects, and the brief and feedback prompts.
 * [agy](agy.md) - Running Antigravity's CLI headless and deciding whether a run can be trusted, covering the envelope, the report schemas and denied tools.
 * [coderabbit](coderabbit.md) - Running the CodeRabbit CLI in agent mode and reading its NDJSON stream, covering when a review counts as complete and which findings block.
 * [gitx](gitx.md) - The git operations the worker performs itself, against a git directory the agent can't write, with every way config could run a program switched off.
 * [proc](proc.md) - Process groups and scrubbed environments for every program the framework starts.
-* [githubapp](githubapp.md) - Signing in as the GitHub App, covering the JWT, installation tokens scoped to one repo, and the REST and GraphQL client.
+* [githubapp](githubapp.md) - The REST and GraphQL client every call to GitHub goes through, acting as the owner with their login, and why the App never acts as itself.
 * [githubauth](githubauth.md) - Logging the owner in to GitHub through the App with the device flow, covering the login file, renewal under a lock, and why no App secret is involved.
-* [publish package](publish.md) - Push, open, reply, escalate and unlabel as the App, and the text helpers that keep quoted text inert on GitHub.
+* [publish package](publish.md) - Push, open, label, reply, escalate and unlabel in the owner's name, the marks that show the work is the agent's, and the text helpers that keep quoted text inert on GitHub.
 * [resolve package](resolve.md) - Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
 * [secretscan](secretscan.md) - The credential rules, how a credential counts as added, and why only rule names are ever reported.
 * [lock](lock.md) - The locks that keep one run per task or pull request and one agent per machine.
-* [tickets](tickets.md) - The ticket sources, GitHub Issues through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
+* [tickets](tickets.md) - The ticket sources, GitHub Issues as the owner through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
 * [store](store.md) - The orchestrator's task table, with one record per ticket from intake to merge, every state change kept with its reason, and the states a record moves through.
 * [queue](queue.md) - The hand-off between the orchestrator and the worker, a directory where claiming a task is an atomic rename, results come back the same way, and a restart loses nothing.
 * [flow](flow.md) - What the commands do on GitHub, as functions the CLI and the orchestrator share, covering Publish, PlanRound and a pull request's state.
-* [app](app.md) - The GitHub App the framework acts as and the person it works for, covering the App config, sessions that mint tokens for one repo, and the guard that keeps the key from agent-written code.
+* [app](app.md) - The GitHub App people log in through and the person the framework works for, covering the App config, the owner's session, the commits' author, and the guard that keeps the owner's login from agent-written code.
+* [notify](notify.md) - Telling the owner on their Mac when the agent's work needs them, with a macOS notification whose text reaches osascript as data.
 * [intake](intake.md) - The webhook endpoint for hosting GitHub and Jira can reach, covering signature checks, deduplication by delivery, which events start a pass, and why an event's body is never trusted.
 * [models](models.md) - The models the orchestrator's agents run on, through ADK's model interface, covering Ollama on this machine through a small adapter, Gemini through genai, and how a provider is chosen.
 * [triage](triage.md) - The orchestrator's two judgement steps as ADK agents, covering triage of whether and at what risk a ticket is workable, plans for the change, and why the ticket never reaches an instruction.
-* [CLI](cli.md) - The agy-worker binary, covering its commands, shared flags, the key guard, schemas and exit codes.
+* [CLI](cli.md) - The agy-worker binary, covering its commands, shared flags, the credential guard, schemas and exit codes.

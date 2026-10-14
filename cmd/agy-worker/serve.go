@@ -25,7 +25,7 @@ func serveCmd(args []string) (int, error) {
 	fs, e := newFlags("serve")
 	queueDir := fs.String("queue", filepath.Join(home, ".agy-sdlc", "queue"), "the orchestrator's task queue, when both run as one user")
 	connect := fs.String("connect", "", "the orchestrator's worker socket, when it runs as another user; instead of --queue")
-	shared := fs.Bool("shared-user", false, "run even though this user can read the GitHub App key; for a pilot only")
+	shared := fs.Bool("shared-user", false, "run even though this user can read the owner's GitHub login; for a single-user machine")
 	idle := fs.Duration("idle", 30*time.Second, "how long to wait when the queue is empty")
 	once := fs.Bool("once", false, "stop when the queue is empty")
 	if err := fs.Parse(args); err != nil {
@@ -34,10 +34,10 @@ func serveCmd(args []string) (int, error) {
 	if *connect != "" && flagSet(fs, "queue") {
 		return 1, errors.New("--connect and --queue are two ways to the queue; give one")
 	}
-	if *connect != "" && e.ownerKey == "" && !*shared {
+	if *connect != "" && e.ownerLogin == "" && !*shared {
 		// This user can't read the owner's App config to learn where the
-		// key is, so the guard has to be told.
-		return 1, errors.New("--connect needs --owner-key, the owner's App key, so the key guard can check that this user can't read it")
+		// login is, so the guard has to be told.
+		return 1, errors.New("--connect needs --owner-login, the owner's GitHub login file, so the guard can check that this user can't read it")
 	}
 	if err := e.keyGuard(*shared); err != nil {
 		return 1, err

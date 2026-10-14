@@ -74,25 +74,29 @@ func TestTheBodySaysHowItGoesReady(t *testing.T) {
 		t.Errorf("a draft's body = %q", body)
 	}
 	if body := Body(tk, res, nil, []string{"major"}, 3, false); strings.Contains(body, "draft until") ||
-		!strings.Contains(body, "asks the owner for a review as it opens") {
+		!strings.Contains(body, "asks the repository's reviewers for a review as it opens") {
 		t.Errorf("a ready pull request's body = %q", body)
 	}
 }
 
+// bodyHead opens every pull request's body: the agent's mark and the
+// banner.
+const bodyHead = AgentMarker + "\n" + Banner + "\n\n"
+
 func TestBodyLinksTheTicket(t *testing.T) {
 	tk, res := sample()
 	tk.Ticket = task.Ticket{Source: "github", Key: "jkjamies/KodalityWasm#12"}
-	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, "Closes jkjamies/KodalityWasm#12\n") {
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, bodyHead+"Closes jkjamies/KodalityWasm#12\n") {
 		t.Fatalf("body = %q", body)
 	}
 	for _, url := range []string{"javascript:alert(1)", "https://github.com@evil.example/x", "https://a\vb", "https://a b", "https://a\x00b", "https://x/(y)"} {
 		tk.Ticket = task.Ticket{Source: "jira", Key: "KW-1", URL: url}
-		if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, "Ticket: KW-1\n") {
+		if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, bodyHead+"Ticket: KW-1\n") {
 			t.Errorf("URL %q became a link: %q", url, body[:40])
 		}
 	}
 	tk.Ticket = task.Ticket{Source: "jira", Key: "](evil) @someone"}
-	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, "Ticket: ticket\n") {
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, bodyHead+"Ticket: ticket\n") {
 		t.Fatalf("a malformed key must not be used: %q", body)
 	}
 }
@@ -169,5 +173,26 @@ func TestMessagesStayInsideCommentLimits(t *testing.T) {
 	}
 	if got := Handoff(long, open); len(got) > 60000 || !strings.Contains(got, "And 70 more.") {
 		t.Fatalf("Handoff() is %d bytes", len(got))
+	}
+}
+
+func TestEverythingTheAgentPostsCarriesItsMark(t *testing.T) {
+	// The agent acts as its owner, so the mark is all that tells its posts
+	// from theirs, and the banner says so to people.
+	tk, res := sample()
+	head := strings.Repeat("ab", 20)
+	for name, text := range map[string]string{
+		"the description": Body(tk, res, nil, []string{"major"}, 3, true),
+		"the ask":         AskCodeRabbit(head),
+		"the ready note":  ReadyNote(head, "Nothing is left to do."),
+		"a fixed reply":   FixedReply(head),
+		"a handoff":       Handoff("three rounds", nil),
+	} {
+		if !strings.Contains(text, AgentMarker) {
+			t.Errorf("%s has no mark: %q", name, text)
+		}
+	}
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, bodyHead) || !strings.Contains(Banner, "agy-sdlc agent") {
+		t.Fatalf("the description doesn't open with the banner: %q", body)
 	}
 }

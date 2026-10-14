@@ -22,36 +22,44 @@ updates this file.
 | 3c-5 | A wall-clock cap per run | `bc6f62a` |
 | 3c-6 | A pull request that can't be read for a day goes to a person | `3c12163` |
 | 3c, review | Fixes from a review of the whole system: a limit on the clone, a publish record bound to one run, and a pull request a failing publish opened kept on its ticket | `e9c6599` |
+| 3d-1 | Logging in to GitHub as yourself, through the App, with the device flow | `41e0fd6` |
 
 ## In review
 
-- **3d-1, logging in to GitHub as yourself:** #12. A step merges on green CI,
-  a clean CodeRabbit CLI review, and CodeRabbit's GitHub summary, or 30
-  minutes without one.
+- **3d-2, acting on GitHub as the owner instead of as the App:** #13.
+  - Everything on GitHub goes through the owner's login, and the App never
+    acts as itself, so no App key is needed anywhere.
+  - The agent's work is marked as its own: a banner and the
+    `agent-authored` label on each pull request, the App's bot as the
+    commits' author, and a hidden marker that tells its comments from the
+    owner's.
+  - Reviewers come from the repo config, since GitHub won't ask a pull
+    request's author.
+  - The owner hears through macOS notifications, since GitHub doesn't tell
+    people about their own actions.
+
+  A step merges on green CI, a clean CodeRabbit CLI review, and CodeRabbit's
+  GitHub summary, or 30 minutes without one.
 
 ## Next
 
-- **3d, acting on GitHub as the owner instead of as the App.** Every engineer
-  logs in through one org App, and the agent's work is plainly marked as the
-  agent's. The steps:
-  - **3d-2:** publish and resolve as the owner:
-    - commits authored by the App's bot, with the owner as committer;
-    - an `agent-authored` label and a banner on each PR;
-    - the agent's comments told from the owner's by a hidden marker;
-    - reviewers from the repo config, since an author can't be requested.
-  - **3d-3:** a live test on KodalityWasm, fix round included.
+- **3d-3, a live test on KodalityWasm in the owner's name,** fix round
+  included. It is the first live run of:
+  - CodeRabbit taking the owner's `@coderabbitai review` on a draft;
+  - marking a draft ready with the owner's login;
+  - telling the agent's replies from the owner's review.
 - **Easy setup for an enterprise Mac:**
   - `doctor`, which checks the whole setup and says how to fix it;
   - `init`, which writes the configs and asks for secrets with hidden input;
   - `start`, which runs both processes, with launchd;
   - scoped Jira tokens;
   - a "picked up" comment on the ticket.
+- **A local dashboard:** a page on `127.0.0.1` showing the task table, each
+  ticket's history and pull request, and what waits on the owner, with
+  `retry` and `approve` as actions guarded against cross-site requests.
 - Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
   Storage, tested against their emulators.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
-- An end-to-end run of the draft flow on the pilot, KodalityWasm. It is also
-  the first live test of marking a draft ready, and of whether CodeRabbit
-  takes a review request from a bot.
 
 ## Waiting on the owner
 
@@ -61,17 +69,23 @@ updates this file.
 - **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`, and removing agy's git rule. The
   labels exist since the live test.
+- **The App's old private key:** nothing uses it now. Delete
+  `~/.agy-sdlc/secrets/github-app.pem` from the Mac, and revoke it on the
+  App's page.
 
 ## Known gaps
 
 - On CodeRabbit's Free plan its GitHub reviews of private repositories are
   summaries without threads. The CLI review before each push is the one that
   can block a change.
-- CodeRabbit skips pull requests a bot opened, and doesn't act on the bot's
-  own `@coderabbitai review` (live on KodalityWasm #54). So the App's drafts
-  go ready after 30 minutes without its review, until 3d acts as the owner.
+- Pull requests the App's bot opened before 3d-2, such as KodalityWasm #54,
+  aren't the agent's any more: the resolver leaves them alone, and their
+  records wait until each is merged or closed by hand.
+- The agent can't appear on GitHub as itself. Its work is in the owner's
+  name, with the App's badge and the agent's marks, until agents can have
+  identities of their own.
 - A record waiting on a pull request that GitHub no longer shows, as when
-  its repository is deleted or the App loses access to it, fails on every
+  its repository is deleted or the owner loses access to it, fails on every
   pass, and nobody is told.
 - Enterprise cutover: an org-owned App, a company GCP project, agy through
   Gemini Enterprise, CodeRabbit seats, Jira automation and the mobile

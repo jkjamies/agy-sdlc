@@ -1,13 +1,13 @@
 ---
 type: Platform-Package
 title: tickets
-description: The ticket sources, GitHub Issues through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
+description: The ticket sources, GitHub Issues as the owner through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
 tags: [tickets, github, jira, sources]
 resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:11:57Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # tickets
@@ -35,7 +35,9 @@ it:
 - **On GitHub,** the owner is the `owner` login in the App's config, and
   other assignees don't count. The comment must not be posted through an app
   acting for the owner, and must never have been edited: GitHub doesn't say
-  who edited a comment, and anyone with write access can edit anyone's.
+  who edited a comment, and anyone with write access can edit anyone's. The
+  orchestrator's own notes are posted through the App, so none of them
+  counts.
 - **On Jira,** the owner is the token's account. If the comment was edited,
   the owner must have edited it. The orchestrator's own notes are posted with
   that token, so they read as the owner's too; none says only `/approve`.
@@ -49,18 +51,19 @@ access until there is something to say, and no label marks a ticket started.
 
 ## GitHub Issues
 
-`tickets.GitHub` reads one repository's issues with an installation token
-from the App.
+`tickets.GitHub` reads one repository's issues as the owner, with their
+login, and comments in their name.
 
 - **The query:** open issues assigned to the owner. The label is matched here
   rather than in the query, so its case doesn't matter, and pull requests,
   which the issues API also returns, are skipped. It pages 100 at a time.
 - **Keys:** `owner/repo#12`. The pull request body then starts with
   `Closes owner/repo#12`, so GitHub links and closes the issue on merge.
-- **`Link`:** a comment with the pull request's URL and nothing else.
-  GitHub shows the title beside the link by itself, and a title written here
-  would be ticket text rendered as the App's markdown. Anything but a
-  pull request URL on github.com is refused, in both sources.
+- **`Link`:** a comment saying the agent opened the pull request, with its
+  URL and nothing else. GitHub shows the title beside the link by itself,
+  and a title written here would be ticket text rendered as markdown in the
+  owner's name. Anything but a pull request URL on github.com is refused,
+  in both sources.
 
 ## Jira Cloud
 
