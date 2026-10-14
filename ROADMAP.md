@@ -18,6 +18,7 @@ updates this file.
 | 3c-2 | Signed GitHub and Jira webhooks, to start a pass sooner | `8e2be5e` |
 | 3c-3 | Per-run caps on tokens and CodeRabbit reviews | `23421d0` |
 | 3c, drafts | The agent's pull requests open as drafts, ask CodeRabbit to review each head, and go ready once it has had its say | `4b486c7` |
+| 3c-4 | A spend cap per ticket, over all its runs: retries and every fix round of its pull request | #5 |
 
 ## In review
 
@@ -29,9 +30,7 @@ that way once it is back.
 
 ## Next
 
-- A spend cap per pull request and per ticket, over all their runs,
-  retries included, as the playbook pairs with the round cap, and a
-  wall-clock cap per run.
+- A wall-clock cap per run: each agy turn is capped, not the whole run.
 - Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
   Storage, tested against their emulators.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
