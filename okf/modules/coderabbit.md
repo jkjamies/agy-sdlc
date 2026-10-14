@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/coderabbit
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:56:00Z }
 ---
 
 # coderabbit
@@ -22,6 +22,15 @@ coderabbit review --agent --base-commit <sha> --include-untracked
 The worker passes it the checkout's trusted git directory through the
 environment, and `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` so the CLI can't
 update mid-run. The timeout is 40 minutes.
+
+The environment is otherwise scrubbed to a short allowlist. The CLI runs in
+the checkout, in its own group, which is killed once it exits, leftovers and
+all. A non-zero exit is the review's own exit code, for `Incomplete` to
+judge. Stderr is kept when no `complete` event came, since it is then the
+only word on why. Only a CLI that won't start is an error. These promises
+have tests of their own: the test binary stands in for the CLI, records the
+arguments, environment and directory it was started with, and answers as
+each test tells it.
 
 ## The stream
 

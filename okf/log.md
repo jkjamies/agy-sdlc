@@ -4,11 +4,17 @@
 
 * **Correction**: [agy](/modules/agy.md) showed `--model` and `--sandbox` on
   every run, but each is passed only when it is set.
-* **Update**: [agy](/modules/agy.md) says what `Run` promises, and that its
-  promises now have tests: the exact arguments, a prompt that reaches agy as
-  one argument with no shell between, a scrubbed environment, the checkout
-  as its directory, and agy's exit code as the run's own. Before, nothing
-  tested `Run`.
+* **Update**: [agy](/modules/agy.md) and [coderabbit](/modules/coderabbit.md)
+  say what `Run` and `Review` promise, and those promises now have tests,
+  with the test binary standing in for each CLI. Before, nothing tested
+  either. The tests cover:
+  - the exact arguments, and a prompt that reaches agy as one argument with
+    no shell between;
+  - a scrubbed environment, carrying the trusted git directory to the
+    review;
+  - the checkout as the directory;
+  - the CLI's exit code as the run's or the review's own;
+  - the review's timeout, and stderr kept when no review completed.
 
 * **Correction**: [task](/modules/task.md) said a person writes new tasks
   and the orchestrator will, though it has since the orchestrator was built.
