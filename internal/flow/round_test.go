@@ -45,6 +45,9 @@ type fakeGitHub struct {
 	perms map[string]map[string]string
 	// posted are the comments that went up, in order.
 	posted []string
+	// forget leaves the App's comments off the pull request it reads, as if
+	// they had scrolled out of the recent ones.
+	forget bool
 }
 
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +93,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.posted = append(f.posted, c.Body)
 		f.mu.Unlock()
 	}
-	if call == "POST /repos/o/r/issues/7/comments" && f.pr != nil {
+	if call == "POST /repos/o/r/issues/7/comments" && f.pr != nil && !f.forget {
 		// The App's comment is on the pull request from now on.
 		var c struct{ Body string }
 		json.Unmarshal(b, &c)
@@ -357,15 +360,15 @@ func TestADraftWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
 	if w := f.writes(); len(w) != 0 {
 		t.Fatalf("writes = %v; a waiting draft is left alone", w)
 	}
-	first, err := headSeen(dirs.pr("kw", 7), sha, time.Now())
-	if err != nil || first.Before(before) || first.After(time.Now()) {
-		t.Fatalf("first seen %v, %v; PlanRound records when it first saw the head", first, err)
+	rec, err := headSeen(dirs.pr("kw", 7), sha, time.Now())
+	if err != nil || rec.At.Before(before) || rec.At.After(time.Now()) {
+		t.Fatalf("first seen %v, %v; PlanRound records when it first saw the head", rec.At, err)
 	}
 	if _, err := plan(); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := headSeen(dirs.pr("kw", 7), sha, time.Now()); !again.Equal(first) {
-		t.Fatalf("first seen moved from %v to %v; the wait counts from the first sight", first, again)
+	if again, _ := headSeen(dirs.pr("kw", 7), sha, time.Now()); !again.At.Equal(rec.At) {
+		t.Fatalf("first seen moved from %v to %v; the wait counts from the first sight", rec.At, again.At)
 	}
 }
 
@@ -438,6 +441,99 @@ func TestTheOrchestratorsHandoffReadiesTheDraft(t *testing.T) {
 	}
 }
 
+func TestAskingIsRecordedSoAHeadIsAskedAboutOnce(t *testing.T) {
+	// The request scrolls out of the comments the resolver reads.
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), forget: true}
+	plan, dirs := planOn(t, f)
+	if p, err := plan(); err != nil || !p.Asked {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if rec, _ := readPRRecord(dirs.pr("kw", 7)); rec.AskedAt.IsZero() {
+		t.Fatalf("record = %+v; the request is recorded", rec)
+	}
+	if p, err := plan(); err != nil || p.Asked {
+		t.Fatalf("PlanRound() = %+v, %v; the record says it already asked", p, err)
+	}
+	if n := len(f.commentBodies()); n != 1 {
+		t.Fatalf("%d comments; a head is asked about once", n)
+	}
+}
+
+func TestAPendingHandoffIsFinishedOnlyWhileItStillApplies(t *testing.T) {
+	ownerReviewed := func() map[string]any {
+		pr := draftAtTheCap()
+		pr["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "needs-human"}}}
+		pr["timelineItems"] = map[string]any{"nodes": []any{map[string]any{"createdAt": "2026-10-13T12:06:00Z", "label": map[string]any{"name": "needs-human"}}}}
+		pr["reviews"] = map[string]any{"nodes": []any{map[string]any{"author": map[string]any{"login": "jkjamies", "__typename": "User"},
+			"state": "CHANGES_REQUESTED", "submittedAt": "2026-10-13T12:08:00Z", "commit": map[string]any{"oid": sha}}}}
+		return pr
+	}
+	commented := func() map[string]any {
+		pr := ownerReviewed()
+		pr["reviews"] = map[string]any{"nodes": []any{}}
+		comments := pr["comments"].(map[string]any)
+		comments["nodes"] = append(comments["nodes"].([]any), map[string]any{"databaseId": 30,
+			"author": map[string]any{"login": "agy-sdlc-test", "__typename": "Bot"}, "body": publish.Handoff("stale reason", nil),
+			"createdAt": "2026-10-13T12:07:00Z", "updatedAt": "2026-10-13T12:07:00Z"})
+		return pr
+	}
+	closed := func() map[string]any {
+		pr := ownerReviewed()
+		pr["reviews"], pr["state"] = map[string]any{"nodes": []any{}}, "CLOSED"
+		return pr
+	}
+	for name, c := range map[string]struct {
+		pr    map[string]any
+		stale bool // the recorded reason is posted
+	}{
+		// No label: decided afresh, and the cap hands it off for its own reason.
+		"the label never went on":  {draftAtTheCap(), false},
+		"the owner reviewed since": {ownerReviewed(), false},
+		"its comment went up":      {commented(), false},
+		"the pull request closed":  {closed(), false},
+	} {
+		f := &fakeGitHub{t: t, pr: c.pr}
+		plan, dirs := planOn(t, f)
+		if err := setHandoff(dirs.pr("kw", 7), "stale reason"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plan(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, body := range f.commentBodies() {
+			if strings.Contains(body, "stale reason") != c.stale {
+				t.Errorf("%s: posted %q", name, body)
+			}
+		}
+		if why, _ := pendingHandoff(dirs.pr("kw", 7)); why != "" {
+			t.Errorf("%s: pending handoff %q is left", name, why)
+		}
+	}
+}
+
+func TestEveryWriteCountsAsActing(t *testing.T) {
+	// Asking CodeRabbit.
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), failOn: "POST /repos/o/r/issues/7/comments"}
+	plan, _ := planOn(t, f)
+	if _, err := plan(); !errors.Is(err, ErrActing) {
+		t.Fatalf("PlanRound() error = %v; a failed request counts as acting", err)
+	}
+	// Taking the label off after the owner's review, before a round.
+	pr := draftOnGitHub()
+	pr["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "needs-human"}}}
+	pr["timelineItems"] = map[string]any{"nodes": []any{map[string]any{"createdAt": "2026-10-13T12:06:00Z", "label": map[string]any{"name": "needs-human"}}}}
+	pr["reviews"] = map[string]any{"nodes": []any{map[string]any{"author": map[string]any{"login": "jkjamies", "__typename": "User"},
+		"state": "CHANGES_REQUESTED", "submittedAt": "2026-10-13T12:08:00Z", "commit": map[string]any{"oid": sha}}}}
+	pr["reviewThreads"] = map[string]any{"totalCount": 1, "nodes": []any{map[string]any{"id": "T1", "isResolved": false, "path": "a.ts", "line": 3,
+		"first":  map[string]any{"nodes": []any{map[string]any{"databaseId": 1, "author": map[string]any{"login": "jkjamies", "__typename": "User"}, "body": "rename", "createdAt": "2026-10-13T12:08:00Z"}}},
+		"recent": map[string]any{"nodes": []any{}}}}}
+	f = &fakeGitHub{t: t, pr: pr, failOn: "DELETE"}
+	plan, _ = planOn(t, f)
+	if _, err := plan(); !errors.Is(err, ErrActing) {
+		t.Fatalf("PlanRound() error = %v; a failed unlabel counts as acting", err)
+	}
+}
+
 func TestOnlyActingCountsAsActing(t *testing.T) {
 	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), failOn: " read"}
 	plan, _ := planOn(t, f)
@@ -483,8 +579,8 @@ func TestADraftHandedOffGoesReadyWithTheHandoff(t *testing.T) {
 		if got := strings.Join(f.writes(), "|"); got != want {
 			t.Errorf("%s: writes = %v, want %v", name, got, want)
 		}
-		if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.HandoffMarker) {
-			t.Errorf("%s: comments = %q; the handoff says why, and no ready note goes with it", name, notes)
+		if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.HandoffMarker) || strings.Contains(notes[0], "still a draft") {
+			t.Errorf("%s: comments = %q; the handoff says why, with no ready note, and readying didn't fail", name, notes)
 		}
 	}
 }
@@ -511,7 +607,7 @@ func TestPromotingWritesNothingUntilTheNoteIsChecked(t *testing.T) {
 	w := githubapp.Client{Auth: "token x", API: srv.URL}
 	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
 	leak := "ghp_" + strings.Repeat("a1B2", 9)
-	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", resolve.Decision{Promote: true, Note: leak}); err == nil {
+	if err := promote(context.Background(), w, readyWith(w), "o", "r", pr, "jkjamies", resolve.Decision{Promote: true, Note: leak}); err == nil {
 		t.Fatal("a note that looks like it holds a credential must be refused")
 	}
 	if len(f.calls) != 0 {
@@ -526,12 +622,12 @@ func TestAPromotionRetriedPostsItsNoteOnce(t *testing.T) {
 	w := githubapp.Client{Auth: "token x", API: srv.URL}
 	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
 	d := resolve.Decision{Promote: true, Note: "CodeRabbit skipped reviewing this pull request."}
-	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", d); err == nil {
+	if err := promote(context.Background(), w, readyWith(w), "o", "r", pr, "jkjamies", d); err == nil {
 		t.Fatal("a draft that didn't go ready must be reported")
 	}
 	// The next try finds the note (Decide sets Noted) and doesn't post it again.
 	f.failOn, d.Noted = "", true
-	if err := promote(context.Background(), w, "o", "r", pr, "jkjamies", d); err != nil {
+	if err := promote(context.Background(), w, readyWith(w), "o", "r", pr, "jkjamies", d); err != nil {
 		t.Fatal(err)
 	}
 	if notes := f.commentBodies(); len(notes) != 1 {
@@ -578,19 +674,29 @@ func (f failAPI) Do(context.Context, string, string, any, any) error { return f.
 func TestHeadSeen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prs", "kw-7.json")
 	t0 := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
-	if got, err := headSeen(path, sha, t0); err != nil || !got.Equal(t0) {
-		t.Fatalf("first sight = %v, %v", got, err)
+	if got, err := headSeen(path, sha, t0); err != nil || !got.At.Equal(t0) {
+		t.Fatalf("first sight = %v, %v", got.At, err)
 	}
-	if got, _ := headSeen(path, sha, t0.Add(time.Hour)); !got.Equal(t0) {
-		t.Fatalf("the same head seen again = %v, want %v", got, t0)
+	if err := setAsked(path, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := setHandoff(path, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := headSeen(path, sha, t0.Add(time.Hour)); !got.At.Equal(t0) || !got.AskedAt.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("the same head seen again = %+v; it keeps its first sight and its ask", got)
 	}
 	other := strings.Repeat("f", 40)
-	if got, _ := headSeen(path, other, t0.Add(time.Hour)); !got.Equal(t0.Add(time.Hour)) {
-		t.Fatalf("a new head = %v; it starts its own wait", got)
+	got, _ := headSeen(path, other, t0.Add(time.Hour))
+	if !got.At.Equal(t0.Add(time.Hour)) || !got.AskedAt.IsZero() {
+		t.Fatalf("a new head = %+v; it starts its own wait, unasked", got)
+	}
+	if got.Handoff != "why" {
+		t.Fatalf("a new head = %+v; a handoff in progress carries over", got)
 	}
 	// A time ahead of now, as a clock that went back leaves, starts again.
-	if got, _ := headSeen(path, other, t0); !got.Equal(t0) {
-		t.Fatalf("a recorded time in the future = %v, want now", got)
+	if got, _ := headSeen(path, other, t0); !got.At.Equal(t0) {
+		t.Fatalf("a recorded time in the future = %v, want now", got.At)
 	}
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)

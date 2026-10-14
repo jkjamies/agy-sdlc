@@ -34,6 +34,10 @@
     failures to act count toward a handoff, so an outage of reads doesn't
     hand off every pull request. The App's own comments count only from its
     bot account. A handoff cut short is finished on the next pass.
+  - After a third review: a handoff left unfinished is finished only while
+    it applies, never twice; the token with Contents write is minted only
+    to ready a draft, so a handoff never depends on it; and the request to
+    CodeRabbit is recorded, so a head is asked about once.
 * **Correction**: the first version of those concepts said a CodeRabbit
   summary edited after the head's commit date was a review of it. Whoever
   made the commit set that date, and CodeRabbit edits its summary when a

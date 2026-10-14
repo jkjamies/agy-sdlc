@@ -127,7 +127,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	switch {
 	case t.Kind == task.KindResolve && res.Outcome == task.NeedsHuman:
 		p.PR = t.PR.Number
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
+		if err := publish.Escalate(ctx, client, readyWith(client), owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
 			publish.Handoff(res.Reason, openThreads(t, res, owner, repo))); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
@@ -229,6 +229,12 @@ func open(ctx context.Context, client publish.API, pr publish.PR, readyBody stri
 	return opened, err
 }
 
+// readyWith readies drafts with client, which publishing mints with
+// Contents write already, for its push.
+func readyWith(client githubapp.Client) publish.Readier {
+	return func() (publish.GraphQL, error) { return client, nil }
+}
+
 // change is the verified patch and where it goes. For a new task the parent
 // must be a commit on the base branch, so a doctored result can't bring in
 // commits whose changes the patch doesn't show.
@@ -288,7 +294,7 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 	open := openThreads(t, res, owner, repo)
 	if len(open) > 0 && !p.HandedOff {
 		why := fmt.Sprintf("The agent pushed %s but did not fix %d of the threads.", p.Commit, len(open))
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
+		if err := publish.Escalate(ctx, client, readyWith(client), owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
 			p.HandedOff = true
@@ -515,10 +521,15 @@ func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, number i
 	if err != nil {
 		return err
 	}
-	// Contents write too: GitHub refuses to make a draft ready without it.
-	w, _, err := s.Client(ctx, map[string]string{"contents": "write", "pull_requests": "write", "issues": "write"})
+	w, _, err := s.Client(ctx, map[string]string{"pull_requests": "write", "issues": "write"})
 	if err != nil {
 		return err
 	}
-	return publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
+	// Readying a draft takes Contents write too, so it gets a token of its
+	// own, minted only if there is a draft to ready.
+	ready := func() (publish.GraphQL, error) {
+		c, _, err := s.Client(ctx, map[string]string{"contents": "write", "pull_requests": "write"})
+		return c, err
+	}
+	return publish.Escalate(ctx, w, ready, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
 }

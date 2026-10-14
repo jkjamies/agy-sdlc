@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:15:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
 ---
 
 # resolve
@@ -74,9 +74,12 @@ review it until then:
   detected") unless asked, and no setting changes that. So for each head of
   the agent's draft the App asks once, with the fixed comment
   `@coderabbitai review`, tagged with the head, and waits for that review.
-  A skip from before it asked is no review. Whether CodeRabbit takes the
-  request from a bot is untested; if it doesn't, the draft goes ready when
-  the wait runs out.
+  It records the request in its own state too, so it holds once the
+  comment is no longer among the recent ones. A skip from before it asked
+  is no review. Whether CodeRabbit takes the request from a bot is
+  untested; if it doesn't, the draft goes ready when the wait runs out.
+  Only drafts are asked about: once a pull request is ready, the owner has
+  it, and fix rounds on it aren't.
 - **No review in time:** rate-limited, skipped, or nothing about the head,
   for 30 minutes from the later of when the resolver first saw the head and
   when it asked. The first time is its own, since no date on a commit says
@@ -136,7 +139,10 @@ author date, which survives a rebase, unlike the commit date.
 - **Finished:** the resolver records a handoff in its own state before it
   starts, since the label it adds stops the resolver from deciding again. A
   handoff cut short, such as by a comment that failed, is finished on the
-  next pass while the label is on.
+  next pass, as long as it still applies: the pull request is open and
+  labeled, the owner hasn't reviewed since the label went on, and no
+  handoff comment from the bot has gone up since. Otherwise its record is
+  dropped and the resolver decides afresh, so it never posts twice.
 - **A draft** the agent opened goes ready for review with it.
 - **Other triggers:**
   - a pull request with more than 100 review threads, more than the resolver

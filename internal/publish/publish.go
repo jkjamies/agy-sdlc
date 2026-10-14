@@ -31,11 +31,16 @@ type API interface {
 }
 
 // Writer is what changing a pull request needs: REST, and GraphQL for what
-// only GraphQL offers, such as taking a pull request out of draft.
+// only GraphQL offers, such as reading whether it is a draft.
 type Writer interface {
 	API
 	GraphQL
 }
+
+// Readier mints the client that takes a pull request out of draft. GitHub
+// requires Contents write for that, so it is minted only for a draft that
+// needs readying, and a step that can't mint it still does the rest.
+type Readier func() (GraphQL, error)
 
 // Bot is the App's bot user, used as the commit author.
 type Bot struct {
@@ -307,9 +312,9 @@ const draftQuery = `query($owner:String!,$repo:String!,$number:Int!){
 }`
 
 // readyFirstDraft takes a pull request out of draft if it is still the
-// draft it opened as. One that has been ready before is a draft by
-// someone's choice, and stays one.
-func readyFirstDraft(ctx context.Context, api GraphQL, owner, repo string, number int) error {
+// draft it opened as, through a client from ready. One that has been ready
+// before is a draft by someone's choice, and stays one.
+func readyFirstDraft(ctx context.Context, api GraphQL, ready Readier, owner, repo string, number int) error {
 	var out struct {
 		Repository struct {
 			PullRequest *struct {
@@ -332,7 +337,11 @@ func readyFirstDraft(ctx context.Context, api GraphQL, owner, repo string, numbe
 	case !pr.IsDraft || len(pr.Readied.Nodes) > 0:
 		return nil
 	}
-	return MarkReady(ctx, api, pr.ID)
+	g, err := ready()
+	if err != nil {
+		return err
+	}
+	return MarkReady(ctx, g, pr.ID)
 }
 
 // Comment posts a comment on a pull request or issue. The caller defuses
@@ -388,7 +397,7 @@ func Reply(ctx context.Context, api API, owner, repo string, number int, comment
 // posted twice. So the comment comes last, only once the label and the
 // assignee are on, and a retry after a failure can't post it again. A draft
 // that can't be readied doesn't hold the handoff back: the comment says so.
-func Escalate(ctx context.Context, api Writer, owner, repo string, number int, label, assignee, why string) error {
+func Escalate(ctx context.Context, api Writer, ready Readier, owner, repo string, number int, label, assignee, why string) error {
 	base := fmt.Sprintf("/repos/%s/%s/issues/%d", owner, repo, number)
 	if err := api.Do(ctx, "POST", base+"/labels", map[string]any{"labels": []string{label}}, nil); err != nil {
 		return fmt.Errorf("add label %s: %w", label, err)
@@ -398,7 +407,7 @@ func Escalate(ctx context.Context, api Writer, owner, repo string, number int, l
 			return fmt.Errorf("assign %s: %w", assignee, err)
 		}
 	}
-	if err := readyFirstDraft(ctx, api, owner, repo, number); err != nil {
+	if err := readyFirstDraft(ctx, api, ready, owner, repo, number); err != nil {
 		why += "\n" + notReadied + "\n"
 	}
 	if err := api.Do(ctx, "POST", base+"/comments", map[string]any{"body": why}, nil); err != nil {

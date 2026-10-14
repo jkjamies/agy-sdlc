@@ -398,7 +398,7 @@ func TestReplyAndEscalate(t *testing.T) {
 	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
+	if err := Escalate(ctx, api, readyFrom(api), "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
 		t.Fatal(err)
 	}
 	want := "POST /repos/o/r/pulls/7/comments/99/replies,POST /repos/o/r/issues/7/labels,POST /repos/o/r/issues/7/assignees," +
@@ -411,19 +411,32 @@ func TestReplyAndEscalate(t *testing.T) {
 	}
 }
 
+// readyFrom readies drafts through g.
+func readyFrom(g GraphQL) Readier { return func() (GraphQL, error) { return g, nil } }
+
 func TestEscalateReadiesTheDraftItOpened(t *testing.T) {
 	for name, c := range map[string]struct {
-		api   fakeAPI
-		ready bool // it is taken out of draft
-		note  bool // the comment says it may still be a draft
+		api     fakeAPI
+		noToken bool // the readying token can't be minted
+		ready   bool // it is taken out of draft
+		note    bool // the comment says it may still be a draft
 	}{
-		"the draft it opened":           {fakeAPI{draft: true}, true, false},
-		"a draft that was ready before": {fakeAPI{draft: true, readied: true}, false, false},
-		"a pull request that is ready":  {fakeAPI{}, false, false},
-		"a draft that won't go ready":   {fakeAPI{draft: true, failReady: true}, true, true},
+		"the draft it opened":           {api: fakeAPI{draft: true}, ready: true},
+		"a draft that was ready before": {api: fakeAPI{draft: true, readied: true}},
+		"a pull request that is ready":  {api: fakeAPI{}},
+		"a draft that won't go ready":   {api: fakeAPI{draft: true, failReady: true}, ready: true, note: true},
+		"no token to ready it with":     {api: fakeAPI{draft: true}, noToken: true, note: true},
 	} {
 		api := c.api
-		if err := Escalate(ctx, &api, "o", "r", 7, "needs-human", "jkjamies", "why\n"); err != nil {
+		minted := false
+		ready := func() (GraphQL, error) {
+			minted = true
+			if c.noToken {
+				return nil, errors.New("GitHub API 422: the installation can't grant contents")
+			}
+			return &api, nil
+		}
+		if err := Escalate(ctx, &api, ready, "o", "r", 7, "needs-human", "jkjamies", "why\n"); err != nil {
 			t.Fatalf("%s: %v; a draft that can't be readied mustn't hold the handoff back", name, err)
 		}
 		calls := strings.Join(api.calls, ",")
@@ -436,6 +449,11 @@ func TestEscalateReadiesTheDraftItOpened(t *testing.T) {
 		comment := api.bodies[len(api.bodies)-1]["body"].(string)
 		if strings.Contains(comment, notReadied) != c.note {
 			t.Errorf("%s: comment = %q", name, comment)
+		}
+		// The readying token, with Contents write, is minted only for a
+		// draft to ready.
+		if wantMint := c.ready || c.noToken; minted != wantMint {
+			t.Errorf("%s: readying token minted = %v, want %v", name, minted, wantMint)
 		}
 	}
 }
@@ -457,7 +475,7 @@ func (f *failingAPI) Do(ctx context.Context, method, path string, body, out any)
 func TestEscalateCommentsOnlyAfterTheLabelAndAssignee(t *testing.T) {
 	for _, fail := range []string{"/labels", "/assignees"} {
 		api := &failingAPI{fail: fail}
-		if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
+		if err := Escalate(ctx, api, readyFrom(api), "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
 			t.Fatalf("%s failing: Escalate succeeded", fail)
 		}
 		for _, c := range api.calls {

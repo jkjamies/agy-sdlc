@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
 ---
 
 # publish package
@@ -62,7 +62,7 @@ returned.
 | `FindPR(ctx, api, owner, repo, branch)` | the open pull request from a branch in the same repo, if any, and whether it is a draft, so a retry adopts one an earlier attempt opened |
 | `RequestReview(ctx, api, owner, repo, number, reviewers)` | asks for reviews, as a step of its own that can be retried |
 | `Reply(ctx, api, owner, repo, number, commentID, body)` | answers a review thread through the comment that started it |
-| `Escalate(...)` | adds the label, assigns the person, takes the draft the agent opened out of draft, then comments. A draft that has been ready before is someone's choice and stays one. Labels, assignees and readying can be done twice harmlessly, but a comment can't, so the comment comes last and only after the label and assignee are on. A retry after a failure never posts it twice. A draft that can't be readied doesn't hold the handoff back: the comment says so. It takes a `Writer`, REST and GraphQL both |
+| `Escalate(...)` | adds the label, assigns the person, takes the draft the agent opened out of draft, then comments. A draft that has been ready before is someone's choice and stays one. Labels, assignees and readying can be done twice harmlessly, but a comment can't, so the comment comes last and only after the label and assignee are on. A retry after a failure never posts it twice. A draft that can't be readied doesn't hold the handoff back: the comment says so. It takes a `Writer`, REST and GraphQL both, and a `Readier`, which mints the client with Contents write only when a draft needs readying |
 | `Unlabel(...)` | takes a label off; a label that isn't there isn't an error |
 | `BotFor(ctx, asApp, withToken)` | the App's bot login and user ID, for commit authorship |
 | `BranchFor(key)` | `agy/` plus the ticket key, made safe for git while keeping its case |

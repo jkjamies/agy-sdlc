@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:15:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
 ---
 
 # flow
@@ -25,14 +25,15 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
 `Dirs` names two places:
 - **`Outputs`**, the worker's state root, holding its results, patches and
   logs. It is only read, and nothing in it is trusted.
-- **`Own`**, the publisher's state: its records, planned rounds, when it
-  first saw each pull request's head and any handoff it hasn't finished
-  (`prs/`), locks and scratch clones.
+- **`Own`**, the publisher's state: its records, planned rounds, locks and
+  scratch clones, and for each pull request (`prs/`) when it first saw the
+  head, when it asked CodeRabbit to review that head, and any handoff it
+  hasn't finished.
 
 `PlanRound`'s errors from acting on GitHub wrap `ErrActing`, so the
 orchestrator counts those toward a handoff and simply retries a failed
-read. Its tokens for promoting and handing off carry Contents write, which
-GitHub requires to make a draft ready.
+read. Making a draft ready takes a token with Contents write, which GitHub
+requires; it is minted for that step alone, through a `publish.Readier`.
 
 On a single-user pilot they can share a root. In production `Own` belongs to
 a user the worker can't write as. Every file the package writes is created

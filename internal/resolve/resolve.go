@@ -122,9 +122,12 @@ type Policy struct {
 	ReadyMarker string
 	// AskReview says the bot asks the review bot to review each head of a
 	// draft, since CodeRabbit skips pull requests opened by bots on its own.
-	// AskMarker tags that request for this head, so it is made once.
+	// AskMarker tags that request for this head, so it is made once, and
+	// AskedAt is when the publisher recorded making it, by its own clock,
+	// which holds even once the comment is no longer among the recent ones.
 	AskReview bool
 	AskMarker string
+	AskedAt   time.Time
 	// ReviewBot is the code reviewer a draft waits for: CodeRabbit, when it
 	// is among the review bots (see ReviewBotFrom). Without one, a draft
 	// goes ready as soon as nothing is left to fix.
@@ -321,6 +324,9 @@ func promoteOrWait(pr PR, p Policy) Decision {
 	}
 	state, at := reviewOf(pr, p.ReviewBot)
 	askedAt, asked := postedAt(pr, p.Bot, p.AskMarker)
+	if !p.AskedAt.IsZero() {
+		askedAt, asked = p.AskedAt, true
+	}
 	switch {
 	case state == reviewDone && !at.IsZero() && p.Now.Sub(at) < p.Settle:
 		return Decision{Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
@@ -372,6 +378,27 @@ func postedAt(pr PR, bot, marker string) (time.Time, bool) {
 		}
 	}
 	return first, found
+}
+
+// Unfinished reports whether a handoff the publisher started and recorded
+// is still to finish: the pull request is open and labeled for a person,
+// the owner hasn't reviewed since the label went on, and the bot's handoff
+// comment hasn't gone up since then either. Otherwise it finished, if only
+// its record was left, or no longer applies, and the decision is made
+// afresh.
+func Unfinished(pr PR, p Policy) bool {
+	if !strings.EqualFold(pr.State, "OPEN") || !hasLabel(pr.Labels, p.CapLabel) {
+		return false
+	}
+	if lastOwnerReview(pr, p.Owner).After(pr.CapLabeledAt) {
+		return false
+	}
+	for _, c := range pr.Comments {
+		if p.HandoffMarker != "" && byBot(c, p.Bot) && strings.Contains(c.Body, p.HandoffMarker) && !c.CreatedAt.Before(pr.CapLabeledAt) {
+			return false
+		}
+	}
+	return true
 }
 
 // handOff is a Cap decision, unless the bot already handed the pull request
