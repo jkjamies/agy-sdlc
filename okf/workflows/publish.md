@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:45:00Z }
 ---
 
 # publish
@@ -87,11 +87,13 @@ All quoted text is defused ([publish package](/modules/publish.md)).
 ## The record
 
 The publisher records each step as it happens, in its own state at
-`<state>/published/<task>.json`: the push, the pull request and whether it
+`<state>/published/<task>.json`: the run whose result it publishes, by
+when that run finished, the push, the pull request and whether it
 opened as a draft, the review request of one that opened ready, the threads
 answered, the handoff, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
 could rewrite. It decides what is pushed, opened and replied, so it is
-checked on every read as well. A commit that isn't a full SHA is refused, and
+checked on every read as well. A record that doesn't parse is refused whole.
+A commit that isn't a full SHA is refused, and
 so is any of these that isn't the task's own: a branch, a pull request, a
 URL, or a thread. With `--outputs`, the worker's state root can be a
 different one, which in production belongs to another user.
@@ -113,6 +115,11 @@ is done, it refuses to publish again.
 - **A crash between the push and the record:** the retry's push meets the
   lease, sees the branch already holds an identical commit (the same tree,
   parent, author and message), and adopts it.
+- **Another run of the task,** such as one the owner retried: a record is
+  for one run's result, so one that isn't done yet starts over. What the
+  earlier run pushed is not this run's change. If its branch is still on
+  GitHub, the new push meets the lease and fails, naming the branch, unless
+  the branch holds an identical commit, which is adopted.
 
 ## Exit codes
 

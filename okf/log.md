@@ -2,6 +2,27 @@
 
 ## 2026-10-14
 
+* **Correction**: [orchestrate](/workflows/orchestrate.md) said every step
+  that can fail has a limit, but nothing bounded the worker's clone. A
+  connection that died mid-clone held the worker, and every task queued
+  behind it, for good, and the run's time cap, checked between rounds, never
+  came. The clone now gets 10 minutes, and [run](/workflows/run.md) lists
+  each step's limit. Found by a review of the whole system.
+* **Update**: [publish](/workflows/publish.md), [flow](/modules/flow.md) and
+  [orchestrate](/workflows/orchestrate.md), from the same review.
+  - A publish record is for one run's result. Another run of the task, such
+    as a retry, starts a record that isn't done over. Before, a retried
+    ticket whose earlier run had pushed but opened no pull request had its
+    pull request opened from the earlier run's commit, under the new run's
+    description.
+  - A pull request that a failing publish opened stays on the ticket's
+    record, so its handoff goes on it, and `retry` can't start the ticket
+    over beside it. So a publish record that doesn't parse now comes back
+    empty, with its error: JSON fills in what it can before it fails, and
+    none of that was checked.
+  - A result that says it finished more than an hour from now counts nothing
+    toward the spend cap. Counted, it would leave every later one uncounted.
+
 * **Update**: [orchestrate](/workflows/orchestrate.md) and
   [store](/modules/store.md). Reading a published pull request that fails on
   every pass for a day, with none that worked between, hands it to a person

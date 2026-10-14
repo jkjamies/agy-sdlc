@@ -92,6 +92,11 @@ const (
 	linkAttempts     = 5  // tries to link the pull request on the ticket
 )
 
+// clockSkew is how far past the orchestrator's clock a result may say it
+// finished and still be counted. The worker usually shares this machine,
+// and so its clock.
+const clockSkew = time.Hour
+
 // readFailureLimit is how long reading a published pull request may keep
 // failing before it goes to a person. A failed read is usually GitHub's
 // outage, which passes, so it isn't counted pass by pass as acting is. One
@@ -314,6 +319,9 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 //   - A result that can't be read, or names another task, counts nothing.
 //   - One no newer than the last counted was left by an earlier run, as by
 //     one that failed before it cleared its outputs, and counts nothing.
+//   - One that says it finished well after now, by a clock that is wrong or
+//     a claim that is forged, counts nothing: counted, it would leave every
+//     later result uncounted.
 //   - A claim is cut to what a run can spend: its token budget and a round
 //     past it, which twice the budget covers, and its reviews. So a forged
 //     one can't wrap the sums or stop a ticket in one go.
@@ -322,7 +330,7 @@ func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
 		return
 	}
 	res, err := o.Results(r.TaskID)
-	if err != nil || res.TaskID != r.TaskID || !res.FinishedAt.After(rec.CountedAt) {
+	if err != nil || res.TaskID != r.TaskID || !res.FinishedAt.After(rec.CountedAt) || res.FinishedAt.After(o.Now().Add(clockSkew)) {
 		return
 	}
 	rec.CountedAt = res.FinishedAt
@@ -521,6 +529,12 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 
 	case store.Verified:
 		p, err := o.GitHub.Publish(ctx, rec.Task)
+		if rec.Task.Kind == task.KindNew && p.PR != 0 {
+			// Kept even when a later step failed: the pull request is open,
+			// so a handoff goes on it, and a retry can't start the ticket
+			// over beside it.
+			rec.PR, rec.PRURL = p.PR, p.URL
+		}
 		if err != nil {
 			return o.stepFailed(rec, "publishing", publishFailures, err)
 		}
@@ -528,9 +542,6 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		if p.HandedOff {
 			rec.Move(store.Waiting, "handed to the owner on the pull request", now)
 			return nil
-		}
-		if rec.Task.Kind == task.KindNew {
-			rec.PR, rec.PRURL = p.PR, p.URL
 		}
 		rec.Move(store.Published, fmt.Sprintf("pushed %s", p.Commit), now)
 		// Link at once, as a courtesy; a failure is retried later and holds

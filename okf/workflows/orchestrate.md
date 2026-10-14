@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:56:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:45:00Z }
 ---
 
 # orchestrate
@@ -70,14 +70,14 @@ worker's outputs.
 | What fails | Limit | Then |
 |---|---|---|
 | a new task's run, including a task lost from the queue | `max_attempts`, 3 | a note on the ticket, `waiting` |
-| each run's fix rounds, tokens, CodeRabbit reviews and wall-clock time, which the worker enforces; a run tried again starts afresh | the repo config's `budget` | `needs_human`: a note on the ticket, or a fix round's handoff on the pull request, `waiting` |
-| a ticket's tokens and CodeRabbit reviews over all its runs, as each run's result reports them, checked before every run the orchestrator queues. Each result counts once, cut to what a run can spend: twice its token budget, and its reviews. The owner's review that lifts the cap label, or `retry`, starts the count again | the repo config's `spend`: 10,000,000 tokens and 15 reviews | a note on the ticket, or a handoff on the pull request, `waiting` |
+| each run's fix rounds, tokens, CodeRabbit reviews and wall-clock time, which the worker enforces, with a limit on each step of the run as well ([run](/workflows/run.md)); a run tried again starts afresh | the repo config's `budget` | `needs_human`: a note on the ticket, or a fix round's handoff on the pull request, `waiting` |
+| a ticket's tokens and CodeRabbit reviews over all its runs, as each run's result reports them, checked before every run the orchestrator queues. Each result counts once, cut to what a run can spend: twice its token budget, and its reviews. One that says it finished more than an hour from now counts nothing, since counting it would leave every later one uncounted. The owner's review that lifts the cap label, or `retry`, starts the count again | the repo config's `spend`: 10,000,000 tokens and 15 reviews | a note on the ticket, or a handoff on the pull request, `waiting` |
 | a fix round, counted on one pull request head, whether or not the worker left a result | 3 | the pull request is handed off, `waiting` |
 | triage or planning, in a row | 3 | a note, `waiting` |
 | posting the request for approval | 5 | a note, `waiting` |
 | reading the ticket or its comments while it waits for approval, in a row | 10 | a note, `waiting` |
 | edits to the ticket while it waits for approval, each triaged and planned again | 5 | a note, `waiting` |
-| publishing, in a row | 10, since GitHub's outages are usually short | a note, or a handoff on the pull request, `waiting` |
+| publishing, in a row. A pull request it opened before a later step failed is the record's from then on, so a handoff goes on it, and `retry`, which would start the ticket over beside it, is refused | 10, since GitHub's outages are usually short | a note, or a handoff on the pull request, `waiting` |
 | acting on a published pull request's review on GitHub, such as making a draft ready, in a row; a read that fails is retried without counting | 10 | the pull request is handed off, `waiting` |
 | reading a published pull request, its state or its review, failing on every pass with none that worked between, as no outage lasts | 24 hours | the pull request is handed off with the last error, `waiting` |
 | posting one message | 5 | dropped, with the reason in the record's history |

@@ -82,10 +82,6 @@ type Thread struct {
 	Pending []Comment
 }
 
-// HasLabel reports whether the pull request has label, matched as GitHub
-// matches labels, ignoring case.
-func (pr PR) HasLabel(label string) bool { return hasLabel(pr.Labels, label) }
-
 // Root is the comment that started the thread, which replies go through.
 func (t Thread) Root() Comment {
 	if len(t.Comments) == 0 {

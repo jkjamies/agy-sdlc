@@ -245,14 +245,25 @@ func appOn(t *testing.T, f *fakeGitHub, bots ...string) (app.Config, repoconfig.
 	return ac, cfg, dirsFor(t)
 }
 
+// finished is when the run whose result is published finished.
+var finished = time.Date(2026, 10, 13, 12, 30, 0, 0, time.UTC)
+
 // publishPushed publishes a new task whose change was already pushed, as
 // rec records, so only the pull request is left to do.
 func publishPushed(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
 	t.Helper()
+	rec.Commit, rec.Branch, rec.Result = sha, "agy/KW-1", finished
+	return publishOver(t, f, rec)
+}
+
+// publishOver publishes a new task's result, finished at finished, over the
+// record rec.
+func publishOver(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
+	t.Helper()
 	ac, cfg, dirs := appOn(t, f)
 	tk := task.Task{ID: "KW-1", Kind: task.KindNew, Repo: "kw", BaseRef: "main", Ticket: task.Ticket{Source: "jira", Key: "KW-1", Title: "Greet"}}
-	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR, AgentSummary: "greeted"})
-	rec.Commit, rec.Branch = sha, "agy/KW-1"
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR, AgentSummary: "greeted",
+		BaseSHA: sha, Patch: "change.patch", FinishedAt: finished})
 	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +305,21 @@ func TestARecordFromBeforeDraftsAsksForReview(t *testing.T) {
 	}
 	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/pulls/7/requested_reviewers" {
 		t.Fatalf("writes = %v; it only asks for the review it missed", w)
+	}
+}
+
+func TestALaterRunIsNotPublishedWithTheEarlierRunsCommit(t *testing.T) {
+	// An earlier run of the task pushed, and its pull request never opened.
+	// The owner retried the ticket, and this result is the new run's.
+	f := &fakeGitHub{t: t}
+	_, err := publishOver(t, f, Published{Commit: sha, Branch: "agy/KW-1", Result: finished.Add(-time.Hour)})
+	if w := f.writes(); len(w) != 0 {
+		t.Fatalf("writes = %v; the earlier run's commit is not this run's change", w)
+	}
+	// It starts over, from checking this run's change. The fake GitHub
+	// doesn't place it on main, which stops it before the push.
+	if err == nil || !strings.Contains(err.Error(), "which is not on main") {
+		t.Fatalf("Publish() = %v", err)
 	}
 }
 

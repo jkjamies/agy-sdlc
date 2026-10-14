@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
@@ -59,6 +60,8 @@ var ErrAlreadyPublished = errors.New("already published")
 // that haven't happened; once all have, it refuses to publish again. Each
 // step is a field of its own, so a crash between two steps leaves a record
 // that says exactly what's missing.
+//
+// A record is for one run's result, the one that finished at Result.
 type Published struct {
 	PR     int      `json:"pr,omitempty"`
 	URL    string   `json:"url,omitempty"`
@@ -74,6 +77,8 @@ type Published struct {
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
 	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
 	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
+	// Result is when the run whose result this publishes finished.
+	Result time.Time `json:"result,omitzero"`
 }
 
 // Publish puts a task's result on GitHub as the App. A verified change is
@@ -114,6 +119,12 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	res, err := readResult(out, t)
 	if err != nil {
 		return p, err
+	}
+	// Another run of the task, such as one the owner retried, starts the
+	// record over: what an earlier run pushed is not this run's change. If
+	// its branch is still on GitHub, this run's push fails and names it.
+	if !p.Result.Equal(res.FinishedAt) {
+		p = Published{Result: res.FinishedAt}
 	}
 	s, err := app.NewSession(ac, owner, repo)
 	if err != nil {
@@ -370,6 +381,8 @@ func reviewFindings(out string, res task.Result) ([]coderabbit.Finding, error) {
 	return coderabbit.Parse(raw).Findings, nil
 }
 
+// readPublished reads the record at path. One that doesn't parse says
+// nothing: what json fills in before the error was never checked.
 func readPublished(path string) (Published, error) {
 	var p Published
 	b, err := os.ReadFile(path)
@@ -379,7 +392,10 @@ func readPublished(path string) (Published, error) {
 	if err != nil {
 		return p, err
 	}
-	return p, json.Unmarshal(b, &p)
+	if err := json.Unmarshal(b, &p); err != nil {
+		return Published{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return p, nil
 }
 
 // done reports whether every step of publishing t has happened: a handoff

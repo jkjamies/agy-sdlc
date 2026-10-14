@@ -78,6 +78,7 @@ func (f *fakeSource) Link(_ context.Context, key, title, url string) error {
 type fakeGitHub struct {
 	published  []task.Task
 	publishErr error
+	partial    flow.Published // what a failing publish had done
 	handOff    bool
 	plans      []flow.Plan
 	state      flow.PRState
@@ -97,7 +98,7 @@ func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) err
 
 func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, error) {
 	if g.publishErr != nil {
-		return flow.Published{}, g.publishErr
+		return g.partial, g.publishErr
 	}
 	g.published = append(g.published, t)
 	if g.handOff {
@@ -966,6 +967,24 @@ func TestAResultLeftByAnEarlierRunCountsOnce(t *testing.T) {
 	}
 }
 
+func TestAResultFromTheFutureCountsNothing(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	// A worker whose clock is a day ahead, or that lies. Counted, its result
+	// would leave every later one uncounted.
+	e.used["KW-12"] = task.Result{TaskID: "KW-12", TotalTokens: 300_000, ReviewsUsed: 1, FinishedAt: e.o.Now().Add(24 * time.Hour)}
+	e.work(t, task.Failed, "the review failed")
+	e.tick(t)
+	e.uses("KW-12", 100_000, 1)
+	e.work(t, task.Failed, "the review failed")
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Tokens != 100_000 || r.Reviews != 1 {
+		t.Fatalf("record = %+v; the later run must still count", r)
+	}
+}
+
 func TestAResultThatCantBeReadCountsNothing(t *testing.T) {
 	e := newEnv(t)
 	e.spend = repoconfig.Spend{MaxTokens: 10_000}
@@ -1083,6 +1102,32 @@ func TestPublishingThatKeepsFailingGoesToAPerson(t *testing.T) {
 	e.want(t, store.Waiting)
 	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "publishing failed") {
 		t.Fatalf("comments = %v", e.src.comments)
+	}
+}
+
+func TestAPullRequestAFailingPublishOpenedIsKept(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.ReadyForPR, "clean")
+	// It opened ready, and asking for review failed every time.
+	e.gh.publishErr = errors.New("request review: 502")
+	e.gh.partial = flow.Published{PR: 7, URL: "https://github.com/o/r/pull/7", Commit: "abc"}
+	for i := 0; i < publishFailures; i++ {
+		e.o.Tick(ctx)
+	}
+	if r := e.want(t, store.Waiting); r.PR != 7 || r.PRURL != "https://github.com/o/r/pull/7" {
+		t.Fatalf("record = %+v; the pull request is open, and the ticket's", r)
+	}
+	// So a retry, which would start the ticket over beside it, is refused,
+	// and the handoff goes on the pull request.
+	if err := e.o.Retry("KW-12"); err == nil {
+		t.Fatal("retried a ticket whose pull request is open")
+	}
+	e.o.Tick(ctx)
+	if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "publishing failed") || len(e.src.comments) != 0 {
+		t.Fatalf("handoffs = %v, ticket comments = %v", e.gh.handOffs, e.src.comments)
 	}
 }
 
