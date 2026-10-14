@@ -55,8 +55,10 @@ CI runs exactly these on every pull request
 - **Never merge or approve a pull request without the owner's go-ahead for
   that pull request.** Never force-push or overwrite a branch, and never
   weaken branch protection or required checks.
-- **Standard library only.** A new module dependency needs the owner's
-  agreement.
+- **Standard library, plus ADK and genai in `internal/models` and
+  `internal/triage` only.** The worker must never link them, and the
+  architecture tests say so. Any other new module dependency needs the
+  owner's agreement.
 - **Pin GitHub Actions to full commit SHAs**, with the version in a comment.
 - **`docs/agents/` stays out of git.** It holds the working brief and build
   log, and is excluded locally; never reference it from code or the bundle.

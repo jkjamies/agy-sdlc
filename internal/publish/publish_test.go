@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/proc"
 )
 
 type fakeAPI struct {
@@ -31,15 +32,62 @@ func (f *fakeAPI) Do(_ context.Context, method, path string, body, out any) erro
 	return nil
 }
 
+// testEnv is the environment for a test's own git commands. It starts from
+// the scrubbed one, so no GIT_DIR or GIT_WORK_TREE a caller exports, such as
+// git rebase --exec in a linked worktree, can point a test at a real
+// repository, and it allows only local remotes, so no test pushes to a real
+// one. Without both, the setup's push to "origin" once reached GitHub.
+func testEnv() []string {
+	return proc.CleanEnv("GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=file")
+}
+
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
 	cmd.Dir = dir
+	cmd.Env = testEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// TestTheTestsLeaveTheCallersRepositoryAlone runs the setup the way git
+// rebase --exec runs commands in a linked worktree: with GIT_DIR, and maybe
+// GIT_WORK_TREE, exported for a repository that has an origin of its own.
+// That repository and its origin must be left as they were. Its origin is
+// local, so even a regression here can't reach a real remote.
+func TestTheTestsLeaveTheCallersRepositoryAlone(t *testing.T) {
+	for name, workTree := range map[string]bool{"GIT_DIR": false, "GIT_DIR and GIT_WORK_TREE": true} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			outerOrigin := filepath.Join(root, "outer-origin.git")
+			git(t, root, "init", "-q", "--bare", "-b", "main", outerOrigin)
+			outer := filepath.Join(root, "outer")
+			git(t, root, "clone", "-q", outerOrigin, outer)
+			git(t, outer, "commit", "-q", "--allow-empty", "-m", "the caller's work")
+			git(t, outer, "push", "-q", "origin", "HEAD:main")
+			before := git(t, outer, "rev-parse", "HEAD")
+			t.Setenv("GIT_DIR", filepath.Join(outer, ".git"))
+			if workTree {
+				t.Setenv("GIT_WORK_TREE", outer)
+			}
+			origin(t)
+			if after := git(t, outer, "rev-parse", "HEAD"); after != before {
+				t.Fatalf("the caller's HEAD moved from %s to %s", before, after)
+			}
+			if pushed := git(t, root, "--git-dir="+outerOrigin, "rev-parse", "main"); pushed != before {
+				t.Fatalf("the caller's origin moved from %s to %s", before, pushed)
+			}
+		})
+	}
+	// And no remote but a local one is reachable at all.
+	cmd := exec.Command("git", "ls-remote", "https://example.invalid/repo.git")
+	cmd.Env = testEnv()
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "not allowed") {
+		t.Fatalf("ls-remote = %v, %s; a test must reach no remote but a local one", err, out)
+	}
 }
 
 // origin makes a bare repo standing in for GitHub, with one base commit on

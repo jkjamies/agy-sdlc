@@ -15,6 +15,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/agy"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/proc"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
@@ -102,6 +103,14 @@ func both(fs ...func(t *testing.T, dir string)) func(t *testing.T, dir string) {
 }
 
 // checkScript scripts the checks: fail lists the calls (1-based) on which a
+// testEnv is the environment for a test's own git commands. It starts from
+// the scrubbed one, so no GIT_DIR or GIT_WORK_TREE a caller exports, such as
+// git rebase --exec in a linked worktree, can point a test at a real
+// repository, and it allows only local remotes, so no test reaches a real one.
+func testEnv() []string {
+	return proc.CleanEnv("GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=file")
+}
+
 // check fails, and effect runs inside a check, standing in for whatever code
 // the agent changed doing something when the check executes it.
 type checkScript struct {
@@ -116,7 +125,7 @@ func newDeps(t *testing.T, agent *fakeAgent, reviewer *fakeReviewer, cs checkScr
 		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Dir = dir
 		// Fixed dates make the fake clone's commit the same every time.
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2026-10-13T12:00:00Z", "GIT_COMMITTER_DATE=2026-10-13T12:00:00Z")
+		cmd.Env = append(testEnv(), "GIT_AUTHOR_DATE=2026-10-13T12:00:00Z", "GIT_COMMITTER_DATE=2026-10-13T12:00:00Z")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("%v: %s", err, out)
 		}
@@ -351,7 +360,9 @@ func TestCommittingAgentIsCaught(t *testing.T) {
 	commit := func(t *testing.T, dir string) {
 		write("site.txt", "hello\n")(t, dir)
 		for _, args := range [][]string{{"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"}} {
-			if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = testEnv()
+			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
 		}

@@ -16,7 +16,8 @@ This concept is written ahead of the code it describes, which is what its
 the task table and the queue are in code and described in
 [orchestrate](/workflows/orchestrate.md). What follows is the design around
 them: models at the triage and plan steps, webhooks, cloud hosting and the
-worker's own user.
+worker's own user. Triage and planning on ADK, and the approval pause, are in
+code too ([triage](/modules/triage.md)).
 
 ```text
 GitHub Issues ─┐ assigned to the owner,
@@ -38,22 +39,8 @@ Schedule      ─┘                          │      ▲                    �
   - hands each one to the same pass that polling feeds.
 
   A nightly schedule adds maintenance work, such as dependency bumps.
-- **Triage and plan on models.** Google's Agent Development Kit (ADK) for Go
-  runs at the two steps that need judgement:
-  - **Triage** runs on a fast model and returns the kind of work, its risk,
-    and whether it is workable.
-  - **Plan** runs on a stronger one and returns a plan the agent gets with
-    the ticket, fenced as untrusted text, since the ticket shaped it.
-  - **Output and input:** both return JSON against an output schema. The
-    ticket text goes in the user content, never in an agent's instruction,
-    because ADK fills `{name}` placeholders in instructions from session state,
-    and a ticket containing braces would break the run.
-  - **Models:** Ollama locally, through a small adapter to ADK's model
-    interface; Vertex AI Gemini in the company project; a fake in tests.
-- **The approval pause.** Work types off an allowlist wait in `approval`
-  until the owner comments `/approve` on the ticket. The pause lives in the
-  task table, so it survives any restart and needs nothing from ADK's own
-  interrupts.
+- **Models at cutover.** Vertex AI Gemini in the company project, through the
+  same [models](/modules/models.md) interface that Ollama serves locally.
 - **A budget per task.** Tokens and reviews counted against a cap, alongside
   the round cap that already holds.
 - **Worker.** [run](/workflows/run.md), under a dedicated macOS user,

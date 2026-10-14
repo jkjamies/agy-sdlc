@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -137,11 +139,92 @@ func (j *Jira) Get(ctx context.Context, key string) (Ticket, bool, error) {
 }
 
 // Comment posts text on the issue as plain paragraphs.
-func (j *Jira) Comment(ctx context.Context, key, text string) error {
+func (j *Jira) Comment(ctx context.Context, key, text string) (time.Time, error) {
 	if !jiraKey.MatchString(key) {
-		return fmt.Errorf("%q is not a Jira issue key", key)
+		return time.Time{}, fmt.Errorf("%q is not a Jira issue key", key)
 	}
-	return j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/comment", map[string]any{"body": adfDoc(text)}, nil)
+	var posted struct {
+		Created string `json:"created"`
+	}
+	if err := j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/comment", map[string]any{"body": adfDoc(text)}, &posted); err != nil {
+		return time.Time{}, err
+	}
+	// The comment is posted either way. An unreadable time is no reason to
+	// post it again, so it is reported as unknown, the zero time.
+	at, _ := jiraTime(posted.Created)
+	return at, nil
+}
+
+type jiraUser struct {
+	AccountID string `json:"accountId"`
+}
+
+// jiraCommentPage is how many comments a page asks for.
+const jiraCommentPage = 100
+
+// Comments lists the issue's comments since a time, oldest first, reading
+// newest first until it passes since.
+//
+// A comment is the owner's only when the owner's account wrote it and, if
+// it was edited, edited it; Jira lets others with the permission edit
+// anyone's comment. The orchestrator's own notes are posted with the
+// owner's token, so they read as the owner's too.
+func (j *Jira) Comments(ctx context.Context, key string, since time.Time) ([]Remark, error) {
+	if !jiraKey.MatchString(key) {
+		return nil, fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	owner, err := j.ownerID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Remark
+	for page := 0; page < maxCommentPages; page++ {
+		var resp struct {
+			Total    int `json:"total"`
+			Comments []struct {
+				Author       *jiraUser       `json:"author"`
+				UpdateAuthor *jiraUser       `json:"updateAuthor"`
+				Body         json.RawMessage `json:"body"`
+				Created      string          `json:"created"`
+			} `json:"comments"`
+		}
+		q := url.Values{"orderBy": {"-created"}, "maxResults": {strconv.Itoa(jiraCommentPage)}, "startAt": {strconv.Itoa(page * jiraCommentPage)}}
+		if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"/comment?"+q.Encode(), nil, &resp); err != nil {
+			return nil, fmt.Errorf("read comments on %s: %w", key, err)
+		}
+		older := false
+		for _, c := range resp.Comments {
+			// A time this can't read fails the whole read: skipped, an
+			// approval would go unseen, and nothing would say why.
+			created, ok := jiraTime(c.Created)
+			if !ok {
+				return nil, fmt.Errorf("read comments on %s: a comment's time %.40q is unreadable", key, c.Created)
+			}
+			if created.Before(since) {
+				older = true
+				continue
+			}
+			mine := c.Author != nil && c.Author.AccountID == owner && (c.UpdateAuthor == nil || c.UpdateAuthor.AccountID == owner)
+			out = append(out, Remark{ByOwner: mine, Body: adfText(c.Body), Created: created})
+		}
+		last := len(resp.Comments) < jiraCommentPage || (resp.Total > 0 && (page+1)*jiraCommentPage >= resp.Total)
+		if older || last {
+			slices.Reverse(out)
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("%s has more than %d comments since %s", key, maxCommentPages*jiraCommentPage, since.UTC().Format(time.RFC3339))
+}
+
+// jiraTime reads one of Jira's timestamps, such as 2026-10-13T12:00:00.000-0600,
+// or the same without milliseconds, or in RFC 3339.
+func jiraTime(s string) (time.Time, bool) {
+	for _, layout := range []string{"2006-01-02T15:04:05.000-0700", "2006-01-02T15:04:05-0700", time.RFC3339Nano} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // Link adds the pull request as a remote link. The link's global ID is its
@@ -149,6 +232,9 @@ func (j *Jira) Comment(ctx context.Context, key, text string) error {
 func (j *Jira) Link(ctx context.Context, key, title, link string) error {
 	if !jiraKey.MatchString(key) {
 		return fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	if err := checkPullURL(link); err != nil {
+		return err
 	}
 	body := map[string]any{"globalId": link, "object": map[string]any{"url": link, "title": title}}
 	return j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/remotelink", body, nil)
@@ -160,7 +246,7 @@ func (j *Jira) qualify(is jiraIssue, owner string) (Ticket, bool) {
 	if !ok || !assigned || !jiraKey.MatchString(is.Key) || is.Fields.Status.StatusCategory.Key == "done" || !hasLabel(is.Fields.Labels, j.Label) {
 		return Ticket{}, false
 	}
-	updated, _ := time.Parse("2006-01-02T15:04:05.000-0700", is.Fields.Updated)
+	updated, _ := jiraTime(is.Fields.Updated)
 	return Ticket{
 		Source: "jira", Key: is.Key, URL: strings.TrimSuffix(j.BaseURL, "/") + "/browse/" + is.Key,
 		Title: is.Fields.Summary, Body: adfText(is.Fields.Description), Repo: repo,
@@ -216,8 +302,10 @@ func (j *Jira) do(ctx context.Context, method, path string, body, out any) error
 
 // adfText flattens an Atlassian Document Format value to plain text: blocks
 // on their own lines, list items with a dash, and mentions and links by
-// their text. Anything it doesn't recognize contributes its children, and an
-// attribute of an unexpected type is skipped rather than losing the rest.
+// their text. Code and quotes keep markdown's markers, so quoted or example
+// text never reads as what the writer said. Anything it doesn't recognize
+// contributes its children, and an attribute or mark of an unexpected type
+// is skipped rather than losing the rest.
 func adfText(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
@@ -232,10 +320,11 @@ func adfText(raw json.RawMessage) string {
 }
 
 type adfNode struct {
-	Type    string         `json:"type"`
-	Text    string         `json:"text"`
-	Content []adfNode      `json:"content"`
-	Attrs   map[string]any `json:"attrs"`
+	Type    string          `json:"type"`
+	Text    string          `json:"text"`
+	Content []adfNode       `json:"content"`
+	Attrs   map[string]any  `json:"attrs"`
+	Marks   json.RawMessage `json:"marks"`
 }
 
 func (n adfNode) attr(name string) string {
@@ -243,10 +332,42 @@ func (n adfNode) attr(name string) string {
 	return s
 }
 
+// marked reports whether the node carries a mark, such as code.
+func (n adfNode) marked(mark string) bool {
+	var marks []struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(n.Marks, &marks)
+	for _, m := range marks {
+		if m.Type == mark {
+			return true
+		}
+	}
+	return false
+}
+
 func (n adfNode) write(b *strings.Builder) {
 	switch n.Type {
 	case "text":
-		b.WriteString(n.Text)
+		if n.marked("code") {
+			b.WriteString("`" + n.Text + "`")
+		} else {
+			b.WriteString(n.Text)
+		}
+		return
+	case "codeBlock", "blockquote":
+		var inner strings.Builder
+		for _, c := range n.Content {
+			c.write(&inner)
+		}
+		text := strings.Trim(inner.String(), "\n")
+		if n.Type == "codeBlock" {
+			b.WriteString("```\n" + text + "\n```\n")
+			return
+		}
+		for _, line := range strings.Split(text, "\n") {
+			b.WriteString("> " + line + "\n")
+		}
 		return
 	case "hardBreak":
 		b.WriteString("\n")
@@ -267,7 +388,7 @@ func (n adfNode) write(b *strings.Builder) {
 		c.write(b)
 	}
 	switch n.Type {
-	case "paragraph", "heading", "codeBlock", "blockquote", "rule":
+	case "paragraph", "heading", "rule":
 		b.WriteString("\n")
 	}
 }

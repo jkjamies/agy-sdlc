@@ -12,6 +12,8 @@ package tickets
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -37,10 +39,41 @@ type Source interface {
 	// Get reads one ticket again, so work starts only while it still
 	// qualifies. ok is false when it no longer does.
 	Get(ctx context.Context, key string) (t Ticket, ok bool, err error)
-	// Comment posts a note on the ticket.
-	Comment(ctx context.Context, key, text string) error
-	// Link records a pull request on the ticket.
+	// Comment posts a note on the ticket. It returns when the ticket system
+	// recorded the note, by the system's own clock, or the zero time if the
+	// system didn't say.
+	Comment(ctx context.Context, key, text string) (time.Time, error)
+	// Comments lists the ticket's comments made at or after since, oldest
+	// first, marking the owner's.
+	Comments(ctx context.Context, key string, since time.Time) ([]Remark, error)
+	// Link records a pull request on the ticket. url must be a pull
+	// request's on github.com.
 	Link(ctx context.Context, key, title, url string) error
+}
+
+// Remark is one comment on a ticket. Its body is untrusted.
+type Remark struct {
+	// ByOwner is true only for a comment the owner wrote and nobody else
+	// changed. Each source checks what its system shows.
+	ByOwner bool
+	Body    string
+	Created time.Time
+}
+
+// maxCommentPages bounds reading one ticket's comments, at 100 a page. A
+// flood of comments past it fails the read rather than hide an approval
+// behind it.
+const maxCommentPages = 10
+
+var pullURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$`)
+
+// checkPullURL refuses anything but a pull request's URL on github.com, so
+// a link can't point a ticket's readers anywhere else.
+func checkPullURL(u string) error {
+	if !pullURL.MatchString(u) {
+		return fmt.Errorf("%.200q is not a pull request URL", u)
+	}
+	return nil
 }
 
 // hasLabel reports whether labels holds label, ignoring case.

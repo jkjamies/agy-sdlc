@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:48:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:27Z }
 ---
 
 # run
@@ -41,7 +41,9 @@ this concept is plain code in `internal/run`, which decides every outcome.
    longer the commit its threads were read at.
 2. **Setup.** The repo config's setup commands, such as `npm ci`, each in a
    scrubbed environment. Then every protected path is fingerprinted on disk.
-3. **The brief.** A new task gets the ticket, fenced. A resolve task gets the
+3. **The brief.** A new task gets the ticket, fenced, and the orchestrator's
+   plan when it has one, in a fence of its own and labelled as a suggestion
+   the ticket and the repo's instructions outrank. A resolve task gets the
    pull request's text and the threads, each fenced, with short IDs (`T1`,
    `T2`…) it must answer by. Both point the agent at the repo's instruction
    files, list the protected paths and the only commands it may run, and ask

@@ -1,0 +1,39 @@
+---
+type: Tooling
+title: Architecture tests
+description: The Go tests that hold the module's import graph to its rules, through go list, covering which packages may use ADK and genai, why the worker links only the standard library and this module, and that no package imports a command.
+tags: [architecture, dependencies, tests]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/archcheck
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:42Z }
+---
+
+# Architecture tests
+
+`internal/archcheck` asks the go command which packages each build uses,
+with `go list -deps`, for macOS and for Linux, and holds three rules. It sees
+what the compiler sees, so no directory name, symlink, build tag or
+third-party module can hide an import. `go test ./...` runs it, and so does
+[CI](/tooling/ci-gates.md); it needs the `go` command on the path.
+
+| Test | Rule |
+|---|---|
+| `TestOnlyTheLLMLayerImportsADKOrGenai` | in this module, only [models](/modules/models.md) and [triage](/modules/triage.md) import `google.golang.org/adk` or `google.golang.org/genai` |
+| `TestTheWorkerLinksOnlyTheStandardLibraryAndThisModule` | everything `cmd/agy-worker` links is the standard library or this module, and none of it is models or triage; a failure names the chain of imports |
+| `TestNothingImportsACommand` | no package imports anything under `cmd/` |
+
+*Why the worker stays clear:* the worker runs code the agent wrote, as its
+own user. ADK brings a large tree of modules with it, which the orchestrator
+needs and the worker doesn't. Keeping the worker's binary to the standard
+library and this repo keeps it to code the repo reviews itself
+([Go conventions](/standards/go-conventions.md)).
+
+*Why two systems:* a file can be built for one system only, and import what
+the others' files don't. The worker runs on macOS; CI and Cloud Run are
+Linux.
+
+*Proven by planting:* each rule failed on a scratch copy with a planted
+violation: a package under a `docs` directory, a third-party module that
+imports genai, a symlinked package directory, and a Linux-only file.

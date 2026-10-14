@@ -19,4 +19,6 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [queue](queue.md) - The hand-off between the orchestrator and the worker, a directory where claiming a task is an atomic rename, results come back the same way, and a restart loses nothing.
 * [flow](flow.md) - What the commands do on GitHub, as functions the CLI and the orchestrator share, covering Publish, PlanRound and a pull request's state.
 * [app](app.md) - The GitHub App the framework acts as and the person it works for, covering the App config, sessions that mint tokens for one repo, and the guard that keeps the key from agent-written code.
+* [models](models.md) - The models the orchestrator's agents run on, through ADK's model interface, covering Ollama on this machine through a small adapter, Gemini through genai, and how a provider is chosen.
+* [triage](triage.md) - The orchestrator's two judgement steps as ADK agents, covering triage of whether and at what risk a ticket is workable, plans for the change, and why the ticket never reaches an instruction.
 * [CLI](cli.md) - The agy-worker binary, covering its commands, shared flags, the key guard, schemas and exit codes.
