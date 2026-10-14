@@ -1,6 +1,7 @@
 package repoconfig
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -15,6 +16,34 @@ func TestLoadsShippedConfigs(t *testing.T) {
 	}
 	if !c.Blocking("MAJOR") || c.Blocking("minor") {
 		t.Fatal("severity matching should be case-insensitive and limited to the configured set")
+	}
+}
+
+func TestTheBudgetComesFromTheConfig(t *testing.T) {
+	c, err := Load("../../config/repos", "kodalitywasm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Budget.Tokens() != 2_000_000 || c.Budget.Reviews() != 3 || c.Budget.FixRounds() != 2 {
+		t.Fatalf("budget = %+v", c.Budget)
+	}
+	base := Config{CloneURL: "git@github.com:o/r.git", BaseBranch: "main", Checks: []Check{{Name: "t", Command: Command{"true"}}},
+		BlockingSeverities: []string{"major"}}
+	for name, b := range map[string]string{
+		"tokens out of range":  `{"max_tokens": 5}`,
+		"reviews out of range": `{"max_reviews": 9}`,
+		"a model in it":        `{"model": "x"}`,
+	} {
+		c := base
+		if err := json.Unmarshal([]byte(b), &c.Budget); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: budget %s accepted", name, b)
+		}
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("a config without a budget takes the defaults: %v", err)
 	}
 }
 

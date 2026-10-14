@@ -699,8 +699,9 @@ func (o *Orchestrator) start(rec *store.Record, why string) error {
 		Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, URL: rec.Ticket.URL,
 			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
 		Plan:   rec.Plan,
-		Budget: task.Budget{AgentTimeout: task.Duration(20 * time.Minute)},
+		Budget: cfg.Budget,
 	}
+	rec.Task.ApplyDefaults()
 	if err := rec.Task.Validate(); err != nil {
 		return fmt.Errorf("task: %w", err)
 	}

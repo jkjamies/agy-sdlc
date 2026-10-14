@@ -1,5 +1,17 @@
 # Bundle Update Log
 
+## 2026-10-14
+
+* **Update**: [task](/modules/task.md), [run](/workflows/run.md),
+  [repoconfig](/modules/repoconfig.md) and
+  [orchestrate](/workflows/orchestrate.md), for per-task budgets.
+  - A task's budget now caps the tokens the agent uses, 2,000,000 by
+    default, and its CodeRabbit CLI reviews, 3 by default, alongside its fix
+    rounds. Spent tokens stop the next fix round, and a round that passes its
+    checks with no review left goes to a person; both carry the patch.
+  - Each repo config's `budget` sets them for every task the orchestrator
+    makes, new or a fix round, and is checked like a task's.
+
 ## 2026-10-13
 
 * **Creation**: [intake](/modules/intake.md). With `webhooks` in its config,

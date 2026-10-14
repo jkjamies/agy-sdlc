@@ -133,7 +133,7 @@ func newEnv(t *testing.T) *env {
 		Table: e.table, Queue: e.q, GitHub: e.gh, Label: "AGY", Now: now,
 		Sources: func(context.Context) ([]tickets.Source, error) { return []tickets.Source{e.src}, nil },
 		Repos: func(name string) (repoconfig.Config, error) {
-			return repoconfig.Config{Name: name, BaseBranch: "main"}, nil
+			return repoconfig.Config{Name: name, BaseBranch: "main", Budget: task.Budget{MaxTokens: 750_000}}, nil
 		},
 	}
 	return e
@@ -187,6 +187,10 @@ func TestATicketBecomesAMergedPullRequest(t *testing.T) {
 	r := e.want(t, store.Queued)
 	if r.Task.ID != "KW-12" || r.Task.Kind != task.KindNew || r.Task.BaseRef != "main" || r.Attempts != 1 {
 		t.Fatalf("task = %+v, attempts %d", r.Task, r.Attempts)
+	}
+	// The task carries the repo's budget, with defaults for what it leaves out.
+	if r.Task.Budget.MaxTokens != 750_000 || time.Duration(r.Task.Budget.AgentTimeout) != 20*time.Minute {
+		t.Fatalf("budget = %+v", r.Task.Budget)
 	}
 	e.tick(t) // nothing to do while the worker works
 	e.want(t, store.Queued)

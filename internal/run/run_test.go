@@ -26,6 +26,7 @@ type step struct {
 	outcome string // "done", "blocked", or "" for a run with no structured output
 	threads string // a JSON array of thread answers, for resolve tasks
 	stderr  string
+	tokens  int64 // what agy reports the turn used; 100 if 0
 }
 
 type fakeAgent struct {
@@ -51,7 +52,11 @@ func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, e
 		if s.threads != "" {
 			threads = `,"threads":` + s.threads
 		}
-		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s},"usage":{"total_tokens":100}}`, s.outcome, n+1, threads)
+		tokens := s.tokens
+		if tokens == 0 {
+			tokens = 100
+		}
+		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s},"usage":{"total_tokens":%d}}`, s.outcome, n+1, threads, tokens)
 	}
 	return agy.Parse(agy.Run{Stdout: []byte(out), Stderr: s.stderr}), nil
 }
@@ -324,6 +329,53 @@ func TestExplicitZeroFixRounds(t *testing.T) {
 	res, _ := executeTask(t, context.Background(), tk, agent, &fakeReviewer{results: []string{blocking}}, checkScript{})
 	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || res.ReviewsUsed != 1 {
 		t.Fatalf("result = %+v; max_fix_rounds 0 must mean a single round", res)
+	}
+}
+
+func TestTheTokenBudgetStopsTheNextRound(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxTokens = 10_000
+	// Exactly the budget: it is spent.
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello?\n"), outcome: "done", tokens: 10_000}}}
+	res, p := executeTask(t, context.Background(), tk, agent, &fakeReviewer{}, checkScript{fail: map[string][]int{"a11y": {1}}})
+	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || len(agent.prompts) != 1 || res.TotalTokens != 10_000 {
+		t.Fatalf("result = %+v; no fix round starts once the tokens are spent", res)
+	}
+	if !strings.Contains(res.Reason, "10000 tokens") || !strings.Contains(res.Reason, "budget is 10000") {
+		t.Fatalf("reason = %q", res.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
+		t.Fatal("the work so far must be packaged for a person")
+	}
+}
+
+func TestARoundOverTheTokenBudgetStillFinishes(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxTokens = 10_000
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done", tokens: 12_000}}}
+	res, _ := executeTask(t, context.Background(), tk, agent, &fakeReviewer{results: []string{clean}}, checkScript{})
+	if res.Outcome != task.ReadyForPR {
+		t.Fatalf("result = %+v; the cap stops the next round, not the one that crossed it", res)
+	}
+}
+
+func TestTheReviewBudgetCanBindBeforeTheRounds(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxFixRounds, tk.Budget.MaxReviews = ptr(5), 2
+	var steps []step
+	for i := 0; i < 3; i++ {
+		steps = append(steps, step{edit: write("site.txt", fmt.Sprintf("attempt %d\n", i)), outcome: "done"})
+	}
+	agent := &fakeAgent{t: t, steps: steps}
+	res, p := executeTask(t, context.Background(), tk, agent, &fakeReviewer{results: []string{blocking, blocking}}, checkScript{})
+	if res.Outcome != task.NeedsHuman || res.ReviewsUsed != 2 || len(res.Rounds) != 3 {
+		t.Fatalf("result = %+v; the third round passes its checks with no review left", res)
+	}
+	if last := res.Rounds[2]; last.Verdict != "review budget spent" || last.Review != nil || !strings.Contains(res.Reason, "2 CodeRabbit reviews are spent") {
+		t.Fatalf("round 3 = %+v, reason %q", last, res.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
+		t.Fatal("the work so far must be packaged for a person")
 	}
 }
 

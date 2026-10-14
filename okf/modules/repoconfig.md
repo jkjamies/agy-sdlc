@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/repoconfig
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:44:00Z }
 ---
 
 # repoconfig
@@ -28,6 +28,7 @@ match `^[a-z0-9][a-z0-9-]{0,63}$` and the file's own `name`.
 | `protected_paths` | paths the agent must never change |
 | `blocking_severities` | the CodeRabbit severities that fail a review |
 | `model` | the agy model for this repo, unless the task names one |
+| `budget` | the [task budget](/modules/task.md) the orchestrator gives each task for this repo: `max_fix_rounds`, `max_tokens`, `max_reviews` and `agent_timeout`, each taking the task's default when left out. It is checked like a task's, and holds no model, which is `model`'s |
 
 ## Protected paths
 
@@ -58,4 +59,6 @@ was made on a case-sensitive machine.
   `node_modules/.vite`, which agy's sandbox forbids.
 - **Protected:** `.github/`, `.agents/`, CodeRabbit's config, every
   `CODEOWNERS`, and Claude's settings and hooks.
+- **Budget:** the defaults, written out: 2 fix rounds, 2,000,000 tokens, 3
+  reviews and 20 minutes an agent run.
 - **Blocking:** CodeRabbit's critical and major findings.

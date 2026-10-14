@@ -182,6 +182,10 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	conversation := ""
 	rounds := r.t.Budget.FixRounds() + 1
 	for n := 1; n <= rounds; n++ {
+		if spent, budget := r.res.TotalTokens, r.t.Budget.Tokens(); n > 1 && spent >= budget {
+			return r.finishWithPatch(ctx, ending{outcome: task.NeedsHuman,
+				reason: fmt.Sprintf("the agent used %d tokens, and the task's budget is %d, so fix round %d didn't start", spent, budget, n-1)})
+		}
 		round := task.Round{N: n}
 		next, end := r.round(ctx, &round, prompt, &conversation)
 		r.res.Rounds = append(r.res.Rounds, round)
@@ -329,6 +333,14 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	if len(found) > 0 {
 		round.Verdict = "credential in the change"
 		return "", stop(task.NeedsHuman, "the change adds what looks like a credential, so it was not sent for review: "+strings.Join(found, "; "))
+	}
+
+	// Every review counts against CodeRabbit's hourly quota, so the task's
+	// own share of it is checked before one starts.
+	if spent := r.t.Budget.Reviews(); r.res.ReviewsUsed >= spent {
+		round.Verdict = "review budget spent"
+		return "", stopWithPatch(task.NeedsHuman,
+			fmt.Sprintf("the change passed its checks, but the task's %d CodeRabbit reviews are spent", spent))
 	}
 
 	// Package the change now, so what gets published is exactly what the

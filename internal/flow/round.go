@@ -188,9 +188,10 @@ func resolveTask(cfg repoconfig.Config, pr resolve.PR, d resolve.Decision) task.
 		BaseRef: pr.BaseRef,
 		Ticket: task.Ticket{Source: "github-pr", Key: strings.TrimPrefix(pr.HeadRef, publish.BranchPrefix),
 			URL: pr.URL, Title: pr.Title, Body: pr.Body},
-		Budget: task.Budget{AgentTimeout: task.Duration(20 * time.Minute)},
+		Budget: cfg.Budget,
 		PR:     &task.PullRequest{Number: pr.Number, HeadRef: pr.HeadRef, HeadSHA: pr.HeadSHA, Round: d.Seq},
 	}
+	t.ApplyDefaults()
 	for i, th := range d.Threads {
 		tt := task.Thread{ID: fmt.Sprintf("T%d", i+1), NodeID: th.ID, CommentID: th.Root().DatabaseID, Path: th.Path, Line: th.Line}
 		for _, c := range th.Pending {

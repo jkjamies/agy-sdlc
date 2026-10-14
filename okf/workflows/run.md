@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:27Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:44:00Z }
 ---
 
 # run
@@ -71,8 +71,13 @@ this concept is plain code in `internal/run`, which decides every outcome.
    altered the tree, and the review no longer covers it. Otherwise the outcome
    is `ready_for_pr`, with the exact patch the review saw.
 
-5. **Out of budget.** If the last round still fails, the outcome is
-   `needs_human`, with the patch for a person to inspect.
+5. **Out of budget.** The outcome is `needs_human`, with the patch for a
+   person to inspect, when:
+   - the last round still fails;
+   - the agent has used `max_tokens` and a fix round would start. A round
+     already running finishes, so the cap can be passed by one round's
+     worth;
+   - a round passes its checks once the task's `max_reviews` are spent.
 
 Fix-round prompts quote the failure in a fresh fence, at most 24 KB of it.
 For a resolve task they also ask for every thread's status again, and the
@@ -89,8 +94,12 @@ latest answer for each thread wins.
 ## Budget
 
 - `max_fix_rounds`: 2 by default, 0 to 5. An explicit 0 means no fix rounds.
-- Each round can spend one CodeRabbit CLI review, which counts against the
-  account's hourly quota.
+- `max_tokens`: 2,000,000 by default, 10,000 to 20,000,000, over the whole
+  task, from agy's usage block.
+- `max_reviews`: 3 by default, 1 to 6. Each round whose checks pass spends
+  one CodeRabbit CLI review, which counts against the account's hourly quota.
+  Rounds that fail a check spend none, so with more fix rounds this can bind
+  first.
 - `agent_timeout`: 20 minutes by default, passed to `agy --print-timeout`.
 - Each check has its own timeout, 10 minutes by default. The review has 40.
 - The model is the task's, else the repo config's, else

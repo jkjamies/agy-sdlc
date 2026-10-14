@@ -26,5 +26,6 @@
     ".claude/hooks/"
   ],
   "blocking_severities": ["critical", "major"],
-  "model": "gemini-3.8-flash-high"
+  "model": "gemini-3.8-flash-high",
+  "budget": { "max_fix_rounds": 2, "max_tokens": 2000000, "max_reviews": 3, "agent_timeout": "20m" }
 }

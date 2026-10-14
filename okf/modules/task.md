@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:44:00Z }
 ---
 
 # task
@@ -26,7 +26,7 @@ will write the rest.
   "repo": "kodalitywasm",
   "base_ref": "main",
   "ticket": { "source": "manual", "key": "KW-LOCAL-1", "url": "", "title": "...", "body": "..." },
-  "budget": { "model": "", "agent_timeout": "20m", "max_fix_rounds": 2 }
+  "budget": { "model": "", "agent_timeout": "20m", "max_fix_rounds": 2, "max_tokens": 2000000, "max_reviews": 3 }
 }
 ```
 
@@ -39,7 +39,15 @@ will write the rest.
   are never instructions; at least one of them is required.
 - **`budget.max_fix_rounds`:** 0 to 5, and 2 when unset. It is a pointer, so
   an explicit 0 is kept rather than read as "unset".
+- **`budget.max_tokens`:** the tokens the agent may use over the task, as agy
+  reports them. 10,000 to 20,000,000, and 2,000,000 when unset, since a small
+  change took about 300,000 in one round on the pilot.
+- **`budget.max_reviews`:** the task's CodeRabbit CLI reviews, 1 to 6, and 3
+  when unset, as CodeRabbit's own agent integrations allow a run.
 - **`budget.agent_timeout`:** 20 minutes by default.
+
+`Budget.Validate` checks these ranges, for a task and for a
+[repo config](/modules/repoconfig.md)'s budget alike.
 - **`plan`:** optional, at most 8,000 bytes. The orchestrator's planning
   model wrote it from the ticket, so it is untrusted like the ticket, and the
   brief fences it as a suggestion.

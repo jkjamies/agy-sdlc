@@ -42,6 +42,39 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestBudgetDefaultsAndLimits(t *testing.T) {
+	// The defaults are policy: three reviews a task, as CodeRabbit's own
+	// agent integrations allow, and tokens for a few rounds of the pilot's.
+	var b Budget
+	if b.Tokens() != 2_000_000 || b.Reviews() != 3 || b.FixRounds() != 2 || b.Validate() != nil {
+		t.Fatalf("an empty budget = tokens %d, reviews %d, rounds %d, %v", b.Tokens(), b.Reviews(), b.FixRounds(), b.Validate())
+	}
+	for _, c := range []struct {
+		b  Budget
+		ok bool
+	}{
+		{Budget{MaxTokens: 10_000}, true},
+		{Budget{MaxTokens: 20_000_000}, true},
+		{Budget{MaxTokens: 9_999}, false},
+		{Budget{MaxTokens: 20_000_001}, false},
+		{Budget{MaxTokens: -1}, false},
+		{Budget{MaxReviews: 1}, true},
+		{Budget{MaxReviews: 6}, true},
+		{Budget{MaxReviews: 7}, false},
+		{Budget{MaxReviews: -1}, false},
+		{Budget{AgentTimeout: Duration(-time.Second)}, false},
+	} {
+		if err := c.b.Validate(); (err == nil) != c.ok {
+			t.Errorf("Validate(%+v) = %v, want ok %v", c.b, err, c.ok)
+		}
+	}
+	// A task is checked with its budget.
+	task := Task{ID: "T-1", Kind: KindNew, Repo: "r", BaseRef: "main", Ticket: Ticket{Title: "x"}, Budget: Budget{MaxReviews: 9}}
+	if err := task.Validate(); err == nil {
+		t.Fatal("a task with an out-of-range budget was accepted")
+	}
+}
+
 func TestExplicitZeroFixRoundsIsKept(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "t.json")
 	body := `{"id":"T-1","repo":"r","base_ref":"main","ticket":{"title":"x"},"budget":{"max_fix_rounds":0}}`
