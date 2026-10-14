@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
 ---
 
 # orchestrate
@@ -95,7 +95,7 @@ for credentials and clipped to fit the comment limits
 | `approval` | Each pass reads the ticket again. One that stops qualifying is `closed`; an edit sends it back to `found`, to be triaged and planned again. Once the owner approves, the task is queued |
 | `queued` | The worker runs it. A task that left the queue without a result is queued again, within its limit |
 | `verified` | The change is [published](/workflows/publish.md): the pull request opens, and is linked on the ticket |
-| `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`) |
+| `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`). A draft whose CodeRabbit review is clean goes ready for review, and the owner is asked; the record's history says so |
 | `fixing` | The worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one |
 | `waiting` | A person has it. With a pull request, the owner's next review starts a round again; without one, only `retry` restarts it |
 | `merged`, `closed`, `declined` | Finished. The record stays, so the ticket never starts again |

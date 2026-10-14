@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
 ---
 
 # Machine setup
@@ -49,6 +49,14 @@ Sign in to the CLI. Each review counts against the account's hourly quota, 3
 an hour on the Free plan, and a task can use up to `max_fix_rounds + 1` of
 them. The worker sets `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` for its
 reviews.
+
+**Its GitHub app, on the agent's pull requests.** They open as drafts and go
+ready once CodeRabbit's review is clean ([resolve](/workflows/resolve.md)).
+By default CodeRabbit's GitHub app doesn't review pull requests opened by
+bots, or drafts, so it skips them, and they go ready on the CLI review alone,
+with a note saying so. To have it review them too, allow both in
+CodeRabbit's settings, its dashboard rather than the repo. The App needs no
+extra permission either way.
 
 ## Git and toolchains
 

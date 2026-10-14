@@ -2,6 +2,13 @@
 
 ## 2026-10-13
 
+* **Update**: [publish](/workflows/publish.md), [resolve](/workflows/resolve.md),
+  [publish package](/modules/publish.md), [resolve package](/modules/resolve.md),
+  [flow](/modules/flow.md), [orchestrate](/workflows/orchestrate.md) and
+  [Machine setup](/tooling/machine-setup.md). The agent's pull requests open
+  as drafts and go ready, with the owner asked to review, only once
+  CodeRabbit's review of the head is clean, or once it is clear none is
+  coming; CodeRabbit's threads on the draft run fix rounds first.
 * **Creation**: [intake](/modules/intake.md). With `webhooks` in its config,
   `serve` takes signed GitHub and Jira events, which start a pass sooner.
 * **Update**: [orchestrate](/workflows/orchestrate.md),

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
 ---
 
 # resolve package
@@ -65,3 +65,11 @@ The order:
 The tests pin each rule, including two cases an independent review found: a bot's
 acknowledgement reopening a thread, and a rebase making old rounds count
 again.
+
+**Drafts.** `Policy.ReviewBot` is the code reviewer a draft waits for,
+CodeRabbit, with `Grace` and `Now` to judge how long it has waited.
+`Decision.Promote`, with `Note`, says a draft should go ready: its review is
+clean, or none is coming ([resolve](/workflows/resolve.md)). The fetch reads
+what that takes: the pull request's node ID and draft state, the commit each
+review was of, when each commit was committed, and when each comment was
+last edited.

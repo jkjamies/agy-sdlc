@@ -35,8 +35,14 @@ type Plan struct {
 	TaskFile string
 	// HandedOff means the pull request went to a person instead.
 	HandedOff bool
-	Reason    string
+	// Promoted means a draft went ready for review, with the owner asked.
+	Promoted bool
+	Reason   string
 }
+
+// reviewGrace is how long a draft waits for CodeRabbit's review of a new
+// head before it goes ready without one.
+const reviewGrace = 30 * time.Minute
 
 // PlanRound decides whether a pull request's review starts a fix round, and
 // plans it as a task file, or hands the pull request to a person. It never
@@ -72,13 +78,17 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	if err != nil {
 		return p, err
 	}
-	d := resolve.Decide(pr, resolve.Policy{
+	policy := resolve.Policy{
 		Bot: bot.Login, Reviewers: append([]string{ac.Owner}, ac.ReviewBots...), FollowUps: []string{ac.Owner},
 		Owner: ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
-		HandoffMarker: publish.HandoffMarker,
-	})
+		HandoffMarker: publish.HandoffMarker, Grace: reviewGrace, Now: time.Now(),
+	}
+	if len(ac.ReviewBots) > 0 {
+		policy.ReviewBot = ac.ReviewBots[0] // the code reviewer drafts wait for
+	}
+	d := resolve.Decide(pr, policy)
 	p.Decision, p.Reason = d, d.Reason
-	if !d.Act && !d.Cap {
+	if !d.Act && !d.Cap && !d.Promote {
 		return p, nil
 	}
 	// Installation tokens last an hour, so each write gets a fresh one.
@@ -96,6 +106,19 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		}
 		p.HandedOff, p.Reason = true, why
 		return p, nil
+	}
+	if d.Promote {
+		w, err := writer()
+		if err != nil {
+			return p, err
+		}
+		if err := promote(ctx, w, owner, repo, pr, ac.Owner, d.Note); err != nil {
+			return p, err
+		}
+		p.Promoted, p.Reason = true, "ready for review: "+d.Reason
+		if !d.Cap {
+			return p, nil
+		}
 	}
 	if d.Cap {
 		return handOff(d.Reason)
@@ -145,6 +168,24 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	}
 	p.Task, p.TaskFile = &t, taskFile
 	return p, nil
+}
+
+// promote takes a draft out of draft and asks the owner to review it. The
+// request comes first, while it is still a draft, since only a draft is
+// promoted: a request that failed after it went ready would never be made.
+// Asking twice is harmless. The note saying why comes last, once.
+func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr resolve.PR, reviewer, note string) error {
+	if err := publish.RequestReview(ctx, w, owner, repo, pr.Number, []string{reviewer}); err != nil {
+		return err
+	}
+	if err := publish.MarkReady(ctx, w, pr.ID); err != nil {
+		return err
+	}
+	body := publish.ReadyNote(note)
+	if err := publish.CheckOutgoing(body); err != nil {
+		return err
+	}
+	return publish.Comment(ctx, w, owner, repo, pr.Number, body)
 }
 
 // attempts counts the failed runs of one fix round on one commit.

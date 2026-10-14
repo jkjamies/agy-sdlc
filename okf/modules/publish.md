@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T21:58:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
 ---
 
 # publish package
@@ -56,7 +56,9 @@ returned.
 | Function | Does |
 |---|---|
 | `OnBranch(ctx, api, owner, repo, branch, sha)` | whether `sha` is the branch's tip or one of its ancestors, by the compare API |
-| `OpenPR(ctx, api, pr)` | opens the pull request |
+| `OpenPR(ctx, api, pr)` | opens the pull request, as a draft when `pr.Draft` |
+| `MarkReady(ctx, gql, nodeID)` | takes a draft out of draft, by its GraphQL node ID: GitHub offers this only through GraphQL |
+| `Comment(ctx, api, owner, repo, number, body)` | posts a comment; the caller defuses and scans the text |
 | `FindPR(ctx, api, owner, repo, branch)` | the open pull request from a branch in the same repo, if any, so a retry adopts one an earlier attempt opened |
 | `RequestReview(ctx, api, owner, repo, number, reviewers)` | asks for reviews, as a step of its own that can be retried |
 | `Reply(ctx, api, owner, repo, number, commentID, body)` | answers a review thread through the comment that started it |
@@ -88,3 +90,6 @@ or squash commit on the default branch.
 
 `FixedReply(sha)` is `Fixed in <sha>.`, the only thing an agent says in a
 review thread.
+
+`ReadyNote(note)` is the comment that says why a draft went ready, tagged
+with `ReadyMarker` and defused like every other text the App posts.

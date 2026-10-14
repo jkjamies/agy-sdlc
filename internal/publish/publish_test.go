@@ -446,3 +446,45 @@ func TestBranchFor(t *testing.T) {
 		t.Error("an empty key must not make a valid branch")
 	}
 }
+
+func TestAPullRequestOpensAsADraft(t *testing.T) {
+	api := &fakeAPI{}
+	if _, err := OpenPR(ctx, api, PR{Owner: "o", Repo: "r", Head: "agy/KW-1", Base: "main", Title: "t", Body: "b", Draft: true}); err != nil {
+		t.Fatal(err)
+	}
+	if api.bodies[0]["draft"] != true {
+		t.Fatalf("PR request = %v; it must open as a draft", api.bodies[0])
+	}
+}
+
+type fakeGraphQL struct {
+	query  string
+	vars   map[string]any
+	answer string
+}
+
+func (f *fakeGraphQL) GraphQL(_ context.Context, query string, vars map[string]any, out any) error {
+	f.query, f.vars = query, vars
+	return json.Unmarshal([]byte(f.answer), out)
+}
+
+func TestMarkReady(t *testing.T) {
+	g := &fakeGraphQL{answer: `{"markPullRequestReadyForReview":{"pullRequest":{"isDraft":false}}}`}
+	if err := MarkReady(ctx, g, "PR_kw"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(g.query, "markPullRequestReadyForReview") || g.vars["id"] != "PR_kw" {
+		t.Fatalf("query %q, vars %v", g.query, g.vars)
+	}
+	g.answer = `{"markPullRequestReadyForReview":{"pullRequest":{"isDraft":true}}}`
+	if err := MarkReady(ctx, g, "PR_kw"); err == nil {
+		t.Fatal("a pull request still a draft must be an error")
+	}
+}
+
+func TestTheReadyNoteIsDefused(t *testing.T) {
+	note := ReadyNote("CodeRabbit's review of abc1234 is clean. @someone fixes #3")
+	if !strings.HasPrefix(note, ReadyMarker) || strings.Contains(note, "@someone") || strings.Contains(note, "fixes #3") {
+		t.Fatalf("ReadyNote() = %q", note)
+	}
+}

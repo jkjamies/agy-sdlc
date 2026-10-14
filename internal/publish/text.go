@@ -117,9 +117,19 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 
 	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds and %d CodeRabbit CLI reviews (%d tokens). ",
 		codeSpan(t.ID), len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
+	b.WriteString("It stays a draft until CodeRabbit's review of it is clean, then asks the owner for a review. ")
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and a new review from the owner starts the count again.\n", maxRounds)
 	return b.String()
+}
+
+// ReadyMarker tags the comment that says why a draft went ready.
+const ReadyMarker = "<!-- agy-sdlc:ready -->"
+
+// ReadyNote says why a draft is ready for review now. note is the
+// resolver's own text, defused all the same.
+func ReadyNote(note string) string {
+	return ReadyMarker + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
 }
 
 // FixedReply answers a thread the agent fixed. Agents reply only with the

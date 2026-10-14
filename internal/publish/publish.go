@@ -204,11 +204,13 @@ func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir st
 	return Pushed{SHA: strings.TrimSpace(string(sha)), Files: files}, nil
 }
 
-// PR is a pull request to open.
+// PR is a pull request to open. A draft stays one until its reviews are
+// clean.
 type PR struct {
 	Owner, Repo string
 	Head, Base  string
 	Title, Body string
+	Draft       bool
 }
 
 // Opened is a pull request on GitHub.
@@ -224,7 +226,7 @@ func OpenPR(ctx context.Context, api API, pr PR) (Opened, error) {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
 	}
-	body := map[string]any{"title": pr.Title, "head": pr.Head, "base": pr.Base, "body": pr.Body}
+	body := map[string]any{"title": pr.Title, "head": pr.Head, "base": pr.Base, "body": pr.Body, "draft": pr.Draft}
 	if err := api.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/pulls", pr.Owner, pr.Repo), body, &resp); err != nil {
 		return Opened{}, fmt.Errorf("open the pull request: %w", err)
 	}
@@ -251,6 +253,41 @@ func FindPR(ctx context.Context, api API, owner, repo, branch string) (Opened, b
 		}
 	}
 	return Opened{}, false, nil
+}
+
+// GraphQL is the call marking a pull request ready needs.
+type GraphQL interface {
+	GraphQL(ctx context.Context, query string, vars map[string]any, out any) error
+}
+
+// MarkReady takes a draft out of draft, by its GraphQL node ID: GitHub
+// offers this only through GraphQL.
+func MarkReady(ctx context.Context, api GraphQL, nodeID string) error {
+	const m = `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}`
+	var out struct {
+		MarkPullRequestReadyForReview struct {
+			PullRequest struct {
+				IsDraft bool `json:"isDraft"`
+			} `json:"pullRequest"`
+		} `json:"markPullRequestReadyForReview"`
+	}
+	if err := api.GraphQL(ctx, m, map[string]any{"id": nodeID}, &out); err != nil {
+		return fmt.Errorf("mark the pull request ready: %w", err)
+	}
+	if out.MarkPullRequestReadyForReview.PullRequest.IsDraft {
+		return errors.New("the pull request is still a draft")
+	}
+	return nil
+}
+
+// Comment posts a comment on a pull request or issue. The caller defuses
+// and scans the text.
+func Comment(ctx context.Context, api API, owner, repo string, number int, body string) error {
+	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", owner, repo, number)
+	if err := api.Do(ctx, "POST", path, map[string]any{"body": body}, nil); err != nil {
+		return fmt.Errorf("comment on #%d: %w", number, err)
+	}
+	return nil
 }
 
 // RequestReview asks people to review a pull request.

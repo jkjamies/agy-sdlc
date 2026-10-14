@@ -57,16 +57,18 @@ var ErrAlreadyPublished = errors.New("already published")
 // step is a field of its own, so a crash between two steps leaves a record
 // that says exactly what's missing.
 type Published struct {
-	PR              int      `json:"pr,omitempty"`
-	URL             string   `json:"url,omitempty"`
-	Branch          string   `json:"branch,omitempty"`
-	Commit          string   `json:"commit,omitempty"`
-	Files           []string `json:"files,omitempty"`
-	ReviewRequested bool     `json:"review_requested,omitempty"` // a new pull request's review was requested
-	Replied         []string `json:"replied,omitempty"`          // threads answered with the fixing commit
-	Answered        bool     `json:"answered,omitempty"`         // every fixed thread was answered, and any handoff made
-	HandedOff       bool     `json:"handed_off,omitempty"`       // the pull request went to a person
-	Problems        []string `json:"problems,omitempty"`         // what failed in the last attempt
+	PR     int      `json:"pr,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	Branch string   `json:"branch,omitempty"`
+	Commit string   `json:"commit,omitempty"`
+	Files  []string `json:"files,omitempty"`
+	// ReviewRequested was set when a new pull request asked for review as it
+	// opened. It opens as a draft now, and asks when it goes ready.
+	ReviewRequested bool     `json:"review_requested,omitempty"`
+	Replied         []string `json:"replied,omitempty"`    // threads answered with the fixing commit
+	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
+	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
+	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
 }
 
 // Publish puts a task's result on GitHub as the App. A verified change is
@@ -179,8 +181,10 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			// leaves it open: adopt it rather than fail to open a second one.
 			opened, found, err := publish.FindPR(ctx, client, owner, repo, p.Branch)
 			if err == nil && !found {
+				// A draft: review comes once CodeRabbit's review of it is
+				// clean, when the resolver makes it ready.
 				opened, err = publish.OpenPR(ctx, client, publish.PR{
-					Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body,
+					Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body, Draft: true,
 				})
 			}
 			if err != nil {
@@ -190,13 +194,6 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			p.PR, p.URL = opened.Number, opened.URL
 			if err := writeJSON(marker, p); err != nil {
 				return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
-			}
-		}
-		if !p.ReviewRequested {
-			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, []string{ac.Owner}); err != nil {
-				p.Problems = append(p.Problems, err.Error())
-			} else {
-				p.ReviewRequested = true
 			}
 		}
 	} else {
@@ -348,14 +345,14 @@ func readPublished(path string) (Published, error) {
 }
 
 // done reports whether every step of publishing t has happened: a handoff
-// without a push, or a push followed by an open pull request with its review
-// requested, or by every thread answered.
+// without a push, or a push followed by an open pull request, or by every
+// thread answered.
 func (p Published) done(t task.Task) bool {
 	switch {
 	case p.Commit == "":
 		return p.HandedOff
 	case t.Kind == task.KindNew:
-		return p.PR != 0 && p.ReviewRequested
+		return p.PR != 0
 	default:
 		return p.Answered
 	}

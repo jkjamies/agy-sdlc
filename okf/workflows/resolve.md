@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T22:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:52:00Z }
 ---
 
 # resolve
@@ -51,6 +51,28 @@ same repo, on an `agy/` branch. Anything else is left alone.
 
 **When it waits:** while the cap label is on and the owner hasn't reviewed
 since it was added, nothing runs. "Run nothing more on it" means exactly that.
+
+**A draft goes ready when its review is clean.** A new pull request opens as
+a draft ([publish](/workflows/publish.md)), and nobody is asked to review it
+until CodeRabbit's review of its head is clean:
+- **Threads to fix:** CodeRabbit's threads on the draft start fix rounds,
+  as below. Each round ran the CodeRabbit CLI clean before it was pushed.
+- **Clean:** CodeRabbit reviewed the head, by a review of that commit or by
+  its summary comment edited since the head was pushed, and nothing is left
+  to fix. The draft goes ready.
+- **No review coming:** CodeRabbit's summary says it skipped the pull
+  request (it doesn't review ones opened by bots, or drafts, unless set to)
+  or was rate-limited, or 30 minutes pass with no review of the head. The
+  draft goes ready, and the note says the CodeRabbit CLI review was clean.
+- **Going ready** asks the owner to review first, while it is still a
+  draft, then marks it ready, then says why in one comment. A failure
+  before it is ready leaves a draft to try again; asking twice is harmless.
+- **At the cap,** a draft handed to a person goes ready too, so it reaches
+  their reviews.
+
+CodeRabbit is the first of the App config's `review_bots`. Its state comes
+from what the App can already read: its reviews, and the markers in the
+summary comment it edits in place.
 
 **Which threads count.** The owner or a review bot (CodeRabbit) started the
 thread, it is unresolved, and the agent doesn't have the last word.

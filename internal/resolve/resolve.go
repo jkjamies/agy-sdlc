@@ -22,6 +22,8 @@ const RoundTrailer = "Agy-Round:"
 
 // PR is the state of a pull request, as fetched from GitHub.
 type PR struct {
+	ID        string // the GraphQL node ID, which marking it ready needs
+	IsDraft   bool
 	Number    int
 	URL       string
 	Title     string
@@ -50,14 +52,16 @@ type Review struct {
 	Author      string
 	State       string
 	SubmittedAt time.Time
+	Commit      string // the commit reviewed
 }
 
 // Commit is one commit on the pull request. AuthoredAt survives a rebase,
 // unlike the commit date, so "Update branch" doesn't make old rounds new.
 type Commit struct {
-	SHA        string
-	Message    string
-	AuthoredAt time.Time
+	SHA         string
+	Message     string
+	AuthoredAt  time.Time
+	CommittedAt time.Time
 }
 
 // Thread is one review thread. Comments are oldest first: the comment that
@@ -87,6 +91,7 @@ type Comment struct {
 	Author     string
 	Body       string
 	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // Policy says whose feedback counts and when to stop.
@@ -102,6 +107,13 @@ type Policy struct {
 	BranchPrefix string // such as "agy/"
 	// HandoffMarker tags the bot's handoff comments, so one isn't posted twice.
 	HandoffMarker string
+	// ReviewBot is the code reviewer a draft waits for, CodeRabbit, by its
+	// login. Without one, a draft goes ready as soon as nothing is left to
+	// fix. Grace is how long to wait for its review of a new head before
+	// going ready without it, as of Now.
+	ReviewBot string
+	Grace     time.Duration
+	Now       time.Time
 }
 
 // Decision is what to do about a pull request now.
@@ -109,6 +121,10 @@ type Decision struct {
 	Act     bool // start a fix round for Threads
 	Cap     bool // hand the pull request to a person and stop
 	Unlabel bool // the owner reviewed since the cap label went on: take it off
+	// Promote takes a draft out of draft and asks the owner to review it,
+	// saying why in Note.
+	Promote bool
+	Note    string
 	// Round counts fix rounds since the owner's last review, this one
 	// included. Seq numbers this round over the pull request's whole life,
 	// for its trailer and its task ID.
@@ -149,15 +165,113 @@ func Decide(pr PR, p Policy) Decision {
 		}
 	}
 	if len(threads) == 0 {
+		if pr.IsDraft {
+			return promoteOrWait(pr, p)
+		}
 		return Decision{Reason: "no unanswered threads from the reviewers that count"}
 	}
 	rounds, total, _ := countRounds(pr, ownerAt)
 	if rounds >= p.MaxRounds {
-		return handOff(pr, p, ownerAt, threads,
+		d := handOff(pr, p, ownerAt, threads,
 			fmt.Sprintf("%d fix rounds since %s's last review, and the cap is %d", rounds, p.Owner, p.MaxRounds))
+		// A draft handed to a person goes ready, so it reaches their reviews.
+		d.Promote = d.Cap && pr.IsDraft
+		return d
 	}
 	return Decision{Act: true, Unlabel: labeled, Round: rounds + 1, Seq: total + 1, Threads: threads,
 		Reason: fmt.Sprintf("%d unanswered threads", len(threads))}
+}
+
+// What the review bot last did with a pull request's head.
+type reviewState int
+
+const (
+	reviewPending reviewState = iota
+	reviewDone
+	reviewSkipped
+	reviewLimited
+)
+
+// CodeRabbit marks the summary comment it keeps on a pull request, and
+// edits in place, with what it last did.
+const (
+	summaryMark = "auto-generated comment: summarize by coderabbit.ai"
+	skipMark    = "auto-generated comment: skip review by coderabbit.ai"
+	limitMark   = "auto-generated comment: rate limited by coderabbit.ai"
+)
+
+// reviewOf reads what the review bot last did with the pull request's
+// head: a review of that very commit, as paid plans post; or its summary
+// comment, edited since the head was pushed, which says whether it
+// reviewed, skipped or was rate-limited.
+func reviewOf(pr PR, bot string) reviewState {
+	for _, r := range pr.Reviews {
+		if sameLogin(r.Author, bot) && r.Commit != "" && r.Commit == pr.HeadSHA {
+			return reviewDone
+		}
+	}
+	var summary *Comment
+	for i := range pr.Comments {
+		c := &pr.Comments[i]
+		if sameLogin(c.Author, bot) && strings.Contains(c.Body, summaryMark) && (summary == nil || c.UpdatedAt.After(summary.UpdatedAt)) {
+			summary = c
+		}
+	}
+	if summary == nil || summary.UpdatedAt.Before(headAt(pr)) {
+		return reviewPending
+	}
+	switch {
+	case strings.Contains(summary.Body, skipMark):
+		return reviewSkipped
+	case strings.Contains(summary.Body, limitMark):
+		return reviewLimited
+	}
+	return reviewDone
+}
+
+// headAt is when the head commit was committed, or zero if it isn't among
+// the commits read.
+func headAt(pr PR) time.Time {
+	for _, c := range pr.Commits {
+		if c.SHA == pr.HeadSHA {
+			return c.CommittedAt
+		}
+	}
+	return time.Time{}
+}
+
+// The CLI review was clean before the pull request was opened, and before
+// every fix round was pushed; the notes say so when it was the only review.
+const cliClean = "The CodeRabbit CLI review before this was pushed was clean."
+
+// promoteOrWait decides about a draft with nothing left to fix: ready for
+// review once the review bot's review of its head is in, or once it is
+// clear that none is coming; otherwise wait for it.
+func promoteOrWait(pr PR, p Policy) Decision {
+	head := pr.HeadSHA
+	if len(head) > 7 {
+		head = head[:7]
+	}
+	if p.ReviewBot == "" {
+		return Decision{Promote: true, Reason: "no review bot to wait for", Note: "Nothing is left to fix. " + cliClean}
+	}
+	switch reviewOf(pr, p.ReviewBot) {
+	case reviewDone:
+		return Decision{Promote: true, Reason: "CodeRabbit's review of " + head + " is clean",
+			Note: "CodeRabbit's review of " + head + " is clean, with nothing left to fix."}
+	case reviewSkipped:
+		return Decision{Promote: true, Reason: "CodeRabbit skipped its review of " + head,
+			Note: "CodeRabbit skipped this pull request: it doesn't review ones opened by bots, or drafts, unless set to. " + cliClean}
+	case reviewLimited:
+		return Decision{Promote: true, Reason: "CodeRabbit's review of " + head + " was rate-limited",
+			Note: "CodeRabbit's review of " + head + " was rate-limited. " + cliClean}
+	}
+	at := headAt(pr)
+	if at.IsZero() || p.Now.Sub(at) >= p.Grace {
+		return Decision{Promote: true, Reason: "no review from CodeRabbit of " + head,
+			Note: fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s. %s", head, p.Grace, cliClean)}
+	}
+	return Decision{Reason: "waiting for CodeRabbit's review of " + head}
 }
 
 // handOff is a Cap decision, unless the bot already handed the pull request
@@ -275,13 +389,13 @@ const maxThreads = 100
 const query = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){
     pullRequest(number:$number){
-      number url title body state headRefName headRefOid baseRefName isCrossRepository
+      id isDraft number url title body state headRefName headRefOid baseRefName isCrossRepository
       author{login}
       labels(first:50){nodes{name}}
       timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}
-      reviews(last:100){nodes{author{login} state submittedAt}}
-      commits(last:100){nodes{commit{oid message authoredDate}}}
-      comments(last:50){nodes{databaseId author{login} body createdAt}}
+      reviews(last:100){nodes{author{login} state submittedAt commit{oid}}}
+      commits(last:100){nodes{commit{oid message authoredDate committedDate}}}
+      comments(last:50){nodes{databaseId author{login} body createdAt updatedAt}}
       reviewThreads(first:100){totalCount nodes{
         id isResolved path line originalLine
         first: comments(first:1){nodes{...c}}
@@ -290,7 +404,7 @@ const query = `query($owner:String!,$repo:String!,$number:Int!){
     }
   }
 }
-fragment c on PullRequestReviewComment { databaseId author{login} body createdAt }`
+fragment c on PullRequestReviewComment { databaseId author{login} body createdAt updatedAt }`
 
 type gqlComments struct {
 	Nodes []gqlComment `json:"nodes"`
@@ -301,10 +415,11 @@ type gqlComment struct {
 	Author     struct{ Login string } `json:"author"`
 	Body       string                 `json:"body"`
 	CreatedAt  time.Time              `json:"createdAt"`
+	UpdatedAt  time.Time              `json:"updatedAt"`
 }
 
 func (c gqlComment) comment() Comment {
-	return Comment{DatabaseID: c.DatabaseID, Author: c.Author.Login, Body: c.Body, CreatedAt: c.CreatedAt}
+	return Comment{DatabaseID: c.DatabaseID, Author: c.Author.Login, Body: c.Body, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
 }
 
 // Fetch reads a pull request's state for Decide. capLabel names the label
@@ -313,6 +428,8 @@ func Fetch(ctx context.Context, api GraphQL, owner, repo string, number int, cap
 	var resp struct {
 		Repository struct {
 			PullRequest *struct {
+				ID                string                 `json:"id"`
+				IsDraft           bool                   `json:"isDraft"`
 				Number            int                    `json:"number"`
 				URL               string                 `json:"url"`
 				Title             string                 `json:"title"`
@@ -339,14 +456,18 @@ func Fetch(ctx context.Context, api GraphQL, owner, repo string, number int, cap
 						Author      struct{ Login string } `json:"author"`
 						State       string                 `json:"state"`
 						SubmittedAt time.Time              `json:"submittedAt"`
+						Commit      *struct {
+							OID string `json:"oid"`
+						} `json:"commit"`
 					} `json:"nodes"`
 				} `json:"reviews"`
 				Commits struct {
 					Nodes []struct {
 						Commit struct {
-							OID          string    `json:"oid"`
-							Message      string    `json:"message"`
-							AuthoredDate time.Time `json:"authoredDate"`
+							OID           string    `json:"oid"`
+							Message       string    `json:"message"`
+							AuthoredDate  time.Time `json:"authoredDate"`
+							CommittedDate time.Time `json:"committedDate"`
 						} `json:"commit"`
 					} `json:"nodes"`
 				} `json:"commits"`
@@ -373,7 +494,7 @@ func Fetch(ctx context.Context, api GraphQL, owner, repo string, number int, cap
 	if g == nil {
 		return PR{}, fmt.Errorf("pull request %s/%s#%d not found", owner, repo, number)
 	}
-	pr := PR{Number: g.Number, URL: g.URL, Title: g.Title, Body: g.Body, State: g.State, Author: g.Author.Login,
+	pr := PR{ID: g.ID, IsDraft: g.IsDraft, Number: g.Number, URL: g.URL, Title: g.Title, Body: g.Body, State: g.State, Author: g.Author.Login,
 		HeadRef: g.HeadRefName, HeadSHA: g.HeadRefOid, BaseRef: g.BaseRefName, CrossRepo: g.IsCrossRepository,
 		ThreadsTruncated: g.ReviewThreads.TotalCount > len(g.ReviewThreads.Nodes) || g.ReviewThreads.TotalCount > maxThreads}
 	for _, l := range g.Labels.Nodes {
@@ -385,10 +506,14 @@ func Fetch(ctx context.Context, api GraphQL, owner, repo string, number int, cap
 		}
 	}
 	for _, r := range g.Reviews.Nodes {
-		pr.Reviews = append(pr.Reviews, Review{Author: r.Author.Login, State: r.State, SubmittedAt: r.SubmittedAt})
+		rv := Review{Author: r.Author.Login, State: r.State, SubmittedAt: r.SubmittedAt}
+		if r.Commit != nil {
+			rv.Commit = r.Commit.OID
+		}
+		pr.Reviews = append(pr.Reviews, rv)
 	}
 	for _, c := range g.Commits.Nodes {
-		pr.Commits = append(pr.Commits, Commit{SHA: c.Commit.OID, Message: c.Commit.Message, AuthoredAt: c.Commit.AuthoredDate})
+		pr.Commits = append(pr.Commits, Commit{SHA: c.Commit.OID, Message: c.Commit.Message, AuthoredAt: c.Commit.AuthoredDate, CommittedAt: c.Commit.CommittedDate})
 	}
 	for _, c := range g.Comments.Nodes {
 		pr.Comments = append(pr.Comments, c.comment())

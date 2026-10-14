@@ -882,3 +882,14 @@ type planner struct{}
 func (planner) Plan(context.Context, store.Record) (string, error) {
 	return "Edit astro.config.mjs.", nil
 }
+
+func TestADraftGoingReadyIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	e.gh.plans = []flow.Plan{{Promoted: true, Reason: "ready for review: CodeRabbit's review of abc1234 is clean"}}
+	e.tick(t)
+	r := e.want(t, store.Published)
+	if last := r.History[len(r.History)-1]; !strings.Contains(last.Why, "ready for review") {
+		t.Fatalf("history ends with %+v; going ready must be recorded", last)
+	}
+}
