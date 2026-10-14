@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/resolve"
 	"github.com/jkjamies/agy-sdlc/internal/store"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
@@ -158,9 +160,9 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// uses scripts what task id's next run reports it used.
+// uses scripts what task id's next run reports it used, finishing now.
 func (e *env) uses(id string, tokens int64, reviews int) {
-	e.used[id] = task.Result{TaskID: id, TotalTokens: tokens, ReviewsUsed: reviews}
+	e.used[id] = task.Result{TaskID: id, TotalTokens: tokens, ReviewsUsed: reviews, FinishedAt: e.o.Now()}
 }
 
 func (e *env) tick(t *testing.T) {
@@ -843,23 +845,26 @@ func TestFixRoundFailuresAreCountedHere(t *testing.T) {
 
 func TestATicketsSpendIsCountedAcrossItsRuns(t *testing.T) {
 	e := newEnv(t)
-	e.spend = repoconfig.Spend{MaxTokens: 5_000_000}
+	e.spend = repoconfig.Spend{MaxTokens: 1_500_000}
 	for i := 0; i < 3; i++ {
 		e.tick(t)
 	}
-	e.uses("KW-12", 3_000_000, 1)
+	e.uses("KW-12", 300_000, 1)
 	e.work(t, task.Failed, "the review failed")
 	e.tick(t)
-	if r := e.want(t, store.Queued); r.Tokens != 3_000_000 || r.Reviews != 1 || r.Attempts != 2 {
+	if r := e.want(t, store.Queued); r.Tokens != 300_000 || r.Reviews != 1 || r.Attempts != 2 {
 		t.Fatalf("record = %+v; under the cap, a failed run is tried again", r)
 	}
+	// The second run claims far more than its budget can spend: it counts
+	// as twice its 750,000-token budget, which crosses the cap.
+	e.uses("KW-12", 1<<62, 9)
 	e.work(t, task.Failed, "the review failed again")
 	e.tick(t)
 	r := e.want(t, store.Waiting)
-	if r.Tokens != 6_000_000 || r.Reviews != 2 || r.Attempts != 2 {
-		t.Fatalf("record = %+v; over the cap, no run starts", r)
+	if r.Tokens != 1_800_000 || r.Reviews != 4 || r.Attempts != 2 {
+		t.Fatalf("record = %+v; over the cap, no run starts, and a claim is cut to what a run can spend", r)
 	}
-	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "spend cap") || !strings.Contains(e.src.comments[0], "6000000 tokens") {
+	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "spend cap") || !strings.Contains(e.src.comments[0], "1800000 tokens") {
 		t.Fatalf("comments = %q; the ticket is told why", e.src.comments)
 	}
 	if pending, _ := e.q.Pending("KW-12"); pending {
@@ -872,6 +877,13 @@ func TestAFixRoundOverTheSpendCapIsHandedOff(t *testing.T) {
 	e.spend = repoconfig.Spend{MaxReviews: 2}
 	e.uses("KW-12", 100_000, 2)
 	toPublished(t, e)
+	// A message that failed to post before: the handoff starts its tries
+	// afresh, and goes out at once.
+	rec := e.record(t)
+	rec.PostAttempts = 2
+	if err := e.table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
 	fix := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1, HeadSHA: "abc"}}
 	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "1 unanswered threads"}}
 	e.tick(t)
@@ -882,11 +894,64 @@ func TestAFixRoundOverTheSpendCapIsHandedOff(t *testing.T) {
 	if pending, _ := e.q.Pending(fix.ID); pending {
 		t.Fatal("a fix round over the cap was queued")
 	}
+	// A round planned without the owner's review lifting the label, as
+	// after someone else took it off, starts nothing: the spend holds.
+	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "the label was taken off"}}
+	e.tick(t)
+	if r := e.want(t, store.Waiting); r.Reviews != 2 {
+		t.Fatalf("record = %+v; only the owner's review starts the spend again", r)
+	}
 	// The owner's review starts the agent again, and its spend with it.
-	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "the owner reviewed"}}
+	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "the owner reviewed", Decision: resolve.Decision{Act: true, Unlabel: true}}}
 	e.tick(t)
 	if r := e.want(t, store.Fixing); r.Tokens != 0 || r.Reviews != 0 {
 		t.Fatalf("record = %+v; the owner's review restarts the spend", r)
+	}
+}
+
+func TestAReportIsAppliedOnce(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.uses("KW-12", 300_000, 1)
+	e.work(t, task.Failed, "the review failed")
+	// The pass saves the record but can't acknowledge the report.
+	results, names, err := e.q.Results()
+	if err != nil || len(names) != 1 {
+		t.Fatalf("results = %v, %v", names, err)
+	}
+	report, err := json.Marshal(results[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tick(t)
+	if err := os.WriteFile(filepath.Join(e.q.Root, "done", names[0]), report, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Tokens != 300_000 || r.Attempts != 2 {
+		t.Fatalf("record = %+v; a report seen again isn't applied again", r)
+	}
+	if left, _, _ := e.q.Results(); len(left) != 0 {
+		t.Fatalf("reports left = %d; the one seen again is acknowledged", len(left))
+	}
+}
+
+func TestAResultLeftByAnEarlierRunCountsOnce(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.uses("KW-12", 300_000, 1)
+	e.work(t, task.Failed, "the review failed")
+	e.tick(t)
+	// The next run fails before it clears its outputs: its result.json is
+	// still the first run's.
+	e.work(t, task.Failed, "the repo config didn't load")
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Tokens != 300_000 || r.Reviews != 1 || r.Attempts != 3 {
+		t.Fatalf("record = %+v; an earlier run's result counts once", r)
 	}
 }
 

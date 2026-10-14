@@ -10,7 +10,15 @@
   the ticket's record, and starts no new run past the repo config's `spend`,
   10,000,000 tokens and 15 reviews by default: a retry, a lost task queued
   again or a fix round. The ticket gets a note, or the pull request a
-  handoff. The owner's review or `retry` starts the count again.
+  handoff. The owner's review that lifts the cap label, or `retry`, starts
+  the count again.
+  - After an independent review: a report is applied to its record once,
+    and a result counted once, even after a crash between saving and
+    acknowledging it, or when a failed run left an earlier run's result
+    behind. A claim is cut to twice the run's token budget and its review
+    budget, so a forged one can't wrap the sums, and only the owner's
+    review that lifts the label resets them. A spend cap below one run's
+    budget is refused.
 * **Correction**: [store](/modules/store.md) said a record held the tokens
   spent, but nothing ever filled its `tokens` field. It does now.
 * **Update**: [Machine setup](/tooling/machine-setup.md) says where GitHub

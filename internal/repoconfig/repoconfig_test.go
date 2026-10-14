@@ -75,6 +75,11 @@ func TestTheSpendCap(t *testing.T) {
 	if err := base.Validate(); err == nil {
 		t.Fatal("a config with an out-of-range spend cap was accepted")
 	}
+	// A cap below one run's budget couldn't stop anything in time.
+	base.Spend = Spend{MaxTokens: 1_000_000}
+	if err := base.Validate(); err == nil || !strings.Contains(err.Error(), "at least one run's budget") {
+		t.Fatalf("Validate() = %v; a spend cap below the run budget must be refused", err)
+	}
 }
 
 func TestAMisspelledKeyIsRefused(t *testing.T) {

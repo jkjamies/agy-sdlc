@@ -182,6 +182,10 @@ func (c Config) Validate() error {
 	if err := c.Spend.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("spend: %w", err))
 	}
+	if c.Spend.Tokens() < c.Budget.Tokens() || c.Spend.Reviews() < c.Budget.Reviews() {
+		errs = append(errs, fmt.Errorf("spend (%d tokens, %d reviews) must allow at least one run's budget (%d tokens, %d reviews)",
+			c.Spend.Tokens(), c.Spend.Reviews(), c.Budget.Tokens(), c.Budget.Reviews()))
+	}
 	return errors.Join(errs...)
 }
 

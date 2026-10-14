@@ -223,7 +223,10 @@ func (o *Orchestrator) collect() error {
 	var errs []error
 	for i, r := range results {
 		rec := waiting(recs, r.TaskID)
-		if rec == nil {
+		// A report the record already took, on a pass that saved it but
+		// couldn't acknowledge the report, is acknowledged and nothing more:
+		// a retry reuses its task's ID, so the record still waits for it.
+		if rec == nil || rec.Applied == names[i] {
 			if err := o.Queue.Ack(names[i]); err != nil {
 				errs = append(errs, err)
 			}
@@ -233,9 +236,10 @@ func (o *Orchestrator) collect() error {
 			errs = append(errs, fmt.Errorf("%s: %w", rec.ID, err))
 			continue
 		}
+		rec.Applied = names[i]
 		if err := o.Table.Put(*rec); err != nil {
-			// Not acknowledged: the next pass applies it again, which the
-			// record's state makes safe.
+			// Not saved, so not acknowledged: the next pass applies it to
+			// the record as it was.
 			errs = append(errs, err)
 			continue
 		}
@@ -299,18 +303,25 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 
 // count adds what a finished run used to its record, as the run's result
 // reports it. The result is the worker's, so it is only a claim, but each
-// run's own budget held regardless; a result that can't be read counts
-// nothing.
+// run's own budget held regardless.
+//   - A result that can't be read, or names another task, counts nothing.
+//   - One no newer than the last counted was left by an earlier run, as by
+//     one that failed before it cleared its outputs, and counts nothing.
+//   - A claim is cut to what a run can spend: its token budget and a round
+//     past it, which twice the budget covers, and its reviews. So a forged
+//     one can't wrap the sums or stop a ticket in one go.
 func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
 	if o.Results == nil {
 		return
 	}
 	res, err := o.Results(r.TaskID)
-	if err != nil || res.TaskID != r.TaskID {
+	if err != nil || res.TaskID != r.TaskID || !res.FinishedAt.After(rec.CountedAt) {
 		return
 	}
-	rec.Tokens += max(res.TotalTokens, 0)
-	rec.Reviews += max(res.ReviewsUsed, 0)
+	rec.CountedAt = res.FinishedAt
+	b := rec.Task.Budget
+	rec.Tokens += min(max(res.TotalTokens, 0), 2*b.Tokens())
+	rec.Reviews += min(max(res.ReviewsUsed, 0), b.Reviews())
 }
 
 // overSpent says why a record's ticket may not start another run, or "".
@@ -556,9 +567,14 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		switch {
 		case plan.Task != nil:
 			if rec.State == store.Waiting {
-				// The owner's review restarted it: earlier failures and
-				// spend don't count.
-				rec.FixFailures, rec.Tokens, rec.Reviews = 0, 0, 0
+				// The owner's review restarted it: earlier failures don't count.
+				rec.FixFailures = 0
+			}
+			if plan.Decision.Unlabel {
+				// The owner reviewed since the cap label went on, after a
+				// handoff such as the spend cap's: the spend starts again.
+				// Taking the label off alone doesn't.
+				rec.Tokens, rec.Reviews = 0, 0
 			}
 			rec.Task, rec.Attempts = *plan.Task, 0
 			return errors.Join(linkErr, o.dispatch(rec, store.Fixing, fmt.Sprintf("fix round %d: %s", plan.Task.PR.Round, plan.Reason)))
