@@ -213,3 +213,34 @@ func TestAReportOutlastsARealOrchestratorRestart(t *testing.T) {
 		t.Fatalf("Results() = %+v", results)
 	}
 }
+
+// orderQueue records the calls made to it, and fails the first claim as
+// if its answer were lost.
+type orderQueue struct {
+	localQueue
+	calls []string
+}
+
+func (o *orderQueue) Claim() (queue.Item, string, bool, error) {
+	o.calls = append(o.calls, "claim")
+	if len(o.calls) == 1 {
+		return queue.Item{}, "", false, errors.New("the orchestrator's socket: EOF")
+	}
+	return queue.Item{}, "", false, nil
+}
+
+func (o *orderQueue) Requeue() (int, error) {
+	o.calls = append(o.calls, "requeue")
+	return 1, nil
+}
+
+func TestAClaimWhoseAnswerWasLostIsPutBack(t *testing.T) {
+	q := &orderQueue{}
+	c := &claimer{q: q}
+	c.claim()
+	c.claim()
+	c.claim()
+	if got := strings.Join(q.calls, ","); got != "claim,requeue,claim,claim" {
+		t.Fatalf("calls = %s; a lost claim must be put back, once, before the next", got)
+	}
+}

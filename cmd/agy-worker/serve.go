@@ -66,9 +66,9 @@ func serveCmd(args []string) (int, error) {
 	if n > 0 {
 		fmt.Printf("requeued %d tasks a previous worker left unfinished\n", n)
 	}
-	failures := 0
+	failures, c := 0, &claimer{q: q}
 	for ctx.Err() == nil {
-		it, claim, ok, err := q.Claim()
+		it, claim, ok, err := c.claim()
 		if err != nil {
 			// The orchestrator's socket is gone while it restarts, as it
 			// is when the owner runs approve or retry; wait for it.
@@ -104,6 +104,28 @@ func serveCmd(args []string) (int, error) {
 		fmt.Printf("%s: %s (%s)\n", done.TaskID, done.Outcome, done.Reason)
 	}
 	return 0, nil
+}
+
+// claimer claims tasks one at a time. A claim that failed may have gone
+// through with its answer lost, leaving a task claimed that nobody runs;
+// the worker holds no other claim then, so the next claim puts any back
+// first.
+type claimer struct {
+	q    workQueue
+	lost bool
+}
+
+func (c *claimer) claim() (queue.Item, string, bool, error) {
+	if c.lost {
+		if _, err := c.q.Requeue(); err == nil {
+			c.lost = false
+		}
+	}
+	it, claim, ok, err := c.q.Claim()
+	if err != nil && !queue.Refused(err) {
+		c.lost = true
+	}
+	return it, claim, ok, err
 }
 
 // maxQueueFailures is how often in a row the queue may fail before the

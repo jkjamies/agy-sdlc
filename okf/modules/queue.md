@@ -103,4 +103,6 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
 - **When the orchestrator restarts,** as it does when the owner runs
   `approve` or `retry`, the worker waits for the socket, about ten minutes
   at most, and tries a report again for a minute. A refusal isn't tried
-  again: the worker logs it and moves on.
+  again: the worker logs it and moves on. A claim whose answer was lost may
+  have gone through, so the worker, which holds no other claim then, puts
+  any back before it claims again.
