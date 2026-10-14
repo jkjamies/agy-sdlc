@@ -7,9 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -54,21 +52,17 @@ func TestAnEmptyCommandIsRefused(t *testing.T) {
 }
 
 func TestWhatACheckLeavesRunningIsKilled(t *testing.T) {
-	var log bytes.Buffer
-	// The sleep's output goes elsewhere, so it doesn't hold the log open.
-	script := "sleep 30 >/dev/null 2>&1 & echo $!"
-	if err := execCommand(t.Context(), t.TempDir(), testEnv(), []string{"sh", "-c", script}, &log); err != nil {
+	// The check leaves a job behind that would mark a file a second later.
+	// Its output goes elsewhere, so it doesn't hold the log open.
+	marker := filepath.Join(t.TempDir(), "outlived")
+	env := append(testEnv(), "MARKER="+marker)
+	script := `(sleep 1; touch "$MARKER") >/dev/null 2>&1 &`
+	if err := execCommand(t.Context(), t.TempDir(), env, []string{"sh", "-c", script}, nil); err != nil {
 		t.Fatal(err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(log.String()))
-	if err != nil {
-		t.Fatalf("log = %q", log.String())
-	}
-	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatalf("the check's background sleep, pid %d, outlived it", pid)
-		}
+	time.Sleep(2 * time.Second)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("what the check left running outlived it")
 	}
 }
 

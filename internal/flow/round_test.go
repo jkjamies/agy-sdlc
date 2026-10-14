@@ -50,6 +50,8 @@ type fakeGitHub struct {
 	forget bool
 	// pull is #7 as the REST API answers for it.
 	pull map[string]any
+	// scopes are the permissions of the token each call was made with.
+	scopes map[string]map[string]string
 }
 
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +72,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.calls, f.bodies = append(f.calls, call), append(f.bodies, string(b))
+	if f.scopes == nil {
+		f.scopes = map[string]map[string]string{}
+	}
+	f.scopes[call] = scope
 	f.mu.Unlock()
 	if f.failOn != "" && strings.Contains(call, f.failOn) {
 		http.Error(w, `{"message":"no"}`, http.StatusBadGateway)
@@ -799,10 +805,11 @@ func TestStateReadsWhereAPullRequestStands(t *testing.T) {
 			t.Errorf("State() = %q, %v; want %q for %v", got, err, c.want, c.pull)
 		}
 		// Each pass reads it, with a token that can do nothing else.
-		for _, perms := range f.perms {
-			if len(perms) != 1 || perms["pull_requests"] != "read" {
-				t.Errorf("State minted a token with %v", perms)
-			}
+		f.mu.Lock()
+		scope := f.scopes["GET /repos/o/r/pulls/7"]
+		f.mu.Unlock()
+		if len(scope) != 1 || scope["pull_requests"] != "read" {
+			t.Errorf("State read #7 with a token for %v", scope)
 		}
 	}
 	f := &fakeGitHub{t: t, failOn: "GET /repos/o/r/pulls/7"}

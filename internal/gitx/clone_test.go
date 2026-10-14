@@ -41,7 +41,11 @@ func TestCloneTakesOneBranchShallowWithItsGitDirectoryApart(t *testing.T) {
 	if out, err := r.git(ctx, "rev-list", "--count", "HEAD"); err != nil || strings.TrimSpace(string(out)) != "1" {
 		t.Fatalf("commits = %q, %v; the clone is shallow", out, err)
 	}
-	if out, err := r.git(ctx, "for-each-ref", "--format=%(refname)", "refs/remotes"); err != nil || strings.TrimSpace(string(out)) != "refs/remotes/origin/main" {
+	// Some versions of git also add origin/HEAD, a name for a branch rather
+	// than a branch, so it doesn't count.
+	out, err := r.git(ctx, "for-each-ref", "--format=%(refname)", "refs/remotes")
+	branches := slices.DeleteFunc(strings.Fields(string(out)), func(ref string) bool { return ref == "refs/remotes/origin/HEAD" })
+	if err != nil || !slices.Equal(branches, []string{"refs/remotes/origin/main"}) {
 		t.Fatalf("remote branches = %q, %v; the clone takes one branch", out, err)
 	}
 }
