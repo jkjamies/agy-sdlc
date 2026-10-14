@@ -242,23 +242,23 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	return fs, e
 }
 
-// login is the owner's login file, for every command: --github-login when
-// given, or else the one the App config names. So logging in, and every
-// command that acts on GitHub, use the same file.
-func (e *env) login() string {
+// loginFile is the owner's login file, for every command: --github-login
+// when given, or else configured, the one the App config names. So the
+// login the orchestrator acts with is the one login saved.
+func (e *env) loginFile(configured string) string {
 	if e.loginPath != "" {
 		return app.ExpandHome(e.loginPath)
 	}
-	return app.LoginFile(e.appPath)
+	return configured
 }
 
-// appConfig loads the App config, with the login file login names.
+// appConfig loads the App config, with the login file loginFile names.
 func (e *env) appConfig() (app.Config, error) {
 	ac, err := app.Load(e.appPath)
 	if err != nil {
 		return ac, err
 	}
-	ac.Login = e.login()
+	ac.Login = e.loginFile(ac.LoginPath())
 	return ac, nil
 }
 
@@ -746,7 +746,7 @@ func loginCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	a, err := app.LoginApp(e.appPath)
+	a, configured, err := app.LoginApp(e.appPath)
 	if err != nil {
 		return 1, err
 	}
@@ -764,7 +764,7 @@ func loginCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	path := e.login()
+	path := e.loginFile(configured)
 	if err := (githubauth.Store{Path: path}).Save(t); err != nil {
 		return 1, fmt.Errorf("logged in, but couldn't save the login: %w", err)
 	}
@@ -779,7 +779,14 @@ func logoutCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	if err := (githubauth.Store{Path: e.login()}).Remove(); err != nil {
+	configured := ""
+	if e.loginPath == "" {
+		var err error
+		if configured, err = app.LoginFile(e.appPath); err != nil {
+			return 1, fmt.Errorf("%w; name the login to forget with --github-login", err)
+		}
+	}
+	if err := (githubauth.Store{Path: e.loginFile(configured)}).Remove(); err != nil {
 		return 1, err
 	}
 	fmt.Println("Logged out here. The App stays authorized on GitHub until you revoke it: https://github.com/settings/apps/authorizations")
@@ -792,13 +799,13 @@ func whoamiCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	a, err := app.LoginApp(e.appPath)
+	a, configured, err := app.LoginApp(e.appPath)
 	if err != nil {
 		return 1, err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	src := githubauth.Source{App: a, Store: githubauth.Store{Path: e.login()}}
+	src := githubauth.Source{App: a, Store: githubauth.Store{Path: e.loginFile(configured)}}
 	login, err := src.Who(ctx)
 	if err != nil {
 		return 1, err

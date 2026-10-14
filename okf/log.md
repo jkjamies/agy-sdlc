@@ -7,8 +7,9 @@
   `whoami` read the flag, while the orchestrator acted with the App
   config's `login`. Set apart, they would log in to one file and act with
   another. Now every orchestrator command uses one: `--github-login` when
-  given, or else the App config's `login`
-  ([app](/modules/app.md)).
+  given, or else the App config's `login` ([app](/modules/app.md)). A
+  config that can't be read or parsed stops `logout`, rather than have it
+  forget the default login in place of the one the config may name.
 
 * **Update**: acting on GitHub as the owner, in
   [publish](/workflows/publish.md), [resolve](/workflows/resolve.md),

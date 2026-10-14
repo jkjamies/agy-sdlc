@@ -39,9 +39,11 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
   - `owner`: the owner, with the bot in a `Co-authored-by` line, for
     repositories whose push rules accept only people's addresses.
 - **`login`:** the login file, `~/.agy-sdlc/secrets/github-user.json` by
-  default. `LoginFile(path)` reads it from a config that may be incomplete,
-  so `logout` works without the rest, and the orchestrator's
-  `--github-login` overrides it for every command.
+  default, and the orchestrator's `--github-login` overrides it for every
+  command. `LoginFile(path)` reads it alone, so `logout` works with a
+  config that is otherwise incomplete. With no config it is the default,
+  but a config that can't be read or parsed is an error: it may name a file
+  of its own, and falling back on the default would forget the wrong one.
 - **`web` and `api`:** where GitHub is, `https://github.com` and
   `https://api.github.com` by default.
 - **`Load(path)`:**
@@ -52,8 +54,9 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
   - refuses a `web` or `api` that isn't https, so codes and tokens never
     cross a network in the clear. Plain http is allowed only on the
     loopback, as for tests.
-- **`LoginApp(path)`:** reads only what logging in needs, the client ID and
-  where GitHub is, with the same check on the addresses. So
+- **`LoginApp(path)`:** reads only what logging in needs, the client ID,
+  where GitHub is and the login file, with the same check on the
+  addresses. So
   `agy-orchestrator login` works before the rest of the config is set.
 - **`NewSession(config)` with `Client(ctx)`:** a client that acts as the
   owner, with the login's token, renewed if it's due, and the token itself,

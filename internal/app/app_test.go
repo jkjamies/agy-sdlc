@@ -143,7 +143,7 @@ func TestALoginSendsNothingInTheClear(t *testing.T) {
 		`{"client_id": "Iv23li", "web": "https://github.com", "api": "https://api.github.com"}`,
 		`{"client_id": "Iv23li", "web": "http://127.0.0.1:8080", "api": "http://localhost:8080"}`,
 	} {
-		if _, err := LoginApp(write(cfg)); err != nil {
+		if _, _, err := LoginApp(write(cfg)); err != nil {
 			t.Errorf("LoginApp(%s) = %v", cfg, err)
 		}
 	}
@@ -153,7 +153,7 @@ func TestALoginSendsNothingInTheClear(t *testing.T) {
 		`{"client_id": "Iv23li", "web": "github.com"}`,
 		`{"web": "https://github.com"}`,
 	} {
-		if _, err := LoginApp(write(cfg)); err == nil {
+		if _, _, err := LoginApp(write(cfg)); err == nil {
 			t.Errorf("LoginApp(%s) accepted it", cfg)
 		}
 	}
@@ -163,19 +163,33 @@ func TestTheLoginFileComesFromTheConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "github-app.json")
-	if got := LoginFile(path); got != ExpandHome(DefaultLogin) {
-		t.Fatalf("LoginFile(missing) = %q; without a config it is the default", got)
+	if got, err := LoginFile(path); err != nil || got != ExpandHome(DefaultLogin) {
+		t.Fatalf("LoginFile(missing) = %q, %v; without a config it is the default", got, err)
 	}
 	if err := os.WriteFile(path, []byte(`{"login":"~/logins/me.json"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := LoginFile(path); got != ExpandHome("~/logins/me.json") {
-		t.Fatalf("LoginFile() = %q", got)
+	if got, err := LoginFile(path); err != nil || got != ExpandHome("~/logins/me.json") {
+		t.Fatalf("LoginFile() = %q, %v", got, err)
 	}
+	if _, file, err := LoginApp(path); err == nil || file != "" {
+		t.Fatalf("LoginApp() = %q, %v; it still needs the client ID", file, err)
+	}
+	// A config that may name a file of its own, but can't be read, names
+	// none: falling back on the default would act on another file.
 	if err := os.WriteFile(path, []byte(`{"login":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := LoginFile(path); got != ExpandHome(DefaultLogin) {
+	if got, err := LoginFile(path); err == nil {
 		t.Fatalf("LoginFile(unparsable) = %q", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"login":"~/logins/me.json"}`), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoginFile(path); err == nil {
+		t.Fatalf("LoginFile(unreadable) = %q", got)
 	}
 }

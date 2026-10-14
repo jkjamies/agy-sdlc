@@ -93,3 +93,23 @@ func TestEveryCommandUsesTheLoginTheAppConfigNames(t *testing.T) {
 		t.Fatalf("the login is still there after logout: %v", err)
 	}
 }
+
+func TestLogoutWithABrokenConfigForgetsNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	def := filepath.Join(home, ".agy-sdlc", "secrets", "github-user.json")
+	if err := (githubauth.Store{Path: def}).Save(githubauth.Tokens{Login: "jkjamies", Access: "ghu_test"}); err != nil {
+		t.Fatal(err)
+	}
+	// It may name a login of its own, so the default isn't the one to forget.
+	appPath := filepath.Join(t.TempDir(), "github-app.json")
+	if err := os.WriteFile(appPath, []byte(`{"login":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := logoutCmd([]string{"--app", appPath}); code != 1 || err == nil {
+		t.Fatalf("logout = %d, %v", code, err)
+	}
+	if _, err := os.Stat(def); err != nil {
+		t.Fatalf("logout removed the default login: %v", err)
+	}
+}
