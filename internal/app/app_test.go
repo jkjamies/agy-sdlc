@@ -183,13 +183,12 @@ func TestTheLoginFileComesFromTheConfig(t *testing.T) {
 	if got, err := LoginFile(path); err == nil {
 		t.Fatalf("LoginFile(unparsable) = %q", got)
 	}
-	if err := os.WriteFile(path, []byte(`{"login":"~/logins/me.json"}`), 0o000); err != nil {
+	// A directory can't be read as a file by anyone, root included.
+	unreadable := filepath.Join(dir, "a-directory.json")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := LoginFile(path); err == nil {
+	if got, err := LoginFile(unreadable); err == nil {
 		t.Fatalf("LoginFile(unreadable) = %q", got)
 	}
 }
