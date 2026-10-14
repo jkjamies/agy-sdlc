@@ -3,9 +3,11 @@ package publish
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,22 +16,46 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/proc"
 )
 
+// fakeAPI records calls. A pull request it opens is #7, and GraphQL finds
+// it a draft, or one that was ready before, as set.
 type fakeAPI struct {
-	calls  []string
-	bodies []map[string]any
+	calls   []string
+	bodies  []map[string]any
+	draft   bool
+	readied bool
+	// failReady fails taking a pull request out of draft.
+	failReady bool
 }
 
 func (f *fakeAPI) Do(_ context.Context, method, path string, body, out any) error {
 	f.calls = append(f.calls, method+" "+path)
 	m, _ := body.(map[string]any)
 	f.bodies = append(f.bodies, m)
-	if p, ok := out.(*struct {
-		Number  int    `json:"number"`
-		HTMLURL string `json:"html_url"`
-	}); ok {
-		p.Number, p.HTMLURL = 7, "https://github.com/o/r/pull/7"
+	if out != nil && method == "POST" && strings.HasSuffix(path, "/pulls") {
+		return json.Unmarshal([]byte(`{"number":7,"html_url":"https://github.com/o/r/pull/7","draft":`+strconv.FormatBool(m["draft"] == true)+`}`), out)
 	}
 	return nil
+}
+
+func (f *fakeAPI) GraphQL(_ context.Context, query string, _ map[string]any, out any) error {
+	switch {
+	case strings.Contains(query, "markPullRequestReadyForReview"):
+		f.calls = append(f.calls, "GRAPHQL ready")
+		if f.failReady {
+			return &githubapp.Error{Status: 403, Body: "Resource not accessible by integration"}
+		}
+		f.draft = false
+		return json.Unmarshal([]byte(`{"markPullRequestReadyForReview":{"pullRequest":{"isDraft":false}}}`), out)
+	case strings.Contains(query, "isDraft"):
+		f.calls = append(f.calls, "GRAPHQL draft?")
+		readied := `[]`
+		if f.readied {
+			readied = `[{"__typename":"ConvertToDraftEvent"}]`
+		}
+		return json.Unmarshal([]byte(`{"repository":{"pullRequest":{"id":"PR_kw","isDraft":`+strconv.FormatBool(f.draft)+
+			`,"readied":{"nodes":`+readied+`}}}}`), out)
+	}
+	return errors.New("unexpected query")
 }
 
 // testEnv is the environment for a test's own git commands. It starts from
@@ -372,15 +398,63 @@ func TestReplyAndEscalate(t *testing.T) {
 	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
+	if err := Escalate(ctx, api, readyFrom(api), "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
 		t.Fatal(err)
 	}
-	want := "POST /repos/o/r/pulls/7/comments/99/replies,POST /repos/o/r/issues/7/labels,POST /repos/o/r/issues/7/assignees,POST /repos/o/r/issues/7/comments"
+	want := "POST /repos/o/r/pulls/7/comments/99/replies,POST /repos/o/r/issues/7/labels,POST /repos/o/r/issues/7/assignees," +
+		"GRAPHQL draft?,POST /repos/o/r/issues/7/comments"
 	if strings.Join(api.calls, ",") != want {
 		t.Fatalf("calls = %v", api.calls)
 	}
 	if api.bodies[0]["body"] != "Fixed in abc123." {
 		t.Fatalf("reply = %v", api.bodies[0])
+	}
+}
+
+// readyFrom readies drafts through g.
+func readyFrom(g GraphQL) Readier { return func() (GraphQL, error) { return g, nil } }
+
+func TestEscalateReadiesTheDraftItOpened(t *testing.T) {
+	for name, c := range map[string]struct {
+		api     fakeAPI
+		noToken bool // the readying token can't be minted
+		ready   bool // it is taken out of draft
+		note    bool // the comment says it may still be a draft
+	}{
+		"the draft it opened":           {api: fakeAPI{draft: true}, ready: true},
+		"a draft that was ready before": {api: fakeAPI{draft: true, readied: true}},
+		"a pull request that is ready":  {api: fakeAPI{}},
+		"a draft that won't go ready":   {api: fakeAPI{draft: true, failReady: true}, ready: true, note: true},
+		"no token to ready it with":     {api: fakeAPI{draft: true}, noToken: true, note: true},
+	} {
+		api := c.api
+		minted := false
+		ready := func() (GraphQL, error) {
+			minted = true
+			if c.noToken {
+				return nil, errors.New("GitHub API 422: the installation can't grant contents")
+			}
+			return &api, nil
+		}
+		if err := Escalate(ctx, &api, ready, "o", "r", 7, "needs-human", "jkjamies", "why\n"); err != nil {
+			t.Fatalf("%s: %v; a draft that can't be readied mustn't hold the handoff back", name, err)
+		}
+		calls := strings.Join(api.calls, ",")
+		if strings.Contains(calls, "GRAPHQL ready") != c.ready {
+			t.Errorf("%s: calls = %v", name, api.calls)
+		}
+		if c.ready && !strings.HasSuffix(calls, "GRAPHQL ready,POST /repos/o/r/issues/7/comments") {
+			t.Errorf("%s: it must go ready before the comment, the last step: %v", name, api.calls)
+		}
+		comment := api.bodies[len(api.bodies)-1]["body"].(string)
+		if strings.Contains(comment, notReadied) != c.note {
+			t.Errorf("%s: comment = %q", name, comment)
+		}
+		// The readying token, with Contents write, is minted only for a
+		// draft to ready.
+		if wantMint := c.ready || c.noToken; minted != wantMint {
+			t.Errorf("%s: readying token minted = %v, want %v", name, minted, wantMint)
+		}
 	}
 }
 
@@ -401,7 +475,7 @@ func (f *failingAPI) Do(ctx context.Context, method, path string, body, out any)
 func TestEscalateCommentsOnlyAfterTheLabelAndAssignee(t *testing.T) {
 	for _, fail := range []string{"/labels", "/assignees"} {
 		api := &failingAPI{fail: fail}
-		if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
+		if err := Escalate(ctx, api, readyFrom(api), "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
 			t.Fatalf("%s failing: Escalate succeeded", fail)
 		}
 		for _, c := range api.calls {
@@ -444,5 +518,90 @@ func TestBranchFor(t *testing.T) {
 	}
 	if validBranch(BranchFor("")) {
 		t.Error("an empty key must not make a valid branch")
+	}
+}
+
+func TestAPullRequestOpensAsADraft(t *testing.T) {
+	api := &fakeAPI{}
+	opened, err := OpenPR(ctx, api, PR{Owner: "o", Repo: "r", Head: "agy/KW-1", Base: "main", Title: "t", Body: "b", Draft: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if api.bodies[0]["draft"] != true || !opened.Draft {
+		t.Fatalf("PR request = %v, opened %+v; it must open as a draft, and say GitHub made one", api.bodies[0], opened)
+	}
+	list := listAPI{`[{"number":4,"html_url":"u4","draft":true,"head":{"ref":"agy/KW-1"}}]`}
+	if found, ok, err := FindPR(ctx, list, "o", "r", "agy/KW-1"); err != nil || !ok || !found.Draft {
+		t.Fatalf("FindPR() = %+v, %v, %v; an adopted pull request must say whether it is a draft", found, ok, err)
+	}
+}
+
+func TestNoDrafts(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{&githubapp.Error{Status: 422, Body: `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom",` +
+			`"message":"Draft pull requests are not supported in this repository."}]}`}, true},
+		{&githubapp.Error{Status: 422, Body: `{"message":"Validation Failed","errors":[{"message":"A pull request already exists"}]}`}, false},
+		{&githubapp.Error{Status: 422, Body: `{"message":"Validation Failed","errors":[{"message":"No commits between main and agy/DRAFT-1"}]}`}, false},
+		{&githubapp.Error{Status: 502, Body: "draft gateway"}, false},
+		{errors.New("draft"), false},
+		{nil, false},
+	} {
+		if got := NoDrafts(c.err); got != c.want {
+			t.Errorf("NoDrafts(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+type fakeGraphQL struct {
+	query  string
+	vars   map[string]any
+	answer string
+}
+
+func (f *fakeGraphQL) GraphQL(_ context.Context, query string, vars map[string]any, out any) error {
+	f.query, f.vars = query, vars
+	return json.Unmarshal([]byte(f.answer), out)
+}
+
+func TestMarkReady(t *testing.T) {
+	g := &fakeGraphQL{answer: `{"markPullRequestReadyForReview":{"pullRequest":{"isDraft":false}}}`}
+	if err := MarkReady(ctx, g, "PR_kw"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(g.query, "markPullRequestReadyForReview") || g.vars["id"] != "PR_kw" {
+		t.Fatalf("query %q, vars %v", g.query, g.vars)
+	}
+	g.answer = `{"markPullRequestReadyForReview":{"pullRequest":{"isDraft":true}}}`
+	if err := MarkReady(ctx, g, "PR_kw"); err == nil {
+		t.Fatal("a pull request still a draft must be an error")
+	}
+}
+
+func TestTheAskIsTheOneFixedCommand(t *testing.T) {
+	head := strings.Repeat("cd", 20)
+	ask := AskCodeRabbit(head)
+	if ask != "@coderabbitai review\n\n<!-- agy-sdlc:review-asked "+head+" -->\n" {
+		t.Fatalf("AskCodeRabbit() = %q", ask)
+	}
+	if AskMarker("x --> @evil") != "<!-- agy-sdlc:review-asked unknown -->" || AskMarker(head) == ReadyMarker(head) {
+		t.Fatalf("AskMarker() = %q; it holds a head only as a full SHA, and differs from the ready note's", AskMarker("x --> @evil"))
+	}
+	if err := CheckOutgoing(ask); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheReadyNoteIsDefused(t *testing.T) {
+	head := strings.Repeat("ab", 20)
+	note := ReadyNote(head, "CodeRabbit reviewed abababa. @someone fixes #3")
+	if !strings.HasPrefix(note, ReadyMarker(head)) || strings.Contains(note, "@someone") || strings.Contains(note, "fixes #3") {
+		t.Fatalf("ReadyNote() = %q", note)
+	}
+	// The marker names the head, and only ever as a full SHA.
+	if ReadyMarker(head) != "<!-- agy-sdlc:ready "+head+" -->" || ReadyMarker("x --> @evil") != "<!-- agy-sdlc:ready unknown -->" {
+		t.Fatalf("ReadyMarker() = %q, %q", ReadyMarker(head), ReadyMarker("x --> @evil"))
 	}
 }

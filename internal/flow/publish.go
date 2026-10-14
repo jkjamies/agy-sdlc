@@ -42,6 +42,9 @@ type Dirs struct {
 func (d Dirs) out(id string) string { return d.Outputs.For(id).Out }
 func (d Dirs) locks() string        { return filepath.Join(d.Own, "locks") }
 func (d Dirs) tasks() string        { return filepath.Join(d.Own, "tasks") }
+func (d Dirs) pr(repo string, number int) string {
+	return filepath.Join(d.Own, "prs", fmt.Sprintf("%s-%d.json", strings.ToLower(repo), number))
+}
 func (d Dirs) record(id string) string {
 	return filepath.Join(d.Own, "published", strings.ToLower(id)+".json")
 }
@@ -57,16 +60,20 @@ var ErrAlreadyPublished = errors.New("already published")
 // step is a field of its own, so a crash between two steps leaves a record
 // that says exactly what's missing.
 type Published struct {
-	PR              int      `json:"pr,omitempty"`
-	URL             string   `json:"url,omitempty"`
-	Branch          string   `json:"branch,omitempty"`
-	Commit          string   `json:"commit,omitempty"`
-	Files           []string `json:"files,omitempty"`
-	ReviewRequested bool     `json:"review_requested,omitempty"` // a new pull request's review was requested
-	Replied         []string `json:"replied,omitempty"`          // threads answered with the fixing commit
-	Answered        bool     `json:"answered,omitempty"`         // every fixed thread was answered, and any handoff made
-	HandedOff       bool     `json:"handed_off,omitempty"`       // the pull request went to a person
-	Problems        []string `json:"problems,omitempty"`         // what failed in the last attempt
+	PR     int      `json:"pr,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	Branch string   `json:"branch,omitempty"`
+	Commit string   `json:"commit,omitempty"`
+	Files  []string `json:"files,omitempty"`
+	// Draft says the new pull request opened as a draft, which asks for
+	// review when it goes ready. One that opened ready, where the repository
+	// can't have drafts, asks as it opens, and ReviewRequested says it has.
+	Draft           bool     `json:"draft,omitempty"`
+	ReviewRequested bool     `json:"review_requested,omitempty"`
+	Replied         []string `json:"replied,omitempty"`    // threads answered with the fixing commit
+	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
+	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
+	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
 }
 
 // Publish puts a task's result on GitHub as the App. A verified change is
@@ -120,7 +127,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	switch {
 	case t.Kind == task.KindResolve && res.Outcome == task.NeedsHuman:
 		p.PR = t.PR.Number
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
+		if err := publish.Escalate(ctx, client, readyWith(client), owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
 			publish.Handoff(res.Reason, openThreads(t, res, owner, repo))); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
@@ -131,16 +138,19 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		return p, fmt.Errorf("%s is %s, not ready for a pull request: %s", t.ID, res.Outcome, res.Reason)
 	}
 
-	var title, body string
+	// A new pull request's body, for a draft and for one that opens ready.
+	var title, body, readyBody string
 	if t.Kind == task.KindNew {
 		findings, err := reviewFindings(out, res)
 		if err != nil {
 			return p, fmt.Errorf("read the review's findings: %w", err)
 		}
-		title, body = publish.Title(t), publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds)
+		title = publish.Title(t)
+		body = publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds, true)
+		readyBody = publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds, false)
 	}
 	// Checked on every attempt, since a resumed one opens the pull request too.
-	if err := publish.CheckOutgoing(title, body); err != nil {
+	if err := publish.CheckOutgoing(title, body, readyBody); err != nil {
 		return p, err
 	}
 	if p.Commit == "" {
@@ -179,31 +189,50 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			// leaves it open: adopt it rather than fail to open a second one.
 			opened, found, err := publish.FindPR(ctx, client, owner, repo, p.Branch)
 			if err == nil && !found {
-				opened, err = publish.OpenPR(ctx, client, publish.PR{
-					Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body,
-				})
+				opened, err = open(ctx, client, publish.PR{
+					Owner: owner, Repo: repo, Head: p.Branch, Base: t.BaseRef, Title: title, Body: body, Draft: true,
+				}, readyBody)
 			}
 			if err != nil {
 				p.Problems = append(p.Problems, err.Error())
 				return p, saveProblems(marker, p)
 			}
-			p.PR, p.URL = opened.Number, opened.URL
+			p.PR, p.URL, p.Draft = opened.Number, opened.URL, opened.Draft
 			if err := writeJSON(marker, p); err != nil {
 				return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
 			}
 		}
-		if !p.ReviewRequested {
+		if !p.Draft && !p.ReviewRequested {
 			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, []string{ac.Owner}); err != nil {
 				p.Problems = append(p.Problems, err.Error())
-			} else {
-				p.ReviewRequested = true
+				return p, saveProblems(marker, p)
 			}
+			p.ReviewRequested = true
 		}
 	} else {
 		p.PR = t.PR.Number
 		answerThreads(ctx, client, ac, owner, repo, t, res, &p)
 	}
 	return p, saveProblems(marker, p)
+}
+
+// open opens a new pull request as a draft: review comes once CodeRabbit
+// has had its say, when the resolver makes it ready. A repository that
+// can't have drafts gets one ready from the start, with readyBody, which
+// says it asks for review at once.
+func open(ctx context.Context, client publish.API, pr publish.PR, readyBody string) (publish.Opened, error) {
+	opened, err := publish.OpenPR(ctx, client, pr)
+	if pr.Draft && publish.NoDrafts(err) {
+		pr.Body, pr.Draft = readyBody, false
+		opened, err = publish.OpenPR(ctx, client, pr)
+	}
+	return opened, err
+}
+
+// readyWith readies drafts with client, which publishing mints with
+// Contents write already, for its push.
+func readyWith(client githubapp.Client) publish.Readier {
+	return func() (publish.GraphQL, error) { return client, nil }
 }
 
 // change is the verified patch and where it goes. For a new task the parent
@@ -265,7 +294,7 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 	open := openThreads(t, res, owner, repo)
 	if len(open) > 0 && !p.HandedOff {
 		why := fmt.Sprintf("The agent pushed %s but did not fix %d of the threads.", p.Commit, len(open))
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
+		if err := publish.Escalate(ctx, client, readyWith(client), owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
 			p.HandedOff = true
@@ -348,14 +377,14 @@ func readPublished(path string) (Published, error) {
 }
 
 // done reports whether every step of publishing t has happened: a handoff
-// without a push, or a push followed by an open pull request with its review
-// requested, or by every thread answered.
+// without a push, or a push followed by an open pull request that is a
+// draft or has asked for review, or by every thread answered.
 func (p Published) done(t task.Task) bool {
 	switch {
 	case p.Commit == "":
 		return p.HandedOff
 	case t.Kind == task.KindNew:
-		return p.PR != 0 && p.ReviewRequested
+		return p.PR != 0 && (p.Draft || p.ReviewRequested)
 	default:
 		return p.Answered
 	}
@@ -496,5 +525,11 @@ func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, number i
 	if err != nil {
 		return err
 	}
-	return publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
+	// Readying a draft takes Contents write too, so it gets a token of its
+	// own, minted only if there is a draft to ready.
+	ready := func() (publish.GraphQL, error) {
+		c, _, err := s.Client(ctx, map[string]string{"contents": "write", "pull_requests": "write"})
+		return c, err
+	}
+	return publish.Escalate(ctx, w, ready, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
 }

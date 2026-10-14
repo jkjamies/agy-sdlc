@@ -1,7 +1,62 @@
 # Bundle Update Log
 
+## 2026-10-14
+
+* **Update**: [resolve](/workflows/resolve.md), [publish](/workflows/publish.md),
+  [resolve package](/modules/resolve.md), [publish package](/modules/publish.md),
+  [flow](/modules/flow.md), [app](/modules/app.md),
+  [orchestrate](/workflows/orchestrate.md) and
+  [Machine setup](/tooling/machine-setup.md), after an independent review of
+  the draft flow and a read of CodeRabbit's real comments.
+  - A draft goes ready only on positive evidence that CodeRabbit reviewed its
+    head: a review of that commit, or the head as the newest commit of its
+    summary's recent-review section, once that has stood for 2 minutes. Its
+    rate-limit notice names the head it would have reviewed, so nothing else
+    in the summary counts.
+  - The 30-minute wait counts from when the resolver first saw the head, in
+    its own state.
+  - A pull request that has been ready before, and is a draft again, stays one.
+  - Every handoff readies the draft the agent opened, and a promotion that
+    keeps failing is handed off after 10 tries in a row.
+  - The ready note is checked before anything is written, and posted once
+    per head, before the draft goes ready, which comes last.
+  - A repository that can't have drafts gets a pull request that opens ready
+    and asks for review at once. A record from before drafts asks for the
+    review it missed.
+  - CodeRabbit is picked out of `review_bots` by name. Only its bot's own
+    comments count, and its summary is its first.
+  - CodeRabbit skips the App's pull requests as a bot's, so the App asks it,
+    with `@coderabbitai review`, once for each head of a draft, and the wait
+    counts from the request. [Security](/standards/security.md) names that
+    fixed comment as the one command the App gives a bot.
+  - After a second review: the tokens that promote and hand off carry
+    Contents write, which GitHub requires to make a draft ready. Only
+    failures to act count toward a handoff, so an outage of reads doesn't
+    hand off every pull request. The App's own comments count only from its
+    bot account. A handoff cut short is finished on the next pass.
+  - After a third review: a handoff left unfinished is finished only while
+    it applies, never twice; the token with Contents write is minted only
+    to ready a draft, so a handoff never depends on it; and the request to
+    CodeRabbit is recorded, so a head is asked about once.
+* **Correction**: the first version of those concepts said a CodeRabbit
+  summary edited after the head's commit date was a review of it. Whoever
+  made the commit set that date, and CodeRabbit edits its summary when a
+  review starts and when it is rate-limited, too. They also said a draft went
+  ready at the cap, when no other handoff readied one, and that the App needed
+  no extra permission to ready a draft, but GitHub requires Contents write.
+  [Machine setup](/tooling/machine-setup.md) said CodeRabbit's dashboard could
+  allow reviews of pull requests opened by bots; no setting in its schema
+  does.
+
 ## 2026-10-13
 
+* **Update**: [publish](/workflows/publish.md), [resolve](/workflows/resolve.md),
+  [publish package](/modules/publish.md), [resolve package](/modules/resolve.md),
+  [flow](/modules/flow.md), [orchestrate](/workflows/orchestrate.md) and
+  [Machine setup](/tooling/machine-setup.md). The agent's pull requests open
+  as drafts and go ready, with the owner asked to review, only once
+  CodeRabbit's review of the head is clean, or once it is clear none is
+  coming; CodeRabbit's threads on the draft run fix rounds first.
 * **Update**: [queue](/modules/queue.md), [Machine setup](/tooling/machine-setup.md),
   [Security](/standards/security.md), [CLI](/modules/cli.md) and
   [Target architecture](/orientation/target-architecture.md), after an
