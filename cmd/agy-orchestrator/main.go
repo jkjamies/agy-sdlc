@@ -34,6 +34,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
+	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/intake"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/models"
@@ -47,10 +48,11 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/triage"
 )
 
-const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID | approve --id ID  [--orchestrator FILE] [--app FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
-	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd, "approve": approveCmd}
+	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
+		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]
@@ -201,7 +203,7 @@ const minEvery = 30 * time.Second
 
 // env is where things are, and the parts built from them.
 type env struct {
-	orchPath, appPath, configDir, stateRoot, outputs, queueDir string
+	orchPath, appPath, loginPath, configDir, stateRoot, outputs, queueDir string
 	// queueLock is shared by the passes and the worker socket, when serve
 	// offers one, so they use the queue one at a time.
 	queueLock *sync.Mutex
@@ -214,6 +216,7 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
 	fs.StringVar(&e.appPath, "app", filepath.Join(root, "github-app.json"), "the GitHub App config")
+	fs.StringVar(&e.loginPath, "github-login", filepath.Join(root, "secrets", "github-user.json"), "your GitHub login, from agy-orchestrator login; readable only by you")
 	fs.StringVar(&e.configDir, "config", "config/repos", "directory of repo configs")
 	fs.StringVar(&e.stateRoot, "state", filepath.Join(root, "orchestrator"), "the orchestrator's own state: the task table, publish records, planned rounds and locks")
 	fs.StringVar(&e.outputs, "outputs", filepath.Join(root, "state"), "the worker's state root, read for its results and never trusted")
@@ -697,6 +700,79 @@ func retryCmd(args []string) (int, error) {
 		return 1, err
 	}
 	fmt.Printf("%s starts over on the next pass\n", *id)
+	return 0, nil
+}
+
+// loginCmd logs the owner in to GitHub through the App, with GitHub's
+// device flow: the owner approves in a browser, and the login, which acts
+// as them with the App's badge, is kept where only they can read it.
+func loginCmd(args []string) (int, error) {
+	fs, e := newFlags("login")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	a, err := app.LoginApp(e.appPath)
+	if err != nil {
+		return 1, err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	code, err := a.Start(ctx)
+	if err != nil {
+		return 1, err
+	}
+	fmt.Printf("To log in to GitHub as yourself, through the App:\n  1. Open %s\n  2. Enter %s\n\n"+
+		"Enter only a code you started yourself, here: whoever gets you to enter theirs gets your access.\n"+
+		"Waiting for you; the code expires at %s.\n",
+		printable(code.VerificationURI), printable(code.UserCode), code.Expires.Local().Format("15:04"))
+	t, err := a.Wait(ctx, code)
+	if err != nil {
+		return 1, err
+	}
+	if err := (githubauth.Store{Path: e.loginPath}).Save(t); err != nil {
+		return 1, fmt.Errorf("logged in, but couldn't save the login: %w", err)
+	}
+	fmt.Printf("Logged in as %s. The login is in %s, readable only by you, and it renews itself.\n", printable(t.Login), e.loginPath)
+	return 0, nil
+}
+
+// logoutCmd forgets the login here. Revoking it on GitHub takes the
+// person, since only the App's secret could do it otherwise.
+func logoutCmd(args []string) (int, error) {
+	fs, e := newFlags("logout")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if err := (githubauth.Store{Path: e.loginPath}).Remove(); err != nil {
+		return 1, err
+	}
+	fmt.Println("Logged out here. The App stays authorized on GitHub until you revoke it: https://github.com/settings/apps/authorizations")
+	return 0, nil
+}
+
+// whoamiCmd says whose the GitHub login is, renewing it first if it's due.
+func whoamiCmd(args []string) (int, error) {
+	fs, e := newFlags("whoami")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	a, err := app.LoginApp(e.appPath)
+	if err != nil {
+		return 1, err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	src := githubauth.Source{App: a, Store: githubauth.Store{Path: e.loginPath}}
+	login, err := src.Who(ctx)
+	if err != nil {
+		return 1, err
+	}
+	t, err := src.Store.Load()
+	if err != nil {
+		return 1, err
+	}
+	fmt.Printf("Logged in to GitHub as %s. The token renews by %s; the login lasts until %s.\n",
+		printable(login), t.AccessExpires.Local().Format("2006-01-02 15:04"), t.RefreshExpires.Local().Format("2006-01-02"))
 	return 0, nil
 }
 

@@ -25,10 +25,27 @@ updates this file.
 
 ## In review
 
-Nothing else. A step merges on green CI and a clean CodeRabbit CLI review.
+- **3d-1, logging in to GitHub as yourself:** #12. A step merges on green CI,
+  a clean CodeRabbit CLI review, and CodeRabbit's GitHub summary, or 30
+  minutes without one.
 
 ## Next
 
+- **3d, acting on GitHub as the owner instead of as the App.** Every engineer
+  logs in through one org App, and the agent's work is plainly marked as the
+  agent's. The steps:
+  - **3d-2:** publish and resolve as the owner:
+    - commits authored by the App's bot, with the owner as committer;
+    - an `agent-authored` label and a banner on each PR;
+    - the agent's comments told from the owner's by a hidden marker;
+    - reviewers from the repo config, since an author can't be requested.
+  - **3d-3:** a live test on KodalityWasm, fix round included.
+- **Easy setup for an enterprise Mac:**
+  - `doctor`, which checks the whole setup and says how to fix it;
+  - `init`, which writes the configs and asks for secrets with hidden input;
+  - `start`, which runs both processes, with launchd;
+  - scoped Jira tokens;
+  - a "picked up" comment on the ticket.
 - Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
   Storage, tested against their emulators.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
@@ -42,14 +59,17 @@ Nothing else. A step merges on green CI and a clean CodeRabbit CLI review.
   signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.
 - **The nightly job:** what it runs, and when.
-- **KodalityWasm:** the `AGY` and `needs-human` labels, approvals on `main`,
-  and removing agy's git rule.
+- **KodalityWasm:** approvals on `main`, and removing agy's git rule. The
+  labels exist since the live test.
 
 ## Known gaps
 
 - On CodeRabbit's Free plan its GitHub reviews of private repositories are
   summaries without threads. The CLI review before each push is the one that
   can block a change.
+- CodeRabbit skips pull requests a bot opened, and doesn't act on the bot's
+  own `@coderabbitai review` (live on KodalityWasm #54). So the App's drafts
+  go ready after 30 minutes without its review, until 3d acts as the owner.
 - A record waiting on a pull request that GitHub no longer shows, as when
   its repository is deleted or the App loses access to it, fails on every
   pass, and nobody is told.

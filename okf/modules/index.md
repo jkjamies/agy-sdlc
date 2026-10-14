@@ -10,6 +10,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [gitx](gitx.md) - The git operations the worker performs itself, against a git directory the agent can't write, with every way config could run a program switched off.
 * [proc](proc.md) - Process groups and scrubbed environments for every program the framework starts.
 * [githubapp](githubapp.md) - Signing in as the GitHub App, covering the JWT, installation tokens scoped to one repo, and the REST and GraphQL client.
+* [githubauth](githubauth.md) - Logging the owner in to GitHub through the App with the device flow, covering the login file, renewal under a lock, and why no App secret is involved.
 * [publish package](publish.md) - Push, open, reply, escalate and unlabel as the App, and the text helpers that keep quoted text inert on GitHub.
 * [resolve package](resolve.md) - Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
 * [secretscan](secretscan.md) - The credential rules, how a credential counts as added, and why only rule names are ever reported.

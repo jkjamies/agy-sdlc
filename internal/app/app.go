@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/publish"
 )
 
@@ -33,6 +34,25 @@ type Config struct {
 	MaxRounds  int      `json:"max_rounds,omitempty"` // fix rounds per pull request before a person takes over; default 3
 	CapLabel   string   `json:"cap_label,omitempty"`  // default "needs-human"
 	API        string   `json:"api,omitempty"`        // default https://api.github.com
+	Web        string   `json:"web,omitempty"`        // where people log in; default https://github.com
+}
+
+// LoginApp reads what logging in needs from the App config at path: the
+// App's client ID, which is public, and where GitHub is. It needs none of
+// the App's secrets, so it works where the App's key isn't kept.
+func LoginApp(path string) (githubauth.App, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return githubauth.App{}, fmt.Errorf("read the App config: %w", err)
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return githubauth.App{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if c.ClientID == "" {
+		return githubauth.App{}, fmt.Errorf("%s has no client_id", path)
+	}
+	return githubauth.App{ClientID: c.ClientID, Web: c.Web, API: c.API}, nil
 }
 
 func Load(path string) (Config, error) {
