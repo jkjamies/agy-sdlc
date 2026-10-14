@@ -13,8 +13,8 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:50:00Z }
 
 Two processes share the work. The **orchestrator** finds tickets, holds the
 GitHub App's key and does everything on GitHub, and never runs agent code.
-The **worker** runs the agent, the repo's checks and the CodeRabbit CLI, and
-holds no token or key. Tasks reach the worker through a queue and come back
+The **worker** runs the agent, the repo's checks and the CodeRabbit CLI. It
+holds no GitHub token, and not the App's key. Tasks reach the worker through a queue and come back
 as reports, with the files publishing reads. Neither trusts what the other
 wrote ([orchestrate](/workflows/orchestrate.md)).
 
@@ -87,7 +87,7 @@ Where they live:
 
 | Process | Runs agent-written code | Holds | Trusts |
 |---|---|---|---|
-| the worker: `agy-worker serve`, or `run` by hand | yes: the agent itself, the repo's setup and checks | no token and no key; it refuses to start as a user that can read the App key, unless `--shared-user` says this is a pilot | nothing the agent says; it reads the working tree |
+| the worker: `agy-worker serve`, or `run` by hand | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token, and not the App key: it refuses to start as a user that can read the key, unless `--shared-user` says this is a pilot | nothing the agent says; it reads the working tree |
 | the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | no | the App key, from which it mints one-hour installation tokens for one repo, each with only what its step needs | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started |
 
 The tokens it mints:
