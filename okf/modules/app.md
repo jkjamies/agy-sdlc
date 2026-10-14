@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T21:55:00Z }
 ---
 
 # app
@@ -34,6 +34,12 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T03:40:00Z }
   - keeps `max_rounds` between 1 and 10.
 - **`Config.App()`:** loads the key, and refuses a file other users can read,
   as ssh does.
+- **`LoginApp(path)`:** reads only what logging in needs: the client ID,
+  which is public, and where GitHub is (`web`, default `https://github.com`,
+  and `api`). It needs no key, so `agy-orchestrator login` works where the
+  App's key isn't kept ([githubauth](/modules/githubauth.md)). It refuses a
+  `web` or `api` that isn't https, so codes and tokens never cross a network
+  in the clear. Plain http is allowed only on the loopback, as for tests.
 - **`NewSession(config, owner, repo)` with `Client(ctx, perms)`:** mints an
   installation token for that one repo, limited to `perms`
   ([githubapp](/modules/githubapp.md)).

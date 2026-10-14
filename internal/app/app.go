@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/publish"
 )
 
@@ -33,6 +36,50 @@ type Config struct {
 	MaxRounds  int      `json:"max_rounds,omitempty"` // fix rounds per pull request before a person takes over; default 3
 	CapLabel   string   `json:"cap_label,omitempty"`  // default "needs-human"
 	API        string   `json:"api,omitempty"`        // default https://api.github.com
+	Web        string   `json:"web,omitempty"`        // where people log in; default https://github.com
+}
+
+// LoginApp reads what logging in needs from the App config at path: the
+// App's client ID, which is public, and where GitHub is. It needs none of
+// the App's secrets, so it works where the App's key isn't kept.
+func LoginApp(path string) (githubauth.App, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return githubauth.App{}, fmt.Errorf("read the App config: %w", err)
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return githubauth.App{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if c.ClientID == "" {
+		return githubauth.App{}, fmt.Errorf("%s has no client_id", path)
+	}
+	for name, u := range map[string]string{"web": c.Web, "api": c.API} {
+		if err := secureURL(u); err != nil {
+			return githubauth.App{}, fmt.Errorf("%s: %s %w", path, name, err)
+		}
+	}
+	return githubauth.App{ClientID: c.ClientID, Web: c.Web, API: c.API}, nil
+}
+
+// secureURL refuses an address a login would send codes and tokens to in
+// the clear. Plain http is allowed only on this machine's loopback, where
+// nothing crosses a network. An empty address means GitHub's own.
+func secureURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%q is not a URL", raw)
+	}
+	switch h := u.Hostname(); {
+	case u.Scheme == "https":
+		return nil
+	case u.Scheme == "http" && (h == "localhost" || net.ParseIP(h).IsLoopback()):
+		return nil
+	}
+	return fmt.Errorf("%q must be https", raw)
 }
 
 func Load(path string) (Config, error) {
