@@ -2,6 +2,10 @@
 
 ## 2026-10-13
 
+* **Update**: [Go conventions](/standards/go-conventions.md). Tests run git
+  in the scrubbed environment and reach only local remotes, after a test run
+  under `git rebase --exec` inherited `GIT_DIR`, committed into the real
+  repository and pushed it to GitHub. A test reproduces it.
 * **Update**: [orchestrate](/workflows/orchestrate.md), [Security](/standards/security.md),
   [tickets](/modules/tickets.md), [models](/modules/models.md),
   [triage](/modules/triage.md), [store](/modules/store.md),

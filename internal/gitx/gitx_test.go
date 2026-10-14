@@ -8,12 +8,23 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jkjamies/agy-sdlc/internal/proc"
 )
+
+// testEnv is the environment for a test's own git commands. It starts from
+// the scrubbed one, so no GIT_DIR or GIT_WORK_TREE a caller exports, such as
+// git rebase --exec in a linked worktree, can point a test at a real
+// repository, and it allows only local remotes, so no test reaches a real one.
+func testEnv() []string {
+	return proc.CleanEnv(append(safeEnv, "GIT_ALLOW_PROTOCOL=file")...)
+}
 
 func mustGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
 	cmd.Dir = dir
+	cmd.Env = testEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}

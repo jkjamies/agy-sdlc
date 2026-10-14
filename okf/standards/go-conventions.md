@@ -6,7 +6,7 @@ tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:42Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:48:09Z }
 ---
 
 # Go conventions
@@ -86,6 +86,13 @@ in a checkout with its default configuration.
   fake, a remote is a local bare repo, and `agy` and CodeRabbit are scripted
   fakes.
 - Use real git in temporary directories wherever behaviour depends on git.
+  A test's own git commands run in the scrubbed environment, plus
+  `GIT_ALLOW_PROTOCOL=file`. *Why:* `git rebase --exec` in a linked worktree
+  exports `GIT_DIR`, and a test that inherited it once committed into the
+  real repository and pushed to its origin, GitHub. Scrubbed, `GIT_DIR`
+  can't redirect a test, and no remote but a local one is reachable.
+- To check each commit of a branch, check it out in a worktree of its own
+  and run the gate there, never through `git rebase --exec`.
 - A security property gets a test that would fail without it. A test that
   reproduced a review finding stays, as the guard against it coming back.
 - Test names state the behaviour, for example
