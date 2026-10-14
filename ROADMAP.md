@@ -15,21 +15,23 @@ updates this file.
 | 3a | The orchestrator, the GitHub Issues and Jira sources, the store, the queue and polling | `2870d94` |
 | 3b | Triage and planning with ADK, Ollama locally, and the owner's approval | `5b85770` |
 | 3c-2 | Signed GitHub and Jira webhooks, to start a pass sooner | `8e2be5e` |
+| 3c-1 | The worker as a user of its own, reaching the queue over the orchestrator's Unix socket | `8e56142` |
+| 3c | The agent's pull requests open as drafts, ask CodeRabbit to review each head, and go ready once it has had its say | `4b486c7` |
+| 3c-3 | Per-run caps on tokens and CodeRabbit reviews | `23421d0` |
 
 ## In review
 
-| Step | What | Pull request |
-|---|---|---|
-| 3c-1 | The worker as a user of its own, reaching the queue over the orchestrator's Unix socket | #1 |
-| 3c | The agent's pull requests open as drafts and go ready once CodeRabbit has had its say | #2 |
-| 3c-3 | Per-task caps on tokens and CodeRabbit reviews | #3 |
-
-Each merges on green CI and a clean CodeRabbit CLI review.
+Nothing. A step merges on green CI and a clean CodeRabbit CLI review. While
+the CLI can't start reviews, see below, it merges on green CI, an
+independent review with no critical or major finding open, and CodeRabbit's
+review on the pull request where it has one, and the CLI reviews what merged
+that way once it is back.
 
 ## Next
 
-- A spend cap per pull request, over all its fix rounds, as the playbook
-  pairs with the round cap, and a wall-clock cap per task.
+- A spend cap per pull request and per ticket, over all their runs,
+  retries included, as the playbook pairs with the round cap, and a
+  wall-clock cap per run.
 - Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
   Storage, tested against their emulators.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
@@ -40,8 +42,8 @@ Each merges on green CI and a clean CodeRabbit CLI review.
 ## Waiting on the owner
 
 - **CodeRabbit's CLI:** since 2026-10-13 it fails to start any review for
-  this account, which holds every merge. The lead is its usage-based review
-  setting, which is on without a seat assigned.
+  this account, so merges go on the interim gate above. The lead is its
+  usage-based review setting, which is on without a seat assigned.
 - **The `agent-runner` macOS user and its group,** with agy and CodeRabbit
   signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.
