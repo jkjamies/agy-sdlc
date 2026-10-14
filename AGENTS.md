@@ -19,8 +19,7 @@ anything that reaches GitHub, read [Security](okf/standards/security.md).
 
 **Where the build stands,** what is built, in review and next, and what
 waits on the owner, is in [`ROADMAP.md`](ROADMAP.md). Concepts track no
-status, so it lives outside the bundle, and each step's pull request
-updates it.
+status, so it lives outside the bundle.
 
 Read a concept as a claim to verify, not as scripture. The conformance tests
 check structure and can't check truth. If a concept is wrong, correct it in
@@ -68,7 +67,8 @@ CI runs exactly these on every pull request
 - **`docs/agents/` stays out of git.** It holds the working brief and build
   log, and is excluded locally; never reference it from code or the bundle.
 - **Knowledge moves with the change.** A change that alters how something
-  works updates its concept and [`okf/log.md`](okf/log.md) in the same commit.
+  works updates its concept and [`okf/log.md`](okf/log.md) in the same commit,
+  and a step's pull request updates [`ROADMAP.md`](ROADMAP.md).
 
 ## Conventions
 

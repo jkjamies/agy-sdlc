@@ -14,10 +14,10 @@ updates this file.
 | 2 | `publish` and `resolve`, acting as the GitHub App | `e70290f` |
 | 3a | The orchestrator, the GitHub Issues and Jira sources, the store, the queue and polling | `2870d94` |
 | 3b | Triage and planning with ADK, Ollama locally, and the owner's approval | `5b85770` |
-| 3c-2 | Signed GitHub and Jira webhooks, to start a pass sooner | `8e2be5e` |
 | 3c-1 | The worker as a user of its own, reaching the queue over the orchestrator's Unix socket | `8e56142` |
-| 3c | The agent's pull requests open as drafts, ask CodeRabbit to review each head, and go ready once it has had its say | `4b486c7` |
+| 3c-2 | Signed GitHub and Jira webhooks, to start a pass sooner | `8e2be5e` |
 | 3c-3 | Per-run caps on tokens and CodeRabbit reviews | `23421d0` |
+| 3c, drafts | The agent's pull requests open as drafts, ask CodeRabbit to review each head, and go ready once it has had its say | `4b486c7` |
 
 ## In review
 
@@ -43,7 +43,9 @@ that way once it is back.
 
 - **CodeRabbit's CLI:** since 2026-10-13 it fails to start any review for
   this account, so merges go on the interim gate above. The lead is its
-  usage-based review setting, which is on without a seat assigned.
+  usage-based review setting, which is on without a seat assigned. Once it
+  works, it owes a review of what merged on the interim gate: `8e56142`,
+  `4b486c7` and `23421d0`, and whatever merges after them that way.
 - **The `agent-runner` macOS user and its group,** with agy and CodeRabbit
   signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.

@@ -19,16 +19,19 @@ const bundleName = "agy-sdlc"
 var (
 	taxonomy = map[string]bool{"Architecture": true, "Standard": true, "Workflow": true,
 		"Platform-Package": true, "Tooling": true, "Reference": true}
-	lifecycle    = map[string]bool{"draft": true, "stable": true, "deprecated": true}
-	actor        = regexp.MustCompile(`^(human:[A-Za-z0-9._-]+|process:[A-Za-z0-9._-]+|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`)
-	generated    = regexp.MustCompile(`^\{\s*by:\s*([^,}\s]+)\s*,\s*at:\s*([^,}\s]+)\s*\}$`)
-	flowList     = regexp.MustCompile(`^\[\s*[a-z0-9-]+(\s*,\s*[a-z0-9-]+)*\s*\]$`)
-	resourceURL  = regexp.MustCompile(`^https://github\.com/jkjamies/agy-sdlc/(tree|blob)/main/(.+)$`)
-	indexEntry   = regexp.MustCompile(`^\* \[([^\]]+)\]\(([^)]+)\) - (.+)$`)
-	markdownLink = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
-	codeFence    = regexp.MustCompile("(?ms)^(```|~~~).*?^(```|~~~)[^\n]*$")
-	codeSpan     = regexp.MustCompile("`+[^`\n]*`+")
-	logHeading   = regexp.MustCompile(`(?m)^## (.*)$`)
+	lifecycle   = map[string]bool{"draft": true, "stable": true, "deprecated": true}
+	actor       = regexp.MustCompile(`^(human:[A-Za-z0-9._-]+|process:[A-Za-z0-9._-]+|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`)
+	generated   = regexp.MustCompile(`^\{\s*by:\s*([^,}\s]+)\s*,\s*at:\s*([^,}\s]+)\s*\}$`)
+	flowList    = regexp.MustCompile(`^\[\s*[a-z0-9-]+(\s*,\s*[a-z0-9-]+)*\s*\]$`)
+	resourceURL = regexp.MustCompile(`^https://github\.com/jkjamies/agy-sdlc/(tree|blob)/main/(.+)$`)
+	indexEntry  = regexp.MustCompile(`^\* \[([^\]]+)\]\(([^)]+)\) - (.+)$`)
+	// An inline link's destination, with an optional title, and a reference
+	// definition's.
+	markdownLink  = regexp.MustCompile(`\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)`)
+	referenceLink = regexp.MustCompile(`(?m)^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*$`)
+	codeFence     = regexp.MustCompile("(?ms)^(```|~~~).*?^(```|~~~)[^\n]*$")
+	codeSpan      = regexp.MustCompile("`+[^`\n]*`+")
+	logHeading    = regexp.MustCompile(`(?m)^## (.*)$`)
 )
 
 func repoRoot(t *testing.T) string {
@@ -293,10 +296,20 @@ func TestEveryDirectoryIndexesItsConcepts(t *testing.T) {
 func links(text string) []string {
 	text = codeSpan.ReplaceAllString(codeFence.ReplaceAllString(text, ""), "")
 	var out []string
-	for _, m := range markdownLink.FindAllStringSubmatch(text, -1) {
-		out = append(out, m[1])
+	for _, rx := range []*regexp.Regexp{markdownLink, referenceLink} {
+		for _, m := range rx.FindAllStringSubmatch(text, -1) {
+			out = append(out, m[1])
+		}
 	}
 	return out
+}
+
+// linkPath is a link's path, without its anchor or query, which GitHub
+// renders the file regardless of.
+func linkPath(link string) string {
+	target, _, _ := strings.Cut(link, "#")
+	target, _, _ = strings.Cut(target, "?")
+	return target
 }
 
 // HOUSE: every link to a markdown file resolves inside the bundle. The spec
@@ -305,7 +318,7 @@ func TestLinksResolve(t *testing.T) {
 	root := bundleRoot(t)
 	for _, d := range docs(t) {
 		for _, link := range links(d.text) {
-			target, _, _ := strings.Cut(link, "#")
+			target := linkPath(link)
 			if strings.Contains(target, "://") || !strings.HasSuffix(target, ".md") {
 				continue
 			}
@@ -350,6 +363,17 @@ func TestResourcesPointIntoThisRepo(t *testing.T) {
 	}
 }
 
+func TestLinksFindsEveryKindOfLink(t *testing.T) {
+	text := "[a](a.md) [b](b.md \"title\") [c](<c.md>) ![d](d.png)\n[ref]: e.md \"t\"\n`[x](code.md)`\n"
+	got := strings.Join(links(text), " ")
+	if got != "a.md b.md c.md d.png e.md" {
+		t.Fatalf("links() = %q", got)
+	}
+	if linkPath("ROADMAP.md?plain=1#top") != "ROADMAP.md" {
+		t.Fatalf("linkPath() = %q", linkPath("ROADMAP.md?plain=1#top"))
+	}
+}
+
 // HOUSE: the repo-root AGENTS.md, the discovery surface agents load on
 // their own, points at the bundle, and its relative links resolve, into the
 // bundle or out of it, such as to the roadmap.
@@ -363,11 +387,17 @@ func TestAgentsMdPointsAtTheBundle(t *testing.T) {
 		t.Error("AGENTS.md doesn't link to okf/index.md")
 	}
 	for _, link := range links(text) {
-		target, _, _ := strings.Cut(link, "#")
+		target := linkPath(link)
 		if target == "" || strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(repoRoot(t), filepath.FromSlash(path.Clean(target)))); err != nil {
+		// A leading slash is the repo root, as GitHub reads it.
+		rel := path.Clean(strings.TrimPrefix(target, "/"))
+		if rel == ".." || strings.HasPrefix(rel, "../") {
+			t.Errorf("AGENTS.md: link %s leaves the repo", link)
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(repoRoot(t), filepath.FromSlash(rel))); err != nil {
 			t.Errorf("AGENTS.md: link %s does not resolve", link)
 		}
 	}
