@@ -22,11 +22,10 @@ updates this file.
 
 ## In review
 
-Nothing. A step merges on green CI and a clean CodeRabbit CLI review. While
-the CLI can't start reviews, see below, it merges on green CI, an
+Nothing else. A step merges on green CI and a clean CodeRabbit CLI review.
+While the CLI can't start reviews, see below, it merges on green CI, an
 independent review with no critical or major finding open, and CodeRabbit's
-review on the pull request where it has one, and the CLI reviews what merged
-that way once it is back.
+review on the pull request where it has one.
 
 ## Next
 
@@ -42,9 +41,7 @@ that way once it is back.
 
 - **CodeRabbit's CLI:** since 2026-10-13 it fails to start any review for
   this account, so merges go on the interim gate above. The lead is its
-  usage-based review setting, which is on without a seat assigned. Once it
-  works, it owes a review of what merged on the interim gate: `8e56142`,
-  `4b486c7` and `23421d0`, and whatever merges after them that way.
+  usage-based review setting, which is on without a seat assigned.
 - **The `agent-runner` macOS user and its group,** with agy and CodeRabbit
   signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.
