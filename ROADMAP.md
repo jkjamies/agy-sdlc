@@ -21,7 +21,7 @@ updates this file.
 | 3c-4 | A spend cap per ticket, over all its runs: retries and every fix round of its pull request | `4468bab` |
 | 3c-5 | A wall-clock cap per run | `bc6f62a` |
 | 3c-6 | A pull request that can't be read for a day goes to a person | `3c12163` |
-| 3c, review | Fixes from a review of the whole system: a limit on the clone, a publish record bound to one run, and a pull request a failing publish opened kept on its ticket | #9 |
+| 3c, review | Fixes from a review of the whole system: a limit on the clone, a publish record bound to one run, and a pull request a failing publish opened kept on its ticket | `e9c6599` |
 
 ## In review
 

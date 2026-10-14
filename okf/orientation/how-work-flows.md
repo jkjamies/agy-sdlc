@@ -61,12 +61,12 @@ flowchart TD
 
 | File | Written by | Read by | Holds |
 |---|---|---|---|
-| the task | the orchestrator, into the queue, or `resolve` into a task file; or a person | the worker | the [task](/modules/task.md): repo, base branch, ticket text, plan, budget, and for a fix round the pull request and its threads |
+| the task | the orchestrator, into the queue, or `resolve` into a task file; or a person | the worker | the [task](/modules/task.md): repo, base branch, ticket text, plan, budget, when this run of it was issued, and for a fix round the pull request and its threads |
 | the report | the worker, into the queue | the orchestrator | the task, the outcome and the reason, which move only the record waiting for them |
 | `result.json` | the worker | the orchestrator, publishing and resolve | the outcome, the reason, every round's checks and review, the tokens and reviews used, and for a fix round which threads were fixed |
 | `change.patch` | the worker | publishing | the binary diff of the verified change against its parent commit |
 | the task table | the orchestrator | the orchestrator | a [record](/modules/store.md) per ticket: its state and history, its pull request, its spend, and the messages waiting to be posted |
-| the publish record | publishing | publishing | which run's result it publishes, what was pushed and opened, and which steps failed, so a retry redoes only those |
+| the publish record | publishing | publishing | which run it publishes, by when its task was issued, what was pushed and opened, and which steps failed, so a retry redoes only those |
 | `prs/<repo>-<N>.json` | resolve | resolve | when it first saw the pull request's head, when it asked CodeRabbit about it, and a handoff it hasn't finished |
 | `<task>.attempts.json` | resolve | resolve | how often a fix round has failed on one commit |
 
