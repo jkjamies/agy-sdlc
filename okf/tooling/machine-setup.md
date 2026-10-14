@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:50:08Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
 ---
 
 # Machine setup
@@ -63,7 +63,11 @@ Developer settings → GitHub Apps**:
 
 - **Repository permissions:** Contents, Issues and Pull requests set to
   **Read and write**. Everything else stays at no access, Workflows included.
-- **Webhook:** off until the orchestrator needs events.
+- **Webhook:** off while the orchestrator polls, as it does locally. Where
+  GitHub can reach it, set the URL to `https://<host>/webhooks/github` and a
+  long random secret, and subscribe to Issues, Issue comment, Pull request,
+  Pull request review, Pull request review comment and Pull request review
+  thread (see Webhooks below).
 - **Installation:** only on the repos the framework works on.
 
 Then save the key and the config. The config isn't secret; the key is.
@@ -121,6 +125,35 @@ Triage and planning on models, and the approval policy, are optional too:
   dress other work up as it ([orchestrate](/workflows/orchestrate.md)).
 - **Unknown keys are errors,** so a misspelt setting can't quietly leave its
   default in place.
+
+### Webhooks
+
+Where GitHub and Jira can reach the orchestrator, such as on Cloud Run, a
+signed event starts a pass sooner ([intake](/modules/intake.md)). Polling
+goes on regardless.
+
+```json
+{
+  "webhooks": {
+    "listen": ":8080",
+    "github_secret_file": "~/.agy-sdlc/secrets/github-webhook",
+    "jira_secret_file": "~/.agy-sdlc/secrets/jira-webhook"
+  }
+}
+```
+
+- **Secrets:** each file holds one webhook's secret, at least 32
+  characters, such as `openssl rand -hex 32` makes, with mode 600, or it is
+  refused. A source without a secret file takes no events.
+- **Listen:** `:8080` on Cloud Run. On a machine of your own, listen on
+  `127.0.0.1:8080` behind the TLS front end, so the plain HTTP port isn't
+  reachable from the network.
+- **GitHub:** the App's own webhook, set as above, with the same secret.
+- **Jira:** an admin webhook (**System → WebHooks**) with the URL
+  `https://<host>/webhooks/jira`, the same secret, a JQL filter such as
+  `labels = AGY`, and the issue and comment events.
+- **Exposure:** listen only where a TLS front end, such as Cloud Run's or a
+  reverse proxy's, terminates https. The endpoint itself speaks plain HTTP.
 
 ## Users and directories
 

@@ -32,11 +32,13 @@ Schedule      ─┘                          │      ▲                    �
 
 - **Triggers.** Locally, the orchestrator polls the ticket sources and its
   open pull requests, so it needs no public endpoint. On Cloud Run, GitHub
-  and Jira webhooks reach an intake endpoint that does three things:
-  - verifies each event: GitHub's `X-Hub-Signature-256` HMAC compared in
-    constant time, or a shared secret for Jira;
+  and Jira webhooks reach an intake endpoint, which is in code
+  ([intake](/modules/intake.md)). It does three things:
+  - verifies each event: an HMAC-SHA256 of the body in GitHub's
+    `X-Hub-Signature-256` or Jira's `X-Hub-Signature`, compared in constant
+    time;
   - dedupes events by delivery ID;
-  - hands each one to the same pass that polling feeds.
+  - starts the same pass that polling runs.
 
   A nightly schedule adds maintenance work, such as dependency bumps.
 - **Models at cutover.** Vertex AI Gemini in the company project, through the
