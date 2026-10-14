@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:38:26Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:50:08Z }
 ---
 
 # What this is
@@ -66,8 +66,9 @@ go build -o bin/ ./cmd/...
 
 Today both run as the owner, which `--shared-user` acknowledges: the checks
 could read the App key. They are designed to run as two users, the worker as
-`agent-runner`. That needs a queue and outputs shared through a group, which
-arrives with that user ([Target architecture](/orientation/target-architecture.md)).
+`agent-runner`, which reaches the orchestrator only through a socket. The
+code is ready; the user and the group are the owner's to make
+([Machine setup](/tooling/machine-setup.md)).
 
 Each command also runs by hand, with a hand-written [task](/modules/task.md):
 

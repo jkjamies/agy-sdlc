@@ -6,7 +6,7 @@ tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:30:22Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:30Z }
 ---
 
 # Target architecture
@@ -37,7 +37,8 @@ Schedule      ─┘                          │      ▲                    �
   - verifies each event: an HMAC-SHA256 of the body in GitHub's
     `X-Hub-Signature-256` or Jira's `X-Hub-Signature`, compared in constant
     time;
-  - dedupes events by delivery ID;
+  - dedupes events by their signed bodies, since the delivery ID is a
+    header the signature doesn't cover;
   - starts the same pass that polling runs.
 
   A nightly schedule adds maintenance work, such as dependency bumps.
@@ -46,12 +47,15 @@ Schedule      ─┘                          │      ▲                    �
 - **A budget per task.** Tokens and reviews counted against a cap, alongside
   the round cap that already holds.
 - **Worker.** [run](/workflows/run.md), under a dedicated macOS user,
-  `agent-runner`, that holds no credentials worth taking. It pulls tasks from
+  `agent-runner`, that holds none of the owner's credentials, only its own
+sign-ins. It pulls tasks from
   the queue rather than being pushed to.
-  - **Sharing:** the queue and the worker's outputs are shared with the
-    orchestrator's user through a group, with setgid directories and group
-    modes. Today the framework makes every directory 700 and every file 600,
-    which only works for one user.
+  - **Reaching the queue:** through a Unix socket the orchestrator serves,
+    which only the two users' group may connect to. The worker touches no
+    file of the orchestrator's: it claims tasks and hands in reports, with
+    the files publishing reads, over the socket ([queue](/modules/queue.md)).
+    That is in code; the user and the group are the owner's to make
+    ([Machine setup](/tooling/machine-setup.md)).
 - **Publisher.** [publish](/workflows/publish.md) and
   [resolve](/workflows/resolve.md) run on the orchestrator's side, where the
   App's key lives in Secret Manager.

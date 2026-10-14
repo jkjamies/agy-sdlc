@@ -34,7 +34,9 @@ go build -o bin/ ./cmd/...
 ```
 
 `run` and `serve` refuse to start as a user that can read the GitHub App's
-key. On a single-user pilot, pass `--shared-user` to accept that risk.
+key. On a single-user pilot, pass `--shared-user` to accept that risk. With
+the worker as its own user, it reaches the orchestrator through a socket:
+`serve --worker-socket` on one side, `serve --connect` on the other.
 [Machine setup](okf/tooling/machine-setup.md) covers what the machine needs:
 agy's permissions, CodeRabbit, the GitHub App and its key.
 

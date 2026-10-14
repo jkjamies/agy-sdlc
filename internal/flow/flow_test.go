@@ -51,6 +51,11 @@ func TestResolveTask(t *testing.T) {
 	if time.Duration(tk.Budget.AgentTimeout) != 20*time.Minute {
 		t.Fatalf("agent timeout = %v", time.Duration(tk.Budget.AgentTimeout))
 	}
+	// A fix round gets the repo's budget.
+	cfg := repoconfig.Config{Name: "kodalitywasm", Budget: task.Budget{MaxTokens: 500_000, MaxReviews: 2}}
+	if b := resolveTask(cfg, pr, d).Budget; b.MaxTokens != 500_000 || b.MaxReviews != 2 || time.Duration(b.AgentTimeout) != 20*time.Minute {
+		t.Fatalf("budget = %+v", b)
+	}
 }
 
 func writeResult(t *testing.T, out string, res task.Result) {
@@ -204,9 +209,11 @@ func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
 		{"nothing yet", newTask, Published{}, false},
 		// A crash right after the push was recorded.
 		{"pushed, no pull request", newTask, Published{Commit: "abc"}, false},
-		// Opened, but the request for review failed.
-		{"opened, review not requested", newTask, Published{Commit: "abc", PR: 7}, false},
-		{"opened and review requested", newTask, Published{Commit: "abc", PR: 7, ReviewRequested: true}, true},
+		// Opened as a draft: review is asked for when it goes ready.
+		{"opened as a draft", newTask, Published{Commit: "abc", PR: 7, Draft: true}, true},
+		// Opened ready, where drafts can't be, or before drafts: it asks now.
+		{"opened ready, review not asked", newTask, Published{Commit: "abc", PR: 7}, false},
+		{"opened ready, review asked", newTask, Published{Commit: "abc", PR: 7, ReviewRequested: true}, true},
 		{"fix pushed, threads not answered", fix, Published{Commit: "abc", Replied: []string{"T1"}}, false},
 		{"fix pushed and answered", fix, Published{Commit: "abc", Answered: true}, true},
 		{"handed off without a push", fix, Published{HandedOff: true}, true},

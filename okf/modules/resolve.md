@@ -7,14 +7,14 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
 ---
 
 # resolve package
 
 `internal/resolve` is the decision behind the [resolve](/workflows/resolve.md)
-command. It keeps no state of its own: everything it needs is on the pull
-request.
+command. It keeps no state of its own: what it needs is on the pull request,
+except when the publisher first saw its head, which comes in the `Policy`.
 
 ## Fetch
 
@@ -65,3 +65,35 @@ The order:
 The tests pin each rule, including two cases an independent review found: a bot's
 acknowledgement reopening a thread, and a rebase making old rounds count
 again.
+
+**Drafts.** `Decision.Promote`, with `Note`, says a draft should go ready
+([resolve](/workflows/resolve.md)).
+- **Who it waits for:** `Policy.ReviewBot`, which `ReviewBotFrom(bots)` sets
+  to `CodeRabbit` when it is among the App's review bots, wherever it is
+  listed. Only a bot's own reviews and comments count (`AuthorType`), and
+  its summary is its first comment that starts with the summary marker.
+- **What counts as its review:** a review of the head, or the head as the
+  newest commit in the summary's recent-review section, once it has stood
+  for `Settle`. Its rate-limit notice names commits too, so the rest of the
+  summary is never read for one.
+- **How long:** `HeadSeen`, `Grace` and `Now`. A zero `HeadSeen`, or one
+  after `Now`, waits.
+- **The App's own comments** count only from its bot account (`byBot`): its
+  replies, handoffs, ready notes and requests. A user can take the bot's
+  bare name.
+- **Asking:** with `AskReview`, a draft whose head CodeRabbit hasn't
+  reviewed gets `Decision.Ask` until the bot's request tagged `AskMarker` is
+  on the pull request, or the publisher recorded making it (`AskedAt`). The
+  wait then counts from the later of `HeadSeen` and that request.
+- **Unfinished handoffs:** `Unfinished(pr, policy)` says whether a handoff
+  the publisher recorded is still to finish: open, labeled, no owner review
+  since the label, and no handoff comment from the bot since.
+- **Once per head:** `Decision.Noted` says the bot already posted the note
+  tagged `ReadyMarker`, on a try that failed after it.
+- **What the fetch adds:** the node ID and draft state; `WasReady`, from the
+  pull request's ready-for-review and convert-to-draft events (the
+  connection's counts ignore its type filter, so the nodes say); the commit
+  each review was of; and who wrote each review and comment.
+
+The draft tests read CodeRabbit's real summaries, trimmed and with their IDs
+zeroed, from `testdata/`.

@@ -30,6 +30,18 @@ type API interface {
 	Do(ctx context.Context, method, path string, body, out any) error
 }
 
+// Writer is what changing a pull request needs: REST, and GraphQL for what
+// only GraphQL offers, such as reading whether it is a draft.
+type Writer interface {
+	API
+	GraphQL
+}
+
+// Readier mints the client that takes a pull request out of draft. GitHub
+// requires Contents write for that, so it is minted only for a draft that
+// needs readying, and a step that can't mint it still does the rest.
+type Readier func() (GraphQL, error)
+
 // Bot is the App's bot user, used as the commit author.
 type Bot struct {
 	Login string // e.g. "agy-sdlc-jkjamies[bot]"
@@ -204,17 +216,20 @@ func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir st
 	return Pushed{SHA: strings.TrimSpace(string(sha)), Files: files}, nil
 }
 
-// PR is a pull request to open.
+// PR is a pull request to open. A draft stays one until its reviews are
+// clean.
 type PR struct {
 	Owner, Repo string
 	Head, Base  string
 	Title, Body string
+	Draft       bool
 }
 
-// Opened is a pull request on GitHub.
+// Opened is a pull request on GitHub, and whether GitHub says it is a draft.
 type Opened struct {
 	Number int    `json:"number"`
 	URL    string `json:"url"`
+	Draft  bool   `json:"draft"`
 }
 
 // OpenPR opens the pull request. Requesting reviews is a separate step,
@@ -223,12 +238,20 @@ func OpenPR(ctx context.Context, api API, pr PR) (Opened, error) {
 	var resp struct {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
+		Draft   bool   `json:"draft"`
 	}
-	body := map[string]any{"title": pr.Title, "head": pr.Head, "base": pr.Base, "body": pr.Body}
+	body := map[string]any{"title": pr.Title, "head": pr.Head, "base": pr.Base, "body": pr.Body, "draft": pr.Draft}
 	if err := api.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/pulls", pr.Owner, pr.Repo), body, &resp); err != nil {
 		return Opened{}, fmt.Errorf("open the pull request: %w", err)
 	}
-	return Opened{Number: resp.Number, URL: resp.HTMLURL}, nil
+	return Opened{Number: resp.Number, URL: resp.HTMLURL, Draft: resp.Draft}, nil
+}
+
+// NoDrafts reports whether opening a draft failed because the repository
+// can't have drafts, as private repositories on some plans can't.
+func NoDrafts(err error) bool {
+	var gh *githubapp.Error
+	return errors.As(err, &gh) && gh.Status == 422 && strings.Contains(strings.ToLower(gh.Body), "draft pull requests are not supported")
 }
 
 // FindPR returns the open pull request from branch, in the same repo, if
@@ -237,6 +260,7 @@ func FindPR(ctx context.Context, api API, owner, repo, branch string) (Opened, b
 	var prs []struct {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
+		Draft   bool   `json:"draft"`
 		Head    struct {
 			Ref string `json:"ref"`
 		} `json:"head"`
@@ -247,10 +271,87 @@ func FindPR(ctx context.Context, api API, owner, repo, branch string) (Opened, b
 	}
 	for _, pr := range prs {
 		if pr.Head.Ref == branch {
-			return Opened{Number: pr.Number, URL: pr.HTMLURL}, true, nil
+			return Opened{Number: pr.Number, URL: pr.HTMLURL, Draft: pr.Draft}, true, nil
 		}
 	}
 	return Opened{}, false, nil
+}
+
+// GraphQL is the call marking a pull request ready needs.
+type GraphQL interface {
+	GraphQL(ctx context.Context, query string, vars map[string]any, out any) error
+}
+
+// MarkReady takes a draft out of draft, by its GraphQL node ID: GitHub
+// offers this only through GraphQL.
+func MarkReady(ctx context.Context, api GraphQL, nodeID string) error {
+	const m = `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}`
+	var out struct {
+		MarkPullRequestReadyForReview struct {
+			PullRequest struct {
+				IsDraft bool `json:"isDraft"`
+			} `json:"pullRequest"`
+		} `json:"markPullRequestReadyForReview"`
+	}
+	if err := api.GraphQL(ctx, m, map[string]any{"id": nodeID}, &out); err != nil {
+		return fmt.Errorf("mark the pull request ready: %w", err)
+	}
+	if out.MarkPullRequestReadyForReview.PullRequest.IsDraft {
+		return errors.New("the pull request is still a draft")
+	}
+	return nil
+}
+
+const draftQuery = `query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){
+    pullRequest(number:$number){
+      id isDraft
+      readied: timelineItems(first:1,itemTypes:[READY_FOR_REVIEW_EVENT,CONVERT_TO_DRAFT_EVENT]){nodes{__typename}}
+    }
+  }
+}`
+
+// readyFirstDraft takes a pull request out of draft if it is still the
+// draft it opened as, through a client from ready. One that has been ready
+// before is a draft by someone's choice, and stays one.
+func readyFirstDraft(ctx context.Context, api GraphQL, ready Readier, owner, repo string, number int) error {
+	var out struct {
+		Repository struct {
+			PullRequest *struct {
+				ID      string `json:"id"`
+				IsDraft bool   `json:"isDraft"`
+				// Its counts ignore itemTypes, so the nodes say whether any exist.
+				Readied struct {
+					Nodes []struct{} `json:"nodes"`
+				} `json:"readied"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	if err := api.GraphQL(ctx, draftQuery, map[string]any{"owner": owner, "repo": repo, "number": number}, &out); err != nil {
+		return fmt.Errorf("read whether #%d is a draft: %w", number, err)
+	}
+	pr := out.Repository.PullRequest
+	switch {
+	case pr == nil:
+		return fmt.Errorf("pull request #%d not found", number)
+	case !pr.IsDraft || len(pr.Readied.Nodes) > 0:
+		return nil
+	}
+	g, err := ready()
+	if err != nil {
+		return err
+	}
+	return MarkReady(ctx, g, pr.ID)
+}
+
+// Comment posts a comment on a pull request or issue. The caller defuses
+// and scans the text.
+func Comment(ctx context.Context, api API, owner, repo string, number int, body string) error {
+	path := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", owner, repo, number)
+	if err := api.Do(ctx, "POST", path, map[string]any{"body": body}, nil); err != nil {
+		return fmt.Errorf("comment on #%d: %w", number, err)
+	}
+	return nil
 }
 
 // RequestReview asks people to review a pull request.
@@ -290,11 +391,13 @@ func Reply(ctx context.Context, api API, owner, repo string, number int, comment
 }
 
 // Escalate hands a pull request to a person: it adds the label, assigns
-// them, and then says why in a comment. Adding a label or an assignee twice
-// changes nothing, but a comment posted twice is posted twice. So the comment
-// comes last, only once both have succeeded, and a retry after a failure
-// can't post it again.
-func Escalate(ctx context.Context, api API, owner, repo string, number int, label, assignee, why string) error {
+// them, takes the draft the agent opened out of draft, and then says why in
+// a comment. Adding a label or an assignee twice changes nothing, and nor
+// does readying a pull request that is ready, but a comment posted twice is
+// posted twice. So the comment comes last, only once the label and the
+// assignee are on, and a retry after a failure can't post it again. A draft
+// that can't be readied doesn't hold the handoff back: the comment says so.
+func Escalate(ctx context.Context, api Writer, ready Readier, owner, repo string, number int, label, assignee, why string) error {
 	base := fmt.Sprintf("/repos/%s/%s/issues/%d", owner, repo, number)
 	if err := api.Do(ctx, "POST", base+"/labels", map[string]any{"labels": []string{label}}, nil); err != nil {
 		return fmt.Errorf("add label %s: %w", label, err)
@@ -303,6 +406,9 @@ func Escalate(ctx context.Context, api API, owner, repo string, number int, labe
 		if err := api.Do(ctx, "POST", base+"/assignees", map[string]any{"assignees": []string{assignee}}, nil); err != nil {
 			return fmt.Errorf("assign %s: %w", assignee, err)
 		}
+	}
+	if err := readyFirstDraft(ctx, api, ready, owner, repo, number); err != nil {
+		why += "\n" + notReadied + "\n"
 	}
 	if err := api.Do(ctx, "POST", base+"/comments", map[string]any{"body": why}, nil); err != nil {
 		return fmt.Errorf("comment: %w", err)

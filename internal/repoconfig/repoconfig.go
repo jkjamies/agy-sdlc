@@ -4,6 +4,7 @@
 package repoconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
 // Config describes one target repo.
@@ -45,6 +48,11 @@ type Config struct {
 	BlockingSeverities []string `json:"blocking_severities"`
 
 	Model string `json:"model"`
+
+	// Budget bounds each task the orchestrator makes for this repo: its fix
+	// rounds, tokens, CodeRabbit reviews and agent timeout. What it leaves
+	// out takes the task's defaults. The model is set above, not here.
+	Budget task.Budget `json:"budget,omitzero"`
 }
 
 // Command is an argv list, run without a shell.
@@ -84,8 +92,12 @@ func Load(dir, name string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	// Unknown keys are refused, so a misspelled budget field can't fall back
+	// to the defaults unnoticed.
 	var c Config
-	if err := json.Unmarshal(b, &c); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
 		return Config{}, fmt.Errorf("parse %s config: %w", name, err)
 	}
 	if c.Name != name {
@@ -113,6 +125,12 @@ func (c Config) Validate() error {
 	}
 	if len(c.BlockingSeverities) == 0 {
 		errs = append(errs, errors.New("blocking_severities is required"))
+	}
+	if c.Budget.Model != "" {
+		errs = append(errs, errors.New("budget.model: set the repo's model with model, not in the budget"))
+	}
+	if err := c.Budget.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("budget: %w", err))
 	}
 	return errors.Join(errs...)
 }

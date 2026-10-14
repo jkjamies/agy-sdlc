@@ -509,8 +509,17 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		}
 		plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR)
 		if err != nil {
-			return errors.Join(linkErr, fmt.Errorf("plan a fix round: %w", err))
+			err = fmt.Errorf("plan a fix round: %w", err)
+			if rec.State == store.Published && errors.Is(err, flow.ErrActing) {
+				// Acting on the review, such as making a draft ready, that
+				// keeps failing goes to a person, as publishing does. A read
+				// that fails is simply tried again, and a record waiting for
+				// a person is already there.
+				err = o.stepFailed(rec, "acting on the review", publishFailures, err)
+			}
+			return errors.Join(linkErr, err)
 		}
+		rec.Failures = 0
 		switch {
 		case plan.Task != nil:
 			if rec.State == store.Waiting {
@@ -521,6 +530,10 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			return errors.Join(linkErr, o.dispatch(rec, store.Fixing, fmt.Sprintf("fix round %d: %s", plan.Task.PR.Round, plan.Reason)))
 		case plan.HandedOff && rec.State != store.Waiting:
 			rec.Move(store.Waiting, plan.Reason, now)
+		case plan.Promoted, plan.Asked:
+			// The draft is ready for review, and the owner asked; or
+			// CodeRabbit was asked to review it.
+			rec.Move(rec.State, plan.Reason, now)
 		}
 		return linkErr
 	}
@@ -699,8 +712,9 @@ func (o *Orchestrator) start(rec *store.Record, why string) error {
 		Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, URL: rec.Ticket.URL,
 			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
 		Plan:   rec.Plan,
-		Budget: task.Budget{AgentTimeout: task.Duration(20 * time.Minute)},
+		Budget: cfg.Budget,
 	}
+	rec.Task.ApplyDefaults()
 	if err := rec.Task.Validate(); err != nil {
 		return fmt.Errorf("task: %w", err)
 	}

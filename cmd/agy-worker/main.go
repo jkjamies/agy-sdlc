@@ -76,6 +76,7 @@ type env struct {
 	outputs   string
 	appPath   string
 	sandbox   bool
+	ownerKey  string
 }
 
 func newFlags(name string) (*flag.FlagSet, *env) {
@@ -88,6 +89,7 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.appPath, "app", filepath.Join(home, ".agy-sdlc", "github-app.json"), "the GitHub App config, for publish and resolve")
 	fs.StringVar(&e.outputs, "outputs", "", "for publish and resolve: the worker's state root, to read results from; --state by default")
 	fs.BoolVar(&e.sandbox, "sandbox", true, "run agy with --sandbox")
+	fs.StringVar(&e.ownerKey, "owner-key", "", "when this user isn't the orchestrator's: the owner's App key, which this user must not be able to read")
 	return fs, e
 }
 
@@ -111,7 +113,7 @@ func (e *env) dirs(layout run.Layout) (flow.Dirs, error) {
 // keyGuard refuses to run agent-written code as a user that can read the
 // GitHub App key, unless shared says this is a single-user pilot.
 func (e *env) keyGuard(shared bool) error {
-	key, ok := app.ReadableKey(e.appPath)
+	key, ok := app.ReadableKey(e.appPath, e.ownerKey)
 	if !ok {
 		return nil
 	}

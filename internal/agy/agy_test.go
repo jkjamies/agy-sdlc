@@ -33,6 +33,8 @@ func TestProblems(t *testing.T) {
 		"non-zero exit":      {Run{ExitCode: 1, Stdout: []byte(`{"status":"SUCCESS"}`)}, "exited 1"},
 		"unparseable stdout": {Run{Stdout: []byte(`not json`)}, `status ""`},
 		"unknown outcome":    {Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"outcome":"maybe"}}`)}, `outcome "maybe"`},
+		// The task's token budget can't be kept without it.
+		"no usage": {Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"outcome":"done"}}`)}, "no token usage"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

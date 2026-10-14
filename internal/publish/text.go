@@ -67,8 +67,9 @@ func FixMessage(t task.Task, number, round int) string {
 
 // Body is the pull request description: the ticket, what the agent says it
 // did, how the worker verified it, and what CodeRabbit found that didn't
-// block it.
-func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int) string {
+// block it. draft says whether it opens as a draft, as it does wherever the
+// repository can have drafts.
+func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int, draft bool) string {
 	var b strings.Builder
 	key := Key(t)
 	switch {
@@ -117,10 +118,47 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 
 	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds and %d CodeRabbit CLI reviews (%d tokens). ",
 		codeSpan(t.ID), len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
+	if draft {
+		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
+			"with nothing left to fix; then it goes ready for review and asks the owner for one. ")
+	} else {
+		b.WriteString("This repository can't have drafts, so it asks the owner for a review as it opens. ")
+	}
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and a new review from the owner starts the count again.\n", maxRounds)
 	return b.String()
 }
+
+// headMarker tags a comment the App posts once per head, so a later run
+// finds it and doesn't post it again. The head goes in only as a full SHA.
+func headMarker(kind, head string) string {
+	if !shaPattern.MatchString(head) {
+		head = "unknown"
+	}
+	return "<!-- agy-sdlc:" + kind + " " + head + " -->"
+}
+
+// ReadyMarker tags the comment that says why a draft went ready at head.
+func ReadyMarker(head string) string { return headMarker("ready", head) }
+
+// AskMarker tags the comment that asked CodeRabbit to review head.
+func AskMarker(head string) string { return headMarker("review-asked", head) }
+
+// AskCodeRabbit asks CodeRabbit to review a draft at head: on its own it
+// skips pull requests opened by bots. It is the one command the App gives a
+// bot, fixed text with nothing quoted in it.
+func AskCodeRabbit(head string) string {
+	return "@coderabbitai review\n\n" + AskMarker(head) + "\n"
+}
+
+// ReadyNote says why a draft is ready for review at head now. note is the
+// resolver's own text, defused all the same.
+func ReadyNote(head, note string) string {
+	return ReadyMarker(head) + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
+}
+
+// notReadied ends a handoff whose draft couldn't be readied.
+const notReadied = "If it is still a draft, it needs marking ready for review: the agent couldn't."
 
 // FixedReply answers a thread the agent fixed. Agents reply only with the
 // fixing commit: CodeRabbit learns from replies, and people teach it, not
