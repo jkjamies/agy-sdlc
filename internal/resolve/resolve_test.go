@@ -237,8 +237,10 @@ func TestFetch(t *testing.T) {
 	}
 }
 
-// The heads CodeRabbit's real summary on agy-sdlc#7 talks about: it
-// reviewed reviewed, and was rate-limited on limited, the head after it.
+// The heads one of CodeRabbit's real summaries talks about, from this
+// repo's own pull request for the socket step, before its history was
+// rewritten: it reviewed reviewed, and was rate-limited on limited, the
+// head after it.
 const (
 	reviewed = "76726c56a82ff6e109eabd3da5c9aeeb92355c21"
 	limited  = "8aeadfb612e89b75eb0d7d95f3a23ebcc12f28a9"
