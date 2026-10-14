@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T21:55:00Z }
 ---
 
 # Security
@@ -179,6 +179,18 @@ finds is never printed or logged.
 - **The Jira token** is the owner's API token. It lives in a file that only
   its owner can read, or it is refused. It reaches only the Authorization
   header, and never appears in an error.
+- **The owner's GitHub login** comes from `agy-orchestrator login`
+  ([githubauth](/modules/githubauth.md)).
+  - It is a token that acts as the owner, with the App's badge. It is
+    limited to the owner's access, the App's permissions and the App's
+    repositories, and lasts 8 hours, with a 6-month refresh token that is
+    replaced on every use.
+  - Logging in takes only the App's client ID, which is public, so no App
+    secret ships with the tool.
+  - The login file is the owner's alone, or it is refused. It prints as
+    the owner's login, never the tokens.
+  - Whoever gets a person to enter their device code gets that person's
+    login, so `login` says to enter only a code you started yourself.
 
 ### Writes to GitHub
 

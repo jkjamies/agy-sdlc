@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T21:55:00Z }
 ---
 
 # orchestrate
@@ -18,6 +18,9 @@ agy-orchestrator serve [--every 2m] # a pass every interval, until stopped
 agy-orchestrator list               # the task table
 agy-orchestrator retry --id KW-12   # start a stopped record over
 agy-orchestrator approve --id KW-12 # approve a plan, as /approve would
+agy-orchestrator login              # log in to GitHub as yourself, through the App
+agy-orchestrator whoami             # whose the GitHub login is
+agy-orchestrator logout             # forget the GitHub login here
 agy-worker serve [--queue DIR]      # the worker side
 ```
 

@@ -2,6 +2,23 @@
 
 ## 2026-10-14
 
+* **Creation**: [githubauth](/modules/githubauth.md).
+  - The owner logs in to GitHub through the App, with GitHub's device
+    flow: `agy-orchestrator login`, `whoami` and `logout`.
+  - The token acts as the owner, with the App's badge, and is limited to
+    their access, the App's permissions and its repositories.
+  - Logging in and renewing take only the App's public client ID, so no
+    App secret ships with the tool.
+  - Renewals take a lock, so two processes never spend one refresh token.
+  - The login refuses a GitHub address that isn't https, except on the
+    loopback.
+  - It is the first step of acting on GitHub as the owner rather than as
+    the App. Live on KodalityWasm #54, CodeRabbit didn't act on a review
+    request from the App's bot, and one App's key on every user's machine
+    can act on every repository it's installed on.
+* **Update**: [Security](/standards/security.md), [app](/modules/app.md)
+  and [orchestrate](/workflows/orchestrate.md), for the login.
+
 * **Correction**: [agy](/modules/agy.md) showed `--model` and `--sandbox` on
   every run, but each is passed only when it is set.
 * **Update**: [agy](/modules/agy.md) and [coderabbit](/modules/coderabbit.md)
