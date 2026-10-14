@@ -18,18 +18,15 @@ updates this file.
 | 3c-2 | Signed GitHub and Jira webhooks, to start a pass sooner | `8e2be5e` |
 | 3c-3 | Per-run caps on tokens and CodeRabbit reviews | `23421d0` |
 | 3c, drafts | The agent's pull requests open as drafts, ask CodeRabbit to review each head, and go ready once it has had its say | `4b486c7` |
-| 3c-4 | A spend cap per ticket, over all its runs: retries and every fix round of its pull request | #5 |
+| 3c-4 | A spend cap per ticket, over all its runs: retries and every fix round of its pull request | `4468bab` |
+| 3c-5 | A wall-clock cap per run | #6 |
 
 ## In review
 
 Nothing else. A step merges on green CI and a clean CodeRabbit CLI review.
-While the CLI can't start reviews, see below, it merges on green CI, an
-independent review with no critical or major finding open, and CodeRabbit's
-review on the pull request where it has one.
 
 ## Next
 
-- A wall-clock cap per run: each agy turn is capped, not the whole run.
 - Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
   Storage, tested against their emulators.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
@@ -39,9 +36,6 @@ review on the pull request where it has one.
 
 ## Waiting on the owner
 
-- **CodeRabbit's CLI:** since 2026-10-13 it fails to start any review for
-  this account, so merges go on the interim gate above. The lead is its
-  usage-based review setting, which is on without a seat assigned.
 - **The `agent-runner` macOS user and its group,** with agy and CodeRabbit
   signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.

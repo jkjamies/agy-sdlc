@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:22:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:45:00Z }
 ---
 
 # run
@@ -77,6 +77,8 @@ this concept is plain code in `internal/run`, which decides every outcome.
    - the agent has used `max_tokens` and a fix round would start. A round
      already running finishes, so the cap can be passed by one round's
      worth;
+   - the run has taken `max_duration` and a fix round would start. Here too
+     a round already running finishes: its agent turn, checks and review;
    - a round passes its checks once the task's `max_reviews` are spent.
 
 Fix-round prompts quote the failure in a fresh fence, at most 24 KB of it.
@@ -103,6 +105,8 @@ latest answer for each thread wins.
   first.
 - `agent_timeout`: 20 minutes by default, at most 2 hours, passed to
   `agy --print-timeout`.
+- `max_duration`: 2 hours by default, 10 minutes to 12 hours, for the whole
+  run from checkout on.
 - The budget bounds one run. A run that fails is tried again from the
   start, with a fresh budget. The repo's spend cap bounds a ticket's runs
   together ([orchestrate](/workflows/orchestrate.md)).

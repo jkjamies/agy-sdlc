@@ -96,6 +96,11 @@ type Budget struct {
 	// MaxFixRounds+1. A round whose checks pass once they are spent goes to
 	// a person instead. 0 means DefaultMaxReviews.
 	MaxReviews int `json:"max_reviews,omitempty"`
+	// MaxDuration caps one run's wall-clock time, from checkout on. Once it
+	// has passed no further round starts, and the task goes to a person with
+	// the work so far. A round already running finishes, so a run can pass
+	// it by one round's time. 0 means DefaultMaxDuration.
+	MaxDuration Duration `json:"max_duration,omitempty"`
 }
 
 // maxPlan bounds a task's plan.
@@ -109,9 +114,10 @@ const maxAgentTimeout = 2 * time.Hour
 // room for a few rounds and stops a runaway one. Three CodeRabbit reviews
 // is the loop limit CodeRabbit's own guide for agent loops suggests.
 const (
-	DefaultFixRounds  = 2
-	DefaultMaxTokens  = 2_000_000
-	DefaultMaxReviews = 3
+	DefaultFixRounds   = 2
+	DefaultMaxTokens   = 2_000_000
+	DefaultMaxReviews  = 3
+	DefaultMaxDuration = 2 * time.Hour
 )
 
 // FixRounds returns MaxFixRounds, or DefaultFixRounds when it is not set.
@@ -138,6 +144,16 @@ func (b Budget) Reviews() int {
 	return b.MaxReviews
 }
 
+// Duration returns MaxDuration, or DefaultMaxDuration when it is not set.
+// The pilot's one-round run took about 10 minutes, so the default leaves
+// room for its few rounds, with their checks and reviews.
+func (b Budget) Duration() time.Duration {
+	if b.MaxDuration == 0 {
+		return DefaultMaxDuration
+	}
+	return time.Duration(b.MaxDuration)
+}
+
 // Validate rejects a budget out of range: every task is bounded, however
 // its budget was written.
 func (b Budget) Validate() error {
@@ -155,6 +171,9 @@ func (b Budget) Validate() error {
 	// cap is checked between rounds.
 	if t := time.Duration(b.AgentTimeout); t < 0 || t > maxAgentTimeout {
 		errs = append(errs, fmt.Errorf("agent_timeout %s must be between 0 and %s", t, maxAgentTimeout))
+	}
+	if t := b.Duration(); t < 10*time.Minute || t > 12*time.Hour {
+		errs = append(errs, fmt.Errorf("max_duration %s must be between 10m and 12h", t))
 	}
 	return errors.Join(errs...)
 }

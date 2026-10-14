@@ -364,6 +364,35 @@ func TestARoundOverTheTokenBudgetStillFinishes(t *testing.T) {
 	}
 }
 
+// slowClock advances step on every reading, so time passes as the run goes.
+func slowClock(step time.Duration) func(*Deps) {
+	clock := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
+	return func(d *Deps) { d.Now = func() time.Time { clock = clock.Add(step); return clock } }
+}
+
+func TestTheTimeBudgetStopsTheNextRound(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxDuration = task.Duration(time.Hour)
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello?\n"), outcome: "done"}}}
+	res, p := executeWith(t, tk, agent, &fakeReviewer{}, checkScript{fail: map[string][]int{"a11y": {1}}}, slowClock(15*time.Minute))
+	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || len(agent.prompts) != 1 || !strings.Contains(res.Reason, "budget is 1h0m0s") {
+		t.Fatalf("result = %+v; no fix round starts once the time is spent", res)
+	}
+	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
+		t.Fatal("the work so far must be packaged for a person")
+	}
+}
+
+func TestARoundOverTheTimeBudgetStillFinishes(t *testing.T) {
+	tk := newTask()
+	tk.Budget.MaxDuration = task.Duration(10 * time.Minute)
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	res, _ := executeWith(t, tk, agent, &fakeReviewer{results: []string{clean}}, checkScript{}, slowClock(15*time.Minute))
+	if res.Outcome != task.ReadyForPR {
+		t.Fatalf("result = %+v; the cap stops the next round, not the one running", res)
+	}
+}
+
 func TestTheReviewBudgetCanBindBeforeTheRounds(t *testing.T) {
 	tk := newTask()
 	tk.Budget.MaxFixRounds, tk.Budget.MaxReviews = ptr(5), 2

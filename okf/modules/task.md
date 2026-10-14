@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:22:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:45:00Z }
 ---
 
 # task
@@ -26,7 +26,7 @@ will write the rest.
   "repo": "kodalitywasm",
   "base_ref": "main",
   "ticket": { "source": "manual", "key": "KW-LOCAL-1", "url": "", "title": "...", "body": "..." },
-  "budget": { "model": "", "agent_timeout": "20m", "max_fix_rounds": 2, "max_tokens": 2000000, "max_reviews": 3 }
+  "budget": { "model": "", "agent_timeout": "20m", "max_fix_rounds": 2, "max_tokens": 2000000, "max_reviews": 3, "max_duration": "2h" }
 }
 ```
 
@@ -49,6 +49,9 @@ will write the rest.
 - **`budget.agent_timeout`:** 20 minutes by default, and at most 2 hours,
   since the token cap is checked between rounds, and a round is bounded by
   its run's timeout alone.
+- **`budget.max_duration`:** one run's wall-clock time from checkout on, 2
+  hours by default, and 10 minutes to 12 hours. The pilot's one-round run
+  took about 10 minutes.
 - **`plan`:** optional, at most 8,000 bytes. The orchestrator's planning
   model wrote it from the ticket, so it is untrusted like the ticket, and the
   brief fences it as a suggestion.
