@@ -2,6 +2,18 @@
 
 ## 2026-10-14
 
+* **Update**: [orchestrate](/workflows/orchestrate.md),
+  [repoconfig](/modules/repoconfig.md), [store](/modules/store.md),
+  [flow](/modules/flow.md), [run](/workflows/run.md) and
+  [task](/modules/task.md), for a spend cap per ticket. The orchestrator adds
+  each run's tokens and CodeRabbit reviews, as its result reports them, to
+  the ticket's record, and starts no new run past the repo config's `spend`,
+  10,000,000 tokens and 15 reviews by default: a retry, a lost task queued
+  again or a fix round. The ticket gets a note, or the pull request a
+  handoff. The owner's review or `retry` starts the count again.
+* **Correction**: [store](/modules/store.md) said a record held the tokens
+  spent, but nothing ever filled its `tokens` field. It does now.
+
 * **Update**: [task](/modules/task.md), [run](/workflows/run.md),
   [repoconfig](/modules/repoconfig.md) and
   [orchestrate](/workflows/orchestrate.md), for per-task budgets.

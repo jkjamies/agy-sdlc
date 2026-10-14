@@ -82,8 +82,11 @@ type Record struct {
 	HandOff      string `json:"hand_off,omitempty"`
 	PostAttempts int    `json:"post_attempts,omitempty"`
 	LinkAttempts int    `json:"link_attempts,omitempty"`
-	// Tokens is what the work has cost so far, against its budget.
+	// Tokens and Reviews are what the ticket's runs have used so far, as
+	// their results report, against the repo's spend cap. The owner's
+	// review, or a retry, starts them again.
 	Tokens  int64     `json:"tokens"`
+	Reviews int       `json:"reviews,omitempty"`
 	Reason  string    `json:"reason,omitempty"` // why it is in its state
 	History []Event   `json:"history"`
 	Created time.Time `json:"created"`

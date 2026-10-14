@@ -53,6 +53,53 @@ type Config struct {
 	// rounds, tokens, CodeRabbit reviews and agent timeout. What it leaves
 	// out takes the task's defaults. The model is set above, not here.
 	Budget task.Budget `json:"budget,omitzero"`
+
+	// Spend caps what one ticket may use over all its runs.
+	Spend Spend `json:"spend,omitzero"`
+}
+
+// Spend caps what one ticket may use over all its runs: its first change,
+// any retries, and every fix round of its pull request, until the owner's
+// review or retry starts it again. Each run's own budget holds as well, so
+// this is what bounds a ticket whose runs keep failing or keep finding
+// more to fix.
+type Spend struct {
+	MaxTokens  int64 `json:"max_tokens,omitempty"`  // DefaultSpendTokens when 0
+	MaxReviews int   `json:"max_reviews,omitempty"` // DefaultSpendReviews when 0
+}
+
+// The defaults: about five runs at the default run budget.
+const (
+	DefaultSpendTokens  = 10_000_000
+	DefaultSpendReviews = 15
+)
+
+// Tokens returns MaxTokens, or DefaultSpendTokens when it is not set.
+func (s Spend) Tokens() int64 {
+	if s.MaxTokens == 0 {
+		return DefaultSpendTokens
+	}
+	return s.MaxTokens
+}
+
+// Reviews returns MaxReviews, or DefaultSpendReviews when it is not set.
+func (s Spend) Reviews() int {
+	if s.MaxReviews == 0 {
+		return DefaultSpendReviews
+	}
+	return s.MaxReviews
+}
+
+// Validate rejects a spend cap out of range.
+func (s Spend) Validate() error {
+	var errs []error
+	if n := s.Tokens(); n < 10_000 || n > 200_000_000 {
+		errs = append(errs, fmt.Errorf("max_tokens %d must be between 10000 and 200000000", n))
+	}
+	if n := s.Reviews(); n < 1 || n > 60 {
+		errs = append(errs, fmt.Errorf("max_reviews %d must be between 1 and 60", n))
+	}
+	return errors.Join(errs...)
 }
 
 // Command is an argv list, run without a shell.
@@ -131,6 +178,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.Budget.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("budget: %w", err))
+	}
+	if err := c.Spend.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("spend: %w", err))
 	}
 	return errors.Join(errs...)
 }

@@ -99,6 +99,9 @@ type Orchestrator struct {
 	GitHub  GitHub
 	Sources func(ctx context.Context) ([]tickets.Source, error)
 	Repos   func(name string) (repoconfig.Config, error)
+	// Results reads a finished task's result, for what its run used. Nil
+	// counts nothing.
+	Results func(taskID string) (task.Result, error)
 	Triager Triager
 	Planner Planner
 	// NeedsApproval says whether a planned change waits for the owner's
@@ -263,6 +266,7 @@ func waiting(recs []store.Record, id string) *store.Record {
 // apply moves a record on from the worker's result. It only changes the
 // record: messages it needs are saved with it and posted later.
 func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
+	o.count(rec, r)
 	now := o.Now()
 	fix := rec.Task.Kind == task.KindResolve
 	switch r.Outcome {
@@ -291,6 +295,35 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 		return fmt.Errorf("unknown outcome %q", r.Outcome)
 	}
 	return nil
+}
+
+// count adds what a finished run used to its record, as the run's result
+// reports it. The result is the worker's, so it is only a claim, but each
+// run's own budget held regardless; a result that can't be read counts
+// nothing.
+func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
+	if o.Results == nil {
+		return
+	}
+	res, err := o.Results(r.TaskID)
+	if err != nil || res.TaskID != r.TaskID {
+		return
+	}
+	rec.Tokens += max(res.TotalTokens, 0)
+	rec.Reviews += max(res.ReviewsUsed, 0)
+}
+
+// overSpent says why a record's ticket may not start another run, or "".
+func (o *Orchestrator) overSpent(rec *store.Record) (string, error) {
+	cfg, err := o.Repos(rec.Ticket.Repo)
+	if err != nil {
+		return "", err
+	}
+	if rec.Tokens < cfg.Spend.Tokens() && rec.Reviews < cfg.Spend.Reviews() {
+		return "", nil
+	}
+	return fmt.Sprintf("its runs used %d tokens and %d CodeRabbit reviews, and the repo allows a ticket %d and %d",
+		rec.Tokens, rec.Reviews, cfg.Spend.Tokens(), cfg.Spend.Reviews()), nil
 }
 
 // failFix counts a failed fix round on the pull request's current head, and
@@ -348,7 +381,7 @@ func changed(a, b store.Record) bool {
 	return len(a.History) != len(b.History) || a.Linked != b.Linked || a.Note != b.Note || a.HandOff != b.HandOff ||
 		a.PostAttempts != b.PostAttempts || a.LinkAttempts != b.LinkAttempts || a.Failures != b.Failures ||
 		a.Attempts != b.Attempts || a.PR != b.PR || a.Plan != b.Plan || !a.AskedAt.Equal(b.AskedAt) ||
-		a.ApprovedLocally != b.ApprovedLocally || a.Replans != b.Replans
+		a.ApprovedLocally != b.ApprovedLocally || a.Replans != b.Replans || a.Tokens != b.Tokens || a.Reviews != b.Reviews
 }
 
 // usesModel reports whether a record's next step calls a model.
@@ -523,8 +556,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		switch {
 		case plan.Task != nil:
 			if rec.State == store.Waiting {
-				// The owner's review restarted it: earlier failures don't count.
-				rec.FixFailures = 0
+				// The owner's review restarted it: earlier failures and
+				// spend don't count.
+				rec.FixFailures, rec.Tokens, rec.Reviews = 0, 0, 0
 			}
 			rec.Task, rec.Attempts = *plan.Task, 0
 			return errors.Join(linkErr, o.dispatch(rec, store.Fixing, fmt.Sprintf("fix round %d: %s", plan.Task.PR.Round, plan.Reason)))
@@ -729,6 +763,22 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 		return err
 	}
 	if !pending {
+		// A new run is the point the ticket's spend cap bounds.
+		over, err := o.overSpent(rec)
+		if err != nil {
+			return err
+		}
+		if over != "" {
+			why := "The ticket's spend cap is reached: " + over + "."
+			rec.PostAttempts = 0
+			if rec.PR != 0 {
+				rec.HandOff = why
+			} else {
+				o.queueNote(rec, "The agent stopped: this ticket's spend cap is reached.", over)
+			}
+			rec.Move(store.Waiting, why, o.Now())
+			return nil
+		}
 		if err := o.Queue.Push(rec.Task); err != nil {
 			return err
 		}
@@ -766,7 +816,7 @@ func (o *Orchestrator) Retry(id string) error {
 	if rec.PR != 0 {
 		return fmt.Errorf("%s has pull request #%d; review it to start a fix round instead", id, rec.PR)
 	}
-	rec.Attempts, rec.Failures, rec.Replans = 0, 0, 0
+	rec.Attempts, rec.Failures, rec.Replans, rec.Tokens, rec.Reviews = 0, 0, 0, 0, 0
 	rec.Move(store.Found, "retried by the owner", o.Now())
 	return o.Table.Put(rec)
 }

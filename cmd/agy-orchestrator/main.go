@@ -276,6 +276,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		GitHub:        githubFlows{ac: ac, repos: repos, dirs: dirs},
 		Sources:       sources(c, ac, repos),
 		Repos:         repos,
+		Results:       dirs.Result,
 		MaxAttempts:   c.MaxAttempts,
 		Label:         c.Label,
 		NeedsApproval: c.needsApproval(),

@@ -128,6 +128,10 @@ type env struct {
 	q      queue.Dir
 	table  store.Dir
 	ticket tickets.Ticket
+	// used is what each task's run reports it used, by task ID, and spend
+	// the repo's spend cap.
+	used  map[string]task.Result
+	spend repoconfig.Spend
 }
 
 func newEnv(t *testing.T) *env {
@@ -140,10 +144,23 @@ func newEnv(t *testing.T) *env {
 		Table: e.table, Queue: e.q, GitHub: e.gh, Label: "AGY", Now: now,
 		Sources: func(context.Context) ([]tickets.Source, error) { return []tickets.Source{e.src}, nil },
 		Repos: func(name string) (repoconfig.Config, error) {
-			return repoconfig.Config{Name: name, BaseBranch: "main", Budget: task.Budget{MaxTokens: 750_000}}, nil
+			return repoconfig.Config{Name: name, BaseBranch: "main", Budget: task.Budget{MaxTokens: 750_000}, Spend: e.spend}, nil
+		},
+		Results: func(id string) (task.Result, error) {
+			res, ok := e.used[id]
+			if !ok {
+				return task.Result{}, os.ErrNotExist
+			}
+			return res, nil
 		},
 	}
+	e.used = map[string]task.Result{}
 	return e
+}
+
+// uses scripts what task id's next run reports it used.
+func (e *env) uses(id string, tokens int64, reviews int) {
+	e.used[id] = task.Result{TaskID: id, TotalTokens: tokens, ReviewsUsed: reviews}
 }
 
 func (e *env) tick(t *testing.T) {
@@ -821,6 +838,86 @@ func TestFixRoundFailuresAreCountedHere(t *testing.T) {
 	r := e.want(t, store.Waiting)
 	if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "failed 3 times") || r.HandOff != "" {
 		t.Fatalf("handoffs = %v, record = %+v", e.gh.handOffs, r)
+	}
+}
+
+func TestATicketsSpendIsCountedAcrossItsRuns(t *testing.T) {
+	e := newEnv(t)
+	e.spend = repoconfig.Spend{MaxTokens: 5_000_000}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.uses("KW-12", 3_000_000, 1)
+	e.work(t, task.Failed, "the review failed")
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Tokens != 3_000_000 || r.Reviews != 1 || r.Attempts != 2 {
+		t.Fatalf("record = %+v; under the cap, a failed run is tried again", r)
+	}
+	e.work(t, task.Failed, "the review failed again")
+	e.tick(t)
+	r := e.want(t, store.Waiting)
+	if r.Tokens != 6_000_000 || r.Reviews != 2 || r.Attempts != 2 {
+		t.Fatalf("record = %+v; over the cap, no run starts", r)
+	}
+	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "spend cap") || !strings.Contains(e.src.comments[0], "6000000 tokens") {
+		t.Fatalf("comments = %q; the ticket is told why", e.src.comments)
+	}
+	if pending, _ := e.q.Pending("KW-12"); pending {
+		t.Fatal("a run over the cap was queued")
+	}
+}
+
+func TestAFixRoundOverTheSpendCapIsHandedOff(t *testing.T) {
+	e := newEnv(t)
+	e.spend = repoconfig.Spend{MaxReviews: 2}
+	e.uses("KW-12", 100_000, 2)
+	toPublished(t, e)
+	fix := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1, HeadSHA: "abc"}}
+	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "1 unanswered threads"}}
+	e.tick(t)
+	r := e.want(t, store.Waiting)
+	if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "2 CodeRabbit reviews") {
+		t.Fatalf("handoffs = %q, record = %+v; the pull request goes to its owner", e.gh.handOffs, r)
+	}
+	if pending, _ := e.q.Pending(fix.ID); pending {
+		t.Fatal("a fix round over the cap was queued")
+	}
+	// The owner's review starts the agent again, and its spend with it.
+	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "the owner reviewed"}}
+	e.tick(t)
+	if r := e.want(t, store.Fixing); r.Tokens != 0 || r.Reviews != 0 {
+		t.Fatalf("record = %+v; the owner's review restarts the spend", r)
+	}
+}
+
+func TestAResultThatCantBeReadCountsNothing(t *testing.T) {
+	e := newEnv(t)
+	e.spend = repoconfig.Spend{MaxTokens: 10_000}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.Failed, "lost its files")
+	e.tick(t)
+	if r := e.want(t, store.Queued); r.Tokens != 0 || r.Attempts != 2 {
+		t.Fatalf("record = %+v", r)
+	}
+}
+
+func TestRetryStartsTheSpendAgain(t *testing.T) {
+	e := newEnv(t)
+	e.spend = repoconfig.Spend{MaxTokens: 10_000}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.uses("KW-12", 50_000, 1)
+	e.work(t, task.Failed, "too big")
+	e.tick(t)
+	e.want(t, store.Waiting)
+	if err := e.o.Retry("KW-12"); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.want(t, store.Found); r.Tokens != 0 || r.Reviews != 0 {
+		t.Fatalf("record = %+v; a retry starts the spend again", r)
 	}
 }
 

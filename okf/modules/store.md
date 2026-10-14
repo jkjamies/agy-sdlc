@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/store
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:38:39Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:22:00Z }
 ---
 
 # store
@@ -21,8 +21,9 @@ table. A record holds:
   waited;
 - the task last handed to the worker, with how often it was handed over;
 - the pull request, and whether it is linked on the ticket;
-- the tokens spent, the reason for the record's current state, and its whole
-  history.
+- the tokens and CodeRabbit reviews its runs have used, as their results
+  report, against the repo's spend cap; the reason for the record's current
+  state; and its whole history.
 
 `Move(to, why, now)` is the only way a record changes state, and it appends
 an event with the old and new states, the time and the reason. A reason is
