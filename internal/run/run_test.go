@@ -27,6 +27,7 @@ type step struct {
 	threads string // a JSON array of thread answers, for resolve tasks
 	stderr  string
 	tokens  int64 // what agy reports the turn used; 100 if 0
+	noUsage bool  // agy reports no usage at all
 }
 
 type fakeAgent struct {
@@ -56,7 +57,11 @@ func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, e
 		if tokens == 0 {
 			tokens = 100
 		}
-		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s},"usage":{"total_tokens":%d}}`, s.outcome, n+1, threads, tokens)
+		usage := fmt.Sprintf(`,"usage":{"total_tokens":%d}`, tokens)
+		if s.noUsage {
+			usage = ""
+		}
+		out = fmt.Sprintf(`{"conversation_id":"conv-1","status":"SUCCESS","structured_output":{"outcome":%q,"summary":"round %d","files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s}%s}`, s.outcome, n+1, threads, usage)
 	}
 	return agy.Parse(agy.Run{Stdout: []byte(out), Stderr: s.stderr}), nil
 }
@@ -371,7 +376,7 @@ func TestTheReviewBudgetCanBindBeforeTheRounds(t *testing.T) {
 	if res.Outcome != task.NeedsHuman || res.ReviewsUsed != 2 || len(res.Rounds) != 3 {
 		t.Fatalf("result = %+v; the third round passes its checks with no review left", res)
 	}
-	if last := res.Rounds[2]; last.Verdict != "review budget spent" || last.Review != nil || !strings.Contains(res.Reason, "2 CodeRabbit reviews are spent") {
+	if last := res.Rounds[2]; last.Verdict != "review budget spent" || last.Review != nil || !strings.Contains(res.Reason, "budget of CodeRabbit reviews, 2, is spent") {
 		t.Fatalf("round 3 = %+v, reason %q", last, res.Reason)
 	}
 	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
@@ -455,6 +460,17 @@ func TestIncompleteReviewIsNotFedBack(t *testing.T) {
 	res, _ := execute(t, agent, &fakeReviewer{results: []string{broken}}, checkScript{})
 	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "review incomplete") || len(agent.prompts) != 1 {
 		t.Fatalf("result = %+v, agent calls = %d", res, len(agent.prompts))
+	}
+	if res.ReviewsUsed != 1 {
+		t.Fatalf("reviews used = %d; a review that came back incomplete still counts against the quota", res.ReviewsUsed)
+	}
+}
+
+func TestARunThatReportsNoTokensIsNotTrusted(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done", noUsage: true}}}
+	res, _ := execute(t, agent, &fakeReviewer{}, checkScript{})
+	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "no token usage") || res.ReviewsUsed != 0 {
+		t.Fatalf("result = %+v; the token budget can't be kept without agy's usage", res)
 	}
 }
 

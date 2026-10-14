@@ -63,6 +63,8 @@ func TestBudgetDefaultsAndLimits(t *testing.T) {
 		{Budget{MaxReviews: 7}, false},
 		{Budget{MaxReviews: -1}, false},
 		{Budget{AgentTimeout: Duration(-time.Second)}, false},
+		{Budget{AgentTimeout: Duration(2 * time.Hour)}, true},
+		{Budget{AgentTimeout: Duration(2*time.Hour + time.Second)}, false},
 	} {
 		if err := c.b.Validate(); (err == nil) != c.ok {
 			t.Errorf("Validate(%+v) = %v, want ok %v", c.b, err, c.ok)

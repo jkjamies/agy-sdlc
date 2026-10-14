@@ -11,6 +11,11 @@
     checks with no review left goes to a person; both carry the patch.
   - Each repo config's `budget` sets them for every task the orchestrator
     makes, new or a fix round, and is checked like a task's.
+  - After an independent review: the budget is per run, as the concepts now
+    say, since a retry starts afresh. A run whose usage agy didn't report
+    isn't trusted, so the token cap can't be skipped. A repo config refuses
+    unknown keys, so a misspelled budget field fails rather than falling
+    back to the default, and `agent_timeout` is capped at 2 hours.
 
 ## 2026-10-13
 

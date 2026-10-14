@@ -83,26 +83,31 @@ type Budget struct {
 	// agent. It is a pointer so that an explicit 0 (no fix rounds) is not
 	// mistaken for "not set".
 	MaxFixRounds *int `json:"max_fix_rounds,omitempty"`
-	// MaxTokens caps the tokens the agent may use over the whole task, as agy
-	// reports them. Once they are spent no further round starts, and the
-	// task goes to a person with the work so far. A round already running
-	// finishes, so the cap can be passed by one round's worth. 0 means
-	// DefaultMaxTokens.
+	// MaxTokens caps the tokens the agent may use in one run of the task, as
+	// agy reports them: input plus output, not cache reads. Once they are
+	// spent no further round starts, and the task goes to a person with the
+	// work so far. A round already running finishes, so the cap can be
+	// passed by one round's worth. A run that fails and is tried again
+	// starts afresh. 0 means DefaultMaxTokens.
 	MaxTokens int64 `json:"max_tokens,omitempty"`
-	// MaxReviews caps the task's CodeRabbit CLI reviews, each of which counts
-	// against the hourly quota. Rounds that fail a check use none, so it can
-	// bind below MaxFixRounds+1. A round whose checks pass once they are
-	// spent goes to a person instead. 0 means DefaultMaxReviews.
+	// MaxReviews caps one run's CodeRabbit CLI reviews, each of which counts
+	// against the hourly quota, including one that failed or came back
+	// incomplete. Rounds that fail a check use none, so it can bind below
+	// MaxFixRounds+1. A round whose checks pass once they are spent goes to
+	// a person instead. 0 means DefaultMaxReviews.
 	MaxReviews int `json:"max_reviews,omitempty"`
 }
 
 // maxPlan bounds a task's plan.
 const maxPlan = 8000
 
+// maxAgentTimeout bounds one agent run.
+const maxAgentTimeout = 2 * time.Hour
+
 // The defaults for what a task does not set. A small change took about
 // 300,000 tokens in one round on the pilot, so the token default leaves
-// room for a few rounds and stops a runaway one; three CodeRabbit reviews
-// is what CodeRabbit's own agent integrations allow a run.
+// room for a few rounds and stops a runaway one. Three CodeRabbit reviews
+// is the loop limit CodeRabbit's own guide for agent loops suggests.
 const (
 	DefaultFixRounds  = 2
 	DefaultMaxTokens  = 2_000_000
@@ -146,8 +151,10 @@ func (b Budget) Validate() error {
 	if n := b.Reviews(); n < 1 || n > 6 {
 		errs = append(errs, fmt.Errorf("max_reviews %d must be between 1 and 6", n))
 	}
-	if b.AgentTimeout < 0 {
-		errs = append(errs, fmt.Errorf("agent_timeout %s must not be negative", time.Duration(b.AgentTimeout)))
+	// A round's spend is bounded only by its run's timeout, since the token
+	// cap is checked between rounds.
+	if t := time.Duration(b.AgentTimeout); t < 0 || t > maxAgentTimeout {
+		errs = append(errs, fmt.Errorf("agent_timeout %s must be between 0 and %s", t, maxAgentTimeout))
 	}
 	return errors.Join(errs...)
 }

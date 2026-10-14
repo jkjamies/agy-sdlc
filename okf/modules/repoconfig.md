@@ -7,14 +7,16 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/repoconfig
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:44:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
 ---
 
 # repoconfig
 
 Everything the framework knows about a target repo lives in
 `config/repos/<name>.json`, so the repo itself never changes. The name must
-match `^[a-z0-9][a-z0-9-]{0,63}$` and the file's own `name`.
+match `^[a-z0-9][a-z0-9-]{0,63}$` and the file's own `name`. An unknown key is
+refused, so a misspelled budget field can't fall back to the default
+unnoticed.
 
 | Field | Meaning |
 |---|---|

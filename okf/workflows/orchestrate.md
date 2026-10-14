@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:44:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
 ---
 
 # orchestrate
@@ -69,7 +69,7 @@ worker's outputs.
 | What fails | Limit | Then |
 |---|---|---|
 | a new task's run, including a task lost from the queue | `max_attempts`, 3 | a note on the ticket, `waiting` |
-| one task's fix rounds, tokens and CodeRabbit reviews, which the worker enforces | the repo config's `budget` | `needs_human`: a note on the ticket, or a fix round's handoff on the pull request, `waiting` |
+| each run's fix rounds, tokens and CodeRabbit reviews, which the worker enforces; a run tried again starts afresh | the repo config's `budget` | `needs_human`: a note on the ticket, or a fix round's handoff on the pull request, `waiting` |
 | a fix round, counted on one pull request head, whether or not the worker left a result | 3 | the pull request is handed off, `waiting` |
 | triage or planning, in a row | 3 | a note, `waiting` |
 | posting the request for approval | 5 | a note, `waiting` |

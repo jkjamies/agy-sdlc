@@ -238,7 +238,9 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	round.AgentStatus = run.Envelope.Status
 	round.AgentOutcome = run.Report.Outcome
 	round.DeniedTools = run.Denied
-	round.Tokens = run.Envelope.Usage.TotalTokens
+	if run.Envelope.Usage != nil {
+		round.Tokens = run.Envelope.Usage.TotalTokens
+	}
 	r.res.TotalTokens += round.Tokens
 	if run.Envelope.ConversationID != "" {
 		*conversation = run.Envelope.ConversationID
@@ -340,7 +342,7 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	if spent := r.t.Budget.Reviews(); r.res.ReviewsUsed >= spent {
 		round.Verdict = "review budget spent"
 		return "", stopWithPatch(task.NeedsHuman,
-			fmt.Sprintf("the change passed its checks, but the task's %d CodeRabbit reviews are spent", spent))
+			fmt.Sprintf("the change passed its checks, but the task's budget of CodeRabbit reviews, %d, is spent", spent))
 	}
 
 	// Package the change now, so what gets published is exactly what the

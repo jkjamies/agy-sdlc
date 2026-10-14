@@ -2,7 +2,10 @@ package repoconfig
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +47,24 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 	}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("a config without a budget takes the defaults: %v", err)
+	}
+}
+
+func TestAMisspelledKeyIsRefused(t *testing.T) {
+	shipped, err := os.ReadFile("../../config/repos/kodalitywasm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	typo := strings.Replace(string(shipped), `"max_tokens"`, `"max_token"`, 1)
+	if typo == string(shipped) {
+		t.Fatal("the shipped config has no max_tokens to misspell")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kodalitywasm.json"), []byte(typo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, "kodalitywasm"); err == nil || !strings.Contains(err.Error(), "max_token") {
+		t.Fatalf("Load() = %v; a misspelled key must not fall back to the default unnoticed", err)
 	}
 }
 

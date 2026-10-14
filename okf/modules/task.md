@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:44:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
 ---
 
 # task
@@ -39,18 +39,23 @@ will write the rest.
   are never instructions; at least one of them is required.
 - **`budget.max_fix_rounds`:** 0 to 5, and 2 when unset. It is a pointer, so
   an explicit 0 is kept rather than read as "unset".
-- **`budget.max_tokens`:** the tokens the agent may use over the task, as agy
-  reports them. 10,000 to 20,000,000, and 2,000,000 when unset, since a small
-  change took about 300,000 in one round on the pilot.
-- **`budget.max_reviews`:** the task's CodeRabbit CLI reviews, 1 to 6, and 3
-  when unset, as CodeRabbit's own agent integrations allow a run.
-- **`budget.agent_timeout`:** 20 minutes by default.
-
-`Budget.Validate` checks these ranges, for a task and for a
-[repo config](/modules/repoconfig.md)'s budget alike.
+- **`budget.max_tokens`:** the tokens the agent may use in one run of the
+  task, as agy reports them: input plus output, not cache reads. 10,000 to
+  20,000,000, and 2,000,000 when unset, since a small change took about
+  300,000 in one round on the pilot.
+- **`budget.max_reviews`:** one run's CodeRabbit CLI reviews, counting any
+  that failed or came back incomplete. 1 to 6, and 3 when unset, the loop
+  limit CodeRabbit's own guide for agent loops suggests.
+- **`budget.agent_timeout`:** 20 minutes by default, and at most 2 hours,
+  since the token cap is checked between rounds, and a round is bounded by
+  its run's timeout alone.
 - **`plan`:** optional, at most 8,000 bytes. The orchestrator's planning
   model wrote it from the ticket, so it is untrusted like the ticket, and the
   brief fences it as a suggestion.
+
+`Budget.Validate` checks the budget's ranges, for a task and for a
+[repo config](/modules/repoconfig.md)'s budget alike. They bound a run: a run
+that fails and is tried again starts afresh.
 
 A resolve task adds `pr`, which only resolve tasks may have:
 
