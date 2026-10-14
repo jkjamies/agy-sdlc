@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/agy
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:51:00Z }
 ---
 
 # agy
@@ -16,13 +16,21 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T05:07:00Z }
 
 ```sh
 agy -p <prompt> --output-format json --json-schema <schema> --print-timeout <t>
-    --model <model> --sandbox [--conversation <id>]
+    [--model <model>] [--sandbox] [--conversation <id>]
 ```
 
-The prompt is an argument, the environment is scrubbed, and the process runs
-in its own group. That group is killed only on timeout: after a normal exit,
-`agy` may still be replacing its own binary in the background, and that must
-not be cut off.
+The model, the sandbox and the conversation are passed only when they are
+set, and no other flag is. The prompt is one argument, never seen by a
+shell. The environment is scrubbed to a short allowlist plus the runner's
+own additions, and the process runs in the checkout, in its own group. That
+group is killed only on timeout: after a normal exit, `agy` may still be
+replacing its own binary in the background, and that must not be cut off.
+A non-zero exit is the run's own exit code, for `Problem` to judge, and only
+an `agy` that won't start is an error.
+
+`Run`'s promises have tests of their own. The test binary stands in for
+`agy`, records the arguments, environment and directory it was started
+with, and answers as each test tells it.
 
 ## When a run can be trusted
 

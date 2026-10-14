@@ -2,6 +2,29 @@
 
 ## 2026-10-14
 
+* **Correction**: [agy](/modules/agy.md) showed `--model` and `--sandbox` on
+  every run, but each is passed only when it is set.
+* **Update**: [agy](/modules/agy.md) and [coderabbit](/modules/coderabbit.md)
+  say what `Run` and `Review` promise, and those promises now have tests,
+  with the test binary standing in for each CLI. Before, nothing tested
+  either. The tests cover:
+  - the exact arguments, and a prompt that reaches agy as one argument with
+    no shell between;
+  - a scrubbed environment, carrying the trusted git directory to the
+    review;
+  - the checkout as the directory;
+  - the CLI's exit code as the run's or the review's own;
+  - the review's timeout, and stderr kept when no review completed.
+* **Update**: [gitx](/modules/gitx.md), [run](/modules/run.md) and
+  [flow](/modules/flow.md) say what the clone, the check runner and reading a
+  pull request's state promise, and those promises now have tests. Before,
+  nothing tested them.
+  - The clone takes one commit of one branch, keeps its git directory
+    apart, and passes the SSH agent alone.
+  - A check runs in the checkout with only its own environment, and what it
+    leaves running is killed.
+  - `State` reads with a token for Pull requests read alone.
+
 * **Correction**: [What this is](/orientation/what-this-is.md) and
   [Target architecture](/orientation/target-architecture.md) still called
   webhooks, and a budget per task, design ahead of the code, though both have
