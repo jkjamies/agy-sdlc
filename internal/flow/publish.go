@@ -77,7 +77,8 @@ type Published struct {
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
 	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
 	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
-	// Result is when the run whose result this publishes finished.
+	// Result is when the run whose result this publishes finished: zero in
+	// a record from before records named their run.
 	Result time.Time `json:"result,omitzero"`
 }
 
@@ -111,21 +112,24 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	if err := p.check(t, owner, repo); err != nil {
 		return Published{}, fmt.Errorf("%s: %w", marker, err)
 	}
+	// A record is for one run's result, so another run of the task starts
+	// it over, done or not: one the owner retried, or a fix round planned
+	// again under the same ID after a handoff that pushed nothing. What an
+	// earlier run did is not this run's. If its branch is still on GitHub,
+	// this run's push fails and names it. A record from before records
+	// named their run is taken as this run's, as it was then.
+	res, resErr := readResult(out, t)
+	if resErr == nil && !p.Result.IsZero() && !p.Result.Equal(res.FinishedAt) {
+		p = Published{}
+	}
 	if p.done(t) {
 		return p, fmt.Errorf("%s was %w; see %s", t.ID, ErrAlreadyPublished, marker)
 	}
-	p.Problems = nil
+	if resErr != nil {
+		return p, resErr
+	}
+	p.Result, p.Problems = res.FinishedAt, nil
 
-	res, err := readResult(out, t)
-	if err != nil {
-		return p, err
-	}
-	// Another run of the task, such as one the owner retried, starts the
-	// record over: what an earlier run pushed is not this run's change. If
-	// its branch is still on GitHub, this run's push fails and names it.
-	if !p.Result.Equal(res.FinishedAt) {
-		p = Published{Result: res.FinishedAt}
-	}
 	s, err := app.NewSession(ac, owner, repo)
 	if err != nil {
 		return p, err

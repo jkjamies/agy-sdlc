@@ -323,6 +323,37 @@ func TestALaterRunIsNotPublishedWithTheEarlierRunsCommit(t *testing.T) {
 	}
 }
 
+func TestAFixRoundPlannedAgainAfterAHandoffIsPublished(t *testing.T) {
+	// The round needed a person and pushed nothing, so after the owner's
+	// review the round is planned again under the same task ID.
+	f := &fakeGitHub{t: t}
+	ac, cfg, dirs := appOn(t, f)
+	pr, d := decision()
+	tk := resolveTask(cfg, pr, d)
+	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(dirs.record(tk.ID), Published{PR: 7, HandedOff: true, Result: finished.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.NeedsHuman, Reason: "the ask is unclear", FinishedAt: finished})
+	p, err := Publish(context.Background(), ac, tk, cfg, dirs)
+	if err != nil || !p.HandedOff || !p.Result.Equal(finished) {
+		t.Fatalf("Publish() = %+v, %v; the earlier run's handoff doesn't make this run published", p, err)
+	}
+	if c := f.commentBodies(); len(c) != 1 || !strings.Contains(c[0], "the ask is unclear") {
+		t.Fatalf("comments = %q", c)
+	}
+}
+
+func TestARecordFromBeforeRecordsNamedTheirRunIsResumed(t *testing.T) {
+	f := &fakeGitHub{t: t}
+	p, err := publishOver(t, f, Published{Commit: sha, Branch: "agy/KW-1"})
+	if err != nil || p.PR != 7 || p.Commit != sha || !p.Result.Equal(finished) {
+		t.Fatalf("Publish() = %+v, %v; its push is resumed, and the record is this run's from now on", p, err)
+	}
+}
+
 func TestADraftCodeRabbitReviewedGoesReady(t *testing.T) {
 	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary())}
 	plan, _ := planOn(t, f)

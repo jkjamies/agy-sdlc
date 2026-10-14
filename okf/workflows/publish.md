@@ -105,7 +105,7 @@ A record is done only when every step for its task is:
 - or a resolve task that needed a person was handed off.
 
 Until then, the next `publish` redoes only the missing steps. Once a record
-is done, it refuses to publish again.
+is done, it refuses to publish that run's result again.
 
 - **A step failed:** say a reply to a thread returned a 502. The record
   keeps what was done, and the next `publish` makes only the missing reply.
@@ -115,11 +115,13 @@ is done, it refuses to publish again.
 - **A crash between the push and the record:** the retry's push meets the
   lease, sees the branch already holds an identical commit (the same tree,
   parent, author and message), and adopts it.
-- **Another run of the task,** such as one the owner retried: a record is
-  for one run's result, so one that isn't done yet starts over. What the
-  earlier run pushed is not this run's change. If its branch is still on
+- **Another run of the task:** a record is for one run's result, so it
+  starts over, done or not. That covers a ticket the owner retried, and a fix
+  round planned again under the same ID after a handoff that pushed nothing.
+  What the earlier run did is not this run's. If its branch is still on
   GitHub, the new push meets the lease and fails, naming the branch, unless
-  the branch holds an identical commit, which is adopted.
+  the branch holds an identical commit, which is adopted. A record from
+  before records named their run is taken as this run's, as it was then.
 
 ## Exit codes
 

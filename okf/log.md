@@ -10,11 +10,15 @@
   each step's limit. Found by a review of the whole system.
 * **Update**: [publish](/workflows/publish.md), [flow](/modules/flow.md) and
   [orchestrate](/workflows/orchestrate.md), from the same review.
-  - A publish record is for one run's result. Another run of the task, such
-    as a retry, starts a record that isn't done over. Before, a retried
-    ticket whose earlier run had pushed but opened no pull request had its
-    pull request opened from the earlier run's commit, under the new run's
-    description.
+  - A publish record is for one run's result, and another run of the task
+    starts it over, done or not. Before, a retried ticket whose earlier run
+    had pushed but opened no pull request had its pull request opened from
+    the earlier run's commit, under the new run's description. And a fix
+    round that handed off without pushing left a done record under its task
+    ID. After the owner's review the round was planned again under that ID
+    and taken as published, so its fix never went up, and it ran again on
+    every pass until the ticket's spend cap. A record from before records
+    named their run is taken as this run's, as it was then.
   - A pull request that a failing publish opened stays on the ticket's
     record, so its handoff goes on it, and `retry` can't start the ticket
     over beside it. So a publish record that doesn't parse now comes back
