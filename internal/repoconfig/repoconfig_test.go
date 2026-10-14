@@ -50,6 +50,38 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 	}
 }
 
+func TestTheSpendCap(t *testing.T) {
+	var s Spend
+	if s.Tokens() != 10_000_000 || s.Reviews() != 15 || s.Validate() != nil {
+		t.Fatalf("an empty spend cap = %d tokens, %d reviews, %v", s.Tokens(), s.Reviews(), s.Validate())
+	}
+	for _, c := range []struct {
+		s  Spend
+		ok bool
+	}{
+		{Spend{MaxTokens: 10_000}, true},
+		{Spend{MaxTokens: 9_999}, false},
+		{Spend{MaxTokens: 200_000_001}, false},
+		{Spend{MaxReviews: 60}, true},
+		{Spend{MaxReviews: 61}, false},
+		{Spend{MaxReviews: -1}, false},
+	} {
+		if err := c.s.Validate(); (err == nil) != c.ok {
+			t.Errorf("Validate(%+v) = %v, want ok %v", c.s, err, c.ok)
+		}
+	}
+	base := Config{CloneURL: "git@github.com:o/r.git", BaseBranch: "main", Checks: []Check{{Name: "t", Command: Command{"true"}}},
+		BlockingSeverities: []string{"major"}, Spend: Spend{MaxReviews: 99}}
+	if err := base.Validate(); err == nil {
+		t.Fatal("a config with an out-of-range spend cap was accepted")
+	}
+	// A cap below one run's budget couldn't stop anything in time.
+	base.Spend = Spend{MaxTokens: 1_000_000}
+	if err := base.Validate(); err == nil || !strings.Contains(err.Error(), "at least one run's budget") {
+		t.Fatalf("Validate() = %v; a spend cap below the run budget must be refused", err)
+	}
+}
+
 func TestAMisspelledKeyIsRefused(t *testing.T) {
 	shipped, err := os.ReadFile("../../config/repos/kodalitywasm.json")
 	if err != nil {

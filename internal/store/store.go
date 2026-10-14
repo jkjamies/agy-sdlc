@@ -82,8 +82,18 @@ type Record struct {
 	HandOff      string `json:"hand_off,omitempty"`
 	PostAttempts int    `json:"post_attempts,omitempty"`
 	LinkAttempts int    `json:"link_attempts,omitempty"`
-	// Tokens is what the work has cost so far, against its budget.
-	Tokens  int64     `json:"tokens"`
+	// Tokens and Reviews are what the ticket's runs have used so far, as
+	// their results report, against the repo's spend cap. The owner's
+	// review that lifts the cap label, or a retry, starts them again.
+	// CountedAt is when the last counted result finished, so a result left
+	// behind by an earlier run isn't counted twice.
+	Tokens    int64     `json:"tokens"`
+	Reviews   int       `json:"reviews,omitempty"`
+	CountedAt time.Time `json:"counted_at,omitzero"`
+	// Applied names the last worker report applied to the record, so one
+	// seen again, after a pass that saved the record but couldn't
+	// acknowledge the report, isn't applied twice.
+	Applied string    `json:"applied,omitempty"`
 	Reason  string    `json:"reason,omitempty"` // why it is in its state
 	History []Event   `json:"history"`
 	Created time.Time `json:"created"`

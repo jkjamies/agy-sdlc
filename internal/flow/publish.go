@@ -333,6 +333,12 @@ func location(th task.Thread) string {
 	return th.Path
 }
 
+// Result reads the result of the task with id from the worker's outputs,
+// for what its run used. Like everything there, it is the worker's claim.
+func (d Dirs) Result(id string) (task.Result, error) {
+	return readResult(d.out(id), task.Task{ID: id})
+}
+
 // readResult reads a task's result.json and checks that it belongs to the
 // task.
 func readResult(out string, t task.Task) (task.Result, error) {

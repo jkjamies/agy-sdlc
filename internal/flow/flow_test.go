@@ -233,6 +233,22 @@ func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
 	}
 }
 
+func TestAResultIsReadOnlyForItsOwnTask(t *testing.T) {
+	dirs := dirsFor(t)
+	writeResult(t, dirs.out("KW-1"), task.Result{TaskID: "KW-1", TotalTokens: 300_000, ReviewsUsed: 1})
+	if res, err := dirs.Result("KW-1"); err != nil || res.TotalTokens != 300_000 || res.ReviewsUsed != 1 {
+		t.Fatalf("Result() = %+v, %v", res, err)
+	}
+	// A result left by another task, or none at all, is not this task's.
+	writeResult(t, dirs.out("KW-2"), task.Result{TaskID: "KW-1", TotalTokens: 1})
+	if _, err := dirs.Result("KW-2"); err == nil {
+		t.Fatal("a result naming another task was read as this one's")
+	}
+	if _, err := dirs.Result("KW-3"); err == nil {
+		t.Fatal("a missing result must be an error")
+	}
+}
+
 func TestCountFailure(t *testing.T) {
 	pr, d := decision()
 	tk := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
