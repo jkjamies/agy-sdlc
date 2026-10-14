@@ -48,6 +48,8 @@ type fakeGitHub struct {
 	// forget leaves the App's comments off the pull request it reads, as if
 	// they had scrolled out of the recent ones.
 	forget bool
+	// pull is #7 as the REST API answers for it.
+	pull map[string]any
 }
 
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +143,8 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
 	case call == "GET /repos/o/r/pulls":
 		w.Write([]byte(`[]`))
+	case call == "GET /repos/o/r/pulls/7" && f.pull != nil:
+		reply(f.pull)
 	case call == "POST /repos/o/r/pulls":
 		var open struct{ Draft bool }
 		json.Unmarshal(b, &open)
@@ -779,6 +783,34 @@ func TestARepositoryWithoutDraftsGetsAReadyPullRequest(t *testing.T) {
 type failAPI struct{ err error }
 
 func (f failAPI) Do(context.Context, string, string, any, any) error { return f.err }
+
+func TestStateReadsWhereAPullRequestStands(t *testing.T) {
+	for _, c := range []struct {
+		pull map[string]any
+		want PRState
+	}{
+		{map[string]any{"state": "open", "merged": false}, PROpen},
+		{map[string]any{"state": "closed", "merged": true}, PRMerged},
+		{map[string]any{"state": "closed", "merged": false}, PRClosed},
+	} {
+		f := &fakeGitHub{t: t, pull: c.pull}
+		ac, cfg, _ := appOn(t, f)
+		if got, err := State(t.Context(), ac, cfg, 7); err != nil || got != c.want {
+			t.Errorf("State() = %q, %v; want %q for %v", got, err, c.want, c.pull)
+		}
+		// Each pass reads it, with a token that can do nothing else.
+		for _, perms := range f.perms {
+			if len(perms) != 1 || perms["pull_requests"] != "read" {
+				t.Errorf("State minted a token with %v", perms)
+			}
+		}
+	}
+	f := &fakeGitHub{t: t, failOn: "GET /repos/o/r/pulls/7"}
+	ac, cfg, _ := appOn(t, f)
+	if _, err := State(t.Context(), ac, cfg, 7); err == nil || !strings.Contains(err.Error(), "read o/r#7") {
+		t.Fatalf("State() = %v", err)
+	}
+}
 
 func TestHeadSeen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prs", "kw-7.json")

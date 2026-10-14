@@ -15,6 +15,15 @@
   - the checkout as the directory;
   - the CLI's exit code as the run's or the review's own;
   - the review's timeout, and stderr kept when no review completed.
+* **Update**: [gitx](/modules/gitx.md), [run](/modules/run.md) and
+  [flow](/modules/flow.md) say what the clone, the check runner and reading a
+  pull request's state promise, and those promises now have tests. Before,
+  nothing tested them.
+  - The clone takes one commit of one branch, keeps its git directory
+    apart, and passes the SSH agent alone.
+  - A check runs in the checkout with only its own environment, and what it
+    leaves running is killed.
+  - `State` reads with a token for Pull requests read alone.
 
 * **Correction**: [What this is](/orientation/what-this-is.md) and
   [Target architecture](/orientation/target-architecture.md) still called
