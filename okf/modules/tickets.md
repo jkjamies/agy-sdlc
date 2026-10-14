@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:38:08Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:11:57Z }
 ---
 
 # tickets
@@ -88,6 +88,11 @@ token, kept in a file that only its owner can read.
   found.
 - **Comments:** written as ADF paragraphs, and read newest first, a page at
   a time, until they pass `since`.
+- **Times:** Jira's own form, such as `2026-10-13T12:00:00.000-0600`, with
+  or without milliseconds, or RFC 3339. A comment whose time can't be read
+  fails the read, so an approval never goes unseen without a word. A posted
+  comment's unreadable time comes back as unknown instead, since failing
+  would post the comment again.
 - **`Link`:** a remote link whose global ID is the pull request's URL, so
   linking twice updates it rather than adding a second.
 - **Keys:** they must look like Jira keys, such as `KW-12`, before they go in

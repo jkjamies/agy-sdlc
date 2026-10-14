@@ -2,6 +2,9 @@
 
 ## 2026-10-13
 
+* **Update**: [tickets](/modules/tickets.md). Jira times are read in more
+  forms, and a comment whose time can't be read fails the read instead of
+  being skipped. Found by the CodeRabbit CLI review.
 * **Update**: [Go conventions](/standards/go-conventions.md). Tests run git
   in the scrubbed environment and reach only local remotes, after a test run
   under `git rebase --exec` inherited `GIT_DIR`, committed into the real

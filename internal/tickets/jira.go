@@ -149,6 +149,8 @@ func (j *Jira) Comment(ctx context.Context, key, text string) (time.Time, error)
 	if err := j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/comment", map[string]any{"body": adfDoc(text)}, &posted); err != nil {
 		return time.Time{}, err
 	}
+	// The comment is posted either way. An unreadable time is no reason to
+	// post it again, so it is reported as unknown, the zero time.
 	at, _ := jiraTime(posted.Created)
 	return at, nil
 }
@@ -192,9 +194,11 @@ func (j *Jira) Comments(ctx context.Context, key string, since time.Time) ([]Rem
 		}
 		older := false
 		for _, c := range resp.Comments {
+			// A time this can't read fails the whole read: skipped, an
+			// approval would go unseen, and nothing would say why.
 			created, ok := jiraTime(c.Created)
 			if !ok {
-				continue
+				return nil, fmt.Errorf("read comments on %s: a comment's time %.40q is unreadable", key, c.Created)
 			}
 			if created.Before(since) {
 				older = true
@@ -212,10 +216,15 @@ func (j *Jira) Comments(ctx context.Context, key string, since time.Time) ([]Rem
 	return nil, fmt.Errorf("%s has more than %d comments since %s", key, maxCommentPages*jiraCommentPage, since.UTC().Format(time.RFC3339))
 }
 
-// jiraTime reads one of Jira's timestamps, such as 2026-10-13T12:00:00.000-0600.
+// jiraTime reads one of Jira's timestamps, such as 2026-10-13T12:00:00.000-0600,
+// or the same without milliseconds, or in RFC 3339.
 func jiraTime(s string) (time.Time, bool) {
-	t, err := time.Parse("2006-01-02T15:04:05.000-0700", s)
-	return t, err == nil
+	for _, layout := range []string{"2006-01-02T15:04:05.000-0700", "2006-01-02T15:04:05-0700", time.RFC3339Nano} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // Link adds the pull request as a remote link. The link's global ID is its

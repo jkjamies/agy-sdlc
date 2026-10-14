@@ -355,6 +355,32 @@ func TestJiraCommentsPageUntilTheyPassSince(t *testing.T) {
 	}
 }
 
+func TestJiraTimes(t *testing.T) {
+	want := time.Date(2026, 10, 13, 18, 0, 0, 0, time.UTC)
+	for _, s := range []string{"2026-10-13T12:00:00.000-0600", "2026-10-13T12:00:00-0600", "2026-10-13T18:00:00Z", "2026-10-13T12:00:00.000-06:00"} {
+		if got, ok := jiraTime(s); !ok || !got.Equal(want) {
+			t.Errorf("jiraTime(%q) = %v, %v", s, got, ok)
+		}
+	}
+	if _, ok := jiraTime("13/10/2026 12:00"); ok {
+		t.Error("an unknown layout was read")
+	}
+}
+
+func TestJiraCommentsFailOnATimeTheyCantRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rest/api/3/myself" {
+			w.Write([]byte(`{"accountId":"me"}`))
+			return
+		}
+		w.Write([]byte(`{"total":1,"comments":[{"author":{"accountId":"me"},"created":"yesterday","body":{"type":"doc","content":[]}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := newJira(srv.URL).Comments(ctx, "KW-1", time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)); err == nil || !strings.Contains(err.Error(), "unreadable") {
+		t.Fatalf("Comments() = %v; an approval must never go unseen without a word", err)
+	}
+}
+
 func TestADFKeepsCodeAndQuoteMarkers(t *testing.T) {
 	raw := []byte(`{"type":"doc","content":[
 	  {"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"/approve"}]}]},
