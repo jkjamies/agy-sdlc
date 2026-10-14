@@ -5,9 +5,11 @@ repos.
 - **When it runs:** for a ticket assigned to its owner and labeled `AGY`.
 - **What it does:** [Antigravity](https://antigravity.google) (`agy`) makes the
   change on a Mac, and the repo's own checks and a CodeRabbit review verify it.
-- **What it delivers:** a pull request authored by a GitHub App. Review
-  threads on that pull request become fix rounds, up to a cap, and then go to
-  a person.
+- **What it delivers:** a pull request authored by a GitHub App. It opens as
+  a draft, asks CodeRabbit to review it, and goes ready for the owner's
+  review once CodeRabbit has had its say. Review threads on it become fix
+  rounds, up to a cap, and then go to a person. Each run, and each ticket
+  over all its runs, has a budget of tokens, CodeRabbit reviews and time.
 
 Target repos stay unchanged. Everything the framework knows about a repo lives
 here, in `config/repos/`.
@@ -16,7 +18,7 @@ here, in `config/repos/`.
 | --- | --- | --- |
 | Worker | `agy` edits; the worker runs the checks and the review, and feeds failures back | [run](okf/workflows/run.md) |
 | Publisher | Opens the pull request as the GitHub App, or pushes a fix and answers its threads | [publish](okf/workflows/publish.md) |
-| Resolver | Turns review threads into fix rounds, up to a cap, then hands off to `needs-human` | [resolve](okf/workflows/resolve.md) |
+| Resolver | Turns review threads into fix rounds, up to a cap, then hands off to `needs-human`; takes a draft out of draft once CodeRabbit has had its say | [resolve](okf/workflows/resolve.md) |
 | Orchestrator | Polls GitHub Issues and Jira, hands tasks to the worker, publishes, links the ticket, and runs review rounds | [orchestrate](okf/workflows/orchestrate.md) |
 
 ## Quick start
@@ -46,7 +48,8 @@ The framework's knowledge, for people and agents alike, lives in the
 [`okf/`](okf/index.md) bundle, in the Open Knowledge Format v0.2.
 [`AGENTS.md`](AGENTS.md) is the entry point for coding agents. Start with
 [what this is](okf/orientation/what-this-is.md) and
-[security](okf/standards/security.md).
+[security](okf/standards/security.md). Where the build stands is in
+[`ROADMAP.md`](ROADMAP.md).
 
 ```text
 cmd/agy-orchestrator/  tick, serve, list, retry, approve
