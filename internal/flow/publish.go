@@ -117,7 +117,8 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	// again under the same ID after a handoff that pushed nothing. What an
 	// earlier run did is not this run's. If its branch is still on GitHub,
 	// this run's push fails and names it. A record from before records
-	// named their run is taken as this run's, as it was then.
+	// named their run is taken as this run's, as it was then. Without a
+	// result to compare, the record stands, so a done one still says so.
 	res, resErr := readResult(out, t)
 	if resErr == nil && !p.Result.IsZero() && !p.Result.Equal(res.FinishedAt) {
 		p = Published{}
