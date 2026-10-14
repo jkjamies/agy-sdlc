@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:30Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
 ---
 
 # Machine setup
@@ -49,6 +49,32 @@ Sign in to the CLI. Each review counts against the account's hourly quota, 3
 an hour on the Free plan, and a task can use up to `max_fix_rounds + 1` of
 them. The worker sets `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` for its
 reviews.
+
+**Its GitHub app, on the agent's pull requests.** They open as drafts and go
+ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
+- **What it skips:** CodeRabbit's GitHub app skips pull requests opened by
+  bots ("Bot user detected"), and by default drafts. No setting in its
+  configuration schema changes the first, so for each head of a draft the
+  App asks for the review itself, with `@coderabbitai review`. A request
+  overrides both skips, though whether it takes one from a bot is untested.
+  Without a review in 30 minutes, the draft goes ready on the CLI review
+  alone, with a note saying so.
+- **On the Free plan:** it writes only a summary for private repositories,
+  with no threads, and its summaries say it includes one review an hour. A
+  push past that gets a rate-limit notice, and the draft goes ready after
+  its wait.
+- **Permissions:** marking a draft ready goes through GraphQL's
+  `markPullRequestReadyForReview`, which GitHub refuses to an App token
+  without Contents write, even with Pull requests write ("Resource not
+  accessible by integration"). So a token with Contents write, which the
+  App already has for its pushes, is minted for that step alone. No live
+  promotion has run yet: if one fails, the orchestrator hands the pull
+  request off after 10 tries in a row, and the handoff says it may still be
+  a draft.
+- **What asking costs:** each request for a review uses one of CodeRabbit's
+  included reviews, which the owner's own pull requests draw on too. On the
+  Free plan, a private repository's review is a summary without threads, so
+  asking can delay a draft but never start a fix round.
 
 ## Git and toolchains
 

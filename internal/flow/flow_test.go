@@ -204,9 +204,11 @@ func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
 		{"nothing yet", newTask, Published{}, false},
 		// A crash right after the push was recorded.
 		{"pushed, no pull request", newTask, Published{Commit: "abc"}, false},
-		// Opened, but the request for review failed.
-		{"opened, review not requested", newTask, Published{Commit: "abc", PR: 7}, false},
-		{"opened and review requested", newTask, Published{Commit: "abc", PR: 7, ReviewRequested: true}, true},
+		// Opened as a draft: review is asked for when it goes ready.
+		{"opened as a draft", newTask, Published{Commit: "abc", PR: 7, Draft: true}, true},
+		// Opened ready, where drafts can't be, or before drafts: it asks now.
+		{"opened ready, review not asked", newTask, Published{Commit: "abc", PR: 7}, false},
+		{"opened ready, review asked", newTask, Published{Commit: "abc", PR: 7, ReviewRequested: true}, true},
 		{"fix pushed, threads not answered", fix, Published{Commit: "abc", Replied: []string{"T1"}}, false},
 		{"fix pushed and answered", fix, Published{Commit: "abc", Answered: true}, true},
 		{"handed off without a push", fix, Published{HandedOff: true}, true},

@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:30Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
 ---
 
 # Security
@@ -49,6 +49,9 @@ comment, or code planted by an earlier round, could aim to
   for titles too, because GitHub copies a pull request's title, and with some
   settings its description, into the merge or squash commit on the default
   branch ([publish](/modules/publish.md)).
+- The one command the App gives a bot is its own fixed `@coderabbitai
+  review`, once for each head of its own drafts
+  ([resolve](/workflows/resolve.md)). Nothing untrusted reaches that comment.
 
 ### Model answers are untrusted too
 
@@ -156,7 +159,11 @@ finds is never printed or logged.
   - It has Contents, Pull requests and Issues write, and no Workflows
     permission, so it can't change CI.
   - Installation tokens are scoped to one repo and the permissions a step
-    needs, and are minted just before use, since they last an hour.
+    needs, and are minted just before use, since they last an hour. Making
+    a draft ready needs Contents write, so a token with it is minted for
+    that step alone, and only when there is a draft to ready.
+  - Its own comments are recognized by its bot account, never by login
+    alone, which a user could take.
   - The key file must be readable by its owner only, or it is refused.
   - A token reaches git only through its environment, never in arguments or
     on disk ([githubapp](/modules/githubapp.md)).
