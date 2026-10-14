@@ -14,6 +14,37 @@
   and the tokens each step mints. It described only the hand-run commands
   joined by files, and its resolve row left out the Contents write that
   readying a draft needs.
+* **Correction**: [task](/modules/task.md) said a person writes new tasks
+  and the orchestrator will, though it has since the orchestrator was built.
+* **Correction**: [orchestrate](/workflows/orchestrate.md) said every step
+  that can fail has a limit, but nothing bounded the worker's clone. A
+  connection that died mid-clone held the worker, and every task queued
+  behind it, for good, and the run's time cap, checked between rounds, never
+  came. The clone now gets 10 minutes, and [run](/workflows/run.md) lists
+  each step's limit. Found by a review of the whole system.
+* **Update**: [publish](/workflows/publish.md), [flow](/modules/flow.md) and
+  [orchestrate](/workflows/orchestrate.md), from the same review.
+  - A publish record is for one run of its task, named by the task's new
+    `issued` time, which only the orchestrator and the resolver set
+    ([task](/modules/task.md)). Another run starts the record over, done or
+    not, before anything in it is checked. [resolve](/workflows/resolve.md)
+    says a round planned again keeps its ID.
+    - Before, a retried ticket whose earlier run had pushed but opened no
+      pull request had its pull request opened from the earlier run's
+      commit, under the new run's description.
+    - And a fix round that handed off without pushing left a done record
+      under its task ID. After the owner's review the round was planned
+      again under that ID and taken as published, so its fix never went up,
+      and it ran again on every pass until the ticket's spend cap.
+    - A record from before records named their run is taken as this run's,
+      as it was then.
+  - A pull request that a failing publish opened stays on the ticket's
+    record, so its handoff goes on it, and `retry` can't start the ticket
+    over beside it. So a publish record that doesn't parse now comes back
+    empty, with its error: JSON fills in what it can before it fails, and
+    none of that was checked.
+  - A result that says it finished more than an hour from now counts nothing
+    toward the spend cap. Counted, it would leave every later one uncounted.
 
 * **Update**: [proc](/modules/proc.md) says `Group` needs a command from
   `exec.CommandContext`, as every caller's is, and that its promises now

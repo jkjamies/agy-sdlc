@@ -531,6 +531,39 @@ func TestCancellationFails(t *testing.T) {
 	}
 }
 
+func TestTheCloneHasADeadline(t *testing.T) {
+	res, _ := executeWith(t, newTask(), &fakeAgent{t: t}, &fakeReviewer{}, checkScript{}, func(d *Deps) {
+		d.Clone = func(ctx context.Context, _, _ string, _ gitx.Repo) error {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				return errors.New("no deadline")
+			}
+			return fmt.Errorf("a deadline in %s", time.Until(deadline).Round(time.Minute))
+		}
+	})
+	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "a deadline in 10m0s") {
+		t.Fatalf("result = %+v; a clone must not be able to wait forever", res)
+	}
+}
+
+func TestAStuckCloneGivesUp(t *testing.T) {
+	r := &runner{cfg: config(), cloneTimeout: 20 * time.Millisecond, d: Deps{
+		Clone: func(ctx context.Context, _, _ string, _ gitx.Repo) error {
+			<-ctx.Done()
+			return errors.New("signal: killed")
+		},
+	}}
+	if err := r.clone(context.Background(), "main"); err == nil || !strings.Contains(err.Error(), "the clone took longer than 20ms: signal: killed") {
+		t.Fatalf("clone() = %v; a clone that hangs must end, and say why", err)
+	}
+	// Cancelled from outside, it isn't said to be slow.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.clone(ctx, "main"); err == nil || strings.Contains(err.Error(), "took longer") {
+		t.Fatalf("clone() = %v", err)
+	}
+}
+
 func TestLayoutKeepsGitAndOutputsOutOfTheWorkTree(t *testing.T) {
 	p := Layout{Work: "/w", State: "/s"}.For("KW-1")
 	if p.Checkout != "/w/kw-1" || !strings.HasPrefix(p.GitDir, "/s/") || !strings.HasPrefix(p.Out, "/s/") {

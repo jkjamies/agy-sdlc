@@ -111,13 +111,17 @@ func (l Layout) For(id string) Paths {
 const (
 	defaultCheckTimeout = 10 * time.Minute
 	logTailBytes        = 8 * 1024
+	// cloneTimeout bounds the clone. A connection that dies mid-clone, as
+	// one can while the Mac sleeps, would otherwise hold the worker, and
+	// every task queued behind it, for good.
+	cloneTimeout = 10 * time.Minute
 )
 
 // Execute runs t and writes result.json, the patch and the logs to its output
 // directory. The error is non-nil only if result.json could not be written.
 func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout Layout, d Deps) (task.Result, error) {
 	p := layout.For(t.ID)
-	r := &runner{t: t, cfg: cfg, d: d, p: p, repo: gitx.Repo{GitDir: p.GitDir, WorkTree: p.Checkout}}
+	r := &runner{t: t, cfg: cfg, d: d, p: p, repo: gitx.Repo{GitDir: p.GitDir, WorkTree: p.Checkout}, cloneTimeout: cloneTimeout}
 	r.res = task.Result{TaskID: t.ID, StartedAt: d.Now()}
 
 	for _, dir := range []string{p.Checkout, filepath.Dir(p.GitDir)} {
@@ -142,6 +146,8 @@ type runner struct {
 	protected map[string]string  // fingerprints of protected files after setup
 	threads   []agy.ThreadReport // the agent's latest answers to a resolve task's threads
 	writeErr  error
+
+	cloneTimeout time.Duration // cloneTimeout, which tests shorten
 }
 
 func (r *runner) execute(ctx context.Context) task.Result {
@@ -151,7 +157,7 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	if r.t.PR != nil {
 		branch = r.t.PR.HeadRef
 	}
-	if err := r.d.Clone(ctx, r.cfg.CloneURL, branch, r.repo); err != nil {
+	if err := r.clone(ctx, branch); err != nil {
 		return r.finish(task.Failed, "checkout: "+err.Error())
 	}
 	base, err := r.repo.HeadSHA(ctx)
@@ -526,6 +532,18 @@ func (r *runner) checks(ctx context.Context, round *task.Round) (*repoconfig.Che
 		}
 	}
 	return nil, ""
+}
+
+// clone checks out branch, and gives up once it has taken cloneTimeout.
+func (r *runner) clone(ctx context.Context, branch string) error {
+	slow := fmt.Errorf("the clone took longer than %s", r.cloneTimeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, r.cloneTimeout, slow)
+	defer cancel()
+	err := r.d.Clone(ctx, r.cfg.CloneURL, branch, r.repo)
+	if err != nil && errors.Is(context.Cause(ctx), slow) {
+		return fmt.Errorf("%w: %v", slow, err)
+	}
+	return err
 }
 
 // exec runs a setup command or a check with a scrubbed environment, pointed

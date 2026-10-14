@@ -367,12 +367,7 @@ func (g githubFlows) Publish(ctx context.Context, t task.Task) (flow.Published, 
 	if err != nil {
 		return flow.Published{}, err
 	}
-	p, err := flow.Publish(ctx, g.ac, t, cfg, g.dirs)
-	if errors.Is(err, flow.ErrAlreadyPublished) {
-		// A pass that published and then stopped before saving its record.
-		return p, nil
-	}
-	return p, err
+	return flow.Publish(ctx, g.ac, t, cfg, g.dirs)
 }
 
 func (g githubFlows) PlanRound(ctx context.Context, repo string, number int) (flow.Plan, error) {
