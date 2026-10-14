@@ -2,6 +2,43 @@
 
 ## 2026-10-14
 
+* **Update**: acting on GitHub as the owner, in
+  [publish](/workflows/publish.md), [resolve](/workflows/resolve.md),
+  [orchestrate](/workflows/orchestrate.md), [Security](/standards/security.md),
+  [app](/modules/app.md), [githubapp](/modules/githubapp.md),
+  [githubauth](/modules/githubauth.md),
+  [publish package](/modules/publish.md),
+  [resolve package](/modules/resolve.md), [flow](/modules/flow.md),
+  [tickets](/modules/tickets.md), [repoconfig](/modules/repoconfig.md),
+  [CLI](/modules/cli.md), [run](/workflows/run.md),
+  [Machine setup](/tooling/machine-setup.md) and the orientation concepts.
+  - Everything on GitHub goes through the owner's login. The App never acts
+    as itself: it has no key and mints no tokens. A session is no longer
+    cut to one repo, which a person's login can't be.
+  - The agent's work is marked as its own: a banner and the
+    `agent-authored` label on each pull request, the App's bot as the
+    commits' author, or co-author with `commit_author: owner`, and a hidden
+    marker in everything it posts on a pull request.
+  - The resolver knows the agent's pull requests and comments by the
+    owner's account and the marker together. A review made only of the
+    agent's replies isn't the owner's.
+  - The repo config's `reviewers` are asked when a draft goes ready, since
+    GitHub won't ask a pull request's author. The label is a publishing step
+    of its own.
+  - The worker's guard looks for the owner's login, named by
+    `--owner-login`, which replaces `--owner-key`.
+  - *Why:* CodeRabbit didn't act on a review request from the App's bot,
+    live on KodalityWasm #54. And acting as the App took its key on every
+    machine, where it could act on every repository the App is installed
+    on.
+* **Creation**: [notify](/modules/notify.md). The orchestrator shows a
+  macOS notification when a ticket needs the owner or a pull request goes
+  ready. GitHub doesn't tell people about their own actions, and the
+  agent's are in the owner's name. `"notify": false` turns it off.
+* **Correction**: [Machine setup](/tooling/machine-setup.md) said no live
+  promotion had run, but the live test on KodalityWasm #54 made the draft
+  ready after its 30-minute wait.
+
 * **Creation**: [githubauth](/modules/githubauth.md).
   - The owner logs in to GitHub through the App, with GitHub's device
     flow: `agy-orchestrator login`, `whoami` and `logout`.

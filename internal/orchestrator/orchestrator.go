@@ -53,7 +53,7 @@ type Queue interface {
 	Ack(name string) error
 }
 
-// GitHub is what the orchestrator does on GitHub, through the App.
+// GitHub is what the orchestrator does on GitHub, in the owner's name.
 type GitHub interface {
 	Publish(ctx context.Context, t task.Task) (flow.Published, error)
 	PlanRound(ctx context.Context, repo string, number int) (flow.Plan, error)
@@ -124,6 +124,11 @@ type Orchestrator struct {
 	MaxAttempts int
 	Label       string // the trigger label, for the record's history
 	Now         func() time.Time
+	// Notify tells the owner, on this machine, when a record comes to need
+	// them and when a pull request goes ready for review. The agent acts on
+	// GitHub in the owner's name, and GitHub doesn't tell people about
+	// their own actions. Nil tells no one.
+	Notify func(ctx context.Context, subtitle, message string) error
 
 	// modelDown is set when a model call fails during a pass; the records
 	// still waiting for one wait for the next pass.
@@ -143,7 +148,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	if err := o.intake(ctx, sources); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.collect(); err != nil {
+	if err := o.collect(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	recs, err := o.Table.List()
@@ -223,7 +228,7 @@ func (o *Orchestrator) intake(ctx context.Context, sources []tickets.Source) err
 // collect applies the worker's results. A result moves a record only when
 // the record is waiting for that very task: a stale result, a forged one,
 // or one already applied is dropped. So applying a result twice is safe.
-func (o *Orchestrator) collect() error {
+func (o *Orchestrator) collect(ctx context.Context) error {
 	results, names, err := o.Queue.Results()
 	if err != nil {
 		return err
@@ -244,6 +249,7 @@ func (o *Orchestrator) collect() error {
 			}
 			continue
 		}
+		before := *rec
 		if err := o.apply(rec, r); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", rec.ID, err))
 			continue
@@ -254,6 +260,9 @@ func (o *Orchestrator) collect() error {
 			// the record as it was.
 			errs = append(errs, err)
 			continue
+		}
+		if err := o.tell(ctx, before, *rec); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", rec.ID, err))
 		}
 		if err := o.Queue.Ack(names[i]); err != nil {
 			errs = append(errs, err)
@@ -400,7 +409,37 @@ func (o *Orchestrator) advance(ctx context.Context, rec *store.Record, sources [
 			errs = append(errs, err)
 		}
 	}
+	if err := o.tell(ctx, before, *rec); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// tell lets the owner know when a step leaves a record needing them:
+// handed to them, or waiting for their approval.
+func (o *Orchestrator) tell(ctx context.Context, before, after store.Record) error {
+	if after.State == before.State {
+		return nil
+	}
+	switch after.State {
+	case store.Waiting:
+		return o.notify(ctx, after, "needs you", after.Reason)
+	case store.Approval:
+		return o.notify(ctx, after, "waits for your approval", after.Reason)
+	}
+	return nil
+}
+
+// notify tells the owner what became of a record's ticket, named by its key.
+func (o *Orchestrator) notify(ctx context.Context, rec store.Record, what, message string) error {
+	if o.Notify == nil {
+		return nil
+	}
+	name := rec.Ticket.Key
+	if name == "" {
+		name = rec.ID
+	}
+	return o.Notify(ctx, name+" "+what, message)
 }
 
 func changed(a, b store.Record) bool {
@@ -606,9 +645,12 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			return errors.Join(linkErr, o.dispatch(rec, store.Fixing, fmt.Sprintf("fix round %d: %s", plan.Task.PR.Round, plan.Reason)))
 		case plan.HandedOff && rec.State != store.Waiting:
 			rec.Move(store.Waiting, plan.Reason, now)
-		case plan.Promoted, plan.Asked:
-			// The draft is ready for review, and the owner asked; or
-			// CodeRabbit was asked to review it.
+		case plan.Promoted:
+			// The draft is ready for review, and its reviewers are asked.
+			rec.Move(rec.State, plan.Reason, now)
+			return errors.Join(linkErr, o.notify(ctx, *rec, "is ready for review", rec.PRURL))
+		case plan.Asked:
+			// CodeRabbit was asked to review the draft.
 			rec.Move(rec.State, plan.Reason, now)
 		}
 		return linkErr

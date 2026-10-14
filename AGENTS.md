@@ -2,10 +2,11 @@
 
 A repo-agnostic framework that turns a ticket into a pull request. Antigravity
 (`agy`) makes the change on a Mac, the target repo's own checks and a
-CodeRabbit review verify it, a GitHub App publishes it, and review threads on
-the pull request become fix rounds. Two Go binaries:
+CodeRabbit review verify it, it is published in the owner's name through a
+GitHub App and marked as the agent's work, and review threads on the pull
+request become fix rounds. Two Go binaries:
 - `cmd/agy-orchestrator` finds tickets and drives the work. It holds the
-  GitHub App's key and never runs agent code.
+  owner's GitHub login and never runs agent code.
 - `cmd/agy-worker` runs the agent: `run` and `serve`, plus `publish` and
   `resolve` by hand.
 
@@ -51,8 +52,8 @@ CI runs exactly these on every pull request
   argv list.
 - **The agent only edits.** It never holds a token or key, never runs git to
   change anything, and nothing it reports is trusted. The worker reads the
-  tree. `run` never runs as a user that can read the App key, except on a
-  single-user pilot with `--shared-user`.
+  tree. `run` never runs as a user that can read the owner's GitHub login,
+  except on a single-user machine with `--shared-user`.
 - **Secrets are never printed, logged or committed.** Credential findings
   name the rule, never the match. Mask `agy mcp list` output: it prints API
   keys.

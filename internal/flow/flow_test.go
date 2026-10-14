@@ -16,6 +16,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/publish"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/resolve"
 	"github.com/jkjamies/agy-sdlc/internal/run"
@@ -157,9 +158,10 @@ func TestAnswerThreads(t *testing.T) {
 	if len(p.Problems) > 0 || !p.HandedOff || !p.Answered || strings.Join(p.Replied, ",") != "T1" {
 		t.Fatalf("published = %+v", p)
 	}
+	fixed, _ := json.Marshal(map[string]string{"body": publish.FixedReply("abc123")})
 	all := strings.Join(rec.calls, "\n")
 	for _, want := range []string{
-		`POST /repos/o/r/pulls/7/comments/41/replies {"body":"Fixed in abc123."}`,
+		"POST /repos/o/r/pulls/7/comments/41/replies " + string(fixed),
 		`POST /repos/o/r/issues/7/labels {"labels":["needs-human"]}`,
 		`POST /repos/o/r/issues/7/assignees {"assignees":["jkjamies"]}`,
 		"pull/7#discussion_r52",
@@ -210,10 +212,11 @@ func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
 		// A crash right after the push was recorded.
 		{"pushed, no pull request", newTask, Published{Commit: "abc"}, false},
 		// Opened as a draft: review is asked for when it goes ready.
-		{"opened as a draft", newTask, Published{Commit: "abc", PR: 7, Draft: true}, true},
+		{"opened as a draft, not labeled", newTask, Published{Commit: "abc", PR: 7, Draft: true}, false},
+		{"opened as a draft", newTask, Published{Commit: "abc", PR: 7, Draft: true, Labeled: true}, true},
 		// Opened ready, where drafts can't be, or before drafts: it asks now.
-		{"opened ready, review not asked", newTask, Published{Commit: "abc", PR: 7}, false},
-		{"opened ready, review asked", newTask, Published{Commit: "abc", PR: 7, ReviewRequested: true}, true},
+		{"opened ready, review not asked", newTask, Published{Commit: "abc", PR: 7, Labeled: true}, false},
+		{"opened ready, review asked", newTask, Published{Commit: "abc", PR: 7, Labeled: true, ReviewRequested: true}, true},
 		{"fix pushed, threads not answered", fix, Published{Commit: "abc", Replied: []string{"T1"}}, false},
 		{"fix pushed and answered", fix, Published{Commit: "abc", Answered: true}, true},
 		{"handed off without a push", fix, Published{HandedOff: true}, true},
@@ -291,7 +294,7 @@ func TestAFinishedRecordSaysAlreadyPublished(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rec := Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://github.com/o/r/pull/7", ReviewRequested: true}
+	rec := Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://github.com/o/r/pull/7", Labeled: true, ReviewRequested: true}
 	if err := saveProblems(dirs.record(tk.ID), rec); err != nil {
 		t.Fatal(err)
 	}
@@ -406,5 +409,22 @@ func TestTheOwnersReviewRestartsAFailingRound(t *testing.T) {
 	writeJSON(path, a)
 	if again, _ := countFailure(path, out, tk); again.Failures != 0 {
 		t.Fatalf("failures = %d after the owner's review; the old result must not count again", again.Failures)
+	}
+}
+
+func TestTheBotAuthorsTheAgentsCommits(t *testing.T) {
+	bot := publish.Account{Login: "agy-sdlc[bot]", ID: 342279362}
+	owner := publish.Account{Login: "jkjamies", ID: 69278911}
+	msg := publish.FixMessage(task.Task{ID: "kw-pr7-r2", Ticket: task.Ticket{Key: "KW-1"}}, 7, 2)
+	if a, m := authorship("bot", bot, owner, msg); a != bot || m != msg {
+		t.Fatalf("authorship(bot) = %+v, %q", a, m)
+	}
+	// Where push rules want a person, the owner authors it, and the bot is
+	// credited in the same trailer block as the round, which counts rounds.
+	a, m := authorship("owner", bot, owner, msg)
+	want := "KW-1: address review on #7, fix round 2\n\nAgy-Task: kw-pr7-r2\nAgy-Round: 2\n" +
+		"Co-authored-by: agy-sdlc[bot] <342279362+agy-sdlc[bot]@users.noreply.github.com>\n"
+	if a != owner || m != want {
+		t.Fatalf("authorship(owner) = %+v, %q", a, m)
 	}
 }

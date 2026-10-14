@@ -12,13 +12,16 @@ import (
 
 const marker = "<!-- agy-sdlc:handoff -->"
 
-var policy = Policy{Bot: "agy-sdlc-test[bot]", Reviewers: []string{"jkjamies", "coderabbitai[bot]"}, FollowUps: []string{"jkjamies"},
+// agentMark tags what the agent posts, as the owner.
+const agentMark = "<!-- agy-sdlc:agent -->"
+
+var policy = Policy{AgentMarker: agentMark, Reviewers: []string{"jkjamies", "coderabbitai[bot]"}, FollowUps: []string{"jkjamies"},
 	Owner: "jkjamies", MaxRounds: 3, CapLabel: "needs-human", BranchPrefix: "agy/", HandoffMarker: marker}
 
 func at(min int) time.Time { return time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC) }
 
 // bots are the logins tests use for GitHub Apps' bot accounts.
-var bots = map[string]bool{"agy-sdlc-test": true, "agy-sdlc-test[bot]": true, "coderabbitai": true, "coderabbitai[bot]": true}
+var bots = map[string]bool{"coderabbitai": true, "coderabbitai[bot]": true}
 
 func comment(id int64, author, body string) Comment {
 	c := Comment{DatabaseID: id, Author: author, Body: body, CreatedAt: at(int(id))}
@@ -28,13 +31,19 @@ func comment(id int64, author, body string) Comment {
 	return c
 }
 
+// agentSays is the agent's comment: the owner's account posts it, with the
+// agent's mark.
+func agentSays(id int64, body string) Comment {
+	return Comment{DatabaseID: id, Author: "jkjamies", AuthorType: "User", Body: body + "\n" + agentMark, CreatedAt: at(int(id))}
+}
+
 func thread(comments ...Comment) Thread {
 	return Thread{ID: "T", Path: "a.ts", Line: 3, Comments: comments}
 }
 
 func basePR() PR {
-	// GraphQL reports the App's bot without the [bot] suffix.
-	return PR{Number: 7, State: "OPEN", Author: "agy-sdlc-test", HeadRef: "agy/KW-1",
+	// The agent opens pull requests as the owner, with its mark.
+	return PR{Number: 7, State: "OPEN", Author: "jkjamies", AuthorType: "User", Body: agentMark + "\nThe change.", HeadRef: "agy/KW-1",
 		Reviews: []Review{{Author: "jkjamies", State: "CHANGES_REQUESTED", SubmittedAt: at(10)}},
 		Threads: []Thread{thread(comment(1, "jkjamies", "rename this"))}}
 }
@@ -57,7 +66,7 @@ func TestWhoseThreadsCount(t *testing.T) {
 		thread(comment(2, "someone-else", "nit")),
 		{IsResolved: true, Comments: []Comment{comment(3, "jkjamies", "done already")}},
 		// A teammate's reply doesn't revive a thread the agent answered.
-		thread(comment(4, "jkjamies", "rename"), comment(5, "agy-sdlc-test", "Fixed in abc."), comment(6, "teammate", "+1")),
+		thread(comment(4, "jkjamies", "rename"), agentSays(5, "Fixed in abc."), comment(6, "teammate", "+1")),
 		// Someone else's thread doesn't count even if the owner joins it.
 		thread(comment(7, "teammate", "hm"), comment(8, "jkjamies", "agreed")),
 	}
@@ -69,7 +78,7 @@ func TestWhoseThreadsCount(t *testing.T) {
 
 func TestOwnersFollowUpReopensTheThread(t *testing.T) {
 	pr := basePR()
-	pr.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"), comment(2, "agy-sdlc-test[bot]", "Fixed in abc."))}
+	pr.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"), agentSays(2, "Fixed in abc."))}
 	if d := Decide(pr, policy); d.Act {
 		t.Fatalf("Decide() = %+v; the agent has the last word", d)
 	}
@@ -87,7 +96,7 @@ func TestBotRepliesDontReopenThreads(t *testing.T) {
 	// CodeRabbit answers "Fixed in" by default. That must not start a round,
 	// or every acknowledgement would buy another one until the cap.
 	pr := basePR()
-	pr.Threads = []Thread{thread(comment(1, "coderabbitai", "null check"), comment(2, "agy-sdlc-test", "Fixed in abc."),
+	pr.Threads = []Thread{thread(comment(1, "coderabbitai", "null check"), agentSays(2, "Fixed in abc."),
 		comment(3, "coderabbitai", "Thanks for the fix! The null check looks right now."))}
 	if d := Decide(pr, policy); d.Act || d.Cap {
 		t.Fatalf("Decide() = %+v", d)
@@ -96,12 +105,13 @@ func TestBotRepliesDontReopenThreads(t *testing.T) {
 
 func TestLeavesOtherPullRequestsAlone(t *testing.T) {
 	cases := map[string]func(*PR){
-		"opened by a person": func(p *PR) { p.Author = "jkjamies" },
-		"from a fork":        func(p *PR) { p.CrossRepo = true },
-		"not an agy branch":  func(p *PR) { p.HeadRef = "feature/x" },
-		"closed":             func(p *PR) { p.State = "MERGED" },
-		"already capped":     func(p *PR) { p.Labels, p.CapLabeledAt = []string{"Needs-Human"}, at(20) },
-		"nothing to fix":     func(p *PR) { p.Threads = nil },
+		"the owner's own":   func(p *PR) { p.Body = "My own change." },
+		"someone else's":    func(p *PR) { p.Author = "teammate" },
+		"from a fork":       func(p *PR) { p.CrossRepo = true },
+		"not an agy branch": func(p *PR) { p.HeadRef = "feature/x" },
+		"closed":            func(p *PR) { p.State = "MERGED" },
+		"already capped":    func(p *PR) { p.Labels, p.CapLabeledAt = []string{"Needs-Human"}, at(20) },
+		"nothing to fix":    func(p *PR) { p.Threads = nil },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -169,7 +179,7 @@ func TestHandsOffOnlyOnce(t *testing.T) {
 		t.Fatalf("Decide() = %+v", d)
 	}
 	// Someone other than the owner took the label off after the handoff.
-	pr.Comments = []Comment{{Author: "agy-sdlc-test", AuthorType: "Bot", Body: marker + "\nThe agent stopped", CreatedAt: at(14)}}
+	pr.Comments = []Comment{{Author: "jkjamies", AuthorType: "User", Body: marker + "\n" + agentMark + "\nThe agent stopped", CreatedAt: at(14)}}
 	if d := Decide(pr, policy); d.Act || d.Cap || !strings.HasPrefix(d.Reason, "already handed to a person") {
 		t.Fatalf("Decide() = %+v; the handoff must not be posted again", d)
 	}
@@ -196,17 +206,18 @@ func (f fakeGraphQL) GraphQL(_ context.Context, _ string, _ map[string]any, out 
 
 func TestFetch(t *testing.T) {
 	data := `{"repository":{"pullRequest":{"id":"PR_kw","isDraft":true,"number":7,"state":"OPEN","headRefName":"agy/KW-1","headRefOid":"abc",
-	  "baseRefName":"main","author":{"login":"agy-sdlc-test"},"labels":{"nodes":[{"name":"needs-human"}]},
+	  "baseRefName":"main","author":{"login":"jkjamies","__typename":"User"},"labels":{"nodes":[{"name":"needs-human"}]},
 	  "timelineItems":{"nodes":[{"createdAt":"2026-10-13T12:05:00Z","label":{"name":"needs-human"}},
 	                            {"createdAt":"2026-10-13T12:09:00Z","label":{"name":"other"}},{}]},
 	  "readied":{"nodes":[{"__typename":"ReadyForReviewEvent"}]},
-	  "reviews":{"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"state":"COMMENTED","submittedAt":"2026-10-13T12:04:00Z","commit":{"oid":"abc"}}]},
+	  "reviews":{"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"state":"COMMENTED","submittedAt":"2026-10-13T12:04:00Z","commit":{"oid":"abc"},
+	                       "body":"","comments":{"totalCount":2,"nodes":[{"body":"x"},{"body":"y"}]}}]},
 	  "commits":{"nodes":[{"commit":{"oid":"abc","message":"m","authoredDate":"2026-10-13T12:00:00Z"}}]},
 	  "comments":{"nodes":[{"databaseId":5,"author":{"login":"coderabbitai","__typename":"Bot"},"body":"hi","createdAt":"2026-10-13T12:03:00Z","updatedAt":"2026-10-13T12:06:00Z"}]},
 	  "reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","isResolved":false,"path":"a.ts","line":null,"originalLine":9,
 	    "first":{"nodes":[{"databaseId":1,"author":{"login":"jkjamies"},"body":"a","createdAt":"2026-10-13T12:01:00Z"}]},
 	    "recent":{"nodes":[{"databaseId":1,"author":{"login":"jkjamies"},"body":"a","createdAt":"2026-10-13T12:01:00Z"},
-	                       {"databaseId":2,"author":{"login":"agy-sdlc-test"},"body":"b","createdAt":"2026-10-13T12:02:00Z"}]}}]}}}}`
+	                       {"databaseId":2,"author":{"login":"jkjamies","__typename":"User"},"body":"b","createdAt":"2026-10-13T12:02:00Z"}]}}]}}}}`
 	pr, err := Fetch(context.Background(), fakeGraphQL{data}, "o", "r", 7, "needs-human")
 	if err != nil {
 		t.Fatal(err)
@@ -219,6 +230,11 @@ func TestFetch(t *testing.T) {
 	// comment, and when a comment was last edited.
 	if pr.ID != "PR_kw" || !pr.IsDraft || !pr.WasReady || pr.Reviews[0].Commit != "abc" || pr.Reviews[0].AuthorType != "Bot" ||
 		pr.Comments[0].AuthorType != "Bot" || !pr.Comments[0].UpdatedAt.Equal(at(6)) {
+		t.Fatalf("Fetch() = %+v", pr)
+	}
+	// Who opened it, and what each review said, which tells the agent's
+	// replies, made as the owner, from the owner's own reviews.
+	if r := pr.Reviews[0]; pr.Author != "jkjamies" || pr.AuthorType != "User" || len(r.CommentBodies) != 2 || !r.AllComments {
 		t.Fatalf("Fetch() = %+v", pr)
 	}
 	never := strings.Replace(data, `"readied":{"nodes":[{"__typename":"ReadyForReviewEvent"}]}`, `"readied":{"nodes":[]}`, 1)
@@ -453,16 +469,16 @@ func TestAReadyPullRequestIsNeverPromotedAgain(t *testing.T) {
 
 func TestTheReadyNoteGoesOutOncePerHead(t *testing.T) {
 	note := func(author, head string) Comment {
-		return Comment{Author: author, AuthorType: "Bot", Body: "<!-- agy-sdlc:ready " + head + " -->\nReady for review.", CreatedAt: at(2)}
+		return Comment{Author: author, AuthorType: "User", Body: "<!-- agy-sdlc:ready " + head + " -->\n" + agentMark + "\nReady for review.", CreatedAt: at(2)}
 	}
 	for name, c := range map[string]struct {
 		comments []Comment
 		noted    bool
 	}{
-		"no note yet":                     {nil, false},
-		"the bot's note on this head":     {[]Comment{note("agy-sdlc-test", reviewed)}, true},
-		"the bot's note on an older head": {[]Comment{note("agy-sdlc-test", limited)}, false},
-		"someone else's copy of it":       {[]Comment{note("someone", reviewed)}, false},
+		"no note yet":                       {nil, false},
+		"the agent's note on this head":     {[]Comment{note("jkjamies", reviewed)}, true},
+		"the agent's note on an older head": {[]Comment{note("jkjamies", limited)}, false},
+		"someone else's copy of it":         {[]Comment{note("someone", reviewed)}, false},
 	} {
 		pr := draftPR(reviewed)
 		pr.Comments = append([]Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1)}, c.comments...)
@@ -475,10 +491,10 @@ func TestTheReadyNoteGoesOutOncePerHead(t *testing.T) {
 	}
 }
 
-// askedFor is the bot's request that CodeRabbit review head, made at min.
+// askedFor is the agent's request that CodeRabbit review head, made at min.
 func askedFor(head string, min int) Comment {
-	return Comment{Author: "agy-sdlc-test", AuthorType: "Bot", CreatedAt: at(min),
-		Body: "@coderabbitai review\n\n<!-- agy-sdlc:review-asked " + head + " -->\n"}
+	return Comment{Author: "jkjamies", AuthorType: "User", CreatedAt: at(min),
+		Body: "@coderabbitai review\n\n<!-- agy-sdlc:review-asked " + head + " -->\n" + agentMark + "\n"}
 }
 
 func TestADraftAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
@@ -523,27 +539,82 @@ func TestWithoutCodeRabbitADraftGoesReadyAtOnce(t *testing.T) {
 	}
 }
 
-func TestAUserWithTheBotsLoginIsNotTheBot(t *testing.T) {
-	// The bare name of an App's bot can be taken by a user.
-	impostor := func(id int64, body string) Comment {
-		return Comment{DatabaseID: id, Author: "agy-sdlc-test", AuthorType: "User", Body: body, CreatedAt: at(int(id))}
+func TestOnlyTheOwnersMarkedCommentsAreTheAgents(t *testing.T) {
+	// The owner's own comments, without the mark, are theirs, and nobody
+	// else's copy of the mark makes them the agent.
+	for name, c := range map[string]Comment{
+		"the owner's own":          {DatabaseID: 2, Author: "jkjamies", AuthorType: "User", Body: "Fixed in abc.", CreatedAt: at(2)},
+		"a teammate's, with mark":  {DatabaseID: 2, Author: "teammate", AuthorType: "User", Body: "Fixed in abc.\n" + agentMark, CreatedAt: at(2)},
+		"a bot's, with the mark":   {DatabaseID: 2, Author: "coderabbitai", AuthorType: "Bot", Body: "Fixed in abc.\n" + agentMark, CreatedAt: at(2)},
+		"a bot named as the owner": {DatabaseID: 2, Author: "jkjamies", AuthorType: "Bot", Body: "Fixed in abc.\n" + agentMark, CreatedAt: at(2)},
+	} {
+		pr := basePR()
+		pr.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"), c)}
+		if d := Decide(pr, policy); !d.Act {
+			t.Errorf("%s: Decide() = %+v; only the agent's reply answers a thread", name, d)
+		}
 	}
-	pr := basePR()
-	pr.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"), impostor(2, "Fixed in abc."))}
-	if d := Decide(pr, policy); !d.Act {
-		t.Fatalf("Decide() = %+v; a user's reply doesn't answer for the bot", d)
+	unmarked := func(id int64, body string) Comment {
+		return Comment{DatabaseID: id, Author: "jkjamies", AuthorType: "User", Body: body, CreatedAt: at(int(id))}
 	}
 	capped := basePR()
 	capped.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"))}
 	capped.Commits = []Commit{round(1, 11), round(2, 12), round(3, 13)}
-	capped.Comments = []Comment{impostor(20, marker+" handed off")}
+	capped.Comments = []Comment{unmarked(20, marker+" handed off")}
 	if d := Decide(capped, policy); !d.Cap {
-		t.Fatalf("Decide() = %+v; a user's copy of a handoff doesn't stop one", d)
+		t.Fatalf("Decide() = %+v; the owner's copy of a handoff doesn't stop one", d)
 	}
 	draft := draftPR(reviewed)
-	draft.Comments = []Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1), impostor(3, "<!-- agy-sdlc:ready -->")}
+	draft.Comments = []Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1), unmarked(3, "<!-- agy-sdlc:ready -->")}
 	if d := Decide(draft, draftPolicy(5)); !d.Promote || d.Noted {
-		t.Fatalf("Decide() = %+v; a user's copy of the ready note isn't the bot's", d)
+		t.Fatalf("Decide() = %+v; the owner's copy of the ready note isn't the agent's", d)
+	}
+}
+
+func TestOnlyTheOwnersMarkedPullRequestIsTheAgents(t *testing.T) {
+	for name, tweak := range map[string]func(*PR){
+		"the owner's own, unmarked": func(pr *PR) { pr.Body = "My own change." },
+		"a teammate's, marked":      func(pr *PR) { pr.Author = "teammate" },
+		"a bot's, marked":           func(pr *PR) { pr.Author, pr.AuthorType = "agy-sdlc", "Bot" },
+	} {
+		pr := basePR()
+		tweak(&pr)
+		if d := Decide(pr, policy); d.Act || d.Reason != "the pull request was not opened by the agent" {
+			t.Errorf("%s: Decide() = %+v", name, d)
+		}
+	}
+}
+
+func TestTheAgentsRepliesArentTheOwnersReviews(t *testing.T) {
+	// GitHub files each of the agent's replies, made as the owner, as a
+	// review of the owner's. Counted, they would start the round count
+	// again after every round, and the cap would never come.
+	reply := func(min int) Review {
+		return Review{Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(min),
+			CommentBodies: []string{"Fixed in abc.\n" + agentMark}, AllComments: true}
+	}
+	pr := basePR()
+	pr.Commits = []Commit{round(1, 11), round(2, 12), round(3, 13)}
+	pr.Reviews = append(pr.Reviews, reply(14))
+	if d := Decide(pr, policy); !d.Cap {
+		t.Fatalf("Decide() = %+v; three rounds since the owner's review at minute 10", d)
+	}
+	// A review of the owner's own counts, even beside one of the agent's
+	// replies, and so does one with more comments than were read.
+	for name, r := range map[string]Review{
+		"the owner's comment": {Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(14),
+			CommentBodies: []string{"Fixed in abc.\n" + agentMark, "and this too"}, AllComments: true},
+		"more than were read": {Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(14),
+			CommentBodies: []string{"Fixed in abc.\n" + agentMark}},
+		"a body of the owner's": {Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(14), Body: "Better.",
+			CommentBodies: []string{"Fixed in abc.\n" + agentMark}, AllComments: true},
+	} {
+		pr := basePR()
+		pr.Commits = []Commit{round(1, 11), round(2, 12), round(3, 13)}
+		pr.Reviews = append(pr.Reviews, r)
+		if d := Decide(pr, policy); d.Cap || !d.Act {
+			t.Errorf("%s: Decide() = %+v; the owner's review at minute 14 starts the count again", name, d)
+		}
 	}
 }
 

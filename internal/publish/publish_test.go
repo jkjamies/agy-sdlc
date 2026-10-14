@@ -174,15 +174,16 @@ func change(remote, parent string, patch []byte, newBranch bool) Change {
 }
 
 var (
-	bot   = Bot{Login: "agy-sdlc-test[bot]", ID: 123}
-	token = githubapp.Token{Value: "ghs_test"}
+	bot   = Account{Login: "agy-sdlc-test[bot]", ID: 123}
+	owner = Account{Login: "jkjamies", ID: 69278911}
+	token = "ghu_test"
 	ctx   = context.Background()
 )
 
-func TestPushCreatesTheBranchAsTheBot(t *testing.T) {
+func TestPushCreatesTheBranchWithTheBotAsAuthor(t *testing.T) {
 	remote, work, base := origin(t)
 	patch := patchFrom(t, work, base, map[string]string{"site.txt": "hi\nhello\n", "notes.md": "x\n"})
-	got, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir())
+	got, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,8 +193,9 @@ func TestPushCreatesTheBranchAsTheBot(t *testing.T) {
 	if strings.Join(got.Files, ",") != "notes.md,site.txt" {
 		t.Fatalf("files = %v", got.Files)
 	}
-	author := git(t, t.TempDir(), "--git-dir="+remote, "log", "-1", "--format=%an <%ae>|%cn|%P", "agy/KW-1")
-	if want := "agy-sdlc-test[bot] <123+agy-sdlc-test[bot]@users.noreply.github.com>|agy-sdlc-test[bot]|" + base; author != want {
+	// The agent's work is plain to see: the bot wrote it, the owner committed it.
+	author := git(t, t.TempDir(), "--git-dir="+remote, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%P", "agy/KW-1")
+	if want := "agy-sdlc-test[bot] <123+agy-sdlc-test[bot]@users.noreply.github.com>|jkjamies <69278911+jkjamies@users.noreply.github.com>|" + base; author != want {
 		t.Fatalf("commit = %q, want %q", author, want)
 	}
 }
@@ -201,7 +203,7 @@ func TestPushCreatesTheBranchAsTheBot(t *testing.T) {
 func TestPushRefusesProtectedPaths(t *testing.T) {
 	remote, work, base := origin(t)
 	patch := patchFrom(t, work, base, map[string]string{".github/workflows/evil.yml": "on: push\n"})
-	_, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir())
+	_, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), ".github/workflows/evil.yml") {
 		t.Fatalf("err = %v", err)
 	}
@@ -214,7 +216,7 @@ func TestPushRefusesCredentials(t *testing.T) {
 	remote, work, base := origin(t)
 	leaked := "ghs_" + strings.Repeat("Ab1", 12)
 	patch := patchFrom(t, work, base, map[string]string{"src/config.ts": "export const token = '" + leaked + "'\n"})
-	_, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir())
+	_, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "src/config.ts (GitHub token)") {
 		t.Fatalf("err = %v", err)
 	}
@@ -229,19 +231,19 @@ func TestPushRefusesCredentials(t *testing.T) {
 func TestPushNeverOverwritesABranch(t *testing.T) {
 	remote, work, base := origin(t)
 	patch := patchFrom(t, work, base, map[string]string{"notes.md": "x\n"})
-	first, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir())
+	first, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Creating the branch again fails, even with a different commit.
 	again := change(remote, base, patch, true)
 	again.Message = "a different commit"
-	if _, err := Push(ctx, token, bot, again, t.TempDir()); err == nil || !strings.Contains(err.Error(), "already exist") {
+	if _, err := Push(ctx, token, bot, owner, again, t.TempDir()); err == nil || !strings.Contains(err.Error(), "already exist") {
 		t.Fatalf("err = %v; a second create must fail, not overwrite", err)
 	}
 	// A fix round made against an older commit than the branch tip fails too.
 	stale := change(remote, base, patchFrom(t, work, base, map[string]string{"other.md": "y\n"}), false)
-	if _, err := Push(ctx, token, bot, stale, t.TempDir()); err == nil || !strings.Contains(err.Error(), "moved past") {
+	if _, err := Push(ctx, token, bot, owner, stale, t.TempDir()); err == nil || !strings.Contains(err.Error(), "moved past") {
 		t.Fatalf("err = %v; a stale fix round must fail", err)
 	}
 	if tip := git(t, t.TempDir(), "--git-dir="+remote, "rev-parse", "agy/KW-1"); tip != first.SHA {
@@ -256,7 +258,7 @@ func TestTheLeaseHoldsWhereAPlainPushWouldNot(t *testing.T) {
 		remote, work, base := origin(t)
 		git(t, work, "push", "-q", "origin", base+":refs/heads/agy/KW-1")
 		patch := patchFrom(t, work, base, map[string]string{"notes.md": "x\n"})
-		if _, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir()); err == nil {
+		if _, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir()); err == nil {
 			t.Fatal("created a branch that already existed")
 		}
 		if tip := git(t, t.TempDir(), "--git-dir="+remote, "rev-parse", "agy/KW-1"); tip != base {
@@ -274,7 +276,7 @@ func TestTheLeaseHoldsWhereAPlainPushWouldNot(t *testing.T) {
 		c := git(t, work, "rev-parse", "HEAD")
 		git(t, work, "push", "-q", "origin", c+":refs/heads/other", base+":refs/heads/agy/KW-1")
 		fix := change(remote, c, patchFrom(t, work, c, map[string]string{"notes.md": "x\n"}), false)
-		if _, err := Push(ctx, token, bot, fix, t.TempDir()); err == nil || !strings.Contains(err.Error(), "moved past") {
+		if _, err := Push(ctx, token, bot, owner, fix, t.TempDir()); err == nil || !strings.Contains(err.Error(), "moved past") {
 			t.Fatalf("err = %v; a fix round must not land on a branch that isn't at its parent", err)
 		}
 		if tip := git(t, t.TempDir(), "--git-dir="+remote, "rev-parse", "agy/KW-1"); tip != base {
@@ -286,7 +288,7 @@ func TestTheLeaseHoldsWhereAPlainPushWouldNot(t *testing.T) {
 func TestPushAdoptsItsOwnEarlierPush(t *testing.T) {
 	remote, work, base := origin(t)
 	patch := patchFrom(t, work, base, map[string]string{"notes.md": "x\n"})
-	first, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir())
+	first, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +296,7 @@ func TestPushAdoptsItsOwnEarlierPush(t *testing.T) {
 	// Commit times have one-second resolution; a later second makes a
 	// different commit, so the push itself fails and adoption has to happen.
 	time.Sleep(1100 * time.Millisecond)
-	again, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir())
+	again, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir())
 	if err != nil || !again.Adopted || again.SHA != first.SHA {
 		t.Fatalf("second Push() = %+v, %v; want the first commit adopted", again, err)
 	}
@@ -311,7 +313,7 @@ func TestPushRefusesSymlinks(t *testing.T) {
 	patch := []byte(git(t, work, "diff", "--cached", "--binary", base) + "\n")
 	git(t, work, "reset", "-q", "--hard", base)
 	git(t, work, "clean", "-qfdx")
-	_, err := Push(ctx, token, bot, change(remote, base, patch, true), t.TempDir())
+	_, err := Push(ctx, token, bot, owner, change(remote, base, patch, true), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "symlinks") || !strings.Contains(err.Error(), ".claude") {
 		t.Fatalf("err = %v", err)
 	}
@@ -319,13 +321,13 @@ func TestPushRefusesSymlinks(t *testing.T) {
 
 func TestFixRoundFastForwardsTheBranch(t *testing.T) {
 	remote, work, base := origin(t)
-	first, err := Push(ctx, token, bot, change(remote, base, patchFrom(t, work, base, map[string]string{"notes.md": "x\n"}), true), t.TempDir())
+	first, err := Push(ctx, token, bot, owner, change(remote, base, patchFrom(t, work, base, map[string]string{"notes.md": "x\n"}), true), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	fix := change(remote, first.SHA, patchFrom(t, work, first.SHA, map[string]string{"notes.md": "x\nfixed\n"}), false)
 	fix.Message = "KW-1: address review on #7, round 1\n\nAgy-Task: KW-1\nAgy-Round: 1\n"
-	second, err := Push(ctx, token, bot, fix, t.TempDir())
+	second, err := Push(ctx, token, bot, owner, fix, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +350,7 @@ func TestPushValidatesItsInput(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := change(remote, base, []byte("x"), true)
 			mutate(&c)
-			if _, err := Push(ctx, token, bot, c, t.TempDir()); err == nil {
+			if _, err := Push(ctx, token, bot, owner, c, t.TempDir()); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
@@ -398,7 +400,7 @@ func TestReplyAndEscalate(t *testing.T) {
 	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Escalate(ctx, api, readyFrom(api), "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
+	if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
 		t.Fatal(err)
 	}
 	want := "POST /repos/o/r/pulls/7/comments/99/replies,POST /repos/o/r/issues/7/labels,POST /repos/o/r/issues/7/assignees," +
@@ -406,37 +408,24 @@ func TestReplyAndEscalate(t *testing.T) {
 	if strings.Join(api.calls, ",") != want {
 		t.Fatalf("calls = %v", api.calls)
 	}
-	if api.bodies[0]["body"] != "Fixed in abc123." {
+	if api.bodies[0]["body"] != "Fixed in abc123.\n\n"+AgentMarker+"\n" {
 		t.Fatalf("reply = %v", api.bodies[0])
 	}
 }
 
-// readyFrom readies drafts through g.
-func readyFrom(g GraphQL) Readier { return func() (GraphQL, error) { return g, nil } }
-
 func TestEscalateReadiesTheDraftItOpened(t *testing.T) {
 	for name, c := range map[string]struct {
-		api     fakeAPI
-		noToken bool // the readying token can't be minted
-		ready   bool // it is taken out of draft
-		note    bool // the comment says it may still be a draft
+		api   fakeAPI
+		ready bool // it is taken out of draft
+		note  bool // the comment says it may still be a draft
 	}{
 		"the draft it opened":           {api: fakeAPI{draft: true}, ready: true},
 		"a draft that was ready before": {api: fakeAPI{draft: true, readied: true}},
 		"a pull request that is ready":  {api: fakeAPI{}},
 		"a draft that won't go ready":   {api: fakeAPI{draft: true, failReady: true}, ready: true, note: true},
-		"no token to ready it with":     {api: fakeAPI{draft: true}, noToken: true, note: true},
 	} {
 		api := c.api
-		minted := false
-		ready := func() (GraphQL, error) {
-			minted = true
-			if c.noToken {
-				return nil, errors.New("GitHub API 422: the installation can't grant contents")
-			}
-			return &api, nil
-		}
-		if err := Escalate(ctx, &api, ready, "o", "r", 7, "needs-human", "jkjamies", "why\n"); err != nil {
+		if err := Escalate(ctx, &api, "o", "r", 7, "needs-human", "jkjamies", "why\n"); err != nil {
 			t.Fatalf("%s: %v; a draft that can't be readied mustn't hold the handoff back", name, err)
 		}
 		calls := strings.Join(api.calls, ",")
@@ -449,11 +438,6 @@ func TestEscalateReadiesTheDraftItOpened(t *testing.T) {
 		comment := api.bodies[len(api.bodies)-1]["body"].(string)
 		if strings.Contains(comment, notReadied) != c.note {
 			t.Errorf("%s: comment = %q", name, comment)
-		}
-		// The readying token, with Contents write, is minted only for a
-		// draft to ready.
-		if wantMint := c.ready || c.noToken; minted != wantMint {
-			t.Errorf("%s: readying token minted = %v, want %v", name, minted, wantMint)
 		}
 	}
 }
@@ -475,7 +459,7 @@ func (f *failingAPI) Do(ctx context.Context, method, path string, body, out any)
 func TestEscalateCommentsOnlyAfterTheLabelAndAssignee(t *testing.T) {
 	for _, fail := range []string{"/labels", "/assignees"} {
 		api := &failingAPI{fail: fail}
-		if err := Escalate(ctx, api, readyFrom(api), "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
+		if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
 			t.Fatalf("%s failing: Escalate succeeded", fail)
 		}
 		for _, c := range api.calls {
@@ -583,7 +567,7 @@ func TestMarkReady(t *testing.T) {
 func TestTheAskIsTheOneFixedCommand(t *testing.T) {
 	head := strings.Repeat("cd", 20)
 	ask := AskCodeRabbit(head)
-	if ask != "@coderabbitai review\n\n<!-- agy-sdlc:review-asked "+head+" -->\n" {
+	if ask != "@coderabbitai review\n\n<!-- agy-sdlc:review-asked "+head+" -->\n"+AgentMarker+"\n" {
 		t.Fatalf("AskCodeRabbit() = %q", ask)
 	}
 	if AskMarker("x --> @evil") != "<!-- agy-sdlc:review-asked unknown -->" || AskMarker(head) == ReadyMarker(head) {

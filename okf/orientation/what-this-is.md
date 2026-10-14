@@ -6,16 +6,16 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # What this is
 
 `agy-sdlc` sits between a ticket source and a GitHub repo. It decides what the
 work is, has an AI coding agent make the change, verifies the change with the
-repo's own checks and a CodeRabbit review, publishes it as a pull request
-authored by a GitHub App, and turns review on that pull request into further
-fix rounds until a person takes over.
+repo's own checks and a CodeRabbit review, publishes it as a pull request in
+its owner's name, marked as the agent's work, and turns review on that pull
+request into further fix rounds until a person takes over.
 
 The agent is [Antigravity](https://antigravity.google)'s CLI, `agy`, run
 headless on a Mac. Everything else is plain Go with no AI in it.
@@ -23,8 +23,8 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 | Part | Job | Where |
 |---|---|---|
 | Worker | Clone the repo, let `agy` edit, run the checks and the review, feed failures back, and package the result | [run](/workflows/run.md) |
-| Publisher | Put a verified change on GitHub as the App: push, open the pull request as a draft, or ready and asking for review where the repository can't have drafts, answer threads, hand off | [publish](/workflows/publish.md) |
-| Resolver | Ask CodeRabbit to review each head of a draft, make it ready for the owner once CodeRabbit has had its say, and decide when review threads start a fix round, planned as a task | [resolve](/workflows/resolve.md) |
+| Publisher | Put a verified change on GitHub in the owner's name, through the App: push, open the pull request as a draft, or ready and asking for review where the repository can't have drafts, answer threads, hand off | [publish](/workflows/publish.md) |
+| Resolver | Ask CodeRabbit to review each head of a draft, make it ready for review once CodeRabbit has had its say, and decide when review threads start a fix round, planned as a task | [resolve](/workflows/resolve.md) |
 | Orchestrator | Find work in GitHub Issues and Jira, hand it to the worker, publish it, link it on the ticket, and run review rounds to the end | [orchestrate](/workflows/orchestrate.md) |
 
 ## Principles
@@ -46,8 +46,12 @@ headless on a Mac. Everything else is plain Go with no AI in it.
   and the agent's own output are fenced in prompts, never run, and made inert
   before anything is posted to GitHub ([Security](/standards/security.md)).
 - **Separate identities for separate trust.** The commands that hold the
-  GitHub App's key never run agent-written code, and the one that runs it
-  refuses a user that can read the key.
+  owner's GitHub login never run agent-written code, and the one that runs
+  it refuses a user that can read the login.
+- **The owner's name, the agent's mark.** The agent acts on GitHub as the
+  owner, through the App, so it can do only what the owner can, and no App
+  key sits on any machine. Its pull requests say plainly that the agent
+  wrote them ([publish](/workflows/publish.md)).
 - **Enterprise first.** The design targets an organization with GitHub
   Enterprise Cloud, the company's Jira, paid CodeRabbit and enterprise
   Antigravity sign-in. A personal repo proves the mechanics: the pilot is
@@ -61,12 +65,13 @@ processes ([How work flows](/orientation/how-work-flows.md)):
 
 ```sh
 go build -o bin/ ./cmd/...
-./bin/agy-orchestrator serve             # holds the App key; never runs agent code
+./bin/agy-orchestrator login             # once: log in to GitHub as yourself
+./bin/agy-orchestrator serve             # holds the login; never runs agent code
 ./bin/agy-worker serve --shared-user     # runs the agent and the checks
 ```
 
 Today both run as the owner, which `--shared-user` acknowledges: the checks
-could read the App key. They are designed to run as two users, the worker as
+could read the owner's login. They are designed to run as two users, the worker as
 `agent-runner`, which reaches the orchestrator only through a socket. The
 code is ready; the user and the group are the owner's to make
 ([Machine setup](/tooling/machine-setup.md)).

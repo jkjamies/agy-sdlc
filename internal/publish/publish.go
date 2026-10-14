@@ -1,9 +1,9 @@
-// Package publish moves a verified change onto GitHub as the App's bot user.
-// It never touches the agent's checkout: it fetches the parent commit into a
-// fresh directory, applies the patch, checks protected paths and credentials
-// again, and pushes one commit. A push never overwrites anything: a new branch
-// must not exist yet, and a fix round lands only while the branch still points
-// at the commit the agent worked from.
+// Package publish moves a verified change onto GitHub in its owner's name,
+// marked as the agent's work. It never touches the agent's checkout: it
+// fetches the parent commit into a fresh directory, applies the patch, checks
+// protected paths and credentials again, and pushes one commit. A push never
+// overwrites anything: a new branch must not exist yet, and a fix round lands
+// only while the branch still points at the commit the agent worked from.
 package publish
 
 import (
@@ -37,36 +37,40 @@ type Writer interface {
 	GraphQL
 }
 
-// Readier mints the client that takes a pull request out of draft. GitHub
-// requires Contents write for that, so it is minted only for a draft that
-// needs readying, and a step that can't mint it still does the rest.
-type Readier func() (GraphQL, error)
-
-// Bot is the App's bot user, used as the commit author.
-type Bot struct {
-	Login string // e.g. "agy-sdlc-jkjamies[bot]"
+// Account is a GitHub account a commit names: the owner, or the App's bot
+// user.
+type Account struct {
+	Login string // such as "jkjamies", or "agy-sdlc[bot]" for the App's bot
 	ID    int64
 }
 
-// Email is GitHub's noreply address for the bot, which links commits to it.
-func (b Bot) Email() string { return fmt.Sprintf("%d+%s@users.noreply.github.com", b.ID, b.Login) }
+// Email is GitHub's noreply address for the account, which links a commit
+// to it without showing anyone's own address.
+func (a Account) Email() string { return fmt.Sprintf("%d+%s@users.noreply.github.com", a.ID, a.Login) }
 
-// BotFor looks up the App's slug and its bot user's ID.
-func BotFor(ctx context.Context, asApp, anyAuth API) (Bot, error) {
-	var app struct {
-		Slug string `json:"slug"`
+// BotFor finds the bot account of the App the client's login came
+// through. A user's token lists only that App's installations, so the
+// first names it.
+func BotFor(ctx context.Context, api API) (Account, error) {
+	var inst struct {
+		Installations []struct {
+			AppSlug string `json:"app_slug"`
+		} `json:"installations"`
 	}
-	if err := asApp.Do(ctx, "GET", "/app", nil, &app); err != nil {
-		return Bot{}, fmt.Errorf("read the App: %w", err)
+	if err := api.Do(ctx, "GET", "/user/installations?per_page=1", nil, &inst); err != nil {
+		return Account{}, fmt.Errorf("find the App's installation: %w", err)
 	}
-	login := app.Slug + "[bot]"
+	if len(inst.Installations) == 0 || inst.Installations[0].AppSlug == "" {
+		return Account{}, errors.New("the App isn't installed anywhere this login can see")
+	}
+	login := inst.Installations[0].AppSlug + "[bot]"
 	var user struct {
 		ID int64 `json:"id"`
 	}
-	if err := anyAuth.Do(ctx, "GET", "/users/"+url.PathEscape(login), nil, &user); err != nil {
-		return Bot{}, fmt.Errorf("read the App's bot user: %w", err)
+	if err := api.Do(ctx, "GET", "/users/"+url.PathEscape(login), nil, &user); err != nil {
+		return Account{}, fmt.Errorf("read the App's bot account: %w", err)
 	}
-	return Bot{Login: login, ID: user.ID}, nil
+	return Account{Login: login, ID: user.ID}, nil
 }
 
 // BranchPrefix starts every branch the framework pushes.
@@ -119,9 +123,9 @@ type Pushed struct {
 }
 
 // Push applies the change to a fresh clone of its parent commit and pushes it
-// as one commit by the bot. dir must be an empty scratch directory. token must
-// be an installation token for Owner/Repo with contents write access.
-func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir string) (Pushed, error) {
+// as one commit, naming author and committer. dir must be an empty scratch
+// directory. token acts as the owner, who must be able to push to Owner/Repo.
+func Push(ctx context.Context, token string, author, committer Account, ch Change, dir string) (Pushed, error) {
 	switch {
 	case !validBranch(ch.Branch):
 		return Pushed{}, fmt.Errorf("branch %q is not an %s work branch", ch.Branch, BranchPrefix)
@@ -132,7 +136,7 @@ func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir st
 	case ch.Protected == nil:
 		return Pushed{}, errors.New("no protected-path check")
 	}
-	g := gitRunner{dir: dir, token: token.Value}
+	g := gitRunner{dir: dir, token: token}
 	remote := ch.Remote
 	if remote == "" {
 		remote = fmt.Sprintf("https://github.com/%s/%s.git", ch.Owner, ch.Repo)
@@ -186,11 +190,11 @@ func Push(ctx context.Context, token githubapp.Token, bot Bot, ch Change, dir st
 	} else if len(found) > 0 {
 		return Pushed{}, fmt.Errorf("refusing to publish what looks like a credential: %s", strings.Join(found, "; "))
 	}
-	author := []string{
-		"GIT_AUTHOR_NAME=" + bot.Login, "GIT_AUTHOR_EMAIL=" + bot.Email(),
-		"GIT_COMMITTER_NAME=" + bot.Login, "GIT_COMMITTER_EMAIL=" + bot.Email(),
+	names := []string{
+		"GIT_AUTHOR_NAME=" + author.Login, "GIT_AUTHOR_EMAIL=" + author.Email(),
+		"GIT_COMMITTER_NAME=" + committer.Login, "GIT_COMMITTER_EMAIL=" + committer.Email(),
 	}
-	if _, err := g.run(ctx, author, "commit", "--quiet", "--no-verify", "-m", ch.Message); err != nil {
+	if _, err := g.run(ctx, names, "commit", "--quiet", "--no-verify", "-m", ch.Message); err != nil {
 		return Pushed{}, err
 	}
 	sha, err := g.run(ctx, nil, "rev-parse", "HEAD")
@@ -312,9 +316,9 @@ const draftQuery = `query($owner:String!,$repo:String!,$number:Int!){
 }`
 
 // readyFirstDraft takes a pull request out of draft if it is still the
-// draft it opened as, through a client from ready. One that has been ready
-// before is a draft by someone's choice, and stays one.
-func readyFirstDraft(ctx context.Context, api GraphQL, ready Readier, owner, repo string, number int) error {
+// draft it opened as. One that has been ready before is a draft by
+// someone's choice, and stays one.
+func readyFirstDraft(ctx context.Context, api GraphQL, owner, repo string, number int) error {
 	var out struct {
 		Repository struct {
 			PullRequest *struct {
@@ -337,11 +341,7 @@ func readyFirstDraft(ctx context.Context, api GraphQL, ready Readier, owner, rep
 	case !pr.IsDraft || len(pr.Readied.Nodes) > 0:
 		return nil
 	}
-	g, err := ready()
-	if err != nil {
-		return err
-	}
-	return MarkReady(ctx, g, pr.ID)
+	return MarkReady(ctx, api, pr.ID)
 }
 
 // Comment posts a comment on a pull request or issue. The caller defuses
@@ -354,10 +354,36 @@ func Comment(ctx context.Context, api API, owner, repo string, number int, body 
 	return nil
 }
 
-// RequestReview asks people to review a pull request.
+// AgentLabel marks every pull request the agent opens, so a list of them
+// can be filtered for its work.
+const AgentLabel = "agent-authored"
+
+// AddLabel puts label on an issue or pull request. GitHub creates the label
+// if the repository doesn't have it yet.
+func AddLabel(ctx context.Context, api API, owner, repo string, number int, label string) error {
+	path := fmt.Sprintf("/repos/%s/%s/issues/%d/labels", owner, repo, number)
+	if err := api.Do(ctx, "POST", path, map[string]any{"labels": []string{label}}, nil); err != nil {
+		return fmt.Errorf("add label %s to #%d: %w", label, number, err)
+	}
+	return nil
+}
+
+// RequestReview asks people and teams to review a pull request. A reviewer
+// written org/team is a team. With none to ask, it does nothing.
 func RequestReview(ctx context.Context, api API, owner, repo string, number int, reviewers []string) error {
+	users, teams := []string{}, []string{}
+	for _, r := range reviewers {
+		if _, team, ok := strings.Cut(r, "/"); ok {
+			teams = append(teams, team)
+		} else if r != "" {
+			users = append(users, r)
+		}
+	}
+	if len(users)+len(teams) == 0 {
+		return nil
+	}
 	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/requested_reviewers", owner, repo, number)
-	if err := api.Do(ctx, "POST", path, map[string]any{"reviewers": reviewers}, nil); err != nil {
+	if err := api.Do(ctx, "POST", path, map[string]any{"reviewers": users, "team_reviewers": teams}, nil); err != nil {
 		return fmt.Errorf("request review on #%d: %w", number, err)
 	}
 	return nil
@@ -397,7 +423,7 @@ func Reply(ctx context.Context, api API, owner, repo string, number int, comment
 // posted twice. So the comment comes last, only once the label and the
 // assignee are on, and a retry after a failure can't post it again. A draft
 // that can't be readied doesn't hold the handoff back: the comment says so.
-func Escalate(ctx context.Context, api Writer, ready Readier, owner, repo string, number int, label, assignee, why string) error {
+func Escalate(ctx context.Context, api Writer, owner, repo string, number int, label, assignee, why string) error {
 	base := fmt.Sprintf("/repos/%s/%s/issues/%d", owner, repo, number)
 	if err := api.Do(ctx, "POST", base+"/labels", map[string]any{"labels": []string{label}}, nil); err != nil {
 		return fmt.Errorf("add label %s: %w", label, err)
@@ -407,7 +433,7 @@ func Escalate(ctx context.Context, api Writer, ready Readier, owner, repo string
 			return fmt.Errorf("assign %s: %w", assignee, err)
 		}
 	}
-	if err := readyFirstDraft(ctx, api, ready, owner, repo, number); err != nil {
+	if err := readyFirstDraft(ctx, api, owner, repo, number); err != nil {
 		why += "\n" + notReadied + "\n"
 	}
 	if err := api.Do(ctx, "POST", base+"/comments", map[string]any{"body": why}, nil); err != nil {

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T16:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # resolve
@@ -20,14 +20,15 @@ agy-worker publish --task <state>/tasks/<repo>-pr<N>-r<seq>.json   # as the publ
 
 `resolve` plans one fix round; it never runs the agent. The
 [orchestrator](/workflows/orchestrate.md) plans rounds the same way, through
-[flow](/modules/flow.md), and queues them for the worker. It needs the App's key
-to read the pull request and to hand it off, and the agent must run as a user
-that can't read that key. So the round itself is the two commands after it.
+[flow](/modules/flow.md), and queues them for the worker. It needs the
+owner's GitHub login to read the pull request and to hand it off, and the
+agent must run as a user that can't read that login. So the round itself is
+the two commands after it.
 
 ## What it does
 
 1. **Locks the pull request.** One resolver at a time per pull request.
-2. **Reads the pull request** with a read-only token, using one GraphQL query
+2. **Reads the pull request** as the owner, using one GraphQL query
    ([resolve package](/modules/resolve.md)): the labels, when the cap label
    was last added, whether it has been ready for review before, the reviews,
    the commits, the recent comments and the review threads. It records when
@@ -51,8 +52,11 @@ that can't read that key. So the round itself is the two commands after it.
 
 ## The decision
 
-**Which pull requests:** open, opened by the App's bot, from a branch in the
-same repo, on an `agy/` branch. Anything else is left alone.
+**Which pull requests:** open, from a branch in the same repo, on an `agy/`
+branch, and opened by the agent: by the owner's account, with the agent's
+marker in the description ([publish](/workflows/publish.md)). Anything else
+is left alone, the owner's own pull requests and any the App's bot opened
+before the agent acted as the owner among them.
 
 **When it waits:** while the cap label is on and the owner hasn't reviewed
 since it was added, nothing runs. "Run nothing more on it" means exactly that.
@@ -73,15 +77,16 @@ review it until then:
   A summary that doesn't name the head, as while a review is in progress or
   after one failed, is no review. Nor is the commit range in its
   rate-limit notice, which names the commits it would have reviewed.
-- **Asked:** CodeRabbit skips pull requests opened by bots ("Bot user
-  detected") unless asked, and no setting changes that. So for each head of
-  the agent's draft the App asks once, with the fixed comment
-  `@coderabbitai review`, tagged with the head, and waits for that review.
-  It records the request in its own state too, so it holds once the
-  comment is no longer among the recent ones. A skip from before it asked
-  is no review. Whether CodeRabbit takes the request from a bot is
-  untested; if it doesn't, the draft goes ready when the wait runs out.
-  Only drafts are asked about: once a pull request is ready, the owner has
+- **Asked:** by default CodeRabbit doesn't review a draft unless asked. So
+  for each head of the agent's draft the agent asks once, in the owner's
+  name, with the fixed comment `@coderabbitai review`, tagged with the head,
+  and waits for that review. It records the request in its own state too,
+  so it holds once the comment is no longer among the recent ones. A skip
+  from before it asked is no review. CodeRabbit didn't act on the request
+  when the App's bot made it, live on KodalityWasm #54, which is why the
+  agent acts as the owner; that it acts on the owner's is yet to be seen
+  live. If it doesn't, the draft goes ready when the wait runs out. Only
+  drafts are asked about: once a pull request is ready, its reviewers have
   it, and fix rounds on it aren't.
 - **No review in time:** rate-limited, skipped, or nothing about the head,
   for 30 minutes from the later of when the resolver first saw the head and
@@ -92,7 +97,9 @@ review it until then:
   though fix rounds still run on it.
 - **Going ready:**
   1. checks the note that says why for credentials, before writing anything;
-  2. asks the owner to review;
+  2. asks the repo config's `reviewers`, if it names any. GitHub won't ask
+     the owner to review a pull request in their own name, so the owner
+     hears through a notification ([orchestrate](/workflows/orchestrate.md));
   3. posts the note, tagged with the head;
   4. marks it ready, last.
 
@@ -119,11 +126,18 @@ is the CLI's, before every push; threads on GitHub come with a paid plan.
 thread, it is unresolved, and the agent doesn't have the last word.
 - Before the agent replies, every comment from those reviewers is something
   to do.
-- After it replies, only a follow-up from the owner reopens the thread. The
-  agent's replies, and its handoff and ready notes, count only from its bot
-  account: a user can take the bot's bare name.
+- After it replies, only a follow-up from the owner reopens the thread.
   CodeRabbit acknowledges fixes by default; if that counted, every
   acknowledgement would buy another round.
+- **The agent's own words** are the owner's comments that carry the agent's
+  marker: its replies, and its asks, handoffs and ready notes. Anyone can
+  type the marker, but only the owner's account posts as the owner, so
+  nobody else passes for the agent, and the owner's own comments, without
+  the marker, are the owner's review.
+- **The agent's replies aren't the owner's review.** GitHub files each reply
+  in a thread as a review by its author, the owner. A review made only of
+  marked replies is the agent's, so it neither restarts the round count nor
+  lifts the label.
 - Comments from anyone else are ignored.
 
 **The cap:** rounds are the commits with an `Agy-Round:` trailer, counted by
@@ -144,7 +158,7 @@ author date, which survives a rebase, unlike the commit date.
   handoff cut short, such as by a comment that failed, is finished on the
   next pass, as long as it still applies: the pull request is open and
   labeled, the owner hasn't reviewed since the label went on, and no
-  handoff comment from the bot has gone up since. Otherwise its record is
+  handoff comment from the agent has gone up since. Otherwise its record is
   dropped and the resolver decides afresh, so it never posts twice.
 - **A draft** the agent opened goes ready for review with it.
 - **Other triggers:**
@@ -158,12 +172,16 @@ author date, which survives a rebase, unlike the commit date.
 
 ## Configuration
 
-From the App config ([CLI](/modules/cli.md)):
-- `owner`, whose threads count and whose review restarts the count;
+From the App config ([app](/modules/app.md)):
+- `owner`, whom the agent acts as, whose threads count and whose review
+  restarts the count;
 - `review_bots`, such as `coderabbitai[bot]`, whose threads count, and
   CodeRabbit among them the reviewer a draft waits for;
 - `max_rounds`, 3 by default and between 1 and 10;
 - `cap_label`, `needs-human` by default.
+
+From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
+who are asked when a draft goes ready.
 
 The resolver never resolves threads. Reviewers do, which also satisfies
 branch protection that requires resolved conversations.

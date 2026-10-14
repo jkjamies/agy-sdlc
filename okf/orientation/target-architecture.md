@@ -6,7 +6,7 @@ tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:50:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 ---
 
 # Target architecture
@@ -62,7 +62,7 @@ Schedule      ─┘                          │      ▲                    �
     ([Machine setup](/tooling/machine-setup.md)).
 - **Publisher.** [publish](/workflows/publish.md) and
   [resolve](/workflows/resolve.md) run on the orchestrator's side, where the
-  App's key lives in Secret Manager.
+  owner's GitHub login, which renews itself, lives in Secret Manager.
 
 *Why the orchestrator decides and the worker only executes:* the inner loop
 of edit, check, review and fix is deterministic code, so it behaves the same
