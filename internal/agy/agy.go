@@ -37,9 +37,17 @@ type Envelope struct {
 	DurationSeconds  float64         `json:"duration_seconds"`
 	NumTurns         int             `json:"num_turns"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
-	Usage            struct {
-		TotalTokens int64 `json:"total_tokens"`
-	} `json:"usage"`
+	// Usage is nil when agy reported none. The task's token budget needs it,
+	// so a run without it isn't trusted.
+	Usage *Usage `json:"usage"`
+}
+
+// Usage is what a run used, as agy reports it. TotalTokens is input plus
+// output; cache reads, which can be many times that, are reported apart and
+// not in it.
+type Usage struct {
+	TotalTokens     int64 `json:"total_tokens"`
+	CacheReadTokens int64 `json:"cache_read_tokens"`
 }
 
 // Report is the structured output the brief's schema asks the agent for.
@@ -129,6 +137,9 @@ func (r Run) Problem() string {
 		return "agy returned no structured output"
 	case r.Report.Outcome != "done" && r.Report.Outcome != "blocked":
 		return fmt.Sprintf("agy report has outcome %q", r.Report.Outcome)
+	case r.Envelope.Usage == nil:
+		// Without it the task's token budget couldn't be kept.
+		return "agy reported no token usage"
 	}
 	return ""
 }
