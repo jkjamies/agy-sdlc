@@ -10,6 +10,8 @@
   - Logging in and renewing take only the App's public client ID, so no
     App secret ships with the tool.
   - Renewals take a lock, so two processes never spend one refresh token.
+  - The login refuses a GitHub address that isn't https, except on the
+    loopback.
   - It is the first step of acting on GitHub as the owner rather than as
     the App. Live on KodalityWasm #54, CodeRabbit didn't act on a review
     request from the App's bot, and one App's key on every user's machine

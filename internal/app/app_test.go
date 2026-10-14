@@ -125,3 +125,33 @@ func TestATildeInTheConfigIsItsOwnersHome(t *testing.T) {
 		t.Fatalf("expandFor() = %q", got)
 	}
 }
+
+func TestALoginSendsNothingInTheClear(t *testing.T) {
+	dir := t.TempDir()
+	write := func(cfg string) string {
+		p := filepath.Join(dir, "github-app.json")
+		if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, cfg := range []string{
+		`{"client_id": "Iv23li"}`,
+		`{"client_id": "Iv23li", "web": "https://github.com", "api": "https://api.github.com"}`,
+		`{"client_id": "Iv23li", "web": "http://127.0.0.1:8080", "api": "http://localhost:8080"}`,
+	} {
+		if _, err := LoginApp(write(cfg)); err != nil {
+			t.Errorf("LoginApp(%s) = %v", cfg, err)
+		}
+	}
+	for _, cfg := range []string{
+		`{"client_id": "Iv23li", "web": "http://github.example.com"}`,
+		`{"client_id": "Iv23li", "api": "http://10.0.0.5"}`,
+		`{"client_id": "Iv23li", "web": "github.com"}`,
+		`{"web": "https://github.com"}`,
+	} {
+		if _, err := LoginApp(write(cfg)); err == nil {
+			t.Errorf("LoginApp(%s) accepted it", cfg)
+		}
+	}
+}

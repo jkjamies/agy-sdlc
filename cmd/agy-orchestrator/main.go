@@ -771,8 +771,14 @@ func whoamiCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	fmt.Printf("Logged in to GitHub as %s. The token renews by %s; the login lasts until %s.\n",
-		printable(login), t.AccessExpires.Local().Format("2006-01-02 15:04"), t.RefreshExpires.Local().Format("2006-01-02"))
+	renews, lasts := "doesn't expire", "doesn't expire"
+	if !t.AccessExpires.IsZero() {
+		renews = "renews by " + t.AccessExpires.Local().Format("2006-01-02 15:04")
+	}
+	if !t.RefreshExpires.IsZero() {
+		lasts = "lasts until " + t.RefreshExpires.Local().Format("2006-01-02")
+	}
+	fmt.Printf("Logged in to GitHub as %s. The token %s; the login %s.\n", printable(login), renews, lasts)
 	return 0, nil
 }
 
