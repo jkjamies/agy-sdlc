@@ -175,6 +175,23 @@ func TicketNote(lead, reason string) string {
 	return b.String()
 }
 
+// PlanNote is a comment that quotes a plan whole, as a code block, after a
+// lead line. ok is false when the plan can't be shown as it is: it is over
+// MaxPlan bytes, or looks like it holds a credential. A request for approval
+// must show exactly the plan the agent gets, so a caller drops a plan it
+// can't show rather than ask for approval of part of one.
+func PlanNote(lead, plan string) (note string, ok bool) {
+	if len(plan) > MaxPlan || len(secretscan.Found(plan)) > 0 {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(defuse(oneLine(lead)) + "\n\n")
+	if strings.TrimSpace(plan) != "" {
+		b.WriteString(codeBlock(plan))
+	}
+	return b.String(), true
+}
+
 // Quoted text is clipped so that every comment stays far inside GitHub's
 // and Jira's limits, about 65,000 and 32,000 characters. A comment that
 // can't be posted would otherwise stall whatever waits on it.
@@ -182,6 +199,9 @@ const (
 	maxQuote         = 4000
 	maxNote          = 1500 // per thread in a handoff, which can list 30
 	maxThreadsListed = 30
+	// MaxPlan is the longest plan a note quotes whole. Defusing at most
+	// doubles a plan's characters, which still fits both limits.
+	MaxPlan = 8000
 )
 
 func clipQuote(s string) string { return clipTo(s, maxQuote) }

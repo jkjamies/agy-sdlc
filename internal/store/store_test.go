@@ -3,8 +3,10 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
@@ -65,5 +67,17 @@ func TestOneBadFileDoesntHideTheRest(t *testing.T) {
 	got, err := d.List()
 	if err == nil || len(got) != 1 || got[0].ID != "KW-1" {
 		t.Fatalf("List() = %+v, %v", got, err)
+	}
+}
+
+func TestReasonsAreBounded(t *testing.T) {
+	var r Record
+	// An error can quote whatever a server sent; a record must stay small.
+	r.Move(Waiting, "triage failed: "+strings.Repeat("é", 4<<20), at(1))
+	if len(r.Reason) > maxWhy+len("…") || len(r.History[0].Why) > maxWhy+len("…") || !utf8.ValidString(r.Reason) {
+		t.Fatalf("reason is %d bytes; at most %d", len(r.Reason), maxWhy)
+	}
+	if !strings.HasPrefix(r.Reason, "triage failed: ") {
+		t.Fatalf("reason = %.40q; the start must survive", r.Reason)
 	}
 }

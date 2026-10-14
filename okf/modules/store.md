@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/store
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:38:39Z }
 ---
 
 # store
@@ -16,13 +16,18 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
 table. A record holds:
 - the ticket and the source that found it;
 - triage's kind and risk, and the plan;
+- for approval: when the ticket system recorded the request, an approval
+  given at the command line, and how often the ticket changed while it
+  waited;
 - the task last handed to the worker, with how often it was handed over;
 - the pull request, and whether it is linked on the ticket;
 - the tokens spent, the reason for the record's current state, and its whole
   history.
 
 `Move(to, why, now)` is the only way a record changes state, and it appends
-an event with the old and new states, the time and the reason. A record
+an event with the old and new states, the time and the reason. A reason is
+cut at 1,000 bytes, since reasons quote errors and a record is read on every
+pass. A record
 explains itself: `agy-orchestrator list` shows each one's state and why.
 
 The states are `found`, `triaged`, `planned`, `approval`, `queued`,

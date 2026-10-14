@@ -83,12 +83,56 @@ func (g GitHub) Get(ctx context.Context, key string) (Ticket, bool, error) {
 }
 
 // Comment posts text on the issue.
-func (g GitHub) Comment(ctx context.Context, key, text string) error {
+func (g GitHub) Comment(ctx context.Context, key, text string) (time.Time, error) {
 	n, err := g.number(key)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	return g.API.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/issues/%d/comments", g.Owner, g.Repository, n), map[string]any{"body": text}, nil)
+	var posted struct {
+		CreatedAt time.Time `json:"created_at"`
+	}
+	err = g.API.Do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/issues/%d/comments", g.Owner, g.Repository, n), map[string]any{"body": text}, &posted)
+	return posted.CreatedAt, err
+}
+
+// Comments lists the issue's comments since a time. GitHub filters by the
+// time a comment last changed; the result keeps only those made since.
+//
+// A comment is the owner's only when the owner's login wrote it, not
+// through an app acting for them, and it was never edited: GitHub doesn't
+// say who edited a comment, and anyone with write access can edit anyone's.
+func (g GitHub) Comments(ctx context.Context, key string, since time.Time) ([]Remark, error) {
+	n, err := g.number(key)
+	if err != nil {
+		return nil, err
+	}
+	var out []Remark
+	for page := 1; page <= maxCommentPages; page++ {
+		var comments []struct {
+			Body      string    `json:"body"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			User      struct {
+				Login string `json:"login"`
+			} `json:"user"`
+			App *struct{} `json:"performed_via_github_app"`
+		}
+		q := url.Values{"since": {since.UTC().Format(time.RFC3339)}, "per_page": {strconv.Itoa(ghPageSize)}, "page": {strconv.Itoa(page)}}
+		if err := g.API.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/issues/%d/comments?%s", g.Owner, g.Repository, n, q.Encode()), nil, &comments); err != nil {
+			return nil, fmt.Errorf("read comments on %s: %w", key, err)
+		}
+		for _, c := range comments {
+			if c.CreatedAt.Before(since) {
+				continue
+			}
+			mine := strings.EqualFold(c.User.Login, g.Assignee) && c.App == nil && c.UpdatedAt.Equal(c.CreatedAt)
+			out = append(out, Remark{ByOwner: mine, Body: c.Body, Created: c.CreatedAt})
+		}
+		if len(comments) < ghPageSize {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("%s has more than %d comments since %s", key, maxCommentPages*ghPageSize, since.UTC().Format(time.RFC3339))
 }
 
 // Link comments with the pull request's URL alone. GitHub shows the pull
@@ -97,7 +141,11 @@ func (g GitHub) Comment(ctx context.Context, key, text string) error {
 // says "Closes owner/repo#N" is linked by GitHub as well; the comment makes
 // the link visible from the issue at once.
 func (g GitHub) Link(ctx context.Context, key, _, url string) error {
-	return g.Comment(ctx, key, fmt.Sprintf("Opened %s.", url))
+	if err := checkPullURL(url); err != nil {
+		return err
+	}
+	_, err := g.Comment(ctx, key, fmt.Sprintf("Opened %s.", url))
+	return err
 }
 
 func (g GitHub) qualify(is ghIssue) (Ticket, bool) {

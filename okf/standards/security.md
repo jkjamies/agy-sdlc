@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:37:49Z }
 ---
 
 # Security
@@ -49,6 +49,36 @@ comment, or code planted by an earlier round, could aim to
   for titles too, because GitHub copies a pull request's title, and with some
   settings its description, into the merge or squash commit on the default
   branch ([publish](/modules/publish.md)).
+
+### Model answers are untrusted too
+
+The ticket shapes what triage and planning answer.
+- **Instructions:** the ticket never reaches an agent's instruction, which
+  ADK would fill from session state ([triage](/modules/triage.md)). Ollama is
+  told never to truncate a prompt, so a long ticket can't push the
+  instruction out ([models](/modules/models.md)).
+- **Checking:** each answer is checked against its schema before it is used.
+- **Kind and risk decide nothing alone.** A ticket can talk triage into any
+  kind and risk, so every planned change waits for the owner's approval
+  unless the owner lists kind and risk pairs to skip.
+- **Triage's reason** reaches the ticket defused and scanned.
+- **The plan** reaches the coding agent fenced, as a suggestion that the
+  ticket and the repository's instructions outrank.
+
+### The owner approves what runs
+
+- **The whole plan, or none.** The request for approval quotes the whole
+  plan, and the agent gets exactly that plan. A plan too long to show, or one
+  that looks like it holds a credential, is dropped rather than cut or
+  hidden.
+- **The ticket as it stands.** Every pass reads the ticket again while it
+  waits. An edit plans again and asks again, and an approval never carries
+  over to a later request.
+- **Only the owner's own word.** A new comment from the owner that says
+  `/approve` and nothing else, after the request by the ticket system's
+  clock. Not a quote or an example of it, not a comment someone else edited,
+  and on GitHub not an edited comment or one an app posted for the owner
+  ([orchestrate](/workflows/orchestrate.md)).
 
 ### The agent's reach is minimal
 
@@ -151,6 +181,10 @@ finds is never printed or logged.
 
 ## What remains
 
+- **Approval on Jira trusts the owner's token.** The orchestrator posts with
+  the owner's Jira token, and so might any other integration given it. Jira
+  can't tell those comments from the owner's own, so a tool holding that
+  token can approve.
 - **A shared user.** On a single-user pilot, the checks run as the same user
   that holds the App key, unsandboxed and with network access. They could read
   the key, and an encoded copy would pass every scan. The `agent-runner` user

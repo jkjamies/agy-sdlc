@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:38:26Z }
 ---
 
 # What this is
@@ -77,5 +77,7 @@ Each command also runs by hand, with a hand-written [task](/modules/task.md):
 ./bin/agy-worker resolve --repo kodalitywasm --pr 51
 ```
 
-Triage and planning on models, webhooks, and cloud hosting are designed in
-[Target architecture](/orientation/target-architecture.md).
+With models configured, the orchestrator triages and plans each ticket on
+ADK agents, and waits for the owner's approval of the plan before the agent
+starts ([orchestrate](/workflows/orchestrate.md)). Webhooks and cloud hosting
+are designed in [Target architecture](/orientation/target-architecture.md).

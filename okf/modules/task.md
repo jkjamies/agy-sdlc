@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:45:00Z }
 ---
 
 # task
@@ -40,6 +40,9 @@ will write the rest.
 - **`budget.max_fix_rounds`:** 0 to 5, and 2 when unset. It is a pointer, so
   an explicit 0 is kept rather than read as "unset".
 - **`budget.agent_timeout`:** 20 minutes by default.
+- **`plan`:** optional, at most 8,000 bytes. The orchestrator's planning
+  model wrote it from the ticket, so it is untrusted like the ticket, and the
+  brief fences it as a suggestion.
 
 A resolve task adds `pr`, which only resolve tasks may have:
 

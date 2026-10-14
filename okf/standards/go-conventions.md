@@ -6,23 +6,32 @@ tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:48:09Z }
 ---
 
 # Go conventions
 
 ## The module
 
-`github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. One binary,
-`cmd/agy-worker`, built from packages under `internal/`. Repo configs live in
+`github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. Two
+binaries, `cmd/agy-worker` and `cmd/agy-orchestrator`, built from packages
+under `internal/`. Repo configs live in
 `config/repos/`, example tasks in `examples/tasks/`, and this bundle in
 `okf/`.
 
-**Standard library only.** `go.mod` requires nothing, and a new dependency
-needs the owner's agreement. *Why:* the code handles credentials, untrusted
-text and a GitHub identity, and every dependency is attack surface and review
-cost. For the same reason repo configs and tasks are JSON rather than YAML,
-and the bundle's tests read frontmatter without a YAML library.
+**Standard library, plus ADK at the model steps.** The only modules are
+Google's Agent Development Kit (`google.golang.org/adk/v2`) and genai. Only
+[models](/modules/models.md) and [triage](/modules/triage.md) import them,
+and only the orchestrator links them. The worker, which runs agent-written
+code, links the standard library and this module alone.
+[The architecture tests](/tooling/architecture-tests.md) hold both lines,
+through `go list`. A new dependency needs the owner's agreement.
+
+*Why:* the code handles credentials, untrusted text and a GitHub identity,
+and every dependency is attack surface and review cost. ADK earns its place
+because the orchestrator is an ADK orchestrator by design. For the same
+reason repo configs and tasks are JSON rather than YAML, and the bundle's
+tests read frontmatter without a YAML library.
 
 ## The gate
 
@@ -77,6 +86,13 @@ in a checkout with its default configuration.
   fake, a remote is a local bare repo, and `agy` and CodeRabbit are scripted
   fakes.
 - Use real git in temporary directories wherever behaviour depends on git.
+  A test's own git commands run in the scrubbed environment, plus
+  `GIT_ALLOW_PROTOCOL=file`. *Why:* `git rebase --exec` in a linked worktree
+  exports `GIT_DIR`, and a test that inherited it once committed into the
+  real repository and pushed to its origin, GitHub. Scrubbed, `GIT_DIR`
+  can't redirect a test, and no remote but a local one is reachable.
+- To check each commit of a branch, check it out in a worktree of its own
+  and run the gate there, never through `git rebase --exec`.
 - A security property gets a test that would fail without it. A test that
   reproduced a review finding stays, as the guard against it coming back.
 - Test names state the behaviour, for example

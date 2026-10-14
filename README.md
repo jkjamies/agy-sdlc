@@ -47,7 +47,7 @@ The framework's knowledge, for people and agents alike, lives in the
 [security](okf/standards/security.md).
 
 ```text
-cmd/agy-orchestrator/  tick, serve, list, retry
+cmd/agy-orchestrator/  tick, serve, list, retry, approve
 cmd/agy-worker/        run, publish, resolve, serve
 internal/              the packages, one concept each in okf/modules/
 config/repos/     one JSON file per target repo

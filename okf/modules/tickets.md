@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:11:57Z }
 ---
 
 # tickets
@@ -21,10 +21,27 @@ type Source interface {
 	Name() string
 	Find(ctx) ([]Ticket, error)              // what qualifies now
 	Get(ctx, key) (Ticket, bool, error)      // one ticket again; false once it stops qualifying
-	Comment(ctx, key, text) error            // a note, defused and scanned by the caller
-	Link(ctx, key, title, url) error         // the pull request
+	Comment(ctx, key, text) (time.Time, error) // a note, defused and scanned by the caller; when the system recorded it
+	Link(ctx, key, title, url) error         // the pull request; only a github.com pull request URL
+	Comments(ctx, key, since) ([]Remark, error) // comments made since, oldest first, the owner's marked
 }
 ```
+
+`Comments` is how the orchestrator reads the owner's `/approve`
+([orchestrate](/workflows/orchestrate.md)), against the time `Comment` gave
+for the request, so both times come from the ticket system's clock. A
+`Remark` is the owner's only when the owner wrote it and nobody else changed
+it:
+- **On GitHub,** the owner is the `owner` login in the App's config, and
+  other assignees don't count. The comment must not be posted through an app
+  acting for the owner, and must never have been edited: GitHub doesn't say
+  who edited a comment, and anyone with write access can edit anyone's.
+- **On Jira,** the owner is the token's account. If the comment was edited,
+  the owner must have edited it. The orchestrator's own notes are posted with
+  that token, so they read as the owner's too; none says only `/approve`.
+
+Comments are read at most 10 pages of 100 past `since`. A flood beyond that
+fails the read rather than hide an approval behind it.
 
 What happens between finding a ticket and reporting on it lives in the
 [task table](/modules/store.md), not on the ticket. A source needs no write
@@ -42,7 +59,8 @@ from the App.
   `Closes owner/repo#12`, so GitHub links and closes the issue on merge.
 - **`Link`:** a comment with the pull request's URL and nothing else.
   GitHub shows the title beside the link by itself, and a title written here
-  would be ticket text rendered as the App's markdown.
+  would be ticket text rendered as the App's markdown. Anything but a
+  pull request URL on github.com is refused, in both sources.
 
 ## Jira Cloud
 
@@ -60,13 +78,21 @@ token, kept in a file that only its owner can read.
   ends the search, since this endpoint has been seen to loop.
 - **Projects:** the config maps each Jira project to a repo config, such as
   `KW` to `kodalitywasm`. Tickets in other projects don't qualify.
-- **Descriptions:** Jira sends them in Atlassian Document Format, flattened
-  here to plain text. Blocks become lines, list items get a dash, and mentions
-  and links become their text. An attribute of an unexpected type is skipped
-  rather than losing the rest.
+- **Descriptions and comments:** Jira sends them in Atlassian Document
+  Format, flattened here to plain text. Blocks become lines, list items get a
+  dash, and mentions and links become their text. Code and quotes keep
+  markdown's markers, backticks, fences and `>`, so quoted or example text
+  never reads as what the writer said. An attribute or mark of an unexpected
+  type is skipped rather than losing the rest.
 - **A search that stops early,** at the page cap, still gives the tickets it
   found.
-- **Comments:** written as ADF paragraphs.
+- **Comments:** written as ADF paragraphs, and read newest first, a page at
+  a time, until they pass `since`.
+- **Times:** Jira's own form, such as `2026-10-13T12:00:00.000-0600`, with
+  or without milliseconds, or RFC 3339. A comment whose time can't be read
+  fails the read, so an approval never goes unseen without a word. A posted
+  comment's unreadable time comes back as unknown instead, since failing
+  would post the comment again.
 - **`Link`:** a remote link whose global ID is the pull request's URL, so
   linking twice updates it rather than adding a second.
 - **Keys:** they must look like Jira keys, such as `KW-12`, before they go in
