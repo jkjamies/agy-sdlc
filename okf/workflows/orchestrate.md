@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:27Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:50:08Z }
 ---
 
 # orchestrate
@@ -24,7 +24,8 @@ agy-worker serve [--queue DIR]      # the worker side
 The orchestrator decides when work starts and moves it along. It holds the
 GitHub App's key and never runs agent-written code. The worker runs that,
 taking tasks from the queue. It is designed to run as a user that can't read
-the key; today it runs as the owner with `--shared-user`
+the key, reaching the queue through a socket `serve --worker-socket` offers
+it; today it runs as the owner with `--shared-user`
 ([Machine setup](/tooling/machine-setup.md)).
 
 ## A pass

@@ -2,6 +2,13 @@
 
 ## 2026-10-13
 
+* **Update**: [queue](/modules/queue.md), [Machine setup](/tooling/machine-setup.md),
+  [Target architecture](/orientation/target-architecture.md),
+  [Security](/standards/security.md), [CLI](/modules/cli.md),
+  [orchestrate](/workflows/orchestrate.md) and
+  [What this is](/orientation/what-this-is.md). The worker can run as its own
+  user, reaching the queue only through a socket the orchestrator serves,
+  with the files each report brings kept in the orchestrator's own outputs.
 * **Update**: [tickets](/modules/tickets.md). Jira times are read in more
   forms, and a comment whose time can't be read fails the read instead of
   being skipped. Found by the CodeRabbit CLI review.

@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/queue"
 )
 
 // writeConfig writes an App config naming a fresh key with keyMode.
@@ -41,5 +46,41 @@ func TestRunRefusesAUserWhoCanReadTheKey(t *testing.T) {
 	code, err = runCmd([]string{"--app", appPath, "--task", "unused.json", "--shared-user"})
 	if code != 1 || err == nil || strings.Contains(err.Error(), "GitHub App key") {
 		t.Fatalf("runCmd(--shared-user) = %d, %v", code, err)
+	}
+}
+
+func TestServeTakesOneWayToTheQueue(t *testing.T) {
+	root := t.TempDir()
+	code, err := serveCmd([]string{"--work", filepath.Join(root, "work"), "--state", filepath.Join(root, "state"),
+		"--app", filepath.Join(root, "no-app.json"), "--queue", filepath.Join(root, "queue"), "--connect", filepath.Join(root, "worker.sock"), "--once"})
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "give one") {
+		t.Fatalf("serveCmd() = %d, %v; --connect and --queue together must be refused", code, err)
+	}
+}
+
+type flakyQueue struct {
+	localQueue
+	fails, calls int
+}
+
+func (f *flakyQueue) Finish(string, queue.Done, string) error {
+	f.calls++
+	if f.calls <= f.fails {
+		return errors.New("connection refused")
+	}
+	return nil
+}
+
+func TestAReportOutlastsAnOrchestratorRestart(t *testing.T) {
+	saved := finishWait
+	finishWait = time.Millisecond
+	t.Cleanup(func() { finishWait = saved })
+	q := &flakyQueue{fails: 2}
+	if err := finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err != nil || q.calls != 3 {
+		t.Fatalf("finish() = %v after %d calls; it must try again", err, q.calls)
+	}
+	q = &flakyQueue{fails: 100}
+	if err := finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err == nil || q.calls != finishTries {
+		t.Fatalf("finish() = %v after %d calls; it must give up after %d", err, q.calls, finishTries)
 	}
 }

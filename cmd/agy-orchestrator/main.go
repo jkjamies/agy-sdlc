@@ -19,6 +19,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -392,6 +393,8 @@ func tickCmd(args []string) (int, error) {
 func serveCmd(args []string) (int, error) {
 	fs, e := newFlags("serve")
 	every := fs.Duration("every", 0, "the time between passes; the config's every by default")
+	workerSocket := fs.String("worker-socket", "", "serve the queue here to a worker that runs as another user, in --group; the queue stays this user's own")
+	group := fs.String("group", "", "the group the worker on --worker-socket runs in")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -408,6 +411,13 @@ func serveCmd(args []string) (int, error) {
 	if interval < minEvery {
 		return 1, fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", interval, minEvery)
 	}
+	if *workerSocket != "" {
+		stopWorker, err := e.serveWorker(*workerSocket, *group)
+		if err != nil {
+			return 1, err
+		}
+		defer stopWorker()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for ctx.Err() == nil {
@@ -421,6 +431,45 @@ func serveCmd(args []string) (int, error) {
 		}
 	}
 	return 0, nil
+}
+
+// serveWorker serves the queue to a worker that runs as another user, over
+// a socket only their shared group may use. The files its reports bring are
+// kept under --outputs, which must then be this user's alone: the worker
+// reaches nothing of the orchestrator's but the socket.
+func (e *env) serveWorker(path, group string) (func(), error) {
+	dirs, err := e.dirs()
+	if err != nil {
+		return nil, err
+	}
+	outputs := dirs.Outputs.State
+	if err := os.MkdirAll(outputs, 0o700); err != nil {
+		return nil, err
+	}
+	if info, err := os.Lstat(outputs); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("--outputs %s must be a directory of this user's alone, mode 700, when the worker runs as another user", outputs)
+	}
+	ln, err := queue.ListenUnix(path, group)
+	if err != nil {
+		return nil, fmt.Errorf("--worker-socket: %w", err)
+	}
+	srv := &http.Server{
+		Handler:           queue.Server{Queue: queue.Dir{Root: e.queueDir}, Outputs: outputs},
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "worker socket: %v\n", err)
+		}
+	}()
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}, nil
 }
 
 func listCmd(args []string) (int, error) {

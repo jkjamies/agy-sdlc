@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -151,5 +152,44 @@ func TestApprovalPolicy(t *testing.T) {
 	custom := config{Approval: approval{Required: &on, Skip: []string{" Feature:Low "}}}
 	if n := custom.needsApproval(); n(rec("feature", "low")) || !n(rec("docs", "low")) {
 		t.Fatal("a skip list lets only what it names go ahead unasked")
+	}
+}
+
+func TestTheWorkerSocketKeepsOutputsPrivate(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := user.LookupGroupId(me.Gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, err := os.MkdirTemp("/tmp", "agyo-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(short) })
+	root := t.TempDir()
+	e := &env{stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "outputs"), queueDir: filepath.Join(root, "queue")}
+	stop, err := e.serveWorker(filepath.Join(short, "worker.sock"), g.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if info, err := os.Stat(e.outputs); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("outputs: %v, %v; want a 700 directory", info.Mode(), err)
+	}
+	// Outputs other users can reach could be the worker's own, or planted.
+	if err := os.Chmod(e.outputs, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.serveWorker(filepath.Join(short, "worker2.sock"), g.Name); err == nil {
+		t.Fatal("outputs readable by the group were accepted")
+	}
+	if err := os.Chmod(e.outputs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.serveWorker(filepath.Join(short, "worker3.sock"), ""); err == nil {
+		t.Fatal("a worker socket without a group was served")
 	}
 }

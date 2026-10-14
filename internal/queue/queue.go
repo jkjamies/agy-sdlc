@@ -152,10 +152,18 @@ func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
 	return Item{}, "", false, nil
 }
 
-// Finish reports on a claimed item and retires it.
+// Finish reports on a claimed item and retires it. Only an item that is
+// claimed now can be reported on.
 func (d Dir) Finish(claim string, done Done) error {
 	if !namePattern.MatchString(claim) {
 		return fmt.Errorf("%q is not a claim", claim)
+	}
+	claimed, err := d.dir("claimed")
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(filepath.Join(claimed, claim)); err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not claimed", claim)
 	}
 	doneDir, err := d.dir("done")
 	if err != nil {

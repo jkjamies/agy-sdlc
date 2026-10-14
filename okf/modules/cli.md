@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/cmd/agy-worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T23:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:50:08Z }
 ---
 
 # CLI
@@ -32,7 +32,8 @@ The orchestrator, `cmd/agy-orchestrator`, calls the same functions.
 | `--app` | `~/.agy-sdlc/github-app.json` | the App config |
 | `--sandbox` | `true` | run agy with `--sandbox` (`run` and `serve`) |
 | `--shared-user` | `false` | let `run` or `serve` start although its user can read the App key, for a single-user pilot |
-| `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from |
+| `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from, when the worker and the orchestrator run as one user |
+| `--connect` | none | for `serve`: the orchestrator's worker socket, when it runs as another user; instead of `--queue` ([queue](/modules/queue.md)) |
 | `--outputs` | `--state` | for `publish` and `resolve`: the worker's state root, to read results from when it is not the publisher's own |
 
 ## The key guard
