@@ -189,6 +189,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	}
 
 	t := resolveTask(cfg, pr, d)
+	t.Issued = now
 	if err := t.Validate(); err != nil {
 		return p, fmt.Errorf("resolve task: %w", err)
 	}

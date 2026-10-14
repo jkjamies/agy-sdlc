@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T14:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:45:00Z }
 ---
 
 # run
@@ -38,7 +38,9 @@ this concept is plain code in `internal/run`, which decides every outcome.
    a resolve task its pull request's branch. The git directory lives at
    `<state>/<task>/git`, outside anything the agent can write
    ([gitx](/modules/gitx.md)). A resolve task fails if the branch's head is no
-   longer the commit its threads were read at.
+   longer the commit its threads were read at. The clone gets 10 minutes:
+   a connection that dies mid-clone, as one can while the Mac sleeps, would
+   otherwise hold the worker, and every task queued behind it, for good.
 2. **Setup.** The repo config's setup commands, such as `npm ci`, each in a
    scrubbed environment. Then every protected path is fingerprinted on disk.
 3. **The brief.** A new task gets the ticket, fenced, and the orchestrator's
@@ -110,7 +112,10 @@ latest answer for each thread wins.
 - The budget bounds one run. A run that fails is tried again from the
   start, with a fresh budget. The repo's spend cap bounds a ticket's runs
   together ([orchestrate](/workflows/orchestrate.md)).
-- Each check has its own timeout, 10 minutes by default. The review has 40.
+- Every step has a limit of its own, since `max_duration` is checked only
+  between rounds: the clone and each setup command 10 minutes, each check
+  its own timeout, 10 minutes by default, the agent `agent_timeout`, and the
+  review 40 minutes.
 - The model is the task's, else the repo config's, else
   `gemini-3.8-flash-high`.
 

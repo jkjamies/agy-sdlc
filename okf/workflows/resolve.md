@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:37:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T16:47:00Z }
 ---
 
 # resolve
@@ -37,7 +37,10 @@ that can't read that key. So the round itself is the two commands after it.
 4. **Plans the round, if there is one:**
    - **The task:** a resolve task with ID `<repo>-pr<N>-r<seq>`, where `seq`
      numbers the round over the pull request's whole life, so a later round
-     never reuses an earlier one's directories.
+     never reuses an earlier one's directories. The same round planned
+     again, as after a handoff that pushed nothing, keeps its ID. Each
+     planning is issued as a run of its own, so publishing tells the runs
+     apart ([task](/modules/task.md)).
    - **Failures:** if this round has already failed 3 times on the same head
      commit, the pull request is handed off instead. A failure leaves nothing
      on GitHub, so without that limit the same failing round would run on
