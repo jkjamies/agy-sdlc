@@ -17,8 +17,15 @@ var policy = Policy{Bot: "agy-sdlc-test[bot]", Reviewers: []string{"jkjamies", "
 
 func at(min int) time.Time { return time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC) }
 
+// bots are the logins tests use for GitHub Apps' bot accounts.
+var bots = map[string]bool{"agy-sdlc-test": true, "agy-sdlc-test[bot]": true, "coderabbitai": true, "coderabbitai[bot]": true}
+
 func comment(id int64, author, body string) Comment {
-	return Comment{DatabaseID: id, Author: author, Body: body, CreatedAt: at(int(id))}
+	c := Comment{DatabaseID: id, Author: author, Body: body, CreatedAt: at(int(id))}
+	if bots[author] {
+		c.AuthorType = "Bot"
+	}
+	return c
 }
 
 func thread(comments ...Comment) Thread {
@@ -162,7 +169,7 @@ func TestHandsOffOnlyOnce(t *testing.T) {
 		t.Fatalf("Decide() = %+v", d)
 	}
 	// Someone other than the owner took the label off after the handoff.
-	pr.Comments = []Comment{{Author: "agy-sdlc-test", Body: marker + "\nThe agent stopped", CreatedAt: at(14)}}
+	pr.Comments = []Comment{{Author: "agy-sdlc-test", AuthorType: "Bot", Body: marker + "\nThe agent stopped", CreatedAt: at(14)}}
 	if d := Decide(pr, policy); d.Act || d.Cap || !strings.HasPrefix(d.Reason, "already handed to a person") {
 		t.Fatalf("Decide() = %+v; the handoff must not be posted again", d)
 	}
@@ -509,8 +516,52 @@ func TestADraftAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
 func TestWithoutCodeRabbitADraftGoesReadyAtOnce(t *testing.T) {
 	p := draftPolicy(1)
 	p.ReviewBot = ""
-	if d := Decide(draftPR(reviewed), p); !d.Promote || !strings.Contains(d.Note, "Nothing is left to fix") {
+	if d := Decide(draftPR(reviewed), p); !d.Promote || !strings.Contains(d.Note, "Nothing is left to do") {
 		t.Fatalf("Decide() = %+v", d)
+	}
+}
+
+func TestAUserWithTheBotsLoginIsNotTheBot(t *testing.T) {
+	// The bare name of an App's bot can be taken by a user.
+	impostor := func(id int64, body string) Comment {
+		return Comment{DatabaseID: id, Author: "agy-sdlc-test", AuthorType: "User", Body: body, CreatedAt: at(int(id))}
+	}
+	pr := basePR()
+	pr.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"), impostor(2, "Fixed in abc."))}
+	if d := Decide(pr, policy); !d.Act {
+		t.Fatalf("Decide() = %+v; a user's reply doesn't answer for the bot", d)
+	}
+	capped := basePR()
+	capped.Threads = []Thread{thread(comment(1, "jkjamies", "rename this"))}
+	capped.Commits = []Commit{round(1, 11), round(2, 12), round(3, 13)}
+	capped.Comments = []Comment{impostor(20, marker+" handed off")}
+	if d := Decide(capped, policy); !d.Cap {
+		t.Fatalf("Decide() = %+v; a user's copy of a handoff doesn't stop one", d)
+	}
+	draft := draftPR(reviewed)
+	draft.Comments = []Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1), impostor(3, "<!-- agy-sdlc:ready -->")}
+	if d := Decide(draft, draftPolicy(5)); !d.Promote || d.Noted {
+		t.Fatalf("Decide() = %+v; a user's copy of the ready note isn't the bot's", d)
+	}
+}
+
+func TestTheReviewedHeadIsReadOnlyInItsSection(t *testing.T) {
+	for name, c := range map[string]struct {
+		head, body string
+		now        int
+		promote    bool
+	}{
+		"named after the section ends": {limited, summaryHead + "<!-- recent_review_start -->\nno range here\n<!-- recent_review_end -->\n" +
+			"between " + reviewed + " and " + limited + "\n", 10, false},
+		"a section that never ends": {limited, summaryHead + "<!-- recent_review_start -->\nbetween " + reviewed + " and " + limited + "\n", 10, false},
+		"no head, no section":       {"", summaryHead + "Walkthrough", 10, false},
+		"settled to the minute":     {limited, recentReview(limited), 3, true},
+	} {
+		pr := draftPR(c.head)
+		pr.Comments = []Comment{byCodeRabbit(c.body, 1)}
+		if d := Decide(pr, draftPolicy(c.now)); d.Promote != c.promote {
+			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		}
 	}
 }
 

@@ -82,6 +82,10 @@ type Thread struct {
 	Pending []Comment
 }
 
+// HasLabel reports whether the pull request has label, matched as GitHub
+// matches labels, ignoring case.
+func (pr PR) HasLabel(label string) bool { return hasLabel(pr.Labels, label) }
+
 // Root is the comment that started the thread, which replies go through.
 func (t Thread) Root() Comment {
 	if len(t.Comments) == 0 {
@@ -252,16 +256,15 @@ var reviewedRange = regexp.MustCompile(`between ([0-9a-f]{40}) and ([0-9a-f]{40}
 // first comment that starts with its marker, so a later reply made to quote
 // one can't stand in for it.
 func reviewOf(pr PR, bot string) (reviewState, time.Time) {
-	isBot := func(author, kind string) bool { return kind == "Bot" && sameLogin(author, bot) }
 	for _, r := range pr.Reviews {
-		if isBot(r.Author, r.AuthorType) && r.Commit != "" && r.Commit == pr.HeadSHA {
+		if r.AuthorType == "Bot" && sameLogin(r.Author, bot) && r.Commit != "" && r.Commit == pr.HeadSHA {
 			return reviewDone, time.Time{}
 		}
 	}
 	var summary *Comment
 	for i := range pr.Comments {
 		c := &pr.Comments[i]
-		if isBot(c.Author, c.AuthorType) && strings.HasPrefix(strings.TrimSpace(c.Body), summaryMark) &&
+		if byBot(*c, bot) && strings.HasPrefix(strings.TrimSpace(c.Body), summaryMark) &&
 			(summary == nil || c.CreatedAt.Before(summary.CreatedAt)) {
 			summary = c
 		}
@@ -314,7 +317,7 @@ func promoteOrWait(pr PR, p Policy) Decision {
 		return Decision{Promote: true, Reason: reason, Note: note, Noted: noted}
 	}
 	if p.ReviewBot == "" {
-		return ready("no review bot to wait for", "Nothing is left to fix. "+cliClean)
+		return ready("no review bot to wait for", "Nothing is left to do. "+cliClean)
 	}
 	state, at := reviewOf(pr, p.ReviewBot)
 	askedAt, asked := postedAt(pr, p.Bot, p.AskMarker)
@@ -322,8 +325,8 @@ func promoteOrWait(pr PR, p Policy) Decision {
 	case state == reviewDone && !at.IsZero() && p.Now.Sub(at) < p.Settle:
 		return Decision{Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
 	case state == reviewDone:
-		return ready("CodeRabbit reviewed "+head+", and nothing is left to fix",
-			"CodeRabbit reviewed "+head+", and nothing is left to fix. "+cliClean)
+		return ready("CodeRabbit reviewed "+head+", and nothing is left to do",
+			"CodeRabbit reviewed "+head+", and nothing is left to do. "+cliClean)
 	case p.AskReview && !asked:
 		// It skips pull requests opened by bots unless asked, so ask, once
 		// for each head.
@@ -364,7 +367,7 @@ func postedAt(pr PR, bot, marker string) (time.Time, bool) {
 	var first time.Time
 	found := false
 	for _, c := range pr.Comments {
-		if marker != "" && sameLogin(c.Author, bot) && strings.Contains(c.Body, marker) && (!found || c.CreatedAt.Before(first)) {
+		if marker != "" && byBot(c, bot) && strings.Contains(c.Body, marker) && (!found || c.CreatedAt.Before(first)) {
 			first, found = c.CreatedAt, true
 		}
 	}
@@ -389,7 +392,7 @@ func pendingAsks(t Thread, p Policy) []Comment {
 	answered := false
 	for _, c := range t.Comments {
 		switch {
-		case sameLogin(c.Author, p.Bot):
+		case byBot(c, p.Bot):
 			pending, answered = nil, true
 		case answered && counts(c.Author, p.FollowUps):
 			pending = append(pending, c)
@@ -433,7 +436,7 @@ func countRounds(pr PR, ownerAt time.Time) (since, total int, last time.Time) {
 func lastHandoff(pr PR, p Policy) time.Time {
 	var last time.Time
 	for _, c := range pr.Comments {
-		if p.HandoffMarker != "" && sameLogin(c.Author, p.Bot) && strings.Contains(c.Body, p.HandoffMarker) && c.CreatedAt.After(last) {
+		if p.HandoffMarker != "" && byBot(c, p.Bot) && strings.Contains(c.Body, p.HandoffMarker) && c.CreatedAt.After(last) {
 			last = c.CreatedAt
 		}
 	}
@@ -448,6 +451,10 @@ func isRound(message string) bool {
 	}
 	return false
 }
+
+// byBot reports whether a bot wrote c: a GitHub App's bot account by that
+// login, which a user can't be, though one could take the bare name.
+func byBot(c Comment, login string) bool { return c.AuthorType == "Bot" && sameLogin(c.Author, login) }
 
 // sameLogin compares logins the way GitHub reports them: REST names an App's
 // bot "name[bot]" while GraphQL names it "name".

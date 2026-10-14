@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:15:00Z }
 ---
 
 # resolve
@@ -32,6 +32,7 @@ that can't read that key. So the round itself is the two commands after it.
    was last added, whether it has been ready for review before, the reviews,
    the commits, the recent comments and the review threads. It records when
    it first saw the head commit, in its own state (`prs/<repo>-<N>.json`).
+   A handoff it started there and didn't finish is finished first.
 3. **Decides,** as below.
 4. **Plans the round, if there is one:**
    - **The task:** a resolve task with ID `<repo>-pr<N>-r<seq>`, where `seq`
@@ -81,7 +82,8 @@ review it until then:
   when it asked. The first time is its own, since no date on a commit says
   when it was pushed. It goes ready.
 - **Made a draft again:** a pull request that has been ready before is a
-  draft by someone's choice. The resolver leaves it alone.
+  draft by someone's choice. The resolver doesn't make it ready again,
+  though fix rounds still run on it.
 - **Going ready:**
   1. checks the note that says why for credentials, before writing anything;
   2. asks the owner to review;
@@ -89,9 +91,10 @@ review it until then:
   4. marks it ready, last.
 
   A failure leaves a draft to try again. Asking twice is harmless, and a
-  retry finds the note it already posted, so each head gets one. A
-  promotion that keeps failing goes to a person, as publishing does
-  ([orchestrate](/workflows/orchestrate.md)).
+  retry finds the note it already posted, so each head gets one. Acting on
+  the review, by asking, promoting, handing off or unlabeling, that keeps
+  failing goes to a person, as publishing does; a read that fails is simply
+  tried again ([orchestrate](/workflows/orchestrate.md)).
 - **Handed off,** at the cap or for any reason below, a draft the agent
   opened goes ready with the handoff, which says why. One that can't be
   readied doesn't hold the handoff back: the comment says so.
@@ -110,7 +113,9 @@ is the CLI's, before every push; threads on GitHub come with a paid plan.
 thread, it is unresolved, and the agent doesn't have the last word.
 - Before the agent replies, every comment from those reviewers is something
   to do.
-- After it replies, only a follow-up from the owner reopens the thread.
+- After it replies, only a follow-up from the owner reopens the thread. The
+  agent's replies, and its handoff and ready notes, count only from its bot
+  account: a user can take the bot's bare name.
   CodeRabbit acknowledges fixes by default; if that counted, every
   acknowledgement would buy another round.
 - Comments from anyone else are ignored.
@@ -128,6 +133,10 @@ author date, which survives a rebase, unlike the commit date.
 - **Posted once:** the marker lets later runs see that the handoff was already
   posted and nothing has happened since. Removing the label alone doesn't
   restart the rounds; only the owner's review does.
+- **Finished:** the resolver records a handoff in its own state before it
+  starts, since the label it adds stops the resolver from deciding again. A
+  handoff cut short, such as by a comment that failed, is finished on the
+  next pass while the label is on.
 - **A draft** the agent opened goes ready for review with it.
 - **Other triggers:**
   - a pull request with more than 100 review threads, more than the resolver

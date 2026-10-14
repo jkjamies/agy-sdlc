@@ -246,7 +246,7 @@ func OpenPR(ctx context.Context, api API, pr PR) (Opened, error) {
 // can't have drafts, as private repositories on some plans can't.
 func NoDrafts(err error) bool {
 	var gh *githubapp.Error
-	return errors.As(err, &gh) && gh.Status == 422 && strings.Contains(strings.ToLower(gh.Body), "draft")
+	return errors.As(err, &gh) && gh.Status == 422 && strings.Contains(strings.ToLower(gh.Body), "draft pull requests are not supported")
 }
 
 // FindPR returns the open pull request from branch, in the same repo, if

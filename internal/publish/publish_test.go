@@ -526,6 +526,7 @@ func TestNoDrafts(t *testing.T) {
 		{&githubapp.Error{Status: 422, Body: `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom",` +
 			`"message":"Draft pull requests are not supported in this repository."}]}`}, true},
 		{&githubapp.Error{Status: 422, Body: `{"message":"Validation Failed","errors":[{"message":"A pull request already exists"}]}`}, false},
+		{&githubapp.Error{Status: 422, Body: `{"message":"Validation Failed","errors":[{"message":"No commits between main and agy/DRAFT-1"}]}`}, false},
 		{&githubapp.Error{Status: 502, Body: "draft gateway"}, false},
 		{errors.New("draft"), false},
 		{nil, false},

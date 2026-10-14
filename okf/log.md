@@ -29,12 +29,17 @@
     with `@coderabbitai review`, once for each head of a draft, and the wait
     counts from the request. [Security](/standards/security.md) names that
     fixed comment as the one command the App gives a bot.
+  - After a second review: the tokens that promote and hand off carry
+    Contents write, which GitHub requires to make a draft ready. Only
+    failures to act count toward a handoff, so an outage of reads doesn't
+    hand off every pull request. The App's own comments count only from its
+    bot account. A handoff cut short is finished on the next pass.
 * **Correction**: the first version of those concepts said a CodeRabbit
   summary edited after the head's commit date was a review of it. Whoever
   made the commit set that date, and CodeRabbit edits its summary when a
   review starts and when it is rate-limited, too. They also said a draft went
   ready at the cap, when no other handoff readied one, and that the App needed
-  no extra permission to ready a draft, which no live pull request has tested.
+  no extra permission to ready a draft, but GitHub requires Contents write.
   [Machine setup](/tooling/machine-setup.md) said CodeRabbit's dashboard could
   allow reviews of pull requests opened by bots; no setting in its schema
   does.

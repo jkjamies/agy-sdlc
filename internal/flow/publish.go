@@ -515,7 +515,8 @@ func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, number i
 	if err != nil {
 		return err
 	}
-	w, _, err := s.Client(ctx, map[string]string{"pull_requests": "write", "issues": "write"})
+	// Contents write too: GitHub refuses to make a draft ready without it.
+	w, _, err := s.Client(ctx, map[string]string{"contents": "write", "pull_requests": "write", "issues": "write"})
 	if err != nil {
 		return err
 	}

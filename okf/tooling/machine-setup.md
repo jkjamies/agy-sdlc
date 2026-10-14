@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:15:00Z }
 ---
 
 # Machine setup
@@ -64,10 +64,12 @@ ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
   push past that gets a rate-limit notice, and the draft goes ready after
   its wait.
 - **Permissions:** marking a draft ready goes through GraphQL's
-  `markPullRequestReadyForReview`, which the App's pull requests write
-  permission should allow. That is not yet tested on a live pull request,
-  and the first promotion is the test: if it fails, the orchestrator hands
-  the pull request off after 10 tries, and the handoff says it may still be
+  `markPullRequestReadyForReview`, which GitHub refuses to an App token
+  without Contents write, even with Pull requests write ("Resource not
+  accessible by integration"). So the tokens that promote and hand off ask
+  for Contents write too, which the App already has for its pushes. No live
+  promotion has run yet: if one fails, the orchestrator hands the pull
+  request off after 10 tries in a row, and the handoff says it may still be
   a draft.
 
 ## Git and toolchains

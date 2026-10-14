@@ -42,6 +42,14 @@ type Plan struct {
 	Reason string
 }
 
+// ErrActing marks a failure while acting on a review's decision on GitHub,
+// such as making a draft ready, rather than while reading the pull request.
+// Only these count toward handing the pull request to a person: a read that
+// fails, as in an outage, is simply tried again on the next pass.
+var ErrActing = errors.New("acting on the review")
+
+func acting(err error) error { return fmt.Errorf("%w: %w", ErrActing, err) }
+
 // reviewGrace is how long a draft waits for CodeRabbit's review of a new
 // head, from when the resolver first saw it, before it goes ready without
 // one. reviewSettle is how long CodeRabbit's summary of a review stands
@@ -86,7 +94,8 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return p, err
 	}
 	now := time.Now()
-	seen, err := headSeen(dirs.pr(cfg.Name, number), pr.HeadSHA, now)
+	recPath := dirs.pr(cfg.Name, number)
+	seen, err := headSeen(recPath, pr.HeadSHA, now)
 	if err != nil {
 		return p, err
 	}
@@ -99,25 +108,50 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	}
 	// CodeRabbit skips the App's pull requests, opened by a bot, unless asked.
 	policy.AskReview = policy.ReviewBot != ""
-	d := resolve.Decide(pr, policy)
-	p.Decision, p.Reason = d, d.Reason
-	if !d.Act && !d.Cap && !d.Promote && !d.Ask {
-		return p, nil
-	}
 	// Installation tokens last an hour, so each write gets a fresh one.
-	writer := func() (githubapp.Client, error) {
-		c, _, err := s.Client(ctx, map[string]string{"pull_requests": "write", "issues": "write"})
+	// Making a draft ready, which promoting and handing off can do, takes
+	// Contents write as well: GitHub refuses the mutation without it.
+	writer := func(perms map[string]string) (githubapp.Client, error) {
+		c, _, err := s.Client(ctx, perms)
 		return c, err
 	}
+	commenting := map[string]string{"pull_requests": "write", "issues": "write"}
+	readying := map[string]string{"contents": "write", "pull_requests": "write", "issues": "write"}
 	handOff := func(why string) (Plan, error) {
-		w, err := writer()
-		if err != nil {
+		// Recorded first: the label it adds stops the resolver deciding
+		// again, so a handoff cut short is finished from the record.
+		if err := setHandoff(recPath, why); err != nil {
 			return p, err
 		}
+		w, err := writer(readying)
+		if err != nil {
+			return p, acting(err)
+		}
 		if err := publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil)); err != nil {
+			return p, acting(err)
+		}
+		if err := setHandoff(recPath, ""); err != nil {
 			return p, err
 		}
 		p.HandedOff, p.Reason = true, why
+		return p, nil
+	}
+	pending, err := pendingHandoff(recPath)
+	if err != nil {
+		return p, err
+	}
+	if pending != "" {
+		if pr.HasLabel(ac.CapLabel) {
+			return handOff(pending)
+		}
+		// The label never went on, or someone took it off: decide afresh.
+		if err := setHandoff(recPath, ""); err != nil {
+			return p, err
+		}
+	}
+	d := resolve.Decide(pr, policy)
+	p.Decision, p.Reason = d, d.Reason
+	if !d.Act && !d.Cap && !d.Promote && !d.Ask {
 		return p, nil
 	}
 	if d.Ask {
@@ -125,23 +159,23 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		if err := publish.CheckOutgoing(body); err != nil {
 			return p, err
 		}
-		w, err := writer()
+		w, err := writer(commenting)
 		if err != nil {
-			return p, err
+			return p, acting(err)
 		}
 		if err := publish.Comment(ctx, w, owner, repo, number, body); err != nil {
-			return p, err
+			return p, acting(err)
 		}
 		p.Asked = true
 		return p, nil
 	}
 	if d.Promote {
-		w, err := writer()
+		w, err := writer(readying)
 		if err != nil {
-			return p, err
+			return p, acting(err)
 		}
 		if err := promote(ctx, w, owner, repo, pr, ac.Owner, d); err != nil {
-			return p, err
+			return p, acting(err)
 		}
 		p.Promoted, p.Reason = true, "ready for review: "+d.Reason
 		return p, nil
@@ -180,12 +214,12 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return handOff(fmt.Sprintf("Fix round %d failed %d times on %s. The last failure: %s", t.PR.Round, a.Failures, pr.HeadSHA, a.Reason))
 	}
 	if d.Unlabel {
-		w, err := writer()
+		w, err := writer(commenting)
 		if err != nil {
-			return p, err
+			return p, acting(err)
 		}
 		if err := publish.Unlabel(ctx, w, owner, repo, number, ac.CapLabel); err != nil {
-			return p, fmt.Errorf("take the %s label off: %w", ac.CapLabel, err)
+			return p, acting(fmt.Errorf("take the %s label off: %w", ac.CapLabel, err))
 		}
 	}
 	taskFile := filepath.Join(tasks, name+".json")
@@ -218,32 +252,66 @@ func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr res
 	return publish.MarkReady(ctx, w, pr.ID)
 }
 
-// seenHead is when the resolver first saw a pull request's head. A draft's
-// wait for CodeRabbit counts from then: no date on a commit says when it was
-// pushed, and whoever made the commit set its dates.
-type seenHead struct {
+// prRecord is the publisher's own state for one pull request: when the
+// resolver first saw its head, and a handoff it started and hasn't finished.
+// A draft's wait for CodeRabbit counts from that first sight: no date on a
+// commit says when it was pushed, and whoever made the commit set its dates.
+type prRecord struct {
 	HeadSHA string    `json:"head_sha"`
 	At      time.Time `json:"at"`
+	Handoff string    `json:"handoff,omitempty"`
+}
+
+func readPRRecord(path string) (prRecord, error) {
+	var r prRecord
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return r, nil
+	}
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return r, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return r, nil
+}
+
+func writePRRecord(path string, r prRecord) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeJSON(path, r)
 }
 
 // headSeen returns when head was first seen, recording now if it is new. A
 // time ahead of now, left by a clock that went back, starts again from now.
 func headSeen(path, head string, now time.Time) (time.Time, error) {
-	var s seenHead
-	if b, err := os.ReadFile(path); err == nil {
-		if err := json.Unmarshal(b, &s); err != nil {
-			return time.Time{}, fmt.Errorf("parse %s: %w", path, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	r, err := readPRRecord(path)
+	if err != nil {
 		return time.Time{}, err
 	}
-	if s.HeadSHA == head && !s.At.IsZero() && !s.At.After(now) {
-		return s.At, nil
+	if r.HeadSHA == head && !r.At.IsZero() && !r.At.After(now) {
+		return r.At, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return time.Time{}, err
+	r.HeadSHA, r.At = head, now
+	return now, writePRRecord(path, r)
+}
+
+// pendingHandoff is why a handoff that started hasn't finished, or "".
+func pendingHandoff(path string) (string, error) {
+	r, err := readPRRecord(path)
+	return r.Handoff, err
+}
+
+// setHandoff records why a handoff started, or with "" that it finished.
+func setHandoff(path, why string) error {
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
 	}
-	return now, writeJSON(path, seenHead{HeadSHA: head, At: now})
+	r.Handoff = why
+	return writePRRecord(path, r)
 }
 
 // attempts counts the failed runs of one fix round on one commit.

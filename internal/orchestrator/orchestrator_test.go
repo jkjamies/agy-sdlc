@@ -893,8 +893,16 @@ func (planner) Plan(context.Context, store.Record) (string, error) {
 func TestAReviewStepThatKeepsFailingGoesToAPerson(t *testing.T) {
 	e := newEnv(t)
 	toPublished(t, e)
-	// Failures short of the limit, then one that works: the count starts again.
-	e.gh.planFails, e.gh.planErr = publishFailures-1, errors.New("mark the pull request ready: GitHub API 403")
+	// Reads that fail are tried again, however often.
+	e.gh.planFails, e.gh.planErr = 2*publishFailures, errors.New("read the pull request: GitHub API 502")
+	for i := 0; i < 2*publishFailures; i++ {
+		e.o.Tick(ctx)
+	}
+	if r := e.want(t, store.Published); r.Failures != 0 || len(e.gh.handOffs) != 0 {
+		t.Fatalf("failures = %d, handoffs %q; a failed read isn't counted", r.Failures, e.gh.handOffs)
+	}
+	// Failures to act short of the limit, then one that works: the count starts again.
+	e.gh.planFails, e.gh.planErr = publishFailures-1, fmt.Errorf("%w: mark the pull request ready: GitHub API 403", flow.ErrActing)
 	for i := 0; i < publishFailures-1; i++ {
 		if err := e.o.Tick(ctx); err == nil {
 			t.Fatal("a failed review step must be reported")
@@ -937,7 +945,7 @@ func TestAskingCodeRabbitIsRecorded(t *testing.T) {
 func TestADraftGoingReadyIsRecorded(t *testing.T) {
 	e := newEnv(t)
 	toPublished(t, e)
-	e.gh.plans = []flow.Plan{{Promoted: true, Reason: "ready for review: CodeRabbit's review of abc1234 is clean"}}
+	e.gh.plans = []flow.Plan{{Promoted: true, Reason: "ready for review: CodeRabbit reviewed abc1234, and nothing is left to do"}}
 	e.tick(t)
 	r := e.want(t, store.Published)
 	if last := r.History[len(r.History)-1]; !strings.Contains(last.Why, "ready for review") {

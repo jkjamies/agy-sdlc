@@ -7,14 +7,14 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:15:00Z }
 ---
 
 # resolve package
 
 `internal/resolve` is the decision behind the [resolve](/workflows/resolve.md)
-command. It keeps no state of its own: everything it needs is on the pull
-request.
+command. It keeps no state of its own: what it needs is on the pull request,
+except when the publisher first saw its head, which comes in the `Policy`.
 
 ## Fetch
 
@@ -78,6 +78,9 @@ again.
   summary is never read for one.
 - **How long:** `HeadSeen`, `Grace` and `Now`. A zero `HeadSeen`, or one
   after `Now`, waits.
+- **The App's own comments** count only from its bot account (`byBot`): its
+  replies, handoffs, ready notes and requests. A user can take the bot's
+  bare name.
 - **Asking:** with `AskReview`, a draft whose head CodeRabbit hasn't
   reviewed gets `Decision.Ask` until the bot's request tagged `AskMarker` is
   on the pull request. The wait then counts from the later of `HeadSeen` and

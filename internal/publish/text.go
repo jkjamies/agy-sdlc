@@ -122,7 +122,7 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
 			"with nothing left to fix; then it goes ready for review and asks the owner for one. ")
 	} else {
-		b.WriteString("This repository can't have drafts, so it asked the owner for a review as it opened. ")
+		b.WriteString("This repository can't have drafts, so it asks the owner for a review as it opens. ")
 	}
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and a new review from the owner starts the count again.\n", maxRounds)

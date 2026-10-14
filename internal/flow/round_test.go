@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -40,11 +41,18 @@ type fakeGitHub struct {
 	readied bool   // the pull request has been ready before
 	// noDrafts refuses to open drafts, as some repositories must.
 	noDrafts bool
+	// perms are what each installation token was minted with.
+	perms map[string]map[string]string
+	// posted are the comments that went up, in order.
+	posted []string
 }
 
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	call := r.Method + " " + r.URL.Path
+	f.mu.Lock()
+	scope := f.perms[strings.TrimPrefix(r.Header.Get("Authorization"), "token ")]
+	f.mu.Unlock()
 	if r.URL.Path == "/graphql" {
 		switch q := string(b); {
 		case strings.Contains(q, "markPullRequestReadyForReview"):
@@ -61,6 +69,26 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if f.failOn != "" && strings.Contains(call, f.failOn) {
 		http.Error(w, `{"message":"no"}`, http.StatusBadGateway)
 		return
+	}
+	if call == "POST /repos/o/r/issues/7/labels" && f.pr != nil {
+		// The label is on the pull request from now on.
+		var l struct{ Labels []string }
+		json.Unmarshal(b, &l)
+		f.mu.Lock()
+		labels := f.pr["labels"].(map[string]any)
+		nodes, _ := labels["nodes"].([]any)
+		for _, name := range l.Labels {
+			nodes = append(nodes, map[string]any{"name": name})
+		}
+		labels["nodes"] = nodes
+		f.mu.Unlock()
+	}
+	if call == "POST /repos/o/r/issues/7/comments" {
+		var c struct{ Body string }
+		json.Unmarshal(b, &c)
+		f.mu.Lock()
+		f.posted = append(f.posted, c.Body)
+		f.mu.Unlock()
 	}
 	if call == "POST /repos/o/r/issues/7/comments" && f.pr != nil {
 		// The App's comment is on the pull request from now on.
@@ -79,7 +107,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case call == "GET /repos/o/r/installation":
 		reply(map[string]any{"id": 42})
 	case call == "POST /app/installations/42/access_tokens":
-		reply(map[string]any{"token": "ghs_test", "expires_at": time.Now().Add(time.Hour)})
+		var asked struct{ Permissions map[string]string }
+		json.Unmarshal(b, &asked)
+		f.mu.Lock()
+		if f.perms == nil {
+			f.perms = map[string]map[string]string{}
+		}
+		token := fmt.Sprintf("ghs_test%d", len(f.perms))
+		f.perms[token] = asked.Permissions
+		f.mu.Unlock()
+		reply(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour)})
 	case call == "GET /app":
 		reply(map[string]any{"slug": "agy-sdlc-test"})
 	case strings.HasPrefix(call, "GET /users/"):
@@ -93,6 +130,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
 			"id": f.pr["id"], "isDraft": f.pr["isDraft"], "readied": map[string]any{"nodes": readied}}}}})
+	case strings.HasSuffix(call, " ready") && scope["contents"] != "write":
+		// As GitHub does: the mutation needs Contents write as well.
+		reply(map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN",
+			"message": "Resource not accessible by integration"}}})
 	case strings.HasSuffix(call, " ready"):
 		reply(map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
 	case call == "GET /repos/o/r/pulls":
@@ -124,19 +165,11 @@ func (f *fakeGitHub) writes() []string {
 	return out
 }
 
-// commentBodies are the comments posted, in order.
+// commentBodies are the comments that went up, in order.
 func (f *fakeGitHub) commentBodies() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []string
-	for i, c := range f.calls {
-		if c == "POST /repos/o/r/issues/7/comments" {
-			var m struct{ Body string }
-			json.Unmarshal([]byte(f.bodies[i]), &m)
-			out = append(out, m.Body)
-		}
-	}
-	return out
+	return append([]string(nil), f.posted...)
 }
 
 // draftOnGitHub is a draft the App opened at sha, with nothing to fix.
@@ -343,7 +376,7 @@ func TestADraftSeenLongAgoGoesReadyWithoutCodeRabbit(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dirs.pr("kw", 7)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSON(dirs.pr("kw", 7), seenHead{HeadSHA: sha, At: long}); err != nil {
+	if err := writeJSON(dirs.pr("kw", 7), prRecord{HeadSHA: sha, At: long}); err != nil {
 		t.Fatal(err)
 	}
 	p, err := plan()
@@ -352,6 +385,68 @@ func TestADraftSeenLongAgoGoesReadyWithoutCodeRabbit(t *testing.T) {
 	}
 	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(notes[0], "hasn't reviewed") {
 		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestAFreshSummaryIsGivenTimeForItsThreads(t *testing.T) {
+	pr := draftOnGitHub(reviewedSummary())
+	summary := pr["comments"].(map[string]any)["nodes"].([]any)[0].(map[string]any)
+	summary["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
+	f := &fakeGitHub{t: t, pr: pr}
+	plan, _ := planOn(t, f)
+	if p, err := plan(); err != nil || p.Promoted || !strings.Contains(p.Reason, "threads to land") {
+		t.Fatalf("PlanRound() = %+v, %v; a summary edited just now waits for its review's threads", p, err)
+	}
+}
+
+func TestAHandoffCutShortIsFinished(t *testing.T) {
+	// The handoff comment fails after the label went on.
+	f := &fakeGitHub{t: t, pr: draftAtTheCap(), failOn: "POST /repos/o/r/issues/7/comments"}
+	plan, dirs := planOn(t, f)
+	if _, err := plan(); !errors.Is(err, ErrActing) {
+		t.Fatalf("PlanRound() error = %v; a failed handoff counts as acting", err)
+	}
+	if why, _ := pendingHandoff(dirs.pr("kw", 7)); !strings.Contains(why, "fix rounds") {
+		t.Fatalf("pending handoff = %q", why)
+	}
+	// Labeled now, the next pass finishes it rather than wait for a person.
+	f.failOn = ""
+	p, err := plan()
+	if err != nil || !p.HandedOff {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.HandoffMarker) || !strings.Contains(notes[0], "rounds since") {
+		t.Fatalf("comments = %q", notes)
+	}
+	if why, _ := pendingHandoff(dirs.pr("kw", 7)); why != "" {
+		t.Fatalf("pending handoff = %q after it finished", why)
+	}
+}
+
+func TestTheOrchestratorsHandoffReadiesTheDraft(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	ac, cfg, _ := appOn(t, f)
+	if err := HandOff(context.Background(), ac, cfg, 7, "Fix round 2 failed 3 times."); err != nil {
+		t.Fatal(err)
+	}
+	want := "POST /repos/o/r/issues/7/labels|POST /repos/o/r/issues/7/assignees|POST /graphql ready|POST /repos/o/r/issues/7/comments"
+	if got := strings.Join(f.writes(), "|"); got != want {
+		t.Fatalf("writes = %v, want %v", got, want)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 || strings.Contains(notes[0], "still a draft") {
+		t.Fatalf("comments = %q; the draft went ready, so the handoff doesn't say otherwise", notes)
+	}
+}
+
+func TestOnlyActingCountsAsActing(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), failOn: " read"}
+	plan, _ := planOn(t, f)
+	if _, err := plan(); err == nil || errors.Is(err, ErrActing) {
+		t.Fatalf("PlanRound() error = %v; a failed read is not acting", err)
+	}
+	f.failOn = " ready"
+	if _, err := plan(); !errors.Is(err, ErrActing) {
+		t.Fatalf("PlanRound() error = %v; a failed promotion is", err)
 	}
 }
 
@@ -425,7 +520,7 @@ func TestPromotingWritesNothingUntilTheNoteIsChecked(t *testing.T) {
 }
 
 func TestAPromotionRetriedPostsItsNoteOnce(t *testing.T) {
-	f := &fakeGitHub{t: t, failOn: " ready"}
+	f := &fakeGitHub{t: t, failOn: " ready", perms: map[string]map[string]string{"x": {"contents": "write"}}}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	w := githubapp.Client{Auth: "token x", API: srv.URL}
