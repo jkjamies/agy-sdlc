@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:30:22Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
 ---
 
 # Security
@@ -70,8 +70,11 @@ The ticket shapes what triage and planning answer.
 An event from GitHub or Jira only starts a pass sooner; the pass reads
 everything from the source again, so nothing in an event is trusted. Each
 must carry an HMAC-SHA256 of its body under its source's secret, compared in
-constant time, and a source without a secret takes nothing. A delivery seen
-before starts nothing ([intake](/modules/intake.md)).
+constant time, and a source without a secret takes nothing. A body is never
+held whole, and only 16 are read at once. A signed body seen before starts
+nothing under any delivery ID, and events start passes no faster than
+polling at its shortest interval, so old deliveries can't be replayed into
+more work ([intake](/modules/intake.md)).
 
 ### The owner approves what runs
 

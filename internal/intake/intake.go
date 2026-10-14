@@ -7,28 +7,36 @@
 // event's body is trusted, or even parsed. Each event must be signed with
 // its webhook's secret: an HMAC-SHA256 of the raw body, in GitHub's
 // X-Hub-Signature-256 or Jira's X-Hub-Signature, compared in constant time.
-// A delivery seen before is answered and dropped, so retries and replays
-// start nothing.
+//
+// The signature covers the body alone, not the headers beside it, so
+// deliveries are told apart by their signed bodies: a body seen before
+// starts nothing, whatever delivery ID or event type comes with it. The
+// worst anyone holding old deliveries can do is start passes no closer
+// together than polling at its shortest interval would.
 package intake
 
 import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
-	"strings"
+	"regexp"
 	"sync"
 )
 
 // maxBody bounds an event. Issue, comment and review events are a few
-// kilobytes; one far past that is refused unread.
-const maxBody = 5 << 20
+// kilobytes; a larger one is refused, and a body is never held whole: it is
+// read straight through the signature check.
+const maxBody = 1 << 20
 
-// maxSeen bounds the deliveries remembered. The oldest are forgotten past
-// it: a replay that old starts one pass, which reads the sources again and
-// does what polling would have done.
+// maxSeen bounds the deliveries remembered; the oldest are forgotten first.
 const maxSeen = 4096
+
+// maxInFlight bounds the events being read at once, so a flood of slow
+// requests can't tie up the process that holds the App key.
+const maxInFlight = 16
 
 // Handler serves POST /webhooks/github, POST /webhooks/jira and GET /healthz.
 type Handler struct {
@@ -37,14 +45,16 @@ type Handler struct {
 	// Trigger asks for a pass soon. It must not block.
 	Trigger func()
 
-	mu    sync.Mutex
-	seen  map[string]bool
-	order []string
+	mu       sync.Mutex
+	inFlight int
+	seen     map[string]bool
+	order    []string
 }
 
-// githubEvents are the events that can change what a pass does. Anything
-// else, such as the ping GitHub sends when a webhook is made, is answered
-// and starts nothing.
+// githubEvents are the events that can change what a pass does. The event
+// type is a header the signature doesn't cover, so this only keeps the
+// ping a new webhook sends, and the like, from starting passes; it guards
+// nothing.
 var githubEvents = map[string]bool{
 	"issues": true, "issue_comment": true, "pull_request": true,
 	"pull_request_review": true, "pull_request_review_comment": true, "pull_request_review_thread": true,
@@ -70,9 +80,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// receive verifies one event and, the first time a delivery is seen, asks
-// for a pass when the event matters. Answers carry no detail beyond the
-// status, and only 200 means delivered: Jira retries anything else.
+// signature is what both sources send: sha256= and 64 hex digits.
+var signature = regexp.MustCompile(`^sha256=([0-9a-fA-F]{64})$`)
+
+// receive verifies one event and, the first time its body is seen, asks
+// for a pass when the event matters. Everything that can be checked without
+// the body is checked first, and the body is read only through the MAC.
+// Only 200 means delivered.
 func (h *Handler) receive(w http.ResponseWriter, r *http.Request, source string, secret []byte, sigHeader, idHeader string, matters bool) {
 	if len(secret) == 0 {
 		http.NotFound(w, r)
@@ -83,21 +97,41 @@ func (h *Handler) receive(w http.ResponseWriter, r *http.Request, source string,
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil {
-		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+	if !h.enter() {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
-	if !Signed(secret, body, r.Header.Get(sigHeader)) {
+	defer h.leave()
+	m := signature.FindStringSubmatch(r.Header.Get(sigHeader))
+	if m == nil {
 		http.Error(w, "not signed", http.StatusUnauthorized)
 		return
 	}
-	id := r.Header.Get(idHeader)
-	if id == "" || len(id) > 128 {
+	if id := r.Header.Get(idHeader); id == "" || len(id) > 128 {
 		http.Error(w, "no delivery ID", http.StatusBadRequest)
 		return
 	}
-	if h.first(source+":"+id) && matters && h.Trigger != nil {
+	if r.ContentLength > maxBody {
+		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	mac := hmac.New(sha256.New, secret)
+	if _, err := io.Copy(mac, http.MaxBytesReader(w, r.Body, maxBody)); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "unreadable", http.StatusBadRequest)
+		}
+		return
+	}
+	sum := mac.Sum(nil)
+	got, _ := hex.DecodeString(m[1])
+	if !hmac.Equal(got, sum) {
+		http.Error(w, "not signed", http.StatusUnauthorized)
+		return
+	}
+	if h.first(source+":"+hex.EncodeToString(sum)) && matters && h.Trigger != nil {
 		h.Trigger()
 	}
 	io.WriteString(w, "ok\n")
@@ -106,17 +140,30 @@ func (h *Handler) receive(w http.ResponseWriter, r *http.Request, source string,
 // Signed reports whether header is "sha256=" and the hex HMAC-SHA256 of
 // body under secret, as GitHub and Jira both send it.
 func Signed(secret, body []byte, header string) bool {
-	hexSig, ok := strings.CutPrefix(header, "sha256=")
-	if !ok || len(secret) == 0 {
+	m := signature.FindStringSubmatch(header)
+	if m == nil || len(secret) == 0 {
 		return false
 	}
-	got, err := hex.DecodeString(hexSig)
-	if err != nil {
-		return false
-	}
+	got, _ := hex.DecodeString(m[1])
 	mac := hmac.New(sha256.New, secret)
 	mac.Write(body)
 	return hmac.Equal(got, mac.Sum(nil))
+}
+
+func (h *Handler) enter() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inFlight >= maxInFlight {
+		return false
+	}
+	h.inFlight++
+	return true
+}
+
+func (h *Handler) leave() {
+	h.mu.Lock()
+	h.inFlight--
+	h.mu.Unlock()
 }
 
 // first reports whether a delivery is new, and remembers it.

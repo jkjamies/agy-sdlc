@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/intake
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T01:30:22Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
 ---
 
 # intake
@@ -29,24 +29,48 @@ pass reads everything it acts on from the source again. So nothing in an
 event's body is trusted, or even parsed.
 
 **What an event must be:**
-- **Signed** with its own source's secret: `sha256=` and the hex HMAC-SHA256
-  of the raw body, compared in constant time. A source without a secret is
-  refused outright, so an empty key can't sign anything.
-- **At most 5 MB,** and a `POST`.
-- **New:** a delivery ID seen before is answered and starts nothing, so
-  retries and replays don't. The last 4,096 are remembered, per source.
+- **Signed** with its own source's secret: `sha256=` and the 64-digit hex
+  HMAC-SHA256 of the raw body, compared in constant time. A source without a
+  secret is refused outright, so an empty key can't sign anything.
+- **Small:** at most 1 MB. A body is never held whole: it is read straight
+  through the signature check. A request whose headers already rule it out,
+  with no signature, no delivery ID or a length over the cap, is refused
+  before its body is read.
+- **One of a few:** at most 16 are read at once, and a request past that is
+  answered 503. Polling catches up on anything dropped.
+
+**A delivery is its signed body.** The signature covers the body alone, not
+the delivery ID or event type beside it, so deliveries are told apart by
+their bodies: a body seen before starts nothing, whatever ID or event type
+comes with it. The last 4,096 are remembered, across both sources.
 
 **Which events start a pass:** on GitHub, `issues`, `issue_comment` and the
-pull request and review events. Others, such as the ping a new webhook
-sends, are answered and start nothing. On Jira, every event, since the
-webhook is set up for the ones that matter.
+pull request and review events; on Jira, every event, since the webhook is
+set up for the ones that matter. The event type is a header the signature
+doesn't cover, so this only keeps the ping a new webhook sends, and the
+like, from starting passes; it guards nothing.
 
-**Answers** carry no detail beyond the status: 401 unsigned, 400 no delivery
-ID, 413 too large, 404 an unknown route or a source with no secret, and 200
-otherwise. Only 200 means delivered, since Jira retries anything else.
+**Answers** carry no detail beyond the status:
 
-**Passes coalesce.** A burst of events, such as a review's comments, starts
-at most one pass at once and one more after 10 seconds. Polling goes on at
-its interval either way.
+| Status | When |
+|---|---|
+| 200 | taken, or seen before |
+| 400 | no delivery ID, or a body that couldn't be read |
+| 401 | not signed by the source's secret |
+| 404 | an unknown route, or a source with no secret |
+| 405 | not a `POST` |
+| 413 | over 1 MB |
+| 503 | 16 already being read |
 
-The server has read, write and idle timeouts and a 64 KB header limit.
+Jira counts only 200 as delivered, and retries 408, 409, 425, 429 and 5xx.
+
+**Passes keep their pace.** A pass an event starts waits 5 seconds first, so
+Jira's search can catch up with the change, and starts no sooner than 30
+seconds after the last pass, the shortest interval polling allows. Events
+that arrive while it waits are covered by it. So anyone holding old
+deliveries can start passes no faster than polling at its shortest would.
+Polling goes on at its interval either way.
+
+**The server** has read, write and idle timeouts and a 64 KB header limit,
+and gives events in flight a second when it stops. Each secret must be at
+least 32 characters.

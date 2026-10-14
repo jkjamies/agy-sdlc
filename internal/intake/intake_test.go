@@ -4,12 +4,16 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"time"
 )
 
 var (
@@ -180,5 +184,121 @@ func TestRememberedDeliveriesAreBounded(t *testing.T) {
 	}
 	if !h.first("0") || h.first(fmt.Sprint(maxSeen)) {
 		t.Fatal("the oldest delivery must be forgotten first, and the newest kept")
+	}
+}
+
+// countingBody is a request body that counts what is read from it.
+type countingBody struct {
+	r    io.Reader
+	read int
+}
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read += n
+	return n, err
+}
+func (c *countingBody) Close() error { return nil }
+
+func direct(h *Handler, path string, body io.ReadCloser, length int64, headers map[string]string) int {
+	req := httptest.NewRequest(http.MethodPost, path, nil)
+	req.Body, req.ContentLength = body, length
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestARequestThatCantBeGenuineIsRefusedUnread(t *testing.T) {
+	h := &Handler{GitHubSecret: githubSecret, Trigger: func() {}}
+	good := sign(githubSecret, "{}")
+	for name, c := range map[string]struct {
+		headers map[string]string
+		length  int64
+		want    int
+	}{
+		"no signature":      {map[string]string{"X-GitHub-Delivery": "d"}, 100, http.StatusUnauthorized},
+		"no sha256= prefix": {map[string]string{"X-Hub-Signature-256": strings.TrimPrefix(good, "sha256="), "X-GitHub-Delivery": "d"}, 100, http.StatusUnauthorized},
+		"SHA256=":           {map[string]string{"X-Hub-Signature-256": "SHA256=" + strings.TrimPrefix(good, "sha256="), "X-GitHub-Delivery": "d"}, 100, http.StatusUnauthorized},
+		"a short signature": {map[string]string{"X-Hub-Signature-256": good[:40], "X-GitHub-Delivery": "d"}, 100, http.StatusUnauthorized},
+		"no delivery ID":    {map[string]string{"X-Hub-Signature-256": good}, 100, http.StatusBadRequest},
+		"said too large":    {map[string]string{"X-Hub-Signature-256": good, "X-GitHub-Delivery": "d"}, maxBody + 1, http.StatusRequestEntityTooLarge},
+	} {
+		body := &countingBody{r: strings.NewReader(strings.Repeat("x", 100))}
+		if code := direct(h, "/webhooks/github", body, c.length, c.headers); code != c.want || body.read != 0 {
+			t.Errorf("%s: status %d after reading %d bytes; want %d, unread", name, code, body.read, c.want)
+		}
+	}
+}
+
+func TestABodyIsNeverHeldWhole(t *testing.T) {
+	h := &Handler{GitHubSecret: githubSecret, Trigger: func() {}}
+	// A body of unknown length is read through the MAC, and stops at the cap.
+	body := &countingBody{r: strings.NewReader(strings.Repeat("x", 3*maxBody))}
+	code := direct(h, "/webhooks/github", body, -1, map[string]string{"X-Hub-Signature-256": sign(githubSecret, "{}"), "X-GitHub-Delivery": "d"})
+	if code != http.StatusRequestEntityTooLarge || body.read > maxBody+64*1024 {
+		t.Fatalf("status %d after reading %d bytes; want 413 near %d", code, body.read, maxBody)
+	}
+	// A body that fails part way is unreadable, not too large.
+	broken := io.NopCloser(io.MultiReader(strings.NewReader("{"), iotest.ErrReader(errors.New("connection reset"))))
+	if code := direct(h, "/webhooks/github", broken, -1, map[string]string{"X-Hub-Signature-256": sign(githubSecret, "{}"), "X-GitHub-Delivery": "d"}); code != http.StatusBadRequest {
+		t.Fatalf("a broken body: status %d, want 400", code)
+	}
+}
+
+func TestOnlySoManyRequestsAreReadAtOnce(t *testing.T) {
+	h := &Handler{GitHubSecret: githubSecret, Trigger: func() {}}
+	headers := map[string]string{"X-Hub-Signature-256": sign(githubSecret, "{}"), "X-GitHub-Delivery": "d"}
+	var writers []*io.PipeWriter
+	done := make(chan int, maxInFlight)
+	for i := 0; i < maxInFlight; i++ {
+		r, w := io.Pipe()
+		writers = append(writers, w)
+		go func() { done <- direct(h, "/webhooks/github", r, -1, headers) }()
+	}
+	// Wait until every slow request holds its place.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		h.mu.Lock()
+		n := h.inFlight
+		h.mu.Unlock()
+		if n == maxInFlight {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d requests in flight", n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if code := direct(h, "/webhooks/github", io.NopCloser(strings.NewReader("{}")), 2, headers); code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d past the cap; want 503", code)
+	}
+	for _, w := range writers {
+		w.Close()
+	}
+	for i := 0; i < maxInFlight; i++ {
+		<-done
+	}
+	if code := direct(h, "/webhooks/github", io.NopCloser(strings.NewReader("{}")), 2, headers); code != http.StatusOK {
+		t.Fatalf("status %d once the slow requests ended; want 200", code)
+	}
+}
+
+func TestAReplayStartsNothingWhateverItsHeadersSay(t *testing.T) {
+	e := newEnv(t)
+	ping := `{"zen":"Keep it logically awesome."}`
+	if code := e.post(t, "/webhooks/github", ping, github(ping, "ping", "d-0", githubSecret)); code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	// The same signed body, under new delivery IDs and an event type that
+	// would matter, is still the same delivery.
+	for i := 1; i <= 20; i++ {
+		if code := e.post(t, "/webhooks/github", ping, github(ping, "issues", fmt.Sprintf("d-%d", i), githubSecret)); code != http.StatusOK {
+			t.Fatalf("status %d", code)
+		}
+	}
+	if e.passes() != 0 {
+		t.Fatalf("%d passes from one signed body replayed", e.passes())
 	}
 }

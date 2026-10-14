@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -174,8 +175,9 @@ func loadConfig(path string) (config, error) {
 		return config{}, err
 	}
 	if w := c.Webhooks; w != nil {
-		if _, _, err := net.SplitHostPort(w.Listen); err != nil {
-			return config{}, fmt.Errorf("webhooks listen %q: %w", w.Listen, err)
+		_, port, err := net.SplitHostPort(w.Listen)
+		if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 {
+			return config{}, fmt.Errorf("webhooks listen %q must be a host and a port, such as 127.0.0.1:8080, or :8080 on Cloud Run", w.Listen)
 		}
 		if w.GitHubSecretFile == "" && w.JiraSecretFile == "" {
 			return config{}, errors.New("webhooks need github_secret_file, jira_secret_file or both: an event is taken only when signed")
@@ -434,34 +436,55 @@ func serveCmd(args []string) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	err = serveLoop(ctx, o.Tick, interval, c.Webhooks, func(addr string) {
+		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
+	}, func(err error) {
+		// One record's trouble doesn't stop the others; it is retried next pass.
+		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
+	})
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+// serveLoop runs passes until ctx is done: every interval, and sooner on a
+// signed event when the config has webhooks.
+func serveLoop(ctx context.Context, tick func(context.Context) error, interval time.Duration, w *webhooks, listening func(string), logf func(error)) error {
 	trigger := make(chan struct{}, 1)
-	if c.Webhooks != nil {
-		addr, stopIntake, err := startIntake(c.Webhooks, func() {
+	if w != nil {
+		addr, stopIntake, err := startIntake(w, func() {
 			select {
 			case trigger <- struct{}{}:
 			default: // a pass is already due
 			}
 		})
 		if err != nil {
-			return 1, err
+			return err
 		}
 		defer stopIntake()
-		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
+		listening(addr)
 	}
-	passes(ctx, o.Tick, interval, minGap, trigger, func(err error) {
-		// One record's trouble doesn't stop the others; it is retried next pass.
-		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
-	})
-	return 0, nil
+	passes(ctx, tick, interval, eventGap, eventSettle, trigger, logf)
+	return nil
 }
 
-// minGap is the least time between the starts of passes that events
-// started, so a burst of them, such as a review's comments, is one pass.
-const minGap = 10 * time.Second
+// eventGap and eventSettle shape the passes events start. A pass waits
+// eventSettle first: Jira's search catches up with a change a few seconds
+// after the event, and a burst, such as a review's comments, arrives within
+// seconds. And it starts no sooner than eventGap after the last pass, the
+// shortest interval polling allows. Tests shorten both.
+var (
+	eventGap    = minEvery
+	eventSettle = 5 * time.Second
+)
 
 // passes runs a pass every interval, and sooner when trigger fires, until
-// ctx is done.
-func passes(ctx context.Context, tick func(context.Context) error, interval, gap time.Duration, trigger <-chan struct{}, logf func(error)) {
+// ctx is done. A pass an event starts waits settle first, and starts no
+// sooner than gap after the last, so events can't run passes closer
+// together than polling at its shortest interval; events that arrive while
+// it waits are covered by it.
+func passes(ctx context.Context, tick func(context.Context) error, interval, gap, settle time.Duration, trigger <-chan struct{}, logf func(error)) {
 	for ctx.Err() == nil {
 		started := time.Now()
 		if err := tick(ctx); err != nil {
@@ -472,16 +495,23 @@ func passes(ctx context.Context, tick func(context.Context) error, interval, gap
 			return
 		case <-time.After(interval):
 		case <-trigger:
-			if wait := gap - time.Since(started); wait > 0 {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(wait):
-				}
+			wait := max(settle, gap-time.Since(started))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			select {
+			case <-trigger: // covered by the pass about to run
+			default:
 			}
 		}
 	}
 }
+
+// minSecret is the shortest webhook secret taken. The answer to an event
+// says whether its signature was good, so a short secret could be guessed.
+const minSecret = 32
 
 // startIntake listens for webhooks. It returns the address it listens on,
 // and how to stop.
@@ -498,13 +528,35 @@ func startIntake(w *webhooks, trigger func()) (string, func(), error) {
 		if err != nil {
 			return "", nil, fmt.Errorf("webhooks: %w", err)
 		}
+		if len(secret) < minSecret {
+			return "", nil, fmt.Errorf("webhooks: the secret in %s is shorter than %d characters; make one with: openssl rand -hex 32", s.file, minSecret)
+		}
 		*s.dst = []byte(secret)
 	}
 	ln, err := net.Listen("tcp", w.Listen)
 	if err != nil {
 		return "", nil, fmt.Errorf("webhooks: %w", err)
 	}
-	srv := &http.Server{
+	srv := intakeServer(h)
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "webhooks: %v\n", err)
+		}
+	}()
+	return ln.Addr().String(), func() {
+		// Events in flight get a second; a slow client gets no more.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			_ = srv.Close()
+		}
+	}, nil
+}
+
+// intakeServer bounds every connection, so a slow or silent client holds
+// nothing for long.
+func intakeServer(h http.Handler) *http.Server {
+	return &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -512,16 +564,6 @@ func startIntake(w *webhooks, trigger func()) (string, func(), error) {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintf(os.Stderr, "webhooks: %v\n", err)
-		}
-	}()
-	return ln.Addr().String(), func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-	}, nil
 }
 
 func listCmd(args []string) (int, error) {
