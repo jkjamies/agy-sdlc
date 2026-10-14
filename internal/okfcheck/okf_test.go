@@ -351,7 +351,8 @@ func TestResourcesPointIntoThisRepo(t *testing.T) {
 }
 
 // HOUSE: the repo-root AGENTS.md, the discovery surface agents load on
-// their own, points at the bundle, and its links into it resolve.
+// their own, points at the bundle, and its relative links resolve, into the
+// bundle or out of it, such as to the roadmap.
 func TestAgentsMdPointsAtTheBundle(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(repoRoot(t), "AGENTS.md"))
 	if err != nil {
@@ -363,7 +364,7 @@ func TestAgentsMdPointsAtTheBundle(t *testing.T) {
 	}
 	for _, link := range links(text) {
 		target, _, _ := strings.Cut(link, "#")
-		if !strings.HasPrefix(target, "okf/") {
+		if target == "" || strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(repoRoot(t), filepath.FromSlash(path.Clean(target)))); err != nil {

@@ -17,6 +17,11 @@ cross-linked. Start at [`okf/index.md`](okf/index.md) and follow links; read
 only the concepts a task needs. Before touching the agent, the checks, git or
 anything that reaches GitHub, read [Security](okf/standards/security.md).
 
+**Where the build stands,** what is built, in review and next, and what
+waits on the owner, is in [`ROADMAP.md`](ROADMAP.md). Concepts track no
+status, so it lives outside the bundle, and each step's pull request
+updates it.
+
 Read a concept as a claim to verify, not as scripture. The conformance tests
 check structure and can't check truth. If a concept is wrong, correct it in
 the same commit and log a **Correction**

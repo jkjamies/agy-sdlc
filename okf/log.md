@@ -1,5 +1,14 @@
 # Bundle Update Log
 
+## 2026-10-14
+
+* **Update**: [Machine setup](/tooling/machine-setup.md) says where GitHub
+  keeps an App's private key now, on its Credentials tab rather than General,
+  along with its Client ID and how to install it.
+* **Update**: [Conformance](/tooling/okf-conformance.md)'s check of the root
+  AGENTS.md now resolves its every relative link, including the new
+  `ROADMAP.md`, where the build's status lives outside the bundle.
+
 ## 2026-10-13
 
 * **Creation**: [intake](/modules/intake.md). With `webhooks` in its config,

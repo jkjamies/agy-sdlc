@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/okfcheck
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:47:00Z }
 ---
 
 # OKF conformance
@@ -34,7 +34,7 @@ keeps every value on one line.
 | `TestEveryDirectoryIndexesItsConcepts` | every directory has an `index.md`; every concept and subdirectory is listed in its parent's index; each entry's description matches the concept's own |
 | `TestLinksResolve` | every link to a markdown file resolves inside the bundle, whether absolute or relative |
 | `TestResourcesPointIntoThisRepo` | each `resource` is a URL into this repo on `main`, and the path it names exists |
-| `TestAgentsMdPointsAtTheBundle` | the repo-root `AGENTS.md` links to `okf/index.md`, and its links into the bundle resolve |
+| `TestAgentsMdPointsAtTheBundle` | the repo-root `AGENTS.md` links to `okf/index.md`, and its relative links resolve, into the bundle or out of it |
 
 The split matters. A bundle that fails a SPEC test isn't an OKF bundle. One
 that fails only HOUSE tests is still conformant, just not to this bundle's

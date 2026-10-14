@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:00:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T04:47:00Z }
 ---
 
 # Machine setup
@@ -68,7 +68,11 @@ Developer settings → GitHub Apps**:
   long random secret, and subscribe to Issues, Issue comment, Pull request,
   Pull request review, Pull request review comment and Pull request review
   thread (see Webhooks below).
-- **Installation:** only on the repos the framework works on.
+- **Installation:** **Install App**, in the App's left sidebar, then only
+  the repos the framework works on.
+- **Client ID:** on the App's General tab. It goes in the config.
+- **Private key:** on the App's **Credentials** tab, in the left sidebar,
+  not on General. Generating a key pair there downloads a `.pem`.
 
 Then save the key and the config. The config isn't secret; the key is.
 
