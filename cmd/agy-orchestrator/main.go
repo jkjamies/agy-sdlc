@@ -19,10 +19,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,6 +33,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
+	"github.com/jkjamies/agy-sdlc/internal/intake"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
@@ -72,6 +76,16 @@ type config struct {
 	// ticket is taken as workable and goes to the agent as written.
 	Models   *models.Config `json:"models,omitempty"`
 	Approval approval       `json:"approval"`
+	// Webhooks makes serve listen for GitHub and Jira events, which start a
+	// pass sooner. Polling goes on regardless.
+	Webhooks *webhooks `json:"webhooks,omitempty"`
+}
+
+// webhooks is the intake, for hosting that GitHub and Jira can reach.
+type webhooks struct {
+	Listen           string `json:"listen"`                       // such as ":8080" on Cloud Run, or 127.0.0.1:8080 behind a proxy
+	GitHubSecretFile string `json:"github_secret_file,omitempty"` // the GitHub App's webhook secret; readable by its owner only
+	JiraSecretFile   string `json:"jira_secret_file,omitempty"`   // the Jira webhook's secret; readable by its owner only
 }
 
 // approval says which planned work waits for the owner's /approve.
@@ -159,6 +173,15 @@ func loadConfig(path string) (config, error) {
 	}
 	if err := checkSkip(c.Approval.Skip); err != nil {
 		return config{}, err
+	}
+	if w := c.Webhooks; w != nil {
+		_, port, err := net.SplitHostPort(w.Listen)
+		if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 {
+			return config{}, fmt.Errorf("webhooks listen %q must be a host and a port, such as 127.0.0.1:8080, or :8080 on Cloud Run", w.Listen)
+		}
+		if w.GitHubSecretFile == "" && w.JiraSecretFile == "" {
+			return config{}, errors.New("webhooks need github_secret_file, jira_secret_file or both: an event is taken only when signed")
+		}
 	}
 	if j := c.Jira; j != nil {
 		if j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0 {
@@ -400,9 +423,12 @@ func serveCmd(args []string) (int, error) {
 		return 1, err
 	}
 	defer release()
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return 1, err
+	}
 	interval := *every
 	if interval == 0 {
-		c, _ := loadConfig(e.orchPath)
 		interval, _ = time.ParseDuration(c.Every)
 	}
 	if interval < minEvery {
@@ -410,17 +436,134 @@ func serveCmd(args []string) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	err = serveLoop(ctx, o.Tick, interval, c.Webhooks, func(addr string) {
+		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
+	}, func(err error) {
+		// One record's trouble doesn't stop the others; it is retried next pass.
+		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
+	})
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+// serveLoop runs passes until ctx is done: every interval, and sooner on a
+// signed event when the config has webhooks.
+func serveLoop(ctx context.Context, tick func(context.Context) error, interval time.Duration, w *webhooks, listening func(string), logf func(error)) error {
+	trigger := make(chan struct{}, 1)
+	if w != nil {
+		addr, stopIntake, err := startIntake(w, func() {
+			select {
+			case trigger <- struct{}{}:
+			default: // a pass is already due
+			}
+		})
+		if err != nil {
+			return err
+		}
+		defer stopIntake()
+		listening(addr)
+	}
+	passes(ctx, tick, interval, eventGap, eventSettle, trigger, logf)
+	return nil
+}
+
+// eventGap and eventSettle shape the passes events start. A pass waits
+// eventSettle first: Jira's search catches up with a change a few seconds
+// after the event, and a burst, such as a review's comments, arrives within
+// seconds. And it starts no sooner than eventGap after the last pass, the
+// shortest interval polling allows. Tests shorten both.
+var (
+	eventGap    = minEvery
+	eventSettle = 5 * time.Second
+)
+
+// passes runs a pass every interval, and sooner when trigger fires, until
+// ctx is done. A pass an event starts waits settle first, and starts no
+// sooner than gap after the last, so events can't run passes closer
+// together than polling at its shortest interval; events that arrive while
+// it waits are covered by it.
+func passes(ctx context.Context, tick func(context.Context) error, interval, gap, settle time.Duration, trigger <-chan struct{}, logf func(error)) {
 	for ctx.Err() == nil {
-		if err := o.Tick(ctx); err != nil {
-			// One record's trouble doesn't stop the others; it is retried next pass.
-			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
+		started := time.Now()
+		if err := tick(ctx); err != nil {
+			logf(err)
 		}
 		select {
 		case <-ctx.Done():
+			return
 		case <-time.After(interval):
+		case <-trigger:
+			wait := max(settle, gap-time.Since(started))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			select {
+			case <-trigger: // covered by the pass about to run
+			default:
+			}
 		}
 	}
-	return 0, nil
+}
+
+// minSecret is the shortest webhook secret taken. The answer to an event
+// says whether its signature was good, so a short secret could be guessed.
+const minSecret = 32
+
+// startIntake listens for webhooks. It returns the address it listens on,
+// and how to stop.
+func startIntake(w *webhooks, trigger func()) (string, func(), error) {
+	h := &intake.Handler{Trigger: trigger}
+	for _, s := range []struct {
+		file string
+		dst  *[]byte
+	}{{w.GitHubSecretFile, &h.GitHubSecret}, {w.JiraSecretFile, &h.JiraSecret}} {
+		if s.file == "" {
+			continue
+		}
+		secret, err := readSecret(app.ExpandHome(s.file))
+		if err != nil {
+			return "", nil, fmt.Errorf("webhooks: %w", err)
+		}
+		if len(secret) < minSecret {
+			return "", nil, fmt.Errorf("webhooks: the secret in %s is shorter than %d characters; make one with: openssl rand -hex 32", s.file, minSecret)
+		}
+		*s.dst = []byte(secret)
+	}
+	ln, err := net.Listen("tcp", w.Listen)
+	if err != nil {
+		return "", nil, fmt.Errorf("webhooks: %w", err)
+	}
+	srv := intakeServer(h)
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "webhooks: %v\n", err)
+		}
+	}()
+	return ln.Addr().String(), func() {
+		// Events in flight get a second; a slow client gets no more.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			_ = srv.Close()
+		}
+	}, nil
+}
+
+// intakeServer bounds every connection, so a slow or silent client holds
+// nothing for long.
+func intakeServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 }
 
 func listCmd(args []string) (int, error) {

@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,14 +44,20 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("a blank label must default, got %q", c.Label)
 	}
 	for name, body := range map[string]string{
-		"no sources":      `{}`,
-		"incomplete jira": `{"jira":{"base_url":"https://x.atlassian.net"}}`,
-		"bad interval":    `{"github":[{"repo":"x"}],"every":"soon"}`,
-		"not json":        `{`,
-		"unknown key":     `{"github":[{"repo":"x"}],"approval":{"skips":[]}}`,
-		"skip typo":       `{"github":[{"repo":"x"}],"approval":{"skip":["doc:low"]}}`,
-		"skip no risk":    `{"github":[{"repo":"x"}],"approval":{"skip":["docs"]}}`,
-		"two values":      `{"github":[{"repo":"x"}]} {}`,
+		"no sources":              `{}`,
+		"incomplete jira":         `{"jira":{"base_url":"https://x.atlassian.net"}}`,
+		"bad interval":            `{"github":[{"repo":"x"}],"every":"soon"}`,
+		"not json":                `{`,
+		"unknown key":             `{"github":[{"repo":"x"}],"approval":{"skips":[]}}`,
+		"skip typo":               `{"github":[{"repo":"x"}],"approval":{"skip":["doc:low"]}}`,
+		"skip no risk":            `{"github":[{"repo":"x"}],"approval":{"skip":["docs"]}}`,
+		"two values":              `{"github":[{"repo":"x"}]} {}`,
+		"webhooks, no address":    `{"github":[{"repo":"x"}],"webhooks":{"github_secret_file":"s"}}`,
+		"webhooks, a bad address": `{"github":[{"repo":"x"}],"webhooks":{"listen":"8080","github_secret_file":"s"}}`,
+		"webhooks, no secret":     `{"github":[{"repo":"x"}],"webhooks":{"listen":":8080"}}`,
+		"webhooks, no port":       `{"github":[{"repo":"x"}],"webhooks":{"listen":":","github_secret_file":"s"}}`,
+		"webhooks, an empty port": `{"github":[{"repo":"x"}],"webhooks":{"listen":"0.0.0.0:","github_secret_file":"s"}}`,
+		"webhooks, port 0":        `{"github":[{"repo":"x"}],"webhooks":{"listen":"localhost:0","github_secret_file":"s"}}`,
 	} {
 		if _, err := loadConfig(writeFile(t, "o.json", body, 0o600)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -151,5 +162,146 @@ func TestApprovalPolicy(t *testing.T) {
 	custom := config{Approval: approval{Required: &on, Skip: []string{" Feature:Low "}}}
 	if n := custom.needsApproval(); n(rec("feature", "low")) || !n(rec("docs", "low")) {
 		t.Fatal("a skip list lets only what it names go ahead unasked")
+	}
+}
+
+func TestWebhooksStartAPassSooner(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	secret := writeFile(t, "github-webhook", key+"\n", 0o600)
+	var mu sync.Mutex
+	pokes := 0
+	addr, stop, err := startIntake(&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, func() { mu.Lock(); pokes++; mu.Unlock() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	body := `{"action":"labeled"}`
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte(body))
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/webhooks/github", strings.NewReader(body))
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-GitHub-Event", "issues")
+	req.Header.Set("X-GitHub-Delivery", "d-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if resp.StatusCode != http.StatusOK || pokes != 1 {
+		t.Fatalf("status %d, %d passes; the secret is read trimmed, and a signed event starts a pass", resp.StatusCode, pokes)
+	}
+	// Jira has no secret configured here, so it takes nothing.
+	resp, err = http.Post("http://"+addr+"/webhooks/jira", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("Jira without a secret: status %d", resp.StatusCode)
+	}
+}
+
+func TestAWebhookSecretMustBePrivate(t *testing.T) {
+	secret := writeFile(t, "github-webhook", strings.Repeat("k", 40), 0o644)
+	if _, _, err := startIntake(&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, func() {}); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("startIntake() = %v; a secret other users can read must be refused", err)
+	}
+}
+
+func TestAWebhookSecretMustBeLong(t *testing.T) {
+	secret := writeFile(t, "github-webhook", "short", 0o600)
+	if _, _, err := startIntake(&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, func() {}); err == nil || !strings.Contains(err.Error(), "shorter") {
+		t.Fatalf("startIntake() = %v; a short secret must be refused", err)
+	}
+}
+
+func TestEventsCoalesceIntoFewerPasses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var times []time.Time
+	ticked := make(chan struct{}, 10)
+	tick := func(context.Context) error {
+		mu.Lock()
+		times = append(times, time.Now())
+		mu.Unlock()
+		ticked <- struct{}{}
+		return nil
+	}
+	trigger := make(chan struct{}, 1)
+	poke := func() {
+		select {
+		case trigger <- struct{}{}:
+		default:
+		}
+	}
+	const gap, settle = 100 * time.Millisecond, 30 * time.Millisecond
+	done := make(chan struct{})
+	go func() { passes(ctx, tick, time.Hour, gap, settle, trigger, func(error) {}); close(done) }()
+	<-ticked // the first pass, at once
+	for i := 0; i < 5; i++ {
+		poke() // a burst of events
+	}
+	time.Sleep(5 * gap)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	// The burst is one pass, after the gap; events that came while it waited
+	// are covered by it.
+	if len(times) != 2 {
+		t.Fatalf("%d passes for a burst of 5 events; want 2", len(times))
+	}
+	if d := times[1].Sub(times[0]); d < gap {
+		t.Fatalf("passes were %v apart; at least %v", d, gap)
+	}
+}
+
+func TestASignedEventStartsAPassThroughServe(t *testing.T) {
+	savedGap, savedSettle := eventGap, eventSettle
+	eventGap, eventSettle = 200*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { eventGap, eventSettle = savedGap, savedSettle })
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	secret := writeFile(t, "github-webhook", key, 0o600)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ticks := make(chan struct{}, 10)
+	addr := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveLoop(ctx, func(context.Context) error { ticks <- struct{}{}; return nil }, time.Hour,
+			&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, func(a string) { addr <- a }, func(error) {})
+	}()
+	<-ticks // the first pass
+	body := `{"action":"labeled"}`
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte(body))
+	req, _ := http.NewRequest(http.MethodPost, "http://"+<-addr+"/webhooks/github", strings.NewReader(body))
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-GitHub-Event", "issues")
+	req.Header.Set("X-GitHub-Delivery", "d-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	// The event's pass comes after the gap, long before the hour is up.
+	select {
+	case <-ticks:
+	case <-time.After(eventGap + eventSettle + 10*time.Second):
+		t.Fatal("a signed event started no pass")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheIntakeServerBoundsEveryConnection(t *testing.T) {
+	srv := intakeServer(http.NotFoundHandler())
+	if srv.ReadHeaderTimeout == 0 || srv.ReadTimeout == 0 || srv.WriteTimeout == 0 || srv.IdleTimeout == 0 || srv.MaxHeaderBytes == 0 || srv.MaxHeaderBytes > 64<<10 {
+		t.Fatalf("server = %+v; every timeout and the header limit must be set", srv)
 	}
 }

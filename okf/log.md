@@ -2,6 +2,12 @@
 
 ## 2026-10-13
 
+* **Creation**: [intake](/modules/intake.md). With `webhooks` in its config,
+  `serve` takes signed GitHub and Jira events, which start a pass sooner.
+* **Update**: [orchestrate](/workflows/orchestrate.md),
+  [Target architecture](/orientation/target-architecture.md),
+  [Security](/standards/security.md) and [Machine setup](/tooling/machine-setup.md),
+  for webhooks.
 * **Update**: [tickets](/modules/tickets.md). Jira times are read in more
   forms, and a comment whose time can't be read fails the read instead of
   being skipped. Found by the CodeRabbit CLI review.
