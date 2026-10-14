@@ -1105,6 +1105,21 @@ func TestPublishingThatKeepsFailingGoesToAPerson(t *testing.T) {
 	}
 }
 
+func TestATaskAlreadyPublishedIsPublished(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.work(t, task.ReadyForPR, "clean")
+	// A pass published it, then stopped before it saved the record.
+	e.gh.publishErr = fmt.Errorf("KW-12 was %w", flow.ErrAlreadyPublished)
+	e.gh.partial = flow.Published{PR: 7, URL: "https://github.com/o/r/pull/7", Commit: "abc"}
+	e.tick(t)
+	if r := e.want(t, store.Published); r.PR != 7 || r.Failures != 0 {
+		t.Fatalf("record = %+v", r)
+	}
+}
+
 func TestAPullRequestAFailingPublishOpenedIsKept(t *testing.T) {
 	e := newEnv(t)
 	for i := 0; i < 3; i++ {

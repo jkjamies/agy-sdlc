@@ -529,6 +529,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 
 	case store.Verified:
 		p, err := o.GitHub.Publish(ctx, rec.Task)
+		if errors.Is(err, flow.ErrAlreadyPublished) {
+			err = nil // a pass that published, then stopped before saving the record
+		}
 		if rec.Task.Kind == task.KindNew && p.PR != 0 {
 			// Kept even when a later step failed: the pull request is open,
 			// so a handoff goes on it, and a retry can't start the ticket
