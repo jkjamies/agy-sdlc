@@ -6,18 +6,25 @@ tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:30Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T15:50:00Z }
 ---
 
 # Target architecture
 
 This concept is written ahead of the code it describes, which is what its
-`draft` status means. The orchestrator's state machine, the ticket sources,
-the task table and the queue are in code and described in
-[orchestrate](/workflows/orchestrate.md). What follows is the design around
-them: models at the triage and plan steps, webhooks, cloud hosting and the
-worker's own user. Triage and planning on ADK, and the approval pause, are in
-code too ([triage](/modules/triage.md)).
+`draft` status means. In code, and described in their own concepts, are:
+- the orchestrator's state machine, the ticket sources, the task table and
+  the queue ([orchestrate](/workflows/orchestrate.md));
+- triage and planning on ADK, and the approval pause
+  ([triage](/modules/triage.md));
+- signed webhooks ([intake](/modules/intake.md)) and the worker's socket
+  ([queue](/modules/queue.md));
+- the budgets: each run's ([run](/workflows/run.md)), and each ticket's
+  spend cap ([orchestrate](/workflows/orchestrate.md)).
+
+What follows is how they fit the design still ahead of them: cloud hosting,
+Vertex AI models at cutover, the nightly schedule, and the worker's own
+macOS user.
 
 ```text
 GitHub Issues ─┐ assigned to the owner,
@@ -44,12 +51,9 @@ Schedule      ─┘                          │      ▲                    �
   A nightly schedule adds maintenance work, such as dependency bumps.
 - **Models at cutover.** Vertex AI Gemini in the company project, through the
   same [models](/modules/models.md) interface that Ollama serves locally.
-- **A budget per task.** Tokens and reviews counted against a cap, alongside
-  the round cap that already holds.
 - **Worker.** [run](/workflows/run.md), under a dedicated macOS user,
   `agent-runner`, that holds none of the owner's credentials, only its own
-sign-ins. It pulls tasks from
-  the queue rather than being pushed to.
+  sign-ins. It pulls tasks from the queue rather than being pushed to.
   - **Reaching the queue:** through a Unix socket the orchestrator serves,
     which only the two users' group may connect to. The worker touches no
     file of the orchestrator's: it claims tasks and hands in reports, with
