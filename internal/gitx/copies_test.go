@@ -358,7 +358,7 @@ func TestAConfigPlantedBeforeTheFetchRunsNoProgram(t *testing.T) {
 		// to be had.
 		{"the SSH command", "ssh://127.0.0.1:1/r.git", "[core]\n\tsshCommand = \"touch MARKER && false\"\n"},
 		{"a credential helper", srv.URL + "/r.git",
-			"[http]\n\tsslVerify = false\n[credential]\n\thelper = \"!touch MARKER\"\n"},
+			"[http]\n\tsslVerify = false\n[credential]\n\thelper = \"!f() { touch MARKER; }; f\"\n"},
 		{"askpass", srv.URL + "/r.git", "[http]\n\tsslVerify = false\n[core]\n\taskPass = ASKPASS\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
