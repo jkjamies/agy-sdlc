@@ -306,6 +306,14 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 			// problem with this machine, not a judgment call about the ticket.
 			return "", stop(task.Failed, "agy denied "+strings.Join(run.Denied, ", ")+" and nothing changed")
 		}
+		if r.t.Kind == task.KindResolve {
+			// A fix round may rightly change nothing: every thread it was
+			// asked about was mistaken, or needs a person to decide. Its
+			// answers go up as they are, and publishing replies to each
+			// thread and hands off only what needs a person.
+			round.Verdict = "threads answered without a change"
+			return "", stop(task.ReadyForPR, "the agent answered every thread without changing anything")
+		}
 		return "", stop(task.NeedsHuman, "the agent finished without changing anything")
 	}
 
@@ -474,19 +482,31 @@ func readTreeFile(root, rel string) (b []byte, ok bool, err error) {
 }
 
 // threadOutcomes pairs each of a resolve task's threads with the agent's
-// latest answer to it. A thread it never answered counts as not fixed.
+// latest answer to it. The answer is the agent's claim, so a thread needs a
+// person when the agent never answered it, gave a verdict it doesn't have,
+// turned it down without saying why, or says it fixed it in a run that
+// changed nothing.
 func (r *runner) threadOutcomes() []task.ThreadOutcome {
 	answers := map[string]agy.ThreadReport{}
 	for _, a := range r.threads {
 		answers[a.ID] = a
 	}
+	changed := r.res.Patch != ""
 	out := make([]task.ThreadOutcome, 0, len(r.t.PR.Threads))
 	for _, th := range r.t.PR.Threads {
 		a, ok := answers[th.ID]
-		o := task.ThreadOutcome{ID: th.ID, CommentID: th.CommentID, Fixed: ok && a.Fixed, Note: a.Note}
-		if !ok {
-			o.Note = "the agent did not answer this thread"
+		o := task.ThreadOutcome{ID: th.ID, CommentID: th.CommentID, Verdict: a.Verdict, Note: a.Note}
+		switch {
+		case !ok:
+			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent did not answer this thread"
+		case a.Verdict != task.VerdictFixed && a.Verdict != task.VerdictInvalid && a.Verdict != task.VerdictNeedsPerson:
+			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent's answer to this thread was not one it may give"
+		case a.Verdict == task.VerdictFixed && !changed:
+			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent said it fixed this thread, but the run changed nothing"
+		case a.Verdict != task.VerdictFixed && strings.TrimSpace(a.Note) == "":
+			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent turned this thread down without saying why"
 		}
+		o.Fixed = o.Verdict == task.VerdictFixed
 		out = append(out, o)
 	}
 	return out

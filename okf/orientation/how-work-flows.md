@@ -6,7 +6,7 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
 ---
 
 # How work flows
@@ -45,16 +45,18 @@ flowchart TD
    and the repository's reviewers are asked. The owner, its author in
    GitHub's eyes, hears through a notification on their Mac.
 3. **Fix rounds.** Unresolved threads from the owner or CodeRabbit become a
-   fix round: a resolve task, through the queue, which the worker runs on
-   the pull request's branch with the same checks. Publishing pushes the fix
-   and answers each fixed thread with its commit
-   ([resolve](/workflows/resolve.md)).
+   fix round, and so do a teammate's once the owner or CodeRabbit backs
+   them. A round is a resolve task, through the queue, which the worker runs
+   on the pull request's branch with the same checks. The agent gives each
+   thread a verdict. Publishing pushes the fix and answers every thread: the
+   fix and its commit, the reason a thread was mistaken, or the question
+   for the owner ([resolve](/workflows/resolve.md)).
 4. **A handoff.** The pull request goes to the owner, labeled `needs-human`,
    assigned to them, and with a comment that says why, and the owner is
    notified. That happens:
    - at 3 rounds since the owner's last review, or at the ticket's spend
      cap;
-   - when a round needs a person, or the agent declines a thread;
+   - when a round needs a person, or a thread needs the owner's decision;
    - when a round fails 3 times on one head;
    - when the pull request has more threads than the resolver reads;
    - or when the orchestrator's own steps on it keep failing: publishing,

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
 ---
 
 # run
@@ -70,7 +70,7 @@ this concept is plain code in `internal/run`, which decides every outcome.
 | HEAD hasn't moved | `needs_human`: the agent committed or switched branch |
 | no protected path changed, by git or by fingerprint | `needs_human` |
 | the agent didn't report the ticket blocked | `needs_human`, with its open questions |
-| something changed | `failed` if a tool was denied, else `needs_human` |
+| something changed | `failed` if a tool was denied. Else, for a new task, `needs_human`; a fix round that changed nothing has answered its threads, and is `ready_for_pr` without a patch |
 | each repo check passes, in order | the end of its log goes back to the agent as the next round's prompt |
 | still no protected path changed, now that the checks ran agent code | `needs_human` |
 | no symlink in the change | `needs_human` |
@@ -95,8 +95,29 @@ this concept is plain code in `internal/run`, which decides every outcome.
    - a round passes its checks once the task's `max_reviews` are spent.
 
 Fix-round prompts quote the failure in a fresh fence, at most 24 KB of it.
-For a resolve task they also ask for every thread's status again, and the
+For a resolve task they also ask for every thread's verdict again, and the
 latest answer for each thread wins.
+
+**A resolve task's threads.** The brief quotes each thread's asks with each
+asker's role (the owner, the review bot, a teammate, or another reviewer)
+and how a thread someone else started was backed. The agent gives every
+thread a verdict and a note:
+- `fixed`: its change does what the thread asks; the note says what it
+  changed;
+- `invalid`: the thread is mistaken, and the agent is sure; the note says
+  why, for the reviewer;
+- `needs_person`: the thread asks for a choice that is the owner's, the
+  agent isn't sure whether it is right, or it can't be done; the note is
+  the question. A matter of taste is the owner's to decide: the agent does
+  it when the owner asked, and asks when someone else did.
+
+The verdicts are claims, so a thread needs a person when the agent:
+- didn't answer it;
+- gave a verdict it doesn't have;
+- turned it down without saying why;
+- says it fixed it in a run that changed nothing.
+
+[publish](/workflows/publish.md) answers each thread by its verdict.
 
 ## Outcomes
 

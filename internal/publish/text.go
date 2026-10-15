@@ -173,10 +173,34 @@ func ReadyNote(head, note string) string {
 // notReadied ends a handoff whose draft couldn't be readied.
 const notReadied = "If it is still a draft, it needs marking ready for review: the agent couldn't."
 
-// FixedReply answers a thread the agent fixed. Agents reply only with the
-// fixing commit: CodeRabbit learns from replies, and people teach it, not
-// agents.
-func FixedReply(sha string) string { return "Fixed in " + sha + ".\n\n" + AgentMarker + "\n" }
+// The replies the agent posts on review threads, by its verdict. Each says
+// what the agent did, and quotes its own words as code, cut short and
+// withheld if they look like they hold a credential. CodeRabbit can learn
+// from replies in its threads, which its owner governs through CodeRabbit's
+// learnings, not by keeping the agent quiet.
+
+// FixedReply answers a thread the agent fixed: the fixing commit, and what
+// the agent says it changed.
+func FixedReply(sha, note string) string {
+	line := "Fixed in " + sha + "."
+	if n := oneLine(note); n != "" {
+		line = "Fixed in " + sha + ": " + codeSpan(clip(scrub(n), maxReplyLine)) + "."
+	}
+	return line + "\n\n" + AgentMarker + "\n"
+}
+
+// DeclinedReply answers a thread the agent judged mistaken, with its reason.
+func DeclinedReply(note string) string {
+	return "Not changed: the agent judged this thread mistaken. Its reason:\n\n" +
+		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
+}
+
+// QuestionReply answers a thread that needs a person to decide, with the
+// agent's question. The pull request goes to the owner with it.
+func QuestionReply(note string) string {
+	return "This needs the owner's decision, so the agent left it as is. Its question:\n\n" +
+		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
+}
 
 // HandoffMarker tags handoff comments, so the resolver can tell that it has
 // already handed a pull request to a person.
@@ -249,6 +273,7 @@ func PlanNote(lead, plan string) (note string, ok bool) {
 const (
 	maxQuote         = 4000
 	maxNote          = 1500 // per thread in a handoff, which can list 30
+	maxReplyLine     = 300  // what a fix changed, on one line
 	maxThreadsListed = 30
 	// MaxPlan is the longest plan a note quotes whole. Defusing at most
 	// doubles a plan's characters, which still fits both limits.

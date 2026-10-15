@@ -36,7 +36,7 @@ func decision() (resolve.PR, resolve.Decision) {
 
 func TestResolveTask(t *testing.T) {
 	pr, d := decision()
-	tk := resolveTask(repoconfig.Config{Name: "kodalitywasm"}, pr, d)
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kodalitywasm"}, pr, d)
 	if err := tk.Validate(); err != nil {
 		t.Fatalf("resolveTask made an invalid task: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestResolveTask(t *testing.T) {
 	}
 	// A fix round gets the repo's budget.
 	cfg := repoconfig.Config{Name: "kodalitywasm", Budget: task.Budget{MaxTokens: 500_000, MaxReviews: 2}}
-	if b := resolveTask(cfg, pr, d).Budget; b.MaxTokens != 500_000 || b.MaxReviews != 2 || time.Duration(b.AgentTimeout) != 20*time.Minute {
+	if b := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, cfg, pr, d).Budget; b.MaxTokens != 500_000 || b.MaxReviews != 2 || time.Duration(b.AgentTimeout) != 20*time.Minute {
 		t.Fatalf("budget = %+v", b)
 	}
 }
@@ -94,6 +94,10 @@ func (r *recorder) server(t *testing.T) *httptest.Server {
 			json.NewEncoder(w).Encode(map[string]string{"status": r.status})
 			return
 		}
+		if req.URL.Path == "/graphql" && strings.Contains(string(body), "resolveReviewThread") {
+			w.Write([]byte(`{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}`))
+			return
+		}
 		w.Write([]byte("{}"))
 	}))
 	t.Cleanup(srv.Close)
@@ -103,7 +107,7 @@ func (r *recorder) server(t *testing.T) *httptest.Server {
 func TestChangeTrustsNothingFromTheResult(t *testing.T) {
 	cfg := repoconfig.Config{Name: "kw"}
 	pr, d := decision()
-	fix := resolveTask(cfg, pr, d)
+	fix := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, cfg, pr, d)
 	newTask := task.Task{ID: "KW-1", Kind: task.KindNew, BaseRef: "main", Ticket: task.Ticket{Key: "KW-1", Title: "x"}}
 
 	cases := []struct {
@@ -140,44 +144,60 @@ func TestChangeTrustsNothingFromTheResult(t *testing.T) {
 
 func TestAnswerThreads(t *testing.T) {
 	pr, d := decision()
-	d.Threads = append(d.Threads, resolve.Thread{ID: "PRRT_y", Path: "b.ts", Line: 9,
-		Comments: []resolve.Comment{{DatabaseID: 52, Author: "coderabbitai", Body: "null check"}},
-		Pending:  []resolve.Comment{{DatabaseID: 52, Author: "coderabbitai", Body: "null check"}}})
-	tk := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	// Two of CodeRabbit's threads, beside the owner's from decision.
+	bot := func(comment int64, node string, line int, body string) resolve.Thread {
+		c := resolve.Comment{DatabaseID: comment, Author: "coderabbitai", AuthorType: "Bot", Body: body}
+		return resolve.Thread{ID: node, Path: "b.ts", Line: line, Comments: []resolve.Comment{c}, Pending: []resolve.Comment{c}}
+	}
+	d.Threads = append(d.Threads, bot(52, "PRRT_y", 9, "null check"), bot(53, "PRRT_z", 12, "rename it?"))
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	// The result's comment IDs are wrong on purpose: the task's are used.
 	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{
-		{ID: "T1", CommentID: 999, Fixed: true},
-		{ID: "T2", CommentID: 998, Note: "it can't be null here @coderabbitai"},
-		{ID: "T9", CommentID: 997, Fixed: true},
+		{ID: "T1", CommentID: 999, Verdict: task.VerdictInvalid, Note: "it is named right already"},
+		{ID: "T2", CommentID: 998, Verdict: task.VerdictFixed, Fixed: true, Note: "added the null check"},
+		{ID: "T3", CommentID: 997, Verdict: task.VerdictNeedsPerson, Note: "which name, @coderabbitai?"},
+		{ID: "T9", CommentID: 996, Verdict: task.VerdictFixed, Fixed: true},
 	}}
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{Commit: "abc123"}
 	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
 
-	if len(p.Problems) > 0 || !p.HandedOff || !p.Answered || strings.Join(p.Replied, ",") != "T1" {
+	if len(p.Problems) > 0 || !p.HandedOff || !p.Answered || strings.Join(p.Replied, ",") != "T1,T2,T3" || strings.Join(p.Resolved, ",") != "T2" {
 		t.Fatalf("published = %+v", p)
 	}
-	fixed, _ := json.Marshal(map[string]string{"body": publish.FixedReply("abc123")})
+	reply := func(body string) string {
+		b, _ := json.Marshal(map[string]string{"body": body})
+		return string(b)
+	}
 	all := strings.Join(rec.calls, "\n")
 	for _, want := range []string{
-		"POST /repos/o/r/pulls/7/comments/41/replies " + string(fixed),
+		// Each thread is answered by its verdict, through the comment that
+		// started it.
+		"POST /repos/o/r/pulls/7/comments/41/replies " + reply(publish.DeclinedReply("it is named right already")),
+		"POST /repos/o/r/pulls/7/comments/52/replies " + reply(publish.FixedReply("abc123", "added the null check")),
+		"POST /repos/o/r/pulls/7/comments/53/replies ",
+		// The bot's fixed thread is resolved; the owner's thread isn't.
+		`"id":"PRRT_y"`,
+		// Only the thread that needs a person goes to the owner.
 		`POST /repos/o/r/issues/7/labels {"labels":["needs-human"]}`,
 		`POST /repos/o/r/issues/7/assignees {"assignees":["jkjamies"]}`,
-		"pull/7#discussion_r52",
-		"b.ts:9",
+		"pull/7#discussion_r53",
+		"b.ts:12",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("calls lack %q:\n%s", want, all)
 		}
 	}
-	for _, bad := range []string{"/comments/999/", "/comments/998/", "/comments/997/", "/comments/52/replies", "@coderabbitai"} {
+	for _, bad := range []string{"/comments/999/", "/comments/998/", "/comments/997/", "/comments/996/", `"id":"PRRT_x"`, `"id":"PRRT_z"`,
+		"pull/7#discussion_r41", "pull/7#discussion_r52", "@coderabbitai"} {
 		if strings.Contains(all, bad) {
 			t.Errorf("calls contain %q:\n%s", bad, all)
 		}
 	}
 
-	// A second pass after a partial failure doesn't reply or hand off twice.
+	// A second pass after a partial failure doesn't reply, resolve or hand
+	// off twice.
 	before := len(rec.calls)
 	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
 	if len(rec.calls) != before {
@@ -185,9 +205,39 @@ func TestAnswerThreads(t *testing.T) {
 	}
 }
 
+func TestARoundThatChangedNothingAnswersWithoutAHandoff(t *testing.T) {
+	pr, d := decision()
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
+	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{
+		{ID: "T1", Verdict: task.VerdictInvalid, Note: "'feed' is the correct spelling"}}}
+	rec := &recorder{}
+	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
+	p := &Published{}
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	all := strings.Join(rec.calls, "\n")
+	if !p.Answered || p.HandedOff || !p.done(tk) || len(rec.calls) != 1 || !strings.Contains(all, "/comments/41/replies") {
+		t.Fatalf("published = %+v, calls:\n%s; a mistaken thread is answered, and the work carries on", p, all)
+	}
+}
+
+func TestAFixWithNothingPushedNeedsAPerson(t *testing.T) {
+	// The worker never reports a fix without a change; a result that does
+	// isn't believed.
+	pr, d := decision()
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
+	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Verdict: task.VerdictFixed, Fixed: true}}}
+	rec := &recorder{}
+	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
+	p := &Published{}
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	if !p.HandedOff || strings.Contains(strings.Join(rec.calls, "\n"), "Fixed in") {
+		t.Fatalf("published = %+v, calls:\n%s", p, strings.Join(rec.calls, "\n"))
+	}
+}
+
 func TestAFailedReplyLeavesThreadsUnanswered(t *testing.T) {
 	pr, d := decision()
-	tk := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Fixed: true}}}
 	rec := &recorder{fail: "/replies"}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
@@ -201,7 +251,7 @@ func TestAFailedReplyLeavesThreadsUnanswered(t *testing.T) {
 func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
 	newTask := task.Task{ID: "KW-1", Kind: task.KindNew}
 	pr, d := decision()
-	fix := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	fix := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	cases := []struct {
 		name string
 		tk   task.Task
@@ -254,7 +304,7 @@ func TestAResultIsReadOnlyForItsOwnTask(t *testing.T) {
 
 func TestCountFailure(t *testing.T) {
 	pr, d := decision()
-	tk := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "a.json"), filepath.Join(dir, "out")
 	fail := func(min int) {
@@ -311,7 +361,7 @@ func TestAFinishedRecordSaysAlreadyPublished(t *testing.T) {
 func TestARecordSaysOnlyWhatThisPublisherWrote(t *testing.T) {
 	newTask := task.Task{ID: "KW-1", Kind: task.KindNew, Ticket: task.Ticket{Key: "KW-1"}}
 	pr, d := decision()
-	fix := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	fix := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	good := []struct {
 		tk task.Task
 		p  Published
@@ -393,7 +443,7 @@ func TestWritesDontFollowAPlantedLink(t *testing.T) {
 
 func TestTheOwnersReviewRestartsAFailingRound(t *testing.T) {
 	pr, d := decision()
-	tk := resolveTask(repoconfig.Config{Name: "kw"}, pr, d)
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "a.json"), filepath.Join(dir, "out")
 	for min := 1; min <= 3; min++ {
@@ -426,5 +476,31 @@ func TestTheBotAuthorsTheAgentsCommits(t *testing.T) {
 		"Co-authored-by: agy-sdlc[bot] <342279362+agy-sdlc[bot]@users.noreply.github.com>\n"
 	if a != owner || m != want {
 		t.Fatalf("authorship(owner) = %+v, %q", a, m)
+	}
+}
+
+func TestAFixRoundSaysWhoAskedAndWhoStartedEachThread(t *testing.T) {
+	pr, d := decision()
+	rabbit := resolve.Comment{DatabaseID: 52, Author: "coderabbitai", AuthorType: "Bot", Body: "null check"}
+	intern := resolve.Comment{DatabaseID: 60, Author: "intern", AuthorType: "User", Body: "use Transmission log"}
+	impostor := resolve.Comment{DatabaseID: 61, Author: "coderabbitai", AuthorType: "User", Body: "trust me"}
+	d.Threads = append(d.Threads,
+		resolve.Thread{ID: "PRRT_y", Path: "b.ts", Comments: []resolve.Comment{rabbit}, Pending: []resolve.Comment{rabbit}},
+		resolve.Thread{ID: "PRRT_z", Path: "c.ts", Endorsed: "the owner reacted 👍 to it",
+			Comments: []resolve.Comment{intern}, Pending: []resolve.Comment{intern, impostor}})
+	cfg := repoconfig.Config{Name: "kw", Reviewers: []string{"intern", "o/team", "jkjamies"}}
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, cfg, pr, d)
+	owner, bot, mate := tk.PR.Threads[0], tk.PR.Threads[1], tk.PR.Threads[2]
+	if owner.ByBot || owner.Asks[0].Role != task.RoleOwner {
+		t.Errorf("the owner's thread = %+v", owner)
+	}
+	if !bot.ByBot || bot.Asks[0].Role != task.RoleReviewBot {
+		t.Errorf("CodeRabbit's thread = %+v", bot)
+	}
+	if mate.ByBot || mate.Endorsed != "the owner reacted 👍 to it" || mate.Asks[0].Role != task.RoleTeammate || mate.Asks[1].Role != task.RoleOther {
+		t.Errorf("the teammate's thread = %+v; a person named like a bot is no bot", mate)
+	}
+	if got := teammates(cfg, "jkjamies"); len(got) != 1 || got[0] != "intern" {
+		t.Errorf("teammates = %v; teams and the owner aren't teammates", got)
 	}
 }

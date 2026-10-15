@@ -653,3 +653,88 @@ func TestReviewBotFrom(t *testing.T) {
 		}
 	}
 }
+
+// teammatePolicy is policy with a teammate, and CodeRabbit as the review bot.
+func teammatePolicy() Policy {
+	p := policy
+	p.Teammates = []string{"intern"}
+	p.ReviewBot = "coderabbitai"
+	return p
+}
+
+func asUser(c Comment) Comment {
+	c.AuthorType = "User"
+	return c
+}
+
+func withReactions(t Thread, rs ...Reaction) Thread {
+	t.Comments[0].Reactions = rs
+	return t
+}
+
+func TestATeammatesCommentWaitsForTheOwnerOrCodeRabbit(t *testing.T) {
+	ask := asUser(comment(2, "intern", "use Transmission log"))
+	cases := []struct {
+		name string
+		th   Thread
+		how  string // "" when the thread starts nothing
+	}{
+		{"alone", thread(ask), ""},
+		{"the owner's 👍", withReactions(thread(ask), Reaction{"THUMBS_UP", "jkjamies"}), "the owner reacted 👍 to it"},
+		{"the owner's ❤️", withReactions(thread(ask), Reaction{"HEART", "JKJamies"}), "the owner reacted ❤️ to it"},
+		{"the owner's 😄", withReactions(thread(ask), Reaction{"LAUGH", "jkjamies"}), ""},
+		{"someone else's 👍", withReactions(thread(ask), Reaction{"THUMBS_UP", "intern"}), ""},
+		{"the owner's reply", thread(ask, asUser(comment(3, "jkjamies", "yes, do that"))), "the owner replied in this thread"},
+		{"the agent's reply", thread(ask, agentSays(3, "Fixed in abc.")), ""},
+		{"CodeRabbit's reply", thread(ask, comment(3, "coderabbitai", "Agreed.")), "CodeRabbit replied in this thread"},
+	}
+	for _, c := range cases {
+		pr := basePR()
+		pr.Threads = []Thread{c.th}
+		d := Decide(pr, teammatePolicy())
+		switch {
+		case c.how == "" && d.Act:
+			t.Errorf("%s: Decide() = %+v; it must start nothing", c.name, d)
+		case c.how != "" && (!d.Act || len(d.Threads) != 1 || d.Threads[0].Endorsed != c.how):
+			t.Errorf("%s: Decide() = %+v", c.name, d)
+		}
+	}
+	// Backed, the teammate's comment is something to do, with the owner's
+	// reply beside it.
+	pr := basePR()
+	pr.Threads = []Thread{thread(ask, asUser(comment(3, "jkjamies", "yes, do that")))}
+	if d := Decide(pr, teammatePolicy()); len(d.Threads) != 1 || len(d.Threads[0].Pending) != 2 {
+		t.Fatalf("Decide() = %+v", d)
+	}
+}
+
+func TestCodeRabbitBacksOnlyATeammatesThread(t *testing.T) {
+	// Anyone can summon CodeRabbit, so its reply counts only in a thread a
+	// teammate started.
+	ask := asUser(comment(2, "drive-by", "rename it"))
+	pr := basePR()
+	pr.Threads = []Thread{thread(ask, comment(3, "coderabbitai", "Agreed."))}
+	if d := Decide(pr, teammatePolicy()); d.Act {
+		t.Fatalf("Decide() = %+v", d)
+	}
+	// The owner can back anyone's.
+	pr.Threads = []Thread{withReactions(thread(ask), Reaction{"THUMBS_UP", "jkjamies"})}
+	if d := Decide(pr, teammatePolicy()); !d.Act {
+		t.Fatalf("Decide() = %+v", d)
+	}
+}
+
+func TestReactionsAreReadForTheFirstComment(t *testing.T) {
+	if !strings.Contains(query, "first: comments(first:1){nodes{...c reactions(first:20){nodes{content user{login}}}}}") {
+		t.Fatal("the query doesn't read the first comment's reactions")
+	}
+	var c gqlComment
+	raw := `{"databaseId":1,"author":{"login":"intern","__typename":"User"},"body":"x",` +
+		`"reactions":{"nodes":[{"content":"THUMBS_UP","user":{"login":"jkjamies"}}]}}`
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.comment().Reactions; len(got) != 1 || got[0] != (Reaction{"THUMBS_UP", "jkjamies"}) {
+		t.Fatalf("reactions = %+v", got)
+	}
+}

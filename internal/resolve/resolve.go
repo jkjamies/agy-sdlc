@@ -90,6 +90,9 @@ type Thread struct {
 	// Pending is filled in by Decide: what the reviewers asked since the
 	// agent last answered.
 	Pending []Comment
+	// Endorsed is filled in by Decide for a thread someone other than the
+	// owner or a review bot started: how it came to count.
+	Endorsed string
 }
 
 // Root is the comment that started the thread, which replies go through.
@@ -108,6 +111,14 @@ type Comment struct {
 	Body       string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	// Reactions are read for the comment that starts a thread alone.
+	Reactions []Reaction
+}
+
+// Reaction is someone's reaction to a comment, such as THUMBS_UP or HEART.
+type Reaction struct {
+	Content string
+	User    string
 }
 
 // Policy says whose feedback counts and when to stop.
@@ -116,6 +127,9 @@ type Policy struct {
 	// owner, so only the owner's posts with it are the agent's.
 	AgentMarker string
 	Reviewers   []string // whose threads count: the owner and CodeRabbit
+	// Teammates are the repo config's reviewers. A thread one of them starts
+	// counts once the owner backs it, or the review bot answers it.
+	Teammates []string
 	// FollowUps are whose replies reopen a thread the agent answered: people,
 	// not bots, since a bot acknowledging a fix would otherwise start a round.
 	FollowUps    []string
@@ -210,10 +224,19 @@ func Decide(pr PR, p Policy) Decision {
 	}
 	var threads []Thread
 	for _, t := range pr.Threads {
-		if t.IsResolved || !counts(t.Root().Author, p.Reviewers) {
+		if t.IsResolved {
 			continue
 		}
-		if pending := pendingAsks(t, p); len(pending) > 0 {
+		askers := p.Reviewers
+		if !counts(t.Root().Author, p.Reviewers) {
+			how := endorsement(t, p)
+			if how == "" {
+				continue
+			}
+			t.Endorsed = how
+			askers = append(append([]string{}, p.Reviewers...), t.Root().Author)
+		}
+		if pending := pendingAsks(t, p, askers); len(pending) > 0 {
 			t.Pending = pending
 			threads = append(threads, t)
 		}
@@ -421,10 +444,10 @@ func handOff(pr PR, p Policy, ownerAt time.Time, threads []Thread, reason string
 	return Decision{Cap: true, Threads: threads, Reason: reason}
 }
 
-// pendingAsks returns what reviewers asked that the agent hasn't answered.
-// Before the agent's first reply that is every reviewer's comment; after a
+// pendingAsks returns what askers asked that the agent hasn't answered.
+// Before the agent's first reply that is each of their comments; after a
 // reply, only follow-ups from people count. Other comments are skipped.
-func pendingAsks(t Thread, p Policy) []Comment {
+func pendingAsks(t Thread, p Policy, askers []string) []Comment {
 	var pending []Comment
 	answered := false
 	for _, c := range t.Comments {
@@ -433,11 +456,43 @@ func pendingAsks(t Thread, p Policy) []Comment {
 			pending, answered = nil, true
 		case answered && counts(c.Author, p.FollowUps):
 			pending = append(pending, c)
-		case !answered && counts(c.Author, p.Reviewers):
+		case !answered && counts(c.Author, askers):
 			pending = append(pending, c)
 		}
 	}
 	return pending
+}
+
+// endorsement says how a thread that neither the owner nor a review bot
+// started came to count, or returns "" when it doesn't. Nobody else's
+// comment starts work by itself. It counts once the owner reacts to it with
+// 👍 or ❤️, or replies in its thread; or, when a teammate started it, once
+// the review bot replies in it.
+func endorsement(t Thread, p Policy) string {
+	if len(t.Comments) == 0 {
+		return ""
+	}
+	root := t.Root()
+	for _, r := range root.Reactions {
+		if sameLogin(r.User, p.Owner) {
+			switch r.Content {
+			case "THUMBS_UP":
+				return "the owner reacted 👍 to it"
+			case "HEART":
+				return "the owner reacted ❤️ to it"
+			}
+		}
+	}
+	teammate := counts(root.Author, p.Teammates)
+	for _, c := range t.Comments[1:] {
+		switch {
+		case c.AuthorType == "User" && sameLogin(c.Author, p.Owner) && !byAgent(c, p):
+			return "the owner replied in this thread"
+		case teammate && p.ReviewBot != "" && byBot(c, p.ReviewBot):
+			return "CodeRabbit replied in this thread"
+		}
+	}
+	return ""
 }
 
 // lastOwnerReview is when the owner last submitted a review, or zero. A
@@ -576,7 +631,7 @@ const query = `query($owner:String!,$repo:String!,$number:Int!){
       comments(last:50){nodes{databaseId author{login __typename} body createdAt updatedAt}}
       reviewThreads(first:100){totalCount nodes{
         id isResolved path line originalLine
-        first: comments(first:1){nodes{...c}}
+        first: comments(first:1){nodes{...c reactions(first:20){nodes{content user{login}}}}}
         recent: comments(last:30){nodes{...c}}
       }}
     }
@@ -599,10 +654,22 @@ type gqlComment struct {
 	Body       string    `json:"body"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+	Reactions  struct {
+		Nodes []struct {
+			Content string `json:"content"`
+			User    struct {
+				Login string `json:"login"`
+			} `json:"user"`
+		} `json:"nodes"`
+	} `json:"reactions"`
 }
 
 func (c gqlComment) comment() Comment {
-	return Comment{DatabaseID: c.DatabaseID, Author: c.Author.Login, AuthorType: c.Author.Type, Body: c.Body, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
+	out := Comment{DatabaseID: c.DatabaseID, Author: c.Author.Login, AuthorType: c.Author.Type, Body: c.Body, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
+	for _, r := range c.Reactions.Nodes {
+		out.Reactions = append(out.Reactions, Reaction{Content: r.Content, User: r.User.Login})
+	}
+	return out
 }
 
 // Fetch reads a pull request's state for Decide. capLabel names the label
