@@ -59,7 +59,8 @@ var (
 // PATH, which launchd's leaves out Homebrew and the like from, Gemini's
 // project settings, and the proxy an enterprise network needs. No key or
 // token: the job's file is not where secrets go, so a proxy whose address
-// holds a password is left out, and named in withheld.
+// holds a user name or password, however it is written, is left out, and
+// named in withheld.
 func jobEnv() (env map[string]string, withheld []string) {
 	env = map[string]string{}
 	for _, k := range []string{"PATH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS",
@@ -73,7 +74,10 @@ func jobEnv() (env map[string]string, withheld []string) {
 		if !ok || v == "" {
 			continue
 		}
-		if u, err := url.Parse(v); err != nil || u.User != nil {
+		// Only a user name or password puts an @ in an address. url.Parse
+		// alone misses one with no scheme: it takes me:secret@proxy:3128's
+		// user name for the scheme, where curl and Go read http://.
+		if _, err := url.Parse(v); err != nil || strings.Contains(v, "@") {
 			withheld = append(withheld, k)
 			continue
 		}
@@ -199,7 +203,7 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 		}
 	}
 	for _, k := range withheld {
-		fmt.Printf("Note: %s isn't passed to the job, since its address holds a password, which doesn't belong in the job's file.\n", k)
+		fmt.Printf("Note: %s isn't passed to the job, since its address holds a user name or password, which doesn't belong in the job's file.\n", k)
 	}
 	if err := openPage(link); err != nil {
 		fmt.Println("The page is up; agy-orchestrator page opens it.")

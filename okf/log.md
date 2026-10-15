@@ -93,6 +93,24 @@
 
 ## 2026-10-14
 
+* **Update**: [page](/modules/page.md): an action waiting as `serve` stops
+  either runs, with its answer, or is given up and never runs, settled
+  once. The pass loop could take one after the page had said nothing was
+  done, since its `select` picks among ready cases at random. Found by the
+  CodeRabbit CLI review.
+* **Update**: [launchd](/modules/launchd.md) and
+  [Machine setup](/tooling/machine-setup.md): `start` withholds from the job
+  a proxy whose address holds a user name or password however it is
+  written. One with no scheme, such as `me:secret@proxy.corp:3128`, which
+  curl and Go read as `http://`, reached the job's file, since `url.Parse`
+  took its user name for the scheme. Found by the CodeRabbit CLI review.
+* **Update**: the work root and the repo configs must be apart both ways.
+  `serve --shared-user`, `init` and `doctor` refused a work root that held
+  the repo configs, but not one inside them, from which agy could write
+  beside the configs the orchestrator and the worker trust
+  ([Security](/standards/security.md), [orchestrate](/workflows/orchestrate.md),
+  [doctor](/modules/doctor.md), [Machine setup](/tooling/machine-setup.md)).
+  Found by the CodeRabbit CLI review.
 * **Creation**: [doctor](/modules/doctor.md), and the orchestrator's
   `init` and `doctor` commands, the engine of the setup page to come.
   - `init` makes the framework's folders, private, and the first App and

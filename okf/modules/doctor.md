@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/doctor
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
 ---
 
 # doctor
@@ -64,8 +64,8 @@ order:
 1. git, agy and the CodeRabbit CLI, and on a Mac terminal-notifier;
 2. the work root, resolved as `serve` resolves it, links and all, and
    apart from all the orchestrator trusts, as `serve --shared-user` wants
-   it: no overlap with the state, the worker's results or the queue; not
-   holding the repo configs, the App and orchestrator configs, the login
+   it: no overlap with the state, the worker's results, the queue or the
+   repo configs; not holding the App and orchestrator configs, the login
    or agy's settings; and not the home folder or above it. Where the
    folders exist they are compared by what they name, and where they are
    yet to be made, as spelled;

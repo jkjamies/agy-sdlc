@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/launchd
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:11:00Z }
 ---
 
 # launchd
@@ -22,9 +22,9 @@ commands that load and unload it. It only writes and names; the caller,
 
 `start` runs `serve --page` as `agy-sdlc.orchestrator`:
 - **When:** at once, at each login, and again after a failure, but not after
-  it stops cleanly. launchd waits 60 seconds before starting a failed job
-  again, so one that fails at once, on a broken config say, fails once a
-  minute rather than in a loop.
+  it stops cleanly. launchd starts it at most once a minute, so one that
+  fails at once, on a broken config say, fails once a minute rather than in
+  a loop, while one that fails after running longer starts again at once.
 - **What:** this binary by its absolute path, with every folder and config
   by its absolute path too, since the job starts elsewhere, and the serve
   flags `start` was given. The page is on `127.0.0.1:8249` unless `--page`
@@ -35,7 +35,8 @@ commands that load and unload it. It only writes and names; the caller,
   `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_APPLICATION_CREDENTIALS`, and the
   proxy, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. No key or token goes in
   the job's file: `start` says when a Gemini API key in the terminal isn't
-  passed on, or a proxy whose address holds a password. The SSH agent the job sees is launchd's own,
+  passed on, or a proxy whose address holds a user name or password, with a
+  scheme or without. The SSH agent the job sees is launchd's own,
   which a Mac's terminals use too unless told otherwise.
 - **Its files:** its log is `~/.agy-sdlc/logs/orchestrator.log`, in a folder
   of mode 700, and it works in `~/.agy-sdlc`. It keeps launchd's umask, as a

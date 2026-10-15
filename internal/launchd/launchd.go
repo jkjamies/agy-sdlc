@@ -28,9 +28,10 @@ type Job struct {
 	Log     string            // where its output goes, absolute
 }
 
-// Throttle is how long launchd waits before starting a failed job again,
-// so a job that fails at once, on a broken config say, fails once a minute
-// rather than in a loop.
+// Throttle is launchd's ThrottleInterval: the least time between two
+// starts of the job. So a job that fails at once, on a broken config say,
+// fails once a minute rather than in a loop, while one that fails after
+// running longer than that starts again at once.
 const Throttle = 60
 
 // Plist is the job's property list, for ~/Library/LaunchAgents. The job

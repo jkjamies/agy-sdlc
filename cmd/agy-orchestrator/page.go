@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
@@ -190,7 +191,16 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			err  error
 		}
 		done := make(chan result, 1)
+		// Whether the passes run the action or act gives it up as serve
+		// stops is settled once: the pass loop can take an action after
+		// stopping has closed, since its select picks among ready cases at
+		// random, and the page must not say nothing was done of one that
+		// ran.
+		var claim atomic.Int32 // 0 waiting, 1 run by the passes, 2 given up
 		f := func() bool {
+			if !claim.CompareAndSwap(0, 1) {
+				return false
+			}
 			var r result
 			if a.Kind == "retry" {
 				r.err = o.Retry(a.ID)
@@ -214,13 +224,13 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 		case r := <-done:
 			return r.said, r.err
 		case <-stopping:
-			// The passes have ended, so f won't run, unless it already had.
-			select {
-			case r := <-done:
-				return r.said, r.err
-			default:
+			// Give the action up, unless the passes have already taken it:
+			// then its answer is the one to give.
+			if claim.CompareAndSwap(0, 2) {
 				return "", errStopping
 			}
+			r := <-done
+			return r.said, r.err
 		case <-time.After(actionWait):
 			return fmt.Sprintf("A pass is running. The %s of %s applies as soon as it ends; this page shows it then.", a.Kind, a.ID), nil
 		case <-ctx.Done():

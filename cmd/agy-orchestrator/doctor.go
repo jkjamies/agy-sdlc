@@ -334,7 +334,8 @@ func (e *env) folders(work string) []string {
 
 // apart refuses a work root from which agy could reach what the
 // orchestrator trusts, as serve --shared-user does: its state, the
-// worker's results, the queue, the configs, the login, and agy's own
+// worker's results, the queue and the repo configs, none of which may hold
+// the work root or sit in it; the other configs, the login, and agy's own
 // settings; or the owner's home folder, all of which it could then write.
 // work is resolved.
 func (e *env) apart(work, settings string) error {
@@ -346,7 +347,7 @@ func (e *env) apart(work, settings string) error {
 			return fmt.Errorf("--work %s holds your home folder, all of which agy could then write", work)
 		}
 	}
-	for _, d := range []struct{ flag, dir string }{{"--state", e.stateRoot}, {"--outputs", e.outputs}, {"--queue", e.queueDir}} {
+	for _, d := range []struct{ flag, dir string }{{"--state", e.stateRoot}, {"--outputs", e.outputs}, {"--queue", e.queueDir}, {"--config", e.configDir}} {
 		for _, p := range [][2]string{{d.dir, work}, {work, d.dir}} {
 			switch in, err := within(p[0], p[1]); {
 			case err != nil:
@@ -356,7 +357,7 @@ func (e *env) apart(work, settings string) error {
 			}
 		}
 	}
-	for _, f := range []struct{ what, path string }{{"--config", e.configDir}, {"--orchestrator", e.orchPath}, {"--app", e.appPath}, {"the login", e.login()}, {"agy's settings", settings}} {
+	for _, f := range []struct{ what, path string }{{"--orchestrator", e.orchPath}, {"--app", e.appPath}, {"the login", e.login()}, {"agy's settings", settings}} {
 		switch in, err := within(f.path, work); {
 		case err != nil:
 			return err

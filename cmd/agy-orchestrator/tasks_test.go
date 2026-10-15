@@ -96,6 +96,7 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 			return filepath.Join(root, "work")
 		},
 		"it in the orchestrator's state": func(e *env, root string) string { return filepath.Join(e.stateRoot, "work") },
+		"it in the repo configs":         func(e *env, root string) string { return filepath.Join(e.configDir, "work") },
 		"it in the queue":                func(e *env, root string) string { return filepath.Join(e.queueDir, "work") },
 		"it as the queue":                func(e *env, root string) string { return e.queueDir },
 		"the queue linked into it": func(e *env, root string) string {
