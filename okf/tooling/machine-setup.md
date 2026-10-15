@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
 ---
 
 # Machine setup
@@ -27,10 +27,11 @@ on, in `~/.gemini/antigravity-cli/settings.json`:
   the work root only: git directories and outputs live in the state root,
   which the agent must not be able to write.
 - **The command rules:** they must match exactly the checks the repo configs
-  mark `agent_may_run`. A denied command can end the agent's turn with no
-  output.
-- **No git rule.** The agent doesn't need git, and a `git diff` rule isn't
-  read-only.
+  mark `agent_may_run`, each character taken literally, as `init` writes
+  them. A denied command can end the agent's turn with no output.
+- **No git rule, no shell, no catch-all.** The agent doesn't need git, and
+  a `git diff` rule isn't read-only. `doctor` fails a rule that lets agy
+  run git, a shell, or anything at all.
 - **The sandbox:** checks that can't run inside agy's `--sandbox` stay off
   `agent_may_run`, and the worker runs them itself. KodalityWasm's Vite-based
   `check` and `build` need to write `node_modules/.vite`. When a sandboxed
@@ -107,9 +108,11 @@ organization's) **Settings → Developer settings → GitHub Apps**:
   tool.
 
 `agy-orchestrator init --client-id <it> --owner <your login> --repo
-<a repo config>` makes the folders, private, and writes this config and the
-orchestrator's, keeping any already there; it also lists the permissions
-agy needs. Or write them yourself. The config goes in
+<a repo config>` checks every answer, then makes the folders private and
+writes this config and the orchestrator's, keeping any already there; it
+also lists the permissions agy needs. It refuses a work root that holds
+what the orchestrator trusts, as `serve --shared-user` does. Or write them
+yourself. The config goes in
 `~/.agy-sdlc/github-app.json` ([app](/modules/app.md)):
 
 ```json

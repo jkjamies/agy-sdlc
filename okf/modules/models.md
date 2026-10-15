@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/models
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
 ---
 
 # models
@@ -23,7 +23,10 @@ type LLM interface {
 ```
 
 `New(ctx, Config)` returns a `Pair`: a fast model for
-[triage](/modules/triage.md) and a strong one for plans.
+[triage](/modules/triage.md) and a strong one for plans. It refuses what
+`Config.Validate()` refuses, which the doctor asks too: a provider other
+than these two, missing names, a negative `num_ctx`, or an Ollama host
+the table rules out.
 
 | `provider` | Models | Credentials |
 |---|---|---|
@@ -71,7 +74,8 @@ models it hasn't pulled, so the doctor can say so before triage fails on it
 ([doctor](/modules/doctor.md)). A model pulled without a tag counts under
 its `:latest` name too. It holds the host to the same rule as the models,
 this machine over http or anywhere over https, and doesn't ask Gemini,
-whose credentials come from genai's environment.
+whose credentials come from genai's environment. A host with a user or
+password is refused without being quoted.
 
 ## The dependency line
 

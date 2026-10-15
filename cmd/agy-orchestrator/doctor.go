@@ -20,13 +20,15 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/run"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
 // doctorCmd checks this machine as serve --shared-user would use it, and
-// says how to fix what isn't ready. It changes nothing, and exits 1 when a
-// check fails.
+// says how to fix what isn't ready, and exits 1 when a check fails. It
+// changes nothing but the login, which it renews when that is due, as
+// every command that uses it does.
 func doctorCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("doctor")
@@ -60,8 +62,9 @@ func report(w io.Writer, results []doctor.Result) {
 const doctorWait = 30 * time.Second
 
 // doctor checks everything serve --shared-user needs: the programs, the
-// folders, the configs, the login, each repo's remote and its tools, agy's
-// permissions, and Jira, the models and the webhooks where configured.
+// work root and the folders, the configs, the login, each repo's remote
+// and its tools, agy's permissions, and Jira, the models and the webhooks
+// where configured.
 func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result {
 	var rs []doctor.Result
 	add := func(r ...doctor.Result) { rs = append(rs, r...) }
@@ -71,9 +74,23 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	if runtime.GOOS == "darwin" {
 		add(doctor.Program("terminal-notifier", "brew install terminal-notifier, so a click on a notice opens its pull request", true))
 	}
-	root := filepath.Dir(e.orchPath)
-	for _, dir := range []string{root, filepath.Dir(app.ExpandHome(app.DefaultLogin)), e.stateRoot, e.outputs, e.queueDir, work} {
-		add(doctor.Private(dir))
+	// The work root as serve resolves it, which agy's rule must name.
+	w, err := resolved(work)
+	if err != nil {
+		add(doctor.Result{Name: "work root", Status: doctor.Fail, Detail: err.Error(), Fix: "give --work a folder of its own"})
+		w = filepath.Clean(work)
+	} else if err := e.apart(w, settings); err != nil {
+		add(doctor.Result{Name: "work root", Status: doctor.Fail, Detail: err.Error(),
+			Fix: "give --work a folder of its own, such as ~/.agy-sdlc/work, apart from the orchestrator's folders and files"})
+	} else {
+		add(doctor.Result{Name: "work root", Status: doctor.OK, Detail: w + ": apart from what the orchestrator trusts"})
+	}
+	for _, dir := range e.folders(w) {
+		if err := notHome(dir); err != nil {
+			add(doctor.Result{Name: "folder", Status: doctor.Fail, Detail: err.Error(), Fix: "point the flags at a folder of the framework's own"})
+		} else {
+			add(doctor.Private(dir))
+		}
 	}
 	ac, err := app.Load(e.appPath)
 	if err != nil {
@@ -83,11 +100,16 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 		add(doctor.Result{Name: "App config", Status: doctor.OK, Detail: "client " + ac.ClientID + ", owner " + ac.Owner})
 		add(e.loginCheck(ctx, ac))
 	}
+	root := filepath.Dir(e.orchPath)
+	if r, err := resolved(root); err == nil {
+		root = r
+	}
 	c, err := loadConfig(e.orchPath)
 	if err != nil {
 		add(doctor.Result{Name: "orchestrator config", Status: doctor.Fail, Detail: err.Error(),
 			Fix: "agy-orchestrator init --repo <a repo config's name>, or edit " + e.orchPath})
-		return rs
+		// agy's settings are agy's: they can still let it do too much.
+		return append(rs, doctor.AgyPermissions(settings, w, root, nil)...)
 	}
 	add(doctor.Result{Name: "orchestrator config", Status: doctor.OK, Detail: e.orchPath})
 	var commands [][]string
@@ -99,14 +121,9 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 				Fix: "add " + filepath.Join(e.configDir, name+".json") + ", as config/repos/kodalitywasm.json is"})
 			continue
 		}
-		reach, cancel := context.WithTimeout(ctx, doctorWait)
-		if err := gitx.Reach(reach, cfg.CloneURL, cfg.BaseBranch); err != nil {
-			add(doctor.Result{Name: "repo " + name, Status: doctor.Fail, Detail: err.Error(),
-				Fix: "check that the SSH agent holds a key GitHub takes: ssh -T git@github.com"})
-		} else {
-			add(doctor.Result{Name: "repo " + name, Status: doctor.OK, Detail: cfg.CloneURL + " has " + cfg.BaseBranch})
-		}
-		cancel()
+		add(reachCheck(ctx, name, cfg)...)
+		// The worker finds a command's program on its own path, as
+		// this does; a repo's env reaches what the program starts.
 		for _, argv := range append(append([]repoconfig.Command{}, cfg.Setup...), checkCommands(cfg)...) {
 			if len(argv) > 0 && !strings.ContainsRune(argv[0], '/') && !programs[argv[0]] {
 				programs[argv[0]] = true
@@ -119,35 +136,26 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			}
 		}
 	}
-	add(doctor.AgyPermissions(settings, work, commands)...)
+	add(doctor.AgyPermissions(settings, w, root, commands)...)
 	if j := c.Jira; j != nil {
 		add(jiraCheck(ctx, j))
 	}
 	if m := c.Models; m != nil {
-		ask, cancel := context.WithTimeout(ctx, doctorWait)
-		missing, err := models.Missing(ask, *m)
-		cancel()
-		switch {
-		case err != nil:
-			add(doctor.Result{Name: "models", Status: doctor.Fail, Detail: err.Error(), Fix: "start Ollama: ollama serve"})
-		case len(missing) > 0:
-			add(doctor.Result{Name: "models", Status: doctor.Fail, Detail: "not pulled: " + strings.Join(missing, ", "),
-				Fix: "ollama pull " + strings.Join(missing, " && ollama pull ")})
-		default:
-			add(doctor.Result{Name: "models", Status: doctor.OK, Detail: m.Provider + ": " + m.Fast + ", " + m.Strong})
-		}
+		add(modelsCheck(ctx, *m, e.orchPath))
 	}
 	if w := c.Webhooks; w != nil {
 		for _, f := range []string{w.GitHubSecretFile, w.JiraSecretFile} {
 			if f == "" {
 				continue
 			}
+			// Made private, which readSecret wants.
+			fix := "make one: (umask 077; openssl rand -hex 32 > " + f + ")"
 			secret, err := readSecret(app.ExpandHome(f))
 			switch {
 			case err != nil:
-				add(doctor.Result{Name: "webhook secret", Status: doctor.Fail, Detail: err.Error(), Fix: "make one: openssl rand -hex 32 > " + f})
+				add(doctor.Result{Name: "webhook secret", Status: doctor.Fail, Detail: err.Error(), Fix: fix})
 			case len(secret) < minSecret:
-				add(doctor.Result{Name: "webhook secret", Status: doctor.Fail, Detail: f + " is shorter than 32 characters", Fix: "make one: openssl rand -hex 32 > " + f})
+				add(doctor.Result{Name: "webhook secret", Status: doctor.Fail, Detail: f + " is shorter than 32 characters", Fix: fix})
 			default:
 				add(doctor.Result{Name: "webhook secret", Status: doctor.OK, Detail: f})
 			}
@@ -156,12 +164,13 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	return rs
 }
 
-// loginCheck checks the owner's login: there, theirs, and taken by GitHub,
-// renewed first if it is due.
+// loginCheck checks the owner's login: there, theirs, and taken by GitHub
+// as theirs, renewed first if it is due.
 func (e *env) loginCheck(ctx context.Context, ac app.Config) doctor.Result {
 	const name = "GitHub login"
 	login := e.loginFile(ac.LoginPath())
-	t, err := (githubauth.Store{Path: login}).Load()
+	store := githubauth.Store{Path: login}
+	t, err := store.Load()
 	if errors.Is(err, githubauth.ErrLoginNeeded) {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "no login at " + login, Fix: "agy-orchestrator login"}
 	} else if err != nil {
@@ -177,14 +186,69 @@ func (e *env) loginCheck(ctx context.Context, ac app.Config) doctor.Result {
 	}
 	ask, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
-	if _, err := (githubauth.Source{App: a, Store: githubauth.Store{Path: login}}).Who(ask); err != nil {
+	who, err := (githubauth.Source{App: a, Store: store}).Who(ask)
+	if err != nil {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login, or check the network"}
 	}
+	if !strings.EqualFold(who, ac.Owner) {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "GitHub takes the login as " + who + "'s, and the App config's owner is " + ac.Owner,
+			Fix: "agy-orchestrator login, as " + ac.Owner}
+	}
+	// Who renews a login that is due, and saves it: the one that lasts is
+	// the new one.
+	if t, err = store.Load(); err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login"}
+	}
 	if !t.RefreshExpires.IsZero() && time.Until(t.RefreshExpires) < 14*24*time.Hour {
-		return doctor.Result{Name: name, Status: doctor.Warn, Detail: t.Login + "'s login ends " + t.RefreshExpires.Local().Format("2006-01-02"),
+		return doctor.Result{Name: name, Status: doctor.Warn, Detail: who + "'s login ends " + t.RefreshExpires.Local().Format("2006-01-02"),
 			Fix: "agy-orchestrator login, before then"}
 	}
-	return doctor.Result{Name: name, Status: doctor.OK, Detail: t.Login + ", taken by GitHub"}
+	return doctor.Result{Name: name, Status: doctor.OK, Detail: who + ", taken by GitHub"}
+}
+
+// reachCheck checks that a repo's clone URL names a repo on GitHub, where
+// the orchestrator finds tickets and publishes, and that git reaches it and
+// its base branch as the worker's clone does.
+func reachCheck(ctx context.Context, repo string, cfg repoconfig.Config) []doctor.Result {
+	name, url := "repo "+repo, gitx.Redacted(cfg.CloneURL)
+	var rs []doctor.Result
+	if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
+		rs = append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: url + " is not a repo on github.com, where tickets are found and published",
+			Fix: "set clone_url to the repo's SSH URL, such as git@github.com:owner/repo.git"})
+	}
+	ctx, cancel := context.WithTimeout(ctx, doctorWait)
+	defer cancel()
+	err := gitx.Reach(ctx, cfg.CloneURL, cfg.BaseBranch)
+	fix := "check that the SSH agent holds a key GitHub takes: ssh -T git@github.com"
+	switch {
+	case err == nil:
+		return append(rs, doctor.Result{Name: name, Status: doctor.OK, Detail: url + " has " + cfg.BaseBranch})
+	case errors.Is(err, gitx.ErrNoBranch):
+		fix = "set base_branch to a branch the repo has"
+	case !strings.HasPrefix(cfg.CloneURL, "git@") && !strings.HasPrefix(cfg.CloneURL, "ssh://"):
+		fix = "clone over SSH, as git@github.com:owner/repo.git does: git has no login for other URLs, so only a public repo is read"
+	}
+	return append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: fix})
+}
+
+// modelsCheck checks the models as serve takes them, and that Ollama has
+// pulled them.
+func modelsCheck(ctx context.Context, m models.Config, orchPath string) doctor.Result {
+	const name = "models"
+	if err := m.Validate(); err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "fix models in " + orchPath + ": serve refuses them"}
+	}
+	ask, cancel := context.WithTimeout(ctx, doctorWait)
+	defer cancel()
+	missing, err := models.Missing(ask, m)
+	switch {
+	case err != nil:
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "start Ollama: ollama serve"}
+	case len(missing) > 0:
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "not pulled: " + strings.Join(missing, ", "),
+			Fix: "ollama pull " + strings.Join(missing, " && ollama pull ")}
+	}
+	return doctor.Result{Name: name, Status: doctor.OK, Detail: m.Provider + ": " + m.Fast + ", " + m.Strong}
 }
 
 // jiraCheck checks Jira's token file, and that Jira takes the token.
@@ -237,4 +301,104 @@ func (c config) repoNames() []string {
 		}
 	}
 	return names
+}
+
+// folders are the framework's folders on this machine, each once: the
+// configs', the login's, the orchestrator's state, the worker's results,
+// the queue and the work root.
+func (e *env) folders(work string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, d := range []string{filepath.Dir(e.orchPath), filepath.Dir(e.appPath), filepath.Dir(e.login()), e.stateRoot, e.outputs, e.queueDir, work} {
+		if a, err := filepath.Abs(d); err == nil && !seen[a] {
+			seen[a] = true
+			dirs = append(dirs, a)
+		}
+	}
+	return dirs
+}
+
+// apart refuses a work root from which agy could reach what the
+// orchestrator trusts, as serve --shared-user does: its state, the
+// worker's results, the queue, the configs, the login, and agy's own
+// settings; or the owner's home folder, all of which it could then write.
+// work is resolved.
+func (e *env) apart(work, settings string) error {
+	if home, err := os.UserHomeDir(); err == nil {
+		switch in, err := within(home, work); {
+		case err != nil:
+			return err
+		case in:
+			return fmt.Errorf("--work %s holds your home folder, all of which agy could then write", work)
+		}
+	}
+	for _, d := range []struct{ flag, dir string }{{"--state", e.stateRoot}, {"--outputs", e.outputs}, {"--queue", e.queueDir}} {
+		for _, p := range [][2]string{{d.dir, work}, {work, d.dir}} {
+			switch in, err := within(p[0], p[1]); {
+			case err != nil:
+				return err
+			case in:
+				return fmt.Errorf("%s %s and --work %s must be separate: agy can write the work root", d.flag, d.dir, work)
+			}
+		}
+	}
+	for _, f := range []struct{ what, path string }{{"--config", e.configDir}, {"--orchestrator", e.orchPath}, {"--app", e.appPath}, {"the login", e.login()}, {"agy's settings", settings}} {
+		switch in, err := within(f.path, work); {
+		case err != nil:
+			return err
+		case in:
+			return fmt.Errorf("%s %s is inside --work %s, which agy can write", f.what, f.path, work)
+		}
+	}
+	return nil
+}
+
+// within reports whether path is dir or inside it: as spelled, links
+// resolved, and where dir exists by what the two name, as run.Within
+// judges, so no link, firmlink or difference of case hides one in the
+// other. Neither need exist.
+func within(path, dir string) (bool, error) {
+	p, err := resolved(path)
+	if err != nil {
+		return false, err
+	}
+	d, err := resolved(dir)
+	if err != nil {
+		return false, err
+	}
+	if doctor.Inside(p, d) {
+		return true, nil
+	}
+	switch _, err := os.Stat(d); {
+	case errors.Is(err, os.ErrNotExist):
+		// Nothing is in a folder yet to be made, but by its name.
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return run.Within(p, d)
+}
+
+// resolved is path made absolute, with the links in the part of it that
+// exists resolved, as serve resolves the work root once it is made.
+func resolved(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	for p, rest := abs, ""; ; {
+		real, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return abs, nil
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
+	}
 }
