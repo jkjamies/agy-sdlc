@@ -45,6 +45,22 @@ updates this file.
     orchestrator runs agent code.
 
   The CodeRabbit CLI review is still to run, on the owner's Mac.
+- **A copy of each repo kept between runs, for faster starts:** #19.
+  - Each repo has a bare, shallow copy under the state root, in `copies/`.
+    A run fetches only what changed into it, then clones from it into a
+    git directory of its own, as before.
+  - Nothing in the copy is trusted, since the checks could have written it:
+    - its config is written afresh and its alternates removed;
+    - the fetch forces the branch;
+    - git's transport checks every object against its name;
+    - the clone must hold the commit fetched.
+
+    A copy that fails any of it is made again from scratch.
+  - It saves the clone, not the setup: each run's checkout is still new,
+    so `npm ci` and the like run every time.
+
+  Built on #18. The CodeRabbit CLI review is still to run, on the owner's
+  Mac.
 
 ## Next
 
@@ -71,20 +87,6 @@ updates this file.
   machine reaches it, with a random key in its link, and its actions are
   guarded against cross-site requests. Scoped Jira tokens, and a "picked
   up" comment on the ticket, come with it.
-- **A copy of each repo kept between runs, for faster starts.** Every run
-  clones afresh, which takes seconds for KodalityWasm but longer for a
-  large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,
-  never the owner's checkout. Before each run:
-  - if the copy is missing, clone it;
-  - otherwise fetch, check out the base branch at its newest commit, or a
-    fix round's pull request head, and throw away every change and
-    untracked file an earlier run left, ignored files included;
-  - then start the agent, as now.
-
-  It must keep what the fresh clone guarantees today: the git directory
-  stays where the agent can't write, every run starts from exactly the
-  commit it names, protected paths are fingerprinted after the reset, and
-  only one run at a time uses a copy.
 - **Sandboxing the repo's checks on a single-user Mac,** with macOS's
   Seatbelt profiles: setup and the checks run the agent's code as the
   owner, so a profile would deny them the secrets folder, gh's config,

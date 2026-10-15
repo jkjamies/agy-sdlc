@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
 ---
 
 # Security
@@ -143,6 +143,17 @@ worker's git runs outside the sandbox. So:
 - system and global config are ignored;
 - diffs take no external drivers or text conversions;
 - path lookups take paths literally ([gitx](/modules/gitx.md)).
+
+The copy of each repo the worker keeps between runs, to fetch only what
+changed, is under the state root too. The checks run as the worker's own
+user, so they could have written it, and nothing in it is trusted:
+- its config is written afresh before each fetch, so it names no program and
+  redirects no URL, and its alternates and grafts are removed;
+- the fetch forces the branch to what the URL has;
+- each run still clones into a git directory of its own, through git's
+  transport, which checks every object against its name;
+- the clone must hold exactly the commit fetched;
+- a copy that fails any of it is made again from scratch.
 
 ### Credentials never leave the machine
 

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
 ---
 
 # run
@@ -41,7 +41,10 @@ concept is plain code in `internal/run`, which decides every outcome.
 1. **Checkout.** A shallow clone of one branch: the task's `base_ref`, or for
    a resolve task its pull request's branch. The git directory lives at
    `<state>/<task>/git`, outside anything the agent can write
-   ([gitx](/modules/gitx.md)). A resolve task fails if the branch's head is no
+   ([gitx](/modules/gitx.md)). The clone is made through a copy of the
+   repository kept between runs, in `<state>/copies/`, so only what changed
+   since the last run is fetched; nothing in the copy is trusted, and the
+   run's clone is checked against the commit fetched. A resolve task fails if the branch's head is no
    longer the commit its threads were read at. The clone gets 10 minutes:
    a connection that dies mid-clone, as one can while the Mac sleeps, would
    otherwise hold the worker, and every task queued behind it, for good.

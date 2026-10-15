@@ -2,6 +2,24 @@
 
 ## 2026-10-14
 
+* **Update**: a copy of each repo kept between runs, in
+  [gitx](/modules/gitx.md), [run](/workflows/run.md),
+  [worker](/modules/worker.md), [lock](/modules/lock.md),
+  [How work flows](/orientation/how-work-flows.md),
+  [Security](/standards/security.md) and
+  [Machine setup](/tooling/machine-setup.md).
+  - Each run clones through a bare, shallow copy of its repo in
+    `<state>/copies/`, so it fetches only what changed since the last run.
+  - Nothing in the copy is trusted, since a check could have written it:
+    - its config is written afresh and its alternates and grafts removed;
+    - the fetch forces the branch;
+    - the run's own clone goes through git's transport, which checks every
+      object against its name;
+    - the clone must hold the commit fetched.
+
+    A copy that fails any of it is made again from scratch.
+  - *Why:* every run cloned afresh, which takes seconds for KodalityWasm
+    but minutes for a large repo, on every run and every fix round.
 * **Creation**: [worker](/modules/worker.md), the loop that runs tasks from
   the queue, moved out of `agy-worker` into a package of its own so the
   orchestrator can run it too. `agy-worker run` and `serve` are thin
