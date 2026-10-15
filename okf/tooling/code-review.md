@@ -1,12 +1,12 @@
 ---
 type: Tooling
 title: Code review
-description: How changes to this repo are reviewed before merging, through the CodeRabbit CLI, an independent agent review, and the owner.
+description: How changes to this repo are reviewed before merging, through drafts, the CodeRabbit CLI, an independent agent review, CodeRabbit's summary and the owner.
 tags: [review, coderabbit, merging]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:00:00Z }
 ---
 
 # Code review
@@ -40,6 +40,17 @@ GitHub App and anything posted to GitHub. The reviewer works on a copy, may
 not run `agy` or CodeRabbit, or write to GitHub, and has to back each finding
 with a reproduction or close reasoning. The findings are fixed, and the
 reproductions become tests that stay ([Go conventions](/standards/go-conventions.md)).
+
+## Drafts, and CodeRabbit's summary
+
+A pull request opens as a draft and stays one while its reviews iterate.
+CodeRabbit's GitHub app skips drafts and reviews once an hour across the
+account, so pushes to a draft don't spend that review. Once CI is green and
+the CLI review is clean, the pull request goes ready. It merges after
+CodeRabbit's summary, or 30 minutes without one.
+
+An agent that can't run the CLI, as in a cloud session, says so in the pull
+request, and the CLI review runs on the owner's Mac before the merge.
 
 ## The owner
 
