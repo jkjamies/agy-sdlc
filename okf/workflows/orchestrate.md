@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:37:54Z }
 ---
 
 # orchestrate
@@ -134,14 +134,17 @@ orchestrator keeps its own records apart from the worker's outputs.
 **The ticket hears when its work starts:** a comment that the agent picked
 it up and that its pull request will be linked there, posted as the task is
 first queued, and again, saying so, when the owner's retry starts it over.
-A run queued again after a failure says nothing new. `"picked_up": false`
-in the config turns it off.
+A run queued again after a failure says nothing new. A note still waiting
+to be posted, such as why a run stopped, is kept, and this comment isn't
+posted then: a record holds one note. `"picked_up": false` in the config
+turns it off.
 
 **Messages never hold the work back.** A note for the ticket or a handoff for
 the pull request is saved with the record, which moves on at once, and is
 posted on this pass or a later one. A crash between posting and saving can
-post a message twice, but never loses it. Every message is defused, scanned
-for credentials and clipped to fit the comment limits
+post a message twice, and a record that can't be saved posts it again on
+each pass until it can be, but neither loses it. Every message is defused,
+scanned for credentials and clipped to fit the comment limits
 ([publish package](/modules/publish.md)).
 
 ## Telling the owner

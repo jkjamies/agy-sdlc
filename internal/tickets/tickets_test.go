@@ -208,8 +208,26 @@ func TestJiraFindsQualifyingIssuesAcrossPages(t *testing.T) {
 }
 
 func TestAScopedTokenGoesThroughTheGatewayAndLinksTheSite(t *testing.T) {
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
 	js := &jiraServer{pages: []string{`{"issues":[` + jiraIssueJSON("KW-1", "KW", []string{"AGY"}, "new") + `],"isLast":true}`}}
-	gateway := js.start(t)
+	inner := js.start(t)
+	// The gateway, which serves the site under its cloud ID.
+	var mu sync.Mutex
+	var paths []string
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		rest, ok := strings.CutPrefix(r.URL.Path, "/ex/jira/"+id+"/")
+		if !ok {
+			http.Error(w, "not under the cloud ID", http.StatusNotFound)
+			return
+		}
+		r = r.Clone(r.Context())
+		r.URL.Path = "/" + rest
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gateway.Close)
 	// The site itself, which a token with scopes can't use.
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("a request went to the site, not the gateway: %s", r.URL.Path)
@@ -217,13 +235,39 @@ func TestAScopedTokenGoesThroughTheGatewayAndLinksTheSite(t *testing.T) {
 	}))
 	t.Cleanup(site.Close)
 	j := newJira(site.URL)
-	j.API = gateway.URL
+	j.API = gateway.URL + "/ex/jira/" + id
 	got, err := j.Find(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].URL != site.URL+"/browse/KW-1" {
 		t.Fatalf("Find() = %+v; the ticket links to the site", got)
+	}
+	// Every call goes there, under the cloud ID.
+	if _, _, err := j.Get(ctx, "KW-9"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Comment(ctx, "KW-1", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Comments(ctx, "KW-1", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Link(ctx, "KW-1", "PR", "https://github.com/o/r/pull/1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Myself(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) < 6 {
+		t.Fatalf("the gateway was asked %q", paths)
+	}
+	for _, p := range paths {
+		if !strings.HasPrefix(p, "/ex/jira/"+id+"/rest/api/3/") {
+			t.Errorf("a request went to %s, not under the cloud ID", p)
+		}
 	}
 	if g := Gateway("0123abcd-0123-4567-89ab-0123456789ab"); g != "https://api.atlassian.com/ex/jira/0123abcd-0123-4567-89ab-0123456789ab" {
 		t.Errorf("Gateway() = %q", g)
@@ -438,5 +482,66 @@ func TestMyselfIsTheConnectionTest(t *testing.T) {
 	j.Auth = "Basic bad"
 	if _, err := j.Myself(context.Background()); err == nil || strings.Contains(err.Error(), "bad") {
 		t.Fatalf("Myself() = %v; a refused token fails, and the error never quotes it", err)
+	}
+}
+
+func TestTheSiteNamesItsOwnCloudIDToAnyone(t *testing.T) {
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the question carried a credential")
+		}
+		switch r.URL.Path {
+		case "/_edge/tenant_info":
+			w.Write([]byte(`{"cloudId":"` + strings.ToUpper(id) + `"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	if got, err := SiteCloudID(ctx, nil, srv.URL+"/"); err != nil || got != id {
+		t.Fatalf("SiteCloudID() = %q, %v", got, err)
+	}
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"cloudId":"../x"}`)) }))
+	t.Cleanup(broken.Close)
+	if _, err := SiteCloudID(ctx, nil, broken.URL); err == nil {
+		t.Fatal("a cloud ID that isn't one was taken")
+	}
+}
+
+func TestARedirectKeepsTheTokenWhereItWasSent(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Write([]byte(`{"accountId":"me","displayName":"Ada"}`))
+	}))
+	t.Cleanup(other.Close)
+	moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/old/rest/api/3/myself":
+			// Within the same place.
+			http.Redirect(w, r, "/rest/api/3/myself", http.StatusFound)
+		case "/rest/api/3/myself":
+			w.Write([]byte(`{"accountId":"me","displayName":"Ada"}`))
+		default:
+			// Another port of the same host: another place.
+			http.Redirect(w, r, other.URL+"/rest/api/3/myself", http.StatusFound)
+		}
+	}))
+	t.Cleanup(moved.Close)
+	if _, err := newJira(moved.URL + "/elsewhere").Myself(ctx); err == nil || !strings.Contains(err.Error(), "redirected") {
+		t.Fatalf("Myself() through a redirect elsewhere = %v", err)
+	}
+	mu.Lock()
+	if len(got) != 0 {
+		t.Fatalf("the redirect's target was sent %d requests", len(got))
+	}
+	mu.Unlock()
+	// A redirect within the same place is followed.
+	if who, err := newJira(moved.URL + "/old").Myself(ctx); err != nil || who != "Ada" {
+		t.Fatalf("Myself() through a redirect within the site = %q, %v", who, err)
 	}
 }

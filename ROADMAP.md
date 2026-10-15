@@ -108,7 +108,12 @@ updates this file.
     pull request to follow; again when a retry starts it over.
     `"picked_up": false` turns it off.
 
-  Built on #23. Neither is tested against real Jira yet.
+  An independent review's findings are fixed. Among them, the page and
+  the doctor check that a cloud ID is the site's own before the token goes
+  to the gateway.
+
+  Built on #23. Neither is tested against real Jira yet. The CodeRabbit
+  CLI review is still to run, on the owner's Mac.
 
 ## Next
 

@@ -41,6 +41,58 @@ var CloudID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // site's own address.
 func Gateway(cloudID string) string { return "https://api.atlassian.com/ex/jira/" + cloudID }
 
+// SiteCloudID asks the site at base which cloud ID is its own, where
+// Atlassian answers anyone, so no credential goes with the question. A
+// cloud ID copied from another site would send every request there while
+// every link named this one. hc nil is a client of its own.
+func SiteCloudID(ctx context.Context, hc *http.Client, base string) (string, error) {
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/_edge/tenant_info", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := staying(hc).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the site's tenant info: %s", resp.Status)
+	}
+	var info struct {
+		CloudID string `json:"cloudId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info); err != nil {
+		return "", fmt.Errorf("the site's tenant info: %w", err)
+	}
+	id := strings.ToLower(info.CloudID)
+	if !CloudID.MatchString(id) {
+		return "", fmt.Errorf("the site's tenant info names no cloud ID")
+	}
+	return id, nil
+}
+
+// staying is hc with every redirect held to the scheme and host it began
+// on. Go keeps the Authorization header on a redirect to the same host, or
+// one under it, whatever the scheme, so a redirect could otherwise send the
+// token over plain http, or to a host the config never named.
+func staying(hc *http.Client) *http.Client {
+	c := *hc
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("Jira redirected %d times", len(via))
+		}
+		if from := via[0].URL; req.URL.Scheme != from.Scheme || req.URL.Host != from.Host {
+			return fmt.Errorf("Jira redirected the request to %s://%s; set the site to the address Jira answers at", req.URL.Scheme, req.URL.Host)
+		}
+		return nil
+	}
+	return &c
+}
+
 // ownerID reads the token's account ID, once.
 func (j *Jira) ownerID(ctx context.Context) (string, error) {
 	if j.owner != "" {
@@ -312,7 +364,7 @@ func (j *Jira) do(ctx context.Context, method, path string, body, out any) error
 	if hc == nil {
 		hc = &http.Client{Timeout: 60 * time.Second}
 	}
-	resp, err := hc.Do(req)
+	resp, err := staying(hc).Do(req)
 	if err != nil {
 		return err
 	}

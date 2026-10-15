@@ -60,9 +60,18 @@ func TestTheTicketHearsOfItsWorkUnlessTurnedOff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := c.PickedUp == nil || *c.PickedUp; got != want {
+		if got := c.pickedUp(); got != want {
 			t.Errorf("%s: picked up = %v, want %v", body, got, want)
 		}
+	}
+}
+
+func TestABadCloudIDIsRefusedUnquoted(t *testing.T) {
+	// Something pasted there by mistake, such as a token.
+	const pasted = "ATATT3xFAKEFAKEFAKE"
+	_, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"`+pasted+`"}}`, 0o600))
+	if err == nil || strings.Contains(err.Error(), pasted) || !strings.Contains(err.Error(), "lowercase") {
+		t.Fatalf("loadConfig() = %v", err)
 	}
 }
 
@@ -155,6 +164,17 @@ func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	srcs, err = build(context.Background())
 	if err == nil || len(srcs) != 1 || srcs[0].(*tickets.Jira).Auth != "Basic eW91QHguY29tOnRvaw==" {
 		t.Fatalf("with a broken config, sources() = %#v, %v", srcs, err)
+	}
+	// A cloud ID sends the source's requests through the gateway, while
+	// its tickets link to the site.
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	scoped := strings.Replace(body("you@x.com"), `"projects"`, `"cloud_id": "`+id+`", "projects"`, 1)
+	if err := os.WriteFile(path, []byte(scoped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srcs, err = build(context.Background())
+	if j, ok := srcs[0].(*tickets.Jira); err != nil || !ok || j.API != tickets.Gateway(id) || j.BaseURL != "https://x.atlassian.net" {
+		t.Fatalf("with a cloud ID, sources() = %#v, %v", srcs, err)
 	}
 }
 

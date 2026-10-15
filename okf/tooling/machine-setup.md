@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:37:54Z }
 ---
 
 # Machine setup
@@ -182,8 +182,10 @@ refused.
   ([tickets](/modules/tickets.md)). Jira takes such a token only through
   Atlassian's gateway, so add the site's cloud ID as `"cloud_id"` in
   `jira`. The admin console's address shows it after `/s/`, and
-  `https://<company>.atlassian.net/_edge/tenant_info`, opened while signed
-  in, answers with it too. The page's Jira form takes it as well.
+  `https://<company>.atlassian.net/_edge/tenant_info` answers with it too.
+  The page's Jira form takes it as well. The page and `doctor` ask that
+  address, with no credential, to check the cloud ID is the site's own
+  before the token goes anywhere, and only warn where it doesn't answer.
 - **`"picked_up": false`** stops the comment the orchestrator posts on a
   ticket when the agent starts its work ([orchestrate](/workflows/orchestrate.md)).
 

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T10:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:37:54Z }
 ---
 
 # tickets
@@ -78,6 +78,15 @@ token, kept in a file that only its owner can read.
   comment and a remote link, and `/myself`. Atlassian's classic scopes
   `read:jira-work`, `write:jira-work` and `read:jira-user` do. A cloud ID
   must look like one before it goes in a URL.
+- **Whose cloud ID it is:** `SiteCloudID` asks the site's
+  `/_edge/tenant_info`, with no credential, which cloud ID is its own. The
+  page and the doctor ask it before the token goes to the gateway, so a
+  cloud ID copied from another site, which would send every request there
+  while every link named this one, is refused.
+- **Redirects** are followed only within the scheme and host a request was
+  sent to. Go keeps the `Authorization` header on a redirect to the same
+  host or one under it, whatever the scheme, so the token could otherwise
+  go over plain http, or to a host the config never named.
 
 - **The query:** `POST /rest/api/3/search/jql` with
   `assignee = currentUser() AND statusCategory != Done`. The token belongs to

@@ -883,8 +883,9 @@ func (o *Orchestrator) start(rec *store.Record, why string) error {
 	if err := o.dispatch(rec, store.Queued, why); err != nil {
 		return err
 	}
-	// A note already waiting, such as why a run stopped before, goes first;
-	// this one isn't worth losing it for.
+	// A note already waiting, such as why a run stopped before, is kept,
+	// and this one isn't posted: a record holds one note, and this one
+	// isn't worth losing that for.
 	if o.PickedUp && rec.State == store.Queued && rec.Note == "" {
 		lead := "The agent picked this up. Its pull request will be linked here once its change passes the repo's checks and review."
 		if again {

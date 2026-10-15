@@ -295,10 +295,17 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	}
 	ask, cancel := context.WithTimeout(ctx, jiraWait)
 	defer cancel()
+	unsure, err := jiraSite(ask, s.e.jiraHTTP, jc)
+	if err != nil {
+		return "", err
+	}
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+token))
 	who, err := (&tickets.Jira{BaseURL: site, API: jc.api(), Auth: auth, HTTP: s.e.jiraHTTP}).Myself(ask)
 	if err != nil {
-		return "", fmt.Errorf("Jira didn't take them: %w", err)
+		return "", fmt.Errorf("Jira didn't take them: %w; %s", err, jc.hint())
+	}
+	if unsure != "" {
+		who += ", though the site couldn't say the cloud ID is its own (" + unsure + ")"
 	}
 	if !save {
 		return "Jira answers as " + who + ". Nothing is saved until you save.", nil

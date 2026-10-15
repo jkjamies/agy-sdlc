@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:29:52Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:37:54Z }
 ---
 
 # Security
@@ -267,7 +267,10 @@ finds is never printed or logged.
   the work root is its own settings ([Machine setup](/tooling/machine-setup.md)).
 - **The Jira token** is the owner's API token. It lives in a file that only
   its owner can read, or it is refused. It reaches only the Authorization
-  header, and never appears in an error.
+  header, and never appears in an error. It goes to the site, or, for a
+  token with scopes, to Atlassian's gateway under a cloud ID that the page
+  and the doctor check is the site's own. A redirect is followed only
+  within the scheme and host it began on ([tickets](/modules/tickets.md)).
 
 ### Writes to GitHub
 

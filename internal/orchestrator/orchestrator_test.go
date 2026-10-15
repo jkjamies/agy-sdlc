@@ -640,6 +640,37 @@ func TestTheTicketHearsWhenTheAgentPicksItUp(t *testing.T) {
 	}
 }
 
+func TestANoteStillWaitingIsKeptOverThePickedUpComment(t *testing.T) {
+	e := newEnv(t)
+	e.o.PickedUp = true
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.want(t, store.Queued)
+	// Stopped for a person, with the note about it failing to post.
+	e.src.commentErr = errors.New("jira is down")
+	e.work(t, task.NeedsHuman, "which feed?")
+	e.o.Tick(ctx)
+	if r := e.want(t, store.Waiting); !strings.Contains(r.Note, "which feed?") {
+		t.Fatalf("note = %q", r.Note)
+	}
+	if err := e.o.Retry("KW-12"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		e.o.Tick(ctx)
+	}
+	// Started over, the note still waits, and isn't replaced.
+	if r := e.want(t, store.Queued); !strings.Contains(r.Note, "which feed?") {
+		t.Fatalf("note = %q; the waiting note was replaced", r.Note)
+	}
+	e.src.commentErr = nil
+	e.tick(t)
+	if n := len(e.src.comments); n != 2 || !strings.Contains(e.src.comments[1], "which feed?") {
+		t.Fatalf("comments = %q", e.src.comments)
+	}
+}
+
 func TestReviewRoundsRunUntilMerge(t *testing.T) {
 	e := newEnv(t)
 	for i := 0; i < 3; i++ {
