@@ -71,6 +71,21 @@ CI runs exactly these on every pull request
   works updates its concept and [`okf/log.md`](okf/log.md) in the same commit,
   and a step's pull request updates [`ROADMAP.md`](ROADMAP.md).
 
+## Taking a step
+
+A step is the first item under **Next** in [`ROADMAP.md`](ROADMAP.md),
+unless the owner names another. Its pull request:
+- **Opens as a draft, and stops there.** The owner merges it, or gives the
+  go-ahead for that pull request.
+- **Stays current by merging `main` in,** never by rebasing, since a pushed
+  branch is never rewritten.
+- **Gets the CodeRabbit CLI review** before it goes ready
+  ([Code review](okf/tooling/code-review.md)). An agent that can't run the
+  CLI, as in a cloud session, says so in the pull request, which stays a
+  draft until the review has run on the owner's Mac.
+- **Moves its step on the roadmap** into **In review**, and the step before
+  it into **Built** with its merge commit, if that isn't done yet.
+
 ## Conventions
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `ci:`, `docs:`)

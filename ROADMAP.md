@@ -27,36 +27,23 @@ updates this file.
 | 3d, fix | One login file for every orchestrator command | `e89de8b` |
 | 3d-3 | The live test in the owner's name on KodalityWasm, #55 to #56: CodeRabbit reviewed on the agent's request, the draft went ready, and a fix round landed and was told apart from the owner's review | a live test |
 | 3d, fixes | From the live test: a refused CLI review waited out, each run's checkout cleared, and notifications that open the pull request | `185b509` |
+| 3e | How fix rounds answer review threads: a verdict on each thread, answered on it; whose comments count; and a visible tag on the agent's comments | `73db429` |
 
 ## In review
 
-- **3e, how fix rounds answer review threads,** as the owner decided after
-  the live test, where an unanswered declined thread handed the pull
-  request back on every round: #16.
-  - **Each thread gets a verdict,** answered on the thread:
-    - valid: fixed, with the fix and its commit, and resolved when a bot
-      started the thread;
-    - invalid: the reason, and the work carries on;
-    - needs a person, for a choice, a doubt whether it is valid, or what
-      the agent can't do: the question, after which the pull request is
-      handed off for these alone.
-  - **Whose comments count:** the owner's and CodeRabbit's always. A
-    teammate's, from the repo config's reviewers, only once the owner
-    replies in its thread, reacts to it with 👍 or ❤️, or CodeRabbit replies
-    in it. In a thread the owner's word comes first, then CodeRabbit's;
-    matters of taste are the owner's.
-  - **A visible tag,** "🤖 agy-sdlc agent:", opens every comment the agent
-    posts on a pull request.
-
-  A pull request merges once CI is green and the CodeRabbit CLI review is
-  clean, and then after CodeRabbit's GitHub summary, or 30 minutes without
-  one. The wait stands in for the summary alone.
+Nothing at the moment.
 
 ## Next
 
-- **One program on a single-user Mac:** `agy-orchestrator serve` runs the
-  tasks itself, and the separate worker stays for a second user, or for an
-  orchestrator in the cloud with workers on each engineer's Mac.
+- **One program on a single-user Mac,** which the owner has decided:
+  `agy-orchestrator serve` runs the tasks itself, and the separate worker
+  stays for a second user, or for an orchestrator in the cloud with workers
+  on each engineer's Mac. The agent's code then runs as the user who holds
+  the owner's GitHub login, which today only the worker's `--shared-user`
+  allows. So it takes that same explicit opt-in, with its warning, and
+  `AGENTS.md`, [Security](okf/standards/security.md) and
+  [How work flows](okf/orientation/how-work-flows.md) change to say when
+  the orchestrator runs agent code.
 - **Easy setup for an enterprise Mac, as a local page,** the owner's idea:
   `agy-orchestrator start` runs the orchestrator, and the worker where it is
   separate, under launchd, and opens a page on `127.0.0.1` for:

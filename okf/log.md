@@ -2,6 +2,12 @@
 
 ## 2026-10-14
 
+* **Update**: [Code review](/tooling/code-review.md): a pull request opens as
+  a draft, goes ready once CI and the CLI review are clean, and merges after
+  CodeRabbit's summary or 30 minutes without one. An agent that can't run
+  the CLI, as in a cloud session, says so, and the review runs on the
+  owner's Mac. *Why:* this lived only in the roadmap, under In review, and
+  agents in cloud sessions now take steps.
 * **Update**: how fix rounds answer review threads, in
   [resolve](/workflows/resolve.md), [publish](/workflows/publish.md),
   [run](/workflows/run.md), [publish package](/modules/publish.md),
