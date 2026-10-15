@@ -46,10 +46,11 @@ const (
 	maxMessage  = 240
 )
 
-// timeout bounds one notification, so a stuck notifier holds nothing up.
+// timeout bounds each notifier's try, so a stuck one holds nothing up.
 // terminal-notifier waits for the owner's permission the first time it
-// runs; cut short, that notification goes through osascript instead.
-const timeout = 10 * time.Second
+// runs; cut short, that notification goes through osascript instead, with
+// a timeout of its own. A variable, so tests can shorten it.
+var timeout = 10 * time.Second
 
 // notifierPaths are where Homebrew puts terminal-notifier, for when it
 // isn't on the PATH, as under launchd.
@@ -78,8 +79,6 @@ type Mac struct {
 // can't begin as an option would. The link must be a plain https URL, or
 // is left off, and the group is the notice's own pattern.
 func (m Mac) Notify(ctx context.Context, n Notice) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	run := m.Run
 	if run == nil {
 		run = runCmd
@@ -97,16 +96,24 @@ func (m Mac) Notify(ctx context.Context, n Notice) error {
 		if link, ok := safeLink(n.Link); ok {
 			argv = append(argv, "-open", link)
 		}
-		if failed = run(ctx, argv, message); failed == nil {
+		if failed = runFor(ctx, run, argv, message); failed == nil {
 			return nil
 		}
 	}
 	argv := append([]string{"osascript"}, script...)
 	argv = append(argv, Title, subtitle, message)
-	if err := run(ctx, argv, ""); err != nil {
+	if err := runFor(ctx, run, argv, ""); err != nil {
 		return fmt.Errorf("show a notification: %w", errors.Join(failed, err))
 	}
 	return nil
+}
+
+// runFor runs one notifier within its own timeout, so the fallback still
+// has its time when the first notifier used all of its own.
+func runFor(ctx context.Context, run func(context.Context, []string, string) error, argv []string, stdin string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return run(ctx, argv, stdin)
 }
 
 func (m Mac) find() (string, bool) {

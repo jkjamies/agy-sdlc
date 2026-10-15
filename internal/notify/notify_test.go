@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -107,6 +108,29 @@ func TestAFailedNotifierFallsBackToOsascript(t *testing.T) {
 	}
 	if len(*calls) != 2 || (*calls)[1].argv[0] != "osascript" {
 		t.Fatalf("calls = %q", *calls)
+	}
+}
+
+func TestTheFallbackGetsItsOwnTime(t *testing.T) {
+	// terminal-notifier's first run waits for the owner's permission, and
+	// can use all its time.
+	saved := timeout
+	timeout = 50 * time.Millisecond
+	t.Cleanup(func() { timeout = saved })
+	var fallback error
+	m := &Mac{
+		Run: func(ctx context.Context, argv []string, _ string) error {
+			if argv[0] != "osascript" {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			fallback = ctx.Err()
+			return fallback
+		},
+		Find: func() (string, bool) { return "/opt/homebrew/bin/terminal-notifier", true },
+	}
+	if err := m.Notify(context.Background(), Notice{Subtitle: "KW-12 needs you", Message: "why"}); err != nil || fallback != nil {
+		t.Fatalf("Notify() = %v, the fallback's context: %v", err, fallback)
 	}
 }
 

@@ -68,9 +68,10 @@ Script Editor, so a click only opens Script Editor, and there is no link.
   controls that make text read in another order become single spaces. A
   subtitle is cut to 80 characters and a message to 240, ending with an
   ellipsis.
-- **Bounded.** One notice gets 10 seconds, with a scrubbed environment
-  ([proc](/modules/proc.md)). A failure names what the notifier said, and
-  holds nothing else back.
+- **Bounded.** Each notifier gets 10 seconds of its own, so the fallback
+  keeps its time when terminal-notifier used all of its, as on its first
+  run. Each runs with a scrubbed environment ([proc](/modules/proc.md)). A
+  failure names what the notifier said, and holds nothing else back.
 
 Whether a notice stays on screen is the owner's choice in **System Settings
 → Notifications**, per notifier: **Persistent** keeps it until dismissed.
