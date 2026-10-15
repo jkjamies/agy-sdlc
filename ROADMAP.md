@@ -31,19 +31,23 @@ updates this file.
 
 ## In review
 
-Nothing at the moment.
+- **One program on a single-user Mac,** which the owner decided: #18.
+  - `agy-orchestrator serve --shared-user` runs the tasks itself, in its
+    own process, through the worker's loop, now shared as
+    [`internal/worker`](okf/modules/worker.md). It takes the worker's
+    opt-in and warning, and the worker's lock, so the two never serve one
+    queue at once.
+  - Each pass wakes the worker, and each report starts a pass sooner.
+  - The separate worker stays for a second user, or for an orchestrator in
+    the cloud.
+  - `AGENTS.md`, [Security](okf/standards/security.md) and
+    [How work flows](okf/orientation/how-work-flows.md) say when the
+    orchestrator runs agent code.
+
+  The CodeRabbit CLI review is still to run, on the owner's Mac.
 
 ## Next
 
-- **One program on a single-user Mac,** which the owner has decided:
-  `agy-orchestrator serve` runs the tasks itself, and the separate worker
-  stays for a second user, or for an orchestrator in the cloud with workers
-  on each engineer's Mac. The agent's code then runs as the user who holds
-  the owner's GitHub login, which today only the worker's `--shared-user`
-  allows. So it takes that same explicit opt-in, with its warning, and
-  `AGENTS.md`, [Security](okf/standards/security.md) and
-  [How work flows](okf/orientation/how-work-flows.md) change to say when
-  the orchestrator runs agent code.
 - **Easy setup for an enterprise Mac, as a local page,** the owner's idea:
   `agy-orchestrator start` runs the orchestrator, and the worker where it is
   separate, under launchd, and opens a page on `127.0.0.1` for:
@@ -132,6 +136,8 @@ Nothing at the moment.
 - The agent can't appear on GitHub as itself. Its work is in the owner's
   name, with the App's badge and the agent's marks, until agents can have
   identities of their own.
+- A run stopped before it reports, as when `serve` stops, counts nothing
+  toward its ticket's spend cap: the next run clears its result first.
 - A record waiting on a pull request that GitHub no longer shows, as when
   its repository is deleted or the owner loses access to it, fails on every
   pass, and nobody is told.

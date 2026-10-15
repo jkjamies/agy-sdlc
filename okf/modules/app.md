@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T23:15:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # app
@@ -82,4 +82,6 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
     config;
   - the defaults in this user's home.
 
-  The worker's guard is built on it ([CLI](/modules/cli.md)).
+  The worker's guard is built on it ([CLI](/modules/cli.md)), and so is the
+  warning `agy-orchestrator serve --shared-user` gives, which names what it
+  finds.

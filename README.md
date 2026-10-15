@@ -28,9 +28,8 @@ here, in `config/repos/`.
 ```sh
 go build -o bin/ ./cmd/...
 
-./bin/agy-orchestrator login        # once: log in to GitHub as yourself, through the App
-./bin/agy-orchestrator serve        # finds tickets and drives the work; holds the login
-./bin/agy-worker serve --shared-user   # runs the agent; today as the owner, later as agent-runner
+./bin/agy-orchestrator login                 # once: log in to GitHub as yourself, through the App
+./bin/agy-orchestrator serve --shared-user   # finds tickets, runs the agent and drives the work
 
 # or one step at a time, by hand:
 ./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
@@ -38,10 +37,11 @@ go build -o bin/ ./cmd/...
 ./bin/agy-worker resolve --repo kodalitywasm --pr 51    # plans a fix round
 ```
 
-`run` and `serve` refuse to start as a user that can read the owner's GitHub
-login. On a single-user machine, pass `--shared-user` to accept that risk.
-With the worker as its own user, it reaches the orchestrator through a
-socket: `serve --worker-socket` on one side, `serve --connect` on the other.
+The agent's checks run code it wrote, so nothing runs them as a user that
+can read the owner's GitHub login unless `--shared-user` accepts that risk,
+on a single-user machine. With the worker as a user of its own,
+`agent-runner`, it is a program of its own too: `agy-orchestrator serve
+--worker-socket` on one side, `agy-worker serve --connect` on the other.
 [Machine setup](okf/tooling/machine-setup.md) covers what the machine needs:
 agy's permissions, CodeRabbit, the GitHub App and the login.
 

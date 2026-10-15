@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
 ---
 
 # Machine setup
@@ -243,14 +243,31 @@ goes on regardless.
 
 ## Users and directories
 
-**One user, the pilot today.** Everything runs as the owner:
-- **The worker:** `run` and `agy-worker serve` pass `--shared-user`, accepting
-  that the checks could read the owner's GitHub login
-  ([Security](/standards/security.md)).
-- **The orchestrator:** it keeps its own state in `~/.agy-sdlc/orchestrator`
-  (`--state`) and reads the worker's results from `~/.agy-sdlc/state`
-  (`--outputs`). The two must be separate.
-- **The queue:** at `~/.agy-sdlc/queue`, used by both.
+**One user, one program.** Everything runs as the owner, in one process:
+
+```sh
+agy-orchestrator serve --shared-user
+```
+
+- **`--shared-user`** runs the tasks in the orchestrator, accepting that the
+  checks could read the owner's GitHub login
+  ([Security](/standards/security.md)). It says so at every start.
+- **The directories:** the orchestrator's own state in
+  `~/.agy-sdlc/orchestrator` (`--state`); the tasks' git directories and
+  results in `~/.agy-sdlc/state` (`--outputs`); their checkouts in
+  `~/.agy-sdlc/work` (`--work`), the one place agy's `write_file`
+  permission covers; and the queue in `~/.agy-sdlc/queue`. The state and
+  the outputs must be separate, and the work root must hold none of the
+  others, nor the repo configs, the configs in `~/.agy-sdlc` or the
+  login.
+- **agy and CodeRabbit** are signed in as the owner.
+- **Stopping it** stops the task it is running, which starts over once it
+  is back. `approve` and `retry` need it stopped. Closing its terminal
+  stops it too, unless it runs under nohup.
+- **A worker of its own** still works on one user:
+  `agy-worker serve --shared-user` beside a plain `agy-orchestrator serve`.
+  It takes the lock `serve --shared-user` takes, so the two can't both run
+  tasks.
 - **Directories and files:** mode 700 and 600, so only their owner can use
   them.
 
