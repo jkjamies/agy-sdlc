@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
 // Setup is what the setup page shows and does, which serve supplies. Every
@@ -177,9 +179,14 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		save := f.Get("do") == "save"
 		said, err = s.Jira(r.Context(), form, save)
 		if err != nil || !save {
-			// A test, or a refusal, keeps what was typed, but the token.
+			// A test, or a refusal, keeps what was typed, but the token, and
+			// a cloud ID only if it is one: a token pasted into that box by
+			// mistake would otherwise come back in the page.
 			st := s.State()
-			st.Jira.Site, st.Jira.Email, st.Jira.Projects, st.Jira.CloudID = form.Site, form.Email, form.Projects, form.CloudID
+			st.Jira.Site, st.Jira.Email, st.Jira.Projects, st.Jira.CloudID = form.Site, form.Email, form.Projects, ""
+			if tickets.CloudID.MatchString(strings.ToLower(strings.TrimSpace(form.CloudID))) {
+				st.Jira.CloudID = form.CloudID
+			}
 			code := http.StatusOK
 			if err != nil {
 				said, code = err.Error(), http.StatusConflict
@@ -211,7 +218,9 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		return
 	}
 	if err != nil {
-		p.render(w, http.StatusConflict, "result", map[string]any{"Key": p.Key, "Said": err.Error(), "OK": false, "Back": "setup"})
+		// A refusal shows on setup itself, where the action was, as an
+		// answer does.
+		p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State(), "Said": err.Error(), "Bad": true})
 		return
 	}
 	p.done(w, r, "setup", said)
