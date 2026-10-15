@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:16:00Z }
 ---
 
 # Machine setup
@@ -271,7 +271,8 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   says why.
 - **Its environment** is the terminal's `PATH`, so agy, CodeRabbit and the
   repos' tools are found as there, Gemini's project settings, and the
-  proxy, `HTTPS_PROXY` and the like, unless its address holds a password.
+  proxy, `HTTPS_PROXY` and the like, unless its address holds a user name
+  or password, however it is written.
   A Gemini API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`,
   or Ollama. The SSH agent is launchd's own, which a Mac's terminals use
   too unless told otherwise; one a shell profile starts isn't passed on.

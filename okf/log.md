@@ -68,6 +68,12 @@
 
 ## 2026-10-14
 
+* **Update**: [launchd](/modules/launchd.md) and
+  [Machine setup](/tooling/machine-setup.md): `start` withholds from the job
+  a proxy whose address holds a user name or password however it is
+  written. One with no scheme, such as `me:secret@proxy.corp:3128`, which
+  curl and Go read as `http://`, reached the job's file, since `url.Parse`
+  took its user name for the scheme. Found by the CodeRabbit CLI review.
 * **Update**: the work root and the repo configs must be apart both ways.
   `serve --shared-user`, `init` and `doctor` refused a work root that held
   the repo configs, but not one inside them, from which agy could write

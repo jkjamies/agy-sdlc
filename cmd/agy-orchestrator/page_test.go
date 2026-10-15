@@ -616,12 +616,18 @@ func TestStopForgetsThePagesLink(t *testing.T) {
 func TestTheJobGetsTheProxyButNoPassword(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://proxy.corp:3128")
 	t.Setenv("HTTP_PROXY", "http://me:secret@proxy.corp:3128")
+	// With no scheme, as curl and Go take it too: url.Parse alone reads
+	// "me" as the scheme, and finds no password.
+	t.Setenv("https_proxy", "me:secret@proxy.corp:3128")
+	t.Setenv("http_proxy", "proxy.corp:3128")
 	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
 	env, withheld := jobEnv()
-	if env["HTTPS_PROXY"] != "http://proxy.corp:3128" || env["NO_PROXY"] != "localhost,127.0.0.1" {
+	if env["HTTPS_PROXY"] != "http://proxy.corp:3128" || env["http_proxy"] != "proxy.corp:3128" || env["NO_PROXY"] != "localhost,127.0.0.1" {
 		t.Errorf("env = %q", env)
 	}
-	if _, ok := env["HTTP_PROXY"]; ok || !slices.Contains(withheld, "HTTP_PROXY") {
-		t.Errorf("a proxy with a password went into the job: env %q, withheld %q", env, withheld)
+	for _, k := range []string{"HTTP_PROXY", "https_proxy"} {
+		if _, ok := env[k]; ok || !slices.Contains(withheld, k) {
+			t.Errorf("%s, a proxy with a password, went into the job: env %q, withheld %q", k, env, withheld)
+		}
 	}
 }

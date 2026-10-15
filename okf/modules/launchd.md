@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/launchd
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:40:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:16:00Z }
 ---
 
 # launchd
@@ -35,7 +35,8 @@ commands that load and unload it. It only writes and names; the caller,
   `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_APPLICATION_CREDENTIALS`, and the
   proxy, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. No key or token goes in
   the job's file: `start` says when a Gemini API key in the terminal isn't
-  passed on, or a proxy whose address holds a password. The SSH agent the job sees is launchd's own,
+  passed on, or a proxy whose address holds a user name or password, with a
+  scheme or without. The SSH agent the job sees is launchd's own,
   which a Mac's terminals use too unless told otherwise.
 - **Its files:** its log is `~/.agy-sdlc/logs/orchestrator.log`, in a folder
   of mode 700, and it works in `~/.agy-sdlc`. It keeps launchd's umask, as a
