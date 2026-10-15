@@ -183,6 +183,9 @@ form.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,1
 .tag svg.i{width:12px;height:12px}
 details.more{margin-top:.5rem}
 details.more summary{cursor:pointer;color:var(--brand);font-size:13px;font-weight:600}
+.token-state{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .6rem;margin:0;color:var(--muted);font-size:13px}
+.token-state .field-name{font-weight:600;color:var(--fg)}
+details.more label{display:block;margin:.6rem 0 .35rem;font-weight:600;font-size:13px}
 details.more ul{margin:.45rem 0;padding-left:1.1rem}
 
 /* Checks */

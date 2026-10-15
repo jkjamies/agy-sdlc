@@ -61,7 +61,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	body := f.get(t, "/"+testKey+"/setup").Body.String()
 	for _, want := range []string{
 		"Logged in as <b>someone-else</b>", "names jkjamies as the owner",
-		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "kept for the site, email and cloud ID it was saved for",
+		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "saved</span> kept for this site, email and cloud ID",
 		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Stop taking its issues", "Jira KW",
 		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
 	} {
@@ -142,6 +142,14 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 		!strings.Contains(w.Body.String(), "Jira answers as Ada.") || strings.Contains(w.Body.String(), "secret") {
 		t.Errorf("a test = %d, saved %v:\n%s", w.Code, s.saved, w.Body)
 	}
+	// A token pasted into the cloud ID's box by mistake isn't shown back.
+	const pasted = "ATATT3xFfGF0PastedTokenNotACloudId"
+	form.Set("cloud_id", pasted)
+	w = f.post(t, "/"+testKey+"/setup/jira", form, nil)
+	if strings.Contains(w.Body.String(), pasted) {
+		t.Errorf("setup shows back what was typed as a cloud ID that isn't one:\n%s", w.Body)
+	}
+	form.Set("cloud_id", id)
 	if w := f.post(t, "/"+testKey+"/setup/tickets", url.Values{"repo": {"kodalitywasm"}, "on": {"1"}}, nil); w.Code != http.StatusSeeOther || s.tickets[0] != "kodalitywasm+" {
 		t.Errorf("POST tickets = %d, %q", w.Code, s.tickets)
 	}
@@ -233,5 +241,19 @@ func TestASlowCheckGetsItsAnswerPastTheServersLimit(t *testing.T) {
 	b, err := io.ReadAll(resp.Body)
 	if err != nil || !strings.Contains(string(b), "slow") {
 		t.Fatalf("doctor's answer = %q, %v", b, err)
+	}
+}
+
+func TestASavedJiraTokenShowsAsSavedWithAWayToReplaceIt(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		f := newFixture()
+		s := &setupFake{}
+		f.withSetup(s, true)
+		s.state.Jira = JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW=kodalitywasm", HasToken: saved}
+		body := f.get(t, "/"+testKey+"/setup").Body.String()
+		replace := strings.Contains(body, "<summary>Replace the token</summary>")
+		if replace != saved || strings.Contains(body, "saved</span> kept for this site") != saved || !strings.Contains(body, `id="jira-token" name="token" type="password"`) {
+			t.Errorf("with a token saved %v, setup shows replace %v:\n%s", saved, replace, body)
+		}
 	}
 }
