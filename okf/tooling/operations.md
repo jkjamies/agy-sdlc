@@ -1,12 +1,12 @@
 ---
 type: Tooling
 title: Running it
-description: The day-to-day runbook for the framework on the owner's Mac, covering first-time setup, the two ways to run the orchestrator, what waits on the owner and how to answer it, where its files live, what to do when something is wrong, upgrades, and what to turn on later.
+description: The day-to-day runbook for the framework on the owner's Mac, covering first-time setup, what a company Mac changes, the two ways to run the orchestrator, what waits on the owner and how to answer it, where its files live, what to do when something is wrong, upgrades, and what to turn on later.
 tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:24:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:00:00Z }
 ---
 
 # Running it
@@ -73,6 +73,50 @@ go build -o bin/ ./cmd/...
 
 **Send the test notification once.** macOS asks permission for the first
 notification it sees, and the first real one can be lost while it does.
+
+## On a company Mac
+
+The same steps, with what a company machine changes, in order:
+
+1. **What the Mac allows.** A managed Mac may limit Homebrew, installs
+   or background items, and its MDM decides **Allow in the Background**;
+   ask IT where it does.
+2. **The tools:** Go 1.27 or later, as `go.mod` asks, git, and, if you
+   want clickable notifications, terminal-notifier.
+3. **Company sign-ins:** agy with the company's account, through Gemini
+   Enterprise where the company has it, and the CodeRabbit CLI with the
+   company's seat.
+4. **The organization's GitHub App,** made by an organization owner under
+   the organization's **Settings → Developer settings → GitHub Apps**, as
+   [Machine setup](/tooling/machine-setup.md) describes, and installed on
+   the work repos alone. Its client ID goes to `init`.
+   - Where the organization's push rules accept only commits its people
+     author, add `"commit_author": "owner"` to the App config.
+   - Where GitHub isn't at `github.com`, set `web` and `api` in the App
+     config ([app](/modules/app.md)).
+5. **The work repos' configs, kept out of this checkout.** `config/repos/`
+   is in agy-sdlc's own repository, so a config there could be committed
+   and pushed with the company's repo names and commands in it.
+   - Keep them in a folder of their own, such as `~/.agy-sdlc/repos`, and
+     give `--config ~/.agy-sdlc/repos` to `init`, `doctor` and `start`.
+     `start` records it for the job.
+   - Begin each from the starter config the page's **Setup** shows for a
+     repository with none, or from a copy of
+     `config/repos/kodalitywasm.json`. Then make its setup and checks what
+     the repo's CI runs.
+6. **Jira Cloud:** an API token with scopes, and the site's cloud ID, as
+   [Machine setup](/tooling/machine-setup.md) says. The page's Jira form
+   tests both before it saves anything.
+7. **A proxy,** where the network needs one: set `HTTPS_PROXY` and
+   `NO_PROXY` in the terminal you run `start` from, and the job gets them,
+   unless the address holds a user name or password.
+8. **A first run you can watch:** `serve --shared-user` in a terminal, with
+   the same `--config`, on one ticket of one repo. Once that pull request
+   looks right, stop it with Ctrl-C and `start --shared-user` for every
+   day.
+9. **If you commit to agy-sdlc there,** set this checkout's own git
+   identity first, with `git config user.name` and `git config user.email`
+   in it, so the machine's company identity doesn't go into its history.
 
 ## Two ways to run it
 
