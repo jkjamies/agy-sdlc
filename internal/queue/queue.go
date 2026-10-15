@@ -38,6 +38,11 @@ type Item struct {
 // the queue reports it failed itself, and the orchestrator's limit applies.
 const maxClaims = 3
 
+// ErrNotClaimed is a report on an item that isn't claimed now: one already
+// reported on, or put back for another worker. Asking again won't change
+// that, so it is a refusal (Refused).
+var ErrNotClaimed = errors.New("not claimed")
+
 // Done is a worker's report on an item.
 type Done struct {
 	TaskID   string       `json:"task_id"`
@@ -203,7 +208,7 @@ func (d Dir) finish(claim string, done Done) error {
 		return err
 	}
 	if info, err := os.Lstat(filepath.Join(claimed, claim)); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not claimed", claim)
+		return fmt.Errorf("%s is %w", claim, ErrNotClaimed)
 	}
 	doneDir, err := d.dir("done")
 	if err != nil {

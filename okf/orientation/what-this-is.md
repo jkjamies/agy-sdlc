@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # What this is
@@ -45,9 +45,10 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 - **Untrusted text stays data.** Tickets, pull request text, review comments
   and the agent's own output are fenced in prompts, never run, and made inert
   before anything is posted to GitHub ([Security](/standards/security.md)).
-- **Separate identities for separate trust.** The commands that hold the
-  owner's GitHub login never run agent-written code, and the one that runs
-  it refuses a user that can read the login.
+- **Separate identities for separate trust.** Agent-written code never runs
+  as a user that can read the owner's GitHub login, unless `--shared-user`
+  says the machine has only the one user. The commands that hold the login
+  run it only then.
 - **The owner's name, the agent's mark.** The agent acts on GitHub as the
   owner, through the App, so it can do only what the owner can, and no App
   key sits on any machine. Its pull requests say plainly that the agent
@@ -60,21 +61,21 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 ## How it is driven
 
 The orchestrator polls the ticket sources and drives everything else. The
-worker takes tasks from the orchestrator's queue and runs them. They are two
-processes ([How work flows](/orientation/how-work-flows.md)):
+worker takes tasks from the orchestrator's queue and runs them. On a
+single-user Mac they are one program
+([How work flows](/orientation/how-work-flows.md)):
 
 ```sh
 go build -o bin/ ./cmd/...
-./bin/agy-orchestrator login             # once: log in to GitHub as yourself
-./bin/agy-orchestrator serve             # holds the login; never runs agent code
-./bin/agy-worker serve --shared-user     # runs the agent and the checks
+./bin/agy-orchestrator login                 # once: log in to GitHub as yourself
+./bin/agy-orchestrator serve --shared-user   # holds the login, and runs the agent and the checks
 ```
 
-Today both run as the owner, which `--shared-user` acknowledges: the checks
-could read the owner's login. They are designed to run as two users, the worker as
-`agent-runner`, which reaches the orchestrator only through a socket. The
-code is ready; the user and the group are the owner's to make
-([Machine setup](/tooling/machine-setup.md)).
+`--shared-user` acknowledges that the checks then run as the owner, and
+could read the owner's login. The design is two users, with the worker,
+`agy-worker serve`, as `agent-runner`, which reaches the orchestrator only
+through a socket. The code is ready; the user and the group are the
+owner's to make ([Machine setup](/tooling/machine-setup.md)).
 
 Each command also runs by hand, with a hand-written [task](/modules/task.md):
 

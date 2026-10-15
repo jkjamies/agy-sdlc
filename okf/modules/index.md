@@ -18,6 +18,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [tickets](tickets.md) - The ticket sources, GitHub Issues as the owner through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
 * [store](store.md) - The orchestrator's task table, with one record per ticket from intake to merge, every state change kept with its reason, and the states a record moves through.
 * [queue](queue.md) - The hand-off between the orchestrator and the worker, a directory where claiming a task is an atomic rename, results come back the same way, and a restart loses nothing.
+* [worker](worker.md) - The loop that runs tasks from the queue one at a time, each as run runs it, shared by agy-worker serve and by agy-orchestrator serve --shared-user, covering its locks, its reports and how it stops.
 * [flow](flow.md) - What the commands do on GitHub, as functions the CLI and the orchestrator share, covering Publish, PlanRound and a pull request's state.
 * [app](app.md) - The GitHub App people log in through and the person the framework works for, covering the App config, the owner's session, the commits' author, and the guard that keeps the owner's login from agent-written code.
 * [notify](notify.md) - Telling the owner on their Mac when the agent's work needs them, with a notification that opens the pull request when clicked, and no text from a ticket reaching a notifier's options.

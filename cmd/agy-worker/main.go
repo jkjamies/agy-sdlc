@@ -13,7 +13,9 @@
 //	    to a person at the round cap.
 //	agy-worker serve [--queue DIR]
 //	    Take tasks from the orchestrator's queue one at a time, run each as
-//	    run does, and report the outcome back through the queue.
+//	    run does, and report the outcome back through the queue. On a
+//	    single-user machine, agy-orchestrator serve --shared-user runs the
+//	    same loop in its own process instead.
 //
 // Every command takes --config DIR, --work DIR, --state DIR and --app FILE.
 // run and serve also take --sandbox and --shared-user.
@@ -34,23 +36,19 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
-	"time"
+	"strings"
+	"unicode"
 
-	"github.com/jkjamies/agy-sdlc/internal/agy"
 	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
 	"github.com/jkjamies/agy-sdlc/internal/task"
+	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const (
-	defaultModel = "gemini-3.8-flash-high"
-	usage        = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N | serve [--queue DIR]  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
-)
+const usage = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N | serve [--queue DIR]  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd, "serve": serveCmd}
@@ -101,6 +99,25 @@ func (e *env) layout() (run.Layout, error) {
 	l, err := run.NewLayout(e.workRoot, e.stateRoot)
 	l.KeepCheckout = e.keepCheckout
 	return l, err
+}
+
+// worker is what runs tasks here, for run and serve.
+func (e *env) worker(layout run.Layout) worker.Worker {
+	return worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: e.sandbox, Logf: func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "agy-worker: %s\n", printable(fmt.Sprintf(format, args...)))
+	}}
+}
+
+// printable drops control characters, as agy-orchestrator's does: a
+// task's reason can quote the agent, whose words mustn't drive the
+// operator's terminal with escape sequences, or start a line of their own.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // dirs is where publish and resolve read the worker's results and keep
@@ -174,9 +191,9 @@ func runCmd(args []string) (int, error) {
 	}
 	defer release()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()
-	res, err := e.execute(ctx, t, cfg, layout)
+	res, err := e.worker(layout).Execute(ctx, t, cfg)
 	if err != nil {
 		return 1, err
 	}
@@ -184,59 +201,8 @@ func runCmd(args []string) (int, error) {
 	return exitCode(res.Outcome), nil
 }
 
-// execute runs one task. The caller holds the task's lock; execute adds the
-// machine-wide agent lock, so only one agent runs at a time.
-func (e *env) execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout run.Layout) (task.Result, error) {
-	release, err := lock.Acquire(e.locks(layout), "agent")
-	if err != nil {
-		return task.Result{}, fmt.Errorf("another agent is running on this machine: %w", err)
-	}
-	defer release()
-	agent, err := e.agent(t, cfg, layout)
-	if err != nil {
-		return task.Result{}, err
-	}
-	reviewer := coderabbit.Runner{
-		Bin: "coderabbit", Timeout: 40 * time.Minute,
-		// Versions are pinned per machine; the CLI must not update mid-run.
-		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
-	}
-	res, err := run.Execute(ctx, t, cfg, layout, run.DefaultDeps(agent, reviewer))
-	if err != nil {
-		return res, fmt.Errorf("%s: %s, but result.json could not be written: %w", t.ID, res.Outcome, err)
-	}
-	return res, nil
-}
-
-// agent configures agy for a task, with the report schema for its kind.
-func (e *env) agent(t task.Task, cfg repoconfig.Config, layout run.Layout) (agy.Runner, error) {
-	schemaDir := filepath.Join(layout.State, "schemas")
-	if err := os.MkdirAll(schemaDir, 0o700); err != nil {
-		return agy.Runner{}, err
-	}
-	name, schema := "agent-report.json", agy.ReportSchema
-	if t.Kind == task.KindResolve {
-		name, schema = "agent-report-resolve.json", agy.ResolveSchema
-	}
-	schemaPath := filepath.Join(schemaDir, name)
-	if err := os.WriteFile(schemaPath, []byte(schema), 0o600); err != nil {
-		return agy.Runner{}, err
-	}
-	model := t.Budget.Model
-	if model == "" {
-		model = cfg.Model
-	}
-	if model == "" {
-		model = defaultModel
-	}
-	return agy.Runner{
-		Bin: "agy", Model: model, Timeout: time.Duration(t.Budget.AgentTimeout),
-		SchemaPath: schemaPath, Sandbox: e.sandbox, Env: envFrom(cfg.Env),
-	}, nil
-}
-
 func report(res task.Result, layout run.Layout) {
-	fmt.Printf("%s: %s (%s)\n", res.TaskID, res.Outcome, res.Reason)
+	fmt.Printf("%s: %s (%s)\n", res.TaskID, res.Outcome, printable(res.Reason))
 	fmt.Printf("rounds %d, reviews %d, tokens %d\n", len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
 	fmt.Printf("result: %s\n", filepath.Join(layout.For(res.TaskID).Out, "result.json"))
 }
@@ -250,12 +216,4 @@ func exitCode(o task.Outcome) int {
 	default:
 		return 1
 	}
-}
-
-func envFrom(m map[string]string) []string {
-	var env []string
-	for k, v := range m {
-		env = append(env, k+"="+v)
-	}
-	return env
 }

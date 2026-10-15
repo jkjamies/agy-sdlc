@@ -6,7 +6,7 @@ tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # Target architecture
@@ -19,6 +19,8 @@ This concept is written ahead of the code it describes, which is what its
   ([triage](/modules/triage.md));
 - signed webhooks ([intake](/modules/intake.md)) and the worker's socket
   ([queue](/modules/queue.md));
+- one program for a single-user Mac, the orchestrator running the worker's
+  loop itself ([worker](/modules/worker.md));
 - the budgets: each run's ([run](/workflows/run.md)), and each ticket's
   spend cap ([orchestrate](/workflows/orchestrate.md)).
 

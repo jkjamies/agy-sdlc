@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/queue
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T02:40:08Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
 ---
 
 # queue
@@ -34,7 +34,10 @@ parts:
   so it is never queued twice.
 - **`Results` and `Ack`** hand the reports to the orchestrator, and remove
   each once it has been applied.
-- **`Finish`** takes a report only for an item that is claimed now.
+- **`Finish`** takes a report only for an item that is claimed now. A
+  report on one that isn't, as when a worker's start put it back, is
+  `ErrNotClaimed`, which `Refused` counts as a refusal, like the socket's
+  409: asking again won't change the answer.
 - **Names** are checked against the item pattern before a file is touched,
   so a task ID can't reach outside the queue. A task matches by its whole ID,
   never as a suffix of another.

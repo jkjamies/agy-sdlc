@@ -6,9 +6,10 @@ CodeRabbit review verify it, it is published in the owner's name through a
 GitHub App and marked as the agent's work, and review threads on the pull
 request become fix rounds. Two Go binaries:
 - `cmd/agy-orchestrator` finds tickets and drives the work. It holds the
-  owner's GitHub login and never runs agent code.
-- `cmd/agy-worker` runs the agent: `run` and `serve`, plus `publish` and
-  `resolve` by hand.
+  owner's GitHub login, and runs agent code only on a single-user Mac, where
+  `serve --shared-user` runs the tasks itself.
+- `cmd/agy-worker` runs the agent as a program of its own, for a second
+  user: `run` and `serve`, plus `publish` and `resolve` by hand.
 
 ## Knowledge — start here
 
@@ -52,8 +53,10 @@ CI runs exactly these on every pull request
   argv list.
 - **The agent only edits.** It never holds a token or key, never runs git to
   change anything, and nothing it reports is trusted. The worker reads the
-  tree. `run` never runs as a user that can read the owner's GitHub login,
-  except on a single-user machine with `--shared-user`.
+  tree. Agent code, the agent and the repo's checks, never runs as a user
+  that can read the owner's GitHub login, except on a single-user machine
+  with `--shared-user`: on `agy-worker run` and `serve`, or on
+  `agy-orchestrator serve`, which then runs the tasks itself.
 - **Secrets are never printed, logged or committed.** Credential findings
   name the rule, never the match. Mask `agy mcp list` output: it prints API
   keys.
