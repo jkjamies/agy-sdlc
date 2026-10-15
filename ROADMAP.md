@@ -42,15 +42,38 @@ updates this file.
   - CodeRabbit taking the owner's `@coderabbitai review` on a draft;
   - marking a draft ready with the owner's login;
   - telling the agent's replies from the owner's review.
+- **Waiting out the CodeRabbit CLI's rate limit.** A review the CLI refuses
+  as rate-limited, which it marks recoverable and says how long to wait,
+  fails the run today, and the retry repeats the whole agy run. Live on
+  KodalityWasm #55, a wait of 8 seconds cost a run. The worker should wait,
+  within the run's time budget, and review again.
 - **Easy setup for an enterprise Mac:**
   - `doctor`, which checks the whole setup and says how to fix it;
   - `init`, which writes the configs and asks for secrets with hidden input;
   - `start`, which runs both processes, with launchd;
   - scoped Jira tokens;
-  - a "picked up" comment on the ticket.
+  - a "picked up" comment on the ticket;
+  - deleting a run's checkout when the run ends, since publishing reads only
+    the patch and logs, and the run's state once its ticket's pull request
+    is merged or closed. Today each checkout, about 230 MB for KodalityWasm,
+    stays until the same ticket runs again.
 - **A local dashboard:** a page on `127.0.0.1` showing the task table, each
   ticket's history and pull request, and what waits on the owner, with
   `retry` and `approve` as actions guarded against cross-site requests.
+- **A copy of each repo kept between runs, for faster starts.** Every run
+  clones afresh, which takes seconds for KodalityWasm but longer for a
+  large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,
+  never the owner's checkout. Before each run:
+  - if the copy is missing, clone it;
+  - otherwise fetch, check out the base branch at its newest commit, or a
+    fix round's pull request head, and throw away every change and
+    untracked file an earlier run left, ignored files included;
+  - then start the agent, as now.
+
+  It must keep what the fresh clone guarantees today: the git directory
+  stays where the agent can't write, every run starts from exactly the
+  commit it names, protected paths are fingerprinted after the reset, and
+  only one run at a time uses a copy.
 - Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
   Storage, tested against their emulators.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
