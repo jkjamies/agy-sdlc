@@ -21,10 +21,12 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/agy"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
+	"github.com/jkjamies/agy-sdlc/internal/seatbelt"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
@@ -41,6 +43,11 @@ type Worker struct {
 	Layout run.Layout
 	// Sandbox runs agy with --sandbox.
 	Sandbox bool
+	// Secrets are the owner's credentials, wherever they are, that a repo's
+	// setup and checks may not read when its config asks for them to be
+	// sandboxed: the login and any App key the guard looks for, and the
+	// orchestrator's other secret files.
+	Secrets []string
 
 	// Idle is how long Serve waits when the queue is empty; 30 seconds
 	// when zero.
@@ -106,11 +113,38 @@ func (w Worker) Execute(ctx context.Context, t task.Task, cfg repoconfig.Config)
 		// Versions are pinned per machine; the CLI must not update mid-run.
 		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
 	}
-	res, err := run.Execute(ctx, t, cfg, w.Layout, run.DefaultDeps(agent, reviewer))
+	deps := run.DefaultDeps(agent, reviewer)
+	// Through a copy of the repo kept between runs, so a run fetches what
+	// changed rather than cloning it all again.
+	deps.Clone = gitx.Copies{Dir: filepath.Join(w.Layout.State, "copies"), Locks: w.locks()}.Clone
+	if cfg.SandboxChecks {
+		if deps.Sandbox, err = w.sandbox(); err != nil {
+			return task.Result{}, err
+		}
+	}
+	res, err := run.Execute(ctx, t, cfg, w.Layout, deps)
 	if err != nil {
 		return res, fmt.Errorf("%s: %s, but result.json could not be written: %w", t.ID, res.Outcome, err)
 	}
 	return res, nil
+}
+
+// sandbox is how a repo's setup and checks run in the Seatbelt sandbox,
+// where they can't read the owner's secrets themselves, or nil where
+// sandbox-exec isn't to be had.
+func (w Worker) sandbox() (func(argv []string) ([]string, error), error) {
+	if !seatbelt.Available() {
+		return nil, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	profile, err := seatbelt.Profile(seatbelt.Denied(home, w.Secrets...))
+	if err != nil {
+		return nil, err
+	}
+	return func(argv []string) ([]string, error) { return seatbelt.Command(profile, argv) }, nil
 }
 
 // agent configures agy for a task, with the report schema for its kind.

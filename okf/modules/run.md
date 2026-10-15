@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
 ---
 
 # run package
@@ -38,7 +38,11 @@ end. This concept covers its API and the choices inside it.
   `Layout.KeepCheckout` says to leave them.
 - `Deps` are the effects: the agent, the reviewer, clone, exec, the clock,
   and the sleep that waits out a review the CLI refused for its rate limit.
-  `DefaultDeps` wires the real ones, and tests replace them all.
+  `DefaultDeps` wires the real ones, and tests replace them all. `Sandbox`,
+  when the worker has one, wraps each setup command and check for a repo
+  that sets `sandbox_checks` ([seatbelt](/modules/seatbelt.md)). The run
+  wraps every one before anything runs, and fails if any can't be, or if
+  there is no `Sandbox`.
 - The real exec runs a setup command or a check in the checkout, with exactly
   the environment it is given, and logs its output and errors. It runs in
   its own group, which is stopped at the command's timeout and killed once
