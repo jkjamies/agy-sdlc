@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
 ---
 
 # worker
@@ -32,6 +32,10 @@ is a package of its own because no package may import a command
   `gemini-3.8-flash-high`. Then [run](/modules/run.md) does the rest. The
   CodeRabbit CLI gets 40 minutes a review, with its updates switched off.
   The caller holds the task's lock.
+- **`StopSignals()`** are the signals both commands stop on: Ctrl-C,
+  SIGTERM, and SIGHUP, as a closing terminal sends, unless it is ignored,
+  as under nohup. Left to its default, SIGHUP would end a command at once,
+  and the task's programs would run on outside every lock.
 - **`Lock()`** takes the `worker` lock in the state root
   ([lock](/modules/lock.md)). Both commands take it before they serve, so
   with the default directories `agy-worker serve` and
@@ -69,8 +73,10 @@ is a package of its own because no package may import a command
   that is restarting, for the same 20 tries.
 - **Reporting:** a report is tried 6 times, 10 seconds apart, since the
   socket goes away while the orchestrator restarts, and a lost report means
-  running the whole task again. A refusal is the orchestrator's answer, so
-  the worker logs it and moves on.
+  running the whole task again. A refusal isn't tried again: the worker
+  logs it and moves on. It is the orchestrator's answer over the socket,
+  or the local queue's, `queue.ErrNotClaimed`, when the claim was put back
+  meanwhile, as another worker's start puts claims back.
 - **Stopping:** once its context ends, `Serve` stops the task it is
   running, whose programs are killed with their process groups
   ([proc](/modules/proc.md)), and returns without a report. The task stays

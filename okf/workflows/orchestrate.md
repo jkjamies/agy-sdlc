@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
 ---
 
 # orchestrate
@@ -79,7 +79,7 @@ orchestrator keeps its own records apart from the worker's outputs.
 |---|---|---|
 | a new task's run, including a task lost from the queue | `max_attempts`, 3 | a note on the ticket, `waiting` |
 | each run's fix rounds, tokens, CodeRabbit reviews and wall-clock time, which the worker enforces, with a limit on each step of the run as well ([run](/workflows/run.md)); a run tried again starts afresh | the repo config's `budget` | `needs_human`: a note on the ticket, or a fix round's handoff on the pull request, `waiting` |
-| a ticket's tokens and CodeRabbit reviews over all its runs, as each run's result reports them, checked before every run the orchestrator queues. Each result counts once, cut to what a run can spend: twice its token budget, and its reviews. One that says it finished more than an hour from now counts nothing, since counting it would leave every later one uncounted. The owner's review that lifts the cap label, or `retry`, starts the count again | the repo config's `spend`: 10,000,000 tokens and 15 reviews | a note on the ticket, or a handoff on the pull request, `waiting` |
+| a ticket's tokens and CodeRabbit reviews over all its runs, as each run's result reports them, checked before every run the orchestrator queues. A run stopped before it reported, as when `serve` stops, reports nothing, so its spend isn't counted. Each result counts once, cut to what a run can spend: twice its token budget, and its reviews. One that says it finished more than an hour from now counts nothing, since counting it would leave every later one uncounted. The owner's review that lifts the cap label, or `retry`, starts the count again | the repo config's `spend`: 10,000,000 tokens and 15 reviews | a note on the ticket, or a handoff on the pull request, `waiting` |
 | a fix round, counted on one pull request head, whether or not the worker left a result | 3 | the pull request is handed off, `waiting` |
 | triage or planning, in a row | 3 | a note, `waiting` |
 | posting the request for approval | 5 | a note, `waiting` |
@@ -156,22 +156,31 @@ claimed but never finished. An interrupted task goes back the same way.
   credential the checks can read.
 - **Where tasks run:** the worker's state root is `--outputs`, where the
   passes read results. Its checkouts go in `--work`, `~/.agy-sdlc/work` by
-  default, the one place agy may write. A work root that overlaps the
-  orchestrator's state or the queue is refused, after resolving links.
-  `--sandbox` and `--keep-checkout` are as the worker's, and those three
-  are refused without `--shared-user`.
+  default, the one place agy may write. So a work root that is, holds or
+  sits inside the orchestrator's state or the queue is refused, as is one
+  that holds the repo configs, the orchestrator's config, the App config
+  or the login, with paths compared by what they name
+  ([Security](/standards/security.md)). `--sandbox` and `--keep-checkout`
+  are as the worker's, and those three are refused without
+  `--shared-user`.
 - **One worker at a time:** it takes the `worker` lock that
   `agy-worker serve` takes, so with the default directories the two refuse
   each other. `--worker-socket` is refused beside it.
 - **Passes and tasks:** each pass wakes the worker, so a task it queued
   starts at once, and each report starts a pass sooner, to collect it. The
-  worker's lines go to the same log as the passes', marked `worker:`, with
-  control characters dropped, since a task's reason can quote the agent.
+  worker's lines go to the same log as the passes', marked `worker:`, each
+  on one line with every control character dropped, line breaks too, since
+  a task's reason can quote the agent.
 - **Stopping:** a worker whose queue keeps failing stops `serve`, which
   exits 1. Stopping `serve`, as `approve` and `retry` need, stops the task
-  it is running: its programs are killed, and it goes back to the queue to
-  start over. One claimed 3 times without a report is reported failed by
-  the queue, which counts as one of its attempts.
+  it is running, whether by Ctrl-C, SIGTERM or closing its terminal, unless
+  nohup keeps it running then. The task's programs are killed, and it goes
+  back to the queue to start over. A crash ends `serve` without that, and
+  leaves the task's programs running.
+- **A task can't run forever:** one claimed 3 times without a report is
+  reported failed by the queue, which counts as one of its attempts. Stops
+  count too, since a check runs as the owner and could stop `serve` itself,
+  every time.
 
 ## What it holds
 

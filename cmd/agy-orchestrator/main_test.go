@@ -137,6 +137,11 @@ func TestStateAndOutputsMustBeSeparate(t *testing.T) {
 	if _, err := e.dirs(); err == nil {
 		t.Fatal("the orchestrator's state inside the worker's outputs was accepted")
 	}
+	// The root holds every directory.
+	e = &env{stateRoot: "/", outputs: filepath.Join(root, "out")}
+	if _, err := e.dirs(); err == nil {
+		t.Fatal("--state / was accepted, though it holds the outputs")
+	}
 	e = &env{stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "out")}
 	if d, err := e.dirs(); err != nil || d.Own != filepath.Join(root, "own") {
 		t.Fatalf("dirs() = %+v, %v", d, err)

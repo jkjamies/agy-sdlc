@@ -14,7 +14,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/agy"
@@ -56,6 +58,20 @@ type Worker struct {
 
 	// runTask runs one task in tests; nil runs Execute.
 	runTask func(ctx context.Context, t task.Task, cfg repoconfig.Config) (task.Result, error)
+}
+
+// StopSignals are the signals that stop a command running tasks cleanly,
+// ending the task's context so its programs are killed with their process
+// groups: Ctrl-C, SIGTERM, and SIGHUP, as closing the terminal sends,
+// unless SIGHUP is ignored, as under nohup, where it stays ignored. Left to
+// its default, SIGHUP would end the command at once and leave the task's
+// programs running, outside every lock.
+func StopSignals() []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
 }
 
 func (w Worker) locks() string { return filepath.Join(w.Layout.State, "locks") }

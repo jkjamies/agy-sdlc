@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,8 +40,10 @@ func sharedEnv(t *testing.T) (*env, string) {
 	if err := os.WriteFile(filepath.Join(configs, "demo.json"), cfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HOME", filepath.Join(root, "home"))
 	return &env{configDir: configs, stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "outputs"),
-		queueDir: filepath.Join(root, "queue"), queueLock: &sync.Mutex{}}, root
+		queueDir: filepath.Join(root, "queue"), queueLock: &sync.Mutex{},
+		orchPath: filepath.Join(root, "orchestrator.json"), appPath: filepath.Join(root, "github-app.json")}, root
 }
 
 func TestSharedUserAndAWorkerSocketAreTwoWaysToRunTheTasks(t *testing.T) {
@@ -73,6 +76,23 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 		},
 		"the outputs in it": func(e *env, root string) string {
 			e.outputs = filepath.Join(root, "work", "outputs")
+			return filepath.Join(root, "work")
+		},
+		"it at the root, which holds everything": func(e *env, root string) string { return "/" },
+		"the repo configs in it": func(e *env, root string) string {
+			e.configDir = filepath.Join(root, "work", "repos")
+			return filepath.Join(root, "work")
+		},
+		"the orchestrator's config in it": func(e *env, root string) string {
+			e.orchPath = filepath.Join(root, "work", "orchestrator.json")
+			return filepath.Join(root, "work")
+		},
+		"the App config in it": func(e *env, root string) string {
+			e.appPath = filepath.Join(root, "work", "github-app.json")
+			return filepath.Join(root, "work")
+		},
+		"the owner's login in it": func(e *env, root string) string {
+			e.loginPath = filepath.Join(root, "work", "secrets", "github-user.json")
 			return filepath.Join(root, "work")
 		},
 		"it in the orchestrator's state": func(e *env, root string) string { return filepath.Join(e.stateRoot, "work") },
@@ -131,6 +151,16 @@ func TestOneWorkerTakesTasksFromTheQueue(t *testing.T) {
 		t.Fatalf("Lock() = %v once the orchestrator's worker stopped", err)
 	}
 	again()
+}
+
+func TestAWorkerLineStaysOneLineAndInert(t *testing.T) {
+	// A task's reason can quote the agent, such as its open questions.
+	forged := "blocked\n2026-10-15T05:00:00Z: worker: KW-9: ready_for_pr (verified)\x1b]0;PWNED\x07\x1b[2J"
+	var b bytes.Buffer
+	logLine(&b, "worker: %s: %s (%s)", "KW-9", task.NeedsHuman, forged)
+	if got := b.String(); strings.Count(got, "\n") != 1 || strings.ContainsAny(got, "\x1b\x07") {
+		t.Fatalf("logged %q; the agent's words must stay on the worker's own line, and drive no terminal", got)
+	}
 }
 
 func TestServeLoopRunsTheTasksBetweenPasses(t *testing.T) {

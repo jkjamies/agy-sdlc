@@ -136,6 +136,8 @@ updates this file.
 - The agent can't appear on GitHub as itself. Its work is in the owner's
   name, with the App's badge and the agent's marks, until agents can have
   identities of their own.
+- A run stopped before it reports, as when `serve` stops, counts nothing
+  toward its ticket's spend cap: the next run clears its result first.
 - A record waiting on a pull request that GitHub no longer shows, as when
   its repository is deleted or the owner loses access to it, fails on every
   pass, and nobody is told.

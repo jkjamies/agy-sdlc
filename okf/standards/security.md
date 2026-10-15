@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
 ---
 
 # Security
@@ -103,9 +103,10 @@ more work ([intake](/modules/intake.md)).
 - It has no git permission. A `git diff` rule isn't read-only: `--output`,
   `--no-index` and `--ext-diff` all reach beyond the tree.
 - Its environment is scrubbed to a short allowlist: no SSH agent, no tokens
-  ([proc](/modules/proc.md)). So is every program the worker starts, so
-  nothing in the environment of the process that starts them, the
-  orchestrator's when it runs the tasks, passes down.
+  ([proc](/modules/proc.md)). Every program the worker starts gets the
+  same allowlist, and the clone the SSH agent too, so nothing else in the
+  environment of the process that starts them, the orchestrator's when it
+  runs the tasks, passes down.
 - Only one agent runs on the machine at a time, because the write permission
   covers the whole work root and two agents could write into each other's
   checkouts ([lock](/modules/lock.md)).
@@ -207,8 +208,13 @@ finds is never printed or logged.
   scanned.
 - **The work root holds nothing the orchestrator trusts.** agy may write
   it, so when the orchestrator runs the tasks it refuses a work root that
-  overlaps its own state or the queue, after resolving links, as the worker
-  refuses one that overlaps its state root.
+  is, holds or sits inside its state, the queue or the worker's outputs,
+  and one that holds the repo configs, its own config, the App config or
+  the login. Paths are compared by what they name, not how they are
+  spelled, so no link, mount, firmlink or difference of case hides one
+  inside another ([run package](/modules/run.md)). The worker refuses a
+  work root that overlaps its state root the same way. What keeps agy to
+  the work root is its own settings ([Machine setup](/tooling/machine-setup.md)).
 - **The Jira token** is the owner's API token. It lives in a file that only
   its owner can read, or it is refused. It reaches only the Authorization
   header, and never appears in an error.

@@ -3,12 +3,16 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -185,6 +189,57 @@ func TestAnInterruptedTaskIsLeftClaimedAndStartsOver(t *testing.T) {
 	}
 	if results, _, _ := q.Results(); len(results) != 1 || results[0].Outcome != task.ReadyForPR {
 		t.Fatalf("Results() = %+v", results)
+	}
+}
+
+func TestAReportOnAClaimPutBackIsRefusedAndServeGoesOn(t *testing.T) {
+	saved := finishWait
+	finishWait = time.Millisecond
+	t.Cleanup(func() { finishWait = saved })
+	q := queue.Dir{Root: t.TempDir()}
+	w := newWorker(t, func(ctx context.Context, tk task.Task, cfg repoconfig.Config) (task.Result, error) {
+		// Another worker's start puts every claim back while this one runs.
+		if _, err := q.Requeue(); err != nil {
+			t.Fatal(err)
+		}
+		return ready(ctx, tk, cfg)
+	})
+	var logged []string
+	w.Once, w.Logf = true, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	if err := q.Push(newTask("KW-1")); err != nil {
+		t.Fatal(err)
+	}
+	// The local queue turns the report down as the socket would, so the
+	// worker, and an orchestrator running it, carries on. The task is
+	// claimed again, and put back again, until the queue reports it failed.
+	if err := w.Serve(context.Background(), Local{q}); err != nil {
+		t.Fatalf("Serve() = %v; a refused report must not stop the worker", err)
+	}
+	if len(logged) == 0 || !strings.Contains(logged[0], "refused the report on KW-1") {
+		t.Fatalf("logged %q", logged)
+	}
+	if results, _, _ := q.Results(); len(results) != 1 || results[0].Outcome != task.Failed {
+		t.Fatalf("Results() = %+v; the queue reports a task it can't keep claimed as failed", results)
+	}
+}
+
+func TestClosingTheTerminalStopsCleanly(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		// As under nohup, where closing the terminal must stay harmless.
+		if slices.Contains(StopSignals(), os.Signal(syscall.SIGHUP)) {
+			t.Fatal("StopSignals() takes SIGHUP back from nohup")
+		}
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), StopSignals()...)
+	defer stop()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("SIGHUP didn't end the context, so a task's programs would outlive the command")
 	}
 }
 

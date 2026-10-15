@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/queue"
@@ -29,6 +28,9 @@ func serveCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
+	if *idle <= 0 {
+		return 1, errors.New("--idle must be more than 0: it is the pause between looks at an empty queue")
+	}
 	if *connect != "" && flagSet(fs, "queue") {
 		return 1, errors.New("--connect and --queue are two ways to the queue; give one")
 	}
@@ -46,7 +48,7 @@ func serveCmd(args []string) (int, error) {
 	}
 	w := e.worker(layout)
 	w.Idle, w.Once = *idle, *once
-	w.Reported = func(done queue.Done) { fmt.Printf("%s: %s (%s)\n", done.TaskID, done.Outcome, done.Reason) }
+	w.Reported = func(done queue.Done) { fmt.Printf("%s: %s (%s)\n", done.TaskID, done.Outcome, printable(done.Reason)) }
 	// One worker per machine: the queue's claimed items are this worker's.
 	release, err := w.Lock()
 	if err != nil {
@@ -57,7 +59,7 @@ func serveCmd(args []string) (int, error) {
 	if *connect != "" {
 		q = queue.Remote{Socket: *connect}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()
 	if err := w.Serve(ctx, q); err != nil {
 		return 1, err

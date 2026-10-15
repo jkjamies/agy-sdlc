@@ -72,3 +72,20 @@ func TestTheOwnersLoginIsChecked(t *testing.T) {
 		t.Fatalf("keyGuard() = %v", err)
 	}
 }
+
+func TestTheAgentsWordsDriveNoTerminal(t *testing.T) {
+	got := printable("blocked\nKW-9: ready_for_pr (verified)\x1b]0;PWNED\x07\x1b[2J\u009b")
+	if strings.ContainsAny(got, "\n\x1b\x07\u009b") {
+		t.Fatalf("printable() = %q", got)
+	}
+}
+
+func TestServeNeedsAPauseOnAnEmptyQueue(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	code, err := serveCmd([]string{"--work", filepath.Join(root, "work"), "--state", filepath.Join(root, "state"),
+		"--app", filepath.Join(root, "no-app.json"), "--queue", filepath.Join(root, "queue"), "--idle", "0", "--once"})
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "--idle") {
+		t.Fatalf("serveCmd(--idle 0) = %d, %v; a zero pause would poll the queue without rest", code, err)
+	}
+}

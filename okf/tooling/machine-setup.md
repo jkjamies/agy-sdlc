@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
 ---
 
 # Machine setup
@@ -258,13 +258,16 @@ agy-orchestrator serve --shared-user
   `~/.agy-sdlc/work` (`--work`), the one place agy's `write_file`
   permission covers; and the queue in `~/.agy-sdlc/queue`. The state and
   the outputs must be separate, and the work root must hold none of the
-  others.
+  others, nor the repo configs, the configs in `~/.agy-sdlc` or the
+  login.
 - **agy and CodeRabbit** are signed in as the owner.
 - **Stopping it** stops the task it is running, which starts over once it
-  is back. `approve` and `retry` need it stopped.
+  is back. `approve` and `retry` need it stopped. Closing its terminal
+  stops it too, unless it runs under nohup.
 - **A worker of its own** still works on one user:
   `agy-worker serve --shared-user` beside a plain `agy-orchestrator serve`.
-  The two take one lock, so only one of them runs tasks at a time.
+  It takes the lock `serve --shared-user` takes, so the two can't both run
+  tasks.
 - **Directories and files:** mode 700 and 600, so only their owner can use
   them.
 

@@ -36,7 +36,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
+	"strings"
+	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
@@ -103,8 +104,20 @@ func (e *env) layout() (run.Layout, error) {
 // worker is what runs tasks here, for run and serve.
 func (e *env) worker(layout run.Layout) worker.Worker {
 	return worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: e.sandbox, Logf: func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "agy-worker: %s\n", fmt.Sprintf(format, args...))
+		fmt.Fprintf(os.Stderr, "agy-worker: %s\n", printable(fmt.Sprintf(format, args...)))
 	}}
+}
+
+// printable drops control characters, as agy-orchestrator's does: a
+// task's reason can quote the agent, whose words mustn't drive the
+// operator's terminal with escape sequences, or start a line of their own.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // dirs is where publish and resolve read the worker's results and keep
@@ -178,7 +191,7 @@ func runCmd(args []string) (int, error) {
 	}
 	defer release()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()
 	res, err := e.worker(layout).Execute(ctx, t, cfg)
 	if err != nil {
@@ -189,7 +202,7 @@ func runCmd(args []string) (int, error) {
 }
 
 func report(res task.Result, layout run.Layout) {
-	fmt.Printf("%s: %s (%s)\n", res.TaskID, res.Outcome, res.Reason)
+	fmt.Printf("%s: %s (%s)\n", res.TaskID, res.Outcome, printable(res.Reason))
 	fmt.Printf("rounds %d, reviews %d, tokens %d\n", len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
 	fmt.Printf("result: %s\n", filepath.Join(layout.For(res.TaskID).Out, "result.json"))
 }

@@ -96,11 +96,82 @@ func NewLayout(work, state string) (Layout, error) {
 			return Layout{}, err
 		}
 	}
-	inside := func(a, b string) bool { return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) }
-	if inside(abs[1], abs[0]) || inside(abs[0], abs[1]) {
+	switch overlap, err := Overlap(abs[1], abs[0]); {
+	case err != nil:
+		return Layout{}, err
+	case overlap:
 		return Layout{}, fmt.Errorf("state root %s and work root %s must be separate: agy can write the work root", abs[1], abs[0])
 	}
 	return Layout{Work: abs[0], State: abs[1]}, nil
+}
+
+// Overlap reports whether directories a and b, which must both exist, are
+// one directory or one holds the other (Within).
+func Overlap(a, b string) (bool, error) {
+	in, err := Within(a, b)
+	if err != nil || in {
+		return in, err
+	}
+	return Within(b, a)
+}
+
+// Within reports whether path is dir or inside it. It goes by what the
+// paths name, not how they are spelled: path's ancestors, both as written
+// and with links resolved, are matched against dir by identity. So no link,
+// mount, firmlink or difference of case on a case-insensitive disk hides
+// one inside the other, and the root holds everything. path needn't exist,
+// and is judged by its nearest ancestor that does; dir must exist.
+func Within(path, dir string) (bool, error) {
+	d, err := os.Stat(dir)
+	if err != nil {
+		return false, err
+	}
+	// Not filepath.Abs, which cleans away a ".." before the links ahead of
+	// it are resolved, where the system resolves them first.
+	p := path
+	if !filepath.IsAbs(p) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return false, err
+		}
+		p = wd + string(filepath.Separator) + p
+	}
+	// A part of path that doesn't exist can't be a link, and holds nothing.
+	for {
+		if _, err := os.Stat(p); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return false, nil
+		}
+		p = parent
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range []string{filepath.Clean(p), real} {
+		for {
+			// Cleaned, a spelling can name a part that doesn't exist, as
+			// "a/link/../b" names a/b.
+			info, err := os.Stat(s)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false, err
+			}
+			if err == nil && os.SameFile(info, d) {
+				return true, nil
+			}
+			parent := filepath.Dir(s)
+			if parent == s {
+				break
+			}
+			s = parent
+		}
+	}
+	return false, nil
 }
 
 // Paths are one task's directories.

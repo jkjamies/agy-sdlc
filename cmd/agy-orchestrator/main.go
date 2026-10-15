@@ -25,6 +25,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -512,13 +513,13 @@ func serveCmd(args []string) (int, error) {
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: this process runs the tasks too, so the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", e.credential())
 		runTasks = e.tasks(w)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()
 	err = serveLoop(ctx, o.Tick, interval, c.Webhooks, runTasks, func(addr string) {
 		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
 	}, func(err error) {
 		// One record's trouble doesn't stop the others; it is retried next pass.
-		logLine("%v", err)
+		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
 	})
 	if err != nil {
 		return 1, err
@@ -729,25 +730,29 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 		return worker.Worker{}, nil, fmt.Errorf("--work and --outputs: %w", err)
 	}
 	layout.KeepCheckout = keep
+	// NewLayout kept --outputs apart from the work root. So must the rest
+	// of what the orchestrator trusts, compared by what each path names.
 	for _, d := range []struct{ flag, dir string }{{"--state", dirs.Own}, {"--queue", e.queueDir}} {
 		if err := os.MkdirAll(d.dir, 0o700); err != nil {
 			return worker.Worker{}, nil, err
 		}
-		// Real paths, as NewLayout resolved the work root's: a link must
-		// not hide one inside the other.
-		abs, err := filepath.Abs(d.dir)
-		if err == nil {
-			abs, err = filepath.EvalSymlinks(abs)
-		}
-		if err != nil {
+		switch overlaps, err := run.Overlap(d.dir, layout.Work); {
+		case err != nil:
 			return worker.Worker{}, nil, err
+		case overlaps:
+			return worker.Worker{}, nil, fmt.Errorf("%s %s and --work %s must be separate: agy can write the work root", d.flag, d.dir, layout.Work)
 		}
-		if overlap(abs, layout.Work) {
-			return worker.Worker{}, nil, fmt.Errorf("%s %s and --work %s must be separate: agy can write the work root", d.flag, abs, layout.Work)
+	}
+	for _, f := range []struct{ flag, path string }{{"--config", e.configDir}, {"--orchestrator", e.orchPath}, {"--app", e.appPath}, {"--github-login", e.login()}} {
+		switch in, err := run.Within(f.path, layout.Work); {
+		case err != nil:
+			return worker.Worker{}, nil, err
+		case in:
+			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, layout.Work)
 		}
 	}
 	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Logf: func(format string, args ...any) {
-		logLine("worker: "+format, args...)
+		logLine(os.Stderr, "worker: "+format, args...)
 	}}
 	release, err := w.Lock()
 	if err != nil {
@@ -763,31 +768,37 @@ func (e *env) tasks(w worker.Worker) func(ctx context.Context, wake <-chan struc
 	return func(ctx context.Context, wake <-chan struct{}, reported func()) error {
 		w.Wake = wake
 		w.Reported = func(d queue.Done) {
-			logLine("worker: %s: %s (%s)", d.TaskID, d.Outcome, d.Reason)
+			logLine(os.Stderr, "worker: %s: %s (%s)", d.TaskID, d.Outcome, d.Reason)
 			reported()
 		}
 		return w.Serve(ctx, q)
 	}
 }
 
+// login is the owner's login file, the one this orchestrator acts with.
+func (e *env) login() string {
+	if ac, err := e.appConfig(); err == nil {
+		return ac.Login
+	}
+	return e.loginFile(app.ExpandHome(app.DefaultLogin))
+}
+
 // credential names the GitHub credential of the owner's that the checks
 // can read when this process runs them: the login it acts with, or the one
 // the worker's guard would find.
 func (e *env) credential() string {
-	login := e.loginFile(app.ExpandHome(app.DefaultLogin))
-	if ac, err := e.appConfig(); err == nil {
-		login = ac.Login
-	}
+	login := e.login()
 	if secret, ok := app.ReadableSecret(e.appPath, login); ok {
 		return secret
 	}
 	return login
 }
 
-// logLine prints a line to stderr, timestamped, without control characters:
-// a task's reason can quote the agent, and an error a ticket.
-func logLine(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(fmt.Sprintf(format, args...)))
+// logLine prints one line to w, timestamped, without control characters: a
+// task's reason can quote the agent, whose words mustn't drive the
+// operator's terminal, or start a line that seems the orchestrator's own.
+func logLine(w io.Writer, format string, args ...any) {
+	fmt.Fprintf(w, "%s: %s\n", time.Now().Format(time.RFC3339), printable(fmt.Sprintf(format, args...)))
 }
 
 // flagSet reports whether a flag was given.
@@ -797,9 +808,13 @@ func flagSet(fs *flag.FlagSet, name string) bool {
 	return set
 }
 
-// overlap reports whether a and b are one directory, or one holds the other.
+// overlap reports whether absolute paths a and b are one directory, or one
+// holds the other, as they are spelled; the root holds everything.
 func overlap(a, b string) bool {
-	inside := func(a, b string) bool { return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) }
+	inside := func(a, b string) bool {
+		rel, err := filepath.Rel(b, a)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
 	return inside(a, b) || inside(b, a)
 }
 

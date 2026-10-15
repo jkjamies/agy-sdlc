@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
 ---
 
 # run package
@@ -23,7 +23,16 @@ end. This concept covers its API and the choices inside it.
   outcome.
 - `NewLayout(work, state)` creates both roots and resolves them to real
   absolute paths. It refuses any arrangement where one is inside the other,
-  and it fails closed on any error. `Layout.For(id)` gives a task's checkout,
+  as `Overlap` judges it, and it fails closed on any error.
+- `Within(path, dir)` and `Overlap(a, b)` go by what paths name, not how
+  they are spelled. Each ancestor of the path, as written and with links
+  resolved, is matched against the directory by identity, so no link,
+  mount, firmlink or difference of case on a case-insensitive disk hides
+  one inside the other, and `/` holds everything. A path that doesn't exist
+  yet is judged by its nearest ancestor that does. The orchestrator uses
+  them to keep what it trusts out of the work root
+  ([Security](/standards/security.md)).
+- `Layout.For(id)` gives a task's checkout,
   git directory and output directory, with lowercased names. Once a run's
   result is written, its checkout and git directory are removed, unless
   `Layout.KeepCheckout` says to leave them.

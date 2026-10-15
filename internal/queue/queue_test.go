@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,6 +201,21 @@ func TestOnlyALiveClaimCanBeReportedOn(t *testing.T) {
 	}
 	if results, _, _ := q.Results(); len(results) != 0 {
 		t.Fatalf("Results() = %+v", results)
+	}
+	// A claim put back, as another worker's start puts every claim back,
+	// is turned down like the socket turns it down: asking again won't help.
+	if err := q.Push(task.Task{ID: "KW-2"}); err != nil {
+		t.Fatal(err)
+	}
+	_, claim, _, err := q.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Requeue(); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Finish(claim, Done{TaskID: "KW-2", Outcome: task.ReadyForPR}); !errors.Is(err, ErrNotClaimed) || !Refused(err) {
+		t.Fatalf("Finish() = %v; a claim put back must be refused", err)
 	}
 }
 

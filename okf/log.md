@@ -13,6 +13,7 @@
   [What this is](/orientation/what-this-is.md),
   [Machine setup](/tooling/machine-setup.md), [CLI](/modules/cli.md),
   [lock](/modules/lock.md), [run](/workflows/run.md), [app](/modules/app.md),
+  [run package](/modules/run.md), [queue](/modules/queue.md),
   the [glossary](/orientation/glossary.md),
   [Architecture tests](/tooling/architecture-tests.md) and
   [Target architecture](/orientation/target-architecture.md).
@@ -20,19 +21,38 @@
     process, through the worker's loop. Without the flag it runs no agent
     code. The flag is its opt-in, with the worker's warning, since it can
     always read the login it acts with.
-  - It refuses a work root that overlaps its state or the queue, which agy
-    could then write, and it takes the worker's lock, so `agy-worker serve`
-    can't serve the same queue meanwhile. `--worker-socket` is refused
-    beside it.
+  - It refuses a work root that overlaps its state, the queue or the
+    outputs, or holds the repo configs, its config, the App config or the
+    login, all of which agy could then write. It takes the worker's lock,
+    so `agy-worker serve` can't serve the same queue meanwhile.
+    `--worker-socket` is refused beside it.
   - Each pass wakes the worker, and each report starts a pass sooner.
     Stopping `serve` stops the task it is running, which goes back to the
-    queue to start over.
+    queue to start over. A run stopped before it reported counts nothing
+    toward its ticket's spend.
   - *Why:* on a single-user Mac the checks can read the login whichever
     process starts them, so a second process added a step to running it and
     nothing to its safety. The separate worker stays for a second user.
+* **Update**: from an independent review of the change, for both commands
+  that run tasks ([worker](/modules/worker.md), [queue](/modules/queue.md)):
+  - a report on a claim put back meanwhile is refused by the local queue,
+    as over the socket, rather than stopping the worker, and with it an
+    orchestrator that runs it;
+  - closing the terminal stops them cleanly, unless nohup ignores it.
+    Before, the task's programs ran on, outside every lock;
+  - their lines drop every control character, line breaks too, so the
+    agent's words can't start a line of their own;
+  - `agy-worker serve` refuses an `--idle` of 0, which would poll without
+    rest.
 * **Correction**: [Security](/standards/security.md) and [CLI](/modules/cli.md)
   said `--shared-user` warns on every run, but `agy-worker serve` warns
   once, when it starts.
+* **Correction**: [run package](/modules/run.md) said `NewLayout` refuses
+  any arrangement where one root is inside the other, but it compared
+  spellings: `/` as the work root, and one directory reached by two paths,
+  got through. It now compares what the paths name. The orchestrator's
+  check that `--state` and `--outputs` are apart takes `/` as holding
+  everything too.
 
 * **Update**: [Code review](/tooling/code-review.md): a pull request opens as
   a draft, goes ready once CI and the CLI review are clean, and merges after

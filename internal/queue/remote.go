@@ -433,10 +433,12 @@ func (e *StatusError) Error() string { return fmt.Sprintf("the orchestrator: %d:
 // than failing to answer it.
 func (e *StatusError) Refused() bool { return e.Code >= 400 && e.Code < 500 }
 
-// Refused reports whether err is the orchestrator turning a request down.
+// Refused reports whether err is the queue turning a request down: the
+// orchestrator's answer over its socket, or a report on an item the
+// directory no longer has claimed.
 func Refused(err error) bool {
 	var se *StatusError
-	return errors.As(err, &se) && se.Refused()
+	return errors.Is(err, ErrNotClaimed) || (errors.As(err, &se) && se.Refused())
 }
 
 // Remote is the queue at the other end of the orchestrator's socket.
