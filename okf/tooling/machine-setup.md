@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:12:00Z }
 ---
 
 # Machine setup
@@ -77,8 +77,13 @@ ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
 ## Git and toolchains
 
 The worker clones target repos over SSH, using the SSH agent for the clone
-alone. Each target repo's toolchain must be installed, such as Node 22 for
-KodalityWasm.
+alone. It keeps a shallow copy of each repo under the state root, in
+`copies/`, so a run fetches only what changed since the last one
+([gitx](/modules/gitx.md)). It fetches through a copy over https, SSH or a
+local path alone. A copy takes about the space of one checkout's git
+directory, and grows a little with each fetch. Deleting `copies/`, or
+one copy in it, is safe: the next run clones afresh. Each target repo's
+toolchain must be installed, such as Node 22 for KodalityWasm.
 
 ## The GitHub App and the login
 
@@ -254,7 +259,8 @@ agy-orchestrator serve --shared-user
   ([Security](/standards/security.md)). It says so at every start.
 - **The directories:** the orchestrator's own state in
   `~/.agy-sdlc/orchestrator` (`--state`); the tasks' git directories and
-  results in `~/.agy-sdlc/state` (`--outputs`); their checkouts in
+  results in `~/.agy-sdlc/state` (`--outputs`), with a copy of each repo in
+  `copies/` there, kept between runs and safe to delete; their checkouts in
   `~/.agy-sdlc/work` (`--work`), the one place agy's `write_file`
   permission covers; and the queue in `~/.agy-sdlc/queue`. The state and
   the outputs must be separate, and the work root must hold none of the

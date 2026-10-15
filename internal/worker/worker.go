@@ -21,6 +21,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/agy"
 	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
@@ -113,6 +114,9 @@ func (w Worker) Execute(ctx context.Context, t task.Task, cfg repoconfig.Config)
 		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
 	}
 	deps := run.DefaultDeps(agent, reviewer)
+	// Through a copy of the repo kept between runs, so a run fetches what
+	// changed rather than cloning it all again.
+	deps.Clone = gitx.Copies{Dir: filepath.Join(w.Layout.State, "copies"), Locks: w.locks()}.Clone
 	if cfg.SandboxChecks {
 		if deps.Sandbox, err = w.sandbox(); err != nil {
 			return task.Result{}, err
