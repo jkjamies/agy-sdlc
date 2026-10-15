@@ -61,19 +61,29 @@ updates this file.
 - **One program on a single-user Mac:** `agy-orchestrator serve` runs the
   tasks itself, and the separate worker stays for a second user, or for an
   orchestrator in the cloud with workers on each engineer's Mac.
-- **Easy setup for an enterprise Mac:**
-  - `doctor`, which checks the whole setup and says how to fix it;
-  - `init`, which writes the configs and asks for secrets with hidden input;
-  - `start`, which runs the orchestrator, and the worker where it is
-    separate, with launchd;
-  - scoped Jira tokens;
-  - a "picked up" comment on the ticket;
-  - a test notification from `doctor`, so macOS asks its permission before a
-    notice that matters: live, the first one was lost while macOS
-    registered its sender.
-- **A local dashboard:** a page on `127.0.0.1` showing the task table, each
-  ticket's history and pull request, and what waits on the owner, with
-  `retry` and `approve` as actions guarded against cross-site requests.
+- **Easy setup for an enterprise Mac, as a local page,** the owner's idea:
+  `agy-orchestrator start` runs the orchestrator, and the worker where it is
+  separate, under launchd, and opens a page on `127.0.0.1` for:
+  - **setup:**
+    - GitHub sign-in through the device flow, the code shown on the page;
+    - Jira's site, email and API token, with a connection test;
+    - the repos from those the App is installed on, with their checks and
+      reviewers;
+    - a test notification, so macOS asks its permission before a notice
+      that matters (live, the first one was lost while macOS registered
+      its sender);
+    - every check `doctor` makes, with how to fix each;
+  - **status:**
+    - what is running and queued, each ticket's history and pull request,
+      and what waits on the owner;
+    - retry, approve and pause as actions.
+
+  `doctor` and `init` are the engine underneath, and stay commands for
+  scripts. The page keeps no database: it reads and writes the configs, the
+  login, the token files and the task table in `~/.agy-sdlc`. Only this
+  machine reaches it, with a random key in its link, and its actions are
+  guarded against cross-site requests. Scoped Jira tokens, and a "picked
+  up" comment on the ticket, come with it.
 - **A copy of each repo kept between runs, for faster starts.** Every run
   clones afresh, which takes seconds for KodalityWasm but longer for a
   large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,
@@ -100,9 +110,6 @@ updates this file.
 - **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`, and removing agy's git rule. The
   labels exist since the live test.
-- **The App's old private key:** nothing uses it now. Delete
-  `~/.agy-sdlc/secrets/github-app.pem` from the Mac, and revoke it on the
-  App's page.
 
 ## Known gaps
 
