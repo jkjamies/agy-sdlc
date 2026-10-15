@@ -431,7 +431,7 @@ func TestReplyAndEscalate(t *testing.T) {
 	if strings.Join(api.calls, ",") != want {
 		t.Fatalf("calls = %v", api.calls)
 	}
-	if api.bodies[0]["body"] != "Fixed in abc123.\n\n"+AgentMarker+"\n" {
+	if api.bodies[0]["body"] != Tag+" Fixed in abc123.\n\n"+AgentMarker+"\n" {
 		t.Fatalf("reply = %v", api.bodies[0])
 	}
 }

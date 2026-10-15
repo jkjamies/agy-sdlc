@@ -104,9 +104,14 @@ badge beside their name. So the work carries marks of its own:
   listed apart.
 - **The commits:** authored by the App's bot, `<slug>[bot]`, unless the
   repository's push rules call for the owner, with the bot as co-author.
+- **A visible tag,** "🤖 **agy-sdlc agent:**", opening every comment the
+  agent posts on a pull request: its replies, ready notes and handoffs. Only
+  its request for CodeRabbit's review goes without it, as the bare command
+  CodeRabbit reads.
 - **A hidden marker** in the description and in every comment, which is how
   the resolver tells the agent's words from the owner's
-  ([resolve](/workflows/resolve.md)).
+  ([resolve](/workflows/resolve.md)). The tag is for people; the resolver
+  goes by the marker alone.
 
 *Why the owner's name and not the App's:* CodeRabbit skips a pull request a
 bot opens, and didn't act on the App's bot asking it to review one, live on

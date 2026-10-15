@@ -134,6 +134,12 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 // work for its owner's, whose name the pull request carries.
 const Banner = "🤖 **Written by the agy-sdlc agent**, which opened this pull request in its owner's name, through a GitHub App. Review it as you would anyone's."
 
+// Tag opens every comment the agent posts on a pull request, so people
+// can tell its comments from the owner's, whose name they carry. The
+// request for CodeRabbit's review alone goes without it, as the bare
+// command CodeRabbit reads.
+const Tag = "🤖 **agy-sdlc agent:**"
+
 // AgentMarker tags everything the agent posts on a pull request: its
 // description and every comment and reply. The agent acts as its owner, so
 // the account says nothing of who wrote a comment. The resolver takes a
@@ -167,7 +173,7 @@ func AskCodeRabbit(head string) string {
 // ReadyNote says why a draft is ready for review at head now. note is the
 // resolver's own text, defused all the same.
 func ReadyNote(head, note string) string {
-	return ReadyMarker(head) + "\n" + AgentMarker + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
+	return ReadyMarker(head) + "\n" + AgentMarker + "\n" + Tag + " " + defuse(oneLine("Ready for review. "+note)) + "\n"
 }
 
 // notReadied ends a handoff whose draft couldn't be readied.
@@ -182,23 +188,23 @@ const notReadied = "If it is still a draft, it needs marking ready for review: t
 // FixedReply answers a thread the agent fixed: the fixing commit, and what
 // the agent says it changed.
 func FixedReply(sha, note string) string {
-	line := "Fixed in " + sha + "."
+	line := Tag + " Fixed in " + sha + "."
 	if n := oneLine(note); n != "" {
-		line = "Fixed in " + sha + ": " + codeSpan(clip(scrub(n), maxReplyLine)) + "."
+		line = Tag + " Fixed in " + sha + ": " + codeSpan(clip(scrub(n), maxReplyLine)) + "."
 	}
 	return line + "\n\n" + AgentMarker + "\n"
 }
 
 // DeclinedReply answers a thread the agent judged mistaken, with its reason.
 func DeclinedReply(note string) string {
-	return "Not changed: the agent judged this thread mistaken. Its reason:\n\n" +
+	return Tag + " Not changed: the agent judged this thread mistaken. Its reason:\n\n" +
 		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
 }
 
 // QuestionReply answers a thread that needs a person to decide, with the
 // agent's question. The pull request goes to the owner with it.
 func QuestionReply(note string) string {
-	return "This needs the owner's decision, so the agent left it as is. Its question:\n\n" +
+	return Tag + " This needs the owner's decision, so the agent left it as is. Its question:\n\n" +
 		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
 }
 
@@ -221,7 +227,7 @@ const withheld = "(withheld: it looked like it held a credential)"
 // like it holds a credential is withheld rather than posted.
 func Handoff(reason string, open []Open) string {
 	var b strings.Builder
-	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\nThe agent stopped working on this pull request and assigned it to its owner.\n\n")
+	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\n" + Tag + " The agent stopped working on this pull request and assigned it to its owner.\n\n")
 	b.WriteString(codeBlock(clipQuote(scrub(reason))))
 	if len(open) > 0 {
 		b.WriteString("\nIt did not fix these threads. Its notes:\n")

@@ -107,9 +107,10 @@ code ([publish](/workflows/publish.md)):
 - `QuestionReply(note)`: that the thread needs the owner's decision, and
   the agent's question.
 
-Each ends with the marker. CodeRabbit can learn from replies in its threads.
-That is governed in CodeRabbit, through its learnings and their approval,
-rather than by keeping the agent from saying why.
+Each opens with `Tag`, "🤖 **agy-sdlc agent:**", as `ReadyNote` and
+`Handoff` do, and ends with the marker. CodeRabbit can learn from replies in
+its threads. That is governed in CodeRabbit, through its learnings and their
+approval, rather than by keeping the agent from saying why.
 
 `ReadyNote(head, note)` is the comment that says why a draft went ready at
 `head`, tagged with `ReadyMarker(head)`, so a retry finds the note it posted.

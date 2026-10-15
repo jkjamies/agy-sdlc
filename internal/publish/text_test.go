@@ -201,7 +201,7 @@ func TestEverythingTheAgentPostsCarriesItsMark(t *testing.T) {
 
 func TestTheAgentsRepliesQuoteItsWords(t *testing.T) {
 	sha := strings.Repeat("ab", 20)
-	if got := FixedReply(sha, ""); got != "Fixed in "+sha+".\n\n"+AgentMarker+"\n" {
+	if got := FixedReply(sha, ""); got != Tag+" Fixed in "+sha+".\n\n"+AgentMarker+"\n" {
 		t.Fatalf("FixedReply(no note) = %q", got)
 	}
 	// The agent's words are quoted as code, so a mention or a link in them
@@ -222,7 +222,26 @@ func TestTheAgentsRepliesQuoteItsWords(t *testing.T) {
 			t.Errorf("%s: no mark at the end: %q", name, reply)
 		}
 	}
-	if got := FixedReply(sha, "one\ntwo"); !strings.HasPrefix(got, "Fixed in "+sha+": ` one two `.\n") {
+	if got := FixedReply(sha, "one\ntwo"); !strings.HasPrefix(got, Tag+" Fixed in "+sha+": ` one two `.\n") {
 		t.Fatalf("FixedReply = %q; what changed fits on one line", got)
+	}
+}
+
+func TestTheAgentsPullRequestCommentsAreTagged(t *testing.T) {
+	head := strings.Repeat("ab", 20)
+	for name, text := range map[string]string{
+		"the ready note":   ReadyNote(head, "Nothing is left to do."),
+		"a fixed reply":    FixedReply(head, "renamed it"),
+		"a declined reply": DeclinedReply("it is spelled right"),
+		"a question reply": QuestionReply("which name?"),
+		"a handoff":        Handoff("three rounds", nil),
+	} {
+		if !strings.Contains(text, Tag+" ") {
+			t.Errorf("%s isn't tagged as the agent's: %q", name, text)
+		}
+	}
+	// CodeRabbit reads its command bare.
+	if ask := AskCodeRabbit(head); strings.Contains(ask, Tag) || !strings.HasPrefix(ask, "@coderabbitai review\n") {
+		t.Fatalf("the ask = %q", ask)
 	}
 }
