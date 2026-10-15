@@ -218,7 +218,9 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		return
 	}
 	if err != nil {
-		p.render(w, http.StatusConflict, "result", map[string]any{"Key": p.Key, "Said": err.Error(), "OK": false, "Back": "setup"})
+		// A refusal shows on setup itself, where the action was, as an
+		// answer does.
+		p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State(), "Said": err.Error(), "Bad": true})
 		return
 	}
 	p.done(w, r, "setup", said)

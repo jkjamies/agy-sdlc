@@ -651,7 +651,8 @@ func (s *setup) Notify(ctx context.Context) (string, error) {
 		return "", errors.New("notifications are off: they are for macOS, and the config's notify turns them off")
 	}
 	if err := s.notifier(ctx, notify.Notice{Subtitle: "A test from the setup page", Message: "Notices about the agent's work reach you here.", Group: "agy-sdlc-test"}); err != nil {
-		return "", fmt.Errorf("the notification didn't go: %w", err)
+		return "", fmt.Errorf("the notification didn't go. macOS may still be asking whether to allow it: allow terminal-notifier, or Script Editor where terminal-notifier isn't installed, "+
+			"in System Settings, Notifications, then send another. (%w)", err)
 	}
 	return "Sent. If none appeared, allow notifications for terminal-notifier, or Script Editor without it, in System Settings → Notifications.", nil
 }

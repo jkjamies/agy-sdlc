@@ -257,3 +257,16 @@ func TestASavedJiraTokenShowsAsSavedWithAWayToReplaceIt(t *testing.T) {
 		}
 	}
 }
+
+func TestARefusedSetupActionShowsOnSetupItself(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{err: errors.New("the notification didn't go: terminal-notifier timed out")}
+	s.state.Notify = true
+	f.withSetup(s, true)
+	w := f.post(t, "/"+testKey+"/setup/notify", nil, nil)
+	body := w.Body.String()
+	if w.Code != http.StatusConflict || !strings.Contains(body, `class="banner problem"`) || !strings.Contains(body, "terminal-notifier timed out") ||
+		!strings.Contains(body, "Send a test notification") {
+		t.Errorf("a failed test notification = %d; want setup itself, with the reason in a banner:\n%s", w.Code, body)
+	}
+}

@@ -2,6 +2,11 @@
 
 ## 2026-10-15
 
+* **Update**: [page](/modules/page.md): a setup action that fails shows
+  setup again with the reason in a banner, rather than a page of its own,
+  and a test notification that doesn't go says what to allow in System
+  Settings. *Why:* the owner's test notification on his work Mac led to a
+  page of text and seemed to do nothing.
 * **Update**: [page](/modules/page.md): a kept Jira token shows as saved,
   with **Replace the token** opening a box for a new one, rather than an
   empty box beside it. After a Test or a refusal, the page shows a cloud ID
