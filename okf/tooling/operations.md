@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:28:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:45:00Z }
 ---
 
 # Running it
@@ -309,6 +309,40 @@ keeps the one it started with until `start` runs. `start` then stops the
 job, waits for it to let go of its lock, and installs it again, so the new
 binary runs. The task running then starts over. Under `serve`, stop it and
 start it again. From a checkout, `git pull` and build again instead.
+
+## Moving from a source build
+
+If you built from a checkout before installing from a release, here's what
+that setup left behind, and what to do with each part:
+
+| What you did | What it left | What to do |
+|---|---|---|
+| `go build -o bin/ ./cmd/...` | the binaries in the checkout's `bin/` | remove them once the job runs the installed ones, and take `bin/` off your `PATH` if you added it |
+| repo configs in the checkout's `config/repos/` | your configs beside the shipped example | move yours into `~/.agy-sdlc/repos`, the default now |
+| `mkdir ~/.agy-sdlc/repos`, `chmod 700` | the folder the installed tool reads by default | keep it |
+| `init`, `login` | the App and orchestrator configs, the folders and your login in `~/.agy-sdlc` | keep them: the installed tool reads the same files, so neither needs running again |
+| `doctor` | nothing | nothing |
+| `start --shared-user` | a background job that runs the checkout's binary | stop it with that binary, then start it with the installed one |
+
+In this order, from the checkout:
+
+```sh
+./bin/agy-orchestrator stop        # the old job, with the binary that started it
+gh release download --repo jkjamies/agy-sdlc --pattern install.sh
+sh install.sh                      # installs into ~/.local/bin
+mkdir -p ~/.agy-sdlc/repos && chmod 700 ~/.agy-sdlc/repos
+mv config/repos/YOUR_REPO.json ~/.agy-sdlc/repos/   # each config of your own; leave kodalitywasm.json
+agy-orchestrator doctor            # from ~/.local/bin, which must be on your PATH
+agy-orchestrator start --shared-user
+rm -r bin                          # once start has switched the job
+```
+
+**Stop the job before you delete the old build.** Its job file names that
+binary, so with the binary gone it fails at every login. `doctor` checks
+which binary the job runs: it warns while the job runs another one, and
+fails once that binary is gone. `start`, with the installed binary,
+switches the job either way. If you passed `--config` before, pass it
+again, or move those configs into `~/.agy-sdlc/repos` as above.
 
 ## Turning more on
 

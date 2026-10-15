@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/doctor
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T18:24:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:45:00Z }
 ---
 
 # doctor
@@ -61,7 +61,10 @@ when any fails.
 
 `agy-orchestrator doctor [--work DIR] [--agy-settings FILE]` checks, in
 order:
-1. git, agy and the CodeRabbit CLI, and on a Mac terminal-notifier;
+1. git, agy and the CodeRabbit CLI, and on a Mac terminal-notifier, and
+   the background job `start` installs: none, one that runs this binary,
+   one that runs another, which warns, or one whose binary is gone, which
+   fails, since it then fails at every login;
 2. the work root, resolved as `serve` resolves it, links and all, and
    apart from all the orchestrator trusts, as `serve --shared-user` wants
    it: no overlap with the state, the worker's results, the queue or the

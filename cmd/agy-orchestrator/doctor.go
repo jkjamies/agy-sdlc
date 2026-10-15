@@ -18,6 +18,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
@@ -93,6 +94,9 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	add(doctor.Program("coderabbit", "install the CodeRabbit CLI, then sign in to it", false))
 	if runtime.GOOS == "darwin" {
 		add(doctor.Program("terminal-notifier", "brew install terminal-notifier, so a click on a notice opens its pull request", true))
+		if home, err := os.UserHomeDir(); err == nil {
+			add(jobCheck(home, self()))
+		}
 	}
 	// The work root as serve resolves it, which agy's rule must name.
 	w, err := resolved(work)
@@ -445,4 +449,47 @@ func resolved(path string) (string, error) {
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = parent
 	}
+}
+
+// self is this binary's path, its links resolved, as start records it.
+func self() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		return real
+	}
+	return exe
+}
+
+// jobCheck says whether the background job start installs runs the binary
+// at me. One installed from another build, such as a checkout's before an
+// install from a release, runs that one still, and fails at every login
+// once it is gone.
+func jobCheck(home, me string) doctor.Result {
+	const name = "background job"
+	plist, err := os.ReadFile(launchd.Path(home, jobLabel))
+	if errors.Is(err, os.ErrNotExist) {
+		return doctor.Result{Name: name, Status: doctor.OK, Detail: "none installed; agy-orchestrator start installs it"}
+	}
+	if err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator stop, then agy-orchestrator start"}
+	}
+	prog, err := launchd.Program(plist)
+	if err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator start, which writes the job again"}
+	}
+	if _, err := os.Stat(prog); err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "it runs " + prog + ", which is gone, so it fails at every login",
+			Fix: "agy-orchestrator start, with this binary, which switches the job to it"}
+	}
+	if real, err := filepath.EvalSymlinks(prog); err == nil {
+		prog = real
+	}
+	if prog != me {
+		return doctor.Result{Name: name, Status: doctor.Warn, Detail: "it runs " + prog + ", not this binary, " + me,
+			Fix: "agy-orchestrator start, with this binary, which switches the job to it"}
+	}
+	return doctor.Result{Name: name, Status: doctor.OK, Detail: "runs this binary"}
 }

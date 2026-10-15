@@ -2,6 +2,13 @@
 
 ## 2026-10-15
 
+* **Update**: [Running it](/tooling/operations.md), [doctor](/modules/doctor.md)
+  and [launchd](/modules/launchd.md): moving from a source build to an
+  installed one. The runbook lists what a checkout's setup left and what to
+  do with each, in order, and `doctor` checks which binary the background
+  job runs, warning while it runs another and failing once that one is
+  gone, since the job then fails at every login. *Why:* the owner asked
+  that anything the installed tool replaces be undone.
 * **Creation**: [Releases](/tooling/releases.md) and
   [buildinfo](/modules/buildinfo.md). A pushed version tag runs the gate,
   builds both binaries for Apple silicon and Intel Macs, and attaches them,

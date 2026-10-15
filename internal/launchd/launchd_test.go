@@ -133,3 +133,20 @@ func TestTheCommandsNameTheUsersSession(t *testing.T) {
 		t.Errorf("Path() = %q", got)
 	}
 }
+
+func TestProgramReadsBackTheJobsProgram(t *testing.T) {
+	job := Job{Label: "agy-sdlc.orchestrator", Program: []string{"/Users/me/GitHub/AGY-SDLC/bin/agy-orchestrator", "serve", "--page", "127.0.0.1:8249"},
+		Env: map[string]string{"PATH": "/usr/bin"}, Dir: "/Users/me/.agy-sdlc", Log: "/Users/me/.agy-sdlc/logs/orchestrator.log"}
+	plist, err := job.Plist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Program(plist); err != nil || got != job.Program[0] {
+		t.Fatalf("Program() = %q, %v, want %q", got, err, job.Program[0])
+	}
+	// A list with no program to run says so.
+	none := []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x</string></dict></plist>`)
+	if got, err := Program(none); err == nil {
+		t.Fatalf("Program(no ProgramArguments) = %q, nil", got)
+	}
+}

@@ -136,6 +136,46 @@ func labelPattern(s string) bool {
 	}) < 0
 }
 
+// Program is the program a job's property list runs: the first of its
+// ProgramArguments, as Plist writes them.
+func Program(plist []byte) (string, error) {
+	d := xml.NewDecoder(bytes.NewReader(plist))
+	d.Strict = false
+	var lastKey string
+	inArgs := false
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return "", errors.New("the job's property list names no program")
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "key":
+			var k string
+			if err := d.DecodeElement(&k, &start); err != nil {
+				return "", err
+			}
+			lastKey, inArgs = k, false
+		case "array":
+			inArgs = lastKey == "ProgramArguments"
+		case "string":
+			var v string
+			if err := d.DecodeElement(&v, &start); err != nil {
+				return "", err
+			}
+			if inArgs {
+				if v == "" {
+					return "", errors.New("the job's property list names an empty program")
+				}
+				return v, nil
+			}
+		}
+	}
+}
+
 // Path is where the job's property list goes, in home.
 func Path(home, label string) string {
 	return filepath.Join(home, "Library", "LaunchAgents", label+".plist")

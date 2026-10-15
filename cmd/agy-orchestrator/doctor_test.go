@@ -17,6 +17,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/launchd"
 )
 
 func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
@@ -407,5 +408,55 @@ func TestVersionSaysWhichBuild(t *testing.T) {
 	}
 	if code, err := versionCmd([]string{"extra"}); code != 1 || err == nil {
 		t.Fatalf("versionCmd(extra) = %d, %v", code, err)
+	}
+}
+
+func TestDoctorSaysWhichBinaryTheBackgroundJobRuns(t *testing.T) {
+	home := t.TempDir()
+	me := filepath.Join(home, "installed", "agy-orchestrator")
+	other := filepath.Join(home, "checkout", "bin", "agy-orchestrator")
+	for _, p := range []string{me, other} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The paths as start records them, links resolved.
+	me, _ = filepath.EvalSymlinks(me)
+	other, _ = filepath.EvalSymlinks(other)
+	install := func(prog string) {
+		t.Helper()
+		plist, err := launchd.Job{Label: jobLabel, Program: []string{prog, "serve"}, Dir: home, Log: filepath.Join(home, "orchestrator.log")}.Plist()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := launchd.Path(home, jobLabel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, plist, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := jobCheck(home, me); r.Status != doctor.OK || !strings.Contains(r.Detail, "none installed") {
+		t.Errorf("with no job, jobCheck() = %+v", r)
+	}
+	install(me)
+	if r := jobCheck(home, me); r.Status != doctor.OK || r.Detail != "runs this binary" {
+		t.Errorf("with the job running this binary, jobCheck() = %+v", r)
+	}
+	// A job a checkout's build installed, before this one was installed.
+	install(other)
+	if r := jobCheck(home, me); r.Status != doctor.Warn || !strings.Contains(r.Detail, other) || !strings.Contains(r.Fix, "agy-orchestrator start") {
+		t.Errorf("with the job running another binary, jobCheck() = %+v", r)
+	}
+	// And once that build is deleted, it fails at every login.
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if r := jobCheck(home, me); r.Status != doctor.Fail || !strings.Contains(r.Detail, "is gone") {
+		t.Errorf("with the job's binary gone, jobCheck() = %+v", r)
 	}
 }
