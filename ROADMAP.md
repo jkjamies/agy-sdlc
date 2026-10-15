@@ -32,45 +32,30 @@ updates this file.
 | Repo copies | A bare, shallow copy of each repo kept between runs, which each run fetches through and never trusts | `4e710e3` |
 | Seatbelt | A repo config's `sandbox_checks` runs its setup and checks under Seatbelt, denied the owner's secrets: a bar, not a wall. Off by default | `c016484` |
 | Setup's engine | `init` and `doctor`: the folders, the first configs, agy's permissions, and every check with how to fix it | `7036063` |
+| Setup's page and `start` | `start` runs `serve` under launchd with a page on this machine alone: what waits on the owner, what is working, the pull requests and each record's history, with approve, retry, pause and resume | `c063648` |
 
 ## In review
 
-- **Easy setup, its page and `start`:** #22, the status half of the page
-  below.
-  - `agy-orchestrator start` runs `serve` under launchd, as the owner's
-    agent, with the page, and opens it; `stop` stops it, and `page` opens
-    the page again.
-  - The page shows what waits on the owner, what is working and queued,
-    the open pull requests, what is done, and each record's history.
-    Approve, retry, pause and resume are actions on it; approve and retry
-    run between passes.
-  - `pause` and `resume`, as commands too, hold every pass and task.
-  - Only this machine, and only the page's link, open it: a loopback
-    address, a random key in every path, made afresh each run, its own
-    address as the Host, actions as POSTs from the page, and no scripts.
-
-  Whether `start` works under real launchd is still to try, on the owner's
-  Mac.
+- **Easy setup, its setup half on the page:** #23.
+  - GitHub sign-in through the device flow, the code shown on the page.
+  - Jira's site, email, API token and projects, tested on Jira before
+    anything is saved; the token to its file, mode 600, and never shown
+    back.
+  - Each repo config's checks and reviewers, and which repos' issues are
+    tickets; the repositories the App is installed on, with a first config
+    for each one no config names.
+  - A test notification, and every check `doctor` makes, with how to fix
+    each.
+  - Saving keeps every other setting, and refuses a config `serve` wouldn't
+    take; what the page saves holds from the next pass, since the ticket
+    sources are now read on every pass. Under launchd, Restart makes a
+    setting changed by hand take effect.
 
 ## Next
 
-- **Easy setup for an enterprise Mac, the setup half of the page,** the
-  owner's idea, on the page `start` opens:
-  - GitHub sign-in through the device flow, the code shown on the page;
-  - Jira's site, email and API token, with a connection test;
-  - the repos from those the App is installed on, with their checks and
-    reviewers;
-  - a test notification, so macOS asks its permission before a notice that
-    matters (live, the first one was lost while macOS registered its
-    sender);
-  - every check `doctor` makes, with how to fix each.
-
-  `doctor` and `init` are the engine underneath, and stay commands for
-  scripts. The page keeps no database: it reads and writes the configs, the
-  login, the token files and the task table in `~/.agy-sdlc`. Scoped Jira
-  tokens, and a "picked up" comment on the ticket, come with it, and
-  `start` runs the worker too where it is a user of its own, once that user
-  exists.
+- **The rest of easy setup:** scoped Jira tokens, a "picked up" comment on
+  the ticket, and `start` running the worker too where it is a user of its
+  own, once that user exists.
 - **A menu-bar icon,** if the owner wants status at a glance: idle,
   working or needs you, with a short list and a way to open the page. A
   native app or a Go menu-bar library is outside the standard-library rule,
@@ -107,6 +92,9 @@ updates this file.
 - **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`. The labels exist since the live
   test.
+- **Trying `start` under launchd on the owner's Mac:** it installs a job in
+  `~/Library/LaunchAgents` that runs the orchestrator for real, so it is the
+  owner's to start.
 
 ## Known gaps
 

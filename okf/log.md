@@ -2,6 +2,17 @@
 
 ## 2026-10-15
 
+* **Update**: [page](/modules/page.md) and [Security](/standards/security.md),
+  from a review of the Jira step built on this one. A save on the page
+  writes Jira's token and then switches the config, and whatever read the
+  two in between could pair the old site with the new token: a test with
+  the token left blank, the page's checks, or a pass. All three now read
+  them under the lock a save holds, and a config that can't be read keeps
+  its token with it. The token field's hint says which site and email a
+  kept token is for.
+* **Correction**: [page](/modules/page.md) said a save writes the config and
+  then the token, but the token is written first, once the config is known
+  good, and the config switched into place after it.
 * **Update**: from an independent review of `init` and `doctor`
   ([doctor](/modules/doctor.md), [gitx](/modules/gitx.md),
   [Security](/standards/security.md), [repoconfig](/modules/repoconfig.md),
@@ -40,6 +51,20 @@
   passes the SSH agent. `Reach` read the config of a repository around it,
   and passes the agent too. [Security](/standards/security.md) said every
   git call names its git directory, which `Reach` didn't.
+* **Update**: [page](/modules/page.md), with setup: the GitHub login through
+  the device flow, Jira tested before it is saved, which repos' issues are
+  tickets, the App's repositories with a first config for each one without,
+  a test notification, every `doctor` check, and a restart under launchd so
+  a setting changed by hand takes effect. Saving keeps every other setting,
+  one save at a time, and refuses a config `serve` wouldn't take; the saved
+  Jira token goes to its own site alone, and a login that isn't the
+  owner's is refused. Also [launchd](/modules/launchd.md), for the restart,
+  [githubauth](/modules/githubauth.md), for a login saved under the renewal
+  lock, [orchestrate](/workflows/orchestrate.md), whose ticket sources are
+  now read from the config on every pass, so what the page saves holds
+  from the next one, [Machine setup](/tooling/machine-setup.md) and
+  [Security](/standards/security.md). *Why:* the owner asked for setup on
+  the page, not in files.
 * **Creation**: [page](/modules/page.md), the orchestrator's page on this
   machine, and [launchd](/modules/launchd.md), which keeps the orchestrator
   running on a Mac.
@@ -68,6 +93,13 @@
 
 ## 2026-10-14
 
+* **Update**: [seatbelt](/modules/seatbelt.md) and
+  [worker](/modules/worker.md): a sandboxed task is kept from the secret
+  files the orchestrator config names as the task starts, not only those
+  named when `serve` started. A Jira token the page saved, or a config
+  edited by hand, outside the secrets folder, was readable by sandboxed
+  checks until a restart. A config that can't be read fails the task.
+  Found by the CodeRabbit CLI review.
 * **Update**: [page](/modules/page.md): an action waiting as `serve` stops
   either runs, with its answer, or is given up and never runs, settled
   once. The pass loop could take one after the page had said nothing was

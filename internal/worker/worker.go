@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -48,6 +49,11 @@ type Worker struct {
 	// sandboxed: the login and any App key the guard looks for, and the
 	// orchestrator's other secret files.
 	Secrets []string
+	// MoreSecrets, when set, adds those known only as a task starts, such
+	// as a Jira token a config names since the worker started. It is asked
+	// for each sandboxed task, and an error fails the task rather than
+	// sandbox it without them.
+	MoreSecrets func() ([]string, error)
 
 	// Idle is how long Serve waits when the queue is empty; 30 seconds
 	// when zero.
@@ -140,11 +146,29 @@ func (w Worker) sandbox() (func(argv []string) ([]string, error), error) {
 	if err != nil {
 		return nil, err
 	}
-	profile, err := seatbelt.Profile(seatbelt.Denied(home, w.Secrets...))
+	denied, err := w.denied(home)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := seatbelt.Profile(denied)
 	if err != nil {
 		return nil, err
 	}
 	return func(argv []string) ([]string, error) { return seatbelt.Command(profile, argv) }, nil
+}
+
+// denied is what a sandboxed task's setup and checks may not use: the
+// home folder's secrets, Secrets, and MoreSecrets as they are now.
+func (w Worker) denied(home string) ([]string, error) {
+	secrets := slices.Clip(w.Secrets)
+	if w.MoreSecrets != nil {
+		more, err := w.MoreSecrets()
+		if err != nil {
+			return nil, fmt.Errorf("the secrets a sandboxed task is kept from: %w", err)
+		}
+		secrets = append(secrets, more...)
+	}
+	return seatbelt.Denied(home, secrets...), nil
 }
 
 // agent configures agy for a task, with the report schema for its kind.

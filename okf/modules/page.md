@@ -1,13 +1,13 @@
 ---
 type: Platform-Package
 title: page
-description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, how only this machine and only its link open it, and why an action waits for the pass running.
+description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, setup, how only this machine and only its link open it, and why an action waits for the pass running.
 tags: [page, status, actions, local, security]
 resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:05:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:11:00Z }
 ---
 
 # page
@@ -58,6 +58,44 @@ stopping, nothing would apply an action, so the page takes none. An action
 already waiting as `serve` stops either runs, and the page gives its
 answer, or is given up, and then never runs: the two are settled once, so
 the page never says nothing was done of one that ran.
+
+## Setup
+
+The setup page, `/<key>/setup`, reads and writes what the commands do:
+the configs, the login and the token files in `~/.agy-sdlc`. It keeps
+nothing of its own but a GitHub login under way.
+
+| Part | What it shows | What it does |
+|---|---|---|
+| GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner |
+| Jira | the site, email and projects, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, and shows setup again with what was typed; **Test and save** saves only what Jira takes, and only once the config is one `serve` takes: it writes the token to its file, mode 600, and then switches the config, under one lock that everything in `serve` reading the two holds too, so none pairs one site with another's token. The site is kept as https and its host. A token left blank keeps the one saved, for the site and email it was saved for alone: the saved token goes nowhere else |
+| Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config |
+| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs, under a name a config may have and none has yet |
+| Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters |
+| Checks | | every check `doctor` makes, with how to fix what fails |
+| Restart | | under launchd alone, once the configs are ones `serve` would start with, stops the orchestrator for launchd to start again, so a setting changed by hand takes effect |
+
+- **Saving changes the config the way the owner would,** key by key, one
+  save at a time: every other setting is kept, a link to the config stays
+  a link, and a result `serve` wouldn't take, such as one with no ticket
+  source left, is refused with the file left as it was.
+- **What the page saves takes effect on the next pass:** the login, which
+  each pass reads, and Jira and the repos whose issues are tickets, since
+  the sources are read from the config on each pass
+  ([orchestrate](/workflows/orchestrate.md)). Other settings, changed by
+  hand, wait for the orchestrator to start again. Under launchd the page
+  restarts it: `serve` exits 75, which launchd starts again
+  ([launchd](/modules/launchd.md)), and the page comes back at a new link.
+  A task the orchestrator runs itself, with `--shared-user`, stops then,
+  and starts over after. Elsewhere the page says to start it again.
+- **A slow answer gets its time:** every check, the App's repositories and
+  a login's start may ask the network for a while, so they get 2½ minutes,
+  past the page's usual 30 seconds.
+- **A Jira token is never shown back:** the form's token field is empty
+  each time, and an answer that quotes Jira's refusal holds no token.
+- **The code a login shows comes with the warning `login` gives:** enter
+  only a code this page shows you, since whoever gets you to enter theirs
+  gets your access.
 
 ## Only this machine, and only its link
 

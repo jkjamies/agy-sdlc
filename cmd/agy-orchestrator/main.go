@@ -49,6 +49,7 @@ import (
 	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/intake"
@@ -121,6 +122,15 @@ func (c config) notifier() func(ctx context.Context, n notify.Notice) error {
 
 // secretFiles are the orchestrator's secrets besides the login: the Jira
 // token and the webhooks' secrets.
+// configSecrets are the secret files the orchestrator config names now.
+func (e *env) configSecrets() ([]string, error) {
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.secretFiles(), nil
+}
+
 func (c config) secretFiles() []string {
 	var files []string
 	if c.Jira != nil {
@@ -260,6 +270,9 @@ type env struct {
 	// queueLock is shared by the passes and the worker socket, when serve
 	// offers one, so they use the queue one at a time.
 	queueLock *sync.Mutex
+	// jiraHTTP is the client the page's and doctor's Jira checks ask with:
+	// nil for the default, and in tests one that reaches a fake Jira.
+	jiraHTTP *http.Client
 }
 
 func newFlags(name string) (*flag.FlagSet, *env) {
@@ -349,7 +362,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Table:         store.Dir{Root: filepath.Join(dirs.Own, "table")},
 		Queue:         queue.Dir{Root: e.queueDir, Lock: e.queueLock},
 		GitHub:        githubFlows{ac: ac, repos: repos, dirs: dirs},
-		Sources:       sources(c, ac, repos),
+		Sources:       sources(e.orchPath, c, ac, repos),
 		Repos:         repos,
 		Results:       dirs.Result,
 		MaxAttempts:   c.MaxAttempts,
@@ -366,10 +379,37 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 
 // sources builds the ticket sources for one pass, each with the login's
 // token as it stands then, renewed if it's due.
-func sources(c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
+//
+// The ticket sources are read from the config at path on each pass, so
+// what the page saves, Jira and the repos whose issues are tickets, takes
+// effect on the next pass, with the token file, which is read each pass too.
+// A config that can't be read leaves them as they were, and says so.
+func sources(path string, c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
+	// Jira's token is kept with the config it was read with, so a config
+	// that can't be read keeps both as they were.
+	var token string
+	var tokenErr error
+	read := false
 	return func(ctx context.Context) ([]tickets.Source, error) {
 		var out []tickets.Source
 		var errs []error
+		// The config and Jira's token are read together, under the lock a
+		// save on the page holds while it writes the two.
+		edits.Lock()
+		fresh, err := loadConfig(path)
+		if err == nil {
+			c = fresh
+		}
+		if err == nil || !read {
+			read, token, tokenErr = true, "", nil
+			if c.Jira != nil {
+				token, tokenErr = readSecret(app.ExpandHome(c.Jira.TokenFile))
+			}
+		}
+		edits.Unlock()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the ticket sources are as they were, since the config can't be read: %w", err))
+		}
 		for _, g := range c.GitHub {
 			src, err := githubSource(ctx, c, ac, repos, g.Repo)
 			if err != nil {
@@ -379,9 +419,8 @@ func sources(c config, ac app.Config, repos func(string) (repoconfig.Config, err
 			out = append(out, src)
 		}
 		if j := c.Jira; j != nil {
-			token, err := readSecret(app.ExpandHome(j.TokenFile))
-			if err != nil {
-				errs = append(errs, fmt.Errorf("jira: %w", err))
+			if tokenErr != nil {
+				errs = append(errs, fmt.Errorf("jira: %w", tokenErr))
 			} else {
 				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
 				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, Auth: auth, Projects: j.Projects, Label: c.Label})
@@ -588,18 +627,27 @@ func serveCmd(args []string) (int, error) {
 		}
 		defer releaseWorker()
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: this process runs the tasks too, so the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", e.credential())
-		// A repo whose checks are sandboxed keeps them from these too.
+		// A repo whose checks are sandboxed keeps them from these too, and
+		// from those the config names when each task starts.
 		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
 	}
 	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
 	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}}
-	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
+	signals, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()
+	ctx, end := context.WithCancelCause(signals)
+	defer end(nil)
 	var between chan func() bool
 	if *pageAddr != "" {
 		between = make(chan func() bool, 16)
-		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done())
+		home, _ := os.UserHomeDir()
+		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), base: ctx, notifier: c.notifier()}
+		// Under launchd, which starts it again, the page can restart it.
+		if os.Getenv("XPC_SERVICE_NAME") == jobLabel {
+			s.restart = func() { end(errRestart) }
+		}
+		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done(), s.page())
 		if err != nil {
 			return 1, err
 		}
@@ -615,8 +663,19 @@ func serveCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if errors.Is(context.Cause(ctx), errRestart) {
+		fmt.Fprintln(os.Stderr, "restarting, at the page's word")
+		return restartCode, nil
+	}
 	return 0, nil
 }
+
+// errRestart ends serve for launchd to start it again, which an exit code
+// other than 0 has it do.
+var errRestart = errors.New("restart")
+
+// restartCode is serve's exit code for a restart: EX_TEMPFAIL.
+const restartCode = 75
 
 // serveLoop runs passes until ctx is done: every interval, and sooner on a
 // signed event when the config has webhooks.
@@ -881,7 +940,10 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, fmt.Errorf("--config %s and --work %s must be separate: agy can write the work root", e.configDir, layout.Work)
 		}
 	}
-	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), Logf: func(format string, args ...any) {
+	// The config's secret files are asked for as each task starts: the
+	// page saves a Jira token, and the sources are read each pass, without
+	// a restart.
+	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets, Logf: func(format string, args ...any) {
 		logLine(os.Stderr, "worker: "+format, args...)
 	}}
 	release, err := w.Lock()
@@ -1061,7 +1123,9 @@ func loginCmd(args []string) (int, error) {
 		return 1, err
 	}
 	path := e.loginFile(configured)
-	if err := (githubauth.Store{Path: path}).Save(t); err != nil {
+	// Under the renewal lock, so a serve renewing the old login meanwhile
+	// can't write it back over this one.
+	if err := (githubauth.Source{App: a, Store: githubauth.Store{Path: path}}).Replace(ctx, t); err != nil {
 		return 1, fmt.Errorf("logged in, but couldn't save the login: %w", err)
 	}
 	fmt.Printf("Logged in as %s. The login is in %s, readable only by you, and it renews itself.\n", printable(t.Login), path)
