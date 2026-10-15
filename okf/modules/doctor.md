@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/doctor
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T18:24:00Z }
 ---
 
 # doctor
@@ -73,8 +73,8 @@ order:
    results, the queue and the work root. None may be the home folder,
    which holds more than the framework's files;
 4. the App config, and the owner's login: there, the owner's, taken by
-   GitHub as the owner's, renewed first if it is due, and not ending
-   within 14 days, judged after the renewal;
+   GitHub as the owner's, and renewed first if it is due. A login ending
+   within 14 days, judged after the renewal, is a warning, not a failure;
 5. the orchestrator config. When it doesn't load, agy's permissions are
    still checked, against no checks;
 6. each repo config its sources name: that it loads; that its clone URL
