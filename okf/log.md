@@ -2,6 +2,16 @@
 
 ## 2026-10-15
 
+* **Update**: a GitHub login can be a managed user's, which ends in an
+  underscore and the enterprise's short code, as `octocat_acme` does.
+  `init --owner`, the App config's `owner` and a repo config's `reviewers`
+  all take one, through one check ([githubapp](/modules/githubapp.md),
+  [app](/modules/app.md), [repoconfig](/modules/repoconfig.md),
+  [Running it](/tooling/operations.md)), and `init`'s refusal says what a
+  login is. **Break:** an App config whose `owner` isn't a login no longer
+  loads; it loaded before, and then never matched the login. *Why:* `init`
+  refused the owner's `--owner` on their work Mac. Its check left out every
+  managed user's login, and its refusal didn't say what to give instead.
 * **Update**: [page](/modules/page.md): a setup action that fails shows
   setup again with the reason in a banner, rather than a page of its own,
   and a test notification that doesn't go says what to allow in System
