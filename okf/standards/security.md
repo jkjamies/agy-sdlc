@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:29:52Z }
 ---
 
 # Security
@@ -178,7 +178,9 @@ on. A Jira token posted there travels over loopback alone, is saved with
 mode 600 only once Jira has taken it and the config is one `serve` would
 take, and is never shown back. The saved token goes to the site and email
 it was saved for alone: one left blank in the form is never sent anywhere
-else. A login that isn't the owner's is refused, and the owner's kept.
+else, and a save switches the token and the config under one lock, which
+`serve`'s passes, the page and its checks hold to read them, so none reads
+one site with another's token. A login that isn't the owner's is refused, and the owner's kept.
 
 What it doesn't stop:
 - anyone who has the link while its run lasts and can reach this machine's

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,15 +10,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/page"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
 // setupEnv is sharedEnv with an App config whose GitHub is api, an
@@ -107,7 +111,7 @@ func jiraServer(t *testing.T) *httptest.Server {
 func TestJiraIsTestedThenSavedWithTheRestOfTheConfigKept(t *testing.T) {
 	e, s := setupEnv(t, "")
 	srv := jiraServer(t)
-	s.jiraHTTP = srv.Client()
+	s.e.jiraHTTP = srv.Client()
 	form := func(token, projects string) page.JiraForm {
 		return page.JiraForm{Site: srv.URL, Email: "me@acme.com", Token: token, Projects: projects}
 	}
@@ -386,7 +390,7 @@ func TestDoctorAndRestartOnThePage(t *testing.T) {
 func TestTheSavedJiraTokenGoesToItsOwnSiteAlone(t *testing.T) {
 	e, s := setupEnv(t, "")
 	srv := jiraServer(t)
-	s.jiraHTTP = srv.Client()
+	s.e.jiraHTTP = srv.Client()
 	ctx := context.Background()
 	if _, err := s.Jira(ctx, page.JiraForm{Site: srv.URL, Email: "me@acme.com", Token: "good-token", Projects: "KW=demo"}, true); err != nil {
 		t.Fatal(err)
@@ -402,7 +406,7 @@ func TestTheSavedJiraTokenGoesToItsOwnSiteAlone(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]string{"accountId": "m", "displayName": "Mallory"})
 	}))
 	t.Cleanup(other.Close)
-	s.jiraHTTP = other.Client()
+	s.e.jiraHTTP = other.Client()
 	for _, f := range []page.JiraForm{
 		{Site: other.URL, Email: "me@acme.com", Projects: "KW=demo"},
 		{Site: srv.URL, Email: "mallory@evil.example", Projects: "KW=demo"},
@@ -417,7 +421,7 @@ func TestTheSavedJiraTokenGoesToItsOwnSiteAlone(t *testing.T) {
 		t.Fatalf("another site was asked %d times with the saved token", asked)
 	}
 	// The site is kept as https and its host alone, however typed.
-	s.jiraHTTP = srv.Client()
+	s.e.jiraHTTP = srv.Client()
 	if _, err := s.Jira(ctx, page.JiraForm{Site: strings.Replace(srv.URL, "https", "HTTPS", 1) + "/", Email: "me@acme.com", Projects: "KW=demo"}, true); err != nil {
 		t.Fatalf("a site typed in capitals: %v", err)
 	}
@@ -426,10 +430,70 @@ func TestTheSavedJiraTokenGoesToItsOwnSiteAlone(t *testing.T) {
 	}
 }
 
+func TestNothingPairsOneSavesSiteWithTheNextOnesToken(t *testing.T) {
+	e, s := setupEnv(t, "")
+	// Two sites, each noting the tokens it is sent.
+	var mu sync.Mutex
+	sent := map[string][]string{}
+	site := func() *httptest.Server {
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, token, _ := r.BasicAuth()
+			mu.Lock()
+			sent[srv.URL] = append(sent[srv.URL], token)
+			mu.Unlock()
+			json.NewEncoder(w).Encode(map[string]string{"accountId": "a1", "displayName": "Ada"})
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	first, next := site(), site()
+	s.e.jiraHTTP = first.Client() // trusts both: httptest serves one certificate
+	ctx := context.Background()
+	if _, err := s.Jira(ctx, page.JiraForm{Site: first.URL, Email: "me@acme.com", Token: "old-token", Projects: "KW=demo"}, true); err != nil {
+		t.Fatal(err)
+	}
+	build := sources(e.orchPath, config{}, app.Config{}, func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil })
+	// A save of the next site, caught between writing its token and
+	// switching the config: whatever reads the two meanwhile waits for it.
+	var wg sync.WaitGroup
+	var srcs []tickets.Source
+	err := e.editConfig(func(m map[string]json.RawMessage) error {
+		b, err := json.Marshal(jiraConfig{BaseURL: next.URL, Email: "me@acme.com", TokenFile: defaultJiraToken, Projects: map[string]string{"KW": "demo"}})
+		m["jira"] = b
+		return err
+	}, func() error {
+		if err := writePrivate(app.ExpandHome(defaultJiraToken), "new-token\n"); err != nil {
+			return err
+		}
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			s.Jira(ctx, page.JiraForm{Site: first.URL, Email: "me@acme.com", Projects: "KW=demo"}, false)
+		}()
+		go func() { defer wg.Done(); e.jiraCheck(ctx) }()
+		go func() { defer wg.Done(); srcs, _ = build(ctx) }()
+		time.Sleep(100 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(sent[first.URL], "new-token") {
+		t.Fatalf("the first site was sent the next one's token: %q", sent[first.URL])
+	}
+	if j, ok := srcs[0].(*tickets.Jira); !ok || j.BaseURL != next.URL || j.Auth != "Basic "+base64.StdEncoding.EncodeToString([]byte("me@acme.com:new-token")) {
+		t.Fatalf("the sources read meanwhile = %#v", srcs)
+	}
+}
+
 func TestATokenIsWrittenOnlyWithAConfigServeTakes(t *testing.T) {
 	e, s := setupEnv(t, "")
 	srv := jiraServer(t)
-	s.jiraHTTP = srv.Client()
+	s.e.jiraHTTP = srv.Client()
 	// A config that was already one serve wouldn't take.
 	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}], "webhooks": {"listen": "8080"}}`), 0o600); err != nil {
 		t.Fatal(err)

@@ -124,7 +124,7 @@
 <form method="post" action="/{{$.Key}}/setup/jira" class="stack">
 <label>Site <input name="site" value="{{.Jira.Site}}" placeholder="https://yourcompany.atlassian.net" size="40"></label>
 <label>Email <input name="email" value="{{.Jira.Email}}" size="30"></label>
-<label>API token <input name="token" type="password" autocomplete="off" size="30" placeholder="{{if .Jira.HasToken}}kept as it is unless you enter one{{else}}from id.atlassian.com{{end}}"></label>
+<label>API token <input name="token" type="password" autocomplete="off" size="30" placeholder="{{if .Jira.HasToken}}kept for the site and email it was saved for{{else}}from id.atlassian.com{{end}}"></label>
 <label>Projects, one a line, as KEY=repo <textarea name="projects" rows="3" cols="30">{{.Jira.Projects}}</textarea></label>
 <p><button name="do" value="test">Test</button> <button name="do" value="save">Test and save</button></p>
 </form>

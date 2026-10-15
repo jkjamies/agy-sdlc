@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:29:52Z }
 ---
 
 # page
@@ -65,7 +65,7 @@ nothing of its own but a GitHub login under way.
 | Part | What it shows | What it does |
 |---|---|---|
 | GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner |
-| Jira | the site, email and projects, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, and shows setup again with what was typed; **Test and save** saves only what Jira takes: the rest to the orchestrator config, and then the token to its file, mode 600. The site is kept as https and its host. A token left blank keeps the one saved, for the site and email it was saved for alone: the saved token goes nowhere else |
+| Jira | the site, email and projects, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, and shows setup again with what was typed; **Test and save** saves only what Jira takes, and only once the config is one `serve` takes: it writes the token to its file, mode 600, and then switches the config, under one lock that everything in `serve` reading the two holds too, so none pairs one site with another's token. The site is kept as https and its host. A token left blank keeps the one saved, for the site and email it was saved for alone: the saved token goes nowhere else |
 | Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config |
 | The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs, under a name a config may have and none has yet |
 | Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters |

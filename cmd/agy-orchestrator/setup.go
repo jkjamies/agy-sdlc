@@ -39,8 +39,6 @@ type setup struct {
 	// restart stops serve for launchd to start again; nil when nothing
 	// would.
 	restart func()
-	// jiraHTTP is the client Jira's test uses; tests replace it.
-	jiraHTTP *http.Client
 
 	mu     sync.Mutex
 	login  page.LoginState
@@ -263,6 +261,12 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 		return "", errors.New("name at least one project, such as KW=kodalitywasm: only its tickets are taken")
 	}
 	tokenFile := defaultJiraToken
+	token := strings.TrimSpace(f.Token)
+	keep := token == ""
+	// The saved config and its token are read together, under edits: a
+	// save writes the token and then the config, and a read between the two
+	// would pair the saved site with the token saved for the next one.
+	edits.Lock()
 	var saved *jiraConfig
 	if c, err := loadConfig(s.e.orchPath); err == nil && c.Jira != nil {
 		saved = c.Jira
@@ -270,21 +274,24 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 			tokenFile = saved.TokenFile
 		}
 	}
-	token := strings.TrimSpace(f.Token)
-	if token == "" {
-		// The saved token is for the saved site and email alone: the page's
-		// link mustn't be a way to send it elsewhere.
-		if saved == nil || !strings.EqualFold(saved.BaseURL, site) || !strings.EqualFold(saved.Email, email) {
-			return "", errors.New("enter the API token: the one saved, if any, goes to the site and email it was saved for, and no other")
-		}
-		if token, err = readSecret(app.ExpandHome(tokenFile)); err != nil {
-			return "", fmt.Errorf("enter the API token: there is none to keep (%v)", err)
-		}
+	// The saved token is for the saved site and email alone: the page's
+	// link mustn't be a way to send it elsewhere.
+	ours := saved != nil && strings.EqualFold(saved.BaseURL, site) && strings.EqualFold(saved.Email, email)
+	var terr error
+	if keep && ours {
+		token, terr = readSecret(app.ExpandHome(tokenFile))
+	}
+	edits.Unlock()
+	if keep && !ours {
+		return "", errors.New("enter the API token: the one saved, if any, goes to the site and email it was saved for, and no other")
+	}
+	if terr != nil {
+		return "", fmt.Errorf("enter the API token: there is none to keep (%v)", terr)
 	}
 	ask, cancel := context.WithTimeout(ctx, jiraWait)
 	defer cancel()
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+token))
-	who, err := (&tickets.Jira{BaseURL: site, Auth: auth, HTTP: s.jiraHTTP}).Myself(ask)
+	who, err := (&tickets.Jira{BaseURL: site, Auth: auth, HTTP: s.e.jiraHTTP}).Myself(ask)
 	if err != nil {
 		return "", fmt.Errorf("Jira didn't take them: %w", err)
 	}
@@ -359,6 +366,9 @@ func (s *setup) Tickets(repo string, on bool) (string, error) {
 
 // edits keeps the page's changes to the orchestrator config one at a time:
 // two tabs saving at once would otherwise each write over the other's.
+// Whatever in this process reads Jira's config and its token holds it too:
+// a save writes the token before it switches the config, and a read
+// between the two would pair the old site with the new token.
 var edits sync.Mutex
 
 // editConfig changes the orchestrator config through change, on its JSON

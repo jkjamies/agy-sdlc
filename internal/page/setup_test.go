@@ -61,7 +61,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	body := f.get(t, "/"+testKey+"/setup").Body.String()
 	for _, want := range []string{
 		"Logged in as <b>someone-else</b>", "names jkjamies as the owner",
-		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "kept as it is unless you enter one",
+		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "kept for the site and email it was saved for",
 		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Stop taking its issues", "Jira KW",
 		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
 	} {
