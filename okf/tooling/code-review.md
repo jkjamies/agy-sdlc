@@ -46,9 +46,8 @@ reproductions become tests that stay ([Go conventions](/standards/go-conventions
 A pull request opens as a draft and stays one while its reviews iterate.
 CodeRabbit's GitHub app skips drafts, and on the Free plan reviews once an
 hour, shared by every pull request, so pushes to a draft don't spend that
-review. Once CI is green and
-the CLI review is clean, the pull request goes ready. It merges after
-CodeRabbit's summary, or 30 minutes without one.
+review. Once CI is green and the CLI review is clean, the pull request goes
+ready. It merges after CodeRabbit's summary, or 30 minutes without one.
 
 An agent that can't run the CLI, as in a cloud session, says so in the pull
 request, and the CLI review runs on the owner's Mac before the merge.
