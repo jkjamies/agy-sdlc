@@ -50,12 +50,15 @@ updates this file.
     A run fetches only what changed into it, then clones from it into a
     git directory of its own, as before.
   - Nothing in the copy is trusted, since the checks could have written it:
+    - the run's commit is the one the remote names, asked outside the copy;
     - its config is written afresh and its alternates removed;
-    - the fetch forces the branch;
+    - the fetch overrides each setting known to run a program, and allows
+      the URL's own protocol alone;
     - git's transport checks every object against its name;
-    - the clone must hold the commit fetched.
+    - the clone must hold the commit the remote named.
 
-    A copy that fails any of it is made again from scratch.
+    A copy that fails any of it is made again from scratch. Only https, SSH
+    and local paths are fetched through a copy.
   - It saves the clone, not the setup: each run's checkout is still new,
     so `npm ci` and the like run every time.
 

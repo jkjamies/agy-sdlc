@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T06:30:00Z }
 ---
 
 # Security
@@ -147,12 +147,16 @@ worker's git runs outside the sandbox. So:
 The copy of each repo the worker keeps between runs, to fetch only what
 changed, is under the state root too. The checks run as the worker's own
 user, so they could have written it, and nothing in it is trusted:
-- its config is written afresh before each fetch, so it names no program and
-  redirects no URL, and its alternates and grafts are removed;
-- the fetch forces the branch to what the URL has;
+- the commit a run gets is the one the remote names, asked by `ls-remote`
+  naming no repository, so the copy has no say in it;
+- the copy's config is written afresh before each fetch, and its alternates
+  and grafts are removed;
+- the fetch's command line and environment override each setting known to
+  have it run a program, and allow the URL's own protocol alone;
+- the fetch must bring the commit the remote named;
 - each run still clones into a git directory of its own, through git's
   transport, which checks every object against its name;
-- the clone must hold exactly the commit fetched;
+- the clone must hold exactly that commit;
 - a copy that fails any of it is made again from scratch.
 
 ### Credentials never leave the machine
@@ -298,6 +302,11 @@ finds is never printed or logged.
 - **Processes that outlive their check.** A process a check starts in a new
   session survives the process-group kill. Comparing the patch before and
   after the review stops it from changing what ships, but not from running.
+  It could also rewrite a repo's copy in the moment between its config
+  being written and the fetch reading it ([gitx](/modules/gitx.md)). A
+  fetch it sends elsewhere is caught, since the run's commit is the one the
+  remote names, and the fetch overrides each setting known to run a
+  program, though not one a later git might add.
 - **Output on disk.** The worker's outputs live under the same user as the
   agent's checks, so code a check left behind could rewrite them after `run`
   ends. [publish](/workflows/publish.md) re-verifies them, keeps its own

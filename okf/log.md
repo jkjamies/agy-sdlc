@@ -11,13 +11,18 @@
   - Each run clones through a bare, shallow copy of its repo in
     `<state>/copies/`, so it fetches only what changed since the last run.
   - Nothing in the copy is trusted, since a check could have written it:
+    - the run's commit is the one the remote names, asked by `ls-remote`
+      naming no repository;
     - its config is written afresh and its alternates and grafts removed;
-    - the fetch forces the branch;
+    - the fetch overrides each setting known to run a program, should a
+      process that outlived its check write one in the moment before git
+      reads it, and allows the URL's own protocol alone;
     - the run's own clone goes through git's transport, which checks every
       object against its name;
-    - the clone must hold the commit fetched.
+    - the clone must hold the commit the remote named.
 
-    A copy that fails any of it is made again from scratch.
+    A copy that fails any of it is made again from scratch, and only https,
+    SSH and local paths are fetched through one.
   - *Why:* every run cloned afresh, which takes seconds for KodalityWasm
     but minutes for a large repo, on every run and every fix round.
 * **Creation**: [worker](/modules/worker.md), the loop that runs tasks from

@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T06:30:00Z }
 ---
 
 # Machine setup
@@ -79,8 +79,9 @@ ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
 The worker clones target repos over SSH, using the SSH agent for the clone
 alone. It keeps a shallow copy of each repo under the state root, in
 `copies/`, so a run fetches only what changed since the last one
-([gitx](/modules/gitx.md)). A copy takes about the space of one checkout's
-git directory, and grows a little with each fetch. Deleting `copies/`, or
+([gitx](/modules/gitx.md)). It fetches through a copy over https, SSH or a
+local path alone. A copy takes about the space of one checkout's git
+directory, and grows a little with each fetch. Deleting `copies/`, or
 one copy in it, is safe: the next run clones afresh. Each target repo's
 toolchain must be installed, such as Node 22 for KodalityWasm.
 

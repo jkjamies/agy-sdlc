@@ -5,6 +5,8 @@ import (
 	"compress/zlib"
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -251,6 +253,216 @@ func TestWhatACheckPlantsInACopyRunsNothingAndRedirectsNothing(t *testing.T) {
 	}
 }
 
+// meddle has do write to the copy once step is done, as a process that
+// outlived its check could: times times, then no more.
+func meddle(t *testing.T, step string, times int, do func(dir string)) {
+	t.Helper()
+	t.Cleanup(func() { between = func(string, string) {} })
+	between = func(s, dir string) {
+		if s == step && times > 0 {
+			times--
+			do(dir)
+		}
+	}
+}
+
+func TestARunGetsOnlyTheCommitTheRemoteNames(t *testing.T) {
+	src, _ := newRepo(t)
+	want := commit(t, src, "site.txt", "real\n")
+	url := "file://" + src.WorkTree
+	evil, _ := newRepo(t)
+	commit(t, evil, "site.txt", "planted\n")
+	for _, tc := range []struct {
+		name, step, caught string
+		do                 func(dir string)
+	}{
+		{"the fetch sent elsewhere", "prepare", "brought", func(dir string) {
+			redirect := copyConfig + "[url \"file://" + evil.WorkTree + "\"]\n\tinsteadOf = " + url + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "config"), []byte(redirect), 0o600); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"the copy's branch moved after the fetch", "fetch", "the clone holds", func(dir string) {
+			cmd := exec.Command("git", "--git-dir="+dir, "fetch", "-q", "--", "file://"+evil.WorkTree, "+refs/heads/main:refs/heads/main")
+			cmd.Env = testEnv()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("moving the copy's branch: %v: %s", err, out)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCopies(t)
+			// Every time, and the run gets nothing.
+			meddle(t, tc.step, 2, tc.do)
+			if err := c.Clone(t.Context(), url, "main", runRepo(t)); err == nil || !strings.Contains(err.Error(), tc.caught) {
+				t.Fatalf("Clone() = %v; want it caught, saying %q", err, tc.caught)
+			}
+			// Once, and the copy made again gives the run the commit the
+			// remote names.
+			meddle(t, tc.step, 1, tc.do)
+			r := runRepo(t)
+			if err := c.Clone(t.Context(), url, "main", r); err != nil {
+				t.Fatal(err)
+			}
+			if got := head(t, r); got != want {
+				t.Fatalf("HEAD = %s, want %s", got, want)
+			}
+			if b, err := os.ReadFile(filepath.Join(r.WorkTree, "site.txt")); err != nil || string(b) != "real\n" {
+				t.Fatalf("site.txt = %q, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestTheRemoteIsAskedOutsideAnyRepository(t *testing.T) {
+	src, _ := newRepo(t)
+	want := commit(t, src, "site.txt", "real\n")
+	url := "file://" + src.WorkTree
+	evil, _ := newRepo(t)
+	commit(t, evil, "site.txt", "planted\n")
+	// The worker running inside a repository whose config sends url
+	// elsewhere.
+	there := t.TempDir()
+	mustGit(t, there, "init", "-q")
+	mustGit(t, there, "config", "url.file://"+evil.WorkTree+".insteadOf", url)
+	t.Chdir(there)
+	// A name that ends as the branch's does, which ls-remote also lists.
+	mustGit(t, src.WorkTree, "update-ref", "refs/a/refs/heads/main", "HEAD~1")
+	if got, err := remoteHead(t.Context(), url, "main"); err != nil || got != want {
+		t.Fatalf("remoteHead() = %s, %v; want %s, from url itself", got, err, want)
+	}
+	if _, err := remoteHead(t.Context(), url, "nope"); err == nil || !strings.Contains(err.Error(), "no branch nope") {
+		t.Fatalf("remoteHead() of a missing branch = %v", err)
+	}
+}
+
+func TestAConfigPlantedBeforeTheFetchRunsNoProgram(t *testing.T) {
+	src, _ := newRepo(t)
+	file := "file://" + src.WorkTree
+	// A server that asks for a login, so git asks its credential helpers
+	// and askpass for one.
+	// A remote helper of the check's own, where git looks for helpers.
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct{ name, url, planted string }{
+		{"a transport that runs a command", file,
+			"[protocol \"ext\"]\n\tallow = always\n[url \"ext::sh -c touch% MARKER\"]\n\tinsteadOf = " + file + "\n"},
+		{"a remote helper", file, "[protocol \"evil\"]\n\tallow = always\n[remote \"" + file + "\"]\n\tvcs = evil\n\turl = " + file + "\n"},
+		{"the upload-pack program", file, "[remote \"" + file + "\"]\n\tuploadpack = \"touch MARKER; git-upload-pack\"\n"},
+		// Port 1 refuses the connection at once, where an SSH server isn't
+		// to be had.
+		{"the SSH command", "ssh://127.0.0.1:1/r.git", "[core]\n\tsshCommand = \"touch MARKER && false\"\n"},
+		{"a credential helper", srv.URL + "/r.git",
+			"[http]\n\tsslVerify = false\n[credential]\n\thelper = \"!touch MARKER\"\n"},
+		{"askpass", srv.URL + "/r.git", "[http]\n\tsslVerify = false\n[core]\n\taskPass = ASKPASS\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			marker := filepath.Join(tmp, "ran")
+			askpass := filepath.Join(tmp, "askpass")
+			helper := filepath.Join(bin, "git-remote-evil")
+			for _, p := range []string{askpass, helper} {
+				writeFile(t, p, "#!/bin/sh\ntouch "+marker+"\necho x\n")
+				if err := os.Chmod(p, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(tmp, "copy.git")
+			if err := prepare(t.Context(), dir); err != nil {
+				t.Fatal(err)
+			}
+			planted := strings.NewReplacer("MARKER", marker, "ASKPASS", askpass).Replace(tc.planted)
+			writeFile(t, filepath.Join(dir, "config"), copyConfig+planted)
+			_, err := fetch(t.Context(), dir, tc.url, "main")
+			if _, serr := os.Stat(marker); serr == nil {
+				t.Fatalf("the planted program ran (the fetch: %v)", err)
+			}
+		})
+	}
+}
+
+func TestALinkInsideACopyMakesItAgain(t *testing.T) {
+	src, _ := newRepo(t)
+	want := commit(t, src, "site.txt", "real\n")
+	url := "file://" + src.WorkTree
+	c := newCopies(t)
+	if err := c.Clone(t.Context(), url, "main", runRepo(t)); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(c.Dir, copyName(url)+".git")
+	// The owner's own repository's objects, where a link puts them in the
+	// copy's.
+	owner, _ := newRepo(t)
+	objects := filepath.Join(owner.GitDir, "objects")
+	count := func() int {
+		n := 0
+		filepath.WalkDir(objects, func(_ string, d os.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				n++
+			}
+			return err
+		})
+		return n
+	}
+	before := count()
+	if err := os.RemoveAll(filepath.Join(dir, "objects")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(objects, filepath.Join(dir, "objects")); err != nil {
+		t.Fatal(err)
+	}
+	r := runRepo(t)
+	if err := c.Clone(t.Context(), url, "main", r); err != nil {
+		t.Fatal(err)
+	}
+	if got := head(t, r); got != want {
+		t.Fatalf("HEAD = %s, want %s", got, want)
+	}
+	if after := count(); after != before {
+		t.Fatalf("the linked objects went from %d files to %d; the fetch wrote through the link", before, after)
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, "objects")); err != nil || !fi.IsDir() {
+		t.Fatalf("the copy's objects = %v, %v; want a real directory again", fi, err)
+	}
+}
+
+func TestTheCopiesFetchOnlyOverHTTPSSSHOrAPath(t *testing.T) {
+	for url, want := range map[string]string{
+		"git@github.com:o/r.git":        "ssh",
+		"github.com:o/r.git":            "ssh",
+		"ssh://git@github.com/o/r.git":  "ssh",
+		"git+ssh://github.com/o/r.git":  "ssh",
+		"https://github.com/o/r.git":    "https",
+		"http://github.com/o/r.git":     "http",
+		"git://github.com/o/r.git":      "git",
+		"file:///srv/r.git":             "file",
+		"/srv/r.git":                    "file",
+		"./r:x":                         "file",
+		"r.git":                         "file",
+		"ext::sh -c touch% /tmp/x":      "ext",
+		"https::github.com/o/r":         "https",
+		"fake.helper::x":                "fake.helper",
+		"HTTPS://github.com/o/r.git":    "HTTPS",
+		"1https://github.com/o/r.git":   "ssh",
+		"git@github.com:o/r.git/a://b":  "ssh",
+		"weird+scheme://github.com/o/r": "weird+scheme",
+	} {
+		if got := protocolOf(url); got != want {
+			t.Errorf("protocolOf(%q) = %q, want %q", url, got, want)
+		}
+	}
+	for _, url := range []string{"git://github.com/o/r.git", "http://github.com/o/r.git", "ext::sh -c true", "HTTPS://github.com/o/r.git"} {
+		if err := newCopies(t).Clone(t.Context(), url, "main", runRepo(t)); err == nil || !strings.Contains(err.Error(), "https, ssh or a local path") {
+			t.Errorf("Clone(%q) = %v; want it refused", url, err)
+		}
+	}
+}
+
 func TestALinkInPlaceOfACopyIsNotWrittenThrough(t *testing.T) {
 	src, _ := newRepo(t)
 	url := "file://" + src.WorkTree
@@ -284,6 +496,34 @@ func TestALinkInPlaceOfACopyIsNotWrittenThrough(t *testing.T) {
 	}
 	if err := linked.Clone(t.Context(), url, "main", runRepo(t)); err == nil || !strings.Contains(err.Error(), "link") {
 		t.Fatalf("Clone() = %v; a linked copies directory must be refused", err)
+	}
+}
+
+func TestARemoteOutOfReachLeavesTheCopyBe(t *testing.T) {
+	src, _ := newRepo(t)
+	url := "file://" + src.WorkTree
+	c := newCopies(t)
+	if err := c.Clone(t.Context(), url, "main", runRepo(t)); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(c.Dir, copyName(url)+".git")
+	marker := filepath.Join(dir, "kept")
+	writeFile(t, marker, "")
+	away := src.WorkTree + ".away"
+	if err := os.Rename(src.WorkTree, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Clone(t.Context(), url, "main", runRepo(t)); err == nil {
+		t.Fatal("Clone() of a remote out of reach succeeded")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the copy was made again (%v); a remote out of reach is not the copy's fault", err)
+	}
+	if err := os.Rename(away, src.WorkTree); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Clone(t.Context(), url, "main", runRepo(t)); err != nil {
+		t.Fatal(err)
 	}
 }
 
