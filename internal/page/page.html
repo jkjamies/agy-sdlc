@@ -229,13 +229,21 @@
 <input id="jira-email" name="email" type="email" value="{{.Jira.Email}}" placeholder="you@company.com" autocomplete="email" aria-describedby="jira-email-hint">
 <p class="hint" id="jira-email-hint"><span class="if-ok">The account the API token belongs to.</span><span class="if-bad">That isn't an email address.</span></p>
 </div>
-<div class="field">
+{{if .Jira.HasToken}}<div class="field">
+<p class="token-state"><span class="field-name">API token</span> <span class="state ok">{{icon "check"}}saved</span> kept for this site, email and cloud ID, and never shown here.</p>
+<details class="more">
+<summary>Replace the token</summary>
+<label for="jira-token">New API token</label>
+<input id="jira-token" name="token" type="password" autocomplete="off" placeholder="from id.atlassian.com" aria-describedby="jira-token-hint">
+<p class="hint" id="jira-token-hint">Saved to a file only you can read. Left empty, the saved one is kept.</p>
+</details>
+</div>{{else}}<div class="field">
 <label for="jira-token">API token</label>
-<input id="jira-token" name="token" type="password" autocomplete="off" placeholder="{{if .Jira.HasToken}}kept for the site, email and cloud ID it was saved for{{else}}from id.atlassian.com{{end}}" aria-describedby="jira-token-hint">
-<p class="hint" id="jira-token-hint">Saved to a file only you can read, and never shown here. Left empty, the saved one is kept.</p>
-</div>
+<input id="jira-token" name="token" type="password" autocomplete="off" placeholder="from id.atlassian.com" aria-describedby="jira-token-hint">
+<p class="hint" id="jira-token-hint">Saved to a file only you can read, and never shown here.</p>
+</div>{{end}}
 <div class="field">
-<label for="jira-cloud">Cloud ID, for an API token with scopes</label>
+<label for="jira-cloud">Cloud ID, only for a token with scopes</label>
 <input id="jira-cloud" name="cloud_id" value="{{.Jira.CloudID}}" placeholder="leave empty for a token without scopes" aria-describedby="jira-cloud-hint">
 <p class="hint" id="jira-cloud-hint">Your site's <span class="mono">/_edge/tenant_info</span> address shows it.</p>
 </div>
