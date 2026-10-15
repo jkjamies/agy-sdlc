@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:11:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T18:26:00Z }
 ---
 
 # run
@@ -71,6 +71,13 @@ concept is plain code in `internal/run`, which decides every outcome.
    `T2`…) it must answer by. Both point the agent at the repo's instruction
    files, list the protected paths and the only commands it may run, and ask
    for a JSON report against a schema ([agy](/modules/agy.md)).
+   - **No sign-off in anyone's name.** The brief forbids the agent to add or
+     change a verification, approval or sign-off, such as a `verified:`
+     entry or a `Signed-off-by:` line, and says to leave one the repository
+     calls for to a person. *Why:* the work is in the owner's name, so the
+     agent's sign-off reads as the owner's own check. Live on KodalityWasm
+     #58, it added a `verified` entry in the owner's name to a doc it
+     changed.
 4. **Rounds,** at most `max_fix_rounds + 1` of them, in the same `agy`
    conversation. Each round runs the agent, then:
 
