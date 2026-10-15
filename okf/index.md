@@ -31,4 +31,4 @@ Changing anything that touches the agent, the checks, git or GitHub?
 
 # Tooling
 
-* [tooling](tooling/index.md) - CI, the bundle's conformance tests, how changes to this repo are reviewed, and what the machine needs.
+* [tooling](tooling/index.md) - CI, the bundle's conformance tests, how changes to this repo are reviewed, what the machine needs, and how to run it day to day.
