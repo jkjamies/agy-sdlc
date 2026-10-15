@@ -2,6 +2,22 @@
 
 ## 2026-10-14
 
+* **Creation**: [seatbelt](/modules/seatbelt.md). A repo config's
+  `sandbox_checks` runs its setup and checks in macOS's Seatbelt sandbox,
+  where they can't themselves use the owner's login wherever it is, the
+  framework's secrets folder, `~/.ssh`, gh's config, agy's settings in
+  `~/.gemini` or the keychains' files, under any of their names, nor ask
+  the login keychain's server. The profile denies on top of
+  `(allow default)`, so it is a bar to reading the keys, not a wall: a
+  check bent on it can leave a program for something outside the sandbox to
+  run, and the concept says so. Off by default, and where there is no
+  Seatbelt a run of such a repo fails rather than run them bare. *Why:* on
+  a single-user Mac the checks run as the owner, and an enterprise Mac may
+  not allow a second user.
+* **Update**: [repoconfig](/modules/repoconfig.md), [run](/workflows/run.md),
+  [run package](/modules/run.md), [worker](/modules/worker.md),
+  [app](/modules/app.md), [Security](/standards/security.md) and
+  [Machine setup](/tooling/machine-setup.md), for `sandbox_checks`.
 * **Update**: a copy of each repo kept between runs, in
   [gitx](/modules/gitx.md), [run](/workflows/run.md),
   [worker](/modules/worker.md), [lock](/modules/lock.md),
