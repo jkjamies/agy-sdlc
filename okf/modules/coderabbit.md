@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/coderabbit
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:56:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
 ---
 
 # coderabbit
@@ -41,6 +41,14 @@ are ignored. A `finding` carries `severity`, `fileName`, `startLine`,
 `error` carries `errorType` and `metadata`. A rate limit, for example, comes
 as `errorType: rate_limit` with a `waitTime`. Unknown event types are
 ignored, so newer CLI versions don't break the parser.
+
+`RateLimited()` says whether the CLI refused the review because the account
+had used its reviews for now, and how long it said to wait. Only the CLI's
+own error event counts: `errorType` `rate_limit`, marked `recoverable`,
+with a `waitTime` such as `8 seconds` or `14 minutes and 29 seconds`, in
+its `metadata` or at the top level. Text on stderr doesn't. A refused
+review is still incomplete; the [run](/workflows/run.md) decides whether
+to wait and try again.
 
 ## When a review counts
 

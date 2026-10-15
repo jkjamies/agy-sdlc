@@ -3,6 +3,7 @@ package coderabbit
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func blocksMajor(s string) bool { return s == "critical" || s == "major" }
@@ -118,5 +119,38 @@ func TestSeverityIsNormalized(t *testing.T) {
 	}
 	if res.BySeverity()["major"] != 1 {
 		t.Fatalf("BySeverity() = %v", res.BySeverity())
+	}
+}
+
+func TestARateLimitSaysHowLongToWait(t *testing.T) {
+	// The event the CLI sent live on KodalityWasm #55, its guidance cut.
+	live := `{"type":"error","errorType":"rate_limit","message":"Rate limit exceeded","recoverable":true,"details":{},` +
+		`"metadata":{"isProUser":false,"waitTime":"8 seconds","policyGuidance":"**Limit details:** You’ve used all 3 included reviews currently available."}}`
+	cases := []struct {
+		name  string
+		event string
+		wait  time.Duration
+		ok    bool
+	}{
+		{"live", live, 8 * time.Second, true},
+		{"minutes and seconds", `{"type":"error","errorType":"rate_limit","recoverable":true,"metadata":{"waitTime":"14 minutes and 29 seconds"}}`, 14*time.Minute + 29*time.Second, true},
+		{"at the top level", `{"type":"error","errorType":"rate_limit","recoverable":true,"waitTime":"30 minutes"}`, 30 * time.Minute, true},
+		{"an hour", `{"type":"error","errorType":"rate_limit","recoverable":true,"metadata":{"waitTime":"1 hour"}}`, time.Hour, true},
+		{"not recoverable", `{"type":"error","errorType":"rate_limit","recoverable":false,"metadata":{"waitTime":"8 seconds"}}`, 0, false},
+		{"no wait stated", `{"type":"error","errorType":"rate_limit","recoverable":true}`, 0, false},
+		{"another error", `{"type":"error","errorType":"interrupted","recoverable":true,"metadata":{"waitTime":"8 seconds"}}`, 0, false},
+	}
+	for _, c := range cases {
+		res := Parse([]byte(c.event))
+		if wait, ok := res.RateLimited(); wait != c.wait || ok != c.ok {
+			t.Errorf("%s: RateLimited() = %s, %v, want %s, %v", c.name, wait, ok, c.wait, c.ok)
+		}
+		// Whatever the run makes of it, the review itself doesn't count.
+		if res.Incomplete() == "" {
+			t.Errorf("%s: a refused review counted as complete", c.name)
+		}
+	}
+	if _, ok := (Result{Errors: []string{"stderr: rate limit exceeded, waitTime 8 seconds"}}).RateLimited(); ok {
+		t.Error("text on stderr isn't the CLI's own refusal")
 	}
 }

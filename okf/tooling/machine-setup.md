@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
 ---
 
 # Machine setup
@@ -167,12 +167,27 @@ revoke it on the App's page under **Private keys**.
 token is an API token of the owner's, in a file with mode 600, or it is
 refused.
 
-`"notify": false` turns off the macOS notifications the orchestrator shows
-when a ticket needs the owner or a pull request goes ready
-([orchestrate](/workflows/orchestrate.md)). They are on by default on a Mac.
-macOS shows them as Script Editor's, the app behind `osascript`: if none
-appear, allow notifications for Script Editor in **System Settings →
-Notifications**.
+### Notifications
+
+The orchestrator shows a macOS notification when a ticket needs the owner
+or a pull request goes ready ([orchestrate](/workflows/orchestrate.md)).
+They are on by default on a Mac, and `"notify": false` in the config turns
+them off.
+
+```sh
+brew install terminal-notifier
+```
+
+- **With terminal-notifier,** a click opens the pull request, or the ticket
+  before there is one. The first notice asks macOS's permission. Allow it,
+  then pick **Persistent** in **System Settings → Notifications →
+  terminal-notifier** to keep notices on screen until dismissed.
+- **Without it,** notices go through `osascript`, and macOS files them
+  under Script Editor: a click opens Script Editor, not the pull request.
+  The very first one can be lost while macOS registers Script Editor as a
+  sender. If none appear, allow notifications for Script Editor there.
+- Either way, each notice waits in Notification Center, under the date in
+  the menu bar, until cleared.
 
 Triage and planning on models, and the approval policy, are optional too:
 

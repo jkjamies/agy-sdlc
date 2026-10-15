@@ -94,8 +94,10 @@ type config struct {
 	Notify *bool `json:"notify,omitempty"`
 }
 
-// notifier is how the owner is told, or nil when they aren't.
-func (c config) notifier() func(ctx context.Context, subtitle, message string) error {
+// notifier is how the owner is told, or nil when they aren't. With
+// terminal-notifier installed, a click on a notice opens its pull request
+// or ticket.
+func (c config) notifier() func(ctx context.Context, n notify.Notice) error {
 	if runtime.GOOS != "darwin" || (c.Notify != nil && !*c.Notify) {
 		return nil
 	}

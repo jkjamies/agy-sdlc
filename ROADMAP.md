@@ -24,12 +24,18 @@ updates this file.
 | 3c, review | Fixes from a review of the whole system: a limit on the clone, a publish record bound to one run, and a pull request a failing publish opened kept on its ticket | `e9c6599` |
 | 3d-1 | Logging in to GitHub as yourself, through the App, with the device flow | `41e0fd6` |
 | 3d-2 | Acting on GitHub as the owner instead of as the App, with the agent's work marked as its own, reviewers from the repo config, and macOS notifications | `4db62db` |
+| 3d, fix | One login file for every orchestrator command | `e89de8b` |
+| 3d-3 | The live test in the owner's name on KodalityWasm, #55 to #56: CodeRabbit reviewed on the agent's request, the draft went ready, and a fix round landed and was told apart from the owner's review | a live test |
 
 ## In review
 
-- **One login file for every orchestrator command:** #14. `login`, `logout`
-  and `whoami` read `--github-login`, while the rest acted with the App
-  config's `login`.
+- **Fixes from the live test:** #15.
+  - A review the CodeRabbit CLI refuses for its rate limit is waited out,
+    within the run's time budget, instead of failing the run.
+  - Each run's checkout goes once its result is written, with
+    `--keep-checkout` to leave it.
+  - With terminal-notifier installed, a click on a notification opens the
+    pull request or the ticket.
 
   A pull request merges once CI is green and the CodeRabbit CLI review is
   clean, and then after CodeRabbit's GitHub summary, or 30 minutes without
@@ -37,29 +43,47 @@ updates this file.
 
 ## Next
 
-- **3d-3, a live test on KodalityWasm in the owner's name,** fix round
-  included. It is the first live run of:
-  - CodeRabbit taking the owner's `@coderabbitai review` on a draft;
-  - marking a draft ready with the owner's login;
-  - telling the agent's replies from the owner's review.
-- **Waiting out the CodeRabbit CLI's rate limit.** A review the CLI refuses
-  as rate-limited, which it marks recoverable and says how long to wait,
-  fails the run today, and the retry repeats the whole agy run. Live on
-  KodalityWasm #55, a wait of 8 seconds cost a run. The worker should wait,
-  within the run's time budget, and review again.
-- **Easy setup for an enterprise Mac:**
-  - `doctor`, which checks the whole setup and says how to fix it;
-  - `init`, which writes the configs and asks for secrets with hidden input;
-  - `start`, which runs both processes, with launchd;
-  - scoped Jira tokens;
-  - a "picked up" comment on the ticket;
-  - deleting a run's checkout when the run ends, since publishing reads only
-    the patch and logs, and the run's state once its ticket's pull request
-    is merged or closed. Today each checkout, about 230 MB for KodalityWasm,
-    stays until the same ticket runs again.
-- **A local dashboard:** a page on `127.0.0.1` showing the task table, each
-  ticket's history and pull request, and what waits on the owner, with
-  `retry` and `approve` as actions guarded against cross-site requests.
+- **3e, how fix rounds answer review threads,** as the owner decided after
+  the live test, where an unanswered declined thread handed the pull
+  request back on every round:
+  - **Each thread gets a verdict:**
+    - valid: fixed, with a reply naming the fix and its commit, and resolved
+      when a bot started the thread;
+    - invalid: a reply saying why, and the work carries on;
+    - needs a person, for a choice, a doubt whether it is valid, or what
+      the agent can't do: it asks in the thread, lands the other fixes, and
+      hands the pull request off.
+  - **Whose comments count:** the owner's and CodeRabbit's always. A
+    teammate's, from the repo config's reviewers, only once the owner
+    replies in its thread, reacts to it with 👍 or ❤️, or CodeRabbit replies
+    in it. In a thread the owner's word comes first, then CodeRabbit's;
+    matters of taste are the owner's.
+- **One program on a single-user Mac:** `agy-orchestrator serve` runs the
+  tasks itself, and the separate worker stays for a second user, or for an
+  orchestrator in the cloud with workers on each engineer's Mac.
+- **Easy setup for an enterprise Mac, as a local page,** the owner's idea:
+  `agy-orchestrator start` runs the orchestrator, and the worker where it is
+  separate, under launchd, and opens a page on `127.0.0.1` for:
+  - **setup:**
+    - GitHub sign-in through the device flow, the code shown on the page;
+    - Jira's site, email and API token, with a connection test;
+    - the repos from those the App is installed on, with their checks and
+      reviewers;
+    - a test notification, so macOS asks its permission before a notice
+      that matters (live, the first one was lost while macOS registered
+      its sender);
+    - every check `doctor` makes, with how to fix each;
+  - **status:**
+    - what is running and queued, each ticket's history and pull request,
+      and what waits on the owner;
+    - retry, approve and pause as actions.
+
+  `doctor` and `init` are the engine underneath, and stay commands for
+  scripts. The page keeps no database: it reads and writes the configs, the
+  login, the token files and the task table in `~/.agy-sdlc`. Only this
+  machine reaches it, with a random key in its link, and its actions are
+  guarded against cross-site requests. Scoped Jira tokens, and a "picked
+  up" comment on the ticket, come with it.
 - **A copy of each repo kept between runs, for faster starts.** Every run
   clones afresh, which takes seconds for KodalityWasm but longer for a
   large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,
@@ -74,8 +98,35 @@ updates this file.
   stays where the agent can't write, every run starts from exactly the
   commit it names, protected paths are fingerprinted after the reset, and
   only one run at a time uses a copy.
-- Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
-  Storage, tested against their emulators.
+- **Sandboxing the repo's checks on a single-user Mac,** with macOS's
+  Seatbelt profiles: setup and the checks run the agent's code as the
+  owner, so a profile would deny them the secrets folder, gh's config,
+  `~/.ssh` and the keychain. It needs no second macOS user, which an
+  enterprise Mac may not allow, and needs testing against real repos, since
+  `npm ci` needs the network and parts of the home folder.
+- **A menu-bar icon,** if the owner wants status at a glance: idle,
+  working or needs you, with a short list and a way to open the page. A
+  native app or a Go menu-bar library is outside the standard-library rule,
+  so it waits on the owner. It sits on top of the page; notifications cover
+  "needs you" meanwhile.
+- **Smaller options, when they're wanted:**
+  - keeping the agent's pull request current with `main` when GitHub says
+    it is behind, by merging, never rewriting;
+  - removing a ticket's run state, its outputs and logs, once its pull
+    request is merged or closed, as each run's checkout already is;
+  - a severity floor per repo for CodeRabbit's threads: fixed at or above
+    it, answered "left as is" below. By default every thread counts.
+- **In the cloud:** the orchestrator on Cloud Run, with Firestore, Pub/Sub
+  and Cloud Storage behind the same interfaces and tested against their
+  emulators, and a worker on each engineer's Mac, since agy runs on each
+  person's own sign-in.
+  - Holding the App's private key in Secret Manager there, the orchestrator
+    could post the agent's comments as the App's bot. Pull requests and the
+    request for CodeRabbit's review stay in each person's name, since
+    CodeRabbit ignores bots.
+  - **Antigravity's remote agy,** when it ships, still on each person's
+    sign-in: a second way to run the edit step, from the brief to a patch
+    the worker applies and verifies as now.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
 
 ## Waiting on the owner
@@ -84,11 +135,10 @@ updates this file.
   signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.
 - **The nightly job:** what it runs, and when.
-- **KodalityWasm:** approvals on `main`, and removing agy's git rule. The
-  labels exist since the live test.
-- **The App's old private key:** nothing uses it now. Delete
-  `~/.agy-sdlc/secrets/github-app.pem` from the Mac, and revoke it on the
-  App's page.
+- **KodalityWasm:** approvals on `main`. The labels exist since the live
+  test.
+- **A visible tag on the agent's comments,** such as "🤖 agy-sdlc agent:",
+  beside the hidden marker and the App's badge: proposed, not decided.
 
 ## Known gaps
 
