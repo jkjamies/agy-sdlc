@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/notify
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:40:00Z }
 ---
 
 # notify
@@ -37,8 +37,12 @@ No text from a ticket reaches its options. *Why:* one of them, `-execute`,
 runs a shell command when the notification is clicked.
 - `-execute`, and every option but these four, is never passed.
 - **The message** goes in through standard input.
-- **The subtitle** can't begin as an option would: a leading hyphen
-  becomes a non-breaking one, which looks the same.
+- **The subtitle** can't begin as anything but text. terminal-notifier
+  reads its arguments as macOS reads settings, so a leading hyphen would
+  start an option, and a leading bracket, brace, parenthesis, angle bracket
+  or quote a property list. The hyphen becomes a non-breaking one, which
+  looks the same, and the others get an invisible word joiner in front.
+  osascript gets the subtitle as it is.
 - **The link** must be a plain https URL, with a host and no user name, or
   it is left off.
 - **The group** is the record's ID, which has a pattern of its own, or it
