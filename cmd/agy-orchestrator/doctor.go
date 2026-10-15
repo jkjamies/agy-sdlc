@@ -18,6 +18,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
@@ -47,6 +48,26 @@ func doctorCmd(args []string) (int, error) {
 	return 0, nil
 }
 
+// configsCheck says whether the repo configs' folder is there, and how
+// many configs it holds.
+func (e *env) configsCheck() doctor.Result {
+	entries, err := os.ReadDir(e.configDir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return doctor.Result{Name: "repo configs", Status: doctor.Fail, Detail: e.configDir + " doesn't exist",
+			Fix: "agy-orchestrator init makes it; then add one JSON file per target repo, " + configExample}
+	case err != nil:
+		return doctor.Result{Name: "repo configs", Status: doctor.Fail, Detail: err.Error(), Fix: "give --config the folder of repo configs"}
+	}
+	n := 0
+	for _, en := range entries {
+		if strings.HasSuffix(en.Name(), ".json") {
+			n++
+		}
+	}
+	return doctor.Result{Name: "repo configs", Status: doctor.OK, Detail: fmt.Sprintf("%s: %d", e.configDir, n)}
+}
+
 // report prints each result on a line, and how to fix it on the next.
 func report(w io.Writer, results []doctor.Result) {
 	for _, r := range results {
@@ -73,6 +94,9 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	add(doctor.Program("coderabbit", "install the CodeRabbit CLI, then sign in to it", false))
 	if runtime.GOOS == "darwin" {
 		add(doctor.Program("terminal-notifier", "brew install terminal-notifier, so a click on a notice opens its pull request", true))
+		if home, err := os.UserHomeDir(); err == nil {
+			add(jobCheck(home, self()))
+		}
 	}
 	// The work root as serve resolves it, which agy's rule must name.
 	w, err := resolved(work)
@@ -92,6 +116,7 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			add(doctor.Private(dir))
 		}
 	}
+	add(e.configsCheck())
 	ac, err := app.Load(e.appPath)
 	if err != nil {
 		add(doctor.Result{Name: "App config", Status: doctor.Fail, Detail: err.Error(),
@@ -118,7 +143,7 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 		cfg, err := repoconfig.Load(e.configDir, name)
 		if err != nil {
 			add(doctor.Result{Name: "repo " + name, Status: doctor.Fail, Detail: err.Error(),
-				Fix: "add " + filepath.Join(e.configDir, name+".json") + ", as config/repos/kodalitywasm.json is"})
+				Fix: "add " + filepath.Join(e.configDir, name+".json") + ", " + configExample})
 			continue
 		}
 		add(reachCheck(ctx, name, cfg)...)
@@ -426,4 +451,47 @@ func resolved(path string) (string, error) {
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = parent
 	}
+}
+
+// self is this binary's path, its links resolved, as start records it.
+func self() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		return real
+	}
+	return exe
+}
+
+// jobCheck says whether the background job start installs runs the binary
+// at me. One installed from another build, such as a checkout's before an
+// install from a release, runs that one still, and fails at every login
+// once it is gone.
+func jobCheck(home, me string) doctor.Result {
+	const name = "background job"
+	plist, err := os.ReadFile(launchd.Path(home, jobLabel))
+	if errors.Is(err, os.ErrNotExist) {
+		return doctor.Result{Name: name, Status: doctor.OK, Detail: "none installed; agy-orchestrator start installs it"}
+	}
+	if err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator stop, then agy-orchestrator start"}
+	}
+	prog, err := launchd.Program(plist)
+	if err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator start, which writes the job again"}
+	}
+	if _, err := os.Stat(prog); err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "it runs " + prog + ", which is gone, so it fails at every login",
+			Fix: "agy-orchestrator start, with this binary, which switches the job to it"}
+	}
+	if real, err := filepath.EvalSymlinks(prog); err == nil {
+		prog = real
+	}
+	if prog != me {
+		return doctor.Result{Name: name, Status: doctor.Warn, Detail: "it runs " + prog + ", not this binary, " + me,
+			Fix: "agy-orchestrator start, with this binary, which switches the job to it"}
+	}
+	return doctor.Result{Name: name, Status: doctor.OK, Detail: "runs this binary"}
 }

@@ -16,6 +16,7 @@
 //	agy-orchestrator approve --id ID    approve a record's plan, as a /approve comment would
 //	agy-orchestrator login              log the owner in to GitHub, through the App
 //	agy-orchestrator logout | whoami    forget the login here, or say whose it is
+//	agy-orchestrator version            which build this is
 //
 // It holds the owner's GitHub login: it reads tickets, publishes, plans fix
 // rounds and hands pull requests off, in the owner's name. The worker runs
@@ -49,6 +50,7 @@ import (
 	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/buildinfo"
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
@@ -68,12 +70,13 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] [--repo NAME] | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] [--repo NAME] | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
 		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
-		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd}
+		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd,
+		"version": versionCmd, "--version": versionCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]
@@ -87,6 +90,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "agy-orchestrator:", err)
 	}
 	os.Exit(code)
+}
+
+// version is the release this build is, which a release stamps in with
+// -ldflags "-X main.version=v0.1.0"; dev otherwise.
+var version = "dev"
+
+// versionCmd says which build this is.
+func versionCmd(args []string) (int, error) {
+	if len(args) > 0 {
+		return 1, errors.New("version takes no arguments")
+	}
+	fmt.Println(buildinfo.Describe("agy-orchestrator", version))
+	return 0, nil
 }
 
 // config is the orchestrator's own settings, at ~/.agy-sdlc/orchestrator.json.
@@ -359,7 +375,7 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
 	fs.StringVar(&e.appPath, "app", filepath.Join(root, "github-app.json"), "the GitHub App config")
 	fs.StringVar(&e.loginPath, "github-login", "", "your GitHub login, from agy-orchestrator login, readable only by you; by default the one the App config names, or "+app.DefaultLogin)
-	fs.StringVar(&e.configDir, "config", "config/repos", "directory of repo configs")
+	fs.StringVar(&e.configDir, "config", filepath.Join(root, "repos"), "the repo configs, one JSON file per target repo")
 	fs.StringVar(&e.stateRoot, "state", filepath.Join(root, "orchestrator"), "the orchestrator's own state: the task table, publish records, planned rounds and locks")
 	fs.StringVar(&e.outputs, "outputs", filepath.Join(root, "state"), "the worker's state root, read for its results and never trusted")
 	fs.StringVar(&e.queueDir, "queue", filepath.Join(root, "queue"), "the task queue the worker serves")

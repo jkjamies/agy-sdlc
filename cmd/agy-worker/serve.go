@@ -42,6 +42,9 @@ func serveCmd(args []string) (int, error) {
 	if err := e.keyGuard(*shared); err != nil {
 		return 1, err
 	}
+	if err := e.configGuard(*shared); err != nil {
+		return 1, err
+	}
 	layout, err := e.layout()
 	if err != nil {
 		return 1, err

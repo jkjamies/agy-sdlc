@@ -133,3 +133,31 @@ func TestTheCommandsNameTheUsersSession(t *testing.T) {
 		t.Errorf("Path() = %q", got)
 	}
 }
+
+func TestProgramReadsBackTheJobsProgram(t *testing.T) {
+	job := Job{Label: "agy-sdlc.orchestrator", Program: []string{"/Users/me/GitHub/AGY-SDLC/bin/agy-orchestrator", "serve", "--page", "127.0.0.1:8249"},
+		Env: map[string]string{"PATH": "/usr/bin"}, Dir: "/Users/me/.agy-sdlc", Log: "/Users/me/.agy-sdlc/logs/orchestrator.log"}
+	plist, err := job.Plist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Program(plist); err != nil || got != job.Program[0] {
+		t.Fatalf("Program() = %q, %v, want %q", got, err, job.Program[0])
+	}
+	// A list with no program to run says so.
+	none := []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x</string></dict></plist>`)
+	if got, err := Program(none); err == nil || !strings.Contains(err.Error(), "names no program") {
+		t.Fatalf("Program(no ProgramArguments) = %q, %v", got, err)
+	}
+	// An empty one too, rather than take a string after it for the program.
+	empty := []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array></array><string>/tmp/x</string></dict></plist>`)
+	if got, err := Program(empty); err == nil || !strings.Contains(err.Error(), "names no program") {
+		t.Fatalf("Program(an empty ProgramArguments) = %q, %v", got, err)
+	}
+	// A list that stops mid-tag says it couldn't be read, not that it names
+	// no program.
+	broken := []byte(`<?xml version="1.0"?><plist version="1.0"><dict><`)
+	if got, err := Program(broken); err == nil || strings.Contains(err.Error(), "names no program") {
+		t.Fatalf("Program(a broken list) = %q, %v", got, err)
+	}
+}

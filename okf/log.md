@@ -2,6 +2,42 @@
 
 ## 2026-10-15
 
+* **Update**: [releases](/tooling/releases.md) and
+  [Running it](/tooling/operations.md): every release carries an example
+  repo config, `example-repo.json`, so an install needs no checkout for
+  its first config, and moving from a source build copies each config the
+  sources name, the shipped example too if it is in use. A separate
+  worker's repo configs are read through the folder its guard judged,
+  never through a link it could point elsewhere afterwards. Found by the
+  CodeRabbit CLI review.
+* **Update**: [Running it](/tooling/operations.md), [doctor](/modules/doctor.md)
+  and [launchd](/modules/launchd.md): moving from a source build to an
+  installed one. The runbook lists what a checkout's setup left and what to
+  do with each, in order, and `doctor` checks which binary the background
+  job runs, warning while it runs another and failing once that one is
+  gone, since the job then fails at every login. *Why:* the owner asked
+  that anything the installed tool replaces be undone.
+* **Creation**: [Releases](/tooling/releases.md) and
+  [buildinfo](/modules/buildinfo.md). A pushed version tag runs the gate,
+  builds both binaries for Apple silicon and Intel Macs, and attaches them,
+  with `SHA256SUMS` and `install.sh`, to a release of this repository.
+  `install.sh` installs one with `gh`, as the person running it, checked
+  against `SHA256SUMS`. Both binaries say which build they are with
+  `version`. *Why:* the owner wants the framework installable without a
+  checkout, and nothing public.
+* **Update**: the repo configs default to `~/.agy-sdlc/repos` in every
+  command, not `config/repos` under the current folder, so an installed
+  binary works from any folder ([CLI](/modules/cli.md),
+  [repoconfig](/modules/repoconfig.md), [Running it](/tooling/operations.md),
+  [Machine setup](/tooling/machine-setup.md), [run](/workflows/run.md),
+  [page](/modules/page.md), [What this is](/orientation/what-this-is.md),
+  [Go conventions](/standards/go-conventions.md)). `init` makes the folder,
+  `doctor` says when it is missing, and a worker of its own user refuses
+  repo configs it could change, since the default is in its own home: they
+  must belong to another user and be closed to it, all the way up
+  ([CLI](/modules/cli.md)). Read-only alone was refused in review, since a
+  user may make what it owns writable again. [CI](/tooling/ci-gates.md) points at the
+  release workflow.
 * **Update**: a Jira project of several repos, in [tickets](/modules/tickets.md),
   [orchestrate](/workflows/orchestrate.md), [page](/modules/page.md),
   [Machine setup](/tooling/machine-setup.md) and

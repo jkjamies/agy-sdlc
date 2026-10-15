@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
 ---
 
 # What this is
@@ -66,10 +66,12 @@ single-user Mac they are one program
 ([How work flows](/orientation/how-work-flows.md)):
 
 ```sh
-go build -o bin/ ./cmd/...
-./bin/agy-orchestrator login                 # once: log in to GitHub as yourself
-./bin/agy-orchestrator serve --shared-user   # holds the login, and runs the agent and the checks
+agy-orchestrator login                 # once: log in to GitHub as yourself
+agy-orchestrator serve --shared-user   # holds the login, and runs the agent and the checks
 ```
+
+Both binaries install from a release of this repository, or build from a
+checkout ([Running it](/tooling/operations.md)).
 
 `--shared-user` acknowledges that the checks then run as the owner, and
 could read the owner's login. The design is two users, with the worker,
@@ -80,9 +82,9 @@ owner's to make ([Machine setup](/tooling/machine-setup.md)).
 Each command also runs by hand, with a hand-written [task](/modules/task.md):
 
 ```sh
-./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
-./bin/agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json
-./bin/agy-worker resolve --repo kodalitywasm --pr 51
+agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json --config config/repos
+agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json --config config/repos
+agy-worker resolve --repo kodalitywasm --pr 51 --config config/repos
 ```
 
 With models configured, the orchestrator triages and plans each ticket on

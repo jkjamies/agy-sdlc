@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:04:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
 ---
 
 # Security
@@ -260,6 +260,10 @@ finds is never printed or logged.
   start as a user that can read the owner's GitHub login, or an App key left
   from before logins. `--shared-user` overrides that on a single-user
   machine, with a warning each time one starts.
+- **A worker of its own user can't write what it trusts.** Without
+  `--shared-user`, `run` and `serve` refuse repo configs their user can
+  write, since code a check runs as that user could rewrite them for every
+  later task ([CLI](/modules/cli.md)).
 - **The orchestrator holds the login, and runs agent code only when told
   to.** Without `serve --shared-user` it never does: the tasks wait in the
   queue for a worker. With it, the orchestrator runs them in its own

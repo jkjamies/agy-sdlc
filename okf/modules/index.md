@@ -3,7 +3,7 @@
 The Go packages under `internal/`, and the CLI that wires them together.
 
 * [task](task.md) - The run contract between whoever plans work and the worker, covering the task file, its validation, the resolve block, and the result the worker writes back.
-* [repoconfig](repoconfig.md) - What the framework knows about each target repo, in config/repos, covering setup, checks, reviewers, instruction files, protected paths and how they match.
+* [repoconfig](repoconfig.md) - What the framework knows about each target repo, in ~/.agy-sdlc/repos by default, covering setup, checks, reviewers, instruction files, protected paths and how they match.
 * [run package](run.md) - The loop behind agy-worker run, covering Execute, the layout of work and state roots, the injectable effects, and the brief and feedback prompts.
 * [agy](agy.md) - Running Antigravity's CLI headless and deciding whether a run can be trusted, covering the envelope, the report schemas and denied tools.
 * [coderabbit](coderabbit.md) - Running the CodeRabbit CLI in agent mode and reading its NDJSON stream, covering when a review counts as complete and which findings block.
@@ -15,6 +15,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [publish package](publish.md) - Push, open, label, reply, escalate and unlabel in the owner's name, the marks that show the work is the agent's, and the text helpers that keep quoted text inert on GitHub.
 * [resolve package](resolve.md) - Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
 * [secretscan](secretscan.md) - The credential rules, how a credential counts as added, and why only rule names are ever reported.
+* [buildinfo](buildinfo.md) - The version line both binaries print, from the version a release stamps in and the commit the build recorded.
 * [lock](lock.md) - The locks that keep one run per task or pull request and one agent per machine.
 * [tickets](tickets.md) - The ticket sources, GitHub Issues as the owner through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
 * [store](store.md) - The orchestrator's task table, with one record per ticket from intake to merge, every state change kept with its reason, and the states a record moves through.

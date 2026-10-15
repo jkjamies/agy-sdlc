@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/launchd
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:11:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:45:00Z }
 ---
 
 # launchd
@@ -46,6 +46,9 @@ commands that load and unload it. It only writes and names; the caller,
 - **Refused:** a label with anything but letters, digits, dots and dashes; a
   relative path; and any argument or variable with a control character,
   which a property list can't hold or launchd would read otherwise.
+
+`Program` reads the program back from a job's property list, for
+`doctor`'s check of which binary the job runs.
 
 ## start and stop
 
