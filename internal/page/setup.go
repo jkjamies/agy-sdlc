@@ -1,0 +1,190 @@
+package page
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Setup is what the setup page shows and does, which serve supplies. Every
+// field must be set, but Restart, which is nil where nothing would start
+// the orchestrator again.
+type Setup struct {
+	// State is how setup stands, from files alone: no network.
+	State func() SetupState
+	// StartLogin starts a GitHub login through the device flow, in place of
+	// one already started.
+	StartLogin func(ctx context.Context) error
+	// Login is how the login started last stands.
+	Login func() LoginState
+	// Jira tests the details on Jira, and saves them when save is set.
+	Jira func(ctx context.Context, f JiraForm, save bool) (string, error)
+	// Tickets takes repo's issues as tickets, or stops.
+	Tickets func(repo string, on bool) (string, error)
+	// Installed lists the repositories the App is installed on that the
+	// owner can reach, asking GitHub.
+	Installed func(ctx context.Context) ([]Installed, error)
+	// Notify sends a test notification.
+	Notify func(ctx context.Context) (string, error)
+	// Doctor runs every check doctor makes.
+	Doctor func(ctx context.Context) []Check
+	// Restart stops serve for launchd to start again, so saved settings
+	// take effect.
+	Restart func() (string, error)
+}
+
+// SetupState is how setup stands.
+type SetupState struct {
+	GitHub  GitHubState
+	Jira    JiraState
+	Repos   []RepoState
+	Problem string // what keeps the configs from being read, if anything
+	Notify  bool   // notifications are on
+	Restart bool   // the page can restart the orchestrator
+}
+
+// GitHubState is the owner's login.
+type GitHubState struct {
+	Login   string // whose it is; empty when there is none
+	Owner   string // whom the App config names as the owner
+	Renews  time.Time
+	Lasts   time.Time
+	Problem string
+}
+
+// JiraState is Jira's part of the orchestrator config.
+type JiraState struct {
+	Site, Email string
+	Projects    string // KEY=repo, one a line
+	HasToken    bool
+}
+
+// RepoState is one repo config.
+type RepoState struct {
+	Name, CloneURL, Base string
+	Checks               []string // each as name: command
+	Reviewers            []string
+	Tickets              bool     // its GitHub issues are tickets
+	Jira                 []string // the Jira projects whose tickets are its work
+	Problem              string
+}
+
+// LoginState is a GitHub login in progress, or done.
+type LoginState struct {
+	Status  string // none, waiting, done or failed
+	Code    string // what the owner enters on GitHub
+	URL     string // where they enter it
+	Expires time.Time
+	Login   string // whose login it became
+	Problem string
+}
+
+// JiraForm is what the owner enters for Jira.
+type JiraForm struct {
+	Site, Email, Token, Projects string
+}
+
+// Installed is a repository the App is installed on.
+type Installed struct {
+	FullName, CloneURL, Base string
+	Private                  bool
+	Config                   string // the repo config that names it, if one does
+	Starter                  string // a first repo config for it, when none does
+}
+
+// Check is one of doctor's results.
+type Check struct {
+	Status, Name, Detail, Fix string
+}
+
+// maxSetupForm bounds a setup form: Jira's, with its token and projects,
+// is the biggest.
+const maxSetupForm = 16 << 10
+
+// setupRoute answers the setup page's paths, after the guards. It reports
+// whether the path was one of them.
+func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) bool {
+	s := p.Setup
+	if s == nil || (rest != "setup" && !strings.HasPrefix(rest, "setup/")) {
+		return false
+	}
+	get := r.Method == http.MethodGet || r.Method == http.MethodHead
+	post := r.Method == http.MethodPost
+	switch {
+	case rest == "setup" && get:
+		p.render(w, http.StatusOK, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State()})
+	case rest == "setup/login" && get:
+		p.render(w, http.StatusOK, "login", map[string]any{"Key": p.Key, "Now": p.now(), "L": s.Login()})
+	case rest == "setup/repos" && get:
+		repos, err := s.Installed(r.Context())
+		data := map[string]any{"Key": p.Key, "Repos": repos}
+		if err != nil {
+			data["Problem"] = err.Error()
+		}
+		p.render(w, http.StatusOK, "installed", data)
+	case post:
+		p.setupAction(w, r, strings.TrimPrefix(rest, "setup/"))
+	case rest == "setup/login" || rest == "setup/jira" || rest == "setup/tickets" || rest == "setup/notify" || rest == "setup/doctor" || rest == "setup/restart":
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "an action is a POST from the page", http.StatusMethodNotAllowed)
+	default:
+		http.NotFound(w, r)
+	}
+	return true
+}
+
+func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string) {
+	if !p.fromPage(r) {
+		http.Error(w, "an action must come from the page itself", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSetupForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "the action's form can't be read", http.StatusBadRequest)
+		return
+	}
+	s, f := p.Setup, r.PostForm
+	var said string
+	var err error
+	switch action {
+	case "login":
+		if err = s.StartLogin(r.Context()); err == nil {
+			http.Redirect(w, r, "/"+p.Key+"/setup/login", http.StatusSeeOther)
+			return
+		}
+	case "jira":
+		said, err = s.Jira(r.Context(), JiraForm{Site: f.Get("site"), Email: f.Get("email"), Token: f.Get("token"), Projects: f.Get("projects")}, f.Get("do") == "save")
+	case "tickets":
+		said, err = s.Tickets(f.Get("repo"), f.Get("on") == "1")
+	case "notify":
+		said, err = s.Notify(r.Context())
+	case "doctor":
+		p.render(w, http.StatusOK, "doctor", map[string]any{"Key": p.Key, "Checks": s.Doctor(r.Context())})
+		return
+	case "restart":
+		if s.Restart == nil {
+			http.Error(w, "nothing here would start the orchestrator again; run agy-orchestrator start", http.StatusConflict)
+			return
+		}
+		said, err = s.Restart()
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	code := http.StatusOK
+	if err != nil {
+		said, code = err.Error(), http.StatusConflict
+	}
+	p.render(w, code, "result", map[string]any{"Key": p.Key, "Said": said, "OK": err == nil, "Back": "setup"})
+}
+
+// Failing reports whether any check failed.
+func Failing(checks []Check) bool {
+	for _, c := range checks {
+		if c.Status == "fail" {
+			return true
+		}
+	}
+	return false
+}

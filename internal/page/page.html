@@ -14,6 +14,7 @@
 <header>
 <h1>agy-sdlc</h1>
 <span class="passes">{{template "passes" .}}</span>
+{{if .Setup}}<a href="/{{.Key}}/setup">Setup</a>{{end}}
 {{if .Queue.Paused}}<form method="post" action="/{{.Key}}/resume"><button>Resume</button></form>
 {{else}}<form method="post" action="/{{.Key}}/pause"><button>Pause</button></form>{{end}}
 </header>
@@ -92,12 +93,113 @@
 </html>
 {{end}}
 
-{{define "result"}}{{template "head" .}}{{if .OK}}<meta http-equiv="refresh" content="2;url=/{{.Key}}/">{{end}}
+{{define "result"}}{{template "head" .}}{{if .OK}}<meta http-equiv="refresh" content="2;url=/{{.Key}}/{{.Back}}">{{end}}
 <title>agy-sdlc</title>
 </head>
 <body>
 <p{{if not .OK}} class="problem"{{end}}>{{plain .Said}}</p>
-<p><a href="/{{.Key}}/">Back to all work</a></p>
+<p><a href="/{{.Key}}/{{.Back}}">Back</a></p>
+</body>
+</html>
+{{end}}
+
+{{define "setup"}}{{template "head" .}}
+<title>Setup · agy-sdlc</title>
+</head>
+<body>
+<p><a href="/{{.Key}}/">All work</a></p>
+<h1>Setup</h1>
+{{with .S}}{{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
+
+<h2>GitHub</h2>
+{{with .GitHub}}{{if .Login}}<p>Logged in as <b>{{plain .Login}}</b>{{if .Owner}}{{if ne .Login .Owner}}, <span class="problem">but the App config names {{plain .Owner}} as the owner, and the orchestrator acts only as the owner</span>{{end}}{{end}}. {{if not .Renews.IsZero}}The token renews by {{when .Renews}}{{end}}{{if not .Lasts.IsZero}}, and the login lasts until {{when .Lasts}}{{end}}.</p>
+{{else}}<p>Not logged in. The orchestrator acts on GitHub as you, through the App, once you are.</p>{{end}}
+{{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}{{end}}
+<form method="post" action="/{{$.Key}}/setup/login"><button>{{if .GitHub.Login}}Log in again{{else}}Log in to GitHub{{end}}</button></form>
+
+<h2>Jira</h2>
+<form method="post" action="/{{$.Key}}/setup/jira" class="stack">
+<label>Site <input name="site" value="{{.Jira.Site}}" placeholder="https://yourcompany.atlassian.net" size="40"></label>
+<label>Email <input name="email" value="{{.Jira.Email}}" size="30"></label>
+<label>API token <input name="token" type="password" autocomplete="off" size="30" placeholder="{{if .Jira.HasToken}}kept as it is unless you enter one{{else}}from id.atlassian.com{{end}}"></label>
+<label>Projects, one a line, as KEY=repo <textarea name="projects" rows="3" cols="30">{{.Jira.Projects}}</textarea></label>
+<p><button name="do" value="test">Test</button> <button name="do" value="save">Test and save</button></p>
+</form>
+
+<h2>Repos</h2>
+{{if .Repos}}<table>
+<tr><th>Repo</th><th>Checks</th><th>Reviewers</th><th>Tickets</th></tr>
+{{range .Repos}}<tr>
+<td><b>{{.Name}}</b><br><span class="muted">{{.CloneURL}}, {{.Base}}</span>{{if .Problem}}<br><span class="problem">{{plain .Problem}}</span>{{end}}</td>
+<td>{{range .Checks}}{{plain .}}<br>{{end}}</td>
+<td>{{range .Reviewers}}{{plain .}}<br>{{else}}<span class="muted">none</span>{{end}}</td>
+<td>{{if .Tickets}}its issues{{else}}<span class="muted">not its issues</span>{{end}}{{range .Jira}}<br>Jira {{.}}{{end}}
+<form method="post" action="/{{$.Key}}/setup/tickets"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .Tickets}}0{{else}}1{{end}}"><button>{{if .Tickets}}Stop taking its issues{{else}}Take its issues{{end}}</button></form></td>
+</tr>
+{{end}}</table>{{else}}<p class="muted">No repo configs yet.</p>{{end}}
+<p><a href="/{{$.Key}}/setup/repos">The repositories the App is installed on</a></p>
+
+<h2>Notifications</h2>
+{{if .Notify}}<form method="post" action="/{{$.Key}}/setup/notify"><button>Send a test notification</button></form> <span class="muted">so macOS asks its permission now, not on a notice that matters.</span>{{else}}<p class="muted">Off: notifications are for macOS, and the config's notify can turn them off.</p>{{end}}
+
+<h2>Checks</h2>
+<form method="post" action="/{{$.Key}}/setup/doctor"><button>Run every check</button></form> <span class="muted">as agy-orchestrator doctor does, with how to fix what fails.</span>
+
+{{if .Restart}}<h2>Restart</h2>
+<p>Settings saved here take effect when the orchestrator starts again. A task running now stops, and starts over after.</p>
+<form method="post" action="/{{$.Key}}/setup/restart"><button>Restart the orchestrator</button></form>
+{{else}}<p class="muted">Settings saved here take effect when the orchestrator starts again: agy-orchestrator start.</p>{{end}}
+{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "login"}}{{template "head" .}}{{if eq .L.Status "waiting"}}<meta http-equiv="refresh" content="3">{{end}}
+<title>GitHub login · agy-sdlc</title>
+</head>
+<body>
+<p><a href="/{{.Key}}/setup">Setup</a></p>
+<h1>Log in to GitHub</h1>
+{{with .L}}{{if eq .Status "waiting"}}<ol>
+<li>Open <a href="{{https .URL}}" rel="noreferrer noopener" target="_blank">{{plain .URL}}</a></li>
+<li>Enter <b class="code">{{plain .Code}}</b></li>
+</ol>
+<p>Enter only a code this page shows you: whoever gets you to enter theirs gets your access. The code lasts until {{when .Expires}}; this page follows the login as it goes.</p>
+{{else if eq .Status "done"}}<p>Logged in as <b>{{plain .Login}}</b>. The orchestrator acts as you from its next pass.</p>
+{{else if eq .Status "failed"}}<p class="problem">{{plain .Problem}}</p>
+<form method="post" action="/{{$.Key}}/setup/login"><button>Start again</button></form>
+{{else}}<p>No login is under way.</p>
+<form method="post" action="/{{$.Key}}/setup/login"><button>Log in to GitHub</button></form>{{end}}{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "installed"}}{{template "head" .}}
+<title>Repositories · agy-sdlc</title>
+</head>
+<body>
+<p><a href="/{{.Key}}/setup">Setup</a></p>
+<h1>The repositories the App is installed on</h1>
+{{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
+{{range .Repos}}<h2>{{plain .FullName}}{{if .Private}} <span class="muted">private</span>{{end}}</h2>
+{{if .Config}}<p>Its repo config is <b>{{.Config}}</b>.</p>
+{{else}}<p>No repo config names it yet. A first one, for config/repos/, with its setup and checks to be what its CI runs:</p>
+<pre>{{plain .Starter}}</pre>{{end}}
+{{else}}{{if not .Problem}}<p class="muted">The App is installed on no repository you can reach.</p>{{end}}{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "doctor"}}{{template "head" .}}
+<title>Checks · agy-sdlc</title>
+</head>
+<body>
+<p><a href="/{{.Key}}/setup">Setup</a></p>
+<h1>Checks</h1>
+<table>
+<tr><th></th><th>What</th><th>Found</th><th>How to fix it</th></tr>
+{{range .Checks}}<tr><td><span class="state {{.Status}}">{{.Status}}</span></td><td>{{plain .Name}}</td><td class="why">{{plain .Detail}}</td><td class="why">{{plain .Fix}}</td></tr>
+{{end}}</table>
 </body>
 </html>
 {{end}}

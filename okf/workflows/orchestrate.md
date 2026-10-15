@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
 ---
 
 # orchestrate
@@ -93,6 +93,11 @@ or resume there.
   path, it answers to its own address alone, and its actions are POSTs from
   the page itself ([Security](/standards/security.md)).
 - **It keeps no state:** it reads the task table and the queue.
+- **Setup is on it too:** the GitHub login through the device flow, Jira
+  with a test before anything is saved, which repos' issues are tickets,
+  the App's repositories, a test notification and every `doctor` check.
+  What it saves takes effect when the orchestrator starts again, which the
+  page does itself under launchd.
 
 ## Two rules for running unattended
 

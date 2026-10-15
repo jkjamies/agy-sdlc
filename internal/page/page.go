@@ -55,7 +55,9 @@ type Page struct {
 	Passes  func() Passes
 	// Act applies an action and says what came of it, or why it couldn't.
 	Act func(ctx context.Context, a Action) (string, error)
-	Now func() time.Time
+	// Setup is the setup page's; nil leaves the page out.
+	Setup *Setup
+	Now   func() time.Time
 }
 
 // Passes is how the orchestrator's passes stand.
@@ -122,6 +124,9 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusNotFound)
 		return
 	}
+	if p.setupRoute(w, r, rest) {
+		return
+	}
 	switch {
 	case rest == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		p.status(w, r)
@@ -183,7 +188,7 @@ func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
 	if err != nil {
 		said, code = err.Error(), http.StatusConflict
 	}
-	p.render(w, code, "result", map[string]any{"Key": p.Key, "Said": said, "OK": err == nil})
+	p.render(w, code, "result", map[string]any{"Key": p.Key, "Said": said, "OK": err == nil, "Back": ""})
 }
 
 // Row is one record as the page lists it.
@@ -251,7 +256,7 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 		done = done[:maxDone]
 	}
 	p.render(w, http.StatusOK, "status", map[string]any{
-		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems,
+		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems, "Setup": p.Setup != nil,
 		"Needs": needs, "Working": working, "Open": open, "Done": done,
 	})
 }

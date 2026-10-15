@@ -229,7 +229,7 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool) 
 // startPage serves the page on addr, a loopback address, until stop. Its
 // link, with the key, is written to the state's page.url, which only this
 // user can read, and removed at stop.
-func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, status *passStatus, between chan<- func() bool) (stop func(), err error) {
+func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, status *passStatus, between chan<- func() bool, setup *page.Setup) (stop func(), err error) {
 	if err := loopback(addr); err != nil {
 		return nil, err
 	}
@@ -253,6 +253,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		Queue:   q.Snapshot,
 		Passes:  status.get,
 		Act:     act(o, q, between),
+		Setup:   setup,
 	}
 	srv := &http.Server{
 		Handler:           p,

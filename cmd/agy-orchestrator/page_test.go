@@ -242,7 +242,7 @@ func get(t *testing.T, url, host string) (int, string) {
 func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	e, o, q, _ := pageEnv(t)
 	status := &passStatus{p: page.Passes{Every: time.Minute}}
-	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1))
+	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	}
 	// A restart keeps the key, so a link the owner kept still opens it.
 	key, _ := readSecret(keyFile)
-	stop, err = e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1))
+	stop, err = e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	}
 	// Anything but a loopback address and a port is refused.
 	for _, addr := range []string{"0.0.0.0:0", ":8249", "localhost:8249", "192.168.1.2:8249", "127.0.0.1"} {
-		if _, err := e.startPage(addr, o, q, status, nil); err == nil {
+		if _, err := e.startPage(addr, o, q, status, nil, nil); err == nil {
 			t.Errorf("the page listened on %q", addr)
 		}
 	}
@@ -295,7 +295,7 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	if err := os.Chmod(keyFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.startPage("127.0.0.1:0", o, q, status, nil); err == nil || !strings.Contains(err.Error(), "readable by other users") {
+	if _, err := e.startPage("127.0.0.1:0", o, q, status, nil, nil); err == nil || !strings.Contains(err.Error(), "readable by other users") {
 		t.Errorf("a readable key = %v", err)
 	}
 	for _, bad := range []string{"short", strings.Repeat("a/", 30), strings.Repeat("a", 42)} {
@@ -305,7 +305,7 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 		if err := os.WriteFile(keyFile, []byte(bad+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.startPage("127.0.0.1:0", o, q, status, nil); err == nil || !strings.Contains(err.Error(), "isn't one it makes") {
+		if _, err := e.startPage("127.0.0.1:0", o, q, status, nil, nil); err == nil || !strings.Contains(err.Error(), "isn't one it makes") {
 			t.Errorf("the key %q = %v", bad, err)
 		}
 	}
@@ -327,7 +327,7 @@ func TestStartRunsServeUnderLaunchdAndOpensThePage(t *testing.T) {
 		if argv[1] == "bootstrap" {
 			// The job, as launchd would start it: the page comes up.
 			var err error
-			stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1))
+			stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1), nil)
 			return nil, err
 		}
 		if argv[1] == "bootout" && stopJob == nil {
@@ -476,7 +476,7 @@ func TestThePageCommandOpensOnlyAPageThatAnswers(t *testing.T) {
 	if code, err := pageCmd(flags); code == 0 || err == nil || !strings.Contains(err.Error(), "isn't up") {
 		t.Fatalf("page with no page = %d, %v", code, err)
 	}
-	stop, err := e.startPage("127.0.0.1:0", o, q, &passStatus{}, nil)
+	stop, err := e.startPage("127.0.0.1:0", o, q, &passStatus{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

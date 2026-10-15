@@ -1,0 +1,197 @@
+package page
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+type setupFake struct {
+	state    SetupState
+	login    LoginState
+	started  int
+	jira     []JiraForm
+	saved    []bool
+	tickets  []string
+	notified int
+	checks   []Check
+	repos    []Installed
+	restarts int
+	err      error
+}
+
+func (f *fixture) withSetup(s *setupFake, restart bool) {
+	f.page.Setup = &Setup{
+		State:      func() SetupState { return s.state },
+		StartLogin: func(context.Context) error { s.started++; return s.err },
+		Login:      func() LoginState { return s.login },
+		Jira: func(_ context.Context, j JiraForm, save bool) (string, error) {
+			s.jira, s.saved = append(s.jira, j), append(s.saved, save)
+			return "Jira answers as Ada.", s.err
+		},
+		Tickets: func(repo string, on bool) (string, error) {
+			s.tickets = append(s.tickets, repo+map[bool]string{true: "+", false: "-"}[on])
+			return "done", s.err
+		},
+		Installed: func(context.Context) ([]Installed, error) { return s.repos, s.err },
+		Notify:    func(context.Context) (string, error) { s.notified++; return "Sent.", s.err },
+		Doctor:    func(context.Context) []Check { return s.checks },
+	}
+	if restart {
+		f.page.Setup.Restart = func() (string, error) { s.restarts++; return "Restarting.", nil }
+	}
+}
+
+func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{state: SetupState{
+		GitHub: GitHubState{Login: "someone-else", Owner: "jkjamies", Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
+		Jira:   JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW=kodalitywasm", HasToken: true},
+		Repos: []RepoState{{Name: "kodalitywasm", CloneURL: "git@github.com:jkjamies/KodalityWasm.git", Base: "main",
+			Checks: []string{"test: npm test"}, Reviewers: []string{"<b>someone</b>"}, Tickets: true, Jira: []string{"KW"}}},
+		Notify: true, Restart: true,
+	}}
+	f.withSetup(s, true)
+	body := f.get(t, "/"+testKey+"/setup").Body.String()
+	for _, want := range []string{
+		"Logged in as <b>someone-else</b>", "names jkjamies as the owner",
+		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "kept as it is unless you enter one",
+		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Stop taking its issues", "Jira KW",
+		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the setup page lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `type="password" value`) || strings.Contains(body, "refresh") {
+		t.Error("the setup page echoes a token, or refreshes itself and loses what is typed")
+	}
+	// Without launchd, nothing would start it again: no restart offered.
+	f.withSetup(s, false)
+	s.state.Restart = false
+	if body := f.get(t, "/"+testKey+"/setup").Body.String(); strings.Contains(body, "/setup/restart") {
+		t.Error("a restart is offered where nothing would start the orchestrator again")
+	}
+	if w := f.post(t, "/"+testKey+"/setup/restart", nil, nil); w.Code != http.StatusConflict || s.restarts != 0 {
+		t.Errorf("POST restart without launchd = %d, %d restarts", w.Code, s.restarts)
+	}
+	// And the work page leads to setup.
+	if !strings.Contains(f.get(t, "/"+testKey+"/").Body.String(), `href="/`+testKey+`/setup"`) {
+		t.Error("the work page doesn't lead to setup")
+	}
+}
+
+func TestALoginShowsItsCodeAndFollowsItself(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{}
+	f.withSetup(s, false)
+	w := f.post(t, "/"+testKey+"/setup/login", nil, nil)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/"+testKey+"/setup/login" || s.started != 1 {
+		t.Fatalf("POST login = %d, %q, started %d", w.Code, w.Header().Get("Location"), s.started)
+	}
+	s.login = LoginState{Status: "waiting", Code: "WDJB-MJHT", URL: "https://github.com/login/device", Expires: now.Add(15 * time.Minute)}
+	body := f.get(t, "/"+testKey+"/setup/login").Body.String()
+	for _, want := range []string{"WDJB-MJHT", `href="https://github.com/login/device" rel="noreferrer noopener"`, `<meta http-equiv="refresh" content="3">`, "Enter only a code this page shows you"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a login under way lacks %q:\n%s", want, body)
+		}
+	}
+	s.login = LoginState{Status: "done", Login: "jkjamies"}
+	if body := f.get(t, "/"+testKey+"/setup/login").Body.String(); !strings.Contains(body, "Logged in as <b>jkjamies</b>") || strings.Contains(body, "refresh") {
+		t.Errorf("a finished login:\n%s", body)
+	}
+	s.login = LoginState{Status: "failed", Problem: "<i>expired</i>"}
+	if body := f.get(t, "/"+testKey+"/setup/login").Body.String(); !strings.Contains(body, "&lt;i&gt;expired&lt;/i&gt;") || !strings.Contains(body, "Start again") {
+		t.Errorf("a failed login:\n%s", body)
+	}
+	// A login GitHub won't start is said.
+	s.err = errors.New("GitHub didn't start a login: 503")
+	if w := f.post(t, "/"+testKey+"/setup/login", nil, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "503") {
+		t.Errorf("a login that didn't start = %d:\n%s", w.Code, w.Body)
+	}
+}
+
+func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{checks: []Check{{Status: "fail", Name: "agy", Detail: "not on PATH", Fix: "install <it>"}}}
+	f.withSetup(s, true)
+	form := url.Values{"site": {"https://acme.atlassian.net"}, "email": {"me@acme.com"}, "token": {"secret"}, "projects": {"KW=kodalitywasm"}, "do": {"save"}}
+	if w := f.post(t, "/"+testKey+"/setup/jira", form, nil); w.Code != http.StatusOK || len(s.jira) != 1 || !s.saved[0] || s.jira[0].Token != "secret" {
+		t.Fatalf("POST jira = %d, %+v %v", w.Code, s.jira, s.saved)
+	}
+	form.Set("do", "test")
+	if f.post(t, "/"+testKey+"/setup/jira", form, nil); s.saved[1] {
+		t.Error("a test saved")
+	}
+	if w := f.post(t, "/"+testKey+"/setup/tickets", url.Values{"repo": {"kodalitywasm"}, "on": {"1"}}, nil); w.Code != http.StatusOK || s.tickets[0] != "kodalitywasm+" {
+		t.Errorf("POST tickets = %d, %q", w.Code, s.tickets)
+	}
+	if w := f.post(t, "/"+testKey+"/setup/notify", nil, nil); w.Code != http.StatusOK || s.notified != 1 {
+		t.Errorf("POST notify = %d, %d", w.Code, s.notified)
+	}
+	w := f.post(t, "/"+testKey+"/setup/doctor", nil, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "install &lt;it&gt;") || !strings.Contains(w.Body.String(), `class="state fail"`) {
+		t.Errorf("POST doctor = %d:\n%s", w.Code, w.Body)
+	}
+	if w := f.post(t, "/"+testKey+"/setup/restart", nil, nil); w.Code != http.StatusOK || s.restarts != 1 {
+		t.Errorf("POST restart = %d, %d", w.Code, s.restarts)
+	}
+	// A done setup action leads back to setup; a refused one stays put.
+	w = f.post(t, "/"+testKey+"/setup/notify", nil, nil)
+	if !strings.Contains(w.Body.String(), `content="2;url=/`+testKey+`/setup"`) {
+		t.Errorf("a done setup action doesn't lead back to setup:\n%s", w.Body)
+	}
+	s.err = errors.New("Jira didn't take them: 401")
+	if w := f.post(t, "/"+testKey+"/setup/jira", form, nil); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "secret") {
+		t.Errorf("a refused Jira = %d, and it must never show the token:\n%s", w.Code, w.Body)
+	}
+	// The guards hold here as everywhere.
+	before := s.notified
+	for name, headers := range map[string]map[string]string{"another origin": {"Origin": "https://evil.example"}, "a cross-site request": {"Sec-Fetch-Site": "cross-site"}} {
+		if w := f.post(t, "/"+testKey+"/setup/notify", nil, headers); w.Code != http.StatusForbidden {
+			t.Errorf("POST notify from %s = %d", name, w.Code)
+		}
+	}
+	for _, path := range []string{"login", "jira", "tickets", "notify", "doctor", "restart"} {
+		if w := f.get(t, "/"+testKey+"/setup/"+path); path != "login" && w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("GET setup/%s = %d", path, w.Code)
+		}
+	}
+	if w := f.post(t, "/"+testKey+"/setup/jira", url.Values{"token": {strings.Repeat("x", 20000)}}, nil); w.Code != http.StatusBadRequest {
+		t.Errorf("a big setup form = %d", w.Code)
+	}
+	if w := f.post(t, "/nope/setup/notify", nil, nil); w.Code != http.StatusNotFound || s.notified != before {
+		t.Errorf("POST without the key = %d", w.Code)
+	}
+}
+
+func TestTheAppsRepositoriesShowWhatNamesThem(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{repos: []Installed{
+		{FullName: "jkjamies/KodalityWasm", Config: "kodalitywasm", Private: true},
+		{FullName: "jkjamies/<script>", Starter: `{"name": "</pre><script>x</script>"}`},
+	}}
+	f.withSetup(s, false)
+	body := f.get(t, "/"+testKey+"/setup/repos").Body.String()
+	if !strings.Contains(body, "Its repo config is <b>kodalitywasm</b>") || !strings.Contains(body, "&lt;/pre&gt;&lt;script&gt;") || strings.Contains(body, "<script>") {
+		t.Errorf("the App's repositories:\n%s", body)
+	}
+	s.err = errors.New("GitHub, as you: no login")
+	if body := f.get(t, "/"+testKey+"/setup/repos").Body.String(); !strings.Contains(body, "no login") {
+		t.Errorf("a failed listing says nothing:\n%s", body)
+	}
+}
+
+func TestAPageWithoutSetupHasNone(t *testing.T) {
+	f := newFixture()
+	if w := f.get(t, "/"+testKey+"/setup"); w.Code != http.StatusNotFound {
+		t.Errorf("GET setup without one = %d", w.Code)
+	}
+	if strings.Contains(f.get(t, "/"+testKey+"/").Body.String(), "/setup") {
+		t.Error("the work page leads to a setup that isn't there")
+	}
+}

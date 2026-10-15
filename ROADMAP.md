@@ -75,26 +75,27 @@ updates this file.
 
   Built on #21. That it runs under real launchd is for the owner's Mac, as
   is the CodeRabbit CLI review.
+- **Easy setup, its setup half on the page:** #23.
+  - GitHub sign-in through the device flow, the code shown on the page.
+  - Jira's site, email, API token and projects, tested on Jira before
+    anything is saved; the token to its file, mode 600, and never shown
+    back.
+  - Each repo config's checks and reviewers, and which repos' issues are
+    tickets; the repositories the App is installed on, with a first config
+    for each one no config names.
+  - A test notification, and every check `doctor` makes, with how to fix
+    each.
+  - Saving keeps every other setting, and refuses a config `serve` wouldn't
+    take. Under launchd, Restart makes it take effect.
+
+  Built on #22. The CodeRabbit CLI review is still to run, on the owner's
+  Mac.
 
 ## Next
 
-- **Easy setup for an enterprise Mac, the setup half of the page,** the
-  owner's idea, on the page `start` opens:
-  - GitHub sign-in through the device flow, the code shown on the page;
-  - Jira's site, email and API token, with a connection test;
-  - the repos from those the App is installed on, with their checks and
-    reviewers;
-  - a test notification, so macOS asks its permission before a notice that
-    matters (live, the first one was lost while macOS registered its
-    sender);
-  - every check `doctor` makes, with how to fix each.
-
-  `doctor` and `init` are the engine underneath, and stay commands for
-  scripts. The page keeps no database: it reads and writes the configs, the
-  login, the token files and the task table in `~/.agy-sdlc`. Scoped Jira
-  tokens, and a "picked up" comment on the ticket, come with it, and
-  `start` runs the worker too where it is a user of its own, once that user
-  exists.
+- **The rest of easy setup:** scoped Jira tokens, a "picked up" comment on
+  the ticket, and `start` running the worker too where it is a user of its
+  own, once that user exists.
 - **A copy of each repo kept between runs, for faster starts.** Every run
   clones afresh, which takes seconds for KodalityWasm but longer for a
   large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,

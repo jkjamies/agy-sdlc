@@ -2,6 +2,16 @@
 
 ## 2026-10-15
 
+* **Update**: [page](/modules/page.md), with setup: the GitHub login through
+  the device flow, Jira tested before it is saved, which repos' issues are
+  tickets, the App's repositories with a first config for each one without,
+  a test notification, every `doctor` check, and a restart under launchd so
+  what is saved takes effect. Saving keeps every other setting and refuses
+  a config `serve` wouldn't take. Also [launchd](/modules/launchd.md), for
+  the restart, [orchestrate](/workflows/orchestrate.md),
+  [Machine setup](/tooling/machine-setup.md) and
+  [Security](/standards/security.md). *Why:* the owner asked for setup on
+  the page, not in files.
 * **Creation**: [page](/modules/page.md), the orchestrator's page on this
   machine, and [launchd](/modules/launchd.md), which keeps the orchestrator
   running on a Mac.

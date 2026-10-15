@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
 ---
 
 # Security
@@ -161,6 +161,12 @@ work, so it is guarded like a credential ([page](/modules/page.md)):
   user: `osascript` reads it on standard input;
 - what a ticket, a model or the agent wrote is escaped, with characters
   that could reorder it on screen dropped, and only `https` links are made.
+
+Its setup can log in to GitHub, save Jira's token and change the
+orchestrator config, so the same guards cover it. A Jira token posted
+there travels over loopback alone, is saved with mode 600 only once Jira
+has taken it, and is never shown back. A config change serve wouldn't take
+is refused, with the file as it was.
 
 What it doesn't stop: anyone who has the link and can reach this machine's
 loopback, such as another user of the Mac shown it, or code running as the

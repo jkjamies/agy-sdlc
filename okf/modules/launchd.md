@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/launchd
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
 ---
 
 # launchd
@@ -52,6 +52,11 @@ commands that load and unload it. It only writes and names; the caller,
   otherwise, which `start` won't fight. It writes the job, loads it with
   `launchctl bootstrap gui/<uid>`, waits up to 30 seconds for the page to
   answer, and opens it.
+- **Restart,** on the page's setup, ends `serve` with exit code 75, which
+  launchd starts again: at once when it has run a minute, or a minute
+  after it started. `serve` knows it runs under launchd by
+  `XPC_SERVICE_NAME`, which launchd sets to the job's label; elsewhere the
+  page offers no restart.
 - **`stop`** unloads the job with `launchctl bootout gui/<uid>/<label>`,
   removes its file, so it doesn't start at the next login, and waits for
   the lock to be let go.

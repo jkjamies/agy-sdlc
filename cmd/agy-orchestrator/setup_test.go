@@ -1,0 +1,364 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/notify"
+	"github.com/jkjamies/agy-sdlc/internal/page"
+)
+
+// setupEnv is sharedEnv with an App config whose GitHub is api, an
+// orchestrator config taking demo's issues, and a second repo config, other.
+func setupEnv(t *testing.T, api string) (*env, *setup) {
+	t.Helper()
+	e, root := sharedEnv(t)
+	app := map[string]any{"client_id": "Iv1.test", "owner": "jkjamies", "login": filepath.Join(root, "login.json")}
+	if api != "" {
+		app["api"], app["web"] = api, api
+	}
+	b, _ := json.Marshal(app)
+	if err := os.WriteFile(e.appPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}], "every": "5m", "approval": {"required": false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := `{"name": "other", "clone_url": "git@github.com:jkjamies/Other.git", "base_branch": "main",
+		"checks": [{"name": "test", "command": ["go", "test", "./..."]}], "blocking_severities": ["critical"], "reviewers": ["octocat"]}`
+	if err := os.WriteFile(filepath.Join(e.configDir, "other.json"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return e, &setup{e: e, base: context.Background()}
+}
+
+func saveLogin(t *testing.T, e *env, login string) {
+	t.Helper()
+	ac, err := e.appConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = githubauth.Store{Path: ac.Login}.Save(githubauth.Tokens{Login: login, ID: 1, Access: "ghu_test",
+		AccessExpires: time.Now().Add(8 * time.Hour), Refresh: "ghr_test", RefreshExpires: time.Now().Add(180 * 24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readConfig(t *testing.T, e *env) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(e.orchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestSetupStateIsReadFromTheFiles(t *testing.T) {
+	e, s := setupEnv(t, "")
+	if st := s.State(); st.GitHub.Login != "" || st.GitHub.Owner != "jkjamies" || st.GitHub.Problem != "" {
+		t.Fatalf("before a login, GitHub = %+v", st.GitHub)
+	}
+	saveLogin(t, e, "jkjamies")
+	st := s.State()
+	if st.GitHub.Login != "jkjamies" || st.GitHub.Renews.IsZero() || st.GitHub.Lasts.IsZero() {
+		t.Errorf("GitHub = %+v", st.GitHub)
+	}
+	if len(st.Repos) != 2 || st.Repos[0].Name != "demo" || !st.Repos[0].Tickets || st.Repos[1].Name != "other" || st.Repos[1].Tickets {
+		t.Fatalf("repos = %+v", st.Repos)
+	}
+	if o := st.Repos[1]; o.Checks[0] != "test: go test ./..." || o.Reviewers[0] != "octocat" || o.Base != "main" {
+		t.Errorf("other = %+v", o)
+	}
+	if st.Notify || st.Restart || st.Problem != "" {
+		t.Errorf("state = %+v", st)
+	}
+}
+
+// jiraServer plays Jira's myself, for one token.
+func jiraServer(t *testing.T) *httptest.Server {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u, p, ok := r.BasicAuth(); !ok || u != "me@acme.com" || p != "good-token" || r.URL.Path != "/rest/api/3/myself" {
+			http.Error(w, `{"errorMessages":["no"]}`, http.StatusUnauthorized)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"accountId": "a1", "displayName": "Ada"})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestJiraIsTestedThenSavedWithTheRestOfTheConfigKept(t *testing.T) {
+	e, s := setupEnv(t, "")
+	srv := jiraServer(t)
+	s.jiraHTTP = srv.Client()
+	form := func(token, projects string) page.JiraForm {
+		return page.JiraForm{Site: srv.URL, Email: "me@acme.com", Token: token, Projects: projects}
+	}
+	ctx := context.Background()
+	before, _ := os.ReadFile(e.orchPath)
+	for name, f := range map[string]page.JiraForm{
+		"a site over http":     {Site: "http://acme.atlassian.net", Email: "me@acme.com", Token: "good-token", Projects: "KW=demo"},
+		"a site with a path":   {Site: srv.URL + "/x", Email: "me@acme.com", Token: "good-token", Projects: "KW=demo"},
+		"no email":             {Site: srv.URL, Email: "me", Token: "good-token", Projects: "KW=demo"},
+		"a project to nowhere": {Site: srv.URL, Email: "me@acme.com", Token: "good-token", Projects: "KW=missing"},
+		"a bad project key":    {Site: srv.URL, Email: "me@acme.com", Token: "good-token", Projects: "k w=demo"},
+		"no project":           {Site: srv.URL, Email: "me@acme.com", Token: "good-token", Projects: ""},
+		"no token to keep":     {Site: srv.URL, Email: "me@acme.com", Token: "", Projects: "KW=demo"},
+		"a token Jira refuses": {Site: srv.URL, Email: "me@acme.com", Token: "bad-token", Projects: "KW=demo"},
+	} {
+		if _, err := s.Jira(ctx, f, true); err == nil {
+			t.Errorf("Jira with %s was taken", name)
+		}
+	}
+	if after, _ := os.ReadFile(e.orchPath); string(after) != string(before) {
+		t.Fatal("a refused Jira changed the config")
+	}
+	// A test alone saves nothing.
+	said, err := s.Jira(ctx, (form("good-token", "kw=demo")), false)
+	if err != nil || !strings.Contains(said, "Ada") {
+		t.Fatalf("test = %q, %v", said, err)
+	}
+	if after, _ := os.ReadFile(e.orchPath); string(after) != string(before) {
+		t.Fatal("a test changed the config")
+	}
+	token := filepath.Join(os.Getenv("HOME"), ".agy-sdlc", "secrets", "jira-token")
+	if _, err := os.Stat(token); !os.IsNotExist(err) {
+		t.Fatal("a test saved the token")
+	}
+	if said, err := s.Jira(ctx, (form("good-token", "KW=demo\nOT = other")), true); err != nil || !strings.Contains(said, "Saved") {
+		t.Fatalf("save = %q, %v", said, err)
+	}
+	if info, err := os.Stat(token); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the token file = %v, %v; want mode 600", info, err)
+	}
+	m := readConfig(t, e)
+	jira := m["jira"].(map[string]any)
+	if jira["base_url"] != srv.URL || jira["email"] != "me@acme.com" || jira["token_file"] != defaultJiraToken {
+		t.Errorf("jira = %v", jira)
+	}
+	if p := jira["projects"].(map[string]any); p["KW"] != "demo" || p["OT"] != "other" {
+		t.Errorf("projects = %v", p)
+	}
+	if m["every"] != "5m" || m["approval"] == nil || m["github"] == nil {
+		t.Errorf("the rest of the config wasn't kept: %v", m)
+	}
+	if info, _ := os.Stat(e.orchPath); info.Mode().Perm() != 0o600 {
+		t.Errorf("the config is mode %v", info.Mode().Perm())
+	}
+	// With no token entered, the one saved is kept, and tested.
+	if _, err := s.Jira(ctx, (form("", "KW=other")), true); err != nil {
+		t.Fatalf("a save keeping the token: %v", err)
+	}
+	if b, _ := os.ReadFile(token); strings.TrimSpace(string(b)) != "good-token" {
+		t.Error("a save with no token entered changed the token")
+	}
+	if st := s.State(); !st.Jira.HasToken || st.Jira.Projects != "KW=other" || st.Jira.Site != srv.URL {
+		t.Errorf("Jira's state after the save = %+v", st.Jira)
+	}
+}
+
+func TestTicketsTurnARepoIssuesOnAndOff(t *testing.T) {
+	e, s := setupEnv(t, "")
+	if _, err := s.Tickets("other", true); err != nil {
+		t.Fatal(err)
+	}
+	m := readConfig(t, e)
+	if g := m["github"].([]any); len(g) != 2 || m["every"] != "5m" {
+		t.Fatalf("after taking other's issues, the config = %v", m)
+	}
+	if _, err := s.Tickets("other", false); err != nil {
+		t.Fatal(err)
+	}
+	if g := readConfig(t, e)["github"].([]any); len(g) != 1 {
+		t.Fatalf("after stopping, github = %v", g)
+	}
+	// The last source can't go: serve wouldn't start without one.
+	before, _ := os.ReadFile(e.orchPath)
+	if _, err := s.Tickets("demo", false); err == nil || !strings.Contains(err.Error(), "no ticket sources") {
+		t.Fatalf("removing the last source = %v", err)
+	}
+	if after, _ := os.ReadFile(e.orchPath); string(after) != string(before) {
+		t.Fatal("a refused change was saved")
+	}
+	if _, err := s.Tickets("missing", true); err == nil {
+		t.Fatal("a repo with no config was taken")
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(e.orchPath)); len(entries) == 0 {
+		t.Fatal("the config's folder is empty")
+	} else {
+		for _, en := range entries {
+			if strings.HasPrefix(en.Name(), ".tmp-") {
+				t.Errorf("a temporary file was left: %s", en.Name())
+			}
+		}
+	}
+}
+
+func TestALoginOnThePageIsSavedWhereLoginSavesIt(t *testing.T) {
+	srv := loginServer(t)
+	e, s := setupEnv(t, srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.base = ctx
+	if st := s.Login(); st.Status != "none" {
+		t.Fatalf("before a login, Login() = %+v", st)
+	}
+	if err := s.StartLogin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Login(); st.Status != "waiting" || st.Code != "WDJB-MJHT" || st.URL != "https://github.com/login/device" {
+		t.Fatalf("a login under way = %+v", st)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.Login().Status == "waiting" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st := s.Login(); st.Status != "done" || st.Login != "jkjamies" {
+		t.Fatalf("the login ended as %+v", st)
+	}
+	ac, _ := e.appConfig()
+	if info, err := os.Stat(ac.Login); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the login file = %v, %v", info, err)
+	}
+	if st := s.State(); st.GitHub.Login != "jkjamies" {
+		t.Errorf("after the login, GitHub = %+v", st.GitHub)
+	}
+}
+
+func TestANewLoginTakesTheOldOnesPlace(t *testing.T) {
+	// GitHub that never sees the code entered, so a login waits until
+	// replaced.
+	var mu sync.Mutex
+	codes := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login/device/code":
+			mu.Lock()
+			codes++
+			n := codes
+			mu.Unlock()
+			json.NewEncoder(w).Encode(map[string]any{"device_code": "dev", "user_code": []string{"", "AAAA-1111", "BBBB-2222"}[n],
+				"verification_uri": "https://github.com/login/device", "expires_in": 900, "interval": 1})
+		default:
+			json.NewEncoder(w).Encode(map[string]any{"error": "authorization_pending"})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	_, s := setupEnv(t, srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.base = ctx
+	if err := s.StartLogin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartLogin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if st := s.Login(); st.Status != "waiting" || st.Code != "BBBB-2222" {
+		t.Fatalf("after a second login, Login() = %+v; want the second, still waiting", st)
+	}
+	// serve stopping ends the login under way.
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Login().Status == "waiting" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := s.Login(); st.Status != "failed" {
+		t.Errorf("a login whose serve stopped = %+v", st)
+	}
+}
+
+func TestTheAppsRepositoriesAreMatchedToTheirConfigs(t *testing.T) {
+	var api *httptest.Server
+	api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer ghu_test" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/user/installations":
+			json.NewEncoder(w).Encode(map[string]any{"installations": []map[string]any{{"id": 7}}})
+		case "/user/installations/7/repositories":
+			json.NewEncoder(w).Encode(map[string]any{"repositories": []map[string]any{
+				{"full_name": "jkjamies/Other", "ssh_url": "git@github.com:jkjamies/Other.git", "default_branch": "main", "private": true},
+				{"full_name": "jkjamies/New.Thing", "ssh_url": "git@github.com:jkjamies/New.Thing.git", "default_branch": "trunk"},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(api.Close)
+	e, s := setupEnv(t, api.URL)
+	saveLogin(t, e, "jkjamies")
+	repos, err := s.Installed(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repos) != 2 || repos[0].FullName != "jkjamies/New.Thing" || repos[1].Config != "other" || !repos[1].Private {
+		t.Fatalf("repos = %+v", repos)
+	}
+	var first map[string]any
+	if err := json.Unmarshal([]byte(repos[0].Starter), &first); err != nil {
+		t.Fatalf("the starter isn't JSON: %v\n%s", err, repos[0].Starter)
+	}
+	if first["name"] != "new.thing" || first["clone_url"] != "git@github.com:jkjamies/New.Thing.git" || first["base_branch"] != "trunk" {
+		t.Errorf("the starter = %v", first)
+	}
+	// Someone else's login is no way to list the owner's.
+	saveLogin(t, e, "someone-else")
+	if _, err := s.Installed(context.Background()); err == nil {
+		t.Error("the App's repositories were listed with another's login")
+	}
+}
+
+func TestATestNotificationGoesAsTheOrchestratorsDo(t *testing.T) {
+	_, s := setupEnv(t, "")
+	if _, err := s.Notify(context.Background()); err == nil {
+		t.Fatal("a notification went with notifications off")
+	}
+	var got notify.Notice
+	s.notifier = func(_ context.Context, n notify.Notice) error { got = n; return nil }
+	if said, err := s.Notify(context.Background()); err != nil || !strings.Contains(said, "Sent") || got.Message == "" {
+		t.Fatalf("Notify() = %q, %v, %+v", said, err, got)
+	}
+	s.notifier = func(context.Context, notify.Notice) error { return errors.New("osascript failed") }
+	if _, err := s.Notify(context.Background()); err == nil || !strings.Contains(err.Error(), "osascript") {
+		t.Fatalf("a failed notification = %v", err)
+	}
+}
+
+func TestDoctorAndRestartOnThePage(t *testing.T) {
+	_, s := setupEnv(t, "")
+	checks := s.Doctor(context.Background())
+	found := false
+	for _, c := range checks {
+		found = found || c.Name == "orchestrator config"
+	}
+	if !found {
+		t.Fatalf("the page's checks leave out the config: %+v", checks)
+	}
+	if p := s.page(); p.Restart != nil {
+		t.Fatal("a restart is offered with nothing to start the orchestrator again")
+	}
+	restarted := 0
+	s.restart = func() { restarted++ }
+	if _, err := s.page().Restart(); err != nil || restarted != 1 {
+		t.Fatalf("restart = %v, %d", err, restarted)
+	}
+}

@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
 ---
 
 # Machine setup
@@ -272,6 +272,12 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   `~/.agy-sdlc/orchestrator/page.key` and starting again changes it.
 - **Elsewhere,** run `agy-orchestrator serve --page 127.0.0.1:8249` under
   what keeps services running there, and `page --print` gives the link.
+- **Setup on the page:** once `init` has written the first configs and
+  `start` runs, the page's **Setup** logs in to GitHub, sets up Jira after
+  testing its token, chooses which repos' issues are tickets, lists the
+  repositories the App is installed on with a first config for each one
+  without, sends a test notification, and runs every `doctor` check. Under
+  launchd, its **Restart** makes what was saved take effect.
 
 ## Users and directories
 

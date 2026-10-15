@@ -48,6 +48,7 @@ import (
 	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/intake"
@@ -562,18 +563,26 @@ func serveCmd(args []string) (int, error) {
 	}
 	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
 	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}}
+	signals, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
+	defer stop()
+	ctx, end := context.WithCancelCause(signals)
+	defer end(nil)
 	var between chan func() bool
 	if *pageAddr != "" {
 		between = make(chan func() bool, 16)
-		stopPage, err := e.startPage(*pageAddr, o, q, status, between)
+		home, _ := os.UserHomeDir()
+		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), base: ctx, notifier: c.notifier()}
+		// Under launchd, which starts it again, the page can restart it.
+		if os.Getenv("XPC_SERVICE_NAME") == jobLabel {
+			s.restart = func() { end(errRestart) }
+		}
+		stopPage, err := e.startPage(*pageAddr, o, q, status, between, s.page())
 		if err != nil {
 			return 1, err
 		}
 		defer stopPage()
 		fmt.Fprintln(os.Stderr, "the page is up; agy-orchestrator page opens it")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
-	defer stop()
 	err = serveLoop(ctx, status.pass(q, o.Tick), interval, c.Webhooks, runTasks, between, func(addr string) {
 		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
 	}, func(err error) {
@@ -583,8 +592,19 @@ func serveCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if errors.Is(context.Cause(ctx), errRestart) {
+		fmt.Fprintln(os.Stderr, "restarting, at the page's word")
+		return restartCode, nil
+	}
 	return 0, nil
 }
+
+// errRestart ends serve for launchd to start it again, which an exit code
+// other than 0 has it do.
+var errRestart = errors.New("restart")
+
+// restartCode is serve's exit code for a restart: EX_TEMPFAIL.
+const restartCode = 75
 
 // serveLoop runs passes until ctx is done: every interval, and sooner on a
 // signed event when the config has webhooks.

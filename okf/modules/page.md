@@ -1,13 +1,13 @@
 ---
 type: Platform-Package
 title: page
-description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, how only this machine and only its link open it, and why an action waits for the pass running.
+description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, setup, how only this machine and only its link open it, and why an action waits for the pass running.
 tags: [page, status, actions, local, security]
 resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
 ---
 
 # page
@@ -51,6 +51,36 @@ says the action applies when the pass ends, and the page shows it then.
 What the orchestrator refuses, such as a retry of a published record, the
 page says, and changes nothing. A record's history says its approval was
 the owner's, on this machine.
+
+## Setup
+
+The setup page, `/<key>/setup`, reads and writes what the commands do:
+the configs, the login and the token files in `~/.agy-sdlc`. It keeps
+nothing of its own but a GitHub login under way.
+
+| Part | What it shows | What it does |
+|---|---|---|
+| GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved |
+| Jira | the site, email and projects, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does; **Test and save** saves only what Jira takes: the token to its file, mode 600, and the rest to the orchestrator config. A token left blank keeps the one saved |
+| Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work | takes a repo's issues as tickets, or stops |
+| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs |
+| Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters |
+| Checks | | every check `doctor` makes, with how to fix what fails |
+| Restart | | under launchd alone, stops the orchestrator for launchd to start again, so what was saved takes effect |
+
+- **Saving changes the config the way the owner would,** key by key: every
+  other setting is kept, and a result `serve` wouldn't take, such as one
+  with no ticket source left, is refused with the file left as it was.
+- **What is saved takes effect when the orchestrator starts again,** as an
+  edit by hand does, but for the login, which the next pass reads. Under
+  launchd the page restarts it: `serve` exits 75, which launchd starts
+  again ([launchd](/modules/launchd.md)). A task running then stops, and
+  starts over after. Elsewhere the page says to start it again.
+- **A Jira token is never shown back:** the form's token field is empty
+  each time, and an answer that quotes Jira's refusal holds no token.
+- **The code a login shows comes with the warning `login` gives:** enter
+  only a code this page shows you, since whoever gets you to enter theirs
+  gets your access.
 
 ## Only this machine, and only its link
 
