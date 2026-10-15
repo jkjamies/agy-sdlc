@@ -160,3 +160,13 @@ func TestReviewersAreLoginsOrTeamsAndNeverTheOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestEachProtectedPathIsListedOnce(t *testing.T) {
+	// A repo may list a path the framework always protects, or one of its
+	// instruction files.
+	c := Config{ProtectedPaths: []string{".github/", ".CodeRabbit.yaml", "CLAUDE.md"}, InstructionFiles: []string{"CLAUDE.md", "AGENTS.md"}}
+	want := []string{".github/", ".CodeRabbit.yaml", "CLAUDE.md", "AGENTS.md", ".coderabbit.yml"}
+	if got := c.AllProtected(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("AllProtected() = %v, want %v", got, want)
+	}
+}

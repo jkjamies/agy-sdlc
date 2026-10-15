@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:12:00Z }
 ---
 
 # Security
@@ -212,12 +212,26 @@ finds is never printed or logged.
   paths and refuses symlinks and submodules.
 - **The framework never merges or approves**, and never touches branch
   protection or required checks.
-- **Only the owner's and CodeRabbit's threads count.** A bot can't reopen a
-  thread the agent answered, so CodeRabbit's acknowledgement of a fix can't buy
-  another round. Rounds are capped, and repeated failures and disagreements go
-  to a person ([resolve](/workflows/resolve.md)).
-- **Agents reply only "Fixed in <sha>".** CodeRabbit learns from replies in
-  its threads, and people teach it, not agents.
+- **Only the owner's and CodeRabbit's threads count by themselves.** Anyone
+  else's starts nothing until the owner backs it: a 👍 or ❤️ on it, or a
+  reply in it. For a teammate in the repo config, a reply from CodeRabbit
+  backs it too. A bot can't reopen a thread the agent answered, so
+  CodeRabbit's acknowledgement of a fix can't buy another round. Rounds are
+  capped, and repeated failures go to a person
+  ([resolve](/workflows/resolve.md)).
+- **The agent says what it did, quoted.** It answers every thread by its
+  verdict: the fix and its commit, its reason for a thread it judged
+  mistaken, or its question for the owner. Its words go out as code, so
+  mentions and links in them do nothing, and anything that looks like a
+  credential is withheld. It resolves a thread only when a bot started it
+  and the fix was pushed ([publish](/workflows/publish.md)).
+- **Its replies can't instruct its later rounds.** A round reads only what
+  reviewers wrote after the agent's last reply in each thread.
+- **CodeRabbit can learn from the agent's replies.** It can turn replies in
+  its threads into learnings, credited to the owner whose account posted
+  them, and for a private repository applied across the organization. The
+  owner governs that in CodeRabbit: an approval delay holds every new
+  learning for an admin, whoever's reply prompted it.
 
 ## What remains
 

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T16:47:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:12:00Z }
 ---
 
 # task
@@ -74,7 +74,7 @@ A resolve task adds `pr`, which only resolve tasks may have:
 | `head_ref` | its branch, where the fix is pushed |
 | `head_sha` | the full commit its threads were read at; the fix builds on it, and is pushed only while the branch is still there |
 | `round` | the fix round's number over the pull request's life, used in the `Agy-Round` trailer |
-| `threads` | one entry per thread: `id` (`T1`…, what the agent answers by), `node_id`, `comment_id` (the comment that started it, which replies go through), `path`, `line`, and `asks`, the reviewers' comments, each with `author` and `body` |
+| `threads` | one entry per thread: `id` (`T1`…, what the agent answers by), `node_id`, `comment_id` (the comment that started it, which replies go through), `path`, `line`, `by_bot` (a bot started it, so a fix resolves it), `endorsed` (how the owner or CodeRabbit backed a thread someone else started), and `asks`, the reviewers' comments, each with `author`, `role` (`owner`, `review bot`, `teammate` or `other`) and `body` |
 
 Validation rejects a resolve task without threads, with a short SHA, or with
 a thread that has no comment ID or nothing asked.
@@ -91,5 +91,5 @@ a thread that has no comment ID or nothing asked.
 | `files_changed`, `patch` | the files in the patch, and its file name in the output directory |
 | `rounds` | per round: the conversation ID, the agent's status and outcome, denied tools, changed files, each check with its log, the review summary, the verdict, seconds and tokens |
 | `reviews_used`, `total_tokens` | what the task cost |
-| `threads` | for a resolve task, each thread's `id`, `comment_id`, `fixed` and the agent's `note` |
+| `threads` | for a resolve task, each thread's `id`, `comment_id`, `verdict` (`fixed`, `invalid` or `needs_person`), `fixed` (the verdict is `fixed`, for readers of results from before verdicts) and the agent's `note`: what it changed, why the thread is mistaken, or what a person must decide |
 | `started_at`, `finished_at` | timing |

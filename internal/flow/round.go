@@ -96,7 +96,8 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	}
 	policy := resolve.Policy{
 		AgentMarker: publish.AgentMarker, Reviewers: append([]string{ac.Owner}, ac.ReviewBots...), FollowUps: []string{ac.Owner},
-		Owner: ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
+		Teammates: teammates(cfg, ac.Owner),
+		Owner:     ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
@@ -177,7 +178,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return handOff(d.Reason)
 	}
 
-	t := resolveTask(cfg, pr, d)
+	t := resolveTask(ac, cfg, pr, d)
 	t.Issued = now
 	if err := t.Validate(); err != nil {
 		return p, fmt.Errorf("resolve task: %w", err)
@@ -358,7 +359,46 @@ func countFailure(path, out string, t task.Task) (attempts, error) {
 // numbered by the round's place in the pull request's life, so a later round
 // never reuses an earlier round's directories. Threads get short IDs the
 // agent can answer by.
-func resolveTask(cfg repoconfig.Config, pr resolve.PR, d resolve.Decision) task.Task {
+// teammates are the repo config's reviewers who are people, not teams,
+// other than the owner: a thread one of them starts counts once the owner
+// or CodeRabbit backs it.
+func teammates(cfg repoconfig.Config, owner string) []string {
+	var out []string
+	for _, r := range cfg.ReviewersBut(owner) {
+		if !strings.Contains(r, "/") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// roleOf is the role an asker has on the pull request, which the agent
+// weighs their word by.
+func roleOf(c resolve.Comment, owner string, bots, mates []string) string {
+	login := strings.TrimSuffix(c.Author, "[bot]")
+	has := func(list []string) bool {
+		for _, l := range list {
+			if strings.EqualFold(strings.TrimSuffix(l, "[bot]"), login) {
+				return true
+			}
+		}
+		return false
+	}
+	// A person can't pass for a bot, nor a bot for a person, whatever the
+	// login says.
+	bot := c.AuthorType == "Bot"
+	switch {
+	case !bot && strings.EqualFold(login, owner):
+		return task.RoleOwner
+	case bot && has(bots):
+		return task.RoleReviewBot
+	case !bot && has(mates):
+		return task.RoleTeammate
+	}
+	return task.RoleOther
+}
+
+func resolveTask(ac app.Config, cfg repoconfig.Config, pr resolve.PR, d resolve.Decision) task.Task {
 	t := task.Task{
 		ID:      fmt.Sprintf("%s-pr%d-r%d", cfg.Name, pr.Number, d.Seq),
 		Kind:    task.KindResolve,
@@ -370,10 +410,12 @@ func resolveTask(cfg repoconfig.Config, pr resolve.PR, d resolve.Decision) task.
 		PR:     &task.PullRequest{Number: pr.Number, HeadRef: pr.HeadRef, HeadSHA: pr.HeadSHA, Round: d.Seq},
 	}
 	t.ApplyDefaults()
+	mates := teammates(cfg, ac.Owner)
 	for i, th := range d.Threads {
-		tt := task.Thread{ID: fmt.Sprintf("T%d", i+1), NodeID: th.ID, CommentID: th.Root().DatabaseID, Path: th.Path, Line: th.Line}
+		tt := task.Thread{ID: fmt.Sprintf("T%d", i+1), NodeID: th.ID, CommentID: th.Root().DatabaseID, Path: th.Path, Line: th.Line,
+			ByBot: th.Root().AuthorType == "Bot", Endorsed: th.Endorsed}
 		for _, c := range th.Pending {
-			tt.Asks = append(tt.Asks, task.Ask{Author: c.Author, Body: c.Body})
+			tt.Asks = append(tt.Asks, task.Ask{Author: c.Author, Role: roleOf(c, ac.Owner, ac.ReviewBots, mates), Body: c.Body})
 		}
 		t.PR.Threads = append(t.PR.Threads, tt)
 	}

@@ -6,7 +6,7 @@ tags: [glossary, vocabulary]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
 ---
 
 # Glossary
@@ -29,7 +29,9 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
 | **Review bots** | Bot reviewers whose threads count too, such as CodeRabbit |
 | **Last word** | Whether the agent answered a thread last. A thread counts until it has, and after that only the owner's follow-up reopens it |
 | **Cap** | The most fix rounds a pull request gets since the owner's last review, 3 by default |
-| **Handoff** | Labeling a pull request `needs-human`, assigning it to the owner and explaining why in a comment. Nothing more runs on it until the owner reviews |
+| **Handoff** | Labeling a pull request `needs-human`, assigning it to the owner and explaining why in a comment. Nothing more runs on it until the owner reviews. A fix round hands off only for a thread that needs the owner's decision, or for a round that needs a person as a whole |
+| **Verdict** | The agent's answer to a review thread: `fixed`, `invalid` (it is sure the thread is mistaken) or `needs_person` (a choice, a doubt, or what it can't do). Each is answered on the thread ([publish](/workflows/publish.md)) |
+| **Backed** | A thread someone other than the owner or CodeRabbit started, once it counts: the owner reacted 👍 or ❤️ to it or replied in it, or, for a teammate, CodeRabbit replied in it ([resolve](/workflows/resolve.md)) |
 | **Lease** | The condition a push carries: the branch must not exist yet, or must still be at the commit the change was made on. A push never overwrites anything |
 | **Adopt** | Accepting a branch that already holds the exact change being pushed, left by an earlier attempt that stopped before recording it |
 | **Shared user** | Running `run` as a user that can read the owner's GitHub login, accepted only on a single-user machine with `--shared-user` |

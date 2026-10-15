@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:53:00Z }
 ---
 
 # resolve
@@ -122,10 +122,19 @@ On the Free plan, CodeRabbit's GitHub app writes only a summary for private
 repositories, with no threads. So the review that can find something to fix
 is the CLI's, before every push; threads on GitHub come with a paid plan.
 
-**Which threads count.** The owner or a review bot (CodeRabbit) started the
-thread, it is unresolved, and the agent doesn't have the last word.
-- Before the agent replies, every comment from those reviewers is something
-  to do.
+**Which threads count.** The thread is unresolved, the agent doesn't have
+the last word, and the thread is one of these:
+- **The owner's or CodeRabbit's.** Their threads always count.
+- **Anyone else's, once it is backed.** Nobody else's comment starts work by
+  itself. A thread counts once the owner reacts to its first comment with
+  👍 or ❤️, or replies in it. Or, for a teammate, one of the repo config's
+  `reviewers`, once CodeRabbit replies in it. Anyone can summon CodeRabbit
+  with `@coderabbitai`, so its reply backs a teammate's thread alone. The
+  task says how each such thread was backed ([run](/workflows/run.md)).
+
+Within those:
+- Before the agent replies, every comment from the owner, a review bot, and
+  the person who started a backed thread is something to do.
 - After it replies, only a follow-up from the owner reopens the thread.
   CodeRabbit acknowledges fixes by default; if that counted, every
   acknowledgement would buy another round.
@@ -139,6 +148,10 @@ thread, it is unresolved, and the agent doesn't have the last word.
   marked replies is the agent's, so it neither restarts the round count nor
   lifts the label.
 - Comments from anyone else are ignored.
+- **Each asker's role goes with the task:** the owner, the review bot, a
+  teammate, or another reviewer. Whose word comes first is the owner's,
+  then CodeRabbit's, then a teammate's, and a matter of taste is the
+  owner's to decide ([run](/workflows/run.md)).
 
 **The cap:** rounds are the commits with an `Agy-Round:` trailer, counted by
 author date, which survives a rebase, unlike the commit date.
@@ -166,7 +179,8 @@ author date, which survives a rebase, unlike the commit date.
     reads, so some could go unseen;
   - a round that fails 3 times;
   - from [publish](/workflows/publish.md), a round that ends `needs_human`,
-    or threads the agent declined;
+    or threads that need the owner's decision. A thread the agent judged
+    mistaken gets its reason, and the work carries on;
   - from the [orchestrator](/workflows/orchestrate.md), fix rounds or review
     steps that keep failing.
 
@@ -183,5 +197,8 @@ From the App config ([app](/modules/app.md)):
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked when a draft goes ready.
 
-The resolver never resolves threads. Reviewers do, which also satisfies
-branch protection that requires resolved conversations.
+Only a thread that a bot such as CodeRabbit started is resolved, by the
+publisher once its fix is pushed ([publish](/workflows/publish.md)). The
+rest stay open for the people who started them, and so does any thread the
+agent judged mistaken or left to the owner. Branch protection that requires
+resolved conversations waits on them.

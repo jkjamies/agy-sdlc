@@ -89,17 +89,23 @@ func ResolveBrief(t task.Task, cfg repoconfig.Config, checkout string, instructi
 	b.WriteString(threads)
 	b.WriteString("\n")
 	rules(&b, cfg)
-	b.WriteString("- Make the change a thread asks for when you agree with it. If you disagree, or it can't be done under these rules, ")
-	b.WriteString("leave that code alone and say why in the thread's note.\n")
-	b.WriteString("- When you finish, answer with the JSON object the schema asks for. List every thread in \"threads\" by its ID, ")
-	b.WriteString("with \"fixed\" true only when your change does what the thread asks. Use outcome \"done\" when you have answered ")
-	b.WriteString("every thread, or \"blocked\" with open_questions when you can't work on them at all.\n")
+	b.WriteString(threadRules)
 	return b.String()
 }
 
+// threadRules say how to answer a resolve task's threads. A verdict decides
+// what publishing does with the thread, so each is spelled out.
+const threadRules = `- Give every thread one verdict, with a note:
+  - "fixed": your change does what the thread asks. The note says in one short sentence what you changed; it is posted as your reply on the thread.
+  - "invalid": the thread is mistaken, and you are sure of it: it asks for something wrong, something already done, or something the code contradicts. Change nothing for it. The note says why, briefly and politely, for the reviewer; it is posted as your reply.
+  - "needs_person": the thread asks for a choice that is the owner's to make, such as between two reasonable options, or a product or design decision; or you aren't sure whether it is right; or it can't be done under these rules. Change nothing for it. The note is the question for the owner; it is posted as your reply.
+- Whose word counts, when comments disagree: the owner's first, then CodeRabbit's, then a teammate's. A matter of taste, such as a name, wording or style, is the owner's to decide: make the change when the owner asked for it, and answer "needs_person" when someone else did and the owner hasn't weighed in.
+- When you finish, answer with the JSON object the schema asks for. List every thread in "threads" by its ID, with its verdict and note. Use outcome "done" when you have answered every thread, even when none needed a change, or "blocked" with open_questions when you can't work on them at all.
+`
+
 // ThreadReminder follows every fix-round prompt in a resolve task, so the
 // final answer covers every thread rather than only the round's work.
-const ThreadReminder = "In your answer, list every thread again with its status now.\n"
+const ThreadReminder = "In your answer, list every thread again with its verdict and note now.\n"
 
 func instructions(b *strings.Builder, files []string) {
 	if len(files) > 0 {
@@ -133,13 +139,32 @@ func threadList(threads []task.Thread) string {
 			fmt.Fprintf(&b, ":%d", th.Line)
 		}
 		b.WriteString("\n")
+		if th.Endorsed != "" {
+			fmt.Fprintf(&b, "  (%s)\n", th.Endorsed)
+		}
 		for _, a := range th.Asks {
 			body := strings.ReplaceAll(strings.TrimSpace(clip(a.Body, maxAsk)), "\n", "\n    ")
-			fmt.Fprintf(&b, "  %s wrote:\n    %s\n", a.Author, body)
+			fmt.Fprintf(&b, "  %s%s wrote:\n    %s\n", a.Author, roleNote(a.Role), body)
 		}
 		b.WriteString("\n")
 	}
 	return clip(b.String(), maxThreads)
+}
+
+// roleNote names a reviewer's role for the agent, which weighs their word
+// by it.
+func roleNote(role string) string {
+	switch role {
+	case task.RoleOwner:
+		return " (the owner)"
+	case task.RoleReviewBot:
+		return " (the review bot)"
+	case task.RoleTeammate:
+		return " (a teammate)"
+	case task.RoleOther:
+		return " (another reviewer)"
+	}
+	return ""
 }
 
 // CheckFeedback is the prompt for a round after a repo check failed.

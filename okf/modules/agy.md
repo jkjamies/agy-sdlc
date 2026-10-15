@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/agy
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T17:51:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:12:00Z }
 ---
 
 # agy
@@ -59,6 +59,7 @@ working tree for itself.
 
 `ReportSchema` asks for `outcome` (`done` or `blocked`), `summary`,
 `files_changed`, `checks_run` and, optionally, `open_questions`.
-`ResolveSchema` adds `threads`, one `{ id, fixed, note }` per review thread.
+`ResolveSchema` adds `threads`, one `{ id, verdict, note }` per review
+thread, with `verdict` one of `fixed`, `invalid` and `needs_person`.
 The worker writes them to `<state>/schemas/` and passes the path to
 `--json-schema`. A test keeps the two schemas in agreement.

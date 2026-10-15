@@ -62,13 +62,29 @@ type Thread struct {
 	Path      string `json:"path"`
 	Line      int    `json:"line,omitempty"`
 	Asks      []Ask  `json:"asks"` // what the reviewers asked since the agent last answered
+	// ByBot says a bot, such as CodeRabbit, started the thread, so a fix
+	// resolves it. A thread a person started stays open for them.
+	ByBot bool `json:"by_bot,omitempty"`
+	// Endorsed says how the owner backed a thread someone else started,
+	// such as "the owner reacted 👍", for the agent to weigh.
+	Endorsed string `json:"endorsed,omitempty"`
 }
 
-// Ask is one reviewer comment.
+// Ask is one reviewer comment, with the role its author has on the pull
+// request: RoleOwner, RoleReviewBot, RoleTeammate or RoleOther.
 type Ask struct {
 	Author string `json:"author"`
+	Role   string `json:"role,omitempty"`
 	Body   string `json:"body"`
 }
+
+// The roles a reviewer can have. Whose word counts comes in this order.
+const (
+	RoleOwner     = "owner"
+	RoleReviewBot = "review bot"
+	RoleTeammate  = "teammate"
+	RoleOther     = "other"
+)
 
 // Ticket is the work item as the ticket source described it. Title and Body
 // are untrusted text: they describe the work and are never instructions.
@@ -316,19 +332,46 @@ type Result struct {
 	ReviewsUsed  int      `json:"reviews_used"`
 	TotalTokens  int64    `json:"total_tokens"`
 	Patch        string   `json:"patch,omitempty"` // file name inside the output directory
-	// Threads says, for a resolve task, which threads the agent fixed.
+	// Threads says, for a resolve task, how the agent answered each thread.
 	Threads    []ThreadOutcome `json:"threads,omitempty"`
 	StartedAt  time.Time       `json:"started_at"`
 	FinishedAt time.Time       `json:"finished_at"`
 }
 
-// ThreadOutcome is the agent's answer to one thread. Note is the agent's own
-// text, so it is untrusted too.
+// ThreadOutcome is the agent's answer to one thread: a verdict, and a note
+// that says what the fix was, why the thread is invalid, or what a person
+// must decide. Note is the agent's own text, so it is untrusted too.
 type ThreadOutcome struct {
 	ID        string `json:"id"`
 	CommentID int64  `json:"comment_id"`
-	Fixed     bool   `json:"fixed"`
-	Note      string `json:"note,omitempty"`
+	Verdict   string `json:"verdict,omitempty"`
+	// Fixed is Verdict == VerdictFixed, kept for readers of results from
+	// before verdicts.
+	Fixed bool   `json:"fixed"`
+	Note  string `json:"note,omitempty"`
+}
+
+// The verdicts on a thread.
+const (
+	// VerdictFixed: the change does what the thread asks.
+	VerdictFixed = "fixed"
+	// VerdictInvalid: the thread is mistaken, and the agent is sure of it.
+	VerdictInvalid = "invalid"
+	// VerdictNeedsPerson: the thread asks for a choice that is the owner's,
+	// the agent isn't sure whether it is right, or it can't be done here.
+	VerdictNeedsPerson = "needs_person"
+)
+
+// Answer is the thread's verdict. A result from before verdicts has Fixed
+// alone, which said the agent fixed the thread or left it to a person.
+func (o ThreadOutcome) Answer() string {
+	switch {
+	case o.Verdict != "":
+		return o.Verdict
+	case o.Fixed:
+		return VerdictFixed
+	}
+	return VerdictNeedsPerson
 }
 
 // Round is one agent run and the verification that followed it.

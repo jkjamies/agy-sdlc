@@ -40,9 +40,9 @@ func TestResolveSchemaExtendsTheReportSchema(t *testing.T) {
 
 func TestParseReadsThreadAnswers(t *testing.T) {
 	out := `{"conversation_id":"c","status":"SUCCESS","structured_output":{"outcome":"done","summary":"s","files_changed":[],"checks_run":[],
-	  "threads":[{"id":"T1","fixed":true,"note":"done"},{"id":"T2","fixed":false,"note":"disagree"}]},"usage":{"total_tokens":10}}`
+	  "threads":[{"id":"T1","verdict":"fixed","note":"done"},{"id":"T2","verdict":"invalid","note":"disagree"}]},"usage":{"total_tokens":10}}`
 	run := Parse(Run{Stdout: []byte(out)})
-	if run.Problem() != "" || len(run.Report.Threads) != 2 || !run.Report.Threads[0].Fixed || run.Report.Threads[1].Note != "disagree" {
+	if run.Problem() != "" || len(run.Report.Threads) != 2 || run.Report.Threads[0].Verdict != "fixed" || run.Report.Threads[1].Note != "disagree" {
 		t.Fatalf("Parse() = %+v (%s)", run.Report, run.Problem())
 	}
 }

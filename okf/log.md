@@ -2,6 +2,32 @@
 
 ## 2026-10-14
 
+* **Update**: how fix rounds answer review threads, in
+  [resolve](/workflows/resolve.md), [publish](/workflows/publish.md),
+  [run](/workflows/run.md), [publish package](/modules/publish.md),
+  [resolve package](/modules/resolve.md), [task](/modules/task.md),
+  [agy](/modules/agy.md), [repoconfig](/modules/repoconfig.md),
+  [Security](/standards/security.md), the [glossary](/orientation/glossary.md)
+  and [How work flows](/orientation/how-work-flows.md).
+  - Each thread gets a verdict, answered on the thread:
+    - fixed: the fix and its commit, and resolved when a bot started it;
+    - invalid: the reason, and the work carries on;
+    - needs a person: the question, and only these hand off.
+  - A round that changed nothing answers without a push.
+  - Verdicts that can't be believed need a person.
+  - A teammate's thread counts once the owner reacts 👍 or ❤️ or replies, or
+    CodeRabbit replies.
+  - The brief names each asker's role.
+  - Every comment the agent posts on a pull request opens with a visible
+    tag.
+  - *Why:* live on KodalityWasm #56, a thread the agent declined got no
+    answer, came back each round, and handed the pull request off twice.
+* **Update**: [notify](/modules/notify.md): a subtitle that begins like a
+  property list, with a bracket, brace, parenthesis, angle bracket or quote,
+  stays text to terminal-notifier. Found by the CodeRabbit CLI review.
+* **Update**: the brief lists each protected path once
+  ([repoconfig](/modules/repoconfig.md)).
+
 * **Update**: [run](/workflows/run.md), [run package](/modules/run.md),
   [coderabbit](/modules/coderabbit.md) and [CLI](/modules/cli.md), for two
   gaps the live test on KodalityWasm #55 found.
