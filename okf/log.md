@@ -134,6 +134,9 @@
 
 ## 2026-10-14
 
+* **Correction**: [doctor](/modules/doctor.md) listed a login ending within
+  14 days among the checks that fail. The code warns, and `doctor` still
+  exits 0. Found while checking the runbook against the code.
 * **Update**: [seatbelt](/modules/seatbelt.md) and
   [worker](/modules/worker.md): a sandboxed task is kept from the secret
   files the orchestrator config names as the task starts, not only those

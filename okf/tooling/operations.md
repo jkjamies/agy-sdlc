@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T18:24:00Z }
 ---
 
 # Running it
@@ -67,9 +67,9 @@ go build -o bin/ ./cmd/...
    fails at once fails again every minute.
 6. **`start --shared-user`** runs the orchestrator under launchd and opens
    its page. The page's **Setup** finishes the rest: Jira, which repos'
-   issues are tickets, a first config for a repository the App is installed
-   on that has none, a test notification, and every `doctor` check
-   ([page](/modules/page.md)).
+   issues are tickets, a starter config to save for a repository the App is
+   installed on that has none, a test notification, and every `doctor`
+   check ([page](/modules/page.md)).
 
 **Send the test notification once.** macOS asks permission for the first
 notification it sees, and the first real one can be lost while it does.
@@ -276,7 +276,8 @@ over. Under `serve`, stop it and start it again.
   keys, not a wall. Try a repo's own build under it first, as
   [Machine setup](/tooling/machine-setup.md) says. KodalityWasm's setup and
   its five checks passed under the profile on the owner's Mac on
-  2026-10-15, with nothing denied that they needed.
+  2026-10-15, with nothing denied that they needed, and again in two real
+  runs that day, a ticket and its fix round.
 - **Webhooks,** where GitHub and Jira can reach the orchestrator, start a
   pass sooner than polling would ([intake](/modules/intake.md),
   [Machine setup](/tooling/machine-setup.md)).
