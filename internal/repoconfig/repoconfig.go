@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
@@ -73,8 +74,16 @@ type Config struct {
 	SandboxChecks bool `json:"sandbox_checks,omitempty"`
 }
 
-// reviewerPattern is a login, or an org/team slug pair.
-var reviewerPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,99})?$`)
+// teamSlug is a team's slug, after its organization and a slash.
+var teamSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+// reviewer reports whether r is a login, or an org/team slug pair.
+func reviewer(r string) bool {
+	if org, team, ok := strings.Cut(r, "/"); ok {
+		return githubapp.IsLogin(org) && teamSlug.MatchString(team)
+	}
+	return githubapp.IsLogin(r)
+}
 
 // ReviewersBut is Reviewers without the owner, whom GitHub won't ask to
 // review a pull request in their own name.
@@ -216,7 +225,7 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("budget: %w", err))
 	}
 	for _, r := range c.Reviewers {
-		if !reviewerPattern.MatchString(r) {
+		if !reviewer(r) {
 			errs = append(errs, fmt.Errorf("reviewers: %q is neither a login nor org/team", r))
 		}
 	}

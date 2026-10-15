@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:42:00Z }
 ---
 
 # Running it
@@ -65,7 +65,9 @@ agy-orchestrator start --shared-user
 ```
 
 Replace `CLIENT_ID` with the App's client ID and `YOUR_LOGIN` with your
-GitHub login before you run `init`.
+GitHub login before you run `init`: the username your GitHub profile shows,
+without an `@`. A managed user's, on GitHub Enterprise Cloud, ends in an
+underscore and the enterprise's short code, as `octocat_acme` does.
 
 1. **`init`** makes the folders under `~/.agy-sdlc`, mode 700, `repos`
    among them, and writes the first App config, keeping one already there.

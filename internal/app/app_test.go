@@ -51,6 +51,9 @@ func TestAppConfig(t *testing.T) {
 	if c.LoginPath() != ExpandHome(DefaultLogin) {
 		t.Fatalf("LoginPath() = %q", c.LoginPath())
 	}
+	if c, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies_acme"}`)); err != nil || c.Owner != "jkjamies_acme" {
+		t.Fatalf("Load() = %+v, %v; an enterprise's managed user can be the owner", c, err)
+	}
 	c, err = Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","login":"~/elsewhere/login.json","commit_author":"owner"}`))
 	if err != nil || c.LoginPath() != ExpandHome("~/elsewhere/login.json") || c.CommitAuthor != "owner" {
 		t.Fatalf("Load() = %+v, %v", c, err)
@@ -59,11 +62,12 @@ func TestAppConfig(t *testing.T) {
 
 func TestAppConfigChecksItsSettings(t *testing.T) {
 	for name, body := range map[string]string{
-		"no owner":           `{"client_id":"Iv23test"}`,
-		"no client ID":       `{"owner":"jkjamies"}`,
-		"an unknown author":  `{"client_id":"Iv23test","owner":"jkjamies","commit_author":"agent"}`,
-		"a plain-http API":   `{"client_id":"Iv23test","owner":"jkjamies","api":"http://github.example.com"}`,
-		"a plain-http login": `{"client_id":"Iv23test","owner":"jkjamies","web":"http://github.example.com"}`,
+		"no owner":             `{"client_id":"Iv23test"}`,
+		"no client ID":         `{"owner":"jkjamies"}`,
+		"an unknown author":    `{"client_id":"Iv23test","owner":"jkjamies","commit_author":"agent"}`,
+		"a plain-http API":     `{"client_id":"Iv23test","owner":"jkjamies","api":"http://github.example.com"}`,
+		"a plain-http login":   `{"client_id":"Iv23test","owner":"jkjamies","web":"http://github.example.com"}`,
+		"a name for the owner": `{"client_id":"Iv23test","owner":"Mona Lisa"}`,
 	} {
 		if _, err := Load(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: accepted", name)

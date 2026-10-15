@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:42:00Z }
 ---
 
 # app
@@ -29,8 +29,9 @@ The config holds no secret. The client ID is public by design, and the
 owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
 
 - **`owner`:** the person the agent works for, and acts as. The login must
-  be theirs. Their threads count, and their new review restarts the round
-  count.
+  be theirs: a user's, or a managed user's, which ends in an underscore and
+  the enterprise's short code, as `octocat_acme` does. Their threads count,
+  and their new review restarts the round count.
 - **`review_bots`:** bots whose review threads count. CodeRabbit,
   `coderabbitai[bot]`, wherever it is listed, is also the reviewer a draft
   waits for ([resolve](/workflows/resolve.md)).
@@ -47,7 +48,8 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
 - **`web` and `api`:** where GitHub is, `https://github.com` and
   `https://api.github.com` by default.
 - **`Load(path)`:**
-  - requires `client_id` and `owner`;
+  - requires `client_id` and `owner`, and an `owner` that can be a login
+    ([githubapp](/modules/githubapp.md));
   - defaults `max_rounds` to 3, `cap_label` to `needs-human` and
     `commit_author` to `bot`;
   - keeps `max_rounds` between 1 and 10;

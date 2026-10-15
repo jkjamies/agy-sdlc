@@ -39,21 +39,16 @@ updates this file.
 | No sign-offs | The agent never adds a verification, approval or sign-off in anyone's name | `985da12` |
 | The page's look | Dark first and accessible, with no scripts, as the owner approved in a mockup | `d69c60f` |
 | Jira across repos | A Jira project of several repos, each ticket routed by a `repo:` label or a component, never by a guess | `65adb9e` |
+| The CLI tool | Releases of this repository, installed with `gh` and checked against `SHA256SUMS`, with `version` on both binaries and the repo configs in `~/.agy-sdlc/repos` | `0a53eef` |
+| Clean breaks | One shape for each config and record, with nothing kept for data from before a change | `16718d9` |
+| Setup fixes | A kept Jira token shows as saved, and a setup action that fails says why on setup itself | `f841e13` |
 
 ## In review
 
-- **The CLI tool, on this repository's releases,** the owner's ask, with
-  nothing public: #28.
-  - `version` on both binaries: the release, the commit and the Go version.
-  - The repo configs default to `~/.agy-sdlc/repos`, so an installed binary
-    works from any folder; `init` makes the folder, and a worker of its
-    own user refuses configs it could change: another user's, closed to it
-    all the way up.
-  - A pushed `v*` tag builds both binaries for Apple silicon and Intel
-    Macs and attaches them, with `SHA256SUMS` and `scripts/install.sh`, to
-    a release of this repository.
-  - `install.sh` installs a release with `gh`, as the person running it,
-    checked against `SHA256SUMS`, into `~/.local/bin`.
+- **Managed users' logins:** `init --owner`, the App config's `owner` and
+  a repo config's `reviewers` take an enterprise's managed users, whose
+  logins end in an underscore and the enterprise's short code, as
+  `octocat_acme` does. `init` refused them before: #32.
 
 ## Next
 
@@ -102,9 +97,6 @@ updates this file.
 - **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`. The labels exist since the live
   test.
-- **Trying `start` under launchd on the owner's Mac:** it installs a job in
-  `~/Library/LaunchAgents` that runs the orchestrator for real, so it is the
-  owner's to start.
 
 ## Known gaps
 

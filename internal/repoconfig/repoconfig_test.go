@@ -145,14 +145,14 @@ func TestReviewerConfigIsAlwaysProtected(t *testing.T) {
 
 func TestReviewersAreLoginsOrTeamsAndNeverTheOwner(t *testing.T) {
 	base := Config{CloneURL: "git@github.com:o/r.git", BaseBranch: "main", Checks: []Check{{Name: "t", Command: Command{"true"}}},
-		BlockingSeverities: []string{"major"}, Reviewers: []string{"teammate", "o/reviewers", "JKJamies"}}
+		BlockingSeverities: []string{"major"}, Reviewers: []string{"teammate", "teammate_acme", "o/reviewers", "JKJamies"}}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("Validate() = %v", err)
 	}
-	if got := base.ReviewersBut("jkjamies"); !reflect.DeepEqual(got, []string{"teammate", "o/reviewers"}) {
+	if got := base.ReviewersBut("jkjamies"); !reflect.DeepEqual(got, []string{"teammate", "teammate_acme", "o/reviewers"}) {
 		t.Fatalf("ReviewersBut() = %v; GitHub won't ask a pull request's author", got)
 	}
-	for _, bad := range []string{"", "-lead", "a b", "o/", "o/t/x", "@teammate", strings.Repeat("a", 40)} {
+	for _, bad := range []string{"", "-lead", "a b", "o/", "o/t/x", "@o/reviewers", "@teammate", "teammate_", "team_mate_acme", strings.Repeat("a", 40)} {
 		c := base
 		c.Reviewers = []string{bad}
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "reviewers") {

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/repoconfig
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:42:00Z }
 ---
 
 # repoconfig
@@ -32,7 +32,7 @@ unnoticed.
 | `instruction_files` | the repo's agent instructions, pointed at in the brief when present |
 | `protected_paths` | paths the agent must never change |
 | `blocking_severities` | the CodeRabbit severities that fail a review |
-| `reviewers` | who is asked to review the agent's pull requests once they go ready: logins, or `org/team` for a team of the repository's own organization, since GitHub finds a team there by its slug alone. The owner is left out, since the pull requests are in their name and GitHub won't ask a pull request's author to review it. With nobody listed, nobody is asked, and the owner hears through a notification ([publish](/workflows/publish.md)). A thread a reviewer listed by login starts, a teammate's, counts once the owner or CodeRabbit backs it ([resolve](/workflows/resolve.md)) |
+| `reviewers` | who is asked to review the agent's pull requests once they go ready: logins, a managed user's such as `octocat_acme` among them, or `org/team` for a team of the repository's own organization, since GitHub finds a team there by its slug alone. The owner is left out, since the pull requests are in their name and GitHub won't ask a pull request's author to review it. With nobody listed, nobody is asked, and the owner hears through a notification ([publish](/workflows/publish.md)). A thread a reviewer listed by login starts, a teammate's, counts once the owner or CodeRabbit backs it ([resolve](/workflows/resolve.md)) |
 | `model` | the agy model for this repo, unless the task names one |
 | `sandbox_checks` | runs setup and the checks inside macOS's Seatbelt sandbox, where they can't read the owner's secrets themselves ([seatbelt](/modules/seatbelt.md)). Off unless set, since a build that needs what it denies fails under it. Where there is no Seatbelt, a run of the repo fails rather than run them bare |
 | `budget` | the [task budget](/modules/task.md) the orchestrator gives each task for this repo: `max_fix_rounds`, `max_tokens`, `max_reviews`, `agent_timeout` and `max_duration`, each taking the task's default when left out. It is checked like a task's, and holds no model, which is `model`'s |

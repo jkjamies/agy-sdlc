@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -104,3 +105,14 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "…"
 }
+
+// login is a GitHub login: letters, digits and hyphens, then, for an
+// enterprise's managed user, an underscore and the enterprise's short code,
+// as in octocat_acme. It is looser than GitHub's rules for a new name, which
+// allow no doubled hyphen, on purpose: refusing a real login would stop its
+// owner, while a wrong one only fails to match the login GitHub reports.
+var login = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9]+)?$`)
+
+// IsLogin reports whether s can be a user's or an organization's login on
+// GitHub, which is at most 39 characters long.
+func IsLogin(s string) bool { return len(s) <= 39 && login.MatchString(s) }

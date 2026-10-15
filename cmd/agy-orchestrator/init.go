@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 )
 
@@ -22,8 +22,6 @@ type repoList []string
 
 func (r *repoList) String() string     { return strings.Join(*r, ",") }
 func (r *repoList) Set(v string) error { *r = append(*r, v); return nil }
-
-var loginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
 // initCmd makes this machine's folders, private, and the first configs, from
 // its flags. It keeps the configs already there, makes private the folders
@@ -41,8 +39,8 @@ func initCmd(args []string) (int, error) {
 	}
 	// Every answer is checked before anything is written, so a refusal
 	// leaves nothing half made.
-	if *owner != "" && !loginPattern.MatchString(*owner) {
-		return 1, fmt.Errorf("--owner %q isn't a GitHub login", *owner)
+	if *owner != "" && !githubapp.IsLogin(*owner) {
+		return 1, fmt.Errorf("--owner %q isn't a GitHub login: give the username your GitHub profile shows, without an @, such as octocat, or octocat_acme for an enterprise's managed user", *owner)
 	}
 	if strings.TrimSpace(*clientID) != *clientID || strings.ContainsAny(*clientID, " \"\\/") {
 		return 1, fmt.Errorf("--client-id %q isn't a client ID", *clientID)
