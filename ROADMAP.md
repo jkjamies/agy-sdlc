@@ -42,7 +42,7 @@ updates this file.
 ## In review
 
 - **The CLI tool, on this repository's releases,** the owner's ask, with
-  nothing public:
+  nothing public: #28.
   - `version` on both binaries: the release, the commit and the Go version.
   - The repo configs default to `~/.agy-sdlc/repos`, so an installed binary
     works from any folder; `init` makes the folder, and a worker of its
