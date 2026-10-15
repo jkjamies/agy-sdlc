@@ -141,8 +141,6 @@ updates this file.
   `git` and `npm run check` and `npm run build`. The design allows no git,
   and only the checks repo configs mark `agent_may_run`, `npm run okf` for
   KodalityWasm.
-- **CodeRabbit's learnings:** whether to set an approval delay, so a new
-  learning, from anyone's reply or the agent's, waits for an admin.
 - **A visible tag on the agent's comments,** such as "🤖 agy-sdlc agent:",
   beside the hidden marker and the App's badge: proposed, not decided.
 
