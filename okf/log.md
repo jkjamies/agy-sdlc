@@ -2,6 +2,17 @@
 
 ## 2026-10-15
 
+* **Update**: [page](/modules/page.md) and [Security](/standards/security.md),
+  from a review of the Jira step built on this one. A save on the page
+  writes Jira's token and then switches the config, and whatever read the
+  two in between could pair the old site with the new token: a test with
+  the token left blank, the page's checks, or a pass. All three now read
+  them under the lock a save holds, and a config that can't be read keeps
+  its token with it. The token field's hint says which site and email a
+  kept token is for.
+* **Correction**: [page](/modules/page.md) said a save writes the config and
+  then the token, but the token is written first, once the config is known
+  good, and the config switched into place after it.
 * **Update**: from an independent review of `init` and `doctor`
   ([doctor](/modules/doctor.md), [gitx](/modules/gitx.md),
   [Security](/standards/security.md), [repoconfig](/modules/repoconfig.md),

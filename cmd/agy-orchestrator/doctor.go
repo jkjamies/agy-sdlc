@@ -137,8 +137,8 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 		}
 	}
 	add(doctor.AgyPermissions(settings, w, root, commands)...)
-	if j := c.Jira; j != nil {
-		add(jiraCheck(ctx, j))
+	if c.Jira != nil {
+		add(e.jiraCheck(ctx))
 	}
 	if m := c.Models; m != nil {
 		add(modelsCheck(ctx, *m, e.orchPath))
@@ -252,16 +252,30 @@ func modelsCheck(ctx context.Context, m models.Config, orchPath string) doctor.R
 }
 
 // jiraCheck checks Jira's token file, and that Jira takes the token.
-func jiraCheck(ctx context.Context, j *jiraConfig) doctor.Result {
+func (e *env) jiraCheck(ctx context.Context) doctor.Result {
 	const name = "Jira"
-	token, err := readSecret(app.ExpandHome(j.TokenFile))
-	if err != nil {
+	// The config and the token are read together, under the lock a save on
+	// the page holds while it writes the two, as serve reads them.
+	edits.Lock()
+	c, err := loadConfig(e.orchPath)
+	var token string
+	if err == nil && c.Jira != nil {
+		token, err = readSecret(app.ExpandHome(c.Jira.TokenFile))
+	}
+	edits.Unlock()
+	j := c.Jira
+	switch {
+	case err != nil && j != nil:
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "put an API token of yours in " + j.TokenFile + ", mode 600"}
+	case err != nil:
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "fix " + e.orchPath}
+	case j == nil:
+		return doctor.Result{Name: name, Status: doctor.OK, Detail: "not set up"}
 	}
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
 	ask, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
-	who, err := (&tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth}).Myself(ask)
+	who, err := (&tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, HTTP: e.jiraHTTP}).Myself(ask)
 	if err != nil {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "check base_url and email, and make a new API token if this one was revoked"}
 	}

@@ -262,6 +262,9 @@ type env struct {
 	// queueLock is shared by the passes and the worker socket, when serve
 	// offers one, so they use the queue one at a time.
 	queueLock *sync.Mutex
+	// jiraHTTP is the client the page's and doctor's Jira checks ask with:
+	// nil for the default, and in tests one that reaches a fake Jira.
+	jiraHTTP *http.Client
 }
 
 func newFlags(name string) (*flag.FlagSet, *env) {
@@ -375,13 +378,30 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 // effect on the next pass, with the token file, which is read each pass too.
 // A config that can't be read leaves them as they were, and says so.
 func sources(path string, c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
+	// Jira's token is kept with the config it was read with, so a config
+	// that can't be read keeps both as they were.
+	var token string
+	var tokenErr error
+	read := false
 	return func(ctx context.Context) ([]tickets.Source, error) {
 		var out []tickets.Source
 		var errs []error
-		if fresh, err := loadConfig(path); err != nil {
-			errs = append(errs, fmt.Errorf("the ticket sources are as they were, since the config can't be read: %w", err))
-		} else {
+		// The config and Jira's token are read together, under the lock a
+		// save on the page holds while it writes the two.
+		edits.Lock()
+		fresh, err := loadConfig(path)
+		if err == nil {
 			c = fresh
+		}
+		if err == nil || !read {
+			read, token, tokenErr = true, "", nil
+			if c.Jira != nil {
+				token, tokenErr = readSecret(app.ExpandHome(c.Jira.TokenFile))
+			}
+		}
+		edits.Unlock()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the ticket sources are as they were, since the config can't be read: %w", err))
 		}
 		for _, g := range c.GitHub {
 			src, err := githubSource(ctx, c, ac, repos, g.Repo)
@@ -392,9 +412,8 @@ func sources(path string, c config, ac app.Config, repos func(string) (repoconfi
 			out = append(out, src)
 		}
 		if j := c.Jira; j != nil {
-			token, err := readSecret(app.ExpandHome(j.TokenFile))
-			if err != nil {
-				errs = append(errs, fmt.Errorf("jira: %w", err))
+			if tokenErr != nil {
+				errs = append(errs, fmt.Errorf("jira: %w", tokenErr))
 			} else {
 				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
 				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Label: c.Label})
