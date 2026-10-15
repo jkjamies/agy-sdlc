@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/launchd
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:16:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:30:00Z }
 ---
 
 # launchd
@@ -22,9 +22,9 @@ commands that load and unload it. It only writes and names; the caller,
 
 `start` runs `serve --page` as `agy-sdlc.orchestrator`:
 - **When:** at once, at each login, and again after a failure, but not after
-  it stops cleanly. launchd waits 60 seconds before starting a failed job
-  again, so one that fails at once, on a broken config say, fails once a
-  minute rather than in a loop.
+  it stops cleanly. launchd starts it at most once a minute, so one that
+  fails at once, on a broken config say, fails once a minute rather than in
+  a loop, while one that fails after running longer starts again at once.
 - **What:** this binary by its absolute path, with every folder and config
   by its absolute path too, since the job starts elsewhere, and the serve
   flags `start` was given. The page is on `127.0.0.1:8249` unless `--page`
