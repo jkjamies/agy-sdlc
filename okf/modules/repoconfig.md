@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/repoconfig
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
 ---
 
 # repoconfig
@@ -31,6 +31,7 @@ unnoticed.
 | `blocking_severities` | the CodeRabbit severities that fail a review |
 | `reviewers` | who is asked to review the agent's pull requests once they go ready: logins, or `org/team` for a team of the repository's own organization, since GitHub finds a team there by its slug alone. The owner is left out, since the pull requests are in their name and GitHub won't ask a pull request's author to review it. With nobody listed, nobody is asked, and the owner hears through a notification ([publish](/workflows/publish.md)). A thread a reviewer listed by login starts, a teammate's, counts once the owner or CodeRabbit backs it ([resolve](/workflows/resolve.md)) |
 | `model` | the agy model for this repo, unless the task names one |
+| `sandbox_checks` | runs setup and the checks inside macOS's Seatbelt sandbox, kept from the owner's secrets ([seatbelt](/modules/seatbelt.md)). Off unless set, since a build that needs what it denies fails under it. Where there is no Seatbelt, a run of the repo fails rather than run them bare |
 | `budget` | the [task budget](/modules/task.md) the orchestrator gives each task for this repo: `max_fix_rounds`, `max_tokens`, `max_reviews`, `agent_timeout` and `max_duration`, each taking the task's default when left out. It is checked like a task's, and holds no model, which is `model`'s |
 | `spend` | what one ticket may use over all its runs, its first change, retries and every fix round of its pull request: `max_tokens`, 10,000,000 by default and 10,000 to 200,000,000, and `max_reviews`, 15 by default and 1 to 60. About five runs at the default budget, and at least one run's `budget`, which it couldn't otherwise stop in time ([orchestrate](/workflows/orchestrate.md)) |
 

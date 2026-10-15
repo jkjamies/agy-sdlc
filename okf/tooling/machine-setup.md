@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
 ---
 
 # Machine setup
@@ -270,6 +270,22 @@ agy-orchestrator serve --shared-user
   tasks.
 - **Directories and files:** mode 700 and 600, so only their owner can use
   them.
+
+**Sandboxing the checks, on one user.** A repo config's `"sandbox_checks":
+true` runs its setup and checks in macOS's Seatbelt sandbox, unable to read
+or write the owner's login, the framework's secrets folder, `~/.ssh`, gh's
+config, agy's settings in `~/.gemini` or the keychains
+([seatbelt](/modules/seatbelt.md)). It is off by default. To turn it on for
+a repo:
+1. Run the gate on the Mac, `go test ./...`. Its macOS-only test runs
+   `sandbox-exec` with the profile, and fails if Seatbelt doesn't deny what
+   the profile names.
+2. Set `"sandbox_checks": true` in the repo's config, and run one task of
+   the repo by hand, `agy-worker run --task FILE --shared-user`.
+3. If setup or a check fails where it passed before, its log, under
+   `<state>/<task>/out/logs/`, says what was denied. A build that needs one
+   of these, such as SSH for a dependency or the keychain to sign code,
+   can't be sandboxed so, and the repo leaves the setting off.
 
 **Two users, the target.** The worker runs as `agent-runner`, which can't
 read the owner's login, and touches no file of the owner's: it reaches the queue

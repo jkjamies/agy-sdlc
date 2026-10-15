@@ -2,6 +2,19 @@
 
 ## 2026-10-14
 
+* **Creation**: [seatbelt](/modules/seatbelt.md). A repo config's
+  `sandbox_checks` runs its setup and checks in macOS's Seatbelt sandbox,
+  unable to read or write the owner's login wherever it is, the
+  framework's secrets folder, `~/.ssh`, gh's config, agy's settings in
+  `~/.gemini` or the keychains, or reach the keychain's server. The profile
+  only denies, so it means the same under any order Seatbelt weighs rules
+  in. Off by default, and where there is no Seatbelt a run of such a repo
+  fails rather than run them bare. *Why:* on a single-user Mac the checks
+  run as the owner, and an enterprise Mac may not allow a second user.
+* **Update**: [repoconfig](/modules/repoconfig.md), [run](/workflows/run.md),
+  [run package](/modules/run.md), [worker](/modules/worker.md),
+  [app](/modules/app.md), [Security](/standards/security.md) and
+  [Machine setup](/tooling/machine-setup.md), for `sandbox_checks`.
 * **Creation**: [worker](/modules/worker.md), the loop that runs tasks from
   the queue, moved out of `agy-worker` into a package of its own so the
   orchestrator can run it too. `agy-worker run` and `serve` are thin

@@ -9,6 +9,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [coderabbit](coderabbit.md) - Running the CodeRabbit CLI in agent mode and reading its NDJSON stream, covering when a review counts as complete and which findings block.
 * [gitx](gitx.md) - The git operations the worker performs itself, against a git directory the agent can't write, with every way config could run a program switched off.
 * [proc](proc.md) - Process groups and scrubbed environments for every program the framework starts.
+* [seatbelt](seatbelt.md) - Running a repo's setup and checks inside macOS's Seatbelt sandbox, kept from the owner's secrets, when its repo config asks, and why the profile only denies.
 * [githubapp](githubapp.md) - The REST and GraphQL client every call to GitHub goes through, acting as the owner with their login, and why the App never acts as itself.
 * [githubauth](githubauth.md) - Logging the owner in to GitHub through the App with the device flow, covering the login file, renewal under a lock, and why no App secret is involved.
 * [publish package](publish.md) - Push, open, label, reply, escalate and unlabel in the owner's name, the marks that show the work is the agent's, and the text helpers that keep quoted text inert on GitHub.

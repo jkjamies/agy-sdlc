@@ -45,6 +45,22 @@ updates this file.
     orchestrator runs agent code.
 
   The CodeRabbit CLI review is still to run, on the owner's Mac.
+- **Sandboxing the repo's checks on a single-user Mac:** #20.
+  - A repo config's `sandbox_checks` runs its setup and checks under
+    `sandbox-exec`, denied, in read and write:
+    - the owner's login, wherever it is, and the framework's secrets
+      folder;
+    - `~/.ssh`, gh's config and agy's settings;
+    - the keychains, and the keychain's server.
+  - The profile only denies, on top of `(allow default)`, so it means the
+    same under any order Seatbelt weighs rules in.
+  - Where there is no Seatbelt, a run of such a repo fails rather than run
+    them bare.
+
+  Off by default: a macOS-only test proves the profile on the owner's Mac,
+  and each repo's real build needs trying under it before it is turned on.
+  Built on #18. The CodeRabbit CLI review is still to run, on the owner's
+  Mac.
 
 ## Next
 
@@ -85,12 +101,6 @@ updates this file.
   stays where the agent can't write, every run starts from exactly the
   commit it names, protected paths are fingerprinted after the reset, and
   only one run at a time uses a copy.
-- **Sandboxing the repo's checks on a single-user Mac,** with macOS's
-  Seatbelt profiles: setup and the checks run the agent's code as the
-  owner, so a profile would deny them the secrets folder, gh's config,
-  `~/.ssh` and the keychain. It needs no second macOS user, which an
-  enterprise Mac may not allow, and needs testing against real repos, since
-  `npm ci` needs the network and parts of the home folder.
 - **A menu-bar icon,** if the owner wants status at a glance: idle,
   working or needs you, with a short list and a way to open the page. A
   native app or a Go menu-bar library is outside the standard-library rule,

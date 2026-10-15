@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
 ---
 
 # run
@@ -56,6 +56,10 @@ concept is plain code in `internal/run`, which decides every outcome.
      pushed is what was verified ([publish](/workflows/publish.md)).
 2. **Setup.** The repo config's setup commands, such as `npm ci`, each in a
    scrubbed environment. Then every protected path is fingerprinted on disk.
+   With `sandbox_checks` in the repo config, setup and every check run in
+   macOS's Seatbelt sandbox, kept from the owner's secrets
+   ([seatbelt](/modules/seatbelt.md)); where there is no Seatbelt, the run
+   fails before anything runs.
 3. **The brief.** A new task gets the ticket, fenced, and the orchestrator's
    plan when it has one, in a fence of its own and labelled as a suggestion
    the ticket and the repo's instructions outrank. A resolve task gets the
