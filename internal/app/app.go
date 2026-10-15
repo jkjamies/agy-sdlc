@@ -219,6 +219,20 @@ func (s Session) CommitAuthor() string { return s.cfg.CommitAuthor }
 // this user's home. The worker's checks run code the agent wrote as this
 // user, so a credential this user can read is one that code can read.
 func ReadableSecret(appPath string, also ...string) (string, bool) {
+	for _, p := range SecretPaths(appPath, also...) {
+		if f, err := os.Open(p); err == nil {
+			f.Close()
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// SecretPaths are where a GitHub credential of the owner's may be, as
+// ReadableSecret looks for one: the paths it is told of, those the App
+// config names, and the defaults. The Seatbelt sandbox for the repo's
+// checks denies them all.
+func SecretPaths(appPath string, also ...string) []string {
 	var candidates []string
 	for _, p := range also {
 		if p != "" {
@@ -242,14 +256,7 @@ func ReadableSecret(appPath string, also ...string) (string, bool) {
 			}
 		}
 	}
-	candidates = append(candidates, ExpandHome(DefaultLogin), ExpandHome("~/.agy-sdlc/secrets/github-app.pem"))
-	for _, p := range candidates {
-		if f, err := os.Open(p); err == nil {
-			f.Close()
-			return p, true
-		}
-	}
-	return "", false
+	return append(candidates, ExpandHome(DefaultLogin), ExpandHome("~/.agy-sdlc/secrets/github-app.pem"))
 }
 
 // ownerHome is the home directory of whoever owns path, or this user's if
