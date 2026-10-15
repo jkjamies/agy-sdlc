@@ -192,9 +192,11 @@ func TestThePageShowsWhatWaitsOnTheOwnerAndWhatRuns(t *testing.T) {
 	needs := section("Needs you")
 	approve := `action="/` + testKey + `/approve"><input type="hidden" name="id" value="`
 	retry := `action="/` + testKey + `/retry"><input type="hidden" name="id" value="`
-	// Approve only once the request is posted, which settles the plan;
+	// Approve only once the request is posted, which settles the plan, and
+	// with when it was, so a plan asked for since isn't approved unseen;
 	// retry only before a pull request, as the orchestrator allows.
-	for want, ok := range map[string]bool{approve + `KW-1"`: true, approve + `KW-2"`: false, retry + `KW-3"`: true, retry + `KW-4"`: false} {
+	for want, ok := range map[string]bool{approve + `KW-1"><input type="hidden" name="asked" value="` + asked.AskedAt.UTC().Format(time.RFC3339Nano) + `"`: true,
+		approve + `KW-2"`: false, retry + `KW-3"`: true, retry + `KW-4"`: false} {
 		if strings.Contains(needs, want) != ok {
 			t.Errorf("Needs you has %s = %v, want %v", want, !ok, ok)
 		}
@@ -258,6 +260,11 @@ func TestARecordShowsItsHistoryNewestFirst(t *testing.T) {
 	if !strings.Contains(body, `action="/`+testKey+`/approve"`) {
 		t.Error("a record waiting for approval doesn't offer it")
 	}
+	// Once approved here, it isn't offered again.
+	f.recs[0].ApprovedLocally = true
+	if body := f.get(t, "/"+testKey+"/record/KW-1").Body.String(); strings.Contains(body, `action="/`+testKey+`/approve"`) {
+		t.Error("a record approved on this machine offers approval again")
+	}
 	for _, path := range []string{"/" + testKey + "/record/KW-404", "/" + testKey + "/record/..%2f..%2fetc", "/" + testKey + "/record/"} {
 		if w := f.get(t, path); w.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d; want 404", path, w.Code)
@@ -286,15 +293,25 @@ func TestAPausedPageSaysSoAndOffersResume(t *testing.T) {
 func TestAnActionIsAPostFromThePageItself(t *testing.T) {
 	f := newFixture()
 	form := url.Values{"id": {"KW-3"}}
+	f.said = "KW-3 starts over <soon>."
 	w := f.post(t, "/"+testKey+"/retry", form, nil)
-	if w.Code != http.StatusOK || len(f.acted) != 1 || f.acted[0] != (Action{Kind: "retry", ID: "KW-3"}) {
+	if w.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: "retry", ID: "KW-3"}) {
 		t.Fatalf("POST retry = %d, acted %+v", w.Code, f.acted)
 	}
-	if !strings.Contains(w.Body.String(), `<meta http-equiv="refresh" content="2;url=/`+testKey+`/">`) {
-		t.Errorf("a done action doesn't lead back to the page:\n%s", w.Body)
+	// It leads back to the page, which says what came of it, so reloading
+	// shows the page rather than doing it again.
+	back := w.Header().Get("Location")
+	if !strings.HasPrefix(back, "/"+testKey+"/?said=") {
+		t.Fatalf("a done action leads to %q", back)
+	}
+	if body := f.get(t, back).Body.String(); !strings.Contains(body, `<p class="banner">KW-3 starts over &lt;soon&gt;.</p>`) {
+		t.Errorf("the page doesn't say what the action did:\n%s", body)
+	}
+	if body := f.get(t, "/"+testKey+"/").Body.String(); !strings.Contains(body, `content="30;url=/`+testKey+`/"`) {
+		t.Errorf("the page's refresh keeps what an action said:\n%s", body)
 	}
 	// Browsers that send neither header still act: the key is the guard.
-	if w := f.post(t, "/"+testKey+"/pause", nil, map[string]string{"Origin": "", "Sec-Fetch-Site": ""}); w.Code != http.StatusOK {
+	if w := f.post(t, "/"+testKey+"/pause", nil, map[string]string{"Origin": "", "Sec-Fetch-Site": ""}); w.Code != http.StatusSeeOther {
 		t.Errorf("POST pause without Origin = %d", w.Code)
 	}
 	f.acted = nil

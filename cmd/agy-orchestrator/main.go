@@ -497,7 +497,8 @@ func serveFlags(name string) (*flag.FlagSet, *env, *serveOptions) {
 	}
 }
 
-// check refuses flags that don't go together.
+// check refuses flags serve won't take, so start never installs a job that
+// fails at every start.
 func (so *serveOptions) check(fs *flag.FlagSet) error {
 	if *so.page != "" {
 		if err := loopback(*so.page); err != nil {
@@ -511,6 +512,12 @@ func (so *serveOptions) check(fs *flag.FlagSet) error {
 		if !*so.shared && flagSet(fs, name) {
 			return fmt.Errorf("--%s is for --shared-user, when this process runs the tasks", name)
 		}
+	}
+	if *so.workerSocket != "" && *so.group == "" {
+		return errors.New("--worker-socket needs --group, the group the worker's user and this one share")
+	}
+	if *so.every != 0 && *so.every < minEvery {
+		return fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", *so.every, minEvery)
 	}
 	return nil
 }
@@ -562,18 +569,18 @@ func serveCmd(args []string) (int, error) {
 	}
 	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
 	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}}
+	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
+	defer stop()
 	var between chan func() bool
 	if *pageAddr != "" {
 		between = make(chan func() bool, 16)
-		stopPage, err := e.startPage(*pageAddr, o, q, status, between)
+		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done())
 		if err != nil {
 			return 1, err
 		}
 		defer stopPage()
 		fmt.Fprintln(os.Stderr, "the page is up; agy-orchestrator page opens it")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
-	defer stop()
 	err = serveLoop(ctx, status.pass(q, o.Tick), interval, c.Webhooks, runTasks, between, func(addr string) {
 		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
 	}, func(err error) {

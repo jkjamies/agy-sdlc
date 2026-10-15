@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:40:00Z }
 ---
 
 # page
@@ -33,13 +33,15 @@ the [queue](/modules/queue.md), and hands each action to `serve`.
 - **A record's own page:** its ticket and pull request, its plan, what its
   runs used, and its whole history, the newest first.
 
-The page refreshes itself every 30 seconds, with no script.
+The page refreshes itself every 30 seconds, with no script. An action leads
+back to the page with what came of it, so reloading shows the page rather
+than doing the action again.
 
 ## What the owner can do on it
 
 | Action | What it does | When it applies |
 |---|---|---|
-| Approve the plan | what `approve` and a `/approve` comment do, offered once the request is on the ticket | between passes |
+| Approve the plan | what `approve` and a `/approve` comment do, offered once the request is on the ticket, and not once approved here. It approves the plan the page showed alone: a ticket planned again since has a request the owner hasn't seen, and is refused | between passes |
 | Retry | what `retry` does, offered for a record waiting for a person or declined, before a pull request | between passes |
 | Pause | no pass runs, and no task starts, until Resume, across restarts; a pass or a task running finishes | at once |
 | Resume | lifts the pause, and starts a pass within a minute | at once |
@@ -50,18 +52,26 @@ during one, and the page waits five seconds for that. Past five seconds it
 says the action applies when the pass ends, and the page shows it then.
 What the orchestrator refuses, such as a retry of a published record, the
 page says, and changes nothing. A record's history says its approval was
-the owner's, on this machine.
+the owner's, on this machine. While the work is paused, the page says a
+retried or approved record starts once it resumes; and once `serve` is
+stopping, nothing would apply an action, so the page takes none.
 
 ## Only this machine, and only its link
 
 - **On a loopback address alone,** such as `127.0.0.1:8249`. A name, even
   `localhost`, is refused, since it could resolve elsewhere.
 - **Its key in every path:** `http://127.0.0.1:8249/<key>/`. The key is 32
-  random bytes, kept in `page.key` in the orchestrator's state, mode 600,
-  so a link stays good across restarts. Each start writes the link to
-  `page.url` beside it, mode 600, and removes it when it stops. A path
-  without the key, or with another, is not found. The key is compared in
-  constant time.
+  random bytes, made afresh each time `serve` starts and kept nowhere but
+  in its link: `page.url` in the orchestrator's state, mode 600, written
+  as the page starts and removed when it stops. A path without the key, or
+  with another, is not found. The key is compared in constant time.
+- **A key dies with its run.** While `serve` is down, any user of this Mac
+  can take its port, and an open tab, refreshing, sends that program the
+  link. So no key outlives the run that made it, and `agy-orchestrator
+  page` uses the link only while `serve` holds the orchestrator's lock,
+  and the port with it: otherwise it removes the link, unsent.
+- **Port 80 is refused:** browsers leave it out of the address they send,
+  which the page checks.
 - **Its own address alone, as the Host:** a site whose name a rebinding DNS
   points at `127.0.0.1` reaches the port but gets nothing. The page sets no
   cookies, so there are none for another port of this machine to be sent.

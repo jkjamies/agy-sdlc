@@ -10,9 +10,10 @@
     history. Approve and retry run between passes, never during one; pause
     and resume apply at once.
   - Only this machine, and only its link, open it: a loopback address, a
-    random key in every path, kept with mode 600, its own address as the
-    Host, actions as POSTs from the page, no scripts, no referrer, and the
-    link never on a command line.
+    random key in every path, made afresh each run so none outlives it, its
+    own address as the Host, actions as POSTs from the page, no scripts, no
+    referrer, and the link never on a command line, nor followed while
+    `serve` isn't running.
   - `start` runs `serve` with the page under launchd and opens it; `stop`
     stops it; `page` opens it again.
   - *Why:* the owner asked for easy setup on an enterprise Mac, with status
