@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
 ---
 
 # worker
@@ -29,7 +29,9 @@ is a package of its own because no package may import a command
   CodeRabbit CLI. It takes the machine-wide `agent` lock, writes agy's
   report schema for the task's kind to `<state>/schemas/`, and picks the
   model: the task's budget's, else the repo config's, else
-  `gemini-3.8-flash-high`. Then [run](/modules/run.md) does the rest. The
+  `gemini-3.8-flash-high`. It clones through the copy of the repo kept in
+  `<state>/copies/` ([gitx](/modules/gitx.md)). Then
+  [run](/modules/run.md) does the rest. The
   CodeRabbit CLI gets 40 minutes a review, with its updates switched off.
   The caller holds the task's lock.
 - **`StopSignals()`** are the signals both commands stop on: Ctrl-C,
