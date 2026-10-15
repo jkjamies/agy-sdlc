@@ -85,3 +85,66 @@ func TestReachTellsAReadableBranchFromAMissingOne(t *testing.T) {
 		t.Fatal("Reach() of a repository that isn't there succeeded")
 	}
 }
+
+func TestReachReadsNoConfigOfARepositoryAroundIt(t *testing.T) {
+	src, _ := newRepo(t)
+	url := "file://" + src.WorkTree
+	// A repository elsewhere, with no main.
+	evil, _ := newRepo(t)
+	mustGit(t, evil.WorkTree, "branch", "-m", "main", "elsewhere")
+	// Run from inside a repository whose config sends url to it, and names
+	// a program for git to run over SSH. ls-remote looks for one around
+	// its working directory; clone doesn't.
+	marker := filepath.Join(t.TempDir(), "ran")
+	there := t.TempDir()
+	mustGit(t, there, "init", "-q")
+	mustGit(t, there, "config", "url.file://"+evil.WorkTree+".insteadOf", url)
+	mustGit(t, there, "config", "core.sshCommand", "touch "+marker+" && false")
+	t.Chdir(there)
+	if err := Reach(t.Context(), url, "main"); err != nil {
+		t.Fatalf("Reach(main) from inside another repository = %v; want url itself read", err)
+	}
+	// Port 1 refuses the connection at once, where an SSH server isn't
+	// to be had.
+	_ = Reach(t.Context(), "ssh://127.0.0.1:1/r.git", "main")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("Reach ran the SSH command of the repository around it")
+	}
+}
+
+func TestReachWantsTheBranchByItsWholeName(t *testing.T) {
+	src, _ := newRepo(t)
+	url := "file://" + src.WorkTree
+	// A name that ends as a branch's would, which ls-remote also lists.
+	mustGit(t, src.WorkTree, "update-ref", "refs/a/refs/heads/other", "HEAD")
+	for _, branch := range []string{"other", "ma*", "mai?"} {
+		if err := Reach(t.Context(), url, branch); err == nil || !strings.Contains(err.Error(), "no branch "+branch) {
+			t.Errorf("Reach(%s) = %v; clone takes no such branch", branch, err)
+		}
+	}
+}
+
+func TestATokenInAURLStaysOutOfMessages(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://x-access-token:s3cret@github.com/o/r.git": "https://***@github.com/o/r.git",
+		"https://s3cret@github.com/o/r.git":                "https://***@github.com/o/r.git",
+		"https://github.com/o/r.git":                       "https://github.com/o/r.git",
+		"https://github.com/o/r.git?x=a@b":                 "https://github.com/o/r.git?x=a@b",
+		"git@github.com:o/r.git":                           "git@github.com:o/r.git",
+		"/tmp/a@b":                                         "/tmp/a@b",
+	} {
+		if got := Redacted(url); got != want {
+			t.Errorf("Redacted(%s) = %s, want %s", url, got, want)
+		}
+	}
+	// Port 1 refuses the connection at once.
+	err := Reach(t.Context(), "https://x-access-token:s3cret@127.0.0.1:1/r.git", "main")
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("Reach() = %v; want an error without the token", err)
+	}
+	root := t.TempDir()
+	err = Clone(t.Context(), "https://s3cret@127.0.0.1:1/r.git", "main", Repo{GitDir: filepath.Join(root, "git"), WorkTree: filepath.Join(root, "work")})
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("Clone() = %v; want an error without the token", err)
+	}
+}

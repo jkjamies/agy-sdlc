@@ -47,15 +47,21 @@ updates this file.
   The CodeRabbit CLI review is still to run, on the owner's Mac.
 - **Easy setup, its engine: `init` and `doctor`:** #21, the first part of
   the page below.
-  - `init` makes the folders, private, writes the first App and
-    orchestrator configs from its flags, keeping what is there, and lists
-    the permissions agy needs.
+  - `init` checks every answer, then makes the folders private, writes the
+    first App and orchestrator configs from its flags, keeping what is
+    there, and lists the permissions agy needs. It refuses a work root
+    from which agy could write what the orchestrator trusts.
   - `doctor` checks, each with how to fix it:
-    - the programs, the folders, the configs, and the login, with GitHub;
+    - the programs, the work root, the folders, the configs, and the
+      login, with GitHub;
     - each repo's remote and tools;
     - agy's permissions against the work root and the repos'
-      `agent_may_run` checks;
+      `agent_may_run` checks, failing any rule that lets agy run git, a
+      shell or anything at all;
     - Jira, the models and the webhooks where configured.
+  - An independent review's findings are fixed. Among them, `gitx.Reach`
+    no longer reads the config of a repository around it, and a repo config
+    can't hold a token in its clone URL.
 
   Built on #18. The CodeRabbit CLI review is still to run, on the owner's
   Mac.

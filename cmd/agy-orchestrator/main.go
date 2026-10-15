@@ -30,6 +30,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -217,9 +218,10 @@ func loadConfig(path string) (config, error) {
 		if j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0 {
 			return config{}, errors.New("jira needs base_url, email, token_file and projects")
 		}
-		// The owner's API token travels in every request's header.
-		if !strings.HasPrefix(j.BaseURL, "https://") {
-			return config{}, fmt.Errorf("jira base_url %q must be https", j.BaseURL)
+		// The owner's API token travels in every request's header. The
+		// URL isn't quoted: a password in it would be.
+		if u, err := url.Parse(j.BaseURL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			return config{}, errors.New("jira base_url must be https and a host, with no user or password, such as https://company.atlassian.net")
 		}
 	}
 	return c, nil
@@ -381,11 +383,15 @@ func githubSource(ctx context.Context, c config, ac app.Config, repos func(strin
 	return tickets.GitHub{API: client, Owner: owner, Repository: repo, RepoConfig: rc.Name, Assignee: ac.Owner, Label: c.Label}, nil
 }
 
-// readSecret reads a token file, refusing one that other users can read.
+// readSecret reads a token file, refusing one that other users can read,
+// and anything but a file: reading a pipe would wait for a writer.
 func readSecret(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return "", fmt.Errorf("%s is readable by other users; run chmod 600 on it", path)
