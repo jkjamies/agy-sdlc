@@ -39,11 +39,14 @@ finds them from anywhere.
 ```sh
 go build -o bin/ ./cmd/...
 
-./bin/agy-orchestrator init --client-id <the App's client ID> --owner <your GitHub login> --repo kodalitywasm
+./bin/agy-orchestrator init --client-id CLIENT_ID --owner YOUR_LOGIN --repo kodalitywasm
 ./bin/agy-orchestrator login
 ./bin/agy-orchestrator doctor
 ./bin/agy-orchestrator start --shared-user
 ```
+
+Replace `CLIENT_ID` with the App's client ID and `YOUR_LOGIN` with your
+GitHub login before you run `init`.
 
 1. **Build** both binaries into `bin/`.
 2. **`init`** makes the folders under `~/.agy-sdlc`, mode 700, and writes the
