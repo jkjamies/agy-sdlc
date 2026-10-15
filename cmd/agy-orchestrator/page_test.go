@@ -323,6 +323,14 @@ func TestNoActionIsTakenOnceServeIsStopping(t *testing.T) {
 	if r, _, _ := table.Get("KW-2"); r.State != store.Waiting {
 		t.Fatal("an action left as serve stopped was applied")
 	}
+	// The pass loop may still take it after that, as its select picks
+	// among ready cases at random: given up, it does nothing.
+	if f := <-between; f() {
+		t.Fatal("an action given up as serve stopped still ran")
+	}
+	if r, _, _ := table.Get("KW-2"); r.State != store.Waiting {
+		t.Fatal("an action given up as serve stopped was applied once the passes took it")
+	}
 	// Once stopping, nothing is taken.
 	if _, err := do(context.Background(), page.Action{Kind: "pause"}); !errors.Is(err, errStopping) {
 		t.Fatalf("a pause as serve stops = %v", err)

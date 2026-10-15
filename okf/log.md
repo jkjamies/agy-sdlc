@@ -68,6 +68,11 @@
 
 ## 2026-10-14
 
+* **Update**: [page](/modules/page.md): an action waiting as `serve` stops
+  either runs, with its answer, or is given up and never runs, settled
+  once. The pass loop could take one after the page had said nothing was
+  done, since its `select` picks among ready cases at random. Found by the
+  CodeRabbit CLI review.
 * **Update**: [launchd](/modules/launchd.md) and
   [Machine setup](/tooling/machine-setup.md): `start` withholds from the job
   a proxy whose address holds a user name or password however it is
