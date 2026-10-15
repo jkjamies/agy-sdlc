@@ -34,23 +34,25 @@ updates this file.
 | Setup's engine | `init` and `doctor`: the folders, the first configs, agy's permissions, and every check with how to fix it | `7036063` |
 | Setup's page and `start` | `start` runs `serve` under launchd with a page on this machine alone: what waits on the owner, what is working, the pull requests and each record's history, with approve, retry, pause and resume | `c063648` |
 | Setup on the page | GitHub sign-in, Jira tested before it is saved, the repos and which are tickets, a test notification and every doctor check, on the page | `a8005e5` |
+| Scoped Jira tokens | A Jira API token with scopes, through Atlassian's gateway, and a "picked up" comment on the ticket. Neither is tested against real Jira yet | `05a9335` |
+| Runbook | "Running it", the day-to-day runbook, with what a company Mac changes | `1bd6815` |
+| No sign-offs | The agent never adds a verification, approval or sign-off in anyone's name | `985da12` |
+| The page's look | Dark first and accessible, with no scripts, as the owner approved in a mockup | `d69c60f` |
 
 ## In review
 
-- **Scoped Jira tokens, and a "picked up" comment:** #24.
-  - A Jira API token with scopes works: with the site's `cloud_id` in the
-    config, or on the page's Jira form, requests go through Atlassian's
-    gateway, which such a token needs, while tickets still link to the
-    site. Machine setup names the scopes.
-  - When the agent starts a ticket's work, the ticket hears it, with its
-    pull request to follow; again when a retry starts it over.
-    `"picked_up": false` turns it off.
+- **Jira projects of several repos,** the owner's ask, for projects across
+  Android, iOS and backend repos:
+  - a project maps to one repo config, as before, or to several, with
+    Jira components mapped to its repos;
+  - each ticket names its repo with a `repo:<name>` label, else components
+    that point to one; the agent never guesses;
+  - a ticket that names no single repo waits, with a note saying how, and
+    starts on the next pass once it names one;
+  - the page's Jira form takes `KEY=repo,repo` and `KEY/Component=repo`.
 
-  An independent review's findings are fixed. Among them, the page and
-  the doctor check that a cloud ID is the site's own before the token goes
-  to the gateway.
-
-  Neither is tested against real Jira yet.
+  A change across repos is one ticket each, such as sub-tasks; one ticket
+  fanning out to several pull requests can come later.
 
 ## Next
 

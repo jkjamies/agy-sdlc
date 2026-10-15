@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:37:54Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T22:03:00Z }
 ---
 
 # tickets
@@ -100,8 +100,28 @@ token, kept in a file that only its owner can read.
   is Jira's, so it is shown as text.
 - **Paging:** `nextPageToken`, at most 20 pages. A token that comes back twice
   ends the search, since this endpoint has been seen to loop.
-- **Projects:** the config maps each Jira project to a repo config, such as
-  `KW` to `kodalitywasm`. Tickets in other projects don't qualify.
+- **Projects:** the config maps each Jira project to its repo configs.
+  Tickets in other projects don't qualify.
+  - **One repo,** written as its name, such as `"KW": "kodalitywasm"`: every
+    ticket of the project is that repo's work.
+  - **Several,** for a project that spans repos, such as Android, iOS and
+    a backend: `"MOB": {"repos": ["android-app", "ios-app", "backend"],
+    "components": {"Android": "android-app", "iOS": "ios-app"}}`. Each
+    ticket names its repo, and the agent never guesses:
+    1. a label `repo:<name>` naming one of the project's repos, matched
+       without regard to case. Labels naming two of them, or one naming a
+       repo outside the project, choose none;
+    2. else its Jira components, when those the project maps all name one
+       repo. Components it doesn't map are ignored;
+    3. else the project's only repo, if it has one.
+  - **A ticket that names no single repo** still qualifies, with no repo and
+    a reason saying how to name one, so the owner hears of it
+    ([orchestrate](/workflows/orchestrate.md)). Its labels and components
+    are its own text: they are compared, never repeated, and the reason is
+    written from the config alone.
+  - **The config is checked when it loads:** a project names at least one
+    repo, each once and each a repo config's name, and each component one
+    of its own repos.
 - **Descriptions and comments:** Jira sends them in Atlassian Document
   Format, flattened here to plain text. Blocks become lines, list items get a
   dash, and mentions and links become their text. Code and quotes keep

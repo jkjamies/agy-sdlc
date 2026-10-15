@@ -101,8 +101,8 @@ func (s *setup) State() page.SetupState {
 	for _, name := range names {
 		r := page.RepoState{Name: name, Tickets: slices.ContainsFunc(c.GitHub, func(g githubRepo) bool { return g.Repo == name })}
 		if j := c.Jira; j != nil {
-			for key, repo := range j.Projects {
-				if repo == name {
+			for key, p := range j.Projects {
+				if slices.Contains(p.Repos, name) {
 					r.Jira = append(r.Jira, key)
 				}
 			}
@@ -142,13 +142,91 @@ func (s *setup) repoNames() ([]string, error) {
 	return names, nil
 }
 
-func projectLines(projects map[string]string) string {
-	var lines []string
-	for key, repo := range projects {
-		lines = append(lines, key+"="+repo)
+// projectLines writes Jira's projects as the page's Projects field reads
+// them, parseProjects' syntax: a line naming each project's repos, then one
+// for each of its components.
+func projectLines(projects map[string]tickets.Project) string {
+	keys := make([]string, 0, len(projects))
+	for key := range projects {
+		keys = append(keys, key)
 	}
-	sort.Strings(lines)
+	sort.Strings(keys)
+	var lines []string
+	for _, key := range keys {
+		p := projects[key]
+		lines = append(lines, key+"="+strings.Join(p.Repos, ","))
+		names := make([]string, 0, len(p.Components))
+		for c := range p.Components {
+			names = append(names, c)
+		}
+		sort.Strings(names)
+		for _, c := range names {
+			lines = append(lines, key+"/"+c+"="+p.Components[c])
+		}
+	}
 	return strings.Join(lines, "\n")
+}
+
+// parseProjects reads the page's Projects field, one line each:
+//   - KEY=repo, a project whose tickets are all one repo's work;
+//   - KEY=repo,repo, a project of several, whose tickets each name theirs
+//     with a repo: label or a component;
+//   - KEY/Component=repo, a component of the project, mapped to one of its
+//     repos.
+func parseProjects(text string) (map[string]tickets.Project, error) {
+	type component struct{ key, name, repo, line string }
+	projects := map[string]tickets.Project{}
+	var components []component
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		left, right, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf("%q must be KEY=repo, KEY=repo,repo for a project of several, or KEY/Component=repo", line)
+		}
+		key, name, isComponent := strings.Cut(strings.TrimSpace(left), "/")
+		key, right = strings.ToUpper(strings.TrimSpace(key)), strings.TrimSpace(right)
+		if !projectKey.MatchString(key) {
+			return nil, fmt.Errorf("%q must start with a project's key, such as KW=kodalitywasm", line)
+		}
+		if isComponent {
+			name = strings.TrimSpace(name)
+			if name == "" || right == "" || strings.Contains(right, ",") {
+				return nil, fmt.Errorf("%q must map one component to one repo, such as MOB/Android=android-app", line)
+			}
+			components = append(components, component{key, name, right, line})
+			continue
+		}
+		if _, twice := projects[key]; twice {
+			return nil, fmt.Errorf("project %s has two lines naming its repos; name them all on one, such as %s=android-app,ios-app", key, key)
+		}
+		var repos []string
+		for _, r := range strings.Split(right, ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				repos = append(repos, r)
+			}
+		}
+		projects[key] = tickets.Project{Repos: repos}
+	}
+	for _, c := range components {
+		p, ok := projects[c.key]
+		if !ok {
+			return nil, fmt.Errorf("%q maps a component of %s, which has no line naming its repos, such as %s=%s", c.line, c.key, c.key, c.repo)
+		}
+		if p.Components == nil {
+			p.Components = map[string]string{}
+		}
+		p.Components[c.name] = c.repo
+		projects[c.key] = p
+	}
+	for key, p := range projects {
+		if err := p.Check(); err != nil {
+			return nil, fmt.Errorf("project %s %v", key, err)
+		}
+	}
+	return projects, nil
 }
 
 // loginWait bounds asking GitHub for a login code.
@@ -241,21 +319,16 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	if !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n:") {
 		return "", errors.New("the email must be the one your Atlassian account signs in with")
 	}
-	projects := map[string]string{}
-	for _, line := range strings.Split(f.Projects, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	projects, err := parseProjects(f.Projects)
+	if err != nil {
+		return "", err
+	}
+	for key, p := range projects {
+		for _, repo := range p.Repos {
+			if _, err := repoconfig.Load(s.e.configDir, repo); err != nil {
+				return "", fmt.Errorf("project %s: %w", key, err)
+			}
 		}
-		key, repo, ok := strings.Cut(line, "=")
-		key, repo = strings.ToUpper(strings.TrimSpace(key)), strings.TrimSpace(repo)
-		if !ok || !projectKey.MatchString(key) {
-			return "", fmt.Errorf("%q must be a project's key and a repo config's name, such as KW=kodalitywasm", line)
-		}
-		if _, err := repoconfig.Load(s.e.configDir, repo); err != nil {
-			return "", fmt.Errorf("project %s: %w", key, err)
-		}
-		projects[key] = repo
 	}
 	if len(projects) == 0 {
 		return "", errors.New("name at least one project, such as KW=kodalitywasm: only its tickets are taken")

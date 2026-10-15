@@ -24,9 +24,9 @@ type Jira struct {
 	// API is where requests go: BaseURL when empty, or Atlassian's gateway
 	// for the site, Gateway(cloudID), which an API token with scopes needs.
 	API      string
-	Auth     string            // the Authorization header; never logged
-	Projects map[string]string // Jira project key to the repo config its work belongs to
-	Label    string            // the trigger label, such as "AGY"
+	Auth     string             // the Authorization header; never logged
+	Projects map[string]Project // Jira project key to the repo configs its work belongs to
+	Label    string             // the trigger label, such as "AGY"
 	HTTP     *http.Client
 	owner    string // the token's account ID, once read
 }
@@ -131,7 +131,7 @@ func (j *Jira) Myself(ctx context.Context) (string, error) {
 }
 
 // The issue search returns Jira's own JQL fields; only these are read.
-var jiraFields = []string{"summary", "description", "labels", "updated", "project", "status", "assignee"}
+var jiraFields = []string{"summary", "description", "labels", "components", "updated", "project", "status", "assignee"}
 
 type jiraIssue struct {
 	Key    string `json:"key"`
@@ -139,8 +139,11 @@ type jiraIssue struct {
 		Summary     string          `json:"summary"`
 		Description json.RawMessage `json:"description"` // Atlassian Document Format
 		Labels      []string        `json:"labels"`
-		Updated     string          `json:"updated"`
-		Project     struct {
+		Components  []struct {
+			Name string `json:"name"`
+		} `json:"components"`
+		Updated string `json:"updated"`
+		Project struct {
 			Key string `json:"key"`
 		} `json:"project"`
 		Status struct {
@@ -322,18 +325,31 @@ func (j *Jira) Link(ctx context.Context, key, title, link string) error {
 	return j.do(ctx, "POST", "/rest/api/3/issue/"+key+"/remotelink", body, nil)
 }
 
+// qualify makes a ticket of an issue that qualifies. One in a project of
+// several repos that names none of them, or more than one, still
+// qualifies, with no repo and Unrouted saying how to name one, so the
+// owner hears of it rather than see nothing happen.
 func (j *Jira) qualify(is jiraIssue, owner string) (Ticket, bool) {
-	repo, ok := j.Projects[is.Fields.Project.Key]
+	p, ok := j.Projects[is.Fields.Project.Key]
 	assigned := is.Fields.Assignee != nil && is.Fields.Assignee.AccountID == owner
 	if !ok || !assigned || !jiraKey.MatchString(is.Key) || is.Fields.Status.StatusCategory.Key == "done" || !hasLabel(is.Fields.Labels, j.Label) {
 		return Ticket{}, false
 	}
+	components := make([]string, 0, len(is.Fields.Components))
+	for _, c := range is.Fields.Components {
+		components = append(components, c.Name)
+	}
+	repo, why := p.Choose(is.Fields.Labels, components)
 	updated, _ := jiraTime(is.Fields.Updated)
-	return Ticket{
+	t := Ticket{
 		Source: "jira", Key: is.Key, URL: strings.TrimSuffix(j.BaseURL, "/") + "/browse/" + is.Key,
 		Title: is.Fields.Summary, Body: adfText(is.Fields.Description), Repo: repo,
 		Labels: is.Fields.Labels, Updated: updated,
-	}, true
+	}
+	if repo == "" {
+		t.Unrouted = "The agent can't tell which repo this ticket is for: " + why + ". " + p.Guide()
+	}
+	return t, true
 }
 
 // do sends one request. Errors carry the status and the start of the body,
