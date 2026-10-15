@@ -56,6 +56,7 @@ type GitHubState struct {
 // JiraState is Jira's part of the orchestrator config.
 type JiraState struct {
 	Site, Email string
+	CloudID     string // for a token with scopes
 	Projects    string // KEY=repo, one a line
 	HasToken    bool
 }
@@ -80,9 +81,10 @@ type LoginState struct {
 	Problem string
 }
 
-// JiraForm is what the owner enters for Jira.
+// JiraForm is what the owner enters for Jira. CloudID is for an API token
+// with scopes, which Jira takes through Atlassian's gateway alone.
 type JiraForm struct {
-	Site, Email, Token, Projects string
+	Site, Email, Token, Projects, CloudID string
 }
 
 // Installed is a repository the App is installed on.
@@ -154,7 +156,8 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			return
 		}
 	case "jira":
-		said, err = s.Jira(r.Context(), JiraForm{Site: f.Get("site"), Email: f.Get("email"), Token: f.Get("token"), Projects: f.Get("projects")}, f.Get("do") == "save")
+		said, err = s.Jira(r.Context(), JiraForm{Site: f.Get("site"), Email: f.Get("email"), Token: f.Get("token"), Projects: f.Get("projects"),
+			CloudID: f.Get("cloud_id")}, f.Get("do") == "save")
 	case "tickets":
 		said, err = s.Tickets(f.Get("repo"), f.Get("on") == "1")
 	case "notify":

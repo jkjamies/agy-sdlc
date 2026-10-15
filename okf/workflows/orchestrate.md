@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T10:00:00Z }
 ---
 
 # orchestrate
@@ -124,6 +124,12 @@ orchestrator keeps its own records apart from the worker's outputs.
 | reading a published pull request, its state or its review, failing on every pass with none that worked between, as no outage lasts | 24 hours | the pull request is handed off with the last error, `waiting` |
 | posting one message | 5 | dropped, with the reason in the record's history |
 | linking the pull request on the ticket | 5 | left unlinked; GitHub links it through `Closes` anyway |
+
+**The ticket hears when its work starts:** a comment that the agent picked
+it up and that its pull request will be linked there, posted as the task is
+first queued, and again, saying so, when the owner's retry starts it over.
+A run queued again after a failure says nothing new. `"picked_up": false`
+in the config turns it off.
 
 **Messages never hold the work back.** A note for the ticket or a handoff for
 the pull request is saved with the record, which moves on at once, and is

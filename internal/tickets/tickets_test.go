@@ -207,6 +207,35 @@ func TestJiraFindsQualifyingIssuesAcrossPages(t *testing.T) {
 	}
 }
 
+func TestAScopedTokenGoesThroughTheGatewayAndLinksTheSite(t *testing.T) {
+	js := &jiraServer{pages: []string{`{"issues":[` + jiraIssueJSON("KW-1", "KW", []string{"AGY"}, "new") + `],"isLast":true}`}}
+	gateway := js.start(t)
+	// The site itself, which a token with scopes can't use.
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a request went to the site, not the gateway: %s", r.URL.Path)
+		http.Error(w, "no", http.StatusUnauthorized)
+	}))
+	t.Cleanup(site.Close)
+	j := newJira(site.URL)
+	j.API = gateway.URL
+	got, err := j.Find(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].URL != site.URL+"/browse/KW-1" {
+		t.Fatalf("Find() = %+v; the ticket links to the site", got)
+	}
+	if g := Gateway("0123abcd-0123-4567-89ab-0123456789ab"); g != "https://api.atlassian.com/ex/jira/0123abcd-0123-4567-89ab-0123456789ab" {
+		t.Errorf("Gateway() = %q", g)
+	}
+	for id, ok := range map[string]bool{"0123abcd-0123-4567-89ab-0123456789ab": true, "0123ABCD-0123-4567-89ab-0123456789ab": false,
+		"x/../../y": false, "": false, "0123abcd-0123-4567-89ab-0123456789ab/rest": false} {
+		if CloudID.MatchString(id) != ok {
+			t.Errorf("CloudID matches %q = %v, want %v", id, !ok, ok)
+		}
+	}
+}
+
 func TestJiraStopsWhenATokenRepeats(t *testing.T) {
 	page := `{"issues":[],"nextPageToken":"same"}`
 	js := &jiraServer{pages: []string{page, page, page, page}}

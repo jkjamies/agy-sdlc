@@ -20,7 +20,10 @@ import (
 // belongs to the owner. The owner is the token's account, read once from
 // /myself, and every issue, found or read again, must be assigned to it.
 type Jira struct {
-	BaseURL  string            // such as https://company.atlassian.net
+	BaseURL string // such as https://company.atlassian.net, where tickets are linked
+	// API is where requests go: BaseURL when empty, or Atlassian's gateway
+	// for the site, Gateway(cloudID), which an API token with scopes needs.
+	API      string
 	Auth     string            // the Authorization header; never logged
 	Projects map[string]string // Jira project key to the repo config its work belongs to
 	Label    string            // the trigger label, such as "AGY"
@@ -29,6 +32,14 @@ type Jira struct {
 }
 
 func (j *Jira) Name() string { return "jira" }
+
+// CloudID is the form of a Jira site's cloud ID.
+var CloudID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// Gateway is where requests for the site with cloudID go when its token
+// has scopes: Atlassian's API gateway, since such a token is refused at the
+// site's own address.
+func Gateway(cloudID string) string { return "https://api.atlassian.com/ex/jira/" + cloudID }
 
 // ownerID reads the token's account ID, once.
 func (j *Jira) ownerID(ctx context.Context) (string, error) {
@@ -284,7 +295,11 @@ func (j *Jira) do(ctx context.Context, method, path string, body, out any) error
 		}
 		r = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(j.BaseURL, "/")+path, r)
+	base := j.API
+	if base == "" {
+		base = j.BaseURL
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(base, "/")+path, r)
 	if err != nil {
 		return err
 	}

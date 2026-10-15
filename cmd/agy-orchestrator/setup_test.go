@@ -170,6 +170,29 @@ func TestJiraIsTestedThenSavedWithTheRestOfTheConfigKept(t *testing.T) {
 	if st := s.State(); !st.Jira.HasToken || st.Jira.Projects != "KW=other" || st.Jira.Site != srv.URL {
 		t.Errorf("Jira's state after the save = %+v", st.Jira)
 	}
+	// A token with scopes is tested through the gateway, and the cloud ID
+	// saved with the rest.
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	var asked string
+	s.jiraAPI = func(api string) string { asked = api; return srv.URL }
+	f := form("", "KW=demo")
+	f.Site, f.CloudID = "https://acme.atlassian.net", strings.ToUpper(id)
+	if _, err := s.Jira(ctx, f, true); err != nil {
+		t.Fatalf("a save with a cloud ID: %v", err)
+	}
+	if asked != "https://api.atlassian.com/ex/jira/"+id {
+		t.Errorf("the test went to %q, not the gateway", asked)
+	}
+	if jira := readConfig(t, e)["jira"].(map[string]any); jira["cloud_id"] != id || jira["base_url"] != "https://acme.atlassian.net" {
+		t.Errorf("jira = %v", jira)
+	}
+	if st := s.State(); st.Jira.CloudID != id {
+		t.Errorf("the cloud ID isn't shown: %+v", st.Jira)
+	}
+	f.CloudID = "not-an-id"
+	if _, err := s.Jira(ctx, f, true); err == nil || !strings.Contains(err.Error(), "cloud ID") {
+		t.Errorf("a bad cloud ID = %v", err)
+	}
 }
 
 func TestTicketsTurnARepoIssuesOnAndOff(t *testing.T) {

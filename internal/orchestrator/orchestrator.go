@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -125,6 +126,9 @@ type Orchestrator struct {
 	MaxAttempts int
 	Label       string // the trigger label, for the record's history
 	Now         func() time.Time
+	// PickedUp says so on the ticket when its work starts, with the pull
+	// request to follow.
+	PickedUp bool
 	// Notify tells the owner, on this machine, when a record comes to need
 	// them and when a pull request goes ready for review. The agent acts on
 	// GitHub in the owner's name, and GitHub doesn't tell people about
@@ -875,7 +879,20 @@ func (o *Orchestrator) start(rec *store.Record, why string) error {
 		return fmt.Errorf("task: %w", err)
 	}
 	rec.Attempts = 0
-	return o.dispatch(rec, store.Queued, why)
+	again := slices.ContainsFunc(rec.History, func(e store.Event) bool { return e.To == store.Queued })
+	if err := o.dispatch(rec, store.Queued, why); err != nil {
+		return err
+	}
+	// A note already waiting, such as why a run stopped before, goes first;
+	// this one isn't worth losing it for.
+	if o.PickedUp && rec.State == store.Queued && rec.Note == "" {
+		lead := "The agent picked this up. Its pull request will be linked here once its change passes the repo's checks and review."
+		if again {
+			lead = "The agent picked this up again, from the start."
+		}
+		o.queueNote(rec, lead, "")
+	}
+	return nil
 }
 
 // dispatch queues the record's task, unless it is already queued.

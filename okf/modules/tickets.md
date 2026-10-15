@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T10:00:00Z }
 ---
 
 # tickets
@@ -69,6 +69,15 @@ login, and comments in their name.
 
 `tickets.Jira` uses REST v3 with Basic auth: the owner's email and an API
 token, kept in a file that only its owner can read.
+
+- **A token with scopes** is refused at the site's own address, so its
+  requests go through Atlassian's gateway, `Gateway(cloudID)`, which is
+  `https://api.atlassian.com/ex/jira/<cloud ID>`, while tickets still link
+  to the site (`API` beside `BaseURL`). It needs scopes that cover every
+  call below: the search, reading an issue and its comments, posting a
+  comment and a remote link, and `/myself`. Atlassian's classic scopes
+  `read:jira-work`, `write:jira-work` and `read:jira-user` do. A cloud ID
+  must look like one before it goes in a URL.
 
 - **The query:** `POST /rest/api/3/search/jql` with
   `assignee = currentUser() AND statusCategory != Done`. The token belongs to

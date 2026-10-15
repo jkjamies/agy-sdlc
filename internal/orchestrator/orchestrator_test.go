@@ -607,6 +607,39 @@ func TestNeedsHumanStopsWithANote(t *testing.T) {
 	}
 }
 
+func TestTheTicketHearsWhenTheAgentPicksItUp(t *testing.T) {
+	e := newEnv(t)
+	e.o.PickedUp = true
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.want(t, store.Queued)
+	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "The agent picked this up.") {
+		t.Fatalf("comments = %q; the ticket hears its work started, in the same pass", e.src.comments)
+	}
+	// A run that fails is queued again without another word.
+	e.work(t, task.Failed, "a check failed")
+	e.tick(t)
+	e.want(t, store.Queued)
+	if len(e.src.comments) != 1 {
+		t.Fatalf("comments = %q; a run queued again is not news", e.src.comments)
+	}
+	// Stopped, and started over at the owner's word, it says so again.
+	e.work(t, task.NeedsHuman, "which feed?")
+	e.tick(t)
+	e.want(t, store.Waiting)
+	if err := e.o.Retry("KW-12"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	e.want(t, store.Queued)
+	if len(e.src.comments) != 3 || !strings.Contains(e.src.comments[2], "picked this up again") {
+		t.Fatalf("comments = %q", e.src.comments)
+	}
+}
+
 func TestReviewRoundsRunUntilMerge(t *testing.T) {
 	e := newEnv(t)
 	for i := 0; i < 3; i++ {

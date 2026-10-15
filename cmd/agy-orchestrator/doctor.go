@@ -197,7 +197,7 @@ func jiraCheck(ctx context.Context, j *jiraConfig) doctor.Result {
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
 	ask, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
-	who, err := (&tickets.Jira{BaseURL: j.BaseURL, Auth: auth}).Myself(ask)
+	who, err := (&tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth}).Myself(ask)
 	if err != nil {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "check base_url and email, and make a new API token if this one was revoked"}
 	}

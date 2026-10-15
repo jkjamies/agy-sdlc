@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T10:00:00Z }
 ---
 
 # Machine setup
@@ -171,6 +171,18 @@ revoke it on the App's page under **Private keys**.
 `github` lists repo configs whose issues are tickets. `jira` is optional; its
 token is an API token of the owner's, in a file with mode 600, or it is
 refused.
+
+- **A token with scopes,** which Atlassian lets you limit and which suits an
+  enterprise's rules better: create it at id.atlassian.com, under **Security
+  → API tokens → Create API token with scopes**, for Jira, with
+  `read:jira-work`, `write:jira-work` and `read:jira-user`
+  ([tickets](/modules/tickets.md)). Jira takes such a token only through
+  Atlassian's gateway, so add the site's cloud ID as `"cloud_id"` in
+  `jira`. The admin console's address shows it after `/s/`, and
+  `https://<company>.atlassian.net/_edge/tenant_info`, opened while signed
+  in, answers with it too. The page's Jira form takes it as well.
+- **`"picked_up": false`** stops the comment the orchestrator posts on a
+  ticket when the agent starts its work ([orchestrate](/workflows/orchestrate.md)).
 
 ### Notifications
 

@@ -38,8 +38,10 @@ type setup struct {
 	// restart stops serve for launchd to start again; nil when nothing
 	// would.
 	restart func()
-	// jiraHTTP is the client Jira's test uses; tests replace it.
+	// jiraHTTP is the client Jira's test uses, and jiraAPI where it sends
+	// a request bound for api; tests replace both.
 	jiraHTTP *http.Client
+	jiraAPI  func(api string) string
 
 	mu     sync.Mutex
 	login  page.LoginState
@@ -80,7 +82,7 @@ func (s *setup) State() page.SetupState {
 	}
 	if j := c.Jira; j != nil {
 		_, terr := readSecret(app.ExpandHome(j.TokenFile))
-		st.Jira = page.JiraState{Site: j.BaseURL, Email: j.Email, Projects: projectLines(j.Projects), HasToken: terr == nil}
+		st.Jira = page.JiraState{Site: j.BaseURL, Email: j.Email, Projects: projectLines(j.Projects), HasToken: terr == nil, CloudID: j.CloudID}
 	}
 	names, err := s.repoNames()
 	if err != nil {
@@ -232,6 +234,11 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	if len(projects) == 0 {
 		return "", errors.New("name at least one project, such as KW=kodalitywasm: only its tickets are taken")
 	}
+	// A token with scopes needs the site's cloud ID, and Jira's gateway.
+	jc := jiraConfig{BaseURL: site, Email: email, Projects: projects, CloudID: strings.ToLower(strings.TrimSpace(f.CloudID))}
+	if jc.CloudID != "" && !tickets.CloudID.MatchString(jc.CloudID) {
+		return "", errors.New("the cloud ID must be one, such as 0123abcd-0123-4567-89ab-0123456789ab; the admin console's address has it after /s/")
+	}
 	tokenFile := defaultJiraToken
 	if c, err := loadConfig(s.e.orchPath); err == nil && c.Jira != nil && c.Jira.TokenFile != "" {
 		tokenFile = c.Jira.TokenFile
@@ -245,7 +252,11 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	ask, cancel := context.WithTimeout(ctx, jiraWait)
 	defer cancel()
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+token))
-	who, err := (&tickets.Jira{BaseURL: site, Auth: auth, HTTP: s.jiraHTTP}).Myself(ask)
+	api := jc.api()
+	if s.jiraAPI != nil {
+		api = s.jiraAPI(api)
+	}
+	who, err := (&tickets.Jira{BaseURL: site, API: api, Auth: auth, HTTP: s.jiraHTTP}).Myself(ask)
 	if err != nil {
 		return "", fmt.Errorf("Jira didn't take them: %w", err)
 	}
@@ -261,8 +272,9 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 			return "", fmt.Errorf("Jira answers as %s, but its token couldn't be saved: %w", who, err)
 		}
 	}
+	jc.TokenFile = tokenFile
 	err = s.e.editConfig(func(m map[string]json.RawMessage) error {
-		b, err := json.Marshal(jiraConfig{BaseURL: site, Email: email, TokenFile: tokenFile, Projects: projects})
+		b, err := json.Marshal(jc)
 		m["jira"] = b
 		return err
 	})

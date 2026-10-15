@@ -91,11 +91,21 @@ updates this file.
   Built on #22. The CodeRabbit CLI review is still to run, on the owner's
   Mac.
 
+- **Scoped Jira tokens, and a "picked up" comment:** #24.
+  - A Jira API token with scopes works: with the site's `cloud_id` in the
+    config, or on the page's Jira form, requests go through Atlassian's
+    gateway, which such a token needs, while tickets still link to the
+    site. Machine setup names the scopes.
+  - When the agent starts a ticket's work, the ticket hears it, with its
+    pull request to follow; again when a retry starts it over.
+    `"picked_up": false` turns it off.
+
+  Built on #23. Neither is tested against real Jira yet.
+
 ## Next
 
-- **The rest of easy setup:** scoped Jira tokens, a "picked up" comment on
-  the ticket, and `start` running the worker too where it is a user of its
-  own, once that user exists.
+- **The rest of easy setup:** `start` running the worker too where it is a
+  user of its own, once that user exists.
 - **A copy of each repo kept between runs, for faster starts.** Every run
   clones afresh, which takes seconds for KodalityWasm but longer for a
   large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,

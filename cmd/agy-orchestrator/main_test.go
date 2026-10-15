@@ -35,6 +35,36 @@ func writeFile(t *testing.T, name, body string, mode os.FileMode) string {
 	return p
 }
 
+func TestAScopedJiraTokenGoesThroughTheGateway(t *testing.T) {
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	c, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"`+id+`"}}`, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Jira.api(); got != "https://api.atlassian.com/ex/jira/"+id {
+		t.Errorf("api() = %q", got)
+	}
+	if (&jiraConfig{BaseURL: "https://x.atlassian.net"}).api() != "" {
+		t.Error("a token without scopes goes elsewhere than the site")
+	}
+}
+
+func TestTheTicketHearsOfItsWorkUnlessTurnedOff(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"github":[{"repo":"x"}]}`:                   true,
+		`{"github":[{"repo":"x"}],"picked_up":true}`:  true,
+		`{"github":[{"repo":"x"}],"picked_up":false}`: false,
+	} {
+		c, err := loadConfig(writeFile(t, "o.json", body, 0o600))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.PickedUp == nil || *c.PickedUp; got != want {
+			t.Errorf("%s: picked up = %v, want %v", body, got, want)
+		}
+	}
+}
+
 func TestConfigDefaultsAndValidation(t *testing.T) {
 	c, err := loadConfig(writeFile(t, "o.json", `{"github":[{"repo":"kodalitywasm"}]}`, 0o600))
 	if err != nil {
@@ -61,6 +91,7 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		"webhooks, no port":       `{"github":[{"repo":"x"}],"webhooks":{"listen":":","github_secret_file":"s"}}`,
 		"webhooks, an empty port": `{"github":[{"repo":"x"}],"webhooks":{"listen":"0.0.0.0:","github_secret_file":"s"}}`,
 		"webhooks, port 0":        `{"github":[{"repo":"x"}],"webhooks":{"listen":"localhost:0","github_secret_file":"s"}}`,
+		"jira, a bad cloud ID":    `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"../../x"}}`,
 	} {
 		if _, err := loadConfig(writeFile(t, "o.json", body, 0o600)); err == nil {
 			t.Errorf("%s: accepted", name)

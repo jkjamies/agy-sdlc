@@ -102,6 +102,9 @@ type config struct {
 	// Webhooks makes serve listen for GitHub and Jira events, which start a
 	// pass sooner. Polling goes on regardless.
 	Webhooks *webhooks `json:"webhooks,omitempty"`
+	// PickedUp comments on a ticket when the agent starts its work, saying
+	// a pull request follows. It defaults to true.
+	PickedUp *bool `json:"picked_up,omitempty"`
 	// Notify shows a macOS notification when a ticket needs the owner or a
 	// pull request goes ready for review; GitHub doesn't tell people about
 	// their own actions, and the agent's are in the owner's name. It
@@ -173,6 +176,18 @@ type jiraConfig struct {
 	Email     string            `json:"email"`
 	TokenFile string            `json:"token_file"` // an API token of the owner's; readable by its owner only
 	Projects  map[string]string `json:"projects"`   // Jira project key to repo config name
+	// CloudID is the site's cloud ID, for an API token with scopes, which
+	// Jira takes through Atlassian's gateway alone, not at the site.
+	CloudID string `json:"cloud_id,omitempty"`
+}
+
+// api is where requests for Jira go: the site, or its gateway for a token
+// with scopes.
+func (j *jiraConfig) api() string {
+	if j.CloudID != "" {
+		return tickets.Gateway(j.CloudID)
+	}
+	return ""
 }
 
 func loadConfig(path string) (config, error) {
@@ -228,6 +243,9 @@ func loadConfig(path string) (config, error) {
 		// The owner's API token travels in every request's header.
 		if !strings.HasPrefix(j.BaseURL, "https://") {
 			return config{}, fmt.Errorf("jira base_url %q must be https", j.BaseURL)
+		}
+		if j.CloudID != "" && !tickets.CloudID.MatchString(j.CloudID) {
+			return config{}, fmt.Errorf("jira cloud_id %q must be a cloud ID, such as 0123abcd-0123-4567-89ab-0123456789ab", j.CloudID)
 		}
 	}
 	return c, nil
@@ -337,6 +355,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		MaxAttempts:   c.MaxAttempts,
 		Label:         c.Label,
 		NeedsApproval: c.needsApproval(),
+		PickedUp:      c.PickedUp == nil || *c.PickedUp,
 		Now:           time.Now,
 		Notify:        c.notifier(),
 	}
@@ -366,7 +385,7 @@ func sources(c config, ac app.Config, repos func(string) (repoconfig.Config, err
 				errs = append(errs, fmt.Errorf("jira: %w", err))
 			} else {
 				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
-				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, Auth: auth, Projects: j.Projects, Label: c.Label})
+				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Label: c.Label})
 			}
 		}
 		return out, errors.Join(errs...)

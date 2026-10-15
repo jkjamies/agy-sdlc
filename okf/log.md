@@ -2,6 +2,15 @@
 
 ## 2026-10-15
 
+* **Update**: [tickets](/modules/tickets.md), for a Jira API token with
+  scopes, whose requests go through Atlassian's gateway with the site's
+  cloud ID, and the scopes it needs; [Machine setup](/tooling/machine-setup.md)
+  and [page](/modules/page.md), for `cloud_id`. *Why:* an enterprise may
+  allow only tokens with scopes, which the site's own address refuses.
+* **Update**: [orchestrate](/workflows/orchestrate.md), for the comment
+  that tells a ticket the agent picked it up, and that its pull request
+  follows. *Why:* the owner asked for it with the page; until now a ticket
+  heard nothing between its approval and its pull request.
 * **Update**: [page](/modules/page.md), with setup: the GitHub login through
   the device flow, Jira tested before it is saved, which repos' issues are
   tickets, the App's repositories with a first config for each one without,

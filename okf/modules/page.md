@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T10:00:00Z }
 ---
 
 # page
@@ -61,7 +61,7 @@ nothing of its own but a GitHub login under way.
 | Part | What it shows | What it does |
 |---|---|---|
 | GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved |
-| Jira | the site, email and projects, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does; **Test and save** saves only what Jira takes: the token to its file, mode 600, and the rest to the orchestrator config. A token left blank keeps the one saved |
+| Jira | the site, email, projects and cloud ID, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)); **Test and save** saves only what Jira takes: the token to its file, mode 600, and the rest to the orchestrator config. A token left blank keeps the one saved |
 | Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work | takes a repo's issues as tickets, or stops |
 | The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs |
 | Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters |
