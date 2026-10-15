@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/githubauth
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T23:15:00Z }
 ---
 
 # githubauth
@@ -55,7 +55,10 @@ in as themselves.
 
 ## The login file
 
-`~/.agy-sdlc/secrets/github-user.json`, set with `--github-login`, holds:
+The login file is `~/.agy-sdlc/secrets/github-user.json`, unless the App
+config's `login` names another ([app](/modules/app.md)). Every orchestrator
+command uses that one file, so the login it acts with is the one `login`
+saved, and `--github-login` names another for all of them. The file holds:
 - the person's login and account ID;
 - the access token, which lasts 8 hours;
 - the refresh token, which lasts 6 months and is replaced each time it is

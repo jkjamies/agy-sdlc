@@ -61,6 +61,26 @@ func (c Config) LoginPath() string {
 	return ExpandHome(c.Login)
 }
 
+// LoginFile is the login file the App config at path names, or
+// DefaultLogin when it names none or there is no config. It needs nothing
+// else from the config, so logging out works with one that is incomplete.
+// A config that can't be read or parsed is an error: it may name a file of
+// its own, and falling back on the default would act on the wrong one.
+func LoginFile(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ExpandHome(DefaultLogin), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the App config: %w", err)
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return "", fmt.Errorf("parse %s: %w", path, err)
+	}
+	return c.LoginPath(), nil
+}
+
 // Load reads the App config at path, with its defaults, and checks it.
 func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)
@@ -99,26 +119,27 @@ func Load(path string) (Config, error) {
 }
 
 // LoginApp reads what logging in needs from the App config at path: the
-// App's client ID, which is public, and where GitHub is. Nothing else in
-// the config is checked, so a login can come before the rest is set.
-func LoginApp(path string) (githubauth.App, error) {
+// App's client ID, which is public, where GitHub is, and the login file it
+// names. Nothing else in the config is checked, so a login can come before
+// the rest is set.
+func LoginApp(path string) (githubauth.App, string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return githubauth.App{}, fmt.Errorf("read the App config: %w", err)
+		return githubauth.App{}, "", fmt.Errorf("read the App config: %w", err)
 	}
 	var c Config
 	if err := json.Unmarshal(b, &c); err != nil {
-		return githubauth.App{}, fmt.Errorf("parse %s: %w", path, err)
+		return githubauth.App{}, "", fmt.Errorf("parse %s: %w", path, err)
 	}
 	if c.ClientID == "" {
-		return githubauth.App{}, fmt.Errorf("%s has no client_id", path)
+		return githubauth.App{}, "", fmt.Errorf("%s has no client_id", path)
 	}
 	for name, u := range map[string]string{"web": c.Web, "api": c.API} {
 		if err := secureURL(u); err != nil {
-			return githubauth.App{}, fmt.Errorf("%s: %s %w", path, name, err)
+			return githubauth.App{}, "", fmt.Errorf("%s: %s %w", path, name, err)
 		}
 	}
-	return githubauth.App{ClientID: c.ClientID, Web: c.Web, API: c.API}, nil
+	return githubauth.App{ClientID: c.ClientID, Web: c.Web, API: c.API}, c.LoginPath(), nil
 }
 
 // secureURL refuses an address a login would send codes and tokens to in

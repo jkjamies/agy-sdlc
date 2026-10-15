@@ -23,23 +23,17 @@ updates this file.
 | 3c-6 | A pull request that can't be read for a day goes to a person | `3c12163` |
 | 3c, review | Fixes from a review of the whole system: a limit on the clone, a publish record bound to one run, and a pull request a failing publish opened kept on its ticket | `e9c6599` |
 | 3d-1 | Logging in to GitHub as yourself, through the App, with the device flow | `41e0fd6` |
+| 3d-2 | Acting on GitHub as the owner instead of as the App, with the agent's work marked as its own, reviewers from the repo config, and macOS notifications | `4db62db` |
 
 ## In review
 
-- **3d-2, acting on GitHub as the owner instead of as the App:** #13.
-  - Everything on GitHub goes through the owner's login, and the App never
-    acts as itself, so no App key is needed anywhere.
-  - The agent's work is marked as its own: a banner and the
-    `agent-authored` label on each pull request, the App's bot as the
-    commits' author, and a hidden marker that tells its comments from the
-    owner's.
-  - Reviewers come from the repo config, since GitHub won't ask a pull
-    request's author.
-  - The owner hears through macOS notifications, since GitHub doesn't tell
-    people about their own actions.
+- **One login file for every orchestrator command:** #14. `login`, `logout`
+  and `whoami` read `--github-login`, while the rest acted with the App
+  config's `login`.
 
-  A step merges on green CI, a clean CodeRabbit CLI review, and CodeRabbit's
-  GitHub summary, or 30 minutes without one.
+  A pull request merges once CI is green and the CodeRabbit CLI review is
+  clean, and then after CodeRabbit's GitHub summary, or 30 minutes without
+  one. The wait stands in for the summary alone.
 
 ## Next
 
@@ -48,15 +42,38 @@ updates this file.
   - CodeRabbit taking the owner's `@coderabbitai review` on a draft;
   - marking a draft ready with the owner's login;
   - telling the agent's replies from the owner's review.
+- **Waiting out the CodeRabbit CLI's rate limit.** A review the CLI refuses
+  as rate-limited, which it marks recoverable and says how long to wait,
+  fails the run today, and the retry repeats the whole agy run. Live on
+  KodalityWasm #55, a wait of 8 seconds cost a run. The worker should wait,
+  within the run's time budget, and review again.
 - **Easy setup for an enterprise Mac:**
   - `doctor`, which checks the whole setup and says how to fix it;
   - `init`, which writes the configs and asks for secrets with hidden input;
   - `start`, which runs both processes, with launchd;
   - scoped Jira tokens;
-  - a "picked up" comment on the ticket.
+  - a "picked up" comment on the ticket;
+  - deleting a run's checkout when the run ends, since publishing reads only
+    the patch and logs, and the run's state once its ticket's pull request
+    is merged or closed. Today each checkout, about 230 MB for KodalityWasm,
+    stays until the same ticket runs again.
 - **A local dashboard:** a page on `127.0.0.1` showing the task table, each
   ticket's history and pull request, and what waits on the owner, with
   `retry` and `approve` as actions guarded against cross-site requests.
+- **A copy of each repo kept between runs, for faster starts.** Every run
+  clones afresh, which takes seconds for KodalityWasm but longer for a
+  large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,
+  never the owner's checkout. Before each run:
+  - if the copy is missing, clone it;
+  - otherwise fetch, check out the base branch at its newest commit, or a
+    fix round's pull request head, and throw away every change and
+    untracked file an earlier run left, ignored files included;
+  - then start the agent, as now.
+
+  It must keep what the fresh clone guarantees today: the git directory
+  stays where the agent can't write, every run starts from exactly the
+  commit it names, protected paths are fingerprinted after the reset, and
+  only one run at a time uses a copy.
 - Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
   Storage, tested against their emulators.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
