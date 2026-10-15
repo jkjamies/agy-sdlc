@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:12:00Z }
 ---
 
 # orchestrate
@@ -15,9 +15,14 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
 ```sh
 agy-orchestrator init               # make the folders and first configs, keeping what is there
 agy-orchestrator doctor             # check this machine is ready, and say how to fix what isn't
+agy-orchestrator start              # serve under launchd, with the page, and open it; on a Mac
+agy-orchestrator stop               # stop it, and keep it from starting at login
+agy-orchestrator page               # open the page: what is running, what waits on you
+agy-orchestrator pause | resume     # hold every pass and task, or let them go again
 agy-orchestrator tick               # one pass
 agy-orchestrator serve [--every 2m] # a pass every interval, until stopped
 agy-orchestrator serve --shared-user # the same, running the tasks too, on a single-user Mac
+agy-orchestrator serve --page 127.0.0.1:8249 # the same, with the page
 agy-orchestrator list               # the task table
 agy-orchestrator retry --id KW-12   # start a stopped record over
 agy-orchestrator approve --id KW-12 # approve a plan, as /approve would
@@ -65,7 +70,29 @@ from GitHub or Jira starts a pass sooner: 5 seconds after it, and no sooner
 than 30 seconds after the last ([intake](/modules/intake.md)). Polling goes
 on either way, so a lost event only means a later pass. When `serve` runs
 the tasks itself, a report from its worker starts a pass sooner the same
-way, to collect it.
+way, to collect it, as do Resume, Retry and Approve on the page.
+
+**Pausing:** `pause`, or Pause on the page, holds everything: no pass runs,
+`tick` included, and no task starts, whichever worker would take it
+([queue](/modules/queue.md)). A pass or a task running finishes, and the
+report waits. `resume` lets it all go again. The pause lasts across
+restarts.
+
+## The page
+
+`serve --page` offers a page on a loopback address, and `start` runs `serve`
+with it under launchd and opens it ([page](/modules/page.md),
+[launchd](/modules/launchd.md)). It shows what waits on the owner, what is
+working and queued, the open pull requests, what is done, and each
+record's history. The owner can approve a plan, retry a record, and pause
+or resume there.
+- **Retry and approve run between passes,** never during one, since a pass
+  may be changing the same record; they do what the commands do, which need
+  `serve` stopped instead.
+- **Only this machine, and only its link,** open it: its key is in every
+  path, it answers to its own address alone, and its actions are POSTs from
+  the page itself ([Security](/standards/security.md)).
+- **It keeps no state:** it reads the task table and the queue.
 
 ## Two rules for running unattended
 
@@ -174,7 +201,8 @@ claimed but never finished. An interrupted task goes back the same way.
   on one line with every control character dropped, line breaks too, since
   a task's reason can quote the agent.
 - **Stopping:** a worker whose queue keeps failing stops `serve`, which
-  exits 1. Stopping `serve`, as `approve` and `retry` need, stops the task
+  exits 1. Stopping `serve`, as the `approve` and `retry` commands need,
+  though not the page's, stops the task
   it is running, whether by Ctrl-C, SIGTERM or closing its terminal, unless
   nohup keeps it running then. The task's programs are killed, and it goes
   back to the queue to start over. A crash ends `serve` without that, and
@@ -196,6 +224,9 @@ claimed but never finished. An interrupted task goes back the same way.
 | The queue | `~/.agy-sdlc/queue/`, holding `pending/`, `claimed/` and `done/` |
 | Its config | `~/.agy-sdlc/orchestrator.json` ([Machine setup](/tooling/machine-setup.md)) |
 | Locks | `orchestrator`, so only one runs; with `--shared-user`, the worker's as well, under `--outputs` |
+| The page's link | `~/.agy-sdlc/orchestrator/page.url`, mode 600, while the page is up, with a key made afresh each run |
+| The pause | `~/.agy-sdlc/queue/paused`, while there is one |
+| Under launchd | `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist`, and its log, `~/.agy-sdlc/logs/orchestrator.log` |
 
 ## Triage, plans and approval
 

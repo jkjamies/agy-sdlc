@@ -164,6 +164,39 @@ user, so they could have written it, and nothing in it is trusted:
 - the clone must hold exactly that commit;
 - a copy that fails any of it is made again from scratch.
 
+### The page opens for this machine, and its link, alone
+
+The orchestrator's page can approve a plan, retry a record and pause the
+work, so it is guarded like a credential ([page](/modules/page.md)):
+- it listens on a loopback address alone, never a name;
+- its key, 32 random bytes made afresh each run, is in every path, and
+  anything without it is not found;
+- the key is kept nowhere but its link, mode 600, and `page` follows that
+  link only while `serve` holds the orchestrator's lock, so neither an open
+  tab nor `page` can hand a lasting key to a program that took the port
+  while `serve` was down;
+- it answers to its own address alone, so DNS rebinding gets nothing, and
+  it sets no cookies, which another port of this machine would be sent;
+- an action is a POST whose `Origin` and `Sec-Fetch-Site`, where the browser
+  sends them, say it came from the page;
+- every answer forbids scripts, frames and other origins, sends no
+  referrer and is never cached;
+- its link never goes on a command line, where `ps` would show it to every
+  user: `osascript` reads it on standard input;
+- what a ticket, a model or the agent wrote is escaped, with characters
+  that could reorder it on screen dropped, and only `https` links are made.
+
+What it doesn't stop:
+- anyone who has the link while its run lasts and can reach this machine's
+  loopback, such as another user of the Mac shown it, or code running as
+  the owner, which can read the link as it can the login. On a shared user,
+  that includes the checks;
+- a program of another user's that takes the port while `serve` is down,
+  and shows an open tab a page of its own when it refreshes. The link it is
+  sent opens nothing once `serve` is back, but what that page asks of the
+  owner is its own. Open the page with `agy-orchestrator page`, which checks
+  `serve` is running.
+
 ### Credentials never leave the machine
 
 The [credential scan](/modules/secretscan.md) runs:

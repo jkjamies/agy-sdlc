@@ -17,8 +17,8 @@ table. A record holds:
 - the ticket and the source that found it;
 - triage's kind and risk, and the plan;
 - for approval: when the ticket system recorded the request, an approval
-  given at the command line, and how often the ticket changed while it
-  waited;
+  given on this machine, at the command line or on the page, and how often
+  the ticket changed while it waited;
 - the task last handed to the worker, with how often it was handed over;
 - the pull request, whether it is linked on the ticket, and since when
   reading it has failed, if it is failing;

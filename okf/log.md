@@ -40,9 +40,45 @@
   passes the SSH agent. `Reach` read the config of a repository around it,
   and passes the agent too. [Security](/standards/security.md) said every
   git call names its git directory, which `Reach` didn't.
+* **Creation**: [page](/modules/page.md), the orchestrator's page on this
+  machine, and [launchd](/modules/launchd.md), which keeps the orchestrator
+  running on a Mac.
+  - `serve --page` offers the page: what waits on the owner, what is working
+    and queued, the open pull requests, what is done, and each record's
+    history. Approve and retry run between passes, never during one; pause
+    and resume apply at once.
+  - Only this machine, and only its link, open it: a loopback address, a
+    random key in every path, made afresh each run so none outlives it, its
+    own address as the Host, actions as POSTs from the page, no scripts, no
+    referrer, and the link never on a command line, nor followed while
+    `serve` isn't running.
+  - `start` runs `serve` with the page under launchd and opens it; `stop`
+    stops it; `page` opens it again.
+  - *Why:* the owner asked for easy setup on an enterprise Mac, with status
+    and actions on a local page rather than commands that need `serve`
+    stopped.
+* **Update**: [queue](/modules/queue.md), for `Pause`, `Resume` and
+  `Snapshot`: a pause holds every claim, whichever worker asks, and the
+  passes, `tick` included, across restarts.
+* **Update**: [orchestrate](/workflows/orchestrate.md), with the page, the
+  new commands and pausing; [Machine setup](/tooling/machine-setup.md), with
+  starting under launchd; [Security](/standards/security.md), with how the
+  page is guarded and what that doesn't stop; and [store](/modules/store.md),
+  since an approval on this machine may come from the page.
 
 ## 2026-10-14
 
+* **Update**: [page](/modules/page.md): an action waiting as `serve` stops
+  either runs, with its answer, or is given up and never runs, settled
+  once. The pass loop could take one after the page had said nothing was
+  done, since its `select` picks among ready cases at random. Found by the
+  CodeRabbit CLI review.
+* **Update**: [launchd](/modules/launchd.md) and
+  [Machine setup](/tooling/machine-setup.md): `start` withholds from the job
+  a proxy whose address holds a user name or password however it is
+  written. One with no scheme, such as `me:secret@proxy.corp:3128`, which
+  curl and Go read as `http://`, reached the job's file, since `url.Parse`
+  took its user name for the scheme. Found by the CodeRabbit CLI review.
 * **Update**: the work root and the repo configs must be apart both ways.
   `serve --shared-user`, `init` and `doctor` refused a work root that held
   the repo configs, but not one inside them, from which agy could write
