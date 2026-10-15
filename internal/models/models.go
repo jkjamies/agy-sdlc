@@ -40,24 +40,41 @@ type Pair struct {
 	Fast, Strong model.LLM
 }
 
-// New builds the configured pair. Gemini reads its project, location and
-// credentials from genai's own environment variables.
-func New(ctx context.Context, c Config) (Pair, error) {
+// Validate checks c as New does, without building anything, so a doctor
+// passes only what New takes.
+func (c Config) Validate() error {
 	if c.Fast == "" || c.Strong == "" {
-		return Pair{}, errors.New("models need fast and strong")
+		return errors.New("models need fast and strong")
 	}
 	if c.NumCtx < 0 {
-		return Pair{}, fmt.Errorf("num_ctx %d must not be negative", c.NumCtx)
+		return fmt.Errorf("num_ctx %d must not be negative", c.NumCtx)
 	}
 	switch c.Provider {
 	case "ollama":
-		host := c.Host
-		if host == "" {
-			host = "http://127.0.0.1:11434"
-		}
-		if err := checkHost(host); err != nil {
-			return Pair{}, err
-		}
+		return checkHost(c.host())
+	case "gemini":
+		return nil
+	}
+	return fmt.Errorf("model provider %q must be ollama or gemini", c.Provider)
+}
+
+// host is Ollama's address, by default the one it listens on.
+func (c Config) host() string {
+	if c.Host == "" {
+		return "http://127.0.0.1:11434"
+	}
+	return c.Host
+}
+
+// New builds the configured pair. Gemini reads its project, location and
+// credentials from genai's own environment variables.
+func New(ctx context.Context, c Config) (Pair, error) {
+	if err := c.Validate(); err != nil {
+		return Pair{}, err
+	}
+	switch c.Provider {
+	case "ollama":
+		host := c.host()
 		return Pair{Fast: Ollama{Host: host, Model: c.Fast, NumCtx: c.NumCtx}, Strong: Ollama{Host: host, Model: c.Strong, NumCtx: c.NumCtx}}, nil
 	case "gemini":
 		fast, err := gemini.NewModel(ctx, c.Fast, &genai.ClientConfig{})
@@ -80,10 +97,7 @@ func Missing(ctx context.Context, c Config) ([]string, error) {
 	if c.Provider != "ollama" {
 		return nil, nil
 	}
-	host := c.Host
-	if host == "" {
-		host = "http://127.0.0.1:11434"
-	}
+	host := c.host()
 	if err := checkHost(host); err != nil {
 		return nil, err
 	}
@@ -126,7 +140,11 @@ func Missing(ctx context.Context, c Config) ([]string, error) {
 // https: tickets travel in every request.
 func checkHost(host string) error {
 	u, err := url.Parse(host)
-	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+	if err == nil && u.User != nil {
+		// Not quoted: what it holds can be a password.
+		return errors.New("ollama host must name no user or password")
+	}
+	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("ollama host %q must be a scheme and a host, such as http://127.0.0.1:11434", host)
 	}
 	switch u.Scheme {

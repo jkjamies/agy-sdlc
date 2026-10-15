@@ -195,6 +195,32 @@ func TestOllamaHostsAreLocalOrHTTPS(t *testing.T) {
 			t.Errorf("host %q: err = %v, want ok %v", host, err, ok)
 		}
 	}
+	// A password in the host stays out of the message.
+	if err := checkHost("http://user:s3cret@127.0.0.1:1"); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("checkHost() = %v", err)
+	}
+}
+
+func TestValidateRefusesWhatNewRefuses(t *testing.T) {
+	for _, c := range []Config{
+		{Provider: "olama", Fast: "a", Strong: "b"},
+		{Provider: "Ollama", Fast: "a", Strong: "b"},
+		{Provider: "gemini"},
+		{Provider: "ollama", Fast: "a", Strong: "b", NumCtx: -1},
+		{Provider: "ollama", Host: "http://10.0.0.5:11434", Fast: "a", Strong: "b"},
+	} {
+		if err := c.Validate(); err == nil {
+			t.Errorf("Validate(%+v) passed", c)
+		}
+		if _, err := New(context.Background(), c); err == nil {
+			t.Errorf("New(%+v) succeeded", c)
+		}
+	}
+	for _, c := range []Config{{Provider: "ollama", Fast: "a", Strong: "b"}, {Provider: "gemini", Fast: "a", Strong: "b"}} {
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate(%+v) = %v", c, err)
+		}
+	}
 }
 
 func TestMissingNamesTheModelsOllamaHasntPulled(t *testing.T) {

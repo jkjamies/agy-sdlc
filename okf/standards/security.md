@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
 ---
 
 # Security
@@ -139,10 +139,15 @@ file from git with a `.gitignore` ([repoconfig](/modules/repoconfig.md)).
 The agent can write a `.git` file or directory into the work tree, and the
 worker's git runs outside the sandbox. So:
 - the git directory lives under the state root;
-- every call names it explicitly and switches off `core.fsmonitor` and hooks;
+- every call names it explicitly, or `/dev/null` for a remote read with no
+  checkout, so no repository around the working directory is read either,
+  and switches off `core.fsmonitor` and hooks;
 - system and global config are ignored;
 - diffs take no external drivers or text conversions;
-- path lookups take paths literally ([gitx](/modules/gitx.md)).
+- path lookups take paths literally ([gitx](/modules/gitx.md));
+- a repo config's clone URL holds no password or token, and a URL's user
+  and password are hidden in every git error
+  ([repoconfig](/modules/repoconfig.md)).
 
 ### The page opens for this machine, and its link, alone
 

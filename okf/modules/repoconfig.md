@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/repoconfig
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
 ---
 
 # repoconfig
@@ -20,7 +20,7 @@ unnoticed.
 
 | Field | Meaning |
 |---|---|
-| `clone_url` | where to clone from; it also names the GitHub owner and repo |
+| `clone_url` | where to clone from; it also names the GitHub owner and repo. It holds no password, nor a user over http, which can be a token: git reaches the repo with the SSH agent, and the URL appears in messages |
 | `base_branch` | the default branch |
 | `env` | added to the environment of setup, the checks and the agent, such as telemetry switches |
 | `setup` | commands run once after checkout, as argv lists |

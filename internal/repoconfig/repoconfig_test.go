@@ -170,3 +170,27 @@ func TestEachProtectedPathIsListedOnce(t *testing.T) {
 		t.Fatalf("AllProtected() = %v, want %v", got, want)
 	}
 }
+
+func TestAConfigHoldsNoTokenInItsCloneURL(t *testing.T) {
+	base := Config{BaseBranch: "main", Checks: []Check{{Name: "t", Command: Command{"true"}}}, BlockingSeverities: []string{"major"}}
+	for url, ok := range map[string]bool{
+		"git@github.com:o/r.git":                           true,
+		"ssh://git@github.com/o/r.git":                     true,
+		"https://github.com/o/r.git":                       true,
+		"file:///srv/r.git":                                true,
+		"https://x-access-token:s3cret@github.com/o/r.git": false,
+		"https://s3cret@github.com/o/r.git":                false,
+		"HTTP://s3cret@example.com/r.git":                  false,
+		"ssh://git:s3cret@github.com/o/r.git":              false,
+	} {
+		c := base
+		c.CloneURL = url
+		err := c.Validate()
+		if (err == nil) != ok {
+			t.Errorf("clone_url %s: %v, want ok %v", url, err, ok)
+		}
+		if err != nil && strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("clone_url %s: the error quotes the token: %v", url, err)
+		}
+	}
+}

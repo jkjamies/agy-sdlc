@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 )
 
 func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
@@ -21,11 +27,6 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 		t.Fatalf("initCmd() = %d, %v; with no App config it needs the App's client ID and the owner", code, err)
 	}
 	root := filepath.Join(home, ".agy-sdlc")
-	for _, dir := range []string{root, filepath.Join(root, "secrets"), filepath.Join(root, "orchestrator"), filepath.Join(root, "state"), filepath.Join(root, "queue"), filepath.Join(root, "work")} {
-		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-			t.Errorf("%s: %v, %v; want a private folder", dir, info, err)
-		}
-	}
 	for _, bad := range [][]string{
 		{"--client-id", "Iv23liTEST", "--owner", "not a login"},
 		{"--client-id", "Iv23 li", "--owner", "jkjamies"},
@@ -35,12 +36,17 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 			t.Errorf("initCmd(%q) = %d, %v; want a refusal", bad, code, err)
 		}
 	}
-	// Each refusal came before anything was written.
-	if _, err := os.Stat(filepath.Join(root, "github-app.json")); !os.IsNotExist(err) {
-		t.Fatalf("a refused init left an App config: %v", err)
+	// Each refusal came before anything was written, folders too.
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("a refused init left %s: %v", root, err)
 	}
 	if code, err := initCmd(append(base, "--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "kodalitywasm")); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
+	}
+	for _, dir := range []string{root, filepath.Join(root, "secrets"), filepath.Join(root, "orchestrator"), filepath.Join(root, "state"), filepath.Join(root, "queue"), filepath.Join(root, "work")} {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v, %v; want a private folder", dir, info, err)
+		}
 	}
 	var ac struct {
 		ClientID   string   `json:"client_id"`
@@ -65,6 +71,116 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 	}
 	if again, _ := os.ReadFile(filepath.Join(root, "github-app.json")); !bytes.Equal(again, b) {
 		t.Fatalf("App config = %s; init must keep the one there", again)
+	}
+}
+
+func TestInitRefusesAWorkRootFromWhichAgyReachesWhatTheOrchestratorTrusts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".agy-sdlc")
+	base := []string{"--config", "../../config/repos", "--client-id", "Iv23liTEST", "--owner", "jkjamies"}
+	for _, work := range []string{root, home, "/", filepath.Join(root, "orchestrator", "work"), filepath.Join(root, "queue", "w"),
+		filepath.Join(home, ".gemini"), filepath.Join(root, "secrets")} {
+		if code, err := initCmd(append(base, "--work", work)); code != 1 || err == nil {
+			t.Errorf("init --work %s = %d, %v; want a refusal", work, code, err)
+		}
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Fatalf("init --work %s made %s before it refused: %v", work, root, err)
+		}
+	}
+	// A link is judged by where it leads, as serve judges the work root.
+	if err := os.MkdirAll(filepath.Join(root, "orchestrator"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "work-link")
+	if err := os.Symlink(filepath.Join(root, "orchestrator"), link); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := initCmd(append(base, "--work", link)); code != 1 || err == nil || !strings.Contains(err.Error(), "--state") {
+		t.Errorf("init --work, a link to the state = %d, %v; want a refusal", code, err)
+	}
+	// A work root of its own passes, and its rule names it in full, links
+	// resolved, as serve has it.
+	t.Chdir(home)
+	if code, err := initCmd(append(base, "--work", "agy-work")); code != 0 || err != nil {
+		t.Fatalf("init --work agy-work = %d, %v", code, err)
+	}
+	_, e := newFlags("init")
+	e.configDir = "../../config/repos"
+	real, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := resolved("agy-work")
+	if err != nil || w != filepath.Join(real, "agy-work") {
+		t.Fatalf("resolved(agy-work) = %s, %v", w, err)
+	}
+	if rules, _ := agyRules(e, w); rules[0] != "write_file("+filepath.Join(real, "agy-work")+"/)" {
+		t.Fatalf("rules = %q", rules)
+	}
+}
+
+func TestInitMakesTheFoldersPrivateOrRefusesThem(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".agy-sdlc")
+	args := []string{"--config", "../../config/repos", "--client-id", "Iv23liTEST", "--owner", "jkjamies"}
+	// A queue that is a link, even to a private folder, is refused before
+	// anything is made.
+	elsewhere := t.TempDir()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(root, "queue")); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := initCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("initCmd() with a linked queue = %d, %v", code, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "orchestrator")); !os.IsNotExist(err) {
+		t.Fatalf("a refused init made the state folder: %v", err)
+	}
+	// So is the home folder, which holds more than the framework's.
+	if code, err := initCmd(append(args, "--github-login", filepath.Join(home, "login.json"))); code != 1 || err == nil || !strings.Contains(err.Error(), "home folder") {
+		t.Fatalf("initCmd() with the login in the home folder = %d, %v", code, err)
+	}
+	// A folder of this user's that others can reach is made private.
+	if err := os.Remove(filepath.Join(root, "queue")); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := initCmd(args); code != 0 || err != nil {
+		t.Fatalf("initCmd() = %d, %v", code, err)
+	}
+	if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("%s = %v, %v; want it made private", root, info, err)
+	}
+}
+
+func TestInitWritesRulesThatTakeTheChecksLiterally(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configs := t.TempDir()
+	repo, _ := json.Marshal(map[string]any{"name": "demo", "clone_url": "git@github.com:o/demo.git", "base_branch": "main",
+		"checks":              []map[string]any{{"name": "t", "command": []string{"bash", "-c", "npm test || true"}, "agent_may_run": true}},
+		"blocking_severities": []string{"critical"}})
+	if err := os.WriteFile(filepath.Join(configs, "demo.json"), repo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := initCmd([]string{"--config", configs, "--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "demo"}); code != 0 || err != nil {
+		t.Fatalf("initCmd() = %d, %v", code, err)
+	}
+	_, e := newFlags("init")
+	e.configDir = configs
+	rules, unread := agyRules(e, "/w")
+	if len(rules) != 2 || rules[1] != `command(regex:^bash -c npm test \|\| true$)` || len(unread) != 0 {
+		t.Fatalf("rules = %q, unread %q", rules, unread)
+	}
+	// A repo whose config doesn't load is named, not left out unsaid.
+	if err := os.WriteFile(filepath.Join(configs, "demo.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rules, unread := agyRules(e, "/w"); len(rules) != 1 || len(unread) != 1 || unread[0] != "demo" {
+		t.Fatalf("rules = %q, unread %q", rules, unread)
 	}
 }
 
@@ -110,11 +226,18 @@ func TestDoctorSaysWhatIsMissingAndHowToFixIt(t *testing.T) {
 	}
 	for name, want := range map[string]doctor.Status{
 		"git": doctor.OK, "agy": doctor.Fail, "coderabbit": doctor.Fail, "App config": doctor.OK, "GitHub login": doctor.Fail,
-		"orchestrator config": doctor.OK, "repo demo": doctor.OK, "agy permissions": doctor.Fail, "folder": doctor.OK,
+		"orchestrator config": doctor.OK, "agy permissions": doctor.Fail, "folder": doctor.OK, "work root": doctor.OK,
+		// Reached, but not on GitHub, where its tickets are.
+		"repo demo": doctor.Fail,
 	} {
 		if got := byName[name]; got.Status != want || (want == doctor.Fail && got.Fix == "") {
 			t.Errorf("%s = %+v; want %s, and a fix for a fail", name, got, want)
 		}
+	}
+	if !slices.ContainsFunc(results, func(r doctor.Result) bool {
+		return r.Name == "repo demo" && r.Status == doctor.OK && strings.HasSuffix(r.Detail, "has main")
+	}) {
+		t.Errorf("results = %+v; want repo demo reached", results)
 	}
 	if !doctor.Failed(results) {
 		t.Fatal("Failed() = false with agy missing")
@@ -123,5 +246,68 @@ func TestDoctorSaysWhatIsMissingAndHowToFixIt(t *testing.T) {
 	report(&out, results)
 	if !strings.Contains(out.String(), "fail  agy") || !strings.Contains(out.String(), "      fix: agy-orchestrator login") {
 		t.Fatalf("report:\n%s", out.String())
+	}
+}
+
+func TestDoctorFailsAWorkRootServeWouldRefuseAndStillReadsAgysSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	_, e := newFlags("doctor")
+	root := filepath.Join(home, ".agy-sdlc")
+	settings := filepath.Join(home, "settings.json")
+	// No orchestrator config, and a rule that lets agy run anything.
+	body := `{"permissions":{"allow":["write_file(` + root + `/)","command(regex:.*)"]}}`
+	if err := os.WriteFile(settings, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	results := e.doctor(t.Context(), root, settings)
+	for _, want := range []struct{ name, says string }{{"work root", "--work " + root}, {"orchestrator config", ""}, {"agy permissions", "more than the checks"}} {
+		if !slices.ContainsFunc(results, func(r doctor.Result) bool {
+			return r.Name == want.name && r.Status == doctor.Fail && strings.Contains(r.Detail, want.says)
+		}) {
+			t.Errorf("results = %+v; want %s to fail, saying %q", results, want.name, want.says)
+		}
+	}
+}
+
+func TestDoctorTakesTheLoginAsGitHubTakesIt(t *testing.T) {
+	who := "jkjamies"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := func(v any) { json.NewEncoder(w).Encode(v) }
+		switch r.URL.Path {
+		case "/login/oauth/access_token":
+			reply(map[string]any{"access_token": "ghu_new", "expires_in": 28800, "refresh_token": "ghr_new", "refresh_token_expires_in": 15897600})
+		case "/user":
+			reply(map[string]any{"login": who, "id": 1})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	appPath := filepath.Join(dir, "github-app.json")
+	b, _ := json.Marshal(map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL})
+	if err := os.WriteFile(appPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Due: the token has expired, and the login ends in three days.
+	store := githubauth.Store{Path: filepath.Join(dir, "secrets", "github-user.json")}
+	if err := store.Save(githubauth.Tokens{Login: "jkjamies", Access: "ghu_old", AccessExpires: time.Now().Add(-time.Hour),
+		Refresh: "ghr_old", RefreshExpires: time.Now().Add(72 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	_, e := newFlags("doctor")
+	e.appPath, e.loginPath = appPath, store.Path
+	ac, err := app.Load(appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Asking GitHub renewed it, for six months more.
+	if r := e.loginCheck(t.Context(), ac); r.Status != doctor.OK || r.Detail != "jkjamies, taken by GitHub" {
+		t.Fatalf("loginCheck() = %+v; want the renewed login, not the one it replaced", r)
+	}
+	who = "someone"
+	if r := e.loginCheck(t.Context(), ac); r.Status != doctor.Fail || !strings.Contains(r.Detail, "someone") || r.Fix == "" {
+		t.Fatalf("loginCheck() of a login GitHub takes as someone else's = %+v", r)
 	}
 }
