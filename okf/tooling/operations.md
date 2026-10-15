@@ -78,9 +78,9 @@ notification it sees, and the first real one can be lost while it does.
 
 The same steps, with what a company machine changes, in order:
 
-1. **What the Mac allows.** A managed Mac may limit Homebrew, installs
-   or background items, and its MDM decides **Allow in the Background**;
-   ask IT where it does.
+1. **What the Mac allows:** Homebrew installs, and a background item for
+   the launchd job. Both are usually allowed; where a managed Mac's MDM
+   limits either, ask IT.
 2. **The tools:** Go 1.27 or later, as `go.mod` asks, git, and, if you
    want clickable notifications, terminal-notifier.
 3. **Company sign-ins:** agy with the company's account, through Gemini
