@@ -4,93 +4,170 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark light">
 <style>{{style}}</style>
 {{end}}
+
+{{define "sprite"}}<svg class="sprite" aria-hidden="true" focusable="false">
+<symbol id="i-hand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></symbol>
+<symbol id="i-run" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></symbol>
+<symbol id="i-pr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7"/><path d="M18 15.5V10a3 3 0 0 0-3-3h-4"/><path d="M13 4.5 10.5 7 13 9.5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="5" width="3.6" height="14" rx="1.2"/><rect x="13.9" y="5" width="3.6" height="14" rx="1.2"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></symbol>
+<symbol id="i-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+<symbol id="i-retry" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 0 1 14-5.3L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-14 5.3L4 15"/><path d="M4 20v-5h5"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></symbol>
+<symbol id="i-github" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.3a9.8 9.8 0 0 0-3.1 19.1c.5.1.7-.2.7-.5v-1.7c-2.7.6-3.3-1.3-3.3-1.3-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.6.3-1.1.6-1.3-2.2-.3-4.5-1.1-4.5-4.9 0-1.1.4-2 1-2.6-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.3 9.3 0 0 1 4.9 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.5 1 2.6 0 3.8-2.3 4.6-4.5 4.9.4.3.7.9.7 1.8v2.7c0 .3.2.6.7.5A9.8 9.8 0 0 0 12 2.3z"/></symbol>
+<symbol id="i-ticket" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2.5a2.5 2.5 0 0 0 0 5V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5a2.5 2.5 0 0 0 0-5z"/><path d="M14 5v14" stroke-dasharray="2 2.5"/></symbol>
+<symbol id="i-repo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M5 18.5V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0-2 2 2 2 0 0 0 2 2h12"/><path d="M9 7h6"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.4 3 8 7 9.5 4-1.5 7-5.1 7-9.5V6z"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.4 6.5a8 8 0 1 0 11.2 0"/></symbol>
+<symbol id="i-tray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 14 6.5 6h11L20 14"/><path d="M4 14v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4h-4.75a3.25 3.25 0 0 1-6.5 0z"/></symbol>
+</svg>{{end}}
+
+{{define "brand"}}<a class="brand" href="/{{.}}/"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle class="logo-core" cx="16" cy="16" r="7"/><ellipse class="logo-ring" cx="16" cy="16" rx="14" ry="5.2" transform="rotate(-24 16 16)"/><circle class="logo-moon" cx="28.2" cy="10.6" r="2.3"/></svg><span class="name">agy-sdlc</span></a>{{end}}
+
+{{define "nav"}}<nav class="views" aria-label="Views"><ul>
+<li><a href="/{{.Key}}/"{{if eq .View "status"}} aria-current="page"{{end}}>Work</a></li>
+{{if .Setup}}<li><a href="/{{.Key}}/setup"{{if eq .View "setup"}} aria-current="page"{{end}}>Setup</a></li>{{end}}
+</ul></nav>{{end}}
+
+{{define "foot"}}<footer><div class="wrap">agy-sdlc. This page opens on this machine alone, and only through its link.</div></footer>{{end}}
 
 {{define "status"}}{{template "head" .}}<meta http-equiv="refresh" content="30;url=/{{.Key}}/">
 <title>agy-sdlc</title>
 </head>
 <body>
-<header>
-<h1>agy-sdlc</h1>
-<span class="passes">{{template "passes" .}}</span>
-{{if .Setup}}<a href="/{{.Key}}/setup">Setup</a>{{end}}
-{{if .Queue.Paused}}<form method="post" action="/{{.Key}}/resume"><button>Resume</button></form>
-{{else}}<form method="post" action="/{{.Key}}/pause"><button>Pause</button></form>{{end}}
-</header>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the work</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+<p class="beat"><span class="pulse{{if .Queue.Paused}} held{{end}}" aria-hidden="true"></span><span class="passes">{{template "passes" .}}</span></p>
+{{template "nav" (nav .Key "status" .Setup)}}
+{{if .Queue.Paused}}<form class="inline" method="post" action="/{{.Key}}/resume"><button class="primary">{{icon "play"}}Resume</button></form>
+{{else}}<form class="inline" method="post" action="/{{.Key}}/pause"><button>{{icon "pause"}}Pause</button></form>{{end}}
+</div></header>
+<main id="content" class="wrap">
+<h1>What the agent is doing</h1>
+<p class="lede">Tickets assigned to you with the orchestrator's label become pull requests in your name. What needs you comes first.</p>
 {{with .Said}}<p class="banner">{{plain .}}</p>{{end}}
-{{if .Queue.Paused}}<p class="banner">Paused since {{when .Queue.Since}}: no pass runs, and no task starts. A task already running finishes, and its report waits for Resume.</p>{{end}}
+{{if .Queue.Paused}}<p class="banner held">Paused since {{when .Queue.Since}}: no pass runs, and no task starts. A task already running finishes, and its report waits for Resume.</p>{{end}}
 {{range .Problems}}<p class="problem">{{plain .}}</p>{{end}}
-{{with .Passes.Errors}}<details><summary class="problem">The last pass couldn't do {{len .}} thing{{if gt (len .) 1}}s{{end}}; {{if $.Queue.Paused}}passes wait for Resume{{else}}the next pass tries again{{end}}</summary><ul>{{range .}}<li>{{plain .}}</li>{{end}}</ul></details>{{end}}
+{{with .Passes.Errors}}<details class="errors"><summary class="problem">The last pass couldn't do {{len .}} thing{{if gt (len .) 1}}s{{end}}; {{if $.Queue.Paused}}passes wait for Resume{{else}}the next pass tries again{{end}}</summary><ul>{{range .}}<li>{{plain .}}</li>{{end}}</ul></details>{{end}}
 
-<h2>Needs you</h2>
-{{if .Needs}}{{template "rows" .Needs}}{{else}}<p class="muted">Nothing waits on you.</p>{{end}}
+<ul class="chips" aria-label="At a glance">
+<li class="need"><span class="dot" aria-hidden="true"></span><strong>{{len .Needs}}</strong> need{{if eq (len .Needs) 1}}s{{end}} you</li>
+<li class="work"><span class="dot" aria-hidden="true"></span><strong>{{len .Working}}</strong> working</li>
+<li class="pr"><span class="dot" aria-hidden="true"></span><strong>{{len .Open}}</strong> open pull request{{if ne (len .Open) 1}}s{{end}}</li>
+<li><span class="dot" aria-hidden="true"></span><strong>{{add (len .Queue.Pending) (len .Queue.Claimed)}}</strong> in the queue</li>
+</ul>
 
-<h2>Working</h2>
-{{if .Working}}{{template "rows" .Working}}{{else}}<p class="muted">Nothing is being worked on.</p>{{end}}
+<section class="group attention" aria-label="Needs you">
+<div class="group-head"><h2>Needs you</h2><span class="count">{{len .Needs}}</span></div>
+{{if .Needs}}{{template "rows" .Needs}}{{else}}<p class="empty">{{icon "check"}}<span>Nothing waits on you.</span></p>{{end}}
+</section>
 
-<h2>Open pull requests</h2>
-{{if .Open}}{{template "rows" .Open}}{{else}}<p class="muted">No pull request of the agent's is open.</p>{{end}}
+<section class="group" aria-label="Working">
+<div class="group-head"><h2>Working</h2><span class="count">{{len .Working}}</span></div>
+{{if .Working}}{{template "rows" .Working}}{{else}}<p class="empty">{{icon "run"}}<span>Nothing is being worked on.</span></p>{{end}}
+</section>
 
-<h2>The queue</h2>
-{{with .Queue}}{{if or .Claimed .Pending .Done}}<table>
-<tr><th>Task</th><th>Where</th><th>Queued</th></tr>
-{{range .Claimed}}<tr><td>{{.TaskID}}</td><td>running</td><td>{{when .Since}}</td></tr>
-{{end}}{{range .Pending}}<tr><td>{{.TaskID}}</td><td>waiting for the worker</td><td>{{when .Since}}</td></tr>
-{{end}}{{range .Done}}<tr><td>{{.TaskID}}</td><td>finished, for the next pass to collect</td><td>{{when .Since}}</td></tr>
-{{end}}</table>{{else}}<p class="muted">The queue is empty.</p>{{end}}{{end}}
+<section class="group" aria-label="Open pull requests">
+<div class="group-head"><h2>Open pull requests</h2><span class="count">{{len .Open}}</span></div>
+{{if .Open}}{{template "rows" .Open}}{{else}}<p class="empty">{{icon "pr"}}<span>No pull request of the agent's is open.</span></p>{{end}}
+</section>
 
-<h2>Done</h2>
-{{if .Done}}{{template "rows" .Done}}{{else}}<p class="muted">Nothing has finished yet.</p>{{end}}
+<section class="group" aria-label="The queue">
+<div class="group-head"><h2>The queue</h2><span class="count">{{add (len .Queue.Pending) (len .Queue.Claimed)}}</span></div>
+{{with .Queue}}{{if or .Claimed .Pending .Done}}<div class="tablebox"><table>
+<thead><tr><th scope="col">Task</th><th scope="col">Where</th><th scope="col">Queued</th></tr></thead>
+<tbody>
+{{range .Claimed}}<tr><td class="mono">{{.TaskID}}</td><td>running</td><td class="num">{{when .Since}}</td></tr>
+{{end}}{{range .Pending}}<tr><td class="mono">{{.TaskID}}</td><td>waiting for the worker</td><td class="num">{{when .Since}}</td></tr>
+{{end}}{{range .Done}}<tr><td class="mono">{{.TaskID}}</td><td>finished, for the next pass to collect</td><td class="num">{{when .Since}}</td></tr>
+{{end}}</tbody></table></div>{{else}}<p class="empty">{{icon "tray"}}<span>The queue is empty. A ticket waits here once it is planned, until the worker is free.</span></p>{{end}}{{end}}
+</section>
+
+<section class="group" aria-label="Done">
+<div class="group-head"><h2>Done</h2><span class="count">{{len .Done}}</span></div>
+{{if .Done}}{{template "rows" .Done}}{{else}}<p class="empty">{{icon "check"}}<span>Nothing has finished yet.</span></p>{{end}}
+</section>
+</main>
+{{template "foot"}}
 </body>
 </html>
 {{end}}
 
 {{define "passes"}}{{with .Passes}}{{if .Running}}A pass is running.{{else if .Last.IsZero}}The first pass hasn't run yet.{{else}}Last pass {{ago $.Now .Last}}, in {{dur .Took}}.{{end}} A pass runs every {{dur .Every}}{{if .Tasks}}, and this process runs the tasks too{{end}}.{{end}}{{end}}
 
-{{define "rows"}}<table>
-<tr><th>Ticket</th><th>Repo</th><th>State</th><th>Changed</th><th>Why</th><th></th></tr>
-{{range .}}<tr>
-<td><a href="/{{.Key}}/record/{{.ID}}">{{.ID}}</a><br>{{short 90 .Ticket.Title}}</td>
-<td>{{.Ticket.Repo}}</td>
-<td><span class="state {{.State}}">{{.State}}</span>{{if .Running}}<br><span class="muted">running</span>{{else if .Waiting}}<br><span class="muted">waiting, {{.Waiting}} in line</span>{{end}}</td>
-<td>{{ago .Now .Updated}}</td>
-<td class="why">{{short 220 .Reason}}</td>
-<td>{{template "links" .}}{{template "actions" .}}</td>
-</tr>
-{{end}}</table>{{end}}
+{{define "rows"}}<ul class="rows">
+{{range .}}<li class="row">
+<span class="glyph {{.State}}{{if .Running}} spinning{{end}}" aria-hidden="true">{{icon (glyph .State)}}</span>
+<div>
+<p class="title"><a class="key" href="/{{.Key}}/record/{{.ID}}">{{plain (or .Ticket.Key .ID)}}</a> {{short 90 .Ticket.Title}}</p>
+<p class="sub">{{.Ticket.Repo}}{{with .Reason}} · {{short 220 .}}{{end}}</p>
+</div>
+<div class="side">
+<p class="status"><span class="state {{.State}}">{{.State}}</span>{{if .Running}}<span class="muted">running</span>{{else if .Waiting}}<span class="muted">waiting, {{.Waiting}} in line</span>{{end}}</p>
+<p class="when">{{ago .Now .Updated}}</p>
+<div class="acts">{{template "links" .}}{{template "actions" .}}</div>
+</div>
+</li>
+{{end}}</ul>{{end}}
 
-{{define "links"}}{{with https .PRURL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">pull request</a><br>{{end}}{{with https .Ticket.URL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">ticket</a><br>{{end}}{{end}}
+{{define "links"}}{{with https .PRURL}}<a class="btn" href="{{.}}" rel="noreferrer noopener" target="_blank">{{icon "pr"}}Pull request{{with $.PR}} #{{.}}{{end}}<span class="vh">, opens on GitHub</span></a>{{end}}{{with https .Ticket.URL}}<a class="btn quiet" href="{{.}}" rel="noreferrer noopener" target="_blank">{{icon "out"}}Ticket<span class="vh">, opens in a new tab</span></a>{{end}}{{end}}
 
-{{define "actions"}}{{if .Can "approve"}}<form method="post" action="/{{.Key}}/approve"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="asked" value="{{stamp .AskedAt}}"><button>Approve the plan</button></form>{{end}}{{if .Can "retry"}}<form method="post" action="/{{.Key}}/retry"><input type="hidden" name="id" value="{{.ID}}"><button>Retry</button></form>{{end}}{{end}}
+{{define "actions"}}{{if .Can "approve"}}<form class="inline" method="post" action="/{{.Key}}/approve"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="asked" value="{{stamp .AskedAt}}"><button class="primary">{{icon "check"}}Approve the plan</button></form>{{end}}{{if .Can "retry"}}<form class="inline" method="post" action="/{{.Key}}/retry"><input type="hidden" name="id" value="{{.ID}}"><button>{{icon "retry"}}Retry</button></form>{{end}}{{end}}
 
 {{define "record"}}{{template "head" .}}<meta http-equiv="refresh" content="30;url=/{{.Key}}/record/{{.Row.ID}}">
 <title>{{.Row.ID}} · agy-sdlc</title>
 </head>
 <body>
-<p><a href="/{{.Key}}/">All work</a></p>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the record</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "record" .Setup)}}
+</div></header>
+<main id="content" class="wrap">
+<p class="crumb"><a href="/{{.Key}}/">{{icon "back"}}All work</a></p>
 {{with .Said}}<p class="banner">{{plain .}}</p>{{end}}
-{{with .Row}}<h1>{{.ID}} <span class="state {{.State}}">{{.State}}</span></h1>
-<p>{{plain .Ticket.Title}}</p>
-<dl>
+{{with .Row}}<h1><span class="key">{{plain (or .Ticket.Key .ID)}}</span>{{plain .Ticket.Title}}</h1>
+<p class="status lede"><span class="state {{.State}}">{{.State}}</span>{{if .Running}}<span class="muted">its task is running</span>{{else if .Waiting}}<span class="muted">its task is waiting, {{.Waiting}} in line</span>{{end}}</p>{{end}}
+<div class="split">
+<div>
+{{with .Row}}<section class="panel" aria-label="The record">
+<dl class="facts">
 <dt>Why it's here</dt><dd>{{plain .Reason}}</dd>
 <dt>Ticket</dt><dd>{{with https .Ticket.URL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">{{.}}</a>{{else}}{{plain .Ticket.Key}}{{end}}</dd>
 <dt>Repo</dt><dd>{{.Ticket.Repo}}</dd>
 {{if .PR}}<dt>Pull request</dt><dd>{{with https .PRURL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">#{{$.Row.PR}}</a>{{else}}#{{.PR}}{{end}}</dd>{{end}}
 {{if .Kind}}<dt>Kind and risk</dt><dd>{{.Kind}}, {{.Risk}}</dd>{{end}}
 {{if .Running}}<dt>The worker</dt><dd>is running its task</dd>{{else if .Waiting}}<dt>The worker</dt><dd>has its task waiting, {{.Waiting}} in line</dd>{{end}}
-<dt>Runs</dt><dd>{{.Attempts}} of its task{{if .Tokens}}, {{.Tokens}} tokens{{end}}{{if .Reviews}}, {{.Reviews}} CodeRabbit reviews{{end}}</dd>
-<dt>Started</dt><dd>{{when .Created}}</dd>
-<dt>Changed</dt><dd>{{when .Updated}}, {{ago $.Now .Updated}}</dd>
+<dt>Runs</dt><dd class="num">{{.Attempts}} of its task{{if .Tokens}}, {{thousands .Tokens}} tokens{{end}}{{if .Reviews}}, {{.Reviews}} CodeRabbit review{{if ne .Reviews 1}}s{{end}}{{end}}</dd>
+<dt>Started</dt><dd class="num">{{when .Created}}</dd>
+<dt>Changed</dt><dd class="num">{{when .Updated}}, {{ago $.Now .Updated}}</dd>
 </dl>
-<p>{{template "actions" .}}</p>
-{{if .Plan}}<h2>Plan</h2>
-<pre>{{plain .Plan}}</pre>{{end}}{{end}}
+<div class="acts">{{template "actions" .}}</div>
+</section>
+{{if .Plan}}<section class="panel" aria-label="Plan">
+<h2>Plan</h2>
+<pre>{{plain .Plan}}</pre>
+</section>{{end}}{{end}}
+</div>
+<section class="panel" aria-label="History">
 <h2>History</h2>
-<table>
-<tr><th>When</th><th>From</th><th>To</th><th>Why</th></tr>
-{{range .History}}<tr><td>{{when .At}}</td><td>{{.From}}</td><td><span class="state {{.To}}">{{.To}}</span></td><td class="why">{{plain .Why}}</td></tr>
-{{end}}</table>
+<ol class="timeline">
+{{range .History}}<li><time class="num">{{when .At}}</time><span class="node {{.To}}" aria-hidden="true"></span><div><span class="state {{.To}}">{{.To}}</span>{{with .From}} <span class="muted">from {{.}}</span>{{end}}<p class="sub">{{plain .Why}}</p></div></li>
+{{end}}</ol>
+</section>
+</div>
+</main>
+{{template "foot"}}
 </body>
 </html>
 {{end}}
@@ -99,8 +176,11 @@
 <title>agy-sdlc</title>
 </head>
 <body>
-<p{{if not .OK}} class="problem"{{end}}>{{plain .Said}}</p>
-{{if not .Final}}<p><a href="/{{.Key}}/{{.Back}}">Back</a></p>{{end}}
+<main class="wrap narrow result">
+<p class="brandline"><span class="name">agy-sdlc</span></p>
+<p class="{{if .OK}}banner{{else}}problem{{end}}">{{plain .Said}}</p>
+{{if not .Final}}<p><a class="btn" href="/{{.Key}}/{{.Back}}">Back</a></p>{{end}}
+</main>
 </body>
 </html>
 {{end}}
@@ -109,51 +189,107 @@
 <title>Setup · agy-sdlc</title>
 </head>
 <body>
-<p><a href="/{{.Key}}/">All work</a></p>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to setup</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "setup" true)}}
+</div></header>
+<main id="content" class="wrap">
 <h1>Setup</h1>
+<p class="lede">Everything the orchestrator needs on this machine. Each part is tested before it is saved, and a token you enter is never shown back.</p>
 {{with .Said}}<p class="banner{{if $.Bad}} problem{{end}}">{{plain .}}</p>{{end}}
 {{with .S}}{{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
+<div class="grid2">
 
-<h2>GitHub</h2>
+<section class="panel" aria-label="GitHub">
+<div class="panel-head">{{icon "github"}}<h2>GitHub</h2>{{with .GitHub}}{{if .Login}}{{if .NotOwner}}<span class="state fail">not the owner</span>{{else}}<span class="state ok">{{icon "check"}}signed in</span>{{end}}{{else}}<span class="state warn">not signed in</span>{{end}}{{end}}</div>
 {{with .GitHub}}{{if .Login}}<p>Logged in as <b>{{plain .Login}}</b>{{if .NotOwner}}, <span class="problem">but the App config names {{plain .Owner}} as the owner, and the orchestrator acts only as the owner</span>{{end}}. {{if not .Renews.IsZero}}The token renews by {{when .Renews}}{{end}}{{if not .Lasts.IsZero}}, and the login lasts until {{when .Lasts}}{{end}}.</p>
 {{else}}<p>Not logged in. The orchestrator acts on GitHub as you, through the App, once you are.</p>{{end}}
 {{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}{{end}}
-<form method="post" action="/{{$.Key}}/setup/login"><button>{{if .GitHub.Login}}Log in again{{else}}Log in to GitHub{{end}}</button></form>
+<form class="inline" method="post" action="/{{$.Key}}/setup/login"><button{{if not .GitHub.Login}} class="primary"{{end}}>{{icon "github"}}{{if .GitHub.Login}}Log in again{{else}}Log in to GitHub{{end}}</button></form>
+</section>
 
-<h2>Jira</h2>
-<form method="post" action="/{{$.Key}}/setup/jira" class="stack">
-<label>Site <input name="site" value="{{.Jira.Site}}" placeholder="https://yourcompany.atlassian.net" size="40"></label>
-<label>Email <input name="email" value="{{.Jira.Email}}" size="30"></label>
-<label>API token <input name="token" type="password" autocomplete="off" size="30" placeholder="{{if .Jira.HasToken}}kept for the site, email and cloud ID it was saved for{{else}}from id.atlassian.com{{end}}"></label>
-<label>Projects, one a line, as KEY=repo <textarea name="projects" rows="3" cols="30">{{.Jira.Projects}}</textarea></label>
-<label>Cloud ID, for an API token with scopes <input name="cloud_id" value="{{.Jira.CloudID}}" size="40" placeholder="leave empty for a token without scopes"></label>
-<p><button name="do" value="test">Test</button> <button name="do" value="save">Test and save</button></p>
+<section class="panel" aria-label="Notifications">
+<div class="panel-head">{{icon "bell"}}<h2>Notifications</h2>{{if .Notify}}<span class="state ok">on</span>{{else}}<span class="state">off</span>{{end}}</div>
+{{if .Notify}}<p class="muted">Send one, so macOS asks its permission now, not on a notice that matters.</p>
+<form class="inline" method="post" action="/{{$.Key}}/setup/notify"><button>{{icon "bell"}}Send a test notification</button></form>{{else}}<p class="muted">Off: notifications are for macOS, and the config's notify can turn them off.</p>{{end}}
+</section>
+
+<section class="panel wide" aria-label="Jira">
+<div class="panel-head">{{icon "ticket"}}<h2>Jira</h2>{{if .Jira.Site}}<span class="state{{if .Jira.HasToken}} ok{{end}}">{{if .Jira.HasToken}}set up{{else}}no token saved{{end}}</span>{{else}}<span class="state">not set up</span>{{end}}</div>
+<form class="fields" method="post" action="/{{$.Key}}/setup/jira">
+<div class="field">
+<label for="jira-site">Site</label>
+<input id="jira-site" name="site" type="url" pattern="https://.+" value="{{.Jira.Site}}" placeholder="https://yourcompany.atlassian.net" autocomplete="url" aria-describedby="jira-site-hint">
+<p class="hint" id="jira-site-hint"><span class="if-ok">Your Jira Cloud address, https only.</span><span class="if-bad">Use its https address, such as https://yourcompany.atlassian.net.</span></p>
+</div>
+<div class="field">
+<label for="jira-email">Email</label>
+<input id="jira-email" name="email" type="email" value="{{.Jira.Email}}" placeholder="you@company.com" autocomplete="email" aria-describedby="jira-email-hint">
+<p class="hint" id="jira-email-hint"><span class="if-ok">The account the API token belongs to.</span><span class="if-bad">That isn't an email address.</span></p>
+</div>
+<div class="field">
+<label for="jira-token">API token</label>
+<input id="jira-token" name="token" type="password" autocomplete="off" placeholder="{{if .Jira.HasToken}}kept for the site, email and cloud ID it was saved for{{else}}from id.atlassian.com{{end}}" aria-describedby="jira-token-hint">
+<p class="hint" id="jira-token-hint">Saved to a file only you can read, and never shown here. Left empty, the saved one is kept.</p>
+</div>
+<div class="field">
+<label for="jira-cloud">Cloud ID, for an API token with scopes</label>
+<input id="jira-cloud" name="cloud_id" value="{{.Jira.CloudID}}" placeholder="leave empty for a token without scopes" aria-describedby="jira-cloud-hint">
+<p class="hint" id="jira-cloud-hint">Your site's <span class="mono">/_edge/tenant_info</span> address shows it.</p>
+</div>
+<div class="field full">
+<label for="jira-projects">Projects, one a line, as KEY=repo</label>
+<textarea id="jira-projects" name="projects" rows="3" placeholder="KW=kodalitywasm" aria-describedby="jira-projects-hint">{{.Jira.Projects}}</textarea>
+<p class="hint" id="jira-projects-hint">Only these projects' tickets are taken, each as the named repo's work.</p>
+</div>
+<div class="formacts">
+<button name="do" value="test">Test</button> <button class="primary" name="do" value="save">Test and save</button>
+<p class="hint">Nothing is saved until Jira takes it.</p>
+</div>
 </form>
+</section>
 
-<h2>Repos</h2>
-{{if .Repos}}<table>
-<tr><th>Repo</th><th>Checks</th><th>Reviewers</th><th>Tickets</th></tr>
-{{range .Repos}}<tr>
-<td><b>{{.Name}}</b><br><span class="muted">{{.CloneURL}}, {{.Base}}</span>{{if .Problem}}<br><span class="problem">{{plain .Problem}}</span>{{end}}</td>
-<td>{{range .Checks}}{{plain .}}<br>{{end}}</td>
-<td>{{range .Reviewers}}{{plain .}}<br>{{else}}<span class="muted">none</span>{{end}}</td>
-<td>{{if .Tickets}}its issues{{else}}<span class="muted">not its issues</span>{{end}}{{range .Jira}}<br>Jira {{.}}{{end}}
-<form method="post" action="/{{$.Key}}/setup/tickets"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .Tickets}}0{{else}}1{{end}}"><button>{{if .Tickets}}Stop taking its issues{{else}}Take its issues{{end}}</button></form></td>
-</tr>
-{{end}}</table>{{else}}<p class="muted">No repo configs yet.</p>{{end}}
-<p><a href="/{{$.Key}}/setup/repos">The repositories the App is installed on</a></p>
+<section class="panel wide" aria-label="Repos">
+<div class="panel-head">{{icon "repo"}}<h2>Repos</h2></div>
+{{if .Repos}}<ul class="repos">
+{{range .Repos}}<li class="repo">
+<div>
+<p class="title">{{.Name}} <span class="mono muted">{{.CloneURL}}</span></p>
+<p class="tags"><span class="tag">{{.Base}}</span><span class="tag">{{len .Checks}} check{{if ne (len .Checks) 1}}s{{end}}</span>{{if .Sandboxed}}<span class="tag ok">{{icon "shield"}}checks sandboxed</span>{{end}}{{range .Jira}}<span class="tag">Jira {{.}}</span>{{end}}</p>
+<details class="more"><summary>Its checks and reviewers</summary>
+<ul>{{range .Checks}}<li class="mono">{{plain .}}</li>{{end}}</ul>
+<p>Reviewers: {{range $i, $r := .Reviewers}}{{if $i}}, {{end}}{{plain $r}}{{else}}<span class="muted">none</span>{{end}}</p>
+</details>
+{{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
+</div>
+<div class="repo-side">
+<span class="state{{if .Tickets}} ok{{end}}">{{if .Tickets}}takes its issues{{else}}not its issues{{end}}</span>
+<form class="inline" method="post" action="/{{$.Key}}/setup/tickets"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .Tickets}}0{{else}}1{{end}}"><button>{{if .Tickets}}Stop taking its issues{{else}}Take its issues{{end}}</button></form>
+</div>
+</li>
+{{end}}</ul>{{else}}<p class="empty">{{icon "repo"}}<span>No repo configs yet.</span></p>{{end}}
+<p class="crumb"><a href="/{{$.Key}}/setup/repos">The repositories the App is installed on</a></p>
+</section>
 
-<h2>Notifications</h2>
-{{if .Notify}}<form method="post" action="/{{$.Key}}/setup/notify"><button>Send a test notification</button></form> <span class="muted">so macOS asks its permission now, not on a notice that matters.</span>{{else}}<p class="muted">Off: notifications are for macOS, and the config's notify can turn them off.</p>{{end}}
+<section class="panel" aria-label="Checks">
+<div class="panel-head">{{icon "pulse"}}<h2>Checks</h2></div>
+<p class="muted">As agy-orchestrator doctor does, with how to fix what fails.</p>
+<form class="inline" method="post" action="/{{$.Key}}/setup/doctor"><button>{{icon "pulse"}}Run every check</button></form>
+</section>
 
-<h2>Checks</h2>
-<form method="post" action="/{{$.Key}}/setup/doctor"><button>Run every check</button></form> <span class="muted">as agy-orchestrator doctor does, with how to fix what fails.</span>
-
-{{if .Restart}}<h2>Restart</h2>
-<p>Jira and the repos whose issues are tickets take effect on the next pass; a setting changed by hand, when the orchestrator starts again. A task the orchestrator runs itself, with --shared-user, stops at a restart, and starts over after. The page comes back at a new link.</p>
-<form method="post" action="/{{$.Key}}/setup/restart"><button>Restart the orchestrator</button></form>
+<section class="panel" aria-label="Restart">
+<div class="panel-head">{{icon "power"}}<h2>Restart</h2></div>
+{{if .Restart}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed by hand, when the orchestrator starts again. A task the orchestrator runs itself, with --shared-user, stops at a restart, and starts over after. The page comes back at a new link.</p>
+<form class="inline" method="post" action="/{{$.Key}}/setup/restart"><button>{{icon "power"}}Restart the orchestrator</button></form>
 {{else}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed by hand, when the orchestrator starts again: agy-orchestrator start.</p>{{end}}
+</section>
+
+</div>
 {{end}}
+</main>
+{{template "foot"}}
 </body>
 </html>
 {{end}}
@@ -162,18 +298,26 @@
 <title>GitHub login · agy-sdlc</title>
 </head>
 <body>
-<p><a href="/{{.Key}}/setup">Setup</a></p>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the login</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "" true)}}
+</div></header>
+<main id="content" class="wrap narrow">
+<p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
 <h1>Log in to GitHub</h1>
-{{with .L}}{{if eq .Status "waiting"}}<ol>
-<li>Open <a href="{{https .URL}}" rel="noreferrer noopener" target="_blank">{{plain .URL}}</a></li>
-<li>Enter <b class="code">{{plain .Code}}</b></li>
+{{with .L}}{{if eq .Status "waiting"}}<ol class="steps-big">
+<li><span>Open <a href="{{https .URL}}" rel="noreferrer noopener" target="_blank">{{plain .URL}}</a></span></li>
+<li><span>Enter <b class="code">{{plain .Code}}</b></span></li>
 </ol>
-<p>Enter only a code this page shows you: whoever gets you to enter theirs gets your access. The code lasts until {{when .Expires}}; this page follows the login as it goes.</p>
-{{else if eq .Status "done"}}<p>Logged in as <b>{{plain .Login}}</b>. The orchestrator acts as you from its next pass.</p>
+<p class="banner held">Enter only a code this page shows you: whoever gets you to enter theirs gets your access. The code lasts until {{when .Expires}}; this page follows the login as it goes.</p>
+{{else if eq .Status "done"}}<p class="banner">Logged in as <b>{{plain .Login}}</b>. The orchestrator acts as you from its next pass.</p>
 {{else if eq .Status "failed"}}<p class="problem">{{plain .Problem}}</p>
-<form method="post" action="/{{$.Key}}/setup/login"><button>Start again</button></form>
-{{else}}<p>No login is under way.</p>
-<form method="post" action="/{{$.Key}}/setup/login"><button>Log in to GitHub</button></form>{{end}}{{end}}
+<form class="inline" method="post" action="/{{$.Key}}/setup/login"><button class="primary">{{icon "retry"}}Start again</button></form>
+{{else}}<p class="lede">No login is under way.</p>
+<form class="inline" method="post" action="/{{$.Key}}/setup/login"><button class="primary">{{icon "github"}}Log in to GitHub</button></form>{{end}}{{end}}
+</main>
 </body>
 </html>
 {{end}}
@@ -182,14 +326,25 @@
 <title>Repositories · agy-sdlc</title>
 </head>
 <body>
-<p><a href="/{{.Key}}/setup">Setup</a></p>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the repositories</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "" true)}}
+</div></header>
+<main id="content" class="wrap">
+<p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
 <h1>The repositories the App is installed on</h1>
+<p class="lede">Each one you can reach through the App, and the repo config that names it, if one does.</p>
 {{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
-{{range .Repos}}<h2>{{plain .FullName}}{{if .Private}} <span class="muted">private</span>{{end}}</h2>
+{{range .Repos}}<section class="panel" aria-label="{{plain .FullName}}">
+<div class="panel-head">{{icon "repo"}}<h2>{{plain .FullName}}</h2>{{if .Private}}<span class="tag">private</span>{{end}}</div>
 {{if .Config}}<p>Its repo config is <b>{{.Config}}</b>.</p>
-{{else}}<p>No repo config names it yet. A first one, for config/repos/, with its setup and checks to be what its CI runs:</p>
+{{else}}<p>No repo config names it yet. A first one, to save in your repo configs folder once its setup and checks are what its CI runs:</p>
 <pre>{{plain .Starter}}</pre>{{end}}
-{{else}}{{if not .Problem}}<p class="muted">The App is installed on no repository you can reach.</p>{{end}}{{end}}
+</section>
+{{else}}{{if not .Problem}}<p class="empty">{{icon "repo"}}<span>The App is installed on no repository you can reach.</span></p>{{end}}{{end}}
+</main>
 </body>
 </html>
 {{end}}
@@ -198,12 +353,23 @@
 <title>Checks · agy-sdlc</title>
 </head>
 <body>
-<p><a href="/{{.Key}}/setup">Setup</a></p>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the checks</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "" true)}}
+</div></header>
+<main id="content" class="wrap">
+<p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
 <h1>Checks</h1>
-<table>
-<tr><th></th><th>What</th><th>Found</th><th>How to fix it</th></tr>
-{{range .Checks}}<tr><td><span class="state {{.Status}}">{{.Status}}</span></td><td>{{plain .Name}}</td><td class="why">{{plain .Detail}}</td><td class="why">{{plain .Fix}}</td></tr>
-{{end}}</table>
+<p class="lede">As agy-orchestrator doctor runs them, each with how to fix it when it fails.</p>
+<section class="panel" aria-label="Results">
+<ul class="checks">
+{{range .Checks}}<li class="check {{.Status}}"><span class="mark" aria-hidden="true">{{icon (mark .Status)}}</span><span class="state {{.Status}}">{{.Status}}</span><span class="name">{{plain .Name}}</span><span class="detail">{{plain .Detail}}</span>{{with .Fix}}<span class="fix">{{plain .}}</span>{{end}}</li>
+{{end}}</ul>
+</section>
+<div class="again"><form class="inline" method="post" action="/{{.Key}}/setup/doctor"><button>{{icon "retry"}}Run them again</button></form></div>
+</main>
 </body>
 </html>
 {{end}}
