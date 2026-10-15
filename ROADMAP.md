@@ -28,42 +28,26 @@ updates this file.
 | 3d-3 | The live test in the owner's name on KodalityWasm, #55 to #56: CodeRabbit reviewed on the agent's request, the draft went ready, and a fix round landed and was told apart from the owner's review | a live test |
 | 3d, fixes | From the live test: a refused CLI review waited out, each run's checkout cleared, and notifications that open the pull request | `185b509` |
 | 3e | How fix rounds answer review threads: a verdict on each thread, answered on it; whose comments count; and a visible tag on the agent's comments | `73db429` |
+| One program | On a single-user Mac, `agy-orchestrator serve --shared-user` runs the tasks itself, through the worker's loop, now `internal/worker` | `d59bb1c` |
+| Repo copies | A bare, shallow copy of each repo kept between runs, which each run fetches through and never trusts | `4e710e3` |
 
 ## In review
 
-- **One program on a single-user Mac,** which the owner decided: #18.
-  - `agy-orchestrator serve --shared-user` runs the tasks itself, in its
-    own process, through the worker's loop, now shared as
-    [`internal/worker`](okf/modules/worker.md). It takes the worker's
-    opt-in and warning, and the worker's lock, so the two never serve one
-    queue at once.
-  - Each pass wakes the worker, and each report starts a pass sooner.
-  - The separate worker stays for a second user, or for an orchestrator in
-    the cloud.
-  - `AGENTS.md`, [Security](okf/standards/security.md) and
-    [How work flows](okf/orientation/how-work-flows.md) say when the
-    orchestrator runs agent code.
+- **Sandboxing the repo's checks on a single-user Mac:** #20.
+  - A repo config's `sandbox_checks` runs its setup and checks under
+    `sandbox-exec`, denied any use of:
+    - the owner's login, wherever it is, and the framework's secrets
+      folder;
+    - `~/.ssh`, gh's config and agy's settings;
+    - the keychains' files, and the login keychain's server.
+  - The profile denies on top of `(allow default)`. That stops a check
+    reading the keys itself, not one bent on leaving a program for
+    something outside the sandbox to run; only a second user stops that.
+  - Where there is no Seatbelt, a run of such a repo fails rather than run
+    them bare.
 
-  The CodeRabbit CLI review is still to run, on the owner's Mac.
-- **A copy of each repo kept between runs, for faster starts:** #19.
-  - Each repo has a bare, shallow copy under the state root, in `copies/`.
-    A run fetches only what changed into it, then clones from it into a
-    git directory of its own, as before.
-  - Nothing in the copy is trusted, since the checks could have written it:
-    - the run's commit is the one the remote names, asked outside the copy;
-    - its config is written afresh and its alternates removed;
-    - the fetch overrides each setting known to run a program, and allows
-      the URL's own protocol alone;
-    - git's transport checks every object against its name;
-    - the clone must hold the commit the remote named.
-
-    A copy that fails any of it is made again from scratch. Only https, SSH
-    and local paths are fetched through a copy.
-  - It saves the clone, not the setup: each run's checkout is still new,
-    so `npm ci` and the like run every time.
-
-  Built on #18. The CodeRabbit CLI review is still to run, on the owner's
-  Mac.
+  Off by default: a macOS-only test proves the profile on the owner's Mac,
+  and each repo's real build needs trying under it before it is turned on.
 
 ## Next
 
@@ -90,12 +74,6 @@ updates this file.
   machine reaches it, with a random key in its link, and its actions are
   guarded against cross-site requests. Scoped Jira tokens, and a "picked
   up" comment on the ticket, come with it.
-- **Sandboxing the repo's checks on a single-user Mac,** with macOS's
-  Seatbelt profiles: setup and the checks run the agent's code as the
-  owner, so a profile would deny them the secrets folder, gh's config,
-  `~/.ssh` and the keychain. It needs no second macOS user, which an
-  enterprise Mac may not allow, and needs testing against real repos, since
-  `npm ci` needs the network and parts of the home folder.
 - **A menu-bar icon,** if the owner wants status at a glance: idle,
   working or needs you, with a short list and a way to open the page. A
   native app or a Go menu-bar library is outside the standard-library rule,
@@ -108,6 +86,9 @@ updates this file.
     request is merged or closed, as each run's checkout already is;
   - a severity floor per repo for CodeRabbit's threads: fixed at or above
     it, answered "left as is" below. By default every thread counts.
+  - with `sandbox_checks`, denying the checks the repo copies in
+    `copies/` as well, which would close the copies' remaining race for
+    sandboxed checks.
 - **In the cloud:** the orchestrator on Cloud Run, with Firestore, Pub/Sub
   and Cloud Storage behind the same interfaces and tested against their
   emulators, and a worker on each engineer's Mac, since agy runs on each

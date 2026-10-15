@@ -732,3 +732,63 @@ func TestTheCheckoutGoesWhenTheRunEnds(t *testing.T) {
 		}
 	}
 }
+
+// executeSandboxed runs a task for a repo whose config asks for its setup
+// and checks to be sandboxed, with sandbox as Deps.Sandbox, and returns
+// every command Exec was handed.
+func executeSandboxed(t *testing.T, sandbox func([]string) ([]string, error)) (task.Result, *fakeAgent, [][]string) {
+	t.Helper()
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	d := newDeps(t, agent, &fakeReviewer{results: []string{clean}}, checkScript{})
+	var ran [][]string
+	inner := d.Exec
+	d.Exec = func(ctx context.Context, dir string, env, argv []string, log io.Writer) error {
+		ran = append(ran, argv)
+		return inner(ctx, dir, env, argv, log)
+	}
+	d.Sandbox = sandbox
+	cfg := config()
+	cfg.SandboxChecks = true
+	res, err := Execute(context.Background(), newTask(), cfg, Layout{Work: t.TempDir(), State: t.TempDir()}, d)
+	if err != nil {
+		t.Fatalf("result.json not written: %v", err)
+	}
+	return res, agent, ran
+}
+
+func TestASandboxedRepoRunsEverySetupAndCheckInTheSandbox(t *testing.T) {
+	res, _, ran := executeSandboxed(t, func(argv []string) ([]string, error) {
+		return append([]string{"sandbox-exec", "-p", "profile"}, argv...), nil
+	})
+	if res.Outcome != task.ReadyForPR {
+		t.Fatalf("outcome = %s (%s)", res.Outcome, res.Reason)
+	}
+	// npm ci, then each check of the round.
+	if len(ran) != 3 {
+		t.Fatalf("ran %q; want setup and both checks", ran)
+	}
+	for _, argv := range ran {
+		if len(argv) < 4 || argv[0] != "sandbox-exec" || argv[3] != "npm" {
+			t.Errorf("ran %q outside the sandbox", argv)
+		}
+	}
+}
+
+func TestASandboxedRepoDoesntRunBareWhereThereIsNoSandbox(t *testing.T) {
+	for name, sandbox := range map[string]func([]string) ([]string, error){
+		"no Seatbelt here": nil,
+		"a command it can't wrap": func([]string) ([]string, error) {
+			return nil, errors.New("the command starts with -")
+		},
+	} {
+		res, agent, ran := executeSandboxed(t, sandbox)
+		if res.Outcome != task.Failed || !strings.Contains(res.Reason, "sandbox_checks") {
+			t.Errorf("%s: outcome = %s (%s)", name, res.Outcome, res.Reason)
+		}
+		// Not one command ran bare, the agent never started, and nothing
+		// went back to it as a check it failed.
+		if len(ran) != 0 || len(agent.prompts) != 0 {
+			t.Errorf("%s: ran %q, and the agent ran %d times", name, ran, len(agent.prompts))
+		}
+	}
+}

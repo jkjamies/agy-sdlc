@@ -103,7 +103,7 @@ func (e *env) layout() (run.Layout, error) {
 
 // worker is what runs tasks here, for run and serve.
 func (e *env) worker(layout run.Layout) worker.Worker {
-	return worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: e.sandbox, Logf: func(format string, args ...any) {
+	return worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: e.sandbox, Secrets: app.SecretPaths(e.appPath, e.ownerLogin), Logf: func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "agy-worker: %s\n", printable(fmt.Sprintf(format, args...)))
 	}}
 }
