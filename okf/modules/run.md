@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T18:04:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
 ---
 
 # run package
@@ -24,8 +24,11 @@ end. This concept covers its API and the choices inside it.
 - `NewLayout(work, state)` creates both roots and resolves them to real
   absolute paths. It refuses any arrangement where one is inside the other,
   and it fails closed on any error. `Layout.For(id)` gives a task's checkout,
-  git directory and output directory, with lowercased names.
-- `Deps` are the effects: the agent, the reviewer, clone, exec and the clock.
+  git directory and output directory, with lowercased names. Once a run's
+  result is written, its checkout and git directory are removed, unless
+  `Layout.KeepCheckout` says to leave them.
+- `Deps` are the effects: the agent, the reviewer, clone, exec, the clock,
+  and the sleep that waits out a review the CLI refused for its rate limit.
   `DefaultDeps` wires the real ones, and tests replace them all.
 - The real exec runs a setup command or a check in the checkout, with exactly
   the environment it is given, and logs its output and errors. It runs in

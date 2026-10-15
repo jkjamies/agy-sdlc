@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/cmd/agy-worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
 ---
 
 # CLI
@@ -32,6 +32,7 @@ The orchestrator, `cmd/agy-orchestrator`, calls the same functions.
 | `--app` | `~/.agy-sdlc/github-app.json` | the App config |
 | `--sandbox` | `true` | run agy with `--sandbox` (`run` and `serve`) |
 | `--shared-user` | `false` | let `run` or `serve` start although its user can read the owner's GitHub login, on a single-user machine |
+| `--keep-checkout` | `false` | for `run` and `serve`: leave each task's checkout in place after its run, for debugging |
 | `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from, when the worker and the orchestrator run as one user |
 | `--connect` | none | for `serve`: the orchestrator's worker socket, when it runs as another user; instead of `--queue` ([queue](/modules/queue.md)). It needs `--owner-login` |
 | `--owner-login` | none | the owner's GitHub login file, when this user isn't the orchestrator's: the guard refuses to start if this user can read it |

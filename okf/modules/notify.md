@@ -1,13 +1,13 @@
 ---
 type: Platform-Package
 title: notify
-description: Telling the owner on their Mac when the agent's work needs them, with a macOS notification whose text reaches osascript as data.
+description: Telling the owner on their Mac when the agent's work needs them, with a notification that opens the pull request when clicked, and no text from a ticket reaching a notifier's options.
 tags: [notifications, macos, owner]
 resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/notify
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:45:00Z }
 ---
 
 # notify
@@ -17,7 +17,38 @@ GitHub in the owner's name, and GitHub doesn't notify people of their own
 actions, so without it the owner would hear nothing of the agent's work.
 The [orchestrator](/workflows/orchestrate.md) says when.
 
-`Mac.Notify(ctx, subtitle, message)` runs `osascript` from an argv list:
+`Mac.Notify(ctx, notice)` takes a `Notice`: a subtitle, a message, a link
+to open on a click, and a group, so that a later notice about the same
+ticket replaces this one. It tries two notifiers in turn.
+
+## terminal-notifier, when installed
+
+[terminal-notifier](https://github.com/julienXX/terminal-notifier), from
+Homebrew, shows the notice under its own name, and a click opens the link:
+the pull request, or the ticket before there is one. It is found on the
+PATH, or where Homebrew puts it, since launchd's PATH leaves that out.
+
+```sh
+echo "<message>" | terminal-notifier -title agy-sdlc -subtitle "<subtitle>" \
+  -group agy-sdlc.<record> -open <link>
+```
+
+No text from a ticket reaches its options. *Why:* one of them, `-execute`,
+runs a shell command when the notification is clicked.
+- `-execute`, and every option but these four, is never passed.
+- **The message** goes in through standard input.
+- **The subtitle** can't begin as an option would: a leading hyphen
+  becomes a non-breaking one, which looks the same.
+- **The link** must be a plain https URL, with a host and no user name, or
+  it is left off.
+- **The group** is the record's ID, which has a pattern of its own, or it
+  is left off.
+
+The first time it runs, it waits for macOS to ask the owner's permission.
+A notice that runs out of time there, or fails for any reason, goes through
+osascript instead, so none is lost.
+
+## osascript, otherwise
 
 ```sh
 osascript -e 'on run argv' \
@@ -25,18 +56,24 @@ osascript -e 'on run argv' \
   -e 'end run' agy-sdlc "<subtitle>" "<message>"
 ```
 
-- **The text is data.** It reaches the script as the run handler's
-  arguments, never inside the script, so nothing in a ticket or in the
-  agent's words is read as AppleScript. The title, `agy-sdlc`, always comes
-  first, so no ticket's text is where osascript reads its options.
+The text reaches the script as the run handler's arguments, never inside
+the script, so nothing in a ticket or in the agent's words is read as
+AppleScript. The title, `agy-sdlc`, always comes first, so no ticket's text
+is where osascript reads its options. macOS files these notices under
+Script Editor, so a click only opens Script Editor, and there is no link.
+
+## Both
+
 - **One short line.** Runs of whitespace, control characters and the bidi
   controls that make text read in another order become single spaces. A
   subtitle is cut to 80 characters and a message to 240, ending with an
   ellipsis.
-- **Bounded.** One notification gets 10 seconds, with a scrubbed
-  environment ([proc](/modules/proc.md)). A failure names what osascript
-  said, and holds nothing else back.
+- **Bounded.** Each notifier gets 10 seconds of its own, so the fallback
+  keeps its time when terminal-notifier used all of its, as on its first
+  run. Each runs with a scrubbed environment ([proc](/modules/proc.md)). A
+  failure names what the notifier said, and holds nothing else back.
 
-macOS shows the notifications as Script Editor's, the app behind
-`osascript`. If none appear, notifications for Script Editor are off in
-System Settings ([Machine setup](/tooling/machine-setup.md)).
+Whether a notice stays on screen is the owner's choice in **System Settings
+→ Notifications**, per notifier: **Persistent** keeps it until dismissed.
+Either way it waits in Notification Center
+([Machine setup](/tooling/machine-setup.md)).

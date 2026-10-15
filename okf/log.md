@@ -2,6 +2,23 @@
 
 ## 2026-10-14
 
+* **Update**: [run](/workflows/run.md), [run package](/modules/run.md),
+  [coderabbit](/modules/coderabbit.md) and [CLI](/modules/cli.md), for two
+  gaps the live test on KodalityWasm #55 found.
+  - The worker waits out a review the CodeRabbit CLI refused for its rate
+    limit, up to 3 times and within `max_duration`, and a refusal spends no
+    review. An 8-second wait had cost a whole run.
+  - Each run's checkout and git directory go once its result is written,
+    about 230 MB each for KodalityWasm. `--keep-checkout` leaves them.
+* **Update**: [notify](/modules/notify.md),
+  [orchestrate](/workflows/orchestrate.md) and
+  [Machine setup](/tooling/machine-setup.md). With terminal-notifier
+  installed, a click on a notice opens the pull request, or the ticket, and
+  a later notice about the same ticket replaces the earlier one. No text from
+  a ticket reaches its options, and the message goes in through standard
+  input. A notice it can't show goes through osascript. Live, a click opened
+  KodalityWasm #56, and a message sent through standard input showed.
+
 * **Correction**: [githubauth](/modules/githubauth.md) said
   `--github-login` sets the login file, but only `login`, `logout` and
   `whoami` read the flag, while the orchestrator acted with the App

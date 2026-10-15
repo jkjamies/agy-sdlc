@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/flow"
+	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/resolve"
@@ -145,6 +146,8 @@ type env struct {
 	// the repo's spend cap.
 	used  map[string]task.Result
 	spend repoconfig.Spend
+	// links and groups are what the owner's notices open and replace.
+	links, groups []string
 }
 
 func newEnv(t *testing.T) *env {
@@ -1278,11 +1281,14 @@ func TestADraftGoingReadyIsRecorded(t *testing.T) {
 	}
 }
 
-// told records what the owner is told, as subtitle: message.
+// told records what the owner is told, as subtitle: message, and the
+// links and groups of the notices.
 func (e *env) told() *[]string {
 	var got []string
-	e.o.Notify = func(_ context.Context, subtitle, message string) error {
-		got = append(got, subtitle+": "+message)
+	e.o.Notify = func(_ context.Context, n notify.Notice) error {
+		got = append(got, n.Subtitle+": "+n.Message)
+		e.links = append(e.links, n.Link)
+		e.groups = append(e.groups, n.Group)
 		return nil
 	}
 	return &got
@@ -1301,6 +1307,10 @@ func TestTheOwnerIsToldOnceWhenATicketNeedsThem(t *testing.T) {
 	if len(*told) != 1 || !strings.HasPrefix((*told)[0], "KW-12 needs you: ") || !strings.Contains((*told)[0], "which feed?") {
 		t.Fatalf("told %q", *told)
 	}
+	// With no pull request, a click opens the ticket.
+	if e.links[0] != e.ticket.URL {
+		t.Fatalf("links %q", e.links)
+	}
 }
 
 func TestTheOwnerIsToldWhenAPullRequestGoesReady(t *testing.T) {
@@ -1312,8 +1322,12 @@ func TestTheOwnerIsToldWhenAPullRequestGoesReady(t *testing.T) {
 	}
 	e.gh.plans = []flow.Plan{{Promoted: true, Reason: "ready for review: CodeRabbit reviewed abc1234, and nothing is left to do"}}
 	e.tick(t)
-	if len(*told) != 1 || (*told)[0] != "KW-12 is ready for review: https://github.com/o/r/pull/7" {
+	if len(*told) != 1 || (*told)[0] != "KW-12 is ready for review: CodeRabbit reviewed abc1234, and nothing is left to do" {
 		t.Fatalf("told %q", *told)
+	}
+	// A click opens the pull request, and a later notice replaces this one.
+	if e.links[0] != "https://github.com/o/r/pull/7" || e.groups[0] != "KW-12" {
+		t.Fatalf("links %q, groups %q", e.links, e.groups)
 	}
 }
 
@@ -1342,7 +1356,7 @@ func TestTheOwnerIsToldOfAnApprovalToGive(t *testing.T) {
 
 func TestANoticeThatFailsHoldsNothingUp(t *testing.T) {
 	e := newEnv(t)
-	e.o.Notify = func(context.Context, string, string) error {
+	e.o.Notify = func(context.Context, notify.Notice) error {
 		return errors.New("show a notification: osascript failed")
 	}
 	for i := 0; i < 3; i++ {
