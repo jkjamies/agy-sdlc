@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -145,8 +146,16 @@ func Program(plist []byte) (string, error) {
 	inArgs := false
 	for {
 		tok, err := d.Token()
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			return "", errors.New("the job's property list names no program")
+		} else if err != nil {
+			return "", fmt.Errorf("read the job's property list: %w", err)
+		}
+		if end, ok := tok.(xml.EndElement); ok && end.Name.Local == "array" {
+			// An empty ProgramArguments names no program; a string after it
+			// is another key's.
+			inArgs = false
+			continue
 		}
 		start, ok := tok.(xml.StartElement)
 		if !ok {
