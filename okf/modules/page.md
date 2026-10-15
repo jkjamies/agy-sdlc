@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:11:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:04:00Z }
 ---
 
 # page
@@ -68,7 +68,7 @@ nothing of its own but a GitHub login under way.
 | Part | What it shows | What it does |
 |---|---|---|
 | GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner |
-| Jira | the site, email and projects, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, and shows setup again with what was typed; **Test and save** saves only what Jira takes, and only once the config is one `serve` takes: it writes the token to its file, mode 600, and then switches the config, under one lock that everything in `serve` reading the two holds too, so none pairs one site with another's token. The site is kept as https and its host. A token left blank keeps the one saved, for the site and email it was saved for alone: the saved token goes nowhere else |
+| Jira | the site, email, projects and cloud ID, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)), and shows setup again with what was typed; **Test and save** saves only what Jira takes, and only once the config is one `serve` takes: it writes the token to its file, mode 600, and then switches the config, under one lock that everything in `serve` reading the two holds too, so none pairs one site with another's token. The site is kept as https and its host. A token left blank keeps the one saved, for the site, email and cloud ID it was saved for alone: the saved token goes nowhere else. With a cloud ID, the site is asked first, with no credential, which cloud ID is its own, and another site's is refused before the token goes anywhere; a site that can't say is trusted as the passes trust it, and the answer says so. A refusal says what to check: the cloud ID and the token's scopes, or, without a cloud ID, that a token with scopes needs one |
 | Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config |
 | The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs, under a name a config may have and none has yet |
 | Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters |

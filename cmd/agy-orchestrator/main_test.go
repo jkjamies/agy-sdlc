@@ -37,6 +37,45 @@ func writeFile(t *testing.T, name, body string, mode os.FileMode) string {
 	return p
 }
 
+func TestAScopedJiraTokenGoesThroughTheGateway(t *testing.T) {
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	c, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"`+id+`"}}`, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Jira.api(); got != "https://api.atlassian.com/ex/jira/"+id {
+		t.Errorf("api() = %q", got)
+	}
+	if (&jiraConfig{BaseURL: "https://x.atlassian.net"}).api() != "" {
+		t.Error("a token without scopes goes elsewhere than the site")
+	}
+}
+
+func TestTheTicketHearsOfItsWorkUnlessTurnedOff(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"github":[{"repo":"x"}]}`:                   true,
+		`{"github":[{"repo":"x"}],"picked_up":true}`:  true,
+		`{"github":[{"repo":"x"}],"picked_up":false}`: false,
+	} {
+		c, err := loadConfig(writeFile(t, "o.json", body, 0o600))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.pickedUp(); got != want {
+			t.Errorf("%s: picked up = %v, want %v", body, got, want)
+		}
+	}
+}
+
+func TestABadCloudIDIsRefusedUnquoted(t *testing.T) {
+	// Something pasted there by mistake, such as a token.
+	const pasted = "ATATT3xFAKEFAKEFAKE"
+	_, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"`+pasted+`"}}`, 0o600))
+	if err == nil || strings.Contains(err.Error(), pasted) || !strings.Contains(err.Error(), "lowercase") {
+		t.Fatalf("loadConfig() = %v", err)
+	}
+}
+
 func TestConfigDefaultsAndValidation(t *testing.T) {
 	c, err := loadConfig(writeFile(t, "o.json", `{"github":[{"repo":"kodalitywasm"}]}`, 0o600))
 	if err != nil {
@@ -63,6 +102,7 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		"webhooks, no port":       `{"github":[{"repo":"x"}],"webhooks":{"listen":":","github_secret_file":"s"}}`,
 		"webhooks, an empty port": `{"github":[{"repo":"x"}],"webhooks":{"listen":"0.0.0.0:","github_secret_file":"s"}}`,
 		"webhooks, port 0":        `{"github":[{"repo":"x"}],"webhooks":{"listen":"localhost:0","github_secret_file":"s"}}`,
+		"jira, a bad cloud ID":    `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"../../x"}}`,
 	} {
 		if _, err := loadConfig(writeFile(t, "o.json", body, 0o600)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -125,6 +165,17 @@ func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	srcs, err = build(context.Background())
 	if err == nil || len(srcs) != 1 || srcs[0].(*tickets.Jira).Auth != "Basic eW91QHguY29tOnRvaw==" {
 		t.Fatalf("with a broken config, sources() = %#v, %v", srcs, err)
+	}
+	// A cloud ID sends the source's requests through the gateway, while
+	// its tickets link to the site.
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	scoped := strings.Replace(body("you@x.com"), `"projects"`, `"cloud_id": "`+id+`", "projects"`, 1)
+	if err := os.WriteFile(path, []byte(scoped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srcs, err = build(context.Background())
+	if j, ok := srcs[0].(*tickets.Jira); err != nil || !ok || j.API != tickets.Gateway(id) || j.BaseURL != "https://x.atlassian.net" {
+		t.Fatalf("with a cloud ID, sources() = %#v, %v", srcs, err)
 	}
 }
 

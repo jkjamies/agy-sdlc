@@ -84,7 +84,7 @@ func (s *setup) State() page.SetupState {
 	}
 	if j := c.Jira; j != nil {
 		_, terr := readSecret(app.ExpandHome(j.TokenFile))
-		st.Jira = page.JiraState{Site: j.BaseURL, Email: j.Email, Projects: projectLines(j.Projects), HasToken: terr == nil}
+		st.Jira = page.JiraState{Site: j.BaseURL, Email: j.Email, Projects: projectLines(j.Projects), HasToken: terr == nil, CloudID: j.CloudID}
 	}
 	names, err := s.repoNames()
 	if err != nil {
@@ -227,10 +227,10 @@ var (
 const defaultJiraToken = "~/.agy-sdlc/secrets/jira-token"
 
 // Jira tests the details on Jira, as doctor does, and when save is set and
-// Jira takes them, saves them: the rest to the orchestrator config, and the
-// token to its file, readable by its owner alone, only once the config is
-// known good. A token left blank keeps the one saved, but only for the
-// site and email it was saved for: it goes nowhere else.
+// Jira takes them, saves them, once the config is known good: the token to
+// its file, readable by its owner alone, and the rest to the orchestrator
+// config. A token left blank keeps the one saved, but only for the site,
+// email and cloud ID it was saved for: it goes nowhere else.
 func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, error) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(f.Site), "/"))
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.Path != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -260,6 +260,11 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	if len(projects) == 0 {
 		return "", errors.New("name at least one project, such as KW=kodalitywasm: only its tickets are taken")
 	}
+	// A token with scopes needs the site's cloud ID, and Jira's gateway.
+	jc := jiraConfig{BaseURL: site, Email: email, Projects: projects, CloudID: strings.ToLower(strings.TrimSpace(f.CloudID))}
+	if jc.CloudID != "" && !tickets.CloudID.MatchString(jc.CloudID) {
+		return "", errors.New("the cloud ID must be one, such as 0123abcd-0123-4567-89ab-0123456789ab; the admin console's address has it after /s/")
+	}
 	tokenFile := defaultJiraToken
 	token := strings.TrimSpace(f.Token)
 	keep := token == ""
@@ -274,31 +279,37 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 			tokenFile = saved.TokenFile
 		}
 	}
-	// The saved token is for the saved site and email alone: the page's
-	// link mustn't be a way to send it elsewhere.
-	ours := saved != nil && strings.EqualFold(saved.BaseURL, site) && strings.EqualFold(saved.Email, email)
+	// The saved token is for the saved site, email and cloud ID alone: the
+	// page's link mustn't be a way to send it elsewhere.
+	ours := saved != nil && strings.EqualFold(saved.BaseURL, site) && strings.EqualFold(saved.Email, email) && strings.EqualFold(saved.CloudID, jc.CloudID)
 	var terr error
 	if keep && ours {
 		token, terr = readSecret(app.ExpandHome(tokenFile))
 	}
 	edits.Unlock()
 	if keep && !ours {
-		return "", errors.New("enter the API token: the one saved, if any, goes to the site and email it was saved for, and no other")
+		return "", errors.New("enter the API token: the one saved, if any, goes to the site, email and cloud ID it was saved for, and no other")
 	}
 	if terr != nil {
 		return "", fmt.Errorf("enter the API token: there is none to keep (%v)", terr)
 	}
 	ask, cancel := context.WithTimeout(ctx, jiraWait)
 	defer cancel()
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+token))
-	who, err := (&tickets.Jira{BaseURL: site, Auth: auth, HTTP: s.e.jiraHTTP}).Myself(ask)
+	unsure, err := jiraSite(ask, s.e.jiraHTTP, jc)
 	if err != nil {
-		return "", fmt.Errorf("Jira didn't take them: %w", err)
+		return "", err
+	}
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+token))
+	who, err := (&tickets.Jira{BaseURL: site, API: jc.api(), Auth: auth, HTTP: s.e.jiraHTTP}).Myself(ask)
+	if err != nil {
+		return "", fmt.Errorf("Jira didn't take them: %w; %s", err, jc.hint())
+	}
+	if unsure != "" {
+		who += ", though the site couldn't say the cloud ID is its own (" + unsure + ")"
 	}
 	if !save {
 		return "Jira answers as " + who + ". Nothing is saved until you save.", nil
 	}
-	jc := jiraConfig{BaseURL: site, Email: email, TokenFile: tokenFile, Projects: projects}
 	writeToken := func() error {
 		if strings.TrimSpace(f.Token) == "" {
 			return nil
@@ -309,6 +320,7 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 		}
 		return writePrivate(path, token+"\n")
 	}
+	jc.TokenFile = tokenFile
 	err = s.e.editConfig(func(m map[string]json.RawMessage) error {
 		b, err := json.Marshal(jc)
 		m["jira"] = b

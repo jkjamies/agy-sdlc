@@ -103,6 +103,9 @@ type config struct {
 	// Webhooks makes serve listen for GitHub and Jira events, which start a
 	// pass sooner. Polling goes on regardless.
 	Webhooks *webhooks `json:"webhooks,omitempty"`
+	// PickedUp comments on a ticket when the agent starts its work, saying
+	// a pull request follows. It defaults to true.
+	PickedUp *bool `json:"picked_up,omitempty"`
 	// Notify shows a macOS notification when a ticket needs the owner or a
 	// pull request goes ready for review; GitHub doesn't tell people about
 	// their own actions, and the agent's are in the owner's name. It
@@ -164,6 +167,10 @@ type approval struct {
 	Skip []string `json:"skip,omitempty"`
 }
 
+// pickedUp is whether a ticket hears when its work starts: unless the
+// config says not.
+func (c config) pickedUp() bool { return c.PickedUp == nil || *c.PickedUp }
+
 // needsApproval turns the approval config into the orchestrator's policy.
 func (c config) needsApproval() func(store.Record) bool {
 	required := c.Models != nil
@@ -200,6 +207,46 @@ type jiraConfig struct {
 	Email     string            `json:"email"`
 	TokenFile string            `json:"token_file"` // an API token of the owner's; readable by its owner only
 	Projects  map[string]string `json:"projects"`   // Jira project key to repo config name
+	// CloudID is the site's cloud ID, for an API token with scopes, which
+	// Jira takes through Atlassian's gateway alone, not at the site.
+	CloudID string `json:"cloud_id,omitempty"`
+}
+
+// api is where requests for Jira go: the site, or its gateway for a token
+// with scopes.
+func (j *jiraConfig) api() string {
+	if j.CloudID != "" {
+		return tickets.Gateway(j.CloudID)
+	}
+	return ""
+}
+
+// hint says what to check when Jira refuses the token.
+func (j *jiraConfig) hint() string {
+	if j.CloudID == "" {
+		return "check the site and email, and make a new API token if this one was revoked; a token with scopes also needs the site's cloud ID"
+	}
+	return "check the cloud ID and email, and that the token has the scopes Machine setup lists"
+}
+
+// jiraSite checks, for a token with scopes, that the cloud ID is the
+// site's own before the token goes to the gateway, asking the site where it
+// answers anyone: a cloud ID copied from another site would send every
+// request there while every link named this one. unsure says why the site
+// couldn't say, when it couldn't; the token goes then, as the passes would
+// send it.
+func jiraSite(ctx context.Context, hc *http.Client, j jiraConfig) (unsure string, err error) {
+	if j.CloudID == "" {
+		return "", nil
+	}
+	id, err := tickets.SiteCloudID(ctx, hc, j.BaseURL)
+	switch {
+	case err != nil:
+		return err.Error(), nil
+	case id != j.CloudID:
+		return "", fmt.Errorf("the cloud ID is another site's: %s says its own is %s", j.BaseURL, id)
+	}
+	return "", nil
 }
 
 func loadConfig(path string) (config, error) {
@@ -256,6 +303,10 @@ func loadConfig(path string) (config, error) {
 		// URL isn't quoted: a password in it would be.
 		if u, err := url.Parse(j.BaseURL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 			return config{}, errors.New("jira base_url must be https and a host, with no user or password, such as https://company.atlassian.net")
+		}
+		// Not quoted: what was put there by mistake can be a token.
+		if j.CloudID != "" && !tickets.CloudID.MatchString(j.CloudID) {
+			return config{}, errors.New("jira cloud_id must be a cloud ID, 36 characters of lowercase hex and dashes, such as 0123abcd-0123-4567-89ab-0123456789ab")
 		}
 	}
 	return c, nil
@@ -368,6 +419,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		MaxAttempts:   c.MaxAttempts,
 		Label:         c.Label,
 		NeedsApproval: c.needsApproval(),
+		PickedUp:      c.pickedUp(),
 		Now:           time.Now,
 		Notify:        c.notifier(),
 	}
@@ -423,7 +475,7 @@ func sources(path string, c config, ac app.Config, repos func(string) (repoconfi
 				errs = append(errs, fmt.Errorf("jira: %w", tokenErr))
 			} else {
 				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
-				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, Auth: auth, Projects: j.Projects, Label: c.Label})
+				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Label: c.Label})
 			}
 		}
 		return out, errors.Join(errs...)

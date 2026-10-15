@@ -61,7 +61,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	body := f.get(t, "/"+testKey+"/setup").Body.String()
 	for _, want := range []string{
 		"Logged in as <b>someone-else</b>", "names jkjamies as the owner",
-		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "kept for the site and email it was saved for",
+		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "kept for the site, email and cloud ID it was saved for",
 		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Stop taking its issues", "Jira KW",
 		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
 	} {
@@ -121,10 +121,12 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 	f := newFixture()
 	s := &setupFake{checks: []Check{{Status: "fail", Name: "agy", Detail: "not on PATH", Fix: "install <it>"}}}
 	f.withSetup(s, true)
-	form := url.Values{"site": {"https://acme.atlassian.net"}, "email": {"me@acme.com"}, "token": {"secret"}, "projects": {"KW=kodalitywasm"}, "do": {"save"}}
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	form := url.Values{"site": {"https://acme.atlassian.net"}, "email": {"me@acme.com"}, "token": {"secret"}, "projects": {"KW=kodalitywasm"},
+		"cloud_id": {id}, "do": {"save"}}
 	// A save leads back to setup, saying how it went.
 	w := f.post(t, "/"+testKey+"/setup/jira", form, nil)
-	if w.Code != http.StatusSeeOther || len(s.jira) != 1 || !s.saved[0] || s.jira[0].Token != "secret" {
+	if w.Code != http.StatusSeeOther || len(s.jira) != 1 || !s.saved[0] || s.jira[0].Token != "secret" || s.jira[0].CloudID != id {
 		t.Fatalf("POST jira = %d, %+v %v", w.Code, s.jira, s.saved)
 	}
 	if back := w.Header().Get("Location"); !strings.HasPrefix(back, "/"+testKey+"/setup?said=") {
@@ -136,7 +138,7 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 	form.Set("do", "test")
 	form.Set("site", "https://typed.atlassian.net")
 	w = f.post(t, "/"+testKey+"/setup/jira", form, nil)
-	if s.saved[1] || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `value="https://typed.atlassian.net"`) ||
+	if s.saved[1] || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `value="https://typed.atlassian.net"`) || !strings.Contains(w.Body.String(), `value="`+id+`"`) ||
 		!strings.Contains(w.Body.String(), "Jira answers as Ada.") || strings.Contains(w.Body.String(), "secret") {
 		t.Errorf("a test = %d, saved %v:\n%s", w.Code, s.saved, w.Body)
 	}
