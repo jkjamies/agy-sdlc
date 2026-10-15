@@ -6,7 +6,7 @@ tags: [glossary, vocabulary]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # Glossary
@@ -34,7 +34,7 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
 | **Backed** | A thread someone other than the owner or CodeRabbit started, once it counts: the owner reacted 👍 or ❤️ to it or replied in it, or, for a teammate, CodeRabbit replied in it ([resolve](/workflows/resolve.md)) |
 | **Lease** | The condition a push carries: the branch must not exist yet, or must still be at the commit the change was made on. A push never overwrites anything |
 | **Adopt** | Accepting a branch that already holds the exact change being pushed, left by an earlier attempt that stopped before recording it |
-| **Shared user** | Running `run` as a user that can read the owner's GitHub login, accepted only on a single-user machine with `--shared-user` |
+| **Shared user** | Running agent code as a user that can read the owner's GitHub login: `agy-worker run` or `serve`, or the tasks `agy-orchestrator serve` runs itself. Accepted only on a single-user machine, with `--shared-user` |
 | **The owner's login** | The owner's GitHub token, from `agy-orchestrator login` through the App, with which the agent does everything on GitHub in the owner's name ([githubauth](/modules/githubauth.md)) |
 | **Agent marker** | The hidden comment in everything the agent posts on a pull request. The agent posts as the owner, so the marker on the owner's comments is how its words are told from the owner's ([resolve](/workflows/resolve.md)) |
 | **Record** | The orchestrator's row for one ticket, from intake to merge, with every state change and its reason ([store](/modules/store.md)) |

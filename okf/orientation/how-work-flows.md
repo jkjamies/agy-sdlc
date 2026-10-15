@@ -6,18 +6,24 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:53:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # How work flows
 
-Two processes share the work. The **orchestrator** finds tickets, holds the
-owner's GitHub login and does everything on GitHub in their name, and never
-runs agent code. The **worker** runs the agent, the repo's checks and the
-CodeRabbit CLI. It holds no GitHub token, and can't read the owner's login.
-Tasks reach the worker through a queue and come back as reports, with the
-files publishing reads. Neither trusts what the other wrote
-([orchestrate](/workflows/orchestrate.md)).
+Two parts share the work. The **orchestrator** finds tickets, holds the
+owner's GitHub login and does everything on GitHub in their name. The
+**worker** runs the agent, the repo's checks and the CodeRabbit CLI, and
+holds no GitHub token. Tasks reach the worker through a queue and come back
+as reports, with the files publishing reads. Neither trusts what the other
+wrote ([orchestrate](/workflows/orchestrate.md)).
+
+Where they run depends on the machine:
+- **Two users:** two processes. The worker runs as a user that can't read
+  the owner's login, and the orchestrator runs no agent code.
+- **A single-user Mac:** one program. `agy-orchestrator serve --shared-user`
+  runs the worker's loop in its own process, as the owner
+  ([worker](/modules/worker.md)).
 
 ```mermaid
 flowchart TD
@@ -97,15 +103,18 @@ Where they live:
 
 | Process | Runs agent-written code | Holds | Trusts |
 |---|---|---|---|
-| the worker: `agy-worker serve`, or `run` by hand | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token: it refuses to start as a user that can read the owner's login, unless `--shared-user` says this is a single-user machine | nothing the agent says; it reads the working tree |
-| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | no | the owner's GitHub login, an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow ([githubauth](/modules/githubauth.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started or backed |
+| the worker: `agy-worker serve`, or `run` by hand, or with `--shared-user` the orchestrator's own process | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token: it refuses to start as a user that can read the owner's login, unless `--shared-user` says this is a single-user machine | nothing the agent says; it reads the working tree |
+| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | only with `serve --shared-user`, which runs the worker's loop in its process | the owner's GitHub login, an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow ([githubauth](/modules/githubauth.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started or backed |
 
 *Why the split:* the worker executes code the agent wrote, as its own user
 and with network access, and a process it starts can outlive it. On the same
 user as the owner's login, that code could read the login. So the worker
 belongs to a user that can't, and the orchestrator, which needs the login,
-never runs agent code ([Security](/standards/security.md)). On a single-user
-machine both run as the owner, which `--shared-user` acknowledges.
+runs no agent code ([Security](/standards/security.md)). A single-user
+machine has no such user: whichever process starts the checks, they run as
+the owner and can read the login. There the orchestrator runs the tasks
+itself, which `serve --shared-user` acknowledges, and the separate worker
+stays for a second user.
 
 ## By hand
 

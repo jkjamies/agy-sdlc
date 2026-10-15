@@ -1,0 +1,356 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/lock"
+	"github.com/jkjamies/agy-sdlc/internal/queue"
+	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/run"
+	"github.com/jkjamies/agy-sdlc/internal/task"
+)
+
+// newWorker is a worker over temporary roots, with one repo config, demo,
+// whose tasks run is called for instead of agy and CodeRabbit.
+func newWorker(t *testing.T, runTask func(context.Context, task.Task, repoconfig.Config) (task.Result, error)) Worker {
+	t.Helper()
+	root := t.TempDir()
+	layout, err := run.NewLayout(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := filepath.Join(root, "repos")
+	if err := os.MkdirAll(configs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"name":"demo","clone_url":"git@github.com:o/demo.git","base_branch":"main",` +
+		`"checks":[{"name":"t","command":["true"]}],"blocking_severities":["critical"]}`
+	if err := os.WriteFile(filepath.Join(configs, "demo.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Worker{Configs: configs, Layout: layout, Idle: time.Millisecond, runTask: runTask}
+}
+
+func newTask(id string) task.Task {
+	return task.Task{ID: id, Repo: "demo", BaseRef: "main", Ticket: task.Ticket{Title: "a change"}}
+}
+
+func ready(_ context.Context, t task.Task, _ repoconfig.Config) (task.Result, error) {
+	return task.Result{TaskID: t.ID, Outcome: task.ReadyForPR, Reason: "verified"}, nil
+}
+
+func TestServeRunsEachTaskInTurnAndReportsIt(t *testing.T) {
+	var ran []string
+	w := newWorker(t, func(ctx context.Context, tk task.Task, cfg repoconfig.Config) (task.Result, error) {
+		// The defaults a task file would get apply to a queue item too.
+		if tk.Kind != task.KindNew || tk.Budget.AgentTimeout == 0 || cfg.Name != "demo" {
+			t.Errorf("ran %+v with %s", tk, cfg.Name)
+		}
+		ran = append(ran, tk.ID)
+		return ready(ctx, tk, cfg)
+	})
+	var reported []string
+	w.Once, w.Reported = true, func(d queue.Done) { reported = append(reported, d.TaskID) }
+	q := queue.Dir{Root: t.TempDir()}
+	for _, id := range []string{"KW-1", "KW-2"} {
+		if err := q.Push(newTask(id)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond) // items are named by time, so they are taken in order
+	}
+	if err := w.Serve(context.Background(), Local{q}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ran, ",") != "KW-1,KW-2" || strings.Join(reported, ",") != "KW-1,KW-2" {
+		t.Fatalf("ran %v, reported %v; each task runs once, oldest first, and is reported", ran, reported)
+	}
+	results, _, err := q.Results()
+	if err != nil || len(results) != 2 || results[0].Outcome != task.ReadyForPR || results[0].Reason != "verified" {
+		t.Fatalf("Results() = %+v, %v", results, err)
+	}
+}
+
+func TestAnInvalidTaskIsReportedFailedWithoutRunning(t *testing.T) {
+	w := newWorker(t, func(context.Context, task.Task, repoconfig.Config) (task.Result, error) {
+		t.Error("an invalid task ran")
+		return task.Result{}, nil
+	})
+	w.Once = true
+	q := queue.Dir{Root: t.TempDir()}
+	bad := newTask("KW-1")
+	bad.BaseRef = ""
+	if err := q.Push(bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Serve(context.Background(), Local{q}); err != nil {
+		t.Fatal(err)
+	}
+	results, _, _ := q.Results()
+	if len(results) != 1 || results[0].Outcome != task.Failed || !strings.Contains(results[0].Reason, "invalid task") {
+		t.Fatalf("Results() = %+v; an invalid task is a failure, reported like any other", results)
+	}
+}
+
+func TestAnEarlierRunsOutputsDontGoWithAFailedReport(t *testing.T) {
+	w := newWorker(t, func(context.Context, task.Task, repoconfig.Config) (task.Result, error) {
+		return task.Result{}, errors.New("another agent is running on this machine")
+	})
+	out := w.Layout.For("KW-1").Out
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "result.json"), []byte(`{"outcome":"ready_for_pr"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done, dir := w.work(context.Background(), newTask("KW-1"))
+	if done.Outcome != task.Failed || dir != out {
+		t.Fatalf("work() = %+v, %q", done, dir)
+	}
+	if _, err := os.Stat(filepath.Join(out, "result.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an earlier run's result.json is still there to go with the report: %v", err)
+	}
+}
+
+func TestWakeEndsAnIdleWait(t *testing.T) {
+	ran := make(chan string, 1)
+	w := newWorker(t, func(ctx context.Context, tk task.Task, cfg repoconfig.Config) (task.Result, error) {
+		ran <- tk.ID
+		return ready(ctx, tk, cfg)
+	})
+	wake := make(chan struct{}, 1)
+	w.Idle, w.Wake = time.Hour, wake
+	q := queue.Dir{Root: t.TempDir()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- w.Serve(ctx, Local{q}) }()
+	time.Sleep(50 * time.Millisecond) // the queue is empty, so it waits
+	if err := q.Push(newTask("KW-1")); err != nil {
+		t.Fatal(err)
+	}
+	wake <- struct{}{}
+	select {
+	case id := <-ran:
+		if id != "KW-1" {
+			t.Fatalf("ran %s", id)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a wake didn't end the hour's wait")
+	}
+	cancel()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnInterruptedTaskIsLeftClaimedAndStartsOver(t *testing.T) {
+	started := make(chan struct{})
+	w := newWorker(t, func(ctx context.Context, tk task.Task, _ repoconfig.Config) (task.Result, error) {
+		close(started)
+		<-ctx.Done()
+		return task.Result{TaskID: tk.ID, Outcome: task.Failed, Reason: "canceled"}, nil
+	})
+	q := queue.Dir{Root: t.TempDir()}
+	if err := q.Push(newTask("KW-1")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- w.Serve(ctx, Local{q}) }()
+	<-started
+	cancel()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	// No report: being stopped isn't the task's failure.
+	if results, _, _ := q.Results(); len(results) != 0 {
+		t.Fatalf("Results() = %+v", results)
+	}
+	if pending, _ := q.Pending("KW-1"); !pending {
+		t.Fatal("the interrupted task is no longer in the queue")
+	}
+	// The next worker puts it back, and runs it.
+	w.runTask, w.Once = ready, true
+	if err := w.Serve(context.Background(), Local{q}); err != nil {
+		t.Fatal(err)
+	}
+	if results, _, _ := q.Results(); len(results) != 1 || results[0].Outcome != task.ReadyForPR {
+		t.Fatalf("Results() = %+v", results)
+	}
+}
+
+func TestOneWorkerTakesTheLock(t *testing.T) {
+	w := newWorker(t, ready)
+	release, err := w.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := w.Lock(); !errors.Is(err, lock.ErrBusy) {
+		t.Fatalf("Lock() = %v; a second worker on one state root must be refused", err)
+	}
+}
+
+type flakyQueue struct {
+	Local
+	fails, calls int
+	err          error
+}
+
+func (f *flakyQueue) Finish(string, queue.Done, string) error {
+	f.calls++
+	if f.calls <= f.fails {
+		return f.err
+	}
+	return nil
+}
+
+func (f *flakyQueue) Requeue() (int, error) {
+	f.calls++
+	if f.calls <= f.fails {
+		return 0, f.err
+	}
+	return 0, nil
+}
+
+func TestAReportIsTriedAgainOnlyWhenItWasLost(t *testing.T) {
+	saved := finishWait
+	finishWait = time.Millisecond
+	t.Cleanup(func() { finishWait = saved })
+	lost := errors.New("the orchestrator's socket: connection refused")
+	q := &flakyQueue{fails: 2, err: lost}
+	if err := (Worker{}).finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err != nil || q.calls != 3 {
+		t.Fatalf("finish() = %v after %d calls; a lost report must be tried again", err, q.calls)
+	}
+	q = &flakyQueue{fails: 100, err: lost}
+	if err := (Worker{}).finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err == nil || q.calls != finishTries {
+		t.Fatalf("finish() = %v after %d calls; it must give up after %d", err, q.calls, finishTries)
+	}
+	// A refusal is the orchestrator's answer; asking again won't change it.
+	q = &flakyQueue{fails: 100, err: &queue.StatusError{Code: 409, Msg: "not claimed"}}
+	if err := (Worker{}).finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); !queue.Refused(err) || q.calls != 1 {
+		t.Fatalf("finish() = %v after %d calls; a refusal must not be tried again", err, q.calls)
+	}
+}
+
+func TestStartingWaitsForTheOrchestrator(t *testing.T) {
+	q := &flakyQueue{fails: 3, err: errors.New("the orchestrator's socket: no such file or directory")}
+	if _, err := (Worker{Idle: time.Millisecond}).requeue(context.Background(), q); err != nil || q.calls != 4 {
+		t.Fatalf("requeue() = %v after %d calls; it must wait for the socket", err, q.calls)
+	}
+}
+
+// socketGroup is a group the current user is in that a worker socket may
+// use: not its primary group, and not one every user is in.
+func socketGroup(t *testing.T) string {
+	t.Helper()
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := me.GroupIds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		g, err := user.LookupGroupId(id)
+		if err != nil || id == me.Gid {
+			continue
+		}
+		switch strings.ToLower(g.Name) {
+		case "staff", "everyone", "admin", "wheel", "users", "localaccounts", "root":
+			continue
+		}
+		return g.Name
+	}
+	t.Skip("this user is in no group a socket could be shared through")
+	return ""
+}
+
+func TestAReportOutlastsARealOrchestratorRestart(t *testing.T) {
+	saved := finishWait
+	finishWait = 100 * time.Millisecond
+	t.Cleanup(func() { finishWait = saved })
+	group := socketGroup(t)
+	short, err := os.MkdirTemp("/tmp", "agyw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(short) })
+	sock := filepath.Join(short, "s", "worker.sock")
+	q := queue.Dir{Root: t.TempDir(), Lock: &sync.Mutex{}}
+	outputs := t.TempDir()
+	start := func() *http.Server {
+		ln, err := queue.ListenUnix(sock, group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := (&queue.Server{Queue: q, Outputs: outputs}).HTTPServer()
+		go srv.Serve(ln)
+		return srv
+	}
+	srv := start()
+	if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
+		t.Fatal(err)
+	}
+	remote := queue.Remote{Socket: sock}
+	_, claim, _, err := remote.Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The orchestrator stops while the worker is about to report.
+	srv.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- (Worker{}).finish(context.Background(), remote, claim, queue.Done{TaskID: "KW-1", Outcome: task.Failed, Reason: "x"}, "")
+	}()
+	time.Sleep(250 * time.Millisecond)
+	srv = start() // and comes back
+	defer srv.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("finish() = %v; the report must outlast a restart", err)
+	}
+	if results, _, _ := q.Results(); len(results) != 1 {
+		t.Fatalf("Results() = %+v", results)
+	}
+}
+
+// orderQueue records the calls made to it, and fails the first claim as
+// if its answer were lost.
+type orderQueue struct {
+	Local
+	calls []string
+}
+
+func (o *orderQueue) Claim() (queue.Item, string, bool, error) {
+	o.calls = append(o.calls, "claim")
+	if len(o.calls) == 1 {
+		return queue.Item{}, "", false, errors.New("the orchestrator's socket: EOF")
+	}
+	return queue.Item{}, "", false, nil
+}
+
+func (o *orderQueue) Requeue() (int, error) {
+	o.calls = append(o.calls, "requeue")
+	return 1, nil
+}
+
+func TestAClaimWhoseAnswerWasLostIsPutBack(t *testing.T) {
+	q := &orderQueue{}
+	c := &claimer{q: q}
+	c.claim()
+	c.claim()
+	c.claim()
+	if got := strings.Join(q.calls, ","); got != "claim,requeue,claim,claim" {
+		t.Fatalf("calls = %s; a lost claim must be put back, once, before the next", got)
+	}
+}

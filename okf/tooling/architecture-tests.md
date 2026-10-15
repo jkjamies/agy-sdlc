@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/archcheck
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:36:42Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # Architecture tests
@@ -28,7 +28,11 @@ third-party module can hide an import. `go test ./...` runs it, and so does
 own user. ADK brings a large tree of modules with it, which the orchestrator
 needs and the worker doesn't. Keeping the worker's binary to the standard
 library and this repo keeps it to code the repo reviews itself
-([Go conventions](/standards/go-conventions.md)).
+([Go conventions](/standards/go-conventions.md)). The orchestrator links the
+same loop, [worker](/modules/worker.md), to run the tasks itself on a
+single-user machine (`serve --shared-user`). There the process that runs
+agent code holds the login anyway, so the line that matters is the separate
+worker's, for a user of its own.
 
 *Why two systems:* a file can be built for one system only, and import what
 the others' files don't. The worker runs on macOS; CI and Cloud Run are

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/cmd/agy-worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # CLI
@@ -19,8 +19,10 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
 - `serve`, which runs tasks from the orchestrator's queue
   ([orchestrate](/workflows/orchestrate.md)).
 
-`publish` and `resolve` are thin wrappers over [flow](/modules/flow.md).
-The orchestrator, `cmd/agy-orchestrator`, calls the same functions.
+`publish` and `resolve` are thin wrappers over [flow](/modules/flow.md),
+and `run` and `serve` over [worker](/modules/worker.md). The orchestrator,
+`cmd/agy-orchestrator`, calls the same functions: with
+`serve --shared-user`, it runs the worker's loop in its own process.
 
 ## Shared flags
 
@@ -31,7 +33,7 @@ The orchestrator, `cmd/agy-orchestrator`, calls the same functions.
 | `--state` | `~/.agy-sdlc/state` | git directories, outputs, task files and locks; never inside `--work` |
 | `--app` | `~/.agy-sdlc/github-app.json` | the App config |
 | `--sandbox` | `true` | run agy with `--sandbox` (`run` and `serve`) |
-| `--shared-user` | `false` | let `run` or `serve` start although its user can read the owner's GitHub login, on a single-user machine |
+| `--shared-user` | `false` | let `run` or `serve` start although its user can read the owner's GitHub login, on a single-user machine; `agy-orchestrator serve` takes it too, to run the tasks itself |
 | `--keep-checkout` | `false` | for `run` and `serve`: leave each task's checkout in place after its run, for debugging |
 | `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from, when the worker and the orchestrator run as one user |
 | `--connect` | none | for `serve`: the orchestrator's worker socket, when it runs as another user; instead of `--queue` ([queue](/modules/queue.md)). It needs `--owner-login` |
@@ -51,10 +53,13 @@ GitHub credential of the owner's:
   `~/.agy-sdlc/secrets/github-app.pem`.
 
 If it can, they refuse to start unless `--shared-user` is set, and with the
-flag they warn on every run. With `--connect`, the worker runs as a user
-that can't read the owner's App config, so `--owner-login` is required.
-*Why:* they execute code the agent wrote, so a credential they can read is
-one that code can read ([Security](/standards/security.md)).
+flag they warn each time one starts. With `--connect`, the worker runs as a
+user that can't read the owner's App config, so `--owner-login` is
+required. *Why:* they execute code the agent wrote, so a credential they can
+read is one that code can read ([Security](/standards/security.md)).
+`agy-orchestrator serve --shared-user` has no guard to pass, since it acts
+with the login: the flag is its opt-in, and it warns the same way, naming
+what `ReadableSecret` finds ([app](/modules/app.md)).
 
 ## Schemas and exit codes
 

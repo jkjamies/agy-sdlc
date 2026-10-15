@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # orchestrate
@@ -15,21 +15,24 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
 ```sh
 agy-orchestrator tick               # one pass
 agy-orchestrator serve [--every 2m] # a pass every interval, until stopped
+agy-orchestrator serve --shared-user # the same, running the tasks too, on a single-user Mac
 agy-orchestrator list               # the task table
 agy-orchestrator retry --id KW-12   # start a stopped record over
 agy-orchestrator approve --id KW-12 # approve a plan, as /approve would
 agy-orchestrator login              # log in to GitHub as yourself, through the App
 agy-orchestrator whoami             # whose the GitHub login is
 agy-orchestrator logout             # forget the GitHub login here
-agy-worker serve [--queue DIR]      # the worker side
+agy-worker serve [--queue DIR]      # the worker side, as a program of its own
 ```
 
 The orchestrator decides when work starts and moves it along. It holds the
-owner's GitHub login, acts on GitHub in their name, and never runs
-agent-written code. The worker runs that, taking tasks from the queue. It is
-designed to run as a user that can't read the login, reaching the queue
-through a socket `serve --worker-socket` offers it; today it runs as the
-owner with `--shared-user` ([Machine setup](/tooling/machine-setup.md)).
+owner's GitHub login and acts on GitHub in their name. The worker runs the
+agent-written code, taking tasks from the queue. Where it runs is up to the
+machine ([Machine setup](/tooling/machine-setup.md)):
+- **as a user that can't read the login,** `agent-runner`, reaching the
+  queue through a socket `serve --worker-socket` offers it;
+- **in the orchestrator,** on a single-user Mac, with `serve --shared-user`.
+  Only then does the orchestrator run agent-written code.
 
 ## A pass
 
@@ -58,15 +61,17 @@ stops halfway, resumes where it was.
 default. With `webhooks` in the config it also listens, and a signed event
 from GitHub or Jira starts a pass sooner: 5 seconds after it, and no sooner
 than 30 seconds after the last ([intake](/modules/intake.md)). Polling goes
-on either way, so a lost event only means a later pass.
+on either way, so a lost event only means a later pass. When `serve` runs
+the tasks itself, a report from its worker starts a pass sooner the same
+way, to collect it.
 
 ## Two rules for running unattended
 
 **Nothing the worker writes is a fact about a record.** The worker runs
-agent-written code, so its reports, results and patches are claims. A report
-can move only the record waiting for it, and [publishing](/workflows/publish.md)
-re-checks the rest. The orchestrator keeps its own records apart from the
-worker's outputs.
+agent-written code, so its reports, results and patches are claims, in its
+own process or the orchestrator's. A report can move only the record waiting
+for it, and [publishing](/workflows/publish.md) re-checks the rest. The
+orchestrator keeps its own records apart from the worker's outputs.
 
 **Every step that can fail has a limit, after which a person takes over:**
 
@@ -139,11 +144,34 @@ edit from the agent's own comment, so restarting on a change could loop.
 
 ## The worker side
 
-`agy-worker serve` takes the oldest task, runs it exactly as
-[run](/workflows/run.md) does, behind the same credential guard and locks, and
-reports the outcome. Before its first claim, it puts back any task a previous
-worker claimed but never finished. An interrupted task goes back the same
-way.
+The [worker](/modules/worker.md) takes the oldest task, runs it exactly as
+[run](/workflows/run.md) does, behind the same locks, and reports the
+outcome. Before its first claim, it puts back any task a previous worker
+claimed but never finished. An interrupted task goes back the same way.
+`agy-worker serve` runs it behind the same credential guard as `run`.
+
+**In the orchestrator,** with `serve --shared-user`:
+- **The warning:** the orchestrator holds the login, so it has no guard to
+  pass. The flag is its opt-in, and it warns at every start, naming the
+  credential the checks can read.
+- **Where tasks run:** the worker's state root is `--outputs`, where the
+  passes read results. Its checkouts go in `--work`, `~/.agy-sdlc/work` by
+  default, the one place agy may write. A work root that overlaps the
+  orchestrator's state or the queue is refused, after resolving links.
+  `--sandbox` and `--keep-checkout` are as the worker's, and those three
+  are refused without `--shared-user`.
+- **One worker at a time:** it takes the `worker` lock that
+  `agy-worker serve` takes, so with the default directories the two refuse
+  each other. `--worker-socket` is refused beside it.
+- **Passes and tasks:** each pass wakes the worker, so a task it queued
+  starts at once, and each report starts a pass sooner, to collect it. The
+  worker's lines go to the same log as the passes', marked `worker:`, with
+  control characters dropped, since a task's reason can quote the agent.
+- **Stopping:** a worker whose queue keeps failing stops `serve`, which
+  exits 1. Stopping `serve`, as `approve` and `retry` need, stops the task
+  it is running: its programs are killed, and it goes back to the queue to
+  start over. One claimed 3 times without a report is reported failed by
+  the queue, which counts as one of its attempts.
 
 ## What it holds
 
@@ -152,10 +180,11 @@ way.
 | The task table | `~/.agy-sdlc/orchestrator/table/`, one [record](/modules/store.md) per ticket, with every state change and its reason |
 | The owner's GitHub login | `~/.agy-sdlc/secrets/github-user.json`, from `login` ([githubauth](/modules/githubauth.md)) |
 | Its publish records and planned rounds | `~/.agy-sdlc/orchestrator/published/` and `tasks/`, the orchestrator's own state (`--state`) |
-| The worker's results | `~/.agy-sdlc/state/`, read and never trusted (`--outputs`) |
+| The worker's results | `~/.agy-sdlc/state/`, read and never trusted (`--outputs`); with `--shared-user`, its own worker's state root |
+| Checkouts, with `--shared-user` | `~/.agy-sdlc/work/` (`--work`) |
 | The queue | `~/.agy-sdlc/queue/`, holding `pending/`, `claimed/` and `done/` |
 | Its config | `~/.agy-sdlc/orchestrator.json` ([Machine setup](/tooling/machine-setup.md)) |
-| A lock | `orchestrator`, so only one runs |
+| Locks | `orchestrator`, so only one runs; with `--shared-user`, the worker's as well, under `--outputs` |
 
 ## Triage, plans and approval
 

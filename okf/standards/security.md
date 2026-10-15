@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:12:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 ---
 
 # Security
@@ -103,7 +103,9 @@ more work ([intake](/modules/intake.md)).
 - It has no git permission. A `git diff` rule isn't read-only: `--output`,
   `--no-index` and `--ext-diff` all reach beyond the tree.
 - Its environment is scrubbed to a short allowlist: no SSH agent, no tokens
-  ([proc](/modules/proc.md)).
+  ([proc](/modules/proc.md)). So is every program the worker starts, so
+  nothing in the environment of the process that starts them, the
+  orchestrator's when it runs the tasks, passes down.
 - Only one agent runs on the machine at a time, because the write permission
   covers the whole work root and two agents could write into each other's
   checkouts ([lock](/modules/lock.md)).
@@ -188,16 +190,25 @@ finds is never printed or logged.
   agent's. Anyone can type the marker, so it proves nothing alone, and the
   owner's comments without it are the owner's review
   ([resolve](/workflows/resolve.md)).
-- **The user that runs `run`:** `run` and `agy-worker serve` refuse to
+- **The user that runs agent code:** `run` and `agy-worker serve` refuse to
   start as a user that can read the owner's GitHub login, or an App key left
   from before logins. `--shared-user` overrides that on a single-user
-  machine, with a warning on every run.
-- **The orchestrator holds the login and never runs agent code.** Its queue
-  is how it reaches the worker. A result in the queue says only what the
-  worker claims. It moves only the record waiting for that task, and
-  publishing re-verifies it. Every comment it posts on a ticket is defused,
-  scanned and clipped. The GitHub link comment carries the pull request's
-  URL alone, and Jira's link title is defused and scanned.
+  machine, with a warning each time one starts.
+- **The orchestrator holds the login, and runs agent code only when told
+  to.** Without `serve --shared-user` it never does: the tasks wait in the
+  queue for a worker. With it, the orchestrator runs them in its own
+  process, through the same [worker](/modules/worker.md) loop, and warns as
+  the worker does. The flag is the opt-in, since the orchestrator can always
+  read the login it acts with. Wherever the worker runs, a result in the
+  queue says only what the worker claims. It moves only the record waiting
+  for that task, and publishing re-verifies it. Every comment it posts on a
+  ticket is defused, scanned and clipped. The GitHub link comment carries
+  the pull request's URL alone, and Jira's link title is defused and
+  scanned.
+- **The work root holds nothing the orchestrator trusts.** agy may write
+  it, so when the orchestrator runs the tasks it refuses a work root that
+  overlaps its own state or the queue, after resolving links, as the worker
+  refuses one that overlaps its state root.
 - **The Jira token** is the owner's API token. It lives in a file that only
   its owner can read, or it is refused. It reaches only the Authorization
   header, and never appears in an error.
@@ -242,11 +253,14 @@ finds is never printed or logged.
 - **A shared user.** On a single-user machine, the checks run as the same
   user that holds the owner's GitHub login, unsandboxed and with network
   access. They could read the login, and an encoded copy would pass every
-  scan. What bounds it is the token's own limits: the owner's access, the
-  App's permissions and repositories, 8 hours at a time, and a refresh token
-  whose theft breaks the next renewal here. Running the worker as
-  `agent-runner`, which reaches the orchestrator only through its socket,
-  removes this ([Machine setup](/tooling/machine-setup.md)).
+  scan. That is so whether the orchestrator runs them, with
+  `serve --shared-user`, or a worker of its own does: as one user, they can
+  read the login and write the orchestrator's state either way. What bounds
+  it is the token's own limits: the owner's access, the App's permissions
+  and repositories, 8 hours at a time, and a refresh token whose theft
+  breaks the next renewal here. Running the worker as `agent-runner`, which
+  reaches the orchestrator only through its socket, removes this
+  ([Machine setup](/tooling/machine-setup.md)).
 - **The owner's name on the agent's work.** GitHub shows the agent's pull
   requests, comments and pushes as the owner's, with the App's badge. The
   banner, the label and the commits' author say whose work it is, but a

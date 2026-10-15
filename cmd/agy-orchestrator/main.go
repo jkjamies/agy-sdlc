@@ -2,6 +2,8 @@
 //
 //	agy-orchestrator tick               one pass: tickets in, results in, every record a step on
 //	agy-orchestrator serve [--every D]  a pass every D, two minutes by default, until stopped
+//	agy-orchestrator serve --shared-user
+//	                                    the same, running the tasks too, on a single-user machine
 //	agy-orchestrator list               the task table
 //	agy-orchestrator retry --id ID      start a stopped record over, at the owner's word
 //	agy-orchestrator approve --id ID    approve a record's plan, as a /approve comment would
@@ -9,9 +11,10 @@
 //	agy-orchestrator logout | whoami    forget the login here, or say whose it is
 //
 // It holds the owner's GitHub login: it reads tickets, publishes, plans fix
-// rounds and hands pull requests off, in the owner's name. It never runs
-// agent-written code; the worker does that, through the queue, as a user
-// that can't read the login.
+// rounds and hands pull requests off, in the owner's name. The worker runs
+// the agent-written code, through the queue, as a user that can't read the
+// login. Only serve --shared-user runs it here instead, on a single-user
+// machine, where the worker would be this user anyway.
 package main
 
 import (
@@ -51,9 +54,10 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/task"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/triage"
+	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator tick | serve [--every 2m] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator tick | serve [--every 2m] [--shared-user] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
@@ -275,8 +279,7 @@ func (e *env) dirs() (flow.Dirs, error) {
 	if err != nil {
 		return flow.Dirs{}, err
 	}
-	inside := func(a, b string) bool { return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) }
-	if inside(own, outputs) || inside(outputs, own) {
+	if overlap(own, outputs) {
 		return flow.Dirs{}, fmt.Errorf("--state %s and --outputs %s must be separate", own, outputs)
 	}
 	if err := os.MkdirAll(own, 0o700); err != nil {
@@ -453,14 +456,27 @@ func tickCmd(args []string) (int, error) {
 }
 
 func serveCmd(args []string) (int, error) {
+	home, _ := os.UserHomeDir()
 	fs, e := newFlags("serve")
 	every := fs.Duration("every", 0, "the time between passes; the config's every by default")
 	workerSocket := fs.String("worker-socket", "", "serve the queue here to a worker that runs as another user, in --group; the queue stays this user's own")
 	group := fs.String("group", "", "the group the worker on --worker-socket runs in")
+	shared := fs.Bool("shared-user", false, "run the tasks in this process too, as this user, though it holds the owner's GitHub login; for a single-user machine")
+	workRoot := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "with --shared-user: the checkouts; agy may write here and nowhere else")
+	sandbox := fs.Bool("sandbox", true, "with --shared-user: run agy with --sandbox")
+	keep := fs.Bool("keep-checkout", false, "with --shared-user: leave each task's checkout in place after its run, for debugging")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	if *workerSocket != "" {
+	if *shared && *workerSocket != "" {
+		return 1, errors.New("--shared-user runs the tasks in this process, and --worker-socket serves them to a worker that runs as another user; give one")
+	}
+	for _, name := range []string{"work", "sandbox", "keep-checkout"} {
+		if !*shared && flagSet(fs, name) {
+			return 1, fmt.Errorf("--%s is for --shared-user, when this process runs the tasks", name)
+		}
+	}
+	if *workerSocket != "" || *shared {
 		e.queueLock = &sync.Mutex{}
 	}
 	o, release, err := e.build()
@@ -486,13 +502,23 @@ func serveCmd(args []string) (int, error) {
 		}
 		defer stopWorker()
 	}
+	var runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error
+	if *shared {
+		w, releaseWorker, err := e.worker(*workRoot, *sandbox, *keep)
+		if err != nil {
+			return 1, err
+		}
+		defer releaseWorker()
+		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: this process runs the tasks too, so the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", e.credential())
+		runTasks = e.tasks(w)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = serveLoop(ctx, o.Tick, interval, c.Webhooks, func(addr string) {
+	err = serveLoop(ctx, o.Tick, interval, c.Webhooks, runTasks, func(addr string) {
 		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
 	}, func(err error) {
 		// One record's trouble doesn't stop the others; it is retried next pass.
-		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
+		logLine("%v", err)
 	})
 	if err != nil {
 		return 1, err
@@ -502,22 +528,55 @@ func serveCmd(args []string) (int, error) {
 
 // serveLoop runs passes until ctx is done: every interval, and sooner on a
 // signed event when the config has webhooks.
-func serveLoop(ctx context.Context, tick func(context.Context) error, interval time.Duration, w *webhooks, listening func(string), logf func(error)) error {
+//
+// With runTasks, the worker's loop, it runs the tasks too, in this process.
+// Each pass wakes the worker, which may have a task to take, and each report
+// the worker hands in starts a pass sooner, to collect it. The two stop
+// together: a worker that fails stops the passes, and once the passes stop,
+// serveLoop waits for the worker to stop its task, which goes back to the
+// queue to start over.
+func serveLoop(ctx context.Context, tick func(context.Context) error, interval time.Duration, w *webhooks,
+	runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error, listening func(string), logf func(error)) error {
 	trigger := make(chan struct{}, 1)
+	soon := func() {
+		select {
+		case trigger <- struct{}{}:
+		default: // a pass is already due
+		}
+	}
 	if w != nil {
-		addr, stopIntake, err := startIntake(w, func() {
-			select {
-			case trigger <- struct{}{}:
-			default: // a pass is already due
-			}
-		})
+		addr, stopIntake, err := startIntake(w, soon)
 		if err != nil {
 			return err
 		}
 		defer stopIntake()
 		listening(addr)
 	}
-	passes(ctx, tick, interval, eventGap, eventSettle, trigger, logf)
+	if runTasks == nil {
+		passes(ctx, tick, interval, eventGap, eventSettle, trigger, logf)
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	wake := make(chan struct{}, 1)
+	worked := make(chan error, 1)
+	go func() {
+		err := runTasks(ctx, wake, soon)
+		cancel()
+		worked <- err
+	}()
+	passes(ctx, func(ctx context.Context) error {
+		err := tick(ctx)
+		select {
+		case wake <- struct{}{}:
+		default: // the worker is busy, or already woken
+		}
+		return err
+	}, interval, eventGap, eventSettle, trigger, logf)
+	cancel()
+	if err := <-worked; err != nil {
+		return fmt.Errorf("running the tasks: %w", err)
+	}
 	return nil
 }
 
@@ -652,6 +711,96 @@ func (e *env) serveWorker(path, group string) (func(), error) {
 			_ = srv.Close()
 		}
 	}, nil
+}
+
+// worker builds what runs the tasks in this process, with --shared-user,
+// and takes the worker lock that agy-worker serve takes too, so no other
+// worker takes tasks from the queue meanwhile. Its state root is --outputs,
+// where the passes read its results. agy may write the work root, so it
+// must hold nothing the orchestrator trusts: not its state, and not the
+// queue, whose reports move records.
+func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), error) {
+	dirs, err := e.dirs()
+	if err != nil {
+		return worker.Worker{}, nil, err
+	}
+	layout, err := run.NewLayout(work, dirs.Outputs.State)
+	if err != nil {
+		return worker.Worker{}, nil, fmt.Errorf("--work and --outputs: %w", err)
+	}
+	layout.KeepCheckout = keep
+	for _, d := range []struct{ flag, dir string }{{"--state", dirs.Own}, {"--queue", e.queueDir}} {
+		if err := os.MkdirAll(d.dir, 0o700); err != nil {
+			return worker.Worker{}, nil, err
+		}
+		// Real paths, as NewLayout resolved the work root's: a link must
+		// not hide one inside the other.
+		abs, err := filepath.Abs(d.dir)
+		if err == nil {
+			abs, err = filepath.EvalSymlinks(abs)
+		}
+		if err != nil {
+			return worker.Worker{}, nil, err
+		}
+		if overlap(abs, layout.Work) {
+			return worker.Worker{}, nil, fmt.Errorf("%s %s and --work %s must be separate: agy can write the work root", d.flag, abs, layout.Work)
+		}
+	}
+	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Logf: func(format string, args ...any) {
+		logLine("worker: "+format, args...)
+	}}
+	release, err := w.Lock()
+	if err != nil {
+		return worker.Worker{}, nil, fmt.Errorf("another worker takes tasks from this machine's queue; stop it, or serve without --shared-user: %w", err)
+	}
+	return w, release, nil
+}
+
+// tasks is w's loop over the queue the passes fill, as serveLoop runs it:
+// each report w hands in is logged, and starts a pass sooner.
+func (e *env) tasks(w worker.Worker) func(ctx context.Context, wake <-chan struct{}, reported func()) error {
+	q := worker.Local{Dir: queue.Dir{Root: e.queueDir, Lock: e.queueLock}}
+	return func(ctx context.Context, wake <-chan struct{}, reported func()) error {
+		w.Wake = wake
+		w.Reported = func(d queue.Done) {
+			logLine("worker: %s: %s (%s)", d.TaskID, d.Outcome, d.Reason)
+			reported()
+		}
+		return w.Serve(ctx, q)
+	}
+}
+
+// credential names the GitHub credential of the owner's that the checks
+// can read when this process runs them: the login it acts with, or the one
+// the worker's guard would find.
+func (e *env) credential() string {
+	login := e.loginFile(app.ExpandHome(app.DefaultLogin))
+	if ac, err := e.appConfig(); err == nil {
+		login = ac.Login
+	}
+	if secret, ok := app.ReadableSecret(e.appPath, login); ok {
+		return secret
+	}
+	return login
+}
+
+// logLine prints a line to stderr, timestamped, without control characters:
+// a task's reason can quote the agent, and an error a ticket.
+func logLine(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(fmt.Sprintf(format, args...)))
+}
+
+// flagSet reports whether a flag was given.
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
+}
+
+// overlap reports whether a and b are one directory, or one holds the other.
+func overlap(a, b string) bool {
+	inside := func(a, b string) bool { return a == b || strings.HasPrefix(a, b+string(filepath.Separator)) }
+	return inside(a, b) || inside(b, a)
 }
 
 // private makes dir if it is missing, and refuses one that isn't this

@@ -2,6 +2,38 @@
 
 ## 2026-10-14
 
+* **Creation**: [worker](/modules/worker.md), the loop that runs tasks from
+  the queue, moved out of `agy-worker` into a package of its own so the
+  orchestrator can run it too. `agy-worker run` and `serve` are thin
+  wrappers over it.
+* **Update**: one program on a single-user Mac, in
+  [orchestrate](/workflows/orchestrate.md),
+  [How work flows](/orientation/how-work-flows.md),
+  [Security](/standards/security.md),
+  [What this is](/orientation/what-this-is.md),
+  [Machine setup](/tooling/machine-setup.md), [CLI](/modules/cli.md),
+  [lock](/modules/lock.md), [run](/workflows/run.md), [app](/modules/app.md),
+  the [glossary](/orientation/glossary.md),
+  [Architecture tests](/tooling/architecture-tests.md) and
+  [Target architecture](/orientation/target-architecture.md).
+  - `agy-orchestrator serve --shared-user` runs the tasks in its own
+    process, through the worker's loop. Without the flag it runs no agent
+    code. The flag is its opt-in, with the worker's warning, since it can
+    always read the login it acts with.
+  - It refuses a work root that overlaps its state or the queue, which agy
+    could then write, and it takes the worker's lock, so `agy-worker serve`
+    can't serve the same queue meanwhile. `--worker-socket` is refused
+    beside it.
+  - Each pass wakes the worker, and each report starts a pass sooner.
+    Stopping `serve` stops the task it is running, which goes back to the
+    queue to start over.
+  - *Why:* on a single-user Mac the checks can read the login whichever
+    process starts them, so a second process added a step to running it and
+    nothing to its safety. The separate worker stays for a second user.
+* **Correction**: [Security](/standards/security.md) and [CLI](/modules/cli.md)
+  said `--shared-user` warns on every run, but `agy-worker serve` warns
+  once, when it starts.
+
 * **Update**: [Code review](/tooling/code-review.md): a pull request opens as
   a draft, goes ready once CI and the CLI review are clean, and merges after
   CodeRabbit's summary or 30 minutes without one. An agent that can't run
