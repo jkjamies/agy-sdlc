@@ -1,7 +1,71 @@
 # Bundle Update Log
 
+## 2026-10-15
+
+* **Update**: from an independent review of `init` and `doctor`
+  ([doctor](/modules/doctor.md), [gitx](/modules/gitx.md),
+  [Security](/standards/security.md), [repoconfig](/modules/repoconfig.md),
+  [models](/modules/models.md), [Machine setup](/tooling/machine-setup.md)):
+  - `gitx.Reach` names `GIT_DIR=/dev/null`. `ls-remote` read the config of
+    a repository around its working directory, where `clone` looks for
+    none, so a `core.sshCommand` planted there ran in the orchestrator, and
+    an `insteadOf` sent the check elsewhere. It also wants the branch by
+    its whole name, since `ls-remote` matches the ends of names.
+  - `doctor` fails a command rule that lets agy run git, a shell or
+    anything at all, judged by trying the rule on such commands rather
+    than by its spelling. It warns on a rule of a kind it doesn't know, and
+    judges trusted workspaces by what they hold. `init` writes each rule
+    with every character taken literally, so a `||` in a check no longer
+    lets everything through.
+  - `init` and `doctor` refuse a work root from which agy could write what
+    the orchestrator trusts, as `serve --shared-user` does, resolved as it
+    resolves it. `init` refuses before it makes anything.
+  - `init` makes private the folders that aren't, and refuses a link or
+    another user's folder, which `doctor` fails, as the worker socket does.
+  - The login is judged after `Who` renews it, and by the login GitHub
+    names; the models as `serve` takes them; and each clone URL as a repo
+    on github.com.
+  - A repo config refuses a clone URL that holds a password or token, git's
+    errors hide a URL's user and password, and Jira's and Ollama's
+    addresses are refused with one, unquoted.
+  - Smaller: settings or a token file that is a pipe fail rather than
+    hang; agy's settings are checked even when the orchestrator config
+    doesn't load; each fix suits its failure; and `init` says which flags
+    it left unused, and which repos its rules leave out.
+* **Correction**: [doctor](/modules/doctor.md) said `init` checks every
+  answer before it writes anything, but it made the folders before it
+  found the App config missing. It now checks first.
+* **Correction**: [gitx](/modules/gitx.md) said `Reach` reads a remote as
+  `Clone` does, with none of the user's git config, and that only `Clone`
+  passes the SSH agent. `Reach` read the config of a repository around it,
+  and passes the agent too. [Security](/standards/security.md) said every
+  git call names its git directory, which `Reach` didn't.
+
 ## 2026-10-14
 
+* **Update**: the work root and the repo configs must be apart both ways.
+  `serve --shared-user`, `init` and `doctor` refused a work root that held
+  the repo configs, but not one inside them, from which agy could write
+  beside the configs the orchestrator and the worker trust
+  ([Security](/standards/security.md), [orchestrate](/workflows/orchestrate.md),
+  [doctor](/modules/doctor.md), [Machine setup](/tooling/machine-setup.md)).
+  Found by the CodeRabbit CLI review.
+* **Creation**: [doctor](/modules/doctor.md), and the orchestrator's
+  `init` and `doctor` commands, the engine of the setup page to come.
+  - `init` makes the framework's folders, private, and the first App and
+    orchestrator configs from its flags, keeping any already there, and
+    lists the permissions agy needs. It checks every answer before it
+    writes.
+  - `doctor` checks the programs, the folders, the configs, the owner's
+    login with GitHub, each repo's remote and tools, agy's permissions
+    against the work root and the repos' `agent_may_run` checks, and Jira,
+    the models and the webhooks where configured. Each result says how to
+    fix it, and a failure exits 1.
+  - New beneath it: `gitx.Reach`, Jira's `Myself` and `models.Missing`
+    ([gitx](/modules/gitx.md), [tickets](/modules/tickets.md),
+    [models](/modules/models.md)).
+* **Update**: [orchestrate](/workflows/orchestrate.md) and
+  [Machine setup](/tooling/machine-setup.md), for `init` and `doctor`.
 * **Creation**: [seatbelt](/modules/seatbelt.md). A repo config's
   `sandbox_checks` runs its setup and checks in macOS's Seatbelt sandbox,
   where they can't themselves use the owner's login wherever it is, the

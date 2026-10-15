@@ -30,24 +30,27 @@ updates this file.
 | 3e | How fix rounds answer review threads: a verdict on each thread, answered on it; whose comments count; and a visible tag on the agent's comments | `73db429` |
 | One program | On a single-user Mac, `agy-orchestrator serve --shared-user` runs the tasks itself, through the worker's loop, now `internal/worker` | `d59bb1c` |
 | Repo copies | A bare, shallow copy of each repo kept between runs, which each run fetches through and never trusts | `4e710e3` |
+| Seatbelt | A repo config's `sandbox_checks` runs its setup and checks under Seatbelt, denied the owner's secrets: a bar, not a wall. Off by default | `c016484` |
 
 ## In review
 
-- **Sandboxing the repo's checks on a single-user Mac:** #20.
-  - A repo config's `sandbox_checks` runs its setup and checks under
-    `sandbox-exec`, denied any use of:
-    - the owner's login, wherever it is, and the framework's secrets
-      folder;
-    - `~/.ssh`, gh's config and agy's settings;
-    - the keychains' files, and the login keychain's server.
-  - The profile denies on top of `(allow default)`. That stops a check
-    reading the keys itself, not one bent on leaving a program for
-    something outside the sandbox to run; only a second user stops that.
-  - Where there is no Seatbelt, a run of such a repo fails rather than run
-    them bare.
-
-  Off by default: a macOS-only test proves the profile on the owner's Mac,
-  and each repo's real build needs trying under it before it is turned on.
+- **Easy setup, its engine: `init` and `doctor`:** #21, the first part of
+  the page below.
+  - `init` checks every answer, then makes the folders private, writes the
+    first App and orchestrator configs from its flags, keeping what is
+    there, and lists the permissions agy needs. It refuses a work root
+    from which agy could write what the orchestrator trusts.
+  - `doctor` checks, each with how to fix it:
+    - the programs, the work root, the folders, the configs, and the
+      login, with GitHub;
+    - each repo's remote and tools;
+    - agy's permissions against the work root and the repos'
+      `agent_may_run` checks, failing any rule that lets agy run git, a
+      shell or anything at all;
+    - Jira, the models and the webhooks where configured.
+  - An independent review's findings are fixed. Among them, `gitx.Reach`
+    no longer reads the config of a repository around it, and a repo config
+    can't hold a token in its clone URL.
 
 ## Next
 
@@ -68,8 +71,8 @@ updates this file.
       and what waits on the owner;
     - retry, approve and pause as actions.
 
-  `doctor` and `init` are the engine underneath, and stay commands for
-  scripts. The page keeps no database: it reads and writes the configs, the
+  `doctor` and `init`, in review above, are the engine underneath, and stay
+  commands for scripts. The page keeps no database: it reads and writes the configs, the
   login, the token files and the task table in `~/.agy-sdlc`. Only this
   machine reaches it, with a random key in its link, and its actions are
   guarded against cross-site requests. Scoped Jira tokens, and a "picked

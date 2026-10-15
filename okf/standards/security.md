@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:12:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
 ---
 
 # Security
@@ -139,10 +139,15 @@ file from git with a `.gitignore` ([repoconfig](/modules/repoconfig.md)).
 The agent can write a `.git` file or directory into the work tree, and the
 worker's git runs outside the sandbox. So:
 - the git directory lives under the state root;
-- every call names it explicitly and switches off `core.fsmonitor` and hooks;
+- every call names it explicitly, or `/dev/null` for a remote read with no
+  checkout, so no repository around the working directory is read either,
+  and switches off `core.fsmonitor` and hooks;
 - system and global config are ignored;
 - diffs take no external drivers or text conversions;
-- path lookups take paths literally ([gitx](/modules/gitx.md)).
+- path lookups take paths literally ([gitx](/modules/gitx.md));
+- a repo config's clone URL holds no password or token, and a URL's user
+  and password are hidden in every git error
+  ([repoconfig](/modules/repoconfig.md)).
 
 The copy of each repo the worker keeps between runs, to fetch only what
 changed, is under the state root too. The checks run as the worker's own
@@ -223,8 +228,8 @@ finds is never printed or logged.
   scanned.
 - **The work root holds nothing the orchestrator trusts.** agy may write
   it, so when the orchestrator runs the tasks it refuses a work root that
-  is, holds or sits inside its state, the queue or the worker's outputs,
-  and one that holds the repo configs, its own config, the App config or
+  is, holds or sits inside its state, the queue, the worker's outputs or
+  the repo configs, and one that holds its own config, the App config or
   the login. Paths are compared by what they name, not how they are
   spelled, so no link, mount, firmlink or difference of case hides one
   inside another ([run package](/modules/run.md)). The worker refuses a

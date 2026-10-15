@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/gitx
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T06:30:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:16:00Z }
 ---
 
 # gitx
@@ -25,7 +25,10 @@ next time the worker ran `git status`. So:
 - `Clone` makes a shallow clone of one branch with `--separate-git-dir`,
   putting the git directory under the state root, which the agent can't write.
 - Every command names `--git-dir` and `--work-tree` explicitly, so whatever
-  the work tree's `.git` now says is never read.
+  the work tree's `.git` now says is never read. `Reach`, which reads a
+  remote with no checkout, names `GIT_DIR=/dev/null`: `ls-remote` would
+  otherwise read the config of a repository around its working directory,
+  where `clone` doesn't look for one.
 - Every command passes `-c core.fsmonitor=false -c core.hooksPath=/dev/null`,
   and runs with `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`.
 - Diffs pass `--no-ext-diff --no-textconv --no-color` and fixed `a/` and `b/`
@@ -38,7 +41,9 @@ the same trusted directory and settings through its environment.
 
 | Function | Does |
 |---|---|
-| `Clone(ctx, url, branch, repo)` | the shallow clone. Only this call passes the SSH agent through, for the clone itself: `SSH_AUTH_SOCK` and `SSH_AGENT_PID`, and nothing else. A test clones a local repository and holds it to one commit of one branch, with the git directory apart |
+| `Clone(ctx, url, branch, repo)` | the shallow clone. It and `Reach` alone pass the SSH agent through, to reach the remote: `SSH_AUTH_SOCK` and `SSH_AGENT_PID`, and nothing else. A test clones a local repository and holds it to one commit of one branch, with the git directory apart |
+| `Reach(ctx, url, branch)` | that `url` can be read, and has `branch`, read as `Clone` reads it: with the SSH agent alone, no git config, and a branch of exactly that name. `ls-remote` matches the ends of names, so `refs/x/refs/heads/main` would answer for `main`, and a pattern for any branch. A missing branch is `ErrNoBranch`. The doctor's check of each repo's remote ([doctor](/modules/doctor.md)) |
+| `Redacted(url)` | `url` with any user and password hidden, for a message. A failed command's error names its arguments this way, as git hides them in what it says itself |
 | `HeadSHA(ctx)` | the commit HEAD points at, in the trusted directory |
 | `Changed(ctx, base)` | every path that differs from `base`, whether committed, staged or not, plus untracked files that aren't ignored. Renames show as a deletion and an addition, so both paths are checked |
 | `Patch(ctx, base)` | stages everything and returns a binary diff against `base`, with its file list |

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +79,14 @@ func TestSecretsMustBePrivate(t *testing.T) {
 	}
 	if _, err := readSecret(writeFile(t, "token", "  \n", 0o600)); err == nil {
 		t.Fatal("an empty token must be refused")
+	}
+	// A pipe would hold the read until something writes to it.
+	pipe := filepath.Join(t.TempDir(), "token")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSecret(pipe); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("readSecret(a pipe) = %v", err)
 	}
 }
 

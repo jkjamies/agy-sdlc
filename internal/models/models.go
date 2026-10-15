@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -39,24 +40,41 @@ type Pair struct {
 	Fast, Strong model.LLM
 }
 
-// New builds the configured pair. Gemini reads its project, location and
-// credentials from genai's own environment variables.
-func New(ctx context.Context, c Config) (Pair, error) {
+// Validate checks c as New does, without building anything, so a doctor
+// passes only what New takes.
+func (c Config) Validate() error {
 	if c.Fast == "" || c.Strong == "" {
-		return Pair{}, errors.New("models need fast and strong")
+		return errors.New("models need fast and strong")
 	}
 	if c.NumCtx < 0 {
-		return Pair{}, fmt.Errorf("num_ctx %d must not be negative", c.NumCtx)
+		return fmt.Errorf("num_ctx %d must not be negative", c.NumCtx)
 	}
 	switch c.Provider {
 	case "ollama":
-		host := c.Host
-		if host == "" {
-			host = "http://127.0.0.1:11434"
-		}
-		if err := checkHost(host); err != nil {
-			return Pair{}, err
-		}
+		return checkHost(c.host())
+	case "gemini":
+		return nil
+	}
+	return fmt.Errorf("model provider %q must be ollama or gemini", c.Provider)
+}
+
+// host is Ollama's address, by default the one it listens on.
+func (c Config) host() string {
+	if c.Host == "" {
+		return "http://127.0.0.1:11434"
+	}
+	return c.Host
+}
+
+// New builds the configured pair. Gemini reads its project, location and
+// credentials from genai's own environment variables.
+func New(ctx context.Context, c Config) (Pair, error) {
+	if err := c.Validate(); err != nil {
+		return Pair{}, err
+	}
+	switch c.Provider {
+	case "ollama":
+		host := c.host()
 		return Pair{Fast: Ollama{Host: host, Model: c.Fast, NumCtx: c.NumCtx}, Strong: Ollama{Host: host, Model: c.Strong, NumCtx: c.NumCtx}}, nil
 	case "gemini":
 		fast, err := gemini.NewModel(ctx, c.Fast, &genai.ClientConfig{})
@@ -72,11 +90,61 @@ func New(ctx context.Context, c Config) (Pair, error) {
 	return Pair{}, fmt.Errorf("model provider %q must be ollama or gemini", c.Provider)
 }
 
+// Missing lists the configured models that Ollama hasn't pulled, asking
+// its /api/tags, so a doctor can say so before triage fails on it. Gemini
+// isn't asked: genai's credentials come from its environment.
+func Missing(ctx context.Context, c Config) ([]string, error) {
+	if c.Provider != "ollama" {
+		return nil, nil
+	}
+	host := c.host()
+	if err := checkHost(host); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(host, "/")+"/api/tags", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("ask Ollama at %s for its models: %w", host, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Ollama at %s answered %s", host, resp.Status)
+	}
+	var tags struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tags); err != nil {
+		return nil, fmt.Errorf("Ollama's model list: %w", err)
+	}
+	have := map[string]bool{}
+	for _, m := range tags.Models {
+		have[m.Name] = true
+		// A model pulled without a tag is listed as :latest.
+		have[strings.TrimSuffix(m.Name, ":latest")] = true
+	}
+	var missing []string
+	for _, m := range []string{c.Fast, c.Strong} {
+		if !have[m] && !slices.Contains(missing, m) {
+			missing = append(missing, m)
+		}
+	}
+	return missing, nil
+}
+
 // checkHost allows Ollama on this machine over http, or anywhere over
 // https: tickets travel in every request.
 func checkHost(host string) error {
 	u, err := url.Parse(host)
-	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+	if err == nil && u.User != nil {
+		// Not quoted: what it holds can be a password.
+		return errors.New("ollama host must name no user or password")
+	}
+	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("ollama host %q must be a scheme and a host, such as http://127.0.0.1:11434", host)
 	}
 	switch u.Scheme {
