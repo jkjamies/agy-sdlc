@@ -16,6 +16,8 @@
 //	    run does, and report the outcome back through the queue. On a
 //	    single-user machine, agy-orchestrator serve --shared-user runs the
 //	    same loop in its own process instead.
+//	agy-worker version
+//	    Say which build this is.
 //
 // Every command takes --config DIR, --work DIR, --state DIR and --app FILE.
 // run and serve also take --sandbox and --shared-user.
@@ -37,9 +39,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/buildinfo"
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
@@ -48,10 +52,11 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N | serve [--queue DIR]  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
+const usage = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N | serve [--queue DIR] | version  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
 
 func main() {
-	commands := map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd, "serve": serveCmd}
+	commands := map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd, "serve": serveCmd,
+		"version": versionCmd, "--version": versionCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]
@@ -65,6 +70,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "agy-worker:", err)
 	}
 	os.Exit(code)
+}
+
+// version is the release this build is, which a release stamps in with
+// -ldflags "-X main.version=v0.1.0"; dev otherwise.
+var version = "dev"
+
+// versionCmd says which build this is.
+func versionCmd(args []string) (int, error) {
+	if len(args) > 0 {
+		return 1, errors.New("version takes no arguments")
+	}
+	fmt.Println(buildinfo.Describe("agy-worker", version))
+	return 0, nil
 }
 
 // env is what every command shares: where things are on this machine.
@@ -85,7 +103,7 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	home, _ := os.UserHomeDir()
 	e := &env{}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.StringVar(&e.configDir, "config", "config/repos", "directory of repo configs")
+	fs.StringVar(&e.configDir, "config", filepath.Join(home, ".agy-sdlc", "repos"), "the repo configs, one JSON file per target repo; a worker of its own user must not be able to write them")
 	fs.StringVar(&e.workRoot, "work", filepath.Join(home, ".agy-sdlc", "work"), "checkouts; agy must be allowed to write here and nowhere else")
 	fs.StringVar(&e.stateRoot, "state", filepath.Join(home, ".agy-sdlc", "state"), "git directories and outputs; must be outside --work")
 	fs.StringVar(&e.appPath, "app", filepath.Join(home, ".agy-sdlc", "github-app.json"), "the GitHub App config, for publish and resolve")
@@ -151,6 +169,40 @@ func (e *env) keyGuard(shared bool) error {
 	return nil
 }
 
+// configGuard refuses, for a worker of its own user, repo configs that
+// user can write. The checks run code the agent wrote as this user, so a
+// config it could write is one that code could rewrite for every later
+// task: its checks, its protected paths, its sandbox. shared says this is a
+// single-user machine, where that code runs as the owner anyway.
+func (e *env) configGuard(shared bool) error {
+	if shared {
+		return nil
+	}
+	paths := []string{e.configDir}
+	entries, err := os.ReadDir(e.configDir)
+	if os.IsNotExist(err) {
+		// Loading a config says it's missing.
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, en := range entries {
+		if strings.HasSuffix(en.Name(), ".json") {
+			paths = append(paths, filepath.Join(e.configDir, en.Name()))
+		}
+	}
+	for _, p := range paths {
+		if syscall.Access(p, writable) == nil {
+			return fmt.Errorf("this user can write %s, and the checks run code the agent wrote as this user, so that code could rewrite the repo configs the worker trusts. "+
+				"Give --config a folder this user can read but not write, or pass --shared-user on a single-user machine", p)
+		}
+	}
+	return nil
+}
+
+// writable is access(2)'s W_OK.
+const writable = 0x2
+
 func (e *env) locks(l run.Layout) string { return filepath.Join(l.State, "locks") }
 
 // loadTask reads a task file and its repo config.
@@ -175,6 +227,9 @@ func runCmd(args []string) (int, error) {
 		return 1, err
 	}
 	if err := e.keyGuard(*shared); err != nil {
+		return 1, err
+	}
+	if err := e.configGuard(*shared); err != nil {
 		return 1, err
 	}
 	t, cfg, err := e.loadTask(*taskPath)

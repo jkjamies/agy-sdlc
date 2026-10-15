@@ -47,6 +47,26 @@ func doctorCmd(args []string) (int, error) {
 	return 0, nil
 }
 
+// configsCheck says whether the repo configs' folder is there, and how
+// many configs it holds.
+func (e *env) configsCheck() doctor.Result {
+	entries, err := os.ReadDir(e.configDir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return doctor.Result{Name: "repo configs", Status: doctor.Fail, Detail: e.configDir + " doesn't exist",
+			Fix: "agy-orchestrator init makes it; then add one JSON file per target repo, " + configExample}
+	case err != nil:
+		return doctor.Result{Name: "repo configs", Status: doctor.Fail, Detail: err.Error(), Fix: "give --config the folder of repo configs"}
+	}
+	n := 0
+	for _, en := range entries {
+		if strings.HasSuffix(en.Name(), ".json") {
+			n++
+		}
+	}
+	return doctor.Result{Name: "repo configs", Status: doctor.OK, Detail: fmt.Sprintf("%s: %d", e.configDir, n)}
+}
+
 // report prints each result on a line, and how to fix it on the next.
 func report(w io.Writer, results []doctor.Result) {
 	for _, r := range results {
@@ -92,6 +112,7 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			add(doctor.Private(dir))
 		}
 	}
+	add(e.configsCheck())
 	ac, err := app.Load(e.appPath)
 	if err != nil {
 		add(doctor.Result{Name: "App config", Status: doctor.Fail, Detail: err.Error(),
@@ -118,7 +139,7 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 		cfg, err := repoconfig.Load(e.configDir, name)
 		if err != nil {
 			add(doctor.Result{Name: "repo " + name, Status: doctor.Fail, Detail: err.Error(),
-				Fix: "add " + filepath.Join(e.configDir, name+".json") + ", as config/repos/kodalitywasm.json is"})
+				Fix: "add " + filepath.Join(e.configDir, name+".json") + ", " + configExample})
 			continue
 		}
 		add(reachCheck(ctx, name, cfg)...)

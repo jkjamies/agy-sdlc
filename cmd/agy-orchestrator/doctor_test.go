@@ -343,3 +343,69 @@ func TestDoctorTakesTheLoginAsGitHubTakesIt(t *testing.T) {
 		t.Fatalf("loginCheck() of a login GitHub takes as someone else's = %+v", r)
 	}
 }
+
+func TestInitMakesTheRepoConfigsFolderWhereItIsMissing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	repos := filepath.Join(home, ".agy-sdlc", "repos")
+	// --repo names a config, so the folder must hold it first.
+	code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "kodalitywasm"})
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "add "+filepath.Join(repos, "kodalitywasm.json")+" first") {
+		t.Fatalf("initCmd(--repo) with no repo configs = %d, %v", code, err)
+	}
+	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
+		t.Fatalf("initCmd() = %d, %v", code, err)
+	}
+	info, err := os.Stat(repos)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the repo configs folder = %v, %v; want it made, mode 700", info, err)
+	}
+	// One already there, such as a checkout's, is left as it is.
+	mine := filepath.Join(home, "mine")
+	if err := os.MkdirAll(mine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := initCmd([]string{"--config", mine}); code != 0 || err != nil {
+		t.Fatalf("initCmd(--config mine) = %d, %v", code, err)
+	}
+	if info, _ := os.Stat(mine); info.Mode().Perm() != 0o755 {
+		t.Fatalf("an existing configs folder became %v", info.Mode().Perm())
+	}
+}
+
+func TestDoctorSaysWhereTheRepoConfigsAre(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	_, e := newFlags("doctor")
+	if want := filepath.Join(home, ".agy-sdlc", "repos"); e.configDir != want {
+		t.Fatalf("--config defaults to %s, want %s", e.configDir, want)
+	}
+	r := e.configsCheck()
+	if r.Status != doctor.Fail || !strings.Contains(r.Detail, "doesn't exist") || !strings.Contains(r.Fix, "agy-orchestrator init makes it") {
+		t.Fatalf("configsCheck() with no folder = %+v", r)
+	}
+	e.configDir = "../../config/repos"
+	if r := e.configsCheck(); r.Status != doctor.OK || !strings.HasSuffix(r.Detail, ": 1") {
+		t.Fatalf("configsCheck() of this repository's examples = %+v", r)
+	}
+}
+
+func TestVersionSaysWhichBuild(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdout
+	os.Stdout = w
+	code, verr := versionCmd(nil)
+	os.Stdout = saved
+	w.Close()
+	var out bytes.Buffer
+	out.ReadFrom(r)
+	if code != 0 || verr != nil || !strings.HasPrefix(out.String(), "agy-orchestrator dev") {
+		t.Fatalf("versionCmd() = %d, %v, printing %q", code, verr, out.String())
+	}
+	if code, err := versionCmd([]string{"extra"}); code != 1 || err == nil {
+		t.Fatalf("versionCmd(extra) = %d, %v", code, err)
+	}
+}

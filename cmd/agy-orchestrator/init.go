@@ -14,6 +14,9 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 )
 
+// configExample says where a first repo config can come from.
+const configExample = "as the page's Setup shows for each repository the App is installed on, or as config/repos/kodalitywasm.json in the agy-sdlc repository is"
+
 // repoList is a flag given once per repo.
 type repoList []string
 
@@ -45,7 +48,9 @@ func initCmd(args []string) (int, error) {
 		return 1, fmt.Errorf("--client-id %q isn't a client ID", *clientID)
 	}
 	for _, name := range repos {
-		if _, err := repoconfig.Load(e.configDir, name); err != nil {
+		if _, err := repoconfig.Load(e.configDir, name); errors.Is(err, os.ErrNotExist) {
+			return 1, fmt.Errorf("--repo %s: add %s first, %s", name, filepath.Join(e.configDir, name+".json"), configExample)
+		} else if err != nil {
 			return 1, fmt.Errorf("--repo %s: %w", name, err)
 		}
 	}
@@ -81,6 +86,19 @@ func initCmd(args []string) (int, error) {
 	fmt.Println("Folders: made where missing, readable by you alone.")
 	for _, dir := range tightened {
 		fmt.Printf("  made private: %s\n", dir)
+	}
+	// The repo configs' folder, where it is missing. One already there is
+	// left as it is: it holds no secret, and may be a checkout's.
+	switch _, err := os.Stat(e.configDir); {
+	case errors.Is(err, os.ErrNotExist):
+		if err := os.MkdirAll(e.configDir, 0o700); err != nil {
+			return 1, err
+		}
+		fmt.Printf("Repo configs: made %s. Add one JSON file per target repo, %s.\n", e.configDir, configExample)
+	case err != nil:
+		return 1, err
+	default:
+		fmt.Printf("Repo configs: %s.\n", e.configDir)
 	}
 
 	if newApp {
