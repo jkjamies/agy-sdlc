@@ -112,7 +112,7 @@ func (s *setup) State() page.SetupState {
 		if err != nil {
 			r.Problem = err.Error()
 		} else {
-			r.CloneURL, r.Base, r.Reviewers = cfg.CloneURL, cfg.BaseBranch, cfg.Reviewers
+			r.CloneURL, r.Base, r.Reviewers, r.Sandboxed = cfg.CloneURL, cfg.BaseBranch, cfg.Reviewers, cfg.SandboxChecks
 			for _, ch := range cfg.Checks {
 				r.Checks = append(r.Checks, ch.Name+": "+strings.Join(ch.Command, " "))
 			}

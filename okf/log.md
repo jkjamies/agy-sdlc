@@ -2,6 +2,18 @@
 
 ## 2026-10-15
 
+* **Update**: [page](/modules/page.md): the page's new look, from the
+  mockup the owner approved: one column under a bar with the passes'
+  heartbeat, the views and Pause; a count of what needs the owner, works,
+  is open and waits; sections by urgency, each record a row with its state
+  as a word in a pill; a timeline for a record's history; panels for setup.
+  Dark first, with a light theme where the system asks, the system's fonts,
+  and inline SVG icons, so nothing is loaded. A skip link, labelled fields
+  with their help tied to them, the current view marked, and motion that
+  stops where reduced motion is asked. Still no script and no style
+  attribute, which tests now check on every template, with every field's
+  label. The setup page says when a repo's checks are sandboxed. *Why:* the
+  page was plain, and it is what people see first.
 * **Update**: [run](/workflows/run.md): the brief forbids the agent to add
   or change a verification, approval or sign-off in anyone's name. *Why:*
   live on KodalityWasm #58, in the shakedown on the owner's Mac, it added a

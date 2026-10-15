@@ -1,13 +1,13 @@
 ---
 type: Platform-Package
 title: page
-description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, setup, how only this machine and only its link open it, and why an action waits for the pass running.
+description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, setup, how it looks and works by keyboard and screen reader, how only this machine and only its link open it, and why an action waits for the pass running.
 tags: [page, status, actions, local, security]
 resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:04:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:58:00Z }
 ---
 
 # page
@@ -31,11 +31,45 @@ the [queue](/modules/queue.md), and hands each action to `serve`.
   runs now, what the last couldn't do, and whether `serve` runs the tasks
   too.
 - **A record's own page:** its ticket and pull request, its plan, what its
-  runs used, and its whole history, the newest first.
+  runs used, and its whole history as a timeline, the newest first.
 
 The page refreshes itself every 30 seconds, with no script. An action leads
 back to the page with what came of it, so reloading shows the page rather
 than doing the action again.
+
+## How it looks
+
+- **One column under a bar.** The bar holds the heartbeat, how the passes
+  stand, the views, Work and Setup, and Pause or Resume. Below it come a
+  count of what needs the owner, works, is open and waits, then the
+  sections by urgency, with Needs you in a panel of its own.
+- **A record is a row:** its ticket, title, repo and why it is where it
+  is, its state as a word in a pill, with a color and an icon beside it,
+  when it changed, and its links and actions.
+- **Dark first,** with a light theme where the system asks for one
+  (`prefers-color-scheme`). The system's own fonts, and icons and a logo
+  drawn as inline SVG from a sprite in the page, so nothing is loaded from
+  anywhere.
+- **Motion is CSS alone,** a pulse on the heartbeat and a spinner on a
+  running task, and stops where the system asks for reduced motion.
+- **By keyboard and screen reader:**
+  - a skip link past the bar, and a `main` landmark;
+  - the current view marked `aria-current`;
+  - every field with its label and its help text tied to it
+    (`aria-describedby`);
+  - focus that shows;
+  - every state said in words as well as color, so the icons are
+    decoration, hidden from screen readers;
+  - a link that opens elsewhere says so.
+- **A field says when what is typed can't be right,** such as a Jira site
+  that isn't https, with CSS alone (`:user-invalid`), before anything is
+  sent. The page checks it again when it is.
+
+*Why no script, and no style attribute:* the policy lets in the page's own
+stylesheet by its hash, and nothing else, so a style attribute would be
+refused as surely as a script. Tests render every template and check each
+for a script, an event handler, a style attribute, and a link anywhere but
+on the page, the page's own paths or https, and every field for its label.
 
 ## What the owner can do on it
 
@@ -69,8 +103,8 @@ nothing of its own but a GitHub login under way.
 |---|---|---|
 | GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner |
 | Jira | the site, email, projects and cloud ID, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)), and shows setup again with what was typed; **Test and save** saves only what Jira takes, and only once the config is one `serve` takes: it writes the token to its file, mode 600, and then switches the config, under one lock that everything in `serve` reading the two holds too, so none pairs one site with another's token. The site is kept as https and its host. A token left blank keeps the one saved, for the site, email and cloud ID it was saved for alone: the saved token goes nowhere else. With a cloud ID, the site is asked first, with no credential, which cloud ID is its own, and another site's is refused before the token goes anywhere; a site that can't say is trusted as the passes trust it, and the answer says so. A refusal says what to check: the cloud ID and the token's scopes, or, without a cloud ID, that a token with scopes needs one |
-| Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config |
-| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs, under a name a config may have and none has yet |
+| Repos | each repo config's checks and reviewers, whether its setup and checks are sandboxed, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config |
+| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in the repo configs' folder, `config/repos/` unless `--config` names another, once its setup and checks are what its CI runs, under a name a config may have and none has yet |
 | Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters |
 | Checks | | every check `doctor` makes, with how to fix what fails |
 | Restart | | under launchd alone, once the configs are ones `serve` would start with, stops the orchestrator for launchd to start again, so a setting changed by hand takes effect |
