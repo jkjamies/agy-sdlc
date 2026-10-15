@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -396,5 +397,18 @@ func TestNotificationsAreForMacsAndCanBeTurnedOff(t *testing.T) {
 	}
 	if c, err := loadConfig(writeFile(t, "o.json", `{"github":[{"repo":"x"}],"notify":false}`, 0o600)); err != nil || c.notifier() != nil {
 		t.Fatalf("loadConfig() = %+v, %v", c, err)
+	}
+}
+
+func TestTheOrchestratorsOtherSecretsAreKeptFromASandboxedCheck(t *testing.T) {
+	t.Setenv("HOME", "/Users/me")
+	c := config{Jira: &jiraConfig{TokenFile: "~/.agy-sdlc/secrets/jira-token"},
+		Webhooks: &webhooks{GitHubSecretFile: "/etc/agy/github-webhook"}}
+	got := c.secretFiles()
+	if want := []string{"/Users/me/.agy-sdlc/secrets/jira-token", "/etc/agy/github-webhook"}; !slices.Equal(got, want) {
+		t.Fatalf("secretFiles() = %q, want %q", got, want)
+	}
+	if got := (config{}).secretFiles(); len(got) != 0 {
+		t.Fatalf("secretFiles() = %q with no Jira and no webhooks", got)
 	}
 }

@@ -6,7 +6,7 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
 ---
 
 # How work flows
@@ -91,6 +91,8 @@ Where they live:
   `~/.agy-sdlc/work/<task>`, the only place `agy` may write.
 - **Its git directories and outputs** are under the **state root**,
   `~/.agy-sdlc/state`, out of the agent's reach ([run](/workflows/run.md)).
+  So is the copy of each repo it keeps between runs, in `copies/`, which a
+  run fetches into and clones from ([gitx](/modules/gitx.md)).
 - **The queue** is `~/.agy-sdlc/queue`. When the worker runs as its own
   user, the queue stays the orchestrator's: the worker claims tasks and
   hands in reports, with the outputs publishing reads, through a Unix socket

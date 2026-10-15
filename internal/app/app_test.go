@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -190,5 +191,23 @@ func TestTheLoginFileComesFromTheConfig(t *testing.T) {
 	}
 	if got, err := LoginFile(unreadable); err == nil {
 		t.Fatalf("LoginFile(unreadable) = %q", got)
+	}
+}
+
+func TestEveryPlaceTheGuardLooksIsASecretToSandbox(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	login := filepath.Join(t.TempDir(), "github-user.json")
+	key := filepath.Join(t.TempDir(), "github-app.pem")
+	told := filepath.Join(t.TempDir(), "owners-login.json")
+	got := SecretPaths(writeConfig(t, `{"login":"`+login+`","private_key":"`+key+`"}`), told, "")
+	// Whether or not they exist yet: a sandbox profile is made before a
+	// login may be.
+	for _, want := range []string{told, login, key, ExpandHome(DefaultLogin), ExpandHome("~/.agy-sdlc/secrets/github-app.pem")} {
+		if !slices.Contains(got, want) {
+			t.Errorf("SecretPaths() = %q; it leaves out %s", got, want)
+		}
+	}
+	if slices.Contains(got, "") {
+		t.Errorf("SecretPaths() = %q; an empty path names nothing", got)
 	}
 }

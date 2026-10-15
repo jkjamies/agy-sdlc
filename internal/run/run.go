@@ -51,6 +51,10 @@ type Deps struct {
 	// Sleep waits out a review the CLI refused for its rate limit; nil
 	// waits for real.
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Sandbox wraps a setup command or a check to run in the Seatbelt
+	// sandbox, for a repo whose config asks for it; nil where there is
+	// none, and then such a repo's run fails rather than run them bare.
+	Sandbox func(argv []string) ([]string, error)
 }
 
 // DefaultDeps wires the real git, process and clock implementations.
@@ -242,6 +246,23 @@ type runner struct {
 }
 
 func (r *runner) execute(ctx context.Context) task.Result {
+	// A repo that asks for its setup and checks to be sandboxed gets that
+	// for every one of them, or no run at all: a failure here mustn't reach
+	// the agent as a check it failed.
+	if r.cfg.SandboxChecks {
+		if r.d.Sandbox == nil {
+			return r.finish(task.Failed, "the repo config asks for sandbox_checks, and the Seatbelt sandbox is macOS's alone")
+		}
+		commands := append([]repoconfig.Command{}, r.cfg.Setup...)
+		for _, ch := range r.cfg.Checks {
+			commands = append(commands, ch.Command)
+		}
+		for _, argv := range commands {
+			if _, err := r.d.Sandbox(argv); err != nil {
+				return r.finish(task.Failed, "sandbox_checks: "+err.Error())
+			}
+		}
+	}
 	// A resolve task works on the pull request's branch, from the commit its
 	// threads were read at.
 	branch := r.t.BaseRef
@@ -713,6 +734,14 @@ func (r *runner) exec(ctx context.Context, argv []string, timeout time.Duration,
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	env := proc.CleanEnv(append(envList(r.cfg.Env), r.repo.Env()...)...)
+	if r.cfg.SandboxChecks {
+		// execute made sure it can, before anything ran.
+		wrapped, err := r.d.Sandbox(argv)
+		if err != nil {
+			return err
+		}
+		argv = wrapped
+	}
 	return r.d.Exec(ctx, r.p.Checkout, env, argv, f)
 }
 

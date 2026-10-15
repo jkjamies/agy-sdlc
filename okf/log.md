@@ -84,6 +84,45 @@
     [models](/modules/models.md)).
 * **Update**: [orchestrate](/workflows/orchestrate.md) and
   [Machine setup](/tooling/machine-setup.md), for `init` and `doctor`.
+* **Creation**: [seatbelt](/modules/seatbelt.md). A repo config's
+  `sandbox_checks` runs its setup and checks in macOS's Seatbelt sandbox,
+  where they can't themselves use the owner's login wherever it is, the
+  framework's secrets folder, `~/.ssh`, gh's config, agy's settings in
+  `~/.gemini` or the keychains' files, under any of their names, nor ask
+  the login keychain's server. The profile denies on top of
+  `(allow default)`, so it is a bar to reading the keys, not a wall: a
+  check bent on it can leave a program for something outside the sandbox to
+  run, and the concept says so. Off by default, and where there is no
+  Seatbelt a run of such a repo fails rather than run them bare. *Why:* on
+  a single-user Mac the checks run as the owner, and an enterprise Mac may
+  not allow a second user.
+* **Update**: [repoconfig](/modules/repoconfig.md), [run](/workflows/run.md),
+  [run package](/modules/run.md), [worker](/modules/worker.md),
+  [app](/modules/app.md), [Security](/standards/security.md) and
+  [Machine setup](/tooling/machine-setup.md), for `sandbox_checks`.
+* **Update**: a copy of each repo kept between runs, in
+  [gitx](/modules/gitx.md), [run](/workflows/run.md),
+  [worker](/modules/worker.md), [lock](/modules/lock.md),
+  [How work flows](/orientation/how-work-flows.md),
+  [Security](/standards/security.md) and
+  [Machine setup](/tooling/machine-setup.md).
+  - Each run clones through a bare, shallow copy of its repo in
+    `<state>/copies/`, so it fetches only what changed since the last run.
+  - Nothing in the copy is trusted, since a check could have written it:
+    - the run's commit is the one the remote names, asked by `ls-remote`
+      naming no repository;
+    - its config is written afresh and its alternates and grafts removed;
+    - the fetch overrides each setting known to run a program, should a
+      process that outlived its check write one in the moment before git
+      reads it, and allows the URL's own protocol alone;
+    - the run's own clone goes through git's transport, which checks every
+      object against its name;
+    - the clone must hold the commit the remote named.
+
+    A copy that fails any of it is made again from scratch, and only https,
+    SSH and local paths are fetched through one.
+  - *Why:* every run cloned afresh, which takes seconds for KodalityWasm
+    but minutes for a large repo, on every run and every fix round.
 * **Creation**: [worker](/modules/worker.md), the loop that runs tasks from
   the queue, moved out of `agy-worker` into a package of its own so the
   orchestrator can run it too. `agy-worker run` and `serve` are thin

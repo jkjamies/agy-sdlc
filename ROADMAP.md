@@ -28,23 +28,12 @@ updates this file.
 | 3d-3 | The live test in the owner's name on KodalityWasm, #55 to #56: CodeRabbit reviewed on the agent's request, the draft went ready, and a fix round landed and was told apart from the owner's review | a live test |
 | 3d, fixes | From the live test: a refused CLI review waited out, each run's checkout cleared, and notifications that open the pull request | `185b509` |
 | 3e | How fix rounds answer review threads: a verdict on each thread, answered on it; whose comments count; and a visible tag on the agent's comments | `73db429` |
+| One program | On a single-user Mac, `agy-orchestrator serve --shared-user` runs the tasks itself, through the worker's loop, now `internal/worker` | `d59bb1c` |
+| Repo copies | A bare, shallow copy of each repo kept between runs, which each run fetches through and never trusts | `4e710e3` |
+| Seatbelt | A repo config's `sandbox_checks` runs its setup and checks under Seatbelt, denied the owner's secrets: a bar, not a wall. Off by default | `c016484` |
 
 ## In review
 
-- **One program on a single-user Mac,** which the owner decided: #18.
-  - `agy-orchestrator serve --shared-user` runs the tasks itself, in its
-    own process, through the worker's loop, now shared as
-    [`internal/worker`](okf/modules/worker.md). It takes the worker's
-    opt-in and warning, and the worker's lock, so the two never serve one
-    queue at once.
-  - Each pass wakes the worker, and each report starts a pass sooner.
-  - The separate worker stays for a second user, or for an orchestrator in
-    the cloud.
-  - `AGENTS.md`, [Security](okf/standards/security.md) and
-    [How work flows](okf/orientation/how-work-flows.md) say when the
-    orchestrator runs agent code.
-
-  The CodeRabbit CLI review is still to run, on the owner's Mac.
 - **Easy setup, its engine: `init` and `doctor`:** #21, the first part of
   the page below.
   - `init` checks every answer, then makes the folders private, writes the
@@ -62,9 +51,6 @@ updates this file.
   - An independent review's findings are fixed. Among them, `gitx.Reach`
     no longer reads the config of a repository around it, and a repo config
     can't hold a token in its clone URL.
-
-  Built on #18. The CodeRabbit CLI review is still to run, on the owner's
-  Mac.
 - **Easy setup, its page and `start`:** #22, the status half of the page
   below.
   - `agy-orchestrator start` runs `serve` under launchd, as the owner's
@@ -79,8 +65,8 @@ updates this file.
     address, a random key in every path, made afresh each run, its own
     address as the Host, actions as POSTs from the page, and no scripts.
 
-  Built on #21. That it runs under real launchd is for the owner's Mac, as
-  is the CodeRabbit CLI review.
+  Whether `start` works under real launchd is still to try, on the owner's
+  Mac.
 
 ## Next
 
@@ -101,26 +87,6 @@ updates this file.
   tokens, and a "picked up" comment on the ticket, come with it, and
   `start` runs the worker too where it is a user of its own, once that user
   exists.
-- **A copy of each repo kept between runs, for faster starts.** Every run
-  clones afresh, which takes seconds for KodalityWasm but longer for a
-  large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,
-  never the owner's checkout. Before each run:
-  - if the copy is missing, clone it;
-  - otherwise fetch, check out the base branch at its newest commit, or a
-    fix round's pull request head, and throw away every change and
-    untracked file an earlier run left, ignored files included;
-  - then start the agent, as now.
-
-  It must keep what the fresh clone guarantees today: the git directory
-  stays where the agent can't write, every run starts from exactly the
-  commit it names, protected paths are fingerprinted after the reset, and
-  only one run at a time uses a copy.
-- **Sandboxing the repo's checks on a single-user Mac,** with macOS's
-  Seatbelt profiles: setup and the checks run the agent's code as the
-  owner, so a profile would deny them the secrets folder, gh's config,
-  `~/.ssh` and the keychain. It needs no second macOS user, which an
-  enterprise Mac may not allow, and needs testing against real repos, since
-  `npm ci` needs the network and parts of the home folder.
 - **A menu-bar icon,** if the owner wants status at a glance: idle,
   working or needs you, with a short list and a way to open the page. A
   native app or a Go menu-bar library is outside the standard-library rule,
@@ -133,6 +99,9 @@ updates this file.
     request is merged or closed, as each run's checkout already is;
   - a severity floor per repo for CodeRabbit's threads: fixed at or above
     it, answered "left as is" below. By default every thread counts.
+  - with `sandbox_checks`, denying the checks the repo copies in
+    `copies/` as well, which would close the copies' remaining race for
+    sandboxed checks.
 - **In the cloud:** the orchestrator on Cloud Run, with Firestore, Pub/Sub
   and Cloud Storage behind the same interfaces and tested against their
   emulators, and a worker on each engineer's Mac, since agy runs on each

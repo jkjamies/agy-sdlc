@@ -194,3 +194,21 @@ func TestAConfigHoldsNoTokenInItsCloneURL(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxingTheChecksIsTheRepoConfigsChoice(t *testing.T) {
+	shipped, err := os.ReadFile("../../config/repos/kodalitywasm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load("../../config/repos", "kodalitywasm"); err != nil || c.SandboxChecks {
+		t.Fatalf("Load() = %v, sandbox_checks %v; off unless the config sets it", err, c.SandboxChecks)
+	}
+	dir := t.TempDir()
+	on := strings.Replace(string(shipped), `"model"`, `"sandbox_checks": true, "model"`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "kodalitywasm.json"), []byte(on), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load(dir, "kodalitywasm"); err != nil || !c.SandboxChecks {
+		t.Fatalf("Load() = %v, sandbox_checks %v", err, c.SandboxChecks)
+	}
+}

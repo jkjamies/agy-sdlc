@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:57:53Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:16:00Z }
 ---
 
 # Security
@@ -148,6 +148,21 @@ worker's git runs outside the sandbox. So:
 - a repo config's clone URL holds no password or token, and a URL's user
   and password are hidden in every git error
   ([repoconfig](/modules/repoconfig.md)).
+
+The copy of each repo the worker keeps between runs, to fetch only what
+changed, is under the state root too. The checks run as the worker's own
+user, so they could have written it, and nothing in it is trusted:
+- the commit a run gets is the one the remote names, asked by `ls-remote`
+  naming no repository, so the copy has no say in it;
+- the copy's config is written afresh before each fetch, and its alternates
+  and grafts are removed;
+- the fetch's command line and environment override each setting known to
+  have it run a program, and allow the URL's own protocol alone;
+- the fetch must bring the commit the remote named;
+- each run still clones into a git directory of its own, through git's
+  transport, which checks every object against its name;
+- the clone must hold exactly that commit;
+- a copy that fails any of it is made again from scratch.
 
 ### The page opens for this machine, and its link, alone
 
@@ -304,7 +319,16 @@ finds is never printed or logged.
   and repositories, 8 hours at a time, and a refresh token whose theft
   breaks the next renewal here. Running the worker as `agent-runner`, which
   reaches the orchestrator only through its socket, removes this
-  ([Machine setup](/tooling/machine-setup.md)).
+  ([Machine setup](/tooling/machine-setup.md)). Without a second user, a
+  repo config's `sandbox_checks` narrows it: setup and the checks run in
+  macOS's Seatbelt sandbox, where they can't themselves read or write the
+  login wherever it is, the framework's secrets folder, `~/.ssh`, gh's
+  config, agy's settings or the keychains ([seatbelt](/modules/seatbelt.md)).
+  That stops code that reads the keys where they lie, but it is no wall:
+  the network, other programs and the rest of the home folder stay open, so
+  a check bent on it can leave a program that something outside the
+  sandbox runs later, and that program can read them. It is off until a
+  repo's real build has been tried under it.
 - **The owner's name on the agent's work.** GitHub shows the agent's pull
   requests, comments and pushes as the owner's, with the App's badge. The
   banner, the label and the commits' author say whose work it is, but a
@@ -325,6 +349,11 @@ finds is never printed or logged.
 - **Processes that outlive their check.** A process a check starts in a new
   session survives the process-group kill. Comparing the patch before and
   after the review stops it from changing what ships, but not from running.
+  It could also rewrite a repo's copy in the moment between its config
+  being written and the fetch reading it ([gitx](/modules/gitx.md)). A
+  fetch it sends elsewhere is caught, since the run's commit is the one the
+  remote names, and the fetch overrides each setting known to run a
+  program, though not one a later git might add.
 - **Output on disk.** The worker's outputs live under the same user as the
   agent's checks, so code a check left behind could rewrite them after `run`
   ends. [publish](/workflows/publish.md) re-verifies them, keeps its own
