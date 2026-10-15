@@ -1,5 +1,7 @@
 // Command agy-orchestrator decides when work starts and moves it along.
 //
+//	agy-orchestrator init               make this machine's folders and first configs, keeping what is there
+//	agy-orchestrator doctor             check this machine is ready, and say how to fix what isn't
 //	agy-orchestrator tick               one pass: tickets in, results in, every record a step on
 //	agy-orchestrator serve [--every D]  a pass every D, two minutes by default, until stopped
 //	agy-orchestrator serve --shared-user
@@ -58,11 +60,11 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator tick | serve [--every 2m] [--shared-user] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] [--repo NAME] | doctor | tick | serve [--every 2m] [--shared-user] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
-		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd}
+		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]

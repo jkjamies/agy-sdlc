@@ -7,12 +7,14 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
 ---
 
 # orchestrate
 
 ```sh
+agy-orchestrator init               # make the folders and first configs, keeping what is there
+agy-orchestrator doctor             # check this machine is ready, and say how to fix what isn't
 agy-orchestrator tick               # one pass
 agy-orchestrator serve [--every 2m] # a pass every interval, until stopped
 agy-orchestrator serve --shared-user # the same, running the tasks too, on a single-user Mac

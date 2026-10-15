@@ -196,3 +196,28 @@ func TestOllamaHostsAreLocalOrHTTPS(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingNamesTheModelsOllamaHasntPulled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/tags" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"models":[{"name":"gemma4:12b"},{"name":"qwen:latest"}]}`))
+	}))
+	defer srv.Close()
+	got, err := Missing(context.Background(), Config{Provider: "ollama", Host: srv.URL, Fast: "gemma4:12b", Strong: "gemma4:26b"})
+	if err != nil || len(got) != 1 || got[0] != "gemma4:26b" {
+		t.Fatalf("Missing() = %q, %v", got, err)
+	}
+	// A model pulled without a tag is listed as :latest.
+	if got, err := Missing(context.Background(), Config{Provider: "ollama", Host: srv.URL, Fast: "qwen", Strong: "gemma4:12b"}); err != nil || len(got) != 0 {
+		t.Fatalf("Missing() = %q, %v", got, err)
+	}
+	if got, err := Missing(context.Background(), Config{Provider: "gemini", Fast: "a", Strong: "b"}); err != nil || got != nil {
+		t.Fatalf("Missing(gemini) = %q, %v; genai isn't asked", got, err)
+	}
+	if _, err := Missing(context.Background(), Config{Provider: "ollama", Host: "http://example.com:11434", Fast: "a", Strong: "b"}); err == nil {
+		t.Fatal("an Ollama elsewhere over plain http was asked")
+	}
+}

@@ -135,3 +135,17 @@ func (r Repo) Blob(ctx context.Context, rev, path string) ([]byte, error) {
 	}
 	return r.git(ctx, "cat-file", "blob", fields[2])
 }
+
+// Reach checks that url can be read, and has branch, the way Clone reads it:
+// with the SSH agent alone, and none of the user's git config.
+func Reach(ctx context.Context, url, branch string) error {
+	env := append(proc.CleanEnv(safeEnv...), sshEnv()...)
+	out, err := run(ctx, env, "ls-remote", "--", url, "refs/heads/"+branch)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return fmt.Errorf("%s has no branch %s", url, branch)
+	}
+	return nil
+}

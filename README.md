@@ -28,7 +28,9 @@ here, in `config/repos/`.
 ```sh
 go build -o bin/ ./cmd/...
 
+./bin/agy-orchestrator init --client-id ID --owner LOGIN --repo kodalitywasm   # once: folders and configs
 ./bin/agy-orchestrator login                 # once: log in to GitHub as yourself, through the App
+./bin/agy-orchestrator doctor                # check everything, with how to fix what fails
 ./bin/agy-orchestrator serve --shared-user   # finds tickets, runs the agent and drives the work
 
 # or one step at a time, by hand:
@@ -55,7 +57,7 @@ The framework's knowledge, for people and agents alike, lives in the
 [`ROADMAP.md`](ROADMAP.md).
 
 ```text
-cmd/agy-orchestrator/  tick, serve, list, retry, approve, login, logout, whoami
+cmd/agy-orchestrator/  init, doctor, tick, serve, list, retry, approve, login, logout, whoami
 cmd/agy-worker/        run, publish, resolve, serve
 internal/              the packages, one concept each in okf/modules/
 config/repos/     one JSON file per target repo

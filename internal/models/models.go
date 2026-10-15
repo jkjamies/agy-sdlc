@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -70,6 +71,55 @@ func New(ctx context.Context, c Config) (Pair, error) {
 		return Pair{Fast: fast, Strong: strong}, nil
 	}
 	return Pair{}, fmt.Errorf("model provider %q must be ollama or gemini", c.Provider)
+}
+
+// Missing lists the configured models that Ollama hasn't pulled, asking
+// its /api/tags, so a doctor can say so before triage fails on it. Gemini
+// isn't asked: genai's credentials come from its environment.
+func Missing(ctx context.Context, c Config) ([]string, error) {
+	if c.Provider != "ollama" {
+		return nil, nil
+	}
+	host := c.Host
+	if host == "" {
+		host = "http://127.0.0.1:11434"
+	}
+	if err := checkHost(host); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(host, "/")+"/api/tags", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("ask Ollama at %s for its models: %w", host, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Ollama at %s answered %s", host, resp.Status)
+	}
+	var tags struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tags); err != nil {
+		return nil, fmt.Errorf("Ollama's model list: %w", err)
+	}
+	have := map[string]bool{}
+	for _, m := range tags.Models {
+		have[m.Name] = true
+		// A model pulled without a tag is listed as :latest.
+		have[strings.TrimSuffix(m.Name, ":latest")] = true
+	}
+	var missing []string
+	for _, m := range []string{c.Fast, c.Strong} {
+		if !have[m] && !slices.Contains(missing, m) {
+			missing = append(missing, m)
+		}
+	}
+	return missing, nil
 }
 
 // checkHost allows Ollama on this machine over http, or anywhere over

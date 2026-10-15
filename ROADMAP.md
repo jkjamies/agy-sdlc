@@ -45,6 +45,20 @@ updates this file.
     orchestrator runs agent code.
 
   The CodeRabbit CLI review is still to run, on the owner's Mac.
+- **Easy setup, its engine: `init` and `doctor`:** #21, the first part of
+  the page below.
+  - `init` makes the folders, private, writes the first App and
+    orchestrator configs from its flags, keeping what is there, and lists
+    the permissions agy needs.
+  - `doctor` checks, each with how to fix it:
+    - the programs, the folders, the configs, and the login, with GitHub;
+    - each repo's remote and tools;
+    - agy's permissions against the work root and the repos'
+      `agent_may_run` checks;
+    - Jira, the models and the webhooks where configured.
+
+  Built on #18. The CodeRabbit CLI review is still to run, on the owner's
+  Mac.
 
 ## Next
 
@@ -65,8 +79,8 @@ updates this file.
       and what waits on the owner;
     - retry, approve and pause as actions.
 
-  `doctor` and `init` are the engine underneath, and stay commands for
-  scripts. The page keeps no database: it reads and writes the configs, the
+  `doctor` and `init`, in review above, are the engine underneath, and stay
+  commands for scripts. The page keeps no database: it reads and writes the configs, the
   login, the token files and the task table in `~/.agy-sdlc`. Only this
   machine reaches it, with a random key in its link, and its actions are
   guarded against cross-site requests. Scoped Jira tokens, and a "picked

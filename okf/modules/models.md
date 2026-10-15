@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/models
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:37:05Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
 ---
 
 # models
@@ -63,6 +63,15 @@ standard library rather than the `ollama` module.
   read to 64 KB at most, and an error's text is quoted to 300 bytes, since
   errors end up in records and logs. A stream that ends before Ollama says it
   is done is an error, as is any error line.
+
+## Asking Ollama what it has
+
+`Missing(ctx, config)` asks Ollama's `/api/tags` which of the configured
+models it hasn't pulled, so the doctor can say so before triage fails on it
+([doctor](/modules/doctor.md)). A model pulled without a tag counts under
+its `:latest` name too. It holds the host to the same rule as the models,
+this machine over http or anywhere over https, and doesn't ask Gemini,
+whose credentials come from genai's environment.
 
 ## The dependency line
 

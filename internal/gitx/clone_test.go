@@ -71,3 +71,17 @@ func TestOnlyTheSSHAgentReachesTheClone(t *testing.T) {
 		t.Fatalf("sshEnv() = %q, want %q", got, want)
 	}
 }
+
+func TestReachTellsAReadableBranchFromAMissingOne(t *testing.T) {
+	src, _ := newRepo(t)
+	url := "file://" + src.WorkTree
+	if err := Reach(t.Context(), url, "main"); err != nil {
+		t.Fatalf("Reach(main) = %v", err)
+	}
+	if err := Reach(t.Context(), url, "nope"); err == nil || !strings.Contains(err.Error(), "no branch nope") {
+		t.Fatalf("Reach(nope) = %v", err)
+	}
+	if err := Reach(t.Context(), "file://"+t.TempDir()+"/missing", "main"); err == nil {
+		t.Fatal("Reach() of a repository that isn't there succeeded")
+	}
+}

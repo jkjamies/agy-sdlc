@@ -2,6 +2,22 @@
 
 ## 2026-10-14
 
+* **Creation**: [doctor](/modules/doctor.md), and the orchestrator's
+  `init` and `doctor` commands, the engine of the setup page to come.
+  - `init` makes the framework's folders, private, and the first App and
+    orchestrator configs from its flags, keeping any already there, and
+    lists the permissions agy needs. It checks every answer before it
+    writes.
+  - `doctor` checks the programs, the folders, the configs, the owner's
+    login with GitHub, each repo's remote and tools, agy's permissions
+    against the work root and the repos' `agent_may_run` checks, and Jira,
+    the models and the webhooks where configured. Each result says how to
+    fix it, and a failure exits 1.
+  - New beneath it: `gitx.Reach`, Jira's `Myself` and `models.Missing`
+    ([gitx](/modules/gitx.md), [tickets](/modules/tickets.md),
+    [models](/modules/models.md)).
+* **Update**: [orchestrate](/workflows/orchestrate.md) and
+  [Machine setup](/tooling/machine-setup.md), for `init` and `doctor`.
 * **Creation**: [worker](/modules/worker.md), the loop that runs tasks from
   the queue, moved out of `agy-worker` into a package of its own so the
   orchestrator can run it too. `agy-worker run` and `serve` are thin

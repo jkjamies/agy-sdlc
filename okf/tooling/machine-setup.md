@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
 ---
 
 # Machine setup
@@ -106,7 +106,11 @@ organization's) **Settings → Developer settings → GitHub Apps**:
   client ID alone, so neither is made, and nothing secret ships with the
   tool.
 
-The config goes in `~/.agy-sdlc/github-app.json` ([app](/modules/app.md)):
+`agy-orchestrator init --client-id <it> --owner <your login> --repo
+<a repo config>` makes the folders, private, and writes this config and the
+orchestrator's, keeping any already there; it also lists the permissions
+agy needs. Or write them yourself. The config goes in
+`~/.agy-sdlc/github-app.json` ([app](/modules/app.md)):
 
 ```json
 {
@@ -120,10 +124,11 @@ Where the organization's push rules accept only commits whose author is one
 of its people, add `"commit_author": "owner"`: the owner authors the
 agent's commits, and the App's bot is credited as co-author.
 
-Then log in, as the owner:
+Then log in, as the owner, and check the machine:
 
 ```sh
 agy-orchestrator login    # shows a code to enter at github.com/login/device
+agy-orchestrator doctor   # every check, with how to fix what fails
 ```
 
 - **The code:** enter only a code you started yourself. Whoever gets you to

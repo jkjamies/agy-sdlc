@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/gitx
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T18:04:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
 ---
 
 # gitx
@@ -39,6 +39,7 @@ the same trusted directory and settings through its environment.
 | Function | Does |
 |---|---|
 | `Clone(ctx, url, branch, repo)` | the shallow clone. Only this call passes the SSH agent through, for the clone itself: `SSH_AUTH_SOCK` and `SSH_AGENT_PID`, and nothing else. A test clones a local repository and holds it to one commit of one branch, with the git directory apart |
+| `Reach(ctx, url, branch)` | that `url` can be read, and has `branch`, read as `Clone` reads it: with the SSH agent alone and none of the user's git config. The doctor's check of each repo's remote ([doctor](/modules/doctor.md)) |
 | `HeadSHA(ctx)` | the commit HEAD points at, in the trusted directory |
 | `Changed(ctx, base)` | every path that differs from `base`, whether committed, staged or not, plus untracked files that aren't ignored. Renames show as a deletion and an addition, so both paths are checked |
 | `Patch(ctx, base)` | stages everything and returns a binary diff against `base`, with its file list |
