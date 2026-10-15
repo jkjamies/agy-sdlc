@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
 ---
 
 # tickets
@@ -77,6 +77,9 @@ token, kept in a file that only its owner can read.
 - **The assignee:** every issue, whether found or read again, must be
   assigned to the token's account, which is read once from `/myself`. An
   issue reassigned away from the owner stops qualifying.
+- **`Myself`** reads the same `/myself` to say whose the token is: the
+  connection test for the doctor ([doctor](/modules/doctor.md)). The name
+  is Jira's, so it is shown as text.
 - **Paging:** `nextPageToken`, at most 20 pages. A token that comes back twice
   ends the search, since this endpoint has been seen to loop.
 - **Projects:** the config maps each Jira project to a repo config, such as

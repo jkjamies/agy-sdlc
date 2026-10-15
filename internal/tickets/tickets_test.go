@@ -391,3 +391,23 @@ func TestADFKeepsCodeAndQuoteMarkers(t *testing.T) {
 		t.Fatalf("adfText() = %q, want %q", got, want)
 	}
 }
+
+func TestMyselfIsTheConnectionTest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rest/api/3/myself" || r.Header.Get("Authorization") != "Basic dG9r" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"accountId":"557058:abc","displayName":"Jason J"}`))
+	}))
+	defer srv.Close()
+	j := newJira(srv.URL)
+	j.Auth = "Basic dG9r"
+	if who, err := j.Myself(context.Background()); err != nil || who != "Jason J" {
+		t.Fatalf("Myself() = %q, %v", who, err)
+	}
+	j.Auth = "Basic bad"
+	if _, err := j.Myself(context.Background()); err == nil || strings.Contains(err.Error(), "bad") {
+		t.Fatalf("Myself() = %v; a refused token fails, and the error never quotes it", err)
+	}
+}

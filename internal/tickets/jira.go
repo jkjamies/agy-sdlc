@@ -48,6 +48,25 @@ func (j *Jira) ownerID(ctx context.Context) (string, error) {
 	return j.owner, nil
 }
 
+// Myself says whose the token is, as Jira names them: the connection test
+// for setup and the doctor. The name is Jira's, so quote it as text.
+func (j *Jira) Myself(ctx context.Context) (string, error) {
+	var me struct {
+		AccountID   string `json:"accountId"`
+		DisplayName string `json:"displayName"`
+	}
+	if err := j.do(ctx, "GET", "/rest/api/3/myself", nil, &me); err != nil {
+		return "", fmt.Errorf("read the token's account: %w", err)
+	}
+	if me.AccountID == "" {
+		return "", fmt.Errorf("Jira named no account for the token")
+	}
+	if me.DisplayName == "" {
+		return me.AccountID, nil
+	}
+	return me.DisplayName, nil
+}
+
 // The issue search returns Jira's own JQL fields; only these are read.
 var jiraFields = []string{"summary", "description", "labels", "updated", "project", "status", "assignee"}
 

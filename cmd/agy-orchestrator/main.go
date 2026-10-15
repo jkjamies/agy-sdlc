@@ -1,5 +1,7 @@
 // Command agy-orchestrator decides when work starts and moves it along.
 //
+//	agy-orchestrator init               make this machine's folders and first configs, keeping what is there
+//	agy-orchestrator doctor             check this machine is ready, and say how to fix what isn't
 //	agy-orchestrator tick               one pass: tickets in, results in, every record a step on
 //	agy-orchestrator serve [--every D]  a pass every D, two minutes by default, until stopped
 //	agy-orchestrator serve --shared-user
@@ -28,6 +30,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -58,11 +61,11 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator tick | serve [--every 2m] [--shared-user] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] [--repo NAME] | doctor | tick | serve [--every 2m] [--shared-user] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
-		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd}
+		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]
@@ -232,9 +235,10 @@ func loadConfig(path string) (config, error) {
 		if j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0 {
 			return config{}, errors.New("jira needs base_url, email, token_file and projects")
 		}
-		// The owner's API token travels in every request's header.
-		if !strings.HasPrefix(j.BaseURL, "https://") {
-			return config{}, fmt.Errorf("jira base_url %q must be https", j.BaseURL)
+		// The owner's API token travels in every request's header. The
+		// URL isn't quoted: a password in it would be.
+		if u, err := url.Parse(j.BaseURL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			return config{}, errors.New("jira base_url must be https and a host, with no user or password, such as https://company.atlassian.net")
 		}
 	}
 	return c, nil
@@ -396,11 +400,15 @@ func githubSource(ctx context.Context, c config, ac app.Config, repos func(strin
 	return tickets.GitHub{API: client, Owner: owner, Repository: repo, RepoConfig: rc.Name, Assignee: ac.Owner, Label: c.Label}, nil
 }
 
-// readSecret reads a token file, refusing one that other users can read.
+// readSecret reads a token file, refusing one that other users can read,
+// and anything but a file: reading a pipe would wait for a writer.
 func readSecret(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return "", fmt.Errorf("%s is readable by other users; run chmod 600 on it", path)
@@ -768,6 +776,16 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, err
 		case in:
 			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, layout.Work)
+		}
+	}
+	// The repo configs are a folder, so the work root mustn't be in it
+	// either. A folder yet to be made holds nothing.
+	if _, err := os.Stat(e.configDir); err == nil {
+		switch in, err := run.Within(layout.Work, e.configDir); {
+		case err != nil:
+			return worker.Worker{}, nil, err
+		case in:
+			return worker.Worker{}, nil, fmt.Errorf("--config %s and --work %s must be separate: agy can write the work root", e.configDir, layout.Work)
 		}
 	}
 	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), Logf: func(format string, args ...any) {

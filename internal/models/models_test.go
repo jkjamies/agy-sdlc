@@ -195,4 +195,55 @@ func TestOllamaHostsAreLocalOrHTTPS(t *testing.T) {
 			t.Errorf("host %q: err = %v, want ok %v", host, err, ok)
 		}
 	}
+	// A password in the host stays out of the message.
+	if err := checkHost("http://user:s3cret@127.0.0.1:1"); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("checkHost() = %v", err)
+	}
+}
+
+func TestValidateRefusesWhatNewRefuses(t *testing.T) {
+	for _, c := range []Config{
+		{Provider: "olama", Fast: "a", Strong: "b"},
+		{Provider: "Ollama", Fast: "a", Strong: "b"},
+		{Provider: "gemini"},
+		{Provider: "ollama", Fast: "a", Strong: "b", NumCtx: -1},
+		{Provider: "ollama", Host: "http://10.0.0.5:11434", Fast: "a", Strong: "b"},
+	} {
+		if err := c.Validate(); err == nil {
+			t.Errorf("Validate(%+v) passed", c)
+		}
+		if _, err := New(context.Background(), c); err == nil {
+			t.Errorf("New(%+v) succeeded", c)
+		}
+	}
+	for _, c := range []Config{{Provider: "ollama", Fast: "a", Strong: "b"}, {Provider: "gemini", Fast: "a", Strong: "b"}} {
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate(%+v) = %v", c, err)
+		}
+	}
+}
+
+func TestMissingNamesTheModelsOllamaHasntPulled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/tags" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"models":[{"name":"gemma4:12b"},{"name":"qwen:latest"}]}`))
+	}))
+	defer srv.Close()
+	got, err := Missing(context.Background(), Config{Provider: "ollama", Host: srv.URL, Fast: "gemma4:12b", Strong: "gemma4:26b"})
+	if err != nil || len(got) != 1 || got[0] != "gemma4:26b" {
+		t.Fatalf("Missing() = %q, %v", got, err)
+	}
+	// A model pulled without a tag is listed as :latest.
+	if got, err := Missing(context.Background(), Config{Provider: "ollama", Host: srv.URL, Fast: "qwen", Strong: "gemma4:12b"}); err != nil || len(got) != 0 {
+		t.Fatalf("Missing() = %q, %v", got, err)
+	}
+	if got, err := Missing(context.Background(), Config{Provider: "gemini", Fast: "a", Strong: "b"}); err != nil || got != nil {
+		t.Fatalf("Missing(gemini) = %q, %v; genai isn't asked", got, err)
+	}
+	if _, err := Missing(context.Background(), Config{Provider: "ollama", Host: "http://example.com:11434", Fast: "a", Strong: "b"}); err == nil {
+		t.Fatal("an Ollama elsewhere over plain http was asked")
+	}
 }
