@@ -98,8 +98,35 @@ updates this file.
   stays where the agent can't write, every run starts from exactly the
   commit it names, protected paths are fingerprinted after the reset, and
   only one run at a time uses a copy.
-- Cloud backends behind the same interfaces: Firestore, Pub/Sub and Cloud
-  Storage, tested against their emulators.
+- **Sandboxing the repo's checks on a single-user Mac,** with macOS's
+  Seatbelt profiles: setup and the checks run the agent's code as the
+  owner, so a profile would deny them the secrets folder, gh's config,
+  `~/.ssh` and the keychain. It needs no second macOS user, which an
+  enterprise Mac may not allow, and needs testing against real repos, since
+  `npm ci` needs the network and parts of the home folder.
+- **A menu-bar icon,** if the owner wants status at a glance: idle,
+  working or needs you, with a short list and a way to open the page. A
+  native app or a Go menu-bar library is outside the standard-library rule,
+  so it waits on the owner. It sits on top of the page; notifications cover
+  "needs you" meanwhile.
+- **Smaller options, when they're wanted:**
+  - keeping the agent's pull request current with `main` when GitHub says
+    it is behind, by merging, never rewriting;
+  - removing a ticket's run state, its outputs and logs, once its pull
+    request is merged or closed, as each run's checkout already is;
+  - a severity floor per repo for CodeRabbit's threads: fixed at or above
+    it, answered "left as is" below. By default every thread counts.
+- **In the cloud:** the orchestrator on Cloud Run, with Firestore, Pub/Sub
+  and Cloud Storage behind the same interfaces and tested against their
+  emulators, and a worker on each engineer's Mac, since agy runs on each
+  person's own sign-in.
+  - Holding the App's private key in Secret Manager there, the orchestrator
+    could post the agent's comments as the App's bot. Pull requests and the
+    request for CodeRabbit's review stay in each person's name, since
+    CodeRabbit ignores bots.
+  - **Antigravity's remote agy,** when it ships, still on each person's
+    sign-in: a second way to run the edit step, from the brief to a patch
+    the worker applies and verifies as now.
 - The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
 
 ## Waiting on the owner
@@ -108,8 +135,16 @@ updates this file.
   signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.
 - **The nightly job:** what it runs, and when.
-- **KodalityWasm:** approvals on `main`, and removing agy's git rule. The
-  labels exist since the live test.
+- **KodalityWasm:** approvals on `main`. The labels exist since the live
+  test.
+- **agy's permissions,** the owner's own config: they still allow read-only
+  `git` and `npm run check` and `npm run build`. The design allows no git,
+  and only the checks repo configs mark `agent_may_run`, `npm run okf` for
+  KodalityWasm.
+- **CodeRabbit's learnings:** whether to set an approval delay, so a new
+  learning, from anyone's reply or the agent's, waits for an admin.
+- **A visible tag on the agent's comments,** such as "🤖 agy-sdlc agent:",
+  beside the hidden marker and the App's badge: proposed, not decided.
 
 ## Known gaps
 
