@@ -871,6 +871,16 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, layout.Work)
 		}
 	}
+	// The repo configs are a folder, so the work root mustn't be in it
+	// either. A folder yet to be made holds nothing.
+	if _, err := os.Stat(e.configDir); err == nil {
+		switch in, err := run.Within(layout.Work, e.configDir); {
+		case err != nil:
+			return worker.Worker{}, nil, err
+		case in:
+			return worker.Worker{}, nil, fmt.Errorf("--config %s and --work %s must be separate: agy can write the work root", e.configDir, layout.Work)
+		}
+	}
 	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), Logf: func(format string, args ...any) {
 		logLine(os.Stderr, "worker: "+format, args...)
 	}}

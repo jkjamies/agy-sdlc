@@ -31,26 +31,10 @@ updates this file.
 | One program | On a single-user Mac, `agy-orchestrator serve --shared-user` runs the tasks itself, through the worker's loop, now `internal/worker` | `d59bb1c` |
 | Repo copies | A bare, shallow copy of each repo kept between runs, which each run fetches through and never trusts | `4e710e3` |
 | Seatbelt | A repo config's `sandbox_checks` runs its setup and checks under Seatbelt, denied the owner's secrets: a bar, not a wall. Off by default | `c016484` |
+| Setup's engine | `init` and `doctor`: the folders, the first configs, agy's permissions, and every check with how to fix it | `7036063` |
 
 ## In review
 
-- **Easy setup, its engine: `init` and `doctor`:** #21, the first part of
-  the page below.
-  - `init` checks every answer, then makes the folders private, writes the
-    first App and orchestrator configs from its flags, keeping what is
-    there, and lists the permissions agy needs. It refuses a work root
-    from which agy could write what the orchestrator trusts.
-  - `doctor` checks, each with how to fix it:
-    - the programs, the work root, the folders, the configs, and the
-      login, with GitHub;
-    - each repo's remote and tools;
-    - agy's permissions against the work root and the repos'
-      `agent_may_run` checks, failing any rule that lets agy run git, a
-      shell or anything at all;
-    - Jira, the models and the webhooks where configured.
-  - An independent review's findings are fixed. Among them, `gitx.Reach`
-    no longer reads the config of a repository around it, and a repo config
-    can't hold a token in its clone URL.
 - **Easy setup, its page and `start`:** #22, the status half of the page
   below.
   - `agy-orchestrator start` runs `serve` under launchd, as the owner's

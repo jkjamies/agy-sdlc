@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:16:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
 ---
 
 # Machine setup
@@ -302,9 +302,9 @@ agy-orchestrator serve --shared-user    # or start --shared-user, under launchd
   `copies/` there, kept between runs and safe to delete; their checkouts in
   `~/.agy-sdlc/work` (`--work`), the one place agy's `write_file`
   permission covers; and the queue in `~/.agy-sdlc/queue`. The state and
-  the outputs must be separate, and the work root must hold none of the
-  others, nor the repo configs, the configs in `~/.agy-sdlc` or the
-  login.
+  the outputs must be separate. The work root must hold none of the
+  others, must be apart from the repo configs, neither holding them nor in
+  them, and must hold neither the configs in `~/.agy-sdlc` nor the login.
 - **agy and CodeRabbit** are signed in as the owner.
 - **Stopping it** stops the task it is running, which starts over once it
   is back. The `approve` and `retry` commands need it stopped; the page's

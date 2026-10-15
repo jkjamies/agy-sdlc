@@ -249,6 +249,32 @@ func TestDoctorSaysWhatIsMissingAndHowToFixIt(t *testing.T) {
 	}
 }
 
+func TestInitRefusesAWorkRootInsideTheRepoConfigs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configs := filepath.Join(home, "configs")
+	if err := os.MkdirAll(configs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shipped, err := os.ReadFile("../../config/repos/kodalitywasm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configs, "kodalitywasm.json"), shipped, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// agy could write beside the configs the orchestrator and the worker
+	// trust.
+	work := filepath.Join(configs, "work")
+	code, err := initCmd([]string{"--config", configs, "--client-id", "Iv23liTEST", "--owner", "jkjamies", "--work", work})
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "--config") {
+		t.Fatalf("init --work inside --config = %d, %v; want a refusal", code, err)
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Fatalf("init made %s before it refused: %v", work, err)
+	}
+}
+
 func TestDoctorFailsAWorkRootServeWouldRefuseAndStillReadsAgysSettings(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

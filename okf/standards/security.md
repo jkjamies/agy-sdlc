@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:16:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
 ---
 
 # Security
@@ -261,8 +261,8 @@ finds is never printed or logged.
   scanned.
 - **The work root holds nothing the orchestrator trusts.** agy may write
   it, so when the orchestrator runs the tasks it refuses a work root that
-  is, holds or sits inside its state, the queue or the worker's outputs,
-  and one that holds the repo configs, its own config, the App config or
+  is, holds or sits inside its state, the queue, the worker's outputs or
+  the repo configs, and one that holds its own config, the App config or
   the login. Paths are compared by what they name, not how they are
   spelled, so no link, mount, firmlink or difference of case hides one
   inside another ([run package](/modules/run.md)). The worker refuses a
