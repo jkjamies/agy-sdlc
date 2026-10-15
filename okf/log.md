@@ -2,6 +2,13 @@
 
 ## 2026-10-15
 
+* **Creation**: [Running it](/tooling/operations.md), the day-to-day
+  runbook: first-time setup in order, `serve` beside `start` under launchd,
+  what waits on the owner and how to answer it, where every file lives and
+  what is safe to delete, what to do when something is wrong, upgrades, and
+  what to turn on later, with a command reference for both binaries. *Why:*
+  how to run the framework was spread across Machine setup, the CLI,
+  orchestrate, the page and launchd, and the owner asked for one guide.
 * **Update**: from an independent review of scoped Jira tokens and the
   "picked up" comment ([tickets](/modules/tickets.md),
   [page](/modules/page.md), [Security](/standards/security.md),

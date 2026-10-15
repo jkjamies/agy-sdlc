@@ -47,6 +47,9 @@ on a single-user machine. With the worker as a user of its own,
 --worker-socket` on one side, `agy-worker serve --connect` on the other.
 [Machine setup](okf/tooling/machine-setup.md) covers what the machine needs:
 agy's permissions, CodeRabbit, the GitHub App and the login.
+[Running it](okf/tooling/operations.md) is the day-to-day runbook: first-time
+setup, `serve` and `start`, what waits on you, where the files live, and what
+to do when something is wrong.
 
 ## Knowledge
 
