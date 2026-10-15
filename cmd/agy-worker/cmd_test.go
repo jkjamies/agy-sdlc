@@ -136,12 +136,14 @@ func TestAWorkerOfItsOwnRefusesRepoConfigsItCouldChange(t *testing.T) {
 	}
 	// Folders another user owns and this one can't write are taken, as far
 	// as the missing task.
-	if _, err := os.Stat("/usr/share"); err == nil {
+	if closed := closedFolder(); closed != "" {
 		root := append([]string{}, args...)
-		root[3] = "/usr/share"
+		root[3] = closed
 		if code, err := runCmd(root); code != 1 || err == nil || strings.Contains(err.Error(), "could rewrite") || !strings.Contains(err.Error(), "unused.json") {
-			t.Fatalf("runCmd(--config /usr/share) = %d, %v; want past the guard to the missing task", code, err)
+			t.Fatalf("runCmd(--config %s) = %d, %v; want past the guard to the missing task", closed, code, err)
 		}
+	} else {
+		t.Log("no system folder here is closed to this user, so that case goes untried")
 	}
 	// On a single-user machine the owner's own configs are taken.
 	if code, err := runCmd(append(args, "--shared-user")); code != 1 || err == nil || strings.Contains(err.Error(), "could rewrite") {
@@ -149,14 +151,31 @@ func TestAWorkerOfItsOwnRefusesRepoConfigsItCouldChange(t *testing.T) {
 	}
 }
 
+// closedFolder is a system folder another user owns and keeps closed to
+// this one, all the way up, or "" where none of the usual ones is: on
+// GitHub's runners, /usr/share is the runner's own to write.
+func closedFolder() string {
+	for _, dir := range []string{"/usr/share", "/usr/lib", "/usr/bin", "/bin", "/sbin", "/etc"} {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue
+		}
+		if judgeConfigs(real, nil, os.Getuid(), lookPath) == nil {
+			return dir
+		}
+	}
+	return ""
+}
+
 func TestTheConfigsAreReadThroughTheFolderJudged(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can change anything")
 	}
-	if _, err := os.Stat("/usr/share"); err != nil {
-		t.Skip("no /usr/share to stand for a folder another user owns")
+	closed := closedFolder()
+	if closed == "" {
+		t.Skip("no system folder here is closed to this user")
 	}
-	real, err := filepath.EvalSymlinks("/usr/share")
+	real, err := filepath.EvalSymlinks(closed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +183,7 @@ func TestTheConfigsAreReadThroughTheFolderJudged(t *testing.T) {
 	// it leads, and then read there, so pointing the link elsewhere later
 	// changes nothing.
 	link := filepath.Join(t.TempDir(), "configs")
-	if err := os.Symlink("/usr/share", link); err != nil {
+	if err := os.Symlink(closed, link); err != nil {
 		t.Fatal(err)
 	}
 	e := &env{configDir: link}
