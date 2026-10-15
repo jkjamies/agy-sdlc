@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,6 +156,58 @@ func (res Result) Incomplete() string {
 		return fmt.Sprintf("the review reported %d findings but %d arrived", res.Complete.Findings, len(res.Findings))
 	}
 	return ""
+}
+
+// RateLimited reports whether the CLI refused the review because the
+// account had used its reviews for now, and how long it says to wait. Only
+// an error event that says so in its own fields counts: errorType
+// rate_limit, marked recoverable, with a wait it states. A refused review
+// isn't one CodeRabbit counted.
+func (res Result) RateLimited() (time.Duration, bool) {
+	for _, raw := range res.Errors {
+		var e struct {
+			ErrorType   string `json:"errorType"`
+			Recoverable bool   `json:"recoverable"`
+			WaitTime    string `json:"waitTime"`
+			Metadata    struct {
+				WaitTime string `json:"waitTime"`
+			} `json:"metadata"`
+		}
+		if json.Unmarshal([]byte(raw), &e) != nil || e.ErrorType != "rate_limit" || !e.Recoverable {
+			continue
+		}
+		wait := e.Metadata.WaitTime
+		if wait == "" {
+			wait = e.WaitTime
+		}
+		if d, ok := parseWait(wait); ok {
+			return d, true
+		}
+	}
+	return 0, false
+}
+
+var waitPart = regexp.MustCompile(`(\d+)\s*(hour|minute|second)s?\b`)
+
+// parseWait reads a wait as the CLI writes it, such as "8 seconds", "14
+// minutes and 29 seconds" or "1 hour".
+func parseWait(s string) (time.Duration, bool) {
+	var d time.Duration
+	for _, m := range waitPart.FindAllStringSubmatch(strings.ToLower(s), -1) {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n > 24*60*60 {
+			return 0, false
+		}
+		switch m[2] {
+		case "hour":
+			d += time.Duration(n) * time.Hour
+		case "minute":
+			d += time.Duration(n) * time.Minute
+		default:
+			d += time.Duration(n) * time.Second
+		}
+	}
+	return d, d > 0
 }
 
 // knownSeverities are the severities CodeRabbit documents.

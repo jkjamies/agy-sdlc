@@ -20,7 +20,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [queue](queue.md) - The hand-off between the orchestrator and the worker, a directory where claiming a task is an atomic rename, results come back the same way, and a restart loses nothing.
 * [flow](flow.md) - What the commands do on GitHub, as functions the CLI and the orchestrator share, covering Publish, PlanRound and a pull request's state.
 * [app](app.md) - The GitHub App people log in through and the person the framework works for, covering the App config, the owner's session, the commits' author, and the guard that keeps the owner's login from agent-written code.
-* [notify](notify.md) - Telling the owner on their Mac when the agent's work needs them, with a macOS notification whose text reaches osascript as data.
+* [notify](notify.md) - Telling the owner on their Mac when the agent's work needs them, with a notification that opens the pull request when clicked, and no text from a ticket reaching a notifier's options.
 * [intake](intake.md) - The webhook endpoint for hosting GitHub and Jira can reach, covering signature checks, deduplication by delivery, which events start a pass, and why an event's body is never trusted.
 * [models](models.md) - The models the orchestrator's agents run on, through ADK's model interface, covering Ollama on this machine through a small adapter, Gemini through genai, and how a provider is chosen.
 * [triage](triage.md) - The orchestrator's two judgement steps as ADK agents, covering triage of whether and at what risk a ticket is workable, plans for the change, and why the ticket never reaches an instruction.
