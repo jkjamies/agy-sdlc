@@ -117,6 +117,13 @@ The same steps, with what a company machine changes, in order:
 9. **If you commit to agy-sdlc there,** set this checkout's own git
    identity first, with `git config user.name` and `git config user.email`
    in it, so the machine's company identity doesn't go into its history.
+10. **A teammate's review,** which needs a second person, so it is tested
+    at work rather than alone:
+    - add one teammate to the repo config's `reviewers`, and check that
+      they are asked once a draft goes ready;
+    - have them leave a review comment, and check that nothing starts;
+    - react 👍 to it, and check that the next pass plans a fix round and
+      answers in their thread ([resolve](/workflows/resolve.md)).
 
 ## Two ways to run it
 
