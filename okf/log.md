@@ -127,6 +127,11 @@
 
 ## 2026-10-14
 
+* **Update**: [run](/workflows/run.md): the brief forbids the agent to add
+  or change a verification, approval or sign-off in anyone's name. *Why:*
+  live on KodalityWasm #58, in the shakedown on the owner's Mac, it added a
+  `verified` entry in the owner's name to a doc's frontmatter, which the
+  repo's checks and CodeRabbit let through.
 * **Update**: [seatbelt](/modules/seatbelt.md) and
   [worker](/modules/worker.md): a sandboxed task is kept from the secret
   files the orchestrator config names as the task starts, not only those

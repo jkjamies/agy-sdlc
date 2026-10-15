@@ -119,6 +119,11 @@ func rules(b *strings.Builder, cfg repoconfig.Config) {
 	b.WriteString("How to work in this run:\n")
 	b.WriteString("- Edit files in the working tree only. Do not commit, push, create branches, or run any git command that changes anything.\n")
 	fmt.Fprintf(b, "- Do not change these paths: %s.\n", strings.Join(cfg.AllProtected(), ", "))
+	// The agent's work is in its owner's name, so a sign-off it wrote would
+	// read as the owner's own check. Live on KodalityWasm #58, it added a
+	// verified entry in the owner's name to a doc's frontmatter.
+	b.WriteString("- Never add or change a verification, approval or sign-off in anyone's name, such as a `verified:` entry, or a `Signed-off-by:` or `Reviewed-by:` line. ")
+	b.WriteString("Only a person can record that they checked something: where the repository's rules call for one, leave it to them and say so in your answer.\n")
 	// Headless agy ends the turn with no result when a command is refused, so
 	// the brief is explicit about the only commands that can run.
 	if checks := cfg.AgentChecks(); len(checks) > 0 {
