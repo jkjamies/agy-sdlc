@@ -59,9 +59,10 @@ GitHub login before you run `init`.
 3. **`login`** shows a code to enter at `github.com/login/device`, and saves
    your login, which renews itself ([githubauth](/modules/githubauth.md)).
    Enter only a code you started yourself.
-4. **Jira,** if your tickets are there: the page's Jira form tests the token
-   with Jira, then saves it to `~/.agy-sdlc/secrets/jira-token`, mode 600,
-   and the settings to the orchestrator config. By hand, it is the `jira`
+4. **Jira,** if your tickets are there, can wait for the page in step 6,
+   whose Jira form tests the token with Jira, then saves it to
+   `~/.agy-sdlc/secrets/jira-token`, mode 600, and the settings to the
+   orchestrator config. To set it up now instead, by hand, write the `jira`
    block in [Machine setup](/tooling/machine-setup.md). A token with scopes
    needs the site's cloud ID.
 5. **`doctor`** checks everything `serve --shared-user` needs, says how to
