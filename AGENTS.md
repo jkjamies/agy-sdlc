@@ -81,8 +81,8 @@ unless the owner names another. Its pull request:
   branch is never rewritten.
 - **Gets the CodeRabbit CLI review** before it goes ready
   ([Code review](okf/tooling/code-review.md)). An agent that can't run the
-  CLI, as in a cloud session, says so in the pull request, and the review
-  runs on the owner's Mac.
+  CLI, as in a cloud session, says so in the pull request, which stays a
+  draft until the review has run on the owner's Mac.
 - **Moves its step on the roadmap** into **In review**, and the step before
   it into **Built** with its merge commit, if that isn't done yet.
 

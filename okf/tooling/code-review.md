@@ -50,7 +50,8 @@ review. Once CI is green and the CLI review is clean, the pull request goes
 ready. It merges after CodeRabbit's summary, or 30 minutes without one.
 
 An agent that can't run the CLI, as in a cloud session, says so in the pull
-request, and the CLI review runs on the owner's Mac before the merge.
+request, which stays a draft until the CLI review has run on the owner's
+Mac.
 
 ## The owner
 
