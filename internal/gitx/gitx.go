@@ -11,6 +11,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -47,9 +48,32 @@ func run(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		// git hides a URL's user and password in what it says itself.
+		shown := make([]string, len(args))
+		for i, a := range args {
+			shown[i] = Redacted(a)
+		}
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(shown, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
+}
+
+// Redacted is url with the user and password it may hold hidden, as git
+// hides them, for a message: a token can be written into a clone URL.
+func Redacted(url string) string {
+	scheme, rest, ok := strings.Cut(url, "://")
+	if !ok {
+		return url
+	}
+	host := rest
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		host = rest[:end]
+	}
+	at := strings.LastIndex(host, "@")
+	if at < 0 {
+		return url
+	}
+	return scheme + "://***@" + rest[at+1:]
 }
 
 func (r Repo) git(ctx context.Context, args ...string) ([]byte, error) {
@@ -137,15 +161,25 @@ func (r Repo) Blob(ctx context.Context, rev, path string) ([]byte, error) {
 }
 
 // Reach checks that url can be read, and has branch, the way Clone reads it:
-// with the SSH agent alone, and none of the user's git config.
+// with the SSH agent alone, and no git config, the user's or that of a
+// repository around the working directory. ls-remote looks for one there,
+// where clone doesn't, and GIT_DIR=/dev/null stops it.
 func Reach(ctx context.Context, url, branch string) error {
-	env := append(proc.CleanEnv(safeEnv...), sshEnv()...)
-	out, err := run(ctx, env, "ls-remote", "--", url, "refs/heads/"+branch)
+	ref := "refs/heads/" + branch
+	env := append(append(proc.CleanEnv(safeEnv...), sshEnv()...), "GIT_DIR=/dev/null")
+	out, err := run(ctx, env, "ls-remote", "--", url, ref)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(out)) == "" {
-		return fmt.Errorf("%s has no branch %s", url, branch)
+	// ls-remote matches the ends of names, so refs/x/refs/heads/main
+	// answers for main, and a pattern in branch for any branch.
+	for _, line := range strings.Split(string(out), "\n") {
+		if _, name, _ := strings.Cut(line, "\t"); name == ref {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("%s has %w %s", Redacted(url), ErrNoBranch, branch)
 }
+
+// ErrNoBranch is Reach's answer for a repo without the branch.
+var ErrNoBranch = errors.New("no branch")

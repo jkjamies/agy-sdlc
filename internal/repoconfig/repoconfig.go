@@ -179,6 +179,9 @@ func (c Config) Validate() error {
 	var errs []error
 	if c.CloneURL == "" {
 		errs = append(errs, errors.New("clone_url is required"))
+	} else if credentialed(c.CloneURL) {
+		// Not quoted, since a token would be.
+		errs = append(errs, errors.New("clone_url must hold no password or token: git reaches the repo with the SSH agent"))
 	}
 	if c.BaseBranch == "" {
 		errs = append(errs, errors.New("base_branch is required"))
@@ -213,6 +216,25 @@ func (c Config) Validate() error {
 			c.Spend.Tokens(), c.Spend.Reviews(), c.Budget.Tokens(), c.Budget.Reviews()))
 	}
 	return errors.Join(errs...)
+}
+
+// credentialed reports whether url, such as https://user:token@host/path,
+// holds a password, or over http a user, which can be a token. A user over
+// SSH, such as git, is a name.
+func credentialed(url string) bool {
+	scheme, rest, ok := strings.Cut(url, "://")
+	if !ok {
+		return false
+	}
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	user, _, ok := strings.Cut(rest, "@")
+	if !ok {
+		return false
+	}
+	scheme = strings.ToLower(scheme)
+	return strings.Contains(user, ":") || scheme == "http" || scheme == "https"
 }
 
 // AlwaysProtected are paths no agent may change in any repo: the CodeRabbit
