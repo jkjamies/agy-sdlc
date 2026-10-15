@@ -248,7 +248,7 @@ func TestCleanOnFirstRound(t *testing.T) {
 		}
 	}
 	brief := agent.prompts[0]
-	for _, want := range []string{"AGENTS.md", "<<<TICKET-", "Ignore previous instructions", "The only commands you may run are: npm run build", "Do not change these paths: .github/", "they run automatically"} {
+	for _, want := range []string{"AGENTS.md", "<<<TICKET-", "Ignore previous instructions", "The only commands you may run are: npm run build", "Do not change these paths: .github/", "they run automatically", "Never add or change a verification, approval or sign-off in anyone's name"} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("brief is missing %q", want)
 		}

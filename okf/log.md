@@ -14,6 +14,46 @@
   attribute, which tests now check on every template, with every field's
   label. The setup page says when a repo's checks are sandboxed. *Why:* the
   page was plain, and it is what people see first.
+* **Update**: [run](/workflows/run.md): the brief forbids the agent to add
+  or change a verification, approval or sign-off in anyone's name. *Why:*
+  live on KodalityWasm #58, in the shakedown on the owner's Mac, it added a
+  `verified` entry in the owner's name to a doc's frontmatter, which the
+  repo's checks and CodeRabbit let through.
+* **Correction**: [doctor](/modules/doctor.md) listed a login ending within
+  14 days among the checks that fail. The code warns, and `doctor` still
+  exits 0. Found while checking the runbook against the code.
+* **Update**: [seatbelt](/modules/seatbelt.md) and
+  [worker](/modules/worker.md): a sandboxed task is kept from the secret
+  files the orchestrator config names as the task starts, not only those
+  named when `serve` started. A Jira token the page saved, or a config
+  edited by hand, outside the secrets folder, was readable by sandboxed
+  checks until a restart. A config that can't be read fails the task.
+  Found by the CodeRabbit CLI review.
+* **Update**: [page](/modules/page.md): an action waiting as `serve` stops
+  either runs, with its answer, or is given up and never runs, settled
+  once. The pass loop could take one after the page had said nothing was
+  done, since its `select` picks among ready cases at random. Found by the
+  CodeRabbit CLI review.
+* **Update**: [launchd](/modules/launchd.md) and
+  [Machine setup](/tooling/machine-setup.md): `start` withholds from the job
+  a proxy whose address holds a user name or password however it is
+  written. One with no scheme, such as `me:secret@proxy.corp:3128`, which
+  curl and Go read as `http://`, reached the job's file, since `url.Parse`
+  took its user name for the scheme. Found by the CodeRabbit CLI review.
+* **Update**: the work root and the repo configs must be apart both ways.
+  `serve --shared-user`, `init` and `doctor` refused a work root that held
+  the repo configs, but not one inside them, from which agy could write
+  beside the configs the orchestrator and the worker trust
+  ([Security](/standards/security.md), [orchestrate](/workflows/orchestrate.md),
+  [doctor](/modules/doctor.md), [Machine setup](/tooling/machine-setup.md)).
+  Found by the CodeRabbit CLI review.
+* **Creation**: [Running it](/tooling/operations.md), the day-to-day
+  runbook: first-time setup in order, `serve` beside `start` under launchd,
+  what waits on the owner and how to answer it, where every file lives and
+  what is safe to delete, what to do when something is wrong, upgrades, and
+  what to turn on later, with a command reference for both binaries. *Why:*
+  how to run the framework was spread across Machine setup, the CLI,
+  orchestrate, the page and launchd, and the owner asked for one guide.
 * **Update**: from an independent review of scoped Jira tokens and the
   "picked up" comment ([tickets](/modules/tickets.md),
   [page](/modules/page.md), [Security](/standards/security.md),
@@ -139,31 +179,6 @@
 
 ## 2026-10-14
 
-* **Update**: [seatbelt](/modules/seatbelt.md) and
-  [worker](/modules/worker.md): a sandboxed task is kept from the secret
-  files the orchestrator config names as the task starts, not only those
-  named when `serve` started. A Jira token the page saved, or a config
-  edited by hand, outside the secrets folder, was readable by sandboxed
-  checks until a restart. A config that can't be read fails the task.
-  Found by the CodeRabbit CLI review.
-* **Update**: [page](/modules/page.md): an action waiting as `serve` stops
-  either runs, with its answer, or is given up and never runs, settled
-  once. The pass loop could take one after the page had said nothing was
-  done, since its `select` picks among ready cases at random. Found by the
-  CodeRabbit CLI review.
-* **Update**: [launchd](/modules/launchd.md) and
-  [Machine setup](/tooling/machine-setup.md): `start` withholds from the job
-  a proxy whose address holds a user name or password however it is
-  written. One with no scheme, such as `me:secret@proxy.corp:3128`, which
-  curl and Go read as `http://`, reached the job's file, since `url.Parse`
-  took its user name for the scheme. Found by the CodeRabbit CLI review.
-* **Update**: the work root and the repo configs must be apart both ways.
-  `serve --shared-user`, `init` and `doctor` refused a work root that held
-  the repo configs, but not one inside them, from which agy could write
-  beside the configs the orchestrator and the worker trust
-  ([Security](/standards/security.md), [orchestrate](/workflows/orchestrate.md),
-  [doctor](/modules/doctor.md), [Machine setup](/tooling/machine-setup.md)).
-  Found by the CodeRabbit CLI review.
 * **Creation**: [doctor](/modules/doctor.md), and the orchestrator's
   `init` and `doctor` commands, the engine of the setup page to come.
   - `init` makes the framework's folders, private, and the first App and
