@@ -203,10 +203,12 @@ type githubRepo struct {
 }
 
 type jiraConfig struct {
-	BaseURL   string            `json:"base_url"`
-	Email     string            `json:"email"`
-	TokenFile string            `json:"token_file"` // an API token of the owner's; readable by its owner only
-	Projects  map[string]string `json:"projects"`   // Jira project key to repo config name
+	BaseURL   string `json:"base_url"`
+	Email     string `json:"email"`
+	TokenFile string `json:"token_file"` // an API token of the owner's; readable by its owner only
+	// Projects maps each Jira project key to its repo config's name, or to
+	// several repos a ticket chooses among ([tickets.Project]).
+	Projects map[string]tickets.Project `json:"projects"`
 	// CloudID is the site's cloud ID, for an API token with scopes, which
 	// Jira takes through Atlassian's gateway alone, not at the site.
 	CloudID string `json:"cloud_id,omitempty"`
@@ -304,12 +306,35 @@ func loadConfig(path string) (config, error) {
 		if u, err := url.Parse(j.BaseURL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 			return config{}, errors.New("jira base_url must be https and a host, with no user or password, such as https://company.atlassian.net")
 		}
+		if err := checkProjects(j.Projects); err != nil {
+			return config{}, err
+		}
 		// Not quoted: what was put there by mistake can be a token.
 		if j.CloudID != "" && !tickets.CloudID.MatchString(j.CloudID) {
 			return config{}, errors.New("jira cloud_id must be a cloud ID, 36 characters of lowercase hex and dashes, such as 0123abcd-0123-4567-89ab-0123456789ab")
 		}
 	}
 	return c, nil
+}
+
+// checkProjects says what is wrong with Jira's projects, if anything: each
+// key is a project's, and each project routes to repo configs by name,
+// each component to one of its own repos.
+func checkProjects(projects map[string]tickets.Project) error {
+	for key, p := range projects {
+		if !projectKey.MatchString(key) {
+			return fmt.Errorf("jira project %q isn't a project's key, such as KW", key)
+		}
+		if err := p.Check(); err != nil {
+			return fmt.Errorf("jira project %s %v", key, err)
+		}
+		for _, r := range p.Repos {
+			if !repoconfig.ValidName(r) {
+				return fmt.Errorf("jira project %s names %q, which can't be a repo config's name", key, r)
+			}
+		}
+	}
+	return nil
 }
 
 // minEvery is the shortest time between passes.

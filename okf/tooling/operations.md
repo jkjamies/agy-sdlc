@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T18:24:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T22:03:00Z }
 ---
 
 # Running it
@@ -111,6 +111,14 @@ The same steps, with what a company machine changes, in order:
 6. **Jira Cloud:** an API token with scopes, and the site's cloud ID, as
    [Machine setup](/tooling/machine-setup.md) says. The page's Jira form
    tests both before it saves anything.
+   - **A project that spans repos,** such as Android, iOS and a backend,
+     names them all: `MOB=android-app,ios-app,backend` on the page, with
+     `MOB/Android=android-app` lines for the components your team uses.
+     Each ticket then names its repo, with a `repo:ios-app` label or one of
+     those components. One that names none waits, with a note saying how,
+     and starts on the next pass once it names one.
+   - **A change across repos** is one ticket per repo, such as a sub-task
+     each, so each becomes its own pull request.
 7. **A proxy,** where the network needs one: set `HTTPS_PROXY` and
    `NO_PROXY` in the terminal you run `start` from, and the job gets them,
    unless the address holds a user name or password.

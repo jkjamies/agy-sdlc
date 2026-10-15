@@ -514,6 +514,14 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			return nil
 		}
 		rec.Ticket = t
+		if t.Repo == "" {
+			// A ticket in a project of several repos that names none of them,
+			// or more than one, waits for the owner to name one: the agent
+			// never guesses which repo a change belongs in.
+			o.queueNote(rec, t.Unrouted+" Once it names one, the agent takes it up on the next pass.", "")
+			rec.Move(store.Waiting, t.Unrouted, now)
+			return nil
+		}
 		tr := Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}
 		if o.Triager != nil {
 			if tr, err = o.Triager.Triage(ctx, *rec); err != nil {
@@ -733,8 +741,9 @@ func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources 
 		rec.Move(store.Closed, "the ticket no longer qualifies", now)
 		return nil
 	}
-	if t.Title != rec.Ticket.Title || t.Body != rec.Ticket.Body {
-		// Whatever was approved, it wasn't this.
+	if t.Title != rec.Ticket.Title || t.Body != rec.Ticket.Body || t.Repo != rec.Ticket.Repo {
+		// Whatever was approved, it wasn't this: another ticket, or the same
+		// one in another repo.
 		rec.Failures, rec.ApprovedLocally = 0, false
 		rec.Replans++
 		if rec.Replans > maxReplans {
@@ -931,13 +940,23 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 // revisit looks again at a ticket whose work stopped before a pull request,
 // and closes the record once the ticket no longer qualifies. Work restarts
 // only through Retry: a ticket's update time can't tell the owner's edit
-// from the agent's own comment, and restarting on it could loop.
+// from the agent's own comment, and restarting on it could loop. The one
+// exception is a ticket stopped because it named no single repo, which
+// goes on once it names one: its labels and components decide that, the
+// agent's own note changes neither, and so it can't loop.
 func (o *Orchestrator) revisit(ctx context.Context, rec *store.Record, sources []tickets.Source) error {
-	_, ok, err := o.reread(ctx, rec, sources)
-	if err != nil || ok {
+	t, ok, err := o.reread(ctx, rec, sources)
+	if err != nil {
 		return err
 	}
-	rec.Move(store.Closed, "the ticket no longer qualifies", o.Now())
+	if !ok {
+		rec.Move(store.Closed, "the ticket no longer qualifies", o.Now())
+		return nil
+	}
+	if rec.Ticket.Repo == "" && t.Repo != "" {
+		rec.Ticket = t
+		rec.Move(store.Found, "the ticket now names its repo, "+t.Repo, o.Now())
+	}
 	return nil
 }
 

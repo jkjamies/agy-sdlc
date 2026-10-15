@@ -1449,3 +1449,50 @@ func TestAFixRoundThatOnlyAnsweredSaysSo(t *testing.T) {
 		t.Fatalf("reason = %q", r.Reason)
 	}
 }
+
+func TestATicketThatNamesNoRepoWaitsAndGoesOnOnceItNamesOne(t *testing.T) {
+	e := newEnv(t)
+	unrouted := e.ticket
+	unrouted.Repo = ""
+	unrouted.Unrouted = "The agent can't tell which repo this ticket is for: it names none of this project's repos. Add a label naming its repo, such as repo:android-app; this project's repos are android-app, ios-app."
+	e.src.tickets["KW-12"] = unrouted
+	e.tick(t)
+	r := e.want(t, store.Waiting)
+	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "repo:android-app") || !strings.Contains(e.src.comments[0], "next pass") {
+		t.Fatalf("comments = %v; one note, saying how to name a repo", e.src.comments)
+	}
+	if !strings.Contains(r.Reason, "can't tell which repo") {
+		t.Fatalf("reason = %q", r.Reason)
+	}
+	// Until it names one, nothing more happens, and nothing more is said.
+	e.tick(t)
+	e.tick(t)
+	e.want(t, store.Waiting)
+	if len(e.src.comments) != 1 {
+		t.Fatalf("comments = %v; the note goes once", e.src.comments)
+	}
+	// The owner adds the label: the next pass takes it up, with no retry.
+	routed := e.ticket
+	routed.Repo = "android-app"
+	e.src.tickets["KW-12"] = routed
+	e.tick(t)
+	if r := e.want(t, store.Found); r.Ticket.Repo != "android-app" || !strings.Contains(r.Reason, "names its repo, android-app") {
+		t.Fatalf("record = %+v", r)
+	}
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	if r := e.want(t, store.Queued); r.Task.Repo != "android-app" {
+		t.Fatalf("task repo = %q; the work goes where the ticket said", r.Task.Repo)
+	}
+}
+
+func TestATicketMovedToAnotherRepoWhileItWaitsForApprovalPlansAgain(t *testing.T) {
+	e := newEnv(t)
+	toApproval(t, e)
+	tk := e.src.tickets["KW-12"]
+	tk.Repo = "ios-app"
+	e.src.tickets["KW-12"] = tk
+	e.tick(t)
+	e.want(t, store.Found)
+}
