@@ -104,7 +104,7 @@ func TestBodyLinksTheTicket(t *testing.T) {
 func TestHandoffKeepsUntrustedTextInert(t *testing.T) {
 	path := "docs/x](https://evil.example/login) ![t](https://evil.example/p.png) [y"
 	got := Handoff("the change touches .github/", []Open{{URL: "https://github.com/o/r/pull/7#discussion_r9", Location: path + ":3", Note: "I disagree @coderabbitai; fixes #2"}})
-	for _, want := range []string{HandoffMarker, "```text\nthe change touches .github/\n```", "https://github.com/o/r/pull/7#discussion_r9 at `", "I disagree @\u200bcoderabbitai"} {
+	for _, want := range []string{HandoffMarker, "```text\nthe change touches .github/\n```", "It left these threads to the owner.", "https://github.com/o/r/pull/7#discussion_r9 at `", "I disagree @\u200bcoderabbitai"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("handoff lacks %q:\n%s", want, got)
 		}

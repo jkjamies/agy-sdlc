@@ -212,7 +212,7 @@ func QuestionReply(note string) string {
 // already handed a pull request to a person.
 const HandoffMarker = "<!-- agy-sdlc:handoff -->"
 
-// Open is a thread the agent didn't fix, for a handoff comment.
+// Open is a thread the agent left to the owner, for a handoff comment.
 type Open struct {
 	URL      string // the thread's first comment on GitHub, built from numbers
 	Location string // path:line, untrusted
@@ -223,14 +223,16 @@ type Open struct {
 const withheld = "(withheld: it looked like it held a credential)"
 
 // Handoff is the comment that hands a pull request to a person: why the
-// agent stopped, and its notes on the threads it didn't fix. Text that looks
-// like it holds a credential is withheld rather than posted.
+// agent stopped, and its notes on the threads it left to the owner: those
+// that need the owner's decision, or every thread of a round that needs a
+// person as a whole. Text that looks like it holds a credential is withheld
+// rather than posted.
 func Handoff(reason string, open []Open) string {
 	var b strings.Builder
 	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\n" + Tag + " The agent stopped working on this pull request and assigned it to its owner.\n\n")
 	b.WriteString(codeBlock(clipQuote(scrub(reason))))
 	if len(open) > 0 {
-		b.WriteString("\nIt did not fix these threads. Its notes:\n")
+		b.WriteString("\nIt left these threads to the owner. Its notes:\n")
 		for i, o := range open {
 			if i == maxThreadsListed {
 				fmt.Fprintf(&b, "\nAnd %d more.\n", len(open)-maxThreadsListed)

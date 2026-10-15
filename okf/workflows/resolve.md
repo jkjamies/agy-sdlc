@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:11:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:53:00Z }
 ---
 
 # resolve
@@ -179,7 +179,8 @@ author date, which survives a rebase, unlike the commit date.
     reads, so some could go unseen;
   - a round that fails 3 times;
   - from [publish](/workflows/publish.md), a round that ends `needs_human`,
-    or threads the agent declined;
+    or threads that need the owner's decision. A thread the agent judged
+    mistaken gets its reason, and the work carries on;
   - from the [orchestrator](/workflows/orchestrate.md), fix rounds or review
     steps that keep failing.
 
@@ -196,5 +197,8 @@ From the App config ([app](/modules/app.md)):
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked when a draft goes ready.
 
-The resolver never resolves threads. Reviewers do, which also satisfies
-branch protection that requires resolved conversations.
+Only a thread that a bot such as CodeRabbit started is resolved, by the
+publisher once its fix is pushed ([publish](/workflows/publish.md)). The
+rest stay open for the people who started them, and so does any thread the
+agent judged mistaken or left to the owner. Branch protection that requires
+resolved conversations waits on them.

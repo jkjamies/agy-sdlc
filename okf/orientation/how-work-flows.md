@@ -6,7 +6,7 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:53:00Z }
 ---
 
 # How work flows
@@ -29,7 +29,7 @@ flowchart TD
     PUB --> PR["pull request on agy/KEY,<br/>a draft until CodeRabbit has had its say"]
     PR --> RES["orchestrator: resolve, every pass<br/>ask CodeRabbit, make ready, plan a round"]
     RES -->|threads to fix| Q
-    RES -->|a cap, a declined thread or repeated failure| HO["handoff: needs-human,<br/>assigned to the owner"]
+    RES -->|a cap, a thread for the owner or repeated failure| HO["handoff: needs-human,<br/>assigned to the owner"]
 ```
 
 ## A pull request's life
@@ -98,7 +98,7 @@ Where they live:
 | Process | Runs agent-written code | Holds | Trusts |
 |---|---|---|---|
 | the worker: `agy-worker serve`, or `run` by hand | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token: it refuses to start as a user that can read the owner's login, unless `--shared-user` says this is a single-user machine | nothing the agent says; it reads the working tree |
-| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | no | the owner's GitHub login, an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow ([githubauth](/modules/githubauth.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started |
+| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | no | the owner's GitHub login, an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow ([githubauth](/modules/githubauth.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started or backed |
 
 *Why the split:* the worker executes code the agent wrote, as its own user
 and with network access, and a process it starts can outlive it. On the same
