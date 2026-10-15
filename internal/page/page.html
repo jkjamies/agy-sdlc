@@ -7,7 +7,7 @@
 <style>{{style}}</style>
 {{end}}
 
-{{define "status"}}{{template "head" .}}<meta http-equiv="refresh" content="30">
+{{define "status"}}{{template "head" .}}<meta http-equiv="refresh" content="30;url=/{{.Key}}/">
 <title>agy-sdlc</title>
 </head>
 <body>
@@ -18,9 +18,10 @@
 {{if .Queue.Paused}}<form method="post" action="/{{.Key}}/resume"><button>Resume</button></form>
 {{else}}<form method="post" action="/{{.Key}}/pause"><button>Pause</button></form>{{end}}
 </header>
+{{with .Said}}<p class="banner">{{plain .}}</p>{{end}}
 {{if .Queue.Paused}}<p class="banner">Paused since {{when .Queue.Since}}: no pass runs, and no task starts. A task already running finishes, and its report waits for Resume.</p>{{end}}
 {{range .Problems}}<p class="problem">{{plain .}}</p>{{end}}
-{{with .Passes.Errors}}<details><summary class="problem">The last pass couldn't do {{len .}} thing{{if gt (len .) 1}}s{{end}}; the next pass tries again</summary><ul>{{range .}}<li>{{plain .}}</li>{{end}}</ul></details>{{end}}
+{{with .Passes.Errors}}<details><summary class="problem">The last pass couldn't do {{len .}} thing{{if gt (len .) 1}}s{{end}}; {{if $.Queue.Paused}}passes wait for Resume{{else}}the next pass tries again{{end}}</summary><ul>{{range .}}<li>{{plain .}}</li>{{end}}</ul></details>{{end}}
 
 <h2>Needs you</h2>
 {{if .Needs}}{{template "rows" .Needs}}{{else}}<p class="muted">Nothing waits on you.</p>{{end}}
@@ -33,7 +34,7 @@
 
 <h2>The queue</h2>
 {{with .Queue}}{{if or .Claimed .Pending .Done}}<table>
-<tr><th>Task</th><th>Where</th><th>Since</th></tr>
+<tr><th>Task</th><th>Where</th><th>Queued</th></tr>
 {{range .Claimed}}<tr><td>{{.TaskID}}</td><td>running</td><td>{{when .Since}}</td></tr>
 {{end}}{{range .Pending}}<tr><td>{{.TaskID}}</td><td>waiting for the worker</td><td>{{when .Since}}</td></tr>
 {{end}}{{range .Done}}<tr><td>{{.TaskID}}</td><td>finished, for the next pass to collect</td><td>{{when .Since}}</td></tr>
@@ -61,13 +62,14 @@
 
 {{define "links"}}{{with https .PRURL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">pull request</a><br>{{end}}{{with https .Ticket.URL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">ticket</a><br>{{end}}{{end}}
 
-{{define "actions"}}{{if .Can "approve"}}<form method="post" action="/{{.Key}}/approve"><input type="hidden" name="id" value="{{.ID}}"><button>Approve the plan</button></form>{{end}}{{if .Can "retry"}}<form method="post" action="/{{.Key}}/retry"><input type="hidden" name="id" value="{{.ID}}"><button>Retry</button></form>{{end}}{{end}}
+{{define "actions"}}{{if .Can "approve"}}<form method="post" action="/{{.Key}}/approve"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="asked" value="{{stamp .AskedAt}}"><button>Approve the plan</button></form>{{end}}{{if .Can "retry"}}<form method="post" action="/{{.Key}}/retry"><input type="hidden" name="id" value="{{.ID}}"><button>Retry</button></form>{{end}}{{end}}
 
-{{define "record"}}{{template "head" .}}<meta http-equiv="refresh" content="30">
+{{define "record"}}{{template "head" .}}<meta http-equiv="refresh" content="30;url=/{{.Key}}/record/{{.Row.ID}}">
 <title>{{.Row.ID}} · agy-sdlc</title>
 </head>
 <body>
 <p><a href="/{{.Key}}/">All work</a></p>
+{{with .Said}}<p class="banner">{{plain .}}</p>{{end}}
 {{with .Row}}<h1>{{.ID}} <span class="state {{.State}}">{{.State}}</span></h1>
 <p>{{plain .Ticket.Title}}</p>
 <dl>

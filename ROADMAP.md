@@ -70,8 +70,8 @@ updates this file.
     run between passes.
   - `pause` and `resume`, as commands too, hold every pass and task.
   - Only this machine, and only the page's link, open it: a loopback
-    address, a random key in every path, its own address as the Host,
-    actions as POSTs from the page, and no scripts.
+    address, a random key in every path, made afresh each run, its own
+    address as the Host, actions as POSTs from the page, and no scripts.
 
   Built on #21. That it runs under real launchd is for the owner's Mac, as
   is the CodeRabbit CLI review.

@@ -6,12 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -25,16 +23,15 @@ import (
 // defaultPage is where start serves the page.
 const defaultPage = "127.0.0.1:8249"
 
-// The page's files, in the orchestrator's state: its key, kept across
-// restarts so a link stays good, and its link, written each time it starts.
-const (
-	pageKeyFile = "page.key"
-	pageURLFile = "page.url"
-)
+// pageURLFile, in the orchestrator's state, holds the page's link while
+// serve offers it.
+const pageURLFile = "page.url"
 
 // loopback refuses an address the page mustn't listen on: anything but a
 // loopback IP and a port. A name, even localhost, could resolve elsewhere,
-// and the page answers to the address it was given alone.
+// and the page answers to the address it was given alone. Port 80 is
+// refused too: browsers leave it out of the address they send, which the
+// page would then refuse.
 func loopback(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -44,44 +41,26 @@ func loopback(addr string) error {
 	if ip == nil || !ip.IsLoopback() {
 		return fmt.Errorf("--page %q must listen on a loopback address, such as 127.0.0.1, so only this machine reaches it", addr)
 	}
-	if _, err := net.LookupPort("tcp", port); err != nil {
+	n, err := net.LookupPort("tcp", port)
+	if err != nil {
 		return fmt.Errorf("--page %q: %w", addr, err)
+	}
+	if n == 80 {
+		return fmt.Errorf("--page %q: port 80 is one browsers leave out of the address they send, which the page checks; use another, such as %s", addr, defaultPage)
 	}
 	return nil
 }
 
-// keyPattern is what a key the page made looks like: at least 32 bytes, in
-// base64 that is safe in a path.
-var keyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43,}$`)
-
-// pageKey reads the page's key, or makes one: 32 random bytes, which no one
-// can guess. A key other users could read is refused, as any secret is, and
-// so is one the page couldn't have made.
-func pageKey(path string) (string, error) {
-	key, err := readSecret(path)
-	if err == nil {
-		if !keyPattern.MatchString(key) {
-			return "", fmt.Errorf("the page's key in %s isn't one it makes; delete it, and a new one is made", path)
-		}
-		return key, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
+// newKey is a key for one run of the page: 32 random bytes, which no one can
+// guess, in base64 that is safe in a path. It is never kept: another user
+// can take the page's port while serve is down, and be sent the link by an
+// open tab, so a key must die with the run that made it.
+func newKey() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	key = base64.RawURLEncoding.EncodeToString(b)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", err
-	}
-	_, werr := f.WriteString(key + "\n")
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	return key, werr
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 // writePrivate writes a file only its owner can read, through a temporary
@@ -165,11 +144,26 @@ func (s *passStatus) pass(q queue.Dir, tick func(context.Context) error) func(co
 // before the page says it will apply when it does.
 var actionWait = 5 * time.Second
 
+// errStopping refuses an action once serve is stopping: nothing would
+// apply it.
+var errStopping = errors.New("the orchestrator is stopping, so nothing was done; try again once it is back")
+
 // act applies the page's actions. Retry and approve change a record, so
 // they go to the passes, between them; pause and resume are the queue's,
-// and apply at once.
-func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool) func(ctx context.Context, a page.Action) (string, error) {
+// and apply at once. Once stopping is closed, as serve stops, the passes
+// take nothing more, and neither does act.
+func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, stopping <-chan struct{}) func(ctx context.Context, a page.Action) (string, error) {
 	return func(ctx context.Context, a page.Action) (string, error) {
+		select {
+		case <-stopping:
+			return "", errStopping
+		default:
+		}
+		// When the next pass is: once the pause is lifted, while there is one.
+		next := "on the next pass, within a minute"
+		if _, paused, _ := q.Paused(); paused {
+			next = "once you resume: the work is paused"
+		}
 		switch a.Kind {
 		case "pause":
 			if err := q.Pause(); err != nil {
@@ -180,9 +174,11 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool) 
 			if err := q.Resume(); err != nil {
 				return "", err
 			}
+			// A full channel holds a retry or an approval, which asks for
+			// a pass itself.
 			select {
 			case between <- func() bool { return true }:
-			default: // a pass is due already
+			default:
 			}
 			return "Resumed. A pass starts within a minute.", nil
 		case "retry", "approve":
@@ -198,11 +194,10 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool) 
 			var r result
 			if a.Kind == "retry" {
 				r.err = o.Retry(a.ID)
-				r.said = a.ID + " starts over on the next pass, within a minute."
+				r.said = a.ID + " starts over " + next + "."
 			} else {
-				var rec store.Record
-				rec, r.err = o.Approve(a.ID)
-				r.said = rec.ID + " is approved, with the plan in its request on the ticket. It starts on the next pass, within a minute, unless the ticket changes first."
+				r.said, r.err = approve(o, a)
+				r.said += " It starts " + next + ", unless the ticket changes first."
 			}
 			if r.err != nil {
 				logLine(os.Stderr, "the page's %s of %s: %v", a.Kind, a.ID, r.err)
@@ -218,6 +213,14 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool) 
 		select {
 		case r := <-done:
 			return r.said, r.err
+		case <-stopping:
+			// The passes have ended, so f won't run, unless it already had.
+			select {
+			case r := <-done:
+				return r.said, r.err
+			default:
+				return "", errStopping
+			}
 		case <-time.After(actionWait):
 			return fmt.Sprintf("A pass is running. The %s of %s applies as soon as it ends; this page shows it then.", a.Kind, a.ID), nil
 		case <-ctx.Done():
@@ -226,10 +229,28 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool) 
 	}
 }
 
-// startPage serves the page on addr, a loopback address, until stop. Its
-// link, with the key, is written to the state's page.url, which only this
-// user can read, and removed at stop.
-func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, status *passStatus, between chan<- func() bool, setup *page.Setup) (stop func(), err error) {
+// approve approves the plan the page showed, and no other: a ticket edited
+// since was planned again, with a request of its own, which the owner
+// hasn't seen.
+func approve(o *orchestrator.Orchestrator, a page.Action) (string, error) {
+	rec, ok, err := o.Table.Get(a.ID)
+	if err != nil {
+		return "", err
+	}
+	if ok && a.Asked != "" && rec.AskedAt.UTC().Format(time.RFC3339Nano) != a.Asked {
+		return "", fmt.Errorf("%s has a new plan since this page showed it, so nothing was approved; look at it again", a.ID)
+	}
+	rec, err = o.Approve(a.ID)
+	if err != nil {
+		return "", err
+	}
+	return rec.ID + " is approved, with the plan in its request on the ticket.", nil
+}
+
+// startPage serves the page on addr, a loopback address, until stop, with a
+// key of its own. Its link is written to the state's page.url, which only
+// this user can read, and removed at stop.
+func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, status *passStatus, between chan<- func() bool, stopping <-chan struct{}, setup *page.Setup) (stop func(), err error) {
 	if err := loopback(addr); err != nil {
 		return nil, err
 	}
@@ -237,7 +258,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 	if err != nil {
 		return nil, err
 	}
-	key, err := pageKey(filepath.Join(dirs.Own, pageKeyFile))
+	key, err := newKey()
 	if err != nil {
 		return nil, fmt.Errorf("the page's key: %w", err)
 	}
@@ -252,7 +273,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		Records: table.List,
 		Queue:   q.Snapshot,
 		Passes:  status.get,
-		Act:     act(o, q, between),
+		Act:     act(o, q, between, stopping),
 		Setup:   setup,
 	}
 	srv := &http.Server{

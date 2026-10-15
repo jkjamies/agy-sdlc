@@ -74,6 +74,9 @@ type Passes struct {
 type Action struct {
 	Kind string // retry, approve, pause or resume
 	ID   string // the record, for retry and approve
+	// Asked is when the request the page showed was recorded, for approve:
+	// a plan asked for since is one the owner hasn't seen.
+	Asked string
 }
 
 // Kinds are the actions there are.
@@ -92,6 +95,7 @@ var (
 		"https": httpsURL,
 		"when":  func(t time.Time) string { return t.Local().Format("Jan 2 15:04") },
 		"ago":   Ago,
+		"stamp": func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
 		"dur":   dur,
 		"style": func() template.CSS { return template.CSS(pageCSS) },
 	}).Parse(pageHTML))
@@ -178,17 +182,39 @@ func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
 		http.Error(w, "the action's form can't be read", http.StatusBadRequest)
 		return
 	}
-	a := Action{Kind: kind, ID: r.PostForm.Get("id")}
+	a := Action{Kind: kind, ID: r.PostForm.Get("id"), Asked: r.PostForm.Get("asked")}
 	if (kind == "retry" || kind == "approve") && !store.ValidID(a.ID) {
 		http.Error(w, "no such record", http.StatusBadRequest)
 		return
 	}
 	said, err := p.Act(r.Context(), a)
-	code := http.StatusOK
 	if err != nil {
-		said, code = err.Error(), http.StatusConflict
+		p.render(w, http.StatusConflict, "result", map[string]any{"Key": p.Key, "Said": err.Error(), "OK": false, "Back": ""})
+		return
 	}
-	p.render(w, code, "result", map[string]any{"Key": p.Key, "Said": said, "OK": err == nil, "Back": ""})
+	p.done(w, r, "", said)
+}
+
+// maxSaid bounds what an action's answer carries to the page it leads back
+// to.
+const maxSaid = 500
+
+// done leads back to the page at back, with what was said, so reloading it
+// shows the page rather than doing the action again.
+func (p *Page) done(w http.ResponseWriter, r *http.Request, back, said string) {
+	if len(said) > maxSaid {
+		said = strings.ToValidUTF8(said[:maxSaid], "") + "…"
+	}
+	http.Redirect(w, r, "/"+p.Key+"/"+back+"?said="+url.QueryEscape(said), http.StatusSeeOther)
+}
+
+// said is what an action that led here said, if one did.
+func said(r *http.Request) string {
+	s := r.URL.Query().Get("said")
+	if len(s) > maxSaid+len("…") {
+		return ""
+	}
+	return s
 }
 
 // Row is one record as the page lists it.
@@ -208,7 +234,7 @@ func (r Row) Can(kind string) bool {
 	case "retry":
 		return (r.State == store.Waiting || r.State == store.Declined) && r.PR == 0
 	case "approve":
-		return r.State == store.Approval && !r.AskedAt.IsZero()
+		return r.State == store.Approval && !r.AskedAt.IsZero() && !r.ApprovedLocally
 	}
 	return false
 }
@@ -256,7 +282,7 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 		done = done[:maxDone]
 	}
 	p.render(w, http.StatusOK, "status", map[string]any{
-		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems, "Setup": p.Setup != nil,
+		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
 		"Needs": needs, "Working": working, "Open": open, "Done": done,
 	})
 }
@@ -294,7 +320,7 @@ func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	history := slices.Clone(rec.History)
 	slices.Reverse(history) // the newest first
-	p.render(w, http.StatusOK, "record", map[string]any{"Key": p.Key, "Now": p.now(), "Row": row, "History": history})
+	p.render(w, http.StatusOK, "record", map[string]any{"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Said": said(r)})
 }
 
 func (p *Page) render(w http.ResponseWriter, code int, name string, data map[string]any) {

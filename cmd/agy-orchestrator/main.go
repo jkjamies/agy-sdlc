@@ -498,7 +498,8 @@ func serveFlags(name string) (*flag.FlagSet, *env, *serveOptions) {
 	}
 }
 
-// check refuses flags that don't go together.
+// check refuses flags serve won't take, so start never installs a job that
+// fails at every start.
 func (so *serveOptions) check(fs *flag.FlagSet) error {
 	if *so.page != "" {
 		if err := loopback(*so.page); err != nil {
@@ -512,6 +513,12 @@ func (so *serveOptions) check(fs *flag.FlagSet) error {
 		if !*so.shared && flagSet(fs, name) {
 			return fmt.Errorf("--%s is for --shared-user, when this process runs the tasks", name)
 		}
+	}
+	if *so.workerSocket != "" && *so.group == "" {
+		return errors.New("--worker-socket needs --group, the group the worker's user and this one share")
+	}
+	if *so.every != 0 && *so.every < minEvery {
+		return fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", *so.every, minEvery)
 	}
 	return nil
 }
@@ -576,7 +583,7 @@ func serveCmd(args []string) (int, error) {
 		if os.Getenv("XPC_SERVICE_NAME") == jobLabel {
 			s.restart = func() { end(errRestart) }
 		}
-		stopPage, err := e.startPage(*pageAddr, o, q, status, between, s.page())
+		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done(), s.page())
 		if err != nil {
 			return 1, err
 		}

@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:11:00Z }
 ---
 
 # Machine setup
@@ -262,14 +262,18 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   once fails again each minute. Its log, `~/.agy-sdlc/logs/orchestrator.log`,
   says why.
 - **Its environment** is the terminal's `PATH`, so agy, CodeRabbit and the
-  repos' tools are found as there, and Gemini's project settings. A Gemini
-  API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`, or Ollama.
-  The SSH agent is launchd's own, which a Mac's terminals use too unless
-  told otherwise; one a shell profile starts isn't passed on.
+  repos' tools are found as there, Gemini's project settings, and the
+  proxy, `HTTPS_PROXY` and the like, unless its address holds a password.
+  A Gemini API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`,
+  or Ollama. The SSH agent is launchd's own, which a Mac's terminals use
+  too unless told otherwise; one a shell profile starts isn't passed on.
+- **Login Items:** macOS lists the job under **System Settings → General →
+  Login Items → Allow in the Background**, where it must stay allowed; on a
+  managed Mac, the MDM may decide.
 - **The page** is on `127.0.0.1:8249` (`--page` to change it), and opens with
   the link `page` hands the browser ([page](/modules/page.md)). Keep the link
-  to yourself: it is what opens the page. Deleting
-  `~/.agy-sdlc/orchestrator/page.key` and starting again changes it.
+  to yourself: it is what opens the page, until `serve` next starts, which
+  makes a new one.
 - **Elsewhere,** run `agy-orchestrator serve --page 127.0.0.1:8249` under
   what keeps services running there, and `page --print` gives the link.
 - **Setup on the page:** once `init` has written the first configs and

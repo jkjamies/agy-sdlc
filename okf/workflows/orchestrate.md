@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:11:00Z }
 ---
 
 # orchestrate
@@ -229,7 +229,7 @@ claimed but never finished. An interrupted task goes back the same way.
 | The queue | `~/.agy-sdlc/queue/`, holding `pending/`, `claimed/` and `done/` |
 | Its config | `~/.agy-sdlc/orchestrator.json` ([Machine setup](/tooling/machine-setup.md)) |
 | Locks | `orchestrator`, so only one runs; with `--shared-user`, the worker's as well, under `--outputs` |
-| The page's key and link | `~/.agy-sdlc/orchestrator/page.key` and `page.url`, mode 600 |
+| The page's link | `~/.agy-sdlc/orchestrator/page.url`, mode 600, while the page is up, with a key made afresh each run |
 | The pause | `~/.agy-sdlc/queue/paused`, while there is one |
 | Under launchd | `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist`, and its log, `~/.agy-sdlc/logs/orchestrator.log` |
 

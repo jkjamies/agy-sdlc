@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,17 +56,30 @@ var (
 )
 
 // jobEnv is the job's environment beyond launchd's own: the terminal's
-// PATH, which launchd's leaves out Homebrew and the like from, and Gemini's
-// project settings. No key or token: the job's file is not where secrets
-// go.
-func jobEnv() map[string]string {
-	env := map[string]string{}
-	for _, k := range []string{"PATH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS"} {
+// PATH, which launchd's leaves out Homebrew and the like from, Gemini's
+// project settings, and the proxy an enterprise network needs. No key or
+// token: the job's file is not where secrets go, so a proxy whose address
+// holds a password is left out, and named in withheld.
+func jobEnv() (env map[string]string, withheld []string) {
+	env = map[string]string{}
+	for _, k := range []string{"PATH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS",
+		"NO_PROXY", "no_proxy"} {
 		if v, ok := os.LookupEnv(k); ok && v != "" {
 			env[k] = v
 		}
 	}
-	return env
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		v, ok := os.LookupEnv(k)
+		if !ok || v == "" {
+			continue
+		}
+		if u, err := url.Parse(v); err != nil || u.User != nil {
+			withheld = append(withheld, k)
+			continue
+		}
+		env[k] = v
+	}
+	return env, withheld
 }
 
 // serveArgs are serve's arguments for the job: the page, every folder and
@@ -86,6 +100,8 @@ func serveArgs(flags *flag.FlagSet, page string) ([]string, error) {
 	flags.Visit(func(f *flag.Flag) {
 		switch {
 		case err != nil || f.Name == "page" || slices.Contains(always, f.Name):
+		case paths[f.Name] && f.Value.String() == "":
+			args = append(args, "--"+f.Name+"=") // empty, as given, not the working directory
 		case paths[f.Name]:
 			var abs string
 			abs, err = filepath.Abs(f.Value.String())
@@ -146,7 +162,8 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 	if err := os.MkdirAll(logs, 0o700); err != nil {
 		return 1, err
 	}
-	job := launchd.Job{Label: jobLabel, Program: append([]string{exe}, argv...), Env: jobEnv(), Dir: root, Log: filepath.Join(logs, "orchestrator.log")}
+	env, withheld := jobEnv()
+	job := launchd.Job{Label: jobLabel, Program: append([]string{exe}, argv...), Env: env, Dir: root, Log: filepath.Join(logs, "orchestrator.log")}
 	plist, err := job.Plist()
 	if err != nil {
 		return 1, err
@@ -180,6 +197,9 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 				fmt.Printf("Note: %s isn't passed to the job, since a key doesn't belong in its file; give Gemini GOOGLE_APPLICATION_CREDENTIALS instead.\n", k)
 			}
 		}
+	}
+	for _, k := range withheld {
+		fmt.Printf("Note: %s isn't passed to the job, since its address holds a password, which doesn't belong in the job's file.\n", k)
 	}
 	if err := openPage(link); err != nil {
 		fmt.Println("The page is up; agy-orchestrator page opens it.")
@@ -272,6 +292,11 @@ func stop(e *env, home string, uid int) (int, error) {
 	if err := waitFree(filepath.Join(dirs.Own, "locks"), "orchestrator", lockWait); err != nil {
 		return 1, fmt.Errorf("the orchestrator is still running, though not under launchd: %w", err)
 	}
+	// A link left by a run that stopped without removing it: never one to
+	// follow.
+	if err := os.Remove(filepath.Join(dirs.Own, pageURLFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 1, err
+	}
 	if berr != nil {
 		fmt.Printf("launchd had no job %s to stop (%s); it won't start at login.\n", jobLabel, printable(strings.TrimSpace(string(out))))
 		return 0, nil
@@ -291,9 +316,23 @@ func pageCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	link, err := readSecret(filepath.Join(dirs.Own, pageURLFile))
+	urlFile := filepath.Join(dirs.Own, pageURLFile)
+	// The page is up only while serve is. With the orchestrator's lock
+	// free, a link left behind belongs to a run that is gone, and whatever
+	// answers its port now, another user's program perhaps, isn't serve:
+	// the link is never sent there.
+	if release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator"); err == nil {
+		release()
+		if err := os.Remove(urlFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return 1, err
+		}
+		return 1, errors.New("the orchestrator isn't running, so neither is its page: agy-orchestrator start runs both")
+	} else if !errors.Is(err, lock.ErrBusy) {
+		return 1, err
+	}
+	link, err := readSecret(urlFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return 1, errors.New("the page isn't up: agy-orchestrator start runs it, or serve --page")
+		return 1, errors.New("the orchestrator runs without its page: agy-orchestrator start runs it with one, as does serve --page")
 	}
 	if err != nil {
 		return 1, err
@@ -301,8 +340,13 @@ func pageCmd(args []string) (int, error) {
 	if err := probe(link); err != nil {
 		return 1, fmt.Errorf("%w; agy-orchestrator start runs it again", err)
 	}
-	if *print || openPage(link) != nil {
+	if *print {
 		fmt.Println(link)
+		return 0, nil
+	}
+	// The link opens the page, so it is printed only when asked for.
+	if err := openPage(link); err != nil {
+		return 1, fmt.Errorf("the page is up, but couldn't be opened here (%v); agy-orchestrator page --print shows its link", err)
 	}
 	return 0, nil
 }

@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,7 +134,7 @@ func pageEnv(t *testing.T) (*env, *orchestrator.Orchestrator, queue.Dir, store.D
 func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 	_, o, q, table := pageEnv(t)
 	between := make(chan func() bool, 2)
-	do := act(o, q, between)
+	do := act(o, q, between, nil)
 	ctx := context.Background()
 	// The passes, drained by hand: an action waits for them.
 	drain := func() {
@@ -197,7 +199,7 @@ func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 func TestPauseAndResumeOnThePageApplyAtOnce(t *testing.T) {
 	_, o, q, _ := pageEnv(t)
 	between := make(chan func() bool, 1)
-	do := act(o, q, between)
+	do := act(o, q, between, nil)
 	if _, err := do(context.Background(), page.Action{Kind: "pause"}); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +244,7 @@ func get(t *testing.T, url, host string) (int, string) {
 func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	e, o, q, _ := pageEnv(t)
 	status := &passStatus{p: page.Passes{Every: time.Minute}}
-	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil)
+	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,49 +267,106 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	if code, _ := get(t, link, "localhost"+strings.TrimPrefix(base, "http://127.0.0.1")); code != http.StatusForbidden {
 		t.Errorf("GET by another name for this machine = %d", code)
 	}
-	keyFile := filepath.Join(e.stateRoot, pageKeyFile)
-	for _, f := range []string{urlFile, keyFile} {
-		if info, err := os.Stat(f); err != nil || info.Mode().Perm() != 0o600 {
-			t.Errorf("%s = %v, %v; want mode 600", f, info, err)
+	if info, err := os.Stat(urlFile); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the link's file = %v, %v; want mode 600", info, err)
+	}
+	if entries, _ := os.ReadDir(e.stateRoot); len(entries) > 0 {
+		for _, en := range entries {
+			if strings.Contains(en.Name(), "key") {
+				t.Errorf("the page keeps its key in %s; a key must die with its run", en.Name())
+			}
 		}
 	}
 	stop()
 	if _, err := os.Stat(urlFile); !os.IsNotExist(err) {
 		t.Errorf("the link outlived the page: %v", err)
 	}
-	// A restart keeps the key, so a link the owner kept still opens it.
-	key, _ := readSecret(keyFile)
-	stop, err = e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil)
+	// A restart makes a new key: a link another user was sent, while the
+	// port was theirs to take, opens nothing once serve is back.
+	stop, err = e.startPage(strings.TrimPrefix(base, "http://"), o, q, status, make(chan func() bool, 1), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stop()
-	if again, _ := readSecret(urlFile); !strings.HasSuffix(again, "/"+key+"/") {
-		t.Errorf("a restart changed the key: %q", again)
+	again, _ := readSecret(urlFile)
+	if again == link {
+		t.Fatal("a restart kept the key")
 	}
-	// Anything but a loopback address and a port is refused.
-	for _, addr := range []string{"0.0.0.0:0", ":8249", "localhost:8249", "192.168.1.2:8249", "127.0.0.1"} {
-		if _, err := e.startPage(addr, o, q, status, nil, nil); err == nil {
+	if code, _ := get(t, link, ""); code != http.StatusNotFound {
+		t.Errorf("the last run's link = %d; want it dead", code)
+	}
+	// Anything but a loopback address and a port is refused, and so is port
+	// 80, which browsers leave out of the address the page checks.
+	for _, addr := range []string{"0.0.0.0:0", ":8249", "localhost:8249", "192.168.1.2:8249", "127.0.0.1", "127.0.0.1:80", "127.0.0.1:http"} {
+		if _, err := e.startPage(addr, o, q, status, nil, nil, nil); err == nil {
 			t.Errorf("the page listened on %q", addr)
 		}
 	}
-	// A key other users could read is no key, nor one the page didn't make.
-	if err := os.Chmod(keyFile, 0o644); err != nil {
+}
+
+func TestNoActionIsTakenOnceServeIsStopping(t *testing.T) {
+	_, o, q, table := pageEnv(t)
+	stopping := make(chan struct{})
+	between := make(chan func() bool, 1)
+	do := act(o, q, between, stopping)
+	// An action queued as the passes end is never applied, and says so
+	// rather than promise it.
+	done := make(chan error, 1)
+	go func() { _, err := do(context.Background(), page.Action{Kind: "retry", ID: "KW-2"}); done <- err }()
+	for len(between) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(stopping)
+	if err := <-done; !errors.Is(err, errStopping) {
+		t.Fatalf("an action left as serve stops = %v", err)
+	}
+	if r, _, _ := table.Get("KW-2"); r.State != store.Waiting {
+		t.Fatal("an action left as serve stopped was applied")
+	}
+	// Once stopping, nothing is taken.
+	if _, err := do(context.Background(), page.Action{Kind: "pause"}); !errors.Is(err, errStopping) {
+		t.Fatalf("a pause as serve stops = %v", err)
+	}
+	if _, paused, _ := q.Paused(); paused {
+		t.Fatal("a pause was taken as serve stopped")
+	}
+}
+
+func TestApprovalIsOfThePlanThePageShowed(t *testing.T) {
+	_, o, q, table := pageEnv(t)
+	between := make(chan func() bool, 1)
+	do := act(o, q, between, nil)
+	go func() {
+		for f := range between {
+			f()
+		}
+	}()
+	t.Cleanup(func() { close(between) })
+	rec, _, _ := table.Get("KW-1")
+	shown := rec.AskedAt.UTC().Format(time.RFC3339Nano)
+	// The ticket was planned again, and asked again, since the page showed it.
+	rec.AskedAt = rec.AskedAt.Add(time.Minute)
+	if err := table.Put(rec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.startPage("127.0.0.1:0", o, q, status, nil, nil); err == nil || !strings.Contains(err.Error(), "readable by other users") {
-		t.Errorf("a readable key = %v", err)
+	if _, err := do(context.Background(), page.Action{Kind: "approve", ID: "KW-1", Asked: shown}); err == nil || !strings.Contains(err.Error(), "new plan") {
+		t.Fatalf("approving a plan the owner hasn't seen = %v", err)
 	}
-	for _, bad := range []string{"short", strings.Repeat("a/", 30), strings.Repeat("a", 42)} {
-		if err := os.Remove(keyFile); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(keyFile, []byte(bad+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.startPage("127.0.0.1:0", o, q, status, nil, nil); err == nil || !strings.Contains(err.Error(), "isn't one it makes") {
-			t.Errorf("the key %q = %v", bad, err)
-		}
+	if r, _, _ := table.Get("KW-1"); r.ApprovedLocally {
+		t.Fatal("a plan the owner hasn't seen was approved")
+	}
+	if _, err := do(context.Background(), page.Action{Kind: "approve", ID: "KW-1", Asked: rec.AskedAt.UTC().Format(time.RFC3339Nano)}); err != nil {
+		t.Fatalf("approving the plan shown: %v", err)
+	}
+	if r, _, _ := table.Get("KW-1"); !r.ApprovedLocally {
+		t.Fatal("the plan shown wasn't approved")
+	}
+	// While paused, the page says the work waits for Resume, not a minute.
+	if err := q.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := do(context.Background(), page.Action{Kind: "retry", ID: "KW-2"}); err != nil || !strings.Contains(said, "once you resume") {
+		t.Fatalf("a retry while paused = %q, %v", said, err)
 	}
 }
 
@@ -327,7 +386,7 @@ func TestStartRunsServeUnderLaunchdAndOpensThePage(t *testing.T) {
 		if argv[1] == "bootstrap" {
 			// The job, as launchd would start it: the page comes up.
 			var err error
-			stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1), nil)
+			stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1), nil, nil)
 			return nil, err
 		}
 		if argv[1] == "bootout" && stopJob == nil {
@@ -403,9 +462,12 @@ func TestStartRefusesWhatWouldFailUnderLaunchd(t *testing.T) {
 		args []string
 		says string
 	}{
-		"a broken config":      {[]string{"--orchestrator", filepath.Join(t.TempDir(), "missing.json")}, "doctor says more"},
-		"a page off this host": {[]string{"--page", "0.0.0.0:8249"}, "loopback"},
-		"two ways to run":      {[]string{"--shared-user", "--worker-socket", "/tmp/x.sock"}, "give one"},
+		"a broken config":            {[]string{"--orchestrator", filepath.Join(t.TempDir(), "missing.json")}, "doctor says more"},
+		"a page off this host":       {[]string{"--page", "0.0.0.0:8249"}, "loopback"},
+		"two ways to run":            {[]string{"--shared-user", "--worker-socket", "/tmp/x.sock", "--group", "g"}, "give one"},
+		"passes too close":           {[]string{"--every", "10s"}, "is under"},
+		"a socket with no group":     {[]string{"--worker-socket", "/tmp/x.sock"}, "needs --group"},
+		"a port browsers won't name": {[]string{"--page", "127.0.0.1:80"}, "port 80"},
 	} {
 		flags, _, so := serveFlags("start")
 		if err := flags.Parse(append([]string{"--state", e.stateRoot, "--outputs", e.outputs}, tc.args...)); err != nil {
@@ -423,7 +485,7 @@ func TestStartRefusesWhatWouldFailUnderLaunchd(t *testing.T) {
 
 func TestServeArgsNameEveryPathAbsolutely(t *testing.T) {
 	flags, _, _ := serveFlags("start")
-	if err := flags.Parse([]string{"--config", "config/repos", "--github-login", "login.json", "--every", "3m", "--page", "127.0.0.1:9000"}); err != nil {
+	if err := flags.Parse([]string{"--config", "config/repos", "--github-login", "login.json", "--every", "3m", "--page", "127.0.0.1:9000", "--work="}); err != nil {
 		t.Fatal(err)
 	}
 	args, err := serveArgs(flags, "127.0.0.1:9000")
@@ -437,6 +499,9 @@ func TestServeArgsNameEveryPathAbsolutely(t *testing.T) {
 		if i < 0 || i+1 >= len(args) || args[i+1] != want[1] {
 			t.Errorf("serveArgs() = %q; want %s %s", args, want[0], want[1])
 		}
+	}
+	if !slices.Contains(args, "--work=") {
+		t.Errorf("serveArgs() = %q; an empty path stays empty, not the working directory", args)
 	}
 	if !slices.Contains(args, "--every=3m0s") || strings.Count(strings.Join(args, " "), "--page") != 1 {
 		t.Errorf("serveArgs() = %q", args)
@@ -470,30 +535,93 @@ func TestPauseResumeAndTickByHand(t *testing.T) {
 	}
 }
 
-func TestThePageCommandOpensOnlyAPageThatAnswers(t *testing.T) {
+func TestThePageCommandOpensOnlyServesOwnPage(t *testing.T) {
 	e, o, q, _ := pageEnv(t)
 	flags := []string{"--state", e.stateRoot, "--outputs", e.outputs}
-	if code, err := pageCmd(flags); code == 0 || err == nil || !strings.Contains(err.Error(), "isn't up") {
-		t.Fatalf("page with no page = %d, %v", code, err)
-	}
-	stop, err := e.startPage("127.0.0.1:0", o, q, &passStatus{}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	urlFile := filepath.Join(e.stateRoot, pageURLFile)
 	saved := openPage
 	t.Cleanup(func() { openPage = saved })
 	var opened string
 	openPage = func(link string) error { opened = link; return nil }
+	// Another user's program on the port of a run that is gone, with the
+	// run's link left behind: the link is never sent there.
+	var asked []string
+	var mu sync.Mutex
+	squatter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+	}))
+	t.Cleanup(squatter.Close)
+	if err := writePrivate(urlFile, squatter.URL+"/"+strings.Repeat("k", 43)+"/\n"); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := pageCmd(flags); code == 0 || err == nil || !strings.Contains(err.Error(), "isn't running") {
+		t.Fatalf("page with no orchestrator = %d, %v", code, err)
+	}
+	mu.Lock()
+	if len(asked) != 0 || opened != "" {
+		t.Fatalf("the link went to whatever held its port: %q, opened %q", asked, opened)
+	}
+	mu.Unlock()
+	if _, err := os.Stat(urlFile); !os.IsNotExist(err) {
+		t.Errorf("a link left behind is kept: %v", err)
+	}
+	// With serve running, and so holding the lock and the port, it opens.
+	release, err := lock.Acquire(filepath.Join(e.stateRoot, "locks"), "orchestrator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if code, err := pageCmd(flags); code == 0 || err == nil || !strings.Contains(err.Error(), "without its page") {
+		t.Fatalf("page with an orchestrator but no page = %d, %v", code, err)
+	}
+	stop, err := e.startPage("127.0.0.1:0", o, q, &passStatus{}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
 	if code, err := pageCmd(flags); code != 0 || err != nil || opened == "" {
 		t.Fatalf("page = %d, %v, opened %q", code, err, opened)
 	}
-	// A link left by a page that stopped without removing it.
-	link, _ := readSecret(filepath.Join(e.stateRoot, pageURLFile))
-	stop()
-	if err := writePrivate(filepath.Join(e.stateRoot, pageURLFile), link+"\n"); err != nil {
+	// Where it can't be opened, it says so, and prints the link only when
+	// asked for.
+	openPage = func(string) error { return errors.ErrUnsupported }
+	if code, err := pageCmd(flags); code == 0 || err == nil || !strings.Contains(err.Error(), "--print") || strings.Contains(err.Error(), opened) {
+		t.Fatalf("page where it can't open = %d, %v", code, err)
+	}
+	if code, err := pageCmd(append(flags, "--print")); code != 0 || err != nil {
+		t.Fatalf("page --print = %d, %v", code, err)
+	}
+}
+
+func TestStopForgetsThePagesLink(t *testing.T) {
+	e, _, _, _ := pageEnv(t)
+	savedCtl, savedLock := launchctl, lockWait
+	t.Cleanup(func() { launchctl, lockWait = savedCtl, savedLock })
+	lockWait = time.Second
+	launchctl = func([]string) ([]byte, error) { return nil, nil }
+	urlFile := filepath.Join(e.stateRoot, pageURLFile)
+	if err := writePrivate(urlFile, "http://127.0.0.1:8249/"+strings.Repeat("k", 43)+"/\n"); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := pageCmd(flags); code == 0 || err == nil || strings.Contains(err.Error(), strings.TrimSuffix(link[strings.LastIndex(strings.TrimSuffix(link, "/"), "/")+1:], "/")) {
-		t.Fatalf("page of a stopped page = %d, %v; and the error must not carry the key", code, err)
+	if code, err := stop(e, t.TempDir(), 501); code != 0 || err != nil {
+		t.Fatalf("stop = %d, %v", code, err)
+	}
+	if _, err := os.Stat(urlFile); !os.IsNotExist(err) {
+		t.Errorf("the link outlived stop: %v", err)
+	}
+}
+
+func TestTheJobGetsTheProxyButNoPassword(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.corp:3128")
+	t.Setenv("HTTP_PROXY", "http://me:secret@proxy.corp:3128")
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+	env, withheld := jobEnv()
+	if env["HTTPS_PROXY"] != "http://proxy.corp:3128" || env["NO_PROXY"] != "localhost,127.0.0.1" {
+		t.Errorf("env = %q", env)
+	}
+	if _, ok := env["HTTP_PROXY"]; ok || !slices.Contains(withheld, "HTTP_PROXY") {
+		t.Errorf("a proxy with a password went into the job: env %q, withheld %q", env, withheld)
 	}
 }
