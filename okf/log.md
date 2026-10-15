@@ -93,6 +93,13 @@
 
 ## 2026-10-14
 
+* **Update**: [seatbelt](/modules/seatbelt.md) and
+  [worker](/modules/worker.md): a sandboxed task is kept from the secret
+  files the orchestrator config names as the task starts, not only those
+  named when `serve` started. A Jira token the page saved, or a config
+  edited by hand, outside the secrets folder, was readable by sandboxed
+  checks until a restart. A config that can't be read fails the task.
+  Found by the CodeRabbit CLI review.
 * **Update**: [page](/modules/page.md): an action waiting as `serve` stops
   either runs, with its answer, or is given up and never runs, settled
   once. The pass loop could take one after the page had said nothing was

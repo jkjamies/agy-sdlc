@@ -436,3 +436,28 @@ func TestTheOrchestratorsOtherSecretsAreKeptFromASandboxedCheck(t *testing.T) {
 		t.Fatalf("secretFiles() = %q with no Jira and no webhooks", got)
 	}
 }
+
+func TestASandboxedTaskIsKeptFromTheSecretsTheConfigNamesNow(t *testing.T) {
+	t.Setenv("HOME", "/Users/me")
+	e := &env{orchPath: writeFile(t, "o.json", `{"github":[{"repo":"x"}]}`, 0o600)}
+	if got, err := e.configSecrets(); err != nil || len(got) != 0 {
+		t.Fatalf("configSecrets() = %q, %v with no Jira", got, err)
+	}
+	// Jira set up since serve started, as the page saves it or by hand,
+	// with its token outside the secrets folder.
+	body := `{"github":[{"repo":"x"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":{"KW":"x"}}}`
+	if err := os.WriteFile(e.orchPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.configSecrets(); err != nil || !slices.Equal(got, []string{"/Volumes/keys/jira"}) {
+		t.Fatalf("configSecrets() = %q, %v; want the token named now", got, err)
+	}
+	// A config that can't be read fails the task rather than leave a
+	// secret unnamed.
+	if err := os.WriteFile(e.orchPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.configSecrets(); err == nil {
+		t.Fatal("configSecrets() of a broken config = nil error")
+	}
+}

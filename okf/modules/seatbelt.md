@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/seatbelt
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:19:00Z }
 ---
 
 # seatbelt
@@ -34,7 +34,10 @@ file operation.
 - the framework's secrets folder, `~/.agy-sdlc/secrets`;
 - each of `secrets`, wherever it is: the owner's login and any App key the
   worker's guard looks for (`app.SecretPaths`), and when the orchestrator
-  runs the tasks, its Jira token and webhook secrets.
+  runs the tasks, its Jira token and webhook secrets, as its config names
+  them when each task starts. The page can save a Jira token, and the
+  sources are read each pass, so a token named since `serve` started is
+  denied too.
 
 Nor can it ask the login keychain's server, `com.apple.SecurityServer`, for
 anything, since that server reads the keychains' files for whoever asks.

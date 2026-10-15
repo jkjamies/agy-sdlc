@@ -409,3 +409,26 @@ func TestAClaimWhoseAnswerWasLostIsPutBack(t *testing.T) {
 		t.Fatalf("calls = %s; a lost claim must be put back, once, before the next", got)
 	}
 }
+
+func TestASandboxedTaskIsDeniedTheSecretsKnownAsItStarts(t *testing.T) {
+	now := "/Volumes/keys/jira"
+	w := Worker{Secrets: []string{"/Users/me/.agy-sdlc/secrets/github-user.json"},
+		MoreSecrets: func() ([]string, error) { return []string{now}, nil }}
+	got, err := w.denied("/Users/me")
+	if err != nil || !slices.Contains(got, now) || !slices.Contains(got, w.Secrets[0]) || !slices.Contains(got, "/Users/me/.agy-sdlc/secrets") {
+		t.Fatalf("denied() = %q, %v", got, err)
+	}
+	// Asked again for the next task, it names what is there then.
+	now = "/Volumes/keys/jira-2"
+	if got, _ := w.denied("/Users/me"); !slices.Contains(got, now) {
+		t.Fatalf("denied() = %q; want the secret named since", got)
+	}
+	if len(w.Secrets) != 1 {
+		t.Fatalf("Secrets = %q; denied() changed it", w.Secrets)
+	}
+	// What can't be known fails the task, rather than sandbox it without.
+	w.MoreSecrets = func() ([]string, error) { return nil, errors.New("unreadable") }
+	if _, err := w.denied("/Users/me"); err == nil {
+		t.Fatal("denied() = nil error, with its secrets unknown")
+	}
+}
