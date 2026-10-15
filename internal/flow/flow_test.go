@@ -154,9 +154,9 @@ func TestAnswerThreads(t *testing.T) {
 	// The result's comment IDs are wrong on purpose: the task's are used.
 	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{
 		{ID: "T1", CommentID: 999, Verdict: task.VerdictInvalid, Note: "it is named right already"},
-		{ID: "T2", CommentID: 998, Verdict: task.VerdictFixed, Fixed: true, Note: "added the null check"},
+		{ID: "T2", CommentID: 998, Verdict: task.VerdictFixed, Note: "added the null check"},
 		{ID: "T3", CommentID: 997, Verdict: task.VerdictNeedsPerson, Note: "which name, @coderabbitai?"},
-		{ID: "T9", CommentID: 996, Verdict: task.VerdictFixed, Fixed: true},
+		{ID: "T9", CommentID: 996, Verdict: task.VerdictFixed},
 	}}
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
@@ -225,7 +225,7 @@ func TestAFixWithNothingPushedNeedsAPerson(t *testing.T) {
 	// isn't believed.
 	pr, d := decision()
 	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
-	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Verdict: task.VerdictFixed, Fixed: true}}}
+	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Verdict: task.VerdictFixed}}}
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{}
@@ -238,7 +238,7 @@ func TestAFixWithNothingPushedNeedsAPerson(t *testing.T) {
 func TestAFailedReplyLeavesThreadsUnanswered(t *testing.T) {
 	pr, d := decision()
 	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
-	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Fixed: true}}}
+	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Verdict: task.VerdictFixed}}}
 	rec := &recorder{fail: "/replies"}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{Commit: "abc123"}

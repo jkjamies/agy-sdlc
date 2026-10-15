@@ -59,7 +59,7 @@ func TestResolveFixesThreadsOnThePullRequestBranch(t *testing.T) {
 	if branch != "agy/T-1" || res.BaseSHA != tk.PR.HeadSHA {
 		t.Fatalf("worked on %s at %s; want the pull request's branch and head", branch, res.BaseSHA)
 	}
-	want := []task.ThreadOutcome{{ID: "T1", CommentID: 11, Verdict: task.VerdictFixed, Fixed: true, Note: "said hello"},
+	want := []task.ThreadOutcome{{ID: "T1", CommentID: 11, Verdict: task.VerdictFixed, Note: "said hello"},
 		{ID: "T2", CommentID: 12, Verdict: task.VerdictInvalid, Note: "renaming breaks links"}}
 	if len(res.Threads) != 2 || res.Threads[0] != want[0] || res.Threads[1] != want[1] {
 		t.Fatalf("threads = %+v", res.Threads)
@@ -93,7 +93,7 @@ func TestResolveFixRoundsAskForEveryThread(t *testing.T) {
 	if !strings.HasSuffix(agent.prompts[1], ThreadReminder) {
 		t.Fatalf("fix-round prompt doesn't ask for every thread:\n%s", agent.prompts[1])
 	}
-	if !res.Threads[0].Fixed || !res.Threads[1].Fixed {
+	if res.Threads[0].Verdict != task.VerdictFixed || res.Threads[1].Verdict != task.VerdictFixed {
 		t.Fatalf("threads = %+v; the latest answers count", res.Threads)
 	}
 }
@@ -101,7 +101,7 @@ func TestResolveFixRoundsAskForEveryThread(t *testing.T) {
 func TestUnansweredThreadIsNotFixed(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done", threads: `[{"id":"T1","verdict":"fixed","note":""}]`}}}
 	res, _ := executeWith(t, newResolveTask(t), agent, &fakeReviewer{results: []string{clean}}, checkScript{}, nil)
-	if res.Threads[1].Fixed || res.Threads[1].Note != "the agent did not answer this thread" {
+	if res.Threads[1].Verdict != task.VerdictNeedsPerson || res.Threads[1].Note != "the agent did not answer this thread" {
 		t.Fatalf("threads = %+v", res.Threads)
 	}
 }
@@ -221,7 +221,7 @@ func TestAnAnswerThatCantBeTrustedNeedsAPerson(t *testing.T) {
 		threads: `[{"id":"T1","verdict":"fixed","note":"said hello"},{"id":"T2","verdict":"invalid","note":" "}]`}}}
 	res, _ := executeTask(t, context.Background(), newResolveTask(t), agent, &fakeReviewer{}, checkScript{})
 	for i, th := range res.Threads {
-		if th.Verdict != task.VerdictNeedsPerson || th.Fixed {
+		if th.Verdict != task.VerdictNeedsPerson {
 			t.Errorf("thread %d = %+v", i, th)
 		}
 	}

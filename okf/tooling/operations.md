@@ -1,12 +1,12 @@
 ---
 type: Tooling
 title: Running it
-description: The day-to-day runbook for the framework on the owner's Mac, covering first-time setup, what a company Mac changes, the two ways to run the orchestrator, what waits on the owner and how to answer it, where its files live, what to do when something is wrong, upgrades, and what to turn on later.
+description: The day-to-day runbook for the framework on the owner's Mac, covering first-time setup, what a company Mac changes, the two ways to run the orchestrator, what waits on the owner and how to answer it, where its files live, what to do when something is wrong, updating and uninstalling it, and what to turn on later.
 tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T22:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # Running it
@@ -304,7 +304,7 @@ A task's checkout is kept only with `--keep-checkout`, for debugging.
   sources, on GitHub or as a Jira project's work. Passes run every 2 minutes
   by default, the config's `every`, 30 seconds at the least.
 
-## Upgrading
+## Updating an install
 
 ```sh
 gh release download --repo jkjamies/agy-sdlc --pattern install.sh --clobber
@@ -314,11 +314,22 @@ agy-orchestrator doctor
 agy-orchestrator start --shared-user            # with the flags you started it with
 ```
 
+From a checkout, `git pull` and build again into the folder you built into
+before, such as `go build -o ~/.local/bin/ ./cmd/...`, in place of the first
+two lines.
+
+**Fix what `doctor` names before `start`.** An update can change what a
+config must say, and nothing rewrites yours. A config the new build won't
+take fails `doctor`, `start` and `serve` alike, each saying what to write
+instead, and the [log](/log.md) names every such change. A Jira project
+written as a repo's name alone is one: `"KW": "kodalitywasm"` must now be
+`"KW": {"repos": ["kodalitywasm"]}` ([Machine setup](/tooling/machine-setup.md)).
+
 `install.sh` replaces each binary through a rename, so the job running now
 keeps the one it started with until `start` runs. `start` then stops the
 job, waits for it to let go of its lock, and installs it again, so the new
 binary runs. The task running then starts over. Under `serve`, stop it and
-start it again. From a checkout, `git pull` and build again instead.
+start it again.
 
 ## Moving from a source build
 
@@ -353,6 +364,44 @@ which binary the job runs: it warns while the job runs another one, and
 fails once that binary is gone. `start`, with the installed binary,
 switches the job either way. If you passed `--config` before, pass it
 again, or move those configs into `~/.agy-sdlc/repos` as above.
+
+## Uninstalling
+
+In this order, since `stop` and `logout` read what the later steps remove:
+
+```sh
+agy-orchestrator stop                                      # the job, and its file
+agy-orchestrator logout                                    # your login, on this Mac
+rm -rf ~/.agy-sdlc                                         # loses every record and its history
+rm ~/.local/bin/agy-orchestrator ~/.local/bin/agy-worker   # or the checkout's bin/
+```
+
+1. **`stop`** stops the job and the task running then, and removes
+   `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist`, so nothing starts at
+   the next login. Stop a `serve` or `agy-worker serve` in a terminal with
+   Ctrl-C first.
+2. **`logout`** deletes the login here. The App stays authorized until you
+   revoke it on GitHub, under **Settings → Applications → Authorized GitHub
+   Apps**. Revoke a Jira API token made for this at id.atlassian.com, under
+   **Security → API tokens**.
+3. **Removing `~/.agy-sdlc` loses state for good:** the configs, every
+   ticket's record and its history, the queue, the runs' results and logs,
+   the copies of each repo, and the secrets saved there. Copy `repos/` first
+   if you may set up again. What the agent made on GitHub and Jira stays:
+   pull requests, their `agy/` branches, labels and comments. Remove too
+   anything you put elsewhere with flags such as `--config` or `--work`, and
+   any secret file a config names outside it.
+4. **The binaries** are where `install.sh` put them, `~/.local/bin` unless
+   `AGY_SDLC_BIN` named another folder, or in a checkout's `bin/`.
+5. **agy's permissions,** by hand: from `permissions.allow` in
+   `~/.gemini/antigravity-cli/settings.json`, remove the rules `init`
+   printed. They are a `write_file(…)` for the work root, `~/.agy-sdlc/work`
+   unless `--work` named another, and a `command(regex:^…$)` for each check
+   agy may run. Keep any you added for other work.
+
+Only step 3 loses what setting up again can't make. Anything from Turning
+more on, below, is undone where you set it up: the webhooks, and a second
+macOS user.
 
 ## Turning more on
 

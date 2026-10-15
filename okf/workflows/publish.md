@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:11:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # publish
@@ -177,8 +177,7 @@ is done, it refuses to publish that run's result again.
   and fails, naming the branch, unless the branch holds an identical commit,
   which is adopted. Only the orchestrator and the resolver issue tasks, so
   nothing the worker writes, such as when its result says it finished, can
-  start a record over. A record from before records named their run is
-  taken as this run's, as it was then.
+  start a record over.
 
 ## Exit codes
 

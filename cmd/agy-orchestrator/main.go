@@ -272,6 +272,9 @@ func loadConfig(path string) (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("read the orchestrator config: %w", err)
 	}
+	if err := projectNames(b); err != nil {
+		return config{}, err
+	}
 	// An unknown key is an error, not a default: a misspelt "skip" would
 	// otherwise leave approval as it was without a word.
 	var c config
@@ -331,6 +334,39 @@ func loadConfig(path string) (config, error) {
 		}
 	}
 	return c, nil
+}
+
+// projectNames refuses a Jira project written as a repo's name alone, the
+// shape configs had before a project could name several repos, and says
+// exactly what to write instead, where the strict decode would only say
+// that a string isn't a project. It reads nothing else: what else is wrong
+// with the config, the strict decode says.
+func projectNames(b []byte) error {
+	var raw struct {
+		Jira *struct {
+			Projects map[string]json.RawMessage `json:"projects"`
+		} `json:"jira"`
+	}
+	if json.Unmarshal(b, &raw) != nil || raw.Jira == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(raw.Jira.Projects))
+	for k := range raw.Jira.Projects {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		var name string
+		if json.Unmarshal(raw.Jira.Projects[k], &name) != nil {
+			continue
+		}
+		quoted, _ := json.Marshal(name)
+		if !projectKey.MatchString(k) {
+			k = strconv.Quote(k)
+		}
+		return fmt.Errorf("jira.projects.%s is %s, a single repo's name; write {\"repos\": [%s]} instead", k, quoted, quoted)
+	}
+	return nil
 }
 
 // checkProjects says what is wrong with Jira's projects, if anything: each

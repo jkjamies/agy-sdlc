@@ -345,10 +345,7 @@ type ThreadOutcome struct {
 	ID        string `json:"id"`
 	CommentID int64  `json:"comment_id"`
 	Verdict   string `json:"verdict,omitempty"`
-	// Fixed is Verdict == VerdictFixed, kept for readers of results from
-	// before verdicts.
-	Fixed bool   `json:"fixed"`
-	Note  string `json:"note,omitempty"`
+	Note      string `json:"note,omitempty"`
 }
 
 // The verdicts on a thread.
@@ -362,14 +359,12 @@ const (
 	VerdictNeedsPerson = "needs_person"
 )
 
-// Answer is the thread's verdict. A result from before verdicts has Fixed
-// alone, which said the agent fixed the thread or left it to a person.
+// Answer is the thread's verdict, or needs_person for one it doesn't
+// settle: an empty verdict, or one that isn't a verdict at all.
 func (o ThreadOutcome) Answer() string {
-	switch {
-	case o.Verdict != "":
+	switch o.Verdict {
+	case VerdictFixed, VerdictInvalid, VerdictNeedsPerson:
 		return o.Verdict
-	case o.Fixed:
-		return VerdictFixed
 	}
 	return VerdictNeedsPerson
 }

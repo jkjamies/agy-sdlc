@@ -127,3 +127,17 @@ func TestValidateResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAnswerIsAVerdictOrNeedsAPerson(t *testing.T) {
+	for verdict, want := range map[string]string{
+		VerdictFixed:       VerdictFixed,
+		VerdictInvalid:     VerdictInvalid,
+		VerdictNeedsPerson: VerdictNeedsPerson,
+		"":                 VerdictNeedsPerson,
+		"maybe":            VerdictNeedsPerson,
+	} {
+		if got := (ThreadOutcome{Verdict: verdict}).Answer(); got != want {
+			t.Errorf("Answer() of %q = %q, want %q", verdict, got, want)
+		}
+	}
+}

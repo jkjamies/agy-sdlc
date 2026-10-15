@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/seatbelt
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:19:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # seatbelt
@@ -32,8 +32,8 @@ file operation.
 - `~/.gemini`, where agy keeps its settings and permissions;
 - the keychains' files, `~/Library/Keychains`;
 - the framework's secrets folder, `~/.agy-sdlc/secrets`;
-- each of `secrets`, wherever it is: the owner's login and any App key the
-  worker's guard looks for (`app.SecretPaths`), and when the orchestrator
+- each of `secrets`, wherever it is: the owner's login, wherever the
+  worker's guard looks for it (`app.SecretPaths`), and when the orchestrator
   runs the tasks, its Jira token and webhook secrets, as its config names
   them when each task starts. The page can save a Jira token, and the
   sources are read each pass, so a token named since `serve` started is

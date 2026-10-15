@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # run
@@ -29,8 +29,7 @@ concept is plain code in `internal/run`, which decides every outcome.
    the owner's, `run` refuses to start, unless `--shared-user` accepts that
    on a single-user machine. That is the owner's login, the one the App
    config at `--app` names or the default at
-   `~/.agy-sdlc/secrets/github-user.json`, or an App key left from before
-   logins ([CLI](/modules/cli.md)).
+   `~/.agy-sdlc/secrets/github-user.json` ([CLI](/modules/cli.md)).
 2. **Locks.** First the task's lock, then the machine-wide agent lock, both
    taken without waiting ([lock](/modules/lock.md)).
 3. **A clean slate.** The task's checkout and state directory are removed and

@@ -2,6 +2,41 @@
 
 ## 2026-10-15
 
+* **Update**: [Running it](/tooling/operations.md) says how to update an
+  install, from a release or a checkout, fixing what `doctor` names before
+  `start`, a Jira project's shape among them, and how to uninstall, step by
+  step in order, saying which step loses state. *Why:* the owner runs a
+  source build on a company Mac, and asked for ways to update and undo it.
+* **Update**: a Jira project in the orchestrator config is always an object,
+  `"KW": {"repos": ["kodalitywasm"]}` for one repo
+  ([tickets](/modules/tickets.md), [Machine setup](/tooling/machine-setup.md),
+  [page](/modules/page.md)). **Break:** a repo's name alone,
+  `"KW": "kodalitywasm"`, no longer loads. The error names the project and
+  the object to write instead, and comes from loading the config, so
+  `doctor`, `start`, `serve` and the page all say it. *Why:* the owner
+  prefers clean code to backward compatibility while nothing but their own
+  machines reads these files, as with each break below.
+* **Update**: a resolve result's threads carry their `verdict` alone
+  ([task](/modules/task.md)). **Break:** the `fixed` flag beside it is gone,
+  and a thread whose verdict is empty or none of the three needs a person.
+* **Update**: a publish record is a run's only when it names the run its
+  task names ([publish](/workflows/publish.md), [flow](/modules/flow.md)).
+  **Break:** a record from before records named their run starts over, as
+  another run's does, where it was taken as the run's.
+* **Update**: the App key from before logins is no longer looked for
+  ([app](/modules/app.md), [CLI](/modules/cli.md), [run](/workflows/run.md),
+  [seatbelt](/modules/seatbelt.md), [Security](/standards/security.md),
+  [Machine setup](/tooling/machine-setup.md)). **Break:** the worker's guard
+  and the checks' sandbox look for the login alone, so a user that can read
+  such a key is no longer refused: revoke it on the App's page, and delete
+  it. A `private_key` line left in an App config does nothing, and the
+  config still loads. The roadmap drops the gap of pull requests the App's
+  bot opened, which no code handles, and [resolve](/workflows/resolve.md)
+  says only that a bot's pull request is left alone.
+* **Correction**: [Security](/standards/security.md) said a worker of its own
+  user refuses repo configs that user can write. It refuses those it could
+  change, which takes in ones it owns and could make writable again, and
+  ones a folder above lets it replace, as [CLI](/modules/cli.md) says.
 * **Update**: [releases](/tooling/releases.md) and
   [Running it](/tooling/operations.md): every release carries an example
   repo config, `example-repo.json`, so an install needs no checkout for
