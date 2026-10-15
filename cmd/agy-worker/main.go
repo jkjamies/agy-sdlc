@@ -170,31 +170,117 @@ func (e *env) keyGuard(shared bool) error {
 }
 
 // configGuard refuses, for a worker of its own user, repo configs that
-// user can write. The checks run code the agent wrote as this user, so a
-// config it could write is one that code could rewrite for every later
-// task: its checks, its protected paths, its sandbox. shared says this is a
-// single-user machine, where that code runs as the owner anyway.
+// user could change. The checks run code the agent wrote as this user, so a
+// config it could change is one that code could rewrite for every later
+// task: its checks, its protected paths, its sandbox. Read-only isn't
+// enough, since a user may chmod what it owns, and rename what sits in a
+// folder it can write. shared says this is a single-user machine, where
+// that code runs as the owner anyway.
 func (e *env) configGuard(shared bool) error {
 	if shared {
 		return nil
 	}
-	paths := []string{e.configDir}
-	entries, err := os.ReadDir(e.configDir)
+	dir, err := filepath.EvalSymlinks(e.configDir)
 	if os.IsNotExist(err) {
 		// Loading a config says it's missing.
 		return nil
 	} else if err != nil {
 		return err
 	}
+	if dir, err = filepath.Abs(dir); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var files []string
 	for _, en := range entries {
 		if strings.HasSuffix(en.Name(), ".json") {
-			paths = append(paths, filepath.Join(e.configDir, en.Name()))
+			files = append(files, filepath.Join(dir, en.Name()))
 		}
 	}
-	for _, p := range paths {
-		if syscall.Access(p, writable) == nil {
-			return fmt.Errorf("this user can write %s, and the checks run code the agent wrote as this user, so that code could rewrite the repo configs the worker trusts. "+
-				"Give --config a folder this user can read but not write, or pass --shared-user on a single-user machine", p)
+	if err := judgeConfigs(dir, files, os.Getuid(), lookPath); err != nil {
+		return fmt.Errorf("the checks run code the agent wrote as this user, and %v, so that code could rewrite the repo configs the worker trusts. "+
+			"Give --config a folder another user owns and this one can only read, as Machine setup's /Users/Shared/agy-sdlc-repos is, or pass --shared-user on a single-user machine", err)
+	}
+	return nil
+}
+
+// pathState is what judgeConfigs needs to know of a path.
+type pathState struct {
+	uid      int  // its owner
+	link     bool // a symbolic link
+	dir      bool
+	sticky   bool // a folder whose entries only their owners may rename
+	writable bool // by this user, as access(2) judges it
+}
+
+// lookPath is a path's state on disk.
+func lookPath(p string) (pathState, error) {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return pathState{}, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return pathState{}, fmt.Errorf("can't tell who owns %s", p)
+	}
+	return pathState{
+		uid:      int(st.Uid),
+		link:     info.Mode()&os.ModeSymlink != 0,
+		dir:      info.IsDir(),
+		sticky:   info.Mode()&os.ModeSticky != 0,
+		writable: syscall.Access(p, writable) == nil,
+	}, nil
+}
+
+// judgeConfigs says why the user uid could change the repo configs in dir,
+// or nil when it couldn't: dir and each of files must belong to another
+// user and be closed to this one, no config may be a link, and no folder
+// above dir may let this user replace what it holds. A folder above passes
+// when another user owns it and this one can't write it, or when it is
+// sticky, as /Users/Shared is, and what it holds belongs to another user.
+func judgeConfigs(dir string, files []string, uid int, look func(string) (pathState, error)) error {
+	closed := func(p string) error {
+		st, err := look(p)
+		switch {
+		case err != nil:
+			return err
+		case st.link:
+			return fmt.Errorf("%s is a link, which could lead anywhere", p)
+		case st.uid == uid:
+			return fmt.Errorf("this user owns %s, so it could make it writable again", p)
+		case st.writable:
+			return fmt.Errorf("this user can write %s", p)
+		}
+		return nil
+	}
+	if err := closed(dir); err != nil {
+		return err
+	}
+	for _, f := range files {
+		if err := closed(f); err != nil {
+			return err
+		}
+	}
+	for child, parent := dir, filepath.Dir(dir); parent != child; child, parent = parent, filepath.Dir(parent) {
+		pst, err := look(parent)
+		if err != nil {
+			return err
+		}
+		if pst.uid == uid {
+			return fmt.Errorf("this user owns %s, so it could replace %s", parent, child)
+		}
+		if !pst.writable {
+			continue
+		}
+		cst, err := look(child)
+		if err != nil {
+			return err
+		}
+		if !pst.sticky || cst.uid == uid {
+			return fmt.Errorf("this user can write %s, so it could replace %s", parent, child)
 		}
 	}
 	return nil

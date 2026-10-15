@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:42:00Z }
 ---
 
 # Machine setup
@@ -417,9 +417,11 @@ agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Use
 - **What `agent-runner` can still change:** its own home, so code a check
   runs can alter its tools and settings for later tasks. Install
   `agy-worker`, its repo configs and agy's permission settings where it can
-  read but not write them. The worker refuses repo configs it can write,
-  and its default, `~/.agy-sdlc/repos` in its own home, is one it can, so
-  give it `--config` naming the folder it may only read.
+  read but not write them. The worker refuses repo configs it could
+  change: they must belong to another user, closed to it all the way up
+  ([CLI](/modules/cli.md)). Its default, `~/.agy-sdlc/repos` in its own
+  home, is its own, so give it `--config` naming the folder above, which
+  the owner made.
 - **What `agent-runner` holds:** its own sign-ins, to agy and CodeRabbit,
   and any MCP keys it is given. Code a check runs can reach those, so give
   it accounts and keys that are worth little on their own.

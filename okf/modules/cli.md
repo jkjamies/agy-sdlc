@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/cmd/agy-worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:42:00Z }
 ---
 
 # CLI
@@ -62,13 +62,20 @@ with the login: the flag is its opt-in, and it warns the same way, naming
 what `ReadableSecret` finds ([app](/modules/app.md)).
 
 Without `--shared-user`, `run` and `serve` also refuse repo configs their
-user can write: the folder at `--config`, or any config in it. *Why:* the
-checks run as that user, so code they run could otherwise rewrite a
-config the worker trusts, its checks, protected paths and sandbox, for
-every later task. The default, `~/.agy-sdlc/repos` in the worker user's
-own home, is one it can write, so a worker of its own user takes
-`--config` naming another, as [Machine setup](/tooling/machine-setup.md)
-says.
+user could change:
+- the folder at `--config`, and each config in it, must belong to another
+  user and be closed to this one, and no config may be a link;
+- no folder above it may let this user replace it. Each must belong to
+  another user and be closed to this one, or be sticky, as `/Users/Shared`
+  is, with what it holds belonging to another user.
+
+*Why:* the checks run as that user, so code they run could otherwise
+rewrite a config the worker trusts, its checks, protected paths and
+sandbox, for every later task. Read-only isn't enough, since a user may
+make what it owns writable again. The default, `~/.agy-sdlc/repos` in the
+worker user's own home, is the worker's, so a worker of its own user takes
+`--config` naming the owner's folder, as
+[Machine setup](/tooling/machine-setup.md) says.
 
 ## Which build
 

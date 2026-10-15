@@ -18,8 +18,10 @@
   [page](/modules/page.md), [What this is](/orientation/what-this-is.md),
   [Go conventions](/standards/go-conventions.md)). `init` makes the folder,
   `doctor` says when it is missing, and a worker of its own user refuses
-  repo configs it can write ([Security](/standards/security.md)), since the
-  default is in its own home. [CI](/tooling/ci-gates.md) points at the
+  repo configs it could change, since the default is in its own home: they
+  must belong to another user and be closed to it, all the way up
+  ([CLI](/modules/cli.md)). Read-only alone was refused in review, since a
+  user may make what it owns writable again. [CI](/tooling/ci-gates.md) points at the
   release workflow.
 * **Update**: [page](/modules/page.md): the page's new look, from the
   mockup the owner approved: one column under a bar with the passes'
