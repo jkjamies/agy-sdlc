@@ -137,10 +137,6 @@ updates this file.
 - **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`. The labels exist since the live
   test.
-- **agy's permissions,** the owner's own config: they still allow read-only
-  `git` and `npm run check` and `npm run build`. The design allows no git,
-  and only the checks repo configs mark `agent_may_run`, `npm run okf` for
-  KodalityWasm.
 - **A visible tag on the agent's comments,** such as "🤖 agy-sdlc agent:",
   beside the hidden marker and the App's badge: proposed, not decided.
 
