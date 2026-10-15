@@ -60,6 +60,7 @@ type GitHubState struct {
 // JiraState is Jira's part of the orchestrator config.
 type JiraState struct {
 	Site, Email string
+	CloudID     string // for a token with scopes
 	Projects    string // KEY=repo, one a line
 	HasToken    bool
 }
@@ -84,9 +85,10 @@ type LoginState struct {
 	Problem string
 }
 
-// JiraForm is what the owner enters for Jira.
+// JiraForm is what the owner enters for Jira. CloudID is for an API token
+// with scopes, which Jira takes through Atlassian's gateway alone.
 type JiraForm struct {
-	Site, Email, Token, Projects string
+	Site, Email, Token, Projects, CloudID string
 }
 
 // Installed is a repository the App is installed on.
@@ -169,13 +171,14 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			return
 		}
 	case "jira":
-		form := JiraForm{Site: f.Get("site"), Email: f.Get("email"), Token: f.Get("token"), Projects: f.Get("projects")}
+		form := JiraForm{Site: f.Get("site"), Email: f.Get("email"), Token: f.Get("token"), Projects: f.Get("projects"),
+			CloudID: f.Get("cloud_id")}
 		save := f.Get("do") == "save"
 		said, err = s.Jira(r.Context(), form, save)
 		if err != nil || !save {
 			// A test, or a refusal, keeps what was typed, but the token.
 			st := s.State()
-			st.Jira.Site, st.Jira.Email, st.Jira.Projects = form.Site, form.Email, form.Projects
+			st.Jira.Site, st.Jira.Email, st.Jira.Projects, st.Jira.CloudID = form.Site, form.Email, form.Projects, form.CloudID
 			code := http.StatusOK
 			if err != nil {
 				said, code = err.Error(), http.StatusConflict

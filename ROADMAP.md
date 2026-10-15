@@ -33,29 +33,29 @@ updates this file.
 | Seatbelt | A repo config's `sandbox_checks` runs its setup and checks under Seatbelt, denied the owner's secrets: a bar, not a wall. Off by default | `c016484` |
 | Setup's engine | `init` and `doctor`: the folders, the first configs, agy's permissions, and every check with how to fix it | `7036063` |
 | Setup's page and `start` | `start` runs `serve` under launchd with a page on this machine alone: what waits on the owner, what is working, the pull requests and each record's history, with approve, retry, pause and resume | `c063648` |
+| Setup on the page | GitHub sign-in, Jira tested before it is saved, the repos and which are tickets, a test notification and every doctor check, on the page | `a8005e5` |
 
 ## In review
 
-- **Easy setup, its setup half on the page:** #23.
-  - GitHub sign-in through the device flow, the code shown on the page.
-  - Jira's site, email, API token and projects, tested on Jira before
-    anything is saved; the token to its file, mode 600, and never shown
-    back.
-  - Each repo config's checks and reviewers, and which repos' issues are
-    tickets; the repositories the App is installed on, with a first config
-    for each one no config names.
-  - A test notification, and every check `doctor` makes, with how to fix
-    each.
-  - Saving keeps every other setting, and refuses a config `serve` wouldn't
-    take; what the page saves holds from the next pass, since the ticket
-    sources are now read on every pass. Under launchd, Restart makes a
-    setting changed by hand take effect.
+- **Scoped Jira tokens, and a "picked up" comment:** #24.
+  - A Jira API token with scopes works: with the site's `cloud_id` in the
+    config, or on the page's Jira form, requests go through Atlassian's
+    gateway, which such a token needs, while tickets still link to the
+    site. Machine setup names the scopes.
+  - When the agent starts a ticket's work, the ticket hears it, with its
+    pull request to follow; again when a retry starts it over.
+    `"picked_up": false` turns it off.
+
+  An independent review's findings are fixed. Among them, the page and
+  the doctor check that a cloud ID is the site's own before the token goes
+  to the gateway.
+
+  Neither is tested against real Jira yet.
 
 ## Next
 
-- **The rest of easy setup:** scoped Jira tokens, a "picked up" comment on
-  the ticket, and `start` running the worker too where it is a user of its
-  own, once that user exists.
+- **The rest of easy setup:** `start` running the worker too where it is a
+  user of its own, once that user exists.
 - **A menu-bar icon,** if the owner wants status at a glance: idle,
   working or needs you, with a short list and a way to open the page. A
   native app or a Go menu-bar library is outside the standard-library rule,

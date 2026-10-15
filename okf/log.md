@@ -2,6 +2,31 @@
 
 ## 2026-10-15
 
+* **Update**: from an independent review of scoped Jira tokens and the
+  "picked up" comment ([tickets](/modules/tickets.md),
+  [page](/modules/page.md), [Security](/standards/security.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [orchestrate](/workflows/orchestrate.md)):
+  - With a cloud ID, the page and the doctor ask the site which cloud ID is
+    its own before the token goes to the gateway, and refuse another
+    site's. One copied from a sandbox of the same organisation passed the
+    test, and sent every request there while every link named the site.
+  - Jira's requests follow a redirect only within the scheme and host they
+    were sent to, since Go keeps the token on a redirect to the same host
+    whatever the scheme.
+  - A `cloud_id` that isn't one is refused without being quoted, as
+    `base_url` is, since what was put there by mistake can be a token.
+  - A refused token says what to check: the cloud ID and the token's
+    scopes, or, without a cloud ID, that a token with scopes needs one.
+  - [orchestrate](/workflows/orchestrate.md) says what becomes of the
+    picked-up comment while a note still waits: the note is kept and the
+    comment isn't posted, since a record holds one note, where the change
+    had said the note goes first. It also says that a record that can't be
+    saved posts its message again on each pass.
+  - The tests now catch what they didn't: requests going to the site
+    rather than the gateway, the gateway's path losing the cloud ID, the
+    cloud ID's part in keeping a saved token, the form's check of it, and
+    its way through the page.
 * **Update**: [page](/modules/page.md) and [Security](/standards/security.md),
   from a review of the Jira step built on this one. A save on the page
   writes Jira's token and then switches the config, and whatever read the
@@ -51,6 +76,15 @@
   passes the SSH agent. `Reach` read the config of a repository around it,
   and passes the agent too. [Security](/standards/security.md) said every
   git call names its git directory, which `Reach` didn't.
+* **Update**: [tickets](/modules/tickets.md), for a Jira API token with
+  scopes, whose requests go through Atlassian's gateway with the site's
+  cloud ID, and the scopes it needs; [Machine setup](/tooling/machine-setup.md)
+  and [page](/modules/page.md), for `cloud_id`. *Why:* an enterprise may
+  allow only tokens with scopes, which the site's own address refuses.
+* **Update**: [orchestrate](/workflows/orchestrate.md), for the comment
+  that tells a ticket the agent picked it up, and that its pull request
+  follows. *Why:* the owner asked for it with the page; until now a ticket
+  heard nothing between its approval and its pull request.
 * **Update**: [page](/modules/page.md), with setup: the GitHub login through
   the device flow, Jira tested before it is saved, which repos' issues are
   tickets, the App's repositories with a first config for each one without,

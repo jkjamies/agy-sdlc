@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:11:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:04:00Z }
 ---
 
 # Security
@@ -191,11 +191,12 @@ orchestrator config, so the same guards cover it, and its link is worth as
 much: it can change where tickets come from, and so what the agent works
 on. A Jira token posted there travels over loopback alone, is saved with
 mode 600 only once Jira has taken it and the config is one `serve` would
-take, and is never shown back. The saved token goes to the site and email
-it was saved for alone: one left blank in the form is never sent anywhere
-else, and a save switches the token and the config under one lock, which
-`serve`'s passes, the page and its checks hold to read them, so none reads
-one site with another's token. A login that isn't the owner's is refused, and the owner's kept.
+take, and is never shown back. The saved token goes to the site, email and
+cloud ID it was saved for alone: one left blank in the form is never sent
+anywhere else, and a save switches the token and the config under one lock,
+which `serve`'s passes, the page and its checks hold to read them, so none
+reads one site with another's token. A login that isn't the owner's is
+refused, and the owner's kept.
 
 What it doesn't stop:
 - anyone who has the link while its run lasts and can reach this machine's
@@ -281,7 +282,10 @@ finds is never printed or logged.
   the work root is its own settings ([Machine setup](/tooling/machine-setup.md)).
 - **The Jira token** is the owner's API token. It lives in a file that only
   its owner can read, or it is refused. It reaches only the Authorization
-  header, and never appears in an error.
+  header, and never appears in an error. It goes to the site, or, for a
+  token with scopes, to Atlassian's gateway under a cloud ID that the page
+  and the doctor check is the site's own. A redirect is followed only
+  within the scheme and host it began on ([tickets](/modules/tickets.md)).
 
 ### Writes to GitHub
 

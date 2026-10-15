@@ -272,12 +272,20 @@ func (e *env) jiraCheck(ctx context.Context) doctor.Result {
 	case j == nil:
 		return doctor.Result{Name: name, Status: doctor.OK, Detail: "not set up"}
 	}
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
 	ask, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
-	who, err := (&tickets.Jira{BaseURL: j.BaseURL, Auth: auth, HTTP: e.jiraHTTP}).Myself(ask)
+	unsure, err := jiraSite(ask, e.jiraHTTP, *j)
 	if err != nil {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "check base_url and email, and make a new API token if this one was revoked"}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "set cloud_id to the one " + j.BaseURL + "/_edge/tenant_info names"}
+	}
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
+	who, err := (&tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, HTTP: e.jiraHTTP}).Myself(ask)
+	if err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: j.hint()}
+	}
+	if unsure != "" {
+		return doctor.Result{Name: name, Status: doctor.Warn, Detail: j.BaseURL + ", as " + who + "; the site couldn't say the cloud ID is its own: " + unsure,
+			Fix: "check that cloud_id is the one " + j.BaseURL + "/_edge/tenant_info names"}
 	}
 	return doctor.Result{Name: name, Status: doctor.OK, Detail: j.BaseURL + ", as " + who}
 }

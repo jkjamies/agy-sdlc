@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/page"
@@ -93,6 +94,35 @@ func TestSetupStateIsReadFromTheFiles(t *testing.T) {
 	if st.Notify || st.Restart || st.Problem != "" {
 		t.Errorf("state = %+v", st)
 	}
+}
+
+// boundFor is the header atlassian puts the host a request was bound for in.
+const boundFor = "X-Bound-For"
+
+// atlassian is a client that sends every request to srv, path and all,
+// with the host it was bound for, such as Atlassian's gateway or a Jira
+// site, in boundFor: so a test sees where each would have gone.
+func atlassian(srv *httptest.Server) *http.Client {
+	c := srv.Client()
+	inner, to := c.Transport, srv.Listener.Addr().String()
+	c.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.Header.Set(boundFor, r.URL.Host)
+		r.URL.Scheme, r.URL.Host, r.Host = "https", to, ""
+		return inner.RoundTrip(r)
+	})
+	return c
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// withPath is r with another path, for a fake that serves under a prefix.
+func withPath(r *http.Request, path string) *http.Request {
+	r = r.Clone(r.Context())
+	r.URL.Path = path
+	return r
 }
 
 // jiraServer plays Jira's myself, for one token.
@@ -175,6 +205,40 @@ func TestJiraIsTestedThenSavedWithTheRestOfTheConfigKept(t *testing.T) {
 	}
 	if st := s.State(); !st.Jira.HasToken || st.Jira.Projects != "KW=other" || st.Jira.Site != srv.URL {
 		t.Errorf("Jira's state after the save = %+v", st.Jira)
+	}
+	// A token with scopes is tested through the gateway, and the cloud ID
+	// saved with the rest.
+	const id = "0123abcd-0123-4567-89ab-0123456789ab"
+	var mu sync.Mutex
+	var asked []string
+	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.Header.Get(boundFor)+r.URL.Path)
+		mu.Unlock()
+		srv.Config.Handler.ServeHTTP(w, withPath(r, strings.TrimPrefix(r.URL.Path, "/ex/jira/"+id)))
+	}))
+	t.Cleanup(gateway.Close)
+	s.e.jiraHTTP = atlassian(gateway)
+	// Another site, by its gateway: the token is entered again.
+	f := form("good-token", "KW=demo")
+	f.Site, f.CloudID = "https://acme.atlassian.net", strings.ToUpper(id)
+	if _, err := s.Jira(ctx, f, true); err != nil {
+		t.Fatalf("a save with a cloud ID: %v", err)
+	}
+	mu.Lock()
+	if want := "api.atlassian.com/ex/jira/" + id + "/rest/api/3/myself"; !slices.Contains(asked, want) {
+		t.Errorf("the test asked %q, not the gateway's %s", asked, want)
+	}
+	mu.Unlock()
+	if jira := readConfig(t, e)["jira"].(map[string]any); jira["cloud_id"] != id || jira["base_url"] != "https://acme.atlassian.net" {
+		t.Errorf("jira = %v", jira)
+	}
+	if st := s.State(); st.Jira.CloudID != id {
+		t.Errorf("the cloud ID isn't shown: %+v", st.Jira)
+	}
+	f.CloudID = "not-an-id"
+	if _, err := s.Jira(ctx, f, true); err == nil || !strings.Contains(err.Error(), "cloud ID") {
+		t.Errorf("a bad cloud ID = %v", err)
 	}
 }
 
@@ -685,5 +749,150 @@ func TestARestartOnThePageEndsServeForLaunchdToStartAgain(t *testing.T) {
 	}
 	if _, err := os.Stat(urlFile); !os.IsNotExist(err) {
 		t.Errorf("the page's link outlived the restart: %v", err)
+	}
+}
+
+// fakeAtlassian plays a Jira site that names its cloud ID, and the gateway
+// that serves it under that ID, for one token, through atlassian: each
+// request is noted as the host it was bound for, its path, and whether it
+// carried a credential.
+type fakeAtlassian struct {
+	mu      sync.Mutex
+	site    string // the host the site answers on
+	cloudID string // what the site names as its own; "" for no answer
+	asked   []string
+}
+
+func (f *fakeAtlassian) start(t *testing.T) *httptest.Server {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Header.Get(boundFor)
+		_, token, auth := r.BasicAuth()
+		f.mu.Lock()
+		f.asked = append(f.asked, fmt.Sprintf("%s%s auth=%v", host, r.URL.Path, auth))
+		f.mu.Unlock()
+		switch {
+		case host == f.site && r.URL.Path == "/_edge/tenant_info" && f.cloudID != "":
+			json.NewEncoder(w).Encode(map[string]string{"cloudId": f.cloudID})
+		case host == "api.atlassian.com" && strings.HasSuffix(r.URL.Path, "/rest/api/3/myself") && token == "good-token":
+			json.NewEncoder(w).Encode(map[string]string{"accountId": "a1", "displayName": "Ada"})
+		default:
+			http.Error(w, `{"errorMessages":["no"]}`, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func (f *fakeAtlassian) requests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.asked)
+}
+
+func TestTheCloudIDIsTheSitesOwnAndBindsTheSavedToken(t *testing.T) {
+	const id, other = "0123abcd-0123-4567-89ab-0123456789ab", "fedcba98-7654-4321-8765-0123456789ab"
+	e, s := setupEnv(t, "")
+	f := &fakeAtlassian{site: "acme.atlassian.net", cloudID: id}
+	s.e.jiraHTTP = atlassian(f.start(t))
+	ctx := context.Background()
+	form := page.JiraForm{Site: "https://acme.atlassian.net", Email: "me@acme.com", Token: "good-token", Projects: "KW=demo", CloudID: id}
+	if _, err := s.Jira(ctx, form, true); err != nil {
+		t.Fatal(err)
+	}
+	// The site was asked for its cloud ID with no credential, and then the
+	// gateway, under that ID, with the token.
+	want := []string{"acme.atlassian.net/_edge/tenant_info auth=false", "api.atlassian.com/ex/jira/" + id + "/rest/api/3/myself auth=true"}
+	if got := f.requests(); !slices.Equal(got, want) {
+		t.Fatalf("asked %q, want %q", got, want)
+	}
+	// The saved token is bound to the cloud ID too: another one, or none,
+	// with the token left blank, sends nothing anywhere.
+	for _, cloud := range []string{other, ""} {
+		blank := form
+		blank.Token, blank.CloudID = "", cloud
+		if _, err := s.Jira(ctx, blank, false); err == nil || !strings.Contains(err.Error(), "enter the API token") {
+			t.Errorf("a blank token with cloud ID %q = %v", cloud, err)
+		}
+	}
+	// A cloud ID that isn't one is refused before anything is asked.
+	bad := form
+	bad.CloudID = "../../x"
+	for _, save := range []bool{false, true} {
+		if _, err := s.Jira(ctx, bad, save); err == nil || !strings.Contains(err.Error(), "cloud ID") {
+			t.Errorf("a bad cloud ID, save %v = %v", save, err)
+		}
+	}
+	if got := f.requests(); len(got) != 2 {
+		t.Fatalf("asked %q; a blank token or a bad cloud ID asked something", got)
+	}
+	// So is another site's cloud ID: the site says whose it is before the
+	// token goes anywhere.
+	wrong := form
+	wrong.CloudID = other
+	if _, err := s.Jira(ctx, wrong, true); err == nil || !strings.Contains(err.Error(), "another site's") {
+		t.Errorf("another site's cloud ID = %v", err)
+	}
+	if got := f.requests(); len(got) != 3 || got[2] != "acme.atlassian.net/_edge/tenant_info auth=false" {
+		t.Fatalf("asked %q; nothing but the site's own question since the save", got)
+	}
+	if jira := readConfig(t, e)["jira"].(map[string]any); jira["cloud_id"] != id {
+		t.Errorf("jira = %v", jira)
+	}
+	// A site that can't say is trusted as the passes trust it, and the
+	// answer says so.
+	f.cloudID = ""
+	if said, err := s.Jira(ctx, form, false); err != nil || !strings.Contains(said, "couldn't say the cloud ID is its own") {
+		t.Errorf("a site that can't say = %q, %v", said, err)
+	}
+	// A refused token says what to check.
+	refused := form
+	refused.Token = "bad-token"
+	if _, err := s.Jira(ctx, refused, false); err == nil || !strings.Contains(err.Error(), "scopes") {
+		t.Errorf("a refused token = %v", err)
+	}
+}
+
+func TestDoctorAsksJiraAsThePassesDo(t *testing.T) {
+	const id, other = "0123abcd-0123-4567-89ab-0123456789ab", "fedcba98-7654-4321-8765-0123456789ab"
+	e, _ := setupEnv(t, "")
+	token := filepath.Join(t.TempDir(), "jira-token")
+	if err := os.WriteFile(token, []byte("good-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(cloud string) {
+		b, _ := json.Marshal(map[string]any{"jira": jiraConfig{BaseURL: "https://acme.atlassian.net", Email: "me@acme.com", TokenFile: token,
+			Projects: map[string]string{"KW": "demo"}, CloudID: cloud}})
+		if err := os.WriteFile(e.orchPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fakeAtlassian{site: "acme.atlassian.net", cloudID: id}
+	e.jiraHTTP = atlassian(f.start(t))
+	write(id)
+	ctx := context.Background()
+	if r := e.jiraCheck(ctx); r.Status != doctor.OK || r.Detail != "https://acme.atlassian.net, as Ada" {
+		t.Fatalf("jiraCheck() = %+v", r)
+	}
+	if got := f.requests(); len(got) != 2 || got[1] != "api.atlassian.com/ex/jira/"+id+"/rest/api/3/myself auth=true" {
+		t.Fatalf("asked %q", got)
+	}
+	// Another site's cloud ID fails before the token goes anywhere.
+	write(other)
+	if r := e.jiraCheck(ctx); r.Status != doctor.Fail || !strings.Contains(r.Detail, "another site's") {
+		t.Fatalf("jiraCheck() with another site's cloud ID = %+v", r)
+	}
+	if got := f.requests(); len(got) != 3 {
+		t.Fatalf("asked %q; the token went somewhere", got)
+	}
+	// A site that can't say warns.
+	write(id)
+	f.cloudID = ""
+	if r := e.jiraCheck(ctx); r.Status != doctor.Warn {
+		t.Fatalf("jiraCheck() where the site can't say = %+v", r)
+	}
+	// Without a cloud ID a refusal says a token with scopes needs one.
+	write("")
+	if r := e.jiraCheck(ctx); r.Status != doctor.Fail || !strings.Contains(r.Fix, "cloud ID") {
+		t.Fatalf("jiraCheck() without a cloud ID = %+v", r)
 	}
 }
