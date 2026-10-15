@@ -72,6 +72,7 @@ type RepoState struct {
 	Reviewers            []string
 	Tickets              bool     // its GitHub issues are tickets
 	Jira                 []string // the Jira projects whose tickets are its work
+	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	Problem              string
 }
 

@@ -254,8 +254,12 @@ func TestARecordShowsItsHistoryNewestFirst(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(body, "1. Add lastmod\n2. Test it") {
 		t.Fatalf("GET the record = %d:\n%s", w.Code, body)
 	}
-	if strings.Index(body, ">approval</span></td><td") > strings.Index(body, ">found</span></td><td") {
-		t.Error("the history isn't newest first")
+	_, history, ok := strings.Cut(body, "<h2>History</h2>")
+	if !ok {
+		t.Fatalf("the record has no history:\n%s", body)
+	}
+	if a, f := strings.Index(history, ">approval</span>"), strings.Index(history, ">found</span>"); a < 0 || f < 0 || a > f {
+		t.Errorf("the history isn't newest first:\n%s", history)
 	}
 	if !strings.Contains(body, `action="/`+testKey+`/approve"`) {
 		t.Error("a record waiting for approval doesn't offer it")
@@ -361,5 +365,10 @@ func TestTimesReadAsAPersonSaysThem(t *testing.T) {
 	}
 	if Ago(now, time.Time{}) != "never" {
 		t.Error("a zero time isn't never")
+	}
+	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 198228: "198,228", 10000000: "10,000,000", -1500: "-1,500"} {
+		if got := thousands(n); got != want {
+			t.Errorf("thousands(%d) = %q, want %q", n, got, want)
+		}
 	}
 }

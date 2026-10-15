@@ -34,6 +34,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -90,14 +91,20 @@ var pageCSS string
 
 var (
 	tmpl = template.Must(template.New("page").Funcs(template.FuncMap{
-		"plain": plain,
-		"short": short,
-		"https": httpsURL,
-		"when":  func(t time.Time) string { return t.Local().Format("Jan 2 15:04") },
-		"ago":   Ago,
-		"stamp": func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
-		"dur":   dur,
-		"style": func() template.CSS { return template.CSS(pageCSS) },
+		"plain":     plain,
+		"short":     short,
+		"https":     httpsURL,
+		"when":      func(t time.Time) string { return t.Local().Format("Jan 2 15:04") },
+		"ago":       Ago,
+		"stamp":     func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
+		"dur":       dur,
+		"style":     func() template.CSS { return template.CSS(pageCSS) },
+		"icon":      icon,
+		"glyph":     glyph,
+		"mark":      mark,
+		"nav":       func(key, view string, setup bool) navView { return navView{Key: key, View: view, Setup: setup} },
+		"add":       func(a, b int) int { return a + b },
+		"thousands": thousands,
 	}).Parse(pageHTML))
 	// styleHash lets the page's own style in, and no other.
 	styleHash = func() string {
@@ -320,7 +327,7 @@ func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	history := slices.Clone(rec.History)
 	slices.Reverse(history) // the newest first
-	p.render(w, http.StatusOK, "record", map[string]any{"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Said": said(r)})
+	p.render(w, http.StatusOK, "record", map[string]any{"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Said": said(r), "Setup": p.Setup != nil})
 }
 
 func (p *Page) render(w http.ResponseWriter, code int, name string, data map[string]any) {
@@ -339,6 +346,55 @@ func (p *Page) now() time.Time {
 		return p.Now()
 	}
 	return time.Now()
+}
+
+// navView is what the bar's links need: the view open now, which the bar
+// marks as current, and whether there is a setup page to lead to.
+type navView struct {
+	Key, View string
+	Setup     bool
+}
+
+// icons are the symbols the page's sprite holds.
+var icons = map[string]bool{
+	"hand": true, "run": true, "pr": true, "check": true, "x": true, "pause": true, "play": true, "out": true, "retry": true,
+	"back": true, "github": true, "ticket": true, "repo": true, "bell": true, "pulse": true, "shield": true, "power": true, "tray": true,
+}
+
+// icon draws one of the sprite's symbols, as decoration: the words beside
+// it say what it means. Only the page's own names are drawn, so nothing a
+// ticket says can reach the markup.
+func icon(name string) template.HTML {
+	if !icons[name] {
+		return ""
+	}
+	return template.HTML(`<svg class="i" aria-hidden="true" focusable="false"><use href="#i-` + name + `"/></svg>`)
+}
+
+// glyph is the icon for a record in state s.
+func glyph(s store.State) string {
+	switch s {
+	case store.Approval, store.Waiting:
+		return "hand"
+	case store.Published:
+		return "pr"
+	case store.Merged:
+		return "check"
+	case store.Closed, store.Declined:
+		return "x"
+	}
+	return "run"
+}
+
+// mark is the icon for one of doctor's results.
+func mark(status string) string {
+	switch status {
+	case "ok":
+		return "check"
+	case "warn":
+		return "hand"
+	}
+	return "x"
 }
 
 // plain drops what could make text a ticket or the agent wrote look like
@@ -387,6 +443,23 @@ func dur(d time.Duration) string {
 		return fmt.Sprintf("%dh", int(d.Hours()))
 	}
 	return d.String()
+}
+
+// thousands is n with its thousands marked, as 198,228.
+func thousands(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	var b strings.Builder
+	for i, r := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	return sign + b.String()
 }
 
 // Ago says how long before now t was, in the page's words.
