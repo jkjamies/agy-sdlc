@@ -147,7 +147,7 @@ func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	}
 	j, ok := srcs[0].(*tickets.Jira)
 	// base64("me@x.com:tok")
-	if !ok || j.Auth != "Basic bWVAeC5jb206dG9r" || j.Projects["KW"] != "kodalitywasm" || j.Label != "AGY" {
+	if !ok || j.Auth != "Basic bWVAeC5jb206dG9r" || !slices.Equal(j.Projects["KW"].Repos, []string{"kodalitywasm"}) || j.Label != "AGY" {
 		t.Fatalf("source = %#v", srcs[0])
 	}
 	// A change to the config, as the page saves one, holds from the next
@@ -510,5 +510,32 @@ func TestASandboxedTaskIsKeptFromTheSecretsTheConfigNamesNow(t *testing.T) {
 	}
 	if _, err := e.configSecrets(); err == nil {
 		t.Fatal("configSecrets() of a broken config = nil error")
+	}
+}
+
+func TestAJiraProjectOfSeveralReposLoadsAndIsChecked(t *testing.T) {
+	jira := func(projects string) string {
+		return `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":` + projects + `}}`
+	}
+	c, err := loadConfig(writeFile(t, "o.json", jira(`{"KW":"kodalitywasm","MOB":{"repos":["android-app","ios-app"],"components":{"Android":"android-app"}}}`), 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mob := c.Jira.Projects["MOB"]; len(mob.Repos) != 2 || mob.Components["Android"] != "android-app" || !slices.Equal(c.Jira.Projects["KW"].Repos, []string{"kodalitywasm"}) {
+		t.Fatalf("projects = %+v", c.Jira.Projects)
+	}
+	if got := c.repoNames(); !slices.Equal(got, []string{"kodalitywasm", "android-app", "ios-app"}) {
+		t.Fatalf("repoNames() = %q; doctor checks every repo a project names", got)
+	}
+	for name, projects := range map[string]string{
+		"a component to a repo it doesn't name": `{"MOB":{"repos":["a"],"components":{"X":"b"}}}`,
+		"no repos":                              `{"MOB":{"repos":[]}}`,
+		"a repo that can't be a config's name":  `{"MOB":{"repos":["a/../b"]}}`,
+		"a key that isn't a project's":          `{"k w":"a"}`,
+		"a misspelt key":                        `{"MOB":{"repo":["a"]}}`,
+	} {
+		if _, err := loadConfig(writeFile(t, "o.json", jira(projects), 0o600)); err == nil {
+			t.Errorf("%s: loadConfig() took it", name)
+		}
 	}
 }

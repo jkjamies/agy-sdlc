@@ -25,9 +25,12 @@ type Ticket struct {
 	URL     string    `json:"url"`
 	Title   string    `json:"title"`
 	Body    string    `json:"body"`
-	Repo    string    `json:"repo"` // the repo config the work belongs to
+	Repo    string    `json:"repo"` // the repo config the work belongs to; empty when the ticket names none
 	Labels  []string  `json:"labels"`
 	Updated time.Time `json:"updated"`
+	// Unrouted, when Repo is empty, says why the ticket names no single repo
+	// of its project and how to name one, written from the config alone.
+	Unrouted string `json:"unrouted,omitempty"`
 }
 
 // Source is one ticket system.

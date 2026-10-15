@@ -179,7 +179,7 @@ func jiraIssueJSON(key, project string, labels []string, category string, assign
 }
 
 func newJira(url string) *Jira {
-	return &Jira{BaseURL: url, Auth: "Basic c2VjcmV0", Projects: map[string]string{"KW": "kodalitywasm"}, Label: "AGY"}
+	return &Jira{BaseURL: url, Auth: "Basic c2VjcmV0", Projects: map[string]Project{"KW": {Repos: []string{"kodalitywasm"}}}, Label: "AGY"}
 }
 
 func TestJiraFindsQualifyingIssuesAcrossPages(t *testing.T) {
