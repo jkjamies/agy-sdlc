@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:42:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T22:07:00Z }
 ---
 
 # Machine setup
@@ -173,14 +173,20 @@ revoke it on the App's page under **Private keys**.
     "base_url": "https://<company>.atlassian.net",
     "email": "<owner's email>",
     "token_file": "~/.agy-sdlc/secrets/jira-token",
-    "projects": { "KW": "kodalitywasm" }
+    "projects": {
+      "KW": "kodalitywasm",
+      "MOB": { "repos": ["android-app", "ios-app", "backend"], "components": { "Android": "android-app", "iOS": "ios-app" } }
+    }
   }
 }
 ```
 
 `github` lists repo configs whose issues are tickets. `jira` is optional; its
 token is an API token of the owner's, in a file with mode 600, or it is
-refused.
+refused. Its `projects` map each project to one repo config, or to several,
+as `MOB` above: there each ticket names its repo with a `repo:<name>` label,
+or a component the project maps. One that names no single repo waits, with
+a note saying how ([tickets](/modules/tickets.md)).
 
 - **A token with scopes,** which Atlassian lets you limit and which suits an
   enterprise's rules better: create it at id.atlassian.com, under **Security

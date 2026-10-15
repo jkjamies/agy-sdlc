@@ -240,9 +240,9 @@
 <p class="hint" id="jira-cloud-hint">Your site's <span class="mono">/_edge/tenant_info</span> address shows it.</p>
 </div>
 <div class="field full">
-<label for="jira-projects">Projects, one a line, as KEY=repo</label>
-<textarea id="jira-projects" name="projects" rows="3" placeholder="KW=kodalitywasm" aria-describedby="jira-projects-hint">{{.Jira.Projects}}</textarea>
-<p class="hint" id="jira-projects-hint">Only these projects' tickets are taken, each as the named repo's work.</p>
+<label for="jira-projects">Projects, one a line</label>
+<textarea id="jira-projects" name="projects" rows="4" placeholder="KW=kodalitywasm" aria-describedby="jira-projects-hint">{{.Jira.Projects}}</textarea>
+<p class="hint" id="jira-projects-hint">Only these projects' tickets are taken. <span class="mono">KEY=repo</span> makes all of a project's tickets one repo's work. <span class="mono">KEY=repo,repo</span> names a project of several: each ticket names its repo with a <span class="mono">repo:NAME</span> label, or a component you map with a line like <span class="mono">KEY/Android=repo</span>. A ticket that names no single repo waits, with a note saying how.</p>
 </div>
 <div class="formacts">
 <button name="do" value="test">Test</button> <button class="primary" name="do" value="save">Test and save</button>

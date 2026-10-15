@@ -38,6 +38,22 @@
   ([CLI](/modules/cli.md)). Read-only alone was refused in review, since a
   user may make what it owns writable again. [CI](/tooling/ci-gates.md) points at the
   release workflow.
+* **Update**: a Jira project of several repos, in [tickets](/modules/tickets.md),
+  [orchestrate](/workflows/orchestrate.md), [page](/modules/page.md),
+  [Machine setup](/tooling/machine-setup.md) and
+  [Running it](/tooling/operations.md).
+  - A project maps to one repo config, as before, or to several, with
+    components mapped to its repos.
+  - Each ticket names its repo with a `repo:<name>` label, else components
+    that point to one, else the project's only repo; the agent never
+    guesses.
+  - A ticket that names no single repo goes to `waiting` with a note saying
+    how, once, and the next pass that finds it named takes it up, with no
+    retry.
+  - A move to another repo while a plan waits for approval plans again.
+  - The page's Jira form takes `KEY=repo,repo` and `KEY/Component=repo`.
+  *Why:* the owner's company has Jira projects across Android, iOS and
+  backend repos, which one repo per project couldn't take.
 * **Update**: [page](/modules/page.md): the page's new look, from the
   mockup the owner approved: one column under a bar with the passes'
   heartbeat, the views and Pause; a count of what needs the owner, works,

@@ -344,7 +344,9 @@ func (c config) repoNames() []string {
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			add(c.Jira.Projects[k])
+			for _, r := range c.Jira.Projects[k].Repos {
+				add(r)
+			}
 		}
 	}
 	return names

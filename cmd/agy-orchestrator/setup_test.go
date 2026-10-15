@@ -523,7 +523,7 @@ func TestNothingPairsOneSavesSiteWithTheNextOnesToken(t *testing.T) {
 	var wg sync.WaitGroup
 	var srcs []tickets.Source
 	err := e.editConfig(func(m map[string]json.RawMessage) error {
-		b, err := json.Marshal(jiraConfig{BaseURL: next.URL, Email: "me@acme.com", TokenFile: defaultJiraToken, Projects: map[string]string{"KW": "demo"}})
+		b, err := json.Marshal(jiraConfig{BaseURL: next.URL, Email: "me@acme.com", TokenFile: defaultJiraToken, Projects: map[string]tickets.Project{"KW": {Repos: []string{"demo"}}}})
 		m["jira"] = b
 		return err
 	}, func() error {
@@ -861,7 +861,7 @@ func TestDoctorAsksJiraAsThePassesDo(t *testing.T) {
 	}
 	write := func(cloud string) {
 		b, _ := json.Marshal(map[string]any{"jira": jiraConfig{BaseURL: "https://acme.atlassian.net", Email: "me@acme.com", TokenFile: token,
-			Projects: map[string]string{"KW": "demo"}, CloudID: cloud}})
+			Projects: map[string]tickets.Project{"KW": {Repos: []string{"demo"}}}, CloudID: cloud}})
 		if err := os.WriteFile(e.orchPath, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -894,5 +894,53 @@ func TestDoctorAsksJiraAsThePassesDo(t *testing.T) {
 	write("")
 	if r := e.jiraCheck(ctx); r.Status != doctor.Fail || !strings.Contains(r.Fix, "cloud ID") {
 		t.Fatalf("jiraCheck() without a cloud ID = %+v", r)
+	}
+}
+
+func TestThePagesProjectsTakeSeveralReposAndWriteThemBack(t *testing.T) {
+	e, s := setupEnv(t, "")
+	srv := jiraServer(t)
+	s.e.jiraHTTP = srv.Client()
+	ctx := context.Background()
+	form := func(projects string) page.JiraForm {
+		return page.JiraForm{Site: srv.URL, Email: "me@acme.com", Token: "good-token", Projects: projects}
+	}
+	for name, projects := range map[string]string{
+		"a component with no repos line":        "MOB/Android=demo",
+		"a component to a repo it doesn't name": "MOB=demo\nMOB/iOS=other",
+		"two lines naming a project's repos":    "MOB=demo\nMOB=other",
+		"a component with no name":              "MOB=demo\nMOB/=demo",
+		"a component mapped to two repos":       "MOB=demo,other\nMOB/Android=demo,other",
+		"a repo with no config, among several":  "MOB=demo,missing",
+	} {
+		if _, err := s.Jira(ctx, form(projects), true); err == nil {
+			t.Errorf("%s: the form took %q", name, projects)
+		}
+	}
+	lines := "KW=demo\nMOB=demo,other\nMOB/Android=demo\nMOB/Back End=other"
+	if said, err := s.Jira(ctx, form("mob = demo, other\nmob/Android=demo\nMOB/Back End = other\nKW=demo"), true); err != nil || !strings.Contains(said, "Saved") {
+		t.Fatalf("save = %q, %v", said, err)
+	}
+	m := readConfig(t, e)
+	p := m["jira"].(map[string]any)["projects"].(map[string]any)
+	if p["KW"] != "demo" {
+		t.Errorf("KW = %v; a project of one repo is written as its name, as before", p["KW"])
+	}
+	if mob, _ := json.Marshal(p["MOB"]); string(mob) != `{"components":{"Android":"demo","Back End":"other"},"repos":["demo","other"]}` {
+		t.Errorf("MOB = %s", mob)
+	}
+	st := s.State()
+	if st.Jira.Projects != lines {
+		t.Errorf("the page writes the projects back as\n%s\nwant\n%s", st.Jira.Projects, lines)
+	}
+	for _, r := range st.Repos {
+		if r.Name == "demo" && !slices.Equal(r.Jira, []string{"KW", "MOB"}) || r.Name == "other" && !slices.Equal(r.Jira, []string{"MOB"}) {
+			t.Errorf("repo %s takes the tickets of %q", r.Name, r.Jira)
+		}
+	}
+	// What the page writes back, it reads the same.
+	again, err := parseProjects(st.Jira.Projects)
+	if err != nil || projectLines(again) != lines {
+		t.Fatalf("parseProjects(projectLines()) = %+v, %v", again, err)
 	}
 }

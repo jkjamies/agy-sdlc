@@ -38,6 +38,7 @@ updates this file.
 | Runbook | "Running it", the day-to-day runbook, with what a company Mac changes | `1bd6815` |
 | No sign-offs | The agent never adds a verification, approval or sign-off in anyone's name | `985da12` |
 | The page's look | Dark first and accessible, with no scripts, as the owner approved in a mockup | `d69c60f` |
+| Jira across repos | A Jira project of several repos, each ticket routed by a `repo:` label or a component, never by a guess | `65adb9e` |
 
 ## In review
 
@@ -46,7 +47,8 @@ updates this file.
   - `version` on both binaries: the release, the commit and the Go version.
   - The repo configs default to `~/.agy-sdlc/repos`, so an installed binary
     works from any folder; `init` makes the folder, and a worker of its
-    own user refuses configs it can write.
+    own user refuses configs it could change: another user's, closed to it
+    all the way up.
   - A pushed `v*` tag builds both binaries for Apple silicon and Intel
     Macs and attaches them, with `SHA256SUMS` and `scripts/install.sh`, to
     a release of this repository.
@@ -66,6 +68,9 @@ updates this file.
   native app or a Go menu-bar library is outside the standard-library rule,
   so it waits on the owner. It sits on top of the page; notifications cover
   "needs you" meanwhile.
+- **One ticket across several repos:** a ticket that fans out to a pull
+  request in each repo it needs. Until then, a change across repos is one
+  ticket each, such as sub-tasks.
 - **Smaller options, when they're wanted:**
   - keeping the agent's pull request current with `main` when GitHub says
     it is behind, by merging, never rewriting;
