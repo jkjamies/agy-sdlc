@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -96,6 +97,7 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 			return filepath.Join(root, "work")
 		},
 		"it in the orchestrator's state": func(e *env, root string) string { return filepath.Join(e.stateRoot, "work") },
+		"it in the repo configs":         func(e *env, root string) string { return filepath.Join(e.configDir, "work") },
 		"it in the queue":                func(e *env, root string) string { return filepath.Join(e.queueDir, "work") },
 		"it as the queue":                func(e *env, root string) string { return e.queueDir },
 		"the queue linked into it": func(e *env, root string) string {
@@ -127,6 +129,18 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 	defer release()
 	if real, _ := filepath.EvalSymlinks(e.outputs); w.Layout.State != real || !w.Sandbox {
 		t.Fatalf("worker = %+v; its state root must be %s, and agy sandboxed", w, real)
+	}
+	// A sandboxed task is kept from the secrets the config names as it
+	// starts, not only those it named when serve started.
+	body := `{"github":[{"repo":"demo"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":{"KW":"demo"}}}`
+	if err := os.WriteFile(e.orchPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w.MoreSecrets == nil {
+		t.Fatal("the worker asks for no secrets as a task starts")
+	}
+	if more, err := w.MoreSecrets(); err != nil || !slices.Contains(more, "/Volumes/keys/jira") {
+		t.Fatalf("MoreSecrets() = %q, %v; want the token the config names now", more, err)
 	}
 }
 

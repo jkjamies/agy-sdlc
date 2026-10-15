@@ -31,56 +31,12 @@ updates this file.
 | One program | On a single-user Mac, `agy-orchestrator serve --shared-user` runs the tasks itself, through the worker's loop, now `internal/worker` | `d59bb1c` |
 | Repo copies | A bare, shallow copy of each repo kept between runs, which each run fetches through and never trusts | `4e710e3` |
 | Seatbelt | A repo config's `sandbox_checks` runs its setup and checks under Seatbelt, denied the owner's secrets: a bar, not a wall. Off by default | `c016484` |
+| Setup's engine | `init` and `doctor`: the folders, the first configs, agy's permissions, and every check with how to fix it | `7036063` |
+| Setup's page and `start` | `start` runs `serve` under launchd with a page on this machine alone: what waits on the owner, what is working, the pull requests and each record's history, with approve, retry, pause and resume | `c063648` |
+| Setup on the page | GitHub sign-in, Jira tested before it is saved, the repos and which are tickets, a test notification and every doctor check, on the page | `a8005e5` |
 
 ## In review
 
-- **Easy setup, its engine: `init` and `doctor`:** #21, the first part of
-  the page below.
-  - `init` checks every answer, then makes the folders private, writes the
-    first App and orchestrator configs from its flags, keeping what is
-    there, and lists the permissions agy needs. It refuses a work root
-    from which agy could write what the orchestrator trusts.
-  - `doctor` checks, each with how to fix it:
-    - the programs, the work root, the folders, the configs, and the
-      login, with GitHub;
-    - each repo's remote and tools;
-    - agy's permissions against the work root and the repos'
-      `agent_may_run` checks, failing any rule that lets agy run git, a
-      shell or anything at all;
-    - Jira, the models and the webhooks where configured.
-  - An independent review's findings are fixed. Among them, `gitx.Reach`
-    no longer reads the config of a repository around it, and a repo config
-    can't hold a token in its clone URL.
-- **Easy setup, its page and `start`:** #22, the status half of the page
-  below.
-  - `agy-orchestrator start` runs `serve` under launchd, as the owner's
-    agent, with the page, and opens it; `stop` stops it, and `page` opens
-    the page again.
-  - The page shows what waits on the owner, what is working and queued,
-    the open pull requests, what is done, and each record's history.
-    Approve, retry, pause and resume are actions on it; approve and retry
-    run between passes.
-  - `pause` and `resume`, as commands too, hold every pass and task.
-  - Only this machine, and only the page's link, open it: a loopback
-    address, a random key in every path, made afresh each run, its own
-    address as the Host, actions as POSTs from the page, and no scripts.
-
-  Whether `start` works under real launchd is still to try, on the owner's
-  Mac.
-- **Easy setup, its setup half on the page:** #23.
-  - GitHub sign-in through the device flow, the code shown on the page.
-  - Jira's site, email, API token and projects, tested on Jira before
-    anything is saved; the token to its file, mode 600, and never shown
-    back.
-  - Each repo config's checks and reviewers, and which repos' issues are
-    tickets; the repositories the App is installed on, with a first config
-    for each one no config names.
-  - A test notification, and every check `doctor` makes, with how to fix
-    each.
-  - Saving keeps every other setting, and refuses a config `serve` wouldn't
-    take; what the page saves holds from the next pass, since the ticket
-    sources are now read on every pass. Under launchd, Restart makes a
-    setting changed by hand take effect.
 - **Scoped Jira tokens, and a "picked up" comment:** #24.
   - A Jira API token with scopes works: with the site's `cloud_id` in the
     config, or on the page's Jira form, requests go through Atlassian's
@@ -136,6 +92,9 @@ updates this file.
 - **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`. The labels exist since the live
   test.
+- **Trying `start` under launchd on the owner's Mac:** it installs a job in
+  `~/Library/LaunchAgents` that runs the orchestrator for real, so it is the
+  owner's to start.
 
 ## Known gaps
 
