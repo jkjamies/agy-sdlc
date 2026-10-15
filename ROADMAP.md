@@ -42,7 +42,7 @@ updates this file.
 ## In review
 
 - **Jira projects of several repos,** the owner's ask, for projects across
-  Android, iOS and backend repos:
+  Android, iOS and backend repos: #29.
   - a project maps to one repo config, as before, or to several, with
     Jira components mapped to its repos;
   - each ticket names its repo with a `repo:<name>` label, else components
