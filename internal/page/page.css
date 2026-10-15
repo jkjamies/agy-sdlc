@@ -3,7 +3,7 @@
    icon beside it, never color alone. Dark first, light where macOS asks. */
 :root{
   --bg:#0d1215;--surface:#131a1f;--raised:#1a232a;--line:#26323b;
-  --fg:#e3ebef;--muted:#8c9ca6;--faint:#62717a;
+  --fg:#e3ebef;--muted:#8c9ca6;--faint:#758690;
   --brand:#94a9ff;--on-brand:#0b1020;
   --need:#f3b552;--work:#57c7f0;--done:#66d397;--fail:#ff7b6e;
   --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;
@@ -14,7 +14,7 @@
 }
 @media (prefers-color-scheme:light){:root{
   --bg:#f4f6f8;--surface:#ffffff;--raised:#eef2f5;--line:#d5dde3;
-  --fg:#122028;--muted:#55646d;--faint:#87959e;
+  --fg:#122028;--muted:#55646d;--faint:#63717b;
   --brand:#3451d1;--on-brand:#ffffff;
   --need:#985c00;--work:#0a74a3;--done:#17784a;--fail:#c2352b;
   color-scheme:light;
