@@ -261,7 +261,13 @@ func TestDoctorFailsAWorkRootServeWouldRefuseAndStillReadsAgysSettings(t *testin
 		t.Fatal(err)
 	}
 	results := e.doctor(t.Context(), root, settings)
-	for _, want := range []struct{ name, says string }{{"work root", "--work " + root}, {"orchestrator config", ""}, {"agy permissions", "more than the checks"}} {
+	// The work root is named resolved, as it was compared: on a Mac the
+	// temporary folder is under /var, a link to /private/var.
+	real, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ name, says string }{{"work root", "--work " + filepath.Join(real, ".agy-sdlc")}, {"orchestrator config", ""}, {"agy permissions", "more than the checks"}} {
 		if !slices.ContainsFunc(results, func(r doctor.Result) bool {
 			return r.Name == want.name && r.Status == doctor.Fail && strings.Contains(r.Detail, want.says)
 		}) {
