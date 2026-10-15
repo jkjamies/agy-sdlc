@@ -39,7 +39,7 @@ func writeFile(t *testing.T, name, body string, mode os.FileMode) string {
 
 func TestAScopedJiraTokenGoesThroughTheGateway(t *testing.T) {
 	const id = "0123abcd-0123-4567-89ab-0123456789ab"
-	c, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"`+id+`"}}`, 0o600))
+	c, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":{"repos":["x"]}},"cloud_id":"`+id+`"}}`, 0o600))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestTheTicketHearsOfItsWorkUnlessTurnedOff(t *testing.T) {
 func TestABadCloudIDIsRefusedUnquoted(t *testing.T) {
 	// Something pasted there by mistake, such as a token.
 	const pasted = "ATATT3xFAKEFAKEFAKE"
-	_, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"`+pasted+`"}}`, 0o600))
+	_, err := loadConfig(writeFile(t, "o.json", `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":{"repos":["x"]}},"cloud_id":"`+pasted+`"}}`, 0o600))
 	if err == nil || strings.Contains(err.Error(), pasted) || !strings.Contains(err.Error(), "lowercase") {
 		t.Fatalf("loadConfig() = %v", err)
 	}
@@ -102,7 +102,7 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		"webhooks, no port":       `{"github":[{"repo":"x"}],"webhooks":{"listen":":","github_secret_file":"s"}}`,
 		"webhooks, an empty port": `{"github":[{"repo":"x"}],"webhooks":{"listen":"0.0.0.0:","github_secret_file":"s"}}`,
 		"webhooks, port 0":        `{"github":[{"repo":"x"}],"webhooks":{"listen":"localhost:0","github_secret_file":"s"}}`,
-		"jira, a bad cloud ID":    `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":"x"},"cloud_id":"../../x"}}`,
+		"jira, a bad cloud ID":    `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":{"repos":["x"]}},"cloud_id":"../../x"}}`,
 	} {
 		if _, err := loadConfig(writeFile(t, "o.json", body, 0o600)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -133,7 +133,7 @@ func TestSecretsMustBePrivate(t *testing.T) {
 func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	token := writeFile(t, "jira-token", "tok", 0o600)
 	body := func(email string) string {
-		return `{"jira": {"base_url": "https://x.atlassian.net", "email": "` + email + `", "token_file": "` + token + `", "projects": {"KW": "kodalitywasm"}}}`
+		return `{"jira": {"base_url": "https://x.atlassian.net", "email": "` + email + `", "token_file": "` + token + `", "projects": {"KW": {"repos": ["kodalitywasm"]}}}}`
 	}
 	path := writeFile(t, "o.json", body("me@x.com"), 0o600)
 	c, err := loadConfig(path)
@@ -496,7 +496,7 @@ func TestASandboxedTaskIsKeptFromTheSecretsTheConfigNamesNow(t *testing.T) {
 	}
 	// Jira set up since serve started, as the page saves it or by hand,
 	// with its token outside the secrets folder.
-	body := `{"github":[{"repo":"x"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":{"KW":"x"}}}`
+	body := `{"github":[{"repo":"x"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":{"KW":{"repos":["x"]}}}}`
 	if err := os.WriteFile(e.orchPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +517,7 @@ func TestAJiraProjectOfSeveralReposLoadsAndIsChecked(t *testing.T) {
 	jira := func(projects string) string {
 		return `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":` + projects + `}}`
 	}
-	c, err := loadConfig(writeFile(t, "o.json", jira(`{"KW":"kodalitywasm","MOB":{"repos":["android-app","ios-app"],"components":{"Android":"android-app"}}}`), 0o600))
+	c, err := loadConfig(writeFile(t, "o.json", jira(`{"KW":{"repos":["kodalitywasm"]},"MOB":{"repos":["android-app","ios-app"],"components":{"Android":"android-app"}}}`), 0o600))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,11 +531,23 @@ func TestAJiraProjectOfSeveralReposLoadsAndIsChecked(t *testing.T) {
 		"a component to a repo it doesn't name": `{"MOB":{"repos":["a"],"components":{"X":"b"}}}`,
 		"no repos":                              `{"MOB":{"repos":[]}}`,
 		"a repo that can't be a config's name":  `{"MOB":{"repos":["a/../b"]}}`,
-		"a key that isn't a project's":          `{"k w":"a"}`,
+		"a key that isn't a project's":          `{"k w":{"repos":["a"]}}`,
 		"a misspelt key":                        `{"MOB":{"repo":["a"]}}`,
 	} {
 		if _, err := loadConfig(writeFile(t, "o.json", jira(projects), 0o600)); err == nil {
 			t.Errorf("%s: loadConfig() took it", name)
 		}
+	}
+}
+
+func TestAJiraProjectWrittenAsARepoNameSaysWhatToWriteInstead(t *testing.T) {
+	// The shape a config had before a project could name several repos, as
+	// one installed from source before then still does: loadConfig says the
+	// fix, so doctor, serve and start all say it.
+	body := `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"MOB":{"repos":["ios-app"]},"KW":"kodalitywasm"}}}`
+	_, err := loadConfig(writeFile(t, "o.json", body, 0o600))
+	want := `jira.projects.KW is "kodalitywasm", a single repo's name; write {"repos": ["kodalitywasm"]} instead`
+	if err == nil || err.Error() != want {
+		t.Fatalf("loadConfig() = %v, want %q", err, want)
 	}
 }

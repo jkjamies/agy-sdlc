@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/cmd/agy-worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:42:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # CLI
@@ -48,9 +48,7 @@ Before anything else, `run` and `serve` check whether their user can open a
 GitHub credential of the owner's:
 - the login named by `--owner-login`;
 - the login the App config names, where `~` means the home of whoever owns
-  the config, or else the default, `~/.agy-sdlc/secrets/github-user.json`;
-- an App key left from before logins, where the config names one or at
-  `~/.agy-sdlc/secrets/github-app.pem`.
+  the config, or else the default, `~/.agy-sdlc/secrets/github-user.json`.
 
 If it can, they refuse to start unless `--shared-user` is set, and with the
 flag they warn each time one starts. With `--connect`, the worker runs as a

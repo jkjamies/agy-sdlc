@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T22:07:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # Machine setup
@@ -155,9 +155,10 @@ same App, as themselves. Their agent's work shows in their own name, with
 the App's badge, its bot as the commits' author and the `agent-authored`
 label ([publish](/workflows/publish.md)).
 
-**An App key from before logins** is used by nothing, but the worker's guard
-still refuses a user that can read one. Delete it from the machine, and
-revoke it on the App's page under **Private keys**.
+**An App key from before logins** is used by nothing, and nothing looks for
+it: the worker's guard doesn't refuse a user that can read one. Revoke it on
+the App's page under **Private keys**, and delete it from the machine. A
+`private_key` line left in the App config does nothing.
 
 ## The orchestrator
 
@@ -174,7 +175,7 @@ revoke it on the App's page under **Private keys**.
     "email": "<owner's email>",
     "token_file": "~/.agy-sdlc/secrets/jira-token",
     "projects": {
-      "KW": "kodalitywasm",
+      "KW": { "repos": ["kodalitywasm"] },
       "MOB": { "repos": ["android-app", "ios-app", "backend"], "components": { "Android": "android-app", "iOS": "ios-app" } }
     }
   }
@@ -183,10 +184,11 @@ revoke it on the App's page under **Private keys**.
 
 `github` lists repo configs whose issues are tickets. `jira` is optional; its
 token is an API token of the owner's, in a file with mode 600, or it is
-refused. Its `projects` map each project to one repo config, or to several,
-as `MOB` above: there each ticket names its repo with a `repo:<name>` label,
-or a component the project maps. One that names no single repo waits, with
-a note saying how ([tickets](/modules/tickets.md)).
+refused. Its `projects` map each project to its repo configs, always as an
+object: one repo, as `KW` above, or several, as `MOB`, where each ticket
+names its repo with a `repo:<name>` label, or a component the project maps.
+One that names no single repo waits, with a note saying how
+([tickets](/modules/tickets.md)).
 
 - **A token with scopes,** which Atlassian lets you limit and which suits an
   enterprise's rules better: create it at id.atlassian.com, under **Security

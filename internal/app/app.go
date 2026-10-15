@@ -1,7 +1,7 @@
 // Package app is the GitHub App people log in through, and the person the
 // framework works for: the App config, a session that acts as the
-// logged-in owner on one repo, and the guard that keeps the owner's login,
-// and any App key left from before logins, out of the agent's reach.
+// logged-in owner on one repo, and the guard that keeps the owner's login
+// out of the agent's reach.
 package app
 
 import (
@@ -212,12 +212,12 @@ func (s Session) Bot(ctx context.Context, client githubapp.Client) (publish.Acco
 func (s Session) CommitAuthor() string { return s.cfg.CommitAuthor }
 
 // ReadableSecret returns a GitHub credential of the owner's that this user
-// can read, if any: their login, or an App key left from before logins. It
-// looks at the paths it is told of, such as the owner's when the worker
-// runs as another user; at the ones the App config names, where ~ means the
-// home of whoever owns the config, not this user's; and at the defaults in
-// this user's home. The worker's checks run code the agent wrote as this
-// user, so a credential this user can read is one that code can read.
+// can read, if any: their login. It looks at the paths it is told of, such
+// as the owner's when the worker runs as another user; at the one the App
+// config names, where ~ means the home of whoever owns the config, not this
+// user's; and at the default in this user's home. The worker's checks run
+// code the agent wrote as this user, so a credential this user can read is
+// one that code can read.
 func ReadableSecret(appPath string, also ...string) (string, bool) {
 	for _, p := range SecretPaths(appPath, also...) {
 		if f, err := os.Open(p); err == nil {
@@ -228,10 +228,9 @@ func ReadableSecret(appPath string, also ...string) (string, bool) {
 	return "", false
 }
 
-// SecretPaths are where a GitHub credential of the owner's may be, as
-// ReadableSecret looks for one: the paths it is told of, those the App
-// config names, and the defaults. The Seatbelt sandbox for the repo's
-// checks denies them all.
+// SecretPaths are where the owner's login may be, as ReadableSecret looks
+// for it: the paths it is told of, the one the App config names, and the
+// default. The Seatbelt sandbox for the repo's checks denies them all.
 func SecretPaths(appPath string, also ...string) []string {
 	var candidates []string
 	for _, p := range also {
@@ -241,22 +240,17 @@ func SecretPaths(appPath string, also ...string) []string {
 	}
 	if b, err := os.ReadFile(appPath); err == nil {
 		var c struct {
-			Login      string `json:"login"`
-			PrivateKey string `json:"private_key"`
+			Login string `json:"login"`
 		}
 		if json.Unmarshal(b, &c) == nil {
-			home := ownerHome(appPath)
 			login := c.Login
 			if login == "" {
 				login = DefaultLogin
 			}
-			candidates = append(candidates, expandFor(login, home))
-			if c.PrivateKey != "" {
-				candidates = append(candidates, expandFor(c.PrivateKey, home))
-			}
+			candidates = append(candidates, expandFor(login, ownerHome(appPath)))
 		}
 	}
-	return append(candidates, ExpandHome(DefaultLogin), ExpandHome("~/.agy-sdlc/secrets/github-app.pem"))
+	return append(candidates, ExpandHome(DefaultLogin))
 }
 
 // ownerHome is the home directory of whoever owns path, or this user's if

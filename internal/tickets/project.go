@@ -1,8 +1,6 @@
 package tickets
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,10 +8,10 @@ import (
 	"strings"
 )
 
-// Project is the repos a Jira project's tickets are work for. The config
-// writes one repo as its name alone, as it always has, and several as an
-// object, where each ticket names its own: a repo: label, or a component
-// that Components maps to one of Repos.
+// Project is the repos a Jira project's tickets are work for, one or
+// several. With several, each ticket names its own: a repo: label, or a
+// component that Components maps to one of Repos. The orchestrator config
+// decodes it strictly, so a misspelt key is refused.
 type Project struct {
 	Repos      []string          `json:"repos"`
 	Components map[string]string `json:"components,omitempty"`
@@ -22,36 +20,6 @@ type Project struct {
 // RepoLabel starts the label that names a ticket's repo, as in
 // repo:ios-app, matched without regard to case.
 const RepoLabel = "repo:"
-
-// UnmarshalJSON reads a repo config's name, the project's one repo, or an
-// object naming several.
-func (p *Project) UnmarshalJSON(b []byte) error {
-	var one string
-	if err := json.Unmarshal(b, &one); err == nil {
-		*p = Project{Repos: []string{one}}
-		return nil
-	}
-	type plain Project
-	var q plain
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&q); err != nil {
-		return fmt.Errorf(`a project is a repo config's name, or {"repos": [...], "components": {...}}: %w`, err)
-	}
-	*p = Project(q)
-	return nil
-}
-
-// MarshalJSON writes a project of one repo, with no components, as the
-// repo's name alone, as the config had it before a project could name
-// several.
-func (p Project) MarshalJSON() ([]byte, error) {
-	if len(p.Repos) == 1 && len(p.Components) == 0 {
-		return json.Marshal(p.Repos[0])
-	}
-	type plain Project
-	return json.Marshal(plain(p))
-}
 
 // Check says what is wrong with the project, if anything: it names at
 // least one repo, each once, every component has a name and names one of

@@ -9,20 +9,14 @@ import (
 // mobile is a project of several repos, as a mobile team's might be.
 var mobile = Project{Repos: []string{"android-app", "ios-app", "backend"}, Components: map[string]string{"Android": "android-app", "iOS": "ios-app"}}
 
-func TestAProjectOfOneRepoReadsAndWritesAsBefore(t *testing.T) {
-	var p Project
-	if err := json.Unmarshal([]byte(`"kodalitywasm"`), &p); err != nil || len(p.Repos) != 1 || p.Repos[0] != "kodalitywasm" || p.Components != nil {
-		t.Fatalf("Unmarshal(a name) = %+v, %v", p, err)
-	}
-	if b, err := json.Marshal(p); err != nil || string(b) != `"kodalitywasm"` {
-		t.Fatalf("Marshal() = %s, %v; want the name alone, as the config had it", b, err)
-	}
+func TestAProjectOfOneRepoTakesEveryTicket(t *testing.T) {
+	p := Project{Repos: []string{"kodalitywasm"}}
 	if repo, why := p.Choose([]string{"AGY"}, nil); repo != "kodalitywasm" || why != "" {
 		t.Fatalf("Choose() = %q, %q; a project of one repo takes every ticket", repo, why)
 	}
 }
 
-func TestAProjectOfSeveralReposReadsAndWritesItsObject(t *testing.T) {
+func TestAProjectIsAlwaysAnObject(t *testing.T) {
 	raw := `{"repos":["android-app","ios-app","backend"],"components":{"Android":"android-app","iOS":"ios-app"}}`
 	var p Project
 	if err := json.Unmarshal([]byte(raw), &p); err != nil || len(p.Repos) != 3 || p.Components["iOS"] != "ios-app" {
@@ -36,9 +30,12 @@ func TestAProjectOfSeveralReposReadsAndWritesItsObject(t *testing.T) {
 	if err := json.Unmarshal(b, &again); err != nil || len(again.Repos) != 3 || again.Components["Android"] != "android-app" {
 		t.Fatalf("round trip = %s, %+v, %v", b, again, err)
 	}
-	// A misspelt key is an error, not a project without components.
-	if err := json.Unmarshal([]byte(`{"repos":["a"],"component":{"X":"a"}}`), &p); err == nil {
-		t.Fatal("Unmarshal() took an unknown key")
+	// One repo is an object too, and a repo's name alone is no project.
+	if b, err := json.Marshal(Project{Repos: []string{"kodalitywasm"}}); err != nil || string(b) != `{"repos":["kodalitywasm"]}` {
+		t.Fatalf("Marshal(one repo) = %s, %v", b, err)
+	}
+	if err := json.Unmarshal([]byte(`"kodalitywasm"`), &p); err == nil {
+		t.Fatal("Unmarshal() took a repo's name for a project")
 	}
 }
 

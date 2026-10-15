@@ -663,7 +663,6 @@ func (r *runner) threadOutcomes() []task.ThreadOutcome {
 		case a.Verdict != task.VerdictFixed && strings.TrimSpace(a.Note) == "":
 			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent turned this thread down without saying why"
 		}
-		o.Fixed = o.Verdict == task.VerdictFixed
 		out = append(out, o)
 	}
 	return out

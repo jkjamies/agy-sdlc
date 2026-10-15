@@ -51,7 +51,7 @@ func TestAnythingInThePausesPlaceIsAPause(t *testing.T) {
 	if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
 		t.Fatal(err)
 	}
-	// A pause written by hand, or by an older version, with no time in it.
+	// A pause written by hand, with no time in it.
 	if err := os.Mkdir(filepath.Join(q.Root, pauseFile), 0o700); err != nil {
 		t.Fatal(err)
 	}

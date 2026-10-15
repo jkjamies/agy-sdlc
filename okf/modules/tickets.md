@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T22:03:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # tickets
@@ -102,8 +102,10 @@ token, kept in a file that only its owner can read.
   ends the search, since this endpoint has been seen to loop.
 - **Projects:** the config maps each Jira project to its repo configs.
   Tickets in other projects don't qualify.
-  - **One repo,** written as its name, such as `"KW": "kodalitywasm"`: every
-    ticket of the project is that repo's work.
+  - **One repo,** such as `"KW": {"repos": ["kodalitywasm"]}`: every
+    ticket of the project is that repo's work. A project is always an
+    object: a repo's name alone is refused, with the object to write
+    instead.
   - **Several,** for a project that spans repos, such as Android, iOS and
     a backend: `"MOB": {"repos": ["android-app", "ios-app", "backend"],
     "components": {"Android": "android-app", "iOS": "ios-app"}}`. Each
@@ -119,9 +121,10 @@ token, kept in a file that only its owner can read.
     ([orchestrate](/workflows/orchestrate.md)). Its labels and components
     are its own text: they are compared, never repeated, and the reason is
     written from the config alone.
-  - **The config is checked when it loads:** a project names at least one
-    repo, each once and each a repo config's name, and each component one
-    of its own repos.
+  - **The config is checked when it loads:** a project is an object that
+    names at least one repo, each once and each a repo config's name, and
+    each component one of its own repos. The orchestrator config is decoded
+    strictly, so a misspelt key in a project is refused too.
 - **Descriptions and comments:** Jira sends them in Atlassian Document
   Format, flattened here to plain text. Blocks become lines, list items get a
   dash, and mentions and links become their text. Code and quotes keep
