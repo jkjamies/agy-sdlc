@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # app
@@ -74,13 +74,12 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
 - **`GitHubRepo(cloneURL)`:** reads the owner and name from a github.com
   clone URL in SSH, `ssh://` or HTTPS form.
 - **`ReadableSecret(appPath, also...)`:** returns a GitHub credential of the
-  owner's that this user can open, if any: the login, or an App key left
-  from before logins. It looks at:
+  owner's that this user can open, if any: the login. It looks at:
   - the paths it is given, such as the owner's login when the worker runs as
     another user;
-  - those the App config names, where `~` is the home of whoever owns the
+  - the one the App config names, where `~` is the home of whoever owns the
     config;
-  - the defaults in this user's home.
+  - the default in this user's home.
 
   `SecretPaths(appPath, also...)` lists every path it looks at, whether or
   not it exists, which is what the Seatbelt sandbox for a repo's checks

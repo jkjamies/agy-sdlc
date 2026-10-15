@@ -154,8 +154,7 @@ func (e *env) dirs(layout run.Layout) (flow.Dirs, error) {
 }
 
 // keyGuard refuses to run agent-written code as a user that can read the
-// owner's GitHub login, or an App key left from before logins, unless
-// shared says this is a single-user machine.
+// owner's GitHub login, unless shared says this is a single-user machine.
 func (e *env) keyGuard(shared bool) error {
 	secret, ok := app.ReadableSecret(e.appPath, e.ownerLogin)
 	if !ok {

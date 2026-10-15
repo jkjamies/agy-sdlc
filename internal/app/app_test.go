@@ -84,15 +84,19 @@ func TestTheGuardFindsTheOwnersCredentials(t *testing.T) {
 	if _, ok := ReadableSecret(none, filepath.Join(t.TempDir(), "absent.json")); ok {
 		t.Fatal("a login that isn't there was found")
 	}
-	// The App config names the login, and an App key left from before.
+	// The App config names the login.
+	if _, ok := ReadableSecret(writeConfig(t, `{"login":"`+login+`"}`)); !ok {
+		t.Error("ReadableSecret() missed the login the App config names")
+	}
+	// A private_key line left in it does nothing: no App key is a
+	// credential of the owner's any more, so nothing looks for one.
 	key := filepath.Join(t.TempDir(), "github-app.pem")
 	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, cfg := range []string{`{"login":"` + login + `"}`, `{"private_key":"` + key + `"}`} {
-		if _, ok := ReadableSecret(writeConfig(t, cfg)); !ok {
-			t.Errorf("ReadableSecret(%s) found nothing", cfg)
-		}
+	absent := filepath.Join(t.TempDir(), "absent.json")
+	if got, ok := ReadableSecret(writeConfig(t, `{"login":"`+absent+`","private_key":"`+key+`"}`)); ok {
+		t.Errorf("ReadableSecret() = %q; a leftover private_key names nothing to guard", got)
 	}
 	// And the default login, in this user's home.
 	def := ExpandHome(DefaultLogin)
@@ -109,10 +113,10 @@ func TestTheGuardFindsTheOwnersCredentials(t *testing.T) {
 
 func TestATildeInTheConfigIsItsOwnersHome(t *testing.T) {
 	// HOME says one thing; the config's owner, this user, has another home
-	// in the user database. The key path follows the owner.
+	// in the user database. The login's path follows the owner.
 	t.Setenv("HOME", t.TempDir())
 	cfg := filepath.Join(t.TempDir(), "github-app.json")
-	if err := os.WriteFile(cfg, []byte(`{"private_key":"~/.agy-sdlc/secrets/github-app.pem"}`), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte(`{"login":"~/.agy-sdlc/secrets/github-user.json"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	me, err := user.Current()
@@ -197,17 +201,24 @@ func TestTheLoginFileComesFromTheConfig(t *testing.T) {
 func TestEveryPlaceTheGuardLooksIsASecretToSandbox(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	login := filepath.Join(t.TempDir(), "github-user.json")
-	key := filepath.Join(t.TempDir(), "github-app.pem")
 	told := filepath.Join(t.TempDir(), "owners-login.json")
-	got := SecretPaths(writeConfig(t, `{"login":"`+login+`","private_key":"`+key+`"}`), told, "")
+	got := SecretPaths(writeConfig(t, `{"login":"`+login+`"}`), told, "")
 	// Whether or not they exist yet: a sandbox profile is made before a
 	// login may be.
-	for _, want := range []string{told, login, key, ExpandHome(DefaultLogin), ExpandHome("~/.agy-sdlc/secrets/github-app.pem")} {
+	for _, want := range []string{told, login, ExpandHome(DefaultLogin)} {
 		if !slices.Contains(got, want) {
 			t.Errorf("SecretPaths() = %q; it leaves out %s", got, want)
 		}
 	}
 	if slices.Contains(got, "") {
 		t.Errorf("SecretPaths() = %q; an empty path names nothing", got)
+	}
+}
+
+func TestALeftoverPrivateKeyLineIsIgnored(t *testing.T) {
+	// An App config from before logins named a private key; the line does
+	// nothing now, and the config still loads.
+	if _, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","private_key":"~/.agy-sdlc/secrets/github-app.pem"}`)); err != nil {
+		t.Fatalf("Load() = %v", err)
 	}
 }

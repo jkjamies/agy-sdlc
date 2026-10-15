@@ -111,9 +111,6 @@ updates this file.
 - On CodeRabbit's Free plan its GitHub reviews of private repositories are
   summaries without threads. The CLI review before each push is the one that
   can block a change.
-- Pull requests the App's bot opened before 3d-2, such as KodalityWasm #54,
-  aren't the agent's any more: the resolver leaves them alone, and their
-  records wait until each is merged or closed by hand.
 - The agent can't appear on GitHub as itself. Its work is in the owner's
   name, with the App's badge and the agent's marks, until agents can have
   identities of their own.

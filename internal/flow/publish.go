@@ -79,8 +79,7 @@ type Published struct {
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
 	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
 	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
-	// Issued names the run this publishes, by when its task was issued:
-	// zero in a record from before records named their run.
+	// Issued names the run this publishes, by when its task was issued.
 	Issued time.Time `json:"issued,omitzero"`
 }
 
@@ -115,9 +114,8 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	// the owner retried, or a fix round planned again under the same ID
 	// after a handoff that pushed nothing. What an earlier run did is not
 	// this run's. If its branch is still on GitHub, this run's push fails
-	// and names it. A record from before records named their run is taken
-	// as this run's, as it was then.
-	if !p.Issued.IsZero() && !p.Issued.Equal(t.Issued) {
+	// and names it.
+	if !p.Issued.Equal(t.Issued) {
 		p = Published{}
 	}
 	// The record is the publisher's own, but it decides what is pushed,

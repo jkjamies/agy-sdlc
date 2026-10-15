@@ -339,8 +339,9 @@ func TestWithoutDraftsANewPullRequestAsksForReviewAtOnce(t *testing.T) {
 	}
 }
 
-func TestARecordFromBeforeDraftsAsksForReview(t *testing.T) {
-	// Opened ready by an earlier version, which crashed before asking.
+func TestARetryAsksForReviewOfAPullRequestOpenedReady(t *testing.T) {
+	// Opened ready, as where a repository can't have drafts, and the
+	// publisher stopped before labelling it and asking for review.
 	f := &fakeGitHub{t: t}
 	p, err := publishPushed(t, f, Published{PR: 7, URL: "https://github.com/o/r/pull/7"})
 	if err != nil || !p.Labeled || !p.ReviewRequested {
@@ -349,6 +350,19 @@ func TestARecordFromBeforeDraftsAsksForReview(t *testing.T) {
 	want := "POST /repos/o/r/issues/7/labels|POST /repos/o/r/pulls/7/requested_reviewers"
 	if got := strings.Join(f.writes(), "|"); got != want {
 		t.Fatalf("writes = %v, want %v: it does only what it missed", got, want)
+	}
+}
+
+func TestARecordWithoutItsRunStartsOver(t *testing.T) {
+	// A record names the run it publishes; one that names none is not this
+	// run's, and nothing in it counts.
+	f := &fakeGitHub{t: t}
+	_, err := publishOver(t, f, Published{Commit: sha, Branch: "agy/KW-1"})
+	if w := f.writes(); len(w) != 0 {
+		t.Fatalf("writes = %v; a record naming no run is not this run's", w)
+	}
+	if err == nil || !strings.Contains(err.Error(), "which is not on main") {
+		t.Fatalf("Publish() = %v; want it started over, from checking this run's change", err)
 	}
 }
 
@@ -425,14 +439,6 @@ func TestOnlyTheTaskSaysWhichRunARecordIsFor(t *testing.T) {
 	}
 	if _, err := Publish(context.Background(), ac, tk, cfg, dirs); !errors.Is(err, ErrAlreadyPublished) || len(f.writes()) != 0 {
 		t.Fatalf("Publish() = %v, writes = %v", err, f.writes())
-	}
-}
-
-func TestARecordFromBeforeRecordsNamedTheirRunIsResumed(t *testing.T) {
-	f := &fakeGitHub{t: t}
-	p, err := publishOver(t, f, Published{Commit: sha, Branch: "agy/KW-1"})
-	if err != nil || p.PR != 7 || p.Commit != sha || !p.Issued.Equal(issued) {
-		t.Fatalf("Publish() = %+v, %v; its push is resumed, and the record is this run's from now on", p, err)
 	}
 }
 

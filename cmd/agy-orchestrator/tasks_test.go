@@ -132,7 +132,7 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 	}
 	// A sandboxed task is kept from the secrets the config names as it
 	// starts, not only those it named when serve started.
-	body := `{"github":[{"repo":"demo"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":{"KW":"demo"}}}`
+	body := `{"github":[{"repo":"demo"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":{"KW":{"repos":["demo"]}}}}`
 	if err := os.WriteFile(e.orchPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

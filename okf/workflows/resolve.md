@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:53:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 ---
 
 # resolve
@@ -55,8 +55,8 @@ the two commands after it.
 **Which pull requests:** open, from a branch in the same repo, on an `agy/`
 branch, and opened by the agent: by the owner's account, with the agent's
 marker in the description ([publish](/workflows/publish.md)). Anything else
-is left alone, the owner's own pull requests and any the App's bot opened
-before the agent acted as the owner among them.
+is left alone, the owner's own pull requests and any a bot opened among
+them.
 
 **When it waits:** while the cap label is on and the owner hasn't reviewed
 since it was added, nothing runs. "Run nothing more on it" means exactly that.

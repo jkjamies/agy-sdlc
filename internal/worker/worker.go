@@ -46,7 +46,7 @@ type Worker struct {
 	Sandbox bool
 	// Secrets are the owner's credentials, wherever they are, that a repo's
 	// setup and checks may not read when its config asks for them to be
-	// sandboxed: the login and any App key the guard looks for, and the
+	// sandboxed: the login, wherever the guard looks for it, and the
 	// orchestrator's other secret files.
 	Secrets []string
 	// MoreSecrets, when set, adds those known only as a task starts, such

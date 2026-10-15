@@ -187,8 +187,8 @@ func TestJiraIsTestedThenSavedWithTheRestOfTheConfigKept(t *testing.T) {
 	if jira["base_url"] != srv.URL || jira["email"] != "me@acme.com" || jira["token_file"] != defaultJiraToken {
 		t.Errorf("jira = %v", jira)
 	}
-	if p := jira["projects"].(map[string]any); p["KW"] != "demo" || p["OT"] != "other" {
-		t.Errorf("projects = %v", p)
+	if p, _ := json.Marshal(jira["projects"]); string(p) != `{"KW":{"repos":["demo"]},"OT":{"repos":["other"]}}` {
+		t.Errorf("projects = %s", p)
 	}
 	if m["every"] != "5m" || m["approval"] == nil || m["github"] == nil {
 		t.Errorf("the rest of the config wasn't kept: %v", m)
@@ -648,7 +648,7 @@ func TestTicketsStopForAMissingConfigAndStartForGitHubAlone(t *testing.T) {
 		t.Errorf("github = %v", g)
 	}
 	// demo's clone URL is a path, not GitHub: its issues can't be tickets.
-	if err := os.WriteFile(e.orchPath, []byte(`{"jira": {"base_url": "https://x.atlassian.net", "email": "e", "token_file": "t", "projects": {"KW": "other"}}}`), 0o600); err != nil {
+	if err := os.WriteFile(e.orchPath, []byte(`{"jira": {"base_url": "https://x.atlassian.net", "email": "e", "token_file": "t", "projects": {"KW": {"repos": ["other"]}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Tickets("demo", true); err == nil || !strings.Contains(err.Error(), "not a github.com repo") {
@@ -923,8 +923,8 @@ func TestThePagesProjectsTakeSeveralReposAndWriteThemBack(t *testing.T) {
 	}
 	m := readConfig(t, e)
 	p := m["jira"].(map[string]any)["projects"].(map[string]any)
-	if p["KW"] != "demo" {
-		t.Errorf("KW = %v; a project of one repo is written as its name, as before", p["KW"])
+	if kw, _ := json.Marshal(p["KW"]); string(kw) != `{"repos":["demo"]}` {
+		t.Errorf("KW = %s; a project of one repo is an object like any other", kw)
 	}
 	if mob, _ := json.Marshal(p["MOB"]); string(mob) != `{"components":{"Android":"demo","Back End":"other"},"repos":["demo","other"]}` {
 		t.Errorf("MOB = %s", mob)
