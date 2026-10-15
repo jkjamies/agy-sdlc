@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:37:54Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:04:00Z }
 ---
 
 # page
@@ -54,7 +54,10 @@ What the orchestrator refuses, such as a retry of a published record, the
 page says, and changes nothing. A record's history says its approval was
 the owner's, on this machine. While the work is paused, the page says a
 retried or approved record starts once it resumes; and once `serve` is
-stopping, nothing would apply an action, so the page takes none.
+stopping, nothing would apply an action, so the page takes none. An action
+already waiting as `serve` stops either runs, and the page gives its
+answer, or is given up, and then never runs: the two are settled once, so
+the page never says nothing was done of one that ran.
 
 ## Setup
 

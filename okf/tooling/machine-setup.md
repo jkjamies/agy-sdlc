@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T14:22:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:04:00Z }
 ---
 
 # Machine setup
@@ -285,7 +285,8 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   says why.
 - **Its environment** is the terminal's `PATH`, so agy, CodeRabbit and the
   repos' tools are found as there, Gemini's project settings, and the
-  proxy, `HTTPS_PROXY` and the like, unless its address holds a password.
+  proxy, `HTTPS_PROXY` and the like, unless its address holds a user name
+  or password, however it is written.
   A Gemini API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`,
   or Ollama. The SSH agent is launchd's own, which a Mac's terminals use
   too unless told otherwise; one a shell profile starts isn't passed on.
@@ -323,9 +324,9 @@ agy-orchestrator serve --shared-user    # or start --shared-user, under launchd
   `copies/` there, kept between runs and safe to delete; their checkouts in
   `~/.agy-sdlc/work` (`--work`), the one place agy's `write_file`
   permission covers; and the queue in `~/.agy-sdlc/queue`. The state and
-  the outputs must be separate, and the work root must hold none of the
-  others, nor the repo configs, the configs in `~/.agy-sdlc` or the
-  login.
+  the outputs must be separate. The work root must hold none of the
+  others, must be apart from the repo configs, neither holding them nor in
+  them, and must hold neither the configs in `~/.agy-sdlc` nor the login.
 - **agy and CodeRabbit** are signed in as the owner.
 - **Stopping it** stops the task it is running, which starts over once it
   is back. The `approve` and `retry` commands need it stopped; the page's

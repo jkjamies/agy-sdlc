@@ -125,6 +125,15 @@ func (c config) notifier() func(ctx context.Context, n notify.Notice) error {
 
 // secretFiles are the orchestrator's secrets besides the login: the Jira
 // token and the webhooks' secrets.
+// configSecrets are the secret files the orchestrator config names now.
+func (e *env) configSecrets() ([]string, error) {
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.secretFiles(), nil
+}
+
 func (c config) secretFiles() []string {
 	var files []string
 	if c.Jira != nil {
@@ -670,7 +679,8 @@ func serveCmd(args []string) (int, error) {
 		}
 		defer releaseWorker()
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: this process runs the tasks too, so the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", e.credential())
-		// A repo whose checks are sandboxed keeps them from these too.
+		// A repo whose checks are sandboxed keeps them from these too, and
+		// from those the config names when each task starts.
 		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
 	}
@@ -972,7 +982,20 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, layout.Work)
 		}
 	}
-	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), Logf: func(format string, args ...any) {
+	// The repo configs are a folder, so the work root mustn't be in it
+	// either. A folder yet to be made holds nothing.
+	if _, err := os.Stat(e.configDir); err == nil {
+		switch in, err := run.Within(layout.Work, e.configDir); {
+		case err != nil:
+			return worker.Worker{}, nil, err
+		case in:
+			return worker.Worker{}, nil, fmt.Errorf("--config %s and --work %s must be separate: agy can write the work root", e.configDir, layout.Work)
+		}
+	}
+	// The config's secret files are asked for as each task starts: the
+	// page saves a Jira token, and the sources are read each pass, without
+	// a restart.
+	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets, Logf: func(format string, args ...any) {
 		logLine(os.Stderr, "worker: "+format, args...)
 	}}
 	release, err := w.Lock()
