@@ -1,5 +1,32 @@
 # Bundle Update Log
 
+## 2026-10-15
+
+* **Creation**: [page](/modules/page.md), the orchestrator's page on this
+  machine, and [launchd](/modules/launchd.md), which keeps the orchestrator
+  running on a Mac.
+  - `serve --page` offers the page: what waits on the owner, what is working
+    and queued, the open pull requests, what is done, and each record's
+    history. Approve and retry run between passes, never during one; pause
+    and resume apply at once.
+  - Only this machine, and only its link, open it: a loopback address, a
+    random key in every path, kept with mode 600, its own address as the
+    Host, actions as POSTs from the page, no scripts, no referrer, and the
+    link never on a command line.
+  - `start` runs `serve` with the page under launchd and opens it; `stop`
+    stops it; `page` opens it again.
+  - *Why:* the owner asked for easy setup on an enterprise Mac, with status
+    and actions on a local page rather than commands that need `serve`
+    stopped.
+* **Update**: [queue](/modules/queue.md), for `Pause`, `Resume` and
+  `Snapshot`: a pause holds every claim, whichever worker asks, and the
+  passes, `tick` included, across restarts.
+* **Update**: [orchestrate](/workflows/orchestrate.md), with the page, the
+  new commands and pausing; [Machine setup](/tooling/machine-setup.md), with
+  starting under launchd; [Security](/standards/security.md), with how the
+  page is guarded and what that doesn't stop; and [store](/modules/store.md),
+  since an approval on this machine may come from the page.
+
 ## 2026-10-14
 
 * **Creation**: [doctor](/modules/doctor.md), and the orchestrator's

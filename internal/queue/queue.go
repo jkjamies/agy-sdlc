@@ -141,11 +141,17 @@ func (d Dir) Push(t task.Task) error {
 	return writeAtomic(filepath.Join(pending, name), Item{Task: t, Enqueued: now})
 }
 
-// Claim takes the oldest pending item. ok is false when there is none. The
-// rename that claims it is atomic, so of two claimers only one gets it. An
-// item that can't be read is rejected, and the next one is tried.
+// Claim takes the oldest pending item. ok is false when there is none, or
+// the queue is paused. The rename that claims it is atomic, so of two
+// claimers only one gets it. An item that can't be read is rejected, and the
+// next one is tried.
 func (d Dir) Claim() (it Item, claim string, ok bool, err error) {
 	defer d.lock()()
+	// A pause holds every item where it is; one whose pause can't be read
+	// is held too.
+	if _, paused, err := d.paused(); err != nil || paused {
+		return Item{}, "", false, err
+	}
 	pending, err := d.dir("pending")
 	if err != nil {
 		return Item{}, "", false, err

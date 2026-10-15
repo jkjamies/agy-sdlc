@@ -1,0 +1,103 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<style>{{style}}</style>
+{{end}}
+
+{{define "status"}}{{template "head" .}}<meta http-equiv="refresh" content="30">
+<title>agy-sdlc</title>
+</head>
+<body>
+<header>
+<h1>agy-sdlc</h1>
+<span class="passes">{{template "passes" .}}</span>
+{{if .Queue.Paused}}<form method="post" action="/{{.Key}}/resume"><button>Resume</button></form>
+{{else}}<form method="post" action="/{{.Key}}/pause"><button>Pause</button></form>{{end}}
+</header>
+{{if .Queue.Paused}}<p class="banner">Paused since {{when .Queue.Since}}: no pass runs, and no task starts. A task already running finishes, and its report waits for Resume.</p>{{end}}
+{{range .Problems}}<p class="problem">{{plain .}}</p>{{end}}
+{{with .Passes.Errors}}<details><summary class="problem">The last pass couldn't do {{len .}} thing{{if gt (len .) 1}}s{{end}}; the next pass tries again</summary><ul>{{range .}}<li>{{plain .}}</li>{{end}}</ul></details>{{end}}
+
+<h2>Needs you</h2>
+{{if .Needs}}{{template "rows" .Needs}}{{else}}<p class="muted">Nothing waits on you.</p>{{end}}
+
+<h2>Working</h2>
+{{if .Working}}{{template "rows" .Working}}{{else}}<p class="muted">Nothing is being worked on.</p>{{end}}
+
+<h2>Open pull requests</h2>
+{{if .Open}}{{template "rows" .Open}}{{else}}<p class="muted">No pull request of the agent's is open.</p>{{end}}
+
+<h2>The queue</h2>
+{{with .Queue}}{{if or .Claimed .Pending .Done}}<table>
+<tr><th>Task</th><th>Where</th><th>Since</th></tr>
+{{range .Claimed}}<tr><td>{{.TaskID}}</td><td>running</td><td>{{when .Since}}</td></tr>
+{{end}}{{range .Pending}}<tr><td>{{.TaskID}}</td><td>waiting for the worker</td><td>{{when .Since}}</td></tr>
+{{end}}{{range .Done}}<tr><td>{{.TaskID}}</td><td>finished, for the next pass to collect</td><td>{{when .Since}}</td></tr>
+{{end}}</table>{{else}}<p class="muted">The queue is empty.</p>{{end}}{{end}}
+
+<h2>Done</h2>
+{{if .Done}}{{template "rows" .Done}}{{else}}<p class="muted">Nothing has finished yet.</p>{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "passes"}}{{with .Passes}}{{if .Running}}A pass is running.{{else if .Last.IsZero}}The first pass hasn't run yet.{{else}}Last pass {{ago $.Now .Last}}, in {{dur .Took}}.{{end}} A pass runs every {{dur .Every}}{{if .Tasks}}, and this process runs the tasks too{{end}}.{{end}}{{end}}
+
+{{define "rows"}}<table>
+<tr><th>Ticket</th><th>Repo</th><th>State</th><th>Changed</th><th>Why</th><th></th></tr>
+{{range .}}<tr>
+<td><a href="/{{.Key}}/record/{{.ID}}">{{.ID}}</a><br>{{short 90 .Ticket.Title}}</td>
+<td>{{.Ticket.Repo}}</td>
+<td><span class="state {{.State}}">{{.State}}</span>{{if .Running}}<br><span class="muted">running</span>{{else if .Waiting}}<br><span class="muted">waiting, {{.Waiting}} in line</span>{{end}}</td>
+<td>{{ago .Now .Updated}}</td>
+<td class="why">{{short 220 .Reason}}</td>
+<td>{{template "links" .}}{{template "actions" .}}</td>
+</tr>
+{{end}}</table>{{end}}
+
+{{define "links"}}{{with https .PRURL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">pull request</a><br>{{end}}{{with https .Ticket.URL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">ticket</a><br>{{end}}{{end}}
+
+{{define "actions"}}{{if .Can "approve"}}<form method="post" action="/{{.Key}}/approve"><input type="hidden" name="id" value="{{.ID}}"><button>Approve the plan</button></form>{{end}}{{if .Can "retry"}}<form method="post" action="/{{.Key}}/retry"><input type="hidden" name="id" value="{{.ID}}"><button>Retry</button></form>{{end}}{{end}}
+
+{{define "record"}}{{template "head" .}}<meta http-equiv="refresh" content="30">
+<title>{{.Row.ID}} · agy-sdlc</title>
+</head>
+<body>
+<p><a href="/{{.Key}}/">All work</a></p>
+{{with .Row}}<h1>{{.ID}} <span class="state {{.State}}">{{.State}}</span></h1>
+<p>{{plain .Ticket.Title}}</p>
+<dl>
+<dt>Why it's here</dt><dd>{{plain .Reason}}</dd>
+<dt>Ticket</dt><dd>{{with https .Ticket.URL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">{{.}}</a>{{else}}{{plain .Ticket.Key}}{{end}}</dd>
+<dt>Repo</dt><dd>{{.Ticket.Repo}}</dd>
+{{if .PR}}<dt>Pull request</dt><dd>{{with https .PRURL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">#{{$.Row.PR}}</a>{{else}}#{{.PR}}{{end}}</dd>{{end}}
+{{if .Kind}}<dt>Kind and risk</dt><dd>{{.Kind}}, {{.Risk}}</dd>{{end}}
+{{if .Running}}<dt>The worker</dt><dd>is running its task</dd>{{else if .Waiting}}<dt>The worker</dt><dd>has its task waiting, {{.Waiting}} in line</dd>{{end}}
+<dt>Runs</dt><dd>{{.Attempts}} of its task{{if .Tokens}}, {{.Tokens}} tokens{{end}}{{if .Reviews}}, {{.Reviews}} CodeRabbit reviews{{end}}</dd>
+<dt>Started</dt><dd>{{when .Created}}</dd>
+<dt>Changed</dt><dd>{{when .Updated}}, {{ago $.Now .Updated}}</dd>
+</dl>
+<p>{{template "actions" .}}</p>
+{{if .Plan}}<h2>Plan</h2>
+<pre>{{plain .Plan}}</pre>{{end}}{{end}}
+<h2>History</h2>
+<table>
+<tr><th>When</th><th>From</th><th>To</th><th>Why</th></tr>
+{{range .History}}<tr><td>{{when .At}}</td><td>{{.From}}</td><td><span class="state {{.To}}">{{.To}}</span></td><td class="why">{{plain .Why}}</td></tr>
+{{end}}</table>
+</body>
+</html>
+{{end}}
+
+{{define "result"}}{{template "head" .}}{{if .OK}}<meta http-equiv="refresh" content="2;url=/{{.Key}}/">{{end}}
+<title>agy-sdlc</title>
+</head>
+<body>
+<p{{if not .OK}} class="problem"{{end}}>{{plain .Said}}</p>
+<p><a href="/{{.Key}}/">Back to all work</a></p>
+</body>
+</html>
+{{end}}

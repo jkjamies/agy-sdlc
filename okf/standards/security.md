@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
 ---
 
 # Security
@@ -143,6 +143,29 @@ worker's git runs outside the sandbox. So:
 - system and global config are ignored;
 - diffs take no external drivers or text conversions;
 - path lookups take paths literally ([gitx](/modules/gitx.md)).
+
+### The page opens for this machine, and its link, alone
+
+The orchestrator's page can approve a plan, retry a record and pause the
+work, so it is guarded like a credential ([page](/modules/page.md)):
+- it listens on a loopback address alone, never a name;
+- its key, 32 random bytes kept with mode 600, is in every path, and
+  anything without it is not found;
+- it answers to its own address alone, so DNS rebinding gets nothing, and
+  it sets no cookies, which another port of this machine would be sent;
+- an action is a POST whose `Origin` and `Sec-Fetch-Site`, where the browser
+  sends them, say it came from the page;
+- every answer forbids scripts, frames and other origins, sends no
+  referrer and is never cached;
+- its link never goes on a command line, where `ps` would show it to every
+  user: `osascript` reads it on standard input;
+- what a ticket, a model or the agent wrote is escaped, with characters
+  that could reorder it on screen dropped, and only `https` links are made.
+
+What it doesn't stop: anyone who has the link and can reach this machine's
+loopback, such as another user of the Mac shown it, or code running as the
+owner, which can read the key as it can the login. On a shared user, that
+includes the checks.
 
 ### Credentials never leave the machine
 

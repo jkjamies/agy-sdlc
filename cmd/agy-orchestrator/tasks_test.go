@@ -187,7 +187,7 @@ func TestServeLoopRunsTheTasksBetweenPasses(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(ctx, func(context.Context) error { passed <- struct{}{}; return nil }, time.Hour, nil, runTasks, func(string) {}, func(error) {})
+		done <- serveLoop(ctx, func(context.Context) error { passed <- struct{}{}; return nil }, time.Hour, nil, runTasks, nil, func(string) {}, func(error) {})
 	}()
 	<-passed // the first pass, at once
 	select {
@@ -214,7 +214,7 @@ func TestAWorkerThatFailsStopsServe(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- serveLoop(context.Background(), func(context.Context) error { return nil }, time.Hour, nil,
-			func(context.Context, <-chan struct{}, func()) error { return broken }, func(string) {}, func(error) {})
+			func(context.Context, <-chan struct{}, func()) error { return broken }, nil, func(string) {}, func(error) {})
 	}()
 	select {
 	case err := <-done:
@@ -270,7 +270,7 @@ func TestServeRunsTheTasksItQueues(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(ctx, tick, time.Hour, nil, e.tasks(w), func(string) {}, func(err error) { t.Error(err) })
+		done <- serveLoop(ctx, tick, time.Hour, nil, e.tasks(w), nil, func(string) {}, func(err error) { t.Error(err) })
 	}()
 	select {
 	case <-collected:

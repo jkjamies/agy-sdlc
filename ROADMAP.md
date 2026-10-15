@@ -59,32 +59,42 @@ updates this file.
 
   Built on #18. The CodeRabbit CLI review is still to run, on the owner's
   Mac.
+- **Easy setup, its page and `start`:** #22, the status half of the page
+  below.
+  - `agy-orchestrator start` runs `serve` under launchd, as the owner's
+    agent, with the page, and opens it; `stop` stops it, and `page` opens
+    the page again.
+  - The page shows what waits on the owner, what is working and queued,
+    the open pull requests, what is done, and each record's history.
+    Approve, retry, pause and resume are actions on it; approve and retry
+    run between passes.
+  - `pause` and `resume`, as commands too, hold every pass and task.
+  - Only this machine, and only the page's link, open it: a loopback
+    address, a random key in every path, its own address as the Host,
+    actions as POSTs from the page, and no scripts.
+
+  Built on #21. That it runs under real launchd is for the owner's Mac, as
+  is the CodeRabbit CLI review.
 
 ## Next
 
-- **Easy setup for an enterprise Mac, as a local page,** the owner's idea:
-  `agy-orchestrator start` runs the orchestrator, and the worker where it is
-  separate, under launchd, and opens a page on `127.0.0.1` for:
-  - **setup:**
-    - GitHub sign-in through the device flow, the code shown on the page;
-    - Jira's site, email and API token, with a connection test;
-    - the repos from those the App is installed on, with their checks and
-      reviewers;
-    - a test notification, so macOS asks its permission before a notice
-      that matters (live, the first one was lost while macOS registered
-      its sender);
-    - every check `doctor` makes, with how to fix each;
-  - **status:**
-    - what is running and queued, each ticket's history and pull request,
-      and what waits on the owner;
-    - retry, approve and pause as actions.
+- **Easy setup for an enterprise Mac, the setup half of the page,** the
+  owner's idea, on the page `start` opens:
+  - GitHub sign-in through the device flow, the code shown on the page;
+  - Jira's site, email and API token, with a connection test;
+  - the repos from those the App is installed on, with their checks and
+    reviewers;
+  - a test notification, so macOS asks its permission before a notice that
+    matters (live, the first one was lost while macOS registered its
+    sender);
+  - every check `doctor` makes, with how to fix each.
 
-  `doctor` and `init`, in review above, are the engine underneath, and stay
-  commands for scripts. The page keeps no database: it reads and writes the configs, the
-  login, the token files and the task table in `~/.agy-sdlc`. Only this
-  machine reaches it, with a random key in its link, and its actions are
-  guarded against cross-site requests. Scoped Jira tokens, and a "picked
-  up" comment on the ticket, come with it.
+  `doctor` and `init` are the engine underneath, and stay commands for
+  scripts. The page keeps no database: it reads and writes the configs, the
+  login, the token files and the task table in `~/.agy-sdlc`. Scoped Jira
+  tokens, and a "picked up" comment on the ticket, come with it, and
+  `start` runs the worker too where it is a user of its own, once that user
+  exists.
 - **A copy of each repo kept between runs, for faster starts.** Every run
   clones afresh, which takes seconds for KodalityWasm but longer for a
   large repo. The copy is the framework's own, kept under `~/.agy-sdlc`,

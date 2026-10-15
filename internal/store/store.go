@@ -55,7 +55,8 @@ type Record struct {
 	Plan string `json:"plan,omitempty"`
 	// AskedAt is when the ticket system recorded the request for the
 	// owner's approval, by its own clock; only an approval made after it
-	// counts. ApprovedLocally is an approval given at the command line.
+	// counts. ApprovedLocally is an approval given on this machine, at the
+	// command line or on the page.
 	// Replans counts how often the ticket changed while it waited.
 	AskedAt         time.Time `json:"asked_at,omitzero"`
 	ApprovedLocally bool      `json:"approved_locally,omitempty"`
@@ -134,6 +135,9 @@ type Dir struct {
 }
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidID reports whether id can name a record.
+func ValidID(id string) bool { return idPattern.MatchString(id) }
 
 func (d Dir) path(id string) (string, error) {
 	if !idPattern.MatchString(id) {

@@ -717,7 +717,8 @@ func (o *Orchestrator) stepFailed(rec *store.Record, step string, limit int, err
 // and an edit sends it back through triage and planning, so the work that
 // starts is always the ticket as the owner last saw it, with the plan the
 // request showed. Then it looks for the approval: a new /approve comment
-// from the owner, made after the request, or approve at the command line.
+// from the owner, made after the request, or an approval on this machine,
+// at the command line or on the page.
 func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources []tickets.Source) error {
 	now := o.Now()
 	t, ok, err := o.reread(ctx, rec, sources)
@@ -832,8 +833,8 @@ func isApproval(body string) bool {
 	return strings.EqualFold(body, "/approve")
 }
 
-// Approve approves a record's plan at the owner's word, from the command
-// line, as a /approve comment would. It needs the request posted, since the
+// Approve approves a record's plan at the owner's word, on this machine, at
+// the command line or on the page, as a /approve comment would. It needs the request posted, since the
 // request settles which plan the agent gets. The next pass starts the work
 // after the usual checks: the ticket still qualifies and hasn't changed.
 func (o *Orchestrator) Approve(id string) (store.Record, error) {
@@ -851,7 +852,7 @@ func (o *Orchestrator) Approve(id string) (store.Record, error) {
 		return store.Record{}, fmt.Errorf("%s hasn't posted its request for approval yet; approve after it has", id)
 	}
 	rec.ApprovedLocally = true
-	rec.Move(store.Approval, "approved by the owner at the command line", o.Now())
+	rec.Move(store.Approval, "approved by the owner on this machine", o.Now())
 	return rec, o.Table.Put(rec)
 }
 

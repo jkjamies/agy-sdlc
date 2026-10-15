@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
 ---
 
 # Machine setup
@@ -246,12 +246,39 @@ goes on regardless.
 - **Exposure:** listen only where a TLS front end, such as Cloud Run's or a
   reverse proxy's, terminates https. The endpoint itself speaks plain HTTP.
 
+## Starting it, and the page
+
+On a Mac, `start` runs `serve` under launchd, as the owner's agent, so it
+runs at login and again after a failure, and opens its page
+([launchd](/modules/launchd.md)):
+
+```sh
+agy-orchestrator start --shared-user    # with serve's flags, which it passes on
+agy-orchestrator page                   # open the page again, later
+agy-orchestrator stop                   # stop it, and keep it from starting at login
+```
+
+- **Run `doctor` first:** `start` checks the config, but a job that fails at
+  once fails again each minute. Its log, `~/.agy-sdlc/logs/orchestrator.log`,
+  says why.
+- **Its environment** is the terminal's `PATH`, so agy, CodeRabbit and the
+  repos' tools are found as there, and Gemini's project settings. A Gemini
+  API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`, or Ollama.
+  The SSH agent is launchd's own, which a Mac's terminals use too unless
+  told otherwise; one a shell profile starts isn't passed on.
+- **The page** is on `127.0.0.1:8249` (`--page` to change it), and opens with
+  the link `page` hands the browser ([page](/modules/page.md)). Keep the link
+  to yourself: it is what opens the page. Deleting
+  `~/.agy-sdlc/orchestrator/page.key` and starting again changes it.
+- **Elsewhere,** run `agy-orchestrator serve --page 127.0.0.1:8249` under
+  what keeps services running there, and `page --print` gives the link.
+
 ## Users and directories
 
 **One user, one program.** Everything runs as the owner, in one process:
 
 ```sh
-agy-orchestrator serve --shared-user
+agy-orchestrator serve --shared-user    # or start --shared-user, under launchd
 ```
 
 - **`--shared-user`** runs the tasks in the orchestrator, accepting that the
@@ -267,8 +294,9 @@ agy-orchestrator serve --shared-user
   login.
 - **agy and CodeRabbit** are signed in as the owner.
 - **Stopping it** stops the task it is running, which starts over once it
-  is back. `approve` and `retry` need it stopped. Closing its terminal
-  stops it too, unless it runs under nohup.
+  is back. The `approve` and `retry` commands need it stopped; the page's
+  don't. Closing its terminal stops it too, unless it runs under nohup or
+  launchd.
 - **A worker of its own** still works on one user:
   `agy-worker serve --shared-user` beside a plain `agy-orchestrator serve`.
   It takes the lock `serve --shared-user` takes, so the two can't both run
