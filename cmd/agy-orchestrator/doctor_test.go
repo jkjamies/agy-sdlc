@@ -30,6 +30,7 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 	root := filepath.Join(home, ".agy-sdlc")
 	for _, bad := range [][]string{
 		{"--client-id", "Iv23liTEST", "--owner", "not a login"},
+		{"--client-id", "Iv23liTEST", "--owner", "@jkjamies"},
 		{"--client-id", "Iv23 li", "--owner", "jkjamies"},
 		{"--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "no-such-repo"},
 	} {
@@ -37,11 +38,15 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 			t.Errorf("initCmd(%q) = %d, %v; want a refusal", bad, code, err)
 		}
 	}
+	// A name isn't a login, and the refusal says what is.
+	if _, err := initCmd(append(base, "--client-id", "Iv23liTEST", "--owner", "Mona Lisa")); err == nil || !strings.Contains(err.Error(), "the username your GitHub profile shows") {
+		t.Errorf("initCmd() with a name for --owner = %v; want it to say what a login is", err)
+	}
 	// Each refusal came before anything was written, folders too.
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("a refused init left %s: %v", root, err)
 	}
-	if code, err := initCmd(append(base, "--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "kodalitywasm")); code != 0 || err != nil {
+	if code, err := initCmd(append(base, "--client-id", "Iv23liTEST", "--owner", "jkjamies_acme", "--repo", "kodalitywasm")); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
 	}
 	for _, dir := range []string{root, filepath.Join(root, "secrets"), filepath.Join(root, "orchestrator"), filepath.Join(root, "state"), filepath.Join(root, "queue"), filepath.Join(root, "work")} {
@@ -55,7 +60,7 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 		ReviewBots []string `json:"review_bots"`
 	}
 	b, err := os.ReadFile(filepath.Join(root, "github-app.json"))
-	if err != nil || json.Unmarshal(b, &ac) != nil || ac.ClientID != "Iv23liTEST" || ac.Owner != "jkjamies" || len(ac.ReviewBots) != 1 {
+	if err != nil || json.Unmarshal(b, &ac) != nil || ac.ClientID != "Iv23liTEST" || ac.Owner != "jkjamies_acme" || len(ac.ReviewBots) != 1 {
 		t.Fatalf("App config = %s, %v", b, err)
 	}
 	if c, err := loadConfig(filepath.Join(root, "orchestrator.json")); err != nil || len(c.GitHub) != 1 || c.GitHub[0].Repo != "kodalitywasm" {

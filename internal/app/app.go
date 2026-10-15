@@ -104,6 +104,9 @@ func Load(path string) (Config, error) {
 	if c.ClientID == "" || c.Owner == "" {
 		errs = append(errs, errors.New("client_id and owner are required"))
 	}
+	if c.Owner != "" && !githubapp.IsLogin(c.Owner) {
+		errs = append(errs, fmt.Errorf("owner %q isn't a GitHub login", c.Owner))
+	}
 	if c.MaxRounds < 1 || c.MaxRounds > 10 {
 		errs = append(errs, fmt.Errorf("max_rounds %d must be between 1 and 10", c.MaxRounds))
 	}
