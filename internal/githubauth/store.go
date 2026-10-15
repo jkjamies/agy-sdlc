@@ -146,6 +146,17 @@ func (s Source) Token(ctx context.Context) (string, error) {
 	return n.Access, nil
 }
 
+// Replace saves t in place of the login, under the renewal lock, so a
+// renewal under way can't write the old login back over it.
+func (s Source) Replace(ctx context.Context, t Tokens) error {
+	release, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.Store.Save(t)
+}
+
 // Who asks GitHub whose the login is, with a fresh token.
 func (s Source) Who(ctx context.Context) (string, error) {
 	tok, err := s.Token(ctx)

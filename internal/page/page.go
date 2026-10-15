@@ -55,7 +55,9 @@ type Page struct {
 	Passes  func() Passes
 	// Act applies an action and says what came of it, or why it couldn't.
 	Act func(ctx context.Context, a Action) (string, error)
-	Now func() time.Time
+	// Setup is the setup page's; nil leaves the page out.
+	Setup *Setup
+	Now   func() time.Time
 }
 
 // Passes is how the orchestrator's passes stand.
@@ -124,6 +126,9 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			msg = "This page opens with its link, which agy-orchestrator page opens."
 		}
 		http.Error(w, msg, http.StatusNotFound)
+		return
+	}
+	if p.setupRoute(w, r, rest) {
 		return
 	}
 	switch {
@@ -277,7 +282,7 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 		done = done[:maxDone]
 	}
 	p.render(w, http.StatusOK, "status", map[string]any{
-		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems, "Said": said(r),
+		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
 		"Needs": needs, "Working": working, "Open": open, "Done": done,
 	})
 }

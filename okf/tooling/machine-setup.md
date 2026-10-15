@@ -285,6 +285,13 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   makes a new one.
 - **Elsewhere,** run `agy-orchestrator serve --page 127.0.0.1:8249` under
   what keeps services running there, and `page --print` gives the link.
+- **Setup on the page:** once `init` has written the first configs and
+  `start` runs, the page's **Setup** logs in to GitHub, sets up Jira after
+  testing its token, chooses which repos' issues are tickets, lists the
+  repositories the App is installed on with a first config for each one
+  without, sends a test notification, and runs every `doctor` check. What
+  it saves holds from the next pass; under launchd, its **Restart** makes a
+  setting changed by hand take effect.
 
 ## Users and directories
 

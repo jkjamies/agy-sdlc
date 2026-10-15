@@ -244,7 +244,7 @@ func get(t *testing.T, url, host string) (int, string) {
 func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	e, o, q, _ := pageEnv(t)
 	status := &passStatus{p: page.Passes{Every: time.Minute}}
-	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil)
+	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	}
 	// A restart makes a new key: a link another user was sent, while the
 	// port was theirs to take, opens nothing once serve is back.
-	stop, err = e.startPage(strings.TrimPrefix(base, "http://"), o, q, status, make(chan func() bool, 1), nil)
+	stop, err = e.startPage(strings.TrimPrefix(base, "http://"), o, q, status, make(chan func() bool, 1), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	// Anything but a loopback address and a port is refused, and so is port
 	// 80, which browsers leave out of the address the page checks.
 	for _, addr := range []string{"0.0.0.0:0", ":8249", "localhost:8249", "192.168.1.2:8249", "127.0.0.1", "127.0.0.1:80", "127.0.0.1:http"} {
-		if _, err := e.startPage(addr, o, q, status, nil, nil); err == nil {
+		if _, err := e.startPage(addr, o, q, status, nil, nil, nil); err == nil {
 			t.Errorf("the page listened on %q", addr)
 		}
 	}
@@ -394,7 +394,7 @@ func TestStartRunsServeUnderLaunchdAndOpensThePage(t *testing.T) {
 		if argv[1] == "bootstrap" {
 			// The job, as launchd would start it: the page comes up.
 			var err error
-			stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1), nil)
+			stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1), nil, nil)
 			return nil, err
 		}
 		if argv[1] == "bootout" && stopJob == nil {
@@ -584,7 +584,7 @@ func TestThePageCommandOpensOnlyServesOwnPage(t *testing.T) {
 	if code, err := pageCmd(flags); code == 0 || err == nil || !strings.Contains(err.Error(), "without its page") {
 		t.Fatalf("page with an orchestrator but no page = %d, %v", code, err)
 	}
-	stop, err := e.startPage("127.0.0.1:0", o, q, &passStatus{}, nil, nil)
+	stop, err := e.startPage("127.0.0.1:0", o, q, &passStatus{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
