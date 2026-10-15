@@ -204,6 +204,10 @@ func (e *env) configGuard(shared bool) error {
 		return fmt.Errorf("the checks run code the agent wrote as this user, and %v, so that code could rewrite the repo configs the worker trusts. "+
 			"Give --config a folder another user owns and this one can only read, as Machine setup's /Users/Shared/agy-sdlc-repos is, or pass --shared-user on a single-user machine", err)
 	}
+	// Read the configs from here on through the folder judged, never
+	// through a link on the way to it, which this user might own and could
+	// point elsewhere once the judging is done.
+	e.configDir = dir
 	return nil
 }
 

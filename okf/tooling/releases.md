@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/blob/main/.github/workflows/relea
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:29:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:51:00Z }
 ---
 
 # Releases
@@ -36,9 +36,11 @@ git push origin v0.1.0
    `-trimpath`, symbols stripped, and the tag stamped in as their version,
    so `version` names it ([CLI](/modules/cli.md));
 4. **packs each Mac's pair** as `agy-sdlc_<tag>_darwin_<arch>.tar.gz`, with
-   `arch` `arm64` or `amd64`, and writes `SHA256SUMS` for them;
+   `arch` `arm64` or `amd64`, copies the shipped KodalityWasm config as
+   `example-repo.json`, so an install needs no checkout for a first repo
+   config, and writes `SHA256SUMS` for them all;
 5. **creates the release** on this repository with `gh`, attaching the
-   tarballs, `SHA256SUMS` and `scripts/install.sh`.
+   tarballs, `SHA256SUMS`, `example-repo.json` and `scripts/install.sh`.
 
 ## How it is locked down
 

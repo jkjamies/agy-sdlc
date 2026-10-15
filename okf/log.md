@@ -2,6 +2,14 @@
 
 ## 2026-10-15
 
+* **Update**: [releases](/tooling/releases.md) and
+  [Running it](/tooling/operations.md): every release carries an example
+  repo config, `example-repo.json`, so an install needs no checkout for
+  its first config, and moving from a source build copies each config the
+  sources name, the shipped example too if it is in use. A separate
+  worker's repo configs are read through the folder its guard judged,
+  never through a link it could point elsewhere afterwards. Found by the
+  CodeRabbit CLI review.
 * **Update**: [Running it](/tooling/operations.md), [doctor](/modules/doctor.md)
   and [launchd](/modules/launchd.md): moving from a source build to an
   installed one. The runbook lists what a checkout's setup left and what to

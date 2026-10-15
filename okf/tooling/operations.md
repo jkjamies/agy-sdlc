@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:51:00Z }
 ---
 
 # Running it
@@ -88,8 +88,10 @@ GitHub login before you run `init`.
    }
    ```
 
-   `config/repos/kodalitywasm.json` in this repository is a full example,
-   and once the page is up, its **Setup** shows a starter for each
+   A full example, KodalityWasm's, comes with every release as
+   `example-repo.json`: `gh release download --repo jkjamies/agy-sdlc
+   --pattern example-repo.json`. Once the page is up, its **Setup** shows a
+   starter for each
    repository the App is installed on. Then `init --repo NAME`, once per
    repo, writes the orchestrator config, naming the repos whose GitHub
    issues are tickets.
@@ -141,7 +143,7 @@ The same steps, with what a company machine changes, in order:
    config there could be committed and pushed with the company's repo
    names and commands in it.
    - Begin each from the starter config the page's **Setup** shows for a
-     repository with none, or from `config/repos/kodalitywasm.json`. Then
+     repository with none, or from a release's `example-repo.json`. Then
      make its setup and checks what the repo's CI runs.
 6. **Jira Cloud:** an API token with scopes, and the site's cloud ID, as
    [Machine setup](/tooling/machine-setup.md) says. The page's Jira form
@@ -318,7 +320,7 @@ that setup left behind, and what to do with each part:
 | What you did | What it left | What to do |
 |---|---|---|
 | `go build -o bin/ ./cmd/...` | the binaries in the checkout's `bin/` | remove them once the job runs the installed ones, and take `bin/` off your `PATH` if you added it |
-| repo configs in the checkout's `config/repos/` | your configs beside the shipped example | move yours into `~/.agy-sdlc/repos`, the default now |
+| repo configs in the checkout's `config/repos/` | the configs your sources name, the shipped `kodalitywasm.json` perhaps among them | copy each config your sources name into `~/.agy-sdlc/repos`, the default now |
 | `mkdir ~/.agy-sdlc/repos`, `chmod 700` | the folder the installed tool reads by default | keep it |
 | `init`, `login` | the App and orchestrator configs, the folders and your login in `~/.agy-sdlc` | keep them: the installed tool reads the same files, so neither needs running again |
 | `doctor` | nothing | nothing |
@@ -331,7 +333,7 @@ In this order, from the checkout:
 gh release download --repo jkjamies/agy-sdlc --pattern install.sh
 sh install.sh                      # installs into ~/.local/bin
 mkdir -p ~/.agy-sdlc/repos && chmod 700 ~/.agy-sdlc/repos
-mv config/repos/YOUR_REPO.json ~/.agy-sdlc/repos/   # each config of your own; leave kodalitywasm.json
+cp config/repos/NAME.json ~/.agy-sdlc/repos/   # each config your sources name, kodalitywasm.json too if you use it
 agy-orchestrator doctor            # from ~/.local/bin, which must be on your PATH
 agy-orchestrator start --shared-user
 rm -r bin                          # once start has switched the job

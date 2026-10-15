@@ -149,6 +149,33 @@ func TestAWorkerOfItsOwnRefusesRepoConfigsItCouldChange(t *testing.T) {
 	}
 }
 
+func TestTheConfigsAreReadThroughTheFolderJudged(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can change anything")
+	}
+	if _, err := os.Stat("/usr/share"); err != nil {
+		t.Skip("no /usr/share to stand for a folder another user owns")
+	}
+	real, err := filepath.EvalSymlinks("/usr/share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A link this user owns, to a folder it can't change: judged by where
+	// it leads, and then read there, so pointing the link elsewhere later
+	// changes nothing.
+	link := filepath.Join(t.TempDir(), "configs")
+	if err := os.Symlink("/usr/share", link); err != nil {
+		t.Fatal(err)
+	}
+	e := &env{configDir: link}
+	if err := e.configGuard(false); err != nil {
+		t.Fatalf("configGuard() = %v", err)
+	}
+	if e.configDir != real {
+		t.Fatalf("configDir = %s after the guard; want the folder it judged, %s", e.configDir, real)
+	}
+}
+
 func TestTheConfigsMustBeAnotherUsersAndClosedAllTheWayUp(t *testing.T) {
 	const me, owner, root = 501, 502, 0
 	// A layout like Machine setup's: the owner's folder in /Users/Shared,

@@ -55,8 +55,10 @@ jobs:
             done
             tar -C "$out" -czf "dist/agy-sdlc_${TAG}_darwin_${arch}.tar.gz" agy-orchestrator agy-worker
           done
+          # An example repo config, so an install needs no checkout for one.
+          cp config/repos/kodalitywasm.json dist/example-repo.json
           cd dist
-          sha256sum agy-sdlc_*.tar.gz > SHA256SUMS
+          sha256sum agy-sdlc_*.tar.gz example-repo.json > SHA256SUMS
           cat SHA256SUMS
       - name: release
         env:
@@ -65,4 +67,4 @@ jobs:
         run: >-
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG"
           --notes "Install with: sh install.sh $TAG. It downloads with gh, as you, and checks the download against SHA256SUMS."
-          dist/*.tar.gz dist/SHA256SUMS scripts/install.sh
+          dist/*.tar.gz dist/SHA256SUMS dist/example-repo.json scripts/install.sh

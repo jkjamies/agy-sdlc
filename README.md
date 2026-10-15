@@ -32,7 +32,8 @@ sh install.sh                                # installs both binaries into ~/.lo
 # or from this checkout: go build -o ~/.local/bin/ ./cmd/...
 
 agy-orchestrator init --client-id ID --owner LOGIN   # once: folders, ~/.agy-sdlc/repos among them, and the App config
-cp config/repos/kodalitywasm.json ~/.agy-sdlc/repos/ # a repo config per target repo
+gh release download --repo jkjamies/agy-sdlc --pattern example-repo.json --output ~/.agy-sdlc/repos/kodalitywasm.json
+                                             # a repo config per target repo: edit it to what the repo's CI runs
 agy-orchestrator init --repo kodalitywasm    # the repos whose issues are tickets
 agy-orchestrator login                       # once: log in to GitHub as yourself, through the App
 agy-orchestrator doctor                      # check everything, with how to fix what fails
