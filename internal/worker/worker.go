@@ -126,7 +126,8 @@ func (w Worker) Execute(ctx context.Context, t task.Task, cfg repoconfig.Config)
 }
 
 // sandbox is how a repo's setup and checks run in the Seatbelt sandbox,
-// kept from the owner's secrets, or nil where sandbox-exec isn't to be had.
+// where they can't read the owner's secrets themselves, or nil where
+// sandbox-exec isn't to be had.
 func (w Worker) sandbox() (func(argv []string) ([]string, error), error) {
 	if !seatbelt.Available() {
 		return nil, nil

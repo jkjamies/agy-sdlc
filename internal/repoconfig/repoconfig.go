@@ -64,8 +64,9 @@ type Config struct {
 	Reviewers []string `json:"reviewers,omitempty"`
 
 	// SandboxChecks runs setup and the checks inside macOS's Seatbelt
-	// sandbox, kept from the owner's secrets: they run code the agent
-	// wrote, as the worker's user, which on a single-user Mac is the owner.
+	// sandbox, where they can't read the owner's secrets themselves: they
+	// run code the agent wrote, as the worker's user, which on a
+	// single-user Mac is the owner.
 	// It is off unless set, since a build that needs what it denies, such as
 	// ~/.ssh or the keychain, fails under it. Where there is no Seatbelt, a
 	// run of a repo that sets it fails rather than run them bare.

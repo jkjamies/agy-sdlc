@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:00:00Z }
 ---
 
 # Security
@@ -268,9 +268,13 @@ finds is never printed or logged.
   reaches the orchestrator only through its socket, removes this
   ([Machine setup](/tooling/machine-setup.md)). Without a second user, a
   repo config's `sandbox_checks` narrows it: setup and the checks run in
-  macOS's Seatbelt sandbox, unable to read or write the login wherever it
-  is, the framework's secrets folder, `~/.ssh`, gh's config, agy's settings
-  or the keychains ([seatbelt](/modules/seatbelt.md)). It is off until a
+  macOS's Seatbelt sandbox, where they can't themselves read or write the
+  login wherever it is, the framework's secrets folder, `~/.ssh`, gh's
+  config, agy's settings or the keychains ([seatbelt](/modules/seatbelt.md)).
+  That stops code that reads the keys where they lie, but it is no wall:
+  the network, other programs and the rest of the home folder stay open, so
+  a check bent on it can leave a program that something outside the
+  sandbox runs later, and that program can read them. It is off until a
   repo's real build has been tried under it.
 - **The owner's name on the agent's work.** GitHub shows the agent's pull
   requests, comments and pushes as the owner's, with the App's badge. The

@@ -1,14 +1,20 @@
 // Package seatbelt runs a repo's setup and checks inside macOS's own
 // sandbox, Seatbelt, through sandbox-exec. They run code the agent wrote, as
 // the worker's user, which on a single-user Mac is the owner, so out of it
-// they could read the owner's credentials, or change what later runs rely
-// on. The profile here allows everything but what it denies: reading or
-// writing the owner's secrets, gh's config, ~/.ssh, agy's settings and the
-// keychains, and reaching the keychain's server.
+// they could read the owner's credentials. The profile here allows
+// everything but what it denies: any use of the owner's secrets, gh's
+// config, ~/.ssh, agy's settings and the keychains' files, and asking the
+// login keychain's server for anything.
 //
-// The profile only denies, on top of (allow default): no deny overlaps an
-// allow, so what it permits doesn't hang on the order Seatbelt weighs
-// rules in, which Apple doesn't document.
+// It keeps a check from reading those itself; it doesn't wall the check in.
+// With everything else allowed, the network, other programs, launchd and the
+// rest of the home folder stay open, so a check bent on it can still leave a
+// program for something outside the sandbox to run, or ask a running app to
+// run one, and that program can read them.
+//
+// The profile denies on top of (allow default): a rule that names a path
+// overrides the default, which is how Apple's own profiles are built, a
+// default with rules over it.
 package seatbelt
 
 import (
@@ -44,16 +50,20 @@ func Denied(home string, secrets ...string) []string {
 	return paths
 }
 
-// Profile is a Seatbelt profile that allows everything but reading or
-// writing the denied paths, and anything below them, and asking the
-// keychain's server for anything. Each path is denied as given and as it
-// resolves on disk, since Seatbelt matches what a path resolves to: a
-// temporary folder's /var is /private/var. A path it can't write into a
-// profile, such as one with a control character, is an error rather than a
-// rule left out.
+// Profile is a Seatbelt profile that allows everything but any use of the
+// denied paths, and anything below them: reading, writing, linking or
+// cloning them, every file operation there is. Nor may anything ask the
+// login keychain's server for anything.
+//
+// Each path is denied under every name it has: as given; as it resolves on
+// disk, since Seatbelt matches what a path resolves to, and a temporary
+// folder's /var is /private/var; and on the data volume, where APFS's
+// firmlinks put /Users and the rest of what the owner writes, with no link
+// for a resolver to follow. A path it can't write into a profile, such as one
+// with a control character, is an error rather than a rule left out.
 func Profile(denied []string) (string, error) {
 	var b strings.Builder
-	b.WriteString("(version 1)\n(allow default)\n(deny file-read* file-write*\n")
+	b.WriteString("(version 1)\n(allow default)\n(deny file*\n")
 	seen := map[string]bool{}
 	for _, p := range denied {
 		abs, err := filepath.Abs(p)
@@ -64,7 +74,7 @@ func Profile(denied []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for _, q := range []string{abs, real} {
+		for _, q := range []string{abs, real, onData(real), offData(real)} {
 			if seen[q] {
 				continue
 			}
@@ -76,8 +86,31 @@ func Profile(denied []string) (string, error) {
 			fmt.Fprintf(&b, "    (subpath %s)\n", s)
 		}
 	}
+	// The server that reads the login keychain for a program that asks;
+	// denying its files alone would leave it to read them. Other keychain
+	// services, such as the data protection keychain's, are left alone.
 	b.WriteString(")\n(deny mach-lookup (global-name \"com.apple.SecurityServer\"))\n")
 	return b.String(), nil
+}
+
+// dataVolume is where APFS keeps what the owner writes, firmlinked into the
+// root: /Users is /System/Volumes/Data/Users, and so on.
+const dataVolume = "/System/Volumes/Data"
+
+// onData is p as the data volume spells it.
+func onData(p string) string {
+	if p == dataVolume || strings.HasPrefix(p, dataVolume+"/") {
+		return p
+	}
+	return dataVolume + p
+}
+
+// offData is p as the root spells it, when the data volume spells it.
+func offData(p string) string {
+	if rest, ok := strings.CutPrefix(p, dataVolume+"/"); ok {
+		return "/" + rest
+	}
+	return p
 }
 
 // Command is argv run under profile.

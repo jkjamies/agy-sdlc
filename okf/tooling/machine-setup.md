@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:00:00Z }
 ---
 
 # Machine setup
@@ -272,11 +272,13 @@ agy-orchestrator serve --shared-user
   them.
 
 **Sandboxing the checks, on one user.** A repo config's `"sandbox_checks":
-true` runs its setup and checks in macOS's Seatbelt sandbox, unable to read
-or write the owner's login, the framework's secrets folder, `~/.ssh`, gh's
-config, agy's settings in `~/.gemini` or the keychains
-([seatbelt](/modules/seatbelt.md)). It is off by default. To turn it on for
-a repo:
+true` runs its setup and checks in macOS's Seatbelt sandbox, where they
+can't themselves read or write the owner's login, the framework's secrets
+folder, `~/.ssh`, gh's config, agy's settings in `~/.gemini` or the
+keychains ([seatbelt](/modules/seatbelt.md)). It stops code that reads the
+keys where they lie, not a check bent on leaving a program for something
+outside the sandbox to run; only a second user stops that. It is off by
+default. To turn it on for a repo:
 1. Run the gate on the Mac, `go test ./...`. Its macOS-only test runs
    `sandbox-exec` with the profile, and fails if Seatbelt doesn't deny what
    the profile names.

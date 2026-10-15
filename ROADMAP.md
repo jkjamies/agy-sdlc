@@ -47,13 +47,14 @@ updates this file.
   The CodeRabbit CLI review is still to run, on the owner's Mac.
 - **Sandboxing the repo's checks on a single-user Mac:** #20.
   - A repo config's `sandbox_checks` runs its setup and checks under
-    `sandbox-exec`, denied, in read and write:
+    `sandbox-exec`, denied any use of:
     - the owner's login, wherever it is, and the framework's secrets
       folder;
     - `~/.ssh`, gh's config and agy's settings;
-    - the keychains, and the keychain's server.
-  - The profile only denies, on top of `(allow default)`, so it means the
-    same under any order Seatbelt weighs rules in.
+    - the keychains' files, and the login keychain's server.
+  - The profile denies on top of `(allow default)`. That stops a check
+    reading the keys itself, not one bent on leaving a program for
+    something outside the sandbox to run; only a second user stops that.
   - Where there is no Seatbelt, a run of such a repo fails rather than run
     them bare.
 

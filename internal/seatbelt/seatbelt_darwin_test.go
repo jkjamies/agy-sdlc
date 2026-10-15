@@ -59,6 +59,27 @@ func TestTheProfileDeniesWhatItNamesOnAMac(t *testing.T) {
 	if out, err := run("echo planted > '" + filepath.Join(home, ".ssh", "authorized_keys") + "'"); err == nil {
 		t.Errorf("wrote into ~/.ssh under the sandbox: %q", out)
 	}
+	key := denied[0]
+	// A hard link or a clone made from inside would be another name for
+	// the key, outside what the profile names.
+	if out, err := run("ln '" + key + "' '" + filepath.Join(work, "linked") + "'"); err == nil {
+		t.Errorf("linked the key out of ~/.ssh under the sandbox: %q", out)
+	}
+	if out, err := run("cp -c '" + key + "' '" + filepath.Join(work, "cloned") + "'"); err == nil {
+		t.Errorf("cloned the key out of ~/.ssh under the sandbox: %q", out)
+	}
+	// The same file by the data volume's name, through APFS's firmlinks.
+	real, err := filepath.EvalSymlinks(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onData := "/System/Volumes/Data" + real; fileExists(onData) {
+		if out, err := run("cat '" + onData + "'"); err == nil {
+			t.Errorf("read %s under the sandbox: %q", onData, out)
+		}
+	} else {
+		t.Logf("no data volume spelling of %s to try", real)
+	}
 	if out, err := run("cat '" + notes + "'"); err != nil || out != "fine" {
 		t.Errorf("reading the rest of home = %q, %v; it must stay readable", out, err)
 	}
@@ -66,4 +87,9 @@ func TestTheProfileDeniesWhatItNamesOnAMac(t *testing.T) {
 	if out, err := run("echo built > '" + built + "' && cat '" + built + "'"); err != nil || strings.TrimSpace(out) != "built" {
 		t.Errorf("writing in the checkout = %q, %v; it must stay writable", out, err)
 	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

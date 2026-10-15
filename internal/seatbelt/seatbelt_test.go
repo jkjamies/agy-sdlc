@@ -49,8 +49,10 @@ func TestTheProfileOnlyDenies(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`(subpath "` + filepath.Join(link, "secret") + `")`,     // as given
-		`(subpath "` + filepath.Join(resolved, "secret") + `")`, // as it resolves, though it doesn't exist yet
+		"(deny file*\n", // every file operation, linking and cloning too
+		`(subpath "` + filepath.Join(link, "secret") + `")`,                         // as given
+		`(subpath "` + filepath.Join(resolved, "secret") + `")`,                     // as it resolves, though it doesn't exist yet
+		`(subpath "/System/Volumes/Data` + filepath.Join(resolved, "secret") + `")`, // as the data volume spells it
 		`(subpath "/odd/\"quoted\"\\path")`,
 		`(deny mach-lookup (global-name "com.apple.SecurityServer"))`,
 	} {
@@ -60,6 +62,26 @@ func TestTheProfileOnlyDenies(t *testing.T) {
 	}
 	if _, err := Profile([]string{"/odd\npath"}); err == nil {
 		t.Error("a path with a line break was written into the profile")
+	}
+}
+
+func TestEachPathIsDeniedOnBothSidesOfTheFirmlinks(t *testing.T) {
+	for _, tc := range []struct{ given, other string }{
+		{"/Users/me/.ssh", "/System/Volumes/Data/Users/me/.ssh"},
+		{"/System/Volumes/Data/Users/me/.ssh", "/Users/me/.ssh"},
+	} {
+		profile, err := Profile([]string{tc.given})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{tc.given, tc.other} {
+			if !strings.Contains(profile, `(subpath "`+want+`")`) {
+				t.Errorf("Profile(%s) = %q; want %s denied too", tc.given, profile, want)
+			}
+		}
+		if n := strings.Count(profile, "(subpath"); n != 2 {
+			t.Errorf("Profile(%s) = %q; want each name once, %d rules", tc.given, profile, n)
+		}
 	}
 }
 
