@@ -11,6 +11,9 @@ import (
 // field must be set, but Restart, which is nil where nothing would start
 // the orchestrator again.
 type Setup struct {
+	// Wait is how long the slowest action may take, doctor's checks, which
+	// the page allows past the server's limit on writing an answer.
+	Wait time.Duration
 	// State is how setup stands, from files alone: no network.
 	State func() SetupState
 	// StartLogin starts a GitHub login through the device flow, in place of
@@ -46,11 +49,12 @@ type SetupState struct {
 
 // GitHubState is the owner's login.
 type GitHubState struct {
-	Login   string // whose it is; empty when there is none
-	Owner   string // whom the App config names as the owner
-	Renews  time.Time
-	Lasts   time.Time
-	Problem string
+	Login    string // whose it is; empty when there is none
+	Owner    string // whom the App config names as the owner
+	NotOwner bool   // the login is someone else's, without regard to case
+	Renews   time.Time
+	Lasts    time.Time
+	Problem  string
 }
 
 // JiraState is Jira's part of the orchestrator config.
@@ -113,10 +117,11 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 	post := r.Method == http.MethodPost
 	switch {
 	case rest == "setup" && get:
-		p.render(w, http.StatusOK, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State()})
+		p.render(w, http.StatusOK, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State(), "Said": said(r)})
 	case rest == "setup/login" && get:
 		p.render(w, http.StatusOK, "login", map[string]any{"Key": p.Key, "Now": p.now(), "L": s.Login()})
 	case rest == "setup/repos" && get:
+		p.longer(w)
 		repos, err := s.Installed(r.Context())
 		data := map[string]any{"Key": p.Key, "Repos": repos}
 		if err != nil {
@@ -134,6 +139,15 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 	return true
 }
 
+// longer gives an answer that asks the network, which can be slow just
+// when setup is needed, the time Setup.Wait allows, past the server's own
+// limit on writing.
+func (p *Page) longer(w http.ResponseWriter) {
+	if p.Setup.Wait > 0 {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(p.Setup.Wait))
+	}
+}
+
 func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string) {
 	if !p.fromPage(r) {
 		http.Error(w, "an action must come from the page itself", http.StatusForbidden)
@@ -149,17 +163,32 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 	var err error
 	switch action {
 	case "login":
+		p.longer(w)
 		if err = s.StartLogin(r.Context()); err == nil {
 			http.Redirect(w, r, "/"+p.Key+"/setup/login", http.StatusSeeOther)
 			return
 		}
 	case "jira":
-		said, err = s.Jira(r.Context(), JiraForm{Site: f.Get("site"), Email: f.Get("email"), Token: f.Get("token"), Projects: f.Get("projects")}, f.Get("do") == "save")
+		form := JiraForm{Site: f.Get("site"), Email: f.Get("email"), Token: f.Get("token"), Projects: f.Get("projects")}
+		save := f.Get("do") == "save"
+		said, err = s.Jira(r.Context(), form, save)
+		if err != nil || !save {
+			// A test, or a refusal, keeps what was typed, but the token.
+			st := s.State()
+			st.Jira.Site, st.Jira.Email, st.Jira.Projects = form.Site, form.Email, form.Projects
+			code := http.StatusOK
+			if err != nil {
+				said, code = err.Error(), http.StatusConflict
+			}
+			p.render(w, code, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": said, "Bad": err != nil})
+			return
+		}
 	case "tickets":
 		said, err = s.Tickets(f.Get("repo"), f.Get("on") == "1")
 	case "notify":
 		said, err = s.Notify(r.Context())
 	case "doctor":
+		p.longer(w)
 		p.render(w, http.StatusOK, "doctor", map[string]any{"Key": p.Key, "Checks": s.Doctor(r.Context())})
 		return
 	case "restart":
@@ -167,24 +196,19 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			http.Error(w, "nothing here would start the orchestrator again; run agy-orchestrator start", http.StatusConflict)
 			return
 		}
-		said, err = s.Restart()
+		if said, err = s.Restart(); err == nil {
+			// The page goes with the orchestrator, and comes back at a new
+			// link, so this answer leads nowhere.
+			p.render(w, http.StatusOK, "result", map[string]any{"Key": p.Key, "Said": said, "OK": true, "Final": true})
+			return
+		}
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	code := http.StatusOK
 	if err != nil {
-		said, code = err.Error(), http.StatusConflict
+		p.render(w, http.StatusConflict, "result", map[string]any{"Key": p.Key, "Said": err.Error(), "OK": false, "Back": "setup"})
+		return
 	}
-	p.render(w, code, "result", map[string]any{"Key": p.Key, "Said": said, "OK": err == nil, "Back": "setup"})
-}
-
-// Failing reports whether any check failed.
-func Failing(checks []Check) bool {
-	for _, c := range checks {
-		if c.Status == "fail" {
-			return true
-		}
-	}
-	return false
+	p.done(w, r, "setup", said)
 }

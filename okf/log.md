@@ -6,10 +6,14 @@
   the device flow, Jira tested before it is saved, which repos' issues are
   tickets, the App's repositories with a first config for each one without,
   a test notification, every `doctor` check, and a restart under launchd so
-  what is saved takes effect. Saving keeps every other setting and refuses
-  a config `serve` wouldn't take. Also [launchd](/modules/launchd.md), for
-  the restart, [orchestrate](/workflows/orchestrate.md),
-  [Machine setup](/tooling/machine-setup.md) and
+  a setting changed by hand takes effect. Saving keeps every other setting,
+  one save at a time, and refuses a config `serve` wouldn't take; the saved
+  Jira token goes to its own site alone, and a login that isn't the
+  owner's is refused. Also [launchd](/modules/launchd.md), for the restart,
+  [githubauth](/modules/githubauth.md), for a login saved under the renewal
+  lock, [orchestrate](/workflows/orchestrate.md), whose ticket sources are
+  now read from the config on every pass, so what the page saves holds
+  from the next one, [Machine setup](/tooling/machine-setup.md) and
   [Security](/standards/security.md). *Why:* the owner asked for setup on
   the page, not in files.
 * **Creation**: [page](/modules/page.md), the orchestrator's page on this

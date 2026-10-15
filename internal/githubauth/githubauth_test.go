@@ -297,6 +297,32 @@ func TestTwoRenewalsAtOnceSpendTheRefreshTokenOnce(t *testing.T) {
 	}
 }
 
+func TestANewLoginWaitsForARenewalUnderWay(t *testing.T) {
+	f := &fakeGitHub{}
+	c := &clock{start}
+	s, _ := source(t, f, c, start.Add(time.Minute))
+	// A renewal holds the lock; a login saved meanwhile waits for it, then
+	// lands, rather than be written over by the renewal.
+	release, err := s.lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan error, 1)
+	go func() { saved <- s.Replace(context.Background(), Tokens{Login: "jkjamies", Access: "ghu_new"}) }()
+	select {
+	case err := <-saved:
+		t.Fatalf("a new login was saved under a renewal: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Store.Load(); err != nil || got.Access != "ghu_new" {
+		t.Fatalf("the login after the renewal = %v, %v", got, err)
+	}
+}
+
 func TestAnExpiredRefreshTokenMeansLogInAgain(t *testing.T) {
 	f := &fakeGitHub{}
 	c := &clock{start.Add(200 * 24 * time.Hour)}

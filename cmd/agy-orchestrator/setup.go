@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -47,10 +48,14 @@ type setup struct {
 	logins int                // how many were started, so a replaced one can't report
 }
 
+// setupWait bounds the slowest setup action, every doctor check, with room
+// to answer.
+const setupWait = doctorPageWait + 30*time.Second
+
 // page is what the setup page calls.
 func (s *setup) page() *page.Setup {
 	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, Tickets: s.Tickets,
-		Installed: s.Installed, Notify: s.Notify, Doctor: s.Doctor}
+		Installed: s.Installed, Notify: s.Notify, Doctor: s.Doctor, Wait: setupWait}
 	if s.restart != nil {
 		p.Restart = s.Restart
 	}
@@ -72,6 +77,7 @@ func (s *setup) State() page.SetupState {
 			st.GitHub.Problem = err.Error()
 		default:
 			st.GitHub.Login, st.GitHub.Renews, st.GitHub.Lasts = t.Login, t.AccessExpires, t.RefreshExpires
+			st.GitHub.NotOwner = !strings.EqualFold(t.Login, ac.Owner)
 		}
 	}
 	c, err := loadConfig(s.e.orchPath)
@@ -86,6 +92,14 @@ func (s *setup) State() page.SetupState {
 	if err != nil {
 		st.Problem = strings.TrimSpace(st.Problem + " " + err.Error())
 	}
+	// A repo whose issues are tickets, but whose config is gone, is listed
+	// too, so its issues can be stopped.
+	for _, g := range c.GitHub {
+		if !slices.Contains(names, g.Repo) {
+			names = append(names, g.Repo)
+		}
+	}
+	sort.Strings(names)
 	for _, name := range names {
 		r := page.RepoState{Name: name, Tickets: slices.ContainsFunc(c.GitHub, func(g githubRepo) bool { return g.Repo == name })}
 		if j := c.Jira; j != nil {
@@ -110,7 +124,8 @@ func (s *setup) State() page.SetupState {
 	return st
 }
 
-// repoNames are the repo configs in the config directory.
+// repoNames are the repo configs in the config directory: its JSON files,
+// or links to them.
 func (s *setup) repoNames() ([]string, error) {
 	entries, err := os.ReadDir(s.e.configDir)
 	if err != nil {
@@ -118,7 +133,11 @@ func (s *setup) repoNames() ([]string, error) {
 	}
 	var names []string
 	for _, e := range entries {
-		if name, ok := strings.CutSuffix(e.Name(), ".json"); ok && e.Type().IsRegular() && !strings.HasPrefix(name, ".") {
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(s.e.configDir, e.Name())); err == nil && info.Mode().IsRegular() {
 			names = append(names, name)
 		}
 	}
@@ -138,10 +157,16 @@ func projectLines(projects map[string]string) string {
 const loginWait = 30 * time.Second
 
 // StartLogin starts a GitHub login through the device flow, as login does,
-// in place of one already started. The login is saved where login saves
-// it, once the owner enters the code on GitHub.
+// in place of one already started. Once the owner enters the code on
+// GitHub, the login is saved where login saves it, under the renewal lock,
+// if it is the owner's: anyone else's would stop the orchestrator, which
+// acts only as the owner, and is refused with the owner's kept.
 func (s *setup) StartLogin(ctx context.Context) error {
 	a, configured, err := app.LoginApp(s.e.appPath)
+	if err != nil {
+		return err
+	}
+	ac, err := s.e.appConfig()
 	if err != nil {
 		return err
 	}
@@ -164,8 +189,11 @@ func (s *setup) StartLogin(ctx context.Context) error {
 	go func() {
 		defer stopFlow()
 		t, err := a.Wait(flow, code)
+		if err == nil && !strings.EqualFold(t.Login, ac.Owner) {
+			err = fmt.Errorf("that was %s's login, and the orchestrator acts only as the App config's owner, %s, so it wasn't saved; the login there is as it was", t.Login, ac.Owner)
+		}
 		if err == nil {
-			err = githubauth.Store{Path: s.e.loginFile(configured)}.Save(t)
+			err = githubauth.Source{App: a, Store: githubauth.Store{Path: s.e.loginFile(configured)}}.Replace(flow, t)
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -201,14 +229,16 @@ var (
 const defaultJiraToken = "~/.agy-sdlc/secrets/jira-token"
 
 // Jira tests the details on Jira, as doctor does, and when save is set and
-// Jira takes them, saves them: the token to its file, readable by its
-// owner alone, and the rest to the orchestrator config.
+// Jira takes them, saves them: the rest to the orchestrator config, and the
+// token to its file, readable by its owner alone, only once the config is
+// known good. A token left blank keeps the one saved, but only for the
+// site and email it was saved for: it goes nowhere else.
 func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, error) {
-	site := strings.TrimRight(strings.TrimSpace(f.Site), "/")
-	u, err := url.Parse(site)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.User != nil || u.RawQuery != "" {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(f.Site), "/"))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.Path != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("the site must be https and a host alone, such as https://yourcompany.atlassian.net")
 	}
+	site := "https://" + strings.ToLower(u.Host)
 	email := strings.TrimSpace(f.Email)
 	if !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n:") {
 		return "", errors.New("the email must be the one your Atlassian account signs in with")
@@ -233,11 +263,20 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 		return "", errors.New("name at least one project, such as KW=kodalitywasm: only its tickets are taken")
 	}
 	tokenFile := defaultJiraToken
-	if c, err := loadConfig(s.e.orchPath); err == nil && c.Jira != nil && c.Jira.TokenFile != "" {
-		tokenFile = c.Jira.TokenFile
+	var saved *jiraConfig
+	if c, err := loadConfig(s.e.orchPath); err == nil && c.Jira != nil {
+		saved = c.Jira
+		if saved.TokenFile != "" {
+			tokenFile = saved.TokenFile
+		}
 	}
 	token := strings.TrimSpace(f.Token)
 	if token == "" {
+		// The saved token is for the saved site and email alone: the page's
+		// link mustn't be a way to send it elsewhere.
+		if saved == nil || !strings.EqualFold(saved.BaseURL, site) || !strings.EqualFold(saved.Email, email) {
+			return "", errors.New("enter the API token: the one saved, if any, goes to the site and email it was saved for, and no other")
+		}
 		if token, err = readSecret(app.ExpandHome(tokenFile)); err != nil {
 			return "", fmt.Errorf("enter the API token: there is none to keep (%v)", err)
 		}
@@ -252,30 +291,43 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	if !save {
 		return "Jira answers as " + who + ". Nothing is saved until you save.", nil
 	}
-	if strings.TrimSpace(f.Token) != "" {
+	jc := jiraConfig{BaseURL: site, Email: email, TokenFile: tokenFile, Projects: projects}
+	writeToken := func() error {
+		if strings.TrimSpace(f.Token) == "" {
+			return nil
+		}
 		path := app.ExpandHome(tokenFile)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return "", err
+			return err
 		}
-		if err := writePrivate(path, token+"\n"); err != nil {
-			return "", fmt.Errorf("Jira answers as %s, but its token couldn't be saved: %w", who, err)
-		}
+		return writePrivate(path, token+"\n")
 	}
 	err = s.e.editConfig(func(m map[string]json.RawMessage) error {
-		b, err := json.Marshal(jiraConfig{BaseURL: site, Email: email, TokenFile: tokenFile, Projects: projects})
+		b, err := json.Marshal(jc)
 		m["jira"] = b
 		return err
-	})
+	}, writeToken)
 	if err != nil {
-		return "", fmt.Errorf("Jira answers as %s, but the config couldn't be saved: %w", who, err)
+		return "", fmt.Errorf("Jira answers as %s, but nothing was saved: %w", who, err)
 	}
-	return "Jira answers as " + who + ". Saved: it takes effect when the orchestrator starts again.", nil
+	return "Jira answers as " + who + ". Saved: the next pass uses it.", nil
 }
 
-// Tickets takes repo's GitHub issues as tickets, or stops.
+// Tickets takes repo's GitHub issues as tickets, or stops. Taking them
+// needs a config whose repository is on GitHub; stopping needs only the
+// name, so a repo whose config is gone can be stopped too.
 func (s *setup) Tickets(repo string, on bool) (string, error) {
-	if _, err := repoconfig.Load(s.e.configDir, repo); err != nil {
-		return "", err
+	if !repoconfig.ValidName(repo) {
+		return "", fmt.Errorf("%q can't name a repo config", repo)
+	}
+	if on {
+		cfg, err := repoconfig.Load(s.e.configDir, repo)
+		if err != nil {
+			return "", err
+		}
+		if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
+			return "", fmt.Errorf("%s's issues can't be tickets: %w", repo, err)
+		}
 	}
 	err := s.e.editConfig(func(m map[string]json.RawMessage) error {
 		var list []githubRepo
@@ -295,42 +347,60 @@ func (s *setup) Tickets(repo string, on bool) (string, error) {
 		b, err := json.Marshal(list)
 		m["github"] = b
 		return err
-	})
+	}, nil)
 	if err != nil {
 		return "", err
 	}
 	if on {
-		return repo + "'s issues are tickets once the orchestrator starts again.", nil
+		return repo + "'s issues are tickets from the next pass.", nil
 	}
-	return repo + "'s issues stop being tickets once the orchestrator starts again.", nil
+	return repo + "'s issues stop being tickets from the next pass.", nil
 }
 
+// edits keeps the page's changes to the orchestrator config one at a time:
+// two tabs saving at once would otherwise each write over the other's.
+var edits sync.Mutex
+
 // editConfig changes the orchestrator config through change, on its JSON
-// as it is, so every other key keeps its value. A result serve wouldn't
-// take is refused, and the file left as it was.
-func (e *env) editConfig(change func(map[string]json.RawMessage) error) error {
-	b, err := os.ReadFile(e.orchPath)
+// as it is, so every other key keeps its value, and writes it in place: a
+// link to it stays a link. A result serve wouldn't take is refused, and
+// the file left as it was. before runs once the result is known good and
+// before it is written, and its failure stops the write too.
+func (e *env) editConfig(change func(map[string]json.RawMessage) error, before func() error) error {
+	edits.Lock()
+	defer edits.Unlock()
+	path := e.orchPath
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	m := map[string]json.RawMessage{}
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(b, &m); err != nil {
 		return fmt.Errorf("%s: %w", e.orchPath, err)
+	}
+	if m == nil {
+		m = map[string]json.RawMessage{}
 	}
 	if err := change(m); err != nil {
 		return err
 	}
-	out, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(m); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(e.orchPath), ".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	_, werr := f.Write(append(out, '\n'))
+	_, werr := f.Write(out.Bytes())
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
@@ -341,13 +411,21 @@ func (e *env) editConfig(change func(map[string]json.RawMessage) error) error {
 		return werr
 	}
 	if _, err := loadConfig(tmp); err != nil {
-		return fmt.Errorf("not saved, since serve wouldn't take it: %w", err)
+		return fmt.Errorf("serve wouldn't take it: %s", strings.ReplaceAll(err.Error(), tmp, e.orchPath))
 	}
-	return os.Rename(tmp, e.orchPath)
+	if before != nil {
+		if err := before(); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp, path)
 }
 
 // installedWait bounds asking GitHub for the App's repositories.
 const installedWait = 30 * time.Second
+
+// maxPages bounds each listing GitHub pages: a hundred a page.
+const maxPages = 10
 
 // Installed lists the repositories the App is installed on that the owner
 // can reach, with the repo config that names each, or a first one.
@@ -363,25 +441,39 @@ func (s *setup) Installed(ctx context.Context) ([]page.Installed, error) {
 		return nil, fmt.Errorf("GitHub, as you: %w", err)
 	}
 	configured := map[string]string{}
+	taken := map[string]bool{}
 	names, _ := s.repoNames()
 	for _, name := range names {
+		taken[name] = true
 		if cfg, err := repoconfig.Load(s.e.configDir, name); err == nil {
 			if owner, repo, err := app.GitHubRepo(cfg.CloneURL); err == nil {
 				configured[strings.ToLower(owner+"/"+repo)] = name
 			}
 		}
 	}
-	var installs struct {
-		Installations []struct {
-			ID int64 `json:"id"`
-		} `json:"installations"`
-	}
-	if err := client.Do(ask, http.MethodGet, "/user/installations?per_page=100", nil, &installs); err != nil {
-		return nil, fmt.Errorf("the App's installations: %w", err)
-	}
 	var out []page.Installed
-	for _, in := range installs.Installations {
-		for n := 1; n <= 10; n++ {
+	defer func() {
+		sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].FullName) < strings.ToLower(out[j].FullName) })
+	}()
+	var ids []int64
+	for n := 1; n <= maxPages; n++ {
+		var installs struct {
+			Installations []struct {
+				ID int64 `json:"id"`
+			} `json:"installations"`
+		}
+		if err := client.Do(ask, http.MethodGet, fmt.Sprintf("/user/installations?per_page=100&page=%d", n), nil, &installs); err != nil {
+			return out, fmt.Errorf("the App's installations: %w", err)
+		}
+		for _, in := range installs.Installations {
+			ids = append(ids, in.ID)
+		}
+		if len(installs.Installations) < 100 {
+			break
+		}
+	}
+	for _, id := range ids {
+		for n := 1; n <= maxPages; n++ {
 			var repos struct {
 				Repositories []struct {
 					FullName      string `json:"full_name"`
@@ -390,7 +482,7 @@ func (s *setup) Installed(ctx context.Context) ([]page.Installed, error) {
 					Private       bool   `json:"private"`
 				} `json:"repositories"`
 			}
-			path := fmt.Sprintf("/user/installations/%d/repositories?per_page=100&page=%d", in.ID, n)
+			path := fmt.Sprintf("/user/installations/%d/repositories?per_page=100&page=%d", id, n)
 			if err := client.Do(ask, http.MethodGet, path, nil, &repos); err != nil {
 				return out, fmt.Errorf("the App's repositories: %w", err)
 			}
@@ -398,33 +490,64 @@ func (s *setup) Installed(ctx context.Context) ([]page.Installed, error) {
 				it := page.Installed{FullName: r.FullName, CloneURL: r.SSHURL, Base: r.DefaultBranch, Private: r.Private,
 					Config: configured[strings.ToLower(r.FullName)]}
 				if it.Config == "" {
-					it.Starter = starter(r.FullName, r.SSHURL, r.DefaultBranch)
+					it.Starter = starter(r.FullName, r.SSHURL, r.DefaultBranch, taken)
 				}
 				out = append(out, it)
 			}
 			if len(repos.Repositories) < 100 {
 				break
 			}
+			if n == maxPages {
+				return out, fmt.Errorf("an installation has more than %d repositories; the list stops there", maxPages*100)
+			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].FullName) < strings.ToLower(out[j].FullName) })
 	return out, nil
 }
 
-var configName = regexp.MustCompile(`[^a-z0-9._-]+`)
+var notName = regexp.MustCompile(`[^a-z0-9]+`)
+
+// configName is s as a repo config's name: lower case, a dash for each run
+// of anything else, and no longer than a name may be.
+func configName(s string) string {
+	n := strings.Trim(notName.ReplaceAllString(strings.ToLower(s), "-"), "-")
+	if len(n) > 64 {
+		n = strings.TrimRight(n[:64], "-")
+	}
+	return n
+}
 
 // starter is a first repo config for a repository: its name, where it is,
-// and a check to replace with what its CI runs.
-func starter(fullName, cloneURL, base string) string {
-	_, name, _ := strings.Cut(fullName, "/")
-	name = strings.Trim(configName.ReplaceAllString(strings.ToLower(name), "-"), "-.")
-	b, _ := json.MarshalIndent(map[string]any{
+// and a check to replace with what its CI runs. Its name is one a config
+// may have and no config has yet, taken first from the repository's name
+// and then from its owner's too; taken holds the names in use, and gets
+// this one.
+func starter(fullName, cloneURL, base string, taken map[string]bool) string {
+	owner, repo, _ := strings.Cut(fullName, "/")
+	name := ""
+	for _, try := range []string{configName(repo), configName(owner + "-" + repo)} {
+		if try != "" && !taken[try] {
+			name = try
+			break
+		}
+	}
+	for i := 2; name == ""; i++ {
+		if try := configName(fmt.Sprintf("%s-%d", strings.TrimSuffix(configName(repo), "-"), i)); try != "" && repoconfig.ValidName(try) && !taken[try] {
+			name = try
+		}
+	}
+	taken[name] = true
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{
 		"name": name, "clone_url": cloneURL, "base_branch": base,
 		"setup":               []any{},
 		"checks":              []any{map[string]any{"name": "test", "command": []string{"npm", "test"}}},
 		"blocking_severities": []string{"critical", "major"},
-	}, "", "  ")
-	return string(b)
+	})
+	return strings.TrimSpace(b.String())
 }
 
 // Notify sends a test notification, as the orchestrator sends its own.
@@ -452,8 +575,16 @@ func (s *setup) Doctor(ctx context.Context) []page.Check {
 	return out
 }
 
-// Restart stops serve for launchd to start again.
+// Restart stops serve for launchd to start again, once the configs it
+// starts from are known good: one that isn't would keep it from coming
+// back, and the page with it.
 func (s *setup) Restart() (string, error) {
+	if _, err := loadConfig(s.e.orchPath); err != nil {
+		return "", fmt.Errorf("not restarted, since it wouldn't start again: %w", err)
+	}
+	if _, err := s.e.appConfig(); err != nil {
+		return "", fmt.Errorf("not restarted, since it wouldn't start again: %w", err)
+	}
 	s.restart()
-	return "Restarting. launchd starts the orchestrator again within a minute, and this page comes back with it.", nil
+	return "Restarting. launchd starts the orchestrator again within a minute, and this page comes back with it, at a new link: agy-orchestrator page opens it.", nil
 }

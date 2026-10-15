@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/page"
+	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 )
 
 // setupEnv is sharedEnv with an App config whose GitHub is api, an
@@ -298,6 +300,9 @@ func TestTheAppsRepositoriesAreMatchedToTheirConfigs(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"repositories": []map[string]any{
 				{"full_name": "jkjamies/Other", "ssh_url": "git@github.com:jkjamies/Other.git", "default_branch": "main", "private": true},
 				{"full_name": "jkjamies/New.Thing", "ssh_url": "git@github.com:jkjamies/New.Thing.git", "default_branch": "trunk"},
+				// Another owner's repository named as a config already is.
+				{"full_name": "org-b/Other", "ssh_url": "git@github.com:org-b/Other.git", "default_branch": "main"},
+				{"full_name": "jkjamies/_.private", "ssh_url": "git@github.com:jkjamies/_.private.git", "default_branch": "main"},
 			}})
 		default:
 			http.NotFound(w, r)
@@ -310,15 +315,30 @@ func TestTheAppsRepositoriesAreMatchedToTheirConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repos) != 2 || repos[0].FullName != "jkjamies/New.Thing" || repos[1].Config != "other" || !repos[1].Private {
+	if len(repos) != 4 || repos[1].FullName != "jkjamies/New.Thing" || repos[2].Config != "other" || !repos[2].Private {
 		t.Fatalf("repos = %+v", repos)
 	}
-	var first map[string]any
-	if err := json.Unmarshal([]byte(repos[0].Starter), &first); err != nil {
-		t.Fatalf("the starter isn't JSON: %v\n%s", err, repos[0].Starter)
+	// Each starter is a config that loads as it is, named as no config is.
+	names := map[string]string{}
+	for _, r := range repos {
+		if r.Config != "" {
+			continue
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(r.Starter), &cfg); err != nil {
+			t.Fatalf("the starter isn't JSON: %v\n%s", err, r.Starter)
+		}
+		name := cfg["name"].(string)
+		names[r.FullName] = name
+		if err := os.WriteFile(filepath.Join(e.configDir, name+".json"), []byte(r.Starter), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repoconfig.Load(e.configDir, name); err != nil {
+			t.Errorf("%s's starter doesn't load: %v\n%s", r.FullName, err, r.Starter)
+		}
 	}
-	if first["name"] != "new.thing" || first["clone_url"] != "git@github.com:jkjamies/New.Thing.git" || first["base_branch"] != "trunk" {
-		t.Errorf("the starter = %v", first)
+	if names["jkjamies/New.Thing"] != "new-thing" || names["org-b/Other"] != "org-b-other" || names["jkjamies/_.private"] != "private" {
+		t.Errorf("starter names = %q", names)
 	}
 	// Someone else's login is no way to list the owner's.
 	saveLogin(t, e, "someone-else")
@@ -360,5 +380,246 @@ func TestDoctorAndRestartOnThePage(t *testing.T) {
 	s.restart = func() { restarted++ }
 	if _, err := s.page().Restart(); err != nil || restarted != 1 {
 		t.Fatalf("restart = %v, %d", err, restarted)
+	}
+}
+
+func TestTheSavedJiraTokenGoesToItsOwnSiteAlone(t *testing.T) {
+	e, s := setupEnv(t, "")
+	srv := jiraServer(t)
+	s.jiraHTTP = srv.Client()
+	ctx := context.Background()
+	if _, err := s.Jira(ctx, page.JiraForm{Site: srv.URL, Email: "me@acme.com", Token: "good-token", Projects: "KW=demo"}, true); err != nil {
+		t.Fatal(err)
+	}
+	// Another site, or another email, with the token left blank, gets
+	// nothing: not the saved token, nor a request.
+	var mu sync.Mutex
+	asked := 0
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked++
+		mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]string{"accountId": "m", "displayName": "Mallory"})
+	}))
+	t.Cleanup(other.Close)
+	s.jiraHTTP = other.Client()
+	for _, f := range []page.JiraForm{
+		{Site: other.URL, Email: "me@acme.com", Projects: "KW=demo"},
+		{Site: srv.URL, Email: "mallory@evil.example", Projects: "KW=demo"},
+	} {
+		if _, err := s.Jira(ctx, f, false); err == nil || !strings.Contains(err.Error(), "enter the API token") {
+			t.Errorf("Jira at %s for %s with the token blank = %v", f.Site, f.Email, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asked != 0 {
+		t.Fatalf("another site was asked %d times with the saved token", asked)
+	}
+	// The site is kept as https and its host alone, however typed.
+	s.jiraHTTP = srv.Client()
+	if _, err := s.Jira(ctx, page.JiraForm{Site: strings.Replace(srv.URL, "https", "HTTPS", 1) + "/", Email: "me@acme.com", Projects: "KW=demo"}, true); err != nil {
+		t.Fatalf("a site typed in capitals: %v", err)
+	}
+	if jira := readConfig(t, e)["jira"].(map[string]any); jira["base_url"] != srv.URL {
+		t.Errorf("the site was kept as %q", jira["base_url"])
+	}
+}
+
+func TestATokenIsWrittenOnlyWithAConfigServeTakes(t *testing.T) {
+	e, s := setupEnv(t, "")
+	srv := jiraServer(t)
+	s.jiraHTTP = srv.Client()
+	// A config that was already one serve wouldn't take.
+	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}], "webhooks": {"listen": "8080"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Jira(context.Background(), page.JiraForm{Site: srv.URL, Email: "me@acme.com", Token: "good-token", Projects: "KW=demo"}, true)
+	if err == nil || !strings.Contains(err.Error(), "nothing was saved") || strings.Contains(err.Error(), ".tmp-") {
+		t.Fatalf("a save onto a broken config = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".agy-sdlc", "secrets", "jira-token")); !os.IsNotExist(err) {
+		t.Fatalf("the token was written though the config wasn't: %v", err)
+	}
+}
+
+func TestConcurrentSavesAllLand(t *testing.T) {
+	e, s := setupEnv(t, "")
+	var names []string
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("repo-%d", i)
+		names = append(names, name)
+		cfg := `{"name": "` + name + `", "clone_url": "git@github.com:o/` + name + `.git", "base_branch": "main",
+			"checks": [{"name": "t", "command": ["true"]}], "blocking_severities": ["critical"]}`
+		if err := os.WriteFile(filepath.Join(e.configDir, name+".json"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, name := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Tickets(name, true); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if g := readConfig(t, e)["github"].([]any); len(g) != 11 {
+		t.Fatalf("after 10 saves at once, github = %v; want every one", g)
+	}
+}
+
+func TestALoginThatIsntTheOwnersIsRefused(t *testing.T) {
+	srv := loginServer(t)
+	e, s := setupEnv(t, srv.URL)
+	ac, _ := e.appConfig()
+	// The App config names someone else as the owner.
+	b, _ := os.ReadFile(e.appPath)
+	if err := os.WriteFile(e.appPath, []byte(strings.Replace(string(b), `"jkjamies"`, `"someone"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.base = ctx
+	if err := s.StartLogin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.Login().Status == "waiting" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st := s.Login(); st.Status != "failed" || !strings.Contains(st.Problem, "acts only as") {
+		t.Fatalf("a login that isn't the owner's = %+v", st)
+	}
+	if _, err := os.Stat(ac.Login); !os.IsNotExist(err) {
+		t.Fatalf("a login that isn't the owner's was saved: %v", err)
+	}
+}
+
+func TestTicketsStopForAMissingConfigAndStartForGitHubAlone(t *testing.T) {
+	e, s := setupEnv(t, "")
+	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}, {"repo": "ghost"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := s.State()
+	var ghost *page.RepoState
+	for i := range st.Repos {
+		if st.Repos[i].Name == "ghost" {
+			ghost = &st.Repos[i]
+		}
+	}
+	if ghost == nil || !ghost.Tickets || ghost.Problem == "" {
+		t.Fatalf("a repo with no config is not listed to stop: %+v", st.Repos)
+	}
+	if _, err := s.Tickets("ghost", false); err != nil {
+		t.Fatalf("stopping a repo with no config: %v", err)
+	}
+	if g := readConfig(t, e)["github"].([]any); len(g) != 1 {
+		t.Errorf("github = %v", g)
+	}
+	// demo's clone URL is a path, not GitHub: its issues can't be tickets.
+	if err := os.WriteFile(e.orchPath, []byte(`{"jira": {"base_url": "https://x.atlassian.net", "email": "e", "token_file": "t", "projects": {"KW": "other"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Tickets("demo", true); err == nil || !strings.Contains(err.Error(), "not a github.com repo") {
+		t.Fatalf("taking a non-GitHub repo's issues = %v", err)
+	}
+	for _, bad := range []string{"../x", "", "A"} {
+		if _, err := s.Tickets(bad, false); err == nil {
+			t.Errorf("Tickets(%q) was taken", bad)
+		}
+	}
+}
+
+func TestEditingTheConfigKeepsItsLinkAndCopesWithNull(t *testing.T) {
+	e, s := setupEnv(t, "")
+	// A config kept in a dotfiles folder, and linked into place.
+	real := filepath.Join(t.TempDir(), "orchestrator.json")
+	if err := os.Rename(e.orchPath, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, e.orchPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Tickets("other", true); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(e.orchPath); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the config's link was replaced: %v, %v", fi, err)
+	}
+	if b, _ := os.ReadFile(real); !strings.Contains(string(b), `"other"`) {
+		t.Fatalf("the linked config wasn't changed:\n%s", b)
+	}
+	// A config of null is refused, not a crash.
+	if err := os.WriteFile(real, []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Tickets("other", false); err == nil {
+		t.Fatal("a null config took a change that leaves no ticket source")
+	}
+}
+
+func TestRestartWaitsForConfigsServeWouldTake(t *testing.T) {
+	e, s := setupEnv(t, "")
+	restarted := 0
+	s.restart = func() { restarted++ }
+	if err := os.WriteFile(e.orchPath, []byte(`{"github": `), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Restart(); err == nil || restarted != 0 {
+		t.Fatalf("a restart onto a broken config = %v, %d restarts", err, restarted)
+	}
+}
+
+func TestARestartOnThePageEndsServeForLaunchdToStartAgain(t *testing.T) {
+	t.Setenv("XPC_SERVICE_NAME", jobLabel)
+	e, _ := setupEnv(t, "")
+	args := []string{"--orchestrator", e.orchPath, "--app", e.appPath, "--config", e.configDir, "--state", e.stateRoot,
+		"--outputs", e.outputs, "--queue", e.queueDir, "--page", "127.0.0.1:0"}
+	done := make(chan int, 1)
+	go func() {
+		code, err := serveCmd(args)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- code
+	}()
+	urlFile := filepath.Join(e.stateRoot, pageURLFile)
+	var link string
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		var err error
+		if link, err = readSecret(urlFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the page never came up: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	req, err := http.NewRequest(http.MethodPost, link+"setup/restart", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", strings.TrimSuffix(link, link[strings.Index(link[len("http://"):], "/")+len("http://"):]))
+	resp, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST restart = %d", resp.StatusCode)
+	}
+	select {
+	case code := <-done:
+		if code != restartCode {
+			t.Fatalf("serve ended with %d; launchd starts it again only on a code other than 0, and the page says restart", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve went on after a restart")
+	}
+	if _, err := os.Stat(urlFile); !os.IsNotExist(err) {
+		t.Errorf("the page's link outlived the restart: %v", err)
 	}
 }

@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:11:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
 ---
 
 # Machine setup
@@ -280,8 +280,9 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   `start` runs, the page's **Setup** logs in to GitHub, sets up Jira after
   testing its token, chooses which repos' issues are tickets, lists the
   repositories the App is installed on with a first config for each one
-  without, sends a test notification, and runs every `doctor` check. Under
-  launchd, its **Restart** makes what was saved take effect.
+  without, sends a test notification, and runs every `doctor` check. What
+  it saves holds from the next pass; under launchd, its **Restart** makes a
+  setting changed by hand take effect.
 
 ## Users and directories
 

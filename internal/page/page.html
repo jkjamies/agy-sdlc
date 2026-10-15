@@ -95,12 +95,12 @@
 </html>
 {{end}}
 
-{{define "result"}}{{template "head" .}}{{if .OK}}<meta http-equiv="refresh" content="2;url=/{{.Key}}/{{.Back}}">{{end}}
+{{define "result"}}{{template "head" .}}
 <title>agy-sdlc</title>
 </head>
 <body>
 <p{{if not .OK}} class="problem"{{end}}>{{plain .Said}}</p>
-<p><a href="/{{.Key}}/{{.Back}}">Back</a></p>
+{{if not .Final}}<p><a href="/{{.Key}}/{{.Back}}">Back</a></p>{{end}}
 </body>
 </html>
 {{end}}
@@ -111,10 +111,11 @@
 <body>
 <p><a href="/{{.Key}}/">All work</a></p>
 <h1>Setup</h1>
+{{with .Said}}<p class="banner{{if $.Bad}} problem{{end}}">{{plain .}}</p>{{end}}
 {{with .S}}{{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
 
 <h2>GitHub</h2>
-{{with .GitHub}}{{if .Login}}<p>Logged in as <b>{{plain .Login}}</b>{{if .Owner}}{{if ne .Login .Owner}}, <span class="problem">but the App config names {{plain .Owner}} as the owner, and the orchestrator acts only as the owner</span>{{end}}{{end}}. {{if not .Renews.IsZero}}The token renews by {{when .Renews}}{{end}}{{if not .Lasts.IsZero}}, and the login lasts until {{when .Lasts}}{{end}}.</p>
+{{with .GitHub}}{{if .Login}}<p>Logged in as <b>{{plain .Login}}</b>{{if .NotOwner}}, <span class="problem">but the App config names {{plain .Owner}} as the owner, and the orchestrator acts only as the owner</span>{{end}}. {{if not .Renews.IsZero}}The token renews by {{when .Renews}}{{end}}{{if not .Lasts.IsZero}}, and the login lasts until {{when .Lasts}}{{end}}.</p>
 {{else}}<p>Not logged in. The orchestrator acts on GitHub as you, through the App, once you are.</p>{{end}}
 {{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}{{end}}
 <form method="post" action="/{{$.Key}}/setup/login"><button>{{if .GitHub.Login}}Log in again{{else}}Log in to GitHub{{end}}</button></form>
@@ -148,9 +149,9 @@
 <form method="post" action="/{{$.Key}}/setup/doctor"><button>Run every check</button></form> <span class="muted">as agy-orchestrator doctor does, with how to fix what fails.</span>
 
 {{if .Restart}}<h2>Restart</h2>
-<p>Settings saved here take effect when the orchestrator starts again. A task running now stops, and starts over after.</p>
+<p>Jira and the repos whose issues are tickets take effect on the next pass; a setting changed by hand, when the orchestrator starts again. A task the orchestrator runs itself, with --shared-user, stops at a restart, and starts over after. The page comes back at a new link.</p>
 <form method="post" action="/{{$.Key}}/setup/restart"><button>Restart the orchestrator</button></form>
-{{else}}<p class="muted">Settings saved here take effect when the orchestrator starts again: agy-orchestrator start.</p>{{end}}
+{{else}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed by hand, when the orchestrator starts again: agy-orchestrator start.</p>{{end}}
 {{end}}
 </body>
 </html>

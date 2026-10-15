@@ -86,7 +86,9 @@ updates this file.
   - A test notification, and every check `doctor` makes, with how to fix
     each.
   - Saving keeps every other setting, and refuses a config `serve` wouldn't
-    take. Under launchd, Restart makes it take effect.
+    take; what the page saves holds from the next pass, since the ticket
+    sources are now read on every pass. Under launchd, Restart makes a
+    setting changed by hand take effect.
 
   Built on #22. The CodeRabbit CLI review is still to run, on the owner's
   Mac.

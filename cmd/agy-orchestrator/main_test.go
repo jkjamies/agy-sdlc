@@ -82,8 +82,16 @@ func TestSecretsMustBePrivate(t *testing.T) {
 
 func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	token := writeFile(t, "jira-token", "tok", 0o600)
-	c := config{Label: "AGY", Jira: &jiraConfig{BaseURL: "https://x.atlassian.net", Email: "me@x.com", TokenFile: token, Projects: map[string]string{"KW": "kodalitywasm"}}}
-	srcs, err := sources(c, app.Config{}, func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil })(context.Background())
+	body := func(email string) string {
+		return `{"jira": {"base_url": "https://x.atlassian.net", "email": "` + email + `", "token_file": "` + token + `", "projects": {"KW": "kodalitywasm"}}}`
+	}
+	path := writeFile(t, "o.json", body("me@x.com"), 0o600)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := sources(path, c, app.Config{}, func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil })
+	srcs, err := build(context.Background())
 	if err != nil || len(srcs) != 1 {
 		t.Fatalf("sources() = %v, %v", srcs, err)
 	}
@@ -91,6 +99,22 @@ func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	// base64("me@x.com:tok")
 	if !ok || j.Auth != "Basic bWVAeC5jb206dG9r" || j.Projects["KW"] != "kodalitywasm" || j.Label != "AGY" {
 		t.Fatalf("source = %#v", srcs[0])
+	}
+	// A change to the config, as the page saves one, holds from the next
+	// pass, with the token read afresh as before.
+	if err := os.WriteFile(path, []byte(body("you@x.com")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if srcs, err := build(context.Background()); err != nil || srcs[0].(*tickets.Jira).Auth != "Basic eW91QHguY29tOnRvaw==" {
+		t.Fatalf("after a change, sources() = %#v, %v", srcs, err)
+	}
+	// One that can't be read leaves the sources as they were, and says so.
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srcs, err = build(context.Background())
+	if err == nil || len(srcs) != 1 || srcs[0].(*tickets.Jira).Auth != "Basic eW91QHguY29tOnRvaw==" {
+		t.Fatalf("with a broken config, sources() = %#v, %v", srcs, err)
 	}
 }
 
