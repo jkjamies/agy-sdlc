@@ -151,6 +151,9 @@ func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Durat
 
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
+// ValidName reports whether name can name a repo config.
+func ValidName(name string) bool { return namePattern.MatchString(name) }
+
 // Load reads <dir>/<name>.json.
 func Load(dir, name string) (Config, error) {
 	if !namePattern.MatchString(name) {

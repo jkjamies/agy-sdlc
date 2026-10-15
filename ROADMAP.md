@@ -70,8 +70,8 @@ updates this file.
     run between passes.
   - `pause` and `resume`, as commands too, hold every pass and task.
   - Only this machine, and only the page's link, open it: a loopback
-    address, a random key in every path, its own address as the Host,
-    actions as POSTs from the page, and no scripts.
+    address, a random key in every path, made afresh each run, its own
+    address as the Host, actions as POSTs from the page, and no scripts.
 
   Built on #21. That it runs under real launchd is for the owner's Mac, as
   is the CodeRabbit CLI review.
@@ -86,7 +86,9 @@ updates this file.
   - A test notification, and every check `doctor` makes, with how to fix
     each.
   - Saving keeps every other setting, and refuses a config `serve` wouldn't
-    take. Under launchd, Restart makes it take effect.
+    take; what the page saves holds from the next pass, since the ticket
+    sources are now read on every pass. Under launchd, Restart makes a
+    setting changed by hand take effect.
 
   Built on #22. The CodeRabbit CLI review is still to run, on the owner's
   Mac.

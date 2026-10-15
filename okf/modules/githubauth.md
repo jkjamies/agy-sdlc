@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/githubauth
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T23:15:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
 ---
 
 # githubauth
@@ -86,6 +86,9 @@ expires.
   `ErrLoginNeeded`, which says to run `login`.
 - **A new pair that can't be saved fails loudly,** since the refresh token
   it replaced is spent.
+- **A new login is saved under the same lock** (`Source.Replace`), by
+  `login` and by the page, so a renewal of the old login under way can't
+  write it back over the new one.
 
 ## What it can't protect
 

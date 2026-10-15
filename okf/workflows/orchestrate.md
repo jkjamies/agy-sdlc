@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T10:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
 ---
 
 # orchestrate
@@ -96,8 +96,14 @@ or resume there.
 - **Setup is on it too:** the GitHub login through the device flow, Jira
   with a test before anything is saved, which repos' issues are tickets,
   the App's repositories, a test notification and every `doctor` check.
-  What it saves takes effect when the orchestrator starts again, which the
-  page does itself under launchd.
+  What it saves takes effect on the next pass. A setting changed by hand
+  waits for the orchestrator to start again, which the page does itself
+  under launchd.
+
+**The ticket sources are read from the config on every pass,** with Jira's
+token file, so a change to them, the page's or by hand, holds from the
+next pass. A config that can't be read leaves them as they were, and the
+pass says so.
 
 ## Two rules for running unattended
 
@@ -235,7 +241,7 @@ claimed but never finished. An interrupted task goes back the same way.
 | The queue | `~/.agy-sdlc/queue/`, holding `pending/`, `claimed/` and `done/` |
 | Its config | `~/.agy-sdlc/orchestrator.json` ([Machine setup](/tooling/machine-setup.md)) |
 | Locks | `orchestrator`, so only one runs; with `--shared-user`, the worker's as well, under `--outputs` |
-| The page's key and link | `~/.agy-sdlc/orchestrator/page.key` and `page.url`, mode 600 |
+| The page's link | `~/.agy-sdlc/orchestrator/page.url`, mode 600, while the page is up, with a key made afresh each run |
 | The pause | `~/.agy-sdlc/queue/paused`, while there is one |
 | Under launchd | `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist`, and its log, `~/.agy-sdlc/logs/orchestrator.log` |
 

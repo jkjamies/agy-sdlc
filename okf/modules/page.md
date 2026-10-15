@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T10:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
 ---
 
 # page
@@ -33,13 +33,15 @@ the [queue](/modules/queue.md), and hands each action to `serve`.
 - **A record's own page:** its ticket and pull request, its plan, what its
   runs used, and its whole history, the newest first.
 
-The page refreshes itself every 30 seconds, with no script.
+The page refreshes itself every 30 seconds, with no script. An action leads
+back to the page with what came of it, so reloading shows the page rather
+than doing the action again.
 
 ## What the owner can do on it
 
 | Action | What it does | When it applies |
 |---|---|---|
-| Approve the plan | what `approve` and a `/approve` comment do, offered once the request is on the ticket | between passes |
+| Approve the plan | what `approve` and a `/approve` comment do, offered once the request is on the ticket, and not once approved here. It approves the plan the page showed alone: a ticket planned again since has a request the owner hasn't seen, and is refused | between passes |
 | Retry | what `retry` does, offered for a record waiting for a person or declined, before a pull request | between passes |
 | Pause | no pass runs, and no task starts, until Resume, across restarts; a pass or a task running finishes | at once |
 | Resume | lifts the pause, and starts a pass within a minute | at once |
@@ -50,7 +52,9 @@ during one, and the page waits five seconds for that. Past five seconds it
 says the action applies when the pass ends, and the page shows it then.
 What the orchestrator refuses, such as a retry of a published record, the
 page says, and changes nothing. A record's history says its approval was
-the owner's, on this machine.
+the owner's, on this machine. While the work is paused, the page says a
+retried or approved record starts once it resumes; and once `serve` is
+stopping, nothing would apply an action, so the page takes none.
 
 ## Setup
 
@@ -60,22 +64,30 @@ nothing of its own but a GitHub login under way.
 
 | Part | What it shows | What it does |
 |---|---|---|
-| GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved |
-| Jira | the site, email, projects and cloud ID, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)); **Test and save** saves only what Jira takes: the token to its file, mode 600, and the rest to the orchestrator config. A token left blank keeps the one saved |
-| Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work | takes a repo's issues as tickets, or stops |
-| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs |
+| GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner |
+| Jira | the site, email, projects and cloud ID, and whether a token is kept | **Test** asks Jira who the token is, as `doctor` does, through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)), and shows setup again with what was typed; **Test and save** saves only what Jira takes: the rest to the orchestrator config, and then the token to its file, mode 600. The site is kept as https and its host. A token left blank keeps the one saved, for the site, email and cloud ID it was saved for alone: the saved token goes nowhere else |
+| Repos | each repo config's checks and reviewers, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config |
+| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in `config/repos/` once its setup and checks are what its CI runs, under a name a config may have and none has yet |
 | Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters |
 | Checks | | every check `doctor` makes, with how to fix what fails |
-| Restart | | under launchd alone, stops the orchestrator for launchd to start again, so what was saved takes effect |
+| Restart | | under launchd alone, once the configs are ones `serve` would start with, stops the orchestrator for launchd to start again, so a setting changed by hand takes effect |
 
-- **Saving changes the config the way the owner would,** key by key: every
-  other setting is kept, and a result `serve` wouldn't take, such as one
-  with no ticket source left, is refused with the file left as it was.
-- **What is saved takes effect when the orchestrator starts again,** as an
-  edit by hand does, but for the login, which the next pass reads. Under
-  launchd the page restarts it: `serve` exits 75, which launchd starts
-  again ([launchd](/modules/launchd.md)). A task running then stops, and
-  starts over after. Elsewhere the page says to start it again.
+- **Saving changes the config the way the owner would,** key by key, one
+  save at a time: every other setting is kept, a link to the config stays
+  a link, and a result `serve` wouldn't take, such as one with no ticket
+  source left, is refused with the file left as it was.
+- **What the page saves takes effect on the next pass:** the login, which
+  each pass reads, and Jira and the repos whose issues are tickets, since
+  the sources are read from the config on each pass
+  ([orchestrate](/workflows/orchestrate.md)). Other settings, changed by
+  hand, wait for the orchestrator to start again. Under launchd the page
+  restarts it: `serve` exits 75, which launchd starts again
+  ([launchd](/modules/launchd.md)), and the page comes back at a new link.
+  A task the orchestrator runs itself, with `--shared-user`, stops then,
+  and starts over after. Elsewhere the page says to start it again.
+- **A slow answer gets its time:** every check, the App's repositories and
+  a login's start may ask the network for a while, so they get 2½ minutes,
+  past the page's usual 30 seconds.
 - **A Jira token is never shown back:** the form's token field is empty
   each time, and an answer that quotes Jira's refusal holds no token.
 - **The code a login shows comes with the warning `login` gives:** enter
@@ -87,11 +99,17 @@ nothing of its own but a GitHub login under way.
 - **On a loopback address alone,** such as `127.0.0.1:8249`. A name, even
   `localhost`, is refused, since it could resolve elsewhere.
 - **Its key in every path:** `http://127.0.0.1:8249/<key>/`. The key is 32
-  random bytes, kept in `page.key` in the orchestrator's state, mode 600,
-  so a link stays good across restarts. Each start writes the link to
-  `page.url` beside it, mode 600, and removes it when it stops. A path
-  without the key, or with another, is not found. The key is compared in
-  constant time.
+  random bytes, made afresh each time `serve` starts and kept nowhere but
+  in its link: `page.url` in the orchestrator's state, mode 600, written
+  as the page starts and removed when it stops. A path without the key, or
+  with another, is not found. The key is compared in constant time.
+- **A key dies with its run.** While `serve` is down, any user of this Mac
+  can take its port, and an open tab, refreshing, sends that program the
+  link. So no key outlives the run that made it, and `agy-orchestrator
+  page` uses the link only while `serve` holds the orchestrator's lock,
+  and the port with it: otherwise it removes the link, unsent.
+- **Port 80 is refused:** browsers leave it out of the address they send,
+  which the page checks.
 - **Its own address alone, as the Host:** a site whose name a rebinding DNS
   points at `127.0.0.1` reaches the port but gets nothing. The page sets no
   cookies, so there are none for another port of this machine to be sent.

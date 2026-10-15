@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
 ---
 
 # Security
@@ -149,8 +149,12 @@ worker's git runs outside the sandbox. So:
 The orchestrator's page can approve a plan, retry a record and pause the
 work, so it is guarded like a credential ([page](/modules/page.md)):
 - it listens on a loopback address alone, never a name;
-- its key, 32 random bytes kept with mode 600, is in every path, and
+- its key, 32 random bytes made afresh each run, is in every path, and
   anything without it is not found;
+- the key is kept nowhere but its link, mode 600, and `page` follows that
+  link only while `serve` holds the orchestrator's lock, so neither an open
+  tab nor `page` can hand a lasting key to a program that took the port
+  while `serve` was down;
 - it answers to its own address alone, so DNS rebinding gets nothing, and
   it sets no cookies, which another port of this machine would be sent;
 - an action is a POST whose `Origin` and `Sec-Fetch-Site`, where the browser
@@ -163,15 +167,24 @@ work, so it is guarded like a credential ([page](/modules/page.md)):
   that could reorder it on screen dropped, and only `https` links are made.
 
 Its setup can log in to GitHub, save Jira's token and change the
-orchestrator config, so the same guards cover it. A Jira token posted
-there travels over loopback alone, is saved with mode 600 only once Jira
-has taken it, and is never shown back. A config change serve wouldn't take
-is refused, with the file as it was.
+orchestrator config, so the same guards cover it, and its link is worth as
+much: it can change where tickets come from, and so what the agent works
+on. A Jira token posted there travels over loopback alone, is saved with
+mode 600 only once Jira has taken it and the config is one `serve` would
+take, and is never shown back. The saved token goes to the site, email and
+cloud ID it was saved for alone: one left blank in the form is never sent
+anywhere else. A login that isn't the owner's is refused, and the owner's kept.
 
-What it doesn't stop: anyone who has the link and can reach this machine's
-loopback, such as another user of the Mac shown it, or code running as the
-owner, which can read the key as it can the login. On a shared user, that
-includes the checks.
+What it doesn't stop:
+- anyone who has the link while its run lasts and can reach this machine's
+  loopback, such as another user of the Mac shown it, or code running as
+  the owner, which can read the link as it can the login. On a shared user,
+  that includes the checks;
+- a program of another user's that takes the port while `serve` is down,
+  and shows an open tab a page of its own when it refreshes. The link it is
+  sent opens nothing once `serve` is back, but what that page asks of the
+  owner is its own. Open the page with `agy-orchestrator page`, which checks
+  `serve` is running.
 
 ### Credentials never leave the machine
 

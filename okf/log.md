@@ -15,10 +15,14 @@
   the device flow, Jira tested before it is saved, which repos' issues are
   tickets, the App's repositories with a first config for each one without,
   a test notification, every `doctor` check, and a restart under launchd so
-  what is saved takes effect. Saving keeps every other setting and refuses
-  a config `serve` wouldn't take. Also [launchd](/modules/launchd.md), for
-  the restart, [orchestrate](/workflows/orchestrate.md),
-  [Machine setup](/tooling/machine-setup.md) and
+  a setting changed by hand takes effect. Saving keeps every other setting,
+  one save at a time, and refuses a config `serve` wouldn't take; the saved
+  Jira token goes to its own site alone, and a login that isn't the
+  owner's is refused. Also [launchd](/modules/launchd.md), for the restart,
+  [githubauth](/modules/githubauth.md), for a login saved under the renewal
+  lock, [orchestrate](/workflows/orchestrate.md), whose ticket sources are
+  now read from the config on every pass, so what the page saves holds
+  from the next one, [Machine setup](/tooling/machine-setup.md) and
   [Security](/standards/security.md). *Why:* the owner asked for setup on
   the page, not in files.
 * **Creation**: [page](/modules/page.md), the orchestrator's page on this
@@ -29,9 +33,10 @@
     history. Approve and retry run between passes, never during one; pause
     and resume apply at once.
   - Only this machine, and only its link, open it: a loopback address, a
-    random key in every path, kept with mode 600, its own address as the
-    Host, actions as POSTs from the page, no scripts, no referrer, and the
-    link never on a command line.
+    random key in every path, made afresh each run so none outlives it, its
+    own address as the Host, actions as POSTs from the page, no scripts, no
+    referrer, and the link never on a command line, nor followed while
+    `serve` isn't running.
   - `start` runs `serve` with the page under launchd and opens it; `stop`
     stops it; `page` opens it again.
   - *Why:* the owner asked for easy setup on an enterprise Mac, with status

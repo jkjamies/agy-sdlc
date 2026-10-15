@@ -3,7 +3,9 @@ package page
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -49,7 +51,7 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	f := newFixture()
 	s := &setupFake{state: SetupState{
-		GitHub: GitHubState{Login: "someone-else", Owner: "jkjamies", Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
+		GitHub: GitHubState{Login: "someone-else", Owner: "jkjamies", NotOwner: true, Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
 		Jira:   JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW=kodalitywasm", HasToken: true},
 		Repos: []RepoState{{Name: "kodalitywasm", CloneURL: "git@github.com:jkjamies/KodalityWasm.git", Base: "main",
 			Checks: []string{"test: npm test"}, Reviewers: []string{"<b>someone</b>"}, Tickets: true, Jira: []string{"KW"}}},
@@ -120,34 +122,43 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 	s := &setupFake{checks: []Check{{Status: "fail", Name: "agy", Detail: "not on PATH", Fix: "install <it>"}}}
 	f.withSetup(s, true)
 	form := url.Values{"site": {"https://acme.atlassian.net"}, "email": {"me@acme.com"}, "token": {"secret"}, "projects": {"KW=kodalitywasm"}, "do": {"save"}}
-	if w := f.post(t, "/"+testKey+"/setup/jira", form, nil); w.Code != http.StatusOK || len(s.jira) != 1 || !s.saved[0] || s.jira[0].Token != "secret" {
+	// A save leads back to setup, saying how it went.
+	w := f.post(t, "/"+testKey+"/setup/jira", form, nil)
+	if w.Code != http.StatusSeeOther || len(s.jira) != 1 || !s.saved[0] || s.jira[0].Token != "secret" {
 		t.Fatalf("POST jira = %d, %+v %v", w.Code, s.jira, s.saved)
 	}
-	form.Set("do", "test")
-	if f.post(t, "/"+testKey+"/setup/jira", form, nil); s.saved[1] {
-		t.Error("a test saved")
+	if back := w.Header().Get("Location"); !strings.HasPrefix(back, "/"+testKey+"/setup?said=") {
+		t.Errorf("a save leads to %q", back)
+	} else if body := f.get(t, back).Body.String(); !strings.Contains(body, "Jira answers as Ada.") {
+		t.Errorf("setup doesn't say how the save went:\n%s", body)
 	}
-	if w := f.post(t, "/"+testKey+"/setup/tickets", url.Values{"repo": {"kodalitywasm"}, "on": {"1"}}, nil); w.Code != http.StatusOK || s.tickets[0] != "kodalitywasm+" {
+	// A test shows setup again with what was typed, but the token.
+	form.Set("do", "test")
+	form.Set("site", "https://typed.atlassian.net")
+	w = f.post(t, "/"+testKey+"/setup/jira", form, nil)
+	if s.saved[1] || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `value="https://typed.atlassian.net"`) ||
+		!strings.Contains(w.Body.String(), "Jira answers as Ada.") || strings.Contains(w.Body.String(), "secret") {
+		t.Errorf("a test = %d, saved %v:\n%s", w.Code, s.saved, w.Body)
+	}
+	if w := f.post(t, "/"+testKey+"/setup/tickets", url.Values{"repo": {"kodalitywasm"}, "on": {"1"}}, nil); w.Code != http.StatusSeeOther || s.tickets[0] != "kodalitywasm+" {
 		t.Errorf("POST tickets = %d, %q", w.Code, s.tickets)
 	}
-	if w := f.post(t, "/"+testKey+"/setup/notify", nil, nil); w.Code != http.StatusOK || s.notified != 1 {
+	if w := f.post(t, "/"+testKey+"/setup/notify", nil, nil); w.Code != http.StatusSeeOther || s.notified != 1 {
 		t.Errorf("POST notify = %d, %d", w.Code, s.notified)
 	}
-	w := f.post(t, "/"+testKey+"/setup/doctor", nil, nil)
+	w = f.post(t, "/"+testKey+"/setup/doctor", nil, nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "install &lt;it&gt;") || !strings.Contains(w.Body.String(), `class="state fail"`) {
 		t.Errorf("POST doctor = %d:\n%s", w.Code, w.Body)
 	}
-	if w := f.post(t, "/"+testKey+"/setup/restart", nil, nil); w.Code != http.StatusOK || s.restarts != 1 {
-		t.Errorf("POST restart = %d, %d", w.Code, s.restarts)
-	}
-	// A done setup action leads back to setup; a refused one stays put.
-	w = f.post(t, "/"+testKey+"/setup/notify", nil, nil)
-	if !strings.Contains(w.Body.String(), `content="2;url=/`+testKey+`/setup"`) {
-		t.Errorf("a done setup action doesn't lead back to setup:\n%s", w.Body)
+	// A restart's answer leads nowhere: the page comes back at a new link.
+	w = f.post(t, "/"+testKey+"/setup/restart", nil, nil)
+	if w.Code != http.StatusOK || s.restarts != 1 || strings.Contains(w.Body.String(), "href=") || strings.Contains(w.Body.String(), "refresh") {
+		t.Errorf("POST restart = %d, %d:\n%s", w.Code, s.restarts, w.Body)
 	}
 	s.err = errors.New("Jira didn't take them: 401")
-	if w := f.post(t, "/"+testKey+"/setup/jira", form, nil); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "secret") {
-		t.Errorf("a refused Jira = %d, and it must never show the token:\n%s", w.Code, w.Body)
+	if w := f.post(t, "/"+testKey+"/setup/jira", form, nil); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "secret") ||
+		!strings.Contains(w.Body.String(), `value="https://typed.atlassian.net"`) {
+		t.Errorf("a refused Jira = %d, keeping what was typed but never the token:\n%s", w.Code, w.Body)
 	}
 	// The guards hold here as everywhere.
 	before := s.notified
@@ -193,5 +204,32 @@ func TestAPageWithoutSetupHasNone(t *testing.T) {
 	}
 	if strings.Contains(f.get(t, "/"+testKey+"/").Body.String(), "/setup") {
 		t.Error("the work page leads to a setup that isn't there")
+	}
+}
+
+func TestASlowCheckGetsItsAnswerPastTheServersLimit(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{}
+	f.withSetup(s, false)
+	f.page.Setup.Wait = 5 * time.Second
+	f.page.Setup.Doctor = func(context.Context) []Check {
+		time.Sleep(300 * time.Millisecond)
+		return []Check{{Status: "ok", Name: "slow"}}
+	}
+	srv := httptest.NewUnstartedServer(f.page)
+	srv.Config.WriteTimeout = 100 * time.Millisecond
+	srv.Start()
+	t.Cleanup(srv.Close)
+	f.page.Addr = strings.TrimPrefix(srv.URL, "http://")
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/"+testKey+"/setup/doctor", nil)
+	req.Header.Set("Origin", srv.URL)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("doctor's answer was cut off: %v", err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || !strings.Contains(string(b), "slow") {
+		t.Fatalf("doctor's answer = %q, %v", b, err)
 	}
 }

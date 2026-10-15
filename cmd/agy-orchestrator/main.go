@@ -349,7 +349,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Table:         store.Dir{Root: filepath.Join(dirs.Own, "table")},
 		Queue:         queue.Dir{Root: e.queueDir, Lock: e.queueLock},
 		GitHub:        githubFlows{ac: ac, repos: repos, dirs: dirs},
-		Sources:       sources(c, ac, repos),
+		Sources:       sources(e.orchPath, c, ac, repos),
 		Repos:         repos,
 		Results:       dirs.Result,
 		MaxAttempts:   c.MaxAttempts,
@@ -367,10 +367,20 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 
 // sources builds the ticket sources for one pass, each with the login's
 // token as it stands then, renewed if it's due.
-func sources(c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
+//
+// The ticket sources are read from the config at path on each pass, so
+// what the page saves, Jira and the repos whose issues are tickets, takes
+// effect on the next pass, with the token file, which is read each pass too.
+// A config that can't be read leaves them as they were, and says so.
+func sources(path string, c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
 	return func(ctx context.Context) ([]tickets.Source, error) {
 		var out []tickets.Source
 		var errs []error
+		if fresh, err := loadConfig(path); err != nil {
+			errs = append(errs, fmt.Errorf("the ticket sources are as they were, since the config can't be read: %w", err))
+		} else {
+			c = fresh
+		}
 		for _, g := range c.GitHub {
 			src, err := githubSource(ctx, c, ac, repos, g.Repo)
 			if err != nil {
@@ -517,7 +527,8 @@ func serveFlags(name string) (*flag.FlagSet, *env, *serveOptions) {
 	}
 }
 
-// check refuses flags that don't go together.
+// check refuses flags serve won't take, so start never installs a job that
+// fails at every start.
 func (so *serveOptions) check(fs *flag.FlagSet) error {
 	if *so.page != "" {
 		if err := loopback(*so.page); err != nil {
@@ -531,6 +542,12 @@ func (so *serveOptions) check(fs *flag.FlagSet) error {
 		if !*so.shared && flagSet(fs, name) {
 			return fmt.Errorf("--%s is for --shared-user, when this process runs the tasks", name)
 		}
+	}
+	if *so.workerSocket != "" && *so.group == "" {
+		return errors.New("--worker-socket needs --group, the group the worker's user and this one share")
+	}
+	if *so.every != 0 && *so.every < minEvery {
+		return fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", *so.every, minEvery)
 	}
 	return nil
 }
@@ -595,7 +612,7 @@ func serveCmd(args []string) (int, error) {
 		if os.Getenv("XPC_SERVICE_NAME") == jobLabel {
 			s.restart = func() { end(errRestart) }
 		}
-		stopPage, err := e.startPage(*pageAddr, o, q, status, between, s.page())
+		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done(), s.page())
 		if err != nil {
 			return 1, err
 		}
@@ -1058,7 +1075,9 @@ func loginCmd(args []string) (int, error) {
 		return 1, err
 	}
 	path := e.loginFile(configured)
-	if err := (githubauth.Store{Path: path}).Save(t); err != nil {
+	// Under the renewal lock, so a serve renewing the old login meanwhile
+	// can't write it back over this one.
+	if err := (githubauth.Source{App: a, Store: githubauth.Store{Path: path}}).Replace(ctx, t); err != nil {
 		return 1, fmt.Errorf("logged in, but couldn't save the login: %w", err)
 	}
 	fmt.Printf("Logged in as %s. The login is in %s, readable only by you, and it renews itself.\n", printable(t.Login), path)

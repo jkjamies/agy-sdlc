@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/launchd
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T09:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T07:18:00Z }
 ---
 
 # launchd
@@ -32,34 +32,39 @@ commands that load and unload it. It only writes and names; the caller,
 - **Its environment:** the terminal's `PATH`, which launchd's own leaves
   Homebrew and the like out of, and Gemini's project settings,
   `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
-  `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_APPLICATION_CREDENTIALS`. No key
-  or token goes in the job's file: `start` says when a Gemini API key in the
-  terminal isn't passed on. The SSH agent the job sees is launchd's own,
+  `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_APPLICATION_CREDENTIALS`, and the
+  proxy, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. No key or token goes in
+  the job's file: `start` says when a Gemini API key in the terminal isn't
+  passed on, or a proxy whose address holds a password. The SSH agent the job sees is launchd's own,
   which a Mac's terminals use too unless told otherwise.
-- **Its files:** its log is `~/.agy-sdlc/logs/orchestrator.log`; it works in
-  `~/.agy-sdlc`; and everything it makes is the owner's alone (umask 077).
-  The property list is mode 600.
+- **Its files:** its log is `~/.agy-sdlc/logs/orchestrator.log`, in a folder
+  of mode 700, and it works in `~/.agy-sdlc`. It keeps launchd's umask, as a
+  terminal's would be, since the repos' checks run under it too and may
+  expect it; what must be private is made so by its own mode. The property
+  list is mode 600.
 - **Refused:** a label with anything but letters, digits, dots and dashes; a
   relative path; and any argument or variable with a control character,
   which a property list can't hold or launchd would read otherwise.
 
 ## start and stop
 
-- **`start`** checks the flags and the config first, since a job that fails
-  at once would fail again each minute. Then it stops the job as it runs
+- **`start`** checks the flags and the config first, as `serve` would, the
+  interval and a socket's group included, since a job that fails at once
+  would fail again each minute. Then it stops the job as it runs
   now, if it does, and waits up to 30 seconds for it to let go of the
   orchestrator's lock. A lock still held belongs to a `serve` started
   otherwise, which `start` won't fight. It writes the job, loads it with
   `launchctl bootstrap gui/<uid>`, waits up to 30 seconds for the page to
   answer, and opens it.
-- **Restart,** on the page's setup, ends `serve` with exit code 75, which
-  launchd starts again: at once when it has run a minute, or a minute
-  after it started. `serve` knows it runs under launchd by
+- **Restart,** on the page's setup, checks the configs are ones `serve`
+  would start with, then ends `serve` with exit code 75, which launchd
+  starts again: at once when it has run a minute, or a minute after it
+  started. `serve` knows it runs under launchd by
   `XPC_SERVICE_NAME`, which launchd sets to the job's label; elsewhere the
   page offers no restart.
 - **`stop`** unloads the job with `launchctl bootout gui/<uid>/<label>`,
-  removes its file, so it doesn't start at the next login, and waits for
-  the lock to be let go.
+  removes its file, so it doesn't start at the next login, waits for the
+  lock to be let go, and removes any page link left behind.
 - Both are for macOS. Elsewhere, `serve --page` runs under whatever keeps
   services running there.
 

@@ -33,8 +33,10 @@ type Job struct {
 // rather than in a loop.
 const Throttle = 60
 
-// Plist is the job's property list, for ~/Library/LaunchAgents. Every file
-// the job makes is its user's alone (umask 077).
+// Plist is the job's property list, for ~/Library/LaunchAgents. The job
+// keeps launchd's own umask, as a terminal's would be, since the repos'
+// checks run under it too and may expect it; what must be private is made
+// so by its own mode.
 func (j Job) Plist() ([]byte, error) {
 	if err := j.check(); err != nil {
 		return nil, err
@@ -85,8 +87,6 @@ func (j Job) Plist() ([]byte, error) {
 	b.WriteString("\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n")
 	key("ThrottleInterval")
 	b.WriteString("\t<integer>" + strconv.Itoa(Throttle) + "</integer>\n")
-	key("Umask")
-	b.WriteString("\t<integer>63</integer>\n") // 077
 	b.WriteString("</dict>\n</plist>\n")
 	return b.Bytes(), nil
 }

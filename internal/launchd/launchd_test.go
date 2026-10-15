@@ -84,11 +84,14 @@ func TestAJobIsWrittenAsLaunchdReadsIt(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"Label": j.Label, "WorkingDirectory": j.Dir, "StandardOutPath": j.Log, "StandardErrorPath": j.Log,
-		"RunAtLoad": "true", "SuccessfulExit": "false", "ThrottleInterval": "60", "Umask": "63",
+		"RunAtLoad": "true", "SuccessfulExit": "false", "ThrottleInterval": "60",
 	} {
 		if values[k] != want {
 			t.Errorf("%s = %q, want %q", k, values[k], want)
 		}
+	}
+	if strings.Contains(string(b), "Umask") {
+		t.Error("the job sets a umask of its own, which the repos' checks would run under")
 	}
 	if !strings.Contains(string(b), "R&amp;D &lt;repos&gt;") {
 		t.Errorf("an argument's & and < weren't escaped:\n%s", b)
