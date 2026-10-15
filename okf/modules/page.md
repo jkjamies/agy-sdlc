@@ -1,0 +1,99 @@
+---
+type: Platform-Package
+title: page
+description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, how only this machine and only its link open it, and why an action waits for the pass running.
+tags: [page, status, actions, local, security]
+resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
+sensitivity: internal
+bundle: agy-sdlc
+status: stable
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:05:00Z }
+---
+
+# page
+
+`internal/page` is the page `agy-orchestrator serve --page` offers, and
+`agy-orchestrator start` opens ([orchestrate](/workflows/orchestrate.md)). It
+keeps no state of its own: it reads the [task table](/modules/store.md) and
+the [queue](/modules/queue.md), and hands each action to `serve`.
+
+## What it shows
+
+- **Needs you:** records waiting for approval, and records handed to a
+  person, each with why.
+- **Working:** every record on its way, with whether its task is running or
+  waiting, and its place in line.
+- **Open pull requests,** each linked.
+- **The queue:** the tasks running, waiting and finished, by name alone, so
+  nothing a worker wrote is read ([queue](/modules/queue.md)).
+- **Done:** the last 20 records merged, closed or declined.
+- **How the passes stand:** when the last ran and for how long, whether one
+  runs now, what the last couldn't do, and whether `serve` runs the tasks
+  too.
+- **A record's own page:** its ticket and pull request, its plan, what its
+  runs used, and its whole history, the newest first.
+
+The page refreshes itself every 30 seconds, with no script. An action leads
+back to the page with what came of it, so reloading shows the page rather
+than doing the action again.
+
+## What the owner can do on it
+
+| Action | What it does | When it applies |
+|---|---|---|
+| Approve the plan | what `approve` and a `/approve` comment do, offered once the request is on the ticket, and not once approved here. It approves the plan the page showed alone: a ticket planned again since has a request the owner hasn't seen, and is refused | between passes |
+| Retry | what `retry` does, offered for a record waiting for a person or declined, before a pull request | between passes |
+| Pause | no pass runs, and no task starts, until Resume, across restarts; a pass or a task running finishes | at once |
+| Resume | lifts the pause, and starts a pass within a minute | at once |
+
+*Why approve and retry wait for the pass running:* both change a record,
+which a pass may be changing too. `serve` runs them between passes, never
+during one, and the page waits five seconds for that. Past five seconds it
+says the action applies when the pass ends, and the page shows it then.
+What the orchestrator refuses, such as a retry of a published record, the
+page says, and changes nothing. A record's history says its approval was
+the owner's, on this machine. While the work is paused, the page says a
+retried or approved record starts once it resumes; and once `serve` is
+stopping, nothing would apply an action, so the page takes none. An action
+already waiting as `serve` stops either runs, and the page gives its
+answer, or is given up, and then never runs: the two are settled once, so
+the page never says nothing was done of one that ran.
+
+## Only this machine, and only its link
+
+- **On a loopback address alone,** such as `127.0.0.1:8249`. A name, even
+  `localhost`, is refused, since it could resolve elsewhere.
+- **Its key in every path:** `http://127.0.0.1:8249/<key>/`. The key is 32
+  random bytes, made afresh each time `serve` starts and kept nowhere but
+  in its link: `page.url` in the orchestrator's state, mode 600, written
+  as the page starts and removed when it stops. A path without the key, or
+  with another, is not found. The key is compared in constant time.
+- **A key dies with its run.** While `serve` is down, any user of this Mac
+  can take its port, and an open tab, refreshing, sends that program the
+  link. So no key outlives the run that made it, and `agy-orchestrator
+  page` uses the link only while `serve` holds the orchestrator's lock,
+  and the port with it: otherwise it removes the link, unsent.
+- **Port 80 is refused:** browsers leave it out of the address they send,
+  which the page checks.
+- **Its own address alone, as the Host:** a site whose name a rebinding DNS
+  points at `127.0.0.1` reaches the port but gets nothing. The page sets no
+  cookies, so there are none for another port of this machine to be sent.
+- **Actions are POSTs from the page itself:** a GET is refused, and so is a
+  POST whose `Origin` is another, or whose `Sec-Fetch-Site` says it came
+  from another site. A form takes 4 KiB at most, and a record's ID must be
+  one a record can have.
+- **Every answer** forbids scripts, frames, plugins and other origins
+  (`Content-Security-Policy: default-src 'none'`, with the page's one style
+  let in by its hash), sends no referrer, so the key never leaves in a
+  `Referer`, and is never cached.
+- **The link never goes on a command line,** where every user's `ps` would
+  show it: `agy-orchestrator page` and `start` hand it to `osascript` on its
+  standard input ([launchd](/modules/launchd.md)).
+
+## What a ticket says stays text
+
+Titles, reasons, plans and errors can say anything a ticket, a model or the
+agent wrote. `html/template` escapes all of it; format characters that
+could reorder it on screen, such as a right-to-left override, are dropped
+with control characters; and only an `https` URL with no credentials in it
+becomes a link, opened with no referrer. Tests plant each.

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/queue
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:20:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
 ---
 
 # queue
@@ -52,6 +52,15 @@ parts:
 - **`Lock`,** when set, makes the operations of every `Dir` sharing it run
   one at a time. The orchestrator shares one between its passes and the
   worker socket.
+- **`Pause` and `Resume`:** a file named `paused` at the queue's root holds
+  every item where it is. `Claim` takes nothing while it is there, for
+  whichever worker asks, in the orchestrator, through the socket or by
+  itself, and the orchestrator's passes wait. Anything at that place pauses,
+  even what can't be read. It lasts until `Resume`, across restarts, and
+  says when it began.
+- **`Snapshot`** lists what is pending, claimed and done, with when each was
+  queued, from the files' names alone: nothing a worker wrote is read. The
+  [page](/modules/page.md) shows it.
 
 A report says only what the worker claims happened: publishing re-verifies
 the result itself ([Security](/standards/security.md)). In the cloud the

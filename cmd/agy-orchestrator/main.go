@@ -2,10 +2,15 @@
 //
 //	agy-orchestrator init               make this machine's folders and first configs, keeping what is there
 //	agy-orchestrator doctor             check this machine is ready, and say how to fix what isn't
+//	agy-orchestrator start              serve under launchd, with the page, and open it; on a Mac
+//	agy-orchestrator stop               stop what start runs, and keep it from starting at login
+//	agy-orchestrator page               open the page, where work stands and the owner acts on it
+//	agy-orchestrator pause | resume     hold every pass and task, or let them go again
 //	agy-orchestrator tick               one pass: tickets in, results in, every record a step on
 //	agy-orchestrator serve [--every D]  a pass every D, two minutes by default, until stopped
 //	agy-orchestrator serve --shared-user
 //	                                    the same, running the tasks too, on a single-user machine
+//	agy-orchestrator serve --page ADDR  the same, with the page on a loopback address
 //	agy-orchestrator list               the task table
 //	agy-orchestrator retry --id ID      start a stopped record over, at the owner's word
 //	agy-orchestrator approve --id ID    approve a record's plan, as a /approve comment would
@@ -51,6 +56,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/page"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/run"
@@ -61,11 +67,12 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] [--repo NAME] | doctor | tick | serve [--every 2m] [--shared-user] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] [--repo NAME] | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
-		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd}
+		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
+		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
 		cmd = commands[os.Args[1]]
@@ -468,6 +475,12 @@ func tickCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
+	if since, paused, err := (queue.Dir{Root: e.queueDir}).Paused(); err != nil {
+		return 1, err
+	} else if paused {
+		fmt.Printf("Paused since %s, so no pass runs; agy-orchestrator resume lifts the pause.\n", since.Local().Format("2006-01-02 15:04"))
+		return 0, nil
+	}
 	o, release, err := e.build()
 	if err != nil {
 		return 1, err
@@ -481,27 +494,66 @@ func tickCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-func serveCmd(args []string) (int, error) {
+// serveOptions are serve's own flags, which start passes on to it.
+type serveOptions struct {
+	every               *time.Duration
+	workerSocket, group *string
+	shared              *bool
+	workRoot            *string
+	sandbox, keep       *bool
+	page                *string
+}
+
+// serveFlags are serve's flags: every command's, and its own.
+func serveFlags(name string) (*flag.FlagSet, *env, *serveOptions) {
 	home, _ := os.UserHomeDir()
-	fs, e := newFlags("serve")
-	every := fs.Duration("every", 0, "the time between passes; the config's every by default")
-	workerSocket := fs.String("worker-socket", "", "serve the queue here to a worker that runs as another user, in --group; the queue stays this user's own")
-	group := fs.String("group", "", "the group the worker on --worker-socket runs in")
-	shared := fs.Bool("shared-user", false, "run the tasks in this process too, as this user, though it holds the owner's GitHub login; for a single-user machine")
-	workRoot := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "with --shared-user: the checkouts; agy may write here and nowhere else")
-	sandbox := fs.Bool("sandbox", true, "with --shared-user: run agy with --sandbox")
-	keep := fs.Bool("keep-checkout", false, "with --shared-user: leave each task's checkout in place after its run, for debugging")
+	fs, e := newFlags(name)
+	return fs, e, &serveOptions{
+		every:        fs.Duration("every", 0, "the time between passes; the config's every by default"),
+		workerSocket: fs.String("worker-socket", "", "serve the queue here to a worker that runs as another user, in --group; the queue stays this user's own"),
+		group:        fs.String("group", "", "the group the worker on --worker-socket runs in"),
+		shared:       fs.Bool("shared-user", false, "run the tasks in this process too, as this user, though it holds the owner's GitHub login; for a single-user machine"),
+		workRoot:     fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "with --shared-user: the checkouts; agy may write here and nowhere else"),
+		sandbox:      fs.Bool("sandbox", true, "with --shared-user: run agy with --sandbox"),
+		keep:         fs.Bool("keep-checkout", false, "with --shared-user: leave each task's checkout in place after its run, for debugging"),
+		page:         fs.String("page", "", "serve the page on this loopback address, such as "+defaultPage+"; its link is written to page.url in --state, and agy-orchestrator page opens it"),
+	}
+}
+
+// check refuses flags serve won't take, so start never installs a job that
+// fails at every start.
+func (so *serveOptions) check(fs *flag.FlagSet) error {
+	if *so.page != "" {
+		if err := loopback(*so.page); err != nil {
+			return err
+		}
+	}
+	if *so.shared && *so.workerSocket != "" {
+		return errors.New("--shared-user runs the tasks in this process, and --worker-socket serves them to a worker that runs as another user; give one")
+	}
+	for _, name := range []string{"work", "sandbox", "keep-checkout"} {
+		if !*so.shared && flagSet(fs, name) {
+			return fmt.Errorf("--%s is for --shared-user, when this process runs the tasks", name)
+		}
+	}
+	if *so.workerSocket != "" && *so.group == "" {
+		return errors.New("--worker-socket needs --group, the group the worker's user and this one share")
+	}
+	if *so.every != 0 && *so.every < minEvery {
+		return fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", *so.every, minEvery)
+	}
+	return nil
+}
+
+func serveCmd(args []string) (int, error) {
+	fs, e, so := serveFlags("serve")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	if *shared && *workerSocket != "" {
-		return 1, errors.New("--shared-user runs the tasks in this process, and --worker-socket serves them to a worker that runs as another user; give one")
+	if err := so.check(fs); err != nil {
+		return 1, err
 	}
-	for _, name := range []string{"work", "sandbox", "keep-checkout"} {
-		if !*shared && flagSet(fs, name) {
-			return 1, fmt.Errorf("--%s is for --shared-user, when this process runs the tasks", name)
-		}
-	}
+	every, workerSocket, group, shared, workRoot, sandbox, keep, pageAddr := so.every, so.workerSocket, so.group, so.shared, so.workRoot, so.sandbox, so.keep, so.page
 	if *workerSocket != "" || *shared {
 		e.queueLock = &sync.Mutex{}
 	}
@@ -540,9 +592,21 @@ func serveCmd(args []string) (int, error) {
 		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
 	}
+	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
+	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}}
 	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()
-	err = serveLoop(ctx, o.Tick, interval, c.Webhooks, runTasks, func(addr string) {
+	var between chan func() bool
+	if *pageAddr != "" {
+		between = make(chan func() bool, 16)
+		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done())
+		if err != nil {
+			return 1, err
+		}
+		defer stopPage()
+		fmt.Fprintln(os.Stderr, "the page is up; agy-orchestrator page opens it")
+	}
+	err = serveLoop(ctx, status.pass(q, o.Tick), interval, c.Webhooks, runTasks, between, func(addr string) {
 		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
 	}, func(err error) {
 		// One record's trouble doesn't stop the others; it is retried next pass.
@@ -563,8 +627,12 @@ func serveCmd(args []string) (int, error) {
 // together: a worker that fails stops the passes, and once the passes stop,
 // serveLoop waits for the worker to stop its task, which goes back to the
 // queue to start over.
+//
+// What between brings, the page's actions, runs between passes, never
+// during one; each says whether a pass should start sooner.
 func serveLoop(ctx context.Context, tick func(context.Context) error, interval time.Duration, w *webhooks,
-	runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error, listening func(string), logf func(error)) error {
+	runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error, between <-chan func() bool,
+	listening func(string), logf func(error)) error {
 	trigger := make(chan struct{}, 1)
 	soon := func() {
 		select {
@@ -581,7 +649,7 @@ func serveLoop(ctx context.Context, tick func(context.Context) error, interval t
 		listening(addr)
 	}
 	if runTasks == nil {
-		passes(ctx, tick, interval, eventGap, eventSettle, trigger, logf)
+		passes(ctx, tick, interval, eventGap, eventSettle, trigger, between, logf)
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -600,7 +668,7 @@ func serveLoop(ctx context.Context, tick func(context.Context) error, interval t
 		default: // the worker is busy, or already woken
 		}
 		return err
-	}, interval, eventGap, eventSettle, trigger, logf)
+	}, interval, eventGap, eventSettle, trigger, between, logf)
 	cancel()
 	if err := <-worked; err != nil {
 		return fmt.Errorf("running the tasks: %w", err)
@@ -623,26 +691,51 @@ var (
 // sooner than gap after the last, so events can't run passes closer
 // together than polling at its shortest interval; events that arrive while
 // it waits are covered by it.
-func passes(ctx context.Context, tick func(context.Context) error, interval, gap, settle time.Duration, trigger <-chan struct{}, logf func(error)) {
+//
+// Between passes it runs what between brings, as it comes: an action that
+// asks for a pass sooner counts as an event. A pass running holds them
+// until it ends, so no action changes a record a pass is changing.
+func passes(ctx context.Context, tick func(context.Context) error, interval, gap, settle time.Duration, trigger <-chan struct{}, between <-chan func() bool, logf func(error)) {
 	for ctx.Err() == nil {
 		started := time.Now()
 		if err := tick(ctx); err != nil {
 			logf(err)
 		}
+		sooner, ok := rest(ctx, interval, trigger, between)
+		if !ok {
+			return
+		}
+		if !sooner {
+			continue
+		}
+		if _, ok := rest(ctx, max(settle, gap-time.Since(started)), nil, between); !ok {
+			return
+		}
+		select {
+		case <-trigger: // covered by the pass about to run
+		default:
+		}
+	}
+}
+
+// rest waits d, running what between brings meanwhile, and stops early when
+// trigger fires or an action asks for a pass sooner, which sooner reports.
+// ok is false once ctx is done. A nil trigger never fires, and an action's
+// asking is then taken as covered by the pass to come.
+func rest(ctx context.Context, d time.Duration, trigger <-chan struct{}, between <-chan func() bool) (sooner, ok bool) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(interval):
+			return false, false
+		case <-timer.C:
+			return false, true
 		case <-trigger:
-			wait := max(settle, gap-time.Since(started))
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
-			select {
-			case <-trigger: // covered by the pass about to run
-			default:
+			return true, true
+		case f := <-between:
+			if f() && trigger != nil {
+				return true, true
 			}
 		}
 	}

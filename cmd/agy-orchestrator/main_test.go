@@ -320,7 +320,7 @@ func TestEventsCoalesceIntoFewerPasses(t *testing.T) {
 	}
 	const gap, settle = 100 * time.Millisecond, 30 * time.Millisecond
 	done := make(chan struct{})
-	go func() { passes(ctx, tick, time.Hour, gap, settle, trigger, func(error) {}); close(done) }()
+	go func() { passes(ctx, tick, time.Hour, gap, settle, trigger, nil, func(error) {}); close(done) }()
 	<-ticked // the first pass, at once
 	for i := 0; i < 5; i++ {
 		poke() // a burst of events
@@ -353,7 +353,7 @@ func TestASignedEventStartsAPassThroughServe(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- serveLoop(ctx, func(context.Context) error { ticks <- struct{}{}; return nil }, time.Hour,
-			&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, nil, func(a string) { addr <- a }, func(error) {})
+			&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, nil, nil, func(a string) { addr <- a }, func(error) {})
 	}()
 	<-ticks // the first pass
 	body := `{"action":"labeled"}`
