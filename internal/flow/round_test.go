@@ -279,7 +279,7 @@ func publishFix(t *testing.T, f *fakeGitHub, rec Published) (Published, error) {
 	t.Helper()
 	ac, cfg, dirs := appOn(t, f)
 	pr, d := decision()
-	tk := resolveTask(cfg, pr, d)
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, cfg, pr, d)
 	tk.Issued = issued
 	if err := os.MkdirAll(filepath.Dir(dirs.record(tk.ID)), 0o700); err != nil {
 		t.Fatal(err)
@@ -377,6 +377,27 @@ func TestAFixRoundPlannedAgainAfterAHandoffIsPublished(t *testing.T) {
 	}
 	if c := f.commentBodies(); len(c) != 1 || !strings.Contains(c[0], "the ask is unclear") {
 		t.Fatalf("comments = %q", c)
+	}
+}
+
+func TestAFixRoundThatChangedNothingIsAnsweredWithoutAPush(t *testing.T) {
+	f := &fakeGitHub{t: t}
+	ac, cfg, dirs := appOn(t, f)
+	pr, d := decision()
+	tk := resolveTask(ac, cfg, pr, d)
+	tk.Issued = issued
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR,
+		Reason:  "the agent answered every thread without changing anything",
+		Threads: []task.ThreadOutcome{{ID: "T1", Verdict: task.VerdictInvalid, Note: "'feed' is the correct spelling"}}})
+	p, err := Publish(context.Background(), ac, tk, cfg, dirs)
+	if err != nil || p.Commit != "" || !p.Answered || p.HandedOff {
+		t.Fatalf("Publish() = %+v, %v", p, err)
+	}
+	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/pulls/7/comments/41/replies" {
+		t.Fatalf("writes = %v; one reply, and no push or handoff", w)
+	}
+	if _, err := Publish(context.Background(), ac, tk, cfg, dirs); !errors.Is(err, ErrAlreadyPublished) {
+		t.Fatalf("Publish() again = %v", err)
 	}
 }
 

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:12:00Z }
 ---
 
 # publish package
@@ -66,6 +66,7 @@ masked before it's returned.
 | `RequestReview(ctx, api, owner, repo, number, reviewers)` | asks people, and teams written `org/team`, to review, as a step of its own that can be retried. GitHub finds a team by its slug in the repository's organization, so another organization's team is refused before anything is asked. With no one to ask, it does nothing |
 | `AddLabel(ctx, api, owner, repo, number, label)` | puts a label on, which GitHub creates if the repository lacks it. `AgentLabel`, `agent-authored`, marks every pull request the agent opens |
 | `Reply(ctx, api, owner, repo, number, commentID, body)` | answers a review thread through the comment that started it |
+| `ResolveThread(ctx, gql, threadID)` | marks a review thread resolved, by its GraphQL node ID: GitHub offers this only through GraphQL. Resolving one twice changes nothing |
 | `Escalate(...)` | adds the label, assigns the person, takes the draft the agent opened out of draft, then comments. A draft that has been ready before is someone's choice and stays one. Labels, assignees and readying can be done twice harmlessly, but a comment can't, so the comment comes last and only after the label and assignee are on. A retry after a failure never posts it twice. A draft that can't be readied doesn't hold the handoff back: the comment says so. It takes a `Writer`, REST and GraphQL both |
 | `Unlabel(...)` | takes a label off; a label that isn't there isn't an error |
 | `BotFor(ctx, api)` | the App's bot account, `<slug>[bot]`, and its user ID, for the commits' author. A person's token lists only the installations of the App it came through, so the first names the App |
@@ -95,10 +96,21 @@ or squash commit on the default branch.
 | a skip directive, such as `[skip ci]`, switches CI off | its brackets become parentheses; commit messages carry no brackets at all |
 | a link or image is injected | quoted text goes in code blocks or spans, with fences longer than any backtick run inside; table cells escape their pipes |
 | a malformed key or URL | keys must match a pattern, and only plain https URLs become links |
-| a credential in the agent's text | `CheckOutgoing` refuses it before the push; `Handoff` withholds that text |
+| a credential in the agent's text | `CheckOutgoing` refuses it before the push; `Handoff` and the replies withhold that text |
 
-`FixedReply(sha)` is `Fixed in <sha>.` and the marker, the only thing an
-agent says in a review thread.
+The agent answers review threads by its verdict, quoting its own words as
+code ([publish](/workflows/publish.md)):
+- `FixedReply(sha, note)`: `Fixed in <sha>:` and what it changed, on one
+  line, or `Fixed in <sha>.` alone;
+- `DeclinedReply(note)`: that it changed nothing because it judged the
+  thread mistaken, and its reason;
+- `QuestionReply(note)`: that the thread needs the owner's decision, and
+  the agent's question.
+
+Each opens with `Tag`, "🤖 **agy-sdlc agent:**", as `ReadyNote` and
+`Handoff` do, and ends with the marker. CodeRabbit can learn from replies in
+its threads. That is governed in CodeRabbit, through its learnings and their
+approval, rather than by keeping the agent from saying why.
 
 `ReadyNote(head, note)` is the comment that says why a draft went ready at
 `head`, tagged with `ReadyMarker(head)`, so a retry finds the note it posted.

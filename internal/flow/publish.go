@@ -74,7 +74,8 @@ type Published struct {
 	Draft           bool     `json:"draft,omitempty"`
 	Labeled         bool     `json:"labeled,omitempty"` // the agent-authored label is on
 	ReviewRequested bool     `json:"review_requested,omitempty"`
-	Replied         []string `json:"replied,omitempty"`    // threads answered with the fixing commit
+	Replied         []string `json:"replied,omitempty"`    // threads answered by the agent's verdict
+	Resolved        []string `json:"resolved,omitempty"`   // bots' threads resolved once fixed
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
 	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
 	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
@@ -170,7 +171,10 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	if err := publish.CheckOutgoing(title, body, readyBody); err != nil {
 		return p, err
 	}
-	if p.Commit == "" {
+	// A fix round can answer its threads without a change, when each was
+	// mistaken or needs a person. Then there is nothing to push.
+	answerOnly := t.Kind == task.KindResolve && res.Patch == ""
+	if p.Commit == "" && !answerOnly {
 		change, err := change(ctx, client, t, res, out, owner, repo, cfg)
 		if err != nil {
 			return p, err
@@ -302,36 +306,64 @@ func change(ctx context.Context, client githubapp.Client, t task.Task, res task.
 	return ch, nil
 }
 
-// answerThreads replies on each thread the agent fixed with the fixing
-// commit, and hands the pull request to a person for the threads it didn't.
-// Comment IDs come from the task, never from the worker's result. It marks
-// the record answered once every step has succeeded.
+// answerThreads answers each of a fix round's threads by the agent's
+// verdict: a fix with the fixing commit, resolving the thread when a bot
+// started it; a mistaken thread with the agent's reason; and one that needs
+// a person with its question, after which the pull request goes to the
+// owner for those. Thread and comment IDs come from the task, never from
+// the worker's result, and a thread the result doesn't answer needs a
+// person. It marks the record answered once every step has succeeded.
 func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, owner, repo string, t task.Task, res task.Result, p *Published) {
 	failures := len(p.Problems)
 	defer func() { p.Answered = len(p.Problems) == failures }()
-	threads := map[string]task.Thread{}
-	for _, th := range t.PR.Threads {
-		threads[th.ID] = th
-	}
-	replied := map[string]bool{}
-	for _, id := range p.Replied {
-		replied[id] = true
-	}
+	outcomes := map[string]task.ThreadOutcome{}
 	for _, o := range res.Threads {
-		th, ok := threads[o.ID]
-		if !ok || !o.Fixed || replied[o.ID] {
-			continue
-		}
-		if err := publish.Reply(ctx, client, owner, repo, t.PR.Number, th.CommentID, publish.FixedReply(p.Commit)); err != nil {
-			p.Problems = append(p.Problems, fmt.Sprintf("reply on %s: %v", o.ID, err))
-			continue
-		}
-		p.Replied = append(p.Replied, o.ID)
+		outcomes[o.ID] = o
 	}
-	open := openThreads(t, res, owner, repo)
-	if len(open) > 0 && !p.HandedOff {
-		why := fmt.Sprintf("The agent pushed %s but did not fix %d of the threads.", p.Commit, len(open))
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, open)); err != nil {
+	replied, resolved := set(p.Replied), set(p.Resolved)
+	var needs []publish.Open
+	for _, th := range t.PR.Threads {
+		o, ok := outcomes[th.ID]
+		verdict := o.Answer()
+		switch {
+		case !ok:
+			verdict, o.Note = task.VerdictNeedsPerson, "the agent did not answer this thread"
+		case verdict == task.VerdictFixed && p.Commit == "":
+			verdict, o.Note = task.VerdictNeedsPerson, "the agent said it fixed this thread, but nothing was pushed"
+		}
+		if verdict == task.VerdictNeedsPerson {
+			needs = append(needs, openThread(t, th, o.Note, owner, repo))
+		}
+		if !replied[th.ID] {
+			var body string
+			switch verdict {
+			case task.VerdictFixed:
+				body = publish.FixedReply(p.Commit, o.Note)
+			case task.VerdictInvalid:
+				body = publish.DeclinedReply(o.Note)
+			default:
+				body = publish.QuestionReply(o.Note)
+			}
+			if err := publish.Reply(ctx, client, owner, repo, t.PR.Number, th.CommentID, body); err != nil {
+				p.Problems = append(p.Problems, fmt.Sprintf("reply on %s: %v", th.ID, err))
+				continue
+			}
+			p.Replied = append(p.Replied, th.ID)
+		}
+		if verdict == task.VerdictFixed && th.ByBot && !resolved[th.ID] {
+			if err := publish.ResolveThread(ctx, client, th.NodeID); err != nil {
+				p.Problems = append(p.Problems, fmt.Sprintf("resolve %s: %v", th.ID, err))
+				continue
+			}
+			p.Resolved = append(p.Resolved, th.ID)
+		}
+	}
+	if len(needs) > 0 && !p.HandedOff {
+		why := fmt.Sprintf("The agent answered every thread, and %d need the owner's decision.", len(needs))
+		if p.Commit != "" {
+			why = fmt.Sprintf("The agent pushed %s and answered every thread, and %d need the owner's decision.", p.Commit, len(needs))
+		}
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, needs)); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
 			p.HandedOff = true
@@ -339,28 +371,38 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 	}
 }
 
-// openThreads lists the task's threads the agent didn't fix, with its notes.
+func set(xs []string) map[string]bool {
+	m := map[string]bool{}
+	for _, x := range xs {
+		m[x] = true
+	}
+	return m
+}
+
+// openThreads lists every one of the task's threads with the agent's note,
+// for a handoff of a round that needs a person as a whole.
 func openThreads(t task.Task, res task.Result, owner, repo string) []publish.Open {
-	outcomes := map[string]task.ThreadOutcome{}
+	notes := map[string]string{}
 	for _, o := range res.Threads {
-		outcomes[o.ID] = o
+		notes[o.ID] = o.Note
 	}
 	var open []publish.Open
 	for _, th := range t.PR.Threads {
-		o, ok := outcomes[th.ID]
-		if ok && o.Fixed && res.Outcome == task.ReadyForPR {
-			continue
-		}
-		note := o.Note
+		note, ok := notes[th.ID]
 		if !ok {
 			note = "the agent did not answer this thread"
 		}
-		open = append(open, publish.Open{
-			URL:      fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", owner, repo, t.PR.Number, th.CommentID),
-			Location: location(th), Note: note,
-		})
+		open = append(open, openThread(t, th, note, owner, repo))
 	}
 	return open
+}
+
+// openThread is one thread for a handoff, linked by numbers from the task.
+func openThread(t task.Task, th task.Thread, note, owner, repo string) publish.Open {
+	return publish.Open{
+		URL:      fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", owner, repo, t.PR.Number, th.CommentID),
+		Location: location(th), Note: note,
+	}
 }
 
 func location(th task.Thread) string {
@@ -426,9 +468,12 @@ func readPublished(path string) (Published, error) {
 
 // done reports whether every step of publishing t has happened: a handoff
 // without a push, or a push followed by an open, labeled pull request that
-// is a draft or has asked for review, or by every thread answered.
+// is a draft or has asked for review, or every thread of a fix round
+// answered, with or without a push.
 func (p Published) done(t task.Task) bool {
 	switch {
+	case t.Kind == task.KindResolve && p.Answered:
+		return true
 	case p.Commit == "":
 		return p.HandedOff
 	case t.Kind == task.KindNew:
@@ -502,14 +547,14 @@ func (p Published) check(t task.Task, owner, repo string) error {
 			return fmt.Errorf("the recorded URL %q is not pull request #%d in %s/%s", p.URL, p.PR, owner, repo)
 		}
 	}
-	if len(p.Replied) > 0 {
+	if len(p.Replied)+len(p.Resolved) > 0 {
 		ids := map[string]bool{}
 		if t.PR != nil {
 			for _, th := range t.PR.Threads {
 				ids[th.ID] = true
 			}
 		}
-		for _, id := range p.Replied {
+		for _, id := range append(append([]string{}, p.Replied...), p.Resolved...) {
 			if !ids[id] {
 				return fmt.Errorf("the record answered a thread %q the task doesn't have", id)
 			}

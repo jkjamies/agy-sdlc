@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:13:00Z }
 ---
 
 # resolve package
@@ -49,9 +49,19 @@ The order:
 2. **Waiting.** If the cap label is on and the owner hasn't reviewed since it
    was added, stop.
 3. **Truncation.** If there are more threads than were read, hand off.
-4. **Threads.** Keep those that are unresolved, were started by one of
-   `Reviewers`, and still have something pending:
-   - Before the agent's first reply, any comment from `Reviewers` is pending.
+4. **Threads.** Keep those that are unresolved, count, and still have
+   something pending. A thread counts when one of `Reviewers` started it,
+   or when `endorsement` says how it was backed, which it records in
+   `Thread.Endorsed`:
+   - the owner reacted to its first comment with 👍 (`THUMBS_UP`) or ❤️
+     (`HEART`);
+   - the owner replied in it, a comment of theirs that isn't the agent's;
+   - CodeRabbit, the `ReviewBot`, replied in it, when one of `Teammates`
+     started it.
+
+   Then:
+   - Before the agent's first reply, any comment from `Reviewers` is pending,
+     and in a backed thread so are its starter's.
    - After a reply, only comments from `FollowUps` are, which is the owner
      alone.
    - Logins match the way GitHub reports them: REST says `name[bot]` where
@@ -103,8 +113,9 @@ again.
   pull request's ready-for-review and convert-to-draft events (the
   connection's counts ignore its type filter, so the nodes say); the commit
   each review was of; who wrote the pull request, each review and each
-  comment, and whether as a `User` or a `Bot`; the description; and each
-  review's body and comments.
+  comment, and whether as a `User` or a `Bot`; the description; each
+  review's body and comments; and the reactions on each thread's first
+  comment, 20 at most.
 
 The draft tests read CodeRabbit's real summaries, trimmed and with their IDs
 zeroed, from `testdata/`.

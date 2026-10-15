@@ -592,7 +592,12 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			rec.Move(store.Waiting, "handed to the owner on the pull request", now)
 			return nil
 		}
-		rec.Move(store.Published, fmt.Sprintf("pushed %s", p.Commit), now)
+		why := fmt.Sprintf("pushed %s", p.Commit)
+		if p.Commit == "" {
+			// A fix round that answered its threads without a change.
+			why = "answered the review threads without a change"
+		}
+		rec.Move(store.Published, why, now)
 		// Link at once, as a courtesy; a failure is retried later and holds
 		// nothing back.
 		return o.link(ctx, rec, sources)

@@ -42,7 +42,7 @@ func newResolveTask(t *testing.T) task.Task {
 func TestResolveFixesThreadsOnThePullRequestBranch(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{{
 		edit: write("site.txt", "hello\n"), outcome: "done",
-		threads: `[{"id":"T1","fixed":true,"note":"said hello"},{"id":"T2","fixed":false,"note":"renaming breaks links"}]`,
+		threads: `[{"id":"T1","verdict":"fixed","note":"said hello"},{"id":"T2","verdict":"invalid","note":"renaming breaks links"}]`,
 	}}}
 	tk := newResolveTask(t)
 	var branch string
@@ -59,7 +59,8 @@ func TestResolveFixesThreadsOnThePullRequestBranch(t *testing.T) {
 	if branch != "agy/T-1" || res.BaseSHA != tk.PR.HeadSHA {
 		t.Fatalf("worked on %s at %s; want the pull request's branch and head", branch, res.BaseSHA)
 	}
-	want := []task.ThreadOutcome{{ID: "T1", CommentID: 11, Fixed: true, Note: "said hello"}, {ID: "T2", CommentID: 12, Note: "renaming breaks links"}}
+	want := []task.ThreadOutcome{{ID: "T1", CommentID: 11, Verdict: task.VerdictFixed, Fixed: true, Note: "said hello"},
+		{ID: "T2", CommentID: 12, Verdict: task.VerdictInvalid, Note: "renaming breaks links"}}
 	if len(res.Threads) != 2 || res.Threads[0] != want[0] || res.Threads[1] != want[1] {
 		t.Fatalf("threads = %+v", res.Threads)
 	}
@@ -82,8 +83,8 @@ func TestResolveRefusesAMovedBranch(t *testing.T) {
 
 func TestResolveFixRoundsAskForEveryThread(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{
-		{edit: write("site.txt", "hello\n"), outcome: "done", threads: `[{"id":"T1","fixed":true,"note":""}]`},
-		{edit: write("site.txt", "hello!\n"), outcome: "done", threads: `[{"id":"T1","fixed":true,"note":""},{"id":"T2","fixed":true,"note":""}]`},
+		{edit: write("site.txt", "hello\n"), outcome: "done", threads: `[{"id":"T1","verdict":"fixed","note":""}]`},
+		{edit: write("site.txt", "hello!\n"), outcome: "done", threads: `[{"id":"T1","verdict":"fixed","note":""},{"id":"T2","verdict":"fixed","note":""}]`},
 	}}
 	res, _ := executeWith(t, newResolveTask(t), agent, &fakeReviewer{results: []string{clean}}, checkScript{fail: map[string][]int{"build": {1}}}, nil)
 	if res.Outcome != task.ReadyForPR {
@@ -98,7 +99,7 @@ func TestResolveFixRoundsAskForEveryThread(t *testing.T) {
 }
 
 func TestUnansweredThreadIsNotFixed(t *testing.T) {
-	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done", threads: `[{"id":"T1","fixed":true,"note":""}]`}}}
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done", threads: `[{"id":"T1","verdict":"fixed","note":""}]`}}}
 	res, _ := executeWith(t, newResolveTask(t), agent, &fakeReviewer{results: []string{clean}}, checkScript{}, nil)
 	if res.Threads[1].Fixed || res.Threads[1].Note != "the agent did not answer this thread" {
 		t.Fatalf("threads = %+v", res.Threads)
@@ -198,5 +199,53 @@ func TestThePlanIsFencedAsASuggestion(t *testing.T) {
 	}
 	if b := Brief(newTask(), config(), "/tmp/x", nil); strings.Contains(b, "PLAN-") {
 		t.Fatal("a task without a plan mentions one")
+	}
+}
+
+func TestARoundWithNothingToChangeAnswersItsThreads(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{outcome: "done",
+		threads: `[{"id":"T1","verdict":"invalid","note":"it already says hello"},{"id":"T2","verdict":"needs_person","note":"rename it to what?"}]`}}}
+	res, _ := executeTask(t, context.Background(), newResolveTask(t), agent, &fakeReviewer{}, checkScript{})
+	if res.Outcome != task.ReadyForPR || res.Patch != "" || res.ReviewsUsed != 0 {
+		t.Fatalf("result = %+v; a fix round can answer every thread without a change", res)
+	}
+	if res.Threads[0].Verdict != task.VerdictInvalid || res.Threads[1].Verdict != task.VerdictNeedsPerson {
+		t.Fatalf("threads = %+v", res.Threads)
+	}
+}
+
+func TestAnAnswerThatCantBeTrustedNeedsAPerson(t *testing.T) {
+	// Nothing changed, so a fix can't be one, and a refusal needs its
+	// reason.
+	agent := &fakeAgent{t: t, steps: []step{{outcome: "done",
+		threads: `[{"id":"T1","verdict":"fixed","note":"said hello"},{"id":"T2","verdict":"invalid","note":" "}]`}}}
+	res, _ := executeTask(t, context.Background(), newResolveTask(t), agent, &fakeReviewer{}, checkScript{})
+	for i, th := range res.Threads {
+		if th.Verdict != task.VerdictNeedsPerson || th.Fixed {
+			t.Errorf("thread %d = %+v", i, th)
+		}
+	}
+	// Only the three verdicts exist, and a thread left out needs a person.
+	agent = &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done",
+		threads: `[{"id":"T1","verdict":"wontfix","note":"no"}]`}}}
+	res, _ = executeTask(t, context.Background(), newResolveTask(t), agent, &fakeReviewer{results: []string{clean}}, checkScript{})
+	if res.Threads[0].Verdict != task.VerdictNeedsPerson || res.Threads[1].Verdict != task.VerdictNeedsPerson ||
+		res.Threads[1].Note != "the agent did not answer this thread" {
+		t.Fatalf("threads = %+v", res.Threads)
+	}
+}
+
+func TestTheBriefNamesEachReviewersRole(t *testing.T) {
+	tk := newResolveTask(t)
+	tk.PR.Threads[0].Asks[0].Role = task.RoleOwner
+	tk.PR.Threads[1].Asks[0].Role = task.RoleReviewBot
+	tk.PR.Threads = append(tk.PR.Threads, task.Thread{ID: "T3", CommentID: 13, Path: "site.txt",
+		Endorsed: "the owner reacted 👍 to it", Asks: []task.Ask{{Author: "intern", Role: task.RoleTeammate, Body: "Use Transmission log."}}})
+	brief := ResolveBrief(tk, config(), "/work", nil)
+	for _, s := range []string{"jkjamies (the owner) wrote:", "coderabbitai (the review bot) wrote:", "intern (a teammate) wrote:",
+		"(the owner reacted 👍 to it)", `"fixed"`, `"invalid"`, `"needs_person"`, "the owner's first, then CodeRabbit's"} {
+		if !strings.Contains(brief, s) {
+			t.Errorf("brief lacks %q", s)
+		}
 	}
 }

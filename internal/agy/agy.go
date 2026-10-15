@@ -63,11 +63,13 @@ type Report struct {
 	Threads []ThreadReport `json:"threads,omitempty"`
 }
 
-// ThreadReport is the agent's answer to one review thread.
+// ThreadReport is the agent's answer to one review thread: "fixed",
+// "invalid" or "needs_person", and a note saying what the fix was, why the
+// thread is invalid, or what a person must decide.
 type ThreadReport struct {
-	ID    string `json:"id"`
-	Fixed bool   `json:"fixed"`
-	Note  string `json:"note"`
+	ID      string `json:"id"`
+	Verdict string `json:"verdict"`
+	Note    string `json:"note"`
 }
 
 // ReportSchema is passed to --json-schema. It is the shape of Report, and the
@@ -100,10 +102,10 @@ const ResolveSchema = `{
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "fixed", "note"],
+        "required": ["id", "verdict", "note"],
         "properties": {
           "id": { "type": "string" },
-          "fixed": { "type": "boolean" },
+          "verdict": { "enum": ["fixed", "invalid", "needs_person"] },
           "note": { "type": "string" }
         }
       }

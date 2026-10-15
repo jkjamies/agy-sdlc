@@ -167,3 +167,22 @@ func TestATicketsTextIsCutToOneShortLine(t *testing.T) {
 		t.Fatalf("clean(1000 runes) has %d runes", utf8.RuneCountInString(got))
 	}
 }
+
+func TestASubtitleNeverReadsAsAList(t *testing.T) {
+	// terminal-notifier reads its arguments as macOS reads settings, where
+	// a leading bracket or brace starts a property list.
+	for _, sub := range []string{"{evil = 1;}", "[a, b]", "(a, b)", "<abcd>", `"quoted"`} {
+		m, calls := recording("/opt/homebrew/bin/terminal-notifier", "/opt/homebrew/bin/terminal-notifier")
+		if err := m.Notify(context.Background(), Notice{Subtitle: sub, Message: "m"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := (*calls)[0].argv[4]; got != "⁠"+sub {
+			t.Errorf("terminal-notifier's subtitle = %q", got)
+		}
+		// osascript reads arguments as plain data, so it gets the subtitle
+		// as it is.
+		if got := (*calls)[1].argv[len(script)+2]; got != sub {
+			t.Errorf("osascript's subtitle = %q", got)
+		}
+	}
+}

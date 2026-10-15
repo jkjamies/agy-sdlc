@@ -134,6 +134,12 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 // work for its owner's, whose name the pull request carries.
 const Banner = "🤖 **Written by the agy-sdlc agent**, which opened this pull request in its owner's name, through a GitHub App. Review it as you would anyone's."
 
+// Tag opens every comment the agent posts on a pull request, so people
+// can tell its comments from the owner's, whose name they carry. The
+// request for CodeRabbit's review alone goes without it, as the bare
+// command CodeRabbit reads.
+const Tag = "🤖 **agy-sdlc agent:**"
+
 // AgentMarker tags everything the agent posts on a pull request: its
 // description and every comment and reply. The agent acts as its owner, so
 // the account says nothing of who wrote a comment. The resolver takes a
@@ -167,22 +173,46 @@ func AskCodeRabbit(head string) string {
 // ReadyNote says why a draft is ready for review at head now. note is the
 // resolver's own text, defused all the same.
 func ReadyNote(head, note string) string {
-	return ReadyMarker(head) + "\n" + AgentMarker + "\n" + defuse(oneLine("Ready for review. "+note)) + "\n"
+	return ReadyMarker(head) + "\n" + AgentMarker + "\n" + Tag + " " + defuse(oneLine("Ready for review. "+note)) + "\n"
 }
 
 // notReadied ends a handoff whose draft couldn't be readied.
 const notReadied = "If it is still a draft, it needs marking ready for review: the agent couldn't."
 
-// FixedReply answers a thread the agent fixed. Agents reply only with the
-// fixing commit: CodeRabbit learns from replies, and people teach it, not
-// agents.
-func FixedReply(sha string) string { return "Fixed in " + sha + ".\n\n" + AgentMarker + "\n" }
+// The replies the agent posts on review threads, by its verdict. Each says
+// what the agent did, and quotes its own words as code, cut short and
+// withheld if they look like they hold a credential. CodeRabbit can learn
+// from replies in its threads, which its owner governs through CodeRabbit's
+// learnings, not by keeping the agent quiet.
+
+// FixedReply answers a thread the agent fixed: the fixing commit, and what
+// the agent says it changed.
+func FixedReply(sha, note string) string {
+	line := Tag + " Fixed in " + sha + "."
+	if n := oneLine(note); n != "" {
+		line = Tag + " Fixed in " + sha + ": " + codeSpan(clip(scrub(n), maxReplyLine)) + "."
+	}
+	return line + "\n\n" + AgentMarker + "\n"
+}
+
+// DeclinedReply answers a thread the agent judged mistaken, with its reason.
+func DeclinedReply(note string) string {
+	return Tag + " Not changed: the agent judged this thread mistaken. Its reason:\n\n" +
+		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
+}
+
+// QuestionReply answers a thread that needs a person to decide, with the
+// agent's question. The pull request goes to the owner with it.
+func QuestionReply(note string) string {
+	return Tag + " This needs the owner's decision, so the agent left it as is. Its question:\n\n" +
+		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
+}
 
 // HandoffMarker tags handoff comments, so the resolver can tell that it has
 // already handed a pull request to a person.
 const HandoffMarker = "<!-- agy-sdlc:handoff -->"
 
-// Open is a thread the agent didn't fix, for a handoff comment.
+// Open is a thread the agent left to the owner, for a handoff comment.
 type Open struct {
 	URL      string // the thread's first comment on GitHub, built from numbers
 	Location string // path:line, untrusted
@@ -193,14 +223,16 @@ type Open struct {
 const withheld = "(withheld: it looked like it held a credential)"
 
 // Handoff is the comment that hands a pull request to a person: why the
-// agent stopped, and its notes on the threads it didn't fix. Text that looks
-// like it holds a credential is withheld rather than posted.
+// agent stopped, and its notes on the threads it left to the owner: those
+// that need the owner's decision, or every thread of a round that needs a
+// person as a whole. Text that looks like it holds a credential is withheld
+// rather than posted.
 func Handoff(reason string, open []Open) string {
 	var b strings.Builder
-	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\nThe agent stopped working on this pull request and assigned it to its owner.\n\n")
+	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\n" + Tag + " The agent stopped working on this pull request and assigned it to its owner.\n\n")
 	b.WriteString(codeBlock(clipQuote(scrub(reason))))
 	if len(open) > 0 {
-		b.WriteString("\nIt did not fix these threads. Its notes:\n")
+		b.WriteString("\nIt left these threads to the owner. Its notes:\n")
 		for i, o := range open {
 			if i == maxThreadsListed {
 				fmt.Fprintf(&b, "\nAnd %d more.\n", len(open)-maxThreadsListed)
@@ -249,6 +281,7 @@ func PlanNote(lead, plan string) (note string, ok bool) {
 const (
 	maxQuote         = 4000
 	maxNote          = 1500 // per thread in a handoff, which can list 30
+	maxReplyLine     = 300  // what a fix changed, on one line
 	maxThreadsListed = 30
 	// MaxPlan is the longest plan a note quotes whole. Defusing at most
 	// doubles a plan's characters, which still fits both limits.

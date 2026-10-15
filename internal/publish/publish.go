@@ -286,6 +286,27 @@ type GraphQL interface {
 	GraphQL(ctx context.Context, query string, vars map[string]any, out any) error
 }
 
+// ResolveThread marks a review thread resolved, by its GraphQL node ID:
+// GitHub offers this only through GraphQL. Resolving one that is resolved
+// already changes nothing.
+func ResolveThread(ctx context.Context, api GraphQL, threadID string) error {
+	const m = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}`
+	var out struct {
+		ResolveReviewThread struct {
+			Thread struct {
+				IsResolved bool `json:"isResolved"`
+			} `json:"thread"`
+		} `json:"resolveReviewThread"`
+	}
+	if err := api.GraphQL(ctx, m, map[string]any{"id": threadID}, &out); err != nil {
+		return fmt.Errorf("resolve the thread: %w", err)
+	}
+	if !out.ResolveReviewThread.Thread.IsResolved {
+		return errors.New("the thread is still unresolved")
+	}
+	return nil
+}
+
 // MarkReady takes a draft out of draft, by its GraphQL node ID: GitHub
 // offers this only through GraphQL.
 func MarkReady(ctx context.Context, api GraphQL, nodeID string) error {

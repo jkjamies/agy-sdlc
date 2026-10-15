@@ -420,7 +420,7 @@ func TestFindPRMatchesTheHeadBranchOnly(t *testing.T) {
 
 func TestReplyAndEscalate(t *testing.T) {
 	api := &fakeAPI{}
-	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123")); err != nil {
+	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123", "")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
@@ -431,7 +431,7 @@ func TestReplyAndEscalate(t *testing.T) {
 	if strings.Join(api.calls, ",") != want {
 		t.Fatalf("calls = %v", api.calls)
 	}
-	if api.bodies[0]["body"] != "Fixed in abc123.\n\n"+AgentMarker+"\n" {
+	if api.bodies[0]["body"] != Tag+" Fixed in abc123.\n\n"+AgentMarker+"\n" {
 		t.Fatalf("reply = %v", api.bodies[0])
 	}
 }

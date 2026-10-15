@@ -90,6 +90,8 @@ type fakeGitHub struct {
 	planErr   error
 	// stateErr fails reading the pull request's state.
 	stateErr error
+	// answerOnly publishes a fix round that pushed nothing.
+	answerOnly bool
 }
 
 func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) error {
@@ -104,6 +106,9 @@ func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, er
 	g.published = append(g.published, t)
 	if g.handOff {
 		return flow.Published{HandedOff: true}, nil
+	}
+	if g.answerOnly {
+		return flow.Published{PR: 7, Answered: true}, nil
 	}
 	return flow.Published{PR: 7, URL: "https://github.com/o/r/pull/7", Commit: "abc"}, nil
 }
@@ -1364,5 +1369,19 @@ func TestANoticeThatFailsHoldsNothingUp(t *testing.T) {
 	e.want(t, store.Waiting)
 	if len(e.src.comments) != 1 {
 		t.Fatalf("comments = %v; the note still goes out", e.src.comments)
+	}
+}
+
+func TestAFixRoundThatOnlyAnsweredSaysSo(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	fix := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1}}
+	e.gh.plans = []flow.Plan{{Task: &fix}}
+	e.tick(t)
+	e.work(t, task.ReadyForPR, "the agent answered every thread without changing anything")
+	e.gh.answerOnly = true
+	e.tick(t)
+	if r := e.want(t, store.Published); r.Reason != "answered the review threads without a change" {
+		t.Fatalf("reason = %q", r.Reason)
 	}
 }

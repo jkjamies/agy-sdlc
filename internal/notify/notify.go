@@ -83,13 +83,13 @@ func (m Mac) Notify(ctx context.Context, n Notice) error {
 	if run == nil {
 		run = runCmd
 	}
-	subtitle, message := noOption(clean(n.Subtitle, maxSubtitle)), clean(n.Message, maxMessage)
+	subtitle, message := clean(n.Subtitle, maxSubtitle), clean(n.Message, maxMessage)
 	if message == "" {
 		message = subtitle
 	}
 	var failed error
 	if path, ok := m.find(); ok {
-		argv := []string{path, "-title", Title, "-subtitle", subtitle}
+		argv := []string{path, "-title", Title, "-subtitle", asText(subtitle)}
 		if groupPattern.MatchString(n.Group) {
 			argv = append(argv, "-group", Title+"."+n.Group)
 		}
@@ -141,11 +141,18 @@ func safeLink(link string) (string, bool) {
 	return u.String(), true
 }
 
-// noOption keeps text from reading as an option: a leading hyphen becomes
-// a non-breaking one, which looks the same.
-func noOption(s string) string {
-	if strings.HasPrefix(s, "-") {
+// asText keeps a value from reading as anything but text to
+// terminal-notifier, which reads its arguments as macOS reads settings: a
+// leading hyphen would start an option, and a leading bracket, brace,
+// parenthesis, angle bracket or quote a property list. The hyphen becomes a
+// non-breaking one, which looks the same, and the others get an invisible
+// word joiner in front.
+func asText(s string) string {
+	switch {
+	case strings.HasPrefix(s, "-"):
 		return "\u2011" + s[1:]
+	case s != "" && strings.ContainsRune("[{(<\"", rune(s[0])):
+		return "\u2060" + s
 	}
 	return s
 }

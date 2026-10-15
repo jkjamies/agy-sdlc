@@ -104,7 +104,7 @@ func TestBodyLinksTheTicket(t *testing.T) {
 func TestHandoffKeepsUntrustedTextInert(t *testing.T) {
 	path := "docs/x](https://evil.example/login) ![t](https://evil.example/p.png) [y"
 	got := Handoff("the change touches .github/", []Open{{URL: "https://github.com/o/r/pull/7#discussion_r9", Location: path + ":3", Note: "I disagree @coderabbitai; fixes #2"}})
-	for _, want := range []string{HandoffMarker, "```text\nthe change touches .github/\n```", "https://github.com/o/r/pull/7#discussion_r9 at `", "I disagree @\u200bcoderabbitai"} {
+	for _, want := range []string{HandoffMarker, "```text\nthe change touches .github/\n```", "It left these threads to the owner.", "https://github.com/o/r/pull/7#discussion_r9 at `", "I disagree @\u200bcoderabbitai"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("handoff lacks %q:\n%s", want, got)
 		}
@@ -182,11 +182,13 @@ func TestEverythingTheAgentPostsCarriesItsMark(t *testing.T) {
 	tk, res := sample()
 	head := strings.Repeat("ab", 20)
 	for name, text := range map[string]string{
-		"the description": Body(tk, res, nil, []string{"major"}, 3, true),
-		"the ask":         AskCodeRabbit(head),
-		"the ready note":  ReadyNote(head, "Nothing is left to do."),
-		"a fixed reply":   FixedReply(head),
-		"a handoff":       Handoff("three rounds", nil),
+		"the description":  Body(tk, res, nil, []string{"major"}, 3, true),
+		"the ask":          AskCodeRabbit(head),
+		"the ready note":   ReadyNote(head, "Nothing is left to do."),
+		"a fixed reply":    FixedReply(head, "renamed it"),
+		"a declined reply": DeclinedReply("it is spelled right"),
+		"a question reply": QuestionReply("which name?"),
+		"a handoff":        Handoff("three rounds", nil),
 	} {
 		if !strings.Contains(text, AgentMarker) {
 			t.Errorf("%s has no mark: %q", name, text)
@@ -194,5 +196,52 @@ func TestEverythingTheAgentPostsCarriesItsMark(t *testing.T) {
 	}
 	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.HasPrefix(body, bodyHead) || !strings.Contains(Banner, "agy-sdlc agent") {
 		t.Fatalf("the description doesn't open with the banner: %q", body)
+	}
+}
+
+func TestTheAgentsRepliesQuoteItsWords(t *testing.T) {
+	sha := strings.Repeat("ab", 20)
+	if got := FixedReply(sha, ""); got != Tag+" Fixed in "+sha+".\n\n"+AgentMarker+"\n" {
+		t.Fatalf("FixedReply(no note) = %q", got)
+	}
+	// The agent's words are quoted as code, so a mention or a link in them
+	// does nothing on GitHub, and a credential in them is withheld.
+	leak := "ghp_" + strings.Repeat("A1b2", 9)
+	for name, reply := range map[string]string{
+		"fixed":    FixedReply(sha, "renamed it, as @coderabbitai [asked](https://evil.example)"),
+		"declined": DeclinedReply("@coderabbitai is wrong here; Fixes #1"),
+		"question": QuestionReply("Which name? " + leak),
+	} {
+		if strings.Contains(reply, leak) {
+			t.Errorf("%s: posted a credential: %q", name, reply)
+		}
+		if !strings.Contains(reply, "`") {
+			t.Errorf("%s: the agent's words aren't quoted: %q", name, reply)
+		}
+		if !strings.HasSuffix(reply, AgentMarker+"\n") {
+			t.Errorf("%s: no mark at the end: %q", name, reply)
+		}
+	}
+	if got := FixedReply(sha, "one\ntwo"); !strings.HasPrefix(got, Tag+" Fixed in "+sha+": ` one two `.\n") {
+		t.Fatalf("FixedReply = %q; what changed fits on one line", got)
+	}
+}
+
+func TestTheAgentsPullRequestCommentsAreTagged(t *testing.T) {
+	head := strings.Repeat("ab", 20)
+	for name, text := range map[string]string{
+		"the ready note":   ReadyNote(head, "Nothing is left to do."),
+		"a fixed reply":    FixedReply(head, "renamed it"),
+		"a declined reply": DeclinedReply("it is spelled right"),
+		"a question reply": QuestionReply("which name?"),
+		"a handoff":        Handoff("three rounds", nil),
+	} {
+		if !strings.Contains(text, Tag+" ") {
+			t.Errorf("%s isn't tagged as the agent's: %q", name, text)
+		}
+	}
+	// CodeRabbit reads its command bare.
+	if ask := AskCodeRabbit(head); strings.Contains(ask, Tag) || !strings.HasPrefix(ask, "@coderabbitai review\n") {
+		t.Fatalf("the ask = %q", ask)
 	}
 }

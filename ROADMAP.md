@@ -26,16 +26,27 @@ updates this file.
 | 3d-2 | Acting on GitHub as the owner instead of as the App, with the agent's work marked as its own, reviewers from the repo config, and macOS notifications | `4db62db` |
 | 3d, fix | One login file for every orchestrator command | `e89de8b` |
 | 3d-3 | The live test in the owner's name on KodalityWasm, #55 to #56: CodeRabbit reviewed on the agent's request, the draft went ready, and a fix round landed and was told apart from the owner's review | a live test |
+| 3d, fixes | From the live test: a refused CLI review waited out, each run's checkout cleared, and notifications that open the pull request | `185b509` |
 
 ## In review
 
-- **Fixes from the live test:** #15.
-  - A review the CodeRabbit CLI refuses for its rate limit is waited out,
-    within the run's time budget, instead of failing the run.
-  - Each run's checkout goes once its result is written, with
-    `--keep-checkout` to leave it.
-  - With terminal-notifier installed, a click on a notification opens the
-    pull request or the ticket.
+- **3e, how fix rounds answer review threads,** as the owner decided after
+  the live test, where an unanswered declined thread handed the pull
+  request back on every round: #16.
+  - **Each thread gets a verdict,** answered on the thread:
+    - valid: fixed, with the fix and its commit, and resolved when a bot
+      started the thread;
+    - invalid: the reason, and the work carries on;
+    - needs a person, for a choice, a doubt whether it is valid, or what
+      the agent can't do: the question, after which the pull request is
+      handed off for these alone.
+  - **Whose comments count:** the owner's and CodeRabbit's always. A
+    teammate's, from the repo config's reviewers, only once the owner
+    replies in its thread, reacts to it with 👍 or ❤️, or CodeRabbit replies
+    in it. In a thread the owner's word comes first, then CodeRabbit's;
+    matters of taste are the owner's.
+  - **A visible tag,** "🤖 agy-sdlc agent:", opens every comment the agent
+    posts on a pull request.
 
   A pull request merges once CI is green and the CodeRabbit CLI review is
   clean, and then after CodeRabbit's GitHub summary, or 30 minutes without
@@ -43,21 +54,6 @@ updates this file.
 
 ## Next
 
-- **3e, how fix rounds answer review threads,** as the owner decided after
-  the live test, where an unanswered declined thread handed the pull
-  request back on every round:
-  - **Each thread gets a verdict:**
-    - valid: fixed, with a reply naming the fix and its commit, and resolved
-      when a bot started the thread;
-    - invalid: a reply saying why, and the work carries on;
-    - needs a person, for a choice, a doubt whether it is valid, or what
-      the agent can't do: it asks in the thread, lands the other fixes, and
-      hands the pull request off.
-  - **Whose comments count:** the owner's and CodeRabbit's always. A
-    teammate's, from the repo config's reviewers, only once the owner
-    replies in its thread, reacts to it with 👍 or ❤️, or CodeRabbit replies
-    in it. In a thread the owner's word comes first, then CodeRabbit's;
-    matters of taste are the owner's.
 - **One program on a single-user Mac:** `agy-orchestrator serve` runs the
   tasks itself, and the separate worker stays for a second user, or for an
   orchestrator in the cloud with workers on each engineer's Mac.
@@ -137,8 +133,6 @@ updates this file.
 - **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`. The labels exist since the live
   test.
-- **A visible tag on the agent's comments,** such as "🤖 agy-sdlc agent:",
-  beside the hidden marker and the App's badge: proposed, not decided.
 
 ## Known gaps
 

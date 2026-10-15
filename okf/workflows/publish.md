@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:11:00Z }
 ---
 
 # publish
@@ -38,7 +38,8 @@ rewritten the output after `run` ended.
 4. **Refuses** anything else that isn't `ready_for_pr`.
 5. **Builds the pull request's title and body** for a new task, and scans them
    for credentials on every attempt.
-6. **Pushes, unless an earlier attempt already did:**
+6. **Pushes, unless an earlier attempt already did, or a fix round answered
+   its threads without a change:**
    - **The patch** is read from the output directory by its base name only.
    - **The parent:**
      - A resolve task's change must have been made on the pull request's head.
@@ -71,12 +72,27 @@ rewritten the output after `run` ended.
    reviewers. A repository that can't have drafts, as private ones on some
    plans can't, refuses one with a 422. Then the pull request opens ready,
    its footer says so, and it asks the reviewers at once.
-8. **A resolve task: answers the threads.**
-   - Each fixed thread gets the reply `Fixed in <sha>.`, with the agent's
-     marker, through the comment that started it, using the comment ID from
-     the task, never from the result.
-   - Threads the agent didn't fix hand the pull request to the owner, with
-     its notes.
+8. **A resolve task: answers every thread, by the agent's verdict.** Each
+   reply goes through the comment that started the thread, by the comment
+   ID in the task, never the result's. It quotes the agent's words as code,
+   with anything that looks like a credential withheld, and carries the
+   agent's marker.
+   - **Fixed:** "Fixed in <sha>: `<what changed>`". When a bot such as
+     CodeRabbit started the thread, it is resolved too; a person's thread
+     stays open for them to confirm.
+   - **Invalid:** "Not changed: the agent judged this thread mistaken", and
+     its reason. The work carries on.
+   - **Needs a person,** for a choice that is the owner's, a doubt, or what
+     can't be done: "This needs the owner's decision", and the agent's
+     question. Once every thread is answered, the pull request goes to the
+     owner for these alone, with `needs-human`.
+   - **Not believed:** a thread the result doesn't answer, or one it says it
+     fixed when nothing was pushed, needs a person.
+
+   Every thread then has the agent's answer as its last word, so it comes
+   back only when someone replies to it. *Why:* left unanswered, a thread
+   the agent declined came back on every round, and handed the pull
+   request off each time, live on KodalityWasm #56.
 
 ## Whose work it shows as
 
@@ -88,9 +104,14 @@ badge beside their name. So the work carries marks of its own:
   listed apart.
 - **The commits:** authored by the App's bot, `<slug>[bot]`, unless the
   repository's push rules call for the owner, with the bot as co-author.
+- **A visible tag,** "🤖 **agy-sdlc agent:**", opening every comment the
+  agent posts on a pull request: its replies, ready notes and handoffs. Only
+  its request for CodeRabbit's review goes without it, as the bare command
+  CodeRabbit reads.
 - **A hidden marker** in the description and in every comment, which is how
   the resolver tells the agent's words from the owner's
-  ([resolve](/workflows/resolve.md)).
+  ([resolve](/workflows/resolve.md)). The tag is for people; the resolver
+  goes by the marker alone.
 
 *Why the owner's name and not the App's:* CodeRabbit skips a pull request a
 bot opens, and didn't act on the App's bot asking it to review one, live on
@@ -132,8 +153,8 @@ different one, which in production belongs to another user.
 
 A record is done only when every step for its task is:
 - a new task's pull request is open and labeled;
-- every one of a resolve task's fixed threads is answered, and any handoff
-  is made;
+- every one of a resolve task's threads is answered, each fixed bot thread
+  resolved, and any handoff made, with or without a push;
 - or a resolve task that needed a person was handed off.
 
 Until then, the next `publish` redoes only the missing steps. Once a record
