@@ -34,26 +34,31 @@ updates this file.
 | Setup's engine | `init` and `doctor`: the folders, the first configs, agy's permissions, and every check with how to fix it | `7036063` |
 | Setup's page and `start` | `start` runs `serve` under launchd with a page on this machine alone: what waits on the owner, what is working, the pull requests and each record's history, with approve, retry, pause and resume | `c063648` |
 | Setup on the page | GitHub sign-in, Jira tested before it is saved, the repos and which are tickets, a test notification and every doctor check, on the page | `a8005e5` |
+| Scoped Jira tokens | A Jira API token with scopes, through Atlassian's gateway, and a "picked up" comment on the ticket. Neither is tested against real Jira yet | `05a9335` |
+| Runbook | "Running it", the day-to-day runbook, with what a company Mac changes | `1bd6815` |
+| No sign-offs | The agent never adds a verification, approval or sign-off in anyone's name | `985da12` |
+| The page's look | Dark first and accessible, with no scripts, as the owner approved in a mockup | `d69c60f` |
 
 ## In review
 
-- **Scoped Jira tokens, and a "picked up" comment:** #24.
-  - A Jira API token with scopes works: with the site's `cloud_id` in the
-    config, or on the page's Jira form, requests go through Atlassian's
-    gateway, which such a token needs, while tickets still link to the
-    site. Machine setup names the scopes.
-  - When the agent starts a ticket's work, the ticket hears it, with its
-    pull request to follow; again when a retry starts it over.
-    `"picked_up": false` turns it off.
-
-  An independent review's findings are fixed. Among them, the page and
-  the doctor check that a cloud ID is the site's own before the token goes
-  to the gateway.
-
-  Neither is tested against real Jira yet.
+- **The CLI tool, on this repository's releases,** the owner's ask, with
+  nothing public:
+  - `version` on both binaries: the release, the commit and the Go version.
+  - The repo configs default to `~/.agy-sdlc/repos`, so an installed binary
+    works from any folder; `init` makes the folder, and a worker of its
+    own user refuses configs it can write.
+  - A pushed `v*` tag builds both binaries for Apple silicon and Intel
+    Macs and attaches them, with `SHA256SUMS` and `scripts/install.sh`, to
+    a release of this repository.
+  - `install.sh` installs a release with `gh`, as the person running it,
+    checked against `SHA256SUMS`, into `~/.local/bin`.
 
 ## Next
 
+- **A run's token use on the page,** the owner's ask: each round's input,
+  output, thinking and cache reads, as agy reports them, with the model and
+  the ticket's total. The budgets keep counting input and output.
+- **A Stop button on the page,** so the terminal is needed only to start.
 - **The rest of easy setup:** `start` running the worker too where it is a
   user of its own, once that user exists.
 - **A menu-bar icon,** if the owner wants status at a glance: idle,

@@ -7,13 +7,13 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T18:26:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
 ---
 
 # run
 
 ```sh
-agy-worker run --task FILE [--config config/repos] [--work ~/.agy-sdlc/work]
+agy-worker run --task FILE [--config ~/.agy-sdlc/repos] [--work ~/.agy-sdlc/work]
                [--state ~/.agy-sdlc/state] [--sandbox=true] [--app FILE] [--shared-user]
 ```
 

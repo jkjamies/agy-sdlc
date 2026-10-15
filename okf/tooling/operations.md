@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T18:24:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:28:00Z }
 ---
 
 # Running it
@@ -17,14 +17,15 @@ repeats only what you need at the keyboard. Everything here runs as you, on
 one Mac, the setup the framework is piloted on
 ([Machine setup](/tooling/machine-setup.md)).
 
-Run every command from the agy-sdlc checkout. The repo configs are found at
-`config/repos` relative to where you are, unless `--config` names them.
-`start` records the absolute paths it was given, so the job it installs
-finds them from anywhere.
+Every command runs from any folder. The repo configs are in
+`~/.agy-sdlc/repos` unless `--config` names others, and `start` records the
+absolute paths it was given, so the job it installs finds them too.
 
 ## Before the first run
 
 [Machine setup](/tooling/machine-setup.md) covers what the Mac needs once:
+- **gh,** GitHub's CLI, signed in as someone who can read this repository,
+  to install from a release;
 - **agy,** installed and signed in, with the permissions `init` prints;
 - **the CodeRabbit CLI,** installed and signed in;
 - **git access** to each target repo, over SSH, and each repo's toolchain,
@@ -36,26 +37,62 @@ finds them from anywhere.
 
 ## First-time setup
 
-```sh
-go build -o bin/ ./cmd/...
+### Install
 
-./bin/agy-orchestrator init --client-id CLIENT_ID --owner YOUR_LOGIN --repo kodalitywasm
-./bin/agy-orchestrator login
-./bin/agy-orchestrator doctor
-./bin/agy-orchestrator start --shared-user
+From a release of this repository, with `gh`:
+
+```sh
+gh release download --repo jkjamies/agy-sdlc --pattern install.sh   # the newest release's script
+sh install.sh                                                      # or: sh install.sh v0.1.0
+```
+
+`install.sh` downloads that release's build for this Mac with `gh`, as
+you, checks it against the release's `SHA256SUMS`, and installs
+`agy-orchestrator` and `agy-worker` into `~/.local/bin`. It says to add
+that folder to your `PATH` if it isn't there ([Releases](/tooling/releases.md)).
+Or build them from a checkout, with the Go version `go.mod` names:
+`go build -o ~/.local/bin/ ./cmd/...`.
+
+### Set up
+
+```sh
+agy-orchestrator init --client-id CLIENT_ID --owner YOUR_LOGIN
+# add a repo config to ~/.agy-sdlc/repos, then name it:
+agy-orchestrator init --repo kodalitywasm
+agy-orchestrator login
+agy-orchestrator doctor
+agy-orchestrator start --shared-user
 ```
 
 Replace `CLIENT_ID` with the App's client ID and `YOUR_LOGIN` with your
 GitHub login before you run `init`.
 
-1. **Build** both binaries into `bin/`.
-2. **`init`** makes the folders under `~/.agy-sdlc`, mode 700, and writes the
-   first App config and orchestrator config, keeping any already there.
-   `--repo`, once per repo, names the repo configs whose GitHub issues are
-   tickets. It checks every answer before it writes anything, and refuses a
-   work root from which agy could reach what the orchestrator trusts. It ends
+1. **`init`** makes the folders under `~/.agy-sdlc`, mode 700, `repos`
+   among them, and writes the first App config, keeping one already there.
+   It checks every answer before it writes anything, and refuses a work
+   root from which agy could reach what the orchestrator trusts. It ends
    by printing the rules agy needs in `permissions.allow` of
    `~/.gemini/antigravity-cli/settings.json`: put exactly those there.
+2. **A repo config** for each target repo goes in `~/.agy-sdlc/repos`, one
+   JSON file named for it ([repoconfig](/modules/repoconfig.md)). A first
+   one needs little more than where the repo is and what its CI runs:
+
+   ```json
+   {
+     "name": "kodalitywasm",
+     "clone_url": "git@github.com:jkjamies/KodalityWasm.git",
+     "base_branch": "main",
+     "setup": [["npm", "ci"]],
+     "checks": [{ "name": "test", "command": ["npm", "test"] }],
+     "blocking_severities": ["critical", "major"]
+   }
+   ```
+
+   `config/repos/kodalitywasm.json` in this repository is a full example,
+   and once the page is up, its **Setup** shows a starter for each
+   repository the App is installed on. Then `init --repo NAME`, once per
+   repo, writes the orchestrator config, naming the repos whose GitHub
+   issues are tickets.
 3. **`login`** shows a code to enter at `github.com/login/device`, and saves
    your login, which renews itself ([githubauth](/modules/githubauth.md)).
    Enter only a code you started yourself.
@@ -98,24 +135,22 @@ The same steps, with what a company machine changes, in order:
      author, add `"commit_author": "owner"` to the App config.
    - Where GitHub isn't at `github.com`, set `web` and `api` in the App
      config ([app](/modules/app.md)).
-5. **The work repos' configs, kept out of this checkout.** `config/repos/`
-   is in agy-sdlc's own repository, so a config there could be committed
-   and pushed with the company's repo names and commands in it.
-   - Keep them in a folder of their own, such as `~/.agy-sdlc/repos`, and
-     give `--config ~/.agy-sdlc/repos` to `init`, `doctor` and `start`.
-     `start` records it for the job.
+5. **The work repos' configs, kept out of this repository.** They live in
+   `~/.agy-sdlc/repos` by default, outside any checkout. Don't put them in
+   a checkout's `config/repos/`: that is agy-sdlc's own repository, so a
+   config there could be committed and pushed with the company's repo
+   names and commands in it.
    - Begin each from the starter config the page's **Setup** shows for a
-     repository with none, or from a copy of
-     `config/repos/kodalitywasm.json`. Then make its setup and checks what
-     the repo's CI runs.
+     repository with none, or from `config/repos/kodalitywasm.json`. Then
+     make its setup and checks what the repo's CI runs.
 6. **Jira Cloud:** an API token with scopes, and the site's cloud ID, as
    [Machine setup](/tooling/machine-setup.md) says. The page's Jira form
    tests both before it saves anything.
 7. **A proxy,** where the network needs one: set `HTTPS_PROXY` and
    `NO_PROXY` in the terminal you run `start` from, and the job gets them,
    unless the address holds a user name or password.
-8. **A first run you can watch:** `serve --shared-user` in a terminal, with
-   the same `--config`, on one ticket of one repo. Once that pull request
+8. **A first run you can watch:** `serve --shared-user` in a terminal, on
+   one ticket of one repo. Once that pull request
    looks right, stop it with Ctrl-C and `start --shared-user` for every
    day.
 9. **If you commit to agy-sdlc there,** set this checkout's own git
@@ -212,6 +247,7 @@ or a task running when you pause finishes. The page has both buttons.
 |---|---|---|
 | `~/.agy-sdlc/github-app.json` | the App config: client ID, owner, review bots ([app](/modules/app.md)) | no |
 | `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, interval, models, approval | no |
+| `~/.agy-sdlc/repos/` | the repo configs, one JSON file per target repo ([repoconfig](/modules/repoconfig.md)) | no |
 | `~/.agy-sdlc/secrets/` | your GitHub login, `github-user.json`, the Jira token, and any webhook secrets, each mode 600 | no; `logout` forgets the login |
 | `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, locks, and the page's link while it runs | no |
 | `~/.agy-sdlc/queue/` | the tasks waiting, claimed and done, and `paused` while the work is paused ([queue](/modules/queue.md)) | no |
@@ -261,15 +297,18 @@ A task's checkout is kept only with `--keep-checkout`, for debugging.
 ## Upgrading
 
 ```sh
-git pull
-go build -o bin/ ./cmd/...
-./bin/agy-orchestrator doctor
-./bin/agy-orchestrator start --shared-user    # with the flags you started it with
+gh release download --repo jkjamies/agy-sdlc --pattern install.sh --clobber
+sh install.sh                                   # the newest release, or name one
+agy-orchestrator version
+agy-orchestrator doctor
+agy-orchestrator start --shared-user            # with the flags you started it with
 ```
 
-`start` stops the job running now, waits for it to let go of its lock, and
-installs it again, so the new binary runs. The task running then starts
-over. Under `serve`, stop it and start it again.
+`install.sh` replaces each binary through a rename, so the job running now
+keeps the one it started with until `start` runs. `start` then stops the
+job, waits for it to let go of its lock, and installs it again, so the new
+binary runs. The task running then starts over. Under `serve`, stop it and
+start it again. From a checkout, `git pull` and build again instead.
 
 ## Turning more on
 
@@ -309,6 +348,7 @@ over. Under `serve`, stop it and start it again.
 | `tick` | one pass, with the orchestrator stopped |
 | `list` | the task table |
 | `approve --id ID` / `retry --id ID` | approves a record's plan, or starts a stopped record over, with the orchestrator stopped |
+| `version` | says which build this is: its release, commit and Go version |
 
 **`agy-worker`.** Every command takes `--config`, `--work`, `--state` and
 `--app`, and `run` and `serve` take `--sandbox` too ([CLI](/modules/cli.md)):
@@ -319,3 +359,4 @@ over. Under `serve`, stop it and start it again.
 | `publish --task FILE` | publishes a verified result in your name: the pull request, or a fix round's push and replies |
 | `resolve --repo NAME --pr N` | plans a fix round from a pull request's review, or hands it off at the cap |
 | `serve [--queue DIR \| --connect SOCKET --owner-login FILE] [--shared-user] [--idle D] [--once]` | takes tasks from the orchestrator's queue, one at a time, until stopped |
+| `version` | says which build this is |

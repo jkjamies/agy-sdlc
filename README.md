@@ -14,7 +14,8 @@ repos.
   hears of each step that needs them through a notification on their Mac.
 
 Target repos stay unchanged. Everything the framework knows about a repo lives
-here, in `config/repos/`.
+in its repo config, in `~/.agy-sdlc/repos` on the Mac that runs it;
+`config/repos/` here holds the example.
 
 | Part | Job | Read |
 | --- | --- | --- |
@@ -26,18 +27,22 @@ here, in `config/repos/`.
 ## Quick start
 
 ```sh
-go build -o bin/ ./cmd/...
+gh release download --repo jkjamies/agy-sdlc --pattern install.sh
+sh install.sh                                # installs both binaries into ~/.local/bin, checked against SHA256SUMS
+# or from this checkout: go build -o ~/.local/bin/ ./cmd/...
 
-./bin/agy-orchestrator init --client-id ID --owner LOGIN --repo kodalitywasm   # once: folders and configs
-./bin/agy-orchestrator login                 # once: log in to GitHub as yourself, through the App
-./bin/agy-orchestrator doctor                # check everything, with how to fix what fails
-./bin/agy-orchestrator start --shared-user   # on a Mac: runs under launchd and opens the page
-./bin/agy-orchestrator serve --shared-user   # or in this terminal: finds tickets, runs the agent and drives the work
+agy-orchestrator init --client-id ID --owner LOGIN   # once: folders, ~/.agy-sdlc/repos among them, and the App config
+cp config/repos/kodalitywasm.json ~/.agy-sdlc/repos/ # a repo config per target repo
+agy-orchestrator init --repo kodalitywasm    # the repos whose issues are tickets
+agy-orchestrator login                       # once: log in to GitHub as yourself, through the App
+agy-orchestrator doctor                      # check everything, with how to fix what fails
+agy-orchestrator start --shared-user         # on a Mac: runs under launchd and opens the page
+agy-orchestrator serve --shared-user         # or in this terminal: finds tickets, runs the agent and drives the work
 
 # or one step at a time, by hand:
-./bin/agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
-./bin/agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json
-./bin/agy-worker resolve --repo kodalitywasm --pr 51    # plans a fix round
+agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json
+agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json
+agy-worker resolve --repo kodalitywasm --pr 51    # plans a fix round
 ```
 
 The agent's checks run code it wrote, so nothing runs them as a user that
@@ -61,10 +66,11 @@ The framework's knowledge, for people and agents alike, lives in the
 [`ROADMAP.md`](ROADMAP.md).
 
 ```text
-cmd/agy-orchestrator/  init, doctor, start, stop, page, pause, resume, tick, serve, list, retry, approve, login, logout, whoami
-cmd/agy-worker/        run, publish, resolve, serve
+cmd/agy-orchestrator/  init, doctor, start, stop, page, pause, resume, tick, serve, list, retry, approve, login, logout, whoami, version
+cmd/agy-worker/        run, publish, resolve, serve, version
 internal/              the packages, one concept each in okf/modules/
-config/repos/     one JSON file per target repo
+config/repos/     the example repo config
+scripts/          install.sh, attached to every release
 examples/tasks/   hand-written tasks
 okf/              the knowledge bundle
 ```

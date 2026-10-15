@@ -2,6 +2,25 @@
 
 ## 2026-10-15
 
+* **Creation**: [Releases](/tooling/releases.md) and
+  [buildinfo](/modules/buildinfo.md). A pushed version tag runs the gate,
+  builds both binaries for Apple silicon and Intel Macs, and attaches them,
+  with `SHA256SUMS` and `install.sh`, to a release of this repository.
+  `install.sh` installs one with `gh`, as the person running it, checked
+  against `SHA256SUMS`. Both binaries say which build they are with
+  `version`. *Why:* the owner wants the framework installable without a
+  checkout, and nothing public.
+* **Update**: the repo configs default to `~/.agy-sdlc/repos` in every
+  command, not `config/repos` under the current folder, so an installed
+  binary works from any folder ([CLI](/modules/cli.md),
+  [repoconfig](/modules/repoconfig.md), [Running it](/tooling/operations.md),
+  [Machine setup](/tooling/machine-setup.md), [run](/workflows/run.md),
+  [page](/modules/page.md), [What this is](/orientation/what-this-is.md),
+  [Go conventions](/standards/go-conventions.md)). `init` makes the folder,
+  `doctor` says when it is missing, and a worker of its own user refuses
+  repo configs it can write ([Security](/standards/security.md)), since the
+  default is in its own home. [CI](/tooling/ci-gates.md) points at the
+  release workflow.
 * **Update**: [page](/modules/page.md): the page's new look, from the
   mockup the owner approved: one column under a bar with the passes'
   heartbeat, the views and Pause; a count of what needs the owner, works,

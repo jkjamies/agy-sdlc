@@ -7,12 +7,12 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/cmd/agy-worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
 ---
 
 # CLI
 
-`cmd/agy-worker` is one binary with four commands:
+`cmd/agy-worker` is one binary with four commands, and `version`:
 - [run](/workflows/run.md);
 - [publish](/workflows/publish.md);
 - [resolve](/workflows/resolve.md);
@@ -28,7 +28,7 @@ and `run` and `serve` over [worker](/modules/worker.md). The orchestrator,
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--config` | `config/repos` | the [repo configs](/modules/repoconfig.md) |
+| `--config` | `~/.agy-sdlc/repos` | the [repo configs](/modules/repoconfig.md), one JSON file per target repo; for a worker of its own user, a folder it can read but not write |
 | `--work` | `~/.agy-sdlc/work` | checkouts; agy may write here and nowhere else |
 | `--state` | `~/.agy-sdlc/state` | git directories, outputs, task files and locks; never inside `--work` |
 | `--app` | `~/.agy-sdlc/github-app.json` | the App config |
@@ -60,6 +60,23 @@ read is one that code can read ([Security](/standards/security.md)).
 `agy-orchestrator serve --shared-user` has no guard to pass, since it acts
 with the login: the flag is its opt-in, and it warns the same way, naming
 what `ReadableSecret` finds ([app](/modules/app.md)).
+
+Without `--shared-user`, `run` and `serve` also refuse repo configs their
+user can write: the folder at `--config`, or any config in it. *Why:* the
+checks run as that user, so code they run could otherwise rewrite a
+config the worker trusts, its checks, protected paths and sandbox, for
+every later task. The default, `~/.agy-sdlc/repos` in the worker user's
+own home, is one it can write, so a worker of its own user takes
+`--config` naming another, as [Machine setup](/tooling/machine-setup.md)
+says.
+
+## Which build
+
+Both binaries take `version`, or `--version`: the version a release stamps
+in with `-ldflags "-X main.version=<tag>"`, `dev` for a build from source,
+then the commit, its time and the Go version where the build recorded
+them, with a commit built from a changed tree marked modified
+([buildinfo](/modules/buildinfo.md), [Releases](/tooling/releases.md)).
 
 ## Schemas and exit codes
 

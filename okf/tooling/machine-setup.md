@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T17:04:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
 ---
 
 # Machine setup
@@ -115,7 +115,9 @@ organization's) **Settings → Developer settings → GitHub Apps**:
 `agy-orchestrator init --client-id <it> --owner <your login> --repo
 <a repo config>` checks every answer, then makes the folders private and
 writes this config and the orchestrator's, keeping any already there; it
-also lists the permissions agy needs. It refuses a work root that holds
+also lists the permissions agy needs. The repo configs live in
+`~/.agy-sdlc/repos`, which `init` makes, and `--repo` names one already
+there. It refuses a work root that holds
 what the orchestrator trusts, as `serve --shared-user` does. Or write them
 yourself. The config goes in
 `~/.agy-sdlc/github-app.json` ([app](/modules/app.md)):
@@ -381,13 +383,25 @@ chmod 700 ~
 
 Group membership takes effect at the next sign-in. Then, as `agent-runner`,
 sign in to `agy` and CodeRabbit, and install the toolchain the checks need,
-such as Node 22. Start the two sides:
+such as Node 22. The worker needs the repo configs in a folder it can read
+but not write, so the owner keeps a copy where the group may only read:
+
+```sh
+# as the owner: the repo configs for the worker, readable by the group alone
+mkdir -p /Users/Shared/agy-sdlc-repos && cp ~/.agy-sdlc/repos/*.json /Users/Shared/agy-sdlc-repos/
+chgrp -R agy-sdlc /Users/Shared/agy-sdlc-repos && chmod 750 /Users/Shared/agy-sdlc-repos && chmod 640 /Users/Shared/agy-sdlc-repos/*.json
+```
+
+Copy a config there again whenever it changes: the orchestrator reads
+`~/.agy-sdlc/repos`, and the worker reads its copy.
+
+Start the two sides:
 
 ```sh
 # as the owner: the queue and the outputs stay the owner's, mode 700
 agy-orchestrator serve --worker-socket /Users/Shared/agy-sdlc/worker.sock --group agy-sdlc --outputs ~/.agy-sdlc/worker-outputs
 # as agent-runner, without --shared-user
-agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Users/<owner>/.agy-sdlc/secrets/github-user.json
+agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Users/<owner>/.agy-sdlc/secrets/github-user.json --config /Users/Shared/agy-sdlc-repos
 ```
 
 - **The socket's directory** is made by the orchestrator in `/Users/Shared`,
@@ -402,8 +416,10 @@ agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Use
   the owner's App config to learn where the login is.
 - **What `agent-runner` can still change:** its own home, so code a check
   runs can alter its tools and settings for later tasks. Install
-  `agy-worker`, `config/repos` and agy's permission settings where it can
-  read but not write them.
+  `agy-worker`, its repo configs and agy's permission settings where it can
+  read but not write them. The worker refuses repo configs it can write,
+  and its default, `~/.agy-sdlc/repos` in its own home, is one it can, so
+  give it `--config` naming the folder it may only read.
 - **What `agent-runner` holds:** its own sign-ins, to agy and CodeRabbit,
   and any MCP keys it is given. Code a check runs can reach those, so give
   it accounts and keys that are worth little on their own.
