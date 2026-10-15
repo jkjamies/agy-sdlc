@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/blob/main/.github/workflows/ci.ym
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:29:00Z }
 ---
 
 # CI
@@ -36,3 +36,7 @@ The same three commands are the local gate ([Go conventions](/standards/go-conve
 
 Changing a pin means changing the SHA and its comment together, to a release
 of the action that has been out for some time.
+
+A version tag runs a second workflow, `release.yml`, which runs the same
+gate on the tagged commit and then builds and publishes a release
+([Releases](/tooling/releases.md)).

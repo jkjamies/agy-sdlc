@@ -46,7 +46,8 @@ CI runs exactly these on every pull request
 
 - **Target repos never change.** Nothing about the framework, its loop or its
   agent goes into a repo it works on. Everything it knows about a repo lives
-  in `config/repos/`.
+  in its repo config, in `~/.agy-sdlc/repos` by default; `config/repos/`
+  holds the example.
 - **Untrusted text stays data.** Tickets, pull request text, review comments
   and the agent's output are fenced in prompts, never passed to a shell, and
   defused before anything is posted to GitHub. Start every process from an

@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -134,6 +135,54 @@ func labelPattern(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-')
 	}) < 0
+}
+
+// Program is the program a job's property list runs: the first of its
+// ProgramArguments, as Plist writes them.
+func Program(plist []byte) (string, error) {
+	d := xml.NewDecoder(bytes.NewReader(plist))
+	d.Strict = false
+	var lastKey string
+	inArgs := false
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return "", errors.New("the job's property list names no program")
+		} else if err != nil {
+			return "", fmt.Errorf("read the job's property list: %w", err)
+		}
+		if end, ok := tok.(xml.EndElement); ok && end.Name.Local == "array" {
+			// An empty ProgramArguments names no program; a string after it
+			// is another key's.
+			inArgs = false
+			continue
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "key":
+			var k string
+			if err := d.DecodeElement(&k, &start); err != nil {
+				return "", err
+			}
+			lastKey, inArgs = k, false
+		case "array":
+			inArgs = lastKey == "ProgramArguments"
+		case "string":
+			var v string
+			if err := d.DecodeElement(&v, &start); err != nil {
+				return "", err
+			}
+			if inArgs {
+				if v == "" {
+					return "", errors.New("the job's property list names an empty program")
+				}
+				return v, nil
+			}
+		}
+	}
 }
 
 // Path is where the job's property list goes, in home.

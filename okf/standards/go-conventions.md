@@ -6,7 +6,7 @@ tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:48:09Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
 ---
 
 # Go conventions
@@ -15,9 +15,9 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T00:48:09Z }
 
 `github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. Two
 binaries, `cmd/agy-worker` and `cmd/agy-orchestrator`, built from packages
-under `internal/`. Repo configs live in
-`config/repos/`, example tasks in `examples/tasks/`, and this bundle in
-`okf/`.
+under `internal/`. The example repo config is in `config/repos/`,
+example tasks in `examples/tasks/`, the install script in `scripts/`, and
+this bundle in `okf/`.
 
 **Standard library, plus ADK at the model steps.** The only modules are
 Google's Agent Development Kit (`google.golang.org/adk/v2`) and genai. Only
