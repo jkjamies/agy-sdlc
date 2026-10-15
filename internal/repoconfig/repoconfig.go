@@ -62,6 +62,15 @@ type Config struct {
 	// organization. The owner isn't one: the agent opens pull requests in
 	// their name, and GitHub won't ask a pull request's author to review it.
 	Reviewers []string `json:"reviewers,omitempty"`
+
+	// SandboxChecks runs setup and the checks inside macOS's Seatbelt
+	// sandbox, where they can't read the owner's secrets themselves: they
+	// run code the agent wrote, as the worker's user, which on a
+	// single-user Mac is the owner.
+	// It is off unless set, since a build that needs what it denies, such as
+	// ~/.ssh or the keychain, fails under it. Where there is no Seatbelt, a
+	// run of a repo that sets it fails rather than run them bare.
+	SandboxChecks bool `json:"sandbox_checks,omitempty"`
 }
 
 // reviewerPattern is a login, or an org/team slug pair.

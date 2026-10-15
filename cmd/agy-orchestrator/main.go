@@ -112,6 +112,23 @@ func (c config) notifier() func(ctx context.Context, n notify.Notice) error {
 	return notify.Mac{}.Notify
 }
 
+// secretFiles are the orchestrator's secrets besides the login: the Jira
+// token and the webhooks' secrets.
+func (c config) secretFiles() []string {
+	var files []string
+	if c.Jira != nil {
+		files = append(files, app.ExpandHome(c.Jira.TokenFile))
+	}
+	if w := c.Webhooks; w != nil {
+		for _, f := range []string{w.GitHubSecretFile, w.JiraSecretFile} {
+			if f != "" {
+				files = append(files, app.ExpandHome(f))
+			}
+		}
+	}
+	return files
+}
+
 // webhooks is the intake, for hosting that GitHub and Jira can reach.
 type webhooks struct {
 	Listen           string `json:"listen"`                       // such as ":8080" on Cloud Run, or 127.0.0.1:8080 behind a proxy
@@ -519,6 +536,8 @@ func serveCmd(args []string) (int, error) {
 		}
 		defer releaseWorker()
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: this process runs the tasks too, so the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", e.credential())
+		// A repo whose checks are sandboxed keeps them from these too.
+		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
@@ -759,7 +778,7 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, layout.Work)
 		}
 	}
-	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Logf: func(format string, args ...any) {
+	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), Logf: func(format string, args ...any) {
 		logLine(os.Stderr, "worker: "+format, args...)
 	}}
 	release, err := w.Lock()
