@@ -48,6 +48,9 @@ type Deps struct {
 	Clone    func(ctx context.Context, url, branch string, repo gitx.Repo) error
 	Exec     func(ctx context.Context, dir string, env, argv []string, log io.Writer) error
 	Now      func() time.Time
+	// Sleep waits out a review the CLI refused for its rate limit; nil
+	// waits for real.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // DefaultDeps wires the real git, process and clock implementations.
@@ -55,12 +58,22 @@ func DefaultDeps(agent Agent, reviewer Reviewer) Deps {
 	return Deps{Agent: agent, Reviewer: reviewer, Clone: gitx.Clone, Exec: execCommand, Now: time.Now}
 }
 
+// How a refused review is waited out: at most this many times, each for the
+// wait the CLI states plus a margin, since its waits are rounded.
+const (
+	maxReviewWaits   = 3
+	reviewWaitMargin = 10 * time.Second
+)
+
 // Layout says where a task's files go. Work holds only checkouts, which agy is
 // allowed to write. State holds each checkout's git directory and the task's
 // outputs, which agy must not be able to write.
 type Layout struct {
 	Work  string
 	State string
+	// KeepCheckout leaves a task's checkout and git directory in place after
+	// its run, for debugging. By default they go once the result is written.
+	KeepCheckout bool
 }
 
 // NewLayout makes both roots, resolves them to absolute real paths, and
@@ -133,6 +146,13 @@ func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout Lay
 		return r.finish(task.Failed, "create output directory: "+err.Error()), r.writeErr
 	}
 	res := r.execute(ctx)
+	if !layout.KeepCheckout {
+		// Publishing reads only the outputs, so the checkout, about 230 MB
+		// for KodalityWasm once npm ci has run, and its git directory go
+		// now. A removal that fails is left to the next run's clean start.
+		os.RemoveAll(p.Checkout)
+		os.RemoveAll(p.GitDir)
+	}
 	return res, r.writeErr
 }
 
@@ -365,8 +385,10 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	}
 
 	started = r.d.Now()
-	review, err := r.d.Reviewer.Review(ctx, r.p.Checkout, r.res.BaseSHA, r.repo.Env()...)
-	r.res.ReviewsUsed++
+	review, err := r.review(ctx)
+	if _, refused := review.RateLimited(); !refused {
+		r.res.ReviewsUsed++
+	}
 	logName := fmt.Sprintf("review-%d.ndjson", round.N)
 	r.writeLog(logName, review.Raw)
 	summary := &task.Review{Log: "logs/" + logName, Seconds: r.d.Now().Sub(started).Seconds()}
@@ -409,6 +431,49 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	}
 	round.Verdict = fmt.Sprintf("%d blocking findings", len(blocking))
 	return r.followUp(ReviewFeedback(blocking)), nil
+}
+
+// review runs the CodeRabbit review. When the account has used its reviews
+// for now, the CLI refuses one, marks the refusal recoverable and says how
+// long to wait. Then the review waits that long and tries again, up to
+// maxReviewWaits times, as long as the wait keeps the run within its time
+// budget. A refusal costs no review, and failing the run instead would make
+// a retry repeat all the agent's work. The log holds every attempt.
+func (r *runner) review(ctx context.Context) (coderabbit.Result, error) {
+	var raw []byte
+	for waits := 0; ; waits++ {
+		res, err := r.d.Reviewer.Review(ctx, r.p.Checkout, r.res.BaseSHA, r.repo.Env()...)
+		if len(raw) > 0 && !bytes.HasSuffix(raw, []byte("\n")) {
+			raw = append(raw, '\n')
+		}
+		raw = append(raw, res.Raw...)
+		res.Raw = raw
+		wait, refused := res.RateLimited()
+		if err != nil || !refused || waits == maxReviewWaits {
+			return res, err
+		}
+		wait += reviewWaitMargin
+		if r.d.Now().Sub(r.res.StartedAt)+wait > r.t.Budget.Duration() {
+			return res, nil
+		}
+		if err := r.sleep(ctx, wait); err != nil {
+			return res, err
+		}
+	}
+}
+
+func (r *runner) sleep(ctx context.Context, d time.Duration) error {
+	if r.d.Sleep != nil {
+		return r.d.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // followUp adds what every fix-round prompt of a resolve task needs.

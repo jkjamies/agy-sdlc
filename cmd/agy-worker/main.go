@@ -78,6 +78,9 @@ type env struct {
 	appPath    string
 	sandbox    bool
 	ownerLogin string
+	// keepCheckout leaves each task's checkout after its run, for run and
+	// serve.
+	keepCheckout bool
 }
 
 func newFlags(name string) (*flag.FlagSet, *env) {
@@ -94,7 +97,11 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	return fs, e
 }
 
-func (e *env) layout() (run.Layout, error) { return run.NewLayout(e.workRoot, e.stateRoot) }
+func (e *env) layout() (run.Layout, error) {
+	l, err := run.NewLayout(e.workRoot, e.stateRoot)
+	l.KeepCheckout = e.keepCheckout
+	return l, err
+}
 
 // dirs is where publish and resolve read the worker's results and keep
 // their own records: one state root on a single-user pilot, two in
@@ -146,6 +153,7 @@ func runCmd(args []string) (int, error) {
 	fs, e := newFlags("run")
 	taskPath := fs.String("task", "", "task JSON file")
 	shared := fs.Bool("shared-user", false, "run even though this user can read the owner's GitHub login; for a single-user machine")
+	fs.BoolVar(&e.keepCheckout, "keep-checkout", false, "leave the task's checkout in place after the run, for debugging")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}

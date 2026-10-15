@@ -600,3 +600,75 @@ func TestNewLayoutFailsClosed(t *testing.T) {
 		t.Fatalf("NewLayout() = %+v, %v", l, err)
 	}
 }
+
+// refused is the CLI's answer when the account's reviews are used up for
+// now, as it gave one live on KodalityWasm #55.
+const refused = `{"type":"error","errorType":"rate_limit","message":"Rate limit exceeded","recoverable":true,"metadata":{"waitTime":"8 seconds"}}`
+
+func TestARefusedReviewIsWaitedOut(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	reviewer := &fakeReviewer{results: []string{refused, clean}}
+	var slept []time.Duration
+	res, p := executeWith(t, newTask(), agent, reviewer, checkScript{}, func(d *Deps) {
+		d.Sleep = func(_ context.Context, w time.Duration) error { slept = append(slept, w); return nil }
+	})
+	if res.Outcome != task.ReadyForPR || res.ReviewsUsed != 1 || len(res.Rounds) != 1 {
+		t.Fatalf("result = %+v; a refusal is waited out, and costs no review", res)
+	}
+	if len(slept) != 1 || slept[0] != 8*time.Second+reviewWaitMargin {
+		t.Fatalf("slept %v", slept)
+	}
+	log, err := os.ReadFile(filepath.Join(p.Out, "logs", "review-1.ndjson"))
+	if err != nil || len(strings.Split(strings.TrimSpace(string(log)), "\n")) != 2 || !strings.Contains(string(log), "rate_limit") {
+		t.Fatalf("log = %q, %v; it keeps every attempt, one event a line", log, err)
+	}
+}
+
+func TestARefusalLongerThanTheRunsBudgetFailsIt(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	long := `{"type":"error","errorType":"rate_limit","recoverable":true,"metadata":{"waitTime":"3 hours"}}`
+	reviewer := &fakeReviewer{results: []string{long}}
+	slept := false
+	res, _ := executeWith(t, newTask(), agent, reviewer, checkScript{}, func(d *Deps) {
+		d.Sleep = func(context.Context, time.Duration) error { slept = true; return nil }
+	})
+	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "rate_limit") || slept || res.ReviewsUsed != 0 {
+		t.Fatalf("result = %+v, slept = %v; a wait past the run's budget isn't taken", res, slept)
+	}
+}
+
+func TestARefusalIsWaitedOutOnlyAFewTimes(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	reviewer := &fakeReviewer{results: []string{refused, refused, refused, refused, clean}}
+	waits := 0
+	res, _ := executeWith(t, newTask(), agent, reviewer, checkScript{}, func(d *Deps) {
+		d.Sleep = func(context.Context, time.Duration) error { waits++; return nil }
+	})
+	if res.Outcome != task.Failed || waits != maxReviewWaits || len(reviewer.results) != 1 {
+		t.Fatalf("result = %+v after %d waits, %d reviews left", res, waits, len(reviewer.results))
+	}
+}
+
+func TestTheCheckoutGoesWhenTheRunEnds(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+		reviewer := &fakeReviewer{results: []string{clean}}
+		layout := Layout{Work: t.TempDir(), State: t.TempDir(), KeepCheckout: keep}
+		res, err := Execute(context.Background(), newTask(), config(), layout, newDeps(t, agent, reviewer, checkScript{}))
+		if err != nil || res.Outcome != task.ReadyForPR {
+			t.Fatalf("keep=%v: Execute() = %+v, %v", keep, res, err)
+		}
+		p := layout.For(newTask().ID)
+		_, checkout := os.Stat(p.Checkout)
+		_, gitDir := os.Stat(p.GitDir)
+		if (checkout == nil) != keep || (gitDir == nil) != keep {
+			t.Errorf("keep=%v: checkout %v, git directory %v", keep, checkout, gitDir)
+		}
+		// Publishing reads the outputs, which stay either way.
+		for _, f := range []string{"result.json", "change.patch", "logs/review-1.ndjson"} {
+			if _, err := os.Stat(filepath.Join(p.Out, f)); err != nil {
+				t.Errorf("keep=%v: %s: %v", keep, f, err)
+			}
+		}
+	}
+}

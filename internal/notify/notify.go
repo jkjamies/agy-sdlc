@@ -8,13 +8,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/proc"
 )
+
+// Notice is one thing to tell the owner. Link is opened when they click
+// it, and a later notice in the same Group replaces this one.
+type Notice struct {
+	Subtitle string
+	Message  string
+	Link     string
+	Group    string
+}
 
 // script shows its arguments as a notification. They reach it as data, the
 // run handler's argv, so nothing in them is ever read as AppleScript.
@@ -34,39 +46,118 @@ const (
 	maxMessage  = 240
 )
 
-// timeout bounds one notification, so a stuck osascript holds nothing up.
-const timeout = 10 * time.Second
+// timeout bounds each notifier's try, so a stuck one holds nothing up.
+// terminal-notifier waits for the owner's permission the first time it
+// runs; cut short, that notification goes through osascript instead, with
+// a timeout of its own. A variable, so tests can shorten it.
+var timeout = 10 * time.Second
 
-// Mac shows notifications through osascript.
+// notifierPaths are where Homebrew puts terminal-notifier, for when it
+// isn't on the PATH, as under launchd.
+var notifierPaths = []string{"/opt/homebrew/bin/terminal-notifier", "/usr/local/bin/terminal-notifier"}
+
+var groupPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// Mac shows notifications on this Mac. With terminal-notifier installed, a
+// click opens the notice's link. Otherwise they go through osascript,
+// which macOS files under Script Editor, so a click only opens that.
 type Mac struct {
-	// Run runs argv; nil runs it for real. Tests replace it.
-	Run func(ctx context.Context, argv []string) error
+	// Run runs argv with stdin; nil runs it for real. Tests replace it.
+	Run func(ctx context.Context, argv []string, stdin string) error
+	// Find returns terminal-notifier's path; nil looks on the PATH and
+	// where Homebrew puts it.
+	Find func() (string, bool)
 }
 
-// Notify shows subtitle and message under Title. Either may hold a ticket's
+// Notify shows n under Title. Its subtitle and message may hold a ticket's
 // or the agent's text, so each is cut short and loses its control
 // characters first.
-func (m Mac) Notify(ctx context.Context, subtitle, message string) error {
-	argv := append([]string{"osascript"}, script...)
-	argv = append(argv, Title, clean(subtitle, maxSubtitle), clean(message, maxMessage))
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+//
+// terminal-notifier gets nothing from a ticket in its options. One of them
+// runs a shell command when the notification is clicked, and it is never
+// passed. The message goes in through its standard input. The subtitle
+// can't begin as an option would. The link must be a plain https URL, or
+// is left off, and the group is the notice's own pattern.
+func (m Mac) Notify(ctx context.Context, n Notice) error {
 	run := m.Run
 	if run == nil {
 		run = runCmd
 	}
-	if err := run(ctx, argv); err != nil {
-		return fmt.Errorf("show a notification: %w", err)
+	subtitle, message := noOption(clean(n.Subtitle, maxSubtitle)), clean(n.Message, maxMessage)
+	if message == "" {
+		message = subtitle
+	}
+	var failed error
+	if path, ok := m.find(); ok {
+		argv := []string{path, "-title", Title, "-subtitle", subtitle}
+		if groupPattern.MatchString(n.Group) {
+			argv = append(argv, "-group", Title+"."+n.Group)
+		}
+		if link, ok := safeLink(n.Link); ok {
+			argv = append(argv, "-open", link)
+		}
+		if failed = runFor(ctx, run, argv, message); failed == nil {
+			return nil
+		}
+	}
+	argv := append([]string{"osascript"}, script...)
+	argv = append(argv, Title, subtitle, message)
+	if err := runFor(ctx, run, argv, ""); err != nil {
+		return fmt.Errorf("show a notification: %w", errors.Join(failed, err))
 	}
 	return nil
 }
 
-func runCmd(ctx context.Context, argv []string) error {
+// runFor runs one notifier within its own timeout, so the fallback still
+// has its time when the first notifier used all of its own.
+func runFor(ctx context.Context, run func(context.Context, []string, string) error, argv []string, stdin string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return run(ctx, argv, stdin)
+}
+
+func (m Mac) find() (string, bool) {
+	if m.Find != nil {
+		return m.Find()
+	}
+	if path, err := exec.LookPath("terminal-notifier"); err == nil {
+		return path, true
+	}
+	for _, path := range notifierPaths {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+// safeLink returns link as a plain https URL, or false: no other scheme,
+// no user name or password in it, and a host.
+func safeLink(link string) (string, bool) {
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return "", false
+	}
+	return u.String(), true
+}
+
+// noOption keeps text from reading as an option: a leading hyphen becomes
+// a non-breaking one, which looks the same.
+func noOption(s string) string {
+	if strings.HasPrefix(s, "-") {
+		return "\u2011" + s[1:]
+	}
+	return s
+}
+
+func runCmd(ctx context.Context, argv []string, stdin string) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = proc.CleanEnv()
+	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) > 0 {
-		// osascript names what went wrong, such as a script error.
+		// The notifier names what went wrong, such as a script error or a
+		// permission it lacks.
 		return errors.New(clean(string(out), maxMessage))
 	}
 	return err

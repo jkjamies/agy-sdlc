@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/flow"
+	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/publish"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
@@ -128,7 +129,7 @@ type Orchestrator struct {
 	// them and when a pull request goes ready for review. The agent acts on
 	// GitHub in the owner's name, and GitHub doesn't tell people about
 	// their own actions. Nil tells no one.
-	Notify func(ctx context.Context, subtitle, message string) error
+	Notify func(ctx context.Context, n notify.Notice) error
 
 	// modelDown is set when a model call fails during a pass; the records
 	// still waiting for one wait for the next pass.
@@ -430,7 +431,9 @@ func (o *Orchestrator) tell(ctx context.Context, before, after store.Record) err
 	return nil
 }
 
-// notify tells the owner what became of a record's ticket, named by its key.
+// notify tells the owner what became of a record's ticket, named by its
+// key. A click opens the pull request, or the ticket before there is one,
+// and a later notice about the record replaces this one.
 func (o *Orchestrator) notify(ctx context.Context, rec store.Record, what, message string) error {
 	if o.Notify == nil {
 		return nil
@@ -439,7 +442,11 @@ func (o *Orchestrator) notify(ctx context.Context, rec store.Record, what, messa
 	if name == "" {
 		name = rec.ID
 	}
-	return o.Notify(ctx, name+" "+what, message)
+	link := rec.PRURL
+	if link == "" {
+		link = rec.Ticket.URL
+	}
+	return o.Notify(ctx, notify.Notice{Subtitle: name + " " + what, Message: message, Link: link, Group: rec.ID})
 }
 
 func changed(a, b store.Record) bool {
@@ -648,7 +655,7 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		case plan.Promoted:
 			// The draft is ready for review, and its reviewers are asked.
 			rec.Move(rec.State, plan.Reason, now)
-			return errors.Join(linkErr, o.notify(ctx, *rec, "is ready for review", rec.PRURL))
+			return errors.Join(linkErr, o.notify(ctx, *rec, "is ready for review", strings.TrimPrefix(plan.Reason, "ready for review: ")))
 		case plan.Asked:
 			// CodeRabbit was asked to review the draft.
 			rec.Move(rec.State, plan.Reason, now)

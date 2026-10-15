@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:45:00Z }
 ---
 
 # run
@@ -75,8 +75,17 @@ this concept is plain code in `internal/run`, which decides every outcome.
 | still no protected path changed, now that the checks ran agent code | `needs_human` |
 | no symlink in the change | `needs_human` |
 | the change adds no credential | `needs_human`, and no patch is written |
-| CodeRabbit's review completed in full | `failed`: a broken review is not the agent's fault, so it isn't fed back |
+| CodeRabbit's review completed in full | `failed`: a broken review is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
 | no blocking finding | the findings go back to the agent as the next round's prompt |
+
+   **A refused review is waited out.** When the account has used its
+   reviews for now, the CLI refuses one, marks the refusal recoverable and
+   says how long to wait. The worker waits that long plus 10 seconds, since
+   its waits are rounded, and tries again, up to 3 times, as long as the
+   wait keeps the run within `max_duration`. A refusal spends no review,
+   so it isn't counted against `max_reviews`. *Why:* failing the run would
+   make the retry repeat all the agent's work; live on KodalityWasm #55, an
+   8-second wait cost a whole run. Every attempt goes in the review's log.
 
    Before the review the worker packages the patch. After a clean review it
    packages it again and checks protected paths once more. If anything
@@ -133,8 +142,8 @@ latest answer for each thread wins.
 ## On disk
 
 ```text
-~/.agy-sdlc/work/<task>/                 the checkout; agy may write here
-~/.agy-sdlc/state/<task>/git/            its git directory
+~/.agy-sdlc/work/<task>/                 the checkout; agy may write here; removed when the run ends
+~/.agy-sdlc/state/<task>/git/            its git directory; removed when the run ends
 ~/.agy-sdlc/state/<task>/out/result.json the result
 ~/.agy-sdlc/state/<task>/out/change.patch the patch, when there is one
 ~/.agy-sdlc/state/<task>/out/logs/       prompts, agy output, setup, checks, reviews
@@ -145,3 +154,8 @@ latest answer for each thread wins.
 Task directories are lowercased. The work root and the state root must be
 separate trees: `run` refuses any layout that puts one inside the other,
 because `agy` may write anywhere in the work root ([run package](/modules/run.md)).
+
+Once the result is written, the checkout and its git directory are removed,
+since publishing reads only the outputs. A KodalityWasm checkout is about
+230 MB once `npm ci` has run. `--keep-checkout` on `run` or `serve` leaves
+them, for debugging, until the task's next run starts clean.

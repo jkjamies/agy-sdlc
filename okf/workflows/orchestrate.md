@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-14T22:35:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T01:46:00Z }
 ---
 
 # orchestrate
@@ -102,13 +102,14 @@ orchestrator shows a notification ([notify](/modules/notify.md)) when:
 - a record comes to `waiting`, for any reason: "KW-12 needs you", and the
   reason;
 - a record comes to `approval`: "KW-12 waits for your approval";
-- a draft goes ready for review: "KW-12 is ready for review", and the pull
-  request's URL.
+- a draft goes ready for review: "KW-12 is ready for review", and why.
 
-Each goes out once, as the record changes, named by the ticket's key. One
-that can't be shown is reported with the pass's errors and holds nothing
-back. They are on by default on macOS, and `"notify": false` in the config
-turns them off. Elsewhere there are none.
+Each goes out once, as the record changes, named by the ticket's key. With
+terminal-notifier installed, a click opens the pull request, or the ticket
+before there is one, and a later notice about the same ticket replaces the
+earlier one. One that can't be shown is reported with the pass's errors and
+holds nothing back. They are on by default on macOS, and `"notify": false`
+in the config turns them off. Elsewhere there are none.
 
 ## The states
 

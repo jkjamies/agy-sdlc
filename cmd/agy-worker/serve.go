@@ -26,6 +26,7 @@ func serveCmd(args []string) (int, error) {
 	queueDir := fs.String("queue", filepath.Join(home, ".agy-sdlc", "queue"), "the orchestrator's task queue, when both run as one user")
 	connect := fs.String("connect", "", "the orchestrator's worker socket, when it runs as another user; instead of --queue")
 	shared := fs.Bool("shared-user", false, "run even though this user can read the owner's GitHub login; for a single-user machine")
+	fs.BoolVar(&e.keepCheckout, "keep-checkout", false, "leave each task's checkout in place after its run, for debugging")
 	idle := fs.Duration("idle", 30*time.Second, "how long to wait when the queue is empty")
 	once := fs.Bool("once", false, "stop when the queue is empty")
 	if err := fs.Parse(args); err != nil {
