@@ -43,6 +43,13 @@
 
 ## 2026-10-14
 
+* **Update**: the work root and the repo configs must be apart both ways.
+  `serve --shared-user`, `init` and `doctor` refused a work root that held
+  the repo configs, but not one inside them, from which agy could write
+  beside the configs the orchestrator and the worker trust
+  ([Security](/standards/security.md), [orchestrate](/workflows/orchestrate.md),
+  [doctor](/modules/doctor.md), [Machine setup](/tooling/machine-setup.md)).
+  Found by the CodeRabbit CLI review.
 * **Creation**: [doctor](/modules/doctor.md), and the orchestrator's
   `init` and `doctor` commands, the engine of the setup page to come.
   - `init` makes the framework's folders, private, and the first App and

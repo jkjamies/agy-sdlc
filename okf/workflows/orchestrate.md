@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:51:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T15:06:00Z }
 ---
 
 # orchestrate
@@ -159,8 +159,8 @@ claimed but never finished. An interrupted task goes back the same way.
 - **Where tasks run:** the worker's state root is `--outputs`, where the
   passes read results. Its checkouts go in `--work`, `~/.agy-sdlc/work` by
   default, the one place agy may write. So a work root that is, holds or
-  sits inside the orchestrator's state or the queue is refused, as is one
-  that holds the repo configs, the orchestrator's config, the App config
+  sits inside the orchestrator's state, the queue or the repo configs is
+  refused, as is one that holds the orchestrator's config, the App config
   or the login, with paths compared by what they name
   ([Security](/standards/security.md)). `--sandbox` and `--keep-checkout`
   are as the worker's, and those three are refused without
