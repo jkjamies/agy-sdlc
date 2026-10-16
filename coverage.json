@@ -36,5 +36,43 @@
       "internal/worker": 74,
       "tools/covercheck": 85.8
     }
+  },
+  "linux": {
+    "total": 82.9,
+    "packages": {
+      "cmd/agy-orchestrator": 80.2,
+      "cmd/agy-worker": 56.0,
+      "internal/agy": 99.9,
+      "internal/app": 77.2,
+      "internal/buildinfo": 99.9,
+      "internal/coderabbit": 94.3,
+      "internal/doctor": 94.1,
+      "internal/flow": 81.2,
+      "internal/ghname": 99.9,
+      "internal/githubapp": 79.5,
+      "internal/githubauth": 71.7,
+      "internal/gitx": 87.7,
+      "internal/intake": 90.3,
+      "internal/launchd": 96.9,
+      "internal/lock": 81.2,
+      "internal/models": 82.5,
+      "internal/notify": 71.1,
+      "internal/orchestrator": 88.8,
+      "internal/page": 92.1,
+      "internal/proc": 99.9,
+      "internal/publish": 81.1,
+      "internal/queue": 82.8,
+      "internal/repoconfig": 89.8,
+      "internal/resolve": 94.0,
+      "internal/run": 83.9,
+      "internal/seatbelt": 88.4,
+      "internal/secretscan": 99.9,
+      "internal/store": 85.2,
+      "internal/task": 82.7,
+      "internal/tickets": 90.9,
+      "internal/triage": 85.4,
+      "internal/worker": 71.6,
+      "tools/covercheck": 85.0
+    }
   }
 }
