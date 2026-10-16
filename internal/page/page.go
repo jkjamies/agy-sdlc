@@ -78,15 +78,18 @@ type Passes struct {
 
 // Action is something the owner asks of the page.
 type Action struct {
-	Kind string // retry, approve, pause or resume
-	ID   string // the record, for retry and approve
+	Kind string // retry, approve, model, pause or resume
+	ID   string // the record, for retry, approve and model
 	// Asked is when the request the page showed was recorded, for approve:
 	// a plan asked for since is one the owner hasn't seen.
 	Asked string
+	// Model is the model picked for the record's runs, for model; empty
+	// lets the rules choose again.
+	Model string
 }
 
 // Kinds are the actions there are.
-var Kinds = []string{"retry", "approve", "pause", "resume"}
+var Kinds = []string{"retry", "approve", "model", "pause", "resume"}
 
 //go:embed page.html
 var pageHTML string
@@ -194,8 +197,8 @@ func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
 		http.Error(w, "the action's form can't be read", http.StatusBadRequest)
 		return
 	}
-	a := Action{Kind: kind, ID: r.PostForm.Get("id"), Asked: r.PostForm.Get("asked")}
-	if (kind == "retry" || kind == "approve") && !store.ValidID(a.ID) {
+	a := Action{Kind: kind, ID: r.PostForm.Get("id"), Asked: r.PostForm.Get("asked"), Model: strings.TrimSpace(r.PostForm.Get("model"))}
+	if (kind == "retry" || kind == "approve" || kind == "model") && !store.ValidID(a.ID) {
 		http.Error(w, "no such record", http.StatusBadRequest)
 		return
 	}
@@ -239,14 +242,16 @@ type Row struct {
 	Now time.Time
 }
 
-// Can says whether the owner can retry or approve r from the page, as the
-// orchestrator would allow it.
+// Can says whether the owner can retry r, approve it or pick its model from
+// the page, as the orchestrator would allow it.
 func (r Row) Can(kind string) bool {
 	switch kind {
 	case "retry":
 		return (r.State == store.Waiting || r.State == store.Declined) && r.PR == 0
 	case "approve":
 		return r.State == store.Approval && !r.AskedAt.IsZero() && !r.ApprovedLocally
+	case "model":
+		return r.State != store.Merged && r.State != store.Closed
 	}
 	return false
 }

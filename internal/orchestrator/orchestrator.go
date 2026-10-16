@@ -135,6 +135,10 @@ type Orchestrator struct {
 	// GitHub in the owner's name, and GitHub doesn't tell people about
 	// their own actions. Nil tells no one.
 	Notify func(ctx context.Context, n notify.Notice) error
+	// AgentModel reads how the model agy runs each task on is chosen, as
+	// the task is queued, so a change holds from the next one. Nil chooses
+	// by the repo config's model, then task.DefaultModel.
+	AgentModel func() (AgentModel, error)
 
 	// modelDown is set when a model call fails during a pass; the records
 	// still waiting for one wait for the next pass.
@@ -357,7 +361,9 @@ func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
 	b := rec.Task.Budget
 	rec.Tokens += min(max(res.TotalTokens, 0), 2*b.Tokens())
 	rec.Reviews += min(max(res.ReviewsUsed, 0), b.Reviews())
-	rec.AddRun(runOf(res, b))
+	run := runOf(res, b)
+	run.Why = rec.ModelWhy
+	rec.AddRun(run)
 }
 
 // runOf is what a record keeps of a result. Each kind of token is cut to
@@ -391,17 +397,14 @@ func cut(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
-// overSpent says why a record's ticket may not start another run, or "".
-func (o *Orchestrator) overSpent(rec *store.Record) (string, error) {
-	cfg, err := o.Repos(rec.Ticket.Repo)
-	if err != nil {
-		return "", err
-	}
+// overSpent says why a record's ticket may not start another run in its
+// repo, configured as cfg, or "".
+func overSpent(rec *store.Record, cfg repoconfig.Config) string {
 	if rec.Tokens < cfg.Spend.Tokens() && rec.Reviews < cfg.Spend.Reviews() {
-		return "", nil
+		return ""
 	}
 	return fmt.Sprintf("its runs used %d tokens and %d CodeRabbit reviews, and the repo allows a ticket %d and %d",
-		rec.Tokens, rec.Reviews, cfg.Spend.Tokens(), cfg.Spend.Reviews()), nil
+		rec.Tokens, rec.Reviews, cfg.Spend.Tokens(), cfg.Spend.Reviews())
 }
 
 // failFix counts a failed fix round on the pull request's current head, and
@@ -969,12 +972,12 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 		return err
 	}
 	if !pending {
-		// A new run is the point the ticket's spend cap bounds.
-		over, err := o.overSpent(rec)
+		cfg, err := o.Repos(rec.Ticket.Repo)
 		if err != nil {
 			return err
 		}
-		if over != "" {
+		// A new run is the point the ticket's spend cap bounds.
+		if over := overSpent(rec, cfg); over != "" {
 			why := "The ticket's spend cap is reached: " + over + "."
 			rec.PostAttempts = 0
 			if rec.PR != 0 {
@@ -985,6 +988,15 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 			rec.Move(store.Waiting, why, o.Now())
 			return nil
 		}
+		// The model is chosen as the task is queued, so a pick or a rule
+		// changed since holds from this run on, fix rounds too.
+		var m AgentModel
+		if o.AgentModel != nil {
+			if m, err = o.AgentModel(); err != nil {
+				return fmt.Errorf("read how models are chosen: %w", err)
+			}
+		}
+		rec.Task.Budget.Model, rec.ModelWhy = m.choose(*rec, cfg)
 		if err := o.Queue.Push(rec.Task); err != nil {
 			return err
 		}

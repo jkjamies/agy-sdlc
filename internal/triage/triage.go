@@ -31,10 +31,10 @@ import (
 	"google.golang.org/genai"
 )
 
-// Kinds and Risks are the values triage may answer with.
+// Kinds and Risks are the values triage may answer with, the store's.
 var (
-	Kinds = []string{"bugfix", "feature", "docs", "test", "deps", "refactor", "other"}
-	Risks = []string{"low", "medium", "high"}
+	Kinds = store.Kinds
+	Risks = store.Risks
 )
 
 const (

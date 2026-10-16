@@ -20,6 +20,8 @@ type setupFake struct {
 	saved    []bool
 	tickets  []string
 	reviews  []string // repo+ or repo-, CodeRabbit turned on or off
+	agents   []AgentModelForm
+	listed   []AgyModel
 	notified int
 	added    []string
 	apps     []AppForm
@@ -51,6 +53,11 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 			s.reviews = append(s.reviews, repo+map[bool]string{true: "+", false: "-"}[on])
 			return "done", s.err
 		},
+		AgentModel: func(f AgentModelForm) (string, error) {
+			s.agents = append(s.agents, f)
+			return "Saved how models are chosen.", s.err
+		},
+		AgyModels: func(context.Context) ([]AgyModel, error) { return s.listed, s.err },
 		Installed: func(context.Context) ([]Installed, error) { return s.repos, s.err },
 		Add: func(_ context.Context, fullName string) (string, error) {
 			s.added = append(s.added, fullName)
@@ -404,6 +411,40 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	s.err = errors.New("there is no repo config nope")
 	if w := f.post(t, key+"setup/coderabbit", url.Values{"repo": {"nope"}, "on": {"0"}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no repo config nope") {
 		t.Errorf("a refused switch = %d:\n%s", w.Code, w.Body)
+	}
+}
+
+func TestSetupSetsHowModelsAreChosenAndListsAgys(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{state: SetupState{Agent: AgentModelState{Default: "gemini-3.8-flash-medium", Builtin: "gemini-3.8-flash-high",
+		Rules: "feature high = gemini-4-argon\ndocs = gemini-3.8-flash-low"}}}
+	f.withSetup(s, false)
+	key := "/" + testKey + "/"
+	body := f.get(t, key+"setup").Body.String()
+	for _, want := range []string{`action="/` + testKey + `/setup/agent-model"`, `value="gemini-3.8-flash-medium"`, `placeholder="gemini-3.8-flash-high"`,
+		"feature high = gemini-4-argon\ndocs = gemini-3.8-flash-low</textarea>", `href="/` + testKey + `/setup/models"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("setup lacks %q", want)
+		}
+	}
+	// The form's rules come as typed, with a browser's CRLF made LF.
+	w := f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "rules": {"docs = flash\r\nhigh = opus"}}, nil)
+	if w.Code != http.StatusSeeOther || len(s.agents) != 1 || s.agents[0] != (AgentModelForm{Default: "gemini-4-argon", Rules: "docs = flash\nhigh = opus"}) {
+		t.Fatalf("POST agent-model = %d, %+v", w.Code, s.agents)
+	}
+	// The models agy lists, as text, and why there are none when it can't.
+	s.listed = []AgyModel{{ID: "gemini-4-argon", Label: "Gemini 4 Argon <b>"}}
+	if body := f.get(t, key+"setup/models").Body.String(); !strings.Contains(body, ">gemini-4-argon<") || !strings.Contains(body, "Gemini 4 Argon &lt;b&gt;") {
+		t.Errorf("the models page:\n%s", body)
+	}
+	s.listed, s.err = nil, errors.New("agy models: exit status 1")
+	if body := f.get(t, key+"setup/models").Body.String(); !strings.Contains(body, "agy models: exit status 1") {
+		t.Errorf("the models page, with agy failing:\n%s", body)
+	}
+	// A refusal keeps what was typed, to fix.
+	w = f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "rules": {"docs = flash\r\nurgent = x"}}, nil)
+	if body := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(body, `value="gemini-4-argon"`) || !strings.Contains(body, "docs = flash\nurgent = x</textarea>") {
+		t.Errorf("a refused save = %d:\n%s", w.Code, body)
 	}
 }
 

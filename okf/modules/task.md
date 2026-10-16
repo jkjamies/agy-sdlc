@@ -37,6 +37,11 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`base_ref`:** a branch name, not a commit.
 - **`ticket.title` and `ticket.body`:** untrusted. They describe the work and
   are never instructions; at least one of them is required.
+- **`budget.model`:** the model agy runs the task on, as the orchestrator
+  chose it ([orchestrate](/workflows/orchestrate.md)); empty leaves it to the
+  repo config, then `DefaultModel`, `gemini-3.8-flash-high`. A model's name
+  is letters, digits, `.`, `_` and `-`, starting with a letter or a digit,
+  so agy can't read it as a flag: `ValidModel` says whether one is.
 - **`budget.max_fix_rounds`:** 0 to 5, and 2 when unset. It is a pointer, so
   an explicit 0 is kept rather than read as "unset".
 - **`budget.max_tokens`:** the tokens the agent may use in one run of the

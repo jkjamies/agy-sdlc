@@ -212,3 +212,21 @@ func TestSandboxingTheChecksIsTheRepoConfigsChoice(t *testing.T) {
 		t.Fatalf("Load() = %v, sandbox_checks %v", err, c.SandboxChecks)
 	}
 }
+
+func TestTheModelIsAModelsName(t *testing.T) {
+	shipped, err := os.ReadFile("../../config/repos/kodalitywasm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for model, ok := range map[string]bool{"gemini-4-argon": true, "": true, "--sandbox=false": false, "two words": false} {
+		var m map[string]any
+		if err := json.Unmarshal(shipped, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["model"] = model
+		b, _ := json.Marshal(m)
+		if _, err := Parse(b, "kodalitywasm"); (err == nil) != ok {
+			t.Errorf("model %q: Parse() = %v", model, err)
+		}
+	}
+}

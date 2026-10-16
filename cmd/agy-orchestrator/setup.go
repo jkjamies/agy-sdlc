@@ -24,6 +24,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/page"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/secretscan"
+	"github.com/jkjamies/agy-sdlc/internal/task"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
@@ -127,6 +128,7 @@ func (s *setup) AgyRules() (string, error) {
 // page is what the setup page calls.
 func (s *setup) page() *page.Setup {
 	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraOn: s.JiraOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit,
+		AgentModel: s.AgentModel, AgyModels: s.AgyModels,
 		Installed: s.Installed, Add: s.Add, App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
 		Notify: s.Notify, Doctor: s.Doctor, Wait: setupWait}
 	if s.restart != nil {
@@ -157,6 +159,14 @@ func (s *setup) State() page.SetupState {
 	c, err := loadConfig(s.e.orchPath)
 	if err != nil {
 		st.Problem = err.Error()
+	}
+	st.Agent.Builtin = task.DefaultModel
+	if m := c.AgentModel; m != nil {
+		lines := make([]string, 0, len(m.Rules))
+		for _, r := range m.Rules {
+			lines = append(lines, r.String())
+		}
+		st.Agent.Default, st.Agent.Rules = m.Default, strings.Join(lines, "\n")
 	}
 	if j := c.Jira; j != nil {
 		_, terr := readSecret(app.ExpandHome(j.TokenFile))
@@ -502,6 +512,23 @@ func (s *setup) Tickets(repo string, on bool) (string, error) { return s.e.takeI
 // CodeRabbit turns the CodeRabbit CLI review of a repo's changes on or off,
 // as repo coderabbit does.
 func (s *setup) CodeRabbit(repo string, on bool) (string, error) { return s.e.useCodeRabbit(repo, on) }
+
+// AgentModel sets the default and the rules together, as the form holds
+// both, as model set does.
+func (s *setup) AgentModel(f page.AgentModelForm) (string, error) {
+	rules := strings.Split(f.Rules, "\n")
+	return s.e.setAgentModel(agentModelChange{Default: &f.Default, Rules: &rules})
+}
+
+// AgyModels lists the models agy can run, as model list does.
+func (s *setup) AgyModels(ctx context.Context) ([]page.AgyModel, error) {
+	listed, err := s.e.agyModels(ctx)
+	models := make([]page.AgyModel, 0, len(listed))
+	for _, m := range listed {
+		models = append(models, page.AgyModel{ID: m.ID, Label: m.Label})
+	}
+	return models, err
+}
 
 // edits keeps the page's changes to the orchestrator config one at a time:
 // two tabs saving at once would otherwise each write over the other's.

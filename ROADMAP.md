@@ -52,12 +52,15 @@ updates this file.
 | Each run's model and tokens | The model agy resolved each run's name to, through its `/model`, in the result, on the record's page and in the pull request's body, and the tokens by kind, for each round in the result and each run on the page | `3552565` |
 | No dead stop for a missing review | A repo config's `coderabbit_off`, set by `repo coderabbit` or the page's switch; with the review on, one that fails to run or to finish leaves the change, which passed its checks, `unreviewed`, a draft held for the owner. `doctor` checks the CLI is signed in where a repo uses it | `7f0fba9` |
 | A fix round whose branch moved | When someone pushed to the agent's pull request, or updated or deleted its branch, while a fix round ran, `Push` says the branch moved, and the pull request is read again, so the round is planned again on its head as it is now, where it was retried as an outage, 10 times, and lost | `de66e63` |
+| Follow-ups to a missing review | An unreviewed draft's ticket is linked at once, an unreviewed result that names no patch is refused before anything is held, and `repo set` and `repo add` take `--coderabbit` | `9a2c252` |
 
 ## In review
 
-- **Follow-ups to a missing review,** the owner's finds: an unreviewed
-  draft's ticket is linked at once, an unreviewed fix that names no patch
-  is refused, and `repo set` and `repo add` take `--coderabbit`: #43.
+- **Choosing each ticket's model,** the owner's ask: the owner's pick for
+  a ticket, then rules by triage's kind and risk, then the repo's model,
+  then a default, chosen as each task is queued and set on the page or
+  with the CLI from what `agy models` lists. Each run says why it got its
+  model: #44.
 
 ## Next
 
@@ -66,21 +69,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **Choosing each ticket's model,** the owner's ask. A model fixed in a
-  config is too blunt: the choice should follow the task, and be easy to
-  change. Most specific first:
-  - a person's pick for one ticket, approving or retrying it on another
-    model, on the page or with the CLI;
-  - rules by triage's verdict, such as a stronger model for a high-risk
-    feature and Flash for docs, in the orchestrator config, which a repo
-    config can set for itself;
-  - a default in the orchestrator config, in place of the worker's
-    built-in `gemini-3.8-flash-high`, set on the page or with the CLI from
-    what `agy models` lists.
-
-  The page then says why each run's model was chosen, beside the model it
-  ran on. agy's own default never decides a run, since the worker always
-  names one.
 - **What a run left, on the page and with `show`,** the owner's ask. For a
   record that waits on the owner or failed: the reason and the agent's
   summary, each check's result with the end of a failing one's log, the

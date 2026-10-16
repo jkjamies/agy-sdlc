@@ -55,6 +55,9 @@ type Config struct {
 	// a review that fails to run or to finish leaves a draft for the owner.
 	CodeRabbitOff bool `json:"coderabbit_off,omitempty"`
 
+	// Model is the repo's own agent model, which its tickets' runs use
+	// unless the owner picked one for the ticket or a rule chose one by
+	// its triage. Empty leaves it to the orchestrator config's default.
 	Model string `json:"model"`
 
 	// Budget bounds each task the orchestrator makes for this repo: its fix
@@ -235,6 +238,9 @@ func (c Config) Validate() error {
 	}
 	if c.Budget.Model != "" {
 		errs = append(errs, errors.New("budget.model: set the repo's model with model, not in the budget"))
+	}
+	if c.Model != "" && !task.ValidModel(c.Model) {
+		errs = append(errs, fmt.Errorf("model %q isn't a model's name, such as %s", c.Model, task.DefaultModel))
 	}
 	if err := c.Budget.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("budget: %w", err))

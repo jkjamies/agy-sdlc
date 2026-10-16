@@ -3,6 +3,7 @@ package task
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -147,5 +148,21 @@ func TestOnlyAReadyOrUnreviewedChangeGoesUp(t *testing.T) {
 		if got := o.Publishable(); got != want {
 			t.Errorf("%s.Publishable() = %v, want %v", o, got, want)
 		}
+	}
+}
+
+func TestAModelIsNamedSoAgyCantReadAFlag(t *testing.T) {
+	for name, want := range map[string]bool{"gemini-3.8-flash-high": true, "claude-opus-4-6-thinking": true, "gpt-oss-120b-medium": true,
+		"-x": false, "--sandbox=false": false, "": false, "two words": false, strings.Repeat("a", 101): false} {
+		if got := ValidModel(name); got != want {
+			t.Errorf("ValidModel(%q) = %v, want %v", name, got, want)
+		}
+	}
+	b := Budget{Model: "--sandbox=false"}
+	if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "isn't a model's name") {
+		t.Fatalf("Validate() = %v", err)
+	}
+	if b.Model = DefaultModel; b.Validate() != nil {
+		t.Fatalf("Validate() = %v", b.Validate())
 	}
 }
