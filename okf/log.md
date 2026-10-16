@@ -2,6 +2,19 @@
 
 ## 2026-10-16
 
+* **Update**: a fix round whose branch moved while it ran is planned again
+  on the new head, where its push used to be retried as if GitHub were
+  down, 10 times, before the pull request went to the owner with the round
+  lost ([orchestrate](/workflows/orchestrate.md)).
+  - `Push` says why a push failed, from where the branch is now: the
+    branch moved or is gone, wrapping `ErrBranchMoved`; a new branch that
+    exists already; or the push's own error, with the branch where the fix
+    was made, as when the network or a rule refused it
+    ([publish package](/modules/publish.md)).
+  - A moved branch isn't counted as a failure, and the pull request is
+    read again. A deleted branch has closed it, and the record closes with
+    it. The ticket's spend cap still bounds the runs.
+
 * **Update**: a change that passes its checks no longer needs a CodeRabbit
   review to go up, at the owner's word ([run](/workflows/run.md),
   [publish](/workflows/publish.md)).

@@ -242,10 +242,12 @@ func TestPushNeverOverwritesABranch(t *testing.T) {
 	if _, err := Push(ctx, token, bot, owner, again, t.TempDir()); err == nil || !strings.Contains(err.Error(), "already exist") {
 		t.Fatalf("err = %v; a second create must fail, not overwrite", err)
 	}
-	// A fix round made against an older commit than the branch tip fails too.
+	// A fix round made against an older commit than the branch tip fails
+	// too, saying the branch moved, and from where to where.
 	stale := change(remote, base, patchFrom(t, work, base, map[string]string{"other.md": "y\n"}), false)
-	if _, err := Push(ctx, token, bot, owner, stale, t.TempDir()); err == nil || !strings.Contains(err.Error(), "moved past") {
-		t.Fatalf("err = %v; a stale fix round must fail", err)
+	_, err = Push(ctx, token, bot, owner, stale, t.TempDir())
+	if !errors.Is(err, ErrBranchMoved) || !strings.Contains(err.Error(), "is at "+first.SHA[:8]+", and the fix was made on "+base[:8]) {
+		t.Fatalf("err = %v; a stale fix round must fail, as one whose branch moved", err)
 	}
 	if tip := git(t, t.TempDir(), "--git-dir="+remote, "rev-parse", "agy/KW-1"); tip != first.SHA {
 		t.Fatalf("the branch moved to %s", tip)
@@ -277,13 +279,51 @@ func TestTheLeaseHoldsWhereAPlainPushWouldNot(t *testing.T) {
 		c := git(t, work, "rev-parse", "HEAD")
 		git(t, work, "push", "-q", "origin", c+":refs/heads/other", base+":refs/heads/agy/KW-1")
 		fix := change(remote, c, patchFrom(t, work, c, map[string]string{"notes.md": "x\n"}), false)
-		if _, err := Push(ctx, token, bot, owner, fix, t.TempDir()); err == nil || !strings.Contains(err.Error(), "moved past") {
+		if _, err := Push(ctx, token, bot, owner, fix, t.TempDir()); !errors.Is(err, ErrBranchMoved) {
 			t.Fatalf("err = %v; a fix round must not land on a branch that isn't at its parent", err)
 		}
 		if tip := git(t, t.TempDir(), "--git-dir="+remote, "rev-parse", "agy/KW-1"); tip != base {
 			t.Fatalf("the branch moved to %s", tip)
 		}
 	})
+}
+
+func TestAFixRoundsPushSaysWhyItWasRefused(t *testing.T) {
+	remote, work, base := origin(t)
+	git(t, work, "push", "-q", "origin", base+":refs/heads/agy/KW-1")
+	fix := func() Change {
+		return change(remote, base, patchFrom(t, work, base, map[string]string{"notes.md": "x\n"}), false)
+	}
+
+	// A rule on the remote refuses it, with the branch still where the fix
+	// was made: that isn't a move, and may pass on another try.
+	hook := filepath.Join(remote, "hooks", "pre-receive")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho refused by a rule >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Push(ctx, token, bot, owner, fix(), t.TempDir()); err == nil || errors.Is(err, ErrBranchMoved) {
+		t.Fatalf("err = %v; a refusal with the branch unmoved is not a move", err)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	// The branch deleted while the round ran: it moved, to nowhere.
+	git(t, work, "push", "-q", "origin", ":refs/heads/agy/KW-1")
+	if _, err := Push(ctx, token, bot, owner, fix(), t.TempDir()); !errors.Is(err, ErrBranchMoved) || !strings.Contains(err.Error(), "is gone") {
+		t.Fatalf("err = %v; a fix round's branch that is gone moved", err)
+	}
+	if out, err := exec.Command("git", "--git-dir="+remote, "rev-parse", "--verify", "--quiet", "refs/heads/agy/KW-1").Output(); err == nil {
+		t.Fatalf("the push made the branch again, at %s", out)
+	}
+	// The remote gone as the push lands, as when the network drops: where
+	// the branch is can't be read, so nothing says it moved.
+	git(t, work, "push", "-q", "origin", base+":refs/heads/agy/KW-1")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nmv \"$(pwd)\" \"$(pwd).gone\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Push(ctx, token, bot, owner, fix(), t.TempDir()); err == nil || errors.Is(err, ErrBranchMoved) {
+		t.Fatalf("err = %v; a remote that can't be read says nothing of a move", err)
+	}
 }
 
 func TestPushAdoptsItsOwnEarlierPush(t *testing.T) {

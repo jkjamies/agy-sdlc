@@ -60,7 +60,10 @@ rewritten the output after `run` ended.
      - a fresh clone of the parent, with the patch applied
      - protected paths re-checked, and symlinks and submodules refused
      - every changed file scanned for credentials
-     - one commit, pushed with a lease that refuses to overwrite anything
+     - one commit, pushed with a lease that refuses to overwrite anything.
+       A fix round's push that a moved branch refuses says so, and the
+       pull request is read again, so the round is planned again on its
+       head as it is now
    - **The record:** the push is recorded at once.
 7. **A new task: opens the pull request as a draft,** with the ticket key
    first in the title, so Jira's GitHub integration links it. If an open pull

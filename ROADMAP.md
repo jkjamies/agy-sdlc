@@ -54,7 +54,11 @@ updates this file.
 
 ## In review
 
-Nothing yet: the next step opens here.
+- **A fix round whose branch moved is planned again.** When someone pushed
+  to the agent's pull request, or updated or deleted its branch, while a
+  fix round ran, the round's push was retried like an outage, 10 times,
+  and the round lost. Now `Push` says the branch moved, and the round is
+  planned again on the new head: #42.
 
 ## Next
 
@@ -63,14 +67,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **A fix round whose branch moved is planned again.** When someone pushes
-  to the agent's pull request, or updates its branch on GitHub, while a fix
-  round runs, the round's push is refused, as it must be. That refusal is
-  retried like an outage of GitHub's, 10 times, and the pull request then
-  goes to the owner with the round lost. A moved branch should drop the
-  round and plan it again on the new head, as a run that finds the branch
-  moved before it starts already does. *Why first:* it is a bug, and a
-  common event sets it off.
 - **Choosing each ticket's model,** the owner's ask. A model fixed in a
   config is too blunt: the choice should follow the task, and be easy to
   change. Most specific first:
