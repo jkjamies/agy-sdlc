@@ -45,9 +45,18 @@ commit on GitHub:
      fast-forward.
    - Either way nothing anyone else pushed can be overwritten, and GitHub
      enforces it atomically.
-6. **Adopt an identical commit.** If the push fails but the branch already
-   holds an identical commit (the same tree, parent, author and message, read
-   from the raw object), it is adopted. That is a retry after a crash.
+6. **Say why a push failed,** from where the branch is now:
+   - **It holds an identical commit** (the same tree, parent, author and
+     message, read from the raw object): that is adopted. It is a retry
+     after a crash.
+   - **A fix round's branch is somewhere else, or gone:** someone pushed
+     to it, updated it or deleted it while the round ran. The error wraps
+     `ErrBranchMoved`, naming where the branch is and where the fix was
+     made, so the orchestrator plans the round again rather than retry a
+     push that would be refused every time ([orchestrate](/workflows/orchestrate.md)).
+   - **A new branch that exists already,** or a branch still where the fix
+     was made, as when the network or a rule refused the push: the push's
+     own error, for a later attempt.
 
 The token, the owner's, reaches git only as an `http.extraheader` for
 github.com, set through `GIT_CONFIG_COUNT` environment variables: never in

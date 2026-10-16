@@ -51,6 +51,7 @@ updates this file.
 | Google's Go Style Guide | The guide as the module's style, 33 of its rules as lint tests that name its sections, and the code changed to pass them | `dacad79` |
 | Each run's model and tokens | The model agy resolved each run's name to, through its `/model`, in the result, on the record's page and in the pull request's body, and the tokens by kind, for each round in the result and each run on the page | `3552565` |
 | No dead stop for a missing review | A repo config's `coderabbit_off`, set by `repo coderabbit` or the page's switch; with the review on, one that fails to run or to finish leaves the change, which passed its checks, `unreviewed`, a draft held for the owner. `doctor` checks the CLI is signed in where a repo uses it | `7f0fba9` |
+| A fix round whose branch moved | When someone pushed to the agent's pull request, or updated or deleted its branch, while a fix round ran, `Push` says the branch moved, and the pull request is read again, so the round is planned again on its head as it is now, where it was retried as an outage, 10 times, and lost | `de66e63` |
 
 ## In review
 
@@ -65,14 +66,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **A fix round whose branch moved is planned again.** When someone pushes
-  to the agent's pull request, or updates its branch on GitHub, while a fix
-  round runs, the round's push is refused, as it must be. That refusal is
-  retried like an outage of GitHub's, 10 times, and the pull request then
-  goes to the owner with the round lost. A moved branch should drop the
-  round and plan it again on the new head, as a run that finds the branch
-  moved before it starts already does. *Why first:* it is a bug, and a
-  common event sets it off.
 - **Choosing each ticket's model,** the owner's ask. A model fixed in a
   config is too blunt: the choice should follow the task, and be easy to
   change. Most specific first:
