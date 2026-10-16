@@ -2,6 +2,33 @@
 
 ## 2026-10-15
 
+* **Update**: the gate holds more, in CI's four jobs, on every pull
+  request and push to `main` ([CI](/tooling/ci-gates.md),
+  [Architecture tests](/tooling/architecture-tests.md),
+  [Go conventions](/standards/go-conventions.md)).
+  - `test` runs the [page](/modules/page.md) in headless Chrome: each of its
+    forms, submitted from the page itself, must be done and posted with the
+    page's own `Origin`. A coverage gate, `tools/covercheck`, holds each
+    package's coverage to its floor in `coverage.json`, one set per system,
+    which only rises.
+  - `lint` runs `gofmt -s`, `go vet` for Linux and for macOS, and the
+    module tidy and verified. `internal/lintcheck` refuses a program
+    started without a context or through a shell; it found three.
+  - `race` runs the tests under the race detector, and `build` builds for
+    each system a release ships for.
+  - The architecture tests hold what the agent's run, the page and the data
+    packages never link, that every package has tests, and each binary's
+    commands against the runbook's tables. The login check moves to
+    [ghname](/modules/ghname.md), so a run no longer links the GitHub client
+    through the repo configs.
+  - New tests raised the lowest packages: `cmd/agy-worker` from 40.6% to
+    53.3%, `internal/worker` from 55.7% to 74.1% and `githubapp` from 68.1%
+    to 80.4%, and the total from 82.3% to 83.3%, on a Mac.
+
+  *Why:* the owner asked for tests throughout, architecture tests, lint,
+  and gates that keep coverage above a floor, on pull requests and pushes
+  to `main`. And twice today every test passed while every button on the
+  page failed in a browser.
 * **Update**: GitHub's issues and Jira's tickets are turned on and off
   apart ([page](/modules/page.md), [Running it](/tooling/operations.md),
   [orchestrate](/workflows/orchestrate.md), [doctor](/modules/doctor.md)).

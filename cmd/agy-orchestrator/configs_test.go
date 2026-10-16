@@ -383,6 +383,19 @@ func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 	}
 }
 
+func TestTheEditorIsTheOwnersOwn(t *testing.T) {
+	for _, c := range []struct {
+		visual, editor string
+		want           []string
+	}{{"", "", []string{"vi"}}, {"", "code --wait", []string{"code", "--wait"}}, {"nano", "code --wait", []string{"nano"}}, {"  ", "", []string{"vi"}}} {
+		t.Setenv("VISUAL", c.visual)
+		t.Setenv("EDITOR", c.editor)
+		if got, err := editorCommand(); err != nil || strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("VISUAL %q, EDITOR %q: editorCommand() = %q, %v; want %q", c.visual, c.editor, got, err, c.want)
+		}
+	}
+}
+
 func TestJiraOnAndOffKeepEverySettingAndTheToken(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	if code, err := jiraCmd(append([]string{"off"}, cliFlags(e)...)); code != 1 || err == nil || !strings.Contains(err.Error(), "jira set") {

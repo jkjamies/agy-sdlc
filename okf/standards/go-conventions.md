@@ -6,7 +6,7 @@ tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:33:00Z }
 ---
 
 # Go conventions
@@ -36,13 +36,19 @@ tests read frontmatter without a YAML library.
 ## The gate
 
 ```sh
-gofmt -l .        # prints nothing
-go vet ./...
-go test ./...
+gofmt -s -l .                           # prints nothing
+go vet ./... && GOOS=linux go vet ./...  # each system's files; GOOS=darwin on Linux
+go mod tidy -diff && go mod verify
+go test -coverprofile=cover.out ./...
+go run ./tools/covercheck cover.out     # no package's coverage under its floor
+AGY_BROWSER_TESTS=0 go test -race ./...
 ```
 
-CI runs exactly these on every pull request ([CI](/tooling/ci-gates.md)). Run
-them before proposing a change.
+CI runs these on every pull request ([CI](/tooling/ci-gates.md)), with
+`AGY_BROWSER_TESTS=1`, under which a missing Chrome fails the page's
+browser test rather than skipping it; set it locally to run as CI does.
+Run them before proposing a change. A change that adds tests raises the floors
+it reaches with `go run ./tools/covercheck -update`, on the system it ran on.
 
 ## Processes
 

@@ -81,16 +81,21 @@ import (
 
 const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | jira on|off | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
-func main() {
-	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
+// commands are the orchestrator's commands, by name, which the runbook's
+// Commands table lists, each, and no other.
+func commands() map[string]func([]string) (int, error) {
+	return map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
 		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
 		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
 		"app": appCmd, "edit": editCmd, "jira": jiraCmd,
 		"agy-rules": agyRulesCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
+}
+
+func main() {
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
-		cmd = commands[os.Args[1]]
+		cmd = commands()[os.Args[1]]
 	}
 	if cmd == nil {
 		fmt.Fprintln(os.Stderr, usage)

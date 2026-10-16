@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -280,5 +281,45 @@ func TestASharedLockKeepsPendingExact(t *testing.T) {
 	wg.Wait()
 	if misses != 0 {
 		t.Fatalf("Pending missed a queued task %d times", misses)
+	}
+}
+
+func TestClaimersWithNoLockShareEachItemOut(t *testing.T) {
+	// With no Lock, claimers race to rename the same items, and each that
+	// loses goes on to the next: so many, all set off at once, that they
+	// lose every time, round after round, and still no item goes twice.
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	for round := 0; round < 20; round++ {
+		for i := 0; i < 3; i++ {
+			if err := q.Push(task.Task{ID: fmt.Sprintf("r%d-%d", round, i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var mu sync.Mutex
+		got := map[string]int{}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for c := 0; c < 16; c++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if it, _, ok, err := q.Claim(); err == nil && ok {
+					mu.Lock()
+					got[it.Task.ID]++
+					mu.Unlock()
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		if len(got) != 3 {
+			t.Fatalf("round %d: claims = %v; want each of the three, once", round, got)
+		}
+		for id, n := range got {
+			if n != 1 {
+				t.Fatalf("round %d: %s claimed %d times", round, id, n)
+			}
+		}
 	}
 }

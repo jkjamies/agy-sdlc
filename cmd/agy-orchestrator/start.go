@@ -24,9 +24,15 @@ import (
 // jobLabel is the orchestrator's launchd job.
 const jobLabel = "agy-sdlc.orchestrator"
 
+// launchctlWait bounds one launchctl call, which answers at once when
+// launchd does.
+const launchctlWait = time.Minute
+
 // launchctl runs launchctl. Tests replace it, and start's other effects.
 var launchctl = func(argv []string) ([]byte, error) {
-	return exec.Command(argv[0], argv[1:]...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), launchctlWait)
+	defer cancel()
+	return exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
 }
 
 // safeLink is what the page's link is made of: an address and a key of
@@ -43,7 +49,9 @@ var openPage = func(link string) error {
 	if !safeLink.MatchString(link) {
 		return errors.New("the page's link isn't one the page writes")
 	}
-	cmd := exec.Command("/usr/bin/osascript", "-")
+	ctx, cancel := context.WithTimeout(context.Background(), launchctlWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-")
 	cmd.Stdin = strings.NewReader(`open location "` + link + `"` + "\n")
 	return cmd.Run()
 }

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jkjamies/agy-sdlc/internal/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/publish"
@@ -110,7 +111,7 @@ func Parse(b []byte, path string) (Config, error) {
 	if c.ClientID == "" || c.Owner == "" {
 		errs = append(errs, errors.New("client_id and owner are required"))
 	}
-	if c.Owner != "" && !githubapp.IsLogin(c.Owner) {
+	if c.Owner != "" && !ghname.IsLogin(c.Owner) {
 		errs = append(errs, fmt.Errorf("owner %q isn't a GitHub login", c.Owner))
 	}
 	if c.MaxRounds < 1 || c.MaxRounds > 10 {

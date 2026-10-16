@@ -54,12 +54,17 @@ import (
 
 const usage = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N | serve [--queue DIR] | version  [--config DIR] [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
 
-func main() {
-	commands := map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd, "serve": serveCmd,
+// commands are the worker's commands, by name, which the runbook's
+// Commands table lists, each, and no other.
+func commands() map[string]func([]string) (int, error) {
+	return map[string]func([]string) (int, error){"run": runCmd, "publish": publishCmd, "resolve": resolveCmd, "serve": serveCmd,
 		"version": versionCmd, "--version": versionCmd}
+}
+
+func main() {
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
-		cmd = commands[os.Args[1]]
+		cmd = commands()[os.Args[1]]
 	}
 	if cmd == nil {
 		fmt.Fprintln(os.Stderr, usage)

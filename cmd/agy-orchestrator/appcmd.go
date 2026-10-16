@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/ghname"
 )
 
 const appUsage = "usage: agy-orchestrator app set [--client-id ID] [--owner LOGIN] [--commit-author bot|owner]"
@@ -72,7 +72,7 @@ func (e *env) setApp(s appSettings) (string, error) {
 			return "", err
 		}
 	}
-	if s.Owner != nil && !githubapp.IsLogin(*s.Owner) {
+	if s.Owner != nil && !ghname.IsLogin(*s.Owner) {
 		return "", fmt.Errorf("%q isn't a GitHub login: give the username your GitHub profile shows, without an @, such as octocat, or octocat_acme for an enterprise's managed user", *s.Owner)
 	}
 	if s.CommitAuthor != nil && *s.CommitAuthor != "bot" && *s.CommitAuthor != "owner" {
