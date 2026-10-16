@@ -149,19 +149,23 @@
 <dt>Repo</dt><dd>{{.Ticket.Repo}}</dd>
 {{if .PR}}<dt>Pull request</dt><dd>{{with https .PRURL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">#{{$.Row.PR}}</a>{{else}}#{{.PR}}{{end}}</dd>{{end}}
 {{if .Kind}}<dt>Kind and risk</dt><dd>{{.Kind}}, {{.Risk}}</dd>{{end}}
+<dt>Model</dt><dd>{{if .Model}}<span class="mono">{{plain .Model}}</span>, picked for this ticket{{else}}chosen for each run by the rules{{end}}</dd>
 {{if .Running}}<dt>The worker</dt><dd>is running its task</dd>{{else if .Waiting}}<dt>The worker</dt><dd>has its task waiting, {{.Waiting}} in line</dd>{{end}}
 <dt>Runs</dt><dd class="num">{{.Attempts}} of its task{{if .Tokens}}, {{thousands .Tokens}} tokens{{end}}{{if .Reviews}}, {{.Reviews}} CodeRabbit review{{if ne .Reviews 1}}s{{end}}{{end}}</dd>
 <dt>Started</dt><dd class="num">{{when .Created}}</dd>
 <dt>Changed</dt><dd class="num">{{when .Updated}}, {{ago $.Now .Updated}}</dd>
 </dl>
 <div class="acts">{{template "actions" .}}</div>
+{{if .Can "model"}}<form class="inline pick" method="post" action="/{{$.Key}}/model"><input type="hidden" name="id" value="{{.ID}}"><label for="pick-model">Model for its runs</label> <input id="pick-model" name="model" class="mono" value="{{.Model}}" placeholder="gemini-3.8-flash-high" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" required aria-describedby="pick-model-hint"> <button>{{icon "check"}}Use it from the next run</button>
+<p class="hint" id="pick-model-hint">Every run of this ticket from the next one uses it, its fix rounds too. <a href="/{{$.Key}}/setup/models">The models agy lists</a></p></form>
+{{if .Model}}<form class="inline" method="post" action="/{{$.Key}}/model"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="model" value=""><button>Let the rules choose</button></form>{{end}}{{end}}
 </section>
 {{if .Runs}}<section class="panel" aria-label="Runs">
 <h2>Runs</h2>
 <div class="tablebox"><table>
 <thead><tr><th scope="col">Finished</th><th scope="col">Model</th><th scope="col">Rounds</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache reads</th><th scope="col">Reviews</th><th scope="col">Outcome</th></tr></thead>
 <tbody>
-{{range .Runs}}<tr><td class="num">{{when .FinishedAt}}</td><td>{{template "model" .Model}}</td><td class="num">{{.Rounds}}</td><td class="num">{{thousands .Usage.Input}}</td><td class="num">{{thousands .Usage.Output}}{{if .Usage.Thinking}}, {{thousands .Usage.Thinking}} of it thinking{{end}}</td><td class="num">{{thousands .Usage.CacheRead}}</td><td class="num">{{.Reviews}}</td><td>{{short 40 .Outcome}}</td></tr>
+{{range .Runs}}<tr><td class="num">{{when .FinishedAt}}</td><td>{{template "model" .Model}}{{with .Why}}<br><span class="muted">{{plain .}}</span>{{end}}</td><td class="num">{{.Rounds}}</td><td class="num">{{thousands .Usage.Input}}</td><td class="num">{{thousands .Usage.Output}}{{if .Usage.Thinking}}, {{thousands .Usage.Thinking}} of it thinking{{end}}</td><td class="num">{{thousands .Usage.CacheRead}}</td><td class="num">{{.Reviews}}</td><td>{{short 40 .Outcome}}</td></tr>
 {{end}}</tbody></table></div>
 </section>{{end}}
 {{if .Plan}}<section class="panel" aria-label="Plan">
@@ -306,6 +310,24 @@
 <p class="crumb"><a href="/{{$.Key}}/setup/repos">The repositories the App is installed on</a></p>
 </section>
 
+<section class="panel wide" aria-label="Agent models">
+<div class="panel-head">{{icon "run"}}<h2>Agent models</h2></div>
+<p class="muted">A ticket's runs use the model picked for it on its page, then the first rule its triage fits, then its repo config's model, then the default.</p>
+<form class="fields" method="post" action="/{{$.Key}}/setup/agent-model">
+<div class="field">
+<label for="agent-default">Default</label>
+<input id="agent-default" name="default" class="mono" value="{{.Agent.Default}}" placeholder="{{.Agent.Builtin}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="agent-default-hint">
+<p class="hint" id="agent-default-hint">Empty for the built-in <span class="mono">{{.Agent.Builtin}}</span>.</p>
+</div>
+<div class="field full">
+<label for="agent-rules">Rules, one a line, the first that fits winning</label>
+<textarea id="agent-rules" name="rules" rows="4" class="mono" placeholder="feature high = gemini-4-argon" aria-describedby="agent-rules-hint">{{.Agent.Rules}}</textarea>
+<p class="hint" id="agent-rules-hint">Each matches triage's kind, its risk, or both, and may name a repo, then <span class="mono">=</span> and the model: <span class="mono">docs = gemini-3.8-flash-low</span>, <span class="mono">high repo:kodalitywasm = gemini-4-argon</span>. Without triage, no rule fits.</p>
+</div>
+<div class="formacts"><button class="primary">Save</button> <a class="quiet" href="/{{$.Key}}/setup/models">The models agy lists</a></div>
+</form>
+</section>
+
 <section class="panel" aria-label="agy's rules">
 <div class="panel-head">{{icon "shield"}}<h2>agy's rules</h2>{{with .Agy}}{{if .Problem}}<span class="state fail">can't tell</span>{{else if .Missing}}<span class="state warn">{{len .Missing}} missing</span>{{else}}<span class="state ok">{{icon "check"}}in place</span>{{end}}{{end}}</div>
 {{with .Agy}}{{if .Problem}}<p class="problem">{{plain .Problem}}</p>
@@ -397,6 +419,30 @@
 <p class="hint" id="file-hint">JSON, as agy-orchestrator edit opens it. A secret goes in a file of its own, which the config names.</p></div>
 <div class="formacts"><button class="primary">Save</button></div>
 </form>
+</main>
+</body>
+</html>{{end}}
+
+{{define "models"}}{{template "head" .}}
+<title>Models · agy-sdlc</title>
+</head>
+<body>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the models</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "" true)}}
+</div></header>
+<main id="content" class="wrap">
+<p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
+<h1>The models agy lists</h1>
+<p class="lede">What agy can run on this Mac's sign-in. A rule, the default or a ticket's pick names one by its ID.</p>
+{{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
+{{if .Models}}<div class="tablebox"><table>
+<thead><tr><th scope="col">ID</th><th scope="col">Label</th></tr></thead>
+<tbody>
+{{range .Models}}<tr><td class="mono">{{short 100 .ID}}</td><td>{{short 100 .Label}}</td></tr>
+{{end}}</tbody></table></div>{{end}}
 </main>
 </body>
 </html>{{end}}

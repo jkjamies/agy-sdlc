@@ -48,6 +48,12 @@ so it spends no quota, and says what the name resolves to: `id`, `label` and
 within 30 seconds, and an answer that isn't `SUCCESS`, or names no model,
 is an error.
 
+`Runner.Models(ctx, dir)` lists the models agy can run, with `agy models`,
+each one's ID and label, for `model list` and the page's models list. It
+starts no turn and spends no quota, but agy asks its service, so it needs
+the network and agy's sign-in. A line that names no model, such as the one
+saying it is fetching them, is skipped, and a list of none is an error.
+
 ## When a run can be trusted
 
 `Run.Problem()` returns why it can't, or nothing, in this order:

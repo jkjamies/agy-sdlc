@@ -97,8 +97,22 @@ type Ticket struct {
 	Body   string `json:"body"`
 }
 
+// DefaultModel is the model agy runs a task on when nothing else names
+// one.
+const DefaultModel = "gemini-3.8-flash-high"
+
+// modelPattern is a model's name as agy lists it, such as
+// gemini-3.8-flash-high. It starts with a letter or a digit, so agy can't
+// read one as a flag.
+var modelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+// ValidModel reports whether name can be a model's name.
+func ValidModel(name string) bool { return modelPattern.MatchString(name) }
+
 // Budget bounds one task.
 type Budget struct {
+	// Model is the model agy runs the task on; empty leaves it to the repo
+	// config, then DefaultModel.
 	Model        string   `json:"model,omitempty"`
 	AgentTimeout Duration `json:"agent_timeout,omitempty"`
 	// MaxFixRounds is how many times the worker may send failures back to the
@@ -196,6 +210,9 @@ func (b Budget) Validate() error {
 	}
 	if t := b.Duration(); t < 10*time.Minute || t > 12*time.Hour {
 		errs = append(errs, fmt.Errorf("max_duration %s must be between 10m and 12h", t))
+	}
+	if b.Model != "" && !ValidModel(b.Model) {
+		errs = append(errs, fmt.Errorf("model %q isn't a model's name, such as %s", b.Model, DefaultModel))
 	}
 	return errors.Join(errs...)
 }

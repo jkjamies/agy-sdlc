@@ -460,11 +460,43 @@ func TestTimesReadAsAPersonSaysThem(t *testing.T) {
 	}
 }
 
+func TestARecordsModelCanBePicked(t *testing.T) {
+	f := newFixture()
+	rec := record("KW-1", store.Waiting, "Add a sitemap", "handed to the owner")
+	f.recs = []store.Record{rec}
+	body := f.get(t, "/"+testKey+"/record/KW-1").Body.String()
+	for _, want := range []string{"chosen for each run by the rules", `action="/` + testKey + `/model"`, `name="model"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the record lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "Let the rules choose") {
+		t.Error("a record with no pick offers to undo one")
+	}
+	f.recs[0].Model = "gemini-4-argon"
+	body = f.get(t, "/"+testKey+"/record/KW-1").Body.String()
+	if !strings.Contains(body, "gemini-4-argon</span>, picked for this ticket") || !strings.Contains(body, "Let the rules choose") {
+		t.Errorf("a record with a pick:\n%s", body)
+	}
+	w := f.post(t, "/"+testKey+"/model", url.Values{"id": {"KW-1"}, "model": {" gemini-3.8-flash-low "}}, nil)
+	if w.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: "model", ID: "KW-1", Model: "gemini-3.8-flash-low"}) {
+		t.Fatalf("POST model = %d, %+v", w.Code, f.acted)
+	}
+	if w := f.post(t, "/"+testKey+"/model", url.Values{"id": {"../x"}, "model": {"x"}}, nil); w.Code != http.StatusBadRequest {
+		t.Errorf("a pick for no record = %d", w.Code)
+	}
+	// A merged record has no runs ahead to pick for.
+	f.recs[0].State = store.Merged
+	if body := f.get(t, "/"+testKey+"/record/KW-1").Body.String(); strings.Contains(body, `action="/`+testKey+`/model"`) {
+		t.Error("a merged record offers a pick")
+	}
+}
+
 func TestARecordShowsEachRunsModelAndTokens(t *testing.T) {
 	f := newFixture()
 	rec := record("KW-1", store.Queued, "Add a sitemap", "handed to the worker")
 	rec.Runs = []store.Run{
-		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 2, Reviews: 1,
+		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 2, Reviews: 1, Why: "the rule docs = gemini-3.8-flash-high",
 			Model: task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)", Effort: "high"},
 			Usage: task.Usage{Input: 81723, Output: 7346, Thinking: 5872, CacheRead: 431529}},
 		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 1},
@@ -479,7 +511,7 @@ func TestARecordShowsEachRunsModelAndTokens(t *testing.T) {
 	}
 	runs, _, _ = strings.Cut(runs, "</section>")
 	// The label, with the ID as text beside it, which every reader sees.
-	for _, want := range []string{`Gemini 3.8 Flash (High)<br><span class="mono muted">gemini-3.8-flash-high</span>`, "81,723", "7,346, 5,872 of it thinking", "431,529", "not named",
+	for _, want := range []string{`Gemini 3.8 Flash (High)<br><span class="mono muted">gemini-3.8-flash-high</span><br><span class="muted">the rule docs = gemini-3.8-flash-high</span>`, "81,723", "7,346, 5,872 of it thinking", "431,529", "not named",
 		"&lt;script&gt;alert(1)&lt;/script&gt;Flash", "&lt;b&gt;ok&lt;/b&gt;"} {
 		if !strings.Contains(runs, want) {
 			t.Errorf("the runs lack %q:\n%s", want, runs)

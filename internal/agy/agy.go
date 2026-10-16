@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/proc"
+	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
 // Runner starts one headless agy turn.
@@ -238,6 +239,36 @@ func (r Runner) Resolve(ctx context.Context, dir string) (Model, error) {
 		return Model{}, errors.New("agy /model named no model")
 	}
 	return answer.Command.Data, nil
+}
+
+// Models lists the models agy can run, as `agy models` does, in dir: each
+// one's ID and label. It starts no turn and spends no quota, but agy asks
+// its service, so it needs the network and agy's sign-in. A line that
+// doesn't name a model, such as the one saying it is fetching them, is
+// skipped.
+func (r Runner) Models(ctx context.Context, dir string) ([]Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.Bin, "models")
+	cmd.Dir = dir
+	cmd.Env = proc.CleanEnv(r.Env...)
+	proc.Group(cmd, 5*time.Second)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("agy models: %w", err)
+	}
+	var models []Model
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		id, label, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if ok && task.ValidModel(id) {
+			models = append(models, Model{ID: id, Label: strings.TrimSpace(label)})
+		}
+	}
+	if len(models) == 0 {
+		return nil, errors.New("agy models listed no models")
+	}
+	return models, nil
 }
 
 // Parse fills in the envelope, report and denials from raw output.

@@ -2,6 +2,26 @@
 
 ## 2026-10-16
 
+* **Update**: each ticket's model is chosen, not fixed in one setting, at
+  the owner's word ([orchestrate](/workflows/orchestrate.md)).
+  - The most specific choice wins: the owner's pick for the ticket, then
+    the first rule its triage fits, by kind, risk or both, which may name
+    a repo, then the repo config's `model`, then `agent_model.default`,
+    then the built-in `gemini-3.8-flash-high`.
+  - The orchestrator chooses as it queues each task, reading the config
+    then, so a change holds from the next task, with no restart. Fix
+    rounds are chosen the same way, so a pick holds for them too. The
+    task carries the model to the worker, and each run's record says why
+    it got it ([store](/modules/store.md), [page](/modules/page.md)).
+  - `model set`, `model list` and `model pick` on the CLI, and the page's
+    Agent models form, models list and each record's pick, through the
+    same functions. `agy models` is read through `Runner.Models`
+    ([agy](/modules/agy.md)).
+  - A model's name is checked wherever one is set: letters, digits, `.`,
+    `_` and `-`, starting with a letter or a digit, so agy can't read one
+    as a flag ([task](/modules/task.md)).
+  - Triage's kinds and risks move to the store, which the rules match on
+    without linking the model libraries ([triage](/modules/triage.md)).
 * **Update**: three follow-ups to unreviewed changes, which the owner found
   ([publish](/workflows/publish.md), [orchestrate](/workflows/orchestrate.md)).
   - An unreviewed change's new pull request is linked on its ticket at

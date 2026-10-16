@@ -79,7 +79,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | jira on|off | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | jira on|off | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | model list|set|pick | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 // commands are the orchestrator's commands, by name, which the runbook's
 // Commands table lists, each, and no other.
@@ -87,7 +87,7 @@ func commands() map[string]func([]string) (int, error) {
 	return map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
 		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
 		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
-		"app": appCmd, "edit": editCmd, "jira": jiraCmd,
+		"app": appCmd, "edit": editCmd, "jira": jiraCmd, "model": modelCmd,
 		"agy-rules": agyRulesCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
 }
@@ -130,8 +130,12 @@ type config struct {
 	Jira        *jiraConfig  `json:"jira,omitempty"`
 	// Models runs triage and planning on ADK agents. Without it, every
 	// ticket is taken as workable and goes to the agent as written.
-	Models   *models.Config `json:"models,omitempty"`
-	Approval approval       `json:"approval"`
+	Models *models.Config `json:"models,omitempty"`
+	// AgentModel says how the model agy runs each ticket on is chosen:
+	// a default, and rules by triage's kind and risk. It is read as each
+	// task is queued, so a change holds from the next one.
+	AgentModel *orchestrator.AgentModel `json:"agent_model,omitempty"`
+	Approval   approval                 `json:"approval"`
 	// Webhooks makes serve listen for GitHub and Jira events, which start a
 	// pass sooner. Polling goes on regardless.
 	Webhooks *webhooks `json:"webhooks,omitempty"`
@@ -338,6 +342,11 @@ func parseConfig(b []byte, path string) (config, error) {
 	if err := checkSkip(c.Approval.Skip); err != nil {
 		return config{}, err
 	}
+	if m := c.AgentModel; m != nil {
+		if err := m.Validate(); err != nil {
+			return config{}, fmt.Errorf("agent_model: %w", err)
+		}
+	}
 	if w := c.Webhooks; w != nil {
 		_, port, err := net.SplitHostPort(w.Listen)
 		if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 {
@@ -534,6 +543,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		PickedUp:      c.pickedUp(),
 		Now:           time.Now,
 		Notify:        c.notifier(),
+		AgentModel:    e.agentModel,
 	}
 	if agents != nil {
 		o.Triager, o.Planner = agents, agents

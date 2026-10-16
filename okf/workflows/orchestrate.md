@@ -263,6 +263,35 @@ claimed but never finished. An interrupted task goes back the same way.
 | The pause | `~/.agy-sdlc/queue/paused`, while there is one |
 | Under launchd | `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist`, and its log, `~/.agy-sdlc/logs/orchestrator.log` |
 
+## Choosing the model
+
+The orchestrator picks the model agy runs each task on, as it queues the
+task, and the task carries it to the worker. The most specific choice wins:
+1. **The owner's pick for the ticket,** on its page or with `model pick ID
+   MODEL`. Every run of the ticket from the next one uses it, fix rounds
+   too, until they pick another, or `auto` lets the rules choose again.
+2. **The first rule its triage fits,** from `agent_model.rules` in the
+   orchestrator config: a kind, a risk or both, which a rule may narrow to
+   one repo, such as `feature high = gemini-4-argon` or `docs
+   repo:kodalitywasm = gemini-3.8-flash-low`. Without triage, no rule fits.
+3. **The repo config's `model`** ([repoconfig](/modules/repoconfig.md)).
+4. **`agent_model.default`.**
+5. **The built-in `gemini-3.8-flash-high`.**
+
+`model set` and the page's Agent models form change the default and the
+rules, and `model list`, like the page's models list, shows what agy can
+run, by asking it ([agy](/modules/agy.md)). The config is read as each task
+is queued, so a change holds from the next one, with no restart, and a
+config that can't be read holds the task back for a pass, as a repo
+config does. Each run on a record's page says why it got its model.
+*Why:* the owner runs a fast model and a strong one, and the choice should
+follow the work and be easy to change, not sit in one fixed setting.
+
+A ticket can talk triage into any kind and risk ([triage](/modules/triage.md)),
+and so into a rule's model. So a rule chooses cost and quality, never
+safety: the checks, the review and the ticket's spend cap hold whichever
+model runs.
+
 ## Triage, plans and approval
 
 With `models` in the config, [triage](/modules/triage.md) judges each ticket

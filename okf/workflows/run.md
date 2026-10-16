@@ -188,8 +188,9 @@ The verdicts are claims, so a thread needs a person when the agent:
   between rounds: the clone and each setup command 10 minutes, each check
   its own timeout, 10 minutes by default, the agent `agent_timeout`, and the
   review 40 minutes.
-- The model is the task's, else the repo config's, else
-  `gemini-3.8-flash-high`.
+- The model is the task's, which the orchestrator chooses as it queues the
+  task ([orchestrate](/workflows/orchestrate.md)), else the repo config's,
+  else `gemini-3.8-flash-high`.
 
 ## On disk
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,5 +101,25 @@ func TestARecordKeepsItsLastRuns(t *testing.T) {
 	}
 	if run := got.Runs[0]; run.Model.ID != "gemini-3.8-flash-high" || run.Usage.Input != 900 {
 		t.Errorf("a run read back = %+v", run)
+	}
+}
+
+func TestARemarkKeepsTheStateAndItsReason(t *testing.T) {
+	var r Record
+	r.Move(Waiting, "handed to the owner", at(1))
+	r.Remark("the owner picked gemini-4-argon for its runs", at(2))
+	last := r.History[len(r.History)-1]
+	if r.State != Waiting || r.Reason != "handed to the owner" || last.From != Waiting || last.To != Waiting || !r.Updated.Equal(at(2)) {
+		t.Fatalf("record = %+v", r)
+	}
+	r.Remark(strings.Repeat("é", 4<<20), at(3))
+	if why := r.History[len(r.History)-1].Why; len(why) > maxWhy+len("…") || !utf8.ValidString(why) {
+		t.Fatalf("a remark is %d bytes; at most %d", len(why), maxWhy)
+	}
+}
+
+func TestTriagesKindsAndRisksAreNamed(t *testing.T) {
+	if !slices.Contains(Kinds, "docs") || !slices.Contains(Risks, "high") || len(Risks) != 3 {
+		t.Fatalf("Kinds = %q, Risks = %q", Kinds, Risks)
 	}
 }

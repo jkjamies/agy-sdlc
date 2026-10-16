@@ -164,6 +164,22 @@ func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 	if _, err := do(ctx, page.Action{Kind: "approve", ID: "KW-2"}); err == nil || !strings.Contains(err.Error(), "only a record waiting for approval") {
 		t.Fatalf("approving a record that isn't waiting = %v", err)
 	}
+	// A model picked for a ticket, and the rules let choose again.
+	go drain()
+	if said, err := do(ctx, page.Action{Kind: "model", ID: "KW-1", Model: "gemini-4-argon"}); err != nil || !strings.Contains(said, "use gemini-4-argon from the next one") {
+		t.Fatalf("model = %q, %v", said, err)
+	}
+	if r, _, _ := table.Get("KW-1"); r.Model != "gemini-4-argon" || r.State != store.Approval {
+		t.Fatalf("after the pick, KW-1 = %+v", r)
+	}
+	go drain()
+	if said, err := do(ctx, page.Action{Kind: "model", ID: "KW-1"}); err != nil || !strings.Contains(said, "chosen by the rules again") {
+		t.Fatalf("model, none = %q, %v", said, err)
+	}
+	go drain()
+	if _, err := do(ctx, page.Action{Kind: "model", ID: "KW-1", Model: "--sandbox=false"}); err == nil {
+		t.Fatal("picked a model agy would read as a flag")
+	}
 	// A pass that runs long: the action says it waits, and applies after.
 	saved := actionWait
 	actionWait = 20 * time.Millisecond
