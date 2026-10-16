@@ -67,7 +67,7 @@ masked before it's returned.
 | `AddLabel(ctx, api, owner, repo, number, label)` | puts a label on, which GitHub creates if the repository lacks it. `AgentLabel`, `agent-authored`, marks every pull request the agent opens |
 | `Reply(ctx, api, owner, repo, number, commentID, body)` | answers a review thread through the comment that started it |
 | `ResolveThread(ctx, gql, threadID)` | marks a review thread resolved, by its GraphQL node ID: GitHub offers this only through GraphQL. Resolving one twice changes nothing |
-| `Escalate(...)` | adds the label, assigns the person, takes the draft the agent opened out of draft, then comments. A draft that has been ready before is someone's choice and stays one. Labels, assignees and readying can be done twice harmlessly, but a comment can't, so the comment comes last and only after the label and assignee are on. A retry after a failure never posts it twice. A draft that can't be readied doesn't hold the handoff back: the comment says so. It takes a `Writer`, REST and GraphQL both |
+| `Escalate(...)` | adds the label, assigns the person, takes the draft the agent opened out of draft, unless asked to keep it one, as for a pull request that holds a change no CodeRabbit review covers, then comments. A draft that has been ready before is someone's choice and stays one. Labels, assignees and readying can be done twice harmlessly, but a comment can't, so the comment comes last and only after the label and assignee are on. A retry after a failure never posts it twice. A draft that can't be readied doesn't hold the handoff back: the comment says so. It takes a `Writer`, REST and GraphQL both |
 | `Unlabel(...)` | takes a label off; a label that isn't there isn't an error |
 | `BotFor(ctx, api)` | the App's bot account, `<slug>[bot]`, and its user ID, for the commits' author. A person's token lists only the installations of the App it came through, so the first names the App |
 | `BranchFor(key)` | `agy/` plus the ticket key, made safe for git while keeping its case |
@@ -83,7 +83,11 @@ or squash commit on the default branch.
   `Agy-Round:` trailers.
 - `Body` and `Handoff` build the pull request description and the handoff
   comment. `Body` opens with `Banner`, which says the agent wrote the pull
-  request and opened it in its owner's name, through the App. It closes with
+  request and opened it in its owner's name, through the App. For an
+  unreviewed change it says, where the review's result would be, that no
+  CodeRabbit review covers it, quoting the worker's reason as a code block,
+  withheld if it looks like it holds a credential, and how it waits for its
+  owner, a draft or, where drafts can't be, labeled. It closes with
   the run's cost: its rounds, the model they ran on, as inline code and
   defused like any text a result brings, its CodeRabbit reviews and its
   tokens.

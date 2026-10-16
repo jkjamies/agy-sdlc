@@ -1,7 +1,8 @@
 // Package run executes one task. It checks out the repo, lets the agent make
 // the change, verifies it with the repo's own checks and a CodeRabbit review,
-// and sends failures back to the same agent conversation a bounded number of
-// times. The agent only edits; every decision about the change is made here.
+// unless the repo config turns the review off, and sends failures back to the
+// same agent conversation a bounded number of times. The agent only edits;
+// every decision about the change is made here.
 package run
 
 import (
@@ -338,8 +339,9 @@ func (r *runner) execute(ctx context.Context) task.Result {
 }
 
 // ending is how a round ended the task. withPatch packages the working tree
-// so a person can inspect what the agent did. A verified ending carries the
-// exact patch the review saw, so the tree is never packaged again after it.
+// so a person can inspect what the agent did. A publishable ending carries
+// the exact patch that was verified, what the review saw or, unreviewed,
+// what the checks passed, so the tree is never packaged again after it.
 type ending struct {
 	outcome   task.Outcome
 	reason    string
@@ -489,7 +491,19 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	}
 	if len(found) > 0 {
 		round.Verdict = "credential in the change"
-		return "", stop(task.NeedsHuman, "the change adds what looks like a credential, so it was not sent for review: "+strings.Join(found, "; "))
+		return "", stop(task.NeedsHuman, "the change adds what looks like a credential, so it goes no further than this machine: "+strings.Join(found, "; "))
+	}
+
+	// With the review off, what the checks passed goes up unreviewed, as a
+	// draft for the owner.
+	if r.cfg.CodeRabbitOff {
+		patch, files, err := r.repo.Patch(ctx, r.res.BaseSHA)
+		if err != nil {
+			round.Verdict = "could not package the change"
+			return "", stop(task.Failed, "package the change: "+err.Error())
+		}
+		round.Verdict = "passed its checks, with CodeRabbit off"
+		return "", unreviewed("every check passed; the repo config turns the CodeRabbit review off", patch, files)
 	}
 
 	// Every review counts against CodeRabbit's hourly quota, so the task's
@@ -517,16 +531,26 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	r.writeLog(logName, review.Raw)
 	summary := &task.Review{Log: "logs/" + logName, Seconds: r.d.Now().Sub(started).Seconds()}
 	round.Review = summary
+	// A review that fails to run or to finish is not the agent's fault, and
+	// says nothing about the change, so it isn't fed back as something to
+	// fix. The change passed its checks, so it goes up unreviewed, as a
+	// draft for the owner, as long as the tree held still while the review
+	// tried: otherwise the checks don't cover it either.
+	moved := "the working tree changed after the checks, while the CodeRabbit review was trying to run, so nothing covers the change"
 	if err != nil {
 		round.Verdict = "review failed to run"
-		return "", stop(task.Failed, "review: "+err.Error())
+		if end := r.settled(ctx, round, patch, moved); end != nil {
+			return "", end
+		}
+		return "", unreviewed("every check passed, but the CodeRabbit review failed to run: "+err.Error(), patch, files)
 	}
 	if why := review.Incomplete(); why != "" {
-		// Not the agent's fault: the review itself can't be trusted, so it is
-		// not fed back as something to fix.
 		summary.Incomplete = why
 		round.Verdict = "review incomplete"
-		return "", stop(task.Failed, "CodeRabbit review incomplete: "+why)
+		if end := r.settled(ctx, round, patch, moved); end != nil {
+			return "", end
+		}
+		return "", unreviewed("every check passed, but the CodeRabbit review didn't finish: "+why, patch, files)
 	}
 	blocking := review.Blocking(r.cfg.Blocking)
 	summary.Blocking = len(blocking)
@@ -535,19 +559,8 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	if summary.Clean {
 		// A process a check left behind could have changed the tree while
 		// the review ran. Then the review doesn't cover what would ship.
-		after, _, err := r.repo.Patch(ctx, r.res.BaseSHA)
-		if err != nil {
-			round.Verdict = "could not package the change"
-			return "", stop(task.Failed, "package the change after review: "+err.Error())
-		}
-		_, hits, err := r.inspect(ctx)
-		if err != nil {
-			round.Verdict = "could not read the working tree"
-			return "", stop(task.Failed, "read changes after review: "+err.Error())
-		}
-		if !bytes.Equal(after, patch) || len(hits) > 0 {
-			round.Verdict = "tree changed during review"
-			return "", stopWithPatch(task.NeedsHuman, "the working tree changed while CodeRabbit was reviewing it, so the review doesn't cover the change")
+		if end := r.settled(ctx, round, patch, "the working tree changed while CodeRabbit was reviewing it, so the review doesn't cover the change"); end != nil {
+			return "", end
 		}
 		round.Verdict = "clean"
 		return "", &ending{outcome: task.ReadyForPR, reason: "every check passed and the CodeRabbit review was clean",
@@ -555,6 +568,34 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	}
 	round.Verdict = fmt.Sprintf("%d blocking findings", len(blocking))
 	return r.followUp(r.prompts().reviewFeedback(blocking)), nil
+}
+
+// unreviewed ends a task whose change passed its checks with no CodeRabbit
+// review to cover it, for reason. It carries the patch the checks passed,
+// which goes up as a draft for the owner.
+func unreviewed(reason string, patch []byte, files []string) *ending {
+	return &ending{outcome: task.Unreviewed, reason: reason, withPatch: true, patch: patch, files: files}
+}
+
+// settled ends the task, or returns nil when the tree is still what was
+// packaged as patch, with no protected path changed. why says what a tree
+// that moved means for the change.
+func (r *runner) settled(ctx context.Context, round *task.Round, patch []byte, why string) *ending {
+	after, _, err := r.repo.Patch(ctx, r.res.BaseSHA)
+	if err != nil {
+		round.Verdict = "could not package the change"
+		return stop(task.Failed, "package the change after review: "+err.Error())
+	}
+	_, hits, err := r.inspect(ctx)
+	if err != nil {
+		round.Verdict = "could not read the working tree"
+		return stop(task.Failed, "read changes after review: "+err.Error())
+	}
+	if !bytes.Equal(after, patch) || len(hits) > 0 {
+		round.Verdict = "tree changed during review"
+		return stopWithPatch(task.NeedsHuman, why)
+	}
+	return nil
 }
 
 // review runs the CodeRabbit review. When the account has used its reviews
@@ -794,8 +835,9 @@ func (r *runner) writeLog(name string, b []byte) {
 }
 
 // finishWithPatch writes change.patch before finishing, so a person can
-// inspect what the agent did whatever the outcome. A verified ending brings
-// its patch; any other packages the tree as it is now.
+// inspect what the agent did whatever the outcome. A publishable ending
+// brings the patch that was verified; any other packages the tree as it is
+// now.
 func (r *runner) finishWithPatch(ctx context.Context, end ending) task.Result {
 	o, reason := end.outcome, end.reason
 	if ctx.Err() != nil {
@@ -813,7 +855,7 @@ func (r *runner) finishWithPatch(ctx context.Context, end ending) task.Result {
 		case serr != nil:
 			err = fmt.Errorf("scan for credentials: %w", serr)
 		case len(found) > 0:
-			if o == task.ReadyForPR {
+			if o.Publishable() {
 				o = task.NeedsHuman
 			}
 			return r.finish(o, reason+"; the patch was not written, because the change adds what looks like a credential: "+strings.Join(found, "; "))
@@ -822,22 +864,22 @@ func (r *runner) finishWithPatch(ctx context.Context, end ending) task.Result {
 	switch {
 	case err != nil:
 		reason += "; packaging the patch failed: " + err.Error()
-		if o == task.ReadyForPR {
+		if o.Publishable() {
 			o = task.Failed
 		}
-	case len(patch) == 0 && o == task.ReadyForPR:
+	case len(patch) == 0 && o.Publishable():
 		o, reason = task.Failed, "the verified change produced an empty patch"
 	case len(patch) > 0:
 		// The patch is what gets published, so check it last of all.
-		if hits := r.cfg.Protected(files); len(hits) > 0 && o == task.ReadyForPR {
+		if hits := r.cfg.Protected(files); len(hits) > 0 && o.Publishable() {
 			o, reason = task.NeedsHuman, "the patch touches protected paths: "+strings.Join(hits, ", ")
 		}
-		if links := symlinks(r.p.Checkout, files); len(links) > 0 && o == task.ReadyForPR {
+		if links := symlinks(r.p.Checkout, files); len(links) > 0 && o.Publishable() {
 			o, reason = task.NeedsHuman, "the patch adds symlinks: "+strings.Join(links, ", ")
 		}
 		if werr := writeAtomic(filepath.Join(r.p.Out, "change.patch"), patch); werr != nil {
 			reason += "; writing the patch failed: " + werr.Error()
-			if o == task.ReadyForPR {
+			if o.Publishable() {
 				o = task.Failed
 			}
 		} else {

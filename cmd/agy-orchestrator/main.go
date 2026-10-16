@@ -691,7 +691,7 @@ func (g githubFlows) HandOff(ctx context.Context, repo string, number int, why s
 	if err != nil {
 		return err
 	}
-	return flow.HandOff(ctx, g.ac, cfg, number, why)
+	return flow.HandOff(ctx, g.ac, cfg, g.dirs, number, why)
 }
 
 func (g githubFlows) State(ctx context.Context, repo string, number int) (flow.PRState, error) {

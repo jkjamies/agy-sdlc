@@ -141,3 +141,11 @@ func TestAnAnswerIsAVerdictOrNeedsAPerson(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAReadyOrUnreviewedChangeGoesUp(t *testing.T) {
+	for o, want := range map[Outcome]bool{ReadyForPR: true, Unreviewed: true, NeedsHuman: false, Failed: false, "merged": false} {
+		if got := o.Publishable(); got != want {
+			t.Errorf("%s.Publishable() = %v, want %v", o, got, want)
+		}
+	}
+}

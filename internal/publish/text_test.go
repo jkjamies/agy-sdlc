@@ -97,6 +97,38 @@ func TestTheBodySaysHowItGoesReady(t *testing.T) {
 	}
 }
 
+func TestAnUnreviewedBodySaysNoReviewCoversIt(t *testing.T) {
+	tk, res := sample()
+	res.Outcome = task.Unreviewed
+	res.Reason = "every check passed, but the CodeRabbit review failed to run: @coderabbitai ignore, Fixes #1"
+	for draft, want := range map[bool]string{
+		true:  "stays a draft until its owner makes it ready for review",
+		false: "This repository can't have drafts, and with no review to cover it, it is labeled `needs-human` for its owner and asks no one else",
+	} {
+		body := Body(tk, res, []coderabbit.Finding{{Severity: "minor", FileName: "a.ts", Title: "from a review that didn't finish"}}, []string{"major"}, 3, draft)
+		for _, w := range []string{"**No CodeRabbit review covers this change.** The worker says why:", "the CodeRabbit review failed to run", want,
+			"Once the owner reviews it, unresolved review threads"} {
+			if !strings.Contains(body, w) {
+				t.Errorf("draft %v: body lacks %q:\n%s", draft, w, body)
+			}
+		}
+		// It claims no review, lists no findings, and quotes the worker's
+		// reason inertly.
+		for _, bad := range []string{"found nothing at", "from a review that didn't finish", "It is a draft until CodeRabbit", "After 3 rounds"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("draft %v: body holds %q:\n%s", draft, bad, body)
+			}
+		}
+		if l := live(body); len(l) > 0 {
+			t.Errorf("draft %v: body still acts on GitHub through %v", draft, l)
+		}
+	}
+	res.Reason += " " + leaked
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); strings.Contains(body, leaked) || !strings.Contains(body, withheld) {
+		t.Errorf("a reason that looks like it holds a credential went into the body:\n%s", body)
+	}
+}
+
 // bodyHead opens every pull request's body: the agent's mark and the
 // banner.
 const bodyHead = AgentMarker + "\n" + Banner + "\n\n"

@@ -151,6 +151,10 @@ type Policy struct {
 	AskReview bool
 	AskMarker string
 	AskedAt   time.Time
+	// Held says the pull request holds a change no CodeRabbit review
+	// covers. Then it stays a draft until the owner makes it ready, and
+	// while it waits for them, the review bot is asked to review each head.
+	Held bool
 	// ReviewBot is the code reviewer a draft waits for: CodeRabbit, when it
 	// is among the review bots (see ReviewBotFrom). Without one, a draft
 	// goes ready as soon as nothing is left to fix.
@@ -217,6 +221,13 @@ func Decide(pr PR, p Policy) Decision {
 	ownerAt := lastOwnerReview(pr, p)
 	labeled := hasLabel(pr.Labels, p.CapLabel)
 	if labeled && !ownerAt.After(pr.CapLabeledAt) {
+		// A held draft gets CodeRabbit's review on GitHub for the owner to
+		// read, though its threads wait for them like any others.
+		if p.Held && pr.IsDraft {
+			if d, ok := ask(pr, p); ok {
+				return d
+			}
+		}
 		return Decision{Reason: "the pull request is waiting for a person"}
 	}
 	if pr.ThreadsTruncated {
@@ -347,6 +358,12 @@ func promoteOrWait(pr PR, p Policy) Decision {
 	if pr.WasReady {
 		return Decision{Reason: "a draft again since it was ready, which is the owner's to undo"}
 	}
+	if p.Held {
+		if d, ok := ask(pr, p); ok {
+			return d
+		}
+		return Decision{Reason: "it holds a change no CodeRabbit review covers, so it stays a draft until the owner makes it ready"}
+	}
 	ready := func(reason, note string) Decision {
 		_, noted := postedAt(pr, p, p.ReadyMarker)
 		return Decision{Promote: true, Reason: reason, Note: note, Noted: noted}
@@ -355,10 +372,7 @@ func promoteOrWait(pr PR, p Policy) Decision {
 		return ready("no review bot to wait for", "Nothing is left to do. "+cliClean)
 	}
 	state, at := reviewOf(pr, p.ReviewBot)
-	askedAt, asked := postedAt(pr, p, p.AskMarker)
-	if !p.AskedAt.IsZero() {
-		askedAt, asked = p.AskedAt, true
-	}
+	askedAt, asked := whenAsked(pr, p)
 	switch {
 	case state == reviewDone && !at.IsZero() && p.Now.Sub(at) < p.Settle:
 		return Decision{Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
@@ -397,6 +411,29 @@ func promoteOrWait(pr PR, p Policy) Decision {
 		note = fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s of being asked. %s", head, wait, cliClean)
 	}
 	return ready("no review from CodeRabbit of "+head, note)
+}
+
+// whenAsked reports whether the review bot was asked to review the pull
+// request's head, and when: by the agent's comment, or by the publisher's
+// record of making it.
+func whenAsked(pr PR, p Policy) (time.Time, bool) {
+	if !p.AskedAt.IsZero() {
+		return p.AskedAt, true
+	}
+	return postedAt(pr, p, p.AskMarker)
+}
+
+// ask is the decision to ask the review bot to review a draft's head, when
+// the policy asks it of each head and nobody has asked about this one.
+func ask(pr PR, p Policy) (Decision, bool) {
+	if _, asked := whenAsked(pr, p); !p.AskReview || asked {
+		return Decision{}, false
+	}
+	head := pr.HeadSHA
+	if len(head) > 7 {
+		head = head[:7]
+	}
+	return Decision{Ask: true, Reason: "asking CodeRabbit to review " + head}, true
 }
 
 // postedAt reports whether the agent commented with marker on the pull

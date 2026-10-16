@@ -78,7 +78,11 @@ type Published struct {
 	Resolved        []string `json:"resolved,omitempty"`   // bots' threads resolved once fixed
 	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
 	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
-	Problems        []string `json:"problems,omitempty"`   // what failed in the last attempt
+	// Unreviewed is why no CodeRabbit review covers the change, as the
+	// worker says, for one that went up unreviewed: then the pull request
+	// goes to the owner, and a draft stays one.
+	Unreviewed string   `json:"unreviewed,omitempty"`
+	Problems   []string `json:"problems,omitempty"` // what failed in the last attempt
 	// Issued names the run this publishes, by when its task was issued.
 	Issued time.Time `json:"issued,omitzero"`
 }
@@ -86,9 +90,10 @@ type Published struct {
 // Publish puts a task's result on GitHub in the owner's name. A verified
 // change is pushed and then opened as a pull request, or for a resolve task,
 // answered thread by thread. A resolve task that needs a person hands its
-// pull request to the owner. Nothing in the worker's output is taken on
-// trust: the change must sit on the base branch, and the patch and every text
-// are checked again.
+// pull request to the owner, and so does an unreviewed change, which no
+// CodeRabbit review covers: then a draft stays one, for the owner to make
+// ready. Nothing in the worker's output is taken on trust: the change must
+// sit on the base branch, and the patch and every text are checked again.
 func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Config, dirs Dirs) (Published, error) {
 	release, err := lock.Acquire(dirs.locks(), "task-"+t.ID)
 	if err != nil {
@@ -143,23 +148,33 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	switch {
 	case t.Kind == task.KindResolve && res.Outcome == task.NeedsHuman:
 		p.PR = t.PR.Number
+		held, err := dirs.held(cfg.Name, p.PR)
+		if err != nil {
+			return p, err
+		}
 		handoff := publish.Handoff(res.Reason, openThreads(t, res, owner, repo))
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, handoff); err != nil {
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, handoff, held); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
 			p.HandedOff = true
 		}
 		return p, saveProblems(marker, p)
-	case res.Outcome != task.ReadyForPR:
+	case !res.Outcome.Publishable():
 		return p, fmt.Errorf("%s is %s, not ready for a pull request: %s", t.ID, res.Outcome, res.Reason)
+	}
+	unreviewed := res.Outcome == task.Unreviewed
+	if unreviewed {
+		p.Unreviewed = oneLine(res.Reason, maxUnreviewed)
 	}
 
 	// A new pull request's body, for a draft and for one that opens ready.
 	var title, body, readyBody string
 	if t.Kind == task.KindNew {
-		findings, err := reviewFindings(out, res)
-		if err != nil {
-			return p, fmt.Errorf("read the review's findings: %w", err)
+		var findings []coderabbit.Finding
+		if !unreviewed {
+			if findings, err = reviewFindings(out, res); err != nil {
+				return p, fmt.Errorf("read the review's findings: %w", err)
+			}
 		}
 		title = publish.Title(t)
 		body = publish.Body(t, res, findings, cfg.BlockingSeverities, ac.MaxRounds, true)
@@ -172,6 +187,13 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	// A fix round can answer its threads without a change, when each was
 	// mistaken or needs a person. Then there is nothing to push.
 	answerOnly := t.Kind == task.KindResolve && res.Patch == ""
+	if unreviewed && t.Kind == task.KindResolve {
+		// Recorded before the fix goes up: from then on, the pull request
+		// holds a change no review covers.
+		if err := setUnreviewed(dirs.pr(cfg.Name, t.PR.Number)); err != nil {
+			return p, err
+		}
+	}
 	if p.Commit == "" && !answerOnly {
 		change, err := change(ctx, client, t, res, out, owner, repo, cfg)
 		if err != nil {
@@ -234,7 +256,26 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			}
 			p.Labeled = true
 		}
-		if !p.Draft && !p.ReviewRequested {
+		switch {
+		case unreviewed && !p.HandedOff:
+			// No review covers it, so it goes to the owner, and asks no one
+			// else. The hold is recorded first, in the publisher's own
+			// state: it keeps the draft from going ready, which only the
+			// owner does now.
+			if err := setUnreviewed(dirs.pr(cfg.Name, p.PR)); err != nil {
+				return p, err
+			}
+			why := "No CodeRabbit review covers this change, so it waits for its owner"
+			if p.Draft {
+				why += ", and stays a draft until they make it ready"
+			}
+			handoff := publish.Handoff(why+". The worker says: "+res.Reason, nil)
+			if err := publish.Escalate(ctx, client, owner, repo, p.PR, ac.CapLabel, ac.Owner, handoff, true); err != nil {
+				p.Problems = append(p.Problems, "hand off: "+err.Error())
+				return p, saveProblems(marker, p)
+			}
+			p.HandedOff = true
+		case !unreviewed && !p.Draft && !p.ReviewRequested:
 			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, cfg.ReviewersBut(ac.Owner)); err != nil {
 				p.Problems = append(p.Problems, err.Error())
 				return p, saveProblems(marker, p)
@@ -243,7 +284,11 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		}
 	} else {
 		p.PR = t.PR.Number
-		answerThreads(ctx, client, ac, owner, repo, t, res, &p)
+		held, err := dirs.held(cfg.Name, p.PR)
+		if err != nil {
+			return p, err
+		}
+		answerThreads(ctx, client, ac, owner, repo, t, res, held, &p)
 	}
 	return p, saveProblems(marker, p)
 }
@@ -308,10 +353,12 @@ func change(ctx context.Context, client githubapp.Client, t task.Task, res task.
 // verdict: a fix with the fixing commit, resolving the thread when a bot
 // started it; a mistaken thread with the agent's reason; and one that needs
 // a person with its question, after which the pull request goes to the
-// owner for those. Thread and comment IDs come from the task, never from
-// the worker's result, and a thread the result doesn't answer needs a
-// person. It marks the record answered once every step has succeeded.
-func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, owner, repo string, t task.Task, res task.Result, p *Published) {
+// owner for those. An unreviewed fix, which no CodeRabbit review covers,
+// sends it to the owner too, and held keeps a draft one. Thread and comment
+// IDs come from the task, never from the worker's result, and a thread the
+// result doesn't answer needs a person. It marks the record answered once
+// every step has succeeded.
+func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, owner, repo string, t task.Task, res task.Result, held bool, p *Published) {
 	failures := len(p.Problems)
 	defer func() { p.Answered = len(p.Problems) == failures }()
 	outcomes := map[string]task.ThreadOutcome{}
@@ -356,17 +403,41 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 			p.Resolved = append(p.Resolved, th.ID)
 		}
 	}
-	if len(needs) > 0 && !p.HandedOff {
-		why := fmt.Sprintf("The agent answered every thread, and %d need the owner's decision.", len(needs))
-		if p.Commit != "" {
+	unreviewed := res.Outcome == task.Unreviewed
+	if (len(needs) > 0 || unreviewed) && !p.HandedOff {
+		var why string
+		switch {
+		case unreviewed:
+			why = fmt.Sprintf("The agent pushed %s and answered every thread, but no CodeRabbit review covers that change, so it waits for the owner.", p.Commit)
+			if len(needs) > 0 {
+				why += fmt.Sprintf(" %d threads need the owner's decision.", len(needs))
+			}
+			why += " The worker says: " + res.Reason
+		case p.Commit != "":
 			why = fmt.Sprintf("The agent pushed %s and answered every thread, and %d need the owner's decision.", p.Commit, len(needs))
+		default:
+			why = fmt.Sprintf("The agent answered every thread, and %d need the owner's decision.", len(needs))
 		}
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, needs)); err != nil {
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, needs), held); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
 			p.HandedOff = true
 		}
 	}
+}
+
+// maxUnreviewed bounds the worker's reason a record keeps for a change that
+// went up unreviewed.
+const maxUnreviewed = 500
+
+// oneLine is s on one line, cut to n characters: the worker's text, which
+// the record keeps and the orchestrator reads back.
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n])
+	}
+	return s
 }
 
 func set(xs []string) map[string]bool {
@@ -466,14 +537,16 @@ func readPublished(path string) (Published, error) {
 
 // done reports whether every step of publishing t has happened: a handoff
 // without a push, or a push followed by an open, labeled pull request that
-// is a draft or has asked for review, or every thread of a fix round
-// answered, with or without a push.
+// is a draft or has asked for review, or, unreviewed, has gone to the owner,
+// or every thread of a fix round answered, with or without a push.
 func (p Published) done(t task.Task) bool {
 	switch {
 	case t.Kind == task.KindResolve && p.Answered:
 		return true
 	case p.Commit == "":
 		return p.HandedOff
+	case t.Kind == task.KindNew && p.Unreviewed != "":
+		return p.PR != 0 && p.Labeled && p.HandedOff
 	case t.Kind == task.KindNew:
 		return p.PR != 0 && p.Labeled && (p.Draft || p.ReviewRequested)
 	default:
@@ -599,9 +672,14 @@ func State(ctx context.Context, ac app.Config, cfg repoconfig.Config, number int
 
 // HandOff labels a pull request for a person, assigns it to the owner and
 // says why, for a caller that decided to stop, such as after fix rounds that
-// keep failing.
-func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, number int, why string) error {
+// keep failing. A draft that holds a change no CodeRabbit review covers
+// stays one.
+func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs, number int, why string) error {
 	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	if err != nil {
+		return err
+	}
+	held, err := dirs.held(cfg.Name, number)
 	if err != nil {
 		return err
 	}
@@ -609,5 +687,5 @@ func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, number i
 	if err != nil {
 		return err
 	}
-	return publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil))
+	return publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil), held)
 }

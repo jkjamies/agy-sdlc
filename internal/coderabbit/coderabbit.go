@@ -90,6 +90,32 @@ func (r Runner) Review(ctx context.Context, dir, baseSHA string, extraEnv ...str
 	return res, nil
 }
 
+// SignedIn reports whether the CLI is signed in to CodeRabbit, as its auth
+// status says in agent mode. It reads that one field: the rest names the
+// account, which nothing here needs. A status that doesn't say is an error,
+// as is one that can't be had. ctx bounds it.
+func (r Runner) SignedIn(ctx context.Context) (bool, error) {
+	cmd := exec.CommandContext(ctx, r.Bin, "auth", "status", "--agent")
+	cmd.Env = proc.CleanEnv(r.Env...)
+	proc.Group(cmd, 10*time.Second)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err := cmd.Run()
+	proc.KillGroup(cmd)
+	for _, line := range bytes.Split(stdout.Bytes(), []byte("\n")) {
+		var status struct {
+			Authenticated *bool `json:"authenticated"`
+		}
+		if json.Unmarshal(bytes.TrimSpace(line), &status) == nil && status.Authenticated != nil {
+			return *status.Authenticated, nil
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("coderabbit auth status: %w", err)
+	}
+	return false, errors.New("coderabbit auth status didn't say whether it is signed in")
+}
+
 // Parse reads an NDJSON review stream. Unknown event types are ignored, so
 // newer CLI versions that add events do not break the worker.
 func Parse(raw []byte) Result {

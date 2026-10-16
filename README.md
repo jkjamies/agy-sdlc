@@ -5,6 +5,9 @@ repos.
 - **When it runs:** for a ticket assigned to its owner and labeled `AGY`.
 - **What it does:** [Antigravity](https://antigravity.google) (`agy`) makes the
   change on a Mac, and the repo's own checks and a CodeRabbit review verify it.
+  A repo can turn CodeRabbit off, and a review that fails doesn't stop the
+  work: either way the change goes up as a draft for the owner, saying no
+  review covers it.
 - **What it delivers:** a pull request in the owner's name, opened through a
   GitHub App and marked as the agent's work. It opens as a draft, asks
   CodeRabbit to review it, and goes ready for review once CodeRabbit has had

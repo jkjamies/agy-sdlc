@@ -48,17 +48,23 @@ updates this file.
 | The page's buttons, again | The page's HTML set `no-referrer` in a `<meta>`, which a browser takes in the header's place; it is gone, and the tests read the policy a browser applies | `e3efba2` |
 | Sources on and off | GitHub's issues under each repo and Jira's tickets in Jira's panel, on and off apart; a source turned off takes no new tickets and serves those it took | `c63a022` |
 | Quality gates | CI's `lint`, `test`, `race` and `build` jobs, all required on `main`; the page's forms in Chrome; a coverage gate whose floors, per system, only rise; layering and lint rules; and tests where coverage was thin | `ef60ab6` |
+| Google's Go Style Guide | The guide as the module's style, 33 of its rules as lint tests that name its sections, and the code changed to pass them | `dacad79` |
 
 ## In review
 
-- **Google's Go Style Guide,** the owner's ask: the guide as the module's
-  style, 33 of its rules as lint tests that name its sections, and the code
-  changed to pass them: #38.
 - **Each run's model and tokens, shown,** the owner's ask: the model agy
   resolved a run's name to, through its `/model`, which spends no quota, in
   the result, on the record's page and in the pull request's body; and the
   tokens by kind, input, output, thinking and cache reads, for each round in
   the result and for each run on the record's page: #39.
+- **No dead stop for a missing review,** the owner's ask. A repo config's
+  `coderabbit_off`, which `repo coderabbit` and the page's switch set, turns
+  the CodeRabbit CLI review off. With it on, a review that fails to run or
+  to finish no longer fails the run: the change, which passed its checks,
+  is `unreviewed`, and goes up as a draft held for the owner, labeled and
+  assigned to them, which only they make ready. What protects something
+  still stops, and `doctor` checks the CLI is signed in wherever a repo
+  uses it: #40.
 
 ## Next
 

@@ -48,6 +48,13 @@ type Config struct {
 	// BlockingSeverities are the CodeRabbit severities that fail a review.
 	BlockingSeverities []string `json:"blocking_severities"`
 
+	// CodeRabbitOff turns the CodeRabbit CLI review off. Then a change that
+	// passes its checks goes up unreviewed, as a draft for the owner, and
+	// the agent never asks CodeRabbit for a review. With the review on, as
+	// it is unless set, a clean review is what readies a change for review:
+	// a review that fails to run or to finish leaves a draft for the owner.
+	CodeRabbitOff bool `json:"coderabbit_off,omitempty"`
+
 	Model string `json:"model"`
 
 	// Budget bounds each task the orchestrator makes for this repo: its fix

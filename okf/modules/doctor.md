@@ -64,7 +64,14 @@ order:
 1. git, agy and the CodeRabbit CLI, and on a Mac terminal-notifier, and
    the background job `start` installs: none, one that runs this binary,
    one that runs another, which warns, or one whose binary is gone, which
-   fails, since it then fails at every login;
+   fails, since it then fails at every login. The CodeRabbit CLI is checked
+   only where a repo config has its review on, as each does unless
+   `coderabbit_off` is set, and one that can't be read counts as on; then
+   it must be on the path and signed in, by `coderabbit auth status
+   --agent`, whose `authenticated` field alone is read, never the account
+   it names. *Why:* a review that can't run leaves each change a draft for
+   the owner, so a CLI that is missing or signed out fails here, where it
+   shows, rather than quietly at every run;
 2. the work root, resolved as `serve` resolves it, links and all, and
    apart from all the orchestrator trusts, as `serve --shared-user` wants
    it: no overlap with the state, the worker's results, the queue or the

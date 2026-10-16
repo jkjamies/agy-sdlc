@@ -7,8 +7,9 @@ okf_version: "0.2"
 The canonical knowledge for `agy-sdlc`: a repo-agnostic framework that turns a
 ticket into a pull request. Antigravity (`agy`) makes the change on a Mac, the
 target repo's own checks and a CodeRabbit review verify it, a GitHub App
-publishes it, and review threads on the pull request become fix rounds. New
-here? Start with [what this is](orientation/what-this-is.md).
+publishes it, and review threads on the pull request become fix rounds. A
+change no review covers, with CodeRabbit off or failing, goes up as a draft
+for the owner. New here? Start with [what this is](orientation/what-this-is.md).
 
 # Orientation
 

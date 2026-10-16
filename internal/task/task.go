@@ -315,6 +315,11 @@ const (
 	// ReadyForPR means the change passed every check and a clean CodeRabbit
 	// review.
 	ReadyForPR Outcome = "ready_for_pr"
+	// Unreviewed means the change passed every check, but no CodeRabbit
+	// review covers it: the repo config turns the review off, or the review
+	// failed to run or to finish. It goes up as a draft for the owner, never
+	// as a change ready for review.
+	Unreviewed Outcome = "unreviewed"
 	// NeedsHuman means the agent could not get the change clean within
 	// budget, or it touched a protected path, or it reported the ticket as
 	// blocked.
@@ -322,6 +327,10 @@ const (
 	// Failed means the worker or a tool failed, apart from the change itself.
 	Failed Outcome = "failed"
 )
+
+// Publishable reports whether a result with outcome o goes up on GitHub as
+// a change: ready for review, or unreviewed, as a draft for the owner.
+func (o Outcome) Publishable() bool { return o == ReadyForPR || o == Unreviewed }
 
 // Result is what the worker writes to result.json.
 type Result struct {

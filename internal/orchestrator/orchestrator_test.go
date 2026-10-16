@@ -92,6 +92,9 @@ type fakeGitHub struct {
 	stateErr error
 	// answerOnly publishes a fix round that pushed nothing.
 	answerOnly bool
+	// unreviewed publishes a change no CodeRabbit review covers, for this
+	// reason, handing it to the owner.
+	unreviewed string
 }
 
 func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) error {
@@ -109,6 +112,9 @@ func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, er
 	}
 	if g.answerOnly {
 		return flow.Published{PR: 7, Answered: true}, nil
+	}
+	if g.unreviewed != "" {
+		return flow.Published{PR: 7, URL: "https://github.com/o/r/pull/7", Commit: "abc", HandedOff: true, Unreviewed: g.unreviewed}, nil
 	}
 	return flow.Published{PR: 7, URL: "https://github.com/o/r/pull/7", Commit: "abc"}, nil
 }
@@ -1375,6 +1381,33 @@ func TestTheOwnerIsToldOnceWhenATicketNeedsThem(t *testing.T) {
 	if e.links[0] != e.ticket.URL {
 		t.Fatalf("links %q", e.links)
 	}
+}
+
+func TestAnUnreviewedChangeIsPublishedForTheOwner(t *testing.T) {
+	e := newEnv(t)
+	told := e.told()
+	for i := 0; i < 3; i++ {
+		e.tick(t)
+	}
+	why := "every check passed, but the CodeRabbit review failed to run: exit status 1"
+	e.gh.unreviewed = why
+	e.work(t, task.Unreviewed, why)
+	e.tick(t)
+	// Verified, as a clean change is, then published and handed over.
+	r := e.want(t, store.Waiting)
+	if r.PR != 7 || len(e.gh.published) != 1 || r.Reason != "handed to the owner on the pull request, which no CodeRabbit review covers: "+why {
+		t.Fatalf("record = %+v", r)
+	}
+	if h := r.History; len(h) < 2 || h[len(h)-2].To != store.Verified || !strings.Contains(h[len(h)-2].Why, why) {
+		t.Fatalf("history = %+v", h)
+	}
+	if len(*told) != 1 || !strings.HasPrefix((*told)[0], "KW-12 needs you: ") || !strings.Contains((*told)[0], why) || e.links[0] != "https://github.com/o/r/pull/7" {
+		t.Fatalf("told %q, links %q; the owner hears of it, and a click opens the pull request", *told, e.links)
+	}
+	// It is the owner's now: it waits for them, and is watched to its end.
+	e.gh.state = flow.PRMerged
+	e.tick(t)
+	e.want(t, store.Merged)
 }
 
 func TestTheOwnerIsToldWhenAPullRequestGoesReady(t *testing.T) {

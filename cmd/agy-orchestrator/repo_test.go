@@ -217,6 +217,32 @@ func TestRepoIssuesTakesAndStops(t *testing.T) {
 	}
 }
 
+func TestRepoCodeRabbitTurnsTheReviewOffAndOn(t *testing.T) {
+	e, _ := setupEnv(t, "")
+	path := filepath.Join(e.configDir, "other.json")
+	if code, err := repoCmd(append([]string{"coderabbit", "other", "off"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit other off = %d, %v", code, err)
+	}
+	if cfg, err := repoconfig.Load(e.configDir, "other"); err != nil || !cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
+		t.Fatalf("after off: %+v, %v; it turns the review off and keeps the rest", cfg, err)
+	}
+	if code, err := repoCmd(append([]string{"coderabbit", "other", "on"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit other on = %d, %v", code, err)
+	}
+	// On is the config without the setting, its one form.
+	if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), "coderabbit") {
+		t.Fatalf("after on: %s, %v", b, err)
+	}
+	for _, args := range [][]string{{"coderabbit", "other"}, {"coderabbit", "other", "maybe"}, {"coderabbit", "missing", "off"}, {"coderabbit", "../x", "off"}} {
+		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
+			t.Errorf("repo %q = %d, %v; want a refusal", args, code, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.configDir, "missing.json")); err == nil {
+		t.Error("turning CodeRabbit off for a repo with no config wrote one")
+	}
+}
+
 func TestDoctorSaysWhenThereAreNoTicketSources(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	find := func() doctor.Result {

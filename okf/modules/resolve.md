@@ -103,7 +103,14 @@ again.
 - **Asking:** with `AskReview`, a draft whose head CodeRabbit hasn't
   reviewed gets `Decision.Ask` until the agent's request tagged `AskMarker` is
   on the pull request, or the publisher recorded making it (`AskedAt`). The
-  wait then counts from the later of `HeadSeen` and that request.
+  wait then counts from the later of `HeadSeen` and that request. The
+  publisher leaves `AskReview` off for a repo whose config turns CodeRabbit
+  off.
+- **Held:** with `Held`, the pull request holds a change no CodeRabbit
+  review covers, so a draft never gets `Decision.Promote`: once asked about,
+  it waits for the owner to make it ready. It is still asked about, once
+  for each head, even while the cap label is on, so CodeRabbit's review is
+  there when the owner looks.
 - **Unfinished handoffs:** `Unfinished(pr, policy)` says whether a handoff
   the publisher recorded is still to finish: open, labeled, no owner review
   since the label, and no handoff comment from the agent since.

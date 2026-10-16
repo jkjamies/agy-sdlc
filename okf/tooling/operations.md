@@ -27,7 +27,9 @@ absolute paths it was given, so the job it installs finds them too.
 - **gh,** GitHub's CLI, signed in as someone who can read this repository,
   to install from a release;
 - **agy,** installed and signed in, with the rules `agy-rules --write` adds;
-- **the CodeRabbit CLI,** installed and signed in;
+- **the CodeRabbit CLI,** installed and signed in, unless every repo turns
+  CodeRabbit off: a review that can't run leaves each change a draft for
+  you, and `doctor` fails to say so;
 - **git access** to each target repo, over SSH, and each repo's toolchain,
   such as Node 22 for KodalityWasm;
 - **the GitHub App,** installed on the target repos, with **Enable Device
@@ -140,6 +142,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | a repo's base branch, clone URL, setup, checks, reviewers, sandbox or model | `repo set NAME --base main --check "test=npm test"` | Repos, **Edit its config** |
 | a new repo | `repo add OWNER/REPO` | **The repositories the App is installed on**, **Add it** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
+| the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off` | Repos, **Turn CodeRabbit off** |
 | Jira | `jira set` | Jira, **Test and save** |
 | Jira's tickets taken, or not | `jira on` or `off` | Jira, **Stop taking Jira tickets** |
 | anything else in a file | `edit app`, `edit orchestrator` or `edit repo NAME` | **The config files** |
@@ -275,6 +278,7 @@ terminal-notifier, a click opens the pull request or the ticket
 | "needs you", before a pull request | the record is `waiting`, with a note on the ticket saying why: runs failed 3 times, a budget ran out, or triage or planning kept failing | fix the cause, then **Retry** on the page, which starts it over |
 | a declined ticket: a note on the ticket, and the record under Done on the page, with no notification | triage judged it not workable, and said why | edit the ticket and **Retry**, or leave it |
 | "needs you", on a pull request | handed off: labeled `needs-human`, assigned to you, with a comment that says why and lists the threads left to you ([resolve](/workflows/resolve.md)) | review it on GitHub. A new review of yours starts the fix rounds again and takes the label off. Or finish it yourself |
+| "needs you", with no CodeRabbit review | the change passed its checks, but no CodeRabbit review covers it: the repo turns CodeRabbit off, or the review failed, as with the CLI missing, signed out or rate-limited. It is a draft, handed to you, which stays one until you make it ready | review it yourself, and make it ready when it is. If the review failed, fix the CLI, which `doctor` checks, so later changes get it |
 | "is ready for review" | CodeRabbit has had its say on the draft, which went ready, and the repo's reviewers were asked | review and merge it yourself: the agent never merges |
 
 **Holding the work.** `agy-orchestrator pause` stops every pass and every
@@ -478,6 +482,7 @@ macOS user.
 | `repo add OWNER/REPO [--name NAME] [--preset auto\|node\|go\|gradle\|swift\|none] [--check NAME=COMMAND]... [--issues]` | writes a repo config for a repository the App is installed on, from what GitHub says of it |
 | `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=BOOL] [--model M]` | changes a repo config's settings; each list given takes the place of the one there |
 | `repo issues NAME on\|off` | takes a repo config's GitHub issues as tickets, or stops, keeping it, off, so the issues it took go on |
+| `repo coderabbit NAME on\|off` | turns the CodeRabbit CLI review of a repo's changes on, or off, when those that pass their checks go up as drafts for you; it holds from the next run ([repoconfig](/modules/repoconfig.md)) |
 | `app set [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner]` | changes the App config, or writes the first |
 | `jira set\|test [--site URL] [--email E] [--project KEY=REPO[,REPO]]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |
 | `jira on\|off` | takes Jira's tickets, or stops, keeping every setting and the token; the tickets it took go on |

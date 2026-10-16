@@ -296,7 +296,7 @@ func (d Dir) Results() ([]Done, []string, error) {
 // knownOutcome reports whether a report's outcome is one the orchestrator
 // knows what to do with.
 func knownOutcome(o task.Outcome) bool {
-	return o == task.ReadyForPR || o == task.NeedsHuman || o == task.Failed
+	return o.Publishable() || o == task.NeedsHuman || o == task.Failed
 }
 
 // Ack removes a handled report.

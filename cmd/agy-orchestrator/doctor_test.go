@@ -482,3 +482,55 @@ func TestDoctorSaysWhichBinaryTheBackgroundJobRuns(t *testing.T) {
 		t.Errorf("with the job's binary gone, jobCheck() = %+v", r)
 	}
 }
+
+func TestDoctorChecksCodeRabbitWhereARepoUsesIt(t *testing.T) {
+	_, e := newFlags("doctor")
+	e.configDir = t.TempDir()
+	repo := func(name string, off bool) {
+		t.Helper()
+		cfg := map[string]any{"name": name, "clone_url": "git@github.com:jkjamies/" + name + ".git", "base_branch": "main",
+			"checks": []map[string]any{{"name": "t", "command": []string{"/bin/true"}}}, "blocking_severities": []string{"critical"}}
+		if off {
+			cfg["coderabbit_off"] = true
+		}
+		b, _ := json.Marshal(cfg)
+		if err := os.WriteFile(filepath.Join(e.configDir, name+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	// With the review off for every repo, the CLI isn't needed.
+	repo("quiet", true)
+	if r := e.codeRabbitChecks(t.Context()); len(r) != 1 || r[0].Status != doctor.OK || !strings.Contains(r[0].Detail, "off for every repo config") {
+		t.Fatalf("every repo off: %+v", r)
+	}
+	// With it on for one, the CLI must be there.
+	repo("reviewed", false)
+	if r := e.codeRabbitChecks(t.Context()); len(r) != 1 || r[0].Name != "coderabbit" || r[0].Status != doctor.Fail || r[0].Fix == "" {
+		t.Fatalf("one repo on, no CLI: %+v", r)
+	}
+	// And signed in: the status's own field says so.
+	cli := func(status string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, "coderabbit"), []byte("#!/bin/sh\necho '"+status+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli(`{"authenticated":false}`)
+	if r := e.codeRabbitChecks(t.Context()); len(r) != 2 || r[0].Status != doctor.OK || r[1].Name != "coderabbit sign-in" || r[1].Status != doctor.Fail || r[1].Fix != "coderabbit auth login" {
+		t.Fatalf("signed out: %+v", r)
+	}
+	cli(`{"authenticated":true,"user":{"email":"someone@example.com"}}`)
+	r := e.codeRabbitChecks(t.Context())
+	if len(r) != 2 || r[1].Status != doctor.OK || strings.Contains(r[1].Detail, "someone@example.com") {
+		t.Fatalf("signed in: %+v; it says so, and nothing of the account", r)
+	}
+	// A config that can't be read may have the review on, so it counts as on.
+	if err := os.WriteFile(filepath.Join(e.configDir, "reviewed.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.codeRabbitChecks(t.Context()); len(r) != 2 {
+		t.Fatalf("an unreadable config: %+v; want the CLI checked", r)
+	}
+}
