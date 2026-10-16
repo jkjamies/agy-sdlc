@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:16:00Z }
 ---
 
 # Machine setup
@@ -185,7 +185,9 @@ the page does, and `edit orchestrator` changes the rest
 }
 ```
 
-`github` lists repo configs whose issues are tickets. `jira` is optional; its
+`github` lists repo configs whose issues are tickets; `"off": true` in an
+entry, or in `jira`, takes no new tickets from it, while those it took go
+on, as `repo issues NAME off` and `jira off` write it. `jira` is optional; its
 token is an API token of the owner's, in a file with mode 600, or it is
 refused. Its `projects` map each project to its repo configs, always as an
 object: one repo, as `KW` above, or several, as `MOB`, where each ticket

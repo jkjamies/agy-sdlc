@@ -554,3 +554,63 @@ func TestAJiraProjectWrittenAsARepoNameSaysWhatToWriteInstead(t *testing.T) {
 		t.Fatalf("loadConfig() = %v, want %q", err, want)
 	}
 }
+
+// stubSource is a ticket source that has one ticket, and counts its calls.
+type stubSource struct {
+	tickets.Source
+	finds, gets int
+}
+
+func (s *stubSource) Name() string { return "stub" }
+func (s *stubSource) Find(context.Context) ([]tickets.Ticket, error) {
+	s.finds++
+	return []tickets.Ticket{{Key: "S-1"}}, nil
+}
+func (s *stubSource) Get(_ context.Context, key string) (tickets.Ticket, bool, error) {
+	s.gets++
+	return tickets.Ticket{Key: key}, true, nil
+}
+
+func TestASourceThatIsOffFindsNothingAndServesWhatItTook(t *testing.T) {
+	stub := &stubSource{}
+	off := offSource{stub}
+	if found, err := off.Find(context.Background()); err != nil || len(found) != 0 || stub.finds != 0 {
+		t.Fatalf("an off source found %v, %v", found, err)
+	}
+	if tk, ok, err := off.Get(context.Background(), "S-1"); err != nil || !ok || tk.Key != "S-1" || stub.gets != 1 || off.Name() != "stub" {
+		t.Fatalf("an off source's Get = %+v, %v, %v", tk, ok, err)
+	}
+	// Jira, off, is still built, wrapped; and taking says no source takes.
+	token := writeFile(t, "jira-token", "tok", 0o600)
+	path := writeFile(t, "o.json", `{"jira": {"base_url": "https://x.atlassian.net", "email": "me@x.com", "token_file": "`+token+`", "projects": {"KW": {"repos": ["kw"]}}, "off": true}}`, 0o600)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.taking() {
+		t.Error("a config whose only source is off is taking tickets")
+	}
+	srcs, err := sources(path, c, app.Config{}, func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil })(context.Background())
+	if err != nil || len(srcs) != 1 {
+		t.Fatalf("sources() = %v, %v", srcs, err)
+	}
+	if o, ok := srcs[0].(offSource); !ok || o.Name() != "jira" {
+		t.Fatalf("an off Jira = %#v", srcs[0])
+	}
+	// An off source that can't be built goes unsaid: no new tickets were
+	// to come from it.
+	if err := os.WriteFile(path, []byte(`{"github": [{"repo": "gone", "off": true}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = loadConfig(path)
+	missing := func(string) (repoconfig.Config, error) { return repoconfig.Config{}, os.ErrNotExist }
+	if srcs, err := sources(path, c, app.Config{}, missing)(context.Background()); err != nil || len(srcs) != 0 {
+		t.Errorf("an off repo whose config is gone = %v, %v", srcs, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"github": [{"repo": "gone"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sources(path, c, app.Config{}, missing)(context.Background()); err == nil {
+		t.Error("an on repo whose config is gone went unsaid")
+	}
+}

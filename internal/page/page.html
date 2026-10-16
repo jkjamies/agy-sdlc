@@ -225,7 +225,11 @@
 </section>
 
 <section class="panel wide" aria-label="Jira">
-<div class="panel-head">{{icon "ticket"}}<h2>Jira</h2>{{if .Jira.Site}}<span class="state{{if .Jira.HasToken}} ok{{end}}">{{if .Jira.HasToken}}set up{{else}}no token saved{{end}}</span>{{else}}<span class="state">not set up</span>{{end}}</div>
+<div class="panel-head">{{icon "ticket"}}<h2>Jira</h2>{{if .Jira.Site}}{{if .Jira.Off}}<span class="state">off</span>{{else}}<span class="state{{if .Jira.HasToken}} ok{{end}}">{{if .Jira.HasToken}}takes its tickets{{else}}no token saved{{end}}</span>{{end}}{{else}}<span class="state">not set up</span>{{end}}</div>
+{{if .Jira.Site}}<div class="onoff">{{if .Jira.Off}}<p class="muted">Off: no new Jira tickets are taken, and those already taken go on to the end. Its settings and token are kept.</p>
+<form class="inline" method="post" action="/{{$.Key}}/setup/jira-on"><input type="hidden" name="on" value="1"><button class="primary">{{icon "play"}}Take Jira tickets</button></form>
+{{else}}<p class="muted">New tickets of these projects are taken. Off keeps every setting and the token, for when it is on again.</p>
+<form class="inline" method="post" action="/{{$.Key}}/setup/jira-on"><input type="hidden" name="on" value="0"><button>{{icon "pause"}}Stop taking Jira tickets</button></form>{{end}}</div>{{end}}
 <form class="fields" method="post" action="/{{$.Key}}/setup/jira">
 <div class="field">
 <label for="jira-site">Site</label>
@@ -273,7 +277,7 @@
 {{range .Repos}}<li class="repo">
 <div>
 <p class="title">{{.Name}} <span class="mono muted">{{.CloneURL}}</span></p>
-<p class="tags"><span class="tag">{{.Base}}</span><span class="tag">{{len .Checks}} check{{if ne (len .Checks) 1}}s{{end}}</span>{{if .Sandboxed}}<span class="tag ok">{{icon "shield"}}checks sandboxed</span>{{end}}{{range .Jira}}<span class="tag">Jira {{.}}</span>{{end}}</p>
+<p class="tags"><span class="tag">{{.Base}}</span><span class="tag">{{len .Checks}} check{{if ne (len .Checks) 1}}s{{end}}</span>{{if .Sandboxed}}<span class="tag ok">{{icon "shield"}}checks sandboxed</span>{{end}}{{range .Jira}}<span class="tag">Jira {{.}}{{if $.S.Jira.Off}}, off{{end}}</span>{{end}}</p>
 <details class="more"><summary>Its checks and reviewers</summary>
 <ul>{{range .Checks}}<li class="mono">{{plain .}}</li>{{end}}</ul>
 <p>Reviewers: {{range $i, $r := .Reviewers}}{{if $i}}, {{end}}{{plain $r}}{{else}}<span class="muted">none</span>{{end}}</p>
@@ -281,8 +285,8 @@
 {{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
 </div>
 <div class="repo-side">
-<span class="state{{if .Tickets}} ok{{end}}">{{if .Tickets}}takes its issues{{else}}not its issues{{end}}</span>
-<form class="inline" method="post" action="/{{$.Key}}/setup/tickets"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .Tickets}}0{{else}}1{{end}}"><button>{{if .Tickets}}Stop taking its issues{{else}}Take its issues{{end}}</button></form>
+<span class="state{{if .Tickets}} ok{{end}}">{{if .Tickets}}takes its GitHub issues{{else}}not its GitHub issues{{end}}</span>
+<form class="inline" method="post" action="/{{$.Key}}/setup/tickets"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .Tickets}}0{{else}}1{{end}}"><button>{{if .Tickets}}Stop taking its GitHub issues{{else}}Take its GitHub issues{{end}}</button></form>
 <a class="btn quiet" href="/{{$.Key}}/setup/edit?kind=repo&amp;name={{.Name}}">Edit its config</a>
 </div>
 </li>

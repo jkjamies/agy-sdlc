@@ -12,19 +12,34 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
-const jiraUsage = "usage: agy-orchestrator jira set|test [--site URL] [--email EMAIL] [--project KEY=REPO[,REPO]]... [--project KEY/COMPONENT=REPO]... [--cloud-id ID]"
+const jiraUsage = "usage: agy-orchestrator jira set|test [--site URL] [--email EMAIL] [--project KEY=REPO[,REPO]]... [--project KEY/COMPONENT=REPO]... [--cloud-id ID] | jira on|off"
 
 // stdin is where a token is read from: the terminal, or a pipe.
 var stdin = os.Stdin
 
-// jiraCmd tests Jira's details with Jira, and with set saves them, as the
-// page's Jira form does: the token to its own file, readable by its owner
+// jiraCmd turns Jira on or off, or tests its details with Jira, and with
+// set saves them, as the page's Jira form does: the token to its own file, readable by its owner
 // alone, and the rest to the orchestrator config. The token is read from
 // the terminal without being shown, or from standard input, never from a
 // flag, which any user's ps would show. A setting left out keeps the one
 // saved, and a token left blank keeps the one saved for the same site,
 // email and cloud ID.
 func jiraCmd(args []string) (int, error) {
+	if len(args) > 0 && (args[0] == "on" || args[0] == "off") {
+		fs, e := newFlags("jira " + args[0])
+		if err := fs.Parse(args[1:]); err != nil {
+			return 1, err
+		}
+		if fs.NArg() > 0 {
+			return 1, errors.New(jiraUsage)
+		}
+		said, err := e.jiraOn(args[0] == "on")
+		if err != nil {
+			return 1, err
+		}
+		fmt.Println(said)
+		return 0, nil
+	}
 	if len(args) == 0 || (args[0] != "set" && args[0] != "test") {
 		return 1, errors.New(jiraUsage)
 	}

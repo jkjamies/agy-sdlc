@@ -194,7 +194,7 @@ func TestRepoIssuesTakesAndStops(t *testing.T) {
 	if code, err := repoCmd(append([]string{"issues", "other", "off"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("repo issues other off = %d, %v", code, err)
 	}
-	if c, _ := loadConfig(e.orchPath); len(c.GitHub) != 1 || c.GitHub[0].Repo != "demo" {
+	if c, _ := loadConfig(e.orchPath); len(c.GitHub) != 2 || c.GitHub[0].Repo != "demo" || c.GitHub[0].Off || !c.GitHub[1].Off {
 		t.Errorf("after on and off, github = %+v", c.GitHub)
 	}
 	// With no orchestrator config yet, the first source makes it.
@@ -235,5 +235,12 @@ func TestDoctorSaysWhenThereAreNoTicketSources(t *testing.T) {
 	}
 	if r := find(); r.Status != doctor.Fail || !strings.Contains(r.Fix, "repo add OWNER/REPO --issues") {
 		t.Fatalf("with no ticket sources, doctor says %+v", r)
+	}
+	// Every source off takes no new tickets: a warning, as it may be meant.
+	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo", "off": true}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := find(); r.Status != doctor.Warn || !strings.Contains(r.Fix, "jira on") {
+		t.Fatalf("with every source off, doctor says %+v", r)
 	}
 }
