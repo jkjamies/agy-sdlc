@@ -161,7 +161,7 @@ func TestAnswerThreads(t *testing.T) {
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{Commit: "abc123"}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
 
 	if len(p.Problems) > 0 || !p.HandedOff || !p.Answered || strings.Join(p.Replied, ",") != "T1,T2,T3" || strings.Join(p.Resolved, ",") != "T2" {
 		t.Fatalf("published = %+v", p)
@@ -199,7 +199,7 @@ func TestAnswerThreads(t *testing.T) {
 	// A second pass after a partial failure doesn't reply, resolve or hand
 	// off twice.
 	before := len(rec.calls)
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
 	if len(rec.calls) != before {
 		t.Fatalf("the second pass called GitHub again:\n%s", strings.Join(rec.calls[before:], "\n"))
 	}
@@ -213,7 +213,7 @@ func TestARoundThatChangedNothingAnswersWithoutAHandoff(t *testing.T) {
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
 	all := strings.Join(rec.calls, "\n")
 	if !p.Answered || p.HandedOff || !p.done(tk) || len(rec.calls) != 1 || !strings.Contains(all, "/comments/41/replies") {
 		t.Fatalf("published = %+v, calls:\n%s; a mistaken thread is answered, and the work carries on", p, all)
@@ -229,7 +229,7 @@ func TestAFixWithNothingPushedNeedsAPerson(t *testing.T) {
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
 	if !p.HandedOff || strings.Contains(strings.Join(rec.calls, "\n"), "Fixed in") {
 		t.Fatalf("published = %+v, calls:\n%s", p, strings.Join(rec.calls, "\n"))
 	}
@@ -242,7 +242,7 @@ func TestAFailedReplyLeavesThreadsUnanswered(t *testing.T) {
 	rec := &recorder{fail: "/replies"}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{Commit: "abc123"}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
 	if p.Answered || len(p.Replied) != 0 || len(p.Problems) != 1 || p.done(tk) {
 		t.Fatalf("published = %+v; a failed reply must leave the record to resume", p)
 	}

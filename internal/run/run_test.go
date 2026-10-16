@@ -254,6 +254,19 @@ func execute(t *testing.T, agent *fakeAgent, reviewer *fakeReviewer, cs checkScr
 	return res, p.Out
 }
 
+// executeOff runs tk for a repo whose config turns the CodeRabbit review off.
+func executeOff(t *testing.T, tk task.Task, agent *fakeAgent, reviewer *fakeReviewer) (task.Result, Paths) {
+	t.Helper()
+	layout := Layout{Work: t.TempDir(), State: t.TempDir()}
+	cfg := config()
+	cfg.CodeRabbitOff = true
+	res, err := Execute(context.Background(), tk, cfg, layout, newDeps(t, agent, reviewer, checkScript{}))
+	if err != nil {
+		t.Fatalf("result.json not written: %v", err)
+	}
+	return res, layout.For(tk.ID)
+}
+
 func TestCleanOnFirstRound(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
 	reviewer := &fakeReviewer{results: []string{clean}}
@@ -506,14 +519,97 @@ func TestBlockedTicketNeedsAPerson(t *testing.T) {
 	}
 }
 
-func TestIncompleteReviewIsNotFedBack(t *testing.T) {
+func TestAnIncompleteReviewLeavesTheChangeUnreviewed(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
-	res, _ := execute(t, agent, &fakeReviewer{results: []string{broken}}, checkScript{})
-	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "review incomplete") || len(agent.prompts) != 1 {
+	res, out := execute(t, agent, &fakeReviewer{results: []string{broken}}, checkScript{})
+	// Not fed back: the review, not the change, is what failed. The change
+	// passed its checks, so it goes up for the owner, unreviewed.
+	if res.Outcome != task.Unreviewed || !strings.Contains(res.Reason, "the CodeRabbit review didn't finish") || len(agent.prompts) != 1 {
 		t.Fatalf("result = %+v, agent calls = %d", res, len(agent.prompts))
 	}
 	if res.ReviewsUsed != 1 {
 		t.Fatalf("reviews used = %d; a review that came back incomplete still counts against the quota", res.ReviewsUsed)
+	}
+	if r := res.Rounds[0]; r.Verdict != "review incomplete" || r.Review == nil || r.Review.Incomplete == "" || r.Review.Clean {
+		t.Fatalf("round = %+v; it says the review didn't finish, and isn't clean", r)
+	}
+	if patch, err := readFile(out, "change.patch"); err != nil || !strings.Contains(string(patch), "+hello") || res.Patch != "change.patch" {
+		t.Fatalf("patch = %q, %v; the change that passed its checks goes up", patch, err)
+	}
+}
+
+func TestAReviewThatFailsToRunLeavesTheChangeUnreviewed(t *testing.T) {
+	// No review scripted: the reviewer can't run, as with no CLI, or one
+	// that isn't signed in.
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	res, out := execute(t, agent, &fakeReviewer{}, checkScript{})
+	if res.Outcome != task.Unreviewed || !strings.Contains(res.Reason, "the CodeRabbit review failed to run: no review scripted") || len(agent.prompts) != 1 {
+		t.Fatalf("result = %+v, agent calls = %d", res, len(agent.prompts))
+	}
+	if res.Rounds[0].Verdict != "review failed to run" {
+		t.Fatalf("round = %+v", res.Rounds[0])
+	}
+	if patch, err := readFile(out, "change.patch"); err != nil || !strings.Contains(string(patch), "+hello") {
+		t.Fatalf("patch = %q, %v", patch, err)
+	}
+}
+
+func TestATreeThatMovesWhileTheReviewFailsNeedsAPerson(t *testing.T) {
+	// Stands in for a process a check left running: then the checks don't
+	// cover the tree that would go up either.
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	reviewer := &fakeReviewer{during: func(dir string) { write("src/late.ts", "export {}\n")(t, dir) }}
+	res, _ := execute(t, agent, reviewer, checkScript{})
+	if res.Outcome != task.NeedsHuman || !strings.Contains(res.Reason, "changed after the checks") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestWithCodeRabbitOffAChangeGoesUpUnreviewed(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	reviewer := &fakeReviewer{results: []string{clean}}
+	res, p := executeOff(t, newTask(), agent, reviewer)
+	if res.Outcome != task.Unreviewed || !strings.Contains(res.Reason, "the repo config turns the CodeRabbit review off") {
+		t.Fatalf("result = %+v", res)
+	}
+	if len(reviewer.envs) != 0 || res.ReviewsUsed != 0 || res.Rounds[0].Review != nil {
+		t.Fatalf("the review ran %d times, used %d; with it off, nothing goes to CodeRabbit", len(reviewer.envs), res.ReviewsUsed)
+	}
+	if patch, err := readFile(p.Out, "change.patch"); err != nil || !strings.Contains(string(patch), "+hello") {
+		t.Fatalf("patch = %q, %v", patch, err)
+	}
+}
+
+func TestWithCodeRabbitOffTheChecksStillGateTheChange(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{
+		{edit: write("site.txt", "hello?\n"), outcome: "done"},
+		{edit: write("site.txt", "hello\n"), outcome: "done"},
+	}}
+	layout := Layout{Work: t.TempDir(), State: t.TempDir()}
+	cfg := config()
+	cfg.CodeRabbitOff = true
+	res, err := Execute(context.Background(), newTask(), cfg, layout, newDeps(t, agent, &fakeReviewer{}, checkScript{fail: map[string][]int{"a11y": {1}}}))
+	if err != nil || res.Outcome != task.Unreviewed || len(res.Rounds) != 2 || res.Rounds[0].Verdict != "check a11y failed" {
+		t.Fatalf("result = %+v, %v; a failing check still goes back to the agent", res, err)
+	}
+}
+
+func TestWithCodeRabbitOffTheSafetyStopsHold(t *testing.T) {
+	token := "ghs_" + strings.Repeat("Ab1", 12)
+	for name, edit := range map[string]func(t *testing.T, dir string){
+		"a credential":     write("src/config.ts", "export const t = '"+token+"'\n"),
+		"a protected path": write(".github/workflows/x.yml", "on: push\n"),
+		"a symlink": func(t *testing.T, dir string) {
+			if err := os.Symlink("/etc/hosts", filepath.Join(dir, "hosts")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		agent := &fakeAgent{t: t, steps: []step{{edit: edit, outcome: "done"}}}
+		res, _ := executeOff(t, newTask(), agent, &fakeReviewer{})
+		if res.Outcome != task.NeedsHuman || strings.Contains(res.Reason, token) {
+			t.Errorf("%s: result = %s (%s); it stops for a person, as with the review on", name, res.Outcome, res.Reason)
+		}
 	}
 }
 
@@ -706,7 +802,7 @@ func TestARefusedReviewIsWaitedOut(t *testing.T) {
 	}
 }
 
-func TestARefusalLongerThanTheRunsBudgetFailsIt(t *testing.T) {
+func TestARefusalLongerThanTheRunsBudgetIsntWaitedOut(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
 	long := `{"type":"error","errorType":"rate_limit","recoverable":true,"metadata":{"waitTime":"3 hours"}}`
 	reviewer := &fakeReviewer{results: []string{long}}
@@ -714,8 +810,8 @@ func TestARefusalLongerThanTheRunsBudgetFailsIt(t *testing.T) {
 	res, _ := executeWith(t, newTask(), agent, reviewer, checkScript{}, func(d *Deps) {
 		d.Sleep = func(context.Context, time.Duration) error { slept = true; return nil }
 	})
-	if res.Outcome != task.Failed || !strings.Contains(res.Reason, "rate_limit") || slept || res.ReviewsUsed != 0 {
-		t.Fatalf("result = %+v, slept = %v; a wait past the run's budget isn't taken", res, slept)
+	if res.Outcome != task.Unreviewed || !strings.Contains(res.Reason, "rate_limit") || slept || res.ReviewsUsed != 0 {
+		t.Fatalf("result = %+v, slept = %v; a wait past the run's budget isn't taken, and the change goes up unreviewed", res, slept)
 	}
 }
 
@@ -726,7 +822,7 @@ func TestARefusalIsWaitedOutOnlyAFewTimes(t *testing.T) {
 	res, _ := executeWith(t, newTask(), agent, reviewer, checkScript{}, func(d *Deps) {
 		d.Sleep = func(context.Context, time.Duration) error { waits++; return nil }
 	})
-	if res.Outcome != task.Failed || waits != maxReviewWaits || len(reviewer.results) != 1 {
+	if res.Outcome != task.Unreviewed || waits != maxReviewWaits || len(reviewer.results) != 1 {
 		t.Fatalf("result = %+v after %d waits, %d reviews left", res, waits, len(reviewer.results))
 	}
 }

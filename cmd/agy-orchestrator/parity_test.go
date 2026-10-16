@@ -105,6 +105,10 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	run(repoCmd, "issues", "kodalitywasm", "on")
 	run(repoCmd, "issues", "kodalitywasm", "off")
 	run(jiraCmd, "off")
+	// CodeRabbit off, on and off again.
+	run(repoCmd, "coderabbit", "kodalitywasm", "off")
+	run(repoCmd, "coderabbit", "kodalitywasm", "on")
+	run(repoCmd, "coderabbit", "kodalitywasm", "off")
 
 	cli := homeFiles(t, cliHome)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "github-app.json"),
@@ -119,7 +123,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		"instruction_files": ["AGENTS.md", "CLAUDE.md", "GEMINI.md"],
 		"protected_paths": [".github/", "**/CODEOWNERS", ".agents/", ".claude/", ".gemini/", ".cursor/", ".vscode/"],
 		"blocking_severities": ["critical", "major"],
-		"sandbox_checks": true, "reviewers": ["octocat"]}`)
+		"sandbox_checks": true, "reviewers": ["octocat"], "coderabbit_off": true}`)
 	work, err := filepath.EvalSymlinks(filepath.Join(cliHome, ".agy-sdlc", "work"))
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +183,12 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	must(s.Tickets("kodalitywasm", true))
 	must(s.Tickets("kodalitywasm", false))
 	must(s.JiraOn(false))
+	must(s.CodeRabbit("kodalitywasm", false))
+	must(s.CodeRabbit("kodalitywasm", true))
+	must(s.CodeRabbit("kodalitywasm", false))
+	if st := s.State(); len(st.Repos) != 1 || !st.Repos[0].CodeRabbitOff {
+		t.Errorf("the page's repos = %+v; it shows CodeRabbit off", st.Repos)
+	}
 
 	if got := homeFiles(t, pageHome); !reflect.DeepEqual(got, cli) {
 		t.Errorf("the page's setup wrote\n%v\nwhere the CLI's wrote\n%v", got, cli)

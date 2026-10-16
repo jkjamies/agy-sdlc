@@ -301,7 +301,9 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 	now := o.Now()
 	fix := rec.Task.Kind == task.KindResolve
 	switch r.Outcome {
-	case task.ReadyForPR:
+	case task.ReadyForPR, task.Unreviewed:
+		// An unreviewed change goes up too, as a draft for the owner: its
+		// checks passed, and only the review didn't happen.
 		rec.Failures = 0
 		rec.Move(store.Verified, "the worker verified the change: "+r.Reason, now)
 	case task.NeedsHuman:
@@ -637,7 +639,11 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		}
 		rec.Failures = 0
 		if p.HandedOff {
-			rec.Move(store.Waiting, "handed to the owner on the pull request", now)
+			why := "handed to the owner on the pull request"
+			if p.Unreviewed != "" {
+				why = "handed to the owner on the pull request, which no CodeRabbit review covers: " + p.Unreviewed
+			}
+			rec.Move(store.Waiting, why, now)
 			return nil
 		}
 		why := fmt.Sprintf("pushed %s", p.Commit)

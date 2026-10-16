@@ -126,7 +126,7 @@ func (s *setup) AgyRules() (string, error) {
 
 // page is what the setup page calls.
 func (s *setup) page() *page.Setup {
-	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraOn: s.JiraOn, Tickets: s.Tickets,
+	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraOn: s.JiraOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit,
 		Installed: s.Installed, Add: s.Add, App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
 		Notify: s.Notify, Doctor: s.Doctor, Wait: setupWait}
 	if s.restart != nil {
@@ -188,7 +188,7 @@ func (s *setup) State() page.SetupState {
 		if err != nil {
 			r.Problem = err.Error()
 		} else {
-			r.CloneURL, r.Base, r.Reviewers, r.Sandboxed = cfg.CloneURL, cfg.BaseBranch, cfg.Reviewers, cfg.SandboxChecks
+			r.CloneURL, r.Base, r.Reviewers, r.Sandboxed, r.CodeRabbitOff = cfg.CloneURL, cfg.BaseBranch, cfg.Reviewers, cfg.SandboxChecks, cfg.CodeRabbitOff
 			for _, ch := range cfg.Checks {
 				r.Checks = append(r.Checks, ch.Name+": "+strings.Join(ch.Command, " "))
 			}
@@ -498,6 +498,10 @@ func (s *setup) JiraOn(on bool) (string, error) { return s.e.jiraOn(on) }
 
 // Tickets takes repo's GitHub issues as tickets, or stops.
 func (s *setup) Tickets(repo string, on bool) (string, error) { return s.e.takeIssues(repo, on) }
+
+// CodeRabbit turns the CodeRabbit CLI review of a repo's changes on or off,
+// as repo coderabbit does.
+func (s *setup) CodeRabbit(repo string, on bool) (string, error) { return s.e.useCodeRabbit(repo, on) }
 
 // edits keeps the page's changes to the orchestrator config one at a time:
 // two tabs saving at once would otherwise each write over the other's.

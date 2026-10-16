@@ -2,6 +2,34 @@
 
 ## 2026-10-16
 
+* **Update**: a change that passes its checks no longer needs a CodeRabbit
+  review to go up, at the owner's word ([run](/workflows/run.md),
+  [publish](/workflows/publish.md)).
+  - A repo config's `coderabbit_off` turns the CLI review off, set by
+    `agy-orchestrator repo coderabbit NAME on|off` and the setup page's
+    switch, through one function ([repoconfig](/modules/repoconfig.md),
+    [page](/modules/page.md)).
+  - With the review on, one that fails to run or to finish, as with the CLI
+    missing, signed out, crashed, timed out, rate-limited past its waits or
+    skipping files, no longer fails the run. The change is `unreviewed`, a
+    new outcome, with the patch the checks passed; `agy-worker run` exits
+    `3` for it ([task](/modules/task.md)).
+  - An unreviewed change goes up as a draft for the owner. Its body says no
+    review covers it, and why; it is labeled `needs-human`, assigned to
+    them, asks no one else, and the orchestrator notifies them. The
+    publisher records that the pull request holds it, and from then on
+    neither the resolver nor a handoff makes it ready
+    ([resolve](/workflows/resolve.md)). Unless CodeRabbit is off, it is
+    still asked about each head.
+  - What protects something still stops: a credential, a protected path, a
+    symlink, a moved HEAD, a tree that moved during the review, and a review
+    that ran and still blocks once the rounds or reviews run out.
+  - `doctor` checks the CLI only where a repo has the review on, and then
+    that it is signed in, reading the auth status's `authenticated` field
+    alone ([doctor](/modules/doctor.md), [coderabbit](/modules/coderabbit.md)).
+  - *Why:* a review that failed used to fail the run, and each retry
+    repeated all the agent's work, so a Mac without CodeRabbit, or a
+    company that doesn't use it, could open no pull request at all.
 * **Correction**: two lint rules were stricter than Google's guide, as the
   CodeRabbit CLI review found ([Lint rules](/tooling/lint-rules.md)).
   - Import grouping takes generated Protocol Buffer packages in a group of

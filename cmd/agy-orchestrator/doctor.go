@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/gitx"
@@ -91,7 +92,7 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	add := func(r ...doctor.Result) { rs = append(rs, r...) }
 	add(doctor.Program("git", "install git, such as with xcode-select --install", false))
 	add(doctor.Program("agy", "install Antigravity's CLI, then sign in to it", false))
-	add(doctor.Program("coderabbit", "install the CodeRabbit CLI, then sign in to it", false))
+	add(e.codeRabbitChecks(ctx)...)
 	if runtime.GOOS == "darwin" {
 		add(doctor.Program("terminal-notifier", "brew install terminal-notifier, so a click on a notice opens its pull request", true))
 		if home, err := os.UserHomeDir(); err == nil {
@@ -195,6 +196,40 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 		}
 	}
 	return rs
+}
+
+// codeRabbitChecks check the CodeRabbit CLI, on the path and signed in,
+// wherever a repo config has its review on, as each does unless turned off.
+// A review that can't run leaves the change a draft for the owner, so a CLI
+// missing or signed out fails here, where it shows, rather than at each run.
+func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
+	const name, fix = "coderabbit", "install the CodeRabbit CLI, then sign in to it with coderabbit auth login"
+	if names, err := e.repoConfigNames(); err == nil && len(names) > 0 && !slices.ContainsFunc(names, e.reviewedByCodeRabbit) {
+		return []doctor.Result{{Name: name, Status: doctor.OK, Detail: "off for every repo config: their changes go up as drafts for you"}}
+	}
+	found := doctor.Program(name, fix, false)
+	if found.Status != doctor.OK {
+		return []doctor.Result{found}
+	}
+	ask, cancel := context.WithTimeout(ctx, doctorWait)
+	defer cancel()
+	const signIn = "coderabbit sign-in"
+	in, err := (coderabbit.Runner{Bin: name, Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"}}).SignedIn(ask)
+	switch {
+	case err != nil:
+		return []doctor.Result{found, {Name: signIn, Status: doctor.Fail, Detail: err.Error(), Fix: "coderabbit auth login"}}
+	case !in:
+		return []doctor.Result{found, {Name: signIn, Status: doctor.Fail, Fix: "coderabbit auth login",
+			Detail: "the CLI isn't signed in, so its reviews fail, and each change goes up as a draft for you"}}
+	}
+	return []doctor.Result{found, {Name: signIn, Status: doctor.OK, Detail: "signed in"}}
+}
+
+// reviewedByCodeRabbit reports whether the repo config name has the
+// CodeRabbit review on: one that can't be read may, so it counts as on.
+func (e *env) reviewedByCodeRabbit(name string) bool {
+	cfg, err := repoconfig.Load(e.configDir, name)
+	return err != nil || !cfg.CodeRabbitOff
 }
 
 // loginCheck checks the owner's login: there, theirs, and taken by GitHub

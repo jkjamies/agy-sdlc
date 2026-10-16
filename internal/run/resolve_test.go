@@ -81,6 +81,20 @@ func TestResolveRefusesAMovedBranch(t *testing.T) {
 	}
 }
 
+func TestAnUnreviewedFixRoundStillAnswersItsThreads(t *testing.T) {
+	agent := &fakeAgent{t: t, steps: []step{{
+		edit: write("site.txt", "hello\n"), outcome: "done",
+		threads: `[{"id":"T1","verdict":"fixed","note":"said hello"},{"id":"T2","verdict":"invalid","note":"renaming breaks links"}]`,
+	}}}
+	res, _ := executeOff(t, newResolveTask(t), agent, &fakeReviewer{})
+	if res.Outcome != task.Unreviewed || res.Patch == "" || len(res.Threads) != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.Threads[0].Verdict != task.VerdictFixed || res.Threads[1].Verdict != task.VerdictInvalid {
+		t.Fatalf("threads = %+v; the fix and the agent's answers go up for the owner", res.Threads)
+	}
+}
+
 func TestResolveFixRoundsAskForEveryThread(t *testing.T) {
 	agent := &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "hello\n"), outcome: "done", threads: `[{"id":"T1","verdict":"fixed","note":""}]`},

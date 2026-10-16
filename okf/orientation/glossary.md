@@ -24,7 +24,8 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
 | **Instruction files** | The repo's own agent instructions, such as `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` |
 | **Work root** | `~/.agy-sdlc/work`, which holds checkouts and is the only place `agy` may write |
 | **State root** | `~/.agy-sdlc/state`, which holds git directories, outputs, task files and locks, out of the agent's reach |
-| **Outcome** | The worker's verdict: `ready_for_pr`, `needs_human` or `failed` |
+| **Outcome** | The worker's verdict: `ready_for_pr`, `unreviewed`, `needs_human` or `failed` |
+| **Unreviewed** | A change that passed every check with no CodeRabbit review to cover it, as the repo config turned it off or it failed to run or to finish. It goes up as a draft for the owner, which only they make ready |
 | **Owner** | The person the framework works for. Their threads count, they are asked to review, and their new review restarts the round count |
 | **Review bots** | Bot reviewers whose threads count too, such as CodeRabbit |
 | **Last word** | Whether the agent answered a thread last. A thread counts until it has, and after that only the owner's follow-up reopens it |

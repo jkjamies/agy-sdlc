@@ -19,6 +19,7 @@ type setupFake struct {
 	jira     []JiraForm
 	saved    []bool
 	tickets  []string
+	reviews  []string // repo+ or repo-, CodeRabbit turned on or off
 	notified int
 	added    []string
 	apps     []AppForm
@@ -44,6 +45,10 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 		},
 		Tickets: func(repo string, on bool) (string, error) {
 			s.tickets = append(s.tickets, repo+map[bool]string{true: "+", false: "-"}[on])
+			return "done", s.err
+		},
+		CodeRabbit: func(repo string, on bool) (string, error) {
+			s.reviews = append(s.reviews, repo+map[bool]string{true: "+", false: "-"}[on])
 			return "done", s.err
 		},
 		Installed: func(context.Context) ([]Installed, error) { return s.repos, s.err },
@@ -362,6 +367,43 @@ func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
 		if w := f.get(t, key+"setup/"+path); path != "edit" && w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("GET setup/%s = %d", path, w.Code)
 		}
+	}
+}
+
+func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{state: SetupState{Repos: []RepoState{{Name: "kodalitywasm"}, {Name: "gone", Problem: "no repo config"}}}}
+	f.withSetup(s, false)
+	key := "/" + testKey + "/"
+	body := f.get(t, key+"setup").Body.String()
+	for _, want := range []string{"CodeRabbit reviews its changes", "Turn CodeRabbit off", `action="/` + testKey + `/setup/coderabbit"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("setup, CodeRabbit on, lacks %q", want)
+		}
+	}
+	// A repo whose config can't be read has nothing to switch.
+	if n := strings.Count(body, "setup/coderabbit"); n != 1 {
+		t.Errorf("setup offers CodeRabbit's switch %d times; once, for the repo with a config", n)
+	}
+	s.state.Repos[0].CodeRabbitOff = true
+	body = f.get(t, key+"setup").Body.String()
+	for _, want := range []string{"CodeRabbit off: its changes go up as drafts for you", "Turn CodeRabbit on", `class="state warn"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("setup, CodeRabbit off, lacks %q", want)
+		}
+	}
+	for i, on := range []string{"0", "1"} {
+		want := "kodalitywasm" + map[string]string{"0": "-", "1": "+"}[on]
+		if w := f.post(t, key+"setup/coderabbit", url.Values{"repo": {"kodalitywasm"}, "on": {on}}, nil); w.Code != http.StatusSeeOther || len(s.reviews) != i+1 || s.reviews[i] != want {
+			t.Errorf("POST coderabbit %s = %d, %v", on, w.Code, s.reviews)
+		}
+	}
+	if w := f.get(t, key+"setup/coderabbit"); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET setup/coderabbit = %d", w.Code)
+	}
+	s.err = errors.New("there is no repo config nope")
+	if w := f.post(t, key+"setup/coderabbit", url.Values{"repo": {"nope"}, "on": {"0"}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no repo config nope") {
+		t.Errorf("a refused switch = %d:\n%s", w.Code, w.Body)
 	}
 }
 

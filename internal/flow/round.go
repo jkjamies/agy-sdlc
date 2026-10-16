@@ -102,8 +102,12 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
 	}
-	// CodeRabbit doesn't review a draft unless asked.
-	policy.AskReview = policy.ReviewBot != ""
+	// CodeRabbit doesn't review a draft unless asked, and with the review
+	// off, the agent never asks it to.
+	policy.AskReview = policy.ReviewBot != "" && !cfg.CodeRabbitOff
+	// A pull request that holds a change no CodeRabbit review covers stays
+	// a draft until the owner makes it ready.
+	policy.Held = rec.Unreviewed
 	// Each write takes the login's token afresh, renewed if it's due.
 	writer := func() (githubapp.Client, error) {
 		c, _, err := s.Client(ctx)
@@ -119,7 +123,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		if err != nil {
 			return p, acting(err)
 		}
-		if err := publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil)); err != nil {
+		if err := publish.Escalate(ctx, w, owner, repo, number, ac.CapLabel, ac.Owner, publish.Handoff(why, nil), rec.Unreviewed); err != nil {
 			return p, acting(err)
 		}
 		if err := setHandoff(recPath, ""); err != nil {
@@ -248,15 +252,19 @@ func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr res
 }
 
 // prRecord is the publisher's own state for one pull request: when the
-// resolver first saw its head and asked CodeRabbit to review it, and a
-// handoff it started and hasn't finished. A draft's wait for CodeRabbit
-// counts from that first sight: no date on a commit says when it was
-// pushed, and whoever made the commit set its dates.
+// resolver first saw its head and asked CodeRabbit to review it, a handoff
+// it started and hasn't finished, and whether it holds a change no
+// CodeRabbit review covers. A draft's wait for CodeRabbit counts from that
+// first sight: no date on a commit says when it was pushed, and whoever made
+// the commit set its dates.
 type prRecord struct {
 	HeadSHA string    `json:"head_sha"`
 	At      time.Time `json:"at"`
 	AskedAt time.Time `json:"asked_at,omitzero"`
 	Handoff string    `json:"handoff,omitempty"`
+	// Unreviewed is set once the publisher has pushed a change no
+	// CodeRabbit review covers, for good: the pull request holds it.
+	Unreviewed bool `json:"unreviewed,omitempty"`
 }
 
 func readPRRecord(path string) (prRecord, error) {
@@ -308,6 +316,24 @@ func setAsked(path string, now time.Time) error {
 	}
 	r.AskedAt = now
 	return writePRRecord(path, r)
+}
+
+// setUnreviewed records that the pull request holds a change no
+// CodeRabbit review covers.
+func setUnreviewed(path string) error {
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
+	}
+	r.Unreviewed = true
+	return writePRRecord(path, r)
+}
+
+// held reports whether a pull request holds a change no CodeRabbit review
+// covers, which keeps a draft one for the owner.
+func (d Dirs) held(repo string, number int) (bool, error) {
+	r, err := readPRRecord(d.pr(repo, number))
+	return r.Unreviewed, err
 }
 
 // pendingHandoff is why a handoff that started hasn't finished, or "".

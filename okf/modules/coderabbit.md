@@ -32,6 +32,12 @@ have tests of their own: the test binary stands in for the CLI, records the
 arguments, environment and directory it was started with, and answers as
 each test tells it.
 
+`SignedIn` asks the CLI whether it is signed in, with `coderabbit auth
+status --agent`, in the same scrubbed environment, for `doctor`. It reads
+the status's `authenticated` field and nothing else: the rest names the
+account. A status that says, signed out with a non-zero exit among them,
+is the answer; one that doesn't, or a CLI that can't start, is an error.
+
 ## The stream
 
 Agent mode prints one JSON event per line. `review_context` and `heartbeat`
