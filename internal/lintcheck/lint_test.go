@@ -11,16 +11,44 @@ import (
 	"testing"
 )
 
+// fset holds the positions of every file sources parses.
+var fset = token.NewFileSet()
+
+// where is a node's place, as its file's path from the module's root and
+// its line.
+func where(n ast.Node) string {
+	p := fset.Position(n.Pos())
+	if root, err := filepath.Abs(filepath.Join("..", "..")); err == nil {
+		if rel, err := filepath.Rel(root, p.Filename); err == nil {
+			return rel + ":" + strconv.Itoa(p.Line)
+		}
+	}
+	return p.String()
+}
+
 // sources are the module's Go files, but tests, by their paths from its
 // root, parsed.
-func sources(t *testing.T) map[string]*ast.File {
+func sources(t *testing.T) map[string]*ast.File { return parsed(t, false) }
+
+// tests are the module's test files, by their paths from its root, parsed.
+func tests(t *testing.T) map[string]*ast.File { return parsed(t, true) }
+
+// everything is the module's Go files, tests too.
+func everything(t *testing.T) map[string]*ast.File {
+	all := sources(t)
+	for path, f := range tests(t) {
+		all[path] = f
+	}
+	return all
+}
+
+func parsed(t *testing.T, tests bool) map[string]*ast.File {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	files := map[string]*ast.File{}
-	fset := token.NewFileSet()
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -31,10 +59,10 @@ func sources(t *testing.T) map[string]*ast.File {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") != tests {
 			return nil
 		}
-		f, err := parser.ParseFile(fset, path, nil, 0)
+		f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
 			return err
 		}
@@ -46,7 +74,11 @@ func sources(t *testing.T) map[string]*ast.File {
 		t.Fatal(err)
 	}
 	// This package's own file is among them only when the walk was the module's.
-	if self := filepath.Join("internal", "lintcheck", "doc.go"); files[self] == nil {
+	self := filepath.Join("internal", "lintcheck", "doc.go")
+	if tests {
+		self = filepath.Join("internal", "lintcheck", "lint_test.go")
+	}
+	if files[self] == nil {
 		t.Fatalf("the walk of %s found no %s: it didn't walk the module", root, self)
 	}
 	return files

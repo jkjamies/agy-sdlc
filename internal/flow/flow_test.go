@@ -307,9 +307,9 @@ func TestCountFailure(t *testing.T) {
 	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "a.json"), filepath.Join(dir, "out")
-	fail := func(min int) {
+	fail := func(minute int) {
 		writeResult(t, out, task.Result{TaskID: tk.ID, Outcome: task.Failed, Reason: "agy denied command",
-			FinishedAt: time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC)})
+			FinishedAt: time.Date(2026, 10, 13, 12, minute, 0, 0, time.UTC)})
 	}
 	if a, err := countFailure(path, out, tk); err != nil || a.Failures != 0 {
 		t.Fatalf("no result yet: %+v, %v", a, err)
@@ -446,8 +446,8 @@ func TestTheOwnersReviewRestartsAFailingRound(t *testing.T) {
 	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "a.json"), filepath.Join(dir, "out")
-	for min := 1; min <= 3; min++ {
-		writeResult(t, out, task.Result{TaskID: tk.ID, Outcome: task.Failed, FinishedAt: time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC)})
+	for minute := 1; minute <= 3; minute++ {
+		writeResult(t, out, task.Result{TaskID: tk.ID, Outcome: task.Failed, FinishedAt: time.Date(2026, 10, 13, 12, minute, 0, 0, time.UTC)})
 		countFailure(path, out, tk)
 	}
 	a, _ := countFailure(path, out, tk)

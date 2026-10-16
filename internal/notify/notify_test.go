@@ -114,11 +114,9 @@ func TestAFailedNotifierFallsBackToOsascript(t *testing.T) {
 func TestTheFallbackGetsItsOwnTime(t *testing.T) {
 	// terminal-notifier's first run waits for the owner's permission, and
 	// can use all its time.
-	saved := timeout
-	timeout = 50 * time.Millisecond
-	t.Cleanup(func() { timeout = saved })
 	var fallback error
 	m := &Mac{
+		Timeout: 50 * time.Millisecond,
 		Run: func(ctx context.Context, argv []string, _ string) error {
 			if argv[0] != "osascript" {
 				<-ctx.Done()

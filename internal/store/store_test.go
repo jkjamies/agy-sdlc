@@ -11,7 +11,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
-func at(min int) time.Time { return time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC) }
+func at(minute int) time.Time { return time.Date(2026, 10, 13, 12, minute, 0, 0, time.UTC) }
 
 func TestRecordsRoundTripAndKeepTheirHistory(t *testing.T) {
 	d := Dir{Root: t.TempDir()}

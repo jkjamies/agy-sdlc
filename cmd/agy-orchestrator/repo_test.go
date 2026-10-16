@@ -139,7 +139,7 @@ func TestRepoAddWritesAConfigFromWhatGitHubSays(t *testing.T) {
 	}{
 		"one a config names":         {[]string{"add", "jkjamies/Other"}, "names jkjamies/Other already"},
 		"a name a config has":        {[]string{"add", "org-b/Unknown", "--name", "other", "--check", "t=true"}, "named other already"},
-		"one GitHub doesn't show":    {[]string{"add", "org-b/Hidden"}, "is the App installed on it?"},
+		"one GitHub doesn't show":    {[]string{"add", "org-b/Hidden"}, "so check the App is installed on it"},
 		"no OWNER/REPO":              {[]string{"add", "Unknown"}, "isn't a repository"},
 		"a path for a repository":    {[]string{"add", "org-b/../x"}, "isn't a repository"},
 		"no checks it can tell":      {[]string{"add", "org-b/Unknown"}, "--check NAME=COMMAND"},

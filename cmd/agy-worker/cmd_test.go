@@ -113,13 +113,13 @@ func TestAWorkerOfItsOwnRefusesRepoConfigsItCouldChange(t *testing.T) {
 	args := []string{"--app", filepath.Join(home, "github-app.json"), "--config", configs, "--task", "unused.json"}
 	// The guard names the folder as it resolves: on a Mac the temporary
 	// folder is under /var, a link to /private/var.
-	real, err := filepath.EvalSymlinks(configs)
+	realConfigs, err := filepath.EvalSymlinks(configs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Code a check runs, as this user, could rewrite them for every later
 	// task.
-	if code, err := runCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "this user owns "+real) {
+	if code, err := runCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "this user owns "+realConfigs) {
 		t.Fatalf("runCmd() with configs it owns = %d, %v", code, err)
 	}
 	// Read-only isn't enough: it owns them, so it could make them writable
@@ -131,7 +131,7 @@ func TestAWorkerOfItsOwnRefusesRepoConfigsItCouldChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(configs, 0o700) })
-	if code, err := runCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "this user owns "+real) {
+	if code, err := runCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "this user owns "+realConfigs) {
 		t.Fatalf("runCmd() with read-only configs it owns = %d, %v", code, err)
 	}
 	// Folders another user owns and this one can't write are taken, as far
@@ -156,11 +156,11 @@ func TestAWorkerOfItsOwnRefusesRepoConfigsItCouldChange(t *testing.T) {
 // GitHub's runners, /usr/share is the runner's own to write.
 func closedFolder() string {
 	for _, dir := range []string{"/usr/share", "/usr/lib", "/usr/bin", "/bin", "/sbin", "/etc"} {
-		real, err := filepath.EvalSymlinks(dir)
+		realDir, err := filepath.EvalSymlinks(dir)
 		if err != nil {
 			continue
 		}
-		if judgeConfigs(real, nil, os.Getuid(), lookPath) == nil {
+		if judgeConfigs(realDir, nil, os.Getuid(), lookPath) == nil {
 			return dir
 		}
 	}
@@ -175,7 +175,7 @@ func TestTheConfigsAreReadThroughTheFolderJudged(t *testing.T) {
 	if closed == "" {
 		t.Skip("no system folder here is closed to this user")
 	}
-	real, err := filepath.EvalSymlinks(closed)
+	realClosed, err := filepath.EvalSymlinks(closed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,8 +190,8 @@ func TestTheConfigsAreReadThroughTheFolderJudged(t *testing.T) {
 	if err := e.configGuard(false); err != nil {
 		t.Fatalf("configGuard() = %v", err)
 	}
-	if e.configDir != real {
-		t.Fatalf("configDir = %s after the guard; want the folder it judged, %s", e.configDir, real)
+	if e.configDir != realClosed {
+		t.Fatalf("configDir = %s after the guard; want the folder it judged, %s", e.configDir, realClosed)
 	}
 }
 

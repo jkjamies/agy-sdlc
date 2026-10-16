@@ -134,26 +134,26 @@ func Parse(raw []byte) Result {
 // Incomplete explains why the review cannot be trusted, or returns "". It
 // fails closed: anything the parser had to drop could have been a blocking
 // finding, so the review doesn't count.
-func (res Result) Incomplete() string {
+func (r Result) Incomplete() string {
 	switch {
-	case res.ScanErr != nil:
-		return "review stream unreadable: " + res.ScanErr.Error()
-	case res.BadLines > 0 || res.BadFindings > 0:
-		return fmt.Sprintf("review stream had %d unreadable lines and %d unreadable findings", res.BadLines, res.BadFindings)
-	case len(res.Errors) > 0:
-		return "review reported an error: " + truncate(res.Errors[0], 300)
-	case res.Complete == nil:
-		return fmt.Sprintf("review ended without a complete event (exit %d)", res.ExitCode)
-	case res.ExitCode != 0:
-		return fmt.Sprintf("coderabbit exited %d", res.ExitCode)
-	case res.Complete.Status != "review_completed":
-		return fmt.Sprintf("review status %q: %s", res.Complete.Status, res.Complete.Message)
-	case res.Complete.Outcome == "failed":
+	case r.ScanErr != nil:
+		return "review stream unreadable: " + r.ScanErr.Error()
+	case r.BadLines > 0 || r.BadFindings > 0:
+		return fmt.Sprintf("review stream had %d unreadable lines and %d unreadable findings", r.BadLines, r.BadFindings)
+	case len(r.Errors) > 0:
+		return "review reported an error: " + truncate(r.Errors[0], 300)
+	case r.Complete == nil:
+		return fmt.Sprintf("review ended without a complete event (exit %d)", r.ExitCode)
+	case r.ExitCode != 0:
+		return fmt.Sprintf("coderabbit exited %d", r.ExitCode)
+	case r.Complete.Status != "review_completed":
+		return fmt.Sprintf("review status %q: %s", r.Complete.Status, r.Complete.Message)
+	case r.Complete.Outcome == "failed":
 		return "review outcome failed"
-	case res.Complete.UnreviewedFileCount > 0:
-		return fmt.Sprintf("%d files were not reviewed", res.Complete.UnreviewedFileCount)
-	case res.Complete.Findings != len(res.Findings):
-		return fmt.Sprintf("the review reported %d findings but %d arrived", res.Complete.Findings, len(res.Findings))
+	case r.Complete.UnreviewedFileCount > 0:
+		return fmt.Sprintf("%d files were not reviewed", r.Complete.UnreviewedFileCount)
+	case r.Complete.Findings != len(r.Findings):
+		return fmt.Sprintf("the review reported %d findings but %d arrived", r.Complete.Findings, len(r.Findings))
 	}
 	return ""
 }
@@ -163,8 +163,8 @@ func (res Result) Incomplete() string {
 // an error event that says so in its own fields counts: errorType
 // rate_limit, marked recoverable, with a wait it states. A refused review
 // isn't one CodeRabbit counted.
-func (res Result) RateLimited() (time.Duration, bool) {
-	for _, raw := range res.Errors {
+func (r Result) RateLimited() (time.Duration, bool) {
+	for _, raw := range r.Errors {
 		var e struct {
 			ErrorType   string `json:"errorType"`
 			Recoverable bool   `json:"recoverable"`
@@ -215,9 +215,9 @@ var knownSeverities = map[string]bool{"critical": true, "major": true, "minor": 
 
 // Blocking returns the findings whose severity blocks the change. A severity
 // CodeRabbit doesn't document blocks too, so a renamed level can't slip by.
-func (res Result) Blocking(blocks func(severity string) bool) []Finding {
+func (r Result) Blocking(blocks func(severity string) bool) []Finding {
 	var out []Finding
-	for _, f := range res.Findings {
+	for _, f := range r.Findings {
 		sev := normalize(f.Severity)
 		if blocks(sev) || !knownSeverities[sev] {
 			out = append(out, f)
@@ -227,9 +227,9 @@ func (res Result) Blocking(blocks func(severity string) bool) []Finding {
 }
 
 // BySeverity counts findings per severity.
-func (res Result) BySeverity() map[string]int {
+func (r Result) BySeverity() map[string]int {
 	m := map[string]int{}
-	for _, f := range res.Findings {
+	for _, f := range r.Findings {
 		m[normalize(f.Severity)]++
 	}
 	return m

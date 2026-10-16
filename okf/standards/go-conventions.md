@@ -1,12 +1,12 @@
 ---
 type: Standard
 title: Go conventions
-description: How the code is written and checked, from the standard-library-only rule and the gate to processes, files, errors and tests.
+description: How the code is written and checked, from the standard-library-only rule, Google's Go Style Guide and the gate to processes, files, errors and tests.
 tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:33:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T03:51:00Z }
 ---
 
 # Go conventions
@@ -32,6 +32,24 @@ and every dependency is attack surface and review cost. ADK earns its place
 because the orchestrator is an ADK orchestrator by design. For the same
 reason repo configs and tasks are JSON rather than YAML, and the bundle's
 tests read frontmatter without a YAML library.
+
+## Google's Go Style Guide
+
+The code follows [Google's Go Style Guide](https://google.github.io/styleguide/go/):
+its [Style Decisions](https://google.github.io/styleguide/go/decisions) and
+its [Best Practices](https://google.github.io/styleguide/go/best-practices).
+The [lint rules](/tooling/lint-rules.md) hold what a parser can of it, each
+naming the section it holds, and review holds the rest. Where this standard
+and the guide differ, this standard wins, and says why:
+
+- **Flags use hyphens,** as `--shared-user` does, where the guide prefers
+  underscores: they're typed beside git's, gh's and agy's.
+- **It is stricter in four places:** no name hides a builtin; a receiver is
+  one or two letters; there is no `math/rand` at all; and error values are
+  named `ErrXxx` or `errXxx`.
+
+*Why:* the owner chose a published guide, which settles style without
+debate, and which an agent writes to as readily as a person.
 
 ## The gate
 
@@ -79,7 +97,9 @@ in a checkout with its default configuration.
 
 ## Errors
 
-- Wrap errors with what was being done: `fmt.Errorf("push %s: %w", ...)`.
+- Wrap errors with what was being done, the wrapped error last:
+  `fmt.Errorf("push %s: %w", ...)`. A sentinel error, a category, may come
+  first instead: `fmt.Errorf("%w: %s", ErrNoBranch, ...)`.
 - Fail closed. An incomplete review counts as no review, an unknown severity
   blocks, a stream the parser had to skip lines of can't be trusted, and a
   missing check is a refusal rather than a pass.

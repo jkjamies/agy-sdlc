@@ -126,15 +126,15 @@ func TestInitRefusesAWorkRootFromWhichAgyReachesWhatTheOrchestratorTrusts(t *tes
 	}
 	_, e := newFlags("init")
 	e.configDir = "../../config/repos"
-	real, err := filepath.EvalSymlinks(home)
+	realHome, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w, err := resolved("agy-work")
-	if err != nil || w != filepath.Join(real, "agy-work") {
+	if err != nil || w != filepath.Join(realHome, "agy-work") {
 		t.Fatalf("resolved(agy-work) = %s, %v", w, err)
 	}
-	if rules, _ := agyRules(e, w); rules[0] != "write_file("+filepath.Join(real, "agy-work")+"/)" {
+	if rules, _ := agyRules(e, w); rules[0] != "write_file("+filepath.Join(realHome, "agy-work")+"/)" {
 		t.Fatalf("rules = %q", rules)
 	}
 }
@@ -260,9 +260,10 @@ func TestDoctorSaysWhatIsMissingAndHowToFixIt(t *testing.T) {
 			t.Errorf("%s = %+v; want %s, and a fix for a fail", name, got, want)
 		}
 	}
-	if !slices.ContainsFunc(results, func(r doctor.Result) bool {
+	reached := slices.ContainsFunc(results, func(r doctor.Result) bool {
 		return r.Name == "repo demo" && r.Status == doctor.OK && strings.HasSuffix(r.Detail, "has main")
-	}) {
+	})
+	if !reached {
 		t.Errorf("results = %+v; want repo demo reached", results)
 	}
 	if !doctor.Failed(results) {
@@ -315,14 +316,15 @@ func TestDoctorFailsAWorkRootServeWouldRefuseAndStillReadsAgysSettings(t *testin
 	results := e.doctor(t.Context(), root, settings)
 	// The work root is named resolved, as it was compared: on a Mac the
 	// temporary folder is under /var, a link to /private/var.
-	real, err := filepath.EvalSymlinks(home)
+	realHome, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []struct{ name, says string }{{"work root", "--work " + filepath.Join(real, ".agy-sdlc")}, {"orchestrator config", ""}, {"agy permissions", "more than the checks"}} {
-		if !slices.ContainsFunc(results, func(r doctor.Result) bool {
+	for _, want := range []struct{ name, says string }{{"work root", "--work " + filepath.Join(realHome, ".agy-sdlc")}, {"orchestrator config", ""}, {"agy permissions", "more than the checks"}} {
+		failed := slices.ContainsFunc(results, func(r doctor.Result) bool {
 			return r.Name == want.name && r.Status == doctor.Fail && strings.Contains(r.Detail, want.says)
-		}) {
+		})
+		if !failed {
 			t.Errorf("results = %+v; want %s to fail, saying %q", results, want.name, want.says)
 		}
 	}
@@ -350,8 +352,8 @@ func TestDoctorTakesTheLoginAsGitHubTakesIt(t *testing.T) {
 	}
 	// Due: the token has expired, and the login ends in three days.
 	store := githubauth.Store{Path: filepath.Join(dir, "secrets", "github-user.json")}
-	if err := store.Save(githubauth.Tokens{Login: "jkjamies", Access: "ghu_old", AccessExpires: time.Now().Add(-time.Hour),
-		Refresh: "ghr_old", RefreshExpires: time.Now().Add(72 * time.Hour)}); err != nil {
+	old := githubauth.Tokens{Login: "jkjamies", Access: "ghu_old", AccessExpires: time.Now().Add(-time.Hour), Refresh: "ghr_old", RefreshExpires: time.Now().Add(72 * time.Hour)}
+	if err := store.Save(old); err != nil {
 		t.Fatal(err)
 	}
 	_, e := newFlags("doctor")

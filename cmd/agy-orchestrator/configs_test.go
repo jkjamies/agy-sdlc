@@ -77,16 +77,24 @@ func TestAppSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 func TestRepoSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	path := filepath.Join(e.configDir, "other.json")
-	if code, err := repoCmd(append([]string{"set", "other", "--base", "trunk", "--check", "test=go test -race ./...", "--check", "vet=go vet ./...",
-		"--setup", "go mod download", "--sandbox-checks=false", "--model", "gemini-pro"}, cliFlags(e)...)); code != 0 || err != nil {
+	set := []string{
+		"set", "other",
+		"--base", "trunk",
+		"--check", "test=go test -race ./...",
+		"--check", "vet=go vet ./...",
+		"--setup", "go mod download",
+		"--sandbox-checks=false",
+		"--model", "gemini-pro",
+	}
+	if code, err := repoCmd(append(set, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("repo set = %d, %v", code, err)
 	}
 	cfg, err := repoconfig.Load(e.configDir, "other")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.BaseBranch != "trunk" || len(cfg.Checks) != 2 || strings.Join(cfg.Checks[0].Command, " ") != "go test -race ./..." ||
-		len(cfg.Setup) != 1 || cfg.SandboxChecks || cfg.Model != "gemini-pro" || len(cfg.Reviewers) != 1 || cfg.CloneURL != "git@github.com:jkjamies/Other.git" {
+	checks := len(cfg.Checks) == 2 && strings.Join(cfg.Checks[0].Command, " ") == "go test -race ./..." && len(cfg.Setup) == 1 && !cfg.SandboxChecks
+	if cfg.BaseBranch != "trunk" || !checks || cfg.Model != "gemini-pro" || len(cfg.Reviewers) != 1 || cfg.CloneURL != "git@github.com:jkjamies/Other.git" {
 		t.Fatalf("after repo set, the config = %+v", cfg)
 	}
 	b, _ := os.ReadFile(path)
@@ -244,8 +252,11 @@ func TestJiraSetAndTestOnTheCLI(t *testing.T) {
 	if code, err := jiraCmd(append([]string{"set", "--project", "KW=other"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("jira set of one project = %d, %v", code, err)
 	}
-	if c, _ := loadConfig(e.orchPath); c.Jira.BaseURL != jira.URL || len(c.Jira.Projects) != 2 || c.Jira.Projects["KW"].Repos[0] != "other" ||
-		c.Jira.Projects["OT"].Components["Backend"] != "other" {
+	c, _ = loadConfig(e.orchPath)
+	if c.Jira.BaseURL != jira.URL || len(c.Jira.Projects) != 2 || len(c.Jira.Projects["KW"].Repos) == 0 {
+		t.Fatalf("after jira set --project KW=other, jira = %+v", c.Jira)
+	}
+	if c.Jira.Projects["KW"].Repos[0] != "other" || c.Jira.Projects["OT"].Components["Backend"] != "other" {
 		t.Errorf("after jira set --project KW=other, jira = %+v", c.Jira)
 	}
 	// KEY= stops taking a project.

@@ -152,7 +152,7 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 	// A broken config would fail the job at once, and again each minute.
 	c, err := loadConfig(e.orchPath)
 	if err != nil {
-		return 1, fmt.Errorf("%w; agy-orchestrator doctor says more", err)
+		return 1, fmt.Errorf("a broken orchestrator config, of which agy-orchestrator doctor says more: %w", err)
 	}
 	exe, err := os.Executable()
 	if err == nil {
@@ -320,7 +320,7 @@ func stop(e *env, home string, uid int) (int, error) {
 // pageCmd opens the page in the owner's browser.
 func pageCmd(args []string) (int, error) {
 	fs, e := newFlags("page")
-	print := fs.Bool("print", false, "print the page's link rather than open it; the link opens the page, so keep it to yourself")
+	printLink := fs.Bool("print", false, "print the page's link rather than open it; the link opens the page, so keep it to yourself")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -350,9 +350,9 @@ func pageCmd(args []string) (int, error) {
 		return 1, err
 	}
 	if err := probe(link); err != nil {
-		return 1, fmt.Errorf("%w; agy-orchestrator start runs it again", err)
+		return 1, fmt.Errorf("agy-orchestrator start runs the page again: %w", err)
 	}
-	if *print {
+	if *printLink {
 		fmt.Println(link)
 		return 0, nil
 	}

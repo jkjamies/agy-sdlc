@@ -418,8 +418,11 @@ func adfText(raw json.RawMessage) string {
 	}
 	var b strings.Builder
 	root.write(&b)
-	return strings.TrimSpace(regexp.MustCompile(`\n{3,}`).ReplaceAllString(b.String(), "\n\n"))
+	return strings.TrimSpace(blankLines.ReplaceAllString(b.String(), "\n\n"))
 }
+
+// blankLines are more than one blank line in a row, which adfText makes one.
+var blankLines = regexp.MustCompile(`\n{3,}`)
 
 type adfNode struct {
 	Type    string          `json:"type"`

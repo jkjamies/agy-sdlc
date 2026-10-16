@@ -164,8 +164,9 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 	form.Set("do", "test")
 	form.Set("site", "https://typed.atlassian.net")
 	w = f.post(t, "/"+testKey+"/setup/jira", form, nil)
-	if s.saved[1] || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `value="https://typed.atlassian.net"`) || !strings.Contains(w.Body.String(), `value="`+id+`"`) ||
-		!strings.Contains(w.Body.String(), "Jira answers as Ada.") || strings.Contains(w.Body.String(), "secret") {
+	tested := w.Body.String()
+	kept := strings.Contains(tested, `value="https://typed.atlassian.net"`) && strings.Contains(tested, `value="`+id+`"`)
+	if s.saved[1] || w.Code != http.StatusOK || !kept || !strings.Contains(tested, "Jira answers as Ada.") || strings.Contains(tested, "secret") {
 		t.Errorf("a test = %d, saved %v:\n%s", w.Code, s.saved, w.Body)
 	}
 	// A token pasted into the cloud ID's box by mistake isn't shown back.
@@ -192,8 +193,8 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 		t.Errorf("POST restart = %d, %d:\n%s", w.Code, s.restarts, w.Body)
 	}
 	s.err = errors.New("Jira didn't take them: 401")
-	if w := f.post(t, "/"+testKey+"/setup/jira", form, nil); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "secret") ||
-		!strings.Contains(w.Body.String(), `value="https://typed.atlassian.net"`) {
+	w = f.post(t, "/"+testKey+"/setup/jira", form, nil)
+	if refused := w.Body.String(); w.Code != http.StatusConflict || strings.Contains(refused, "secret") || !strings.Contains(refused, `value="https://typed.atlassian.net"`) {
 		t.Errorf("a refused Jira = %d, keeping what was typed but never the token:\n%s", w.Code, w.Body)
 	}
 	// The guards hold here as everywhere.
@@ -303,8 +304,8 @@ func TestARefusedSetupActionShowsOnSetupItself(t *testing.T) {
 	f.withSetup(s, true)
 	w := f.post(t, "/"+testKey+"/setup/notify", nil, nil)
 	body := w.Body.String()
-	if w.Code != http.StatusConflict || !strings.Contains(body, `class="banner problem"`) || !strings.Contains(body, "terminal-notifier timed out") ||
-		!strings.Contains(body, "Send a test notification") {
+	explained := strings.Contains(body, `class="banner problem"`) && strings.Contains(body, "terminal-notifier timed out")
+	if w.Code != http.StatusConflict || !explained || !strings.Contains(body, "Send a test notification") {
 		t.Errorf("a failed test notification = %d; want setup itself, with the reason in a banner:\n%s", w.Code, body)
 	}
 }
@@ -333,13 +334,14 @@ func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
 	}
 	// The editor shows the file as text, never as markup.
 	edit := f.get(t, key+"setup/edit?kind=repo&name=kodalitywasm")
-	if edit.Code != http.StatusOK || strings.Contains(edit.Body.String(), "<script>x") || !strings.Contains(edit.Body.String(), "&lt;/textarea&gt;&lt;script&gt;") ||
-		!strings.Contains(edit.Body.String(), `name="kind" value="repo"`) {
+	shown := edit.Body.String()
+	escaped := !strings.Contains(shown, "<script>x") && strings.Contains(shown, "&lt;/textarea&gt;&lt;script&gt;")
+	if edit.Code != http.StatusOK || !escaped || !strings.Contains(shown, `name="kind" value="repo"`) {
 		t.Errorf("GET edit = %d:\n%s", edit.Code, edit.Body)
 	}
 	// An edit it takes leads back to setup; one it refuses comes back as typed.
-	if w := f.post(t, key+"setup/edit", url.Values{"kind": {"repo"}, "name": {"kodalitywasm"}, "content": {"{\r\n  \"name\": \"kodalitywasm\"\r\n}\r\n"}}, nil); w.Code != http.StatusSeeOther ||
-		len(s.edits) != 1 || s.edits[0] != "repo kodalitywasm: {\n  \"name\": \"kodalitywasm\"\n}\n" {
+	typed := url.Values{"kind": {"repo"}, "name": {"kodalitywasm"}, "content": {"{\r\n  \"name\": \"kodalitywasm\"\r\n}\r\n"}}
+	if w := f.post(t, key+"setup/edit", typed, nil); w.Code != http.StatusSeeOther || len(s.edits) != 1 || s.edits[0] != "repo kodalitywasm: {\n  \"name\": \"kodalitywasm\"\n}\n" {
 		t.Errorf("POST edit = %d, %q; want the browser's CRLF saved as LF", w.Code, s.edits)
 	}
 	s.err = errors.New("clone_url is required")

@@ -30,7 +30,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	_ "embed"
 	"encoding/base64"
 	"fmt"
 	"html/template"
@@ -46,6 +45,8 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/store"
+
+	_ "embed"
 )
 
 // Page serves the page. Every field but Now must be set.

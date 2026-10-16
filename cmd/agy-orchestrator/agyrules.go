@@ -56,8 +56,8 @@ func agyRulesCmd(args []string) (int, error) {
 // it was beside it, as path.agy-sdlc.bak. It never shows what else the
 // settings hold, which can be a key.
 func addAgyRules(path string, rules []string) (string, error) {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
 	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

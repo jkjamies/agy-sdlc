@@ -253,12 +253,10 @@ func TestWhatACheckPlantsInACopyRunsNothingAndRedirectsNothing(t *testing.T) {
 	}
 }
 
-// meddle has do write to the copy once step is done, as a process that
+// meddle has do write to c's copy once step is done, as a process that
 // outlived its check could: times times, then no more.
-func meddle(t *testing.T, step string, times int, do func(dir string)) {
-	t.Helper()
-	t.Cleanup(func() { between = func(string, string) {} })
-	between = func(s, dir string) {
+func meddle(c *Copies, step string, times int, do func(dir string)) {
+	c.between = func(s, dir string) {
 		if s == step && times > 0 {
 			times--
 			do(dir)
@@ -293,13 +291,13 @@ func TestARunGetsOnlyTheCommitTheRemoteNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCopies(t)
 			// Every time, and the run gets nothing.
-			meddle(t, tc.step, 2, tc.do)
+			meddle(&c, tc.step, 2, tc.do)
 			if err := c.Clone(t.Context(), url, "main", runRepo(t)); err == nil || !strings.Contains(err.Error(), tc.caught) {
 				t.Fatalf("Clone() = %v; want it caught, saying %q", err, tc.caught)
 			}
 			// Once, and the copy made again gives the run the commit the
 			// remote names.
-			meddle(t, tc.step, 1, tc.do)
+			meddle(&c, tc.step, 1, tc.do)
 			r := runRepo(t)
 			if err := c.Clone(t.Context(), url, "main", r); err != nil {
 				t.Fatal(err)

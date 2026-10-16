@@ -193,9 +193,6 @@ func TestAnInterruptedTaskIsLeftClaimedAndStartsOver(t *testing.T) {
 }
 
 func TestAReportOnAClaimPutBackIsRefusedAndServeGoesOn(t *testing.T) {
-	saved := finishWait
-	finishWait = time.Millisecond
-	t.Cleanup(func() { finishWait = saved })
 	q := queue.Dir{Root: t.TempDir()}
 	w := newWorker(t, func(ctx context.Context, tk task.Task, cfg repoconfig.Config) (task.Result, error) {
 		// Another worker's start puts every claim back while this one runs.
@@ -205,7 +202,7 @@ func TestAReportOnAClaimPutBackIsRefusedAndServeGoesOn(t *testing.T) {
 		return ready(ctx, tk, cfg)
 	})
 	var logged []string
-	w.Once, w.Logf = true, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	w.Once, w.FinishWait, w.Logf = true, time.Millisecond, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
 	if err := q.Push(newTask("KW-1")); err != nil {
 		t.Fatal(err)
 	}
@@ -278,21 +275,19 @@ func (f *flakyQueue) Requeue() (int, error) {
 }
 
 func TestAReportIsTriedAgainOnlyWhenItWasLost(t *testing.T) {
-	saved := finishWait
-	finishWait = time.Millisecond
-	t.Cleanup(func() { finishWait = saved })
+	w := Worker{FinishWait: time.Millisecond}
 	lost := errors.New("the orchestrator's socket: connection refused")
 	q := &flakyQueue{fails: 2, err: lost}
-	if err := (Worker{}).finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err != nil || q.calls != 3 {
+	if err := w.finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err != nil || q.calls != 3 {
 		t.Fatalf("finish() = %v after %d calls; a lost report must be tried again", err, q.calls)
 	}
 	q = &flakyQueue{fails: 100, err: lost}
-	if err := (Worker{}).finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err == nil || q.calls != finishTries {
+	if err := w.finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); err == nil || q.calls != finishTries {
 		t.Fatalf("finish() = %v after %d calls; it must give up after %d", err, q.calls, finishTries)
 	}
 	// A refusal is the orchestrator's answer; asking again won't change it.
 	q = &flakyQueue{fails: 100, err: &queue.StatusError{Code: 409, Msg: "not claimed"}}
-	if err := (Worker{}).finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); !queue.Refused(err) || q.calls != 1 {
+	if err := w.finish(context.Background(), q, "c", queue.Done{TaskID: "KW-1"}, ""); !queue.Refused(err) || q.calls != 1 {
 		t.Fatalf("finish() = %v after %d calls; a refusal must not be tried again", err, q.calls)
 	}
 }
@@ -332,9 +327,6 @@ func socketGroup(t *testing.T) string {
 }
 
 func TestAReportOutlastsARealOrchestratorRestart(t *testing.T) {
-	saved := finishWait
-	finishWait = 100 * time.Millisecond
-	t.Cleanup(func() { finishWait = saved })
 	group := socketGroup(t)
 	short, err := os.MkdirTemp("/tmp", "agyw-")
 	if err != nil {
@@ -366,7 +358,7 @@ func TestAReportOutlastsARealOrchestratorRestart(t *testing.T) {
 	srv.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- (Worker{}).finish(context.Background(), remote, claim, queue.Done{TaskID: "KW-1", Outcome: task.Failed, Reason: "x"}, "")
+		done <- (Worker{FinishWait: 100 * time.Millisecond}).finish(context.Background(), remote, claim, queue.Done{TaskID: "KW-1", Outcome: task.Failed, Reason: "x"}, "")
 	}()
 	time.Sleep(250 * time.Millisecond)
 	srv = start() // and comes back
@@ -430,5 +422,14 @@ func TestASandboxedTaskIsDeniedTheSecretsKnownAsItStarts(t *testing.T) {
 	w.MoreSecrets = func() ([]string, error) { return nil, errors.New("unreadable") }
 	if _, err := w.denied("/Users/me"); err == nil {
 		t.Fatal("denied() = nil error, with its secrets unknown")
+	}
+}
+
+func TestAReportWaitsTenSecondsBetweenTriesUnlessTold(t *testing.T) {
+	if got := (Worker{}).finishWait(); got != defaultFinishWait {
+		t.Errorf("Worker{}.finishWait() = %v; want %v", got, defaultFinishWait)
+	}
+	if got := (Worker{FinishWait: time.Second}).finishWait(); got != time.Second {
+		t.Errorf("finishWait() = %v; want the worker's own 1s", got)
 	}
 }

@@ -47,18 +47,37 @@ updates this file.
 | Setup from the CLI or the page | `repo add`, `repo set`, `repo issues`, `app set`, `jira set`, `edit`, `agy-rules --write` and `notify`, each matched on the page, every write checked as the orchestrator loads it | `79a613b` |
 | The page's buttons, again | The page's HTML set `no-referrer` in a `<meta>`, which a browser takes in the header's place; it is gone, and the tests read the policy a browser applies | `e3efba2` |
 | Sources on and off | GitHub's issues under each repo and Jira's tickets in Jira's panel, on and off apart; a source turned off takes no new tickets and serves those it took | `c63a022` |
+| Quality gates | CI's `lint`, `test`, `race` and `build` jobs, all required on `main`; the page's forms in Chrome; a coverage gate whose floors, per system, only rise; layering and lint rules; and tests where coverage was thin | `ef60ab6` |
 
 ## In review
 
-- **Quality gates,** the owner's ask: CI's `lint`, `test`, `race` and `build`
-  jobs; the page in Chrome; a coverage gate whose floors, per system, only
-  rise; layering and lint rules; and tests where coverage was thin: #37.
+- **Google's Go Style Guide,** the owner's ask: the guide as the module's
+  style, 33 of its rules as lint tests that name its sections, and the code
+  changed to pass them: #38.
 
 ## Next
 
-- **A run's token use on the page,** the owner's ask: each round's input,
-  output, thinking and cache reads, as agy reports them, with the model and
-  the ticket's total. The budgets keep counting input and output.
+- **Choosing each ticket's model, and showing it,** the owner's ask. A
+  model fixed in a config is too blunt: the choice should follow the task,
+  and be easy to change. Most specific first:
+  - a person's pick for one ticket, approving or retrying it on another
+    model, on the page or with the CLI;
+  - rules by triage's verdict, such as a stronger model for a high-risk
+    feature and Flash for docs, in the orchestrator config, which a repo
+    config can set for itself;
+  - a default in the orchestrator config, in place of the worker's
+    built-in `gemini-3.8-flash-high`, set on the page or with the CLI from
+    what `agy models` lists.
+
+  Each run records the model it ran on and why it was chosen, with its
+  input, output, thinking and cache-read tokens, and the page shows them
+  beside the CodeRabbit reviews and the ticket's total. agy's JSON names no
+  model, so before each run the worker asks: `agy -p /model --output-format
+  json`, with the run's `--model`, answers with the model that name resolves
+  to and its effort, as `gemini-3.8-flash` resolves to
+  `gemini-3.8-flash-high`, without a turn or quota. agy's own default never
+  decides a run, since the worker always names one. The budgets keep
+  counting input and output.
 - **A Stop button on the page,** so the terminal is needed only to start.
 - **The rest of easy setup:** `start` running the worker too where it is a
   user of its own, once that user exists.

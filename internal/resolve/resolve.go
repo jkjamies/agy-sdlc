@@ -299,8 +299,8 @@ func reviewOf(pr PR, bot string) (reviewState, time.Time) {
 	var summary *Comment
 	for i := range pr.Comments {
 		c := &pr.Comments[i]
-		if byBot(*c, bot) && strings.HasPrefix(strings.TrimSpace(c.Body), summaryMark) &&
-			(summary == nil || c.CreatedAt.Before(summary.CreatedAt)) {
+		earliest := summary == nil || c.CreatedAt.Before(summary.CreatedAt)
+		if byBot(*c, bot) && strings.HasPrefix(strings.TrimSpace(c.Body), summaryMark) && earliest {
 			summary = c
 		}
 	}

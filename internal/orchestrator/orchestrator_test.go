@@ -853,8 +853,8 @@ func TestAResultWithNoTaskMovesNothing(t *testing.T) {
 	e.o.Triager = decline{}
 	e.tick(t)
 	e.want(t, store.Declined) // never dispatched: its task ID is empty
-	if err := os.WriteFile(filepath.Join(e.q.Root, "done", "00000000000000000001-x.json"),
-		[]byte(`{"task_id":"","outcome":"needs_human","reason":"forged"}`), 0o600); err != nil {
+	forged := filepath.Join(e.q.Root, "done", "00000000000000000001-x.json")
+	if err := os.WriteFile(forged, []byte(`{"task_id":"","outcome":"needs_human","reason":"forged"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// The report is rejected, which the pass reports.

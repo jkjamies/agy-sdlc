@@ -269,6 +269,12 @@ func (j *jiraConfig) hint() string {
 	return "check the cloud ID and email, and that the token has the scopes Machine setup lists"
 }
 
+// sameAccount reports whether j reaches Jira as o does: through the same
+// site, email, cloud ID and token.
+func (j *jiraConfig) sameAccount(o *jiraConfig) bool {
+	return strings.EqualFold(j.BaseURL, o.BaseURL) && strings.EqualFold(j.Email, o.Email) && strings.EqualFold(j.CloudID, o.CloudID) && j.TokenFile == o.TokenFile
+}
+
 // jiraSite checks, for a token with scopes, that the cloud ID is the
 // site's own before the token goes to the gateway, asking the site where it
 // answers anyone: a cloud ID copied from another site would send every
@@ -829,7 +835,8 @@ func serveCmd(args []string) (int, error) {
 	if *pageAddr != "" {
 		between = make(chan func() bool, 16)
 		home, _ := os.UserHomeDir()
-		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), base: ctx, notifier: c.notifier()}
+		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), notifier: c.notifier()}
+		context.AfterFunc(ctx, s.Close)
 		// Under launchd, which starts it again, the page can restart it.
 		if os.Getenv("XPC_SERVICE_NAME") == jobLabel {
 			s.restart = func() { end(errRestart) }
@@ -841,11 +848,19 @@ func serveCmd(args []string) (int, error) {
 		defer stopPage()
 		fmt.Fprintln(os.Stderr, "the page is up; agy-orchestrator page opens it")
 	}
-	err = serveLoop(ctx, status.pass(q, o.Tick), interval, c.Webhooks, runTasks, between, func(addr string) {
-		fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
-	}, func(err error) {
-		// One record's trouble doesn't stop the others; it is retried next pass.
-		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
+	err = serveLoop(ctx, loopOptions{
+		tick:     status.pass(q, o.Tick),
+		interval: interval,
+		hooks:    c.Webhooks,
+		runTasks: runTasks,
+		between:  between,
+		listening: func(addr string) {
+			fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
+		},
+		logf: func(err error) {
+			// One record's trouble doesn't stop the others; it is retried next pass.
+			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
+		},
 	})
 	if err != nil {
 		return 1, err
@@ -864,6 +879,24 @@ var errRestart = errors.New("restart")
 // restartCode is serve's exit code for a restart: EX_TEMPFAIL.
 const restartCode = 75
 
+// loopOptions are what serveLoop runs, and how.
+type loopOptions struct {
+	// tick is a pass, run every interval.
+	tick     func(context.Context) error
+	interval time.Duration
+	// hooks, when set, start a pass sooner on a signed event; listening,
+	// if set, hears where they are taken.
+	hooks     *webhooks
+	listening func(addr string)
+	// runTasks, the worker's loop, runs the tasks too, in this process,
+	// when it is set.
+	runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error
+	// between brings the page's actions.
+	between <-chan func() bool
+	// logf hears what a pass fails with; nothing does when it isn't set.
+	logf func(error)
+}
+
 // serveLoop runs passes until ctx is done: every interval, and sooner on a
 // signed event when the config has webhooks.
 //
@@ -876,9 +909,11 @@ const restartCode = 75
 //
 // What between brings, the page's actions, runs between passes, never
 // during one; each says whether a pass should start sooner.
-func serveLoop(ctx context.Context, tick func(context.Context) error, interval time.Duration, w *webhooks,
-	runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error, between <-chan func() bool,
-	listening func(string), logf func(error)) error {
+func serveLoop(ctx context.Context, o loopOptions) error {
+	tick, interval, runTasks, between, logf := o.tick, o.interval, o.runTasks, o.between, o.logf
+	if logf == nil {
+		logf = func(error) {}
+	}
 	trigger := make(chan struct{}, 1)
 	soon := func() {
 		select {
@@ -886,13 +921,15 @@ func serveLoop(ctx context.Context, tick func(context.Context) error, interval t
 		default: // a pass is already due
 		}
 	}
-	if w != nil {
-		addr, stopIntake, err := startIntake(w, soon)
+	if o.hooks != nil {
+		addr, stopIntake, err := startIntake(o.hooks, soon)
 		if err != nil {
 			return err
 		}
 		defer stopIntake()
-		listening(addr)
+		if o.listening != nil {
+			o.listening(addr)
+		}
 	}
 	if runTasks == nil {
 		passes(ctx, tick, interval, eventGap, eventSettle, trigger, between, logf)
@@ -1053,9 +1090,9 @@ func (e *env) serveWorker(path, group string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	for flag, dir := range map[string]string{"--outputs": dirs.Outputs.State, "--queue": e.queueDir} {
+	for name, dir := range map[string]string{"--outputs": dirs.Outputs.State, "--queue": e.queueDir} {
 		if err := private(dir); err != nil {
-			return nil, fmt.Errorf("%s %s: %w, when the worker runs as another user", flag, dir, err)
+			return nil, fmt.Errorf("%s %s, when the worker runs as another user: %w", name, dir, err)
 		}
 	}
 	ln, err := queue.ListenUnix(path, group)
@@ -1330,7 +1367,7 @@ func logoutCmd(args []string) (int, error) {
 	if e.loginPath == "" {
 		var err error
 		if configured, err = app.LoginFile(e.appPath); err != nil {
-			return 1, fmt.Errorf("%w; name the login to forget with --github-login", err)
+			return 1, fmt.Errorf("can't find the login to forget, so name it with --github-login: %w", err)
 		}
 	}
 	if err := (githubauth.Store{Path: e.loginFile(configured)}).Remove(); err != nil {
