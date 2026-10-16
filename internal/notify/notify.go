@@ -67,7 +67,7 @@ type Mac struct {
 	// Find returns terminal-notifier's path; nil looks on the PATH and
 	// where Homebrew puts it.
 	Find func() (string, bool)
-	// Timeout bounds each notifier's try; 0 for defaultTimeout.
+	// Timeout bounds each notifier's try; 0 or less for defaultTimeout.
 	Timeout time.Duration
 }
 
@@ -114,7 +114,7 @@ func (m Mac) Notify(ctx context.Context, n Notice) error {
 // has its time when the first notifier used all of its own.
 func (m Mac) runFor(ctx context.Context, run func(context.Context, []string, string) error, argv []string, stdin string) error {
 	timeout := m.Timeout
-	if timeout == 0 {
+	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

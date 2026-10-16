@@ -374,6 +374,11 @@ func TestANewLoginTakesTheOldOnesPlace(t *testing.T) {
 	if st := s.Login(); st.Status != "failed" {
 		t.Errorf("a login whose serve stopped = %+v", st)
 	}
+	// And none starts after: a page's request still on its way finds serve
+	// stopped.
+	if err := s.StartLogin(context.Background()); !errors.Is(err, errStopping) {
+		t.Errorf("StartLogin() after Close = %v; want it refused", err)
+	}
 }
 
 func TestTheAppsRepositoriesAreMatchedToTheirConfigs(t *testing.T) {
