@@ -35,7 +35,8 @@ func everyPage(t *testing.T) map[string]string {
 				Checks: []string{"test: npm test"}, Tickets: true, Sandboxed: true, Problem: "a <b>problem</b>"}},
 			Notify: true, Restart: true,
 		},
-		repos: []Installed{{FullName: "jkjamies/KodalityWasm", Config: "kodalitywasm"}, {FullName: "jkjamies/agy-sdlc", Starter: `{"name": "agy-sdlc"}`}},
+		repos: []Installed{{FullName: "jkjamies/KodalityWasm", Config: "kodalitywasm"}, {FullName: "jkjamies/agy-sdlc"}},
+		file:  FileView{Title: "kodalitywasm's repo config", Path: "/home/me/.agy-sdlc/repos/kodalitywasm.json", Content: `{"name": "kodalitywasm"}`},
 		checks: []Check{{Status: "ok", Name: "git", Detail: "/usr/bin/git"}, {Status: "warn", Name: "login", Detail: "ends soon", Fix: "log in again"},
 			{Status: "fail", Name: "agy permissions", Detail: "a trusted workspace holds the work root", Fix: "remove it"}},
 	}
@@ -47,6 +48,7 @@ func everyPage(t *testing.T) map[string]string {
 		"setup":  f.get(t, key+"setup").Body.String(),
 		"repos":  f.get(t, key+"setup/repos").Body.String(),
 		"doctor": f.post(t, key+"setup/doctor", nil, nil).Body.String(),
+		"edit":   f.get(t, key+"setup/edit?kind=repo&name=kodalitywasm").Body.String(),
 	}
 	for _, l := range []LoginState{{Status: "waiting", Code: "WDJB-MJHT", URL: "https://github.com/login/device", Expires: now}, {Status: "done", Login: "jkjamies"},
 		{Status: "failed", Problem: "expired"}, {}} {

@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:42:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
 ---
 
 # Running it
@@ -26,7 +26,7 @@ absolute paths it was given, so the job it installs finds them too.
 [Machine setup](/tooling/machine-setup.md) covers what the Mac needs once:
 - **gh,** GitHub's CLI, signed in as someone who can read this repository,
   to install from a release;
-- **agy,** installed and signed in, with the permissions `init` prints;
+- **agy,** installed and signed in, with the rules `agy-rules --write` adds;
 - **the CodeRabbit CLI,** installed and signed in;
 - **git access** to each target repo, over SSH, and each repo's toolchain,
   such as Node 22 for KodalityWasm;
@@ -57,9 +57,10 @@ Or build them from a checkout, with the Go version `go.mod` names:
 
 ```sh
 agy-orchestrator init --client-id CLIENT_ID --owner YOUR_LOGIN
-# add a repo config to ~/.agy-sdlc/repos, then name it:
-agy-orchestrator init --repo kodalitywasm
 agy-orchestrator login
+agy-orchestrator repo add OWNER/REPO       # once per target repo
+agy-orchestrator jira set --site https://yourcompany.atlassian.net --email YOU --project KEY=REPO
+agy-orchestrator agy-rules --write
 agy-orchestrator doctor
 agy-orchestrator start --shared-user
 ```
@@ -70,54 +71,86 @@ without an `@`. A managed user's, on GitHub Enterprise Cloud, ends in an
 underscore and the enterprise's short code, as `octocat_acme` does.
 
 1. **`init`** makes the folders under `~/.agy-sdlc`, mode 700, `repos`
-   among them, and writes the first App config, keeping one already there.
-   It checks every answer before it writes anything, and refuses a work
-   root from which agy could reach what the orchestrator trusts. It ends
-   by printing the rules agy needs in `permissions.allow` of
-   `~/.gemini/antigravity-cli/settings.json`: put exactly those there.
-2. **A repo config** for each target repo goes in `~/.agy-sdlc/repos`, one
-   JSON file named for it ([repoconfig](/modules/repoconfig.md)). A first
-   one needs little more than where the repo is and what its CI runs:
-
-   ```json
-   {
-     "name": "kodalitywasm",
-     "clone_url": "git@github.com:jkjamies/KodalityWasm.git",
-     "base_branch": "main",
-     "setup": [["npm", "ci"]],
-     "checks": [{ "name": "test", "command": ["npm", "test"] }],
-     "blocking_severities": ["critical", "major"]
-   }
-   ```
-
-   A full example, KodalityWasm's, comes with every release as
-   `example-repo.json`: `gh release download --repo jkjamies/agy-sdlc
-   --pattern example-repo.json`. Once the page is up, its **Setup** shows a
-   starter for each
-   repository the App is installed on. Then `init --repo NAME`, once per
-   repo, writes the orchestrator config, naming the repos whose GitHub
-   issues are tickets.
-3. **`login`** shows a code to enter at `github.com/login/device`, and saves
+   among them. It writes the first App config, and an orchestrator config
+   with no ticket sources yet, keeping any already there. It checks every
+   answer before it writes anything, and refuses a work root from which agy
+   could reach what the orchestrator trusts.
+2. **`login`** shows a code to enter at `github.com/login/device`, and saves
    your login, which renews itself ([githubauth](/modules/githubauth.md)).
    Enter only a code you started yourself.
-4. **Jira,** if your tickets are there, can wait for the page in step 6,
-   whose Jira form tests the token with Jira, then saves it to
-   `~/.agy-sdlc/secrets/jira-token`, mode 600, and the settings to the
-   orchestrator config. To set it up now instead, by hand, write the `jira`
-   block in [Machine setup](/tooling/machine-setup.md). A token with scopes
-   needs the site's cloud ID.
-5. **`doctor`** checks everything `serve --shared-user` needs, says how to
+3. **`repo add OWNER/REPO`** writes a repo config to `~/.agy-sdlc/repos`
+   for a repository the App is installed on
+   ([repoconfig](/modules/repoconfig.md)). It asks GitHub, as you, where to
+   clone it from and its default branch, and tells its toolchain from the
+   files at its root:
+   - Node, by `package.json`: setup installs with the lockfile's package
+     manager, and the checks are its `lint`, `typecheck`, `check`, `test`
+     and `build` scripts, where it has them;
+   - Go, by `go.mod`: `go vet ./...` and `go test ./...`;
+   - Gradle, by `gradlew`: `./gradlew check`;
+   - Swift, by `Package.swift`: `swift build` and `swift test`.
+
+   `--preset` picks one instead, and each `--check NAME=COMMAND` gives a
+   check in the preset's place, its command's words split at spaces. A
+   repository whose toolchain is none of these needs them. Every new
+   config points the agent at `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`
+   where they exist, and protects `.github/`, `CODEOWNERS` and the folders
+   agents and editors read their settings from. It prints the config:
+   **make its checks what the repo's CI runs.** `--issues` takes its GitHub
+   issues as tickets too; a repo whose tickets are in Jira needs none.
+4. **`jira set`**, if your tickets are in Jira, tests the details with
+   Jira, then saves the token to `~/.agy-sdlc/secrets/jira-token`, mode
+   600, and the rest to the orchestrator config. It asks for the token
+   without showing it, or reads it from standard input, as from
+   `pbpaste | agy-orchestrator jira set ...`; it is never a flag, which any
+   user's `ps` would show. Each `--project` is a line as the page's Jira
+   form takes it: `KEY=repo`, `KEY=repo,repo` for a project of several,
+   and `KEY/Component=repo`. A project named takes the place of the one
+   saved, with the rest kept, and `KEY=` stops taking one. A token with
+   scopes needs `--cloud-id`.
+   `jira test` tests the same, saving nothing, and a setting left out keeps
+   the one saved.
+5. **`agy-rules --write`** adds to `permissions.allow` of
+   `~/.gemini/antigravity-cli/settings.json` the rules agy needs: to write
+   in the work root, and to run the checks a repo config lets it run. It
+   keeps everything else there, and the file as it was beside it, as
+   `settings.json.agy-sdlc.bak`. Without `--write`, it lists them. A rule
+   there holds for every agy session of yours, not only the framework's,
+   so it adds nothing you haven't asked for.
+6. **`doctor`** checks everything `serve --shared-user` needs, says how to
    fix each failure, and exits 1 while any remain
    ([doctor](/modules/doctor.md)). Fix them all before `start`: a job that
    fails at once fails again every minute.
-6. **`start --shared-user`** runs the orchestrator under launchd and opens
-   its page. The page's **Setup** finishes the rest: Jira, which repos'
-   issues are tickets, a starter config to save for a repository the App is
-   installed on that has none, a test notification, and every `doctor`
-   check ([page](/modules/page.md)).
+7. **`start --shared-user`** runs the orchestrator under launchd and opens
+   its page ([page](/modules/page.md)). Its **Setup** does what steps 3 to
+   6 do, so a machine can be set up from the page once `init` and `start`
+   have run, and from the CLI alone as well.
 
-**Send the test notification once.** macOS asks permission for the first
-notification it sees, and the first real one can be lost while it does.
+**Send the test notification once,** with `agy-orchestrator notify` or the
+page's button. macOS asks permission for the first notification it sees,
+and the first real one can be lost while it does.
+
+### Changing a setting later
+
+Every file setup writes changes from the CLI or the page, never by hand:
+
+| To change | From the CLI | On the page's Setup |
+|---|---|---|
+| the App's client ID, owner or commit author | `app set --client-id ID --owner LOGIN --commit-author bot\|owner` | GitHub, **The App's settings** |
+| a repo's base branch, clone URL, setup, checks, reviewers, sandbox or model | `repo set NAME --base main --check "test=npm test"` | Repos, **Edit its config** |
+| a new repo | `repo add OWNER/REPO` | **The repositories the App is installed on**, **Add it** |
+| whose issues are tickets | `repo issues NAME on` or `off` | Repos, **Take its issues** |
+| Jira | `jira set` | Jira, **Test and save** |
+| anything else in a file | `edit app`, `edit orchestrator` or `edit repo NAME` | **The config files** |
+| agy's rules, after a check it may run is added | `agy-rules --write` | **agy's rules**, **Add them** |
+
+Each change is saved only once the orchestrator would load the file, and
+the file is left as it was otherwise; `edit` opens it again to fix. Two
+things change through their own setup alone: Jira's site, email, cloud ID
+and token file, with `jira set` or the Jira form, which test the token with
+them; and a secret, which goes in a file of its own that a config names, so
+a config holding what looks like a credential is refused. A change to the
+App's client ID or owner needs `login` again.
 
 ## On a company Mac
 
@@ -136,23 +169,25 @@ The same steps, with what a company machine changes, in order:
    [Machine setup](/tooling/machine-setup.md) describes, and installed on
    the work repos alone. Its client ID goes to `init`.
    - Where the organization's push rules accept only commits its people
-     author, add `"commit_author": "owner"` to the App config.
-   - Where GitHub isn't at `github.com`, set `web` and `api` in the App
-     config ([app](/modules/app.md)).
+     author, `app set --commit-author owner`, or choose it in the page's
+     **The App's settings**.
+   - Where GitHub isn't at `github.com`, set `web` and `api` with
+     `edit app` ([app](/modules/app.md)).
 5. **The work repos' configs, kept out of this repository.** They live in
    `~/.agy-sdlc/repos` by default, outside any checkout. Don't put them in
    a checkout's `config/repos/`: that is agy-sdlc's own repository, so a
    config there could be committed and pushed with the company's repo
    names and commands in it.
-   - Begin each from the starter config the page's **Setup** shows for a
-     repository with none, or from a release's `example-repo.json`. Then
-     make its setup and checks what the repo's CI runs.
+   - Add each with `repo add OWNER/REPO`, or **Add it** on the page, then
+     make its setup and checks what the repo's CI runs, with `repo set` or
+     `edit repo NAME`.
 6. **Jira Cloud:** an API token with scopes, and the site's cloud ID, as
-   [Machine setup](/tooling/machine-setup.md) says. The page's Jira form
-   tests both before it saves anything.
+   [Machine setup](/tooling/machine-setup.md) says. `jira set --cloud-id`,
+   or the page's Jira form, tests both before it saves anything.
    - **A project that spans repos,** such as Android, iOS and a backend,
-     names them all: `MOB=android-app,ios-app,backend` on the page, with
-     `MOB/Android=android-app` lines for the components your team uses.
+     names them all: `--project MOB=android-app,ios-app,backend`, or that
+     line on the page, with `--project MOB/Android=android-app` for each
+     component your team uses.
      Each ticket then names its repo, with a `repo:ios-app` label or one of
      those components. One that names none waits, with a note saying how,
      and starts on the next pass once it names one.
@@ -396,10 +431,12 @@ rm ~/.local/bin/agy-orchestrator ~/.local/bin/agy-worker   # or the checkout's b
 4. **The binaries** are where `install.sh` put them, `~/.local/bin` unless
    `AGY_SDLC_BIN` named another folder, or in a checkout's `bin/`.
 5. **agy's permissions,** by hand: from `permissions.allow` in
-   `~/.gemini/antigravity-cli/settings.json`, remove the rules `init`
-   printed. They are a `write_file(…)` for the work root, `~/.agy-sdlc/work`
-   unless `--work` named another, and a `command(regex:^…$)` for each check
-   agy may run. Keep any you added for other work.
+   `~/.gemini/antigravity-cli/settings.json`, remove the rules
+   `agy-rules` lists, which `agy-rules --write` added. They are a
+   `write_file(…)` for the work root, `~/.agy-sdlc/work` unless `--work`
+   named another, and a `command(regex:^…$)` for each check agy may run.
+   Keep any you added for other work; `settings.json.agy-sdlc.bak` is the
+   file as it was before the last `--write`.
 
 Only step 3 loses what setting up again can't make. Anything from Turning
 more on, below, is undone where you set it up: the webhooks, and a second
@@ -432,7 +469,15 @@ macOS user.
 
 | Command | What it does |
 |---|---|
-| `init [--client-id ID --owner LOGIN] [--repo NAME] [--work DIR]` | makes the folders and the first configs, keeping what is there, and prints agy's permissions |
+| `init [--client-id ID --owner LOGIN] [--work DIR]` | makes the folders and the first configs, keeping what is there, and prints agy's rules |
+| `repo add OWNER/REPO [--name NAME] [--preset auto\|node\|go\|gradle\|swift\|none] [--check NAME=COMMAND]... [--issues]` | writes a repo config for a repository the App is installed on, from what GitHub says of it |
+| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=BOOL] [--model M]` | changes a repo config's settings; each list given takes the place of the one there |
+| `repo issues NAME on\|off` | takes a repo config's GitHub issues as tickets, or stops |
+| `app set [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner]` | changes the App config, or writes the first |
+| `jira set\|test [--site URL] [--email E] [--project KEY=REPO[,REPO]]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |
+| `edit app\|orchestrator\|repo NAME` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
+| `agy-rules [--write] [--work DIR] [--agy-settings FILE]` | lists the rules agy needs, and with `--write` adds those its settings lack |
+| `notify` | sends a test notification |
 | `login` / `logout` / `whoami` | logs you in to GitHub through the App, forgets the login here, or says whose it is |
 | `doctor [--work DIR] [--agy-settings FILE]` | checks everything, says how to fix each failure, and exits 1 while any remain |
 | `start [serve's flags]` | runs `serve --page` under launchd and opens the page; on a Mac |

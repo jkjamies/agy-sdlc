@@ -6,7 +6,7 @@ tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
 ---
 
 # Machine setup
@@ -112,15 +112,15 @@ organization's) **Settings → Developer settings → GitHub Apps**:
   client ID alone, so neither is made, and nothing secret ships with the
   tool.
 
-`agy-orchestrator init --client-id <it> --owner <your login> --repo
-<a repo config>` checks every answer, then makes the folders private and
-writes this config and the orchestrator's, keeping any already there; it
-also lists the permissions agy needs. The repo configs live in
-`~/.agy-sdlc/repos`, which `init` makes, and `--repo` names one already
-there. It refuses a work root that holds
-what the orchestrator trusts, as `serve --shared-user` does. Or write them
-yourself. The config goes in
-`~/.agy-sdlc/github-app.json` ([app](/modules/app.md)):
+`agy-orchestrator init --client-id <it> --owner <your login>` checks
+every answer, then makes the folders private and writes this config and
+the orchestrator's, keeping any already there; it also lists the rules
+agy needs. The repo configs live in `~/.agy-sdlc/repos`, which `init`
+makes, and `agy-orchestrator repo add OWNER/REPO` writes one. It refuses a
+work root that holds what the orchestrator trusts, as
+`serve --shared-user` does. `app set` changes the config later, and
+`edit app` anything in it ([Running it](/tooling/operations.md)). It goes
+in `~/.agy-sdlc/github-app.json` ([app](/modules/app.md)):
 
 ```json
 {
@@ -162,7 +162,10 @@ the App's page under **Private keys**, and delete it from the machine. A
 
 ## The orchestrator
 
-`~/.agy-sdlc/orchestrator.json` names the ticket sources:
+`~/.agy-sdlc/orchestrator.json` names the ticket sources. `init` writes it
+with none; `repo add --issues`, `repo issues` and `jira set` add them, as
+the page does, and `edit orchestrator` changes the rest
+([Running it](/tooling/operations.md)):
 
 ```json
 {
@@ -195,8 +198,8 @@ One that names no single repo waits, with a note saying how
   → API tokens → Create API token with scopes**, for Jira, with
   `read:jira-work`, `write:jira-work` and `read:jira-user`
   ([tickets](/modules/tickets.md)). Jira takes such a token only through
-  Atlassian's gateway, so add the site's cloud ID as `"cloud_id"` in
-  `jira`. The admin console's address shows it after `/s/`, and
+  Atlassian's gateway, so give `jira set --cloud-id`, or the page's Jira
+  form, the site's cloud ID, which goes in `jira` as `"cloud_id"`. The admin console's address shows it after `/s/`, and
   `https://<company>.atlassian.net/_edge/tenant_info` answers with it too.
   The page's Jira form takes it as well. The page and `doctor` ask that
   address, with no credential, to check the cloud ID is the site's own

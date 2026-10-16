@@ -20,6 +20,11 @@ type setupFake struct {
 	saved    []bool
 	tickets  []string
 	notified int
+	added    []string
+	apps     []AppForm
+	file     FileView
+	edits    []string
+	agy      int
 	checks   []Check
 	repos    []Installed
 	restarts int
@@ -40,8 +45,26 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 			return "done", s.err
 		},
 		Installed: func(context.Context) ([]Installed, error) { return s.repos, s.err },
-		Notify:    func(context.Context) (string, error) { s.notified++; return "Sent.", s.err },
-		Doctor:    func(context.Context) []Check { return s.checks },
+		Add: func(_ context.Context, fullName string) (string, error) {
+			s.added = append(s.added, fullName)
+			return "Added " + fullName + ".", s.err
+		},
+		App: func(_ context.Context, f AppForm) (string, error) {
+			s.apps = append(s.apps, f)
+			return "Saved the App config.", s.err
+		},
+		File: func(kind, name string) (FileView, error) {
+			v := s.file
+			v.Kind, v.Name = kind, name
+			return v, nil
+		},
+		SaveFile: func(kind, name, content string) (string, error) {
+			s.edits = append(s.edits, kind+" "+name+": "+content)
+			return "Saved it.", s.err
+		},
+		AgyRules: func() (string, error) { s.agy++; return "Added them.", s.err },
+		Notify:   func(context.Context) (string, error) { s.notified++; return "Sent.", s.err },
+		Doctor:   func(context.Context) []Check { return s.checks },
 	}
 	if restart {
 		f.page.Setup.Restart = func() (string, error) { s.restarts++; return "Restarting.", nil }
@@ -194,12 +217,24 @@ func TestTheAppsRepositoriesShowWhatNamesThem(t *testing.T) {
 	f := newFixture()
 	s := &setupFake{repos: []Installed{
 		{FullName: "jkjamies/KodalityWasm", Config: "kodalitywasm", Private: true},
-		{FullName: "jkjamies/<script>", Starter: `{"name": "</pre><script>x</script>"}`},
+		{FullName: "jkjamies/<script>"},
 	}}
 	f.withSetup(s, false)
 	body := f.get(t, "/"+testKey+"/setup/repos").Body.String()
-	if !strings.Contains(body, "Its repo config is <b>kodalitywasm</b>") || !strings.Contains(body, "&lt;/pre&gt;&lt;script&gt;") || strings.Contains(body, "<script>") {
+	if !strings.Contains(body, "Its repo config is <b>kodalitywasm</b>") || !strings.Contains(body, "&lt;script&gt;") || strings.Contains(body, "<script>") {
 		t.Errorf("the App's repositories:\n%s", body)
+	}
+	// One that no config names has Add, which names it alone.
+	if strings.Count(body, `action="/`+testKey+`/setup/add"`) != 1 || !strings.Contains(body, `name="repo" value="jkjamies/&lt;script&gt;"`) {
+		t.Errorf("Add is on each repository no config names, and only there:\n%s", body)
+	}
+	if w := f.post(t, "/"+testKey+"/setup/add", url.Values{"repo": {"jkjamies/Other"}}, nil); w.Code != http.StatusSeeOther || len(s.added) != 1 || s.added[0] != "jkjamies/Other" {
+		t.Fatalf("POST add = %d, %q", w.Code, s.added)
+	} else if back := w.Header().Get("Location"); !strings.HasPrefix(back, "/"+testKey+"/setup?said=") || !strings.Contains(f.get(t, back).Body.String(), "Added jkjamies/Other.") {
+		t.Errorf("an add leads to %q, which says how it went", back)
+	}
+	if w := f.get(t, "/"+testKey+"/setup/add"); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET setup/add = %d", w.Code)
 	}
 	s.err = errors.New("GitHub, as you: no login")
 	if body := f.get(t, "/"+testKey+"/setup/repos").Body.String(); !strings.Contains(body, "no login") {
@@ -268,5 +303,59 @@ func TestARefusedSetupActionShowsOnSetupItself(t *testing.T) {
 	if w.Code != http.StatusConflict || !strings.Contains(body, `class="banner problem"`) || !strings.Contains(body, "terminal-notifier timed out") ||
 		!strings.Contains(body, "Send a test notification") {
 		t.Errorf("a failed test notification = %d; want setup itself, with the reason in a banner:\n%s", w.Code, body)
+	}
+}
+
+func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{
+		state: SetupState{GitHub: GitHubState{Owner: "jkjamies", ClientID: "Iv23li<x>", CommitAuthor: "owner"},
+			Repos: []RepoState{{Name: "kodalitywasm"}},
+			Agy:   AgyState{Settings: "/h/.gemini/antigravity-cli/settings.json", Missing: []string{"write_file(/h/.agy-sdlc/work/)"}}},
+		file: FileView{Title: "kodalitywasm's repo config", Path: "/h/.agy-sdlc/repos/kodalitywasm.json", Content: `{"name": "</textarea><script>x</script>"}`},
+	}
+	f.withSetup(s, false)
+	key := "/" + testKey + "/"
+	body := f.get(t, key+"setup").Body.String()
+	for _, want := range []string{`value="Iv23li&lt;x&gt;"`, `<option value="owner" selected>`, "write_file(/h/.agy-sdlc/work/)",
+		`action="/` + testKey + `/setup/agy"`, `href="/` + testKey + `/setup/edit?kind=repo&amp;name=kodalitywasm"`, `href="/` + testKey + `/setup/edit?kind=orchestrator"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("setup lacks %s", want)
+		}
+	}
+	// The App form posts what was typed.
+	form := url.Values{"client_id": {"Iv23liNEW"}, "owner": {"octocat"}, "commit_author": {"bot"}}
+	if w := f.post(t, key+"setup/app", form, nil); w.Code != http.StatusSeeOther || len(s.apps) != 1 || s.apps[0] != (AppForm{ClientID: "Iv23liNEW", Owner: "octocat", CommitAuthor: "bot"}) {
+		t.Errorf("POST app = %d, %+v", w.Code, s.apps)
+	}
+	// The editor shows the file as text, never as markup.
+	edit := f.get(t, key+"setup/edit?kind=repo&name=kodalitywasm")
+	if edit.Code != http.StatusOK || strings.Contains(edit.Body.String(), "<script>x") || !strings.Contains(edit.Body.String(), "&lt;/textarea&gt;&lt;script&gt;") ||
+		!strings.Contains(edit.Body.String(), `name="kind" value="repo"`) {
+		t.Errorf("GET edit = %d:\n%s", edit.Code, edit.Body)
+	}
+	// An edit it takes leads back to setup; one it refuses comes back as typed.
+	if w := f.post(t, key+"setup/edit", url.Values{"kind": {"repo"}, "name": {"kodalitywasm"}, "content": {"{\r\n  \"name\": \"kodalitywasm\"\r\n}\r\n"}}, nil); w.Code != http.StatusSeeOther ||
+		len(s.edits) != 1 || s.edits[0] != "repo kodalitywasm: {\n  \"name\": \"kodalitywasm\"\n}\n" {
+		t.Errorf("POST edit = %d, %q; want the browser's CRLF saved as LF", w.Code, s.edits)
+	}
+	s.err = errors.New("clone_url is required")
+	w := f.post(t, key+"setup/edit", url.Values{"kind": {"repo"}, "name": {"kodalitywasm"}, "content": {`{"typed": "<b>"}`}}, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "clone_url is required") || !strings.Contains(w.Body.String(), `{&#34;typed&#34;: &#34;&lt;b&gt;&#34;}`) {
+		t.Errorf("a refused edit = %d:\n%s", w.Code, w.Body)
+	}
+	s.err = nil
+	if w := f.post(t, key+"setup/agy", nil, nil); w.Code != http.StatusSeeOther || s.agy != 1 {
+		t.Errorf("POST agy = %d, %d", w.Code, s.agy)
+	}
+	// An edited file may be bigger than another action's form.
+	big := url.Values{"kind": {"orchestrator"}, "content": {strings.Repeat(" ", 100<<10) + "{}"}}
+	if w := f.post(t, key+"setup/edit", big, nil); w.Code != http.StatusSeeOther {
+		t.Errorf("a 100 KiB edit = %d", w.Code)
+	}
+	for _, path := range []string{"app", "edit", "agy"} {
+		if w := f.get(t, key+"setup/"+path); path != "edit" && w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("GET setup/%s = %d", path, w.Code)
+		}
 	}
 }

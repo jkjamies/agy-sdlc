@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/repoconfig
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:42:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
 ---
 
 # repoconfig
@@ -19,7 +19,12 @@ another, and `init` makes it; this repository's `config/repos/` holds the
 example, `kodalitywasm.json`. The name must
 match `^[a-z0-9][a-z0-9-]{0,63}$` and the file's own `name`. An unknown key is
 refused, so a misspelled budget field can't fall back to the default
-unnoticed.
+unnoticed. `Parse` reads a config's JSON as `Load` reads its file, for a
+change checked before it is written.
+
+`agy-orchestrator repo add OWNER/REPO` writes a first config from what
+GitHub says of the repository, and `repo set` and `edit repo NAME` change
+one, as the page's setup does ([Running it](/tooling/operations.md)).
 
 | Field | Meaning |
 |---|---|

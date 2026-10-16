@@ -3,6 +3,7 @@ package page
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,17 @@ type Setup struct {
 	// Installed lists the repositories the App is installed on that the
 	// owner can reach, asking GitHub.
 	Installed func(ctx context.Context) ([]Installed, error)
+	// Add writes a first repo config for one of them, by its full name.
+	Add func(ctx context.Context, fullName string) (string, error)
+	// App changes the App config's client ID, owner and commit author.
+	App func(ctx context.Context, f AppForm) (string, error)
+	// File is a config file to edit: app, orchestrator, or repo with a
+	// repo config's name.
+	File func(kind, name string) (FileView, error)
+	// SaveFile saves an edit of one, once what reads it would load it.
+	SaveFile func(kind, name, content string) (string, error)
+	// AgyRules adds the rules agy needs to its settings.
+	AgyRules func() (string, error)
 	// Notify sends a test notification.
 	Notify func(ctx context.Context) (string, error)
 	// Doctor runs every check doctor makes.
@@ -44,19 +56,22 @@ type SetupState struct {
 	GitHub  GitHubState
 	Jira    JiraState
 	Repos   []RepoState
+	Agy     AgyState
 	Problem string // what keeps the configs from being read, if anything
 	Notify  bool   // notifications are on
 	Restart bool   // the page can restart the orchestrator
 }
 
-// GitHubState is the owner's login.
+// GitHubState is the owner's login, and the App config.
 type GitHubState struct {
-	Login    string // whose it is; empty when there is none
-	Owner    string // whom the App config names as the owner
-	NotOwner bool   // the login is someone else's, without regard to case
-	Renews   time.Time
-	Lasts    time.Time
-	Problem  string
+	Login        string // whose it is; empty when there is none
+	Owner        string // whom the App config names as the owner
+	ClientID     string // the App's, from the App config
+	CommitAuthor string // bot or owner, from the App config
+	NotOwner     bool   // the login is someone else's, without regard to case
+	Renews       time.Time
+	Lasts        time.Time
+	Problem      string
 }
 
 // JiraState is Jira's part of the orchestrator config.
@@ -76,6 +91,26 @@ type RepoState struct {
 	Jira                 []string // the Jira projects whose tickets are its work
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	Problem              string
+}
+
+// AgyState is how agy's settings stand with the rules it needs.
+type AgyState struct {
+	Settings string   // agy's settings file
+	Missing  []string // the rules it needs that the file lacks
+	Problem  string   // what keeps the file from being read, if anything
+}
+
+// AppForm is what the owner enters for the App config.
+type AppForm struct {
+	ClientID, Owner, CommitAuthor string
+}
+
+// FileView is a config file as the page edits it.
+type FileView struct {
+	Kind, Name string // as File takes them
+	Title      string // such as "The orchestrator config"
+	Path       string
+	Content    string
 }
 
 // LoginState is a GitHub login in progress, or done.
@@ -99,7 +134,6 @@ type Installed struct {
 	FullName, CloneURL, Base string
 	Private                  bool
 	Config                   string // the repo config that names it, if one does
-	Starter                  string // a first repo config for it, when none does
 }
 
 // Check is one of doctor's results.
@@ -107,9 +141,12 @@ type Check struct {
 	Status, Name, Detail, Fix string
 }
 
-// maxSetupForm bounds a setup form: Jira's, with its token and projects,
-// is the biggest.
-const maxSetupForm = 16 << 10
+// maxSetupForm bounds a setup form, but an edited file: Jira's, with its
+// token and projects, is the biggest. maxEditForm bounds an edited file.
+const (
+	maxSetupForm = 16 << 10
+	maxEditForm  = 256 << 10
+)
 
 // setupRoute answers the setup page's paths, after the guards. It reports
 // whether the path was one of them.
@@ -125,6 +162,14 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 		p.render(w, http.StatusOK, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State(), "Said": said(r)})
 	case rest == "setup/login" && get:
 		p.render(w, http.StatusOK, "login", map[string]any{"Key": p.Key, "Now": p.now(), "L": s.Login()})
+	case rest == "setup/edit" && get:
+		q := r.URL.Query()
+		f, err := s.File(q.Get("kind"), q.Get("name"))
+		if err != nil {
+			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State(), "Said": err.Error(), "Bad": true})
+			return true
+		}
+		p.render(w, http.StatusOK, "edit", map[string]any{"Key": p.Key, "F": f})
 	case rest == "setup/repos" && get:
 		p.longer(w)
 		repos, err := s.Installed(r.Context())
@@ -135,7 +180,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 		p.render(w, http.StatusOK, "installed", data)
 	case post:
 		p.setupAction(w, r, strings.TrimPrefix(rest, "setup/"))
-	case rest == "setup/login" || rest == "setup/jira" || rest == "setup/tickets" || rest == "setup/notify" || rest == "setup/doctor" || rest == "setup/restart":
+	case slices.Contains(setupActions, strings.TrimPrefix(rest, "setup/")):
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "an action is a POST from the page", http.StatusMethodNotAllowed)
 	default:
@@ -143,6 +188,9 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 	}
 	return true
 }
+
+// setupActions are the setup page's actions, each a POST.
+var setupActions = []string{"login", "jira", "tickets", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -158,7 +206,11 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		http.Error(w, "an action must come from the page itself", http.StatusForbidden)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxSetupForm)
+	limit := int64(maxSetupForm)
+	if action == "edit" {
+		limit = maxEditForm
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "the action's form can't be read", http.StatusBadRequest)
 		return
@@ -196,6 +248,27 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		}
 	case "tickets":
 		said, err = s.Tickets(f.Get("repo"), f.Get("on") == "1")
+	case "add":
+		p.longer(w)
+		said, err = s.Add(r.Context(), f.Get("repo"))
+	case "app":
+		said, err = s.App(r.Context(), AppForm{ClientID: f.Get("client_id"), Owner: f.Get("owner"), CommitAuthor: f.Get("commit_author")})
+	case "edit":
+		// A browser posts a textarea's lines with CRLF; the file keeps LF,
+		// as the CLI writes it.
+		kind, name, content := f.Get("kind"), f.Get("name"), strings.ReplaceAll(f.Get("content"), "\r\n", "\n")
+		if said, err = s.SaveFile(kind, name, content); err != nil {
+			// The edit comes back as it was typed, to fix.
+			view, ferr := s.File(kind, name)
+			if ferr != nil {
+				break
+			}
+			view.Content = content
+			p.render(w, http.StatusConflict, "edit", map[string]any{"Key": p.Key, "F": view, "Said": err.Error(), "Bad": true})
+			return
+		}
+	case "agy":
+		said, err = s.AgyRules()
 	case "notify":
 		said, err = s.Notify(r.Context())
 	case "doctor":

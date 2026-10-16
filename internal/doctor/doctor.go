@@ -120,7 +120,7 @@ func AgyPermissions(path, work, root string, commands [][]string) []Result {
 	b, err := readRegular(path)
 	if err != nil {
 		return []Result{{Name: name, Status: Fail, Detail: err.Error(),
-			Fix: "sign in to agy, then add the permissions agy-orchestrator init lists to its permissions.allow"}}
+			Fix: "sign in to agy, then agy-orchestrator agy-rules --write adds the rules it needs"}}
 	}
 	var s struct {
 		Permissions struct {
@@ -157,7 +157,7 @@ func AgyPermissions(path, work, root string, commands [][]string) []Result {
 			}
 			if probe, ok := lets(rule, commands); ok {
 				results = append(results, Result{Name: name, Status: Fail, Detail: fmt.Sprintf("agy may run more than the checks: %s lets through %q", rule, probe),
-					Fix: "remove it, and keep the rules agy-orchestrator init lists: the agent needs no git and no shell, and runs only the checks its repo config marks agent_may_run"})
+					Fix: "remove it, and keep the rules agy-orchestrator agy-rules lists: the agent needs no git and no shell, and runs only the checks its repo config marks agent_may_run"})
 				continue
 			}
 			results = append(results, Result{Name: name, Status: Warn, Detail: "agy may run a command no repo config lets it: " + rule,

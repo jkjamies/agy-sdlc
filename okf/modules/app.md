@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:42:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
 ---
 
 # app
@@ -47,6 +47,10 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
   of its own, and falling back on the default would forget the wrong one.
 - **`web` and `api`:** where GitHub is, `https://github.com` and
   `https://api.github.com` by default.
+- **`app set`** and the page's **The App's settings** change the client ID,
+  the owner and the commit author, and `edit app` anything else
+  ([Running it](/tooling/operations.md)). `Parse` reads a config's JSON as
+  `Load` reads its file, for a change checked before it is written.
 - **`Load(path)`:**
   - requires `client_id` and `owner`, and an `owner` that can be a login
     ([githubapp](/modules/githubapp.md));

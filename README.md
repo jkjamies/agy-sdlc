@@ -31,11 +31,12 @@ gh release download --repo jkjamies/agy-sdlc --pattern install.sh
 sh install.sh                                # installs both binaries into ~/.local/bin, checked against SHA256SUMS
 # or from this checkout: go build -o ~/.local/bin/ ./cmd/...
 
-agy-orchestrator init --client-id ID --owner LOGIN   # once: folders, ~/.agy-sdlc/repos among them, and the App config
-gh release download --repo jkjamies/agy-sdlc --pattern example-repo.json --output ~/.agy-sdlc/repos/kodalitywasm.json
-                                             # a repo config per target repo: edit it to what the repo's CI runs
-agy-orchestrator init --repo kodalitywasm    # the repos whose issues are tickets
+agy-orchestrator init --client-id ID --owner LOGIN   # once: folders, the App config and the orchestrator's
 agy-orchestrator login                       # once: log in to GitHub as yourself, through the App
+agy-orchestrator repo add OWNER/REPO         # a repo config per target repo, from GitHub: make its checks what its CI runs
+agy-orchestrator jira set --site https://you.atlassian.net --email YOU --project KEY=REPO
+                                             # Jira, tested first; or --issues on repo add, for GitHub's
+agy-orchestrator agy-rules --write           # the rules agy needs, in its settings
 agy-orchestrator doctor                      # check everything, with how to fix what fails
 agy-orchestrator start --shared-user         # on a Mac: runs under launchd and opens the page
 agy-orchestrator serve --shared-user         # or in this terminal: finds tickets, runs the agent and drives the work
