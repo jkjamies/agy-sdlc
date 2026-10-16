@@ -49,14 +49,10 @@ updates this file.
 | Sources on and off | GitHub's issues under each repo and Jira's tickets in Jira's panel, on and off apart; a source turned off takes no new tickets and serves those it took | `c63a022` |
 | Quality gates | CI's `lint`, `test`, `race` and `build` jobs, all required on `main`; the page's forms in Chrome; a coverage gate whose floors, per system, only rise; layering and lint rules; and tests where coverage was thin | `ef60ab6` |
 | Google's Go Style Guide | The guide as the module's style, 33 of its rules as lint tests that name its sections, and the code changed to pass them | `dacad79` |
+| Each run's model and tokens | The model agy resolved each run's name to, through its `/model`, in the result, on the record's page and in the pull request's body, and the tokens by kind, for each round in the result and each run on the page | `3552565` |
 
 ## In review
 
-- **Each run's model and tokens, shown,** the owner's ask: the model agy
-  resolved a run's name to, through its `/model`, which spends no quota, in
-  the result, on the record's page and in the pull request's body; and the
-  tokens by kind, input, output, thinking and cache reads, for each round in
-  the result and for each run on the record's page: #39.
 - **No dead stop for a missing review,** the owner's ask. A repo config's
   `coderabbit_off`, which `repo coderabbit` and the page's switch set, turns
   the CodeRabbit CLI review off. With it on, a review that fails to run or
