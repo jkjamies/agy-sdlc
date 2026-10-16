@@ -2,6 +2,32 @@
 
 ## 2026-10-15
 
+* **Creation**: [Lint rules](/tooling/lint-rules.md), with Google's Go Style
+  Guide as the module's style ([Go conventions](/standards/go-conventions.md),
+  [Architecture tests](/tooling/architecture-tests.md)).
+  - `internal/lintcheck` holds 33 of the guide's rules that a parser can, a
+    file for each of the guide's sections, beside two of the module's own.
+    A finding names its file, its line and the guide's section. `gofmt -s`
+    and `go vet` hold the formatting and literals, and review the rest.
+  - The module goes further in four places, where the guide's reason
+    reaches further: no name hides a builtin, a receiver is one or two
+    letters, there is no `math/rand`, and error values are named `ErrXxx`.
+    It departs in one: flags keep their hyphens, beside git's and gh's.
+  - The code was changed to pass. Errors wrap last, or a sentinel first,
+    with the hint to fix them ahead of what failed. A condition keeps to
+    one line, its parts as locals, and `serveLoop` takes an options struct.
+    Imports are grouped, the standard library's first. Every exported
+    constant has a doc comment, and a regexp is compiled as the program
+    starts.
+  - What tests replaced is now a field of the value that uses it: the
+    prompts' fence, a copy's step, the notification's timeout, triage's IDs
+    and the worker's wait between reports. `setup` keeps no context. The
+    fence and triage's IDs come from `crypto/rand`'s `Text`, which can't
+    fail, where a failure panicked before, and a fence is 130 bits, not 64
+    ([run](/modules/run.md)).
+
+  *Why:* the owner: "we want to always follow googles official golang
+  guide", and "lint should reflect google guide same for archtests".
 * **Update**: the gate holds more, in CI's four jobs, on every pull
   request and push to `main` ([CI](/tooling/ci-gates.md),
   [Architecture tests](/tooling/architecture-tests.md),

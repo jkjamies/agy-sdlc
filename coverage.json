@@ -2,27 +2,27 @@
   "darwin": {
     "total": 83.3,
     "packages": {
-      "cmd/agy-orchestrator": 81,
+      "cmd/agy-orchestrator": 81.2,
       "cmd/agy-worker": 53.2,
       "internal/agy": 100,
       "internal/app": 77.6,
       "internal/buildinfo": 100,
       "internal/coderabbit": 95.2,
       "internal/doctor": 94.2,
-      "internal/flow": 81.7,
+      "internal/flow": 81.8,
       "internal/ghname": 100,
       "internal/githubapp": 80.4,
       "internal/githubauth": 71,
-      "internal/gitx": 88,
+      "internal/gitx": 88.4,
       "internal/intake": 90.4,
       "internal/launchd": 97,
       "internal/lock": 81.2,
       "internal/models": 83.1,
-      "internal/notify": 71.1,
+      "internal/notify": 72.7,
       "internal/orchestrator": 89,
-      "internal/page": 92.1,
+      "internal/page": 92.2,
       "internal/proc": 100,
-      "internal/publish": 79.8,
+      "internal/publish": 80,
       "internal/queue": 82.9,
       "internal/repoconfig": 89.8,
       "internal/resolve": 94.1,
@@ -32,8 +32,8 @@
       "internal/store": 85.2,
       "internal/task": 82.7,
       "internal/tickets": 91.6,
-      "internal/triage": 86.3,
-      "internal/worker": 74,
+      "internal/triage": 87.6,
+      "internal/worker": 74.5,
       "tools/covercheck": 85.8
     }
   },
@@ -41,7 +41,7 @@
     "total": 82.9,
     "packages": {
       "cmd/agy-orchestrator": 80.2,
-      "cmd/agy-worker": 56.0,
+      "cmd/agy-worker": 56,
       "internal/agy": 99.9,
       "internal/app": 77.2,
       "internal/buildinfo": 99.9,
@@ -63,7 +63,7 @@
       "internal/publish": 81.1,
       "internal/queue": 82.8,
       "internal/repoconfig": 89.8,
-      "internal/resolve": 94.0,
+      "internal/resolve": 94,
       "internal/run": 83.9,
       "internal/seatbelt": 88.4,
       "internal/secretscan": 99.9,
@@ -72,7 +72,7 @@
       "internal/tickets": 90.9,
       "internal/triage": 85.4,
       "internal/worker": 71.6,
-      "tools/covercheck": 85.0
+      "tools/covercheck": 85
     }
   }
 }

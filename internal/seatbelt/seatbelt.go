@@ -70,11 +70,11 @@ func Profile(denied []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		real, err := resolve(abs)
+		resolved, err := resolve(abs)
 		if err != nil {
 			return "", err
 		}
-		for _, q := range []string{abs, real, onData(real), offData(real)} {
+		for _, q := range []string{abs, resolved, onData(resolved), offData(resolved)} {
 			if seen[q] {
 				continue
 			}
@@ -131,9 +131,9 @@ func Command(profile string, argv []string) ([]string, error) {
 func resolve(abs string) (string, error) {
 	var rest []string
 	for p := abs; ; p = filepath.Dir(p) {
-		real, err := filepath.EvalSymlinks(p)
+		resolved, err := filepath.EvalSymlinks(p)
 		if err == nil {
-			return filepath.Join(append([]string{real}, rest...)...), nil
+			return filepath.Join(append([]string{resolved}, rest...)...), nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err

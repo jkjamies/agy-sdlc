@@ -81,7 +81,7 @@ func jiraCmd(args []string) (int, error) {
 	}
 	form.Token = token
 	ctx := context.Background()
-	said, err := (&setup{e: e, base: ctx}).Jira(ctx, form, save)
+	said, err := (&setup{e: e}).Jira(ctx, form, save)
 	if err != nil {
 		return 1, err
 	}

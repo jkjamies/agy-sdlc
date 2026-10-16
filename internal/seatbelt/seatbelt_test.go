@@ -25,12 +25,12 @@ func TestTheOwnersSecretsAreDenied(t *testing.T) {
 
 func TestTheProfileOnlyDenies(t *testing.T) {
 	root := t.TempDir()
-	real := filepath.Join(root, "real")
-	if err := os.MkdirAll(real, 0o700); err != nil {
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
 	profile, err := Profile([]string{filepath.Join(link, "secret"), `/odd/"quoted"\path`})
@@ -44,7 +44,7 @@ func TestTheProfileOnlyDenies(t *testing.T) {
 	if n := strings.Count(profile, "(allow"); n != 1 {
 		t.Fatalf("profile = %q; it has %d allows, and must have only (allow default)", profile, n)
 	}
-	resolved, err := filepath.EvalSymlinks(real)
+	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -87,8 +87,7 @@ func (f configFile) check(b []byte) error {
 	case now == nil:
 	case was == nil:
 		return errors.New("add Jira with agy-orchestrator jira set or the page's Jira form, which test its token first")
-	case !strings.EqualFold(now.BaseURL, was.BaseURL) || !strings.EqualFold(now.Email, was.Email) ||
-		!strings.EqualFold(now.CloudID, was.CloudID) || now.TokenFile != was.TokenFile:
+	case !now.sameAccount(was):
 		return errors.New("change Jira's site, email, cloud ID or token with agy-orchestrator jira set or the page's Jira form, which test the token with them")
 	}
 	return nil
@@ -144,8 +143,8 @@ func (f configFile) replace(b []byte) error {
 		return err
 	}
 	path := f.Path
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
 	}
 	if !bytes.HasSuffix(b, []byte("\n")) {
 		b = append(b, '\n')
@@ -228,7 +227,7 @@ func (f configFile) edit(editor []string, in io.Reader, out io.Writer) (string, 
 		cmd := exec.CommandContext(context.Background(), editor[0], append(editor[1:], tmp.Name())...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
-			return "", fmt.Errorf("the editor, %s: %w; nothing was saved", editor[0], err)
+			return "", fmt.Errorf("nothing was saved, as the editor, %s, failed: %w", editor[0], err)
 		}
 		edited, err := os.ReadFile(tmp.Name())
 		if err != nil {

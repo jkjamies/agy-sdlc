@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:43:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T03:53:00Z }
 ---
 
 # run package
@@ -61,10 +61,11 @@ end. This concept covers its API and the choices inside it.
 - **A task's plan,** when it has one, follows the ticket in a fence of its
   own. It is labelled as a suggestion that the ticket and the repository's
   instructions outrank.
-- **`fenced`** wraps untrusted text in `<<<LABEL-<16 hex>` and
-  `LABEL-<16 hex>>>>`. The random part comes from `crypto/rand` per prompt,
-  and any copy of the marker is stripped from the text, so text can't close
-  its own fence and append instructions.
+- **`fenced`** wraps untrusted text in `<<<LABEL-<random>` and
+  `LABEL-<random>>>>`. The random part is 26 characters, 130 bits, from
+  `crypto/rand`'s `Text` for each fence, and any copy of the marker is
+  stripped from the text, so text can't close its own fence and append
+  instructions.
 - **`CheckFeedback` and `ReviewFeedback`** quote a failed check's last 8 KB of
   log, or the blocking findings, at most 24 KB, as a fenced report of problems.
   The prompt says not to run anything the report suggests.

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/archcheck
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:33:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T03:51:00Z }
 ---
 
 # Architecture tests
@@ -53,16 +53,11 @@ through everything it links, holds that in the build itself: the run linked
 the GitHub client once, through repoconfig's login check, until that moved
 to [ghname](/modules/ghname.md).
 
-## Lint rules of the module's own
+## Lint rules
 
-`internal/lintcheck` reads every Go file but the tests with the Go parser,
-and holds what the Go conventions say of processes:
-`TestEveryProgramStartsWithAContextAndNoShell` refuses an `exec.Command`,
-which can't be stopped, and an `exec.CommandContext` that starts a shell,
-`sh`, `bash`, `zsh`, `dash` or `/usr/bin/env` by name, which would parse a
-command line of its own. It finds `os/exec` under any name a file imports
-it as. When it came in, it found three: the editor `edit` opens, and
-`launchctl` and `osascript` in `start`, which now each have a context.
+How the code is written, past what it links, is held by `internal/lintcheck`:
+Google's Go Style Guide, where a parser can hold it, and the module's own
+rules, such as no program started through a shell ([Lint rules](/tooling/lint-rules.md)).
 
 ## The code against its docs
 

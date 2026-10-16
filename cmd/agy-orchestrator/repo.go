@@ -283,7 +283,7 @@ func (e *env) addRepo(ctx context.Context, fullName string, choice repoChoice) (
 	}
 	names, err := e.repoConfigNames()
 	if err != nil {
-		return added{}, fmt.Errorf("%w; agy-orchestrator init makes the folder", err)
+		return added{}, fmt.Errorf("can't list the repo configs, whose folder agy-orchestrator init makes: %w", err)
 	}
 	ac, err := e.appConfig()
 	if err != nil {
@@ -301,7 +301,7 @@ func (e *env) addRepo(ctx context.Context, fullName string, choice repoChoice) (
 		Archived      bool   `json:"archived"`
 	}
 	if err := client.Do(ctx, http.MethodGet, at, nil, &info); err != nil {
-		return added{}, fmt.Errorf("GitHub shows you no %s/%s through the App: is the App installed on it? (%w)", owner, repo, err)
+		return added{}, fmt.Errorf("GitHub shows you no %s/%s through the App, so check the App is installed on it: %w", owner, repo, err)
 	}
 	if info.Archived {
 		return added{}, fmt.Errorf("%s is archived, so nothing can be pushed to it", info.FullName)
@@ -473,7 +473,7 @@ func packageScripts(ctx context.Context, client githubapp.Client, at, ref string
 		return nil, err
 	}
 	if file.Encoding != "base64" || len(file.Content) > 2*maxPackage {
-		return nil, errors.New("GitHub didn't send it whole, as base64; is it over 1 MB?")
+		return nil, errors.New("GitHub didn't send it whole, as base64, as for a file over 1 MB")
 	}
 	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
 	if err != nil {
@@ -519,7 +519,7 @@ func (e *env) takeIssues(repo string, on bool) (string, error) {
 	cfg, cfgErr := repoconfig.Load(e.configDir, repo)
 	if on {
 		if cfgErr != nil {
-			return "", fmt.Errorf("%w; agy-orchestrator repo add OWNER/REPO writes one", cfgErr)
+			return "", fmt.Errorf("can't use the repo config, which agy-orchestrator repo add OWNER/REPO writes: %w", cfgErr)
 		}
 		if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
 			return "", fmt.Errorf("%s's issues can't be tickets: %w", repo, err)

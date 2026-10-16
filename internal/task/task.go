@@ -15,6 +15,7 @@ import (
 // existing branch.
 type Kind string
 
+// The kinds of task: new work, and the resolving of review threads.
 const (
 	KindNew     Kind = "new"
 	KindResolve Kind = "resolve"
@@ -311,12 +312,14 @@ func (p PullRequest) validate() []error {
 type Outcome string
 
 const (
-	// ReadyForPR: the change passed every check and a clean CodeRabbit review.
+	// ReadyForPR means the change passed every check and a clean CodeRabbit
+	// review.
 	ReadyForPR Outcome = "ready_for_pr"
-	// NeedsHuman: the agent could not get the change clean within budget, or
-	// it touched a protected path, or it reported the ticket as blocked.
+	// NeedsHuman means the agent could not get the change clean within
+	// budget, or it touched a protected path, or it reported the ticket as
+	// blocked.
 	NeedsHuman Outcome = "needs_human"
-	// Failed: the worker or a tool failed, independent of the change itself.
+	// Failed means the worker or a tool failed, apart from the change itself.
 	Failed Outcome = "failed"
 )
 
@@ -350,12 +353,13 @@ type ThreadOutcome struct {
 
 // The verdicts on a thread.
 const (
-	// VerdictFixed: the change does what the thread asks.
+	// VerdictFixed means the change does what the thread asks.
 	VerdictFixed = "fixed"
-	// VerdictInvalid: the thread is mistaken, and the agent is sure of it.
+	// VerdictInvalid means the thread is mistaken, and the agent is sure of it.
 	VerdictInvalid = "invalid"
-	// VerdictNeedsPerson: the thread asks for a choice that is the owner's,
-	// the agent isn't sure whether it is right, or it can't be done here.
+	// VerdictNeedsPerson means the thread asks for a choice that is the
+	// owner's, the agent isn't sure whether it is right, or it can't be done
+	// here.
 	VerdictNeedsPerson = "needs_person"
 )
 

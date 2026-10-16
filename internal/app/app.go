@@ -180,6 +180,8 @@ type Session struct {
 	src githubauth.Source
 }
 
+// NewSession is a session for the App config c: the owner's login, renewed
+// as it is due, through the App.
 func NewSession(c Config) Session {
 	a := githubauth.App{ClientID: c.ClientID, Web: c.Web, API: c.API}
 	return Session{cfg: c, src: githubauth.Source{App: a, Store: githubauth.Store{Path: c.LoginPath()}}}
@@ -296,6 +298,8 @@ func GitHubRepo(cloneURL string) (owner, repo string, err error) {
 	return m[1], m[2], nil
 }
 
+// ExpandHome is p with a leading ~/ for the home folder, as configs write
+// a path in it; any other path is as it was.
 func ExpandHome(p string) string {
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
 		if home, err := os.UserHomeDir(); err == nil {

@@ -612,3 +612,10 @@ func TestTheReadyNoteIsDefused(t *testing.T) {
 		t.Fatalf("ReadyMarker() = %q, %q", ReadyMarker(head), ReadyMarker("x --> @evil"))
 	}
 }
+
+func TestAGitFailureThatSaysNothingIsItsExit(t *testing.T) {
+	g := gitRunner{dir: t.TempDir(), token: "ghs_" + strings.Repeat("Ab1", 12)}
+	if _, err := g.run(ctx, nil, "config", "--get", "agy.none"); err == nil || err.Error() != "git config: exit status 1" {
+		t.Errorf("run(config --get agy.none) = %v; want git's exit alone", err)
+	}
+}

@@ -53,12 +53,21 @@ updates this file.
 - **Quality gates,** the owner's ask: CI's `lint`, `test`, `race` and `build`
   jobs; the page in Chrome; a coverage gate whose floors, per system, only
   rise; layering and lint rules; and tests where coverage was thin: #37.
+- **Google's Go Style Guide,** the owner's ask: the guide as the module's
+  style, 33 of its rules as lint tests that name its sections, and the code
+  changed to pass them.
 
 ## Next
 
-- **A run's token use on the page,** the owner's ask: each round's input,
-  output, thinking and cache reads, as agy reports them, with the model and
-  the ticket's total. The budgets keep counting input and output.
+- **A run's model and token use on the page,** the owner's ask: each
+  round's model, and its input, output, thinking and cache-read tokens as
+  agy reports them, beside the CodeRabbit reviews it took and the ticket's
+  total. A repo's model is set with `repo set NAME --model`. agy's JSON
+  names no model, so before each round the worker asks it: `agy -p /model
+  --output-format json`, with the round's `--model`, answers with the model
+  that name resolves to and its effort, as `gemini-3.8-flash` resolves to
+  `gemini-3.8-flash-high`, without a turn or quota. The budgets keep
+  counting input and output.
 - **A Stop button on the page,** so the terminal is needed only to start.
 - **The rest of easy setup:** `start` running the worker too where it is a
   user of its own, once that user exists.

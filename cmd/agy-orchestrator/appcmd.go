@@ -58,7 +58,7 @@ type appSettings struct {
 // checkClientID refuses what can't be a client ID.
 func checkClientID(id string) error {
 	if id == "" || strings.TrimSpace(id) != id || strings.ContainsAny(id, " \"\\/") {
-		return fmt.Errorf("%q isn't a client ID: it is on the App's settings page, such as Iv23li...", id)
+		return fmt.Errorf("%q isn't a client ID, which the App's settings page shows, starting Iv23li", id)
 	}
 	return nil
 }

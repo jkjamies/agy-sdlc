@@ -18,7 +18,7 @@ const agentMark = "<!-- agy-sdlc:agent -->"
 var policy = Policy{AgentMarker: agentMark, Reviewers: []string{"jkjamies", "coderabbitai[bot]"}, FollowUps: []string{"jkjamies"},
 	Owner: "jkjamies", MaxRounds: 3, CapLabel: "needs-human", BranchPrefix: "agy/", HandoffMarker: marker}
 
-func at(min int) time.Time { return time.Date(2026, 10, 13, 12, min, 0, 0, time.UTC) }
+func at(minute int) time.Time { return time.Date(2026, 10, 13, 12, minute, 0, 0, time.UTC) }
 
 // bots are the logins tests use for GitHub Apps' bot accounts.
 var bots = map[string]bool{"coderabbitai": true, "coderabbitai[bot]": true}
@@ -48,8 +48,8 @@ func basePR() PR {
 		Threads: []Thread{thread(comment(1, "jkjamies", "rename this"))}}
 }
 
-func round(n, min int) Commit {
-	return Commit{SHA: "s", Message: "KW-1: address review\n\nAgy-Task: KW-1\n" + RoundTrailer + " " + string(rune('0'+n)), AuthoredAt: at(min)}
+func round(n, minute int) Commit {
+	return Commit{SHA: "s", Message: "KW-1: address review\n\nAgy-Task: KW-1\n" + RoundTrailer + " " + string(rune('0'+n)), AuthoredAt: at(minute)}
 }
 
 func TestActsOnTheOwnersThread(t *testing.T) {
@@ -228,8 +228,10 @@ func TestFetch(t *testing.T) {
 	// What a draft's decision reads: its ID and state, whether it was ready
 	// before, what each review was of, whether a bot wrote each review and
 	// comment, and when a comment was last edited.
-	if pr.ID != "PR_kw" || !pr.IsDraft || !pr.WasReady || pr.Reviews[0].Commit != "abc" || pr.Reviews[0].AuthorType != "Bot" ||
-		pr.Comments[0].AuthorType != "Bot" || !pr.Comments[0].UpdatedAt.Equal(at(6)) {
+	if pr.ID != "PR_kw" || !pr.IsDraft || !pr.WasReady || len(pr.Reviews) == 0 || len(pr.Comments) == 0 {
+		t.Fatalf("Fetch() = %+v", pr)
+	}
+	if pr.Reviews[0].Commit != "abc" || pr.Reviews[0].AuthorType != "Bot" || pr.Comments[0].AuthorType != "Bot" || !pr.Comments[0].UpdatedAt.Equal(at(6)) {
 		t.Fatalf("Fetch() = %+v", pr)
 	}
 	// Who opened it, and what each review said, which tells the agent's
@@ -491,9 +493,9 @@ func TestTheReadyNoteGoesOutOncePerHead(t *testing.T) {
 	}
 }
 
-// askedFor is the agent's request that CodeRabbit review head, made at min.
-func askedFor(head string, min int) Comment {
-	return Comment{Author: "jkjamies", AuthorType: "User", CreatedAt: at(min),
+// askedFor is the agent's request that CodeRabbit review head, made at minute.
+func askedFor(head string, minute int) Comment {
+	return Comment{Author: "jkjamies", AuthorType: "User", CreatedAt: at(minute),
 		Body: "@coderabbitai review\n\n<!-- agy-sdlc:review-asked " + head + " -->\n" + agentMark + "\n"}
 }
 
@@ -589,8 +591,8 @@ func TestTheAgentsRepliesArentTheOwnersReviews(t *testing.T) {
 	// GitHub files each of the agent's replies, made as the owner, as a
 	// review of the owner's. Counted, they would start the round count
 	// again after every round, and the cap would never come.
-	reply := func(min int) Review {
-		return Review{Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(min),
+	reply := func(minute int) Review {
+		return Review{Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(minute),
 			CommentBodies: []string{"Fixed in abc.\n" + agentMark}, AllComments: true}
 	}
 	pr := basePR()

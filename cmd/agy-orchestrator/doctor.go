@@ -445,9 +445,9 @@ func resolved(path string) (string, error) {
 		return "", err
 	}
 	for p, rest := abs, ""; ; {
-		real, err := filepath.EvalSymlinks(p)
+		resolved, err := filepath.EvalSymlinks(p)
 		if err == nil {
-			return filepath.Join(real, rest), nil
+			return filepath.Join(resolved, rest), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
@@ -467,8 +467,8 @@ func self() string {
 	if err != nil {
 		return ""
 	}
-	if real, err := filepath.EvalSymlinks(exe); err == nil {
-		return real
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		return resolved
 	}
 	return exe
 }
@@ -494,8 +494,8 @@ func jobCheck(home, me string) doctor.Result {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "it runs " + prog + ", which is gone, so it fails at every login",
 			Fix: "agy-orchestrator start, with this binary, which switches the job to it"}
 	}
-	if real, err := filepath.EvalSymlinks(prog); err == nil {
-		prog = real
+	if resolved, err := filepath.EvalSymlinks(prog); err == nil {
+		prog = resolved
 	}
 	if prog != me {
 		return doctor.Result{Name: name, Status: doctor.Warn, Detail: "it runs " + prog + ", not this binary, " + me,

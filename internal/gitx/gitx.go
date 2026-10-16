@@ -53,7 +53,10 @@ func run(ctx context.Context, env []string, args ...string) ([]byte, error) {
 		for i, a := range args {
 			shown[i] = Redacted(a)
 		}
-		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(shown, " "), err, strings.TrimSpace(stderr.String()))
+		if said := strings.TrimSpace(stderr.String()); said != "" {
+			return nil, fmt.Errorf("git %s: %s: %w", strings.Join(shown, " "), said, err)
+		}
+		return nil, fmt.Errorf("git %s: %w", strings.Join(shown, " "), err)
 	}
 	return stdout.Bytes(), nil
 }
@@ -85,8 +88,8 @@ func (r Repo) git(ctx context.Context, args ...string) ([]byte, error) {
 // r.GitDir. It keeps the inherited environment so SSH agent auth still works.
 func Clone(ctx context.Context, url, branch string, r Repo) error {
 	env := append(proc.CleanEnv(safeEnv...), sshEnv()...)
-	_, err := run(ctx, env, "clone", "--quiet", "--depth", "1", "--branch", branch,
-		"--separate-git-dir="+r.GitDir, "--", url, r.WorkTree)
+	clone := []string{"clone", "--quiet", "--depth", "1", "--branch", branch, "--separate-git-dir=" + r.GitDir, "--", url, r.WorkTree}
+	_, err := run(ctx, env, clone...)
 	return err
 }
 
@@ -178,7 +181,7 @@ func Reach(ctx context.Context, url, branch string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s has %w %s", Redacted(url), ErrNoBranch, branch)
+	return fmt.Errorf("%w %s at %s", ErrNoBranch, branch, Redacted(url))
 }
 
 // ErrNoBranch is Reach's answer for a repo without the branch.

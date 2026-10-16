@@ -430,8 +430,12 @@ func TestASignedEventStartsAPassThroughServe(t *testing.T) {
 	addr := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(ctx, func(context.Context) error { ticks <- struct{}{}; return nil }, time.Hour,
-			&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, nil, nil, func(a string) { addr <- a }, func(error) {})
+		done <- serveLoop(ctx, loopOptions{
+			tick:      func(context.Context) error { ticks <- struct{}{}; return nil },
+			interval:  time.Hour,
+			hooks:     &webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret},
+			listening: func(a string) { addr <- a },
+		})
 	}()
 	<-ticks // the first pass
 	body := `{"action":"labeled"}`

@@ -55,6 +55,9 @@ type Deps struct {
 	// sandbox, for a repo whose config asks for it; nil where there is
 	// none, and then such a repo's run fails rather than run them bare.
 	Sandbox func(argv []string) ([]string, error)
+	// Fence makes the marker that fences each piece of untrusted text in a
+	// prompt; nil for a random one, which every run but a test's has.
+	Fence func(label string) string
 }
 
 // DefaultDeps wires the real git, process and clock implementations.
@@ -153,11 +156,11 @@ func Within(path, dir string) (bool, error) {
 		}
 		p = parent
 	}
-	real, err := filepath.EvalSymlinks(p)
+	resolved, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return false, err
 	}
-	for _, s := range []string{filepath.Clean(p), real} {
+	for _, s := range []string{filepath.Clean(p), resolved} {
 		for {
 			// Cleaned, a spelling can name a part that doesn't exist, as
 			// "a/link/../b" names a/b.
@@ -231,6 +234,14 @@ func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout Lay
 	return res, r.writeErr
 }
 
+// prompts builds the run's prompts with its deps' fences, or random ones.
+func (r *runner) prompts() prompts {
+	if r.d.Fence != nil {
+		return prompts{fence: r.d.Fence}
+	}
+	return prompts{fence: randomFence}
+}
+
 type runner struct {
 	t         task.Task
 	cfg       repoconfig.Config
@@ -293,9 +304,9 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		return r.finish(task.Failed, "fingerprint protected paths: "+err.Error())
 	}
 
-	prompt := Brief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
+	prompt := r.prompts().brief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
 	if r.t.Kind == task.KindResolve {
-		prompt = ResolveBrief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
+		prompt = r.prompts().resolveBrief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
 	}
 	conversation := ""
 	rounds := r.t.Budget.FixRounds() + 1
@@ -446,7 +457,7 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	}
 	if failed != nil {
 		round.Verdict = fmt.Sprintf("check %s failed", failed.Name)
-		return r.followUp(CheckFeedback(*failed, tail)), nil
+		return r.followUp(r.prompts().checkFeedback(*failed, tail)), nil
 	}
 
 	// A symlink can point anywhere, and the review could follow one out of
@@ -530,7 +541,7 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 			withPatch: true, patch: patch, files: files}
 	}
 	round.Verdict = fmt.Sprintf("%d blocking findings", len(blocking))
-	return r.followUp(ReviewFeedback(blocking)), nil
+	return r.followUp(r.prompts().reviewFeedback(blocking)), nil
 }
 
 // review runs the CodeRabbit review. When the account has used its reviews
@@ -712,12 +723,12 @@ func (r *runner) checks(ctx context.Context, round *task.Round) (*repoconfig.Che
 
 // clone checks out branch, and gives up once it has taken cloneTimeout.
 func (r *runner) clone(ctx context.Context, branch string) error {
-	slow := fmt.Errorf("the clone took longer than %s", r.cloneTimeout)
-	ctx, cancel := context.WithTimeoutCause(ctx, r.cloneTimeout, slow)
+	errSlow := fmt.Errorf("the clone took longer than %s", r.cloneTimeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, r.cloneTimeout, errSlow)
 	defer cancel()
 	err := r.d.Clone(ctx, r.cfg.CloneURL, branch, r.repo)
-	if err != nil && errors.Is(context.Cause(ctx), slow) {
-		return fmt.Errorf("%w: %v", slow, err)
+	if err != nil && errors.Is(context.Cause(ctx), errSlow) {
+		return fmt.Errorf("%w: %v", errSlow, err)
 	}
 	return err
 }

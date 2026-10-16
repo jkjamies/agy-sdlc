@@ -30,11 +30,11 @@ import (
 func setupEnv(t *testing.T, api string) (*env, *setup) {
 	t.Helper()
 	e, root := sharedEnv(t)
-	app := map[string]any{"client_id": "Iv1.test", "owner": "jkjamies", "login": filepath.Join(root, "login.json")}
+	appConfig := map[string]any{"client_id": "Iv1.test", "owner": "jkjamies", "login": filepath.Join(root, "login.json")}
 	if api != "" {
-		app["api"], app["web"] = api, api
+		appConfig["api"], appConfig["web"] = api, api
 	}
-	b, _ := json.Marshal(app)
+	b, _ := json.Marshal(appConfig)
 	if err := os.WriteFile(e.appPath, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func setupEnv(t *testing.T, api string) (*env, *setup) {
 	if err := os.WriteFile(filepath.Join(e.configDir, "other.json"), []byte(other), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return e, &setup{e: e, base: context.Background()}
+	return e, &setup{e: e}
 }
 
 func saveLogin(t *testing.T, e *env, login string) {
@@ -304,9 +304,9 @@ func TestTicketsTurnARepoIssuesOnAndOff(t *testing.T) {
 func TestALoginOnThePageIsSavedWhereLoginSavesIt(t *testing.T) {
 	srv := loginServer(t)
 	e, s := setupEnv(t, srv.URL)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.base = ctx
+	// A login under way ends with the test, as Close ends one when serve
+	// stops.
+	defer s.Close()
 	if st := s.Login(); st.Status != "none" {
 		t.Fatalf("before a login, Login() = %+v", st)
 	}
@@ -352,9 +352,9 @@ func TestANewLoginTakesTheOldOnesPlace(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	_, s := setupEnv(t, srv.URL)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.base = ctx
+	// A login under way ends with the test, as Close ends one when serve
+	// stops.
+	defer s.Close()
 	if err := s.StartLogin(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -365,8 +365,8 @@ func TestANewLoginTakesTheOldOnesPlace(t *testing.T) {
 	if st := s.Login(); st.Status != "waiting" || st.Code != "BBBB-2222" {
 		t.Fatalf("after a second login, Login() = %+v; want the second, still waiting", st)
 	}
-	// serve stopping ends the login under way.
-	cancel()
+	// serve stopping, which calls Close, ends the login under way.
+	s.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for s.Login().Status == "waiting" && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -614,9 +614,9 @@ func TestALoginThatIsntTheOwnersIsRefused(t *testing.T) {
 	if err := os.WriteFile(e.appPath, []byte(strings.Replace(string(b), `"jkjamies"`, `"someone"`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.base = ctx
+	// A login under way ends with the test, as Close ends one when serve
+	// stops.
+	defer s.Close()
 	if err := s.StartLogin(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -670,11 +670,11 @@ func TestTicketsStopForAMissingConfigAndStartForGitHubAlone(t *testing.T) {
 func TestEditingTheConfigKeepsItsLinkAndCopesWithNull(t *testing.T) {
 	e, s := setupEnv(t, "")
 	// A config kept in a dotfiles folder, and linked into place.
-	real := filepath.Join(t.TempDir(), "orchestrator.json")
-	if err := os.Rename(e.orchPath, real); err != nil {
+	target := filepath.Join(t.TempDir(), "orchestrator.json")
+	if err := os.Rename(e.orchPath, target); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, e.orchPath); err != nil {
+	if err := os.Symlink(target, e.orchPath); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Tickets("other", true); err != nil {
@@ -683,17 +683,17 @@ func TestEditingTheConfigKeepsItsLinkAndCopesWithNull(t *testing.T) {
 	if fi, err := os.Lstat(e.orchPath); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("the config's link was replaced: %v, %v", fi, err)
 	}
-	if b, _ := os.ReadFile(real); !strings.Contains(string(b), `"other"`) {
+	if b, _ := os.ReadFile(target); !strings.Contains(string(b), `"other"`) {
 		t.Fatalf("the linked config wasn't changed:\n%s", b)
 	}
 	// A config of null is taken as an empty one, not a crash.
-	if err := os.WriteFile(real, []byte("null"), 0o600); err != nil {
+	if err := os.WriteFile(target, []byte("null"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Tickets("other", true); err != nil {
 		t.Fatalf("a change to a null config = %v", err)
 	}
-	if b, _ := os.ReadFile(real); !strings.Contains(string(b), `"other"`) {
+	if b, _ := os.ReadFile(target); !strings.Contains(string(b), `"other"`) {
 		t.Fatalf("after a change to a null config:\n%s", b)
 	}
 }
