@@ -133,7 +133,7 @@ their own actions, so the owner hears through a macOS notification
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
 | How the worker verified it | the last round's checks, then the review's result, with any non-blocking findings in a collapsed list |
-| Footer | the task ID, rounds, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), and how review rounds work |
+| Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), and how review rounds work |
 
 All quoted text is defused ([publish package](/modules/publish.md)).
 

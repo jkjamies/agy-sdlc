@@ -30,9 +30,10 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
-// Agent makes the change.
+// Agent makes the change, and says which model it makes it with.
 type Agent interface {
 	Run(ctx context.Context, dir, prompt, conversationID string) (agy.Run, error)
+	Resolve(ctx context.Context, dir string) (agy.Model, error)
 }
 
 // Reviewer reviews the working tree against a base commit. env points it at
@@ -184,6 +185,7 @@ func Within(path, dir string) (bool, error) {
 // Paths are one task's directories.
 type Paths struct {
 	Checkout string
+	State    string // the task's own, holding GitDir and Out
 	GitDir   string
 	Out      string
 }
@@ -194,6 +196,7 @@ func (l Layout) For(id string) Paths {
 	name := strings.ToLower(id)
 	return Paths{
 		Checkout: filepath.Join(l.Work, name),
+		State:    filepath.Join(l.State, name),
 		GitDir:   filepath.Join(l.State, name, "git"),
 		Out:      filepath.Join(l.State, name, "out"),
 	}
@@ -215,7 +218,7 @@ func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout Lay
 	r := &runner{t: t, cfg: cfg, d: d, p: p, repo: gitx.Repo{GitDir: p.GitDir, WorkTree: p.Checkout}, cloneTimeout: cloneTimeout}
 	r.res = task.Result{TaskID: t.ID, StartedAt: d.Now()}
 
-	for _, dir := range []string{p.Checkout, filepath.Dir(p.GitDir)} {
+	for _, dir := range []string{p.Checkout, p.State} {
 		if err := os.RemoveAll(dir); err != nil {
 			return r.finish(task.Failed, "clear old task files: "+err.Error()), r.writeErr
 		}
@@ -299,6 +302,7 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		return r.finish(task.Failed, "fingerprint protected paths: "+err.Error())
 	}
 
+	r.res.Model = r.model(ctx)
 	prompt := r.prompts().brief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
 	if r.t.Kind == task.KindResolve {
 		prompt = r.prompts().resolveBrief(r.t, r.cfg, r.p.Checkout, r.instructionFiles())
@@ -349,6 +353,19 @@ func stopWithPatch(o task.Outcome, reason string) *ending {
 	return &ending{outcome: o, reason: reason, withPatch: true}
 }
 
+// model asks agy which model the rounds run on, for the result, in the
+// task's own directory rather than the checkout, so nothing the repository
+// holds is read for it. It never stops a run: without an answer the result
+// names no model, and model.log says why.
+func (r *runner) model(ctx context.Context) *task.Model {
+	m, err := r.d.Agent.Resolve(ctx, r.p.State)
+	if err != nil {
+		r.writeLog("model.log", []byte(err.Error()+"\n"))
+		return nil
+	}
+	return &task.Model{ID: m.ID, Label: m.Label, Effort: m.Effort}
+}
+
 // round runs the agent once and verifies the result. It returns the next
 // prompt, or how the task ended. The caller records the round either way.
 func (r *runner) round(ctx context.Context, round *task.Round, prompt string, conversation *string) (string, *ending) {
@@ -367,8 +384,9 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	round.AgentStatus = run.Envelope.Status
 	round.AgentOutcome = run.Report.Outcome
 	round.DeniedTools = run.Denied
-	if run.Envelope.Usage != nil {
-		round.Tokens = run.Envelope.Usage.TotalTokens
+	if u := run.Envelope.Usage; u != nil {
+		round.Tokens = u.TotalTokens
+		round.Usage = task.Usage{Input: u.InputTokens, Output: u.OutputTokens, Thinking: u.ThinkingTokens, CacheRead: u.CacheReadTokens}
 	}
 	r.res.TotalTokens += round.Tokens
 	if run.Envelope.ConversationID != "" {

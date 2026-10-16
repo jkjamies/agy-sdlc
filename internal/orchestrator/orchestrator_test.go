@@ -1496,3 +1496,43 @@ func TestATicketMovedToAnotherRepoWhileItWaitsForApprovalPlansAgain(t *testing.T
 	e.tick(t)
 	e.want(t, store.Found)
 }
+
+func TestARecordKeepsEachRunsModelAndTokens(t *testing.T) {
+	e := newEnv(t)
+	for range 3 {
+		e.tick(t)
+	}
+	flash := task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)", Effort: "high"}
+	e.used["KW-12"] = task.Result{TaskID: "KW-12", Outcome: task.Failed, Model: &flash, ReviewsUsed: 1, TotalTokens: 3000, FinishedAt: e.o.Now(),
+		Rounds: []task.Round{{N: 1, Usage: task.Usage{Input: 900, Output: 100, Thinking: 50, CacheRead: 5000}}, {N: 2, Usage: task.Usage{Input: 1800, Output: 200, Thinking: 100, CacheRead: 10000}}}}
+	e.work(t, task.Failed, "the review failed")
+	e.tick(t)
+	r := e.want(t, store.Queued)
+	want := store.Run{TaskID: "KW-12", FinishedAt: e.used["KW-12"].FinishedAt, Outcome: "failed", Model: flash, Rounds: 2,
+		Usage: task.Usage{Input: 2700, Output: 300, Thinking: 150, CacheRead: 15000}, Reviews: 1}
+	if len(r.Runs) != 1 || r.Runs[0] != want {
+		t.Fatalf("Runs = %+v; want %+v", r.Runs, want)
+	}
+
+	// The result is the worker's claim: a forged one is cut to what a run
+	// of the task can spend, in rounds and tokens, and its model's names to
+	// a line.
+	many := make([]task.Round, 50)
+	for i := range many {
+		many[i] = task.Round{N: i + 1, Usage: task.Usage{Input: 1 << 60, Output: 1 << 60, Thinking: 1 << 60, CacheRead: 1 << 60}}
+	}
+	long := strings.Repeat("Gemini ", 100)
+	e.used["KW-12"] = task.Result{TaskID: "KW-12", Outcome: task.Failed, Model: &task.Model{ID: long, Label: long, Effort: long}, ReviewsUsed: 1 << 30,
+		FinishedAt: e.o.Now(), Rounds: many}
+	e.work(t, task.Failed, "the review failed again")
+	e.tick(t)
+	r = e.record(t)
+	b := r.Task.Budget
+	got := r.Runs[len(r.Runs)-1]
+	if got.Rounds != b.FixRounds()+1 || got.Usage.Input != 2*b.Tokens() || got.Usage.CacheRead != 200*b.Tokens() || got.Reviews != b.Reviews() {
+		t.Errorf("a forged run kept as %+v", got)
+	}
+	if len([]rune(got.Model.Label)) != 100 || len([]rune(got.Model.ID)) != 100 || len([]rune(got.Model.Effort)) != 40 {
+		t.Errorf("a forged model kept as %+v", got.Model)
+	}
+}

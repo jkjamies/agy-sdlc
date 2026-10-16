@@ -117,8 +117,12 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		b.WriteString("\n</details>\n")
 	}
 
-	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds and %d CodeRabbit CLI reviews (%d tokens). ",
-		codeSpan(t.ID), len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
+	on := ""
+	if res.Model != nil && res.Model.ID != "" {
+		on = " on " + codeSpan(res.Model.ID)
+	}
+	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens). ",
+		codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, res.TotalTokens)
 	if draft {
 		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
 			"with nothing left to fix; then it goes ready for review and asks the repository's reviewers for one. ")

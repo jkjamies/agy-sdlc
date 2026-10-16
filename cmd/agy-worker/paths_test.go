@@ -38,9 +38,12 @@ func TestTheExitCodeSaysTheOutcome(t *testing.T) {
 func TestAReportSaysWhatTheRunDidAndWhereItsResultIs(t *testing.T) {
 	l := run.Layout{State: "/state"}
 	out := stdout(t, func() {
-		report(task.Result{TaskID: "kw-1", Outcome: task.NeedsHuman, Reason: "the checks \x1b[31mfailed", Rounds: make([]task.Round, 2), ReviewsUsed: 1, TotalTokens: 1234}, l)
+		report(task.Result{TaskID: "kw-1", Outcome: task.NeedsHuman, Reason: "the checks \x1b[31mfailed", Model: &task.Model{ID: "gemini-3.8-flash-high\x1b[0m"},
+			Rounds: make([]task.Round, 2), ReviewsUsed: 1, TotalTokens: 1234}, l)
+		report(task.Result{TaskID: "kw-2", Outcome: task.Failed}, l)
 	})
-	for _, want := range []string{"kw-1: needs_human (the checks [31mfailed)", "rounds 2, reviews 1, tokens 1234", "result: " + filepath.Join(l.For("kw-1").Out, "result.json")} {
+	for _, want := range []string{"kw-1: needs_human (the checks [31mfailed)", "rounds 2 on gemini-3.8-flash-high[0m, reviews 1, tokens 1234",
+		"result: " + filepath.Join(l.For("kw-1").Out, "result.json"), "rounds 0 on a model agy didn't name"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report printed %q; want %q", out, want)
 		}
