@@ -22,7 +22,11 @@ request and every push to `main`:
 | `race` | `go test -race ./...`, but the browser's, which `test` runs |
 | `build` | `go build ./...` for each system a release ships for: Apple silicon, Intel Macs and Linux |
 
-The same checks are the local gate ([Go conventions](/standards/go-conventions.md)).
+The local gate ([Go conventions](/standards/go-conventions.md)) is these
+checks, with one difference: CI sets `AGY_BROWSER_TESTS=1`, so a missing
+Chrome fails the page's browser test, while a local run without it skips
+that test when it finds no Chrome. Set it on the local `go test` to run as
+CI does.
 `main`'s ruleset requires `test` to pass on a pull request; the others run
 beside it, and become required when the ruleset names them.
 

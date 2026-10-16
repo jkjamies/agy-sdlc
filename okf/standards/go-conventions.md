@@ -44,8 +44,10 @@ go run ./tools/covercheck cover.out     # no package's coverage under its floor
 AGY_BROWSER_TESTS=0 go test -race ./...
 ```
 
-CI runs exactly these on every pull request ([CI](/tooling/ci-gates.md)). Run
-them before proposing a change. A change that adds tests raises the floors
+CI runs these on every pull request ([CI](/tooling/ci-gates.md)), with
+`AGY_BROWSER_TESTS=1`, under which a missing Chrome fails the page's
+browser test rather than skipping it; set it locally to run as CI does.
+Run them before proposing a change. A change that adds tests raises the floors
 it reaches with `go run ./tools/covercheck -update`, on the system it ran on.
 
 ## Processes

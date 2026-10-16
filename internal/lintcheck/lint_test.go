@@ -45,8 +45,9 @@ func sources(t *testing.T) map[string]*ast.File {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) < 50 {
-		t.Fatalf("found %d Go files; want all of the module's", len(files))
+	// This package's own file is among them only when the walk was the module's.
+	if self := filepath.Join("internal", "lintcheck", "doc.go"); files[self] == nil {
+		t.Fatalf("the walk of %s found no %s: it didn't walk the module", root, self)
 	}
 	return files
 }

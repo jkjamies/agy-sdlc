@@ -68,8 +68,9 @@ func TestEveryPackageHasTests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("go list: %v", err)
 	}
-	count := 0
-	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); count++ {
+	// This package is among them only when go list ran over the module.
+	self := false
+	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
 		var p struct {
 			ImportPath                string
 			TestGoFiles, XTestGoFiles []string
@@ -77,11 +78,12 @@ func TestEveryPackageHasTests(t *testing.T) {
 		if err := dec.Decode(&p); err != nil {
 			t.Fatal(err)
 		}
+		self = self || p.ImportPath == module+"/internal/archcheck"
 		if len(p.TestGoFiles)+len(p.XTestGoFiles) == 0 {
 			t.Errorf("%s has no tests: every package is tested, so the coverage gate measures it", p.ImportPath)
 		}
 	}
-	if count < 30 {
-		t.Fatalf("go list found %d packages; want all of the module's", count)
+	if !self {
+		t.Fatalf("go list, in %s, didn't list %s/internal/archcheck: it didn't list the module's packages", root, module)
 	}
 }
