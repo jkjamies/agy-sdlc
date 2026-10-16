@@ -76,6 +76,17 @@ var (
 	idRE      = regexp.MustCompile(`\sid="([^"]*)"`)
 )
 
+func TestNoPageSetsAReferrerPolicyOfItsOwn(t *testing.T) {
+	// The header alone sets it. A <meta name="referrer"> takes the header's
+	// place in a browser, and one saying no-referrer had every form posted
+	// with Origin: null, which the page refuses as another page's.
+	for name, body := range everyPage(t) {
+		if set := metaReferrers(body); len(set) > 0 {
+			t.Errorf("%s sets its own referrer policy: %q", name, set)
+		}
+	}
+}
+
 func TestNoPageRunsAScriptOrLoadsAnything(t *testing.T) {
 	for name, body := range everyPage(t) {
 		if strings.Contains(strings.ToLower(body), "<script") {

@@ -89,11 +89,62 @@ func (f *fixture) post(t *testing.T, path string, form url.Values, headers map[s
 	return w
 }
 
-// policy is the Referrer-Policy the page answers with, which a browser
-// applies to the page's own forms.
+var (
+	metaTag  = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	metaAttr = regexp.MustCompile(`(?is)\b(name|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+)
+
+// metaReferrers are the referrer policies a page's HTML sets, in order, in
+// its <meta name="referrer"> tags, however a tag writes its attributes:
+// in either order, quoted either way or not at all, in any case.
+func metaReferrers(body string) []string {
+	var out []string
+	for _, tag := range metaTag.FindAllString(body, -1) {
+		var name, content string
+		for _, a := range metaAttr.FindAllStringSubmatch(tag, -1) {
+			v := strings.TrimSpace(a[2] + a[3] + a[4])
+			if strings.EqualFold(a[1], "name") {
+				name = v
+			} else {
+				content = v
+			}
+		}
+		if strings.EqualFold(name, "referrer") {
+			out = append(out, content)
+		}
+	}
+	return out
+}
+
+// policy is the referrer policy a browser applies to the page's own forms:
+// the Referrer-Policy the page answers with, unless its HTML sets one in a
+// <meta name="referrer">, which a browser takes in the header's place.
 func (f *fixture) policy(t *testing.T) string {
 	t.Helper()
-	return f.get(t, "/"+testKey+"/").Header().Get("Referrer-Policy")
+	w := f.get(t, "/"+testKey+"/")
+	policy := w.Header().Get("Referrer-Policy")
+	if set := metaReferrers(w.Body.String()); len(set) > 0 {
+		policy = set[len(set)-1]
+	}
+	return policy
+}
+
+func TestAReferrerPolicyInTheHTMLIsFoundHoweverItIsWritten(t *testing.T) {
+	for body, want := range map[string]string{
+		`<meta name="referrer" content="no-referrer">`:                 "no-referrer",
+		`<meta content='no-referrer' name='referrer'>`:                 "no-referrer",
+		`<META NAME=Referrer CONTENT=no-referrer>`:                     "no-referrer",
+		"<meta\n  charset=utf-8 name = \"referrer\"\n content=origin>": "origin",
+	} {
+		if got := metaReferrers(body); len(got) != 1 || got[0] != want {
+			t.Errorf("metaReferrers(%q) = %q, want %q", body, got, want)
+		}
+	}
+	for _, body := range []string{`<meta name="viewport" content="no-referrer">`, `<meta charset="utf-8">`, `<p name="referrer" content="no-referrer">`} {
+		if got := metaReferrers(body); len(got) != 0 {
+			t.Errorf("metaReferrers(%q) = %q, want none", body, got)
+		}
+	}
 }
 
 // originUnder is the Origin a browser sends with a form's POST from a page

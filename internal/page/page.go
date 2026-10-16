@@ -18,7 +18,8 @@
 //     sends a referrer to the page's own origin alone, so the key never
 //     leaves in a Referer header. No referrer at all would cost the
 //     actions: under it a browser sends a form's POST with Origin: null,
-//     even to the page itself.
+//     even to the page itself. The header alone sets it: a browser takes a
+//     <meta name="referrer"> in the page's HTML in the header's place.
 //
 // Everything a ticket, a model or the agent wrote is data: html/template
 // escapes it, format characters that could reorder it on screen are
