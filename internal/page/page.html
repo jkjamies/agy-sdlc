@@ -123,7 +123,7 @@
 
 {{define "actions"}}{{if .Can "approve"}}<form class="inline" method="post" action="/{{.Key}}/approve"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="asked" value="{{stamp .AskedAt}}"><button class="primary">{{icon "check"}}Approve the plan</button></form>{{end}}{{if .Can "retry"}}<form class="inline" method="post" action="/{{.Key}}/retry"><input type="hidden" name="id" value="{{.ID}}"><button>{{icon "retry"}}Retry</button></form>{{end}}{{end}}
 
-{{define "model"}}{{if .Label}}<span title="{{short 100 .ID}}">{{short 60 .Label}}</span>{{else if .ID}}<span class="mono">{{short 60 .ID}}</span>{{else}}<span class="muted">not named</span>{{end}}{{end}}
+{{define "model"}}{{if .Label}}{{short 60 .Label}}{{with .ID}}<br><span class="mono muted">{{short 100 .}}</span>{{end}}{{else if .ID}}<span class="mono">{{short 60 .ID}}</span>{{else}}<span class="muted">not named</span>{{end}}{{end}}
 
 {{define "record"}}{{template "head" .}}<meta http-equiv="refresh" content="30;url=/{{.Key}}/record/{{.Row.ID}}">
 <title>{{.Row.ID}} · agy-sdlc</title>
