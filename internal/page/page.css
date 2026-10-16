@@ -160,11 +160,11 @@ form.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,1
 .field{display:flex;flex-direction:column;gap:.35rem;min-width:0}
 .field.full{grid-column:1/-1}
 .field label{font-size:13px;font-weight:600}
-.field input,.field textarea{width:100%;padding:.6rem .7rem;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);color:var(--fg);font:14px/1.4 var(--sans);transition:border-color .15s,box-shadow .15s}
+.field input,.field textarea,.field select{width:100%;padding:.6rem .7rem;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);color:var(--fg);font:14px/1.4 var(--sans);transition:border-color .15s,box-shadow .15s}
 .field textarea{min-height:4.5rem;resize:vertical;font:13px/1.45 var(--mono)}
 .field input::placeholder,.field textarea::placeholder{color:var(--faint)}
-.field input:hover,.field textarea:hover{border-color:color-mix(in srgb,var(--fg) 25%,var(--line))}
-.field input:focus,.field textarea:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 25%,transparent)}
+.field input:hover,.field textarea:hover,.field select:hover{border-color:color-mix(in srgb,var(--fg) 25%,var(--line))}
+.field input:focus,.field textarea:focus,.field select:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 25%,transparent)}
 .field input:user-invalid{border-color:var(--fail);box-shadow:0 0 0 3px color-mix(in srgb,var(--fail) 18%,transparent)}
 .hint{color:var(--muted);font-size:12.5px}
 .hint .if-bad{display:none;color:var(--fail)}

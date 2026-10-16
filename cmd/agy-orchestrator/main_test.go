@@ -87,8 +87,11 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if c, _ := loadConfig(writeFile(t, "o.json", `{"github":[{"repo":"x"}],"label":"   "}`, 0o600)); c.Label != "AGY" {
 		t.Fatalf("a blank label must default, got %q", c.Label)
 	}
+	// No ticket sources yet is a config serve takes, for setup to add them.
+	if c, err := loadConfig(writeFile(t, "o.json", `{}`, 0o600)); err != nil || len(c.GitHub) != 0 || c.Jira != nil || c.Every != "2m" {
+		t.Fatalf("a config with no sources = %+v, %v", c, err)
+	}
 	for name, body := range map[string]string{
-		"no sources":              `{}`,
 		"incomplete jira":         `{"jira":{"base_url":"https://x.atlassian.net"}}`,
 		"bad interval":            `{"github":[{"repo":"x"}],"every":"soon"}`,
 		"not json":                `{`,

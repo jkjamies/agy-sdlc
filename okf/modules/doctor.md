@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/doctor
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:45:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
 ---
 
 # doctor
@@ -78,8 +78,10 @@ order:
 4. the App config, and the owner's login: there, the owner's, taken by
    GitHub as the owner's, and renewed first if it is due. A login ending
    within 14 days, judged after the renewal, is a warning, not a failure;
-5. the orchestrator config. When it doesn't load, agy's permissions are
-   still checked, against no checks;
+5. the orchestrator config, and that it has a ticket source: one with
+   none is one `serve` runs, taking no tickets, so it fails, with
+   `repo add --issues` and Jira's setup to fix it. When the config doesn't
+   load, agy's permissions are still checked, against no checks;
 6. each repo config its sources name: that it loads; that its clone URL
    names a repo on github.com, where tickets are found and published; that
    its remote has its base branch, read as a clone reads it (`gitx.Reach`),
@@ -99,11 +101,11 @@ changes nothing but the login, which it renews when that is due, as every
 command that uses it does.
 
 `agy-orchestrator init` is the doctor's other half. It checks every answer
-before it writes anything: its flags, the repo configs it names, that an
-App config is there or can be written, the work root, as above, and the
-folders, refusing a link, another user's folder, or the home folder. Then
-it makes the folders, and makes private those that aren't, saying which. It writes the
-first App and orchestrator configs from its flags, keeping any already
-there and saying which flags that left unused, and lists the permissions
-agy needs: `write_file(<work root>/)`, the work root resolved, and a
+before it writes anything: its flags, that an App config is there or can
+be written, the work root, as above, and the folders, refusing a link,
+another user's folder, or the home folder. Then it makes the folders, and
+makes private those that aren't, saying which. It writes the first App
+config from its flags, and an orchestrator config with no ticket sources,
+keeping any already there and saying which flags that left unused, and
+lists the rules agy needs, as `agy-rules` does: `write_file(<work root>/)`, the work root resolved, and a
 `CommandRule` for each check, naming any repo whose config doesn't load.

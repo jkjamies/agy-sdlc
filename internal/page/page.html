@@ -27,6 +27,7 @@
 <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.4 3 8 7 9.5 4-1.5 7-5.1 7-9.5V6z"/></symbol>
 <symbol id="i-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.4 6.5a8 8 0 1 0 11.2 0"/></symbol>
 <symbol id="i-tray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 14 6.5 6h11L20 14"/><path d="M4 14v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4h-4.75a3.25 3.25 0 0 1-6.5 0z"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
 </svg>{{end}}
 
 {{define "brand"}}<a class="brand" href="/{{.}}/"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle class="logo-core" cx="16" cy="16" r="7"/><ellipse class="logo-ring" cx="16" cy="16" rx="14" ry="5.2" transform="rotate(-24 16 16)"/><circle class="logo-moon" cx="28.2" cy="10.6" r="2.3"/></svg><span class="name">agy-sdlc</span></a>{{end}}
@@ -208,6 +209,14 @@
 {{else}}<p>Not logged in. The orchestrator acts on GitHub as you, through the App, once you are.</p>{{end}}
 {{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}{{end}}
 <form class="inline" method="post" action="/{{$.Key}}/setup/login"><button{{if not .GitHub.Login}} class="primary"{{end}}>{{icon "github"}}{{if .GitHub.Login}}Log in again{{else}}Log in to GitHub{{end}}</button></form>
+<details class="more"><summary>The App's settings</summary>
+<form class="fields" method="post" action="/{{$.Key}}/setup/app">
+<div class="field"><label for="app-client">Client ID</label><input id="app-client" name="client_id" value="{{.GitHub.ClientID}}" autocomplete="off" required aria-describedby="app-client-hint"><p class="hint" id="app-client-hint">On the App's settings page.</p></div>
+<div class="field"><label for="app-owner">Owner</label><input id="app-owner" name="owner" value="{{.GitHub.Owner}}" autocomplete="off" required aria-describedby="app-owner-hint"><p class="hint" id="app-owner-hint">Your GitHub login, as your profile shows it.</p></div>
+<div class="field"><label for="app-author">The agent's commits name as their author</label><select id="app-author" name="commit_author" aria-describedby="app-author-hint"><option value="bot"{{if ne .GitHub.CommitAuthor "owner"}} selected{{end}}>the App's bot</option><option value="owner"{{if eq .GitHub.CommitAuthor "owner"}} selected{{end}}>you</option></select><p class="hint" id="app-author-hint">The bot, with you as committer; or you, for repositories whose push rules take only people's commits.</p></div>
+<div class="formacts"><button class="primary">Save</button></div>
+</form>
+</details>
 </section>
 
 <section class="panel" aria-label="Notifications">
@@ -275,10 +284,31 @@
 <div class="repo-side">
 <span class="state{{if .Tickets}} ok{{end}}">{{if .Tickets}}takes its issues{{else}}not its issues{{end}}</span>
 <form class="inline" method="post" action="/{{$.Key}}/setup/tickets"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .Tickets}}0{{else}}1{{end}}"><button>{{if .Tickets}}Stop taking its issues{{else}}Take its issues{{end}}</button></form>
+<a class="btn quiet" href="/{{$.Key}}/setup/edit?kind=repo&amp;name={{.Name}}">Edit its config</a>
 </div>
 </li>
 {{end}}</ul>{{else}}<p class="empty">{{icon "repo"}}<span>No repo configs yet.</span></p>{{end}}
 <p class="crumb"><a href="/{{$.Key}}/setup/repos">The repositories the App is installed on</a></p>
+</section>
+
+<section class="panel" aria-label="agy's rules">
+<div class="panel-head">{{icon "shield"}}<h2>agy's rules</h2>{{with .Agy}}{{if .Problem}}<span class="state fail">can't tell</span>{{else if .Missing}}<span class="state warn">{{len .Missing}} missing</span>{{else}}<span class="state ok">{{icon "check"}}in place</span>{{end}}{{end}}</div>
+{{with .Agy}}{{if .Problem}}<p class="problem">{{plain .Problem}}</p>
+{{else if .Missing}}<p>agy's settings, <span class="mono">{{.Settings}}</span>, lack these rules, which let it write in the work root and run the checks it may:</p>
+<ul>{{range .Missing}}<li class="mono">{{plain .}}</li>{{end}}</ul>
+<form class="inline" method="post" action="/{{$.Key}}/setup/agy"><button class="primary">{{icon "shield"}}Add them to agy's settings</button></form>
+<p class="hint">Nothing else there changes, and the file as it was is kept beside it.</p>
+{{else}}<p class="muted">agy's settings, <span class="mono">{{.Settings}}</span>, have every rule it needs.</p>{{end}}{{end}}
+</section>
+
+<section class="panel" aria-label="The config files">
+<div class="panel-head">{{icon "repo"}}<h2>The config files</h2></div>
+<p class="muted">Every setting, as agy-orchestrator edit opens it. An edit is saved once the orchestrator would load it, and the file left as it was otherwise.</p>
+<ul class="links">
+<li><a href="/{{$.Key}}/setup/edit?kind=orchestrator">The orchestrator config</a></li>
+<li><a href="/{{$.Key}}/setup/edit?kind=app">The App config</a></li>
+{{range .Repos}}<li><a href="/{{$.Key}}/setup/edit?kind=repo&amp;name={{.Name}}">{{.Name}}'s repo config</a></li>
+{{end}}</ul>
 </section>
 
 <section class="panel" aria-label="Checks">
@@ -289,9 +319,9 @@
 
 <section class="panel" aria-label="Restart">
 <div class="panel-head">{{icon "power"}}<h2>Restart</h2></div>
-{{if .Restart}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed by hand, when the orchestrator starts again. A task the orchestrator runs itself, with --shared-user, stops at a restart, and starts over after. The page comes back at a new link.</p>
+{{if .Restart}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed in an editor, when the orchestrator starts again. A task the orchestrator runs itself, with --shared-user, stops at a restart, and starts over after. The page comes back at a new link.</p>
 <form class="inline" method="post" action="/{{$.Key}}/setup/restart"><button>{{icon "power"}}Restart the orchestrator</button></form>
-{{else}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed by hand, when the orchestrator starts again: agy-orchestrator start.</p>{{end}}
+{{else}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed in an editor, when the orchestrator starts again: agy-orchestrator start.</p>{{end}}
 </section>
 
 </div>
@@ -330,6 +360,32 @@
 </html>
 {{end}}
 
+{{define "edit"}}{{template "head" .}}
+<title>{{.F.Title}} · agy-sdlc</title>
+</head>
+<body>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the editor</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "" true)}}
+</div></header>
+<main id="content" class="wrap">
+<p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
+<h1>{{.F.Title}}</h1>
+<p class="lede">The file is <span class="mono">{{.F.Path}}</span>. It is saved once the orchestrator would load it, and left as it was otherwise.</p>
+{{with .Said}}<p class="banner{{if $.Bad}} problem{{end}}">{{plain .}}</p>{{end}}
+<form class="fields" method="post" action="/{{.Key}}/setup/edit">
+<input type="hidden" name="kind" value="{{.F.Kind}}"><input type="hidden" name="name" value="{{.F.Name}}">
+<div class="field full"><label for="file">Its JSON</label>
+<textarea id="file" name="content" rows="28" spellcheck="false" autocomplete="off" aria-describedby="file-hint">{{.F.Content}}</textarea>
+<p class="hint" id="file-hint">JSON, as agy-orchestrator edit opens it. A secret goes in a file of its own, which the config names.</p></div>
+<div class="formacts"><button class="primary">Save</button></div>
+</form>
+</main>
+</body>
+</html>{{end}}
+
 {{define "installed"}}{{template "head" .}}
 <title>Repositories · agy-sdlc</title>
 </head>
@@ -348,8 +404,8 @@
 {{range .Repos}}<section class="panel" aria-label="{{plain .FullName}}">
 <div class="panel-head">{{icon "repo"}}<h2>{{plain .FullName}}</h2>{{if .Private}}<span class="tag">private</span>{{end}}</div>
 {{if .Config}}<p>Its repo config is <b>{{.Config}}</b>.</p>
-{{else}}<p>No repo config names it yet. A first one, to save in your repo configs folder once its setup and checks are what its CI runs:</p>
-<pre>{{plain .Starter}}</pre>{{end}}
+{{else}}<p>No repo config names it yet. Add writes a first one, with setup and checks for the toolchain its files show, for you to make what its CI runs.</p>
+<form class="inline" method="post" action="/{{$.Key}}/setup/add"><input type="hidden" name="repo" value="{{.FullName}}"><button>{{icon "plus"}}Add it</button></form>{{end}}
 </section>
 {{else}}{{if not .Problem}}<p class="empty">{{icon "repo"}}<span>The App is installed on no repository you can reach.</span></p>{{end}}{{end}}
 </main>

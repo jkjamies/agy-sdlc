@@ -257,13 +257,12 @@ func TestTicketsTurnARepoIssuesOnAndOff(t *testing.T) {
 	if g := readConfig(t, e)["github"].([]any); len(g) != 1 {
 		t.Fatalf("after stopping, github = %v", g)
 	}
-	// The last source can't go: serve wouldn't start without one.
-	before, _ := os.ReadFile(e.orchPath)
-	if _, err := s.Tickets("demo", false); err == nil || !strings.Contains(err.Error(), "no ticket sources") {
+	// The last source can go too: serve runs with none, and doctor says so.
+	if _, err := s.Tickets("demo", false); err != nil {
 		t.Fatalf("removing the last source = %v", err)
 	}
-	if after, _ := os.ReadFile(e.orchPath); string(after) != string(before) {
-		t.Fatal("a refused change was saved")
+	if m := readConfig(t, e); m["github"] != nil || m["every"] != "5m" {
+		t.Fatalf("after stopping the last, the config = %v", m)
 	}
 	if _, err := s.Tickets("missing", true); err == nil {
 		t.Fatal("a repo with no config was taken")
@@ -386,27 +385,11 @@ func TestTheAppsRepositoriesAreMatchedToTheirConfigs(t *testing.T) {
 	if len(repos) != 4 || repos[1].FullName != "jkjamies/New.Thing" || repos[2].Config != "other" || !repos[2].Private {
 		t.Fatalf("repos = %+v", repos)
 	}
-	// Each starter is a config that loads as it is, named as no config is.
-	names := map[string]string{}
+	// Another owner's repository of the same name isn't the one configured.
 	for _, r := range repos {
-		if r.Config != "" {
-			continue
+		if (r.Config != "") != (r.FullName == "jkjamies/Other") {
+			t.Errorf("%s is matched to %q", r.FullName, r.Config)
 		}
-		var cfg map[string]any
-		if err := json.Unmarshal([]byte(r.Starter), &cfg); err != nil {
-			t.Fatalf("the starter isn't JSON: %v\n%s", err, r.Starter)
-		}
-		name := cfg["name"].(string)
-		names[r.FullName] = name
-		if err := os.WriteFile(filepath.Join(e.configDir, name+".json"), []byte(r.Starter), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := repoconfig.Load(e.configDir, name); err != nil {
-			t.Errorf("%s's starter doesn't load: %v\n%s", r.FullName, err, r.Starter)
-		}
-	}
-	if names["jkjamies/New.Thing"] != "new-thing" || names["org-b/Other"] != "org-b-other" || names["jkjamies/_.private"] != "private" {
-		t.Errorf("starter names = %q", names)
 	}
 	// Someone else's login is no way to list the owner's.
 	saveLogin(t, e, "someone-else")
@@ -680,12 +663,15 @@ func TestEditingTheConfigKeepsItsLinkAndCopesWithNull(t *testing.T) {
 	if b, _ := os.ReadFile(real); !strings.Contains(string(b), `"other"`) {
 		t.Fatalf("the linked config wasn't changed:\n%s", b)
 	}
-	// A config of null is refused, not a crash.
+	// A config of null is taken as an empty one, not a crash.
 	if err := os.WriteFile(real, []byte("null"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Tickets("other", false); err == nil {
-		t.Fatal("a null config took a change that leaves no ticket source")
+	if _, err := s.Tickets("other", true); err != nil {
+		t.Fatalf("a change to a null config = %v", err)
+	}
+	if b, _ := os.ReadFile(real); !strings.Contains(string(b), `"other"`) {
+		t.Fatalf("after a change to a null config:\n%s", b)
 	}
 }
 

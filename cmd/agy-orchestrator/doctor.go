@@ -132,11 +132,15 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	c, err := loadConfig(e.orchPath)
 	if err != nil {
 		add(doctor.Result{Name: "orchestrator config", Status: doctor.Fail, Detail: err.Error(),
-			Fix: "agy-orchestrator init --repo <a repo config's name>, or edit " + e.orchPath})
+			Fix: "agy-orchestrator init, or edit " + e.orchPath})
 		// agy's settings are agy's: they can still let it do too much.
 		return append(rs, doctor.AgyPermissions(settings, w, root, nil)...)
 	}
 	add(doctor.Result{Name: "orchestrator config", Status: doctor.OK, Detail: e.orchPath})
+	if len(c.GitHub) == 0 && c.Jira == nil {
+		add(doctor.Result{Name: "ticket sources", Status: doctor.Fail, Detail: "none yet: serve runs, and takes no tickets",
+			Fix: "agy-orchestrator repo add OWNER/REPO --issues, or Jira on the page's Setup"})
+	}
 	var commands [][]string
 	programs := map[string]bool{}
 	for _, name := range c.repoNames() {

@@ -87,6 +87,12 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read the App config: %w", err)
 	}
+	return Parse(b, path)
+}
+
+// Parse reads an App config's JSON, b, as Load does the file at path, which
+// names it in errors.
+func Parse(b []byte, path string) (Config, error) {
 	var c Config
 	if err := json.Unmarshal(b, &c); err != nil {
 		return Config{}, fmt.Errorf("parse %s: %w", path, err)
