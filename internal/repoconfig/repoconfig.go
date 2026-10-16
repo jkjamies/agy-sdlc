@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
@@ -80,9 +80,9 @@ var teamSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 // reviewer reports whether r is a login, or an org/team slug pair.
 func reviewer(r string) bool {
 	if org, team, ok := strings.Cut(r, "/"); ok {
-		return githubapp.IsLogin(org) && teamSlug.MatchString(team)
+		return ghname.IsLogin(org) && teamSlug.MatchString(team)
 	}
-	return githubapp.IsLogin(r)
+	return ghname.IsLogin(r)
 }
 
 // ReviewersBut is Reviewers without the owner, whom GitHub won't ask to

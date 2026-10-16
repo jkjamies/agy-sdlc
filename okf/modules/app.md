@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/app
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:27:00Z }
 ---
 
 # app
@@ -53,7 +53,7 @@ owner's login has a file of its own ([githubauth](/modules/githubauth.md)).
   `Load` reads its file, for a change checked before it is written.
 - **`Load(path)`:**
   - requires `client_id` and `owner`, and an `owner` that can be a login
-    ([githubapp](/modules/githubapp.md));
+    ([ghname](/modules/ghname.md));
   - defaults `max_rounds` to 3, `cap_label` to `needs-human` and
     `commit_author` to `bot`;
   - keeps `max_rounds` between 1 and 10;

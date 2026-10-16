@@ -20,18 +20,16 @@ func TestGraphQLErrorsAreErrors(t *testing.T) {
 	}
 }
 
-func TestALoginCanBeAnEnterprisesManagedUsers(t *testing.T) {
-	for _, s := range []string{"octocat", "Octo-Cat", "a", "jkjamies_acme", "mona-lisa_ghe1", "acme_admin",
-		strings.Repeat("a", 39), strings.Repeat("a", 34) + "_acme"} {
-		if !IsLogin(s) {
-			t.Errorf("IsLogin(%q) = false", s)
-		}
+func TestAnErrorSaysItsStatusAndAShortBody(t *testing.T) {
+	err := &Error{Status: 404, Body: `{"message":"Not Found"}`}
+	if got := err.Error(); got != `GitHub API 404: {"message":"Not Found"}` {
+		t.Errorf("Error() = %q", got)
 	}
-	for _, s := range []string{"", "@octocat", "octocat@example.com", "Mona Lisa", "-octocat", "_acme", "octocat_",
-		"octo_cat_acme", "octocat_ac-me", "octo.cat", "github.com/octocat", strings.Repeat("a", 40),
-		strings.Repeat("a", 34) + "_acme1"} {
-		if IsLogin(s) {
-			t.Errorf("IsLogin(%q) = true", s)
-		}
+	// A body is cut on a character's boundary, never inside one.
+	if got := truncate("héllo", 2); got != "h…" {
+		t.Errorf("truncate() = %q", got)
+	}
+	if got := truncate("short", 10); got != "short" {
+		t.Errorf("truncate() of a short body = %q", got)
 	}
 }
