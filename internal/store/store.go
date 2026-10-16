@@ -44,6 +44,13 @@ const (
 // Final reports whether no further work happens in s.
 func (s State) Final() bool { return s == Declined || s == Merged || s == Closed }
 
+// Kinds and Risks are what triage may call a ticket's kind of work and its
+// risk, which the rules that choose its model match on.
+var (
+	Kinds = []string{"bugfix", "feature", "docs", "test", "deps", "refactor", "other"}
+	Risks = []string{"low", "medium", "high"}
+)
+
 // Record is one piece of work.
 type Record struct {
 	ID     string         `json:"id"`
@@ -98,6 +105,12 @@ type Record struct {
 	// Runs are the counted runs, oldest first, the last MaxRuns of them:
 	// the model each ran on and what it used, for the page.
 	Runs []Run `json:"runs,omitempty"`
+	// Model is the agent model the owner picked for the ticket: every run
+	// from the next one on uses it, until they pick another or let the
+	// rules choose again. ModelWhy says why the task queued now got the
+	// model it did, for its run on the page.
+	Model    string `json:"model,omitempty"`
+	ModelWhy string `json:"model_why,omitempty"`
 	// Applied names the last worker report applied to the record, so one
 	// seen again, after a pass that saved the record but couldn't
 	// acknowledge the report, isn't applied twice.
@@ -123,6 +136,8 @@ type Run struct {
 	Rounds     int        `json:"rounds"`
 	Usage      task.Usage `json:"usage"` // all its rounds'
 	Reviews    int        `json:"reviews"`
+	// Why says why the run got its model, as the orchestrator chose it.
+	Why string `json:"why,omitempty"`
 }
 
 // AddRun keeps run, and the MaxRuns-1 runs before it.
@@ -145,15 +160,28 @@ type Event struct {
 // server sent, and the record is read again on every pass.
 const maxWhy = 1000
 
+// cutWhy cuts why to maxWhy bytes, on a character's boundary.
+func cutWhy(why string) string {
+	if len(why) <= maxWhy {
+		return why
+	}
+	n := maxWhy
+	for n > 0 && !utf8.RuneStart(why[n]) {
+		n--
+	}
+	return why[:n] + "…"
+}
+
+// Remark records something done to the record that leaves it where it is,
+// in its history, keeping why it is in its state.
+func (r *Record) Remark(why string, now time.Time) {
+	r.History = append(r.History, Event{At: now, From: r.State, To: r.State, Why: cutWhy(why)})
+	r.Updated = now
+}
+
 // Move changes the record's state and records why.
 func (r *Record) Move(to State, why string, now time.Time) {
-	if len(why) > maxWhy {
-		n := maxWhy
-		for n > 0 && !utf8.RuneStart(why[n]) {
-			n--
-		}
-		why = why[:n] + "…"
-	}
+	why = cutWhy(why)
 	r.History = append(r.History, Event{At: now, From: r.State, To: to, Why: why})
 	r.State, r.Reason, r.Updated = to, why, now
 }

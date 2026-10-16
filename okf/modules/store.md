@@ -15,7 +15,10 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
 `internal/store` is the [orchestrator's](/workflows/orchestrate.md) task
 table. A record holds:
 - the ticket and the source that found it;
-- triage's kind and risk, and the plan;
+- triage's kind and risk, and the plan. `Kinds` and `Risks` are what
+  triage may answer, which the rules that choose a model match on;
+- the model the owner picked for the ticket's runs, if they did, and why
+  the task queued now got its model;
 - for approval: when the ticket system recorded the request, an approval
   given on this machine, at the command line or on the page, and how often
   the ticket changed while it waited;
@@ -26,8 +29,8 @@ table. A record holds:
   report, against the repo's spend cap, with when the last counted result
   finished, so each counts once;
 - each counted run, the last 20 of them, oldest first: when it finished
-  and how, the model it ran on, its rounds, its tokens by kind and its
-  reviews. A result is the worker's, so the orchestrator cuts each figure
+  and how, the model it ran on and why it got it, its rounds, its tokens by
+  kind and its reviews. A result is the worker's, so the orchestrator cuts each figure
   to what a run can spend before it keeps it, and the model's names to a
   line; the page shows them as text;
 - the last worker report applied, so one seen again, after a pass that
@@ -35,7 +38,9 @@ table. A record holds:
 - the reason for the record's current state, and its whole history.
 
 `Move(to, why, now)` is the only way a record changes state, and it appends
-an event with the old and new states, the time and the reason. A reason is
+an event with the old and new states, the time and the reason. `Remark(why,
+now)` appends one that leaves the state and its reason as they are, for
+what the owner does to a record that stays put, such as picking its model. A reason is
 cut at 1,000 bytes, since reasons quote errors and a record is read on every
 pass. A record
 explains itself: `agy-orchestrator list` shows each one's state and why.

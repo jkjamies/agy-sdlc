@@ -33,6 +33,10 @@ type Setup struct {
 	// CodeRabbit turns the CodeRabbit CLI review of repo's changes on, or
 	// off, when they go up unreviewed, as drafts for the owner.
 	CodeRabbit func(repo string, on bool) (string, error)
+	// AgentModel sets how the model agy runs each ticket on is chosen.
+	AgentModel func(f AgentModelForm) (string, error)
+	// AgyModels lists the models agy can run, asking agy's service.
+	AgyModels func(ctx context.Context) ([]AgyModel, error)
 	// Installed lists the repositories the App is installed on that the
 	// owner can reach, asking GitHub.
 	Installed func(ctx context.Context) ([]Installed, error)
@@ -61,6 +65,7 @@ type SetupState struct {
 	GitHub  GitHubState
 	Jira    JiraState
 	Repos   []RepoState
+	Agent   AgentModelState
 	Agy     AgyState
 	Problem string // what keeps the configs from being read, if anything
 	Notify  bool   // notifications are on
@@ -98,6 +103,26 @@ type RepoState struct {
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	CodeRabbitOff        bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
 	Problem              string
+}
+
+// AgentModelState is how the model agy runs each ticket on is chosen, from
+// the orchestrator config.
+type AgentModelState struct {
+	Default string // the default; empty for Builtin
+	Builtin string // the built-in default's name
+	Rules   string // one rule a line, as the form takes them
+}
+
+// AgentModelForm is what the owner enters for it: the default, and the
+// rules, one a line, in place of those there.
+type AgentModelForm struct {
+	Default, Rules string
+}
+
+// AgyModel is a model agy can run: its ID, which a rule or a pick names,
+// and its label.
+type AgyModel struct {
+	ID, Label string
 }
 
 // AgyState is how agy's settings stand with the rules it needs.
@@ -185,6 +210,14 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 			data["Problem"] = err.Error()
 		}
 		p.render(w, http.StatusOK, "installed", data)
+	case rest == "setup/models" && get:
+		p.longer(w)
+		models, err := s.AgyModels(r.Context())
+		data := map[string]any{"Key": p.Key, "Models": models}
+		if err != nil {
+			data["Problem"] = err.Error()
+		}
+		p.render(w, http.StatusOK, "models", data)
 	case post:
 		p.setupAction(w, r, strings.TrimPrefix(rest, "setup/"))
 	case slices.Contains(setupActions, strings.TrimPrefix(rest, "setup/")):
@@ -197,7 +230,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "jira-on", "tickets", "coderabbit", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
+var setupActions = []string{"login", "jira", "jira-on", "tickets", "coderabbit", "agent-model", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -259,6 +292,8 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		said, err = s.Tickets(f.Get("repo"), f.Get("on") == "1")
 	case "coderabbit":
 		said, err = s.CodeRabbit(f.Get("repo"), f.Get("on") == "1")
+	case "agent-model":
+		said, err = s.AgentModel(AgentModelForm{Default: f.Get("default"), Rules: strings.ReplaceAll(f.Get("rules"), "\r\n", "\n")})
 	case "add":
 		p.longer(w)
 		said, err = s.Add(r.Context(), f.Get("repo"))

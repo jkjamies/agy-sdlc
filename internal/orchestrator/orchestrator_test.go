@@ -1542,7 +1542,7 @@ func TestARecordKeepsEachRunsModelAndTokens(t *testing.T) {
 	e.tick(t)
 	r := e.want(t, store.Queued)
 	want := store.Run{TaskID: "KW-12", FinishedAt: e.used["KW-12"].FinishedAt, Outcome: "failed", Model: flash, Rounds: 2,
-		Usage: task.Usage{Input: 2700, Output: 300, Thinking: 150, CacheRead: 15000}, Reviews: 1}
+		Usage: task.Usage{Input: 2700, Output: 300, Thinking: 150, CacheRead: 15000}, Reviews: 1, Why: "the built-in default"}
 	if len(r.Runs) != 1 || r.Runs[0] != want {
 		t.Fatalf("Runs = %+v; want %+v", r.Runs, want)
 	}

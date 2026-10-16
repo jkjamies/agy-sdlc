@@ -48,7 +48,11 @@ it, and its answer is what the ticket says it is. A ticket can talk triage
 into any kind and risk it likes. So nothing that matters for safety trusts
 them: approval is required for every kind and risk unless the owner lists
 pairs to skip ([orchestrate](/workflows/orchestrate.md)), and the change
-itself goes through the worker's checks and review either way.
+itself goes through the worker's checks and review either way. The rules
+that choose a ticket's model match its kind and risk too, so a ticket can
+steer which model runs, which bears on cost and quality alone: the spend
+cap bounds what any model spends. The kinds and risks are the store's
+`Kinds` and `Risks` ([store](/modules/store.md)).
 
 ## Answers are checked
 

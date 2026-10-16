@@ -182,7 +182,7 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			default:
 			}
 			return "Resumed. A pass starts within a minute.", nil
-		case "retry", "approve":
+		case "retry", "approve", "model":
 		default:
 			return "", fmt.Errorf("there is no action %q", a.Kind)
 		}
@@ -202,10 +202,16 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 				return false
 			}
 			var r result
-			if a.Kind == "retry" {
+			switch a.Kind {
+			case "retry":
 				r.err = o.Retry(a.ID)
 				r.said = a.ID + " starts over " + next + "."
-			} else {
+			case "model":
+				var rec store.Record
+				if rec, r.err = o.Pick(a.ID, a.Model); r.err == nil {
+					r.said = picked(rec)
+				}
+			default:
 				r.said, r.err = approve(o, a)
 				r.said += " It starts " + next + ", unless the ticket changes first."
 			}

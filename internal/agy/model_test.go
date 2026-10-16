@@ -74,3 +74,48 @@ func TestParseReadsEveryKindOfToken(t *testing.T) {
 		t.Fatalf("Usage = %+v; want %+v", u, want)
 	}
 }
+
+// listed is what agy 1.3.6 printed for agy models: a line saying it is
+// fetching them, then each model's ID and label, tab-separated.
+const listed = "Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\n"
+
+func TestModelsListsWhatAgyCanRun(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "secret-token")
+	r, out := fake(t, "AGY_FAKE_STDOUT="+listed)
+	dir := t.TempDir()
+	models, err := r.Models(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Model{{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)"}, {ID: "gemini-3.8-flash-low", Label: "Gemini 3.8 Flash (Low)"},
+		{ID: "claude-opus-4-6-thinking", Label: "Claude Opus 4.6 (Thinking)"}}
+	if !slices.Equal(models, want) {
+		t.Fatalf("Models() = %+v\nwant %+v", models, want)
+	}
+	s := startedAs(t, out)
+	if !slices.Equal(s.Args, []string{"models"}) {
+		t.Fatalf("args = %q", s.Args)
+	}
+	got, _ := filepath.EvalSymlinks(s.Dir)
+	if want, _ := filepath.EvalSymlinks(dir); got != want {
+		t.Errorf("agy ran in %s, not %s", got, want)
+	}
+	for _, kv := range s.Env {
+		if strings.Contains(kv, "secret-") {
+			t.Errorf("agy got %s", strings.SplitN(kv, "=", 2)[0])
+		}
+	}
+}
+
+func TestModelsRefusesAListOfNone(t *testing.T) {
+	for name, env := range map[string][]string{
+		"agy failed":               {"AGY_FAKE_EXIT=1", "AGY_FAKE_STDOUT=" + listed},
+		"nothing listed":           {"AGY_FAKE_STDOUT=Fetching available models...\n"},
+		"names that aren't models": {"AGY_FAKE_STDOUT=-x\tA flag\nnot a model\n"},
+	} {
+		r, _ := fake(t, env...)
+		if models, err := r.Models(t.Context(), t.TempDir()); err == nil {
+			t.Errorf("%s: Models() = %+v; want an error", name, models)
+		}
+	}
+}

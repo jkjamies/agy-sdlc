@@ -54,7 +54,11 @@ updates this file.
 
 ## In review
 
-Nothing yet: the next step opens here.
+- **Choosing each ticket's model,** the owner's ask: the owner's pick for
+  a ticket, then rules by triage's kind and risk, then the repo's model,
+  then a default, chosen as each task is queued and set on the page or
+  with the CLI from what `agy models` lists. Each run says why it got its
+  model: #44.
 
 ## Next
 
@@ -71,21 +75,6 @@ gaps.
   round and plan it again on the new head, as a run that finds the branch
   moved before it starts already does. *Why first:* it is a bug, and a
   common event sets it off.
-- **Choosing each ticket's model,** the owner's ask. A model fixed in a
-  config is too blunt: the choice should follow the task, and be easy to
-  change. Most specific first:
-  - a person's pick for one ticket, approving or retrying it on another
-    model, on the page or with the CLI;
-  - rules by triage's verdict, such as a stronger model for a high-risk
-    feature and Flash for docs, in the orchestrator config, which a repo
-    config can set for itself;
-  - a default in the orchestrator config, in place of the worker's
-    built-in `gemini-3.8-flash-high`, set on the page or with the CLI from
-    what `agy models` lists.
-
-  The page then says why each run's model was chosen, beside the model it
-  ran on. agy's own default never decides a run, since the worker always
-  names one.
 - **What a run left, on the page and with `show`,** the owner's ask. For a
   record that waits on the owner or failed: the reason and the agent's
   summary, each check's result with the end of a failing one's log, the

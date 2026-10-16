@@ -33,7 +33,7 @@ func TestTheAgentRunsWithTheTasksModelAndSchemaAndTheReposEnv(t *testing.T) {
 	// The task's model, then the repo's, then the default.
 	for _, c := range []struct {
 		taskModel, cfgModel, want string
-	}{{"task-model", "repo-model", "task-model"}, {"", "repo-model", "repo-model"}, {"", "", DefaultModel}} {
+	}{{"task-model", "repo-model", "task-model"}, {"", "repo-model", "repo-model"}, {"", "", task.DefaultModel}} {
 		cfg.Model = c.cfgModel
 		r, err := w.agent(task.Task{Kind: task.KindNew, Budget: task.Budget{Model: c.taskModel, AgentTimeout: task.Duration(7 * time.Minute)}}, cfg)
 		if err != nil {

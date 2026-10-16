@@ -143,6 +143,8 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | a new repo | `repo add OWNER/REPO` | **The repositories the App is installed on**, **Add it** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off` | Repos, **Turn CodeRabbit off** |
+| how each ticket's model is chosen: the default and the rules | `model set --default M --rule "feature high = M"` | Agent models, **Save** |
+| one ticket's model | `model pick ID M`, or `auto` | the record's page, **Use it from the next run** |
 | Jira | `jira set` | Jira, **Test and save** |
 | Jira's tickets taken, or not | `jira on` or `off` | Jira, **Stop taking Jira tickets** |
 | anything else in a file | `edit app`, `edit orchestrator` or `edit repo NAME` | **The config files** |
@@ -486,6 +488,9 @@ macOS user.
 | `app set [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner]` | changes the App config, or writes the first |
 | `jira set\|test [--site URL] [--email E] [--project KEY=REPO[,REPO]]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |
 | `jira on\|off` | takes Jira's tickets, or stops, keeping every setting and the token; the tickets it took go on |
+| `model list` | says how a ticket's model is chosen, its default and its rules, then lists the models agy can run |
+| `model set [--default M] [--rule "KIND RISK repo:NAME = M"]... [--no-rules]` | changes the default, the rules, or both, as the page's Agent models form does; a task queued from then on is chosen so ([orchestrate](/workflows/orchestrate.md)) |
+| `model pick ID M\|auto` | picks a model for one ticket's runs from the next one, or with `auto` lets the rules choose again, with the orchestrator stopped, as the record's page does while it runs |
 | `edit app\|orchestrator\|repo NAME` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
 | `agy-rules [--write] [--work DIR] [--agy-settings FILE]` | lists the rules agy needs, and with `--write` adds those its settings lack |
 | `notify` | sends a test notification |

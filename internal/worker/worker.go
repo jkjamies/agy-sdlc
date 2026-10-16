@@ -31,10 +31,6 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/task"
 )
 
-// DefaultModel is the model agy runs a task on when neither the task's
-// budget nor its repo config names one.
-const DefaultModel = "gemini-3.8-flash-high"
-
 // Worker runs tasks with agy and the CodeRabbit CLI.
 type Worker struct {
 	// Configs is the directory of repo configs.
@@ -193,7 +189,7 @@ func (w Worker) agent(t task.Task, cfg repoconfig.Config) (agy.Runner, error) {
 		model = cfg.Model
 	}
 	if model == "" {
-		model = DefaultModel
+		model = task.DefaultModel
 	}
 	return agy.Runner{
 		Bin: "agy", Model: model, Timeout: time.Duration(t.Budget.AgentTimeout),
