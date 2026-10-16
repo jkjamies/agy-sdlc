@@ -235,12 +235,7 @@ func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, layout Lay
 }
 
 // prompts builds the run's prompts with its deps' fences, or random ones.
-func (r *runner) prompts() prompts {
-	if r.d.Fence != nil {
-		return prompts{fence: r.d.Fence}
-	}
-	return prompts{fence: randomFence}
-}
+func (r *runner) prompts() prompts { return prompts{fence: r.d.Fence} }
 
 type runner struct {
 	t         task.Task

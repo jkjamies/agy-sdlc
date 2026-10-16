@@ -182,6 +182,16 @@ func TestAPatchHoldingACredentialIsNeverWritten(t *testing.T) {
 	}
 }
 
+func TestPromptsWithoutAFenceGetRandomOnes(t *testing.T) {
+	// The zero value is safe: each fence is fresh, so the ticket can't know it.
+	var p prompts
+	first, _ := p.fenced("TICKET", "text")
+	second, _ := p.fenced("TICKET", "text")
+	if !strings.HasPrefix(first, "TICKET-") || len(first) < len("TICKET-")+20 || first == second {
+		t.Fatalf("fences %q and %q; want a fresh random one each time", first, second)
+	}
+}
+
 func TestThePlanIsFencedAsASuggestion(t *testing.T) {
 	// A fence a test knows, so the plan can forge it.
 	fixed := prompts{fence: func(label string) string { return label + "-fixed" }}
@@ -196,7 +206,7 @@ func TestThePlanIsFencedAsASuggestion(t *testing.T) {
 	if strings.Count(brief, "PLAN-fixed>>>") != 2 {
 		t.Fatalf("the plan forged its fence:\n%s", brief)
 	}
-	if b := (prompts{fence: randomFence}).brief(newTask(), config(), "/tmp/x", nil); strings.Contains(b, "PLAN-") {
+	if b := (prompts{}).brief(newTask(), config(), "/tmp/x", nil); strings.Contains(b, "PLAN-") {
 		t.Fatal("a task without a plan mentions one")
 	}
 }
@@ -240,7 +250,7 @@ func TestTheBriefNamesEachReviewersRole(t *testing.T) {
 	tk.PR.Threads[1].Asks[0].Role = task.RoleReviewBot
 	tk.PR.Threads = append(tk.PR.Threads, task.Thread{ID: "T3", CommentID: 13, Path: "site.txt",
 		Endorsed: "the owner reacted 👍 to it", Asks: []task.Ask{{Author: "intern", Role: task.RoleTeammate, Body: "Use Transmission log."}}})
-	brief := prompts{fence: randomFence}.resolveBrief(tk, config(), "/work", nil)
+	brief := prompts{}.resolveBrief(tk, config(), "/work", nil)
 	for _, s := range []string{"jkjamies (the owner) wrote:", "coderabbitai (the review bot) wrote:", "intern (a teammate) wrote:",
 		"(the owner reacted 👍 to it)", `"fixed"`, `"invalid"`, `"needs_person"`, "the owner's first, then CodeRabbit's"} {
 		if !strings.Contains(brief, s) {

@@ -1,5 +1,17 @@
 # Bundle Update Log
 
+## 2026-10-16
+
+* **Correction**: two lint rules were stricter than Google's guide, as the
+  CodeRabbit CLI review found ([Lint rules](/tooling/lint-rules.md)).
+  - Import grouping takes generated Protocol Buffer packages in a group of
+    their own, after the others and before side effects', or among the
+    others.
+  - Import renaming takes a generated Protocol Buffer package's name without
+    its underscores, ending in `pb`, such as `foosvcpb`, and a name ending
+    in `pkg` that keeps clear of a local variable's, such as `urlpkg`.
+  - Each rule is checked on snippets too, since the module holds neither.
+
 ## 2026-10-15
 
 * **Update**: `main`'s ruleset requires all four of CI's jobs, `lint`,
