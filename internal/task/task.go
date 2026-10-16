@@ -331,10 +331,13 @@ type Result struct {
 	BaseSHA      string   `json:"base_sha,omitempty"`
 	AgentSummary string   `json:"agent_summary,omitempty"`
 	FilesChanged []string `json:"files_changed,omitempty"`
-	Rounds       []Round  `json:"rounds,omitempty"`
-	ReviewsUsed  int      `json:"reviews_used"`
-	TotalTokens  int64    `json:"total_tokens"`
-	Patch        string   `json:"patch,omitempty"` // file name inside the output directory
+	// Model is the model the rounds ran on, as agy resolved the name the
+	// task gave it; nil when agy didn't say.
+	Model       *Model  `json:"model,omitempty"`
+	Rounds      []Round `json:"rounds,omitempty"`
+	ReviewsUsed int     `json:"reviews_used"`
+	TotalTokens int64   `json:"total_tokens"`
+	Patch       string  `json:"patch,omitempty"` // file name inside the output directory
 	// Threads says, for a resolve task, how the agent answered each thread.
 	Threads    []ThreadOutcome `json:"threads,omitempty"`
 	StartedAt  time.Time       `json:"started_at"`
@@ -385,7 +388,26 @@ type Round struct {
 	Review         *Review       `json:"review,omitempty"`
 	Verdict        string        `json:"verdict"`
 	AgentSeconds   float64       `json:"agent_seconds"`
-	Tokens         int64         `json:"tokens"`
+	// Tokens is the round's input and output, which the budget counts;
+	// Usage breaks it down.
+	Tokens int64 `json:"tokens"`
+	Usage  Usage `json:"usage"`
+}
+
+// Model is a model agy runs, as agy names it.
+type Model struct {
+	ID     string `json:"id"`               // such as gemini-3.8-flash-high
+	Label  string `json:"label,omitempty"`  // such as "Gemini 3.8 Flash (High)"
+	Effort string `json:"effort,omitempty"` // such as high; "" for a model without levels
+}
+
+// Usage is what one round of the agent used, by kind, as agy reports it.
+// Thinking is a part of output, and cache reads are apart from both.
+type Usage struct {
+	Input     int64 `json:"input_tokens"`
+	Output    int64 `json:"output_tokens"`
+	Thinking  int64 `json:"thinking_tokens"`
+	CacheRead int64 `json:"cache_read_tokens"`
 }
 
 // CheckResult is one repo check the worker ran.

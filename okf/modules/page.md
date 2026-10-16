@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:16:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
 ---
 
 # page
@@ -31,7 +31,11 @@ the [queue](/modules/queue.md), and hands each action to `serve`.
   runs now, what the last couldn't do, and whether `serve` runs the tasks
   too.
 - **A record's own page:** its ticket and pull request, its plan, what its
-  runs used, and its whole history as a timeline, the newest first.
+  runs used, and its whole history as a timeline, the newest first. Its
+  Runs table gives each counted run: when it finished, the model it ran on,
+  by agy's label with its ID beside it, its rounds, its input and output,
+  with how much of the output was thinking, its cache reads, its reviews
+  and its outcome.
 
 The page refreshes itself every 30 seconds, with no script. An action leads
 back to the page with what came of it, so reloading shows the page rather

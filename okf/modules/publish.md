@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:12:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
 ---
 
 # publish package
@@ -83,7 +83,10 @@ or squash commit on the default branch.
   `Agy-Round:` trailers.
 - `Body` and `Handoff` build the pull request description and the handoff
   comment. `Body` opens with `Banner`, which says the agent wrote the pull
-  request and opened it in its owner's name, through the App.
+  request and opened it in its owner's name, through the App. It closes with
+  the run's cost: its rounds, the model they ran on, as inline code and
+  defused like any text a result brings, its CodeRabbit reviews and its
+  tokens.
 - `AgentMarker`, a hidden HTML comment, is in the description and in every
   comment the agent posts on a pull request. The agent posts as the owner,
   so the marker, from the owner's account, is how the resolver tells the

@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
 ---
 
 # task
@@ -89,7 +89,8 @@ a thread that has no comment ID or nothing asked.
 | `base_sha` | the commit the change was made on |
 | `agent_summary` | the agent's own account, which is untrusted |
 | `files_changed`, `patch` | the files in the patch, and its file name in the output directory |
-| `rounds` | per round: the conversation ID, the agent's status and outcome, denied tools, changed files, each check with its log, the review summary, the verdict, seconds and tokens |
+| `model` | the model the rounds ran on, as agy resolved the name it was given: its `id`, `label` and `effort`; left out when agy didn't say |
+| `rounds` | per round: the conversation ID, the agent's status and outcome, denied tools, changed files, each check with its log, the review summary, the verdict, seconds, and tokens: the budget's count, input plus output, and its `usage`, by kind, as agy reported it |
 | `reviews_used`, `total_tokens` | what the task cost |
 | `threads` | for a resolve task, each thread's `id`, `comment_id`, `verdict` (`fixed`, `invalid` or `needs_person`, the last for one that is empty or none of these) and the agent's `note`: what it changed, why the thread is mistaken, or what a person must decide |
 | `started_at`, `finished_at` | timing |

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -94,6 +95,9 @@ type Record struct {
 	Tokens    int64     `json:"tokens"`
 	Reviews   int       `json:"reviews,omitempty"`
 	CountedAt time.Time `json:"counted_at,omitzero"`
+	// Runs are the counted runs, oldest first, the last MaxRuns of them:
+	// the model each ran on and what it used, for the page.
+	Runs []Run `json:"runs,omitempty"`
 	// Applied names the last worker report applied to the record, so one
 	// seen again, after a pass that saved the record but couldn't
 	// acknowledge the report, isn't applied twice.
@@ -102,6 +106,31 @@ type Record struct {
 	History []Event   `json:"history"`
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`
+}
+
+// MaxRuns is how many runs a record keeps.
+const MaxRuns = 20
+
+// Run is one counted run of a record's task, as its result reported it.
+// The worker writes results, so what a run says it used is cut to what one
+// can spend before it is kept, and its model's names are text to show as
+// such.
+type Run struct {
+	TaskID     string     `json:"task_id"`
+	FinishedAt time.Time  `json:"finished_at"`
+	Outcome    string     `json:"outcome"`
+	Model      task.Model `json:"model,omitzero"`
+	Rounds     int        `json:"rounds"`
+	Usage      task.Usage `json:"usage"` // all its rounds'
+	Reviews    int        `json:"reviews"`
+}
+
+// AddRun keeps run, and the MaxRuns-1 runs before it.
+func (r *Record) AddRun(run Run) {
+	r.Runs = append(r.Runs, run)
+	if over := len(r.Runs) - MaxRuns; over > 0 {
+		r.Runs = slices.Delete(r.Runs, 0, over)
+	}
 }
 
 // Event is one state change.

@@ -352,7 +352,11 @@ func runCmd(args []string) (int, error) {
 
 func report(res task.Result, layout run.Layout) {
 	fmt.Printf("%s: %s (%s)\n", res.TaskID, res.Outcome, printable(res.Reason))
-	fmt.Printf("rounds %d, reviews %d, tokens %d\n", len(res.Rounds), res.ReviewsUsed, res.TotalTokens)
+	model := "a model agy didn't name"
+	if res.Model != nil {
+		model = printable(res.Model.ID)
+	}
+	fmt.Printf("rounds %d on %s, reviews %d, tokens %d\n", len(res.Rounds), model, res.ReviewsUsed, res.TotalTokens)
 	fmt.Printf("result: %s\n", filepath.Join(layout.For(res.TaskID).Out, "result.json"))
 }
 

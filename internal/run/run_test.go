@@ -35,6 +35,25 @@ type fakeAgent struct {
 	steps   []step
 	prompts []string
 	convs   []string
+	// model is the model Resolve names, flashHigh if it is zero, unless
+	// modelErr is set; resolvedIn records where it was asked.
+	model      agy.Model
+	modelErr   error
+	resolvedIn []string
+}
+
+// flashHigh is the model agy resolves the worker's default to.
+var flashHigh = agy.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)", Effort: "high"}
+
+func (a *fakeAgent) Resolve(_ context.Context, dir string) (agy.Model, error) {
+	a.resolvedIn = append(a.resolvedIn, dir)
+	if a.modelErr != nil {
+		return agy.Model{}, a.modelErr
+	}
+	if a.model == (agy.Model{}) {
+		return flashHigh, nil
+	}
+	return a.model, nil
 }
 
 func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, error) {
@@ -57,7 +76,11 @@ func (a *fakeAgent) Run(_ context.Context, dir, prompt, conv string) (agy.Run, e
 		if tokens == 0 {
 			tokens = 100
 		}
-		usage := fmt.Sprintf(`,"usage":{"total_tokens":%d}`, tokens)
+		// As agy reports it: input and output make the total, thinking
+		// is a part of output, and cache reads are apart.
+		input := tokens * 9 / 10
+		usage := fmt.Sprintf(`,"usage":{"input_tokens":%d,"output_tokens":%d,"thinking_tokens":%d,"cache_read_tokens":%d,"total_tokens":%d}`,
+			input, tokens-input, (tokens-input)/2, tokens*5, tokens)
 		if s.noUsage {
 			usage = ""
 		}

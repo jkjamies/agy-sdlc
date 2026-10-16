@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jkjamies/agy-sdlc/internal/task"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
@@ -79,5 +81,24 @@ func TestReasonsAreBounded(t *testing.T) {
 	}
 	if !strings.HasPrefix(r.Reason, "triage failed: ") {
 		t.Fatalf("reason = %.40q; the start must survive", r.Reason)
+	}
+}
+
+func TestARecordKeepsItsLastRuns(t *testing.T) {
+	d := Dir{Root: t.TempDir()}
+	r := Record{ID: "KW-12", Created: at(0)}
+	for i := range MaxRuns + 3 {
+		r.AddRun(Run{TaskID: fmt.Sprintf("KW-12-%d", i), FinishedAt: at(i), Outcome: "failed",
+			Model: task.Model{ID: "gemini-3.8-flash-high"}, Rounds: 1, Usage: task.Usage{Input: 900, Output: 100}})
+	}
+	if err := d.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := d.Get("KW-12")
+	if err != nil || len(got.Runs) != MaxRuns || got.Runs[0].TaskID != "KW-12-3" || got.Runs[MaxRuns-1].TaskID != fmt.Sprintf("KW-12-%d", MaxRuns+2) {
+		t.Fatalf("Runs = %+v, %v; want the last %d, oldest first", got.Runs, err, MaxRuns)
+	}
+	if run := got.Runs[0]; run.Model.ID != "gemini-3.8-flash-high" || run.Usage.Input != 900 {
+		t.Errorf("a run read back = %+v", run)
 	}
 }

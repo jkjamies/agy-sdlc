@@ -459,3 +459,39 @@ func TestTimesReadAsAPersonSaysThem(t *testing.T) {
 		}
 	}
 }
+
+func TestARecordShowsEachRunsModelAndTokens(t *testing.T) {
+	f := newFixture()
+	rec := record("KW-1", store.Queued, "Add a sitemap", "handed to the worker")
+	rec.Runs = []store.Run{
+		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 2, Reviews: 1,
+			Model: task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)", Effort: "high"},
+			Usage: task.Usage{Input: 81723, Output: 7346, Thinking: 5872, CacheRead: 431529}},
+		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 1},
+		// The worker's claim: a model's names are text.
+		{TaskID: "KW-1", FinishedAt: now, Outcome: "<b>ok</b>", Model: task.Model{ID: "x", Label: "<script>alert(1)</script>\u202eFlash"}},
+	}
+	f.recs = []store.Record{rec}
+	body := f.get(t, "/"+testKey+"/record/KW-1").Body.String()
+	_, runs, ok := strings.Cut(body, "<h2>Runs</h2>")
+	if !ok {
+		t.Fatalf("the record shows no runs:\n%s", body)
+	}
+	runs, _, _ = strings.Cut(runs, "</section>")
+	for _, want := range []string{`<span title="gemini-3.8-flash-high">Gemini 3.8 Flash (High)</span>`, "81,723", "7,346, 5,872 of it thinking", "431,529", "not named",
+		"&lt;script&gt;alert(1)&lt;/script&gt;Flash", "&lt;b&gt;ok&lt;/b&gt;"} {
+		if !strings.Contains(runs, want) {
+			t.Errorf("the runs lack %q:\n%s", want, runs)
+		}
+	}
+	for _, bad := range []string{"<script>", "<b>", "\u202e"} {
+		if strings.Contains(runs, bad) {
+			t.Errorf("the runs have %q, from what a result said:\n%s", bad, runs)
+		}
+	}
+	// A record with no run counted yet shows none.
+	f.recs[0].Runs = nil
+	if body := f.get(t, "/"+testKey+"/record/KW-1").Body.String(); strings.Contains(body, "<h2>Runs</h2>") {
+		t.Error("a record with no runs shows a Runs panel")
+	}
+}

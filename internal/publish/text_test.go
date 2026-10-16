@@ -68,6 +68,24 @@ func TestBodyQuotesUntrustedTextInertly(t *testing.T) {
 	}
 }
 
+func TestTheBodyNamesTheModelTheRoundsRanOn(t *testing.T) {
+	tk, res := sample()
+	res.Model = &task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)"}
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.Contains(body, "agent rounds on ` gemini-3.8-flash-high ` and") {
+		t.Errorf("the body doesn't name the model:\n%s", body)
+	}
+	// The result is the worker's, so the model's ID is text, defused.
+	res.Model = &task.Model{ID: "x @octocat, closes #1"}
+	body := Body(tk, res, nil, []string{"major"}, 3, true)
+	if strings.Contains(body, "@octocat") || !strings.Contains(body, "@​octocat") {
+		t.Errorf("a model's ID mentions someone in the body:\n%s", body)
+	}
+	res.Model = nil
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); strings.Contains(body, "agent rounds on") {
+		t.Errorf("a run with no model names one:\n%s", body)
+	}
+}
+
 func TestTheBodySaysHowItGoesReady(t *testing.T) {
 	tk, res := sample()
 	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.Contains(body, "It is a draft until CodeRabbit has reviewed its newest commit") {

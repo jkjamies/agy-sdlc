@@ -2,6 +2,24 @@
 
 ## 2026-10-15
 
+* **Update**: each run says which model it ran on, and what it used by
+  kind ([agy](/modules/agy.md), [run](/modules/run.md),
+  [task](/modules/task.md), [store](/modules/store.md),
+  [page](/modules/page.md), [publish](/modules/publish.md)).
+  - agy's JSON for a turn names no model. So before a run's first round the
+    worker asks agy's `/model`, with the run's `--model`, which answers
+    without a turn or quota, and the result names the model the name
+    resolved to: `gemini-3.8-flash` to `gemini-3.8-flash-high`. A run agy
+    can't answer for goes on, naming none.
+  - Each round keeps its input, output, thinking and cache-read tokens, as
+    agy reports them. The budget still counts input and output.
+  - The orchestrator keeps each counted run on its record, the last 20, cut
+    as the spend count is. The page's record shows them in a Runs table,
+    and the pull request's body names the model.
+
+  *Why:* the owner: the page showed what a run used but not "the model
+  that gets used", and with Flash and a second model in use, it should say
+  which ran.
 * **Update**: `main`'s ruleset requires all four of CI's jobs, `lint`,
   `test`, `race` and `build`, where it required `test` alone; the owner
   set it ([CI](/tooling/ci-gates.md)).

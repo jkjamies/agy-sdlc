@@ -54,12 +54,16 @@ updates this file.
 - **Google's Go Style Guide,** the owner's ask: the guide as the module's
   style, 33 of its rules as lint tests that name its sections, and the code
   changed to pass them: #38.
+- **Each run's model and tokens, shown,** the owner's ask: the model agy
+  resolved a run's name to, through its `/model`, which spends no quota, and
+  each round's input, output, thinking and cache reads, in the result, on
+  the record's page and in the pull request's body: #39.
 
 ## Next
 
-- **Choosing each ticket's model, and showing it,** the owner's ask. A
-  model fixed in a config is too blunt: the choice should follow the task,
-  and be easy to change. Most specific first:
+- **Choosing each ticket's model,** the owner's ask. A model fixed in a
+  config is too blunt: the choice should follow the task, and be easy to
+  change. Most specific first:
   - a person's pick for one ticket, approving or retrying it on another
     model, on the page or with the CLI;
   - rules by triage's verdict, such as a stronger model for a high-risk
@@ -69,15 +73,9 @@ updates this file.
     built-in `gemini-3.8-flash-high`, set on the page or with the CLI from
     what `agy models` lists.
 
-  Each run records the model it ran on and why it was chosen, with its
-  input, output, thinking and cache-read tokens, and the page shows them
-  beside the CodeRabbit reviews and the ticket's total. agy's JSON names no
-  model, so before each run the worker asks: `agy -p /model --output-format
-  json`, with the run's `--model`, answers with the model that name resolves
-  to and its effort, as `gemini-3.8-flash` resolves to
-  `gemini-3.8-flash-high`, without a turn or quota. agy's own default never
-  decides a run, since the worker always names one. The budgets keep
-  counting input and output.
+  The page then says why each run's model was chosen, beside the model it
+  ran on. agy's own default never decides a run, since the worker always
+  names one.
 - **A Stop button on the page,** so the terminal is needed only to start.
 - **The rest of easy setup:** `start` running the worker too where it is a
   user of its own, once that user exists.
