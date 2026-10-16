@@ -634,6 +634,17 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			// over beside it.
 			rec.PR, rec.PRURL = p.PR, p.URL
 		}
+		if err != nil && rec.Task.Kind == task.KindResolve && errors.Is(err, publish.ErrBranchMoved) {
+			// Someone pushed to the branch, updated it or deleted it while
+			// the round ran, so its fix was made on a head the branch no
+			// longer has. Nothing went up, and a retry would be refused the
+			// same way: the round is planned again, on the head the branch
+			// has now. It isn't counted as a failure, since nothing failed;
+			// the ticket's spend cap still bounds the runs.
+			rec.Failures = 0
+			rec.Move(store.Published, "the branch moved while the fix round ran, so the round is planned again on its new head: "+err.Error(), now)
+			return nil
+		}
 		if err != nil {
 			return o.stepFailed(rec, "publishing", publishFailures, err)
 		}

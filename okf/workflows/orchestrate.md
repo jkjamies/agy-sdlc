@@ -185,7 +185,7 @@ in the config turns them off. Elsewhere there are none.
 | `queued` | The worker runs it. A task that left the queue without a result is queued again, within its limit |
 | `verified` | The change is [published](/workflows/publish.md): the pull request opens, and is linked on the ticket |
 | `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`). CodeRabbit is asked to review each head of a draft, which goes ready for review once CodeRabbit has had its say, and the repository's reviewers are asked; the record's history says both, and the owner is told |
-| `fixing` | The worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one |
+| `fixing` | The worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one. One whose branch moved while it ran, as when someone pushed to it or updated it, goes back to `published`, so the round is planned again on the new head; it isn't counted as a failure, and the ticket's spend cap still bounds its runs |
 | `waiting` | A person has it. With a pull request, the owner's next review starts a round again; without one, only `retry` restarts it, except a ticket that waits only for its repo to be named, which the pass that finds it named sends back to `found` |
 | `merged`, `closed`, `declined` | Finished. The record stays, so the ticket never starts again |
 

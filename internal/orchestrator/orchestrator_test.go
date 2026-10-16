@@ -13,6 +13,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
+	"github.com/jkjamies/agy-sdlc/internal/publish"
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/resolve"
@@ -735,6 +736,49 @@ func TestAFailedFixRoundIsPlannedAgain(t *testing.T) {
 	e.work(t, task.Failed, "review rate limited")
 	e.tick(t) // back to published, then planning again hands it off
 	e.want(t, store.Waiting)
+}
+
+func TestAFixRoundWhoseBranchMovedIsPlannedAgain(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	first := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1}}
+	again := task.Task{ID: "kodalitywasm-pr7-r2", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 2}}
+	e.gh.plans = []flow.Plan{{Task: &first}, {Task: &again}}
+	e.tick(t)
+	e.want(t, store.Fixing)
+	e.work(t, task.ReadyForPR, "clean")
+	// Someone pushed to the branch while the round ran: its push is
+	// refused, and would be on every retry.
+	e.gh.publishErr = fmt.Errorf("%w: agy/KW-12 is at 1234567, and the fix was made on abcdef0", publish.ErrBranchMoved)
+	e.tick(t)
+	r := e.want(t, store.Published)
+	if r.Failures != 0 || !strings.Contains(r.Reason, "planned again on its new head") || len(e.gh.handOffs) != 0 {
+		t.Fatalf("record = %+v, handoffs %q; a moved branch isn't a failure, and goes to no one", r, e.gh.handOffs)
+	}
+	// The next pass plans the round on the branch's new head.
+	e.gh.publishErr = nil
+	e.tick(t)
+	if r = e.want(t, store.Fixing); r.Task.ID != again.ID {
+		t.Fatalf("task = %s; want the round planned again", r.Task.ID)
+	}
+}
+
+func TestAFixRoundsOtherPublishFailuresStillCount(t *testing.T) {
+	// A push refused with the branch where the fix was made, as by the
+	// network or a rule, counts toward handing the pull request off.
+	e := newEnv(t)
+	toPublished(t, e)
+	fix := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1}}
+	e.gh.plans = []flow.Plan{{Task: &fix}}
+	e.tick(t)
+	e.work(t, task.ReadyForPR, "clean")
+	e.gh.publishErr = errors.New("push agy/KW-12: exit status 128")
+	if err := e.o.Tick(ctx); err == nil {
+		t.Fatal("Tick() = nil; the failed publish is the pass's error")
+	}
+	if r := e.want(t, store.Verified); r.Failures != 1 {
+		t.Fatalf("failures = %d; want it counted, to retry", r.Failures)
+	}
 }
 
 func TestALostQueueItemIsQueuedAgain(t *testing.T) {
