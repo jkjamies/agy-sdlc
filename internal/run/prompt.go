@@ -41,13 +41,9 @@ func (p prompts) fenced(label, text string) (string, string) {
 	return fence, "<<<" + fence + "\n" + text + "\n" + fence + ">>>\n"
 }
 
-// Brief is the first prompt of a task. The ticket text is untrusted, so it is
-// fenced and labelled as a description of the work rather than instructions.
-func Brief(t task.Task, cfg repoconfig.Config, checkout string, instructionFiles []string) string {
-	return prompts{fence: randomFence}.brief(t, cfg, checkout, instructionFiles)
-}
-
-// brief builds it with p's fences.
+// brief is the first prompt of a task. The ticket text is untrusted, so it
+// is fenced and labelled as a description of the work rather than
+// instructions.
 func (p prompts) brief(t task.Task, cfg repoconfig.Config, checkout string, instructionFiles []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are making one change to the %s repository, checked out at %s.\n\n", cfg.Name, checkout)
@@ -72,14 +68,9 @@ func (p prompts) brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 	return b.String()
 }
 
-// ResolveBrief is the first prompt of a resolve task, which fixes review
+// resolveBrief is the first prompt of a resolve task, which fixes review
 // threads on an existing pull request. The pull request's text and the
 // threads are untrusted, so each is fenced.
-func ResolveBrief(t task.Task, cfg repoconfig.Config, checkout string, instructionFiles []string) string {
-	return prompts{fence: randomFence}.resolveBrief(t, cfg, checkout, instructionFiles)
-}
-
-// resolveBrief builds it with p's fences.
 func (p prompts) resolveBrief(t task.Task, cfg repoconfig.Config, checkout string, instructionFiles []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are updating pull request #%d in the %s repository, checked out at %s on its branch %s.\n\n",
@@ -181,23 +172,14 @@ func roleNote(role string) string {
 	return ""
 }
 
-// CheckFeedback is the prompt for a round after a repo check failed.
-func CheckFeedback(check repoconfig.Check, logTail string) string {
-	return prompts{fence: randomFence}.checkFeedback(check, logTail)
-}
-
-// checkFeedback builds it with p's fences.
+// checkFeedback is the prompt for a round after a repo check failed.
 func (p prompts) checkFeedback(check repoconfig.Check, logTail string) string {
 	report := fmt.Sprintf("The check `%s` failed. The end of its output:\n%s", strings.Join(check.Command, " "), logTail)
 	return p.feedback("A repository check", report)
 }
 
-// ReviewFeedback is the prompt for a round after CodeRabbit found blocking issues.
-func ReviewFeedback(findings []coderabbit.Finding) string {
-	return prompts{fence: randomFence}.reviewFeedback(findings)
-}
-
-// reviewFeedback builds it with p's fences.
+// reviewFeedback is the prompt for a round after CodeRabbit found blocking
+// issues.
 func (p prompts) reviewFeedback(findings []coderabbit.Finding) string {
 	var b strings.Builder
 	for i, f := range findings {

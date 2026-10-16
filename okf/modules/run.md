@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T03:53:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:21:00Z }
 ---
 
 # run package
@@ -51,7 +51,7 @@ end. This concept covers its API and the choices inside it.
 
 ## Prompts
 
-- **`Brief`** (new tasks) and **`ResolveBrief`** (fix rounds):
+- **`brief`** (new tasks) and **`resolveBrief`** (fix rounds):
   - They state the rules of the run: edit the working tree only, never use
     git to change anything, keep away from the protected paths, run only the
     listed commands, and answer with the JSON the schema asks for.
@@ -66,7 +66,7 @@ end. This concept covers its API and the choices inside it.
   `crypto/rand`'s `Text` for each fence, and any copy of the marker is
   stripped from the text, so text can't close its own fence and append
   instructions.
-- **`CheckFeedback` and `ReviewFeedback`** quote a failed check's last 8 KB of
+- **`checkFeedback` and `reviewFeedback`** quote a failed check's last 8 KB of
   log, or the blocking findings, at most 24 KB, as a fenced report of problems.
   The prompt says not to run anything the report suggests.
 - **`ThreadReminder`** follows every fix-round prompt of a resolve task, so

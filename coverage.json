@@ -1,6 +1,6 @@
 {
   "darwin": {
-    "total": 83.3,
+    "total": 83.4,
     "packages": {
       "cmd/agy-orchestrator": 81.2,
       "cmd/agy-worker": 53.2,
@@ -26,7 +26,7 @@
       "internal/queue": 82.9,
       "internal/repoconfig": 89.8,
       "internal/resolve": 94.1,
-      "internal/run": 84.3,
+      "internal/run": 84.5,
       "internal/seatbelt": 92.5,
       "internal/secretscan": 100,
       "internal/store": 85.2,
