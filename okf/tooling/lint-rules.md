@@ -38,8 +38,8 @@ A rule's file is the guide's section: `naming`, `commentary`, `imports`,
 | Doc comments | `TestDocCommentsStartWithTheirName` | every top-level exported name has one, a sentence that starts with the name |
 | Package comments | `TestEveryPackageHasOnePackageComment` | one per package, `Package name …`, or for a program one that names the binary |
 | Named result parameters | `TestNoNakedReturnInALongFunction` | a naked return only in a function of up to 25 lines, the module's measure of small |
-| Import grouping | `TestImportsAreGroupedStandardFirst` | the standard library, then the rest, then side effects, a group each |
-| Import renaming | `TestNoImportIsRenamedButForACollision` | renamed only for a collision, or a path like `v2` that doesn't say the name |
+| Import grouping | `TestImportsAreGroupedStandardFirst` | the standard library, then the rest, then generated Protocol Buffer packages, which may also sit among the rest, then side effects, a group each |
+| Import renaming | `TestNoImportIsRenamedButForACollision` | renamed only for a collision, a path like `v2` that doesn't say the name, a generated Protocol Buffer package's name without underscores and ending in `pb`, such as `foosvcpb`, or a name ending in `pkg` that keeps clear of a local variable's, such as `urlpkg` |
 | Import "blank" | `TestBlankImportsAreForMainsAndTests` | only a main package or a test, but `embed` beside `//go:embed` |
 | Import "dot" | `TestNoDotImports` | never |
 | Error strings | `TestErrorStringsAreLowerCaseAndEndBare` | lower case, unless a proper noun, an acronym or a name starts them, and no closing punctuation |

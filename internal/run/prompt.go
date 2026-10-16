@@ -29,14 +29,19 @@ func randomFence(label string) string {
 	return label + "-" + strings.ToLower(rand.Text())
 }
 
-// prompts builds the agent's prompts, each of its fences from fence: a
-// random one, but in a test that must know it to forge it.
+// prompts builds the agent's prompts, each of its fences from fence, or a
+// random one when fence is nil, as it is in every run but a test's that
+// must know the fence to forge it. So the zero value fences safely too.
 type prompts struct{ fence func(label string) string }
 
 // fenced wraps untrusted text in a fresh fence, removing any copy of the
 // fence from the text itself.
 func (p prompts) fenced(label, text string) (string, string) {
-	fence := p.fence(label)
+	mark := randomFence
+	if p.fence != nil {
+		mark = p.fence
+	}
+	fence := mark(label)
 	text = strings.ReplaceAll(text, fence, "")
 	return fence, "<<<" + fence + "\n" + text + "\n" + fence + ">>>\n"
 }
