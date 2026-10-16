@@ -244,3 +244,5 @@ footer .wrap{padding-block:1.1rem}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
+.onoff{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin:0 0 1rem}
+.onoff p{margin:0}

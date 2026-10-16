@@ -6,6 +6,7 @@
 //	agy-orchestrator repo set | issues  change a repo config, or take its GitHub issues as tickets
 //	agy-orchestrator app set            change the App config
 //	agy-orchestrator jira set | test    test Jira's details, and save them
+//	agy-orchestrator jira on | off      take Jira's tickets, or stop, keeping its settings
 //	agy-orchestrator edit FILE          change any config in an editor, saved once it would load
 //	agy-orchestrator agy-rules          list the rules agy needs, and with --write add them
 //	agy-orchestrator notify             send a test notification
@@ -78,7 +79,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | jira on|off | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
@@ -226,6 +227,9 @@ func checkSkip(entries []string) error {
 
 type githubRepo struct {
 	Repo string `json:"repo"` // a repo config name
+	// Off takes no new issues of the repo's, while those already taken go
+	// on to the end.
+	Off bool `json:"off,omitempty"`
 }
 
 type jiraConfig struct {
@@ -238,6 +242,9 @@ type jiraConfig struct {
 	// CloudID is the site's cloud ID, for an API token with scopes, which
 	// Jira takes through Atlassian's gateway alone, not at the site.
 	CloudID string `json:"cloud_id,omitempty"`
+	// Off takes no new tickets from Jira, while those already taken go on
+	// to the end, and keeps every setting and the token for when it is on.
+	Off bool `json:"off,omitempty"`
 }
 
 // api is where requests for Jira go: the site, or its gateway for a token
@@ -556,24 +563,53 @@ func sources(path string, c config, ac app.Config, repos func(string) (repoconfi
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the ticket sources are as they were, since the config can't be read: %w", err))
 		}
+		// A source that is off still serves the tickets it took, to the end,
+		// and finds no new ones. One that can't be built goes unsaid while
+		// it is off: its tickets, if any, say so themselves.
 		for _, g := range c.GitHub {
 			src, err := githubSource(ctx, c, ac, repos, g.Repo)
-			if err != nil {
+			switch {
+			case err != nil && !g.Off:
 				errs = append(errs, fmt.Errorf("github %s: %w", g.Repo, err))
-				continue
+			case err != nil:
+			case g.Off:
+				out = append(out, offSource{src})
+			default:
+				out = append(out, src)
 			}
-			out = append(out, src)
 		}
 		if j := c.Jira; j != nil {
-			if tokenErr != nil {
+			switch {
+			case tokenErr != nil && !j.Off:
 				errs = append(errs, fmt.Errorf("jira: %w", tokenErr))
-			} else {
+			case tokenErr != nil:
+			default:
 				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
-				out = append(out, &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Label: c.Label})
+				var src tickets.Source = &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Label: c.Label}
+				if j.Off {
+					src = offSource{src}
+				}
+				out = append(out, src)
 			}
 		}
 		return out, errors.Join(errs...)
 	}
+}
+
+// offSource is a ticket source that is off: it finds no new tickets, and
+// serves those it took before, which go on to the end.
+type offSource struct{ tickets.Source }
+
+func (offSource) Find(context.Context) ([]tickets.Ticket, error) { return nil, nil }
+
+// taking reports whether a source takes new tickets.
+func (c config) taking() bool {
+	for _, g := range c.GitHub {
+		if !g.Off {
+			return true
+		}
+	}
+	return c.Jira != nil && !c.Jira.Off
 }
 
 func githubSource(ctx context.Context, c config, ac app.Config, repos func(string) (repoconfig.Config, error), name string) (tickets.Source, error) {

@@ -101,12 +101,17 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	run(appCmd, "set", "--commit-author", "owner")
 	run(repoCmd, "set", "kodalitywasm", "--sandbox-checks=true", "--reviewer", "octocat")
 	run(agyRulesCmd, "--write", "--agy-settings", settings)
+	// Its GitHub issues taken and stopped, and Jira stopped: each kept, off.
+	run(repoCmd, "issues", "kodalitywasm", "on")
+	run(repoCmd, "issues", "kodalitywasm", "off")
+	run(jiraCmd, "off")
 
 	cli := homeFiles(t, cliHome)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "github-app.json"),
 		`{"client_id": "Iv23liTEST", "owner": "jkjamies", "review_bots": ["coderabbitai[bot]"], "api": "`+github.URL+`", "web": "`+github.URL+`", "commit_author": "owner"}`)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json"),
-		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": {"KW": {"repos": ["kodalitywasm"]}}}}`)
+		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": {"KW": {"repos": ["kodalitywasm"]}}, "off": true},
+		  "github": [{"repo": "kodalitywasm", "off": true}]}`)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "repos", "kodalitywasm.json"), `{
 		"name": "kodalitywasm", "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "trunk",
 		"setup": [["npm", "ci"]],
@@ -171,6 +176,9 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	if st := s.State(); len(st.Agy.Missing) != 0 || st.Agy.Problem != "" {
 		t.Errorf("after its rules, agy's state = %+v", st.Agy)
 	}
+	must(s.Tickets("kodalitywasm", true))
+	must(s.Tickets("kodalitywasm", false))
+	must(s.JiraOn(false))
 
 	if got := homeFiles(t, pageHome); !reflect.DeepEqual(got, cli) {
 		t.Errorf("the page's setup wrote\n%v\nwhere the CLI's wrote\n%v", got, cli)

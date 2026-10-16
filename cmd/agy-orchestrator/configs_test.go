@@ -382,3 +382,37 @@ func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 		t.Errorf("the App form = %q, %v", said, err)
 	}
 }
+
+func TestJiraOnAndOffKeepEverySettingAndTheToken(t *testing.T) {
+	e, _ := setupEnv(t, "")
+	if code, err := jiraCmd(append([]string{"off"}, cliFlags(e)...)); code != 1 || err == nil || !strings.Contains(err.Error(), "jira set") {
+		t.Errorf("jira off with no Jira = %d, %v", code, err)
+	}
+	jira := `"jira": {"base_url": "https://acme.atlassian.net", "email": "me@acme.com", "token_file": "~/t", "projects": {"KW": {"repos": ["demo"]}}}`
+	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}], `+jira+`, "every": "5m"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := jiraCmd(append([]string{"off"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("jira off = %d, %v", code, err)
+	}
+	c, err := loadConfig(e.orchPath)
+	if err != nil || c.Jira == nil || !c.Jira.Off || c.Jira.BaseURL != "https://acme.atlassian.net" || c.Jira.TokenFile != "~/t" || len(c.Jira.Projects) != 1 || c.Every != "5m" || len(c.GitHub) != 1 {
+		t.Fatalf("after jira off, the config = %+v, %v", c, err)
+	}
+	b, _ := os.ReadFile(e.orchPath)
+	if strings.Index(string(b), `"github"`) > strings.Index(string(b), `"jira"`) || strings.Index(string(b), `"base_url"`) > strings.Index(string(b), `"off"`) {
+		t.Errorf("the config's keys didn't keep their places:\n%s", b)
+	}
+	if code, err := jiraCmd(append([]string{"on"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("jira on = %d, %v", code, err)
+	}
+	if c, _ := loadConfig(e.orchPath); c.Jira.Off || c.Jira.Email != "me@acme.com" {
+		t.Errorf("after jira on, jira = %+v", c.Jira)
+	}
+	if b, _ := os.ReadFile(e.orchPath); strings.Contains(string(b), `"off"`) {
+		t.Errorf("on left an off in the config:\n%s", b)
+	}
+	if code, err := jiraCmd(append([]string{"off", "extra"}, cliFlags(e)...)); code != 1 || err == nil {
+		t.Errorf("jira off extra = %d, %v", code, err)
+	}
+}

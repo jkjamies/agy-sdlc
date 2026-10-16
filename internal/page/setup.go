@@ -26,7 +26,9 @@ type Setup struct {
 	Login func() LoginState
 	// Jira tests the details on Jira, and saves them when save is set.
 	Jira func(ctx context.Context, f JiraForm, save bool) (string, error)
-	// Tickets takes repo's issues as tickets, or stops.
+	// JiraOn takes Jira's tickets, or stops, keeping its settings.
+	JiraOn func(on bool) (string, error)
+	// Tickets takes repo's GitHub issues as tickets, or stops.
 	Tickets func(repo string, on bool) (string, error)
 	// Installed lists the repositories the App is installed on that the
 	// owner can reach, asking GitHub.
@@ -80,6 +82,7 @@ type JiraState struct {
 	CloudID     string // for a token with scopes
 	Projects    string // KEY=repo, one a line
 	HasToken    bool
+	Off         bool // takes no new tickets, while those taken go on
 }
 
 // RepoState is one repo config.
@@ -87,7 +90,7 @@ type RepoState struct {
 	Name, CloneURL, Base string
 	Checks               []string // each as name: command
 	Reviewers            []string
-	Tickets              bool     // its GitHub issues are tickets
+	Tickets              bool     // its GitHub issues are tickets, new ones too
 	Jira                 []string // the Jira projects whose tickets are its work
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	Problem              string
@@ -190,7 +193,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "tickets", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
+var setupActions = []string{"login", "jira", "jira-on", "tickets", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -246,6 +249,8 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			p.render(w, code, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": said, "Bad": err != nil})
 			return
 		}
+	case "jira-on":
+		said, err = s.JiraOn(f.Get("on") == "1")
 	case "tickets":
 		said, err = s.Tickets(f.Get("repo"), f.Get("on") == "1")
 	case "add":
