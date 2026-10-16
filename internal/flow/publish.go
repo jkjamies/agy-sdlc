@@ -163,6 +163,11 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		return p, fmt.Errorf("%s is %s, not ready for a pull request: %s", t.ID, res.Outcome, res.Reason)
 	}
 	unreviewed := res.Outcome == task.Unreviewed
+	if unreviewed && res.Patch == "" {
+		// An unreviewed change always has its patch. Refused here, before
+		// anything is recorded, held or posted for it.
+		return p, fmt.Errorf("%s is unreviewed, but its result names no patch, which an unreviewed change always has", t.ID)
+	}
 	if unreviewed {
 		p.Unreviewed = oneLine(res.Reason, maxUnreviewed)
 	}
@@ -186,9 +191,8 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	}
 	// A fix round can answer its threads without a change, when each was
 	// mistaken or needs a person. Then there is nothing to push. An
-	// unreviewed one always has a change: one that names no patch is
-	// refused with the rest that do.
-	answerOnly := t.Kind == task.KindResolve && !unreviewed && res.Patch == ""
+	// unreviewed one always has a change, as checked above.
+	answerOnly := t.Kind == task.KindResolve && res.Patch == ""
 	if unreviewed && t.Kind == task.KindResolve {
 		// Recorded before the fix goes up: from then on, the pull request
 		// holds a change no review covers.

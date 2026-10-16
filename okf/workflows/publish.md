@@ -39,8 +39,9 @@ rewritten the output after `run` ended.
 5. **Builds the pull request's title and body** for a new task, and scans them
    for credentials on every attempt.
 6. **Pushes, unless an earlier attempt already did, or a fix round answered
-   its threads without a change.** An unreviewed fix always brings a
-   change, so one whose result names no patch is refused:
+   its threads without a change.** An unreviewed change always brings
+   one, so a result that says unreviewed but names no patch is refused
+   first, before anything is recorded, held or posted for it:
    - **The patch** is read from the output directory by its base name only.
    - **The parent:**
      - A resolve task's change must have been made on the pull request's head.

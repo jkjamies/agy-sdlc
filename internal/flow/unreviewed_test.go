@@ -157,6 +157,10 @@ func TestAnUnreviewedFixWithNoPatchIsRefused(t *testing.T) {
 	if w := f.writes(); len(w) != 0 {
 		t.Fatalf("writes = %v; nothing reaches GitHub", w)
 	}
+	// Nor is the pull request held for a change that never went up.
+	if held, err := dirs.held("kw", 7); err != nil || held {
+		t.Fatalf("held = %v, %v; a refused result holds nothing", held, err)
+	}
 }
 
 func TestTheOrchestratorsHandoffKeepsAHeldDraft(t *testing.T) {

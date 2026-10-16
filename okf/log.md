@@ -6,9 +6,10 @@
   ([publish](/workflows/publish.md), [orchestrate](/workflows/orchestrate.md)).
   - An unreviewed change's new pull request is linked on its ticket at
     once, as any new one is, where it waited a pass.
-  - An unreviewed fix whose result names no patch is refused. The worker
-    never writes one, but the result is only a claim, and such a fix
-    would have answered threads as fixed with nothing pushed.
+  - An unreviewed result that names no patch is refused, before anything
+    is recorded, held or posted for it. The worker never writes one, but
+    the result is only a claim, and such a fix would have answered threads
+    as fixed with nothing pushed.
   - `repo set` and `repo add` take `--coderabbit=BOOL`, beside
     `repo coderabbit NAME on|off`, all writing the setting one way
     ([repoconfig](/modules/repoconfig.md)).
