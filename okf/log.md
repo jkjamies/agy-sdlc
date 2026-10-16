@@ -2,6 +2,11 @@
 
 ## 2026-10-15
 
+* **Update**: while this repo is private, its pull requests merge once CI
+  is green and the CLI review of its head is clean, without waiting on
+  CodeRabbit's GitHub review, which on the Free plan is a summary alone, at
+  the owner's word ([Code review](/tooling/code-review.md)). Once it is
+  public, they wait for that review again.
 * **Update**: each run says which model it ran on, and what it used by
   kind ([agy](/modules/agy.md), [run](/modules/run.md),
   [task](/modules/task.md), [store](/modules/store.md),
