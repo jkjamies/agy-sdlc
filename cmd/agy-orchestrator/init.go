@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -15,13 +16,7 @@ import (
 )
 
 // configExample says where a first repo config can come from.
-const configExample = "as the page's Setup shows for each repository the App is installed on, or as config/repos/kodalitywasm.json in the agy-sdlc repository is"
-
-// repoList is a flag given once per repo.
-type repoList []string
-
-func (r *repoList) String() string     { return strings.Join(*r, ",") }
-func (r *repoList) Set(v string) error { *r = append(*r, v); return nil }
+const configExample = "with agy-orchestrator repo add OWNER/REPO, or Add on the page's Setup, for a repository the App is installed on"
 
 // initCmd makes this machine's folders, private, and the first configs, from
 // its flags. It keeps the configs already there, makes private the folders
@@ -32,8 +27,11 @@ func initCmd(args []string) (int, error) {
 	work := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "the work root agy may write")
 	clientID := fs.String("client-id", "", "for a new App config: the GitHub App's client ID, on its settings page")
 	owner := fs.String("owner", "", "for a new App config: your GitHub login")
-	var repos repoList
-	fs.Var(&repos, "repo", "for a new orchestrator config: a repo config whose GitHub issues are tickets; once per repo")
+	for _, a := range args {
+		if name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); name == "repo" && strings.HasPrefix(a, "-") {
+			return 1, errors.New("init takes no --repo: add a repo with agy-orchestrator repo add OWNER/REPO, with --issues to take its issues as tickets, or take a repo config's with agy-orchestrator repo issues NAME on")
+		}
+	}
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -42,14 +40,9 @@ func initCmd(args []string) (int, error) {
 	if *owner != "" && !githubapp.IsLogin(*owner) {
 		return 1, fmt.Errorf("--owner %q isn't a GitHub login: give the username your GitHub profile shows, without an @, such as octocat, or octocat_acme for an enterprise's managed user", *owner)
 	}
-	if strings.TrimSpace(*clientID) != *clientID || strings.ContainsAny(*clientID, " \"\\/") {
-		return 1, fmt.Errorf("--client-id %q isn't a client ID", *clientID)
-	}
-	for _, name := range repos {
-		if _, err := repoconfig.Load(e.configDir, name); errors.Is(err, os.ErrNotExist) {
-			return 1, fmt.Errorf("--repo %s: add %s first, %s", name, filepath.Join(e.configDir, name+".json"), configExample)
-		} else if err != nil {
-			return 1, fmt.Errorf("--repo %s: %w", name, err)
+	if *clientID != "" {
+		if err := checkClientID(*clientID); err != nil {
+			return 1, fmt.Errorf("--client-id: %w", err)
 		}
 	}
 	newApp := false
@@ -115,22 +108,15 @@ func initCmd(args []string) (int, error) {
 	switch _, err := os.Stat(e.orchPath); {
 	case err == nil:
 		fmt.Printf("Orchestrator config: kept %s.\n", e.orchPath)
-		if len(repos) > 0 {
-			fmt.Println("  --repo is for a new one; add a repo to its github list to take its issues.")
-		}
 	case !errors.Is(err, os.ErrNotExist):
 		return 1, err
-	case len(repos) == 0:
-		fmt.Printf("Orchestrator config: not written; give --repo with a repo config's name, once for each repo whose issues are tickets.\n")
 	default:
-		var github []map[string]string
-		for _, name := range repos {
-			github = append(github, map[string]string{"repo": name})
-		}
-		if err := writeNew(e.orchPath, map[string]any{"github": github}); err != nil {
+		// With no ticket sources yet: serve runs, and its page with it, and
+		// repo add or the page adds the first.
+		if err := writeNew(e.orchPath, map[string]any{}); err != nil {
 			return 1, err
 		}
-		fmt.Printf("Orchestrator config: wrote %s.\n", e.orchPath)
+		fmt.Printf("Orchestrator config: wrote %s, with no ticket sources yet.\n", e.orchPath)
 	}
 
 	rules, unread := agyRules(e, w)
@@ -141,7 +127,8 @@ func initCmd(args []string) (int, error) {
 	if len(unread) > 0 {
 		fmt.Printf("They leave out the checks of %s, whose repo configs don't load; agy-orchestrator doctor says why.\n", printable(strings.Join(unread, ", ")))
 	}
-	fmt.Println("\nNext: agy-orchestrator login, then agy-orchestrator doctor.")
+	fmt.Println("agy-orchestrator agy-rules --write adds them, keeping everything else there.")
+	fmt.Println("\nNext: agy-orchestrator login; agy-orchestrator repo add OWNER/REPO for each repo, with --issues to take its GitHub issues; agy-orchestrator jira set, for Jira's; then agy-orchestrator doctor.")
 	return 0, nil
 }
 
@@ -240,6 +227,26 @@ func agyRules(e *env, work string) (rules, unread []string) {
 	return rules, unread
 }
 
+// scalarList is a JSON array of strings, numbers, booleans and nulls as
+// MarshalIndent lays it out, one element a line.
+var scalarList = regexp.MustCompile(`\[\n(?:[ \t]*(?:"(?:[^"\\\n]|\\.)*"|-?[0-9][0-9.eE+-]*|true|false|null),?\n)+[ \t]*\]`)
+
+// readable is indented JSON with each list of plain values on one line, as
+// a person writes a command: ["npm", "run", "test"].
+func readable(b []byte) []byte {
+	return scalarList.ReplaceAllFunc(b, func(list []byte) []byte {
+		var items []json.RawMessage
+		if json.Unmarshal(list, &items) != nil {
+			return list
+		}
+		parts := make([]string, len(items))
+		for i, it := range items {
+			parts[i] = string(it)
+		}
+		return []byte("[" + strings.Join(parts, ", ") + "]")
+	})
+}
+
 // writeNew writes v as JSON to a file that must not exist yet, readable by
 // its owner alone.
 func writeNew(path string, v any) error {
@@ -247,6 +254,7 @@ func writeNew(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	b = readable(b)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err

@@ -2,6 +2,44 @@
 
 ## 2026-10-15
 
+* **Update**: setup is whole from the CLI alone, and from the page alone,
+  through the same code, with no JSON to write by hand
+  ([Running it](/tooling/operations.md), [page](/modules/page.md),
+  [doctor](/modules/doctor.md), [Machine setup](/tooling/machine-setup.md)).
+  - `init` writes an orchestrator config with no ticket sources yet, which
+    `serve` now takes, so it runs, with its page, before a source is added;
+    `doctor` fails until one is. A change to a config that isn't there yet
+    makes it.
+  - `repo add OWNER/REPO` writes a repo config from what GitHub says of the
+    repository, asked as the owner: its SSH clone URL and default branch,
+    and setup and checks for the toolchain its root shows, Node, Go, Gradle
+    or Swift, or the `--check`s given. It points the agent at `AGENTS.md`,
+    `CLAUDE.md` and `GEMINI.md`, and protects `.github/`, `CODEOWNERS` and
+    the folders agents and editors read settings from. The page's **Add
+    it** does the same, in place of the starter it showed to copy.
+  - `repo set`, `repo issues`, `app set`, `jira set` and `jira test`,
+    `edit` of any config through `$EDITOR`, `agy-rules --write`, which adds
+    agy's rules to its settings, and `notify`; each has its match on the
+    page, which gains the App's settings, an editor for every config and
+    agy's rules.
+  - Each write is checked as what reads the file loads it, keeps the
+    file's keys in their order and its plain lists on one line, and
+    refuses what looks like a credential. Jira's site, email, cloud ID and
+    token file change only through Jira's own setup, which tests the token
+    with them.
+
+  **Break:** `init` takes no `--repo`, and its refusal names `repo add` and
+  `repo issues`. *Why:* on the owner's company Mac, whose tickets are in
+  Jira, setup needed hand-written JSON: `init --repo` wanted a repo config
+  first, `start` an orchestrator config that `init` wrote only with one,
+  the starter left out instruction files and protected paths, and nothing
+  in the CLI wrote Jira or changed a config. The owner asked for the CLI or
+  the page, either one whole, never part of each.
+* **Update**: [Security](/standards/security.md): the page's link can now
+  change every config, the commands the checks run among them, so it is
+  worth as much as the owner's shell; its guards are as they were. A
+  config holding what looks like a credential is refused, and agy's
+  settings change only by the rules `doctor` checks for.
 * **Correction**: [page](/modules/page.md) and
   [Security](/standards/security.md) said every answer sends no referrer.
   Under `Referrer-Policy: no-referrer` a browser sends a form's POST with

@@ -1,6 +1,14 @@
 // Command agy-orchestrator decides when work starts and moves it along.
 //
 //	agy-orchestrator init               make this machine's folders and first configs, keeping what is there
+//	agy-orchestrator repo add OWNER/REPO
+//	                                    write a repo config from what GitHub says of the repository
+//	agy-orchestrator repo set | issues  change a repo config, or take its GitHub issues as tickets
+//	agy-orchestrator app set            change the App config
+//	agy-orchestrator jira set | test    test Jira's details, and save them
+//	agy-orchestrator edit FILE          change any config in an editor, saved once it would load
+//	agy-orchestrator agy-rules          list the rules agy needs, and with --write add them
+//	agy-orchestrator notify             send a test notification
 //	agy-orchestrator doctor             check this machine is ready, and say how to fix what isn't
 //	agy-orchestrator start              serve under launchd, with the page, and open it; on a Mac
 //	agy-orchestrator stop               stop what start runs, and keep it from starting at login
@@ -70,12 +78,14 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] [--repo NAME] | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 func main() {
 	commands := map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
 		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
-		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd,
+		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
+		"app": appCmd, "edit": editCmd, "jira": jiraCmd,
+		"agy-rules": agyRulesCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
 	var cmd func([]string) (int, error)
 	if len(os.Args) > 1 {
@@ -272,6 +282,12 @@ func loadConfig(path string) (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("read the orchestrator config: %w", err)
 	}
+	return parseConfig(b, path)
+}
+
+// parseConfig reads an orchestrator config's JSON, b, as loadConfig does the
+// file at path, which names it in errors.
+func parseConfig(b []byte, path string) (config, error) {
 	if err := projectNames(b); err != nil {
 		return config{}, err
 	}
@@ -300,9 +316,6 @@ func loadConfig(path string) (config, error) {
 		return config{}, fmt.Errorf("every: %w", err)
 	} else if every < minEvery {
 		return config{}, fmt.Errorf("every %s is under %s: each pass calls GitHub, Jira and the models", every, minEvery)
-	}
-	if len(c.GitHub) == 0 && c.Jira == nil {
-		return config{}, errors.New("no ticket sources: set github, jira or both")
 	}
 	if err := checkSkip(c.Approval.Skip); err != nil {
 		return config{}, err
@@ -403,10 +416,14 @@ type env struct {
 	jiraHTTP *http.Client
 }
 
+// testJiraHTTP is the client every command asks Jira with, in tests alone,
+// where it reaches a fake Jira; nil otherwise, for the default.
+var testJiraHTTP *http.Client
+
 func newFlags(name string) (*flag.FlagSet, *env) {
 	home, _ := os.UserHomeDir()
 	root := filepath.Join(home, ".agy-sdlc")
-	e := &env{}
+	e := &env{jiraHTTP: testJiraHTTP}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
 	fs.StringVar(&e.appPath, "app", filepath.Join(root, "github-app.json"), "the GitHub App config")

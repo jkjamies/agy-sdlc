@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T00:03:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
 ---
 
 # page
@@ -96,24 +96,29 @@ the page never says nothing was done of one that ran.
 
 ## Setup
 
-The setup page, `/<key>/setup`, reads and writes what the commands do:
-the configs, the login and the token files in `~/.agy-sdlc`. It keeps
-nothing of its own but a GitHub login under way.
+The setup page, `/<key>/setup`, does what the setup commands do, through
+the same code, so a machine sets up from either one, `init` and `start`
+aside: the configs, the login and the token files in `~/.agy-sdlc`, and
+agy's rules ([Running it](/tooling/operations.md)). It keeps nothing of its
+own but a GitHub login under way.
 
 | Part | What it shows | What it does |
 |---|---|---|
-| GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner |
+| GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner. **The App's settings**, its client ID, owner and commit author, saves them as `app set` does |
 | Jira | the site, email, projects and cloud ID, and whether a token is kept: a kept token shows as saved, with **Replace the token** opening a box for a new one, and with none kept the box is there to fill. Projects are one a line: `KEY=repo` for a project of one repo, `KEY=repo,repo` for one of several, and `KEY/Component=repo` mapping a component to one of its repos ([tickets](/modules/tickets.md)), saved as an object for each project and written back the same way | **Test** asks Jira who the token is, as `doctor` does, through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)), and shows setup again with what was typed, but the token, and a cloud ID only if it is one, so a token pasted into that box by mistake doesn't come back in the page; **Test and save** saves only what Jira takes, and only once the config is one `serve` takes: it writes the token to its file, mode 600, and then switches the config, under one lock that everything in `serve` reading the two holds too, so none pairs one site with another's token. The site is kept as https and its host. A token left blank keeps the one saved, for the site, email and cloud ID it was saved for alone: the saved token goes nowhere else. With a cloud ID, the site is asked first, with no credential, which cloud ID is its own, and another site's is refused before the token goes anywhere; a site that can't say is trusted as the passes trust it, and the answer says so. A refusal says what to check: the cloud ID and the token's scopes, or, without a cloud ID, that a token with scopes needs one |
-| Repos | each repo config's checks and reviewers, whether its setup and checks are sandboxed, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config |
-| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, a first config to save in the repo configs' folder, `~/.agy-sdlc/repos` unless `--config` names another, once its setup and checks are what its CI runs, under a name a config may have and none has yet |
+| Repos | each repo config's checks and reviewers, whether its setup and checks are sandboxed, and whether its issues are tickets or a Jira project's are its work, and a repo whose issues are tickets but whose config is gone | takes a repo's issues as tickets, for a config whose repository is on GitHub, or stops, whatever its config, as `repo issues` does; **Edit its config** opens it in the editor |
+| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, **Add it** writes a first config to the repo configs' folder, `~/.agy-sdlc/repos` unless `--config` names another, as `repo add` does: setup and checks for the toolchain its files show, the usual instruction files and protected paths, under a name a config may have and none has yet |
 | Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters; one that doesn't go says what to allow: terminal-notifier, or Script Editor where it isn't installed, under System Settings, Notifications |
+| agy's rules | the rules agy needs that its settings lack: to write in the work root, and to run the checks a repo config lets it run | **Add them**, as `agy-rules --write` does: they join `permissions.allow`, and everything else in the file stays, with the file as it was kept beside it |
+| The config files | a link to edit each: the orchestrator config, the App config and each repo config | an editor of the file's JSON, which saves an edit once what reads the file would load it, as `edit` does, and shows a refused one again as typed, with why. Jira's site, email, cloud ID and token file change only through the Jira form, which tests the token with them. A file holding what looks like a credential isn't shown, and an edit holding one isn't saved: a secret goes in a file of its own, which the config names |
 | Checks | | every check `doctor` makes, with how to fix what fails |
 | Restart | | under launchd alone, once the configs are ones `serve` would start with, stops the orchestrator for launchd to start again, so a setting changed by hand takes effect |
 
 - **Saving changes the config the way the owner would,** key by key, one
   save at a time: every other setting is kept, a link to the config stays
-  a link, and a result `serve` wouldn't take, such as one with no ticket
-  source left, is refused with the file left as it was.
+  a link, and a result `serve` wouldn't take is refused with the file left
+  as it was. A config with no ticket source is one it takes: `serve` runs,
+  and the page with it, until one is added.
 - **What the page saves takes effect on the next pass:** the login, which
   each pass reads, and Jira and the repos whose issues are tickets, since
   the sources are read from the config on each pass

@@ -181,6 +181,14 @@ func Load(dir, name string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	return Parse(b, name)
+}
+
+// Parse reads the JSON of the config named name, b, as Load reads its file.
+func Parse(b []byte, name string) (Config, error) {
+	if !namePattern.MatchString(name) {
+		return Config{}, fmt.Errorf("repo name %q must match %s", name, namePattern)
+	}
 	// Unknown keys are refused, so a misspelled budget field can't fall back
 	// to the defaults unnoticed.
 	var c Config

@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T00:03:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
 ---
 
 # Security
@@ -187,16 +187,36 @@ work, so it is guarded like a credential ([page](/modules/page.md)):
 - what a ticket, a model or the agent wrote is escaped, with characters
   that could reorder it on screen dropped, and only `https` links are made.
 
-Its setup can log in to GitHub, save Jira's token and change the
-orchestrator config, so the same guards cover it, and its link is worth as
-much: it can change where tickets come from, and so what the agent works
-on. A Jira token posted there travels over loopback alone, is saved with
+Its setup can log in to GitHub, save Jira's token and change every config
+the orchestrator reads, the repo configs' setup and check commands among
+them, which run as the owner. So its link is worth as much as the owner's
+shell, and the same guards cover it. A site can't use it: the key is in
+every path, the `Origin` and `Sec-Fetch-Site` must be the page's, and the
+Host its own address. What can is something that reads the page's tab, as
+a browser extension with that access does, and such an extension holds
+the owner's GitHub and Jira sessions already. A Jira token posted there travels over loopback alone, is saved with
 mode 600 only once Jira has taken it and the config is one `serve` would
 take, and is never shown back. The saved token goes to the site, email and
 cloud ID it was saved for alone: one left blank in the form is never sent
 anywhere else, and a save switches the token and the config under one lock,
 which `serve`'s passes, the page and its checks hold to read them, so none
-reads one site with another's token. A login that isn't the owner's is
+reads one site with another's token. An edit of the orchestrator config,
+on the page or with `edit`, can't add Jira or change its site, email,
+cloud ID or token file: only Jira's own setup does, which tests the token
+with them first.
+
+**A secret goes in a file of its own,** which a config names. A config
+edit that holds what looks like a credential is refused, on the page and
+in the CLI alike, naming the rule and never the match, and the page won't
+show a config that holds one already: a config is printed and shown, and a
+secret in it would be too.
+
+**agy's settings change only by the rules it needs.** `agy-rules --write`,
+and the page's **Add them**, add to `permissions.allow` the rules `doctor`
+checks for, keeping every other setting as it is and the file as it was
+beside it, and never show what else it holds, which can be a key. A rule
+there holds for every agy session of the owner's, so neither adds one
+unasked. A login that isn't the owner's is
 refused, and the owner's kept.
 
 What it doesn't stop:

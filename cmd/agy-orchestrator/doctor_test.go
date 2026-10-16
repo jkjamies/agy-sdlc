@@ -32,7 +32,8 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 		{"--client-id", "Iv23liTEST", "--owner", "not a login"},
 		{"--client-id", "Iv23liTEST", "--owner", "@jkjamies"},
 		{"--client-id", "Iv23 li", "--owner", "jkjamies"},
-		{"--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "no-such-repo"},
+		{"--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "kodalitywasm"},
+		{"--client-id", "Iv23liTEST", "--owner", "jkjamies", "-repo=kodalitywasm"},
 	} {
 		if code, err := initCmd(append(base, bad...)); code != 1 || err == nil {
 			t.Errorf("initCmd(%q) = %d, %v; want a refusal", bad, code, err)
@@ -46,7 +47,11 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("a refused init left %s: %v", root, err)
 	}
-	if code, err := initCmd(append(base, "--client-id", "Iv23liTEST", "--owner", "jkjamies_acme", "--repo", "kodalitywasm")); code != 0 || err != nil {
+	// --repo is gone, and its refusal says what does its work now.
+	if _, err := initCmd(append(base, "--repo", "kodalitywasm")); err == nil || !strings.Contains(err.Error(), "agy-orchestrator repo add OWNER/REPO") {
+		t.Errorf("initCmd(--repo) = %v; want it to name repo add", err)
+	}
+	if code, err := initCmd(append(base, "--client-id", "Iv23liTEST", "--owner", "jkjamies_acme")); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
 	}
 	for _, dir := range []string{root, filepath.Join(root, "secrets"), filepath.Join(root, "orchestrator"), filepath.Join(root, "state"), filepath.Join(root, "queue"), filepath.Join(root, "work")} {
@@ -62,6 +67,14 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(root, "github-app.json"))
 	if err != nil || json.Unmarshal(b, &ac) != nil || ac.ClientID != "Iv23liTEST" || ac.Owner != "jkjamies_acme" || len(ac.ReviewBots) != 1 {
 		t.Fatalf("App config = %s, %v", b, err)
+	}
+	// The orchestrator config is there from the start, with no ticket
+	// sources, so serve and its page can run; repo issues adds one.
+	if c, err := loadConfig(filepath.Join(root, "orchestrator.json")); err != nil || len(c.GitHub) != 0 || c.Jira != nil {
+		t.Fatalf("orchestrator config = %+v, %v", c, err)
+	}
+	if code, err := repoCmd(append([]string{"issues", "kodalitywasm", "on"}, base...)); code != 0 || err != nil {
+		t.Fatalf("repo issues kodalitywasm on = %d, %v", code, err)
 	}
 	if c, err := loadConfig(filepath.Join(root, "orchestrator.json")); err != nil || len(c.GitHub) != 1 || c.GitHub[0].Repo != "kodalitywasm" {
 		t.Fatalf("orchestrator config = %+v, %v", c, err)
@@ -172,8 +185,11 @@ func TestInitWritesRulesThatTakeTheChecksLiterally(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configs, "demo.json"), repo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := initCmd([]string{"--config", configs, "--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "demo"}); code != 0 || err != nil {
+	if code, err := initCmd([]string{"--config", configs, "--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
+	}
+	if code, err := repoCmd([]string{"issues", "demo", "on", "--config", configs}); code != 0 || err != nil {
+		t.Fatalf("repo issues demo on = %d, %v", code, err)
 	}
 	_, e := newFlags("init")
 	e.configDir = configs
@@ -218,8 +234,12 @@ func TestDoctorSaysWhatIsMissingAndHowToFixIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configs, "demo.json"), repo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := initCmd([]string{"--config", configs, "--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "demo"}); code != 0 || err != nil {
+	if code, err := initCmd([]string{"--config", configs, "--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
+	}
+	// Named by hand: repo issues takes a repository on GitHub alone.
+	if err := os.WriteFile(filepath.Join(home, ".agy-sdlc", "orchestrator.json"), []byte(`{"github": [{"repo": "demo"}]}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	_, e := newFlags("doctor")
 	e.configDir = configs
@@ -354,11 +374,6 @@ func TestInitMakesTheRepoConfigsFolderWhereItIsMissing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	repos := filepath.Join(home, ".agy-sdlc", "repos")
-	// --repo names a config, so the folder must hold it first.
-	code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies", "--repo", "kodalitywasm"})
-	if code != 1 || err == nil || !strings.Contains(err.Error(), "add "+filepath.Join(repos, "kodalitywasm.json")+" first") {
-		t.Fatalf("initCmd(--repo) with no repo configs = %d, %v", code, err)
-	}
 	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
 	}
