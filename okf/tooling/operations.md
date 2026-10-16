@@ -6,7 +6,7 @@ tags: [operations, runbook, setup, launchd, troubleshooting]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:16:00Z }
 ---
 
 # Running it
@@ -139,10 +139,15 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | the App's client ID, owner or commit author | `app set --client-id ID --owner LOGIN --commit-author bot\|owner` | GitHub, **The App's settings** |
 | a repo's base branch, clone URL, setup, checks, reviewers, sandbox or model | `repo set NAME --base main --check "test=npm test"` | Repos, **Edit its config** |
 | a new repo | `repo add OWNER/REPO` | **The repositories the App is installed on**, **Add it** |
-| whose issues are tickets | `repo issues NAME on` or `off` | Repos, **Take its issues** |
+| a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | Jira | `jira set` | Jira, **Test and save** |
+| Jira's tickets taken, or not | `jira on` or `off` | Jira, **Stop taking Jira tickets** |
 | anything else in a file | `edit app`, `edit orchestrator` or `edit repo NAME` | **The config files** |
 | agy's rules, after a check it may run is added | `agy-rules --write` | **agy's rules**, **Add them** |
+
+A source turned off takes no new tickets, and those it took go on to the
+end: their pull requests, fix rounds and replies. It keeps every setting,
+Jira's token among them, so turning it on needs nothing entered again.
 
 Each change is saved only once the orchestrator would load the file, and
 the file is left as it was otherwise; `edit` opens it again to fix. Two
@@ -472,9 +477,10 @@ macOS user.
 | `init [--client-id ID --owner LOGIN] [--work DIR]` | makes the folders and the first configs, keeping what is there, and prints agy's rules |
 | `repo add OWNER/REPO [--name NAME] [--preset auto\|node\|go\|gradle\|swift\|none] [--check NAME=COMMAND]... [--issues]` | writes a repo config for a repository the App is installed on, from what GitHub says of it |
 | `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=BOOL] [--model M]` | changes a repo config's settings; each list given takes the place of the one there |
-| `repo issues NAME on\|off` | takes a repo config's GitHub issues as tickets, or stops |
+| `repo issues NAME on\|off` | takes a repo config's GitHub issues as tickets, or stops, keeping it, off, so the issues it took go on |
 | `app set [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner]` | changes the App config, or writes the first |
 | `jira set\|test [--site URL] [--email E] [--project KEY=REPO[,REPO]]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |
+| `jira on\|off` | takes Jira's tickets, or stops, keeping every setting and the token; the tickets it took go on |
 | `edit app\|orchestrator\|repo NAME` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
 | `agy-rules [--write] [--work DIR] [--agy-settings FILE]` | lists the rules agy needs, and with `--write` adds those its settings lack |
 | `notify` | sends a test notification |

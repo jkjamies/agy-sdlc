@@ -509,16 +509,17 @@ func (e *env) repoConfigNames() ([]string, error) {
 }
 
 // takeIssues takes repo's GitHub issues as tickets, or stops. Taking them
-// needs a config whose repository is on GitHub; stopping needs only the
-// name, so a repo whose config is gone can be stopped too.
+// needs a config whose repository is on GitHub. Stopping keeps the repo,
+// off, so the issues it took go on to the end; a repo whose config is gone
+// has none that can, and goes.
 func (e *env) takeIssues(repo string, on bool) (string, error) {
 	if !repoconfig.ValidName(repo) {
 		return "", fmt.Errorf("%q can't name a repo config", repo)
 	}
+	cfg, cfgErr := repoconfig.Load(e.configDir, repo)
 	if on {
-		cfg, err := repoconfig.Load(e.configDir, repo)
-		if err != nil {
-			return "", err
+		if cfgErr != nil {
+			return "", fmt.Errorf("%w; agy-orchestrator repo add OWNER/REPO writes one", cfgErr)
 		}
 		if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
 			return "", fmt.Errorf("%s's issues can't be tickets: %w", repo, err)
@@ -531,9 +532,16 @@ func (e *env) takeIssues(repo string, on bool) (string, error) {
 				return fmt.Errorf("github: %w", err)
 			}
 		}
-		list = slices.DeleteFunc(list, func(g githubRepo) bool { return g.Repo == repo })
-		if on {
+		i := slices.IndexFunc(list, func(g githubRepo) bool { return g.Repo == repo })
+		switch {
+		case on && i < 0:
 			list = append(list, githubRepo{Repo: repo})
+		case on:
+			list[i].Off = false
+		case i >= 0 && cfgErr != nil:
+			list = slices.Delete(list, i, i+1)
+		case i >= 0:
+			list[i].Off = true
 		}
 		if len(list) == 0 {
 			delete(m, "github")
@@ -547,7 +555,38 @@ func (e *env) takeIssues(repo string, on bool) (string, error) {
 		return "", err
 	}
 	if on {
-		return repo + "'s issues are tickets from the next pass.", nil
+		return repo + "'s GitHub issues are tickets from the next pass.", nil
 	}
-	return repo + "'s issues stop being tickets from the next pass.", nil
+	return repo + "'s GitHub issues stop being tickets from the next pass; those already taken go on to the end.", nil
+}
+
+// jiraOn takes Jira's tickets, or stops. Stopping keeps every setting and
+// the token, so taking them again needs nothing entered, and the tickets
+// already taken go on to the end.
+func (e *env) jiraOn(on bool) (string, error) {
+	err := e.editConfig(func(m map[string]json.RawMessage) error {
+		raw, ok := m["jira"]
+		if !ok || string(raw) == "null" {
+			return errors.New("Jira isn't set up: agy-orchestrator jira set, or the page's Jira form, sets it up")
+		}
+		o, err := parseObject(raw)
+		if err != nil {
+			return fmt.Errorf("jira: %w", err)
+		}
+		if on {
+			o.Delete("off")
+		} else if err := o.Set("off", true); err != nil {
+			return err
+		}
+		b, err := o.indented()
+		m["jira"] = b
+		return err
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	if on {
+		return "Jira's tickets are taken from the next pass.", nil
+	}
+	return "Jira takes no new tickets from the next pass; those already taken go on to the end. Its settings and token are kept, for jira on.", nil
 }

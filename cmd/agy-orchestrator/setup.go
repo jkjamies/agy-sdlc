@@ -127,7 +127,7 @@ func (s *setup) AgyRules() (string, error) {
 
 // page is what the setup page calls.
 func (s *setup) page() *page.Setup {
-	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, Tickets: s.Tickets,
+	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraOn: s.JiraOn, Tickets: s.Tickets,
 		Installed: s.Installed, Add: s.Add, App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
 		Notify: s.Notify, Doctor: s.Doctor, Wait: setupWait}
 	if s.restart != nil {
@@ -161,7 +161,7 @@ func (s *setup) State() page.SetupState {
 	}
 	if j := c.Jira; j != nil {
 		_, terr := readSecret(app.ExpandHome(j.TokenFile))
-		st.Jira = page.JiraState{Site: j.BaseURL, Email: j.Email, Projects: projectLines(j.Projects), HasToken: terr == nil, CloudID: j.CloudID}
+		st.Jira = page.JiraState{Site: j.BaseURL, Email: j.Email, Projects: projectLines(j.Projects), HasToken: terr == nil, CloudID: j.CloudID, Off: j.Off}
 	}
 	names, err := s.repoNames()
 	if err != nil {
@@ -176,7 +176,7 @@ func (s *setup) State() page.SetupState {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		r := page.RepoState{Name: name, Tickets: slices.ContainsFunc(c.GitHub, func(g githubRepo) bool { return g.Repo == name })}
+		r := page.RepoState{Name: name, Tickets: slices.ContainsFunc(c.GitHub, func(g githubRepo) bool { return g.Repo == name && !g.Off })}
 		if j := c.Jira; j != nil {
 			for key, p := range j.Projects {
 				if slices.Contains(p.Repos, name) {
@@ -464,6 +464,9 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	}
 	return "Jira answers as " + who + ". Saved: the next pass uses it.", nil
 }
+
+// JiraOn takes Jira's tickets, or stops, as jira on and off do.
+func (s *setup) JiraOn(on bool) (string, error) { return s.e.jiraOn(on) }
 
 // Tickets takes repo's GitHub issues as tickets, or stops.
 func (s *setup) Tickets(repo string, on bool) (string, error) { return s.e.takeIssues(repo, on) }

@@ -29,6 +29,20 @@
   and gates that keep coverage above a floor, on pull requests and pushes
   to `main`. And twice today every test passed while every button on the
   page failed in a browser.
+* **Update**: GitHub's issues and Jira's tickets are turned on and off
+  apart ([page](/modules/page.md), [Running it](/tooling/operations.md),
+  [orchestrate](/workflows/orchestrate.md), [doctor](/modules/doctor.md)).
+  The Repos row's toggle names GitHub's issues alone, **Take its GitHub
+  issues**, and Jira's panel has its own, **Stop taking Jira tickets**, as
+  `jira on` and `off` do, keeping every setting and the token. A source
+  turned off keeps its entry with `"off": true`: it takes no new tickets,
+  and serves those it took, to the end. `doctor` warns when every source is
+  off. **Break:** `repo issues NAME off` keeps the repo, off, where it took
+  the repo out, which left its records failing on every pass with no
+  source to find; a repo whose config is gone still goes. *Why:* the owner
+  read the Repos row's **Take its issues** as covering Jira's tickets too,
+  and asked for GitHub's under the repo and Jira's on and off in Jira's own
+  panel.
 * **Correction**: the entry below on the page's buttons said the page sent
   a referrer to its own origin, checked in Chrome. Its HTML still set
   `no-referrer` in a `<meta name="referrer">`, which a browser takes in the

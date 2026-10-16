@@ -102,6 +102,7 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		{"", "pause", func() bool { return len(f.acted) == 1 && f.acted[0].Kind == "pause" }},
 		{"setup", "setup/notify", func() bool { return s.notified == 1 }},
 		{"setup", "setup/jira", func() bool { return len(s.jira) == 1 && !s.saved[0] }},
+		{"setup", "setup/jira-on", func() bool { return len(s.jiraOn) == 1 && !s.jiraOn[0] }},
 		{"setup", "setup/tickets", func() bool { return len(s.tickets) == 1 }},
 		{"setup", "setup/app", func() bool { return len(s.apps) == 1 }},
 		{"setup", "setup/agy", func() bool { return s.agy == 1 }},
