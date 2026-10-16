@@ -137,9 +137,13 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 		return append(rs, doctor.AgyPermissions(settings, w, root, nil)...)
 	}
 	add(doctor.Result{Name: "orchestrator config", Status: doctor.OK, Detail: e.orchPath})
-	if len(c.GitHub) == 0 && c.Jira == nil {
+	switch {
+	case len(c.GitHub) == 0 && c.Jira == nil:
 		add(doctor.Result{Name: "ticket sources", Status: doctor.Fail, Detail: "none yet: serve runs, and takes no tickets",
-			Fix: "agy-orchestrator repo add OWNER/REPO --issues, or Jira on the page's Setup"})
+			Fix: "agy-orchestrator repo add OWNER/REPO --issues, or agy-orchestrator jira set"})
+	case !c.taking():
+		add(doctor.Result{Name: "ticket sources", Status: doctor.Warn, Detail: "every one is off: no new tickets are taken, and those already taken go on",
+			Fix: "agy-orchestrator repo issues NAME on, or agy-orchestrator jira on"})
 	}
 	var commands [][]string
 	programs := map[string]bool{}

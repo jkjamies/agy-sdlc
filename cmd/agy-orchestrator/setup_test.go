@@ -251,18 +251,41 @@ func TestTicketsTurnARepoIssuesOnAndOff(t *testing.T) {
 	if g := m["github"].([]any); len(g) != 2 || m["every"] != "5m" {
 		t.Fatalf("after taking other's issues, the config = %v", m)
 	}
+	// Stopping keeps the repo, off, so the issues it took go on to the end.
 	if _, err := s.Tickets("other", false); err != nil {
 		t.Fatal(err)
 	}
-	if g := readConfig(t, e)["github"].([]any); len(g) != 1 {
-		t.Fatalf("after stopping, github = %v", g)
+	if c, _ := loadConfig(e.orchPath); len(c.GitHub) != 2 || c.GitHub[1].Repo != "other" || !c.GitHub[1].Off || c.GitHub[0].Off {
+		t.Fatalf("after stopping, github = %+v", c.GitHub)
 	}
-	// The last source can go too: serve runs with none, and doctor says so.
-	if _, err := s.Tickets("demo", false); err != nil {
-		t.Fatalf("removing the last source = %v", err)
+	if st := s.State(); st.Repos[1].Name != "other" || st.Repos[1].Tickets {
+		t.Errorf("an off repo shows as taking its issues: %+v", st.Repos[1])
 	}
-	if m := readConfig(t, e); m["github"] != nil || m["every"] != "5m" {
-		t.Fatalf("after stopping the last, the config = %v", m)
+	// Taking them again turns it back on, in its place.
+	if _, err := s.Tickets("other", true); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := loadConfig(e.orchPath); len(c.GitHub) != 2 || c.GitHub[1].Off {
+		t.Fatalf("after taking them again, github = %+v", c.GitHub)
+	}
+	// The last source can stop too: serve runs with none taking tickets.
+	for _, repo := range []string{"demo", "other"} {
+		if _, err := s.Tickets(repo, false); err != nil {
+			t.Fatalf("stopping %s = %v", repo, err)
+		}
+	}
+	if c, _ := loadConfig(e.orchPath); c.taking() || c.Every != "5m" {
+		t.Fatalf("after stopping the last, the config = %+v", c)
+	}
+	// A repo whose config is gone has no issues that can go on, and goes.
+	if err := os.Remove(filepath.Join(e.configDir, "other.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Tickets("other", false); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := loadConfig(e.orchPath); len(c.GitHub) != 1 || c.GitHub[0].Repo != "demo" {
+		t.Fatalf("after stopping a repo whose config is gone, github = %+v", c.GitHub)
 	}
 	if _, err := s.Tickets("missing", true); err == nil {
 		t.Fatal("a repo with no config was taken")

@@ -45,13 +45,14 @@ updates this file.
 | Managed users' logins | `init --owner`, the App config's `owner` and a repo config's `reviewers` take an enterprise's managed users' logins, such as `octocat_acme` | `af44a3e` |
 | The page's buttons | Every action on the page was refused, since under `no-referrer` a browser posts with `Origin: null`; the page now sends a referrer to its own origin alone | `b0ee6ac` |
 | Setup from the CLI or the page | `repo add`, `repo set`, `repo issues`, `app set`, `jira set`, `edit`, `agy-rules --write` and `notify`, each matched on the page, every write checked as the orchestrator loads it | `79a613b` |
+| The page's buttons, again | The page's HTML set `no-referrer` in a `<meta>`, which a browser takes in the header's place; it is gone, and the tests read the policy a browser applies | `e3efba2` |
 
 ## In review
 
-- **The page's buttons, again:** its HTML still set `no-referrer` in a
-  `<meta>`, which a browser takes in the header's place, so every action
-  was still refused. The `<meta>` is gone, and the tests read the policy a
-  browser applies: #35.
+- **GitHub's issues and Jira's tickets, on and off apart,** the owner's ask:
+  **Take its GitHub issues** under each repo, and Jira's own on and off in
+  its panel and in `jira on|off`. A source turned off takes no new tickets
+  and serves those it took, to the end: #36.
 
 ## Next
 

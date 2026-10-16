@@ -25,6 +25,7 @@ type setupFake struct {
 	file     FileView
 	edits    []string
 	agy      int
+	jiraOn   []bool
 	checks   []Check
 	repos    []Installed
 	restarts int
@@ -63,6 +64,7 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 			return "Saved it.", s.err
 		},
 		AgyRules: func() (string, error) { s.agy++; return "Added them.", s.err },
+		JiraOn:   func(on bool) (string, error) { s.jiraOn = append(s.jiraOn, on); return "Done.", s.err },
 		Notify:   func(context.Context) (string, error) { s.notified++; return "Sent.", s.err },
 		Doctor:   func(context.Context) []Check { return s.checks },
 	}
@@ -85,7 +87,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	for _, want := range []string{
 		"Logged in as <b>someone-else</b>", "names jkjamies as the owner",
 		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "saved</span> kept for this site, email and cloud ID",
-		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Stop taking its issues", "Jira KW",
+		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Stop taking its GitHub issues", "takes its GitHub issues", "Jira KW",
 		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -357,5 +359,42 @@ func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
 		if w := f.get(t, key+"setup/"+path); path != "edit" && w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("GET setup/%s = %d", path, w.Code)
 		}
+	}
+}
+
+func TestJiraHasItsOwnOnAndOffAndReposTheirGitHubIssues(t *testing.T) {
+	f := newFixture()
+	s := &setupFake{state: SetupState{
+		Jira:  JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW=kodalitywasm", HasToken: true},
+		Repos: []RepoState{{Name: "kodalitywasm", Tickets: true, Jira: []string{"KW"}}},
+	}}
+	f.withSetup(s, false)
+	key := "/" + testKey + "/"
+	body := f.get(t, key+"setup").Body.String()
+	for _, want := range []string{"takes its tickets", "Stop taking Jira tickets", `action="/` + testKey + `/setup/jira-on"`, `name="on" value="0"`,
+		"takes its GitHub issues", "Stop taking its GitHub issues", ">Jira KW<"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("setup, Jira on, lacks %q", want)
+		}
+	}
+	s.state.Jira.Off = true
+	body = f.get(t, key+"setup").Body.String()
+	for _, want := range []string{">off<", "Take Jira tickets", `name="on" value="1"`, ">Jira KW, off<"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("setup, Jira off, lacks %q", want)
+		}
+	}
+	for i, on := range []string{"0", "1"} {
+		if w := f.post(t, key+"setup/jira-on", url.Values{"on": {on}}, nil); w.Code != http.StatusSeeOther || len(s.jiraOn) != i+1 || s.jiraOn[i] != (on == "1") {
+			t.Errorf("POST jira-on %s = %d, %v", on, w.Code, s.jiraOn)
+		}
+	}
+	if w := f.get(t, key+"setup/jira-on"); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET setup/jira-on = %d", w.Code)
+	}
+	// With no Jira set up, there is nothing to turn on or off.
+	s.state.Jira = JiraState{}
+	if body := f.get(t, key+"setup").Body.String(); strings.Contains(body, "setup/jira-on") {
+		t.Error("setup offers Jira's on and off with no Jira set up")
 	}
 }

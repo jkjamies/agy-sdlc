@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/doctor
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:16:00Z }
 ---
 
 # doctor
@@ -78,10 +78,11 @@ order:
 4. the App config, and the owner's login: there, the owner's, taken by
    GitHub as the owner's, and renewed first if it is due. A login ending
    within 14 days, judged after the renewal, is a warning, not a failure;
-5. the orchestrator config, and that it has a ticket source: one with
-   none is one `serve` runs, taking no tickets, so it fails, with
-   `repo add --issues` and Jira's setup to fix it. When the config doesn't
-   load, agy's permissions are still checked, against no checks;
+5. the orchestrator config, and that a ticket source takes tickets: with
+   none, `serve` runs and takes none, so it fails, with `repo add --issues`
+   and `jira set` to fix it; with every one off, it warns, since that may
+   be meant, with `repo issues NAME on` and `jira on`. When the config
+   doesn't load, agy's permissions are still checked, against no checks;
 6. each repo config its sources name: that it loads; that its clone URL
    names a repo on github.com, where tickets are found and published; that
    its remote has its base branch, read as a clone reads it (`gitx.Reach`),

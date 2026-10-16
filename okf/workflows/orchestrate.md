@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T22:03:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:16:00Z }
 ---
 
 # orchestrate
@@ -104,6 +104,13 @@ or resume there.
 token file, so a change to them, the page's or by hand, holds from the
 next pass. A config that can't be read leaves them as they were, and the
 pass says so.
+
+**A source that is off takes no new tickets,** a repo's GitHub issues with
+`"off": true` in its `github` entry, or Jira with `"off": true` in `jira`.
+It is still built each pass, and serves the tickets it took: a record finds
+its source by name to read its ticket again, comment and link its pull
+request, so those go on to the end, where a source taken out would leave
+each failing on every pass. One that can't be built while off goes unsaid.
 
 ## Two rules for running unattended
 
