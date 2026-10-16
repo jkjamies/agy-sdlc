@@ -478,7 +478,8 @@ func TestARecordShowsEachRunsModelAndTokens(t *testing.T) {
 		t.Fatalf("the record shows no runs:\n%s", body)
 	}
 	runs, _, _ = strings.Cut(runs, "</section>")
-	for _, want := range []string{`<span title="gemini-3.8-flash-high">Gemini 3.8 Flash (High)</span>`, "81,723", "7,346, 5,872 of it thinking", "431,529", "not named",
+	// The label, with the ID as text beside it, which every reader sees.
+	for _, want := range []string{`Gemini 3.8 Flash (High)<br><span class="mono muted">gemini-3.8-flash-high</span>`, "81,723", "7,346, 5,872 of it thinking", "431,529", "not named",
 		"&lt;script&gt;alert(1)&lt;/script&gt;Flash", "&lt;b&gt;ok&lt;/b&gt;"} {
 		if !strings.Contains(runs, want) {
 			t.Errorf("the runs lack %q:\n%s", want, runs)
