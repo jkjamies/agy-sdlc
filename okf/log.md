@@ -2,6 +2,17 @@
 
 ## 2026-10-16
 
+* **Update**: three follow-ups to unreviewed changes, which the owner found
+  ([publish](/workflows/publish.md), [orchestrate](/workflows/orchestrate.md)).
+  - An unreviewed change's new pull request is linked on its ticket at
+    once, as any new one is, where it waited a pass.
+  - An unreviewed result that names no patch is refused, before anything
+    is recorded, held or posted for it. The worker never writes one, but
+    the result is only a claim, and such a fix would have answered threads
+    as fixed with nothing pushed.
+  - `repo set` and `repo add` take `--coderabbit=BOOL`, beside
+    `repo coderabbit NAME on|off`, all writing the setting one way
+    ([repoconfig](/modules/repoconfig.md)).
 * **Update**: a fix round whose branch moved while it ran is planned again
   on the new head, where its push used to be retried as if GitHub were
   down, 10 times, before the pull request went to the owner with the round
