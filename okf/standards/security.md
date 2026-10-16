@@ -6,7 +6,7 @@ tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T00:03:00Z }
 ---
 
 # Security
@@ -179,8 +179,9 @@ work, so it is guarded like a credential ([page](/modules/page.md)):
   it sets no cookies, which another port of this machine would be sent;
 - an action is a POST whose `Origin` and `Sec-Fetch-Site`, where the browser
   sends them, say it came from the page;
-- every answer forbids scripts, frames and other origins, sends no
-  referrer and is never cached;
+- every answer forbids scripts, frames and other origins, sends a referrer
+  to its own origin alone, so the key never reaches another in a `Referer`,
+  and is never cached;
 - its link never goes on a command line, where `ps` would show it to every
   user: `osascript` reads it on standard input;
 - what a ticket, a model or the agent wrote is escaped, with characters

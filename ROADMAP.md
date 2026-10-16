@@ -42,13 +42,13 @@ updates this file.
 | The CLI tool | Releases of this repository, installed with `gh` and checked against `SHA256SUMS`, with `version` on both binaries and the repo configs in `~/.agy-sdlc/repos` | `0a53eef` |
 | Clean breaks | One shape for each config and record, with nothing kept for data from before a change | `16718d9` |
 | Setup fixes | A kept Jira token shows as saved, and a setup action that fails says why on setup itself | `f841e13` |
+| Managed users' logins | `init --owner`, the App config's `owner` and a repo config's `reviewers` take an enterprise's managed users' logins, such as `octocat_acme` | `af44a3e` |
 
 ## In review
 
-- **Managed users' logins:** `init --owner`, the App config's `owner` and
-  a repo config's `reviewers` take an enterprise's managed users, whose
-  logins end in an underscore and the enterprise's short code, as
-  `octocat_acme` does. `init` refused them before: #32.
+- **The page's buttons:** every action on the page was refused, since under
+  `no-referrer` a browser sends a form's POST with `Origin: null`. The page
+  now sends a referrer to its own origin alone: #33.
 
 ## Next
 
