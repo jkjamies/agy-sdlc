@@ -55,9 +55,10 @@ updates this file.
   style, 33 of its rules as lint tests that name its sections, and the code
   changed to pass them: #38.
 - **Each run's model and tokens, shown,** the owner's ask: the model agy
-  resolved a run's name to, through its `/model`, which spends no quota, and
-  each round's input, output, thinking and cache reads, in the result, on
-  the record's page and in the pull request's body: #39.
+  resolved a run's name to, through its `/model`, which spends no quota, in
+  the result, on the record's page and in the pull request's body; and the
+  tokens by kind, input, output, thinking and cache reads, for each round in
+  the result and for each run on the record's page: #39.
 
 ## Next
 
