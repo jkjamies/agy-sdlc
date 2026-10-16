@@ -1,26 +1,58 @@
 ---
 type: Tooling
 title: CI
-description: The one workflow every pull request and push to main runs, covering gofmt, vet and test with pinned actions and a read-only token.
+description: The one workflow every pull request and push to main runs, covering gofmt, vet, the tests with the page in Chrome, and a coverage gate whose floors only rise, with pinned actions and a read-only token.
 tags: [ci, github-actions, gates]
 resource: https://github.com/jkjamies/agy-sdlc/blob/main/.github/workflows/ci.yml
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:29:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:33:00Z }
 ---
 
 # CI
 
-`.github/workflows/ci.yml` runs one job, `test`, on every pull request and
-every push to `main`:
+`.github/workflows/ci.yml` runs four jobs, side by side, on every pull
+request and every push to `main`:
 
-1. `gofmt -l .` must print nothing.
-2. `go vet ./...`
-3. `go test ./...`, which includes the [OKF conformance](/tooling/okf-conformance.md)
-   tests.
+| Job | What it runs |
+|---|---|
+| `lint` | `gofmt -s -l .`, which must print nothing; `go vet ./...` for Linux and again with `GOOS=darwin`, since a file can be built for one system alone; and `go mod tidy -diff` and `go mod verify` |
+| `test` | `go test -coverprofile=cover.out ./...`, with `AGY_BROWSER_TESTS=1`: the [OKF conformance](/tooling/okf-conformance.md), [architecture and lint](/tooling/architecture-tests.md) tests, and the page in Chrome; then the coverage gate, `go run ./tools/covercheck cover.out coverage.json` |
+| `race` | `go test -race ./...`, but the browser's, which `test` runs |
+| `build` | `go build ./...` for each system a release ships for: Apple silicon, Intel Macs and Linux |
 
-The same three commands are the local gate ([Go conventions](/standards/go-conventions.md)).
+The same checks are the local gate ([Go conventions](/standards/go-conventions.md)).
+`main`'s ruleset requires `test` to pass on a pull request; the others run
+beside it, and become required when the ruleset names them.
+
+## The page in a browser
+
+`TestEveryFormOfThePageWorksInABrowser` serves the [page](/modules/page.md)
+on a loopback port and has headless Chrome submit each of its forms from
+the page itself, its HTML and headers as they are, but the script policy,
+with one line added that submits the form as a click does. Each must be
+done, and posted with the page's own `Origin`. The runner has Chrome, and
+`AGY_BROWSER_TESTS=1` makes a missing one a failure there; elsewhere it
+skips the test, and `AGY_BROWSER_TESTS=0` skips it anywhere.
+
+*Why:* what a browser sends with a form is what the page's guards judge,
+and tests that build the request themselves can't say what that is. Twice
+they didn't: under `no-referrer`, from the header and then from a `<meta>`
+in the HTML, Chrome posted every form with `Origin: null`, and the page
+refused each, while every test passed.
+
+## The coverage gate
+
+`tools/covercheck` reads the profile and holds each package's statement
+coverage to its floor in `coverage.json`, and the module's total to its
+own. A package with no floor fails, so each new one is given one. The
+floors are per system, since some code runs only on its own, launchd,
+Seatbelt and notifications on a Mac: CI holds Linux's, and a Mac's hold
+there. They only rise: `go run ./tools/covercheck -update` raises each to
+what the profile measures, rounded down to a tenth, gives a new package its
+own and drops one gone, and never lowers one. Two runs measured the same,
+so the gate isn't flaky.
 
 ## How it is locked down
 

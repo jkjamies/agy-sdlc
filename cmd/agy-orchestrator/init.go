@@ -11,7 +11,7 @@ import (
 	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
-	"github.com/jkjamies/agy-sdlc/internal/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 )
 
@@ -37,7 +37,7 @@ func initCmd(args []string) (int, error) {
 	}
 	// Every answer is checked before anything is written, so a refusal
 	// leaves nothing half made.
-	if *owner != "" && !githubapp.IsLogin(*owner) {
+	if *owner != "" && !ghname.IsLogin(*owner) {
 		return 1, fmt.Errorf("--owner %q isn't a GitHub login: give the username your GitHub profile shows, without an @, such as octocat, or octocat_acme for an enterprise's managed user", *owner)
 	}
 	if *clientID != "" {

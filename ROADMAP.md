@@ -48,6 +48,9 @@ updates this file.
 
 ## In review
 
+- **Quality gates,** the owner's ask: CI's `lint`, `test`, `race` and `build`
+  jobs; the page in Chrome; a coverage gate whose floors, per system, only
+  rise; layering and lint rules; and tests where coverage was thin: #37.
 - **The page's buttons, again:** its HTML still set `no-referrer` in a
   `<meta>`, which a browser takes in the header's place, so every action
   was still refused. The `<meta>` is gone, and the tests read the policy a

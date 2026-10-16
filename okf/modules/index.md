@@ -10,6 +10,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [gitx](gitx.md) - The git operations the worker performs itself, against a git directory the agent can't write, with every way config could run a program switched off, and the copy of each repo kept between runs, held to the commit the remote names.
 * [proc](proc.md) - Process groups and scrubbed environments for every program the framework starts.
 * [seatbelt](seatbelt.md) - Running a repo's setup and checks inside macOS's Seatbelt sandbox, so they can't read the owner's secrets themselves, when its repo config asks, and what that doesn't stop.
+* [ghname](ghname.md) - What can be a name on GitHub, a login a user's or a managed user's, checked with nothing of GitHub's API, so a run links no GitHub client.
 * [githubapp](githubapp.md) - The REST and GraphQL client every call to GitHub goes through, acting as the owner with their login, and why the App never acts as itself.
 * [githubauth](githubauth.md) - Logging the owner in to GitHub through the App with the device flow, covering the login file, renewal under a lock, and why no App secret is involved.
 * [publish package](publish.md) - Push, open, label, reply, escalate and unlabel in the owner's name, the marks that show the work is the agent's, and the text helpers that keep quoted text inert on GitHub.

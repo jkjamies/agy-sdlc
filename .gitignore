@@ -1,6 +1,9 @@
 # Build output
 /bin/
 
+# The coverage gate's profile
+/cover.out
+
 # Secrets never belong in this repo
 *.pem
 .env

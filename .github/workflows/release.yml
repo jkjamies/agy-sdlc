@@ -37,11 +37,14 @@ jobs:
             *[!A-Za-z0-9._-]*) echo "the tag holds a character a file name mustn't: $TAG"; exit 1 ;;
           esac
       - name: gate
+        env:
+          AGY_BROWSER_TESTS: "1"
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
           go vet ./...
-          go test ./...
+          go test -coverprofile=cover.out ./...
+          go run ./tools/covercheck cover.out coverage.json
       - name: build
         env:
           TAG: ${{ github.ref_name }}

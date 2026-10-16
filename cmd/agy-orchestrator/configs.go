@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,7 +223,9 @@ func (f configFile) edit(editor []string, in io.Reader, out io.Writer) (string, 
 	}
 	answers := bufio.NewReader(in)
 	for {
-		cmd := exec.Command(editor[0], append(editor[1:], tmp.Name())...)
+		// No deadline: the owner edits for as long as they edit. An
+		// interrupt reaches the editor from the terminal, as typed.
+		cmd := exec.CommandContext(context.Background(), editor[0], append(editor[1:], tmp.Name())...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return "", fmt.Errorf("the editor, %s: %w; nothing was saved", editor[0], err)

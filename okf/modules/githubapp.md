@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/githubapp
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:42:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:27:00Z }
 ---
 
 # githubapp
@@ -22,12 +22,6 @@ library alone, acting as the owner with the token
 - A non-2xx response becomes an `*Error` with the status and the start of
   the body. GraphQL reports errors in a 200 response, so those become errors
   too.
-- `IsLogin(s)` says whether `s` can be a GitHub login: letters, digits and
-  hyphens, at most 39 characters, or a managed user's, which adds an
-  underscore and the enterprise's short code, as `octocat_acme` does. The
-  App config's `owner` ([app](/modules/app.md)), `init --owner` and a repo
-  config's reviewers ([repoconfig](/modules/repoconfig.md)) all ask it, so
-  they can't disagree.
 
 The package is named for the App, which it once signed in as. It no longer
 does: the App never acts as itself, so nothing here holds a key or mints a

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/app"
+	"github.com/jkjamies/agy-sdlc/internal/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
 )
@@ -274,7 +275,7 @@ type firstCheck struct {
 // names already, or a name a config has.
 func (e *env) addRepo(ctx context.Context, fullName string, choice repoChoice) (added, error) {
 	owner, repo, ok := strings.Cut(strings.TrimSpace(fullName), "/")
-	if !ok || !githubapp.IsLogin(owner) || !repoName.MatchString(repo) || strings.Trim(repo, ".") == "" {
+	if !ok || !ghname.IsLogin(owner) || !repoName.MatchString(repo) || strings.Trim(repo, ".") == "" {
 		return added{}, fmt.Errorf("%q isn't a repository: give it as OWNER/REPO, as GitHub shows it", fullName)
 	}
 	if choice.Name != "" && !repoconfig.ValidName(choice.Name) {

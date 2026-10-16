@@ -34,12 +34,22 @@ loaded on its own; the bundle isn't.
 ## The gate
 
 ```sh
-gofmt -l .        # must print nothing
-go vet ./...
-go test ./...     # includes the bundle's conformance tests
+gofmt -s -l .                           # must print nothing
+go vet ./... && GOOS=linux go vet ./...  # each system's files; GOOS=darwin on Linux
+go mod tidy -diff && go mod verify
+go test -coverprofile=cover.out ./...   # the bundle's conformance tests, the architecture and lint rules, and the page in Chrome
+go run ./tools/covercheck cover.out     # no package's coverage under its floor in coverage.json
+AGY_BROWSER_TESTS=0 go test -race ./...
 ```
 
-CI runs exactly these on every pull request
+The page's browser test needs Chrome, which CI has and requires with
+`AGY_BROWSER_TESTS=1`; elsewhere a missing Chrome skips it. A floor only
+rises: a change that adds tests raises them with
+`go run ./tools/covercheck -update`, on the system whose floors it raises.
+
+CI runs these on every pull request and push to `main`, in four jobs,
+`lint`, `test`, `race` and `build`, which builds for each system a release
+ships for
 ([CI](okf/tooling/ci-gates.md)). Run them before proposing a change.
 
 ## Must obey
