@@ -254,7 +254,9 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 	case "app":
 		said, err = s.App(r.Context(), AppForm{ClientID: f.Get("client_id"), Owner: f.Get("owner"), CommitAuthor: f.Get("commit_author")})
 	case "edit":
-		kind, name, content := f.Get("kind"), f.Get("name"), f.Get("content")
+		// A browser posts a textarea's lines with CRLF; the file keeps LF,
+		// as the CLI writes it.
+		kind, name, content := f.Get("kind"), f.Get("name"), strings.ReplaceAll(f.Get("content"), "\r\n", "\n")
 		if said, err = s.SaveFile(kind, name, content); err != nil {
 			// The edit comes back as it was typed, to fix.
 			view, ferr := s.File(kind, name)

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/page"
+	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
 const jiraUsage = "usage: agy-orchestrator jira set|test [--site URL] [--email EMAIL] [--project KEY=REPO[,REPO]]... [--project KEY/COMPONENT=REPO]... [--cloud-id ID]"
@@ -33,7 +34,7 @@ func jiraCmd(args []string) (int, error) {
 	email := fs.String("email", "", "the email your Atlassian account signs in with")
 	cloudID := fs.String("cloud-id", "", "the site's cloud ID, for an API token with scopes")
 	var projects wordList
-	fs.Var(&projects, "project", "a project whose tickets are taken: KEY=REPO, or KEY=REPO,REPO for several, or KEY/COMPONENT=REPO for a component's; once per line, in place of those saved")
+	fs.Var(&projects, "project", "a project whose tickets are taken: KEY=REPO, KEY=REPO,REPO for several, KEY/COMPONENT=REPO for a component's, or KEY= to stop taking it; once per line. A project named takes the place of the one saved; the rest are kept")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 1, err
 	}
@@ -53,7 +54,9 @@ func jiraCmd(args []string) (int, error) {
 		if !given["cloud-id"] {
 			form.CloudID = c.Jira.CloudID
 		}
-		if !given["project"] {
+		if given["project"] {
+			form.Projects = mergeProjects(c.Jira.Projects, projects)
+		} else {
 			form.Projects = projectLines(c.Jira.Projects)
 		}
 	}
@@ -69,4 +72,27 @@ func jiraCmd(args []string) (int, error) {
 	}
 	fmt.Println(said)
 	return 0, nil
+}
+
+// mergeProjects is the saved projects as the page's Projects field writes
+// them, with each project lines names in place of the saved one: lines
+// name a project by its key, and KEY= alone takes it out.
+func mergeProjects(saved map[string]tickets.Project, lines []string) string {
+	named := map[string]bool{}
+	var given []string
+	for _, line := range lines {
+		left, right, _ := strings.Cut(line, "=")
+		key, _, component := strings.Cut(strings.TrimSpace(left), "/")
+		named[strings.ToUpper(strings.TrimSpace(key))] = true
+		if component || strings.TrimSpace(right) != "" {
+			given = append(given, line)
+		}
+	}
+	kept := map[string]tickets.Project{}
+	for key, p := range saved {
+		if !named[strings.ToUpper(key)] {
+			kept[key] = p
+		}
+	}
+	return strings.TrimSpace(projectLines(kept) + "\n" + strings.Join(given, "\n"))
 }

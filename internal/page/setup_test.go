@@ -335,8 +335,9 @@ func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
 		t.Errorf("GET edit = %d:\n%s", edit.Code, edit.Body)
 	}
 	// An edit it takes leads back to setup; one it refuses comes back as typed.
-	if w := f.post(t, key+"setup/edit", url.Values{"kind": {"repo"}, "name": {"kodalitywasm"}, "content": {`{"name": "kodalitywasm"}`}}, nil); w.Code != http.StatusSeeOther || len(s.edits) != 1 {
-		t.Errorf("POST edit = %d, %q", w.Code, s.edits)
+	if w := f.post(t, key+"setup/edit", url.Values{"kind": {"repo"}, "name": {"kodalitywasm"}, "content": {"{\r\n  \"name\": \"kodalitywasm\"\r\n}\r\n"}}, nil); w.Code != http.StatusSeeOther ||
+		len(s.edits) != 1 || s.edits[0] != "repo kodalitywasm: {\n  \"name\": \"kodalitywasm\"\n}\n" {
+		t.Errorf("POST edit = %d, %q; want the browser's CRLF saved as LF", w.Code, s.edits)
 	}
 	s.err = errors.New("clone_url is required")
 	w := f.post(t, key+"setup/edit", url.Values{"kind": {"repo"}, "name": {"kodalitywasm"}, "content": {`{"typed": "<b>"}`}}, nil)

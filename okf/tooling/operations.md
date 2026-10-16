@@ -105,7 +105,9 @@ underscore and the enterprise's short code, as `octocat_acme` does.
    `pbpaste | agy-orchestrator jira set ...`; it is never a flag, which any
    user's `ps` would show. Each `--project` is a line as the page's Jira
    form takes it: `KEY=repo`, `KEY=repo,repo` for a project of several,
-   and `KEY/Component=repo`. A token with scopes needs `--cloud-id`.
+   and `KEY/Component=repo`. A project named takes the place of the one
+   saved, with the rest kept, and `KEY=` stops taking one. A token with
+   scopes needs `--cloud-id`.
    `jira test` tests the same, saving nothing, and a setting left out keeps
    the one saved.
 5. **`agy-rules --write`** adds to `permissions.allow` of

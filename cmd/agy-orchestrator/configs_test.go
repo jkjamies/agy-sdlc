@@ -238,13 +238,23 @@ func TestJiraSetAndTestOnTheCLI(t *testing.T) {
 	if b, err := os.ReadFile(tokenFile); err != nil || string(b) != "good-token\n" {
 		t.Fatalf("the token file = %q, %v", b, err)
 	}
-	// What isn't given keeps what is saved, the token too.
+	// What isn't given keeps what is saved, the token too, and a project
+	// named takes the place of the saved one, the rest kept.
 	token("")
 	if code, err := jiraCmd(append([]string{"set", "--project", "KW=other"}, cliFlags(e)...)); code != 0 || err != nil {
-		t.Fatalf("jira set of the projects alone = %d, %v", code, err)
+		t.Fatalf("jira set of one project = %d, %v", code, err)
 	}
-	if c, _ := loadConfig(e.orchPath); c.Jira.BaseURL != jira.URL || len(c.Jira.Projects) != 1 || c.Jira.Projects["KW"].Repos[0] != "other" {
-		t.Errorf("after jira set --project, jira = %+v", c.Jira)
+	if c, _ := loadConfig(e.orchPath); c.Jira.BaseURL != jira.URL || len(c.Jira.Projects) != 2 || c.Jira.Projects["KW"].Repos[0] != "other" ||
+		c.Jira.Projects["OT"].Components["Backend"] != "other" {
+		t.Errorf("after jira set --project KW=other, jira = %+v", c.Jira)
+	}
+	// KEY= stops taking a project.
+	token("")
+	if code, err := jiraCmd(append([]string{"set", "--project", "OT="}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("jira set --project OT= = %d, %v", code, err)
+	}
+	if c, _ := loadConfig(e.orchPath); len(c.Jira.Projects) != 1 || c.Jira.Projects["KW"].Repos[0] != "other" {
+		t.Errorf("after jira set --project OT=, jira = %+v", c.Jira.Projects)
 	}
 	// A change of nothing but the email keeps the projects and the token:
 	// the same email, here, so the saved token is still for it.

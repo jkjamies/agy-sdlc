@@ -21,7 +21,8 @@
     `edit` of any config through `$EDITOR`, `agy-rules --write`, which adds
     agy's rules to its settings, and `notify`; each has its match on the
     page, which gains the App's settings, an editor for every config and
-    agy's rules.
+    agy's rules. `jira set`'s `--project` lines take the place of the
+    projects they name, keeping the rest, and `KEY=` takes one out.
   - Each write is checked as what reads the file loads it, keeps the
     file's keys in their order and its plain lists on one line, and
     refuses what looks like a credential. Jira's site, email, cloud ID and
