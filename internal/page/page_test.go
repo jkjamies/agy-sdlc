@@ -75,7 +75,7 @@ func (f *fixture) post(t *testing.T, path string, form url.Values, headers map[s
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "http://"+testAddr+path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Header.Set("Origin", "http://"+testAddr)
+	r.Header.Set("Origin", originUnder(f.policy(t), "http://"+testAddr))
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	for k, v := range headers {
 		if v == "" {
@@ -87,6 +87,42 @@ func (f *fixture) post(t *testing.T, path string, form url.Values, headers map[s
 	w := httptest.NewRecorder()
 	f.page.ServeHTTP(w, r)
 	return w
+}
+
+// policy is the Referrer-Policy the page answers with, which a browser
+// applies to the page's own forms.
+func (f *fixture) policy(t *testing.T) string {
+	t.Helper()
+	return f.get(t, "/"+testKey+"/").Header().Get("Referrer-Policy")
+}
+
+// originUnder is the Origin a browser sends with a form's POST from a page
+// at origin to that same origin, under the page's Referrer-Policy, as the
+// Fetch standard has it: null under no-referrer, and origin itself under
+// every other policy, for a page served over plain http, as this one is.
+func originUnder(policy, origin string) string {
+	if policy == "no-referrer" {
+		return "null"
+	}
+	return origin
+}
+
+func TestEveryButtonsPostIsTakenAsThePagesOwn(t *testing.T) {
+	// Under no-referrer a browser sends a form's POST with Origin: null,
+	// even to the page itself, so the page took every button for another
+	// page's and refused it. post sends what a browser would, under the
+	// page's own policy.
+	f := newFixture()
+	f.withSetup(&setupFake{}, true)
+	policy := f.policy(t)
+	if got := originUnder(policy, "http://"+testAddr); got != "http://"+testAddr {
+		t.Fatalf("under the page's Referrer-Policy, %q, a browser posts its forms with Origin %q, which the page refuses", policy, got)
+	}
+	for _, path := range []string{"pause", "resume", "setup/login", "setup/jira", "setup/tickets", "setup/notify", "setup/doctor", "setup/restart"} {
+		if w := f.post(t, "/"+testKey+"/"+path, url.Values{"repo": {"kodalitywasm"}}, nil); w.Code == http.StatusForbidden {
+			t.Errorf("POST %s, as a browser sends it, = 403: %s", path, w.Body)
+		}
+	}
 }
 
 func TestOnlyThePagesOwnLinkOpensIt(t *testing.T) {
@@ -132,7 +168,7 @@ func TestEveryAnswerForbidsScriptsFramesAndReferrers(t *testing.T) {
 		if strings.Contains(csp, "script-src") || strings.Contains(csp, "unsafe-inline") {
 			t.Errorf("Content-Security-Policy = %q; it must let no script or inline style in", csp)
 		}
-		for h, want := range map[string]string{"Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"} {
+		for h, want := range map[string]string{"Referrer-Policy": "same-origin", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"} {
 			if got := w.Header().Get(h); got != want {
 				t.Errorf("%s = %q, want %q", h, got, want)
 			}
