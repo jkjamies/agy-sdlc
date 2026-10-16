@@ -2,6 +2,9 @@
 
 ## 2026-10-15
 
+* **Update**: `main`'s ruleset requires all four of CI's jobs, `lint`,
+  `test`, `race` and `build`, where it required `test` alone; the owner
+  set it ([CI](/tooling/ci-gates.md)).
 * **Creation**: [Lint rules](/tooling/lint-rules.md), with Google's Go Style
   Guide as the module's style ([Go conventions](/standards/go-conventions.md),
   [Architecture tests](/tooling/architecture-tests.md)).

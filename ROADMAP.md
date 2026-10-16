@@ -47,15 +47,13 @@ updates this file.
 | Setup from the CLI or the page | `repo add`, `repo set`, `repo issues`, `app set`, `jira set`, `edit`, `agy-rules --write` and `notify`, each matched on the page, every write checked as the orchestrator loads it | `79a613b` |
 | The page's buttons, again | The page's HTML set `no-referrer` in a `<meta>`, which a browser takes in the header's place; it is gone, and the tests read the policy a browser applies | `e3efba2` |
 | Sources on and off | GitHub's issues under each repo and Jira's tickets in Jira's panel, on and off apart; a source turned off takes no new tickets and serves those it took | `c63a022` |
+| Quality gates | CI's `lint`, `test`, `race` and `build` jobs, all required on `main`; the page's forms in Chrome; a coverage gate whose floors, per system, only rise; layering and lint rules; and tests where coverage was thin | `ef60ab6` |
 
 ## In review
 
-- **Quality gates,** the owner's ask: CI's `lint`, `test`, `race` and `build`
-  jobs; the page in Chrome; a coverage gate whose floors, per system, only
-  rise; layering and lint rules; and tests where coverage was thin: #37.
 - **Google's Go Style Guide,** the owner's ask: the guide as the module's
   style, 33 of its rules as lint tests that name its sections, and the code
-  changed to pass them.
+  changed to pass them: #38.
 
 ## Next
 
