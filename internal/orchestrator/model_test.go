@@ -66,6 +66,7 @@ func TestModelRulesReadAsLinesAndBack(t *testing.T) {
 		"repo:kw = argon",             // a repo's own model is its config's
 		" = argon",                    // matches nothing in particular
 		"high repo:../x = argon",      // no repo config's name
+		"high repo: = argon",          // a repo: naming none, which would match every repo
 	} {
 		if r, err := ParseModelRule(line); err == nil {
 			t.Errorf("ParseModelRule(%q) = %+v; want it refused", line, r)

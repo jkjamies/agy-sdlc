@@ -441,8 +441,10 @@ func TestSetupSetsHowModelsAreChosenAndListsAgys(t *testing.T) {
 	if body := f.get(t, key+"setup/models").Body.String(); !strings.Contains(body, "agy models: exit status 1") {
 		t.Errorf("the models page, with agy failing:\n%s", body)
 	}
-	if w := f.post(t, key+"setup/agent-model", url.Values{"rules": {"urgent = x"}}, nil); w.Code != http.StatusConflict {
-		t.Errorf("a refused save = %d", w.Code)
+	// A refusal keeps what was typed, to fix.
+	w = f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "rules": {"docs = flash\r\nurgent = x"}}, nil)
+	if body := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(body, `value="gemini-4-argon"`) || !strings.Contains(body, "docs = flash\nurgent = x</textarea>") {
+		t.Errorf("a refused save = %d:\n%s", w.Code, body)
 	}
 }
 

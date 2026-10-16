@@ -77,7 +77,7 @@ func ParseModelRule(line string) (ModelRule, error) {
 	for _, w := range strings.Fields(match) {
 		name, isRepo := strings.CutPrefix(w, "repo:")
 		switch {
-		case isRepo && r.Repo == "":
+		case isRepo && r.Repo == "" && name != "":
 			r.Repo = name
 		case slices.Contains(store.Kinds, w) && r.Kind == "":
 			r.Kind = w

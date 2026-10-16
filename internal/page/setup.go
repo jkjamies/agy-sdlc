@@ -293,7 +293,15 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 	case "coderabbit":
 		said, err = s.CodeRabbit(f.Get("repo"), f.Get("on") == "1")
 	case "agent-model":
-		said, err = s.AgentModel(AgentModelForm{Default: f.Get("default"), Rules: strings.ReplaceAll(f.Get("rules"), "\r\n", "\n")})
+		form := AgentModelForm{Default: f.Get("default"), Rules: strings.ReplaceAll(f.Get("rules"), "\r\n", "\n")}
+		if said, err = s.AgentModel(form); err != nil {
+			// A refusal keeps what was typed, to fix: one rule wrong
+			// shouldn't cost the rest.
+			st := s.State()
+			st.Agent.Default, st.Agent.Rules = form.Default, form.Rules
+			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true})
+			return
+		}
 	case "add":
 		p.longer(w)
 		said, err = s.Add(r.Context(), f.Get("repo"))
