@@ -113,6 +113,12 @@ type Change struct {
 	Protected func(paths []string) []string
 }
 
+// ErrBranchMoved is a fix round's push refused because the branch is no
+// longer where the fix was made: someone pushed to it, updated it or
+// deleted it while the round ran. Nothing landed, and the fix is for a head
+// the branch doesn't have, so the round is for planning again.
+var ErrBranchMoved = errors.New("the branch moved")
+
 // Pushed is the commit that landed.
 type Pushed struct {
 	SHA   string   `json:"sha"`
@@ -209,13 +215,23 @@ func Push(ctx context.Context, token string, author, committer Account, ch Chang
 		lease += ch.Parent
 	}
 	if _, err := g.run(ctx, nil, "push", "--quiet", lease, "origin", "HEAD:refs/heads/"+ch.Branch); err != nil {
-		if tip, ok := g.adoptable(ctx, ch.Branch); ok {
+		// Where the branch is now says why: an earlier attempt's push of
+		// this very commit, a branch someone else moved, or neither, as when
+		// the network or a rule refused it.
+		tip, terr := g.remoteTip(ctx, ch.Branch)
+		switch {
+		case terr != nil:
+			return Pushed{}, fmt.Errorf("push %s: %w", ch.Branch, err)
+		case tip != "" && g.adoptable(ctx, tip):
 			return Pushed{SHA: tip, Files: files, Adopted: true}, nil
+		case ch.NewBranch && tip != "":
+			return Pushed{}, fmt.Errorf("push %s (the branch already exists, at %s): %w", ch.Branch, short(tip), err)
+		case !ch.NewBranch && tip == "":
+			return Pushed{}, fmt.Errorf("%w: %s is gone, and the fix was made on %s", ErrBranchMoved, ch.Branch, short(ch.Parent))
+		case !ch.NewBranch && tip != ch.Parent:
+			return Pushed{}, fmt.Errorf("%w: %s is at %s, and the fix was made on %s", ErrBranchMoved, ch.Branch, short(tip), short(ch.Parent))
 		}
-		if ch.NewBranch {
-			return Pushed{}, fmt.Errorf("push %s (does the branch already exist?): %w", ch.Branch, err)
-		}
-		return Pushed{}, fmt.Errorf("push %s (has it moved past %s?): %w", ch.Branch, short(ch.Parent), err)
+		return Pushed{}, fmt.Errorf("push %s: %w", ch.Branch, err)
 	}
 	return Pushed{SHA: strings.TrimSpace(string(sha)), Files: files}, nil
 }
@@ -518,27 +534,30 @@ func (g gitRunner) run(ctx context.Context, extraEnv []string, args ...string) (
 	return stdout.Bytes(), nil
 }
 
-// adoptable reports whether the branch on the remote already holds this
-// very change: the same tree, parent, author and message as the commit just
-// made, from an earlier attempt that stopped before it could record the push.
-func (g gitRunner) adoptable(ctx context.Context, branch string) (string, bool) {
+// remoteTip is the commit the branch is at on the remote, or "" where the
+// remote has no such branch.
+func (g gitRunner) remoteTip(ctx context.Context, branch string) (string, error) {
 	out, err := g.run(ctx, nil, "ls-remote", "origin", "refs/heads/"+branch)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	tip, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
-	if !shaPattern.MatchString(tip) {
-		return "", false
+	if tip != "" && !shaPattern.MatchString(tip) {
+		return "", fmt.Errorf("the remote names %s's tip %q, which isn't a commit SHA", branch, tip)
 	}
+	return tip, nil
+}
+
+// adoptable reports whether tip, the branch's commit on the remote, is this
+// very change: the same tree, parent, author and message as the commit just
+// made, from an earlier attempt that stopped before it could record the push.
+func (g gitRunner) adoptable(ctx context.Context, tip string) bool {
 	if _, err := g.run(ctx, nil, "fetch", "--quiet", "--depth", "1", "origin", tip); err != nil {
-		return "", false
+		return false
 	}
 	theirs, err1 := g.identity(ctx, tip)
 	ours, err2 := g.identity(ctx, "HEAD")
-	if err1 != nil || err2 != nil || theirs != ours {
-		return "", false
-	}
-	return tip, true
+	return err1 == nil && err2 == nil && theirs == ours
 }
 
 // identity is a commit without its timestamps: tree, parents, author and
