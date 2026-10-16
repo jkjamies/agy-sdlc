@@ -35,10 +35,11 @@ the [queue](/modules/queue.md), and hands each action to `serve`.
   Runs table gives each counted run: when it finished, the model it ran on,
   by agy's label with its ID beside it and why it got that model, its
   rounds, its input and output, with how much of the output was thinking,
-  its cache reads, its reviews and its outcome. Until its pull request
-  merges or closes, a record also takes a model for its runs: **Use it from
-  the next run** picks one, as `model pick` does, and **Let the rules
-  choose** undoes the pick ([orchestrate](/workflows/orchestrate.md)).
+  its cache reads, its reviews and its outcome. A record that isn't merged
+  or closed, declined ones and those with no pull request among them, also
+  takes a model for its runs: **Use it from the next run** picks one, as
+  `model pick` does, and **Let the rules choose** undoes the pick
+  ([orchestrate](/workflows/orchestrate.md)).
 
 The page refreshes itself every 30 seconds, with no script. An action leads
 back to the page with what came of it, so reloading shows the page rather
