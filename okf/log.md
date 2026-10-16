@@ -22,6 +22,29 @@
     as a flag ([task](/modules/task.md)).
   - Triage's kinds and risks move to the store, which the rules match on
     without linking the model libraries ([triage](/modules/triage.md)).
+* **Update**: three follow-ups to unreviewed changes, which the owner found
+  ([publish](/workflows/publish.md), [orchestrate](/workflows/orchestrate.md)).
+  - An unreviewed change's new pull request is linked on its ticket at
+    once, as any new one is, where it waited a pass.
+  - An unreviewed result that names no patch is refused, before anything
+    is recorded, held or posted for it. The worker never writes one, but
+    the result is only a claim, and such a fix would have answered threads
+    as fixed with nothing pushed.
+  - `repo set` and `repo add` take `--coderabbit=BOOL`, beside
+    `repo coderabbit NAME on|off`, all writing the setting one way
+    ([repoconfig](/modules/repoconfig.md)).
+* **Update**: a fix round whose branch moved while it ran is planned again
+  on the new head, where its push used to be retried as if GitHub were
+  down, 10 times, before the pull request went to the owner with the round
+  lost ([orchestrate](/workflows/orchestrate.md)).
+  - `Push` says why a push failed, from where the branch is now: the
+    branch moved or is gone, wrapping `ErrBranchMoved`; a new branch that
+    exists already; or the push's own error, with the branch where the fix
+    was made, as when the network or a rule refused it
+    ([publish package](/modules/publish.md)).
+  - A moved branch isn't counted as a failure, and the pull request is
+    read again. A deleted branch has closed it, and the record closes with
+    it. The ticket's spend cap still bounds the runs.
 
 * **Update**: a change that passes its checks no longer needs a CodeRabbit
   review to go up, at the owner's word ([run](/workflows/run.md),

@@ -142,7 +142,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | a repo's base branch, clone URL, setup, checks, reviewers, sandbox or model | `repo set NAME --base main --check "test=npm test"` | Repos, **Edit its config** |
 | a new repo | `repo add OWNER/REPO` | **The repositories the App is installed on**, **Add it** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
-| the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off` | Repos, **Turn CodeRabbit off** |
+| the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` or `repo add` | Repos, **Turn CodeRabbit off** |
 | how each ticket's model is chosen: the default and the rules | `model set --default M --rule "feature high = M"` | Agent models, **Save** |
 | one ticket's model | `model pick ID M`, or `auto` | the record's page, **Use it from the next run** |
 | Jira | `jira set` | Jira, **Test and save** |
@@ -481,8 +481,8 @@ macOS user.
 | Command | What it does |
 |---|---|
 | `init [--client-id ID --owner LOGIN] [--work DIR]` | makes the folders and the first configs, keeping what is there, and prints agy's rules |
-| `repo add OWNER/REPO [--name NAME] [--preset auto\|node\|go\|gradle\|swift\|none] [--check NAME=COMMAND]... [--issues]` | writes a repo config for a repository the App is installed on, from what GitHub says of it |
-| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=BOOL] [--model M]` | changes a repo config's settings; each list given takes the place of the one there |
+| `repo add OWNER/REPO [--name NAME] [--preset auto\|node\|go\|gradle\|swift\|none] [--check NAME=COMMAND]... [--issues] [--coderabbit=BOOL]` | writes a repo config for a repository the App is installed on, from what GitHub says of it |
+| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=BOOL] [--coderabbit=BOOL] [--model M]` | changes a repo config's settings; each list given takes the place of the one there |
 | `repo issues NAME on\|off` | takes a repo config's GitHub issues as tickets, or stops, keeping it, off, so the issues it took go on |
 | `repo coderabbit NAME on\|off` | turns the CodeRabbit CLI review of a repo's changes on, or off, when those that pass their checks go up as drafts for you; it holds from the next run ([repoconfig](/modules/repoconfig.md)) |
 | `app set [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner]` | changes the App config, or writes the first |

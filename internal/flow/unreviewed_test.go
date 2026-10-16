@@ -139,6 +139,45 @@ func TestAnUnreviewedFixGoesToTheOwnerAndKeepsTheDraft(t *testing.T) {
 	}
 }
 
+func TestAnUnreviewedFixWithNoPatchIsRefused(t *testing.T) {
+	// The worker never writes one, but its result is only a claim: an
+	// unreviewed fix that names no patch would answer threads as fixed,
+	// with nothing pushed.
+	f := &fakeGitHub{t: t}
+	ac, cfg, dirs := appOn(t, f)
+	pr, d := decision()
+	tk := resolveTask(ac, cfg, pr, d)
+	tk.Issued = issued
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.Unreviewed, BaseSHA: sha,
+		Reason:  "every check passed; the repo config turns the CodeRabbit review off",
+		Threads: []task.ThreadOutcome{{ID: "T1", CommentID: 41, Verdict: task.VerdictFixed, Note: "renamed"}}})
+	if _, err := Publish(context.Background(), ac, tk, cfg, dirs); err == nil || !strings.Contains(err.Error(), "names no patch") {
+		t.Fatalf("Publish() = %v; an unreviewed result needs its patch", err)
+	}
+	if w := f.writes(); len(w) != 0 {
+		t.Fatalf("writes = %v; nothing reaches GitHub", w)
+	}
+	// Nor is the pull request held for a change that never went up.
+	if held, err := dirs.held("kw", 7); err != nil || held {
+		t.Fatalf("held = %v, %v; a refused result holds nothing", held, err)
+	}
+}
+
+func TestAReadyChangeWithNoPatchIsRefused(t *testing.T) {
+	// The same claim from a ready result: there is nothing to push, so
+	// nothing is pushed, opened or posted.
+	f := &fakeGitHub{t: t}
+	ac, cfg, dirs := appOn(t, f)
+	tk := task.Task{ID: "KW-1", Kind: task.KindNew, Repo: "kw", BaseRef: "main", Ticket: task.Ticket{Source: "jira", Key: "KW-1", Title: "Greet"}, Issued: issued}
+	writeResult(t, dirs.out(tk.ID), task.Result{TaskID: tk.ID, Outcome: task.ReadyForPR, AgentSummary: "greeted", BaseSHA: sha})
+	if _, err := Publish(context.Background(), ac, tk, cfg, dirs); err == nil || !strings.Contains(err.Error(), "names no patch") {
+		t.Fatalf("Publish() = %v; a change needs its patch", err)
+	}
+	if w := f.writes(); len(w) != 0 {
+		t.Fatalf("writes = %v; nothing reaches GitHub", w)
+	}
+}
+
 func TestTheOrchestratorsHandoffKeepsAHeldDraft(t *testing.T) {
 	f := &fakeGitHub{t: t, pr: draftOnGitHub()}
 	ac, cfg, dirs := appOn(t, f)

@@ -637,6 +637,19 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			// over beside it.
 			rec.PR, rec.PRURL = p.PR, p.URL
 		}
+		if err != nil && rec.Task.Kind == task.KindResolve && errors.Is(err, publish.ErrBranchMoved) {
+			// Someone pushed to the branch, updated it or deleted it while
+			// the round ran, so its fix was made on a head the branch no
+			// longer has. Nothing went up, and a retry would be refused the
+			// same way. So the pull request is read again: a round is
+			// planned on the head it has now, or, with its branch deleted,
+			// GitHub has closed it and so is the record. It isn't counted as
+			// a failure, since nothing failed; the ticket's spend cap still
+			// bounds the runs.
+			rec.Failures = 0
+			rec.Move(store.Published, "the branch changed while the fix round ran, so nothing was pushed, and the pull request is read again: "+err.Error(), now)
+			return nil
+		}
 		if err != nil {
 			return o.stepFailed(rec, "publishing", publishFailures, err)
 		}
@@ -647,7 +660,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 				why = "handed to the owner on the pull request, which no CodeRabbit review covers: " + p.Unreviewed
 			}
 			rec.Move(store.Waiting, why, now)
-			return nil
+			// An unreviewed change's pull request is new, so it is linked at
+			// once, as any is; a fix round's was linked when it opened.
+			return o.link(ctx, rec, sources)
 		}
 		why := fmt.Sprintf("pushed %s", p.Commit)
 		if p.Commit == "" {

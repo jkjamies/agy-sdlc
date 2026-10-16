@@ -39,7 +39,9 @@ rewritten the output after `run` ended.
 5. **Builds the pull request's title and body** for a new task, and scans them
    for credentials on every attempt.
 6. **Pushes, unless an earlier attempt already did, or a fix round answered
-   its threads without a change:**
+   its threads without a change.** An unreviewed change always brings
+   one, so a result that says unreviewed but names no patch is refused
+   first, before anything is recorded, held or posted for it:
    - **The patch** is read from the output directory by its base name only.
    - **The parent:**
      - A resolve task's change must have been made on the pull request's head.
@@ -60,7 +62,10 @@ rewritten the output after `run` ended.
      - a fresh clone of the parent, with the patch applied
      - protected paths re-checked, and symlinks and submodules refused
      - every changed file scanned for credentials
-     - one commit, pushed with a lease that refuses to overwrite anything
+     - one commit, pushed with a lease that refuses to overwrite anything.
+       A fix round's push that a moved branch refuses says so, and the
+       pull request is read again, so the round is planned again on its
+       head as it is now
    - **The record:** the push is recorded at once.
 7. **A new task: opens the pull request as a draft,** with the ticket key
    first in the title, so Jira's GitHub integration links it. If an open pull
