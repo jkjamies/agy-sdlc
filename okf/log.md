@@ -2,6 +2,21 @@
 
 ## 2026-10-15
 
+* **Correction**: [page](/modules/page.md) and
+  [Security](/standards/security.md) said every answer sends no referrer.
+  Under `Referrer-Policy: no-referrer` a browser sends a form's POST with
+  `Origin: null`, even to the page itself, so the page took every button for
+  another page's and refused it with "an action must come from the page
+  itself": approve, retry, pause and resume, and on setup the login, Jira's
+  Test and Save, the test notification, the issues, the checks and restart.
+  The page now sends a referrer to its own origin alone, `same-origin`,
+  which keeps the key from every other origin as before. Its tests post with
+  the `Origin` a browser sends under the page's own policy. Checked in
+  headless Chrome 155: `Origin: null` and a refusal before; the page's own
+  origin and the action done after, with no `Referer` to another origin.
+  *Why:* the owner's test notification and Jira Test on their work Mac both
+  led to that refusal. The entry below took the first for a notification
+  that didn't go.
 * **Update**: a GitHub login can be a managed user's, which ends in an
   underscore and the enterprise's short code, as `octocat_acme` does.
   `init --owner`, the App config's `owner` and a repo config's `reviewers`

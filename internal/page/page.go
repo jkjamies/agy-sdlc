@@ -15,7 +15,10 @@
 //   - an action is a POST from the page itself, by its Origin and
 //     Sec-Fetch-Site where the browser sends them;
 //   - every response forbids scripts, frames and other origins' styles, and
-//     sends no referrer, so the key never leaves in a Referer header.
+//     sends a referrer to the page's own origin alone, so the key never
+//     leaves in a Referer header. No referrer at all would cost the
+//     actions: under it a browser sends a form's POST with Origin: null,
+//     even to the page itself.
 //
 // Everything a ticket, a model or the agent wrote is data: html/template
 // escapes it, format characters that could reorder it on screen are
@@ -119,7 +122,7 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src "+styleHash+"; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
 	if r.Host != p.Addr {
 		http.Error(w, "this page answers to its own address only", http.StatusForbidden)

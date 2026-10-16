@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:18:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T00:03:00Z }
 ---
 
 # page
@@ -159,8 +159,11 @@ nothing of its own but a GitHub login under way.
   one a record can have.
 - **Every answer** forbids scripts, frames, plugins and other origins
   (`Content-Security-Policy: default-src 'none'`, with the page's one style
-  let in by its hash), sends no referrer, so the key never leaves in a
-  `Referer`, and is never cached.
+  let in by its hash), sends a referrer to its own origin alone
+  (`Referrer-Policy: same-origin`), so the key never leaves in a `Referer`,
+  and is never cached. No referrer at all would refuse every action: under
+  `no-referrer` a browser sends a form's POST with `Origin: null`, even to
+  the page itself.
 - **The link never goes on a command line,** where every user's `ps` would
   show it: `agy-orchestrator page` and `start` hand it to `osascript` on its
   standard input ([launchd](/modules/launchd.md)).
