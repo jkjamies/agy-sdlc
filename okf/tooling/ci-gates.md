@@ -51,8 +51,14 @@ floors are per system, since some code runs only on its own, launchd,
 Seatbelt and notifications on a Mac: CI holds Linux's, and a Mac's hold
 there. They only rise: `go run ./tools/covercheck -update` raises each to
 what the profile measures, rounded down to a tenth, gives a new package its
-own and drops one gone, and never lowers one. Two runs measured the same,
-so the gate isn't flaky.
+own and drops one gone, and never lowers one.
+
+**Coverage mustn't hang on scheduling,** or the gate is flaky. A branch
+that only a race reaches gets a test that makes the race certain: on
+Linux, the queue's claimers once lost their race on some runs and not
+others, and so its coverage moved, until a test set sixteen of them off at
+once, twenty rounds over, so they lose it every time. Runs on a Mac, and
+then in CI, measure the same.
 
 ## How it is locked down
 
