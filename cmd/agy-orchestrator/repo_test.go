@@ -217,6 +217,34 @@ func TestRepoIssuesTakesAndStops(t *testing.T) {
 	}
 }
 
+func TestRepoSetAndAddTakeCodeRabbitToo(t *testing.T) {
+	e, _ := setupEnv(t, "")
+	path := filepath.Join(e.configDir, "other.json")
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit=false"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit=false = %d, %v", code, err)
+	}
+	if cfg, err := repoconfig.Load(e.configDir, "other"); err != nil || !cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
+		t.Fatalf("after --coderabbit=false: %+v, %v", cfg, err)
+	}
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit=true"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit=true = %d, %v", code, err)
+	}
+	// The same one form as repo coderabbit writes: on leaves the field out.
+	if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), "coderabbit") {
+		t.Fatalf("after --coderabbit=true: %s, %v", b, err)
+	}
+
+	srv := fakeRepos(t, map[string][]string{"jkjamies/Quiet": {"go.mod"}}, nil)
+	e, _ = setupEnv(t, srv.URL)
+	saveLogin(t, e, "jkjamies")
+	if code, err := repoCmd(append([]string{"add", "jkjamies/Quiet", "--coderabbit=false"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo add --coderabbit=false = %d, %v", code, err)
+	}
+	if cfg, err := repoconfig.Load(e.configDir, "quiet"); err != nil || !cfg.CodeRabbitOff {
+		t.Fatalf("the added config: %+v, %v; it starts with CodeRabbit off", cfg, err)
+	}
+}
+
 func TestRepoCodeRabbitTurnsTheReviewOffAndOn(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	path := filepath.Join(e.configDir, "other.json")

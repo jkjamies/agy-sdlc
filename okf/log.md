@@ -2,6 +2,17 @@
 
 ## 2026-10-16
 
+* **Update**: three follow-ups to unreviewed changes, which the owner found
+  ([publish](/workflows/publish.md), [orchestrate](/workflows/orchestrate.md)).
+  - An unreviewed change's new pull request is linked on its ticket at
+    once, as any new one is, where it waited a pass.
+  - An unreviewed fix whose result names no patch is refused. The worker
+    never writes one, but the result is only a claim, and such a fix
+    would have answered threads as fixed with nothing pushed.
+  - `repo set` and `repo add` take `--coderabbit=BOOL`, beside
+    `repo coderabbit NAME on|off`, all writing the setting one way
+    ([repoconfig](/modules/repoconfig.md)).
+
 * **Update**: a change that passes its checks no longer needs a CodeRabbit
   review to go up, at the owner's word ([run](/workflows/run.md),
   [publish](/workflows/publish.md)).

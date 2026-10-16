@@ -185,8 +185,10 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		return p, err
 	}
 	// A fix round can answer its threads without a change, when each was
-	// mistaken or needs a person. Then there is nothing to push.
-	answerOnly := t.Kind == task.KindResolve && res.Patch == ""
+	// mistaken or needs a person. Then there is nothing to push. An
+	// unreviewed one always has a change: one that names no patch is
+	// refused with the rest that do.
+	answerOnly := t.Kind == task.KindResolve && !unreviewed && res.Patch == ""
 	if unreviewed && t.Kind == task.KindResolve {
 		// Recorded before the fix goes up: from then on, the pull request
 		// holds a change no review covers.

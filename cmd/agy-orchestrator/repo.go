@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	repoUsage           = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues] | repo set NAME [flags] | repo issues NAME on|off | repo coderabbit NAME on|off"
-	repoSetUsage        = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=true|false] [--model MODEL]"
-	repoAddUsage        = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues]"
+	repoUsage           = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues] [--coderabbit=true|false] | repo set NAME [flags] | repo issues NAME on|off | repo coderabbit NAME on|off"
+	repoSetUsage        = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=true|false] [--coderabbit=true|false] [--model MODEL]"
+	repoAddUsage        = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues] [--coderabbit=true|false]"
 	repoIssuesUsage     = "usage: agy-orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage = "usage: agy-orchestrator repo coderabbit NAME on|off"
 )
@@ -81,6 +81,7 @@ func repoAddCmd(args []string) (int, error) {
 	var checks checkList
 	fs.Var(&checks, "check", "a check, as NAME=COMMAND with the command's words split at spaces, in place of the preset's; once per check")
 	issues := fs.Bool("issues", false, "take its GitHub issues as tickets too")
+	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
 	if err := fs.Parse(rest); err != nil {
 		return 1, err
 	}
@@ -105,6 +106,13 @@ func repoAddCmd(args []string) (int, error) {
 		said, err := e.takeIssues(added.Name, true)
 		if err != nil {
 			return 1, fmt.Errorf("the config is written, but its issues aren't tickets: %w", err)
+		}
+		fmt.Println(said)
+	}
+	if !*coderabbit {
+		said, err := e.useCodeRabbit(added.Name, false)
+		if err != nil {
+			return 1, fmt.Errorf("the config is written, but CodeRabbit is still on for it: %w", err)
 		}
 		fmt.Println(said)
 	}
@@ -154,6 +162,7 @@ func repoSetCmd(args []string) (int, error) {
 	var reviewers wordList
 	fs.Var(&reviewers, "reviewer", "a login, or org/team, asked to review its pull requests; once per reviewer, in place of those there")
 	sandbox := fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets")
+	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
 	model := fs.String("model", "", "the agy model for it")
 	if err := fs.Parse(rest); err != nil {
 		return 1, err
@@ -190,6 +199,8 @@ func repoSetCmd(args []string) (int, error) {
 				set("reviewers", reviewers)
 			case "sandbox-checks":
 				set("sandbox_checks", *sandbox)
+			case "coderabbit":
+				codeRabbitOn(o, *coderabbit)
 			case "model":
 				set("model", *model)
 			default:
@@ -256,11 +267,8 @@ func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
 		if !exists {
 			return fmt.Errorf("there is no repo config %s: agy-orchestrator repo add OWNER/REPO writes a first one", f.Name)
 		}
-		if on {
-			o.Delete("coderabbit_off")
-			return nil
-		}
-		return o.Set("coderabbit_off", true)
+		codeRabbitOn(o, on)
+		return nil
 	})
 	if err != nil {
 		return "", err
@@ -269,6 +277,17 @@ func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
 		return repo + "'s changes get the CodeRabbit CLI review from the next run: a clean one readies them for review.", nil
 	}
 	return repo + "'s changes skip the CodeRabbit CLI review from the next run: those that pass their checks go up as drafts for you.", nil
+}
+
+// codeRabbitOn writes a repo config's CodeRabbit setting into o, for every
+// command and the page alike: on is the config without the field, its one
+// form.
+func codeRabbitOn(o *object, on bool) {
+	if on {
+		o.Delete("coderabbit_off")
+		return
+	}
+	_ = o.Set("coderabbit_off", true)
 }
 
 // repoChoice is what the owner chose for a new repo config, over what its

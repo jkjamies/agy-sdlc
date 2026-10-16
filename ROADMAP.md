@@ -54,7 +54,9 @@ updates this file.
 
 ## In review
 
-Nothing yet: the next step opens here.
+- **Follow-ups to a missing review,** the owner's finds: an unreviewed
+  draft's ticket is linked at once, an unreviewed fix that names no patch
+  is refused, and `repo set` and `repo add` take `--coderabbit`: #43.
 
 ## Next
 

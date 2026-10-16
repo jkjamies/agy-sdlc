@@ -1398,6 +1398,10 @@ func TestAnUnreviewedChangeIsPublishedForTheOwner(t *testing.T) {
 	if r.PR != 7 || len(e.gh.published) != 1 || r.Reason != "handed to the owner on the pull request, which no CodeRabbit review covers: "+why {
 		t.Fatalf("record = %+v", r)
 	}
+	// Linked on the ticket at once, as any new pull request is.
+	if !r.Linked || len(e.src.links) != 1 {
+		t.Fatalf("linked %v, links %v; the ticket hears of its pull request as it opens", r.Linked, e.src.links)
+	}
 	if h := r.History; len(h) < 2 || h[len(h)-2].To != store.Verified || !strings.Contains(h[len(h)-2].Why, why) {
 		t.Fatalf("history = %+v", h)
 	}
