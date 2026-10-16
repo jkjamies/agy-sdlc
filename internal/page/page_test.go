@@ -89,11 +89,20 @@ func (f *fixture) post(t *testing.T, path string, form url.Values, headers map[s
 	return w
 }
 
-// policy is the Referrer-Policy the page answers with, which a browser
-// applies to the page's own forms.
+// metaReferrer is a referrer policy set in a page's HTML.
+var metaReferrer = regexp.MustCompile(`(?i)<meta\s+name="referrer"\s+content="([^"]*)"`)
+
+// policy is the referrer policy a browser applies to the page's own forms:
+// the Referrer-Policy the page answers with, unless its HTML sets one in a
+// <meta name="referrer">, which a browser takes in the header's place.
 func (f *fixture) policy(t *testing.T) string {
 	t.Helper()
-	return f.get(t, "/"+testKey+"/").Header().Get("Referrer-Policy")
+	w := f.get(t, "/"+testKey+"/")
+	policy := w.Header().Get("Referrer-Policy")
+	for _, m := range metaReferrer.FindAllStringSubmatch(w.Body.String(), -1) {
+		policy = m[1]
+	}
+	return policy
 }
 
 // originUnder is the Origin a browser sends with a form's POST from a page

@@ -2,6 +2,21 @@
 
 ## 2026-10-15
 
+* **Correction**: the entry below on the page's buttons said the page sent
+  a referrer to its own origin, checked in Chrome. Its HTML still set
+  `no-referrer` in a `<meta name="referrer">`, which a browser takes in the
+  header's place, so every action was still refused with "an action must
+  come from the page itself". The Chrome check had posted from a page of
+  its own that copied the header, not from the page's HTML, and the tests
+  read the header alone. The `<meta>` is gone, so the header is the one
+  source ([page](/modules/page.md)). The tests read the policy a browser
+  applies, the header's or a `<meta>`'s, and no page may set one of its
+  own. Checked in headless Chrome 155 on the page itself: each of its
+  forms, from the setup actions and pause to the editor, posted with the
+  page's origin and was done; with the `<meta>` back, each posted
+  `Origin: null` and was refused. *Why:* the owner, whose buttons still
+  failed on the new build, asked whether `ServeHTTP` had changed without
+  `page.html`.
 * **Update**: setup is whole from the CLI alone, and from the page alone,
   through the same code, with no JSON to write by hand
   ([Running it](/tooling/operations.md), [page](/modules/page.md),

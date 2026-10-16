@@ -44,15 +44,14 @@ updates this file.
 | Setup fixes | A kept Jira token shows as saved, and a setup action that fails says why on setup itself | `f841e13` |
 | Managed users' logins | `init --owner`, the App config's `owner` and a repo config's `reviewers` take an enterprise's managed users' logins, such as `octocat_acme` | `af44a3e` |
 | The page's buttons | Every action on the page was refused, since under `no-referrer` a browser posts with `Origin: null`; the page now sends a referrer to its own origin alone | `b0ee6ac` |
+| Setup from the CLI or the page | `repo add`, `repo set`, `repo issues`, `app set`, `jira set`, `edit`, `agy-rules --write` and `notify`, each matched on the page, every write checked as the orchestrator loads it | `79a613b` |
 
 ## In review
 
-- **Setup from the CLI or the page alone,** the owner's ask, with no JSON
-  written by hand: `init` writes the orchestrator config from the start;
-  `repo add`, `repo set`, `repo issues`, `app set`, `jira set`, `edit`,
-  `agy-rules --write` and `notify` on the CLI, each matched on the page;
-  every write checked as the orchestrator loads it. A test sets up a Jira
-  machine through each and finds the same files: #34.
+- **The page's buttons, again:** its HTML still set `no-referrer` in a
+  `<meta>`, which a browser takes in the header's place, so every action
+  was still refused. The `<meta>` is gone, and the tests read the policy a
+  browser applies: #35.
 
 ## Next
 

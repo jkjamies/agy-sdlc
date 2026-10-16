@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T01:46:00Z }
 ---
 
 # page
@@ -168,7 +168,8 @@ own but a GitHub login under way.
   (`Referrer-Policy: same-origin`), so the key never leaves in a `Referer`,
   and is never cached. No referrer at all would refuse every action: under
   `no-referrer` a browser sends a form's POST with `Origin: null`, even to
-  the page itself.
+  the page itself. The header alone sets it, and no page's HTML has a
+  `<meta name="referrer">`, which a browser takes in the header's place.
 - **The link never goes on a command line,** where every user's `ps` would
   show it: `agy-orchestrator page` and `start` hand it to `osascript` on its
   standard input ([launchd](/modules/launchd.md)).
