@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/agy
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T02:12:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
 ---
 
 # agy
@@ -32,6 +32,22 @@ an `agy` that won't start is an error.
 `agy`, records the arguments, environment and directory it was started
 with, and answers as each test tells it.
 
+## Which model a run uses
+
+A turn's JSON names no model, so `Resolve` asks:
+
+```sh
+agy -p /model --output-format json [--model <model>]
+```
+
+agy answers its own `/model` command in print mode without starting a turn,
+so it spends no quota, and says what the name resolves to: `id`, `label` and
+`effort` under `command.data`, as `gemini-3.8-flash` resolves to
+`gemini-3.8-flash-high`, "Gemini 3.8 Flash (High)", `high`. Without
+`--model` it names agy's own default. It runs in the scrubbed environment,
+within 30 seconds, and an answer that isn't `SUCCESS`, or names no model,
+is an error.
+
 ## When a run can be trusted
 
 `Run.Problem()` returns why it can't, or nothing, in this order:
@@ -43,8 +59,10 @@ with, and answers as each test tells it.
 4. there's no structured output;
 5. the report's `outcome` isn't `done` or `blocked`;
 6. there's no `usage` block, without which the task's token budget couldn't
-   be kept. Its `total_tokens` is input plus output; cache reads, reported
-   apart, can be many times that and aren't in it.
+   be kept. It gives `input_tokens`, `output_tokens`, `thinking_tokens`,
+   `cache_read_tokens` and `total_tokens`. The total is input plus output,
+   and thinking is counted in output: the runs on record add up so. Cache
+   reads can be many times the total and aren't in it.
 
 *Why so many checks:* headless `agy` soft-denies a tool it lacks permission
 for. The run exits `0`, stderr says the tool was auto-denied, and a denied

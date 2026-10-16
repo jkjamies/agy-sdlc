@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:21:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
 ---
 
 # run package
@@ -32,12 +32,13 @@ end. This concept covers its API and the choices inside it.
   yet is judged by its nearest ancestor that does. The orchestrator uses
   them to keep what it trusts out of the work root
   ([Security](/standards/security.md)).
-- `Layout.For(id)` gives a task's checkout,
-  git directory and output directory, with lowercased names. Once a run's
+- `Layout.For(id)` gives a task's checkout, its own state directory, and the
+  git and output directories in it, with lowercased names. Once a run's
   result is written, its checkout and git directory are removed, unless
   `Layout.KeepCheckout` says to leave them.
-- `Deps` are the effects: the agent, the reviewer, clone, exec, the clock,
-  and the sleep that waits out a review the CLI refused for its rate limit.
+- `Deps` are the effects: the agent, which runs a turn and says which model
+  it runs on, the reviewer, clone, exec, the clock, and the sleep that waits
+  out a review the CLI refused for its rate limit.
   `DefaultDeps` wires the real ones, and tests replace them all. `Sandbox`,
   when the worker has one, wraps each setup command and check for a repo
   that sets `sandbox_checks` ([seatbelt](/modules/seatbelt.md)). The run
@@ -74,6 +75,13 @@ end. This concept covers its API and the choices inside it.
 
 ## Inside the loop
 
+- **The model.** Before the first round the run asks the agent which model
+  its rounds run on, through [agy](/modules/agy.md)'s `Resolve`, and the
+  result names it. It asks in the task's own state directory, not the
+  checkout, so nothing the repository holds is read for it. An answer that
+  doesn't come stops nothing: the result names no model, and `model.log`
+  says why. Each round's tokens are kept by kind too, as agy reported them,
+  while its budget counts input and output.
 - **Fingerprints.** A sha256 of every file under each protected path, taken
   straight off disk after setup and compared after every step. `**/name`
   patterns are left to the git-based check.

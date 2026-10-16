@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
@@ -339,6 +340,9 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 //   - A claim is cut to what a run can spend: its token budget and a round
 //     past it, which twice the budget covers, and its reviews. So a forged
 //     one can't wrap the sums or stop a ticket in one go.
+//
+// The record keeps the run too, for the page: its model, and its tokens by
+// kind, cut alike.
 func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
 	if o.Results == nil {
 		return
@@ -351,6 +355,38 @@ func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
 	b := rec.Task.Budget
 	rec.Tokens += min(max(res.TotalTokens, 0), 2*b.Tokens())
 	rec.Reviews += min(max(res.ReviewsUsed, 0), b.Reviews())
+	rec.AddRun(runOf(res, b))
+}
+
+// runOf is what a record keeps of a result. Each kind of token is cut to
+// what a run can spend, as count cuts its total, and cache reads, which
+// come to many times the rest, to a hundred times that; the model's names
+// are cut to a line.
+func runOf(res task.Result, b task.Budget) store.Run {
+	spend := 2 * b.Tokens()
+	var u task.Usage
+	rounds := res.Rounds[:min(len(res.Rounds), b.FixRounds()+1)]
+	for _, r := range rounds {
+		u.Input += min(max(r.Usage.Input, 0), spend)
+		u.Output += min(max(r.Usage.Output, 0), spend)
+		u.Thinking += min(max(r.Usage.Thinking, 0), spend)
+		u.CacheRead += min(max(r.Usage.CacheRead, 0), 100*spend)
+	}
+	u.Input, u.Output, u.Thinking, u.CacheRead = min(u.Input, spend), min(u.Output, spend), min(u.Thinking, spend), min(u.CacheRead, 100*spend)
+	run := store.Run{TaskID: res.TaskID, FinishedAt: res.FinishedAt, Outcome: cut(string(res.Outcome), 40), Rounds: len(rounds),
+		Usage: u, Reviews: min(max(res.ReviewsUsed, 0), b.Reviews())}
+	if m := res.Model; m != nil {
+		run.Model = task.Model{ID: cut(m.ID, 100), Label: cut(m.Label, 100), Effort: cut(m.Effort, 40)}
+	}
+	return run
+}
+
+// cut is s cut to n characters.
+func cut(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
 }
 
 // overSpent says why a record's ticket may not start another run, or "".

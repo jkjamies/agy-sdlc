@@ -43,11 +43,23 @@ type Envelope struct {
 }
 
 // Usage is what a run used, as agy reports it. TotalTokens is input plus
-// output; cache reads, which can be many times that, are reported apart and
-// not in it.
+// output, and thinking is counted in output: a run's reports so far add up
+// so. Cache reads, which can be many times the total, are reported apart
+// and not in it.
 type Usage struct {
-	TotalTokens     int64 `json:"total_tokens"`
+	InputTokens     int64 `json:"input_tokens"`
+	OutputTokens    int64 `json:"output_tokens"`
+	ThinkingTokens  int64 `json:"thinking_tokens"`
 	CacheReadTokens int64 `json:"cache_read_tokens"`
+	TotalTokens     int64 `json:"total_tokens"`
+}
+
+// Model is a model as agy resolves the name it is given, as it resolves
+// gemini-3.8-flash to gemini-3.8-flash-high.
+type Model struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`  // as agy shows it, such as "Gemini 3.8 Flash (High)"
+	Effort string `json:"effort"` // "" for a model without levels
 }
 
 // Report is the structured output the brief's schema asks the agent for.
@@ -187,6 +199,45 @@ func (r Runner) Run(ctx context.Context, dir, prompt, conversationID string) (Ru
 		return run, fmt.Errorf("start agy: %w", err)
 	}
 	return Parse(run), nil
+}
+
+// resolveTimeout bounds asking agy which model a run uses, which starts no
+// turn.
+const resolveTimeout = 30 * time.Second
+
+// Resolve asks agy, in dir, which model a run with r's --model uses. A
+// turn's JSON names no model, so this is how a result says which ran:
+// agy's /model answers in print mode without a turn, so no quota is spent.
+func (r Runner) Resolve(ctx context.Context, dir string) (Model, error) {
+	args := []string{"-p", "/model", "--output-format", "json"}
+	if r.Model != "" {
+		args = append(args, "--model", r.Model)
+	}
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.Bin, args...)
+	cmd.Dir = dir
+	cmd.Env = proc.CleanEnv(r.Env...)
+	proc.Group(cmd, 5*time.Second)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return Model{}, fmt.Errorf("agy /model: %w", err)
+	}
+	var answer struct {
+		Status  string `json:"status"`
+		Command struct {
+			Name string `json:"name"`
+			Data Model  `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+		return Model{}, fmt.Errorf("agy /model: %w", err)
+	}
+	if answer.Status != "SUCCESS" || answer.Command.Name != "model" || answer.Command.Data.ID == "" {
+		return Model{}, errors.New("agy /model named no model")
+	}
+	return answer.Command.Data, nil
 }
 
 // Parse fills in the envelope, report and denials from raw output.

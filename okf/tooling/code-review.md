@@ -6,7 +6,7 @@ tags: [review, coderabbit, merging]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:43:00Z }
 ---
 
 # Code review
@@ -41,13 +41,21 @@ not run `agy` or CodeRabbit, or write to GitHub, and has to back each finding
 with a reproduction or close reasoning. The findings are fixed, and the
 reproductions become tests that stay ([Go conventions](/standards/go-conventions.md)).
 
-## Drafts, and CodeRabbit's summary
+## Drafts
 
 A pull request opens as a draft and stays one while its reviews iterate.
 CodeRabbit's GitHub app skips drafts, and on the Free plan reviews once an
 hour, shared by every pull request, so pushes to a draft don't spend that
-review. Once CI is green and the CLI review is clean, the pull request goes
-ready. It merges after CodeRabbit's summary, or 30 minutes without one.
+review. Once CI is green and the CLI review of its head is clean, the pull
+request goes ready.
+
+While this repository is private, it then merges without waiting on
+CodeRabbit's GitHub review, at the owner's word: on the Free plan a private
+repository's review is a summary alone, with no findings line by line, and
+the CLI's review is the one with findings. Once it is public, it waits for
+CodeRabbit's GitHub review of its head too. Neither changes how the
+framework treats its own pull requests on a target repo, which stay drafts
+until CodeRabbit has reviewed them ([resolve](/workflows/resolve.md)).
 
 An agent that can't run the CLI, as in a cloud session, says so in the pull
 request, which stays a draft until the CLI review has run on the owner's
