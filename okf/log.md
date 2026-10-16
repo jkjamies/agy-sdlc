@@ -11,8 +11,9 @@
     exists already; or the push's own error, with the branch where the fix
     was made, as when the network or a rule refused it
     ([publish package](/modules/publish.md)).
-  - A moved branch isn't counted as a failure. The ticket's spend cap
-    still bounds its runs.
+  - A moved branch isn't counted as a failure, and the pull request is
+    read again. A deleted branch has closed it, and the record closes with
+    it. The ticket's spend cap still bounds the runs.
 
 * **Update**: a change that passes its checks no longer needs a CodeRabbit
   review to go up, at the owner's word ([run](/workflows/run.md),

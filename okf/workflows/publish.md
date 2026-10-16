@@ -62,7 +62,8 @@ rewritten the output after `run` ended.
      - every changed file scanned for credentials
      - one commit, pushed with a lease that refuses to overwrite anything.
        A fix round's push that a moved branch refuses says so, and the
-       round is planned again on the branch's new head
+       pull request is read again, so the round is planned again on its
+       head as it is now
    - **The record:** the push is recorded at once.
 7. **A new task: opens the pull request as a draft,** with the ticket key
    first in the title, so Jira's GitHub integration links it. If an open pull

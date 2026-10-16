@@ -752,7 +752,7 @@ func TestAFixRoundWhoseBranchMovedIsPlannedAgain(t *testing.T) {
 	e.gh.publishErr = fmt.Errorf("%w: agy/KW-12 is at 1234567, and the fix was made on abcdef0", publish.ErrBranchMoved)
 	e.tick(t)
 	r := e.want(t, store.Published)
-	if r.Failures != 0 || !strings.Contains(r.Reason, "planned again on its new head") || len(e.gh.handOffs) != 0 {
+	if r.Failures != 0 || !strings.Contains(r.Reason, "nothing was pushed, and the pull request is read again") || len(e.gh.handOffs) != 0 {
 		t.Fatalf("record = %+v, handoffs %q; a moved branch isn't a failure, and goes to no one", r, e.gh.handOffs)
 	}
 	// The next pass plans the round on the branch's new head.
@@ -761,6 +761,23 @@ func TestAFixRoundWhoseBranchMovedIsPlannedAgain(t *testing.T) {
 	if r = e.want(t, store.Fixing); r.Task.ID != again.ID {
 		t.Fatalf("task = %s; want the round planned again", r.Task.ID)
 	}
+}
+
+func TestAFixRoundWhoseBranchIsGoneEndsWithItsPullRequest(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	fix := task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 1}}
+	e.gh.plans = []flow.Plan{{Task: &fix}}
+	e.tick(t)
+	e.work(t, task.ReadyForPR, "clean")
+	// The branch deleted while the round ran: GitHub closes its pull
+	// request, and reading it again closes the record.
+	e.gh.publishErr = fmt.Errorf("%w: agy/KW-12 is gone, and the fix was made on abcdef0", publish.ErrBranchMoved)
+	e.tick(t)
+	e.want(t, store.Published)
+	e.gh.publishErr, e.gh.state = nil, flow.PRClosed
+	e.tick(t)
+	e.want(t, store.Closed)
 }
 
 func TestAFixRoundsOtherPublishFailuresStillCount(t *testing.T) {

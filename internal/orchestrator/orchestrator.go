@@ -638,11 +638,13 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			// Someone pushed to the branch, updated it or deleted it while
 			// the round ran, so its fix was made on a head the branch no
 			// longer has. Nothing went up, and a retry would be refused the
-			// same way: the round is planned again, on the head the branch
-			// has now. It isn't counted as a failure, since nothing failed;
-			// the ticket's spend cap still bounds the runs.
+			// same way. So the pull request is read again: a round is
+			// planned on the head it has now, or, with its branch deleted,
+			// GitHub has closed it and so is the record. It isn't counted as
+			// a failure, since nothing failed; the ticket's spend cap still
+			// bounds the runs.
 			rec.Failures = 0
-			rec.Move(store.Published, "the branch moved while the fix round ran, so the round is planned again on its new head: "+err.Error(), now)
+			rec.Move(store.Published, "the branch changed while the fix round ran, so nothing was pushed, and the pull request is read again: "+err.Error(), now)
 			return nil
 		}
 		if err != nil {
