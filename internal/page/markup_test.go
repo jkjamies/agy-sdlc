@@ -81,8 +81,8 @@ func TestNoPageSetsAReferrerPolicyOfItsOwn(t *testing.T) {
 	// place in a browser, and one saying no-referrer had every form posted
 	// with Origin: null, which the page refuses as another page's.
 	for name, body := range everyPage(t) {
-		if m := metaReferrer.FindString(body); m != "" {
-			t.Errorf("%s sets its own referrer policy: %s", name, m)
+		if set := metaReferrers(body); len(set) > 0 {
+			t.Errorf("%s sets its own referrer policy: %q", name, set)
 		}
 	}
 }
