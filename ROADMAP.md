@@ -50,17 +50,11 @@ updates this file.
 | Quality gates | CI's `lint`, `test`, `race` and `build` jobs, all required on `main`; the page's forms in Chrome; a coverage gate whose floors, per system, only rise; layering and lint rules; and tests where coverage was thin | `ef60ab6` |
 | Google's Go Style Guide | The guide as the module's style, 33 of its rules as lint tests that name its sections, and the code changed to pass them | `dacad79` |
 | Each run's model and tokens | The model agy resolved each run's name to, through its `/model`, in the result, on the record's page and in the pull request's body, and the tokens by kind, for each round in the result and each run on the page | `3552565` |
+| No dead stop for a missing review | A repo config's `coderabbit_off`, set by `repo coderabbit` or the page's switch; with the review on, one that fails to run or to finish leaves the change, which passed its checks, `unreviewed`, a draft held for the owner. `doctor` checks the CLI is signed in where a repo uses it | `7f0fba9` |
 
 ## In review
 
-- **No dead stop for a missing review,** the owner's ask. A repo config's
-  `coderabbit_off`, which `repo coderabbit` and the page's switch set, turns
-  the CodeRabbit CLI review off. With it on, a review that fails to run or
-  to finish no longer fails the run: the change, which passed its checks,
-  is `unreviewed`, and goes up as a draft held for the owner, labeled and
-  assigned to them, which only they make ready. What protects something
-  still stops, and `doctor` checks the CLI is signed in wherever a repo
-  uses it: #40.
+Nothing yet: the next step opens here.
 
 ## Next
 
