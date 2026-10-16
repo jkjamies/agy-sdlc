@@ -35,7 +35,7 @@ rewritten the output after `run` ended.
 3. **Hands off a resolve task that needs a person.** The pull request is
    labeled, assigned to the owner, and given a comment with the reason and the
    agent's notes on every open thread. The command exits `2`.
-4. **Refuses** anything else that isn't `ready_for_pr`.
+4. **Refuses** anything else that isn't `ready_for_pr` or `unreviewed`.
 5. **Builds the pull request's title and body** for a new task, and scans them
    for credentials on every attempt.
 6. **Pushes, unless an earlier attempt already did, or a fix round answered
@@ -72,6 +72,20 @@ rewritten the output after `run` ended.
    reviewers. A repository that can't have drafts, as private ones on some
    plans can't, refuses one with a 422. Then the pull request opens ready,
    its footer says so, and it asks the reviewers at once.
+
+   **An unreviewed change goes to the owner.** No CodeRabbit review covers
+   it ([run](/workflows/run.md)), so its body says so where a review's
+   result would be, quoting the worker's reason, and it asks no one else
+   to review it. Once it is open and labeled:
+   - the publisher records, in its own state, that the pull request holds a
+     change no review covers. That keeps it a draft: the resolver never
+     makes it ready, and no handoff does either, so only the owner can
+     ([resolve](/workflows/resolve.md));
+   - it is handed to the owner as any handoff is, labeled `needs-human`,
+     assigned to them, with a comment saying why, but left a draft. Where
+     drafts can't be, the label alone says it waits for them.
+
+   The orchestrator then notifies the owner ([orchestrate](/workflows/orchestrate.md)).
 8. **A resolve task: answers every thread, by the agent's verdict.** Each
    reply goes through the comment that started the thread, by the comment
    ID in the task, never the result's. It quotes the agent's words as code,
@@ -88,6 +102,10 @@ rewritten the output after `run` ended.
      owner for these alone, with `needs-human`.
    - **Not believed:** a thread the result doesn't answer, or one it says it
      fixed when nothing was pushed, needs a person.
+   - **Unreviewed:** a fix no CodeRabbit review covers is pushed and its
+     threads answered as any other. The pull request is then recorded as
+     holding it, before the push, and handed to the owner, a draft kept
+     one, with the worker's reason.
 
    Every thread then has the agent's answer as its last word, so it comes
    back only when someone replies to it. *Why:* left unanswered, a thread
@@ -132,8 +150,8 @@ their own actions, so the owner hears through a macOS notification
 | Banner | the hidden marker, then that the agent wrote it in its owner's name |
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
-| How the worker verified it | the last round's checks, then the review's result, with any non-blocking findings in a collapsed list |
-| Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), and how review rounds work |
+| How the worker verified it | the last round's checks, then the review's result, with any non-blocking findings in a collapsed list; or, unreviewed, that no review covers it and the worker's reason |
+| Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), or, unreviewed, that it waits for its owner, and how review rounds work |
 
 All quoted text is defused ([publish package](/modules/publish.md)).
 
@@ -143,7 +161,7 @@ The publisher records each step as it happens, in its own state at
 `<state>/published/<task>.json`: the run it publishes, by when its task
 was issued, the push, the pull request and whether it
 opened as a draft, its label, the review request of one that opened ready, the threads
-answered, the handoff, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
+answered, the handoff, why no review covers a change that went up unreviewed, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
 could rewrite. It decides what is pushed, opened and replied, so it is
 checked on every read as well. A record that doesn't parse is refused whole.
 A commit that isn't a full SHA is refused, and
@@ -152,7 +170,8 @@ URL, or a thread. With `--outputs`, the worker's state root can be a
 different one, which in production belongs to another user.
 
 A record is done only when every step for its task is:
-- a new task's pull request is open and labeled;
+- a new task's pull request is open and labeled, and, unreviewed, handed
+  to the owner;
 - every one of a resolve task's threads is answered, each fixed bot thread
   resolved, and any handoff made, with or without a push;
 - or a resolve task that needed a person was handed off.

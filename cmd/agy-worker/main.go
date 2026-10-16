@@ -27,7 +27,8 @@
 // login, unless --shared-user accepts that on a single-user machine.
 //
 // Exit codes: 0 done (ready for a PR, published, or nothing to do), 2 needs a
-// person, 1 failed.
+// person, 3 unreviewed (it passed its checks, but no CodeRabbit review covers
+// it, so it goes up as a draft for the owner), 1 failed.
 package main
 
 import (
@@ -366,6 +367,8 @@ func exitCode(o task.Outcome) int {
 		return 0
 	case task.NeedsHuman:
 		return 2
+	case task.Unreviewed:
+		return 3
 	default:
 		return 1
 	}

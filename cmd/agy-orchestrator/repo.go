@@ -22,14 +22,16 @@ import (
 )
 
 const (
-	repoUsage       = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues] | repo set NAME [flags] | repo issues NAME on|off"
-	repoSetUsage    = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=true|false] [--model MODEL]"
-	repoAddUsage    = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues]"
-	repoIssuesUsage = "usage: agy-orchestrator repo issues NAME on|off"
+	repoUsage           = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues] | repo set NAME [flags] | repo issues NAME on|off | repo coderabbit NAME on|off"
+	repoSetUsage        = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=true|false] [--model MODEL]"
+	repoAddUsage        = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues]"
+	repoIssuesUsage     = "usage: agy-orchestrator repo issues NAME on|off"
+	repoCodeRabbitUsage = "usage: agy-orchestrator repo coderabbit NAME on|off"
 )
 
-// repoCmd adds a repo config, from what GitHub says of the repository, or
-// takes a repo config's GitHub issues as tickets, or stops.
+// repoCmd adds a repo config, from what GitHub says of the repository,
+// changes one, takes its GitHub issues as tickets or stops, or turns the
+// CodeRabbit CLI review of its changes on or off.
 func repoCmd(args []string) (int, error) {
 	if len(args) == 0 {
 		return 1, errors.New(repoUsage)
@@ -41,6 +43,8 @@ func repoCmd(args []string) (int, error) {
 		return repoSetCmd(args[1:])
 	case "issues":
 		return repoIssuesCmd(args[1:])
+	case "coderabbit":
+		return repoCodeRabbitCmd(args[1:])
 	}
 	return 1, fmt.Errorf("%q isn't a repo command; %s", args[0], repoUsage)
 }
@@ -219,6 +223,52 @@ func repoIssuesCmd(args []string) (int, error) {
 	}
 	fmt.Println(said)
 	return 0, nil
+}
+
+func repoCodeRabbitCmd(args []string) (int, error) {
+	pos, rest := leading(args)
+	fs, e := newFlags("repo coderabbit")
+	if err := fs.Parse(rest); err != nil {
+		return 1, err
+	}
+	if pos = append(pos, fs.Args()...); len(pos) != 2 || (pos[1] != "on" && pos[1] != "off") {
+		return 1, errors.New(repoCodeRabbitUsage)
+	}
+	said, err := e.useCodeRabbit(pos[0], pos[1] == "on")
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(said)
+	return 0, nil
+}
+
+// useCodeRabbit turns the CodeRabbit CLI review of a repo's changes on or
+// off, as repo coderabbit and the page's switch do. Off, a change that
+// passes its checks goes up unreviewed, as a draft for the owner; on, as it
+// is unless turned off, a clean review readies it for review. Each run
+// reads the config afresh, so it holds from the next one.
+func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
+	f, err := e.file("repo", repo)
+	if err != nil {
+		return "", err
+	}
+	err = f.Update(func(o *object, exists bool) error {
+		if !exists {
+			return fmt.Errorf("there is no repo config %s: agy-orchestrator repo add OWNER/REPO writes a first one", f.Name)
+		}
+		if on {
+			o.Delete("coderabbit_off")
+			return nil
+		}
+		return o.Set("coderabbit_off", true)
+	})
+	if err != nil {
+		return "", err
+	}
+	if on {
+		return repo + "'s changes get the CodeRabbit CLI review from the next run: a clean one readies them for review.", nil
+	}
+	return repo + "'s changes skip the CodeRabbit CLI review from the next run: those that pass their checks go up as drafts for you.", nil
 }
 
 // repoChoice is what the owner chose for a new repo config, over what its

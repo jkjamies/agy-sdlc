@@ -91,7 +91,8 @@ concept is plain code in `internal/run`, which decides every outcome.
 | still no protected path changed, now that the checks ran agent code | `needs_human` |
 | no symlink in the change | `needs_human` |
 | the change adds no credential | `needs_human`, and no patch is written |
-| CodeRabbit's review completed in full | `failed`: a broken review is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
+| the repo config has the review on, as it does unless `coderabbit_off` is set | `unreviewed`, with the patch the checks passed: no review runs, and nothing goes to CodeRabbit |
+| CodeRabbit's review ran and completed in full | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
 | no blocking finding | the findings go back to the agent as the next round's prompt |
 
    **A refused review is waited out.** When the account has used its
@@ -102,12 +103,25 @@ concept is plain code in `internal/run`, which decides every outcome.
    so it isn't counted against `max_reviews`. *Why:* failing the run would
    make the retry repeat all the agent's work; live on KodalityWasm #55, an
    8-second wait cost a whole run. Every attempt goes in the review's log.
+   A refusal that outlasts the waits leaves the change `unreviewed`.
 
    Before the review the worker packages the patch. After a clean review it
    packages it again and checks protected paths once more. If anything
    changed, the outcome is `needs_human`: a process a check left running
    altered the tree, and the review no longer covers it. Otherwise the outcome
-   is `ready_for_pr`, with the exact patch the review saw.
+   is `ready_for_pr`, with the exact patch the review saw. A review that
+   failed is checked the same way: a tree that moved while it tried means
+   the checks don't cover what would go up either.
+
+   **An unreviewed change still goes up.** Its checks passed, and only the
+   review is missing, so it becomes a pull request for the owner: a draft
+   that stays one until they make it ready ([publish](/workflows/publish.md)).
+   *Why:* a review that failed used to fail the run, and a retry repeated
+   all the agent's work, up to three times, before the ticket stopped with
+   a note; a Mac without the CLI, or a company that doesn't use CodeRabbit,
+   could open no pull request at all. A stop that protects something still
+   stops: a credential, a protected path, a symlink or a moved HEAD, and a
+   review that ran and still blocks once the rounds or reviews run out.
 
 5. **Out of budget.** The outcome is `needs_human`, with the patch for a
    person to inspect, when:
@@ -149,6 +163,7 @@ The verdicts are claims, so a thread needs a person when the agent:
 | Outcome | Exit | Meaning |
 |---|---|---|
 | `ready_for_pr` | `0` | every check passed and the review was clean |
+| `unreviewed` | `3` | every check passed, but no CodeRabbit review covers the change: the repo config turns it off, or it failed to run or to finish. It goes up as a draft for the owner |
 | `needs_human` | `2` | the agent couldn't get there within budget, touched something it mustn't, or said the work can't be done as written |
 | `failed` | `1` | a tool or the worker failed, independent of the change |
 

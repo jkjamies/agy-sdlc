@@ -161,7 +161,9 @@ people of their own actions. So the owner would hear nothing of a pull
 request going ready, or of one handed back to them. On a Mac, the
 orchestrator shows a notification ([notify](/modules/notify.md)) when:
 - a record comes to `waiting`, for any reason: "KW-12 needs you", and the
-  reason;
+  reason. That includes a change that went up unreviewed, as a draft for
+  the owner, and the reason says why no review covers it. *Why:* a CLI
+  that broke would otherwise make every pull request unreviewed, unseen;
 - a record comes to `approval`: "KW-12 waits for your approval";
 - a draft goes ready for review: "KW-12 is ready for review", and why.
 
@@ -192,6 +194,7 @@ Worker outcomes:
 | Outcome | A new task | A fix round |
 |---|---|---|
 | `ready_for_pr` | `verified` | `verified` |
+| `unreviewed` | `verified`, then published as a draft for the owner: `waiting`, and the owner is told why no review covers it | `verified`, so publishing pushes the fix and hands the pull request to the owner, a draft kept one |
 | `needs_human` | a note on the ticket, then `waiting` | `verified`, so publishing hands the pull request to the owner with the agent's notes |
 | `failed` | queued again, up to `max_attempts` (3), then a note and `waiting` | counted on the pull request's head, then `published` to plan the round again; the third failure hands the pull request off |
 

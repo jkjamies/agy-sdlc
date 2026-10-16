@@ -17,10 +17,10 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
 
 | Function | Does | Described in |
 |---|---|---|
-| `Publish(ctx, appConfig, task, repoConfig, dirs)` | puts a result on GitHub, step by step, recording each step in the publisher's own state. A record is for one run, named by when its task was issued, and another run's starts over, done or not. A finished record returns `ErrAlreadyPublished` along with itself, which the orchestrator takes as success after a crash | [publish](/workflows/publish.md) |
+| `Publish(ctx, appConfig, task, repoConfig, dirs)` | puts a result on GitHub, step by step, recording each step in the publisher's own state. A record is for one run, named by when its task was issued, and another run's starts over, done or not. A finished record returns `ErrAlreadyPublished` along with itself, which the orchestrator takes as success after a crash. An unreviewed result is published too, held and handed to the owner, and `Published.Unreviewed` says why | [publish](/workflows/publish.md) |
 | `PlanRound(ctx, appConfig, repoConfig, dirs, number)` | decides on a pull request's review, and writes a fix round's task file, hands the pull request off, or makes a draft ready and asks the repository's reviewers, or asks CodeRabbit to review a draft's head. It records when it first saw each head. It returns a `Plan` with the decision, the task, `HandedOff`, `Promoted` or `Asked`, and the reason | [resolve](/workflows/resolve.md) |
 | `State(ctx, appConfig, repoConfig, number)` | whether a pull request is open, merged or closed | |
-| `HandOff(ctx, appConfig, repoConfig, number, why)` | labels a pull request for the owner, assigns it to them, takes the draft the agent opened out of draft, and says why | |
+| `HandOff(ctx, appConfig, repoConfig, dirs, number, why)` | labels a pull request for the owner, assigns it to them, takes the draft the agent opened out of draft, unless it is held, and says why | |
 
 `Dirs` names two places:
 - **`Outputs`**, the worker's state root, holding its results, patches and
@@ -29,8 +29,10 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
   orchestrator can count what its run used.
 - **`Own`**, the publisher's state: its records, planned rounds, locks and
   scratch clones, and for each pull request (`prs/`) when it first saw the
-  head, when it asked CodeRabbit to review that head, and any handoff it
-  hasn't finished.
+  head, when it asked CodeRabbit to review that head, any handoff it
+  hasn't finished, and whether it holds a change no CodeRabbit review
+  covers. That last is set when such a change goes up, and never cleared:
+  it keeps a draft one, for the owner to make ready.
 
 `PlanRound`'s errors from acting on GitHub wrap `ErrActing`, so the
 orchestrator counts those toward a handoff and simply retries a failed

@@ -609,8 +609,8 @@ func TestAHandoffCutShortIsFinished(t *testing.T) {
 
 func TestTheOrchestratorsHandoffReadiesTheDraft(t *testing.T) {
 	f := &fakeGitHub{t: t, pr: draftOnGitHub()}
-	ac, cfg, _ := appOn(t, f)
-	if err := HandOff(context.Background(), ac, cfg, 7, "Fix round 2 failed 3 times."); err != nil {
+	ac, cfg, dirs := appOn(t, f)
+	if err := HandOff(context.Background(), ac, cfg, dirs, 7, "Fix round 2 failed 3 times."); err != nil {
 		t.Fatal(err)
 	}
 	want := "POST /repos/o/r/issues/7/labels|POST /repos/o/r/issues/7/assignees|POST /graphql ready|POST /repos/o/r/issues/7/comments"

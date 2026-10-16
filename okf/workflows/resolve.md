@@ -60,6 +60,16 @@ them.
 
 **When it waits:** while the cap label is on and the owner hasn't reviewed
 since it was added, nothing runs. "Run nothing more on it" means exactly that.
+A held draft, below, is still asked about, once for each head, so
+CodeRabbit's review is there when the owner looks; its threads wait for
+them like any others.
+
+**A held draft stays one.** A pull request the publisher pushed a change to
+that no CodeRabbit review covers holds it for good, by the publisher's own
+record ([publish](/workflows/publish.md)). Then the resolver never makes it
+ready, whatever CodeRabbit says or however long it waits, and no handoff
+readies it: the owner does, once they have looked. Fix rounds still run on
+it after their review, as on any other.
 
 **A draft goes ready once CodeRabbit has had its say.** A new pull request
 opens as a draft ([publish](/workflows/publish.md)), and nobody is asked to
@@ -77,8 +87,9 @@ review it until then:
   A summary that doesn't name the head, as while a review is in progress or
   after one failed, is no review. Nor is the commit range in its
   rate-limit notice, which names the commits it would have reviewed.
-- **Asked:** by default CodeRabbit doesn't review a draft unless asked. So
-  for each head of the agent's draft the agent asks once, in the owner's
+- **Asked:** by default CodeRabbit doesn't review a draft unless asked. So,
+  unless the repo config turns CodeRabbit off, for each head of the agent's
+  draft the agent asks once, in the owner's
   name, with the fixed comment `@coderabbitai review`, tagged with the head,
   and waits for that review. It records the request in its own state too,
   so it holds once the comment is no longer among the recent ones. A skip
@@ -109,8 +120,9 @@ review it until then:
   failing goes to a person, as publishing does; a read that fails is simply
   tried again ([orchestrate](/workflows/orchestrate.md)).
 - **Handed off,** at the cap or for any reason below, a draft the agent
-  opened goes ready with the handoff, which says why. One that can't be
-  readied doesn't hold the handoff back: the comment says so.
+  opened goes ready with the handoff, which says why, unless it is held.
+  One that can't be readied doesn't hold the handoff back: the comment says
+  so.
 
 CodeRabbit is `coderabbitai[bot]` in the App config's `review_bots`, wherever
 it is listed. Without it, nobody is asked, and a draft goes ready once
@@ -173,14 +185,16 @@ author date, which survives a rebase, unlike the commit date.
   labeled, the owner hasn't reviewed since the label went on, and no
   handoff comment from the agent has gone up since. Otherwise its record is
   dropped and the resolver decides afresh, so it never posts twice.
-- **A draft** the agent opened goes ready for review with it.
+- **A draft** the agent opened goes ready for review with it, unless it is
+  held.
 - **Other triggers:**
   - a pull request with more than 100 review threads, more than the resolver
     reads, so some could go unseen;
   - a round that fails 3 times;
   - from [publish](/workflows/publish.md), a round that ends `needs_human`,
-    or threads that need the owner's decision. A thread the agent judged
-    mistaken gets its reason, and the work carries on;
+    or threads that need the owner's decision, or a change that went up
+    unreviewed. A thread the agent judged mistaken gets its reason, and the
+    work carries on;
   - from the [orchestrator](/workflows/orchestrate.md), fix rounds or review
     steps that keep failing.
 
@@ -195,7 +209,8 @@ From the App config ([app](/modules/app.md)):
 - `cap_label`, `needs-human` by default.
 
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
-who are asked when a draft goes ready.
+who are asked when a draft goes ready, and `coderabbit_off`, with which the
+agent never asks CodeRabbit for a review.
 
 Only a thread that a bot such as CodeRabbit started is resolved, by the
 publisher once its fix is pushed ([publish](/workflows/publish.md)). The

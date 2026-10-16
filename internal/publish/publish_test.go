@@ -423,7 +423,7 @@ func TestReplyAndEscalate(t *testing.T) {
 	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123", "")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err != nil {
+	if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why", false); err != nil {
 		t.Fatal(err)
 	}
 	want := "POST /repos/o/r/pulls/7/comments/99/replies,POST /repos/o/r/issues/7/labels,POST /repos/o/r/issues/7/assignees," +
@@ -448,7 +448,7 @@ func TestEscalateReadiesTheDraftItOpened(t *testing.T) {
 		"a draft that won't go ready":   {api: fakeAPI{draft: true, failReady: true}, ready: true, note: true},
 	} {
 		api := c.api
-		if err := Escalate(ctx, &api, "o", "r", 7, "needs-human", "jkjamies", "why\n"); err != nil {
+		if err := Escalate(ctx, &api, "o", "r", 7, "needs-human", "jkjamies", "why\n", false); err != nil {
 			t.Fatalf("%s: %v; a draft that can't be readied mustn't hold the handoff back", name, err)
 		}
 		calls := strings.Join(api.calls, ",")
@@ -462,6 +462,22 @@ func TestEscalateReadiesTheDraftItOpened(t *testing.T) {
 		if strings.Contains(comment, notReadied) != c.note {
 			t.Errorf("%s: comment = %q", name, comment)
 		}
+	}
+}
+
+func TestEscalateCanKeepADraftADraft(t *testing.T) {
+	// A pull request that holds a change no review covers is its owner's to
+	// make ready.
+	api := fakeAPI{draft: true}
+	if err := Escalate(ctx, &api, "o", "r", 7, "needs-human", "jkjamies", "why\n", true); err != nil {
+		t.Fatal(err)
+	}
+	want := "POST /repos/o/r/issues/7/labels,POST /repos/o/r/issues/7/assignees,POST /repos/o/r/issues/7/comments"
+	if calls := strings.Join(api.calls, ","); calls != want {
+		t.Fatalf("calls = %v; it labels, assigns and comments, and leaves the draft alone", api.calls)
+	}
+	if comment := api.bodies[len(api.bodies)-1]["body"].(string); strings.Contains(comment, notReadied) {
+		t.Fatalf("comment = %q; it didn't try to ready the draft, so it says nothing of one", comment)
 	}
 }
 
@@ -482,7 +498,7 @@ func (f *failingAPI) Do(ctx context.Context, method, path string, body, out any)
 func TestEscalateCommentsOnlyAfterTheLabelAndAssignee(t *testing.T) {
 	for _, fail := range []string{"/labels", "/assignees"} {
 		api := &failingAPI{fail: fail}
-		if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why"); err == nil {
+		if err := Escalate(ctx, api, "o", "r", 7, "needs-human", "jkjamies", "why", false); err == nil {
 			t.Fatalf("%s failing: Escalate succeeded", fail)
 		}
 		for _, c := range api.calls {

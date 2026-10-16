@@ -220,6 +220,22 @@ func TestOnlyALiveClaimCanBeReportedOn(t *testing.T) {
 	}
 }
 
+func TestEveryOutcomeTheOrchestratorKnowsIsTaken(t *testing.T) {
+	for _, o := range []task.Outcome{task.ReadyForPR, task.Unreviewed, task.NeedsHuman, task.Failed} {
+		q := Dir{Root: t.TempDir(), Now: clock()}
+		if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
+			t.Fatal(err)
+		}
+		_, claim, _, _ := q.Claim()
+		if err := q.Finish(claim, Done{TaskID: "KW-1", Outcome: o}); err != nil {
+			t.Fatal(err)
+		}
+		if results, _, err := q.Results(); err != nil || len(results) != 1 || results[0].Outcome != o {
+			t.Errorf("%s: Results() = %+v, %v", o, results, err)
+		}
+	}
+}
+
 func TestAReportWithAnUnknownOutcomeIsRejected(t *testing.T) {
 	q := Dir{Root: t.TempDir(), Now: clock()}
 	if err := q.Push(task.Task{ID: "KW-1"}); err != nil {

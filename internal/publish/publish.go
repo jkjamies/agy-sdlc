@@ -451,7 +451,9 @@ func Reply(ctx context.Context, api API, owner, repo string, number int, comment
 // posted twice. So the comment comes last, only once the label and the
 // assignee are on, and a retry after a failure can't post it again. A draft
 // that can't be readied doesn't hold the handoff back: the comment says so.
-func Escalate(ctx context.Context, api Writer, owner, repo string, number int, label, assignee, why string) error {
+// With keepDraft, a draft stays one: a pull request that holds a change no
+// CodeRabbit review covers is its owner's to make ready.
+func Escalate(ctx context.Context, api Writer, owner, repo string, number int, label, assignee, why string, keepDraft bool) error {
 	base := fmt.Sprintf("/repos/%s/%s/issues/%d", owner, repo, number)
 	if err := api.Do(ctx, "POST", base+"/labels", map[string]any{"labels": []string{label}}, nil); err != nil {
 		return fmt.Errorf("add label %s: %w", label, err)
@@ -461,8 +463,10 @@ func Escalate(ctx context.Context, api Writer, owner, repo string, number int, l
 			return fmt.Errorf("assign %s: %w", assignee, err)
 		}
 	}
-	if err := readyFirstDraft(ctx, api, owner, repo, number); err != nil {
-		why += "\n" + notReadied + "\n"
+	if !keepDraft {
+		if err := readyFirstDraft(ctx, api, owner, repo, number); err != nil {
+			why += "\n" + notReadied + "\n"
+		}
 	}
 	if err := api.Do(ctx, "POST", base+"/comments", map[string]any{"body": why}, nil); err != nil {
 		return fmt.Errorf("comment: %w", err)

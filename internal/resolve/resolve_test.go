@@ -533,6 +533,60 @@ func TestADraftAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
 	}
 }
 
+// heldPolicy is draftPolicy for a draft that holds a change no CodeRabbit
+// review covers, asking CodeRabbit about each head.
+func heldPolicy(nowMin int, head string) Policy {
+	p := draftPolicy(nowMin)
+	p.AskReview, p.AskMarker, p.Held = true, "<!-- agy-sdlc:review-asked "+head+" -->", true
+	return p
+}
+
+func TestAHeldDraftIsAskedAboutButNeverReadied(t *testing.T) {
+	// Nothing left to fix, and CodeRabbit reviewed the head long ago: a
+	// draft that wasn't held would go ready now.
+	pr := draftPR(reviewed)
+	pr.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
+	if d := Decide(pr, heldPolicy(40, reviewed)); !d.Ask || d.Promote {
+		t.Fatalf("not asked yet: Decide() = %+v; want CodeRabbit asked, and no promotion", d)
+	}
+	pr.Comments = append(pr.Comments, askedFor(reviewed, 2))
+	if d := Decide(pr, heldPolicy(40, reviewed)); d.Ask || d.Promote || d.Act || d.Cap || !strings.Contains(d.Reason, "until the owner makes it ready") {
+		t.Fatalf("asked: Decide() = %+v; want it held for the owner", d)
+	}
+	off := heldPolicy(40, reviewed)
+	off.AskReview = false
+	pr.Comments = nil
+	if d := Decide(pr, off); d.Ask || d.Promote {
+		t.Fatalf("with CodeRabbit off: Decide() = %+v; nothing asks it, and nothing readies the draft", d)
+	}
+}
+
+func TestAHeldDraftWaitingForTheOwnerIsStillAskedAbout(t *testing.T) {
+	pr := draftPR(reviewed)
+	pr.Labels, pr.CapLabeledAt = []string{"needs-human"}, at(1)
+	if d := Decide(pr, heldPolicy(40, reviewed)); !d.Ask || d.Act || d.Promote {
+		t.Fatalf("Decide() = %+v; a held draft gets CodeRabbit's review while it waits for the owner", d)
+	}
+	pr.Comments = []Comment{askedFor(reviewed, 2)}
+	if d := Decide(pr, heldPolicy(40, reviewed)); d.Ask || d.Promote || d.Act || d.Reason != "the pull request is waiting for a person" {
+		t.Fatalf("Decide() = %+v; once asked, it waits for the owner", d)
+	}
+	// One that waits for a person but isn't held, or isn't a draft, just waits.
+	pr.Comments = nil
+	unheld := heldPolicy(40, reviewed)
+	unheld.Held = false
+	ready := pr
+	ready.IsDraft = false
+	for name, c := range map[string]struct {
+		pr PR
+		p  Policy
+	}{"not held": {pr, unheld}, "not a draft": {ready, heldPolicy(40, reviewed)}} {
+		if d := Decide(c.pr, c.p); d.Ask || d.Reason != "the pull request is waiting for a person" {
+			t.Errorf("%s: Decide() = %+v", name, d)
+		}
+	}
+}
+
 func TestWithoutCodeRabbitADraftGoesReadyAtOnce(t *testing.T) {
 	p := draftPolicy(1)
 	p.ReviewBot = ""

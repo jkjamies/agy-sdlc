@@ -67,8 +67,9 @@ func FixMessage(t task.Task, number, round int) string {
 
 // Body is the pull request description: the ticket, what the agent says it
 // did, how the worker verified it, and what CodeRabbit found that didn't
-// block it. draft says whether it opens as a draft, as it does wherever the
-// repository can have drafts.
+// block it, or, for an unreviewed change, why no review covers it. draft
+// says whether it opens as a draft, as it does wherever the repository can
+// have drafts.
 func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int, draft bool) string {
 	var b strings.Builder
 	b.WriteString(AgentMarker + "\n" + Banner + "\n\n")
@@ -100,11 +101,16 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 			b.WriteString("\n")
 		}
 	}
-	fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity", strings.Join(blocking, " or "))
-	if len(nonBlocking) == 0 {
-		b.WriteString(", and nothing else.\n")
-	} else {
-		fmt.Fprintf(&b, ". It also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n", len(nonBlocking))
+	unreviewed := res.Outcome == task.Unreviewed
+	switch {
+	case unreviewed:
+		b.WriteString("**No CodeRabbit review covers this change.** The worker says why:\n\n")
+		b.WriteString(codeBlock(clipQuote(scrub(res.Reason))))
+	case len(nonBlocking) == 0:
+		fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity, and nothing else.\n", strings.Join(blocking, " or "))
+	default:
+		fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity. It also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n",
+			strings.Join(blocking, " or "), len(nonBlocking))
 		var list strings.Builder
 		for _, f := range nonBlocking {
 			fmt.Fprintf(&list, "[%s] %s", strings.ToLower(strings.TrimSpace(f.Severity)), f.FileName)
@@ -123,11 +129,20 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	}
 	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens). ",
 		codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, res.TotalTokens)
-	if draft {
+	switch {
+	case unreviewed && draft:
+		b.WriteString("With no review to cover it, it is labeled `needs-human` and stays a draft until its owner makes it ready for review. ")
+	case unreviewed:
+		b.WriteString("This repository can't have drafts, and with no review to cover it, it is labeled `needs-human` for its owner and asks no one else for a review. ")
+	case draft:
 		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
 			"with nothing left to fix; then it goes ready for review and asks the repository's reviewers for one. ")
-	} else {
+	default:
 		b.WriteString("This repository can't have drafts, so it asks the repository's reviewers for a review as it opens. ")
+	}
+	if unreviewed {
+		b.WriteString("Once the owner reviews it, unresolved review threads from the owner or CodeRabbit start a fix round on this branch.\n")
+		return b.String()
 	}
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and a new review from the owner starts the count again.\n", maxRounds)

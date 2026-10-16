@@ -30,6 +30,9 @@ type Setup struct {
 	JiraOn func(on bool) (string, error)
 	// Tickets takes repo's GitHub issues as tickets, or stops.
 	Tickets func(repo string, on bool) (string, error)
+	// CodeRabbit turns the CodeRabbit CLI review of repo's changes on, or
+	// off, when they go up unreviewed, as drafts for the owner.
+	CodeRabbit func(repo string, on bool) (string, error)
 	// Installed lists the repositories the App is installed on that the
 	// owner can reach, asking GitHub.
 	Installed func(ctx context.Context) ([]Installed, error)
@@ -93,6 +96,7 @@ type RepoState struct {
 	Tickets              bool     // its GitHub issues are tickets, new ones too
 	Jira                 []string // the Jira projects whose tickets are its work
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
+	CodeRabbitOff        bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
 	Problem              string
 }
 
@@ -193,7 +197,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "jira-on", "tickets", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
+var setupActions = []string{"login", "jira", "jira-on", "tickets", "coderabbit", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -253,6 +257,8 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		said, err = s.JiraOn(f.Get("on") == "1")
 	case "tickets":
 		said, err = s.Tickets(f.Get("repo"), f.Get("on") == "1")
+	case "coderabbit":
+		said, err = s.CodeRabbit(f.Get("repo"), f.Get("on") == "1")
 	case "add":
 		p.longer(w)
 		said, err = s.Add(r.Context(), f.Get("repo"))

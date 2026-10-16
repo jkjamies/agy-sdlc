@@ -85,7 +85,7 @@ a thread that has no comment ID or nothing asked.
 
 | Field | Meaning |
 |---|---|
-| `outcome`, `reason` | `ready_for_pr`, `needs_human` or `failed`, and why |
+| `outcome`, `reason` | `ready_for_pr`, `unreviewed`, `needs_human` or `failed`, and why. `unreviewed` passed every check but has no CodeRabbit review: the repo config turns it off, or it failed to run or to finish ([run](/workflows/run.md)) |
 | `base_sha` | the commit the change was made on |
 | `agent_summary` | the agent's own account, which is untrusted |
 | `files_changed`, `patch` | the files in the patch, and its file name in the output directory |

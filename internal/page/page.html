@@ -297,6 +297,8 @@
 <div class="repo-side">
 <span class="state{{if .Tickets}} ok{{end}}">{{if .Tickets}}takes its GitHub issues{{else}}not its GitHub issues{{end}}</span>
 <form class="inline" method="post" action="/{{$.Key}}/setup/tickets"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .Tickets}}0{{else}}1{{end}}"><button>{{if .Tickets}}Stop taking its GitHub issues{{else}}Take its GitHub issues{{end}}</button></form>
+{{if not .Problem}}<span class="state{{if .CodeRabbitOff}} warn{{else}} ok{{end}}">{{if .CodeRabbitOff}}CodeRabbit off: its changes go up as drafts for you{{else}}CodeRabbit reviews its changes{{end}}</span>
+<form class="inline" method="post" action="/{{$.Key}}/setup/coderabbit"><input type="hidden" name="repo" value="{{.Name}}"><input type="hidden" name="on" value="{{if .CodeRabbitOff}}1{{else}}0{{end}}"><button>{{if .CodeRabbitOff}}Turn CodeRabbit on{{else}}Turn CodeRabbit off{{end}}</button></form>{{end}}
 <a class="btn quiet" href="/{{$.Key}}/setup/edit?kind=repo&amp;name={{.Name}}">Edit its config</a>
 </div>
 </li>

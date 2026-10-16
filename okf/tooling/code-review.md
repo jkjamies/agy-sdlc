@@ -55,7 +55,8 @@ repository's review is a summary alone, with no findings line by line, and
 the CLI's review is the one with findings. Once it is public, it waits for
 CodeRabbit's GitHub review of its head too. Neither changes how the
 framework treats its own pull requests on a target repo, which stay drafts
-until CodeRabbit has reviewed them ([resolve](/workflows/resolve.md)).
+until CodeRabbit has reviewed them, or, where no review covers a change,
+until the owner makes them ready ([resolve](/workflows/resolve.md)).
 
 An agent that can't run the CLI, as in a cloud session, says so in the pull
 request, which stays a draft until the CLI review has run on the owner's

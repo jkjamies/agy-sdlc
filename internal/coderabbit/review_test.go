@@ -161,3 +161,44 @@ func TestReviewFailsWhenTheCLIWontStart(t *testing.T) {
 		t.Fatalf("Review() = %v", err)
 	}
 }
+
+func TestSignedInReadsTheStatusAlone(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "secret-token")
+	for status, want := range map[string]bool{
+		`{"type":"auth_status","authenticated":true,"user":{"email":"someone@example.com"}}`: true,
+		`{"type":"auth_status","authenticated":false}`:                                       false,
+		"a line before it\n" + `{"authenticated":true}`:                                      true,
+	} {
+		r, out := fake(t, "CR_FAKE_STDOUT="+status)
+		got, err := r.SignedIn(t.Context())
+		if err != nil || got != want {
+			t.Errorf("SignedIn() with %s = %v, %v; want %v", status, got, err, want)
+		}
+		s := startedAs(t, out)
+		if want := []string{"auth", "status", "--agent"}; !slices.Equal(s.Args, want) {
+			t.Fatalf("args = %q, want %q", s.Args, want)
+		}
+		for _, kv := range s.Env {
+			if strings.Contains(kv, "secret-") {
+				t.Errorf("the CLI got %s", strings.SplitN(kv, "=", 2)[0])
+			}
+		}
+	}
+	// Signed out, the CLI may say so and exit non-zero: the status still counts.
+	r, _ := fake(t, "CR_FAKE_STDOUT="+`{"authenticated":false}`, "CR_FAKE_EXIT=1")
+	if got, err := r.SignedIn(t.Context()); err != nil || got {
+		t.Errorf("SignedIn() signed out, exiting 1 = %v, %v", got, err)
+	}
+	for name, env := range map[string][]string{
+		"a status that doesn't say": {"CR_FAKE_STDOUT=signed in, probably"},
+		"a CLI that fails":          {"CR_FAKE_STDOUT=", "CR_FAKE_EXIT=3"},
+	} {
+		r, _ := fake(t, env...)
+		if got, err := r.SignedIn(t.Context()); err == nil || got {
+			t.Errorf("%s: SignedIn() = %v, %v; want an error", name, got, err)
+		}
+	}
+	if got, err := (Runner{Bin: filepath.Join(t.TempDir(), "no-such-cli")}).SignedIn(t.Context()); err == nil || got {
+		t.Errorf("SignedIn() with no CLI = %v, %v; want an error", got, err)
+	}
+}

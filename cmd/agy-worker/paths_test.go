@@ -28,7 +28,7 @@ func stdout(t *testing.T, f func()) string {
 }
 
 func TestTheExitCodeSaysTheOutcome(t *testing.T) {
-	for o, want := range map[task.Outcome]int{task.ReadyForPR: 0, task.NeedsHuman: 2, task.Failed: 1, "something else": 1} {
+	for o, want := range map[task.Outcome]int{task.ReadyForPR: 0, task.NeedsHuman: 2, task.Unreviewed: 3, task.Failed: 1, "something else": 1} {
 		if got := exitCode(o); got != want {
 			t.Errorf("exitCode(%s) = %d, want %d", o, got, want)
 		}

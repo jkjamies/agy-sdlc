@@ -32,7 +32,9 @@ flowchart TD
     Q --> RUN["worker: run<br/>clone, agy edits, checks, CodeRabbit CLI"]
     RUN -->|a new task that needs a person, or failed 3 times| NOTE[a note on the ticket]
     RUN -->|ready_for_pr| PUB["orchestrator: publish<br/>re-verify, push in the owner's name"]
+    RUN -->|unreviewed| PUB
     PUB --> PR["pull request on agy/KEY,<br/>a draft until CodeRabbit has had its say"]
+    PUB -->|unreviewed| HELD["a draft held for the owner,<br/>needs-human, assigned to them"]
     PR --> RES["orchestrator: resolve, every pass<br/>ask CodeRabbit, make ready, plan a round"]
     RES -->|threads to fix| Q
     RES -->|a cap, a thread for the owner or repeated failure| HO["handoff: needs-human,<br/>assigned to the owner"]
@@ -49,7 +51,10 @@ flowchart TD
 2. **Ready for review.** Once CodeRabbit has reviewed the head and nothing
    is left to fix, or 30 minutes pass without a review, the draft goes ready
    and the repository's reviewers are asked. The owner, its author in
-   GitHub's eyes, hears through a notification on their Mac.
+   GitHub's eyes, hears through a notification on their Mac. A change that
+   went up unreviewed, with CodeRabbit off for its repo or a review that
+   failed, is different: it is handed to the owner at once and stays a
+   draft until they make it ready ([publish](/workflows/publish.md)).
 3. **Fix rounds.** Unresolved threads from the owner or CodeRabbit become a
    fix round, and so do a teammate's once the owner or CodeRabbit backs
    them. A round is a resolve task, through the queue, which the worker runs
