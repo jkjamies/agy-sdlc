@@ -120,8 +120,8 @@ func TestALoginWaitsForThePersonAndSlowsDownWhenTold(t *testing.T) {
 	if want := []time.Duration{5 * time.Second, 5 * time.Second, 10 * time.Second, 10 * time.Second}; fmt.Sprint(*waits) != fmt.Sprint(want) {
 		t.Fatalf("waits = %v, want %v", *waits, want)
 	}
-	if got.Login != "jkjamies" || got.ID != 69278911 || got.Access != "ghu_1" || got.Refresh != "ghr_1" ||
-		!got.AccessExpires.Equal(c.t.Add(8*time.Hour)) || !got.RefreshExpires.Equal(c.t.Add(15897600*time.Second)) {
+	expires := got.AccessExpires.Equal(c.t.Add(8*time.Hour)) && got.RefreshExpires.Equal(c.t.Add(15897600*time.Second))
+	if got.Login != "jkjamies" || got.ID != 69278911 || got.Access != "ghu_1" || got.Refresh != "ghr_1" || !expires {
 		t.Fatalf("Wait() = %#v %v %v", got, got.AccessExpires, got.RefreshExpires)
 	}
 }
@@ -242,11 +242,12 @@ func TestALoginNeverPrintsItsTokens(t *testing.T) {
 
 // source is a Source over a stored login that expires at expires.
 func source(t *testing.T, f *fakeGitHub, c *clock, expires time.Time) (Source, Store) {
+	t.Helper()
 	a, _ := newApp(t, f, c)
 	dir := t.TempDir()
 	st := Store{Path: filepath.Join(dir, "github-user.json")}
-	if err := st.Save(Tokens{Login: "jkjamies", ID: 1, Access: "ghu_stored", Refresh: "ghr_stored",
-		AccessExpires: expires, RefreshExpires: start.Add(180 * 24 * time.Hour)}); err != nil {
+	stored := Tokens{Login: "jkjamies", ID: 1, Access: "ghu_stored", Refresh: "ghr_stored", AccessExpires: expires, RefreshExpires: start.Add(180 * 24 * time.Hour)}
+	if err := st.Save(stored); err != nil {
 		t.Fatal(err)
 	}
 	// No LockDir: the lock sits beside the login file.

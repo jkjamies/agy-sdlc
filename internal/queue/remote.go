@@ -218,11 +218,11 @@ func (s *Server) check(id string, req finishRequest) error {
 
 // keep replaces the task's outputs with the report's files.
 func (s *Server) keep(id string, files []File) error {
-	task := filepath.Join(s.Outputs, id)
-	if err := os.RemoveAll(task); err != nil {
+	dir := filepath.Join(s.Outputs, id)
+	if err := os.RemoveAll(dir); err != nil {
 		return errors.New("can't clear the task's outputs")
 	}
-	out := filepath.Join(task, "out")
+	out := filepath.Join(dir, "out")
 	if err := os.MkdirAll(filepath.Join(out, "logs"), 0o700); err != nil {
 		return errors.New("can't keep the task's outputs")
 	}

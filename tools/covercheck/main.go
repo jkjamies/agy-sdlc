@@ -69,7 +69,7 @@ func main() {
 func run(profile, floorsPath, goos string, update bool, out io.Writer) error {
 	f, err := os.Open(profile)
 	if err != nil {
-		return fmt.Errorf("%w; go test -coverprofile=%s ./... makes it", err, profile)
+		return fmt.Errorf("no cover profile, which go test -coverprofile=%s ./... makes: %w", profile, err)
 	}
 	defer f.Close()
 	pkgs, err := read(f)

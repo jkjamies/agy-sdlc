@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/launchd"
+	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/page"
 	"github.com/jkjamies/agy-sdlc/internal/queue"

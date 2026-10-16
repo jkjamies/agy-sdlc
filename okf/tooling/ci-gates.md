@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/blob/main/.github/workflows/ci.ym
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:33:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:12:00Z }
 ---
 
 # CI
@@ -27,8 +27,9 @@ checks, with one difference: CI sets `AGY_BROWSER_TESTS=1`, so a missing
 Chrome fails the page's browser test, while a local run without it skips
 that test when it finds no Chrome. Set it on the local `go test` to run as
 CI does.
-`main`'s ruleset requires `test` to pass on a pull request; the others run
-beside it, and become required when the ruleset names them.
+
+`main`'s ruleset requires all four jobs to pass on a pull request, each
+from GitHub Actions, on a branch up to date with `main`.
 
 ## The page in a browser
 

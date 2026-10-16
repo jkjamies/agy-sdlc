@@ -232,8 +232,8 @@ func appOn(t *testing.T, f *fakeGitHub, bots ...string) (app.Config, repoconfig.
 	t.Cleanup(srv.Close)
 	// The owner's login, as agy-orchestrator login keeps it.
 	login := filepath.Join(t.TempDir(), "github-user.json")
-	if err := (githubauth.Store{Path: login}).Save(githubauth.Tokens{Login: "jkjamies", ID: 69278911,
-		Access: loginToken, AccessExpires: time.Now().Add(8 * time.Hour)}); err != nil {
+	tokens := githubauth.Tokens{Login: "jkjamies", ID: 69278911, Access: loginToken, AccessExpires: time.Now().Add(8 * time.Hour)}
+	if err := (githubauth.Store{Path: login}).Save(tokens); err != nil {
 		t.Fatal(err)
 	}
 	if bots == nil {

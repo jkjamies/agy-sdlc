@@ -69,16 +69,16 @@ func TestTheProfileDeniesWhatItNamesOnAMac(t *testing.T) {
 		t.Errorf("cloned the key out of ~/.ssh under the sandbox: %q", out)
 	}
 	// The same file by the data volume's name, through APFS's firmlinks.
-	real, err := filepath.EvalSymlinks(key)
+	realKey, err := filepath.EvalSymlinks(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if onData := "/System/Volumes/Data" + real; fileExists(onData) {
+	if onData := "/System/Volumes/Data" + realKey; fileExists(onData) {
 		if out, err := run("cat '" + onData + "'"); err == nil {
 			t.Errorf("read %s under the sandbox: %q", onData, out)
 		}
 	} else {
-		t.Logf("no data volume spelling of %s to try", real)
+		t.Logf("no data volume spelling of %s to try", realKey)
 	}
 	if out, err := run("cat '" + notes + "'"); err != nil || out != "fine" {
 		t.Errorf("reading the rest of home = %q, %v; it must stay readable", out, err)

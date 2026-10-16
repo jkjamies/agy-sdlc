@@ -71,6 +71,9 @@ type Worker struct {
 
 	// runTask runs one task in tests; nil runs Execute.
 	runTask func(ctx context.Context, t task.Task, cfg repoconfig.Config) (task.Result, error)
+	// FinishWait is how long a report waits between tries; 0 for
+	// defaultFinishWait.
+	FinishWait time.Duration
 }
 
 // StopSignals are the signals that stop a command running tasks cleanly,
@@ -360,16 +363,25 @@ func (w Worker) finish(ctx context.Context, q Queue, claim string, done queue.Do
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(finishWait):
+		case <-time.After(w.finishWait()):
 		}
 	}
 	return err
 }
 
-var (
-	finishTries = 6
-	finishWait  = 10 * time.Second
+// A report is tried this many times, this long apart unless the worker
+// says otherwise.
+const (
+	finishTries       = 6
+	defaultFinishWait = 10 * time.Second
 )
+
+func (w Worker) finishWait() time.Duration {
+	if w.FinishWait > 0 {
+		return w.FinishWait
+	}
+	return defaultFinishWait
+}
 
 // work runs one task from the queue and says how it went, and where its
 // outputs are: none for a task that failed before it ran, so nothing an

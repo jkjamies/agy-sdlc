@@ -73,9 +73,9 @@ func TestTheBodySaysHowItGoesReady(t *testing.T) {
 	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.Contains(body, "It is a draft until CodeRabbit has reviewed its newest commit") {
 		t.Errorf("a draft's body = %q", body)
 	}
-	if body := Body(tk, res, nil, []string{"major"}, 3, false); strings.Contains(body, "draft until") ||
-		!strings.Contains(body, "asks the repository's reviewers for a review as it opens") {
-		t.Errorf("a ready pull request's body = %q", body)
+	ready := Body(tk, res, nil, []string{"major"}, 3, false)
+	if strings.Contains(ready, "draft until") || !strings.Contains(ready, "asks the repository's reviewers for a review as it opens") {
+		t.Errorf("a ready pull request's body = %q", ready)
 	}
 }
 

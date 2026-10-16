@@ -20,7 +20,7 @@ func homeFiles(t *testing.T, home string) map[string]any {
 	t.Helper()
 	out := map[string]any{}
 	// The work root is named as resolved, as /private/var for /var on a Mac.
-	real, err := filepath.EvalSymlinks(home)
+	realHome, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func homeFiles(t *testing.T, home string) map[string]any {
 			t.Fatalf("%s: %v", rel, err)
 		}
 		var v any
-		if err := json.Unmarshal([]byte(strings.ReplaceAll(strings.ReplaceAll(string(b), real, "HOME"), home, "HOME")), &v); err != nil {
+		if err := json.Unmarshal([]byte(strings.ReplaceAll(strings.ReplaceAll(string(b), realHome, "HOME"), home, "HOME")), &v); err != nil {
 			t.Fatalf("%s isn't JSON: %v", rel, err)
 		}
 		out[rel] = v
@@ -145,7 +145,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	// Through the page alone, from the same start.
 	pageHome := jiraSetupHome(t, github.URL)
 	_, e := newFlags("serve")
-	s := &setup{e: e, work: filepath.Join(pageHome, ".agy-sdlc", "work"), settings: filepath.Join(pageHome, "agy-settings.json"), base: context.Background()}
+	s := &setup{e: e, work: filepath.Join(pageHome, ".agy-sdlc", "work"), settings: filepath.Join(pageHome, "agy-settings.json")}
 	ctx := context.Background()
 	must := func(said string, err error) {
 		t.Helper()

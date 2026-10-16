@@ -401,8 +401,8 @@ func TestJiraComments(t *testing.T) {
 
 func TestJiraCommentsPageUntilTheyPassSince(t *testing.T) {
 	var starts []string
-	comment := func(min int) string {
-		return fmt.Sprintf(`{"author":{"accountId":"me"},"created":"2026-10-13T13:%02d:00.000+0000","body":{"type":"doc","content":[]}}`, min)
+	comment := func(minute int) string {
+		return fmt.Sprintf(`{"author":{"accountId":"me"},"created":"2026-10-13T13:%02d:00.000+0000","body":{"type":"doc","content":[]}}`, minute)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/rest/api/3/myself" {

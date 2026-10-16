@@ -127,8 +127,8 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	if real, _ := filepath.EvalSymlinks(e.outputs); w.Layout.State != real || !w.Sandbox {
-		t.Fatalf("worker = %+v; its state root must be %s, and agy sandboxed", w, real)
+	if realOutputs, _ := filepath.EvalSymlinks(e.outputs); w.Layout.State != realOutputs || !w.Sandbox {
+		t.Fatalf("worker = %+v; its state root must be %s, and agy sandboxed", w, realOutputs)
 	}
 	// A sandboxed task is kept from the secrets the config names as it
 	// starts, not only those it named when serve started.
@@ -201,7 +201,7 @@ func TestServeLoopRunsTheTasksBetweenPasses(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(ctx, func(context.Context) error { passed <- struct{}{}; return nil }, time.Hour, nil, runTasks, nil, func(string) {}, func(error) {})
+		done <- serveLoop(ctx, loopOptions{tick: func(context.Context) error { passed <- struct{}{}; return nil }, interval: time.Hour, runTasks: runTasks})
 	}()
 	<-passed // the first pass, at once
 	select {
@@ -227,8 +227,8 @@ func TestAWorkerThatFailsStopsServe(t *testing.T) {
 	broken := errors.New("the queue failed 20 times in a row")
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(context.Background(), func(context.Context) error { return nil }, time.Hour, nil,
-			func(context.Context, <-chan struct{}, func()) error { return broken }, nil, func(string) {}, func(error) {})
+		fails := func(context.Context, <-chan struct{}, func()) error { return broken }
+		done <- serveLoop(context.Background(), loopOptions{tick: func(context.Context) error { return nil }, interval: time.Hour, runTasks: fails})
 	}()
 	select {
 	case err := <-done:
@@ -284,7 +284,7 @@ func TestServeRunsTheTasksItQueues(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(ctx, tick, time.Hour, nil, e.tasks(w), nil, func(string) {}, func(err error) { t.Error(err) })
+		done <- serveLoop(ctx, loopOptions{tick: tick, interval: time.Hour, runTasks: e.tasks(w), logf: func(err error) { t.Error(err) }})
 	}()
 	select {
 	case <-collected:

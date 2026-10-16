@@ -102,5 +102,11 @@ unless the owner names another. Its pull request:
 
 ## Conventions
 
+**Go follows [Google's Go Style Guide](https://google.github.io/styleguide/go/),**
+its Style Decisions and Best Practices. `internal/lintcheck` holds what a
+parser can of it, and each finding names the guide's section; review holds
+the rest. Where the module differs, as its flags' hyphens do,
+[Go conventions](okf/standards/go-conventions.md) says so and why.
+
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `ci:`, `docs:`)
 with a body that explains why. Match the surrounding history.

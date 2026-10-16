@@ -141,11 +141,11 @@ func (g GitHub) Comments(ctx context.Context, key string, since time.Time) ([]Re
 // be ticket text rendered as markdown in the owner's name. A pull request
 // whose body says "Closes owner/repo#N" is linked by GitHub as well; the
 // comment makes the link visible from the issue at once.
-func (g GitHub) Link(ctx context.Context, key, _, url string) error {
-	if err := checkPullURL(url); err != nil {
+func (g GitHub) Link(ctx context.Context, key, _, link string) error {
+	if err := checkPullURL(link); err != nil {
 		return err
 	}
-	_, err := g.Comment(ctx, key, fmt.Sprintf("The agent opened %s.", url))
+	_, err := g.Comment(ctx, key, fmt.Sprintf("The agent opened %s.", link))
 	return err
 }
 

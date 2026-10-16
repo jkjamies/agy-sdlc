@@ -506,7 +506,10 @@ func (g gitRunner) run(ctx context.Context, extraEnv []string, args ...string) (
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.NewReplacer(g.token, "<token>", basic, "<token>").Replace(stderr.String())
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(msg))
+		if said := strings.TrimSpace(msg); said != "" {
+			return nil, fmt.Errorf("git %s: %s: %w", args[0], said, err)
+		}
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
 	}
 	return stdout.Bytes(), nil
 }

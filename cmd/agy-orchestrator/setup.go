@@ -33,8 +33,6 @@ import (
 type setup struct {
 	e              *env
 	work, settings string // where doctor looks, as serve has them
-	// base ends a login in progress when serve stops.
-	base context.Context
 	// notifier is the config's, nil when notifications are off.
 	notifier func(ctx context.Context, n notify.Notice) error
 	// restart stops serve for launchd to start again; nil when nothing
@@ -45,6 +43,7 @@ type setup struct {
 	login  page.LoginState
 	cancel context.CancelFunc // the login in progress
 	logins int                // how many were started, so a replaced one can't report
+	closed bool               // serve has stopped, so no login starts
 }
 
 // setupWait bounds the slowest setup action, every doctor check, with room
@@ -292,12 +291,35 @@ func parseProjects(text string) (map[string]tickets.Project, error) {
 // loginWait bounds asking GitHub for a login code.
 const loginWait = 30 * time.Second
 
+// stopping reports whether serve has stopped, and Close been called.
+func (s *setup) stopping() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// Close ends a login in progress, and refuses any later one, as serve does
+// when it stops: the device flow has no one left to save its answer for.
+func (s *setup) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
 // StartLogin starts a GitHub login through the device flow, as login does,
 // in place of one already started. Once the owner enters the code on
 // GitHub, the login is saved where login saves it, under the renewal lock,
 // if it is the owner's: anyone else's would stop the orchestrator, which
 // acts only as the owner, and is refused with the owner's kept.
 func (s *setup) StartLogin(ctx context.Context) error {
+	// Nor is GitHub asked for a code once serve has stopped; the check
+	// under the lock, below, holds against a Close in between.
+	if s.stopping() {
+		return errStopping
+	}
 	a, configured, err := app.LoginApp(s.e.appPath)
 	if err != nil {
 		return err
@@ -312,8 +334,14 @@ func (s *setup) StartLogin(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("GitHub didn't start a login: %w", err)
 	}
-	flow, stopFlow := context.WithCancel(s.base)
+	// The login outlives the request that started it, until Close.
+	flow, stopFlow := context.WithCancel(context.WithoutCancel(ctx))
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		stopFlow()
+		return errStopping
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -435,7 +463,7 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (string, e
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+token))
 	who, err := (&tickets.Jira{BaseURL: site, API: jc.api(), Auth: auth, HTTP: s.e.jiraHTTP}).Myself(ask)
 	if err != nil {
-		return "", fmt.Errorf("Jira didn't take them: %w; %s", err, jc.hint())
+		return "", fmt.Errorf("Jira didn't take them, so %s: %w", jc.hint(), err)
 	}
 	if unsure != "" {
 		who += ", though the site couldn't say the cloud ID is its own (" + unsure + ")"
@@ -487,8 +515,8 @@ func (e *env) editConfig(change func(map[string]json.RawMessage) error, before f
 	edits.Lock()
 	defer edits.Unlock()
 	path := e.orchPath
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
 	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

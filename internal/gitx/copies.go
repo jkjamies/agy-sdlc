@@ -36,6 +36,10 @@ import (
 type Copies struct {
 	Dir   string // where the copies are kept, under the state root
 	Locks string // where each copy's lock is taken
+
+	// between, in tests, writes to the copy at dir once a step is done, as
+	// a process that outlived its check could; nil does nothing.
+	between func(step, dir string)
 }
 
 // Clone clones one branch of url into r at depth 1, as the package's Clone
@@ -73,7 +77,7 @@ func (c Copies) Clone(ctx context.Context, url, branch string, r Repo) error {
 	if err != nil {
 		return err
 	}
-	err = cloneThrough(ctx, dir, url, branch, want, r)
+	err = c.cloneThrough(ctx, dir, url, branch, want, r)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
@@ -87,7 +91,7 @@ func (c Copies) Clone(ctx context.Context, url, branch string, r Repo) error {
 	if want, err = remoteHead(ctx, url, branch); err != nil {
 		return err
 	}
-	if err := cloneThrough(ctx, dir, url, branch, want, r); err != nil {
+	if err := c.cloneThrough(ctx, dir, url, branch, want, r); err != nil {
 		return fmt.Errorf("through a copy made afresh: %w", err)
 	}
 	return nil
@@ -95,15 +99,15 @@ func (c Copies) Clone(ctx context.Context, url, branch string, r Repo) error {
 
 // cloneThrough brings the copy at dir to want, the commit branch of url is
 // at, then clones that branch from it into r, and checks that r holds want.
-func cloneThrough(ctx context.Context, dir, url, branch, want string, r Repo) error {
-	if err := update(ctx, dir, url, branch, want); err != nil {
+func (c Copies) cloneThrough(ctx context.Context, dir, url, branch, want string, r Repo) error {
+	if err := c.update(ctx, dir, url, branch, want); err != nil {
 		return err
 	}
-	between("fetch", dir)
+	c.step("fetch", dir)
 	// A file URL, not a path: git then copies the objects through its
 	// transport, checking each against its name, and honours --depth.
-	if _, err := run(ctx, copyEnv(), "clone", "--quiet", "--depth", "1", "--branch", branch,
-		"--separate-git-dir="+r.GitDir, "--", "file://"+dir, r.WorkTree); err != nil {
+	clone := []string{"clone", "--quiet", "--depth", "1", "--branch", branch, "--separate-git-dir=" + r.GitDir, "--", "file://" + dir, r.WorkTree}
+	if _, err := run(ctx, copyEnv(), clone...); err != nil {
 		return err
 	}
 	// As a clone from url would have it, for whatever asks the checkout
@@ -123,11 +127,11 @@ func cloneThrough(ctx context.Context, dir, url, branch, want string, r Repo) er
 
 // update brings the copy at dir, made if it is missing, to want, the commit
 // branch of url is at.
-func update(ctx context.Context, dir, url, branch, want string) error {
+func (c Copies) update(ctx context.Context, dir, url, branch, want string) error {
 	if err := prepare(ctx, dir); err != nil {
 		return err
 	}
-	between("prepare", dir)
+	c.step("prepare", dir)
 	got, err := fetch(ctx, dir, url, branch)
 	if err != nil {
 		return err
@@ -138,9 +142,12 @@ func update(ctx context.Context, dir, url, branch, want string) error {
 	return nil
 }
 
-// between, in tests, writes to the copy at dir once a step is done, as a
-// process that outlived its check could.
-var between = func(step, dir string) {}
+// step marks a step done on the copy at dir, for between.
+func (c Copies) step(name, dir string) {
+	if c.between != nil {
+		c.between(name, dir)
+	}
+}
 
 // remoteHead asks url which commit branch is at. It names no repository, so
 // git reads none's config, wherever the worker runs: what the copy holds has

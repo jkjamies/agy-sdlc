@@ -49,9 +49,9 @@ type Source interface {
 	// Comments lists the ticket's comments made at or after since, oldest
 	// first, marking the owner's.
 	Comments(ctx context.Context, key string, since time.Time) ([]Remark, error)
-	// Link records a pull request on the ticket. url must be a pull
+	// Link records a pull request on the ticket. link must be a pull
 	// request's on github.com.
-	Link(ctx context.Context, key, title, url string) error
+	Link(ctx context.Context, key, title, link string) error
 }
 
 // Remark is one comment on a ticket. Its body is untrusted.

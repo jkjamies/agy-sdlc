@@ -20,8 +20,9 @@ import (
 // Status is how a check came out.
 type Status string
 
+// The ways a check comes out.
 const (
-	OK   Status = "ok"
+	OK   Status = "ok"   // works as it should
 	Warn Status = "warn" // works, but something is off
 	Fail Status = "fail" // won't work until it is fixed
 )

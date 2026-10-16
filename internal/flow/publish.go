@@ -125,7 +125,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		return Published{}, fmt.Errorf("%s: %w", marker, err)
 	}
 	if p.done(t) {
-		return p, fmt.Errorf("%s was %w; see %s", t.ID, ErrAlreadyPublished, marker)
+		return p, fmt.Errorf("%w: %s; see %s", ErrAlreadyPublished, t.ID, marker)
 	}
 	p.Issued, p.Problems = t.Issued, nil
 
@@ -143,8 +143,8 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	switch {
 	case t.Kind == task.KindResolve && res.Outcome == task.NeedsHuman:
 		p.PR = t.PR.Number
-		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner,
-			publish.Handoff(res.Reason, openThreads(t, res, owner, repo))); err != nil {
+		handoff := publish.Handoff(res.Reason, openThreads(t, res, owner, repo))
+		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, handoff); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
 		} else {
 			p.HandedOff = true
@@ -564,6 +564,7 @@ func (p Published) check(t task.Task, owner, repo string) error {
 // PRState is where a pull request stands on GitHub.
 type PRState string
 
+// The states a pull request can be in.
 const (
 	PROpen   PRState = "open"
 	PRMerged PRState = "merged"

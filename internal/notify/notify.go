@@ -46,11 +46,11 @@ const (
 	maxMessage  = 240
 )
 
-// timeout bounds each notifier's try, so a stuck one holds nothing up.
-// terminal-notifier waits for the owner's permission the first time it
+// defaultTimeout bounds each notifier's try, so a stuck one holds nothing
+// up. terminal-notifier waits for the owner's permission the first time it
 // runs; cut short, that notification goes through osascript instead, with
-// a timeout of its own. A variable, so tests can shorten it.
-var timeout = 10 * time.Second
+// a timeout of its own.
+const defaultTimeout = 10 * time.Second
 
 // notifierPaths are where Homebrew puts terminal-notifier, for when it
 // isn't on the PATH, as under launchd.
@@ -67,6 +67,8 @@ type Mac struct {
 	// Find returns terminal-notifier's path; nil looks on the PATH and
 	// where Homebrew puts it.
 	Find func() (string, bool)
+	// Timeout bounds each notifier's try; 0 or less for defaultTimeout.
+	Timeout time.Duration
 }
 
 // Notify shows n under Title. Its subtitle and message may hold a ticket's
@@ -87,7 +89,7 @@ func (m Mac) Notify(ctx context.Context, n Notice) error {
 	if message == "" {
 		message = subtitle
 	}
-	var failed error
+	var lastErr error
 	if path, ok := m.find(); ok {
 		argv := []string{path, "-title", Title, "-subtitle", asText(subtitle)}
 		if groupPattern.MatchString(n.Group) {
@@ -96,21 +98,25 @@ func (m Mac) Notify(ctx context.Context, n Notice) error {
 		if link, ok := safeLink(n.Link); ok {
 			argv = append(argv, "-open", link)
 		}
-		if failed = runFor(ctx, run, argv, message); failed == nil {
+		if lastErr = m.runFor(ctx, run, argv, message); lastErr == nil {
 			return nil
 		}
 	}
 	argv := append([]string{"osascript"}, script...)
 	argv = append(argv, Title, subtitle, message)
-	if err := runFor(ctx, run, argv, ""); err != nil {
-		return fmt.Errorf("show a notification: %w", errors.Join(failed, err))
+	if err := m.runFor(ctx, run, argv, ""); err != nil {
+		return fmt.Errorf("show a notification: %w", errors.Join(lastErr, err))
 	}
 	return nil
 }
 
 // runFor runs one notifier within its own timeout, so the fallback still
 // has its time when the first notifier used all of its own.
-func runFor(ctx context.Context, run func(context.Context, []string, string) error, argv []string, stdin string) error {
+func (m Mac) runFor(ctx context.Context, run func(context.Context, []string, string) error, argv []string, stdin string) error {
+	timeout := m.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return run(ctx, argv, stdin)
