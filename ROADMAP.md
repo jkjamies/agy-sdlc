@@ -51,14 +51,13 @@ updates this file.
 | Google's Go Style Guide | The guide as the module's style, 33 of its rules as lint tests that name its sections, and the code changed to pass them | `dacad79` |
 | Each run's model and tokens | The model agy resolved each run's name to, through its `/model`, in the result, on the record's page and in the pull request's body, and the tokens by kind, for each round in the result and each run on the page | `3552565` |
 | No dead stop for a missing review | A repo config's `coderabbit_off`, set by `repo coderabbit` or the page's switch; with the review on, one that fails to run or to finish leaves the change, which passed its checks, `unreviewed`, a draft held for the owner. `doctor` checks the CLI is signed in where a repo uses it | `7f0fba9` |
+| A fix round whose branch moved | When someone pushed to the agent's pull request, or updated or deleted its branch, while a fix round ran, `Push` says the branch moved, and the pull request is read again, so the round is planned again on its head as it is now, where it was retried as an outage, 10 times, and lost | `de66e63` |
 
 ## In review
 
-- **A fix round whose branch moved is planned again.** When someone pushed
-  to the agent's pull request, or updated or deleted its branch, while a
-  fix round ran, the round's push was retried like an outage, 10 times,
-  and the round lost. Now `Push` says the branch moved, and the round is
-  planned again on the new head: #42.
+- **Follow-ups to a missing review,** the owner's finds: an unreviewed
+  draft's ticket is linked at once, an unreviewed fix that names no patch
+  is refused, and `repo set` and `repo add` take `--coderabbit`: #43.
 
 ## Next
 

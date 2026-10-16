@@ -657,7 +657,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 				why = "handed to the owner on the pull request, which no CodeRabbit review covers: " + p.Unreviewed
 			}
 			rec.Move(store.Waiting, why, now)
-			return nil
+			// An unreviewed change's pull request is new, so it is linked at
+			// once, as any is; a fix round's was linked when it opened.
+			return o.link(ctx, rec, sources)
 		}
 		why := fmt.Sprintf("pushed %s", p.Commit)
 		if p.Commit == "" {
