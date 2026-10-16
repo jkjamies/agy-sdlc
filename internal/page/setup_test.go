@@ -26,6 +26,7 @@ type setupFake struct {
 	edits    []string
 	agy      int
 	jiraOn   []bool
+	doctors  int
 	checks   []Check
 	repos    []Installed
 	restarts int
@@ -66,7 +67,7 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 		AgyRules: func() (string, error) { s.agy++; return "Added them.", s.err },
 		JiraOn:   func(on bool) (string, error) { s.jiraOn = append(s.jiraOn, on); return "Done.", s.err },
 		Notify:   func(context.Context) (string, error) { s.notified++; return "Sent.", s.err },
-		Doctor:   func(context.Context) []Check { return s.checks },
+		Doctor:   func(context.Context) []Check { s.doctors++; return s.checks },
 	}
 	if restart {
 		f.page.Setup.Restart = func() (string, error) { s.restarts++; return "Restarting.", nil }

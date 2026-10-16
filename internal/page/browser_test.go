@@ -66,8 +66,9 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 	origins := map[string]string{}
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// ?probe=<action> serves the page as it is, its HTML and its
-		// headers, but the script policy, with one line that submits the
-		// page's own form for <action>, as a click does.
+		// headers, but the script policy, with one line that clicks the
+		// first button of the page's own form for <action>: a click, which
+		// a form's checks and its submit event see, as a person's would.
 		if action := r.URL.Query().Get("probe"); action != "" && r.Method == http.MethodGet {
 			rec := httptest.NewRecorder()
 			f.page.ServeHTTP(rec, r)
@@ -81,7 +82,7 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 				t.Errorf("the page has no form for %s", action)
 			}
 			w.WriteHeader(rec.Code)
-			_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), "</body>", `<script>document.querySelector('`+form+`').submit()</script></body>`, 1)))
+			_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), "</body>", `<script>document.querySelector('`+form+` button').click()</script></body>`, 1)))
 			return
 		}
 		// The fakes are written under mu, and read under it below.
@@ -107,7 +108,7 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		{"setup", "setup/app", func() bool { return len(s.apps) == 1 }},
 		{"setup", "setup/agy", func() bool { return s.agy == 1 }},
 		{"setup", "setup/login", func() bool { return s.started == 1 }},
-		{"setup", "setup/doctor", func() bool { return true }},
+		{"setup", "setup/doctor", func() bool { return s.doctors == 1 }},
 		{"setup", "setup/restart", func() bool { return s.restarts == 1 }},
 		{"setup/edit?kind=repo&name=kodalitywasm", "setup/edit", func() bool { return len(s.edits) == 1 }},
 	} {
