@@ -899,15 +899,20 @@ func serveCmd(args []string) (int, error) {
 			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
 		},
 	})
-	if err != nil {
-		return 1, err
-	}
 	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errStop):
+		// Whatever failed as it stopped, the owner asked it to: any code
+		// but 0 would have launchd start it again.
+		if err != nil {
+			logLine(os.Stderr, "%v", err)
+		}
+		fmt.Fprintln(os.Stderr, "stopped, at the page's word")
+		return 0, nil
+	case err != nil:
+		return 1, err
 	case errors.Is(cause, errRestart):
 		fmt.Fprintln(os.Stderr, "restarting, at the page's word")
 		return restartCode, nil
-	case errors.Is(cause, errStop):
-		fmt.Fprintln(os.Stderr, "stopped, at the page's word")
 	}
 	return 0, nil
 }
