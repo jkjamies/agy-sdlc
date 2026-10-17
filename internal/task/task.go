@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -52,6 +53,17 @@ type PullRequest struct {
 	HeadSHA string   `json:"head_sha"`
 	Round   int      `json:"round"` // the resolver round, from 1
 	Threads []Thread `json:"threads"`
+	// Checks are the head's checks that failed, which the round fixes or
+	// judges not the change's doing, as it does threads.
+	Checks []Check `json:"checks,omitempty"`
+}
+
+// Check is one of the head's checks that failed. Its name and what it says
+// of itself are the CI's, untrusted text, like the threads' asks.
+type Check struct {
+	ID      string `json:"id"` // what the agent calls it: C1, C2, ...
+	Name    string `json:"name"`
+	Summary string `json:"summary,omitempty"` // what it said of itself
 }
 
 // Thread is one review thread to fix. Asks are untrusted text, like the
@@ -315,8 +327,8 @@ func (p PullRequest) validate() []error {
 	if !shaPattern.MatchString(p.HeadSHA) {
 		errs = append(errs, fmt.Errorf("pr head_sha %q must be a full commit SHA", p.HeadSHA))
 	}
-	if len(p.Threads) == 0 {
-		errs = append(errs, errors.New("pr needs at least one thread"))
+	if len(p.Threads) == 0 && len(p.Checks) == 0 {
+		errs = append(errs, errors.New("pr needs at least one thread or check"))
 	}
 	seen := map[string]bool{}
 	for _, th := range p.Threads {
@@ -324,6 +336,12 @@ func (p PullRequest) validate() []error {
 			errs = append(errs, fmt.Errorf("thread %q needs a unique id, a comment_id and at least one ask", th.ID))
 		}
 		seen[th.ID] = true
+	}
+	for _, c := range p.Checks {
+		if c.ID == "" || seen[c.ID] || strings.TrimSpace(c.Name) == "" {
+			errs = append(errs, fmt.Errorf("check %q needs an id no thread or check has, and a name", c.ID))
+		}
+		seen[c.ID] = true
 	}
 	return errs
 }
@@ -367,15 +385,18 @@ type Result struct {
 	ReviewsUsed int     `json:"reviews_used"`
 	TotalTokens int64   `json:"total_tokens"`
 	Patch       string  `json:"patch,omitempty"` // file name inside the output directory
-	// Threads says, for a resolve task, how the agent answered each thread.
-	Threads    []ThreadOutcome `json:"threads,omitempty"`
-	StartedAt  time.Time       `json:"started_at"`
-	FinishedAt time.Time       `json:"finished_at"`
+	// Threads says, for a resolve task, how the agent answered each thread,
+	// and FailedChecks each of the head's checks that failed, by its ID.
+	Threads      []ThreadOutcome `json:"threads,omitempty"`
+	FailedChecks []ThreadOutcome `json:"failed_checks,omitempty"`
+	StartedAt    time.Time       `json:"started_at"`
+	FinishedAt   time.Time       `json:"finished_at"`
 }
 
-// ThreadOutcome is the agent's answer to one thread: a verdict, and a note
-// that says what the fix was, why the thread is invalid, or what a person
-// must decide. Note is the agent's own text, so it is untrusted too.
+// ThreadOutcome is the agent's answer to one thread, or to one check that
+// failed: a verdict, and a note that says what the fix was, why the thread
+// is invalid or the failure isn't the change's doing, or what a person must
+// decide. Note is the agent's own text, so it is untrusted too.
 type ThreadOutcome struct {
 	ID        string `json:"id"`
 	CommentID int64  `json:"comment_id"`

@@ -66,8 +66,9 @@ concept is plain code in `internal/run`, which decides every outcome.
 3. **The brief.** A new task gets the ticket, fenced, and the orchestrator's
    plan when it has one, in a fence of its own and labelled as a suggestion
    the ticket and the repo's instructions outrank. A resolve task gets the
-   pull request's text and the threads, each fenced, with short IDs (`T1`,
-   `T2`…) it must answer by. Both point the agent at the repo's instruction
+   pull request's text, the threads and the head's checks that failed, each
+   fenced, with short IDs (`T1`, `T2`…, and `C1`, `C2`… for the checks) it
+   must answer by. Both point the agent at the repo's instruction
    files, list the protected paths and the only commands it may run, and ask
    for a JSON report against a schema ([agy](/modules/agy.md)).
    - **No sign-off in anyone's name.** The brief forbids the agent to add or
@@ -134,8 +135,8 @@ concept is plain code in `internal/run`, which decides every outcome.
    - a round passes its checks once the task's `max_reviews` are spent.
 
 Fix-round prompts quote the failure in a fresh fence, at most 24 KB of it.
-For a resolve task they also ask for every thread's verdict again, and the
-latest answer for each thread wins.
+For a resolve task they also ask for every thread's and check's verdict
+again, and the latest answer for each wins.
 
 **A resolve task's threads.** The brief quotes each thread's asks with each
 asker's role (the owner, the review bot, a teammate, or another reviewer)
@@ -150,13 +151,23 @@ thread a verdict and a note:
   the question. A matter of taste is the owner's to decide: the agent does
   it when the owner asked, and asks when someone else did.
 
-The verdicts are claims, so a thread needs a person when the agent:
+**A resolve task's failing checks.** The brief quotes each check's name and
+what it said of itself, in a fence of its own, as the CI's text. The agent
+gives each a verdict and a note in the same list: `fixed`, when its change
+makes it pass; `invalid`, when the failure isn't this change's doing, such
+as a flaky test, an outage or a failure the base branch has too; or
+`needs_person`, when it can't tell or can't fix it here. The result keeps
+them as `failed_checks` ([task](/modules/task.md)).
+
+The verdicts are claims, so a thread or a check needs a person when the
+agent:
 - didn't answer it;
 - gave a verdict it doesn't have;
 - turned it down without saying why;
 - says it fixed it in a run that changed nothing.
 
-[publish](/workflows/publish.md) answers each thread by its verdict.
+[publish](/workflows/publish.md) answers each thread and check by its
+verdict.
 
 ## Outcomes
 

@@ -80,9 +80,11 @@ A resolve task adds `pr`, which only resolve tasks may have:
 | `head_sha` | the full commit its threads were read at; the fix builds on it, and is pushed only while the branch is still there |
 | `round` | the fix round's number over the pull request's life, used in the `Agy-Round` trailer |
 | `threads` | one entry per thread: `id` (`T1`…, what the agent answers by), `node_id`, `comment_id` (the comment that started it, which replies go through), `path`, `line`, `by_bot` (a bot started it, so a fix resolves it), `endorsed` (how the owner or CodeRabbit backed a thread someone else started), and `asks`, the reviewers' comments, each with `author`, `role` (`owner`, `review bot`, `teammate` or `other`) and `body` |
+| `checks` | the head's checks that failed, for the round to fix or judge: `id` (`C1`…, which shares the threads' IDs' space), `name` and `summary`, what it said of itself. Both are the CI's text, untrusted, like the asks |
 
-Validation rejects a resolve task without threads, with a short SHA, or with
-a thread that has no comment ID or nothing asked.
+Validation rejects a resolve task with neither threads nor checks, with a
+short SHA, with a thread that has no comment ID or nothing asked, or with a
+check that has no name or an ID a thread or another check has.
 
 ## The result
 
@@ -98,4 +100,5 @@ a thread that has no comment ID or nothing asked.
 | `rounds` | per round: the conversation ID, the agent's status and outcome, denied tools, changed files, each check with its log, the review summary, the verdict, seconds, and tokens: the budget's count, input plus output, and its `usage`, by kind, as agy reported it |
 | `reviews_used`, `total_tokens` | what the task cost |
 | `threads` | for a resolve task, each thread's `id`, `comment_id`, `verdict` (`fixed`, `invalid` or `needs_person`, the last for one that is empty or none of these) and the agent's `note`: what it changed, why the thread is mistaken, or what a person must decide |
+| `failed_checks` | for a resolve task, the agent's answer to each failing check, by its `id`, with its `verdict` and `note`, as for a thread: `invalid` for a failure that isn't the change's doing |
 | `started_at`, `finished_at` | timing |

@@ -31,9 +31,10 @@ the two commands after it.
 2. **Reads the pull request** as the owner, using one GraphQL query
    ([resolve package](/modules/resolve.md)): the labels, when the cap label
    was last added, whether it has been ready for review before, the reviews,
-   the commits, the recent comments and the review threads. It records when
-   it first saw the head commit, in its own state (`prs/<repo>-<N>.json`).
-   A handoff it started there and didn't finish is finished first.
+   the commits, the recent comments and the review threads; then, in a
+   query of their own, the head's checks. It records when it first saw the
+   head commit, in its own state (`prs/<repo>-<N>.json`). A handoff it
+   started there and didn't finish is finished first.
 3. **Decides,** as below.
 4. **Plans the round, if there is one:**
    - **The task:** a resolve task with ID `<repo>-pr<N>-r<seq>`, where `seq`
@@ -110,7 +111,7 @@ review it until then:
   doesn't count, nor does CodeRabbit's own status, whose review it waits
   for as above. An hour from when the resolver first saw the head, it goes
   ready with some still running, and its note names them. A check that
-  failed doesn't hold it back. Reading checks takes the App's Checks and
+  failed starts a fix round instead, as below. Reading checks takes the App's Checks and
   Commit statuses permissions, read-only. Without them, or with more than
   100 checks, a draft is decided as before, without its checks, and
   `doctor` says which installations lack them.
@@ -176,6 +177,30 @@ Within those:
   then CodeRabbit's, then a teammate's, and a matter of taste is the
   owner's to decide ([run](/workflows/run.md)).
 
+**Failing checks start fix rounds.** A check of the head that failed, of
+those that count, is taken up as a thread is, in the same round as any
+threads, up to 10 a round, the rest waiting for the next if they still
+fail. *Why:* the worker's checks run on the Mac, and CI often runs on
+Linux, or runs checks the Mac can't.
+- **What the agent gets:** each check's name, and what it said of itself:
+  a check run's title and summary, then its first 10 annotations, the lines
+  its errors point at, or a status's description. It is the CI's text, so
+  it is fenced as untrusted ([run](/workflows/run.md)).
+- **What it answers:** a verdict on each, as for a thread: `fixed`;
+  `invalid`, not this change's doing, such as a flaky test, an outage or a
+  failure the base branch has too; or `needs_person`.
+- **Once a head:** one comment answers them all, each with its verdict and
+  note, tagged with a marker for its name and the head
+  ([publish](/workflows/publish.md)), and the publisher records them in
+  its own state. A check answered on a head, by either, isn't taken up
+  again on it, so one judged not this change's doing doesn't loop. A fix
+  pushes a new head, whose checks run again: a check that fails again
+  starts another round, which counts toward the cap like any other.
+- **What doesn't count:** a check the repo config's `ignore_checks` names,
+  and CodeRabbit's own status.
+- **Without the App's permission to read checks,** none is read, and none
+  starts a round.
+
 **The cap:** rounds are the commits with an `Agy-Round:` trailer, counted by
 author date, which survives a rebase, unlike the commit date.
 - At `max_rounds` rounds since the owner's last review, 3 by default, the pull
@@ -203,9 +228,11 @@ author date, which survives a rebase, unlike the commit date.
     reads, so some could go unseen;
   - a round that fails 3 times;
   - from [publish](/workflows/publish.md), a round that ends `needs_human`,
-    or threads that need the owner's decision, or a change that went up
-    unreviewed. A thread the agent judged mistaken gets its reason, and the
-    work carries on;
+    or threads or checks that need the owner's decision, or a change that
+    went up unreviewed. A thread the agent judged mistaken gets its reason,
+    and the work carries on, and so does a check it judged not the change's
+    doing. A check left to the owner links to the pull request's checks,
+    never to the link the CI gives;
   - from the [orchestrator](/workflows/orchestrate.md), fix rounds or review
     steps that keep failing.
 
@@ -222,7 +249,8 @@ From the App config ([app](/modules/app.md)):
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked when a draft goes ready; `coderabbit_off`, with which the
 agent never asks CodeRabbit for a review; and `ignore_checks`, the head's
-checks a draft doesn't wait for.
+checks that count for nothing: a draft doesn't wait for them, and they
+start no round.
 
 Only a thread that a bot such as CodeRabbit started is resolved, by the
 publisher once its fix is pushed ([publish](/workflows/publish.md)). The

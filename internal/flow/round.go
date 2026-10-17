@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,7 +116,8 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
-		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace,
+		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered,
+		CheckMarker: func(name string) string { return publish.CheckMarker(pr.HeadSHA, name) },
 	}
 	// CodeRabbit doesn't review a draft unless asked, and with the review
 	// off, the agent never asks it to.
@@ -280,6 +282,10 @@ type prRecord struct {
 	// Unreviewed is set once the publisher has pushed a change no
 	// CodeRabbit review covers, for good: the pull request holds it.
 	Unreviewed bool `json:"unreviewed,omitempty"`
+	// Answered are the checks, by name, the agent answered on HeadSHA, so
+	// none is taken up again on it, though the comment that answered them
+	// is no longer among the recent ones.
+	Answered []string `json:"answered_checks,omitempty"`
 }
 
 func readPRRecord(path string) (prRecord, error) {
@@ -319,8 +325,23 @@ func headSeen(path, head string, now time.Time) (prRecord, error) {
 		}
 		return r, nil
 	}
-	r.HeadSHA, r.At, r.AskedAt = head, now, time.Time{}
+	r.HeadSHA, r.At, r.AskedAt, r.Answered = head, now, time.Time{}, nil
 	return r, writePRRecord(path, r)
+}
+
+// setAnswered records the checks, by name, the agent answered on head, the
+// head the record is of.
+func setAnswered(path, head string, names []string) error {
+	r, err := readPRRecord(path)
+	if err != nil || r.HeadSHA != head {
+		return err
+	}
+	for _, name := range names {
+		if !slices.ContainsFunc(r.Answered, func(a string) bool { return strings.EqualFold(a, name) }) {
+			r.Answered = append(r.Answered, name)
+		}
+	}
+	return writePRRecord(path, r)
 }
 
 // setAsked records that CodeRabbit was asked to review the head, at now.
@@ -460,5 +481,11 @@ func resolveTask(ac app.Config, cfg repoconfig.Config, pr resolve.PR, d resolve.
 		}
 		t.PR.Threads = append(t.PR.Threads, tt)
 	}
+	for i, c := range d.Checks {
+		t.PR.Checks = append(t.PR.Checks, task.Check{ID: fmt.Sprintf("C%d", i+1), Name: c.Name, Summary: cutRunes(c.Summary, maxCheckSummary)})
+	}
 	return t
 }
+
+// maxCheckSummary bounds what a failing check says of itself, in its task.
+const maxCheckSummary = 4000
