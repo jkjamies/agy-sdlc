@@ -34,6 +34,15 @@ and hands each action to `serve`.
 - **How the passes stand:** when the last ran and for how long, whether one
   runs now, what the last couldn't do, and whether `serve` runs the tasks
   too.
+- **Tasks nothing takes:** once tasks have waited 5 minutes with none
+  running and no pause, a banner says nothing is taking them, and what to
+  do, by what was meant to take them: to start the orchestrator again with
+  `--shared-user`, with `start` on macOS and `serve` elsewhere, to start
+  the worker of another user, or to read the log. A claim no worker has
+  asked after for 2 minutes, as a crashed one leaves, runs nothing
+  ([queue](/modules/queue.md)). `serve` looks every 30 seconds, and the
+  page reads the queue as it is when shown, so a task taken since hides the
+  banner.
 - **A record's own page:** its ticket and pull request, its plan, what its
   runs used, and its whole history as a timeline, the newest first. Its
   Runs table gives each counted run: when it finished, the model it ran on,

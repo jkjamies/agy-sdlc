@@ -166,14 +166,20 @@ orchestrator shows a notification ([notify](/modules/notify.md)) when:
   the owner, and the reason says why no review covers it. *Why:* a CLI
   that broke would otherwise make every pull request unreviewed, unseen;
 - a record comes to `approval`: "KW-12 waits for your approval";
-- a draft goes ready for review: "KW-12 is ready for review", and why.
+- a draft goes ready for review: "KW-12 is ready for review", and why;
+- tasks have waited 5 minutes in the queue with none running and no pause:
+  "Nothing is taking tasks", and what to do, by what was meant to take
+  them ([page](/modules/page.md)). It goes out once a stretch, which a task
+  taken, a pause or an empty queue ends. It names no ticket and opens
+  nothing when clicked, since the page's link holds its key.
 
-Each goes out once, as the record changes, named by the ticket's key. With
-terminal-notifier installed, a click opens the pull request, or the ticket
-before there is one, and a later notice about the same ticket replaces the
-earlier one. One that can't be shown is reported with the pass's errors and
-holds nothing back. They are on by default on macOS, and `"notify": false`
-in the config turns them off. Elsewhere there are none.
+A record's notice goes out once, as the record changes, named by the
+ticket's key. With terminal-notifier installed, a click opens the pull
+request, or the ticket before there is one, and a later notice about the
+same ticket replaces the earlier one. One that can't be shown is reported
+with the pass's errors and holds nothing back. They are on by default on
+macOS, and `"notify": false` in the config turns them off. Elsewhere there
+are none.
 
 ## The states
 

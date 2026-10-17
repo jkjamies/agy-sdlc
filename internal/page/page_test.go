@@ -381,6 +381,30 @@ func TestAPausedPageSaysSoAndOffersResume(t *testing.T) {
 	}
 }
 
+func TestTasksNothingTakesShowWhileTheyWait(t *testing.T) {
+	f := newFixture()
+	const said = "Nothing is taking tasks: start it again with --shared-user."
+	f.page.Passes = func() Passes { return Passes{Every: 2 * time.Minute, Untaken: said} }
+	waiting := []queue.Entry{{TaskID: "kw-6", Since: now.Add(-time.Hour)}}
+	for _, c := range []struct {
+		name string
+		snap queue.Snapshot
+		want bool
+	}{
+		{"they wait, none running", queue.Snapshot{Pending: waiting}, true},
+		// serve looks every 30 seconds; the queue is read now.
+		{"one taken since serve looked", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-5", Since: now, Seen: now}}}, false},
+		{"a claim no worker has asked after", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-5", Since: now, Seen: now.Add(-time.Hour)}}}, true},
+		{"paused since", queue.Snapshot{Pending: waiting, Paused: true, Since: now}, false},
+		{"none waits now", queue.Snapshot{}, false},
+	} {
+		f.snap = c.snap
+		if got := strings.Contains(f.get(t, "/"+testKey+"/").Body.String(), said); got != c.want {
+			t.Errorf("%s: the page says nothing takes them = %v; want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestAnActionIsAPostFromThePageItself(t *testing.T) {
 	f := newFixture()
 	form := url.Values{"id": {"KW-3"}}

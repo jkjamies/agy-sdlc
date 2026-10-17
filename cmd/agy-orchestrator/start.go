@@ -217,6 +217,9 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 		fmt.Println("The page is up; agy-orchestrator page opens it.")
 	}
 	fmt.Printf("Started under launchd, as %s: it starts again at login and after a failure. Its log is %s, and agy-orchestrator stop stops it.\n", jobLabel, job.Log)
+	if !*so.shared && *so.workerSocket == "" {
+		fmt.Printf("Warning: %s.\n", noTasksHere("start"))
+	}
 	return 0, nil
 }
 

@@ -242,7 +242,9 @@ the `serve` flags you give it.
   ([worker](/modules/worker.md)). The checks then run as the user who holds
   your GitHub login, which the flag accepts, and `serve` warns at every
   start ([Security](/standards/security.md)). Without it, the orchestrator
-  runs no agent code, and a worker must take the tasks.
+  runs no agent code, and a worker must take the tasks: `start` and `serve`
+  warn that nothing there runs them, and the page says so once they have
+  waited 5 minutes.
 - **A worker of its own,** `agy-worker serve`, takes the tasks instead: as a
   second macOS user beside `serve --worker-socket`, or on one user as
   `agy-worker serve --shared-user` beside a plain `serve`. Both take the
@@ -273,7 +275,8 @@ again after a restart. `page --print` prints the link instead; keep it to
 yourself, since it opens the page.
 
 **Notifications** tell you when a ticket needs you, when a plan waits for
-your approval, and when a pull request is ready for review. With
+your approval, when a pull request is ready for review, and when tasks wait
+with nothing taking them. With
 terminal-notifier, a click opens the pull request or the ticket
 ([notify](/modules/notify.md)).
 
@@ -287,6 +290,7 @@ terminal-notifier, a click opens the pull request or the ticket
 | "needs you", on a pull request | handed off: labeled `needs-human`, assigned to you, with a comment that says why, such as a conflict with its base, and lists the threads and checks left to you ([resolve](/workflows/resolve.md)) | review it on GitHub. A new review of yours starts the fix rounds again and takes the label off. Or finish it yourself |
 | "needs you", with no CodeRabbit review | the change passed its checks, but no CodeRabbit review covers it: the repo turns CodeRabbit off, or the review failed, as with the CLI missing, signed out or rate-limited. It is a draft, handed to you, which stays one until you make it ready | review it yourself, and make it ready when it is. If the review failed, fix the CLI, which `doctor` checks, so later changes get it |
 | "is ready for review" | CodeRabbit has had its say on the draft, its checks have finished, or run for an hour, and it went ready, and the repo's reviewers were asked | review and merge it yourself: the agent never merges |
+| "Nothing is taking tasks", on the page and in a notification | tasks have waited 5 minutes with none running. Most often the orchestrator started without `--shared-user`, so it runs none, and no `agy-worker serve` takes them; with two users, the worker isn't running. A task a crashed worker left claimed counts as none running | on a single-user Mac, start it again with `agy-orchestrator start --shared-user`, whose worker puts a left task back as it starts; with two users, start the worker or read its log |
 
 **Holding the work.** `agy-orchestrator pause` stops every pass and every
 task from starting, until `agy-orchestrator resume`, across restarts. A pass

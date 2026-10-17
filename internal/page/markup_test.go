@@ -57,6 +57,11 @@ func everyPage(t *testing.T) map[string]string {
 	}
 	pages["restart"] = f.post(t, key+"setup/restart", nil, nil).Body.String()
 	pages["stop"] = f.post(t, key+"setup/stop", nil, nil).Body.String()
+	f.page.Passes = func() Passes {
+		return Passes{Every: 2 * time.Minute, Untaken: "Nothing is taking tasks: <b>start</b> one."}
+	}
+	f.snap.Pending, f.snap.Claimed = []queue.Entry{{TaskID: "kw-6", Since: now}}, nil
+	pages["status untaken"] = f.get(t, key).Body.String()
 	f.snap.Paused = true
 	pages["status paused"] = f.get(t, key).Body.String()
 	f.err = errors.New("KW-7 is published")

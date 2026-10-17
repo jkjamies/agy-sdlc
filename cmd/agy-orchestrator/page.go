@@ -88,10 +88,12 @@ func writePrivate(path, body string) error {
 	return werr
 }
 
-// passStatus is how the passes stand, for the page.
+// passStatus is how the passes stand, for the page, with whether tasks
+// wait that nothing takes, when untaken watches for that.
 type passStatus struct {
-	mu sync.Mutex
-	p  page.Passes
+	mu      sync.Mutex
+	p       page.Passes
+	untaken *untaken
 }
 
 func (s *passStatus) get() page.Passes {
@@ -99,6 +101,9 @@ func (s *passStatus) get() page.Passes {
 	defer s.mu.Unlock()
 	p := s.p
 	p.Errors = append([]string(nil), s.p.Errors...)
+	if s.untaken != nil {
+		p.Untaken = s.untaken.text()
+	}
 	return p
 }
 
