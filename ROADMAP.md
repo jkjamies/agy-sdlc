@@ -58,13 +58,10 @@ updates this file.
 | A draft waits for its checks | The head's check runs and commit statuses are read, and a draft waits for those still running, for an hour, but those the repo config ignores and CodeRabbit's own; without the App's permission to read them, it is decided as before | `28f89d9` |
 | CI failures start fix rounds | A failing check of the head, of those that count, is answered as a thread is, fixed or judged not this change's doing, once for that head, with its name, summary and first annotations fenced as untrusted | `95cd56f` |
 | Behind or in conflict | A pull request in conflict with its base goes to the owner; one behind it, where a ruleset requires branches to be current, is brought up to date by GitHub, a merge, once for each head | `fffa98a` |
+| The CLI reaches a running orchestrator | `retry`, `approve` and `model pick` go to a running orchestrator as a request in its own state, which it takes up between passes, as it does the page's buttons, and answers for the CLI to print, where they needed it stopped | `cee37d7` |
 
 ## In review
 
-- **The CLI reaches a running orchestrator,** the first part of
-  cancelling: `retry`, `approve` and `model pick` go to it as a request it
-  takes up between passes, as it does the page's buttons, where they
-  needed it stopped: #49.
 - **A usage summary,** on the page and with `usage`: runs, rounds, tokens,
   reviews and the agent's, checks' and reviews' time, the last 7 and 30
   days by model and by repo, and all time from a total each record keeps,
