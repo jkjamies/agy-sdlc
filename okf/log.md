@@ -10,7 +10,9 @@
     request ([resolve package](/modules/resolve.md)).
   - A conflict is a handoff, threads or not: the agent never merges or
     rewrites a branch.
-  - A ready pull request that is `BEHIND`, with nothing else to do, gets
+  - A ready pull request that is `BEHIND`, with nothing else to do, and
+    whose base requires branches to be current, by its rulesets or its
+    branch protection as `publish.RequiresCurrent` reads them, gets
     `publish.UpdateBranch`, a merge of the base into it, never a rewrite,
     at the head read, once for each head by the publisher's record
     ([publish package](/modules/publish.md)). GitHub refusing is acting

@@ -207,15 +207,21 @@ someone, and it should be clear on whom.
   or not: the agent never merges or rewrites a branch, and no fix round
   settles a conflict. Once the owner has settled it, their review starts
   the agent again.
-- **Behind** its base, where the repository requires branches to be
-  current before they merge, and with nothing else to do, the publisher
-  asks GitHub to update the branch: GitHub merges the base into it, never
-  rewriting it, and only while it is at the head read. It asks once for
-  each head, by its own record. Still behind at that head 30 minutes after
-  GitHub took the update, it goes to the owner rather than wait for good.
-  GitHub says a draft is a draft rather than
-  behind, so a draft is updated once it is ready. A repository that
-  doesn't require branches to be current isn't asked anything.
+- **Behind** its base, where the repository requires branches to be current
+  before they merge, and with nothing else to do, the publisher asks GitHub
+  to update the branch: GitHub merges the base into it, never rewriting it,
+  and only while it is at the head read.
+  - **Only where required.** GitHub's `BEHIND` alone doesn't say the
+    repository requires it, so the publisher reads that too: a ruleset's
+    required status checks with their strict policy, or the branch's own
+    protection, as the login can read them. A base that doesn't require it,
+    or whose rules can't be read, is left as it is, with no merge commit it
+    needn't have.
+  - **Once a head,** by the publisher's own record. Still behind at that
+    head 30 minutes after GitHub took the update, it goes to the owner
+    rather than wait for good.
+  - **A draft** is a draft to GitHub rather than behind, so it is updated
+    once it is ready.
 - **When GitHub refuses,** as for a base whose new commits change its
   workflows, which the App may not touch, that is acting that failed: it
   is tried again, and goes to a person once it keeps failing

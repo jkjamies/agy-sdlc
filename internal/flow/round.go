@@ -109,6 +109,14 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		return p, err
 	}
 	now := time.Now()
+	// Whether its base requires a branch to be current matters only to one
+	// behind it, and reading it can fail like any read: then it is left be.
+	requiresCurrent := false
+	if strings.EqualFold(pr.MergeState, "BEHIND") {
+		if must, err := publish.RequiresCurrent(ctx, reader, owner, repo, pr.BaseRef); err == nil {
+			requiresCurrent = must
+		}
+	}
 	recPath := dirs.pr(cfg.Name, number)
 	rec, err := headSeen(recPath, pr.HeadSHA, now)
 	if err != nil {
@@ -121,7 +129,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
-		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered, UpdateAsked: rec.UpdateAsked, UpdateWait: updateWait,
+		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered, RequiresCurrent: requiresCurrent, UpdateAsked: rec.UpdateAsked, UpdateWait: updateWait,
 		CheckMarker: func(name string) string { return publish.CheckMarker(pr.HeadSHA, name) },
 	}
 	// CodeRabbit doesn't review a draft unless asked, and with the review

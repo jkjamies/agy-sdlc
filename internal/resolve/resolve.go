@@ -175,6 +175,11 @@ type Policy struct {
 	// which it goes ready with them still running, and says so.
 	IgnoreChecks []string
 	CheckGrace   time.Duration
+	// RequiresCurrent says the base requires a branch to be current with it
+	// before it merges, by its rulesets or its branch protection, as the
+	// login reads them: GitHub's BEHIND alone doesn't say so. Without it, a
+	// branch behind is left as it is.
+	RequiresCurrent bool
 	// UpdateAsked is when the publisher asked GitHub to update the head's
 	// branch with its base, by its own record, so it isn't asked twice for
 	// one head. A branch still at that head UpdateWait after goes to a
@@ -294,12 +299,14 @@ func Decide(pr PR, p Policy) Decision {
 		switch {
 		case pr.IsDraft:
 			return promoteOrWait(pr, p)
-		case strings.EqualFold(pr.MergeState, "BEHIND") && !p.UpdateAsked.IsZero() && p.Now.Sub(p.UpdateAsked) < p.UpdateWait:
+		case !strings.EqualFold(pr.MergeState, "BEHIND") || !p.RequiresCurrent:
+			// Current, or behind where it needn't be current: nothing to do.
+		case !p.UpdateAsked.IsZero() && p.Now.Sub(p.UpdateAsked) < p.UpdateWait:
 			return Decision{Reason: "waiting for GitHub to update its branch with " + pr.BaseRef}
-		case strings.EqualFold(pr.MergeState, "BEHIND") && !p.UpdateAsked.IsZero():
+		case !p.UpdateAsked.IsZero():
 			return handOff(pr, p, ownerAt, nil, fmt.Sprintf("GitHub was asked to update its branch with %s, and it is still behind %d minutes later",
 				pr.BaseRef, int(p.UpdateWait.Minutes())))
-		case strings.EqualFold(pr.MergeState, "BEHIND"):
+		default:
 			return Decision{Update: true, Reason: "behind " + pr.BaseRef + ", which the repository requires it to be current with"}
 		}
 		return Decision{Reason: "no unanswered threads from the reviewers that count"}

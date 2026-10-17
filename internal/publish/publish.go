@@ -454,6 +454,41 @@ func OnBranch(ctx context.Context, api API, owner, repo, branch, sha string) (bo
 	return cmp.Status == "ahead" || cmp.Status == "identical", nil
 }
 
+// RequiresCurrent reports whether a pull request into branch merges only
+// once it is current with it: a ruleset's required status checks with their
+// strict policy on it, or its own branch protection's. GitHub's BEHIND
+// alone doesn't say that the repository requires it.
+func RequiresCurrent(ctx context.Context, api API, owner, repo, branch string) (bool, error) {
+	if !refName.MatchString(branch) || strings.Contains(branch, "..") {
+		return false, fmt.Errorf("%q is not a plain branch name", branch)
+	}
+	var rules []struct {
+		Type       string `json:"type"`
+		Parameters struct {
+			Strict bool `json:"strict_required_status_checks_policy"`
+		} `json:"parameters"`
+	}
+	if err := api.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/rules/branches/%s", owner, repo, url.PathEscape(branch)), nil, &rules); err != nil {
+		return false, fmt.Errorf("the rules for %s: %w", branch, err)
+	}
+	for _, r := range rules {
+		if r.Type == "required_status_checks" && r.Parameters.Strict {
+			return true, nil
+		}
+	}
+	var b struct {
+		Protection struct {
+			RequiredStatusChecks *struct {
+				Strict bool `json:"strict"`
+			} `json:"required_status_checks"`
+		} `json:"protection"`
+	}
+	if err := api.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/branches/%s", owner, repo, url.PathEscape(branch)), nil, &b); err != nil {
+		return false, fmt.Errorf("the branch %s: %w", branch, err)
+	}
+	return b.Protection.RequiredStatusChecks != nil && b.Protection.RequiredStatusChecks.Strict, nil
+}
+
 // UpdateBranch asks GitHub to bring a pull request's branch up to date with
 // its base, by merging the base into it, never by a rewrite, and only while
 // the branch is still at head.

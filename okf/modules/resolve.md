@@ -91,11 +91,11 @@ The order:
    - Logins match the way GitHub reports them: REST says `name[bot]` where
      GraphQL says `name`.
 5. **Nothing to do** if no thread is left, nor any failing check, but for
-   a ready pull request whose `MergeState` is `BEHIND`, which GitHub says
-   only where the repository requires branches to be current: then
-   `Decision.Update`, once for its head, unless `UpdateAsked` says the
-   publisher already asked. One still behind `UpdateWait` after that is
-   handed off.
+   a ready pull request whose `MergeState` is `BEHIND` where
+   `RequiresCurrent` says its base requires branches to be current, which
+   `BEHIND` alone doesn't: then `Decision.Update`, once for its head,
+   unless `UpdateAsked` says the publisher already asked. One still behind
+   `UpdateWait` after that is handed off.
 6. **The cap.** Count commits with an `Agy-Round:` trailer authored after the
    owner's last review. At `MaxRounds`, hand off, unless the agent already
    posted a handoff (found by `HandoffMarker`) after both that review and the

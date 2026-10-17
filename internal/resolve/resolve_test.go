@@ -64,13 +64,20 @@ func TestAConflictGoesToTheOwnerAndABranchBehindIsUpdated(t *testing.T) {
 	if d := Decide(withThreads, policy); !d.Cap || d.Act {
 		t.Fatalf("Decide() of a conflict with threads = %+v", d)
 	}
-	// Behind, with nothing else to do: GitHub is asked to update it, once
-	// for its head.
+	// Behind, with nothing else to do, where the base requires a branch to
+	// be current: GitHub is asked to update it, once for its head.
 	pr.Mergeable, pr.MergeState = "MERGEABLE", "BEHIND"
-	if d := Decide(pr, policy); !d.Update || d.Reason != "behind main, which the repository requires it to be current with" {
+	current := policy
+	current.RequiresCurrent = true
+	if d := Decide(pr, current); !d.Update || d.Reason != "behind main, which the repository requires it to be current with" {
 		t.Fatalf("Decide() of a branch behind = %+v", d)
 	}
-	p := policy
+	// GitHub's BEHIND alone doesn't say the base requires it: then it is
+	// left as it is, with no merge commit it needn't have.
+	if d := Decide(pr, policy); d.Update || d.Cap || d.Act {
+		t.Fatalf("Decide() of a branch behind a base that doesn't require it = %+v", d)
+	}
+	p := current
 	p.UpdateAsked, p.UpdateWait, p.Now = at(20), 30*time.Minute, at(30)
 	if d := Decide(pr, p); d.Update || !strings.Contains(d.Reason, "waiting for GitHub to update its branch") {
 		t.Fatalf("Decide() once asked = %+v", d)
@@ -83,12 +90,12 @@ func TestAConflictGoesToTheOwnerAndABranchBehindIsUpdated(t *testing.T) {
 	}
 	// Threads come first: the round pushes a new head anyway.
 	withThreads.Mergeable, withThreads.MergeState = "MERGEABLE", "BEHIND"
-	if d := Decide(withThreads, policy); !d.Act || d.Update {
+	if d := Decide(withThreads, current); !d.Act || d.Update {
 		t.Fatalf("Decide() behind, with threads = %+v", d)
 	}
 	// While GitHub works it out, nothing.
 	pr.Mergeable, pr.MergeState = "UNKNOWN", "UNKNOWN"
-	if d := Decide(pr, policy); d.Update || d.Cap || d.Act {
+	if d := Decide(pr, current); d.Update || d.Cap || d.Act {
 		t.Fatalf("Decide() of an unknown merge state = %+v", d)
 	}
 }
