@@ -6,7 +6,7 @@ tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T04:55:00Z }
+generated: { by: human:jkjamies, at: 2026-10-15T04:55:00Z }
 ---
 
 # Target architecture

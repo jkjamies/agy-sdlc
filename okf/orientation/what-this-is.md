@@ -6,7 +6,7 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T20:30:00Z }
+generated: { by: human:jkjamies, at: 2026-10-15T20:30:00Z }
 ---
 
 # What this is

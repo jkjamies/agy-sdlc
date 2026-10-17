@@ -2,6 +2,10 @@
 
 ## 2026-10-17
 
+* **Update**: every concept's `generated.by` is `human:jkjamies`, the
+  owner's ask, in place of `claude-code/claude-opus-5-5`, and
+  [OKF format](/standards/okf-format.md) says so. Only its `generated.at`
+  moved, since who is named changes no other concept's meaning.
 * **Update**: the built-in model, which agy runs a task on when nothing
   else names one, is `gemini-4-argon-high` in place of
   `gemini-3.8-flash-high`, the owner's ask ([task](/modules/task.md),

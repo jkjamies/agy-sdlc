@@ -69,8 +69,9 @@ updates this file.
 ## In review
 
 - **Gemini 4 Argon as the built-in model,** `gemini-4-argon-high`, for a
-  ticket that no pick, rule, repo config or default names a model for, the
-  owner's ask: #57.
+  ticket that no pick, rule, repo config or default names a model for, with
+  Gemini names in place of Claude's in the tests and comments, and every
+  concept credited to `human:jkjamies`, the owner's ask: #57.
 
 ## Next
 

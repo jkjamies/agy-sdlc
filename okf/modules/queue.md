@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/queue
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T08:00:00Z }
+generated: { by: human:jkjamies, at: 2026-10-15T08:00:00Z }
 ---
 
 # queue
