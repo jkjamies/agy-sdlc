@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -124,7 +125,12 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			Fix: "agy-orchestrator init --client-id <the App's client ID> --owner <your GitHub login>"})
 	} else {
 		add(doctor.Result{Name: "App config", Status: doctor.OK, Detail: "client " + ac.ClientID + ", owner " + ac.Owner})
-		add(e.loginCheck(ctx, ac))
+		login := e.loginCheck(ctx, ac)
+		add(login)
+		if login.Status != doctor.Fail {
+			ac.Login = e.loginFile(ac.LoginPath())
+			add(e.permissionsCheck(ctx, ac))
+		}
 	}
 	root := filepath.Dir(e.orchPath)
 	if r, err := resolved(root); err == nil {
@@ -231,6 +237,61 @@ func (e *env) reviewedByCodeRabbit(name string) bool {
 	cfg, err := repoconfig.Load(e.configDir, name)
 	return err != nil || !cfg.CodeRabbitOff
 }
+
+// permissionsCheck checks that each of the App's installations the login
+// reaches lets it read a pull request's checks and commit statuses: an App
+// made before the resolver read them has neither, and then a draft goes
+// ready without waiting for its checks.
+func (e *env) permissionsCheck(ctx context.Context, ac app.Config) doctor.Result {
+	const name = "App permissions"
+	const fix = "in the App's settings, under Permissions, set Checks and Commit statuses to Read-only, then approve the change on each installation"
+	ask, cancel := context.WithTimeout(ctx, doctorWait)
+	defer cancel()
+	client, _, err := app.NewSession(ac).Client(ask)
+	if err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login"}
+	}
+	var lacking []string
+	n := 0
+	for page := 1; page <= maxPages; page++ {
+		var installs struct {
+			Installations []struct {
+				Account struct {
+					Login string `json:"login"`
+				} `json:"account"`
+				Permissions map[string]string `json:"permissions"`
+			} `json:"installations"`
+		}
+		if err := client.Do(ask, http.MethodGet, fmt.Sprintf("/user/installations?per_page=100&page=%d", page), nil, &installs); err != nil {
+			return doctor.Result{Name: name, Status: doctor.Warn, Detail: "the App's installations can't be read: " + err.Error()}
+		}
+		for _, in := range installs.Installations {
+			n++
+			if !reads(in.Permissions["checks"]) || !reads(in.Permissions["statuses"]) {
+				lacking = append(lacking, in.Account.Login)
+			}
+		}
+		if len(installs.Installations) < 100 {
+			break
+		}
+	}
+	switch {
+	case n == 0:
+		return doctor.Result{Name: name, Status: doctor.Warn, Detail: "the App has no installation the login reaches", Fix: "install the App on the repositories it works on"}
+	case len(lacking) > 0:
+		return doctor.Result{Name: name, Status: doctor.Warn, Fix: fix,
+			Detail: "the App can't read checks and commit statuses on " + strings.Join(lacking, ", ") + ", so a draft there goes ready without waiting for its checks"}
+	}
+	where := "its installation"
+	if n > 1 {
+		where = fmt.Sprintf("all %d of its installations", n)
+	}
+	return doctor.Result{Name: name, Status: doctor.OK, Detail: "checks and commit statuses readable on " + where}
+}
+
+// reads reports whether a permission's level, as GitHub gives it, lets the
+// App read.
+func reads(level string) bool { return level == "read" || level == "write" }
 
 // loginCheck checks the owner's login: there, theirs, and taken by GitHub
 // as theirs, renewed first if it is due.

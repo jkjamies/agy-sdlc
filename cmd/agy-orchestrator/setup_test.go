@@ -42,7 +42,7 @@ func setupEnv(t *testing.T, api string) (*env, *setup) {
 		t.Fatal(err)
 	}
 	other := `{"name": "other", "clone_url": "git@github.com:jkjamies/Other.git", "base_branch": "main",
-		"checks": [{"name": "test", "command": ["go", "test", "./..."]}], "blocking_severities": ["critical"], "reviewers": ["octocat"], "sandbox_checks": true}`
+		"checks": [{"name": "test", "command": ["go", "test", "./..."]}], "blocking_severities": ["critical"], "reviewers": ["octocat"], "ignore_checks": ["e2e"], "sandbox_checks": true}`
 	if err := os.WriteFile(filepath.Join(e.configDir, "other.json"), []byte(other), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestSetupStateIsReadFromTheFiles(t *testing.T) {
 	if len(st.Repos) != 2 || st.Repos[0].Name != "demo" || !st.Repos[0].Tickets || st.Repos[1].Name != "other" || st.Repos[1].Tickets {
 		t.Fatalf("repos = %+v", st.Repos)
 	}
-	if o := st.Repos[1]; o.Checks[0] != "test: go test ./..." || o.Reviewers[0] != "octocat" || o.Base != "main" || !o.Sandboxed || st.Repos[0].Sandboxed {
+	if o := st.Repos[1]; o.Checks[0] != "test: go test ./..." || o.Reviewers[0] != "octocat" || len(o.IgnoreChecks) != 1 || o.Base != "main" || !o.Sandboxed || st.Repos[0].Sandboxed {
 		t.Errorf("other = %+v", o)
 	}
 	if st.Notify || st.Restart || st.Problem != "" {

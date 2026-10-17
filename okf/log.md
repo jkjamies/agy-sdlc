@@ -2,6 +2,25 @@
 
 ## 2026-10-16
 
+* **Update**: a draft waits for its head's checks to finish before it goes
+  ready, the first part of the roadmap's CI step
+  ([resolve](/workflows/resolve.md)).
+  - The resolver reads the head's check runs and commit statuses in a
+    query of its own, `FetchChecks`, as running, failed or done
+    ([resolve package](/modules/resolve.md)).
+  - A draft that would go ready waits while one runs, for an hour from
+    when the resolver first saw the head, then goes ready with a note
+    naming those still running. A check the repo config's new
+    `ignore_checks` names counts for nothing, nor does CodeRabbit's own
+    status ([repoconfig](/modules/repoconfig.md)).
+  - Reading them takes the App's Checks and Commit statuses permissions,
+    read-only, which an App made before lacks: GitHub's refusal, now told
+    apart by `githubapp.Forbidden`, leaves the draft decided as before, and
+    `doctor` warns for each installation without them
+    ([doctor](/modules/doctor.md), [githubapp](/modules/githubapp.md),
+    [Machine setup](/tooling/machine-setup.md)).
+  - `repo set` takes `--ignore-check NAME`, once per check, and
+    `--no-ignore-checks`, and the setup page lists a repo's ignored checks.
 * **Update**: what a record's last run left shows on the page, at the
   record's **What its last run left**, and with `agy-orchestrator show ID`,
   at the owner's word ([page](/modules/page.md)).

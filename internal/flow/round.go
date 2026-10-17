@@ -55,9 +55,13 @@ func acting(err error) error { return fmt.Errorf("%w: %w", ErrActing, err) }
 // head, from when the resolver first saw it, before it goes ready without
 // one. reviewSettle is how long CodeRabbit's summary of a review stands
 // before the review counts, so the review's threads have landed.
+// checkGrace is how long a draft waits for the head's checks to finish,
+// from when the resolver first saw it, before it goes ready with some still
+// running.
 const (
 	reviewGrace  = 30 * time.Minute
 	reviewSettle = 2 * time.Minute
+	checkGrace   = time.Hour
 )
 
 // PlanRound decides whether a pull request's review starts a fix round, and
@@ -88,6 +92,16 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	if err != nil {
 		return p, err
 	}
+	// Reading the head's checks takes the App's Checks and Commit statuses
+	// permissions. Without them, or with more checks than are read, the pull
+	// request is decided as one with none, as it was before the resolver
+	// read them, and doctor says why.
+	switch checks, err := resolve.FetchChecks(ctx, reader, owner, repo, number, pr.HeadSHA); {
+	case err == nil:
+		pr.Checks = checks
+	case !githubapp.Forbidden(err) && !errors.Is(err, resolve.ErrChecksUnread):
+		return p, err
+	}
 	now := time.Now()
 	recPath := dirs.pr(cfg.Name, number)
 	rec, err := headSeen(recPath, pr.HeadSHA, now)
@@ -101,6 +115,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
+		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace,
 	}
 	// CodeRabbit doesn't review a draft unless asked, and with the review
 	// off, the agent never asks it to.

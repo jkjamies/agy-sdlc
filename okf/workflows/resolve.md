@@ -103,6 +103,17 @@ review it until then:
   for 30 minutes from the later of when the resolver first saw the head and
   when it asked. The first time is its own, since no date on a commit says
   when it was pushed. It goes ready.
+- **Its checks:** once nothing else holds it back, a draft waits for the
+  head's checks that are still running: its check runs, such as GitHub
+  Actions jobs, and its commit statuses, read with the pull request in a
+  query of their own. A check the repo config's `ignore_checks` names
+  doesn't count, nor does CodeRabbit's own status, whose review it waits
+  for as above. An hour from when the resolver first saw the head, it goes
+  ready with some still running, and its note names them. A check that
+  failed doesn't hold it back. Reading checks takes the App's Checks and
+  Commit statuses permissions, read-only. Without them, or with more than
+  100 checks, a draft is decided as before, without its checks, and
+  `doctor` says which installations lack them.
 - **Made a draft again:** a pull request that has been ready before is a
   draft by someone's choice. The resolver doesn't make it ready again,
   though fix rounds still run on it.
@@ -209,8 +220,9 @@ From the App config ([app](/modules/app.md)):
 - `cap_label`, `needs-human` by default.
 
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
-who are asked when a draft goes ready, and `coderabbit_off`, with which the
-agent never asks CodeRabbit for a review.
+who are asked when a draft goes ready; `coderabbit_off`, with which the
+agent never asks CodeRabbit for a review; and `ignore_checks`, the head's
+checks a draft doesn't wait for.
 
 Only a thread that a bot such as CodeRabbit started is resolved, by the
 publisher once its fix is pushed ([publish](/workflows/publish.md)). The

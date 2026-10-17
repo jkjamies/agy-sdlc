@@ -20,8 +20,10 @@ library alone, acting as the owner with the token
   version header. Calls time out after 60 seconds, and responses are capped
   at 16 MB.
 - A non-2xx response becomes an `*Error` with the status and the start of
-  the body. GraphQL reports errors in a 200 response, so those become errors
-  too.
+  the body. GraphQL reports errors in a 200 response, so those become a
+  `*GraphQLError`, with GitHub's type for it. `Forbidden(err)` says whether
+  either is GitHub refusing what the login may not do: a 403, or
+  `FORBIDDEN`, as for what the App has no permission to read.
 
 The package is named for the App, which it once signed in as. It no longer
 does: the App never acts as itself, so nothing here holds a key or mints a

@@ -350,6 +350,7 @@
 <details class="more"><summary>Its checks and reviewers</summary>
 <ul>{{range .Checks}}<li class="mono">{{plain .}}</li>{{end}}</ul>
 <p>Reviewers: {{range $i, $r := .Reviewers}}{{if $i}}, {{end}}{{plain $r}}{{else}}<span class="muted">none</span>{{end}}</p>
+{{with .IgnoreChecks}}<p>Checks it ignores: {{range $i, $c := .}}{{if $i}}, {{end}}{{plain $c}}{{end}}</p>{{end}}
 </details>
 {{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
 </div>
