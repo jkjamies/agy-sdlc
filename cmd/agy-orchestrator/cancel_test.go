@@ -51,7 +51,7 @@ func TestThePagesCancelRunsBetweenPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	between := make(chan func() bool, 1)
-	do := act(o, q, between, nil)
+	do := act(o, q, between, nil, actionWait)
 	answered := make(chan string, 1)
 	go func() {
 		said, err := do(context.Background(), page.Action{Kind: "cancel", ID: "KW-3"})
