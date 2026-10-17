@@ -496,11 +496,17 @@ func (d Dirs) Result(id string) (task.Result, error) {
 // readResult reads a task's result.json and checks that it belongs to the
 // task.
 func readResult(out string, t task.Task) (task.Result, error) {
-	var res task.Result
 	b, err := os.ReadFile(filepath.Join(out, "result.json"))
 	if err != nil {
-		return res, err
+		return task.Result{}, err
 	}
+	return parseResult(b, t)
+}
+
+// parseResult reads result.json's contents, b, and checks that they belong
+// to the task.
+func parseResult(b []byte, t task.Task) (task.Result, error) {
+	var res task.Result
 	if err := json.Unmarshal(b, &res); err != nil {
 		return res, fmt.Errorf("parse result.json: %w", err)
 	}

@@ -53,14 +53,16 @@ updates this file.
 | No dead stop for a missing review | A repo config's `coderabbit_off`, set by `repo coderabbit` or the page's switch; with the review on, one that fails to run or to finish leaves the change, which passed its checks, `unreviewed`, a draft held for the owner. `doctor` checks the CLI is signed in where a repo uses it | `7f0fba9` |
 | A fix round whose branch moved | When someone pushed to the agent's pull request, or updated or deleted its branch, while a fix round ran, `Push` says the branch moved, and the pull request is read again, so the round is planned again on its head as it is now, where it was retried as an outage, 10 times, and lost | `de66e63` |
 | Follow-ups to a missing review | An unreviewed draft's ticket is linked at once, an unreviewed result that names no patch is refused before anything is held, and `repo set` and `repo add` take `--coderabbit` | `9a2c252` |
+| Each ticket's model | The owner's pick for a ticket, then rules by triage's kind and risk, then the repo's model, then a default, chosen as each task is queued and set on the page or with the CLI from what `agy models` lists, with why on each run | `c0ca103` |
 
 ## In review
 
-- **Choosing each ticket's model,** the owner's ask: the owner's pick for
-  a ticket, then rules by triage's kind and risk, then the repo's model,
-  then a default, chosen as each task is queued and set on the page or
-  with the CLI from what `agy models` lists. Each run says why it got its
-  model: #44.
+- **What a run left, on the page and with `show`,** the owner's ask: a
+  record's last run, how it ended and why, the agent's summary, its last
+  round's checks with the end of a failing one's log, the review's
+  findings, and the patch as a diff, all as text, cut to a size, with
+  whatever looks like a credential withheld. A worker of its own user
+  hands over the end of a failing check's log too: #45.
 
 ## Next
 
@@ -69,13 +71,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **What a run left, on the page and with `show`,** the owner's ask. For a
-  record that waits on the owner or failed: the reason and the agent's
-  summary, each check's result with the end of a failing one's log, the
-  review's findings, and the patch. All of it is the agent's or its code's,
-  so it shows as text, escaped, cut to a size, with whatever looks like a
-  credential withheld. A worker of its own user adds the end of a failing
-  check's log to what it hands over.
 - **CI failures start fix rounds,** the owner's ask. The head's check runs
   and statuses are read with the pull request, and a failing one is
   answered as a thread is: fixed, with the check's name and its output's

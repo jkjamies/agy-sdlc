@@ -290,7 +290,11 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		Queue:   q.Snapshot,
 		Passes:  status.get,
 		Act:     act(o, q, between, stopping),
-		Setup:   setup,
+		Left: func(id string) (page.RunLeft, error) {
+			l, err := dirs.Left(id)
+			return pageLeft(l), err
+		},
+		Setup: setup,
 	}
 	srv := &http.Server{
 		Handler:           p,

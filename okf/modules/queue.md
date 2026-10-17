@@ -98,15 +98,19 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
   - It must name the claimed task, with an outcome the orchestrator knows.
     The task is the one the claim's own name says, and the claim must be
     live.
-  - It brings at most `result.json`, the patch it names, and its last
-    round's review log, capped at 1, 16 and 8 MB. Names are plain and
-    lowercase, so two can't be one file on macOS.
+  - It brings at most four files, `result.json`, the patch it names, its
+    last round's review log, and the end of that round's failing check's
+    log, for the [page](/modules/page.md) and `show`. They are capped at
+    1, 16 and 8 MB and 64 KiB. A check's log goes only under a name a
+    report may carry. Names are plain and lowercase, so two can't be one
+    file on macOS.
   - A report sent again after its answer was lost is taken as done. A
     worker that can't read its own files sends the report without them, as
     a failure, so the claim still closes.
 - **Where the files go:** the orchestrator keeps them as
   `<outputs>/<task>/out/`, mode 600, in a directory of its own, which is
-  where publishing reads the worker's outputs. It never reads a path the
+  where publishing reads the worker's outputs, and the page what a run
+  left. It never reads a path the
   worker's user controls.
 - **The worker's side:** it reads its files as regular files, from within
   the task's output directory. That is hygiene, not a boundary: the

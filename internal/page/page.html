@@ -155,7 +155,7 @@
 <dt>Started</dt><dd class="num">{{when .Created}}</dd>
 <dt>Changed</dt><dd class="num">{{when .Updated}}, {{ago $.Now .Updated}}</dd>
 </dl>
-<div class="acts">{{template "actions" .}}</div>
+<div class="acts">{{template "actions" .}}{{if .Runs}}<a class="btn quiet" href="/{{.Key}}/record/{{.ID}}/left">{{icon "tray"}}What its last run left</a>{{end}}</div>
 {{if .Can "model"}}<form class="inline pick" method="post" action="/{{$.Key}}/model"><input type="hidden" name="id" value="{{.ID}}"><label for="pick-model">Model for its runs</label> <input id="pick-model" name="model" class="mono" value="{{.Model}}" placeholder="gemini-3.8-flash-high" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" required aria-describedby="pick-model-hint"> <button>{{icon "check"}}Use it from the next run</button>
 <p class="hint" id="pick-model-hint">Every run of this ticket from the next one uses it, its fix rounds too. <a href="/{{$.Key}}/setup/models">The models agy lists</a></p></form>
 {{if .Model}}<form class="inline" method="post" action="/{{$.Key}}/model"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="model" value=""><button>Let the rules choose</button></form>{{end}}{{end}}
@@ -180,6 +180,61 @@
 {{end}}</ol>
 </section>
 </div>
+</main>
+{{template "foot"}}
+</body>
+</html>
+{{end}}
+
+{{define "left"}}{{template "head" .}}
+<title>What {{.Row.ID}}'s last run left · agy-sdlc</title>
+</head>
+<body>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to what the run left</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "record" .Setup)}}
+</div></header>
+<main id="content" class="wrap">
+<p class="crumb"><a href="/{{.Key}}/record/{{.Row.ID}}">{{icon "back"}}{{plain (or .Row.Ticket.Key .Row.ID)}}</a></p>
+<h1>What its last run left</h1>
+{{with .Run}}<p class="lede">The run of <span class="mono">{{short 100 .TaskID}}</span> that finished {{when .FinishedAt}}, {{ago $.Now .FinishedAt}}, as its outputs hold it. All of it is the worker's word{{if $.Row.Running}}, and its task is running again, so a part may already be the new run's{{end}}.</p>{{end}}
+{{with .Problem}}<p class="problem">{{plain .}}</p>{{end}}
+{{with .Left}}<section class="panel" aria-label="How it ended">
+<dl class="facts">
+<dt>Outcome</dt><dd class="mono">{{short 40 .Outcome}}</dd>
+{{with .Reason}}<dt>Why</dt><dd>{{plain .}}</dd>{{end}}
+{{with .Summary}}<dt>The agent's summary</dt><dd>{{plain .}}</dd>{{end}}
+</dl>
+{{with .Missing}}<p class="muted">Not in its outputs: {{range $i, $m := .}}{{if $i}}; {{end}}{{plain $m}}{{end}}.</p>{{end}}
+</section>
+{{if .Checks}}<section class="panel" aria-label="Checks">
+<h2>Its last round's checks</h2>
+<div class="tablebox"><table>
+<thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Took</th></tr></thead>
+<tbody>
+{{range .Checks}}<tr><td class="mono">{{short 100 .Name}}</td><td>{{if .OK}}<span class="state ok">passed</span>{{else}}<span class="state fail">failed</span>{{end}}</td><td class="num">{{dur .Took}}</td></tr>
+{{end}}</tbody></table></div>
+</section>{{end}}
+{{if .Tail}}<section class="panel" aria-label="The failed check's log">
+<h2>The end of {{short 100 .Failed}}'s log</h2>
+{{with .TailAt}}<p class="muted">Its log is at <span class="mono">{{plain .}}</span>.</p>{{end}}
+<pre>{{plain .Tail}}</pre>
+</section>{{end}}
+{{if .Findings}}<section class="panel" aria-label="Findings">
+<h2>The review's findings</h2>
+<div class="tablebox"><table>
+<thead><tr><th scope="col">Severity</th><th scope="col">Where</th><th scope="col">Finding</th></tr></thead>
+<tbody>
+{{range .Findings}}<tr><td>{{short 20 .Severity}}</td><td class="mono">{{short 160 .File}}{{if .Line}}:{{.Line}}{{end}}</td><td>{{plain .Title}}</td></tr>
+{{end}}</tbody></table></div>
+</section>{{end}}
+{{if .Patch}}<section class="panel" aria-label="The patch">
+<h2>The patch</h2>
+{{if or .PatchCut .PatchAt}}<p class="muted">{{if .PatchCut}}Only its start shows here: it runs longer. {{end}}{{with .PatchAt}}The whole patch is at <span class="mono">{{plain .}}</span>.{{end}}</p>{{end}}
+<pre class="diff">{{range diff .Patch}}{{if .Kind}}<span class="{{.Kind}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</pre>
+</section>{{end}}{{end}}
 </main>
 {{template "foot"}}
 </body>
