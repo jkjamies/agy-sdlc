@@ -30,9 +30,13 @@ table. A record holds:
   finished, so each counts once;
 - each counted run, the last 20 of them, oldest first: when it finished
   and how, the model it ran on and why it got it, its rounds, its tokens by
-  kind and its reviews. A result is the worker's, so the orchestrator cuts each figure
-  to what a run can spend before it keeps it, and the model's names to a
-  line; the page shows them as text;
+  kind, its reviews, and how long its agent, its checks and its reviews
+  ran. A result is the worker's, so the orchestrator cuts each figure to
+  what a run can spend before it keeps it, each time to a day, and the
+  model's names to a line; the page shows them as text;
+- `Total`, all of its counted runs summed, the dropped ones too, which
+  `AddRun` adds to and nothing takes from, for all-time usage
+  ([usage](/modules/usage.md));
 - the last worker report applied, so one seen again, after a pass that
   saved the record but couldn't acknowledge it, isn't applied twice;
 - the reason for the record's current state, and its whole history.

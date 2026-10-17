@@ -33,6 +33,7 @@
 
 {{define "nav"}}<nav class="views" aria-label="Views"><ul>
 <li><a href="/{{.Key}}/"{{if eq .View "status"}} aria-current="page"{{end}}>Work</a></li>
+<li><a href="/{{.Key}}/usage"{{if eq .View "usage"}} aria-current="page"{{end}}>Usage</a></li>
 {{if .Setup}}<li><a href="/{{.Key}}/setup"{{if eq .View "setup"}} aria-current="page"{{end}}>Setup</a></li>{{end}}
 </ul></nav>{{end}}
 
@@ -235,6 +236,56 @@
 {{if or .PatchCut .PatchAt}}<p class="muted">{{if .PatchCut}}Only its start shows here: it runs longer. {{end}}{{with .PatchAt}}The whole patch is at <span class="mono">{{plain .}}</span>.{{end}}</p>{{end}}
 <pre class="diff">{{range diff .Patch}}{{if .Kind}}<span class="{{.Kind}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</pre>
 </section>{{end}}{{end}}
+</main>
+{{template "foot"}}
+</body>
+</html>
+{{end}}
+
+{{define "usageline"}}<td class="num">{{.Runs}}</td><td class="num">{{.Rounds}}</td><td class="num">{{thousands .Usage.Input}}</td><td class="num">{{thousands .Usage.Output}}{{if .Usage.Thinking}}, {{thousands .Usage.Thinking}} of it thinking{{end}}</td><td class="num">{{thousands .Usage.CacheRead}}</td><td class="num">{{.Reviews}}</td><td class="num">{{seconds .AgentSeconds}}</td><td class="num">{{seconds .CheckSeconds}}</td><td class="num">{{seconds .ReviewSeconds}}</td>{{end}}
+
+{{define "usagehead"}}<thead><tr><th scope="col">{{.}}</th><th scope="col">Runs</th><th scope="col">Rounds</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache reads</th><th scope="col">Reviews</th><th scope="col">The agent</th><th scope="col">Checks</th><th scope="col">Reviewing</th></tr></thead>{{end}}
+
+{{define "usage"}}{{template "head" .}}
+<title>Usage · agy-sdlc</title>
+</head>
+<body>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the usage</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "usage" .Setup)}}
+</div></header>
+<main id="content" class="wrap">
+<h1>Usage</h1>
+<p class="lede">What the work used: its runs and their rounds, the tokens agy reports, CodeRabbit's reviews, and how long the agent, the checks and the reviews ran. The days come from the runs each record keeps, its last 20; all time comes from each record's total, counted since records kept one.</p>
+{{with .Problem}}<p class="problem">{{plain .}}</p>{{end}}
+{{range .S.Windows}}<section class="panel" aria-label="The last {{.Days}} days">
+<h2>The last {{.Days}} days</h2>
+{{if .All.Runs}}<div class="tablebox"><table>
+{{template "usagehead" "Of"}}
+<tbody>
+<tr><th scope="row">Every run</th>{{template "usageline" .All}}</tr>
+</tbody></table></div>
+<div class="tablebox"><table>
+{{template "usagehead" "By model"}}
+<tbody>
+{{range .ByModel}}<tr><th scope="row" class="mono">{{short 100 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>
+<div class="tablebox"><table>
+{{template "usagehead" "By repo"}}
+<tbody>
+{{range .ByRepo}}<tr><th scope="row">{{short 100 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>{{else}}<p class="muted">No run finished in these days.</p>{{end}}
+</section>
+{{end}}<section class="panel" aria-label="All time">
+<h2>All time</h2>
+{{if .S.AllTime.Runs}}<div class="tablebox"><table>
+{{template "usagehead" "Of"}}
+<tbody>
+<tr><th scope="row">Every run</th>{{template "usageline" .S.AllTime}}</tr>
+</tbody></table></div>{{else}}<p class="muted">No run counted yet.</p>{{end}}
+</section>
 </main>
 {{template "foot"}}
 </body>

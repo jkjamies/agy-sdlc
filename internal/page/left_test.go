@@ -115,3 +115,33 @@ func TestARecordsTaskInFlightCanBeCancelled(t *testing.T) {
 		t.Fatalf("POST cancel = %d, acted %+v", w.Code, f.acted)
 	}
 }
+
+func TestUsageShowsTheDaysByModelAndRepoAndAllTime(t *testing.T) {
+	f := newFixture()
+	key := "/" + testKey + "/"
+	if body := f.get(t, key+"usage").Body.String(); !strings.Contains(body, "No run finished in these days.") || !strings.Contains(body, "No run counted yet.") {
+		t.Fatalf("usage with no runs:\n%s", body)
+	}
+	rec := record("KW-1", store.Merged, "Add a sitemap", "merged")
+	rec.Ticket.Repo = "<b>repo</b>"
+	rec.AddRun(store.Run{FinishedAt: now.Add(-time.Hour), Model: task.Model{ID: "gemini-4-argon‮"}, Rounds: 2, Reviews: 1,
+		Usage: task.Usage{Input: 81723, Output: 7346, Thinking: 5872, CacheRead: 431529}, AgentSeconds: 125, CheckSeconds: 61, ReviewSeconds: 30})
+	f.recs = []store.Record{rec}
+	body := f.get(t, key+"usage").Body.String()
+	for _, want := range []string{`aria-current="page">Usage`, "The last 7 days", "The last 30 days", "All time", "81,723", "7,346, 5,872 of it thinking",
+		"431,529", "2m5s", "1m1s", "30s", "gemini-4-argon<", "&lt;b&gt;repo&lt;/b&gt;"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("usage lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"<b>repo", "‮"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("usage has %q, from what a record said", bad)
+		}
+	}
+	// Records that can't be read are left out, and the page says so.
+	f.page.Records = func() ([]store.Record, error) { return f.recs, errors.New("kw-9.json: unexpected end of JSON input") }
+	if body := f.get(t, key+"usage").Body.String(); !strings.Contains(body, "leave them out: kw-9.json") || !strings.Contains(body, "81,723") {
+		t.Errorf("usage with a record unreadable:\n%s", body)
+	}
+}

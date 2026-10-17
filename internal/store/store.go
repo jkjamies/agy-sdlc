@@ -103,8 +103,10 @@ type Record struct {
 	Reviews   int       `json:"reviews,omitempty"`
 	CountedAt time.Time `json:"counted_at,omitzero"`
 	// Runs are the counted runs, oldest first, the last MaxRuns of them:
-	// the model each ran on and what it used, for the page.
-	Runs []Run `json:"runs,omitempty"`
+	// the model each ran on and what it used, for the page. Total is all of
+	// them, the dropped ones too.
+	Runs  []Run `json:"runs,omitempty"`
+	Total Total `json:"total,omitzero"`
 	// Model is the agent model the owner picked for the ticket: every run
 	// from the next one on uses it, until they pick another or let the
 	// rules choose again. ModelWhy says why the task queued now got the
@@ -138,10 +140,44 @@ type Run struct {
 	Reviews    int        `json:"reviews"`
 	// Why says why the run got its model, as the orchestrator chose it.
 	Why string `json:"why,omitempty"`
+	// AgentSeconds, CheckSeconds and ReviewSeconds are how long its agent,
+	// its checks and its CodeRabbit reviews ran, over all its rounds.
+	AgentSeconds  float64 `json:"agent_seconds,omitempty"`
+	CheckSeconds  float64 `json:"check_seconds,omitempty"`
+	ReviewSeconds float64 `json:"review_seconds,omitempty"`
 }
 
-// AddRun keeps run, and the MaxRuns-1 runs before it.
+// Total is what all of a record's runs used, added to as each is counted.
+// It only grows: a record keeps only its last MaxRuns runs, and nothing
+// that clears old files ever touches it.
+type Total struct {
+	Runs          int        `json:"runs"`
+	Rounds        int        `json:"rounds"`
+	Usage         task.Usage `json:"usage"`
+	Reviews       int        `json:"reviews"`
+	AgentSeconds  float64    `json:"agent_seconds"`
+	CheckSeconds  float64    `json:"check_seconds"`
+	ReviewSeconds float64    `json:"review_seconds"`
+}
+
+// Add counts run in t.
+func (t *Total) Add(run Run) {
+	t.Runs++
+	t.Rounds += run.Rounds
+	t.Usage.Input += run.Usage.Input
+	t.Usage.Output += run.Usage.Output
+	t.Usage.Thinking += run.Usage.Thinking
+	t.Usage.CacheRead += run.Usage.CacheRead
+	t.Reviews += run.Reviews
+	t.AgentSeconds += run.AgentSeconds
+	t.CheckSeconds += run.CheckSeconds
+	t.ReviewSeconds += run.ReviewSeconds
+}
+
+// AddRun keeps run, and the MaxRuns-1 runs before it, and counts it in the
+// record's total.
 func (r *Record) AddRun(run Run) {
+	r.Total.Add(run)
 	r.Runs = append(r.Runs, run)
 	if over := len(r.Runs) - MaxRuns; over > 0 {
 		r.Runs = slices.Delete(r.Runs, 0, over)
