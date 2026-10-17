@@ -103,8 +103,9 @@ order:
    secret, with a fix that makes one private.
 
 Each check that asks the network waits 30 seconds at most. Names and
-details are printed without control characters, since some quote what a
-remote or a config said, and a URL's user and password never appear. It
+details are printed without control or format characters, since some
+quote what a remote or a config said, and a URL's user and password never
+appear. It
 changes nothing but the login, which it renews when that is due, as every
 command that uses it does.
 

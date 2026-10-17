@@ -154,6 +154,10 @@ dl.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.4rem 
 dl.facts dt{color:var(--muted)}
 dl.facts dd{margin:0;overflow-wrap:anywhere}
 pre{margin:.6rem 0 0;padding:.8rem .9rem;overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.diff .file{font-weight:650}
+.diff .hunk{color:var(--muted)}
+.diff .add{color:var(--done)}
+.diff .del{color:var(--fail)}
 
 /* Forms */
 form.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem 1.25rem;margin:0}

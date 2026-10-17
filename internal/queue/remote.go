@@ -39,10 +39,11 @@ const (
 	maxResultFile = 1 << 20  // result.json
 	maxPatchFile  = 16 << 20 // the patch
 	maxLogFile    = 8 << 20  // the last round's review log
-	maxFiles      = 3
+	maxTailFile   = 64 << 10 // the end of the last round's failing check's log
+	maxFiles      = 4
 	// maxFinish bounds a finish request: the files, base64 in JSON, and room
 	// for the rest.
-	maxFinish = (maxResultFile+maxPatchFile+maxLogFile)/3*4 + maxItem
+	maxFinish = (maxResultFile+maxPatchFile+maxLogFile+maxTailFile)/3*4 + maxItem
 	// maxConns bounds the connections open on the socket at once.
 	maxConns = 4
 )
@@ -238,6 +239,8 @@ func fileLimit(name string) int {
 	switch {
 	case name == "result.json":
 		return maxResultFile
+	case strings.HasPrefix(name, "logs/round-"):
+		return maxTailFile
 	case strings.HasPrefix(name, "logs/"):
 		return maxLogFile
 	default:
@@ -515,10 +518,11 @@ func (q Remote) Claim() (Item, string, bool, error) {
 	return resp.Item, resp.Claim, true, nil
 }
 
-// Finish hands in a report with the files publishing reads from out: the
-// result, the patch it names, and its last round's review log. If they
-// can't be read, the report goes without them, as a failure, so the claim
-// still closes and the orchestrator's limits apply.
+// Finish hands in a report with the files publishing and the page read from
+// out: the result, the patch it names, its last round's review log, and the
+// end of that round's failing check's log. If they can't be read, the
+// report goes without them, as a failure, so the claim still closes and the
+// orchestrator's limits apply.
 func (q Remote) Finish(claim string, done Done, out string) error {
 	files, err := reportFiles(out)
 	if err != nil {
@@ -565,13 +569,55 @@ func reportFiles(out string) ([]File, error) {
 			files = append(files, File{Name: name, Data: b})
 		}
 	}
-	if n := len(res.Rounds); n > 0 && res.Rounds[n-1].Review != nil && res.Rounds[n-1].Review.Log != "" {
+	n := len(res.Rounds)
+	if n > 0 && res.Rounds[n-1].Review != nil && res.Rounds[n-1].Review.Log != "" {
 		name := "logs/" + filepath.Base(res.Rounds[n-1].Review.Log)
 		if b, err := readPlain(root, name, maxLogFile); err == nil {
 			files = append(files, File{Name: name, Data: b})
 		}
 	}
+	if n > 0 {
+		for _, c := range res.Rounds[n-1].Checks {
+			if c.OK {
+				continue
+			}
+			// Only a name a report may use: one the server refuses would
+			// cost the whole report.
+			if name := "logs/" + filepath.Base(c.Log); fileName.MatchString(name) && strings.HasPrefix(name, "logs/round-") {
+				if b, err := readTail(root, name, maxTailFile); err == nil {
+					files = append(files, File{Name: name, Data: b})
+				}
+			}
+			break
+		}
+	}
 	return files, nil
+}
+
+// readTail reads the end of a regular file, not a link, at most limit bytes
+// of it.
+func readTail(root *os.Root, name string, limit int64) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if got, err := f.Stat(); err != nil || !os.SameFile(info, got) {
+		return nil, fmt.Errorf("%s changed while it was read", name)
+	}
+	if info.Size() > limit {
+		if _, err := f.Seek(info.Size()-limit, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 // readPlain reads a regular file, not a link, of at most limit bytes, and

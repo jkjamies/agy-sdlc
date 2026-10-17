@@ -2,6 +2,26 @@
 
 ## 2026-10-16
 
+* **Update**: what a record's last run left shows on the page, at the
+  record's **What its last run left**, and with `agy-orchestrator show ID`,
+  at the owner's word ([page](/modules/page.md)).
+  - Both read the worker's outputs through `Dirs.Left`
+    ([flow](/modules/flow.md)): how the run ended and why, the agent's
+    summary, its last round's checks with the end of a failing one's log,
+    the review's findings, and the patch, with where the whole patch is.
+  - All of it is the worker's word: read only as regular files inside the
+    task's own outputs, never through a link, cut to a size, escaped on
+    the page and stripped of control and format characters at the
+    terminal, with a part that looks like it holds a credential withheld
+    whole: a log's end too, since a private key spans lines that alone
+    don't look like one.
+  - Both CLIs drop format characters, such as a right-to-left override,
+    from what they print of a ticket's or the agent's words, as the page
+    does, where they dropped only control characters
+    ([doctor](/modules/doctor.md)).
+  - A worker of its own user hands over the end of the last round's
+    failing check's log as a fourth file, capped at 64 KiB
+    ([queue](/modules/queue.md)).
 * **Update**: each ticket's model is chosen, not fixed in one setting, at
   the owner's word ([orchestrate](/workflows/orchestrate.md)).
   - The most specific choice wins: the owner's pick for the ticket, then

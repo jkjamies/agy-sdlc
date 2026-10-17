@@ -106,6 +106,9 @@ const DefaultModel = "gemini-3.8-flash-high"
 // read one as a flag.
 var modelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 
+// ValidID reports whether id can name a task.
+func ValidID(id string) bool { return idPattern.MatchString(id) }
+
 // ValidModel reports whether name can be a model's name.
 func ValidModel(name string) bool { return modelPattern.MatchString(name) }
 
@@ -272,7 +275,7 @@ func (t *Task) ApplyDefaults() {
 // name, so it is restricted to a safe character set.
 func (t Task) Validate() error {
 	var errs []error
-	if !idPattern.MatchString(t.ID) {
+	if !ValidID(t.ID) {
 		errs = append(errs, fmt.Errorf("id %q must match %s", t.ID, idPattern))
 	}
 	if t.Kind != KindNew && t.Kind != KindResolve {

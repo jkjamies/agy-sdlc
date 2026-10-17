@@ -14,8 +14,9 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
 
 `internal/page` is the page `agy-orchestrator serve --page` offers, and
 `agy-orchestrator start` opens ([orchestrate](/workflows/orchestrate.md)). It
-keeps no state of its own: it reads the [task table](/modules/store.md) and
-the [queue](/modules/queue.md), and hands each action to `serve`.
+keeps no state of its own: it reads the [task table](/modules/store.md), the
+[queue](/modules/queue.md) and, for what a run left, the worker's outputs,
+and hands each action to `serve`.
 
 ## What it shows
 
@@ -40,6 +41,20 @@ the [queue](/modules/queue.md), and hands each action to `serve`.
   takes a model for its runs: **Use it from the next run** picks one, as
   `model pick` does, and **Let the rules choose** undoes the pick
   ([orchestrate](/workflows/orchestrate.md)).
+- **What a record's last run left,** linked from its page once it has a
+  counted run, and read from the worker's outputs each time it is asked for
+  ([flow](/modules/flow.md)): how the run ended and why, the agent's
+  summary, its last round's checks, with the end of a failing one's log, the
+  review's findings, and the patch, whose added, removed and header lines
+  show in their own colors, with where the log and the whole patch are. Each
+  part is cut to a size: a log to its last 16 KiB and the patch to its first
+  256 KiB, each at a line's end, the findings to 100, and a reason, summary
+  or finding to 2,000 characters. A part that looks like it holds a
+  credential is withheld whole, a log's end too: a private key spans lines,
+  and its lines alone don't look like one. What the result names but the
+  outputs don't hold, such as a log a worker of its own user didn't hand
+  over, is listed. While the record's task is running again, the view says a
+  part may be the new run's. `agy-orchestrator show ID` prints the same.
 
 The page refreshes itself every 30 seconds, with no script. An action leads
 back to the page with what came of it, so reloading shows the page rather
@@ -185,8 +200,8 @@ own but a GitHub login under way.
 
 ## What a ticket says stays text
 
-Titles, reasons, plans and errors can say anything a ticket, a model or the
-agent wrote. `html/template` escapes all of it; format characters that
+Titles, reasons, plans, what a run left and errors can say anything a
+ticket, a model or the agent wrote. `html/template` escapes all of it; format characters that
 could reorder it on screen, such as a right-to-left override, are dropped
 with control characters; and only an `https` URL with no credentials in it
 becomes a link, opened with no referrer. Tests plant each.
