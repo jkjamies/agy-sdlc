@@ -164,3 +164,12 @@ func TestTheRequestsFolderIsTheOwnersAlone(t *testing.T) {
 		t.Fatal("requestsDir() of a link = nil")
 	}
 }
+
+func TestTheCLIHearsServesAnswerBeforeItGivesUp(t *testing.T) {
+	// serve answers a request whose pass runs long that it applies once
+	// the pass ends; the CLI must still be waiting to hear it, and both
+	// wait longer than the page's action, which shows its record anyway.
+	if !(actionWait < requestActWait && requestActWait < requestWait) {
+		t.Fatalf("waits: the page's %s, serve's for a request %s, the CLI's %s", actionWait, requestActWait, requestWait)
+	}
+}
