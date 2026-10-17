@@ -70,6 +70,9 @@ updates this file.
   `serve` without `--shared-user` warn that nothing there runs them, and
   once tasks have waited 5 minutes with none running, the page says so,
   with what to do, and the owner gets a notification: #55.
+- **Handing the agent a ticket,** in the runbook: what a ticket needs to
+  be picked up, with the status rule spelled out, as any status but done,
+  and a ticket naming two repos told to split into a ticket per repo: #56.
 
 ## Next
 
@@ -82,9 +85,6 @@ enough, so the owner runs one user, and a second user still works, set up
 by hand ([Machine setup](okf/tooling/machine-setup.md)). The other is the
 nightly maintenance job, since the machines are closed and asleep at night.
 
-- **One ticket across several repos:** a ticket that fans out to a pull
-  request in each repo it needs. Until then, a change across repos is one
-  ticket each, such as sub-tasks.
 - **Smaller options, when they're wanted:**
   - history and tags in the clone, for a repo whose checks need them, as
     `git merge-base` against `main` or a version taken from tags does. One
@@ -112,6 +112,12 @@ nightly maintenance job, since the machines are closed and asleep at night.
   takes a native app or a Go menu-bar library, outside the standard-library
   rule, so it waits until something else needs an app. Notifications cover
   "needs you" meanwhile.
+- **One ticket across several repos, if the same change in many repos
+  becomes common:** the whole ticket applied to each repo its `repo:`
+  labels name, each its own record and pull request. Until then a change
+  across repos is a ticket per repo, such as a sub-task each, which keeps
+  what goes where, and in what order, the owner's: the agent sees one
+  repo's checkout at a time, and nothing orders pull requests.
 
 ## Waiting on the owner
 

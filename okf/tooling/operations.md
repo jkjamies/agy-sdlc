@@ -262,6 +262,31 @@ the `serve` flags you give it.
 
 ## Every day
 
+**Handing the agent a ticket.** A pass, every 2 minutes by default, picks
+up a ticket that is:
+- **assigned to you,** whose GitHub login or Jira token the orchestrator
+  holds;
+- **labeled `AGY`,** the config's `label`, in any case. The label is what
+  hands a ticket over;
+- **not done:** on GitHub an open issue, and on Jira a ticket in any
+  status outside Jira's Done category. No column counts for more: To Do,
+  Backlog, Ready for Dev and In Progress all do;
+- **of a repo it takes tickets for:** on GitHub an issue of a repo whose
+  issues are tickets (`repo issues NAME on`), and on Jira a ticket of a
+  project the config maps (`jira set --project`);
+- **for one repo:** in a Jira project of several, a `repo:<name>` label
+  with a repo config's name, such as `repo:kodalitywasm`, in any case, or
+  a component the project maps. A ticket that names none, or more than
+  one, waits with a comment saying how, and starts on the next pass once
+  it names one. A change across repos is a ticket per repo, such as a
+  sub-task each, which you can order: label the next once the last one's
+  pull request merges.
+
+The ticket is the agent's brief, with the plan when there is one: its
+title and description. The agent sees that and the repo's checkout, and
+nothing else, so name what it can't find there, such as the exact version
+to bump to.
+
 **The page.** `agy-orchestrator page` opens it in your browser, while the
 orchestrator runs ([page](/modules/page.md)). It shows what needs you, what
 is working and queued, the open pull requests, what is done, and each
@@ -362,10 +387,12 @@ A task's checkout is kept only with `--keep-checkout`, for debugging.
   last run left.
 - **The page doesn't open:** `page` refuses while the orchestrator isn't
   running, and says so. Run `start`, or `serve` with `--page`.
-- **Nothing happens on a ticket:** it must be assigned to you and labeled
-  `AGY`, the config's `label`, and its repo must be one of the ticket
-  sources, on GitHub or as a Jira project's work. Passes run every 2 minutes
-  by default, the config's `every`, 30 seconds at the least.
+- **Nothing happens on a ticket:** check it against **Handing the agent a
+  ticket**, under Every day: assigned to you, labeled `AGY`, not done, and
+  one repo's work that the orchestrator takes tickets for. Passes run every
+  2 minutes by default, the config's `every`, 30 seconds at the least.
+  When the page says nothing is taking tasks, the ticket was taken and its
+  task waits for a worker.
 
 ## Updating an install
 

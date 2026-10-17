@@ -47,8 +47,9 @@ Each `tick` does three things, and a failure in one record doesn't stop the
 others:
 
 1. **Intake.** Every [ticket source](/modules/tickets.md) lists what
-   qualifies now: open, assigned to the owner, and labeled `AGY`, matched
-   without regard to case. A ticket without a record gets one, in state
+   qualifies now: open, or on Jira in any status outside the Done category,
+   assigned to the owner, and labeled `AGY`, matched without regard to case.
+   A ticket without a record gets one, in state
    `found`. Records are keyed by the ticket (a Jira key as it is, or a GitHub
    issue's owner, repo and number), so a ticket never starts twice.
 2. **Results.** Each report the worker left in the [queue](/modules/queue.md)

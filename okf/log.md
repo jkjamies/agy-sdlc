@@ -2,6 +2,16 @@
 
 ## 2026-10-17
 
+* **Correction**: the bundle said a ticket qualifies when it is open, which
+  on Jira hid that any status outside the Done category counts, To Do,
+  Backlog and Ready for Dev alike, and that no column hands a ticket over:
+  the label does. [tickets](/modules/tickets.md) and
+  [orchestrate](/workflows/orchestrate.md) say so now, and
+  [Running it](/tooling/operations.md) lists what a ticket needs, under
+  Handing the agent a ticket.
+* **Update**: a ticket whose `repo:` labels or components name more than
+  one repo is told to split into a ticket per repo, such as a sub-task
+  each, since a ticket is one repo's work ([tickets](/modules/tickets.md)).
 * **Update**: the orchestrator says when nothing is taking its tasks, the
   owner's ask, since an orchestrator started without `--shared-user` on a
   single-user Mac took tickets that never ran, with nothing said
