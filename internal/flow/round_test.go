@@ -52,7 +52,8 @@ type fakeGitHub struct {
 	checks        []any
 	checksRefused bool
 	// requiresCurrent is the base's ruleset requiring a branch to be current
-	// before it merges, and protected its branch protection requiring it.
+	// before it merges, and protected its classic branch protection
+	// requiring it.
 	requiresCurrent, protected bool
 }
 
@@ -146,8 +147,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			rules = append(rules, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"strict_required_status_checks_policy": true}})
 		}
 		reply(rules)
-	case call == "GET /repos/o/r/branches/main":
-		reply(map[string]any{"name": "main", "protection": map[string]any{"required_status_checks": map[string]any{"strict": f.protected}}})
+	case call == "GET /repos/o/r/branches/main/protection" && f.protected:
+		reply(map[string]any{"required_status_checks": map[string]any{"strict": true, "contexts": []any{"ci"}}})
+	case call == "GET /repos/o/r/branches/main/protection":
+		http.Error(w, `{"message":"Branch not protected"}`, http.StatusNotFound)
 	case call == "GET /repos/o/r/pulls":
 		w.Write([]byte(`[]`))
 	case call == "GET /repos/o/r/pulls/7" && f.pull != nil:

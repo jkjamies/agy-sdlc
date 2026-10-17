@@ -213,10 +213,12 @@ someone, and it should be clear on whom.
   and only while it is at the head read.
   - **Only where required.** GitHub's `BEHIND` alone doesn't say the
     repository requires it, so the publisher reads that too: a ruleset's
-    required status checks with their strict policy, or the branch's own
-    protection, as the login can read them. A base that doesn't require it,
-    or whose rules can't be read, is left as it is, with no merge commit it
-    needn't have.
+    required status checks with their strict policy, or the branch's classic
+    protection. GitHub shows classic protection only with the Administration
+    read permission, which the App doesn't ask for, so where classic
+    protection alone requires it, the owner updates the branch, as before. A
+    base that doesn't require it, or whose rules can't be read, is left as
+    it is, with no merge commit it needn't have.
   - **Once a head,** by the publisher's own record. Still behind at that
     head 30 minutes after GitHub took the update, it goes to the owner
     rather than wait for good.
