@@ -62,28 +62,23 @@ updates this file.
 | Cancelling a task | On a record's page and with `cancel`: a queued task leaves the queue, and a running one stops within seconds, agent and checks with it, reported cancelled; the record then waits for the owner, not counted as a failure, and a fix round's pull request goes to them | `f7d5fb9` |
 | A usage summary | On the page's Usage and with `usage`: runs, rounds, tokens, reviews and the agent's, checks' and reviews' time, the last 7 and 30 days by model and by repo, and all time from a total each record keeps, which only grows | `7d9913f` |
 | Pruning | Once a day, a finished record's files go `prune_days`, 14, after it finishes, once nothing is left to send, the record kept with its history and usage; the worker clears crashed runs' checkouts as it starts | `cc8261b` |
+| A Stop button | On the page's setup, beside Restart: under launchd it does what `stop` does, the job's file going first so it doesn't start at login, and elsewhere it ends `serve` as Ctrl-C does, so the terminal is needed only to start | `5066e4a` |
 
 ## In review
 
-- **A Stop button on the page,** on setup beside Restart: under launchd it
-  does what `stop` does, the job's file going first so it doesn't start at
-  login, and elsewhere it ends `serve` as Ctrl-C does, so the terminal is
-  needed only to start: #53.
+Nothing at the moment.
 
 ## Next
 
 In the owner's order, set on 2026-10-16 after a round of ideas. Each item
 earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
-gaps.
+gaps. On 2026-10-17 the owner dropped two more. One is `start` running the
+worker as a user of its own: one machine holding every sign-in is portable
+enough, so the owner runs one user, and a second user still works, set up
+by hand ([Machine setup](okf/tooling/machine-setup.md)). The other is the
+nightly maintenance job, since the machines are closed and asleep at night.
 
-- **The rest of easy setup:** `start` running the worker too where it is a
-  user of its own, once that user exists.
-- **A menu-bar icon,** if the owner wants status at a glance: idle,
-  working or needs you, with a short list and a way to open the page. A
-  native app or a Go menu-bar library is outside the standard-library rule,
-  so it waits on the owner. It sits on top of the page; notifications cover
-  "needs you" meanwhile.
 - **One ticket across several repos:** a ticket that fans out to a pull
   request in each repo it needs. Until then, a change across repos is one
   ticket each, such as sub-tasks.
@@ -108,14 +103,16 @@ gaps.
   - **Antigravity's remote agy,** when it ships, still on each person's
     sign-in: a second way to run the edit step, from the brief to a patch
     the worker applies and verifies as now.
-- The nightly maintenance job: launchd locally, Cloud Scheduler in the cloud.
+- **A menu-bar icon, once something calls for an app.** The owner wants
+  status at a glance, as JetBrains Toolbox and Ollama show theirs: idle,
+  working or needs you, with a short list and a way to open the page. It
+  takes a native app or a Go menu-bar library, outside the standard-library
+  rule, so it waits until something else needs an app. Notifications cover
+  "needs you" meanwhile.
 
 ## Waiting on the owner
 
-- **The `agent-runner` macOS user and its group,** with agy and CodeRabbit
-  signed in as that user.
 - **Cloud backends:** the emulator images and the dependencies they bring.
-- **The nightly job:** what it runs, and when.
 - **KodalityWasm:** approvals on `main`. The labels exist since the live
   test.
 - **The App reading checks and commit statuses,** for drafts to wait for
