@@ -21,6 +21,7 @@ parts:
 | `pending/` | tasks waiting, named `<20-digit time>-<task id>.json`, so they sort oldest first | the orchestrator (`Push`) |
 | `claimed/` | tasks a worker is running | the worker (`Claim`) |
 | `done/` | the worker's reports: task ID, outcome, reason, time | the worker (`Finish`) |
+| `cancel/` | a mark for each claimed task the owner cancelled, by its claim | the orchestrator (`Cancel`) |
 
 - **`Claim`** renames the oldest pending item into `claimed/`. A rename is
   atomic, so of two claimers exactly one wins. A test claims from six
@@ -29,7 +30,13 @@ parts:
   so a worker that keeps dying on a task can't run it forever, and the
   orchestrator's attempt limit applies.
 - **`Requeue`** puts every claimed item back. A worker calls it on start,
-  since anything claimed then belonged to a worker that died.
+  since anything claimed then belonged to a worker that died. One the
+  owner cancelled is reported `cancelled` instead: it never starts over.
+- **`Cancel`** takes the owner's cancel of a task. One still pending is
+  claimed, so no worker takes it meanwhile, and reported `cancelled`, as
+  though it had run; one a worker holds gets a mark in `cancel/`, for the
+  worker to stop it and report it so. `Cancelled(claim)` is how the worker
+  asks, and a report on the claim clears its mark.
 - **`Pending`** tells the orchestrator a task is already waiting or running,
   so it is never queued twice.
 - **`Results` and `Ack`** hand the reports to the orchestrator, and remove
@@ -78,6 +85,7 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
 | `POST /v1/requeue` | puts back what a crashed worker left claimed |
 | `POST /v1/claim` | claims the oldest task, or answers 204 when there is none |
 | `POST /v1/finish/<claim>` | hands in a report on a claim, with the files publishing reads |
+| `POST /v1/cancelled/<claim>` | says whether the owner cancelled the task the claim holds |
 
 - **The socket:** mode 660 in a group just for the two users, in a
   directory `ListenUnix` makes for it: owned by the orchestrator's user, mode

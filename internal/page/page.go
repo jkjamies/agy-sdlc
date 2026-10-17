@@ -47,6 +47,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/store"
+	"github.com/jkjamies/agy-sdlc/internal/task"
 
 	_ "embed"
 )
@@ -83,7 +84,7 @@ type Passes struct {
 
 // Action is something the owner asks of the page.
 type Action struct {
-	Kind string // retry, approve, model, pause or resume
+	Kind string // retry, approve, model, cancel, pause or resume
 	ID   string // the record, for retry, approve and model
 	// Asked is when the request the page showed was recorded, for approve:
 	// a plan asked for since is one the owner hasn't seen.
@@ -94,7 +95,7 @@ type Action struct {
 }
 
 // Kinds are the actions there are.
-var Kinds = []string{"retry", "approve", "model", "pause", "resume"}
+var Kinds = []string{"retry", "approve", "model", "cancel", "pause", "resume"}
 
 //go:embed page.html
 var pageHTML string
@@ -255,8 +256,8 @@ type Row struct {
 	Now time.Time
 }
 
-// Can says whether the owner can retry r, approve it or pick its model from
-// the page, as the orchestrator would allow it.
+// Can says whether the owner can retry r, approve it, pick its model or
+// cancel its task from the page, as the orchestrator would allow it.
 func (r Row) Can(kind string) bool {
 	switch kind {
 	case "retry":
@@ -265,6 +266,9 @@ func (r Row) Can(kind string) bool {
 		return r.State == store.Approval && !r.AskedAt.IsZero() && !r.ApprovedLocally
 	case "model":
 		return r.State != store.Merged && r.State != store.Closed
+	case "cancel":
+		// A task queued or running: a new one, or a fix round.
+		return (r.State == store.Queued && r.Task.Kind == task.KindNew) || (r.State == store.Fixing && r.Task.Kind == task.KindResolve)
 	}
 	return false
 }

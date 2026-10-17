@@ -223,6 +223,9 @@ func (d Dir) finish(claim string, done Done) error {
 	if err := writeAtomic(filepath.Join(doneDir, claim), done); err != nil {
 		return err
 	}
+	if err := os.Remove(filepath.Join(d.Root, "cancel", claim)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	return os.Remove(filepath.Join(d.Root, "claimed", claim))
 }
 
@@ -242,12 +245,32 @@ func (d Dir) Requeue() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	requeued := 0
 	for _, name := range names {
-		if err := os.Rename(filepath.Join(claimed, name), filepath.Join(pending, name)); err != nil {
-			return 0, err
+		// One the owner cancelled doesn't start over: it is reported so.
+		switch cancelled, err := d.cancelled(name); {
+		case err != nil:
+			return requeued, err
+		case cancelled:
+			var it Item
+			b, err := read(filepath.Join(claimed, name))
+			if err == nil {
+				err = json.Unmarshal(b, &it)
+			}
+			if err != nil {
+				return requeued, errors.Join(err, d.reject(filepath.Join(claimed, name)))
+			}
+			if err := d.finish(name, Done{TaskID: it.Task.ID, Outcome: task.Cancelled, Reason: "the owner cancelled it while it ran", Finished: d.now()}); err != nil {
+				return requeued, err
+			}
+			continue
 		}
+		if err := os.Rename(filepath.Join(claimed, name), filepath.Join(pending, name)); err != nil {
+			return requeued, err
+		}
+		requeued++
 	}
-	return len(names), nil
+	return requeued, nil
 }
 
 // Results returns the finished reports, oldest first, with the names to
@@ -296,7 +319,102 @@ func (d Dir) Results() ([]Done, []string, error) {
 // knownOutcome reports whether a report's outcome is one the orchestrator
 // knows what to do with.
 func knownOutcome(o task.Outcome) bool {
-	return o.Publishable() || o == task.NeedsHuman || o == task.Failed
+	return o.Publishable() || o == task.NeedsHuman || o == task.Failed || o == task.Cancelled
+}
+
+// CancelOutcome is what a cancel came to.
+type CancelOutcome int
+
+const (
+	// NotQueued means the task is neither waiting nor running.
+	NotQueued CancelOutcome = iota
+	// Dropped means the task was waiting, and is reported cancelled: it
+	// never runs.
+	Dropped
+	// Stopping means a worker runs the task, and is marked to stop it and
+	// report it cancelled.
+	Stopping
+)
+
+// Cancel takes the owner's cancel of task id. A task still waiting leaves
+// the queue, reported cancelled, as though it had run; one a worker holds
+// is marked in cancel/, for the worker to stop and report so.
+func (d Dir) Cancel(id string) (CancelOutcome, error) {
+	defer d.lock()()
+	want := strings.ToLower(id)
+	pending, err := d.dir("pending")
+	if err != nil {
+		return NotQueued, err
+	}
+	claimed, err := d.dir("claimed")
+	if err != nil {
+		return NotQueued, err
+	}
+	names, err := list(pending)
+	if err != nil {
+		return NotQueued, err
+	}
+	for _, name := range names {
+		if idOf(name) != want {
+			continue
+		}
+		// Claimed first, as a worker claims, so none takes it meanwhile.
+		to := filepath.Join(claimed, name)
+		if err := os.Rename(filepath.Join(pending, name), to); errors.Is(err, fs.ErrNotExist) {
+			continue // a worker took it just now: it is claimed, below
+		} else if err != nil {
+			return NotQueued, err
+		}
+		var it Item
+		b, err := read(to)
+		if err == nil {
+			err = json.Unmarshal(b, &it)
+		}
+		if err != nil {
+			return NotQueued, errors.Join(err, d.reject(to))
+		}
+		return Dropped, d.finish(name, Done{TaskID: it.Task.ID, Outcome: task.Cancelled, Reason: "the owner cancelled it before it ran", Finished: d.now()})
+	}
+	names, err = list(claimed)
+	if err != nil {
+		return NotQueued, err
+	}
+	for _, name := range names {
+		if idOf(name) != want {
+			continue
+		}
+		cancel, err := d.dir("cancel")
+		if err != nil {
+			return NotQueued, err
+		}
+		return Stopping, writeAtomic(filepath.Join(cancel, name), struct {
+			At time.Time `json:"at"`
+		}{d.now()})
+	}
+	return NotQueued, nil
+}
+
+// Cancelled reports whether the owner cancelled the task claim holds.
+func (d Dir) Cancelled(claim string) (bool, error) {
+	defer d.lock()()
+	return d.cancelled(claim)
+}
+
+func (d Dir) cancelled(claim string) (bool, error) {
+	if !namePattern.MatchString(claim) {
+		return false, fmt.Errorf("%q is not a claim", claim)
+	}
+	cancel, err := d.dir("cancel")
+	if err != nil {
+		return false, err
+	}
+	switch _, err := os.Lstat(filepath.Join(cancel, claim)); {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
 }
 
 // Ack removes a handled report.

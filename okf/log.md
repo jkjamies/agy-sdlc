@@ -2,6 +2,20 @@
 
 ## 2026-10-16
 
+* **Update**: the owner can cancel a record's task, on its page and with
+  `agy-orchestrator cancel ID`, the rest of the roadmap's cancelling step
+  ([orchestrate](/workflows/orchestrate.md)).
+  - A task still waiting leaves the queue, reported `cancelled`; one a
+    worker runs gets a mark the worker looks for every 5 seconds, through
+    the socket for a worker of its own user, and its run stops, agent and
+    checks with it, reported `cancelled` too ([queue](/modules/queue.md),
+    [worker](/modules/worker.md)). A crashed worker's cancelled claim is
+    reported so rather than started over.
+  - The record then waits for the owner, not counted as a failure. A fix
+    round's pull request is handed to them, so the round isn't planned
+    straight back ([task](/modules/task.md)).
+  - `cancel` goes to a running orchestrator as a request, as `retry` does
+    ([page](/modules/page.md)).
 * **Update**: `retry`, `approve` and `model pick` work while the
   orchestrator runs, where they refused, the first part of the roadmap's
   cancelling step ([page](/modules/page.md)).
