@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -32,12 +33,15 @@ func TestTasksNothingTakesAreToldOfOnceAStretch(t *testing.T) {
 		{"not for long enough yet", untakenSnap, untakenAfter - time.Second, false, false},
 		{"long enough", untakenSnap, untakenAfter, true, true},
 		{"and told only once", untakenSnap, untakenAfter + time.Minute, false, true},
-		{"one is taken", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-2"}}}, untakenAfter + 2*time.Minute, false, false},
+		{"one is taken", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-2", Seen: start.Add(untakenAfter + 2*time.Minute)}}}, untakenAfter + 2*time.Minute, false, false},
 		{"waiting again starts a stretch of its own", untakenSnap, untakenAfter + 3*time.Minute, false, false},
 		{"which is told of too", untakenSnap, 2*untakenAfter + 3*time.Minute, true, true},
 		{"a pause", queue.Snapshot{Pending: waiting, Paused: true}, 2*untakenAfter + 4*time.Minute, false, false},
 		{"after it", untakenSnap, 2*untakenAfter + 5*time.Minute, false, false},
 		{"nothing waits", queue.Snapshot{}, 4 * untakenAfter, false, false},
+		// A worker that crashed leaves its claim until a worker starts.
+		{"a claim no worker has asked after", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-2", Seen: start}}}, 5 * untakenAfter, false, false},
+		{"runs nothing", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-2", Seen: start}}}, 6 * untakenAfter, true, true},
 	} {
 		if tell := u.see(look.snap, start.Add(look.at)); tell != look.tell {
 			t.Errorf("%s: see = %v; want %v", look.name, tell, look.tell)
@@ -61,9 +65,13 @@ func TestWhatToDoNamesWhatWasMeantToTakeTheTasks(t *testing.T) {
 		{false, true, "through the socket"},
 		{true, false, "its log"},
 	} {
-		if got := untakenFix(c.shared, c.socket); !strings.Contains(got, c.want) {
+		if got := untakenFix(c.shared, c.socket, "start"); !strings.Contains(got, c.want) {
 			t.Errorf("untakenFix(%v, %v) = %q; want it to say %q", c.shared, c.socket, got, c.want)
 		}
+	}
+	// start runs it under launchd, which is macOS's alone.
+	if mac, linux := againCmd("darwin"), againCmd("linux"); mac != "start" || linux != "serve" {
+		t.Errorf("againCmd = %q on macOS, %q on Linux", mac, linux)
 	}
 	if got := waited(time.Minute); got != "a minute" {
 		t.Errorf("waited(1m) = %q", got)
@@ -127,7 +135,7 @@ func TestTheWatchTellsTheOwnerOnceAndThePageSaysSo(t *testing.T) {
 		defer mu.Unlock()
 		return append([]notify.Notice(nil), told...)
 	}
-	u := &untaken{fix: untakenFix(false, false)}
+	u := &untaken{fix: untakenFix(false, false, "start")}
 	status := &passStatus{untaken: u}
 	watch(t, q, u, func(_ context.Context, n notify.Notice) error {
 		mu.Lock()
@@ -159,6 +167,27 @@ func TestTheWatchTellsTheOwnerOnceAndThePageSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "a second notice", func() bool { return len(notices()) == 2 })
+	// A worker claims it and asks after it as it runs: it runs.
+	_, claim, ok, err := q.Claim()
+	if !ok || err != nil {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if err := q.Push(task.Task{ID: "KW-2", Repo: "demo", BaseRef: "main", Ticket: task.Ticket{Title: "another"}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the page to stop saying so again", func() bool { return status.get().Untaken == "" })
+	// Then it stops, as a crash stops it, leaving the claim: nobody asks
+	// after it again, and the task behind it waits.
+	old := time.Now().Add(-2 * queue.ClaimLapse)
+	if err := os.Chtimes(filepath.Join(q.Root, "claimed", claim), old, old); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a third notice", func() bool { return len(notices()) == 3 })
+	// A worker asking after its claim runs it again.
+	if _, err := q.Cancelled(claim); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the page to stop saying so once more", func() bool { return status.get().Untaken == "" })
 }
 
 func TestThePageSaysSoWithoutNotifications(t *testing.T) {
@@ -191,7 +220,7 @@ func TestServeWithoutSharedUserSaysOnItsPageThatNothingTakesItsTasks(t *testing.
 		}
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
-		return strings.Contains(string(b), "Nothing is taking tasks") && strings.Contains(string(b), "agy-orchestrator start --shared-user")
+		return strings.Contains(string(b), "Nothing is taking tasks") && strings.Contains(string(b), "agy-orchestrator "+againCmd(runtime.GOOS)+" --shared-user")
 	})
 	if code := postPage(t, link, "setup/stop", done); code != 0 {
 		t.Fatalf("serve ended with %d", code)

@@ -22,6 +22,10 @@
     page says nothing is taking them, with what to do by what was meant to
     take them, and the owner gets one notification for the stretch.
     `serve` looks every 30 seconds.
+  - A claim runs only while its worker asks after it: the worker's
+    cancel check, every 5 seconds, now marks its claim, and one not asked
+    after for 2 minutes, as a crashed worker leaves, runs nothing
+    ([queue](/modules/queue.md)).
 * **Update**: the owner dropped two plans, so the design no longer holds
   them ([Target architecture](/orientation/target-architecture.md)):
   - the nightly maintenance job, and Cloud Scheduler with it: the machines
