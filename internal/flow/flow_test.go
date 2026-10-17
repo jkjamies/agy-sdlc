@@ -161,7 +161,7 @@ func TestAnswerThreads(t *testing.T) {
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{Commit: "abc123"}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, "", p)
 
 	if len(p.Problems) > 0 || !p.HandedOff || !p.Answered || strings.Join(p.Replied, ",") != "T1,T2,T3" || strings.Join(p.Resolved, ",") != "T2" {
 		t.Fatalf("published = %+v", p)
@@ -199,9 +199,82 @@ func TestAnswerThreads(t *testing.T) {
 	// A second pass after a partial failure doesn't reply, resolve or hand
 	// off twice.
 	before := len(rec.calls)
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, "", p)
 	if len(rec.calls) != before {
 		t.Fatalf("the second pass called GitHub again:\n%s", strings.Join(rec.calls[before:], "\n"))
+	}
+}
+
+func TestARoundAnswersItsFailingChecks(t *testing.T) {
+	pr, d := decision()
+	d.Checks = []resolve.Check{{Name: "e2e (ubuntu)", State: resolve.CheckFailed, Summary: strings.Repeat("x", maxCheckSummary+10)},
+		{Name: "deploy", State: resolve.CheckFailed}, {Name: "lint @coderabbitai", State: resolve.CheckFailed}}
+	tk := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
+	if c := tk.PR.Checks; len(c) != 3 || c[0].ID != "C1" || c[2].Name != "lint @coderabbitai" || len(c[0].Summary) != maxCheckSummary {
+		t.Fatalf("the task's checks = %+v", c)
+	}
+	// The result names a check the task doesn't have, and leaves one out.
+	res := task.Result{Outcome: task.ReadyForPR, Threads: []task.ThreadOutcome{{ID: "T1", Verdict: task.VerdictInvalid, Note: "named right"}},
+		FailedChecks: []task.ThreadOutcome{{ID: "C1", Verdict: task.VerdictFixed, Note: "the greeting it wants"},
+			{ID: "C2", Verdict: task.VerdictInvalid, Note: "the base fails it too"}, {ID: "C9", Verdict: task.VerdictFixed}}}
+	rec := &recorder{}
+	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
+	prPath := dirsFor(t).pr("kw", 7)
+	if err := os.MkdirAll(filepath.Dir(prPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePRRecord(prPath, prRecord{HeadSHA: sha, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	p := &Published{Commit: "abc123"}
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, prPath, p)
+	if len(p.Problems) > 0 || !p.ChecksAnswered || !p.HandedOff || !p.Answered {
+		t.Fatalf("published = %+v", p)
+	}
+	all := strings.Join(rec.calls, "\n")
+	answer, _ := json.Marshal(map[string]string{"body": publish.ChecksReply(sha, "abc123", []publish.CheckAnswer{
+		{Name: "e2e (ubuntu)", Verdict: task.VerdictFixed, Note: "the greeting it wants"},
+		{Name: "deploy", Verdict: task.VerdictInvalid, Note: "the base fails it too"},
+		{Name: "lint @coderabbitai", Verdict: task.VerdictNeedsPerson, Note: "the agent did not answer this check"}})})
+	for _, want := range []string{"POST /repos/o/r/issues/7/comments " + string(answer),
+		// The one the agent didn't answer goes to the owner, linked to the
+		// pull request's own checks.
+		"pull/7/checks", "the check lint", "answered every thread and failing check, and 1 need"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("calls lack %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "@coderabbitai") {
+		t.Errorf("a check's name mentioned someone:\n%s", all)
+	}
+	// Each is recorded answered on the head it failed on.
+	if r, err := readPRRecord(prPath); err != nil || strings.Join(r.Answered, "|") != "e2e (ubuntu)|deploy|lint @coderabbitai" {
+		t.Fatalf("the record = %+v, %v", r, err)
+	}
+	// A second pass posts nothing again.
+	before := len(rec.calls)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, prPath, p)
+	if len(rec.calls) != before {
+		t.Fatalf("the second pass called GitHub again:\n%s", strings.Join(rec.calls[before:], "\n"))
+	}
+	// A fix with nothing pushed needs a person, in a round for its failing
+	// checks alone.
+	rec, p = &recorder{}, &Published{}
+	client = githubapp.Client{Auth: "token x", API: rec.server(t).URL}
+	tk.PR.Threads = nil
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, "", p)
+	if all := strings.Join(rec.calls, "\n"); !strings.Contains(all, "answered every failing check") {
+		t.Errorf("a round for its checks alone:\n%s", all)
+	}
+	if all := strings.Join(rec.calls, "\n"); !strings.Contains(all, "left to the owner") || !strings.Contains(all, "but nothing was pushed") || strings.Contains(all, "fixed in") {
+		t.Errorf("a fix with nothing pushed:\n%s", all)
+	}
+	// A comment that fails to go up leaves the record to try again.
+	rec, p = &recorder{fail: "/issues/7/comments"}, &Published{}
+	client = githubapp.Client{Auth: "token x", API: rec.server(t).URL}
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, prPath, p)
+	if p.ChecksAnswered || p.Answered || len(p.Problems) == 0 {
+		t.Fatalf("published = %+v", p)
 	}
 }
 
@@ -213,7 +286,7 @@ func TestARoundThatChangedNothingAnswersWithoutAHandoff(t *testing.T) {
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, "", p)
 	all := strings.Join(rec.calls, "\n")
 	if !p.Answered || p.HandedOff || !p.done(tk) || len(rec.calls) != 1 || !strings.Contains(all, "/comments/41/replies") {
 		t.Fatalf("published = %+v, calls:\n%s; a mistaken thread is answered, and the work carries on", p, all)
@@ -229,7 +302,7 @@ func TestAFixWithNothingPushedNeedsAPerson(t *testing.T) {
 	rec := &recorder{}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, "", p)
 	if !p.HandedOff || strings.Contains(strings.Join(rec.calls, "\n"), "Fixed in") {
 		t.Fatalf("published = %+v, calls:\n%s", p, strings.Join(rec.calls, "\n"))
 	}
@@ -242,7 +315,7 @@ func TestAFailedReplyLeavesThreadsUnanswered(t *testing.T) {
 	rec := &recorder{fail: "/replies"}
 	client := githubapp.Client{Auth: "token x", API: rec.server(t).URL}
 	p := &Published{Commit: "abc123"}
-	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, p)
+	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, "", p)
 	if p.Answered || len(p.Replied) != 0 || len(p.Problems) != 1 || p.done(tk) {
 		t.Fatalf("published = %+v; a failed reply must leave the record to resume", p)
 	}

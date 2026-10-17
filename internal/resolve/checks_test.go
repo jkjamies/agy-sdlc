@@ -3,6 +3,7 @@ package resolve
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,9 @@ func TestChecksAreReadAsTheirStates(t *testing.T) {
 	  {"__typename":"CheckRun","name":"in progress","status":"IN_PROGRESS","checkSuite":null},
 	  {"__typename":"CheckRun","name":"passed","status":"COMPLETED","conclusion":"SUCCESS","title":"All good","summary":"12 tests",
 	   "detailsUrl":"https://github.com/o/r/runs/1","checkSuite":{"app":{"slug":"github-actions"}}},
-	  {"__typename":"CheckRun","name":"failed","status":"COMPLETED","conclusion":"FAILURE","title":"","summary":"1 failed"},
+	  {"__typename":"CheckRun","name":"failed","status":"COMPLETED","conclusion":"FAILURE","title":"","summary":"1 failed","annotations":{"nodes":[
+	    {"path":"a.go","message":"want hello","annotationLevel":"FAILURE","location":{"start":{"line":3}}},
+	    {"path":".github","message":"Process completed with exit code 1.","annotationLevel":"FAILURE","location":{"start":{"line":0}}}]}},
 	  {"__typename":"CheckRun","name":"timed out","status":"COMPLETED","conclusion":"TIMED_OUT"},
 	  {"__typename":"CheckRun","name":"wants an action","status":"COMPLETED","conclusion":"ACTION_REQUIRED"},
 	  {"__typename":"CheckRun","name":"didn't start","status":"COMPLETED","conclusion":"STARTUP_FAILURE"},
@@ -45,8 +48,20 @@ func TestChecksAreReadAsTheirStates(t *testing.T) {
 	if c := checks[2]; c.Summary != "All good\n12 tests" || c.URL != "https://github.com/o/r/runs/1" || c.By != "github-actions" {
 		t.Errorf("a check run: %+v", c)
 	}
-	if c := checks[3]; c.Summary != "1 failed" {
-		t.Errorf("a check run with no title: %+v", c)
+	// The lines its errors point at, its annotations, follow its summary.
+	if c := checks[3]; c.Summary != "1 failed\nfailure a.go:3: want hello\nfailure .github: Process completed with exit code 1." {
+		t.Errorf("a check run with no title, and annotations: %q", c.Summary)
+	}
+	// Only its first annotations: the rest say less.
+	var many []string
+	for i := range maxAnnotations + 2 {
+		many = append(many, fmt.Sprintf(`{"path":"a.go","message":"m%d","annotationLevel":"WARNING","location":{"start":{"line":%d}}}`, i, i+1))
+	}
+	more := `{"repository":{"object":{"statusCheckRollup":{"contexts":{"totalCount":1,"nodes":[{"__typename":"CheckRun","name":"x","status":"COMPLETED",` +
+		`"conclusion":"FAILURE","annotations":{"nodes":[` + strings.Join(many, ",") + `]}}]}}}}}`
+	capped, err := FetchChecks(context.Background(), fakeGraphQL{more}, "o", "r", 7, "abc")
+	if err != nil || len(capped) != 1 || strings.Count(capped[0].Summary, "\n") != maxAnnotations-1 {
+		t.Errorf("a check run with %d annotations: %+v, %v", len(many), capped, err)
 	}
 	if c := checks[9]; c.Summary != "Build passed" || c.URL != "https://ci.example/1" || c.By != "ci-bot" {
 		t.Errorf("a status: %+v", c)
@@ -102,13 +117,66 @@ func TestADraftWaitsForItsChecksAWhile(t *testing.T) {
 		t.Fatalf("Decide() = %+v, with no review bot", d)
 	}
 	// A check the repo config ignores, by its name in any case, holds
-	// nothing back; nor does the review bot's own, nor one that failed.
-	pr.Checks = []Check{{Name: " E2E ", State: CheckRunning}, {Name: "CodeRabbit", State: CheckRunning, By: "coderabbitai[bot]"},
-		{Name: "lint", State: CheckFailed}}
+	// nothing back; nor does the review bot's own.
+	pr.Checks = []Check{{Name: " E2E ", State: CheckRunning}, {Name: "CodeRabbit", State: CheckRunning, By: "coderabbitai[bot]"}}
 	p = policyAt(10)
 	p.IgnoreChecks = []string{"e2e"}
 	if d := Decide(pr, p); !d.Promote || strings.Contains(d.Note, "hadn't finished") {
 		t.Fatalf("Decide() = %+v", d)
+	}
+}
+
+func TestAFailingCheckStartsARound(t *testing.T) {
+	pr := basePR()
+	pr.Threads = nil
+	pr.Checks = []Check{{Name: "test", State: CheckDone}, {Name: "e2e", State: CheckFailed, Summary: "1 failed"}, {Name: "lint", State: CheckRunning}}
+	d := Decide(pr, policy)
+	if !d.Act || len(d.Threads) != 0 || len(d.Checks) != 1 || d.Checks[0].Summary != "1 failed" || d.Reason != "failing checks: e2e" || d.Round != 1 {
+		t.Fatalf("Decide() = %+v", d)
+	}
+	// With threads, in the same round.
+	withThreads := basePR()
+	withThreads.Checks = pr.Checks
+	if d := Decide(withThreads, policy); !d.Act || len(d.Threads) != 1 || len(d.Checks) != 1 || d.Reason != "1 unanswered threads, and failing checks: e2e" {
+		t.Fatalf("Decide() = %+v", d)
+	}
+	// Answered on this head, by the publisher's record or by the agent's
+	// tagged comment, it isn't taken up again.
+	p := policy
+	p.AnsweredChecks = []string{"E2E"}
+	if d := Decide(pr, p); d.Act {
+		t.Errorf("Decide() of a check answered on the head = %+v", d)
+	}
+	p = policy
+	p.CheckMarker = func(name string) string { return "<!-- check " + name + " -->" }
+	pr.Comments = []Comment{agentSays(20, "<!-- check e2e -->\nNot this change's doing.")}
+	if d := Decide(pr, p); d.Act {
+		t.Errorf("Decide() of a check the agent's comment answered = %+v", d)
+	}
+	// Anyone can type the marker: someone else's comment answers nothing.
+	pr.Comments = []Comment{{Author: "someone-else", AuthorType: "User", Body: "<!-- check e2e -->\n" + agentMark, CreatedAt: at(21)}}
+	if d := Decide(pr, p); !d.Act {
+		t.Errorf("Decide() with someone else's marker = %+v", d)
+	}
+	// Ignored, or the review bot's own, it counts for nothing.
+	p = policy
+	p.IgnoreChecks, p.ReviewBot = []string{"e2e"}, CodeRabbit
+	pr.Checks = append(pr.Checks, Check{Name: "CodeRabbit", State: CheckFailed, By: "coderabbitai"})
+	if d := Decide(pr, p); d.Act {
+		t.Errorf("Decide() of an ignored check and CodeRabbit's = %+v", d)
+	}
+	// A round takes up so many at most, and the rest wait.
+	pr.Checks = nil
+	for i := range maxChecksARound + 5 {
+		pr.Checks = append(pr.Checks, Check{Name: fmt.Sprintf("job %d", i), State: CheckFailed})
+	}
+	if d := Decide(pr, policy); !d.Act || len(d.Checks) != maxChecksARound {
+		t.Errorf("Decide() of %d failing checks took up %d", len(pr.Checks), len(d.Checks))
+	}
+	// At the cap, the pull request goes to a person, as for threads.
+	pr.Commits = []Commit{round(1, 11), round(2, 12), round(3, 13)}
+	if d := Decide(pr, policy); d.Act || !d.Cap {
+		t.Errorf("Decide() at the cap = %+v", d)
 	}
 }
 

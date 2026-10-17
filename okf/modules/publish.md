@@ -128,6 +128,12 @@ Each opens with `Tag`, "🤖 **agy-sdlc agent:**", as `ReadyNote` and
 its threads. That is governed in CodeRabbit, through its learnings and their
 approval, rather than by keeping the agent from saying why.
 
+`ChecksReply(head, commit, answers)` answers a round's failing checks of
+`head` in one comment: each check's name and what the agent made of it,
+fixed in `commit`, not the change's doing, or left to the owner, with its
+note, both as code. `CheckMarker(head, name)` tags the answer to each, with
+the name, in any case, only as a hash, so no CI text goes in a marker.
+
 `ReadyNote(head, note)` is the comment that says why a draft went ready at
 `head`, tagged with `ReadyMarker(head)`, so a retry finds the note it posted.
 The note is defused like every other text the agent posts.

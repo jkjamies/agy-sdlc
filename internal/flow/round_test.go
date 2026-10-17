@@ -551,6 +551,61 @@ func TestADraftWhoseChecksCantBeReadIsDecidedWithoutThem(t *testing.T) {
 	}
 }
 
+func TestAFailingCheckIsTakenUpOncePerHead(t *testing.T) {
+	ready := func() map[string]any {
+		pr := draftOnGitHub()
+		pr["isDraft"] = false
+		return pr
+	}
+	failed := checkRun("e2e", "COMPLETED", "FAILURE", "github-actions")
+	failed["title"], failed["summary"] = "1 test failed", "TestGreet"
+	f := &fakeGitHub{t: t, pr: ready(), checks: []any{failed, checkRun("lint", "COMPLETED", "SUCCESS", "github-actions")}}
+	plan, dirs := planOn(t, f)
+	p, err := plan()
+	if err != nil || p.Task == nil || len(p.Task.PR.Threads) != 0 || p.Reason != "failing checks: e2e" {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if c := p.Task.PR.Checks; len(c) != 1 || c[0] != (task.Check{ID: "C1", Name: "e2e", Summary: "1 test failed\nTestGreet"}) {
+		t.Fatalf("the task's checks = %+v", c)
+	}
+	// Once answered on this head, by the publisher's record, it isn't again.
+	if err := setAnswered(dirs.pr("kw", 7), sha, []string{"e2e"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := plan(); err != nil || p.Task != nil {
+		t.Fatalf("PlanRound() of a check answered on its head = %+v, %v", p, err)
+	}
+	// Nor by the agent's comment, with the record lost.
+	f2 := &fakeGitHub{t: t, pr: ready(), checks: []any{failed}}
+	plan2, _ := planOn(t, f2)
+	answered := map[string]any{"databaseId": 30, "author": map[string]any{"login": "jkjamies", "__typename": "User"},
+		"body":      publish.ChecksReply(sha, "", []publish.CheckAnswer{{Name: "e2e", Verdict: task.VerdictInvalid, Note: "flaky"}}),
+		"createdAt": "2026-10-13T12:20:00Z", "updatedAt": "2026-10-13T12:20:00Z"}
+	f2.pr["comments"] = map[string]any{"nodes": []any{answered}}
+	if p, err := plan2(); err != nil || p.Task != nil {
+		t.Fatalf("PlanRound() of a check the agent's comment answered = %+v, %v", p, err)
+	}
+	// An answer on another head counts for nothing on this one.
+	f3 := &fakeGitHub{t: t, pr: ready(), checks: []any{failed}}
+	plan3, dirs3 := planOn(t, f3)
+	if err := os.MkdirAll(filepath.Dir(dirs3.pr("kw", 7)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePRRecord(dirs3.pr("kw", 7), prRecord{HeadSHA: strings.Repeat("b", 40), At: time.Now(), Answered: []string{"e2e"}}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := plan3(); err != nil || p.Task == nil {
+		t.Fatalf("PlanRound() with an answer of another head = %+v, %v", p, err)
+	}
+	// The repo config can ignore it.
+	f4 := &fakeGitHub{t: t, pr: ready(), checks: []any{failed}}
+	ac, cfg, dirs4 := appOn(t, f4)
+	cfg.IgnoreChecks = []string{"e2e"}
+	if p, err := PlanRound(context.Background(), ac, cfg, dirs4, 7); err != nil || p.Task != nil {
+		t.Fatalf("PlanRound() of an ignored check = %+v, %v", p, err)
+	}
+}
+
 func TestADraftWithNobodyToAskGoesReady(t *testing.T) {
 	// The owner is the only reviewer named, and GitHub won't ask them to
 	// review a pull request in their own name.

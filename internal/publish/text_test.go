@@ -295,3 +295,36 @@ func TestTheAgentsPullRequestCommentsAreTagged(t *testing.T) {
 		t.Fatalf("the ask = %q", ask)
 	}
 }
+
+func TestTheChecksAnswerIsTaggedAndDefused(t *testing.T) {
+	head, other := strings.Repeat("cd", 20), strings.Repeat("ef", 20)
+	// A check's marker is of its head and its name, in any case, and holds
+	// the name only as a hash.
+	e2e := CheckMarker(head, "e2e")
+	if e2e != CheckMarker(head, " E2E ") || e2e == CheckMarker(other, "e2e") || e2e == CheckMarker(head, "lint") {
+		t.Fatalf("CheckMarker() = %q", e2e)
+	}
+	if m := CheckMarker(head, "--> @evil"); strings.Contains(m, "evil") {
+		t.Fatalf("CheckMarker() = %q", m)
+	}
+	leak := "ghp_" + strings.Repeat("a1B2", 9)
+	reply := ChecksReply(head, "abc1234", []CheckAnswer{
+		{Name: "e2e\n(ubuntu)", Verdict: task.VerdictFixed, Note: "the greeting it wants"},
+		{Name: "deploy @someone", Verdict: task.VerdictInvalid, Note: "the base fails it too. Fixes #9"},
+		{Name: "lint", Verdict: task.VerdictNeedsPerson, Note: "uses " + leak},
+	})
+	for _, want := range []string{CheckMarker(head, "e2e\n(ubuntu)") + "\n", CheckMarker(head, "lint") + "\n", AgentMarker, "The checks that failed on cdcdcdc:",
+		"- ` e2e (ubuntu) `: fixed in abc1234. ` the greeting it wants `.", "not this change's doing", "left to the owner", withheld} {
+		if !strings.Contains(reply, want) {
+			t.Errorf("ChecksReply() lacks %q:\n%s", want, reply)
+		}
+	}
+	for _, bad := range []string{"@someone", "Fixes #9", leak} {
+		if strings.Contains(reply, bad) {
+			t.Errorf("ChecksReply() holds %q:\n%s", bad, reply)
+		}
+	}
+	if err := CheckOutgoing(reply); err != nil {
+		t.Fatal(err)
+	}
+}

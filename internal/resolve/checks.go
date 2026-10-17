@@ -11,9 +11,12 @@ import (
 // check run, such as a GitHub Actions job, or a commit status. What it says
 // of itself is the CI's text, untrusted.
 type Check struct {
-	Name    string // a check run's name, or a status's context
-	State   string // CheckRunning, CheckFailed or CheckDone
-	Summary string // its title and summary, or its description
+	Name  string // a check run's name, or a status's context
+	State string // CheckRunning, CheckFailed or CheckDone
+	// Summary is what it says of itself: a check run's title and summary,
+	// then its first annotations, the lines its errors point at, or a
+	// status's description.
+	Summary string
 	URL     string // where its details are
 	By      string // the App or account that reports it, such as github-actions
 }
@@ -30,14 +33,19 @@ const (
 var ErrChecksUnread = errors.New("the head's checks weren't read")
 
 // maxChecks is how many of a head's checks FetchChecks reads. A head with
-// more is taken as one whose checks weren't read.
-const maxChecks = 100
+// more is taken as one whose checks weren't read. maxAnnotations is how many
+// of a check run's annotations it reads: a failure's first ones say most.
+const (
+	maxChecks      = 100
+	maxAnnotations = 10
+)
 
 const checksQuery = `query($owner:String!,$repo:String!,$head:GitObjectID!){
   repository(owner:$owner,name:$repo){
     object(oid:$head){... on Commit{statusCheckRollup{contexts(first:100){totalCount nodes{
       __typename
-      ... on CheckRun{name status conclusion title summary detailsUrl checkSuite{app{slug}}}
+      ... on CheckRun{name status conclusion title summary detailsUrl checkSuite{app{slug}}
+        annotations(first:10){nodes{path message annotationLevel location{start{line}}}}}
       ... on StatusContext{context state description targetUrl creator{login}}
     }}}}}
   }
@@ -57,6 +65,18 @@ type gqlCheck struct {
 			Slug string `json:"slug"`
 		} `json:"app"`
 	} `json:"checkSuite"`
+	Annotations struct {
+		Nodes []struct {
+			Path     string `json:"path"`
+			Message  string `json:"message"`
+			Level    string `json:"annotationLevel"`
+			Location struct {
+				Start struct {
+					Line int `json:"line"`
+				} `json:"start"`
+			} `json:"location"`
+		} `json:"nodes"`
+	} `json:"annotations"`
 	Context     string `json:"context"`
 	State       string `json:"state"`
 	Description string `json:"description"`
@@ -79,7 +99,18 @@ func (g gqlCheck) check() Check {
 		}
 		return c
 	}
-	c := Check{Name: g.Name, Summary: strings.TrimSpace(g.Title + "\n" + g.Summary), URL: g.DetailsURL, By: g.CheckSuite.App.Slug}
+	summary := []string{g.Title, g.Summary}
+	for i, a := range g.Annotations.Nodes {
+		if i == maxAnnotations {
+			break
+		}
+		where := a.Path
+		if a.Location.Start.Line > 0 {
+			where = fmt.Sprintf("%s:%d", a.Path, a.Location.Start.Line)
+		}
+		summary = append(summary, fmt.Sprintf("%s %s: %s", strings.ToLower(a.Level), where, a.Message))
+	}
+	c := Check{Name: g.Name, Summary: strings.TrimSpace(strings.Join(summary, "\n")), URL: g.DetailsURL, By: g.CheckSuite.App.Slug}
 	switch {
 	case g.Status != "COMPLETED":
 		c.State = CheckRunning
@@ -154,6 +185,41 @@ func checksIn(pr PR, p Policy, state string) []Check {
 		}
 	}
 	return in
+}
+
+// maxChecksARound is how many failing checks a fix round takes up. Many
+// failing at once usually share a cause, and the rest wait for the next
+// round, if they still fail.
+const maxChecksARound = 10
+
+// failingChecks are the head's counted checks that failed and that the
+// agent hasn't answered on this head, the first maxChecksARound of them.
+func failingChecks(pr PR, p Policy) []Check {
+	var out []Check
+	for _, c := range checksIn(pr, p, CheckFailed) {
+		if len(out) == maxChecksARound {
+			break
+		}
+		if !answered(c, pr, p) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// answered reports whether the agent answered a check on the head: by the
+// publisher's record, or by its comment, tagged with the check's marker.
+func answered(c Check, pr PR, p Policy) bool {
+	for _, name := range p.AnsweredChecks {
+		if strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(c.Name)) {
+			return true
+		}
+	}
+	if p.CheckMarker == nil {
+		return false
+	}
+	_, ok := postedAt(pr, p, p.CheckMarker(c.Name))
+	return ok
 }
 
 // checkNames names checks in a line: up to three, then how many more.

@@ -1,6 +1,8 @@
 package publish
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
@@ -227,6 +229,51 @@ func QuestionReply(note string) string {
 		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
 }
 
+// CheckMarker tags the agent's answer to a check that failed on head, by the
+// check's name, so the check isn't taken up again on that head. The name
+// goes in as a hash alone: it is the CI's text.
+func CheckMarker(head, name string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(name))))
+	return headMarker("check-"+hex.EncodeToString(sum[:8]), head)
+}
+
+// CheckAnswer is the agent's answer to a check that failed: its verdict,
+// with the check's name and the agent's note, both untrusted.
+type CheckAnswer struct {
+	Name, Verdict, Note string
+}
+
+// ChecksReply answers, in one comment, the checks that failed on head: what
+// the agent made of each, with its note, quoted as code and cut short.
+// commit is what the round pushed, if anything. Each check's marker keeps
+// it from being taken up again on head.
+func ChecksReply(head, commit string, answers []CheckAnswer) string {
+	var b strings.Builder
+	for _, a := range answers {
+		b.WriteString(CheckMarker(head, a.Name) + "\n")
+	}
+	at := head
+	if len(at) > 7 {
+		at = at[:7]
+	}
+	fmt.Fprintf(&b, "%s\n%s The checks that failed on %s:\n\n", AgentMarker, Tag, at)
+	for _, a := range answers {
+		what := "left to the owner, whose decision it needs"
+		switch a.Verdict {
+		case task.VerdictFixed:
+			what = "fixed in " + commit
+		case task.VerdictInvalid:
+			what = "not this change's doing, the agent judged, so it changed nothing for it"
+		}
+		fmt.Fprintf(&b, "- %s: %s", codeSpan(clip(scrub(oneLine(a.Name)), maxCheckName)), what)
+		if n := oneLine(a.Note); n != "" {
+			fmt.Fprintf(&b, ". %s", codeSpan(clip(scrub(n), maxReplyLine)))
+		}
+		b.WriteString(".\n")
+	}
+	return b.String()
+}
+
 // HandoffMarker tags handoff comments, so the resolver can tell that it has
 // already handed a pull request to a person.
 const HandoffMarker = "<!-- agy-sdlc:handoff -->"
@@ -301,6 +348,7 @@ const (
 	maxQuote         = 4000
 	maxNote          = 1500 // per thread in a handoff, which can list 30
 	maxReplyLine     = 300  // what a fix changed, on one line
+	maxCheckName     = 200  // a check's name, on one line
 	maxThreadsListed = 30
 	// MaxPlan is the longest plan a note quotes whole. Defusing at most
 	// doubles a plan's characters, which still fits both limits.

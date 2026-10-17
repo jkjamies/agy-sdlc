@@ -74,10 +74,13 @@ type Published struct {
 	Draft           bool     `json:"draft,omitempty"`
 	Labeled         bool     `json:"labeled,omitempty"` // the agent-authored label is on
 	ReviewRequested bool     `json:"review_requested,omitempty"`
-	Replied         []string `json:"replied,omitempty"`    // threads answered by the agent's verdict
-	Resolved        []string `json:"resolved,omitempty"`   // bots' threads resolved once fixed
-	Answered        bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
-	HandedOff       bool     `json:"handed_off,omitempty"` // the pull request went to a person
+	Replied         []string `json:"replied,omitempty"` // threads answered by the agent's verdict
+	// ChecksAnswered says the comment answering the round's failing checks
+	// went up.
+	ChecksAnswered bool     `json:"checks_answered,omitempty"`
+	Resolved       []string `json:"resolved,omitempty"`   // bots' threads resolved once fixed
+	Answered       bool     `json:"answered,omitempty"`   // every fixed thread was answered, and any handoff made
+	HandedOff      bool     `json:"handed_off,omitempty"` // the pull request went to a person
 	// Unreviewed is why no CodeRabbit review covers the change, as the
 	// worker says, for one that went up unreviewed: then the pull request
 	// goes to the owner, and a draft stays one.
@@ -294,7 +297,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		if err != nil {
 			return p, err
 		}
-		answerThreads(ctx, client, ac, owner, repo, t, res, held, &p)
+		answerThreads(ctx, client, ac, owner, repo, t, res, held, dirs.pr(cfg.Name, p.PR), &p)
 	}
 	return p, saveProblems(marker, p)
 }
@@ -364,7 +367,7 @@ func change(ctx context.Context, client githubapp.Client, t task.Task, res task.
 // IDs come from the task, never from the worker's result, and a thread the
 // result doesn't answer needs a person. It marks the record answered once
 // every step has succeeded.
-func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, owner, repo string, t task.Task, res task.Result, held bool, p *Published) {
+func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, owner, repo string, t task.Task, res task.Result, held bool, prPath string, p *Published) {
 	failures := len(p.Problems)
 	defer func() { p.Answered = len(p.Problems) == failures }()
 	outcomes := map[string]task.ThreadOutcome{}
@@ -409,20 +412,29 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 			p.Resolved = append(p.Resolved, th.ID)
 		}
 	}
+	needs = append(needs, answerChecks(ctx, client, owner, repo, t, res, prPath, p)...)
 	unreviewed := res.Outcome == task.Unreviewed
 	if (len(needs) > 0 || unreviewed) && !p.HandedOff {
+		// What the round answered: its threads, its failing checks, or both.
+		every := "every thread"
+		switch {
+		case len(t.PR.Threads) == 0:
+			every = "every failing check"
+		case len(t.PR.Checks) > 0:
+			every = "every thread and failing check"
+		}
 		var why string
 		switch {
 		case unreviewed:
-			why = fmt.Sprintf("The agent pushed %s and answered every thread, but no CodeRabbit review covers that change, so it waits for the owner.", p.Commit)
+			why = fmt.Sprintf("The agent pushed %s and answered %s, but no CodeRabbit review covers that change, so it waits for the owner.", p.Commit, every)
 			if len(needs) > 0 {
-				why += fmt.Sprintf(" %d threads need the owner's decision.", len(needs))
+				why += fmt.Sprintf(" %d need the owner's decision.", len(needs))
 			}
 			why += " The worker says: " + res.Reason
 		case p.Commit != "":
-			why = fmt.Sprintf("The agent pushed %s and answered every thread, and %d need the owner's decision.", p.Commit, len(needs))
+			why = fmt.Sprintf("The agent pushed %s and answered %s, and %d need the owner's decision.", p.Commit, every, len(needs))
 		default:
-			why = fmt.Sprintf("The agent answered every thread, and %d need the owner's decision.", len(needs))
+			why = fmt.Sprintf("The agent answered %s, and %d need the owner's decision.", every, len(needs))
 		}
 		if err := publish.Escalate(ctx, client, owner, repo, t.PR.Number, ac.CapLabel, ac.Owner, publish.Handoff(why, needs), held); err != nil {
 			p.Problems = append(p.Problems, "hand off: "+err.Error())
@@ -458,7 +470,7 @@ func set(xs []string) map[string]bool {
 // for a handoff of a round that needs a person as a whole.
 func openThreads(t task.Task, res task.Result, owner, repo string) []publish.Open {
 	notes := map[string]string{}
-	for _, o := range res.Threads {
+	for _, o := range append(append([]task.ThreadOutcome{}, res.Threads...), res.FailedChecks...) {
 		notes[o.ID] = o.Note
 	}
 	var open []publish.Open
@@ -469,7 +481,65 @@ func openThreads(t task.Task, res task.Result, owner, repo string) []publish.Ope
 		}
 		open = append(open, openThread(t, th, note, owner, repo))
 	}
+	for _, c := range t.PR.Checks {
+		note, ok := notes[c.ID]
+		if !ok {
+			note = "the agent did not answer this check"
+		}
+		open = append(open, openCheck(t, c, note, owner, repo))
+	}
 	return open
+}
+
+// answerChecks answers a fix round's failing checks in one comment, once,
+// and records them as answered on the head they failed on, so none is
+// taken up again there. A fix nothing was pushed for, or a check the
+// result doesn't answer, needs a person: those it returns, for the
+// handoff. Check IDs and names come from the task, never from the result.
+func answerChecks(ctx context.Context, client githubapp.Client, owner, repo string, t task.Task, res task.Result, prPath string, p *Published) []publish.Open {
+	if len(t.PR.Checks) == 0 {
+		return nil
+	}
+	outcomes := map[string]task.ThreadOutcome{}
+	for _, o := range res.FailedChecks {
+		outcomes[o.ID] = o
+	}
+	var needs []publish.Open
+	var answers []publish.CheckAnswer
+	var names []string
+	for _, c := range t.PR.Checks {
+		o, ok := outcomes[c.ID]
+		verdict := o.Answer()
+		switch {
+		case !ok:
+			verdict, o.Note = task.VerdictNeedsPerson, "the agent did not answer this check"
+		case verdict == task.VerdictFixed && p.Commit == "":
+			verdict, o.Note = task.VerdictNeedsPerson, "the agent said it fixed this check, but nothing was pushed"
+		}
+		if verdict == task.VerdictNeedsPerson {
+			needs = append(needs, openCheck(t, c, o.Note, owner, repo))
+		}
+		answers, names = append(answers, publish.CheckAnswer{Name: c.Name, Verdict: verdict, Note: o.Note}), append(names, c.Name)
+	}
+	if p.ChecksAnswered {
+		return needs
+	}
+	if err := publish.Comment(ctx, client, owner, repo, t.PR.Number, publish.ChecksReply(t.PR.HeadSHA, p.Commit, answers)); err != nil {
+		p.Problems = append(p.Problems, "answer the checks: "+err.Error())
+		return needs
+	}
+	p.ChecksAnswered = true
+	if err := setAnswered(prPath, t.PR.HeadSHA, names); err != nil {
+		// The comment's markers still say so.
+		p.Problems = append(p.Problems, "record the checks answered: "+err.Error())
+	}
+	return needs
+}
+
+// openCheck is a failing check the agent left to the owner, for a handoff,
+// linked to the pull request's checks: the link the CI gives is its own.
+func openCheck(t task.Task, c task.Check, note, owner, repo string) publish.Open {
+	return publish.Open{URL: fmt.Sprintf("https://github.com/%s/%s/pull/%d/checks", owner, repo, t.PR.Number), Location: "the check " + c.Name, Note: note}
 }
 
 // openThread is one thread for a handoff, linked by numbers from the task.

@@ -2,6 +2,22 @@
 
 ## 2026-10-16
 
+* **Update**: a failing check of the head starts a fix round, as a review
+  thread does, the rest of the roadmap's CI step
+  ([resolve](/workflows/resolve.md)).
+  - A check that failed, of those that count, goes in the round beside any
+    threads, up to 10 a round, with its name and what it said of itself:
+    its title and summary, and now its first annotations, the lines its
+    errors point at ([resolve package](/modules/resolve.md)).
+  - The agent gives each a verdict, as for a thread: fixed, not this
+    change's doing, or the owner's. The brief fences the checks as the
+    CI's text ([run](/workflows/run.md)), and the result keeps the
+    answers as `failed_checks` ([task](/modules/task.md)).
+  - One comment answers them, tagged for each check and head, and the
+    publisher records them, so a check answered on a head isn't taken up
+    again on it. One left to the owner goes in the handoff, linked to the
+    pull request's checks, not the CI's link
+    ([publish](/workflows/publish.md), [publish package](/modules/publish.md)).
 * **Update**: a draft waits for its head's checks to finish before it goes
   ready, the first part of the roadmap's CI step
   ([resolve](/workflows/resolve.md)).
