@@ -60,6 +60,10 @@ updates this file.
 
 ## In review
 
+- **The CLI reaches a running orchestrator,** the first part of
+  cancelling: `retry`, `approve` and `model pick` go to it as a request it
+  takes up between passes, as it does the page's buttons, where they
+  needed it stopped: #49.
 - **Pull requests that fall behind or conflict:** one in conflict with its
   base goes to the owner, and one behind it, where the repository requires
   branches to be current, is brought up to date by GitHub, a merge, never
@@ -76,10 +80,9 @@ gaps.
   the owner's ask. A queued task leaves the queue; a running one's run is
   cancelled, its agent and checks with it, and reports rather than going
   back to start over. The record then waits for the owner, not counted as
-  a failure. `retry` and `approve` need the orchestrator stopped, and
-  stopping it puts a running task back in the queue, so the CLI reaches a
-  running orchestrator through a request it picks up, which they can use
-  too.
+  a failure. `cancel` goes to a running orchestrator as a request, as
+  `retry` and `approve` now do, since stopping it puts a running task back
+  in the queue.
 - **A usage summary, on the page and with `usage`,** the owner's ask: runs,
   rounds, tokens in, out, thinking and cache reads, CodeRabbit reviews, and
   time, the agent's, the checks' and the reviews'. The last 7 and 30 days,

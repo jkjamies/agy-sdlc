@@ -238,7 +238,7 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			r := <-done
 			return r.said, r.err
 		case <-time.After(actionWait):
-			return fmt.Sprintf("A pass is running. The %s of %s applies as soon as it ends; this page shows it then.", a.Kind, a.ID), nil
+			return fmt.Sprintf("A pass is running. The %s of %s applies as soon as it ends, and its record shows it then.", a.Kind, a.ID), nil
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
