@@ -60,16 +60,13 @@ updates this file.
 | Behind or in conflict | A pull request in conflict with its base goes to the owner; one behind it, where a ruleset requires branches to be current, is brought up to date by GitHub, a merge, once for each head | `fffa98a` |
 | The CLI reaches a running orchestrator | `retry`, `approve` and `model pick` go to a running orchestrator as a request in its own state, which it takes up between passes, as it does the page's buttons, and answers for the CLI to print, where they needed it stopped | `cee37d7` |
 | Cancelling a task | On a record's page and with `cancel`: a queued task leaves the queue, and a running one stops within seconds, agent and checks with it, reported cancelled; the record then waits for the owner, not counted as a failure, and a fix round's pull request goes to them | `f7d5fb9` |
+| A usage summary | On the page's Usage and with `usage`: runs, rounds, tokens, reviews and the agent's, checks' and reviews' time, the last 7 and 30 days by model and by repo, and all time from a total each record keeps, which only grows | `7d9913f` |
 
 ## In review
 
 - **Pruning:** a finished record's files go `prune_days`, 14, after it
   finishes, once a day, the record kept; the worker clears crashed runs'
   checkouts as it starts: #52.
-- **A usage summary,** on the page and with `usage`: runs, rounds, tokens,
-  reviews and the agent's, checks' and reviews' time, the last 7 and 30
-  days by model and by repo, and all time from a total each record keeps,
-  which only grows: #51.
 
 ## Next
 
