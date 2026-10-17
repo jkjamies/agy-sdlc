@@ -1401,6 +1401,17 @@ func TestAskingCodeRabbitIsRecorded(t *testing.T) {
 	}
 }
 
+func TestUpdatingABranchIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	toPublished(t, e)
+	e.gh.plans = []flow.Plan{{Updated: true, Reason: "behind main, which the repository requires it to be current with"}}
+	e.tick(t)
+	r := e.want(t, store.Published)
+	if last := r.History[len(r.History)-1]; !strings.Contains(last.Why, "behind main") {
+		t.Fatalf("history ends with %+v; updating the branch must be recorded", last)
+	}
+}
+
 func TestADraftGoingReadyIsRecorded(t *testing.T) {
 	e := newEnv(t)
 	toPublished(t, e)

@@ -733,8 +733,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			// The draft is ready for review, and its reviewers are asked.
 			rec.Move(rec.State, plan.Reason, now)
 			return errors.Join(linkErr, o.notify(ctx, *rec, "is ready for review", strings.TrimPrefix(plan.Reason, "ready for review: ")))
-		case plan.Asked:
-			// CodeRabbit was asked to review the draft.
+		case plan.Asked, plan.Updated:
+			// CodeRabbit was asked to review the draft, or GitHub to update
+			// the branch with its base.
 			rec.Move(rec.State, plan.Reason, now)
 		}
 		return linkErr

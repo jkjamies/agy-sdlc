@@ -52,6 +52,54 @@ func round(n, minute int) Commit {
 	return Commit{SHA: "s", Message: "KW-1: address review\n\nAgy-Task: KW-1\n" + RoundTrailer + " " + string(rune('0'+n)), AuthoredAt: at(minute)}
 }
 
+func TestAConflictGoesToTheOwnerAndABranchBehindIsUpdated(t *testing.T) {
+	pr := basePR()
+	pr.Threads, pr.BaseRef, pr.Mergeable = nil, "main", "CONFLICTING"
+	if d := Decide(pr, policy); !d.Cap || d.Reason != "it conflicts with main, which the owner settles" {
+		t.Fatalf("Decide() of a conflict = %+v", d)
+	}
+	// Threads or not: no fix round settles a conflict.
+	withThreads := basePR()
+	withThreads.BaseRef, withThreads.Mergeable = "main", "CONFLICTING"
+	if d := Decide(withThreads, policy); !d.Cap || d.Act {
+		t.Fatalf("Decide() of a conflict with threads = %+v", d)
+	}
+	// Behind, with nothing else to do, where the base requires a branch to
+	// be current: GitHub is asked to update it, once for its head.
+	pr.Mergeable, pr.MergeState = "MERGEABLE", "BEHIND"
+	current := policy
+	current.RequiresCurrent = true
+	if d := Decide(pr, current); !d.Update || d.Reason != "behind main, which the repository requires it to be current with" {
+		t.Fatalf("Decide() of a branch behind = %+v", d)
+	}
+	// GitHub's BEHIND alone doesn't say the base requires it: then it is
+	// left as it is, with no merge commit it needn't have.
+	if d := Decide(pr, policy); d.Update || d.Cap || d.Act {
+		t.Fatalf("Decide() of a branch behind a base that doesn't require it = %+v", d)
+	}
+	p := current
+	p.UpdateAsked, p.UpdateWait, p.Now = at(20), 30*time.Minute, at(30)
+	if d := Decide(pr, p); d.Update || !strings.Contains(d.Reason, "waiting for GitHub to update its branch") {
+		t.Fatalf("Decide() once asked = %+v", d)
+	}
+	// Still behind at the same head, long after GitHub took the update, it
+	// goes to a person rather than wait for good.
+	p.Now = at(51)
+	if d := Decide(pr, p); d.Update || !d.Cap || d.Reason != "GitHub was asked to update its branch with main, and it is still behind 30 minutes later" {
+		t.Fatalf("Decide() long after asking = %+v", d)
+	}
+	// Threads come first: the round pushes a new head anyway.
+	withThreads.Mergeable, withThreads.MergeState = "MERGEABLE", "BEHIND"
+	if d := Decide(withThreads, current); !d.Act || d.Update {
+		t.Fatalf("Decide() behind, with threads = %+v", d)
+	}
+	// While GitHub works it out, nothing.
+	pr.Mergeable, pr.MergeState = "UNKNOWN", "UNKNOWN"
+	if d := Decide(pr, current); d.Update || d.Cap || d.Act {
+		t.Fatalf("Decide() of an unknown merge state = %+v", d)
+	}
+}
+
 func TestActsOnTheOwnersThread(t *testing.T) {
 	d := Decide(basePR(), policy)
 	if !d.Act || d.Round != 1 || d.Seq != 1 || len(d.Threads) != 1 || len(d.Threads[0].Pending) != 1 {
@@ -206,6 +254,7 @@ func (f fakeGraphQL) GraphQL(_ context.Context, _ string, _ map[string]any, out 
 
 func TestFetch(t *testing.T) {
 	data := `{"repository":{"pullRequest":{"id":"PR_kw","isDraft":true,"number":7,"state":"OPEN","headRefName":"agy/KW-1","headRefOid":"abc",
+	  "mergeable":"MERGEABLE","mergeStateStatus":"BEHIND",
 	  "baseRefName":"main","author":{"login":"jkjamies","__typename":"User"},"labels":{"nodes":[{"name":"needs-human"}]},
 	  "timelineItems":{"nodes":[{"createdAt":"2026-10-13T12:05:00Z","label":{"name":"needs-human"}},
 	                            {"createdAt":"2026-10-13T12:09:00Z","label":{"name":"other"}},{}]},
@@ -222,7 +271,7 @@ func TestFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !pr.CapLabeledAt.Equal(at(5)) || pr.ThreadsTruncated || len(pr.Comments) != 1 || !pr.Commits[0].AuthoredAt.Equal(at(0)) {
+	if !pr.CapLabeledAt.Equal(at(5)) || pr.ThreadsTruncated || len(pr.Comments) != 1 || !pr.Commits[0].AuthoredAt.Equal(at(0)) || pr.MergeState != "BEHIND" || pr.Mergeable != "MERGEABLE" {
 		t.Fatalf("Fetch() = %+v", pr)
 	}
 	// What a draft's decision reads: its ID and state, whether it was ready
