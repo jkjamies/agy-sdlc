@@ -458,6 +458,69 @@ func TestFindPRMatchesTheHeadBranchOnly(t *testing.T) {
 	}
 }
 
+// pathAPI answers each GET by its path, and fails one it has no answer for.
+type pathAPI map[string]string
+
+func (p pathAPI) Do(_ context.Context, method, path string, _, out any) error {
+	body, ok := p[path]
+	switch {
+	case !ok || method != "GET":
+		return &githubapp.Error{Status: 404}
+	case body == "403":
+		return &githubapp.Error{Status: 403, Body: `{"message":"Resource not accessible by integration"}`}
+	}
+	return json.Unmarshal([]byte(body), out)
+}
+
+func (p pathAPI) GraphQL(context.Context, string, map[string]any, any) error {
+	return errors.New("no GraphQL")
+}
+
+func TestABaseRequiresABranchToBeCurrentByItsRulesOrItsProtection(t *testing.T) {
+	const rules, protection = "/repos/o/r/rules/branches/release%2F1.0", "/repos/o/r/branches/release%2F1.0/protection"
+	for name, c := range map[string]struct {
+		api  pathAPI
+		want bool
+	}{
+		"a ruleset's strict checks": {pathAPI{rules: `[{"type":"deletion"},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]`}, true},
+		"its classic protection's":  {pathAPI{rules: `[]`, protection: `{"required_status_checks":{"strict":true,"contexts":["ci"]}}`}, true},
+		"checks that needn't be current": {pathAPI{rules: `[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false}}]`,
+			protection: `{"required_status_checks":{"strict":false}}`}, false},
+		"protection with no checks": {pathAPI{rules: `[]`, protection: `{"enforce_admins":{"enabled":true}}`}, false},
+		// GitHub's 404 for a branch with no classic protection is an answer.
+		"no protection at all": {pathAPI{rules: `[]`}, false},
+	} {
+		if got, err := RequiresCurrent(ctx, c.api, "o", "r", "release/1.0"); err != nil || got != c.want {
+			t.Errorf("%s: RequiresCurrent() = %v, %v; want %v", name, got, err, c.want)
+		}
+	}
+	// What can't be read says nothing, and is an error for the caller: the
+	// rules, or classic protection, which takes a permission the App lacks.
+	if _, err := RequiresCurrent(ctx, pathAPI{}, "o", "r", "main"); err == nil {
+		t.Error("RequiresCurrent() with nothing readable = nil")
+	}
+	if _, err := RequiresCurrent(ctx, pathAPI{rules: `[]`, protection: "403"}, "o", "r", "release/1.0"); err == nil {
+		t.Error("RequiresCurrent() with the protection refused = nil")
+	}
+	if _, err := RequiresCurrent(ctx, pathAPI{}, "o", "r", "../x"); err == nil {
+		t.Error("RequiresCurrent() of a name no branch has = nil")
+	}
+}
+
+func TestABranchIsUpdatedByAMergeAtTheHeadRead(t *testing.T) {
+	api := &fakeAPI{}
+	head := strings.Repeat("ab", 20)
+	if err := UpdateBranch(ctx, api, "o", "r", 7, head); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(api.calls, ",") != "PUT /repos/o/r/pulls/7/update-branch" || api.bodies[0]["expected_head_sha"] != head {
+		t.Fatalf("calls = %v, bodies = %v", api.calls, api.bodies)
+	}
+	if err := UpdateBranch(ctx, api, "o", "r", 7, "main"); err == nil || len(api.calls) != 1 {
+		t.Fatalf("UpdateBranch() at a branch's name = %v, calls %v; only a head read, by its full SHA", err, api.calls)
+	}
+}
+
 func TestReplyAndEscalate(t *testing.T) {
 	api := &fakeAPI{}
 	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123", "")); err != nil {

@@ -51,6 +51,10 @@ type fakeGitHub struct {
 	// query as GitHub does an App without the permissions for it.
 	checks        []any
 	checksRefused bool
+	// requiresCurrent is the base's ruleset requiring a branch to be current
+	// before it merges, and protected its classic branch protection
+	// requiring it.
+	requiresCurrent, protected bool
 }
 
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +141,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			"id": f.pr["id"], "isDraft": f.pr["isDraft"], "readied": map[string]any{"nodes": readied}}}}})
 	case strings.HasSuffix(call, " ready"):
 		reply(map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{"pullRequest": map[string]any{"isDraft": false}}}})
+	case call == "GET /repos/o/r/rules/branches/main":
+		rules := []any{map[string]any{"type": "deletion"}}
+		if f.requiresCurrent {
+			rules = append(rules, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"strict_required_status_checks_policy": true}})
+		}
+		reply(rules)
+	case call == "GET /repos/o/r/branches/main/protection" && f.protected:
+		reply(map[string]any{"required_status_checks": map[string]any{"strict": true, "contexts": []any{"ci"}}})
+	case call == "GET /repos/o/r/branches/main/protection":
+		http.Error(w, `{"message":"Branch not protected"}`, http.StatusNotFound)
 	case call == "GET /repos/o/r/pulls":
 		w.Write([]byte(`[]`))
 	case call == "GET /repos/o/r/pulls/7" && f.pull != nil:
@@ -161,7 +175,7 @@ func (f *fakeGitHub) writes() []string {
 	defer f.mu.Unlock()
 	var out []string
 	for _, c := range f.calls {
-		if strings.HasPrefix(c, "POST /repos/") || strings.HasSuffix(c, " ready") || strings.HasPrefix(c, "DELETE ") {
+		if strings.HasPrefix(c, "POST /repos/") || strings.HasPrefix(c, "PUT /repos/") || strings.HasSuffix(c, " ready") || strings.HasPrefix(c, "DELETE ") {
 			out = append(out, c)
 		}
 	}
@@ -603,6 +617,60 @@ func TestAFailingCheckIsTakenUpOncePerHead(t *testing.T) {
 	cfg.IgnoreChecks = []string{"e2e"}
 	if p, err := PlanRound(context.Background(), ac, cfg, dirs4, 7); err != nil || p.Task != nil {
 		t.Fatalf("PlanRound() of an ignored check = %+v, %v", p, err)
+	}
+}
+
+func TestABranchBehindItsBaseIsUpdatedOncePerHead(t *testing.T) {
+	behind := func() map[string]any {
+		pr := draftOnGitHub()
+		pr["isDraft"], pr["mergeable"], pr["mergeStateStatus"] = false, "MERGEABLE", "BEHIND"
+		return pr
+	}
+	// A base that doesn't require it is left as it is, with no merge commit.
+	f := &fakeGitHub{t: t, pr: behind()}
+	plan, _ := planOn(t, f)
+	if p, err := plan(); err != nil || p.Updated || len(f.writes()) != 0 {
+		t.Fatalf("PlanRound() of a base that doesn't require it = %+v, %v, writes %v", p, err, f.writes())
+	}
+	// Its branch protection requiring it does, as its ruleset does below.
+	f = &fakeGitHub{t: t, pr: behind(), protected: true}
+	plan, _ = planOn(t, f)
+	if p, err := plan(); err != nil || !p.Updated {
+		t.Fatalf("PlanRound() of a protected base = %+v, %v", p, err)
+	}
+	f = &fakeGitHub{t: t, pr: behind(), requiresCurrent: true}
+	plan, _ = planOn(t, f)
+	p, err := plan()
+	if err != nil || !p.Updated || p.Task != nil {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if w := f.writes(); len(w) != 1 || w[0] != "PUT /repos/o/r/pulls/7/update-branch" || f.body(w[0]) != `{"expected_head_sha":"`+sha+`"}` {
+		t.Fatalf("writes = %v, %s; a merge, and only while the branch is at the head read", w, f.body("PUT /repos/o/r/pulls/7/update-branch"))
+	}
+	// Asked once for this head, it isn't asked again.
+	if p, err := plan(); err != nil || p.Updated || len(f.writes()) != 1 {
+		t.Fatalf("PlanRound() again = %+v, %v, writes %v", p, err, f.writes())
+	}
+	// GitHub refusing, as for a base that changed its workflows, is acting
+	// that failed, which goes to a person once it keeps failing.
+	f = &fakeGitHub{t: t, pr: behind(), requiresCurrent: true, failOn: "update-branch"}
+	plan, _ = planOn(t, f)
+	if p, err := plan(); !errors.Is(err, ErrActing) || p.Updated {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+}
+
+func TestAConflictingPullRequestGoesToTheOwner(t *testing.T) {
+	pr := draftOnGitHub()
+	pr["isDraft"], pr["mergeable"] = false, "CONFLICTING"
+	f := &fakeGitHub{t: t, pr: pr}
+	plan, _ := planOn(t, f)
+	p, err := plan()
+	if err != nil || !p.HandedOff || !strings.Contains(p.Reason, "conflicts with main") {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(notes[0], "it conflicts with main, which the owner settles") {
+		t.Fatalf("notes = %q", notes)
 	}
 }
 

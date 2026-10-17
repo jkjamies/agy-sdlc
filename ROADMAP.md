@@ -56,13 +56,14 @@ updates this file.
 | Each ticket's model | The owner's pick for a ticket, then rules by triage's kind and risk, then the repo's model, then a default, chosen as each task is queued and set on the page or with the CLI from what `agy models` lists, with why on each run | `c0ca103` |
 | What a run left | A record's last run on the page and with `show`: how it ended and why, the agent's summary, its checks with the end of a failing one's log, the review's findings and the patch as a diff, all as text, cut to a size, with whatever looks like a credential withheld | `e848f5b` |
 | A draft waits for its checks | The head's check runs and commit statuses are read, and a draft waits for those still running, for an hour, but those the repo config ignores and CodeRabbit's own; without the App's permission to read them, it is decided as before | `28f89d9` |
+| CI failures start fix rounds | A failing check of the head, of those that count, is answered as a thread is, fixed or judged not this change's doing, once for that head, with its name, summary and first annotations fenced as untrusted | `95cd56f` |
 
 ## In review
 
-- **CI failures start fix rounds,** the rest of the CI step: a failing
-  check of the head, of those that count, is answered as a thread is,
-  fixed or judged not this change's doing, once for that head, with its
-  name, summary and first annotations fenced as untrusted: #47.
+- **Pull requests that fall behind or conflict:** one in conflict with its
+  base goes to the owner, and one behind it, where the repository requires
+  branches to be current, is brought up to date by GitHub, a merge, never
+  a rewrite, once for each head: #48.
 
 ## Next
 
@@ -71,10 +72,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **Pull requests that fall behind or conflict,** the owner's ask. Behind
-  its base, where the repository requires branches to be current, the
-  agent asks GitHub to update the branch: a merge, never a rewrite. In
-  conflict, it goes to the owner, who resolves it.
 - **Cancelling a task,** on the page and with `agy-orchestrator cancel`,
   the owner's ask. A queued task leaves the queue; a running one's run is
   cancelled, its agent and checks with it, and reports rather than going

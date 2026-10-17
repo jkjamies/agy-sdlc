@@ -201,6 +201,34 @@ Linux, or runs checks the Mac can't.
 - **Without the App's permission to read checks,** none is read, and none
   starts a round.
 
+**Behind or in conflict.** *Why:* a pull request that can't merge waits on
+someone, and it should be clear on whom.
+- **In conflict** with its base, it goes to the owner, as a handoff, threads
+  or not: the agent never merges or rewrites a branch, and no fix round
+  settles a conflict. Once the owner has settled it, their review starts
+  the agent again.
+- **Behind** its base, where the repository requires branches to be current
+  before they merge, and with nothing else to do, the publisher asks GitHub
+  to update the branch: GitHub merges the base into it, never rewriting it,
+  and only while it is at the head read.
+  - **Only where required.** GitHub's `BEHIND` alone doesn't say the
+    repository requires it, so the publisher reads that too: a ruleset's
+    required status checks with their strict policy, or the branch's classic
+    protection. GitHub shows classic protection only with the Administration
+    read permission, which the App doesn't ask for, so where classic
+    protection alone requires it, the owner updates the branch, as before. A
+    base that doesn't require it, or whose rules can't be read, is left as
+    it is, with no merge commit it needn't have.
+  - **Once a head,** by the publisher's own record. Still behind at that
+    head 30 minutes after GitHub took the update, it goes to the owner
+    rather than wait for good.
+  - **A draft** is a draft to GitHub rather than behind, so it is updated
+    once it is ready.
+- **When GitHub refuses,** as for a base whose new commits change its
+  workflows, which the App may not touch, that is acting that failed: it
+  is tried again, and goes to a person once it keeps failing
+  ([orchestrate](/workflows/orchestrate.md)).
+
 **The cap:** rounds are the commits with an `Agy-Round:` trailer, counted by
 author date, which survives a rebase, unlike the commit date.
 - At `max_rounds` rounds since the owner's last review, 3 by default, the pull

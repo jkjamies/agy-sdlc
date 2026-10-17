@@ -23,6 +23,7 @@ except when the publisher first saw its head, which comes in the `Policy`.
 | What | How much | Why |
 |---|---|---|
 | state, author, branches, head commit, fork flag, title, body, URL | — | the gates, and the resolve task |
+| `mergeable` and `mergeStateStatus` | — | a conflict with the base, and a branch behind it where the repository requires it to be current |
 | labels | first 50 | whether the cap label is on |
 | label events | last 50 | when the cap label was last added |
 | reviews | last 100 | the owner's latest review |
@@ -70,6 +71,8 @@ The order:
 2. **Waiting.** If the cap label is on and the owner hasn't reviewed since it
    was added, stop.
 3. **Truncation.** If there are more threads than were read, hand off.
+   **Conflict.** If `Mergeable` is `CONFLICTING`, hand off: the agent
+   never merges or rewrites a branch, and no fix round settles it.
 4. **Threads.** Keep those that are unresolved, count, and still have
    something pending. A thread counts when one of `Reviewers` started it,
    or when `endorsement` says how it was backed, which it records in
@@ -87,7 +90,12 @@ The order:
      alone.
    - Logins match the way GitHub reports them: REST says `name[bot]` where
      GraphQL says `name`.
-5. **Nothing to do** if no thread is left.
+5. **Nothing to do** if no thread is left, nor any failing check, but for
+   a ready pull request whose `MergeState` is `BEHIND` where
+   `RequiresCurrent` says its base requires branches to be current, which
+   `BEHIND` alone doesn't: then `Decision.Update`, once for its head,
+   unless `UpdateAsked` says the publisher already asked. One still behind
+   `UpdateWait` after that is handed off.
 6. **The cap.** Count commits with an `Agy-Round:` trailer authored after the
    owner's last review. At `MaxRounds`, hand off, unless the agent already
    posted a handoff (found by `HandoffMarker`) after both that review and the
