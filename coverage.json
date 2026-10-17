@@ -72,6 +72,7 @@
       "internal/task": 82.7,
       "internal/tickets": 90.9,
       "internal/triage": 85.4,
+      "internal/usage": 97.8,
       "internal/worker": 71.6,
       "tools/covercheck": 85
     }
