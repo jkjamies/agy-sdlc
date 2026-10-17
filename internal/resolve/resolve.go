@@ -42,6 +42,13 @@ type PR struct {
 	HeadSHA    string
 	BaseRef    string
 	CrossRepo  bool
+	// Mergeable is whether it merges into its base: MERGEABLE, CONFLICTING,
+	// or UNKNOWN while GitHub works it out. MergeState is GitHub's
+	// mergeStateStatus, BEHIND where the repository requires a branch to be
+	// current with its base before it merges and this one isn't. GitHub
+	// says DRAFT of a draft instead.
+	Mergeable  string
+	MergeState string
 	Labels     []string
 	// CapLabeledAt is when the cap label was last added, if ever.
 	CapLabeledAt time.Time
@@ -168,6 +175,12 @@ type Policy struct {
 	// which it goes ready with them still running, and says so.
 	IgnoreChecks []string
 	CheckGrace   time.Duration
+	// UpdateAsked is when the publisher asked GitHub to update the head's
+	// branch with its base, by its own record, so it isn't asked twice for
+	// one head. A branch still at that head UpdateWait after goes to a
+	// person: GitHub accepted the update, and then didn't make it.
+	UpdateAsked time.Time
+	UpdateWait  time.Duration
 	// AnsweredChecks are the checks, by name, the agent answered on the head,
 	// as the publisher recorded them, and CheckMarker tags its answer to one
 	// on the head, which finds an answer whose record was lost. Neither is
@@ -212,6 +225,9 @@ type Decision struct {
 	Noted   bool
 	// Ask asks the review bot to review the draft's head, once.
 	Ask bool
+	// Update asks GitHub to bring the branch up to date with its base, once
+	// for its head: a merge of the base into it, never a rewrite.
+	Update bool
 	// Round counts fix rounds since the owner's last review, this one
 	// included. Seq numbers this round over the pull request's whole life,
 	// for its trailer and its task ID.
@@ -249,6 +265,11 @@ func Decide(pr PR, p Policy) Decision {
 	if pr.ThreadsTruncated {
 		return handOff(pr, p, ownerAt, nil, "the pull request has more review threads than the resolver reads")
 	}
+	// A conflict with the base is the owner's to resolve: the agent never
+	// merges a branch or rewrites one, and a fix round can't settle it.
+	if strings.EqualFold(pr.Mergeable, "CONFLICTING") {
+		return handOff(pr, p, ownerAt, nil, "it conflicts with "+pr.BaseRef+", which the owner settles")
+	}
 	var threads []Thread
 	for _, t := range pr.Threads {
 		if t.IsResolved {
@@ -270,8 +291,16 @@ func Decide(pr PR, p Policy) Decision {
 	}
 	failing := failingChecks(pr, p)
 	if len(threads) == 0 && len(failing) == 0 {
-		if pr.IsDraft {
+		switch {
+		case pr.IsDraft:
 			return promoteOrWait(pr, p)
+		case strings.EqualFold(pr.MergeState, "BEHIND") && !p.UpdateAsked.IsZero() && p.Now.Sub(p.UpdateAsked) < p.UpdateWait:
+			return Decision{Reason: "waiting for GitHub to update its branch with " + pr.BaseRef}
+		case strings.EqualFold(pr.MergeState, "BEHIND") && !p.UpdateAsked.IsZero():
+			return handOff(pr, p, ownerAt, nil, fmt.Sprintf("GitHub was asked to update its branch with %s, and it is still behind %d minutes later",
+				pr.BaseRef, int(p.UpdateWait.Minutes())))
+		case strings.EqualFold(pr.MergeState, "BEHIND"):
+			return Decision{Update: true, Reason: "behind " + pr.BaseRef + ", which the repository requires it to be current with"}
 		}
 		return Decision{Reason: "no unanswered threads from the reviewers that count"}
 	}
@@ -683,7 +712,7 @@ const maxThreads = 100
 const query = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){
     pullRequest(number:$number){
-      id isDraft number url title body state headRefName headRefOid baseRefName isCrossRepository
+      id isDraft number url title body state headRefName headRefOid baseRefName isCrossRepository mergeable mergeStateStatus
       author{login __typename}
       labels(first:50){nodes{name}}
       timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}
@@ -751,6 +780,8 @@ func Fetch(ctx context.Context, api GraphQL, owner, repo string, number int, cap
 				HeadRefOid        string    `json:"headRefOid"`
 				BaseRefName       string    `json:"baseRefName"`
 				IsCrossRepository bool      `json:"isCrossRepository"`
+				Mergeable         string    `json:"mergeable"`
+				MergeStateStatus  string    `json:"mergeStateStatus"`
 				Author            gqlAuthor `json:"author"`
 				Labels            struct {
 					Nodes []struct{ Name string } `json:"nodes"`
@@ -817,7 +848,7 @@ func Fetch(ctx context.Context, api GraphQL, owner, repo string, number int, cap
 		return PR{}, fmt.Errorf("pull request %s/%s#%d not found", owner, repo, number)
 	}
 	pr := PR{ID: g.ID, IsDraft: g.IsDraft, WasReady: len(g.Readied.Nodes) > 0, Number: g.Number, URL: g.URL, Title: g.Title, Body: g.Body, State: g.State, Author: g.Author.Login, AuthorType: g.Author.Type,
-		HeadRef: g.HeadRefName, HeadSHA: g.HeadRefOid, BaseRef: g.BaseRefName, CrossRepo: g.IsCrossRepository,
+		HeadRef: g.HeadRefName, HeadSHA: g.HeadRefOid, BaseRef: g.BaseRefName, CrossRepo: g.IsCrossRepository, Mergeable: g.Mergeable, MergeState: g.MergeStateStatus,
 		ThreadsTruncated: g.ReviewThreads.TotalCount > len(g.ReviewThreads.Nodes) || g.ReviewThreads.TotalCount > maxThreads}
 	for _, l := range g.Labels.Nodes {
 		pr.Labels = append(pr.Labels, l.Name)

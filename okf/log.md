@@ -2,6 +2,21 @@
 
 ## 2026-10-16
 
+* **Update**: a pull request in conflict with its base goes to the owner,
+  and one behind it, where the repository requires branches to be
+  current, is brought up to date by GitHub
+  ([resolve](/workflows/resolve.md)).
+  - The resolver reads `mergeable` and `mergeStateStatus` with the pull
+    request ([resolve package](/modules/resolve.md)).
+  - A conflict is a handoff, threads or not: the agent never merges or
+    rewrites a branch.
+  - A ready pull request that is `BEHIND`, with nothing else to do, gets
+    `publish.UpdateBranch`, a merge of the base into it, never a rewrite,
+    at the head read, once for each head by the publisher's record
+    ([publish package](/modules/publish.md)). GitHub refusing is acting
+    that failed, tried again and handed off once it keeps failing, and a
+    branch still behind at that head 30 minutes after GitHub took the
+    update is handed off too.
 * **Update**: a failing check of the head starts a fix round, as a review
   thread does, the rest of the roadmap's CI step
   ([resolve](/workflows/resolve.md)).

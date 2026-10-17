@@ -458,6 +458,20 @@ func TestFindPRMatchesTheHeadBranchOnly(t *testing.T) {
 	}
 }
 
+func TestABranchIsUpdatedByAMergeAtTheHeadRead(t *testing.T) {
+	api := &fakeAPI{}
+	head := strings.Repeat("ab", 20)
+	if err := UpdateBranch(ctx, api, "o", "r", 7, head); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(api.calls, ",") != "PUT /repos/o/r/pulls/7/update-branch" || api.bodies[0]["expected_head_sha"] != head {
+		t.Fatalf("calls = %v, bodies = %v", api.calls, api.bodies)
+	}
+	if err := UpdateBranch(ctx, api, "o", "r", 7, "main"); err == nil || len(api.calls) != 1 {
+		t.Fatalf("UpdateBranch() at a branch's name = %v, calls %v; only a head read, by its full SHA", err, api.calls)
+	}
+}
+
 func TestReplyAndEscalate(t *testing.T) {
 	api := &fakeAPI{}
 	if err := Reply(ctx, api, "o", "r", 7, 99, FixedReply("abc123", "")); err != nil {

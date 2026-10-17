@@ -454,6 +454,17 @@ func OnBranch(ctx context.Context, api API, owner, repo, branch, sha string) (bo
 	return cmp.Status == "ahead" || cmp.Status == "identical", nil
 }
 
+// UpdateBranch asks GitHub to bring a pull request's branch up to date with
+// its base, by merging the base into it, never by a rewrite, and only while
+// the branch is still at head.
+func UpdateBranch(ctx context.Context, api API, owner, repo string, number int, head string) error {
+	if !shaPattern.MatchString(head) {
+		return fmt.Errorf("%q is not a full commit SHA", head)
+	}
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/update-branch", owner, repo, number)
+	return api.Do(ctx, "PUT", path, map[string]any{"expected_head_sha": head}, nil)
+}
+
 // Reply answers a review thread, through the comment that started it.
 func Reply(ctx context.Context, api API, owner, repo string, number int, commentID int64, body string) error {
 	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/comments/%d/replies", owner, repo, number, commentID)

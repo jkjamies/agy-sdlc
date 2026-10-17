@@ -40,8 +40,10 @@ type Plan struct {
 	// reviewers asked.
 	Promoted bool
 	// Asked means CodeRabbit was asked to review a draft's head.
-	Asked  bool
-	Reason string
+	Asked bool
+	// Updated means GitHub was asked to update the branch with its base.
+	Updated bool
+	Reason  string
 }
 
 // ErrActing marks a failure while acting on a review's decision on GitHub,
@@ -63,6 +65,9 @@ const (
 	reviewGrace  = 30 * time.Minute
 	reviewSettle = 2 * time.Minute
 	checkGrace   = time.Hour
+	// updateWait is how long a branch GitHub was asked to update may stay
+	// behind at the same head before it goes to a person.
+	updateWait = 30 * time.Minute
 )
 
 // PlanRound decides whether a pull request's review starts a fix round, and
@@ -116,7 +121,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
-		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered,
+		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered, UpdateAsked: rec.UpdateAsked, UpdateWait: updateWait,
 		CheckMarker: func(name string) string { return publish.CheckMarker(pr.HeadSHA, name) },
 	}
 	// CodeRabbit doesn't review a draft unless asked, and with the review
@@ -166,8 +171,19 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 	}
 	d := resolve.Decide(pr, policy)
 	p.Decision, p.Reason = d, d.Reason
-	if !d.Act && !d.Cap && !d.Promote && !d.Ask {
+	if !d.Act && !d.Cap && !d.Promote && !d.Ask && !d.Update {
 		return p, nil
+	}
+	if d.Update {
+		w, err := writer()
+		if err != nil {
+			return p, acting(err)
+		}
+		if err := publish.UpdateBranch(ctx, w, owner, repo, number, pr.HeadSHA); err != nil {
+			return p, acting(fmt.Errorf("update the branch with %s: %w", pr.BaseRef, err))
+		}
+		p.Updated = true
+		return p, setUpdateAsked(recPath, now)
 	}
 	if d.Ask {
 		body := publish.AskCodeRabbit(pr.HeadSHA)
@@ -278,7 +294,10 @@ type prRecord struct {
 	HeadSHA string    `json:"head_sha"`
 	At      time.Time `json:"at"`
 	AskedAt time.Time `json:"asked_at,omitzero"`
-	Handoff string    `json:"handoff,omitempty"`
+	// UpdateAsked is when the publisher asked GitHub to update HeadSHA's
+	// branch with its base.
+	UpdateAsked time.Time `json:"update_asked,omitzero"`
+	Handoff     string    `json:"handoff,omitempty"`
 	// Unreviewed is set once the publisher has pushed a change no
 	// CodeRabbit review covers, for good: the pull request holds it.
 	Unreviewed bool `json:"unreviewed,omitempty"`
@@ -325,7 +344,7 @@ func headSeen(path, head string, now time.Time) (prRecord, error) {
 		}
 		return r, nil
 	}
-	r.HeadSHA, r.At, r.AskedAt, r.Answered = head, now, time.Time{}, nil
+	r.HeadSHA, r.At, r.AskedAt, r.UpdateAsked, r.Answered = head, now, time.Time{}, time.Time{}, nil
 	return r, writePRRecord(path, r)
 }
 
@@ -351,6 +370,17 @@ func setAsked(path string, now time.Time) error {
 		return err
 	}
 	r.AskedAt = now
+	return writePRRecord(path, r)
+}
+
+// setUpdateAsked records that GitHub was asked to update the branch of the
+// head the record is of.
+func setUpdateAsked(path string, now time.Time) error {
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
+	}
+	r.UpdateAsked = now
 	return writePRRecord(path, r)
 }
 
