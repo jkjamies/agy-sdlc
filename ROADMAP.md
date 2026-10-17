@@ -57,6 +57,7 @@ updates this file.
 | What a run left | A record's last run on the page and with `show`: how it ended and why, the agent's summary, its checks with the end of a failing one's log, the review's findings and the patch as a diff, all as text, cut to a size, with whatever looks like a credential withheld | `e848f5b` |
 | A draft waits for its checks | The head's check runs and commit statuses are read, and a draft waits for those still running, for an hour, but those the repo config ignores and CodeRabbit's own; without the App's permission to read them, it is decided as before | `28f89d9` |
 | CI failures start fix rounds | A failing check of the head, of those that count, is answered as a thread is, fixed or judged not this change's doing, once for that head, with its name, summary and first annotations fenced as untrusted | `95cd56f` |
+| Behind or in conflict | A pull request in conflict with its base goes to the owner; one behind it, where a ruleset requires branches to be current, is brought up to date by GitHub, a merge, once for each head | `fffa98a` |
 
 ## In review
 
@@ -64,10 +65,6 @@ updates this file.
   cancelling: `retry`, `approve` and `model pick` go to it as a request it
   takes up between passes, as it does the page's buttons, where they
   needed it stopped: #49.
-- **Pull requests that fall behind or conflict:** one in conflict with its
-  base goes to the owner, and one behind it, where the repository requires
-  branches to be current, is brought up to date by GitHub, a merge, never
-  a rewrite, once for each head: #48.
 
 ## Next
 
