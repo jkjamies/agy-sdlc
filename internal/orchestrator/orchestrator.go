@@ -141,10 +141,17 @@ type Orchestrator struct {
 	// the task is queued, so a change holds from the next one. Nil chooses
 	// by the repo config's model, then task.DefaultModel.
 	AgentModel func() (AgentModel, error)
+	// Prune clears the files a finished record's tasks left, keeping the
+	// record, for records finished PruneAfter ago, once a day. Nil, or
+	// PruneAfter 0, never clears any.
+	Prune      func(store.Record) error
+	PruneAfter time.Duration
 
 	// modelDown is set when a model call fails during a pass; the records
 	// still waiting for one wait for the next pass.
 	modelDown bool
+	// pruned is when the passes last pruned.
+	pruned time.Time
 }
 
 // Tick runs one pass: new tickets in, worker results in, then one step for
@@ -181,6 +188,9 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 		if err := o.advance(ctx, &recs[i], sources); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", recs[i].ID, err))
 		}
+	}
+	if err := o.prune(recs); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

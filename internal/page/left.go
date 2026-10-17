@@ -48,9 +48,12 @@ func (p *Page) left(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	data := map[string]any{"Key": p.Key, "Now": p.now(), "Row": row, "Setup": p.Setup != nil}
-	if n := len(row.Runs); n == 0 {
+	switch n := len(row.Runs); {
+	case row.Pruned:
+		data["Problem"] = "Its files were cleared some days after it finished, as every finished record's are. The record stays, with its history and its runs' figures."
+	case n == 0:
 		data["Problem"] = "It has no finished run to show yet."
-	} else {
+	default:
 		run := row.Runs[n-1]
 		data["Run"] = run
 		if l, err := p.Left(run.TaskID); err != nil {

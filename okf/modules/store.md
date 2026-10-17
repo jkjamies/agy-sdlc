@@ -34,6 +34,8 @@ table. A record holds:
   ran. A result is the worker's, so the orchestrator cuts each figure to
   what a run can spend before it keeps it, each time to a day, and the
   model's names to a line; the page shows them as text;
+- whether its files were pruned, some days after it finished, which leaves
+  the record itself ([orchestrate](/workflows/orchestrate.md));
 - `Total`, all of its counted runs summed, the dropped ones too, which
   `AddRun` adds to and nothing takes from, for all-time usage
   ([usage](/modules/usage.md));

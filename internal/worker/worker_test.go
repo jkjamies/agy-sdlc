@@ -471,3 +471,48 @@ func TestAReportWaitsTenSecondsBetweenTriesUnlessTold(t *testing.T) {
 		t.Errorf("finishWait() = %v; want the worker's own 1s", got)
 	}
 }
+
+func TestStartingClearsTheCheckoutsCrashedRunsLeft(t *testing.T) {
+	w := newWorker(t, ready)
+	w.Once = true
+	mk := func(root, name string) string {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Join(p, "src"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// A crashed run's: its task's state is in the state root.
+	crashed := mk(w.Layout.Work, "kw-1")
+	mk(w.Layout.State, "kw-1")
+	// Not the worker's: no state of its own, a name no task has, a link.
+	stranger, odd := mk(w.Layout.Work, "kw-2"), mk(w.Layout.Work, "Not A Task")
+	mk(w.Layout.State, "Not A Task")
+	elsewhere := t.TempDir()
+	mk(w.Layout.State, "kw-3")
+	if err := os.Symlink(elsewhere, filepath.Join(w.Layout.Work, "kw-3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Serve(context.Background(), Local{queue.Dir{Root: t.TempDir()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(crashed); !os.IsNotExist(err) {
+		t.Error("the crashed run's checkout is still there")
+	}
+	for _, p := range []string{stranger, odd, elsewhere, filepath.Join(w.Layout.Work, "kw-3")} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s was cleared: %v", p, err)
+		}
+	}
+	// Checkouts kept for debugging stay.
+	kept := mk(w.Layout.Work, "kw-4")
+	mk(w.Layout.State, "kw-4")
+	w.Layout.KeepCheckout = true
+	if err := w.Serve(context.Background(), Local{queue.Dir{Root: t.TempDir()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Error("a checkout kept for debugging was cleared")
+	}
+}

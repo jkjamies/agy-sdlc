@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -248,6 +249,11 @@ func (w Worker) Serve(ctx context.Context, q Queue) error {
 	if n > 0 {
 		w.logf("requeued %d tasks a previous worker left unfinished", n)
 	}
+	// Nothing runs yet, so a checkout in the work root is one a crashed run
+	// left: a run clears its own once its result is written.
+	if n := w.clearCheckouts(); n > 0 {
+		w.logf("cleared %d checkouts runs that crashed left", n)
+	}
 	failures, c := 0, &claimer{q: q}
 	for ctx.Err() == nil {
 		it, claim, ok, err := c.claim()
@@ -388,6 +394,36 @@ func (w Worker) finishWait() time.Duration {
 		return w.FinishWait
 	}
 	return defaultFinishWait
+}
+
+// clearCheckouts removes the checkouts in the work root, with no task
+// running, and says how many: each is a crashed run's, since a run clears
+// its own, and is about the size of the repo, 230 MB for KodalityWasm. Only
+// a folder whose name a task ID can have, and whose task's state the state
+// root keeps, is one of the worker's, so a work root pointed somewhere else
+// loses nothing. Checkouts kept for debugging stay.
+func (w Worker) clearCheckouts() int {
+	if w.Layout.KeepCheckout || w.Layout.Work == "" || w.Layout.State == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(w.Layout.Work)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || !task.ValidID(name) || name != strings.ToLower(name) {
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(w.Layout.State, name)); err != nil || !info.IsDir() {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(w.Layout.Work, name)); err == nil {
+			n++
+		}
+	}
+	return n
 }
 
 // workCancellable runs a task as work does, while asking q every

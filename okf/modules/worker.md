@@ -49,6 +49,12 @@ is a package of its own because no package may import a command
   once, and the tasks claimed in it are this worker's to put back.
 - **`Serve(ctx, queue)`** works through the queue one task at a time:
   1. it puts back whatever is claimed, which belonged to a worker that died;
+     and with nothing running yet, it clears the checkouts in the work root
+     that crashed runs left, since a run clears its own, about the repo's
+     size each. Only a folder whose name a task ID can have, and whose
+     task's state the state root keeps, is cleared, so a work root pointed
+     somewhere else loses nothing; a link is never followed, and checkouts
+     kept for debugging stay;
   2. it claims the oldest task, runs it, and reports the outcome;
   3. on an empty queue, it waits `Idle`, 30 seconds by default, or until
      `Wake` fires, as the orchestrator's passes make it.

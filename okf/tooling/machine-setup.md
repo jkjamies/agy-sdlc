@@ -176,6 +176,7 @@ the page does, and `edit orchestrator` changes the rest
   "label": "AGY",
   "every": "2m",
   "max_attempts": 3,
+  "prune_days": 14,
   "github": [{ "repo": "kodalitywasm" }],
   "jira": {
     "base_url": "https://<company>.atlassian.net",

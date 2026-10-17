@@ -57,7 +57,10 @@ and hands each action to `serve`.
   and its lines alone don't look like one. What the result names but the
   outputs don't hold, such as a log a worker of its own user didn't hand
   over, is listed. While the record's task is running again, the view says a
-  part may be the new run's. `agy-orchestrator show ID` prints the same.
+  part may be the new run's. For a record pruned some days after it
+  finished, the view says its files were cleared
+  ([orchestrate](/workflows/orchestrate.md)). `agy-orchestrator show ID`
+  prints the same.
 
 The page refreshes itself every 30 seconds, with no script. An action leads
 back to the page with what came of it, so reloading shows the page rather

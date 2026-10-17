@@ -65,6 +65,9 @@ updates this file.
   cancelling: `retry`, `approve` and `model pick` go to it as a request it
   takes up between passes, as it does the page's buttons, where they
   needed it stopped: #49.
+- **Pruning:** a finished record's files go `prune_days`, 14, after it
+  finishes, once a day, the record kept; the worker clears crashed runs'
+  checkouts as it starts: #52.
 - **A usage summary,** on the page and with `usage`: runs, rounds, tokens,
   reviews and the agent's, checks' and reviews' time, the last 7 and 30
   days by model and by repo, and all time from a total each record keeps,
@@ -81,11 +84,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **Pruning,** the owner's ask: the files of records merged, closed or
-  declined more than 14 days ago, which the orchestrator config can
-  change, and the checkouts crashed runs left. A crashed run's checkout is
-  about 230 MB for KodalityWasm. The records stay, so a finished ticket
-  never starts again.
 - **A Stop button on the page,** so the terminal is needed only to start.
 - **The rest of easy setup:** `start` running the worker too where it is a
   user of its own, once that user exists.
