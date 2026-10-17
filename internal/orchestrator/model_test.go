@@ -16,9 +16,9 @@ func TestTheMostSpecificModelChoiceWins(t *testing.T) {
 	m := AgentModel{Default: "flash-medium", Rules: []ModelRule{
 		{Kind: "feature", Risk: "high", Model: "argon"},
 		{Kind: "docs", Model: "flash-low"},
-		{Risk: "high", Repo: "kw", Model: "opus"},
+		{Risk: "high", Repo: "kw", Model: "argon-high"},
 	}}
-	kw, other := repoconfig.Config{Name: "kw"}, repoconfig.Config{Name: "other", Model: "sonnet"}
+	kw, other := repoconfig.Config{Name: "kw"}, repoconfig.Config{Name: "other", Model: "flash-high"}
 	for name, c := range map[string]struct {
 		m          AgentModel
 		rec        store.Record
@@ -28,8 +28,8 @@ func TestTheMostSpecificModelChoiceWins(t *testing.T) {
 		"the owner's pick":         {m, store.Record{Model: "pick", Kind: "feature", Risk: "high"}, other, "pick", "picked for this ticket"},
 		"a rule by kind and risk":  {m, store.Record{Kind: "feature", Risk: "high"}, other, "argon", "the rule feature high = argon"},
 		"a rule by kind alone":     {m, store.Record{Kind: "docs", Risk: "low"}, other, "flash-low", "the rule docs = flash-low"},
-		"a rule for one repo":      {m, store.Record{Kind: "bugfix", Risk: "high"}, kw, "opus", "the rule high repo:kw = opus"},
-		"the repo's model":         {m, store.Record{Kind: "bugfix", Risk: "high"}, other, "sonnet", "other's model"},
+		"a rule for one repo":      {m, store.Record{Kind: "bugfix", Risk: "high"}, kw, "argon-high", "the rule high repo:kw = argon-high"},
+		"the repo's model":         {m, store.Record{Kind: "bugfix", Risk: "high"}, other, "flash-high", "other's model"},
 		"the default":              {m, store.Record{Kind: "bugfix", Risk: "low"}, kw, "flash-medium", "the default"},
 		"untriaged, no rule fits":  {m, store.Record{}, kw, "flash-medium", "the default"},
 		"nothing set at all":       {AgentModel{}, store.Record{Kind: "feature", Risk: "high"}, kw, task.DefaultModel, "the built-in default"},
@@ -43,10 +43,10 @@ func TestTheMostSpecificModelChoiceWins(t *testing.T) {
 
 func TestModelRulesReadAsLinesAndBack(t *testing.T) {
 	for line, want := range map[string]ModelRule{
-		"feature high = gemini-4-argon":            {Kind: "feature", Risk: "high", Model: "gemini-4-argon"},
-		"  docs=gemini-3.8-flash-low  ":            {Kind: "docs", Model: "gemini-3.8-flash-low"},
-		"high repo:kodalitywasm = opus":            {Risk: "high", Repo: "kodalitywasm", Model: "opus"},
-		"repo:kw low refactor = claude-sonnet-4-6": {Kind: "refactor", Risk: "low", Repo: "kw", Model: "claude-sonnet-4-6"},
+		"feature high = gemini-4-argon":                  {Kind: "feature", Risk: "high", Model: "gemini-4-argon"},
+		"  docs=gemini-3.8-flash-low  ":                  {Kind: "docs", Model: "gemini-3.8-flash-low"},
+		"high repo:kodalitywasm = argon-high":            {Risk: "high", Repo: "kodalitywasm", Model: "argon-high"},
+		"repo:kw low refactor = gemini-3.8-flash-medium": {Kind: "refactor", Risk: "low", Repo: "kw", Model: "gemini-3.8-flash-medium"},
 	} {
 		r, err := ParseModelRule(line)
 		if err != nil || r != want {

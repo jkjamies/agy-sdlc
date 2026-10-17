@@ -440,8 +440,8 @@ func TestSetupSetsHowModelsAreChosenAndListsAgys(t *testing.T) {
 		}
 	}
 	// The form's rules come as typed, with a browser's CRLF made LF.
-	w := f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "rules": {"docs = flash\r\nhigh = opus"}}, nil)
-	if w.Code != http.StatusSeeOther || len(s.agents) != 1 || s.agents[0] != (AgentModelForm{Default: "gemini-4-argon", Rules: "docs = flash\nhigh = opus"}) {
+	w := f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "rules": {"docs = flash\r\nhigh = argon"}}, nil)
+	if w.Code != http.StatusSeeOther || len(s.agents) != 1 || s.agents[0] != (AgentModelForm{Default: "gemini-4-argon", Rules: "docs = flash\nhigh = argon"}) {
 		t.Fatalf("POST agent-model = %d, %+v", w.Code, s.agents)
 	}
 	// The models agy lists, as text, and why there are none when it can't.

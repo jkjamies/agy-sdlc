@@ -165,7 +165,7 @@ func TestOnlyAReadyOrUnreviewedChangeGoesUp(t *testing.T) {
 }
 
 func TestAModelIsNamedSoAgyCantReadAFlag(t *testing.T) {
-	for name, want := range map[string]bool{"gemini-3.8-flash-high": true, "claude-opus-4-6-thinking": true, "gpt-oss-120b-medium": true,
+	for name, want := range map[string]bool{"gemini-3.8-flash-high": true, "gemini-4-argon-high": true, "gpt-oss-120b-medium": true,
 		"-x": false, "--sandbox=false": false, "": false, "two words": false, strings.Repeat("a", 101): false} {
 		if got := ValidModel(name); got != want {
 			t.Errorf("ValidModel(%q) = %v, want %v", name, got, want)
