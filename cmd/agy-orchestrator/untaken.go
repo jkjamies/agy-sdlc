@@ -23,7 +23,8 @@ var untakenAfter = 5 * time.Minute
 var untakenLook = 30 * time.Second
 
 // untaken watches for tasks that wait with nothing taking them: some
-// pending, none claimed and no pause, look after look, for untakenAfter.
+// pending, none running and no pause, look after look, for untakenAfter. A
+// claim a worker that stopped left behind runs nothing (queue.ClaimLapse).
 type untaken struct {
 	fix   string // what to do about it, by what was meant to take them
 	mu    sync.Mutex
@@ -37,7 +38,7 @@ type untaken struct {
 func (u *untaken) see(s queue.Snapshot, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if s.Paused || len(s.Pending) == 0 || len(s.Claimed) > 0 {
+	if s.Paused || len(s.Pending) == 0 || s.Running(now) {
 		u.since, u.long = time.Time{}, false
 		return false
 	}
@@ -72,21 +73,32 @@ func waited(d time.Duration) string {
 // untakenFix says what to do when tasks wait with nothing taking them, by
 // what was meant to take them: this process, with --shared-user, a worker
 // of another user, through the socket, or agy-worker serve as this one.
-func untakenFix(shared, socket bool) string {
+// again is the command that starts the orchestrator again (againCmd).
+func untakenFix(shared, socket bool, again string) string {
 	switch {
 	case shared:
 		return "This orchestrator runs them itself, so its log says what keeps it from them."
 	case socket:
 		return "The worker, agy-worker serve as its own user, takes them through the socket, and none has: start it, or read its log."
 	}
-	return "This orchestrator runs no task without --shared-user, and no agy-worker serve has taken one. On a single-user Mac, start it again with --shared-user: agy-orchestrator start --shared-user."
+	return "This orchestrator runs no task without --shared-user, and no agy-worker serve has taken one. On a single-user machine, start it again with --shared-user: agy-orchestrator " + again + " --shared-user."
+}
+
+// againCmd is the command that starts the orchestrator again on goos: start,
+// which runs it under launchd, on macOS, and serve anywhere else, where
+// start refuses.
+func againCmd(goos string) string {
+	if goos == "darwin" {
+		return "start"
+	}
+	return "serve"
 }
 
 // noTasksHere is the warning for an orchestrator that cmd starts with
 // neither --shared-user nor --worker-socket: no task runs in it, and none
 // goes to another user's worker, so they wait for agy-worker serve.
 func noTasksHere(cmd string) string {
-	return "this orchestrator runs no task without --shared-user: they wait in the queue for agy-worker serve. On a single-user Mac, agy-orchestrator " + cmd + " --shared-user runs them here"
+	return "this orchestrator runs no task without --shared-user: they wait in the queue for agy-worker serve. On a single-user machine, agy-orchestrator " + cmd + " --shared-user runs them here"
 }
 
 // watchUntaken looks at the queue every untakenLook until ctx is done. The

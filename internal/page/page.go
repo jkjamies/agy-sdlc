@@ -322,9 +322,15 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 	if len(done) > maxDone {
 		done = done[:maxDone]
 	}
+	// What serve last found untaken still is, unless a task was taken, the
+	// work paused or the queue emptied since it looked.
+	passes, untaken := p.Passes(), ""
+	if !snap.Paused && len(snap.Pending) > 0 && !snap.Running(p.now()) {
+		untaken = passes.Untaken
+	}
 	p.render(w, http.StatusOK, "status", map[string]any{
-		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
-		"Needs": needs, "Working": working, "Open": open, "Done": done,
+		"Key": p.Key, "Now": p.now(), "Passes": passes, "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
+		"Untaken": untaken, "Needs": needs, "Working": working, "Open": open, "Done": done,
 	})
 }
 

@@ -853,7 +853,7 @@ func serveCmd(args []string) (int, error) {
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: %s\n", noTasksHere("serve"))
 	}
 	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
-	u := &untaken{fix: untakenFix(*shared, *workerSocket != "")}
+	u := &untaken{fix: untakenFix(*shared, *workerSocket != "", againCmd(runtime.GOOS))}
 	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}, untaken: u}
 	signals, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()

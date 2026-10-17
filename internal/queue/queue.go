@@ -395,9 +395,22 @@ func (d Dir) Cancel(id string) (CancelOutcome, error) {
 }
 
 // Cancelled reports whether the owner cancelled the task claim holds.
+// Asking marks the claim as alive too, for Snapshot's Seen: a worker asks
+// every few seconds while it runs the task, so a claim nobody asks after is
+// one a worker that stopped left behind.
 func (d Dir) Cancelled(claim string) (bool, error) {
 	defer d.lock()()
-	return d.cancelled(claim)
+	cancelled, err := d.cancelled(claim)
+	if err != nil {
+		return false, err
+	}
+	// Only a mark: a claim finished, or put back, since has none, and one
+	// that fails mustn't hide the owner's cancel.
+	if claimed, err := d.dir("claimed"); err == nil {
+		now := d.now()
+		_ = os.Chtimes(filepath.Join(claimed, claim), now, now)
+	}
+	return cancelled, nil
 }
 
 func (d Dir) cancelled(claim string) (bool, error) {

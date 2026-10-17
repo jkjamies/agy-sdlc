@@ -36,7 +36,9 @@ parts:
   claimed, so no worker takes it meanwhile, and reported `cancelled`, as
   though it had run; one a worker holds gets a mark in `cancel/`, for the
   worker to stop it and report it so. `Cancelled(claim)` is how the worker
-  asks, and a report on the claim clears its mark.
+  asks, and a report on the claim clears its mark. Asking also marks the
+  claim alive, its file's time, which no failure to mark keeps from
+  answering.
 - **`Pending`** tells the orchestrator a task is already waiting or running,
   so it is never queued twice.
 - **`Results` and `Ack`** hand the reports to the orchestrator, and remove
@@ -68,6 +70,12 @@ parts:
 - **`Snapshot`** lists what is pending, claimed and done, with when each was
   queued, from the files' names alone: nothing a worker wrote is read. The
   [page](/modules/page.md) shows it.
+  - **A claim's `Seen`** is when its worker last asked after it, or claimed
+    it, from its file's time. A worker running the task asks every 5
+    seconds, so `Running` counts a claim as running only while it was
+    asked after within `ClaimLapse`, 2 minutes. One a crashed worker left,
+    which stays claimed until a worker starts and puts it back, runs
+    nothing.
 
 A report says only what the worker claims happened: publishing re-verifies
 the result itself ([Security](/standards/security.md)). In the cloud the

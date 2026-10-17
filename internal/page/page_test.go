@@ -393,7 +393,8 @@ func TestTasksNothingTakesShowWhileTheyWait(t *testing.T) {
 	}{
 		{"they wait, none running", queue.Snapshot{Pending: waiting}, true},
 		// serve looks every 30 seconds; the queue is read now.
-		{"one taken since serve looked", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-5", Since: now}}}, false},
+		{"one taken since serve looked", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-5", Since: now, Seen: now}}}, false},
+		{"a claim no worker has asked after", queue.Snapshot{Pending: waiting, Claimed: []queue.Entry{{TaskID: "kw-5", Since: now, Seen: now.Add(-time.Hour)}}}, true},
 		{"paused since", queue.Snapshot{Pending: waiting, Paused: true, Since: now}, false},
 		{"none waits now", queue.Snapshot{}, false},
 	} {
