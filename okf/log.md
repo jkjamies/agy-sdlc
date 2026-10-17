@@ -1,5 +1,17 @@
 # Bundle Update Log
 
+## 2026-10-17
+
+* **Update**: the owner dropped two plans, so the design no longer holds
+  them ([Target architecture](/orientation/target-architecture.md)):
+  - the nightly maintenance job, and Cloud Scheduler with it: the machines
+    are closed and asleep at night;
+  - the worker as a user of its own as the way it runs: one machine holding
+    every sign-in is portable enough, so the owner runs one user. A second
+    user still works, set up by hand, as the stricter setup rather than the
+    target ([What this is](/orientation/what-this-is.md),
+    [Machine setup](/tooling/machine-setup.md)).
+
 ## 2026-10-16
 
 * **Update**: the page stops the orchestrator, with **Stop** on its setup,

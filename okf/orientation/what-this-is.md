@@ -74,10 +74,10 @@ Both binaries install from a release of this repository, or build from a
 checkout ([Running it](/tooling/operations.md)).
 
 `--shared-user` acknowledges that the checks then run as the owner, and
-could read the owner's login. The design is two users, with the worker,
-`agy-worker serve`, as `agent-runner`, which reaches the orchestrator only
-through a socket. The code is ready; the user and the group are the
-owner's to make ([Machine setup](/tooling/machine-setup.md)).
+could read the owner's login. A Mac with a second user can keep them from
+it: the worker, `agy-worker serve`, runs as `agent-runner`, which reaches
+the orchestrator only through a socket
+([Machine setup](/tooling/machine-setup.md)).
 
 Each command also runs by hand, with a hand-written [task](/modules/task.md):
 

@@ -24,15 +24,14 @@ This concept is written ahead of the code it describes, which is what its
 - the budgets: each run's ([run](/workflows/run.md)), and each ticket's
   spend cap ([orchestrate](/workflows/orchestrate.md)).
 
-What follows is how they fit the design still ahead of them: cloud hosting,
-Vertex AI models at cutover, the nightly schedule, and the worker's own
-macOS user.
+What follows is how they fit the design still ahead of them: cloud hosting
+and Vertex AI models at cutover.
 
 ```text
 GitHub Issues ─┐ assigned to the owner,
 Jira          ─┤ labeled AGY
-PR reviews    ─┼─> intake ─> queue ─> ADK orchestrator ─> task ─> Mac worker (run)
-Schedule      ─┘                          │      ▲                    │
+PR reviews    ─┴─> intake ─> queue ─> ADK orchestrator ─> task ─> Mac worker (run)
+                                          │      ▲                    │
                                           │      └─ result + patch ───┘
                                           └─> publisher (publish, resolve) ─> pull request, ticket link
 ```
@@ -49,19 +48,20 @@ Schedule      ─┘                          │      ▲                    �
   - dedupes events by their signed bodies, since the delivery ID is a
     header the signature doesn't cover;
   - starts the same pass that polling runs.
-
-  A nightly schedule adds maintenance work, such as dependency bumps.
 - **Models at cutover.** Vertex AI Gemini in the company project, through the
   same [models](/modules/models.md) interface that Ollama serves locally.
-- **Worker.** [run](/workflows/run.md), under a dedicated macOS user,
-  `agent-runner`, that holds none of the owner's credentials, only its own
-  sign-ins. It pulls tasks from the queue rather than being pushed to.
-  - **Reaching the queue:** through a Unix socket the orchestrator serves,
-    which only the two users' group may connect to. The worker touches no
-    file of the orchestrator's: it claims tasks and hands in reports, with
-    the files publishing reads, over the socket ([queue](/modules/queue.md)).
-    That is in code; the user and the group are the owner's to make
-    ([Machine setup](/tooling/machine-setup.md)).
+- **Worker.** [run](/workflows/run.md), which pulls tasks from the queue
+  rather than being pushed to. On a single-user Mac, as the owner runs it,
+  the orchestrator runs it in its own process
+  ([worker](/modules/worker.md)). On a Mac with a second user, it can run
+  as that user, `agent-runner`, which holds none of the owner's
+  credentials, only its own sign-ins.
+  - **Reaching the queue** then: through a Unix socket the orchestrator
+    serves, which only the two users' group may connect to. The worker
+    touches no file of the orchestrator's: it claims tasks and hands in
+    reports, with the files publishing reads, over the socket
+    ([queue](/modules/queue.md)). The user and the group are system
+    changes ([Machine setup](/tooling/machine-setup.md)).
 - **Publisher.** [publish](/workflows/publish.md) and
   [resolve](/workflows/resolve.md) run on the orchestrator's side, where the
   owner's GitHub login, which renews itself, lives in Secret Manager.
@@ -85,7 +85,6 @@ configuration, not code.
 | Pub/Sub | the Pub/Sub emulator in a container, found through `PUBSUB_EMULATOR_HOST` |
 | Firestore | the Firestore emulator, found through `FIRESTORE_EMULATOR_HOST` |
 | Secret Manager | files or environment variables readable only by the publisher's user |
-| Cloud Scheduler | a manual trigger, or launchd |
 | `GOOGLE_CLOUD_PROJECT` | any placeholder ID, which the emulators accept |
 
 GitHub, the GitHub App, CodeRabbit and the `agy` sign-in stay real in local
