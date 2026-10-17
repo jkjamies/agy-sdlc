@@ -1294,10 +1294,12 @@ func printableLines(s string) string {
 }
 
 // printable drops control characters, so text a ticket or the agent wrote
-// can't drive the operator's terminal with escape sequences.
+// can't drive the operator's terminal with escape sequences, and, as the
+// page does, format characters, such as a right-to-left override, which
+// could reorder what the terminal shows.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) {
+		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r

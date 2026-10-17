@@ -183,8 +183,8 @@ func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 }
 
 func TestListPrintsNoControlCharacters(t *testing.T) {
-	got := printable("ok \x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\ \x1b[2J done\u009b")
-	if strings.ContainsAny(got, "\x1b\u009b") {
+	got := printable("ok \x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\ \x1b[2J done\u009b \u202ekcilc")
+	if strings.ContainsAny(got, "\x1b\u009b\u202e") {
 		t.Fatalf("printable() = %q", got)
 	}
 	// Joined errors keep their lines, and lose their escapes.

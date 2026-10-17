@@ -108,8 +108,7 @@ func describeLeft(id string, run store.Run, l flow.Left) string {
 }
 
 // printableText is printable for text of many lines, such as a log or a
-// patch: it keeps line ends and tabs, and, as the page does, drops format
-// characters, which could reorder what the terminal shows.
+// patch: it keeps line ends and tabs.
 func printableText(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
