@@ -94,7 +94,7 @@ func (p Project) Choose(labels, components []string) (repo, why string) {
 	case outside:
 		return "", "a repo: label on it names a repo that isn't one of this project's"
 	case len(named) > 1:
-		return "", "its repo: labels name more than one repo"
+		return "", "its repo: labels name more than one repo, and a ticket is one repo's work, so split it into a ticket per repo, such as a sub-task each, or keep one label"
 	case len(named) == 1:
 		return named[0], ""
 	}
@@ -111,7 +111,7 @@ func (p Project) Choose(labels, components []string) (repo, why string) {
 	}
 	switch {
 	case len(mapped) > 1:
-		return "", "its components point to more than one repo"
+		return "", "its components point to more than one repo, and a ticket is one repo's work, so split it into a ticket per repo, such as a sub-task each, or name one with a repo: label"
 	case len(mapped) == 1:
 		return mapped[0], ""
 	case len(p.Repos) == 1:

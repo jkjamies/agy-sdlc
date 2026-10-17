@@ -13,8 +13,10 @@ generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
 # tickets
 
 `internal/tickets` finds work in ticket systems and reports back on it. A
-ticket qualifies when it is open, assigned to the owner, and labeled with the
-trigger label (`AGY`), matched without regard to case.
+ticket qualifies when it is open, or on Jira in any status outside the Done
+category, assigned to the owner, and labeled with the trigger label
+(`AGY`), matched without regard to case. No status or column counts beyond
+that: the label is what hands a ticket over.
 
 ```go
 type Source interface {
@@ -118,7 +120,9 @@ token, kept in a file that only its owner can read.
     3. else the project's only repo, if it has one.
   - **A ticket that names no single repo** still qualifies, with no repo and
     a reason saying how to name one, so the owner hears of it
-    ([orchestrate](/workflows/orchestrate.md)). Its labels and components
+    ([orchestrate](/workflows/orchestrate.md)). One that names more than
+    one is told to split into a ticket per repo, such as a sub-task each,
+    since a ticket is one repo's work. Its labels and components
     are its own text: they are compared, never repeated, and the reason is
     written from the config alone.
   - **The config is checked when it loads:** a project is an object that
