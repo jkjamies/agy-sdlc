@@ -64,12 +64,13 @@ updates this file.
 | Pruning | Once a day, a finished record's files go `prune_days`, 14, after it finishes, once nothing is left to send, the record kept with its history and usage; the worker clears crashed runs' checkouts as it starts | `cc8261b` |
 | A Stop button | On the page's setup, beside Restart: under launchd it does what `stop` does, the job's file going first so it doesn't start at login, and elsewhere it ends `serve` as Ctrl-C does, so the terminal is needed only to start | `5066e4a` |
 | Saying when nothing takes the tasks | `start` and `serve` without `--shared-user` warn that nothing there runs them; once tasks have waited 5 minutes with none running, a claim a crashed worker left counting as none, the page says so, with what to do, and the owner gets a notification | `3e4045c` |
+| Handing the agent a ticket | In the runbook: what a ticket needs to be picked up, with the status rule spelled out, as any status but done, and a ticket naming two repos told to split into a ticket per repo | `ab60711` |
 
 ## In review
 
-- **Handing the agent a ticket,** in the runbook: what a ticket needs to
-  be picked up, with the status rule spelled out, as any status but done,
-  and a ticket naming two repos told to split into a ticket per repo: #56.
+- **Gemini 4 Argon as the built-in model,** `gemini-4-argon-high`, for a
+  ticket that no pick, rule, repo config or default names a model for, the
+  owner's ask: #57.
 
 ## Next
 
