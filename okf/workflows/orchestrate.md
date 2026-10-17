@@ -272,7 +272,10 @@ for never ([flow](/modules/flow.md)). That is each of their tasks' state
 and outputs, the publisher's records and planned rounds, and the pull
 request's resolver record. The record stays, marked pruned, so a finished
 ticket never starts again, and its history, its runs' figures and its
-usage total stay with it ([usage](/modules/usage.md)). *Why:* a run's
+usage total stay with it ([usage](/modules/usage.md)). A record with a
+note or handoff still to send waits until it is sent, since sending it may
+need what pruning clears, and each is marked as the table holds it, not as
+the pass does. *Why:* a run's
 outputs, its git directory among them, are kept for publishing and the
 page, and a finished record's would otherwise stay for good. The worker
 clears the checkouts crashed runs left as it starts

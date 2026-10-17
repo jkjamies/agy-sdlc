@@ -15,7 +15,8 @@
   running orchestrator as requests, since the entries on them below.
 * **Update**: pruning, the owner's ask ([orchestrate](/workflows/orchestrate.md)).
   - Once a day, a pass clears the files of records that finished, merged,
-    closed or declined, `prune_days` ago, 14 by default and 0 for never:
+    closed or declined, `prune_days` ago, 14 by default and 0 for never,
+    and have no note or handoff left to send:
     each of their tasks' state and outputs, the publisher's records and
     planned rounds, and the pull request's resolver record
     ([flow](/modules/flow.md)). The record stays, marked pruned, with its

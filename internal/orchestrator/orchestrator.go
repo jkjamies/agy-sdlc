@@ -154,8 +154,13 @@ type Orchestrator struct {
 	pruned time.Time
 }
 
+// idle reports whether a pass has nothing to do for rec: it finished, and
+// has no message saved with it left to send, such as the note saying why
+// it was declined.
+func idle(rec store.Record) bool { return rec.State.Final() && rec.Note == "" && rec.HandOff == "" }
+
 // Tick runs one pass: new tickets in, worker results in, then one step for
-// every record that isn't finished. A failure on one record doesn't stop
+// every record that isn't idle. A failure on one record doesn't stop
 // the others; every failure is returned together.
 func (o *Orchestrator) Tick(ctx context.Context) error {
 	var errs []error
@@ -179,10 +184,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	o.modelDown = false
 	sort.SliceStable(recs, func(i, j int) bool { return !o.usesModel(recs[i]) && o.usesModel(recs[j]) })
 	for i := range recs {
-		// A finished record still sends a message saved with it, such as
-		// the note saying why it was declined.
-		idle := recs[i].State.Final() && recs[i].Note == "" && recs[i].HandOff == ""
-		if idle || ctx.Err() != nil {
+		if idle(recs[i]) || ctx.Err() != nil {
 			continue
 		}
 		if err := o.advance(ctx, &recs[i], sources); err != nil {
