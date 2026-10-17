@@ -81,6 +81,9 @@ type Passes struct {
 	Running bool          // a pass is running now
 	Errors  []string      // what the last finished pass couldn't do
 	Tasks   bool          // this process runs the tasks too, with --shared-user
+	// Untaken, when set, says tasks have waited a while with nothing taking
+	// them, and what to do about it.
+	Untaken string
 }
 
 // Action is something the owner asks of the page.

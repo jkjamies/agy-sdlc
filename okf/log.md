@@ -2,6 +2,16 @@
 
 ## 2026-10-17
 
+* **Update**: the orchestrator says when nothing is taking its tasks, the
+  owner's ask, since an orchestrator started without `--shared-user` on a
+  single-user Mac took tickets that never ran, with nothing said
+  ([page](/modules/page.md), [orchestrate](/workflows/orchestrate.md)).
+  - `start` and `serve` with neither `--shared-user` nor `--worker-socket`
+    warn that nothing there runs the tasks: they wait for `agy-worker serve`.
+  - Once tasks have waited 5 minutes with none running and no pause, the
+    page says nothing is taking them, with what to do by what was meant to
+    take them, and the owner gets one notification for the stretch.
+    `serve` looks every 30 seconds.
 * **Update**: the owner dropped two plans, so the design no longer holds
   them ([Target architecture](/orientation/target-architecture.md)):
   - the nightly maintenance job, and Cloud Scheduler with it: the machines
