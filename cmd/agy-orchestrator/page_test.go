@@ -134,7 +134,7 @@ func pageEnv(t *testing.T) (*env, *orchestrator.Orchestrator, queue.Dir, store.D
 func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 	_, o, q, table := pageEnv(t)
 	between := make(chan func() bool, 2)
-	do := act(o, q, between, nil)
+	do := act(o, q, between, nil, actionWait)
 	ctx := context.Background()
 	// The passes, drained by hand: an action waits for them.
 	drain := func() {
@@ -215,7 +215,7 @@ func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 func TestPauseAndResumeOnThePageApplyAtOnce(t *testing.T) {
 	_, o, q, _ := pageEnv(t)
 	between := make(chan func() bool, 1)
-	do := act(o, q, between, nil)
+	do := act(o, q, between, nil, actionWait)
 	if _, err := do(context.Background(), page.Action{Kind: "pause"}); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +324,7 @@ func TestNoActionIsTakenOnceServeIsStopping(t *testing.T) {
 	_, o, q, table := pageEnv(t)
 	stopping := make(chan struct{})
 	between := make(chan func() bool, 1)
-	do := act(o, q, between, stopping)
+	do := act(o, q, between, stopping, actionWait)
 	// An action queued as the passes end is never applied, and says so
 	// rather than promise it.
 	done := make(chan error, 1)
@@ -359,7 +359,7 @@ func TestNoActionIsTakenOnceServeIsStopping(t *testing.T) {
 func TestApprovalIsOfThePlanThePageShowed(t *testing.T) {
 	_, o, q, table := pageEnv(t)
 	between := make(chan func() bool, 1)
-	do := act(o, q, between, nil)
+	do := act(o, q, between, nil, actionWait)
 	go func() {
 		for f := range between {
 			f()

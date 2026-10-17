@@ -851,7 +851,7 @@ func serveCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	go serveRequests(ctx, requests, requestPoll, act(o, q, between, ctx.Done()))
+	go serveRequests(ctx, requests, requestPoll, act(o, q, between, ctx.Done(), requestActWait))
 	if *pageAddr != "" {
 		home, _ := os.UserHomeDir()
 		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), notifier: c.notifier()}

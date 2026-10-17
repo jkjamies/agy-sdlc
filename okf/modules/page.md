@@ -112,7 +112,9 @@ The CLI's `retry`, `approve` and `model pick` take the same way while the
 orchestrator runs: each writes a request into its own state, in
 `requests/`, which only the owner can use, and `serve` takes it up through
 these same actions, between passes, and answers beside it, for the CLI to
-print. A request is a small regular file of one of those kinds, or it is
+print. A request waits up to 80 seconds for a pass running then to end,
+where the page's action waits 5, since the CLI shows nothing else, and the
+CLI waits 90 for the answer. A request is a small regular file of one of those kinds, or it is
 refused.
 What the orchestrator refuses, such as a retry of a published record, the
 page says, and changes nothing. A record's history says its approval was

@@ -36,10 +36,14 @@ const (
 )
 
 // requestPoll is how often serve looks for requests, and requestWait how
-// long the CLI waits for an answer. Tests shorten them.
+// long the CLI waits for an answer. requestActWait is how long serve waits
+// for a pass running now to take a request's action up before it answers
+// that it will once the pass ends: within requestWait, so the CLI hears
+// that answer rather than give up first. Tests shorten them.
 var (
-	requestPoll = time.Second
-	requestWait = 90 * time.Second
+	requestPoll    = time.Second
+	requestWait    = 90 * time.Second
+	requestActWait = 80 * time.Second
 )
 
 // request is one action asked of a running orchestrator.
