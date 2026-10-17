@@ -55,7 +55,7 @@ func TestTheRunbookListsEveryCommandAndNoOther(t *testing.T) {
 		}
 	}
 	for name := range commands() {
-		if !strings.HasPrefix(name, "-") && !strings.Contains(usage, name) {
+		if !strings.HasPrefix(name, "-") && !strings.Contains(usageText, name) {
 			t.Errorf("the usage doesn't name %s", name)
 		}
 	}

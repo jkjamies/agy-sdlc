@@ -263,7 +263,9 @@ the `serve` flags you give it.
 **The page.** `agy-orchestrator page` opens it in your browser, while the
 orchestrator runs ([page](/modules/page.md)). It shows what needs you, what
 is working and queued, the open pull requests, what is done, and each
-record's history, and refreshes every 30 seconds. A record's **What its
+record's history, and refreshes every 30 seconds. Its **Usage** sums what
+the work used: runs, tokens, reviews and time, the last 7 and 30 days by
+model and by repo, and all time. A record's **What its
 last run left** shows how its last run ended and why, its checks, with the
 end of a failing one's log, the review's findings and the patch. Its link carries a key
 made afresh each time the orchestrator starts, so an old tab needs `page`
@@ -512,6 +514,7 @@ macOS user.
 | `serve [--every D] [--shared-user] [--page ADDR] [--work DIR] [--sandbox=false] [--keep-checkout] [--worker-socket PATH --group G]` | passes until stopped, every `D` or the config's `every` |
 | `tick` | one pass, with the orchestrator stopped |
 | `list` | the task table |
+| `usage` | prints what the work used, as the page's **Usage** does: the last 7 and 30 days, by model and by repo, and all time ([usage](/modules/usage.md)) |
 | `show ID` | prints what a record's last run left, as its page's **What its last run left** does: how it ended and why, the agent's summary, its last round's checks with the end of a failing one's log, the review's findings, and the patch, with where the whole patch is ([page](/modules/page.md)) |
 | `approve --id ID` / `retry --id ID` | approves a record's plan, or starts a stopped record over: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
 | `cancel ID` | cancels the task a record has queued or running, as the record's **Cancel its task** does: one waiting leaves the queue, and a running one stops within seconds. The record then waits for you, not counted as a failure, and a fix round's pull request is handed to you ([orchestrate](/workflows/orchestrate.md)) |

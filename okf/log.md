@@ -2,6 +2,16 @@
 
 ## 2026-10-16
 
+* **Update**: a usage summary, on the page's **Usage** and with
+  `agy-orchestrator usage`, the owner's ask ([usage](/modules/usage.md)).
+  - Runs, rounds, tokens in, out, thinking and cache reads, CodeRabbit
+    reviews, and how long the agent, the checks and the reviews ran: the
+    last 7 and 30 days by model and by repo, from the runs each record
+    keeps, and all time.
+  - Each run now keeps its agent's, checks' and reviews' seconds, each cut
+    to a day, and each record a `Total` of all its counted runs, which only
+    grows and keeps what its last 20 runs no longer hold, counted from
+    today ([store](/modules/store.md)).
 * **Update**: the owner can cancel a record's task, on its page and with
   `agy-orchestrator cancel ID`, the rest of the roadmap's cancelling step
   ([orchestrate](/workflows/orchestrate.md)).

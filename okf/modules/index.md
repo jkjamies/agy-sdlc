@@ -17,6 +17,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [resolve package](resolve.md) - Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
 * [secretscan](secretscan.md) - The credential rules, how a credential counts as added, and why only rule names are ever reported.
 * [buildinfo](buildinfo.md) - The version line both binaries print, from the version a release stamps in and the commit the build recorded.
+* [usage](usage.md) - What the work used, summed from the task table's records, over the last 7 and 30 days by model and by repo, and over all time from each record's total, for the page and the usage command.
 * [lock](lock.md) - The locks that keep one run per task or pull request and one agent per machine.
 * [tickets](tickets.md) - The ticket sources, GitHub Issues as the owner through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
 * [store](store.md) - The orchestrator's task table, with one record per ticket from intake to merge, every state change kept with its reason, and the states a record moves through.

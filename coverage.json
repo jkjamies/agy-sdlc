@@ -1,8 +1,8 @@
 {
   "darwin": {
-    "total": 84.9,
+    "total": 85,
     "packages": {
-      "cmd/agy-orchestrator": 82.8,
+      "cmd/agy-orchestrator": 83,
       "cmd/agy-worker": 53.9,
       "internal/agy": 100,
       "internal/app": 77.6,
@@ -19,7 +19,7 @@
       "internal/lock": 81.2,
       "internal/models": 83.1,
       "internal/notify": 72.7,
-      "internal/orchestrator": 91.5,
+      "internal/orchestrator": 91.7,
       "internal/page": 93.3,
       "internal/proc": 100,
       "internal/publish": 82.7,
@@ -29,10 +29,11 @@
       "internal/run": 85.6,
       "internal/seatbelt": 92.5,
       "internal/secretscan": 100,
-      "internal/store": 86.6,
+      "internal/store": 88.3,
       "internal/task": 84.4,
       "internal/tickets": 91.6,
       "internal/triage": 87.6,
+      "internal/usage": 97.8,
       "internal/worker": 77.4,
       "tools/covercheck": 85.8
     }
@@ -71,6 +72,7 @@
       "internal/task": 82.7,
       "internal/tickets": 90.9,
       "internal/triage": 85.4,
+      "internal/usage": 97.8,
       "internal/worker": 71.6,
       "tools/covercheck": 85
     }
