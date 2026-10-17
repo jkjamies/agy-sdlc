@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/lock
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
+generated: { by: human:jkjamies, at: 2026-10-15T05:33:00Z }
 ---
 
 # lock

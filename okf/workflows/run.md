@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/run
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T23:06:00Z }
+generated: { by: human:jkjamies, at: 2026-10-17T17:40:00Z }
 ---
 
 # run
@@ -201,7 +201,7 @@ verdict.
   review 40 minutes.
 - The model is the task's, which the orchestrator chooses as it queues the
   task ([orchestrate](/workflows/orchestrate.md)), else the repo config's,
-  else `gemini-3.8-flash-high`.
+  else `gemini-4-argon-high`.
 
 ## On disk
 

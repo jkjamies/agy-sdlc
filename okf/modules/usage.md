@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/usage
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T22:00:00Z }
+generated: { by: human:jkjamies, at: 2026-10-16T22:00:00Z }
 ---
 
 # usage

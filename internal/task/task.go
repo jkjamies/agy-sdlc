@@ -111,7 +111,7 @@ type Ticket struct {
 
 // DefaultModel is the model agy runs a task on when nothing else names
 // one.
-const DefaultModel = "gemini-3.8-flash-high"
+const DefaultModel = "gemini-4-argon-high"
 
 // modelPattern is a model's name as agy lists it, such as
 // gemini-3.8-flash-high. It starts with a letter or a digit, so agy can't

@@ -77,7 +77,7 @@ func TestParseReadsEveryKindOfToken(t *testing.T) {
 
 // listed is what agy 1.3.6 printed for agy models: a line saying it is
 // fetching them, then each model's ID and label, tab-separated.
-const listed = "Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\n"
+const listed = "Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n"
 
 func TestModelsListsWhatAgyCanRun(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "secret-token")
@@ -87,8 +87,8 @@ func TestModelsListsWhatAgyCanRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Model{{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)"}, {ID: "gemini-3.8-flash-low", Label: "Gemini 3.8 Flash (Low)"},
-		{ID: "claude-opus-4-6-thinking", Label: "Claude Opus 4.6 (Thinking)"}}
+	want := []Model{{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)"}, {ID: "gemini-3.8-flash-medium", Label: "Gemini 3.8 Flash (Medium)"},
+		{ID: "gemini-3.8-flash-low", Label: "Gemini 3.8 Flash (Low)"}}
 	if !slices.Equal(models, want) {
 		t.Fatalf("Models() = %+v\nwant %+v", models, want)
 	}

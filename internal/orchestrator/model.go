@@ -65,7 +65,7 @@ func (r ModelRule) validate() error {
 
 // ParseModelRule reads a rule as a line: what it matches, then "=" and the
 // model, such as "feature high = gemini-4-argon", "docs = gemini-3.8-flash-low"
-// or "high repo:kodalitywasm = claude-opus-4-6-thinking". The CLI and the
+// or "high repo:kodalitywasm = gemini-4-argon-high". The CLI and the
 // page both take rules this way, and String writes them back so.
 func ParseModelRule(line string) (ModelRule, error) {
 	match, model, ok := strings.Cut(line, "=")

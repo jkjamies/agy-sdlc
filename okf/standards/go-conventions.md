@@ -6,7 +6,7 @@ tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T03:51:00Z }
+generated: { by: human:jkjamies, at: 2026-10-16T03:51:00Z }
 ---
 
 # Go conventions

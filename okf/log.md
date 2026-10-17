@@ -2,6 +2,16 @@
 
 ## 2026-10-17
 
+* **Update**: every concept's `generated.by` is `human:jkjamies`, the
+  owner's ask, in place of `claude-code/claude-opus-5-5`, and
+  [OKF format](/standards/okf-format.md) says so. Only its `generated.at`
+  moved, since who is named changes no other concept's meaning.
+* **Update**: the built-in model, which agy runs a task on when nothing
+  else names one, is `gemini-4-argon-high` in place of
+  `gemini-3.8-flash-high`, the owner's ask ([task](/modules/task.md),
+  [orchestrate](/workflows/orchestrate.md)). A pick, a rule, the repo
+  config's `model` and `agent_model.default` still come first, so the
+  example repo config for KodalityWasm keeps `gemini-3.8-flash-high`.
 * **Correction**: the bundle said a ticket qualifies when it is open, which
   on Jira hid that any status outside the Done category counts, To Do,
   Backlog and Ready for Dev alike, and that no column hands a ticket over:

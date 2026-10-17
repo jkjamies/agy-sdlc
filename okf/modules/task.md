@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/task
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T04:36:00Z }
+generated: { by: human:jkjamies, at: 2026-10-17T17:40:00Z }
 ---
 
 # task
@@ -39,7 +39,7 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   are never instructions; at least one of them is required.
 - **`budget.model`:** the model agy runs the task on, as the orchestrator
   chose it ([orchestrate](/workflows/orchestrate.md)); empty leaves it to the
-  repo config, then `DefaultModel`, `gemini-3.8-flash-high`. A model's name
+  repo config, then `DefaultModel`, `gemini-4-argon-high`. A model's name
   is letters, digits, `.`, `_` and `-`, starting with a letter or a digit,
   so agy can't read it as a flag: `ValidModel` says whether one is.
 - **`budget.max_fix_rounds`:** 0 to 5, and 2 when unset. It is a pointer, so

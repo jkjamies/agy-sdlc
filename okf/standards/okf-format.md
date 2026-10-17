@@ -6,7 +6,7 @@ tags: [okf, format, frontmatter, conventions]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-13T00:00:00Z }
+generated: { by: human:jkjamies, at: 2026-10-17T17:51:00Z }
 ---
 
 # OKF format
@@ -57,8 +57,8 @@ which are producer extensions that let a shared store control access by row.
 
 `generated` is `{ by: <actor>, at: <time> }` on one line:
 - `by` is an actor: `human:<id>` for a person, `<producer>/<version>` for an
-  agent or tool, or `process:<id>` for an automated process. Concepts written
-  by Claude Code say `claude-code/claude-opus-5-5`.
+  agent or tool, or `process:<id>` for an automated process. Every concept
+  here says `human:jkjamies`, the owner, whatever tool drafted it.
 - `at` is when the concept last changed meaning. Cosmetic fixes don't move it.
 
 Every value fits on one line, so the conformance tests can read frontmatter

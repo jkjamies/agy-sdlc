@@ -6,7 +6,7 @@ tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T05:33:00Z }
+generated: { by: human:jkjamies, at: 2026-10-15T05:33:00Z }
 ---
 
 # How work flows
