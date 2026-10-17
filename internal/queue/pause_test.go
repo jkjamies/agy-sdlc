@@ -114,6 +114,18 @@ func TestAClaimRunsWhileItsWorkerAsksAfterIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Tasks that waited longer than ClaimLapse: a claim of one is fresh all
+	// the same, since claiming writes the item anew.
+	waited := time.Now().Add(-2 * ClaimLapse)
+	pending, err := filepath.Glob(filepath.Join(q.Root, "pending", "*.json"))
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pending = %q, %v", pending, err)
+	}
+	for _, p := range pending {
+		if err := os.Chtimes(p, waited, waited); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, claim, ok, err := q.Claim()
 	if !ok || err != nil {
 		t.Fatalf("claim = %v, %v", ok, err)
