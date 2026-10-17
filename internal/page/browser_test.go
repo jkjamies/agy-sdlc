@@ -110,6 +110,7 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		{"setup", "setup/login", func() bool { return s.started == 1 }},
 		{"setup", "setup/doctor", func() bool { return s.doctors == 1 }},
 		{"setup", "setup/restart", func() bool { return s.restarts == 1 }},
+		{"setup", "setup/stop", func() bool { return s.stops == 1 }},
 		{"setup/edit?kind=repo&name=kodalitywasm", "setup/edit", func() bool { return len(s.edits) == 1 }},
 	} {
 		url := base + c.page

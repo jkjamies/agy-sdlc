@@ -2,7 +2,7 @@
   "darwin": {
     "total": 85.1,
     "packages": {
-      "cmd/agy-orchestrator": 83,
+      "cmd/agy-orchestrator": 83.1,
       "cmd/agy-worker": 53.9,
       "internal/agy": 100,
       "internal/app": 77.6,
@@ -20,7 +20,7 @@
       "internal/models": 83.1,
       "internal/notify": 72.7,
       "internal/orchestrator": 91.7,
-      "internal/page": 93.5,
+      "internal/page": 93.6,
       "internal/proc": 100,
       "internal/publish": 82.7,
       "internal/queue": 83.1,

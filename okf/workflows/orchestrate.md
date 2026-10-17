@@ -238,9 +238,8 @@ claimed but never finished. An interrupted task goes back the same way.
   on one line with every control character dropped, line breaks too, since
   a task's reason can quote the agent.
 - **Stopping:** a worker whose queue keeps failing stops `serve`, which
-  exits 1. Stopping `serve`, as the `approve` and `retry` commands need,
-  though not the page's, stops the task
-  it is running, whether by Ctrl-C, SIGTERM or closing its terminal, unless
+  exits 1. Stopping `serve` stops the task it is running, whether by
+  Ctrl-C, SIGTERM, the page's **Stop** or closing its terminal, unless
   nohup keeps it running then. The task's programs are killed, and it goes
   back to the queue to start over. A crash ends `serve` without that, and
   leaves the task's programs running.

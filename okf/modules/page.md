@@ -151,7 +151,7 @@ own but a GitHub login under way.
 | agy's rules | the rules agy needs that its settings lack: to write in the work root, and to run the checks a repo config lets it run | **Add them**, as `agy-rules --write` does: they join `permissions.allow`, and everything else in the file stays, with the file as it was kept beside it |
 | The config files | a link to edit each: the orchestrator config, the App config and each repo config | an editor of the file's JSON, which saves an edit once what reads the file would load it, as `edit` does, with the browser's CRLF line ends saved as LF, as the CLI writes them, and shows a refused one again as typed, with why. Jira's site, email, cloud ID and token file change only through the Jira form, which tests the token with them. A file holding what looks like a credential isn't shown, and an edit holding one isn't saved: a secret goes in a file of its own, which the config names |
 | Checks | | every check `doctor` makes, with how to fix what fails |
-| Restart | | under launchd alone, once the configs are ones `serve` would start with, stops the orchestrator for launchd to start again, so a setting changed by hand takes effect |
+| Restart or stop | | **Restart**, under launchd alone, once the configs are ones `serve` would start with, stops the orchestrator for launchd to start again, so a setting changed by hand takes effect. **Stop**, always, ends it, as `stop` does, so the terminal is needed only to start it: under launchd it removes the job's file first, so it doesn't start at the next login, then ends `serve` with exit code 0, which launchd doesn't start again ([launchd](/modules/launchd.md)); elsewhere it ends `serve` as Ctrl-C does. A file that won't go keeps the orchestrator running, to say so. Either way the page goes with it, and its answer leads nowhere |
 
 - **Saving changes the config the way the owner would,** key by key, one
   save at a time: every other setting is kept, a link to the config stays
@@ -166,7 +166,8 @@ own but a GitHub login under way.
   restarts it: `serve` exits 75, which launchd starts again
   ([launchd](/modules/launchd.md)), and the page comes back at a new link.
   A task the orchestrator runs itself, with `--shared-user`, stops then,
-  and starts over after. Elsewhere the page says to start it again.
+  and starts over after, as it does at a stop. Elsewhere the page says to
+  start it again.
 - **A slow answer gets its time:** every check, the App's repositories and
   a login's start may ask the network for a while, so they get 2½ minutes,
   past the page's usual 30 seconds.

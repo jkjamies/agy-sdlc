@@ -39,6 +39,10 @@ type setup struct {
 	// restart stops serve for launchd to start again; nil when nothing
 	// would.
 	restart func()
+	// stop ends serve cleanly, which launchd doesn't start again. Under
+	// launchd, job is the file it starts it from at login.
+	stop func()
+	job  string
 
 	mu     sync.Mutex
 	login  page.LoginState
@@ -130,7 +134,7 @@ func (s *setup) page() *page.Setup {
 	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraOn: s.JiraOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit,
 		AgentModel: s.AgentModel, AgyModels: s.AgyModels,
 		Installed: s.Installed, Add: s.Add, App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
-		Notify: s.Notify, Doctor: s.Doctor, Wait: setupWait}
+		Notify: s.Notify, Doctor: s.Doctor, Stop: s.Stop, Wait: setupWait}
 	if s.restart != nil {
 		p.Restart = s.Restart
 	}
@@ -749,4 +753,22 @@ func (s *setup) Restart() (string, error) {
 	}
 	s.restart()
 	return "Restarting. launchd starts the orchestrator again within a minute, and this page comes back with it, at a new link: agy-orchestrator page opens it.", nil
+}
+
+// Stop ends serve, as stop does. Under launchd its job's file goes first,
+// so it doesn't start at the next login, and serve then ends cleanly,
+// which launchd doesn't start again.
+func (s *setup) Stop() (string, error) {
+	if s.job == "" {
+		s.stop()
+		return "Stopped. agy-orchestrator serve starts it again, or start, which runs it under launchd.", nil
+	}
+	if !filepath.IsAbs(s.job) {
+		return "", errors.New("not stopped, since with no home folder launchd's file for it can't be found, and it would start again at the next login: agy-orchestrator stop stops it")
+	}
+	if err := os.Remove(s.job); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("not stopped, since it would start again at the next login: %w", err)
+	}
+	s.stop()
+	return "Stopped. It won't start at login until agy-orchestrator start, which brings this page back at a new link.", nil
 }

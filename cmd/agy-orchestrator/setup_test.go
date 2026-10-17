@@ -19,6 +19,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/app"
 	"github.com/jkjamies/agy-sdlc/internal/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
 	"github.com/jkjamies/agy-sdlc/internal/page"
 	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
@@ -715,9 +716,10 @@ func TestRestartWaitsForConfigsServeWouldTake(t *testing.T) {
 	}
 }
 
-func TestARestartOnThePageEndsServeForLaunchdToStartAgain(t *testing.T) {
-	t.Setenv("XPC_SERVICE_NAME", jobLabel)
-	e, _ := setupEnv(t, "")
+// servePage runs serve for e, with the page, and gives the page's link and
+// the code serve ends with.
+func servePage(t *testing.T, e *env) (string, <-chan int) {
+	t.Helper()
 	args := []string{"--orchestrator", e.orchPath, "--app", e.appPath, "--config", e.configDir, "--state", e.stateRoot,
 		"--outputs", e.outputs, "--queue", e.queueDir, "--page", "127.0.0.1:0"}
 	done := make(chan int, 1)
@@ -728,19 +730,23 @@ func TestARestartOnThePageEndsServeForLaunchdToStartAgain(t *testing.T) {
 		}
 		done <- code
 	}()
-	urlFile := filepath.Join(e.stateRoot, pageURLFile)
-	var link string
 	for deadline := time.Now().Add(10 * time.Second); ; {
-		var err error
-		if link, err = readSecret(urlFile); err == nil {
-			break
+		link, err := readSecret(filepath.Join(e.stateRoot, pageURLFile))
+		if err == nil {
+			return link, done
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the page never came up: %v", err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	req, err := http.NewRequest(http.MethodPost, link+"setup/restart", nil)
+}
+
+// postPage posts one of the page's actions, as its own form does, and
+// waits for serve to end.
+func postPage(t *testing.T, link, action string, done <-chan int) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, link+action, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -751,18 +757,88 @@ func TestARestartOnThePageEndsServeForLaunchdToStartAgain(t *testing.T) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST restart = %d", resp.StatusCode)
+		t.Fatalf("POST %s = %d", action, resp.StatusCode)
 	}
 	select {
 	case code := <-done:
-		if code != restartCode {
-			t.Fatalf("serve ended with %d; launchd starts it again only on a code other than 0, and the page says restart", code)
-		}
+		return code
 	case <-time.After(10 * time.Second):
-		t.Fatal("serve went on after a restart")
+		t.Fatalf("serve went on after %s", action)
+		return 0
 	}
-	if _, err := os.Stat(urlFile); !os.IsNotExist(err) {
+}
+
+func TestARestartOnThePageEndsServeForLaunchdToStartAgain(t *testing.T) {
+	t.Setenv("XPC_SERVICE_NAME", jobLabel)
+	e, _ := setupEnv(t, "")
+	link, done := servePage(t, e)
+	if code := postPage(t, link, "setup/restart", done); code != restartCode {
+		t.Fatalf("serve ended with %d; launchd starts it again only on a code other than 0, and the page says restart", code)
+	}
+	if _, err := os.Stat(filepath.Join(e.stateRoot, pageURLFile)); !os.IsNotExist(err) {
 		t.Errorf("the page's link outlived the restart: %v", err)
+	}
+}
+
+func TestAStopOnThePageEndsServeAndKeepsItFromStartingAtLogin(t *testing.T) {
+	t.Setenv("XPC_SERVICE_NAME", jobLabel)
+	e, _ := setupEnv(t, "")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := launchd.Path(home, jobLabel)
+	if err := os.MkdirAll(filepath.Dir(job), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(job, []byte("<plist/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link, done := servePage(t, e)
+	if code := postPage(t, link, "setup/stop", done); code != 0 {
+		t.Fatalf("serve ended with %d; launchd starts it again on any code but 0", code)
+	}
+	if _, err := os.Lstat(job); !os.IsNotExist(err) {
+		t.Errorf("launchd's file for the job outlived the stop, so it would start at the next login: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.stateRoot, pageURLFile)); !os.IsNotExist(err) {
+		t.Errorf("the page's link outlived the stop: %v", err)
+	}
+}
+
+func TestStopRemovesLaunchdsFileBeforeItStops(t *testing.T) {
+	_, s := setupEnv(t, "")
+	stops := 0
+	s.stop = func() { stops++ }
+	// Not under launchd: serve ends, as Ctrl-C ends it.
+	if said, err := s.page().Stop(); err != nil || stops != 1 || !strings.Contains(said, "serve starts it again") {
+		t.Fatalf("a stop in a terminal = %q, %v, %d stops", said, err, stops)
+	}
+	// Under launchd: the job's file goes, so it doesn't start at login.
+	s.job = filepath.Join(t.TempDir(), jobLabel+".plist")
+	if err := os.WriteFile(s.job, []byte("<plist/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := s.Stop(); err != nil || stops != 2 || !strings.Contains(said, "won't start at login") {
+		t.Fatalf("a stop under launchd = %q, %v, %d stops", said, err, stops)
+	}
+	if _, err := os.Lstat(s.job); !os.IsNotExist(err) {
+		t.Fatalf("the job's file is still there: %v", err)
+	}
+	// One already gone is no trouble.
+	if _, err := s.Stop(); err != nil || stops != 3 {
+		t.Fatalf("a stop with the file gone = %v, %d stops", err, stops)
+	}
+	// One that can't go, or can't be found, keeps it running, to say so.
+	if err := os.MkdirAll(filepath.Join(s.job, "inside"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Stop(); err == nil || stops != 3 || !strings.Contains(err.Error(), "next login") {
+		t.Fatalf("a stop whose file stays = %v, %d stops", err, stops)
+	}
+	s.job = launchd.Path("", jobLabel)
+	if _, err := s.Stop(); err == nil || stops != 3 || !strings.Contains(err.Error(), "agy-orchestrator stop") {
+		t.Fatalf("a stop with no home folder = %v, %d stops", err, stops)
 	}
 }
 
