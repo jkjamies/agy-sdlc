@@ -379,10 +379,11 @@ default. To turn it on for a repo:
    of these, such as SSH for a dependency or the keychain to sign code,
    can't be sandboxed so, and the repo leaves the setting off.
 
-**Two users, the target.** The worker runs as `agent-runner`, which can't
-read the owner's login, and touches no file of the owner's: it reaches the queue
-through a socket the orchestrator serves ([queue](/modules/queue.md)). The
-code is ready. The user and the group are system changes the owner makes:
+**Two users, the stricter setup.** The worker runs as `agent-runner`,
+which can't read the owner's login, and touches no file of the owner's: it
+reaches the queue through a socket the orchestrator serves
+([queue](/modules/queue.md)). The user and the group are system changes
+the owner makes:
 
 ```sh
 sudo sysadminctl -addUser agent-runner -fullName "Agent Runner" -password -
