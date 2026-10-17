@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/worker
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-15T16:19:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-17T17:40:00Z }
 ---
 
 # worker
@@ -29,7 +29,7 @@ is a package of its own because no package may import a command
   CodeRabbit CLI. It takes the machine-wide `agent` lock, writes agy's
   report schema for the task's kind to `<state>/schemas/`, and picks the
   model: the task's budget's, which the orchestrator chose for it, else the
-  repo config's, else `task.DefaultModel`, `gemini-3.8-flash-high`. It clones through the copy of the repo kept in
+  repo config's, else `task.DefaultModel`, `gemini-4-argon-high`. It clones through the copy of the repo kept in
   `<state>/copies/` ([gitx](/modules/gitx.md)). For a repo that sets
   `sandbox_checks`, it builds the Seatbelt sandbox, denied `Secrets` and
   what `MoreSecrets` names as the task starts, as well as the home folder's

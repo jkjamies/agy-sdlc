@@ -7,7 +7,7 @@ resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: claude-code/claude-opus-5-5, at: 2026-10-16T02:16:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-10-17T17:40:00Z }
 ---
 
 # orchestrate
@@ -301,7 +301,7 @@ task, and the task carries it to the worker. The most specific choice wins:
    repo:kodalitywasm = gemini-3.8-flash-low`. Without triage, no rule fits.
 3. **The repo config's `model`** ([repoconfig](/modules/repoconfig.md)).
 4. **`agent_model.default`.**
-5. **The built-in `gemini-3.8-flash-high`.**
+5. **The built-in `gemini-4-argon-high`.**
 
 `model set` and the page's Agent models form change the default and the
 rules, and `model list`, like the page's models list, shows what agy can

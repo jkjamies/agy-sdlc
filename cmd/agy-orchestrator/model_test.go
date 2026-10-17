@@ -12,6 +12,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/store"
+	"github.com/jkjamies/agy-sdlc/internal/task"
 	"github.com/jkjamies/agy-sdlc/internal/tickets"
 )
 
@@ -112,7 +113,7 @@ func TestModelListSaysHowModelsAreChosenAndWhatAgyRuns(t *testing.T) {
 	if code != 0 || err != nil {
 		t.Fatalf("model list = %d, %v", code, err)
 	}
-	for _, want := range []string{"else the 1 rule's, if its triage fits it", "high = claude-opus-4-6-thinking", "the built-in gemini-3.8-flash-high", "agy didn't list its models"} {
+	for _, want := range []string{"else the 1 rule's, if its triage fits it", "high = claude-opus-4-6-thinking", "the built-in " + task.DefaultModel, "agy didn't list its models"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("model list lacks %q, printing:\n%s", want, out)
 		}
@@ -120,7 +121,7 @@ func TestModelListSaysHowModelsAreChosenAndWhatAgyRuns(t *testing.T) {
 	// With no orchestrator config yet, nothing is set, and that is said.
 	none := append([]string{"list"}, flags...)
 	none[2] = filepath.Join(t.TempDir(), "orchestrator.json")
-	if out, code, err := printed(t, modelCmd, none...); code != 0 || err != nil || !strings.Contains(out, "else the built-in gemini-3.8-flash-high") {
+	if out, code, err := printed(t, modelCmd, none...); code != 0 || err != nil || !strings.Contains(out, "else the built-in "+task.DefaultModel) {
 		t.Fatalf("model list with no config = %d, %v, printing:\n%s", code, err, out)
 	}
 	// An agy that lists them.
