@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
@@ -160,13 +161,16 @@ func TestModelPickSetsOneTicketsModel(t *testing.T) {
 			t.Errorf("model %q = %d, %v; want a refusal", args, code, err)
 		}
 	}
-	// With the orchestrator running, the page picks, not the CLI.
+	// With the orchestrator running, the pick goes to it as a request, which
+	// it takes up between passes; here nothing does.
+	quickRequests(t)
+	requestWait = 50 * time.Millisecond
 	release, err := lock.Acquire(filepath.Join(root, "own", "locks"), "orchestrator")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if code, err := modelCmd(append([]string{"pick", "KW-12", "argon"}, flags...)); code == 0 || err == nil || !strings.Contains(err.Error(), "pick on the page") {
+	if code, err := modelCmd(append([]string{"pick", "KW-12", "argon"}, flags...)); code == 0 || err == nil || !strings.Contains(err.Error(), "hasn't taken up the model of KW-12") {
 		t.Fatalf("model pick while running = %d, %v", code, err)
 	}
 }

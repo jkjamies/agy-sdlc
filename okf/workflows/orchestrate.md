@@ -317,9 +317,10 @@ on the ticket that quotes the plan.
   GitHub any edited comment or one an app posted for the owner, don't count
   ([tickets](/modules/tickets.md)). An approval never carries over to a later
   request.
-- **At the command line:** `agy-orchestrator approve --id KW-12`, with the
-  orchestrator stopped, approves the plan in the posted request. The next
-  pass makes the same checks first.
+- **At the command line:** `agy-orchestrator approve --id KW-12` approves
+  the plan in the posted request: at once with the orchestrator stopped,
+  or, while it runs, as a request it takes up between passes, like the
+  page's buttons. The next pass makes the same checks first.
 - **What needs it:** with models configured, everything does.
   `approval.skip` lists kind and risk pairs, such as `docs:low`, that go
   ahead unasked, and is empty unless set. *Why:* the kind and risk come from

@@ -298,10 +298,12 @@ or a task running when you pause finishes. The page has both buttons.
   orchestrator does.
 - `agy-orchestrator whoami` says whose the GitHub login is, renewing it first
   if it is due, and when the token renews and the login ends.
-- `agy-orchestrator approve --id KW-12` and `retry --id KW-12` do what the
-  page's buttons do, but only with the orchestrator stopped, since they
-  change a record a pass may be changing. The page's buttons apply between
-  passes instead.
+- `agy-orchestrator approve --id KW-12`, `retry --id KW-12` and
+  `model pick KW-12 M` do what the page's buttons do. With the orchestrator
+  running, each goes to it as a request, which it takes up between passes,
+  as it does the page's buttons, since they change a record a pass may be
+  changing, and each prints what came of it. With it stopped, they apply
+  at once.
 - `agy-orchestrator tick` runs one pass and exits, with the orchestrator
   stopped. It is for trying things.
 
@@ -313,7 +315,7 @@ or a task running when you pause finishes. The page has both buttons.
 | `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, interval, models, approval | no |
 | `~/.agy-sdlc/repos/` | the repo configs, one JSON file per target repo ([repoconfig](/modules/repoconfig.md)) | no |
 | `~/.agy-sdlc/secrets/` | your GitHub login, `github-user.json`, the Jira token, and any webhook secrets, each mode 600 | no; `logout` forgets the login |
-| `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, locks, and the page's link while it runs | no |
+| `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, locks, the page's link while it runs, and in `requests/` what the CLI asks of it while it runs, each request gone once answered | no |
 | `~/.agy-sdlc/queue/` | the tasks waiting, claimed and done, and `paused` while the work is paused ([queue](/modules/queue.md)) | no |
 | `~/.agy-sdlc/state/` | the worker's state: each run's outputs in `<task>/out/`, its result, patch and logs; agy's report schemas; locks | no; publishing reads the outputs |
 | `~/.agy-sdlc/state/copies/` | a copy of each repo kept between runs, so a run fetches only what changed ([gitx](/modules/gitx.md)) | yes, while no task runs: the next run clones afresh |
@@ -497,7 +499,7 @@ macOS user.
 | `jira on\|off` | takes Jira's tickets, or stops, keeping every setting and the token; the tickets it took go on |
 | `model list` | says how a ticket's model is chosen, its default and its rules, then lists the models agy can run |
 | `model set [--default M] [--rule "KIND RISK repo:NAME = M"]... [--no-rules]` | changes the default, the rules, or both, as the page's Agent models form does; a task queued from then on is chosen so ([orchestrate](/workflows/orchestrate.md)) |
-| `model pick ID M\|auto` | picks a model for one ticket's runs from the next one, or with `auto` lets the rules choose again, with the orchestrator stopped, as the record's page does while it runs |
+| `model pick ID M\|auto` | picks a model for one ticket's runs from the next one, or with `auto` lets the rules choose again, as the record's page does: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
 | `edit app\|orchestrator\|repo NAME` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
 | `agy-rules [--write] [--work DIR] [--agy-settings FILE]` | lists the rules agy needs, and with `--write` adds those its settings lack |
 | `notify` | sends a test notification |
@@ -511,7 +513,7 @@ macOS user.
 | `tick` | one pass, with the orchestrator stopped |
 | `list` | the task table |
 | `show ID` | prints what a record's last run left, as its page's **What its last run left** does: how it ended and why, the agent's summary, its last round's checks with the end of a failing one's log, the review's findings, and the patch, with where the whole patch is ([page](/modules/page.md)) |
-| `approve --id ID` / `retry --id ID` | approves a record's plan, or starts a stopped record over, with the orchestrator stopped |
+| `approve --id ID` / `retry --id ID` | approves a record's plan, or starts a stopped record over: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
 | `version` | says which build this is: its release, commit and Go version |
 
 **`agy-worker`.** Every command takes `--config`, `--work`, `--state` and
