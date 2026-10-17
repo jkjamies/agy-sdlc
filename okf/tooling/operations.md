@@ -274,13 +274,17 @@ up a ticket that is:
 - **of a repo it takes tickets for:** on GitHub an issue of a repo whose
   issues are tickets (`repo issues NAME on`), and on Jira a ticket of a
   project the config maps (`jira set --project`);
-- **for one repo:** in a Jira project of several, a `repo:<name>` label
-  with a repo config's name, such as `repo:kodalitywasm`, in any case, or
-  a component the project maps. A ticket that names none, or more than
-  one, waits with a comment saying how, and starts on the next pass once
-  it names one. A change across repos is a ticket per repo, such as a
-  sub-task each, which you can order: label the next once the last one's
-  pull request merges.
+- **for one repo,** in a Jira project of several:
+  - a `repo:<name>` label with a repo config's name, such as
+    `repo:kodalitywasm`, in any case, which wins over any components;
+  - else a component the project maps, when those it maps all name one
+    repo.
+
+  A ticket with two `repo:` labels, or one naming a repo outside the
+  project, or else components of two repos, or nothing at all, waits with
+  a comment saying how, and starts on the next pass once it names one. A
+  change across repos is a ticket per repo, such as a sub-task each, which
+  you can order: label the next once the last one's pull request merges.
 
 The ticket is the agent's brief, with the plan when there is one: its
 title and description. The agent sees that and the repo's checkout, and
