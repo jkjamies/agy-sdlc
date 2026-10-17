@@ -92,7 +92,7 @@ check that has no name or an ID a thread or another check has.
 
 | Field | Meaning |
 |---|---|
-| `outcome`, `reason` | `ready_for_pr`, `unreviewed`, `needs_human` or `failed`, and why. `unreviewed` passed every check but has no CodeRabbit review: the repo config turns it off, or it failed to run or to finish ([run](/workflows/run.md)) |
+| `outcome`, `reason` | `ready_for_pr`, `unreviewed`, `needs_human` or `failed`, and why. `unreviewed` passed every check but has no CodeRabbit review: the repo config turns it off, or it failed to run or to finish ([run](/workflows/run.md)). A report the queue makes can also say `cancelled`: the owner cancelled the task, before it ran or while it ran, which is their word, not a failure ([queue](/modules/queue.md)) |
 | `base_sha` | the commit the change was made on |
 | `agent_summary` | the agent's own account, which is untrusted |
 | `files_changed`, `patch` | the files in the patch, and its file name in the output directory |

@@ -118,6 +118,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, claimResponse{Claim: claim, Item: it})
 	case strings.HasPrefix(r.URL.Path, "/v1/finish/"):
 		s.finish(w, r, strings.TrimPrefix(r.URL.Path, "/v1/finish/"))
+	case strings.HasPrefix(r.URL.Path, "/v1/cancelled/"):
+		cancelled, err := s.Queue.Cancelled(strings.TrimPrefix(r.URL.Path, "/v1/cancelled/"))
+		if err != nil {
+			s.refuse(w, r, http.StatusBadRequest, "no such claim")
+			return
+		}
+		writeJSON(w, map[string]bool{"cancelled": cancelled})
 	default:
 		s.refuse(w, r, http.StatusNotFound, "no such request")
 	}
@@ -504,6 +511,19 @@ func (q Remote) Requeue() (int, error) {
 	}
 	_, err := q.call("/v1/requeue", nil, &resp)
 	return resp.Requeued, err
+}
+
+// Cancelled reports whether the owner cancelled the task claim holds, for
+// the worker to stop it.
+func (q Remote) Cancelled(claim string) (bool, error) {
+	if !namePattern.MatchString(claim) {
+		return false, fmt.Errorf("%q is not a claim", claim)
+	}
+	var resp struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	_, err := q.call("/v1/cancelled/"+claim, nil, &resp)
+	return resp.Cancelled, err
 }
 
 func (q Remote) Claim() (Item, string, bool, error) {

@@ -84,11 +84,12 @@ restarts.
 with it under launchd and opens it ([page](/modules/page.md),
 [launchd](/modules/launchd.md)). It shows what waits on the owner, what is
 working and queued, the open pull requests, what is done, and each
-record's history. The owner can approve a plan, retry a record, and pause
-or resume there.
-- **Retry and approve run between passes,** never during one, since a pass
-  may be changing the same record; they do what the commands do, which need
-  `serve` stopped instead.
+record's history. The owner can approve a plan, retry a record, pick its
+model, cancel its task, and pause or resume there.
+- **Retry, approve, a model's pick and a cancel run between passes,** never
+  during one, since a pass may be changing the same record. They do what
+  the commands do, which while `serve` runs go to it as requests it takes
+  up the same way ([page](/modules/page.md)).
 - **Only this machine, and only its link,** open it: its key is in every
   path, it answers to its own address alone, and its actions are POSTs from
   the page itself ([Security](/standards/security.md)).
@@ -197,6 +198,7 @@ Worker outcomes:
 | `unreviewed` | `verified`, then published as a draft for the owner: `waiting`, and the owner is told why no review covers it | `verified`, so publishing pushes the fix and hands the pull request to the owner, a draft kept one |
 | `needs_human` | a note on the ticket, then `waiting` | `verified`, so publishing hands the pull request to the owner with the agent's notes |
 | `failed` | queued again, up to `max_attempts` (3), then a note and `waiting` | counted on the pull request's head, then `published` to plan the round again; the third failure hands the pull request off |
+| `cancelled` | `waiting`, not counted as a failure: the owner cancelled it, before it ran or while it ran ([queue](/modules/queue.md)) | the pull request is handed to the owner, saying they cancelled the round, so it isn't planned straight back: their review starts it again |
 
 *Why `retry` is explicit:* a ticket's update time can't tell the owner's
 edit from the agent's own comment, so restarting on a change could loop.

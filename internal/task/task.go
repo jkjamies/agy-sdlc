@@ -364,6 +364,9 @@ const (
 	NeedsHuman Outcome = "needs_human"
 	// Failed means the worker or a tool failed, apart from the change itself.
 	Failed Outcome = "failed"
+	// Cancelled means the owner cancelled the task: before it ran, or while
+	// it ran, which stopped there. It is the owner's word, not a failure.
+	Cancelled Outcome = "cancelled"
 )
 
 // Publishable reports whether a result with outcome o goes up on GitHub as

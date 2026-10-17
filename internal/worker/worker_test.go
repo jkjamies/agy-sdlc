@@ -192,6 +192,44 @@ func TestAnInterruptedTaskIsLeftClaimedAndStartsOver(t *testing.T) {
 	}
 }
 
+func TestACancelledRunStopsAndIsReportedCancelled(t *testing.T) {
+	started := make(chan struct{})
+	w := newWorker(t, func(ctx context.Context, tk task.Task, _ repoconfig.Config) (task.Result, error) {
+		close(started)
+		// The run goes on until it is stopped, as an agent's does.
+		<-ctx.Done()
+		return task.Result{TaskID: tk.ID, Outcome: task.Failed, Reason: "context canceled"}, nil
+	})
+	w.Once, w.CancelPoll = true, 5*time.Millisecond
+	q := queue.Dir{Root: t.TempDir()}
+	if err := q.Push(newTask("KW-1")); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- w.Serve(context.Background(), Local{q}) }()
+	<-started
+	if c, err := q.Cancel("KW-1"); err != nil || c != queue.Stopping {
+		t.Fatalf("Cancel() = %v, %v", c, err)
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cancelled run didn't stop")
+	}
+	// Reported as the owner's cancel, not as the failure stopping it looks
+	// like, and not put back to start over.
+	results, _, err := q.Results()
+	if err != nil || len(results) != 1 || results[0].Outcome != task.Cancelled || results[0].Reason != "the owner cancelled it while it ran" {
+		t.Fatalf("Results() = %+v, %v", results, err)
+	}
+	if pending, _ := q.Pending("KW-1"); pending {
+		t.Fatal("the cancelled task went back in the queue")
+	}
+}
+
 func TestAReportOnAClaimPutBackIsRefusedAndServeGoesOn(t *testing.T) {
 	q := queue.Dir{Root: t.TempDir()}
 	w := newWorker(t, func(ctx context.Context, tk task.Task, cfg repoconfig.Config) (task.Result, error) {
