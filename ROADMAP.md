@@ -63,13 +63,13 @@ updates this file.
 | A usage summary | On the page's Usage and with `usage`: runs, rounds, tokens, reviews and the agent's, checks' and reviews' time, the last 7 and 30 days by model and by repo, and all time from a total each record keeps, which only grows | `7d9913f` |
 | Pruning | Once a day, a finished record's files go `prune_days`, 14, after it finishes, once nothing is left to send, the record kept with its history and usage; the worker clears crashed runs' checkouts as it starts | `cc8261b` |
 | A Stop button | On the page's setup, beside Restart: under launchd it does what `stop` does, the job's file going first so it doesn't start at login, and elsewhere it ends `serve` as Ctrl-C does, so the terminal is needed only to start | `5066e4a` |
+| Saying when nothing takes the tasks | `start` and `serve` without `--shared-user` warn that nothing there runs them; once tasks have waited 5 minutes with none running, a claim a crashed worker left counting as none, the page says so, with what to do, and the owner gets a notification | `3e4045c` |
 
 ## In review
 
-- **Saying when nothing takes the tasks,** the owner's ask: `start` and
-  `serve` without `--shared-user` warn that nothing there runs them, and
-  once tasks have waited 5 minutes with none running, the page says so,
-  with what to do, and the owner gets a notification: #55.
+- **Handing the agent a ticket,** in the runbook: what a ticket needs to
+  be picked up, with the status rule spelled out, as any status but done,
+  and a ticket naming two repos told to split into a ticket per repo: #56.
 
 ## Next
 
@@ -82,9 +82,6 @@ enough, so the owner runs one user, and a second user still works, set up
 by hand ([Machine setup](okf/tooling/machine-setup.md)). The other is the
 nightly maintenance job, since the machines are closed and asleep at night.
 
-- **One ticket across several repos:** a ticket that fans out to a pull
-  request in each repo it needs. Until then, a change across repos is one
-  ticket each, such as sub-tasks.
 - **Smaller options, when they're wanted:**
   - history and tags in the clone, for a repo whose checks need them, as
     `git merge-base` against `main` or a version taken from tags does. One
@@ -112,6 +109,12 @@ nightly maintenance job, since the machines are closed and asleep at night.
   takes a native app or a Go menu-bar library, outside the standard-library
   rule, so it waits until something else needs an app. Notifications cover
   "needs you" meanwhile.
+- **One ticket across several repos, if the same change in many repos
+  becomes common:** the whole ticket applied to each repo its `repo:`
+  labels name, each its own record and pull request. Until then a change
+  across repos is a ticket per repo, such as a sub-task each, which keeps
+  what goes where, and in what order, the owner's: the agent sees one
+  repo's checkout at a time, and nothing orders pull requests.
 
 ## Waiting on the owner
 
