@@ -108,7 +108,8 @@ func modelSetCmd(args []string) (int, error) {
 }
 
 // modelPickCmd picks a model for one ticket's runs, or lets the rules choose
-// again, with the orchestrator stopped, as retry and approve do.
+// again: at once with the orchestrator stopped, or, with it running, through
+// a request it takes up between passes, as retry and approve do.
 func modelPickCmd(args []string) (int, error) {
 	pos, rest := leading(args)
 	fs, e := newFlags("model pick")
@@ -127,8 +128,12 @@ func modelPickCmd(args []string) (int, error) {
 		return 1, err
 	}
 	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	if errors.Is(err, lock.ErrBusy) {
+		// The orchestrator is running: it takes the pick up between passes.
+		return printAnswer(e.ask(context.Background(), request{Kind: "model", ID: id, Model: model}))
+	}
 	if err != nil {
-		return 1, fmt.Errorf("the orchestrator is running; stop it first, or pick on the page: %w", err)
+		return 1, err
 	}
 	defer release()
 	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}

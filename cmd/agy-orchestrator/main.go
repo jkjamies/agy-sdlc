@@ -841,9 +841,18 @@ func serveCmd(args []string) (int, error) {
 	defer stop()
 	ctx, end := context.WithCancelCause(signals)
 	defer end(nil)
-	var between chan func() bool
+	// The page's actions and the CLI's requests run between passes.
+	between := make(chan func() bool, 16)
+	dirs, err := e.dirs()
+	if err != nil {
+		return 1, err
+	}
+	requests, err := requestsDir(dirs.Own)
+	if err != nil {
+		return 1, err
+	}
+	go serveRequests(ctx, requests, requestPoll, act(o, q, between, ctx.Done(), requestActWait))
 	if *pageAddr != "" {
-		between = make(chan func() bool, 16)
 		home, _ := os.UserHomeDir()
 		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), notifier: c.notifier()}
 		context.AfterFunc(ctx, s.Close)
@@ -1320,8 +1329,12 @@ func retryCmd(args []string) (int, error) {
 		return 1, err
 	}
 	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	if errors.Is(err, lock.ErrBusy) {
+		// The orchestrator is running: it takes the retry up between passes.
+		return printAnswer(e.ask(context.Background(), request{Kind: "retry", ID: *id}))
+	}
 	if err != nil {
-		return 1, fmt.Errorf("the orchestrator is running; stop it first: %w", err)
+		return 1, err
 	}
 	defer release()
 	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}
@@ -1329,6 +1342,15 @@ func retryCmd(args []string) (int, error) {
 		return 1, err
 	}
 	fmt.Printf("%s starts over on the next pass\n", *id)
+	return 0, nil
+}
+
+// printAnswer prints what came of a request to the running orchestrator.
+func printAnswer(said string, err error) (int, error) {
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(printable(said))
 	return 0, nil
 }
 
@@ -1435,8 +1457,12 @@ func approveCmd(args []string) (int, error) {
 		return 1, err
 	}
 	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	if errors.Is(err, lock.ErrBusy) {
+		// The orchestrator is running: it takes the approval up between passes.
+		return printAnswer(e.ask(context.Background(), request{Kind: "approve", ID: *id}))
+	}
 	if err != nil {
-		return 1, fmt.Errorf("the orchestrator is running; stop it first: %w", err)
+		return 1, err
 	}
 	defer release()
 	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}

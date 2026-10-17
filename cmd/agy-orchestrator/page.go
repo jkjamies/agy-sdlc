@@ -141,19 +141,21 @@ func (s *passStatus) pass(q queue.Dir, tick func(context.Context) error) func(co
 	}
 }
 
-// actionWait is how long an action waits for a pass running now to end
-// before the page says it will apply when it does.
+// actionWait is how long the page's action waits for a pass running now to
+// end before the page says it will apply when it does.
 var actionWait = 5 * time.Second
 
 // errStopping refuses an action once serve is stopping: nothing would
 // apply it.
 var errStopping = errors.New("the orchestrator is stopping, so nothing was done; try again once it is back")
 
-// act applies the page's actions. Retry and approve change a record, so
-// they go to the passes, between them; pause and resume are the queue's,
-// and apply at once. Once stopping is closed, as serve stops, the passes
-// take nothing more, and neither does act.
-func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, stopping <-chan struct{}) func(ctx context.Context, a page.Action) (string, error) {
+// act applies the page's actions, and the CLI's requests. Retry and approve
+// change a record, so they go to the passes, between them, waiting up to
+// wait for a pass running now to end before saying they apply once it does;
+// pause and resume are the queue's, and apply at once. Once stopping is
+// closed, as serve stops, the passes take nothing more, and neither does
+// act.
+func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, stopping <-chan struct{}, wait time.Duration) func(ctx context.Context, a page.Action) (string, error) {
 	return func(ctx context.Context, a page.Action) (string, error) {
 		select {
 		case <-stopping:
@@ -237,8 +239,8 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			}
 			r := <-done
 			return r.said, r.err
-		case <-time.After(actionWait):
-			return fmt.Sprintf("A pass is running. The %s of %s applies as soon as it ends; this page shows it then.", a.Kind, a.ID), nil
+		case <-time.After(wait):
+			return fmt.Sprintf("A pass is running. The %s of %s applies as soon as it ends, and its record shows it then.", a.Kind, a.ID), nil
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
@@ -289,7 +291,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		Records: table.List,
 		Queue:   q.Snapshot,
 		Passes:  status.get,
-		Act:     act(o, q, between, stopping),
+		Act:     act(o, q, between, stopping, actionWait),
 		Left: func(id string) (page.RunLeft, error) {
 			l, err := dirs.Left(id)
 			return pageLeft(l), err

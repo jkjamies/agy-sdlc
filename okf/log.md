@@ -2,6 +2,17 @@
 
 ## 2026-10-16
 
+* **Update**: `retry`, `approve` and `model pick` work while the
+  orchestrator runs, where they refused, the first part of the roadmap's
+  cancelling step ([page](/modules/page.md)).
+  - Each writes a request into the orchestrator's own state, in a private
+    `requests/` folder, which `serve` takes up between passes through the
+    same actions as the page's buttons, and answers beside it. It waits up
+    to 80 seconds for a pass running then to take the action up, where the
+    page waits 5, and then answers that it applies once the pass ends. The
+    command prints the answer, waiting up to 90 seconds for it.
+  - With the orchestrator stopped, they apply at once, as before
+    ([Running it](/tooling/operations.md)).
 * **Update**: a pull request in conflict with its base goes to the owner,
   and one behind it, where the repository requires branches to be
   current, is brought up to date by GitHub

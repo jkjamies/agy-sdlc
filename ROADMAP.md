@@ -57,13 +57,14 @@ updates this file.
 | What a run left | A record's last run on the page and with `show`: how it ended and why, the agent's summary, its checks with the end of a failing one's log, the review's findings and the patch as a diff, all as text, cut to a size, with whatever looks like a credential withheld | `e848f5b` |
 | A draft waits for its checks | The head's check runs and commit statuses are read, and a draft waits for those still running, for an hour, but those the repo config ignores and CodeRabbit's own; without the App's permission to read them, it is decided as before | `28f89d9` |
 | CI failures start fix rounds | A failing check of the head, of those that count, is answered as a thread is, fixed or judged not this change's doing, once for that head, with its name, summary and first annotations fenced as untrusted | `95cd56f` |
+| Behind or in conflict | A pull request in conflict with its base goes to the owner; one behind it, where a ruleset requires branches to be current, is brought up to date by GitHub, a merge, once for each head | `fffa98a` |
 
 ## In review
 
-- **Pull requests that fall behind or conflict:** one in conflict with its
-  base goes to the owner, and one behind it, where the repository requires
-  branches to be current, is brought up to date by GitHub, a merge, never
-  a rewrite, once for each head: #48.
+- **The CLI reaches a running orchestrator,** the first part of
+  cancelling: `retry`, `approve` and `model pick` go to it as a request it
+  takes up between passes, as it does the page's buttons, where they
+  needed it stopped: #49.
 
 ## Next
 
@@ -76,10 +77,9 @@ gaps.
   the owner's ask. A queued task leaves the queue; a running one's run is
   cancelled, its agent and checks with it, and reports rather than going
   back to start over. The record then waits for the owner, not counted as
-  a failure. `retry` and `approve` need the orchestrator stopped, and
-  stopping it puts a running task back in the queue, so the CLI reaches a
-  running orchestrator through a request it picks up, which they can use
-  too.
+  a failure. `cancel` goes to a running orchestrator as a request, as
+  `retry` and `approve` now do, since stopping it puts a running task back
+  in the queue.
 - **A usage summary, on the page and with `usage`,** the owner's ask: runs,
   rounds, tokens in, out, thinking and cache reads, CodeRabbit reviews, and
   time, the agent's, the checks' and the reviews'. The last 7 and 30 days,
