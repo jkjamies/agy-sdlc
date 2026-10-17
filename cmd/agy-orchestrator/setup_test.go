@@ -806,6 +806,27 @@ func TestAStopOnThePageEndsServeAndKeepsItFromStartingAtLogin(t *testing.T) {
 	}
 }
 
+func TestServesExitCodeSaysHowItEnded(t *testing.T) {
+	boom := errors.New("the queue failed 10 times in a row")
+	for _, c := range []struct {
+		err, cause error
+		code       int
+		fails      bool
+	}{
+		{nil, context.Canceled, 0, false},     // Ctrl-C, SIGTERM
+		{nil, errRestart, restartCode, false}, // for launchd to start again
+		{nil, errStop, 0, false},              // for launchd to leave stopped
+		{boom, errStop, 0, false},             // still: the owner asked
+		{boom, context.Canceled, 1, true},     // a failure says so
+		{boom, errRestart, 1, true},           // and launchd starts it again anyway
+	} {
+		code, err := ended(c.err, c.cause)
+		if code != c.code || (err != nil) != c.fails {
+			t.Errorf("ended(%v, %v) = %d, %v; want %d", c.err, c.cause, code, err, c.code)
+		}
+	}
+}
+
 func TestStopRemovesLaunchdsFileBeforeItStops(t *testing.T) {
 	_, s := setupEnv(t, "")
 	stops := 0

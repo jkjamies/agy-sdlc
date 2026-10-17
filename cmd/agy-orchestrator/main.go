@@ -899,7 +899,13 @@ func serveCmd(args []string) (int, error) {
 			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
 		},
 	})
-	switch cause := context.Cause(ctx); {
+	return ended(err, context.Cause(ctx))
+}
+
+// ended is serve's exit code, from what its loop returned and why it was
+// told to end.
+func ended(err, cause error) (int, error) {
+	switch {
 	case errors.Is(cause, errStop):
 		// Whatever failed as it stopped, the owner asked it to: any code
 		// but 0 would have launchd start it again.
