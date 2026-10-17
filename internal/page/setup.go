@@ -58,6 +58,9 @@ type Setup struct {
 	// Restart stops serve for launchd to start again, so saved settings
 	// take effect.
 	Restart func() (string, error)
+	// Stop stops serve, and under launchd keeps it from starting again, as
+	// stop does.
+	Stop func() (string, error)
 }
 
 // SetupState is how setup stands.
@@ -231,7 +234,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "jira-on", "tickets", "coderabbit", "agent-model", "add", "app", "edit", "agy", "notify", "doctor", "restart"}
+var setupActions = []string{"login", "jira", "jira-on", "tickets", "coderabbit", "agent-model", "add", "app", "edit", "agy", "notify", "doctor", "restart", "stop"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -338,6 +341,13 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		if said, err = s.Restart(); err == nil {
 			// The page goes with the orchestrator, and comes back at a new
 			// link, so this answer leads nowhere.
+			p.render(w, http.StatusOK, "result", map[string]any{"Key": p.Key, "Said": said, "OK": true, "Final": true})
+			return
+		}
+	case "stop":
+		if said, err = s.Stop(); err == nil {
+			// The page goes with the orchestrator, so this answer leads
+			// nowhere either.
 			p.render(w, http.StatusOK, "result", map[string]any{"Key": p.Key, "Said": said, "OK": true, "Final": true})
 			return
 		}

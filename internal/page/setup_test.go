@@ -33,6 +33,7 @@ type setupFake struct {
 	checks   []Check
 	repos    []Installed
 	restarts int
+	stops    int
 	err      error
 }
 
@@ -80,6 +81,7 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 		JiraOn:   func(on bool) (string, error) { s.jiraOn = append(s.jiraOn, on); return "Done.", s.err },
 		Notify:   func(context.Context) (string, error) { s.notified++; return "Sent.", s.err },
 		Doctor:   func(context.Context) []Check { s.doctors++; return s.checks },
+		Stop:     func() (string, error) { s.stops++; return "Stopped.", s.err },
 	}
 	if restart {
 		f.page.Setup.Restart = func() (string, error) { s.restarts++; return "Restarting.", nil }
@@ -102,6 +104,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "saved</span> kept for this site, email and cloud ID",
 		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Checks it ignores: e2e, &lt;i&gt;flaky&lt;/i&gt;", "Stop taking its GitHub issues", "takes its GitHub issues", "Jira KW",
 		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
+		`action="/` + testKey + `/setup/stop"`, "keeps the orchestrator from starting at login",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the setup page lacks %q:\n%s", want, body)
@@ -113,8 +116,8 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	// Without launchd, nothing would start it again: no restart offered.
 	f.withSetup(s, false)
 	s.state.Restart = false
-	if body := f.get(t, "/"+testKey+"/setup").Body.String(); strings.Contains(body, "/setup/restart") {
-		t.Error("a restart is offered where nothing would start the orchestrator again")
+	if body := f.get(t, "/"+testKey+"/setup").Body.String(); strings.Contains(body, "/setup/restart") || !strings.Contains(body, "/setup/stop") {
+		t.Error("a restart is offered where nothing would start the orchestrator again, or no stop")
 	}
 	if w := f.post(t, "/"+testKey+"/setup/restart", nil, nil); w.Code != http.StatusConflict || s.restarts != 0 {
 		t.Errorf("POST restart without launchd = %d, %d restarts", w.Code, s.restarts)
@@ -204,6 +207,15 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 	if w.Code != http.StatusOK || s.restarts != 1 || strings.Contains(w.Body.String(), "href=") || strings.Contains(w.Body.String(), "refresh") {
 		t.Errorf("POST restart = %d, %d:\n%s", w.Code, s.restarts, w.Body)
 	}
+	// Nor does a stop's, with the page gone.
+	w = f.post(t, "/"+testKey+"/setup/stop", nil, nil)
+	if w.Code != http.StatusOK || s.stops != 1 || !strings.Contains(w.Body.String(), "Stopped.") || strings.Contains(w.Body.String(), "href=") || strings.Contains(w.Body.String(), "refresh") {
+		t.Errorf("POST stop = %d, %d:\n%s", w.Code, s.stops, w.Body)
+	}
+	s.err = errors.New("not stopped, since it would start again at the next login")
+	if w := f.post(t, "/"+testKey+"/setup/stop", nil, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "not stopped") || !strings.Contains(w.Body.String(), "Restart or stop") {
+		t.Errorf("a refused stop = %d, shown on setup:\n%s", w.Code, w.Body)
+	}
 	s.err = errors.New("Jira didn't take them: 401")
 	w = f.post(t, "/"+testKey+"/setup/jira", form, nil)
 	if refused := w.Body.String(); w.Code != http.StatusConflict || strings.Contains(refused, "secret") || !strings.Contains(refused, `value="https://typed.atlassian.net"`) {
@@ -216,7 +228,7 @@ func TestSetupsActionsAreTheOnesThePageAsks(t *testing.T) {
 			t.Errorf("POST notify from %s = %d", name, w.Code)
 		}
 	}
-	for _, path := range []string{"login", "jira", "tickets", "notify", "doctor", "restart"} {
+	for _, path := range []string{"login", "jira", "tickets", "notify", "doctor", "restart", "stop"} {
 		if w := f.get(t, "/"+testKey+"/setup/"+path); path != "login" && w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("GET setup/%s = %d", path, w.Code)
 		}

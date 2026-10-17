@@ -230,7 +230,7 @@ the `serve` flags you give it.
 | | `agy-orchestrator serve` | `agy-orchestrator start` |
 |---|---|---|
 | Runs | in your terminal | in the background, under launchd, as `agy-sdlc.orchestrator` |
-| Stops | on Ctrl-C, or when the terminal closes, unless under `nohup` | on `agy-orchestrator stop` |
+| Stops | on Ctrl-C, the page's **Stop**, or when the terminal closes, unless under `nohup` | on `agy-orchestrator stop`, or the page's **Stop** |
 | After a login | nothing; start it again | starts again |
 | After a crash | nothing | launchd starts it again, at most once a minute |
 | Its output | the terminal | `~/.agy-sdlc/logs/orchestrator.log` |
@@ -323,7 +323,7 @@ or a task running when you pause finishes. The page has both buttons.
 | `~/.agy-sdlc/state/copies/` | a copy of each repo kept between runs, so a run fetches only what changed ([gitx](/modules/gitx.md)) | yes, while no task runs: the next run clones afresh |
 | `~/.agy-sdlc/work/` | each run's checkout, the one place agy may write, removed once its result is written | leftovers, yes, while no task runs; the worker clears a crashed run's as it starts |
 | `~/.agy-sdlc/logs/orchestrator.log` | the launchd job's output | it grows until trimmed |
-| `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist` | the job `start` writes, mode 600 ([launchd](/modules/launchd.md)) | `stop` removes it |
+| `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist` | the job `start` writes, mode 600 ([launchd](/modules/launchd.md)) | `stop` removes it, and so does the page's **Stop** |
 | `~/.gemini/antigravity-cli/settings.json` | agy's own settings, where its permissions are | no |
 
 A task's checkout is kept only with `--keep-checkout`, for debugging.
@@ -508,7 +508,7 @@ macOS user.
 | `login` / `logout` / `whoami` | logs you in to GitHub through the App, forgets the login here, or says whose it is |
 | `doctor [--work DIR] [--agy-settings FILE]` | checks everything, says how to fix each failure, and exits 1 while any remain |
 | `start [serve's flags]` | runs `serve --page` under launchd and opens the page; on a Mac |
-| `stop` | stops the job, and keeps it from starting at the next login |
+| `stop` | stops the job, and keeps it from starting at the next login, as the page's **Stop** does |
 | `page [--print]` | opens the page, or prints its link |
 | `pause` / `resume` | holds every pass and task, or lets them go |
 | `serve [--every D] [--shared-user] [--page ADDR] [--work DIR] [--sandbox=false] [--keep-checkout] [--worker-socket PATH --group G]` | passes until stopped, every `D` or the config's `every` |

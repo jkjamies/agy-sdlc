@@ -64,6 +64,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/flow"
 	"github.com/jkjamies/agy-sdlc/internal/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/intake"
+	"github.com/jkjamies/agy-sdlc/internal/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/lock"
 	"github.com/jkjamies/agy-sdlc/internal/models"
 	"github.com/jkjamies/agy-sdlc/internal/notify"
@@ -871,9 +872,12 @@ func serveCmd(args []string) (int, error) {
 		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), notifier: c.notifier()}
 		context.AfterFunc(ctx, s.Close)
 		// Under launchd, which starts it again, the page can restart it.
+		// It can always stop it.
 		if os.Getenv("XPC_SERVICE_NAME") == jobLabel {
 			s.restart = func() { end(errRestart) }
+			s.job = launchd.Path(home, jobLabel)
 		}
+		s.stop = func() { end(errStop) }
 		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done(), s.page())
 		if err != nil {
 			return 1, err
@@ -895,10 +899,24 @@ func serveCmd(args []string) (int, error) {
 			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
 		},
 	})
-	if err != nil {
+	return ended(err, context.Cause(ctx))
+}
+
+// ended is serve's exit code, from what its loop returned and why it was
+// told to end.
+func ended(err, cause error) (int, error) {
+	switch {
+	case errors.Is(cause, errStop):
+		// Whatever failed as it stopped, the owner asked it to: any code
+		// but 0 would have launchd start it again.
+		if err != nil {
+			logLine(os.Stderr, "%v", err)
+		}
+		fmt.Fprintln(os.Stderr, "stopped, at the page's word")
+		return 0, nil
+	case err != nil:
 		return 1, err
-	}
-	if errors.Is(context.Cause(ctx), errRestart) {
+	case errors.Is(cause, errRestart):
 		fmt.Fprintln(os.Stderr, "restarting, at the page's word")
 		return restartCode, nil
 	}
@@ -908,6 +926,9 @@ func serveCmd(args []string) (int, error) {
 // errRestart ends serve for launchd to start it again, which an exit code
 // other than 0 has it do.
 var errRestart = errors.New("restart")
+
+// errStop ends serve with exit code 0, which launchd doesn't start again.
+var errStop = errors.New("stop")
 
 // restartCode is serve's exit code for a restart: EX_TEMPFAIL.
 const restartCode = 75
