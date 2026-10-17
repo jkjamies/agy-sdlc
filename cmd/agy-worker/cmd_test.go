@@ -76,8 +76,8 @@ func TestTheOwnersLoginIsChecked(t *testing.T) {
 }
 
 func TestTheAgentsWordsDriveNoTerminal(t *testing.T) {
-	got := printable("blocked\nKW-9: ready_for_pr (verified)\x1b]0;PWNED\x07\x1b[2J\u009b")
-	if strings.ContainsAny(got, "\n\x1b\x07\u009b") {
+	got := printable("blocked\nKW-9: ready_for_pr (verified)\x1b]0;PWNED\x07\x1b[2J\u009b\u202e")
+	if strings.ContainsAny(got, "\n\x1b\x07\u009b\u202e") {
 		t.Fatalf("printable() = %q", got)
 	}
 }

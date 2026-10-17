@@ -132,12 +132,13 @@ func (e *env) worker(layout run.Layout) worker.Worker {
 	}}
 }
 
-// printable drops control characters, as agy-orchestrator's does: a
-// task's reason can quote the agent, whose words mustn't drive the
-// operator's terminal with escape sequences, or start a line of their own.
+// printable drops control and format characters, as agy-orchestrator's
+// does: a task's reason can quote the agent, whose words mustn't drive the
+// operator's terminal with escape sequences, start a line of their own, or
+// reorder what the terminal shows with a right-to-left override.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) {
+		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r

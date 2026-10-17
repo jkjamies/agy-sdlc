@@ -79,7 +79,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker"
 )
 
-const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | jira on|off | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | retry --id ID | approve --id ID | model list|set|pick | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usage = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | jira on|off | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | show ID | retry --id ID | approve --id ID | model list|set|pick | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
 
 // commands are the orchestrator's commands, by name, which the runbook's
 // Commands table lists, each, and no other.
@@ -87,7 +87,7 @@ func commands() map[string]func([]string) (int, error) {
 	return map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
 		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
 		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
-		"app": appCmd, "edit": editCmd, "jira": jiraCmd, "model": modelCmd,
+		"app": appCmd, "edit": editCmd, "jira": jiraCmd, "model": modelCmd, "show": showCmd,
 		"agy-rules": agyRulesCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
 }
@@ -1294,10 +1294,12 @@ func printableLines(s string) string {
 }
 
 // printable drops control characters, so text a ticket or the agent wrote
-// can't drive the operator's terminal with escape sequences.
+// can't drive the operator's terminal with escape sequences, and, as the
+// page does, format characters, such as a right-to-left override, which
+// could reorder what the terminal shows.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) {
+		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r

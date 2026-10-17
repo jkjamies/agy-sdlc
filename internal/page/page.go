@@ -1,9 +1,11 @@
 // Package page is the orchestrator's page on this machine: what is running
-// and queued, each ticket's history and pull request, what waits on the
-// owner, and the owner's actions, retry, approve, pause and resume.
+// and queued, each ticket's history and pull request, what its last run
+// left, what waits on the owner, and the owner's actions, retry, approve,
+// pause and resume.
 //
-// It keeps no state of its own. It reads the task table and the queue, and
-// hands each action to whoever serves it, which applies it between passes.
+// It keeps no state of its own. It reads the task table, the queue and,
+// through Left, the worker's outputs, and hands each action to whoever
+// serves it, which applies it between passes.
 //
 // Only this machine reaches it, and only through the key in its link:
 //   - it listens on a loopback address, which the caller checks;
@@ -61,6 +63,9 @@ type Page struct {
 	Passes  func() Passes
 	// Act applies an action and says what came of it, or why it couldn't.
 	Act func(ctx context.Context, a Action) (string, error)
+	// Left reads what a task's last run left in the worker's outputs, by
+	// the task's ID.
+	Left func(taskID string) (RunLeft, error)
 	// Setup is the setup page's; nil leaves the page out.
 	Setup *Setup
 	Now   func() time.Time
@@ -113,6 +118,7 @@ var (
 		"nav":       func(key, view string, setup bool) navView { return navView{Key: key, View: view, Setup: setup} },
 		"add":       func(a, b int) int { return a + b },
 		"thousands": thousands,
+		"diff":      diff,
 	}).Parse(pageHTML))
 	// styleHash lets the page's own style in, and no other.
 	styleHash = func() string {
@@ -150,7 +156,14 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case rest == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		p.status(w, r)
 	case strings.HasPrefix(rest, "record/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
-		p.record(w, r, strings.TrimPrefix(rest, "record/"))
+		switch id, sub, ok := strings.Cut(strings.TrimPrefix(rest, "record/"), "/"); {
+		case !ok:
+			p.record(w, r, id)
+		case sub == "left":
+			p.left(w, r, id)
+		default:
+			http.NotFound(w, r)
+		}
 	case slices.Contains(Kinds, rest):
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
@@ -305,9 +318,21 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
+	row, ok := p.row(w, r, id)
+	if !ok {
+		return
+	}
+	history := slices.Clone(row.History)
+	slices.Reverse(history) // the newest first
+	p.render(w, http.StatusOK, "record", map[string]any{"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Said": said(r), "Setup": p.Setup != nil})
+}
+
+// row finds record id, with where its task stands, or answers that there
+// is none.
+func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool) {
 	if !store.ValidID(id) {
 		http.NotFound(w, r)
-		return
+		return Row{}, false
 	}
 	recs, err := p.Records()
 	var rec *store.Record
@@ -319,10 +344,10 @@ func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
 	if rec == nil {
 		if err != nil {
 			http.Error(w, "the records can't be read", http.StatusInternalServerError)
-			return
+			return Row{}, false
 		}
 		http.NotFound(w, r)
-		return
+		return Row{}, false
 	}
 	snap, _ := p.Queue()
 	row := Row{Record: *rec, Key: p.Key, Now: p.now()}
@@ -335,9 +360,7 @@ func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
 	for _, e := range snap.Claimed {
 		row.Running = row.Running || e.TaskID == tid
 	}
-	history := slices.Clone(rec.History)
-	slices.Reverse(history) // the newest first
-	p.render(w, http.StatusOK, "record", map[string]any{"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Said": said(r), "Setup": p.Setup != nil})
+	return row, true
 }
 
 func (p *Page) render(w http.ResponseWriter, code int, name string, data map[string]any) {

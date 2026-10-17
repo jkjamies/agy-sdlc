@@ -26,7 +26,13 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
 - **`Outputs`**, the worker's state root, holding its results, patches and
   logs. It is only read, and nothing in it is trusted. `Dirs.Result(id)`
   reads one task's result, refusing one that names another task, so the
-  orchestrator can count what its run used.
+  orchestrator can count what its run used. `Dirs.Left(id)` reads what a
+  task's last run left, for the [page](/modules/page.md) and `show`. It
+  reads only regular files inside the task's own outputs, opened through
+  an `os.Root`, never a link, and the files the result names only by
+  their base names. It cuts each part to a size, a log and the patch at a
+  line's end, and withholds whole a part that looks like it holds a
+  credential.
 - **`Own`**, the publisher's state: its records, planned rounds, locks and
   scratch clones, and for each pull request (`prs/`) when it first saw the
   head, when it asked CodeRabbit to review that head, any handoff it

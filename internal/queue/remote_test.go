@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -210,7 +211,8 @@ func TestTheServerTakesOnlyWellFormedReports(t *testing.T) {
 		"a hidden name":      {claim, finishRequest{Done: ok, Files: []File{{Name: ".git", Data: []byte("x")}}}},
 		"a name in capitals": {claim, finishRequest{Done: ok, Files: []File{{Name: "RESULT.JSON", Data: make([]byte, maxResultFile+1)}}}},
 		"a big result":       {claim, finishRequest{Done: ok, Files: []File{{Name: "result.json", Data: make([]byte, maxResultFile+1)}}}},
-		"too many files":     {claim, finishRequest{Done: ok, Files: []File{result, result, result, result}}},
+		"too many files":     {claim, finishRequest{Done: ok, Files: slices.Repeat([]File{result}, maxFiles+1)}},
+		"a big check's log":  {claim, finishRequest{Done: ok, Files: []File{result, {Name: "logs/round-1-test.log", Data: make([]byte, maxTailFile+1)}}}},
 	} {
 		if code := post(c.claim, c.req); code == http.StatusOK {
 			t.Errorf("%s: accepted", name)
@@ -308,6 +310,76 @@ func TestTheWorkerSendsNoLinks(t *testing.T) {
 		if strings.HasPrefix(f.Name, "logs/") {
 			t.Fatalf("sent %s from a linked directory", f.Name)
 		}
+	}
+}
+
+func TestTheWorkerHandsOverTheEndOfTheCheckThatFailed(t *testing.T) {
+	// failing writes outputs whose last round's check named check failed,
+	// after one that passed, with log as its log, and with a patch and a
+	// review.
+	failing := func(check string, log []byte) string {
+		t.Helper()
+		out := workerOutputs(t, "KW-1")
+		res := task.Result{TaskID: "KW-1", Outcome: task.NeedsHuman, Patch: "change.patch", Rounds: []task.Round{
+			{N: 1, Checks: []task.CheckResult{{Name: "build", OK: false, Log: "logs/round-1-build.log"}}},
+			{N: 2, Checks: []task.CheckResult{{Name: "build", OK: true, Log: "logs/round-2-build.log"}, {Name: check, Log: "logs/round-2-" + check + ".log"}},
+				Review: &task.Review{Log: "review-1.ndjson"}},
+		}}
+		b, _ := json.Marshal(res)
+		for name, body := range map[string][]byte{"result.json": b, "logs/round-1-build.log": []byte("an earlier round"),
+			"logs/round-2-build.log": []byte("built"), "logs/round-2-" + check + ".log": log} {
+			if err := os.WriteFile(filepath.Join(out, filepath.FromSlash(name)), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	sent := func(out string) map[string][]byte {
+		t.Helper()
+		files, err := reportFiles(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string][]byte{}
+		for _, f := range files {
+			m[f.Name] = f.Data
+		}
+		return m
+	}
+	// Its end, at most maxTailFile, and no other check's log.
+	log := append(bytes.Repeat([]byte("x"), maxTailFile), "\nFAIL: the end"...)
+	got := sent(failing("test", log))
+	if tail := got["logs/round-2-test.log"]; len(tail) != maxTailFile || !bytes.HasSuffix(tail, []byte("FAIL: the end")) {
+		t.Fatalf("sent %d bytes of the failing check's log, ending %q", len(tail), tail[max(0, len(tail)-20):])
+	}
+	for _, name := range []string{"logs/round-1-build.log", "logs/round-2-build.log"} {
+		if _, ok := got[name]; ok {
+			t.Errorf("sent %s, which isn't the last round's failing check's", name)
+		}
+	}
+	if len(got) != maxFiles {
+		t.Errorf("sent %v; want the result, the patch, the review's log and the check's", slices.Collect(maps.Keys(got)))
+	}
+	// A check whose name a report can't carry sends no log, and the rest
+	// still goes.
+	if got := sent(failing("Unit_Tests", []byte("FAIL"))); len(got) != 3 {
+		t.Errorf("sent %v", slices.Collect(maps.Keys(got)))
+	}
+	// Nor a log that is a link.
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("SENTINEL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := failing("test", nil)
+	link := filepath.Join(out, "logs", "round-2-test.log")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sent(out)["logs/round-2-test.log"]; ok {
+		t.Error("sent a check's log through a link")
 	}
 }
 

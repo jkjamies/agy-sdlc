@@ -262,7 +262,9 @@ the `serve` flags you give it.
 **The page.** `agy-orchestrator page` opens it in your browser, while the
 orchestrator runs ([page](/modules/page.md)). It shows what needs you, what
 is working and queued, the open pull requests, what is done, and each
-record's history, and refreshes every 30 seconds. Its link carries a key
+record's history, and refreshes every 30 seconds. A record's **What its
+last run left** shows how its last run ended and why, its checks, with the
+end of a failing one's log, the review's findings and the patch. Its link carries a key
 made afresh each time the orchestrator starts, so an old tab needs `page`
 again after a restart. `page --print` prints the link instead; keep it to
 yourself, since it opens the page.
@@ -277,7 +279,7 @@ terminal-notifier, a click opens the pull request or the ticket
 | You see | What it means | What to do |
 |---|---|---|
 | "waits for your approval" | a plan waits in `approval`, quoted in a request on the ticket. Approval is on by default with `models` ([orchestrate](/workflows/orchestrate.md)) | approve: a new comment on the ticket saying `/approve` and nothing else, or **Approve** on the page. To change the plan, edit the ticket: it is planned and asked again |
-| "needs you", before a pull request | the record is `waiting`, with a note on the ticket saying why: runs failed 3 times, a budget ran out, or triage or planning kept failing | fix the cause, then **Retry** on the page, which starts it over |
+| "needs you", before a pull request | the record is `waiting`, with a note on the ticket saying why: runs failed 3 times, a budget ran out, or triage or planning kept failing | see why on the record's **What its last run left**, or with `show ID`: its checks, the end of a failing one's log, the review's findings and the patch. Fix the cause, then **Retry** on the page, which starts it over |
 | a declined ticket: a note on the ticket, and the record under Done on the page, with no notification | triage judged it not workable, and said why | edit the ticket and **Retry**, or leave it |
 | "needs you", on a pull request | handed off: labeled `needs-human`, assigned to you, with a comment that says why and lists the threads left to you ([resolve](/workflows/resolve.md)) | review it on GitHub. A new review of yours starts the fix rounds again and takes the label off. Or finish it yourself |
 | "needs you", with no CodeRabbit review | the change passed its checks, but no CodeRabbit review covers it: the repo turns CodeRabbit off, or the review failed, as with the CLI missing, signed out or rate-limited. It is a draft, handed to you, which stays one until you make it ready | review it yourself, and make it ready when it is. If the review failed, fix the CLI, which `doctor` checks, so later changes get it |
@@ -290,6 +292,9 @@ or a task running when you pause finishes. The page has both buttons.
 **At the command line:**
 - `agy-orchestrator list` prints every record: its ID, state, pull request,
   when it last changed, and why.
+- `agy-orchestrator show KW-12` prints what the record's last run left, as
+  its page does, with the patch last. It only reads, so it runs while the
+  orchestrator does.
 - `agy-orchestrator whoami` says whose the GitHub login is, renewing it first
   if it is due, and when the token renews and the login ends.
 - `agy-orchestrator approve --id KW-12` and `retry --id KW-12` do what the
@@ -344,7 +349,8 @@ A task's checkout is kept only with `--keep-checkout`, for debugging.
   failed by the queue itself, so a run that keeps dying stops there, and its
   record goes on as a failure would.
 - **A record is stuck in `waiting`:** nothing runs until you act on it, as
-  the table above says. `list` shows its reason.
+  the table above says. `list` shows its reason, and `show ID` what its
+  last run left.
 - **The page doesn't open:** `page` refuses while the orchestrator isn't
   running, and says so. Run `start`, or `serve` with `--page`.
 - **Nothing happens on a ticket:** it must be assigned to you and labeled
@@ -503,6 +509,7 @@ macOS user.
 | `serve [--every D] [--shared-user] [--page ADDR] [--work DIR] [--sandbox=false] [--keep-checkout] [--worker-socket PATH --group G]` | passes until stopped, every `D` or the config's `every` |
 | `tick` | one pass, with the orchestrator stopped |
 | `list` | the task table |
+| `show ID` | prints what a record's last run left, as its page's **What its last run left** does: how it ended and why, the agent's summary, its last round's checks with the end of a failing one's log, the review's findings, and the patch, with where the whole patch is ([page](/modules/page.md)) |
 | `approve --id ID` / `retry --id ID` | approves a record's plan, or starts a stopped record over, with the orchestrator stopped |
 | `version` | says which build this is: its release, commit and Go version |
 
