@@ -114,13 +114,26 @@ func TestValidateResolve(t *testing.T) {
 		t.PR = &pr
 		return t
 	}
+	// A round can be for failing checks alone, or with threads.
+	check := Check{ID: "C1", Name: "e2e", Summary: "1 failed"}
+	for name, good := range map[string]Task{
+		"checks alone":       with(func(p *PullRequest) { p.Threads, p.Checks = nil, []Check{check} }),
+		"threads and checks": with(func(p *PullRequest) { p.Checks = []Check{check} }),
+	} {
+		if err := good.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	bad := map[string]Task{
-		"short sha":        with(func(p *PullRequest) { p.HeadSHA = sha[:8] }),
-		"no round":         with(func(p *PullRequest) { p.Round = 0 }),
-		"no threads":       with(func(p *PullRequest) { p.Threads = nil }),
-		"duplicate thread": with(func(p *PullRequest) { p.Threads = append(p.Threads, thread) }),
-		"nothing asked":    with(func(p *PullRequest) { p.Threads[0].Asks = nil }),
-		"no comment":       with(func(p *PullRequest) { p.Threads[0].CommentID = 0 }),
+		"short sha":                  with(func(p *PullRequest) { p.HeadSHA = sha[:8] }),
+		"no round":                   with(func(p *PullRequest) { p.Round = 0 }),
+		"no threads or checks":       with(func(p *PullRequest) { p.Threads = nil }),
+		"a check with a thread's ID": with(func(p *PullRequest) { p.Checks = []Check{{ID: "T1", Name: "e2e"}} }),
+		"a check with no name":       with(func(p *PullRequest) { p.Checks = []Check{{ID: "C1", Name: " "}} }),
+		"two checks with one ID":     with(func(p *PullRequest) { p.Checks = []Check{check, check} }),
+		"duplicate thread":           with(func(p *PullRequest) { p.Threads = append(p.Threads, thread) }),
+		"nothing asked":              with(func(p *PullRequest) { p.Threads[0].Asks = nil }),
+		"no comment":                 with(func(p *PullRequest) { p.Threads[0].CommentID = 0 }),
 	}
 	for name, b := range bad {
 		if err := b.Validate(); err == nil {

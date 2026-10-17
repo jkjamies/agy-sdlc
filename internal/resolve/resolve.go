@@ -168,6 +168,12 @@ type Policy struct {
 	// which it goes ready with them still running, and says so.
 	IgnoreChecks []string
 	CheckGrace   time.Duration
+	// AnsweredChecks are the checks, by name, the agent answered on the head,
+	// as the publisher recorded them, and CheckMarker tags its answer to one
+	// on the head, which finds an answer whose record was lost. Neither is
+	// taken up again on that head.
+	AnsweredChecks []string
+	CheckMarker    func(name string) string
 	// HeadSeen is when the resolver first saw the pull request's head, and
 	// Grace how long a draft waits from then for the review bot's review of
 	// it, as of Now. Settle is how long a summary that names the head must
@@ -212,6 +218,7 @@ type Decision struct {
 	Round   int
 	Seq     int
 	Threads []Thread // the threads to fix, with Pending filled in
+	Checks  []Check  // the head's checks that failed, to fix or to judge
 	Reason  string
 }
 
@@ -261,7 +268,8 @@ func Decide(pr PR, p Policy) Decision {
 			threads = append(threads, t)
 		}
 	}
-	if len(threads) == 0 {
+	failing := failingChecks(pr, p)
+	if len(threads) == 0 && len(failing) == 0 {
 		if pr.IsDraft {
 			return promoteOrWait(pr, p)
 		}
@@ -272,8 +280,14 @@ func Decide(pr PR, p Policy) Decision {
 		return handOff(pr, p, ownerAt, threads,
 			fmt.Sprintf("%d fix rounds since %s's last review, and the cap is %d", rounds, p.Owner, p.MaxRounds))
 	}
-	return Decision{Act: true, Unlabel: labeled, Round: rounds + 1, Seq: total + 1, Threads: threads,
-		Reason: fmt.Sprintf("%d unanswered threads", len(threads))}
+	reason := fmt.Sprintf("%d unanswered threads", len(threads))
+	switch {
+	case len(threads) == 0:
+		reason = "failing checks: " + checkNames(failing)
+	case len(failing) > 0:
+		reason += ", and failing checks: " + checkNames(failing)
+	}
+	return Decision{Act: true, Unlabel: labeled, Round: rounds + 1, Seq: total + 1, Threads: threads, Checks: failing, Reason: reason}
 }
 
 // What the review bot last did with a pull request's head.

@@ -709,28 +709,46 @@ func readTreeFile(root, rel string) (b []byte, ok bool, err error) {
 // turned it down without saying why, or says it fixed it in a run that
 // changed nothing.
 func (r *runner) threadOutcomes() []task.ThreadOutcome {
-	answers := map[string]agy.ThreadReport{}
-	for _, a := range r.threads {
-		answers[a.ID] = a
-	}
-	changed := r.res.Patch != ""
 	out := make([]task.ThreadOutcome, 0, len(r.t.PR.Threads))
 	for _, th := range r.t.PR.Threads {
-		a, ok := answers[th.ID]
-		o := task.ThreadOutcome{ID: th.ID, CommentID: th.CommentID, Verdict: a.Verdict, Note: a.Note}
-		switch {
-		case !ok:
-			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent did not answer this thread"
-		case a.Verdict != task.VerdictFixed && a.Verdict != task.VerdictInvalid && a.Verdict != task.VerdictNeedsPerson:
-			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent's answer to this thread was not one it may give"
-		case a.Verdict == task.VerdictFixed && !changed:
-			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent said it fixed this thread, but the run changed nothing"
-		case a.Verdict != task.VerdictFixed && strings.TrimSpace(a.Note) == "":
-			o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent turned this thread down without saying why"
-		}
+		o := r.outcome(th.ID, "thread")
+		o.CommentID = th.CommentID
 		out = append(out, o)
 	}
 	return out
+}
+
+// checkOutcomes pairs each of a resolve task's failing checks with the
+// agent's latest answer to it, as threadOutcomes does threads.
+func (r *runner) checkOutcomes() []task.ThreadOutcome {
+	var out []task.ThreadOutcome
+	for _, c := range r.t.PR.Checks {
+		out = append(out, r.outcome(c.ID, "check"))
+	}
+	return out
+}
+
+// outcome is the agent's latest answer to the thread or check id, of kind.
+func (r *runner) outcome(id, kind string) task.ThreadOutcome {
+	var a agy.ThreadReport
+	ok := false
+	for _, answer := range r.threads {
+		if answer.ID == id {
+			a, ok = answer, true
+		}
+	}
+	o := task.ThreadOutcome{ID: id, Verdict: a.Verdict, Note: a.Note}
+	switch {
+	case !ok:
+		o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent did not answer this "+kind
+	case a.Verdict != task.VerdictFixed && a.Verdict != task.VerdictInvalid && a.Verdict != task.VerdictNeedsPerson:
+		o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent's answer to this "+kind+" was not one it may give"
+	case a.Verdict == task.VerdictFixed && r.res.Patch == "":
+		o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent said it fixed this "+kind+", but the run changed nothing"
+	case a.Verdict != task.VerdictFixed && strings.TrimSpace(a.Note) == "":
+		o.Verdict, o.Note = task.VerdictNeedsPerson, "the agent turned this "+kind+" down without saying why"
+	}
+	return o
 }
 
 // inspect lists what changed against base and which of it is protected, by
@@ -893,7 +911,7 @@ func (r *runner) finishWithPatch(ctx context.Context, end ending) task.Result {
 func (r *runner) finish(o task.Outcome, reason string) task.Result {
 	r.res.Outcome, r.res.Reason, r.res.FinishedAt = o, reason, r.d.Now()
 	if r.t.PR != nil {
-		r.res.Threads = r.threadOutcomes()
+		r.res.Threads, r.res.FailedChecks = r.threadOutcomes(), r.checkOutcomes()
 	}
 	b, err := json.MarshalIndent(r.res, "", "  ")
 	if err == nil {

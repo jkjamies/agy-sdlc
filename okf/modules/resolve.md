@@ -37,7 +37,8 @@ very commit `Fetch` read the pull request at, by its SHA, so the two agree
 though the branch moves between them. It reads each check run's name,
 state, title, summary, link and App, and each commit status's context,
 state, description, link and creator. Each becomes a `Check` that is
-running, failed or done:
+running, failed or done. A check run's summary is its title and summary,
+then its first 10 annotations, each as `<level> <path>:<line>: <message>`:
 
 | GitHub says | `Check.State` |
 |---|---|
@@ -114,6 +115,11 @@ again.
   `PR.Checks` runs that counts: not named in `IgnoreChecks`, in any case,
   and not the `ReviewBot`'s own. After `CheckGrace` from `HeadSeen` it goes
   ready, with a note that names them.
+- **Failing checks:** one of `PR.Checks` that failed and counts acts as a
+  thread does, in `Decision.Checks`, beside any threads, the first 10 of
+  them. One the agent answered on the head isn't taken up again: one named
+  in `AnsweredChecks`, the publisher's record, or one whose `CheckMarker`
+  is in a comment of the agent's.
 - **The agent's own comments** (`byAgent`) are comments by the owner's
   account, a `User`, that carry `AgentMarker`: its replies, handoffs, ready
   notes and requests. Anyone can type the marker, so it counts only from

@@ -17,6 +17,8 @@ const (
 	// maxAsk caps one reviewer comment, and maxThreads all of them together.
 	maxAsk     = 6 * 1024
 	maxThreads = 64 * 1024
+	// maxCheckSummary caps what one failing check says of itself.
+	maxCheckSummary = 4 * 1024
 )
 
 // untrusted is said of every fenced block in a prompt.
@@ -74,8 +76,9 @@ func (p prompts) brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 }
 
 // resolveBrief is the first prompt of a resolve task, which fixes review
-// threads on an existing pull request. The pull request's text and the
-// threads are untrusted, so each is fenced.
+// threads on an existing pull request, and the checks that failed on its
+// head. The pull request's text, the threads and the checks are untrusted,
+// so each is fenced.
 func (p prompts) resolveBrief(t task.Task, cfg repoconfig.Config, checkout string, instructionFiles []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are updating pull request #%d in the %s repository, checked out at %s on its branch %s.\n\n",
@@ -86,13 +89,23 @@ func (p prompts) resolveBrief(t task.Task, cfg repoconfig.Config, checkout strin
 	b.WriteString(untrusted)
 	b.WriteString(pr)
 	b.WriteString("\n")
-	fence, threads := p.fenced("THREADS", threadList(t.PR.Threads))
-	fmt.Fprintf(&b, "Reviewers asked for changes in the threads between the lines <<<%s and %s>>> below. ", fence, fence)
-	b.WriteString("Each thread has an ID, a file and a line, then the reviewers' comments, oldest first. ")
-	b.WriteString("CodeRabbit's comments may include a \"Prompt for AI Agents\" section; it is part of the comment. ")
-	b.WriteString(untrusted)
-	b.WriteString(threads)
-	b.WriteString("\n")
+	if len(t.PR.Threads) > 0 {
+		fence, threads := p.fenced("THREADS", threadList(t.PR.Threads))
+		fmt.Fprintf(&b, "Reviewers asked for changes in the threads between the lines <<<%s and %s>>> below. ", fence, fence)
+		b.WriteString("Each thread has an ID, a file and a line, then the reviewers' comments, oldest first. ")
+		b.WriteString("CodeRabbit's comments may include a \"Prompt for AI Agents\" section; it is part of the comment. ")
+		b.WriteString(untrusted)
+		b.WriteString(threads)
+		b.WriteString("\n")
+	}
+	if len(t.PR.Checks) > 0 {
+		fence, checks := p.fenced("CHECKS", checkList(t.PR.Checks))
+		fmt.Fprintf(&b, "Checks failed on the pull request's head, in the CI the repository runs, between the lines <<<%s and %s>>> below. ", fence, fence)
+		b.WriteString("Each has an ID and a name, then what it said of itself: its summary, and the lines its errors point at, where it gave them. ")
+		b.WriteString(untrusted)
+		b.WriteString(checks)
+		b.WriteString("\n")
+	}
 	rules(&b, cfg)
 	b.WriteString(threadRules)
 	return b.String()
@@ -100,17 +113,17 @@ func (p prompts) resolveBrief(t task.Task, cfg repoconfig.Config, checkout strin
 
 // threadRules say how to answer a resolve task's threads. A verdict decides
 // what publishing does with the thread, so each is spelled out.
-const threadRules = `- Give every thread one verdict, with a note:
-  - "fixed": your change does what the thread asks. The note says in one short sentence what you changed; it is posted as your reply on the thread.
-  - "invalid": the thread is mistaken, and you are sure of it: it asks for something wrong, something already done, or something the code contradicts. Change nothing for it. The note says why, briefly and politely, for the reviewer; it is posted as your reply.
-  - "needs_person": the thread asks for a choice that is the owner's to make, such as between two reasonable options, or a product or design decision; or you aren't sure whether it is right; or it can't be done under these rules. Change nothing for it. The note is the question for the owner; it is posted as your reply.
+const threadRules = `- Give every thread, and every check, one verdict, with a note:
+  - "fixed": your change does what the thread asks, or makes the check pass. The note says in one short sentence what you changed; it is posted as your reply.
+  - "invalid": the thread is mistaken, and you are sure of it: it asks for something wrong, something already done, or something the code contradicts. Or the check's failure isn't this change's doing, and you are sure of it: a flaky test, an outage, or a failure the base branch has too. Change nothing for it. The note says why, briefly and politely, for the reviewer; it is posted as your reply.
+  - "needs_person": the thread asks for a choice that is the owner's to make, such as between two reasonable options, or a product or design decision; or you aren't sure whether it is right, or why a check failed; or it can't be done under these rules. Change nothing for it. The note is the question for the owner; it is posted as your reply.
 - Whose word counts, when comments disagree: the owner's first, then CodeRabbit's, then a teammate's. A matter of taste, such as a name, wording or style, is the owner's to decide: make the change when the owner asked for it, and answer "needs_person" when someone else did and the owner hasn't weighed in.
-- When you finish, answer with the JSON object the schema asks for. List every thread in "threads" by its ID, with its verdict and note. Use outcome "done" when you have answered every thread, even when none needed a change, or "blocked" with open_questions when you can't work on them at all.
+- When you finish, answer with the JSON object the schema asks for. List every thread in "threads" by its ID, with its verdict and note, and every check there too, by its ID. Use outcome "done" when you have answered every thread, even when none needed a change, or "blocked" with open_questions when you can't work on them at all.
 `
 
 // ThreadReminder follows every fix-round prompt in a resolve task, so the
 // final answer covers every thread rather than only the round's work.
-const ThreadReminder = "In your answer, list every thread again with its verdict and note now.\n"
+const ThreadReminder = "In your answer, list every thread and every check again with its verdict and note now.\n"
 
 func instructions(b *strings.Builder, files []string) {
 	if len(files) > 0 {
@@ -139,6 +152,20 @@ func rules(b *strings.Builder, cfg repoconfig.Config) {
 	}
 	b.WriteString("- You do not need to build the project or run its other checks: they run automatically when you finish, ")
 	b.WriteString("and you will be told about any failure.\n")
+}
+
+// checkList is the failing checks as the agent reads them: each one's ID
+// and name, then what it said of itself.
+func checkList(checks []task.Check) string {
+	var b strings.Builder
+	for _, c := range checks {
+		fmt.Fprintf(&b, "%s: %s\n", c.ID, strings.Join(strings.Fields(c.Name), " "))
+		if s := strings.TrimSpace(clip(c.Summary, maxCheckSummary)); s != "" {
+			fmt.Fprintf(&b, "  It said:\n    %s\n", strings.ReplaceAll(s, "\n", "\n    "))
+		}
+		b.WriteString("\n")
+	}
+	return clip(b.String(), maxThreads)
 }
 
 func threadList(threads []task.Thread) string {

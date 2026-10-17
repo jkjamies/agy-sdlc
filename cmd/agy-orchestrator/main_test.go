@@ -362,6 +362,39 @@ func TestWebhooksStartAPassSooner(t *testing.T) {
 	}
 }
 
+func TestStoppingWebhooksGivesAnEventInFlightASecond(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	secret := writeFile(t, "github-webhook", key+"\n", 0o600)
+	// The pass it asks for holds the event, as no real one may.
+	inFlight, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	addr, stop, err := startIntake(&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, func() {
+		close(inFlight)
+		<-release
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"action":"labeled"}`
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte(body))
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/webhooks/github", strings.NewReader(body))
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-GitHub-Event", "issues")
+	req.Header.Set("X-GitHub-Delivery", "d-1")
+	go func() {
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-inFlight
+	began := time.Now()
+	stop()
+	if took := time.Since(began); took < 900*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("stopping took %s; an event in flight gets a second, and no more", took)
+	}
+}
+
 func TestAWebhookSecretMustBePrivate(t *testing.T) {
 	secret := writeFile(t, "github-webhook", strings.Repeat("k", 40), 0o644)
 	if _, _, err := startIntake(&webhooks{Listen: "127.0.0.1:0", GitHubSecretFile: secret}, func() {}); err == nil || !strings.Contains(err.Error(), "chmod 600") {

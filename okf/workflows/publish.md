@@ -91,7 +91,8 @@ rewritten the output after `run` ended.
      drafts can't be, the label alone says it waits for them.
 
    The orchestrator then notifies the owner ([orchestrate](/workflows/orchestrate.md)).
-8. **A resolve task: answers every thread, by the agent's verdict.** Each
+8. **A resolve task: answers every thread and failing check, by the agent's
+   verdict.** Each
    reply goes through the comment that started the thread, by the comment
    ID in the task, never the result's. It quotes the agent's words as code,
    with anything that looks like a credential withheld, and carries the
@@ -111,6 +112,15 @@ rewritten the output after `run` ended.
      threads answered as any other. The pull request is then recorded as
      holding it, before the push, and handed to the owner, a draft kept
      one, with the worker's reason.
+   - **Failing checks:** one comment answers the round's checks, by the
+     names in the task: each one's verdict, "fixed in <sha>", "not this
+     change's doing" or "left to the owner", and the agent's note, as code.
+     It carries a marker for each check and the head they failed on, and
+     the publisher records them answered in its own state, so the resolver
+     takes none up again on that head ([resolve](/workflows/resolve.md)).
+     One left to the owner, unanswered, or said fixed with nothing pushed
+     goes in the handoff, linked to the pull request's checks, never to the
+     CI's own link. The comment goes up once: a retry finds it recorded.
 
    Every thread then has the agent's answer as its last word, so it comes
    back only when someone replies to it. *Why:* left unanswered, a thread

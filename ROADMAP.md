@@ -55,14 +55,14 @@ updates this file.
 | Follow-ups to a missing review | An unreviewed draft's ticket is linked at once, an unreviewed result that names no patch is refused before anything is held, and `repo set` and `repo add` take `--coderabbit` | `9a2c252` |
 | Each ticket's model | The owner's pick for a ticket, then rules by triage's kind and risk, then the repo's model, then a default, chosen as each task is queued and set on the page or with the CLI from what `agy models` lists, with why on each run | `c0ca103` |
 | What a run left | A record's last run on the page and with `show`: how it ended and why, the agent's summary, its checks with the end of a failing one's log, the review's findings and the patch as a diff, all as text, cut to a size, with whatever looks like a credential withheld | `e848f5b` |
+| A draft waits for its checks | The head's check runs and commit statuses are read, and a draft waits for those still running, for an hour, but those the repo config ignores and CodeRabbit's own; without the App's permission to read them, it is decided as before | `28f89d9` |
 
 ## In review
 
-- **A draft waits for its checks,** the first part of the CI step: the
-  head's check runs and commit statuses are read, and a draft waits for
-  those still running, for an hour, but those the repo config ignores and
-  CodeRabbit's own. Without the App's permission to read them, it is
-  decided as before, and `doctor` says so: #46.
+- **CI failures start fix rounds,** the rest of the CI step: a failing
+  check of the head, of those that count, is answered as a thread is,
+  fixed or judged not this change's doing, once for that head, with its
+  name, summary and first annotations fenced as untrusted: #47.
 
 ## Next
 
@@ -71,13 +71,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **CI failures start fix rounds,** the rest of the owner's ask. A failing
-  check of the head, of those the repo config doesn't ignore, is answered
-  as a thread is: fixed, with the check's name and its output's summary
-  fenced as untrusted, or judged not this change's doing, once for that
-  head. *Why:* the worker's checks run on a Mac, and CI often on Linux, or
-  checks the Mac can't run. It waits on the App reading checks and commit
-  statuses.
 - **Pull requests that fall behind or conflict,** the owner's ask. Behind
   its base, where the repository requires branches to be current, the
   agent asks GitHub to update the branch: a merge, never a rewrite. In
