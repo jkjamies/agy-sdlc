@@ -72,9 +72,10 @@ is a package of its own because no package may import a command
   that fails before it writes a result sends nothing older with its report.
 - **Cancelled while it runs.** Every 5 seconds the worker asks its queue
   whether the owner cancelled the task, through the socket for a worker of
-  its own user. A cancelled run stops as stopping does, its agent and
-  checks with it, and is reported `cancelled`, with the outputs it left,
-  not as the failure stopping it looks like.
+  its own user, which marks its claim alive too
+  ([queue](/modules/queue.md)). A cancelled run stops as stopping does,
+  its agent and checks with it, and is reported `cancelled`, with the
+  outputs it left, not as the failure stopping it looks like.
 - **The report** carries the outcome and the reason, and through the socket
   the files publishing reads ([queue](/modules/queue.md)). `Reported` hears
   of each report the queue took: `agy-worker serve` prints it, and the

@@ -85,11 +85,31 @@ func (d Dir) paused() (time.Time, bool, error) {
 	return info.ModTime(), true, nil
 }
 
-// Entry is one item in the queue as Snapshot lists it, by its name alone:
-// no file is read, so none of what a worker wrote is taken in.
+// Entry is one item in the queue as Snapshot lists it, by its name and
+// times alone: no file is read, so none of what a worker wrote is taken in.
 type Entry struct {
 	TaskID string    // lowercased, as the item's name carries it
 	Since  time.Time // when it was queued, from its name
+	// Seen is when a claimed item's worker last asked after it, or claimed
+	// it: a worker running the task asks every few seconds whether it was
+	// cancelled, and Cancelled marks the claim then.
+	Seen time.Time
+}
+
+// ClaimLapse is how long a claim may go without its worker asking after it
+// before it counts as left behind by a worker that stopped, as one that
+// crashed leaves it until a worker starts and puts it back.
+const ClaimLapse = 2 * time.Minute
+
+// Running reports whether a worker is running one of the claimed tasks: one
+// whose worker asked after it within ClaimLapse of now.
+func (s Snapshot) Running(now time.Time) bool {
+	for _, e := range s.Claimed {
+		if now.Sub(e.Seen) < ClaimLapse {
+			return true
+		}
+	}
+	return false
 }
 
 // Snapshot is what the queue holds at one moment.
@@ -125,7 +145,17 @@ func (d Dir) Snapshot() (Snapshot, error) {
 			m := namePattern.FindStringSubmatch(n)
 			var nanos int64
 			fmt.Sscanf(n[:20], "%d", &nanos)
-			*part.dst = append(*part.dst, Entry{TaskID: m[1], Since: time.Unix(0, nanos)})
+			e := Entry{TaskID: m[1], Since: time.Unix(0, nanos)}
+			if part.name == "claimed" {
+				info, err := os.Stat(filepath.Join(dir, n))
+				if errors.Is(err, fs.ErrNotExist) {
+					continue // finished, or put back, since the listing
+				} else if err != nil {
+					return s, err
+				}
+				e.Seen = info.ModTime()
+			}
+			*part.dst = append(*part.dst, e)
 		}
 	}
 	return s, nil

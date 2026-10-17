@@ -81,6 +81,9 @@ type Passes struct {
 	Running bool          // a pass is running now
 	Errors  []string      // what the last finished pass couldn't do
 	Tasks   bool          // this process runs the tasks too, with --shared-user
+	// Untaken, when set, says tasks have waited a while with nothing taking
+	// them, and what to do about it.
+	Untaken string
 }
 
 // Action is something the owner asks of the page.
@@ -319,9 +322,15 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 	if len(done) > maxDone {
 		done = done[:maxDone]
 	}
+	// What serve last found untaken still is, unless a task was taken, the
+	// work paused or the queue emptied since it looked.
+	passes, untaken := p.Passes(), ""
+	if !snap.Paused && len(snap.Pending) > 0 && !snap.Running(p.now()) {
+		untaken = passes.Untaken
+	}
 	p.render(w, http.StatusOK, "status", map[string]any{
-		"Key": p.Key, "Now": p.now(), "Passes": p.Passes(), "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
-		"Needs": needs, "Working": working, "Open": open, "Done": done,
+		"Key": p.Key, "Now": p.now(), "Passes": passes, "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
+		"Untaken": untaken, "Needs": needs, "Working": working, "Open": open, "Done": done,
 	})
 }
 

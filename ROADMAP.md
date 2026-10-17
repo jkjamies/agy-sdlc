@@ -66,7 +66,10 @@ updates this file.
 
 ## In review
 
-Nothing at the moment.
+- **Saying when nothing takes the tasks,** the owner's ask: `start` and
+  `serve` without `--shared-user` warn that nothing there runs them, and
+  once tasks have waited 5 minutes with none running, the page says so,
+  with what to do, and the owner gets a notification: #55.
 
 ## Next
 

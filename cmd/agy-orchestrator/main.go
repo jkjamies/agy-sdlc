@@ -849,9 +849,12 @@ func serveCmd(args []string) (int, error) {
 		// from those the config names when each task starts.
 		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
+	} else if *workerSocket == "" {
+		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: %s\n", noTasksHere("serve"))
 	}
 	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
-	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}}
+	u := &untaken{fix: untakenFix(*shared, *workerSocket != "", againCmd(runtime.GOOS))}
+	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}, untaken: u}
 	signals, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
 	defer stop()
 	ctx, end := context.WithCancelCause(signals)
@@ -867,6 +870,7 @@ func serveCmd(args []string) (int, error) {
 		return 1, err
 	}
 	go serveRequests(ctx, requests, requestPoll, act(o, q, between, ctx.Done(), requestActWait))
+	go watchUntaken(ctx, q, u, c.notifier())
 	if *pageAddr != "" {
 		home, _ := os.UserHomeDir()
 		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), notifier: c.notifier()}

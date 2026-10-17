@@ -106,3 +106,67 @@ func TestASnapshotListsTheQueueByName(t *testing.T) {
 		t.Errorf("Snapshot() of a paused queue = %+v, %v", s, err)
 	}
 }
+
+func TestAClaimRunsWhileItsWorkerAsksAfterIt(t *testing.T) {
+	q := Dir{Root: t.TempDir()}
+	for _, id := range []string{"KW-1", "KW-2"} {
+		if err := q.Push(task.Task{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Tasks that waited longer than ClaimLapse: a claim of one is fresh all
+	// the same, since claiming writes the item anew.
+	waited := time.Now().Add(-2 * ClaimLapse)
+	pending, err := filepath.Glob(filepath.Join(q.Root, "pending", "*.json"))
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pending = %q, %v", pending, err)
+	}
+	for _, p := range pending {
+		if err := os.Chtimes(p, waited, waited); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, claim, ok, err := q.Claim()
+	if !ok || err != nil {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	running := func(now time.Time) bool {
+		t.Helper()
+		s, err := q.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Running(now)
+	}
+	if !running(time.Now()) {
+		t.Error("a claim just made doesn't run")
+	}
+	if running(time.Now().Add(ClaimLapse + time.Second)) {
+		t.Error("a claim nobody asked after for longer than ClaimLapse runs")
+	}
+	// A worker that crashed asks after its claim no more.
+	old := time.Now().Add(-2 * ClaimLapse)
+	if err := os.Chtimes(filepath.Join(q.Root, "claimed", claim), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if running(time.Now()) {
+		t.Error("a claim left behind runs")
+	}
+	// One running asks every few seconds whether it was cancelled.
+	if cancelled, err := q.Cancelled(claim); cancelled || err != nil {
+		t.Fatalf("Cancelled = %v, %v", cancelled, err)
+	}
+	if !running(time.Now()) {
+		t.Error("a claim its worker asked after doesn't run")
+	}
+	// Asking after a claim that finished marks nothing, and says so plainly.
+	if err := q.Finish(claim, Done{TaskID: "KW-1", Outcome: task.Failed, Reason: "r", Finished: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if cancelled, err := q.Cancelled(claim); cancelled || err != nil {
+		t.Errorf("Cancelled of a finished claim = %v, %v", cancelled, err)
+	}
+	if s, err := q.Snapshot(); err != nil || len(s.Claimed) != 0 || s.Running(time.Now()) {
+		t.Errorf("Snapshot() = %+v, %v; want nothing claimed", s, err)
+	}
+}

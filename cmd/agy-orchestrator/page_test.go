@@ -394,48 +394,69 @@ func TestApprovalIsOfThePlanThePageShowed(t *testing.T) {
 	}
 }
 
+// fakeLaunchd stands in for launchd and the browser while start runs, until
+// the test ends: the job starts as launchd would start it, with the page
+// coming up, and the page's link is kept, not opened.
+type fakeLaunchd struct {
+	calls   [][]string
+	opened  string
+	stopJob func()
+}
+
+func newFakeLaunchd(t *testing.T, e *env, o *orchestrator.Orchestrator, q queue.Dir) *fakeLaunchd {
+	t.Helper()
+	savedCtl, savedOpen, savedLock, savedPage := launchctl, openPage, lockWait, pageWait
+	f := &fakeLaunchd{}
+	t.Cleanup(func() {
+		if f.stopJob != nil {
+			f.stopJob()
+		}
+		launchctl, openPage, lockWait, pageWait = savedCtl, savedOpen, savedLock, savedPage
+	})
+	lockWait, pageWait = time.Second, 5*time.Second
+	launchctl = func(argv []string) ([]byte, error) {
+		f.calls = append(f.calls, argv)
+		if argv[1] == "bootstrap" {
+			var err error
+			f.stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1), nil, nil)
+			return nil, err
+		}
+		if argv[1] == "bootout" && f.stopJob == nil {
+			return []byte("Boot-out failed: 3: No such process"), errors.New("exit status 3")
+		}
+		return nil, nil
+	}
+	openPage = func(link string) error { f.opened = link; return nil }
+	return f
+}
+
+// startArgs are start's folders for e, and then args.
+func startArgs(e *env, args ...string) []string {
+	return append([]string{"--orchestrator", e.orchPath, "--app", e.appPath, "--config", e.configDir, "--state", e.stateRoot,
+		"--outputs", e.outputs, "--queue", e.queueDir}, args...)
+}
+
 func TestStartRunsServeUnderLaunchdAndOpensThePage(t *testing.T) {
 	e, o, q, _ := pageEnv(t)
 	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	savedCtl, savedOpen, savedLock, savedPage := launchctl, openPage, lockWait, pageWait
-	t.Cleanup(func() { launchctl, openPage, lockWait, pageWait = savedCtl, savedOpen, savedLock, savedPage })
-	lockWait, pageWait = time.Second, 5*time.Second
-	var calls [][]string
-	var stopJob func()
-	launchctl = func(argv []string) ([]byte, error) {
-		calls = append(calls, argv)
-		if argv[1] == "bootstrap" {
-			// The job, as launchd would start it: the page comes up.
-			var err error
-			stopJob, err = e.startPage("127.0.0.1:0", o, q, &passStatus{}, make(chan func() bool, 1), nil, nil)
-			return nil, err
-		}
-		if argv[1] == "bootout" && stopJob == nil {
-			return []byte("Boot-out failed: 3: No such process"), errors.New("exit status 3")
-		}
-		return nil, nil
-	}
-	var opened string
-	openPage = func(link string) error { opened = link; return nil }
+	f := newFakeLaunchd(t, e, o, q)
 	flags, _, so := serveFlags("start")
-	args := []string{"--orchestrator", e.orchPath, "--app", e.appPath, "--config", e.configDir, "--state", e.stateRoot,
-		"--outputs", e.outputs, "--queue", e.queueDir, "--shared-user", "--work", "relative/work", "--every", "5m"}
-	if err := flags.Parse(args); err != nil {
+	if err := flags.Parse(startArgs(e, "--shared-user", "--work", "relative/work", "--every", "5m")); err != nil {
 		t.Fatal(err)
 	}
-	code, err := start(e, flags, so, home, 501)
+	out, code, err := printed(t, func([]string) (int, error) { return start(e, flags, so, home, 501) })
 	if code != 0 || err != nil {
 		t.Fatalf("start = %d, %v", code, err)
 	}
-	if stopJob != nil {
-		defer stopJob()
+	if strings.Contains(out, "Warning:") {
+		t.Errorf("start with --shared-user warned:\n%s", out)
 	}
 	plist := launchd.Path(home, jobLabel)
-	if len(calls) != 2 || !slices.Equal(calls[0], launchd.Bootout(501, jobLabel)) || !slices.Equal(calls[1], launchd.Bootstrap(501, plist)) {
-		t.Fatalf("launchctl calls = %q; want the old job stopped, then the new one started", calls)
+	if len(f.calls) != 2 || !slices.Equal(f.calls[0], launchd.Bootout(501, jobLabel)) || !slices.Equal(f.calls[1], launchd.Bootstrap(501, plist)) {
+		t.Fatalf("launchctl calls = %q; want the old job stopped, then the new one started", f.calls)
 	}
 	b, err := os.ReadFile(plist)
 	if err != nil {
@@ -453,21 +474,43 @@ func TestStartRunsServeUnderLaunchdAndOpensThePage(t *testing.T) {
 	if info, _ := os.Stat(plist); info.Mode().Perm() != 0o600 {
 		t.Errorf("the job's file is mode %v", info.Mode().Perm())
 	}
-	if link, _ := readSecret(filepath.Join(e.stateRoot, pageURLFile)); opened == "" || opened != link {
-		t.Errorf("opened %q; want the page's link, %q", opened, link)
+	if link, _ := readSecret(filepath.Join(e.stateRoot, pageURLFile)); f.opened == "" || f.opened != link {
+		t.Errorf("opened %q; want the page's link, %q", f.opened, link)
 	}
 	// stop stops the job and keeps it from starting at login.
-	stopJob()
-	stopJob = nil
-	calls = nil
+	f.stopJob()
+	f.stopJob = nil
+	f.calls = nil
 	if code, err := stop(e, home, 501); code != 0 || err != nil {
 		t.Fatalf("stop = %d, %v", code, err)
 	}
-	if len(calls) != 1 || calls[0][1] != "bootout" {
-		t.Errorf("stop's launchctl calls = %q", calls)
+	if len(f.calls) != 1 || f.calls[0][1] != "bootout" {
+		t.Errorf("stop's launchctl calls = %q", f.calls)
 	}
 	if _, err := os.Stat(plist); !os.IsNotExist(err) {
 		t.Errorf("the job's file outlived stop: %v", err)
+	}
+}
+
+func TestStartWithoutSharedUserSaysNothingRunsTheTasks(t *testing.T) {
+	for _, extra := range [][]string{nil, {"--worker-socket", "/Users/Shared/agy-sdlc/worker.sock", "--group", "agy-sdlc"}} {
+		e, o, q, _ := pageEnv(t)
+		if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		newFakeLaunchd(t, e, o, q)
+		flags, _, so := serveFlags("start")
+		if err := flags.Parse(startArgs(e, extra...)); err != nil {
+			t.Fatal(err)
+		}
+		out, code, err := printed(t, func([]string) (int, error) { return start(e, flags, so, t.TempDir(), 501) })
+		if code != 0 || err != nil {
+			t.Fatalf("start %q = %d, %v", extra, code, err)
+		}
+		// A worker of another user takes the tasks through the socket.
+		if warned := strings.Contains(out, "Warning: "+noTasksHere("start")+"."); warned != (extra == nil) {
+			t.Errorf("start %q printed:\n%s", extra, out)
+		}
 	}
 }
 

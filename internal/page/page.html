@@ -58,6 +58,7 @@
 <p class="lede">Tickets assigned to you with the orchestrator's label become pull requests in your name. What needs you comes first.</p>
 {{with .Said}}<p class="banner">{{plain .}}</p>{{end}}
 {{if .Queue.Paused}}<p class="banner held">Paused since {{when .Queue.Since}}: no pass runs, and no task starts. A task already running finishes, and its report waits for Resume.</p>{{end}}
+{{with .Untaken}}<p class="problem">{{plain .}}</p>{{end}}
 {{range .Problems}}<p class="problem">{{plain .}}</p>{{end}}
 {{with .Passes.Errors}}<details class="errors"><summary class="problem">The last pass couldn't do {{len .}} thing{{if gt (len .) 1}}s{{end}}; {{if $.Queue.Paused}}passes wait for Resume{{else}}the next pass tries again{{end}}</summary><ul>{{range .}}<li>{{plain .}}</li>{{end}}</ul></details>{{end}}
 
