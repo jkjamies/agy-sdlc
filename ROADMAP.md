@@ -63,6 +63,10 @@ updates this file.
 
 ## In review
 
+- **A Stop button on the page,** on setup beside Restart: under launchd it
+  does what `stop` does, the job's file going first so it doesn't start at
+  login, and elsewhere it ends `serve` as Ctrl-C does, so the terminal is
+  needed only to start: #53.
 - **Pruning:** a finished record's files go `prune_days`, 14, after it
   finishes, once a day, the record kept; the worker clears crashed runs'
   checkouts as it starts: #52.
@@ -78,7 +82,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **A Stop button on the page,** so the terminal is needed only to start.
 - **The rest of easy setup:** `start` running the worker too where it is a
   user of its own, once that user exists.
 - **A menu-bar icon,** if the owner wants status at a glance: idle,
