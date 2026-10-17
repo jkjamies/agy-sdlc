@@ -28,6 +28,9 @@ and hands each action to `serve`.
 - **The queue:** the tasks running, waiting and finished, by name alone, so
   nothing a worker wrote is read ([queue](/modules/queue.md)).
 - **Done:** the last 20 records merged, closed or declined.
+- **Usage:** what the work used, the last 7 and 30 days by model and by
+  repo, and all time, as `agy-orchestrator usage` prints it
+  ([usage](/modules/usage.md)).
 - **How the passes stand:** when the last ran and for how long, whether one
   runs now, what the last couldn't do, and whether `serve` runs the tasks
   too.

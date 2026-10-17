@@ -48,6 +48,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/queue"
 	"github.com/jkjamies/agy-sdlc/internal/store"
 	"github.com/jkjamies/agy-sdlc/internal/task"
+	"github.com/jkjamies/agy-sdlc/internal/usage"
 
 	_ "embed"
 )
@@ -120,6 +121,7 @@ var (
 		"add":       func(a, b int) int { return a + b },
 		"thousands": thousands,
 		"diff":      diff,
+		"seconds":   func(s float64) string { return dur(time.Duration(s * float64(time.Second))) },
 	}).Parse(pageHTML))
 	// styleHash lets the page's own style in, and no other.
 	styleHash = func() string {
@@ -156,6 +158,8 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rest == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		p.status(w, r)
+	case rest == "usage" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		p.usage(w, r)
 	case strings.HasPrefix(rest, "record/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		switch id, sub, ok := strings.Cut(strings.TrimPrefix(rest, "record/"), "/"); {
 		case !ok:
@@ -365,6 +369,17 @@ func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool
 		row.Running = row.Running || e.TaskID == tid
 	}
 	return row, true
+}
+
+// usage shows what the work used: the last 7 and 30 days, by model and by
+// repo, and all time.
+func (p *Page) usage(w http.ResponseWriter, r *http.Request) {
+	recs, err := p.Records()
+	problem := ""
+	if err != nil {
+		problem = "Some records can't be read, so these sums leave them out: " + err.Error()
+	}
+	p.render(w, http.StatusOK, "usage", map[string]any{"Key": p.Key, "Now": p.now(), "Setup": p.Setup != nil, "S": usage.Of(recs, p.now()), "Problem": problem})
 }
 
 func (p *Page) render(w http.ResponseWriter, code int, name string, data map[string]any) {

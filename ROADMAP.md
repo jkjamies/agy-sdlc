@@ -64,6 +64,10 @@ updates this file.
   cancelling: `retry`, `approve` and `model pick` go to it as a request it
   takes up between passes, as it does the page's buttons, where they
   needed it stopped: #49.
+- **A usage summary,** on the page and with `usage`: runs, rounds, tokens,
+  reviews and the agent's, checks' and reviews' time, the last 7 and 30
+  days by model and by repo, and all time from a total each record keeps,
+  which only grows: #51.
 - **Cancelling a task,** on the page and with `agy-orchestrator cancel`: a
   queued task leaves the queue, and a running one stops, its agent and
   checks with it, reported cancelled; the record then waits for the owner,
@@ -80,12 +84,6 @@ earns its place by how often its trouble comes and what it costs when it
 does, and adds as little as it can. Two ideas were set aside, under Known
 gaps.
 
-- **A usage summary, on the page and with `usage`,** the owner's ask: runs,
-  rounds, tokens in, out, thinking and cache reads, CodeRabbit reviews, and
-  time, the agent's, the checks' and the reviews'. The last 7 and 30 days,
-  by model and by repo, come from the runs each record keeps. All time
-  comes from a running total each record keeps, which only grows and which
-  pruning never touches, counted from the day it ships.
 - **Pruning,** the owner's ask: the files of records merged, closed or
   declined more than 14 days ago, which the orchestrator config can
   change, and the checkouts crashed runs left. A crashed run's checkout is

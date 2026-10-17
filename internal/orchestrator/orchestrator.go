@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -387,6 +388,17 @@ func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
 // what a run can spend, as count cuts its total, and cache reads, which
 // come to many times the rest, to a hundred times that; the model's names
 // are cut to a line.
+// maxRunSeconds bounds each time a result claims for a run: a day.
+const maxRunSeconds = 24 * 60 * 60
+
+// seconds is a time a result claims, in seconds, within maxRunSeconds.
+func seconds(s float64) float64 {
+	if math.IsNaN(s) || s < 0 {
+		return 0
+	}
+	return min(s, maxRunSeconds)
+}
+
 func runOf(res task.Result, b task.Budget) store.Run {
 	spend := 2 * b.Tokens()
 	var u task.Usage
@@ -400,6 +412,18 @@ func runOf(res task.Result, b task.Budget) store.Run {
 	u.Input, u.Output, u.Thinking, u.CacheRead = min(u.Input, spend), min(u.Output, spend), min(u.Thinking, spend), min(u.CacheRead, 100*spend)
 	run := store.Run{TaskID: res.TaskID, FinishedAt: res.FinishedAt, Outcome: cut(string(res.Outcome), 40), Rounds: len(rounds),
 		Usage: u, Reviews: min(max(res.ReviewsUsed, 0), b.Reviews())}
+	// How long each part ran, by the result's word, each bounded so a
+	// result can't claim more than a day of it.
+	for _, r := range rounds {
+		run.AgentSeconds += seconds(r.AgentSeconds)
+		for _, c := range r.Checks {
+			run.CheckSeconds += seconds(c.Seconds)
+		}
+		if r.Review != nil {
+			run.ReviewSeconds += seconds(r.Review.Seconds)
+		}
+	}
+	run.AgentSeconds, run.CheckSeconds, run.ReviewSeconds = seconds(run.AgentSeconds), seconds(run.CheckSeconds), seconds(run.ReviewSeconds)
 	if m := res.Model; m != nil {
 		run.Model = task.Model{ID: cut(m.ID, 100), Label: cut(m.Label, 100), Effort: cut(m.Effort, 40)}
 	}

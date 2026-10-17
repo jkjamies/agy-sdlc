@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -163,5 +164,26 @@ func TestAPickNamesAModelForATicketWithRunsAhead(t *testing.T) {
 	e.want(t, store.Merged)
 	if _, err := e.o.Pick("KW-12", "argon"); err == nil {
 		t.Error("Pick() on a merged record = nil; it has no runs ahead")
+	}
+}
+
+func TestARunsTimesAreCountedEachWithinADay(t *testing.T) {
+	var b task.Budget // its methods give the defaults
+	res := task.Result{TaskID: "KW-1", Rounds: []task.Round{
+		{AgentSeconds: 60, Checks: []task.CheckResult{{Seconds: 20}, {Seconds: 10}}, Review: &task.Review{Seconds: 15}},
+		// A result's claims: one of nonsense, and one of more than a day.
+		{AgentSeconds: math.NaN(), Checks: []task.CheckResult{{Seconds: -5}}, Review: &task.Review{Seconds: 1e12}},
+	}}
+	run := runOf(res, b)
+	if run.AgentSeconds != 60 || run.CheckSeconds != 30 || run.ReviewSeconds != maxRunSeconds {
+		t.Fatalf("runOf() = agent %v, checks %v, reviews %v", run.AgentSeconds, run.CheckSeconds, run.ReviewSeconds)
+	}
+	// A record's total grows with each run counted, past the runs it keeps.
+	var rec store.Record
+	for range store.MaxRuns + 1 {
+		rec.AddRun(run)
+	}
+	if rec.Total.Runs != store.MaxRuns+1 || rec.Total.AgentSeconds != 60*float64(store.MaxRuns+1) || len(rec.Runs) != store.MaxRuns {
+		t.Fatalf("total = %+v, %d runs kept", rec.Total, len(rec.Runs))
 	}
 }
