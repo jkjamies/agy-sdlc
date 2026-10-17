@@ -141,14 +141,26 @@ type Orchestrator struct {
 	// the task is queued, so a change holds from the next one. Nil chooses
 	// by the repo config's model, then task.DefaultModel.
 	AgentModel func() (AgentModel, error)
+	// Prune clears the files a finished record's tasks left, keeping the
+	// record, for records finished PruneAfter ago, once a day. Nil, or
+	// PruneAfter 0, never clears any.
+	Prune      func(store.Record) error
+	PruneAfter time.Duration
 
 	// modelDown is set when a model call fails during a pass; the records
 	// still waiting for one wait for the next pass.
 	modelDown bool
+	// pruned is when the passes last pruned.
+	pruned time.Time
 }
 
+// idle reports whether a pass has nothing to do for rec: it finished, and
+// has no message saved with it left to send, such as the note saying why
+// it was declined.
+func idle(rec store.Record) bool { return rec.State.Final() && rec.Note == "" && rec.HandOff == "" }
+
 // Tick runs one pass: new tickets in, worker results in, then one step for
-// every record that isn't finished. A failure on one record doesn't stop
+// every record that isn't idle. A failure on one record doesn't stop
 // the others; every failure is returned together.
 func (o *Orchestrator) Tick(ctx context.Context) error {
 	var errs []error
@@ -172,15 +184,15 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	o.modelDown = false
 	sort.SliceStable(recs, func(i, j int) bool { return !o.usesModel(recs[i]) && o.usesModel(recs[j]) })
 	for i := range recs {
-		// A finished record still sends a message saved with it, such as
-		// the note saying why it was declined.
-		idle := recs[i].State.Final() && recs[i].Note == "" && recs[i].HandOff == ""
-		if idle || ctx.Err() != nil {
+		if idle(recs[i]) || ctx.Err() != nil {
 			continue
 		}
 		if err := o.advance(ctx, &recs[i], sources); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", recs[i].ID, err))
 		}
+	}
+	if err := o.prune(recs); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

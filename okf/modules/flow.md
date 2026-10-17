@@ -32,7 +32,13 @@ commands and the [orchestrator](/workflows/orchestrate.md) run the same code.
   an `os.Root`, never a link, and the files the result names only by
   their base names. It cuts each part to a size, a log and the patch at a
   line's end, and withholds whole a part that looks like it holds a
-  credential.
+  credential. `Dirs.Prune(rec)` clears what a finished record's tasks
+  left, for the orchestrator's pruning ([orchestrate](/workflows/orchestrate.md)):
+  each task's state and outputs, the publisher's records and planned
+  rounds, and the pull request's resolver record. It finds the tasks by the
+  record, its kept runs, and the names its pull request's rounds leave,
+  touches only names a task ID can have, under roots that must be
+  absolute, and removes a link rather than follow it.
 - **`Own`**, the publisher's state: its records, planned rounds, locks and
   scratch clones, and for each pull request (`prs/`) when it first saw the
   head, when it asked CodeRabbit to review that head, any handoff it

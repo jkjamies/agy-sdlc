@@ -81,8 +81,12 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Label != "AGY" || c.Every != "2m" || c.MaxAttempts != 3 {
+	if c.Label != "AGY" || c.Every != "2m" || c.MaxAttempts != 3 || c.PruneDays == nil || *c.PruneDays != 14 {
 		t.Fatalf("defaults not applied: %+v", c)
+	}
+	// 0 prunes never, which a config can say.
+	if c, err := loadConfig(writeFile(t, "o.json", `{"prune_days":0}`, 0o600)); err != nil || *c.PruneDays != 0 {
+		t.Fatalf("prune_days 0 = %+v, %v", c, err)
 	}
 	if c, _ := loadConfig(writeFile(t, "o.json", `{"github":[{"repo":"x"}],"label":"   "}`, 0o600)); c.Label != "AGY" {
 		t.Fatalf("a blank label must default, got %q", c.Label)
@@ -92,20 +96,22 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("a config with no sources = %+v, %v", c, err)
 	}
 	for name, body := range map[string]string{
-		"incomplete jira":         `{"jira":{"base_url":"https://x.atlassian.net"}}`,
-		"bad interval":            `{"github":[{"repo":"x"}],"every":"soon"}`,
-		"not json":                `{`,
-		"unknown key":             `{"github":[{"repo":"x"}],"approval":{"skips":[]}}`,
-		"skip typo":               `{"github":[{"repo":"x"}],"approval":{"skip":["doc:low"]}}`,
-		"skip no risk":            `{"github":[{"repo":"x"}],"approval":{"skip":["docs"]}}`,
-		"two values":              `{"github":[{"repo":"x"}]} {}`,
-		"webhooks, no address":    `{"github":[{"repo":"x"}],"webhooks":{"github_secret_file":"s"}}`,
-		"webhooks, a bad address": `{"github":[{"repo":"x"}],"webhooks":{"listen":"8080","github_secret_file":"s"}}`,
-		"webhooks, no secret":     `{"github":[{"repo":"x"}],"webhooks":{"listen":":8080"}}`,
-		"webhooks, no port":       `{"github":[{"repo":"x"}],"webhooks":{"listen":":","github_secret_file":"s"}}`,
-		"webhooks, an empty port": `{"github":[{"repo":"x"}],"webhooks":{"listen":"0.0.0.0:","github_secret_file":"s"}}`,
-		"webhooks, port 0":        `{"github":[{"repo":"x"}],"webhooks":{"listen":"localhost:0","github_secret_file":"s"}}`,
-		"jira, a bad cloud ID":    `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":{"repos":["x"]}},"cloud_id":"../../x"}}`,
+		"incomplete jira":          `{"jira":{"base_url":"https://x.atlassian.net"}}`,
+		"bad interval":             `{"github":[{"repo":"x"}],"every":"soon"}`,
+		"not json":                 `{`,
+		"unknown key":              `{"github":[{"repo":"x"}],"approval":{"skips":[]}}`,
+		"skip typo":                `{"github":[{"repo":"x"}],"approval":{"skip":["doc:low"]}}`,
+		"skip no risk":             `{"github":[{"repo":"x"}],"approval":{"skip":["docs"]}}`,
+		"two values":               `{"github":[{"repo":"x"}]} {}`,
+		"webhooks, no address":     `{"github":[{"repo":"x"}],"webhooks":{"github_secret_file":"s"}}`,
+		"webhooks, a bad address":  `{"github":[{"repo":"x"}],"webhooks":{"listen":"8080","github_secret_file":"s"}}`,
+		"webhooks, no secret":      `{"github":[{"repo":"x"}],"webhooks":{"listen":":8080"}}`,
+		"webhooks, no port":        `{"github":[{"repo":"x"}],"webhooks":{"listen":":","github_secret_file":"s"}}`,
+		"webhooks, an empty port":  `{"github":[{"repo":"x"}],"webhooks":{"listen":"0.0.0.0:","github_secret_file":"s"}}`,
+		"webhooks, port 0":         `{"github":[{"repo":"x"}],"webhooks":{"listen":"localhost:0","github_secret_file":"s"}}`,
+		"jira, a bad cloud ID":     `{"jira":{"base_url":"https://x.atlassian.net","email":"e","token_file":"t","projects":{"KW":{"repos":["x"]}},"cloud_id":"../../x"}}`,
+		"prune days below 0":       `{"prune_days":-1}`,
+		"prune days past 10 years": `{"prune_days":3651}`,
 	} {
 		if _, err := loadConfig(writeFile(t, "o.json", body, 0o600)); err == nil {
 			t.Errorf("%s: accepted", name)

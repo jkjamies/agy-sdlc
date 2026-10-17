@@ -75,6 +75,20 @@ func TestARecordShowsWhatItsLastRunLeft(t *testing.T) {
 	}
 }
 
+func TestAPrunedRecordSaysItsFilesWereCleared(t *testing.T) {
+	f := newFixture()
+	rec := record("KW-1", store.Merged, "Add a sitemap", "the pull request merged")
+	rec.Runs, rec.Pruned = []store.Run{{TaskID: "KW-1", FinishedAt: now.Add(-20 * 24 * time.Hour)}}, true
+	f.recs = []store.Record{rec}
+	f.page.Left = func(string) (RunLeft, error) {
+		t.Error("Left() asked of a pruned record")
+		return RunLeft{}, nil
+	}
+	if body := f.get(t, "/"+testKey+"/record/KW-1/left").Body.String(); !strings.Contains(body, "Its files were cleared some days after it finished") {
+		t.Fatalf("a pruned record's left:\n%s", body)
+	}
+}
+
 func TestARecordWithNoRunHasNothingLeftToShow(t *testing.T) {
 	f := newFixture()
 	f.recs = []store.Record{record("KW-1", store.Waiting, "Add a sitemap", "waits for a plan")}

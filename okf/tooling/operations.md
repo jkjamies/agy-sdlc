@@ -319,9 +319,9 @@ or a task running when you pause finishes. The page has both buttons.
 | `~/.agy-sdlc/secrets/` | your GitHub login, `github-user.json`, the Jira token, and any webhook secrets, each mode 600 | no; `logout` forgets the login |
 | `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, locks, the page's link while it runs, and in `requests/` what the CLI asks of it while it runs, each request gone once answered | no |
 | `~/.agy-sdlc/queue/` | the tasks waiting, claimed and done, and `paused` while the work is paused ([queue](/modules/queue.md)) | no |
-| `~/.agy-sdlc/state/` | the worker's state: each run's outputs in `<task>/out/`, its result, patch and logs; agy's report schemas; locks | no; publishing reads the outputs |
+| `~/.agy-sdlc/state/` | the worker's state: each run's outputs in `<task>/out/`, its result, patch and logs; agy's report schemas; locks | no; publishing reads the outputs, and a pass clears a record's `prune_days`, 14, after it finishes ([orchestrate](/workflows/orchestrate.md)) |
 | `~/.agy-sdlc/state/copies/` | a copy of each repo kept between runs, so a run fetches only what changed ([gitx](/modules/gitx.md)) | yes, while no task runs: the next run clones afresh |
-| `~/.agy-sdlc/work/` | each run's checkout, the one place agy may write, removed once its result is written | leftovers, yes, while no task runs |
+| `~/.agy-sdlc/work/` | each run's checkout, the one place agy may write, removed once its result is written | leftovers, yes, while no task runs; the worker clears a crashed run's as it starts |
 | `~/.agy-sdlc/logs/orchestrator.log` | the launchd job's output | it grows until trimmed |
 | `~/Library/LaunchAgents/agy-sdlc.orchestrator.plist` | the job `start` writes, mode 600 ([launchd](/modules/launchd.md)) | `stop` removes it |
 | `~/.gemini/antigravity-cli/settings.json` | agy's own settings, where its permissions are | no |

@@ -2,6 +2,18 @@
 
 ## 2026-10-16
 
+* **Update**: pruning, the owner's ask ([orchestrate](/workflows/orchestrate.md)).
+  - Once a day, a pass clears the files of records that finished, merged,
+    closed or declined, `prune_days` ago, 14 by default and 0 for never,
+    and have no note or handoff left to send:
+    each of their tasks' state and outputs, the publisher's records and
+    planned rounds, and the pull request's resolver record
+    ([flow](/modules/flow.md)). The record stays, marked pruned, with its
+    history and its usage total ([store](/modules/store.md)).
+  - The worker clears the checkouts crashed runs left as it starts, only
+    a folder named as a task whose state it keeps ([worker](/modules/worker.md)).
+  - A pruned record's **What its last run left** says its files were
+    cleared ([page](/modules/page.md)).
 * **Update**: a usage summary, on the page's **Usage** and with
   `agy-orchestrator usage`, the owner's ask ([usage](/modules/usage.md)).
   - Runs, rounds, tokens in, out, thinking and cache reads, CodeRabbit

@@ -1,6 +1,6 @@
 {
   "darwin": {
-    "total": 85,
+    "total": 85.1,
     "packages": {
       "cmd/agy-orchestrator": 83,
       "cmd/agy-worker": 53.9,
@@ -9,7 +9,7 @@
       "internal/buildinfo": 100,
       "internal/coderabbit": 95.8,
       "internal/doctor": 94.2,
-      "internal/flow": 85.1,
+      "internal/flow": 85.5,
       "internal/ghname": 100,
       "internal/githubapp": 82,
       "internal/githubauth": 71,
@@ -19,8 +19,8 @@
       "internal/lock": 81.2,
       "internal/models": 83.1,
       "internal/notify": 72.7,
-      "internal/orchestrator": 91.7,
-      "internal/page": 93.3,
+      "internal/orchestrator": 91.9,
+      "internal/page": 93.5,
       "internal/proc": 100,
       "internal/publish": 82.7,
       "internal/queue": 83.1,
@@ -34,7 +34,7 @@
       "internal/tickets": 91.6,
       "internal/triage": 87.6,
       "internal/usage": 97.8,
-      "internal/worker": 77.4,
+      "internal/worker": 78.8,
       "tools/covercheck": 85.8
     }
   },
