@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,24 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("GitHub API %d: %s", e.Status, e.Body) }
+
+// GraphQLError is an error GraphQL reported in its answer's body, with its
+// type where GitHub gives one, such as FORBIDDEN.
+type GraphQLError struct {
+	Type    string
+	Message string
+}
+
+func (e *GraphQLError) Error() string { return "GraphQL: " + e.Message }
+
+// Forbidden reports whether err is GitHub refusing what the token may not
+// do, such as reading what the App has no permission for: a 403, or
+// GraphQL's FORBIDDEN.
+func Forbidden(err error) bool {
+	var rest *Error
+	var gql *GraphQLError
+	return (errors.As(err, &rest) && rest.Status == http.StatusForbidden) || (errors.As(err, &gql) && gql.Type == "FORBIDDEN")
+}
 
 // Do sends a JSON request and decodes a JSON response into out, if non-nil.
 func (c Client) Do(ctx context.Context, method, path string, body, out any) error {
@@ -82,6 +101,7 @@ func (c Client) GraphQL(ctx context.Context, query string, vars map[string]any, 
 	var resp struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
+			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
@@ -89,7 +109,7 @@ func (c Client) GraphQL(ctx context.Context, query string, vars map[string]any, 
 		return err
 	}
 	if len(resp.Errors) > 0 {
-		return fmt.Errorf("GraphQL: %s", resp.Errors[0].Message)
+		return &GraphQLError{Type: resp.Errors[0].Type, Message: resp.Errors[0].Message}
 	}
 	return json.Unmarshal(resp.Data, out)
 }

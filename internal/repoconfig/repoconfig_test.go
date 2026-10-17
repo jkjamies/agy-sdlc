@@ -161,6 +161,21 @@ func TestReviewersAreLoginsOrTeamsAndNeverTheOwner(t *testing.T) {
 	}
 }
 
+func TestChecksToIgnoreAreNamesOfALine(t *testing.T) {
+	base := Config{CloneURL: "git@github.com:o/r.git", BaseBranch: "main", Checks: []Check{{Name: "t", Command: Command{"true"}}},
+		BlockingSeverities: []string{"major"}, IgnoreChecks: []string{"e2e (ubuntu-latest)", "Vercel – Preview", "codecov/patch"}}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+	for _, bad := range []string{"", "  ", "two\nlines", "a\x1b[2Jcheck", strings.Repeat("é", maxCheckName+1)} {
+		c := base
+		c.IgnoreChecks = []string{bad}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ignore_checks") {
+			t.Errorf("Validate() with ignore_checks %q = %v", bad, err)
+		}
+	}
+}
+
 func TestEachProtectedPathIsListedOnce(t *testing.T) {
 	// A repo may list a path the framework always protects, or one of its
 	// instruction files.

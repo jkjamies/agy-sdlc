@@ -46,6 +46,11 @@ type fakeGitHub struct {
 	forget bool
 	// pull is #7 as the REST API answers for it.
 	pull map[string]any
+	// checks are the head's check runs and statuses, as the resolver's
+	// query of them reads them: none, by default. checksRefused answers that
+	// query as GitHub does an App without the permissions for it.
+	checks        []any
+	checksRefused bool
 }
 
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +62,8 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			call += " ready"
 		case strings.Contains(q, "reviewThreads"):
 			call += " read"
+		case strings.Contains(q, "statusCheckRollup"):
+			call += " checks"
 		default:
 			call += " draft?"
 		}
@@ -113,6 +120,14 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{"id": 1})
 	case strings.HasSuffix(call, " read"):
 		reply(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": f.pr}}})
+	case strings.HasSuffix(call, " checks") && f.checksRefused:
+		w.Write([]byte(`{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`))
+	case strings.HasSuffix(call, " checks"):
+		var rollup any
+		if f.checks != nil {
+			rollup = map[string]any{"contexts": map[string]any{"totalCount": len(f.checks), "nodes": f.checks}}
+		}
+		reply(map[string]any{"data": map[string]any{"repository": map[string]any{"object": map[string]any{"statusCheckRollup": rollup}}}})
 	case strings.HasSuffix(call, " draft?"):
 		readied := []any{}
 		if f.readied {
@@ -475,6 +490,64 @@ func TestADraftCodeRabbitReviewedGoesReady(t *testing.T) {
 	}
 	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.ReadyMarker(sha)) || !strings.Contains(notes[0], "reviewed 0123456") {
 		t.Fatalf("notes = %q", notes)
+	}
+}
+
+// checkRun is a check run of the head, as the resolver's query reads one.
+func checkRun(name, status, conclusion, by string) map[string]any {
+	return map[string]any{"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
+		"detailsUrl": "https://github.com/o/r/actions/runs/1", "checkSuite": map[string]any{"app": map[string]any{"slug": by}}}
+}
+
+func TestADraftWaitsForItsChecksToFinish(t *testing.T) {
+	running := checkRun("e2e", "IN_PROGRESS", "", "github-actions")
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), checks: []any{checkRun("test", "COMPLETED", "SUCCESS", "github-actions"), running}}
+	ac, cfg, dirs := appOn(t, f)
+	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
+	if err != nil || p.Promoted || !strings.Contains(p.Reason, "waiting for its checks on 0123456 to finish: e2e") || len(f.writes()) != 0 {
+		t.Fatalf("PlanRound() = %+v, %v, writes %v; CodeRabbit is done, and e2e still runs", p, err, f.writes())
+	}
+	// A check the repo config ignores holds nothing back, nor does
+	// CodeRabbit's own, whose review the draft waits for in its own way.
+	f.checks = []any{running, map[string]any{"__typename": "StatusContext", "context": "CodeRabbit", "state": "PENDING",
+		"creator": map[string]any{"login": "coderabbitai"}}}
+	cfg.IgnoreChecks = []string{"E2E"}
+	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || !p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v; an ignored check and CodeRabbit's own hold nothing back", p, err)
+	}
+}
+
+func TestADraftGoesReadyWithItsChecksStillRunningAfterItsWait(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), checks: []any{checkRun("e2e", "QUEUED", "", "github-actions")}}
+	plan, dirs := planOn(t, f)
+	if err := os.MkdirAll(filepath.Dir(dirs.pr("kw", 7)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(dirs.pr("kw", 7), prRecord{HeadSHA: sha, At: time.Now().Add(-checkGrace - time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := plan()
+	if err != nil || !p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v; the wait counts from when the head was first seen", p, err)
+	}
+	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(notes[0], "Checks still running after 60 minutes: e2e.") {
+		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestADraftWhoseChecksCantBeReadIsDecidedWithoutThem(t *testing.T) {
+	// The App lacks the permissions for them, as one made before they were
+	// read does.
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), checks: []any{checkRun("e2e", "IN_PROGRESS", "", "github-actions")}, checksRefused: true}
+	plan, _ := planOn(t, f)
+	if p, err := plan(); err != nil || !p.Promoted {
+		t.Fatalf("PlanRound() = %+v, %v", p, err)
+	}
+	// Any other failure to read them fails the pass, which tries again.
+	f = &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), failOn: " checks"}
+	plan, _ = planOn(t, f)
+	if p, err := plan(); err == nil || p.Promoted || len(f.writes()) != 0 {
+		t.Fatalf("PlanRound() = %+v, %v, writes %v", p, err, f.writes())
 	}
 }
 

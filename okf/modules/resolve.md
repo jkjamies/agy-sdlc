@@ -31,6 +31,26 @@ except when the publisher first saw its head, which comes in the `Policy`.
 | review threads | first 100, with `totalCount` | the work. More than 100 marks the pull request truncated |
 | comments per thread | the first, and the last 30 | who started it, and who has the last word |
 
+`FetchChecks(ctx, api, owner, repo, number, head)` reads the head's checks
+in a query of its own: the first 100 of its `statusCheckRollup`, of the
+very commit `Fetch` read the pull request at, by its SHA, so the two agree
+though the branch moves between them. It reads each check run's name,
+state, title, summary, link and App, and each commit status's context,
+state, description, link and creator. Each becomes a `Check` that is
+running, failed or done:
+
+| GitHub says | `Check.State` |
+|---|---|
+| a check run not yet completed; a status pending, or expected and not yet reported | running |
+| a check run that failed, timed out, failed to start or wants an action; a status that failed or errored | failed |
+| anything else: passed, neutral, skipped or cancelled | done |
+
+It is apart from `Fetch` since it takes permissions an App made before it
+lacks, which GitHub refuses with `FORBIDDEN`. A head with more than 100
+checks gives `ErrChecksUnread`. Either way, the publisher decides as if
+there were none. A head that isn't there is an error, and the pass reads
+it again.
+
 ## Decide
 
 `Decide(pr, policy)` returns a `Decision`:
@@ -90,6 +110,10 @@ again.
   summary is never read for one.
 - **How long:** `HeadSeen`, `Grace` and `Now`. A zero `HeadSeen`, or one
   after `Now`, waits.
+- **Its checks:** a draft that would go ready waits while any of
+  `PR.Checks` runs that counts: not named in `IgnoreChecks`, in any case,
+  and not the `ReviewBot`'s own. After `CheckGrace` from `HeadSeen` it goes
+  ready, with a note that names them.
 - **The agent's own comments** (`byAgent`) are comments by the owner's
   account, a `User`, that carry `AgentMarker`: its replies, handoffs, ready
   notes and requests. Anyone can type the marker, so it counts only from

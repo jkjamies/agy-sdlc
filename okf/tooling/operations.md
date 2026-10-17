@@ -140,6 +140,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 |---|---|---|
 | the App's client ID, owner or commit author | `app set --client-id ID --owner LOGIN --commit-author bot\|owner` | GitHub, **The App's settings** |
 | a repo's base branch, clone URL, setup, checks, reviewers, sandbox or model | `repo set NAME --base main --check "test=npm test"` | Repos, **Edit its config** |
+| which of a repo's pull requests' checks a draft doesn't wait for, such as a flaky one | `repo set NAME --ignore-check "e2e"`, or `--no-ignore-checks` | Repos, **Edit its config** |
 | a new repo | `repo add OWNER/REPO` | **The repositories the App is installed on**, **Add it** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` or `repo add` | Repos, **Turn CodeRabbit off** |
@@ -283,7 +284,7 @@ terminal-notifier, a click opens the pull request or the ticket
 | a declined ticket: a note on the ticket, and the record under Done on the page, with no notification | triage judged it not workable, and said why | edit the ticket and **Retry**, or leave it |
 | "needs you", on a pull request | handed off: labeled `needs-human`, assigned to you, with a comment that says why and lists the threads left to you ([resolve](/workflows/resolve.md)) | review it on GitHub. A new review of yours starts the fix rounds again and takes the label off. Or finish it yourself |
 | "needs you", with no CodeRabbit review | the change passed its checks, but no CodeRabbit review covers it: the repo turns CodeRabbit off, or the review failed, as with the CLI missing, signed out or rate-limited. It is a draft, handed to you, which stays one until you make it ready | review it yourself, and make it ready when it is. If the review failed, fix the CLI, which `doctor` checks, so later changes get it |
-| "is ready for review" | CodeRabbit has had its say on the draft, which went ready, and the repo's reviewers were asked | review and merge it yourself: the agent never merges |
+| "is ready for review" | CodeRabbit has had its say on the draft, its checks have finished, or run for an hour, and it went ready, and the repo's reviewers were asked | review and merge it yourself: the agent never merges |
 
 **Holding the work.** `agy-orchestrator pause` stops every pass and every
 task from starting, until `agy-orchestrator resume`, across restarts. A pass
@@ -488,7 +489,7 @@ macOS user.
 |---|---|
 | `init [--client-id ID --owner LOGIN] [--work DIR]` | makes the folders and the first configs, keeping what is there, and prints agy's rules |
 | `repo add OWNER/REPO [--name NAME] [--preset auto\|node\|go\|gradle\|swift\|none] [--check NAME=COMMAND]... [--issues] [--coderabbit=BOOL]` | writes a repo config for a repository the App is installed on, from what GitHub says of it |
-| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=BOOL] [--coderabbit=BOOL] [--model M]` | changes a repo config's settings; each list given takes the place of the one there |
+| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=BOOL] [--coderabbit=BOOL] [--model M]` | changes a repo config's settings; each list given takes the place of the one there |
 | `repo issues NAME on\|off` | takes a repo config's GitHub issues as tickets, or stops, keeping it, off, so the issues it took go on |
 | `repo coderabbit NAME on\|off` | turns the CodeRabbit CLI review of a repo's changes on, or off, when those that pass their checks go up as drafts for you; it holds from the next run ([repoconfig](/modules/repoconfig.md)) |
 | `app set [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner]` | changes the App config, or writes the first |

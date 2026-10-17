@@ -98,6 +98,7 @@ type RepoState struct {
 	Name, CloneURL, Base string
 	Checks               []string // each as name: command
 	Reviewers            []string
+	IgnoreChecks         []string // the checks of its pull requests that a draft doesn't wait for
 	Tickets              bool     // its GitHub issues are tickets, new ones too
 	Jira                 []string // the Jira projects whose tickets are its work
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox

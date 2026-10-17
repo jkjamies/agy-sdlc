@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -242,6 +243,35 @@ func TestRepoSetAndAddTakeCodeRabbitToo(t *testing.T) {
 	}
 	if cfg, err := repoconfig.Load(e.configDir, "quiet"); err != nil || !cfg.CodeRabbitOff {
 		t.Fatalf("the added config: %+v, %v; it starts with CodeRabbit off", cfg, err)
+	}
+}
+
+func TestRepoSetIgnoresChecksByName(t *testing.T) {
+	e, _ := setupEnv(t, "")
+	path := filepath.Join(e.configDir, "other.json")
+	set := func(args ...string) {
+		t.Helper()
+		if code, err := repoCmd(append(append([]string{"set", "other"}, args...), cliFlags(e)...)); code != 0 || err != nil {
+			t.Fatalf("repo set other %q = %d, %v", args, code, err)
+		}
+	}
+	set("--ignore-check", "e2e (ubuntu-latest)", "--ignore-check", "Vercel")
+	if cfg, err := repoconfig.Load(e.configDir, "other"); err != nil || !reflect.DeepEqual(cfg.IgnoreChecks, []string{"e2e (ubuntu-latest)", "Vercel"}) || len(cfg.Reviewers) != 1 {
+		t.Fatalf("after --ignore-check: %+v, %v", cfg, err)
+	}
+	// None ignored is the config without the setting, its one form.
+	set("--no-ignore-checks")
+	if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), "ignore_checks") {
+		t.Fatalf("after --no-ignore-checks: %s, %v", b, err)
+	}
+	before, _ := os.ReadFile(path)
+	for _, args := range [][]string{{"--ignore-check", "two\nlines"}, {"--ignore-check", "e2e", "--no-ignore-checks"}, {"--ignore-check", " "}} {
+		if code, err := repoCmd(append(append([]string{"set", "other"}, args...), cliFlags(e)...)); code == 0 || err == nil {
+			t.Errorf("repo set other %q = %d, %v; want a refusal", args, code, err)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Errorf("a refused repo set wrote the config:\n%s", after)
 	}
 }
 

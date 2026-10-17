@@ -2,6 +2,8 @@ package githubapp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,8 +17,22 @@ func TestGraphQLErrorsAreErrors(t *testing.T) {
 	defer srv.Close()
 	var out any
 	err := Client{Auth: "token x", API: srv.URL}.GraphQL(context.Background(), "query{}", nil, &out)
-	if err == nil || !strings.Contains(err.Error(), "Could not resolve") {
+	if err == nil || !strings.Contains(err.Error(), "Could not resolve") || Forbidden(err) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestARefusalIsToldApartFromAFailure(t *testing.T) {
+	for err, want := range map[error]bool{
+		&GraphQLError{Type: "FORBIDDEN", Message: "Resource not accessible by integration"}: true,
+		fmt.Errorf("checks: %w", &Error{Status: http.StatusForbidden}):                      true,
+		&GraphQLError{Type: "NOT_FOUND"}:                                                    false,
+		&Error{Status: http.StatusBadGateway}:                                               false,
+		errors.New("connection reset"):                                                      false,
+	} {
+		if got := Forbidden(err); got != want {
+			t.Errorf("Forbidden(%v) = %v", err, got)
+		}
 	}
 }
 

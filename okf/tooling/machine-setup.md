@@ -93,8 +93,12 @@ It never acts as itself. Create it once, under the account's (or the
 organization's) **Settings → Developer settings → GitHub Apps**:
 
 - **Repository permissions:** Contents, Issues and Pull requests set to
-  **Read and write**. Everything else stays at no access, Workflows
-  included.
+  **Read and write**, and Checks and Commit statuses to **Read-only**, so a
+  draft waits for its checks ([resolve](/workflows/resolve.md)). Everything
+  else stays at no access, Workflows included. An App made before the
+  checks were read lacks the last two: add them, then approve them on each
+  installation, as GitHub asks the account's owner to. Until then, drafts
+  go ready without waiting for their checks, and `doctor` warns.
 - **Logging in:** tick **Enable Device Flow**, so the owner can log in from
   a terminal, and leave **Expire user authorization tokens** ticked, so a
   login lasts 8 hours at a time and renews itself. No callback URL is
