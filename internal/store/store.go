@@ -107,6 +107,9 @@ type Record struct {
 	// them, the dropped ones too.
 	Runs  []Run `json:"runs,omitempty"`
 	Total Total `json:"total,omitzero"`
+	// Pruned says the files its tasks left were cleared, some days after it
+	// finished. The record itself stays, so the ticket never starts again.
+	Pruned bool `json:"pruned,omitempty"`
 	// Model is the agent model the owner picked for the ticket: every run
 	// from the next one on uses it, until they pick another or let the
 	// rules choose again. ModelWhy says why the task queued now got the

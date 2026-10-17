@@ -123,11 +123,14 @@ func versionCmd(args []string) (int, error) {
 
 // config is the orchestrator's own settings, at ~/.agy-sdlc/orchestrator.json.
 type config struct {
-	Label       string       `json:"label"`        // the trigger label; default AGY
-	Every       string       `json:"every"`        // the polling interval; default 2m
-	MaxAttempts int          `json:"max_attempts"` // failures of a new task before a person takes over; default 3
-	GitHub      []githubRepo `json:"github"`       // repos whose issues are tickets
-	Jira        *jiraConfig  `json:"jira,omitempty"`
+	Label       string `json:"label"`        // the trigger label; default AGY
+	Every       string `json:"every"`        // the polling interval; default 2m
+	MaxAttempts int    `json:"max_attempts"` // failures of a new task before a person takes over; default 3
+	// PruneDays is how many days after a record finishes the files its
+	// tasks left are cleared: 14 when it isn't there, and 0 for never.
+	PruneDays *int         `json:"prune_days,omitempty"`
+	GitHub    []githubRepo `json:"github"` // repos whose issues are tickets
+	Jira      *jiraConfig  `json:"jira,omitempty"`
 	// Models runs triage and planning on ADK agents. Without it, every
 	// ticket is taken as workable and goes to the agent as written.
 	Models *models.Config `json:"models,omitempty"`
@@ -334,6 +337,12 @@ func parseConfig(b []byte, path string) (config, error) {
 	if c.MaxAttempts == 0 {
 		c.MaxAttempts = 3
 	}
+	if c.PruneDays == nil {
+		c.PruneDays = new(int)
+		*c.PruneDays = defaultPruneDays
+	} else if *c.PruneDays < 0 || *c.PruneDays > maxPruneDays {
+		return config{}, fmt.Errorf("prune_days %d isn't between 0, for never, and %d", *c.PruneDays, maxPruneDays)
+	}
 	if every, err := time.ParseDuration(c.Every); err != nil {
 		return config{}, fmt.Errorf("every: %w", err)
 	} else if every < minEvery {
@@ -531,12 +540,17 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		agents = &triage.Agents{Fast: pair.Fast, Strong: pair.Strong}
 	}
 	o := &orchestrator.Orchestrator{
-		Table:         store.Dir{Root: filepath.Join(dirs.Own, "table")},
-		Queue:         queue.Dir{Root: e.queueDir, Lock: e.queueLock},
-		GitHub:        githubFlows{ac: ac, repos: repos, dirs: dirs},
-		Sources:       sources(e.orchPath, c, ac, repos),
-		Repos:         repos,
-		Results:       dirs.Result,
+		Table:   store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Queue:   queue.Dir{Root: e.queueDir, Lock: e.queueLock},
+		GitHub:  githubFlows{ac: ac, repos: repos, dirs: dirs},
+		Sources: sources(e.orchPath, c, ac, repos),
+		Repos:   repos,
+		Results: dirs.Result,
+		Prune: func(rec store.Record) error {
+			_, err := dirs.Prune(rec)
+			return err
+		},
+		PruneAfter:    time.Duration(*c.PruneDays) * 24 * time.Hour,
 		MaxAttempts:   c.MaxAttempts,
 		Label:         c.Label,
 		NeedsApproval: c.needsApproval(),
@@ -1042,6 +1056,14 @@ func rest(ctx context.Context, d time.Duration, trigger <-chan struct{}, between
 		}
 	}
 }
+
+// defaultPruneDays is how many days after a record finishes its tasks'
+// files are cleared, unless the config says otherwise; maxPruneDays is the
+// most it may say, ten years.
+const (
+	defaultPruneDays = 14
+	maxPruneDays     = 3650
+)
 
 // minSecret is the shortest webhook secret taken. The answer to an event
 // says whether its signature was good, so a short secret could be guessed.
