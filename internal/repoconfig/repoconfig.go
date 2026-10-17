@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/task"
@@ -74,6 +76,11 @@ type Config struct {
 	// their name, and GitHub won't ask a pull request's author to review it.
 	Reviewers []string `json:"reviewers,omitempty"`
 
+	// IgnoreChecks are checks of a pull request's head, by name, that count
+	// for nothing: a draft doesn't wait for them to finish. They are for a
+	// check that is flaky or slow, or that isn't the change's to pass.
+	IgnoreChecks []string `json:"ignore_checks,omitempty"`
+
 	// SandboxChecks runs setup and the checks inside macOS's Seatbelt
 	// sandbox, where they can't read the owner's secrets themselves: they
 	// run code the agent wrote, as the worker's user, which on a
@@ -86,6 +93,15 @@ type Config struct {
 
 // teamSlug is a team's slug, after its organization and a slash.
 var teamSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+// maxCheckName bounds a check's name in ignore_checks.
+const maxCheckName = 200
+
+// checkName reports whether s can name a check, as GitHub shows one: a line
+// of text.
+func checkName(s string) bool {
+	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxCheckName && !strings.ContainsFunc(s, unicode.IsControl)
+}
 
 // reviewer reports whether r is a login, or an org/team slug pair.
 func reviewer(r string) bool {
@@ -248,6 +264,11 @@ func (c Config) Validate() error {
 	for _, r := range c.Reviewers {
 		if !reviewer(r) {
 			errs = append(errs, fmt.Errorf("reviewers: %q is neither a login nor org/team", r))
+		}
+	}
+	for _, name := range c.IgnoreChecks {
+		if !checkName(name) {
+			errs = append(errs, fmt.Errorf("ignore_checks: %q isn't a check's name, a line of at most %d characters", name, maxCheckName))
 		}
 	}
 	if err := c.Spend.Validate(); err != nil {

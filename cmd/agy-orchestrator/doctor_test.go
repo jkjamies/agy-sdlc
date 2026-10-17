@@ -372,6 +372,49 @@ func TestDoctorTakesTheLoginAsGitHubTakesIt(t *testing.T) {
 	}
 }
 
+func TestDoctorSaysWhereTheAppCantReadChecks(t *testing.T) {
+	var installs []any
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/installations" || r.Header.Get("Authorization") != "Bearer ghu_now" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(map[string]any{"installations": installs})
+	}))
+	t.Cleanup(srv.Close)
+	store := githubauth.Store{Path: filepath.Join(t.TempDir(), "github-user.json")}
+	if err := store.Save(githubauth.Tokens{Login: "jkjamies", Access: "ghu_now", AccessExpires: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	_, e := newFlags("doctor")
+	ac := app.Config{ClientID: "Iv23liTest", Owner: "jkjamies", Login: store.Path, API: srv.URL, Web: srv.URL}
+	installation := func(account string, perms map[string]any) map[string]any {
+		return map[string]any{"account": map[string]any{"login": account}, "permissions": perms}
+	}
+	installs = []any{
+		installation("jkjamies", map[string]any{"checks": "read", "statuses": "read", "contents": "write"}),
+		// An installation made before the App asked for them.
+		installation("acme", map[string]any{"contents": "write", "statuses": "read"}),
+	}
+	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.Warn || !strings.Contains(r.Detail, "on acme,") || strings.Contains(r.Detail, "jkjamies") || r.Fix == "" {
+		t.Fatalf("permissionsCheck() = %+v", r)
+	}
+	installs = installs[:1]
+	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.OK || r.Detail != "checks and commit statuses readable on its installation" {
+		t.Fatalf("permissionsCheck() = %+v", r)
+	}
+	installs = nil
+	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.Warn || r.Fix == "" {
+		t.Fatalf("permissionsCheck() with no installation = %+v", r)
+	}
+	status = http.StatusBadGateway
+	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.Warn || !strings.Contains(r.Detail, "can't be read") {
+		t.Fatalf("permissionsCheck() with GitHub failing = %+v", r)
+	}
+}
+
 func TestInitMakesTheRepoConfigsFolderWhereItIsMissing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

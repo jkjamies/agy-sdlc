@@ -92,7 +92,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 		GitHub: GitHubState{Login: "someone-else", Owner: "jkjamies", NotOwner: true, Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
 		Jira:   JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW=kodalitywasm", HasToken: true},
 		Repos: []RepoState{{Name: "kodalitywasm", CloneURL: "git@github.com:jkjamies/KodalityWasm.git", Base: "main",
-			Checks: []string{"test: npm test"}, Reviewers: []string{"<b>someone</b>"}, Tickets: true, Jira: []string{"KW"}}},
+			Checks: []string{"test: npm test"}, Reviewers: []string{"<b>someone</b>"}, IgnoreChecks: []string{"e2e", "<i>flaky</i>"}, Tickets: true, Jira: []string{"KW"}}},
 		Notify: true, Restart: true,
 	}}
 	f.withSetup(s, true)
@@ -100,7 +100,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	for _, want := range []string{
 		"Logged in as <b>someone-else</b>", "names jkjamies as the owner",
 		`value="https://acme.atlassian.net"`, `value="me@acme.com"`, "KW=kodalitywasm</textarea>", "saved</span> kept for this site, email and cloud ID",
-		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Stop taking its GitHub issues", "takes its GitHub issues", "Jira KW",
+		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "Checks it ignores: e2e, &lt;i&gt;flaky&lt;/i&gt;", "Stop taking its GitHub issues", "takes its GitHub issues", "Jira KW",
 		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
 	} {
 		if !strings.Contains(body, want) {

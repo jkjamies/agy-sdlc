@@ -84,7 +84,12 @@ order:
    which holds more than the framework's files;
 4. the App config, and the owner's login: there, the owner's, taken by
    GitHub as the owner's, and renewed first if it is due. A login ending
-   within 14 days, judged after the renewal, is a warning, not a failure;
+   within 14 days, judged after the renewal, is a warning, not a failure.
+   With the login good, the App's permissions on each installation it
+   reaches: one that can't read checks and commit statuses warns, naming
+   its account, since a draft there goes ready without waiting for its
+   checks ([resolve](/workflows/resolve.md)). So does an App with no
+   installation the login reaches;
 5. the orchestrator config, and that a ticket source takes tickets: with
    none, `serve` runs and takes none, so it fails, with `repo add --issues`
    and `jira set` to fix it; with every one off, it warns, since that may

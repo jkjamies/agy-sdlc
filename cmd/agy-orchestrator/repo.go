@@ -23,7 +23,7 @@ import (
 
 const (
 	repoUsage           = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues] [--coderabbit=true|false] | repo set NAME [flags] | repo issues NAME on|off | repo coderabbit NAME on|off"
-	repoSetUsage        = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--sandbox-checks=true|false] [--coderabbit=true|false] [--model MODEL]"
+	repoSetUsage        = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--model MODEL]"
 	repoAddUsage        = "usage: agy-orchestrator repo add OWNER/REPO [--name NAME] [--preset auto|node|go|gradle|swift|none] [--check NAME=COMMAND]... [--issues] [--coderabbit=true|false]"
 	repoIssuesUsage     = "usage: agy-orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage = "usage: agy-orchestrator repo coderabbit NAME on|off"
@@ -161,6 +161,9 @@ func repoSetCmd(args []string) (int, error) {
 	fs.Var(&checks, "check", "a check, as NAME=COMMAND with the command's words split at spaces; once per check, in place of those there")
 	var reviewers wordList
 	fs.Var(&reviewers, "reviewer", "a login, or org/team, asked to review its pull requests; once per reviewer, in place of those there")
+	var ignore wordList
+	fs.Var(&ignore, "ignore-check", "a check of its pull requests, by name, that a draft doesn't wait for, such as a flaky one; once per check, in place of those there")
+	noIgnore := fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks")
 	sandbox := fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets")
 	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
 	model := fs.String("model", "", "the agy model for it")
@@ -169,6 +172,9 @@ func repoSetCmd(args []string) (int, error) {
 	}
 	if pos = append(pos, fs.Args()...); len(pos) != 1 {
 		return 1, errors.New(repoSetUsage)
+	}
+	if *noIgnore && len(ignore) > 0 {
+		return 1, errors.New("--ignore-check and --no-ignore-checks together say two things; give one")
 	}
 	f, err := e.file("repo", pos[0])
 	if err != nil {
@@ -197,6 +203,12 @@ func repoSetCmd(args []string) (int, error) {
 				set("checks", list)
 			case "reviewer":
 				set("reviewers", reviewers)
+			case "ignore-check":
+				set("ignore_checks", ignore)
+			case "no-ignore-checks":
+				if *noIgnore {
+					o.Delete("ignore_checks")
+				}
 			case "sandbox-checks":
 				set("sandbox_checks", *sandbox)
 			case "coderabbit":

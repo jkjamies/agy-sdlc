@@ -53,6 +53,9 @@ type PR struct {
 	ThreadsTruncated bool
 	// Comments are the most recent comments on the pull request itself.
 	Comments []Comment
+	// Checks are the head's checks, which FetchChecks reads apart: none
+	// where they weren't read.
+	Checks []Check
 }
 
 // Review is one submitted review.
@@ -159,6 +162,12 @@ type Policy struct {
 	// is among the review bots (see ReviewBotFrom). Without one, a draft
 	// goes ready as soon as nothing is left to fix.
 	ReviewBot string
+	// IgnoreChecks are checks, by name, that count for nothing, such as
+	// flaky or unrelated ones, from the repo config. CheckGrace is how long
+	// a draft waits from HeadSeen for its other checks to finish, after
+	// which it goes ready with them still running, and says so.
+	IgnoreChecks []string
+	CheckGrace   time.Duration
 	// HeadSeen is when the resolver first saw the pull request's head, and
 	// Grace how long a draft waits from then for the review bot's review of
 	// it, as of Now. Settle is how long a summary that names the head must
@@ -351,10 +360,7 @@ const cliClean = "The CodeRabbit CLI review before this was pushed was clean."
 // review once the review bot's review of its head is in, or once it is
 // clear that none is coming; otherwise wait for it.
 func promoteOrWait(pr PR, p Policy) Decision {
-	head := pr.HeadSHA
-	if len(head) > 7 {
-		head = head[:7]
-	}
+	head := short(pr.HeadSHA)
 	if pr.WasReady {
 		return Decision{Reason: "a draft again since it was ready, which is the owner's to undo"}
 	}
@@ -365,6 +371,14 @@ func promoteOrWait(pr PR, p Policy) Decision {
 		return Decision{Reason: "it holds a change no CodeRabbit review covers, so it stays a draft until the owner makes it ready"}
 	}
 	ready := func(reason, note string) Decision {
+		// The checks that are still running hold it back first, for a
+		// while: a reviewer asked now could find them failing.
+		if running := checksIn(pr, p, CheckRunning); len(running) > 0 {
+			if p.HeadSeen.IsZero() || p.Now.Sub(p.HeadSeen) < p.CheckGrace {
+				return Decision{Reason: "waiting for its checks on " + head + " to finish: " + checkNames(running)}
+			}
+			note += fmt.Sprintf(" Checks still running after %d minutes: %s.", int(p.CheckGrace.Minutes()), checkNames(running))
+		}
 		_, noted := postedAt(pr, p, p.ReadyMarker)
 		return Decision{Promote: true, Reason: reason, Note: note, Noted: noted}
 	}
@@ -429,10 +443,7 @@ func ask(pr PR, p Policy) (Decision, bool) {
 	if _, asked := whenAsked(pr, p); !p.AskReview || asked {
 		return Decision{}, false
 	}
-	head := pr.HeadSHA
-	if len(head) > 7 {
-		head = head[:7]
-	}
+	head := short(pr.HeadSHA)
 	return Decision{Ask: true, Reason: "asking CodeRabbit to review " + head}, true
 }
 
