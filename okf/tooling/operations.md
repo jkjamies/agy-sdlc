@@ -298,8 +298,8 @@ or a task running when you pause finishes. The page has both buttons.
   orchestrator does.
 - `agy-orchestrator whoami` says whose the GitHub login is, renewing it first
   if it is due, and when the token renews and the login ends.
-- `agy-orchestrator approve --id KW-12`, `retry --id KW-12` and
-  `model pick KW-12 M` do what the page's buttons do. With the orchestrator
+- `agy-orchestrator approve --id KW-12`, `retry --id KW-12`,
+  `model pick KW-12 M` and `cancel KW-12` do what the page's buttons do. With the orchestrator
   running, each goes to it as a request, which it takes up between passes,
   as it does the page's buttons, since they change a record a pass may be
   changing, and each prints what came of it. With it stopped, they apply
@@ -514,6 +514,7 @@ macOS user.
 | `list` | the task table |
 | `show ID` | prints what a record's last run left, as its page's **What its last run left** does: how it ended and why, the agent's summary, its last round's checks with the end of a failing one's log, the review's findings, and the patch, with where the whole patch is ([page](/modules/page.md)) |
 | `approve --id ID` / `retry --id ID` | approves a record's plan, or starts a stopped record over: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
+| `cancel ID` | cancels the task a record has queued or running, as the record's **Cancel its task** does: one waiting leaves the queue, and a running one stops within seconds. The record then waits for you, not counted as a failure, and a fix round's pull request is handed to you ([orchestrate](/workflows/orchestrate.md)) |
 | `version` | says which build this is: its release, commit and Go version |
 
 **`agy-worker`.** Every command takes `--config`, `--work`, `--state` and

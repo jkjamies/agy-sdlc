@@ -3,6 +3,7 @@ package page
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -92,5 +93,25 @@ func TestARecordWithNoRunHasNothingLeftToShow(t *testing.T) {
 		if w := f.get(t, key+path); w.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d; want 404", path, w.Code)
 		}
+	}
+}
+
+func TestARecordsTaskInFlightCanBeCancelled(t *testing.T) {
+	f := newFixture()
+	queued := record("KW-1", store.Queued, "Add a sitemap", "handed to the worker")
+	queued.Task = task.Task{ID: "KW-1", Kind: task.KindNew}
+	fixing := record("KW-2", store.Fixing, "Fix it", "fix round 1")
+	fixing.Task = task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve}
+	published := record("KW-3", store.Published, "Done", "pushed abc")
+	f.recs = []store.Record{queued, fixing, published}
+	key := "/" + testKey + "/"
+	for id, want := range map[string]bool{"KW-1": true, "KW-2": true, "KW-3": false} {
+		body := f.get(t, key+"record/"+id).Body.String()
+		if got := strings.Contains(body, `action="`+key+`cancel"`); got != want {
+			t.Errorf("%s offers a cancel: %v, want %v", id, got, want)
+		}
+	}
+	if w := f.post(t, key+"cancel", url.Values{"id": {"KW-1"}}, nil); w.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: "cancel", ID: "KW-1"}) {
+		t.Fatalf("POST cancel = %d, acted %+v", w.Code, f.acted)
 	}
 }

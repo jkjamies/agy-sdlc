@@ -54,6 +54,7 @@ type Queue interface {
 	Finished(id string) (bool, error)
 	Results() ([]queue.Done, []string, error)
 	Ack(name string) error
+	Cancel(id string) (queue.CancelOutcome, error)
 }
 
 // GitHub is what the orchestrator does on GitHub, in the owner's name.
@@ -328,6 +329,22 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 		}
 		o.queueNote(rec, fmt.Sprintf("The agent failed %d times and stopped.", rec.Attempts), r.Reason)
 		rec.Move(store.Waiting, fmt.Sprintf("failed %d times: %s", rec.Attempts, r.Reason), now)
+	case task.Cancelled:
+		// The owner's word, not a failure: nothing counts against it.
+		if fix {
+			// A fix round would be planned again on the next pass, so the
+			// pull request goes to the owner, whose review starts it again.
+			round := 0
+			if rec.Task.PR != nil {
+				round = rec.Task.PR.Round
+			}
+			rec.HandOff = fmt.Sprintf("The owner cancelled fix round %d.", round)
+			rec.PostAttempts = 0
+			rec.Move(store.Waiting, rec.HandOff, now)
+			return nil
+		}
+		// Its reason says when: before it ran, or while it ran.
+		rec.Move(store.Waiting, r.Reason, now)
 	default:
 		return fmt.Errorf("unknown outcome %q", r.Outcome)
 	}

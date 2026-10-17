@@ -1,6 +1,6 @@
 {
   "darwin": {
-    "total": 84.8,
+    "total": 84.9,
     "packages": {
       "cmd/agy-orchestrator": 82.8,
       "cmd/agy-worker": 53.9,
@@ -19,11 +19,11 @@
       "internal/lock": 81.2,
       "internal/models": 83.1,
       "internal/notify": 72.7,
-      "internal/orchestrator": 91.2,
+      "internal/orchestrator": 91.5,
       "internal/page": 93.3,
       "internal/proc": 100,
       "internal/publish": 82.5,
-      "internal/queue": 82.9,
+      "internal/queue": 83.1,
       "internal/repoconfig": 90.3,
       "internal/resolve": 95.9,
       "internal/run": 85.6,
@@ -33,7 +33,7 @@
       "internal/task": 84.4,
       "internal/tickets": 91.6,
       "internal/triage": 87.6,
-      "internal/worker": 74.5,
+      "internal/worker": 77.4,
       "tools/covercheck": 85.8
     }
   },

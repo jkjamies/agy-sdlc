@@ -221,7 +221,7 @@ func TestOnlyALiveClaimCanBeReportedOn(t *testing.T) {
 }
 
 func TestEveryOutcomeTheOrchestratorKnowsIsTaken(t *testing.T) {
-	for _, o := range []task.Outcome{task.ReadyForPR, task.Unreviewed, task.NeedsHuman, task.Failed} {
+	for _, o := range []task.Outcome{task.ReadyForPR, task.Unreviewed, task.NeedsHuman, task.Failed, task.Cancelled} {
 		q := Dir{Root: t.TempDir(), Now: clock()}
 		if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
 			t.Fatal(err)
@@ -337,5 +337,129 @@ func TestClaimersWithNoLockShareEachItemOut(t *testing.T) {
 				t.Fatalf("round %d: %s claimed %d times", round, id, n)
 			}
 		}
+	}
+}
+
+func TestTheOwnersCancelDropsAWaitingTaskAndMarksARunningOne(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	for _, id := range []string{"KW-1", "KW-2"} {
+		if err := q.Push(task.Task{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// KW-1 runs; KW-2 waits.
+	_, claim, ok, err := q.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim() = %v, %v", ok, err)
+	}
+	// One waiting never runs: it is reported cancelled, under its own ID.
+	if c, err := q.Cancel("kw-2"); err != nil || c != Dropped {
+		t.Fatalf("Cancel() of a waiting task = %v, %v", c, err)
+	}
+	if pending, _ := q.Pending("KW-2"); pending {
+		t.Fatal("a cancelled task is still waiting")
+	}
+	results, _, err := q.Results()
+	if err != nil || len(results) != 1 || results[0].TaskID != "KW-2" || results[0].Outcome != task.Cancelled {
+		t.Fatalf("Results() = %+v, %v", results, err)
+	}
+	// One running is marked, for its worker to stop.
+	if cancelled, err := q.Cancelled(claim); err != nil || cancelled {
+		t.Fatalf("Cancelled() before the cancel = %v, %v", cancelled, err)
+	}
+	if c, err := q.Cancel("KW-1"); err != nil || c != Stopping {
+		t.Fatalf("Cancel() of a running task = %v, %v", c, err)
+	}
+	if cancelled, err := q.Cancelled(claim); err != nil || !cancelled {
+		t.Fatalf("Cancelled() = %v, %v", cancelled, err)
+	}
+	// Its report clears the mark.
+	if err := q.Finish(claim, Done{TaskID: "KW-1", Outcome: task.Cancelled}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(q.Root, "cancel", claim)); !os.IsNotExist(err) {
+		t.Fatalf("the mark outlived the report: %v", err)
+	}
+	if c, err := q.Cancel("KW-1"); err != nil || c != NotQueued {
+		t.Fatalf("Cancel() of a task neither waiting nor running = %v, %v", c, err)
+	}
+	if _, err := q.Cancelled("../x"); err == nil {
+		t.Fatal("Cancelled() of a name no claim has = nil")
+	}
+}
+
+func TestACancelledTaskACrashLeftClaimedDoesntStartOver(t *testing.T) {
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	for _, id := range []string{"KW-1", "KW-2"} {
+		if err := q.Push(task.Task{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, _, ok, err := q.Claim(); err != nil || !ok {
+			t.Fatalf("Claim() = %v, %v", ok, err)
+		}
+	}
+	if _, err := q.Cancel("KW-1"); err != nil {
+		t.Fatal(err)
+	}
+	// The worker died with both: KW-2 starts over, KW-1 is reported.
+	if n, err := q.Requeue(); err != nil || n != 1 {
+		t.Fatalf("Requeue() = %d, %v", n, err)
+	}
+	if pending, _ := q.Pending("KW-2"); !pending {
+		t.Fatal("KW-2 should be waiting again")
+	}
+	results, _, _ := q.Results()
+	if len(results) != 1 || results[0].TaskID != "KW-1" || results[0].Outcome != task.Cancelled {
+		t.Fatalf("Results() = %+v", results)
+	}
+}
+
+func TestACancelOfWhatCantBeReadIsRejectedNotRun(t *testing.T) {
+	// A waiting item that can't be read goes to rejected/, and is no
+	// cancel's to report.
+	q := Dir{Root: t.TempDir(), Now: clock()}
+	pending := filepath.Join(q.Root, "pending")
+	if err := os.MkdirAll(pending, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pending, "00000000000000000001-kw-1.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := q.Cancel("KW-1"); err == nil || c != NotQueued {
+		t.Fatalf("Cancel() of an unreadable item = %v, %v", c, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(q.Root, "rejected")); len(entries) != 1 {
+		t.Fatalf("rejected/ holds %v", entries)
+	}
+	// So is a cancelled claim a crash left that can't be read.
+	q = Dir{Root: t.TempDir(), Now: clock()}
+	if err := q.Push(task.Task{ID: "KW-2"}); err != nil {
+		t.Fatal(err)
+	}
+	_, claim, _, _ := q.Claim()
+	if _, err := q.Cancel("KW-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(q.Root, "claimed", claim), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Requeue(); err == nil {
+		t.Fatal("Requeue() of an unreadable cancelled claim = nil")
+	}
+	if pending, _ := q.Pending("KW-2"); pending {
+		t.Fatal("the unreadable cancelled claim started over")
+	}
+	// And a queue that isn't a real directory cancels nothing.
+	linked := filepath.Join(t.TempDir(), "queue")
+	if err := os.Symlink(t.TempDir(), linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Dir{Root: linked}).Cancel("KW-1"); err == nil {
+		t.Fatal("Cancel() through a link = nil")
+	}
+	if _, err := (Dir{Root: linked}).Cancelled(claim); err == nil {
+		t.Fatal("Cancelled() through a link = nil")
 	}
 }

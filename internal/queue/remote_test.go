@@ -180,6 +180,37 @@ func (c *countingBody) Read(p []byte) (int, error) {
 }
 func (c *countingBody) Close() error { return nil }
 
+func TestTheWorkerHearsOfACancelThroughTheSocket(t *testing.T) {
+	q, _, sock := serve(t)
+	if err := q.Push(task.Task{ID: "KW-1"}); err != nil {
+		t.Fatal(err)
+	}
+	remote := Remote{Socket: sock}
+	_, claim, ok, err := remote.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim() = %v, %v", ok, err)
+	}
+	if cancelled, err := remote.Cancelled(claim); err != nil || cancelled {
+		t.Fatalf("Cancelled() before the cancel = %v, %v", cancelled, err)
+	}
+	if _, err := q.Cancel("KW-1"); err != nil {
+		t.Fatal(err)
+	}
+	if cancelled, err := remote.Cancelled(claim); err != nil || !cancelled {
+		t.Fatalf("Cancelled() = %v, %v", cancelled, err)
+	}
+	// A name no claim has is refused on both ends.
+	if _, err := remote.Cancelled("../x"); err == nil {
+		t.Fatal("Cancelled() of a name no claim has = nil")
+	}
+	h := &Server{Queue: q}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/cancelled/..%2fx", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("the server answered a bad claim with %d", rec.Code)
+	}
+}
+
 func TestTheServerTakesOnlyWellFormedReports(t *testing.T) {
 	q := Dir{Root: t.TempDir()}
 	outputs := t.TempDir()

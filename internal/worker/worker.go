@@ -17,6 +17,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -70,7 +72,14 @@ type Worker struct {
 	// FinishWait is how long a report waits between tries; 0 for
 	// defaultFinishWait.
 	FinishWait time.Duration
+	// CancelPoll is how often a running task's queue is asked whether the
+	// owner cancelled it; 0 for defaultCancelPoll.
+	CancelPoll time.Duration
 }
+
+// defaultCancelPoll is how often a running task's cancel is looked for: a
+// cancelled run stops within it.
+const defaultCancelPoll = 5 * time.Second
 
 // StopSignals are the signals that stop a command running tasks cleanly,
 // ending the task's context so its programs are killed with their process
@@ -211,6 +220,8 @@ func envFrom(m map[string]string) []string {
 type Queue interface {
 	Requeue() (int, error)
 	Claim() (queue.Item, string, bool, error)
+	// Cancelled says whether the owner cancelled the task a claim holds.
+	Cancelled(claim string) (bool, error)
 	// Finish reports on a claim. out is the task's output directory, for a
 	// queue that carries the files publishing reads to the orchestrator.
 	Finish(claim string, done queue.Done, out string) error
@@ -258,7 +269,7 @@ func (w Worker) Serve(ctx context.Context, q Queue) error {
 			w.wait(ctx)
 			continue
 		}
-		done, out := w.work(ctx, it.Task)
+		done, out := w.workCancellable(ctx, q, claim, it.Task)
 		if ctx.Err() != nil {
 			// Interrupted: the claim goes back for the next worker to start over.
 			break
@@ -377,6 +388,42 @@ func (w Worker) finishWait() time.Duration {
 		return w.FinishWait
 	}
 	return defaultFinishWait
+}
+
+// workCancellable runs a task as work does, while asking q every
+// CancelPoll whether the owner cancelled it. A cancelled run stops, its
+// agent and checks with it, as their context ends, and is reported
+// cancelled, not as the failure stopping it looks like.
+func (w Worker) workCancellable(ctx context.Context, q Queue, claim string, t task.Task) (queue.Done, string) {
+	taskCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	poll := w.CancelPoll
+	if poll <= 0 {
+		poll = defaultCancelPoll
+	}
+	var cancelled atomic.Bool
+	var watching sync.WaitGroup
+	watching.Go(func() {
+		for {
+			select {
+			case <-taskCtx.Done():
+				return
+			case <-time.After(poll):
+			}
+			if yes, err := q.Cancelled(claim); err == nil && yes {
+				cancelled.Store(true)
+				stop()
+				return
+			}
+		}
+	})
+	done, out := w.work(taskCtx, t)
+	stop()
+	watching.Wait()
+	if cancelled.Load() && ctx.Err() == nil {
+		done = queue.Done{TaskID: t.ID, Outcome: task.Cancelled, Reason: "the owner cancelled it while it ran", Finished: time.Now()}
+	}
+	return done, out
 }
 
 // work runs one task from the queue and says how it went, and where its

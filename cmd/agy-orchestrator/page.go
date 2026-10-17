@@ -182,7 +182,7 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			default:
 			}
 			return "Resumed. A pass starts within a minute.", nil
-		case "retry", "approve", "model":
+		case "retry", "approve", "model", "cancel":
 		default:
 			return "", fmt.Errorf("there is no action %q", a.Kind)
 		}
@@ -211,6 +211,8 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 				if rec, r.err = o.Pick(a.ID, a.Model); r.err == nil {
 					r.said = picked(rec)
 				}
+			case "cancel":
+				r.said, r.err = o.Cancel(a.ID)
 			default:
 				r.said, r.err = approve(o, a)
 				r.said += " It starts " + next + ", unless the ticket changes first."

@@ -101,6 +101,7 @@ on the page, the page's own paths or https, and every field for its label.
 |---|---|---|
 | Approve the plan | what `approve` and a `/approve` comment do, offered once the request is on the ticket, and not once approved here. It approves the plan the page showed alone: a ticket planned again since has a request the owner hasn't seen, and is refused | between passes |
 | Retry | what `retry` does, offered for a record waiting for a person or declined, before a pull request | between passes |
+| Cancel its task | what `cancel` does, offered for a record whose task is queued or running: a new one, or a fix round. One still waiting leaves the queue, and a running one stops within seconds. Either way the record then waits for the owner, not counted as a failure, and a fix round's pull request goes to them, as a handoff, so the round isn't planned straight back | between passes |
 | Pause | no pass runs, and no task starts, until Resume, across restarts; a pass or a task running finishes | at once |
 | Resume | lifts the pause, and starts a pass within a minute | at once |
 
@@ -108,7 +109,7 @@ on the page, the page's own paths or https, and every field for its label.
 which a pass may be changing too. `serve` runs them between passes, never
 during one, and the page waits five seconds for that. Past five seconds it
 says the action applies when the pass ends, and its record shows it then.
-The CLI's `retry`, `approve` and `model pick` take the same way while the
+The CLI's `retry`, `approve`, `model pick` and `cancel` take the same way while the
 orchestrator runs: each writes a request into its own state, in
 `requests/`, which only the owner can use, and `serve` takes it up through
 these same actions, between passes, and answers beside it, for the CLI to

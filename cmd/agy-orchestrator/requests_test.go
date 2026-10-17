@@ -65,6 +65,7 @@ func TestTheCLIReachesARunningOrchestratorThroughARequest(t *testing.T) {
 		{retryCmd, []string{"--id", "KW-12"}, "retry"},
 		{approveCmd, []string{"--id", "KW-12"}, "approve"},
 		{modelCmd, []string{"pick", "KW-12", "argon"}, "model"},
+		{cancelCmd, []string{"KW-12"}, "cancel"},
 	} {
 		out, code, err := printed(t, c.cmd, append(c.args, flags...)...)
 		// What the orchestrator says is printed, as text.
@@ -77,7 +78,7 @@ func TestTheCLIReachesARunningOrchestratorThroughARequest(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(asked) != 4 || asked[2] != (page.Action{Kind: "model", ID: "KW-12", Model: "argon"}) {
+	if len(asked) != 5 || asked[2] != (page.Action{Kind: "model", ID: "KW-12", Model: "argon"}) || asked[3] != (page.Action{Kind: "cancel", ID: "KW-12"}) {
 		t.Fatalf("asked %+v", asked)
 	}
 	// Each request and its answer are gone once taken.
