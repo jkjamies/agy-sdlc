@@ -26,6 +26,7 @@
 <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.4 3 8 7 9.5 4-1.5 7-5.1 7-9.5V6z"/></symbol>
 <symbol id="i-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.4 6.5a8 8 0 1 0 11.2 0"/></symbol>
 <symbol id="i-tray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 14 6.5 6h11L20 14"/><path d="M4 14v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4h-4.75a3.25 3.25 0 0 1-6.5 0z"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.6"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
 </svg>{{end}}
 
@@ -461,11 +462,12 @@
 <form class="inline" method="post" action="/{{$.Key}}/setup/doctor"><button>{{icon "pulse"}}Run every check</button></form>
 </section>
 
-<section class="panel" aria-label="Restart">
-<div class="panel-head">{{icon "power"}}<h2>Restart</h2></div>
-{{if .Restart}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed in an editor, when the orchestrator starts again. A task the orchestrator runs itself, with --shared-user, stops at a restart, and starts over after. The page comes back at a new link.</p>
-<form class="inline" method="post" action="/{{$.Key}}/setup/restart"><button>{{icon "power"}}Restart the orchestrator</button></form>
-{{else}}<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed in an editor, when the orchestrator starts again: agy-orchestrator start.</p>{{end}}
+<section class="panel" aria-label="Restart or stop">
+<div class="panel-head">{{icon "power"}}<h2>Restart or stop</h2></div>
+<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed in an editor, when the orchestrator starts again{{if not .Restart}}: agy-orchestrator start{{end}}. A task the orchestrator runs itself, with --shared-user, stops with it, and starts over once it is back.</p>
+{{if .Restart}}<form class="inline" method="post" action="/{{$.Key}}/setup/restart"><button>{{icon "power"}}Restart the orchestrator</button></form>
+{{end}}<form class="inline" method="post" action="/{{$.Key}}/setup/stop"><button>{{icon "stop"}}Stop the orchestrator</button></form>
+<p class="muted">{{if .Restart}}A restart brings this page back at a new link. A stop keeps the orchestrator from starting at login too, as agy-orchestrator stop does, until agy-orchestrator start.{{else}}A stop ends it as Ctrl-C does where it runs.{{end}}</p>
 </section>
 
 </div>

@@ -2,6 +2,17 @@
 
 ## 2026-10-16
 
+* **Update**: the page stops the orchestrator, with **Stop** on its setup,
+  so the terminal is needed only to start it ([page](/modules/page.md)).
+  - Under launchd it removes the job's file first, as `stop` does, so it
+    doesn't start at the next login, then ends `serve` with exit code 0,
+    which launchd doesn't start again ([launchd](/modules/launchd.md)). A
+    file that won't go keeps the orchestrator running, to say so.
+  - Elsewhere it ends `serve` as Ctrl-C does.
+* **Correction**: [Machine setup](/tooling/machine-setup.md) and
+  [orchestrate](/workflows/orchestrate.md) still said `approve` and `retry`
+  need the orchestrator stopped. They, `model pick` and `cancel` go to a
+  running orchestrator as requests, since the entries on them below.
 * **Update**: pruning, the owner's ask ([orchestrate](/workflows/orchestrate.md)).
   - Once a day, a pass clears the files of records that finished, merged,
     closed or declined, `prune_days` ago, 14 by default and 0 for never,

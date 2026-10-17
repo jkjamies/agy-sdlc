@@ -66,6 +66,13 @@ commands that load and unload it. It only writes and names; the caller,
   started. `serve` knows it runs under launchd by
   `XPC_SERVICE_NAME`, which launchd sets to the job's label; elsewhere the
   page offers no restart.
+- **Stop,** on the page's setup, does what `stop` does from inside the
+  job: it removes the job's file, so the job doesn't start at the next
+  login, then ends `serve` with exit code 0, which launchd doesn't start
+  again. The job stays loaded, stopped, until the owner logs out, and
+  `start` unloads it before loading it again. A file that won't go keeps
+  the orchestrator running, to say so. Outside launchd, Stop ends `serve`
+  as Ctrl-C does.
 - **`stop`** unloads the job with `launchctl bootout gui/<uid>/<label>`,
   removes its file, so it doesn't start at the next login, waits for the
   lock to be let go, and removes any page link left behind.

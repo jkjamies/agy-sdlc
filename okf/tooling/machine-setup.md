@@ -325,7 +325,8 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   repositories the App is installed on with a first config for each one
   without, sends a test notification, and runs every `doctor` check. What
   it saves holds from the next pass; under launchd, its **Restart** makes a
-  setting changed by hand take effect.
+  setting changed by hand take effect. Its **Stop** stops the orchestrator,
+  as `stop` does, so the terminal is needed only to start it.
 
 ## Users and directories
 
@@ -348,10 +349,11 @@ agy-orchestrator serve --shared-user    # or start --shared-user, under launchd
   others, must be apart from the repo configs, neither holding them nor in
   them, and must hold neither the configs in `~/.agy-sdlc` nor the login.
 - **agy and CodeRabbit** are signed in as the owner.
-- **Stopping it** stops the task it is running, which starts over once it
-  is back. The `approve` and `retry` commands need it stopped; the page's
-  don't. Closing its terminal stops it too, unless it runs under nohup or
-  launchd.
+- **Stopping it**, with `stop`, the page's **Stop** or Ctrl-C, stops the
+  task it is running, which starts over once it is back. Closing its
+  terminal stops it too, unless it runs under nohup or launchd. The
+  `approve`, `retry`, `model pick` and `cancel` commands don't need it
+  stopped: while it runs, each goes to it as a request.
 - **A worker of its own** still works on one user:
   `agy-worker serve --shared-user` beside a plain `agy-orchestrator serve`.
   It takes the lock `serve --shared-user` takes, so the two can't both run

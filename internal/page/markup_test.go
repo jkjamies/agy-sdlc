@@ -56,6 +56,7 @@ func everyPage(t *testing.T) map[string]string {
 		pages["login "+l.Status] = f.get(t, key+"setup/login").Body.String()
 	}
 	pages["restart"] = f.post(t, key+"setup/restart", nil, nil).Body.String()
+	pages["stop"] = f.post(t, key+"setup/stop", nil, nil).Body.String()
 	f.snap.Paused = true
 	pages["status paused"] = f.get(t, key).Body.String()
 	f.err = errors.New("KW-7 is published")
