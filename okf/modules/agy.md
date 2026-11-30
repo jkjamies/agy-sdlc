@@ -1,36 +1,94 @@
 ---
-type: Platform-Package
+type: Package
 title: agy
 description: Running Antigravity's CLI headless and deciding whether a run can be trusted, covering the envelope, the report schemas and denied tools.
 tags: [agy, antigravity, agent, trust]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/agy
+resource: internal/platform/agy
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-16T04:36:00Z }
+verified:
+  - { by: human:jkjamies, at: 2026-11-11T17:00:00Z }
+  - { by: agent:antigravity, at: 2026-11-17T04:49:00Z }
 ---
 
 # agy
 
-`internal/agy` runs one headless turn of Antigravity's CLI:
+`internal/platform/agy` runs one headless turn of Antigravity's CLI (`Run`, `RunWithSteps`
+and `RunTurn`):
 
 ```sh
-agy -p <prompt> --output-format json --json-schema <schema> --print-timeout <t>
-    [--model <model>] [--sandbox] [--conversation <id>]
+agy -p <prompt> --output-format stream-json --json-schema <schema> --print-timeout 0s
+    [--model <model>] [--sandbox] [--settings <json>] [--conversation <id>]
 ```
 
-The model, the sandbox and the conversation are passed only when they are
-set, and no other flag is. The prompt is one argument, never seen by a
-shell. The environment is scrubbed to a short allowlist plus the runner's
-own additions, and the process runs in the checkout, in its own group. That
-group is killed only on timeout: after a normal exit, `agy` may still be
-replacing its own binary in the background, and that must not be cut off.
-A non-zero exit is the run's own exit code, for `Problem` to judge, and only
-an `agy` that won't start is an error.
+The model, the sandbox, the inline `--settings` JSON (`Runner.Settings`) and
+the conversation are passed only when they are
+set, and no other flag is. `--print-timeout 0s` disables `agy`'s static
+per-turn cutoff so `Runner` enforces liveness itself: `Timeout` is a sliding
+inactivity limit reset whenever `agy` writes an NDJSON event line on stdout
+or a chunk on stderr, disarmed once the terminal `result` event arrives so
+post-result teardown is never mistaken for a stall, while `MaxDuration`
+(`RunTurn` clamps it to a shorter remaining budget when positive) is a hard
+wall-clock ceiling on the whole process. When either expires, `Runner` kills
+the process group (`proc.Group`) and records `Run.Stalled` or `Run.TimedOut`.
+After a normal exit, the group is left alone so `agy` is not cut off if it is
+replacing its own binary in the background. A non-zero exit is the run's own
+exit code, for `Problem` to judge, and only an `agy` that won't start is an
+error. Before a turn begins producing work, `RunTurnOpts` retries transient
+pre-turn startup failures (where the context is active, `Stalled == 0`,
+`TimedOut == 0`, `len(Denied) == 0`, no `step_update` or `text_delta` arrived, `NumTurns == 0`,
+reported token usage is zero, and `Envelope.Error` or `Stderr` indicates a
+transient startup or upstream service/transport failure rather than a permanent
+CLI, schema, model, or auth error) up to 3 times with backoff `5s`, `15s`, `45s`
+via `Runner.Sleep` (clamped against any remaining `MaxDuration` ceiling),
+resets per-attempt retained `Stdout`/`Stderr`, and writes scrubbed retry
+breadcrumbs when an optional step writer is supplied.
+
+As NDJSON events (`init`, `step_update`, `result`) arrive, `Runner` unwraps
+either top-level fields or nested `step_update` payloads (`step_index`,
+`state`, `step_type`, `tool_name`, `duration_seconds`, `tool_info.name`,
+`tool_info.parameters` such as `Path`/`FilePath`/`Query`/`Pattern`/`toolSummary`,
+and intra-turn `usage`), streams compact, workspace-relative, scrubbed progress
+breadcrumbs to an optional `io.Writer` (flushed per step, deduplicating repeated
+steps while preserving `ACTIVE`, `DONE`, and `ERROR` transitions), and reports
+live `TurnProgress` (stage step index/state/tool/target/breadcrumb,
+turn-accumulated `Usage` with `TurnDelta: true` on `step_update` events versus
+cumulative conversation `Usage` with `TurnDelta: false` on terminal `result`,
+and separate single-step `LastStepUsage`) through `TurnOpts.OnProgress` / `RunTurnOpts`
+callbacks. Because `agy` emits `step_update.usage` per individual LLM step while
+terminal `result.usage` is cumulative across the conversation, `streamState`
+(and `Parse`'s fallback on failed/stalled turns without `result`) accumulates
+per-step usage into a turn-level sum deduplicated by `step_index` (replacing an
+earlier update for the same step rather than double-counting), preserves the
+latest single step's usage in `TurnProgress.LastStepUsage`, and marks
+`Run.UsageIsTurnDelta = true` whenever fallback populates `Envelope.Usage` from
+accumulated `step_update`s rather than a terminal `result`. Breadcrumbs include elapsed time, `conversation_id`, `step_index`,
+`step_type` / `tool_name` with concise workspace-relative target metadata
+(never raw file contents, tool outputs or prompt text), and the terminal status,
+`finished_reason`, token usage and stderr permission denials. Any label (checked
+before rune truncation) or breadcrumb line that matches
+[secretscan](/modules/secretscan.md) is replaced whole with `[credential withheld]`
+before it is written. Retained `Run.Stdout` drops high-volume `text_delta`
+fragments outside `result` and caps non-result lines at 1 MiB while always
+retaining the full `result` line. Live `streamState` also tracks
+`lastStepContextTokens` (`max(InputTokens, 0) + max(CacheReadTokens, 0)` on
+non-`"result"`, non-`text_delta` `step_update` events when positive) into
+`Run.ContextTokens` so the latest single-step active context window survives
+the 1 MiB retention cap and is never overwritten by the terminal `"result"`
+envelope's cumulative usage. `Parse` accepts both `stream-json` NDJSON
+streams (falling back to an earlier `init` or `step_update` `conversation_id`
+when `agy` exits before `result`, preserving positive `Run.ContextTokens` when
+already populated by `streamState` and otherwise extracting it from retained
+non-`"result"` `step_update` events—leaving it `0` when no `step_update` usage
+was emitted rather than falling back to cumulative `Envelope.Usage`) and
+single-object JSON envelopes.
 
 `Run`'s promises have tests of their own. The test binary stands in for
 `agy`, records the arguments, environment and directory it was started
-with, and answers as each test tells it.
+with, and answers as each test tells it, including multi-event streams,
+stalled process groups and chattering turns that hit `MaxDuration`.
 
 ## Which model a run uses
 
@@ -58,13 +116,20 @@ saying it is fetching them, is skipped, and a list of none is an error.
 
 `Run.Problem()` returns why it can't, or nothing, in this order:
 
-1. the exit code isn't `0`;
-2. the envelope's `status` isn't `SUCCESS`;
-3. there's no `conversation_id`, without which a fix round would start a
+1. `Stalled > 0` (`agy stalled for <d> without output`);
+2. `TimedOut > 0` (`agy exceeded <d> max duration`);
+3. the exit code isn't `0` (appending `": " + detail` from `Envelope.ErrorDetail()`,
+   which extracts string or `{"message": ...}` error payloads, collapses
+   whitespace to one line, replaces credential matches via
+   [secretscan](/modules/secretscan.md) with `[credential withheld]`, and
+   bounds to 160 runes);
+4. the envelope's `status` isn't `SUCCESS` (likewise appending `": " + detail`
+   when present);
+5. there's no `conversation_id`, without which a fix round would start a
    conversation that never saw the brief's rules;
-4. there's no structured output;
-5. the report's `outcome` isn't `done` or `blocked`;
-6. there's no `usage` block, without which the task's token budget couldn't
+6. there's no structured output;
+7. the report's `outcome` isn't `done` or `blocked`;
+8. there's no `usage` block, without which the task's token budget couldn't
    be kept. It gives `input_tokens`, `output_tokens`, `thinking_tokens`,
    `cache_read_tokens` and `total_tokens`. The total is input plus output,
    and thinking is counted in output: the runs on record add up so. Cache
@@ -73,17 +138,91 @@ saying it is fetching them, is skipped, and a list of none is an error.
 *Why so many checks:* headless `agy` soft-denies a tool it lacks permission
 for. The run exits `0`, stderr says the tool was auto-denied, and a denied
 command can end the turn with no output at all. `Denials` reads those stderr
-lines (`required the "X" permission`) so the worker can name the cause.
+lines (`required the "X" permission`) into `Run.Denied` so the worker can name
+the cause. When `len(Run.Denied) > 0`, `streamState` (surviving the 1 MiB
+`maxRetainedStdout` cap) and `Parse`'s fallback also populate
+`Run.DeniedDetails` with up to 4 deduplicated, single-line, 240-rune-bounded
+tool/command details (`run_command` `CommandLine`/`command_line`/`Command`/`command`,
+MCP `ServerName`/`ToolName`, or file/query target metadata) from failed or
+uncompleted `step_update` tool steps (preferring steps matching `Run.Denied`,
+then other uncompleted tool steps, and falling back to the last completed step
+matching `Run.Denied`), scanning each raw detail with
+[secretscan](/modules/secretscan.md) (`secretscan.Found`) before truncation and
+replacing matches with `[credential withheld]`. `Run.Denied` itself remains
+clean permission names for backward compatibility.
 
 Even a trusted report isn't evidence: a resumed conversation has returned its
 previous turn's report unchanged. The worker records the report and reads the
 working tree for itself.
 
+## Session-scoped `--settings` isolation
+
+`agy` evaluates tool permissions strictly as `Deny > Ask > Allow`, merging
+inline `--settings <json>` rules with `~/.gemini/antigravity-cli/settings.json`
+for that invocation alone:
+- **`ReadOnlySettings()`** returns inline `--settings` JSON denying
+  `write_file(*)`, `command(*)` and `mcp(*)`, used by [planner](/modules/planner.md)
+  so read-only routing, triage and planning passes cannot write files, run
+  commands or invoke MCP servers even when `settings.json` allows writes in the
+  work root and `agent_may_run` commands.
+- **`SlotSettings(workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)`**
+  and **`SlotSettingsForMode(sandbox, ...)`**
+  return inline `--settings` JSON for worker slot `1..maxSlots`
+  ([worker](/modules/worker.md)): they validate `taskID` (`task.ValidID` when
+  non-empty) and allow `write_file(<workRoot>/slot-<slot>/<lower(taskID)>)`
+  (or `write_file(<workRoot>/slot-<slot>)` when `taskID` is empty, omitting
+  trailing slashes so `agy`'s `exebox` Seatbelt sandbox mounts the active
+  checkout read-write even when `<workRoot>` sits inside a dot-directory such as
+  `~/.agy-sdlc/work`),
+  `TreeCommandRules()` when `sandbox` is `true` (omitted under `--sandbox=false`
+  when `exebox` Seatbelt is inactive; six anchored `command(regex:...)` rules permitting
+  standalone repo-relative read-only navigation/search—`ls [-1|-a|-l|-F|-R]`,
+  `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]`, and
+  `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...` (accepting
+  unquoted safe tokens, single-quoted `'...'` patterns excluding `'`, and safe
+  double-quoted `"..."` patterns excluding `"`, `$`, `` ` ``, `\`, and `!`,
+  limited to printable ASCII—forbidding non-ASCII, control characters and
+  newlines—and forbidding leading `-` on quoted patterns unless `--` precedes
+  the pattern so shell quote stripping cannot smuggle `grep` options)—and tree edits
+  `mkdir [-p]`, `mv [-f]`, and `rm -f|-rf|-fr`—requiring `-f` on `rm` and at
+  least one path operand on `grep` so headless `run_command` never hangs on an
+  interactive prompt or stdin, and excluding `-L`, `-H`, and `grep -R` symlink
+  dereferencing—with no leading `-`/`/`/`~`, no `..` or case-insensitive `.git`
+  path segment, and no globs, quotes outside `grep` patterns, or shell metacharacters, so worker runs
+  can list directories, locate files, grep symbols/imports, reorganize
+  directories, rename or move files, and delete obsolete files without editing
+  `settings.json`),
+  plus `read_file(<dir>)` for any clean absolute worker-staged read-only
+  directory passed in `readOnlyDirs` (resolving symlinks and macOS `/tmp`
+  `<->` `/private/tmp` aliases regardless of which spelling was passed,
+  refusing paths overlapping `<stateRoot>`, `<workRoot>`, or
+  any slot, and adding `write_file(<dir>)` to `deny`), and denies `mcp(*)`,
+  `write_file(<workRoot>/slot-<j>)` and
+  `read_file(<workRoot>/slot-<j>)` for every sibling slot `j != slot`
+  (`1..maxSlots`), plus `read_file(<stateRoot>/plans)` and
+  `write_file(<stateRoot>)`. *Why:* `settings.json` keeps host paths outside
+  `<workRoot>` closed by default and holds a single top-level
+  `write_file(<workRoot>/)` rule so changing concurrency never requires rewriting
+  `settings.json`, while each worker slot's `--settings` restricts the agent's
+  own tool calls and Seatbelt mounts to its active task checkout so a
+  prompt-injected agent cannot read host secrets, a sibling slot's checkout, or
+  an in-flight planning checkout. Setup and check commands that the worker runs
+  are not covered by these settings.
+
 ## The report schemas
 
 `ReportSchema` asks for `outcome` (`done` or `blocked`), `summary`,
-`files_changed`, `checks_run` and, optionally, `open_questions`.
+`files_changed`, `checks_run` and, optionally, `open_questions` and `findings`
+(one `{ id, verdict, note }` per local CodeRabbit CLI finding from `F1`…, with
+`verdict` one of `fixed`, `invalid` and `needs_person`).
 `ResolveSchema` adds `threads`, one `{ id, verdict, note }` per review
-thread, with `verdict` one of `fixed`, `invalid` and `needs_person`.
-The worker writes them to `<state>/schemas/` and passes the path to
-`--json-schema`. A test keeps the two schemas in agreement.
+thread (`T1`…), failing check (`C1`…), or top-level owner pull-request comment
+(`P1`…), with `verdict` one of `fixed`, `invalid` and `needs_person` (sharing the
+same `findings` definition when local CLI review rounds run on a resolve task).
+The worker writes them to slot-private paths
+`<state>/schemas/slot-<slot>-<schema>.json` (so concurrent `new` and `resolve`
+slots never overwrite each other's schema) and passes the path to
+`--json-schema`. Every schema node declares its `"type"` (including `"type":
+"string"` on `"enum"` properties, which Gemini's `functionDeclaration`
+validator requires), and tests check both that invariant and that the two
+schemas stay in agreement.

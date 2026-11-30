@@ -16,7 +16,7 @@ This concept is written ahead of the code it describes, which is what its
 - the orchestrator's state machine, the ticket sources, the task table and
   the queue ([orchestrate](/workflows/orchestrate.md));
 - triage and planning on ADK, and the approval pause
-  ([triage](/modules/triage.md));
+  ([planner](/modules/planner.md));
 - signed webhooks ([intake](/modules/intake.md)) and the worker's socket
   ([queue](/modules/queue.md));
 - one program for a single-user Mac, the orchestrator running the worker's

@@ -3,17 +3,18 @@ type: Workflow
 title: publish
 description: How a result reaches GitHub in the owner's name, re-verified, pushed without overwriting, opened as a draft marked as the agent's or answered thread by thread, and resumed after a failure.
 tags: [publisher, github, pull-requests, push]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
+resource: internal/publisher/flow
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-15T23:06:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor, at: 2026-11-12T16:10:00Z }]
 ---
 
 # publish
 
 ```sh
-agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json] [--config ...] [--state ...]
+agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json] [--state ...]
 ```
 
 `publish` puts a task's result on GitHub in the owner's name, with their
@@ -31,43 +32,80 @@ rewritten the output after `run` ended.
    ([the record](#the-record)).
 2. **Reads `result.json`,** which must be for this task. It then takes the
    owner's login, renewed if it's due, and refuses one that isn't the
-   owner's ([app](/modules/app.md)).
+   owner's ([app](/modules/app.md)). For a resolve task, it reads the pull
+   request's state on GitHub and refuses with `ErrPRNotOpen` if the pull
+   request has already merged or closed, before escalating, holding, pushing,
+   or posting replies.
 3. **Hands off a resolve task that needs a person.** The pull request is
    labeled, assigned to the owner, and given a comment with the reason and the
-   agent's notes on every open thread. The command exits `2`.
+   agent's notes on every open item (advancing `owner_comment_id`—or recording
+   `answered_comment_ids` when `pr.skipped_comment_id` held back an earlier
+   oversized comment—with `Published.CommentsAnswered` only for positive IDs
+   from non-truncated `P1`… owner comments after the handoff succeeds, leaving
+   truncated comments unchanged and without posting `CommentsReply`). The command exits `2`.
 4. **Refuses** anything else that isn't `ready_for_pr` or `unreviewed`.
 5. **Builds the pull request's title and body** for a new task, and scans them
    for credentials on every attempt.
-6. **Pushes, unless an earlier attempt already did, or a fix round answered
-   its threads without a change.** An unreviewed change always brings
-   one, so a result that says unreviewed but names no patch is refused
-   first, before anything is recorded, held or posted for it:
-   - **The patch** is read from the output directory by its base name only.
-   - **The parent:**
-     - A resolve task's change must have been made on the pull request's head.
-     - A new task's parent must be on the base branch, checked through
+6. **Pushes, unless an earlier attempt already did, or a non-sync fix round
+   answered its threads without a change.** An unreviewed change on a non-sync
+   task always brings a patch, so a result that says unreviewed without a patch
+   (and without `pr.base_sha`) is refused first, before anything is recorded,
+   held or posted for it; a base sync (`pr.base_sha != ""`) always pushes its
+   2-parent merge commit (`parents: [head_sha, base_sha]`), even when the
+   3-way merged tree matches `head_sha` with an empty patch:
+   - **The patch** is read from the output directory by its base name only (or
+     empty on a base sync whose merged tree equals `head_sha`).
+   - **The parent (and merge parent):**
+     - A resolve task's change must have been made on the pull request's head;
+       when `pr.base_sha` is set, `result.merge_parent` must match `pr.base_sha`
+       and be on `base_ref`, checked through GitHub's compare API.
+     - A new task's parent must be on the base branch (`base_branch`, or
+       `base_ref` for a branch-only scheduled task), checked through
        GitHub's compare API, so a doctored result can't bring in commits the
        patch doesn't show.
    - **The branch:**
      - A fix goes to the pull request's branch.
-     - A new change goes to `agy/<ticket key>`, keeping the key's case
+     - A branch-only scheduled task (`no_pr: true`) goes to `schedule_branch`
+       (`agy/sched-<id>`), creating the branch when `base_ref` is `base_branch`
+       and fast-forwarding it with a lease when `base_ref` is `schedule_branch`.
+     - Any other new change goes to `agy/<ticket key>`, keeping the key's case
        because Jira links branches by the uppercase key.
-   - **The commit's names:** the App's bot, looked up from the login,
-     authors the commit, and the owner commits it. With `commit_author:
-     owner`, for repositories whose push rules accept only people's
-     addresses, the owner is the author too, and the message credits the
-     bot in a `Co-authored-by` line.
-   - **The commit message** is scanned for credentials.
+   - **The commit's names:** in `app` mode, the App's bot, looked up from the
+     login, authors the commit, and the owner commits it; with
+     `commit_author: owner`, for repositories whose push rules accept only
+     people's addresses, the owner is the author too, and the message credits
+     the bot in a `Co-authored-by` line. In `token` mode (where `bot.Login` is
+     empty), the owner authors and commits the change with no `Co-authored-by`
+     line.
+   - **The commit message** uses `SyncMessage` (`Agy-Sync: <seq>`) for a pure
+     upstream base sync with zero review threads and zero failing checks, or
+     `FixMessage` (`Agy-Round: <seq>`) / `CommitMessage`, and is scanned for
+     credentials.
    - **The push itself** is [Push](/modules/publish.md):
-     - a fresh clone of the parent, with the patch applied
-     - protected paths re-checked, and symlinks and submodules refused
-     - every changed file scanned for credentials
-     - one commit, pushed with a lease that refuses to overwrite anything.
+     - a fresh clone of the parent (plus `merge_parent` with progressive
+       deepening until a complete merge base is reached on a base sync), with
+       the patch applied to the index
+     - protected paths re-checked (against their independent 3-way merge of
+       `parent` and `merge_parent` on a base sync, refusing any 3-way protected
+       conflict or agent modification), and submodules and added or modified
+       symlinks refused (allowing, on a base sync, only a symlink already
+       unchanged at `parent` or `merge_parent` or a submodule deletion already
+       present in `merge_parent`)
+     - every changed file scanned for credentials against its `parent` (and
+       `merge_parent` on a base sync) blob plus, lazily via
+       `secretscan.Baseline`, the committed `HEAD` (and `merge_parent`) blobs
+       of all staged non-submodule paths so pre-existing exact-match fixture
+       tokens moved or split across files pass while any distinct new token
+       hash fails
+     - one commit (`commit-tree -p <parent> -p <merge_parent>` on a base sync),
+       pushed with a lease that refuses to overwrite anything.
        A fix round's push that a moved branch refuses says so, and the
        pull request is read again, so the round is planned again on its
        head as it is now
    - **The record:** the push is recorded at once.
-7. **A new task: opens the pull request as a draft,** with the ticket key
+7. **A new task: opens the pull request as a draft** (unless `no_pr` is set,
+   in which case the push to `schedule_branch` finishes the task without
+   opening a pull request), with the ticket key
    first in the title, so Jira's GitHub integration links it. If an open pull
    request from the branch already exists, opened by an attempt that crashed
    before recording it, that one is adopted instead. Then it is labeled
@@ -78,22 +116,34 @@ rewritten the output after `run` ended.
    plans can't, refuses one with a 422. Then the pull request opens ready,
    its footer says so, and it asks the reviewers at once.
 
-   **An unreviewed change goes to the owner.** No CodeRabbit review covers
-   it ([run](/workflows/run.md)), so its body says so where a review's
-   result would be, quoting the worker's reason, and it asks no one else
-   to review it. Once it is open and labeled:
-   - the publisher records, in its own state, that the pull request holds a
-     change no review covers. That keeps it a draft: the resolver never
+   **An unreviewed change, one with bypassed blocking CLI findings, or one that
+   modified review-held paths goes to the owner.** An unreviewed change has no CodeRabbit review covering it
+   ([run](/workflows/run.md)), a `ready_for_pr` change with bypassed blocking
+   (`critical`/`major`) CLI findings (`Result.HasBypassedBlocking()`, refused when
+   `no_pr` is set) lists a defused summary of every bypassed CLI finding in its
+   body for manual review, and a change that modified review-held paths
+   (the union after applying `cfg.Held` to both `Result.ProtectedFiles` and the
+   publisher's recorded held files from `Pushed.Held`, refused before pushing
+   with `publish.Scrub`-redacted filenames when `no_pr` is set) lists the
+   modified review-held files in its body and handoff comment
+   (`ProtectedSummary`); none of them asks anyone else to review it yet. Once it is
+   open and labeled:
+   - the publisher records, in its own state, that the pull request is held (for
+     an unreviewed change, bypassed blocking CLI findings, or modified
+     review-held files). That keeps it a draft: the resolver never
      makes it ready, and no handoff does either, so only the owner can
      ([resolve](/workflows/resolve.md));
    - it is handed to the owner as any handoff is, labeled `needs-human`,
-     assigned to them, with a comment saying why, but left a draft. Where
-     drafts can't be, the label alone says it waits for them.
+     assigned to them, with a comment saying why, but left a draft (exiting `2`
+     on the CLI). For an unreviewed or bypassed-finding change where drafts
+     aren't supported on the repository, the label alone says it waits for them;
+     a change that modified review-held files refuses `NoDrafts` with an error
+     before opening or handing off a ready pull request.
 
    The orchestrator then notifies the owner ([orchestrate](/workflows/orchestrate.md)).
-8. **A resolve task: answers every thread and failing check, by the agent's
-   verdict.** Each
-   reply goes through the comment that started the thread, by the comment
+8. **A resolve task: answers every thread, failing check, and top-level owner
+   comment, by the agent's verdict.** Each
+   thread reply goes through the comment that started the thread, by the comment
    ID in the task, never the result's. It quotes the agent's words as code,
    with anything that looks like a credential withheld, and carries the
    agent's marker.
@@ -108,24 +158,54 @@ rewritten the output after `run` ended.
      owner for these alone, with `needs-human`.
    - **Not believed:** a thread the result doesn't answer, or one it says it
      fixed when nothing was pushed, needs a person.
-   - **Unreviewed:** a fix no CodeRabbit review covers is pushed and its
-     threads answered as any other. The pull request is then recorded as
-     holding it, before the push, and handed to the owner, a draft kept
-     one, with the worker's reason.
-   - **Failing checks:** one comment answers the round's checks, by the
-     names in the task: each one's verdict, "fixed in <sha>", "not this
-     change's doing" or "left to the owner", and the agent's note, as code.
-     It carries a marker for each check and the head they failed on, and
-     the publisher records them answered in its own state, so the resolver
-     takes none up again on that head ([resolve](/workflows/resolve.md)).
-     One left to the owner, unanswered, or said fixed with nothing pushed
-     goes in the handoff, linked to the pull request's checks, never to the
-     CI's own link. The comment goes up once: a retry finds it recorded.
+   - **Unreviewed, bypassed blocking CLI findings, or modified review-held paths:** for a fix no CodeRabbit review
+     covers, one with bypassed blocking local CLI findings, or one that modified
+     review-held paths, `pushWithGuards` (`Change.BeforePush`) records the pull
+     request as held and—when the round modifies review-held files—converts an
+     already-ready pull request back to a draft (`EnsureDraftState`, refusing to
+     push if draft conversion fails or drafts are unsupported) before updating
+     the branch, then answers its threads and comments and hands the pull request
+     to the owner (`Escalate` / `EscalateDraft`, keeping a draft one) with the
+     worker's reason, bypassed summary, or modified review-held file list.
+   - **Failing checks and top-level owner comments (one consolidated top-level
+     comment per round):** rather than posting separate `check-*`, `comment-*`,
+     and `handoff` comments that repeat `needs_person` notes, `answerThreads`
+     posts at most one top-level pull request comment for the round:
+     - When no item needs a person and the round is not held, it posts
+       `publish.RoundReply` carrying every `CheckMarker(head, name)` and
+       non-omitted `CommentMarker(commentID)` before `AgentMarker`, answering
+       each check (`fixed in <sha>`, `not this change's doing`) and owner
+       comment (after verifying via `resolve.Fetch` that no unedited agent
+       reply carrying `CommentMarker`—and, when checks are pending, matching
+       `CheckMarker` headers via `resolve.ChecksAnswered`—is already on GitHub,
+       restoring `CommentsAnswered` and `ChecksAnswered` before posting; a
+       lookup failure defers posting so retries never duplicate comments).
+     - When any thread, check, or owner comment needs a person—or the round is
+       unreviewed, bypassed blocking CLI findings, or modified review-held
+       files—`publish.Escalate` / `publish.EscalateDraft` posts one
+       `publish.RoundHandoff` carrying `HandoffMarker`, every `CheckMarker`,
+       and every non-omitted `CommentMarker` before `AgentMarker`, listing
+       fixed/declined check and comment outcomes once and listing
+       `needs_person` items once under `Needs a person:`: every `needs_person`
+       failing check (linking to the pull request's checks, never the CI's own
+       link) and top-level owner comment stays listed, while review threads
+       needing a person list at most 30 (`10` or `0` under compact presets when
+       bounding the comment within 60,000 bytes) with an `And <N> more.` count
+       so the owner checks the pull request for any unlisted threads (truncated
+       comments with `OmitMarker` never emit `CommentMarker` or advance
+       `owner_comment_id`).
+     - In both paths, the publisher reconciles `answered_checks` and
+       `owner_comment_id` (or `answered_comment_ids` above an unanswered
+       `pr.skipped_comment_id`) in `prs/<repo>-<N>.json` so retries and later
+       rounds never re-run answered items, and the
+       [orchestrator](/workflows/orchestrate.md) skips queuing a duplicate PR
+       `HandOff` in `stepFailed` when `flow.Publish` already escalated on the
+       PR (`p.HandedOff == true`).
 
    Every thread then has the agent's answer as its last word, so it comes
    back only when someone replies to it. *Why:* left unanswered, a thread
-   the agent declined came back on every round, and handed the pull
-   request off each time, live on KodalityWasm #56.
+   the agent declined would come back on every round and hand the pull
+   request off each time.
 
 ## Whose work it shows as
 
@@ -147,9 +227,8 @@ badge beside their name. So the work carries marks of its own:
   goes by the marker alone.
 
 *Why the owner's name and not the App's:* CodeRabbit skips a pull request a
-bot opens, and didn't act on the App's bot asking it to review one, live on
-KodalityWasm #54. And acting as the App took its private key on every
-machine that ran the tool.
+bot opens, and doesn't act on the App's bot asking it to review one. And
+acting as the App took its private key on every machine that ran the tool.
 
 *Who reviews:* GitHub won't ask a pull request's author to review it, so the
 owner is never asked. The repo config's `reviewers` are
@@ -165,8 +244,8 @@ their own actions, so the owner hears through a macOS notification
 | Banner | the hidden marker, then that the agent wrote it in its owner's name |
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
-| How the worker verified it | the last round's checks, then the review's result, with any non-blocking findings in a collapsed list; or, unreviewed, that no review covers it and the worker's reason |
-| Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), or, unreviewed, that it waits for its owner, and how review rounds work |
+| How the worker verified it | the last round's checks, then the latest non-empty review log's result, with any non-blocking findings in a collapsed list and any bypassed CLI findings summarized for manual review; or, unreviewed, that no review covers it and the worker's reason |
+| Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), or, when held (unreviewed or with bypassed blocking CLI findings), that it waits for its owner, and how review rounds work |
 
 All quoted text is defused ([publish package](/modules/publish.md)).
 
@@ -176,7 +255,7 @@ The publisher records each step as it happens, in its own state at
 `<state>/published/<task>.json`: the run it publishes, by when its task
 was issued, the push, the pull request and whether it
 opened as a draft, its label, the review request of one that opened ready, the threads
-answered, the handoff, why no review covers a change that went up unreviewed, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
+answered, the handoff, why no review covers a change that went up unreviewed or any bypassed blocking CLI findings holding it, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
 could rewrite. It decides what is pushed, opened and replied, so it is
 checked on every read as well. A record that doesn't parse is refused whole.
 A commit that isn't a full SHA is refused, and
@@ -185,8 +264,9 @@ URL, or a thread. With `--outputs`, the worker's state root can be a
 different one, which in production belongs to another user.
 
 A record is done only when every step for its task is:
-- a new task's pull request is open and labeled, and, unreviewed, handed
-  to the owner;
+- a new task's pull request is open and labeled, and, when unreviewed or
+  holding bypassed blocking CLI findings, handed to the owner (or, for a
+  `no_pr` task, its commit is pushed to `schedule_branch`);
 - every one of a resolve task's threads is answered, each fixed bot thread
   resolved, and any handoff made, with or without a push;
 - or a resolve task that needed a person was handed off.

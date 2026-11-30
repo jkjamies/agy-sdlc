@@ -13,19 +13,21 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/coderabbit"
-	"github.com/jkjamies/agy-sdlc/internal/doctor"
-	"github.com/jkjamies/agy-sdlc/internal/githubauth"
-	"github.com/jkjamies/agy-sdlc/internal/gitx"
-	"github.com/jkjamies/agy-sdlc/internal/launchd"
-	"github.com/jkjamies/agy-sdlc/internal/models"
-	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
-	"github.com/jkjamies/agy-sdlc/internal/run"
-	"github.com/jkjamies/agy-sdlc/internal/tickets"
-	"github.com/jkjamies/agy-sdlc/internal/worker"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/planner/models"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
 // doctorCmd checks this machine as serve --shared-user would use it, and
@@ -48,26 +50,6 @@ func doctorCmd(args []string) (int, error) {
 		return 1, nil
 	}
 	return 0, nil
-}
-
-// configsCheck says whether the repo configs' folder is there, and how
-// many configs it holds.
-func (e *env) configsCheck() doctor.Result {
-	entries, err := os.ReadDir(e.configDir)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return doctor.Result{Name: "repo configs", Status: doctor.Fail, Detail: e.configDir + " doesn't exist",
-			Fix: "agy-orchestrator init makes it; then add one JSON file per target repo, " + configExample}
-	case err != nil:
-		return doctor.Result{Name: "repo configs", Status: doctor.Fail, Detail: err.Error(), Fix: "give --config the folder of repo configs"}
-	}
-	n := 0
-	for _, en := range entries {
-		if strings.HasSuffix(en.Name(), ".json") {
-			n++
-		}
-	}
-	return doctor.Result{Name: "repo configs", Status: doctor.OK, Detail: fmt.Sprintf("%s: %d", e.configDir, n)}
 }
 
 // report prints each result on a line, and how to fix it on the next.
@@ -118,13 +100,16 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			add(doctor.Private(dir))
 		}
 	}
-	add(e.configsCheck())
-	ac, err := app.Load(e.appPath)
-	if err != nil {
-		add(doctor.Result{Name: "App config", Status: doctor.Fail, Detail: err.Error(),
+	ac, appErr := app.Load(e.appPath)
+	if appErr != nil {
+		add(doctor.Result{Name: "App config", Status: doctor.Fail, Detail: appErr.Error(),
 			Fix: "agy-orchestrator init --client-id <the App's client ID> --owner <your GitHub login>"})
 	} else {
-		add(doctor.Result{Name: "App config", Status: doctor.OK, Detail: "client " + ac.ClientID + ", owner " + ac.Owner})
+		detail := "client " + ac.ClientID + ", owner " + ac.Owner
+		if ac.IsTokenAuth() {
+			detail = "personal access token, owner " + ac.Owner
+		}
+		add(doctor.Result{Name: "App config", Status: doctor.OK, Detail: detail})
 		login := e.loginCheck(ctx, ac)
 		add(login)
 		if login.Status != doctor.Fail {
@@ -145,23 +130,70 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	}
 	add(doctor.Result{Name: "orchestrator config", Status: doctor.OK, Detail: e.orchPath})
 	switch {
-	case len(c.GitHub) == 0 && c.Jira == nil:
+	case len(c.GitHub) == 0 && c.Jira == nil && len(c.Schedules) == 0:
 		add(doctor.Result{Name: "ticket sources", Status: doctor.Fail, Detail: "none yet: serve runs, and takes no tickets",
-			Fix: "agy-orchestrator repo add OWNER/REPO --issues, or agy-orchestrator jira set"})
+			Fix: "agy-orchestrator repo issues NAME on, or agy-orchestrator jira set"})
+	case !c.taking() && c.Jira != nil && !c.Jira.Off && len(c.Jira.Projects) == 0:
+		add(doctor.Result{Name: "ticket sources", Status: doctor.Warn, Detail: "Jira has no projects selected: no new tickets are taken, and those already taken go on",
+			Fix: "select a project on the Setup page, or run agy-orchestrator jira set --project KEY"})
 	case !c.taking():
 		add(doctor.Result{Name: "ticket sources", Status: doctor.Warn, Detail: "every one is off: no new tickets are taken, and those already taken go on",
 			Fix: "agy-orchestrator repo issues NAME on, or agy-orchestrator jira on"})
 	}
 	var commands [][]string
 	programs := map[string]bool{}
-	for _, name := range c.repoNames() {
-		cfg, err := repoconfig.Load(e.configDir, name)
-		if err != nil {
-			add(doctor.Result{Name: "repo " + name, Status: doctor.Fail, Detail: err.Error(),
-				Fix: "add " + filepath.Join(e.configDir, name+".json") + ", " + configExample})
+	jiraActive := c.Jira != nil && !c.Jira.Off && len(c.Jira.Projects) > 0
+	activeRepos := c.activeRepoSet()
+	repoNames := c.repoNames()
+	overrides := e.readGitHubRepos()
+	byName := make(map[string]githubRepo, len(overrides))
+	for _, g := range overrides {
+		byName[g.Repo] = g
+	}
+	type repoCheck struct {
+		cfg     repoconfig.Config
+		err     error
+		results []doctor.Result
+		skipped bool
+	}
+	checked := make([]repoCheck, len(repoNames))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, name := range repoNames {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			cfg, err := e.resolveFromIndex(ctx, doctorWait, name, overrides, byName)
+			if err != nil {
+				checked[i] = repoCheck{err: err}
+				return
+			}
+			var results []doctor.Result
+			skipped := false
+			if appErr != nil || !ac.IsTokenAuth() || activeRepos[name] {
+				results = e.reachCheck(ctx, name, cfg)
+			} else {
+				skipped = true
+			}
+			checked[i] = repoCheck{cfg: cfg, results: results, skipped: skipped}
+		}(i, name)
+	}
+	wg.Wait()
+	skippedReach := 0
+	for i, name := range repoNames {
+		rc := checked[i]
+		if rc.err != nil {
+			add(doctor.Result{Name: "repo " + name, Status: doctor.Fail, Detail: rc.err.Error(),
+				Fix: "install the GitHub App on " + name + ", or set its clone URL and base branch with agy-orchestrator repo set " + name + " --clone-url URL --base BRANCH"})
 			continue
 		}
-		add(reachCheck(ctx, name, cfg)...)
+		if rc.skipped {
+			skippedReach++
+		}
+		cfg := rc.cfg
+		add(rc.results...)
 		// The worker finds a command's program on its own path, as
 		// this does; a repo's env reaches what the program starts.
 		for _, argv := range append(append([]repoconfig.Command{}, cfg.Setup...), checkCommands(cfg)...) {
@@ -176,9 +208,17 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			}
 		}
 	}
+	if jiraActive && skippedReach > 0 {
+		add(doctor.Result{Name: "repos", Status: doctor.Warn,
+			Detail: fmt.Sprintf("skipped remote reachability on %d unstarred synced repositories with no checks or settings", skippedReach),
+			Fix:    "star or configure the repositories Jira routes tickets to so doctor checks their SSH remotes and base branches"})
+	}
 	add(doctor.AgyPermissions(settings, w, root, commands)...)
 	if c.Jira != nil {
 		add(e.jiraCheck(ctx))
+	}
+	if c.Teams != nil {
+		add(e.teamsCheck())
 	}
 	if m := c.Models; m != nil {
 		add(modelsCheck(ctx, *m, e.orchPath))
@@ -210,8 +250,19 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 // missing or signed out fails here, where it shows, rather than at each run.
 func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
 	const name, fix = "coderabbit", "install the CodeRabbit CLI, then sign in to it with coderabbit auth login"
-	if names, err := e.repoConfigNames(); err == nil && len(names) > 0 && !slices.ContainsFunc(names, e.reviewedByCodeRabbit) {
-		return []doctor.Result{{Name: name, Status: doctor.OK, Detail: "off for every repo config: their changes go up as drafts for you"}}
+	if c, err := loadConfig(e.orchPath); err == nil {
+		names := c.repoNames()
+		resolve := e.passRepoResolver(ctx, c.GitHub)
+		anyOn := slices.ContainsFunc(names, func(repo string) bool {
+			if ctx.Err() != nil {
+				return true
+			}
+			cfg, rerr := resolve(repo)
+			return rerr != nil || !cfg.CodeRabbitOff
+		})
+		if ctx.Err() == nil && len(names) > 0 && !anyOn {
+			return []doctor.Result{{Name: name, Status: doctor.OK, Detail: "off for every repo: their changes go up as drafts for you"}}
+		}
 	}
 	found := doctor.Program(name, fix, false)
 	if found.Status != doctor.OK {
@@ -231,27 +282,30 @@ func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
 	return []doctor.Result{found, {Name: signIn, Status: doctor.OK, Detail: "signed in"}}
 }
 
-// reviewedByCodeRabbit reports whether the repo config name has the
-// CodeRabbit review on: one that can't be read may, so it counts as on.
-func (e *env) reviewedByCodeRabbit(name string) bool {
-	cfg, err := repoconfig.Load(e.configDir, name)
-	return err != nil || !cfg.CodeRabbitOff
-}
+// maxPages bounds each listing GitHub pages: a hundred a page.
+const maxPages = 10
 
 // permissionsCheck checks that each of the App's installations the login
-// reaches lets it read a pull request's checks and commit statuses: an App
-// made before the resolver read them has neither, and then a draft goes
-// ready without waiting for its checks.
+// reaches lets it read a pull request's checks, commit statuses, and Actions
+// job logs: an App made before the resolver read them lacks them, and then a
+// draft goes ready without waiting for its checks or fix rounds see only
+// check summaries.
 func (e *env) permissionsCheck(ctx context.Context, ac app.Config) doctor.Result {
 	const name = "App permissions"
-	const fix = "in the App's settings, under Permissions, set Checks and Commit statuses to Read-only, then approve the change on each installation"
+	const fix = "in the App's settings, under Permissions, set Actions, Checks and Commit statuses to Read-only, then approve the change on each installation"
+	const actionsFix = "in the App's settings, under Permissions, set Actions to Read-only, then approve the change on each installation"
+	if ac.IsTokenAuth() {
+		return doctor.Result{Name: name, Status: doctor.Warn,
+			Detail: "not checked in personal access token mode (fine-grained tokens have no Checks permission, so GitHub Check Runs can go unread and drafts can go ready before CI finishes)",
+			Fix:    "check on GitHub that this fine-grained token has Contents, Issues and Pull requests read and write, Actions and Commit statuses read-only, and no Workflows permission, on only your target repositories"}
+	}
 	ask, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
 	client, _, err := app.NewSession(ac).Client(ask)
 	if err != nil {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login"}
 	}
-	var lacking []string
+	var lackingChecks, lackingActions []string
 	n := 0
 	for page := 1; page <= maxPages; page++ {
 		var installs struct {
@@ -268,7 +322,10 @@ func (e *env) permissionsCheck(ctx context.Context, ac app.Config) doctor.Result
 		for _, in := range installs.Installations {
 			n++
 			if !reads(in.Permissions["checks"]) || !reads(in.Permissions["statuses"]) {
-				lacking = append(lacking, in.Account.Login)
+				lackingChecks = append(lackingChecks, in.Account.Login)
+			}
+			if !reads(in.Permissions["actions"]) {
+				lackingActions = append(lackingActions, in.Account.Login)
 			}
 		}
 		if len(installs.Installations) < 100 {
@@ -278,15 +335,18 @@ func (e *env) permissionsCheck(ctx context.Context, ac app.Config) doctor.Result
 	switch {
 	case n == 0:
 		return doctor.Result{Name: name, Status: doctor.Warn, Detail: "the App has no installation the login reaches", Fix: "install the App on the repositories it works on"}
-	case len(lacking) > 0:
+	case len(lackingChecks) > 0:
 		return doctor.Result{Name: name, Status: doctor.Warn, Fix: fix,
-			Detail: "the App can't read checks and commit statuses on " + strings.Join(lacking, ", ") + ", so a draft there goes ready without waiting for its checks"}
+			Detail: "the App can't read checks and commit statuses on " + strings.Join(lackingChecks, ", ") + ", so a draft there goes ready without waiting for its checks"}
+	case len(lackingActions) > 0:
+		return doctor.Result{Name: name, Status: doctor.Warn, Fix: actionsFix,
+			Detail: "the App can't read Actions job logs on " + strings.Join(lackingActions, ", ") + ", so fix rounds only see check summaries"}
 	}
 	where := "its installation"
 	if n > 1 {
 		where = fmt.Sprintf("all %d of its installations", n)
 	}
-	return doctor.Result{Name: name, Status: doctor.OK, Detail: "checks and commit statuses readable on " + where}
+	return doctor.Result{Name: name, Status: doctor.OK, Detail: "actions, checks and commit statuses readable on " + where}
 }
 
 // reads reports whether a permission's level, as GitHub gives it, lets the
@@ -308,6 +368,14 @@ func (e *env) loginCheck(ctx context.Context, ac app.Config) doctor.Result {
 	if !strings.EqualFold(t.Login, ac.Owner) {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "the login is " + t.Login + "'s, and the App config's owner is " + ac.Owner,
 			Fix: "agy-orchestrator login, as " + ac.Owner}
+	}
+	if ac.IsTokenAuth() && !githubauth.IsFineGrainedToken(t.Access) {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "token mode requires a fine-grained personal access token (github_pat_...)",
+			Fix: "agy-orchestrator login --token"}
+	}
+	if !ac.IsTokenAuth() && githubauth.IsFineGrainedToken(t.Access) {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "the login is a personal access token, which app mode refuses",
+			Fix: "agy-orchestrator login, or agy-orchestrator app set --mode token"}
 	}
 	a, _, err := app.LoginApp(e.appPath)
 	if err != nil {
@@ -338,7 +406,7 @@ func (e *env) loginCheck(ctx context.Context, ac app.Config) doctor.Result {
 // reachCheck checks that a repo's clone URL names a repo on GitHub, where
 // the orchestrator finds tickets and publishes, and that git reaches it and
 // its base branch as the worker's clone does.
-func reachCheck(ctx context.Context, repo string, cfg repoconfig.Config) []doctor.Result {
+func (e *env) reachCheck(ctx context.Context, repo string, cfg repoconfig.Config) []doctor.Result {
 	name, url := "repo "+repo, gitx.Redacted(cfg.CloneURL)
 	var rs []doctor.Result
 	if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
@@ -347,7 +415,11 @@ func reachCheck(ctx context.Context, repo string, cfg repoconfig.Config) []docto
 	}
 	ctx, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
-	err := gitx.Reach(ctx, cfg.CloneURL, cfg.BaseBranch)
+	reachFn := e.reach
+	if reachFn == nil {
+		reachFn = gitx.Reach
+	}
+	err := reachFn(ctx, cfg.CloneURL, cfg.BaseBranch)
 	fix := "check that the SSH agent holds a key GitHub takes: ssh -T git@github.com"
 	switch {
 	case err == nil:
@@ -416,7 +488,40 @@ func (e *env) jiraCheck(ctx context.Context) doctor.Result {
 		return doctor.Result{Name: name, Status: doctor.Warn, Detail: j.BaseURL + ", as " + who + "; the site couldn't say the cloud ID is its own: " + unsure,
 			Fix: "check that cloud_id is the one " + j.BaseURL + "/_edge/tenant_info names"}
 	}
+	if len(j.Projects) == 0 {
+		return doctor.Result{Name: name, Status: doctor.Warn, Detail: j.BaseURL + ", as " + who + "; no projects selected",
+			Fix: "select a project on the Setup page, or run agy-orchestrator jira set --project KEY"}
+	}
 	return doctor.Result{Name: name, Status: doctor.OK, Detail: j.BaseURL + ", as " + who}
+}
+
+// teamsCheck checks Teams's webhook file, and that it holds an https
+// webhook URL.
+func (e *env) teamsCheck() doctor.Result {
+	const name = "Teams"
+	edits.Lock()
+	c, err := loadConfig(e.orchPath)
+	var raw string
+	if err == nil && c.Teams != nil {
+		raw, err = readSecret(app.ExpandHome(c.Teams.WebhookFile))
+	}
+	edits.Unlock()
+	t := c.Teams
+	switch {
+	case err != nil && t != nil:
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator teams set, or put the webhook URL in " + t.WebhookFile + ", mode 600"}
+	case err != nil:
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "fix " + e.orchPath}
+	case t == nil:
+		return doctor.Result{Name: name, Status: doctor.OK, Detail: "not set up"}
+	}
+	if _, err := notify.CheckTeamsURL(raw); err != nil {
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator teams set"}
+	}
+	if t.Off {
+		return doctor.Result{Name: name, Status: doctor.OK, Detail: t.WebhookFile + " (off)"}
+	}
+	return doctor.Result{Name: name, Status: doctor.OK, Detail: t.WebhookFile}
 }
 
 // checkCommands are a repo config's checks' commands.
@@ -441,16 +546,37 @@ func (c config) repoNames() []string {
 	for _, g := range c.GitHub {
 		add(g.Repo)
 	}
-	if c.Jira != nil {
-		keys := make([]string, 0, len(c.Jira.Projects))
-		for k := range c.Jira.Projects {
-			keys = append(keys, k)
+	for _, s := range c.Schedules {
+		add(s.Repo)
+	}
+	return names
+}
+
+// activeRepoSet reports which repositories in c are active, starred, set up,
+// or named by an enabled schedule.
+func (c config) activeRepoSet() map[string]bool {
+	active := map[string]bool{}
+	for _, g := range c.GitHub {
+		if !g.Off || g.Starred || g.IsSetUp() {
+			active[g.Repo] = true
 		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			for _, r := range c.Jira.Projects[k].Repos {
-				add(r)
-			}
+	}
+	for _, s := range c.Schedules {
+		if !s.Off && s.Repo != "" {
+			active[s.Repo] = true
+		}
+	}
+	return active
+}
+
+// activeRepoNames are the active, starred, set-up, or scheduled repositories
+// in c, each once in config order.
+func (c config) activeRepoNames() []string {
+	active := c.activeRepoSet()
+	var names []string
+	for _, name := range c.repoNames() {
+		if active[name] {
+			names = append(names, name)
 		}
 	}
 	return names
@@ -473,9 +599,9 @@ func (e *env) folders(work string) []string {
 
 // apart refuses a work root from which agy could reach what the
 // orchestrator trusts, as serve --shared-user does: its state, the
-// worker's results, the queue and the repo configs, none of which may hold
-// the work root or sit in it; the other configs, the login, and agy's own
-// settings; or the owner's home folder, all of which it could then write.
+// worker's results and the queue, none of which may hold the work root or
+// sit in it; the configs, the login, and agy's own settings; or the
+// owner's home folder, all of which it could then write.
 // work is resolved.
 func (e *env) apart(work, settings string) error {
 	if home, err := os.UserHomeDir(); err == nil {
@@ -486,7 +612,7 @@ func (e *env) apart(work, settings string) error {
 			return fmt.Errorf("--work %s holds your home folder, all of which agy could then write", work)
 		}
 	}
-	for _, d := range []struct{ flag, dir string }{{"--state", e.stateRoot}, {"--outputs", e.outputs}, {"--queue", e.queueDir}, {"--config", e.configDir}} {
+	for _, d := range []struct{ flag, dir string }{{"--state", e.stateRoot}, {"--outputs", e.outputs}, {"--queue", e.queueDir}} {
 		for _, p := range [][2]string{{d.dir, work}, {work, d.dir}} {
 			switch in, err := within(p[0], p[1]); {
 			case err != nil:
@@ -508,7 +634,7 @@ func (e *env) apart(work, settings string) error {
 }
 
 // within reports whether path is dir or inside it: as spelled, links
-// resolved, and where dir exists by what the two name, as run.Within
+// resolved, and where dir exists by what the two name, as layout.Within
 // judges, so no link, firmlink or difference of case hides one in the
 // other. Neither need exist.
 func within(path, dir string) (bool, error) {
@@ -530,7 +656,7 @@ func within(path, dir string) (bool, error) {
 	case err != nil:
 		return false, err
 	}
-	return run.Within(p, d)
+	return layout.Within(p, d)
 }
 
 // resolved is path made absolute, with the links in the part of it that

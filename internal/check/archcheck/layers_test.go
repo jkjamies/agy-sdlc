@@ -1,0 +1,219 @@
+package archcheck
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
+)
+
+// githubPlatformPackages are the GitHub credential and API adapter packages
+// under internal/platform/. Least-privilege rules restrict them to GitHub-aware
+// layers (internal/publisher/, internal/orchestrator/ except page, and cmd/).
+var githubPlatformPackages = map[string]bool{
+	module + "/internal/platform/githubapp":  true,
+	module + "/internal/platform/githubauth": true,
+	module + "/internal/platform/app":        true,
+}
+
+// never are links some packages must never make, through anything they
+// link, each with why: what the Security standard says, held by the
+// compiler's own view of the build.
+var never = []struct {
+	pkgs, links []string
+	why         string
+}{
+	{
+		pkgs:  []string{"internal/platform/agy", "internal/worker/run", "internal/worker/worker", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/planner/models", "internal/orchestrator/orchestrator", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
+		why:   "the agent, its run, the validator and the worker's loop never hold GitHub, planner, ticket or notification access: the worker reads the tree, and only the orchestrator, or a person by hand, publishes",
+	},
+	{
+		pkgs:  []string{"internal/planner/planner", "internal/planner/models"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
+		why:   "the planner runs read-only ticket routing, triage and planning and never holds GitHub credentials or links the orchestrator, publisher, worker or validator",
+	},
+	{
+		pkgs:  []string{"internal/orchestrator/page"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/planner/models", "internal/platform/gitx", "internal/platform/agy", "internal/worker/run", "internal/platform/proc", "os/exec"},
+		why:   "the page acts only through the functions serve gives it: it reaches no GitHub, runs no git, agent or program, of itself",
+	},
+	{
+		pkgs:  []string{"internal/platform/buildinfo", "internal/platform/ghname", "internal/platform/githubapp", "internal/platform/layout", "internal/platform/queue", "internal/platform/repoconfig", "internal/platform/secretscan", "internal/platform/task", "internal/worker/seatbelt", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/usage"},
+		links: []string{"internal/platform/proc", "os/exec"},
+		why:   "the data, scanner, sandbox-profile and HTTP client packages start no program",
+	},
+}
+
+func TestLayerBoundaries(t *testing.T) {
+	for _, goos := range platforms {
+		pkgs := list(t, goos, "./...")
+		std := standardPackages(t, goos, pkgs)
+		graph := map[string][]string{}
+		for _, p := range pkgs {
+			graph[p.ImportPath] = p.Imports
+		}
+		for _, p := range pkgs {
+			if !inModule(p.ImportPath) {
+				continue
+			}
+			rel := strings.TrimPrefix(p.ImportPath, module+"/")
+			if strings.HasPrefix(rel, "internal/check/") || rel == "internal/check" {
+				continue
+			}
+			if strings.HasPrefix(rel, "internal/worker/") && rel != "internal/worker/run" {
+				for _, imp := range allImports(p) {
+					if strings.HasPrefix(imp, module+"/internal/validator/") {
+						t.Errorf("%s: %s imports %s directly; only internal/worker/run may import internal/validator/", goos, rel, strings.TrimPrefix(imp, module+"/"))
+					}
+				}
+			}
+			for dep, trail := range walkDeps(graph, p) {
+				depRel := strings.TrimPrefix(dep, module+"/")
+				if dep == module+"/internal/check" || strings.HasPrefix(depRel, "internal/check/") {
+					t.Errorf("%s: %s links %s outside internal/check/, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					continue
+				}
+				switch {
+				case strings.HasPrefix(rel, "internal/platform/"):
+					if !std[dep] && !strings.HasPrefix(dep, module+"/internal/platform/") {
+						t.Errorf("%s: %s may only link stdlib and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
+					}
+					if !githubPlatformPackages[p.ImportPath] && githubPlatformPackages[dep] {
+						t.Errorf("%s: non-GitHub platform package %s must not link %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
+				case strings.HasPrefix(rel, "internal/planner/"):
+					if !std[dep] && inModule(dep) && !hasAnyPrefix(depRel, "internal/planner/", "internal/platform/") {
+						t.Errorf("%s: %s may only link internal/planner/ and internal/platform/ within module, links %s through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
+					if githubPlatformPackages[dep] {
+						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
+				case strings.HasPrefix(rel, "internal/validator/"):
+					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/validator/", module+"/internal/platform/") {
+						t.Errorf("%s: %s may only link stdlib, internal/validator/, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
+					}
+					if githubPlatformPackages[dep] {
+						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
+				case strings.HasPrefix(rel, "internal/worker/"):
+					allowValidator := strings.HasPrefix(dep, module+"/internal/validator/") && (rel == "internal/worker/run" || (rel == "internal/worker/worker" && slices.Contains(trail, module+"/internal/worker/run")))
+					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/worker/", module+"/internal/platform/") && !allowValidator {
+						t.Errorf("%s: %s may only link stdlib, internal/worker/, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
+					}
+					if githubPlatformPackages[dep] {
+						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
+				case strings.HasPrefix(rel, "internal/publisher/"):
+					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/publisher/", module+"/internal/platform/") {
+						t.Errorf("%s: %s may only link stdlib, internal/publisher/, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
+					}
+				case strings.HasPrefix(rel, "internal/orchestrator/"):
+					if !std[dep] && inModule(dep) && !hasAnyPrefix(depRel, "internal/orchestrator/", "internal/platform/", "internal/planner/", "internal/publisher/") {
+						t.Errorf("%s: %s may only link internal/orchestrator/, internal/platform/, internal/planner/, and internal/publisher/ within module, links %s through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
+					if rel == "internal/orchestrator/page" && (githubPlatformPackages[dep] || hasAnyPrefix(depRel, "internal/publisher/", "internal/planner/")) {
+						t.Errorf("%s: %s must not link %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
+				}
+			}
+		}
+	}
+}
+
+func walkDeps(graph map[string][]string, start pkg) map[string][]string {
+	prev := map[string]string{start.ImportPath: ""}
+	var queue []string
+	for _, imp := range allImports(start) {
+		if _, seen := prev[imp]; !seen {
+			prev[imp] = start.ImportPath
+			queue = append(queue, imp)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, next := range graph[cur] {
+			if _, seen := prev[next]; !seen {
+				prev[next] = cur
+				queue = append(queue, next)
+			}
+		}
+	}
+	out := make(map[string][]string, len(prev)-1)
+	for dep := range prev {
+		if dep == start.ImportPath {
+			continue
+		}
+		var path []string
+		for at := dep; at != ""; at = prev[at] {
+			path = append([]string{at}, path...)
+		}
+		out[dep] = path
+	}
+	return out
+}
+
+func TestNoPackageLinksWhatItMustNot(t *testing.T) {
+	for _, goos := range platforms {
+		for _, rule := range never {
+			for _, p := range rule.pkgs {
+				from := module + "/" + p
+				pkgs := list(t, goos, "./"+p)
+				for _, dep := range pkgs {
+					for _, l := range rule.links {
+						if dep.ImportPath == l || dep.ImportPath == module+"/"+l {
+							t.Errorf("%s: %s links %s, through %s: %s", goos, p, l, strings.Join(chain(pkgs, from, dep.ImportPath), " → "), rule.why)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestEveryPackageHasTests(t *testing.T) {
+	gocmd, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("the architecture tests need the go command: %v", err)
+	}
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gocmd, "list", "-json=ImportPath,TestGoFiles,XTestGoFiles", "./...")
+	proc.Group(cmd, 5*time.Second)
+	cmd.Dir = root
+	cmd.Env = goEnv("GOFLAGS=-mod=readonly", "GOWORK=off")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	// This package is among them only when go list ran over the module.
+	self := false
+	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
+		var p struct {
+			ImportPath                string
+			TestGoFiles, XTestGoFiles []string
+		}
+		if err := dec.Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		self = self || p.ImportPath == module+"/internal/check/archcheck"
+		if len(p.TestGoFiles)+len(p.XTestGoFiles) == 0 {
+			t.Errorf("%s has no tests: every package is tested, so the coverage gate measures it", p.ImportPath)
+		}
+	}
+	if !self {
+		t.Fatalf("go list, in %s, didn't list %s/internal/check/archcheck: it didn't list the module's packages", root, module)
+	}
+}

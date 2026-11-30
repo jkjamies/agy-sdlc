@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: models
 description: The models the orchestrator's agents run on, through ADK's model interface, covering Ollama on this machine through a small adapter, Gemini through genai, and how a provider is chosen.
 tags: [adk, models, ollama, gemini]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/models
+resource: internal/planner/models
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T07:57:53Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # models
 
-`internal/models` gives ADK its models, as `model.LLM` values from
+`internal/planner/models` gives ADK its models, as `model.LLM` values from
 `google.golang.org/adk/v2/model`:
 
 ```go
@@ -23,7 +24,7 @@ type LLM interface {
 ```
 
 `New(ctx, Config)` returns a `Pair`: a fast model for
-[triage](/modules/triage.md) and a strong one for plans. It refuses what
+[planner](/modules/planner.md) and a strong one for plans. It refuses what
 `Config.Validate()` refuses, which the doctor asks too: a provider other
 than these two, missing names, a negative `num_ctx`, or an Ollama host
 the table rules out.
@@ -31,12 +32,15 @@ the table rules out.
 | `provider` | Models | Credentials |
 |---|---|---|
 | `ollama` | served by Ollama on `host`, `http://127.0.0.1:11434` by default, such as `gemma4:12b` and `gemma4:26b` | none. `host` must be this machine over http, or any host over https, since tickets travel in every request |
-| `gemini` | ADK's own Gemini model, through genai | genai's environment: `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` and application default credentials for Vertex AI, or `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
+| `gemini` | ADK's own Gemini model, through genai | genai's environment: `GOOGLE_GENAI_USE_VERTEXAI` (or `GOOGLE_GENAI_USE_ENTERPRISE`), `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` and application default credentials for Vertex AI, or `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
 
 genai also reads `GOOGLE_GEMINI_BASE_URL` and `GOOGLE_VERTEX_BASE_URL`, which
-send every request somewhere else. The orchestrator's environment is
-configuration it trusts, like its config file; set it from nothing a ticket
-can reach.
+send every request somewhere else, and `GOOGLE_GENAI_API_VERSION`, which
+chooses the API version; when `GOOGLE_GENAI_API_VERSION` is unset, `New`
+keeps the Gemini Developer API path on `v1beta` (so preview and `-latest`
+model aliases continue to work) while leaving Vertex AI on its `v1beta1`
+default. The orchestrator's environment is configuration it trusts, like its
+config file; set it from nothing a ticket can reach.
 
 ## The Ollama adapter
 
@@ -79,7 +83,7 @@ password is refused without being quoted.
 
 ## The dependency line
 
-With [triage](/modules/triage.md), this is the only package that imports ADK
+With [planner](/modules/planner.md), this is the only package that imports ADK
 or genai. The worker, which runs agent-written code, links neither: only the
 standard library and this module. [The architecture tests](/tooling/architecture-tests.md)
 hold both lines ([Go conventions](/standards/go-conventions.md)).

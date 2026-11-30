@@ -3,17 +3,20 @@ type: Workflow
 title: resolve
 description: How review on an agent's pull request becomes a planned fix round or a handoff, covering whose threads count, the cap, failures and the task it writes.
 tags: [resolver, review, fix-rounds, cap]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/flow
+resource: internal/publisher/flow
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-15T23:06:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified:
+  - { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
+  - { by: agent:antigravity, at: 2026-11-16T20:50:00Z }
 ---
 
 # resolve
 
 ```sh
-agy-worker resolve --repo NAME --pr N [--app ...] [--config ...] [--state ...]
+agy-worker resolve --repo NAME --pr N [--sync] [--app ...] [--state ...]
 agy-worker run --task <state>/tasks/<repo>-pr<N>-r<seq>.json       # as the worker's user
 agy-worker publish --task <state>/tasks/<repo>-pr<N>-r<seq>.json   # as the publisher's
 ```
@@ -29,48 +32,79 @@ the two commands after it.
 
 1. **Locks the pull request.** One resolver at a time per pull request.
 2. **Reads the pull request** as the owner, using one GraphQL query
-   ([resolve package](/modules/resolve.md)): the labels, when the cap label
-   was last added, whether it has been ready for review before, the reviews,
-   the commits, the recent comments and the review threads; then, in a
-   query of their own, the head's checks. It records when it first saw the
-   head commit, in its own state (`prs/<repo>-<N>.json`). A handoff it
-   started there and didn't finish is finished first.
+   ([resolve package](/modules/resolve.md)): the head and live base commit SHAs
+   (`headRefOid` and `baseRef.target.oid`), `reviewDecision`, the labels, when the cap
+   label was last added, whether it has been ready for review before, the
+   reviews, the commits, the top-level comments (paginated up to 20 pages of
+   100 comments plus a trailing `last: 100` window when needed) and the review threads; then, in a
+   query of their own, the head's checks (reading standard GraphQL
+   `CheckRun.text` alongside title, summary and annotations, and hydrating a
+   bounded 64 KiB credential-scrubbed log tail from GitHub Actions for failed
+   same-repo jobs whose `Text` is empty or only a generic exit-code line,
+   falling back cleanly to the GraphQL summary on `403`/`404` when `Actions:
+   Read-only` is absent), and via GitHub's compare API whether
+   the head is behind the base branch (`publish.Behind`). It records when it
+   first saw the head commit, any conflict settle timestamps, and its base-sync
+   watermarks in its own state (`prs/<repo>-<N>.json`). A handoff it started
+   there and didn't finish is finished first.
 3. **Decides,** as below.
 4. **Plans the round, if there is one:**
    - **The task:** a resolve task with ID `<repo>-pr<N>-r<seq>`, where `seq`
-     numbers the round over the pull request's whole life, so a later round
-     never reuses an earlier one's directories. The same round planned
-     again, as after a handoff that pushed nothing, keeps its ID. Each
-     planning is issued as a run of its own, so publishing tells the runs
-     apart ([task](/modules/task.md)).
+     numbers the round monotonically over the pull request's whole life (persisted
+     in `prs/<repo>-<N>.json` as `round_seq` alongside `Agy-Round:` and
+     `Agy-Sync:` commit trailers so earlier trailered commits scrolling out of
+     `commits(last:100)` or answer-only rounds never repeat an ID), so a later
+     round never reuses an earlier one's directories (fitting complete owner-comment
+     bodies in ascending `CommentID` order—dropping standalone-oversized comments
+     first when other owner comments are present and recording `pr.skipped_comment_id`
+     so later comments are delivered without advancing `owner_comment_id` past the
+     skipped comment, and marking a single comment `truncated` only when it is the
+     sole comment and exceeds `queue.MaxItem` on its own—plus check payloads
+     shortest-first against `queue.EncodeItem` within `queue.MaxItem`, `256 KiB`,
+     while keeping `Summary` ahead of `Text`). When the round syncs the base branch, `pr.base_sha` binds the
+     round to `(head_sha, base_sha)`. The same incomplete round planned again on
+     the same head, as after a failure or handoff that pushed nothing, keeps its
+     ID (`round_seq_head`). Each planning is issued as a
+     run of its own, so publishing tells the runs apart ([task](/modules/task.md)).
    - **Failures:** if this round has already failed 3 times on the same head
-     commit, the pull request is handed off instead. A failure leaves nothing
-     on GitHub, so without that limit the same failing round would run on
-     every trigger.
+     commit (or on the same `(head_sha, base_sha)` pair for a pure base sync with
+     no review threads or failing checks; thread- and check-fix rounds always
+     count by `HeadSHA` alone, regardless of `BaseSHA` changes), the pull request
+     is handed off instead. A failure leaves nothing on GitHub, so without that
+     limit the same failing round would run on every trigger.
    - **The label:** comes off if the owner's review just lifted it.
    - **The file:** the task is written to `<state>/tasks/`, and the command
      prints the two commands that finish the round.
 
 ## The decision
 
-**Which pull requests:** open, from a branch in the same repo, on an `agy/`
-branch, and opened by the agent: by the owner's account, with the agent's
-marker in the description ([publish](/workflows/publish.md)). Anything else
-is left alone, the owner's own pull requests and any a bot opened among
-them.
+**Which pull requests:** open, from a branch in the same repo, and either:
+- opened by the agent: on an `agy/` branch, by the owner's account, with the
+  agent's marker in the description ([publish](/workflows/publish.md));
+- or adopted by the owner ([orchestrate](/workflows/orchestrate.md)): recorded
+  as adopted in the publisher's pull request state with its allowed head
+  branch, opened by the owner's account, and on that branch (never `main`,
+  `master` or the pull request's base branch).
 
-**When it waits:** while the cap label is on and the owner hasn't reviewed
+Anything else is left alone, the owner's other pull requests and any a bot
+opened among them.
+
+**When it waits:** while the cap label is on and the owner hasn't reviewed (or
+posted an unedited top-level conversation comment other than `/sync` or a
+single-line `@coderabbitai` command)
 since it was added, nothing runs. "Run nothing more on it" means exactly that.
 A held draft, below, is still asked about, once for each head, so
 CodeRabbit's review is there when the owner looks; its threads wait for
 them like any others.
 
 **A held draft stays one.** A pull request the publisher pushed a change to
-that no CodeRabbit review covers holds it for good, by the publisher's own
+that no CodeRabbit review covers, that carries bypassed blocking local CLI
+findings, or that modified review-held paths (`instruction_files`, `.agents/`,
+`**/CODEOWNERS`, `.coderabbit.yaml`/`.yml`) holds it for good, by the publisher's own
 record ([publish](/workflows/publish.md)). Then the resolver never makes it
 ready, whatever CodeRabbit says or however long it waits, and no handoff
 readies it: the owner does, once they have looked. Fix rounds still run on
-it after their review, as on any other.
+it after their review or top-level conversation comment, as on any other.
 
 **A draft goes ready once CodeRabbit has had its say.** A new pull request
 opens as a draft ([publish](/workflows/publish.md)), and nobody is asked to
@@ -94,10 +128,13 @@ review it until then:
   name, with the fixed comment `@coderabbitai review`, tagged with the head,
   and waits for that review. It records the request in its own state too,
   so it holds once the comment is no longer among the recent ones. A skip
-  from before it asked is no review. CodeRabbit didn't act on the request
-  when the App's bot made it, live on KodalityWasm #54, which is why the
-  agent acts as the owner; that it acts on the owner's is yet to be seen
-  live. If it doesn't, the draft goes ready when the wait runs out. Only
+  from before it asked is no review. CodeRabbit doesn't act on the request
+  when the App's bot makes it, which is why the agent acts as the owner; if
+  it doesn't, the draft goes ready when the wait runs out. When a draft's
+  new head came from a clean 3-way base sync (`clean_merge`: zero conflict
+  resolutions and zero harmonization edits beyond the 3-way merge of a head
+  already covered before the sync), it goes ready once its checks settle
+  without re-asking `@coderabbitai review`. Only
   drafts are asked about: once a pull request is ready, its reviewers have
   it, and fix rounds on it aren't.
 - **No review in time:** rate-limited, skipped, or nothing about the head,
@@ -182,10 +219,13 @@ those that count, is taken up as a thread is, in the same round as any
 threads, up to 10 a round, the rest waiting for the next if they still
 fail. *Why:* the worker's checks run on the Mac, and CI often runs on
 Linux, or runs checks the Mac can't.
-- **What the agent gets:** each check's name, and what it said of itself:
-  a check run's title and summary, then its first 10 annotations, the lines
-  its errors point at, or a status's description. It is the CI's text, so
-  it is fenced as untrusted ([run](/workflows/run.md)).
+- **What the agent gets:** each check's name, what it said of itself (a check
+  run's title, summary and first 10 annotations, or a status's description),
+  and its `Check.Text` (standard `CheckRun.text`, or a bounded 64 KiB
+  credential-scrubbed tail of the failed GitHub Actions job log when `Text`
+  was empty or a generic exit-code line, preserving trailing failure lines
+  when trimmed to fit `queue.MaxItem`). It is the CI's text, so it is fenced
+  as untrusted ([run](/workflows/run.md)).
 - **What it answers:** a verdict on each, as for a thread: `fixed`;
   `invalid`, not this change's doing, such as a flaky test, an outage or a
   failure the base branch has too; or `needs_person`.
@@ -201,38 +241,90 @@ Linux, or runs checks the Mac can't.
 - **Without the App's permission to read checks,** none is read, and none
   starts a round.
 
-**Behind or in conflict.** *Why:* a pull request that can't merge waits on
-someone, and it should be clear on whom.
-- **In conflict** with its base, it goes to the owner, as a handoff, threads
-  or not: the agent never merges or rewrites a branch, and no fix round
-  settles a conflict. Once the owner has settled it, their review starts
-  the agent again.
-- **Behind** its base, where the repository requires branches to be current
-  before they merge, and with nothing else to do, the publisher asks GitHub
-  to update the branch: GitHub merges the base into it, never rewriting it,
-  and only while it is at the head read.
-  - **Only where required.** GitHub's `BEHIND` alone doesn't say the
-    repository requires it, so the publisher reads that too: a ruleset's
-    required status checks with their strict policy, or the branch's classic
-    protection. GitHub shows classic protection only with the Administration
-    read permission, which the App doesn't ask for, so where classic
-    protection alone requires it, the owner updates the branch, as before. A
-    base that doesn't require it, or whose rules can't be read, is left as
-    it is, with no merge commit it needn't have.
-  - **Once a head,** by the publisher's own record. Still behind at that
-    head 30 minutes after GitHub took the update, it goes to the owner
-    rather than wait for good.
-  - **A draft** is a draft to GitHub rather than behind, so it is updated
-    once it is ready.
-- **When GitHub refuses,** as for a base whose new commits change its
-  workflows, which the App may not touch, that is acting that failed: it
-  is tried again, and goes to a person once it keeps failing
-  ([orchestrate](/workflows/orchestrate.md)).
+**Top-level owner conversation comments start fix rounds.** An unedited
+top-level comment on the pull request's Conversation tab from the owner's
+`User` account (`updatedAt == createdAt`, without the agent's marker, not
+`/sync` and not a single-line `@coderabbitai` command) acts as owner review
+activity: it lifts `needs-human` when posted after the label, resets the round
+and active ticket spend counters, and joins the round as `P1`, `P2`… alongside
+any pending review threads and failing checks.
+- **Once per comment:** each comment has a positive GitHub `DatabaseID`. On a
+  normal round, the publisher posts one conversation reply (`publish.CommentsReply`) carrying
+  `CommentMarker(commentID)` (`<!-- agy-sdlc:comment-<id> -->`) and advances
+  `owner_comment_id` (or records out-of-order `answered_comment_ids` when an
+  earlier oversized comment was skipped via `pr.skipped_comment_id`) in
+  `prs/<repo>-<N>.json` (`flow.Adopt` seeds `owner_comment_id` past pre-adoption
+  comments when taking over an external pull request; whole-round `NeedsHuman`
+  handoffs record positive non-truncated comment IDs after posting the handoff
+  comment without a separate `CommentsReply`, while `Truncated` comments stay
+  unrecorded), so an answered comment
+  never triggers another round.
+- **Unedited only:** anyone with repository write access can edit an existing
+  pull request comment on GitHub, so edited top-level owner comments and edited
+  agent replies carrying `CommentMarker` are both ignored.
 
-**The cap:** rounds are the commits with an `Agy-Round:` trailer, counted by
-author date, which survives a rebase, unlike the commit date.
-- At `max_rounds` rounds since the owner's last review, 3 by default, the pull
-  request is handed off.
+**Behind or in conflict.** *Why:* when `base_ref` advances under an open pull
+request, blind server-side merges miss cross-PR semantic drift while eager
+syncs on every `main` commit cause CI and review churn. Both conflicting and
+behind-base pull requests go through the worker's verified 2-parent merge and
+semantic harmonization flow ([run](/workflows/run.md),
+[publish](/workflows/publish.md)), gated deterministically by lifecycle:
+- **Detecting behind-base:** GitHub's `mergeStateStatus` reports `DRAFT` on
+  drafts and `CLEAN` when strict status checks are off, while GraphQL
+  `PullRequest.baseRefOid` stays frozen on conflicting pull requests and updates
+  lazily, so [flow](/modules/flow.md) checks `publish.Behind` via GitHub's
+  compare API (`behind_by > 0` or compare `status` `"behind"` / `"diverged"`,
+  alongside `MergeState == "BEHIND"`) against the live target branch tip
+  `baseRef.target.oid` (`BaseSHA`).
+- **In conflict (`CONFLICTING`):** also checks `publish.Behind` against
+  `BaseSHA` (falling back when compare returns `403` or `404`, and retrying
+  transient compare errors) so a head that already contains `BaseSHA`—such as
+  right after a merge push while GitHub recomputes `mergeable`, even if pushed
+  manually without `synced_head`—clears any stale conflict timestamps and waits
+  as already synced rather than planning a no-op merge. Otherwise it waits a
+  settle window (`10` minutes of quiet after `BaseSHA` last changed, capped at
+  `30` minutes from when the conflict was first observed on the head in
+  `prs/<repo>-<N>.json`) so back-to-back merges into `main` coalesce into one
+  merge commit. Once settled, it plans a conflict-resolution and harmonization
+  round bound to `(HeadSHA, BaseSHA)`, bundling any pending review threads and
+  failing checks into the same task. If `BaseSHA` already matches `synced_base`
+  on `synced_head` (while GitHub's mergeability state catches up after pushing
+  the merge commit), it waits; 3 failed attempts on `(HeadSHA, BaseSHA)`
+  for a pure conflict sync (or on `HeadSHA` alone when review threads or failing
+  checks are bundled) hand off to the owner, and a 3-way conflict on a protected
+  path finishes `needs_human` without running `agy`.
+- **Behind its base (no git conflict):** stays completely quiet while idle
+  waiting for review, and syncs only at three discrete lifecycle gates (or on
+  an explicit owner trigger):
+  - **Before Draft → Ready promotion (Gate A):** once a draft's review and
+    checks are done and it is ready to promote, if behind `base_ref` and not
+    yet synced as a draft (`draft_synced`), it runs one base-sync and
+    harmonization pass against `BaseSHA` before marking ready for review.
+  - **Piggybacked onto an active fix round (Gate B):** whenever pending review
+    threads or failing checks already start a fix round and the pull request is
+    behind `base_ref`, `BaseSHA` joins that same round so merging `base_ref`
+    and harmonizing happen in the same 2-parent commit at no extra round or
+    push cost.
+  - **Once `APPROVED` (Gate C), or on `/sync` / `--sync`:** once the pull
+    request is approved (`reviewDecision == "APPROVED"` or a latest
+    non-dismissed human `APPROVED` review with no active `CHANGES_REQUESTED` or
+    `REVIEW_REQUIRED`) and behind `base_ref` (at most once per approval cycle
+    tracked by `approved_sync_at`, plus post-check catch-up when strict status
+    checks require the branch to be current), or when the owner posts an
+    unedited `/sync` comment on the pull request (`sync_comment_id`) or runs
+    `agy-worker resolve --sync`, it runs one base-sync and harmonization pass
+    coalescing everything merged to `base_ref` in the interim.
+
+**The cap:** fix rounds triggered by review threads or failing checks carry an
+`Agy-Round:` trailer, counted by author date, which survives a rebase, unlike
+the commit date. Pure upstream base syncs (rounds with zero review threads and
+zero failing checks) carry an `Agy-Sync:` trailer instead: they advance the
+monotonic `seq` over the pull request's life so task IDs stay unique, without
+counting against `max_rounds`.
+- At `max_rounds` `Agy-Round:` commits since the owner's last review, 10 by
+  default, a review or check fix round hands the pull request off; pure
+  upstream base syncs (`Agy-Sync:`) are not blocked by `max_rounds`, while
+  per-ticket token and review spend caps remain enforced.
 - A new review from the owner starts the count again, and takes the label
   off if it was on.
 
@@ -257,7 +349,7 @@ author date, which survives a rebase, unlike the commit date.
   - a round that fails 3 times;
   - from [publish](/workflows/publish.md), a round that ends `needs_human`,
     or threads or checks that need the owner's decision, or a change that
-    went up unreviewed. A thread the agent judged mistaken gets its reason,
+    went up unreviewed or with bypassed blocking local CLI findings. A thread the agent judged mistaken gets its reason,
     and the work carries on, and so does a check it judged not the change's
     doing. A check left to the owner links to the pull request's checks,
     never to the link the CI gives;
@@ -271,7 +363,7 @@ From the App config ([app](/modules/app.md)):
   restarts the count;
 - `review_bots`, such as `coderabbitai[bot]`, whose threads count, and
   CodeRabbit among them the reviewer a draft waits for;
-- `max_rounds`, 3 by default and between 1 and 10;
+- `max_rounds`, 10 by default and between 1 and 15;
 - `cap_label`, `needs-human` by default.
 
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,

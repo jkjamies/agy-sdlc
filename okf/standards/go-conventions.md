@@ -5,8 +5,14 @@ description: How the code is written and checked, from the standard-library-only
 tags: [go, conventions, testing, style]
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-16T03:51:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
+sources:
+  - resource: https://google.github.io/styleguide/go/
+    title: Google Go Style Guide
+  - resource: https://go.dev/doc/effective_go
+    title: Effective Go
 ---
 
 # Go conventions
@@ -14,33 +20,43 @@ generated: { by: human:jkjamies, at: 2026-10-16T03:51:00Z }
 ## The module
 
 `github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. Two
-binaries, `cmd/agy-worker` and `cmd/agy-orchestrator`, built from packages
-under `internal/`. The example repo config is in `config/repos/`,
-example tasks in `examples/tasks/`, the install script in `scripts/`, and
-this bundle in `okf/`.
+binaries, `cmd/agy-worker` and `cmd/agy-orchestrator`, built from layer-isolated
+packages under `internal/` (`internal/platform/`, `internal/planner/`,
+`internal/worker/`, `internal/validator/`, `internal/publisher/`,
+`internal/orchestrator/`, `internal/check/`). Example tasks are in
+`examples/tasks/`, the install script and standalone OKF validator in
+`scripts/`, and this bundle in `okf/`.
 
-**Standard library, plus ADK at the model steps.** The only modules are
-Google's Agent Development Kit (`google.golang.org/adk/v2`) and genai. Only
-[models](/modules/models.md) and [triage](/modules/triage.md) import them,
-and only the orchestrator links them. The worker, which runs agent-written
-code, links the standard library and this module alone.
+**Standard library, plus ADK at the model steps.** The only modules in the
+root `go.mod` are Google's Agent Development Kit (`google.golang.org/adk/v2`)
+and genai. Only [models](/modules/models.md) and [planner](/modules/planner.md)
+import them, and only the orchestrator links them. The worker, which runs
+agent-written code, links the standard library and this module alone.
 [The architecture tests](/tooling/architecture-tests.md) hold both lines,
 through `go list`. A new dependency needs the owner's agreement.
 
 *Why:* the code handles credentials, untrusted text and a GitHub identity,
 and every dependency is attack surface and review cost. ADK earns its place
 because the orchestrator is an ADK orchestrator by design. For the same
-reason repo configs and tasks are JSON rather than YAML, and the bundle's
-tests read frontmatter without a YAML library.
+reason repo configs and tasks are JSON rather than YAML, and the OKF bundle
+validator lives in its own standalone module under `scripts/okf/` so neither
+binary links a YAML parser.
 
 ## Google's Go Style Guide
 
-The code follows [Google's Go Style Guide](https://google.github.io/styleguide/go/):
-its [Style Decisions](https://google.github.io/styleguide/go/decisions) and
-its [Best Practices](https://google.github.io/styleguide/go/best-practices).
-The [lint rules](/tooling/lint-rules.md) hold what a parser can of it, each
-naming the section it holds, and review holds the rest. Where this standard
-and the guide differ, this standard wins, and says why:
+The baseline is [Google's Go Style Guide](https://google.github.io/styleguide/go/):
+its [Style Guide](https://google.github.io/styleguide/go/guide) (normative and
+canonical), its [Style Decisions](https://google.github.io/styleguide/go/decisions)
+(normative), and its [Best Practices](https://google.github.io/styleguide/go/best-practices),
+building on [Effective Go](https://go.dev/doc/effective_go). Its five
+principles apply in order of importance: clarity, simplicity, concision,
+maintainability, consistency.
+
+The [lint rules](/tooling/lint-rules.md) (`internal/check/lintcheck`) hold what a
+parser can of the guide, each naming the section it holds,
+[architecture tests](/tooling/architecture-tests.md) (`internal/check/archcheck`)
+hold whole-module import boundaries, and review holds the rest. Where this
+standard and the guide differ, this standard wins, and says why:
 
 - **Flags use hyphens,** as `--shared-user` does, where the guide prefers
   underscores: they're typed beside git's, gh's and agy's.
@@ -54,19 +70,24 @@ debate, and which an agent writes to as readily as a person.
 ## The gate
 
 ```sh
+make ci                                 # runs the full read-only gate below:
 gofmt -s -l .                           # prints nothing
 go vet ./... && GOOS=linux go vet ./...  # each system's files; GOOS=darwin on Linux
 go mod tidy -diff && go mod verify
 go test -coverprofile=cover.out ./...
 go run ./tools/covercheck cover.out     # no package's coverage under its floor
 AGY_BROWSER_TESTS=0 go test -race ./...
+go -C scripts/okf test ./...
+go -C scripts/okf run .                 # --diff-base HEAD^1 in PR CI
 ```
 
-CI runs these on every pull request ([CI](/tooling/ci-gates.md)), with
-`AGY_BROWSER_TESTS=1`, under which a missing Chrome fails the page's
-browser test rather than skipping it; set it locally to run as CI does.
-Run them before proposing a change. A change that adds tests raises the floors
-it reaches with `go run ./tools/covercheck -update`, on the system it ran on.
+CI runs `make ci` and the OKF check on every pull request and push to `main`,
+diff-aware on pull requests ([CI](/tooling/ci-gates.md)), with
+`AGY_BROWSER_TESTS=1`, under
+which a missing Chrome fails the page's browser test rather than skipping it;
+set it locally to run as CI does. Run the gate before proposing a change. A
+change that adds tests raises the floors it reaches with `make cover-update`
+(`go run ./tools/covercheck -update`), on the system it ran on.
 
 ## Processes
 
@@ -102,7 +123,7 @@ in a checkout with its default configuration.
   first instead: `fmt.Errorf("%w: %s", ErrNoBranch, ...)`.
 - Fail closed. An incomplete review counts as no review, an unknown severity
   blocks, a stream the parser had to skip lines of can't be trusted, and a
-  missing check is a refusal rather than a pass.
+  configured check that can't be started is a failure rather than a pass.
 - Never put a secret in an error. Mask tokens in any output from git, and
   report credential findings by rule name only.
 

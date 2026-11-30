@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jkjamies/agy-sdlc/internal/run"
-	"github.com/jkjamies/agy-sdlc/internal/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // stdout is what f prints.
@@ -36,7 +36,7 @@ func TestTheExitCodeSaysTheOutcome(t *testing.T) {
 }
 
 func TestAReportSaysWhatTheRunDidAndWhereItsResultIs(t *testing.T) {
-	l := run.Layout{State: "/state"}
+	l := layout.Layout{State: "/state"}
 	out := stdout(t, func() {
 		report(task.Result{TaskID: "kw-1", Outcome: task.NeedsHuman, Reason: "the checks \x1b[31mfailed", Model: &task.Model{ID: "gemini-3.8-flash-high\x1b[0m"},
 			Rounds: make([]task.Round, 2), ReviewsUsed: 1, TotalTokens: 1234}, l)
@@ -54,7 +54,7 @@ func TestAReportSaysWhatTheRunDidAndWhereItsResultIs(t *testing.T) {
 }
 
 func TestPublishAndResolveReadTheWorkersResultsWhereTheyAre(t *testing.T) {
-	l := run.Layout{State: "/own"}
+	l := layout.Layout{State: "/own"}
 	e := &env{}
 	d, err := e.dirs(l)
 	if err != nil || d.Outputs.State != "/own" || d.Own != "/own" {
@@ -68,8 +68,7 @@ func TestPublishAndResolveReadTheWorkersResultsWhereTheyAre(t *testing.T) {
 }
 
 func TestATaskComesWithItsRepoConfig(t *testing.T) {
-	configs := t.TempDir()
-	e := &env{configDir: configs}
+	e := &env{}
 	if _, _, err := e.loadTask(""); err == nil || !strings.Contains(err.Error(), "--task is required") {
 		t.Errorf("loadTask(\"\") = %v", err)
 	}
@@ -85,8 +84,10 @@ func TestATaskComesWithItsRepoConfig(t *testing.T) {
 	if _, _, err := e.loadTask(taskFile); err == nil {
 		t.Error("a task whose repo has no config was taken")
 	}
-	cfg := `{"name": "demo", "clone_url": "git@github.com:o/demo.git", "base_branch": "main", "checks": [{"name": "t", "command": ["true"]}], "blocking_severities": ["critical"]}`
-	if err := os.WriteFile(filepath.Join(configs, "demo.json"), []byte(cfg), 0o600); err != nil {
+	withCfg := `{"id": "kw-1", "kind": "new", "repo": "demo", "base_ref": "main",
+		"repo_config": {"name": "demo", "clone_url": "git@github.com:o/demo.git", "base_branch": "main", "checks": [{"name": "t", "command": ["true"]}]},
+		"ticket": {"source": "manual", "key": "KW-1", "title": "Do it", "body": "Do it."}, "budget": {"agent_timeout": "10m"}}`
+	if err := os.WriteFile(taskFile, []byte(withCfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if tk, c, err := e.loadTask(taskFile); err != nil || tk.ID != "kw-1" || c.Name != "demo" {
@@ -106,7 +107,7 @@ func TestEachCommandSaysWhatItNeeds(t *testing.T) {
 		"publish without a task":   {publishCmd, nil, "--task is required"},
 		"resolve without a repo":   {resolveCmd, []string{"--pr", "3"}, "--repo and --pr are required"},
 		"resolve without a number": {resolveCmd, []string{"--repo", "demo"}, "--repo and --pr are required"},
-		"resolve with no config":   {resolveCmd, []string{"--repo", "demo", "--pr", "3"}, "demo.json"},
+		"resolve with no app":      {resolveCmd, []string{"--repo", "demo", "--pr", "3"}, "github-app.json"},
 		"a flag there isn't":       {publishCmd, []string{"--nope"}, "-nope"},
 	} {
 		if code, err := c.cmd(c.args); code != 1 || err == nil || !strings.Contains(err.Error(), c.want) {

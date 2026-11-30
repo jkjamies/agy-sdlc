@@ -14,13 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/launchd"
-	"github.com/jkjamies/agy-sdlc/internal/lock"
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
-	"github.com/jkjamies/agy-sdlc/internal/page"
-	"github.com/jkjamies/agy-sdlc/internal/queue"
-	"github.com/jkjamies/agy-sdlc/internal/store"
-	"github.com/jkjamies/agy-sdlc/internal/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 func TestActionsRunBetweenPassesNeverDuringOne(t *testing.T) {
@@ -118,16 +120,25 @@ func TestAPausedQueueHoldsThePasses(t *testing.T) {
 func pageEnv(t *testing.T) (*env, *orchestrator.Orchestrator, queue.Dir, store.Dir) {
 	t.Helper()
 	e, _ := sharedEnv(t)
+	dirs, err := e.dirs()
+	if err != nil {
+		t.Fatal(err)
+	}
 	table := store.Dir{Root: filepath.Join(e.stateRoot, "table")}
 	for _, r := range []store.Record{
 		{ID: "KW-1", State: store.Approval, AskedAt: time.Now(), Ticket: tickets.Ticket{Key: "KW-1", URL: "https://x.atlassian.net/browse/KW-1", Repo: "demo"}},
-		{ID: "KW-2", State: store.Waiting, Ticket: tickets.Ticket{Key: "KW-2", Repo: "demo"}},
+		{
+			ID:     "KW-2",
+			State:  store.Waiting,
+			Ticket: tickets.Ticket{Source: "jira", Key: "KW-2", Repo: "demo", Title: "Fix bug", Body: "Details."},
+			Task:   task.Task{ID: "KW-2", Kind: task.KindNew, Repo: "demo", Ticket: task.Ticket{Source: "jira", Key: "KW-2", Title: "Fix bug", Body: "Details."}},
+		},
 	} {
 		if err := table.Put(r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	o := &orchestrator.Orchestrator{Table: table, Now: time.Now}
+	o := &orchestrator.Orchestrator{Table: table, HasPatch: dirs.HasPatch, Now: time.Now}
 	return e, o, queue.Dir{Root: e.queueDir, Lock: e.queueLock}, table
 }
 
@@ -146,11 +157,11 @@ func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 		}
 	}
 	go drain()
-	if said, err := do(ctx, page.Action{Kind: "retry", ID: "KW-2"}); err != nil || !strings.Contains(said, "starts over") {
+	if said, err := do(ctx, page.Action{Kind: "retry", ID: "KW-2"}); err != nil || !strings.Contains(said, "retries") {
 		t.Fatalf("retry = %q, %v", said, err)
 	}
-	if r, _, _ := table.Get("KW-2"); r.State != store.Found {
-		t.Fatalf("after retry, KW-2 is %s", r.State)
+	if r, _, _ := table.Get("KW-2"); r.State != store.Planned || !r.KeepPlan {
+		t.Fatalf("after retry, KW-2 is %s (KeepPlan=%v)", r.State, r.KeepPlan)
 	}
 	go drain()
 	if said, err := do(ctx, page.Action{Kind: "approve", ID: "KW-1"}); err != nil || !strings.Contains(said, "approved") {
@@ -196,8 +207,22 @@ func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 		t.Fatal("an action applied during a pass")
 	}
 	drain()
-	if r, _, _ := table.Get("KW-2"); r.State != store.Found {
-		t.Fatalf("the waiting retry never applied: %s", r.State)
+	if r, _, _ := table.Get("KW-2"); r.State != store.Planned || !r.KeepPlan {
+		t.Fatalf("the waiting retry never applied: %s (KeepPlan=%v)", r.State, r.KeepPlan)
+	}
+	rec, _, _ = table.Get("KW-2")
+	rec.Plan = "1. Old plan"
+	rec.Discussion = []string{"prior answer"}
+	rec.Move(store.Waiting, "stopped again", time.Now())
+	if err := table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	go drain()
+	if said, err := do(ctx, page.Action{Kind: "reset", ID: "KW-2"}); err != nil || !strings.Contains(said, "starts over") {
+		t.Fatalf("reset = %q, %v", said, err)
+	}
+	if r, _, _ := table.Get("KW-2"); r.State != store.Found || r.Plan != "" || len(r.Discussion) != 0 || r.Task.ID != "" {
+		t.Fatalf("after reset, KW-2 = %+v", r)
 	}
 	// Too many waiting, and the page says so rather than hang.
 	between <- func() bool { return false }
@@ -209,6 +234,202 @@ func TestThePagesActionsChangeRecordsOnlyBetweenPasses(t *testing.T) {
 	<-between
 	if _, err := do(ctx, page.Action{Kind: "merge", ID: "KW-2"}); err == nil {
 		t.Fatal("an unknown action was taken")
+	}
+}
+
+func TestThePagesContinueActionChecksSavedPatchBetweenPasses(t *testing.T) {
+	e, o, q, table := pageEnv(t)
+	between := make(chan func() bool, 2)
+	do := act(o, q, between, nil, actionWait)
+	ctx := context.Background()
+	drained := make(chan bool, 2)
+	drain := func() {
+		select {
+		case f := <-between:
+			f()
+			drained <- true
+		case <-time.After(5 * time.Second):
+			drained <- false
+		}
+	}
+
+	go drain()
+	if _, err := do(ctx, page.Action{Kind: "continue", ID: "KW-2"}); err == nil || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("continue without saved patch = %v", err)
+	}
+	if !<-drained {
+		t.Fatal("no action came to the passes")
+	}
+
+	outDir := filepath.Join(e.outputs, "kw-2", "out")
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "result.json"), []byte(`{"task_id":"KW-2","repo":"demo","ticket":{"source":"jira","key":"KW-2","title":"Fix bug","body":"Details."},"outcome":"needs_human","patch":"change.patch"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "change.patch"), []byte("diff --git a/a.go b/a.go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go drain()
+	if said, err := do(ctx, page.Action{Kind: "continue", ID: "KW-2"}); err != nil || !strings.Contains(said, "continues from its saved patch") {
+		t.Fatalf("continue with saved patch = %q, %v", said, err)
+	}
+	if !<-drained {
+		t.Fatal("no action came to the passes")
+	}
+	if r, _, _ := table.Get("KW-2"); r.State != store.Planned || !r.Resume {
+		t.Fatalf("after continue, KW-2 = %+v", r)
+	}
+}
+
+func TestThePageRendersContinueOnlyWhenResumablePatchExists(t *testing.T) {
+	e, o, q, table := pageEnv(t)
+	rec, _, err := table.Get("KW-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Runs = []store.Run{{TaskID: "kw-2", FinishedAt: time.Now(), Outcome: "needs_human", Rounds: 1}}
+	if err := table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	status := &passStatus{p: page.Passes{Every: time.Minute}}
+	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	link, err := readSecret(filepath.Join(e.stateRoot, pageURLFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(e.outputs, "kw-2", "out")
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A run that stopped without writing change.patch (e.g. unrecovered credential stop) hides Continue.
+	if err := os.WriteFile(filepath.Join(outDir, "result.json"), []byte(`{"task_id":"KW-2","repo":"demo","ticket":{"source":"jira","key":"KW-2","title":"Fix bug","body":"Details."},"outcome":"needs_human"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{link, link + "record/KW-2"} {
+		code, body := get(t, u, "")
+		if code != http.StatusOK || strings.Contains(body, "/record/KW-2/continue") || !strings.Contains(body, "/retry") {
+			t.Fatalf("GET %s without saved patch = %d:\n%s", u, code, body)
+		}
+	}
+
+	// Once a valid change.patch exists for the current scope, both routes offer Continue.
+	if err := os.WriteFile(filepath.Join(outDir, "result.json"), []byte(`{"task_id":"KW-2","repo":"demo","ticket":{"source":"jira","key":"KW-2","title":"Fix bug","body":"Details."},"outcome":"needs_human","patch":"change.patch"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "change.patch"), []byte("diff --git a/a.go b/a.go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{link, link + "record/KW-2"} {
+		code, body := get(t, u, "")
+		if code != http.StatusOK || !strings.Contains(body, "/record/KW-2/continue") {
+			t.Fatalf("GET %s with saved patch = %d:\n%s", u, code, body)
+		}
+	}
+
+	// When the ticket scope changes, the stale saved patch hides Continue again.
+	rec.Ticket.Repo = "other"
+	if err := table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{link, link + "record/KW-2"} {
+		code, body := get(t, u, "")
+		if code != http.StatusOK || strings.Contains(body, "/record/KW-2/continue") {
+			t.Fatalf("GET %s with stale scope = %d:\n%s", u, code, body)
+		}
+	}
+}
+
+type blockingTriager struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingTriager) Triage(ctx context.Context, _ planner.Input) (orchestrator.Triage, error) {
+	close(b.started)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return orchestrator.Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"}, nil
+}
+
+func TestStartPageWiresModelPoolWaiting(t *testing.T) {
+	e, o, q, table := pageEnv(t)
+	pool := orchestrator.NewModelPool(1)
+	defer pool.Close()
+	o.Pool = pool
+
+	foundRec := store.Record{ID: "KW-3", State: store.Found, Ticket: tickets.Ticket{Key: "KW-3", Repo: "demo", Title: "Waiting record"}}
+	busyRec := store.Record{ID: "KW-4", State: store.Found, Ticket: tickets.Ticket{Key: "KW-4", Repo: "demo", Title: "Busy record"}}
+	for _, r := range []store.Record{foundRec, busyRec} {
+		if err := table.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	status := &passStatus{p: page.Passes{Every: time.Minute}}
+	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	link, err := readSecret(filepath.Join(e.stateRoot, pageURLFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := get(t, link, "")
+	if code != http.StatusOK || !strings.Contains(body, `<span class="glyph found spinning"`) || !strings.Contains(body, `<span class="state found">found</span>`) || strings.Contains(body, ">triaging<") || strings.Contains(body, "waiting for model") {
+		t.Fatalf("free pool page = %d:\n%s", code, body)
+	}
+
+	triager := &blockingTriager{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	defer close(triager.release)
+	if !pool.SubmitFound(context.Background(), busyRec, nil, nil, triager) {
+		t.Fatal("SubmitFound(KW-4) failed")
+	}
+	<-triager.started
+
+	rowOf := func(body, id string) string {
+		t.Helper()
+		idx := strings.Index(body, "/record/"+id+`"`)
+		if idx < 0 {
+			t.Fatalf("%s link missing:\n%s", id, body)
+		}
+		start := strings.LastIndex(body[:idx], `<li class="row">`)
+		end := strings.Index(body[idx:], "</li>")
+		if start < 0 || end < 0 {
+			t.Fatalf("%s row bounds missing:\n%s", id, body)
+		}
+		return body[start : idx+end]
+	}
+
+	code, body = get(t, link, "")
+	if code != http.StatusOK {
+		t.Fatalf("full pool GET / = %d:\n%s", code, body)
+	}
+	waitingRow := rowOf(body, "KW-3")
+	if !strings.Contains(waitingRow, "waiting for model") || strings.Contains(waitingRow, "spinning") {
+		t.Fatalf("full pool KW-3 row = %q", waitingRow)
+	}
+	busyRow := rowOf(body, "KW-4")
+	if !strings.Contains(busyRow, "in progress") || !strings.Contains(busyRow, `<span class="glyph running spinning"`) || !strings.Contains(busyRow, `<span class="state running">triaging</span>`) {
+		t.Fatalf("full pool KW-4 row = %q", busyRow)
+	}
+
+	code, recBody := get(t, link+"record/KW-3", "")
+	if code != http.StatusOK || !strings.Contains(recBody, `<main id="content" class="wrap" data-live="1" data-idle-refresh="1">`) || !strings.Contains(recBody, "waiting for model") {
+		t.Fatalf("full pool record/KW-3 = %d:\n%s", code, recBody)
 	}
 }
 
@@ -385,6 +606,26 @@ func TestApprovalIsOfThePlanThePageShowed(t *testing.T) {
 	if r, _, _ := table.Get("KW-1"); !r.ApprovedLocally {
 		t.Fatal("the plan shown wasn't approved")
 	}
+	// When the ticket source omitted AskedAt, ApprovalStamp uses AskedLocalAt
+	// so stale-plan detection and local approval still work.
+	localRec := store.Record{ID: "KW-LOCAL", State: store.Approval, AskedLocalAt: time.Now().UTC()}
+	if err := table.Put(localRec); err != nil {
+		t.Fatal(err)
+	}
+	localShown := localRec.ApprovalStamp()
+	localRec.AskedLocalAt = localRec.AskedLocalAt.Add(time.Minute)
+	if err := table.Put(localRec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := do(context.Background(), page.Action{Kind: "approve", ID: "KW-LOCAL", Asked: localShown}); err == nil || !strings.Contains(err.Error(), "new plan") {
+		t.Fatalf("approving stale local-stamp plan = %v", err)
+	}
+	if _, err := do(context.Background(), page.Action{Kind: "approve", ID: "KW-LOCAL", Asked: localRec.ApprovalStamp()}); err != nil {
+		t.Fatalf("approving current local-stamp plan: %v", err)
+	}
+	if r, _, _ := table.Get("KW-LOCAL"); !r.ApprovedLocally {
+		t.Fatal("current local-stamp plan wasn't approved")
+	}
 	// While paused, the page says the work waits for Resume, not a minute.
 	if err := q.Pause(); err != nil {
 		t.Fatal(err)
@@ -432,7 +673,7 @@ func newFakeLaunchd(t *testing.T, e *env, o *orchestrator.Orchestrator, q queue.
 
 // startArgs are start's folders for e, and then args.
 func startArgs(e *env, args ...string) []string {
-	return append([]string{"--orchestrator", e.orchPath, "--app", e.appPath, "--config", e.configDir, "--state", e.stateRoot,
+	return append([]string{"--orchestrator", e.orchPath, "--app", e.appPath, "--state", e.stateRoot,
 		"--outputs", e.outputs, "--queue", e.queueDir}, args...)
 }
 
@@ -466,7 +707,7 @@ func TestStartRunsServeUnderLaunchdAndOpensThePage(t *testing.T) {
 	work, _ := filepath.Abs("relative/work")
 	for _, want := range []string{"<string>serve</string>", "<string>--page</string>", "<string>" + defaultPage + "</string>",
 		"<string>--work</string>", "<string>" + work + "</string>", "<string>--shared-user=true</string>", "<string>--every=5m0s</string>",
-		"<string>" + e.configDir + "</string>", "<key>PATH</key>"} {
+		"<string>" + e.orchPath + "</string>", "<key>PATH</key>"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the job lacks %s:\n%s", want, text)
 		}
@@ -552,16 +793,15 @@ func TestStartRefusesWhatWouldFailUnderLaunchd(t *testing.T) {
 
 func TestServeArgsNameEveryPathAbsolutely(t *testing.T) {
 	flags, _, _ := serveFlags("start")
-	if err := flags.Parse([]string{"--config", "config/repos", "--github-login", "login.json", "--every", "3m", "--page", "127.0.0.1:9000", "--work="}); err != nil {
+	if err := flags.Parse([]string{"--github-login", "login.json", "--every", "3m", "--page", "127.0.0.1:9000", "--work="}); err != nil {
 		t.Fatal(err)
 	}
 	args, err := serveArgs(flags, "127.0.0.1:9000")
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, _ := filepath.Abs("config/repos")
 	login, _ := filepath.Abs("login.json")
-	for _, want := range [][]string{{"--config", config}, {"--github-login", login}, {"--page", "127.0.0.1:9000"}} {
+	for _, want := range [][]string{{"--github-login", login}, {"--page", "127.0.0.1:9000"}} {
 		i := slices.Index(args, want[0])
 		if i < 0 || i+1 >= len(args) || args[i+1] != want[1] {
 			t.Errorf("serveArgs() = %q; want %s %s", args, want[0], want[1])
@@ -681,6 +921,11 @@ func TestStopForgetsThePagesLink(t *testing.T) {
 }
 
 func TestTheJobGetsTheProxyButNoPassword(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.ListSeparator)
 	t.Setenv("HTTPS_PROXY", "http://proxy.corp:3128")
 	t.Setenv("HTTP_PROXY", "http://me:secret@proxy.corp:3128")
 	// With no scheme, as curl and Go take it too: url.Parse alone reads
@@ -688,9 +933,25 @@ func TestTheJobGetsTheProxyButNoPassword(t *testing.T) {
 	t.Setenv("https_proxy", "me:secret@proxy.corp:3128")
 	t.Setenv("http_proxy", "proxy.corp:3128")
 	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
+	t.Setenv("NODE_EXTRA_CA_CERTS", filepath.Join("certs", "corp.pem"))
+	t.Setenv("SSL_CERT_FILE", "/etc/certs/ca-bundle.pem")
+	t.Setenv("SSL_CERT_DIR", filepath.Join("certs", "dir")+sep+"/etc/ssl/certs")
+	t.Setenv("OPENSSL_CONF", "/etc/certs/openssl.cnf")
 	env, withheld := jobEnv()
-	if env["HTTPS_PROXY"] != "http://proxy.corp:3128" || env["http_proxy"] != "proxy.corp:3128" || env["NO_PROXY"] != "localhost,127.0.0.1" {
-		t.Errorf("env = %q", env)
+	for k, want := range map[string]string{
+		"HTTPS_PROXY":         "http://proxy.corp:3128",
+		"http_proxy":          "proxy.corp:3128",
+		"NO_PROXY":            "localhost,127.0.0.1",
+		"NODE_EXTRA_CA_CERTS": filepath.Join(wd, "certs", "corp.pem"),
+		"SSL_CERT_FILE":       "/etc/certs/ca-bundle.pem",
+		"SSL_CERT_DIR":        filepath.Join(wd, "certs", "dir") + sep + "/etc/ssl/certs",
+	} {
+		if env[k] != want {
+			t.Errorf("env[%s] = %q, want %q", k, env[k], want)
+		}
+	}
+	if _, ok := env["OPENSSL_CONF"]; ok {
+		t.Errorf("OPENSSL_CONF passed into the job: %q", env)
 	}
 	for _, k := range []string{"HTTP_PROXY", "https_proxy"} {
 		if _, ok := env[k]; ok || !slices.Contains(withheld, k) {

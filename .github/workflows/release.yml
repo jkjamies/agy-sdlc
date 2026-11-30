@@ -1,79 +1,86 @@
 name: release
 
-# A pushed version tag builds both binaries for macOS and attaches them to
-# a release of this repository, with their checksums and the install
-# script. Nothing is published anywhere else, and only those who can read
-# this repository can download them.
+# Builds and publishes a macOS release for a pushed v* version tag — see
+# okf/tooling/releases.md.
 on:
   push:
-    tags: ['v*']
+    tags:
+      - "v*"
 
 permissions:
   contents: write
 
 jobs:
   release:
+    name: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: check the tag
+          cache-dependency-path: go.sum
+
+      - name: Check tag format
         env:
           TAG: ${{ github.ref_name }}
-        # The tag goes into file names, so it is held to a version's
-        # characters, and read from the environment, never spliced into
-        # the script.
         run: |
           case "$TAG" in
-            v[0-9]*) ;;
-            *) echo "not a version tag: $TAG"; exit 1 ;;
+          v[0-9]*) ;;
+          *) echo "invalid release tag: $TAG" >&2; exit 1 ;;
           esac
           case "$TAG" in
-            *[!A-Za-z0-9._-]*) echo "the tag holds a character a file name mustn't: $TAG"; exit 1 ;;
+          *[!A-Za-z0-9._-]*) echo "invalid release tag characters: $TAG" >&2; exit 1 ;;
           esac
-      - name: gate
+
+      - name: Configure git identity (for temp-repo tests)
+        run: |
+          git config --global user.email "ci@agy-sdlc.local"
+          git config --global user.name "agy-sdlc CI"
+
+      - name: Run gate
         env:
           AGY_BROWSER_TESTS: "1"
-        # CI's gate, every job of it, on the tagged commit: what ships is
-        # what CI checks.
         run: |
-          unformatted="$(gofmt -s -l .)"
-          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
-          go vet ./...
-          GOOS=darwin go vet ./...
-          go mod tidy -diff
-          go mod verify
-          go test -coverprofile=cover.out ./...
-          go run ./tools/covercheck cover.out coverage.json
-          AGY_BROWSER_TESTS=0 go test -race ./...
-      - name: build
+          make ci
+          git diff --exit-code
+
+      - name: Build and package macOS binaries
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          mkdir dist
+          mkdir -p dist
           for arch in arm64 amd64; do
-            out="$(mktemp -d)"
-            for cmd in agy-orchestrator agy-worker; do
-              CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "$out/$cmd" "./cmd/$cmd"
-            done
-            tar -C "$out" -czf "dist/agy-sdlc_${TAG}_darwin_${arch}.tar.gz" agy-orchestrator agy-worker
+            stage="dist/stage_${arch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${TAG}" \
+              -o "$stage/agy-orchestrator" ./cmd/agy-orchestrator
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${TAG}" \
+              -o "$stage/agy-worker" ./cmd/agy-worker
+            tar -czf "dist/agy-sdlc_${TAG}_darwin_${arch}.tar.gz" -C "$stage" agy-orchestrator agy-worker
+            rm -rf "$stage"
           done
-          # An example repo config, so an install needs no checkout for one.
-          cp config/repos/kodalitywasm.json dist/example-repo.json
-          cd dist
-          sha256sum agy-sdlc_*.tar.gz example-repo.json > SHA256SUMS
-          cat SHA256SUMS
-      - name: release
+          cp scripts/install.sh dist/install.sh
+          (cd dist && sha256sum agy-sdlc_"${TAG}"_darwin_arm64.tar.gz agy-sdlc_"${TAG}"_darwin_amd64.tar.gz install.sh > SHA256SUMS)
+
+      - name: Create GitHub release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: >-
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG"
-          --notes "Install with: sh install.sh $TAG. It downloads with gh, as you, and checks the download against SHA256SUMS."
-          dist/*.tar.gz dist/SHA256SUMS dist/example-repo.json scripts/install.sh
+        run: |
+          gh release create "$TAG" \
+            "dist/agy-sdlc_${TAG}_darwin_arm64.tar.gz" \
+            "dist/agy-sdlc_${TAG}_darwin_amd64.tar.gz" \
+            dist/SHA256SUMS \
+            dist/install.sh \
+            --title "$TAG" \
+            --generate-notes

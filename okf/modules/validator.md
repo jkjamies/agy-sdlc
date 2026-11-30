@@ -1,0 +1,70 @@
+---
+type: Package
+title: validator
+description: Post-turn verification in explicit order covering protected and review-held os.Root snapshots, conflict-marker and repository checks, symlink and credential guards, and CodeRabbit CLI review triage with circuit breaking.
+tags: [validator, verification, checks, coderabbit, security]
+resource: internal/validator/validator
+sensitivity: internal
+bundle: agy-sdlc
+status: draft
+generated: { by: agent:antigravity, at: 2026-11-21T03:20:00Z }
+---
+
+# validator
+
+`internal/validator/validator` lives in the peer `internal/validator/` layer,
+isolated from worker authoring (`internal/worker/`) and control-plane
+(`internal/orchestrator/`) packages ([Architecture tests](/tooling/architecture-tests.md)).
+It links only the standard library, `internal/validator/`, and
+`internal/platform/`. [run package](/modules/run.md) wires worker turns and
+validator verification through typed values.
+
+## Verification order
+
+1. **Baseline snapshots (`Baseline`).** Captures case-insensitive `os.Root`
+   fingerprints (`Snapshot`, `SnapshotFiltered`) for hard-protected paths
+   (`Config.AllProtected`) and review-held paths (`Config.AllHeld`), tracks
+   committed repository-internal symlink aliases (`SymlinkMappings`), detects
+   case-insensitive checkouts (`CheckoutCaseInsensitive`, `SameTrackedHeldFile`),
+   checks symlink confinement (`Symlinks`), and runs baseline-aware credential
+   scans (`secretscan.Baseline`).
+2. **Pre-check tree integrity (`Validator.VerifyRound`).** Checks the agent's
+   `Report.Outcome`, verifies `HEAD` has not moved, detects hard-protected path
+   modifications (stopping `KindNeedsHuman`), verifies whether the tree changed
+   (handling same-tree finding triage and `KindResolve` thread-only answers),
+   checks unresolved 3-way conflict markers, leftover conflict-introduced
+   separator lines (from `MergePrep.ConflictSeparators` and resumed
+   `SeedSeparators`), and markerless conflicts (`UnresolvedConflicts`, with
+   `UnresolvedMarkerlessForCheckpoint` and `UnresolvedSeparatorsForCheckpoint`
+   persisting still-unresolved baselines across all distinct marker widths onto
+   non-publishable checkpoints without truncating separator contexts), and
+   refreshes post-merge `Setup` commands when
+   required (`RunInitialMergeSetup`).
+3. **Repository checks and post-check guards.** Runs `Config.Checks` in order
+   with per-check timeouts, re-verifies `HEAD`, hard-protected paths,
+   review-held paths (refusing `.gitignore`-hidden edits and `NoPR` review-held
+   edits while recording tracked held edits in `ProtectedFiles`), disallowed
+   symlinks, and added credentials (`secretscan.Baseline`). Failures return
+   `KindRetry` with fenced feedback up to `Budget.CheckFixes()`.
+4. **CodeRabbit CLI review and triage.** Skips review when `CodeRabbitOff` is
+   set or `.coderabbit.yaml`/`.yml` was modified, returning `task.Unreviewed`. A
+   clean conflict-free base merge where both the pre-check and post-check trees
+   equal `CleanTreeSHA` and no bypassed blocking findings remain also skips
+   review and returns `task.ReadyForPR` with `CleanMerge` set; otherwise runs
+   [coderabbit](/modules/coderabbit.md) `--deep` (retrying rate limits via
+   `Sleep`), scrubs retained `logs/review-<N>.ndjson` output without altering
+   in-memory parsing or rate-limit handling, filters untouched-file drift via
+   per-file content digests (`ReviewedFiles`, `RestoreCheckpoint`,
+   `SeedMergeReviewedFiles`), tracks adversarial per-finding verdicts (`fixed`,
+   `invalid`, `needs_person`), enforces the `>3` repeated-finding circuit
+   breaker (`BypassedFindings`, persisted with a hashed `FingerprintID` so
+   clipped or redacted titles keep bypass identity across resume), accumulates
+   `ReviewStats`, clears any stale `Progress.Addressing` when `StageReview` starts,
+   and formats retryable feedback using embedded templates under
+   `internal/validator/validator/prompts/` (`Feedback`). `VerifyRound` returns a
+   typed `Outcome`: `KindPass`, `KindRetry`, `KindNeedsHuman`, or `KindFailed`,
+   with `Outcome.FixItems` (`[]task.ProgressItem` built from active blocking and
+   `minor` findings via `ScrubFindingText`—scanning both raw text and an
+   unclipped copy normalized to strip invalid UTF-8, control, and format
+   runes—before single-line `160`-rune clipping and capped at `50`) populated
+   on CodeRabbit review-fix retries.

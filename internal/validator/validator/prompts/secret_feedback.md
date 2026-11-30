@@ -1,0 +1,1 @@
+Remove any credential, API key, token, or private-key block from the working tree. If a test needs a synthetic credential-shaped input, construct it dynamically at runtime rather than embedding literal token prefixes or key headers.

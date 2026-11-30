@@ -1,12 +1,22 @@
 # Build output
 /bin/
+/agy-orchestrator
+/agy-worker
+*.test
 
-# The coverage gate's profile
+# Coverage profiles
 /cover.out
+*.coverprofile
 
-# Secrets never belong in this repo
+# Secrets and local environment files
 *.pem
+*.key
 .env
+.env.*
 
-# macOS
+# macOS and editor artifacts
 .DS_Store
+._*
+*.swp
+*~
+.idea/

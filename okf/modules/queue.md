@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: queue
 description: The hand-off between the orchestrator and the worker, a directory where claiming a task is an atomic rename, results come back the same way, and a restart loses nothing.
 tags: [queue, worker, hand-off]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/queue
+resource: internal/platform/queue
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T08:00:00Z }
+verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 ---
 
 # queue
 
-`internal/queue` carries tasks from the [orchestrator](/workflows/orchestrate.md)
+`internal/platform/queue` carries tasks from the [orchestrator](/workflows/orchestrate.md)
 to the worker, and outcomes back. The local queue is a directory with three
 parts:
 
@@ -20,20 +21,23 @@ parts:
 |---|---|---|
 | `pending/` | tasks waiting, named `<20-digit time>-<task id>.json`, so they sort oldest first | the orchestrator (`Push`) |
 | `claimed/` | tasks a worker is running | the worker (`Claim`) |
-| `done/` | the worker's reports: task ID, outcome, reason, time | the worker (`Finish`) |
+| `done/` | the worker's reports: task ID, outcome, reason, `keep_outputs`, optional bounded `telemetry` (`DoneTelemetry`), time | the worker (`Finish`) |
 | `cancel/` | a mark for each claimed task the owner cancelled, by its claim | the orchestrator (`Cancel`) |
 
 - **`Claim`** renames the oldest pending item into `claimed/`. A rename is
   atomic, so of two claimers exactly one wins. A test claims from six
   goroutines at once to prove it. Each claim is counted on the item: one
-  claimed 3 times without a report is reported failed by the queue itself,
+  claimed 3 times without a report is reported failed by the queue itself
+  (preserving `KeepOutputs` when `Task.Resume` is true),
   so a worker that keeps dying on a task can't run it forever, and the
   orchestrator's attempt limit applies.
 - **`Requeue`** puts every claimed item back. A worker calls it on start,
   since anything claimed then belonged to a worker that died. One the
-  owner cancelled is reported `cancelled` instead: it never starts over.
+  owner cancelled is reported `cancelled` instead (preserving `KeepOutputs`
+  when `Task.Resume` is true): it never starts over.
 - **`Cancel`** takes the owner's cancel of a task. One still pending is
-  claimed, so no worker takes it meanwhile, and reported `cancelled`, as
+  claimed, so no worker takes it meanwhile, and reported `cancelled` (with
+  `KeepOutputs` when `Task.Resume` is true), as
   though it had run; one a worker holds gets a mark in `cancel/`, for the
   worker to stop it and report it so. `Cancelled(claim)` is how the worker
   asks, and a report on the claim clears its mark. Asking also marks the
@@ -55,12 +59,15 @@ parts:
 - **`Finished`** tells the orchestrator a report is waiting to be collected,
   so a task that just finished isn't taken for lost.
 - **A file the queue can't use** is moved to `rejected/` and doesn't hold up
-  the rest: one that isn't a regular file, one over 256 KB, one that isn't
-  JSON, a report naming a task other than its own, or one with an outcome
-  nobody knows, which would otherwise fail every pass. Items are mode 600.
+  the rest: one that isn't a regular file, one over `MaxItem` (`256 KiB`, encoded
+  via `EncodeItem` as indented JSON), one that isn't
+  JSON, a report naming a task other than its own, one with an outcome
+  nobody knows, or a publishable report with `keep_outputs` set, which would
+  otherwise fail every pass. Items are mode 600.
 - **`Lock`,** when set, makes the operations of every `Dir` sharing it run
-  one at a time. The orchestrator shares one between its passes and the
-  worker socket.
+  one at a time: `agy-orchestrator serve` shares one when running
+  `--shared-user` or `--worker-socket`, and `agy-worker serve` sets one across
+  its concurrent worker slots.
 - **`Pause` and `Resume`:** a file named `paused` at the queue's root holds
   every item where it is. `Claim` takes nothing while it is there, for
   whichever worker asks, in the orchestrator, through the socket or by
@@ -107,34 +114,60 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
   - A stale socket of this user's is replaced; anything else in its place
     is refused.
 - **What a request may cost:** the claim, in the path, is checked before the
-  body is read; one report is taken at a time; at most 4 connections are
-  open at once, each closed after its answer, with read and idle timeouts.
+  body is read; one report is taken at a time; at most 16 connections
+  (`2 * MaxConcurrency`) are open at once so up to 8 split-user worker slots
+  polling `Cancelled`, `Claim` and `Finish` do not contend on connection
+  limits, each closed after its answer, with read and idle timeouts.
   Every refusal is logged.
 - **A report:**
   - It must name the claimed task, with an outcome the orchestrator knows.
     The task is the one the claim's own name says, and the claim must be
     live.
-  - It brings at most four files, `result.json`, the patch it names, its
-    last round's review log, and the end of that round's failing check's
-    log, for the [page](/modules/page.md) and `show`. They are capped at
-    1, 16 and 8 MB and 64 KiB. A check's log goes only under a name a
-    report may carry. Names are plain and lowercase, so two can't be one
-    file on macOS.
+  - It brings at most four files, `result.json`, the patch it names, the
+    latest review log (from the newest round with a non-empty review log,
+    matching publishing after an unchanged-tree settlement turn), and the end
+    of the last round's failing check's log (or, on a non-publishable run
+    where no check failed, the end of that round's
+    `logs/agent-<N>.steps.log`), for the [page](/modules/page.md)
+    and `show`. They are capped at 1, 16 and 8 MB and 64 KiB. A check or
+    step log goes only under a name a report may carry. Names are plain and
+    lowercase, so two can't be one file on macOS.
+  - A non-publishable report with no files on a resumed claim (`Task.Resume`)
+    may set `keep_outputs` (`Done.KeepOutputs`) when the worker ended without
+    writing a replacement checkpoint, and every completed report with spent
+    telemetry may carry bounded `telemetry` (`Done.Telemetry`: `Issued`, `Mode`,
+    `Model`, `Rounds`, `Tokens`, `Usage`, `Reviews`, `ReviewStats`, phase
+    seconds, and `FinishedAt`, validated for non-negative finite values and
+    length caps by `Dir.Results` and `Server.check`), which `Remote.Finish`
+    preserves even if reading outputs fails; `Server` rejects `keep_outputs` on a
+    publishable outcome, alongside any files, or on a non-resumed claim, and
+    when valid skips replacing `<outputs>/<task>/out/` so the orchestrator's
+    saved checkpoint stays intact while `Orchestrator.count` retains the
+    attempt's spent telemetry via `LatestAttemptResult` or `Done.Telemetry`
+    instead of re-counting the preserved `out/result.json`
+    ([orchestrate](/workflows/orchestrate.md)).
   - A report sent again after its answer was lost is taken as done. A
     worker that can't read its own files sends the report without them, as
     a failure, so the claim still closes.
-- **Where the files go:** the orchestrator keeps them as
-  `<outputs>/<task>/out/`, mode 600, in a directory of its own, which is
-  where publishing reads the worker's outputs, and the page what a run
-  left. It never reads a path the
-  worker's user controls.
+- **Where the files go:** `Server.keep` replaces only
+  `<outputs>/<task>/out/` (preserving `<outputs>/<task>/attempts/`), writing the
+  report's files mode 600 in a directory of the orchestrator's own, which is
+  where publishing reads the worker's outputs, and the page what a run left.
+  Once `Queue.Finish` accepts a non-`keep_outputs` report with a non-empty
+  `result.json`, the server atomically archives that `result.json` (the last
+  entry, matching `keep`) and any `logs/*` files under
+  `<outputs>/<task>/attempts/<seq>/` (mode 600) and prunes older pass archives
+  beyond `10` (`maxArchivedPasses`). It never reads a path the worker's user
+  controls.
 - **The worker's side:** it reads its files as regular files, from within
-  the task's output directory. That is hygiene, not a boundary: the
+  the task's output directory, serializing `Finish` across slots in one worker
+  process (`Remote.Lock`) and backing off briefly on `503` when another slot's
+  report is being taken. That file reading is hygiene, not a boundary: the
   worker's user owns the directory and could write anything there, which is
   why the orchestrator trusts none of it and publishing re-verifies it all.
 - **When the orchestrator restarts,** as it does when the owner runs
   `approve` or `retry`, the worker waits for the socket, about ten minutes
   at most, and tries a report again for a minute. A refusal isn't tried
   again: the worker logs it and moves on. A claim whose answer was lost may
-  have gone through, so the worker, which holds no other claim then, puts
-  any back before it claims again.
+  have gone through, so once no sibling slot holds an active claim (`active ==
+  0`), the worker puts any back before it claims again.

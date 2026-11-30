@@ -1,0 +1,475 @@
+package flow
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+)
+
+// Left is what a task's last run left for a person to read, from the
+// worker's outputs: its outcome and why, the agent's summary, its last
+// round's checks, with the end of a failing one's log, the review's
+// findings, and the patch. All of it is the worker's, written by the agent
+// or by code it wrote, so it is text to show as such, cut to a size, and a
+// part that looks like it holds a credential is withheld whole.
+type Left struct {
+	TaskID     string
+	Mode       string
+	StartedAt  time.Time
+	FinishedAt time.Time
+	Outcome    string
+	Reason     string
+	Summary    string
+	Checks     []LeftCheck
+	Failed     string // the first check that failed in the last round, if one did
+	Tail       string // the end of its log, from a line's start
+	TailAt     string // where its log is
+	Steps      string // the end of the last round's agent step log, when no check failed
+	StepsAt    string // where the agent's step log is
+	Findings   []LeftFinding
+	Patch      string
+	PatchCut   bool   // the patch runs past what is shown, which ends at a line's end
+	PatchAt    string // where the patch is, whole, for the owner to read or apply
+	// Missing says what the outputs don't hold that the result names, such
+	// as a log a worker of its own user didn't hand over.
+	Missing []string
+	// Rounds holds one summary per executed round in chronological order.
+	Rounds []RoundSummary
+	// Usage sums clamped non-negative token usage across the run's rounds.
+	Usage task.Usage
+}
+
+// LeftCheck is one check of the last round.
+type LeftCheck struct {
+	Name    string
+	OK      bool
+	Seconds float64
+}
+
+// LeftFinding is one of the last review's findings.
+type LeftFinding struct {
+	Severity, File, Title string
+	Line                  int
+}
+
+// What Left shows of each part, at most.
+const (
+	maxLeftPatch    = 256 << 10
+	maxLeftTail     = 16 << 10
+	maxLeftFindings = 100
+	maxLeftText     = 2000 // characters of a reason, a summary or a finding's title
+	maxSavedPatch   = 16 << 20
+)
+
+// leftWithheld stands in for text that looks like it holds a credential.
+const leftWithheld = "(withheld: it looked like it held a credential)"
+
+// PassLeft is one archived worker pass read from <state>/<id>/attempts/<seq>/.
+type PassLeft struct {
+	Seq  int
+	Left Left
+}
+
+// Left reads what task id's last run left in the worker's outputs. Only a
+// regular file inside the task's own output directory is read, never a
+// link, so nothing written there can point the page elsewhere.
+func (d Dirs) Left(id string) (Left, error) {
+	if !task.ValidID(id) {
+		return Left{}, fmt.Errorf("%q can't name a task", id)
+	}
+	out := d.out(id)
+	root, err := os.OpenRoot(out)
+	if err != nil {
+		return Left{}, fmt.Errorf("%s left nothing to read: %w", id, err)
+	}
+	defer root.Close()
+	return readLeftFromRoot(root, out, id, true)
+}
+
+// Passes reads archived worker passes for task id under <state>/<id>/attempts/
+// in ascending sequence order. Only regular files confined inside each attempt
+// directory are read, with the same size caps and credential redaction as Left.
+func (d Dirs) Passes(id string) ([]PassLeft, error) {
+	if !task.ValidID(id) {
+		return nil, fmt.Errorf("%q can't name a task", id)
+	}
+	attemptsRoot, attemptsDir, err := d.openAttemptsRoot(id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%s's pass history: %w", id, err)
+	}
+	defer attemptsRoot.Close()
+	items, err := listAttemptDirs(attemptsRoot)
+	if err != nil {
+		return nil, fmt.Errorf("%s's pass history: %w", id, err)
+	}
+	slices.SortFunc(items, func(a, b numberedAttempt) int { return a.seq - b.seq })
+	out := make([]PassLeft, 0, len(items))
+	for _, it := range items {
+		passRoot, oerr := attemptsRoot.OpenRoot(it.name)
+		if oerr != nil {
+			continue
+		}
+		l, rerr := readLeftFromRoot(passRoot, filepath.Join(attemptsDir, it.name), id, false)
+		_ = passRoot.Close()
+		if rerr != nil {
+			continue
+		}
+		out = append(out, PassLeft{Seq: it.seq, Left: l})
+	}
+	return out, nil
+}
+
+// LatestAttemptResult reads the newest archived result.json for task id under
+// <state>/<id>/attempts/ with a non-zero FinishedAt matching issued (when
+// non-zero). Only regular files confined inside each attempt directory are
+// read. Unlike Left and Passes, it returns a raw decoded task.Result without
+// scrubbing model or text fields; callers must not render it directly as a Left
+// value and must bound and scrub any fields they retain.
+func (d Dirs) LatestAttemptResult(id string, issued time.Time) (task.Result, bool, error) {
+	if !task.ValidID(id) {
+		return task.Result{}, false, fmt.Errorf("%q can't name a task", id)
+	}
+	attemptsRoot, _, err := d.openAttemptsRoot(id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return task.Result{}, false, nil
+		}
+		return task.Result{}, false, fmt.Errorf("%s's pass history: %w", id, err)
+	}
+	defer attemptsRoot.Close()
+	items, err := listAttemptDirs(attemptsRoot)
+	if err != nil {
+		return task.Result{}, false, fmt.Errorf("%s's pass history: %w", id, err)
+	}
+	slices.SortFunc(items, func(a, b numberedAttempt) int { return b.seq - a.seq })
+	for _, it := range items {
+		passRoot, oerr := attemptsRoot.OpenRoot(it.name)
+		if oerr != nil {
+			continue
+		}
+		b, cut, rerr := readRegular(passRoot, "result.json", 1<<20, false)
+		_ = passRoot.Close()
+		if rerr != nil || cut {
+			continue
+		}
+		res, perr := parseResult(b, task.Task{ID: id})
+		if perr != nil {
+			continue
+		}
+		if !res.FinishedAt.IsZero() && matchAttemptIssued(res, issued) {
+			return res, true, nil
+		}
+	}
+	return task.Result{}, false, nil
+}
+
+func (d Dirs) openAttemptsRoot(id string) (*os.Root, string, error) {
+	outputsRoot, err := os.OpenRoot(d.Outputs.State)
+	if err != nil {
+		return nil, "", err
+	}
+	defer outputsRoot.Close()
+	taskName := strings.ToLower(id)
+	tinfo, err := outputsRoot.Lstat(taskName)
+	if err != nil {
+		return nil, "", err
+	}
+	if !tinfo.IsDir() {
+		return nil, "", fmt.Errorf("%s is not a directory", taskName)
+	}
+	taskRoot, err := outputsRoot.OpenRoot(taskName)
+	if err != nil {
+		return nil, "", err
+	}
+	defer taskRoot.Close()
+	ainfo, err := taskRoot.Lstat("attempts")
+	if err != nil {
+		return nil, "", err
+	}
+	if !ainfo.IsDir() {
+		return nil, "", errors.New("attempts is not a directory")
+	}
+	attemptsRoot, err := taskRoot.OpenRoot("attempts")
+	if err != nil {
+		return nil, "", err
+	}
+	return attemptsRoot, filepath.Join(d.Outputs.For(id).State, "attempts"), nil
+}
+
+type numberedAttempt struct {
+	seq  int
+	name string
+}
+
+func listAttemptDirs(attemptsRoot *os.Root) ([]numberedAttempt, error) {
+	dirFile, err := attemptsRoot.Open(".")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries, err := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if err != nil {
+		return nil, err
+	}
+	var items []numberedAttempt
+	for _, e := range entries {
+		name := e.Name()
+		if name == "" || strings.Trim(name, "0123456789") != "" {
+			continue
+		}
+		seq, serr := strconv.Atoi(name)
+		if serr != nil || seq <= 0 {
+			continue
+		}
+		info, lerr := attemptsRoot.Lstat(name)
+		if lerr != nil || !info.IsDir() {
+			continue
+		}
+		items = append(items, numberedAttempt{seq: seq, name: name})
+	}
+	return items, nil
+}
+
+func matchAttemptIssued(res task.Result, issued time.Time) bool {
+	if issued.IsZero() {
+		return true
+	}
+	if !res.Issued.IsZero() {
+		return res.Issued.Equal(issued)
+	}
+	if res.FinishedAt.IsZero() || res.FinishedAt.Before(issued) {
+		return false
+	}
+	return res.StartedAt.IsZero() || !res.StartedAt.Before(issued)
+}
+
+func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, error) {
+	b, _, err := readRegular(root, "result.json", 1<<20, false)
+	if err != nil {
+		return Left{}, fmt.Errorf("%s's result: %w", id, err)
+	}
+	res, err := parseResult(b, task.Task{ID: id})
+	if err != nil {
+		return Left{}, err
+	}
+	l := Left{TaskID: id, Mode: leftText(res.Mode, 40), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), 40), Reason: leftText(res.Reason, maxLeftText),
+		Summary: leftText(res.AgentSummary, maxLeftText), Usage: res.Usage()}
+	if len(res.Rounds) > 0 {
+		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
+	}
+	if n := len(res.Rounds); n > 0 {
+		last := res.Rounds[n-1]
+		for _, c := range last.Checks {
+			name := leftText(c.Name, 100)
+			l.Checks = append(l.Checks, LeftCheck{Name: name, OK: c.OK, Seconds: c.Seconds})
+			if c.OK || l.Failed != "" {
+				continue
+			}
+			l.Failed = name
+			tail, cut, err := readRegular(root, logName(c.Log), maxLeftTail, true)
+			if err != nil {
+				l.Missing = append(l.Missing, "the log of "+name)
+				continue
+			}
+			if cut {
+				tail = fromLineStart(tail)
+			}
+			l.Tail, l.TailAt = leftText(string(tail), maxLeftTail), filepath.Join(dirPath, filepath.FromSlash(logName(c.Log)))
+		}
+		if !res.Outcome.Publishable() && l.Failed == "" && last.AgentLog != "" {
+			name := logName(last.AgentLog)
+			tail, cut, err := readRegular(root, name, maxLeftTail, true)
+			if err != nil {
+				l.Missing = append(l.Missing, "the agent's step log")
+			} else {
+				if cut {
+					tail = fromLineStart(tail)
+				}
+				l.Steps, l.StepsAt = leftText(string(tail), maxLeftTail), filepath.Join(dirPath, filepath.FromSlash(name))
+			}
+		}
+		if r := last.Review; r != nil && r.Log != "" {
+			if raw, _, err := readRegular(root, logName(r.Log), 8<<20, false); err == nil {
+				for _, f := range coderabbit.Parse(raw).Findings {
+					if len(l.Findings) == maxLeftFindings {
+						break
+					}
+					l.Findings = append(l.Findings, LeftFinding{Severity: leftText(strings.ToLower(strings.TrimSpace(f.Severity)), 20),
+						File: leftText(f.FileName, maxLeftText), Line: f.StartLine, Title: leftText(findingTitle(f), maxLeftText)})
+				}
+			} else {
+				l.Missing = append(l.Missing, "the review's log")
+			}
+		}
+	}
+	if withPatch && res.Patch != "" {
+		name := path.Base(res.Patch)
+		patch, cut, err := readRegular(root, name, maxLeftPatch, false)
+		if err != nil {
+			l.Missing = append(l.Missing, "the patch")
+			return l, nil
+		}
+		if cut {
+			patch = toLineEnd(patch)
+		}
+		l.Patch, l.PatchAt = leftText(string(patch), maxLeftPatch), filepath.Join(dirPath, name)
+		l.PatchCut = cut && l.Patch != leftWithheld
+	}
+	return l, nil
+}
+
+// HasPatch verifies that task t's last run left a regular, non-empty saved
+// patch in the worker's outputs for t's repository and ticket scope.
+func (d Dirs) HasPatch(t task.Task) error {
+	id := t.ID
+	if !task.ValidID(id) {
+		return fmt.Errorf("%q can't name a task", id)
+	}
+	root, err := os.OpenRoot(d.out(id))
+	if err != nil {
+		return fmt.Errorf("%s has no saved patch to continue from (its outputs are missing or pruned); use retry to start over", id)
+	}
+	defer root.Close()
+	b, cut, err := readRegular(root, "result.json", 1<<20, false)
+	if err != nil || cut {
+		return fmt.Errorf("%s has no saved patch to continue from (its last result is missing or unreadable); use retry to start over", id)
+	}
+	var res task.Result
+	if err := json.Unmarshal(b, &res); err != nil {
+		return fmt.Errorf("%s has no saved patch to continue from (parse result.json: %v); use retry to start over", id, err)
+	}
+	if !strings.EqualFold(res.TaskID, id) {
+		return fmt.Errorf("%s has no saved patch to continue from (result.json is for task %s, not %s); use retry to start over", id, res.TaskID, id)
+	}
+	name := path.Base(res.Patch)
+	if res.Patch == "" || name == "" || name == "." || name == ".." {
+		return fmt.Errorf("%s's last run left no saved patch; use retry to start over", id)
+	}
+	if !res.MatchesScope(t) {
+		return fmt.Errorf("%s's saved patch is from an earlier repository or ticket scope; use retry to start over", id)
+	}
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("%s's saved patch is missing; use retry to start over", id)
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("%s's saved patch could not be opened; use retry to start over", id)
+	}
+	defer f.Close()
+	got, err := f.Stat()
+	if err != nil || !os.SameFile(info, got) {
+		return fmt.Errorf("%s's saved patch changed while checking it; use retry to start over", id)
+	}
+	if got.Size() <= 0 {
+		return fmt.Errorf("%s's saved patch is empty; use retry to start over", id)
+	}
+	if got.Size() > maxSavedPatch {
+		return fmt.Errorf("%s's saved patch exceeds %d bytes; use retry to start over", id, maxSavedPatch)
+	}
+	return nil
+}
+
+// logName is the file a result names in the outputs' logs, by its base name
+// alone, so a result can't name one elsewhere.
+func logName(name string) string { return "logs/" + path.Base(name) }
+
+// findingTitle is a finding's title, or with none, the first line of what
+// it says.
+func findingTitle(f coderabbit.Finding) string {
+	if f.Title != "" {
+		return f.Title
+	}
+	body := f.Comment
+	if body == "" {
+		body = f.CodegenInstructions
+	}
+	title, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	return title
+}
+
+// readRegular reads name under root, a regular file and not a link, up to
+// limit bytes: its start, or with tail its end. cut says it held more.
+func readRegular(root *os.Root, name string, limit int64, tail bool) ([]byte, bool, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%s is not a regular file", name)
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if got, err := f.Stat(); err != nil || !os.SameFile(info, got) {
+		return nil, false, errors.New(name + " changed while it was read")
+	}
+	cut := info.Size() > limit
+	if cut && tail {
+		if _, err := f.Seek(info.Size()-limit, io.SeekStart); err != nil {
+			return nil, false, err
+		}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit))
+	return b, cut, err
+}
+
+// fromLineStart is b from its first whole line, where it has a line end:
+// the end of a log, cut, starts with part of a line.
+func fromLineStart(b []byte) []byte {
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		return b[i+1:]
+	}
+	return b
+}
+
+// toLineEnd is b through its last whole line, where it has a line end: the
+// start of a patch, cut, ends with part of one.
+func toLineEnd(b []byte) []byte {
+	if i := bytes.LastIndexByte(b, '\n'); i >= 0 {
+		return b[:i+1]
+	}
+	return b
+}
+
+// leftText is one piece of the worker's text, cut to n characters, and
+// withheld whole where it looks like it holds a credential. A log is
+// withheld whole too, not line by line: a private key spans lines, and its
+// lines alone don't look like one.
+func leftText(s string, n int) string {
+	if len(secretscan.Found(s)) > 0 {
+		return leftWithheld
+	}
+	return cutRunes(strings.ToValidUTF8(s, "�"), n)
+}
+
+// cutRunes is s cut to n characters.
+func cutRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}

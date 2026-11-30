@@ -1,0 +1,1 @@
+Your previous turn ended unexpectedly before returning its final JSON report. Inspect the current working tree using file-reading and search tools (do not run git commands), finish any remaining edits under the same rules as before, and answer with the JSON object the schema asks for.

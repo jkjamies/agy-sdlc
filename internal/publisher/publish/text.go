@@ -1,0 +1,955 @@
+package publish
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+)
+
+// Everything published here quotes text that people or the agent wrote: the
+// ticket's title, the agent's summary and notes, CodeRabbit's findings, file
+// paths. That text must not act on GitHub, now or later, when GitHub copies a
+// pull request's title, or its whole description, into a merge or squash
+// commit on the default branch. So, in quoted text:
+//   - mentions are broken, so nobody is paged and no bot is commanded:
+//     "@coderabbitai ignore", for one, would skip CodeRabbit's review;
+//   - closing keywords are broken, so merging can't close an unrelated issue;
+//   - skip directives such as "[skip ci]" lose their brackets, so they can't
+//     switch the checks off;
+//   - quoted blocks go in code blocks and spans, where GitHub doesn't render
+//     links or images.
+// Every text is also scanned for credentials before it is posted.
+
+var (
+	keyPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._#/-]{0,99}$`)
+	issuePattern = regexp.MustCompile(`^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+$`)
+	// A plain https URL: no user info, spaces, quotes, brackets or parentheses.
+	urlPattern        = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~%/?#=&+:-]*)?$`)
+	pullURLPattern    = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$`)
+	commentURLPattern = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+#issuecomment-[0-9]+$`)
+	pullURLSpan       = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
+	closingKeyword    = regexp.MustCompile(`(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b`)
+	skipDirective     = regexp.MustCompile(`(?i)\[\s*(skip[ -]ci|ci[ -]skip|no[ -]ci|skip[ -]actions|actions[ -]skip)\s*\]`)
+)
+
+// IsPullURL reports whether u is a plain pull request URL on github.com.
+func IsPullURL(u string) bool {
+	if !pullURLPattern.MatchString(u) {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(u, "https://github.com/"), "/")
+	return len(parts) == 4 && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".."
+}
+
+// Key returns the ticket key if it has the shape ticket systems use, and
+// "ticket" otherwise.
+func Key(t task.Task) string {
+	if keyPattern.MatchString(t.Ticket.Key) {
+		return t.Ticket.Key
+	}
+	return "ticket"
+}
+
+// Title is the pull request title. It starts with the ticket key, so Jira's
+// GitHub integration links the pull request to the ticket.
+func Title(t task.Task) string {
+	title := oneLine(t.Ticket.Title)
+	if title == "" {
+		title = "agent change"
+	}
+	return truncate(Key(t)+": "+defuse(title), 200)
+}
+
+// CommitMessage is the message of the commit that opens a pull request.
+func CommitMessage(t task.Task) string {
+	return commitSubject(Title(t)) + "\n\nAgy-Task: " + t.ID + "\n"
+}
+
+// FixMessage is the message of a fix round's commit. The Agy-Round trailer
+// is how rounds are counted.
+func FixMessage(t task.Task, number, round int) string {
+	return fmt.Sprintf("%s: address review on #%d, fix round %d\n\nAgy-Task: %s\nAgy-Round: %d\n", Key(t), number, round, t.ID, round)
+}
+
+// SyncMessage is the message of a pure upstream base-sync commit. The Agy-Sync
+// trailer advances the round sequence number without counting against
+// review-churn MaxRounds.
+func SyncMessage(t task.Task, number, seq int, baseRef string) string {
+	base := commitSubject(defuse(oneLine(baseRef)))
+	if base == "" {
+		base = "base"
+	}
+	return fmt.Sprintf("%s: sync #%d with %s\n\nAgy-Task: %s\nAgy-Sync: %d\n", Key(t), number, base, t.ID, seq)
+}
+
+// Body is the pull request description: the ticket, what the agent says it
+// did, how the worker verified it, and what CodeRabbit found that didn't
+// block it, or, for an unreviewed change, why no review covers it. draft
+// says whether it opens as a draft, as it does wherever the repository can
+// have drafts.
+func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int, draft bool) string {
+	var b strings.Builder
+	b.WriteString(AgentMarker + "\n" + Banner + "\n\n")
+	key := Key(t)
+	switch {
+	case t.Ticket.Source == "github" && issuePattern.MatchString(key):
+		fmt.Fprintf(&b, "Closes %s\n\n", key)
+	case urlPattern.MatchString(t.Ticket.URL):
+		fmt.Fprintf(&b, "Ticket: [%s](%s)\n\n", key, t.Ticket.URL)
+	default:
+		fmt.Fprintf(&b, "Ticket: %s\n\n", key)
+	}
+
+	b.WriteString("### What the agent says it did\n\n")
+	b.WriteString(codeBlock(res.AgentSummary))
+
+	b.WriteString("\n### How the worker verified it\n\n")
+	for i := len(res.Rounds) - 1; i >= 0; i-- {
+		if len(res.Rounds[i].Checks) == 0 {
+			continue
+		}
+		b.WriteString("| Check | Result | Time |\n| --- | --- | --- |\n")
+		for _, c := range res.Rounds[i].Checks {
+			result := "passed"
+			if !c.OK {
+				result = "failed"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", cell(c.Name), result, time.Duration(c.Seconds*float64(time.Second)).Round(time.Second))
+		}
+		b.WriteString("\n")
+		break
+	}
+	blocks := func(severity string) bool {
+		for _, s := range blocking {
+			if strings.EqualFold(strings.TrimSpace(s), severity) {
+				return true
+			}
+		}
+		return false
+	}
+	var declined, smaller []coderabbit.Finding
+	for _, f := range nonBlocking {
+		if f.IsBlocking(blocks) {
+			declined = append(declined, f)
+		} else {
+			smaller = append(smaller, f)
+		}
+	}
+	unreviewed := res.Outcome == task.Unreviewed
+	bypassed := !unreviewed && res.HasBypassedBlocking()
+	heldPaths := !unreviewed && res.HasProtectedFiles()
+	switch {
+	case unreviewed:
+		b.WriteString("**No CodeRabbit review covers this change.** The worker says why:\n\n")
+		b.WriteString(codeBlock(clipQuote(scrub(res.Reason))))
+	case bypassed:
+		b.WriteString("**CodeRabbit CLI findings need manual review.** The agent bypassed or flagged these blocking findings for the owner:\n\n")
+		b.WriteString(codeBlock(clipQuote(BypassedSummary(res.BypassedFindings))))
+		if len(smaller) > 0 {
+			fmt.Fprintf(&b, "\nIt also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n", len(smaller))
+			b.WriteString(codeBlock(nonBlockingList(smaller)))
+			b.WriteString("\n</details>\n")
+		}
+	case len(declined) > 0:
+		fmt.Fprintf(&b, "The CodeRabbit CLI review reported %d issues at %s severity that the agent declined:\n\n<details><summary>Declined findings</summary>\n\n",
+			len(declined), strings.Join(blocking, " or "))
+		b.WriteString(codeBlock(clipQuote(nonBlockingList(declined))))
+		b.WriteString("\n</details>\n")
+		if len(smaller) > 0 {
+			fmt.Fprintf(&b, "\nIt also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n", len(smaller))
+			b.WriteString(codeBlock(nonBlockingList(smaller)))
+			b.WriteString("\n</details>\n")
+		}
+	case len(smaller) == 0:
+		fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity, and nothing else.\n", strings.Join(blocking, " or "))
+	default:
+		fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity. It also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n",
+			strings.Join(blocking, " or "), len(smaller))
+		b.WriteString(codeBlock(nonBlockingList(smaller)))
+		b.WriteString("\n</details>\n")
+	}
+	if res.HasProtectedFiles() {
+		b.WriteString("\n**Review-held files need manual review.** This change modifies repository files that require the owner's review:\n\n")
+		b.WriteString(codeBlock(clipQuote(ProtectedSummary(res.ProtectedFiles))))
+	}
+
+	on := ""
+	if res.Model != nil && res.Model.ID != "" {
+		on = " on " + codeSpan(res.Model.ID)
+	}
+	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens). ",
+		codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, res.TotalTokens)
+	switch {
+	case unreviewed && draft:
+		b.WriteString("With no review to cover it, it is labeled `needs-human` and stays a draft until its owner makes it ready for review. ")
+	case unreviewed:
+		b.WriteString("This repository can't have drafts, and with no review to cover it, it is labeled `needs-human` for its owner and asks no one else for a review. ")
+	case bypassed && heldPaths && draft:
+		b.WriteString("With bypassed CodeRabbit CLI findings and modified review-held files to review, it is labeled `needs-human` and stays a draft until its owner reviews it and makes it ready for review. ")
+	case bypassed && heldPaths:
+		b.WriteString("This repository can't have drafts, and with bypassed CodeRabbit CLI findings and modified review-held files to review, it is labeled `needs-human` for its owner and asks no one else for a review. ")
+	case bypassed && draft:
+		b.WriteString("With bypassed CodeRabbit CLI findings to review, it is labeled `needs-human` and stays a draft until its owner reviews it and makes it ready for review. ")
+	case bypassed:
+		b.WriteString("This repository can't have drafts, and with bypassed CodeRabbit CLI findings to review, it is labeled `needs-human` for its owner and asks no one else for a review. ")
+	case heldPaths && draft:
+		b.WriteString("With modified review-held files to review, it is labeled `needs-human` and stays a draft until its owner reviews it and makes it ready for review. ")
+	case heldPaths:
+		b.WriteString("This repository can't have drafts, and with modified review-held files to review, it is labeled `needs-human` for its owner and asks no one else for a review. ")
+	case draft:
+		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
+			"with nothing left to fix; then it goes ready for review and asks the repository's reviewers for one. ")
+	default:
+		b.WriteString("This repository can't have drafts, so it asks the repository's reviewers for a review as it opens. ")
+	}
+	if unreviewed || bypassed || heldPaths {
+		b.WriteString("Once the owner submits a new review or posts a new unedited top-level comment (editing an existing comment does not qualify) other than a sync or single-line CodeRabbit command, `needs-human` comes off, and unresolved review threads from the owner or CodeRabbit, or that qualifying top-level comment from the owner, start a fix round on this branch.\n")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit, or a new unedited top-level comment from the owner (editing an existing comment does not qualify) other than a sync or single-line CodeRabbit command, start a fix round on this branch. "+
+		"After %d rounds it is labeled `needs-human`, and submitting a new review or posting a qualifying new unedited top-level comment from the owner starts the count again.\n", maxRounds)
+	return b.String()
+}
+
+func nonBlockingList(findings []coderabbit.Finding) string {
+	var list strings.Builder
+	for _, f := range findings {
+		fmt.Fprintf(&list, "[%s] %s", strings.ToLower(strings.TrimSpace(scrub(f.Severity))), scrub(f.FileName))
+		if f.StartLine > 0 {
+			fmt.Fprintf(&list, ":%d", f.StartLine)
+		}
+		fmt.Fprintf(&list, " %s\n", scrub(oneLine(f.Title)))
+	}
+	return list.String()
+}
+
+// BypassedSummary formats bypassed blocking CodeRabbit CLI findings for a
+// pull request description or handoff comment. Untrusted fields are scrubbed
+// before clipping; callers fence the result with codeBlock or Handoff.
+func BypassedSummary(findings []task.BypassedFinding) string {
+	var blocking []task.BypassedFinding
+	for _, f := range findings {
+		if f.Blocking {
+			blocking = append(blocking, f)
+		}
+	}
+	if len(blocking) == 0 {
+		blocking = findings
+	}
+	var b strings.Builder
+	for i, f := range blocking {
+		if i == maxThreadsListed {
+			fmt.Fprintf(&b, "And %d more.\n", len(blocking)-maxThreadsListed)
+			break
+		}
+		sev := strings.ToLower(strings.TrimSpace(scrub(oneLine(f.Severity))))
+		if sev == "" {
+			sev = "finding"
+		}
+		loc := clip(scrub(oneLine(f.File)), 300)
+		if loc == "" {
+			loc = "(file unknown)"
+		}
+		if f.StartLine > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, f.StartLine)
+		}
+		why := fmt.Sprintf("bypassed after %d review iterations", max(f.Occurrences, 1))
+		if f.Reason == task.BypassNeedsPerson {
+			why = "marked needs_person"
+		}
+		fmt.Fprintf(&b, "[%s] %s %s (%s)", sev, loc, clip(scrub(oneLine(f.Title)), maxReplyLine), why)
+		if note := clip(scrub(oneLine(f.Note)), maxReplyLine); note != "" {
+			fmt.Fprintf(&b, " — %s", note)
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// ProtectedSummary formats modified review-held repository paths for a pull
+// request description or handoff comment. Exact original paths are deduplicated
+// before formatting, and untrusted paths are scrubbed before clipping; callers
+// fence the result with codeBlock or Handoff.
+func ProtectedSummary(files []string) string {
+	var clean []string
+	seen := map[string]bool{}
+	for _, f := range files {
+		if f != "" && !seen[f] {
+			seen[f] = true
+			clean = append(clean, f)
+		}
+	}
+	slices.Sort(clean)
+	var b strings.Builder
+	for i, p := range clean {
+		if i == maxThreadsListed {
+			fmt.Fprintf(&b, "And %d more.\n", len(clean)-maxThreadsListed)
+			break
+		}
+		fmt.Fprintf(&b, "%s\n", clip(scrub(escapePath(scrub(p))), 300))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func escapePath(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if r == '\\' {
+			b.WriteString(`\\`)
+			continue
+		}
+		if r == ' ' && (i == 0 || i+1 == len(s)) {
+			b.WriteString(`\x20`)
+			continue
+		}
+		nonPlainSpace := r != ' ' && unicode.IsSpace(r)
+		ctrl := r < 0x20 || r == 0x7f || unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+		if nonPlainSpace || ctrl {
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// Banner opens every pull request the agent writes, so nobody mistakes its
+// work for its owner's, whose name the pull request carries.
+const Banner = "🤖 **Written by the agy-sdlc agent**, which opened this pull request in its owner's name, through a GitHub App. Review it as you would anyone's."
+
+// Tag opens every comment the agent posts on a pull request, so people
+// can tell its comments from the owner's, whose name they carry. The
+// request for CodeRabbit's review alone goes without it, as the bare
+// command CodeRabbit reads.
+const Tag = "🤖 **agy-sdlc agent:**"
+
+// AgentMarker tags everything the agent posts on a pull request: its
+// description and every comment and reply. The agent acts as its owner, so
+// the account says nothing of who wrote a comment. The resolver takes a
+// comment as the agent's only when the owner's account posted it and it
+// carries this mark, so nobody else can pass for the agent, and the
+// owner's own comments, which don't carry it, stay theirs.
+const AgentMarker = "<!-- agy-sdlc:agent -->"
+
+// headMarker tags a comment the agent posts once per head, so a later run
+// finds it and doesn't post it again. The head goes in only as a full SHA.
+func headMarker(kind, head string) string {
+	if !shaPattern.MatchString(head) {
+		head = "unknown"
+	}
+	return "<!-- agy-sdlc:" + kind + " " + head + " -->"
+}
+
+// ReadyMarker tags the comment that says why a draft went ready at head.
+func ReadyMarker(head string) string { return headMarker("ready", head) }
+
+// AskMarker tags the comment that asked CodeRabbit to review head.
+func AskMarker(head string) string { return headMarker("review-asked", head) }
+
+// AskCodeRabbit asks CodeRabbit to review a draft at head: it doesn't
+// review a draft on its own. It is the one command the agent gives a bot,
+// fixed text with nothing quoted in it.
+func AskCodeRabbit(head string) string {
+	return "@coderabbitai review\n\n" + AskMarker(head) + "\n" + AgentMarker + "\n"
+}
+
+// ReadyNote says why a draft is ready for review at head now. note is the
+// resolver's own text, defused all the same.
+func ReadyNote(head, note string) string {
+	return ReadyMarker(head) + "\n" + AgentMarker + "\n" + Tag + " " + defuse(oneLine("Ready for review. "+note)) + "\n"
+}
+
+// TakeoverNote says on a pull request that the owner handed it to agy-sdlc.
+func TakeoverNote() string {
+	return Tag + " Taking over this pull request.\n\n" + AgentMarker + "\n"
+}
+
+// DisconnectNote says on a pull request that the owner dropped it from
+// agy-sdlc.
+func DisconnectNote() string {
+	return Tag + " Disconnected from this pull request.\n\n" + AgentMarker + "\n"
+}
+
+// notReadied ends a handoff whose draft couldn't be readied.
+const notReadied = "If it is still a draft, it needs marking ready for review: the agent couldn't."
+
+// The replies the agent posts on review threads, by its verdict. Each says
+// what the agent did, and quotes its own words as code, cut short and
+// withheld if they look like they hold a credential. CodeRabbit can learn
+// from replies in its threads, which its owner governs through CodeRabbit's
+// learnings, not by keeping the agent quiet.
+
+// FixedReply answers a thread the agent fixed: the fixing commit, and what
+// the agent says it changed.
+func FixedReply(sha, note string) string {
+	line := Tag + " Fixed in " + sha + "."
+	if n := oneLine(note); n != "" {
+		line = Tag + " Fixed in " + sha + ": " + codeSpan(clip(scrub(n), maxReplyLine)) + "."
+	}
+	return line + "\n\n" + AgentMarker + "\n"
+}
+
+// DeclinedReply answers a thread the agent judged mistaken, with its reason.
+func DeclinedReply(note string) string {
+	return Tag + " Not changed: the agent judged this thread mistaken. Its reason:\n\n" +
+		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
+}
+
+// QuestionReply answers a thread that needs a person to decide, with the
+// agent's question. The pull request goes to the owner with it.
+func QuestionReply(note string) string {
+	return Tag + " This needs the owner's decision, so the agent left it as is. Its question:\n\n" +
+		codeBlock(clipTo(scrub(note), maxNote)) + "\n" + AgentMarker + "\n"
+}
+
+// CheckMarker tags the agent's answer to a check that failed on head, by the
+// check's name, so the check isn't taken up again on that head. The name
+// goes in as a hash alone: it is the CI's text.
+func CheckMarker(head, name string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(name))))
+	return headMarker("check-"+hex.EncodeToString(sum[:8]), head)
+}
+
+// CheckAnswer is the agent's answer to a check that failed: its verdict,
+// with the check's name and the agent's note, both untrusted.
+type CheckAnswer struct {
+	Name, Verdict, Note string
+}
+
+// ChecksReply answers, in one comment, the checks that failed on head: what
+// the agent made of each, with its note, quoted as code and cut short.
+// commit is what the round pushed, if anything. Each check's marker keeps
+// it from being taken up again on head.
+func ChecksReply(head, commit string, answers []CheckAnswer) string {
+	return RoundReply(head, commit, answers, nil)
+}
+
+// CommentMarker tags the agent's answer to a top-level owner pull request
+// comment, by its GitHub database ID, so the comment isn't taken up again.
+func CommentMarker(id int64) string {
+	if id <= 0 {
+		return "<!-- agy-sdlc:comment-unknown -->"
+	}
+	return fmt.Sprintf("<!-- agy-sdlc:comment-%d -->", id)
+}
+
+// CommentAnswer is the agent's answer to a top-level owner comment on the
+// pull request Conversation tab.
+type CommentAnswer struct {
+	CommentID  int64
+	URL        string
+	Verdict    string
+	Note       string
+	OmitMarker bool
+}
+
+// CommentsReply answers, in one comment, the top-level owner comments a
+// round took up: what the agent did for each, with its note quoted as code
+// and cut short. commit is what the round pushed, if anything.
+func CommentsReply(commit string, answers []CommentAnswer) string {
+	return RoundReply("", commit, nil, answers)
+}
+
+// RoundReply answers, in one comment, a fix round's failing checks of head
+// and top-level owner pull request comments: all check and non-omitted
+// comment markers sit on header lines before AgentMarker, followed by each
+// item's verdict and credential-scrubbed note.
+func RoundReply(head, commit string, checks []CheckAnswer, comments []CommentAnswer) string {
+	var b strings.Builder
+	writeRoundMarkers(&b, head, checks, comments)
+	b.WriteString(AgentMarker + "\n")
+	if len(checks) > 0 {
+		writeCheckAnswers(&b, head, commit, checks, true)
+	}
+	if len(comments) > 0 {
+		if len(checks) > 0 {
+			b.WriteString("\n")
+		}
+		writeCommentAnswers(&b, commit, comments, len(checks) == 0)
+	}
+	return b.String()
+}
+
+func writeRoundMarkers(b *strings.Builder, head string, checks []CheckAnswer, comments []CommentAnswer) {
+	for _, a := range checks {
+		b.WriteString(CheckMarker(head, a.Name) + "\n")
+	}
+	for _, a := range comments {
+		if !a.OmitMarker {
+			b.WriteString(CommentMarker(a.CommentID) + "\n")
+		}
+	}
+}
+
+func writeCheckAnswers(b *strings.Builder, head, commit string, answers []CheckAnswer, withTag bool) {
+	writeCheckAnswersWith(b, head, commit, answers, withTag, maxReplyLine)
+}
+
+func writeCheckAnswersWith(b *strings.Builder, head, commit string, answers []CheckAnswer, withTag bool, noteLimit int) {
+	at := head
+	if len(at) > 7 {
+		at = at[:7]
+	}
+	if withTag {
+		fmt.Fprintf(b, "%s The checks that failed on %s:\n\n", Tag, at)
+	} else {
+		fmt.Fprintf(b, "The checks that failed on %s:\n\n", at)
+	}
+	for _, a := range answers {
+		what := "left to the owner, whose decision it needs"
+		switch a.Verdict {
+		case task.VerdictFixed:
+			what = "fixed in " + commit
+		case task.VerdictInvalid:
+			what = "not this change's doing, the agent judged, so it changed nothing for it"
+		}
+		fmt.Fprintf(b, "- %s: %s", codeSpan(clip(scrub(oneLine(a.Name)), maxCheckName)), what)
+		if noteLimit > 0 {
+			if n := oneLine(a.Note); n != "" {
+				n = strings.ReplaceAll(n, "<!--", "<!\u200b--")
+				fmt.Fprintf(b, ". %s", codeSpan(clip(scrub(n), noteLimit)))
+			}
+		}
+		b.WriteString(".\n")
+	}
+}
+
+func writeCommentAnswers(b *strings.Builder, commit string, answers []CommentAnswer, withTag bool) {
+	writeCommentAnswersWith(b, commit, answers, withTag, maxReplyLine)
+}
+
+func writeCommentAnswersWith(b *strings.Builder, commit string, answers []CommentAnswer, withTag bool, noteLimit int) {
+	if withTag {
+		fmt.Fprintf(b, "%s Addressed top-level pull request comments:\n\n", Tag)
+	} else {
+		b.WriteString("Addressed top-level pull request comments:\n\n")
+	}
+	for _, a := range answers {
+		what := "left to the owner, whose decision it needs"
+		switch a.Verdict {
+		case task.VerdictFixed:
+			if commit != "" {
+				what = "addressed in " + commit
+			} else {
+				what = "addressed (no code change needed)"
+			}
+		case task.VerdictInvalid:
+			what = "no change made"
+		}
+		ref := fmt.Sprintf("comment %d", a.CommentID)
+		if a.CommentID <= 0 {
+			ref = "comment"
+		}
+		if commentURLPattern.MatchString(a.URL) {
+			ref = a.URL
+		}
+		fmt.Fprintf(b, "- %s: %s", ref, what)
+		if noteLimit > 0 {
+			if n := oneLine(a.Note); n != "" {
+				n = strings.ReplaceAll(n, "<!--", "<!\u200b--")
+				fmt.Fprintf(b, ". %s", codeSpan(clip(scrub(n), noteLimit)))
+			}
+		}
+		b.WriteString(".\n")
+	}
+}
+
+// HandoffMarker tags handoff comments, so the resolver can tell that it has
+// already handed a pull request to a person.
+const HandoffMarker = "<!-- agy-sdlc:handoff -->"
+
+// Open is a thread the agent left to the owner, for a handoff comment.
+type Open struct {
+	URL      string // the thread's first comment on GitHub, built from numbers
+	Location string // path:line, untrusted
+	Note     string // the agent's reason, untrusted
+}
+
+// withheld replaces untrusted text that looks like it holds a credential.
+const withheld = "(withheld: it looked like it held a credential)"
+
+// Handoff is the comment that hands a pull request to a person: why the
+// agent stopped, and its notes on the threads it left to the owner: those
+// that need the owner's decision, or every thread of a round that needs a
+// person as a whole. Text that looks like it holds a credential is withheld
+// rather than posted.
+func Handoff(reason string, open []Open) string {
+	var b strings.Builder
+	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\n" + Tag + " The agent stopped working on this pull request and assigned it to its owner.\n\n")
+	b.WriteString(codeBlock(clipQuote(scrub(reason))))
+	if len(open) > 0 {
+		b.WriteString("\nIt left these threads to the owner. Its notes:\n")
+		writeOpenItems(&b, open)
+	}
+	b.WriteString("\nSubmitting a new review or posting a new unedited top-level comment from the owner (editing an existing comment does not qualify) other than a sync or single-line CodeRabbit command starts the agent again and takes the label off.\n")
+	return b.String()
+}
+
+const (
+	handoffFooter  = "\nSubmitting a new review or posting a new unedited top-level comment from the owner (editing an existing comment does not qualify) other than a sync or single-line CodeRabbit command starts the agent again and takes the label off.\n"
+	maxHandoffBody = 60000 // safely under GitHub's 65,536-character comment limit
+)
+
+type handoffLimits struct {
+	reason, reply, note, maxThreads int
+}
+
+// RoundHandoff builds a single consolidated pull request handoff comment for a
+// resolve round. It places HandoffMarker, each CheckMarker, and each
+// non-omitted CommentMarker on header lines before AgentMarker, lists
+// fixed/declined check and comment outcomes once, keeps every needs_person
+// check and top-level comment visible under "Needs a person:" even when review
+// threads exceed maxThreadsListed, and bounds the combined body safely within
+// GitHub's comment limit.
+func RoundHandoff(reason, head, commit string, checks []CheckAnswer, comments []CommentAnswer, open []Open) string {
+	var resolvedChecks []CheckAnswer
+	for _, a := range checks {
+		if a.Verdict == task.VerdictFixed || a.Verdict == task.VerdictInvalid {
+			resolvedChecks = append(resolvedChecks, a)
+		}
+	}
+	var resolvedComments []CommentAnswer
+	for _, a := range comments {
+		if a.Verdict == task.VerdictFixed || a.Verdict == task.VerdictInvalid {
+			resolvedComments = append(resolvedComments, a)
+		}
+	}
+	presets := []handoffLimits{
+		{reason: maxQuote, reply: maxReplyLine, note: maxNote, maxThreads: maxThreadsListed},
+		{reason: maxQuote, reply: maxReplyLine, note: 400, maxThreads: maxThreadsListed},
+		{reason: 2000, reply: 120, note: 150, maxThreads: maxThreadsListed},
+		{reason: 1000, reply: 60, note: 80, maxThreads: 10},
+		{reason: 500, reply: 0, note: 0, maxThreads: 0},
+	}
+	var out string
+	for _, lim := range presets {
+		out = renderRoundHandoff(reason, head, commit, checks, resolvedChecks, comments, resolvedComments, open, lim)
+		if len(out) <= maxHandoffBody {
+			return out
+		}
+	}
+	if headEnd := strings.Index(out, AgentMarker+"\n"); headEnd >= 0 {
+		prefix := out[:headEnd+len(AgentMarker)+1]
+		body := strings.TrimSuffix(out[len(prefix):], handoffFooter)
+		budget := maxHandoffBody - len(prefix) - len(handoffFooter) - len("\n(cut)\n")
+		if budget > 0 {
+			return prefix + clip(body, budget) + "\n(cut)\n" + handoffFooter
+		}
+	}
+	return out
+}
+
+func renderRoundHandoff(reason, head, commit string, checks, resolvedChecks []CheckAnswer, comments, resolvedComments []CommentAnswer, open []Open, lim handoffLimits) string {
+	var b strings.Builder
+	b.WriteString(HandoffMarker + "\n")
+	writeRoundMarkers(&b, head, checks, comments)
+	b.WriteString(AgentMarker + "\n" + Tag + " The agent stopped working on this pull request and assigned it to its owner.\n\n")
+	b.WriteString(codeBlock(clipTo(strings.ReplaceAll(scrub(reason), "<!--", "<!\u200b--"), lim.reason)))
+	if len(resolvedChecks) > 0 {
+		b.WriteString("\n")
+		writeCheckAnswersWith(&b, head, commit, resolvedChecks, false, lim.reply)
+	}
+	if len(resolvedComments) > 0 {
+		b.WriteString("\n")
+		writeCommentAnswersWith(&b, commit, resolvedComments, false, lim.reply)
+	}
+	if len(open) > 0 {
+		b.WriteString("\nNeeds a person:\n")
+		writeRoundOpenItems(&b, open, lim.note, lim.maxThreads)
+	}
+	b.WriteString(handoffFooter)
+	return b.String()
+}
+
+func isAlwaysVisibleOpen(o Open) bool {
+	return strings.HasSuffix(o.URL, "/checks") || strings.Contains(o.URL, "#issuecomment-")
+}
+
+func writeRoundOpenItems(b *strings.Builder, open []Open, noteLimit, maxThreads int) {
+	threadsShown, omitted := 0, 0
+	for _, o := range open {
+		if !isAlwaysVisibleOpen(o) {
+			if threadsShown >= maxThreads {
+				omitted++
+				continue
+			}
+			threadsShown++
+		}
+		fmt.Fprintf(b, "\n%s at %s\n", o.URL, codeSpan(clip(scrub(o.Location), 300)))
+		if noteLimit > 0 {
+			note := strings.ReplaceAll(scrub(o.Note), "<!--", "<!\u200b--")
+			b.WriteString("\n" + codeBlock(clipTo(note, noteLimit)))
+		}
+	}
+	if omitted > 0 {
+		fmt.Fprintf(b, "\nAnd %d more.\n", omitted)
+	}
+}
+
+func writeOpenItems(b *strings.Builder, open []Open) {
+	for i, o := range open {
+		if i == maxThreadsListed {
+			fmt.Fprintf(b, "\nAnd %d more.\n", len(open)-maxThreadsListed)
+			break
+		}
+		fmt.Fprintf(b, "\n%s at %s\n\n", o.URL, codeSpan(clip(scrub(o.Location), 300)))
+		note := strings.ReplaceAll(scrub(o.Note), "<!--", "<!\u200b--")
+		b.WriteString(codeBlock(clipTo(note, maxNote)))
+	}
+}
+
+// TicketNote is a comment on a ticket: a lead line the framework wrote, and
+// a reason quoted as a code block, defused, and withheld if it looks like it
+// holds a credential. Plain pull request URLs in lead stay intact so ticket
+// systems link them cleanly even when a repository slug contains "fix".
+func TicketNote(lead, reason string) string {
+	var b strings.Builder
+	b.WriteString(defuseLead(oneLine(lead)) + "\n\n")
+	if reason != "" {
+		b.WriteString(codeBlock(clipQuote(scrub(reason))))
+	}
+	return b.String()
+}
+
+// PlanNote is a comment that quotes a plan whole, as a code block, after a
+// lead line. ok is false when the plan can't be shown as it is: it is over
+// MaxPlan bytes, or looks like it holds a credential. A request for approval
+// must show exactly the plan the agent gets, so a caller drops a plan it
+// can't show rather than ask for approval of part of one.
+func PlanNote(lead, plan string) (note string, ok bool) {
+	if len(plan) > MaxPlan || len(secretscan.Found(plan)) > 0 {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(defuse(oneLine(lead)) + "\n\n")
+	if strings.TrimSpace(plan) != "" {
+		b.WriteString("Open questions: none (0 open questions).\n\nPlan:\n\n")
+		b.WriteString(codeBlock(plan))
+	}
+	return b.String(), true
+}
+
+// QuestionsPlanNote is PlanNote when the planning pass also surfaced open
+// questions for the owner. Each question and the plan must fit within MaxPlan
+// and hold no credentials, or ok is false.
+func QuestionsPlanNote(lead string, questions []string, plan string) (note string, ok bool) {
+	if len(questions) == 0 {
+		return PlanNote(lead, plan)
+	}
+	if len(plan) > MaxPlan || len(secretscan.Found(plan)) > 0 {
+		return "", false
+	}
+	var qList strings.Builder
+	num := 0
+	for _, q := range questions {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		if len(secretscan.Found(q)) > 0 {
+			return "", false
+		}
+		num++
+		fmt.Fprintf(&qList, "%d. %s\n", num, q)
+	}
+	if qList.Len() == 0 {
+		return PlanNote(lead, plan)
+	}
+	if qList.Len() > MaxPlan {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(defuse(oneLine(lead)) + "\n\n")
+	b.WriteString("Open questions:\n\n")
+	b.WriteString(codeBlock(qList.String()))
+	if strings.TrimSpace(plan) != "" {
+		b.WriteString("\nDraft plan:\n\n")
+		b.WriteString(codeBlock(plan))
+	}
+	return b.String(), true
+}
+
+// Quoted text is clipped so that every comment stays far inside GitHub's
+// and Jira's limits, about 65,000 and 32,000 characters. A comment that
+// can't be posted would otherwise stall whatever waits on it.
+const (
+	maxQuote         = 4000
+	maxNote          = 1500 // per thread in a handoff, which can list 30
+	maxReplyLine     = 300  // what a fix changed, on one line
+	maxCheckName     = 200  // a check's name, on one line
+	maxThreadsListed = 30
+	// MaxPlan is the longest plan a note quotes whole. Defusing at most
+	// doubles a plan's characters, which still fits both limits.
+	MaxPlan = 8000
+)
+
+func clipQuote(s string) string { return clipTo(s, maxQuote) }
+
+func clipTo(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return clip(s, n) + "\n(cut)"
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// CheckOutgoing refuses texts that look like they hold a credential.
+func CheckOutgoing(texts ...string) error {
+	var found []string
+	for _, t := range texts {
+		found = append(found, secretscan.Found(t)...)
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("refusing to post text that looks like it holds a credential (%s)", strings.Join(dedupe(found), ", "))
+	}
+	return nil
+}
+
+// none stands in for empty text, which code blocks and spans can't hold.
+const none = "(none)"
+
+// Scrub replaces text that looks like it holds a credential before a caller
+// shortens or stores it, so cutting a string cannot split a token past a scan.
+func Scrub(s string) string { return scrub(s) }
+
+func scrub(s string) string {
+	if len(secretscan.Found(s)) > 0 {
+		return withheld
+	}
+	return s
+}
+
+func defuseLead(s string) string {
+	matches := pullURLSpan.FindAllStringIndex(s, -1)
+	if len(matches) == 0 {
+		return defuse(s)
+	}
+	var b strings.Builder
+	pos := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		u := s[start:end]
+		if !pullLinkBoundary(s, start, end) || !IsPullURL(u) {
+			continue
+		}
+		b.WriteString(defuse(s[pos:start]))
+		b.WriteString(u)
+		pos = end
+	}
+	b.WriteString(defuse(s[pos:]))
+	return b.String()
+}
+
+func pullLinkBoundary(s string, start, end int) bool {
+	leftOK := start == 0 || s[start-1] == ' ' || (s[start-1] == '(' && (start == 1 || s[start-2] == ' '))
+	if !leftOK {
+		return false
+	}
+	i := end
+	for i < len(s) && strings.ContainsRune(".,;:!?)", rune(s[i])) {
+		i++
+	}
+	return i == len(s) || s[i] == ' '
+}
+
+// defuse makes quoted text inert on GitHub, as described at the top of this
+// file. Zero-width spaces keep it readable.
+func defuse(s string) string {
+	s = strings.ReplaceAll(s, "@", "@​")
+	s = skipDirective.ReplaceAllStringFunc(s, func(m string) string {
+		return "(" + strings.TrimSpace(m[1:len(m)-1]) + ")"
+	})
+	return closingKeyword.ReplaceAllStringFunc(s, func(m string) string {
+		_, size := utf8.DecodeRuneInString(m)
+		return m[:size] + "​" + m[size:]
+	})
+}
+
+// commitSubject keeps every square bracket out of commit messages.
+func commitSubject(s string) string {
+	return strings.NewReplacer("[", "(", "]", ")").Replace(oneLine(s))
+}
+
+// codeBlock fences text so GitHub renders it literally. The fence is longer
+// than any run of backticks in the text, so the text can't close it.
+func codeBlock(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		text = none
+	}
+	fence := strings.Repeat("`", max(3, longestRun(text, '`')+1))
+	return fence + "text\n" + defuse(text) + "\n" + fence + "\n"
+}
+
+// codeSpan is codeBlock for one line of text.
+func codeSpan(text string) string {
+	text = defuse(oneLine(text))
+	if text == "" {
+		text = none
+	}
+	fence := strings.Repeat("`", longestRun(text, '`')+1)
+	return fence + " " + text + " " + fence
+}
+
+// cell is codeSpan for a table cell. A pipe ends a cell even inside a code
+// span, unless it is escaped.
+func cell(text string) string { return strings.ReplaceAll(codeSpan(text), "|", `\|`) }
+
+func longestRun(s string, c rune) int {
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == c {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return longest
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
+
+func dedupe(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}

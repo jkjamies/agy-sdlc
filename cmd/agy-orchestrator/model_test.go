@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/lock"
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
-	"github.com/jkjamies/agy-sdlc/internal/store"
-	"github.com/jkjamies/agy-sdlc/internal/task"
-	"github.com/jkjamies/agy-sdlc/internal/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // printed runs cmd with args and returns what it printed, its code and its
@@ -63,22 +63,22 @@ func TestModelSetChangesTheDefaultAndTheRules(t *testing.T) {
 			t.Fatalf("model %q = %d, %v", args, code, err)
 		}
 	}
-	run("set", "--default", "gemini-3.8-flash-medium", "--rule", "feature high = gemini-4-argon", "--rule", "docs = gemini-3.8-flash-low")
+	run("set", "--default", "gemini-3.8-flash-medium", "--plan", "gemini-4-argon-high", "--rule", "feature high = gemini-4-argon", "--rule", "docs = gemini-3.8-flash-low")
 	m, ok := agentModelIn(t, e.orchPath)
-	if !ok || m.Default != "gemini-3.8-flash-medium" || len(m.Rules) != 2 || m.Rules[0] != (orchestrator.ModelRule{Kind: "feature", Risk: "high", Model: "gemini-4-argon"}) {
+	if !ok || m.Default != "gemini-3.8-flash-medium" || m.Plan != "gemini-4-argon-high" || len(m.Rules) != 2 || m.Rules[0] != (orchestrator.ModelRule{Kind: "feature", Risk: "high", Model: "gemini-4-argon"}) {
 		t.Fatalf("agent_model = %+v", m)
 	}
 	// What isn't given stays as it was.
 	run("set", "--default", "gemini-3.8-flash-high")
-	if m, _ := agentModelIn(t, e.orchPath); m.Default != "gemini-3.8-flash-high" || len(m.Rules) != 2 {
-		t.Fatalf("agent_model = %+v; the rules stay", m)
+	if m, _ := agentModelIn(t, e.orchPath); m.Default != "gemini-3.8-flash-high" || m.Plan != "gemini-4-argon-high" || len(m.Rules) != 2 {
+		t.Fatalf("agent_model = %+v; the plan and rules stay", m)
 	}
 	run("set", "--no-rules")
-	if m, _ := agentModelIn(t, e.orchPath); len(m.Rules) != 0 || m.Default != "gemini-3.8-flash-high" {
-		t.Fatalf("agent_model = %+v; the default stays", m)
+	if m, _ := agentModelIn(t, e.orchPath); len(m.Rules) != 0 || m.Default != "gemini-3.8-flash-high" || m.Plan != "gemini-4-argon-high" {
+		t.Fatalf("agent_model = %+v; the default and plan stay", m)
 	}
 	// With nothing set, the config holds no agent_model at all: its one form.
-	run("set", "--default=")
+	run("set", "--default=", "--plan=")
 	if m, ok := agentModelIn(t, e.orchPath); ok {
 		t.Fatalf("agent_model = %+v; want none", m)
 	}
@@ -87,6 +87,7 @@ func TestModelSetChangesTheDefaultAndTheRules(t *testing.T) {
 		{"set"},
 		{"set", "--rule", "urgent = argon"},
 		{"set", "--default", "--sandbox=false"},
+		{"set", "--plan", "--sandbox=false"},
 		{"set", "--rule", "docs = flash", "--no-rules"},
 		{"set", "extra"},
 		{"nope"},
@@ -104,7 +105,7 @@ func TestModelSetChangesTheDefaultAndTheRules(t *testing.T) {
 func TestModelListSaysHowModelsAreChosenAndWhatAgyRuns(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	flags := cliFlags(e)
-	if code, err := modelCmd(append([]string{"set", "--rule", "high = gemini-4-argon-high"}, flags...)); code != 0 || err != nil {
+	if code, err := modelCmd(append([]string{"set", "--plan", "gemini-4-argon", "--rule", "high = gemini-4-argon-high"}, flags...)); code != 0 || err != nil {
 		t.Fatal(err)
 	}
 	// No agy on the path: the rest is still said.
@@ -113,7 +114,7 @@ func TestModelListSaysHowModelsAreChosenAndWhatAgyRuns(t *testing.T) {
 	if code != 0 || err != nil {
 		t.Fatalf("model list = %d, %v", code, err)
 	}
-	for _, want := range []string{"else the 1 rule's, if its triage fits it", "high = gemini-4-argon-high", "the built-in " + task.DefaultModel, "agy didn't list its models"} {
+	for _, want := range []string{"else the 1 rule's, if its triage fits it", "high = gemini-4-argon-high", "the built-in " + task.DefaultModel, "Planning and triage use gemini-4-argon", "agy didn't list its models"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("model list lacks %q, printing:\n%s", want, out)
 		}

@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: notify
 description: Telling the owner on their Mac when the agent's work needs them, with a notification that opens the pull request when clicked, and no text from a ticket reaching a notifier's options.
-tags: [notifications, macos, owner]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/notify
+tags: [notifications, macos, teams, owner]
+resource: internal/orchestrator/notify
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-15T02:40:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-10-17T03:00:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # notify
 
-`internal/notify` shows the owner a macOS notification. The agent acts on
+`internal/orchestrator/notify` shows the owner a macOS notification. The agent acts on
 GitHub in the owner's name, and GitHub doesn't notify people of their own
 actions, so without it the owner would hear nothing of the agent's work.
 The [orchestrator](/workflows/orchestrate.md) says when.
@@ -81,3 +82,22 @@ Whether a notice stays on screen is the owner's choice in **System Settings
 → Notifications**, per notifier: **Persistent** keeps it until dismissed.
 Either way it waits in Notification Center
 ([Machine setup](/tooling/machine-setup.md)).
+
+## Microsoft Teams channel webhook, when configured
+
+`Teams` posts to a Microsoft Teams Workflows incoming webhook URL stored in
+`~/.agy-sdlc/secrets/teams-webhook` (mode `0600`) and referenced by
+`teams.webhook_file` in `orchestrator.json`:
+- `PostThread(ctx, thread)` sends an Adaptive Card (`attachments` non-null)
+  with the ticket key (and title, when there is one) in the card's header,
+  and the key in its fact set, so the channel workflow opens one top-level
+  thread when a ticket is picked up.
+- `PostReply(ctx, reply)` sends a plain payload (`attachments` omitted,
+  `ticket_key` and `message` set) so the channel workflow finds the parent
+  thread whose `attachments` contain `ticket_key` and posts a reply on each
+  subsequent history event (skipping no-op triage/plan steps when no model is
+  configured, intermediate approval transitions before the prompt is posted,
+  and Teams retry-exhaustion remarks).
+- `CheckTeamsURL` requires `https://` with a host and a path, no user or
+  password, and no fragment, refuses redirects, and never echoes the webhook
+  URL or query string in errors or on the setup page.

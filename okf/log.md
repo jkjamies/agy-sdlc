@@ -1,6 +1,956 @@
 # Bundle Update Log
 
+## 2026-11-30
+
+* **Update**: replaced the orchestrator page's color palette and brand SVG mark in `internal/orchestrator/page/{page.css,page.html}` with a neutral, WCAG-accessible dark/light slate-and-blue palette (`--bg: #0e1116` / `#f6f8fa`, `--brand: #38bdf8` / `#1d4ed8`, `--on-brand: #08121e` / `#ffffff`, `--accent: #0ea5e9` / `#2563eb`) and a geometric `.logo-mark` SVG emblem, standardized documentation and example Jira project keys across CLI help, UI hints, tests, and bundle concepts to generic placeholders (`PROJ` / `Example Project`), and normalized concept provenance metadata to `human:jkjamies` across the bundle. Touched: [page](/modules/page.md), [tickets](/modules/tickets.md), [Machine setup](/tooling/machine-setup.md), [Running it](/tooling/operations.md), [OKF format](/standards/okf-format.md).
+
+## 2026-11-29
+
+* **Update**: refined `gitx.ConflictSeparator.AdaptForBase` and conflict-hunk deduplication in `internal/platform/gitx/merge_conflicts.go`: keyed `AdaptForBase`'s baseline comparison on normalized heading line (`Before`) so neighboring body-text edits after unchanged headings or bare separators update `Parents` without inflating `MaxParentLines` while still increasing `MaxParentLines` for genuinely added or 1-for-1 replaced headings; replaced `slices.Contains` in `analyzeConflictSeparators` and `combineSameWidthSeparator` with `map[SeparatorContext]bool` indexed deduplication matching `NewHashedConflictSeparator`; and added unit tests and `draft` OKF updates without modifying `verified`. Touched: [gitx](/modules/gitx.md).
+* **Update**: addressed CodeRabbit review findings for checkpoint separator persistence: changed `task.Result.ConflictSeparators`, `workspace.Checkpoint.ConflictSeparators`, `SeedSeparators`, `gitx.Repo.ConflictMarkersWithSeparators`, and `gitx.CombineConflictSeparators` to store per-path slices (`[]ConflictSeparator`) sorted by normalized `MarkerSize` so dual-conflict baselines with distinct `conflict-marker-size` widths are preserved instead of discarding one width (`MaxConflictSeparatorWidths = 16`, duplicate-width rejection in `SanitizeConflictSeparators`); removed silent `Hunks`/`Parents` truncation from `ToTaskConflictSeparators` and `validator`'s `toTaskConflictSeparators` and added `encodeResultJSON` in `run`'s `finish` to validate checkpoint metadata, fall back to compact JSON when indented output exceeds `workspace.MaxCheckpointResult` (`1 MiB`), and fail explicitly while setting `KeptCheckpoint = true` and preserving the prior checkpoint in `FinalOut` if the encoded result still exceeds the loader's byte or count limits; updated `gitx.ConflictSeparator.AdaptForBase` to compare per-context multiset deltas between old and new base blobs so 1-for-1 upstream heading replacements increase `MaxParentLines` without rejecting clean resolutions that retain both old and replacement headings; and added unit and end-to-end regression tests plus `draft` OKF updates without modifying `verified`. Touched: [gitx](/modules/gitx.md), [task](/modules/task.md), [workspace](/modules/workspace.md), [validator](/modules/validator.md), [run package](/modules/run.md).
+* **Update**: addressed review threads for checkpoint separator persistence: persisted hashed `ConflictSeparators` baselines across non-publishable checkpoints (`task.Result.ConflictSeparators`, `task.ConflictSeparator`, `task.SeparatorContext`; `gitx.ConflictSeparator.{MarkerSize,Parents,Hashed}`, `HashedSnapshot`, `NewHashedConflictSeparator`, `AdaptForBase`, `CombineConflictSeparators`, and `Repo.ConflictMarkersWithSeparators`; `workspace.SanitizeConflictSeparators`/`ToTaskConflictSeparators` with `MaxReviewedFiles`/`MaxConflictSeparatorContexts = 512` bounds, direct-apply `ApplySeed`, and 3-way `ApplySeedMerge` adaptation/carryover; `validator.Validator.SeedSeparators` and `UnresolvedSeparatorsForCheckpoint`; and `run` wiring across `finishWithPatch` and seed-restore `finish`) so resumed runs enforce the same leftover conflict-separator check without storing raw source lines or causing Markdown heading false positives; moved `Brief`'s static `APPROVED-DEFAULTS` instructions into embedded `internal/worker/turn/prompts/approved_defaults.md`; and added unit and end-to-end checkpoint resume tests plus `draft` OKF updates without modifying `verified`. Touched: [gitx](/modules/gitx.md), [task](/modules/task.md), [workspace](/modules/workspace.md), [validator](/modules/validator.md), [run package](/modules/run.md), [run](/workflows/run.md), [turn](/modules/turn.md).
+* **Update**: fixed nine verified orchestrator and merge-conflict bugs surfaced during the split-file audit: added bounded `Task.Questions` (`MaxQuestions = 10`, `MaxQuestionsBytes = 8,000`) in `internal/platform/task`, copied cleaned approved questions in `Orchestrator.start` (preserving them across `KeepPlan` `Retry` and `Continue` while rejecting `> MaxQuestions` in `ask()`), and rendered a randomly fenced, `secretscan`-scrubbed, `8 KiB`-clipped `APPROVED-DEFAULTS` block in `turn.Prompts.Brief`; enforced the single-clock approval invariant by adding `AskedLocalAt`, `HasAsked()`, and `ApprovalStamp()` on `store.Record` (wired through `approval`, `page.Row.Can`, `page.html`, `cmd/agy-orchestrator/page.go`, `changed`, and all reset paths) so `ask()` never falls back to the local clock for `AskedAt` and `ticketResponse` refuses ticket comments when `AskedAt` is zero; updated `Orchestrator.collect` to retain and return partial `Queue.Results()` and `Table.List()` errors while applying valid loaded results and skipping `Queue.Ack` on unmatched reports when `Table.List()` was incomplete; unified single-repo `Ticket.Repo` and multi-repo `Ticket.Repos` via `effectiveRepos` in `reread`, `applyMultiRepo`, `reopenPrimary`, and `intakeExistingRepos` so `claimedByChild` is enforced uniformly; tracked Teams root-thread creation via `TeamsThreadPosted`, `TeamsThreadFailed`, and `HasTeamsThread()` (preserving legacy `TeamsSent > 0` records) so `postTeams` never sends `PostReply` before `PostThread` succeeds; recorded per-path conflict-separator evidence (`MergePrep.ConflictSeparators`, combining outside-conflict and both parents' conflicted-hunk capacity with conflict-hunk neighbor contexts, comparing separator lines directly without allocating strings sized by `conflict-marker-size`) during `gitx.PrepareMerge` and flagged leftover conflict-introduced separators on known text conflicts in `UnresolvedConflicts` without false positives on valid Markdown resolutions retaining headings from both parents; capped question text before the owner's reply in `appendDiscussion`; cleared `rec.ApprovedLocally` in `approval()` only after `start` succeeds; and limited `post()` drain-deadline error suppression to `context.DeadlineExceeded` / `context.Canceled` under a live parent context, with unit tests across all touched packages and `draft` OKF updates without modifying `verified`. Touched: [orchestrate](/workflows/orchestrate.md), [Security](/standards/security.md), [store](/modules/store.md), [task](/modules/task.md), [turn](/modules/turn.md), [gitx](/modules/gitx.md).
+* **Update**: surfaced active CodeRabbit fix findings and pull-request resolve items (threads, top-level owner comments, and failing checks) across `progress.json`, `agy-orchestrator show`, and the live web UI without disturbing `#live-review` stage heuristics: added bounded `ProgressItem` and `Progress.Addressing` (`MaxProgressAddressing = 50`, `MaxProgressItemRunes = 160`, `ClipProgressLine`, `ClipProgressFirstLine`) in `internal/platform/task`; populated `Outcome.FixItems` from active blocking and `minor` findings in `internal/validator/validator` while clearing `Progress.Addressing` when `StageReview` begins and extending `ScrubFindingText` to scan both raw text and an unclipped copy normalized to strip invalid UTF-8, control, and format runes; carried `r.activeAddressing` in `internal/worker/run` across fix-round `agent` and `checks` stages, seeded it on `task.KindResolve` from `t.PR` (`Threads`, `Comments`, failing `Checks`) using `validator.ScrubFindingText` before single-line clipping, and cleared it on non-review-fix retries; projected `Addressing` through `flow.Dirs.Progress` (`scrubProgressAddressing` with `secretscan.Found` before and after `task.ClipProgressLine` normalization prior to truncation), `cmd/agy-orchestrator/show.go` (`pageProgress` and `Addressing in this round:` with `printable` control-char stripping), and `internal/orchestrator/page` (`RunProgress.Addressing`, `#live-addressing` in `page.html`/`page.css` on both `/record/<id>` and `/record/<id>/left` above `Active log`), with unit, security, markup, and headless-Chrome browser tests plus `draft` OKF updates without modifying `verified`. Touched: [task](/modules/task.md), [validator](/modules/validator.md), [run package](/modules/run.md), [flow](/modules/flow.md), [page](/modules/page.md).
+
+## 2026-11-26
+
+* **Update**: split the 11 largest multi-thousand-line Go source and test files across five packages into cohesive intra-package concern files without changing package boundaries, public APIs, struct layouts, JSON wire formats, or behavior: split `internal/platform/gitx/{merge.go,merge_test.go}` into `merge{,_verify,_conflicts,_diffs}.go` and matching `*_test.go`; split `internal/orchestrator/page/{workflow.go,left.go,page_test.go}` into `workflow{,_worker,_cycles}.go` (keeping `BuildWorkflow` in `workflow.go`), `left{,_format}.go`, and `helpers_test.go` + `page{,_security,_progress,_live,_board}_test.go`; split `cmd/agy-orchestrator/{main.go,setup.go,setup_test.go}` into `main.go`, `serve.go`, `records.go`, `auth.go`, `setup{,_jira,_repos}.go`, and `setup{,_jira,_repos}_test.go`; split `internal/worker/run/run_test.go` into `helpers_test.go`, `run_test.go`, `turn_test.go`, `progress_test.go`, `continue{,_merge}_test.go`, `review{,_digests}_test.go`, and `guards_test.go`; and split `internal/orchestrator/orchestrator/{orchestrator.go,orchestrator_test.go}` into `orchestrator.go`, `collect.go`, `telemetry.go`, `planning.go`, `approval.go`, `published.go`, `actions.go`, `notes.go`, `helpers_test.go`, `orchestrator_test.go`, `approval_test.go`, `collect{,_checkpoint}_test.go`, `published{,_close}_test.go`, `telemetry_test.go`, `notes{,_milestones}_test.go`, `actions{,_continue}_test.go`, and `planning{,_combined}_test.go`. Touched: [gitx](/modules/gitx.md), [page](/modules/page.md), [cli](/modules/cli.md), [run package](/modules/run.md), [orchestrate](/workflows/orchestrate.md).
+* **Correction**: clarified in [Security](/standards/security.md) and [agy](/modules/agy.md) that all `TreeCommandRules()` `grep` pattern forms (unquoted, single-quoted, and double-quoted) are limited to printable ASCII, forbidding non-ASCII characters in addition to control characters and newlines. Touched: [Security](/standards/security.md), [agy](/modules/agy.md).
+* **Update**: widened sandboxed `grep` patterns in `agy.TreeCommandRules()` and surfaced scrubbed offending command/tool details on soft-denial recovery: extended `TreeCommandRules()`'s `grep` rule in `internal/platform/agy/agy.go` (still omitted by `SlotSettingsForMode(false, ...)`) to allow `-E`, `--`, printable-ASCII single-quoted `'...'` patterns (excluding `'`), and safe double-quoted `"..."` patterns (excluding `"`, `$`, `` ` ``, `\`, and `!`) while blocking leading `-` inside quoted patterns unless `--` precedes the pattern and preserving all path-confinement and shell-safety invariants; added bounded, `secretscan`-scrubbed `Run.DeniedDetails` extraction (up to 4 deduplicated single-line 240-rune entries, scanned before truncation, surviving `maxRetainedStdout` in `streamState` with `Parse` fallback) while keeping `Run.Denied` and `round.DeniedTools` as clean permission names; updated `prompts/command_scope.md` and `prompts/command_scope_none.md` to document safe quoted `grep`, `-E`, and `--` syntax (leaving unsandboxed templates unchanged); passed `res.DeniedDetails` from `Runner.RunRound` into `Prompts.DenialRecovery` (`prompts/denial_recovery.md`) strictly inside the randomized `DENIALS` fence with defensive `scrubText` and single-line sanitization (omitted when empty); and added security/unit tests in `agy_test.go` and `turn_test.go` plus `draft` OKF updates without modifying `verified`. Touched: [Security](/standards/security.md), [agy](/modules/agy.md), [turn](/modules/turn.md), [run package](/modules/run.md), [run](/workflows/run.md).
+* **Update**: addressed review findings for symbol-anchored planner target hints: preserved replan target hints via transient `store.Record.PriorTargets` (`prior_targets,omitempty`) and `planner.Input.PriorTargets` rendered inside a separately fenced, credential-filtered `PRIOR-TARGETS` section (`prompts/prior_targets_section.md`, referenced in `prompts/agy_plan.md` and `prompts/agy_triage_plan.md`) while keeping `PriorTargets` ineligible for worker dispatch and cleared alongside `PriorPlan`/`PriorTicket`; changed `resolvePlanTargets` in `internal/planner/planner/agy.go` to drop optional target hints instead of discarding the plan when `repo.TargetBlobs` fails; tightened `task.CleanTargetPath` to reject normalized paths with leading or trailing ASCII spaces after dot-segment removal; verified `start()` `PlanTargets` non-aliasing in-memory before JSON reload in `orchestrator_test.go`; bounded test Git fixture subprocesses with timeout contexts and `proc.Group`/`proc.KillGroup` in `agy_test.go` and `workspace_test.go`; and limited the `PlanBaseSHA`/target provenance claim in [planner](/modules/planner.md) to `TargetPlanStage` and workable `TriageAndPlanStage` results. Touched: [planner](/modules/planner.md), [store](/modules/store.md), [orchestrate](/workflows/orchestrate.md).
+
+## 2026-11-25
+
+* **Update**: passed symbol-anchored planner target hints and `PlanBaseSHA` per-file blob-SHA drift warnings to the worker: added bounded `PlanTarget`, `PlanTargetDrift`, `ResolvedPlanTarget`, `CleanTargetPath`/`ValidTargetPath`, `ClonePlanTargets`/`EqualPlanTargets`, and optional `PlanBaseSHA`/`PlanTargets` fields and validation on `task.Task` (`MaxPlanTargets = 25`); added batched literal-pathspec `gitx.Repo.TargetBlobs` resolving 40-hex regular-file blob SHAs while distinguishing directories, symlinks, and submodules (`TargetNonBlob`) from absent paths (`TargetAbsent`) with `-t` to emit tree entries alongside descendant pathspecs; extended `planner.Agy` (`planJSONSchema`, `triagePlanJSONSchema`, `prompts/agy_plan.md`, `prompts/agy_triage_plan.md`, `PlanResult`, `TargetPlanStage`, and `CombinedTriagePlan`) to record `PlanBaseSHA` and resolve/filter/bound targets via `TargetBlobs` and `secretscan.Found` before removing the read-only checkout; carried `PlanBaseSHA` and `PlanTargets` through `store.Record`, `orchestrator` (`StageTargetGriller`, `ModelPool`, `cloneRecord`, `changed`, `applyCombinedOutcome`, `applyPlanOutcome`, `start`), and cleared them across all invalidation paths (`resetRecordForFound`, `Reset`, `closePrePRDrop`, non-keep-plan `Retry`, `requeueEditedTriaged`, `resumePlanned`/`approval` edits and replans, repo changes, `ask()` unshowable plan drops, and unworkable declines); added `<1 ms` zero-ancestry `Workspace.ResolvePlanTargets` in `internal/worker/workspace`; and rendered a randomly fenced, credential-scrubbed, control-escaped `PLAN-TARGETS` hint block with sandbox-safe wording (`prompts/plan_targets.md`, `prompts/plan_targets_unsandboxed.md`, and `prompts/plan_targets_header_{same,drifted,unchanged,drifted_no_sha}.md`) in Round 1 `Brief` only while omitting it from `FixResetBrief` (`run.fixResetPrompt`) and `ResolveBrief`, with unit tests across all eight packages and `draft` OKF updates without modifying `verified`. Touched: [gitx](/modules/gitx.md), [task](/modules/task.md), [store](/modules/store.md), [planner](/modules/planner.md), [workspace](/modules/workspace.md), [turn](/modules/turn.md), [run package](/modules/run.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: added search-first, parallel-batched, and targeted-range read-discipline guidance to planner and worker prompts: updated `internal/planner/planner/prompts/{agy_triage.md,agy_plan.md,agy_triage_plan.md}` (applying to repos both with and without `instruction_files`) to direct built-in read-only search/directory tools first—never shell commands under `agy.ReadOnlySettings()`—parallel batching of independent searches and `read_file` slices, targeted `read_file` line ranges without duplicate unchanged reads, and an explicit correctness-first safety valve; added matching guidance to `internal/worker/turn/prompts/rules.md` (covered across `Brief`, `ResumeBrief`, `ResolveBrief`, and `FixResetBrief`) preferring built-in search/directory tools first and permitting standalone repo-relative shell `grep -n`/`find` only when allowed by the command-scope rule so `UnsandboxedAgent` stays safe; added prompt-assembly unit tests in `internal/planner/planner/agy_test.go` and `internal/worker/turn/turn_test.go`; and synced `draft` module concepts without modifying `verified`. Touched: [planner](/modules/planner.md), [turn](/modules/turn.md).
+* **Update**: promoted `planner` and `publisher` into top-level `internal/` peer modules and moved GitHub adapters to `internal/platform/`: moved `internal/orchestrator/{githubapp,githubauth,app}` to `internal/platform/{githubapp,githubauth,app}` and moved `API`, `Account`, and `BotFor` into `internal/platform/githubapp` (aliased/forwarded in `internal/publisher/publish`) to remove upward `app -> publish` coupling; promoted `internal/orchestrator/triager/{models,triage}` to `internal/planner/{models,planner}` (package `planner`) owning `Kinds`, `Risks`, `StageRun`, `Triage`, `CombinedTriagePlan`, `Input`, and `TicketSnapshot`, with `CanCombine(other any) bool` and zero `internal/orchestrator/` or `store` imports; promoted `internal/orchestrator/publisher/{publish,resolve,flow}` to `internal/publisher/{publish,resolve,flow}` and decoupled `flow` from `store.Record` via `PruneTarget` and `ActiveRecord`; enforced all seven `internal/` layers and least-privilege GitHub adapter bans (`internal/platform/{githubapp,githubauth,app}` banned from `worker/`, `validator/`, `planner/`, `orchestrator/page`, and non-GitHub `platform/` packages) in `internal/check/archcheck`; renamed the `/record/<id>/left` workflow diagram module label from `"triager / planner"` to `"planner"`; and updated `coverage.json`, `AGENTS.md`, `.coderabbit.yaml`, and this bundle (replacing `triage.md` with [planner](/modules/planner.md) as `status: draft` without modifying `verified`). Touched: [planner](/modules/planner.md), [models](/modules/models.md), [app](/modules/app.md), [githubapp](/modules/githubapp.md), [githubauth](/modules/githubauth.md), [publish package](/modules/publish.md), [resolve package](/modules/resolve.md), [flow](/modules/flow.md), [page](/modules/page.md), [agy](/modules/agy.md), [task](/modules/task.md), [tickets](/modules/tickets.md), [publish](/workflows/publish.md), [resolve](/workflows/resolve.md), [orchestrate](/workflows/orchestrate.md), [Architecture tests](/tooling/architecture-tests.md), [Running it](/tooling/operations.md), [Target architecture](/orientation/target-architecture.md), [Go conventions](/standards/go-conventions.md), [OKF format](/standards/okf-format.md), [Security](/standards/security.md).
+* **Update**: fixed live streaming token accumulation and cross-view UI consistency: accumulated per-step `step_update.usage` across each turn in `internal/platform/agy` (`stepUsageAccumulator`, deduplicating repeated `step_index` events by replacing prior values while preserving single-step `TurnProgress.LastStepUsage` and single-step `Run.ContextTokens`), added `TurnProgress.TurnDelta` and `Run.UsageIsTurnDelta` so failed/stalled turns without terminal `result` fall back to the accumulated turn sum rather than only the last step; updated `turn.StepDelta` to return clamped `TurnProgress.Usage` directly when `TurnDelta` is true without subtracting cumulative `baseUsage` and added `UsageTracker.AddDelta` (called by `Runner.recordTurn` when `Run.UsageIsTurnDelta` is true) so resumed conversations reconcile cleanly without under- or double-counting; exposed optional `LastStepUsage` across `task.Progress`, `run` (`beginRoundProgress` / `recordAgentStepProgress`), `flow.Progress`, `page.RunProgress`, `agy-orchestrator show`, and `#live-progress` (`Last step` fact, keeping `Current progress` cumulative run tokens, `#active-pass` / `Rounds (1..N)` per-round tokens, and per-step tokens distinct); updated `overlayLiveRun` in `internal/orchestrator/page` to project active `stage == "agent"` runs (including Round 1 once usage/tokens or step activity is present, and Round 2+ live streaming totals) onto `/record/<id>`'s `Runs` table and `DisplayTokens` in lockstep with `/record/<id>/left` while keeping durable orchestrator spend checkpointing scoped to completed rounds; and resolved `What its last run left` from archived passes (`matchingArchivedLeft`) when an active non-resume retry cleared `out/result.json`, labeling prior finished run sections distinctly from the active pass. Touched: [agy](/modules/agy.md), [turn](/modules/turn.md), [task](/modules/task.md), [run package](/modules/run.md), [flow](/modules/flow.md), [page](/modules/page.md).
+* **Update**: moved the headless `triage.Agy` planning/combined inspection instructions (`agy_plan_inspect.md`, `agy_plan_inspect_instructions.md`, `agy_triage_plan_inspect.md`, `agy_triage_plan_inspect_instructions.md`, `agy_prior_inspect.md`, `agy_prior_inspect_instructions.md`) and `fencedMessage` prior-context wrappers (`prior_plan_section.md`, `ticket_diff_section.md`, `prior_ticket_section.md`) from inline Go strings into embedded markdown templates under `internal/orchestrator/triager/triage/prompts/`. Touched: [triage](/modules/planner.md).
+* **Update**: merged headless `triage.Agy` triage and grill-me planning into a single repository pass and added incremental delta replanning: added optional `orchestrator.CombinedTriager` and `orchestrator.StageCombinedTriager` (`CanCombine(Planner) bool`, `TriageAndPlan`, `TriageAndPlanStage`, `CombinedTriagePlan`) implemented by `*triage.Agy` via pointer identity (`planner.(*Agy) == a`, safe on non-comparable fakes and keeping ADK `triage.Agents` two-stage), running one fresh checkout and one `agy` turn (`stage = "plan"`, `<record-id>-plan.steps.log`, `PlanProgress.Stage == "planning"`, `triagePlanJSONSchema`, `prompts/agy_triage_plan.md`) that enforces empty `Plan`/`Questions` when `!Workable`, records one `store.Run` (`"plan"` when workable with a plan, `"triage"` when declined/empty/failed), and transitions `Found -> Planned` (skipping `Triaged`) or `Found -> Declined` across both sync and async `ModelPool` paths (`modelResult` `combined`/`plan`/`quest` fields preserving `sameTicketSnapshot` invalidation and `triagedRepo` checks); added bounded transient `PriorPlan` (`MaxPriorPlan = 8,000` bytes via `ClipBytes`) and `PriorTicket` (`MaxPriorTicket = 24 KiB` via `TicketSnapshot`) on `store.Record` captured atomically in `applyPlanOutcome` (staying paired across back-to-back or cancelled mid-flight edits, cleared on repository change, unshowable plan drop, worker dispatch `start()`, pre-PR drop, and `Reset()`), passed inside fresh random fences (`PRIOR-PLAN`, plus compact line-level `TICKET-DIFF` or smaller `PRIOR-TICKET` when ticket text changed, omitted on Q&A-only replans) with updated planning prompts (`agy_triage_plan.md`, `agy_plan.md`, `grill_plan.md`, `plan.md`); and updated `page` (`fillTriageStage`, `fillPlanStage`, `stoppedAtPreStage`, `Row.DisplayState`) and `cmd/agy-orchestrator` (`listDisplayState`) so `Found` records with live `plan`/`planning` progress highlight Triage+Plan active and display `"planning"`. Touched: [triage](/modules/planner.md), [store](/modules/store.md), [page](/modules/page.md), [orchestrate](/workflows/orchestrate.md), [Running it](/tooling/operations.md).
+
+## 2026-11-24
+
+* **Update**: added between-round `agy` conversation resets above a configurable active context window threshold (`reset_context_tokens`, default `80,000`, `0` disables, `25,000..1,000,000`, preserved in `app.RepoOverride.ApplyTo`): tracked single-step active context size (`max(InputTokens, 0) + max(CacheReadTokens, 0)` on non-`"result"`, non-`text_delta` `step_update` events) live in `agy.streamState` onto `agy.Run.ContextTokens` (surviving the `1 MiB` stdout cap and never falling back to cumulative `Envelope.Usage`), recorded `ContextTokens` (gauge overwrite across in-round continuations and denial recovery) and `ContextReset` on `task.Round` plus `LastContextTokens` on `turn.Outcome`, refreshed `round.FilesChanged` after checks/merge-setup in `validator.Validator`, and wired `run` to clear `conversation = ""` on `KindRetry` once `round.ContextTokens >= budget.ResetContext() > 0`, logging a `context-reset` header to `agent-<N>.steps.log` and building a compact, randomly fenced, credential-scrubbed `Prompts.FixResetBrief` (`prompts/fix_reset.md`) with base `Brief`/`ResolveBrief` (omitting stale `ResumeBrief` `LAST-REPORT` and cleared merge-conflict instructions), rolling 3-round `ROUND-HISTORY`, up to 200 `CHANGED-FILES` paths, prior `KindResolve` `PRIOR-THREADS` verdicts/notes, and failing check/review feedback with single-application `FollowUp` trailers. Touched: [agy](/modules/agy.md), [app](/modules/app.md), [repoconfig](/modules/repoconfig.md), [task](/modules/task.md), [turn](/modules/turn.md), [run package](/modules/run.md), [run](/workflows/run.md).
+* **Update**: updated `overlayLiveRun` in `internal/orchestrator/page/page.go` so unattributed live `TotalTokens` (`max(mergedTokens-mergedStructured, 0)`) are also included in `Row.liveLegacyTokens` when a record already has structured `Total.Usage` or structured `Runs` totals, without double-counting checkpointed structured usage. Touched: [page](/modules/page.md).
+* **Update**: addressed review feedback and fixed cumulative token double-counting in `UsageTracker.Delta`: removed the `|| numTurns <= 1` bypass in `internal/worker/turn/usage.go` so resumed `--conversation` calls on any seen `conversation_id` (including soft-denial recovery and mid-turn stalls reporting `num_turns <= 1`) charge only `cur - prev` while genuine counter drops still charge `cur`; updated `finalizeLostProgress` in `internal/orchestrator/orchestrator` to check `Results` and `LatestAttemptResult` before `Progress` / in-progress fallbacks and decoupled post-agent round duration fallbacks from `u == (task.Usage{})`; moved `overlayLiveRun` out of `Page.buildRow` into `Page.record` so live projections never evict `/left`'s retained run history at `store.MaxRuns`, preserved legacy `Record.Tokens` when the first structured live checkpoint overlays `DisplayTokens`, bounded combined live `Input + Output` to `2 * Budget.Tokens()` in `clampPageUsage` while keeping `CacheRead` at `100×`, and deduplicated `InProgress` checkpoints against `activeLive` by attempt issuance (`inProgressMatchesLive`) rather than task ID alone in `mergeWorkerPassesWithLive`; required a non-zero `FinishedAt` during `flow.Dirs.LatestAttemptResult`'s newest-first archive search and documented that `Dirs.LatestAttemptResult` (like `Dirs.Result`) returns an unsanitized `task.Result` rather than a scrubbed `Dirs.Left` value; attached bounded `Done.Telemetry` on every completed `Worker.work` attempt (not only `KeepOutputs`) so `Remote.Finish` output-read fallbacks retain telemetry; and added in-root symlink rejection tests in `flow`. Touched: [turn](/modules/turn.md), [run package](/modules/run.md), [run](/workflows/run.md), [flow](/modules/flow.md), [queue](/modules/queue.md), [page](/modules/page.md), [orchestrate](/workflows/orchestrate.md).
+
+## 2026-11-23
+
+* **Update**: checkpointed and upserted per-round worker model usage into `store.Record.Runs` and preserved failed/resumed pass telemetry: enriched `task.Progress` and `flow.Progress` with `Issued`, resolved `Model`, cumulative `ReviewStats`, and cumulative `AgentSeconds`/`CheckSeconds`/`ReviewSeconds` (flushed atomically in `run` and `validator` after every `onTurnRecorded`, check phase, and CodeRabbit review pass), added bounded `queue.DoneTelemetry` (`Done.Telemetry`, validated in `Dir.Results` and `Server.check`, populated by `worker.work` on `KeepOutputs` and run errors), and added confined `flow.Dirs.LatestAttemptResult`; added `Issued` and `InProgress` (`in_progress`) to `store.Run` and implemented idempotent, monotonic `store.Record.UpsertRun` (cloning `Runs`, adding only non-negative deltas to `Total`, never regressing finalized runs, and skipping `InProgress` in `LastWorkerRun()`); wired `Orchestrator.Progress` and `Orchestrator.LatestAttemptResult` so active `queued`/`fixing` tasks checkpoint post-agent rounds into `Runs`/`Total`/`Tokens`/`Reviews` without advancing `CountedAt`, while `count()` and lost-claim recovery finalize from `result.json`, `LatestAttemptResult` on `KeepOutputs`, `Done.Telemetry`, or last `progress.json` through budget/skew/length/`publish.Scrub` bounds; included `InProgress` checkpoints in `usage.Of` `7d`/`30d` windows via `runAt` without double-counting once finalized; overlaid post-agent `Row.LiveRun` onto `/record/<id>`'s `Runs` table (`tr.round-active`, `running (<stage>)`) and `DisplayTokens` between orchestrator passes; and deduplicated `InProgress` runs against live progress and archived passes in `/left` (`mergeWorkerPassesWithLive`) and `agy-orchestrator show` (`mergeShowWorkerPasses`). Touched: [store](/modules/store.md), [task](/modules/task.md), [usage](/modules/usage.md), [page](/modules/page.md), [flow](/modules/flow.md), [queue](/modules/queue.md), [orchestrate](/workflows/orchestrate.md), [run](/workflows/run.md).
+* **Update**: addressed review findings: confined `workspace.copyLogsToArchive` inside `os.OpenRoot(srcOut)` (`outRoot.Lstat("logs")`, `outRoot.OpenRoot("logs")`, `fs.ReadDir`) so symlinked `out/logs` cannot escape into host paths; moved `queue.archiveRemotePass` after `Queue.Finish` succeeds and selected the last `result.json` entry to match `keep`; updated `flow.Dirs.ClearReset` to clear plan logs and non-active task directories first and stop before deleting the active checkpoint on error, and tightened `flow.Dirs.prunePlans` to remove only `<record-id>.progress.json` and `<record-id>-{route,triage,plan}.steps.log` so sibling-prefix plan logs are preserved; matched `agy-orchestrator show` output to the selected execution, printed archived pass history during retry cooldown when `out` is unreadable, retained unattributed round `Tokens` alongside structured round usage across `show` and `page`, and aligned archived pass rows in `page` with recovered `store.Run` tokens; documented planning-only `#active-pass` banners, failed reset state, and no-result pre-check infrastructure failures; clarified `flow` `Outputs` deletion exceptions for `Dirs.ClearReset` and `Dirs.Prune` and synced `queue`, `store`, `task`, and `run package` contracts (`Server.keep` + `attempts/<seq>` pass archiving, `UnverifiedCheckpoint` pausing in `waiting` and `Run.Mode`, `Task.PassMode` / `mode` / `IsPreCheckInfraFailure`, and `workspace.PrepareCleanDirs` / `workspace.ArchivePass`). Touched: [orchestrate](/workflows/orchestrate.md), [flow](/modules/flow.md), [page](/modules/page.md), [queue](/modules/queue.md), [store](/modules/store.md), [task](/modules/task.md), [run package](/modules/run.md).
+* **Update**: preserved saved checkpoints across automatic retries and surfaced multi-pass history alongside live workflow/text status: added `task.Task.PassMode`, `task.Result.Mode`, `task.Progress.Mode`, `store.Run.Mode`, and `task.IsPreCheckInfraFailure` so transient pre-check runner/setup/stall failures preserve `Task.Resume` and `UnverifiedCheckpoint` while genuine `unverifiedSecondFail` or `applySeedFailed` transitions pause the record in `store.Waiting` with a ticket note keeping `out/change.patch` intact until explicit owner Retry or Reset (`Orchestrator.ClearState` wired to `flow.Dirs.ClearReset`); archived completed worker passes (`result.json` + regular `logs/*`, capped at `10` per task) into `<state>/<task>/attempts/<seq>/` via `workspace.ArchivePass`, `workspace.PrepareCleanDirs`, `workspace.PrepareResumeDirs`, and `queue.Server.keep` while keeping `out/` as the latest checkpoint; added confined, credential-redacted `flow.Dirs.Passes` (`flow.PassLeft`) and `page.Page.TaskPasses`; pinned an active-pass status banner (`#active-pass`: `Pass M · Round N`, mode, live step, elapsed/budget, live intra-round tokens) below the live workflow diagram on `/record/<ID>/left` above a current-attempt **Multi-pass overview** and collapsible `<details class="pass-group" data-disclosure="pass-...">` past-pass `Rounds (1..N)` histories and log tails, mirrored in `agy-orchestrator show`. Touched: [orchestrate](/workflows/orchestrate.md), [run](/workflows/run.md), [workspace](/modules/workspace.md), [flow](/modules/flow.md), [page](/modules/page.md).
+
+## 2026-11-21
+
+* **Update**: upgraded `google.golang.org/adk/v2` (`v2.0.0` -> `v2.8.0`), `google.golang.org/genai` (`v1.57.0` -> `v1.79.1`, keeping `models.New` on `v1beta` by default for the Gemini Developer API path when `GOOGLE_GENAI_API_VERSION` is unset while preserving Vertex AI's `v1beta1` default), indirect `golang.org/x/net` (`v0.55.0` -> `v0.63.0`) and `golang.org/x/crypto` (`v0.51.0` -> `v0.59.0`), and the pinned Go toolchain in both `go.mod` (`1.27` -> `go 1.27.4`) and `scripts/okf/go.mod` (`1.26.0` -> `go 1.27.4`), resolving `govulncheck` transitive and stdlib advisories while keeping `go.mod`'s direct `require` list limited to `adk/v2` and `genai`, and updated the `actions/checkout` `v7.0.1` and `actions/setup-go` `v7.1.0` pin citations in `ci-gates.md`. Touched: [models](/modules/models.md), [CI](/tooling/ci-gates.md), [Machine setup](/tooling/machine-setup.md), [Running it](/tooling/operations.md).
+* **Update**: added `.github/dependabot.yml` configuring weekly grouped Dependabot version updates (`Monday 08:00 America/Denver`) for the root Go module (`/`), the standalone OKF validator Go module (`/scripts/okf`), and SHA-pinned GitHub Actions workflows (`/`), with Conventional Commit prefixes (`build(deps)` and `ci(deps)`). Touched: [CI](/tooling/ci-gates.md).
+* **Update**: fixed obsolete approval Q&A retention and record layout, live/idle auto-refresh stalls on focused controls, and `DenialRecovery` prompt rollback: cleared superseded `rec.Questions` and `rec.Plan` on ticket edits in `Orchestrator.approval` without appending a synthetic `"The owner updated the ticket."` round into `rec.Discussion` (clearing `rec.Discussion` only when `t.Repo != rec.Ticket.Repo` so genuine prior owner-reply rounds stay intact); reordered `/record/<id>` in `page.html`/`page.css` so `Open questions` and `Plan` render above `Ticket discussion`, wrapping `Ticket discussion` in a collapsed `<details class="discussion-group" data-disclosure="ticket-discussion">` labeled `Prior Q&A history (N)`; lowered `idleRefreshMs` from `30000` to `10000` ms and removed the blanket `active.closest("a, button, [tabindex]")` freeze in `shouldPauseLiveRefresh` (`page.ts` / `page.js`), adding `readFocusedControl` / `restoreFocusedControl` to preserve focus (`preventScroll: true`) across DOM swaps by `id`, `a[href]` index, or `form[action]` + `input[name="id"]` + button index; and passed the aborted round's full prompt into `Prompts.DenialRecovery` from `Runner.RunRound` alongside randomly-fenced `DENIALS` while making `FollowUp` idempotent so rolled-back uncommitted turns retain full ticket, plan, and round feedback context without duplicating resolve/sync reminders. Touched: [orchestrate](/workflows/orchestrate.md), [page](/modules/page.md), [turn](/modules/turn.md).
+* **Update**: added bounded GitHub Actions job log fetching (`githubapp.Client.JobLogTail` with owner/repo/jobID validation, cross-origin `Authorization`/`Cookie` stripping, HTTPS GitHub/Azure blob redirect host allowlist, 60-second default timeout preserved when copying zero-timeout custom `http.Client`s, 8 MiB kept-byte cap with 4 KiB scan lookahead, pre-slice `secretscan.Found` scrubbing, incomplete trailing-line withholding on truncation, and 64 KiB whole-line UTF-8 tailing), optional `resolve.JobLogs` hydration in `resolve.FetchChecks` (hydrating up to 10 failed same-repo Actions jobs within a shared 30-second `maxJobLogHydrate` budget—including query-bearing job URLs while keeping legacy `/actions/runs/<id>` URLs unsupported—with empty or generic exit-code `Text`, preserving already-read GraphQL checks on hydration budget exhaustion or per-request timeouts while still propagating parent `ctx.Err()` cancellation), trailing-line preservation in `flow`'s `fitCheckText` (`fitJSONStringTail`), and `actions` read permission warnings in `cmd/agy-orchestrator/doctor.go`; consolidated resolve-round top-level PR comments via `publish.RoundReply` and `publish.RoundHandoff` (carrying `HandoffMarker`, `CheckMarker`, and non-omitted `CommentMarker` lines before `AgentMarker`, reconciling both `CommentsAnswered` and `ChecksAnswered` via `resolve.ChecksAnswered` on retry before reposting, listing fixed/declined items once and `needs_person` items once under `Needs a person:`, keeping every `needs_person` check and top-level comment visible even when review threads exceed `30`, bounding the combined handoff body within `60,000` bytes under GitHub's `65,536`-character limit, and skipping duplicate PR `HandOff` in `orchestrator.stepFailedWith` when `flow.Publish` already escalated); and disabled background `gc.auto=0` / `maintenance.auto=0` in `internal/platform/gitx` test fixtures (`mustGit` and `newRepo`). Touched: [githubapp](/modules/githubapp.md), [doctor](/modules/doctor.md), [resolve package](/modules/resolve.md), [flow](/modules/flow.md), [publish package](/modules/publish.md), [resolve](/workflows/resolve.md), [publish](/workflows/publish.md), [Machine setup](/tooling/machine-setup.md).
+* **Update**: kept `Queued` and `Fixing` records live across the `done/` queue handoff window (`Row.Done` / `Row.DoneTaskID` in `internal/orchestrator/page`, carrying `StartedAt` and `FinishedAt` on `flow.Left` / `page.RunLeft` so `doneLeftMatchesAttempt` distinguishes fresh post-`Task.Issued` outputs from retained `KeepOutputs` checkpoints), reading `Page.Left(DoneTaskID)` on `/left` and advancing publishable finished runs straight to `publisher` (`Open PR: active (publishing)`, or `Merged: active (pushing)` on `NoPR`, settling `PR fix rN`) instead of dropping `data-live="1"` and regressing to `Agent (queued)` while waiting for the next pass to collect `done/`; added `data-idle-refresh="1"` and `<noscript>` 30s refresh to `left` alongside `Row.ApprovedPending` and `Row.PassLive` 5s polling, `visibilitychange` wakeup refreshes, and focus preservation on `a.wf-stage` cards in `page.ts` / `page.js`. Touched: [page](/modules/page.md), [flow](/modules/flow.md).
+* **Correction**: updated step 4 of [validator](/modules/validator.md) to state that the clean-merge review skip requires both the pre-check and post-check trees to equal `CleanTreeSHA` with no bypassed blocking findings; also confined single-line JSON PEM redaction in `reviewStreamWriter.writeLine` without carrying `inPEM` across subsequent JSON records and moved failed-check verified-patch invalidation before the post-check `HEAD` guard. Touched: [validator](/modules/validator.md).
+* **Correction**: corrected step 4 of [validator](/modules/validator.md) to distinguish `task.Unreviewed` skips (`CodeRabbitOff` or `.coderabbit.yaml`/`.yml` edits) from clean conflict-free base merges of an unchanged pre-check tree (`task.ReadyForPR` with `CleanMerge` set). Touched: [validator](/modules/validator.md).
+* **Update**: addressed review feedback across `internal/validator/validator`, `internal/worker/{turn,workspace,run}`, and `internal/platform/task`: scrubbed credential-matching filenames in `Baseline.Secrets` and checkpoint/seed secret reports, charged every directory entry in bounded `256`-entry batches against `maxSnapshotVisits` in `readDirInRoot`, persisted a hashed `FingerprintID` (`sha256:...`) on `task.BypassedFinding` with legacy fallback in `RestoreCheckpoint`, scrubbed retained `logs/review-<N>.ndjson` writes (both live stream and `res.Raw` fallback), rechecked `HEAD` after repository checks and invalidated pre-check verified patches when a failing check mutates the tree, scrubbed finding titles before clipping in `progress.json` and `recordBypass`, fenced `Run.Denied` entries in `DenialRecovery`, rechecked `Ceiling(r.now())` immediately before every agent dispatch, restricted `Outcome.Threads` updates to accepted `SUCCESS` turns (replacing with empty sets when omitted), handled total-only terminal `UsageTracker.Delta` updates while preserving breakdown baselines, required exact `Seed.Patch` equality in `ApplySeed` (failing explicitly on `Repo.Patch` errors), preserved trailing single-line diagnostics in `trailingLogTail`, bounded oversized log secret scanning to `MaxLogScanBytes` (`64 MiB`), validated unified-diff hunk line counts in `ParsePatch`, propagated `RecoverInterruptedOut` errors without deleting `out.prev`, isolated test Git fixtures from host config/hooks, and replaced `sh -c` in `workspace_test.go` with a test-binary subprocess. Touched: [validator](/modules/validator.md), [task](/modules/task.md), [workspace](/modules/workspace.md), [Security](/standards/security.md).
+* **Update**: decomposed monolithic `internal/worker/run` into focused live packages (`internal/worker/workspace` for checkout/merge/seed setup and bounded log staging, `internal/worker/turn` for embedded `prompts/*.md` assembly, headless `agy` execution, continuation/denial recovery, and per-conversation token-delta tracking, peer `internal/validator/validator` for `Baseline` protected/review-held `os.Root` snapshots, pre/post-check tree/symlink/`secretscan.Baseline` verification, `cfg.Checks`, CodeRabbit CLI `--deep` review loop/triage/circuit breaker, and feedback `prompts/*.md`, and slimmed `internal/worker/run` coordinator + patch packaging), grouped orchestrator subtrees into `internal/orchestrator/triager/{triage,models}` and `internal/orchestrator/publisher/{publish,resolve,flow}`, added peer `internal/validator/` as the fifth `internal/` layer in `internal/check/archcheck` (`TestNothingImportsACommand`, `TestLayerBoundaries`, `TestNoPackageLinksWhatItMustNot`, `llmPackages`), updated `AGENTS.md`, `.coderabbit.yaml`, [Agent skills](/tooling/skills.md) path citations, `coverage.json`, and `okf/` concepts (creating [workspace](/modules/workspace.md), [turn](/modules/turn.md), and [validator](/modules/validator.md) as `status: draft` without modifying `verified`). Touched: [workspace](/modules/workspace.md), [turn](/modules/turn.md), [validator](/modules/validator.md), [run package](/modules/run.md), [run](/workflows/run.md), [triage](/modules/planner.md), [models](/modules/models.md), [publish package](/modules/publish.md), [resolve package](/modules/resolve.md), [flow](/modules/flow.md), [publish](/workflows/publish.md), [resolve](/workflows/resolve.md), [Architecture tests](/tooling/architecture-tests.md), [Go conventions](/standards/go-conventions.md), [OKF format](/standards/okf-format.md).
+
+## 2026-11-20
+
+* **Update**: reorganized all 33 flat `internal/*` packages into four trust-aligned layer roots (`internal/platform/` for shared zero-credential primitives, `internal/worker/` for untrusted-repo execution, `internal/orchestrator/` for control-plane/GitHub/Jira/ADK packages, and `internal/check/` for conformance suites), extracted `Layout`/`New`/`Overlap`/`Within`/`Paths` into `internal/platform/layout` (`layout.New` avoiding package-name repetition) so orchestrator callers (`flow`, `triage`, `cmd/agy-orchestrator`) need zero `internal/worker/` imports, added `TestLayerBoundaries` in `internal/check/archcheck` to enforce symmetric directory-prefix non-crossing across production and test dependency graphs for `darwin` and `linux` plus `internal/check/` isolation and four-root placement while preserving `cmd/agy-worker`, `internal/orchestrator/page`, LLM, and no-`proc`/`os/exec` rules (extending no-`proc`/`os/exec` to `platform/buildinfo` and `platform/layout`), and updated `Makefile`, `coverage.json`, `AGENTS.md`, and affected `okf/` concepts (creating `okf/modules/layout.md` and transitioning modified `stable` concepts to `status: draft` without modifying `verified`). Touched: [Architecture tests](/tooling/architecture-tests.md), [Lint rules](/tooling/lint-rules.md), [Code review](/tooling/code-review.md), [Go conventions](/standards/go-conventions.md), [OKF format](/standards/okf-format.md), [Security](/standards/security.md), [run](/workflows/run.md), [publish](/workflows/publish.md), [resolve](/workflows/resolve.md), [orchestrate](/workflows/orchestrate.md), [layout](/modules/layout.md), [run package](/modules/run.md), [agy](/modules/agy.md), [app](/modules/app.md), [buildinfo](/modules/buildinfo.md), [coderabbit](/modules/coderabbit.md), [doctor](/modules/doctor.md), [flow](/modules/flow.md), [ghname](/modules/ghname.md), [githubapp](/modules/githubapp.md), [githubauth](/modules/githubauth.md), [gitx](/modules/gitx.md), [intake](/modules/intake.md), [launchd](/modules/launchd.md), [lock](/modules/lock.md), [models](/modules/models.md), [notify](/modules/notify.md), [page](/modules/page.md), [proc](/modules/proc.md), [publish package](/modules/publish.md), [queue](/modules/queue.md), [repoconfig](/modules/repoconfig.md), [resolve package](/modules/resolve.md), [seatbelt](/modules/seatbelt.md), [secretscan](/modules/secretscan.md), [store](/modules/store.md), [task](/modules/task.md), [tickets](/modules/tickets.md), [triage](/modules/planner.md), [usage](/modules/usage.md), [worker](/modules/worker.md).
+
+* **Update**: added confined read-only `ls [-1|-a|-l|-F|-R]`, `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]`, and `grep -rn|-rl|-n [-F] [-i] [-w] [-c] <token> <path>...` rules to `agy.TreeCommandRules()` (gated on `sandbox == true`) and advertised them in `prompts/{command_scope,command_scope_none}.md` so headless models without dedicated directory-listing or grep tools can navigate and search checkouts without globs, symlink dereferencing, or stdin hangs; added `secretscan.Baseline` (`NewBaseline`, `Add`, `Added`) to pre-index baseline match digests once across separate blobs; and updated credential diff scans across `internal/run` (`secrets` / `secretsAtBases`, `secretsAgainstSeed`, `inspectSeedWithStagedAt`, `inspectSeedStaticWith`, `unsafeCheckpointPatch`) and `internal/publish` (`gitRunner.secrets`) to lazily index authoritative committed base blobs of all paths touched by the diff via `secretscan.Baseline`, preventing false positives when moving or splitting existing files containing synthetic test tokens while still rejecting any distinct new token hash. Touched: [Security](/standards/security.md), [agy](/modules/agy.md), [secretscan](/modules/secretscan.md), [run package](/modules/run.md), [publish package](/modules/publish.md), [Machine setup](/tooling/machine-setup.md), [run](/workflows/run.md), [publish](/workflows/publish.md).
+
+## 2026-11-19
+
+* **Update**: addressed follow-up review feedback: gated `TreeCommandRules()` on `sandbox == true` via `agy.SlotSettingsForMode` and `run.Deps.UnsandboxedAgent` (`prompts/command_scope_unsandboxed*.md`) so `--sandbox=false` never permits `mkdir`/`mv`/`rm` without `exebox` Seatbelt real-path confinement, removed `publish.MarkReadyIfHead` so a ready PR converted to draft before a failed review-held push remains safely in draft with an explicit error rather than calling `MarkReady` without an expected head SHA, bounded protected/review-held checkout snapshots (`snapshotContext` / `snapshotFilteredWithContext`) with context cancellation, a shared `maxSnapshotVisits` traversal budget, and multi-segment/ancestor directory-symlink `**/` wildcard resolution across `walkWildcardsInRoot` and `repoconfig.Config.Protected`, and tightened the `resolveCmd` line-scoped test assertion in `cmd/agy-worker/commands_test.go`. Touched: [agy](/modules/agy.md), [repoconfig](/modules/repoconfig.md), [worker](/modules/worker.md), [run package](/modules/run.md), [publish package](/modules/publish.md).
+* **Update**: addressed review feedback: excluded `prep.ProtectedBlobs`-covered paths in `gitx.Repo.VerifyHeldMerge` to match `PrepareMerge`'s hard-protected precedence, required an exact `refs/heads/<branch>` match in `publish`'s `remoteTip`, required a live unedited owner review or conversation comment (`liveOwnerReview`) to lift `needs-human` while persisting `OwnerReviewAt` only when an action proceeds and updating duplicate comment slots across overlapping pagination in `fetchAllComments`, refused all review-held edits on `NoPR` tasks before running CodeRabbit CLI review, scrubbed held and protected path lists via `scrubRunPaths` in `run` reasons, extracted owner-comment header and staged-log prompt phrasing into `prompts/comment_item_header.md` and `prompts/comment_staged_log.md`, and clarified rollback head checks, `OmitMarker` `queue.MaxItem` truncation handling, `SyncReminder` vs `ThreadReminder`, command exclusions on comment unblocks, branch-only/hidden review-held refusals, and `Change.BeforePush` ordering across the bundle. Touched: [gitx](/modules/gitx.md), [resolve package](/modules/resolve.md), [run package](/modules/run.md), [publish package](/modules/publish.md), [Running it](/tooling/operations.md), [resolve](/workflows/resolve.md), [publish](/workflows/publish.md).
+* **Update**: scoped `agy.SlotSettings` (`--settings`) to `write_file(<work>/slot-<slot>/<lower(taskID)>)` and omitted trailing slashes on `SlotSettings` path grants/denies so `agy`'s `exebox` Seatbelt sandbox mounts the active checkout read-write when `<work>` sits inside a dot-directory such as `~/.agy-sdlc/work`, and required `-f` on `rm` (`rm -f|-rf|-fr`) in `agy.TreeCommandRules()` and `prompts/{command_scope,command_scope_none}.md` so read-only files never stall headless `run_command` on an interactive stdin prompt. Touched: [Security](/standards/security.md), [agy](/modules/agy.md), [worker](/modules/worker.md), [run package](/modules/run.md), [Machine setup](/tooling/machine-setup.md), [run](/workflows/run.md).
+* **Update**: added `agy.TreeCommandRules()` to worker `SlotSettings` (`--settings`) and updated `prompts/{command_scope,command_scope_none}.md` so worker turns can run standalone repo-relative `mkdir [-p]`, `mv [-f]`, and `rm [-r|-f|-rf|-fr]` without modifying `settings.json`; split path guards between hard-blocked `protected_paths` (`.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.vscode/`) and review-held paths (`repoconfig.Config.AllHeld` / `Held`, excluding `Protected`-covered paths: `instruction_files`, `**/CODEOWNERS`, `.agents/`, `.coderabbit.yaml`, `.coderabbit.yml`, scoped in `prompts/protected_scope_held.md` to requested edits), verifying review-held and hard-protected paths case-insensitively across `**/` wildcards, committed repository-internal symlink aliases (`gitx.Repo.TreeSymlinks` / `ResolveRepoSymlinks` / `AliasesForPath`, `snapshotFiltered`, `publish.Push`), `.gitignore` hiding, and 2-parent base syncs (`gitx.Repo.PrepareMergeWithHeld` / `VerifyHeldMerge`, `publish.Push` `Change.Held` / `Change.BeforePush` / `Pushed.Held`), refusing with `publish.Scrub`-redacted paths on `no_pr` tasks, and publishing review-held changes straight to a held draft pull request (`needs-human`, `publish.ProtectedSummary`, `publish.MarkDraft` / `EnsureDraft` / `EscalateDraft`, `Published.HeldFiles` / `Protected`, preserving both `Unreviewed` and `Protected` in orchestrator handoffs); and enabled unedited top-level owner pull-request conversation comments (`P1`…, `task.PRComment` with `Truncated`, `PullRequest.SkippedCommentID`, `Result.PRComments`, `PR.CommentsTruncated`, `Comment.Edited`, `Policy.OwnerCommentID` / `AnsweredCommentIDs` / `OwnerReviewAt`, unedited-reply `publish.CommentMarker`, `publish.CommentsReply` / `OmitMarker`, `PullRequest.IsPureSync`, `prompts/{comments_section,thread_reminder}.md`, `fitPRComments`, and read-only `<logDir>/comment-<id>.log` staging) to lift `needs-human`, reset round and spend counters, and drive fix rounds. Touched: [Security](/standards/security.md), [agy](/modules/agy.md), [repoconfig](/modules/repoconfig.md), [task](/modules/task.md), [gitx](/modules/gitx.md), [resolve package](/modules/resolve.md), [run package](/modules/run.md), [publish package](/modules/publish.md), [flow](/modules/flow.md), [CLI](/modules/cli.md), [Machine setup](/tooling/machine-setup.md), [Running it](/tooling/operations.md), [run](/workflows/run.md), [resolve](/workflows/resolve.md), [publish](/workflows/publish.md), [orchestrate](/workflows/orchestrate.md).
+
+## 2026-11-18
+
+* **Update**: kept the pre-PR drop barrier (`CancelPending` / `UnlabelPending`) in `reconcileDropLabel` until `Drop` retries and confirms removal (rather than releasing on a `src.Get` read that still shows the label, which cannot rule out an in-flight write committing later), propagated `Queue.Pending`, `Queue.Cancel`, and `Queue.Finished` errors from `settlePendingCancel` while retaining `CancelPending`, treated `404` on GitHub issue-label reads in `GitHub.unlabel` as a pre-change cleanup error because GitHub returns `404` when access to a private issue is lost, and clarified in [orchestrate](/workflows/orchestrate.md) and [store](/modules/store.md) that `closed` pre-PR records whose `SuppressRepickup` cleared after a healthy scan omission can reopen without another label edit. Touched: [tickets](/modules/tickets.md), [store](/modules/store.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: added `tickets.UnlabelRejectedBeforeChange` and `store.Record.UnlabelPending` so pre-PR `Drop` (`Unlabel` and `UnlabelRepo`) preserves `CancelPending` and `UnlabelPending` on unknown-outcome remote label errors and reconciles label state in `step` (`reconcileDropLabel`, clearing both flags only when `src.Get` proves the label intact and keeping `CancelPending` blocking `Publish` when absent/unreadable until `Drop` retries), refused `Reset` (`ensureTaskSettledForReset`) while `UnlabelPending` remains unsettled so resetting cannot clear the drop barrier, settled `CancelPending` in `step` (`settlePendingCancel`) once `Queue.Pending`/`Queue.Finished` and `UnlabelPending` clear so `Reset`+`Retry` records resume, skipped `Queue.Finished` reads when dropping open PRs (`dropPR`), aligned `Row.Can("drop")` with `Orchestrator.Drop` across all non-final, non-`dropped` states including `fixing` with `PR > 0`, and clarified [page](/modules/page.md) `Drop` semantics for pre-PR trigger-label removal, final-record rejection, and `PublishedPR` PR disconnects. Touched: [tickets](/modules/tickets.md), [store](/modules/store.md), [page](/modules/page.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: updated [page](/modules/page.md) `Drop` semantics (`Row.Can("drop")`) to distinguish label handling across single-ticket/final drops (trigger label removed), multi-repo sibling drops (`repo:<repo>` removal vs already-absent reporting, or leaving shared trigger labels intact with `SuppressRepickup` when unlabelled or still routed via components), and scheduled records (no ticket source), documented `CancelPending` protection across pre-PR drops and resets, and documented that [tickets](/modules/tickets.md) ends `Jira.Find` with an incomplete-scan error when a pagination token repeats. Touched: [page](/modules/page.md), [tickets](/modules/tickets.md).
+* **Correction**: fixed the endpoint in [tickets](/modules/tickets.md) describing `GitHub.Unlabel`/`UnlabelRepo` reading issue labels (`GET /repos/<owner>/<repo>/issues/<N>` rather than `/labels`). Touched: [tickets](/modules/tickets.md).
+* **Update**: added `flow.PublishedPR` and wired `Orchestrator.Drop` to consult publisher state (and `publish.FindPR` on GitHub when a push commit exists without a recorded PR number) before taking the pre-PR drop path—refusing on `verified` without a GitHub client and taking `dropPR` if an open PR exists—prevented spurious `SuppressRepickup` when a repeated sibling `Drop` reads a ticket already missing `repo:<repo>`, updated the suppression message to state both `repo:<repo>` re-add and missing-from-healthy-scan clearing paths, and added `tickets.Labeler`/`tickets.TriggerLabel` so `Drop` reports the live source trigger label rather than startup `Orchestrator.Label`. Touched: [tickets](/modules/tickets.md), [flow](/modules/flow.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: added optional `tickets.IntakeState` (`IntakeEnabled() bool`) and `tickets.IntakeEnabled(src)` implemented by `cmd/agy-orchestrator`'s `offSource` (`false`) and `*tickets.Jira` (`len(Projects) > 0`), and skipped disabled sources in `Orchestrator.intake` so turning a source off preserves `SuppressRepickup` until an enabled, healthy `Find` scan observes the ticket gone. Touched: [tickets](/modules/tickets.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: allowed dropping non-final pre-PR records (`PR == 0`, including `waiting`, `approval`, and `queued`) from the web UI (`Row.Can("drop")`) and offline/online CLI (`agy-orchestrator drop ID` wiring `Sources`), adding `HTTPStatus()` on `githubapp.Error` and `jiraStatusError`, `HasRepoLabelFor`, `Source.Unlabel`, and `Source.UnlabelRepo` across `internal/tickets` (removing `AGY` case-insensitively on GitHub Issues and Jira Cloud, or `repo:<repo>` when an active sibling remains, with `404` idempotency and no-op handling), closing dropped pre-PR records to `closed` (`"dropped by the owner"`) after cancelling active queue/model work and clearing pending notes/plan/resume/retry state, gating immediate sibling re-intake via `store.Record.SuppressRepickup` while cleanly reopening unclaimed `PR == 0` `closed` records with empty `Notes` when `AGY` or `repo:<repo>` is re-added later (and resetting `WorkflowView` history/run slices on `closed -> found`). Set [tickets](/modules/tickets.md) back to `draft` pending human verification. Touched: [tickets](/modules/tickets.md), [store](/modules/store.md), [page](/modules/page.md), [orchestrate](/workflows/orchestrate.md), [Running it](/tooling/operations.md).
+* **Update**: replaced the `/<Key>/record/<ID>/left` workflow diagram's single `agy-worker sandbox` box with five data-driven dashed subsystem outlines (`WorkflowModule`: `hydrator`, `triager / planner`, `worker`, `validator`, `publisher`) leaving `Approval` and `Merged` as standalone `Human` checkpoints with `wf-mod-active` / `wf-mod-fail` highlighting and non-overlapping column spacing, and added dynamic orthogonal executor-kind border color-coding (`StageKind`: `KindLLM` `"LLM"`, `KindGo` `"Go (0 tok)"`, `KindCLI` `"AI CLI"`, `KindHuman` `"Human"`), header `.wf-legend` counts, module + executor `AriaLabel` / `title` text, clean 3-way merge / no-diff review skip detection, and accessible dark/light `--kind-*` tokens in `internal/page` (`workflow.go`, `page.html`, `page.css`). Touched: [page](/modules/page.md).
+* **Update**: scoped modified-concept `verified.at` freshness requirements in `.coderabbit.yaml` (`OKF Knowledge Bundle and Contract Sync` and `okf/**/*.md` path instructions) and [OKF format](/standards/okf-format.md) to concepts whose `status` is `stable` or omitted, matching `scripts/okf` rule `E6` so `draft` and `deprecated` concepts are exempt from updating `verified.at` when automated worker runs leave `verified` untouched. Touched: [OKF format](/standards/okf-format.md).
+
+## 2026-11-17
+
+* **Update**: added ticket and record outcome aggregation (`RecordCounts`,
+  `RecordSummary`, `RecordWindow`) to `internal/usage` and rendered the **Tickets
+  and records** tables directly above **Pull requests** on `/<Key>/usage` and in
+  `agy-orchestrator usage`, reconciling PR-less `closed`/`declined` records 1:1
+  with the Work board's `DoneTotal` / Archive count while keeping `Summary.PR` deduplicated PR
+  counts unchanged ([usage](/modules/usage.md), [page](/modules/page.md),
+  [operations](/tooling/operations.md)).
+* **Update**: added `Page.ModelInFlight` (wired to `ModelPool.InFlight`) and `Row.ModelActive` so `Found` and `Triaged` records require active model work (`ModelInFlight`) or live `PlanProgress` (`LiveActive`) alongside `!ModelWaiting` before `Row.DisplayState()` displays `triaging` or `planning`, leaving idle/handoff `Spinning`-only rows labeled `found` or `triaged`. Touched: [page](/modules/page.md).
+* **Update**: added persistent `data-disclosure` keys (`done-group`, `pass-errors`) persisted per view in `sessionStorage` and restored across reloads and `refreshLive` DOM swaps, moved 30-second meta refresh on `status` and `record` inside `<noscript>` in favor of adaptive 5-second live (`data-live="1"`) / 30-second idle (`data-idle-refresh="1"`) JS polling without pausing on `summary` focus (`internal/page/page.ts`, `internal/page/page.js`), added honest live display states (`Row.DisplayState`, `Row.DisplayStateClass`, `listDisplayState`) showing `running`/`fixing`/`triaging`/`planning` while active without altering persisted state or `History`, scoped the Work board `Done` drawer to the last 7 days with a `View archive` link, and added the searchable, filterable, paginated `/<Key>/archive` view (`50` per page). Touched: [page](/modules/page.md).
+* **Update**: required publishable worker outcomes (`ready_for_pr`/`unreviewed` without failed checks or failed/lost fix rounds) before treating `Published` or `Verified` workflow stages as `settledOK` in `BuildWorkflow` (`internal/page/workflow.go`), deriving the stopped `Agent`, `Checks`, or `Review` stage during `Published` fix-round retry cooldowns while preserving the `adopted PR` / `no worker run` fallback when no worker run exists. Touched: [page](/modules/page.md).
+* **Update**: added a zero-dependency server-rendered orchestrator workflow diagram (`WorkflowView`, `WorkflowStage`, `WorkflowCycle`, `BuildWorkflow` in `internal/page/workflow.go`, rendered via `{{define "workflow"}}` in `page.html` and styled with dark/light tokens and `prefers-reduced-motion` guards in `page.css`) exclusively at the top of `/<Key>/record/<ID>/left`, visualizing all 10 declarative stages (`Intake`, `Route`, `Triage`, `Plan`, `Approval`, `Agent`/`Checks`/`Review` inside `agy-worker sandbox`, `Open PR`, `Merged`), four planar non-crossing nested feedback cycle arcs with live/historical loop badges (`replan`, intra-run `check-fix` and `review-fix` scoped to current-attempt worker runs and preserving zero counts from available `RunLeft.Rounds`, and cross-run `PR fix`), current-attempt scoping across owner reset/retry and latest-stage pre-worker stop detection, `skipped` worker states for `Published`/`Merged` records without worker-run evidence, `retrying in <d>` worker captions during retry cooldowns, stage anchors (`#plan`, `#live-*`/`#checks`/`#review`/`#agent-steps`, validated `https` `PRURL`), and unconditional linking from `/<Key>/record/<ID>` to `/<Key>/record/<ID>/left` across all record states. Touched: [page](/modules/page.md).
+* **Update**: kept `data-live="1"` automatic refresh active via `Row.live()` and `Row.retryPending()` across status (`hasLiveRow`), record, and `/left` pages whenever a `Queued` or `Published` record has a nonzero `RetryAfter` (including after `RetryCooldown` expires and `RetryIn` becomes empty), stopping once a pass clears `RetryAfter` or changes the record's state. Touched: [page](/modules/page.md).
+* **Update**: treated standalone/delta-only `text_delta` stream events as turn-started activity (`sawStep = true`) before discarding them so `RunTurnOpts` never retries pre-turn failures after generated output, checked both `Queue.Pending` and `Queue.Finished` before cooldown redispatch (`step`) and cooling-down retry cancellation (`Cancel`) so waiting finished reports stay attached to `queued` records without pushing a duplicate attempt, and isolated `--queue` in `agy-orchestrator` list/show CLI tests. Touched: [agy](/modules/agy.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: added bounded pre-turn headless `agy` startup retry/backoff (`5s`, `15s`, `45s` via `Runner.Sleep`, clamped to remaining `MaxDuration` and forwarded from `triage.Agy.Sleep`), scrubbed single-line `Envelope.ErrorDetail()` diagnostics in `Run.Problem()` and `triage.extractStructured` (`secretscan` redaction before 160-rune bounding), and orchestrator retry cooldowns (`store.Record.RetryAfter`, `Orchestrator.RetryBackoff` `[30s, 2m]` in `agy-orchestrator serve`, cooldown gating across `task.Failed`, lost queue claims, and `failFix` while preserving `Task.Resume`/`UnverifiedCheckpoint`, closing merged/closed PRs immediately, keeping `queued` `Cancel` active, and clearing `RetryAfter` on manual recovery) surfaced as `retrying in <d>` in `page` and `agy-orchestrator list`/`show`. Touched: [agy](/modules/agy.md), [triage](/modules/planner.md), [store](/modules/store.md), [page](/modules/page.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: surfaced live and completed input, output (including thinking), cache-read token counts, and prompt cache-hit percentages (`CacheRead * 100 / (Input + CacheRead)`) across `task.Progress` (`Usage`, `RoundTokens`, `RoundUsage`) and `task.Result.Usage()`, live `runner` step/turn deltas (`intraUsage`, `runUsage`, `roundTokens`, `roundUsage` with `counterReset` and per-round isolation), `flow.Progress`/`flow.RoundSummary`/`flow.Left` (clamped non-negative), `/left` (`Tokens (in + out)` gauge breakdown, `Input`/`Output`/`Cache reads` columns in `Rounds (1..N)` with Round 2+ isolation and legacy `Tokens` fallback, and finished `Tokens` summary in `How it ended`), cache-hit `(%)` on Record `Runs` and `/usage`, and `agy-orchestrator show` (`describeProgress`, `describeLeft`, `writeRoundsTable`). Touched: [task](/modules/task.md), [run package](/modules/run.md), [flow](/modules/flow.md), [page](/modules/page.md).
+* **Update**: added `(*orchestrator.ModelPool).Waiting(id)` to report genuine capacity waits (`!closed && limit > 0 && len(running) >= limit`, not in `inFlight`, and no undrained `results` entry), replaced `page.Page.ModelInFlight` with `ModelWaiting` wired in `(*env).startPage` so unpaused `found`/`triaged` rows spin through intake-to-submit and triage-to-plan handoff windows when pool slots are free while still showing `"waiting for model"` when the pool is full, included `ModelWaiting` in `hasLiveRow`, `(*Page).record`, and `(*Page).left` so 5-second `data-live="1"` polling stays active, and re-armed `startLiveRefresh()` in `page.ts`/`page.js` when `nextMain.dataset.live === "1"`. Touched: [page](/modules/page.md).
+* **Update**: addressed CodeRabbit PR review findings on telemetry and disposition handling: aligned `agy-orchestrator show` (`recordReviewStats` and activity gating) with `page.Row.DisplayReviewStats` so lifetime legacy `Total.Reviews` and fallback CLI counts are preserved alongside structured PR stats, saved `NeedsHuman` resolve markers through `saveResolvePublished` so `CountedDispositions` keys persist on disk across retries, handled completed `PlanRound` actions (`Promoted`, `HandedOff`, `Asked`, planned tasks) in `orchestrator` before treating trailing telemetry-write errors as read failures so owner notifications and ready-state transitions are not lost, and documented the run-completion-time windowing contract on `store.Record.AddPRReviewStats`. Touched: [CLI](/modules/cli.md), [flow](/modules/flow.md), [orchestrate](/workflows/orchestrate.md), [store](/modules/store.md), [usage](/modules/usage.md).
+* **Correction**: updated `PRReviews` cap in [store](/modules/store.md) from `64` to `200` (`MaxPRReviewEvents`).
+* **Update**: tracked separate integer-only CodeRabbit CLI vs GitHub PR review telemetry (`task.ReviewStats`, `task.NormalizeSeverity`, `Thread.ByCodeRabbit`, `Result.ReviewStats`) across `run` (per-fingerprint round tracking of `Accepted`, `Rejected`, and `Escalated` CLI findings excluding Round 2+ untouched drift), `resolve` (linear-time `ParseBotSeverity` and `CollectReviewTelemetry`), `flow` (`PlanRoundWith`, `ObservePR`, `ObservePRWith`, and `Publish` thread dispositions keyed per `<nodeID>:<round>` in `prs/<repo>-<N>.json`), `store` (`Run.ReviewStats`, `Total.ReviewStats`, bounded `PRReviewEvent`s, and `PRReviewHeadSHAs`/`PRReviewThreadIDs`/`PRReviewDispositions` surviving 14-day pruning), `orchestrator` (bounded worker `ReviewStats`, deduplicated PR/publish folding, `Adopt`, and pre-close PR observation), `usage` (`Line.ReviewStats` across 7d/30d and AllTime), and accessible dark/light CSP-clean CodeRabbit Reviews tables in `page` (`/record/<ID>`, `/usage`) and `agy-orchestrator` (`show`, `usage`) while keeping existing headline `Reviews` totals intact. Touched: [task](/modules/task.md), [store](/modules/store.md), [usage](/modules/usage.md), [flow](/modules/flow.md), [page](/modules/page.md), [orchestrate](/workflows/orchestrate.md).
+* **Update**: preserved already-produced stage telemetry across `route`, `triage`, and `plan` parser/validation/read-only failures in `triage.Agy`, `triage.Agents`, and `orchestrator` (recording `"failed"` `StageRun` entries on both synchronous and `ModelPool` paths before `stepFailed`), and kept explicit `merged` transition timestamps separate from `Updated` fallbacks across duplicate `Merged` records in `usage.collectPRs` ([triage](/modules/planner.md), [usage](/modules/usage.md)).
+* **Update**: captured pre-worker stage telemetry (`route`, `triage`, `plan`, including `/replan` turns) across `triage.Agy` (`res.Envelope` usage, model ID, turns, elapsed duration), `triage.Agents` (completed ADK `UsageMetadata` events), and `models.Ollama` (non-negative token clamping); added `Run.Stage`, `Run.StageName()`, and `Record.LastWorkerRun()` in `store` so stage turns record bounded `store.Run` entries into `Runs` and `Total` (persisted via `changed` without advancing worker `Attempts` or active spend, and keeping `/left`, `show`, and `HasWorkerRun` scoped to `TaskID != ""` worker runs); added per-stage rollups (`ByStage`), `AllTimeByRepo`, and zero-API deduplicated pull request totals and `7d`/`30d` activity (`Summary.PR`, `Window.PR`, `Window.PRByRepo`) to `usage.Of`, `/usage`, and `agy-orchestrator usage`; collapsed Work tab `Done` into a `<details class="done-group">` disclosure with `DoneTotal` count, `latest 20` badge, and compact rows; and hid finished records by default in `agy-orchestrator list` (`--all` to show, matching `usageText` and `operations.md`). Touched: [store](/modules/store.md), [triage](/modules/planner.md), [usage](/modules/usage.md), [page](/modules/page.md), [orchestrate](/workflows/orchestrate.md), [operations](/tooling/operations.md).
+* **Update**: failed closed on `prev.MarkerlessConflicts` overflow (>512 entries) in `loadCheckpoint` and retained conflict markers detected across changed and tracked `r.seedMarkerless` paths in `unresolvedConflicts` ([run package](/modules/run.md)).
+* **Update**: persisted unresolved binary and markerless merge conflict snapshots across non-publishable checkpoints (`task.Result.MarkerlessConflicts` / `markerless_conflicts`) so resumed `Continue` runs (`task.Resume`) keep blocking until resolved—restoring still-unresolved entries on the direct `Apply` path (`applySeed` -> `r.seedMarkerless`, `unresolvedConflicts`, `prompts().seedConflicts`) as well as carrying unchanged-base markerless conflicts forward on subsequent 3-way seed merges (`carrySeedMarkerless`) and preserving `r.seed.markerlessConflicts` when `finish` restores `r.seed.patch` ([task](/modules/task.md), [run package](/modules/run.md), [run](/workflows/run.md)).
+
+## 2026-11-16
+
+* **Update**: shared the 3-way merge and conflict-resolution pipeline with resumed `Continue` runs (`task.Resume`) whenever `BaseRef` has advanced past the saved checkpoint's `base_sha`: added `gitx.Repo.CommitPatch`, `EnsureCommit`, and `PrepareSeedMerge` so `applySeed` fetches `r.seed.baseSHA`, synthesizes the saved patch commit on its recorded base, 3-way merges onto the current `BaseRef` tip while keeping `HEAD` at that tip, stages pre-chunked Change B / Change A diffs into `/tmp/agy-diff-*`, scans merged/staged paths with `ConflictMarkers` against `r.res.BaseSHA` and `r.seed.baseSHA` (merging saved markers into `prep.Conflicts` and binding `mergeHeadSHA` to `r.seed.baseSHA`), appends `prompts/resume_sync.md` (`CONFLICTS` and `DIFF-MANIFEST`) to `resumeBrief`, and enforces `UnresolvedConflicts` and post-merge `Setup` refresh across rounds, while scanning direct-`Apply` fallbacks with `ConflictMarkers` (`seedConflicts`) so saved conflict markers still gate agent handoff and publishing and preserving `r.seed.baseSHA` on `Result.BaseSHA` if a resumed run aborts before packaging a replacement patch ([gitx](/modules/gitx.md), [run package](/modules/run.md), [worker](/modules/worker.md), [run](/workflows/run.md)).
+* **Update**: surfaced live worker round, check, CodeRabbit review, and planning progress in the CLI (`list`, `show`) and web UI (`Work`, `record`, `/left`): unwrapped nested `agy` `step_update` payloads with workspace-relative breadcrumbs, step dedup, and live intra-turn token callbacks; streamed `coderabbit review --agent` NDJSON lines and parsed `Event`s live to `logs/review-<N>.ndjson`; added atomic `progress.json` snapshots in `r.p.Out` (including `out.stage/` during `Resume` runs) and `<state>/plans/<id>.progress.json` snapshots in `triage.Agy`, plus `task.RoundSummary` trajectories; added safe regular-file `Dirs.Progress` (`out.stage` first) and `Dirs.PlanProgress` readers plus full `Left.Rounds` (`1..N`) exposure and plan cleanup in `Dirs.Prune`; rendered budget gauges, `Rounds (1..N)` tables, streamed CodeRabbit findings, active log tails, and 5-second background refresh (`data-live="1"`) across HTML/CSS/TS/JS and CLI output. Touched: [agy](/modules/agy.md), [coderabbit](/modules/coderabbit.md), [task](/modules/task.md), [run package](/modules/run.md), [run](/workflows/run.md), [triage](/modules/planner.md), [flow](/modules/flow.md), [page](/modules/page.md), [operations](/tooling/operations.md).
+* **Update**: auto-cancelled `store.Fixing` resolve tasks (`Queue.Cancel`, retaining `CancelPending` and surfacing/retrying errors via `Queue.Pending` while pending or claimed even after moving to `merged` or `closed`) and cleared pending handoffs when `GitHub.State` reports `flow.PRMerged` or `flow.PRClosed` (falling through on transient `State` errors and counting/acking late `queue.Done` reports in `collect` without reopening terminal records), short-circuited `store.Verified` (`KindResolve`) before publishing (moving `flow.ErrPRNotOpen` races to `store.Published`), and guarded `flow.Publish` (`KindResolve`) against merged or closed pull requests with `flow.ErrPRNotOpen` in [orchestrate](/workflows/orchestrate.md), [publish](/workflows/publish.md), [flow](/modules/flow.md), and [store](/modules/store.md).
+* **Correction**: read the live target branch tip (`baseRef.target.oid`) rather
+  than cached `PullRequest.baseRefOid` in `resolve.Fetch`—since `baseRefOid`
+  stays frozen on conflicting pull requests and lags `refs/heads/<base>`,
+  causing conflict rounds to merge an outdated parent and wedge `synced_base`—and
+  checked `publish.Behind` on `CONFLICTING` pull requests in `flow.PlanRoundWith`
+  (treating `403` and `404` as unavailable and retrying transient compare
+  errors) so a head that already contains `BaseSHA` clears stale conflict
+  timestamps and waits as already synced while GitHub recomputes `mergeable`
+  ([resolve package](/modules/resolve.md), [resolve](/workflows/resolve.md),
+  [flow](/modules/flow.md), [CLI](/modules/cli.md)).
+* **Update**: checked current ticket eligibility via `reread` in `collectModelsPass` before applying `found` or `triaged` model errors as well as successes, closing ineligible records directly without moving them to `waiting` or posting a failure note in [orchestrate](/workflows/orchestrate.md).
+* **Update**: extended `collectModelsPass` source-ticket reread validation to successful `triaged` planning results so edited or unqualified tickets are left for `stepTriagedAsync` to requeue or close in [orchestrate](/workflows/orchestrate.md).
+* **Correction**: listed every field checked by `ModelPool` stale-result validation (`Title`, `Body`, `Labels`, `Components`, `Repo`, `Repos`, `Kind`, `Risk`, `Discussion`, in-flight status, and `found` source reread) and documented the `triagedRepo` match check in [orchestrate](/workflows/orchestrate.md).
+* **Update**: added bounded asynchronous `ModelPool` (`Orchestrator.Pool`, `max_concurrent`/`--concurrency` `1..8` default `3` independent of `--shared-user` worker slots, accepted on all `serve` and `start` runs) for `found` (`Route`+`Triage`) and `triaged` (`GrillPlan`/`Plan`) off the pass loop with `collectModels` snapshot verification, `Wake` triggers, `found`/`triaged` cancellation (`Orchestrator.Cancel` and page **Cancel**), `Row.ModelWaiting` (`"waiting for model"`) display/spinner gating, and clean `Close()` shutdown `Wait()`. Touched: [orchestrate](/workflows/orchestrate.md), [page](/modules/page.md), [operations](/tooling/operations.md), [machine-setup](/tooling/machine-setup.md).
+* **Update**: stamped `Task.Issued = o.Now()` in orchestrator `dispatch` for
+  each newly queued run and required unresumed `task.Failed` auto-resume to
+  observe a fresh saved checkpoint result (`Patch != ""` with `FinishedAt` and
+  non-zero `StartedAt` not before `Task.Issued`) before setting
+  `Task.Resume: true` ([orchestrate](/workflows/orchestrate.md)).
+* **Update**: preserved partial patches, verified review work and approved plans
+  across transient `agy` failures and three-tier retries: replaced single
+  zero-backoff continuation with a bounded `3`-turn in-round continuation loop
+  with `5s`/`15s`/`45s` backoff (clamped to remaining `max_duration`) covering
+  `ExitCode != 0`, `Status == "ERROR"` and a first inactivity stall (stopping
+  after two consecutive stalls) while logging `prompt-<N>-cont-<K>.txt` and
+  `agent-<N>-cont-<K>.*`; checked `pendingSettled` before `len(run.Denied) > 0`
+  on `sameTree` review rounds so clean settled turns finish `ready_for_pr` and
+  unsettled denied rounds preserve `verifiedPatch`; saved safe `change.patch`
+  checkpoints with `PatchVerified` on post-agent `task.KindNew` `task.Failed`
+  runs when `HEAD == BaseSHA` and protected paths are untouched (and refused
+  unsafe credential/symlink/protected-path diffs); added automatic checkpoint
+  resumption on `task.Failed` with a poisoned-patch escape hatch
+  (`UnverifiedCheckpoint`, `applySeed` fallback) to avoid repeating unverified
+  patch loops; and split manual recovery into three tiers across orchestrator,
+  CLI and web page—`Continue` (`--continue`), plan-preserving clean-checkout
+  `Retry` (`KeepPlan` + ticket-edit invalidation on in-scope `waiting` records),
+  and destructive `Reset` / **Start over** (`--reset`) wiping back to `found`
+  ([run](/workflows/run.md), [orchestrate](/workflows/orchestrate.md),
+  [run package](/modules/run.md), [store](/modules/store.md),
+  [task](/modules/task.md), [flow](/modules/flow.md),
+  [page](/modules/page.md), [Running it](/tooling/operations.md)).
+
+## 2026-11-15
+
+* **Update**: converged multi-round CodeRabbit CLI reviews after Round 1:
+  added `coderabbit.ReviewOpts` / `Runner.ReviewWith` (keeping `--deep --fresh
+  --agent` on Checkout Review #1 while omitting `--fresh` before `--agent` on
+  in-checkout follow-ups to reuse CodeRabbit's local checkpoint) plus
+  `Finding.IsCritical`, `Finding.IsUnknownSeverity`, and `NormalizedPath`;
+  snapshotted reviewed diff digests (`Result.ReviewedFiles`, hashed from exact
+  Git paths via `snapshotReviewedTargets` with encoded `diskPath` identity
+  retained in each digest value, keyed by `NormalizedPath`, and bounded to
+  `512` entries—clearing and keeping the map empty for the rest of the run if
+  exceeded so `result.json` stays under `1 MiB` and all findings remain active),
+  unresolved fingerprints (`Result.OpenFindings`, discarding restored
+  `ReviewedFiles` coverage if `OpenFindings` is absent and cannot be recovered
+  from a complete, untruncated review log), and prior bypassed findings
+  (`Result.BypassedFindings` via `restoreReviewCheckpoint`) across completed
+  reviews, `task.Resume` checkpoints, and PR diff files untouched by the base
+  merge (`repo.Changed(ctx, head_sha)` excluding `MergePrep.Conflicts`,
+  `pr.threads` paths, and paths changed by the 3-way merge) on prior-reviewed
+  base-sync PR rounds (`seedMergeReviewedFiles`, gated by
+  `PullRequest.PriorReviewed` from `flow.PlanRoundWith` using `published_head`,
+  `clean_merge_head`, or settled GitHub review coverage via
+  `resolve.HeadReviewed` for `head_sha`, and only recording `published_head`
+  for a clean merge when both prior head coverage existed and the publisher
+  independently verified a clean merge while keeping failed `Publish` records
+  with pending `Problems` retryable), so unreviewed adopted PRs, unreviewed clean
+  merges, and unreviewed manual pushes stay unseeded and Rounds 2+
+  deterministically filter brand-new
+  non-`critical` drift on unchanged files into `task.Review.Filtered` while
+  keeping `critical`, unknown-severity, repo-wide, changed-file and open
+  findings active; raised `repoconfig.DefaultMinorThreshold` from `2` to `3`
+  (letting `1–2` `minor` stragglers ship without an extra round while keeping
+  `3+` `minor` rounds and blocking piggybacks active); and expanded
+  `review_feedback.md`'s `"invalid"` rubric to permit declining out-of-scope
+  pre-existing behavior and speculative non-security edge cases with cited
+  rationale and zero edits ([coderabbit](/modules/coderabbit.md),
+  [flow](/modules/flow.md), [repoconfig](/modules/repoconfig.md),
+  [run package](/modules/run.md), [task](/modules/task.md),
+  [run](/workflows/run.md), [Code review](/tooling/code-review.md),
+  [Running it](/tooling/operations.md)).
+
+* **Update**: staged bounded (`<= 8 MiB`, `4 MiB` head + middle omission notice +
+  `4 MiB` tail), credential-withheld (`secretscan.Found` whole-text withholding
+  behind rule-name placeholders after full-stream overlapping `1 MiB` chunk
+  scans prior to middle truncation), FIFO-safe (`os.OpenRoot` + `O_NONBLOCK`
+  regular-file verification in both local staging and checkpoint loading), and
+  randomly fenced raw local setup/check logs, resumed checkpoint logs (with
+  `logs/seed-check.log` preserved beside `logs/seed.json` across `Resume`), and
+  full `KindResolve` CI check outputs (`CheckRun.text` fetched with existing
+  read-only GraphQL permissions and fitted shortest-first against
+  `queue.EncodeItem` within `queue.MaxItem` `256 KiB` ahead of `Summary`, staged
+  into `<logDir>/check-<id>.log`
+  when overflowing inline caps) inside a task-scoped read-only `/tmp/agy-logs-*`
+  directory (`run.MakeLogDir`, macOS `/tmp` `<->` `/private/tmp` aliases in
+  `agy.SlotSettings`, explicit read/search permission in
+  `read_scope_readonly.md`, and embedded `resume_staged_log.md` /
+  `check_staged_log.md` prompt instructions) ([agy](/modules/agy.md), [flow](/modules/flow.md),
+  [queue](/modules/queue.md), [resolve package](/modules/resolve.md),
+  [run package](/modules/run.md),
+  [task](/modules/task.md), [worker](/modules/worker.md),
+  [Security](/standards/security.md), [resolve](/workflows/resolve.md),
+  [run](/workflows/run.md)).
+
+* **Correction**: documented `publish.Behind`'s compare `status` `"behind"` and
+  `"diverged"` fallbacks when `behind_by` is zero in
+  [publish package](/modules/publish.md) and [resolve](/workflows/resolve.md).
+* **Update**: recorded the pushed merge commit as `synced_head` in `flow` sync
+  records, retained `headSHA`'s `ConflictMarkerSizes` in `gitx.MergePrep`
+  so incoming or post-merge `.gitattributes` changes cannot hide unresolved
+  custom-width conflict markers, rechecked `hasCompleteMergeBase` after the
+  final fetch in `publish.Push` to reject shallow source histories, and moved
+  markerless-conflict feedback instructions into
+  `internal/run/prompts/markerless_conflict_report.md`
+  ([flow](/modules/flow.md), [resolve](/workflows/resolve.md),
+  [gitx](/modules/gitx.md), [publish package](/modules/publish.md),
+  [run](/workflows/run.md), [run package](/modules/run.md)).
+* **Update**: synced conflicting and behind-base pull requests through verified
+  2-parent merge commits and semantic harmonization: settled `CONFLICTING` pull
+  requests (`10m` cooldown / `30m` cap, bundling pending threads and failing
+  checks) and gated non-conflicting behind-base syncs (`publish.Behind` via
+  GitHub's compare API) to draft promotion (preserving `Unlabel` when an owner
+  review lifts the cap label), active fix rounds, `APPROVED` pull
+  requests, unedited `/sync` comments (`updatedAt == createdAt`) and
+  `agy-worker resolve --sync`; separated pure
+  upstream base syncs (`Agy-Sync:` via `publish.SyncMessage`) from `max_rounds`
+  while persisting monotonic `round_seq` / `round_seq_head` numbering in
+  `prs/<repo>-<N>.json` alongside parsed trailer sequence values and tracking
+  `(head_sha, base_sha)` failure budgets on pure base syncs and
+  `head_sha` failure budgets on thread/check fix rounds; added deterministic
+  3-way merge prep, progressive merge-base deepening past shallow boundaries
+  (rejecting incomplete shallow history when no remote URL can complete it),
+  protected-path 3-way verification (including moved-aside `~` file/directory
+  collisions) and pre-chunked `<= 40 KiB` unified diffs
+  (`gitx.PrepareMerge`, withholding file diffs or chunks matching credential
+  rules and escaping control characters in rendered paths) staged in a
+  task-scoped
+  symlink-resolved read-only `/tmp/agy-diff-*` directory (`agy.SlotSettings`
+  with explicit `write_file` deny); ran full `agy` harmonization turns,
+  `UnresolvedConflicts` checks across text markers and verified-descriptor
+  markerless/binary conflicts, post-merge `Setup` refreshes (`refreshMergeSetup`),
+  mandatory repository `Checks`, pre- and post-check `CleanTreeSHA` matching with
+  single-snapshot `PatchWithTree` clean-merge verification
+  and publisher-verified reviewed Gate A review fast-paths (`Pushed.CleanMerge`)
+  vs `--base-commit <pr.base_sha>` CodeRabbit CLI reviews, 2-parent credential
+  baseline scans (`secretscan.AddedAll`), and fast-forward 2-parent merge commits
+  (`parents: [head_sha, base_sha]`) in `publish.Push`
+  ([resolve](/workflows/resolve.md), [resolve package](/modules/resolve.md),
+  [run](/workflows/run.md), [run package](/modules/run.md),
+  [gitx](/modules/gitx.md), [agy](/modules/agy.md),
+  [worker](/modules/worker.md), [task](/modules/task.md),
+  [publish](/workflows/publish.md), [publish package](/modules/publish.md),
+  [secretscan](/modules/secretscan.md), [flow](/modules/flow.md),
+  [orchestrate](/workflows/orchestrate.md), [CLI](/modules/cli.md),
+  [Running it](/tooling/operations.md), [Security](/standards/security.md)).
+
+## 2026-11-14
+
+* **Correction**: distinguished exhausted `max_check_fixes` outcomes in
+  [Security](/standards/security.md): persistent symlink findings end the run as
+  `needs_human` and write `change.patch` for inspection, whereas persistent
+  credential findings end the run as `needs_human` without writing
+  `change.patch`.
+* **Update**: moved the static report headings and repair instructions in
+  `symlinkFeedback` and `secretFeedback` into embedded Markdown templates
+  (`symlink_report.md`, `symlink_feedback.md`, `secret_report.md`,
+  `secret_feedback.md`) under `internal/run/prompts/`
+  ([run](/workflows/run.md), [run package](/modules/run.md)).
+* **Update**: iterated local `symlinks` and `secretscan` findings through
+  `max_check_fixes` in `internal/run` (feeding fenced symlink paths or
+  `path (rule)` findings back into the same `agy` conversation before CodeRabbit
+  CLI runs or `change.patch` is written, halting without `change.patch` only if
+  credential findings remain once `max_check_fixes` is exhausted, and adding a
+  repo-agnostic rule in `prompts/rules.md` against literal credentials in files),
+  and gated the status and record pages' **Continue** button (`Row.Continuable` /
+  `Page.CanContinue` wired to `Orchestrator.CanContinue`) on an actual resumable
+  `change.patch` matching the current repository and ticket scope
+  ([run](/workflows/run.md), [run package](/modules/run.md),
+  [orchestrate](/workflows/orchestrate.md), [page](/modules/page.md),
+  [Security](/standards/security.md)).
+* **Update**: preserved the effective `1`-review cap (`max_reviews: 1`) when
+  migrating a legacy `budget.max_fix_rounds: 0` override through the Setup repo
+  form, tracked `Decision.OwnerActivityAt` independently of `Record.CountedAt`
+  (storing each counted run's clamped `Run.Tokens` so an owner reply arriving
+  during a fix run removes pre-reply spend while retaining newer run usage),
+  listed declined blocking CodeRabbit CLI findings in `publish.Body` instead of
+  claiming zero blocking findings, and removed the blanket `make`/formatter ban
+  from `prompts/command_scope.md` so allowed commands take precedence
+  ([page](/modules/page.md), [store](/modules/store.md),
+  [orchestrate](/workflows/orchestrate.md),
+  [publish package](/modules/publish.md), [run package](/modules/run.md)).
+
+* **Update**: failed `routeRepoConfigs` closed when `github-app.json` or
+  `orchestrator.json` cannot be read or parsed, rechecked `cur.Owner` under the
+  `github-login` lock in `saveToken` and `saveDeviceLogin`, announced
+  asynchronous Setup save failures via `role="alert"` and a visible inline error
+  beside the rolled-back control, and documented fine-grained personal access
+  tokens' read-only access to public repositories in
+  [githubauth](/modules/githubauth.md) ([orchestrate](/workflows/orchestrate.md),
+  [githubauth](/modules/githubauth.md), [page](/modules/page.md)).
+
+* **Update**: rechecked `github-app.json` under the `github-login` lock before
+  saving completed device-flow and personal-access-token logins so concurrent
+  `auth_mode` switches are not overwritten, matched explicit `repo:` Jira labels
+  against all configured repositories (`KnownRepos`) in `token` mode while
+  keeping active-set narrowing for components and `RepoGuide`, guarded
+  `inferRepo` against clobbering concurrent `setup` or `checks` edits (and
+  applied `WithDefaults` on empty-repository re-inference), clarified `Star`'s
+  first-time GitHub inference in [page](/modules/page.md), and preserved unsaved
+  Jira and Teams fields when toggling their panel switches on Setup
+  ([githubauth](/modules/githubauth.md), [tickets](/modules/tickets.md),
+  [orchestrate](/workflows/orchestrate.md), [repoconfig](/modules/repoconfig.md),
+  [page](/modules/page.md)).
+
+* **Correction**: restored eager concurrent `ResolveInstalled` toolchain
+  inference during `syncRepos` in `app` mode while keeping bare-shell sync in
+  `token` mode (inferring `setup` and `checks` when a bare shell is starred,
+  enabled for GitHub issues, configured, or loaded for a task, schedule or
+  command), scoped `doctor` reachability skipping, `RouteRepos` filtering and
+  `tickets.Jira.Repos` narrowing strictly to `token` mode (removing the `> 8`
+  repository threshold), removed the unavailable `Checks` permission from
+  `doctor`'s fine-grained token guidance while noting unread Check Runs, cleared
+  saved logins and `RepoCache` under the `github-login` lock with rollback on
+  `auth_mode` switches, synced repositories after CLI `login` in `token` mode,
+  set `custom_base` whenever repository settings are saved on Setup, preserved
+  persisted `auth_mode` and reverted the switch on refused `FormMode` toggles,
+  rejected secret-shaped `owner` values before reading tokens, documented
+  `repo sync [--refresh]` in the runbook, and noted opt-in `token` mode in
+  orientation ([repoconfig](/modules/repoconfig.md), [doctor](/modules/doctor.md),
+  [orchestrate](/workflows/orchestrate.md), [app](/modules/app.md),
+  [githubauth](/modules/githubauth.md), [page](/modules/page.md),
+  [Machine setup](/tooling/machine-setup.md), [Running it](/tooling/operations.md),
+  [Security](/standards/security.md), [What this is](/orientation/what-this-is.md),
+  [How work flows](/orientation/how-work-flows.md)).
+
+## 2026-11-13
+
+* **Update**: aligned split-user `Remote.Finish` review-log selection with
+  publishing by scanning rounds from newest to oldest for the first non-empty
+  `Review.Log` (preserving the review log across unchanged-tree settlement
+  rounds), moved `readScopeRule` and `commandScopeRule` prose into embedded
+  Markdown templates under `internal/run/prompts/`, refreshed bypassed finding
+  severity and blocking status when a recurring finding's severity rises while
+  preserving any prior `Blocking` value, and routed approved ticket or plan
+  conflicts in `prompts/review_feedback.md` to `needs_person` rather than
+  `invalid` ([queue](/modules/queue.md), [publish](/workflows/publish.md),
+  [run package](/modules/run.md), [run](/workflows/run.md)).
+* **Update**: decoupled repository check-repair turns (`budget.max_check_fixes`,
+  default `5`, `0..10`, reset to `0` on each new CodeRabbit CLI review-fix cycle
+  while preserving legacy `max_fix_rounds` fallback) from CodeRabbit CLI
+  review-and-fix cycles (`budget.max_reviews`, default `10`, `1..15`), invoked
+  local CodeRabbit CLI reviews with `--deep --fresh --agent --base-commit
+  <baseSHA> --include-untracked`, raised autonomous pull-request rounds
+  (`app.Config.MaxRounds`, default `10`, `1..15`, configurable via `app set
+  --max-rounds` and the Setup page) and scaled coupled ceilings (`budget.max_tokens`
+  `10,000..75,000,000` default `7,500,000`, `budget.max_duration` default `3h`
+  `10m..12h`, `spend.max_tokens` default `75,000,000` `10,000..300,000,000`, and
+  `spend.max_reviews` default `60` `1..200`, exposed via `repo set` and the Setup
+  page) while resetting active `Record.Tokens` and `Record.Reviews` on any new
+  owner review or reply on an open pull request (`Decision.OwnerActivityAt`),
+  added `budget.minor_threshold` (default `2`, `0..10`) with `minor`
+  piggybacking, adversarial per-finding CLI triage (`fixed`, `invalid`,
+  `needs_person` in `Report.Findings` via `prompts/review_feedback.md`),
+  unchanged-tree settlement on declined findings, and a `>3`-occurrence
+  per-finding circuit breaker (`Result.BypassedFindings`, holding pull requests
+  as drafts with a defused summary on bypassed blocking findings or finishing
+  `needs_human` when `no_pr`), and added checkout-only read/search and
+  single-command prompt rules, surgical worker-staged `readOnlyDirs` in
+  `SlotSettings` / `run.Options`, and one bounded `--conversation` soft-denial
+  recovery turn (`prompts/denial_recovery.md`) when headless `agy` exits `0`
+  without structured output after auto-denying a tool
+  ([repoconfig](/modules/repoconfig.md), [task](/modules/task.md),
+  [coderabbit](/modules/coderabbit.md), [agy](/modules/agy.md),
+  [run package](/modules/run.md), [worker](/modules/worker.md),
+  [app](/modules/app.md), [resolve package](/modules/resolve.md),
+  [store](/modules/store.md), [publish package](/modules/publish.md),
+  [flow](/modules/flow.md), [page](/modules/page.md),
+  [run](/workflows/run.md), [publish](/workflows/publish.md),
+  [resolve](/workflows/resolve.md), [orchestrate](/workflows/orchestrate.md),
+  [Running it](/tooling/operations.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [Code review](/tooling/code-review.md),
+  [Security](/standards/security.md),
+  [Glossary](/orientation/glossary.md),
+  [How work flows](/orientation/how-work-flows.md)).
+
+* **Correction**: omitting the `Workflows` permission prevents logins and tokens
+  from modifying `.github/workflows` files on GitHub, not scripts those
+  workflows invoke (such as `package.json` scripts unless covered by
+  `protected_paths`) ([Machine setup](/tooling/machine-setup.md),
+  [Security](/standards/security.md), [githubapp](/modules/githubapp.md)).
+
+* **Update**: `githubapp.Client` refuses redirects to non-`https` non-loopback
+  targets, `configSecrets` refreshes `app.SecretPaths` per task for Seatbelt,
+  `logout` requires the `github-login` renewal lock before removing the login,
+  `InspectRepo` treats `/contents` `404` as an empty repository only when GitHub
+  reports the repository is empty (preserving stored toolchains on missing refs),
+  `custom_base` marks explicitly saved base branches as set up, and Setup page
+  toggle/inference reconciliation preserves in-flight optimistic toggle state
+  ([githubapp](/modules/githubapp.md), [repoconfig](/modules/repoconfig.md),
+  [page](/modules/page.md), [Security](/standards/security.md)).
+
+* **Update**: `RouteRepos` restricts unlabelled ticket routing to active,
+  starred, configured or scheduled repositories in `token` mode and when more
+  than eight repositories are synced, `serve` reloads `github-app.json` per
+  pass across `sources` and `githubFlows`, `SecretPaths` and `logout` cover
+  `RepoCachePathFor`, `whoami` validates auth-mode compatibility, `snapshotLogin`
+  and `RepoCache.Load` check regular-file permissions before reading, and
+  validation errors in `app`, `app set` and `init` avoid echoing supplied
+  inputs ([Security](/standards/security.md), [app](/modules/app.md),
+  [orchestrate](/workflows/orchestrate.md),
+  [repoconfig](/modules/repoconfig.md), [doctor](/modules/doctor.md),
+  [page](/modules/page.md)).
+
+* **Update**: `RepoCache` keys cached repository listings by owner, API and a
+  SHA-256 token digest (with distinct cache files for custom login paths), token
+  saves hold the `github-login` lock across cache clearing and rollback (and
+  sync repositories when saved from the Setup page), `sources`, `doctor` and
+  `agy-rules` resolve repository entries from a single pass snapshot without
+  inferring or saving checks, and Setup page background toggles serialize
+  per-form requests, track row ownership by repository name across inference,
+  keep keyboard focus on star reorder and surface refusal banners on rollback
+  ([app](/modules/app.md), [githubauth](/modules/githubauth.md),
+  [doctor](/modules/doctor.md), [page](/modules/page.md),
+  [repoconfig](/modules/repoconfig.md), [Machine setup](/tooling/machine-setup.md)).
+
+* **Update**: `agy-orchestrator repo infer NAME` and an **Infer toolchain**
+  button (`/<key>/setup/infer`) inside each repository's **Its settings** on the
+  Setup page re-inspect the repository's root files on GitHub at its base branch
+  and replace its `setup` and `checks` in `orchestrator.json` while keeping
+  every other setting, updating the row, **agy's rules** and the banner in place
+  without reloading ([page](/modules/page.md),
+  [repoconfig](/modules/repoconfig.md), [Running it](/tooling/operations.md)).
+
+* **Update**: the Setup page's **Repos** panel replaces the **Show all** toggle
+  and submit-only search with segmented **Set up**, **Starred**
+  (`?repos=starred`) and **All** (`?repos=all`) view pills, debounced (`150ms`)
+  live client-side search scoped to the active view while typing (`#repo-q`),
+  and background `fetch` starring and toggle switches (`setup/star`,
+  `setup/tickets`, `setup/coderabbit` and `setup/schedule-on` returning `204 No
+  Content` for `X-Requested-With: fetch`, plus in-place panel updates for
+  panel-level `role="switch"` toggles and panel-anchored scroll restoration on
+  form submits) so starring or checking any switch updates without reloading or
+  jumping scroll position ([page](/modules/page.md)).
+* **Correction**: each pass built a ticket source for every repository through
+  the loader that infers checks, so the lazy inference ran for every synced
+  repository on every pass, and a stop waited on it. Ticket sources and the
+  repo list now read the entry alone (`locateRepo`), and only a task, a
+  schedule or a command infers ([repoconfig](/modules/repoconfig.md)).
+* **Update**: the Setup page's **Repos** panel hides the repositories that
+  aren't set up, those a sync added and nobody has turned on, starred or set,
+  and counts them behind a **Show all** link, since a token can reach
+  thousands. A search box finds repos by name or clone URL among those shown,
+  and a **Star** on each row, saved as `starred` in its entry, keeps a repo
+  first and in sight ([Page](/modules/page.md),
+  [repoconfig](/modules/repoconfig.md)).
+* **Update**: preserved the existing checkpoint in `<state>/<task>/out`
+  (`Result.KeptCheckpoint`, reporting `Done.KeepOutputs` from `worker`) and
+  recorded the failed attempt's result at `<state>/<task>/last-result.json` when
+  a resumed run fails before `BaseSHA` is set and its saved patch contains binary
+  hunks that cannot be verified without the base commit, while keeping normal
+  stage commits for seed patches established safe or proven unsafe
+  ([task](/modules/task.md), [run package](/modules/run.md),
+  [worker](/modules/worker.md), [run](/workflows/run.md)).
+* **Update**: hardened checkpoint continuation (`task.Resume`) across git
+  inspection, non-blocking descriptor opens, seed credential scanning, and
+  remote worker output preservation: added `gitx.Repo.InspectPatch` to stage a
+  resumed patch into a temporary `GIT_INDEX_FILE` rooted at `base` so
+  `.gitignore`-matched symlinks, protected paths and added credentials are
+  validated without touching `Setup` outputs in `WorkTree`; updated
+  `internal/run` checkpoint loading (`openVerifiedRegular`) to open files with
+  `O_RDONLY|O_NONBLOCK` and verify both `got.Mode().IsRegular()` and
+  `os.SameFile(info, got)` before reading; validated `r.seed.patch`
+  (`ensureSeedVerdict` with a fail-closed git-diff parser and
+  `secretscan.Added` on early clone/setup failures) before restoring
+  `change.patch` or `logs/seed.json` on non-publishable runs, withholding unsafe
+  or credential-bearing patches while reporting only matching rule names; and
+  added `Done.KeepOutputs` across `worker`, `queue` (`Dir`, `Server`, `Remote`)
+  and `Orchestrator.count` so a resumed task that ends without a replacement
+  checkpoint preserves `<outputs>/<task>/out/` on the orchestrator without
+  double-counting its prior result
+  ([gitx](/modules/gitx.md), [run package](/modules/run.md),
+  [worker](/modules/worker.md), [queue](/modules/queue.md),
+  [run](/workflows/run.md), [orchestrate](/workflows/orchestrate.md)).
+
+## 2026-11-12
+
+* **Update**: token mode takes a fine-grained token on **All repositories**,
+  which GitHub doesn't cap at 50 as it does selected ones: discovery lists
+  every page, with no cap, and caches the list beside the login,
+  so later syncs ask GitHub nothing. A new token drops the cache, and
+  `repo sync --refresh` lists again; a sync may run 15 minutes. This replaces
+  the earlier stop at 1,000. A sync no longer infers each new repository's
+  setup and checks, which took one or two GitHub calls apiece: it writes the
+  listing's clone URL and base branch, and loading a repository with neither
+  setup nor checks infers and saves them, the first time it is needed
+  ([App](/modules/app.md), [Machine setup](/tooling/machine-setup.md)).
+* **Update**: the Setup page's **Generate a token on GitHub** link fills in
+  GitHub's fine-grained token form with the name, a 90-day expiry and the
+  permissions token mode needs; the resource owner and repositories stay the
+  owner's choice ([Machine setup](/tooling/machine-setup.md)).
+* **Update**: GitHub personal access token (`auth_mode: "token"`) authentication
+  alongside the GitHub App device flow (`auth_mode: "app"`), with a
+  **Personal access token** switch on the Setup page's **GitHub** panel and CLI
+  support across `init --token`, `app set --mode app|token` and `login --token`
+  ([app](/modules/app.md), [githubauth](/modules/githubauth.md),
+  [doctor](/modules/doctor.md), [page](/modules/page.md),
+  [publish](/workflows/publish.md), [Security](/standards/security.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [Running it](/tooling/operations.md)).
+  - `githubauth.App.VerifyToken` requires a fine-grained personal access token
+    (`github_pat_...`), validates it against `/user`, and stores a non-expiring
+    `Tokens{Login, ID, Access}` in the mode `0600` login file under the renewal
+    lock (`Source.Replace`).
+  - In `token` mode, `client_id` is not required, `commit_author` defaults to
+    `owner`, `Session.Bot` returns an empty `publish.Account{}` without calling
+    `/user/installations`, `flow.authorship` authors commits as the owner
+    without a bot `Co-authored-by` line, `doctor` warns that permissions are
+    not checked in personal access token mode without querying
+    `/user/installations`, and `Session.InstalledRepos` discovers
+    repositories through `/user/repos` instead of the App's installations,
+    so a token with **Only select repositories** scopes discovery as an App
+    installation does; past 1,000 the error says to make one.
+  - Switching the Setup page from `token` back to `app` mode asks for the
+    App's client ID when none is saved, and in `token` mode a saved login
+    that isn't a fine-grained personal access token shows as not logged in,
+    with why, instead of as a saved token.
+  - In `app` mode, `Session.Client` refuses a saved fine-grained personal
+    access token, since only a login through the App is limited to the
+    App's permissions, and the Setup page asks to log in again; a GitHub
+    save that fails after the token was verified puts the previous login
+    back, and says so if it can't.
+* **Update**: raised the default task token budget (`DefaultMaxTokens` /
+  `budget.max_tokens`) from `2,000,000` to `7,500,000` and the per-ticket spend
+  cap (`DefaultSpendTokens` / `budget.max_tokens` validation ceiling) from
+  `10,000,000` to `37,500,000`, changed `internal/run` conversation usage
+  accounting (`convUsage`) to charge non-negative per-turn token deltas on
+  resumed `--conversation` turns (`num_turns > 1`) instead of double-counting
+  cumulative conversation totals across fix rounds and mid-turn continuations,
+  and added checkpoint continuation (`Continue` on the page via
+  `POST /<key>/record/<id>/continue` and `agy-orchestrator retry --id <ID>
+  --continue` on the CLI) so a stopped `waiting` record with a regular,
+  non-empty `change.patch` matching its repository and ticket scope
+  (`Result.MatchesScope` / `flow.Dirs.HasPatch`, opened non-blocking via
+  `O_NONBLOCK` and keeping `rec.Task` across transient `HasPatch` errors in
+  `resumePlanned`) rereads and revalidates its
+  ticket (including its full normalized repository list) before queuing, stages
+  resumed outputs in `out.stage` so `<state>/<task>/out` stays durable until a
+  replacement checkpoint commits, and resumes from its saved edits
+  (`gitx.Repo.Apply` after setup and protected-path snapshotting, preserving
+  `seed.json` with allowlisted `source` labels and `change.patch` whenever a
+  resumed run ends non-publishably without a new patch) and its approved `Plan`
+  and `Discussion` in a fresh Round 1 conversation (`prompts/resume_brief.md`)
+  with a fenced `LAST-REPORT` summary
+  ([repoconfig](/modules/repoconfig.md), [task](/modules/task.md),
+  [gitx](/modules/gitx.md), [run package](/modules/run.md),
+  [worker](/modules/worker.md), [flow](/modules/flow.md),
+  [page](/modules/page.md), [run](/workflows/run.md),
+  [orchestrate](/workflows/orchestrate.md),
+  [Running it](/tooling/operations.md)).
+* **Correction**: scoped the `SlotSettings` (`--settings`) isolation statement
+  in [agy](/modules/agy.md) to `agy`'s own tool calls, clarifying that setup
+  and check commands run by the worker are not covered by those settings.
+* **Update**: acquired and held `task-<id>` without waiting (`lock.Acquire`)
+  around each task directory removal during `Worker.Serve` startup checkout
+  cleanup (`clearCheckoutsIn`), skipping any task whose lock is held by a
+  concurrent `agy-worker run` ([worker](/modules/worker.md),
+  [lock](/modules/lock.md)).
+* **Update**: replaced the global machine-wide `agent` lock with bounded,
+  isolated worker execution slots (`slot-1` .. `slot-8`, default `3`,
+  configured via `"max_concurrent"` in `orchestrator.json` and `--concurrency`
+  on `agy-orchestrator serve`/`start --shared-user` and `agy-worker serve`) and
+  lockless read-only `triage.Agy` checkouts under `<state>/plans/<tmp>/work`:
+  added `lock.AcquireWait` (serializing concurrent `gitx.Copies.Clone` bare-copy
+  fetches) and `lock.AcquireSlot` (`agent-1` .. `agent-<N>`), session-scoped
+  `agy` `--settings` isolation (`Runner.Settings`, `ReadOnlySettings()`, and
+  `SlotSettings` denying `mcp(*)`, sibling-slot `read_file`/`write_file`,
+  `read_file(<state>/plans/)`, and `write_file(<state>/)` while keeping a single
+  top-level `write_file(<work>/)` rule in `settings.json`), slot-private schemas
+  (`<state>/schemas/slot-<slot>-*.json`), Seatbelt `sandbox_checks` slot
+  denials, startup cleanup of crashed `work/slot-*` checkouts, a concurrent
+  `Worker.Serve` pool with deferred lost-claim `Requeue` while sibling claims
+  are active, `queue.Dir.Lock` in `agy-worker serve` with `maxConns = 16` over
+  the worker Unix socket, and `Orchestrator.step` deferral on `lock.ErrBusy`
+  ([lock](/modules/lock.md), [gitx](/modules/gitx.md), [agy](/modules/agy.md),
+  [triage](/modules/planner.md), [worker](/modules/worker.md),
+  [queue](/modules/queue.md), [seatbelt](/modules/seatbelt.md),
+  [CLI](/modules/cli.md), [orchestrate](/workflows/orchestrate.md),
+  [run](/workflows/run.md), [Security](/standards/security.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [Running it](/tooling/operations.md)).
+* **Update**: constrained the Record page's two-column `.split > div` grid
+  (`grid-template-columns: minmax(0, 1fr); min-width: 0`) and `Runs` table
+  sizing (`table.runs` column minimums on `Model` and `Outcome` with
+  `white-space: nowrap` on headers and numeric/timestamp cells inside
+  horizontally scrollable `.tablebox`) so wide tables and `<pre>` blocks never
+  overflow underneath `History`, animated `.glyph.spinning` (with `in progress`
+  status text on both Work rows and the Record header) during unpaused
+  orchestrator steps (`found`, `triaged`, `planned`, `verified`) as well as
+  claimed worker tasks (which keep spinning while finishing across a pause)
+  while keeping paused orchestrator steps, queued-in-line tasks, `approval`,
+  `waiting`, and finished states static, and made row titles clickable alongside
+  ticket keys (`a.record-link`) with a **View plan** link (`/record/<ID>#plan`)
+  on `approval` rows jumping to `#plan` on the Record page
+  ([page](/modules/page.md)).
+* **Update**: replaced headless `agy`'s static `--print-timeout` wall-clock
+  cutoff and buffered `json` output with streamed NDJSON (`--output-format
+  stream-json --print-timeout 0s`), a sliding inactivity timeout
+  (`Runner.Timeout` / `budget.agent_timeout`, `20m` default) paired with hard
+  per-turn wall-clock ceilings (`Runner.MaxDuration` / `budget.max_duration`,
+  `2h` default on worker runs and `3 * timeout` on `triage.Agy`), live scrubbed
+  step breadcrumbs across worker runs (`logs/agent-<N>.steps.log`, `agent_log`
+  on `task.Round`) and `triage.Agy` passes (`<state>/plans/<id>-<stage>.steps.log`,
+  withholding any credential-bearing breadcrumb line as `[credential withheld]`
+  via [secretscan](/modules/secretscan.md)),
+  headless MCP denial hardening (`mcp(*)` in `permissions.deny` and prompt rules
+  forbidding MCP tools), one bounded in-round `--conversation` continuation
+  (embedded from `internal/run/prompts/continuation.md`) on transient mid-turn
+  stream exits, pre-turn and mid-turn `max_duration` stops that package any safe
+  patch as `needs_human`, and scrubbed agent step trails in `queue` reports,
+  `flow.Dirs.Left`, `agy-orchestrator show`, and the orchestrator page
+  ([agy](/modules/agy.md), [doctor](/modules/doctor.md),
+  [triage](/modules/planner.md), [task](/modules/task.md),
+  [repoconfig](/modules/repoconfig.md), [run package](/modules/run.md),
+  [run](/workflows/run.md), [flow](/modules/flow.md), [page](/modules/page.md),
+  [queue](/modules/queue.md), [Security](/standards/security.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [Running it](/tooling/operations.md)).
+* **Update**: queued closing pull request milestone comments (`notePRMerged` and
+  `notePRClosed`) on both GitHub Issue and Jira tickets when an active
+  (`published` or `waiting`) pull request transitions to `merged` or `closed`
+  (`"The agent's pull request <URL> merged."` and `"The agent's pull request
+  <URL> closed without merging."`, with URL-less fallbacks, reserving a terminal
+  slot in `Notes` beyond `maxPendingNotes` so a full pending queue never drops
+  the closing comment, leaving `dropped`, scheduled, and standalone `github-pr`
+  records silent, and draining pending `Notes` across later passes when a ticket
+  source fails transiently), and registered the new leads (stripping zero-width
+  spaces from defused keywords) in `agentTicketLeads` / `isAgentTicketLead`
+  ([orchestrate](/workflows/orchestrate.md)).
+* **Update**: added a light mode palette and top-bar sun/moon
+  theme toggle to the orchestrator page ([page](/modules/page.md)).
+  - `page.html` and `page.css` declare `<meta name="color-scheme" content="dark
+    light">`, keep the dark palette on `:root` and
+    `html[data-theme="dark"]`, and apply light surfaces, high-contrast
+    text, WCAG-compliant `--brand-ink` (including active manual Jira project
+    switches and their `.chip-remove` halves) and status tokens, and a subtle
+    sticky banner shadow on `html[data-theme="light"]` and under `@media
+    (prefers-color-scheme: light)` when `html:not([data-theme="dark"])`.
+  - `page.html`, `page.go`, `page.ts`, and `page.js` add `#i-sun` and `#i-moon`
+    sprite symbols and an accessible `<button type="button" class="quiet
+    theme-toggle">` (`aria-label="Light mode"`, `aria-pressed`) across all
+    top-bar views, reading and persisting `"dark"` or `"light"` under
+    `"agy-page-theme"` in `localStorage` with fallback to
+    `window.matchMedia("(prefers-color-scheme: light)")`.
+* **Correction**: under `Only this machine, and only its link`,
+  [page](/modules/page.md) still said `Content-Security-Policy` forbade scripts
+  and let in only the page's style by its hash; it lets in both the page's own
+  stylesheet and its own script by their SHA-256 hashes, matching the rest of
+  [page](/modules/page.md) and [Security](/standards/security.md).
+
+## 2026-11-11
+
+* **Update**: added sparse pull request milestone comments on tickets when a
+  pull request opens (skipping duplicate open notes on GitHub Issues where
+  `GitHub.Link` already posts one, and combining open + waiting into one note
+  when an unreviewed pull request opens straight into `waiting`), goes ready for
+  review, or pauses in `waiting` (`needs-human`), preserved undelivered ticket
+  notes in a bounded FIFO queue (`Notes` with `NoteAttempts`) delivered
+  independently of `HandOff` (`PostAttempts`) and recorded give-ups via `Remark`
+  without clobbering `rec.Reason`, kept validated `github.com` pull request URLs
+  (`IsPullURL`) intact in `publish.TicketNote` leads while scrubbing worker
+  reasons via `publish.Scrub` before truncation, and marked validated pull
+  request URLs outside fenced code blocks with ADF `"link"` marks in
+  `Jira.Comment` so links are clickable in Jira Cloud
+  ([orchestrate](/workflows/orchestrate.md), [tickets](/modules/tickets.md),
+  [store](/modules/store.md), [publish package](/modules/publish.md),
+  [flow](/modules/flow.md)).
+
+* **Update**: defaulted `NODE_USE_SYSTEM_CA=1` in `coderabbit.Runner` so the
+  CodeRabbit CLI's Bun/Node runtime trusts the system's root certificate store
+  (such as macOS's `System.keychain` behind enterprise TLS inspection) without
+  requiring an exported PEM bundle, passed TLS root certificate variables
+  (`NODE_USE_SYSTEM_CA`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, resolving relative CA
+  paths against the invoking working directory) through `proc.CleanEnv` and
+  `start`'s `launchd` job environment while keeping `OPENSSL_CONF` dropped,
+  hardened Setup's Jira project previews and saves with per-request preview IDs,
+  separate preview removal forms synced by `page.js`, atomic manual-project
+  removals, transactional token/cache/config rollback on save failures, and site
+  checks under the config lock, and enforced `E8` skill-boundary and symlink
+  checks across all bundle files, single-document `E1` YAML frontmatter parsing,
+  NUL-delimited Git path parsing, scrubbed process-group Git execution, and `E7`
+  reference-style link checks in `scripts/okf`
+  ([coderabbit](/modules/coderabbit.md), [proc](/modules/proc.md),
+  [launchd](/modules/launchd.md), [page](/modules/page.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [Running it](/tooling/operations.md),
+  [OKF conformance](/tooling/okf-conformance.md),
+  [Agent skills](/tooling/skills.md)).
+
+* **Update**: required owner approval for all planned work by default (removing
+  `approval.required` so `serve --shared-user` and `models`
+  both always require `/approve` unless matched by `approval.skip`), surfaced `Open
+  questions: none (0 open questions).` at the top of `PlanNote` and the record
+  page's Plan panel when `GrillPlan` finds zero open questions, and documented
+  running `make ci` and `go test` with `BypassSandbox: true` alongside a
+  non-blocking error check in `TestStoppingWebhooksGivesAnEventInFlightASecond`
+  ([orchestrate](/workflows/orchestrate.md),
+  [publish package](/modules/publish.md), [page](/modules/page.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [Running it](/tooling/operations.md), [CI](/tooling/ci-gates.md)).
+
+* **Update**: declared `"type": "string"` on all `"enum"` properties in
+  `triageJSONSchema`, `ReportSchema` and `ResolveSchema` passed to `agy
+  --json-schema` (required by Gemini's `functionDeclaration` schema validator)
+  and added schema tests enforcing that every node declares `"type"`
+  ([agy](/modules/agy.md), [triage](/modules/planner.md)).
+
+## 2026-11-10
+
+* **Creation**: added [Agent skills](/tooling/skills.md) documenting the
+  repository's reusable slash-command skills (`/grill-me`, `/verify`,
+  `/update-okf`, `/review-branch`, `/summarize`) and the machine-checked
+  one-way link boundary (`E8.SkillDependency`), and updated `examples/tasks/`
+  and concept examples to target `agy-sdlc` itself ([What this is](/orientation/what-this-is.md),
+  [task](/modules/task.md), [Machine setup](/tooling/machine-setup.md),
+  [Running it](/tooling/operations.md)).
+
+* **Update**: added root `Makefile` (`make ci`, `make docs-check`,
+  `make docs-check-diff`), GitHub Actions workflows (`.github/workflows/pr.yml`,
+  `.github/workflows/main.yml`, `.github/workflows/release.yml`) with SHA-pinned
+  actions, and the standalone `scripts/okf/` validator (`okf-validate` rules
+  `E1`–`E8` with `--diff-base` freshness checks, replacing the in-module
+  `internal/okfcheck` test package), and aligned the `okf/` bundle with the
+  shared Knowledge Catalog v0.2 schema (`bundle: agy-sdlc` on root `index.md`,
+  bundle-absolute `/...` links in all `index.md` files, canonical `type:
+  Package`, repo-relative `resource` paths, UTC `generated.at`, `verified`
+  metadata on `stable` concepts, and `sources` on standards concepts)
+  ([OKF format](/standards/okf-format.md),
+  [Go conventions](/standards/go-conventions.md),
+  [OKF conformance](/tooling/okf-conformance.md), [CI](/tooling/ci-gates.md),
+  [Architecture tests](/tooling/architecture-tests.md),
+  [Releases](/tooling/releases.md)).
+
+* **Update**: activity-based Jira project auto-discovery (`Jira.ListProjects`
+  via `POST /rest/api/3/search/jql` on the owner's assigned, reported and
+  created issues plus `GET /rest/api/3/project/recent`) and single-project
+  verification (`Jira.Project` via `GET /rest/api/3/project/<key>`), syncing and
+  caching discovered and manually added projects in `jira-projects.json` on
+  `serve` startup and when Jira credentials are tested or saved, allowing Jira
+  credentials to be saved before any projects are selected (`doctor` warns and
+  polling is a no-op while `jira.projects` is empty), and replacing the manual
+  project-key `<textarea>` on the Setup page with selectable project switches
+  (`KEY — Name`), an **Add project key** input for manual projects with a
+  **Remove** button on manual entries and automatic graduation to
+  auto-discovered once activity is found, while keeping
+  `jira set --project KEY` / `KEY=` / `-KEY` on the CLI
+  ([tickets](/modules/tickets.md), [page](/modules/page.md),
+  [Running it](/tooling/operations.md)).
+
+* **Update**: multi-repo Jira project list (`jira.projects` as `["PROJ",
+  "KW"]`), component- and label-first routing (`ChooseRepos`) followed by
+  model/agent reasoning over available repositories (`Router.Route`,
+  `prompts/route.md`), simultaneous multi-repo records (`<key>` and
+  `<key>-<repo>`), tasks and pull requests when a ticket spans multiple
+  repositories, automatic syncing of installed GitHub App repositories into
+  `orchestrator.json`, and editing repository `base_branch` and `model` on the
+  Setup page and full overrides via `repo set` on the CLI
+  ([tickets](/modules/tickets.md),
+  [triage](/modules/planner.md), [orchestrate](/workflows/orchestrate.md),
+  [CLI](/modules/cli.md), [page](/modules/page.md),
+  [repoconfig](/modules/repoconfig.md)).
+  - **Break:** `jira.projects` in `orchestrator.json` is now a JSON array of
+    Jira project keys rather than a map of project keys to repository names.
+
+## 2026-11-09
+
+* **Update**: repositories are discovered automatically from the GitHub App
+  installation and their root toolchain files (`package.json` and lockfiles,
+  `go.mod`, `gradlew`, `Package.swift`), with per-repo on/off switches (`off`
+  for GitHub issues, `coderabbit_off` for CodeRabbit CLI reviews,
+  `sandbox_checks` for Seatbelt) and optional overrides stored in
+  `orchestrator.json` and the resolved `repoconfig.Config` embedded on each
+  queued `task.Task` ([repoconfig](/modules/repoconfig.md),
+  [task](/modules/task.md), [app](/modules/app.md),
+  [worker](/modules/worker.md), [CLI](/modules/cli.md),
+  [page](/modules/page.md), [doctor](/modules/doctor.md),
+  [orchestrate](/workflows/orchestrate.md), [run](/workflows/run.md),
+  [publish](/workflows/publish.md), [resolve](/workflows/resolve.md),
+  [What this is](/orientation/what-this-is.md),
+  [Go conventions](/standards/go-conventions.md),
+  [Security](/standards/security.md),
+  [Machine setup](/tooling/machine-setup.md),
+  [Running it](/tooling/operations.md)).
+  - **Break:** standalone `~/.agy-sdlc/repos/*.json` files, `config/repos/`,
+    the `--config` flag on `agy-orchestrator` and `agy-worker`,
+    `agy-orchestrator repo add`, `agy-orchestrator edit repo NAME`, and the
+    Setup page's `/setup/repos` and `/setup/add` endpoints are removed.
+  - Repositories installed on the GitHub App default to GitHub issues off,
+    CodeRabbit CLI review on, and Seatbelt check sandboxing off until toggled
+    with `repo issues`, `repo coderabbit`, `repo set`, or the Setup page.
+
+## 2026-11-06
+
+* **Update**: agent prompt instructions and templates in `internal/triage` and
+  `internal/run` moved into embedded `.md` files (`//go:embed`) under
+  `internal/triage/prompts/` and `internal/run/prompts/`
+  ([triage](/modules/planner.md), [run](/workflows/run.md)).
+
+* **Update**: interactive ticket discussion loop on open questions and `/replan`
+  in `approval`, feeding the owner's replies into a fresh `triage.Agy.GrillPlan`
+  pass via `rec.Discussion` until open questions are resolved or `/approve` is
+  given ([orchestrate](/workflows/orchestrate.md), [triage](/modules/planner.md),
+  [store](/modules/store.md), [page](/modules/page.md)).
+  - While a record waits in `approval` with `rec.Questions`, any non-empty
+    comment from the owner after `AskedAt` (other than an exact `/approve`, an
+    agent note, or a malformed `/approve` / `/replan`) is appended with the
+    questions asked to `rec.Discussion`, increments `Replans` (capped at
+    `maxReplans`, 5), and moves the record back to `triaged` to re-run
+    `GrillPlan` with a fenced `<<<DISCUSSION-...>>>` block.
+  - An owner comment starting with `/replan` (with optional feedback) or an edit
+    to the ticket while open questions are pending also appends to
+    `rec.Discussion` and replans; `retry` clears `Questions` and `Discussion`,
+    and the record's page renders a **Ticket discussion** panel.
+
+* **Update**: `grill-me` gap detection before planning in `triage.Agy`
+  (`GrillPlan`), surfacing open questions with recommended default assumptions
+  alongside the draft plan, posting them to the Jira ticket or GitHub issue, and
+  holding execution in `approval` until answered or `/approve`d
+  ([triage](/modules/planner.md), [orchestrate](/workflows/orchestrate.md),
+  [store](/modules/store.md), [publish package](/modules/publish.md),
+  [page](/modules/page.md)).
+  - `triage.Agy` implements `orchestrator.Griller` (`GrillPlan`), asking
+    headless `agy` in the read-only checkout to check the ticket against the
+    codebase and instruction files for genuine requirement gaps before writing
+    the plan (`{"plan": "...", "questions": [...]}`). When everything can be
+    inferred from the repository, `questions` is `[]`; otherwise each question
+    includes a recommended default assumption (`(Recommended: ...)`), and the
+    draft plan is written assuming those defaults.
+  - When `rec.Questions` is non-empty, `planned` always transitions to
+    `approval` (even when `NeedsApproval` is off), posts the numbered open
+    questions and draft plan as defused code blocks on the ticket via
+    `publish.QuestionsPlanNote`, notifies the owner, and shows an **Open
+    questions** panel on the record's page.
+
+* **Update**: headless `agy` triage and planning in a fresh, read-only checkout
+  of the target repo (`triage.Agy`), and a separate `agent_model.plan` model
+  setting alongside `agent_model.default` and `agent_model.rules`
+  ([triage](/modules/planner.md), [orchestrate](/workflows/orchestrate.md),
+  [page](/modules/page.md), [Running it](/tooling/operations.md)).
+  - With `serve --shared-user` (and no `models` ADK override), `triage.Agy`
+    runs both `Triage` and `Plan`: it acquires the `agent` lock, updates the
+    cached bare repo copy from the remote via `gitx.Copies`, clones the target
+    repo's `base_branch` into a temporary checkout under `--work` with its git
+    directory separated under `--state/plans/`, includes the repo's present
+    `instruction_files` and the fenced ticket in the prompt, and runs a fresh
+    headless `agy` session (`conversationID = ""`) with `--json-schema` before
+    verifying that `HEAD` and the working tree (`repo.Changed`) were untouched.
+  - `AgentModel.ChoosePlan` picks the model for triage and planning (`rec.Model`
+    -> `agent_model.plan` -> `repo.Model` -> `agent_model.default` ->
+    `gemini-4-argon-high`), configurable with `agy-orchestrator model set
+    --plan M`, shown by `model list`, and editable in the Setup page's **Agent
+    models** panel.
+
+## 2026-11-05
+
+* **Update**: the page uses dark mode in a high-contrast palette with an inline
+  SVG brand mark, spacing above the first scheduled prompt
+  item, accessible contrast and screen-reader announcements across links,
+  buttons, dropdown disclosures and switches, and a SHA-256-hashed script
+  (`page.ts` / `page.js`) that preserves exact scroll position and open
+  disclosures across form submissions ([page](/modules/page.md),
+  [Security](/standards/security.md)).
+
+* **Update**: scheduled prompts (`schedule + repo + title + prompt + pr yes/no`)
+  in `orchestrator.json`, managed from the page's **Scheduled prompts** panel
+  and with `agy-orchestrator schedule list|set|on|off|run|remove`
+  ([orchestrate](/workflows/orchestrate.md), [publish](/workflows/publish.md),
+  [page](/modules/page.md), [flow](/modules/flow.md),
+  [store](/modules/store.md), [task](/modules/task.md),
+  [Running it](/tooling/operations.md),
+  [Machine setup](/tooling/machine-setup.md)).
+  - A schedule runs `once`, `daily` at `at` (`HH:MM`, `09:00` by default) or
+    `weekly` on `day` (`mon`–`sun`) at `at`, in local time. Two wake-aware
+    guards prevent runs from stacking across 2-minute passes or after the Mac
+    wakes from sleep: at most one non-final record per schedule may exist at a
+    time, and each window computes a deterministic slot ID (`SCHED-<id>-YYYYMMDD`
+    for `daily` and `weekly`, `SCHED-<id>-1` for `once`) that never loops over
+    missed past windows and skips if that record already exists in `Table`. A
+    `once` schedule sets `off: true` once queued; **Run now** / `schedule run ID`
+    queues the next `SCHED-<id>-<N>` when none is active.
+  - Because the prompt is the owner's in `orchestrator.json`, scheduled records
+    skip triage, planning and `/approve` and go straight to `queued`. If the
+    worker reports `needs_human` with no changes in the working tree on a new
+    scheduled run, the record moves to `waiting` and notifies the owner so a
+    completed migration does not retry 3 times, and the schedule starts no new
+    run until the owner retries the record.
+  - With `pr: true`, the run opens a pull request on `agy/SCHED-<id>-<slot>` and
+    goes through the normal review loop. With `pr: false` (`NoPR: true`), the
+    run pushes the verified commit directly to `agy/sched-<id>` (seeding it from
+    `base_branch` on Run #1 and using `agy/sched-<id>` as `base_ref` on Run #2+
+    so each slice builds on the previous commit), skips opening a pull request,
+    and moves the record to `merged`.
+
+* **Update**: the owner can adopt an existing open pull request on GitHub or
+  drop a record's pull request and reconnect it later, from the page and with
+  `agy-orchestrator adopt OWNER/REPO#N|URL|ID` and `drop ID`
+  ([orchestrate](/workflows/orchestrate.md), [resolve](/workflows/resolve.md),
+  [store](/modules/store.md), [flow](/modules/flow.md),
+  [resolve package](/modules/resolve.md), [publish package](/modules/publish.md),
+  [page](/modules/page.md), [Running it](/tooling/operations.md)).
+  - `adopt` matches `<owner>/<repo>` against configured repo configs, checks
+    the pull request on GitHub (open, not from a fork, opened by the owner or
+    reconnecting a dropped pull request the agent opened, not carrying the cap
+    label, and on a safe branch that is not `main`, `master`, the pull
+    request's base branch or the repo config's `base_branch`), records
+    `Adopted` and `Branch` in `prs/<repo>-<N>.json`, ensures the
+    `agent-authored` label is on the pull request, posts `TakeoverNote`, and
+    creates or reconnects a `published` record.
+  - `drop` cancels any queued or running task for the record, clears any
+    pending note or handoff, moves the record to `dropped`, and posts
+    `DisconnectNote` best-effort. Passes skip `dropped` records, intake never
+    takes their tickets again, and pruning leaves their files in place so they
+    can be re-adopted from the page's **Adopt** button, the form, or the CLI.
+
+## 2026-11-04
+
+* **Update**: added repo-root `.coderabbit.yaml` overrides (`inheritance: true`,
+  `knowledge_base.code_guidelines` for `AGENTS.md` and `okf/`, the
+  `OKF Knowledge Bundle and Contract Sync` pre-merge check, and path-specific
+  review instructions) and documented the iterative CodeRabbit CLI review loop
+  with the >3-iterations per-issue circuit breaker in `AGENTS.md` and
+  [Code review](/tooling/code-review.md).
+
 ## 2026-10-17
+
+* **Update**: Microsoft Teams channel notifications via a Workflows webhook
+  URL, configured on the setup page or with `agy-orchestrator teams`
+  ([notify](/modules/notify.md), [Running it](/tooling/operations.md)).
+  Picking up a ticket posts one Adaptive Card thread with the ticket key, and
+  each meaningful status change replies to that thread without blocking work
+  when the webhook fails.
 
 * **Update**: every concept's `generated.by` is `human:jkjamies`, the
   owner's ask, in place of `claude-code/claude-opus-5-5`, and
@@ -200,7 +1150,7 @@
     `_` and `-`, starting with a letter or a digit, so agy can't read one
     as a flag ([task](/modules/task.md)).
   - Triage's kinds and risks move to the store, which the rules match on
-    without linking the model libraries ([triage](/modules/triage.md)).
+    without linking the model libraries ([triage](/modules/planner.md)).
 * **Update**: three follow-ups to unreviewed changes, which the owner found
   ([publish](/workflows/publish.md), [orchestrate](/workflows/orchestrate.md)).
   - An unreviewed change's new pull request is linked on its ticket at
@@ -401,7 +1351,7 @@
     with them.
 
   **Break:** `init` takes no `--repo`, and its refusal names `repo add` and
-  `repo issues`. *Why:* on the owner's company Mac, whose tickets are in
+  `repo issues`. *Why:* on a managed Mac, whose tickets are in
   Jira, setup needed hand-written JSON: `init --repo` wanted a repo config
   first, `start` an orchestrator config that `init` wrote only with one,
   the starter left out instruction files and protected paths, and nothing
@@ -424,7 +1374,7 @@
   the `Origin` a browser sends under the page's own policy. Checked in
   headless Chrome 155: `Origin: null` and a refusal before; the page's own
   origin and the action done after, with no `Referer` to another origin.
-  *Why:* the owner's test notification and Jira Test on their work Mac both
+  *Why:* the test notification and Jira Test on a managed Mac both
   led to that refusal. The entry below took the first for a notification
   that didn't go.
 * **Update**: a GitHub login can be a managed user's, which ends in an
@@ -435,12 +1385,12 @@
   [Running it](/tooling/operations.md)), and `init`'s refusal says what a
   login is. **Break:** an App config whose `owner` isn't a login no longer
   loads; it loaded before, and then never matched the login. *Why:* `init`
-  refused the owner's `--owner` on their work Mac. Its check left out every
+  refused an enterprise managed user's `--owner` login. Its check left out every
   managed user's login, and its refusal didn't say what to give instead.
 * **Update**: [page](/modules/page.md): a setup action that fails shows
   setup again with the reason in a banner, rather than a page of its own,
   and a test notification that doesn't go says what to allow in System
-  Settings. *Why:* the owner's test notification on his work Mac led to a
+  Settings. *Why:* a test notification on a managed Mac led to a
   page of text and seemed to do nothing.
 * **Update**: [page](/modules/page.md): a kept Jira token shows as saved,
   with **Replace the token** opening a box for a new one, rather than an
@@ -453,7 +1403,7 @@
   install, from a release or a checkout, fixing what `doctor` names before
   `start`, a Jira project's shape among them, and how to uninstall, step by
   step in order, saying which step loses state. *Why:* the owner runs a
-  source build on a company Mac, and asked for ways to update and undo it.
+  source build on a managed Mac, and asked for ways to update and undo it.
 * **Update**: a Jira project in the orchestrator config is always an object,
   `"KW": {"repos": ["kodalitywasm"]}` for one repo
   ([tickets](/modules/tickets.md), [Machine setup](/tooling/machine-setup.md),
@@ -534,8 +1484,8 @@
     retry.
   - A move to another repo while a plan waits for approval plans again.
   - The page's Jira form takes `KEY=repo,repo` and `KEY/Component=repo`.
-  *Why:* the owner's company has Jira projects across Android, iOS and
-  backend repos, which one repo per project couldn't take.
+  *Why:* a single Jira project can span multiple repositories, which one repo
+  per project couldn't take.
 * **Update**: [page](/modules/page.md): the page's new look, from the
   mockup the owner approved: one column under a bar with the passes'
   heartbeat, the views and Pause; a count of what needs the owner, works,
@@ -699,7 +1649,7 @@
     `serve` isn't running.
   - `start` runs `serve` with the page under launchd and opens it; `stop`
     stops it; `page` opens it again.
-  - *Why:* the owner asked for easy setup on an enterprise Mac, with status
+  - *Why:* the owner asked for easy setup on a managed Mac, with status
     and actions on a local page rather than commands that need `serve`
     stopped.
 * **Update**: [queue](/modules/queue.md), for `Pause`, `Resume` and
@@ -1157,7 +2107,7 @@
   repository and pushed it to GitHub. A test reproduces it.
 * **Update**: [orchestrate](/workflows/orchestrate.md), [Security](/standards/security.md),
   [tickets](/modules/tickets.md), [models](/modules/models.md),
-  [triage](/modules/triage.md), [store](/modules/store.md),
+  [triage](/modules/planner.md), [store](/modules/store.md),
   [Architecture tests](/tooling/architecture-tests.md) and
   [Machine setup](/tooling/machine-setup.md), after an independent review of
   triage, planning and approval.
@@ -1187,14 +2137,14 @@
     nothing tested that the worker links only the standard library.
   - [models](/modules/models.md) said an answer stops at 1 MB, but error
     bodies had no limit.
-  - [triage](/modules/triage.md) gave plans at most 300 words, which is only
+  - [triage](/modules/planner.md) gave plans at most 300 words, which is only
     asked of the model.
   - [tickets](/modules/tickets.md) said the GitHub owner is the assignee, but
     it is the App config's `owner` login.
   - [What this is](/orientation/what-this-is.md) said triage and planning
     were only designed, [Go conventions](/standards/go-conventions.md) named
     one binary, and [run](/workflows/run.md) never mentioned the plan.
-* **Creation**: [models](/modules/models.md), [triage](/modules/triage.md)
+* **Creation**: [models](/modules/models.md), [triage](/modules/planner.md)
   and [Architecture tests](/tooling/architecture-tests.md).
   - Triage and planning run as ADK Go v2 agents, on Ollama locally through
     a standard-library adapter, or on Gemini through genai.

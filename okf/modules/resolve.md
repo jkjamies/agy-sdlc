@@ -1,20 +1,24 @@
 ---
-type: Platform-Package
+type: Package
 title: resolve package
 description: Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
 tags: [resolver, graphql, decision, cap]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/resolve
+resource: internal/publisher/resolve
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-15T02:13:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-05T17:45:00Z }
+verified:
+  - { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
+  - { by: agent:antigravity, at: 2026-11-16T20:50:00Z }
 ---
 
 # resolve package
 
-`internal/resolve` is the decision behind the [resolve](/workflows/resolve.md)
+`internal/publisher/resolve` is the decision behind the [resolve](/workflows/resolve.md)
 command. It keeps no state of its own: what it needs is on the pull request,
-except when the publisher first saw its head, which comes in the `Policy`.
+except when the publisher first saw its head, conflict settle timestamps, and
+base-sync watermarks, which come in the `Policy`.
 
 ## Fetch
 
@@ -22,24 +26,40 @@ except when the publisher first saw its head, which comes in the `Policy`.
 
 | What | How much | Why |
 |---|---|---|
-| state, author, branches, head commit, fork flag, title, body, URL | — | the gates, and the resolve task |
-| `mergeable` and `mergeStateStatus` | — | a conflict with the base, and a branch behind it where the repository requires it to be current |
+| state, author, branches, head and live base commits (`headRefOid`, `baseRef.target.oid`), `reviewDecision`, fork flag, title, body, URL | — | the gates, base-sync triggers, and the resolve task (*Why `baseRef.target.oid`:* `PullRequest.baseRefOid` stays frozen on conflicting pull requests and lags `refs/heads/<base>`, whereas `baseRef.target.oid` reads the live tip of the target branch and leaves `BaseSHA` empty if the target branch was deleted) |
+| `mergeable` and `mergeStateStatus` | — | a conflict with the base, or a branch GitHub marks behind |
 | labels | first 50 | whether the cap label is on |
 | label events | last 50 | when the cap label was last added |
 | reviews | last 100 | the owner's latest review |
 | commits, with author dates | last 100 | the rounds |
-| comments on the pull request | last 50 | earlier handoffs |
-| review threads | first 100, with `totalCount` | the work. More than 100 marks the pull request truncated |
-| comments per thread | the first, and the last 30 | who started it, and who has the last word |
+| comments on the pull request | `first: 100` paginated up to 20 pages (2,000 comments) with 64-bit `fullDatabaseId`, `totalCount`, and `lastEditedAt` | earlier handoffs, `/sync` requests, and top-level owner conversation comments. More than 2,000 fetches the trailing `last: 100` window (`CommentsTailFromID`) and marks `CommentsTruncated` |
+| review threads | first 100, with `totalCount` | the work. More than 100 marks the pull request truncated (`ThreadsTruncated`) |
+| comments per thread | the first, and the last 30 (with `lastEditedAt`) | who started it, and who has the last word |
 
 `FetchChecks(ctx, api, owner, repo, number, head)` reads the head's checks
 in a query of its own: the first 100 of its `statusCheckRollup`, of the
 very commit `Fetch` read the pull request at, by its SHA, so the two agree
 though the branch moves between them. It reads each check run's name,
-state, title, summary, link and App, and each commit status's context,
-state, description, link and creator. Each becomes a `Check` that is
-running, failed or done. A check run's summary is its title and summary,
-then its first 10 annotations, each as `<level> <path>:<line>: <message>`:
+state, title, summary, standard detail `text`, link and App, and each commit status's context,
+state, description, link and creator. When `api` also implements the optional
+`JobLogs` interface (`JobLogTail`, satisfied by [githubapp](/modules/githubapp.md)),
+`FetchChecks` hydrates up to `maxChecksARound` (10) failed check runs within
+a shared 30-second hydration budget (`maxJobLogHydrate`) whose `Text` is empty
+or only a generic exit-code line and whose `detailsUrl` matches a GitHub
+Actions job in the same `owner/repo`
+(`^https://github\.com/([^/]+)/([^/]+)/actions/runs/[0-9]+/job/([0-9]+)(?:\?[^#]*)?$`;
+legacy `/actions/runs/<id>` URLs lack a job ID and remain unsupported),
+scrubbing any credentials with [secretscan](/modules/secretscan.md) before
+storing the bounded 64 KiB log tail in `Check.Text` and falling back cleanly
+to the GraphQL `Summary` (preserving all already-read GraphQL checks) on
+`403`/`404`, shared hydration budget exhaustion, per-request HTTP timeouts
+while the parent context remains active, or other non-parent-context errors so
+missing `Actions: Read-only` permission or slow log fetches never block round
+planning. Each becomes a
+`Check` that is running, failed or done. A check run's `Summary` is its title
+and summary, then its first 10 annotations, each as
+`<level> <path>:<line>: <message>`, while `Text` carries trimmed standard
+`CheckRun.text` or the hydrated Actions job log tail when available:
 
 | GitHub says | `Check.State` |
 |---|---|
@@ -57,24 +77,50 @@ it again.
 
 `Decide(pr, policy)` returns a `Decision`:
 
-- `Act`, with `Round` (counted since the owner's last review) and `Seq`
-  (counted over the pull request's life);
+- `Act`, with `Round` (counted since the owner's last review or unedited
+  top-level conversation comment), `Seq`
+  (monotonic over the pull request's life across persisted `Policy.RoundSeq`
+  and `Agy-Round:` / `Agy-Sync:` commit trailers), any pending `Threads`,
+  `Checks`, and `Comments` (unedited top-level owner conversation comments),
+  and optional `BaseSHA`,
+  `SyncCommentID` and `ApprovedAt` when the round merges and harmonizes
+  `BaseRef`;
 - or `Cap`, to hand off;
-- or neither, with a reason.
+- or neither, with a reason;
+- plus `OwnerActivityAt`, the newest non-agent owner review, pull-request
+  comment or thread comment timestamp on `pr`, so the
+  [orchestrator](/workflows/orchestrate.md) resets active ticket spend counters
+  whenever the owner engages on an open pull request.
 
 The order:
 
 1. **Gates.** The pull request must be open, the agent's, not from a fork,
-   and on a `BranchPrefix` branch. The agent's (`agentPR`) is one the
-   owner's account, a `User`, opened, with `AgentMarker` in its
-   description.
-2. **Waiting.** If the cap label is on and the owner hasn't reviewed since it
-   was added, stop.
-3. **Truncation.** If there are more threads than were read, hand off.
-   **Conflict.** If `Mergeable` is `CONFLICTING`, hand off: the agent
-   never merges or rewrites a branch, and no fix round settles it.
-4. **Threads.** Keep those that are unresolved, count, and still have
-   something pending. A thread counts when one of `Reviewers` started it,
+   and on an allowed branch. The agent's (`agentPR`) is one the owner's
+   account, a `User`, opened, with `AgentMarker` in its description, or one
+   `Policy.Adopted` marks as adopted by the owner. An allowed branch
+   (`allowedBranch`) starts with `BranchPrefix` or, when `Policy.Adopted` is
+   set, matches `Policy.AllowedBranch`, and is never `main`, `master` or the
+   pull request's base branch. `HasLabel(labels, label)` checks whether a
+   pull request carries a label, without regard to case.
+2. **Waiting.** If the cap label is on and the owner hasn't reviewed or posted
+   a still-qualifying unedited non-agent top-level conversation comment
+   (`liveOwnerReview`, without trusting cached `Policy.OwnerReviewAt`, which is
+   persisted only when a round or action proceeds and used for round-count
+   resets via `lastOwnerReview`) since it was added, stop.
+3. **Truncation.** If there are more threads (`ThreadsTruncated`) than were
+   read, or `CommentsTruncated` is set without `Policy.OwnerCommentID` covering
+   `CommentsTailFromID`, hand off.
+4. **Threads, failing checks, and top-level owner comments.** Keep unresolved
+   threads that count and still have something pending, up to 10 failing checks
+   of `PR.Checks` not yet answered on the head, and any pending unedited
+   top-level owner conversation comments (`pendingOwnerComments`, up to 10 per
+   round: authored by the owner as a `User` without `AgentMarker`, non-empty,
+   not a `/sync` command or single-line `@coderabbitai` command,
+   `!Edited && updatedAt == createdAt`, with a positive
+   `DatabaseID > Policy.OwnerCommentID`, not listed in
+   `Policy.AnsweredCommentIDs`, and no unedited agent reply (`!Edited &&
+   updatedAt == createdAt`) carrying `Policy.CommentMarker(DatabaseID)` on its
+   own header line before `AgentMarker`). A thread counts when one of `Reviewers` started it,
    or when `endorsement` says how it was backed, which it records in
    `Thread.Endorsed`:
    - the owner reacted to its first comment with 👍 (`THUMBS_UP`) or ❤️
@@ -90,17 +136,59 @@ The order:
      alone.
    - Logins match the way GitHub reports them: REST says `name[bot]` where
      GraphQL says `name`.
-5. **Nothing to do** if no thread is left, nor any failing check, but for
-   a ready pull request whose `MergeState` is `BEHIND` where
-   `RequiresCurrent` says its base requires branches to be current, which
-   `BEHIND` alone doesn't: then `Decision.Update`, once for its head,
-   unless `UpdateAsked` says the publisher already asked. One still behind
-   `UpdateWait` after that is handed off.
-6. **The cap.** Count commits with an `Agy-Round:` trailer authored after the
-   owner's last review. At `MaxRounds`, hand off, unless the agent already
-   posted a handoff (found by `HandoffMarker`) after both that review and the
-   last round.
-7. **Act.** Otherwise act, with `Unlabel` set when the owner's review lifted
+5. **Conflict settle window (`Mergeable == "CONFLICTING"`).** If `BaseSHA` is
+   missing or equals `HeadSHA`, wait for GitHub's base ref state; if `BaseSHA`
+   already matches `Policy.SyncedBase` (from `synced_head` or because
+   `publish.Behind` confirmed `HeadSHA` already contains `BaseSHA`), wait for
+   GitHub's mergeability state to catch up; if bundled pending `Threads`,
+   `Checks`, or `Comments` reach `MaxRounds`, hand off. Otherwise wait until `ConflictCooldown` (10 minutes by default) has
+   passed since `ConflictBaseSeen` or `ConflictCap` (30 minutes by default) has
+   passed since `ConflictFirstSeen` (unless `Policy.ForceSync` or an unedited
+   owner `/sync` comment bypasses the wait), then plan a round with
+   `Decision.BaseSHA = pr.BaseSHA`, bundling any pending `Threads`, `Checks`,
+   and `Comments` into the same task.
+6. **Behind-base lifecycle gates (`pr.Behind || pr.MergeState == "BEHIND"`).**
+   When not conflicting, `BaseSHA` (`!= HeadSHA` and `!= Policy.SyncedBase`)
+   starts or joins a round only at discrete gates:
+   - **Gate B (piggybacked on active fix rounds):** when pending `Threads`,
+     `Checks`, or `Comments` already start a round, `Decision.BaseSHA = pr.BaseSHA` merges and
+     harmonizes `BaseRef` in that same round when `Mergeable != "UNKNOWN"`.
+   - **Explicit owner sync:** when `Policy.ForceSync` is set (`--sync`) or the
+     owner posted a new, unedited `/sync` comment (`!c.CreatedAt.IsZero() &&
+     c.UpdatedAt.Equal(c.CreatedAt)`) on the pull request after
+     `Policy.SyncCommentID` (`Decision.SyncCommentID`, trusting `SyncCommentID`
+     whenever `Policy.SyncRecorded`, `SyncCommentID > 0` or `SyncedBase != ""`
+     holds recorded sync state and falling back to the latest `Agy-Sync:` commit
+     timestamp only when no sync state is recorded, so `/sync` requests posted
+     between sync planning and commit creation or during a fix round remain
+     eligible), `Decision.BaseSHA = pr.BaseSHA` starts a sync round when the pull
+     request is behind `BaseRef` with a known mergeable `BaseSHA`.
+   - **Gate A (before Draft → Ready promotion):** when a draft has finished its
+     review and check waits and would set `Decision.Promote`, if behind base and
+     `!Policy.DraftSynced`, it waits if `pr.BaseSHA` is missing or `pr.Mergeable`
+     is `UNKNOWN`, and otherwise plans a base-sync round (`Decision.BaseSHA =
+     pr.BaseSHA`, `Decision.DraftSync = true`, `Decision.Unlabel` when an owner
+     review lifted the cap label, and `Decision.PriorReviewed = true` when
+     CodeRabbit completed a review of the prior head) first instead of promoting
+     stale code.
+   - **Gate C (`APPROVED`):** on a non-draft pull request with nothing else to
+     fix, once the pull request is approved (`pr.ReviewDecision == "APPROVED"`
+     or a latest non-dismissed human `APPROVED` review with no active
+     `CHANGES_REQUESTED` or `REVIEW_REQUIRED`) and behind base (when
+     `Policy.ApprovedSyncAt` has not already synced after that approval, or
+     `Policy.RequiresCurrent` needs the branch current once running checks
+     finish), it plans one final base-sync round (`Decision.BaseSHA =
+     pr.BaseSHA`, `Decision.ApprovedAt`). While waiting for human review without
+     approval, behind-base pull requests stay quiet.
+7. **The cap.** Count commits with an `Agy-Round:` trailer authored after the
+   owner's last review (`SyncTrailer`, `Agy-Sync:`, advances `Seq` over the pull
+   request's life without counting toward `MaxRounds`). When pending `Threads`,
+   `Checks`, or `Comments` triggered the round and `Agy-Round:` commits reach `MaxRounds`,
+   hand off, unless the agent already posted a handoff (found by
+   `HandoffMarker`) after both that review and the last round; pure upstream
+   base syncs (`len(Threads) == 0 && len(Checks) == 0 && len(Comments) == 0 && BaseSHA != ""`) are
+   not capped by `MaxRounds`.
+8. **Act.** Otherwise act, with `Unlabel` set when the owner's review lifted
    the cap label.
 
 The tests pin each rule, including two cases an independent review found: a bot's
@@ -138,10 +226,14 @@ again.
   carries it too, is the agent's, so it neither restarts the round count
   nor lifts the label. The fetch reads up to 20 comments of each review,
   and one with more is the owner's.
-- **Asking:** with `AskReview`, a draft whose head CodeRabbit hasn't
-  reviewed gets `Decision.Ask` until the agent's request tagged `AskMarker` is
-  on the pull request, or the publisher recorded making it (`AskedAt`). The
-  wait then counts from the later of `HeadSeen` and that request. The
+- **Asking:** with `AskReview` (and `!Policy.CleanMerge`), a draft whose head
+  CodeRabbit hasn't reviewed gets `Decision.Ask` until the agent's request
+  tagged `AskMarker` is on the pull request, or the publisher recorded making
+  it (`AskedAt`). The wait then counts from the later of `HeadSeen` and that
+  request. When `Policy.CleanMerge` is true—meaning the current draft head came
+  from a clean 3-way base sync with zero conflict resolutions and zero
+  harmonization edits beyond a prior head CodeRabbit already covered—the draft
+  skips `@coderabbitai review` and promotes once its checks settle. The
   publisher leaves `AskReview` off for a repo whose config turns CodeRabbit
   off.
 - **Held:** with `Held`, the pull request holds a change no CodeRabbit

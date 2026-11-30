@@ -6,13 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
-	"github.com/jkjamies/agy-sdlc/internal/page"
-	"github.com/jkjamies/agy-sdlc/internal/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 )
 
-const jiraUsage = "usage: agy-orchestrator jira set|test [--site URL] [--email EMAIL] [--project KEY=REPO[,REPO]]... [--project KEY/COMPONENT=REPO]... [--cloud-id ID] | jira on|off"
+const jiraUsage = "usage: agy-orchestrator jira set|test [--site URL] [--email EMAIL] [--project KEY]... [--cloud-id ID] | jira on|off"
 
 // stdin is where a token is read from: the terminal, or a pipe.
 var stdin = os.Stdin
@@ -49,7 +49,7 @@ func jiraCmd(args []string) (int, error) {
 	email := fs.String("email", "", "the email your Atlassian account signs in with")
 	cloudID := fs.String("cloud-id", "", "the site's cloud ID, for an API token with scopes")
 	var projects wordList
-	fs.Var(&projects, "project", "a project whose tickets are taken: KEY=REPO, KEY=REPO,REPO for several, KEY/COMPONENT=REPO for a component's, or KEY= to stop taking it; once per line. A project named takes the place of the one saved; the rest are kept")
+	fs.Var(&projects, "project", "a Jira project key whose tickets are taken, such as PROJ or KW, or KEY= or -KEY to stop taking it; once per project")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 1, err
 	}
@@ -89,25 +89,38 @@ func jiraCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// mergeProjects is the saved projects as the page's Projects field writes
-// them, with each project lines names in place of the saved one: lines
-// name a project by its key, and KEY= alone takes it out.
-func mergeProjects(saved map[string]tickets.Project, lines []string) string {
-	named := map[string]bool{}
-	var given []string
+// mergeProjects combines saved project keys with the --project flags given:
+// KEY adds or keeps a project, and KEY= or -KEY removes it.
+func mergeProjects(saved, lines []string) string {
+	removed := map[string]bool{}
+	var added []string
 	for _, line := range lines {
-		left, right, _ := strings.Cut(line, "=")
-		key, _, component := strings.Cut(strings.TrimSpace(left), "/")
-		named[strings.ToUpper(strings.TrimSpace(key))] = true
-		if component || strings.TrimSpace(right) != "" {
-			given = append(given, line)
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasSuffix(line, "=") {
+			key := strings.ToUpper(strings.TrimSpace(strings.TrimSuffix(line, "=")))
+			removed[key] = true
+			continue
+		}
+		if strings.HasPrefix(line, "-") {
+			key := strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(line, "-")))
+			removed[key] = true
+			continue
+		}
+		added = append(added, line)
+	}
+	var out []string
+	for _, k := range saved {
+		if !removed[strings.ToUpper(strings.TrimSpace(k))] {
+			out = append(out, k)
 		}
 	}
-	kept := map[string]tickets.Project{}
-	for key, p := range saved {
-		if !named[strings.ToUpper(key)] {
-			kept[key] = p
+	for _, a := range added {
+		if !slices.ContainsFunc(out, func(k string) bool { return strings.EqualFold(k, a) }) {
+			out = append(out, a)
 		}
 	}
-	return strings.TrimSpace(projectLines(kept) + "\n" + strings.Join(given, "\n"))
+	return strings.Join(out, "\n")
 }

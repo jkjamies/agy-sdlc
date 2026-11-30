@@ -1,27 +1,40 @@
 ---
-type: Platform-Package
+type: Package
 title: coderabbit
 description: Running the CodeRabbit CLI in agent mode and reading its NDJSON stream, covering when a review counts as complete and which findings block.
 tags: [coderabbit, review, ndjson]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/coderabbit
+resource: internal/platform/coderabbit
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T01:46:00Z }
+verified: { by: human:jkjamies, at: 2026-11-11T17:58:00Z }
 ---
 
 # coderabbit
 
-`internal/coderabbit` runs one review of the working tree against the base
-commit, including untracked files:
+`internal/platform/coderabbit` runs a pull-request-policy review of the working tree
+against the base commit, including untracked files. `Runner.ReviewWith` accepts
+`ReviewOpts` (`BaseSHA`, `Fresh`, `Env`, `Stream`, `OnEvent`): Checkout Review
+#1 (`Runner.Review` and callers with `Fresh: true`) passes `--fresh` to discard
+any stale local checkpoint, while in-checkout follow-up passes (`Fresh: false`)
+omit `--fresh` to reuse CodeRabbit's local checkpoint:
 
 ```sh
-coderabbit review --agent --base-commit <sha> --include-untracked
+coderabbit review --deep [--fresh] --agent --base-commit <sha> --include-untracked
 ```
 
-The worker passes it the checkout's trusted git directory through the
-environment, and `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` so the CLI can't
-update mid-run. The timeout is 40 minutes.
+(`--deep` precedes `--fresh` when set, or `--agent` directly otherwise, so
+`--deep [focus]` never consumes a positional argument.)
+
+`Runner` defaults `NODE_USE_SYSTEM_CA=1` before the scrubbed environment and
+caller overrides so the CLI's Bun/Node runtime trusts the system's root
+certificate store (such as macOS's `System.keychain` behind an enterprise TLS
+proxy) without requiring an exported PEM bundle, while still letting an
+explicit `NODE_USE_SYSTEM_CA` setting override it. The worker passes it the
+checkout's trusted git directory through the environment, and
+`CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` so the CLI can't update mid-run. The
+timeout is 40 minutes.
 
 The environment is otherwise scrubbed to a short allowlist. The CLI runs in
 the checkout, in its own group, which is killed once it exits, leftovers and
@@ -40,8 +53,11 @@ is the answer; one that doesn't, or a CLI that can't start, is an error.
 
 ## The stream
 
-Agent mode prints one JSON event per line. `review_context` and `heartbeat`
-are ignored. A `finding` carries `severity`, `fileName`, `startLine`,
+Agent mode prints one JSON event per line, which `Runner.ReviewWith` reads live
+as lines arrive, copying each line to `ReviewOpts.Stream` (when set, flushing
+per line) and emitting parsed `Event` values (`finding`, `complete`, `error`) to
+`ReviewOpts.OnEvent` rather than buffering until exit. `review_context` and
+`heartbeat` are ignored. A `finding` carries `severity`, `fileName`, `startLine`,
 `endLine`, `title`, `comment` and `codegenInstructions`. `complete` carries
 `status`, `outcome`, `findings` and, in some versions, `unreviewedFileCount`.
 `error` carries `errorType` and `metadata`. A rate limit, for example, comes
@@ -72,10 +88,18 @@ to wait and try again.
 An incomplete review isn't fed back to the agent as something to fix: it says
 nothing about the change.
 
-## Which findings block
+## Which findings block, piggyback or match across rounds
 
-`Blocking` returns findings whose severity the repo config lists, compared
-case-insensitively after trimming. Findings with a severity CodeRabbit
-doesn't document block too, so a renamed level can't slip through. The
-documented severities are `critical`, `major`, `minor`, `trivial`, `info` and
-`none`.
+`Finding.NormalizedSeverity()`, `Finding.IsCritical()`,
+`Finding.IsUnknownSeverity()`, `Finding.IsBlocking(blocks)` and
+`Finding.IsMinor()` classify each finding case-insensitively after trimming;
+`NormalizedPath(raw)` normalizes repository-relative slash paths and rejects
+empty, `.`, rooted or `..`-escaping paths. `Result.Blocking(blocks)` returns
+findings whose severity `blocks` matches, plus any severity CodeRabbit doesn't
+document (`critical`, `major`, `minor`, `trivial`, `info` and `none`), so a
+renamed level can't slip through; `Result.Minor()` returns findings whose
+normalized severity is `minor`. `Finding.Fingerprint()` combines the normalized
+slash path, 25-line band (`(startLine-1)/25 + 1`, or `0`), and normalized title
+(falling back to the comment or codegen instructions) as
+`<file>#<band>#<summary>` so [run](/modules/run.md) can track open, declined
+(`invalid`), `needs_person` and recurring findings across review iterations.

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -92,179 +91,40 @@ func TestServeNeedsAPauseOnAnEmptyQueue(t *testing.T) {
 	}
 }
 
-func TestAWorkerOfItsOwnRefusesRepoConfigsItCouldChange(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can change anything")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home) // no login of the owner's here, so the key guard passes
-	configs := filepath.Join(home, "configs")
-	if err := os.MkdirAll(configs, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	shipped, err := os.ReadFile("../../config/repos/kodalitywasm.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := filepath.Join(configs, "kodalitywasm.json")
-	if err := os.WriteFile(cfg, shipped, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"--app", filepath.Join(home, "github-app.json"), "--config", configs, "--task", "unused.json"}
-	// The guard names the folder as it resolves: on a Mac the temporary
-	// folder is under /var, a link to /private/var.
-	realConfigs, err := filepath.EvalSymlinks(configs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Code a check runs, as this user, could rewrite them for every later
-	// task.
-	if code, err := runCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "this user owns "+realConfigs) {
-		t.Fatalf("runCmd() with configs it owns = %d, %v", code, err)
-	}
-	// Read-only isn't enough: it owns them, so it could make them writable
-	// again.
-	if err := os.Chmod(cfg, 0o400); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(configs, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(configs, 0o700) })
-	if code, err := runCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "this user owns "+realConfigs) {
-		t.Fatalf("runCmd() with read-only configs it owns = %d, %v", code, err)
-	}
-	// Folders another user owns and this one can't write are taken, as far
-	// as the missing task.
-	if closed := closedFolder(); closed != "" {
-		root := append([]string{}, args...)
-		root[3] = closed
-		if code, err := runCmd(root); code != 1 || err == nil || strings.Contains(err.Error(), "could rewrite") || !strings.Contains(err.Error(), "unused.json") {
-			t.Fatalf("runCmd(--config %s) = %d, %v; want past the guard to the missing task", closed, code, err)
-		}
-	} else {
-		t.Log("no system folder here is closed to this user, so that case goes untried")
-	}
-	// On a single-user machine the owner's own configs are taken.
-	if code, err := runCmd(append(args, "--shared-user")); code != 1 || err == nil || strings.Contains(err.Error(), "could rewrite") {
-		t.Fatalf("runCmd(--shared-user) = %d, %v; want past the guard", code, err)
-	}
-}
-
-// closedFolder is a system folder another user owns and keeps closed to
-// this one, all the way up, or "" where none of the usual ones is: on
-// GitHub's runners, /usr/share is the runner's own to write.
-func closedFolder() string {
-	for _, dir := range []string{"/usr/share", "/usr/lib", "/usr/bin", "/bin", "/sbin", "/etc"} {
-		realDir, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			continue
-		}
-		if judgeConfigs(realDir, nil, os.Getuid(), lookPath) == nil {
-			return dir
-		}
-	}
-	return ""
-}
-
-func TestTheConfigsAreReadThroughTheFolderJudged(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can change anything")
-	}
-	closed := closedFolder()
-	if closed == "" {
-		t.Skip("no system folder here is closed to this user")
-	}
-	realClosed, err := filepath.EvalSymlinks(closed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A link this user owns, to a folder it can't change: judged by where
-	// it leads, and then read there, so pointing the link elsewhere later
-	// changes nothing.
-	link := filepath.Join(t.TempDir(), "configs")
-	if err := os.Symlink(closed, link); err != nil {
-		t.Fatal(err)
-	}
-	e := &env{configDir: link}
-	if err := e.configGuard(false); err != nil {
-		t.Fatalf("configGuard() = %v", err)
-	}
-	if e.configDir != realClosed {
-		t.Fatalf("configDir = %s after the guard; want the folder it judged, %s", e.configDir, realClosed)
-	}
-}
-
-func TestTheConfigsMustBeAnotherUsersAndClosedAllTheWayUp(t *testing.T) {
-	const me, owner, root = 501, 502, 0
-	// A layout like Machine setup's: the owner's folder in /Users/Shared,
-	// which root owns and leaves open to all, but sticky.
-	good := map[string]pathState{
-		"/":                                     {uid: root, dir: true},
-		"/Users":                                {uid: root, dir: true},
-		"/Users/Shared":                         {uid: root, dir: true, sticky: true, writable: true},
-		"/Users/Shared/repos":                   {uid: owner, dir: true},
-		"/Users/Shared/repos/kodalitywasm.json": {uid: owner},
-	}
-	judge := func(change func(map[string]pathState)) error {
-		states := map[string]pathState{}
-		for k, v := range good {
-			states[k] = v
-		}
-		if change != nil {
-			change(states)
-		}
-		look := func(p string) (pathState, error) {
-			st, ok := states[p]
-			if !ok {
-				return pathState{}, fmt.Errorf("no %s", p)
-			}
-			return st, nil
-		}
-		return judgeConfigs("/Users/Shared/repos", []string{"/Users/Shared/repos/kodalitywasm.json"}, me, look)
-	}
-	if err := judge(nil); err != nil {
-		t.Fatalf("judgeConfigs(the owner's folder in /Users/Shared) = %v", err)
-	}
-	for name, c := range map[string]struct {
-		change func(map[string]pathState)
-		says   string
-	}{
-		"a config this user owns": {func(m map[string]pathState) {
-			m["/Users/Shared/repos/kodalitywasm.json"] = pathState{uid: me}
-		}, "this user owns /Users/Shared/repos/kodalitywasm.json"},
-		"a config it can write": {func(m map[string]pathState) {
-			m["/Users/Shared/repos/kodalitywasm.json"] = pathState{uid: owner, writable: true}
-		}, "this user can write /Users/Shared/repos/kodalitywasm.json"},
-		"a config that is a link": {func(m map[string]pathState) {
-			m["/Users/Shared/repos/kodalitywasm.json"] = pathState{uid: owner, link: true}
-		}, "is a link"},
-		"the folder, writable by its group": {func(m map[string]pathState) {
-			m["/Users/Shared/repos"] = pathState{uid: owner, dir: true, writable: true}
-		}, "this user can write /Users/Shared/repos"},
-		"a folder above that it owns": {func(m map[string]pathState) {
-			m["/Users"] = pathState{uid: me, dir: true}
-		}, "this user owns /Users, so it could replace /Users/Shared"},
-		"a folder above it can write, not sticky": {func(m map[string]pathState) {
-			m["/Users/Shared"] = pathState{uid: root, dir: true, writable: true}
-		}, "this user can write /Users/Shared, so it could replace /Users/Shared/repos"},
-	} {
-		if err := judge(c.change); err == nil || !strings.Contains(err.Error(), c.says) {
-			t.Errorf("%s: judgeConfigs() = %v, want it refused, saying %q", name, err, c.says)
-		}
-	}
-}
-
-func TestEachCommandsConfigsDefaultToTheFrameworksFolder(t *testing.T) {
+func TestEachCommandsFlagsDefaultToTheFrameworksFolder(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	_, e := newFlags("run")
-	if want := filepath.Join(home, ".agy-sdlc", "repos"); e.configDir != want {
-		t.Fatalf("--config defaults to %s, want %s", e.configDir, want)
+	if want := filepath.Join(home, ".agy-sdlc", "work"); e.workRoot != want {
+		t.Fatalf("--work defaults to %s, want %s", e.workRoot, want)
+	}
+	if want := filepath.Join(home, ".agy-sdlc", "state"); e.stateRoot != want {
+		t.Fatalf("--state defaults to %s, want %s", e.stateRoot, want)
+	}
+	if want := filepath.Join(home, ".agy-sdlc", "github-app.json"); e.appPath != want {
+		t.Fatalf("--app defaults to %s, want %s", e.appPath, want)
+	}
+}
+
+func TestServeStopsOnAnEmptyQueueWithOnce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	code, err := serveCmd([]string{
+		"--work", filepath.Join(root, "work"),
+		"--state", filepath.Join(root, "state"),
+		"--app", filepath.Join(root, "no-app.json"),
+		"--queue", filepath.Join(root, "queue"),
+		"--once",
+	})
+	if code != 0 || err != nil {
+		t.Fatalf("serveCmd(--once) on empty queue = %d, %v", code, err)
 	}
 }
 
 func TestVersionSaysWhichBuild(t *testing.T) {
+	if len(commands()) == 0 {
+		t.Fatal("commands() is empty")
+	}
 	out := captureStdout(t, func() {
 		if code, err := versionCmd(nil); code != 0 || err != nil {
 			t.Fatalf("versionCmd() = %d, %v", code, err)

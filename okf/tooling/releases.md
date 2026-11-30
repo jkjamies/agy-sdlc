@@ -3,11 +3,12 @@ type: Tooling
 title: Releases
 description: How a version tag becomes a release of this repository, with both binaries for macOS, their checksums and the install script, how the workflow is locked down, and how install.sh checks what it installs.
 tags: [release, distribution, github-actions, install]
-resource: https://github.com/jkjamies/agy-sdlc/blob/main/.github/workflows/release.yml
+resource: .github/workflows/release.yml
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
 generated: { by: human:jkjamies, at: 2026-10-15T20:51:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }]
 ---
 
 # Releases
@@ -30,17 +31,16 @@ git push origin v0.1.0
 `.github/workflows/release.yml` then:
 1. **checks the tag:** it starts with `v` and a digit, and holds only
    letters, digits, `.`, `_` and `-`, since it goes into file names;
-2. **runs the gate** on the tagged commit: `gofmt -l .`, `go vet ./...`
-   and `go test ./...` ([CI](/tooling/ci-gates.md));
+2. **runs the gate** on the tagged commit: `AGY_BROWSER_TESTS=1 make ci` and
+   `git diff --exit-code` ([CI](/tooling/ci-gates.md));
 3. **builds both binaries** for Apple silicon and Intel Macs, with cgo off,
    `-trimpath`, symbols stripped, and the tag stamped in as their version,
    so `version` names it ([CLI](/modules/cli.md));
 4. **packs each Mac's pair** as `agy-sdlc_<tag>_darwin_<arch>.tar.gz`, with
-   `arch` `arm64` or `amd64`, copies the shipped KodalityWasm config as
-   `example-repo.json`, so an install needs no checkout for a first repo
-   config, and writes `SHA256SUMS` for them all;
+   `arch` `arm64` or `amd64`, copies `scripts/install.sh`, and writes
+   `SHA256SUMS` for them all;
 5. **creates the release** on this repository with `gh`, attaching the
-   tarballs, `SHA256SUMS`, `example-repo.json` and `scripts/install.sh`.
+   tarballs, `SHA256SUMS` and `scripts/install.sh`.
 
 ## How it is locked down
 

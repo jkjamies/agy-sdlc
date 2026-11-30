@@ -1,48 +1,43 @@
 ---
 type: Tooling
 title: OKF conformance
-description: The Go tests that check this bundle's structure, split into what OKF v0.2 requires and what the house profile adds, and the line between structure and truth.
+description: The standalone scripts/okf validator that checks this bundle's structure, covering OKF v0.2 rules E1 to E8, diff-scoped verified.at freshness, and the line between structure and truth.
 tags: [okf, conformance, tests]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/okfcheck
+resource: scripts/okf
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
 generated: { by: human:jkjamies, at: 2026-10-14T14:25:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }]
 ---
 
 # OKF conformance
 
-`internal/okfcheck` holds tests, run by `go test ./...` and so by
-[CI](/tooling/ci-gates.md), that check the bundle against
-[OKF format](/standards/okf-format.md). They read markdown off disk, and parse
-frontmatter with the standard library alone, which is why the house profile
-keeps every value on one line.
+`scripts/okf/` holds a standalone Go module (`okf-validate`, using
+`gopkg.in/yaml.v3` and the shared taxonomy in `scripts/okf/taxonomy.go`), kept
+outside the `agy-sdlc` module so the framework binaries never link a YAML
+parser. `make docs-check` (part of `make ci`) and the `okf` job in
+[CI](/tooling/ci-gates.md) run its unit tests (`go -C scripts/okf test ./...`)
+and execute the validator (`go -C scripts/okf run .`, plus
+`--diff-base HEAD^1` on pull requests) against `okf/` to enforce
+[OKF format](/standards/okf-format.md) as strict pass/fail.
 
-## SPEC: what OKF v0.2 itself requires
+## Rules checklist (`E1`–`E8`)
 
-| Test | Checks |
-|---|---|
-| `TestConceptsHaveAType` | every concept opens with a closed frontmatter block, and its `type` isn't empty |
-| `TestOnlyTheRootIndexDeclaresTheVersion` | the root `index.md`'s frontmatter is exactly `okf_version: "0.2"`, and no other `index.md` or `log.md` has frontmatter |
-| `TestLogDatesAreISOAndNewestFirst` | every `log.md` heading is a bare `YYYY-MM-DD` date, each older than the one above |
-
-## HOUSE: this bundle's stricter profile
-
-| Test | Checks |
-|---|---|
-| `TestConceptsCarryTheHouseProfile` | the type is in the taxonomy; every house field is present; there's no `timestamp`; the H1 matches the title; tags form a flow list; the status is a lifecycle value; `generated` names a valid actor and an ISO 8601 time with an offset |
-| `TestEveryDirectoryIndexesItsConcepts` | every directory has an `index.md`; every concept and subdirectory is listed in its parent's index; each entry's description matches the concept's own |
-| `TestLinksResolve` | every link to a markdown file resolves inside the bundle, whether absolute or relative, inline or a reference definition, with or without a title |
-| `TestResourcesPointIntoThisRepo` | each `resource` is a URL into this repo on `main`, and the path it names exists |
-| `TestAgentsMdPointsAtTheBundle` | the repo-root `AGENTS.md` links to `okf/index.md`, and its relative links resolve, into the bundle or out of it, without leaving the repo |
-
-The split matters. A bundle that fails a SPEC test isn't an OKF bundle. One
-that fails only HOUSE tests is still conformant, just not to this bundle's
-profile, and a shared store shouldn't treat a local convention as the format.
+| Rule | Title | Checks |
+|---|---|---|
+| `E1` | Frontmatter syntax & schema | every concept opens with a closed YAML frontmatter mapping, with no duplicate or unknown keys and strict string scalar types |
+| `E2` | Concept type taxonomy | `type` is a non-empty canonical type from `scripts/okf/taxonomy.go` or a custom type declared in root `index.md`, with alias detection (`Platform-Package` → `Package`) |
+| `E3` | Reserved & index files | root `index.md` declares `okf_version: "0.2"` and `bundle: agy-sdlc`; every directory has an `index.md`; subdirectory `index.md` files and `log.md` carry no frontmatter; `log.md` headings are valid `YYYY-MM-DD` dates in reverse-chronological order |
+| `E4` | Required house metadata | `title`, `description`, unique lowercase `kebab-case` `tags`, `sensitivity`, `bundle`, `generated: { by, at }` (valid actor and UTC ISO 8601 date/timestamp, no legacy `timestamp`), and chronological `verified` with `max(verified.at) >= generated.at` |
+| `E5` | Provenance & resources | optional `resource` resolves to an existing path inside the repo; optional `sources[]` and `usage_window` have valid schemas and resolving paths/URLs |
+| `E6` | Lifecycle & freshness | `status` is `draft`, `stable` or `deprecated`; `stable` requires `verified` with `max(verified.at) >= max(generated.at, sources[].last_modified)`; diff mode (`--diff-base` / `--changed-files`) requires modified `stable` concepts to update `verified.at` and newly added concepts to carry a current `generated.at`; `stale_after` is in the future |
+| `E7` | Progressive disclosure | body `# H1` matches `title` (`type: Template` excepted); every concept and subdirectory is listed once in its parent `index.md` via a bundle-absolute `/...` link with matching `description`; every concept is reachable in at most 3 hops from `/index.md`; all bundle-absolute links resolve |
+| `E8` | Bundle boundary & isolation | all files stay inside the `okf/` root and bundle files remain self-contained without referencing external agent skill files outside `/tooling/skills.md` |
 
 ## Structure is the floor
 
-Every test is mechanical. None can tell whether a concept is still true.
+Every check is mechanical. None can tell whether a concept is still true.
 A concept that passes all of them can describe a function that was renamed
 last week. That is the reader's duty, described in
 [OKF format](/standards/okf-format.md): reading a concept is a chance to

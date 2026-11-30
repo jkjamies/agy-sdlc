@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: buildinfo
 description: The version line both binaries print, from the version a release stamps in and the commit the build recorded.
 tags: [version, release, cli]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/buildinfo
+resource: internal/platform/buildinfo
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T20:31:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # buildinfo
 
-`internal/buildinfo` says which build of a binary is running, for the
+`internal/platform/buildinfo` says which build of a binary is running, for the
 `version` command of both ([CLI](/modules/cli.md)):
 
 ```text

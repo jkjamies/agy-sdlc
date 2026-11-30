@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: seatbelt
 description: Running a repo's setup and checks inside macOS's Seatbelt sandbox, so they can't read the owner's secrets themselves, when its repo config asks, and what that doesn't stop.
 tags: [sandbox, macos, checks, credentials]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/seatbelt
+resource: internal/worker/seatbelt
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T23:06:00Z }
+verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 ---
 
 # seatbelt
 
-`internal/seatbelt` runs a repo's setup commands and checks inside macOS's
+`internal/worker/seatbelt` runs a repo's setup commands and checks inside macOS's
 own sandbox, Seatbelt, through `/usr/bin/sandbox-exec`, for a repo whose
 config sets `sandbox_checks` ([repoconfig](/modules/repoconfig.md)).
 
@@ -37,7 +38,11 @@ file operation.
   runs the tasks, its Jira token and webhook secrets, as its config names
   them when each task starts. The page can save a Jira token, and the
   sources are read each pass, so a token named since `serve` started is
-  denied too.
+  denied too;
+- when the worker runs inside slot `<slot>`, `<state>/plans` and every sibling
+  slot checkout `<work>/slot-<j>` (`j != slot`, `1..slots`), while keeping the
+  task's own `<state>/<task>/git` readable so `git` and Go VCS stamping inside
+  checks continue to work ([worker](/modules/worker.md)).
 
 Nor can it ask the login keychain's server, `com.apple.SecurityServer`, for
 anything, since that server reads the keychains' files for whoever asks.

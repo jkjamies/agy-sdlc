@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/page"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 )
 
 // The CLI acts on records while the orchestrator runs through requests: a
@@ -65,7 +65,7 @@ var requestName = regexp.MustCompile(`^[0-9]{20}-[0-9a-f]{16}\.json$`)
 
 // requestKinds are the actions a request may ask: those that change a
 // record, which the CLI otherwise makes with the orchestrator stopped.
-var requestKinds = []string{"retry", "approve", "model", "cancel"}
+var requestKinds = []string{"retry", "reset", "continue", "approve", "model", "cancel", "adopt", "drop", "schedule-run"}
 
 // requestsDir is the folder requests go in, made private if it isn't there
 // yet, and refused if it is anything but a folder only its owner can use.

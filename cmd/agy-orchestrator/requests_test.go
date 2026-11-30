@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/lock"
-	"github.com/jkjamies/agy-sdlc/internal/page"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 )
 
 // quickRequests makes requests quick to take up, and to give up on.
@@ -63,9 +63,13 @@ func TestTheCLIReachesARunningOrchestratorThroughARequest(t *testing.T) {
 		kind string
 	}{
 		{retryCmd, []string{"--id", "KW-12"}, "retry"},
+		{retryCmd, []string{"--id", "KW-12", "--reset"}, "reset"},
+		{retryCmd, []string{"--id", "KW-12", "--continue"}, "continue"},
 		{approveCmd, []string{"--id", "KW-12"}, "approve"},
 		{modelCmd, []string{"pick", "KW-12", "argon"}, "model"},
 		{cancelCmd, []string{"KW-12"}, "cancel"},
+		{adoptCmd, []string{"KW-12"}, "adopt"},
+		{dropCmd, []string{"KW-12"}, "drop"},
 	} {
 		out, code, err := printed(t, c.cmd, append(c.args, flags...)...)
 		// What the orchestrator says is printed, as text.
@@ -78,7 +82,9 @@ func TestTheCLIReachesARunningOrchestratorThroughARequest(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(asked) != 5 || asked[2] != (page.Action{Kind: "model", ID: "KW-12", Model: "argon"}) || asked[3] != (page.Action{Kind: "cancel", ID: "KW-12"}) {
+	badRetry := len(asked) != 9 || asked[1] != (page.Action{Kind: "reset", ID: "KW-12"}) || asked[2] != (page.Action{Kind: "continue", ID: "KW-12"})
+	badModel := badRetry || asked[4] != (page.Action{Kind: "model", ID: "KW-12", Model: "argon"}) || asked[5] != (page.Action{Kind: "cancel", ID: "KW-12"})
+	if badModel || asked[6] != (page.Action{Kind: "adopt", ID: "KW-12"}) || asked[7] != (page.Action{Kind: "drop", ID: "KW-12"}) {
 		t.Fatalf("asked %+v", asked)
 	}
 	// Each request and its answer are gone once taken.

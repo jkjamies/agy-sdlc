@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "AGY-3",
+  "kind": "new",
+  "repo": "agy-sdlc",
+  "repo_config": {
+    "name": "agy-sdlc",
+    "clone_url": "git@github.com:jkjamies/agy-sdlc.git",
+    "base_branch": "main",
+    "setup": [],
+    "checks": [
+      { "name": "vet", "command": ["go", "vet", "./..."], "agent_may_run": true },
+      { "name": "test", "command": ["go", "test", "./..."] },
+      { "name": "okf", "command": ["go", "-C", "scripts/okf", "run", "."], "agent_may_run": true },
+      { "name": "ci", "command": ["make", "ci"], "timeout": "30m" }
+    ],
+    "instruction_files": ["AGENTS.md"],
+    "protected_paths": [".github/", ".agents/", ".claude/", ".cursor/", ".gemini/", ".vscode/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "CODEOWNERS"],
+    "blocking_severities": ["critical", "high", "major", "medium", "minor"],
+    "model": "gemini-3.8-flash-high"
+  },
+  "base_ref": "main",
+  "ticket": {
+    "source": "github",
+    "key": "jkjamies/agy-sdlc#3",
+    "url": "https://github.com/jkjamies/agy-sdlc/issues/3",
+    "title": "Document the version subcommand in okf/orientation/glossary.md",
+    "body": "Add a short entry to okf/orientation/glossary.md explaining what `version` prints on both binaries, and add an Update entry to okf/log.md. Set the glossary's status to `draft` and leave the frontmatter's `verified` entry for a person to update."
+  },
+  "budget": {
+    "max_check_fixes": 2,
+    "agent_timeout": "15m"
+  }
+}

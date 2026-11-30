@@ -42,6 +42,42 @@ func documented(t *testing.T, startsAt string) map[string]bool {
 	return names
 }
 
+// documentedSubcommands are the subcommands of cmd a runbook table names in
+// its first cell, as in "`repo set ...`" or "`repo issues|coderabbit ...`".
+func documentedSubcommands(t *testing.T, startsAt, cmd string) map[string]bool {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "okf", "tooling", "operations.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	i := strings.Index(text, startsAt)
+	if i < 0 {
+		t.Fatalf("the runbook has no %q", startsAt)
+	}
+	re := regexp.MustCompile("`" + regexp.QuoteMeta(cmd) + `\s+([a-z][a-z-|\\]*)`)
+	subs := map[string]bool{}
+	rows := false
+	for _, line := range strings.Split(text[i:], "\n")[1:] {
+		if !strings.HasPrefix(line, "|") {
+			if rows && strings.TrimSpace(line) == "" {
+				break
+			}
+			continue
+		}
+		rows = true
+		cell := strings.Split(line, " | ")[0]
+		for _, m := range re.FindAllStringSubmatch(cell, -1) {
+			for _, part := range strings.Split(strings.ReplaceAll(m[1], `\|`, "|"), "|") {
+				if part != "" {
+					subs[part] = true
+				}
+			}
+		}
+	}
+	return subs
+}
+
 func TestTheRunbookListsEveryCommandAndNoOther(t *testing.T) {
 	names := documented(t, "**`agy-orchestrator`.**")
 	for name := range commands() {
@@ -57,6 +93,24 @@ func TestTheRunbookListsEveryCommandAndNoOther(t *testing.T) {
 	for name := range commands() {
 		if !strings.HasPrefix(name, "-") && !strings.Contains(usageText, name) {
 			t.Errorf("the usage doesn't name %s", name)
+		}
+	}
+
+	repoSubs := documentedSubcommands(t, "**`agy-orchestrator`.**", "repo")
+	for sub := range repoCommands() {
+		if !repoSubs[sub] {
+			t.Errorf("repo %s is a subcommand the runbook's Commands table doesn't list", sub)
+		}
+		if !strings.Contains(usageText, sub) {
+			t.Errorf("the usage doesn't name repo %s", sub)
+		}
+		if !strings.Contains(repoUsage, "repo "+sub) {
+			t.Errorf("repoUsage doesn't name repo %s", sub)
+		}
+	}
+	for sub := range repoSubs {
+		if _, ok := repoCommands()[sub]; !ok {
+			t.Errorf("the runbook's Commands table lists repo %s, which isn't a repo subcommand", sub)
 		}
 	}
 }

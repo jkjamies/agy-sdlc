@@ -1,18 +1,24 @@
 ---
-type: Platform-Package
+type: Package
 title: page
 description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, setup, how it looks and works by keyboard and screen reader, how only this machine and only its link open it, and why an action waits for the pass running.
 tags: [page, status, actions, local, security]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/page
+resource: internal/orchestrator/page
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-16T04:36:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified:
+  - { by: human:jkjamies, at: 2026-11-11T20:10:00Z }
+  - { by: agent:antigravity, at: 2026-11-12T16:10:00Z }
+  - { by: agent:cursor, at: 2026-11-13T14:48:00Z }
+  - { by: agent:antigravity, at: 2026-11-14T02:30:00Z }
+  - { by: agent:antigravity, at: 2026-11-16T15:52:00Z }
 ---
 
 # page
 
-`internal/page` is the page `agy-orchestrator serve --page` offers, and
+`internal/orchestrator/page` is the page `agy-orchestrator serve --page` offers, and
 `agy-orchestrator start` opens ([orchestrate](/workflows/orchestrate.md)). It
 keeps no state of its own: it reads the [task table](/modules/store.md), the
 [queue](/modules/queue.md) and, for what a run left, the worker's outputs,
@@ -20,17 +26,80 @@ and hands each action to `serve`.
 
 ## What it shows
 
-- **Needs you:** records waiting for approval, and records handed to a
-  person, each with why.
-- **Working:** every record on its way, with whether its task is running or
-  waiting, and its place in line.
-- **Open pull requests,** each linked.
+- **Needs you:** records waiting for approval, records handed to a
+  person, and records dropped from `waiting`, each with why. On an `approval`
+  row that already has a plan or open questions (`Row.HasPlan()`), a **View
+  plan** link (`/record/<ID>#plan`) sits beside **Approve the plan** and
+  **Ticket** on the list row and jumps straight to `#plan` on the record page.
+- **Working:** every record on its way. `Row.DisplayState()` and
+  `Row.DisplayStateClass()` present honest live display badges without mutating
+  persisted `store.Record.State` or `History` timeline entries (`queued` with
+  a running or live unclaimed task displays `running` with class `running` and
+  omits redundant muted `running` text on Work rows; `fixing` displays `fixing`;
+  unpaused `found` and `triaged` while `(ModelActive || LiveActive) && Spinning
+  && !ModelWaiting` (requiring `PlanProgress` or `ModelInFlight`) display
+  `triaging` and `planning` with class `running`—reporting `planning` on `found`
+  when `Row.LivePlan` is in `plan`/`planning` for a combined single-pass
+  `TriageAndPlan` turn; `planned`, `verified`,
+  free-capacity `found`/`triaged` handoffs without active model work, and
+  paused or waiting rows display their underlying state with `in progress`,
+  `waiting, N in line`, or `waiting for model`). Records waiting in automatic
+  retry cooldown (`Row.RetryIn` via `RetryCooldown(now, RetryAfter)`) show
+  `retrying in <d>` without reading stale `Progress` snapshots (`queued`
+  cooldowns keep **Cancel** available). When live worker (`Dirs.Progress`) or planning
+  (`Dirs.PlanProgress`) progress exists, the row replaces the static handoff
+  reason with the compact live summary (round, phase, step/check/review detail,
+  and elapsed/ceiling indicator) and exposes a **Live** link to `/record/<ID>/left`.
+- **Open pull requests,** each linked, with a **Drop** button on each
+  `published` pull request's row (and **Drop** on non-final pre-PR rows such as
+  `approval`, `waiting`, or `queued`), and an **Adopt** button on any `dropped`
+  pull request to reconnect it.
+- **Workflow diagram:** `/<key>/record/<id>/left` resets its current-attempt history and run slices across both owner `reset`/`retry` events and `closed -> found` re-pickup transitions (`isResetEvent`), highlights both `Triage` and `Plan` (and the `planner` module) as `active` when `row.State == store.Found` with live `LivePlan` in `plan`/`planning` during a combined pass, and detects `Approval -> Found` edit restarts in `stoppedAtPreStage` so stopping in `found` after an edit attributes the stop to `triage` rather than an earlier `plan` run.
+- **Adopt a pull request:** a form for handing an open pull request on
+  GitHub to the orchestrator by its URL or `OWNER/REPO#N`, or reconnecting
+  a dropped one.
 - **The queue:** the tasks running, waiting and finished, by name alone, so
   nothing a worker wrote is read ([queue](/modules/queue.md)).
-- **Done:** the last 20 records merged, closed or declined.
-- **Usage:** what the work used, the last 7 and 30 days by model and by
-  repo, and all time, as `agy-orchestrator usage` prints it
-  ([usage](/modules/usage.md)).
+- **Done:** collapsed by default inside a native `<details class="done-group"
+  data-disclosure="done-group">` disclosure labeled `Done · last 7 days`,
+  filtered to `merged`, `closed` and `declined` records with
+  `!Updated.Before(now.AddDate(0, 0, -7))`, displaying the 7-day count
+  (`DoneRecentTotal`, plus a `latest 20` badge when `DoneRecentTotal > len(Done)`),
+  and showing the latest 20 recent finished records in a condensed
+  `<ul class="rows compact">` layout (tight rows omitting verbose reasons on
+  `merged` and `closed` items while keeping the key/title link, repo, state
+  pill, relative time, PR link and `Retry` on `declined`). Whenever
+  `DoneTotal > 0` (even when 0 finished in the last 7 days), a `View archive
+  ({{.DoneTotal}})` link opens `/<key>/archive`.
+- **Archive** (`/<key>/archive`): server-rendered, searchable, filterable,
+  paginated history of all `merged`, `closed` and `declined` records (`50` per
+  page, `Previous` / `Next` and `"Page X of Y · N matching records"`), with
+  time-window pills (`7d`, `30d`, `all` showing counts—defaulting when omitted
+  to `30d`, or `all` when `30d` has `0` while `DoneTotal > 0`), `state` filter
+  (`all`, `merged`, `closed`, `declined`), and case-insensitive substring `q`
+  search across `ID`, `Ticket.Key`, `Ticket.Title`, `Ticket.Repo`, `Reason`
+  and `#<PR>`. Each row links to `/<key>/record/<ID>` and shows repo, state
+  badge, `when .Updated` (`ago`), PR/Ticket links and `Retry` on retryable
+  `declined` records.
+- **Usage:** what the work used, ticket/record outcomes, and pull request
+  outcomes, matching `agy-orchestrator usage`: the last 7 and 30 days by stage
+  (`By stage`), by model and by repo, all time (overall and `By repo`)—showing
+  input, output (with thinking share), and cache reads alongside the prompt
+  cache-hit rate (`CacheRead * 100 / (Input + CacheRead)` formatted as
+  ` (%.1f%%)` whenever `CacheRead > 0` and `Input + CacheRead > 0`), dedicated
+  accessible **CodeRabbit reviews** tables (`table.cr-reviews` with `<caption>`,
+  `<th scope="col">`, and `<th scope="row">`) alongside the existing
+  token/run tables reporting `CLI runs`, `PR runs`, `Total runs`, findings by
+  severity (`Critical`, `Major`, `Minor`, `Nitpick`), and dispositions
+  (`Accepted`, `Rejected`, `Escalated`) for Last 7 days, Last 30 days (overall,
+  repo, model), and All time (overall, repo), **Tickets and records** all-time
+  outcomes (`Total`, `Done`, `Merged`, `Closed`, `Declined`, `Open PR`, `Active`
+  overall and by repo, including PR-less `closed`/`declined` tickets so `Done`
+  reconciles 1:1 with the Work board's `DoneTotal` and Archive) alongside `7`- and `30`-day finished
+  activity (`Finished`, `Merged`, `Closed`, `Declined`), and directly below it
+  deduplicated **Pull requests** all-time totals (`Total`, `Merged`, `Open`,
+  `Closed` overall and by repo) alongside `7`- and `30`-day PR activity
+  (`Opened`, `Merged`) ([usage](/modules/usage.md)).
 - **How the passes stand:** when the last ran and for how long, whether one
   runs now, what the last couldn't do, and whether `serve` runs the tasks
   too.
@@ -43,57 +112,276 @@ and hands each action to `serve`.
   ([queue](/modules/queue.md)). `serve` looks every 30 seconds, and the
   page reads the queue as it is when shown, so a task taken since hides the
   banner.
-- **A record's own page:** its ticket and pull request, its plan, what its
-  runs used, and its whole history as a timeline, the newest first. Its
-  Runs table gives each counted run: when it finished, the model it ran on,
-  by agy's label with its ID beside it and why it got that model, its
-  rounds, its input and output, with how much of the output was thinking,
-  its cache reads, its reviews and its outcome. A record that isn't merged
+- **A record's own page:** its ticket and pull request, its status line (with
+  its state glyph, pill, optional live progress or `retrying in <d>` pill, and whether an active step
+  is `in progress` or its worker task is running or waiting), a **Live progress**
+  or **Next retry** fact row when active, its open questions and plan
+  (`id="plan"`, or on `Open questions` when there is no plan yet, with
+  `scroll-margin-top` clearing the sticky bar), followed by any resolved ticket
+  discussion rounds inside a collapsed `<details class="discussion-group"
+  data-disclosure="ticket-discussion">` disclosure labeled `Prior Q&A history
+  (N)`, what its runs used, and its
+  whole history as a timeline in a two-column `.split` grid (`minmax(0, 1.3fr)`
+  beside `History`, with `.split > div` held to `minmax(0, 1fr)` and `min-width:
+  0` so wide tables and `<pre>` blocks never overflow underneath a tall
+  `History` panel), the newest first. Its Runs table (`table.runs` inside
+  horizontally scrollable `.tablebox`, with `white-space: nowrap` on headers and
+  numeric/timestamp cells and readable `min-width` on `Model` and `Outcome`
+  cells) gives each counted run (and on `/record/<id>` overlays active live
+  `Row.LiveRun` progress onto its own cloned `Runs` slice via `UpsertRun`
+  between orchestrator passes—kept separate from the retained `Runs` history
+  used by `/left` so projecting a new live attempt never evicts pass history at
+  `store.MaxRuns`, preserving legacy `Record.Tokens` when the first structured
+  checkpoint appears, counting unattributed live `TotalTokens` alongside
+  structured totals without double-counting checkpointed structured usage, and
+  bounding combined live `Input + Output` to the run's
+  `2 * Budget.Tokens()` cap while keeping `CacheRead` at `100×`—overlaying active
+  `agent` runs including Round 1 once usage, tokens, rounds, or step activity is
+  present as well as `checks` and `review` using the same cumulative `Usage` and
+  `TotalTokens` shown in `/left`'s `Current progress` gauge and `Multi-pass
+  overview` active pass row while leaving durable orchestrator spend checkpointing
+  scoped to completed rounds, highlighting active
+  rows with `tr.round-active` and `<span class="state running">running
+  (<stage>)</span>` before settling to the final `Outcome` and `FinishedAt` on
+  completion): its `Stage` (`route`, `triage`, `plan`, `run`,
+  or `fix`), when it finished or last checkpointed, the model it ran on, by agy's
+  label with its ID beside it and why it got that model, its rounds, its input
+  and output, with how much of the output was thinking, its cache reads (with
+  the prompt cache-hit rate `(%.1f%%)` when `CacheRead > 0` and
+  `Input + CacheRead > 0`), its
+  reviews and its outcome; its `<dt>Runs</dt>` summary separates worker and
+  stage runs and updates `DisplayTokens` live as post-agent rounds complete,
+  while `LastWorkerRun()`, `HasWorkerRun()`, `Can("continue")`, and `/left`'s
+  multi-pass pass merger (`mergeWorkerPassesWithLive`, mirrored in
+  `agy-orchestrator show`) skip or deduplicate `InProgress` rows against active
+  live progress by attempt issuance (with a time-based fallback for legacy
+  progress only when it identifies the same attempt) and finished archived
+  passes. Whenever `Row.DisplayReviewStats().HasActivity()` holds, a dedicated **CodeRabbit reviews** table (`table.cr-reviews`, echoed by `agy-orchestrator show`) reports CLI runs, PR runs, Total runs, normalized severities (`Critical`, `Major`, `Minor`, `Nitpick`), and dispositions (`Accepted`, `Rejected`, `Escalated`) while leaving existing headline `Reviews` totals unchanged. A record that isn't merged
   or closed, declined ones and those with no pull request among them, also
   takes a model for its runs: **Use it from the next run** picks one, as
   `model pick` does, and **Let the rules choose** undoes the pick
-  ([orchestrate](/workflows/orchestrate.md)).
-- **What a record's last run left,** linked from its page once it has a
-  counted run, and read from the worker's outputs each time it is asked for
-  ([flow](/modules/flow.md)): how the run ended and why, the agent's
-  summary, its last round's checks, with the end of a failing one's log, the
-  review's findings, and the patch, whose added, removed and header lines
-  show in their own colors, with where the log and the whole patch are. Each
-  part is cut to a size: a log to its last 16 KiB and the patch to its first
-  256 KiB, each at a line's end, the findings to 100, and a reason, summary
-  or finding to 2,000 characters. A part that looks like it holds a
-  credential is withheld whole, a log's end too: a private key spans lines,
-  and its lines alone don't look like one. What the result names but the
+  ([orchestrate](/workflows/orchestrate.md)). When `Row.LiveRun` carries active
+  `Addressing` items, `#live-addressing` (**Addressing in this round**) also
+  renders below the record details panel on `/record/<ID>`.
+- **Workflow diagram, live progress & what a record's last run left**
+  (`/record/<ID>/left`), always linked from every record page (labelled **Live
+  progress**, **Live progress & last run**, **What its last run left**, or
+  **Workflow & progress** depending on active/completed worker runs while still
+  scoping `LastWorkerRun()` to `TaskID != ""` so pre-worker `route`/`triage`/
+  `plan` stage turns never trigger `Page.Left("")`), and read from the worker's
+  outputs each time it is asked for ([flow](/modules/flow.md)). At the top of
+  the page (inside `<main data-live="1">` when live so 5-second refreshes update
+  it without reloading), a server-rendered workflow diagram (`BuildWorkflow` in
+  `internal/orchestrator/page/workflow.go`) derived from `Row` and optional `RunLeft` draws
+  all 10 declarative orchestrator stages (`Intake`, `Route`, `Triage`, `Plan`,
+  `Approval`, `Agent`, `Checks`, `Review`, `Open PR`, `Merged`) grouped under
+  five data-driven dashed subsystem outlines (`Modules []WorkflowModule`:
+  `hydrator` over `Intake`; `planner` over `Route`, `Triage`, `Plan`;
+  standalone `Human` checkpoint `Approval`; `worker` over `Agent`; `validator`
+  over `Checks`, `Review`; `publisher` over `Open PR`; and standalone `Human`
+  checkpoint `Merged`), lighting active (`wf-mod-active`) and failed
+  (`wf-mod-fail`) module frames distinctly without overlapping adjacent outlines.
+  Stage run status (`done`, `active` with `aria-current="step"`, `need`/`stopped`,
+  `skipped`, `todo`) stays on the inner `.wf-ico` and `.wf-state` status pill,
+  orthogonally separated from dynamic executor-kind border color-coding
+  (`StageKind`: `KindLLM` `"LLM"`, `KindGo` `"Go (0 tok)"`, `KindCLI`
+  `"AI CLI"`, and `KindHuman` `"Human"` with accessible dark/light
+  `--kind-*` tokens, tallies in `.wf-legend`, and module + executor context in
+  `AriaLabel` and `title`) so `0`-token deterministic short-circuits
+  (single-repo routing, `approval.skip`, `no planner`, `unreviewed` /
+  `coderabbit_off`, clean 3-way merges and no-diff resolve rounds skipping CLI
+  review, `adopted PR`, `no worker run`, and `NoPR` schedule pushes) render in
+  slate `Go (0 tok)` borders while active stages preserve their executor border
+  under a status ring. It scopes run evidence and pre-worker stop detection
+  (`recent`, current-attempt `Runs`, and `RunLeft`) to the current attempt across
+  owner reset/retry using the latest pre-worker stage in `recent`/`Runs`, requires
+  publishable worker outcomes (`ready_for_pr` or `unreviewed` without a failed
+  check or failed/lost fix round) before marking `Published`/`Verified` worker
+  stages `done`—deriving the stopped `Agent`, `Checks`, or `Review` stage from
+  a failed fix run while preserving `skipped` (`adopted PR` / `no worker run`)
+  across `Agent`, `Checks`, and `Review` when no worker run exists—advances
+  `Queued`/`Fixing` records whose finished report sits in `snap.Done`
+  (`Row.Done` / `Row.DoneTaskID`, read immediately via `Page.Left(DoneTaskID)`
+  before the next pass collects `done/` when `StartedAt`/`FinishedAt` match the
+  current `Task.Issued` attempt rather than an earlier `KeepOutputs` checkpoint) straight to `Open PR` (`publisher`
+  `active` `"publishing"` while unpaused, or `Merged` `"pushing"` on `NoPR`,
+  settling `PR fix rN` to `used`) when publishable and keeps the reached worker
+  stage at `"finishing"` (or `"finished"` when paused) otherwise rather than
+  regressing to `Agent` `"queued"`, surfaces `retrying in <d>` (`Row.RetryIn`) on `Queued`/`Fixing`
+  worker stages, links navigable stages (`Plan` to `/record/<ID>#plan`, worker stages
+  to `#live-progress`/`#live-checks`/`#live-rounds`/`#live-review` or finished
+  `#agent-steps`/`#checks`/`#review`/`#rounds`/`#how-ended`, and `Open PR` to
+  the validated `https` pull request URL), and draws four planar nested feedback
+  arcs with live/historical loop badges (`replan ×N` top arc from `Approval`
+  back to `Plan`, plus nested bottom arcs `check-fix k/MaxCheckFixes`,
+  `review-fix k/MaxReviews`, and `PR fix rN` returning to `Agent` in `unused`,
+  `active`, `warn`, or settled `used` states, preserving zero counts from
+  available `RunLeft.Rounds` trajectories before falling back to `store.Run`). While a worker run (`out.stage/progress.json` on
+  `Resume`, else `out/progress.json`) is in flight, it pins a prominent
+  active-pass status banner (`#active-pass`: `Pass M · Round N`—or
+  `Pass M · <stage>` before Round 1—mode `implementing` / `continue` /
+  `fix round K`, live step, elapsed vs. budget, and live intra-round tokens)
+  directly below the workflow diagram and renders
+  **Current progress** (stage, round, step breadcrumb, optional single-step
+  `Last step` usage kept separate from round and run accumulation, check/review status),
+  live **Budget gauges** (`Time`, `Reviews`, `Check fixes`, and `Tokens (in + out)`
+  with `<progress class="meter">` bars and an `In … · Out … · Cache … (%)`
+  breakdown subline when non-zero usage is present), a **Rounds (1..N)**
+  trajectory table (`Input`, `Output`, and `Cache reads` columns matching Record
+  Runs and Usage, isolating active-round rows to `RoundUsage`/`RoundTokens` in
+  Round 2+ and falling back to `<N> total` / `—` for legacy `Tokens`-only
+  snapshots)
+  combining completed rounds and the active round, **Current round checks**,
+  **Streamed CodeRabbit findings** seen so far (`#live-review`), **Addressing in
+  this round** (`#live-addressing`, rendered right above `Active log` whenever
+  `Live.Addressing` is non-empty with `Kind / Severity`, `Where`, and `Item`
+  escaped via `{{short}}`/`{{plain}}` and `.state fail`/`.warn` badges driven by
+  exact literal kinds without disturbing `#live-review`), and the scrubbed tail of the
+  active step/check/review log. While only a planning pass
+  (`<state>/plans/<record-id>.progress.json`) is in flight, `#active-pass`
+  instead shows `Active <stage> pass`, the planning stage as its mode, the live
+  step, and elapsed time (with no pass number, round, budget, or tokens) above
+  **Planning progress** and its step log.
+  Below the active run and latest-run details, `/record/<ID>/left` renders a
+  current-attempt **Multi-pass overview** (total passes across route, triage,
+  plan, worker runs, continues, and PR fix rounds, cumulative rounds/time/tokens,
+  and each pass's mode and outcome, scoped after the latest owner reset) and
+  collapsible `<details class="pass-group" data-disclosure="pass-...">` sections
+  (populated via `Page.TaskPasses` / `flow.Dirs.Passes`, preserving open/closed
+  state across 5-second live refreshes) for each completed pass (`Pass 1`,
+  `Pass 2`, …) with its `Rounds (1..N)` table, checks, check/step log tails,
+  and review findings.
+  For the last finished run, alongside any in-flight run when continuing or
+  retrying (falling back to the matching archived pass via
+  `matchingArchivedLeft` when a clean retry cleared `out/result.json`, and
+  labeling the section as `Previous finished run` / `What its last run left`
+  `previous finished pass` and `Last finished run's rounds (1..N)` whenever a
+  live pass is active), it
+  renders how the run ended, why, a **Tokens** breakdown (`In … · Out … · Cache … (%)`
+  or legacy `<N> total`), the agent's
+  summary, the finished **Rounds (1..N)** trajectory table, its last round's
+  checks, with the end of a failing one's log (or, on a non-publishable run
+  where no check failed, the end of the last round's agent step log), the
+  review's findings, and the patch, whose added, removed
+  and header lines show in their own colors, with where the log and the whole
+  patch are. Each part is cut to a size: a check, review or agent step log to
+  its last 16 KiB and the patch to its first 256 KiB, each at a line's end, the
+  findings to 100, and a reason, summary or finding to 2,000 characters. A
+  part that looks like it holds a credential is withheld whole, a log's end
+  too: a private key spans lines, and its lines alone don't look like one. What the result names but the
   outputs don't hold, such as a log a worker of its own user didn't hand
   over, is listed. While the record's task is running again, the view says a
   part may be the new run's. For a record pruned some days after it
   finished, the view says its files were cleared
   ([orchestrate](/workflows/orchestrate.md)). `agy-orchestrator show ID`
-  prints the same.
+  prints the same active-pass header, live section, multi-pass summary,
+  past-pass `Rounds (1..N)` tables, and scrubbed tails.
 
-The page refreshes itself every 30 seconds, with no script. An action leads
-back to the page with what came of it, so reloading shows the page rather
-than doing the action again. A setup action that fails shows setup again,
-with the reason in a banner where the action was.
+The `status`, `record`, and `left` templates wrap `<meta http-equiv="refresh"
+content="30;...">` in `<noscript>` and mark `<main id="content">` with
+`data-idle-refresh="1"`, while the page script (`page.ts` / `page.js`) performs
+in-place background DOM swaps every 5 seconds when `data-live="1"` is set
+(on `status`, `record`, and `/left` pages while work is running, spinning—including
+finished `Queued`/`Fixing` reports waiting in `snap.Done` (`Row.Done`) while
+unpaused—live-planning, task-queued, locally approved awaiting pickup
+(`Row.ApprovedPending`), an active pass running on a non-final non-`Dropped`
+record (`Row.PassLive`), awaiting a scheduled retry—`Queued` or `Published`
+with nonzero `RetryAfter`, including after `RetryCooldown` returns an empty
+`RetryIn` until a pass clears `RetryAfter` or the state changes—or
+`ModelWaiting`) and every 10 seconds when idle (`data-idle-refresh="1"` without
+`data-live="1"`), refreshing immediately when a hidden tab becomes visible
+(`visibilitychange`) and re-arming at the updated interval on DOM swaps whenever the
+tab is visible and no text-entry/form control (`input`, `textarea`, `select`,
+`[contenteditable]`), open `<dialog>`, `form[data-busy]`, or non-empty text
+selection is active (focused links, buttons, disclosures, and `a.wf-stage` cards
+inside `#content` never pause refresh, and `refreshLive` captures and restores
+focus across DOM swaps by summary disclosure key/index, `a.wf-stage` column
+class, element `id`, `a[href]` match index, or `form[action]` +
+`input[name="id"]` + button index with `preventScroll: true` so clicking links
+or buttons never stalls updates). Keyed `<details data-disclosure="...">` elements (such as
+`data-disclosure="pass-errors"`, `data-disclosure="done-group"`, and
+`data-disclosure="ticket-discussion"`) persist
+their open keys per view in `sessionStorage` (`agy-page-scroll`) on captured
+`toggle` events and restore across initial loads and `refreshLive` swaps by
+`data-disclosure` key (falling back to positional index only for unkeyed
+`<details>`), so appearing or disappearing error banners never collapse `Done`.
+An action leads back to the page
+with what came of it, so reloading shows the page rather than doing the action
+again, and the page's own script preserves the exact
+scroll position (anchored to the submitted panel so top banners don't shift it)
+and open disclosures across form submissions and subpage
+round-trips (and carries live Jira form edits into preview project-removal forms
+so **Test** stays the Jira form's default submit action), switches repository
+views, filters within the active view on input and posts star, repository
+toolchain inference, repository, schedule and panel switch toggles in the
+background on the Setup page (serializing per-form requests, keeping keyboard
+focus when starring reorders rows, preserving unsaved Jira and Teams credential
+or project edits when toggling their panel switches, announcing asynchronous
+save failures with a `role="alert"` banner and a visible inline error beside the
+rolled-back control)
+without reloading or jumping scroll position,
+applies and persists
+the dark or light theme, and keeps the banner sticky under the top bar.
 
 ## How it looks
 
 - **One column under a bar.** The bar holds the heartbeat, how the passes
-  stand, the views, Work and Setup, and Pause or Resume. Below it come a
-  count of what needs the owner, works, is open and waits, then the
-  sections by urgency, with Needs you in a panel of its own.
-- **A record is a row:** its ticket, title, repo and why it is where it
-  is, its state as a word in a pill, with a color and an icon beside it,
-  when it changed, and its links and actions.
-- **Dark first,** with a light theme where the system asks for one
-  (`prefers-color-scheme`). The system's own fonts, and icons and a logo
-  drawn as inline SVG from a sprite in the page, so nothing is loaded from
+  stand, the views (`Work`, `Archive`, `Usage` and `Setup`), Pause or Resume on `Work`,
+  and a sun/moon theme toggle button. Below it come a count of what needs the
+  owner, works, is open and waits, then the sections by urgency, with Needs you
+  in a panel of its own.
+- **A record is a row:** its ticket key and title linked together
+  (`a.record-link`) to its record page, its repo and why it is where it is, its
+  live display state (`Row.DisplayState`) as a word in a pill (`Row.DisplayStateClass`), with a color and an icon beside it, when it
+  changed, and its links and actions (including **View plan** to `#plan` on
+  list rows awaiting approval with a plan or open questions).
+- **Dark and light modes in a neutral high-contrast palette** (`<meta name="color-scheme"
+  content="dark light">`). The `:root` default (and `html[data-theme="dark"]`)
+  uses dark slate surfaces (`--bg: #0e1116`, `--surface: #161b22`, `--raised:
+  #21262d`, `--line: #30363d`) with high-contrast light ink (`--fg: #f0f4f8`,
+  `--muted: #9aa4b2`, `--faint: #808b99`) and sky-blue brand accents
+  (`--brand: #38bdf8`, `--brand-ink: #38bdf8`, `--on-brand: #08121e`,
+  `--accent: #0ea5e9`). `html[data-theme="light"]`, and `@media
+  (prefers-color-scheme: light)` when `html:not([data-theme="dark"])`, apply a
+  neutral cool-light palette (`--bg: #f6f8fa`, `--surface: #ffffff`,
+  `--raised: #eef2f6`, `--line: #d0d7de`) with deep slate ink (`--fg:
+  #111827`, `--muted: #4b5563`, `--faint: #5c6675`), royal-blue brand accents
+  (`--brand: #1d4ed8`, `--brand-ink: #1d4ed8`, `--on-brand: #ffffff`,
+  `--accent: #2563eb`), a subtle slate shadow on sticky banners, and
+  contrast-tuned status tokens (`--need`, `--work`, `--done`, `--fail`) so
+  pills, glyphs, diffs, doctor marks and buttons stay legible on light
+  surfaces. Both palettes use `--accent` on the top bar border, `--brand` with
+  `--on-brand` on primary button fills, active switch tracks and the geometric
+  brand emblem (`.logo-bg` / `.logo-mark`), and `--brand-ink` on links, active
+  view pills, focus rings and `published` badges within WCAG contrast. Clicking
+  the top-bar `<button type="button">` (`aria-label="Light mode"`,
+  `aria-pressed`) flips `document.documentElement.dataset.theme` and saves
+  `"dark"` or `"light"` under `"agy-page-theme"` in `localStorage`, falling
+  back on load to `window.matchMedia("(prefers-color-scheme: light)")`. The
+  system's own fonts, and icons and a neutral geometric `agy-sdlc` logo drawn
+  as inline SVG from a sprite in the page, mean nothing is loaded from
   anywhere.
-- **Motion is CSS alone,** a pulse on the heartbeat and a spinner on a
-  running task, and stops where the system asks for reduced motion.
+- **Motion stays minimal and respects reduced motion:** a pulse on the
+  heartbeat while unpaused, a spinner (`.glyph.spinning`) on both the Work row
+  and the Record header while a claimed worker task (`queued`, `fixing`) runs
+  (including one finishing across a pause) or an unpaused orchestrator step
+  (`planned`, `verified`, or `found`/`triaged` unless `ModelWaiting` reports the
+  model pool is full with no active `Row.LiveActive` or `ModelInFlight` call
+  for that record) is in progress—keeping `found`/`triaged`
+  rows genuinely queued behind a full model pool static (`Row.ModelWaiting` /
+  `"waiting for model"`) while continuing `data-live="1"` polling and spinning
+  inter-pass/handoff windows when pool capacity is free, keeping orchestrator
+  steps static when paused or when the queue can't be read, and keeping
+  queued-in-line tasks, finished records, and records waiting on a person
+  (`approval` and `waiting` keep their static `hand` icon) static—alongside the
+  workflow diagram's active stage spinner and active feedback-arc dash
+  flow—and a 200ms slide when starring reorders repositories, all stopping where
+  the system asks for reduced motion.
 - **By keyboard and screen reader:**
   - a skip link past the bar, and a `main` landmark;
-  - the current view marked `aria-current`;
+  - the current view marked `aria-current`, the theme toggle marked with
+    `aria-label` and `aria-pressed`, and switches marked with `role="switch"`
+    and `aria-checked`;
   - every field with its label and its help text tied to it
     (`aria-describedby`);
   - focus that shows;
@@ -104,27 +392,37 @@ with the reason in a banner where the action was.
   that isn't https, with CSS alone (`:user-invalid`), before anything is
   sent. The page checks it again when it is.
 
-*Why no script, and no style attribute:* the policy lets in the page's own
-stylesheet by its hash, and nothing else, so a style attribute would be
-refused as surely as a script. Tests render every template and check each
-for a script, an event handler, a style attribute, and a link anywhere but
-on the page, the page's own paths or https, and every field for its label.
+*Why only hashed style and script, and no inline attributes:* the policy lets
+in the page's own stylesheet and script (`page.js`, for scroll and disclosure
+persistence, adaptive live/idle DOM refresh, live repository filtering and
+starring, Jira preview removal sync, and theme switching) by their SHA-256
+hashes, allows `connect-src 'self'` and
+`form-action 'self'` for its own actions, and
+nothing else, so any other script, event handler or `style` attribute is
+refused. Tests render every
+template and check each for any unapproved script, an event handler, a style
+attribute, and a link anywhere but on the page, the page's own paths or https,
+and every field for its label.
 
 ## What the owner can do on it
 
 | Action | What it does | When it applies |
 |---|---|---|
 | Approve the plan | what `approve` and a `/approve` comment do, offered once the request is on the ticket, and not once approved here. It approves the plan the page showed alone: a ticket planned again since has a request the owner hasn't seen, and is refused | between passes |
-| Retry | what `retry` does, offered for a record waiting for a person or declined, before a pull request | between passes |
-| Cancel its task | what `cancel` does, offered for a record whose task is queued or running: a new one, or a fix round. One still waiting leaves the queue, and a running one stops within seconds. Either way the record then waits for the owner, not counted as a failure, and a fix round's pull request goes to them, as a handoff, so the round isn't planned straight back | between passes |
+| Continue | what `retry --id ID --continue` does, offered alongside **Retry** (`POST /<key>/record/<id>/continue`, or `POST /<key>/continue`) on both the main table and the record page only when `Row.Can("continue")` holds: a `waiting` record with no pull request, at least one counted run, unpruned outputs, and `Row.Continuable` (`Page.CanContinue`, wired to `Orchestrator.CanContinue` in `serve` to check `sameTaskScope` and `flow.Dirs.HasPatch`, hiding **Continue** when no resumable `change.patch` exists—such as after an unrecovered credential stop—or when the saved patch is from a stale scope), resuming from its last run's saved patch and approved plan on a fresh run budget ([orchestrate](/workflows/orchestrate.md)) | between passes |
+| Retry | what `retry` does, offered for a record waiting for a person or declined, before a pull request: for an in-scope `waiting` record that already reached execution, starts a clean checkout preserving the approved `Plan` and `Discussion` (invalidating back to `found` if the ticket changed); otherwise restarts from `found` | between passes |
+| Start over | what `retry --id ID --reset` does (`POST /<key>/reset`), offered as a destructive action on a `waiting` or `declined` record with no pull request, clearing `Kind`, `Risk`, `Plan`, `Questions`, `Discussion`, approval state and `Task` back to `found` | between passes |
+| Cancel / Cancel its task | what `cancel` does, offered for a record in `found` / `triaged` (**Cancel**) or whose task is queued or running (`queued` / `fixing`, **Cancel its task**): a `found`/`triaged` record cancels any in-flight model call, one still waiting in the queue leaves the queue, and a running worker task stops within seconds. Either way the record then moves to `waiting` (`"cancelled by the owner"`), not counted as a failure (retryable via `retry`), and a fix round's pull request goes to them, as a handoff, so the round isn't planned straight back | between passes |
+| Adopt a pull request / Adopt | what `adopt` does, from the Work view's form (`OWNER/REPO#N` or pull request URL) or the **Adopt** button on a `dropped` record, taking over an open pull request or reconnecting a dropped one ([orchestrate](/workflows/orchestrate.md)) | between passes |
+| Drop | what `drop` does (`Row.Can("drop")`): final (`merged`, `closed`, `declined`) and already-`dropped` records are rejected (`Row.Can("drop")` matches `Orchestrator.Drop`, allowing every non-final, non-`dropped` state including `fixing` with `PR > 0`); on an eligible record with a pull request (`PR > 0`), cancels any queued work (`Pending`/`Cancel`, without requiring `done/` `Finished` readability), clears `CancelPending`/`UnlabelPending`, moves to `dropped`, and disconnects the pull request while keeping it in **Open pull requests** or **Needs you** until merged, closed, or re-adopted; on a non-final pre-PR record (`PR == 0`, not `dropped`), first checks publisher state via `PublishedPR` when `Task.Kind == task.KindNew && !NoPR && Task.ID != ""`, switching to the `PR > 0` `dropped` + disconnect path and leaving the trigger label in place if an already-opened pull request is found; otherwise cancels any queued or model work (persisting `CancelPending` and, when a remote label write has an unknown outcome, `UnlabelPending` until queue work drains and `src.Get` reconciles the label state—clearing both only when `src.Get` confirms the label remained intact so normal work can resume, or keeping `CancelPending` blocking publication when `src.Get` fails or shows the label gone until `Drop` retries; rolling back `CancelPending`/`UnlabelPending` only when the write is known rejected before any remote change), updates ticket labels by case—removing the trigger label at the ticket source when no active sibling remains, removing `repo:<repo>` (or reporting it already absent) when an active sibling remains while leaving shared trigger labels intact and setting `SuppressRepickup` when no routing label could isolate the dropped repository or components/fallback still route to it, and leaving labels untouched for scheduled records which have no ticket source—clears pending notes and retry/plan state, and closes it to `closed` (`"dropped by the owner"`) | between passes |
 | Pause | no pass runs, and no task starts, until Resume, across restarts; a pass or a task running finishes | at once |
 | Resume | lifts the pause, and starts a pass within a minute | at once |
 
-*Why approve and retry wait for the pass running:* both change a record,
+*Why approve, continue, retry and reset wait for the pass running:* all change a record,
 which a pass may be changing too. `serve` runs them between passes, never
 during one, and the page waits five seconds for that. Past five seconds it
 says the action applies when the pass ends, and its record shows it then.
-The CLI's `retry`, `approve`, `model pick` and `cancel` take the same way while the
+The CLI's `retry` (`--continue` sent as `"continue"`, `--reset` sent as `"reset"`), `approve`, `model pick`, `cancel`, `adopt`, `drop` and `schedule run` take the same way while the
 orchestrator runs: each writes a request into its own state, in
 `requests/`, which only the owner can use, and `serve` takes it up through
 these same actions, between passes, and answers beside it, for the CLI to
@@ -151,14 +449,14 @@ own but a GitHub login under way.
 
 | Part | What it shows | What it does |
 |---|---|---|
-| GitHub | whose login it is, when its token renews and when it ends, and whether it is the App config's owner | a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). A login that isn't the owner's is refused, and the owner's kept: the orchestrator acts only as the owner. **The App's settings**, its client ID, owner and commit author, saves them as `app set` does |
-| Jira | the site, email, projects and cloud ID, and whether a token is kept: a kept token shows as saved, with **Replace the token** opening a box for a new one, and with none kept the box is there to fill. Projects are one a line: `KEY=repo` for a project of one repo, `KEY=repo,repo` for one of several, and `KEY/Component=repo` mapping a component to one of its repos ([tickets](/modules/tickets.md)), saved as an object for each project and written back the same way | **Test** asks Jira who the token is, as `doctor` does, through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)), and shows setup again with what was typed, but the token, and a cloud ID only if it is one, so a token pasted into that box by mistake doesn't come back in the page; **Test and save** saves only what Jira takes, and only once the config is one `serve` takes: it writes the token to its file, mode 600, and then switches the config, under one lock that everything in `serve` reading the two holds too, so none pairs one site with another's token. The site is kept as https and its host. A token left blank keeps the one saved, for the site, email and cloud ID it was saved for alone: the saved token goes nowhere else. With a cloud ID, the site is asked first, with no credential, which cloud ID is its own, and another site's is refused before the token goes anywhere; a site that can't say is trusted as the passes trust it, and the answer says so. A refusal says what to check: the cloud ID and the token's scopes, or, without a cloud ID, that a token with scopes needs one. Once Jira is set up, **Stop taking Jira tickets** turns it off, as `jira off` does, and **Take Jira tickets** on: off, it takes no new tickets, those it took go on to the end, and every setting and the token stay as saved |
-| Agent models | how a ticket's model is chosen: the default, with the built-in one when none is set, and the rules, one a line | **Save** sets both, as `model set` does: each rule is a kind, a risk or both, which may name a repo, then `=` and the model, the first that fits winning, and a refused save shows setup again with what was typed, and why. **The models agy lists** asks agy what it can run, as `model list` does, on a page of its own |
-| Repos | each repo config's checks and reviewers, the checks of its pull requests a draft doesn't wait for, whether its setup and checks are sandboxed, whether its GitHub issues are tickets, whether CodeRabbit reviews its changes, and which Jira projects' tickets are its work, marked off while Jira is, and a repo whose GitHub issues are tickets but whose config is gone | **Take its GitHub issues**, for a config whose repository is on GitHub, or **Stop taking its GitHub issues**, as `repo issues` does: GitHub's alone, since Jira's are Jira's. Stopping keeps the repo, off, so the issues it took go on to the end, but for a repo whose config is gone, which goes. **Turn CodeRabbit off**, or **on**, as `repo coderabbit` does, for a repo whose config can be read: off, its changes go up unreviewed, as drafts for the owner ([repoconfig](/modules/repoconfig.md)). **Edit its config** opens it in the editor |
-| The App's repositories | each repository the App is installed on that the owner can reach, asking GitHub as them, with the repo config that names it | for one no config names, **Add it** writes a first config to the repo configs' folder, `~/.agy-sdlc/repos` unless `--config` names another, as `repo add` does: setup and checks for the toolchain its files show, the usual instruction files and protected paths, under a name a config may have and none has yet |
+| GitHub | whose login it is, when its token renews and when it ends, whether it is the App config's owner, and whether `auth_mode` is `app` or `token` | an accessible **Personal access token** switch (`role="switch"`) toggles between GitHub App device flow (`app`) and a personal access token (`token`), clearing any saved login and repository cache under the renewal lock; when a mode switch is refused (`409`, such as switching back to `app` when the config has no client ID), the panel keeps the persisted mode and the switch reverts in place with a refusal banner. In `app` mode, a login through the device flow, as `login` does: the page shows the code and where to enter it, and follows the login until it is saved, under the renewal lock ([githubauth](/modules/githubauth.md)). In `token` mode, **Save** verifies a personal access token against `/user` (`VerifyToken`), checks that its login is the owner's, saves it under the renewal lock without echoing it back (rolling back both the login and repository cache if saving fails), updates `github-app.json`, and syncs the token's repositories into `orchestrator.json`. **The App's settings**, its client ID, owner, commit author and autonomous pull-request fix rounds (`max_rounds`), saves them as `app set` does |
+| Repos | each repository from `orchestrator.json` and the GitHub App's installations, segmented by three view pills with live counts and a `<n> shown` header badge: **Set up** (default, hiding unstarred synced repositories whose GitHub issues are off and that have no checks, setting or problem), **Starred** (`?repos=starred`, hiding all non-starred repositories) and **All** (`?repos=all`). A search input (`?q=`, at most 100 characters) filters only within the active view by name or clone URL (case-insensitive) as the owner types (with a 150ms debounce, and immediate filtering on Enter or **Clear**), with a `GET` form fallback when JavaScript is off. Each row has a leading **Star** button (`setup/star`, saved as `starred` in its entry; starring a complete repository with no `setup` or `checks` first infers them on GitHub, and an inference failure is ignored, so the star still saves) that posts `X-Requested-With: fetch` (`204 No Content`) in the background, updates pill counts, and moves newly starred repositories to the top of the list (and unstarred ones back to their config slot) without reloading or jumping scroll position, rolling back on failure; **GitHub issues** (`setup/tickets`) and **CodeRabbit** (`setup/coderabbit`) switches post `X-Requested-With: fetch` (`204 No Content`) in the background as well, keeping a toggled row in view until the active view or filter changes; row actions keep the active `repos` view and `q` query. Each row shows its base branch, checks, active iteration limits (`check fixes · reviews (minor ≥ N)`) and reviewers, the checks of its pull requests a draft doesn't wait for, whether its setup and checks are sandboxed, its model and budget/spend overrides, whether its GitHub issues are tickets, and whether CodeRabbit reviews its changes | **Take its GitHub issues** or **Stop taking its GitHub issues**, as `repo issues` does: GitHub's alone, since Jira's are Jira's. Stopping keeps the repo, off, so the issues it took go on to the end. **Turn CodeRabbit off**, or **on**, as `repo coderabbit` does: off, its changes go up unreviewed, as drafts for the owner. **Its settings** (`/<key>/setup/repo`) edits the repository's base branch, model override, check-fix turns, CodeRabbit reviews per run, minor finding threshold, run token and duration caps, and ticket token and review spend caps (preserving the effective `1`-review cap when migrating a legacy `budget.max_fix_rounds: 0` override to `max_check_fixes`), and **Infer toolchain** (`/<key>/setup/infer`) re-inspects the repository's root files on GitHub and replaces its `setup` and `checks` in `orchestrator.json` (updating the row, **agy's rules** and the banner in place without reloading), as `repo infer` does ([repoconfig](/modules/repoconfig.md)) |
+| Scheduled prompts | each schedule in `orchestrator.json`: its repo, cadence (`once`, `daily at HH:MM` or `weekly on Mon at HH:MM`), whether it opens a pull request (`PR`) or pushes to its branch (`Branch only (agy/sched-<id>)`), its title, and an accessible **On / Off** switch (`role="switch"`), **Run now**, **Edit** and **Remove**, plus **Add a scheduled prompt** | the switch toggles `off` (`schedule on\|off`, posting `X-Requested-With: fetch` in the background without reloading), **Run now** queues an immediate run if none is currently active (`schedule run`), **Remove** deletes the schedule (`schedule remove`), and **Add a scheduled prompt** (or **Edit**) opens `/<key>/setup/schedule` to add or update a schedule (`schedule set`): cadence (`once`, `daily`, `weekly`), day (`Mon`–`Sun`), time (`HH:MM`), repo, title, prompt, and an accessible **Open pull request** switch ([orchestrate](/workflows/orchestrate.md)) |
+| Jira | the site, email, cloud ID, and project switches, and whether a token is kept: a kept token shows as saved, with **Replace the token** opening a box for a new one, and with none kept the box is there to fill. Auto-discovered projects from the owner's Jira activity (`ListProjects`, synced on `serve` startup and whenever credentials are tested or saved, and cached in memory and in `jira-projects.json` under the state directory so `State()` makes no network calls) and manually added projects (`manual` in `jira-projects.json`) are shown as accessible on/off switches (`KEY — Name`, such as `PROJ — Example Project`), with a **Remove** button on manually added projects alone and an **Add project key** input below the switches ([tickets](/modules/tickets.md)) | **Test** asks Jira who the token is, lists active projects (`ListProjects`), and verifies any manually entered project keys (`Project`), through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)), and shows setup again with the discovered and newly tested project switches and what was typed, but the token, and a cloud ID only if it is one, so a token pasted into that box by mistake doesn't come back in the page; **Test and save** saves only what Jira takes (allowing credentials to be saved before any projects are selected), and only once the config is one `serve` takes: it writes the token to its file, mode 600, switches the config under one lock that everything in `serve` reading the two holds too, and caches the discovered and manual project lists (`jira-projects.json`). Newly auto-discovered projects from past activity default to off unless selected, whereas newly added manual projects default to on, keep a **Remove** button (`remove_project`) that deletes them from `manual` and `jira.projects`, and automatically graduate to auto-discovered (losing their **Remove** button) once activity is found for them. The site is kept as https and its host. A token left blank keeps the one saved, for the site, email and cloud ID it was saved for alone: the saved token goes nowhere else. With a cloud ID, the site is asked first, with no credential, which cloud ID is its own, and another site's is refused before the token goes anywhere; a site that can't say is trusted as the passes trust it, and the answer says so. A refusal says what to check: the cloud ID and the token's scopes, or, without a cloud ID, that a token with scopes needs one. Once Jira is set up, **Stop taking Jira tickets** turns it off, as `jira off` does, and **Take Jira tickets** on: off, it takes no new tickets, those it took go on to the end, and every setting and the token stay as saved |
+| Agent models | how a ticket's model is chosen: the default (implement) model, the plan model (`agent_model.plan`, falling back to the default), with the built-in one when none is set, and the rules, one a line | **Save** sets the default, the plan model and the rules, as `model set` does: each rule is a kind, a risk or both, which may name a repo, then `=` and the model, the first that fits winning, and a refused save shows setup again with what was typed, and why. **The models agy lists** asks agy what it can run, as `model list` does, on a page of its own |
 | Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters; one that doesn't go says what to allow: terminal-notifier, or Script Editor where it isn't installed, under System Settings, Notifications |
-| agy's rules | the rules agy needs that its settings lack: to write in the work root, and to run the checks a repo config lets it run | **Add them**, as `agy-rules --write` does: they join `permissions.allow`, and everything else in the file stays, with the file as it was kept beside it |
-| The config files | a link to edit each: the orchestrator config, the App config and each repo config | an editor of the file's JSON, which saves an edit once what reads the file would load it, as `edit` does, with the browser's CRLF line ends saved as LF, as the CLI writes them, and shows a refused one again as typed, with why. Jira's site, email, cloud ID and token file change only through the Jira form, which tests the token with them. A file holding what looks like a credential isn't shown, and an edit holding one isn't saved: a secret goes in a file of its own, which the config names |
+| agy's rules | the rules agy needs that its settings lack: `mcp(*)` in `permissions.deny`, and in `permissions.allow` to write in the work root and to run the checks a repo config lets it run | **Add them**, as `agy-rules --write` does: they join `permissions.allow` and `permissions.deny`, and everything else in the file stays, with the file as it was kept beside it |
+| The config files | a link to edit each: the orchestrator config and the App config | an editor of the file's JSON, which saves an edit once what reads the file would load it, as `edit` does, with the browser's CRLF line ends saved as LF, as the CLI writes them, and shows a refused one again as typed, with why. Jira's site, email, cloud ID and token file change only through the Jira form, which tests the token with them. A file holding what looks like a credential isn't shown, and an edit holding one isn't saved: a secret goes in a file of its own, which the config names |
 | Checks | | every check `doctor` makes, with how to fix what fails |
 | Restart or stop | | **Restart**, under launchd alone, once the configs are ones `serve` would start with, stops the orchestrator for launchd to start again, so a setting changed by hand takes effect. **Stop**, always, ends it, as `stop` does, so the terminal is needed only to start it: under launchd it removes the job's file first, so it doesn't start at the next login, then ends `serve` with exit code 0, which launchd doesn't start again ([launchd](/modules/launchd.md)); elsewhere it ends `serve` as Ctrl-C does. A file that won't go keeps the orchestrator running, to say so. Either way the page goes with it, and its answer leads nowhere |
 
@@ -177,13 +475,16 @@ own but a GitHub login under way.
   A task the orchestrator runs itself, with `--shared-user`, stops then,
   and starts over after, as it does at a stop. Elsewhere the page says to
   start it again.
-- **A slow answer gets its time:** every check, the App's repositories and
-  a login's start may ask the network for a while, so they get 2½ minutes,
-  past the page's usual 30 seconds.
+- **A slow answer gets its time:** every check, the App's repositories,
+  Jira setup and a login's start may ask the network for a while, so they
+  get 2½ minutes, past the page's usual 30 seconds.
 - **A Jira token is never shown back:** a kept one shows only as saved,
   the box for a new one is empty each time, a cloud ID's box is refilled
-  only with a cloud ID, and an answer that quotes Jira's refusal holds no
-  token.
+  only with a cloud ID, an answer that quotes Jira's refusal holds no
+  token, unsaved **Test** previews bind to a per-request preview ID so
+  concurrent tabs never overwrite one another's project lists, and a failed
+  save rolls back the project cache and token file so the saved site and token
+  always stay paired.
 - **The code a login shows comes with the warning `login` gives:** enter
   only a code this page shows you, since whoever gets you to enter theirs
   gets your access.
@@ -211,9 +512,10 @@ own but a GitHub login under way.
   POST whose `Origin` is another, or whose `Sec-Fetch-Site` says it came
   from another site. A form takes 4 KiB at most, and a record's ID must be
   one a record can have.
-- **Every answer** forbids scripts, frames, plugins and other origins
-  (`Content-Security-Policy: default-src 'none'`, with the page's one style
-  let in by its hash), sends a referrer to its own origin alone
+- **Every answer** forbids frames, plugins and other origins
+  (`Content-Security-Policy: default-src 'none'`, with the page's own
+  stylesheet and script let in by their SHA-256 hashes), sends a referrer to
+  its own origin alone
   (`Referrer-Policy: same-origin`), so the key never leaves in a `Referer`,
   and is never cached. No referrer at all would refuse every action: under
   `no-referrer` a browser sends a form's POST with `Origin: null`, even to

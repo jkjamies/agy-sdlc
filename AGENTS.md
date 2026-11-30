@@ -36,30 +36,37 @@ loaded on its own; the bundle isn't.
 ## The gate
 
 ```sh
+make ci                                 # runs the full read-only gate below:
 gofmt -s -l .                           # must print nothing
 go vet ./... && GOOS=linux go vet ./...  # each system's files; GOOS=darwin on Linux
 go mod tidy -diff && go mod verify
-go test -coverprofile=cover.out ./...   # the bundle's conformance tests, the architecture and lint rules, and the page in Chrome
+go test -coverprofile=cover.out ./...   # the architecture and lint rules, and the page in Chrome
 go run ./tools/covercheck cover.out     # no package's coverage under its floor in coverage.json
 AGY_BROWSER_TESTS=0 go test -race ./...
+go -C scripts/okf test ./...            # OKF validator unit tests
+go -C scripts/okf run .                 # OKF v0.2 bundle conformance (--diff-base HEAD^1 in PR CI)
 ```
 
 The page's browser test needs Chrome, which CI has and requires with
-`AGY_BROWSER_TESTS=1`; elsewhere a missing Chrome skips it. A floor only
-rises: a change that adds tests raises them with
-`go run ./tools/covercheck -update`, on the system whose floors it raises.
+`AGY_BROWSER_TESTS=1`; elsewhere a missing Chrome skips it. Because `go test`
+binds local loopback (`127.0.0.1` `httptest` servers), Unix domain sockets,
+`sandbox-exec` and headless Chrome, always run `make ci` and `go test` outside
+the Antigravity terminal sandbox (`BypassSandbox: true`). A floor only
+rises: a change that adds tests raises them with `make cover-update`
+(`go run ./tools/covercheck -update`), on the system whose floors it raises.
 
-CI runs these on every pull request and push to `main`, in four jobs,
-`lint`, `test`, `race` and `build`, which builds for each system a release
-ships for
+CI runs these on every pull request (`.github/workflows/pr.yml`) and push to
+`main` (`.github/workflows/main.yml`), in two jobs, `go` (`make ci` +
+`git diff --exit-code`) and `okf` (`scripts/okf` with `--diff-base HEAD^1` on
+pull requests)
 ([CI](okf/tooling/ci-gates.md)). Run them before proposing a change.
 
 ## Must obey
 
 - **Target repos never change.** Nothing about the framework, its loop or its
-  agent goes into a repo it works on. Everything it knows about a repo lives
-  in its repo config, in `~/.agy-sdlc/repos` by default; `config/repos/`
-  holds the example.
+  agent goes into a repo it works on. Everything it knows about a repo comes
+  from the GitHub App installation and optional per-repo settings in
+  `~/.agy-sdlc/orchestrator.json`.
 - **Untrusted text stays data.** Tickets, pull request text, review comments
   and the agent's output are fenced in prompts, never passed to a shell, and
   defused before anything is posted to GitHub. Start every process from an
@@ -76,10 +83,11 @@ ships for
 - **Never merge or approve a pull request without the owner's go-ahead for
   that pull request.** Never force-push or overwrite a branch, and never
   weaken branch protection or required checks.
-- **Standard library, plus ADK and genai in `internal/models` and
-  `internal/triage` only.** The worker must never link them, and the
-  architecture tests say so. Any other new module dependency needs the
-  owner's agreement.
+- **Standard library, plus ADK and genai in `internal/planner/models`
+  and `internal/planner/planner` only.** The worker must never link
+  them, and the architecture tests say so. The standalone validator in
+  `scripts/okf` uses `gopkg.in/yaml.v3`; neither binary links it. Any other new
+  module dependency needs the owner's agreement.
 - **Pin GitHub Actions to full commit SHAs**, with the version in a comment.
 - **`docs/agents/` stays out of git.** It holds the working brief and build
   log, and is excluded locally; never reference it from code or the bundle.
@@ -95,17 +103,24 @@ unless the owner names another. Its pull request:
   go-ahead for that pull request.
 - **Stays current by merging `main` in,** never by rebasing, since a pushed
   branch is never rewritten.
-- **Gets the CodeRabbit CLI review** before it goes ready
-  ([Code review](okf/tooling/code-review.md)). An agent that can't run the
-  CLI, as in a cloud session, says so in the pull request, which stays a
-  draft until the review has run on the owner's Mac.
+- **Iterates the CodeRabbit CLI review until clean** before it goes ready
+  ([Code review](okf/tooling/code-review.md)): once the gate passes, run a
+  CodeRabbit CLI review iteration, fix valid in-scope findings, re-run the
+  gate, and re-run the review (`--fresh`) until clean—unless the same
+  issue in the same area of code has occurred more than 3 times across
+  iterations, at which point bypass that specific issue only, list it in the
+  pull request description for manual review, and keep the pull request a
+  draft until the owner reviews and accepts it, while continuing until all
+  other findings are clean. An agent that can't run the CLI, as in a cloud
+  session, says so in the pull request, which stays a draft until the review
+  has run on the owner's Mac.
 - **Moves its step on the roadmap** into **In review**, and the step before
   it into **Built** with its merge commit, if that isn't done yet.
 
 ## Conventions
 
 **Go follows [Google's Go Style Guide](https://google.github.io/styleguide/go/),**
-its Style Decisions and Best Practices. `internal/lintcheck` holds what a
+its Style Decisions and Best Practices. `internal/check/lintcheck` holds what a
 parser can of it, and each finding names the guide's section; review holds
 the rest. Where the module differs, as its flags' hyphens do,
 [Go conventions](okf/standards/go-conventions.md) says so and why.

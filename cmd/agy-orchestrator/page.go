@@ -15,10 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
-	"github.com/jkjamies/agy-sdlc/internal/page"
-	"github.com/jkjamies/agy-sdlc/internal/queue"
-	"github.com/jkjamies/agy-sdlc/internal/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
 
 // defaultPage is where start serves the page.
@@ -189,7 +189,7 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			default:
 			}
 			return "Resumed. A pass starts within a minute.", nil
-		case "retry", "approve", "model", "cancel":
+		case "retry", "reset", "continue", "approve", "model", "cancel", "adopt", "drop", "schedule-run":
 		default:
 			return "", fmt.Errorf("there is no action %q", a.Kind)
 		}
@@ -212,7 +212,13 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			switch a.Kind {
 			case "retry":
 				r.err = o.Retry(a.ID)
+				r.said = a.ID + " retries " + next + "."
+			case "reset":
+				r.err = o.Reset(a.ID)
 				r.said = a.ID + " starts over " + next + "."
+			case "continue":
+				r.err = o.Continue(a.ID)
+				r.said = a.ID + " continues from its saved patch " + next + "."
 			case "model":
 				var rec store.Record
 				if rec, r.err = o.Pick(a.ID, a.Model); r.err == nil {
@@ -220,6 +226,22 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 				}
 			case "cancel":
 				r.said, r.err = o.Cancel(a.ID)
+			case "adopt":
+				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
+				r.said, r.err = o.Adopt(actCtx, a.ID)
+				cancel()
+			case "drop":
+				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
+				r.said, r.err = o.Drop(actCtx, a.ID)
+				cancel()
+			case "schedule-run":
+				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
+				var rec store.Record
+				rec, r.err = o.RunSchedule(actCtx, a.ID)
+				cancel()
+				if r.err == nil {
+					r.said = fmt.Sprintf("Queued %s for schedule %s (%s).", rec.ID, a.ID, rec.Ticket.Repo)
+				}
 			default:
 				r.said, r.err = approve(o, a)
 				r.said += " It starts " + next + ", unless the ticket changes first."
@@ -262,7 +284,7 @@ func approve(o *orchestrator.Orchestrator, a page.Action) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if ok && a.Asked != "" && rec.AskedAt.UTC().Format(time.RFC3339Nano) != a.Asked {
+	if ok && a.Asked != "" && rec.ApprovalStamp() != a.Asked {
 		return "", fmt.Errorf("%s has a new plan since this page showed it, so nothing was approved; look at it again", a.ID)
 	}
 	rec, err = o.Approve(a.ID)
@@ -295,15 +317,45 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 	table := store.Dir{Root: filepath.Join(dirs.Own, "table")}
 	p := &page.Page{
 		Key: key, Addr: listening,
-		Records: table.List,
-		Queue:   q.Snapshot,
-		Passes:  status.get,
-		Act:     act(o, q, between, stopping, actionWait),
+		Records:     table.List,
+		Queue:       q.Snapshot,
+		Passes:      status.get,
+		Act:         act(o, q, between, stopping, actionWait),
+		CanContinue: o.CanContinue,
+		Progress: func(taskID string) (page.RunProgress, bool, error) {
+			pr, found, perr := dirs.Progress(taskID)
+			if !found || perr != nil {
+				return page.RunProgress{}, found, perr
+			}
+			return pageProgress(pr), true, nil
+		},
+		PlanProgress: func(recordID string) (page.PlanProgress, bool, error) {
+			pp, found, perr := dirs.PlanProgress(recordID)
+			if !found || perr != nil {
+				return page.PlanProgress{}, found, perr
+			}
+			return pagePlanProgress(pp), true, nil
+		},
 		Left: func(id string) (page.RunLeft, error) {
 			l, err := dirs.Left(id)
 			return pageLeft(l), err
 		},
+		TaskPasses: func(id string) ([]page.PassLeft, error) {
+			got, err := dirs.Passes(id)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]page.PassLeft, 0, len(got))
+			for _, pl := range got {
+				out = append(out, pagePassLeft(pl))
+			}
+			return out, nil
+		},
 		Setup: setup,
+	}
+	if o.Pool != nil {
+		p.ModelWaiting = o.Pool.Waiting
+		p.ModelInFlight = o.Pool.InFlight
 	}
 	srv := &http.Server{
 		Handler:           p,

@@ -1,35 +1,51 @@
 ---
 type: Tooling
 title: CI
-description: The one workflow every pull request and push to main runs, covering gofmt, vet, the tests with the page in Chrome, and a coverage gate whose floors only rise, with pinned actions and a read-only token.
+description: The local Makefile gate and the pull-request and main workflows that run it, covering gofmt, vet, the tests with the page in Chrome, a coverage gate whose floors only rise, and diff-aware OKF validation, with SHA-pinned actions and a read-only token.
 tags: [ci, github-actions, gates]
-resource: https://github.com/jkjamies/agy-sdlc/blob/main/.github/workflows/ci.yml
+resource: .github/workflows/pr.yml
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-16T04:12:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # CI
 
-`.github/workflows/ci.yml` runs four jobs, side by side, on every pull
-request and every push to `main`:
+## The local gate (`Makefile`)
+
+One read-only command at the repository root runs the full local gate:
+
+| Target | What it runs |
+|---|---|
+| `make ci` | `fmt-check` → `tidy-check` → `vet` → `cover` → `race` → `build` → `docs-check` |
+| `make fmt-check` | `gofmt -s -l .` (must print nothing; `make fmt` rewrites by hand) |
+| `make tidy-check` | `go mod tidy -diff` and `go mod verify` without modifying `go.mod`/`go.sum` |
+| `make vet` | `GOOS=darwin go vet ./...` and `GOOS=linux go vet ./...` |
+| `make cover` | `go test -coverprofile=cover.out ./...` (including the [architecture](/tooling/architecture-tests.md) and [lint](/tooling/lint-rules.md) tests and the page in Chrome) and `go run ./tools/covercheck cover.out coverage.json` |
+| `make race` | `AGY_BROWSER_TESTS=0 go test -race ./...` |
+| `make build` | `go build ./...` for `darwin/arm64`, `darwin/amd64` and `linux/amd64` |
+| `make docs-check` | `go -C scripts/okf test ./...` and `go -C scripts/okf run .` ([OKF conformance](/tooling/okf-conformance.md)) |
+| `make docs-check-diff` | `go -C scripts/okf test ./...` and `go -C scripts/okf run . --diff-base main` |
+
+## Hosted CI (`.github/workflows/pr.yml` and `.github/workflows/main.yml`)
+
+`.github/workflows/pr.yml` runs on pull requests targeting `main`;
+`.github/workflows/main.yml` runs on pushes to `main`. Both run two jobs side
+by side (`go (make ci)` and `okf (validate bundle)`):
 
 | Job | What it runs |
 |---|---|
-| `lint` | `gofmt -s -l .`, which must print nothing; `go vet ./...` for Linux and again with `GOOS=darwin`, since a file can be built for one system alone; and `go mod tidy -diff` and `go mod verify` |
-| `test` | `go test -coverprofile=cover.out ./...`, with `AGY_BROWSER_TESTS=1`: the [OKF conformance](/tooling/okf-conformance.md), [architecture and lint](/tooling/architecture-tests.md) tests, and the page in Chrome; then the coverage gate, `go run ./tools/covercheck cover.out coverage.json` |
-| `race` | `go test -race ./...`, but the browser's, which `test` runs |
-| `build` | `go build ./...` for each system a release ships for: Apple silicon, Intel Macs and Linux |
+| `go` (`go (make ci)`) | `AGY_BROWSER_TESTS=1 make ci`, followed by `git diff --exit-code` as a read-only backstop |
+| `okf` (`okf (validate bundle)`) | `go -C scripts/okf test ./...` and `go -C scripts/okf run .` (with `--diff-base HEAD^1` and `fetch-depth: 0` in `pr.yml` so modified `stable` concepts must update `verified.at` and newly added concepts must carry a current `generated.at`) |
 
-The local gate ([Go conventions](/standards/go-conventions.md)) is these
-checks, with one difference: CI sets `AGY_BROWSER_TESTS=1`, so a missing
-Chrome fails the page's browser test, while a local run without it skips
-that test when it finds no Chrome. Set it on the local `go test` to run as
-CI does.
-
-`main`'s ruleset requires all four jobs to pass on a pull request, each
-from GitHub Actions, on a branch up to date with `main`.
+CI sets `AGY_BROWSER_TESTS=1`, so a missing Chrome fails the page's browser
+test, while a local run without it skips that test when it finds no Chrome.
+Set it on the local `make ci` or `go test` to run as CI does. Because the test
+suite binds local loopback (`127.0.0.1` `httptest` servers), Unix domain
+sockets, `sandbox-exec` and headless Chrome, agent runs of `make ci` and `go
+test` must run outside the terminal sandbox (`BypassSandbox: true`).
 
 ## The page in a browser
 
@@ -54,9 +70,9 @@ coverage to its floor in `coverage.json`, and the module's total to its
 own. A package with no floor fails, so each new one is given one. The
 floors are per system, since some code runs only on its own, launchd,
 Seatbelt and notifications on a Mac: CI holds Linux's, and a Mac's hold
-there. They only rise: `go run ./tools/covercheck -update` raises each to
-what the profile measures, rounded down to a tenth, gives a new package its
-own and drops one gone, and never lowers one.
+there. They only rise: `make cover-update` (`go run ./tools/covercheck -update`)
+raises each to what the profile measures, rounded down to a tenth, gives a new
+package its own and drops one gone, and never lowers one.
 
 **Coverage mustn't hang on scheduling,** or the gate is flaky. A branch
 that only a race reaches gets a test that makes the race certain: on
@@ -68,18 +84,23 @@ then in CI, measure the same.
 ## How it is locked down
 
 - **Actions are pinned to full commit SHAs,** with the version in a comment:
-  `actions/checkout` v7.0.1 and `actions/setup-go` v7.0.0. A tag can be moved
+  `actions/checkout` v7.0.1 and `actions/setup-go` v7.1.0. A tag can be moved
   to point at different code; a SHA can't.
-- **The token is read-only.** The workflow's permissions are
+- **The token is read-only.** The workflows' permissions are
   `contents: read`, and checkout runs with `persist-credentials: false`, so
   the token isn't left in the clone's git config for later steps to use.
-- **Go comes from `go.mod`,** through `go-version-file`, so CI and local
-  builds use the same version.
-- **The job times out after 10 minutes.**
+- **Go comes from `go.mod` and `scripts/okf/go.mod`,** both specifying `go 1.27.4`:
+  CI installs that version through `go-version-file`, and local builds require at
+  least `1.27.4` (using a newer installed Go release when present).
+- **The jobs time out** after 15 minutes (`go`) and 5 minutes (`okf`).
 
 Changing a pin means changing the SHA and its comment together, to a release
-of the action that has been out for some time.
+of the action that has been out for some time. `.github/dependabot.yml` checks
+weekly (Mondays at `08:00` `America/Denver`) for grouped updates across the
+root Go module (`/`), the standalone OKF validator module (`/scripts/okf`), and
+`.github/workflows` actions (updating full commit SHAs and version comments
+together).
 
-A version tag runs a second workflow, `release.yml`, which runs the same
-gate on the tagged commit and then builds and publishes a release
+A version tag runs `.github/workflows/release.yml`, which runs `make ci` on
+the tagged commit and then builds and publishes a release
 ([Releases](/tooling/releases.md)).

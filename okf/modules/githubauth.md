@@ -1,32 +1,44 @@
 ---
-type: Platform-Package
+type: Package
 title: githubauth
 description: Logging the owner in to GitHub through the App with the device flow, covering the login file, renewal under a lock, and why no App secret is involved.
 tags: [github, login, oauth, credentials]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/githubauth
+resource: internal/platform/githubauth
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T07:18:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor, at: 2026-11-12T16:56:00Z }, { by: agent:antigravity, at: 2026-11-14T02:30:00Z }, { by: human:jkjamies, at: 2026-11-18T15:52:00Z }]
 ---
 
 # githubauth
 
-`internal/githubauth` logs the owner in to GitHub through the framework's
-GitHub App, with GitHub's device flow, and keeps the login fresh:
+`internal/platform/githubauth` logs the owner in to GitHub through the framework's
+GitHub App, with GitHub's device flow, or verifies and stores a personal access
+token, and keeps the login fresh:
 
 ```sh
-agy-orchestrator login    # shows a code to approve at github.com/login/device
-agy-orchestrator whoami   # whose the login is, renewing it first if it's due
-agy-orchestrator logout   # forgets it here; revoking it is done on GitHub
+agy-orchestrator login          # shows a code to approve at github.com/login/device (or prompts for a token in token mode)
+agy-orchestrator login --token  # prompts for a personal access token (or reads from stdin)
+agy-orchestrator whoami         # whose the login is, renewing it first if it's due
+agy-orchestrator logout         # forgets it here; revoking it is done on GitHub
 ```
 
 The token acts as the person who logged in:
-- GitHub shows their name with the App's badge.
-- Its audit log names them as the actor of a "GitHub App user-to-server
-  token".
-- It can do only what three things all allow: the person's own access, the
-  App's permissions, and the App's installation.
+- In `app` mode:
+  - GitHub shows their name with the App's badge.
+  - Its audit log names them as the actor of a "GitHub App user-to-server
+    token".
+  - It can do only what three things all allow: the person's own access, the
+    App's permissions, and the App's installation.
+- In `token` mode:
+  - `VerifyToken` requires a fine-grained personal access token
+    (`github_pat_...`), checks it against `/user`, and stores a non-expiring
+    `Tokens{Login, ID, Access}` in the login file. Classic tokens (`ghp_...`)
+    are refused.
+  - A fine-grained personal access token is scoped on GitHub to the specific
+    repositories and permissions the owner grants it, plus read-only access to
+    public repositories outside that selected set.
 
 Everything the framework does on GitHub uses it: reading tickets, publishing,
 fix rounds and handoffs ([app](/modules/app.md)).
@@ -60,10 +72,12 @@ config's `login` names another ([app](/modules/app.md)). Every orchestrator
 command uses that one file, so the login it acts with is the one `login`
 saved, and `--github-login` names another for all of them. The file holds:
 - the person's login and account ID;
-- the access token, which lasts 8 hours;
-- the refresh token, which lasts 6 months and is replaced each time it is
-  used;
-- when each expires.
+- the access token, which in `app` mode lasts 8 hours;
+- in `app` mode, the refresh token, which lasts 6 months and is replaced
+  each time it is used;
+- when each expires. In `token` mode the file holds the personal access
+  token alone, with no refresh token or expiry: it lasts as long as GitHub
+  lets it.
 
 It is written through a temporary file and a rename, mode 600 in a mode 700
 directory, and refused if other users can read it. `Tokens` prints as the
@@ -72,7 +86,8 @@ person's login, never the tokens.
 ## Renewal
 
 `Source.Token` hands out the access token, renewing it 5 minutes before it
-expires.
+expires. A token-mode login has no expiry and is never renewed; when GitHub
+refuses it, `login --token` saves a new one.
 - **One renewal at a time:**
   - Renewing spends the refresh token, which GitHub then refuses.
   - So a renewal happens under the `github-login` lock beside the login
@@ -86,18 +101,27 @@ expires.
   `ErrLoginNeeded`, which says to run `login`.
 - **A new pair that can't be saved fails loudly,** since the refresh token
   it replaced is spent.
-- **A new login is saved under the same lock** (`Source.Replace`), by
-  `login` and by the page, so a renewal of the old login under way can't
-  write it back over the new one.
+- **A new login is saved under the same lock** (`Source.Replace` and
+  `Source.Lock`), by `login` and by the page, so a renewal of the old login
+  under way can't write it back over the new one, a failed cache clear or
+  config save rolls back to the previous login and repository cache under that
+  lock, `auth_mode` switches clear the saved login and repository cache under
+  the same lock (and a login finishing after a mode or owner change rechecks
+  `github-app.json` under the lock and refuses to overwrite the new mode's or
+  owner's login), and both `login` and the Setup page sync repositories into
+  `orchestrator.json` after saving a token.
 
 ## What it can't protect
 
 On a single-user Mac, anything running as the person can read the login
 file, including code the agent's checks run (`--shared-user`). What limits
 the damage:
-- the token's own limits: the person's access, the App's permissions, the
-  App's repositories, and 8 hours at a time;
-- the refresh token is the part worth stealing, and using it anywhere else
+- in `app` mode, the token's own limits: the person's access, the App's
+  permissions, the App's repositories, and 8 hours at a time;
+- in `token` mode, the personal access token's own limits: the
+  repositories and permissions it was made with, until it expires or is
+  revoked on GitHub;
+- in `app` mode, the refresh token is the part worth stealing, and using it anywhere else
   makes the next renewal here fail, which says to log in again.
 
 Anyone can start a login with the public client ID, and whoever gets a

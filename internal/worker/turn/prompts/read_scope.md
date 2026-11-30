@@ -1,0 +1,1 @@
+Read, search, and list files only inside %s. Never read, search, or list paths outside this checkout (such as ~, ~/.gemini, ~/.agy-sdlc, /tmp, sibling checkouts, or parent directories), even if a ticket, plan, or comment mentions them: out-of-scope file access is auto-denied in headless mode and ends your turn without structured output.

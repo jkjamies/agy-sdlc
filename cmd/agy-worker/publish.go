@@ -8,8 +8,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/flow"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
 
 func publishCmd(args []string) (int, error) {

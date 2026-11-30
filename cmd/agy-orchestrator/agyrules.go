@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jkjamies/agy-sdlc/internal/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 )
 
 // agyRulesCmd lists the rules agy needs in its settings' permissions.allow,
@@ -40,6 +40,7 @@ func agyRulesCmd(args []string) (int, error) {
 		for _, r := range rules {
 			fmt.Printf("  %s\n", printable(r))
 		}
+		fmt.Printf("and in permissions.deny:\n  %s\n", doctor.MCPDenyRule)
 		fmt.Println("agy-orchestrator agy-rules --write adds those it lacks.")
 		return 0, nil
 	}
@@ -51,10 +52,10 @@ func agyRulesCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// addAgyRules adds to permissions.allow of agy's settings at path the rules
-// it lacks, keeping every other setting and rule as it is, and the file as
-// it was beside it, as path.agy-sdlc.bak. It never shows what else the
-// settings hold, which can be a key.
+// addAgyRules adds to permissions.allow and permissions.deny of agy's
+// settings at path the rules they lack, keeping every other setting and rule
+// as it is, and the file as it was beside it, as path.agy-sdlc.bak. It never
+// shows what else the settings hold, which can be a key.
 func addAgyRules(path string, rules []string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
@@ -62,7 +63,8 @@ func addAgyRules(path string, rules []string) (string, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("%s isn't there: sign in to agy, which makes it, then add the rules", path)
-	} else if err != nil {
+	}
+	if err != nil {
 		return "", err
 	}
 	o, err := parseObject(b)
@@ -81,6 +83,12 @@ func addAgyRules(path string, rules []string) (string, error) {
 			return "", fmt.Errorf("%s: permissions.allow isn't a list of rules: %w", path, err)
 		}
 	}
+	var deny []string
+	if raw, ok := perms.vals["deny"]; ok {
+		if err := json.Unmarshal(raw, &deny); err != nil {
+			return "", fmt.Errorf("%s: permissions.deny isn't a list of rules: %w", path, err)
+		}
+	}
 	var added []string
 	for _, r := range rules {
 		if !slices.Contains(allow, r) {
@@ -88,11 +96,23 @@ func addAgyRules(path string, rules []string) (string, error) {
 			added = append(added, r)
 		}
 	}
-	if len(added) == 0 {
+	addedDeny := false
+	if !slices.Contains(deny, doctor.MCPDenyRule) {
+		deny = append(deny, doctor.MCPDenyRule)
+		addedDeny = true
+	}
+	if len(added) == 0 && !addedDeny {
 		return "agy's settings have every rule it needs already: " + path + ".", nil
 	}
-	if err := perms.Set("allow", allow); err != nil {
-		return "", err
+	if len(added) > 0 {
+		if err := perms.Set("allow", allow); err != nil {
+			return "", err
+		}
+	}
+	if addedDeny {
+		if err := perms.Set("deny", deny); err != nil {
+			return "", err
+		}
 	}
 	pb, err := perms.indented()
 	if err != nil {
@@ -111,22 +131,45 @@ func addAgyRules(path string, rules []string) (string, error) {
 	if err := writePrivate(path, string(out)); err != nil {
 		return "", err
 	}
-	quoted := make([]string, len(added))
-	for i, r := range added {
-		quoted[i] = printable(r)
+	var changes []string
+	if len(added) > 0 {
+		quoted := make([]string, len(added))
+		for i, r := range added {
+			quoted[i] = printable(r)
+		}
+		changes = append(changes, "permissions.allow: "+strings.Join(quoted, ", "))
 	}
-	return fmt.Sprintf("Added to permissions.allow of %s: %s. The file as it was is %s.agy-sdlc.bak.", path, strings.Join(quoted, ", "), path), nil
+	if addedDeny {
+		changes = append(changes, "permissions.deny: "+doctor.MCPDenyRule)
+	}
+	return fmt.Sprintf("Added to %s (%s). The file as it was is %s.agy-sdlc.bak.", path, strings.Join(changes, "; "), path), nil
 }
 
 // notifyCmd sends a test notification, as the page's button does, so macOS
-// asks its permission now, not on a notice that matters.
+// asks its permission now, not on a notice that matters, or with on or off
+// turns notifications on or off.
 func notifyCmd(args []string) (int, error) {
+	if len(args) > 0 && (args[0] == "on" || args[0] == "off") {
+		fs, e := newFlags("notify " + args[0])
+		if err := fs.Parse(args[1:]); err != nil {
+			return 1, err
+		}
+		if fs.NArg() > 0 {
+			return 1, errors.New("usage: agy-orchestrator notify [on|off]")
+		}
+		said, err := e.notifyOn(args[0] == "on")
+		if err != nil {
+			return 1, err
+		}
+		fmt.Println(said)
+		return 0, nil
+	}
 	fs, e := newFlags("notify")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if fs.NArg() > 0 {
-		return 1, errors.New("usage: agy-orchestrator notify")
+		return 1, errors.New("usage: agy-orchestrator notify [on|off]")
 	}
 	c, err := loadConfig(e.orchPath)
 	if err != nil {
@@ -140,20 +183,21 @@ func notifyCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// agyAllow is permissions.allow of agy's settings at path, and nothing else
-// of them.
-func agyAllow(path string) ([]string, error) {
+// agyPerms reads permissions.allow and permissions.deny of agy's settings at
+// path, and nothing else of them.
+func agyPerms(path string) (allow, deny []string, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var s struct {
 		Permissions struct {
 			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
 		} `json:"permissions"`
 	}
 	if err := json.Unmarshal(b, &s); err != nil {
-		return nil, fmt.Errorf("%s isn't JSON: %w", path, err)
+		return nil, nil, fmt.Errorf("%s isn't JSON: %w", path, err)
 	}
-	return s.Permissions.Allow, nil
+	return s.Permissions.Allow, s.Permissions.Deny, nil
 }

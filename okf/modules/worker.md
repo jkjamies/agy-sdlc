@@ -1,18 +1,21 @@
 ---
-type: Platform-Package
+type: Package
 title: worker
-description: The loop that runs tasks from the queue one at a time, each as run runs it, shared by agy-worker serve and by agy-orchestrator serve --shared-user, covering its locks, its reports and how it stops.
+description: The loop that runs tasks from the queue across bounded isolated slots, each as run runs it, shared by agy-worker serve and by agy-orchestrator serve --shared-user, covering its locks, its reports and how it stops.
 tags: [worker, queue, loop, locks]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/worker
+resource: internal/worker/worker
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-17T17:40:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 ---
 
 # worker
 
-`internal/worker` runs tasks on this machine. Two commands run its loop:
+`internal/worker/worker` runs tasks on this machine across bounded, isolated execution
+slots (`DefaultConcurrency = 3`, `MaxConcurrency = 8`). Two commands run its
+loop:
 - `agy-worker serve`, a program of its own: as `agent-runner`, reaching the
   queue through the orchestrator's socket ([queue](/modules/queue.md)), or
   as the owner with `--shared-user`;
@@ -26,18 +29,37 @@ is a package of its own because no package may import a command
 ## API
 
 - **`Execute(ctx, task, config)`** runs one task with agy and the
-  CodeRabbit CLI. It takes the machine-wide `agent` lock, writes agy's
-  report schema for the task's kind to `<state>/schemas/`, and picks the
-  model: the task's budget's, which the orchestrator chose for it, else the
-  repo config's, else `task.DefaultModel`, `gemini-4-argon-high`. It clones through the copy of the repo kept in
-  `<state>/copies/` ([gitx](/modules/gitx.md)). For a repo that sets
-  `sandbox_checks`, it builds the Seatbelt sandbox, denied `Secrets` and
-  what `MoreSecrets` names as the task starts, as well as the home folder's
-  ([seatbelt](/modules/seatbelt.md)), where `sandbox-exec` is to be had. An
-  error from `MoreSecrets` fails the task, rather than sandbox it without
-  them. Then [run](/modules/run.md) does the rest. The
-  CodeRabbit CLI gets 40 minutes a review, with its updates switched off.
-  The caller holds the task's lock.
+  CodeRabbit CLI. It claims a numbered agent slot (`agent-1` .. `agent-<N>`)
+  without waiting via `lock.AcquireSlot(locks, "agent", max(Concurrency,
+  MaxConcurrency))` ([lock](/modules/lock.md)), isolates the task's checkout
+  under `<work>/slot-<slot>/<task-id>` (verifying `<work>/slot-<slot>` is a
+  real directory, while keeping `<state>/<task-id>` under the per-task
+  `task-<id>` lock), writes a slot-private report schema
+  `<state>/schemas/slot-<slot>-<schema>.json`, stages a task-scoped read-only
+  `/tmp/agy-diff-*` directory via `run.MakeDiffDir` when `pr.base_sha` is
+  set or `t.Resume` is true and a task-scoped read-only `/tmp/agy-logs-*` directory via
+  `run.MakeLogDir` on every task (removing both on exit), passes session-scoped
+  `agy.SlotSettingsForMode(w.Sandbox, ...)` (`--settings`, scoping `write_file` to
+  `<work>/slot-<slot>/<lower(task.ID)>` without trailing slashes, granting
+  `TreeCommandRules()` only when `w.Sandbox` is true and setting
+  `run.Deps.UnsandboxedAgent = !w.Sandbox` otherwise, and including
+  any `Worker.ReadOnlyDirs`, the log staging directory forwarded to
+  `run.Deps.LogDir`, and any base-sync or resume diff directory forwarded to
+  `run.Deps.DiffDir` and `run.Deps.ReadOnlyDirs`) on `agy.Runner`
+  ([agy](/modules/agy.md)),
+  and picks the model: the task's budget's, which the orchestrator chose for
+  it, else the repo config's, else `task.DefaultModel`, `gemini-4-argon-high`.
+  It clones through the copy of the repo kept in `<state>/copies/`, waiting on
+  `copy-<name>` so concurrent slots serialize around the bare-mirror fetch
+  ([gitx](/modules/gitx.md)). For a repo that sets `sandbox_checks`, it builds
+  the Seatbelt sandbox for that slot (`sandboxForSlot`), denying `Secrets`,
+  what `MoreSecrets` names as the task starts, `<state>/plans`, every sibling
+  `<work>/slot-<j>` (`j != slot`), and the home folder's secrets while keeping
+  `<state>/<task-id>/git` readable so `git` and Go VCS stamping inside checks
+  continue to work ([seatbelt](/modules/seatbelt.md)). An error from
+  `MoreSecrets` fails the task, rather than sandbox it without them. Then
+  [run](/modules/run.md) does the rest. The CodeRabbit CLI gets 40 minutes a
+  review, with its updates switched off. The caller holds the task's lock.
 - **`StopSignals()`** are the signals both commands stop on: Ctrl-C,
   SIGTERM, and SIGHUP, as a closing terminal sends, unless it is ignored,
   as under nohup. Left to its default, SIGHUP would end a command at once,
@@ -47,17 +69,26 @@ is a package of its own because no package may import a command
   with the default directories `agy-worker serve` and
   `agy-orchestrator serve --shared-user` never take tasks from one queue at
   once, and the tasks claimed in it are this worker's to put back.
-- **`Serve(ctx, queue)`** works through the queue one task at a time:
-  1. it puts back whatever is claimed, which belonged to a worker that died;
-     and with nothing running yet, it clears the checkouts in the work root
-     that crashed runs left, since a run clears its own, about the repo's
-     size each. Only a folder whose name a task ID can have, and whose
-     task's state the state root keeps, is cleared, so a work root pointed
-     somewhere else loses nothing; a link is never followed, and checkouts
-     kept for debugging stay;
-  2. it claims the oldest task, runs it, and reports the outcome;
-  3. on an empty queue, it waits `Idle`, 30 seconds by default, or until
-     `Wake` fires, as the orchestrator's passes make it.
+- **`Serve(ctx, queue)`** runs `min(max(Concurrency, 1), MaxConcurrency)`
+  worker goroutines sharing a thread-safe `claimer` (synchronizing `Logf` and
+  `Reported` callbacks when more than one goroutine runs, and attaching a
+  `sync.Mutex` to a `Local` queue if `Dir.Lock` is nil):
+  1. before any goroutine starts, it puts back whatever is claimed, which
+     belonged to a worker that died; and when `!KeepCheckout`, it sweeps stale
+     checkouts that crashed runs left in both `<work>` and real directories
+     `<work>/slot-1` .. `<work>/slot-<slots>`. Only a folder whose name a task
+     ID can have (excluding top-level `slot-1` .. `slot-<slots>`), whose task's
+     state the state root keeps, and whose `task-<id>` lock can be taken without
+     waiting and held through removal (skipping any active `agy-worker run`) is
+     cleared, so a work root pointed somewhere else loses nothing; a link is
+     never followed, and checkouts kept for debugging stay;
+  2. each goroutine claims the oldest task through `claimer`, wakes an idle
+     sibling goroutine when a claim succeeds in case more tasks are queued,
+     runs the task, and reports the outcome before releasing its active-claim
+     count;
+  3. on an empty queue, idle goroutines wait `Idle`, 30 seconds by default, or
+     until `Wake` (or a sibling's claim wakeup) fires, as the orchestrator's
+     passes make it.
 - **The queue** is `Local`, the directory itself, when the worker runs as
   the orchestrator's user, or `queue.Remote`, the orchestrator's socket,
   when it doesn't.
@@ -65,18 +96,30 @@ is a package of its own because no package may import a command
 ## A task from the queue
 
 - **Checked before it runs.** A queue item skips the task file's loader, so
-  the worker applies the loader's defaults, validates it and loads its repo
-  config. A task that can't start is reported `failed`, like any other.
+  the worker applies the loader's defaults and validates the task and its
+  embedded `repo_config`. A task that can't start is reported `failed`, like
+  any other.
 - **Its outputs are this run's.** Under the task's lock, the worker removes
-  what an earlier run of the task left in its output directory, so a run
-  that fails before it writes a result sends nothing older with its report.
+  what an earlier run of the task left in its output directory unless
+  `t.Resume` is true (when `run.Execute` first loads the saved checkpoint from
+  `<state>/<task>/out` before clearing `<state>/<task>`), and keeps the report's
+  output path empty when `execute` returns an error or preserves the prior
+  checkpoint (`Result.KeptCheckpoint` or a `saved patch unavailable:` rejection)
+  so a run that fails before it writes a fresh result sends nothing older over a
+  remote worker socket. For a resumed task (`t.Resume`)
+  with an empty output path (including a mid-run cancellation before a
+  replacement checkpoint is written), the worker sets `Done.KeepOutputs` so the
+  remote queue server preserves the orchestrator's saved checkpoint without
+  shipping stale worker files ([queue](/modules/queue.md)).
 - **Cancelled while it runs.** Every 5 seconds the worker asks its queue
   whether the owner cancelled the task, through the socket for a worker of
   its own user, which marks its claim alive too
   ([queue](/modules/queue.md)). A cancelled run stops as stopping does,
   its agent and checks with it, and is reported `cancelled`, with the
-  outputs it left, not as the failure stopping it looks like.
-- **The report** carries the outcome and the reason, and through the socket
+  outputs it left (or `KeepOutputs` when a resumed task wrote no replacement
+  outputs), not as the failure stopping it looks like.
+- **The report** carries the outcome, the reason and `KeepOutputs` when a
+  resumed task leaves no replacement outputs, and through the socket
   the files publishing reads ([queue](/modules/queue.md)). `Reported` hears
   of each report the queue took: `agy-worker serve` prints it, and the
   orchestrator logs it and starts a pass sooner to collect it.
@@ -85,8 +128,10 @@ is a package of its own because no package may import a command
 
 - **Claiming:** a claim that fails is tried again after `Idle`, and 20
   failures in a row stop `Serve`, about ten minutes at the default. A claim
-  whose answer was lost may have gone through, so the next claim first puts
-  back any: the worker holds no other claim then.
+  whose answer was lost may have gone through, so `claimer` puts claimed items
+  back (`Requeue`) before the next claim only when `active == 0`—deferring the
+  sweep while any sibling slot holds an in-flight task or report so a sibling's
+  claim is never requeued underneath it.
 - **Starting:** putting back what was claimed waits out an orchestrator
   that is restarting, for the same 20 tries.
 - **Reporting:** a report is tried 6 times, 10 seconds apart, since the

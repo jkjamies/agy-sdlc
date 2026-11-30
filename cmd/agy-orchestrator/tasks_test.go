@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,35 +13,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/lock"
-	"github.com/jkjamies/agy-sdlc/internal/queue"
-	"github.com/jkjamies/agy-sdlc/internal/task"
-	"github.com/jkjamies/agy-sdlc/internal/worker"
+	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
-// sharedEnv is an orchestrator's directories under one temporary root, with
-// one repo config, demo, whose clone fails at once: its tasks fail at
-// checkout, before agy could start.
+// sharedEnv is an orchestrator's directories under one temporary root.
 func sharedEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	root := t.TempDir()
-	configs := filepath.Join(root, "repos")
-	if err := os.MkdirAll(configs, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := json.Marshal(map[string]any{
-		"name": "demo", "clone_url": filepath.Join(root, "missing.git"), "base_branch": "main",
-		"checks":              []map[string]any{{"name": "t", "command": []string{"true"}}},
-		"blocking_severities": []string{"critical"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configs, "demo.json"), cfg, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("HOME", filepath.Join(root, "home"))
-	return &env{configDir: configs, stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "outputs"),
+	return &env{stateRoot: filepath.Join(root, "own"), outputs: filepath.Join(root, "outputs"),
 		queueDir: filepath.Join(root, "queue"), queueLock: &sync.Mutex{},
 		orchPath: filepath.Join(root, "orchestrator.json"), appPath: filepath.Join(root, "github-app.json")}, root
 }
@@ -80,10 +64,6 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 			return filepath.Join(root, "work")
 		},
 		"it at the root, which holds everything": func(e *env, root string) string { return "/" },
-		"the repo configs in it": func(e *env, root string) string {
-			e.configDir = filepath.Join(root, "work", "repos")
-			return filepath.Join(root, "work")
-		},
 		"the orchestrator's config in it": func(e *env, root string) string {
 			e.orchPath = filepath.Join(root, "work", "orchestrator.json")
 			return filepath.Join(root, "work")
@@ -97,7 +77,6 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 			return filepath.Join(root, "work")
 		},
 		"it in the orchestrator's state": func(e *env, root string) string { return filepath.Join(e.stateRoot, "work") },
-		"it in the repo configs":         func(e *env, root string) string { return filepath.Join(e.configDir, "work") },
 		"it in the queue":                func(e *env, root string) string { return filepath.Join(e.queueDir, "work") },
 		"it as the queue":                func(e *env, root string) string { return e.queueDir },
 		"the queue linked into it": func(e *env, root string) string {
@@ -132,7 +111,7 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 	}
 	// A sandboxed task is kept from the secrets the config names as it
 	// starts, not only those it named when serve started.
-	body := `{"github":[{"repo":"demo"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":{"KW":{"repos":["demo"]}}}}`
+	body := `{"github":[{"repo":"demo"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":["KW"]}}`
 	if err := os.WriteFile(e.orchPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +240,14 @@ func TestServeRunsTheTasksItQueues(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if passes++; passes == 1 {
-			if err := q.Push(task.Task{ID: "KW-1", Repo: "demo", BaseRef: "main", Ticket: task.Ticket{Title: "a change"}}); err != nil {
+			cfg := repoconfig.Config{
+				Name:               "demo",
+				CloneURL:           filepath.Join(root, "missing.git"),
+				BaseBranch:         "main",
+				Checks:             []repoconfig.Check{{Name: "t", Command: repoconfig.Command{"true"}}},
+				BlockingSeverities: []string{"critical"},
+			}
+			if err := q.Push(task.Task{ID: "KW-1", Repo: "demo", BaseRef: "main", Ticket: task.Ticket{Title: "a change"}, RepoConfig: cfg}); err != nil {
 				return err
 			}
 		}
@@ -304,5 +290,27 @@ func TestServeRunsTheTasksItQueues(t *testing.T) {
 	// Its result is under --outputs, where publishing reads it.
 	if _, err := os.Stat(filepath.Join(e.outputs, "kw-1", "out", "result.json")); err != nil {
 		t.Fatalf("no result where the passes read it: %v", err)
+	}
+}
+
+func TestSharedUserTriageAgyUsesPlanModelAndLayout(t *testing.T) {
+	e, root := sharedEnv(t)
+	if err := os.WriteFile(e.orchPath, []byte(`{"agent_model":{"default":"gemini-3.8-flash-medium","plan":"gemini-4-argon"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, release, err := e.worker(filepath.Join(root, "work"), true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	p := e.triageAgy(w, func(name string) (repoconfig.Config, error) {
+		return repoconfig.Config{Name: name}, nil
+	})
+	if p.Layout != w.Layout || !p.Sandbox {
+		t.Fatalf("triageAgy = %+v", p)
+	}
+	model, err := p.Model(planner.Input{}, repoconfig.Config{Name: "demo"})
+	if err != nil || model != "gemini-4-argon" {
+		t.Fatalf("Model() = %q, %v; want gemini-4-argon", model, err)
 	}
 }

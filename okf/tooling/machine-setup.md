@@ -5,8 +5,9 @@ description: What the Mac running the framework needs, covering agy's permission
 tags: [setup, agy, coderabbit, github-app, macos]
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-16T02:16:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-11T17:58:00Z }, { by: agent:cursor, at: 2026-11-12T22:03:00Z }, { by: agent:antigravity, at: 2026-11-14T01:26:00Z }]
 ---
 
 # Machine setup
@@ -17,24 +18,51 @@ Sign in, then give headless runs exactly the permissions the worker relies
 on, in `~/.gemini/antigravity-cli/settings.json`:
 
 ```json
-{ "permissions": { "allow": [
-  "write_file(/Users/<you>/.agy-sdlc/work/)",
-  "command(regex:^npm run okf$)"
-] } }
+{
+  "permissions": {
+    "allow": [
+      "write_file(/Users/<you>/.agy-sdlc/work/)",
+      "command(regex:^npm run okf$)"
+    ],
+    "deny": [
+      "mcp(*)"
+    ]
+  }
+}
 ```
 
-- **`write_file`:** headless runs can't write files without it. It must cover
-  the work root only: git directories and outputs live in the state root,
-  which the agent must not be able to write.
+- **`write_file`:** headless runs can't write files without it. `settings.json`
+  keeps a single top-level `write_file` rule covering the work root only (so
+  changing worker concurrency never requires rewriting `settings.json`), while
+  git directories and outputs live in the state root, which the agent must not
+  be able to write. At runtime, each worker slot (`slot-1` .. `slot-<N>`)
+  passes session-scoped `--settings` (`SlotSettings`) that scope `write_file`
+  to the active task checkout `<work>/slot-<slot>/<task-id>` without trailing
+  slashes (so `agy`'s `exebox` Seatbelt sandbox mounts the checkout read-write
+  even under `~/.agy-sdlc/work`) and keep host paths
+  outside the checkout default-closed (allowing surgical `read_file(<dir>)` only
+  for worker-staged `readOnlyDirs` validated outside `<state>` and sibling slots,
+  plus `TreeCommandRules()` when sandboxed for standalone repo-relative
+  read-only `ls`, `find`, and `grep` alongside `mkdir [-p]`, `mv [-f]`,
+  and `rm -f|-rf|-fr` inside the checkout)
+  while explicitly denying sibling slots' `read_file` and `write_file`,
+  `read_file(<state>/plans)` and `write_file(<state>)`, and read-only
+  triage/planning passes run outside the work root with `ReadOnlySettings()`
+  denying `write_file(*)`, `command(*)` and `mcp(*)` ([agy](/modules/agy.md)).
 - **The command rules:** they must match exactly the checks the repo configs
   mark `agent_may_run`, each character taken literally, as `init` writes
   them. A denied command can end the agent's turn with no output.
-- **No git rule, no shell, no catch-all.** The agent doesn't need git, and
-  a `git diff` rule isn't read-only. `doctor` fails a rule that lets agy
-  run git, a shell, or anything at all.
+- **`mcp(*)` in `permissions.deny`:** global MCP servers in
+  `~/.gemini/config/mcp_config.json` default to `ask` in `agy`, and in headless
+  `-p` mode an `ask` MCP tool call immediately aborts the turn (`agy denied
+  mcp`). Denying `mcp(*)` (`Deny > Ask > Allow`, checked by `doctor` and written
+  by `agy-rules --write`) keeps headless triage, planning and worker runs from
+  reaching user MCP credentials or aborting on unconfigured MCP tools.
+- **No git rule, no shell, no catch-all, no MCP allow.** The agent doesn't need
+  git, and a `git diff` rule isn't read-only. `doctor` fails a rule that lets
+  agy run git, a shell, an MCP tool, or anything at all.
 - **The sandbox:** checks that can't run inside agy's `--sandbox` stay off
-  `agent_may_run`, and the worker runs them itself. KodalityWasm's Vite-based
-  `check` and `build` need to write `node_modules/.vite`. When a sandboxed
+  `agent_may_run`, and the worker runs them itself. When a sandboxed
   command fails, agy asks to re-run it outside the sandbox, headless mode
   denies that, and the turn ends.
 - **Trusted workspaces:** keep `~/.agy-sdlc` out of `trustedWorkspaces`, so a
@@ -46,10 +74,13 @@ on, in `~/.gemini/antigravity-cli/settings.json`:
 
 ## CodeRabbit
 
-Sign in to the CLI. Each review counts against the account's hourly quota, 3
-an hour on the Free plan, and a task can use up to `max_fix_rounds + 1` of
-them. The worker sets `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` for its
-reviews.
+Sign in to the CLI. Each `--deep --fresh` review counts against the account's
+quota (3 an hour on the Free plan), and a task can use up to `max_reviews` (`10`
+by default, `1..15`) of them. `coderabbit.Runner` sets `NODE_USE_SYSTEM_CA=1` by default so the CLI's
+Bun/Node runtime trusts the system's root certificate store (such as macOS's
+`System.keychain` behind an enterprise TLS proxy) without requiring an
+exported PEM bundle, and the worker sets
+`CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` for its reviews.
 
 **Its GitHub app, on the agent's pull requests.** They open as drafts and go
 ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
@@ -84,7 +115,7 @@ alone. It keeps a shallow copy of each repo under the state root, in
 local path alone. A copy takes about the space of one checkout's git
 directory, and grows a little with each fetch. Deleting `copies/`, or
 one copy in it, is safe: the next run clones afresh. Each target repo's
-toolchain must be installed, such as Node 22 for KodalityWasm.
+toolchain must be installed, such as Go 1.27.4+ for `agy-sdlc`.
 
 ## The GitHub App and the login
 
@@ -93,12 +124,14 @@ It never acts as itself. Create it once, under the account's (or the
 organization's) **Settings → Developer settings → GitHub Apps**:
 
 - **Repository permissions:** Contents, Issues and Pull requests set to
-  **Read and write**, and Checks and Commit statuses to **Read-only**, so a
-  draft waits for its checks ([resolve](/workflows/resolve.md)). Everything
-  else stays at no access, Workflows included. An App made before the
-  checks were read lacks the last two: add them, then approve them on each
-  installation, as GitHub asks the account's owner to. Until then, drafts
-  go ready without waiting for their checks, and `doctor` warns.
+  **Read and write**, and Actions, Checks and Commit statuses to **Read-only**,
+  so a draft waits for its checks and fix rounds can read failed GitHub
+  Actions job logs ([resolve](/workflows/resolve.md)). Everything else stays
+  at no access, Workflows included. An App made before checks or Actions logs
+  were read lacks them: add them, then approve them on each installation, as
+  GitHub asks the account's owner to. Until then, drafts go ready without
+  waiting for their checks or fix rounds see only check summaries, and
+  `doctor` warns.
 - **Logging in:** tick **Enable Device Flow**, so the owner can log in from
   a terminal, and leave **Expire user authorization tokens** ticked, so a
   login lasts 8 hours at a time and renews itself. No callback URL is
@@ -119,8 +152,9 @@ organization's) **Settings → Developer settings → GitHub Apps**:
 `agy-orchestrator init --client-id <it> --owner <your login>` checks
 every answer, then makes the folders private and writes this config and
 the orchestrator's, keeping any already there; it also lists the rules
-agy needs. The repo configs live in `~/.agy-sdlc/repos`, which `init`
-makes, and `agy-orchestrator repo add OWNER/REPO` writes one. It refuses a
+agy needs. Repositories are discovered from the App's installations and
+their root toolchain files, with per-repo switches and overrides in
+`~/.agy-sdlc/orchestrator.json` ([repoconfig](/modules/repoconfig.md)). It refuses a
 work root that holds what the orchestrator trusts, as
 `serve --shared-user` does. `app set` changes the config later, and
 `edit app` anything in it ([Running it](/tooling/operations.md)). It goes
@@ -138,7 +172,39 @@ Where the organization's push rules accept only commits whose author is one
 of its people, add `"commit_author": "owner"`: the owner authors the
 agent's commits, and the App's bot is credited as co-author.
 
-Then log in, as the owner, and check the machine:
+**Or a personal access token (`auth_mode: "token"`).** Where creating or
+installing a GitHub App isn't practical, use a fine-grained personal access
+token with **Repository access** set to **All repositories**, or to **Only
+select repositories** (GitHub allows at most 50) naming the target
+repositories (Contents, Issues and Pull requests set
+to **Read and write**, and Commit statuses to **Read-only**; fine-grained
+tokens offer no Checks permission, so GitHub Check Runs can go unread and a
+draft can be marked ready before its CI finishes). Leave Workflows off, so the token can't
+push changes to `.github/workflows` files (scripts those workflows invoke, such
+as `package.json` scripts, remain editable unless listed in `protected_paths`):
+`doctor` can't see a token's permissions. The
+page's **Generate a token on GitHub** link opens GitHub's form with the
+name, a 90-day expiry and these permissions filled in; GitHub can't fill in
+the resource owner or the repositories, so pick those there:
+`agy-orchestrator init --token --owner <your login>`, then
+`agy-orchestrator login --token` (or toggle **Personal access token** on the
+page's **GitHub** panel). In token mode, `client_id` is omitted and the owner
+authors the agent's commits directly. The repositories the token reaches are
+the ones discovered, as an App installation's are: with All repositories,
+every one its resource owner (you, or the one organization it is made for)
+holds. The first sync lists them all, page by page, which for a large
+organization takes minutes, and caches the list in `token-repos.json` beside
+the login; later syncs read the cache. Saving a new token drops it, and
+`agy-orchestrator repo sync --refresh` lists the repositories again, to pick
+up ones made or granted since. A sync adds each new repository turned off,
+with the clone URL and base branch the listing gives, and asks GitHub nothing
+more about it: its setup and checks are inferred from its root files and saved
+when it is starred, enabled or configured, or the first time a ticket, a
+schedule or a command needs it. The token is saved in the same login
+file without a refresh token, so it lasts as long as GitHub lets it: when
+it expires or is revoked, run `login --token` again with a new one.
+
+In `app` mode, log in, as the owner, and check the machine:
 
 ```sh
 agy-orchestrator login    # shows a code to enter at github.com/login/device
@@ -148,8 +214,8 @@ agy-orchestrator doctor   # every check, with how to fix what fails
 - **The code:** enter only a code you started yourself. Whoever gets you to
   enter theirs gets your login.
 - **The login** lands in `~/.agy-sdlc/secrets/github-user.json`, mode 600 in
-  a mode 700 directory, and renews itself for 6 months. After that, or once
-  GitHub refuses its refresh token, run `login` again.
+  a mode 700 directory, and in `app` mode renews itself for 6 months. After
+  that, or once GitHub refuses its refresh token, run `login` again.
 - **`whoami`** says whose it is. **`logout`** forgets it here; revoking it
   is done on GitHub, under **Settings → Applications → Authorized GitHub
   Apps**.
@@ -166,38 +232,43 @@ the App's page under **Private keys**, and delete it from the machine. A
 
 ## The orchestrator
 
-`~/.agy-sdlc/orchestrator.json` names the ticket sources. `init` writes it
-with none; `repo add --issues`, `repo issues` and `jira set` add them, as
-the page does, and `edit orchestrator` changes the rest
-([Running it](/tooling/operations.md)):
+`~/.agy-sdlc/orchestrator.json` names the ticket sources and per-repo settings.
+`init` writes it with none; `login`, `serve` startup and `repo sync`
+automatically sync each repository the App or token reaches into `github` with
+`"off": true` until enabled (inferring `setup` and `checks` immediately in `app`
+mode, and lazily in `token` mode when a repository is starred, enabled,
+configured or first needed), while `repo issues`, `repo set`, `repo infer`,
+`repo coderabbit` and
+`jira set` add or update settings, as the page does, and `edit orchestrator`
+changes the rest ([Running it](/tooling/operations.md)):
 
 ```json
 {
   "label": "AGY",
   "every": "2m",
   "max_attempts": 3,
+  "max_concurrent": 3,
   "prune_days": 14,
-  "github": [{ "repo": "kodalitywasm" }],
+  "github": [{ "repo": "agy-sdlc" }],
   "jira": {
     "base_url": "https://<company>.atlassian.net",
     "email": "<owner's email>",
     "token_file": "~/.agy-sdlc/secrets/jira-token",
-    "projects": {
-      "KW": { "repos": ["kodalitywasm"] },
-      "MOB": { "repos": ["android-app", "ios-app", "backend"], "components": { "Android": "android-app", "iOS": "ios-app" } }
-    }
+    "projects": ["PROJ", "KW"]
   }
 }
 ```
 
-`github` lists repo configs whose issues are tickets; `"off": true` in an
+`github` lists repositories and their settings; `"off": true` in an
 entry, or in `jira`, takes no new tickets from it, while those it took go
 on, as `repo issues NAME off` and `jira off` write it. `jira` is optional; its
 token is an API token of the owner's, in a file with mode 600, or it is
-refused. Its `projects` map each project to its repo configs, always as an
-object: one repo, as `KW` above, or several, as `MOB`, where each ticket
-names its repo with a `repo:<name>` label, or a component the project maps.
-One that names no single repo waits, with a note saying how
+refused. Its `projects` list the Jira project keys to watch, with no
+pre-mapping to specific repositories: each ticket can target one or more of the
+machine's configured repositories with `repo:<name>` labels or matching Jira
+components, or let a configured `Router` infer the target repository or
+repositories from the ticket and checkouts (and wait with a comment on the
+ticket when no `Router` is configured or routing is ambiguous)
 ([tickets](/modules/tickets.md)).
 
 - **A token with scopes,** which Atlassian lets you limit and which suits an
@@ -211,8 +282,21 @@ One that names no single repo waits, with a note saying how
   The page's Jira form takes it as well. The page and `doctor` ask that
   address, with no credential, to check the cloud ID is the site's own
   before the token goes anywhere, and only warn where it doesn't answer.
+- **`"max_concurrent"`** sets both the orchestrator's asynchronous `ModelPool`
+  concurrency (`Route`, `Triage`, `GrillPlan`/`Plan` on all `serve` / `start`
+  runs) and, independently, how many coding worker tasks `serve --shared-user`
+  runs in parallel across isolated slots (`3` by default, `1..8`, editable in
+  Setup → **The config files** → `orchestrator.json` + **Restart**, and
+  overridable with `--concurrency` on `serve` or `start` even without
+  `--shared-user`; on a separate worker process, `agy-worker serve --concurrency`
+  sets the worker's task pool size) ([worker](/modules/worker.md),
+  [orchestrate](/workflows/orchestrate.md)).
 - **`"picked_up": false`** stops the comment the orchestrator posts on a
   ticket when the agent starts its work ([orchestrate](/workflows/orchestrate.md)).
+- **`"schedules"`** lists scheduled prompts (`id`, `repo`, `title`, `prompt`,
+  `cadence` as `once`, `daily` or `weekly`, `day`, `at`, `pr`, and `off`),
+  added and managed from the page's **Scheduled prompts** panel or with
+  `agy-orchestrator schedule` ([orchestrate](/workflows/orchestrate.md)).
 
 ### Notifications
 
@@ -241,7 +325,7 @@ Triage and planning on models, and the approval policy, are optional too:
 ```json
 {
   "models": { "provider": "ollama", "fast": "gemma4:12b", "strong": "gemma4:26b", "num_ctx": 16384 },
-  "approval": { "required": true, "skip": [] }
+  "approval": { "skip": [] }
 }
 ```
 
@@ -252,10 +336,11 @@ Triage and planning on models, and the approval policy, are optional too:
   own default applies, as little as 4,096 tokens, and a long ticket fails
   triage instead.
 - **`gemini`:** genai reads its environment ([models](/modules/models.md)).
-- **Approval:** with models, every planned change waits for the owner's
-  `/approve`. Each `skip` entry, such as `"docs:low"`, lets that kind and
-  risk go ahead unasked, and trusts whoever can write the tickets to not
-  dress other work up as it ([orchestrate](/workflows/orchestrate.md)).
+- **Approval:** every planned change waits for the owner's `/approve` by
+  default (`serve --shared-user` and `models` alike). Each `skip` entry, such
+  as `"docs:low"`, lets that kind and risk go ahead unasked when there are no
+  open questions, and trusts whoever can write the tickets to not dress other
+  work up as it ([orchestrate](/workflows/orchestrate.md)).
 - **Unknown keys are errors,** so a misspelt setting can't quietly leave its
   default in place.
 
@@ -304,9 +389,11 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   once fails again each minute. Its log, `~/.agy-sdlc/logs/orchestrator.log`,
   says why.
 - **Its environment** is the terminal's `PATH`, so agy, CodeRabbit and the
-  repos' tools are found as there, Gemini's project settings, and the
-  proxy, `HTTPS_PROXY` and the like, unless its address holds a user name
-  or password, however it is written.
+  repos' tools are found as there, Gemini's project settings, TLS root
+  certificate settings (`NODE_USE_SYSTEM_CA`, `NODE_EXTRA_CA_CERTS`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`),
+  and the proxy, `HTTPS_PROXY` and the like, unless its address holds a user
+  name or password, however it is written.
   A Gemini API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`,
   or Ollama. The SSH agent is launchd's own, which a Mac's terminals use
   too unless told otherwise; one a shell profile starts isn't passed on.
@@ -346,8 +433,7 @@ agy-orchestrator serve --shared-user    # or start --shared-user, under launchd
   `~/.agy-sdlc/work` (`--work`), the one place agy's `write_file`
   permission covers; and the queue in `~/.agy-sdlc/queue`. The state and
   the outputs must be separate. The work root must hold none of the
-  others, must be apart from the repo configs, neither holding them nor in
-  them, and must hold neither the configs in `~/.agy-sdlc` nor the login.
+  others, and must hold neither the configs in `~/.agy-sdlc` nor the login.
 - **agy and CodeRabbit** are signed in as the owner.
 - **Stopping it**, with `stop`, the page's **Stop** or Ctrl-C, stops the
   task it is running, which starts over once it is back. Closing its
@@ -404,17 +490,9 @@ chmod 700 ~
 
 Group membership takes effect at the next sign-in. Then, as `agent-runner`,
 sign in to `agy` and CodeRabbit, and install the toolchain the checks need,
-such as Node 22. The worker needs the repo configs in a folder it can read
-but not write, so the owner keeps a copy where the group may only read:
-
-```sh
-# as the owner: the repo configs for the worker, readable by the group alone
-mkdir -p /Users/Shared/agy-sdlc-repos && cp ~/.agy-sdlc/repos/*.json /Users/Shared/agy-sdlc-repos/
-chgrp -R agy-sdlc /Users/Shared/agy-sdlc-repos && chmod 750 /Users/Shared/agy-sdlc-repos && chmod 640 /Users/Shared/agy-sdlc-repos/*.json
-```
-
-Copy a config there again whenever it changes: the orchestrator reads
-`~/.agy-sdlc/repos`, and the worker reads its copy.
+such as Node 22. Each task sent over the socket carries its own resolved
+`repo_config` ([task](/modules/task.md)), so the worker needs no repo config
+files on disk.
 
 Start the two sides:
 
@@ -422,7 +500,7 @@ Start the two sides:
 # as the owner: the queue and the outputs stay the owner's, mode 700
 agy-orchestrator serve --worker-socket /Users/Shared/agy-sdlc/worker.sock --group agy-sdlc --outputs ~/.agy-sdlc/worker-outputs
 # as agent-runner, without --shared-user
-agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Users/<owner>/.agy-sdlc/secrets/github-user.json --config /Users/Shared/agy-sdlc-repos
+agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Users/<owner>/.agy-sdlc/secrets/github-user.json
 ```
 
 - **The socket's directory** is made by the orchestrator in `/Users/Shared`,
@@ -437,12 +515,8 @@ agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Use
   the owner's App config to learn where the login is.
 - **What `agent-runner` can still change:** its own home, so code a check
   runs can alter its tools and settings for later tasks. Install
-  `agy-worker`, its repo configs and agy's permission settings where it can
-  read but not write them. The worker refuses repo configs it could
-  change: they must belong to another user, closed to it all the way up
-  ([CLI](/modules/cli.md)). Its default, `~/.agy-sdlc/repos` in its own
-  home, is its own, so give it `--config` naming the folder above, which
-  the owner made.
+  `agy-worker` and agy's permission settings where it can
+  read but not write them ([CLI](/modules/cli.md)).
 - **What `agent-runner` holds:** its own sign-ins, to agy and CodeRabbit,
   and any MCP keys it is given. Code a check runs can reach those, so give
   it accounts and keys that are worth little on their own.

@@ -5,15 +5,21 @@ description: This bundle's format contract, covering what OKF v0.2 requires, the
 tags: [okf, format, frontmatter, conventions]
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-17T17:51:00Z }
+verified:
+  - { by: human:jkjamies, at: 2026-11-11T01:50:00Z }
+  - { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
+sources:
+  - resource: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md
+    title: Open Knowledge Format Specification v0.2
 ---
 
 # OKF format
 
 This bundle is written in the Open Knowledge Format, version 0.2, as defined
 by `SPEC.md` in
-[GoogleCloudPlatform/open-knowledge-format](https://github.com/GoogleCloudPlatform/open-knowledge-format).
+[GoogleCloudPlatform/knowledge-catalog](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md).
 The specification is the authority; this concept is a claim about it, plus the
 stricter profile this bundle adds.
 
@@ -23,21 +29,18 @@ stricter profile this bundle adds.
 - `index.md` and `log.md` are reserved at every level. Every other `.md` file
   is a concept.
 - Every concept has a parseable YAML frontmatter block with a non-empty
-  `type`. That is the only required field, and type values aren't registered
-  anywhere.
-- An `index.md` carries no frontmatter, except that the bundle-root one may
-  declare `okf_version`, and nothing else. This bundle declares
-  `okf_version: "0.2"`.
+  `type`. That is the only required field in the base specification.
+- Subdirectory `index.md` files and `log.md` carry no frontmatter. The
+  bundle-root `index.md` declares `okf_version: "0.2"` and `bundle: agy-sdlc`
+  (and may declare an optional `types` list of bundle-specific custom types).
 - A `log.md` groups prose entries under `YYYY-MM-DD` headings, newest first.
-- Timestamps are ISO 8601 times with an explicit offset. `generated.at`
-  supersedes the older `timestamp`.
-- Consumers tolerate unknown keys, unknown types, missing indexes and broken
-  links. Producers may add keys.
+- Timestamp-valued metadata uses ISO 8601 datetimes with an explicit UTC
+  offset. `generated` supersedes the legacy v0.1 `timestamp`.
 
 ## The house profile
 
-Everything here is stricter than the specification. That's legal, but not
-portable: a bundle that ignores all of it is still conformant.
+Everything here is enforced by the standalone validator in `scripts/okf/`
+([OKF conformance](/tooling/okf-conformance.md)).
 
 **Layers.** One directory per layer, each with an `index.md`:
 
@@ -45,53 +48,56 @@ portable: a bundle that ignores all of it is still conformant.
 |---|---|---|
 | `orientation/` | what the framework is, how work flows, where it is headed, the glossary | `Architecture`, `Reference` |
 | `standards/` | the rules every change obeys | `Standard` |
-| `workflows/` | the three commands end to end | `Workflow` |
-| `modules/` | the Go packages | `Platform-Package` |
-| `tooling/` | CI, conformance, review, machine setup | `Tooling` |
+| `workflows/` | the commands end to end | `Workflow` |
+| `modules/` | the Go packages | `Package` |
+| `tooling/` | CI, conformance, review, machine setup, releases, runbook | `Tooling` |
 
-**Frontmatter.** Every concept carries `type`, `title` (matching its H1),
-`description` (one line, matching its index entry), `tags` (a flow list of
-lowercase words), `status` (`draft`, `stable` or `deprecated`), and
-`generated`. It also carries `sensitivity: internal` and `bundle: agy-sdlc`,
-which are producer extensions that let a shared store control access by row.
+**Frontmatter.** Every concept carries `type`, `title` (matching its `# H1`,
+except `type: Template`), `description` (one line, matching its directory
+`index.md` entry), `tags` (a non-empty list of unique lowercase `kebab-case`
+slugs), `sensitivity` (`public`, `internal`, `confidential` or `restricted`;
+`internal` today), `bundle: agy-sdlc`, `status` (`draft`, `stable` or
+`deprecated`; defaults to `stable` when omitted), and `generated`. Unknown
+frontmatter keys are rejected.
 
-`generated` is `{ by: <actor>, at: <time> }` on one line:
-- `by` is an actor: `human:<id>` for a person, `<producer>/<version>` for an
-  agent or tool, or `process:<id>` for an automated process. Every concept
-  here says `human:jkjamies`, the owner, whatever tool drafted it.
-- `at` is when the concept last changed meaning. Cosmetic fixes don't move it.
+`generated` is `{ by: <actor>, at: <time> }`:
+- `by` is an actor: `human:<id>` for a person, `agent:<id>` or `<agent>/<model>`
+  for an agent, or `process:<name>` for an automated process.
+- `at` is when the concept was originally created (`YYYY-MM-DD` or
+  `YYYY-MM-DDTHH:MM:SSZ`). It is set once on creation and only changed if the
+  concept is rewritten from scratch; subsequent updates bump `verified`.
 
-Every value fits on one line, so the conformance tests can read frontmatter
-without a YAML library.
+**`verified`** tracks who or what last confirmed or updated the concept:
+`verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }` (or an ascending
+chronological list of `{ by, at }` entries). The latest `verified.at` must be
+`>= generated.at`. A concept with `status: stable` (or omitted `status`) must
+have `verified` present with its latest `verified.at >= max(generated.at,
+sources[].last_modified)`. When the validator runs in diff mode (`--diff-base`
+or `--changed-files`), any `stable` concept modified in the diff must also
+update `verified.at` (or transition to `status: draft`), and any newly added
+concept must set a current `generated.at`.
 
 **`resource`** is optional. Where a concept documents one unit of the repo, it
-is an absolute URL into the repo on `main`, such as
-`https://github.com/jkjamies/agy-sdlc/tree/main/internal/publish`. *Why:* the
-specification makes `resource` a URI identifying the thing described, and
-resolves a bare relative path against the bundle. A path like
-`internal/publish` would therefore point at `okf/internal/publish`, which
-doesn't exist.
+is the repo-relative path of that unit (such as `internal/publisher/publish` or
+`cmd/agy-worker`), and the path must exist in the repository.
 
-**`status: draft`** marks knowledge written ahead of the code, such as
-[Target architecture](/orientation/target-architecture.md). Concepts land
-`stable` in the same change as the code they describe.
+**`sources`** is an optional provenance list of entries with `resource` (valid
+`http(s)://` URL, bundle-absolute `/...` path, or existing repo-relative path)
+and optional `id`, `title`, `author`, `usage_count` and `last_modified`.
 
-**`verified`**, from the specification's trust family, is appended when a
-person confirms a concept: `verified: [{ by: human:jkjamies, at: ... }]`.
-Without it a concept is machine-produced and unverified, which is what every
-concept written by an agent starts as. `sources` and `stale_after` are unused.
+**Types.** Canonical types come from the shared taxonomy in
+`scripts/okf/taxonomy.go` (including `Architecture`, `Standard`, `Workflow`,
+`Package`, `Tooling`, `Reference`); known synonyms such as `Platform-Package`
+are rejected with a pointer to `Package`.
 
-**Types.** `Architecture`, `Standard`, `Workflow`, `Platform-Package`,
-`Tooling`, `Reference`. Add one by defining it here first. The set matches the
-owner's `automation-agent` bundle, less its `Agent` type, so the two can share
-a store.
-
-**Links.**
-- In concepts, links are bundle-absolute: `[security](/standards/security.md)`
-  resolves from the bundle root.
-- Index entries link relatively, as the specification's example does:
-  `* [Title](file.md) - description`.
-- Every link resolves; anchors aren't checked.
+**Links and progressive disclosure.**
+- Across all bundle markdown files (`index.md`, `log.md` and concepts),
+  internal links are bundle-absolute: `[security](/standards/security.md)` and
+  `* [Security](/standards/security.md) - ...` resolve from the bundle root.
+  Relative or shorthand links are rejected.
+- Every concept must be listed in its directory's `index.md` with its exact
+  `description`, every subdirectory `index.md` must be listed in its parent
+  `index.md`, and every concept must be reachable within 3 hops of `/index.md`.
 
 **Logs.** Every material addition, removal or rewrite gets an entry in
 [`log.md`](/log.md). Entries open with a bold action: `**Creation**`,
@@ -116,13 +122,14 @@ explaining belongs in a concept. Two copies of a rule drift.
 - **Rationale is part of the fact.** A load-bearing choice gets a short *Why*
   naming the constraint that forced it.
 - **Knowledge moves with the change.** A change that alters how something
-  works updates its concept and the log in the same commit.
+  works updates its concept (advancing `verified.at` when `status` is `stable`,
+  or setting `status: draft`) and the log in the same commit.
 
 ## Reading is verifying
 
-[The conformance tests](/tooling/okf-conformance.md) check structure, never
-truth, so a concept can pass every one and be wrong. When a task lets you
-check a claim a concept makes, check it. If it's wrong, correct it in the same
-commit and log a **Correction**. Distrust superlatives and absolutes such as
-"only", "never" and "always". Prefer measurements to assertions. Read the
+[The conformance validator](/tooling/okf-conformance.md) checks structure,
+never truth, so a concept can pass every rule and be wrong. When a task lets
+you check a claim a concept makes, check it. If it's wrong, correct it in the
+same commit and log a **Correction**. Distrust superlatives and absolutes such
+as "only", "never" and "always". Prefer measurements to assertions. Read the
 source rather than a summary of it.

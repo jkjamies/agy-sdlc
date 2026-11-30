@@ -3,11 +3,15 @@ type: Workflow
 title: orchestrate
 description: How the orchestrator moves a ticket to a merged pull request, a durable state machine over the task table that finds tickets, hands tasks to the worker, publishes, links and runs review rounds.
 tags: [orchestrator, state-machine, tickets, queue]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/orchestrator
+resource: internal/orchestrator/orchestrator
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-17T17:40:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified:
+  - { by: human:jkjamies, at: 2026-11-11T20:55:00Z }
+  - { by: agent:antigravity, at: 2026-11-14T02:30:00Z }
+  - { by: agent:antigravity, at: 2026-11-16T15:52:00Z }
 ---
 
 # orchestrate
@@ -20,16 +24,19 @@ agy-orchestrator stop               # stop it, and keep it from starting at logi
 agy-orchestrator page               # open the page: what is running, what waits on you
 agy-orchestrator pause | resume     # hold every pass and task, or let them go again
 agy-orchestrator tick               # one pass
-agy-orchestrator serve [--every 2m] # a pass every interval, until stopped
-agy-orchestrator serve --shared-user # the same, running the tasks too, on a single-user Mac
+agy-orchestrator serve [--every 2m] [--concurrency 3] # a pass every interval, with up to N async model calls
+agy-orchestrator serve --shared-user [--concurrency 3] # the same, also running up to N tasks at once, on a single-user Mac
 agy-orchestrator serve --page 127.0.0.1:8249 # the same, with the page
-agy-orchestrator list               # the task table
-agy-orchestrator retry --id KW-12   # start a stopped record over
+agy-orchestrator list [--all]        # active records in the task table (or --all with finished)
+agy-orchestrator schedule           # list, add, enable, pause, run or remove scheduled prompts
+agy-orchestrator adopt OWNER/REPO#N # take over an open pull request, or reconnect one dropped
+agy-orchestrator drop KW-12         # drop an open pull request or pre-PR record (removing trigger label)
+agy-orchestrator retry --id KW-12 [--continue | --reset] # retry keeping approved plan, continue from saved patch, or reset to re-triage
 agy-orchestrator approve --id KW-12 # approve a plan, as /approve would
 agy-orchestrator login              # log in to GitHub as yourself, through the App
 agy-orchestrator whoami             # whose the GitHub login is
 agy-orchestrator logout             # forget the GitHub login here
-agy-worker serve [--queue DIR]      # the worker side, as a program of its own
+agy-worker serve [--queue DIR] [--concurrency 3] # the worker side, as a program of its own
 ```
 
 The orchestrator decides when work starts and moves it along. It holds the
@@ -51,16 +58,66 @@ others:
    assigned to the owner, and labeled `AGY`, matched without regard to case.
    A ticket without a record gets one, in state
    `found`. Records are keyed by the ticket (a Jira key as it is, or a GitHub
-   issue's owner, repo and number), so a ticket never starts twice.
+   issue's owner, repo and number), so a ticket never starts twice. When a
+   ticket matches an unclaimed `closed` record with `PR == 0` and empty `Notes`
+   (such as a dropped or lapsed pre-PR ticket whose owner re-applied `AGY`),
+   intake resets run/plan/triage counters cleanly and moves it back to `found`
+   unless `SuppressRepickup` is set without an explicit `repo:<repo>` label;
+   `SuppressRepickup` clears when a ticket leaves an enabled, healthy `Find`
+   pass (`tickets.IntakeEnabled(src)`, so turning a source off keeps suppression
+   intact) or its `repo:<repo>` label is present again (and dropped child
+   `closed` records stay attached to their own repo IDs rather than hijacking
+   the primary record). Each enabled scheduled prompt (`schedules` in
+   enabled scheduled prompt (`schedules` in `orchestrator.json`) is evaluated
+   with wake-aware anti-stacking guards and spawns at most one record for the
+   current window (`SCHED-<id>-<YYYYMMDD>` for `daily`/`weekly`, or
+   `SCHED-<id>-1` for `once`, which then pauses itself), only when no record
+   for that schedule is still active.
 2. **Results.** Each report the worker left in the [queue](/modules/queue.md)
    moves its record on, and is then removed. A report moves only the record
    waiting for that very task, `queued` for a new task or `fixing` for a fix
    round, and only once. A report that is stale, forged, unreadable or for a
-   record that isn't waiting moves nothing.
+   record that isn't waiting moves nothing. When `Queue.Results()` or
+   `Table.List()` returns partial results alongside a read error, `collect`
+   retains and returns the error while still applying every valid loaded report
+   (and matching `settledFixing` records), and skips `Queue.Ack` on unmatched
+   reports whenever `Table.List()` reported an error so completed work whose
+   record failed to read stays queued until the table reads cleanly. When `serve` enables the bounded
+   asynchronous model pool (`Orchestrator.Pool`), `collectModels` also drains
+   completed routing/triage and planning results on the pass goroutine right
+   after worker results: each result reloads its record from the table, discards
+   cancelled or stale results whose state, ticket snapshot (`Title`, `Body`,
+   `Labels`, `Components`, `Repo`, `Repos`) or, for planning, `Kind`, `Risk`
+   and `Discussion` changed in flight, or whose record has a newer call in
+   flight (`found` and `triaged` results, including failures, are checked
+   against a fresh reread of the ticket—closing an ineligible ticket directly
+   and discarding results whose ticket changed—and a triage or combined outcome is applied
+   only when its triaged repository matches the assigned primary repository), and
+   applies its outcome (`spawnRepoRecord` multi-repo fan-out, `Declined`,
+   `Triaged`, `Planned`, `stepFailed`) so a record whose triage just finished
+   dispatches planning and one whose plan or combined triage+plan just finished advances to `approval`
+   or `queued` in the same pass.
 3. **Steps.** Every record that isn't finished takes at most one step.
-   Steps that call a model go last, so a slow or hung model holds nothing
-   else up, and once one model call fails, the records still waiting for a
-   model wait for the next pass.
+   - In standalone `tick` (`Pool == nil`), steps that call a model (`found`
+     `Route`+`Triage` or single-pass `TriageAndPlan` when `CanCombine(o.Planner)` holds, `triaged` `GrillPlan`/`Plan`) run synchronously and go
+     last, so a slow or hung model holds nothing else up; once one model
+     call fails, remaining model-bound records wait for the next pass, and
+     `lock.ErrBusy` leaves a record in place for the next pass without counting
+     a failure or marking the model down.
+   - In `serve`, `Orchestrator.Pool` (`max_concurrent` or `--concurrency`, `1..8`,
+     default `3`, independent of `--shared-user` worker task slots) runs
+     routing/triage and planning concurrently off the pass loop so passes
+     finish in seconds and intake, worker result collection, PR promotions,
+     and UI/CLI actions never stall behind slow model calls. A `found` or
+     `triaged` record first re-reads its ticket, closing the record and
+     cancelling any in-flight model context if it stopped qualifying (or
+     resetting on `triaged` ticket edits); if paused, already in flight, or all
+     model slots are occupied, it stays in place without counting a failure or
+     setting `modelDown`. Otherwise, a deep value copy of the record is
+     submitted to `ModelPool`, which wakes `serveLoop` (`soon`) on completion.
+     On shutdown, `serveLoop` cancels all in-flight model contexts and calls
+     `Close()` to wait for background goroutines before releasing the
+     orchestrator lock.
 
 Each step is saved before the next begins, so a restart, or a pass that
 stops halfway, resumes where it was.
@@ -69,15 +126,18 @@ stops halfway, resumes where it was.
 default. With `webhooks` in the config it also listens, and a signed event
 from GitHub or Jira starts a pass sooner: 5 seconds after it, and no sooner
 than 30 seconds after the last ([intake](/modules/intake.md)). Polling goes
-on either way, so a lost event only means a later pass. When `serve` runs
-the tasks itself, a report from its worker starts a pass sooner the same
-way, to collect it, as do Resume, Retry and Approve on the page.
+on either way, so a lost event only means a later pass. Completed background
+model calls in `ModelPool` trigger a pass wake (`soon`), and when `serve`
+runs the tasks itself, a report from its worker starts a pass sooner too, as
+do Resume, Continue, Retry, Reset, Cancel, Drop, and Approve on the page.
 
 **Pausing:** `pause`, or Pause on the page, holds everything: no pass runs,
-`tick` included, and no task starts, whichever worker would take it
-([queue](/modules/queue.md)). A pass or a task running finishes, and the
-report waits. `resume` lets it all go again. The pause lasts across
-restarts.
+`tick` included, and no task or new background model call starts, whichever
+worker would take it ([queue](/modules/queue.md)). A pass or a task already
+running finishes, and the report waits; already-running model calls finish or
+are cancelled on shutdown/cancel, with `collectModels` collecting their
+results when passes resume. `resume` lets it all go again. The pause lasts
+across restarts.
 
 ## The page
 
@@ -85,9 +145,15 @@ restarts.
 with it under launchd and opens it ([page](/modules/page.md),
 [launchd](/modules/launchd.md)). It shows what waits on the owner, what is
 working and queued, the open pull requests, what is done, and each
-record's history. The owner can approve a plan, retry a record, pick its
-model, cancel its task, and pause or resume there.
-- **Retry, approve, a model's pick and a cancel run between passes,** never
+record's history. The owner can approve a plan, continue a stopped record from
+its saved patch, retry it on a clean checkout keeping its approved plan, or
+reset it (`--reset` / **Start over**) from scratch, pick its model, cancel a
+queued/running task or a `found`/`triaged` record (cancelling any in-flight
+model call and moving it to `waiting` as `"cancelled by the owner"`, not
+counted as a failure and retryable via `retry`), adopt an open pull request,
+drop (also cancelling any in-flight model call) or re-adopt a pull request, and
+pause or resume there.
+- **Continue, retry, reset, approve, a model's pick, a cancel, an adopt and a drop run between passes,** never
   during one, since a pass may be changing the same record. They do what
   the commands do, which while `serve` runs go to it as requests it takes
   up the same way ([page](/modules/page.md)).
@@ -126,34 +192,78 @@ orchestrator keeps its own records apart from the worker's outputs.
 
 | What fails | Limit | Then |
 |---|---|---|
-| a new task's run, including a task lost from the queue | `max_attempts`, 3 | a note on the ticket, `waiting` |
-| each run's fix rounds, tokens, CodeRabbit reviews and wall-clock time, which the worker enforces, with a limit on each step of the run as well ([run](/workflows/run.md)); a run tried again starts afresh | the repo config's `budget` | `needs_human`: a note on the ticket, or a fix round's handoff on the pull request, `waiting` |
-| a ticket's tokens and CodeRabbit reviews over all its runs, as each run's result reports them, checked before every run the orchestrator queues. A run stopped before it reported, as when `serve` stops, reports nothing, so its spend isn't counted. Each result counts once, cut to what a run can spend: twice its token budget, and its reviews. One that says it finished more than an hour from now counts nothing, since counting it would leave every later one uncounted. The owner's review that lifts the cap label, or `retry`, starts the count again | the repo config's `spend`: 10,000,000 tokens and 15 reviews | a note on the ticket, or a handoff on the pull request, `waiting` |
-| a fix round, counted on one pull request head, whether or not the worker left a result | 3 | the pull request is handed off, `waiting` |
+| a new task's run, including a task lost from the queue. `serve` and `start` configure `RetryBackoff` (`30s`, `2m`) so automatic re-attempts in `queued` wait until `Record.RetryAfter` before queueing again (preserving prepared `Task.Resume` and `UnverifiedCheckpoint` while keeping `Cancel` available; `Retry`, `Continue`, `Reset`, `Approve`, `Cancel`, and `waiting`/terminal transitions clear `RetryAfter`) | `max_attempts`, 3 | a note on the ticket, `waiting` |
+| each run's check-fix turns, CodeRabbit reviews, tokens and wall-clock time, which the worker enforces, with a limit on each step of the run as well ([run](/workflows/run.md)); a run tried again starts afresh | the repo config's `budget` | `needs_human`: a note on the ticket, plus a fix round's handoff on the pull request when one is open, `waiting` |
+| a ticket's tokens and CodeRabbit reviews over all its runs, checkpointed per completed worker round from bounded `Dirs.Progress` (`Orchestrator.Progress`, filling missing post-agent phase durations from completed round summaries independently of run-wide `Usage`) while a `queued`/`fixing` task is active and finalized in `count()` (or on lost claims, checking `out/result.json` and `Dirs.LatestAttemptResult` before falling back to `progress.json` or an in-progress checkpoint) from `out/result.json`, `Dirs.LatestAttemptResult` (`Orchestrator.LatestAttemptResult`) on `keep_outputs` reports, bounded `Done.Telemetry`, or the last `progress.json` / in-progress run snapshot, checked before every run the orchestrator queues. Active checkpoints update the `(TaskID, Issued)` `store.Run` in place via `store.Record.UpsertRun` (without advancing `CountedAt` until finalization), adding only clamped non-negative deltas to `Total`, active `Tokens`, and active `Reviews`, so rolled-back `Continue` attempts (`Done.KeepOutputs`) and mid-run worker crashes retain spent telemetry without overwriting preserved `out/change.patch` or double-counting. Each claim is cut to what a run can spend: twice its token budget, `100×` that for cache reads, its review budget (`spend.max_reviews` remains governed by worker CLI runs), a day per phase duration, bounded string lengths scrubbed via `publish.Scrub`, and rejected past `clockSkew` (1 hour). Bounded integer `ReviewStats` from worker runs flow into `store.Run` (with `PRReviews` forced to `0`), while `PlanRound`, `ObservePR` (on `Adopt` and before PR close/merge), and `KindResolve` `Publish` outcomes fold deduplicated GitHub `coderabbitai[bot]` PR review runs, normalized bot thread severities, and per-thread/round dispositions (`PRReviewEvent` and `PRReviewHeadSHAs`/`PRReviewThreadIDs`/`PRReviewDispositions`) into `store.Record` and `Record.Total.ReviewStats` without retaining untrusted finding text. Any new review or reply from the owner on an open `published` pull request (`Decision.OwnerActivityAt` advancing past `Record.OwnerActivityAt`, dropping active spend from runs that finished at or before `Decision.OwnerActivityAt` while retaining usage from runs that finished after it), as well as the owner's review that lifts the cap label or `retry`, resets active `Record.Tokens` and `Record.Reviews` (while keeping `Record.Total` intact) | the repo config's `spend`: 75,000,000 tokens and 60 reviews | a note on the ticket, plus a handoff on the pull request when one is open, `waiting` |
+| a fix round or base sync, counted on one pull request head (or one `(head_sha, base_sha)` sync pair), whether or not the worker left a result. While `RetryBackoff` (`30s`, `2m`) holds `RetryAfter` on `published`, `step` still runs settled/closed-PR checks (`closePR`) immediately and waits until `!now.Before(RetryAfter)` before calling `PlanRound` (`Drop` and `Adopt` clear `RetryAfter`) | 3 | the pull request is handed off and a note goes on the ticket, `waiting` |
 | triage or planning, in a row | 3 | a note, `waiting` |
 | posting the request for approval | 5 | a note, `waiting` |
 | reading the ticket or its comments while it waits for approval, in a row | 10 | a note, `waiting` |
 | edits to the ticket while it waits for approval, each triaged and planned again | 5 | a note, `waiting` |
-| publishing, in a row. A pull request it opened before a later step failed is the record's from then on, so a handoff goes on it, and `retry`, which would start the ticket over beside it, is refused | 10, since GitHub's outages are usually short | a note, or a handoff on the pull request, `waiting` |
-| acting on a published pull request's review on GitHub, such as making a draft ready, in a row; a read that fails is retried without counting | 10 | the pull request is handed off, `waiting` |
-| reading a published pull request, its state or its review, failing on every pass with none that worked between, as no outage lasts | 24 hours | the pull request is handed off with the last error, `waiting` |
+| publishing, in a row. A pull request it opened before a later step failed is the record's from then on, so a handoff goes on it, and `retry`, which would start the ticket over beside it, is refused | 10, since GitHub's outages are usually short | a note on the ticket, plus a handoff on the pull request when one was opened, `waiting` |
+| acting on a published pull request's review on GitHub, such as making a draft ready, in a row; a read that fails is retried without counting | 10 | the pull request is handed off and a note goes on the ticket, `waiting` |
+| reading a published pull request, its state or its review, failing on every pass with none that worked between, as no outage lasts | 24 hours | the pull request is handed off with the last error and a note goes on the ticket, `waiting` |
 | posting one message | 5 | dropped, with the reason in the record's history |
 | linking the pull request on the ticket | 5 | left unlinked; GitHub links it through `Closes` anyway |
 
-**The ticket hears when its work starts:** a comment that the agent picked
-it up and that its pull request will be linked there, posted as the task is
-first queued, and again, saying so, when the owner's retry starts it over.
-A run queued again after a failure says nothing new. A note still waiting
-to be posted, such as why a run stopped, is kept, and this comment isn't
-posted then: a record holds one note. `"picked_up": false` in the config
-turns it off.
+**The ticket hears at key milestones, without review-round churn:**
+- **When work starts:** a comment that the agent picked it up and that its pull
+  request will be linked there, posted as the task is first queued, and again,
+  saying so, when the owner's retry starts it over. A run queued again after a
+  failure says nothing new. A note still waiting to be posted, such as why a run
+  stopped, is kept, and this comment isn't posted then: a record holds one note.
+  `"picked_up": false` in the config turns it off.
+- **When the pull request opens:** on non-GitHub ticket sources such as Jira
+  (where `Link` adds a remote link without a comment), a concise comment names
+  the pull request URL (noting when it opened as a draft while checks and review
+  run); on GitHub Issues, `GitHub.Link` already posts `"The agent opened <URL>."`
+  ([tickets](/modules/tickets.md)), so no second open comment is queued. When a
+  new pull request opens straight into `waiting` (such as an `unreviewed`
+  change), non-GitHub tickets receive a single combined comment naming the pull
+  request URL and why it waits for a person.
+- **When a draft goes ready for review:** a comment names the pull request URL
+  and quotes why it went ready.
+- **When an open pull request pauses for a person (`waiting`):** whether from a
+  fix round needing a decision or `needs_human`, an unreviewed fix round, a
+  review-round handoff (`plan.HandedOff`), repeated fix/publish/act/read
+  failures, or the ticket's spend cap, a comment names the pull request URL and
+  quotes why it needs a person, once per transition into `waiting`.
+- **When an active pull request merges or closes:** when a `published`,
+  `waiting`, `fixing`, or resolve `verified` pull request merges or closes
+  without merging, `closePR` clears any pending `HandOff` or read-failure state,
+  queues a closing comment on both GitHub Issues and Jira naming the pull request
+  URL (`"The agent's pull request <URL> merged."` or `"The agent's pull request
+  <URL> closed without merging."`, falling back without a URL when none is
+  valid), using a reserved terminal slot in `Notes` so a full pending queue
+  never drops the closing comment, and moves directly to `merged` or `closed`.
+  If the ticket source fails transiently on that pass, `!idle(rec)` keeps
+  retrying `Notes` across later passes after `State` is `merged` or `closed`,
+  up to the 5-try limit. Intermediate draft review asks, branch updates and clean fix rounds stay off the ticket, and `dropped` records, scheduled prompts and standalone adopted `github-pr` records post no ticket notes. Every agent comment uses a fixed `"The agent ..."` or `"The agent's pull request ..."` lead (or the unrouted repo guide suffix) so approval and open-question polling ignores it—including zero-width-space defused closing words—while keeping owner replies that mention `"The agent ..."`.
 
-**Messages never hold the work back.** A note for the ticket or a handoff for
-the pull request is saved with the record, which moves on at once, and is
-posted on this pass or a later one. A crash between posting and saving can
+**Messages never hold the work back.** Comments for the ticket (`Notes`, up to
+8 pending non-terminal comments in FIFO order with `NoteAttempts` on `Notes[0]`,
+plus 1 reserved terminal slot for the closing merged or closed milestone) and a
+handoff for the pull request (`HandOff`, with
+`PostAttempts`) are saved with the record, which moves on at once, and are
+delivered independently on this pass or a later one—preserving an undelivered
+milestone note and its retry count if a later step advances before the ticket
+system recovers, clearing whichever channel succeeded so an outage on Jira
+neither blocks nor duplicates a GitHub handoff and vice versa, and deferring
+follow-up queued notes cleanly when the local per-pass drain deadline elapses
+(`post` swallows `noteErr` after at least one note was sent only when the error
+itself matches `context.DeadlineExceeded` or `context.Canceled` under a live
+parent context, never swallowing unrelated HTTP or delivery errors). Teams
+updates track root thread creation explicitly (`TeamsThreadPosted` and
+`TeamsThreadFailed`, preserving legacy `TeamsSent > 0` records via
+`HasTeamsThread()`), so if the initial `PostThread` gives up after 5 tries,
+subsequent events still call `PostThread` first after Teams recovers and never
+send `PostReply` against a non-existent thread. After 5 failed
+tries on a message, it is dropped with a `Remark` in the record's history
+(leaving `rec.Reason` intact). A crash between posting and saving can
 post a message twice, and a record that can't be saved posts it again on
-each pass until it can be, but neither loses it. Every message is defused,
-scanned for credentials and clipped to fit the comment limits
+each pass until it can be, but neither loses it. Untrusted worker reasons are
+scrubbed for credentials (`publish.Scrub`) before truncation, and every message
+is defused, scanned for credentials and clipped to fit the comment limits
 ([publish package](/modules/publish.md)).
 
 ## Telling the owner
@@ -186,25 +296,26 @@ are none.
 
 | State | What happens next |
 |---|---|
-| `found` | The ticket is read again, and must still qualify, then triaged. Triage can decline it with a note on the ticket (`declined`). A ticket that names no single repo of its project goes to `waiting` instead, with a note saying how to name one ([tickets](/modules/tickets.md)) |
-| `triaged` | A plan is written, when a planner is configured |
-| `planned` | Work that needs the owner's approval moves to `approval`, and the request goes on the ticket; anything else becomes a [task](/modules/task.md) in the queue (`queued`) |
-| `approval` | Each pass reads the ticket again. One that stops qualifying is `closed`; an edit, or a move to another repo, sends it back to `found`, to be triaged and planned again. Once the owner approves, the task is queued |
-| `queued` | The worker runs it. A task that left the queue without a result is queued again, within its limit |
-| `verified` | The change is [published](/workflows/publish.md): the pull request opens, and is linked on the ticket |
-| `published` | Each pass reads the pull request. Merged or closed ends the record; review that [resolve](/workflows/resolve.md) plans a round for becomes a fix task (`fixing`). CodeRabbit is asked to review each head of a draft, which goes ready for review once CodeRabbit has had its say, and the repository's reviewers are asked; the record's history says both, and the owner is told |
-| `fixing` | The worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one. One whose branch moved while it ran, as when someone pushed to it or updated it, goes back to `published`, so the pull request is read again: the round is planned again on its head as it is now, or, where the branch was deleted, GitHub has closed the pull request, and the record closes with it. It isn't counted as a failure, and the ticket's spend cap still bounds its runs |
-| `waiting` | A person has it. With a pull request, the owner's next review starts a round again; without one, only `retry` restarts it, except a ticket that waits only for its repo to be named, which the pass that finds it named sends back to `found` |
-| `merged`, `closed`, `declined` | Finished. The record stays, so the ticket never starts again |
+| `found` | The ticket is read again, and must still qualify (clearing `Discussion`, `PriorPlan`, `PriorTicket`, `PriorTargets`, `PlanBaseSHA`, and `PlanTargets` if its repository changed), then triaged—or, when `Triager` implements `CombinedTriager`/`StageCombinedTriager` and `CanCombine(o.Planner)` holds (such as headless `planner.Agy`), triaged and planned in a single repository pass (`serve` runs `RouteStage`+`TriageStage`/`TriageAndPlanStage` asynchronously via `ModelPool`; `tick` runs them synchronously), recording bounded `store.Run` entries (`"route"` when invoked across `> 1` repo; `"plan"` for a workable combined pass with a plan, or `"triage"` for a standalone triage, declined/empty-plan combined pass, or failure) into `rec.Runs` and `rec.Total` without incrementing worker `Attempts` or active worker spend. A workable combined pass skips `triaged` and transitions directly to `planned` (capturing `PlanBaseSHA`, `PlanTargets`, `PriorPlan`, `PriorTicket`, and `PriorTargets` atomically via `applyPlanOutcome`); triage can decline the ticket with a note on the ticket (`declined`, clearing `PlanBaseSHA` and `PlanTargets`). When a Jira ticket names no repository explicitly (`Repo` is empty) and carries no invalid `repo:` label, a configured `Router` ([planner](/modules/planner.md)) infers the target repository or repositories across `RouteRepos` (active, starred, configured or scheduled repositories in `token` mode, where `tickets.Jira.Repos` is narrowed to the same active set so unstarred shells are neither matched by generic Jira component names nor listed in unrouted ticket comments while `KnownRepos` still resolves explicit `repo:<name>` labels across every configured repository, or `RepoList` in `app` mode; an unreadable or malformed `github-app.json` fails `RouteRepos` closed rather than falling back to `app` mode), spawning `<key>-<repo>` records when several apply; if none can be inferred, it goes to `waiting` with a note saying how to name one ([tickets](/modules/tickets.md)) |
+| `triaged` | A plan is written (and, when the planner implements `StageTargetGriller` or `Griller`, open questions with recommended defaults—and for `StageTargetGriller`, inspected `PlanBaseSHA` and verified `PlanTargets`—are surfaced against the codebase, seeded with any preserved `PriorPlan`, `PriorTargets`, and `Discussion` on Q&A/`/replan` rounds without duplicating unchanged ticket text); `serve` runs `TargetPlanStage`/`GrillPlanStage`/`PlanStage` asynchronously via `ModelPool` (`tick` runs it synchronously) and records its bounded `"plan"` `store.Run` entry (including `/replan` turns) into `rec.Runs` and `rec.Total`, persisted whenever `Runs` or `Total` changes (`changed`). `applyPlanOutcome` atomically records `PlanBaseSHA`, `PlanTargets`, bounded `PriorPlan`, `PriorTicket` (`store.TicketSnapshot(rec.Ticket)`), and `PriorTargets` whenever a non-empty plan succeeds (replacing prior target hints on every replan); ticket edits in `triaged` (`requeueEditedTriaged`) clear `Kind`, `Risk`, `Plan`, `PlanBaseSHA`, `PlanTargets`, and `Questions` while keeping `(PriorPlan, PriorTicket, PriorTargets)` on same-repo edits and moving to `found` (clearing `PriorPlan`, `PriorTicket`, `PriorTargets`, and `Discussion` if the repository changed) |
+| `planned` | A checkpoint continuation (`rec.Resume`, moved to `planned` with `"continued by the owner"`) or plan-preserving clean retry (`rec.KeepPlan`, moved to `planned` by `Retry`) first rereads its ticket when it has one—closing the record if it no longer qualifies, or clearing `Resume`, `KeepPlan`, `UnverifiedCheckpoint`, `Task`, `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, `AskedAt`, and `AskedLocalAt` (and clearing `Discussion`, `PriorPlan`, `PriorTicket`, and `PriorTargets` if the repository changed) and sending it back to `found` (up to `maxReplans`, 5) if the ticket's title, body or normalized repository set (`Repo` and unspawned `Repos`) changed. For `rec.Resume`, `resumePlanned` re-verifies that the saved checkpoint still matches the record's current repository and ticket scope (`HasPatch`), and otherwise preserves `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, and `Discussion` without re-asking for approval or posting a duplicate pickup note, queuing the [task](/modules/task.md) (`queued`, clearing `PriorPlan`, `PriorTicket`, and `PriorTargets` once dispatched) with `Task.Resume: true` and `"handed to the worker, continuing from the last run's patch"`. For `rec.KeepPlan`, `resumePlanned` queues directly via `o.start` on a clean checkout (`Task.Resume: false`) preserving `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, and `Discussion` without re-asking for approval. Normal work that surfaced open questions (`rec.Questions`) or needs the owner's approval moves to `approval`, and the request (with any open questions and the draft plan) goes on the ticket (clearing `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, `PriorPlan`, `PriorTicket`, and `PriorTargets` if `ask()` drops an unshowable plan or question list); anything else becomes a task in the queue (`queued`, copying `PlanBaseSHA`, `PlanTargets`—never `PriorTargets`—and cleaned `Questions` onto `Task` and clearing `PriorPlan`, `PriorTicket`, and `PriorTargets`) |
+| `approval` | Each pass reads the ticket again (`reread` and `applyMultiRepo` normalize both single-repo `Ticket.Repo` and multi-repo `Ticket.Repos` via `effectiveRepos`, enforcing `claimedByChild` consistently so switching a multi-repo ticket to a single child-owned repo closes the primary record instead of queueing duplicate work). One that stops qualifying is `closed`; an edit, or a change to its repository set, clears superseded `rec.Questions`, `rec.Plan`, `rec.PlanBaseSHA`, `rec.PlanTargets`, `rec.AskedAt`, and `rec.AskedLocalAt` for approval safety without appending a synthetic reply into `rec.Discussion` (clearing `rec.Discussion`, `PriorPlan`, `PriorTicket`, and `PriorTargets` only when `t.Repo != rec.Ticket.Repo` so same-repo edits keep the last completed `(PriorPlan, PriorTicket, PriorTargets)` set intact across back-to-back or cancelled mid-flight edits) and sends it back to `found`, to be triaged and planned again. A comment from the owner answering open questions (or `/replan` with optional feedback) appends the round to `rec.Discussion` (capping question text first so long questions never truncate the owner's reply within `maxDiscussionRound`), clears `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, `AskedAt`, and `AskedLocalAt` while keeping `(PriorPlan, PriorTicket, PriorTargets)`, and moves the record back to `triaged` to plan again (up to `maxReplans`, 5); an exact `/approve` (after a non-zero source-clock `AskedAt`) or local `ApprovedLocally` starts the task (`queued`, copying `PlanBaseSHA`, `PlanTargets`, and cleaned approved `Questions` onto `Task`, clearing `ApprovedLocally` only after `start` succeeds, and clearing `PriorPlan`, `PriorTicket`, and `PriorTargets`) |
+| `queued` | The worker runs it (with `dispatch` stamping `Task.Issued = o.Now()` on each queued run). A task that left the queue without a result is queued again, within its limit |
+| `verified` | For a resolve task whose pull request (`PR != 0`) is checked via `GitHub.State` before publishing, if it has already merged or closed, `Publish` is skipped and the record moves via `closePR` directly to `merged` or `closed` with its closing milestone note and courtesy `link` (transient `State` read errors go through `stepFailed`); if `Publish` still races with a merge or close (`flow.ErrPRNotOpen`), `Failures` clears and the record returns to `published` so the next pass reads and closes it. Otherwise the change is [published](/workflows/publish.md): the pull request opens, is linked on the ticket, and (for non-GitHub ticket sources) a milestone note announces the pull request URL |
+| `published` | Each pass reads the pull request. Merged or closed queues a closing milestone note on the ticket and ends the record (`merged` or `closed`); review, settled merge conflicts, behind-base lifecycle gates, or an owner `/sync` comment that [resolve](/workflows/resolve.md) plans a round for becomes a fix or base-sync task (`fixing`). CodeRabbit is asked to review each head of a draft (unless produced by a clean 3-way base sync), which goes ready for review once CodeRabbit has had its say, and the repository's reviewers are asked; the record's history says both, a ready-for-review note goes on the ticket, and the owner is told |
+| `fixing` | Each pass runs courtesy `link` and checks `GitHub.State` when `PR != 0`. If the pull request merged or closed while the fix round was queued or running, `step` clears `Applied` and any pending `HandOff`, queues the closing milestone note, moves via `closePR` directly to `merged` or `closed`, and calls `Queue.Cancel(rec.Task.ID)` (dropping queued tasks and signalling active workers to stop). If `Queue.Cancel` fails, `CancelPending` is set and the error is surfaced on the pass without reopening the record or delaying the closing milestone; subsequent passes treat the record as non-idle (`!idle(rec)`) and check `Queue.Pending(rec.Task.ID)` to retry `Queue.Cancel` while the task remains pending or claimed until cancellation succeeds or the task leaves the queue. Any late `queue.Done` (`task.Cancelled` or already-written result) arriving for that settled `Fixing` task in `collect` (`settledFixing`) counts valid `result.json` usage (`o.count`), records `Applied`, and is acknowledged without reopening the terminal record. If `GitHub.State` fails transiently while the round is open or active, `step` falls through to normal `Queue.Pending`/`Queue.Finished`/`failFix` handling without cancelling or failing active work. Otherwise the worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one. One whose branch moved while it ran, as when someone pushed to it or updated it, goes back to `published`, so the pull request is read again: the round is planned again on its head as it is now, or, where the branch was deleted, GitHub has closed the pull request, and the record closes with it. It isn't counted as a failure, and the ticket's spend cap still bounds its runs |
+| `waiting` | A person has it. With a pull request, merging or closing queues a closing milestone note on the ticket and ends the record (`merged` or `closed`), and the owner's next review starts a round again; without one, **Continue** (`retry --id ID --continue` or the page's button, gated by `Orchestrator.CanContinue` on the same `waiting`, no-PR, unpruned, `sameTaskScope` and `flow.Dirs.HasPatch` checks as `Orchestrator.Continue` ([flow](/modules/flow.md), [page](/modules/page.md)), with `<outputs>/<task>/out/` preserved across resumed remote execution errors or checkpoint rejections via `Done.KeepOutputs` ([queue](/modules/queue.md))) resumes from the last run's saved `change.patch` and approved plan (preserving `Questions` and `Discussion`) on a fresh budget; **Retry** (`retry --id ID` or the page's button) on an in-scope `waiting` record that already reached worker execution (`rec.Task.ID != ""` and `sameTaskScope`) keeps `Kind`, `Risk`, `Plan`, `Questions`, and `Discussion`, resets counters and `Resume` / `UnverifiedCheckpoint`, sets `KeepPlan: true`, and moves to `planned` (freshness-checked via `resumePlanned` before queuing a clean checkout without re-approval unless edited, while pre-execution `waiting` or `declined` records restart from `found`); and **Start over** (`retry --id ID --reset` or the page's button on `waiting` or `declined` records with `PR == 0`) invokes `Orchestrator.ClearState` (`flow.Dirs.ClearReset`, clearing plan logs and non-active task directories first and returning before deleting the active task's saved checkpoint and `attempts/` archives if cleanup fails) and, once cleanup succeeds, clears `Kind`, `Risk`, `Plan`, `Questions`, `Discussion`, `AskedAt`, `AskedLocalAt`, `ApprovedLocally`, `Resume`, `KeepPlan`, `UnverifiedCheckpoint`, and `Task` back to `found`; if cleanup fails, `Reset` returns the error and leaves the record unchanged in `waiting` or `declined` (preserving the active checkpoint when plan-log or prior-task cleanup failed, while leaving the record recoverable via **Start over** or **Retry**). A ticket that waits only for its repo to be named returns to `found` automatically once the pass finds one named |
+| `dropped` | Disconnected from its pull request by the owner (`drop`). Passes never plan rounds or touch the pull request on GitHub, and intake never takes its ticket again; each pass only checks whether the pull request merged or closed (moving it to `merged` or `closed`), while its runs, files and pull request record stay in place so `adopt` can reconnect it |
+| `merged`, `closed`, `declined` | Finished. `merged`, `declined`, and PR-backed `closed` records never re-enter intake (`closed` records with `PR == 0` and empty `Notes` re-enter `found` only if the ticket qualifies again on a future poll, is not gated by `SuppressRepickup`, and has no pending/claimed task or unacknowledged queue report from a prior attempt). If `CancelPending` is set on a `merged` or `closed` record, each pass checks `Queue.Pending` (and `Queue.Finished` for pre-PR `closed` records) and retries `Queue.Cancel` until cancellation succeeds and no unacknowledged report remains |
 
 Worker outcomes:
 
 | Outcome | A new task | A fix round |
 |---|---|---|
-| `ready_for_pr` | `verified` | `verified` |
-| `unreviewed` | `verified`, then published as a draft for the owner: `waiting`, and the owner is told why no review covers it | `verified`, so publishing pushes the fix and hands the pull request to the owner, a draft kept one |
-| `needs_human` | a note on the ticket, then `waiting` | `verified`, so publishing hands the pull request to the owner with the agent's notes |
-| `failed` | queued again, up to `max_attempts` (3), then a note and `waiting` | counted on the pull request's head, then `published` to plan the round again; the third failure hands the pull request off |
+| `ready_for_pr` | `verified` (or, when bypassed blocking CLI findings or modified review-held files hold the draft, `waiting` after publishing with a combined/handoff note for manual review) | `verified` (or `waiting` after publishing when bypassed blocking CLI findings or modified review-held files hold the pull request) |
+| `unreviewed` | `verified`, then published as a draft for the owner: `waiting`, a combined open-and-waiting note goes on the ticket (or a handoff note beside `GitHub.Link` on GitHub Issues), and the owner is told why no review covers it (appending `Published.Protected` when review-held files were modified too) | `verified`, so publishing pushes the fix, hands the pull request to the owner (a draft kept one, or converted back to a draft when review-held files changed), and posts a handoff note on the ticket |
+| `needs_human` | a note on the ticket, then `waiting` | `verified`, so publishing hands the pull request to the owner with the agent's notes and posts a handoff note on the ticket |
+| `failed` | queued again via `dispatch` (which stamps `Task.Issued = o.Now()` for each new run), up to `max_attempts` (3), auto-resuming (`Task.Resume: true`, tracking `UnverifiedCheckpoint: !res.PatchVerified`) whenever `HasPatch` and `sameTaskScope` match a saved checkpoint and—for an unresumed attempt—the saved checkpoint result has `Patch != ""` newer than `Task.Issued` (`FinishedAt` and any non-zero `StartedAt` not before `Task.Issued`). Pre-check infrastructure failures (`task.IsPreCheckInfraFailure`: failures that produce no result such as worker lock timeouts, zero-round runner/setup errors, or final rounds with no checks/review run due to `agent:` / `agent run untrusted:` / `agent failed to run` / `continuation failed` process/stall failures—with saved-patch errors in `reason` or `res.Reason` always taking precedence and never classified as pre-check failures) do not count as bad-patch strikes and preserve `Task.Resume: true` and `UnverifiedCheckpoint` across automatic retries. When a resumed run hits a non-transient second unverified failure (`unverifiedSecondFail`) or fails to apply the saved checkpoint (`applySeedFailed`), the orchestrator pauses the record in `waiting` with a ticket note keeping `out/change.patch` intact for manual Continue, Retry, or Reset rather than silently restarting from `main`; past `max_attempts`, a note and `waiting`. Counted worker runs also persist `store.Run.Mode` (`implementing`, `continue`, or `fix round K`) | counted on the pull request's head (or `(head_sha, base_sha)` sync pair), then `published` to plan the round again; the third failure hands the pull request off and posts a handoff note on the ticket |
 | `cancelled` | `waiting`, not counted as a failure: the owner cancelled it, before it ran or while it ran ([queue](/modules/queue.md)) | the pull request is handed to the owner, saying they cancelled the round, so it isn't planned straight back: their review starts it again |
 
 *Why `retry` is explicit:* a ticket's update time can't tell the owner's
@@ -215,27 +326,154 @@ note doesn't change, so going on when it does can't loop. Its note goes
 once, and the owner is told once, as for any record that comes to
 `waiting`.
 
+## Adopting and dropping a pull request
+
+**Adopting (`adopt`).** From the page's **Adopt a pull request** form or
+with `agy-orchestrator adopt OWNER/REPO#N|URL|ID`, the owner hands an open
+pull request on GitHub to the orchestrator, or reconnects a `dropped`
+record:
+- **Repository:** `<owner>/<repo>` must match a configured or installed
+  repository's `clone_url`, without regard to case; otherwise adoption refuses
+  and says to check that the GitHub App is installed on `<owner>/<repo>`.
+- **No duplicate record:** if an active (non-`dropped`, non-final) record
+  already tracks that repo and pull request number, adoption refuses and
+  names it. If a `dropped` record already tracks that pull request,
+  whether it came from Jira, a GitHub issue or an earlier adoption,
+  adopting reconnects that record instead of making a second one.
+- **Pull request gates:** the pull request is read from GitHub as the
+  owner ([resolve](/workflows/resolve.md)). It must be open, not from a
+  fork, and either opened by the owner's account (`User`) or reconnecting a
+  record whose pull request the agent opened; it must not carry the cap
+  label (`needs-human`); and its head branch must be a valid git branch name
+  that is not `main`, `master`, the pull request's base branch, or the repo
+  config's `base_branch`.
+- **Takeover:** `flow.Adopt` records the pull request in `prs/<repo>-<N>.json`
+  with `Adopted: true` and `Branch` set to its head branch, puts the
+  `agent-authored` label on the pull request, and posts a takeover comment
+  tagged with the agent's marker ([flow](/modules/flow.md),
+  [publish package](/modules/publish.md)). A newly adopted pull request
+  gets a `published` record with source `github-pr:<repo>` and key
+  `<owner>/<repo>#<N>`; a reconnected `dropped` record moves back to
+  `published`, keeping its ID, ticket, runs and Teams thread.
+
+**Dropping (`drop`).** From the page's **Drop** button or with
+`agy-orchestrator drop ID`, the owner drops any non-final, non-`dropped` record
+(`Row.Can("drop")` matches `Orchestrator.Drop`), either with an open pull
+request (`PR > 0`, including `published`, `waiting`, and `fixing`) or before a
+pull request opens (`PR == 0`); `Final()` and `dropped` records are refused:
+- **With an open pull request (`PR > 0`):** any queued or claimed task is
+  cancelled in the queue (`Pending` + `Cancel`, skipping `Finished` reads on
+  `done/`, with `os.ErrNotExist` ignored), pending notes and handoffs are
+  cleared along with `CancelPending` and `UnlabelPending`, the record moves to
+  `dropped`, and a best-effort disconnect comment is posted on GitHub. Passes
+  only watch whether the pull request merged or closed, intake never takes its
+  ticket again, and pruning leaves its files in place so `adopt` can reconnect it.
+- **Before a pull request opens (`PR == 0`, non-final, not `dropped`):** when
+  `Task.Kind == task.KindNew`, `!NoPR`, and `Task.ID != ""`, `Orchestrator.Drop`
+  first checks publisher state via `PublishedPR` (refusing on `verified` if
+  GitHub is unconfigured), switching to the `PR > 0` drop path (`dropped` and
+  `Disconnect`, leaving the trigger label in place) if an open pull request
+  already exists from that publish run.
+  Otherwise, for ticket-backed records (`!IsSchedule` and not `github-pr`),
+  `Orchestrator.Drop` first resolves the matching [ticket source](/modules/tickets.md)
+  and checks `hasActiveSibling` before persisting `CancelPending = true` and
+  `UnlabelPending` (`"repo"` when an active sibling shares the source and key,
+  or `"trigger"` when no active sibling remains). If an active sibling exists,
+  it calls `UnlabelRepo(ctx, key, repo)` to remove only `repo:<repo>` and rereads
+  the ticket to check remaining routing (setting `SuppressRepickup` when unread,
+  absent with nothing removed, or still routing to that repository—such as via
+  Jira components or unrouted fallback—so active siblings keep `AGY` and other
+  `repo:<other>` labels stay routable while the dropped repository stays
+  closed, and clearing `SuppressRepickup` on a repeated drop if the ticket still
+  reads back without routing to that repository; the owner message states that
+  suppression clears either when `repo:<repo>` is re-added or when a healthy
+  scan no longer finds the ticket); otherwise it calls `Unlabel(ctx, key)` to
+  remove the live trigger label (`tickets.TriggerLabel` on the source when
+  available, rather than startup `Orchestrator.Label`). If label removal fails,
+  `CancelPending` and `UnlabelPending` roll back only when
+  `tickets.UnlabelRejectedBeforeChange(err)` establishes the write was rejected
+  before any remote change; on unknown-outcome errors (such as `5xx`, `408`,
+  transport failures, or partial multi-label deletes), `CancelPending` and
+  `UnlabelPending` stay persisted on ticket-backed records so `step` blocks
+  publication and `Reset` refuses until `Drop` retries and confirms label
+  removal complete (a source read showing the label still present does not rule
+  out an in-flight write committing later). It
+  then cancels any queued or running
+  worker task (`os.ErrNotExist` ignored) and active model work, setting
+  `CancelPending` if a queued/claimed task or unacknowledged `done/` report
+  remains (blocking reopening in intake/`spawnRepoRecord` until the cancelled
+  claim finishes and `collect` acknowledges its report, while non-final active
+  records with `CancelPending && PR == 0`—including `Reset` tasks subsequently
+  moved to `planned` via `Retry`—cancel any pending work and hold until
+  neither `Queue.Pending` nor `Queue.Finished` nor `UnlabelPending` remains,
+  clearing and persisting `CancelPending` before resuming), clears pending
+  `Notes`, `HandOff`, plan, resume, and retry state, and moves the record to
+  `closed` (`"dropped by the owner"`), aging out normally under `prune_days`
+  while staying closed unless the owner re-adds the trigger or repo label
+  later—or, for a `SuppressRepickup` sibling drop whose suppression clears
+  once a healthy `Find` scan no longer finds the ticket, the ticket later
+  qualifies again with its existing labels without another label edit.
+  `agy-orchestrator drop ID` wires configured ticket sources (including Jira)
+  when running offline while the orchestrator is stopped.
+
+## Scheduled prompts
+
+`schedules` in `orchestrator.json` (configured from the page's **Scheduled
+prompts** panel or with `agy-orchestrator schedule`) runs recurring or
+one-shot prompts without a Jira or GitHub ticket:
+- **Wake-aware anti-stacking:** schedules are read on every pass. A schedule
+  never spawns a new record while any earlier record for that schedule (`source:
+  "schedule:<id>"`) is still active (not `merged`, `closed`, `declined` or
+  `dropped`), and its deterministic current-window slot key
+  (`SCHED-<id>-<YYYYMMDD>` for `daily` and `weekly` once local time has reached
+  `at`, or `SCHED-<id>-1` for `once`) runs at most once per window even if the
+  Mac wakes after days of sleep. A `once` schedule automatically sets `off:
+  true` once queued; **Run now** on the page or `schedule run ID` queues the
+  next `SCHED-<id>-<seq>` if none is active.
+- **Direct to queue:** because the owner wrote the prompt in
+  `orchestrator.json`, a scheduled record skips triage, planning and
+  `/approve`, moving straight from `found` to `queued`. If the worker reports
+  `needs_human` (such as an empty diff when a migration is complete), the
+  record moves to `waiting` and notifies the owner without retrying 3 times.
+- **Pull request (`pr: true`) vs. branch-only (`pr: false`):** with `pr: true`,
+  the run follows the standard pull request flow on `agy/SCHED-<id>-<slot>`.
+  With `pr: false` (`NoPR: true`), the persistent target branch on GitHub is
+  `agy/sched-<id>`: when `agy/sched-<id>` already exists on the remote, the
+  task's `base_ref` is `agy/sched-<id>` so each run builds on the previous
+  run's verified commit; otherwise `base_ref` is the repo's `base_branch` to
+  seed `agy/sched-<id>`. `flow.Publish` pushes the verified commit to
+  `agy/sched-<id>` without opening a pull request, and the record finishes as
+  `merged`.
+
 ## The worker side
 
-The [worker](/modules/worker.md) takes the oldest task, runs it exactly as
-[run](/workflows/run.md) does, behind the same locks, and reports the
-outcome. Before its first claim, it puts back any task a previous worker
-claimed but never finished. An interrupted task goes back the same way.
-`agy-worker serve` runs it behind the same credential guard as `run`.
+The [worker](/modules/worker.md) runs up to `max_concurrent` / `--concurrency`
+tasks (`1..8`, `3` by default) in parallel across isolated worker slots, each
+exactly as [run](/workflows/run.md) does, behind per-task and per-slot locks,
+and reports each outcome. Before any slot claims, it puts back any task a
+previous worker claimed but never finished. An interrupted task goes back the
+same way. `agy-worker serve` runs it behind the same credential guard as `run`.
 
 **In the orchestrator,** with `serve --shared-user`:
 - **The warning:** the orchestrator holds the login, so it has no guard to
   pass. The flag is its opt-in, and it warns at every start, naming the
   credential the checks can read.
 - **Where tasks run:** the worker's state root is `--outputs`, where the
-  passes read results. Its checkouts go in `--work`, `~/.agy-sdlc/work` by
-  default, the one place agy may write. So a work root that is, holds or
-  sits inside the orchestrator's state, the queue or the repo configs is
-  refused, as is one that holds the orchestrator's config, the App config
-  or the login, with paths compared by what they name
-  ([Security](/standards/security.md)). `--sandbox` and `--keep-checkout`
-  are as the worker's, and those three are refused without
-  `--shared-user`.
+  passes read results. Its checkouts go under `--work` (`~/.agy-sdlc/work/slot-1`
+  .. `slot-<N>` by default), the one tree agy may write. So a work root that is,
+  holds or sits inside the orchestrator's state or the queue is refused, as is
+  one that holds the orchestrator's config, the App config or the login, with
+  paths compared by what they name ([Security](/standards/security.md)).
+  Worker concurrency comes from `"max_concurrent"` in `orchestrator.json` (`3`
+  by default, `1..8`), overridden by `--concurrency` when given (and persisted
+  in the `launchd` plist by `start`). `max_concurrent` / `--concurrency` is
+  accepted on all `serve` and `start` runs (with or without `--shared-user`): it
+  bounds the orchestrator's asynchronous `ModelPool` (`Route`, `Triage`,
+  `GrillPlan`/`Plan`) in all modes, and in `--shared-user` mode independently
+  bounds `worker.Worker`'s coding task slots so long coding tasks never starve
+  routing, triage, and planning. `--sandbox` and `--keep-checkout` match the
+  worker's flags, and `--work`, `--sandbox`, and `--keep-checkout` are refused
+  without `--shared-user`.
 - **One worker at a time:** it takes the `worker` lock that
   `agy-worker serve` takes, so with the default directories the two refuse
   each other. `--worker-socket` is refused beside it.
@@ -298,59 +536,113 @@ task, and the task carries it to the worker. The most specific choice wins:
 2. **The first rule its triage fits,** from `agent_model.rules` in the
    orchestrator config: a kind, a risk or both, which a rule may narrow to
    one repo, such as `feature high = gemini-4-argon` or `docs
-   repo:kodalitywasm = gemini-3.8-flash-low`. Without triage, no rule fits.
+   repo:agy-sdlc = gemini-3.8-flash-low`. Without triage, no rule fits.
 3. **The repo config's `model`** ([repoconfig](/modules/repoconfig.md)).
 4. **`agent_model.default`.**
 5. **The built-in `gemini-4-argon-high`.**
 
-`model set` and the page's Agent models form change the default and the
+For headless `agy` triage and planning (`ChoosePlan`), before or apart from
+implementation rules, the most specific choice wins in this order:
+1. **The owner's pick for the ticket** (`rec.Model`).
+2. **`agent_model.plan`** in the orchestrator config.
+3. **The repo config's `model`**.
+4. **`agent_model.default`**.
+5. **The built-in `gemini-4-argon-high`.**
+
+`model set` (`--default`, `--plan`, `--rule`, `--no-rules`) and the page's
+Agent models form change the default (implement) model, the plan model and the
 rules, and `model list`, like the page's models list, shows what agy can
-run, by asking it ([agy](/modules/agy.md)). The config is read as each task
-is queued, so a change holds from the next one, with no restart, and a
+run, by asking it ([agy](/modules/agy.md)). The config is read as each step or
+task runs, so a change holds from the next one, with no restart, and a
 config that can't be read holds the task back for a pass, as a repo
 config does. Each run on a record's page says why it got its model.
-*Why:* the owner runs a fast model and a strong one, and the choice should
-follow the work and be easy to change, not sit in one fixed setting.
+*Why:* the owner runs a fast model and a strong one, and may want a dedicated
+reasoning model for planning while keeping implementation on the default or
+rule-matched model.
 
-A ticket can talk triage into any kind and risk ([triage](/modules/triage.md)),
+A ticket can talk triage into any kind and risk ([planner](/modules/planner.md)),
 and so into a rule's model. So a rule chooses cost and quality, never
 safety: the checks, the review and the ticket's spend cap hold whichever
 model runs.
 
 ## Triage, plans and approval
 
-With `models` in the config, [triage](/modules/triage.md) judges each ticket
-on the fast model: whether it is workable, its kind and risk, and a reason.
-Planning then writes a short plan on the strong model.
-- **Without `models`:** every ticket is taken as workable and goes to the
-  agent as written.
+With `serve --shared-user` (or `models` in the config), [planner](/modules/planner.md)
+judges each ticket: whether it is workable, its kind and risk, and a reason.
+Planning then writes a short plan for the change.
+- **With `serve --shared-user` (and no `models` override):** `planner.Agy`
+  updates the cached repo copy from the remote (serializing on `copy-<name>`),
+  checks out the target repo's `base_branch` into a private, read-only
+  temporary checkout under `<outputs>/plans/<tmp>/work` (outside `--work`), and
+  runs headless `agy` with `ReadOnlySettings()` on the model `ChoosePlan`
+  picks, so routing, triage and planning inspect the actual codebase and
+  instruction files concurrently without waiting on or touching active worker
+  slots. Because `planner.Agy` serves as both `Triager` and `Planner`
+  (`CanCombine`), initial intake and same-repo ticket edits run a single
+  combined `TriageAndPlan` pass in one checkout and one fresh `agy` session
+  (skipping `triaged` straight to `planned` or `declined`), while Q&A replies
+  and `/replan` comments run `GrillPlan` directly in `triaged`. Incremental
+  delta replans run in a fresh checkout and fresh `agy` session seeded with
+  randomly fenced `PRIOR-PLAN` (plus compact line-level `TICKET-DIFF`, or
+  bounded `PRIOR-TICKET` when smaller, on ticket edits) so replans stay
+  grounded in current `HEAD` without re-surveying unchanged packages.
+- **With `models` in the config:** `planner.Agents` runs triage on the fast ADK
+  model (ticket-only) and planning on the strong one, two-stage.
+- **Without `--shared-user` or `models`:** every ticket is taken as workable
+  and goes to the agent as written.
 - **A declined ticket** gets a note saying why.
 - **The plan** goes to the agent with the task, fenced as a suggestion
   ([run](/workflows/run.md)).
 
-**Approval.** Work that needs approval waits in `approval`, after a request
-on the ticket that quotes the plan.
-- **What is approved is what runs.** The request quotes the whole plan, and
-  the agent gets exactly that plan. A plan that can't be shown whole, because
-  it is too long or looks like it holds a credential, is dropped, the request
-  says so, and the agent works from the ticket alone. Every pass reads the
-  ticket again, and an edit plans again and asks again, so the ticket that
-  runs is the one the owner last saw.
+**Approval and open questions.** Work that surfaced open questions during the
+`grill-me` planning check (`rec.Questions`) always waits in `approval`, even
+when the ticket's `kind:risk` is in `approval.skip`,
+after posting the numbered open questions (each with a recommended default
+assumption) alongside the draft plan on the ticket (`publish.QuestionsPlanNote`).
+Work with no open questions that requires approval also waits in `approval`,
+after a request on the ticket that explicitly notes `Open questions: none (0
+open questions).` and quotes the plan.
+- **What is approved is what runs.** The request quotes the whole plan (and any
+  open questions), and the agent gets exactly that plan. A plan or question list
+  that can't be shown whole, because it is too long or looks like it holds a
+  credential, is dropped, the request says so, and the agent works from the
+  ticket alone. Every pass reads the ticket again, and an edit plans again and
+  asks again, so the ticket that runs is the one the owner last saw.
 - **What counts:** a new comment from the owner that says `/approve` and
-  nothing else, made after the request by the ticket system's own clock. A
-  quote of it, an example in code, a comment someone else edited, and on
+  nothing else, made after a non-zero `AskedAt` recorded by the ticket system's
+  own clock, starts execution immediately (carrying any approved open questions
+  and recommended defaults onto `Task.Questions` for the worker brief). When
+  the ticket source omits a comment timestamp, `AskedAt` stays zero and
+  `AskedLocalAt` marks the request posted so local CLI/page approval works via
+  `HasAsked()` / `ApprovalStamp()` while ticket-comment responses are refused
+  to prevent local clock skew from authorizing stale comments. When the record
+  has open questions (`rec.Questions`) and a non-zero `AskedAt`,
+  any other non-empty comment from the owner after `AskedAt` (excluding the
+  agent's own notes and malformed `/approve` or `/replan` comments) is recorded
+  in `rec.Discussion` along with the questions asked (capping question text
+  first so the owner's reply is preserved within `maxDiscussionRound`), clears
+  `Questions`, `AskedAt`, and `AskedLocalAt`, increments `Replans` (up to
+  `maxReplans`, 5), and sends the record
+  back to `triaged` so `GrillPlan` runs a fresh `agy` session with the answers.
+  Whether or not open questions exist, an owner comment starting with `/replan`
+  (with optional feedback) appends the feedback to `rec.Discussion` and sends
+  the record back to `triaged` the same way; `--reset` / **Start over** clears
+  both `Questions` and `Discussion` (and `Plan`). A
+  quote of `/approve`, an example in code, a comment someone else edited, and on
   GitHub any edited comment or one an app posted for the owner, don't count
   ([tickets](/modules/tickets.md)). An approval never carries over to a later
   request.
 - **At the command line:** `agy-orchestrator approve --id KW-12` approves
-  the plan in the posted request: at once with the orchestrator stopped,
-  or, while it runs, as a request it takes up between passes, like the
-  page's buttons. The next pass makes the same checks first.
-- **What needs it:** with models configured, everything does.
-  `approval.skip` lists kind and risk pairs, such as `docs:low`, that go
-  ahead unasked, and is empty unless set. *Why:* the kind and risk come from
-  a model that reads the ticket, and a ticket can talk it into any of them,
-  so each entry trusts whoever can write the tickets.
-- **Turning it on or off:** `approval.required`. It defaults to on with
-  models and off without them; on without models, everything waits, since
-  there is no kind or risk to skip on.
+  the plan in the posted request (gated by `HasAsked()`, with the page's stale
+  plan token checked against `ApprovalStamp()`): at once with the orchestrator
+  stopped, or, while it runs, as a request it takes up between passes, like the
+  page's buttons. The next pass makes the same checks first, and clears
+  `ApprovedLocally` only after `start` succeeds so transient start errors retry
+  without losing the owner's local approval.
+- **What needs it:** every ticket waits for the owner's approval before
+  execution (`serve --shared-user` and `models` alike), even when `grill-me`
+  found 0 open questions. `approval.skip` lists `kind:risk` pairs, such as
+  `docs:low`, that go ahead unasked, and is empty unless set. *Why:* human
+  approval ensures the owner and the agent align on the plan prior to execution,
+  and the kind and risk come from a model that reads the ticket, so any `skip`
+  entry trusts whoever can write the tickets.

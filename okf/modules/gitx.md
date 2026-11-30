@@ -1,19 +1,20 @@
 ---
-type: Platform-Package
+type: Package
 title: gitx
 description: The git operations the worker performs itself, against a git directory the agent can't write, with every way config could run a program switched off, and the copy of each repo kept between runs, held to the commit the remote names.
 tags: [git, hardening, worker]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/gitx
+resource: internal/platform/gitx
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T14:16:00Z }
+verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 ---
 
 # gitx
 
 The agent never writes to git. It leaves its change in the working tree, and
-the worker reads and packages it with `internal/gitx`.
+the worker reads and packages it with `internal/platform/gitx`.
 
 ## Why the git directory is elsewhere
 
@@ -45,12 +46,22 @@ the same trusted directory and settings through its environment.
 | `Reach(ctx, url, branch)` | that `url` can be read, and has `branch`, read as `Clone` reads it: with the SSH agent alone, no git config, and a branch of exactly that name. `ls-remote` matches the ends of names, so `refs/x/refs/heads/main` would answer for `main`, and a pattern for any branch. A missing branch is `ErrNoBranch`. The doctor's check of each repo's remote ([doctor](/modules/doctor.md)) |
 | `Redacted(url)` | `url` with any user and password hidden, for a message. A failed command's error names its arguments this way, as git hides them in what it says itself |
 | `HeadSHA(ctx)` | the commit HEAD points at, in the trusted directory |
-| `Changed(ctx, base)` | every path that differs from `base`, whether committed, staged or not, plus untracked files that aren't ignored. Renames show as a deletion and an addition, so both paths are checked |
-| `Patch(ctx, base)` | stages everything and returns a binary diff against `base`, with its file list |
+| `Changed(ctx, base)` | every path that differs from `base`, whether committed, staged or not, plus untracked files that aren't ignored (and any ignored files introduced by the prepared merge). Renames show as a deletion and an addition, so both paths are checked |
+| `Patch(ctx, base)` / `PatchWithTree(ctx, base)` | stages everything (plus any ignored files introduced by the prepared merge) once, captures the staged index as a tree object (`git write-tree`), and diffs `base` against that normalized tree SHA to return a binary patch, its file list, and (for `PatchWithTree`) the captured tree SHA from that single snapshot |
+| `Apply(ctx, patchFile)` | applies `patchFile` to `WorkTree` with `git apply --whitespace=nowarn` against the isolated `--git-dir` and `--work-tree` under `proc.CleanEnv` (resolving `patchFile` to an absolute path first), used when `run.Execute` seeds a resumed task from its saved `change.patch` ([run package](/modules/run.md)) |
+| `InspectPatch(ctx, base, patchFile)` / `CommitPatch(ctx, base, patchFile)` | stages `patchFile` into a temporary `GIT_INDEX_FILE` rooted at `base` (`git read-tree` plus `git apply --cached --whitespace=nowarn`) and inspects the staged diff (`git diff --cached --raw --full-index -z --no-renames` plus `cat-file blob`) without touching `WorkTree`, the real index, or `HEAD`, exposing every patched path, mode and added content regardless of `.gitignore`; `CommitPatch` also writes the staged tree and a deterministic synthetic commit object parented at `base` so a saved checkpoint patch can be 3-way merged onto an advanced base branch ([run package](/modules/run.md)) |
 | `Blob(ctx, rev, path)` | a file's content at `rev`, or nothing when no file is there. It uses literal pathspecs, so a name like `:/x` is a name rather than pathspec magic |
+| `TargetBlobs(ctx, rev, paths)` | resolves paths at `rev` using batched (`gitArgBatch`) `--literal-pathspecs ls-tree -t -z --full-tree <rev> -- <paths...>` queries (`-t` emits tree entries even when recursing into descendant pathspecs in the same batch, filtering output to the requested paths), returning `map[string]TargetEntry` with 40-hex `BlobSHA` for regular files (`TargetBlob`, mode `100644`/`100755`) while distinguishing directories, symlinks (`120000`), and submodules (`160000`) (`TargetNonBlob`) from absent paths (`TargetAbsent`) |
+| `EnsureCommit(ctx, url, baseRef, commitSHA, currentBaseSHA)` | fetches `baseRef` with progressive deepening (and a direct-commit fallback when `commitSHA` is not yet local) until `commitSHA` and `currentBaseSHA` share a complete merge base in `GitDir` ([run package](/modules/run.md)) |
+| `PrepareMerge(ctx, url, headRef, baseRef, headSHA, baseSHA, diffDir, protectedFn)` / `PrepareMergeWithHeld(..., protectedFn, heldFn)` / `PrepareSeedMerge(ctx, url, baseRef, seedCommitSHA, baseSHA, diffDir, protectedFn)` | fetches `headRef` (`headSHA`) and `baseRef` (`baseSHA`) with progressive deepening until a complete merge base is reached (continuing past shallow cuts reachable above `merge-base` or criss-cross multiple merge bases, and rejecting incomplete shallow history when `url` is empty or deepening leaves history incomplete), runs a non-committing 3-way merge in a scratch repository sharing `GitDir`'s objects and `shallow` boundary, maps moved-aside `~` file/directory conflict names back to their original paths and returns `ProtectedConflicts` before `WorkTree` is modified if any conflicted path matches `protectedFn`, and otherwise captures expected post-merge blobs of all hard-protected paths (`ProtectedBlobs`) and—for `PrepareMerge` and `PrepareMergeWithHeld`—clean conflict-free review-held paths (`HeldBlobs`, via `heldFn` or `Repo.HeldFn`, recording `"conflict"` sentinels in `HeldBlobs` for conflicted review-held paths so any conflict resolution on a review-held path is flagged for owner review), `CleanTreeSHA` (when conflict-free), `ConflictMarkerSizes` (`headSHA`'s index `conflict-marker-size` per conflicted path—the width `git merge` writes before incoming `.gitattributes` changes land), `ConflictSeparators` (per known text-conflict path that had conflict-introduced exact-width `=` separators in the prepared merge, recording the combined parent separator capacity across outside-conflict lines and both parents' conflicted hunks plus each conflict separator's neighboring lines and parent separator contexts without allocating strings sized by `conflict-marker-size`), and `MarkerlessConflicts` (initial post-merge and head-side blob state for conflicted paths without text conflict markers, such as binary conflicts), updates only `WorkTree` (leaving `GitDir`'s `HEAD` and index at the checkout's starting commit—`headSHA` for `PrepareMerge`, `baseSHA` for `PrepareSeedMerge`—preserving untracked setup artifacts, and recording ignored paths present in the prepared merge beyond that starting commit), and writes pre-chunked (`<= 40 KiB`) unified diffs of Change B (`MergeBase..headSHA` or `MergeBase..seedCommitSHA`) and Change A (`MergeBase..baseSHA`, isolating single-file diffs `> 32 KiB`, withholding any file diff or chunk that matches a [secretscan](/modules/secretscan.md) credential rule behind a rule-only placeholder, and writing control-escaped `index.txt` on multi-chunk diffs) into `diffDir` ([run package](/modules/run.md)) |
+| `VerifyProtectedMerge(ctx, base, prep, protectedFn)` / `VerifyHeldMerge(ctx, base, prep, heldFn)` | verifies hard-protected (`ProtectedBlobs`) or review-held (`HeldBlobs`) paths in `WorkTree` and any additional matching paths in `Changed(ctx, base)` (excluding paths already covered by `prep.ProtectedBlobs` so hard-protected precedence matches `PrepareMerge`, and expanding committed repo-internal symlink aliases recorded in `prep.Symlinks`; callers pass the pull request's `headSHA` as `base`) against the expected clean 3-way merge blobs recorded by `PrepareMerge` (treating non-regular special files as deviations without hashing them), so upstream `baseSHA` updates to protected or review-held paths pass through verbatim while hard-protected agent edits are refused and review-held agent edits or conflict resolutions are returned for `Result.ProtectedFiles` |
+| `TreeSymlinks(ctx, revs...)` / `TreeSymlinksFold(...)` / `EscapingSymlinks(ctx, revs...)` / `EscapingIndexSymlinksFold(...)` / `ResolveRepoSymlinks(rawLinks)` / `AliasesForPath(realPath, mappings)` / `AliasesForPathBounded(...)` | reads committed `120000` symlink entries across `revs` or the merged index, rejects links that escape the repository root or exhaust the 40-hop limit, resolves repository-internal symlink chains (up to 40 hops, preserving exact resolution alongside optional case-folded lookup), and expands a real repository path into bounded alias paths (`MaxExpandedAliases`, `maxAliasDepth`; protected-path callers use `AliasesForPathBounded` and fail closed when `complete` is false) |
+| `TreeSHA(ctx)` / `SymlinkTarget(ctx, rev, rel)` / `ConflictMarkers(ctx, headSHA, baseSHA, paths)` / `ConflictMarkersWithSeparators(ctx, headSHA, baseSHA, paths, sepBaselines)` / `UnresolvedConflicts(ctx, headSHA, baseSHA, prep, paths)` / `EscapePath(s)` | computes the current working tree's root tree hash in a temporary index (used before and after checks to detect an untouched clean 3-way merge), reads an existing symlink target at `rev`, locates any unresolved 3-way conflict markers (opening regular files nonblockingly under `os.Root` and verifying descriptor identity before reading, checking `headSHA`'s `ConflictMarkerSizes` width recorded by `PrepareMerge` alongside each path's current `conflict-marker-size` or `>= 7` width so incoming or post-merge `.gitattributes` changes cannot hide prepared markers, and—for known text-conflict paths in `prep.ConflictSeparators` or `sepBaselines`—flagging leftover conflict-introduced exact-width `=` separator lines via recorded `MarkerSize`, conflict-hunk context evidence, deduplicated `Parents` contexts, or excess above the combined parent capacity so leftover conflict separators are caught even after `<<<<<<<`/`>>>>>>>` are removed without false positives on valid Markdown resolutions retaining headings from both parents; `ConflictSeparator.HashedSnapshot`, `NewHashedConflictSeparator`, `ConflictSeparator.AdaptForBase` (recording updated upstream separator contexts in `Parents` and matching by heading line `Before` so added or 1-for-1 replacement headings increase `MaxParentLines` without inflating capacity for neighboring body-text edits), and `CombineConflictSeparators` (merging same-width baselines while preserving distinct marker widths as separate entries sorted by `MarkerSize`) support SHA-256-hashed checkpoint persistence, upstream base-change adaptation, and dual-conflict merging without storing raw source lines) not already literal in `headSHA` or `baseSHA`, flags any `MarkerlessConflicts` path still left at its post-merge or `headSHA` blob state (hashing regular files from the verified `os.Root` descriptor's bytes and reading symlinks via `os.Root.Readlink`), and escapes control characters in repository paths before single-line index or prompt formatting |
 
-Ignored files appear in none of these, which is why the worker also
-fingerprints protected paths on disk ([run package](/modules/run.md)).
+Unrelated ignored files appear in none of the working-tree diff helpers
+(`Changed`, `Patch`), which is why the worker also fingerprints protected paths
+on disk and inspects resumed patches in a temporary index via `InspectPatch`
+([run package](/modules/run.md)).
 
 ## The copy kept of each repo
 
@@ -62,8 +73,11 @@ kept between runs, so a run fetches only what changed since the last one.
 - **Where:** each copy is a bare, shallow repository in `<state>/copies/`,
   named for the repository and a hash of its URL, under the state root,
   out of agy's reach. Removing one is safe: the next run makes it again.
-- **One run at a time** uses a copy, under its lock, `copy-<name>`
-  ([lock](/modules/lock.md)).
+- **One run at a time** uses a copy, waiting on its lock, `copy-<name>`, via
+  `lock.AcquireWait` ([lock](/modules/lock.md)), so concurrent worker slots and
+  read-only triage/planning checkouts targeting the same repository serialize
+  cleanly around the bare-mirror fetch and local clone instead of failing with
+  `ErrBusy`.
 - **Before each run:**
   1. The remote is asked which commit the branch is at, by `ls-remote`
      naming no repository, so nothing in the copy has a say in the answer.

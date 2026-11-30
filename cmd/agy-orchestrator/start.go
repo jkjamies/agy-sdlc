@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/launchd"
-	"github.com/jkjamies/agy-sdlc/internal/lock"
-	"github.com/jkjamies/agy-sdlc/internal/queue"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
 
 // jobLabel is the orchestrator's launchd job.
@@ -65,16 +65,17 @@ var (
 
 // jobEnv is the job's environment beyond launchd's own: the terminal's
 // PATH, which launchd's leaves out Homebrew and the like from, Gemini's
-// project settings, and the proxy an enterprise network needs. No key or
-// token: the job's file is not where secrets go, so a proxy whose address
-// holds a user name or password, however it is written, is left out, and
-// named in withheld.
+// project settings, CA certificate settings, and the proxy an enterprise
+// network needs. No key or token: the job's file is not where secrets go,
+// so a proxy whose address holds a user name or password, however it is
+// written, is left out, and named in withheld.
 func jobEnv() (env map[string]string, withheld []string) {
 	env = map[string]string{}
 	for _, k := range []string{"PATH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS",
+		"NODE_USE_SYSTEM_CA", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
 		"NO_PROXY", "no_proxy"} {
 		if v, ok := os.LookupEnv(k); ok && v != "" {
-			env[k] = v
+			env[k] = resolveJobCAPath(k, v)
 		}
 	}
 	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
@@ -94,11 +95,34 @@ func jobEnv() (env map[string]string, withheld []string) {
 	return env, withheld
 }
 
+func resolveJobCAPath(key, val string) string {
+	switch key {
+	case "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE":
+		if !filepath.IsAbs(val) {
+			if abs, err := filepath.Abs(val); err == nil {
+				return abs
+			}
+		}
+	case "SSL_CERT_DIR":
+		sep := string(filepath.ListSeparator)
+		parts := strings.Split(val, sep)
+		for i, p := range parts {
+			if p != "" && !filepath.IsAbs(p) {
+				if abs, err := filepath.Abs(p); err == nil {
+					parts[i] = abs
+				}
+			}
+		}
+		return strings.Join(parts, sep)
+	}
+	return val
+}
+
 // serveArgs are serve's arguments for the job: the page, every folder and
 // config, given or not, by its absolute path, since the job starts
 // elsewhere, then the other flags given here.
 func serveArgs(flags *flag.FlagSet, page string) ([]string, error) {
-	always := []string{"orchestrator", "app", "config", "state", "outputs", "queue"}
+	always := []string{"orchestrator", "app", "state", "outputs", "queue"}
 	paths := map[string]bool{"github-login": true, "work": true, "worker-socket": true}
 	args := []string{"serve", "--page", page}
 	for _, name := range always {

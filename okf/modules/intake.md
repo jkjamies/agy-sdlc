@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: intake
 description: The webhook endpoint for hosting GitHub and Jira can reach, covering signature checks, deduplication by delivery, which events start a pass, and why an event's body is never trusted.
 tags: [webhooks, hmac, triggers, cloud-run]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/intake
+resource: internal/orchestrator/intake
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-14T02:00:52Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # intake
 
-`internal/intake` receives webhooks, for when the [orchestrator](/workflows/orchestrate.md)
+`internal/orchestrator/intake` receives webhooks, for when the [orchestrator](/workflows/orchestrate.md)
 runs where GitHub and Jira can reach it, such as Cloud Run. Locally it polls
 and needs no public endpoint. With `webhooks` in its config,
 `agy-orchestrator serve` listens as well as polls

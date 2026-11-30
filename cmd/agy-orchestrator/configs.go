@@ -14,50 +14,44 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
-	"github.com/jkjamies/agy-sdlc/internal/secretscan"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
 // configFile is one of the files setup writes, which the CLI and the page
-// both change: the App config, the orchestrator config or a repo config.
-// A change is checked as what reads the file loads it, and written whole in
-// place of the old, so a file serve wouldn't take is never on disk.
+// both change: the App config or the orchestrator config. A change is
+// checked as what reads the file loads it, and written whole in place of the
+// old, so a file serve wouldn't take is never on disk.
 type configFile struct {
-	Kind string // app, orchestrator or repo
-	Name string // the repo config's name, for a repo
+	Kind string // app or orchestrator
+	Name string
 	Path string
 	e    *env
 }
 
 // configKinds are what edit takes.
-const configKinds = "app, orchestrator, or repo and a repo config's name"
+const configKinds = "app or orchestrator"
 
-// file is the config file of kind, with name for a repo config.
+// file is the config file of kind.
 func (e *env) file(kind, name string) (configFile, error) {
+	if name != "" {
+		return configFile{}, fmt.Errorf("%q is none of %s", kind, configKinds)
+	}
 	switch kind {
 	case "app":
 		return configFile{Kind: kind, Path: e.appPath, e: e}, nil
 	case "orchestrator":
 		return configFile{Kind: kind, Path: e.orchPath, e: e}, nil
-	case "repo":
-		if !repoconfig.ValidName(name) {
-			return configFile{}, fmt.Errorf("%q can't name a repo config", name)
-		}
-		return configFile{Kind: kind, Name: name, Path: filepath.Join(e.configDir, name+".json"), e: e}, nil
 	}
 	return configFile{}, fmt.Errorf("%q is none of %s", kind, configKinds)
 }
 
 // Title names the file for a person.
 func (f configFile) Title() string {
-	switch f.Kind {
-	case "app":
+	if f.Kind == "app" {
 		return "The App config"
-	case "orchestrator":
-		return "The orchestrator config"
 	}
-	return f.Name + "'s repo config"
+	return "The orchestrator config"
 }
 
 // Read is the file as it is.
@@ -67,12 +61,8 @@ func (f configFile) Read() ([]byte, error) { return os.ReadFile(f.Path) }
 // email, cloud ID and token file change only with Jira's own setup, which
 // tests the token with them, so the token goes nowhere it wasn't tested.
 func (f configFile) check(b []byte) error {
-	switch f.Kind {
-	case "app":
+	if f.Kind == "app" {
 		_, err := app.Parse(b, f.Path)
-		return err
-	case "repo":
-		_, err := repoconfig.Parse(b, f.Name)
 		return err
 	}
 	c, err := parseConfig(b, f.Path)
@@ -80,8 +70,10 @@ func (f configFile) check(b []byte) error {
 		return err
 	}
 	var was *jiraConfig
+	var wasTeams *teamsConfig
 	if old, err := loadConfig(f.Path); err == nil {
 		was = old.Jira
+		wasTeams = old.Teams
 	}
 	switch now := c.Jira; {
 	case now == nil:
@@ -89,6 +81,13 @@ func (f configFile) check(b []byte) error {
 		return errors.New("add Jira with agy-orchestrator jira set or the page's Jira form, which test its token first")
 	case !now.sameAccount(was):
 		return errors.New("change Jira's site, email, cloud ID or token with agy-orchestrator jira set or the page's Jira form, which test the token with them")
+	}
+	switch now := c.Teams; {
+	case now == nil:
+	case wasTeams == nil:
+		return errors.New("add Teams with agy-orchestrator teams set or the page's Teams form, which test its webhook first")
+	case now.WebhookFile != wasTeams.WebhookFile:
+		return errors.New("change Teams's webhook with agy-orchestrator teams set or the page's Teams form, which test it first")
 	}
 	return nil
 }
@@ -149,10 +148,18 @@ func (f configFile) replace(b []byte) error {
 	if !bytes.HasSuffix(b, []byte("\n")) {
 		b = append(b, '\n')
 	}
-	return writePrivate(path, string(b))
+	if err := writePrivate(path, string(b)); err != nil {
+		return err
+	}
+	if f.Kind == "orchestrator" && f.e != nil {
+		if c, cerr := parseConfig(b, f.Path); cerr == nil && c.Jira == nil {
+			f.e.clearSavedJiraProjects()
+		}
+	}
+	return nil
 }
 
-const editUsage = "usage: agy-orchestrator edit app | edit orchestrator | edit repo NAME"
+const editUsage = "usage: agy-orchestrator edit app | edit orchestrator"
 
 // editCmd opens a config file in the owner's editor, and saves the edit
 // once what reads the file would take it. One it wouldn't is said, and
@@ -164,14 +171,10 @@ func editCmd(args []string) (int, error) {
 		return 1, err
 	}
 	pos = append(pos, fs.Args()...)
-	if len(pos) == 0 || len(pos) > 2 || (pos[0] == "repo") != (len(pos) == 2) {
+	if len(pos) != 1 {
 		return 1, errors.New(editUsage)
 	}
-	name := ""
-	if len(pos) == 2 {
-		name = pos[1]
-	}
-	f, err := e.file(pos[0], name)
+	f, err := e.file(pos[0], "")
 	if err != nil {
 		return 1, err
 	}

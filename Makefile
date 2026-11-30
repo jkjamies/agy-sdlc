@@ -1,0 +1,70 @@
+MODULE    := github.com/jkjamies/agy-sdlc
+DIFF_BASE ?= main
+
+.PHONY: help build fmt fmt-check tidy tidy-check vet arch test cover cover-update race docs-check docs-check-diff ci
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+
+build: ## Compile all packages across supported targets (darwin/arm64, darwin/amd64, linux/amd64)
+	GOOS=darwin GOARCH=arm64 go build ./...
+	GOOS=darwin GOARCH=amd64 go build ./...
+	GOOS=linux GOARCH=amd64 go build ./...
+
+fmt: ## Format the code with gofmt -s
+	gofmt -s -w .
+
+fmt-check: ## Verify code is formatted with gofmt -s, without modifying files
+	@unformatted=$$(gofmt -s -l .); rc=$$?; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	if [ -n "$$unformatted" ]; then \
+		printf '%s\n' "$$unformatted"; \
+		echo "FAIL: files are not gofmt -s formatted — run 'make fmt'"; \
+		exit 1; \
+	fi
+
+tidy: ## Tidy go.mod
+	go mod tidy
+
+tidy-check: ## Verify go.mod/go.sum are tidy and verified, without modifying them
+	@untidy=$$(go mod tidy -diff); rc=$$?; \
+	if [ -n "$$untidy" ]; then \
+		printf '%s\n' "$$untidy"; \
+		echo "FAIL: go.mod/go.sum are not tidy — run 'make tidy'"; \
+		exit 1; \
+	fi; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi
+	go mod verify
+
+vet: ## Run go vet for darwin and linux
+	GOOS=darwin go vet ./...
+	GOOS=linux go vet ./...
+
+arch: ## Run architecture and lint conformance tests
+	go test ./internal/check/archcheck/... ./internal/check/lintcheck/...
+
+test: ## Run all tests
+	go test ./...
+
+cover: ## Run tests with per-package and overall coverage floor checks (coverage.json)
+	@trap 'rm -f cover.out' EXIT; \
+	go test -coverprofile=cover.out ./... && \
+	go run ./tools/covercheck cover.out coverage.json
+
+cover-update: ## Raise coverage floors in coverage.json from a fresh coverage profile
+	@trap 'rm -f cover.out' EXIT; \
+	go test -coverprofile=cover.out ./... && \
+	go run ./tools/covercheck -update cover.out coverage.json
+
+race: ## Run race-detector tests
+	AGY_BROWSER_TESTS=0 go test -race ./...
+
+docs-check: ## Verify the okf/ knowledge bundle conforms (E1-E8)
+	go -C scripts/okf test ./...
+	go -C scripts/okf run .
+
+docs-check-diff: ## Verify the okf/ knowledge bundle conforms with diff freshness against DIFF_BASE
+	go -C scripts/okf test ./...
+	go -C scripts/okf run . --diff-base $(DIFF_BASE)
+
+ci: fmt-check tidy-check vet cover race build docs-check ## Full local CI gate (read-only: never modifies the tree)

@@ -5,8 +5,9 @@ description: How a ticket becomes a pull request and review becomes fix rounds, 
 tags: [architecture, flow, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T05:33:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:antigravity, at: 2026-11-14T01:26:00Z }]
 ---
 
 # How work flows
@@ -44,10 +45,11 @@ flowchart TD
 
 1. **A draft.** Publishing opens the pull request as a draft, or ready where
    the repository can't have drafts ([publish](/workflows/publish.md)). It
-   is in the owner's name, through the App, and marked as the agent's work
-   by a banner, the `agent-authored` label and the bot as the commits'
-   author. CodeRabbit doesn't review a draft unless asked, so the
-   orchestrator asks it once per head, with `@coderabbitai review`.
+   is in the owner's name, through the App (or a fine-grained personal access
+   token in `auth_mode: "token"`, [app](/modules/app.md)), and marked as the
+   agent's work by a banner, the `agent-authored` label and, in `app` mode, the
+   bot as the commits' author. CodeRabbit doesn't review a draft unless asked,
+   so the orchestrator asks it once per head, with `@coderabbitai review`.
 2. **Ready for review.** Once CodeRabbit has reviewed the head and nothing
    is left to fix, or 30 minutes pass without a review, the draft goes ready
    and the repository's reviewers are asked. The owner, its author in
@@ -65,7 +67,7 @@ flowchart TD
 4. **A handoff.** The pull request goes to the owner, labeled `needs-human`,
    assigned to them, and with a comment that says why, and the owner is
    notified. That happens:
-   - at 3 rounds since the owner's last review, or at the ticket's spend
+   - at 10 rounds (`max_rounds`) since the owner's last review, or at the ticket's spend
      cap;
    - when a round needs a person, or a thread needs the owner's decision;
    - when a round fails 3 times on one head;
@@ -111,7 +113,7 @@ Where they live:
 | Process | Runs agent-written code | Holds | Trusts |
 |---|---|---|---|
 | the worker: `agy-worker serve`, or `run` by hand, or with `--shared-user` the orchestrator's own process | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token: it refuses to start as a user that can read the owner's login, unless `--shared-user` says this is a single-user machine | nothing the agent says; it reads the working tree |
-| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | only with `serve --shared-user`, which runs the worker's loop in its process | the owner's GitHub login, an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow ([githubauth](/modules/githubauth.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started or backed |
+| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | only with `serve --shared-user`, which runs the worker's loop in its process | the owner's GitHub login: in `app` mode an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow, or in `token` mode a fine-grained personal access token scoped to its chosen repositories and permissions ([githubauth](/modules/githubauth.md), [app](/modules/app.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started or backed |
 
 *Why the split:* the worker executes code the agent wrote, as its own user
 and with network access, and a process it starts can outlive it. On the same

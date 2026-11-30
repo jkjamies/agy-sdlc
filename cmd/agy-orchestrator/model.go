@@ -11,14 +11,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/agy"
-	"github.com/jkjamies/agy-sdlc/internal/lock"
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
-	"github.com/jkjamies/agy-sdlc/internal/store"
-	"github.com/jkjamies/agy-sdlc/internal/task"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
+const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--plan MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
 
 // modelCmd shows and sets how the model agy runs each ticket on is chosen,
 // and picks one for a ticket.
@@ -68,10 +68,11 @@ func modelListCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// modelSetCmd changes the default, the rules, or both.
+// modelSetCmd changes the default, the plan model, the rules, or any of them.
 func modelSetCmd(args []string) (int, error) {
 	fs, e := newFlags("model set")
 	def := fs.String("default", "", "the model for a ticket nothing else chooses one for; empty for the built-in "+task.DefaultModel)
+	plan := fs.String("plan", "", "the model planning and triage run with; empty falls back to the repo's model and the default")
 	var rules wordList
 	fs.Var(&rules, "rule", `a rule, as "KIND RISK repo:NAME = MODEL" with any of the three; once per rule, in their order, in place of those there`)
 	none := fs.Bool("no-rules", false, "remove every rule")
@@ -86,6 +87,8 @@ func modelSetCmd(args []string) (int, error) {
 		switch fl.Name {
 		case "default":
 			ch.Default = def
+		case "plan":
+			ch.Plan = plan
 		case "rule":
 			ch.Rules = (*[]string)(&rules)
 		}
@@ -96,7 +99,7 @@ func modelSetCmd(args []string) (int, error) {
 		}
 		ch.Rules = &[]string{}
 	}
-	if ch.Default == nil && ch.Rules == nil {
+	if ch.Default == nil && ch.Plan == nil && ch.Rules == nil {
 		return 1, errors.New("give a setting to change; " + modelUsage)
 	}
 	said, err := e.setAgentModel(ch)
@@ -190,15 +193,20 @@ func describeAgentModel(m orchestrator.AgentModel) string {
 	default:
 		rules = fmt.Sprintf(" else the first of %d rules its triage fits,", n)
 	}
-	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.", rules, def)
+	plan := ""
+	if m.Plan != "" {
+		plan = fmt.Sprintf(" Planning and triage use %s, unless a model is picked for the ticket.", m.Plan)
+	}
+	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.%s", rules, def, plan)
 }
 
 // agentModelChange is a change to the orchestrator config's agent_model:
-// the default, when Default is set, and the rules, as lines ParseModelRule
-// reads, when Rules is, in place of those there. The CLI's model set and
-// the page's form both make one.
+// the default, when Default is set, the plan model, when Plan is set, and
+// the rules, as lines ParseModelRule reads, when Rules is, in place of
+// those there. The CLI's model set and the page's form both make one.
 type agentModelChange struct {
 	Default *string
+	Plan    *string
 	Rules   *[]string
 }
 
@@ -229,10 +237,13 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 		if ch.Default != nil {
 			now.Default = strings.TrimSpace(*ch.Default)
 		}
+		if ch.Plan != nil {
+			now.Plan = strings.TrimSpace(*ch.Plan)
+		}
 		if ch.Rules != nil {
 			now.Rules = rules
 		}
-		if now.Default == "" && len(now.Rules) == 0 {
+		if now.Default == "" && now.Plan == "" && len(now.Rules) == 0 {
 			delete(m, "agent_model")
 			return nil
 		}

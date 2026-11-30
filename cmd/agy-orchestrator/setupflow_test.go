@@ -7,11 +7,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
-	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
 
 // sameJSON fails t unless the file at path holds the JSON want does.
@@ -61,33 +60,43 @@ func TestSetupFromNothingThroughTheCLIWritesEveryFileServeReads(t *testing.T) {
 	}
 	_, e := newFlags("setup")
 	saveLogin(t, e, "jkjamies") // what agy-orchestrator login saves
-	run(repoCmd, "add", "jkjamies/KodalityWasm", "--issues")
+	run(repoCmd, "issues", "kodalitywasm", "on")
 
 	sameJSON(t, appPath, `{"client_id": "Iv23liTEST", "owner": "jkjamies", "review_bots": ["coderabbitai[bot]"], "api": "`+srv.URL+`", "web": "`+srv.URL+`"}`)
-	sameJSON(t, filepath.Join(root, "orchestrator.json"), `{"github": [{"repo": "kodalitywasm"}]}`)
-	sameJSON(t, filepath.Join(root, "repos", "kodalitywasm.json"), `{
-		"name": "kodalitywasm", "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "trunk",
-		"setup": [["npm", "ci"]],
-		"checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "test", "command": ["npm", "run", "test"]},
-			{"name": "build", "command": ["npm", "run", "build"]}],
-		"instruction_files": ["AGENTS.md", "CLAUDE.md", "GEMINI.md"],
-		"protected_paths": [".github/", "**/CODEOWNERS", ".agents/", ".claude/", ".gemini/", ".cursor/", ".vscode/"],
-		"blocking_severities": ["critical", "major"]}`)
+	sameJSON(t, filepath.Join(root, "orchestrator.json"),
+		`{"github": [{"repo": "kodalitywasm", "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "trunk", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "test", "command": ["npm", "run", "test"]}, {"name": "build", "command": ["npm", "run", "build"]}]}]}`)
 
-	// serve takes every one, as written.
+	// serve takes every one, as written, and resolves the repository from the App installation.
 	if _, err := app.Load(appPath); err != nil {
 		t.Errorf("the App config: %v", err)
 	}
 	if _, err := loadConfig(filepath.Join(root, "orchestrator.json")); err != nil {
 		t.Errorf("the orchestrator config: %v", err)
 	}
-	if _, err := repoconfig.Load(filepath.Join(root, "repos"), "kodalitywasm"); err != nil {
-		t.Errorf("the repo config: %v", err)
+	cfg, err := e.loadRepo("kodalitywasm")
+	if err != nil {
+		t.Fatalf("the repo config: %v", err)
 	}
-	// They are all the files setup made, each readable by its owner alone,
-	// and a person reads them: a command's words are on one line.
+	wantCfg := repoconfig.Config{
+		Name:       "kodalitywasm",
+		CloneURL:   "git@github.com:jkjamies/KodalityWasm.git",
+		BaseBranch: "trunk",
+		Setup:      []repoconfig.Command{{"npm", "ci"}},
+		Checks: []repoconfig.Check{
+			{Name: "check", Command: repoconfig.Command{"npm", "run", "check"}},
+			{Name: "test", Command: repoconfig.Command{"npm", "run", "test"}},
+			{Name: "build", Command: repoconfig.Command{"npm", "run", "build"}},
+		},
+		InstructionFiles:   repoconfig.DefaultInstructionFiles,
+		ProtectedPaths:     repoconfig.DefaultProtectedPaths,
+		BlockingSeverities: repoconfig.DefaultBlockingSeverities,
+	}
+	if !reflect.DeepEqual(cfg, wantCfg) {
+		t.Errorf("resolved repo config = %+v; want %+v", cfg, wantCfg)
+	}
+	// They are all the files setup made, each readable by its owner alone.
 	var files []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -102,10 +111,7 @@ func TestSetupFromNothingThroughTheCLIWritesEveryFileServeReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(files)
-	if want := []string{"github-app.json", "orchestrator.json", "repos/kodalitywasm.json", "secrets/github-user.json"}; !reflect.DeepEqual(files, want) {
+	if want := []string{"github-app.json", "orchestrator.json", "secrets/github-user.json"}; !reflect.DeepEqual(files, want) {
 		t.Errorf("setup made %q; want %q", files, want)
-	}
-	if b, _ := os.ReadFile(filepath.Join(root, "repos", "kodalitywasm.json")); !strings.Contains(string(b), `"command": ["npm", "run", "check"]`) {
-		t.Errorf("a command isn't on one line:\n%s", b)
 	}
 }

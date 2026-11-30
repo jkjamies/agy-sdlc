@@ -9,9 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/page"
-	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 )
 
 // homeFiles are what a Jira setup leaves in a home, each file's JSON read
@@ -24,7 +23,7 @@ func homeFiles(t *testing.T, home string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{".agy-sdlc/github-app.json", ".agy-sdlc/orchestrator.json", ".agy-sdlc/repos/kodalitywasm.json", "agy-settings.json"} {
+	for _, rel := range []string{".agy-sdlc/github-app.json", ".agy-sdlc/orchestrator.json", "agy-settings.json"} {
 		b, err := os.ReadFile(filepath.Join(home, rel))
 		if err != nil {
 			t.Fatalf("%s: %v", rel, err)
@@ -88,7 +87,6 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 			t.Fatalf("%q = %d, %v", args, code, err)
 		}
 	}
-	run(repoCmd, "add", "jkjamies/KodalityWasm")
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -97,13 +95,13 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	w.Close()
 	stdin = r
 	t.Cleanup(func() { stdin = os.Stdin })
-	run(jiraCmd, "set", "--site", jira.URL, "--email", "me@acme.com", "--project", "KW=kodalitywasm")
+	run(jiraCmd, "set", "--site", jira.URL, "--email", "me@acme.com", "--project", "KW")
 	run(appCmd, "set", "--commit-author", "owner")
-	run(repoCmd, "set", "kodalitywasm", "--sandbox-checks=true", "--reviewer", "octocat")
-	run(agyRulesCmd, "--write", "--agy-settings", settings)
 	// Its GitHub issues taken and stopped, and Jira stopped: each kept, off.
 	run(repoCmd, "issues", "kodalitywasm", "on")
 	run(repoCmd, "issues", "kodalitywasm", "off")
+	run(repoCmd, "set", "kodalitywasm", "--base", "develop", "--model", "gemini-4-argon")
+	run(agyRulesCmd, "--write", "--agy-settings", settings)
 	run(jiraCmd, "off")
 	// CodeRabbit off, on and off again.
 	run(repoCmd, "coderabbit", "kodalitywasm", "off")
@@ -116,22 +114,14 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "github-app.json"),
 		`{"client_id": "Iv23liTEST", "owner": "jkjamies", "review_bots": ["coderabbitai[bot]"], "api": "`+github.URL+`", "web": "`+github.URL+`", "commit_author": "owner"}`)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json"),
-		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": {"KW": {"repos": ["kodalitywasm"]}}, "off": true},
-		  "github": [{"repo": "kodalitywasm", "off": true}],
+		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": ["KW"], "off": true},
+		  "github": [{"repo": "kodalitywasm", "off": true, "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "model": "gemini-4-argon", "custom_base": true}],
 		  "agent_model": {"default": "gemini-3.8-flash-medium", "rules": [{"kind": "feature", "risk": "high", "model": "gemini-4-argon"}, {"kind": "docs", "repo": "kodalitywasm", "model": "gemini-3.8-flash-low"}]}}`)
-	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "repos", "kodalitywasm.json"), `{
-		"name": "kodalitywasm", "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "trunk",
-		"setup": [["npm", "ci"]],
-		"checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}],
-		"instruction_files": ["AGENTS.md", "CLAUDE.md", "GEMINI.md"],
-		"protected_paths": [".github/", "**/CODEOWNERS", ".agents/", ".claude/", ".gemini/", ".cursor/", ".vscode/"],
-		"blocking_severities": ["critical", "major"],
-		"sandbox_checks": true, "reviewers": ["octocat"], "coderabbit_off": true}`)
 	work, err := filepath.EvalSymlinks(filepath.Join(cliHome, ".agy-sdlc", "work"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameJSON(t, settings, `{"model": "gemini", "permissions": {"allow": ["read_file(*)", "write_file(`+work+`/)"]}}`)
+	sameJSON(t, settings, `{"model": "gemini", "permissions": {"allow": ["read_file(*)", "write_file(`+work+`/)"], "deny": ["mcp(*)"]}}`)
 	if cli["jira-token"] != "good-token\n" {
 		t.Errorf("the token saved = %q", cli["jira-token"])
 	}
@@ -145,8 +135,9 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	if _, err := loadConfig(filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json")); err != nil {
 		t.Error(err)
 	}
-	if _, err := repoconfig.Load(filepath.Join(cliHome, ".agy-sdlc", "repos"), "kodalitywasm"); err != nil {
-		t.Error(err)
+	_, cliEnv := newFlags("serve")
+	if cfg, err := cliEnv.loadRepo("kodalitywasm"); err != nil || cfg.BaseBranch != "develop" || cfg.Model != "gemini-4-argon" || !cfg.CodeRabbitOff {
+		t.Errorf("loadRepo(kodalitywasm) = %+v, %v", cfg, err)
 	}
 
 	// Through the page alone, from the same start.
@@ -160,23 +151,9 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 			t.Fatalf("%v (%s)", err, said)
 		}
 	}
-	must(s.Add(ctx, "jkjamies/KodalityWasm"))
-	must(s.Jira(ctx, page.JiraForm{Site: jira.URL, Email: "me@acme.com", Token: "good-token", Projects: "KW=kodalitywasm"}, true))
-	must(s.App(ctx, page.AppForm{ClientID: "Iv23liTEST", Owner: "jkjamies", CommitAuthor: "owner"}))
-	// The repo config's editor, as the owner types into it.
-	view, err := s.File("repo", "kodalitywasm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	o, err := parseObject([]byte(view.Content))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = o.Set("sandbox_checks", true)
-	_ = o.Set("reviewers", []string{"octocat"})
-	typed, _ := o.JSON()
-	must(s.SaveFile("repo", "kodalitywasm", string(typed)))
-	if st := s.State(); len(st.Agy.Missing) != 1 || st.Agy.Problem != "" {
+	must(s.Jira(ctx, page.JiraForm{Site: jira.URL, Email: "me@acme.com", Token: "good-token", Projects: "KW"}, true))
+	must(s.App(ctx, page.AppForm{Form: page.FormApp, ClientID: "Iv23liTEST", Owner: "jkjamies", CommitAuthor: "owner"}))
+	if st := s.State(); len(st.Agy.Missing) == 0 || st.Agy.Problem != "" {
 		t.Errorf("before its rules, agy's state = %+v", st.Agy)
 	}
 	must(s.AgyRules())
@@ -185,6 +162,11 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	}
 	must(s.Tickets("kodalitywasm", true))
 	must(s.Tickets("kodalitywasm", false))
+	must(s.Repo(page.RepoForm{
+		Repo:  "kodalitywasm",
+		Base:  "develop",
+		Model: "gemini-4-argon",
+	}))
 	must(s.JiraOn(false))
 	must(s.CodeRabbit("kodalitywasm", false))
 	must(s.CodeRabbit("kodalitywasm", true))

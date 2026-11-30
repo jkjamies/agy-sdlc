@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: doctor
 description: The checks that a machine is ready to run the framework, each saying how to fix what isn't, covering programs, folders, agy's permissions, and what the orchestrator's doctor command adds of its own.
 tags: [setup, checks, diagnostics]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/doctor
+resource: internal/orchestrator/doctor
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-16T02:16:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor, at: 2026-11-12T16:10:00Z }, { by: agent:antigravity, at: 2026-11-14T01:26:00Z }]
 ---
 
 # doctor
 
-`internal/doctor` checks that a machine is ready to run the framework. Each
+`internal/orchestrator/doctor` checks that a machine is ready to run the framework. Each
 check reads files and asks where programs are, changes nothing, and comes
 back as a `Result`: a name, `ok`, `warn` or `fail`, what it found, and for
 anything but `ok`, how to fix it. `agy-orchestrator doctor` runs them with
@@ -49,6 +50,11 @@ when any fails.
     command no repo config lists warns;
   - a rule of a kind doctor doesn't know, such as `run_shell_command(*)`,
     warns;
+  - `mcp(*)` (`MCPDenyRule`) must be in `permissions.deny`, and no `mcp(...)`
+    rule may appear in `permissions.allow`. *Why:* unconfigured MCP servers
+    default to `ask` in `agy`, which aborts a headless `-p` turn with no
+    output (`agy denied mcp`), while denying `mcp(*)` blocks user MCP
+    credentials and returns an immediate tool refusal instead;
   - no trusted workspace may hold the framework's folder, `root`, or the
     work root, or be inside either, or a target repo's own agy hooks would
     run. Paths compare as spelled, with `~/` as the home folder and, on a
@@ -74,32 +80,43 @@ order:
    shows, rather than quietly at every run;
 2. the work root, resolved as `serve` resolves it, links and all, and
    apart from all the orchestrator trusts, as `serve --shared-user` wants
-   it: no overlap with the state, the worker's results, the queue or the
-   repo configs; not holding the App and orchestrator configs, the login
-   or agy's settings; and not the home folder or above it. Where the
-   folders exist they are compared by what they name, and where they are
-   yet to be made, as spelled;
+   it: no overlap with the state, the worker's results or the queue; not
+   holding the App and orchestrator configs, the login or agy's settings;
+   and not the home folder or above it. Where the folders exist they are
+   compared by what they name, and where they are yet to be made, as
+   spelled;
 3. the framework's folders: the configs', the login's, the state, the
    results, the queue and the work root. None may be the home folder,
    which holds more than the framework's files;
 4. the App config, and the owner's login: there, the owner's, taken by
    GitHub as the owner's, and renewed first if it is due. A login ending
    within 14 days, judged after the renewal, is a warning, not a failure.
-   With the login good, the App's permissions on each installation it
-   reaches: one that can't read checks and commit statuses warns, naming
-   its account, since a draft there goes ready without waiting for its
-   checks ([resolve](/workflows/resolve.md)). So does an App with no
-   installation the login reaches;
+   With the login good, in `app` mode, the App's permissions on each
+   installation it reaches: one that can't read checks and commit statuses
+   warns, naming its account, since a draft there goes ready without waiting
+   for its checks ([resolve](/workflows/resolve.md)), and one that has checks
+   and commit statuses but lacks `actions` read warns that fix rounds only see
+   check summaries instead of failed GitHub Actions job logs. So does an App
+   with no installation the login reaches. In `token` mode, `App permissions`
+   warns that permissions are not checked (noting that fine-grained tokens
+   have no `Checks` permission, so GitHub Check Runs can go unread and drafts
+   can go ready before CI finishes) and reminds the owner to verify Contents,
+   Issues and Pull requests read-write, Actions and Commit statuses read-only,
+   and Workflows no access on GitHub;
 5. the orchestrator config, and that a ticket source takes tickets: with
-   none, `serve` runs and takes none, so it fails, with `repo add --issues`
+   none, `serve` runs and takes none, so it fails, with `repo issues NAME on`
    and `jira set` to fix it; with every one off, it warns, since that may
    be meant, with `repo issues NAME on` and `jira on`. When the config
    doesn't load, agy's permissions are still checked, against no checks;
-6. each repo config its sources name: that it loads; that its clone URL
-   names a repo on github.com, where tickets are found and published; that
-   its remote has its base branch, read as a clone reads it (`gitx.Reach`),
-   with a fix that suits what failed; and that the programs its setup and
-   checks start are on the path, where the worker finds them too;
+6. each repo config its sources name, read without inferring or saving checks:
+   that it loads; that its clone URL names a repo on github.com, where tickets
+   are found and published; that its remote has its base branch, read as a
+   clone reads it (`gitx.Reach`, checked on every repo in `app` mode and on
+   starred, configured or active ticket/schedule repos in `token` mode, warning
+   when active Jira projects could route to unstarred synced shells whose
+   remotes were skipped), with a fix that suits what failed;
+   and that the programs its setup and checks start are on the path, where the
+   worker finds them too;
 7. agy's permissions, against the work root and every repo's
    `agent_may_run` checks;
 8. where configured: Jira's token file, and that Jira takes the token
@@ -121,5 +138,5 @@ another user's folder, or the home folder. Then it makes the folders, and
 makes private those that aren't, saying which. It writes the first App
 config from its flags, and an orchestrator config with no ticket sources,
 keeping any already there and saying which flags that left unused, and
-lists the rules agy needs, as `agy-rules` does: `write_file(<work root>/)`, the work root resolved, and a
-`CommandRule` for each check, naming any repo whose config doesn't load.
+lists the rules agy needs, as `agy-rules` does: `write_file(<work root>/)`, the work root resolved, a
+`CommandRule` for each check, and `mcp(*)` in `permissions.deny`, naming any repo whose config doesn't load.

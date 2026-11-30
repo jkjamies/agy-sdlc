@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,13 +11,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jkjamies/agy-sdlc/internal/doctor"
-	"github.com/jkjamies/agy-sdlc/internal/ghname"
-	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ghname"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
-
-// configExample says where a first repo config can come from.
-const configExample = "with agy-orchestrator repo add OWNER/REPO, or Add on the page's Setup, for a repository the App is installed on"
 
 // initCmd makes this machine's folders, private, and the first configs, from
 // its flags. It keeps the configs already there, makes private the folders
@@ -27,9 +25,10 @@ func initCmd(args []string) (int, error) {
 	work := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "the work root agy may write")
 	clientID := fs.String("client-id", "", "for a new App config: the GitHub App's client ID, on its settings page")
 	owner := fs.String("owner", "", "for a new App config: your GitHub login")
+	tokenMode := fs.Bool("token", false, "for a new App config: authenticate with a personal access token instead of a GitHub App")
 	for _, a := range args {
 		if name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); name == "repo" && strings.HasPrefix(a, "-") {
-			return 1, errors.New("init takes no --repo: add a repo with agy-orchestrator repo add OWNER/REPO, with --issues to take its issues as tickets, or take a repo config's with agy-orchestrator repo issues NAME on")
+			return 1, errors.New("init takes no --repo: take a repository's GitHub issues as tickets with agy-orchestrator repo issues NAME on")
 		}
 	}
 	if err := fs.Parse(args); err != nil {
@@ -37,8 +36,8 @@ func initCmd(args []string) (int, error) {
 	}
 	// Every answer is checked before anything is written, so a refusal
 	// leaves nothing half made.
-	if *owner != "" && !ghname.IsLogin(*owner) {
-		return 1, fmt.Errorf("--owner %q isn't a GitHub login: give the username your GitHub profile shows, without an @, such as octocat, or octocat_acme for an enterprise's managed user", *owner)
+	if *owner != "" && (!ghname.IsLogin(*owner) || len(secretscan.Found(*owner)) > 0) {
+		return 1, errors.New("--owner isn't a GitHub login: give the username your GitHub profile shows, without an @, such as octocat, or octocat_acme for an enterprise's managed user")
 	}
 	if *clientID != "" {
 		if err := checkClientID(*clientID); err != nil {
@@ -50,8 +49,8 @@ func initCmd(args []string) (int, error) {
 	case err == nil:
 	case !errors.Is(err, os.ErrNotExist):
 		return 1, err
-	case *clientID == "" || *owner == "":
-		return 1, fmt.Errorf("there is no App config at %s: give --client-id, the App's client ID, and --owner, your GitHub login", e.appPath)
+	case *owner == "" || (!*tokenMode && *clientID == ""):
+		return 1, fmt.Errorf("there is no App config at %s: give --client-id, the App's client ID (or --token), and --owner, your GitHub login", e.appPath)
 	default:
 		newApp = true
 	}
@@ -78,22 +77,15 @@ func initCmd(args []string) (int, error) {
 	for _, dir := range tightened {
 		fmt.Printf("  made private: %s\n", dir)
 	}
-	// The repo configs' folder, where it is missing. One already there is
-	// left as it is: it holds no secret, and may be a checkout's.
-	switch _, err := os.Stat(e.configDir); {
-	case errors.Is(err, os.ErrNotExist):
-		if err := os.MkdirAll(e.configDir, 0o700); err != nil {
-			return 1, err
-		}
-		fmt.Printf("Repo configs: made %s. Add one JSON file per target repo, %s.\n", e.configDir, configExample)
-	case err != nil:
-		return 1, err
-	default:
-		fmt.Printf("Repo configs: %s.\n", e.configDir)
-	}
 
 	if newApp {
-		cfg := map[string]any{"client_id": *clientID, "owner": *owner, "review_bots": []string{"coderabbitai[bot]"}}
+		cfg := map[string]any{"owner": *owner, "review_bots": []string{"coderabbitai[bot]"}}
+		if *tokenMode {
+			cfg["auth_mode"] = "token"
+		}
+		if *clientID != "" {
+			cfg["client_id"] = *clientID
+		}
 		if err := writeNew(e.appPath, cfg); err != nil {
 			return 1, err
 		}
@@ -112,7 +104,7 @@ func initCmd(args []string) (int, error) {
 		return 1, err
 	default:
 		// With no ticket sources yet: serve runs, and its page with it, and
-		// repo add or the page adds the first.
+		// repo issues or the page enables the first.
 		if err := writeNew(e.orchPath, map[string]any{}); err != nil {
 			return 1, err
 		}
@@ -124,11 +116,12 @@ func initCmd(args []string) (int, error) {
 	for _, r := range rules {
 		fmt.Printf("  %s\n", printable(r))
 	}
+	fmt.Printf("and in permissions.deny:\n  %s\n", doctor.MCPDenyRule)
 	if len(unread) > 0 {
-		fmt.Printf("They leave out the checks of %s, whose repo configs don't load; agy-orchestrator doctor says why.\n", printable(strings.Join(unread, ", ")))
+		fmt.Printf("They leave out the checks of %s, which don't load; agy-orchestrator doctor says why.\n", printable(strings.Join(unread, ", ")))
 	}
 	fmt.Println("agy-orchestrator agy-rules --write adds them, keeping everything else there.")
-	fmt.Println("\nNext: agy-orchestrator login; agy-orchestrator repo add OWNER/REPO for each repo, with --issues to take its GitHub issues; agy-orchestrator jira set, for Jira's; then agy-orchestrator doctor.")
+	fmt.Println("\nNext: agy-orchestrator login; agy-orchestrator repo issues NAME on for each repo whose GitHub issues are tickets; agy-orchestrator jira set, for Jira's; then agy-orchestrator doctor.")
 	return 0, nil
 }
 
@@ -210,9 +203,10 @@ func agyRules(e *env, work string) (rules, unread []string) {
 	if err != nil {
 		return rules, nil
 	}
+	resolve := e.passRepoResolver(context.Background(), c.GitHub)
 	seen := map[string]bool{}
 	for _, name := range c.repoNames() {
-		cfg, err := repoconfig.Load(e.configDir, name)
+		cfg, err := resolve(name)
 		if err != nil {
 			unread = append(unread, name)
 			continue
@@ -225,6 +219,32 @@ func agyRules(e *env, work string) (rules, unread []string) {
 		}
 	}
 	return rules, unread
+}
+
+func agyRulesFor(e *env, work string, entries []repoEntry) []string {
+	rules := []string{"write_file(" + work + "/)"}
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return rules
+	}
+	byName := map[string]repoEntry{}
+	for _, en := range entries {
+		byName[en.Name] = en
+	}
+	seen := map[string]bool{}
+	for _, name := range c.repoNames() {
+		en, ok := byName[name]
+		if !ok || en.Err != nil {
+			continue
+		}
+		for _, ch := range en.Cfg.Checks {
+			if rule := doctor.CommandRule(ch.Command); ch.AgentMayRun && !seen[rule] {
+				seen[rule] = true
+				rules = append(rules, rule)
+			}
+		}
+	}
+	return rules
 }
 
 // scalarList is a JSON array of strings, numbers, booleans and nulls as
@@ -255,6 +275,9 @@ func writeNew(path string, v any) error {
 		return err
 	}
 	b = readable(b)
+	if found := secretscan.Found(string(b)); len(found) > 0 {
+		return fmt.Errorf("%s holds what looks like a credential (%s); secrets belong in their own files", path, strings.Join(found, ", "))
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err

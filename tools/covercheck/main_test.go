@@ -99,4 +99,7 @@ func TestTheFirstFloorsAreWrittenAndABadFileIsSaid(t *testing.T) {
 	if err := run(write(t, "cover.out", "nonsense"), fp, "darwin", false, &out); err == nil {
 		t.Error("a profile that isn't one passed")
 	}
+	if got := (counts{}).percent(); got != 100 {
+		t.Errorf("empty counts percent = %v, want 100", got)
+	}
 }

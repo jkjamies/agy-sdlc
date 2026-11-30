@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/notify"
-	"github.com/jkjamies/agy-sdlc/internal/queue"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
 
 // untakenAfter is how long tasks may wait in the queue, with none running

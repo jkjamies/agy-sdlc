@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: tickets
 description: The ticket sources, GitHub Issues as the owner through the App and Jira Cloud through an API token, covering what qualifies, how tickets are read, and how the framework reports back on them.
 tags: [tickets, github, jira, sources]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/tickets
+resource: internal/orchestrator/tickets
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-15T23:06:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-10T15:25:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-11T18:55:00Z }, { by: agent:antigravity, at: 2026-11-14T02:15:00Z }, { by: human:jkjamies, at: 2026-11-18T15:52:00Z }]
 ---
 
 # tickets
 
-`internal/tickets` finds work in ticket systems and reports back on it. A
+`internal/orchestrator/tickets` finds work in ticket systems and reports back on it. A
 ticket qualifies when it is open, or on Jira in any status outside the Done
 category, assigned to the owner, and labeled with the trigger label
 (`AGY`), matched without regard to case. No status or column counts beyond
@@ -21,13 +22,25 @@ that: the label is what hands a ticket over.
 ```go
 type Source interface {
 	Name() string
-	Find(ctx) ([]Ticket, error)              // what qualifies now
-	Get(ctx, key) (Ticket, bool, error)      // one ticket again; false once it stops qualifying
-	Comment(ctx, key, text) (time.Time, error) // a note, defused and scanned by the caller; when the system recorded it
-	Link(ctx, key, title, url) error         // the pull request; only a github.com pull request URL
-	Comments(ctx, key, since) ([]Remark, error) // comments made since, oldest first, the owner's marked
+	Find(ctx) ([]Ticket, error)                  // what qualifies now
+	Get(ctx, key) (Ticket, bool, error)          // one ticket again; false once it stops qualifying
+	Comment(ctx, key, text) (time.Time, error)   // a note, defused and scanned by the caller; when the system recorded it
+	Link(ctx, key, title, url) error             // the pull request; only a github.com pull request URL
+	Comments(ctx, key, since) ([]Remark, error)  // comments made since, oldest first, the owner's marked
+	Unlabel(ctx, key) error                      // removes trigger label (absent is no-op; Jira ignores 404, GitHub fails on issue-read 404)
+	UnlabelRepo(ctx, key, repo) (bool, error)    // removes repo:<repo> label when present; reports if removed
+}
+
+type IntakeState interface {
+	IntakeEnabled() bool // reports whether a source scans for new tickets (false for off sources or empty Jira projects)
+}
+
+type Labeler interface {
+	TriggerLabel() string // reports the live trigger label configured on a ticket source
 }
 ```
+
+`IntakeEnabled(src)` returns `false` when `src` is `nil` or implements `IntakeState` returning `false`, and `true` otherwise; `cmd/agy-orchestrator`'s `offSource` and `*Jira` with empty `Projects` return `false` so turning a source off preserves repickup suppression. `TriggerLabel(src)` returns the trimmed trigger label from `Labeler` (`GitHub`, `*Jira`, and `offSource` forwarding to its wrapped source) or `""` when unimplemented.
 
 `Comments` is how the orchestrator reads the owner's `/approve`
 ([orchestrate](/workflows/orchestrate.md)), against the time `Comment` gave
@@ -66,6 +79,14 @@ login, and comments in their name.
   and a title written here would be ticket text rendered as markdown in the
   owner's name. Anything but a pull request URL on github.com is refused,
   in both sources.
+- **`Unlabel` and `UnlabelRepo`:** reads current issue labels (`GET /repos/<owner>/<repo>/issues/<N>`,
+  returning a pre-change error on `404` because GitHub returns `404` when access to a private issue is lost), matches `Label` or `repo:<repo>` case-insensitively (`HasRepoLabelFor`), and deletes each match via
+  `DELETE /repos/<owner>/<repo>/issues/<N>/labels/<label>` (treating `404` as
+  already removed). `UnlabelRejectedBeforeChange(err)` reports `true` only when
+  an error guarantees no remote label change occurred (key validation, `GET`
+  read failures, or a first non-`408` `4xx` response on `DELETE`/`PUT`), and
+  `false` for partial multi-label deletes (`removed == true`), `408`, `5xx`, or
+  transport/opaque errors whose remote outcome is unknown.
 
 ## Jira Cloud
 
@@ -100,35 +121,53 @@ token, kept in a file that only its owner can read.
 - **`Myself`** reads the same `/myself` to say whose the token is: the
   connection test for the doctor ([doctor](/modules/doctor.md)). The name
   is Jira's, so it is shown as text.
+- **`ListProjects`** discovers the Jira projects where the token's account has
+  activity by querying `POST /rest/api/3/search/jql` with
+  `assignee = currentUser() OR reporter = currentUser() OR creator = currentUser() ORDER BY updated DESC`
+  (`fields: ["project"]`, `maxResults: 100`, paged with `nextPageToken` up to
+  `maxJiraPages` and stopping cleanly at the cap) and unioning
+  `GET /rest/api/3/project/recent` best-effort, returning the deduplicated
+  `JiraProject` list (`Key` and `Name`) sorted by `Key`, so `serve` startup and
+  credential setup can discover and cache the owner's active projects for the
+  Setup page ([page](/modules/page.md)) without paging thousands of unrelated
+  organization projects.
+- **`Project`** reads `GET /rest/api/3/project/<key>` (after checking that
+  `key` matches `jiraProjectKey`) to verify that a manually entered project key
+  exists and is accessible to the token, returning its canonical `Key` and
+  `Name`.
 - **Paging:** `nextPageToken`, at most 20 pages. A token that comes back twice
-  ends the search, since this endpoint has been seen to loop.
-- **Projects:** the config maps each Jira project to its repo configs.
-  Tickets in other projects don't qualify.
-  - **One repo,** such as `"KW": {"repos": ["kodalitywasm"]}`: every
-    ticket of the project is that repo's work. A project is always an
-    object: a repo's name alone is refused, with the object to write
-    instead.
-  - **Several,** for a project that spans repos, such as Android, iOS and
-    a backend: `"MOB": {"repos": ["android-app", "ios-app", "backend"],
-    "components": {"Android": "android-app", "iOS": "ios-app"}}`. Each
-    ticket names its repo, and the agent never guesses:
-    1. a label `repo:<name>` naming one of the project's repos, matched
-       without regard to case. Labels naming two of them, or one naming a
-       repo outside the project, choose none;
-    2. else its Jira components, when those the project maps all name one
-       repo. Components it doesn't map are ignored;
-    3. else the project's only repo, if it has one.
-  - **A ticket that names no single repo** still qualifies, with no repo and
-    a reason saying how to name one, so the owner hears of it
-    ([orchestrate](/workflows/orchestrate.md)). One that names more than
-    one is told to split into a ticket per repo, such as a sub-task each,
-    since a ticket is one repo's work. Its labels and components
-    are its own text: they are compared, never repeated, and the reason is
-    written from the config alone.
-  - **The config is checked when it loads:** a project is an object that
-    names at least one repo, each once and each a repo config's name, and
-    each component one of its own repos. The orchestrator config is decoded
-    strictly, so a misspelt key in a project is refused too.
+  ends the search with an incomplete-scan error while returning what it found, since this endpoint has been seen to loop.
+- **Projects and repository routing:** `Projects` (`jira.projects` in
+  `orchestrator.json`) lists the Jira project keys to watch, such as
+  `["PROJ", "KW"]`. When `Projects` is empty (such as when Jira credentials
+  are first saved before selecting projects), `Find` is a no-op and `doctor`
+  warns rather than failing, while `Get` still qualifies already-taken tickets
+  on reread by assignment, status and label. When `Projects` is non-empty,
+  tickets in other projects don't qualify. Each qualifying
+  ticket is routed across the configured repositories (`Repos`, and `KnownRepos`
+  when `Repos` is narrowed in `token` mode) by `ChooseRepos` /
+  `ChooseReposWithKnown`:
+  1. one or more `repo:<name>` labels naming configured repositories
+     (`KnownRepos` when set, else `Repos`), matched without regard to case. Any
+     `repo:` label naming a repository that isn't configured chooses none;
+  2. else any Jira components on the ticket whose names match `Repos`, without
+     regard to case;
+  3. else the only repository in `Repos`, when there is just one.
+  - **One or several repositories:** when `ChooseRepos` matches more than one
+    repository, `Ticket.Repo` is the first and `Ticket.Repos` lists them all, so
+    the orchestrator spawns a separate record and pull request per repository
+    ([orchestrate](/workflows/orchestrate.md)).
+  - **A ticket that names no repository** still qualifies, with `Repo` empty and
+    `Unrouted` (`RepoGuide`) saying why and how to name one (`repo:<name>` label
+    or matching Jira component), written from the config alone: the ticket's
+    labels and components are compared, never repeated. In `found`, when the
+    ticket carries no invalid `repo:` label (`!HasRepoLabel`) and a `Router`
+    ([planner](/modules/planner.md)) is configured, the orchestrator asks
+    `Router.Route` to infer the target repository or repositories before falling
+    back to `waiting`.
+  - **The config is checked when it loads:** each entry in `jira.projects` must
+    be a valid Jira project key (`^[A-Z][A-Z0-9_]{0,19}$`), listed at most once;
+    the list may be empty before any projects are selected.
 - **Descriptions and comments:** Jira sends them in Atlassian Document
   Format, flattened here to plain text. Blocks become lines, list items get a
   dash, and mentions and links become their text. Code and quotes keep
@@ -137,8 +176,13 @@ token, kept in a file that only its owner can read.
   type is skipped rather than losing the rest.
 - **A search that stops early,** at the page cap, still gives the tickets it
   found.
-- **Comments:** written as ADF paragraphs, and read newest first, a page at
-  a time, until they pass `since`.
+- **Comments:** written as ADF v1 paragraphs, one paragraph per line, and read
+  newest first, a page at a time, until they pass `since`. Outside fenced
+  markdown code blocks (`3+` leading backticks), `adfDoc` attaches an ADF
+  `"link"` mark strictly to validated `https://github.com/<owner>/<repo>/pull/<N>`
+  URLs at clean word/punctuation boundaries so pull request URLs in milestone
+  notes are clickable in Jira, while quoted untrusted text inside code fences
+  and non-PR URLs remain plain unmarked text.
 - **Times:** Jira's own form, such as `2026-10-13T12:00:00.000-0600`, with
   or without milliseconds, or RFC 3339. A comment whose time can't be read
   fails the read, so an approval never goes unseen without a word. A posted
@@ -146,6 +190,10 @@ token, kept in a file that only its owner can read.
   would post the comment again.
 - **`Link`:** a remote link whose global ID is the pull request's URL, so
   linking twice updates it rather than adding a second.
+- **`Unlabel` and `UnlabelRepo`:** reads `GET /rest/api/3/issue/<key>?fields=labels`
+  (ignoring `404`), matches `Label` or `repo:<repo>` case-insensitively,
+  no-ops cleanly when absent, and removes matches via `PUT /rest/api/3/issue/<key>`
+  (`update.labels` `remove`, ignoring `404`) using `write:jira-work`.
 - **Keys:** they must look like Jira keys, such as `KW-12`, before they go in
   a URL.
 - **Errors:** they carry the status and the start of the body, never the

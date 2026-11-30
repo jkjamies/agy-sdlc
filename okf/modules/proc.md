@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: proc
 description: Process groups and scrubbed environments for every program the framework starts.
 tags: [processes, environment, isolation]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/proc
+resource: internal/platform/proc
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-14T15:08:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # proc
 
-`internal/proc` is how the framework starts programs it doesn't trust to clean
+`internal/platform/proc` is how the framework starts programs it doesn't trust to clean
 up after themselves: `agy`, the CodeRabbit CLI, git, and the repo's setup and
 checks.
 
@@ -24,9 +25,15 @@ checks.
 - `KillGroup(cmd)` kills anything still running in the group after the
   command exits, such as a preview server a check started.
 - `CleanEnv(extra...)` passes through only `PATH`, `HOME`, `USER`, `LOGNAME`,
-  `SHELL`, `TMPDIR`, `TERM`, `LANG`, `LC_ALL` and `LC_CTYPE`, plus whatever the
-  caller adds. *Why:* everything else, including `SSH_AUTH_SOCK` and any
-  token, would be within reach of code the agent wrote.
+  `SHELL`, `TMPDIR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE`, and the TLS root
+  certificate variables `NODE_USE_SYSTEM_CA`, `NODE_EXTRA_CA_CERTS`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`,
+  plus whatever the caller adds, resolving any relative CA certificate file or
+  `SSL_CERT_DIR` entry against the current working directory so child processes
+  started in another directory keep the same root trust. *Why:* everything else,
+  including `SSH_AUTH_SOCK`, `OPENSSL_CONF` (which can load engine code) and any
+  token, would be within reach of code the agent wrote, while enterprise TLS
+  inspection needs custom root certificate settings to pass through.
 
 The tests pin each of these with real processes: a grandchild killed with
 its group at a timeout, one a shell left behind killed by `KillGroup`, a

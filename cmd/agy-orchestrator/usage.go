@@ -8,8 +8,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/store"
-	"github.com/jkjamies/agy-sdlc/internal/usage"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/usage"
 )
 
 // usageCmd prints what the work used, as the page's Usage does: the last 7
@@ -54,18 +54,115 @@ func describeUsage(s usage.Summary) string {
 		_ = w.Flush()
 		b.WriteString("\n")
 	}
+	reviewTable := func(title string, lines []usage.Line) {
+		fmt.Fprintf(&b, "%s\n", title)
+		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
+		fmt.Fprintln(w, "\tcli\tpr\ttotal\tcritical\tmajor\tminor\tnitpick\taccepted\trejected\tescalated\t")
+		for _, l := range lines {
+			rs := l.ReviewStats
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t\n",
+				printable(l.Key), rs.CLIReviews, rs.PRReviews, rs.TotalRuns(),
+				rs.Critical, rs.Major, rs.Minor, rs.Nitpick,
+				rs.Accepted, rs.Rejected, rs.Escalated)
+		}
+		_ = w.Flush()
+		b.WriteString("\n")
+	}
+	prefixedLines := func(prefix string, lines []usage.Line) []usage.Line {
+		out := make([]usage.Line, 0, len(lines))
+		for _, l := range lines {
+			l.Key = prefix + l.Key
+			out = append(out, l)
+		}
+		return out
+	}
 	for _, win := range s.Windows {
-		if win.All.Runs == 0 {
+		if win.All.Runs == 0 && !win.All.ReviewStats.HasActivity() {
 			fmt.Fprintf(&b, "The last %d days: no run finished.\n\n", win.Days)
 			continue
 		}
-		table(fmt.Sprintf("The last %d days:", win.Days), append([]usage.Line{win.All}, win.ByModel...))
-		table(fmt.Sprintf("The last %d days, by repo:", win.Days), win.ByRepo)
+		if win.All.Runs == 0 {
+			fmt.Fprintf(&b, "The last %d days: no run finished.\n\n", win.Days)
+		} else {
+			table(fmt.Sprintf("The last %d days:", win.Days), append([]usage.Line{win.All}, win.ByModel...))
+			table(fmt.Sprintf("The last %d days, by repo:", win.Days), win.ByRepo)
+			if len(win.ByStage) > 0 {
+				table(fmt.Sprintf("The last %d days, by stage:", win.Days), win.ByStage)
+			}
+		}
+		revRows := append([]usage.Line{{Key: "overall", ReviewStats: win.All.ReviewStats}},
+			prefixedLines("repo: ", win.ByRepo)...)
+		revRows = append(revRows, prefixedLines("model: ", win.ByModel)...)
+		reviewTable(fmt.Sprintf("CodeRabbit reviews, the last %d days:", win.Days), revRows)
 	}
 	if s.AllTime.Runs == 0 {
 		b.WriteString("All time: no run counted yet.\n")
 	} else {
 		table("All time, since records kept a total:", []usage.Line{s.AllTime})
+		if len(s.AllTimeByRepo) > 0 {
+			table("All time, by repo:", s.AllTimeByRepo)
+		}
+	}
+	hasAllTimeReviews := s.AllTime.ReviewStats.HasActivity()
+	if s.AllTime.Runs > 0 || hasAllTimeReviews {
+		if s.AllTime.Runs == 0 {
+			b.WriteByte('\n')
+		}
+		revRows := append([]usage.Line{{Key: "overall", ReviewStats: s.AllTime.ReviewStats}},
+			prefixedLines("repo: ", s.AllTimeByRepo)...)
+		reviewTable("CodeRabbit reviews, all time:", revRows)
+	}
+	if s.AllTime.Runs == 0 && !hasAllTimeReviews {
+		b.WriteByte('\n')
+	}
+	if s.Records.Total == 0 {
+		b.WriteString("Tickets and records: none tracked yet.\n")
+	} else {
+		b.WriteString("Tickets and records, all time:\n")
+		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
+		fmt.Fprintln(w, "\ttotal\tdone\tmerged\tclosed\tdeclined\topen pr\tactive\t")
+		fmt.Fprintf(w, "every repo\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t\n",
+			s.Records.Total, s.Records.Done, s.Records.Merged, s.Records.Closed, s.Records.Declined, s.Records.OpenPR, s.Records.Active)
+		for _, r := range s.Records.ByRepo {
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t\n",
+				printable(r.Repo), r.Total, r.Done, r.Merged, r.Closed, r.Declined, r.OpenPR, r.Active)
+		}
+		_ = w.Flush()
+		b.WriteString("\nTicket activity:\n")
+		w = tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
+		fmt.Fprintln(w, "\tfinished\tmerged\tclosed\tdeclined\t")
+		for _, win := range s.Windows {
+			fmt.Fprintf(w, "last %d days (every repo)\t%d\t%d\t%d\t%d\t\n",
+				win.Days, win.Records.Finished, win.Records.Merged, win.Records.Closed, win.Records.Declined)
+			for _, r := range win.RecordsByRepo {
+				fmt.Fprintf(w, "last %d days, %s\t%d\t%d\t%d\t%d\t\n",
+					win.Days, printable(r.Repo), r.Finished, r.Merged, r.Closed, r.Declined)
+			}
+		}
+		_ = w.Flush()
+	}
+	b.WriteByte('\n')
+	if s.PR.Total == 0 {
+		b.WriteString("Pull requests: none addressed yet.\n")
+	} else {
+		b.WriteString("Pull requests, all time:\n")
+		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
+		fmt.Fprintln(w, "\ttotal\tmerged\topen\tclosed\t")
+		fmt.Fprintf(w, "every repo\t%d\t%d\t%d\t%d\t\n", s.PR.Total, s.PR.Merged, s.PR.Open, s.PR.Closed)
+		for _, r := range s.PR.ByRepo {
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t\n", printable(r.Repo), r.Total, r.Merged, r.Open, r.Closed)
+		}
+		_ = w.Flush()
+		b.WriteString("\nPull request activity:\n")
+		w = tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
+		fmt.Fprintln(w, "\topened\tmerged\t")
+		for _, win := range s.Windows {
+			fmt.Fprintf(w, "last %d days (every repo)\t%d\t%d\t\n", win.Days, win.PR.Opened, win.PR.Merged)
+			for _, r := range win.PRByRepo {
+				fmt.Fprintf(w, "last %d days, %s\t%d\t%d\t\n", win.Days, printable(r.Repo), r.Opened, r.Merged)
+			}
+		}
+		_ = w.Flush()
 	}
 	return b.String()
 }

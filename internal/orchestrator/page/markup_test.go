@@ -1,0 +1,306 @@
+package page
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+)
+
+// everyPage renders each of the page's templates, through the handler, in
+// the states that change their markup most.
+func everyPage(t *testing.T) map[string]string {
+	t.Helper()
+	f := newFixture()
+	asked := record("KW-1", store.Approval, "Add a sitemap", "waiting for the owner's approval")
+	asked.AskedAt, asked.Plan = now.Add(-30*time.Minute), "1. Add lastmod\n2. Test it"
+	asked.Questions = []string{"Include draft posts?"}
+	asked.Discussion = []string{"Questions asked:\n1. Format?\n\nOwner's reply:\nXML."}
+	found := record("KW-2", store.Found, "Triage now", "found")
+	found.Runs = []store.Run{{TaskID: "KW-2", FinishedAt: now, Outcome: "ok", Rounds: 1, Why: "default",
+		Model: task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)"}}}
+	stuck := record("KW-3", store.Waiting, "Stuck", "the checks kept failing")
+	running := record("KW-5", store.Queued, "Running now", "queued for the worker")
+	running.Runs = []store.Run{{TaskID: "KW-5", FinishedAt: now.Add(-time.Hour), Outcome: "needs_human", Rounds: 1}}
+	f.page.Progress = func(taskID string) (RunProgress, bool, error) {
+		if taskID != "KW-5" {
+			return RunProgress{}, false, nil
+		}
+		step := 12
+		return RunProgress{
+			TaskID: "KW-5", Resume: true, SourceDir: "out.stage", StartedAt: now.Add(-20 * time.Minute), UpdatedAt: now.Add(-15 * time.Second),
+			MaxDuration: 3 * time.Hour, Round: 2, MaxRounds: 4, ReviewsUsed: 1, MaxReviews: 10, CheckFixes: 1, MaxCheckFixes: 4, TotalTokens: 4200, MaxTokens: 100000,
+			Stage: "agent", AgentReason: `fixing check "vet"`, StepIndex: &step, StepTool: "edit_file", StepBreadcrumb: "step 12 edit_file main.go",
+			ActiveLog: "logs/agent-2.steps.log", ActiveTail: "[+1.0s] step 12 edit_file main.go\n",
+			Rounds: []RoundSummary{{N: 1, AgentSeconds: 12, Tokens: 1000, Checks: []LeftCheck{{Name: "vet", OK: false, Took: 2 * time.Second}}, Verdict: "check vet failed"}},
+		}, true, nil
+	}
+	f.page.Left = func(taskID string) (RunLeft, error) {
+		return RunLeft{
+			TaskID: taskID, Outcome: "needs_human", Reason: "check failed",
+			Rounds: []RoundSummary{{N: 1, AgentSeconds: 12, Tokens: 1000, Checks: []LeftCheck{{Name: "vet", OK: false, Took: 2 * time.Second}}, Verdict: "check vet failed"}},
+		}, nil
+	}
+	published := record("KW-7", store.Published, "Open", "pull request opened")
+	published.PR, published.PRURL = 57, "https://github.com/jkjamies/KodalityWasm/pull/57"
+	declined := record("KW-8", store.Declined, "Declined", "not workable")
+	f.recs = []store.Record{asked, found, stuck, running, published, declined}
+	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-5", Since: now}}, Done: []queue.Entry{{TaskID: "kw-7", Since: now}}}
+	s := &setupFake{
+		state: SetupState{
+			GitHub: GitHubState{Login: "jkjamies", Owner: "jkjamies", Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
+			Jira: JiraState{
+				Site:       "https://acme.atlassian.net",
+				Email:      "me@acme.com",
+				Projects:   "KW",
+				Discovered: []tickets.JiraProject{{Key: "PROJ", Name: "Example Project"}, {Key: "KW", Name: "KodalityWasm"}},
+				HasToken:   true,
+			},
+			Repos: []RepoState{{Name: "kodalitywasm", CloneURL: "git@github.com:jkjamies/KodalityWasm.git", Base: "main",
+				Checks: []string{"test: npm test"}, Tickets: true, Sandboxed: true, Problem: "a <b>problem</b>"}},
+			Schedules: []ScheduleState{{ID: "kt-to-go", Repo: "kodalitywasm", Title: "Migrate next Kotlin package to Go", Prompt: "Port next", Cadence: "daily", At: "09:00", When: "daily at 09:00", PR: true}},
+			Notify:    true, Restart: true,
+		},
+		file: FileView{Title: "The orchestrator config", Path: "/home/me/.agy-sdlc/orchestrator.json", Content: `{}`},
+		checks: []Check{{Status: "ok", Name: "git", Detail: "/usr/bin/git"}, {Status: "warn", Name: "login", Detail: "ends soon", Fix: "log in again"},
+			{Status: "fail", Name: "agy permissions", Detail: "a trusted workspace holds the work root", Fix: "remove it"}},
+	}
+	f.withSetup(s, true)
+	key := "/" + testKey + "/"
+	pages := map[string]string{
+		"status":    f.get(t, key).Body.String(),
+		"archive":   f.get(t, key+"archive").Body.String(),
+		"record":    f.get(t, key+"record/KW-1").Body.String(),
+		"runs":      f.get(t, key+"record/KW-2").Body.String(),
+		"left":      f.get(t, key+"record/KW-1/left").Body.String(),
+		"left live": f.get(t, key+"record/KW-5/left").Body.String(),
+		"left pr":   f.get(t, key+"record/KW-7/left").Body.String(),
+		"usage":     f.get(t, key+"usage").Body.String(),
+		"setup":     f.get(t, key+"setup").Body.String(),
+		"models":    f.get(t, key+"setup/models").Body.String(),
+		"doctor":    f.post(t, key+"setup/doctor", nil, nil).Body.String(),
+		"edit":      f.get(t, key+"setup/edit?kind=orchestrator").Body.String(),
+		"schedule":  f.get(t, key+"setup/schedule").Body.String(),
+	}
+	s.state.GitHub.AuthMode = "token"
+	pages["setup token"] = f.get(t, key+"setup").Body.String()
+	s.state.GitHub.AuthMode = "app"
+	for _, l := range []LoginState{{Status: "waiting", Code: "WDJB-MJHT", URL: "https://github.com/login/device", Expires: now}, {Status: "done", Login: "jkjamies"},
+		{Status: "failed", Problem: "expired"}, {}} {
+		s.login = l
+		pages["login "+l.Status] = f.get(t, key+"setup/login").Body.String()
+	}
+	pages["restart"] = f.post(t, key+"setup/restart", nil, nil).Body.String()
+	pages["stop"] = f.post(t, key+"setup/stop", nil, nil).Body.String()
+	f.page.Passes = func() Passes {
+		return Passes{Every: 2 * time.Minute, Untaken: "Nothing is taking tasks: <b>start</b> one."}
+	}
+	f.snap.Pending, f.snap.Claimed = []queue.Entry{{TaskID: "kw-6", Since: now}}, nil
+	pages["status untaken"] = f.get(t, key).Body.String()
+	f.snap.Paused = true
+	pages["status paused"] = f.get(t, key).Body.String()
+	f.err = errors.New("KW-7 is published")
+	pages["refused"] = f.post(t, key+"retry", url.Values{"id": {"KW-7"}}, nil).Body.String()
+	for name, body := range pages {
+		if !strings.Contains(body, "</html>") {
+			t.Fatalf("%s didn't render:\n%s", name, body)
+		}
+	}
+	return pages
+}
+
+var (
+	tagRE     = regexp.MustCompile(`<[a-zA-Z][^>]*>`)
+	handlerRE = regexp.MustCompile(`(?i)\son[a-z]+\s*=`)
+	styleRE   = regexp.MustCompile(`(?i)\sstyle\s*=`)
+	linkRE    = regexp.MustCompile(`(?i)\s(?:href|src)\s*=\s*"([^"]*)"`)
+	idRE      = regexp.MustCompile(`\sid="([^"]*)"`)
+)
+
+func TestNoPageSetsAReferrerPolicyOfItsOwn(t *testing.T) {
+	t.Parallel()
+	// The header alone sets it. A <meta name="referrer"> takes the header's
+	// place in a browser, and one saying no-referrer had every form posted
+	// with Origin: null, which the page refuses as another page's.
+	for name, body := range everyPage(t) {
+		if set := metaReferrers(body); len(set) > 0 {
+			t.Errorf("%s sets its own referrer policy: %q", name, set)
+		}
+	}
+}
+
+func TestNoPageRunsAScriptOrLoadsAnything(t *testing.T) {
+	t.Parallel()
+	ownScript := `<script type="module">` + pageJS + "</script>"
+	for name, body := range everyPage(t) {
+		withoutOwn := strings.Replace(body, ownScript, "", 1)
+		if strings.Contains(strings.ToLower(withoutOwn), "<script") {
+			t.Errorf("%s has an unapproved script", name)
+		}
+		// Text a ticket wrote is escaped, so only the page's own markup
+		// makes tags.
+		for _, tag := range tagRE.FindAllString(body, -1) {
+			if handlerRE.MatchString(tag) {
+				t.Errorf("%s has an event handler: %s", name, tag)
+			}
+			// The policy lets the page's own stylesheet in by its hash, and
+			// no style attribute.
+			if styleRE.MatchString(tag) {
+				t.Errorf("%s has a style attribute: %s", name, tag)
+			}
+			for _, m := range linkRE.FindAllStringSubmatch(tag, -1) {
+				if v := m[1]; !strings.HasPrefix(v, "#") && !strings.HasPrefix(v, "/"+testKey+"/") && !strings.HasPrefix(v, "https://") {
+					t.Errorf("%s links to %q, which is neither on the page, nor the page's own, nor https", name, v)
+				}
+			}
+		}
+	}
+}
+
+func TestEveryFieldHasItsLabel(t *testing.T) {
+	t.Parallel()
+	for name, body := range everyPage(t) {
+		for _, tag := range tagRE.FindAllString(body, -1) {
+			lower := strings.ToLower(tag)
+			field := strings.HasPrefix(lower, "<input") || strings.HasPrefix(lower, "<textarea") || strings.HasPrefix(lower, "<select")
+			if !field || strings.Contains(lower, `type="hidden"`) {
+				continue
+			}
+			m := idRE.FindStringSubmatch(tag)
+			if m == nil {
+				t.Errorf("%s has a field with no id, so no label can name it: %s", name, tag)
+				continue
+			}
+			if !strings.Contains(body, `<label for="`+m[1]+`"`) {
+				t.Errorf("%s has no label for %q", name, m[1])
+			}
+			if !strings.Contains(tag, "aria-describedby=") {
+				t.Errorf("%s: %q has no help text tied to it", name, m[1])
+			}
+		}
+	}
+}
+
+func TestEveryPageCanBeUsedWithoutAMouse(t *testing.T) {
+	t.Parallel()
+	for name, body := range everyPage(t) {
+		if !strings.Contains(body, `<meta name="color-scheme" content="dark light">`) {
+			t.Errorf("%s lacks dark light color-scheme meta", name)
+		}
+		if strings.Contains(body, "<h1>") && !strings.Contains(body, `<main id="content"`) {
+			t.Errorf("%s has no main landmark", name)
+		}
+		// The pages with a bar of links let a keyboard skip past it, and
+		// carry an accessible theme toggle with sun and moon sprite icons.
+		if strings.Contains(body, `class="bar"`) {
+			if !strings.Contains(body, `href="#content"`) {
+				t.Errorf("%s has no skip link", name)
+			}
+			for _, want := range []string{`<symbol id="i-sun"`, `<symbol id="i-moon"`, `<use href="#i-sun"/>`, `<use href="#i-moon"/>`} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s lacks %s", name, want)
+				}
+			}
+		}
+		current, toggles := 0, 0
+		ids := map[string]bool{}
+		for _, tag := range tagRE.FindAllString(body, -1) {
+			if m := idRE.FindStringSubmatch(tag); m != nil {
+				if ids[m[1]] {
+					t.Errorf("%s repeats id %q", name, m[1])
+				}
+				ids[m[1]] = true
+			}
+			if strings.Contains(tag, `aria-current="page"`) {
+				current++
+			}
+			lower := strings.ToLower(tag)
+			if strings.HasPrefix(lower, "<button") && strings.Contains(tag, `role="switch"`) {
+				if !strings.Contains(tag, `aria-checked="true"`) && !strings.Contains(tag, `aria-checked="false"`) {
+					t.Errorf("%s has a switch button without aria-checked: %s", name, tag)
+				}
+			}
+			if strings.HasPrefix(lower, "<button") && strings.Contains(tag, "theme-toggle") {
+				toggles++
+				accessible := strings.Contains(tag, `type="button"`) && strings.Contains(tag, `aria-label="Light mode"`) && strings.Contains(tag, `aria-pressed="false"`)
+				if !accessible {
+					t.Errorf("%s has an inaccessible theme toggle: %s", name, tag)
+				}
+			}
+		}
+		if strings.Contains(body, `class="bar"`) && toggles != 1 {
+			t.Errorf("%s has %d theme toggles; want 1", name, toggles)
+		}
+		if current > 1 {
+			t.Errorf("%s marks more than one view as current", name)
+		}
+		for _, a := range regexp.MustCompile(`(?s)<a\b[^>]*target="_blank"[^>]*>.*?</a>`).FindAllString(body, -1) {
+			if !strings.Contains(a, "opens on GitHub") && !strings.Contains(a, "opens in a new tab") {
+				t.Errorf("%s has a target=_blank link that doesn't say it opens elsewhere: %s", name, a)
+			}
+		}
+	}
+	pages := everyPage(t)
+	for name, want := range map[string]string{
+		"status":  `href="/` + testKey + `/" aria-current="page"`,
+		"archive": `/archive" aria-current="page"`,
+		"setup":   `/setup" aria-current="page"`,
+	} {
+		if !strings.Contains(pages[name], want) {
+			t.Errorf("%s doesn't mark itself as the current view", name)
+		}
+	}
+	if !strings.Contains(pages["status"], "prefers-reduced-motion") {
+		t.Error("the stylesheet doesn't honour reduced motion")
+	}
+	for _, want := range []string{
+		`color-scheme:dark`, `html[data-theme="dark"]`, `html[data-theme="light"]`, `@media (prefers-color-scheme:light)`,
+		`html:not([data-theme="dark"])`, `color-scheme:light`, `--bg:#f6f8fa`, `--surface:#ffffff`, `--fg:#111827`,
+		`--brand:#38bdf8`, `--brand-ink:#38bdf8`, `--accent:#0ea5e9`,
+		`--brand:#1d4ed8`, `--brand-ink:#1d4ed8`, `--accent:#2563eb`, `--banner-shadow:0 6px 20px rgba(15,23,42,.12)`,
+		`.logo-bg{fill:var(--brand)}`, `.logo-mark{fill:none;stroke:var(--on-brand)`, `class="logo-mark"`,
+		`.panel>p+.repos`, `button.switch.on .track,.switch-control input:checked~.track{background:var(--brand)`,
+		`.split>div{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;min-width:0}`,
+		`.runs td.model{min-width:14rem;overflow-wrap:break-word}`, `td.num{white-space:nowrap}`,
+		`.title .record-link`, `#plan{scroll-margin-top:4.5rem}`, `#live-addressing .addr-kind`,
+		`.wf-panel`, `.wf-arc.wf-c-active`, `@keyframes wf-dash`,
+		`.wf-module`, `.wf-mod-hydrator`, `.wf-mod-triage`, `.wf-mod-worker`, `.wf-mod-validator`, `.wf-mod-publisher`,
+		`.wf-mod-active`, `.wf-mod-fail`, `.wf-legend`, `.wf-swatch`,
+		`--kind-llm`, `--kind-go`, `--kind-cli`, `--kind-human`,
+		`.wf-kind-llm`, `.wf-kind-go`, `.wf-kind-cli`, `.wf-kind-human`,
+		`details.done-group>summary.group-head`, `details.discussion-group>summary.discussion-head`, `.rows.compact .row`,
+	} {
+		if !strings.Contains(pages["status"], want) {
+			t.Errorf("the stylesheet lacks %q", want)
+		}
+	}
+	if !strings.Contains(pages["status"], `href="/`+testKey+`/record/KW-1#plan">View plan</a>`) {
+		t.Error("status lacks View plan link to #plan")
+	}
+	if !strings.Contains(pages["record"], `<section class="panel" id="plan" aria-label="Plan">`) {
+		t.Error("record lacks #plan section")
+	}
+	if code := newFixture().get(t, "/"+testKey+"/").Code; code != http.StatusOK {
+		t.Fatalf("the page = %d", code)
+	}
+}
+
+func TestEveryIconThePageNamesIsDrawn(t *testing.T) {
+	t.Parallel()
+	for _, m := range regexp.MustCompile(`icon "([a-z-]+)"`).FindAllStringSubmatch(pageHTML, -1) {
+		if !icons[m[1]] {
+			t.Errorf("the page names icon %q, which icon draws as nothing", m[1])
+		}
+		if !strings.Contains(pageHTML, `<symbol id="i-`+m[1]+`"`) {
+			t.Errorf("the page names icon %q, which has no symbol", m[1])
+		}
+	}
+}

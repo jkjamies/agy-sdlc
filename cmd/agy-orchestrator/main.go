@@ -1,12 +1,14 @@
 // Command agy-orchestrator decides when work starts and moves it along.
 //
 //	agy-orchestrator init               make this machine's folders and first configs, keeping what is there
-//	agy-orchestrator repo add OWNER/REPO
-//	                                    write a repo config from what GitHub says of the repository
-//	agy-orchestrator repo set | issues  change a repo config, or take its GitHub issues as tickets
+//	agy-orchestrator repo set | infer | issues | coderabbit | sync
+//	                                    change a repo's settings, infer its toolchain, take its GitHub issues, toggle CodeRabbit, or sync repos
 //	agy-orchestrator app set            change the App config
 //	agy-orchestrator jira set | test    test Jira's details, and save them
 //	agy-orchestrator jira on | off      take Jira's tickets, or stop, keeping its settings
+//	agy-orchestrator teams set | test   send a test card to Teams, and save the webhook URL
+//	agy-orchestrator teams on | off     post to Teams, or stop, keeping its webhook URL
+//	agy-orchestrator schedule           list, add, enable, pause, run or remove scheduled prompts
 //	agy-orchestrator edit FILE          change any config in an editor, saved once it would load
 //	agy-orchestrator agy-rules          list the rules agy needs, and with --write add them
 //	agy-orchestrator notify             send a test notification
@@ -21,7 +23,10 @@
 //	                                    the same, running the tasks too, on a single-user machine
 //	agy-orchestrator serve --page ADDR  the same, with the page on a loopback address
 //	agy-orchestrator list               the task table
-//	agy-orchestrator retry --id ID      start a stopped record over, at the owner's word
+//	agy-orchestrator adopt PR|ID        take over an open pull request, or reconnect one dropped
+//	agy-orchestrator drop ID            disconnect from a record's pull request
+//	agy-orchestrator retry --id ID [--continue | --reset]
+//	                                    retry keeping plan, reset to re-plan, or continue from saved patch
 //	agy-orchestrator approve --id ID    approve a record's plan, as a /approve comment would
 //	agy-orchestrator login              log the owner in to GitHub, through the App
 //	agy-orchestrator logout | whoami    forget the login here, or say whose it is
@@ -47,40 +52,34 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-	"unicode"
 
-	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/buildinfo"
-	"github.com/jkjamies/agy-sdlc/internal/doctor"
-	"github.com/jkjamies/agy-sdlc/internal/flow"
-	"github.com/jkjamies/agy-sdlc/internal/githubauth"
-	"github.com/jkjamies/agy-sdlc/internal/intake"
-	"github.com/jkjamies/agy-sdlc/internal/launchd"
-	"github.com/jkjamies/agy-sdlc/internal/lock"
-	"github.com/jkjamies/agy-sdlc/internal/models"
-	"github.com/jkjamies/agy-sdlc/internal/notify"
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator"
-	"github.com/jkjamies/agy-sdlc/internal/page"
-	"github.com/jkjamies/agy-sdlc/internal/queue"
-	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
-	"github.com/jkjamies/agy-sdlc/internal/run"
-	"github.com/jkjamies/agy-sdlc/internal/store"
-	"github.com/jkjamies/agy-sdlc/internal/task"
-	"github.com/jkjamies/agy-sdlc/internal/tickets"
-	"github.com/jkjamies/agy-sdlc/internal/triage"
-	"github.com/jkjamies/agy-sdlc/internal/worker"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/planner/models"
+	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/buildinfo"
+	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/resolve"
+	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
-const usageText = "usage: agy-orchestrator init [--client-id ID --owner LOGIN] | repo add OWNER/REPO [--issues] | repo set NAME [flags] | repo issues NAME on|off | app set [flags] | jira set|test [flags] | jira on|off | edit app|orchestrator|repo NAME | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list | show ID | usage | cancel ID | retry --id ID | approve --id ID | model list|set|pick | login | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--config DIR] [--state DIR] [--outputs DIR] [--queue DIR]"
+const usageText = "usage: agy-orchestrator init [--client-id ID --owner LOGIN | --token --owner LOGIN] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit NAME on|off | repo sync [--refresh] | app set [flags] | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|orchestrator | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--token] | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
 
 // commands are the orchestrator's commands, by name, which the runbook's
 // Commands table lists, each, and no other.
@@ -88,7 +87,8 @@ func commands() map[string]func([]string) (int, error) {
 	return map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
 		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
 		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
-		"app": appCmd, "edit": editCmd, "jira": jiraCmd, "model": modelCmd, "show": showCmd, "cancel": cancelCmd, "usage": usageCmd,
+		"app": appCmd, "edit": editCmd, "jira": jiraCmd, "teams": teamsCmd, "schedule": scheduleCmd, "model": modelCmd, "show": showCmd, "cancel": cancelCmd,
+		"adopt": adoptCmd, "drop": dropCmd, "usage": usageCmd,
 		"agy-rules": agyRulesCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
 }
@@ -124,14 +124,17 @@ func versionCmd(args []string) (int, error) {
 
 // config is the orchestrator's own settings, at ~/.agy-sdlc/orchestrator.json.
 type config struct {
-	Label       string `json:"label"`        // the trigger label; default AGY
-	Every       string `json:"every"`        // the polling interval; default 2m
-	MaxAttempts int    `json:"max_attempts"` // failures of a new task before a person takes over; default 3
+	Label         string `json:"label"`                    // the trigger label; default AGY
+	Every         string `json:"every"`                    // the polling interval; default 2m
+	MaxAttempts   int    `json:"max_attempts"`             // failures of a new task before a person takes over; default 3
+	MaxConcurrent int    `json:"max_concurrent,omitempty"` // tasks serve --shared-user runs at once (1..8); default 3
 	// PruneDays is how many days after a record finishes the files its
 	// tasks left are cleared: 14 when it isn't there, and 0 for never.
-	PruneDays *int         `json:"prune_days,omitempty"`
-	GitHub    []githubRepo `json:"github"` // repos whose issues are tickets
-	Jira      *jiraConfig  `json:"jira,omitempty"`
+	PruneDays *int                    `json:"prune_days,omitempty"`
+	GitHub    []githubRepo            `json:"github"` // repos whose issues are tickets
+	Jira      *jiraConfig             `json:"jira,omitempty"`
+	Teams     *teamsConfig            `json:"teams,omitempty"`
+	Schedules []orchestrator.Schedule `json:"schedules,omitempty"`
 	// Models runs triage and planning on ADK agents. Without it, every
 	// ticket is taken as workable and goes to the agent as written.
 	Models *models.Config `json:"models,omitempty"`
@@ -165,19 +168,22 @@ func (c config) notifier() func(ctx context.Context, n notify.Notice) error {
 
 // secretFiles are the orchestrator's secrets besides the login: the Jira
 // token and the webhooks' secrets.
-// configSecrets are the secret files the orchestrator config names now.
+// configSecrets are the secret files the App and orchestrator configs name now.
 func (e *env) configSecrets() ([]string, error) {
 	c, err := loadConfig(e.orchPath)
 	if err != nil {
 		return nil, err
 	}
-	return c.secretFiles(), nil
+	return append(app.SecretPaths(e.appPath, e.login()), c.secretFiles()...), nil
 }
 
 func (c config) secretFiles() []string {
 	var files []string
 	if c.Jira != nil {
 		files = append(files, app.ExpandHome(c.Jira.TokenFile))
+	}
+	if c.Teams != nil && c.Teams.WebhookFile != "" {
+		files = append(files, app.ExpandHome(c.Teams.WebhookFile))
 	}
 	if w := c.Webhooks; w != nil {
 		for _, f := range []string{w.GitHubSecretFile, w.JiraSecretFile} {
@@ -196,10 +202,9 @@ type webhooks struct {
 	JiraSecretFile   string `json:"jira_secret_file,omitempty"`   // the Jira webhook's secret; readable by its owner only
 }
 
-// approval says which planned work waits for the owner's /approve.
+// approval says which planned work goes ahead without waiting for the owner's
+// /approve. By default, every ticket waits for approval.
 type approval struct {
-	// Required defaults to true when models are configured.
-	Required *bool `json:"required,omitempty"`
 	// Skip lists kind:risk pairs, such as "docs:low", that go ahead without
 	// approval. It is empty unless set: the kind and risk come from a model
 	// that reads the ticket, and a ticket can talk it into either, so each
@@ -211,15 +216,10 @@ type approval struct {
 // config says not.
 func (c config) pickedUp() bool { return c.PickedUp == nil || *c.PickedUp }
 
-// needsApproval turns the approval config into the orchestrator's policy.
+// needsApproval turns the approval config into the orchestrator's policy:
+// every ticket waits for the owner's /approve unless its kind:risk is listed
+// in approval.skip.
 func (c config) needsApproval() func(store.Record) bool {
-	required := c.Models != nil
-	if c.Approval.Required != nil {
-		required = *c.Approval.Required
-	}
-	if !required {
-		return nil
-	}
 	skip := map[string]bool{}
 	for _, s := range c.Approval.Skip {
 		skip[strings.ToLower(strings.TrimSpace(s))] = true
@@ -231,17 +231,19 @@ func (c config) needsApproval() func(store.Record) bool {
 func checkSkip(entries []string) error {
 	for _, e := range entries {
 		kind, risk, ok := strings.Cut(strings.ToLower(strings.TrimSpace(e)), ":")
-		if !ok || !slices.Contains(triage.Kinds, kind) || !slices.Contains(triage.Risks, risk) {
-			return fmt.Errorf("approval skip %q must be kind:risk, with a kind from %v and a risk from %v", e, triage.Kinds, triage.Risks)
+		if !ok || !slices.Contains(planner.Kinds, kind) || !slices.Contains(planner.Risks, risk) {
+			return fmt.Errorf("approval skip %q must be kind:risk, with a kind from %v and a risk from %v", e, planner.Kinds, planner.Risks)
 		}
 	}
 	return nil
 }
 
-type githubRepo struct {
-	Repo string `json:"repo"` // a repo config name
-	// Off takes no new issues of the repo's, while those already taken go
-	// on to the end.
+type githubRepo = app.RepoOverride
+
+type teamsConfig struct {
+	WebhookFile string `json:"webhook_file"` // the Power Automate workflow's URL; readable by its owner only
+	// Off posts nothing to Teams, while keeping the webhook file for when
+	// it is on again.
 	Off bool `json:"off,omitempty"`
 }
 
@@ -249,9 +251,9 @@ type jiraConfig struct {
 	BaseURL   string `json:"base_url"`
 	Email     string `json:"email"`
 	TokenFile string `json:"token_file"` // an API token of the owner's; readable by its owner only
-	// Projects maps each Jira project key to its repo config's name, or to
-	// several repos a ticket chooses among ([tickets.Project]).
-	Projects map[string]tickets.Project `json:"projects"`
+	// Projects lists the Jira project keys whose tickets qualify, such as
+	// ["PROJ", "KW"].
+	Projects []string `json:"projects"`
 	// CloudID is the site's cloud ID, for an API token with scopes, which
 	// Jira takes through Atlassian's gateway alone, not at the site.
 	CloudID string `json:"cloud_id,omitempty"`
@@ -314,12 +316,9 @@ func loadConfig(path string) (config, error) {
 // parseConfig reads an orchestrator config's JSON, b, as loadConfig does the
 // file at path, which names it in errors.
 func parseConfig(b []byte, path string) (config, error) {
-	if err := projectNames(b); err != nil {
-		return config{}, err
-	}
 	// An unknown key is an error, not a default: a misspelt "skip" would
 	// otherwise leave approval as it was without a word.
-	var c config
+	c := config{MaxConcurrent: worker.DefaultConcurrency}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -338,6 +337,9 @@ func parseConfig(b []byte, path string) (config, error) {
 	if c.MaxAttempts == 0 {
 		c.MaxAttempts = 3
 	}
+	if c.MaxConcurrent < 1 || c.MaxConcurrent > worker.MaxConcurrency {
+		return config{}, fmt.Errorf("max_concurrent %d isn't between 1 and %d", c.MaxConcurrent, worker.MaxConcurrency)
+	}
 	if c.PruneDays == nil {
 		c.PruneDays = new(int)
 		*c.PruneDays = defaultPruneDays
@@ -351,6 +353,16 @@ func parseConfig(b []byte, path string) (config, error) {
 	}
 	if err := checkSkip(c.Approval.Skip); err != nil {
 		return config{}, err
+	}
+	seenRepos := map[string]bool{}
+	for _, g := range c.GitHub {
+		if err := g.Validate(); err != nil {
+			return config{}, err
+		}
+		if seenRepos[g.Repo] {
+			return config{}, fmt.Errorf("github repo %s is listed more than once", g.Repo)
+		}
+		seenRepos[g.Repo] = true
 	}
 	if m := c.AgentModel; m != nil {
 		if err := m.Validate(); err != nil {
@@ -367,8 +379,8 @@ func parseConfig(b []byte, path string) (config, error) {
 		}
 	}
 	if j := c.Jira; j != nil {
-		if j.BaseURL == "" || j.Email == "" || j.TokenFile == "" || len(j.Projects) == 0 {
-			return config{}, errors.New("jira needs base_url, email, token_file and projects")
+		if j.BaseURL == "" || j.Email == "" || j.TokenFile == "" {
+			return config{}, errors.New("jira needs base_url, email and token_file")
 		}
 		// The owner's API token travels in every request's header. The
 		// URL isn't quoted: a password in it would be.
@@ -383,58 +395,30 @@ func parseConfig(b []byte, path string) (config, error) {
 			return config{}, errors.New("jira cloud_id must be a cloud ID, 36 characters of lowercase hex and dashes, such as 0123abcd-0123-4567-89ab-0123456789ab")
 		}
 	}
+	if t := c.Teams; t != nil && strings.TrimSpace(t.WebhookFile) == "" {
+		return config{}, errors.New("teams needs webhook_file")
+	}
+	for i := range c.Schedules {
+		c.Schedules[i].Normalize()
+	}
+	if err := orchestrator.ValidateSchedules(c.Schedules); err != nil {
+		return config{}, err
+	}
 	return c, nil
 }
 
-// projectNames refuses a Jira project written as a repo's name alone, the
-// shape configs had before a project could name several repos, and says
-// exactly what to write instead, where the strict decode would only say
-// that a string isn't a project. It reads nothing else: what else is wrong
-// with the config, the strict decode says.
-func projectNames(b []byte) error {
-	var raw struct {
-		Jira *struct {
-			Projects map[string]json.RawMessage `json:"projects"`
-		} `json:"jira"`
-	}
-	if json.Unmarshal(b, &raw) != nil || raw.Jira == nil {
-		return nil
-	}
-	keys := make([]string, 0, len(raw.Jira.Projects))
-	for k := range raw.Jira.Projects {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		var name string
-		if json.Unmarshal(raw.Jira.Projects[k], &name) != nil {
-			continue
-		}
-		quoted, _ := json.Marshal(name)
-		if !projectKey.MatchString(k) {
-			k = strconv.Quote(k)
-		}
-		return fmt.Errorf("jira.projects.%s is %s, a single repo's name; write {\"repos\": [%s]} instead", k, quoted, quoted)
-	}
-	return nil
-}
-
 // checkProjects says what is wrong with Jira's projects, if anything: each
-// key is a project's, and each project routes to repo configs by name,
-// each component to one of its own repos.
-func checkProjects(projects map[string]tickets.Project) error {
-	for key, p := range projects {
+// entry is a valid project key and listed at most once.
+func checkProjects(projects []string) error {
+	seen := map[string]bool{}
+	for _, key := range projects {
 		if !projectKey.MatchString(key) {
 			return fmt.Errorf("jira project %q isn't a project's key, such as KW", key)
 		}
-		if err := p.Check(); err != nil {
-			return fmt.Errorf("jira project %s %v", key, err)
+		if seen[key] {
+			return fmt.Errorf("jira project %s is listed more than once", key)
 		}
-		for _, r := range p.Repos {
-			if !repoconfig.ValidName(r) {
-				return fmt.Errorf("jira project %s names %q, which can't be a repo config's name", key, r)
-			}
-		}
+		seen[key] = true
 	}
 	return nil
 }
@@ -442,15 +426,25 @@ func checkProjects(projects map[string]tickets.Project) error {
 // minEvery is the shortest time between passes.
 const minEvery = 30 * time.Second
 
+// defaultPruneDays is how many days after a record finishes its tasks'
+// files are cleared, unless the config says otherwise; maxPruneDays is the
+// most it may say, ten years.
+const (
+	defaultPruneDays = 14
+	maxPruneDays     = 3650
+)
+
 // env is where things are, and the parts built from them.
 type env struct {
-	orchPath, appPath, loginPath, configDir, stateRoot, outputs, queueDir string
+	orchPath, appPath, loginPath, stateRoot, outputs, queueDir string
 	// queueLock is shared by the passes and the worker socket, when serve
 	// offers one, so they use the queue one at a time.
 	queueLock *sync.Mutex
 	// jiraHTTP is the client the page's and doctor's Jira checks ask with:
 	// nil for the default, and in tests one that reaches a fake Jira.
 	jiraHTTP *http.Client
+	// reach checks whether a remote URL has branch in doctor; nil for gitx.Reach.
+	reach func(ctx context.Context, url, branch string) error
 }
 
 // testJiraHTTP is the client every command asks Jira with, in tests alone,
@@ -465,7 +459,6 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
 	fs.StringVar(&e.appPath, "app", filepath.Join(root, "github-app.json"), "the GitHub App config")
 	fs.StringVar(&e.loginPath, "github-login", "", "your GitHub login, from agy-orchestrator login, readable only by you; by default the one the App config names, or "+app.DefaultLogin)
-	fs.StringVar(&e.configDir, "config", filepath.Join(root, "repos"), "the repo configs, one JSON file per target repo")
 	fs.StringVar(&e.stateRoot, "state", filepath.Join(root, "orchestrator"), "the orchestrator's own state: the task table, publish records, planned rounds and locks")
 	fs.StringVar(&e.outputs, "outputs", filepath.Join(root, "state"), "the worker's state root, read for its results and never trusted")
 	fs.StringVar(&e.queueDir, "queue", filepath.Join(root, "queue"), "the task queue the worker serves")
@@ -509,7 +502,7 @@ func (e *env) dirs() (flow.Dirs, error) {
 	if err := os.MkdirAll(own, 0o700); err != nil {
 		return flow.Dirs{}, err
 	}
-	return flow.Dirs{Outputs: run.Layout{State: outputs}, Own: own}, nil
+	return flow.Dirs{Outputs: layout.Layout{State: outputs}, Own: own}, nil
 }
 
 // build assembles the orchestrator, and takes the lock that keeps it alone.
@@ -530,40 +523,130 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	repos := func(name string) (repoconfig.Config, error) { return repoconfig.Load(e.configDir, name) }
-	var agents *triage.Agents
+	repos := e.loadRepo
+	var agents *planner.Agents
 	if c.Models != nil {
 		pair, err := models.New(context.Background(), *c.Models)
 		if err != nil {
 			release()
 			return nil, nil, fmt.Errorf("models: %w", err)
 		}
-		agents = &triage.Agents{Fast: pair.Fast, Strong: pair.Strong}
+		agents = &planner.Agents{
+			Fast:      pair.Fast,
+			Strong:    pair.Strong,
+			FastWhy:   c.Models.Provider + " fast config",
+			StrongWhy: c.Models.Provider + " strong config",
+		}
 	}
 	o := &orchestrator.Orchestrator{
-		Table:   store.Dir{Root: filepath.Join(dirs.Own, "table")},
-		Queue:   queue.Dir{Root: e.queueDir, Lock: e.queueLock},
-		GitHub:  githubFlows{ac: ac, repos: repos, dirs: dirs},
-		Sources: sources(e.orchPath, c, ac, repos),
-		Repos:   repos,
-		Results: dirs.Result,
+		Table:               store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Queue:               queue.Dir{Root: e.queueDir, Lock: e.queueLock},
+		GitHub:              githubFlows{ac: ac, loadApp: e.appConfig, repos: repos, dirs: dirs},
+		Sources:             sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP),
+		Repos:               repos,
+		RepoList:            e.repoConfigs,
+		RouteRepos:          e.routeRepoConfigs,
+		Results:             dirs.Result,
+		Progress:            dirs.Progress,
+		LatestAttemptResult: dirs.LatestAttemptResult,
+		HasPatch:            dirs.HasPatch,
+		ClearState: func(rec store.Record) error {
+			return dirs.ClearReset(pruneTarget(rec))
+		},
 		Prune: func(rec store.Record) error {
-			_, err := dirs.Prune(rec)
+			_, err := dirs.Prune(pruneTarget(rec))
 			return err
 		},
-		PruneAfter:    time.Duration(*c.PruneDays) * 24 * time.Hour,
-		MaxAttempts:   c.MaxAttempts,
-		Label:         c.Label,
-		NeedsApproval: c.needsApproval(),
-		PickedUp:      c.pickedUp(),
-		Now:           time.Now,
-		Notify:        c.notifier(),
-		AgentModel:    e.agentModel,
+		PruneAfter:      time.Duration(*c.PruneDays) * 24 * time.Hour,
+		MaxAttempts:     c.MaxAttempts,
+		Label:           c.Label,
+		NeedsApproval:   c.needsApproval(),
+		PickedUp:        c.pickedUp(),
+		Now:             time.Now,
+		Notify:          liveNotifier(e.orchPath, c),
+		Teams:           teamsPoster(e.orchPath, c, e.jiraHTTP),
+		AgentModel:      e.agentModel,
+		Schedules:       e.schedules,
+		DisableSchedule: e.disableSchedule,
 	}
 	if agents != nil {
 		o.Triager, o.Planner = agents, agents
 	}
 	return o, release, nil
+}
+
+func liveNotifier(path string, c config) func(ctx context.Context, n notify.Notice) error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	return func(ctx context.Context, n notify.Notice) error {
+		edits.Lock()
+		if fresh, err := loadConfig(path); err == nil {
+			c = fresh
+		}
+		fn := c.notifier()
+		edits.Unlock()
+		if fn == nil {
+			return nil
+		}
+		return fn(ctx, n)
+	}
+}
+
+type liveTeams struct {
+	path string
+	c    config
+	hc   *http.Client
+	url  string
+	err  error
+	read bool
+}
+
+func teamsPoster(path string, c config, hc *http.Client) orchestrator.TeamsPoster {
+	return &liveTeams{path: path, c: c, hc: hc}
+}
+
+func (l *liveTeams) Poster() (orchestrator.TeamsPoster, error) {
+	edits.Lock()
+	fresh, err := loadConfig(l.path)
+	if err == nil {
+		l.c = fresh
+	}
+	if err == nil || !l.read {
+		l.read, l.url, l.err = true, "", nil
+		if l.c.Teams != nil && !l.c.Teams.Off {
+			l.url, l.err = readSecret(app.ExpandHome(l.c.Teams.WebhookFile))
+			if l.err == nil {
+				l.url, l.err = notify.CheckTeamsURL(l.url)
+			}
+		}
+	}
+	tc := l.c.Teams
+	webhookURL, werr := l.url, l.err
+	edits.Unlock()
+	if tc == nil || tc.Off {
+		return nil, nil
+	}
+	if werr != nil {
+		return nil, fmt.Errorf("teams: %w", werr)
+	}
+	return notify.Teams{WebhookURL: webhookURL, HTTP: l.hc}, nil
+}
+
+func (l *liveTeams) PostThread(ctx context.Context, th notify.TeamsThread) error {
+	p, err := l.Poster()
+	if err != nil || p == nil {
+		return err
+	}
+	return p.PostThread(ctx, th)
+}
+
+func (l *liveTeams) PostReply(ctx context.Context, r notify.TeamsReply) error {
+	p, err := l.Poster()
+	if err != nil || p == nil {
+		return err
+	}
+	return p.PostReply(ctx, r)
 }
 
 // sources builds the ticket sources for one pass, each with the login's
@@ -573,7 +656,11 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 // what the page saves, Jira and the repos whose issues are tickets, takes
 // effect on the next pass, with the token file, which is read each pass too.
 // A config that can't be read leaves them as they were, and says so.
-func sources(path string, c config, ac app.Config, repos func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
+func sources(path string, c config, ac app.Config, loadApp func() (app.Config, error), passRepos func(context.Context, []githubRepo) func(string) (repoconfig.Config, error)) func(context.Context) ([]tickets.Source, error) {
+	return sourcesWithHTTP(path, c, ac, loadApp, passRepos, nil)
+}
+
+func sourcesWithHTTP(path string, c config, ac app.Config, loadApp func() (app.Config, error), passRepos func(context.Context, []githubRepo) func(string) (repoconfig.Config, error), jiraHTTP *http.Client) func(context.Context) ([]tickets.Source, error) {
 	// Jira's token is kept with the config it was read with, so a config
 	// that can't be read keeps both as they were.
 	var token string
@@ -589,6 +676,13 @@ func sources(path string, c config, ac app.Config, repos func(string) (repoconfi
 		if err == nil {
 			c = fresh
 		}
+		if loadApp != nil {
+			if freshApp, aerr := loadApp(); aerr == nil {
+				ac = freshApp
+			} else {
+				errs = append(errs, fmt.Errorf("the App config is as it was, since it can't be read: %w", aerr))
+			}
+		}
 		if err == nil || !read {
 			read, token, tokenErr = true, "", nil
 			if c.Jira != nil {
@@ -602,8 +696,19 @@ func sources(path string, c config, ac app.Config, repos func(string) (repoconfi
 		// A source that is off still serves the tickets it took, to the end,
 		// and finds no new ones. One that can't be built goes unsaid while
 		// it is off: its tickets, if any, say so themselves.
+		repos := passRepos(ctx, c.GitHub)
+		var ghClient githubapp.Client
+		hasGHClient := false
+		var ghClientErr error
+		ghClientForPass := func() (githubapp.Client, error) {
+			if !hasGHClient {
+				ghClient, _, ghClientErr = app.NewSession(ac).Client(ctx)
+				hasGHClient = true
+			}
+			return ghClient, ghClientErr
+		}
 		for _, g := range c.GitHub {
-			src, err := githubSource(ctx, c, ac, repos, g.Repo)
+			src, err := githubSourceWithClient(c, ac, repos, ghClientForPass, g.Repo)
 			switch {
 			case err != nil && !g.Off:
 				errs = append(errs, fmt.Errorf("github %s: %w", g.Repo, err))
@@ -621,8 +726,13 @@ func sources(path string, c config, ac app.Config, repos func(string) (repoconfi
 			case tokenErr != nil:
 			default:
 				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
-				var src tickets.Source = &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Label: c.Label}
-				if j.Off {
+				allRepos := c.repoNames()
+				jiraRepos := allRepos
+				if ac.IsTokenAuth() {
+					jiraRepos = c.activeRepoNames()
+				}
+				var src tickets.Source = &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Repos: jiraRepos, KnownRepos: allRepos, Label: c.Label, HTTP: jiraHTTP}
+				if j.Off || len(j.Projects) == 0 {
 					src = offSource{src}
 				}
 				out = append(out, src)
@@ -636,19 +746,28 @@ func sources(path string, c config, ac app.Config, repos func(string) (repoconfi
 // serves those it took before, which go on to the end.
 type offSource struct{ tickets.Source }
 
+func (offSource) IntakeEnabled() bool { return false }
+
+func (s offSource) TriggerLabel() string { return tickets.TriggerLabel(s.Source) }
+
 func (offSource) Find(context.Context) ([]tickets.Ticket, error) { return nil, nil }
 
-// taking reports whether a source takes new tickets.
+// taking reports whether a source takes new tickets or a schedule is on.
 func (c config) taking() bool {
 	for _, g := range c.GitHub {
 		if !g.Off {
 			return true
 		}
 	}
-	return c.Jira != nil && !c.Jira.Off
+	for _, s := range c.Schedules {
+		if !s.Off {
+			return true
+		}
+	}
+	return c.Jira != nil && !c.Jira.Off && len(c.Jira.Projects) > 0
 }
 
-func githubSource(ctx context.Context, c config, ac app.Config, repos func(string) (repoconfig.Config, error), name string) (tickets.Source, error) {
+func githubSourceWithClient(c config, ac app.Config, repos func(string) (repoconfig.Config, error), clientFn func() (githubapp.Client, error), name string) (tickets.Source, error) {
 	rc, err := repos(name)
 	if err != nil {
 		return nil, err
@@ -657,7 +776,7 @@ func githubSource(ctx context.Context, c config, ac app.Config, repos func(strin
 	if err != nil {
 		return nil, err
 	}
-	client, _, err := app.NewSession(ac).Client(ctx)
+	client, err := clientFn()
 	if err != nil {
 		return nil, err
 	}
@@ -690,9 +809,19 @@ func readSecret(path string) (string, error) {
 
 // githubFlows is the orchestrator's side of publishing and review rounds.
 type githubFlows struct {
-	ac    app.Config
-	repos func(string) (repoconfig.Config, error)
-	dirs  flow.Dirs
+	ac      app.Config
+	loadApp func() (app.Config, error)
+	repos   func(string) (repoconfig.Config, error)
+	dirs    flow.Dirs
+}
+
+func (g githubFlows) currentApp() app.Config {
+	if g.loadApp != nil {
+		if fresh, err := g.loadApp(); err == nil {
+			return fresh
+		}
+	}
+	return g.ac
 }
 
 func (g githubFlows) Publish(ctx context.Context, t task.Task) (flow.Published, error) {
@@ -700,7 +829,18 @@ func (g githubFlows) Publish(ctx context.Context, t task.Task) (flow.Published, 
 	if err != nil {
 		return flow.Published{}, err
 	}
-	return flow.Publish(ctx, g.ac, t, cfg, g.dirs)
+	return flow.Publish(ctx, g.currentApp(), t, cfg, g.dirs)
+}
+
+func (g githubFlows) PublishedPR(ctx context.Context, t task.Task) (int, string, error) {
+	if t.Repo == "" {
+		return 0, "", nil
+	}
+	cfg, err := g.repos(t.Repo)
+	if err != nil {
+		return 0, "", err
+	}
+	return flow.PublishedPR(ctx, g.currentApp(), t, cfg, g.dirs)
 }
 
 func (g githubFlows) PlanRound(ctx context.Context, repo string, number int) (flow.Plan, error) {
@@ -708,7 +848,15 @@ func (g githubFlows) PlanRound(ctx context.Context, repo string, number int) (fl
 	if err != nil {
 		return flow.Plan{}, err
 	}
-	return flow.PlanRound(ctx, g.ac, cfg, g.dirs, number)
+	return flow.PlanRound(ctx, g.currentApp(), cfg, g.dirs, number)
+}
+
+func (g githubFlows) ObservePR(ctx context.Context, repo string, number int) (flow.PRReviewObservation, error) {
+	cfg, err := g.repos(repo)
+	if err != nil {
+		return flow.PRReviewObservation{}, err
+	}
+	return flow.ObservePR(ctx, g.currentApp(), cfg, g.dirs, number)
 }
 
 func (g githubFlows) HandOff(ctx context.Context, repo string, number int, why string) error {
@@ -716,7 +864,7 @@ func (g githubFlows) HandOff(ctx context.Context, repo string, number int, why s
 	if err != nil {
 		return err
 	}
-	return flow.HandOff(ctx, g.ac, cfg, g.dirs, number, why)
+	return flow.HandOff(ctx, g.currentApp(), cfg, g.dirs, number, why)
 }
 
 func (g githubFlows) State(ctx context.Context, repo string, number int) (flow.PRState, error) {
@@ -724,536 +872,46 @@ func (g githubFlows) State(ctx context.Context, repo string, number int) (flow.P
 	if err != nil {
 		return "", err
 	}
-	return flow.State(ctx, g.ac, cfg, number)
+	return flow.State(ctx, g.currentApp(), cfg, number)
 }
 
-func tickCmd(args []string) (int, error) {
-	fs, e := newFlags("tick")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	if since, paused, err := (queue.Dir{Root: e.queueDir}).Paused(); err != nil {
-		return 1, err
-	} else if paused {
-		fmt.Printf("Paused since %s, so no pass runs; agy-orchestrator resume lifts the pause.\n", since.Local().Format("2006-01-02 15:04"))
-		return 0, nil
-	}
-	o, release, err := e.build()
+func (g githubFlows) Adopt(ctx context.Context, repo string, number int, agentOpened bool) (resolve.PR, error) {
+	cfg, err := g.repos(repo)
 	if err != nil {
-		return 1, err
+		return resolve.PR{}, err
 	}
-	defer release()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := o.Tick(ctx); err != nil {
-		return 1, err
-	}
-	return 0, nil
+	return flow.Adopt(ctx, g.currentApp(), cfg, g.dirs, number, agentOpened)
 }
 
-// serveOptions are serve's own flags, which start passes on to it.
-type serveOptions struct {
-	every               *time.Duration
-	workerSocket, group *string
-	shared              *bool
-	workRoot            *string
-	sandbox, keep       *bool
-	page                *string
-}
-
-// serveFlags are serve's flags: every command's, and its own.
-func serveFlags(name string) (*flag.FlagSet, *env, *serveOptions) {
-	home, _ := os.UserHomeDir()
-	fs, e := newFlags(name)
-	return fs, e, &serveOptions{
-		every:        fs.Duration("every", 0, "the time between passes; the config's every by default"),
-		workerSocket: fs.String("worker-socket", "", "serve the queue here to a worker that runs as another user, in --group; the queue stays this user's own"),
-		group:        fs.String("group", "", "the group the worker on --worker-socket runs in"),
-		shared:       fs.Bool("shared-user", false, "run the tasks in this process too, as this user, though it holds the owner's GitHub login; for a single-user machine"),
-		workRoot:     fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "with --shared-user: the checkouts; agy may write here and nowhere else"),
-		sandbox:      fs.Bool("sandbox", true, "with --shared-user: run agy with --sandbox"),
-		keep:         fs.Bool("keep-checkout", false, "with --shared-user: leave each task's checkout in place after its run, for debugging"),
-		page:         fs.String("page", "", "serve the page on this loopback address, such as "+defaultPage+"; its link is written to page.url in --state, and agy-orchestrator page opens it"),
-	}
-}
-
-// check refuses flags serve won't take, so start never installs a job that
-// fails at every start.
-func (so *serveOptions) check(fs *flag.FlagSet) error {
-	if *so.page != "" {
-		if err := loopback(*so.page); err != nil {
-			return err
-		}
-	}
-	if *so.shared && *so.workerSocket != "" {
-		return errors.New("--shared-user runs the tasks in this process, and --worker-socket serves them to a worker that runs as another user; give one")
-	}
-	for _, name := range []string{"work", "sandbox", "keep-checkout"} {
-		if !*so.shared && flagSet(fs, name) {
-			return fmt.Errorf("--%s is for --shared-user, when this process runs the tasks", name)
-		}
-	}
-	if *so.workerSocket != "" && *so.group == "" {
-		return errors.New("--worker-socket needs --group, the group the worker's user and this one share")
-	}
-	if *so.every != 0 && *so.every < minEvery {
-		return fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", *so.every, minEvery)
-	}
-	return nil
-}
-
-func serveCmd(args []string) (int, error) {
-	fs, e, so := serveFlags("serve")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	if err := so.check(fs); err != nil {
-		return 1, err
-	}
-	every, workerSocket, group, shared, workRoot, sandbox, keep, pageAddr := so.every, so.workerSocket, so.group, so.shared, so.workRoot, so.sandbox, so.keep, so.page
-	if *workerSocket != "" || *shared {
-		e.queueLock = &sync.Mutex{}
-	}
-	o, release, err := e.build()
+func (g githubFlows) Disconnect(ctx context.Context, repo string, number int) error {
+	cfg, err := g.repos(repo)
 	if err != nil {
-		return 1, err
-	}
-	defer release()
-	c, err := loadConfig(e.orchPath)
-	if err != nil {
-		return 1, err
-	}
-	interval := *every
-	if interval == 0 {
-		interval, _ = time.ParseDuration(c.Every)
-	}
-	if interval < minEvery {
-		return 1, fmt.Errorf("--every %s is under %s: each pass calls GitHub, Jira and the models", interval, minEvery)
-	}
-	if *workerSocket != "" {
-		stopWorker, err := e.serveWorker(*workerSocket, *group)
-		if err != nil {
-			return 1, err
-		}
-		defer stopWorker()
-	}
-	var runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error
-	if *shared {
-		w, releaseWorker, err := e.worker(*workRoot, *sandbox, *keep)
-		if err != nil {
-			return 1, err
-		}
-		defer releaseWorker()
-		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: this process runs the tasks too, so the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", e.credential())
-		// A repo whose checks are sandboxed keeps them from these too, and
-		// from those the config names when each task starts.
-		w.Secrets = append(w.Secrets, c.secretFiles()...)
-		runTasks = e.tasks(w)
-	} else if *workerSocket == "" {
-		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: %s\n", noTasksHere("serve"))
-	}
-	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
-	u := &untaken{fix: untakenFix(*shared, *workerSocket != "", againCmd(runtime.GOOS))}
-	status := &passStatus{p: page.Passes{Every: interval, Tasks: *shared}, untaken: u}
-	signals, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
-	defer stop()
-	ctx, end := context.WithCancelCause(signals)
-	defer end(nil)
-	// The page's actions and the CLI's requests run between passes.
-	between := make(chan func() bool, 16)
-	dirs, err := e.dirs()
-	if err != nil {
-		return 1, err
-	}
-	requests, err := requestsDir(dirs.Own)
-	if err != nil {
-		return 1, err
-	}
-	go serveRequests(ctx, requests, requestPoll, act(o, q, between, ctx.Done(), requestActWait))
-	go watchUntaken(ctx, q, u, c.notifier())
-	if *pageAddr != "" {
-		home, _ := os.UserHomeDir()
-		s := &setup{e: e, work: *workRoot, settings: doctor.AgySettings(home), notifier: c.notifier()}
-		context.AfterFunc(ctx, s.Close)
-		// Under launchd, which starts it again, the page can restart it.
-		// It can always stop it.
-		if os.Getenv("XPC_SERVICE_NAME") == jobLabel {
-			s.restart = func() { end(errRestart) }
-			s.job = launchd.Path(home, jobLabel)
-		}
-		s.stop = func() { end(errStop) }
-		stopPage, err := e.startPage(*pageAddr, o, q, status, between, ctx.Done(), s.page())
-		if err != nil {
-			return 1, err
-		}
-		defer stopPage()
-		fmt.Fprintln(os.Stderr, "the page is up; agy-orchestrator page opens it")
-	}
-	err = serveLoop(ctx, loopOptions{
-		tick:     status.pass(q, o.Tick),
-		interval: interval,
-		hooks:    c.Webhooks,
-		runTasks: runTasks,
-		between:  between,
-		listening: func(addr string) {
-			fmt.Fprintf(os.Stderr, "listening for webhooks on %s\n", addr)
-		},
-		logf: func(err error) {
-			// One record's trouble doesn't stop the others; it is retried next pass.
-			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printableLines(err.Error()))
-		},
-	})
-	return ended(err, context.Cause(ctx))
-}
-
-// ended is serve's exit code, from what its loop returned and why it was
-// told to end.
-func ended(err, cause error) (int, error) {
-	switch {
-	case errors.Is(cause, errStop):
-		// Whatever failed as it stopped, the owner asked it to: any code
-		// but 0 would have launchd start it again.
-		if err != nil {
-			logLine(os.Stderr, "%v", err)
-		}
-		fmt.Fprintln(os.Stderr, "stopped, at the page's word")
-		return 0, nil
-	case err != nil:
-		return 1, err
-	case errors.Is(cause, errRestart):
-		fmt.Fprintln(os.Stderr, "restarting, at the page's word")
-		return restartCode, nil
-	}
-	return 0, nil
-}
-
-// errRestart ends serve for launchd to start it again, which an exit code
-// other than 0 has it do.
-var errRestart = errors.New("restart")
-
-// errStop ends serve with exit code 0, which launchd doesn't start again.
-var errStop = errors.New("stop")
-
-// restartCode is serve's exit code for a restart: EX_TEMPFAIL.
-const restartCode = 75
-
-// loopOptions are what serveLoop runs, and how.
-type loopOptions struct {
-	// tick is a pass, run every interval.
-	tick     func(context.Context) error
-	interval time.Duration
-	// hooks, when set, start a pass sooner on a signed event; listening,
-	// if set, hears where they are taken.
-	hooks     *webhooks
-	listening func(addr string)
-	// runTasks, the worker's loop, runs the tasks too, in this process,
-	// when it is set.
-	runTasks func(ctx context.Context, wake <-chan struct{}, reported func()) error
-	// between brings the page's actions.
-	between <-chan func() bool
-	// logf hears what a pass fails with; nothing does when it isn't set.
-	logf func(error)
-}
-
-// serveLoop runs passes until ctx is done: every interval, and sooner on a
-// signed event when the config has webhooks.
-//
-// With runTasks, the worker's loop, it runs the tasks too, in this process.
-// Each pass wakes the worker, which may have a task to take, and each report
-// the worker hands in starts a pass sooner, to collect it. The two stop
-// together: a worker that fails stops the passes, and once the passes stop,
-// serveLoop waits for the worker to stop its task, which goes back to the
-// queue to start over.
-//
-// What between brings, the page's actions, runs between passes, never
-// during one; each says whether a pass should start sooner.
-func serveLoop(ctx context.Context, o loopOptions) error {
-	tick, interval, runTasks, between, logf := o.tick, o.interval, o.runTasks, o.between, o.logf
-	if logf == nil {
-		logf = func(error) {}
-	}
-	trigger := make(chan struct{}, 1)
-	soon := func() {
-		select {
-		case trigger <- struct{}{}:
-		default: // a pass is already due
-		}
-	}
-	if o.hooks != nil {
-		addr, stopIntake, err := startIntake(o.hooks, soon)
-		if err != nil {
-			return err
-		}
-		defer stopIntake()
-		if o.listening != nil {
-			o.listening(addr)
-		}
-	}
-	if runTasks == nil {
-		passes(ctx, tick, interval, eventGap, eventSettle, trigger, between, logf)
-		return nil
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	wake := make(chan struct{}, 1)
-	worked := make(chan error, 1)
-	go func() {
-		err := runTasks(ctx, wake, soon)
-		cancel()
-		worked <- err
-	}()
-	passes(ctx, func(ctx context.Context) error {
-		err := tick(ctx)
-		select {
-		case wake <- struct{}{}:
-		default: // the worker is busy, or already woken
-		}
 		return err
-	}, interval, eventGap, eventSettle, trigger, between, logf)
-	cancel()
-	if err := <-worked; err != nil {
-		return fmt.Errorf("running the tasks: %w", err)
 	}
-	return nil
+	return flow.Disconnect(ctx, g.currentApp(), cfg, number)
 }
 
-// eventGap and eventSettle shape the passes events start. A pass waits
-// eventSettle first: Jira's search catches up with a change a few seconds
-// after the event, and a burst, such as a review's comments, arrives within
-// seconds. And it starts no sooner than eventGap after the last pass, the
-// shortest interval polling allows. Tests shorten both.
-var (
-	eventGap    = minEvery
-	eventSettle = 5 * time.Second
-)
-
-// passes runs a pass every interval, and sooner when trigger fires, until
-// ctx is done. A pass an event starts waits settle first, and starts no
-// sooner than gap after the last, so events can't run passes closer
-// together than polling at its shortest interval; events that arrive while
-// it waits are covered by it.
-//
-// Between passes it runs what between brings, as it comes: an action that
-// asks for a pass sooner counts as an event. A pass running holds them
-// until it ends, so no action changes a record a pass is changing.
-func passes(ctx context.Context, tick func(context.Context) error, interval, gap, settle time.Duration, trigger <-chan struct{}, between <-chan func() bool, logf func(error)) {
-	for ctx.Err() == nil {
-		started := time.Now()
-		if err := tick(ctx); err != nil {
-			logf(err)
-		}
-		sooner, ok := rest(ctx, interval, trigger, between)
-		if !ok {
-			return
-		}
-		if !sooner {
-			continue
-		}
-		if _, ok := rest(ctx, max(settle, gap-time.Since(started)), nil, between); !ok {
-			return
-		}
-		select {
-		case <-trigger: // covered by the pass about to run
-		default:
-		}
+func pruneTarget(rec store.Record) flow.PruneTarget {
+	runIDs := make([]string, 0, len(rec.Runs))
+	for _, r := range rec.Runs {
+		runIDs = append(runIDs, r.TaskID)
+	}
+	return flow.PruneTarget{
+		RecordID: rec.ID,
+		TaskID:   rec.Task.ID,
+		RunIDs:   runIDs,
+		Repo:     rec.Task.Repo,
+		PR:       rec.PR,
 	}
 }
 
-// rest waits d, running what between brings meanwhile, and stops early when
-// trigger fires or an action asks for a pass sooner, which sooner reports.
-// ok is false once ctx is done. A nil trigger never fires, and an action's
-// asking is then taken as covered by the pass to come.
-func rest(ctx context.Context, d time.Duration, trigger <-chan struct{}, between <-chan func() bool) (sooner, ok bool) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false, false
-		case <-timer.C:
-			return false, true
-		case <-trigger:
-			return true, true
-		case f := <-between:
-			if f() && trigger != nil {
-				return true, true
-			}
-		}
-	}
-}
-
-// defaultPruneDays is how many days after a record finishes its tasks'
-// files are cleared, unless the config says otherwise; maxPruneDays is the
-// most it may say, ten years.
-const (
-	defaultPruneDays = 14
-	maxPruneDays     = 3650
-)
-
-// minSecret is the shortest webhook secret taken. The answer to an event
-// says whether its signature was good, so a short secret could be guessed.
-const minSecret = 32
-
-// startIntake listens for webhooks. It returns the address it listens on,
-// and how to stop.
-func startIntake(w *webhooks, trigger func()) (string, func(), error) {
-	h := &intake.Handler{Trigger: trigger}
-	for _, s := range []struct {
-		file string
-		dst  *[]byte
-	}{{w.GitHubSecretFile, &h.GitHubSecret}, {w.JiraSecretFile, &h.JiraSecret}} {
-		if s.file == "" {
-			continue
-		}
-		secret, err := readSecret(app.ExpandHome(s.file))
-		if err != nil {
-			return "", nil, fmt.Errorf("webhooks: %w", err)
-		}
-		if len(secret) < minSecret {
-			return "", nil, fmt.Errorf("webhooks: the secret in %s is shorter than %d characters; make one with: openssl rand -hex 32", s.file, minSecret)
-		}
-		*s.dst = []byte(secret)
-	}
-	ln, err := net.Listen("tcp", w.Listen)
-	if err != nil {
-		return "", nil, fmt.Errorf("webhooks: %w", err)
-	}
-	srv := intakeServer(h)
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintf(os.Stderr, "webhooks: %v\n", err)
-		}
-	}()
-	return ln.Addr().String(), func() {
-		// Events in flight get a second; a slow client gets no more.
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if srv.Shutdown(ctx) != nil {
-			_ = srv.Close()
-		}
-	}, nil
-}
-
-// intakeServer bounds every connection, so a slow or silent client holds
-// nothing for long.
-func intakeServer(h http.Handler) *http.Server {
-	return &http.Server{
-		Handler:           h,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-	}
-}
-
-// serveWorker serves the queue to a worker that runs as another user, over
-// a socket only their shared group may use. The queue and --outputs, where
-// the files its reports bring are kept, must then be this user's alone:
-// the worker reaches nothing of the orchestrator's but the socket.
-func (e *env) serveWorker(path, group string) (func(), error) {
-	dirs, err := e.dirs()
-	if err != nil {
-		return nil, err
-	}
-	for name, dir := range map[string]string{"--outputs": dirs.Outputs.State, "--queue": e.queueDir} {
-		if err := private(dir); err != nil {
-			return nil, fmt.Errorf("%s %s, when the worker runs as another user: %w", name, dir, err)
-		}
-	}
-	ln, err := queue.ListenUnix(path, group)
-	if err != nil {
-		return nil, fmt.Errorf("--worker-socket: %w", err)
-	}
-	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
-	srv := (&queue.Server{Queue: q, Outputs: dirs.Outputs.State, Logf: func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printable(fmt.Sprintf(format, args...)))
-	}}).HTTPServer()
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintf(os.Stderr, "worker socket: %v\n", err)
-		}
-	}()
-	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if srv.Shutdown(ctx) != nil {
-			_ = srv.Close()
-		}
-	}, nil
-}
-
-// worker builds what runs the tasks in this process, with --shared-user,
-// and takes the worker lock that agy-worker serve takes too, so no other
-// worker takes tasks from the queue meanwhile. Its state root is --outputs,
-// where the passes read its results. agy may write the work root, so it
-// must hold nothing the orchestrator trusts: not its state, and not the
-// queue, whose reports move records.
-func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), error) {
-	dirs, err := e.dirs()
-	if err != nil {
-		return worker.Worker{}, nil, err
-	}
-	layout, err := run.NewLayout(work, dirs.Outputs.State)
-	if err != nil {
-		return worker.Worker{}, nil, fmt.Errorf("--work and --outputs: %w", err)
-	}
-	layout.KeepCheckout = keep
-	// NewLayout kept --outputs apart from the work root. So must the rest
-	// of what the orchestrator trusts, compared by what each path names.
-	for _, d := range []struct{ flag, dir string }{{"--state", dirs.Own}, {"--queue", e.queueDir}} {
-		if err := os.MkdirAll(d.dir, 0o700); err != nil {
-			return worker.Worker{}, nil, err
-		}
-		switch overlaps, err := run.Overlap(d.dir, layout.Work); {
-		case err != nil:
-			return worker.Worker{}, nil, err
-		case overlaps:
-			return worker.Worker{}, nil, fmt.Errorf("%s %s and --work %s must be separate: agy can write the work root", d.flag, d.dir, layout.Work)
-		}
-	}
-	for _, f := range []struct{ flag, path string }{{"--config", e.configDir}, {"--orchestrator", e.orchPath}, {"--app", e.appPath}, {"--github-login", e.login()}} {
-		switch in, err := run.Within(f.path, layout.Work); {
-		case err != nil:
-			return worker.Worker{}, nil, err
-		case in:
-			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, layout.Work)
-		}
-	}
-	// The repo configs are a folder, so the work root mustn't be in it
-	// either. A folder yet to be made holds nothing.
-	if _, err := os.Stat(e.configDir); err == nil {
-		switch in, err := run.Within(layout.Work, e.configDir); {
-		case err != nil:
-			return worker.Worker{}, nil, err
-		case in:
-			return worker.Worker{}, nil, fmt.Errorf("--config %s and --work %s must be separate: agy can write the work root", e.configDir, layout.Work)
-		}
-	}
-	// The config's secret files are asked for as each task starts: the
-	// page saves a Jira token, and the sources are read each pass, without
-	// a restart.
-	w := worker.Worker{Configs: e.configDir, Layout: layout, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets, Logf: func(format string, args ...any) {
-		logLine(os.Stderr, "worker: "+format, args...)
-	}}
-	release, err := w.Lock()
-	if err != nil {
-		return worker.Worker{}, nil, fmt.Errorf("another worker takes tasks from this machine's queue; stop it, or serve without --shared-user: %w", err)
-	}
-	return w, release, nil
-}
-
-// tasks is w's loop over the queue the passes fill, as serveLoop runs it:
-// each report w hands in is logged, and starts a pass sooner.
-func (e *env) tasks(w worker.Worker) func(ctx context.Context, wake <-chan struct{}, reported func()) error {
-	q := worker.Local{Dir: queue.Dir{Root: e.queueDir, Lock: e.queueLock}}
-	return func(ctx context.Context, wake <-chan struct{}, reported func()) error {
-		w.Wake = wake
-		w.Reported = func(d queue.Done) {
-			logLine(os.Stderr, "worker: %s: %s (%s)", d.TaskID, d.Outcome, d.Reason)
-			reported()
-		}
-		return w.Serve(ctx, q)
+func activeRecord(rec store.Record) flow.ActiveRecord {
+	return flow.ActiveRecord{
+		RecordID: rec.ID,
+		State:    string(rec.State),
+		TaskID:   rec.Task.ID,
+		Repo:     rec.Ticket.Repo,
+		PR:       rec.PR,
 	}
 }
 
@@ -1298,225 +956,4 @@ func overlap(a, b string) bool {
 		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
 	return inside(a, b) || inside(b, a)
-}
-
-// private makes dir if it is missing, and refuses one that isn't this
-// user's alone: a real directory, owned by this user, mode 700.
-func private(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || int(st.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
-		return errors.New("it must be a directory of this user's alone, mode 700")
-	}
-	return nil
-}
-
-func listCmd(args []string) (int, error) {
-	fs, e := newFlags("list")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	dirs, err := e.dirs()
-	if err != nil {
-		return 1, err
-	}
-	recs, err := store.Dir{Root: filepath.Join(dirs.Own, "table")}.List()
-	for _, r := range recs {
-		pr := ""
-		if r.PR != 0 {
-			pr = fmt.Sprintf(" #%d", r.PR)
-		}
-		fmt.Printf("%-28s %-10s%s  %s  %s\n", printable(r.ID), r.State, pr, r.Updated.Format("2006-01-02 15:04"), printable(r.Reason))
-	}
-	if err != nil {
-		return 1, err
-	}
-	return 0, nil
-}
-
-// printableLines is printable for each line of a text, such as joined errors.
-func printableLines(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = printable(l)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// printable drops control characters, so text a ticket or the agent wrote
-// can't drive the operator's terminal with escape sequences, and, as the
-// page does, format characters, such as a right-to-left override, which
-// could reorder what the terminal shows.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
-			return -1
-		}
-		return r
-	}, s)
-}
-
-func retryCmd(args []string) (int, error) {
-	fs, e := newFlags("retry")
-	id := fs.String("id", "", "the record to start over")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	if *id == "" {
-		return 1, errors.New("--id is required")
-	}
-	dirs, err := e.dirs()
-	if err != nil {
-		return 1, err
-	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
-	if errors.Is(err, lock.ErrBusy) {
-		// The orchestrator is running: it takes the retry up between passes.
-		return printAnswer(e.ask(context.Background(), request{Kind: "retry", ID: *id}))
-	}
-	if err != nil {
-		return 1, err
-	}
-	defer release()
-	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}
-	if err := o.Retry(*id); err != nil {
-		return 1, err
-	}
-	fmt.Printf("%s starts over on the next pass\n", *id)
-	return 0, nil
-}
-
-// printAnswer prints what came of a request to the running orchestrator.
-func printAnswer(said string, err error) (int, error) {
-	if err != nil {
-		return 1, err
-	}
-	fmt.Println(printable(said))
-	return 0, nil
-}
-
-// loginCmd logs the owner in to GitHub through the App, with GitHub's
-// device flow: the owner approves in a browser, and the login, which acts
-// as them with the App's badge, is kept where only they can read it.
-func loginCmd(args []string) (int, error) {
-	fs, e := newFlags("login")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	a, configured, err := app.LoginApp(e.appPath)
-	if err != nil {
-		return 1, err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	code, err := a.Start(ctx)
-	if err != nil {
-		return 1, err
-	}
-	fmt.Printf("To log in to GitHub as yourself, through the App:\n  1. Open %s\n  2. Enter %s\n\n"+
-		"Enter only a code you started yourself, here: whoever gets you to enter theirs gets your access.\n"+
-		"Waiting for you; the code expires at %s.\n",
-		printable(code.VerificationURI), printable(code.UserCode), code.Expires.Local().Format("15:04"))
-	t, err := a.Wait(ctx, code)
-	if err != nil {
-		return 1, err
-	}
-	path := e.loginFile(configured)
-	// Under the renewal lock, so a serve renewing the old login meanwhile
-	// can't write it back over this one.
-	if err := (githubauth.Source{App: a, Store: githubauth.Store{Path: path}}).Replace(ctx, t); err != nil {
-		return 1, fmt.Errorf("logged in, but couldn't save the login: %w", err)
-	}
-	fmt.Printf("Logged in as %s. The login is in %s, readable only by you, and it renews itself.\n", printable(t.Login), path)
-	return 0, nil
-}
-
-// logoutCmd forgets the login here. Revoking it on GitHub takes the
-// person, since only the App's secret could do it otherwise.
-func logoutCmd(args []string) (int, error) {
-	fs, e := newFlags("logout")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	configured := ""
-	if e.loginPath == "" {
-		var err error
-		if configured, err = app.LoginFile(e.appPath); err != nil {
-			return 1, fmt.Errorf("can't find the login to forget, so name it with --github-login: %w", err)
-		}
-	}
-	if err := (githubauth.Store{Path: e.loginFile(configured)}).Remove(); err != nil {
-		return 1, err
-	}
-	fmt.Println("Logged out here. The App stays authorized on GitHub until you revoke it: https://github.com/settings/apps/authorizations")
-	return 0, nil
-}
-
-// whoamiCmd says whose the GitHub login is, renewing it first if it's due.
-func whoamiCmd(args []string) (int, error) {
-	fs, e := newFlags("whoami")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	a, configured, err := app.LoginApp(e.appPath)
-	if err != nil {
-		return 1, err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	src := githubauth.Source{App: a, Store: githubauth.Store{Path: e.loginFile(configured)}}
-	login, err := src.Who(ctx)
-	if err != nil {
-		return 1, err
-	}
-	t, err := src.Store.Load()
-	if err != nil {
-		return 1, err
-	}
-	renews, lasts := "doesn't expire", "doesn't expire"
-	if !t.AccessExpires.IsZero() {
-		renews = "renews by " + t.AccessExpires.Local().Format("2006-01-02 15:04")
-	}
-	if !t.RefreshExpires.IsZero() {
-		lasts = "lasts until " + t.RefreshExpires.Local().Format("2006-01-02")
-	}
-	fmt.Printf("Logged in to GitHub as %s. The token %s; the login %s.\n", printable(login), renews, lasts)
-	return 0, nil
-}
-
-func approveCmd(args []string) (int, error) {
-	fs, e := newFlags("approve")
-	id := fs.String("id", "", "the record whose plan to approve")
-	if err := fs.Parse(args); err != nil {
-		return 1, err
-	}
-	if *id == "" {
-		return 1, errors.New("--id is required")
-	}
-	dirs, err := e.dirs()
-	if err != nil {
-		return 1, err
-	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
-	if errors.Is(err, lock.ErrBusy) {
-		// The orchestrator is running: it takes the approval up between passes.
-		return printAnswer(e.ask(context.Background(), request{Kind: "approve", ID: *id}))
-	}
-	if err != nil {
-		return 1, err
-	}
-	defer release()
-	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}
-	rec, err := o.Approve(*id)
-	if err != nil {
-		return 1, err
-	}
-	fmt.Printf("%s is approved, with the plan in its request on %s; it starts on the next pass unless the ticket changes first\n", printable(rec.ID), printable(rec.Ticket.URL))
-	return 0, nil
 }

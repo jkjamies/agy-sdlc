@@ -1,20 +1,21 @@
 ---
-type: Platform-Package
+type: Package
 title: secretscan
 description: The credential rules, how a credential counts as added, and why only rule names are ever reported.
 tags: [security, credentials, scanning]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/secretscan
+resource: internal/platform/secretscan
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-13T00:00:00Z }
+verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 ---
 
 # secretscan
 
 An agent can read files outside its checkout, and the repo's checks run code
 it wrote, so a key could end up in the working tree or in the agent's own
-report. `internal/secretscan` finds credentials before they leave the machine.
+report. `internal/platform/secretscan` finds credentials before they leave the machine.
 
 ## Rules
 
@@ -46,6 +47,15 @@ Tokens are matched anywhere, even glued to other characters, as in `x_ghs_…`.
   `before`. Matches are compared by sha256, so a credential a file already
   held, such as a fixture, doesn't count against a change; a different one
   added beside it does. Pass a nil `before` for a new file.
+- `AddedAll(after, befores...)` names the rules that match in `after` and do
+  not already appear in any of `befores`, scanning each baseline separately so
+  bytes at a boundary between two baselines never join into a synthetic match.
+- `Baseline` (`NewBaseline(befores...)`, `(*Baseline).Add(befores...)`,
+  `Baseline.Added(after, extraBefores...)`) pre-indexes the SHA-256 match
+  digests across baseline blobs once—scanning each slice separately without
+  retaining raw blob bytes—so multi-file scans (`run` and `publish` when
+  moved or split files hold fixture tokens) reuse the digest set across
+  candidates instead of rescanning baseline blobs per file.
 - `Found(text)` names the rules that match anywhere in a text about to be
   posted.
 
@@ -56,10 +66,12 @@ logged or returned.
 
 - **The worker** ([run](/workflows/run.md)):
   - before the CodeRabbit review, comparing each changed file with its version
-    at the base;
+    at the base (or against both `head_sha` and `base_sha` via `AddedAll` on a
+    2-parent base sync);
   - on every patch it is about to write, whatever the outcome.
 - **The publisher** ([publish package](/modules/publish.md)):
-  - on every staged file before the commit;
+  - on every staged file before the commit (against both `Parent` and
+    `MergeParent` via `AddedAll` on a 2-parent merge commit);
   - on every text it posts.
 
 **Limit:** an encoded or split copy of a credential passes. Keeping the

@@ -6,7 +6,8 @@ tags: [overview, architecture, principles]
 sensitivity: internal
 bundle: agy-sdlc
 status: stable
-generated: { by: human:jkjamies, at: 2026-10-15T20:30:00Z }
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:antigravity, at: 2026-11-14T01:26:00Z }, { by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }]
 ---
 
 # What this is
@@ -23,7 +24,7 @@ headless on a Mac. Everything else is plain Go with no AI in it.
 | Part | Job | Where |
 |---|---|---|
 | Worker | Clone the repo, let `agy` edit, run the checks and the review, feed failures back, and package the result | [run](/workflows/run.md) |
-| Publisher | Put a verified change on GitHub in the owner's name, through the App: push, open the pull request as a draft, or ready and asking for review where the repository can't have drafts, answer threads, hand off | [publish](/workflows/publish.md) |
+| Publisher | Put a verified change on GitHub in the owner's name, through the App (or an opt-in fine-grained personal access token, [app](/modules/app.md)): push, open the pull request as a draft, or ready and asking for review where the repository can't have drafts, answer threads, hand off | [publish](/workflows/publish.md) |
 | Resolver | Ask CodeRabbit to review each head of a draft, make it ready for review once CodeRabbit has had its say, and decide when review threads start a fix round, planned as a task | [resolve](/workflows/resolve.md) |
 | Orchestrator | Find work in GitHub Issues and Jira, hand it to the worker, publish it, link it on the ticket, and run review rounds to the end | [orchestrate](/workflows/orchestrate.md) |
 
@@ -39,9 +40,11 @@ headless on a Mac. Everything else is plain Go with no AI in it.
   the change. *Why:* headless `agy` can report success after a tool was
   denied, or return a previous turn's report unchanged, so nothing it says
   about its own work is evidence.
-- **Nothing leaves the machine unverified.** The repo's checks run first, then
-  a CodeRabbit CLI review. Failures go back into the same `agy` conversation a
-  bounded number of times; after that a person decides.
+- **Nothing leaves the machine unverified.** The repo's configured or inferred
+  checks run first (when any are set or inferred), then a CodeRabbit CLI
+  review; a change with no review covering it goes up as a draft for the owner.
+  Failures go back into the same `agy` conversation a bounded number of times;
+  after that a person decides.
 - **Untrusted text stays data.** Tickets, pull request text, review comments
   and the agent's own output are fenced in prompts, never run, and made inert
   before anything is posted to GitHub ([Security](/standards/security.md)).
@@ -50,13 +53,16 @@ headless on a Mac. Everything else is plain Go with no AI in it.
   says the machine has only the one user. The commands that hold the login
   run it only then.
 - **The owner's name, the agent's mark.** The agent acts on GitHub as the
-  owner, through the App, so it can do only what the owner can, and no App
-  key sits on any machine. Its pull requests say plainly that the agent
-  wrote them ([publish](/workflows/publish.md)).
+  owner, through the App by default (or a fine-grained personal access token in
+  `auth_mode: "token"`, [app](/modules/app.md)), so it can do only what the
+  owner and the credential's permissions and repository scope allow, and no App
+  key sits on any machine. Its pull requests say plainly that the agent wrote
+  them ([publish](/workflows/publish.md)).
 - **Enterprise first.** The design targets an organization with GitHub
   Enterprise Cloud, the company's Jira, paid CodeRabbit and enterprise
-  Antigravity sign-in. A personal repo proves the mechanics: the pilot is
-  KodalityWasm, an Astro site, through `config/repos/kodalitywasm.json`.
+  Antigravity sign-in. It runs against `agy-sdlc` itself and any other
+  repository discovered from the GitHub App installation (or the personal
+  access token in `token` mode).
 
 ## How it is driven
 
@@ -82,9 +88,9 @@ the orchestrator only through a socket
 Each command also runs by hand, with a hand-written [task](/modules/task.md):
 
 ```sh
-agy-worker run --task examples/tasks/kodalitywasm-sitemap-lastmod.json --config config/repos
-agy-worker publish --task examples/tasks/kodalitywasm-sitemap-lastmod.json --config config/repos
-agy-worker resolve --repo kodalitywasm --pr 51 --config config/repos
+agy-worker run --task examples/tasks/agy-sdlc-doc-update.json
+agy-worker publish --task examples/tasks/agy-sdlc-doc-update.json
+agy-worker resolve --repo agy-sdlc --pr 51
 ```
 
 With models configured, the orchestrator triages and plans each ticket on

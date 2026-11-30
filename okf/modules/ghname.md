@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: ghname
 description: What can be a name on GitHub, a login a user's or a managed user's, checked with nothing of GitHub's API, so a run links no GitHub client.
 tags: [github, names, validation]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/ghname
+resource: internal/platform/ghname
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-16T02:27:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # ghname
 
-`internal/ghname` says what can be a name on GitHub, with nothing of
+`internal/platform/ghname` says what can be a name on GitHub, with nothing of
 GitHub's API in it.
 
 - `IsLogin(s)` says whether `s` can be a GitHub login: letters, digits and
@@ -30,4 +31,4 @@ set --owner` and a repo config's reviewers
 the GitHub client, so a repo config, and the run that links the repo
 configs, linked the client with it. The run executes agent code and never
 reaches GitHub, which the [architecture tests](/tooling/architecture-tests.md)
-now hold: nothing `internal/run` links is a GitHub client.
+now hold: nothing `internal/worker/run` links is a GitHub client.

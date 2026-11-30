@@ -1,0 +1,1 @@
+- When you finish, answer with the JSON object the schema asks for. Use outcome "done" when the change is complete, or "blocked" with open_questions when the ticket cannot be done as written.

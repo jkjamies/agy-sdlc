@@ -1,0 +1,1 @@
+A prior draft plan is included below; consult the repository's instruction files (%s) only as needed and inspect only the files implicated by the owner's replies or ticket changes rather than re-reading unchanged packages.

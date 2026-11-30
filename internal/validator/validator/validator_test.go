@@ -1,0 +1,1062 @@
+package validator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+)
+
+type fakeReviewer struct {
+	results []coderabbit.Result
+	errs    []error
+	opts    []coderabbit.ReviewOpts
+	during  func(dir string)
+	calls   int
+}
+
+func (r *fakeReviewer) ReviewWith(_ context.Context, dir string, opts coderabbit.ReviewOpts) (coderabbit.Result, error) {
+	i := r.calls
+	r.calls++
+	r.opts = append(r.opts, opts)
+	if r.during != nil {
+		r.during(dir)
+	}
+	var err error
+	if i < len(r.errs) {
+		err = r.errs[i]
+	}
+	var res coderabbit.Result
+	if i < len(r.results) {
+		res = r.results[i]
+	}
+	if opts.OnEvent != nil {
+		for _, f := range res.Findings {
+			fCopy := f
+			opts.OnEvent(coderabbit.Event{Type: "finding", Finding: &fCopy})
+		}
+	}
+	return res, err
+}
+
+func testGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+	proc.Group(cmd, 5*time.Second)
+	cmd.Dir = dir
+	cmd.Env = proc.CleanEnv(
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=file",
+		"GIT_AUTHOR_DATE=2026-10-13T12:00:00Z",
+		"GIT_COMMITTER_DATE=2026-10-13T12:00:00Z",
+	)
+	out, err := cmd.CombinedOutput()
+	proc.KillGroup(cmd)
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newTestRepo(t *testing.T) (dir string, repo gitx.Repo, baseSHA string) {
+	t.Helper()
+	dir = t.TempDir()
+	testGit(t, dir, "init", "-q", "-b", "main")
+	writeFile(t, dir, "site.txt", "hi\n")
+	writeFile(t, dir, "AGENTS.md", "rules\n")
+	writeFile(t, dir, ".github/workflows/ci.yml", "on: pull_request\n")
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "root")
+	baseSHA = testGit(t, dir, "rev-parse", "HEAD")
+	return dir, gitx.Repo{GitDir: filepath.Join(dir, ".git"), WorkTree: dir}, baseSHA
+}
+
+func newValidatorFor(t *testing.T, dir string, repo gitx.Repo, baseSHA string, rev Reviewer) *Validator {
+	t.Helper()
+	cfg := repoconfig.Config{
+		Name:               "demo",
+		BlockingSeverities: []string{"critical", "major"},
+		ProtectedPaths:     []string{".github/"},
+		InstructionFiles:   []string{"AGENTS.md"},
+		Checks:             []repoconfig.Check{{Name: "build", Command: []string{"npm", "run", "build"}}},
+	}
+	b := &Baseline{
+		Checkout:        dir,
+		Config:          cfg,
+		Repo:            repo,
+		BaseSHA:         baseSHA,
+		CaseInsensitive: CheckoutCaseInsensitive(dir),
+	}
+	if err := b.Capture(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
+	return &Validator{
+		Task:      task.Task{ID: "t-1", Kind: task.KindNew, Repo: "demo", BaseRef: "main"},
+		Config:    cfg,
+		Repo:      repo,
+		Checkout:  dir,
+		BaseSHA:   baseSHA,
+		StartedAt: now,
+		Baseline:  b,
+		Reviewer:  rev,
+		Exec:      func(context.Context, []string, time.Duration, string) error { return nil },
+		StageLocalLog: func(name string) (string, string) {
+			return "tail of " + name, ""
+		},
+		Now:        func() time.Time { now = now.Add(time.Second); return now },
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		Fence:      func(label string) string { return label + "-fixed" },
+		OnProgress: func(bool, func(*task.Progress)) {},
+	}
+}
+
+func TestSnapshotCaseInsensitiveCyclesAndVisitBudgets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, ".Claude/settings.json", "{}")
+	writeFile(t, dir, ".Agents/Docs/guide.md", "hi\n")
+	writeFile(t, dir, ".CodeRabbit.yaml", "reviews:\n")
+	fp, err := Snapshot(context.Background(), dir, []string{"", "/", ".claude/", ".agents/docs/guide.md", ".coderabbit.yaml", "missing/sub/file", "**/CODEOWNERS"})
+	if err != nil || len(fp) != 3 {
+		t.Fatalf("Snapshot() = %v, %v; want 3 entries", fp, err)
+	}
+
+	osRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer osRoot.Close()
+	snapBudget := maxSnapshotVisits
+	if got, err := resolveCaseInsensitiveInRoot(context.Background(), osRoot, ".", nil, 0, &snapBudget, maxSnapshotVisits); err != nil || len(got) != 0 {
+		t.Fatalf("resolveCaseInsensitiveInRoot(nil) = %v, %v", got, err)
+	}
+	if got, err := resolveCaseInsensitiveInRoot(context.Background(), osRoot, "does-not-exist", []string{"a"}, 0, &snapBudget, maxSnapshotVisits); err != nil || len(got) != 0 {
+		t.Fatalf("resolveCaseInsensitiveInRoot(missing) = %v, %v", got, err)
+	}
+	if got, err := resolveCaseInsensitiveInRoot(context.Background(), osRoot, ".", []string{"a"}, maxCheckoutSymlinkHops+1, &snapBudget, maxSnapshotVisits); err != nil || len(got) != 0 {
+		t.Fatalf("resolveCaseInsensitiveInRoot(linkHops>max) = %v, %v", got, err)
+	}
+
+	cycleDir := t.TempDir()
+	writeFile(t, cycleDir, ".claude/settings.json", "{}\n")
+	if err := os.Symlink("..", filepath.Join(cycleDir, ".claude", "loop-up")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(cycleDir, ".claude", "loop-self")); err != nil {
+		t.Fatal(err)
+	}
+	fpCycle, err := Snapshot(context.Background(), cycleDir, []string{".claude/"})
+	if err != nil || fpCycle[".claude/settings.json"] == "" || fpCycle[".claude/loop-up"] != "link:..->dir" {
+		t.Fatalf("Snapshot(cycle) = %v, %v", fpCycle, err)
+	}
+
+	deepDir := t.TempDir()
+	nested := deepDir
+	for i := range 20 {
+		nested = filepath.Join(nested, fmt.Sprintf("d%d", i))
+	}
+	writeFile(t, nested, "CODEOWNERS", "* @owner\n")
+	writeFile(t, nested, "NESTED_OWNERS", "* @owner\n")
+	if err := os.Symlink("d0", filepath.Join(deepDir, "sym-d0")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(deepDir, "sym-root")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("loop", filepath.Join(deepDir, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	fpDeep, err := Snapshot(context.Background(), deepDir, []string{"**/CODEOWNERS", "**/d19/NESTED_OWNERS"})
+	if err != nil || len(fpDeep) != 2 {
+		t.Fatalf("Snapshot(20-deep) = %v, %v", fpDeep, err)
+	}
+	if _, err := Snapshot(context.Background(), deepDir, []string{"sym-d0", "sym-root", "sym-root/d0/d1/d2", "loop", "loop/a"}); err != nil {
+		t.Fatalf("Snapshot(symlinks) = %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := snapshotFilteredWithContext(canceledCtx, deepDir, []string{"**/CODEOWNERS"}, nil, 100); !errors.Is(err, context.Canceled) {
+		t.Fatalf("snapshotFilteredWithContext(canceled) = %v", err)
+	}
+	for name, tc := range map[string]struct {
+		patterns []string
+		budget   int
+	}{
+		"wildcard":     {[]string{"**/CODEOWNERS"}, 3},
+		"resolve":      {[]string{"d0/d1"}, 1},
+		"walkDir":      {[]string{"d0"}, 2},
+		"symlink walk": {[]string{"sym-root"}, 2},
+	} {
+		if _, err := snapshotFilteredWithContext(context.Background(), deepDir, tc.patterns, nil, tc.budget); err == nil || !strings.Contains(err.Error(), "visited entries") {
+			t.Fatalf("%s budget error = %v", name, err)
+		}
+	}
+}
+
+func TestSameTrackedHeldFileAndFeedbackPrompts(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if CheckoutCaseInsensitive(dir) {
+		t.Fatal("CheckoutCaseInsensitive(no .git) = true")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ci := CheckoutCaseInsensitive(dir)
+	writeFile(t, dir, "AGENTS.md", "a\n")
+	writeFile(t, dir, "other.md", "b\n")
+	if !SameTrackedHeldFile(dir, "AGENTS.md", []string{"AGENTS.md"}, ci) {
+		t.Fatal("exact match must return true")
+	}
+	if SameTrackedHeldFile(dir, "AGENTS.md", []string{"other.md"}, ci) {
+		t.Fatal("different name must return false")
+	}
+	if ci && !SameTrackedHeldFile(dir, "AGENTS.md", []string{"agents.md"}, true) {
+		t.Fatal("same inode on case-insensitive FS must return true")
+	}
+	if !SameTrackedHeldFile(dir, "deleted.md", []string{"DELETED.md"}, true) {
+		t.Fatal("deleted case-variant on case-insensitive FS must return true")
+	}
+	if SameTrackedHeldFile(dir, "deleted.md", []string{"DELETED.md"}, false) {
+		t.Fatal("deleted case-variant on case-sensitive FS must return false")
+	}
+
+	fb := Feedback{Fence: func(label string) string { return label + "-fixed" }}
+	if got := fb.Check(repoconfig.Check{Name: "test", Command: []string{"go", "test"}}, "FAIL", "/tmp/log.txt"); !strings.Contains(got, "go test") || !strings.Contains(got, "/tmp/log.txt") {
+		t.Fatalf("Check feedback = %q", got)
+	}
+	if got := fb.Symlink([]string{"bad-link"}); !strings.Contains(got, "bad-link") {
+		t.Fatalf("Symlink feedback = %q", got)
+	}
+	if got := fb.Secret([]string{"a.go (GitHub token)"}); !strings.Contains(got, "a.go (GitHub token)") {
+		t.Fatalf("Secret feedback = %q", got)
+	}
+	if got := fb.ConflictMarker([]string{"a.go", "bad\nname.go"}); !strings.Contains(got, "a.go") || strings.Contains(got, "\nname.go") || !strings.Contains(got, `bad\nname.go`) {
+		t.Fatalf("ConflictMarker feedback = %q", got)
+	}
+	if got := fb.UnresolvedConflict([]string{"a.go"}, []string{"logo.bin"}); !strings.Contains(got, "a.go") || !strings.Contains(got, "logo.bin") {
+		t.Fatalf("UnresolvedConflict feedback = %q", got)
+	}
+	rf := fb.Review(NumberFindings([]coderabbit.Finding{{Severity: "major", FileName: "site.txt", StartLine: 10, EndLine: 20, Title: "Range", Comment: "Fix range."}}))
+	if !strings.Contains(rf, "site.txt:10-20 — Range") || !strings.Contains(rf, "Fix range.") {
+		t.Fatalf("Review feedback = %q", rf)
+	}
+	if strings.Contains(rf, "repository rules/`okf/` contracts, or approved ticket/plan") || !strings.Contains(rf, "`\"needs_person\"`: Conflicts with the approved ticket or plan") || !strings.Contains(rf, "pre-existing out-of-scope behavior") || !strings.Contains(rf, "speculative or far-fetched edge case") {
+		t.Fatalf("Review feedback guidance mismatch:\n%s", rf)
+	}
+	if got := Clip("abc😀def", 5); !strings.HasPrefix(got, "abc\n…(truncated)") {
+		t.Fatalf("Clip = %q", got)
+	}
+}
+
+func TestVerifyRoundGatesAndReviewLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Clean pass with CodeRabbit review, check-fix retry, symlink retry, secret retry, and review triage.
+	dir, repo, baseSHA := newTestRepo(t)
+	finding := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 1, Title: "Style", Comment: "Improve greeting."}
+	rev := &fakeReviewer{
+		results: []coderabbit.Result{
+			{Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1}, Findings: []coderabbit.Finding{finding}, Raw: []byte(`{"type":"complete"}` + "\n")},
+			{Complete: &coderabbit.Complete{Status: "review_completed"}, Raw: []byte(`{"type":"complete"}` + "\n")},
+		},
+	}
+	v := newValidatorFor(t, dir, repo, baseSHA, rev)
+
+	// Blocked outcome stops NeedsHuman.
+	rd := task.Round{N: 1}
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "blocked", OpenQuestions: []string{"which color?"}}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "which color?") {
+		t.Fatalf("blocked = %+v", out)
+	}
+
+	// No change on KindNew stops NeedsHuman.
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "without changing anything") {
+		t.Fatalf("no change = %+v", out)
+	}
+
+	// Check failure returns KindRetry, then check passes.
+	writeFile(t, dir, "site.txt", "hello\n")
+	failOnce := true
+	v.Exec = func(context.Context, []string, time.Duration, string) error {
+		if failOnce {
+			failOnce = false
+			return errors.New("exit 1")
+		}
+		return nil
+	}
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 1 || !strings.Contains(out.Feedback, "npm run build") {
+		t.Fatalf("check retry = %+v, checkFixes=%d", out, v.CheckFixes())
+	}
+
+	// Symlink returns KindRetry, then removed.
+	if err := os.Symlink("/etc/hosts", filepath.Join(dir, "hosts")); err != nil {
+		t.Fatal(err)
+	}
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 2 || !strings.Contains(out.Feedback, "hosts") {
+		t.Fatalf("symlink retry = %+v", out)
+	}
+	_ = os.Remove(filepath.Join(dir, "hosts"))
+
+	// Added credential returns KindRetry, then removed.
+	tok := "ghp_" + strings.Repeat("a", 36)
+	writeFile(t, dir, "site.txt", "tok="+tok+"\n")
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 3 || strings.Contains(out.Feedback, tok) {
+		t.Fatalf("secret retry = %+v", out)
+	}
+	writeFile(t, dir, "site.txt", "hello\n")
+
+	// Review #1 reports blocking finding -> KindRetry with checkFixes reset to 0.
+	rd2 := task.Round{N: 2}
+	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 0 || v.ReviewsUsed() != 1 || !strings.Contains(out.Feedback, "F1.") {
+		t.Fatalf("review #1 = %+v, checkFixes=%d, reviews=%d", out, v.CheckFixes(), v.ReviewsUsed())
+	}
+
+	// Round 3 settles F1 as invalid on sameTree -> KindPass without burning Review #2.
+	rd3 := task.Round{N: 3}
+	out := v.VerifyRound(ctx, &rd3, RoundInput{Report: agy.Report{
+		Outcome:  "done",
+		Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictInvalid, Note: "out of scope"}},
+	}})
+	if out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR || v.ReviewsUsed() != 1 || rd3.Verdict != "clean after finding triage" {
+		t.Fatalf("triage pass = %+v, rd3=%+v, reviews=%d", out, rd3, v.ReviewsUsed())
+	}
+	if stats := v.ReviewStats(); stats == nil || stats.CLIReviews != 1 || stats.Rejected != 1 {
+		t.Fatalf("ReviewStats = %+v", stats)
+	}
+}
+
+func TestReviewedFilesCapBypassSeverityAndSeedMergeReviewedFiles(t *testing.T) {
+	t.Parallel()
+	// 1. recordReviewedFiles cap behavior.
+	v := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
+	atCap := make(map[string]string, maxReviewedFiles)
+	for i := range maxReviewedFiles {
+		name := fmt.Sprintf("f-%04d.txt", i)
+		atCap[name] = encodePathDigest(name, "sha256:aaa")
+	}
+	v.recordReviewedFiles(atCap)
+	if len(v.ReviewedFiles()) != maxReviewedFiles || v.reviewedCapped {
+		t.Fatalf("atCap len=%d capped=%v", len(v.ReviewedFiles()), v.reviewedCapped)
+	}
+	v.recordReviewedFiles(map[string]string{"f-0000.txt": encodePathDigest("f-0000.txt", "sha256:bbb")})
+	if len(v.ReviewedFiles()) != maxReviewedFiles || v.reviewedCapped {
+		t.Fatalf("update existing tripped cap")
+	}
+	v.recordReviewedFiles(map[string]string{"overflow.txt": encodePathDigest("overflow.txt", "sha256:ccc")})
+	if len(v.ReviewedFiles()) != 0 || !v.reviewedCapped {
+		t.Fatalf("overflow did not cap and clear")
+	}
+	v.recordReviewedFiles(map[string]string{"small.txt": encodePathDigest("small.txt", "sha256:ddd")})
+	if len(v.ReviewedFiles()) != 0 {
+		t.Fatalf("capped validator recorded new files")
+	}
+
+	// 2. Severity rank transitions in recordBypass.
+	baseFinding := coderabbit.Finding{FileName: "site.txt", StartLine: 5, Title: "Recurring"}
+	for _, tc := range []struct {
+		sev     string
+		wantSev string
+		wantBlk bool
+	}{
+		{"none", "none", false},
+		{"trivial", "trivial", false},
+		{"info", "info", false},
+		{"minor", "minor", false},
+		{"", "unknown", true},
+		{"major", "major", true},
+		{"critical", "critical", true},
+		{"minor", "critical", true},
+	} {
+		f := baseFinding
+		f.Severity = tc.sev
+		v.recordBypass(f, task.BypassRepeated, "note", 4)
+		got := v.bypassedFindings[bypassFingerprintID(f.Fingerprint())]
+		if got.Severity != tc.wantSev || got.Blocking != tc.wantBlk {
+			t.Fatalf("recordBypass(%q) = (%q, %v); want (%q, %v)", tc.sev, got.Severity, got.Blocking, tc.wantSev, tc.wantBlk)
+		}
+	}
+	if !v.HasBypassedBlocking() || len(v.BypassedFindings()) != 1 {
+		t.Fatalf("BypassedFindings = %+v", v.BypassedFindings())
+	}
+
+	// 3. SeedMergeReviewedFiles overflow.
+	dir := t.TempDir()
+	testGit(t, dir, "init", "-q", "-b", "main")
+	writeFile(t, dir, "seed.txt", "base\n")
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "base")
+	baseSHA := testGit(t, dir, "rev-parse", "HEAD")
+
+	testGit(t, dir, "checkout", "-q", "-b", "agy/many")
+	for i := range maxReviewedFiles + 1 {
+		writeFile(t, dir, fmt.Sprintf("many-%04d.txt", i), "pr\n")
+	}
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "many")
+	headSHA := testGit(t, dir, "rev-parse", "HEAD")
+
+	vm := &Validator{
+		Task: task.Task{
+			ID:   "T-MANY",
+			Kind: task.KindResolve,
+			PR:   &task.PullRequest{Number: 9, HeadRef: "agy/many", HeadSHA: headSHA, BaseSHA: baseSHA, Round: 1, PriorReviewed: true},
+		},
+		Checkout:      dir,
+		Repo:          gitx.Repo{GitDir: filepath.Join(dir, ".git"), WorkTree: dir},
+		BaseSHA:       headSHA,
+		reviewedFiles: map[string]string{"prior.txt": encodePathDigest("prior.txt", "sha256:111")},
+	}
+	if err := vm.SeedMergeReviewedFiles(context.Background()); err != nil {
+		t.Fatalf("SeedMergeReviewedFiles = %v", err)
+	}
+	if len(vm.ReviewedFiles()) != 0 || !vm.reviewedCapped {
+		t.Fatalf("SeedMergeReviewedFiles did not cap on overflow")
+	}
+
+	// 4. RestoreCheckpoint and ScrubFindingText.
+	vr := &Validator{Config: repoconfig.Config{Name: "demo"}}
+	tok := "ghp_" + strings.Repeat("b", 36)
+	vr.RestoreCheckpoint(
+		map[string]string{"a.txt": encodePathDigest("a.txt", "sha256:1")},
+		[]string{"fp-open"},
+		[]task.BypassedFinding{{Severity: "major", File: "a.txt", StartLine: 1, Title: "Has " + tok, Reason: task.BypassRepeated, Blocking: true}},
+	)
+	if len(vr.ReviewedFiles()) != 1 || len(vr.OpenFindings()) != 1 || len(vr.BypassedFindings()) != 1 || strings.Contains(vr.BypassedFindings()[0].Title, tok) {
+		t.Fatalf("RestoreCheckpoint = reviewed:%v open:%v bypassed:%+v", vr.ReviewedFiles(), vr.OpenFindings(), vr.BypassedFindings())
+	}
+	if got := ScrubFindingText(""); got != "" {
+		t.Fatalf("ScrubFindingText(empty) = %q", got)
+	}
+	if got := decodePathDigest("spaced.txt", encodePathDigest(" spaced.txt", "sha256:abc")); got != " spaced.txt" {
+		t.Fatalf("decodePathDigest = %q, want %q", got, " spaced.txt")
+	}
+
+	// 5. Empty ReviewedFiles on resume reports all findings rather than filtering.
+	for _, openFPs := range [][]string{nil, {"fp-prior-open"}} {
+		ve := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
+		ve.RestoreCheckpoint(nil, openFPs, nil)
+		rev := coderabbit.Result{Findings: []coderabbit.Finding{{
+			Severity:  "major",
+			FileName:  "a.txt",
+			StartLine: 1,
+			Title:     "Brand new finding",
+		}}}
+		blocking, minors, filtered := ve.classifyReview(rev, map[string]string{"a.txt": encodePathDigest("a.txt", "sha256:same")})
+		if len(blocking) != 1 || len(minors) != 0 || filtered != 0 {
+			t.Fatalf("classifyReview(open=%v) = blocking:%d minors:%d filtered:%d", openFPs, len(blocking), len(minors), filtered)
+		}
+	}
+}
+
+func TestVerifyRoundProtectedHeadMovedAndUnreviewed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	v := newValidatorFor(t, dir, repo, baseSHA, &fakeReviewer{})
+
+	// Protected path edit stops NeedsHuman.
+	writeFile(t, dir, ".github/workflows/ci.yml", "on: push\n")
+	rd := task.Round{N: 1}
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, ".github/workflows/ci.yml") {
+		t.Fatalf("protected edit = %+v", out)
+	}
+	writeFile(t, dir, ".github/workflows/ci.yml", "on: pull_request\n")
+
+	// CodeRabbitOff produces Unreviewed.
+	v.Config.CodeRabbitOff = true
+	writeFile(t, dir, "site.txt", "hello\n")
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.Unreviewed {
+		t.Fatalf("CodeRabbitOff = %+v", out)
+	}
+
+	// Moved HEAD stops NeedsHuman.
+	testGit(t, dir, "add", "site.txt")
+	testGit(t, dir, "commit", "-q", "-m", "agent commit")
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") {
+		t.Fatalf("moved HEAD = %+v", out)
+	}
+}
+
+func TestSecretsRedactsFilenameAndWideWildcardRespectsBudget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	fileTok := "gh" + "p_" + strings.Repeat("f", 36)
+	contentTok := "AK" + "IA" + strings.Repeat("Z", 16)
+	name := "leak-" + fileTok + ".txt"
+	writeFile(t, dir, name, "key="+contentTok+"\n")
+	b := &Baseline{Checkout: dir, Repo: repo, BaseSHA: baseSHA}
+	found, err := b.Secrets(ctx, []string{name})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("Secrets() = %v, %v; want 1 finding", found, err)
+	}
+	if strings.Contains(found[0], fileTok) || !strings.Contains(found[0], "AWS access key") {
+		t.Fatalf("Secrets() = %q; must redact filename token and keep rule names", found[0])
+	}
+
+	// Wide flat directory with nonmatching files and .git must fail closed on visit budget.
+	wide := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wide, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 25 {
+		writeFile(t, wide, fmt.Sprintf("plain-%02d.txt", i), "ok\n")
+	}
+	if _, err := snapshotFilteredWithContext(ctx, wide, []string{"**/CODEOWNERS"}, nil, 10); err == nil || !strings.Contains(err.Error(), "visited entries") {
+		t.Fatalf("wide wildcard snapshot error = %v; want visited entries budget error", err)
+	}
+}
+
+func TestPostCheckHeadMoveAndPreCheckPatchInvalidation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Check moving HEAD while leaving worktree contents unchanged must reject the round.
+	dir, repo, baseSHA := newTestRepo(t)
+	v := newValidatorFor(t, dir, repo, baseSHA, &fakeReviewer{})
+	v.Config.CodeRabbitOff = true
+	writeFile(t, dir, "site.txt", "hello\n")
+	v.Exec = func(context.Context, []string, time.Duration, string) error {
+		testGit(t, dir, "add", "site.txt")
+		testGit(t, dir, "commit", "-q", "-m", "check moved head")
+		return nil
+	}
+	rd := task.Round{N: 1}
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") {
+		t.Fatalf("post-check HEAD move = %+v; want NeedsHuman mentioning moved HEAD", out)
+	}
+
+	// 2. Failing check that mutates a tracked file after starting on a verified patch must invalidate that patch.
+	dir2, repo2, baseSHA2 := newTestRepo(t)
+	v2 := newValidatorFor(t, dir2, repo2, baseSHA2, &fakeReviewer{})
+	writeFile(t, dir2, "site.txt", "verified-A\n")
+	patchA, filesA, err := repo2.Patch(ctx, baseSHA2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2.SetLastVerifiedPatch(patchA, filesA)
+	v2.SeedPatch = patchA
+	v2.SeedPatchVerified = true
+	invalidated := false
+	v2.OnSeedInvalidated = func() { invalidated = true }
+	v2.Exec = func(context.Context, []string, time.Duration, string) error {
+		writeFile(t, dir2, "site.txt", "mutated-B\n")
+		return errors.New("exit 1")
+	}
+	rd2 := task.Round{N: 1}
+	if out := v2.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry {
+		t.Fatalf("failing mutated check = %+v; want KindRetry", out)
+	}
+	if gotPatch, _ := v2.LastVerifiedPatch(); gotPatch != nil || v2.SeedPatchVerified || !invalidated {
+		t.Fatalf("expected pre-check verified patch invalidated: last=%d seedVerified=%v invalidated=%v", len(gotPatch), v2.SeedPatchVerified, invalidated)
+	}
+
+	// 3. Failing check starting on a different tree preserves an earlier verified patch.
+	v2.SetLastVerifiedPatch(patchA, filesA)
+	v2.SeedPatchVerified = true
+	invalidated = false
+	writeFile(t, dir2, "site.txt", "different-C\n")
+	v2.Exec = func(context.Context, []string, time.Duration, string) error {
+		return errors.New("exit 1")
+	}
+	rd3 := task.Round{N: 2}
+	if out := v2.VerifyRound(ctx, &rd3, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry {
+		t.Fatalf("failing different tree check = %+v; want KindRetry", out)
+	}
+	if gotPatch, _ := v2.LastVerifiedPatch(); len(gotPatch) == 0 || !v2.SeedPatchVerified || invalidated {
+		t.Fatalf("expected earlier verified patch preserved: last=%d seedVerified=%v invalidated=%v", len(gotPatch), v2.SeedPatchVerified, invalidated)
+	}
+
+	// 4. Failing check that also moves HEAD clears verified-patch state while preserving the moved-HEAD outcome.
+	dir3, repo3, baseSHA3 := newTestRepo(t)
+	v3 := newValidatorFor(t, dir3, repo3, baseSHA3, &fakeReviewer{})
+	writeFile(t, dir3, "site.txt", "verified-head-move\n")
+	patchH, filesH, err := repo3.Patch(ctx, baseSHA3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3.SetLastVerifiedPatch(patchH, filesH)
+	v3.SeedPatch = patchH
+	v3.SeedPatchVerified = true
+	headInvalidated := false
+	v3.OnSeedInvalidated = func() { headInvalidated = true }
+	v3.Exec = func(context.Context, []string, time.Duration, string) error {
+		testGit(t, dir3, "add", "site.txt")
+		testGit(t, dir3, "commit", "-q", "-m", "failing check moved head")
+		return errors.New("exit 1")
+	}
+	rd4 := task.Round{N: 1}
+	if out := v3.VerifyRound(ctx, &rd4, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") || rd4.Verdict != "checks moved HEAD" {
+		t.Fatalf("failing check moving HEAD = %+v, verdict=%q; want NeedsHuman mentioning moved HEAD", out, rd4.Verdict)
+	}
+	if gotPatch, _ := v3.LastVerifiedPatch(); gotPatch != nil || v3.SeedPatchVerified || !headInvalidated {
+		t.Fatalf("expected verified patch invalidated on failing HEAD-moving check: last=%d seedVerified=%v invalidated=%v", len(gotPatch), v3.SeedPatchVerified, headInvalidated)
+	}
+}
+
+func TestRestoreCheckpointPreservesBypassIdentityAndScrubsReviewLog(t *testing.T) {
+	t.Parallel()
+	// 1. Long >240-byte title and redacted title keep bypass identity via FingerprintID across resume.
+	tok := "gh" + "p_" + strings.Repeat("k", 36)
+	longTitle := strings.Repeat("long-title-segment ", 18) + "tail-end"
+	secretTitle := "Remove leaked " + tok + " from config"
+	fLong := coderabbit.Finding{Severity: "major", FileName: "a.go", StartLine: 10, Title: longTitle}
+	fSecret := coderabbit.Finding{Severity: "major", FileName: "b.go", StartLine: 20, Title: secretTitle}
+	v1 := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
+	v1.recordBypass(fLong, task.BypassNeedsPerson, "owner call", 1)
+	v1.recordBypass(fSecret, task.BypassRepeated, "repeated", 4)
+	saved := v1.BypassedFindings()
+	if len(saved) != 2 || saved[0].FingerprintID == "" || strings.Contains(saved[1].Title, tok) || strings.Contains(saved[1].FingerprintID, tok) {
+		t.Fatalf("saved bypassed = %+v", saved)
+	}
+
+	v2 := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
+	v2.RestoreCheckpoint(nil, []string{fLong.Fingerprint()}, saved)
+	if len(v2.OpenFindings()) != 0 {
+		t.Fatalf("OpenFindings should clear restored bypass: %v", v2.OpenFindings())
+	}
+	blocking, minors, _ := v2.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fLong, fSecret}}, nil)
+	if len(blocking) != 0 || len(minors) != 0 {
+		t.Fatalf("re-emitted bypassed findings were not suppressed: blocking=%d minors=%d", len(blocking), len(minors))
+	}
+	got := v2.BypassedFindings()
+	if len(got) != 2 || got[0].Occurrences != 2 || got[1].Occurrences != 5 {
+		t.Fatalf("restored occurrences = %+v; want 2 and 5", got)
+	}
+
+	// Legacy checkpoint without FingerprintID still matches via fallback reconstruction.
+	vLegacy := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
+	fLegacy := coderabbit.Finding{Severity: "major", FileName: "legacy.go", StartLine: 5, Title: "Legacy finding"}
+	vLegacy.RestoreCheckpoint(nil, nil, []task.BypassedFinding{{
+		Severity: "major", File: "legacy.go", StartLine: 5, Title: "Legacy finding", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true,
+	}})
+	blocking, _, _ = vLegacy.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fLegacy}}, nil)
+	if len(blocking) != 0 || len(vLegacy.BypassedFindings()) != 1 || vLegacy.BypassedFindings()[0].Occurrences != 5 {
+		t.Fatalf("legacy fallback = blocking:%d bypassed:%+v", len(blocking), vLegacy.BypassedFindings())
+	}
+
+	// 2. Retained review log scrubs credentials in both live Stream and res.Raw fallback without mutating res.
+	logsDir := t.TempDir()
+	openLog := func(name string) (*os.File, error) {
+		return os.OpenFile(filepath.Join(logsDir, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	}
+	pemBegin := "-----BEG" + "IN PRIVATE " + "KEY-----"
+	pemEnd := "-----E" + "ND PRIVATE " + "KEY-----"
+	streamRev := &streamFakeReviewer{
+		chunks: [][]byte{
+			[]byte(`{"type":"finding","title":"bad ` + tok[:10]),
+			[]byte(tok[10:] + `"}` + "\n"),
+			[]byte(`{"type":"finding","title":"leaked-header ` + pemBegin + `"}` + "\n"),
+			[]byte(`{"type":"finding","title":"clean after quoted header"}` + "\n"),
+			[]byte("plaintext note after json header\n"),
+			[]byte(pemBegin + "\nSECRETBODYLINE\n" + pemEnd + "\n"),
+			[]byte(`{"type":"complete","status":"review_completed"}` + "\n"),
+		},
+		res: coderabbit.Result{
+			Findings: []coderabbit.Finding{{Severity: "major", FileName: "a.go", Title: "bad " + tok}},
+			Complete: &coderabbit.Complete{Status: "review_completed"},
+		},
+	}
+	vStream := &Validator{
+		Checkout: t.TempDir(),
+		Reviewer: streamRev,
+		OpenLog:  openLog,
+		Now:      time.Now,
+	}
+	resStream, err := vStream.review(context.Background(), "review-stream.ndjson")
+	if err != nil || len(resStream.Findings) != 1 || !strings.Contains(resStream.Findings[0].Title, tok) {
+		t.Fatalf("stream review res = %+v, %v", resStream, err)
+	}
+	streamBytes, err := os.ReadFile(filepath.Join(logsDir, "review-stream.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotStream := string(streamBytes)
+	for _, forbidden := range []string{tok, pemBegin, "leaked-header", "SECRETBODYLINE"} {
+		if strings.Contains(gotStream, forbidden) {
+			t.Fatalf("scrubbed stream log leaked %q: %q", forbidden, gotStream)
+		}
+	}
+	for _, want := range []string{"[credential withheld]", "clean after quoted header", "plaintext note after json header", "review_completed"} {
+		if !strings.Contains(gotStream, want) {
+			t.Fatalf("scrubbed stream log missing %q: %q", want, gotStream)
+		}
+	}
+
+	rawRev := &fakeReviewer{
+		results: []coderabbit.Result{{
+			Raw:      []byte(`{"type":"error","message":"leaked ` + tok + `"}` + "\n" + `{"type":"complete","status":"review_completed"}` + "\n"),
+			Complete: &coderabbit.Complete{Status: "review_completed"},
+		}},
+	}
+	vRaw := &Validator{
+		Checkout: t.TempDir(),
+		Reviewer: rawRev,
+		OpenLog:  openLog,
+		Now:      time.Now,
+	}
+	resRaw, err := vRaw.review(context.Background(), "review-raw.ndjson")
+	if err != nil || !strings.Contains(string(resRaw.Raw), tok) {
+		t.Fatalf("raw review res = %+v, %v", resRaw, err)
+	}
+	rawBytes, err := os.ReadFile(filepath.Join(logsDir, "review-raw.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawBytes), tok) || !strings.Contains(string(rawBytes), "[credential withheld]") || !strings.Contains(string(rawBytes), "review_completed") {
+		t.Fatalf("scrubbed raw log = %q", string(rawBytes))
+	}
+}
+
+func TestRunReviewGateFixItemsScrubsBoundsAndClearsAddressingOnReviewStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	writeFile(t, dir, "site.txt", "changed\n")
+
+	tok := "gh" + "p_" + strings.Repeat("z9", 18)
+	findings := []coderabbit.Finding{
+		{
+			Severity:  "Critical",
+			FileName:  "./internal/a.go",
+			StartLine: 12,
+			Title:     strings.Repeat("x", 150) + tok + " suffix",
+		},
+		{
+			Severity:  "minor",
+			FileName:  "dir/" + tok + ".go",
+			StartLine: 5,
+			Comment:   "first line\nsecond line with " + tok,
+		},
+		{
+			Severity:            "minor",
+			FileName:            "long/" + strings.Repeat("b", 200) + ".go",
+			StartLine:           9,
+			CodegenInstructions: "use helper\nmore detail",
+		},
+	}
+	for i := range task.MaxProgressAddressing + 10 {
+		findings = append(findings, coderabbit.Finding{
+			Severity:  "minor",
+			FileName:  fmt.Sprintf("extra_%d.go", i),
+			StartLine: i + 1,
+			Title:     fmt.Sprintf("minor %d", i),
+		})
+	}
+	rev := &fakeReviewer{
+		results: []coderabbit.Result{{
+			Complete: &coderabbit.Complete{Status: "review_completed", Findings: len(findings)},
+			Findings: findings,
+			Raw:      []byte(`{"type":"complete"}` + "\n"),
+		}},
+	}
+	v := newValidatorFor(t, dir, repo, baseSHA, rev)
+	minorThresh := 1
+	v.Task.Budget.MinorThreshold = &minorThresh
+	prog := task.Progress{
+		Addressing: []task.ProgressItem{{Kind: "thread", Where: "old.go:1", Summary: "stale"}},
+	}
+	var sawCleared bool
+	v.OnProgress = func(_ bool, fn func(*task.Progress)) {
+		if fn != nil {
+			fn(&prog)
+			if prog.Stage == task.StageReview && prog.Addressing == nil {
+				sawCleared = true
+			}
+		}
+	}
+
+	rd := task.Round{N: 1}
+	out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if !sawCleared {
+		t.Fatal("StageReview did not clear Progress.Addressing")
+	}
+	if out.Kind != KindRetry || len(out.FixItems) != task.MaxProgressAddressing {
+		t.Fatalf("VerifyRound = (%s, %d fix items), want KindRetry with %d items", out.Kind, len(out.FixItems), task.MaxProgressAddressing)
+	}
+	if out.FixItems[0] != (task.ProgressItem{Kind: "blocking", Severity: "critical", Where: "internal/a.go:12", Summary: "[credential withheld]"}) {
+		t.Fatalf("FixItems[0] = %+v", out.FixItems[0])
+	}
+	if out.FixItems[1] != (task.ProgressItem{Kind: "minor", Severity: "minor", Where: "[credential withheld]", Summary: "[credential withheld]"}) {
+		t.Fatalf("FixItems[1] = %+v", out.FixItems[1])
+	}
+	if utf8.RuneCountInString(out.FixItems[2].Where) != task.MaxProgressItemRunes || out.FixItems[2].Summary != "use helper" {
+		t.Fatalf("FixItems[2] = %+v", out.FixItems[2])
+	}
+}
+
+func TestScrubFindingTextAndProgressItemSplitCredentials(t *testing.T) {
+	t.Parallel()
+	splitFormat := "gh" + "p_\u202e" + strings.Repeat("a1B2", 9)
+	splitCtrl := "gh" + "p_\x1b" + strings.Repeat("c3D4", 9)
+
+	if got := ScrubFindingText("ordinary\u202e text\nsecond line"); got != "ordinary\u202e text\nsecond line" {
+		t.Fatalf("ScrubFindingText(ordinary) = %q, want unchanged input", got)
+	}
+	if got := ScrubFindingText("prefix " + splitFormat); got != "[credential withheld]" {
+		t.Fatalf("ScrubFindingText(splitFormat) = %q, want [credential withheld]", got)
+	}
+	if got := ScrubFindingText(strings.Repeat("p", 200) + splitCtrl); got != "[credential withheld]" {
+		t.Fatalf("ScrubFindingText(long+splitCtrl) = %q, want [credential withheld]", got)
+	}
+
+	gotSplit := progressItemFromFinding("blocking", coderabbit.Finding{
+		Severity:  splitFormat,
+		FileName:  "./dir/" + splitCtrl + ".go",
+		StartLine: 42,
+		Title:     strings.Repeat("x", 180) + splitFormat,
+	})
+	wantSplit := task.ProgressItem{
+		Kind:     "blocking",
+		Severity: "[credential withheld]",
+		Where:    "[credential withheld]",
+		Summary:  "[credential withheld]",
+	}
+	if gotSplit != wantSplit {
+		t.Fatalf("progressItemFromFinding(split) = %+v, want %+v", gotSplit, wantSplit)
+	}
+
+	gotMultiline := progressItemFromFinding("minor", coderabbit.Finding{
+		Severity:  "minor",
+		FileName:  "pkg/file\u202e.go",
+		StartLine: 7,
+		Comment:   "first\u202e line\nsecond line with " + splitFormat,
+	})
+	wantMultiline := task.ProgressItem{
+		Kind:     "minor",
+		Severity: "minor",
+		Where:    "pkg/file.go:7",
+		Summary:  "[credential withheld]",
+	}
+	if gotMultiline != wantMultiline {
+		t.Fatalf("progressItemFromFinding(multiline split) = %+v, want %+v", gotMultiline, wantMultiline)
+	}
+
+	gotOrdinary := progressItemFromFinding("minor", coderabbit.Finding{
+		Severity:            "minor",
+		FileName:            "./pkg/ok\u202e.go",
+		StartLine:           9,
+		CodegenInstructions: "first\u202e line\nsecond line",
+	})
+	wantOrdinary := task.ProgressItem{
+		Kind:     "minor",
+		Severity: "minor",
+		Where:    "pkg/ok.go:9",
+		Summary:  "first line",
+	}
+	if gotOrdinary != wantOrdinary {
+		t.Fatalf("progressItemFromFinding(ordinary) = %+v, want %+v", gotOrdinary, wantOrdinary)
+	}
+}
+
+type streamFakeReviewer struct {
+	chunks [][]byte
+	res    coderabbit.Result
+}
+
+func (s *streamFakeReviewer) ReviewWith(_ context.Context, _ string, opts coderabbit.ReviewOpts) (coderabbit.Result, error) {
+	if opts.Stream != nil {
+		for _, ch := range s.chunks {
+			_, _ = opts.Stream.Write(ch)
+		}
+	}
+	return s.res, nil
+}
+
+func TestValidatorConflictSeparatorsAndCheckpointSerialization(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	testGit(t, dir, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "GUIDE.md"), []byte("Overview\n=======\n\nbase\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "base")
+	baseSHA := testGit(t, dir, "rev-parse", "HEAD")
+
+	testGit(t, dir, "checkout", "-q", "-b", "feat")
+	if err := os.WriteFile(filepath.Join(dir, "GUIDE.md"), []byte("Overview\n=======\n\nBranch Section\n=======\nbranch body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "branch")
+	headSHA := testGit(t, dir, "rev-parse", "HEAD")
+
+	testGit(t, dir, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(dir, "GUIDE.md"), []byte("Overview\n=======\n\nMain Section\n=======\nmain body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "main")
+	mainSHA := testGit(t, dir, "rev-parse", "HEAD")
+
+	workRepo := gitx.Repo{GitDir: filepath.Join(t.TempDir(), "git"), WorkTree: t.TempDir()}
+	if err := gitx.Clone(ctx, "file://"+dir, "feat", workRepo); err != nil {
+		t.Fatal(err)
+	}
+	prep, err := workRepo.PrepareMerge(ctx, "file://"+dir, "feat", "main", headSHA, mainSHA, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := prep.ConflictSeparators["GUIDE.md"]; !ok {
+		t.Fatalf("PrepareMerge missing GUIDE.md ConflictSeparators: %+v", prep.ConflictSeparators)
+	}
+
+	// Leave a stray conflict separator in GUIDE.md and verify HasMergePrep checkpoint serialization.
+	if err := os.WriteFile(filepath.Join(workRepo.WorkTree, "GUIDE.md"), []byte("Overview\n=======\n\nBranch Section\n=======\nbranch body\n=======\nMain Section\n=======\nmain body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vMerge := &Validator{
+		Repo:         workRepo,
+		BaseSHA:      headSHA,
+		HasMergePrep: true,
+		MergePrep:    prep,
+		MergeHeadSHA: headSHA,
+		MergeBaseSHA: mainSHA,
+	}
+	saved := vMerge.UnresolvedSeparatorsForCheckpoint(ctx)
+	if len(saved) != 1 || len(saved["GUIDE.md"]) != 1 || saved["GUIDE.md"][0].MarkerSize != 7 || saved["GUIDE.md"][0].MaxParentLines != 3 {
+		t.Fatalf("UnresolvedSeparatorsForCheckpoint(HasMergePrep) = %+v", saved)
+	}
+	if saved["GUIDE.md"][0].Hunks[0].Before == "branch body" || len(saved["GUIDE.md"][0].Hunks[0].Before) != 64 {
+		t.Fatalf("UnresolvedSeparatorsForCheckpoint leaked raw text: %+v", saved["GUIDE.md"])
+	}
+
+	// Direct-apply resume using SeedSeparators catches the leftover separator,
+	// persists it on checkpoint, and clears once cleanly resolved.
+	hashedSpec := prep.ConflictSeparators["GUIDE.md"].HashedSnapshot()
+	vSeed := &Validator{
+		Repo:           workRepo,
+		BaseSHA:        baseSHA,
+		SeedSeparators: map[string][]gitx.ConflictSeparator{"GUIDE.md": {hashedSpec}},
+	}
+	markers, markerless, err := vSeed.UnresolvedConflicts(ctx, nil)
+	if err != nil || !slices.Equal(markers, []string{"GUIDE.md"}) || len(markerless) != 0 {
+		t.Fatalf("UnresolvedConflicts(SeedSeparators leftover) = %v, %v, %v", markers, markerless, err)
+	}
+	if persisted := vSeed.UnresolvedSeparatorsForCheckpoint(ctx); len(persisted) != 1 || len(persisted["GUIDE.md"]) != 1 {
+		t.Fatalf("UnresolvedSeparatorsForCheckpoint(SeedSeparators) = %+v", persisted)
+	}
+
+	// Dual conflict (HasMergePrep + SeedSeparators with distinct marker widths)
+	// checks both and preserves both widths on checkpoint.
+	widthFiveSpec := gitx.ConflictSeparator{
+		MarkerSize:     5,
+		MaxParentLines: 0,
+		Hunks:          []gitx.SeparatorContext{{Before: "old", HasBefore: true, After: "new", HasAfter: true}},
+	}.HashedSnapshot()
+	if err := os.WriteFile(filepath.Join(workRepo.WorkTree, "GUIDE.md"), []byte("Overview\n=======\n\nBranch Section\n=======\nbranch body\n=======\nMain Section\n=======\nmain body\nold\n=====\nnew\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vDual := &Validator{
+		Repo:           workRepo,
+		BaseSHA:        headSHA,
+		HasMergePrep:   true,
+		MergePrep:      prep,
+		MergeHeadSHA:   headSHA,
+		MergeBaseSHA:   mainSHA,
+		SeedSeparators: map[string][]gitx.ConflictSeparator{"GUIDE.md": {widthFiveSpec}},
+	}
+	markers, markerless, err = vDual.UnresolvedConflicts(ctx, nil)
+	if err != nil || !slices.Equal(markers, []string{"GUIDE.md"}) || len(markerless) != 0 {
+		t.Fatalf("UnresolvedConflicts(dual) = %v, %v, %v", markers, markerless, err)
+	}
+	dualSaved := vDual.UnresolvedSeparatorsForCheckpoint(ctx)
+	if len(dualSaved) != 1 || len(dualSaved["GUIDE.md"]) != 2 || dualSaved["GUIDE.md"][0].MarkerSize != 5 || dualSaved["GUIDE.md"][1].MarkerSize != 7 {
+		t.Fatalf("UnresolvedSeparatorsForCheckpoint(dual widths) = %+v; want widths [5, 7]", dualSaved)
+	}
+
+	// Clean dual-heading resolution clears both UnresolvedConflicts and checkpoint metadata.
+	if err := os.WriteFile(filepath.Join(workRepo.WorkTree, "GUIDE.md"), []byte("Overview\n=======\n\nBranch Section\n=======\nbranch body\n\nMain Section\n=======\nmain body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	markers, markerless, err = vSeed.UnresolvedConflicts(ctx, []string{"GUIDE.md"})
+	if err != nil || len(markers) != 0 || len(markerless) != 0 {
+		t.Fatalf("UnresolvedConflicts(resolved) = %v, %v, %v; want none", markers, markerless, err)
+	}
+	if persisted := vSeed.UnresolvedSeparatorsForCheckpoint(ctx); len(persisted) != 0 {
+		t.Fatalf("UnresolvedSeparatorsForCheckpoint(resolved) = %+v; want empty", persisted)
+	}
+
+	// Error paths fail closed by preserving active separator baselines.
+	vErr := &Validator{
+		Repo:           gitx.Repo{WorkTree: filepath.Join(t.TempDir(), "missing")},
+		HasMergePrep:   true,
+		MergePrep:      prep,
+		SeedSeparators: map[string][]gitx.ConflictSeparator{"GUIDE.md": {hashedSpec}, "empty": nil},
+	}
+	if fallback := vErr.UnresolvedSeparatorsForCheckpoint(ctx); len(fallback) != 1 || len(fallback["GUIDE.md"]) != 1 {
+		t.Fatalf("UnresolvedSeparatorsForCheckpoint(error fallback) = %+v; want preserved", fallback)
+	}
+
+	// Helper edge cases: empty inputs, invalid paths, and intact context preservation.
+	if got := singleConflictSeparatorPaths(nil); got != nil {
+		t.Fatalf("singleConflictSeparatorPaths(nil) = %v", got)
+	}
+	if got := filterSingleConflictSeparators(nil, []string{"a"}); got != nil {
+		t.Fatalf("filterSingleConflictSeparators(nil) = %+v", got)
+	}
+	if got := filterSingleConflictSeparators(map[string]gitx.ConflictSeparator{"a": {}}, []string{"b"}); got != nil {
+		t.Fatalf("filterSingleConflictSeparators(miss) = %+v", got)
+	}
+	if got := conflictSeparatorPaths(nil); got != nil {
+		t.Fatalf("conflictSeparatorPaths(nil) = %v", got)
+	}
+	if got := filterConflictSeparators(nil, []string{"a"}); got != nil {
+		t.Fatalf("filterConflictSeparators(nil) = %+v", got)
+	}
+	if got := filterConflictSeparators(map[string][]gitx.ConflictSeparator{"a": {{}}}, []string{"b"}); got != nil {
+		t.Fatalf("filterConflictSeparators(miss) = %+v", got)
+	}
+	if got := toTaskConflictSeparators(nil); got != nil {
+		t.Fatalf("toTaskConflictSeparators(nil) = %+v", got)
+	}
+	if got := toTaskConflictSeparators(map[string][]gitx.ConflictSeparator{"../bad": {{}}, "empty": nil}); got != nil {
+		t.Fatalf("toTaskConflictSeparators(invalid) = %+v", got)
+	}
+	manyHunks := make([]gitx.SeparatorContext, 520)
+	manyParents := make([]gitx.SeparatorContext, 520)
+	for i := range len(manyHunks) {
+		manyHunks[i] = gitx.SeparatorContext{Before: fmt.Sprintf("hb-%d", i), HasBefore: true, After: fmt.Sprintf("ha-%d", i), HasAfter: true}
+		manyParents[i] = gitx.SeparatorContext{Before: fmt.Sprintf("pb-%d", i), HasBefore: true, After: fmt.Sprintf("pa-%d", i), HasAfter: true}
+	}
+	intact := toTaskConflictSeparators(map[string][]gitx.ConflictSeparator{
+		"big.md": {{MarkerSize: 7, MaxParentLines: 1, Hunks: manyHunks, Parents: manyParents}},
+	})
+	if len(intact["big.md"]) != 1 || len(intact["big.md"][0].Hunks) != len(manyHunks) || len(intact["big.md"][0].Parents) != len(manyParents) {
+		t.Fatalf("toTaskConflictSeparators truncated contexts: %d hunks, %d parents", len(intact["big.md"][0].Hunks), len(intact["big.md"][0].Parents))
+	}
+}

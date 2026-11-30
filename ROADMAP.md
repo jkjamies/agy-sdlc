@@ -25,7 +25,7 @@ updates this file.
 | 3d-1 | Logging in to GitHub as yourself, through the App, with the device flow | `41e0fd6` |
 | 3d-2 | Acting on GitHub as the owner instead of as the App, with the agent's work marked as its own, reviewers from the repo config, and macOS notifications | `4db62db` |
 | 3d, fix | One login file for every orchestrator command | `e89de8b` |
-| 3d-3 | The live test in the owner's name on KodalityWasm, #55 to #56: CodeRabbit reviewed on the agent's request, the draft went ready, and a fix round landed and was told apart from the owner's review | a live test |
+| 3d-3 | The live test in the owner's name on a pilot repository: CodeRabbit reviewed on the agent's request, the draft went ready, and a fix round landed and was told apart from the owner's review | a live test |
 | 3d, fixes | From the live test: a refused CLI review waited out, each run's checkout cleared, and notifications that open the pull request | `185b509` |
 | 3e | How fix rounds answer review threads: a verdict on each thread, answered on it; whose comments count; and a visible tag on the agent's comments | `73db429` |
 | One program | On a single-user Mac, `agy-orchestrator serve --shared-user` runs the tasks itself, through the worker's loop, now `internal/worker` | `d59bb1c` |
@@ -35,7 +35,7 @@ updates this file.
 | Setup's page and `start` | `start` runs `serve` under launchd with a page on this machine alone: what waits on the owner, what is working, the pull requests and each record's history, with approve, retry, pause and resume | `c063648` |
 | Setup on the page | GitHub sign-in, Jira tested before it is saved, the repos and which are tickets, a test notification and every doctor check, on the page | `a8005e5` |
 | Scoped Jira tokens | A Jira API token with scopes, through Atlassian's gateway, and a "picked up" comment on the ticket. Neither is tested against real Jira yet | `05a9335` |
-| Runbook | "Running it", the day-to-day runbook, with what a company Mac changes | `1bd6815` |
+| Runbook | "Running it", the day-to-day runbook, with what a managed Mac changes | `1bd6815` |
 | No sign-offs | The agent never adds a verification, approval or sign-off in anyone's name | `985da12` |
 | The page's look | Dark first and accessible, with no scripts, as the owner approved in a mockup | `d69c60f` |
 | Jira across repos | A Jira project of several repos, each ticket routed by a `repo:` label or a component, never by a guess | `65adb9e` |
@@ -65,13 +65,30 @@ updates this file.
 | A Stop button | On the page's setup, beside Restart: under launchd it does what `stop` does, the job's file going first so it doesn't start at login, and elsewhere it ends `serve` as Ctrl-C does, so the terminal is needed only to start | `5066e4a` |
 | Saying when nothing takes the tasks | `start` and `serve` without `--shared-user` warn that nothing there runs them; once tasks have waited 5 minutes with none running, a claim a crashed worker left counting as none, the page says so, with what to do, and the owner gets a notification | `3e4045c` |
 | Handing the agent a ticket | In the runbook: what a ticket needs to be picked up, with the status rule spelled out, as any status but done, and a ticket naming two repos told to split into a ticket per repo | `ab60711` |
+| Gemini 4 Argon as the built-in model | `gemini-4-argon-high` when no pick, rule, repo config or default names a model, and every concept credited to `human:jkjamies` | `6af1541` |
+| Teams webhook threads and CodeRabbit config | Root Adaptive Card thread per ticket on Microsoft Teams with replies on state changes (`teams set\|test\|on\|off` and Setup switches), and repo-root `.coderabbit.yaml` with iterative CLI review loop | `674a791` |
+| Adopting and dropping pull requests | `adopt OWNER/REPO#N\|URL\|ID` and `drop ID` on the CLI and the Work page, taking over an open pull request on GitHub, disconnecting an active pull request into `dropped`, and reconnecting a dropped pull request | `2d33720` |
+| Scheduled prompts | `once`, `daily` and `weekly` scheduled prompts in `orchestrator.json` with wake-aware anti-stacking guards, pull-request (`pr: true`) and branch-only (`pr: false` on `agy/sched-<id>`) modes, `schedule list\|set\|on\|off\|run\|remove`, and the Setup page's **Scheduled prompts** panel | `797f637` |
+| Neutral dark/light UI theme and scroll preservation | High-contrast neutral dark and light palettes, accessible contrast and screen-reader announcements, neutral geometric SVG mark, and SHA-256-hashed scroll-preservation script (`page.ts` / `page.js`) | `b82dc70` |
+| Headless `agy` triage and planning (Step 1 of 3) | Read-only repo checkout via `gitx.Copies` for `Triage` and `Plan` in `triage.Agy`, dedicated `agent_model.plan` (`ChoosePlan`, `model set --plan`, `model list`, Setup page), and separate fresh `agy` sessions | `761e32a` |
+| Headless `agy` grill-me before planning (Step 2 of 3) | `GrillPlan` in `triage.Agy` surfacing open questions with recommended default assumptions alongside the draft plan, posting both via `publish.QuestionsPlanNote`, rendering **Open questions** on the record page, and holding execution in `approval` until answered or `/approve`d | `19196f8` |
+| Headless `agy` interactive ticket discussion loop (Step 3 of 3) | Owner replies to open questions or `/replan` comments after `AskedAt` recorded in `Record.Discussion` and fed into a fresh `agy` `GrillPlan` pass with a fenced `DISCUSSION` block until open questions are resolved or `/approve` is given | `28b7d55` |
+| Embedded agent prompts, automated repository discovery, repo settings, and multi-repo Jira routing | Extracting the prompt instructions and templates in `internal/triage` and `internal/run` into embedded `.md` files (`//go:embed`), inferring each repository's clone URL, base branch, setup and checks from the App's installations and root toolchain files and syncing its shell into `orchestrator.json`, carrying the resolved `repoconfig.Config` on each queued `task.Task`, editing per-repo settings on the Setup page and via `repo set`, and routing `jira.projects` across repositories via `ChooseRepos` and `Router.Route` | `aaefcac` |
+| Jira project discovery and Setup switches, standalone `scripts/okf`, CI workflows, and `.agents/skills/` | Activity-based Jira project discovery (`ListProjects`) and verification (`Project`) with per-project Setup switches, OKF v0.2 conformance in the standalone `scripts/okf` module with diff-aware CI (`Makefile`, `.github/workflows/{pr,main,release}.yml`), PR milestone ticket notes, system CA trust for CodeRabbit CLI reviews, and `.agents/skills/` | `9e41aa3` |
+| Closing PR milestone notes, streamed `agy` liveness and step breadcrumbs, Record split-grid and active spinners, and parallel worker slots | Closing pull request milestone comments (`notePRMerged`, `notePRClosed`) on Jira and GitHub Issue tickets (`37cfee8`), streamed `agy` NDJSON turns with sliding inactivity timeout, `max_duration` ceilings, scrubbed step breadcrumbs, `mcp(*)` denial and mid-turn continuation (`408450f`), Record split-grid overflow containment, active `.glyph.spinning` progress animation, clickable row titles and **View plan** navigation (`f2f687c`), and bounded isolated worker execution slots (`slot-1` .. `slot-8`, `max_concurrent`) with lockless read-only triage and planning (`49afcf9`) | `49afcf9` |
+| GitHub personal access token auth mode, Setup repo views, smooth toggles, and toolchain re-inference | `auth_mode` (`"app"` or `"token"`), fine-grained PAT validation and `GET /user` owner verification, `init --token`, `login --token` and `app set --mode`, cached all-page repository discovery (`repo sync [--refresh]`) with lazy check inference in `token` mode, segmented **Set up** / **Starred** / **All** repo views with live search and smooth toggles, and forced toolchain re-inference (`repo infer NAME` and **Infer toolchain**) | `8db2cd3` |
+| Checkpoint continuations, 2-parent base syncs, async `ModelPool`, live round and token telemetry, modular workflow diagram, `/archive`, and pre-PR `drop` | Per-turn token deltas and `Continue` from saved patch (`c2f4157`), decoupled check fixes, local credential/symlink repair turns, and converged multi-round CLI reviews (`ac27573`, `25bb7d9`, `70973df`, `8e8fb9d`), verified 2-parent PR and seed merges (`9aadc9a`, `21db3e5`), staged check logs (`7a30f06`), async `ModelPool` (`ba350bf`), live worker/CLI/PR telemetry and `/archive` (`80109a7`..`27fd2f2`), modular workflow diagram (`e749480`, `f0b427d`), and pre-PR `drop` removing trigger/repo labels (`5f1fa70`) | `5f1fa70` |
 
 ## In review
 
-- **Gemini 4 Argon as the built-in model,** `gemini-4-argon-high`, for a
-  ticket that no pick, rule, repo config or default names a model for, with
-  Gemini names in place of Claude's in the tests and comments, and every
-  concept credited to `human:jkjamies`, the owner's ask: #57.
+- **Repo-relative tree commands, review-held paths as held Draft PRs, and top-level owner PR comments,**
+  auto-allowing standalone repo-relative `mkdir [-p]`, `mv [-f]`, and
+  `rm -f|-rf|-fr` in checkout-scoped worker `SlotSettings`, splitting review-held paths
+  (`instruction_files`, `.agents/`, `**/CODEOWNERS`, `.coderabbit.yaml`/`.yml`)
+  from hard-blocked `protected_paths` so worker edits publish straight to a held
+  `needs-human` Draft PR verified by `publish.Push`, and letting unedited
+  top-level owner PR conversation comments lift `needs-human` and drive fix
+  rounds.
 
 ## Next
 
@@ -111,18 +128,15 @@ nightly maintenance job, since the machines are closed and asleep at night.
   takes a native app or a Go menu-bar library, outside the standard-library
   rule, so it waits until something else needs an app. Notifications cover
   "needs you" meanwhile.
-- **One ticket across several repos, if the same change in many repos
-  becomes common:** the whole ticket applied to each repo its `repo:`
-  labels name, each its own record and pull request. Until then a change
-  across repos is a ticket per repo, such as a sub-task each, which keeps
-  what goes where, and in what order, the owner's: the agent sees one
-  repo's checkout at a time, and nothing orders pull requests.
 
 ## Waiting on the owner
 
+- **Branch protection required status checks on `main`:** when merging the CI
+  consolidation pull request, update `main`'s branch-protection ruleset in
+  GitHub Settings from the old `lint`, `test`, `race` and `build` check names
+  to `go (make ci)` and `okf (validate bundle)` in the same step so branch
+  protection is neither deadlocked nor weakened.
 - **Cloud backends:** the emulator images and the dependencies they bring.
-- **KodalityWasm:** approvals on `main`. The labels exist since the live
-  test.
 - **The App reading checks and commit statuses,** for drafts to wait for
   their checks and CI failures to start fix rounds: Checks and Commit
   statuses, read-only, in the App's settings, and each installation's
@@ -141,16 +155,17 @@ nightly maintenance job, since the machines are closed and asleep at night.
 - A record waiting on a pull request that GitHub no longer shows, as when
   its repository is deleted or the owner loses access to it, fails on every
   pass, and nobody is told.
-- Enterprise cutover: an org-owned App, a company GCP project, agy through
-  Gemini Enterprise, CodeRabbit seats, Jira automation and the mobile
-  toolchain.
 - One agent runs at a time on a machine, by design: agy may write anywhere
   in the work root, so two at once could write into each other's
   checkouts. Running tasks side by side waits on confining each run's agy
   to its own checkout, and would mostly wait anyway on the CodeRabbit CLI's
   3 reviews an hour. Shared worktrees would loosen the isolation each
   task's own clone gives, so they aren't the way.
-- Merge conflicts on the agent's pull requests are the owner's to resolve:
-  the agent hands them over. Resolving them itself would take merge
-  commits in the publisher, the base branch's history and a kind of task of
-  its own, for what a handoff handles well.
+- Three-way merge conflicts on hard-protected paths themselves (such as
+  `.github/workflows/*`, `.claude/` or `.gemini/`) are handed
+  straight to the owner without running `agy`, since the agent may never edit
+  hard-protected paths (while review-held paths such as `.coderabbit.yaml`,
+  `**/CODEOWNERS`, `.agents/` and instruction files open or stay held as a
+  `needs-human` draft for the owner); clean upstream updates to protected and
+  review-held paths on the base branch pass through 2-parent base syncs
+  verbatim.

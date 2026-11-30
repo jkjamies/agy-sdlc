@@ -1,24 +1,50 @@
 ---
-type: Platform-Package
+type: Package
 title: githubapp
 description: The REST and GraphQL client every call to GitHub goes through, acting as the owner with their login, and why the App never acts as itself.
 tags: [github, api, client]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/githubapp
+resource: internal/platform/githubapp
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-16T02:27:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:antigravity, at: 2026-11-13T19:18:00Z }, { by: human:jkjamies, at: 2026-11-18T15:52:00Z }]
 ---
 
 # githubapp
 
-`internal/githubapp` calls GitHub's REST and GraphQL APIs with the standard
+`internal/platform/githubapp` calls GitHub's REST and GraphQL APIs with the standard
 library alone, acting as the owner with the token
-[githubauth](/modules/githubauth.md) keeps.
+[githubauth](/modules/githubauth.md) keeps. Least-privilege
+[architecture tests](/tooling/architecture-tests.md) restrict `githubapp`,
+`githubauth`, and `app` to `internal/publisher/`, `internal/orchestrator/`
+(excluding `page`), and `cmd/`, keeping them out of `worker/`, `validator/`,
+`planner/`, `orchestrator/page`, and non-GitHub `platform/` packages.
 
 - `Client` sends each call with one `Authorization` header and the API
-  version header. Calls time out after 60 seconds, and responses are capped
-  at 16 MB.
+  version header, refusing redirects to non-`https` (non-loopback) targets so
+  tokens never cross a network in the clear. Calls time out after 60 seconds
+  (preserving any explicit positive `Timeout` on a custom `Client.HTTP` and
+  defaulting zero timeouts back to 60 seconds), and responses are capped at
+  16 MB.
+- `Client.JobLogTail(ctx, owner, repo, jobID, maxBytes)` fetches a bounded
+  trailing log from `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`
+  after validating `owner`, `repo`, and positive `jobID`. It restricts
+  redirects to HTTPS GitHub (`github.com`, `*.github.com`),
+  `*.githubusercontent.com`, and `*.blob.core.windows.net` hosts (plus
+  loopback when `Client.API` itself is loopback), strips `Authorization` and
+  `Cookie` headers across cross-origin redirects, caps kept bytes at 8 MiB
+  (reading up to 4 KiB of bounded scan lookahead past the limit), scans the
+  full downloaded buffer with [secretscan](/modules/secretscan.md) before
+  slicing (replacing matches with rule-only `[credential withheld: ...]`),
+  withholds any incomplete trailing line when truncated so credentials
+  straddling the limit cannot leak as fragments, and returns a whole-line
+  UTF-8 tail of at most `maxBytes` (defaulting to 64 KiB).
+- `API`, `Account` (`Email()` returning GitHub's noreply address
+  `<id>+<login>@users.noreply.github.com`), and `BotFor(ctx, api)` (resolving
+  the App's `<slug>[bot]` account from `/user/installations` and `/users/{slug}[bot]`)
+  live here so [app](/modules/app.md) and [publish](/modules/publish.md) share
+  GitHub account contracts without upward coupling.
 - A non-2xx response becomes an `*Error` with the status and the start of
   the body. GraphQL reports errors in a 200 response, so those become a
   `*GraphQLError`, with GitHub's type for it. `Forbidden(err)` says whether
@@ -30,11 +56,12 @@ does: the App never acts as itself, so nothing here holds a key or mints a
 token. *Why:*
 - Acting as the App needed its private key on every machine that ran the
   tool, and the key can act on every repository the App is installed on.
-- CodeRabbit skips a pull request a bot opens, and didn't act on the
-  App's bot asking it to review one, live on KodalityWasm #54.
+- CodeRabbit skips a pull request a bot opens, and doesn't act on the
+  App's bot asking it to review one.
 
 A login does what three things all allow: the owner's access, the App's
 permissions, and the repositories the App is installed on. The App is
 created with exactly Contents, Pull requests and Issues read and write, and
-no Workflows permission, so no login through it can change CI
+no Workflows permission, so no login through it can modify `.github/workflows`
+files on GitHub
 ([Machine setup](/tooling/machine-setup.md)).

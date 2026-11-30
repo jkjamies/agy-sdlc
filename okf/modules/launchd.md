@@ -1,18 +1,19 @@
 ---
-type: Platform-Package
+type: Package
 title: launchd
 description: Keeping the orchestrator running on a Mac as the owner's launchd agent, covering the job's property list, what it passes and what it never does, and the launchctl commands start and stop run.
 tags: [macos, launchd, setup, service]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/launchd
+resource: internal/orchestrator/launchd
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-15T20:45:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # launchd
 
-`internal/launchd` writes a launchd agent of the owner's: the property list
+`internal/orchestrator/launchd` writes a launchd agent of the owner's: the property list
 in `~/Library/LaunchAgents/` that says what to run, and the `launchctl`
 commands that load and unload it. It only writes and names; the caller,
 `agy-orchestrator start` and `stop`, runs the commands
@@ -30,10 +31,15 @@ commands that load and unload it. It only writes and names; the caller,
   flags `start` was given. The page is on `127.0.0.1:8249` unless `--page`
   says otherwise.
 - **Its environment:** the terminal's `PATH`, which launchd's own leaves
-  Homebrew and the like out of, and Gemini's project settings,
-  `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
-  `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_APPLICATION_CREDENTIALS`, and the
-  proxy, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. No key or token goes in
+  Homebrew and the like out of, Gemini's project settings
+  (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
+  `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_APPLICATION_CREDENTIALS`), TLS root
+  certificate settings (`NODE_USE_SYSTEM_CA`, `NODE_EXTRA_CA_CERTS`,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`,
+  with relative CA paths resolved against the invoking directory since the job
+  starts in `~/.agy-sdlc`), and the proxy (`HTTPS_PROXY`, `HTTP_PROXY` and
+  `NO_PROXY`, in either case).
+  No key or token goes in
   the job's file: `start` says when a Gemini API key in the terminal isn't
   passed on, or a proxy whose address holds a user name or password, with a
   scheme or without. The SSH agent the job sees is launchd's own,

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 )
 
 func TestServesOrchestratorPrunesTheOutputs(t *testing.T) {

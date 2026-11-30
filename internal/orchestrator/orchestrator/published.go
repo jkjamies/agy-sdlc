@@ -1,0 +1,665 @@
+package orchestrator
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
+)
+
+func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []tickets.Source) error {
+	if rec.CancelPending && !rec.State.Final() && rec.PR == 0 {
+		settled, err := o.settlePendingCancel(rec)
+		if err != nil || !settled {
+			return err
+		}
+	}
+	now := o.Now()
+	switch rec.State {
+	case store.Found:
+		if IsSchedule(*rec) {
+			if err := o.start(ctx, rec, "scheduled prompt"); err != nil {
+				return o.stepFailed(rec, "starting scheduled prompt", stepFailures, err)
+			}
+			rec.Failures = 0
+			return nil
+		}
+		if o.Pool != nil {
+			return o.stepFoundAsync(ctx, rec, sources, now)
+		}
+		return o.stepFoundSync(ctx, rec, sources, now)
+
+	case store.Triaged:
+		if o.Pool != nil {
+			return o.stepTriagedAsync(ctx, rec, sources, now)
+		}
+		return o.stepTriagedSync(ctx, rec, now)
+
+	case store.Planned:
+		if rec.Resume || rec.KeepPlan {
+			return o.resumePlanned(ctx, rec, sources)
+		}
+		if n := len(rec.Questions); n > 0 {
+			rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = time.Time{}, time.Time{}, false
+			why := fmt.Sprintf("%d open questions need the owner's answer or approval", n)
+			if n == 1 {
+				why = "1 open question needs the owner's answer or approval"
+			}
+			rec.Move(store.Approval, why, now)
+			return o.ask(ctx, rec, sources)
+		}
+		if o.NeedsApproval != nil && o.NeedsApproval(*rec) {
+			rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = time.Time{}, time.Time{}, false
+			rec.Move(store.Approval, fmt.Sprintf("%s work at %s risk needs the owner's approval", rec.Kind, rec.Risk), now)
+			return o.ask(ctx, rec, sources)
+		}
+		return o.start(ctx, rec, "handed to the worker")
+
+	case store.Approval:
+		return o.approval(ctx, rec, sources)
+
+	case store.Queued, store.Fixing:
+		var linkErr error
+		if rec.State == store.Fixing && rec.PR != 0 {
+			linkErr = o.link(ctx, rec, sources)
+			if state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR); err == nil {
+				o.observePRBeforeClose(ctx, rec, state, now)
+				if o.closePR(rec, state, now) {
+					rec.Applied = ""
+					return errors.Join(linkErr, o.cancelSettledTask(rec, false))
+				}
+			}
+		}
+		if rec.State == store.Queued && !rec.RetryAfter.IsZero() {
+			if now.Before(rec.RetryAfter) {
+				return nil
+			}
+			pending, err := o.Queue.Pending(rec.Task.ID)
+			if err != nil || pending {
+				return err
+			}
+			if finished, err := o.Queue.Finished(rec.Task.ID); err != nil || finished {
+				return err
+			}
+			return o.dispatch(rec, store.Queued, "retry cooldown elapsed; queued again")
+		}
+		// The worker's result arrives through collect. A task that is neither
+		// queued nor finished was lost, and goes back in, within its limit.
+		// A result that arrived since collect ran is the next pass's.
+		pending, err := o.Queue.Pending(rec.Task.ID)
+		if err != nil {
+			return errors.Join(linkErr, err)
+		}
+		if pending {
+			o.checkpointProgress(rec)
+			return linkErr
+		}
+		if finished, err := o.Queue.Finished(rec.Task.ID); err != nil || finished {
+			return errors.Join(linkErr, err)
+		}
+		o.finalizeLostProgress(rec)
+		if rec.State == store.Fixing {
+			return errors.Join(linkErr, o.failFix(rec, "the fix round left the queue without a result"))
+		}
+		if rec.Attempts >= o.maxAttempts() {
+			rec.RetryAfter = time.Time{}
+			rec.Resume = false
+			o.queueNote(rec, fmt.Sprintf("The agent stopped: its task was lost %d times.", rec.Attempts), "")
+			rec.Move(store.Waiting, fmt.Sprintf("the task left the queue without a result %d times", rec.Attempts), now)
+			return nil
+		}
+		if delay := o.retryDelay(rec.Attempts); delay > 0 {
+			rec.RetryAfter = now.Add(delay)
+			rec.Move(store.Queued, fmt.Sprintf("the task left the queue without a result; waiting %s before retry", delay), now)
+			return nil
+		}
+		return o.dispatch(rec, store.Queued, "the task left the queue without a result; queued again")
+
+	case store.Verified:
+		if rec.Task.Kind == task.KindResolve && rec.PR != 0 {
+			state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR)
+			if err != nil {
+				return o.stepFailed(rec, "reading pull request state", publishFailures, err)
+			}
+			o.observePRBeforeClose(ctx, rec, state, now)
+			if o.closePR(rec, state, now) {
+				return o.link(ctx, rec, sources)
+			}
+		}
+		p, err := o.GitHub.Publish(ctx, rec.Task)
+		if errors.Is(err, flow.ErrAlreadyPublished) {
+			err = nil // a pass that published, then stopped before saving the record
+		}
+		if rec.Task.Kind == task.KindNew && p.PR != 0 {
+			// Kept even when a later step failed: the pull request is open,
+			// so a handoff goes on it, and a retry can't start the ticket
+			// over beside it.
+			rec.PR, rec.PRURL = p.PR, p.URL
+		}
+		if err != nil && rec.Task.Kind == task.KindResolve && errors.Is(err, flow.ErrPRNotOpen) {
+			rec.Failures = 0
+			rec.Move(store.Published, "the pull request was no longer open when publishing, so nothing was published, and the pull request is read again: "+err.Error(), now)
+			return nil
+		}
+		if err != nil && rec.Task.Kind == task.KindResolve && errors.Is(err, publish.ErrBranchMoved) {
+			// Someone pushed to the branch, updated it or deleted it while
+			// the round ran, so its fix was made on a head the branch no
+			// longer has. Nothing went up, and a retry would be refused the
+			// same way. So the pull request is read again: a round is
+			// planned on the head it has now, or, with its branch deleted,
+			// GitHub has closed it and so is the record. It isn't counted as
+			// a failure, since nothing failed; the ticket's spend cap still
+			// bounds the runs.
+			rec.Failures = 0
+			rec.Move(store.Published, "the branch changed while the fix round ran, so nothing was pushed, and the pull request is read again: "+err.Error(), now)
+			return nil
+		}
+		if rec.Task.Kind == task.KindResolve {
+			applyPublishedReviewStats(rec, p, rec.Task.ID, now)
+		}
+		if err != nil {
+			return o.stepFailedWith(rec, "publishing", publishFailures, err, p.HandedOff)
+		}
+		rec.Failures = 0
+		if rec.NoPR {
+			short := p.Commit
+			if len(short) > 7 {
+				short = short[:7]
+			}
+			why := fmt.Sprintf("pushed %s to %s (no pull request)", short, p.Branch)
+			if p.Unreviewed != "" {
+				why += "; no CodeRabbit review covers it: " + p.Unreviewed
+			}
+			rec.Move(store.Merged, why, now)
+			return nil
+		}
+		if p.HandedOff {
+			why := "handed to the owner on the pull request"
+			switch {
+			case p.Unreviewed != "" && p.Protected != "":
+				why = "handed to the owner on the pull request, which no CodeRabbit review covers (" + p.Unreviewed + ") and with modified review-held files: " + p.Protected
+			case p.Unreviewed != "":
+				why = "handed to the owner on the pull request, which no CodeRabbit review covers: " + p.Unreviewed
+			case p.Bypassed != "" && p.Protected != "":
+				why = "handed to the owner on the pull request with bypassed CodeRabbit findings (" + p.Bypassed + ") and modified review-held files: " + p.Protected
+			case p.Bypassed != "":
+				why = "handed to the owner on the pull request with bypassed CodeRabbit findings: " + p.Bypassed
+			case p.Protected != "":
+				why = "handed to the owner on the pull request with modified review-held files: " + p.Protected
+			}
+			if rec.Task.Kind == task.KindNew {
+				detail := why
+				switch {
+				case p.Unreviewed != "" && p.Protected != "":
+					detail = "No CodeRabbit review covers this change (" + p.Unreviewed + ") and modified review-held files require manual review: " + p.Protected
+				case p.Unreviewed != "":
+					detail = "No CodeRabbit review covers this change: " + p.Unreviewed
+				case p.Bypassed != "" && p.Protected != "":
+					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review (" + p.Bypassed + ") and modified review-held files require manual review: " + p.Protected
+				case p.Bypassed != "":
+					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review: " + p.Bypassed
+				case p.Protected != "":
+					detail = "Modified review-held files require manual review: " + p.Protected
+				}
+				if rec.Ticket.Source != "github" && publish.IsPullURL(rec.PRURL) {
+					lead := "The agent opened " + rec.PRURL + ", waiting for a person."
+					if p.Draft {
+						lead = "The agent opened " + rec.PRURL + " as a draft waiting for a person."
+					}
+					o.queueNote(rec, lead, detail)
+				} else {
+					o.notePRHandoff(rec, detail)
+				}
+			} else {
+				detail := "One or more review items on the pull request need the owner's decision."
+				switch {
+				case p.Unreviewed != "" && p.Protected != "":
+					detail = "No CodeRabbit review covers the latest round (" + p.Unreviewed + ") and modified review-held files require manual review: " + p.Protected
+				case p.Unreviewed != "":
+					detail = "No CodeRabbit review covers the latest round: " + p.Unreviewed
+				case p.Bypassed != "" && p.Protected != "":
+					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review (" + p.Bypassed + ") and modified review-held files require manual review: " + p.Protected
+				case p.Bypassed != "":
+					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review: " + p.Bypassed
+				case p.Protected != "":
+					detail = "Modified review-held files require manual review: " + p.Protected
+				default:
+					if after, ok := strings.CutPrefix(rec.Reason, "the fix round needs a person: "); ok && strings.TrimSpace(after) != "" {
+						detail = after
+					}
+				}
+				o.notePRHandoff(rec, detail)
+			}
+			rec.Move(store.Waiting, why, now)
+			// An unreviewed change's pull request is new, so it is linked at
+			// once, as any is; a fix round's was linked when it opened.
+			return o.link(ctx, rec, sources)
+		}
+		why := fmt.Sprintf("pushed %s", p.Commit)
+		if p.Commit == "" {
+			// A fix round that answered its threads without a change.
+			why = "answered the review threads without a change"
+		}
+		if rec.Task.Kind == task.KindNew {
+			o.notePROpened(rec, p.Draft)
+		}
+		rec.Move(store.Published, why, now)
+		// Link at once, as a courtesy; a failure is retried later and holds
+		// nothing back.
+		return o.link(ctx, rec, sources)
+
+	case store.Dropped:
+		if rec.PR == 0 {
+			return nil
+		}
+		state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR)
+		if err != nil {
+			return nil
+		}
+		switch state {
+		case flow.PRMerged:
+			o.observePRBeforeClose(ctx, rec, state, now)
+			rec.Move(store.Merged, "the pull request merged", now)
+		case flow.PRClosed:
+			o.observePRBeforeClose(ctx, rec, state, now)
+			rec.Move(store.Closed, "the pull request closed without merging", now)
+		}
+		return nil
+
+	case store.Published, store.Waiting:
+		if rec.PR == 0 {
+			return o.revisit(ctx, rec, sources)
+		}
+		// Linking is a courtesy: GitHub links the pull request through
+		// "Closes" anyway. It never holds the review loop back.
+		linkErr := o.link(ctx, rec, sources)
+		state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR)
+		if err != nil {
+			return errors.Join(linkErr, o.readFailed(rec, err))
+		}
+		o.observePRBeforeClose(ctx, rec, state, now)
+		if o.closePR(rec, state, now) {
+			return linkErr
+		}
+		if rec.HandOff != "" {
+			return linkErr // the handoff goes out first
+		}
+		if rec.State == store.Published && !rec.RetryAfter.IsZero() {
+			if now.Before(rec.RetryAfter) {
+				return linkErr
+			}
+			rec.RetryAfter = time.Time{}
+		}
+		plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR)
+		acted := plan.Task != nil || plan.HandedOff || plan.Promoted || plan.Asked
+		if err != nil && !acted {
+			err = fmt.Errorf("plan a fix round: %w", err)
+			if !errors.Is(err, flow.ErrActing) {
+				return errors.Join(linkErr, o.readFailed(rec, err))
+			}
+			// The pull request was read; acting on its review failed.
+			rec.ReadFailingSince = time.Time{}
+			if rec.State == store.Published {
+				// Acting on the review, such as making a draft ready, that
+				// keeps failing goes to a person, as publishing does. A
+				// record waiting for a person is already there.
+				err = o.stepFailed(rec, "acting on the review", publishFailures, err)
+			}
+			return errors.Join(linkErr, err)
+		}
+		var planErr error
+		if err != nil {
+			planErr = fmt.Errorf("plan a fix round: %w", err)
+		}
+		rec.Failures, rec.ReadFailingSince = 0, time.Time{}
+		applyObservedPRTelemetry(rec, plan.ReviewTelemetry, now)
+		if rec.State == store.Published {
+			applyOwnerActivity(rec, plan.Decision.OwnerActivityAt)
+		}
+		switch {
+		case plan.Task != nil:
+			if rec.State == store.Waiting {
+				// The owner's review restarted it: earlier failures don't count.
+				rec.FixFailures = 0
+			}
+			if plan.Decision.Unlabel {
+				// The owner reviewed since the cap label went on, after a
+				// handoff such as the spend cap's: the spend starts again.
+				// Taking the label off alone doesn't.
+				rec.Tokens, rec.Reviews = 0, 0
+				if at := plan.Decision.OwnerActivityAt; at.After(rec.OwnerActivityAt) {
+					rec.OwnerActivityAt = at
+				}
+			}
+			rec.Task, rec.Attempts = *plan.Task, 0
+			kind := "fix round"
+			if plan.Task.PR != nil && plan.Task.PR.IsPureSync() {
+				kind = "base sync"
+			}
+			return errors.Join(linkErr, planErr, o.dispatch(rec, store.Fixing, fmt.Sprintf("%s %d: %s", kind, plan.Task.PR.Round, plan.Reason)))
+		case plan.HandedOff && rec.State != store.Waiting:
+			o.notePRHandoff(rec, plan.Reason)
+			rec.Move(store.Waiting, plan.Reason, now)
+		case plan.Promoted:
+			// The draft is ready for review, and its reviewers are asked.
+			o.notePRReady(rec, plan.Reason)
+			rec.Move(rec.State, plan.Reason, now)
+			return errors.Join(linkErr, planErr, o.notify(ctx, *rec, "is ready for review", strings.TrimPrefix(plan.Reason, "ready for review: ")))
+		case plan.Asked:
+			// CodeRabbit was asked to review the draft.
+			rec.Move(rec.State, plan.Reason, now)
+		}
+		return errors.Join(linkErr, planErr)
+
+	case store.Merged, store.Closed:
+		if rec.CancelPending {
+			return o.cancelSettledTask(rec, true)
+		}
+		return nil
+	}
+	return nil
+}
+
+func (o *Orchestrator) settlePendingCancel(rec *store.Record) (bool, error) {
+	taskID := cmp.Or(rec.Task.ID, rec.ID)
+	if o.Queue != nil && taskID != "" {
+		pending, err := o.Queue.Pending(taskID)
+		if err != nil {
+			return false, err
+		}
+		if pending {
+			if _, err := o.Queue.Cancel(taskID); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		finished, err := o.Queue.Finished(taskID)
+		if err != nil {
+			return false, err
+		}
+		if finished {
+			return false, nil
+		}
+	}
+	if rec.UnlabelPending != "" {
+		if !o.reconcileDropLabel(rec) {
+			return false, nil
+		}
+	}
+	rec.CancelPending = false
+	if err := o.Table.Put(*rec); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reconcileDropLabel keeps the pre-PR drop barrier set for ticket-backed
+// records while a remote label-removal outcome is unknown. A source read
+// showing the label still present cannot rule out an in-flight write committing
+// later, so CancelPending and UnlabelPending stay persisted (blocking Publish
+// and Reset) until Drop retries and confirms completion.
+func (o *Orchestrator) reconcileDropLabel(rec *store.Record) bool {
+	if !hasTicket(*rec) {
+		rec.UnlabelPending = ""
+		return true
+	}
+	return false
+}
+
+func (o *Orchestrator) cancelSettledTask(rec *store.Record, checkPending bool) error {
+	taskID := rec.Task.ID
+	if taskID == "" && rec.State == store.Closed && rec.PR == 0 {
+		taskID = rec.ID
+	}
+	if taskID == "" || o.Queue == nil {
+		rec.CancelPending = false
+		return nil
+	}
+	if checkPending {
+		pending, err := o.Queue.Pending(taskID)
+		if err != nil {
+			rec.CancelPending = true
+			return fmt.Errorf("check fix round in queue: %w", err)
+		}
+		if pending {
+			if _, err := o.Queue.Cancel(taskID); err != nil {
+				rec.CancelPending = true
+				return fmt.Errorf("cancel fix round: %w", err)
+			}
+			if rec.State == store.Closed && rec.PR == 0 {
+				rec.CancelPending = true
+				return nil
+			}
+			rec.CancelPending = false
+			return nil
+		}
+		if rec.State == store.Closed && rec.PR == 0 {
+			finished, err := o.Queue.Finished(taskID)
+			if err != nil {
+				rec.CancelPending = true
+				return fmt.Errorf("check cancelled task in queue: %w", err)
+			}
+			rec.CancelPending = finished
+			return nil
+		}
+		rec.CancelPending = false
+		return nil
+	}
+	if _, err := o.Queue.Cancel(taskID); err != nil {
+		rec.CancelPending = true
+		return fmt.Errorf("cancel fix round: %w", err)
+	}
+	rec.CancelPending = false
+	return nil
+}
+
+// readFailed notes that reading a published pull request failed, and hands
+// the pull request to a person once reads have failed for readFailureLimit
+// with none that worked between. A record already waiting for a person
+// isn't counted.
+func (o *Orchestrator) readFailed(rec *store.Record, err error) error {
+	if rec.State != store.Published {
+		return err
+	}
+	now := o.Now()
+	if rec.ReadFailingSince.IsZero() {
+		rec.ReadFailingSince = now
+		return err
+	}
+	if now.Sub(rec.ReadFailingSince) < readFailureLimit {
+		return err
+	}
+	why := fmt.Sprintf("Reading the pull request has failed since %s, on every pass: %v",
+		rec.ReadFailingSince.UTC().Format(time.RFC3339), err)
+	rec.ReadFailingSince = time.Time{}
+	rec.RetryAfter = time.Time{}
+	rec.HandOff, rec.PostAttempts = why, 0
+	o.notePRHandoff(rec, why)
+	rec.Move(store.Waiting, why, now)
+	return err
+}
+
+// stepFailed counts a step's failure, and after limit failures in a row
+// hands the record to a person.
+func (o *Orchestrator) stepFailed(rec *store.Record, step string, limit int, err error) error {
+	return o.stepFailedWith(rec, step, limit, err, false)
+}
+
+func (o *Orchestrator) stepFailedWith(rec *store.Record, step string, limit int, err error, prHandedOff bool) error {
+	rec.Failures++
+	if rec.Failures < limit {
+		return fmt.Errorf("%s: %w", step, err)
+	}
+	why := fmt.Sprintf("%s failed %d times: %v", step, rec.Failures, err)
+	rec.Failures = 0
+	rec.RetryAfter = time.Time{}
+	if rec.PR != 0 {
+		if !prHandedOff {
+			rec.HandOff, rec.PostAttempts = why, 0
+		}
+		o.notePRHandoff(rec, why)
+	} else {
+		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+		rec.Task.Resume = false
+		o.queueNote(rec, fmt.Sprintf("The agent stopped: %s failed %d times.", step, limit), err.Error())
+	}
+	rec.Move(store.Waiting, why, o.Now())
+	return fmt.Errorf("%s: %w", step, err)
+}
+
+// start turns a ready record into a task for the worker.
+func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string) error {
+	cfg, err := o.Repos(rec.Ticket.Repo)
+	if err != nil {
+		return err
+	}
+	baseRef := cfg.BaseBranch
+	var schedBranch string
+	if rec.NoPR {
+		schedBranch = ScheduleBranchFor(ScheduleID(*rec))
+		exists, err := o.branchExists(ctx, cfg.CloneURL, schedBranch)
+		if err != nil {
+			return fmt.Errorf("check branch %s: %w", schedBranch, err)
+		}
+		if exists {
+			baseRef = schedBranch
+		}
+	}
+	resumed := rec.Resume
+	rec.Task = task.Task{
+		ID: rec.ID, Kind: task.KindNew, Repo: cfg.Name, BaseRef: baseRef,
+		Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, URL: rec.Ticket.URL,
+			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
+		Plan:           rec.Plan,
+		PlanBaseSHA:    rec.PlanBaseSHA,
+		PlanTargets:    task.ClonePlanTargets(rec.PlanTargets),
+		Questions:      cleanTaskQuestions(rec.Questions),
+		Discussion:     slices.Clone(rec.Discussion),
+		Resume:         resumed,
+		Budget:         cfg.Budget,
+		NoPR:           rec.NoPR,
+		ScheduleBranch: schedBranch,
+		Issued:         o.Now(),
+	}
+	full := cfg.WithDefaults()
+	if err := full.Validate(); err != nil {
+		return fmt.Errorf("repo config %s: %w", cfg.Name, err)
+	}
+	rec.Task.RepoConfig = full
+	rec.Task.ApplyDefaults()
+	if err := rec.Task.Validate(); err != nil {
+		return fmt.Errorf("task: %w", err)
+	}
+	rec.Attempts = 0
+	again := slices.ContainsFunc(rec.History, func(e store.Event) bool { return e.To == store.Queued })
+	if err := o.dispatch(rec, store.Queued, why); err != nil {
+		return err
+	}
+	if rec.State == store.Queued {
+		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
+	}
+	// A note already waiting, such as why a run stopped before, is kept,
+	// and this one isn't posted: the earlier note matters more than a
+	// pickup notice. A continued run keeps quiet rather than posting a
+	// duplicate pickup notice.
+	if o.PickedUp && !resumed && rec.State == store.Queued && len(rec.Notes) == 0 {
+		lead := "The agent picked this up. Its pull request will be linked here once its change passes the repo's checks and review."
+		if again {
+			lead = "The agent picked this up again, from the start."
+		}
+		o.queueNote(rec, lead, "")
+	}
+	return nil
+}
+
+func cleanTaskQuestions(questions []string) []string {
+	var out []string
+	for _, q := range questions {
+		if trimmed := strings.TrimSpace(q); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// dispatch queues the record's task, unless it is already queued.
+func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) error {
+	pending, err := o.Queue.Pending(rec.Task.ID)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		cfg, err := o.Repos(rec.Ticket.Repo)
+		if err != nil {
+			return err
+		}
+		// A new run is the point the ticket's spend cap bounds.
+		if over := overSpent(rec, cfg); over != "" {
+			why := "The ticket's spend cap is reached: " + over + "."
+			if rec.PR != 0 {
+				if rec.State == store.Waiting && strings.HasPrefix(rec.Reason, "The ticket's spend cap is reached:") {
+					return nil
+				}
+				rec.HandOff, rec.PostAttempts = why, 0
+				o.notePRHandoff(rec, why)
+			} else {
+				rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+				rec.Task.Resume = false
+				o.queueNote(rec, "The agent stopped: this ticket's spend cap is reached.", over)
+			}
+			rec.RetryAfter = time.Time{}
+			rec.Move(store.Waiting, why, o.Now())
+			return nil
+		}
+		// The model is chosen as the task is queued, so a pick or a rule
+		// changed since holds from this run on, fix rounds too.
+		var m AgentModel
+		if o.AgentModel != nil {
+			if m, err = o.AgentModel(); err != nil {
+				return fmt.Errorf("read how models are chosen: %w", err)
+			}
+		}
+		full := cfg.WithDefaults()
+		if err := full.Validate(); err != nil {
+			return fmt.Errorf("repo config %s: %w", cfg.Name, err)
+		}
+		rec.Task.RepoConfig = full
+		rec.Task.Budget.Model, rec.ModelWhy = m.choose(*rec, cfg)
+		rec.Task.Issued = o.Now()
+		if err := o.Queue.Push(rec.Task); err != nil {
+			return err
+		}
+		rec.Attempts++
+	}
+	rec.RetryAfter = time.Time{}
+	rec.KeepPlan = false
+	if !rec.Task.Resume {
+		rec.UnverifiedCheckpoint = false
+	}
+	rec.Move(to, why, o.Now())
+	return nil
+}
+
+func (o *Orchestrator) closePR(rec *store.Record, state flow.PRState, now time.Time) bool {
+	if state != flow.PRMerged && state != flow.PRClosed {
+		return false
+	}
+	rec.Failures, rec.ReadFailingSince, rec.RetryAfter, rec.HandOff, rec.PostAttempts = 0, time.Time{}, time.Time{}, "", 0
+	if state == flow.PRMerged {
+		o.notePRMerged(rec)
+		rec.Move(store.Merged, "the pull request merged", now)
+		return true
+	}
+	o.notePRClosed(rec)
+	rec.Move(store.Closed, "the pull request closed without merging", now)
+	return true
+}

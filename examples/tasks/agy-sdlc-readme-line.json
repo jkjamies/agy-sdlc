@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "AGY-1",
+  "kind": "new",
+  "repo": "agy-sdlc",
+  "repo_config": {
+    "name": "agy-sdlc",
+    "clone_url": "git@github.com:jkjamies/agy-sdlc.git",
+    "base_branch": "main",
+    "setup": [],
+    "checks": [
+      { "name": "vet", "command": ["go", "vet", "./..."], "agent_may_run": true },
+      { "name": "test", "command": ["go", "test", "./..."] },
+      { "name": "okf", "command": ["go", "-C", "scripts/okf", "run", "."], "agent_may_run": true },
+      { "name": "ci", "command": ["make", "ci"], "timeout": "30m" }
+    ],
+    "instruction_files": ["AGENTS.md"],
+    "protected_paths": [".github/", ".agents/", ".claude/", ".cursor/", ".gemini/", ".vscode/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "CODEOWNERS"],
+    "blocking_severities": ["critical", "high", "major", "medium", "minor"],
+    "model": "gemini-3.8-flash-high"
+  },
+  "base_ref": "main",
+  "ticket": {
+    "source": "github",
+    "key": "jkjamies/agy-sdlc#1",
+    "url": "https://github.com/jkjamies/agy-sdlc/issues/1",
+    "title": "Add a one-line License note to README.md",
+    "body": "At the very end of README.md, add a `## License` heading followed by `Private.` on the next line. Touch only README.md."
+  },
+  "budget": {
+    "max_fix_rounds": 1,
+    "agent_timeout": "10m"
+  }
+}

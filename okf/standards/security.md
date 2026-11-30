@@ -5,8 +5,9 @@ description: The threat model and the rules that answer it, covering untrusted t
 tags: [security, threat-model, trust-boundaries]
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
-generated: { by: human:jkjamies, at: 2026-10-16T01:00:00Z }
+status: draft
+generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor, at: 2026-11-12T16:10:00Z }, { by: agent:antigravity, at: 2026-11-14T01:26:00Z }]
 ---
 
 # Security
@@ -57,7 +58,7 @@ comment, or code planted by an earlier round, could aim to
 
 The ticket shapes what triage and planning answer.
 - **Instructions:** the ticket never reaches an agent's instruction, which
-  ADK would fill from session state ([triage](/modules/triage.md)). Ollama is
+  ADK would fill from session state ([planner](/modules/planner.md)). Ollama is
   told never to truncate a prompt, so a long ticket can't push the
   instruction out ([models](/modules/models.md)).
 - **Checking:** each answer is checked against its schema before it is used.
@@ -82,57 +83,147 @@ more work ([intake](/modules/intake.md)).
 ### The owner approves what runs
 
 - **The whole plan, or none.** The request for approval quotes the whole
-  plan, and the agent gets exactly that plan. A plan too long to show, or one
-  that looks like it holds a credential, is dropped rather than cut or
-  hidden.
+  plan (and any open questions with recommended defaults), and the agent gets
+  exactly that plan—plus, when approved with `/approve`, those approved open
+  questions and recommended defaults bounded, validated, `secretscan`-scrubbed,
+  and wrapped in a fresh random `APPROVED-DEFAULTS` fence as untrusted data
+  subordinate to the ticket and repository instructions. A plan or question
+  list too long to show, exceeding `task.MaxQuestions`, or looking like it
+  holds a credential is dropped rather than cut or hidden.
 - **The ticket as it stands.** Every pass reads the ticket again while it
   waits. An edit plans again and asks again, and an approval never carries
   over to a later request.
 - **Only the owner's own word.** A new comment from the owner that says
-  `/approve` and nothing else, after the request by the ticket system's
-  clock. Not a quote or an example of it, not a comment someone else edited,
-  and on GitHub not an edited comment or one an app posted for the owner
-  ([orchestrate](/workflows/orchestrate.md)).
+  `/approve` and nothing else, after a non-zero `AskedAt` recorded by the
+  ticket system's own clock. `ask()` never falls back to the local clock for
+  `AskedAt`: when the ticket source omits a comment timestamp, `AskedLocalAt`
+  marks the request posted for local CLI or page approval while ticket-comment
+  responses (including `/approve`) are refused so local clock skew can never
+  authorize stale comments. Not a quote or an example of it, not a comment
+  someone else edited, and on GitHub not an edited comment or one an app posted
+  for the owner ([orchestrate](/workflows/orchestrate.md)).
 
 ### The agent's reach is minimal
 
 - `agy` runs headless with `--sandbox`. Its `write_file` permission covers the
   work root only. The only commands it may run are the checks the repo config
-  marks `agent_may_run`, and those must match its allowlist exactly, because
-  a denied command can end its turn with no result.
+  marks `agent_may_run` (matched literally in `settings.json`) plus, when
+  `--sandbox` is active, the worker slot's built-in `TreeCommandRules`
+  (`ls [-1|-a|-l|-F|-R]`, `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]`,
+  `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...`—also allowing
+  unquoted safe tokens and safe double-quoted `"pattern"` without `$`, `` ` ``,
+  `\`, or `!`, limited to printable ASCII (forbidding non-ASCII, control
+  characters and newlines), and forbidding leading `-` inside quoted patterns
+  unless `--` precedes the pattern so shell quote stripping cannot smuggle
+  flags—`mkdir [-p]`,
+  `mv [-f]`, and `rm -f|-rf|-fr` confined strictly to clean repo-relative paths
+  inside the checkout with no leading `-`/`/`/`~`, no `..` or case-insensitive
+  `.git` segment, no symlink-dereferencing `-L`/`-H`/`grep -R` flags, and no
+  globs, quotes outside `grep` patterns, or shell metacharacters; [run](/modules/run.md) refuses
+  checkouts with committed symlinks resolving outside the repository root before
+  starting `agy`), because a denied command can end its
+  turn with no result.
 - It has no git permission. A `git diff` rule isn't read-only: `--output`,
   `--no-index` and `--ext-diff` all reach beyond the tree.
+- `mcp(*)` is in `permissions.deny`, any `mcp(...)` allow rule is refused by
+  `doctor`, and the worker, triage, routing and planning prompts forbid MCP
+  tools (`call_mcp_tool`, `list_resources`, `read_resource`), so headless runs
+  never reach user-configured MCP servers or abort on an unconfigured `ask` MCP
+  permission.
 - Its environment is scrubbed to a short allowlist: no SSH agent, no tokens
   ([proc](/modules/proc.md)). Every program the worker starts gets the
   same allowlist, and the clone the SSH agent too, so nothing else in the
   environment of the process that starts them, the orchestrator's when it
   runs the tasks, passes down.
-- Only one agent runs on the machine at a time, because the write permission
-  covers the whole work root and two agents could write into each other's
-  checkouts ([lock](/modules/lock.md)).
+- Up to `max_concurrent` / `--concurrency` (`1..8`, default `3`) worker slots
+  run concurrently ([worker](/modules/worker.md)), each holding its numbered
+  `agent-<slot>` lock ([lock](/modules/lock.md)), isolating its checkout under
+  `<work>/slot-<slot>/<task-id>` and its JSON schema at
+  `<state>/schemas/slot-<slot>-<schema>.json`, and running `agy` with
+  session-scoped `SlotSettings` (`--settings`) that explicitly allow
+  `write_file(<work>/slot-<slot>/<task-id>)` (without trailing slashes, so
+  `agy`'s `exebox` Seatbelt sandbox mounts the active checkout read-write even
+  under `~/.agy-sdlc/work`) and `TreeCommandRules()` (plus surgical `read_file(<dir>)` and an
+  explicit `write_file(<dir>)` deny only for any clean absolute
+  worker-staged `readOnlyDirs` (including macOS `/tmp` `<->` `/private/tmp`
+  aliases)—such as a base sync's `/tmp/agy-diff-*` chunk directory or a task's
+  `/tmp/agy-logs-*` staged check log directory—validated outside `<state>`,
+  `<work>` and sibling slots, while host paths outside the checkout stay
+  default-closed in headless `agy`; any log or CI check output staged into
+  `/tmp/agy-logs-*` is bounded to `8 MiB` (`4 MiB` head + omission notice +
+  `4 MiB` tail), scans the full unclipped stream in bounded `1 MiB` overlapping
+  chunks (`4 KiB` overlap) up to a `64 MiB` scan budget (`MaxLogScanBytes`,
+  withholding oversized logs that cannot finish scanning within budget) before
+  truncation and also re-checks the clipped buffer, withholds the entire text
+  behind a rule-only placeholder when `secretscan.Found` matches (naming only
+  the matching rule), rejects non-regular files and FIFOs via `os.OpenRoot` +
+  `O_NONBLOCK` verification, and is wrapped in a fresh random untrusted fence)
+  and deny `mcp(*)`, `read_file` and
+  `write_file` on every sibling `<work>/slot-<j>` (`j != slot`),
+  `read_file(<state>/plans)` and `write_file(<state>)` (`Deny > Ask > Allow`,
+  overriding the top-level `write_file(<work>/)` and any broader `read_file` rule
+  in `settings.json`) ([agy](/modules/agy.md)). Read-only `planner.Agy` passes run
+  outside `<work>` under `<state>/plans/<tmp>/work` with `ReadOnlySettings()`
+  denying `write_file(*)`, `command(*)` and `mcp(*)` ([planner](/modules/planner.md)).
+  When `sandbox_checks` is enabled, Seatbelt also denies `<state>/plans` and
+  every sibling `<work>/slot-<j>` to setup and checks while keeping
+  `<state>/<task-id>/git` readable ([seatbelt](/modules/seatbelt.md)).
 
 ### The worker trusts nothing the agent says
 
 Headless `agy` can report `SUCCESS` after auto-denying a tool, or return a
 previous turn's report unchanged. So [run](/workflows/run.md) checks the
-envelope, then reads the tree itself: HEAD must not move, and no protected path
-may change. It checks again after the repo's checks have run, refuses
-symlinks, packages the patch before the review and requires the identical
+envelope, then reads the tree itself: HEAD must not move, and no hard-protected path
+may change (nor may a review-held path be hidden from git on disk). It checks again after the repo's checks have run, iterates local
+symlink and added-credential repair turns within `max_check_fixes` before
+anything reaches CodeRabbit (when `max_check_fixes` is exhausted, symlink
+findings end the run as `needs_human` and write `change.patch` for inspection,
+whereas credential findings end the run as `needs_human` without writing
+`change.patch`), packages the patch before the review and requires the identical
 patch after it.
 
-### Protected paths
+### Protected and review-held paths
 
-The agent may never change:
-- the repo config's `protected_paths`;
-- the repo's instruction files, because the agent is told to follow them, and
-  in a fix round it reads them from its own pull request;
-- `.coderabbit.yaml` and `.coderabbit.yml` in every repo, because the CLI
-  reads its config from the working tree.
+Path guards split into two tiers ([repoconfig](/modules/repoconfig.md)):
+- **Hard `protected_paths`** (`.github/`, `.claude/`, `.gemini/`, `.cursor/`,
+  `.vscode/` by default, or whatever the repo config's `protected_paths` sets):
+  the agent may never change them, because CI workflows and local IDE or CLI
+  agent settings and hooks execute code on runners or a developer's machine.
+  Any edit stops the worker immediately as `needs_human` and is refused by
+  `publish.Push`.
+- **Review-held paths** (`AllHeld`: the repo's `instruction_files`—`AGENTS.md`,
+  `CLAUDE.md`, `GEMINI.md` by default—plus `**/CODEOWNERS`, `.agents/`,
+  `.coderabbit.yaml`, and `.coderabbit.yml`, unless also listed in
+  `protected_paths`): the agent may edit them when a ticket or owner comment
+  calls for it, because instruction files, skill docs, ownership rules, and
+  CodeRabbit config are legitimate documentation and repository maintenance
+  targets, yet editing them can shape review or later rounds. Any git-tracked
+  change to a review-held path (`Result.ProtectedFiles`, independently
+  re-verified from the staged index by `publish.Push` into `Pushed.Held`) is
+  refused on branch-only (`no_pr`) tasks and otherwise published straight to a
+  **held draft pull request** (`Held: true`, labeled `needs-human`, assigned to
+  the owner, with the modified review-held paths named in the pull request body
+  and handoff comment—never falling back to opening or keeping a ready pull
+  request if draft pull requests are unsupported—so the resolver never promotes
+  it to ready automatically; edits to `.coderabbit.yaml` or `.coderabbit.yml`
+  also mark the run `unreviewed`, because the CodeRabbit CLI reads its
+  configuration from the working tree).
 
 Matching ignores case: on macOS, `.CodeRabbit.yaml` is `.coderabbit.yaml`
-to anything that opens it there. Changes are caught both by git and by
-fingerprints taken straight off disk after setup, since an agent can hide a
-file from git with a `.gitignore` ([repoconfig](/modules/repoconfig.md)).
+to anything that opens it there. Hard-protected changes are caught both by git
+and by fingerprints taken straight off disk after setup, and review-held disk
+fingerprints also verify that every on-disk modification to a review-held path
+appears in `gitx.Changed` so an agent cannot hide a `.coderabbit.yaml` or
+instruction-file edit from `Result.ProtectedFiles` with `.gitignore`. On a
+2-parent base sync (`pr.base_sha`), any 3-way conflict on a hard-protected path
+stops with `needs_human` before `agy` starts, and both [run](/modules/run.md)
+and [publish](/modules/publish.md) verify every hard-protected and review-held
+path against the clean 3-way merge of `head_sha` and `base_sha`: upstream
+`base_ref` updates pass through verbatim without blocking or holding the pull
+request, hard-protected agent edits or rollbacks are refused, and any agent
+edit or conflict resolution on a review-held path marks it in
+`Result.ProtectedFiles` / `Pushed.Held` and holds the pull request for the
+owner.
 
 ### Git can't be turned against the worker
 
@@ -179,7 +270,8 @@ work, so it is guarded like a credential ([page](/modules/page.md)):
   it sets no cookies, which another port of this machine would be sent;
 - an action is a POST whose `Origin` and `Sec-Fetch-Site`, where the browser
   sends them, say it came from the page;
-- every answer forbids scripts, frames and other origins, sends a referrer
+- every answer forbids frames and other origins, lets in only the page's own
+  stylesheet and script by their SHA-256 hashes, sends a referrer
   to its own origin alone, so the key never reaches another in a `Referer`,
   and is never cached;
 - its link never goes on a command line, where `ps` would show it to every
@@ -212,11 +304,11 @@ show a config that holds one already: a config is printed and shown, and a
 secret in it would be too.
 
 **agy's settings change only by the rules it needs.** `agy-rules --write`,
-and the page's **Add them**, add to `permissions.allow` the rules `doctor`
-checks for, keeping every other setting as it is and the file as it was
-beside it, and never show what else it holds, which can be a key. A rule
-there holds for every agy session of the owner's, so neither adds one
-unasked. A login that isn't the owner's is
+and the page's **Add them**, add to `permissions.allow` and
+`permissions.deny` (`mcp(*)`) the rules `doctor` checks for, keeping every
+other setting as it is and the file as it was beside it, and never show what
+else it holds, which can be a key. A rule there holds for every agy session
+of the owner's, so neither adds one unasked. A login that isn't the owner's is
 refused, and the owner's kept.
 
 What it doesn't stop:
@@ -238,20 +330,37 @@ The [credential scan](/modules/secretscan.md) runs:
 - on every changed file before a push;
 - on every text the publisher posts.
 
-A credential counts only if the change adds it, so a test fixture already in a
-file doesn't stop work. Results name the rule, never the match, so a secret it
-finds is never printed or logged.
+A credential counts only if the change adds it—comparing against the file's
+committed base blob and, when a match appears, against the committed base blobs
+of all paths touched by the diff so moving or splitting an existing test file
+does not flag pre-existing synthetic fixtures while any distinct token hash
+still fails. Results name the rule, never the match, so a secret it
+finds is never printed or logged. During [run](/workflows/run.md), a finding
+after `Checks` feeds only `path (rule)` back into the same local `agy`
+conversation within `max_check_fixes` so accidental tokens or literal test
+fixtures can be removed before CodeRabbit runs or `change.patch` is written; if
+findings remain once `max_check_fixes` is exhausted, the run halts as
+`needs_human` without writing `change.patch`.
 
 ### Identities
 
 - **The owner's GitHub login** is how the framework acts on GitHub. It
-  comes from `agy-orchestrator login` ([githubauth](/modules/githubauth.md)).
-  - It is a token that acts as the owner, with the App's badge. It is
-    limited to the owner's access, the App's permissions and the App's
-    repositories, and lasts 8 hours, with a 6-month refresh token that is
-    replaced on every use.
-  - Logging in takes only the App's client ID, which is public. No App
-    secret or key ships with the tool or sits on the machine.
+  comes from `agy-orchestrator login` or the Setup page
+  ([githubauth](/modules/githubauth.md), [app](/modules/app.md)).
+  - In `app` mode, it is a token that acts as the owner, with the App's
+    badge. It is limited to the owner's access, the App's permissions and
+    the App's repositories, and lasts 8 hours, with a 6-month refresh token
+    that is replaced on every use. Logging in takes only the App's client
+    ID, which is public; no App secret or key ships with the tool or sits
+    on the machine.
+  - In `token` mode, it is a fine-grained personal access token of the
+    owner's (`github_pat_...`), scoped to the repositories and permissions
+    chosen when the owner creates it on GitHub (except that GitHub still
+    grants read-only access to public repositories outside the selected set),
+    and verified against `/user` before it is saved. Classic tokens (`ghp_...`)
+    and other token prefixes are refused. Unlabelled ticket routing skips
+    unstarred, unconfigured synced repositories so public or organization-wide
+    repositories outside the owner's active set are not cloned into triage.
   - The login file is the owner's alone, or it is refused. It prints as
     the owner's login, never the tokens.
   - A login that isn't the configured owner's is refused before any call.
@@ -259,33 +368,41 @@ finds is never printed or logged.
     disk ([publish](/modules/publish.md)).
   - Whoever gets a person to enter their device code gets that person's
     login, so `login` says to enter only a code you started yourself.
-- **The GitHub App is the door, not an actor.** It never acts as itself.
-  It has Contents, Pull requests and Issues write and no Workflows
-  permission, so no login through it can change CI, whatever its user may
-  do in the browser.
+- **The GitHub App is the door, not an actor.** In `app` mode, it never acts
+  as itself. It has Contents, Pull requests and Issues write and no
+  Workflows permission, so no login through it can modify `.github/workflows`
+  files on GitHub (though scripts invoked by workflows, such as `package.json`
+  scripts, can still change unless covered by `protected_paths`), whatever its
+  user may do in the browser. In `token` mode, the framework requires a
+  fine-grained personal access token (`github_pat_...`) and refuses classic
+  tokens (`ghp_...`), which carry broad scopes such as `workflow`. Because
+  GitHub's API does not report a fine-grained token's repository permission
+  set, `doctor` warns that permissions are not checked in `token` mode and
+  the owner must leave Workflows off when creating the token on GitHub.
 - **The agent's work is marked as its own**, since it is in the owner's
   name ([publish](/workflows/publish.md)):
   - each pull request opens with a banner saying the agent wrote it, and
     carries the `agent-authored` label;
-  - its commits name the App's bot as author and the owner as committer,
-    or, where a push rule refuses that, the owner as author with the bot
-    as co-author;
+  - in `app` mode, its commits name the App's bot as author and the owner
+    as committer, or, where a push rule refuses that, the owner as author
+    with the bot as co-author; in `token` mode, where no App bot account
+    exists, the owner is both author and committer;
   - every comment it posts on a pull request carries a hidden marker, and
     every one on a ticket says it is the agent's.
 - **The agent's own comments are known by marker and author together.**
   Only a comment by the owner's account that carries the marker is the
   agent's. Anyone can type the marker, so it proves nothing alone, and the
   owner's comments without it are the owner's review
-  ([resolve](/workflows/resolve.md)).
+  ([resolve](/workflows/resolve.md)); both an explicit `/sync` pull request
+  command and any top-level owner pull-request conversation comment that lifts
+  `needs-human` or starts a fix round require an unedited owner `User` comment
+  (`updatedAt == createdAt`, tracked by `OwnerCommentID` and `CommentMarker`),
+  since anyone with write access on GitHub can edit an existing comment.
 - **The user that runs agent code:** `run` and `agy-worker serve` refuse to
   start as a user that can read the owner's GitHub login. `--shared-user`
   overrides that on a single-user machine, with a warning each time one
-  starts.
-- **A worker of its own user can't change what it trusts.** Without
-  `--shared-user`, `run` and `serve` refuse repo configs their user could
-  change: by writing one, by making one it owns writable again, or by
-  replacing one through a folder above it. Code a check runs as that user
-  could otherwise rewrite them for every later task
+  starts. Each queued task carries its own resolved `repo_config`, which the
+  orchestrator builds from the GitHub App installation and `orchestrator.json`
   ([CLI](/modules/cli.md)).
 - **The orchestrator holds the login, and runs agent code only when told
   to.** Without `serve --shared-user` it never does: the tasks wait in the
@@ -300,11 +417,11 @@ finds is never printed or logged.
   scanned.
 - **The work root holds nothing the orchestrator trusts.** agy may write
   it, so when the orchestrator runs the tasks it refuses a work root that
-  is, holds or sits inside its state, the queue, the worker's outputs or
-  the repo configs, and one that holds its own config, the App config or
+  is, holds or sits inside its state, the queue or the worker's outputs,
+  and one that holds its own config, the App config or
   the login. Paths are compared by what they name, not how they are
   spelled, so no link, mount, firmlink or difference of case hides one
-  inside another ([run package](/modules/run.md)). The worker refuses a
+  inside another ([layout](/modules/layout.md)). The worker refuses a
   work root that overlaps its state root the same way. What keeps agy to
   the work root is its own settings ([Machine setup](/tooling/machine-setup.md)).
 - **The Jira token** is the owner's API token. It lives in a file that only
@@ -319,20 +436,30 @@ finds is never printed or logged.
 - **Pushes never overwrite.** A new branch must not exist yet, and a fix round
   lands only while the branch is still at the commit the agent worked from.
   The push's lease enforces both on GitHub's side.
-- **Pushes go only to `agy/` branches.** Before a push, the publisher checks
-  that the parent commit is on the base branch. It also re-checks protected
-  paths and refuses symlinks and submodules.
+- **Pushes go only to `agy/` branches** (or an adopted pull request's validated
+  non-base branch). Before a push, the publisher checks that the parent commit
+  is on the base branch (or at the pull request's head, with any 2-parent
+  `merge_parent` verified on `base_ref` through GitHub's compare API). It also
+  re-checks hard-protected and review-held paths (running an independent 3-way
+  merge of `parent` and `merge_parent` on a base sync, refusing hard-protected
+  changes and recording review-held changes in `Pushed.Held`), refuses submodules and added or modified
+  symlinks (allowing, on a 2-parent merge, only a symlink already unchanged at
+  `parent` or `merge_parent` or a submodule deletion already present in
+  `merge_parent`), and scans every changed file for credentials against both
+  parents on a 2-parent merge (while pre-staged merge diff chunks withhold any
+  file diff or chunk matching a credential rule behind a rule-only placeholder).
 - **The framework never merges or approves**, and never touches branch
   protection or required checks.
-- **Only the owner's and CodeRabbit's threads count by themselves.** Anyone
+- **Only the owner's and CodeRabbit's threads (and unedited top-level owner
+  pull request comments) count by themselves.** Anyone
   else's starts nothing until the owner backs it: a 👍 or ❤️ on it, or a
   reply in it. For a teammate in the repo config, a reply from CodeRabbit
   backs it too. A bot can't reopen a thread the agent answered, so
   CodeRabbit's acknowledgement of a fix can't buy another round. Rounds are
   capped, and repeated failures go to a person
   ([resolve](/workflows/resolve.md)).
-- **The agent says what it did, quoted.** It answers every thread by its
-  verdict: the fix and its commit, its reason for a thread it judged
+- **The agent says what it did, quoted.** It answers every thread and top-level
+  owner comment by its verdict: the fix and its commit, its reason for an item it judged
   mistaken, or its question for the owner. Its words go out as code, so
   mentions and links in them do nothing, and anything that looks like a
   credential is withheld. It resolves a thread only when a bot started it
@@ -380,8 +507,8 @@ finds is never printed or logged.
 - **What `agent-runner` keeps between tasks.** Code a check runs can change
   anything `agent-runner` can write, such as its tools, its settings and the
   worker's own outputs, and so shape later tasks. Everything it hands the
-  orchestrator is re-verified; installing the worker, its repo configs and
-  agy's permissions where it can't write them narrows the rest.
+  orchestrator is re-verified; installing the worker and agy's permissions
+  where it can't write them narrows the rest.
 - **What `agent-runner` can read.** Its own sign-ins, to agy and CodeRabbit,
   and any MCP keys, are within reach of the code its checks run. So is
   anything of the owner's that other users can read: macOS opens homes to

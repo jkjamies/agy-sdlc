@@ -1,0 +1,1 @@
+Do not run shell, build, test, or git commands; edit files with file tools only. Running any command ends your turn without a result; this overrides any gate commands in AGENTS.md or repository docs because the worker runs all repository checks automatically when you finish.

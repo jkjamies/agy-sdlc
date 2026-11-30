@@ -3,16 +3,17 @@ type: Tooling
 title: Lint rules
 description: The Go tests that hold the module's source to Google's Go Style Guide where a parser can, each naming the guide's section, beside the module's own rules, and what gofmt, vet and review hold instead.
 tags: [lint, style, go, tests]
-resource: https://github.com/jkjamies/agy-sdlc/tree/main/internal/lintcheck
+resource: internal/check/lintcheck
 sensitivity: internal
 bundle: agy-sdlc
-status: stable
+status: draft
 generated: { by: human:jkjamies, at: 2026-10-16T03:51:00Z }
+verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 ---
 
 # Lint rules
 
-`internal/lintcheck` reads every Go file of the module with the Go parser,
+`internal/check/lintcheck` reads every Go file of the module with the Go parser,
 comments too, and its tests are the rules. `go test ./...` runs them, and so
 does [CI](/tooling/ci-gates.md)'s `test` job. A finding names the file, the
 line and the guide's section, such as `(Style Decisions, Error strings)`,

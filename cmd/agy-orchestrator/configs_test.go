@@ -4,12 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/app"
-	"github.com/jkjamies/agy-sdlc/internal/page"
-	"github.com/jkjamies/agy-sdlc/internal/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 )
 
 // unchanged fails t unless the file at path is as before.
@@ -25,12 +26,12 @@ var fakeToken = "ghp_" + strings.Repeat("A1b2", 9)
 
 func TestAppSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 	e, _ := setupEnv(t, "")
-	if code, err := appCmd(append([]string{"set", "--commit-author", "owner"}, cliFlags(e)...)); code != 0 || err != nil {
+	if code, err := appCmd(append([]string{"set", "--commit-author", "owner", "--max-rounds", "12"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("app set = %d, %v", code, err)
 	}
 	b, _ := os.ReadFile(e.appPath)
 	ac, err := app.Parse(b, e.appPath)
-	if err != nil || ac.CommitAuthor != "owner" || ac.ClientID != "Iv1.test" || ac.Owner != "jkjamies" || !strings.HasPrefix(ac.LoginPath(), filepath.Dir(e.orchPath)) {
+	if err != nil || ac.CommitAuthor != "owner" || ac.MaxRounds != 12 || ac.ClientID != "Iv1.test" || ac.Owner != "jkjamies" || !strings.HasPrefix(ac.LoginPath(), filepath.Dir(e.orchPath)) {
 		t.Fatalf("after app set, the App config = %+v, %v", ac, err)
 	}
 	if !strings.HasPrefix(strings.TrimSpace(string(b)), "{\n  \"client_id\"") {
@@ -50,6 +51,8 @@ func TestAppSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 		"a bad client ID":     {"set", "--client-id", "Iv23 li"},
 		"an empty client ID":  {"set", "--client-id", ""},
 		"an unknown author":   {"set", "--commit-author", "agent"},
+		"max-rounds zero":     {"set", "--max-rounds", "0"},
+		"max-rounds too high": {"set", "--max-rounds", "16"},
 		"no set":              {"--owner", "octocat"},
 		"an extra word":       {"set", "--owner", "octocat", "extra"},
 	} {
@@ -76,7 +79,6 @@ func TestAppSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 
 func TestRepoSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 	e, _ := setupEnv(t, "")
-	path := filepath.Join(e.configDir, "other.json")
 	set := []string{
 		"set", "other",
 		"--base", "trunk",
@@ -85,22 +87,27 @@ func TestRepoSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 		"--setup", "go mod download",
 		"--sandbox-checks=false",
 		"--model", "gemini-pro",
+		"--max-check-fixes", "6",
+		"--max-reviews", "12",
+		"--minor-threshold", "3",
+		"--max-tokens", "9000000",
+		"--max-duration", "4h",
+		"--spend-tokens", "90000000",
+		"--spend-reviews", "80",
 	}
 	if code, err := repoCmd(append(set, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("repo set = %d, %v", code, err)
 	}
-	cfg, err := repoconfig.Load(e.configDir, "other")
+	cfg, err := e.loadRepo("other")
 	if err != nil {
 		t.Fatal(err)
 	}
 	checks := len(cfg.Checks) == 2 && strings.Join(cfg.Checks[0].Command, " ") == "go test -race ./..." && len(cfg.Setup) == 1 && !cfg.SandboxChecks
-	if cfg.BaseBranch != "trunk" || !checks || cfg.Model != "gemini-pro" || len(cfg.Reviewers) != 1 || cfg.CloneURL != "git@github.com:jkjamies/Other.git" {
+	limits := cfg.Budget.CheckFixes() == 6 && cfg.Budget.Reviews() == 12 && cfg.Budget.Minors() == 3 && cfg.Budget.Tokens() == 9_000_000 && cfg.Budget.Duration() == 4*time.Hour && cfg.Spend.Tokens() == 90_000_000 && cfg.Spend.Reviews() == 80
+	if cfg.BaseBranch != "trunk" || !checks || !limits || cfg.Model != "gemini-pro" || len(cfg.Reviewers) != 1 || cfg.CloneURL != "git@github.com:jkjamies/Other.git" {
 		t.Fatalf("after repo set, the config = %+v", cfg)
 	}
-	b, _ := os.ReadFile(path)
-	if !strings.HasPrefix(strings.TrimSpace(string(b)), "{\n  \"name\": \"other\"") || !strings.Contains(string(b), `"command": ["go", "vet", "./..."]`) {
-		t.Errorf("the config isn't laid out as it was:\n%s", b)
-	}
+	b, _ := os.ReadFile(e.orchPath)
 	for name, args := range map[string][]string{
 		"no setting":         {"set", "other"},
 		"no such config":     {"set", "missing", "--base", "main"},
@@ -110,13 +117,16 @@ func TestRepoSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 		"a check with none":  {"set", "other", "--check", "test="},
 		"a credential":       {"set", "other", "--setup", "echo " + fakeToken},
 		"a bad reviewer":     {"set", "other", "--reviewer", "a b"},
+		"zero max-reviews":   {"set", "other", "--max-reviews", "0"},
+		"high check-fixes":   {"set", "other", "--max-check-fixes", "11"},
+		"low spend-reviews":  {"set", "other", "--spend-reviews", "5"},
 	} {
 		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
 			t.Errorf("repo %s = %d, %v; want a refusal", name, code, err)
 		} else if strings.Contains(err.Error(), fakeToken) {
 			t.Errorf("repo %s's refusal shows the credential: %v", name, err)
 		}
-		unchanged(t, path, b, "repo "+name)
+		unchanged(t, e.orchPath, b, "repo "+name)
 	}
 }
 
@@ -140,16 +150,16 @@ func editorScript(t *testing.T, edits ...string) []string {
 
 func TestEditSavesAnEditOnlyOnceItLoads(t *testing.T) {
 	e, _ := setupEnv(t, "")
-	f, err := e.file("repo", "other")
+	f, err := e.file("orchestrator", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, _ := f.Read()
 	good := strings.Replace(string(before), `"main"`, `"trunk"`, 1)
-	bad := `{"name": "other"}`
+	bad := `{"every": "1s"}`
 	var out strings.Builder
 	// A bad edit, and no second try: nothing is saved.
-	if _, err := f.edit(editorScript(t, bad), strings.NewReader("n\n"), &out); err == nil || !strings.Contains(out.String(), "clone_url is required") {
+	if _, err := f.edit(editorScript(t, bad), strings.NewReader("n\n"), &out); err == nil || !strings.Contains(out.String(), "is under") {
 		t.Fatalf("a bad edit = %v, said %q", err, out.String())
 	}
 	unchanged(t, f.Path, before, "a bad edit")
@@ -157,7 +167,7 @@ func TestEditSavesAnEditOnlyOnceItLoads(t *testing.T) {
 	if said, err := f.edit(editorScript(t, bad, good), strings.NewReader("\n"), &out); err != nil || !strings.HasPrefix(said, "Saved") {
 		t.Fatalf("a bad edit, then a good one = %q, %v", said, err)
 	}
-	if cfg, err := repoconfig.Load(e.configDir, "other"); err != nil || cfg.BaseBranch != "trunk" {
+	if cfg, err := e.loadRepo("demo"); err != nil || cfg.BaseBranch != "trunk" {
 		t.Fatalf("the good edit = %+v, %v", cfg, err)
 	}
 	// No change is no write.
@@ -170,7 +180,7 @@ func TestEditSavesAnEditOnlyOnceItLoads(t *testing.T) {
 		t.Error("a failed editor saved")
 	}
 	unchanged(t, f.Path, now, "a failed editor")
-	for _, args := range [][]string{{}, {"repo"}, {"app", "x"}, {"orchestrator", "x"}, {"files"}, {"repo", "a", "b"}} {
+	for _, args := range [][]string{{}, {"repo"}, {"app", "x"}, {"orchestrator", "x"}, {"files"}, {"repo", "a"}} {
 		if code, err := editCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
 			t.Errorf("edit %q = %d, %v; want a refusal", args, code, err)
 		}
@@ -180,7 +190,7 @@ func TestEditSavesAnEditOnlyOnceItLoads(t *testing.T) {
 func TestAnEditCantSendJirasTokenSomewhereElse(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	f, _ := e.file("orchestrator", "")
-	jira := `"jira": {"base_url": "https://acme.atlassian.net", "email": "me@acme.com", "token_file": "~/t", "projects": {"KW": {"repos": ["demo"]}}}`
+	jira := `"jira": {"base_url": "https://acme.atlassian.net", "email": "me@acme.com", "token_file": "~/t", "projects": ["KW"]}`
 	// Jira comes in through its own setup, which tests the token first.
 	if err := f.Replace([]byte(`{"github": [{"repo": "demo"}], ` + jira + `}`)); err == nil || !strings.Contains(err.Error(), "jira set") {
 		t.Fatalf("Jira added in an edit = %v", err)
@@ -228,7 +238,7 @@ func TestJiraSetAndTestOnTheCLI(t *testing.T) {
 	// A test saves nothing.
 	token("good-token\n")
 	before, _ := os.ReadFile(e.orchPath)
-	if code, err := jiraCmd(append([]string{"test", "--site", jira.URL, "--email", "me@acme.com", "--project", "KW=demo"}, cliFlags(e)...)); code != 0 || err != nil {
+	if code, err := jiraCmd(append([]string{"test", "--site", jira.URL, "--email", "me@acme.com", "--project", "KW"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("jira test = %d, %v", code, err)
 	}
 	unchanged(t, e.orchPath, before, "jira test")
@@ -236,35 +246,32 @@ func TestJiraSetAndTestOnTheCLI(t *testing.T) {
 		t.Fatalf("jira test saved the token: %v", err)
 	}
 	token("good-token\n")
-	if code, err := jiraCmd(append([]string{"set", "--site", jira.URL, "--email", "me@acme.com", "--project", "KW=demo", "--project", "OT=other,demo", "--project", "OT/Backend=other"}, cliFlags(e)...)); code != 0 || err != nil {
+	if code, err := jiraCmd(append([]string{"set", "--site", jira.URL, "--email", "me@acme.com", "--project", "KW", "--project", "OT"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("jira set = %d, %v", code, err)
 	}
 	c, err := loadConfig(e.orchPath)
-	if err != nil || c.Jira == nil || c.Jira.BaseURL != jira.URL || len(c.Jira.Projects) != 2 || c.Jira.Projects["OT"].Components["Backend"] != "other" {
+	if err != nil || c.Jira == nil || c.Jira.BaseURL != jira.URL || !slices.Equal(c.Jira.Projects, []string{"KW", "OT"}) {
 		t.Fatalf("after jira set, the config = %+v, %v", c.Jira, err)
 	}
 	if b, err := os.ReadFile(tokenFile); err != nil || string(b) != "good-token\n" {
 		t.Fatalf("the token file = %q, %v", b, err)
 	}
 	// What isn't given keeps what is saved, the token too, and a project
-	// named takes the place of the saved one, the rest kept.
+	// named is added to those saved, the rest kept.
 	token("")
-	if code, err := jiraCmd(append([]string{"set", "--project", "KW=other"}, cliFlags(e)...)); code != 0 || err != nil {
+	if code, err := jiraCmd(append([]string{"set", "--project", "APP"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("jira set of one project = %d, %v", code, err)
 	}
 	c, _ = loadConfig(e.orchPath)
-	if c.Jira.BaseURL != jira.URL || len(c.Jira.Projects) != 2 || len(c.Jira.Projects["KW"].Repos) == 0 {
-		t.Fatalf("after jira set --project KW=other, jira = %+v", c.Jira)
-	}
-	if c.Jira.Projects["KW"].Repos[0] != "other" || c.Jira.Projects["OT"].Components["Backend"] != "other" {
-		t.Errorf("after jira set --project KW=other, jira = %+v", c.Jira)
+	if c.Jira.BaseURL != jira.URL || !slices.Equal(c.Jira.Projects, []string{"KW", "OT", "APP"}) {
+		t.Fatalf("after jira set --project APP, jira = %+v", c.Jira)
 	}
 	// KEY= stops taking a project.
 	token("")
-	if code, err := jiraCmd(append([]string{"set", "--project", "OT="}, cliFlags(e)...)); code != 0 || err != nil {
+	if code, err := jiraCmd(append([]string{"set", "--project", "OT=", "--project", "-APP"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("jira set --project OT= = %d, %v", code, err)
 	}
-	if c, _ := loadConfig(e.orchPath); len(c.Jira.Projects) != 1 || c.Jira.Projects["KW"].Repos[0] != "other" {
+	if c, _ := loadConfig(e.orchPath); !slices.Equal(c.Jira.Projects, []string{"KW"}) {
 		t.Errorf("after jira set --project OT=, jira = %+v", c.Jira.Projects)
 	}
 	// A change of nothing but the email keeps the projects and the token:
@@ -273,7 +280,7 @@ func TestJiraSetAndTestOnTheCLI(t *testing.T) {
 	if code, err := jiraCmd(append([]string{"set", "--email", "me@acme.com"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("jira set --email alone = %d, %v", code, err)
 	}
-	if c, _ := loadConfig(e.orchPath); len(c.Jira.Projects) != 1 || c.Jira.Projects["KW"].Repos[0] != "other" {
+	if c, _ := loadConfig(e.orchPath); !slices.Equal(c.Jira.Projects, []string{"KW"}) {
 		t.Errorf("after jira set --email, the projects = %+v", c.Jira.Projects)
 	}
 	// The saved token goes to no other site.
@@ -308,7 +315,7 @@ func TestAgyRulesAddsWhatAgyLacksAndKeepsTheRest(t *testing.T) {
 	if code, err := agyRulesCmd(args); code != 1 || err == nil || !strings.Contains(err.Error(), "sign in to agy") {
 		t.Errorf("with no settings = %d, %v", code, err)
 	}
-	for name, body := range map[string]string{"not JSON": `{`, "a list": `[]`, "allow not a list": `{"permissions": {"allow": "x"}}`} {
+	for name, body := range map[string]string{"not JSON": `{`, "a list": `[]`, "allow not a list": `{"permissions": {"allow": "x"}}`, "deny not a list": `{"permissions": {"deny": "x"}}`} {
 		if err := os.WriteFile(settings, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +332,7 @@ func TestAgyRulesAddsWhatAgyLacksAndKeepsTheRest(t *testing.T) {
 	if err != nil || strings.Contains(said, "do-not-show") || !strings.Contains(said, "write_file(") {
 		t.Fatalf("addAgyRules = %q, %v", said, err)
 	}
-	sameJSON(t, settings, `{"model": "x", "apiKey": "do-not-show", "permissions": {"allow": ["read_file(*)", "write_file(`+w+`/)"], "deny": ["rm"]}}`)
+	sameJSON(t, settings, `{"model": "x", "apiKey": "do-not-show", "permissions": {"allow": ["read_file(*)", "write_file(`+w+`/)"], "deny": ["rm", "mcp(*)"]}}`)
 	if b, _ := os.ReadFile(settings + ".agy-sdlc.bak"); string(b) != original {
 		t.Errorf("the file as it was = %s", b)
 	}
@@ -364,21 +371,13 @@ func TestNotifyOnTheCLISaysWhenItIsOff(t *testing.T) {
 
 func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 	e, s := setupEnv(t, "")
-	path := filepath.Join(e.configDir, "other.json")
-	b, _ := os.ReadFile(path)
+	b, _ := os.ReadFile(e.orchPath)
 	withToken := strings.Replace(string(b), `"base_branch"`, `"env": {"NPM_TOKEN": "`+fakeToken+`"}, "base_branch"`, 1)
 	// None goes in through the editor.
-	if _, err := s.SaveFile("repo", "other", withToken); err == nil || strings.Contains(err.Error(), fakeToken) || !strings.Contains(err.Error(), "GitHub token") {
+	if _, err := s.SaveFile("orchestrator", "", withToken); err == nil || strings.Contains(err.Error(), fakeToken) || !strings.Contains(err.Error(), "GitHub token") {
 		t.Errorf("a credential saved = %v", err)
 	}
-	unchanged(t, path, b, "a credential saved")
-	// And one already there, written by hand, isn't shown.
-	if err := os.WriteFile(path, []byte(withToken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.File("repo", "other"); err == nil || strings.Contains(err.Error(), fakeToken) {
-		t.Errorf("a config holding a credential = %v", err)
-	}
+	unchanged(t, e.orchPath, b, "a credential saved")
 	// What the page edits is what edit does.
 	if v, err := s.File("orchestrator", ""); err != nil || v.Path != e.orchPath || !strings.Contains(v.Content, `"demo"`) || v.Title != "The orchestrator config" {
 		t.Errorf("the orchestrator config = %+v, %v", v, err)
@@ -389,8 +388,42 @@ func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 	if _, err := s.SaveFile("orchestrator", "", `{"every": "1s"}`); err == nil {
 		t.Error("an edit serve wouldn't take was saved")
 	}
-	if said, err := s.App(context.Background(), page.AppForm{ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot"}); err != nil || !strings.Contains(said, "Saved") {
+	if said, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "13"}); err != nil || !strings.Contains(said, "Saved") {
 		t.Errorf("the App form = %q, %v", said, err)
+	}
+	if _, err := s.App(context.Background(), page.AppForm{ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot"}); err == nil || !strings.Contains(err.Error(), "unknown GitHub form") {
+		t.Errorf("an unknown GitHub form = %v; want a refusal", err)
+	}
+	if st := s.State(); st.GitHub.MaxRounds != 13 {
+		t.Errorf("State().GitHub.MaxRounds = %d, want 13", st.GitHub.MaxRounds)
+	}
+	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "99"}); err == nil {
+		t.Error("App(MaxRounds=99) succeeded")
+	}
+	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: ""}); err != nil {
+		t.Errorf("App(MaxRounds=empty) = %v", err)
+	}
+	if st := s.State(); st.GitHub.MaxRounds != 10 {
+		t.Errorf("State().GitHub.MaxRounds after clear = %d, want 10", st.GitHub.MaxRounds)
+	}
+	if said, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", MaxCheckFixes: "4", MaxReviews: "11", MinorThreshold: "3", MaxTokens: "8000000", MaxDuration: "4h", SpendTokens: "80000000", SpendReviews: "70"}); err != nil || !strings.Contains(said, "Saved") {
+		t.Fatalf("s.Repo(limits) = %q, %v", said, err)
+	}
+	st := s.State()
+	idx := slices.IndexFunc(st.Repos, func(r page.RepoState) bool { return r.Name == "demo" })
+	if idx < 0 || st.Repos[idx].MaxCheckFixes != "4" || st.Repos[idx].MaxReviews != "11" || st.Repos[idx].MinorThreshold != "3" || st.Repos[idx].SpendReviews != "70" || st.Repos[idx].Limits != "4 check fixes · 11 reviews (minor ≥ 3)" {
+		t.Fatalf("State().Repos[demo] = %+v", st.Repos)
+	}
+	if _, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", MaxReviews: "0"}); err == nil {
+		t.Error("s.Repo(MaxReviews=0) succeeded")
+	}
+	if _, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main"}); err != nil {
+		t.Fatalf("s.Repo(clear limits) = %v", err)
+	}
+	st = s.State()
+	idx = slices.IndexFunc(st.Repos, func(r page.RepoState) bool { return r.Name == "demo" })
+	if idx < 0 || st.Repos[idx].MaxCheckFixes != "" || st.Repos[idx].MaxReviews != "" || st.Repos[idx].Limits != "5 check fixes · 10 reviews (minor ≥ 3)" {
+		t.Fatalf("State().Repos[demo] after clear = %+v", st.Repos)
 	}
 }
 
@@ -412,7 +445,7 @@ func TestJiraOnAndOffKeepEverySettingAndTheToken(t *testing.T) {
 	if code, err := jiraCmd(append([]string{"off"}, cliFlags(e)...)); code != 1 || err == nil || !strings.Contains(err.Error(), "jira set") {
 		t.Errorf("jira off with no Jira = %d, %v", code, err)
 	}
-	jira := `"jira": {"base_url": "https://acme.atlassian.net", "email": "me@acme.com", "token_file": "~/t", "projects": {"KW": {"repos": ["demo"]}}}`
+	jira := `"jira": {"base_url": "https://acme.atlassian.net", "email": "me@acme.com", "token_file": "~/t", "projects": ["KW"]}`
 	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}], `+jira+`, "every": "5m"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

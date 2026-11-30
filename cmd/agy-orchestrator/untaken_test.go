@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/notify"
-	"github.com/jkjamies/agy-sdlc/internal/queue"
-	"github.com/jkjamies/agy-sdlc/internal/task"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 func TestTasksNothingTakesAreToldOfOnceAStretch(t *testing.T) {
@@ -206,7 +206,7 @@ func TestThePageSaysSoWithoutNotifications(t *testing.T) {
 func TestServeWithoutSharedUserSaysOnItsPageThatNothingTakesItsTasks(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	// No notification: one would reach this Mac's own Notification Center.
-	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}], "every": "5m", "approval": {"required": false}, "notify": false}`), 0o600); err != nil {
+	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo"}], "every": "5m", "approval": {"skip": ["docs:low"]}, "notify": false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	shortLooks(t)
