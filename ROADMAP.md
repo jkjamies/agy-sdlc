@@ -81,6 +81,15 @@ updates this file.
 
 ## In review
 
+- **Layer 1 deterministic native context hydrator:** orchestrator-side hydration
+  of pre-pickup Jira/GitHub comments, linked issues/PRs, Jira remote links,
+  and bounded read-only attachments (`.har` JSON scrubbing, streaming
+  `secretscan` up to `64 MiB`, magic-byte checks, overflow `.md` spilling,
+  `<own>/context/<lower(record-id)>/` caching cleaned by `Prune`/`ClearReset`,
+  `--worker-socket` `POST /v1/attachment/<claim>/<name>` streaming, and
+  SHA-256-verified `/tmp/agy-ctx-*` `0700`/`0400` read-only staging across
+  planning and worker passes, configured via `hydrator status|set` and the
+  Setup page's **Context hydrator** card).
 - **Repo-relative tree commands, review-held paths as held Draft PRs, and top-level owner PR comments,**
   auto-allowing standalone repo-relative `mkdir [-p]`, `mv [-f]`, and
   `rm -f|-rf|-fr` in checkout-scoped worker `SlotSettings`, splitting review-held paths
@@ -91,6 +100,11 @@ updates this file.
   rounds.
 
 ## Next
+
+- **Layer 2 opt-in read-only MCP context hydrator:** Setup UI + CLI
+  auto-detection of enabled standalone and plugin-bundled MCP servers paired
+  with exact `server/tool` read-only `--settings` scoping (`mcp(<server>/<tool>)`)
+  to resolve external URLs left in `UnresolvedLinks`.
 
 In the owner's order, set on 2026-10-16 after a round of ideas. Each item
 earns its place by how often its trouble comes and what it costs when it

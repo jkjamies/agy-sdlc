@@ -88,11 +88,12 @@ or `internal/orchestrator/store`), so that the `agy-worker` commands and the
   and withhold whole any part that looks like it holds a credential, whereas
   `Dirs.Result` and `Dirs.LatestAttemptResult` return raw decoded `task.Result`
   values for accounting callers to bound and scrub. `Dirs.ClearReset(target)` clears a
-  `PruneTarget`'s plan logs, `attempts/` pass archives, and saved checkpoints under `Outputs.State`
+  `PruneTarget`'s plan logs, `attempts/` pass archives, cached Layer 1 context
+  under `<own>/context/<lower(record-id)>/` (`pruneContext`), and saved checkpoints under `Outputs.State`
   via `os.OpenRoot` when the owner explicitly resets the record, removing plan
   logs and non-active task directories first and returning before deleting the
   active task's saved checkpoint if cleanup fails. `Dirs.Prune(target)` clears what a
-  finished `PruneTarget`'s tasks left (including `attempts/`), for the orchestrator's pruning
+  finished `PruneTarget`'s tasks left (including `attempts/` and cached `context/`), for the orchestrator's pruning
   ([orchestrate](/workflows/orchestrate.md)): each task's state and outputs, the
   publisher's records and planned rounds, the pull request's resolver record,
   and `<state>/plans/<record-id>.progress.json` plus

@@ -12,7 +12,10 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/signal"
@@ -26,6 +29,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -68,6 +72,9 @@ type Worker struct {
 	// ReadOnlyDirs lists optional worker-staged read-only directories outside
 	// the checkout granted read_file(<dir>/) access while host-wide reads stay closed.
 	ReadOnlyDirs []string
+	// AttachmentFetcher copies a cached attachment from local orchestrator
+	// context storage when serving a local queue in --shared-user mode.
+	AttachmentFetcher func(recordID, name, dstPath string, maxBytes int64) error
 
 	// Idle is how long Serve waits when the queue is empty; 30 seconds
 	// when zero.
@@ -130,6 +137,10 @@ func (w Worker) Lock() (release func(), err error) {
 // isolated agent slot so up to MaxConcurrency agents run at once without
 // sharing a checkout root or report schema.
 func (w Worker) Execute(ctx context.Context, t task.Task, cfg repoconfig.Config) (task.Result, error) {
+	return w.executeTask(ctx, nil, "", t, cfg)
+}
+
+func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.Task, cfg repoconfig.Config) (task.Result, error) {
 	slots := max(w.Concurrency, MaxConcurrency)
 	slot, release, err := lock.AcquireSlot(w.locks(), "agent", slots)
 	if err != nil {
@@ -163,6 +174,14 @@ func (w Worker) Execute(ctx context.Context, t task.Task, cfg repoconfig.Config)
 	}
 	defer os.RemoveAll(logDir)
 	readOnlyDirs = append(readOnlyDirs, logDir)
+	ctxDir, cleanCtx, err := w.stageContextDir(q, claim, &t)
+	if err != nil {
+		return task.Result{}, err
+	}
+	defer cleanCtx()
+	if ctxDir != "" {
+		readOnlyDirs = append(readOnlyDirs, ctxDir)
+	}
 	agent, err := w.agentWithDirs(t, cfg, slot, slots, readOnlyDirs)
 	if err != nil {
 		return task.Result{}, err
@@ -177,6 +196,7 @@ func (w Worker) Execute(ctx context.Context, t task.Task, cfg repoconfig.Config)
 	deps.ReadOnlyDirs = readOnlyDirs
 	deps.DiffDir = diffDir
 	deps.LogDir = logDir
+	deps.ContextDir = ctxDir
 	// Through a copy of the repo kept between runs, so a run fetches what
 	// changed rather than cloning it all again.
 	deps.Clone = gitx.Copies{Dir: filepath.Join(w.Layout.State, "copies"), Locks: w.locks()}.Clone
@@ -305,6 +325,12 @@ type Queue interface {
 	// Finish reports on a claim. out is the task's output directory, for a
 	// queue that carries the files publishing reads to the orchestrator.
 	Finish(claim string, done queue.Done, out string) error
+}
+
+// AttachmentQueue is implemented by remote queues capable of streaming
+// ticket-context attachments from the orchestrator.
+type AttachmentQueue interface {
+	FetchAttachment(claim, name, dstPath string, maxBytes int64) error
 }
 
 // Local is the queue directory. The orchestrator, being the same user,
@@ -643,7 +669,7 @@ func (w Worker) workCancellable(ctx context.Context, q Queue, claim string, t ta
 			}
 		}
 	})
-	done, out := w.work(taskCtx, t)
+	done, out := w.workClaim(taskCtx, q, claim, t)
 	stop()
 	watching.Wait()
 	if cancelled.Load() && ctx.Err() == nil {
@@ -659,11 +685,15 @@ func (w Worker) workCancellable(ctx context.Context, q Queue, claim string, t ta
 	return done, out
 }
 
-// work runs one task from the queue and says how it went, and where its
+func (w Worker) work(ctx context.Context, t task.Task) (queue.Done, string) {
+	return w.workClaim(ctx, nil, "", t)
+}
+
+// workClaim runs one task from the queue and says how it went, and where its
 // outputs are: none for a task that failed before it ran, so nothing an
 // earlier run left goes with the report. A task that can't even start is a
 // failure, reported like any other.
-func (w Worker) work(ctx context.Context, t task.Task) (queue.Done, string) {
+func (w Worker) workClaim(ctx context.Context, q Queue, claim string, t task.Task) (queue.Done, string) {
 	out := ""
 	fail := func(err error) (queue.Done, string) {
 		return queue.Done{TaskID: t.ID, Outcome: task.Failed, Reason: err.Error(), Finished: time.Now(), KeepOutputs: t.Resume && out == ""}, out
@@ -698,7 +728,9 @@ func (w Worker) work(ctx context.Context, t task.Task) (queue.Done, string) {
 		// From here, whatever is in the outputs is this run's.
 		out = dir
 	}
-	execute := w.Execute
+	execute := func(runCtx context.Context, tk task.Task, rc repoconfig.Config) (task.Result, error) {
+		return w.executeTask(runCtx, q, claim, tk, rc)
+	}
 	if w.runTask != nil {
 		execute = w.runTask
 	}
@@ -810,4 +842,80 @@ func clipBytes(s string, limit int) string {
 		cut = i
 	}
 	return s[:cut]
+}
+
+func (w Worker) stageContextDir(q Queue, claim string, t *task.Task) (string, func(), error) {
+	noop := func() {}
+	if t.Context == nil || !t.Context.HasStagedAttachments() {
+		return "", noop, nil
+	}
+	cp := t.Context.Clone()
+	t.Context = &cp
+	var fetch func(name, dst string, maxBytes int64) error
+	if aq, ok := q.(AttachmentQueue); ok && claim != "" {
+		fetch = func(name, dst string, maxBytes int64) error { return aq.FetchAttachment(claim, name, dst, maxBytes) }
+	} else if w.AttachmentFetcher != nil {
+		fetch = func(name, dst string, maxBytes int64) error {
+			return w.AttachmentFetcher(cp.RecordID, name, dst, maxBytes)
+		}
+	} else {
+		cp.Warnings = append(cp.Warnings, "context attachment staging unavailable without an attachment fetcher")
+		return "", noop, nil
+	}
+	ctxDir, err := run.MakeContextDir()
+	if err != nil {
+		return "", noop, fmt.Errorf("create context dir: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(ctxDir) }
+	for _, att := range cp.Attachments {
+		if att.Kind == "skipped" {
+			continue
+		}
+		if !ctxbundle.ValidAttachmentName(att.Name) || att.SHA256 == "" {
+			cleanup()
+			return "", noop, fmt.Errorf("invalid staged context attachment %q", att.Name)
+		}
+		maxBytes := att.Size
+		if maxBytes <= 0 {
+			maxBytes = ctxbundle.MaxAllowedFileBytes
+		}
+		if maxBytes > ctxbundle.MaxAllowedFileBytes {
+			cleanup()
+			return "", noop, fmt.Errorf("context attachment %q exceeds max size", att.Name)
+		}
+		dst := filepath.Join(ctxDir, att.Name)
+		if err := fetch(att.Name, dst, maxBytes); err != nil {
+			cleanup()
+			return "", noop, fmt.Errorf("fetch context attachment %s: %w", att.Name, err)
+		}
+		sum, err := fileSHA256(dst)
+		if err != nil {
+			_ = os.Remove(dst)
+			cleanup()
+			return "", noop, fmt.Errorf("hash context attachment %s: %w", att.Name, err)
+		}
+		if !strings.EqualFold(sum, att.SHA256) {
+			_ = os.Remove(dst)
+			cleanup()
+			return "", noop, fmt.Errorf("context attachment %s sha256 mismatch", att.Name)
+		}
+		if err := os.Chmod(dst, 0o400); err != nil {
+			cleanup()
+			return "", noop, fmt.Errorf("chmod context attachment %s: %w", att.Name, err)
+		}
+	}
+	return ctxDir, cleanup, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

@@ -182,4 +182,22 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	if got := homeFiles(t, pageHome); !reflect.DeepEqual(got, cli) {
 		t.Errorf("the page's setup wrote\n%v\nwhere the CLI's wrote\n%v", got, cli)
 	}
+
+	// Hydrator settings also stay identical between CLI and Setup page.
+	t.Setenv("HOME", cliHome)
+	run(hydratorCmd, "set", "--jira-attachments=off", "--github-images=off", "--max-file-mb", "25")
+	t.Setenv("HOME", pageHome)
+	must(s.Hydrator(page.HydratorForm{
+		Enabled:         true,
+		JiraComments:    true,
+		JiraLinks:       true,
+		JiraAttachments: false,
+		GitHubComments:  true,
+		GitHubLinks:     true,
+		GitHubImages:    false,
+		MaxFileMB:       "25",
+	}))
+	if !reflect.DeepEqual(homeFiles(t, pageHome), homeFiles(t, cliHome)) {
+		t.Errorf("hydrator config differed between page and CLI")
+	}
 }

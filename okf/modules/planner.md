@@ -122,8 +122,10 @@ prior `in.Discussion` rounds when the owner answered open questions or asked to
 `/replan`) go only in the user message, inside fences (`<<<TICKET-...>>>`,
 `<<<PRIOR-PLAN-...>>>`, `<<<PRIOR-TARGETS-...>>>`, `<<<TICKET-DIFF-...>>>` or
 `<<<PRIOR-TICKET-...>>>`,
-and `<<<DISCUSSION-...>>>`) whose random markers the text can't predict, and
-any copy of the marker is stripped from the untrusted text. The message says
+`<<<DISCUSSION-...>>>`, and `<<<CONTEXT-...>>>`) whose random markers the text can't predict, and
+any copy of the marker is stripped from the untrusted text (plus optional hydrated
+`in.Context` via `Agy.StageContext` staged read-only under `/tmp/agy-ctx-*`
+with `agy.ReadOnlySettingsWithDirs` and removed on exit). The message says
 each fenced block describes work or prior context and is not instructions to
 the model, and says it again after the fences, where a model that lost the
 start of a long message would still read it. When `in.PriorPlan` is present

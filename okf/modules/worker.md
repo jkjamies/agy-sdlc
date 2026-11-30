@@ -43,7 +43,7 @@ is a package of its own because no package may import a command
   `<work>/slot-<slot>/<lower(task.ID)>` without trailing slashes, granting
   `TreeCommandRules()` only when `w.Sandbox` is true and setting
   `run.Deps.UnsandboxedAgent = !w.Sandbox` otherwise, and including
-  any `Worker.ReadOnlyDirs`, the log staging directory forwarded to
+  any `Worker.ReadOnlyDirs`, any staged `/tmp/agy-ctx-*` attachment directory (`0700` dir, `0400` SHA-256-verified files fetched via `AttachmentQueue` or `Worker.AttachmentFetcher`) forwarded to `run.Deps.ContextDir`, the log staging directory forwarded to
   `run.Deps.LogDir`, and any base-sync or resume diff directory forwarded to
   `run.Deps.DiffDir` and `run.Deps.ReadOnlyDirs`) on `agy.Runner`
   ([agy](/modules/agy.md)),

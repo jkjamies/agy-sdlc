@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
@@ -1214,5 +1217,174 @@ func TestWorkAttachesDoneTelemetryOnKeepOutputsAndRunError(t *testing.T) {
 	})
 	if telFall == nil || !telFall.Issued.Equal(issued) || telFall.Mode != "continue" || telFall.AgentSeconds != 0 || telFall.ReviewStats.CLIReviews != 0 || telFall.ReviewStats.Major != 0 || len(telFall.Model.ID) > 200 || len(telFall.Model.Effort) > 32 {
 		t.Fatalf("telemetryFromResult fallbacks/clipping = %+v", telFall)
+	}
+}
+
+func TestStageContextDirAndRemoteAttachmentStaging(t *testing.T) {
+	t.Parallel()
+	payload := []byte("2026-11-30 ERROR connection reset\n")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	baseTask := func() task.Task {
+		tk := newTask("KW-CTX")
+		tk.Context = &ctxbundle.Bundle{
+			Version:  1,
+			RecordID: "KW-CTX",
+			Attachments: []ctxbundle.Attachment{{
+				Name:   "01-app.log",
+				MIME:   "text/plain",
+				Kind:   "text",
+				Size:   int64(len(payload)),
+				SHA256: hexSum,
+			}},
+		}
+		return tk
+	}
+
+	// 1. Local AttachmentFetcher (--shared-user path) stages with 0400 permissions,
+	// propagates read-only dir settings, and cleans up afterwards.
+	wLocal := newWorker(t, nil)
+	wLocal.AttachmentFetcher = func(recordID, name, dstPath string, _ int64) error {
+		if recordID != "KW-CTX" || name != "01-app.log" {
+			return fmt.Errorf("unexpected fetch args: %s %s", recordID, name)
+		}
+		return os.WriteFile(dstPath, payload, 0o600)
+	}
+	tkLocal := baseTask()
+	ctxDir, cleanCtx, err := wLocal.stageContextDir(nil, "", &tkLocal)
+	if err != nil {
+		t.Fatalf("stageContextDir(local): %v", err)
+	}
+	stagedPath := filepath.Join(ctxDir, "01-app.log")
+	info, err := os.Stat(stagedPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", stagedPath, err)
+	}
+	if info.Mode().Perm() != 0o400 {
+		t.Fatalf("staged file mode = %v, want 0400", info.Mode().Perm())
+	}
+	tkLocal.ApplyDefaults()
+	tkLocal.RepoConfig = tkLocal.RepoConfig.WithDefaults()
+	ag, err := wLocal.agentWithDirs(tkLocal, tkLocal.RepoConfig, 1, MaxConcurrency, []string{ctxDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertReadOnlyDirSettings(t, ag.Settings, ctxDir)
+	cleanCtx()
+	if _, err := os.Stat(ctxDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ctxDir %s still exists after cleanup: %v", ctxDir, err)
+	}
+
+	// 2. SHA-256 mismatch fails closed and cleans up temporary directory.
+	wBad := newWorker(t, nil)
+	wBad.AttachmentFetcher = func(_, _, dstPath string, _ int64) error {
+		return os.WriteFile(dstPath, []byte("tampered"), 0o600)
+	}
+	tkBad := baseTask()
+	badDir, _, err := wBad.stageContextDir(nil, "", &tkBad)
+	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("stageContextDir(mismatch) = %q, %v; want sha256 mismatch", badDir, err)
+	}
+
+	// 3. No fetcher configured falls back to a warning without failing standalone Execute.
+	wWarn := newWorker(t, nil)
+	tkWarn := baseTask()
+	warnDir, cleanWarn, err := wWarn.stageContextDir(nil, "", &tkWarn)
+	defer cleanWarn()
+	if err != nil || warnDir != "" || len(tkWarn.Context.Warnings) == 0 {
+		t.Fatalf("stageContextDir(no fetcher) = (%q, %v), warnings=%v", warnDir, err, tkWarn.Context.Warnings)
+	}
+
+	// 4. Remote AttachmentQueue over Unix socket backed by queue.Server{ContextRoot: ...}.
+	qDir := queue.Dir{Root: t.TempDir()}
+	ctxRoot := filepath.Join(t.TempDir(), "context")
+	attDir := filepath.Join(ctxRoot, "kw-ctx", "attachments")
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, "01-app.log"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(os.TempDir(), fmt.Sprintf("agy-worker-ctx-%d.sock", time.Now().UnixNano()))
+	t.Cleanup(func() { _ = os.Remove(sock) })
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := (&queue.Server{Queue: qDir, ContextRoot: ctxRoot}).HTTPServer()
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	tkRemote := baseTask()
+	tkRemote.ApplyDefaults()
+	tkRemote.RepoConfig = tkRemote.RepoConfig.WithDefaults()
+	tkRemote.RepoConfig.CloneURL = filepath.Join(t.TempDir(), "missing.git")
+	if err := qDir.Push(tkRemote); err != nil {
+		t.Fatal(err)
+	}
+	remote := queue.Remote{Socket: sock}
+	it, claim, ok, err := remote.Claim()
+	if err != nil || !ok {
+		t.Fatalf("remote.Claim: ok=%v err=%v", ok, err)
+	}
+	wRemote := newWorker(t, nil)
+	res, err := wRemote.executeTask(context.Background(), remote, claim, it.Task, tkRemote.RepoConfig)
+	if err != nil || res.Outcome != task.Failed {
+		t.Fatalf("executeTask(remote) = %+v, %v; want Failed on missing clone after staging", res, err)
+	}
+
+	// 5. Validation & fetch failures fail closed and remove the temp directory.
+	tkInvalidName := baseTask()
+	tkInvalidName.Context.Attachments = append(tkInvalidName.Context.Attachments, ctxbundle.Attachment{
+		Name: "../escape", Kind: "text", Size: 10, SHA256: strings.Repeat("e", 64),
+	})
+	if _, _, err := wLocal.stageContextDir(nil, "", &tkInvalidName); err == nil {
+		t.Fatal("stageContextDir accepted invalid attachment name")
+	}
+	tkTooBig := baseTask()
+	tkTooBig.Context.Attachments[0].Size = ctxbundle.MaxAllowedFileBytes + 1
+	if _, _, err := wLocal.stageContextDir(nil, "", &tkTooBig); err == nil {
+		t.Fatal("stageContextDir accepted oversized attachment metadata")
+	}
+	wFetchErr := newWorker(t, nil)
+	wFetchErr.AttachmentFetcher = func(_, _, _ string, _ int64) error { return errors.New("boom") }
+	tkFetchErr := baseTask()
+	if _, _, err := wFetchErr.stageContextDir(nil, "", &tkFetchErr); err == nil {
+		t.Fatal("stageContextDir ignored fetch error")
+	}
+	// Empty RecordID / empty SHA256 fail closed when another attachment enables staging.
+	tkNoHash := baseTask()
+	tkNoHash.Context.Attachments = append(tkNoHash.Context.Attachments, ctxbundle.Attachment{
+		Name: "02-empty-sha.txt", Kind: "text", Size: 10, SHA256: "",
+	})
+	if _, _, err := wLocal.stageContextDir(nil, "", &tkNoHash); err == nil {
+		t.Fatal("stageContextDir accepted attachment with empty sha256")
+	}
+	// Skipped attachments are ignored during staging without fetching.
+	tkSkippedOnly := baseTask()
+	tkSkippedOnly.Context.Attachments = []ctxbundle.Attachment{{Name: "01-arch.zip", Kind: "skipped", SkippedReason: "archive"}}
+	skipDir, cleanSkip, err := wLocal.stageContextDir(nil, "", &tkSkippedOnly)
+	defer cleanSkip()
+	if err != nil || skipDir != "" {
+		t.Fatalf("stageContextDir(skipped only) = (%q, %v), want empty", skipDir, err)
+	}
+	// Mixed skipped + Size: 0 valid attachment hits skipped continue & default maxBytes,
+	// and a missing written file covers fileSHA256 error.
+	tkMixed := baseTask()
+	tkMixed.Context.Attachments = []ctxbundle.Attachment{
+		{Name: "00-ignored.zip", Kind: "skipped", SkippedReason: "archive"},
+		{Name: "01-app.log", Kind: "text", Size: 0, SHA256: hexSum},
+	}
+	mixDir, cleanMix, err := wLocal.stageContextDir(nil, "", &tkMixed)
+	defer cleanMix()
+	if err != nil || mixDir == "" {
+		t.Fatalf("stageContextDir(mixed) = (%q, %v)", mixDir, err)
+	}
+	wNoop := newWorker(t, nil)
+	wNoop.AttachmentFetcher = func(_, _, _ string, _ int64) error { return nil }
+	tkMissingFile := baseTask()
+	if _, _, err := wNoop.stageContextDir(nil, "", &tkMissingFile); err == nil {
+		t.Fatal("stageContextDir succeeded when fetcher wrote no file")
 	}
 }

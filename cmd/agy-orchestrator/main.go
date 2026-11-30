@@ -11,6 +11,8 @@
 //	agy-orchestrator schedule           list, add, enable, pause, run or remove scheduled prompts
 //	agy-orchestrator edit FILE          change any config in an editor, saved once it would load
 //	agy-orchestrator agy-rules          list the rules agy needs, and with --write add them
+//	agy-orchestrator hydrator status|set
+//	                                    view or configure Layer 1 ticket context hydration
 //	agy-orchestrator notify             send a test notification
 //	agy-orchestrator doctor             check this machine is ready, and say how to fix what isn't
 //	agy-orchestrator start              serve under launchd, with the page, and open it; on a Mac
@@ -60,6 +62,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
@@ -68,6 +71,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/buildinfo"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -79,7 +83,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
-const usageText = "usage: agy-orchestrator init [--client-id ID --owner LOGIN | --token --owner LOGIN] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit NAME on|off | repo sync [--refresh] | app set [flags] | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|orchestrator | agy-rules [--write] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--token] | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
+const usageText = "usage: agy-orchestrator init [--client-id ID --owner LOGIN | --token --owner LOGIN] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit NAME on|off | repo sync [--refresh] | app set [flags] | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|orchestrator | agy-rules [--write] | hydrator status|set [flags] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--token] | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
 
 // commands are the orchestrator's commands, by name, which the runbook's
 // Commands table lists, each, and no other.
@@ -89,7 +93,7 @@ func commands() map[string]func([]string) (int, error) {
 		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
 		"app": appCmd, "edit": editCmd, "jira": jiraCmd, "teams": teamsCmd, "schedule": scheduleCmd, "model": modelCmd, "show": showCmd, "cancel": cancelCmd,
 		"adopt": adoptCmd, "drop": dropCmd, "usage": usageCmd,
-		"agy-rules": agyRulesCmd, "notify": notifyCmd,
+		"agy-rules": agyRulesCmd, "hydrator": hydratorCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
 }
 
@@ -154,6 +158,15 @@ type config struct {
 	// their own actions, and the agent's are in the owner's name. It
 	// defaults to true on macOS, and can't be turned on anywhere else.
 	Notify *bool `json:"notify,omitempty"`
+	// Hydrator configures Layer 1 deterministic native ticket context hydration.
+	Hydrator *ctxbundle.Config `json:"hydrator,omitempty"`
+}
+
+func (c config) hydratorConfig() ctxbundle.Config {
+	if c.Hydrator == nil {
+		return ctxbundle.Config{}
+	}
+	return *c.Hydrator
 }
 
 // notifier is how the owner is told, or nil when they aren't. With
@@ -404,6 +417,11 @@ func parseConfig(b []byte, path string) (config, error) {
 	if err := orchestrator.ValidateSchedules(c.Schedules); err != nil {
 		return config{}, err
 	}
+	if c.Hydrator != nil {
+		if err := c.Hydrator.Validate(); err != nil {
+			return config{}, err
+		}
+	}
 	return c, nil
 }
 
@@ -538,6 +556,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 			StrongWhy: c.Models.Provider + " strong config",
 		}
 	}
+	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
 	o := &orchestrator.Orchestrator{
 		Table:               store.Dir{Root: filepath.Join(dirs.Own, "table")},
 		Queue:               queue.Dir{Root: e.queueDir, Lock: e.queueLock},
@@ -568,6 +587,8 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		AgentModel:      e.agentModel,
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
+		Hydrate:         liveHydrator(e.orchPath, c, ctxStore),
+		LoadContext:     loadCachedContext(ctxStore),
 	}
 	if agents != nil {
 		o.Triager, o.Planner = agents, agents

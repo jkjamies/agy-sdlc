@@ -472,6 +472,27 @@ findings remain once `max_check_fixes` is exhausted, the run halts as
   owner governs that in CodeRabbit: an approval delay holds every new
   learning for an admin, whoever's reply prompted it.
 
+## Hydrated ticket context
+
+Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
+[ctxbundle](/modules/ctxbundle.md)) runs strictly orchestrator-side:
+- **Worker isolation preserved:** `agy-worker` never holds Jira or GitHub
+  tokens, makes external API calls, or runs MCP tools. Over `--worker-socket`,
+  attachments stream per claim via `POST /v1/attachment/<claim>/<name>`
+  ([queue](/modules/queue.md)).
+- **Scrubbing and allowlisting before caching:** `.har` captures pass through
+  `ctxbundle.SanitizeHAR` (redacting auth headers, cookies, query params, and
+  sensitive request/response body fields) and text/structured files stream
+  through [secretscan](/modules/secretscan.md) up to `64 MiB` before clipping
+  and random fencing; archives and executables stay skipped metadata.
+- **Cross-host token protection:** Jira attachment downloads strip the
+  `Authorization` header when redirected off-origin (e.g. CDN/media pre-signed
+  URLs) and enforce HTTPS redirects; media files require matching magic bytes.
+- **Read-only SHA-256 staging:** both planner and worker verify every staged
+  attachment's SHA-256 digest (failing closed on mismatch) before writing to an
+  isolated `/tmp/agy-ctx-*` (`0700`) directory with file mode `0400`, granted
+  read-only via session-scoped `--settings`.
+
 ## What remains
 
 - **Approval on Jira trusts the owner's token.** The orchestrator posts with

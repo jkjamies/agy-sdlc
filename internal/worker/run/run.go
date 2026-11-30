@@ -71,6 +71,9 @@ type Deps struct {
 	// setup/check logs and full CI check outputs are staged; when empty,
 	// Execute creates and removes a temporary directory automatically.
 	LogDir string
+	// ContextDir is an optional task-scoped read-only directory where hydrated
+	// ticket attachments and spilled items are staged.
+	ContextDir string
 	// PrepareMerge prepares the 3-way merged working tree and pre-chunked code
 	// diffs for a base-sync resolve task; nil uses repo.PrepareMerge.
 	PrepareMerge func(ctx context.Context, url, headRef, baseRef, headSHA, baseSHA, diffDir string, protectedFn func(string) bool, repo gitx.Repo) (gitx.MergePrep, error)
@@ -101,6 +104,13 @@ func MakeDiffDir() (string, error) {
 // read-only check logs and CI check outputs.
 func MakeLogDir() (string, error) {
 	return workspace.MakeLogDir()
+}
+
+// MakeContextDir creates a task-scoped directory under /tmp (falling back to
+// the OS temp directory) with resolved symlinks and 0700 permissions for
+// staging read-only hydrated context attachments.
+func MakeContextDir() (string, error) {
+	return workspace.MakeContextDir()
 }
 
 // Execute runs t and writes result.json, the patch and the logs to its output
@@ -256,6 +266,7 @@ func (r *runner) prompts() turn.Prompts {
 		MergePrep:        mp,
 		SeedConflicts:    workspace.MergeStrings(workspace.MergeStrings(r.ws.SeedConflicts, workspace.MarkerlessPaths(r.ws.SeedMarkerless)), workspace.ConflictSeparatorPaths(r.ws.SeedSeparators)),
 		DiffDir:          r.ws.DiffDir,
+		ContextDir:       r.d.ContextDir,
 		BaseRef:          r.t.BaseRef,
 		SeedBaseSHA:      r.ws.Seed.BaseSHA,
 		CurrentBaseSHA:   r.res.BaseSHA,

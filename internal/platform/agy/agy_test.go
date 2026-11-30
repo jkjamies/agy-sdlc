@@ -998,3 +998,44 @@ func TestParseAndStreamDeniedDetailsAndRedaction(t *testing.T) {
 		t.Fatalf("capped stream Parse = Denied:%q DeniedDetails:%q", parsed.Denied, parsed.DeniedDetails)
 	}
 }
+
+func TestReadOnlySettingsWithDirs(t *testing.T) {
+	t.Parallel()
+	plain, err := ReadOnlySettingsWithDirs("/tmp/state", "/tmp/work")
+	if err != nil {
+		t.Fatalf("ReadOnlySettingsWithDirs(no dirs) = %v", err)
+	}
+	if plain != ReadOnlySettings() {
+		t.Fatalf("ReadOnlySettingsWithDirs(no dirs) = %s, want %s", plain, ReadOnlySettings())
+	}
+
+	got, err := ReadOnlySettingsWithDirs("/var/state", "/var/work", "/tmp/agy-ctx-123")
+	if err != nil {
+		t.Fatalf("ReadOnlySettingsWithDirs(/tmp/agy-ctx-123) = %v", err)
+	}
+	var parsed inlineSettings
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "read_file(/tmp/agy-ctx-123)") || !slices.Contains(parsed.Permissions.Allow, "read_file(/private/tmp/agy-ctx-123)") {
+		t.Fatalf("missing read_file allow rules: %+v", parsed.Permissions.Allow)
+	}
+	for _, wantDeny := range []string{"write_file(*)", "command(*)", "mcp(*)", "write_file(/tmp/agy-ctx-123)", "write_file(/private/tmp/agy-ctx-123)"} {
+		if !slices.Contains(parsed.Permissions.Deny, wantDeny) {
+			t.Fatalf("missing deny rule %q in %+v", wantDeny, parsed.Permissions.Deny)
+		}
+	}
+
+	if _, err := ReadOnlySettingsWithDirs("/tmp/state", "/tmp/work", "/tmp/state/context"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed dir inside state root")
+	}
+	if _, err := ReadOnlySettingsWithDirs("/tmp/state", "/tmp/work", "/tmp/work/slot-1"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed dir inside work root")
+	}
+	if _, err := ReadOnlySettingsWithDirs("relative/state", "/tmp/work", "/tmp/agy-ctx-123"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed relative state root")
+	}
+	if _, err := ReadOnlySettingsWithDirs("/tmp/state", "relative/work", "/tmp/agy-ctx-123"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed relative work root")
+	}
+}

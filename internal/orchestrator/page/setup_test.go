@@ -28,6 +28,7 @@ type setupFake struct {
 	reviews      []string // repo+ or repo-, CodeRabbit turned on or off
 	repos        []RepoForm
 	agents       []AgentModelForm
+	hydrators    []HydratorForm
 	listed       []AgyModel
 	notified     int
 	apps         []AppForm
@@ -101,6 +102,10 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 		AgentModel: func(f AgentModelForm) (string, error) {
 			s.agents = append(s.agents, f)
 			return "Saved how models are chosen.", s.err
+		},
+		Hydrator: func(f HydratorForm) (string, error) {
+			s.hydrators = append(s.hydrators, f)
+			return "Saved Layer 1 context hydrator settings.", s.err
 		},
 		AgyModels: func(context.Context) ([]AgyModel, error) { return s.listed, s.err },
 		App: func(_ context.Context, f AppForm) (string, error) {
@@ -956,5 +961,57 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 	f.page.Setup.Star = nil
 	if w := f.post(t, key+"setup/star", url.Values{"repo": {"beta-api"}, "on": {"1"}}, nil); w.Code != http.StatusNotFound {
 		t.Errorf("star without handler = %d; want 404", w.Code)
+	}
+}
+
+func TestSetupPageRendersAndSavesHydratorSettings(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	s := &setupFake{state: SetupState{
+		Hydrator: HydratorState{
+			Enabled:         true,
+			JiraComments:    true,
+			JiraLinks:       true,
+			JiraAttachments: true,
+			GitHubComments:  true,
+			GitHubLinks:     true,
+			GitHubImages:    true,
+			DefaultFileMB:   50,
+			DefaultTotalMB:  200,
+			DefaultFiles:    25,
+		},
+	}}
+	f.withSetup(s, false)
+	key := "/" + testKey + "/"
+	body := f.get(t, key+"setup").Body.String()
+	for _, want := range []string{
+		`aria-label="Context hydrator"`,
+		`name="enabled"`,
+		`name="jira_attachments"`,
+		`name="max_file_mb"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET setup missing %q", want)
+		}
+	}
+
+	w := f.post(t, key+"setup/hydrator", url.Values{
+		"enabled":         {"1"},
+		"jira_comments":   {"1"},
+		"jira_links":      {"1"},
+		"github_comments": {"1"},
+		"github_links":    {"1"},
+		"max_file_mb":     {"25"},
+		"max_total_mb":    {"100"},
+		"max_files":       {"15"},
+	}, nil)
+	if w.Code != http.StatusSeeOther || len(s.hydrators) != 1 || s.hydrators[0].MaxFileMB != "25" || s.hydrators[0].JiraAttachments {
+		t.Fatalf("POST setup/hydrator = %d, saved=%+v", w.Code, s.hydrators)
+	}
+
+	s.err = errors.New("max_file_mb must be <= 500")
+	wBad := f.post(t, key+"setup/hydrator", url.Values{"max_file_mb": {"bad"}}, nil)
+	if wBad.Code != http.StatusConflict || !strings.Contains(wBad.Body.String(), "max_file_mb must be &lt;= 500") || !strings.Contains(wBad.Body.String(), `value="bad"`) {
+		t.Fatalf("invalid POST setup/hydrator = %d:\n%s", wBad.Code, wBad.Body.String())
 	}
 }

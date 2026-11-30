@@ -310,6 +310,301 @@ func (j *Jira) Find(ctx context.Context) ([]Ticket, error) {
 
 var jiraKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,19}-[0-9]{1,9}$`)
 
+// ADFLink is a link mark or card URL extracted from an Atlassian Document Format node.
+type ADFLink struct {
+	Text string
+	URL  string
+}
+
+// JiraAttachment is metadata for an attachment on a Jira issue.
+type JiraAttachment struct {
+	ID         string
+	Filename   string
+	MIME       string
+	Size       int64
+	ContentURL string
+	Created    time.Time
+}
+
+// JiraRemoteLink is a remote link attached to a Jira issue.
+type JiraRemoteLink struct {
+	URL          string
+	Title        string
+	Relationship string
+}
+
+// JiraLinkedIssue is a parent or linked Jira issue fetched during native hydration.
+type JiraLinkedIssue struct {
+	Key         string
+	Relation    string
+	Summary     string
+	Status      string
+	URL         string
+	Description string
+	Links       []ADFLink
+}
+
+// JiraHydrateData holds all deterministic native context fetched for one Jira issue.
+type JiraHydrateData struct {
+	DescriptionLinks []ADFLink
+	MediaIDs         []string
+	Comments         []Remark
+	CommentLinks     []ADFLink
+	Attachments      []JiraAttachment
+	Parent           *JiraLinkedIssue
+	LinkedIssues     []JiraLinkedIssue
+	RemoteLinks      []JiraRemoteLink
+	Warnings         []string
+}
+
+type jiraHydrateIssue struct {
+	Key    string `json:"key"`
+	Fields struct {
+		Summary     string          `json:"summary"`
+		Description json.RawMessage `json:"description"`
+		Updated     string          `json:"updated"`
+		Status      struct {
+			Name string `json:"name"`
+		} `json:"status"`
+		Attachment []struct {
+			ID       string `json:"id"`
+			Filename string `json:"filename"`
+			MimeType string `json:"mimeType"`
+			Size     int64  `json:"size"`
+			Content  string `json:"content"`
+			Created  string `json:"created"`
+		} `json:"attachment"`
+		Parent *struct {
+			Key string `json:"key"`
+		} `json:"parent"`
+		IssueLinks []struct {
+			Type struct {
+				Name    string `json:"name"`
+				Inward  string `json:"inward"`
+				Outward string `json:"outward"`
+			} `json:"type"`
+			InwardIssue *struct {
+				Key string `json:"key"`
+			} `json:"inwardIssue"`
+			OutwardIssue *struct {
+				Key string `json:"key"`
+			} `json:"outwardIssue"`
+		} `json:"issuelinks"`
+	} `json:"fields"`
+}
+
+const maxJiraLinkedIssues = 10
+
+// HydrateData reads comments, ADF links/media, attachments, parent, linked issues,
+// and remote links for one Jira issue. Linked-issue and remote-link fetches degrade
+// gracefully into Warnings rather than failing the whole hydration pass.
+func (j *Jira) HydrateData(ctx context.Context, key string) (JiraHydrateData, error) {
+	if !jiraKey.MatchString(key) {
+		return JiraHydrateData{}, fmt.Errorf("%q is not a Jira issue key", key)
+	}
+	var is jiraHydrateIssue
+	fields := "summary,description,attachment,issuelinks,parent,updated,status"
+	if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"?fields="+url.QueryEscape(fields), nil, &is); err != nil {
+		return JiraHydrateData{}, fmt.Errorf("hydrate %s: %w", key, err)
+	}
+	_, descLinks, mediaIDs := adfExtract(is.Fields.Description)
+	out := JiraHydrateData{
+		DescriptionLinks: descLinks,
+		MediaIDs:         mediaIDs,
+	}
+	for _, att := range is.Fields.Attachment {
+		created, _ := jiraTime(att.Created)
+		out.Attachments = append(out.Attachments, JiraAttachment{
+			ID:         att.ID,
+			Filename:   att.Filename,
+			MIME:       att.MimeType,
+			Size:       att.Size,
+			ContentURL: att.Content,
+			Created:    created,
+		})
+	}
+	if comments, clinks, err := j.commentsWithLinks(ctx, key, time.Time{}); err != nil {
+		out.Warnings = append(out.Warnings, "jira comments: "+err.Error())
+	} else {
+		out.Comments = comments
+		out.CommentLinks = clinks
+	}
+	if rlinks, err := j.remoteLinks(ctx, key); err != nil {
+		out.Warnings = append(out.Warnings, "jira remote links: "+err.Error())
+	} else {
+		out.RemoteLinks = rlinks
+	}
+	seen := map[string]bool{strings.ToUpper(key): true}
+	if is.Fields.Parent != nil && jiraKey.MatchString(is.Fields.Parent.Key) {
+		pk := is.Fields.Parent.Key
+		seen[strings.ToUpper(pk)] = true
+		if parent, err := j.fetchLinkedIssue(ctx, pk, "parent"); err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("jira parent %s: %v", pk, err))
+		} else {
+			out.Parent = &parent
+		}
+	}
+	for _, il := range is.Fields.IssueLinks {
+		if len(out.LinkedIssues) >= maxJiraLinkedIssues {
+			break
+		}
+		var lk, rel string
+		if il.OutwardIssue != nil && jiraKey.MatchString(il.OutwardIssue.Key) {
+			lk = il.OutwardIssue.Key
+			rel = cmpOr(il.Type.Outward, il.Type.Name, "relates to")
+		} else if il.InwardIssue != nil && jiraKey.MatchString(il.InwardIssue.Key) {
+			lk = il.InwardIssue.Key
+			rel = cmpOr(il.Type.Inward, il.Type.Name, "relates to")
+		}
+		if lk == "" || seen[strings.ToUpper(lk)] {
+			continue
+		}
+		seen[strings.ToUpper(lk)] = true
+		linked, err := j.fetchLinkedIssue(ctx, lk, rel)
+		if err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("jira linked issue %s: %v", lk, err))
+			continue
+		}
+		out.LinkedIssues = append(out.LinkedIssues, linked)
+	}
+	return out, nil
+}
+
+func cmpOr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (j *Jira) fetchLinkedIssue(ctx context.Context, key, relation string) (JiraLinkedIssue, error) {
+	var is jiraHydrateIssue
+	fields := "summary,description,status"
+	if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"?fields="+url.QueryEscape(fields), nil, &is); err != nil {
+		return JiraLinkedIssue{}, err
+	}
+	desc, links, _ := adfExtract(is.Fields.Description)
+	return JiraLinkedIssue{
+		Key:         key,
+		Relation:    relation,
+		Summary:     is.Fields.Summary,
+		Status:      is.Fields.Status.Name,
+		URL:         strings.TrimSuffix(j.BaseURL, "/") + "/browse/" + key,
+		Description: desc,
+		Links:       links,
+	}, nil
+}
+
+func (j *Jira) remoteLinks(ctx context.Context, key string) ([]JiraRemoteLink, error) {
+	var raw []struct {
+		Relationship string `json:"relationship"`
+		Object       struct {
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		} `json:"object"`
+	}
+	if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"/remotelink", nil, &raw); err != nil {
+		return nil, err
+	}
+	var out []JiraRemoteLink
+	for _, r := range raw {
+		if strings.TrimSpace(r.Object.URL) == "" {
+			continue
+		}
+		out = append(out, JiraRemoteLink{
+			URL:          strings.TrimSpace(r.Object.URL),
+			Title:        strings.TrimSpace(r.Object.Title),
+			Relationship: strings.TrimSpace(r.Relationship),
+		})
+	}
+	return out, nil
+}
+
+// DownloadAttachment streams a Jira attachment from contentURL into dst up to maxBytes.
+// Cross-host redirects (such as Atlassian CDN/S3) are followed over HTTPS only, with
+// the Jira Authorization header stripped before leaving the Jira host.
+func (j *Jira) DownloadAttachment(ctx context.Context, contentURL string, dst io.Writer, maxBytes int64) (int64, error) {
+	target, err := j.attachmentRequestURL(contentURL)
+	if err != nil {
+		return 0, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = 50 << 20
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", j.Auth)
+	hc := j.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 2 * time.Minute}
+	}
+	client := *hc
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("Jira attachment redirected %d times", len(via))
+		}
+		origin := via[0].URL
+		if next.URL.Scheme != origin.Scheme || next.URL.Host != origin.Host {
+			next.Header.Del("Authorization")
+			if !strings.EqualFold(next.URL.Scheme, "https") {
+				return fmt.Errorf("Jira attachment redirected to non-https scheme %s", next.URL.Scheme)
+			}
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return 0, fmt.Errorf("download Jira attachment: %s", resp.Status)
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return n, err
+	}
+	if n > maxBytes {
+		return n, fmt.Errorf("Jira attachment exceeds %d bytes", maxBytes)
+	}
+	return n, nil
+}
+
+func (j *Jira) attachmentRequestURL(contentURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(contentURL))
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("invalid Jira attachment URL %q", contentURL)
+	}
+	allowed := false
+	for _, base := range []string{j.BaseURL, j.API} {
+		if base == "" {
+			continue
+		}
+		bu, berr := url.Parse(base)
+		if berr == nil && bu.Host != "" && strings.EqualFold(u.Scheme, bu.Scheme) && strings.EqualFold(u.Host, bu.Host) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return "", fmt.Errorf("Jira attachment URL host %q does not match configured site", u.Host)
+	}
+	if j.API != "" && j.BaseURL != "" {
+		bu, berr := url.Parse(j.BaseURL)
+		au, aerr := url.Parse(j.API)
+		if berr == nil && aerr == nil && strings.EqualFold(u.Host, bu.Host) && strings.HasPrefix(u.Path, "/rest/api/") {
+			u.Scheme = au.Scheme
+			u.Host = au.Host
+			u.Path = strings.TrimSuffix(au.Path, "/") + u.Path
+		}
+	}
+	return u.String(), nil
+}
+
 // Get reads one issue by its key.
 func (j *Jira) Get(ctx context.Context, key string) (Ticket, bool, error) {
 	if !jiraKey.MatchString(key) {
@@ -360,14 +655,20 @@ const jiraCommentPage = 100
 // anyone's comment. The orchestrator's own notes are posted with the
 // owner's token, so they read as the owner's too.
 func (j *Jira) Comments(ctx context.Context, key string, since time.Time) ([]Remark, error) {
+	out, _, err := j.commentsWithLinks(ctx, key, since)
+	return out, err
+}
+
+func (j *Jira) commentsWithLinks(ctx context.Context, key string, since time.Time) ([]Remark, []ADFLink, error) {
 	if !jiraKey.MatchString(key) {
-		return nil, fmt.Errorf("%q is not a Jira issue key", key)
+		return nil, nil, fmt.Errorf("%q is not a Jira issue key", key)
 	}
 	owner, err := j.ownerID(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []Remark
+	var links []ADFLink
 	for page := 0; page < maxCommentPages; page++ {
 		var resp struct {
 			Total    int `json:"total"`
@@ -380,7 +681,7 @@ func (j *Jira) Comments(ctx context.Context, key string, since time.Time) ([]Rem
 		}
 		q := url.Values{"orderBy": {"-created"}, "maxResults": {strconv.Itoa(jiraCommentPage)}, "startAt": {strconv.Itoa(page * jiraCommentPage)}}
 		if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"/comment?"+q.Encode(), nil, &resp); err != nil {
-			return nil, fmt.Errorf("read comments on %s: %w", key, err)
+			return nil, nil, fmt.Errorf("read comments on %s: %w", key, err)
 		}
 		older := false
 		for _, c := range resp.Comments {
@@ -388,22 +689,24 @@ func (j *Jira) Comments(ctx context.Context, key string, since time.Time) ([]Rem
 			// approval would go unseen, and nothing would say why.
 			created, ok := jiraTime(c.Created)
 			if !ok {
-				return nil, fmt.Errorf("read comments on %s: a comment's time %.40q is unreadable", key, c.Created)
+				return nil, nil, fmt.Errorf("read comments on %s: a comment's time %.40q is unreadable", key, c.Created)
 			}
 			if created.Before(since) {
 				older = true
 				continue
 			}
 			mine := c.Author != nil && c.Author.AccountID == owner && (c.UpdateAuthor == nil || c.UpdateAuthor.AccountID == owner)
-			out = append(out, Remark{ByOwner: mine, Body: adfText(c.Body), Created: created})
+			body, cLinks, _ := adfExtract(c.Body)
+			out = append(out, Remark{ByOwner: mine, Body: body, Created: created})
+			links = append(links, cLinks...)
 		}
 		last := len(resp.Comments) < jiraCommentPage || (resp.Total > 0 && (page+1)*jiraCommentPage >= resp.Total)
 		if older || last {
 			slices.Reverse(out)
-			return out, nil
+			return out, links, nil
 		}
 	}
-	return nil, fmt.Errorf("%s has more than %d comments since %s", key, maxCommentPages*jiraCommentPage, since.UTC().Format(time.RFC3339))
+	return nil, nil, fmt.Errorf("%s has more than %d comments since %s", key, maxCommentPages*jiraCommentPage, since.UTC().Format(time.RFC3339))
 }
 
 // jiraTime reads one of Jira's timestamps, such as 2026-10-13T12:00:00.000-0600,
@@ -596,16 +899,23 @@ func (e *jiraStatusError) HTTPStatus() int { return e.status }
 // contributes its children, and an attribute or mark of an unexpected type
 // is skipped rather than losing the rest.
 func adfText(raw json.RawMessage) string {
+	text, _, _ := adfExtract(raw)
+	return text
+}
+
+func adfExtract(raw json.RawMessage) (string, []ADFLink, []string) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return ""
+		return "", nil, nil
 	}
 	var root adfNode
 	if json.Unmarshal(raw, &root) != nil {
-		return ""
+		return "", nil, nil
 	}
 	var b strings.Builder
-	root.write(&b)
-	return strings.TrimSpace(blankLines.ReplaceAllString(b.String(), "\n\n"))
+	var links []ADFLink
+	var mediaIDs []string
+	root.writeWith(&b, &links, &mediaIDs)
+	return strings.TrimSpace(blankLines.ReplaceAllString(b.String(), "\n\n")), links, mediaIDs
 }
 
 // blankLines are more than one blank line in a row, which adfText makes one.
@@ -638,11 +948,33 @@ func (n adfNode) marked(mark string) bool {
 	return false
 }
 
-func (n adfNode) write(b *strings.Builder) {
+func (n adfNode) linkHref() string {
+	var marks []struct {
+		Type  string         `json:"type"`
+		Attrs map[string]any `json:"attrs"`
+	}
+	_ = json.Unmarshal(n.Marks, &marks)
+	for _, m := range marks {
+		if m.Type == "link" {
+			if href, _ := m.Attrs["href"].(string); strings.TrimSpace(href) != "" {
+				return strings.TrimSpace(href)
+			}
+		}
+	}
+	return ""
+}
+
+func (n adfNode) writeWith(b *strings.Builder, links *[]ADFLink, mediaIDs *[]string) {
 	switch n.Type {
 	case "text":
+		href := n.linkHref()
+		if href != "" && links != nil {
+			*links = append(*links, ADFLink{Text: n.Text, URL: href})
+		}
 		if n.marked("code") {
 			b.WriteString("`" + n.Text + "`")
+		} else if href != "" && !strings.Contains(n.Text, href) {
+			b.WriteString(n.Text + " (" + href + ")")
 		} else {
 			b.WriteString(n.Text)
 		}
@@ -650,7 +982,7 @@ func (n adfNode) write(b *strings.Builder) {
 	case "codeBlock", "blockquote":
 		var inner strings.Builder
 		for _, c := range n.Content {
-			c.write(&inner)
+			c.writeWith(&inner, links, mediaIDs)
 		}
 		text := strings.Trim(inner.String(), "\n")
 		if n.Type == "codeBlock" {
@@ -668,7 +1000,19 @@ func (n adfNode) write(b *strings.Builder) {
 		b.WriteString(n.attr("text"))
 		return
 	case "inlineCard", "blockCard":
-		b.WriteString(n.attr("url"))
+		u := strings.TrimSpace(n.attr("url"))
+		if u != "" && links != nil {
+			*links = append(*links, ADFLink{URL: u})
+		}
+		b.WriteString(u)
+		return
+	case "media":
+		if id := strings.TrimSpace(n.attr("id")); id != "" && mediaIDs != nil {
+			*mediaIDs = append(*mediaIDs, id)
+		}
+		if alt := strings.TrimSpace(n.attr("alt")); alt != "" {
+			b.WriteString("[" + alt + "]")
+		}
 		return
 	case "listItem":
 		b.WriteString("- ")
@@ -677,7 +1021,7 @@ func (n adfNode) write(b *strings.Builder) {
 		b.WriteString("\n")
 	}
 	for _, c := range n.Content {
-		c.write(b)
+		c.writeWith(b, links, mediaIDs)
 	}
 	switch n.Type {
 	case "paragraph", "heading", "rule":

@@ -3,9 +3,11 @@ package tickets
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +27,8 @@ type GitHub struct {
 	RepoConfig string // the repo config the issues' work belongs to
 	Assignee   string // the owner's login
 	Label      string // the trigger label, such as "AGY"
+	HTTP       *http.Client
+	ImageHosts []string
 }
 
 func (g GitHub) Name() string { return "github:" + g.RepoConfig }
@@ -235,6 +239,223 @@ func (g GitHub) qualify(is ghIssue) (Ticket, bool) {
 }
 
 var ghKey = regexp.MustCompile(`^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([0-9]+)$`)
+
+// GitHubLinkedItem is a same-org issue or pull request referenced by a GitHub issue.
+type GitHubLinkedItem struct {
+	Repo   string
+	Number int
+	IsPR   bool
+	Title  string
+	State  string
+	URL    string
+	Body   string
+}
+
+// GitHubHydrateData holds pre-pickup comments, embedded image URLs, and same-org linked items.
+type GitHubHydrateData struct {
+	Comments    []Remark
+	ImageURLs   []string
+	LinkedItems []GitHubLinkedItem
+	Warnings    []string
+}
+
+var (
+	mdImagePattern   = regexp.MustCompile(`!\[[^\]]*\]\((https://[^\s)]+)\)`)
+	htmlImagePattern = regexp.MustCompile(`(?i)<img[^>]+src=["'](https://[^"'\s>]+)["']`)
+	ghSameIssueURL   = regexp.MustCompile(`https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]+)`)
+	ghCrossRef       = regexp.MustCompile(`(?:^|[\s(])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([0-9]+)\b`)
+	ghLocalRef       = regexp.MustCompile(`(?:^|[\s(])#([0-9]+)\b`)
+)
+
+var defaultGitHubImageHosts = []string{
+	"github.com",
+	"raw.githubusercontent.com",
+	"user-images.githubusercontent.com",
+	"private-user-images.githubusercontent.com",
+	"objects.githubusercontent.com",
+}
+
+const maxGitHubLinkedItems = 10
+
+// HydrateData reads pre-pickup comments, embedded GitHub image URLs, and same-org
+// linked issues or pull requests for one GitHub issue.
+func (g GitHub) HydrateData(ctx context.Context, key string) (GitHubHydrateData, error) {
+	n, err := g.number(key)
+	if err != nil {
+		return GitHubHydrateData{}, err
+	}
+	var is ghIssue
+	if err := g.API.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/issues/%d", g.Owner, g.Repository, n), nil, &is); err != nil {
+		return GitHubHydrateData{}, fmt.Errorf("hydrate %s: %w", key, err)
+	}
+	var out GitHubHydrateData
+	texts := []string{is.Body}
+	comments, err := g.Comments(ctx, key, time.Time{})
+	if err != nil {
+		out.Warnings = append(out.Warnings, "github comments: "+err.Error())
+	} else {
+		out.Comments = comments
+		for _, c := range comments {
+			texts = append(texts, c.Body)
+		}
+	}
+	seenImg := map[string]bool{}
+	for _, txt := range texts {
+		for _, raw := range extractGitHubImages(txt) {
+			if !seenImg[raw] && g.allowedImageURL(raw) {
+				seenImg[raw] = true
+				out.ImageURLs = append(out.ImageURLs, raw)
+			}
+		}
+	}
+	refs := g.extractSameOrgRefs(texts, n)
+	for _, ref := range refs {
+		if len(out.LinkedItems) >= maxGitHubLinkedItems {
+			break
+		}
+		var linked ghIssue
+		apiPath := fmt.Sprintf("/repos/%s/%s/issues/%d", ref.owner, ref.repo, ref.num)
+		if err := g.API.Do(ctx, "GET", apiPath, nil, &linked); err != nil {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("github linked %s/%s#%d: %v", ref.owner, ref.repo, ref.num, err))
+			continue
+		}
+		out.LinkedItems = append(out.LinkedItems, GitHubLinkedItem{
+			Repo:   ref.owner + "/" + ref.repo,
+			Number: linked.Number,
+			IsPR:   linked.PullRequest != nil,
+			Title:  linked.Title,
+			State:  linked.State,
+			URL:    linked.HTMLURL,
+			Body:   linked.Body,
+		})
+	}
+	return out, nil
+}
+
+type ghRef struct {
+	owner, repo string
+	num         int
+}
+
+func (g GitHub) extractSameOrgRefs(texts []string, selfNum int) []ghRef {
+	seen := map[string]bool{
+		strings.ToLower(fmt.Sprintf("%s/%s#%d", g.Owner, g.Repository, selfNum)): true,
+	}
+	var refs []ghRef
+	add := func(owner, repo string, num int) {
+		if num <= 0 || !strings.EqualFold(owner, g.Owner) {
+			return
+		}
+		k := strings.ToLower(fmt.Sprintf("%s/%s#%d", owner, repo, num))
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		refs = append(refs, ghRef{owner: owner, repo: repo, num: num})
+	}
+	for _, txt := range texts {
+		for _, m := range ghSameIssueURL.FindAllStringSubmatch(txt, -1) {
+			if n, err := strconv.Atoi(m[3]); err == nil {
+				add(m[1], m[2], n)
+			}
+		}
+		for _, m := range ghCrossRef.FindAllStringSubmatch(txt, -1) {
+			if n, err := strconv.Atoi(m[3]); err == nil {
+				add(m[1], m[2], n)
+			}
+		}
+		for _, m := range ghLocalRef.FindAllStringSubmatch(txt, -1) {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				add(g.Owner, g.Repository, n)
+			}
+		}
+	}
+	return refs
+}
+
+func extractGitHubImages(text string) []string {
+	var out []string
+	for _, m := range mdImagePattern.FindAllStringSubmatch(text, -1) {
+		out = append(out, m[1])
+	}
+	for _, m := range htmlImagePattern.FindAllStringSubmatch(text, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+func (g GitHub) allowedImageURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if len(g.ImageHosts) > 0 {
+		for _, h := range g.ImageHosts {
+			if strings.EqualFold(u.Host, h) {
+				return true
+			}
+		}
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	for _, h := range defaultGitHubImageHosts {
+		if strings.EqualFold(u.Host, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// DownloadImage downloads an embedded GitHub image into dst up to maxBytes,
+// stripping Authorization headers across host redirects and refusing non-HTTPS redirects.
+func (g GitHub) DownloadImage(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error) {
+	if !g.allowedImageURL(rawURL) {
+		return 0, fmt.Errorf("image URL %q is outside trusted GitHub hosts", rawURL)
+	}
+	if maxBytes <= 0 {
+		maxBytes = 50 << 20
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(rawURL), nil)
+	if err != nil {
+		return 0, err
+	}
+	hc := g.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 2 * time.Minute}
+	}
+	client := *hc
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("GitHub image redirected %d times", len(via))
+		}
+		origin := via[0].URL
+		if next.URL.Scheme != origin.Scheme || next.URL.Host != origin.Host {
+			next.Header.Del("Authorization")
+			if !strings.EqualFold(next.URL.Scheme, "https") && !slices.ContainsFunc(g.ImageHosts, func(h string) bool { return strings.EqualFold(h, next.URL.Host) }) {
+				return fmt.Errorf("GitHub image redirected to non-https scheme %s", next.URL.Scheme)
+			}
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return 0, fmt.Errorf("download GitHub image: %s", resp.Status)
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return n, err
+	}
+	if n > maxBytes {
+		return n, fmt.Errorf("GitHub image exceeds %d bytes", maxBytes)
+	}
+	return n, nil
+}
 
 // number reads the issue number from a key, which must name this repository.
 func (g GitHub) number(key string) (int, error) {

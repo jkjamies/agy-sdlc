@@ -902,6 +902,39 @@
 </form>
 </section>
 
+<section class="panel wide" aria-label="Context hydrator">
+<div class="panel-head">{{icon "search"}}<h2>Context hydrator</h2>{{if .Hydrator.Enabled}}<span class="state ok">on</span>{{else}}<span class="state">off</span>{{end}}</div>
+<p class="muted">Layer 1 deterministic native hydration reads pre-pickup comments, linked issues, remote links, and bounded read-only attachments once before planning, then reuses the cached bundle across replans, retries, worker runs, and PR fix rounds.</p>
+<form class="fields" method="post" action="/{{$.Key}}/setup/hydrator">
+<div class="field full">
+<div class="project-list" role="group" aria-label="Layer 1 native context hydration" aria-describedby="hydrator-native-hint">
+<div class="project-item"><label for="hydrator-enabled" class="switch-check"><span class="switch-control"><input id="hydrator-enabled" name="enabled" type="checkbox" role="switch" value="1"{{if .Hydrator.Enabled}} checked{{end}} aria-describedby="hydrator-native-hint"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>Enable Layer 1 native hydration</span></span></label></div>
+<div class="project-item"><label for="hydrator-jira-comments" class="switch-check"><span class="switch-control"><input id="hydrator-jira-comments" name="jira_comments" type="checkbox" role="switch" value="1"{{if .Hydrator.JiraComments}} checked{{end}} aria-describedby="hydrator-native-hint"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>Jira pre-pickup comments</span></span></label></div>
+<div class="project-item"><label for="hydrator-jira-links" class="switch-check"><span class="switch-control"><input id="hydrator-jira-links" name="jira_links" type="checkbox" role="switch" value="1"{{if .Hydrator.JiraLinks}} checked{{end}} aria-describedby="hydrator-native-hint"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>Jira parent, linked issues &amp; remote links</span></span></label></div>
+<div class="project-item"><label for="hydrator-jira-attachments" class="switch-check"><span class="switch-control"><input id="hydrator-jira-attachments" name="jira_attachments" type="checkbox" role="switch" value="1"{{if .Hydrator.JiraAttachments}} checked{{end}} aria-describedby="hydrator-native-hint"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>Jira read-only attachments (.har scrubbed, credential-scanned)</span></span></label></div>
+<div class="project-item"><label for="hydrator-github-comments" class="switch-check"><span class="switch-control"><input id="hydrator-github-comments" name="github_comments" type="checkbox" role="switch" value="1"{{if .Hydrator.GitHubComments}} checked{{end}} aria-describedby="hydrator-native-hint"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>GitHub pre-pickup issue comments</span></span></label></div>
+<div class="project-item"><label for="hydrator-github-links" class="switch-check"><span class="switch-control"><input id="hydrator-github-links" name="github_links" type="checkbox" role="switch" value="1"{{if .Hydrator.GitHubLinks}} checked{{end}} aria-describedby="hydrator-native-hint"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>GitHub linked same-org issues &amp; PRs</span></span></label></div>
+<div class="project-item"><label for="hydrator-github-images" class="switch-check"><span class="switch-control"><input id="hydrator-github-images" name="github_images" type="checkbox" role="switch" value="1"{{if .Hydrator.GitHubImages}} checked{{end}} aria-describedby="hydrator-native-hint"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>GitHub embedded screenshots &amp; images</span></span></label></div>
+</div>
+<p class="hint" id="hydrator-native-hint">Leave all switches on for default Layer 1 hydration. Unrecognized external URLs remain recorded for manual review without calling MCP tools.</p>
+</div>
+<div class="field">
+<label for="hydrator-max-file-mb">Max file size (MiB)</label>
+<input id="hydrator-max-file-mb" name="max_file_mb" class="mono" value="{{.Hydrator.MaxFileMB}}" placeholder="{{.Hydrator.DefaultFileMB}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
+</div>
+<div class="field">
+<label for="hydrator-max-total-mb">Max total size per ticket (MiB)</label>
+<input id="hydrator-max-total-mb" name="max_total_mb" class="mono" value="{{.Hydrator.MaxTotalMB}}" placeholder="{{.Hydrator.DefaultTotalMB}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
+</div>
+<div class="field">
+<label for="hydrator-max-files">Max attachments per ticket</label>
+<input id="hydrator-max-files" name="max_files" class="mono" value="{{.Hydrator.MaxFiles}}" placeholder="{{.Hydrator.DefaultFiles}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
+<p class="hint" id="hydrator-limits-hint">Leave empty for defaults (50 MiB/file, 200 MiB/ticket, 25 files).</p>
+</div>
+<div class="formacts"><button class="primary">Save</button></div>
+</form>
+</section>
+
 <section class="panel" aria-label="Notifications">
 <div class="panel-head">{{icon "bell"}}<h2>Notifications</h2>{{if .Notify}}<span class="state ok">on</span>{{else}}<span class="state">off</span>{{end}}</div>
 <div class="onoff">{{if .Notify}}<p class="muted">Send one, so macOS asks its permission now, not on a notice that matters.</p>

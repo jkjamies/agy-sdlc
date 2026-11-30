@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -1009,4 +1010,130 @@ func TestServerKeepPreservesAndCapsArchivedPasses(t *testing.T) {
 	}
 	pruneRemoteAttempts(filepath.Join(outputs, "missing-attempts"), maxArchivedPasses)
 	pruneRemoteAttempts(attemptsDir, maxArchivedPasses)
+}
+
+func TestRemoteAttachmentFetch(t *testing.T) {
+	group, _ := aGroup(t)
+	q := Dir{Root: t.TempDir(), Lock: &sync.Mutex{}}
+	outputs := t.TempDir()
+	ctxRoot := t.TempDir()
+	sock := filepath.Join(shortDir(t), "sock", "worker.sock")
+	ln, err := ListenUnix(sock, group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := (&Server{Queue: q, Outputs: outputs, ContextRoot: ctxRoot}).HTTPServer()
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	sha := strings.Repeat("c", 64)
+	attName := "cccccccccccc-shot.png"
+	attDir := filepath.Join(ctxRoot, "kw-1", "attachments")
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("PNGDATA-1234567890")
+	if err := os.WriteFile(filepath.Join(attDir, attName), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, "unlisted.png"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkName := "dddddddddddd-link.png"
+	_ = os.Symlink("/etc/passwd", filepath.Join(attDir, linkName))
+
+	tk := task.Task{
+		ID:      "r-pr1-r1",
+		Kind:    task.KindResolve,
+		Repo:    "r",
+		BaseRef: "main",
+		Ticket:  task.Ticket{Title: "x"},
+		PR: &task.PullRequest{
+			Number: 1, HeadRef: "agy/x", HeadSHA: strings.Repeat("a", 40), Round: 1,
+			Threads: []task.Thread{{ID: "T1", CommentID: 1, Asks: []task.Ask{{Body: "fix"}}}},
+		},
+		Context: &ctxbundle.Bundle{
+			Version:  1,
+			RecordID: "KW-1",
+			Attachments: []ctxbundle.Attachment{
+				{Name: attName, Kind: "image", Size: int64(len(payload)), SHA256: sha},
+				{Name: linkName, Kind: "image", Size: 10, SHA256: strings.Repeat("d", 64)},
+			},
+		},
+	}
+	if err := q.Push(tk); err != nil {
+		t.Fatal(err)
+	}
+	rem := Remote{Socket: sock}
+	_, claim, ok, err := rem.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim = %v, %v", ok, err)
+	}
+	dst := filepath.Join(t.TempDir(), attName)
+	if err := rem.FetchAttachment(claim, attName, dst, 1024); err != nil {
+		t.Fatalf("FetchAttachment = %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("fetched = %q, %v; want %q", got, err, payload)
+	}
+	if err := rem.FetchAttachment(claim, attName, filepath.Join(t.TempDir(), "small.png"), 4); err == nil {
+		t.Fatal("FetchAttachment exceeded maxBytes without error")
+	}
+	if err := rem.FetchAttachment(claim, "unlisted.png", filepath.Join(t.TempDir(), "u.png"), 1024); !Refused(err) {
+		t.Fatalf("FetchAttachment(unlisted) = %v, want Refused", err)
+	}
+	if err := rem.FetchAttachment(claim, linkName, filepath.Join(t.TempDir(), "l.png"), 1024); !Refused(err) {
+		t.Fatalf("FetchAttachment(symlink) = %v, want Refused", err)
+	}
+	if err := rem.FetchAttachment("00000000000000000001-missing.json", attName, filepath.Join(t.TempDir(), "m.png"), 1024); !Refused(err) {
+		t.Fatalf("FetchAttachment(unclaimed) = %v, want Refused", err)
+	}
+	if err := rem.FetchAttachment(claim, "INVALID", filepath.Join(t.TempDir(), "bad.png"), 1024); err == nil {
+		t.Fatal("FetchAttachment accepted invalid attachment name")
+	}
+	if err := rem.FetchAttachment("bad/claim", attName, filepath.Join(t.TempDir(), "badc.png"), 1024); err == nil {
+		t.Fatal("FetchAttachment accepted invalid claim name")
+	}
+	// GET on attachment route returns 405 Method Not Allowed via raw socket HTTP client.
+	if err := rem.FetchAttachment(claim, "missing.png", filepath.Join(t.TempDir(), "neg.png"), 1024); !Refused(err) {
+		t.Fatalf("FetchAttachment(missing manifest entry) = %v, want Refused", err)
+	}
+	if err := rem.FetchAttachment(claim, attName, filepath.Join(t.TempDir(), "defaultcap.png"), 0); err != nil {
+		t.Fatalf("FetchAttachment(maxBytes=0 default): %v", err)
+	}
+	if err := rem.FetchAttachment(claim, attName, filepath.Join(t.TempDir(), "no-dir", "att.png"), 1024); err == nil {
+		t.Fatal("FetchAttachment succeeded into missing directory")
+	}
+	if err := (Remote{Socket: filepath.Join(t.TempDir(), "missing.sock")}).FetchAttachment(claim, attName, filepath.Join(t.TempDir(), "x.png"), 1024); err == nil {
+		t.Fatal("FetchAttachment succeeded against missing socket")
+	}
+	// Server.attachment guards directly via HTTP handler: invalid path, missing ContextRoot, missing file dir.
+	recBad := httptest.NewRecorder()
+	(&Server{Queue: q}).attachment(recBad, httptest.NewRequest(http.MethodPost, "/v1/attachment/bad", nil), "bad")
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("attachment(bad) = %d, want 400", recBad.Code)
+	}
+	recNoRoot := httptest.NewRecorder()
+	(&Server{Queue: q}).attachment(recNoRoot, httptest.NewRequest(http.MethodPost, "/v1/attachment/"+claim+"/"+attName, nil), claim+"/"+attName)
+	if recNoRoot.Code != http.StatusNotFound {
+		t.Fatalf("attachment(no ContextRoot) = %d, want 404", recNoRoot.Code)
+	}
+	recNoDir := httptest.NewRecorder()
+	(&Server{Queue: q, ContextRoot: t.TempDir()}).attachment(recNoDir, httptest.NewRequest(http.MethodPost, "/v1/attachment/"+claim+"/"+attName, nil), claim+"/"+attName)
+	if recNoDir.Code != http.StatusNotFound {
+		t.Fatalf("attachment(missing att dir) = %d, want 404", recNoDir.Code)
+	}
+	// Task without Context and server without ContextRoot both fail closed cleanly.
+	noCtxTask := task.Task{ID: "KW-NOCTX", Kind: task.KindNew, Repo: "r", BaseRef: "main", Ticket: task.Ticket{Source: "jira", Key: "KW-NOCTX", Title: "no ctx"}}
+	if err := q.Push(noCtxTask); err != nil {
+		t.Fatal(err)
+	}
+	_, noCtxClaim, ok, err := rem.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim(noctx): ok=%v err=%v", ok, err)
+	}
+	if err := rem.FetchAttachment(noCtxClaim, attName, filepath.Join(t.TempDir(), "nc.png"), 1024); !Refused(err) {
+		t.Fatalf("FetchAttachment(no context) = %v, want Refused", err)
+	}
 }

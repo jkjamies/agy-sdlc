@@ -376,3 +376,40 @@ func TestPruneAndClearResetPreserveSiblingPrefixPlanLogs(t *testing.T) {
 		}
 	})
 }
+
+func TestPruneAndClearResetRemoveContextCache(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"Prune", "ClearReset"} {
+		t.Run(mode, func(t *testing.T) {
+			d := Dirs{Outputs: layout.Layout{Work: t.TempDir(), State: t.TempDir()}, Own: t.TempDir()}
+			ctxFile := filepath.Join(d.Own, "context", "kw-12", "bundle.json")
+			otherFile := filepath.Join(d.Own, "context", "kw-99", "bundle.json")
+			for _, p := range []string{ctxFile, otherFile} {
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := PruneTarget{RecordID: "KW-12", TaskID: "KW-12"}
+			if mode == "Prune" {
+				cleared, err := d.Prune(target)
+				if err != nil {
+					t.Fatalf("Prune() = %v", err)
+				}
+				if len(cleared) != 1 || cleared[0] != filepath.Join(d.Own, "context", "kw-12") {
+					t.Fatalf("Prune() cleared = %v", cleared)
+				}
+			} else if err := d.ClearReset(target); err != nil {
+				t.Fatalf("ClearReset() = %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(d.Own, "context", "kw-12")); !os.IsNotExist(err) {
+				t.Fatalf("context/kw-12 still exists after %s", mode)
+			}
+			if _, err := os.Stat(otherFile); err != nil {
+				t.Fatalf("sibling context removed by %s: %v", mode, err)
+			}
+		})
+	}
+}

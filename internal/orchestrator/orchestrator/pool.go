@@ -8,6 +8,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -122,6 +123,10 @@ func (p *ModelPool) SubmitFound(ctx context.Context, rec store.Record, candidate
 }
 
 func (p *ModelPool) submitFound(ctx context.Context, rec store.Record, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, pl Planner) bool {
+	return p.submitFoundWithContext(ctx, rec, nil, candidates, claimed, triager, pl)
+}
+
+func (p *ModelPool) submitFoundWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, pl Planner) bool {
 	if triager == nil {
 		return false
 	}
@@ -129,28 +134,34 @@ func (p *ModelPool) submitFound(ctx context.Context, rec store.Record, candidate
 	candsCopy := slices.Clone(candidates)
 	claimedCopy := cloneClaimed(claimed)
 	combined := canCombine(triager, pl)
+	ctxCopy := cloneBundle(cb)
 
 	jobCtx, cancel, gen, ok := p.acquire(ctx, rec.ID)
 	if !ok {
 		return false
 	}
-	go p.runFound(jobCtx, cancel, gen, recCopy, candsCopy, claimedCopy, triager, combined)
+	go p.runFound(jobCtx, cancel, gen, recCopy, ctxCopy, candsCopy, claimedCopy, triager, combined)
 	return true
 }
 
 // SubmitPlan starts a background GrillPlan/Plan job for rec when it is not
 // already in flight and a slot is free. It reports whether a job was started.
 func (p *ModelPool) SubmitPlan(ctx context.Context, rec store.Record, pl Planner) bool {
+	return p.submitPlanWithContext(ctx, rec, nil, pl)
+}
+
+func (p *ModelPool) submitPlanWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, pl Planner) bool {
 	if pl == nil {
 		return false
 	}
 	recCopy := cloneRecord(rec)
+	ctxCopy := cloneBundle(cb)
 
 	jobCtx, cancel, gen, ok := p.acquire(ctx, rec.ID)
 	if !ok {
 		return false
 	}
-	go p.runPlan(jobCtx, cancel, gen, recCopy, pl)
+	go p.runPlan(jobCtx, cancel, gen, recCopy, ctxCopy, pl)
 	return true
 }
 
@@ -236,7 +247,7 @@ func (p *ModelPool) finish(ctx context.Context, res modelResult) {
 	}
 }
 
-func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, combined bool) {
+func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, combined bool) {
 	defer p.wg.Done()
 	defer cancel()
 
@@ -248,7 +259,7 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 	}
 	if len(candidates) > 0 {
 		if canRoute(triager) {
-			routed, routeRun, err := callRouteStage(ctx, triager, rec, candidates)
+			routed, routeRun, err := callRouteInput(ctx, triager, plannerInputWithContext(rec, cb), candidates)
 			res.routeRun = routeRun
 			if err != nil {
 				res.err = err
@@ -276,7 +287,7 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 	res.triagedRepo = rec.Ticket.Repo
 	if combined {
 		res.combined = true
-		comb, combRun, err := callCombinedTriagePlan(ctx, triager, rec)
+		comb, combRun, err := callCombinedInput(ctx, triager, plannerInputWithContext(rec, cb))
 		res.triageRun = combRun
 		if err != nil {
 			res.err = err
@@ -291,7 +302,7 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 		p.finish(ctx, res)
 		return
 	}
-	tr, triageRun, err := callTriageStage(ctx, triager, rec)
+	tr, triageRun, err := callTriageInput(ctx, triager, plannerInputWithContext(rec, cb))
 	res.triageRun = triageRun
 	if err != nil {
 		res.err = err
@@ -302,7 +313,7 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 	p.finish(ctx, res)
 }
 
-func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, pl Planner) {
+func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, pl Planner) {
 	defer p.wg.Done()
 	defer cancel()
 
@@ -315,7 +326,7 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 		recKind: rec.Kind,
 		recRisk: rec.Risk,
 	}
-	pr, planRun, err := callPlanStage(ctx, pl, rec)
+	pr, planRun, err := callPlanInput(ctx, pl, plannerInputWithContext(rec, cb))
 	res.planRun = planRun
 	if err != nil {
 		res.err = err
@@ -326,6 +337,14 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 	res.planBaseSHA = pr.PlanBaseSHA
 	res.planTargets = task.ClonePlanTargets(pr.Targets)
 	p.finish(ctx, res)
+}
+
+func cloneBundle(b *ctxbundle.Bundle) *ctxbundle.Bundle {
+	if b == nil {
+		return nil
+	}
+	cp := b.Clone()
+	return &cp
 }
 
 func snapshotTicket(t tickets.Ticket) ticketSnapshot {

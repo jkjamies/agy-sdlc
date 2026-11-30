@@ -55,6 +55,8 @@ type Setup struct {
 	Infer func(ctx context.Context, repo string) (string, error)
 	// AgentModel sets how the model agy runs each ticket on is chosen.
 	AgentModel func(f AgentModelForm) (string, error)
+	// Hydrator saves Layer 1 deterministic native ticket context hydration settings.
+	Hydrator func(f HydratorForm) (string, error)
 	// ScheduleSet saves a scheduled prompt, adding or updating it.
 	ScheduleSet func(f ScheduleForm) (string, error)
 	// ScheduleOn turns a scheduled prompt on or off.
@@ -94,6 +96,7 @@ type SetupState struct {
 	Teams         TeamsState
 	Repos         []RepoState
 	Agent         AgentModelState
+	Hydrator      HydratorState
 	Schedules     []ScheduleState
 	ScheduleDraft ScheduleForm
 	Agy           AgyState
@@ -433,6 +436,51 @@ type AgentModelForm struct {
 	Default, Plan, Rules string
 }
 
+// HydratorState holds the Layer 1 deterministic native hydration switches and
+// attachment limits shown on the setup page.
+type HydratorState struct {
+	Enabled         bool
+	JiraComments    bool
+	JiraLinks       bool
+	JiraAttachments bool
+	GitHubComments  bool
+	GitHubLinks     bool
+	GitHubImages    bool
+	MaxFileMB       string
+	MaxTotalMB      string
+	MaxFiles        string
+	DefaultFileMB   int
+	DefaultTotalMB  int
+	DefaultFiles    int
+}
+
+// HydratorForm is what the owner submits to configure Layer 1 context hydration.
+type HydratorForm struct {
+	Enabled         bool
+	JiraComments    bool
+	JiraLinks       bool
+	JiraAttachments bool
+	GitHubComments  bool
+	GitHubLinks     bool
+	GitHubImages    bool
+	MaxFileMB       string
+	MaxTotalMB      string
+	MaxFiles        string
+}
+
+func (f HydratorForm) applyTo(st *HydratorState) {
+	st.Enabled = f.Enabled
+	st.JiraComments = f.JiraComments
+	st.JiraLinks = f.JiraLinks
+	st.JiraAttachments = f.JiraAttachments
+	st.GitHubComments = f.GitHubComments
+	st.GitHubLinks = f.GitHubLinks
+	st.GitHubImages = f.GitHubImages
+	st.MaxFileMB = f.MaxFileMB
+	st.MaxTotalMB = f.MaxTotalMB
+	st.MaxFiles = f.MaxFiles
+}
+
 // AgyModel is a model agy can run: its ID, which a rule or a pick names,
 // and its label.
 type AgyModel struct {
@@ -747,6 +795,29 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true, "RepoView": "setup", "Query": ""})
 			return
 		}
+	case "hydrator":
+		if s.Hydrator == nil {
+			http.NotFound(w, r)
+			return
+		}
+		form := HydratorForm{
+			Enabled:         formChecked(f.Get("enabled")),
+			JiraComments:    formChecked(f.Get("jira_comments")),
+			JiraLinks:       formChecked(f.Get("jira_links")),
+			JiraAttachments: formChecked(f.Get("jira_attachments")),
+			GitHubComments:  formChecked(f.Get("github_comments")),
+			GitHubLinks:     formChecked(f.Get("github_links")),
+			GitHubImages:    formChecked(f.Get("github_images")),
+			MaxFileMB:       strings.TrimSpace(f.Get("max_file_mb")),
+			MaxTotalMB:      strings.TrimSpace(f.Get("max_total_mb")),
+			MaxFiles:        strings.TrimSpace(f.Get("max_files")),
+		}
+		if said, err = s.Hydrator(form); err != nil {
+			st := s.State()
+			form.applyTo(&st.Hydrator)
+			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true, "RepoView": "setup", "Query": ""})
+			return
+		}
 	case "schedule":
 		form := ScheduleForm{
 			ID:      strings.TrimSpace(f.Get("id")),
@@ -870,4 +941,8 @@ func newPreviewID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return "p_" + hex.EncodeToString(b[:])
+}
+
+func formChecked(raw string) bool {
+	return raw == "1" || raw == "on" || raw == "true"
 }

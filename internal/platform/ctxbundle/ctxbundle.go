@@ -1,0 +1,611 @@
+// Package ctxbundle defines the serializable hydrated context contract shared across the orchestrator, planner, and worker.
+package ctxbundle
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Default size and count limits for Layer 1 context hydration.
+const (
+	DefaultMaxFileBytes       int64 = 50 << 20
+	DefaultMaxTotalBytes      int64 = 200 << 20
+	DefaultMaxFiles                 = 25
+	DefaultMaxInlineBytes           = 48 << 10
+	DefaultMaxStagedTextBytes int64 = 8 << 20
+	DefaultMaxScanBytes       int64 = 64 << 20
+	MaxAllowedFileBytes       int64 = 500 << 20
+	MaxInlineJSONBytes              = 64 << 10
+)
+
+var (
+	recordIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	attachmentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+	sha256Pattern         = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	rawURLPattern         = regexp.MustCompile(`https://[^\s<>"'` + "`" + `]+`)
+)
+
+// Limits bounds attachment downloads, secret scanning, and inline prompt context.
+type Limits struct {
+	MaxFileBytes       int64
+	MaxTotalBytes      int64
+	MaxFiles           int
+	MaxInlineBytes     int
+	MaxStagedTextBytes int64
+	MaxScanBytes       int64
+}
+
+// DefaultLimits returns the enterprise default hydration bounds.
+func DefaultLimits() Limits {
+	return Limits{
+		MaxFileBytes:       DefaultMaxFileBytes,
+		MaxTotalBytes:      DefaultMaxTotalBytes,
+		MaxFiles:           DefaultMaxFiles,
+		MaxInlineBytes:     DefaultMaxInlineBytes,
+		MaxStagedTextBytes: DefaultMaxStagedTextBytes,
+		MaxScanBytes:       DefaultMaxScanBytes,
+	}
+}
+
+// Config configures context hydration in orchestrator.json.
+type Config struct {
+	Native NativeConfig `json:"native,omitzero"`
+	Limits LimitsConfig `json:"limits,omitzero"`
+}
+
+// NativeConfig toggles Layer 1 deterministic native hydration features.
+// Omitted pointer fields default to true so native hydration is on by default.
+type NativeConfig struct {
+	Off             bool  `json:"off,omitempty"`
+	JiraComments    *bool `json:"jira_comments,omitempty"`
+	JiraLinks       *bool `json:"jira_links,omitempty"`
+	JiraAttachments *bool `json:"jira_attachments,omitempty"`
+	GitHubComments  *bool `json:"github_comments,omitempty"`
+	GitHubLinks     *bool `json:"github_links,omitempty"`
+	GitHubImages    *bool `json:"github_images,omitempty"`
+}
+
+// LimitsConfig overrides default per-file and per-record attachment limits.
+type LimitsConfig struct {
+	MaxFileMB  int `json:"max_file_mb,omitempty"`
+	MaxTotalMB int `json:"max_total_mb,omitempty"`
+	MaxFiles   int `json:"max_files,omitempty"`
+}
+
+// NativeEnabled reports whether Layer 1 native hydration is enabled overall.
+func (c Config) NativeEnabled() bool { return !c.Native.Off }
+
+func boolDefaultTrue(p *bool) bool { return p == nil || *p }
+
+// JiraCommentsEnabled reports whether pre-pickup Jira comments are hydrated.
+func (c Config) JiraCommentsEnabled() bool {
+	return c.NativeEnabled() && boolDefaultTrue(c.Native.JiraComments)
+}
+
+// JiraLinksEnabled reports whether Jira parent/linked issues and remote links are hydrated.
+func (c Config) JiraLinksEnabled() bool {
+	return c.NativeEnabled() && boolDefaultTrue(c.Native.JiraLinks)
+}
+
+// JiraAttachmentsEnabled reports whether Jira attachments are downloaded and staged.
+func (c Config) JiraAttachmentsEnabled() bool {
+	return c.NativeEnabled() && boolDefaultTrue(c.Native.JiraAttachments)
+}
+
+// GitHubCommentsEnabled reports whether pre-pickup GitHub issue comments are hydrated.
+func (c Config) GitHubCommentsEnabled() bool {
+	return c.NativeEnabled() && boolDefaultTrue(c.Native.GitHubComments)
+}
+
+// GitHubLinksEnabled reports whether same-org linked GitHub issues/PRs are hydrated.
+func (c Config) GitHubLinksEnabled() bool {
+	return c.NativeEnabled() && boolDefaultTrue(c.Native.GitHubLinks)
+}
+
+// GitHubImagesEnabled reports whether embedded GitHub asset images are downloaded and staged.
+func (c Config) GitHubImagesEnabled() bool {
+	return c.NativeEnabled() && boolDefaultTrue(c.Native.GitHubImages)
+}
+
+// IsDefault reports whether c matches all built-in defaults.
+func (c Config) IsDefault() bool {
+	return !c.Native.Off &&
+		c.Native.JiraComments == nil &&
+		c.Native.JiraLinks == nil &&
+		c.Native.JiraAttachments == nil &&
+		c.Native.GitHubComments == nil &&
+		c.Native.GitHubLinks == nil &&
+		c.Native.GitHubImages == nil &&
+		c.Limits.MaxFileMB == 0 &&
+		c.Limits.MaxTotalMB == 0 &&
+		c.Limits.MaxFiles == 0
+}
+
+// EffectiveLimits returns the resolved byte and count limits for c.
+func (c Config) EffectiveLimits() Limits {
+	l := DefaultLimits()
+	if c.Limits.MaxFileMB > 0 {
+		l.MaxFileBytes = int64(c.Limits.MaxFileMB) << 20
+	}
+	if c.Limits.MaxTotalMB > 0 {
+		l.MaxTotalBytes = int64(c.Limits.MaxTotalMB) << 20
+	}
+	if c.Limits.MaxFiles > 0 {
+		l.MaxFiles = c.Limits.MaxFiles
+	}
+	return l
+}
+
+// Validate checks configured limits for valid bounds and consistency.
+func (c Config) Validate() error {
+	if c.Limits.MaxFileMB < 0 || c.Limits.MaxFileMB > 500 {
+		return fmt.Errorf("hydrator max_file_mb %d must be between 0 and 500", c.Limits.MaxFileMB)
+	}
+	if c.Limits.MaxTotalMB < 0 || c.Limits.MaxTotalMB > 2000 {
+		return fmt.Errorf("hydrator max_total_mb %d must be between 0 and 2000", c.Limits.MaxTotalMB)
+	}
+	if c.Limits.MaxFiles < 0 || c.Limits.MaxFiles > 200 {
+		return fmt.Errorf("hydrator max_files %d must be between 0 and 200", c.Limits.MaxFiles)
+	}
+	if c.Limits.MaxFileMB > 0 && c.Limits.MaxTotalMB > 0 && c.Limits.MaxTotalMB < c.Limits.MaxFileMB {
+		return fmt.Errorf("hydrator max_total_mb (%d) must be at least max_file_mb (%d)", c.Limits.MaxTotalMB, c.Limits.MaxFileMB)
+	}
+	return nil
+}
+
+// Bundle is the serializable hydrated context carried across orchestrator, planner, and worker.
+type Bundle struct {
+	Version         int          `json:"version"`
+	RecordID        string       `json:"record_id,omitempty"`
+	Updated         time.Time    `json:"updated,omitzero"`
+	Items           []Item       `json:"items,omitempty"`
+	Attachments     []Attachment `json:"attachments,omitempty"`
+	UnresolvedLinks []Link       `json:"unresolved_links,omitempty"`
+	Warnings        []string     `json:"warnings,omitempty"`
+}
+
+// Item is one hydrated text entry such as a comment, linked issue, parent, or remote link.
+type Item struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"`
+	Source     string    `json:"source,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	URL        string    `json:"url,omitempty"`
+	Author     string    `json:"author,omitempty"`
+	Created    time.Time `json:"created,omitzero"`
+	Body       string    `json:"body,omitempty"`
+	StagedFile string    `json:"staged_file,omitempty"`
+}
+
+// Attachment describes one staged or skipped ticket attachment.
+type Attachment struct {
+	Name          string `json:"name"`
+	OrigName      string `json:"orig_name,omitempty"`
+	SourceID      string `json:"source_id,omitempty"`
+	Source        string `json:"source,omitempty"`
+	MIME          string `json:"mime,omitempty"`
+	Kind          string `json:"kind"`
+	Size          int64  `json:"size,omitempty"`
+	SHA256        string `json:"sha256,omitempty"`
+	URL           string `json:"url,omitempty"`
+	Summary       string `json:"summary,omitempty"`
+	Fenced        bool   `json:"fenced,omitempty"`
+	SkippedReason string `json:"skipped_reason,omitempty"`
+}
+
+// Link records an external URL discovered during hydration.
+type Link struct {
+	URL      string `json:"url"`
+	Host     string `json:"host,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Hydrated bool   `json:"hydrated,omitempty"`
+	Warning  string `json:"warning,omitempty"`
+}
+
+// ValidRecordID reports whether id is safe for a context cache directory name.
+func ValidRecordID(id string) bool { return recordIDPattern.MatchString(id) }
+
+// ValidAttachmentName reports whether name is a safe lowercase staged attachment filename.
+func ValidAttachmentName(name string) bool { return attachmentNamePattern.MatchString(name) }
+
+// Empty reports whether b carries no hydrated items, attachments, unresolved links, or warnings.
+func (b Bundle) Empty() bool {
+	return len(b.Items) == 0 && len(b.Attachments) == 0 && len(b.UnresolvedLinks) == 0 && len(b.Warnings) == 0
+}
+
+// HasStagedAttachments reports whether b includes at least one downloadable staged attachment.
+func (b Bundle) HasStagedAttachments() bool {
+	for _, att := range b.Attachments {
+		if att.Kind != "skipped" && att.SHA256 != "" && ValidAttachmentName(att.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// Clone returns a deep copy of b.
+func (b Bundle) Clone() Bundle {
+	cp := b
+	cp.Items = slices.Clone(b.Items)
+	cp.Attachments = slices.Clone(b.Attachments)
+	cp.UnresolvedLinks = slices.Clone(b.UnresolvedLinks)
+	cp.Warnings = slices.Clone(b.Warnings)
+	return cp
+}
+
+// Validate verifies structural invariants and path-safe names in b.
+func (b Bundle) Validate() error {
+	var errs []error
+	if b.Version != 0 && b.Version != 1 {
+		errs = append(errs, fmt.Errorf("context version %d is unsupported", b.Version))
+	}
+	if b.RecordID != "" && !ValidRecordID(b.RecordID) {
+		errs = append(errs, fmt.Errorf("context record_id %q is invalid", b.RecordID))
+	}
+	seenAtt := map[string]bool{}
+	hasStaged := false
+	for i, att := range b.Attachments {
+		if !ValidAttachmentName(att.Name) {
+			errs = append(errs, fmt.Errorf("context attachment[%d] name %q is invalid", i, att.Name))
+			continue
+		}
+		if seenAtt[att.Name] {
+			errs = append(errs, fmt.Errorf("context attachment %q is duplicated", att.Name))
+		}
+		seenAtt[att.Name] = true
+		if att.Size < 0 {
+			errs = append(errs, fmt.Errorf("context attachment %q has negative size", att.Name))
+		}
+		if att.Kind != "skipped" {
+			hasStaged = true
+			if !sha256Pattern.MatchString(att.SHA256) {
+				errs = append(errs, fmt.Errorf("context attachment %q sha256 %q is invalid", att.Name, att.SHA256))
+			}
+		}
+	}
+	if hasStaged && b.RecordID == "" {
+		errs = append(errs, errors.New("context record_id is required when attachments are present"))
+	}
+	for i, it := range b.Items {
+		if it.StagedFile != "" && !ValidAttachmentName(it.StagedFile) {
+			errs = append(errs, fmt.Errorf("context item[%d] staged_file %q is invalid", i, it.StagedFile))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// InlineBounded returns a clone of b trimmed so its JSON encoding stays within maxBytes.
+func (b Bundle) InlineBounded(maxBytes int) Bundle {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxInlineBytes
+	}
+	cp := b.Clone()
+	if cp.Version == 0 {
+		cp.Version = 1
+	}
+	if encodedSize(cp) <= maxBytes {
+		return cp
+	}
+	for i := range cp.Items {
+		if len(cp.Items[i].Body) > 512 {
+			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, 512) + "…"
+		}
+	}
+	if encodedSize(cp) <= maxBytes {
+		return cp
+	}
+	for i := range cp.Items {
+		if cp.Items[i].StagedFile != "" {
+			cp.Items[i].Body = ""
+		} else if len(cp.Items[i].Body) > 120 {
+			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, 120) + "…"
+		}
+	}
+	if encodedSize(cp) <= maxBytes {
+		return cp
+	}
+	for len(cp.Items) > 0 && encodedSize(cp) > maxBytes {
+		cp.Items = cp.Items[:len(cp.Items)-1]
+	}
+	for len(cp.UnresolvedLinks) > 0 && encodedSize(cp) > maxBytes {
+		cp.UnresolvedLinks = cp.UnresolvedLinks[:len(cp.UnresolvedLinks)-1]
+	}
+	for len(cp.Warnings) > 0 && encodedSize(cp) > maxBytes {
+		cp.Warnings = cp.Warnings[:len(cp.Warnings)-1]
+	}
+	return cp
+}
+
+func encodedSize(v any) int {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(data)
+}
+
+func clipUTF8(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(s) <= limit {
+		return s
+	}
+	n := limit
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+var blockedArchiveExts = map[string]bool{
+	".zip": true, ".tar": true, ".gz": true, ".tgz": true, ".7z": true,
+	".rar": true, ".dmg": true, ".pkg": true, ".exe": true, ".msi": true,
+	".bin": true, ".iso": true, ".jar": true, ".war": true, ".class": true,
+	".so": true, ".dylib": true, ".dll": true, ".o": true,
+}
+
+var allowedTextExts = map[string]bool{
+	".log": true, ".txt": true, ".json": true, ".har": true, ".yaml": true,
+	".yml": true, ".xml": true, ".csv": true, ".tsv": true, ".md": true,
+	".sql": true, ".html": true, ".htm": true, ".css": true, ".js": true,
+	".ts": true, ".go": true, ".py": true, ".java": true, ".kt": true,
+	".rb": true, ".rs": true, ".sh": true, ".stacktrace": true, ".out": true,
+	".err": true, ".diff": true, ".patch": true, ".conf": true, ".ini": true,
+	".toml": true, ".example": true,
+}
+
+// ClassifyAttachment determines the storage kind and whether origName with sniffedMIME may be staged.
+func ClassifyAttachment(origName, sniffedMIME string) (kind string, allowed bool) {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(origName)))
+	if blockedArchiveExts[ext] {
+		return "skipped", false
+	}
+	mime := strings.ToLower(strings.TrimSpace(strings.Split(sniffedMIME, ";")[0]))
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return "image", true
+	case "application/pdf":
+		return "pdf", true
+	case "video/mp4", "video/quicktime", "video/webm":
+		return "video", true
+	case "audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/ogg", "audio/webm":
+		return "audio", true
+	}
+	if strings.HasPrefix(mime, "text/") || mime == "application/json" || mime == "application/xml" {
+		if ext == "" || allowedTextExts[ext] || ext == ".env.example" {
+			return "text", true
+		}
+		if mime == "text/plain" || mime == "text/csv" || mime == "text/markdown" {
+			return "text", true
+		}
+	}
+	if ext == ".mp4" || ext == ".mov" || ext == ".webm" {
+		if strings.HasPrefix(mime, "video/") {
+			return "video", true
+		}
+	}
+	if ext == ".mp3" || ext == ".wav" || ext == ".m4a" {
+		if strings.HasPrefix(mime, "audio/") {
+			return "audio", true
+		}
+	}
+	return "skipped", false
+}
+
+// SafeAttachmentName builds a deterministic lowercase filename safe for staging and socket transfer.
+func SafeAttachmentName(shaHex, origName string) string {
+	prefix := strings.ToLower(strings.TrimSpace(shaHex))
+	if len(prefix) > 12 {
+		prefix = prefix[:12]
+	}
+	if prefix == "" {
+		prefix = "att"
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(origName)))
+	ext := cleanExt(filepath.Ext(base))
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	stem = sanitizeToken(stem)
+	if stem == "" {
+		stem = "file"
+	}
+	maxStem := 128 - len(prefix) - 1 - len(ext)
+	if maxStem < 1 {
+		maxStem = 1
+	}
+	if len(stem) > maxStem {
+		stem = strings.TrimRight(stem[:maxStem], ".-_")
+		if stem == "" {
+			stem = "file"
+		}
+	}
+	name := prefix + "-" + stem + ext
+	if !ValidAttachmentName(name) {
+		return prefix + "-file"
+	}
+	return name
+}
+
+func cleanExt(ext string) string {
+	ext = strings.ToLower(ext)
+	if len(ext) < 2 || len(ext) > 12 || ext[0] != '.' {
+		return ""
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return ""
+		}
+	}
+	return ext
+}
+
+func sanitizeToken(s string) string {
+	var b strings.Builder
+	prevDash := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if ok {
+			b.WriteByte(c)
+			prevDash = false
+			continue
+		}
+		if !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	return strings.Trim(b.String(), ".-_")
+}
+
+// ExtractURLs extracts deduplicated https:// URLs from text, stripping trailing punctuation.
+func ExtractURLs(text string) []string {
+	matches := rawURLPattern.FindAllString(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range matches {
+		cleaned := trimURL(raw)
+		if cleaned == "" || seen[cleaned] {
+			continue
+		}
+		u, err := url.Parse(cleaned)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+			continue
+		}
+		seen[cleaned] = true
+		out = append(out, cleaned)
+	}
+	return out
+}
+
+func trimURL(raw string) string {
+	s := raw
+	for len(s) > 0 {
+		last := s[len(s)-1]
+		if strings.ContainsRune(".,;:!?]>\"'", rune(last)) {
+			s = s[:len(s)-1]
+			continue
+		}
+		if last == ')' && strings.Count(s, ")") > strings.Count(s, "(") {
+			s = s[:len(s)-1]
+			continue
+		}
+		break
+	}
+	return s
+}
+
+// FormatPrompt formats b as plain untrusted text suitable for wrapping in a random fence.
+func FormatPrompt(b Bundle, stagedDir string) string {
+	if b.Empty() {
+		return ""
+	}
+	var sb strings.Builder
+	if len(b.Items) > 0 {
+		sb.WriteString("Hydrated ticket context:\n")
+		for _, it := range b.Items {
+			title := singleLine(it.Title)
+			if title == "" {
+				title = it.Kind
+			}
+			fmt.Fprintf(&sb, "- [%s] %s", it.Kind, title)
+			if it.Author != "" {
+				fmt.Fprintf(&sb, " (by %s)", singleLine(it.Author))
+			}
+			if !it.Created.IsZero() {
+				fmt.Fprintf(&sb, " at %s", it.Created.UTC().Format(time.RFC3339))
+			}
+			if it.URL != "" {
+				fmt.Fprintf(&sb, " — %s", it.URL)
+			}
+			sb.WriteByte('\n')
+			if it.Body != "" {
+				for _, line := range strings.Split(strings.TrimRight(it.Body, "\n"), "\n") {
+					fmt.Fprintf(&sb, "  %s\n", line)
+				}
+			}
+			if it.StagedFile != "" {
+				if stagedDir != "" {
+					fmt.Fprintf(&sb, "  Full text staged read-only at %s (inspect with read_file).\n", filepath.Join(stagedDir, it.StagedFile))
+				} else {
+					fmt.Fprintf(&sb, "  Full text staged as %s.\n", it.StagedFile)
+				}
+			}
+		}
+	}
+	if len(b.Attachments) > 0 {
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString("Attachments:\n")
+		for _, att := range b.Attachments {
+			if att.Kind == "skipped" {
+				fmt.Fprintf(&sb, "- %s (%s, %d bytes) [skipped: %s]\n", singleLine(att.OrigName), att.MIME, att.Size, singleLine(att.SkippedReason))
+				continue
+			}
+			loc := att.Name
+			if stagedDir != "" {
+				loc = filepath.Join(stagedDir, att.Name)
+			}
+			fmt.Fprintf(&sb, "- %s (%s, %s, %d bytes) at %s", singleLine(att.OrigName), att.Kind, att.MIME, att.Size, loc)
+			if att.Fenced {
+				sb.WriteString(" (fenced as untrusted data)")
+			}
+			if att.Summary != "" {
+				fmt.Fprintf(&sb, " — %s", singleLine(att.Summary))
+			}
+			sb.WriteByte('\n')
+		}
+	}
+	if len(b.UnresolvedLinks) > 0 {
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString("External links referenced:\n")
+		for _, ln := range b.UnresolvedLinks {
+			status := "not fetched"
+			if ln.Hydrated {
+				status = "hydrated"
+			}
+			if ln.Title != "" {
+				fmt.Fprintf(&sb, "- %s — %s (%s)\n", singleLine(ln.Title), ln.URL, status)
+			} else {
+				fmt.Fprintf(&sb, "- %s (%s)\n", ln.URL, status)
+			}
+		}
+	}
+	if len(b.Warnings) > 0 {
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString("Hydration notices:\n")
+		for _, w := range b.Warnings {
+			fmt.Fprintf(&sb, "- %s\n", singleLine(w))
+		}
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func singleLine(s string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(cleaned), " ")
+}

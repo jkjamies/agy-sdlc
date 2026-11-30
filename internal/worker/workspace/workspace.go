@@ -343,6 +343,13 @@ func MakeLogDir() (string, error) {
 	return makeScopedDir("agy-logs-*")
 }
 
+// MakeContextDir creates a task-scoped directory under /tmp (falling back to
+// the OS temp directory) with resolved symlinks and 0700 permissions for
+// staging read-only hydrated context attachments.
+func MakeContextDir() (string, error) {
+	return makeScopedDir("agy-ctx-*")
+}
+
 func makeScopedDir(pattern string) (string, error) {
 	raw, err := os.MkdirTemp("/tmp", pattern)
 	if err != nil {

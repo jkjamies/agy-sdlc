@@ -34,6 +34,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -285,6 +286,11 @@ type Orchestrator struct {
 	// Paused reports whether the queue is currently paused so new model work
 	// does not start while paused.
 	Paused func() bool
+	// Hydrate fetches and caches native ticket context before triage/planning
+	// and after owner Q&A replies. Nil skips hydration.
+	Hydrate func(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) (*ctxbundle.Bundle, error)
+	// LoadContext loads cached ticket context for recordID without fetching.
+	LoadContext func(recordID string) (*ctxbundle.Bundle, error)
 
 	// modelDown is set when a model call fails during a pass; the records
 	// still waiting for one wait for the next pass.
@@ -769,4 +775,26 @@ func (o *Orchestrator) cancelModel(id string) {
 	if o.Pool != nil {
 		o.Pool.Cancel(id)
 	}
+}
+
+func (o *Orchestrator) hydrateRecord(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) *ctxbundle.Bundle {
+	if o.Hydrate == nil || IsSchedule(rec) || !hasTicket(rec) {
+		return o.loadContext(rec.ID)
+	}
+	b, err := o.Hydrate(ctx, rec, sources, extraTexts...)
+	if err != nil {
+		return o.loadContext(rec.ID)
+	}
+	return b
+}
+
+func (o *Orchestrator) loadContext(recordID string) *ctxbundle.Bundle {
+	if o.LoadContext == nil || recordID == "" {
+		return nil
+	}
+	b, err := o.LoadContext(recordID)
+	if err != nil {
+		return nil
+	}
+	return b
 }

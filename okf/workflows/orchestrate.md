@@ -120,7 +120,14 @@ others:
      orchestrator lock.
 
 Each step is saved before the next begins, so a restart, or a pass that
-stops halfway, resumes where it was.
+stops halfway, resumes where it was. Before triage/planning in `found`, and
+whenever an edited ticket or an owner `approval` Q&A/`/replan` reply arrives,
+[hydrator](/modules/hydrator.md) fetches Layer 1 deterministic native ticket
+context (pre-pickup comments, parent/linked issues, remote links, bounded
+attachments) into `<own>/context/<lower(record-id)>/`; subsequent `Continue`,
+`Retry`, worker execution, and PR `resolve` rounds recycle the cached
+`bundle.json` and attachments (trimmed via `fitTaskContext` when needed to stay
+within `queue.MaxItem`) without re-polling Jira or GitHub.
 
 **When passes run:** `serve` runs one every interval, two minutes by
 default. With `webhooks` in the config it also listens, and a signed event

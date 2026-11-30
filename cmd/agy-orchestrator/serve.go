@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/intake"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
@@ -516,7 +517,7 @@ func (e *env) serveWorker(path, group string) (func(), error) {
 		return nil, fmt.Errorf("--worker-socket: %w", err)
 	}
 	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
-	srv := (&queue.Server{Queue: q, Outputs: dirs.Outputs.State, Logf: func(format string, args ...any) {
+	srv := (&queue.Server{Queue: q, Outputs: dirs.Outputs.State, ContextRoot: filepath.Join(dirs.Own, "context"), Logf: func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printable(fmt.Sprintf(format, args...)))
 	}}).HTTPServer()
 	go func() {
@@ -573,9 +574,11 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 	// The config's secret files are asked for as each task starts: the
 	// page saves a Jira token, and the sources are read each pass, without
 	// a restart.
-	w := worker.Worker{Layout: ly, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets, Logf: func(format string, args ...any) {
-		logLine(os.Stderr, "worker: "+format, args...)
-	}}
+	w := worker.Worker{Layout: ly, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets,
+		AttachmentFetcher: hydrator.Store{Root: filepath.Join(dirs.Own, "context")}.FetchAttachment,
+		Logf: func(format string, args ...any) {
+			logLine(os.Stderr, "worker: "+format, args...)
+		}}
 	release, err := w.Lock()
 	if err != nil {
 		return worker.Worker{}, nil, fmt.Errorf("another worker takes tasks from this machine's queue; stop it, or serve without --shared-user: %w", err)
@@ -600,12 +603,17 @@ func (e *env) tasks(w worker.Worker) func(ctx context.Context, wake <-chan struc
 // triageAgy builds the headless agy triager and planner for --shared-user,
 // using the worker's validated layout and the configured plan model.
 func (e *env) triageAgy(w worker.Worker, repos func(string) (repoconfig.Config, error)) *planner.Agy {
+	root := e.stateRoot
+	if dirs, err := e.dirs(); err == nil {
+		root = dirs.Own
+	}
 	return &planner.Agy{
-		Layout:   w.Layout,
-		Sandbox:  w.Sandbox,
-		Repos:    repos,
-		Model:    e.planModel,
-		ModelWhy: e.planModelChoice,
+		Layout:       w.Layout,
+		Sandbox:      w.Sandbox,
+		Repos:        repos,
+		Model:        e.planModel,
+		ModelWhy:     e.planModelChoice,
+		StageContext: hydrator.Store{Root: filepath.Join(root, "context")}.Stage,
 	}
 }
 
