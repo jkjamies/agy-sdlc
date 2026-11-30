@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+)
+
+func TestHydratorCommandStatusSetAndReset(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
+		t.Fatalf("init = %d, %v", code, err)
+	}
+	orchPath := filepath.Join(home, ".agy-sdlc", "orchestrator.json")
+
+	if code, err := hydratorCmd([]string{"status"}); code != 0 || err != nil {
+		t.Fatalf("hydrator status = %d, %v", code, err)
+	}
+	if code, err := hydratorCmd([]string{"bogus"}); code == 0 || err == nil {
+		t.Fatalf("hydrator bogus = %d, %v; want error", code, err)
+	}
+	if code, err := hydratorCmd([]string{"set"}); code == 0 || err == nil {
+		t.Fatalf("hydrator set (no flags) = %d, %v; want error", code, err)
+	}
+	if code, err := hydratorCmd([]string{"set", "--max-file-mb", "9999"}); code == 0 || err == nil {
+		t.Fatalf("hydrator set (invalid max-file-mb) = %d, %v; want error", code, err)
+	}
+	if code, err := hydratorCmd([]string{"set", "--max-file-mb", "20", "--max-total-mb", "10", "--max-files", "5"}); code == 0 || err == nil {
+		t.Fatalf("hydrator set (max_total < max_file) = %d, %v; want error", code, err)
+	}
+
+	setArgs := []string{
+		"set",
+		"--max-file-mb", "20",
+		"--max-total-mb", "100",
+		"--max-files", "12",
+	}
+	if code, err := hydratorCmd(setArgs); code != 0 || err != nil {
+		t.Fatalf("hydrator set = %d, %v", code, err)
+	}
+	cfg, err := loadConfig(orchPath)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	hc := cfg.hydratorConfig()
+	if hc.Limits.MaxFileMB != 20 || hc.Limits.MaxTotalMB != 100 || hc.Limits.MaxFiles != 12 {
+		t.Fatalf("unexpected limits: %+v", hc.Limits)
+	}
+
+	// Production loadConfig accepts a full previous-CLI JSON with native toggles while rejecting unknown hydrator keys.
+	legacyFile := filepath.Join(t.TempDir(), "legacy-orchestrator.json")
+	legacyJSON := `{"hydrator":{"native":{"off":false,"jira_comments":true,"jira_links":true,"jira_attachments":false,"github_comments":true,"github_links":true,"github_images":false},"limits":{"max_file_mb":25,"max_files":8}}}`
+	if err := os.WriteFile(legacyFile, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyLoaded, err := loadConfig(legacyFile)
+	if err != nil {
+		t.Fatalf("loadConfig(legacy native): %v", err)
+	}
+	if got := legacyLoaded.hydratorConfig().Limits; got.MaxFileMB != 25 || got.MaxFiles != 8 {
+		t.Fatalf("loadConfig(legacy native) Limits = %+v, want MaxFileMB=25 MaxFiles=8", got)
+	}
+	if _, err := parseConfig([]byte(`{"hydrator":{"bogus":true}}`), orchPath); err == nil {
+		t.Fatal("parseConfig(unknown hydrator key) = nil, want error")
+	}
+
+	// Resetting every changed option back to defaults removes the "hydrator" block.
+	resetArgs := []string{
+		"set",
+		"--max-file-mb", "0",
+		"--max-total-mb", "0",
+		"--max-files", "0",
+	}
+	if code, err := hydratorCmd(resetArgs); code != 0 || err != nil {
+		t.Fatalf("hydrator reset = %d, %v", code, err)
+	}
+	raw, err := os.ReadFile(orchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"hydrator"`) {
+		t.Fatalf("orchestrator.json still contains hydrator after reset:\n%s", raw)
+	}
+}
+
+func TestLiveHydratorAndLoadCachedContext(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	orchPath := filepath.Join(dir, "orchestrator.json")
+	if err := os.WriteFile(orchPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := hydrator.Store{Root: filepath.Join(dir, "context")}
+	loader := loadCachedContext(st)
+	if b, err := loader("KW-12"); err != nil || b != nil {
+		t.Fatalf("loadCachedContext(missing) = (%+v, %v), want (nil, nil)", b, err)
+	}
+	want := ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-12",
+		Items:    []ctxbundle.Item{{ID: "c1", Kind: "comment", Body: "hello"}},
+	}
+	if err := st.Save("KW-12", want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loader("KW-12")
+	if err != nil || got == nil || len(got.Items) != 1 || got.Items[0].ID != "c1" {
+		t.Fatalf("loadCachedContext(present) = (%+v, %v)", got, err)
+	}
+
+	h := liveHydrator(orchPath, config{}, st)
+	if b, err := h(context.Background(), store.Record{ID: "KW-12", Source: "missing"}, []tickets.Source{}); err == nil || b != nil {
+		t.Fatalf("liveHydrator(missing source) = (%+v, %v), want error", b, err)
+	}
+
+	pngHeader := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	jiraSrc := &fakeHydrateJiraSource{
+		data: tickets.JiraHydrateData{
+			DescriptionLinks: []tickets.ADFLink{{Text: "Spec", URL: "https://docs.example.com/spec"}},
+			Comments:         []tickets.Remark{{ByOwner: true, Body: "Jira comment https://logs.example.com/1"}},
+			CommentLinks:     []tickets.ADFLink{{Text: "Runbook", URL: "https://docs.example.com/runbook"}},
+			Parent:           &tickets.JiraLinkedIssue{Key: "KW-1", Relation: "parent", Summary: "Epic", Status: "Open", URL: "https://acme.atlassian.net/browse/KW-1"},
+			LinkedIssues:     []tickets.JiraLinkedIssue{{Key: "KW-2", Relation: "blocks", Summary: "Other", Status: "Done", URL: "https://acme.atlassian.net/browse/KW-2", Links: []tickets.ADFLink{{Text: "L", URL: "https://docs.example.com/l"}}}},
+			RemoteLinks:      []tickets.JiraRemoteLink{{URL: "https://docs.example.com/remote", Title: "Remote", Relationship: "relates"}},
+			Attachments:      []tickets.JiraAttachment{{ID: "1", Filename: "shot.png", MIME: "image/png", Size: int64(len(pngHeader)), ContentURL: "https://acme.atlassian.net/att/1"}},
+		},
+		files: map[string][]byte{"https://acme.atlassian.net/att/1": pngHeader},
+	}
+	jb, err := h(context.Background(), store.Record{
+		ID:     "KW-21",
+		Source: "jira",
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-21", URL: "https://acme.atlassian.net/browse/KW-21"},
+	}, []tickets.Source{jiraSrc})
+	if err != nil || jb == nil || len(jb.Attachments) != 1 || len(jb.Items) != 4 {
+		t.Fatalf("liveHydrator(jira) = (%+v, %v)", jb, err)
+	}
+
+	ghSrc := &fakeHydrateGitHubSource{
+		data: tickets.GitHubHydrateData{
+			Comments:       []tickets.Remark{{ByOwner: false, Body: "GH comment"}},
+			ImageURLs:      []string{"https://private-user-images.githubusercontent.com/1/shot.png?jwt=abc"},
+			KnownImageURLs: []string{"https://github.com/user-attachments/assets/12345678-1234-1234-1234-1234567890ab"},
+			LinkedItems:    []tickets.GitHubLinkedItem{{Repo: "o/r", Number: 9, IsPR: true, Title: "PR", State: "open", URL: "https://github.com/o/r/pull/9", Body: "linked"}},
+		},
+		files: map[string][]byte{"https://private-user-images.githubusercontent.com/1/shot.png?jwt=abc": pngHeader},
+	}
+	gb, err := h(context.Background(), store.Record{
+		ID:     "o-r-21-abc123",
+		Source: "github:r",
+		Ticket: tickets.Ticket{Source: "github", Key: "o/r#21"},
+	}, []tickets.Source{ghSrc})
+	if err != nil || gb == nil || len(gb.Attachments) != 1 || len(gb.Items) != 2 {
+		t.Fatalf("liveHydrator(github) = (%+v, %v)", gb, err)
+	}
+
+	// Intake-disabled offSource wrappers still allow hydration of already-taken records.
+	offJira := offSource{jiraSrc}
+	offJB, err := h(context.Background(), store.Record{
+		ID:     "KW-22",
+		Source: "jira",
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-22", URL: "https://acme.atlassian.net/browse/KW-22"},
+	}, []tickets.Source{offJira})
+	if err != nil || offJB == nil || len(offJB.Attachments) != 1 || len(offJB.Items) != 4 {
+		t.Fatalf("liveHydrator(offSource jira) = (%+v, %v)", offJB, err)
+	}
+	offGH := offSource{ghSrc}
+	offGB, err := h(context.Background(), store.Record{
+		ID:     "o-r-22-abc123",
+		Source: "github:r",
+		Ticket: tickets.Ticket{Source: "github", Key: "o/r#22"},
+	}, []tickets.Source{offGH})
+	if err != nil || offGB == nil || len(offGB.Attachments) != 1 || len(offGB.Items) != 2 {
+		t.Fatalf("liveHydrator(offSource github) = (%+v, %v)", offGB, err)
+	}
+
+	jiraSrc.err = errors.New("jira boom")
+	if _, err := (jiraHydrateAdapter{src: jiraSrc}).HydrateData(context.Background(), "KW-21"); err == nil {
+		t.Fatal("jiraHydrateAdapter.HydrateData(error) = nil, want error")
+	}
+	ghSrc.err = errors.New("gh boom")
+	if _, err := (githubHydrateAdapter{src: ghSrc}).HydrateData(context.Background(), "o/r#21"); err == nil {
+		t.Fatal("githubHydrateAdapter.HydrateData(error) = nil, want error")
+	}
+}
+
+type fakeHydrateJiraSource struct {
+	data  tickets.JiraHydrateData
+	err   error
+	files map[string][]byte
+}
+
+func (f *fakeHydrateJiraSource) Name() string                                   { return "jira" }
+func (f *fakeHydrateJiraSource) Find(context.Context) ([]tickets.Ticket, error) { return nil, nil }
+func (f *fakeHydrateJiraSource) Get(context.Context, string) (tickets.Ticket, bool, error) {
+	return tickets.Ticket{}, false, nil
+}
+func (f *fakeHydrateJiraSource) Comment(context.Context, string, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+func (f *fakeHydrateJiraSource) Comments(context.Context, string, time.Time) ([]tickets.Remark, error) {
+	return nil, nil
+}
+func (f *fakeHydrateJiraSource) Link(context.Context, string, string, string) error { return nil }
+func (f *fakeHydrateJiraSource) Unlabel(context.Context, string) error              { return nil }
+func (f *fakeHydrateJiraSource) UnlabelRepo(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (f *fakeHydrateJiraSource) HydrateData(context.Context, string) (tickets.JiraHydrateData, error) {
+	return f.data, f.err
+}
+func (f *fakeHydrateJiraSource) DownloadAttachment(_ context.Context, contentURL string, dst io.Writer, _ int64) (int64, error) {
+	b, ok := f.files[contentURL]
+	if !ok {
+		return 0, errors.New("not found")
+	}
+	n, err := dst.Write(b)
+	return int64(n), err
+}
+
+type fakeHydrateGitHubSource struct {
+	data  tickets.GitHubHydrateData
+	err   error
+	files map[string][]byte
+}
+
+func (f *fakeHydrateGitHubSource) Name() string                                   { return "github:r" }
+func (f *fakeHydrateGitHubSource) Find(context.Context) ([]tickets.Ticket, error) { return nil, nil }
+func (f *fakeHydrateGitHubSource) Get(context.Context, string) (tickets.Ticket, bool, error) {
+	return tickets.Ticket{}, false, nil
+}
+func (f *fakeHydrateGitHubSource) Comment(context.Context, string, string) (time.Time, error) {
+	return time.Time{}, nil
+}
+func (f *fakeHydrateGitHubSource) Comments(context.Context, string, time.Time) ([]tickets.Remark, error) {
+	return nil, nil
+}
+func (f *fakeHydrateGitHubSource) Link(context.Context, string, string, string) error { return nil }
+func (f *fakeHydrateGitHubSource) Unlabel(context.Context, string) error              { return nil }
+func (f *fakeHydrateGitHubSource) UnlabelRepo(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (f *fakeHydrateGitHubSource) HydrateData(context.Context, string) (tickets.GitHubHydrateData, error) {
+	return f.data, f.err
+}
+func (f *fakeHydrateGitHubSource) DownloadImage(_ context.Context, rawURL string, dst io.Writer, _ int64) (int64, error) {
+	b, ok := f.files[rawURL]
+	if !ok {
+		return 0, errors.New("not found")
+	}
+	n, err := dst.Write(b)
+	return int64(n), err
+}

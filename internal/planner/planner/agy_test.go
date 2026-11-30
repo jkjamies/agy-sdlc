@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -1310,5 +1311,48 @@ func TestAgyPlanTargetsCaptureResolutionBoundsAndFiltering(t *testing.T) {
 	brokenRepo := gitx.Repo{WorkTree: t.TempDir(), GitDir: filepath.Join(t.TempDir(), "missing")}
 	if got := resolvePlanTargets(context.Background(), brokenRepo, wantHead, []rawPlanTarget{{Path: "main.go", Symbols: []string{"Main"}}}); len(got) != 0 {
 		t.Fatalf("resolvePlanTargets(brokenRepo) = %+v, want nil", got)
+	}
+}
+
+func TestAgyContextStagingAndFencing(t *testing.T) {
+	t.Parallel()
+	stageDir, err := os.MkdirTemp("/tmp", "agy-ctx-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	in := Input{
+		ID:    "KW-1",
+		Key:   "KW-1",
+		Title: "Fix layout",
+		Body:  "Check attached screenshot",
+		Repo:  "demo",
+		Context: &ctxbundle.Bundle{
+			Version:  1,
+			RecordID: "KW-1",
+			Items:    []ctxbundle.Item{{ID: "c1", Kind: "comment", Author: "alice", Body: "see attached"}},
+			Attachments: []ctxbundle.Attachment{
+				{Name: "aaaaaaaaaaaa-shot.png", OrigName: "shot.png", Kind: "image", MIME: "image/png", Size: 10, SHA256: strings.Repeat("a", 64)},
+			},
+		},
+	}
+	a := &Agy{
+		Layout: layout.Layout{State: t.TempDir(), Work: t.TempDir()},
+		StageContext: func(recordID string, b ctxbundle.Bundle) (string, error) {
+			return stageDir, nil
+		},
+	}
+	cleanup, settings, err := a.stageInputContext(&in)
+	if err != nil {
+		t.Fatalf("stageInputContext = %v", err)
+	}
+	defer cleanup()
+	if !strings.Contains(settings, "read_file(") || !strings.Contains(settings, "write_file(*)") {
+		t.Fatalf("unexpected settings = %s", settings)
+	}
+	msg := fencedMessage(in, "plan", "FIXED")
+	if !strings.Contains(msg, "<<<CONTEXT-FIXED") || !strings.Contains(msg, filepath.Join(stageDir, "aaaaaaaaaaaa-shot.png")) {
+		t.Fatalf("fencedMessage missing staged context:\n%s", msg)
 	}
 }

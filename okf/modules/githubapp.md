@@ -21,9 +21,11 @@ library alone, acting as the owner with the token
 (excluding `page`), and `cmd/`, keeping them out of `worker/`, `validator/`,
 `planner/`, `orchestrator/page`, and non-GitHub `platform/` packages.
 
-- `Client` sends each call with one `Authorization` header and the API
-  version header, refusing redirects to non-`https` (non-loopback) targets so
-  tokens never cross a network in the clear. Calls time out after 60 seconds
+- `Client.Do` and `Client.DoAccept` send each call with one `Authorization` header,
+  the API version header, and `Accept` (`application/vnd.github+json` by default or
+  an explicit media type such as `application/vnd.github.full+json`), refusing
+  redirects to non-`https` (non-loopback) targets so tokens never cross a network
+  in the clear. Calls time out after 60 seconds
   (preserving any explicit positive `Timeout` on a custom `Client.HTTP` and
   defaulting zero timeouts back to 60 seconds), and responses are capped at
   16 MB.

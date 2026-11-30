@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
@@ -78,6 +79,9 @@ type finishRequest struct {
 type Server struct {
 	Queue   Dir
 	Outputs string
+	// ContextRoot is the orchestrator's canonical context cache root
+	// (<state>/context), used to stream staged attachments to claimed tasks.
+	ContextRoot string
 	// Logf records what the server refuses, as an audit trail. Nil logs
 	// nothing.
 	Logf func(format string, args ...any)
@@ -119,6 +123,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, claimResponse{Claim: claim, Item: it})
 	case strings.HasPrefix(r.URL.Path, "/v1/finish/"):
 		s.finish(w, r, strings.TrimPrefix(r.URL.Path, "/v1/finish/"))
+	case strings.HasPrefix(r.URL.Path, "/v1/attachment/"):
+		s.attachment(w, r, strings.TrimPrefix(r.URL.Path, "/v1/attachment/"))
 	case strings.HasPrefix(r.URL.Path, "/v1/cancelled/"):
 		cancelled, err := s.Queue.Cancelled(strings.TrimPrefix(r.URL.Path, "/v1/cancelled/"))
 		if err != nil {
@@ -212,6 +218,68 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, claim string) {
 		archiveRemotePass(filepath.Join(s.Outputs, id), req.Files)
 	}
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) attachment(w http.ResponseWriter, r *http.Request, rest string) {
+	claim, name, ok := strings.Cut(rest, "/")
+	if !ok || !namePattern.MatchString(claim) || !ctxbundle.ValidAttachmentName(name) {
+		s.refuse(w, r, http.StatusBadRequest, "invalid attachment request")
+		return
+	}
+	it, claimed, err := s.Queue.claimedItem(claim)
+	if err != nil {
+		s.refuse(w, r, http.StatusInternalServerError, "can't read the claim")
+		return
+	}
+	if !claimed {
+		s.refuse(w, r, http.StatusConflict, "not claimed")
+		return
+	}
+	if it.Task.Context == nil || !ctxbundle.ValidRecordID(it.Task.Context.RecordID) {
+		s.refuse(w, r, http.StatusNotFound, "task has no context")
+		return
+	}
+	var att *ctxbundle.Attachment
+	for i := range it.Task.Context.Attachments {
+		if it.Task.Context.Attachments[i].Name == name {
+			att = &it.Task.Context.Attachments[i]
+			break
+		}
+	}
+	if att == nil || att.Kind == "skipped" || att.SHA256 == "" || att.Size < 0 {
+		s.refuse(w, r, http.StatusNotFound, "attachment not in task manifest")
+		return
+	}
+	if s.ContextRoot == "" {
+		s.refuse(w, r, http.StatusNotFound, "context store unavailable")
+		return
+	}
+	attDir := filepath.Join(s.ContextRoot, strings.ToLower(it.Task.Context.RecordID), "attachments")
+	root, err := os.OpenRoot(attDir)
+	if err != nil {
+		s.refuse(w, r, http.StatusNotFound, "attachment unavailable")
+		return
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > ctxbundle.MaxAllowedFileBytes {
+		s.refuse(w, r, http.StatusNotFound, "attachment unavailable")
+		return
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		s.refuse(w, r, http.StatusNotFound, "attachment unavailable")
+		return
+	}
+	defer f.Close()
+	got, err := f.Stat()
+	if err != nil || !got.Mode().IsRegular() || !os.SameFile(info, got) {
+		s.refuse(w, r, http.StatusNotFound, "attachment changed")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(got.Size(), 10))
+	_, _ = io.CopyN(w, f, got.Size())
 }
 
 func regular(path string) bool {
@@ -666,6 +734,61 @@ func (q Remote) Claim() (Item, string, bool, error) {
 		return Item{}, "", false, fmt.Errorf("the orchestrator answered with a claim %.40q", resp.Claim)
 	}
 	return resp.Item, resp.Claim, true, nil
+}
+
+// FetchAttachment streams attachment name for a live claim from the
+// orchestrator socket to dstPath without exceeding maxBytes.
+func (q Remote) FetchAttachment(claim, name, dstPath string, maxBytes int64) error {
+	if !namePattern.MatchString(claim) {
+		return fmt.Errorf("%q is not a claim", claim)
+	}
+	if !ctxbundle.ValidAttachmentName(name) {
+		return fmt.Errorf("%q is not a valid attachment name", name)
+	}
+	if maxBytes <= 0 {
+		maxBytes = ctxbundle.DefaultMaxFileBytes
+	}
+	resp, err := q.client().Post("http://orchestrator/v1/attachment/"+claim+"/"+name, "application/octet-stream", http.NoBody)
+	if err != nil {
+		return fmt.Errorf("the orchestrator's socket: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		msg := strings.TrimSpace(string(b))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return &StatusError{Code: resp.StatusCode, Msg: msg}
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".att-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	n, cerr := io.Copy(tmp, io.LimitReader(resp.Body, maxBytes+1))
+	closeErr := tmp.Close()
+	if cerr != nil {
+		_ = os.Remove(tmpName)
+		return cerr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpName)
+		return closeErr
+	}
+	if n > maxBytes {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("attachment %s exceeds %d bytes", name, maxBytes)
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // finishBusyWait bounds how long Finish waits when the orchestrator's socket

@@ -646,6 +646,42 @@ func ReadOnlySettings() string {
 	return string(b)
 }
 
+// ReadOnlySettingsWithDirs returns inline --settings JSON for a read-only agy
+// turn that also grants surgical read_file access to clean staged readOnlyDirs
+// outside stateRoot and workRoot while denying writes to those directories.
+func ReadOnlySettingsWithDirs(stateRoot, workRoot string, readOnlyDirs ...string) (string, error) {
+	if len(readOnlyDirs) == 0 {
+		return ReadOnlySettings(), nil
+	}
+	var states, works []string
+	if strings.TrimSpace(stateRoot) != "" {
+		state := filepath.Clean(stateRoot)
+		if !filepath.IsAbs(state) || state == "/" || strings.ContainsAny(state, "()\r\n") {
+			return "", fmt.Errorf("invalid state root %q", stateRoot)
+		}
+		states = resolveAlso(state)
+	}
+	if strings.TrimSpace(workRoot) != "" {
+		work := filepath.Clean(workRoot)
+		if !filepath.IsAbs(work) || work == "/" || strings.ContainsAny(work, "()\r\n") {
+			return "", fmt.Errorf("invalid work root %q", workRoot)
+		}
+		works = resolveAlso(work)
+	}
+	allow, extraDeny, err := readOnlyDirRules(readOnlyDirs, states, works)
+	if err != nil {
+		return "", err
+	}
+	deny := append([]string{"write_file(*)", "command(*)", "mcp(*)"}, extraDeny...)
+	b, _ := json.Marshal(inlineSettings{
+		Permissions: inlinePermissions{
+			Allow: allow,
+			Deny:  deny,
+		},
+	})
+	return string(b), nil
+}
+
 const (
 	// dotPathSeg allows dot-prefixed segments like .gitignore, .github,
 	// .agents, and .coderabbit.yaml while rejecting ".", "..", and any
@@ -759,20 +795,49 @@ func SlotSettingsForMode(sandbox bool, workRoot, stateRoot, taskID string, slot,
 	}
 	states := resolveAlso(state)
 	works := resolveAlso(work)
+	roAllow, roDeny, err := readOnlyDirRules(readOnlyDirs, states, works)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range roAllow {
+		if !seenAllow[r] {
+			seenAllow[r] = true
+			allow = append(allow, r)
+		}
+	}
+	for _, r := range roDeny {
+		if !seenDeny[r] {
+			seenDeny[r] = true
+			deny = append(deny, r)
+		}
+	}
+	deny = append(deny, "read_file("+filepath.Join(state, "plans")+")", "write_file("+state+")")
+	b, _ := json.Marshal(inlineSettings{
+		Permissions: inlinePermissions{
+			Allow: allow,
+			Deny:  deny,
+		},
+	})
+	return string(b), nil
+}
+
+func readOnlyDirRules(readOnlyDirs, states, works []string) (allow, deny []string, err error) {
+	seenAllow := map[string]bool{}
+	seenDeny := map[string]bool{}
 	for _, rawDir := range readOnlyDirs {
 		cleaned := filepath.Clean(rawDir)
 		if rawDir == "" || !filepath.IsAbs(cleaned) {
-			return "", fmt.Errorf("invalid read-only dir %q", rawDir)
+			return nil, nil, fmt.Errorf("invalid read-only dir %q", rawDir)
 		}
 		for _, dir := range resolveAlso(cleaned) {
 			if dir == "/" || strings.ContainsAny(dir, "()\r\n") {
-				return "", fmt.Errorf("invalid read-only dir %q", rawDir)
+				return nil, nil, fmt.Errorf("invalid read-only dir %q", rawDir)
 			}
 			if overlapsAny(dir, states) {
-				return "", fmt.Errorf("read-only dir %q overlaps state root", rawDir)
+				return nil, nil, fmt.Errorf("read-only dir %q overlaps state root", rawDir)
 			}
 			if overlapsAny(dir, works) {
-				return "", fmt.Errorf("read-only dir %q overlaps work root", rawDir)
+				return nil, nil, fmt.Errorf("read-only dir %q overlaps work root", rawDir)
 			}
 			allowRule := "read_file(" + dir + ")"
 			if !seenAllow[allowRule] {
@@ -786,14 +851,7 @@ func SlotSettingsForMode(sandbox bool, workRoot, stateRoot, taskID string, slot,
 			}
 		}
 	}
-	deny = append(deny, "read_file("+filepath.Join(state, "plans")+")", "write_file("+state+")")
-	b, _ := json.Marshal(inlineSettings{
-		Permissions: inlinePermissions{
-			Allow: allow,
-			Deny:  deny,
-		},
-	})
-	return string(b), nil
+	return allow, deny, nil
 }
 
 func resolveAlso(dir string) []string {

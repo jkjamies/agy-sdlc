@@ -153,6 +153,9 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
   `<outputs>/<task>/out/` (preserving `<outputs>/<task>/attempts/`), writing the
   report's files mode 600 in a directory of the orchestrator's own, which is
   where publishing reads the worker's outputs, and the page what a run left.
+  When `Server.ContextRoot` is set, `POST /v1/attachment/<claim>/<name>` streams
+  validated read-only attachments from `<ContextRoot>/<lower(record-id)>/attachments/<name>`
+  to the claiming worker via `Remote.FetchAttachment`.
   Once `Queue.Finish` accepts a non-`keep_outputs` report with a non-empty
   `result.json`, the server atomically archives that `result.json` (the last
   entry, matching `keep`) and any `logs/*` files under

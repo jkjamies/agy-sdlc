@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
 
@@ -56,6 +57,9 @@ type Task struct {
 	// Discussion holds the prior Q&A and replanning feedback between the
 	// planning loop and the owner. Like the ticket it is untrusted text.
 	Discussion []string `json:"discussion,omitempty"`
+	// Context carries bounded hydrated ticket context and attachment manifests
+	// prepared by the orchestrator. Everything inside is untrusted data.
+	Context *ctxbundle.Bundle `json:"context,omitempty"`
 	// Resume applies the previous run's saved patch to the fresh checkout
 	// before starting Round 1, so a continued task finishes from its
 	// existing edits rather than starting over.
@@ -441,6 +445,13 @@ func (t Task) Validate() error {
 		errs = append(errs, fmt.Errorf("questions has %d items; at most %d", len(t.Questions), MaxQuestions))
 	} else {
 		errs = append(errs, validateQuestions(t.Questions)...)
+	}
+	if t.Context != nil {
+		if err := t.Context.Validate(); err != nil {
+			errs = append(errs, err)
+		} else if raw, merr := json.Marshal(t.Context); merr == nil && len(raw) > ctxbundle.MaxInlineJSONBytes {
+			errs = append(errs, fmt.Errorf("context is %d bytes; at most %d", len(raw), ctxbundle.MaxInlineJSONBytes))
+		}
 	}
 	if err := t.Budget.Validate(); err != nil {
 		errs = append(errs, err)

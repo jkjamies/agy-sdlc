@@ -59,6 +59,24 @@ func TestAnErrorSaysItsStatusAndAShortBody(t *testing.T) {
 	if err := (Client{}).Do(context.Background(), http.MethodPost, "/x", make(chan int), nil); err == nil {
 		t.Error("Do(unmarshalable body) succeeded")
 	}
+
+	var gotAccepts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAccepts = append(gotAccepts, r.Header.Get("Accept"))
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	c := Client{Auth: "Bearer tok", API: srv.URL}
+	var res map[string]bool
+	if err := c.DoAccept(context.Background(), http.MethodGet, "/test", "application/vnd.github.full+json", nil, &res); err != nil || !res["ok"] {
+		t.Fatalf("DoAccept(full+json) = %v, %+v", err, res)
+	}
+	if err := c.DoAccept(context.Background(), http.MethodGet, "/test", "", nil, &res); err != nil {
+		t.Fatalf("DoAccept(empty) = %v", err)
+	}
+	if len(gotAccepts) != 2 || gotAccepts[0] != "application/vnd.github.full+json" || gotAccepts[1] != "application/vnd.github+json" {
+		t.Fatalf("Accept headers = %v", gotAccepts)
+	}
 }
 
 func TestClientRefusesPlainHTTPDowngradeRedirects(t *testing.T) {

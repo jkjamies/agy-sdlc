@@ -20,6 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -256,7 +257,7 @@ func (s *setup) AgyRules() (string, error) {
 func (s *setup) page() *page.Setup {
 	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraPreview: s.JiraPreview, JiraOn: s.JiraOn,
 		Teams: s.Teams, TeamsOn: s.TeamsOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit, Star: s.Star, Repo: s.Repo, Infer: s.Infer,
-		AgentModel: s.AgentModel, AgyModels: s.AgyModels,
+		AgentModel: s.AgentModel, Hydrator: s.Hydrator, AgyModels: s.AgyModels,
 		ScheduleSet: s.ScheduleSet, ScheduleOn: s.ScheduleOn, ScheduleRemove: s.ScheduleRemove, ScheduleRun: s.ScheduleRun,
 		App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
 		Notify: s.Notify, NotifyOn: s.NotifyOn, Doctor: s.Doctor, Stop: s.Stop, Wait: setupWait}
@@ -315,6 +316,7 @@ func (s *setup) State() page.SetupState {
 		}
 		st.Agent.Default, st.Agent.Plan, st.Agent.Rules = m.Default, m.Plan, strings.Join(lines, "\n")
 	}
+	st.Hydrator = hydratorPageState(c.hydratorConfig())
 	if j := c.Jira; j != nil {
 		discovered, manual := s.e.loadJiraProjects(j.BaseURL)
 		var previewID string
@@ -725,4 +727,58 @@ func (s *setup) Stop() (string, error) {
 	}
 	s.stop()
 	return "Stopped. It won't start at login until agy-orchestrator start, which brings this page back at a new link.", nil
+}
+
+// Hydrator saves ticket context hydrator attachment limits.
+func (s *setup) Hydrator(f page.HydratorForm) (string, error) {
+	maxFile, err := parseOptionalLimit("max file size", f.MaxFileMB)
+	if err != nil {
+		return "", err
+	}
+	maxTotal, err := parseOptionalLimit("max total size", f.MaxTotalMB)
+	if err != nil {
+		return "", err
+	}
+	maxFiles, err := parseOptionalLimit("max attachments", f.MaxFiles)
+	if err != nil {
+		return "", err
+	}
+	cfg := ctxbundle.Config{
+		Limits: ctxbundle.LimitsConfig{
+			MaxFileMB:  maxFile,
+			MaxTotalMB: maxTotal,
+			MaxFiles:   maxFiles,
+		},
+	}
+	return s.e.saveHydrator(cfg)
+}
+
+func hydratorPageState(hc ctxbundle.Config) page.HydratorState {
+	st := page.HydratorState{
+		DefaultFileMB:  int(ctxbundle.DefaultMaxFileBytes >> 20),
+		DefaultTotalMB: int(ctxbundle.DefaultMaxTotalBytes >> 20),
+		DefaultFiles:   ctxbundle.DefaultMaxFiles,
+	}
+	if hc.Limits.MaxFileMB > 0 {
+		st.MaxFileMB = strconv.Itoa(hc.Limits.MaxFileMB)
+	}
+	if hc.Limits.MaxTotalMB > 0 {
+		st.MaxTotalMB = strconv.Itoa(hc.Limits.MaxTotalMB)
+	}
+	if hc.Limits.MaxFiles > 0 {
+		st.MaxFiles = strconv.Itoa(hc.Limits.MaxFiles)
+	}
+	return st
+}
+
+func parseOptionalLimit(label, raw string) (int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s %q must be a whole number", label, s)
+	}
+	return n, nil
 }

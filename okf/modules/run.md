@@ -39,7 +39,9 @@ lives in [layout](/modules/layout.md).
   task-scoped `/tmp/agy-logs-*` read-only directory where failed local setup/check
   logs, resumed checkpoint check logs, and full `KindResolve` check outputs and
   oversized owner pull-request comments are
-  staged as `0600` fenced files when truncated inline), exec, the clock,
+  staged as `0600` fenced files when truncated inline), `ContextDir` (`MakeContextDir`,
+  forwarding any worker-staged `/tmp/agy-ctx-*` read-only attachment directory
+  into `turn.Prompts`), exec, the clock,
   `ReadOnlyDirs` (any worker-staged read-only directories outside the checkout
   that `read_scope_readonly.md` explicitly permits inspecting with read and search
   tools while keeping writes denied), and the sleep that waits out a review the

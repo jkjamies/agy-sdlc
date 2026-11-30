@@ -1,0 +1,285 @@
+package ctxbundle
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestConfigDefaultsAndValidation(t *testing.T) {
+	var cfg Config
+	if !cfg.IsDefault() {
+		t.Fatal("zero Config should report IsDefault() = true")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default Validate() = %v", err)
+	}
+	lim := cfg.EffectiveLimits()
+	if lim.MaxFileBytes != DefaultMaxFileBytes || lim.MaxTotalBytes != DefaultMaxTotalBytes || lim.MaxFiles != DefaultMaxFiles {
+		t.Fatalf("EffectiveLimits() = %+v, want defaults", lim)
+	}
+
+	cfg.Limits = LimitsConfig{MaxFileMB: 10, MaxTotalMB: 40, MaxFiles: 5}
+	if cfg.IsDefault() {
+		t.Fatal("modified Config should report IsDefault() = false")
+	}
+	customLim := cfg.EffectiveLimits()
+	if customLim.MaxFileBytes != 10<<20 || customLim.MaxTotalBytes != 40<<20 || customLim.MaxFiles != 5 {
+		t.Fatalf("custom EffectiveLimits() = %+v", customLim)
+	}
+
+	var legacy Config
+	if err := json.Unmarshal([]byte(`{"native":{"off":true},"limits":{"max_files":8}}`), &legacy); err != nil {
+		t.Fatalf("unmarshal legacy config with removed native field: %v", err)
+	}
+	if legacy.Limits.MaxFiles != 8 {
+		t.Fatalf("legacy Limits.MaxFiles = %d, want 8", legacy.Limits.MaxFiles)
+	}
+	if err := json.Unmarshal([]byte(`null`), &legacy); err != nil || !legacy.IsDefault() {
+		t.Fatalf("unmarshal null Config = (%+v, %v), want zero", legacy, err)
+	}
+	if err := json.Unmarshal([]byte(`{"bogus":1}`), &legacy); err == nil {
+		t.Fatal("unmarshal unknown hydrator key = nil, want error")
+	}
+
+	bad := []Config{
+		{Limits: LimitsConfig{MaxFileMB: -1}},
+		{Limits: LimitsConfig{MaxFileMB: 501}},
+		{Limits: LimitsConfig{MaxTotalMB: 2001}},
+		{Limits: LimitsConfig{MaxFiles: 201}},
+		{Limits: LimitsConfig{MaxFileMB: 100, MaxTotalMB: 50}},
+	}
+	for _, b := range bad {
+		if err := b.Validate(); err == nil {
+			t.Errorf("Validate(%+v) = nil, want error", b)
+		}
+	}
+}
+
+func TestClassifyAttachment(t *testing.T) {
+	cases := []struct {
+		name  string
+		mime  string
+		kind  string
+		allow bool
+	}{
+		{"shot.png", "image/png", "image", true},
+		{"photo.jpg", "image/jpeg", "image", true},
+		{"spec.pdf", "application/pdf", "pdf", true},
+		{"demo.mp4", "video/mp4", "video", true},
+		{"clip.mov", "video/quicktime", "video", true},
+		{"fake.mp4", "application/octet-stream", "skipped", false},
+		{"voice.mp3", "audio/mpeg", "audio", true},
+		{"trace.har", "application/json", "text", true},
+		{"app.log", "text/plain; charset=utf-8", "text", true},
+		{"archive.zip", "application/zip", "skipped", false},
+		{"installer.dmg", "application/octet-stream", "skipped", false},
+		{"payload.exe", "application/x-msdownload", "skipped", false},
+		{"blob.bin", "application/octet-stream", "skipped", false},
+	}
+	for _, tc := range cases {
+		kind, ok := ClassifyAttachment(tc.name, tc.mime)
+		if kind != tc.kind || ok != tc.allow {
+			t.Errorf("ClassifyAttachment(%q, %q) = (%q, %v), want (%q, %v)", tc.name, tc.mime, kind, ok, tc.kind, tc.allow)
+		}
+	}
+}
+
+func TestSafeAttachmentNameAndValidation(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	got := SafeAttachmentName(sha, "../Charles Session (Prod) #1.HAR")
+	if !ValidAttachmentName(got) {
+		t.Fatalf("SafeAttachmentName = %q is invalid", got)
+	}
+	if !strings.HasPrefix(got, "aaaaaaaaaaaa-") || !strings.HasSuffix(got, ".har") {
+		t.Fatalf("SafeAttachmentName = %q unexpected format", got)
+	}
+
+	b := Bundle{
+		Version:  1,
+		RecordID: "KW-12",
+		Attachments: []Attachment{
+			{Name: got, Kind: "text", Size: 10, SHA256: sha},
+		},
+	}
+	if err := b.Validate(); err != nil {
+		t.Fatalf("Validate valid bundle = %v", err)
+	}
+
+	bad := Bundle{Version: 1, Attachments: []Attachment{{Name: got, Kind: "text", Size: 10, SHA256: sha}}}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("Validate missing RecordID with attachments = nil, want error")
+	}
+}
+
+func TestSanitizeHAR(t *testing.T) {
+	raw := []byte(`{
+  "log": {
+    "entries": [{
+      "request": {
+        "url": "https://api.example.com/v1/orders?token=secret123&page=2",
+        "headers": [
+          {"name": "Authorization", "value": "Bearer super-secret-jwt"},
+          {"name": "X-Api-Key", "value": "key-abc"},
+          {"name": "Accept", "value": "application/json"}
+        ],
+        "cookies": [{"name": "sid", "value": "cookie-secret"}],
+        "queryString": [
+          {"name": "token", "value": "secret123"},
+          {"name": "page", "value": "2"}
+        ]
+      },
+      "response": {
+        "headers": [{"name": "Set-Cookie", "value": "sid=abc; HttpOnly"}],
+        "cookies": [{"name": "sid", "value": "abc"}]
+      }
+    }]
+  }
+}`)
+	out, ok := SanitizeHAR(raw)
+	if !ok {
+		t.Fatal("SanitizeHAR returned ok = false")
+	}
+	text := string(out)
+	for _, leaked := range []string{"super-secret-jwt", "key-abc", "cookie-secret", "secret123", "sid=abc"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("SanitizeHAR leaked %q in:\n%s", leaked, text)
+		}
+	}
+	if !strings.Contains(text, "application/json") || !strings.Contains(text, "page=2") {
+		t.Errorf("SanitizeHAR removed non-sensitive fields:\n%s", text)
+	}
+	if _, ok := SanitizeHAR([]byte("not json")); ok {
+		t.Fatal("SanitizeHAR on invalid JSON returned ok = true")
+	}
+}
+
+func TestExtractURLs(t *testing.T) {
+	in := "See https://acme.atlassian.net/wiki/spaces/ENG/pages/123, and (https://app.datadoghq.com/logs?query=foo), plus http://insecure.example.com and https://acme.atlassian.net/wiki/spaces/ENG/pages/123."
+	got := ExtractURLs(in)
+	want := []string{
+		"https://acme.atlassian.net/wiki/spaces/ENG/pages/123",
+		"https://app.datadoghq.com/logs?query=foo",
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("ExtractURLs = %v, want %v", got, want)
+	}
+}
+
+func TestInlineBoundedAndFormatPrompt(t *testing.T) {
+	sha := strings.Repeat("b", 64)
+	b := Bundle{
+		Version:  1,
+		RecordID: "KW-9",
+		Updated:  time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		Items: []Item{
+			{ID: "c1", Kind: "comment", Author: "alice", Body: strings.Repeat("x", 6000), StagedFile: "bbbbbbbbbbbb-c1.md"},
+			{ID: "c2", Kind: "linked_issue", Title: "KW-8", URL: "https://acme.atlassian.net/browse/KW-8", Body: strings.Repeat("y", 6000)},
+		},
+		Attachments: []Attachment{
+			{Name: "bbbbbbbbbbbb-shot.png", OrigName: "shot.png", Kind: "image", MIME: "image/png", Size: 1024, SHA256: sha},
+			{Name: "archive.zip", OrigName: "archive.zip", Kind: "skipped", MIME: "application/zip", Size: 500, SkippedReason: "unsupported archive"},
+		},
+		UnresolvedLinks: []Link{{URL: "https://example.atlassian.net/wiki/1", Host: "example.atlassian.net", Title: "Spec"}},
+		Warnings:        []string{"one warning"},
+	}
+	bounded := b.InlineBounded(1200)
+	raw, err := json.Marshal(bounded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > 1200 {
+		t.Fatalf("InlineBounded exceeded maxBytes: got %d", len(raw))
+	}
+	prompt := FormatPrompt(b, "/tmp/agy-ctx-123")
+	if !strings.Contains(prompt, "/tmp/agy-ctx-123/bbbbbbbbbbbb-shot.png") || !strings.Contains(prompt, "skipped: unsupported archive") {
+		t.Fatalf("FormatPrompt missing expected content:\n%s", prompt)
+	}
+}
+
+func TestURLUserinfoAndFormatPromptScrubbing(t *testing.T) {
+	for _, secretCase := range []string{
+		"https://alice:pass@example.com/logs",
+		"//alice:scheme-rel-pass@example.com/logs",
+		"https://alice:p(ss@example.com/logs",
+		"https://alice:p'ss@example.com/logs",
+		"see https://alice:p(ss@example.com/logs",
+		"see [logs](http://bob:pw@example.com/x) for details",
+		"See [docs](https://docs.example.com/)[logs](https://alice:adj-pw@example.com/logs)",
+		"[logs](https://alice:pct-pw@example.com/logs)[100%](https://docs.example.com/)",
+		"[logs](https://alice:port-pw@example.com:443)[docs](https://docs.example.com/)",
+		"[logs](https://alice:mailto-pw@example.com)[owner](mailto:bob@example.org)",
+		"Use https://alice:dot-port-pw@example.com:443.",
+		"https://alice:ff-pw@example.com\ffollow-up",
+		"https://alice:ipv6-pw@[::1]",
+		"https://alice:ipv6-port-pw@[::1]:8080/logs",
+		"Runbook (https://alice:ipv6-paren-pw@[::1])",
+		"https://alice:ipv6-many-pw@[::1]" + strings.Repeat(")", 32768),
+		"[https://alice:ipv6-brack-pw@[::1]]",
+		"Runbook (https://alice:paren-pass@internal.example.com/logs)",
+		"see 'https://alice:quote-pass@internal.example.com/logs'",
+	} {
+		if !URLUserinfo(secretCase) {
+			t.Errorf("URLUserinfo(%q) = false, want true", secretCase)
+		}
+	}
+	for _, safe := range []string{
+		"https://example.com/path",
+		"https://[::1]/path",
+		"Runbook (https://docs.example.com/spec)",
+		"See [docs](https://docs.example.com/)[logs](https://logs.example.com/1)",
+		"Check https://example.com/foo?email=alice@example.com",
+		strings.Repeat("https://example.com/?email=alice@example.com ", 2000),
+		"alice@example.com",
+		"mailto:alice@example.com",
+		"Ordinary issue title",
+	} {
+		if URLUserinfo(safe) {
+			t.Errorf("URLUserinfo(%q) = true, want false", safe)
+		}
+	}
+
+	b := Bundle{
+		Version:  1,
+		RecordID: "KW-10",
+		Items: []Item{
+			{ID: "r1", Kind: "remotelink", Title: "Runbook (https://alice:itempass@example.com/logs)", URL: "https://alice:itemurlpass@example.com/logs"},
+			{ID: "r2", Kind: "comment", Title: "see https://alice:p(ss@example.com/logs", Body: "body https://alice:bodypass@example.com/logs"},
+			{ID: "r3", Kind: "remotelink", Title: "Ordinary spec (https://docs.example.com/spec)", URL: "https://docs.example.com/spec"},
+		},
+		UnresolvedLinks: []Link{
+			{URL: "https://bob:linkpass@example.com/trace", Title: "https://bob:titlepass@example.com/trace"},
+			{URL: "https://logs.example.com/1", Title: "Trace"},
+		},
+	}
+	prompt := FormatPrompt(b, "")
+	for _, leaked := range []string{"itempass", "itemurlpass", "p(ss", "bodypass", "linkpass", "titlepass"} {
+		if strings.Contains(prompt, leaked) {
+			t.Fatalf("FormatPrompt leaked %q:\n%s", leaked, prompt)
+		}
+	}
+	for _, kept := range []string{"Ordinary spec (https://docs.example.com/spec)", "https://docs.example.com/spec", "https://logs.example.com/1"} {
+		if !strings.Contains(prompt, kept) {
+			t.Fatalf("FormatPrompt dropped clean text %q:\n%s", kept, prompt)
+		}
+	}
+}
+
+func TestStripURLQuery(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "https://private-user-images.githubusercontent.com/1/2.png?jwt=secret&x=1#top", want: "https://private-user-images.githubusercontent.com/1/2.png"},
+		{in: "  https://example.com/path/img.png#frag  ", want: "https://example.com/path/img.png"},
+		{in: "https://example.com/path/img.png", want: "https://example.com/path/img.png"},
+		{in: "https://example.com/bad%zz?jwt=secret", want: "https://example.com/bad%zz"},
+	}
+	for _, tc := range cases {
+		if got := StripURLQuery(tc.in); got != tc.want {
+			t.Errorf("StripURLQuery(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

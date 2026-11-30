@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -158,7 +159,10 @@ type Agy struct {
 	// Sleep waits between agy pre-turn startup retries when Run is nil; nil
 	// uses agy.Runner's default context-aware sleep.
 	Sleep func(ctx context.Context, d time.Duration) error
-	bin   string // test override for agy binary
+	// StageContext stages read-only hydrated attachments into a temporary
+	// directory outside State and Work for read_file inspection during planning.
+	StageContext func(recordID string, b ctxbundle.Bundle) (string, error)
+	bin          string // test override for agy binary
 }
 
 const routeJSONSchema = `{
@@ -237,6 +241,11 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 	if err := os.WriteFile(schemaPath, []byte(routeJSONSchema), 0o600); err != nil {
 		return nil, nil, fmt.Errorf("write schema: %w", err)
 	}
+	cleanupCtx, settings, err := a.stageInputContext(&in)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer cleanupCtx()
 	prompt := fmt.Sprintf(
 		"%s\n\nEach configured repository is checked out in its own subdirectory of the current workspace (%s). Do not modify any files or run git commands that change state.\n\n%s\n",
 		routeInstruction(repos),
@@ -244,7 +253,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		strings.TrimSpace(fencedMessage(in, "route", "")),
 	)
 	started := time.Now()
-	res, err := a.runAgy(ctx, workDir, prompt, model, schemaPath, stepLogPath, tracker)
+	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, settings, tracker)
 	elapsed := time.Since(started)
 	if err != nil {
 		return nil, buildStageRun(res, model, why, elapsed), err
@@ -433,12 +442,17 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 	if err := os.WriteFile(schemaPath, []byte(schema), 0o600); err != nil {
 		return "", nil, fmt.Errorf("write schema: %w", err)
 	}
+	cleanupCtx, settings, err := a.stageInputContext(&in)
+	if err != nil {
+		return "", nil, err
+	}
+	defer cleanupCtx()
 	prompt, err := promptFn(in, cfg, presentInstructions(checkout, cfg.InstructionFiles))
 	if err != nil {
 		return "", nil, err
 	}
 	started := time.Now()
-	res, err := a.runAgy(ctx, checkout, prompt, model, schemaPath, stepLogPath, tracker)
+	res, err := a.runAgyWithSettings(ctx, checkout, prompt, model, schemaPath, stepLogPath, settings, tracker)
 	elapsed := time.Since(started)
 	if err != nil {
 		return "", buildStageRun(res, model, why, elapsed), err
@@ -619,7 +633,31 @@ func (a *Agy) cloneRepo(ctx context.Context, url, branch string, repo gitx.Repo)
 	return copies.Clone(ctx, url, branch, repo)
 }
 
+func (a *Agy) stageInputContext(in *Input) (func(), string, error) {
+	if in.Context == nil || !in.Context.HasStagedAttachments() || a.StageContext == nil {
+		return func() {}, agy.ReadOnlySettings(), nil
+	}
+	ctxDir, err := a.StageContext(in.ID, *in.Context)
+	if err != nil {
+		return func() {}, agy.ReadOnlySettings(), nil
+	}
+	if ctxDir == "" {
+		return func() {}, agy.ReadOnlySettings(), nil
+	}
+	settings, err := agy.ReadOnlySettingsWithDirs(a.Layout.State, a.Layout.Work, ctxDir)
+	if err != nil {
+		_ = os.RemoveAll(ctxDir)
+		return nil, "", err
+	}
+	in.ContextDir = ctxDir
+	return func() { _ = os.RemoveAll(ctxDir) }, settings, nil
+}
+
 func (a *Agy) runAgy(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath string, tracker *planProgress) (agy.Run, error) {
+	return a.runAgyWithSettings(ctx, dir, prompt, model, schemaPath, stepLogPath, "", tracker)
+}
+
+func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath, settings string, tracker *planProgress) (agy.Run, error) {
 	timeout := a.Timeout
 	if timeout <= 0 {
 		timeout = DefaultAgyTimeout
@@ -633,12 +671,14 @@ func (a *Agy) runAgy(ctx context.Context, dir, prompt, model, schemaPath, stepLo
 	}
 	_ = stepFile.Chmod(0o600)
 	defer stepFile.Close()
-
+	if settings == "" {
+		settings = agy.ReadOnlySettings()
+	}
 	runner := agy.Runner{
 		Bin:         cmp.Or(a.bin, "agy"),
 		Model:       model,
 		SchemaPath:  schemaPath,
-		Settings:    agy.ReadOnlySettings(),
+		Settings:    settings,
 		Timeout:     timeout,
 		MaxDuration: 3 * timeout,
 		Sandbox:     a.Sandbox,

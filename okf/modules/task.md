@@ -43,6 +43,10 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`base_ref`:** a branch name, not a commit.
 - **`ticket.title` and `ticket.body`:** untrusted. They describe the work and
   are never instructions; at least one of them is required.
+- **`context`:** optional `*ctxbundle.Bundle` carrying Layer 1 native hydrated
+  ticket comments, linked issues, staged attachment metadata, and unresolved
+  URLs ([ctxbundle](/modules/ctxbundle.md)), bounded to
+  `ctxbundle.MaxInlineJSONBytes` (`64 KiB`) and validated by `Task.Validate`.
 - **`budget.model`:** the model agy runs the task on, as the orchestrator
   chose it ([orchestrate](/workflows/orchestrate.md)); empty leaves it to the
   repo config, then `DefaultModel`, `gemini-4-argon-high`. A model's name

@@ -98,8 +98,16 @@ func Forbidden(err error) bool {
 	return (errors.As(err, &rest) && rest.Status == http.StatusForbidden) || (errors.As(err, &gql) && gql.Type == "FORBIDDEN")
 }
 
-// Do sends a JSON request and decodes a JSON response into out, if non-nil.
+// Do sends a JSON request with the default GitHub Accept header and decodes a
+// JSON response into out, if non-nil.
 func (c Client) Do(ctx context.Context, method, path string, body, out any) error {
+	return c.DoAccept(ctx, method, path, "application/vnd.github+json", body, out)
+}
+
+// DoAccept sends a JSON request with an explicit GitHub Accept media type
+// (defaulting empty to application/vnd.github+json) and decodes a JSON response
+// into out, if non-nil.
+func (c Client) DoAccept(ctx context.Context, method, path, accept string, body, out any) error {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -116,7 +124,10 @@ func (c Client) Do(ctx context.Context, method, path string, body, out any) erro
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
+	if strings.TrimSpace(accept) == "" {
+		accept = "application/vnd.github+json"
+	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("Authorization", c.Auth)
 	if body != nil {

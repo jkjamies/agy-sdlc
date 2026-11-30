@@ -11,6 +11,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -237,6 +238,10 @@ func (o *Orchestrator) modelResultMatches(rec store.Record, res modelResult) boo
 }
 
 func plannerInput(rec store.Record) planner.Input {
+	return plannerInputWithContext(rec, nil)
+}
+
+func plannerInputWithContext(rec store.Record, cb *ctxbundle.Bundle) planner.Input {
 	return planner.Input{
 		ID:           rec.ID,
 		Key:          rec.Ticket.Key,
@@ -252,6 +257,7 @@ func plannerInput(rec store.Record) planner.Input {
 		PriorTicket:  rec.PriorTicket,
 		PriorTargets: task.ClonePlanTargets(rec.PriorTargets),
 		Discussion:   slices.Clone(rec.Discussion),
+		Context:      cloneBundle(cb),
 	}
 }
 
@@ -264,7 +270,10 @@ func canRoute(t Triager) bool {
 }
 
 func callRouteStage(ctx context.Context, t Triager, rec store.Record, repos []repoconfig.Config) ([]string, *StageRun, error) {
-	in := plannerInput(rec)
+	return callRouteInput(ctx, t, plannerInput(rec), repos)
+}
+
+func callRouteInput(ctx context.Context, t Triager, in planner.Input, repos []repoconfig.Config) ([]string, *StageRun, error) {
 	if sr, ok := t.(StageRouter); ok {
 		return sr.RouteStage(ctx, in, repos)
 	}
@@ -276,7 +285,10 @@ func callRouteStage(ctx context.Context, t Triager, rec store.Record, repos []re
 }
 
 func callTriageStage(ctx context.Context, t Triager, rec store.Record) (Triage, *StageRun, error) {
-	in := plannerInput(rec)
+	return callTriageInput(ctx, t, plannerInput(rec))
+}
+
+func callTriageInput(ctx context.Context, t Triager, in planner.Input) (Triage, *StageRun, error) {
 	if st, ok := t.(StageTriager); ok {
 		return st.TriageStage(ctx, in)
 	}
@@ -298,7 +310,10 @@ func canCombine(t Triager, p Planner) bool {
 }
 
 func callCombinedTriagePlan(ctx context.Context, t Triager, rec store.Record) (CombinedTriagePlan, *StageRun, error) {
-	in := plannerInput(rec)
+	return callCombinedInput(ctx, t, plannerInput(rec))
+}
+
+func callCombinedInput(ctx context.Context, t Triager, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
 	if sc, ok := t.(StageCombinedTriager); ok {
 		return sc.TriageAndPlanStage(ctx, in)
 	}
@@ -310,7 +325,10 @@ func callCombinedTriagePlan(ctx context.Context, t Triager, rec store.Record) (C
 }
 
 func callPlanStage(ctx context.Context, p Planner, rec store.Record) (PlanResult, *StageRun, error) {
-	in := plannerInput(rec)
+	return callPlanInput(ctx, p, plannerInput(rec))
+}
+
+func callPlanInput(ctx context.Context, p Planner, in planner.Input) (PlanResult, *StageRun, error) {
 	if stg, ok := p.(StageTargetGriller); ok {
 		return stg.TargetPlanStage(ctx, in)
 	}
@@ -462,12 +480,13 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 		rec.PlanBaseSHA, rec.PlanTargets = "", nil
 	}
 	rec.Ticket = tk
+	cb := o.hydrateRecord(ctx, *rec, sources)
 	candidates, err := o.routeCandidates(tk)
 	if err != nil {
 		return o.stepFailed(rec, "listing repositories", stepFailures, err)
 	}
 	if canRoute(o.Triager) && len(candidates) > 0 {
-		routed, routeRun, err := callRouteStage(ctx, o.Triager, *rec, candidates)
+		routed, routeRun, err := callRouteInput(ctx, o.Triager, plannerInputWithContext(*rec, cb), candidates)
 		if err != nil {
 			if errors.Is(err, lock.ErrBusy) {
 				return nil
@@ -492,7 +511,7 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 	tr := Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}
 	if o.Triager != nil {
 		if canCombine(o.Triager, o.Planner) {
-			comb, combRun, err := callCombinedTriagePlan(ctx, o.Triager, *rec)
+			comb, combRun, err := callCombinedInput(ctx, o.Triager, plannerInputWithContext(*rec, cb))
 			if err != nil {
 				if errors.Is(err, lock.ErrBusy) {
 					return nil
@@ -505,7 +524,7 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 			return nil
 		}
 		var triageRun *StageRun
-		if tr, triageRun, err = callTriageStage(ctx, o.Triager, *rec); err != nil {
+		if tr, triageRun, err = callTriageInput(ctx, o.Triager, plannerInputWithContext(*rec, cb)); err != nil {
 			if errors.Is(err, lock.ErrBusy) {
 				return nil
 			}
@@ -519,15 +538,19 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 	return nil
 }
 
-func (o *Orchestrator) stepTriagedSync(ctx context.Context, rec *store.Record, now time.Time) error {
+func (o *Orchestrator) stepTriagedSync(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) error {
 	var pr PlanResult
 	if o.Planner != nil {
 		if o.modelDown {
 			return nil
 		}
+		cb := o.loadContext(rec.ID)
+		if cb == nil {
+			cb = o.hydrateRecord(ctx, *rec, sources)
+		}
 		var planRun *StageRun
 		var err error
-		pr, planRun, err = callPlanStage(ctx, o.Planner, *rec)
+		pr, planRun, err = callPlanInput(ctx, o.Planner, plannerInputWithContext(*rec, cb))
 		if err != nil {
 			if errors.Is(err, lock.ErrBusy) {
 				return nil
@@ -585,7 +608,8 @@ func (o *Orchestrator) stepFoundAsync(ctx context.Context, rec *store.Record, so
 	if o.isPaused() {
 		return nil
 	}
-	o.Pool.submitFound(ctx, *rec, candidates, o.claimedRepos(rec.Ticket, candidates), o.Triager, o.Planner)
+	cb := o.hydrateRecord(ctx, *rec, sources)
+	o.Pool.submitFoundWithContext(ctx, *rec, cb, candidates, o.claimedRepos(rec.Ticket, candidates), o.Triager, o.Planner)
 	return nil
 }
 
@@ -621,7 +645,11 @@ func (o *Orchestrator) stepTriagedAsync(ctx context.Context, rec *store.Record, 
 	if o.isPaused() {
 		return nil
 	}
-	o.Pool.SubmitPlan(ctx, *rec, o.Planner)
+	cb := o.loadContext(rec.ID)
+	if cb == nil {
+		cb = o.hydrateRecord(ctx, *rec, sources)
+	}
+	o.Pool.submitPlanWithContext(ctx, *rec, cb, o.Planner)
 	return nil
 }
 

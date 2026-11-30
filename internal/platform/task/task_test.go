@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 )
 
 func TestLoadAppliesDefaults(t *testing.T) {
@@ -768,5 +770,36 @@ func TestTaskQuestionsValidationAndRoundTrip(t *testing.T) {
 		if err := bad.Validate(); err == nil {
 			t.Errorf("%s: invalid Questions accepted", name)
 		}
+	}
+}
+
+func TestValidateContext(t *testing.T) {
+	t.Parallel()
+	base := Task{ID: "T-1", Kind: KindNew, Repo: "r", BaseRef: "main", Ticket: Ticket{Title: "x"}}
+	good := base
+	good.Context = &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "T-1",
+		Items:    []ctxbundle.Item{{ID: "c1", Kind: "comment", Body: "hello"}},
+	}
+	if err := good.Validate(); err != nil {
+		t.Fatalf("good.Validate() = %v", err)
+	}
+	bad := base
+	bad.Context = &ctxbundle.Bundle{
+		Version:     1,
+		Attachments: []ctxbundle.Attachment{{Name: "a.png", Kind: "image", SHA256: strings.Repeat("a", 64)}},
+	}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("missing RecordID with attachment accepted")
+	}
+	oversized := base
+	oversized.Context = &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "T-1",
+		Items:    []ctxbundle.Item{{ID: "big", Kind: "comment", Body: strings.Repeat("x", ctxbundle.MaxInlineJSONBytes+1)}},
+	}
+	if err := oversized.Validate(); err == nil {
+		t.Fatal("oversized Context accepted")
 	}
 }

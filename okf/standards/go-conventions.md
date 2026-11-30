@@ -21,9 +21,9 @@ sources:
 
 `github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. Two
 binaries, `cmd/agy-worker` and `cmd/agy-orchestrator`, built from layer-isolated
-packages under `internal/` (`internal/platform/`, `internal/planner/`,
-`internal/worker/`, `internal/validator/`, `internal/publisher/`,
-`internal/orchestrator/`, `internal/check/`). Example tasks are in
+packages under `internal/` (`internal/platform/`, `internal/hydrator/`,
+`internal/planner/`, `internal/worker/`, `internal/validator/`,
+`internal/publisher/`, `internal/orchestrator/`, `internal/check/`). Example tasks are in
 `examples/tasks/`, the install script and standalone OKF validator in
 `scripts/`, and this bundle in `okf/`.
 

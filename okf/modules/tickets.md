@@ -74,6 +74,14 @@ login, and comments in their name.
   which the issues API also returns, are skipped. It pages 100 at a time.
 - **Keys:** `owner/repo#12`. The pull request body then starts with
   `Closes owner/repo#12`, so GitHub links and closes the issue on merge.
+- **Native hydration (`HydrateData`, `DownloadImage`):** requests issues and
+  pre-pickup comments (omitting `since` when zero) with
+  `application/vnd.github.full+json` (`Client.DoAccept`) so private-repo
+  `user-attachments` asset URLs resolve via `body_html` signed image URLs
+  without storing `?jwt=...` query parameters or logging them on download errors,
+  alongside same-organization linked issue or PR summaries for
+  [hydrator](/modules/hydrator.md), refusing untrusted off-host image downloads
+  without credentials.
 - **`Link`:** a comment saying the agent opened the pull request, with its
   URL and nothing else. GitHub shows the title beside the link by itself,
   and a title written here would be ticket text rendered as markdown in the
@@ -198,3 +206,9 @@ token, kept in a file that only its owner can read.
   a URL.
 - **Errors:** they carry the status and the start of the body, never the
   Authorization header.
+- **Layer 1 hydration (`HydrateData`, `DownloadAttachment`):** requests
+  `attachment`, `issuelinks`, `parent`, `/remotelink`, and pre-pickup comments
+  using ADF AST link-mark and media-node traversal (`adfExtract`), routing API
+  calls through Atlassian's gateway when configured and stripping
+  `Authorization` on cross-host HTTPS attachment redirects while failing closed
+  on insecure schemes.

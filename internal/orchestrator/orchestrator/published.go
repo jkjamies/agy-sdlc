@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
@@ -42,7 +45,7 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		if o.Pool != nil {
 			return o.stepTriagedAsync(ctx, rec, sources, now)
 		}
-		return o.stepTriagedSync(ctx, rec, now)
+		return o.stepTriagedSync(ctx, rec, sources, now)
 
 	case store.Planned:
 		if rec.Resume || rec.KeepPlan {
@@ -341,6 +344,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 				}
 			}
 			rec.Task, rec.Attempts = *plan.Task, 0
+			if rec.Task.Context == nil && (rec.Task.PR == nil || !rec.Task.PR.IsPureSync()) {
+				rec.Task.Context = o.loadContext(rec.ID)
+			}
 			kind := "fix round"
 			if plan.Task.PR != nil && plan.Task.PR.IsPureSync() {
 				kind = "base sync"
@@ -544,6 +550,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 		PlanTargets:    task.ClonePlanTargets(rec.PlanTargets),
 		Questions:      cleanTaskQuestions(rec.Questions),
 		Discussion:     slices.Clone(rec.Discussion),
+		Context:        o.loadContext(rec.ID),
 		Resume:         resumed,
 		Budget:         cfg.Budget,
 		NoPR:           rec.NoPR,
@@ -635,6 +642,7 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 		rec.Task.RepoConfig = full
 		rec.Task.Budget.Model, rec.ModelWhy = m.choose(*rec, cfg)
 		rec.Task.Issued = o.Now()
+		o.fitTaskContext(&rec.Task)
 		if err := o.Queue.Push(rec.Task); err != nil {
 			return err
 		}
@@ -647,6 +655,47 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 	}
 	rec.Move(to, why, o.Now())
 	return nil
+}
+
+func (o *Orchestrator) fitTaskContext(t *task.Task) {
+	if t.Context == nil {
+		return
+	}
+	if taskContextFits(*t) {
+		return
+	}
+	for _, limit := range []int{16 << 10, 4 << 10, 1 << 10} {
+		bounded := t.Context.InlineBounded(limit)
+		t.Context = &bounded
+		if taskContextFits(*t) {
+			return
+		}
+	}
+	if len(t.Context.Attachments) > 0 {
+		trimmed := ctxbundle.Bundle{
+			Version:     1,
+			RecordID:    t.Context.RecordID,
+			Attachments: slices.Clone(t.Context.Attachments),
+		}
+		t.Context = &trimmed
+		if taskContextFits(*t) {
+			return
+		}
+	}
+	t.Context = nil
+}
+
+func taskContextFits(t task.Task) bool {
+	item := queue.Item{Task: t, Enqueued: t.Issued}
+	b, err := queue.EncodeItem(item)
+	if err != nil || len(b) > queue.MaxItem {
+		return false
+	}
+	if t.Context == nil {
+		return true
+	}
+	cb, err := json.Marshal(t.Context)
+	return err == nil && len(cb) <= ctxbundle.MaxInlineJSONBytes
 }
 
 func (o *Orchestrator) closePR(rec *store.Record, state flow.PRState, now time.Time) bool {

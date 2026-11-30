@@ -69,6 +69,7 @@ func (d Dirs) Prune(target PruneTarget) ([]string, error) {
 	var cleared []string
 	var errs []error
 	cleared = append(cleared, d.prunePlans(target.RecordID, &errs)...)
+	cleared = append(cleared, d.pruneContext(target.RecordID, &errs)...)
 	for _, p := range paths {
 		if _, err := os.Lstat(p); err != nil {
 			continue
@@ -104,6 +105,10 @@ func (d Dirs) ClearReset(target PruneTarget) error {
 	}
 	var errs []error
 	d.prunePlans(target.RecordID, &errs)
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	d.pruneContext(target.RecordID, &errs)
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -212,4 +217,48 @@ func (d Dirs) prunePlans(recordID string, errs *[]error) []string {
 		cleared = append(cleared, filepath.Join(plansDir, e.Name()))
 	}
 	return cleared
+}
+
+func (d Dirs) pruneContext(recordID string, errs *[]error) []string {
+	if !task.ValidID(recordID) || !filepath.IsAbs(d.Own) {
+		return nil
+	}
+	ownRoot, err := os.OpenRoot(d.Own)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			*errs = append(*errs, err)
+		}
+		return nil
+	}
+	defer ownRoot.Close()
+	info, err := ownRoot.Lstat("context")
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			*errs = append(*errs, err)
+		}
+		return nil
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	ctxRoot, err := ownRoot.OpenRoot("context")
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			*errs = append(*errs, err)
+		}
+		return nil
+	}
+	defer ctxRoot.Close()
+	name := strings.ToLower(recordID)
+	if _, err := ctxRoot.Lstat(name); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			*errs = append(*errs, err)
+		}
+		return nil
+	}
+	if err := ctxRoot.RemoveAll(name); err != nil {
+		*errs = append(*errs, err)
+		return nil
+	}
+	return []string{filepath.Join(d.Own, "context", name)}
 }

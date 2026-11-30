@@ -902,6 +902,27 @@
 </form>
 </section>
 
+<section class="panel wide" aria-label="Context hydrator">
+<div class="panel-head">{{icon "search"}}<h2>Context hydrator</h2></div>
+<p class="muted">Automatically reads pre-pickup comments, linked issues, remote links, and bounded read-only attachments from each ticket's source (Jira or GitHub) once before planning, then reuses the cached bundle across replans, retries, worker runs, and PR fix rounds.</p>
+<form class="fields" method="post" action="/{{$.Key}}/setup/hydrator">
+<div class="field">
+<label for="hydrator-max-file-mb">Max file size (MiB)</label>
+<input id="hydrator-max-file-mb" name="max_file_mb" class="mono" value="{{.Hydrator.MaxFileMB}}" placeholder="{{.Hydrator.DefaultFileMB}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
+</div>
+<div class="field">
+<label for="hydrator-max-total-mb">Max total size per ticket (MiB)</label>
+<input id="hydrator-max-total-mb" name="max_total_mb" class="mono" value="{{.Hydrator.MaxTotalMB}}" placeholder="{{.Hydrator.DefaultTotalMB}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
+</div>
+<div class="field">
+<label for="hydrator-max-files">Max attachments per ticket</label>
+<input id="hydrator-max-files" name="max_files" class="mono" value="{{.Hydrator.MaxFiles}}" placeholder="{{.Hydrator.DefaultFiles}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
+<p class="hint" id="hydrator-limits-hint">Leave empty for defaults (50 MiB/file, 200 MiB/ticket, 25 files).</p>
+</div>
+<div class="formacts"><button class="primary">Save</button></div>
+</form>
+</section>
+
 <section class="panel" aria-label="Notifications">
 <div class="panel-head">{{icon "bell"}}<h2>Notifications</h2>{{if .Notify}}<span class="state ok">on</span>{{else}}<span class="state">off</span>{{end}}</div>
 <div class="onoff">{{if .Notify}}<p class="muted">Send one, so macOS asks its permission now, not on a notice that matters.</p>

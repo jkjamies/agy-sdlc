@@ -158,6 +158,7 @@ func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources 
 	if hadQuestions {
 		why = "the owner answered the open questions; planning again"
 	}
+	_ = o.hydrateRecord(ctx, *rec, sources, reply)
 	rec.Move(store.Triaged, why, now)
 	return nil
 }

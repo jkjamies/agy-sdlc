@@ -55,6 +55,8 @@ type Setup struct {
 	Infer func(ctx context.Context, repo string) (string, error)
 	// AgentModel sets how the model agy runs each ticket on is chosen.
 	AgentModel func(f AgentModelForm) (string, error)
+	// Hydrator saves ticket context hydrator attachment limits.
+	Hydrator func(f HydratorForm) (string, error)
 	// ScheduleSet saves a scheduled prompt, adding or updating it.
 	ScheduleSet func(f ScheduleForm) (string, error)
 	// ScheduleOn turns a scheduled prompt on or off.
@@ -94,6 +96,7 @@ type SetupState struct {
 	Teams         TeamsState
 	Repos         []RepoState
 	Agent         AgentModelState
+	Hydrator      HydratorState
 	Schedules     []ScheduleState
 	ScheduleDraft ScheduleForm
 	Agy           AgyState
@@ -433,6 +436,29 @@ type AgentModelForm struct {
 	Default, Plan, Rules string
 }
 
+// HydratorState holds ticket context hydrator attachment limits shown on the setup page.
+type HydratorState struct {
+	MaxFileMB      string
+	MaxTotalMB     string
+	MaxFiles       string
+	DefaultFileMB  int
+	DefaultTotalMB int
+	DefaultFiles   int
+}
+
+// HydratorForm is what the owner submits to configure context hydrator limits.
+type HydratorForm struct {
+	MaxFileMB  string
+	MaxTotalMB string
+	MaxFiles   string
+}
+
+func (f HydratorForm) applyTo(st *HydratorState) {
+	st.MaxFileMB = f.MaxFileMB
+	st.MaxTotalMB = f.MaxTotalMB
+	st.MaxFiles = f.MaxFiles
+}
+
 // AgyModel is a model agy can run: its ID, which a rule or a pick names,
 // and its label.
 type AgyModel struct {
@@ -744,6 +770,22 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			// shouldn't cost the rest.
 			st := s.State()
 			st.Agent.Default, st.Agent.Plan, st.Agent.Rules = form.Default, form.Plan, form.Rules
+			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true, "RepoView": "setup", "Query": ""})
+			return
+		}
+	case "hydrator":
+		if s.Hydrator == nil {
+			http.NotFound(w, r)
+			return
+		}
+		form := HydratorForm{
+			MaxFileMB:  strings.TrimSpace(f.Get("max_file_mb")),
+			MaxTotalMB: strings.TrimSpace(f.Get("max_total_mb")),
+			MaxFiles:   strings.TrimSpace(f.Get("max_files")),
+		}
+		if said, err = s.Hydrator(form); err != nil {
+			st := s.State()
+			form.applyTo(&st.Hydrator)
 			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true, "RepoView": "setup", "Query": ""})
 			return
 		}

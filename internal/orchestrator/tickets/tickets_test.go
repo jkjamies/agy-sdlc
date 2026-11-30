@@ -393,6 +393,15 @@ func TestGitHubComments(t *testing.T) {
 			t.Errorf("comment %d: ByOwner = %v, want %v", i, got[i].ByOwner, want)
 		}
 	}
+
+	// Zero since omits the since query parameter so GitHub never rejects 0001-01-01T00:00:00Z.
+	fZero := &fakeGitHub{answers: map[string]string{
+		"/repos/o/r/issues/7/comments?page=1&per_page=100": `[{"body":"hi","created_at":"2026-10-13T12:05:00Z","updated_at":"2026-10-13T12:05:00Z","user":{"login":"teammate"}}]`,
+	}}
+	gotZero, err := newGitHub(fZero).Comments(ctx, "o/r#7", time.Time{})
+	if err != nil || len(gotZero) != 1 {
+		t.Fatalf("Comments(zero since) = %+v, %v", gotZero, err)
+	}
 }
 
 func TestGitHubCommentsAreBounded(t *testing.T) {
@@ -408,6 +417,14 @@ func TestGitHubCommentsAreBounded(t *testing.T) {
 	_, err := newGitHub(f).Comments(ctx, "o/r#7", time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC))
 	if err == nil || len(f.calls) != maxCommentPages {
 		t.Fatalf("Comments() = %v after %d calls; a flood must stop at %d pages and fail", err, len(f.calls), maxCommentPages)
+	}
+
+	fZeroFlood := &fakeGitHub{answers: map[string]string{}}
+	for p := 1; p <= maxCommentPages+1; p++ {
+		fZeroFlood.answers[fmt.Sprintf("/repos/o/r/issues/7/comments?page=%d&per_page=100", p)] = full
+	}
+	if _, err := newGitHub(fZeroFlood).Comments(ctx, "o/r#7", time.Time{}); err == nil || len(fZeroFlood.calls) != maxCommentPages {
+		t.Fatalf("Comments(zero since flood) = %v after %d calls", err, len(fZeroFlood.calls))
 	}
 }
 

@@ -160,11 +160,14 @@ working tree for itself.
 `agy` evaluates tool permissions strictly as `Deny > Ask > Allow`, merging
 inline `--settings <json>` rules with `~/.gemini/antigravity-cli/settings.json`
 for that invocation alone:
-- **`ReadOnlySettings()`** returns inline `--settings` JSON denying
-  `write_file(*)`, `command(*)` and `mcp(*)`, used by [planner](/modules/planner.md)
-  so read-only routing, triage and planning passes cannot write files, run
-  commands or invoke MCP servers even when `settings.json` allows writes in the
-  work root and `agent_may_run` commands.
+- **`ReadOnlySettings()`** and **`ReadOnlySettingsWithDirs(stateRoot, workRoot, readOnlyDirs...)`**
+  return inline `--settings` JSON denying `write_file(*)`, `command(*)` and
+  `mcp(*)`, used by [planner](/modules/planner.md) so read-only routing, triage
+  and planning passes cannot write files, run commands or invoke MCP servers
+  even when `settings.json` allows writes in the work root and `agent_may_run`
+  commands, while `ReadOnlySettingsWithDirs` shares `readOnlyDirRules` with
+  `SlotSettingsForMode` to open staged read-only context directories (such as
+  `/tmp/agy-ctx-*`) safely.
 - **`SlotSettings(workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)`**
   and **`SlotSettingsForMode(sandbox, ...)`**
   return inline `--settings` JSON for worker slot `1..maxSlots`
