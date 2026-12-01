@@ -107,18 +107,13 @@ func buildActiveRunBanner(nowTime time.Time, row Row, prog RunProgress, passNum 
 			elapsedText += " / " + briefDur(prog.MaxDuration)
 		}
 	}
-	ru, rtok := activeRoundUsage(prog)
-	roundTok := formatUsageLine(ru)
-	if roundTok == "" && rtok > 0 {
-		roundTok = thousands(rtok) + " tokens"
-	}
 	return activeBanner{
 		Title:       title,
 		Mode:        activePassMode(row, prog),
 		Stage:       stage,
 		Step:        step,
 		Elapsed:     elapsedText,
-		RoundTokens: roundTok,
+		RoundTokens: formatUsageLine(activeRoundUsage(prog)),
 	}
 }
 
@@ -227,7 +222,7 @@ func buildPastPassViews(nowTime time.Time, archived []PassLeft, merged []mergedW
 			mode = modeByKey[idKey]
 		}
 		mode = inferWorkerPassMode(num-1, l.TaskID, mode)
-		pu, pt := passUsageAndLegacy(l, runByKey[idKey])
+		pu := passUsage(l, runByKey[idKey])
 		key := fmt.Sprintf("pass-%s-%d", strings.ToLower(l.TaskID), pl.Seq)
 		views = append(views, pastPassView{
 			Number:        num,
@@ -240,7 +235,7 @@ func buildPastPassViews(nowTime time.Time, archived []PassLeft, merged []mergedW
 			Summary:       l.Summary,
 			FinishedAt:    l.FinishedAt,
 			Took:          formatLeftDuration(l),
-			Tokens:        formatUsageAndLegacy(pu, pt),
+			Tokens:        formatUsageLine(pu),
 			Rounds:        buildRoundRows(nowTime, l.Rounds, nil),
 			Checks:        l.Checks,
 			Failed:        l.Failed,
@@ -385,17 +380,19 @@ func buildGauges(nowTime time.Time, p RunProgress) []gaugeView {
 			HasCap: p.MaxCheckFixes > 0,
 		})
 	}
-	if p.MaxTokens > 0 || p.TotalTokens > 0 {
-		text := thousands(p.TotalTokens)
+	u := p.Usage.Clamp()
+	usedTokens := u.Input + u.Output
+	if p.MaxTokens > 0 || usedTokens > 0 || hasNonZeroUsage(u) {
+		text := thousands(usedTokens)
 		if p.MaxTokens > 0 {
 			text += " / " + thousands(p.MaxTokens)
 		}
 		out = append(out, gaugeView{
 			Label:  "Tokens (in + out)",
 			Text:   text,
-			Sub:    formatUsageLine(p.Usage),
-			Level:  gaugeLevel(p.TotalTokens, p.MaxTokens),
-			Value:  p.TotalTokens,
+			Sub:    formatUsageLine(u),
+			Level:  gaugeLevel(usedTokens, p.MaxTokens),
+			Value:  usedTokens,
 			Cap:    p.MaxTokens,
 			HasCap: p.MaxTokens > 0,
 		})
@@ -420,7 +417,7 @@ func gaugeLevel(val, capVal int64) string {
 func buildRoundRows(nowTime time.Time, rounds []RoundSummary, live *RunProgress) []roundRow {
 	rows := make([]roundRow, 0, len(rounds)+1)
 	for _, rs := range rounds {
-		input, output, cacheReads := formatRoundUsageCells(rs.Usage, rs.Tokens)
+		input, output, cacheReads := formatRoundUsageCells(rs.Usage)
 		rows = append(rows, roundRow{
 			N:          rs.N,
 			Status:     "done",
@@ -473,8 +470,7 @@ func activeRoundRow(nowTime time.Time, live RunProgress) roundRow {
 	if verdict == "" {
 		verdict = live.Stage
 	}
-	ru, rtok := activeRoundUsage(live)
-	input, output, cacheReads := formatRoundUsageCells(ru, rtok)
+	input, output, cacheReads := formatRoundUsageCells(activeRoundUsage(live))
 	return roundRow{
 		N:          live.Round,
 		Status:     defaultDash(live.Stage),
@@ -622,12 +618,9 @@ func formatUsageLine(u task.Usage) string {
 	return "In " + thousands(u.Input) + " · Out " + out + " · Cache " + formatCacheReads(u)
 }
 
-func formatRoundUsageCells(u task.Usage, tokens int64) (input, output, cacheReads string) {
+func formatRoundUsageCells(u task.Usage) (input, output, cacheReads string) {
 	u = u.Clamp()
-	if u.Input == 0 && u.Output == 0 && u.CacheRead == 0 {
-		if tokens > 0 {
-			return thousands(tokens) + " total", "—", "—"
-		}
+	if !hasNonZeroUsage(u) {
 		return "—", "—", "—"
 	}
 	input = thousands(u.Input)
@@ -639,34 +632,16 @@ func formatRoundUsageCells(u task.Usage, tokens int64) (input, output, cacheRead
 	return input, output, cacheReads
 }
 
-func activeRoundUsage(live RunProgress) (task.Usage, int64) {
+func activeRoundUsage(live RunProgress) task.Usage {
 	u := live.RoundUsage.Clamp()
-	tok := max(live.RoundTokens, 0)
-	if !hasNonZeroUsage(u) && tok == 0 && live.Round <= 1 {
-		return live.Usage.Clamp(), max(live.TotalTokens, 0)
+	if !hasNonZeroUsage(u) && live.Round <= 1 {
+		return live.Usage.Clamp()
 	}
-	return u, tok
-}
-
-func formatUsageAndLegacy(u task.Usage, legacy int64) string {
-	u = u.Clamp()
-	if hasNonZeroUsage(u) {
-		s := formatUsageLine(u)
-		if legacy > 0 {
-			combined := u.Input + u.Output + legacy
-			s += " + " + thousands(legacy) + " legacy (" + thousands(combined) + " total)"
-		}
-		return s
-	}
-	if legacy > 0 {
-		return thousands(legacy) + " total"
-	}
-	return ""
+	return u
 }
 
 func formatLeftTokens(l RunLeft) string {
-	u, legacy := leftUsageAndLegacy(l)
-	return formatUsageAndLegacy(u, legacy)
+	return formatUsageLine(leftUsageTotal(l))
 }
 
 func defaultDash(s string) string {

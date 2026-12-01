@@ -65,9 +65,9 @@ nothing itself, so both show the same sums.
   overall and `ByRepo`.
 
 Each `Line` is the runs and their rounds, the tokens reported (`Input`,
-`Output` with how much of it was `Thinking`, and `CacheRead`), headline
-CLI `Reviews`, structured `ReviewStats` (`CLIReviews`, `PRReviews`, normalized
-finding severities, and `Accepted`/`Rejected`/`Escalated` dispositions), and how
-long the agent, the checks and the reviews ran. All of it is each stage's or
-worker's reported usage or deduplicated GitHub telemetry, bounded as the
-orchestrator counts it ([orchestrate](/workflows/orchestrate.md)).
+`Output` with how much of it was `Thinking`, and `CacheRead`), structured
+`ReviewStats` (`CLIReviews` as the headline CLI review count, `PRReviews`,
+normalized finding severities, and `Accepted`/`Rejected`/`Escalated`
+dispositions), and how long the agent, the checks and the reviews ran. All of
+it is each stage's or worker's reported usage or deduplicated GitHub telemetry,
+bounded as the orchestrator counts it ([orchestrate](/workflows/orchestrate.md)).

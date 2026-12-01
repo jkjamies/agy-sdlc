@@ -408,7 +408,7 @@ func TestWorkflowModulesAndStates(t *testing.T) {
 
 	published := record("KW-MOD-4", store.Published, "Open PR", "open")
 	published.PR = 77
-	published.Runs = []store.Run{{TaskID: "KW-MOD-4", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1}}
+	published.Runs = []store.Run{{TaskID: "KW-MOD-4", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}}}
 	if got := moduleByID(t, BuildWorkflow(Row{Record: published}, nil), "publisher").State; got != "active" {
 		t.Errorf("published publisher module state = %q, want active", got)
 	}
@@ -464,7 +464,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	fullRec.Runs = []store.Run{
 		{Stage: "route", Outcome: "routed"},
 		{Stage: "plan", Outcome: "planned"},
-		{TaskID: "KW-K1", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1},
+		{TaskID: "KW-K1", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}},
 	}
 	fullWF := BuildWorkflow(Row{Record: fullRec, Key: testKey}, &RunLeft{
 		TaskID:  "KW-K1",
@@ -597,7 +597,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	multiRoundRec := record("KW-K4B", store.Published, "Fix and settle", "the agent answered every thread without changing anything")
 	multiRoundRec.PR = 12
 	multiRoundRec.History = []store.Event{{From: store.Triaged, To: store.Queued}, {From: store.Queued, To: store.Published}}
-	multiRoundRec.Runs = []store.Run{{TaskID: "KW-K4B-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 2, Reviews: 1}}
+	multiRoundRec.Runs = []store.Run{{TaskID: "KW-K4B-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1}}}
 	multiRoundWF := BuildWorkflow(Row{Record: multiRoundRec}, &RunLeft{
 		TaskID:  "KW-K4B-r1",
 		Outcome: string(task.ReadyForPR),
@@ -611,12 +611,12 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 		t.Errorf("multi-round settled review = %+v, want done / clean / CLI", got)
 	}
 
-	// Pruned runs rely on store.Run.Reviews to distinguish zero-review runs from CLI-reviewed ones.
+	// Pruned runs rely on store.Run.ReviewStats.CLIReviews to distinguish zero-review runs from CLI-reviewed ones.
 	prunedZeroRec := record("KW-K4C", store.Merged, "Merged clean merge", "merged")
 	prunedZeroRec.PR = 13
 	prunedZeroRec.Pruned = true
 	prunedZeroRec.History = []store.Event{{From: store.Triaged, To: store.Queued}, {From: store.Queued, To: store.Merged}}
-	prunedZeroRec.Runs = []store.Run{{TaskID: "KW-K4C-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 0}}
+	prunedZeroRec.Runs = []store.Run{{TaskID: "KW-K4C-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 1}}
 	if got := stageByID(t, BuildWorkflow(Row{Record: prunedZeroRec}, nil), "review"); got.State != StageSkipped || got.Caption != "0 reviews" || got.Kind != KindGo {
 		t.Errorf("pruned zero-review = %+v, want skipped / 0 reviews / Go", got)
 	}
@@ -625,7 +625,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	prunedReviewedRec.PR = 14
 	prunedReviewedRec.Pruned = true
 	prunedReviewedRec.History = []store.Event{{From: store.Triaged, To: store.Queued}, {From: store.Queued, To: store.Merged}}
-	prunedReviewedRec.Runs = []store.Run{{TaskID: "KW-K4D-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 2, Reviews: 1}}
+	prunedReviewedRec.Runs = []store.Run{{TaskID: "KW-K4D-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1}}}
 	if got := stageByID(t, BuildWorkflow(Row{Record: prunedReviewedRec}, nil), "review"); got.State != StageDone || got.Caption != "clean" || got.Kind != KindCLI {
 		t.Errorf("pruned reviewed = %+v, want done / clean / CLI", got)
 	}
@@ -646,7 +646,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	schedRec.Ticket.Source = "schedule"
 	schedRec.NoPR = true
 	schedRec.History = []store.Event{{From: store.Found, To: store.Queued}, {From: store.Queued, To: store.Merged}}
-	schedRec.Runs = []store.Run{{TaskID: "KW-K7", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1}}
+	schedRec.Runs = []store.Run{{TaskID: "KW-K7", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}}}
 	schedWF := BuildWorkflow(Row{Record: schedRec}, &RunLeft{
 		TaskID:  "KW-K7",
 		Outcome: string(task.ReadyForPR),
@@ -685,7 +685,7 @@ func TestWorkflowAriaLabelsAndHTMLModules(t *testing.T) {
 	}
 	rec.Runs = []store.Run{
 		{Stage: "plan", Outcome: "planned"},
-		{TaskID: "KW-ARIA-1", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1},
+		{TaskID: "KW-ARIA-1", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}},
 	}
 	wf := BuildWorkflow(Row{Record: rec, Key: testKey}, &RunLeft{
 		TaskID:  "KW-ARIA-1",

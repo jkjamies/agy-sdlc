@@ -54,17 +54,13 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 	b := rec.Task.Budget
 	spend := 2 * b.Tokens()
 	u := clampBudgetUsage(tel.Usage, spend)
-	tokens := min(max(tel.Tokens, 0), spend)
-	if tokens == 0 && (u.Input > 0 || u.Output > 0) {
-		tokens = min(u.Input+u.Output, spend)
-	}
 	rounds := min(max(tel.Rounds, 0), b.MaxRounds())
 	reviews := min(max(tel.Reviews, 0), b.Reviews())
 	rs := clampRunReviewStats(tel.ReviewStats, reviews, b)
 	agentSec := seconds(tel.AgentSeconds)
 	checkSec := seconds(tel.CheckSeconds)
 	reviewSec := seconds(tel.ReviewSeconds)
-	if rounds == 0 && tokens == 0 && u == (task.Usage{}) && reviews == 0 && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
+	if rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
 		return store.Run{}, false
 	}
 	runIssued := tel.Issued
@@ -87,9 +83,7 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 		Outcome:       cut(publish.Scrub(string(r.Outcome)), 40),
 		Model:         model,
 		Rounds:        rounds,
-		Tokens:        tokens,
 		Usage:         u,
-		Reviews:       reviews,
 		ReviewStats:   rs,
 		Stage:         workerStage(*rec),
 		Mode:          mode,
@@ -124,7 +118,6 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 	spend := 2 * b.Tokens()
 	var (
 		u         task.Usage
-		tokens    int64
 		rounds    int
 		agentSec  float64
 		checkSec  float64
@@ -141,18 +134,14 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 	}
 	if postAgent {
 		u = clampBudgetUsage(prog.Usage, spend)
-		tokens = min(max(prog.TotalTokens, 0), spend)
 		rounds = min(max(max(prog.Round, len(prog.Rounds)), 0), b.MaxRounds())
 		agentSec = seconds(prog.AgentSeconds)
 		checkSec = seconds(prog.CheckSeconds)
 		reviewSec = seconds(prog.ReviewSeconds)
 		if len(prog.Rounds) > 0 && (u == (task.Usage{}) || agentSec == 0 || checkSec == 0 || reviewSec == 0) {
-			ru, rt, _, ra, rc, rr := sumProgressRounds(prog.Rounds, b)
+			ru, _, ra, rc, rr := sumProgressRounds(prog.Rounds, b)
 			if u == (task.Usage{}) {
 				u = ru
-				if tokens == 0 {
-					tokens = rt
-				}
 			}
 			if agentSec == 0 {
 				agentSec = ra
@@ -165,24 +154,20 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 			}
 		}
 	} else if len(prog.Rounds) > 0 {
-		u, tokens, rounds, agentSec, checkSec, reviewSec = sumProgressRounds(prog.Rounds, b)
+		u, rounds, agentSec, checkSec, reviewSec = sumProgressRounds(prog.Rounds, b)
 	} else {
 		u = clampBudgetUsage(prog.Usage, spend)
-		tokens = min(max(prog.TotalTokens, 0), spend)
 		rounds = min(max(prog.Round, 0), b.MaxRounds())
 		agentSec = seconds(prog.AgentSeconds)
 		checkSec = seconds(prog.CheckSeconds)
 		reviewSec = seconds(prog.ReviewSeconds)
-		if rounds == 0 && (tokens > 0 || u != (task.Usage{}) || prog.ReviewsUsed > 0 || prog.ReviewStats.HasActivity()) {
+		if rounds == 0 && (u != (task.Usage{}) || prog.ReviewsUsed > 0 || prog.ReviewStats.HasActivity()) {
 			rounds = 1
 		}
 	}
-	if tokens == 0 && (u.Input > 0 || u.Output > 0) {
-		tokens = min(u.Input+u.Output, spend)
-	}
 	reviews := min(max(prog.ReviewsUsed, 0), b.Reviews())
 	rs := clampRunReviewStats(prog.ReviewStats, reviews, b)
-	if !inProgress && rounds == 0 && tokens == 0 && u == (task.Usage{}) && reviews == 0 && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
+	if !inProgress && rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
 		return store.Run{}, false
 	}
 	at := prog.UpdatedAt
@@ -219,9 +204,7 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 		Outcome:       outcome,
 		Model:         model,
 		Rounds:        rounds,
-		Tokens:        tokens,
 		Usage:         u,
-		Reviews:       reviews,
 		ReviewStats:   rs,
 		Stage:         workerStage(*rec),
 		Mode:          mode,
@@ -232,7 +215,7 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 	}, true
 }
 
-func sumProgressRounds(rounds []flow.RoundSummary, b task.Budget) (u task.Usage, tokens int64, count int, agentSec, checkSec, reviewSec float64) {
+func sumProgressRounds(rounds []flow.RoundSummary, b task.Budget) (u task.Usage, count int, agentSec, checkSec, reviewSec float64) {
 	spend := 2 * b.Tokens()
 	kept := rounds[:min(len(rounds), b.MaxRounds())]
 	for _, rd := range kept {
@@ -241,7 +224,6 @@ func sumProgressRounds(rounds []flow.RoundSummary, b task.Budget) (u task.Usage,
 		u.Output += ru.Output
 		u.Thinking += ru.Thinking
 		u.CacheRead += ru.CacheRead
-		tokens += min(max(rd.Tokens, 0), spend)
 		agentSec += seconds(rd.AgentSeconds)
 		for _, c := range rd.Checks {
 			checkSec += seconds(c.Seconds)
@@ -251,14 +233,18 @@ func sumProgressRounds(rounds []flow.RoundSummary, b task.Budget) (u task.Usage,
 		}
 	}
 	u = clampBudgetUsage(u, spend)
-	tokens = min(tokens, spend)
-	return u, tokens, len(kept), seconds(agentSec), seconds(checkSec), seconds(reviewSec)
+	return u, len(kept), seconds(agentSec), seconds(checkSec), seconds(reviewSec)
 }
 
 func clampBudgetUsage(u task.Usage, spend int64) task.Usage {
+	in := min(max(u.Input, 0), spend)
+	out := min(max(u.Output, 0), spend)
+	if out > spend-in {
+		out = spend - in
+	}
 	return task.Usage{
-		Input:     min(max(u.Input, 0), spend),
-		Output:    min(max(u.Output, 0), spend),
+		Input:     in,
+		Output:    out,
 		Thinking:  min(max(u.Thinking, 0), spend),
 		CacheRead: min(max(u.CacheRead, 0), 100*spend),
 	}
@@ -301,11 +287,7 @@ func (o *Orchestrator) recordStageRun(rec *store.Record, stage, outcome string, 
 	}
 	var b task.Budget
 	spend := 2 * b.Tokens()
-	var u task.Usage
-	u.Input = min(max(sr.Usage.Input, 0), spend)
-	u.Output = min(max(sr.Usage.Output, 0), spend)
-	u.Thinking = min(max(sr.Usage.Thinking, 0), spend)
-	u.CacheRead = min(max(sr.Usage.CacheRead, 0), 100*spend)
+	u := clampBudgetUsage(sr.Usage, spend)
 	finished := sr.FinishedAt
 	if finished.IsZero() || finished.After(now.Add(clockSkew)) {
 		finished = now
@@ -345,10 +327,11 @@ func runOf(res task.Result, b task.Budget) store.Run {
 	var u task.Usage
 	rounds := res.Rounds[:min(len(res.Rounds), b.MaxRounds())]
 	for _, r := range rounds {
-		u.Input += min(max(r.Usage.Input, 0), spend)
-		u.Output += min(max(r.Usage.Output, 0), spend)
-		u.Thinking += min(max(r.Usage.Thinking, 0), spend)
-		u.CacheRead += min(max(r.Usage.CacheRead, 0), 100*spend)
+		ru := clampBudgetUsage(r.Usage, spend)
+		u.Input += ru.Input
+		u.Output += ru.Output
+		u.Thinking += ru.Thinking
+		u.CacheRead += ru.CacheRead
 	}
 	u = clampBudgetUsage(u, spend)
 	reviews := min(max(res.ReviewsUsed, 0), b.Reviews())
@@ -357,8 +340,7 @@ func runOf(res task.Result, b task.Budget) store.Run {
 		rawRS = *res.ReviewStats
 	}
 	run := store.Run{TaskID: res.TaskID, Issued: res.Issued, FinishedAt: res.FinishedAt, Outcome: cut(publish.Scrub(string(res.Outcome)), 40), Mode: cut(publish.Scrub(res.Mode), 40), Rounds: len(rounds),
-		Tokens: min(max(res.TotalTokens, 0), spend), Usage: u, Reviews: reviews,
-		ReviewStats: clampRunReviewStats(rawRS, reviews, b)}
+		Usage: u, ReviewStats: clampRunReviewStats(rawRS, reviews, b)}
 	// How long each part ran, by the result's word, each bounded so a
 	// result can't claim more than a day of it.
 	for _, r := range rounds {

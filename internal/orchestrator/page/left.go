@@ -403,7 +403,7 @@ func mergeWorkerPassesWithLive(attemptRuns []store.Run, archived []PassLeft, act
 				if matchedRun[j] || attemptRuns[j].TaskID == "" || !attemptRuns[j].InProgress || inProgressMatchesLive(attemptRuns[j], activeLive) {
 					continue
 				}
-				if strings.EqualFold(attemptRuns[j].TaskID, pl.Left.TaskID) && (attemptRuns[j].Issued.IsZero() || (!pl.Left.FinishedAt.IsZero() && !pl.Left.FinishedAt.Before(attemptRuns[j].Issued))) {
+				if strings.EqualFold(attemptRuns[j].TaskID, pl.Left.TaskID) && !attemptRuns[j].Issued.IsZero() && !pl.Left.FinishedAt.IsZero() && !pl.Left.FinishedAt.Before(attemptRuns[j].Issued) {
 					matchedRun[j] = true
 					rCopy := attemptRuns[j]
 					match = &rCopy
@@ -450,28 +450,7 @@ func inProgressMatchesLive(run store.Run, live *RunProgress) bool {
 	if !run.InProgress || live == nil || run.TaskID == "" || !strings.EqualFold(run.TaskID, live.TaskID) {
 		return false
 	}
-	if !run.Issued.IsZero() {
-		if !live.Issued.IsZero() {
-			return run.Issued.Equal(live.Issued)
-		}
-		if live.StartedAt.IsZero() && live.UpdatedAt.IsZero() {
-			return false
-		}
-		if !live.StartedAt.IsZero() && live.StartedAt.Before(run.Issued) {
-			return false
-		}
-		if !live.UpdatedAt.IsZero() && live.UpdatedAt.Before(run.Issued) {
-			return false
-		}
-		return true
-	}
-	if !live.Issued.IsZero() {
-		return !run.FinishedAt.IsZero() && !run.FinishedAt.Before(live.Issued)
-	}
-	if !run.FinishedAt.IsZero() && !live.StartedAt.IsZero() && run.FinishedAt.Before(live.StartedAt) {
-		return false
-	}
-	return true
+	return !run.Issued.IsZero() && !live.Issued.IsZero() && run.Issued.Equal(live.Issued)
 }
 
 func inferWorkerPassMode(idx int, taskID, explicit string) string {
@@ -510,9 +489,8 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 	var mp multiPassView
 	var totalDur time.Duration
 	var totalUsage task.Usage
-	var legacyTokens int64
 
-	addUsage := func(u task.Usage, legacy int64) {
+	addUsage := func(u task.Usage) {
 		clamped := u.Clamp()
 		if hasNonZeroUsage(clamped) {
 			totalUsage.Input += clamped.Input
@@ -520,17 +498,6 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 			totalUsage.Thinking += clamped.Thinking
 			totalUsage.CacheRead += clamped.CacheRead
 		}
-		if legacy > 0 {
-			legacyTokens += legacy
-		}
-	}
-	addRunUsage := func(u task.Usage, tok int64) {
-		clamped := u.Clamp()
-		if hasNonZeroUsage(clamped) {
-			addUsage(clamped, 0)
-			return
-		}
-		addUsage(task.Usage{}, tok)
 	}
 
 	for _, r := range attemptRuns {
@@ -544,11 +511,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 		if durVal > 0 {
 			totalDur += durVal
 		}
-		addRunUsage(r.Usage, r.Tokens)
-		tokText := formatUsageLine(r.Usage)
-		if tokText == "" && r.Tokens > 0 {
-			tokText = thousands(r.Tokens) + " total"
-		}
+		addUsage(r.Usage)
 		roundsText := "—"
 		if r.Rounds > 0 {
 			roundsText = strconv.Itoa(r.Rounds)
@@ -559,7 +522,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 			Outcome: defaultDash(r.Outcome),
 			Rounds:  roundsText,
 			Took:    formatOptDur(durVal),
-			Tokens:  defaultDash(tokText),
+			Tokens:  defaultDash(formatUsageLine(r.Usage)),
 		})
 	}
 
@@ -579,8 +542,8 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 			if durVal > 0 {
 				totalDur += durVal
 			}
-			lu, lt := passUsageAndLegacy(l, mw.run)
-			addUsage(lu, lt)
+			lu := passUsage(l, mw.run)
+			addUsage(lu)
 			mode := l.Mode
 			if mode == "" && mw.run != nil {
 				mode = mw.run.Mode
@@ -597,7 +560,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 				Outcome: defaultDash(l.Outcome),
 				Rounds:  roundsText,
 				Took:    formatOptDur(durVal),
-				Tokens:  defaultDash(formatUsageAndLegacy(lu, lt)),
+				Tokens:  defaultDash(formatUsageLine(lu)),
 			})
 			continue
 		}
@@ -607,11 +570,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 		if durVal > 0 {
 			totalDur += durVal
 		}
-		addRunUsage(r.Usage, r.Tokens)
-		tokText := formatUsageLine(r.Usage)
-		if tokText == "" && r.Tokens > 0 {
-			tokText = thousands(r.Tokens) + " total"
-		}
+		addUsage(r.Usage)
 		roundsText := "—"
 		if r.Rounds > 0 {
 			roundsText = strconv.Itoa(r.Rounds)
@@ -623,7 +582,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 			Outcome: defaultDash(r.Outcome),
 			Rounds:  roundsText,
 			Took:    formatOptDur(durVal),
-			Tokens:  defaultDash(tokText),
+			Tokens:  defaultDash(formatUsageLine(r.Usage)),
 		})
 	}
 
@@ -640,11 +599,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 			}
 			totalDur += elapsed
 		}
-		addRunUsage(prog.Usage, prog.TotalTokens)
-		tokText := formatUsageLine(prog.Usage)
-		if tokText == "" && prog.TotalTokens > 0 {
-			tokText = thousands(prog.TotalTokens) + " total"
-		}
+		addUsage(prog.Usage)
 		roundsText := "running"
 		if activeRounds > 0 {
 			roundsText = fmt.Sprintf("round %d", activeRounds)
@@ -656,7 +611,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 			Outcome: "running (" + defaultDash(prog.Stage) + ")",
 			Rounds:  roundsText,
 			Took:    formatOptDur(elapsed),
-			Tokens:  defaultDash(tokText),
+			Tokens:  defaultDash(formatUsageLine(prog.Usage)),
 			Active:  true,
 		})
 	} else if row.LivePlan != nil {
@@ -687,47 +642,31 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 
 	mp.TotalPasses = len(mp.Items)
 	mp.TotalDuration = formatOptDur(totalDur)
-	mp.TotalTokens = defaultDash(formatUsageAndLegacy(totalUsage, legacyTokens))
+	mp.TotalTokens = defaultDash(formatUsageLine(totalUsage))
 	return mp
 }
 
-func leftUsageAndLegacy(l RunLeft) (task.Usage, int64) {
-	var roundUsage task.Usage
-	var legacy int64
-	for _, r := range l.Rounds {
-		ru := r.Usage.Clamp()
-		if hasNonZeroUsage(ru) {
-			roundUsage.Input += ru.Input
-			roundUsage.Output += ru.Output
-			roundUsage.Thinking += ru.Thinking
-			roundUsage.CacheRead += ru.CacheRead
-		} else {
-			legacy += max(r.Tokens, 0)
-		}
-	}
+func leftUsageTotal(l RunLeft) task.Usage {
 	u := l.Usage.Clamp()
 	if hasNonZeroUsage(u) {
-		if !hasNonZeroUsage(roundUsage) {
-			return u, 0
-		}
-		return u, legacy
+		return u
 	}
-	return roundUsage, legacy
+	var roundUsage task.Usage
+	for _, r := range l.Rounds {
+		ru := r.Usage.Clamp()
+		roundUsage.Input += ru.Input
+		roundUsage.Output += ru.Output
+		roundUsage.Thinking += ru.Thinking
+		roundUsage.CacheRead += ru.CacheRead
+	}
+	return roundUsage
 }
 
-func passUsageAndLegacy(l RunLeft, run *store.Run) (task.Usage, int64) {
-	u, legacy := leftUsageAndLegacy(l)
-	if !hasNonZeroUsage(u) && legacy == 0 && run != nil {
+func passUsage(l RunLeft, run *store.Run) task.Usage {
+	u := leftUsageTotal(l)
+	if !hasNonZeroUsage(u) && run != nil {
 		u = run.Usage.Clamp()
-		if !hasNonZeroUsage(u) {
-			legacy = max(run.Tokens, 0)
-		}
 	}
-	return u, legacy
-}
-
-func leftUsageTotal(l RunLeft) task.Usage {
-	u, _ := leftUsageAndLegacy(l)
 	return u
 }
 

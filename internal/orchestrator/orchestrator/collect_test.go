@@ -310,7 +310,11 @@ func TestAResultFromTheFutureCountsNothing(t *testing.T) {
 	}
 	// A worker whose clock is a day ahead, or that lies. Counted, its result
 	// would leave every later one uncounted.
-	e.used["KW-12"] = task.Result{TaskID: "KW-12", TotalTokens: 300_000, ReviewsUsed: 1, FinishedAt: e.o.Now().Add(24 * time.Hour)}
+	e.used["KW-12"] = task.Result{
+		TaskID: "KW-12", TotalTokens: 300_000, ReviewsUsed: 1,
+		Rounds:     []task.Round{{N: 1, Usage: task.Usage{Input: 300_000}}},
+		FinishedAt: e.o.Now().Add(24 * time.Hour),
+	}
 	e.work(t, task.Failed, "the review failed")
 	e.tick(t)
 	e.uses("KW-12", 100_000, 1)
@@ -394,7 +398,7 @@ func TestARecordKeepsEachRunsModelAndTokens(t *testing.T) {
 	e.tick(t)
 	r := e.want(t, store.Queued)
 	want := store.Run{TaskID: "KW-12", Issued: firstIssued, FinishedAt: e.used["KW-12"].FinishedAt, Outcome: "failed", Model: flash, Rounds: 2,
-		Tokens: 3000, Usage: task.Usage{Input: 2700, Output: 300, Thinking: 150, CacheRead: 15000}, Reviews: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}, Stage: "run", Mode: "implementing", Why: "the built-in default"}
+		Usage: task.Usage{Input: 2700, Output: 300, Thinking: 150, CacheRead: 15000}, ReviewStats: task.ReviewStats{CLIReviews: 1}, Stage: "run", Mode: "implementing", Why: "the built-in default"}
 	if len(r.Runs) != 1 || r.Runs[0] != want {
 		t.Fatalf("Runs = %+v; want %+v", r.Runs, want)
 	}
@@ -414,7 +418,7 @@ func TestARecordKeepsEachRunsModelAndTokens(t *testing.T) {
 	r = e.record(t)
 	b := r.Task.Budget
 	got := r.Runs[len(r.Runs)-1]
-	if got.Rounds != b.MaxRounds() || got.Usage.Input != 2*b.Tokens() || got.Usage.CacheRead != 200*b.Tokens() || got.Reviews != b.Reviews() {
+	if got.Rounds != b.MaxRounds() || got.Usage.Input != 2*b.Tokens() || got.Tokens() != 2*b.Tokens() || got.Usage.CacheRead != 200*b.Tokens() || got.ReviewStats.CLIReviews != b.Reviews() {
 		t.Errorf("a forged run kept as %+v", got)
 	}
 	if len([]rune(got.Model.Label)) != 100 || len([]rune(got.Model.ID)) != 100 || len([]rune(got.Model.Effort)) != 40 {
@@ -494,8 +498,8 @@ func TestActivePullRequestOwnerReplyResetsSpend(t *testing.T) {
 	}
 
 	// A clock-skewed result stamped at or before OwnerActivityAt advances
-	// CountedAt without charging pre-activity spend, and legacy Run entries
-	// without Run.Tokens fall back to Input+Output.
+	// CountedAt without charging pre-activity spend, and applyOwnerActivity
+	// retains post-activity Usage and ReviewStats spend.
 	skewedAt := r.CountedAt.Add(time.Second)
 	futureOwner := skewedAt.Add(time.Minute)
 	skewRec := e.record(t)
@@ -503,25 +507,29 @@ func TestActivePullRequestOwnerReplyResetsSpend(t *testing.T) {
 	if err := e.table.Put(skewRec); err != nil {
 		t.Fatal(err)
 	}
-	e.used[fix3.ID] = task.Result{TaskID: fix3.ID, TotalTokens: 50_000, ReviewsUsed: 1, FinishedAt: skewedAt}
+	e.used[fix3.ID] = task.Result{
+		TaskID: fix3.ID, TotalTokens: 50_000, ReviewsUsed: 1,
+		Rounds:     []task.Round{{N: 1, Usage: task.Usage{Input: 50_000}}},
+		FinishedAt: skewedAt,
+	}
 	e.work(t, task.ReadyForPR, "round 3")
 	e.tick(t)
 	r = e.want(t, store.Published)
 	if r.Tokens != 70_000 || r.Reviews != 2 || !r.CountedAt.Equal(skewedAt) {
 		t.Fatalf("after pre-activity skewed result = %+v", r)
 	}
-	legacy := store.Record{
+	structured := store.Record{
 		Tokens:    90_000,
 		Reviews:   3,
 		CountedAt: skewedAt.Add(2 * time.Minute),
 		Runs: []store.Run{
-			{FinishedAt: skewedAt, Usage: task.Usage{Input: 40_000, Output: 10_000}, Reviews: 2},
-			{FinishedAt: skewedAt.Add(2 * time.Minute), Usage: task.Usage{Input: 25_000, Output: 15_000}, Reviews: 1},
+			{FinishedAt: skewedAt, Usage: task.Usage{Input: 40_000, Output: 10_000}, ReviewStats: task.ReviewStats{CLIReviews: 2}},
+			{FinishedAt: skewedAt.Add(2 * time.Minute), Usage: task.Usage{Input: 25_000, Output: 15_000}, ReviewStats: task.ReviewStats{CLIReviews: 1}},
 		},
 	}
-	applyOwnerActivity(&legacy, skewedAt.Add(time.Minute))
-	if legacy.Tokens != 40_000 || legacy.Reviews != 1 {
-		t.Fatalf("legacy Run fallback = %d tokens, %d reviews; want 40000, 1", legacy.Tokens, legacy.Reviews)
+	applyOwnerActivity(&structured, skewedAt.Add(time.Minute))
+	if structured.Tokens != 40_000 || structured.Reviews != 1 {
+		t.Fatalf("structured Run retention = %d tokens, %d reviews; want 40000, 1", structured.Tokens, structured.Reviews)
 	}
 }
 

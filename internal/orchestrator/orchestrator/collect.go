@@ -377,18 +377,27 @@ func (o *Orchestrator) finalizeLostProgress(rec *store.Record) {
 }
 
 func (o *Orchestrator) applyRun(rec *store.Record, run store.Run, finalize bool) {
+	if run.TaskID == "" || run.Issued.IsZero() {
+		return
+	}
 	var prevTokens int64
 	var prevReviews int
 	if prev, ok := findRunByIssued(rec.Runs, run.TaskID, run.Issued); ok {
 		if !prev.InProgress {
 			return
 		}
-		prevTokens = max(prev.Tokens, 0)
-		prevReviews = max(prev.Reviews, 0)
+		prevTokens = prev.Tokens()
+		prevReviews = max(prev.ReviewStats.CLIReviews, 0)
 	}
 	rec.UpsertRun(run)
-	deltaTokens := max(run.Tokens-prevTokens, 0)
-	deltaReviews := max(run.Reviews-prevReviews, 0)
+	mergedTokens := run.Tokens()
+	mergedReviews := max(run.ReviewStats.CLIReviews, 0)
+	if merged, ok := findRunByIssued(rec.Runs, run.TaskID, run.Issued); ok {
+		mergedTokens = merged.Tokens()
+		mergedReviews = merged.ReviewStats.CLIReviews
+	}
+	deltaTokens := max(mergedTokens-prevTokens, 0)
+	deltaReviews := max(mergedReviews-prevReviews, 0)
 	if run.FinishedAt.After(rec.OwnerActivityAt) {
 		rec.Tokens += deltaTokens
 		rec.Reviews += deltaReviews
@@ -489,12 +498,8 @@ func applyOwnerActivity(rec *store.Record, at time.Time) {
 		if (stage != "run" && stage != "fix") || !r.FinishedAt.After(at) {
 			continue
 		}
-		used := r.Tokens
-		if used == 0 {
-			used = r.Usage.Input + r.Usage.Output
-		}
-		tokens += used
-		reviews += r.Reviews
+		tokens += r.Tokens()
+		reviews += max(r.ReviewStats.CLIReviews, 0)
 	}
 	rec.Tokens = min(rec.Tokens, tokens)
 	rec.Reviews = min(rec.Reviews, reviews)

@@ -50,8 +50,6 @@ type Row struct {
 	LivePlan        *PlanProgress
 	Hydration       HydrationInfo
 	ProgressProblem string
-	// liveLegacyTokens holds legacy token spend preserved across live overlay.
-	liveLegacyTokens int64
 	// Key and Now are the page's, for the row's links and times.
 	Key string
 	Now time.Time
@@ -132,45 +130,27 @@ func (r Row) StageRuns() int {
 }
 
 // DisplayTokens returns total input and output tokens across r's runs, falling
-// back from Total to kept Runs and then r.Tokens while preserving any legacy
-// contribution added during live overlay.
+// back from Total.Usage to kept Runs.
 func (r Row) DisplayTokens() int64 {
-	if t := r.Total.Usage.Input + r.Total.Usage.Output; t > 0 {
-		return t + r.liveLegacyTokens
+	if u := r.Total.Usage.Clamp(); u.Input+u.Output > 0 {
+		return u.Input + u.Output
 	}
 	var sum int64
 	for _, run := range r.Runs {
-		sum += run.Usage.Input + run.Usage.Output
+		sum += run.Tokens()
 	}
-	if sum > 0 {
-		return sum + r.liveLegacyTokens
-	}
-	return r.Tokens + r.liveLegacyTokens
+	return sum
 }
 
-// DisplayReviewStats returns CodeRabbit CLI and PR review telemetry for r,
-// falling back from Total to kept Runs and preserving legacy Reviews counts
-// that predate ReviewStats.
+// DisplayReviewStats returns structured CodeRabbit CLI and PR review telemetry
+// for r, falling back from Total.ReviewStats to kept Runs.
 func (r Row) DisplayReviewStats() task.ReviewStats {
-	var sum task.ReviewStats
 	if r.Total.ReviewStats.HasActivity() {
-		sum = r.Total.ReviewStats
-	} else {
-		for _, run := range r.Runs {
-			sum.Add(run.ReviewStats)
-		}
+		return r.Total.ReviewStats
 	}
-	legacyCLI := r.Total.Reviews
-	if legacyCLI == 0 {
-		for _, run := range r.Runs {
-			legacyCLI += run.Reviews
-		}
-	}
-	if legacyCLI == 0 {
-		legacyCLI = r.Reviews
-	}
-	if sum.CLIReviews < legacyCLI {
-		sum.CLIReviews = legacyCLI
+	var sum task.ReviewStats
+	for _, run := range r.Runs {
+		sum.Add(run.ReviewStats)
 	}
 	return sum
 }
@@ -326,25 +306,21 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		return
 	}
 	postAgent := prog.Stage == string(task.StageChecks) || prog.Stage == string(task.StageReview)
-	hasActivity := len(prog.Rounds) > 0 || prog.TotalTokens > 0 || hasNonZeroUsage(prog.Usage) || prog.RoundTokens > 0 || hasNonZeroUsage(prog.RoundUsage) || prog.StepIndex != nil || prog.StepTool != "" || prog.StepBreadcrumb != ""
+	hasActivity := len(prog.Rounds) > 0 || hasNonZeroUsage(prog.Usage) || hasNonZeroUsage(prog.RoundUsage) || prog.StepIndex != nil || prog.StepTool != "" || prog.StepBreadcrumb != ""
 	if !postAgent && !hasActivity {
 		return
 	}
 	b := row.Task.Budget
 	spend := 2 * b.Tokens()
 	u := clampPageUsage(prog.Usage, spend)
-	tokens := min(max(prog.TotalTokens, 0), spend)
 	rounds := min(max(max(prog.Round, len(prog.Rounds)), 0), b.MaxRounds())
 	agentSec := clampPageSeconds(prog.AgentSeconds)
 	checkSec := clampPageSeconds(prog.CheckSeconds)
 	reviewSec := clampPageSeconds(prog.ReviewSeconds)
 	if len(prog.Rounds) > 0 && (u == (task.Usage{}) || agentSec == 0 || checkSec == 0 || reviewSec == 0) {
-		ru, rt, ra, rc, rr := sumPageProgressRounds(prog.Rounds, b)
+		ru, ra, rc, rr := sumPageProgressRounds(prog.Rounds, b)
 		if u == (task.Usage{}) {
 			u = ru
-			if tokens == 0 {
-				tokens = rt
-			}
 		}
 		if agentSec == 0 {
 			agentSec = ra
@@ -355,9 +331,6 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		if reviewSec == 0 {
 			reviewSec = rr
 		}
-	}
-	if tokens == 0 && (u.Input > 0 || u.Output > 0) {
-		tokens = min(u.Input+u.Output, spend)
 	}
 	reviews := min(max(prog.ReviewsUsed, 0), b.Reviews())
 	rs := clampPageReviewStats(prog.ReviewStats, reviews, b)
@@ -400,9 +373,7 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		Outcome:       "running (" + stageLabel + ")",
 		Model:         model,
 		Rounds:        rounds,
-		Tokens:        tokens,
 		Usage:         u,
-		Reviews:       reviews,
 		ReviewStats:   rs,
 		Stage:         stage,
 		Mode:          mode,
@@ -411,45 +382,11 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		CheckSeconds:  checkSec,
 		ReviewSeconds: reviewSec,
 	}
-	priorTotal := row.Total.Usage.Input + row.Total.Usage.Output
-	var priorRunsStructured int64
-	var prevMatchTokens int64
-	var prevMatchIn, prevMatchOut int64
-	for _, existing := range row.Runs {
-		if existing.TaskID != "" && !existing.Issued.IsZero() && strings.EqualFold(existing.TaskID, liveRun.TaskID) && existing.Issued.Equal(liveRun.Issued) {
-			if !existing.InProgress {
-				return
-			}
-			prevMatchTokens = max(existing.Tokens, 0)
-			prevMatchIn = max(existing.Usage.Input, 0)
-			prevMatchOut = max(existing.Usage.Output, 0)
-			continue
-		}
-		priorRunsStructured += existing.Usage.Input + existing.Usage.Output
-	}
 	row.Runs = slices.Clone(row.Runs)
 	row.UpsertRun(liveRun)
-	afterTotal := row.Total.Usage.Input + row.Total.Usage.Output
-	mergedStructured := max(prevMatchIn, liveRun.Usage.Input) + max(prevMatchOut, liveRun.Usage.Output)
-	mergedTokens := max(prevMatchTokens, liveRun.Tokens)
-	liveUnattributed := max(mergedTokens-mergedStructured, 0)
-	switch {
-	case priorTotal > 0:
-		row.liveLegacyTokens = liveUnattributed
-	case afterTotal > 0:
-		if priorRunsStructured > 0 {
-			row.liveLegacyTokens = priorRunsStructured + liveUnattributed
-		} else {
-			row.liveLegacyTokens = max(row.Tokens-prevMatchTokens, 0) + liveUnattributed
-		}
-	case priorRunsStructured > 0 || mergedStructured > 0:
-		row.liveLegacyTokens = liveUnattributed
-	default:
-		row.liveLegacyTokens = max(liveRun.Tokens-prevMatchTokens, 0)
-	}
 }
 
-func sumPageProgressRounds(rounds []RoundSummary, b task.Budget) (u task.Usage, tokens int64, agentSec, checkSec, reviewSec float64) {
+func sumPageProgressRounds(rounds []RoundSummary, b task.Budget) (u task.Usage, agentSec, checkSec, reviewSec float64) {
 	spend := 2 * b.Tokens()
 	kept := rounds[:min(len(rounds), b.MaxRounds())]
 	for _, rd := range kept {
@@ -458,7 +395,6 @@ func sumPageProgressRounds(rounds []RoundSummary, b task.Budget) (u task.Usage, 
 		u.Output += ru.Output
 		u.Thinking += ru.Thinking
 		u.CacheRead += ru.CacheRead
-		tokens += min(max(rd.Tokens, 0), spend)
 		agentSec += clampPageSeconds(rd.AgentSeconds)
 		for _, c := range rd.Checks {
 			checkSec += clampPageSeconds(c.Took.Seconds())
@@ -468,8 +404,7 @@ func sumPageProgressRounds(rounds []RoundSummary, b task.Budget) (u task.Usage, 
 		}
 	}
 	u = clampPageUsage(u, spend)
-	tokens = min(tokens, spend)
-	return u, tokens, clampPageSeconds(agentSec), clampPageSeconds(checkSec), clampPageSeconds(reviewSec)
+	return u, clampPageSeconds(agentSec), clampPageSeconds(checkSec), clampPageSeconds(reviewSec)
 }
 
 func clampPageUsage(u task.Usage, spend int64) task.Usage {

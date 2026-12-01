@@ -442,7 +442,7 @@ func skippedReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunL
 			lastVerdict = left.Rounds[len(left.Rounds)-1].Verdict
 		}
 	}
-	if (left == nil || len(left.Rounds) == 0) && hasWorker && lastRun.Reviews > 0 {
+	if (left == nil || len(left.Rounds) == 0) && hasWorker && lastRun.ReviewStats.CLIReviews > 0 {
 		return ""
 	}
 	texts := []string{row.Reason, lastVerdict, leftReason}
@@ -459,7 +459,7 @@ func skippedReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunL
 			}
 		}
 	}
-	if left == nil && hasWorker && lastRun.Reviews == 0 {
+	if left == nil && hasWorker && lastRun.ReviewStats.CLIReviews == 0 {
 		return "0 reviews"
 	}
 	return ""

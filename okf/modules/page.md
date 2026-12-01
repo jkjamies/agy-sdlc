@@ -146,14 +146,11 @@ alongside `page.ts`/`page.js`.
   `Row.LiveRun` progress onto its own cloned `Runs` slice via `UpsertRun`
   between orchestrator passes—kept separate from the retained `Runs` history
   used by `/left` so projecting a new live attempt never evicts pass history at
-  `store.MaxRuns`, preserving legacy `Record.Tokens` when the first structured
-  checkpoint appears, counting unattributed live `TotalTokens` alongside
-  structured totals without double-counting checkpointed structured usage, and
-  bounding combined live `Input + Output` to the run's
+  `store.MaxRuns` and bounding combined live `Input + Output` to the run's
   `2 * Budget.Tokens()` cap while keeping `CacheRead` at `100×`—overlaying active
-  `agent` runs including Round 1 once usage, tokens, rounds, or step activity is
-  present as well as `checks` and `review` using the same cumulative `Usage` and
-  `TotalTokens` shown in `/left`'s `Current progress` gauge and `Multi-pass
+  `agent` runs including Round 1 once structured usage, rounds, or step activity is
+  present as well as `checks` and `review` using the same cumulative structured
+  `Usage` shown in `/left`'s `Current progress` gauge and `Multi-pass
   overview` active pass row while leaving durable orchestrator spend checkpointing
   scoped to completed rounds, highlighting active
   rows with `tr.round-active` and `<span class="state running">running
@@ -164,14 +161,13 @@ alongside `page.ts`/`page.js`.
   and output, with how much of the output was thinking, its cache reads (with
   the prompt cache-hit rate `(%.1f%%)` when `CacheRead > 0` and
   `Input + CacheRead > 0`), its
-  reviews and its outcome; its `<dt>Runs</dt>` summary separates worker and
+  reviews (`ReviewStats.CLIReviews`) and its outcome; its `<dt>Runs</dt>` summary separates worker and
   stage runs and updates `DisplayTokens` live as post-agent rounds complete,
   while `LastWorkerRun()`, `HasWorkerRun()`, `Can("continue")`, and `/left`'s
   multi-pass pass merger (`mergeWorkerPassesWithLive`, mirrored in
   `agy-orchestrator show`) skip or deduplicate `InProgress` rows against active
-  live progress by attempt issuance (with a time-based fallback for legacy
-  progress only when it identifies the same attempt) and finished archived
-  passes. Whenever `Row.DisplayReviewStats().HasActivity()` holds, a dedicated **CodeRabbit reviews** table (`table.cr-reviews`, echoed by `agy-orchestrator show`) reports CLI runs, PR runs, Total runs, normalized severities (`Critical`, `Major`, `Minor`, `Nitpick`), and dispositions (`Accepted`, `Rejected`, `Escalated`) while leaving existing headline `Reviews` totals unchanged. A record that isn't merged
+  live progress by non-zero attempt issuance and finished archived
+  passes. Whenever `Row.DisplayReviewStats().HasActivity()` holds, a dedicated **CodeRabbit reviews** table (`table.cr-reviews`, echoed by `agy-orchestrator show`) reports CLI runs, PR runs, Total runs, normalized severities (`Critical`, `Major`, `Minor`, `Nitpick`), and dispositions (`Accepted`, `Rejected`, `Escalated`) alongside the headline `Reviews` totals (`ReviewStats.CLIReviews`). A record that isn't merged
   or closed, declined ones and those with no pull request among them, also
   takes a model for its runs: **Use it from the next run** picks one, as
   `model pick` does, and **Let the rules choose** undoes the pick
@@ -262,9 +258,7 @@ alongside `page.ts`/`page.js`.
   with `<progress class="meter">` bars and an `In … · Out … · Cache … (%)`
   breakdown subline when non-zero usage is present), a **Rounds (1..N)**
   trajectory table (`Input`, `Output`, and `Cache reads` columns matching Record
-  Runs and Usage, isolating active-round rows to `RoundUsage`/`RoundTokens` in
-  Round 2+ and falling back to `<N> total` / `—` for legacy `Tokens`-only
-  snapshots)
+  Runs and Usage, isolating active-round rows to `RoundUsage` in Round 2+)
   combining completed rounds and the active round, **Current round checks**,
   **Streamed CodeRabbit findings** seen so far (`#live-review`), **Addressing in
   this round** (`#live-addressing`, rendered right above `Active log` whenever
@@ -291,8 +285,7 @@ alongside `page.ts`/`page.js`.
   labeling the section as `Previous finished run` / `What its last run left`
   `previous finished pass` and `Last finished run's rounds (1..N)` whenever a
   live pass is active), it
-  renders how the run ended, why, a **Tokens** breakdown (`In … · Out … · Cache … (%)`
-  or legacy `<N> total`), the agent's
+  renders how the run ended, why, a **Tokens** breakdown (`In … · Out … · Cache … (%)`), the agent's
   summary, the finished **Rounds (1..N)** trajectory table, its last round's
   checks, with the end of a failing one's log (or, on a non-publishable run
   where no check failed, the end of the last round's agent step log), the

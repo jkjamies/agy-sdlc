@@ -49,7 +49,7 @@ func describeUsage(s usage.Summary) string {
 				key = "every run"
 			}
 			fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t\n", printable(key), l.Runs, l.Rounds, count(l.Usage.Input), count(l.Usage.Output),
-				count(l.Usage.Thinking), count(l.Usage.CacheRead), l.Reviews, took(l.AgentSeconds), took(l.CheckSeconds), took(l.ReviewSeconds))
+				count(l.Usage.Thinking), count(l.Usage.CacheRead), l.ReviewStats.CLIReviews, took(l.AgentSeconds), took(l.CheckSeconds), took(l.ReviewSeconds))
 		}
 		_ = w.Flush()
 		b.WriteString("\n")

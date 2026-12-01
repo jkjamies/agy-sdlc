@@ -20,7 +20,7 @@ func TestUsagePrintsWhatTheWorkUsed(t *testing.T) {
 		t.Fatalf("usage with no records = %d, %v, printing:\n%s", code, err, out)
 	}
 	rec := store.Record{ID: "KW-1", State: store.Merged, Ticket: tickets.Ticket{Key: "KW-1", Repo: "kodalitywasm\x1b[2J"}}
-	rec.AddRun(store.Run{FinishedAt: time.Now().Add(-time.Hour), Model: task.Model{ID: "gemini-4-argon"}, Rounds: 2, Reviews: 1,
+	rec.AddRun(store.Run{FinishedAt: time.Now().Add(-time.Hour), Model: task.Model{ID: "gemini-4-argon"}, Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1},
 		Usage: task.Usage{Input: 1234567, Output: 7346}, AgentSeconds: 125})
 	if err := (store.Dir{Root: filepath.Join(root, "own", "table")}).Put(rec); err != nil {
 		t.Fatal(err)
@@ -115,7 +115,6 @@ func TestUsagePrintsCodeRabbitReviewsBreakdown(t *testing.T) {
 		FinishedAt:  now.Add(-2 * time.Hour),
 		Model:       task.Model{ID: "gemini-4-pro"},
 		Rounds:      2,
-		Reviews:     2,
 		Usage:       task.Usage{Input: 400, Output: 80},
 		ReviewStats: task.ReviewStats{CLIReviews: 2, Critical: 1, Major: 2, Accepted: 2},
 	})
