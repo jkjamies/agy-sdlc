@@ -267,7 +267,7 @@ type Run struct {
 	Usage       task.Usage       `json:"usage"` // all its rounds'
 	Reviews     int              `json:"reviews"`
 	ReviewStats task.ReviewStats `json:"review_stats,omitzero"`
-	// Stage is "route", "triage", "plan", "run" (default when empty), or "fix".
+	// Stage is "hydrate", "route", "triage", "plan", "run" (default when empty), or "fix".
 	Stage string `json:"stage,omitempty"`
 	// Mode records the worker pass mode ("implementing", "continue", or "fix round K").
 	Mode string `json:"mode,omitempty"`

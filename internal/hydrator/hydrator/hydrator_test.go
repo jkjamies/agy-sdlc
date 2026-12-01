@@ -380,3 +380,86 @@ func TestHydrateGitHubStripsSignedImageQueryAndDeduplicatesRotatedJWT(t *testing
 		t.Fatalf("downloads=%d Attachments=%+v, want 1 cached download", gs.downloads, b2.Attachments)
 	}
 }
+
+func TestHydrateIncrementalPreservesMCPItemsAndAttachments(t *testing.T) {
+	t.Parallel()
+	st := Store{Root: t.TempDir()}
+	keptURL := "https://docs.example.com/kept"
+	removedURL := "https://docs.example.com/removed"
+	hugeMCPBody := strings.Repeat("spilled MCP architecture detail\n", 140)
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+	runner := &stubMCPRunner{
+		fn: func(context.Context, MCPPassInput) (MCPPassResult, error) {
+			return MCPPassResult{
+				Items: []MCPItemResult{
+					{URL: keptURL, Tool: "docs/search_docs", Kind: "mcp", Title: "Kept Doc", Body: hugeMCPBody},
+					{URL: removedURL, Tool: "docs/search_docs", Kind: "mcp", Title: "Removed Doc", Body: "short body"},
+				},
+			}, nil
+		},
+	}
+	h := Hydrator{
+		Store:       st,
+		MCP:         runner,
+		Now:         func() time.Time { return now },
+		Fence:       func(label string) string { return label + "-FIXED" },
+		AgentMarker: testAgentMarker,
+		Config: func() (ctxbundle.Config, error) {
+			return ctxbundle.Config{
+				MCP: ctxbundle.MCPConfig{Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Tools: []string{"search_docs"}}}},
+			}, nil
+		},
+	}
+	tk := Ticket{
+		RecordID: "KW-88",
+		Source:   "jira",
+		Key:      "KW-88",
+		Body:     "Read " + keptURL + " and " + removedURL,
+	}
+	b1, err := h.Hydrate(context.Background(), Input{Ticket: tk})
+	if err != nil {
+		t.Fatalf("Hydrate #1 = %v", err)
+	}
+	b1, _, err = h.HydrateMCP(context.Background(), tk, b1)
+	if err != nil {
+		t.Fatalf("HydrateMCP = %v", err)
+	}
+	if len(b1.Items) != 2 || b1.Items[0].StagedFile == "" {
+		t.Fatalf("b1.Items = %+v", b1.Items)
+	}
+	keptStaged := b1.Items[0].StagedFile
+
+	// Incremental Layer 1 re-hydration removes removedURL, keeps keptURL, and adds a new URL.
+	tk2 := Ticket{
+		RecordID: "KW-88",
+		Source:   "jira",
+		Key:      "KW-88",
+		Body:     "Read " + keptURL + " and https://docs.example.com/new",
+	}
+	b2, err := h.Hydrate(context.Background(), Input{Ticket: tk2})
+	if err != nil {
+		t.Fatalf("Hydrate #2 = %v", err)
+	}
+	if len(b2.Items) != 1 || b2.Items[0].URL != keptURL || b2.Items[0].StagedFile != keptStaged {
+		t.Fatalf("b2.Items = %+v, want only keptURL with preserved StagedFile %q", b2.Items, keptStaged)
+	}
+	if len(b2.Attachments) != 1 || b2.Attachments[0].Name != keptStaged {
+		t.Fatalf("b2.Attachments = %+v, want preserved overflow attachment", b2.Attachments)
+	}
+	if len(b2.UnresolvedLinks) != 2 || !b2.UnresolvedLinks[0].Hydrated || b2.UnresolvedLinks[1].Hydrated {
+		t.Fatalf("b2.UnresolvedLinks = %+v", b2.UnresolvedLinks)
+	}
+
+	// If the overflow attachment is removed from disk, Hydrate resets Hydrated to false so MCP can re-fetch it.
+	if err := os.Remove(filepath.Join(st.Root, "kw-88", "attachments", keptStaged)); err != nil {
+		t.Fatal(err)
+	}
+	b3, err := h.Hydrate(context.Background(), Input{Ticket: tk2})
+	if err != nil {
+		t.Fatalf("Hydrate #3 = %v", err)
+	}
+	if len(b3.Items) != 0 || b3.UnresolvedLinks[0].Hydrated {
+		t.Fatalf("b3 = %+v, want broken MCP item dropped and Hydrated reset to false", b3)
+	}
+}

@@ -506,6 +506,15 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   `download_url(*)` (omitting `mcp(*)` from `deny` only in `HydratorSettings`
   while keeping `mcp(*)` denied in `settings.json`, `ReadOnlySettings*`, and
   `SlotSettings*`).
+- **Headless Layer 2b MCP execution:** `hydrator.AgyMCPRunner` runs
+  orchestrator-side under `proc.CleanEnv` inside an isolated temporary directory
+  with `agy.HydratorSettings`, `--sandbox` (when enabled), strict `--json-schema`,
+  and `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`). Prompts wrap
+  ticket metadata and targeted `UnresolvedLinks` in fresh randomized fences,
+  explicitly forbid `search_web`, and reject off-scope URLs or unapproved tool
+  attributions before scrubbing every title, body, and soft-failure warning via
+  [secretscan](/modules/secretscan.md) and `ctxbundle.URLUserinfo` and spilling
+  oversized bodies into randomly fenced `.md` attachments.
 
 ## What remains
 

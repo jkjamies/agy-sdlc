@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -373,6 +374,9 @@ func (o *Orchestrator) applyModelResult(rec *store.Record, res modelResult, now 
 	if res.kind == store.Found {
 		return o.applyFoundResult(rec, res, now)
 	}
+	if res.hydrateRun != nil {
+		o.recordStageRun(rec, "hydrate", cmp.Or(res.hydrateOutcome, "hydrated"), res.hydrateRun, now)
+	}
 	if res.err != nil {
 		if errors.Is(res.err, lock.ErrBusy) {
 			return nil
@@ -391,6 +395,9 @@ func (o *Orchestrator) applyModelResult(rec *store.Record, res modelResult, now 
 }
 
 func (o *Orchestrator) applyFoundResult(rec *store.Record, res modelResult, now time.Time) error {
+	if res.hydrateRun != nil {
+		o.recordStageRun(rec, "hydrate", cmp.Or(res.hydrateOutcome, "hydrated"), res.hydrateRun, now)
+	}
 	if res.err != nil {
 		if errors.Is(res.err, lock.ErrBusy) {
 			if res.triagedRepo != "" {
@@ -481,6 +488,7 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 	}
 	rec.Ticket = tk
 	cb := o.hydrateRecord(ctx, *rec, sources)
+	cb = o.hydrateRecordMCP(ctx, rec, cb, now)
 	candidates, err := o.routeCandidates(tk)
 	if err != nil {
 		return o.stepFailed(rec, "listing repositories", stepFailures, err)
@@ -545,8 +553,13 @@ func (o *Orchestrator) stepTriagedSync(ctx context.Context, rec *store.Record, s
 			return nil
 		}
 		cb := o.loadContext(rec.ID)
+		freshHydrate := false
 		if cb == nil {
 			cb = o.hydrateRecord(ctx, *rec, sources)
+			freshHydrate = true
+		}
+		if needsTriagedMCPHydration(*rec, freshHydrate) {
+			cb = o.hydrateRecordMCP(ctx, rec, cb, now)
 		}
 		var planRun *StageRun
 		var err error
@@ -605,11 +618,11 @@ func (o *Orchestrator) stepFoundAsync(ctx context.Context, rec *store.Record, so
 			return err
 		}
 	}
-	if o.isPaused() {
+	if o.isPaused() || !o.Pool.canSubmit(rec.ID) {
 		return nil
 	}
 	cb := o.hydrateRecord(ctx, *rec, sources)
-	o.Pool.submitFoundWithContext(ctx, *rec, cb, candidates, o.claimedRepos(rec.Ticket, candidates), o.Triager, o.Planner)
+	o.Pool.submitFoundWithContext(ctx, *rec, cb, candidates, o.claimedRepos(rec.Ticket, candidates), o.Triager, o.Planner, o.HydrateMCP)
 	return nil
 }
 
@@ -642,15 +655,32 @@ func (o *Orchestrator) stepTriagedAsync(ctx context.Context, rec *store.Record, 
 		applyPlanOutcome(rec, PlanResult{}, now)
 		return nil
 	}
-	if o.isPaused() {
+	if o.isPaused() || !o.Pool.canSubmit(rec.ID) {
 		return nil
 	}
 	cb := o.loadContext(rec.ID)
+	freshHydrate := false
 	if cb == nil {
 		cb = o.hydrateRecord(ctx, *rec, sources)
+		freshHydrate = true
 	}
-	o.Pool.submitPlanWithContext(ctx, *rec, cb, o.Planner)
+	var mcpFn mcpHydrateFunc
+	if needsTriagedMCPHydration(*rec, freshHydrate) {
+		mcpFn = o.HydrateMCP
+	}
+	o.Pool.submitPlanWithContext(ctx, *rec, cb, o.Planner, mcpFn)
 	return nil
+}
+
+func needsTriagedMCPHydration(rec store.Record, freshHydrate bool) bool {
+	if freshHydrate {
+		return true
+	}
+	if len(rec.History) == 0 {
+		return false
+	}
+	last := rec.History[len(rec.History)-1]
+	return last.From == store.Approval && last.To == store.Triaged
 }
 
 func (o *Orchestrator) requeueEditedTriaged(rec *store.Record, tk tickets.Ticket, now time.Time) {

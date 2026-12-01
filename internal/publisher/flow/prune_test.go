@@ -383,8 +383,9 @@ func TestPruneAndClearResetRemoveContextCache(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			d := Dirs{Outputs: layout.Layout{Work: t.TempDir(), State: t.TempDir()}, Own: t.TempDir()}
 			ctxFile := filepath.Join(d.Own, "context", "kw-12", "bundle.json")
+			ctxAtt := filepath.Join(d.Own, "context", "kw-12", "attachments", "0123456789ab-mcp-doc.md")
 			otherFile := filepath.Join(d.Own, "context", "kw-99", "bundle.json")
-			for _, p := range []string{ctxFile, otherFile} {
+			for _, p := range []string{ctxFile, ctxAtt, otherFile} {
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 					t.Fatal(err)
 				}

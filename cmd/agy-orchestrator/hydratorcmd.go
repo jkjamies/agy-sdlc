@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
@@ -142,6 +144,7 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 				Source:   rec.Ticket.Source,
 				Key:      rec.Ticket.Key,
 				URL:      rec.Ticket.URL,
+				Title:    rec.Ticket.Title,
 				Body:     rec.Ticket.Body,
 			},
 			ExtraTexts: extraTexts,
@@ -161,6 +164,72 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 			return nil, err
 		}
 		return &b, err
+	}
+}
+
+func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	cfgFn := func() (ctxbundle.Config, error) {
+		edits.Lock()
+		defer edits.Unlock()
+		if fresh, err := loadConfig(path); err == nil {
+			c = fresh
+		}
+		return c.hydratorConfig(), nil
+	}
+	if runner == nil {
+		runner = hydrator.AgyMCPRunner{
+			Bin:     "agy",
+			Sandbox: sandbox,
+			Model: func() (string, string, error) {
+				if chooseModel == nil {
+					return task.DefaultHydratorModel, "the built-in default", nil
+				}
+				m, err := chooseModel()
+				if err != nil {
+					return "", "", err
+				}
+				model, why := m.ChooseHydrator()
+				return model, why, nil
+			},
+		}
+	}
+	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+		var inBundle ctxbundle.Bundle
+		if b != nil {
+			inBundle = *b
+		}
+		tk := hydrator.Ticket{
+			RecordID: rec.ID,
+			Source:   rec.Ticket.Source,
+			Key:      rec.Ticket.Key,
+			URL:      rec.Ticket.URL,
+			Title:    rec.Ticket.Title,
+			Body:     rec.Ticket.Body,
+		}
+		out, tel, err := (hydrator.Hydrator{
+			Store:       ctxStore,
+			Config:      cfgFn,
+			Now:         time.Now,
+			AgentMarker: publish.AgentMarker,
+			MCP:         runner,
+		}).HydrateMCP(ctx, tk, inBundle)
+		var sr *orchestrator.StageRun
+		var outcome string
+		if tel != nil {
+			sr = &orchestrator.StageRun{
+				Model:        tel.Model,
+				Rounds:       tel.Rounds,
+				Usage:        tel.Usage,
+				AgentSeconds: tel.AgentSeconds,
+				FinishedAt:   tel.FinishedAt,
+				Why:          tel.Why,
+			}
+			outcome = tel.Outcome
+		}
+		if out.Empty() {
+			return nil, sr, outcome, err
+		}
+		return &out, sr, outcome, err
 	}
 }
 
