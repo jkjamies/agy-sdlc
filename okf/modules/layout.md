@@ -33,3 +33,9 @@ creating a cross-layer dependency on [run package](/modules/run.md).
   directories in it, with lowercased task names. Once a run's result is
   written, `run` removes its checkout and git directory unless
   `Layout.KeepCheckout` says to leave them.
+- Shared private permission modes (`DirMode` `0o700`, `FileMode` `0o600`,
+  `PrivatePermMask` `0o077`) and on-disk state directory/file names
+  (`HomeDirName` `".agy-sdlc"`, `LocksDir` `"locks"`, `TableDir` `"table"`,
+  `LogsDir` `"logs"`, `PlansDir` `"plans"`, `ResultFile` `"result.json"`,
+  `TempFilePattern` `".tmp-*"`) are centralized as exported constants so every
+  layer shares them without duplicating literals.

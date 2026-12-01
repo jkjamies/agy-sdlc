@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // StageState describes where an orchestrator workflow stage stands.
@@ -280,8 +281,8 @@ func newWorkflowCtx(row Row, left *RunLeft) workflowCtx {
 	if hasReset && !hasWorker && !row.Done {
 		left = nil
 	}
-	isSchedule := row.NoPR || row.Ticket.Source == "schedule" || strings.HasPrefix(row.Source, "schedule:")
-	isAdoptedPR := (row.Ticket.Source == "github-pr" || strings.HasPrefix(row.Source, "github-pr:")) &&
+	isSchedule := row.NoPR || row.Ticket.Source == task.SourceSchedule || strings.HasPrefix(row.Source, task.SourceSchedule+":")
+	isAdoptedPR := (row.Ticket.Source == task.SourceGitHubPR || strings.HasPrefix(row.Source, task.SourceGitHubPR+":")) &&
 		!visitedAny(recent, store.Found, store.Triaged, store.Planned, store.Approval)
 	workerReached := hasWorker || (left != nil && !row.Pruned) ||
 		row.State == store.Queued || row.State == store.Verified || row.State == store.Fixing ||
@@ -457,7 +458,7 @@ func deriveStageKind(st WorkflowStage, ctx workflowCtx) StageKind {
 	case "intake", "checks", "open_pr":
 		return KindGo
 	case "route":
-		if !ctx.isSchedule && !ctx.isAdoptedPR && (hasStageRun(ctx.runs, "route") || st.State == StageActive || st.State == StageNeed) {
+		if !ctx.isSchedule && !ctx.isAdoptedPR && (hasStageRun(ctx.runs, store.StageRoute) || st.State == StageActive || st.State == StageNeed) {
 			return KindLLM
 		}
 		return KindGo
@@ -617,7 +618,7 @@ func fillRouteStage(st *WorkflowStage, ctx workflowCtx) {
 		st.State, st.Caption = StageSkipped, "schedule"
 	case ctx.isAdoptedPR:
 		st.State, st.Caption = StageSkipped, "adopted PR"
-	case row.State == store.Found && row.LivePlan != nil && isLiveStage(row.LivePlan.Stage, "route", "routing"):
+	case row.State == store.Found && row.LivePlan != nil && isLiveStage(row.LivePlan.Stage, store.StageRoute, task.StageRouting):
 		st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "routing")
 	case row.State == store.Found && row.Ticket.Repo == "" && row.LivePlan == nil:
 		if row.Spinning || row.ModelWaiting {
@@ -625,13 +626,13 @@ func fillRouteStage(st *WorkflowStage, ctx workflowCtx) {
 		} else {
 			st.State, st.Caption = StageTodo, "pending"
 		}
-	case hasStageRun(ctx.runs, "route"):
+	case hasStageRun(ctx.runs, store.StageRoute):
 		if (row.State == store.Waiting || row.State == store.Closed) && !visitedAny(ctx.recent, store.Triaged, store.Planned, store.Approval) && !ctx.workerReached {
 			if row.Ticket.Repo == "" && row.State == store.Waiting {
 				st.State, st.Tone, st.Caption = StageNeed, "need", "needs repo"
 				return
 			}
-			if latestStageOutcome(ctx.runs, "route") == "failed" || row.State == store.Closed {
+			if latestStageOutcome(ctx.runs, store.StageRoute) == "failed" || row.State == store.Closed {
 				st.State, st.Tone, st.Caption = StageNeed, "fail", routeStopCaption(row.State)
 				return
 			}
@@ -664,15 +665,15 @@ func fillTriageStage(st *WorkflowStage, ctx workflowCtx) {
 		st.State, st.Caption = StageSkipped, "adopted PR"
 	case row.State == store.Found:
 		if row.LivePlan != nil {
-			if isLiveStage(row.LivePlan.Stage, "hydrate", "hydrating") {
+			if isLiveStage(row.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
 				st.State, st.Caption = StageTodo, "waiting hydrate"
 				return
 			}
-			if isLiveStage(row.LivePlan.Stage, "triage", "triaging") {
+			if isLiveStage(row.LivePlan.Stage, store.StageTriage, task.StageTriaging) {
 				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "triaging")
 				return
 			}
-			if isLiveStage(row.LivePlan.Stage, "plan", "planning") {
+			if isLiveStage(row.LivePlan.Stage, store.StagePlan, task.StagePlanning) {
 				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "planning")
 				return
 			}
@@ -688,9 +689,9 @@ func fillTriageStage(st *WorkflowStage, ctx workflowCtx) {
 		st.State, st.Tone, st.Caption = StageNeed, "fail", "declined"
 	case (row.State == store.Waiting || row.State == store.Closed || row.State == store.Dropped) && !ctx.workerReached:
 		stop := stoppedAtPreStage(row, ctx.recent, ctx.runs)
-		if stop == "route" {
+		if stop == store.StageRoute {
 			st.State, st.Caption = StageTodo, "pending"
-		} else if stop == "triage" {
+		} else if stop == store.StageTriage {
 			st.State, st.Tone, st.Caption = StageNeed, waitTone(row.State), preStopCaption(row, "triage failed")
 		} else {
 			st.State, st.Caption = StageDone, triageCaption(row)
@@ -710,11 +711,11 @@ func fillPlanStage(st *WorkflowStage, ctx workflowCtx) {
 		st.State, st.Caption = StageSkipped, "adopted PR"
 	case row.State == store.Found:
 		if row.LivePlan != nil {
-			if isLiveStage(row.LivePlan.Stage, "hydrate", "hydrating") {
+			if isLiveStage(row.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
 				st.State, st.Caption = StageTodo, "waiting hydrate"
 				return
 			}
-			if isLiveStage(row.LivePlan.Stage, "plan", "planning") {
+			if isLiveStage(row.LivePlan.Stage, store.StagePlan, task.StagePlanning) {
 				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "planning")
 				return
 			}
@@ -724,7 +725,7 @@ func fillPlanStage(st *WorkflowStage, ctx workflowCtx) {
 		st.State, st.Caption = StageTodo, "pending"
 	case row.State == store.Triaged:
 		if row.LivePlan != nil {
-			if isLiveStage(row.LivePlan.Stage, "hydrate", "hydrating") {
+			if isLiveStage(row.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
 				st.State, st.Caption = StageTodo, "waiting hydrate"
 				return
 			}
@@ -737,9 +738,9 @@ func fillPlanStage(st *WorkflowStage, ctx workflowCtx) {
 	case (row.State == store.Waiting || row.State == store.Closed || row.State == store.Dropped) && !ctx.workerReached:
 		stop := stoppedAtPreStage(row, ctx.recent, ctx.runs)
 		switch stop {
-		case "route", "triage":
+		case store.StageRoute, store.StageTriage:
 			st.State, st.Caption = StageTodo, "pending"
-		case "plan":
+		case store.StagePlan:
 			st.State, st.Tone, st.Caption = StageNeed, waitTone(row.State), preStopCaption(row, "planning failed")
 		default:
 			if hasPlan(row, ctx.runs) {
@@ -872,7 +873,7 @@ func fillMergedStage(st *WorkflowStage, ctx workflowCtx) {
 
 func deriveWorkflowHydrator(ctx workflowCtx) WorkflowHydrator {
 	liveHydrate := (ctx.row.State == store.Found || ctx.row.State == store.Triaged) &&
-		ctx.row.LivePlan != nil && isLiveStage(ctx.row.LivePlan.Stage, "hydrate", "hydrating")
+		ctx.row.LivePlan != nil && isLiveStage(ctx.row.LivePlan.Stage, store.StageHydrate, task.StageHydrating)
 	native := deriveHydratorNative(ctx, liveHydrate)
 	mcp := deriveHydratorMCP(ctx, liveHydrate)
 	podState := ""
@@ -913,7 +914,7 @@ func deriveHydratorNative(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 		st.State, st.Caption = StageSkipped, "disabled"
 	case h.HasBundle:
 		st.State, st.Caption = StageDone, nativeHydrationCaption(h)
-	case liveHydrate || hasStageRun(ctx.runs, "hydrate") || nativePastFound(ctx):
+	case liveHydrate || hasStageRun(ctx.runs, store.StageHydrate) || nativePastFound(ctx):
 		st.State = StageDone
 		if ctx.row.Pruned {
 			st.Caption = "pruned"
@@ -935,8 +936,8 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 		ModuleLabel: "hydrator",
 	}
 	h := ctx.row.Hydration
-	hasRun := hasStageRun(ctx.runs, "hydrate")
-	outcome := latestStageOutcome(ctx.runs, "hydrate")
+	hasRun := hasStageRun(ctx.runs, store.StageHydrate)
+	outcome := latestStageOutcome(ctx.runs, store.StageHydrate)
 	hasWarn := outcome == "failed" || h.MCPWarnings > 0 || h.LinkWarnings > 0
 	switch {
 	case ctx.isSchedule:
@@ -1044,10 +1045,10 @@ func nativePastFound(ctx workflowCtx) bool {
 	if row.State != store.Found || ctx.workerReached {
 		return true
 	}
-	if hasStageRun(ctx.runs, "triage") || hasStageRun(ctx.runs, "plan") {
+	if hasStageRun(ctx.runs, store.StageTriage) || hasStageRun(ctx.runs, store.StagePlan) {
 		return true
 	}
-	if row.LivePlan != nil && isLiveStage(row.LivePlan.Stage, "triage", "triaging", "plan", "planning") {
+	if row.LivePlan != nil && isLiveStage(row.LivePlan.Stage, store.StageTriage, task.StageTriaging, store.StagePlan, task.StagePlanning) {
 		return true
 	}
 	return visitedAny(ctx.recent, store.Triaged, store.Planned, store.Approval, store.Queued, store.Verified, store.Fixing, store.Published, store.Merged, store.Declined)

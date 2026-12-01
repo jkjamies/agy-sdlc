@@ -205,7 +205,7 @@ func derivePRFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle {
 	}
 	warn := rNum > 0 && row.State == store.Waiting && row.PR > 0 &&
 		(containsAnyLower(row.Reason, "fix round") || row.FixFailures > 0 ||
-			(ctx.hasWorker && ctx.lastRun.StageName() == "fix" &&
+			(ctx.hasWorker && ctx.lastRun.StageName() == store.StageFix &&
 				(ctx.lastRun.Outcome == string(task.Failed) || ctx.lastRun.Outcome == string(task.Cancelled) || ctx.lastRun.Outcome == string(task.NeedsHuman))))
 	active := row.State == store.Fixing && !(row.Done && doneRunPublishable(row, ctx.left))
 	state := CycleUnused
@@ -473,7 +473,7 @@ func countPRFixRounds(row Row, recent []store.Event, runs []store.Run) int {
 			}
 			continue
 		}
-		if run.StageName() != "fix" {
+		if run.StageName() != store.StageFix {
 			continue
 		}
 		if id := strings.ToLower(strings.TrimSpace(run.TaskID)); id != "" {

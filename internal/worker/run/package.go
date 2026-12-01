@@ -398,7 +398,7 @@ func (r *runner) finish(o task.Outcome, reason string) task.Result {
 	}
 	resultBytes, err := encodeResultJSON(r.res)
 	if err == nil {
-		err = workspace.WriteAtomic(filepath.Join(r.p.Out, "result.json"), resultBytes)
+		err = workspace.WriteAtomic(filepath.Join(r.p.Out, layout.ResultFile), resultBytes)
 	}
 	if err != nil {
 		r.abortStage(err)

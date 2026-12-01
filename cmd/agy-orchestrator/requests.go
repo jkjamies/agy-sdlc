@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // The CLI acts on records while the orchestrator runs through requests: a
@@ -65,20 +66,20 @@ var requestName = regexp.MustCompile(`^[0-9]{20}-[0-9a-f]{16}\.json$`)
 
 // requestKinds are the actions a request may ask: those that change a
 // record, which the CLI otherwise makes with the orchestrator stopped.
-var requestKinds = []string{"retry", "reset", "continue", "approve", "model", "cancel", "adopt", "drop", "schedule-run"}
+var requestKinds = []string{page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun}
 
 // requestsDir is the folder requests go in, made private if it isn't there
 // yet, and refused if it is anything but a folder only its owner can use.
 func requestsDir(own string) (string, error) {
 	dir := filepath.Join(own, requestsFolder)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, layout.DirMode); err != nil {
 		return "", err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return "", err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+	if !info.IsDir() || info.Mode().Perm()&layout.PrivatePermMask != 0 {
 		return "", fmt.Errorf("%s must be a folder only you can use: chmod 700 it", dir)
 	}
 	return dir, nil

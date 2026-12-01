@@ -22,7 +22,7 @@ func (o *Orchestrator) runFromResult(rec *store.Record, res task.Result, b task.
 	}
 	run.Stage = workerStage(*rec)
 	if run.Mode == "" {
-		run.Mode = cut(publish.Scrub(rec.Task.PassMode()), 40)
+		run.Mode = cut(publish.Scrub(rec.Task.PassMode()), maxShortFieldRunes)
 	}
 	run.Why = cut(publish.Scrub(rec.ModelWhy), maxStageWhy)
 	return run
@@ -67,20 +67,20 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 	if runIssued.IsZero() {
 		runIssued = issued
 	}
-	mode := cut(publish.Scrub(tel.Mode), 40)
+	mode := cut(publish.Scrub(tel.Mode), maxShortFieldRunes)
 	if mode == "" {
-		mode = cut(publish.Scrub(rec.Task.PassMode()), 40)
+		mode = cut(publish.Scrub(rec.Task.PassMode()), maxShortFieldRunes)
 	}
 	model := scrubModel(tel.Model)
 	if model.ID == "" && rec.Task.Budget.Model != "" {
-		model.ID = cut(publish.Scrub(rec.Task.Budget.Model), 100)
+		model.ID = cut(publish.Scrub(rec.Task.Budget.Model), maxModelNameRunes)
 	}
 	return store.Run{
 		TaskID:        r.TaskID,
 		Issued:        runIssued,
 		FinishedAt:    finished,
 		InProgress:    false,
-		Outcome:       cut(publish.Scrub(string(r.Outcome)), 40),
+		Outcome:       cut(publish.Scrub(string(r.Outcome)), maxShortFieldRunes),
 		Model:         model,
 		Rounds:        rounds,
 		Usage:         u,
@@ -180,15 +180,15 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 	}
 	model := scrubModel(prog.Model)
 	if model.ID == "" && rec.Task.Budget.Model != "" {
-		model.ID = cut(publish.Scrub(rec.Task.Budget.Model), 100)
+		model.ID = cut(publish.Scrub(rec.Task.Budget.Model), maxModelNameRunes)
 	}
-	mode := cut(publish.Scrub(prog.Mode), 40)
+	mode := cut(publish.Scrub(prog.Mode), maxShortFieldRunes)
 	if mode == "" {
-		mode = cut(publish.Scrub(rec.Task.PassMode()), 40)
+		mode = cut(publish.Scrub(rec.Task.PassMode()), maxShortFieldRunes)
 	}
-	outcome := cut(publish.Scrub(finalOutcome), 40)
+	outcome := cut(publish.Scrub(finalOutcome), maxShortFieldRunes)
 	if inProgress {
-		stageLabel := cut(publish.Scrub(prog.Stage), 20)
+		stageLabel := cut(publish.Scrub(prog.Stage), maxStageLabelRunes)
 		if stageLabel == "" {
 			stageLabel = string(task.StageAgent)
 		}
@@ -266,20 +266,25 @@ func clampRunReviewStats(rs task.ReviewStats, reviews int, b task.Budget) task.R
 
 func scrubModel(m task.Model) task.Model {
 	return task.Model{
-		ID:     cut(publish.Scrub(m.ID), 100),
-		Label:  cut(publish.Scrub(m.Label), 100),
-		Effort: cut(publish.Scrub(m.Effort), 40),
+		ID:     cut(publish.Scrub(m.ID), maxModelNameRunes),
+		Label:  cut(publish.Scrub(m.Label), maxModelNameRunes),
+		Effort: cut(publish.Scrub(m.Effort), maxShortFieldRunes),
 	}
 }
 
 func workerStage(rec store.Record) string {
 	if rec.State == store.Fixing || rec.Task.Kind == task.KindResolve {
-		return "fix"
+		return store.StageFix
 	}
-	return "run"
+	return store.StageRun
 }
 
-const maxStageWhy = 200
+const (
+	maxStageLabelRunes = 20
+	maxShortFieldRunes = 40
+	maxModelNameRunes  = 100
+	maxStageWhy        = 200
+)
 
 func (o *Orchestrator) recordStageRun(rec *store.Record, stage, outcome string, sr *StageRun, now time.Time) {
 	if sr == nil {
@@ -293,10 +298,10 @@ func (o *Orchestrator) recordStageRun(rec *store.Record, stage, outcome string, 
 		finished = now
 	}
 	run := store.Run{
-		Stage:        cut(stage, 20),
+		Stage:        cut(stage, maxStageLabelRunes),
 		FinishedAt:   finished,
-		Outcome:      cut(outcome, 40),
-		Model:        task.Model{ID: cut(sr.Model.ID, 100), Label: cut(sr.Model.Label, 100), Effort: cut(sr.Model.Effort, 40)},
+		Outcome:      cut(outcome, maxShortFieldRunes),
+		Model:        task.Model{ID: cut(sr.Model.ID, maxModelNameRunes), Label: cut(sr.Model.Label, maxModelNameRunes), Effort: cut(sr.Model.Effort, maxShortFieldRunes)},
 		Rounds:       min(max(sr.Rounds, 0), b.MaxRounds()),
 		Usage:        u,
 		Why:          cut(sr.Why, maxStageWhy),
@@ -339,7 +344,7 @@ func runOf(res task.Result, b task.Budget) store.Run {
 	if res.ReviewStats != nil {
 		rawRS = *res.ReviewStats
 	}
-	run := store.Run{TaskID: res.TaskID, Issued: res.Issued, FinishedAt: res.FinishedAt, Outcome: cut(publish.Scrub(string(res.Outcome)), 40), Mode: cut(publish.Scrub(res.Mode), 40), Rounds: len(rounds),
+	run := store.Run{TaskID: res.TaskID, Issued: res.Issued, FinishedAt: res.FinishedAt, Outcome: cut(publish.Scrub(string(res.Outcome)), maxShortFieldRunes), Mode: cut(publish.Scrub(res.Mode), maxShortFieldRunes), Rounds: len(rounds),
 		Usage: u, ReviewStats: clampRunReviewStats(rawRS, reviews, b)}
 	// How long each part ran, by the result's word, each bounded so a
 	// result can't claim more than a day of it.

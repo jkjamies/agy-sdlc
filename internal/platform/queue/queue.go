@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
@@ -114,7 +115,7 @@ func (d Dir) now() time.Time {
 // anywhere its user can write.
 func (d Dir) dir(name string) (string, error) {
 	p := filepath.Join(d.Root, name)
-	if err := os.MkdirAll(p, 0o700); err != nil {
+	if err := os.MkdirAll(p, layout.DirMode); err != nil {
 		return "", err
 	}
 	for _, q := range []string{d.Root, p} {
@@ -611,7 +612,7 @@ func writeAtomic(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), layout.TempFilePattern)
 	if err != nil {
 		return err
 	}
@@ -621,7 +622,7 @@ func writeAtomic(path string, v any) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, path)

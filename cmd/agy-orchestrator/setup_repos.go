@@ -15,12 +15,13 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
 
 // defaultTeamsWebhook is where setup keeps the Teams Power Automate
 // webhook URL, unless the config names another file.
-const defaultTeamsWebhook = "~/.agy-sdlc/secrets/teams-webhook"
+const defaultTeamsWebhook = "~/" + layout.HomeDirName + "/secrets/teams-webhook"
 
 // Teams posts a test card to the Teams channel, and when save is set and
 // Teams takes it, saves the webhook URL to its private file and updates the
@@ -58,7 +59,7 @@ func (s *setup) Teams(ctx context.Context, webhookURL string, save bool) (string
 			return nil
 		}
 		path := app.ExpandHome(webhookFile)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), layout.DirMode); err != nil {
 			return err
 		}
 		return writePrivate(path, checked+"\n")
@@ -164,8 +165,8 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 		b.MaxCheckFixes = nil
 	} else {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 || n > 10 {
-			return errors.New("check-fix turns must be between 0 and 10")
+		if err != nil || n < repoconfig.MinCheckFixes || n > repoconfig.MaxCheckFixes {
+			return fmt.Errorf("check-fix turns must be between %d and %d", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes)
 		}
 		b.MaxCheckFixes = &n
 	}
@@ -173,8 +174,8 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 		b.MaxReviews = 0
 	} else {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 15 {
-			return errors.New("CodeRabbit reviews per run must be between 1 and 15")
+		if err != nil || n < repoconfig.MinBudgetReviews || n > repoconfig.MaxBudgetReviews {
+			return fmt.Errorf("CodeRabbit reviews per run must be between %d and %d", repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews)
 		}
 		b.MaxReviews = n
 	}
@@ -182,8 +183,8 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 		b.MinorThreshold = nil
 	} else {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 || n > 10 {
-			return errors.New("minor finding threshold must be between 0 and 10")
+		if err != nil || n < repoconfig.MinMinorThreshold || n > repoconfig.MaxMinorThreshold {
+			return fmt.Errorf("minor finding threshold must be between %d and %d", repoconfig.MinMinorThreshold, repoconfig.MaxMinorThreshold)
 		}
 		b.MinorThreshold = &n
 	}
@@ -191,8 +192,8 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 		b.MaxTokens = 0
 	} else {
 		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 10_000 || n > 75_000_000 {
-			return errors.New("run token cap must be between 10000 and 75000000")
+		if err != nil || n < repoconfig.MinBudgetTokens || n > repoconfig.MaxBudgetTokens {
+			return fmt.Errorf("run token cap must be between %d and %d", repoconfig.MinBudgetTokens, repoconfig.MaxBudgetTokens)
 		}
 		b.MaxTokens = n
 	}
@@ -200,7 +201,7 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 		b.MaxDuration = 0
 	} else {
 		d, err := time.ParseDuration(v)
-		if err != nil || d < 10*time.Minute || d > 12*time.Hour {
+		if err != nil || d < repoconfig.MinBudgetDuration || d > repoconfig.MaxBudgetDuration {
 			return errors.New("run duration cap must be between 10m and 12h")
 		}
 		b.MaxDuration = repoconfig.Duration(d)
@@ -209,8 +210,8 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 		sp.MaxTokens = 0
 	} else {
 		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 10_000 || n > 300_000_000 {
-			return errors.New("ticket token spend cap must be between 10000 and 300000000")
+		if err != nil || n < repoconfig.MinSpendTokens || n > repoconfig.MaxSpendTokens {
+			return fmt.Errorf("ticket token spend cap must be between %d and %d", repoconfig.MinSpendTokens, repoconfig.MaxSpendTokens)
 		}
 		sp.MaxTokens = n
 	}
@@ -218,8 +219,8 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 		sp.MaxReviews = 0
 	} else {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 200 {
-			return errors.New("ticket review spend cap must be between 1 and 200")
+		if err != nil || n < repoconfig.MinSpendReviews || n > repoconfig.MaxSpendReviews {
+			return fmt.Errorf("ticket review spend cap must be between %d and %d", repoconfig.MinSpendReviews, repoconfig.MaxSpendReviews)
 		}
 		sp.MaxReviews = n
 	}

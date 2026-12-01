@@ -37,7 +37,7 @@ import (
 func doctorCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("doctor")
-	work := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "the work root agy may write, as serve --shared-user has it")
+	work := fs.String("work", filepath.Join(home, layout.HomeDirName, "work"), "the work root agy may write, as serve --shared-user has it")
 	settings := fs.String("agy-settings", doctor.AgySettings(home), "agy's settings, where its permissions are")
 	if err := fs.Parse(args); err != nil {
 		return 1, err

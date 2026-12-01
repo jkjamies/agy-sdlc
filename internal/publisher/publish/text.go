@@ -73,7 +73,7 @@ func Title(t task.Task) string {
 	if raw == "" {
 		raw = "agent change"
 	}
-	if t.Ticket.Source == "jira" && keyPattern.MatchString(t.Ticket.Key) {
+	if t.Ticket.Source == task.SourceJira && keyPattern.MatchString(t.Ticket.Key) {
 		truncated := truncateDefused(raw, maxTitleBytes)
 		if containsKey(truncated, t.Ticket.Key) {
 			return truncated
@@ -144,7 +144,7 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	b.WriteString(AgentMarker + "\n" + Banner + "\n\n")
 	key := Key(t)
 	switch {
-	case t.Ticket.Source == "github" && issuePattern.MatchString(key):
+	case t.Ticket.Source == task.SourceGitHub && issuePattern.MatchString(key):
 		fmt.Fprintf(&b, "Closes %s\n\n", key)
 	case urlPattern.MatchString(t.Ticket.URL):
 		fmt.Fprintf(&b, "Ticket: [%s](%s)\n\n", key, t.Ticket.URL)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
@@ -39,7 +40,7 @@ func showCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	rec, ok, err := store.Dir{Root: filepath.Join(dirs.Own, "table")}.Get(pos[0])
+	rec, ok, err := store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}.Get(pos[0])
 	if err != nil {
 		return 1, err
 	}

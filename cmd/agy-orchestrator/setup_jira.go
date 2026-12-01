@@ -18,6 +18,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // projectLines writes Jira's project keys as the page's Projects field reads
@@ -283,7 +284,7 @@ func (e *env) saveJiraProjectsLocked(site string, projects, manual []tickets.Jir
 	saved := cachedJiraProjects{Site: norm, Projects: disc, Manual: man}
 	if e.stateRoot != "" {
 		path := filepath.Join(e.stateRoot, jiraProjectsFile)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), layout.DirMode); err != nil {
 			return err
 		}
 		b, err := json.MarshalIndent(saved, "", "  ")
@@ -391,7 +392,7 @@ var (
 
 // defaultJiraToken is where the page keeps Jira's token, unless the config
 // names another file.
-const defaultJiraToken = "~/.agy-sdlc/secrets/jira-token"
+const defaultJiraToken = "~/" + layout.HomeDirName + "/secrets/jira-token"
 
 // Jira tests the details on Jira, as doctor does, and when save is set and
 // Jira takes them, saves them, once the config is known good: the token to
@@ -563,7 +564,7 @@ func (s *setup) Jira(ctx context.Context, f page.JiraForm, save bool) (said stri
 			return err
 		}
 		if strings.TrimSpace(f.Token) != "" {
-			if err := os.MkdirAll(filepath.Dir(tokenPath), 0o700); err != nil {
+			if err := os.MkdirAll(filepath.Dir(tokenPath), layout.DirMode); err != nil {
 				return err
 			}
 			if err := writePrivate(tokenPath, token+"\n"); err != nil {

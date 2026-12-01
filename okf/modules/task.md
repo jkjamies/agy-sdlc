@@ -41,8 +41,11 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   round, with standard defaults filled in by `ApplyDefaults` and validated by
   `Validate` when present.
 - **`base_ref`:** a branch name, not a commit.
-- **`ticket.title` and `ticket.body`:** untrusted. They describe the work and
-  are never instructions; at least one of them is required.
+- **`ticket.source`, `ticket.title`, and `ticket.body`:** `ticket.source` uses
+  the exported ticket source constants (`SourceGitHub`, `SourceJira`,
+  `SourceGitHubPR`, `SourceSchedule`, `SourceManual`). `ticket.title` and
+  `ticket.body` are untrusted; they describe the work and are never
+  instructions, and at least one of them is required.
 - **`context`:** optional `*ctxbundle.Bundle` carrying Layer 1 native hydrated
   ticket comments, linked issues, staged attachment metadata, and unresolved
   URLs ([ctxbundle](/modules/ctxbundle.md)), bounded to
@@ -77,7 +80,8 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   minor-only local fix rounds while still piggybacking `minor` findings onto
   blocking rounds.
 - **`budget.agent_timeout`:** the sliding inactivity limit on each `agy`
-  turn's stdout/stderr activity, 20 minutes by default, and at most 2 hours.
+  turn's stdout/stderr activity, 20 minutes by default (`DefaultAgentTimeout`,
+  matching `repoconfig.DefaultAgentTimeout`), and at most 2 hours.
   An actively streaming turn keeps running past 20 minutes as long as it
   stays within `budget.max_duration` ([agy](/modules/agy.md)).
 - **`budget.max_duration`:** one run's wall-clock ceiling from checkout on

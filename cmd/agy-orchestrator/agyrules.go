@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // agyRulesCmd lists the rules agy needs in its settings' permissions.allow,
@@ -18,7 +19,7 @@ import (
 func agyRulesCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("agy-rules")
-	work := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "the work root agy may write")
+	work := fs.String("work", filepath.Join(home, layout.HomeDirName, "work"), "the work root agy may write")
 	settings := fs.String("agy-settings", doctor.AgySettings(home), "agy's settings")
 	write := fs.Bool("write", false, "add the rules agy's settings lack, keeping everything else in them")
 	if err := fs.Parse(args); err != nil {

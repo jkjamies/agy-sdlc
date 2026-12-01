@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
@@ -789,7 +790,7 @@ func (g gitRunner) buildSingleParentCommit(ctx context.Context, remote string, n
 		}
 	}
 	patchFile := filepath.Join(g.dir, ".git", "agy-change.patch")
-	if err := os.WriteFile(patchFile, ch.Patch, 0o600); err != nil {
+	if err := os.WriteFile(patchFile, ch.Patch, layout.FileMode); err != nil {
 		return nil, nil, err
 	}
 	if _, err := g.run(ctx, nil, "apply", "--index", "--whitespace=nowarn", patchFile); err != nil {
@@ -868,7 +869,7 @@ func (g gitRunner) buildMergeCommit(ctx context.Context, remote string, names []
 	}
 	if len(ch.Patch) > 0 {
 		patchFile := filepath.Join(g.dir, ".git", "agy-change.patch")
-		if err := os.WriteFile(patchFile, ch.Patch, 0o600); err != nil {
+		if err := os.WriteFile(patchFile, ch.Patch, layout.FileMode); err != nil {
 			return nil, nil, false, err
 		}
 		if _, err := g.run(ctx, nil, "apply", "--index", "--whitespace=nowarn", patchFile); err != nil {

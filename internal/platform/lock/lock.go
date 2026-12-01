@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // ErrBusy means another run holds the lock.
@@ -30,10 +32,10 @@ func Acquire(dir, name string) (release func(), err error) {
 	if !namePattern.MatchString(name) {
 		return nil, fmt.Errorf("lock name %q must match %s", name, namePattern)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, layout.DirMode); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, name+".lock"), os.O_CREATE|os.O_RDWR, layout.FileMode)
 	if err != nil {
 		return nil, err
 	}

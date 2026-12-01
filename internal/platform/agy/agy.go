@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -855,7 +856,7 @@ func SlotSettingsForMode(sandbox bool, workRoot, stateRoot, taskID string, slot,
 			deny = append(deny, r)
 		}
 	}
-	deny = append(deny, "read_file("+filepath.Join(state, "plans")+")", "write_file("+state+")")
+	deny = append(deny, "read_file("+filepath.Join(state, layout.PlansDir)+")", "write_file("+state+")")
 	b, _ := json.Marshal(inlineSettings{
 		Permissions: inlinePermissions{
 			Allow: allow,

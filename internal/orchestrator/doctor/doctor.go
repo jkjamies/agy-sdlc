@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // Status is how a check came out.
@@ -269,7 +271,7 @@ func Private(path string) Result {
 	if st, isUnix := info.Sys().(*syscall.Stat_t); isUnix && int(st.Uid) != os.Getuid() {
 		return Result{Name: name, Status: Fail, Detail: path + " belongs to another user", Fix: "use a folder of your own"}
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if info.Mode().Perm()&layout.PrivatePermMask != 0 {
 		return Result{Name: name, Status: Warn, Detail: fmt.Sprintf("other users can reach %s (mode %o)", path, info.Mode().Perm()),
 			Fix: "chmod 700 " + path}
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -334,9 +335,9 @@ func (e *env) runSchedule(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
-		return e.ask(ctx, request{Kind: "schedule-run", ID: id})
+		return e.ask(ctx, request{Kind: page.ActionScheduleRun, ID: id})
 	}
 	if err != nil {
 		return "", err
@@ -344,7 +345,7 @@ func (e *env) runSchedule(ctx context.Context, id string) (string, error) {
 	defer release()
 	repos := e.loadRepo
 	o := &orchestrator.Orchestrator{
-		Table:           store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Table:           store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Queue:           queue.Dir{Root: e.queueDir},
 		Repos:           repos,
 		RepoList:        e.repoConfigs,

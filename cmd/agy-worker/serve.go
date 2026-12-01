@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
@@ -20,7 +21,7 @@ import (
 func serveCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("serve")
-	queueDir := fs.String("queue", filepath.Join(home, ".agy-sdlc", "queue"), "the orchestrator's task queue, when both run as one user")
+	queueDir := fs.String("queue", filepath.Join(home, layout.HomeDirName, "queue"), "the orchestrator's task queue, when both run as one user")
 	connect := fs.String("connect", "", "the orchestrator's worker socket, when it runs as another user; instead of --queue")
 	shared := fs.Bool("shared-user", false, "run even though this user can read the owner's GitHub login; for a single-user machine")
 	fs.BoolVar(&e.keepCheckout, "keep-checkout", false, "leave each task's checkout in place after its run, for debugging")
@@ -47,11 +48,11 @@ func serveCmd(args []string) (int, error) {
 	if err := e.keyGuard(*shared); err != nil {
 		return 1, err
 	}
-	layout, err := e.layout()
+	ly, err := e.layout()
 	if err != nil {
 		return 1, err
 	}
-	w := e.worker(layout)
+	w := e.worker(ly)
 	w.Concurrency, w.Idle, w.Once = *concurrency, *idle, *once
 	w.Reported = func(done queue.Done) { fmt.Printf("%s: %s (%s)\n", done.TaskID, done.Outcome, printable(done.Reason)) }
 	// One worker per machine: the queue's claimed items are this worker's.

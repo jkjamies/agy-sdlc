@@ -16,6 +16,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -66,7 +67,7 @@ func LoadCheckpoint(outDir string, t task.Task, cfg repoconfig.Config) (Checkpoi
 		return Checkpoint{}, fmt.Errorf("open saved output directory: %w", err)
 	}
 	defer root.Close()
-	rawRes, cut, err := readRootRegular(root, "result.json", MaxCheckpointResult, false)
+	rawRes, cut, err := readRootRegular(root, layout.ResultFile, MaxCheckpointResult, false)
 	if err != nil {
 		return Checkpoint{}, fmt.Errorf("read result.json: %w", err)
 	}
@@ -834,12 +835,12 @@ func (w *Workspace) WriteSeedNotes() error {
 		return nil
 	}
 	if raw, err := json.Marshal(seedNote{Source: w.Seed.Source, Report: w.Seed.Report}); err == nil {
-		if err := WriteAtomic(filepath.Join(w.Paths.Out, "logs", "seed.json"), append(raw, '\n')); err != nil {
+		if err := WriteAtomic(filepath.Join(w.Paths.Out, layout.LogsDir, "seed.json"), append(raw, '\n')); err != nil {
 			return err
 		}
 	}
 	if len(w.Seed.CheckLog) > 0 && len(secretscan.Found(string(w.Seed.CheckLog))) == 0 {
-		if err := WriteAtomic(filepath.Join(w.Paths.Out, "logs", "seed-check.log"), w.Seed.CheckLog); err != nil {
+		if err := WriteAtomic(filepath.Join(w.Paths.Out, layout.LogsDir, "seed-check.log"), w.Seed.CheckLog); err != nil {
 			return err
 		}
 	}
@@ -1208,7 +1209,7 @@ func checkpointOpenFindings(root *os.Root, prev task.Result, t task.Task, cfg re
 		if revBase == "" || revBase == "." || revBase == ".." || strings.Contains(revBase, "\\") {
 			return nil, false
 		}
-		rawRev, cut, err := readRootRegular(root, "logs/"+revBase, MaxCheckpointReview, false)
+		rawRev, cut, err := readRootRegular(root, layout.LogsDir+"/"+revBase, MaxCheckpointReview, false)
 		if err != nil || cut {
 			return nil, false
 		}
@@ -1294,7 +1295,7 @@ func checkpointReport(root *os.Root, prev task.Result, t task.Task, cfg repoconf
 				}
 				logBase := slashBase(c.Log)
 				if logBase != "" && logBase != "." && logBase != ".." && !strings.Contains(logBase, "\\") {
-					if bounded, overMax, withheld, err := readBoundedRootRegular(root, "logs/"+logBase, MaxStagedLog); err == nil && len(bounded) > 0 {
+					if bounded, overMax, withheld, err := readBoundedRootRegular(root, layout.LogsDir+"/"+logBase, MaxStagedLog); err == nil && len(bounded) > 0 {
 						clean := redactLogCredentials(string(bounded))
 						tail := clean
 						if !withheld && (overMax || len(clean) > MaxCheckpointTail) {
@@ -1313,7 +1314,7 @@ func checkpointReport(root *os.Root, prev task.Result, t task.Task, cfg repoconf
 			} else if rd.Review.Log != "" {
 				revBase := slashBase(rd.Review.Log)
 				if revBase != "" && revBase != "." && revBase != ".." && !strings.Contains(revBase, "\\") {
-					if rawRev, cut, err := readRootRegular(root, "logs/"+revBase, MaxCheckpointReview, false); err == nil && !cut {
+					if rawRev, cut, err := readRootRegular(root, layout.LogsDir+"/"+revBase, MaxCheckpointReview, false); err == nil && !cut {
 						parsed := coderabbit.Parse(rawRev)
 						if parsed.Incomplete() == "" {
 							blocking := parsed.Blocking(cfg.Blocking)
@@ -1340,7 +1341,7 @@ func checkpointReport(root *os.Root, prev task.Result, t task.Task, cfg repoconf
 		}
 	}
 	if !supersededChecks || !supersededReviews {
-		if rawSeed, cut, err := readRootRegular(root, "logs/seed.json", MaxSeedNote, false); err == nil && !cut {
+		if rawSeed, cut, err := readRootRegular(root, layout.LogsDir+"/seed.json", MaxSeedNote, false); err == nil && !cut {
 			var note seedNote
 			if json.Unmarshal(rawSeed, &note) == nil && strings.TrimSpace(note.Report) != "" {
 				switch note.Source {
@@ -1351,7 +1352,7 @@ func checkpointReport(root *os.Root, prev task.Result, t task.Task, cfg repoconf
 				skipSeed := (note.Source == "A repository check" && supersededChecks) || (note.Source == "CodeRabbit's review" && supersededReviews) || (note.Source == "The previous run" && (supersededChecks || supersededReviews))
 				if !skipSeed {
 					var seedLog []byte
-					if rawSeedLog, _, withheld, serr := readBoundedRootRegular(root, "logs/seed-check.log", MaxStagedLog); serr == nil && len(rawSeedLog) > 0 && !withheld {
+					if rawSeedLog, _, withheld, serr := readBoundedRootRegular(root, layout.LogsDir+"/seed-check.log", MaxStagedLog); serr == nil && len(rawSeedLog) > 0 && !withheld {
 						seedLog = rawSeedLog
 					}
 					return note.Source, withCheckpointVerification(note.Report, prev.PatchVerified), seedLog

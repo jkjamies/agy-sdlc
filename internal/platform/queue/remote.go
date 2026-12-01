@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
@@ -332,11 +333,11 @@ func (s *Server) keep(id string, files []File) error {
 	if err := os.RemoveAll(out); err != nil {
 		return errors.New("can't clear the task's outputs")
 	}
-	if err := os.MkdirAll(filepath.Join(out, "logs"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(out, layout.LogsDir), layout.DirMode); err != nil {
 		return errors.New("can't keep the task's outputs")
 	}
 	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(out, filepath.FromSlash(f.Name)), f.Data, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(out, filepath.FromSlash(f.Name)), f.Data, layout.FileMode); err != nil {
 			return errors.New("can't keep the task's outputs")
 		}
 	}
@@ -346,7 +347,7 @@ func (s *Server) keep(id string, files []File) error {
 func archiveRemotePass(dir string, files []File) {
 	var resultData []byte
 	for _, f := range files {
-		if f.Name == "result.json" {
+		if f.Name == layout.ResultFile {
 			resultData = f.Data
 		}
 	}
@@ -354,7 +355,7 @@ func archiveRemotePass(dir string, files []File) {
 		return
 	}
 	attemptsRoot := filepath.Join(dir, "attempts")
-	if err := os.MkdirAll(attemptsRoot, 0o700); err != nil {
+	if err := os.MkdirAll(attemptsRoot, layout.DirMode); err != nil {
 		return
 	}
 	entries, err := os.ReadDir(attemptsRoot)
@@ -377,20 +378,20 @@ func archiveRemotePass(dir string, files []File) {
 			_ = os.RemoveAll(stage)
 		}
 	}()
-	if err := os.Chmod(stage, 0o700); err != nil {
+	if err := os.Chmod(stage, layout.DirMode); err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Join(stage, "logs"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(stage, layout.LogsDir), layout.DirMode); err != nil {
 		return
 	}
-	if err := os.WriteFile(filepath.Join(stage, "result.json"), resultData, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, layout.ResultFile), resultData, layout.FileMode); err != nil {
 		return
 	}
 	for _, f := range files {
-		if !strings.HasPrefix(f.Name, "logs/") {
+		if !strings.HasPrefix(f.Name, layout.LogsDir+"/") {
 			continue
 		}
-		_ = os.WriteFile(filepath.Join(stage, filepath.FromSlash(f.Name)), f.Data, 0o600)
+		_ = os.WriteFile(filepath.Join(stage, filepath.FromSlash(f.Name)), f.Data, layout.FileMode)
 	}
 	dst := filepath.Join(attemptsRoot, fmt.Sprintf("%04d", highest+1))
 	if err := os.Rename(stage, dst); err != nil {
@@ -437,13 +438,13 @@ func pruneRemoteAttempts(attemptsRoot string, limit int) {
 
 func fileLimit(name string) int {
 	switch {
-	case name == "result.json":
+	case name == layout.ResultFile:
 		return maxResultFile
-	case strings.HasPrefix(name, "logs/round-"):
+	case strings.HasPrefix(name, layout.LogsDir+"/round-"):
 		return maxTailFile
-	case strings.HasPrefix(name, "logs/agent-") && strings.HasSuffix(name, ".steps.log"):
+	case strings.HasPrefix(name, layout.LogsDir+"/agent-") && strings.HasSuffix(name, ".steps.log"):
 		return maxTailFile
-	case strings.HasPrefix(name, "logs/"):
+	case strings.HasPrefix(name, layout.LogsDir+"/"):
 		return maxLogFile
 	default:
 		return maxPatchFile
@@ -474,7 +475,7 @@ func ListenUnix(path, group string) (net.Listener, error) {
 	}
 	dir := filepath.Join(parent, filepath.Base(filepath.Dir(path)))
 	path = filepath.Join(dir, filepath.Base(path))
-	switch err := os.Mkdir(dir, 0o700); {
+	switch err := os.Mkdir(dir, layout.DirMode); {
 	case err == nil:
 		if err := intoGroup(dir, gid); err != nil {
 			return nil, err
@@ -780,7 +781,7 @@ func (q Remote) FetchAttachment(claim, name, dstPath string, maxBytes int64) err
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("attachment %s exceeds %d bytes", name, maxBytes)
 	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
+	if err := os.Chmod(tmpName, layout.FileMode); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
@@ -851,14 +852,14 @@ func reportFiles(out string) ([]File, error) {
 		return nil, err
 	}
 	defer root.Close()
-	result, err := readPlain(root, "result.json", maxResultFile)
+	result, err := readPlain(root, layout.ResultFile, maxResultFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	files := []File{{Name: "result.json", Data: result}}
+	files := []File{{Name: layout.ResultFile, Data: result}}
 	var res task.Result
 	if err := json.Unmarshal(result, &res); err != nil {
 		return files, nil // the orchestrator decides what an unreadable result means
@@ -871,7 +872,7 @@ func reportFiles(out string) ([]File, error) {
 	}
 	for i := len(res.Rounds) - 1; i >= 0; i-- {
 		if r := res.Rounds[i].Review; r != nil && r.Log != "" {
-			name := "logs/" + filepath.Base(r.Log)
+			name := layout.LogsDir + "/" + filepath.Base(r.Log)
 			if b, err := readPlain(root, name, maxLogFile); err == nil {
 				files = append(files, File{Name: name, Data: b})
 			}
@@ -889,7 +890,7 @@ func reportFiles(out string) ([]File, error) {
 			checkFailed = true
 			// Only a name a report may use: one the server refuses would
 			// cost the whole report.
-			if name := "logs/" + filepath.Base(c.Log); fileName.MatchString(name) && strings.HasPrefix(name, "logs/round-") {
+			if name := layout.LogsDir + "/" + filepath.Base(c.Log); fileName.MatchString(name) && strings.HasPrefix(name, layout.LogsDir+"/round-") {
 				if b, err := readTail(root, name, maxTailFile); err == nil {
 					files = append(files, File{Name: name, Data: b})
 				}
@@ -897,7 +898,7 @@ func reportFiles(out string) ([]File, error) {
 			break
 		}
 		if !res.Outcome.Publishable() && !checkFailed && last.AgentLog != "" {
-			if name := "logs/" + filepath.Base(last.AgentLog); fileName.MatchString(name) && strings.HasPrefix(name, "logs/agent-") && strings.HasSuffix(name, ".steps.log") {
+			if name := layout.LogsDir + "/" + filepath.Base(last.AgentLog); fileName.MatchString(name) && strings.HasPrefix(name, layout.LogsDir+"/agent-") && strings.HasSuffix(name, ".steps.log") {
 				if b, err := readTail(root, name, maxTailFile); err == nil {
 					files = append(files, File{Name: name, Data: b})
 				}

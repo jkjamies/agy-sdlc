@@ -19,6 +19,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -47,7 +48,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	}
 	took := max(v.now().Sub(started).Seconds(), 0)
 	v.reviewSeconds += took
-	summary := &task.Review{Log: "logs/" + logName, Seconds: took}
+	summary := &task.Review{Log: layout.LogsDir + "/" + logName, Seconds: took}
 	round.Review = summary
 	defer func() { v.updateProgress(true, nil) }()
 
@@ -918,7 +919,7 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 			p.ReviewFindings = nil
 			p.Addressing = nil
 			p.RateLimitWait = ""
-			p.ActiveLog = "logs/" + logName
+			p.ActiveLog = layout.LogsDir + "/" + logName
 		})
 		opts := coderabbit.ReviewOpts{
 			BaseSHA: v.reviewBaseSHA(),

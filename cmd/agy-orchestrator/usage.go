@@ -10,6 +10,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/usage"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // usageCmd prints what the work used, as the page's Usage does: the last 7
@@ -27,7 +28,7 @@ func usageCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	recs, err := store.Dir{Root: filepath.Join(dirs.Own, "table")}.List()
+	recs, err := store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}.List()
 	if err != nil {
 		return 1, err
 	}

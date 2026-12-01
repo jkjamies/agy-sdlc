@@ -15,6 +15,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // Schedule cadences.
@@ -29,7 +30,7 @@ const (
 
 	maxScheduleTitleRunes  = 200
 	maxSchedulePromptBytes = 16000
-	scheduleSourcePrefix   = "schedule:"
+	scheduleSourcePrefix   = task.SourceSchedule + ":"
 )
 
 var (
@@ -85,7 +86,7 @@ func ScheduleBranchFor(id string) string {
 
 // IsSchedule reports whether rec came from a scheduled prompt.
 func IsSchedule(rec store.Record) bool {
-	return strings.HasPrefix(rec.Source, scheduleSourcePrefix) || rec.Ticket.Source == "schedule"
+	return strings.HasPrefix(rec.Source, scheduleSourcePrefix) || rec.Ticket.Source == task.SourceSchedule
 }
 
 // ScheduleID returns the schedule identifier for a scheduled record, or "".
@@ -404,7 +405,7 @@ func newScheduleRecord(s Schedule, slot string, now time.Time, why string) store
 		Source: scheduleSourcePrefix + s.ID,
 		NoPR:   !s.PR,
 		Ticket: tickets.Ticket{
-			Source: "schedule",
+			Source: task.SourceSchedule,
 			Key:    slot,
 			Title:  s.Title,
 			Body:   s.Prompt,

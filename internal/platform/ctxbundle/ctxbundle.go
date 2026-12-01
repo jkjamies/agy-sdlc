@@ -27,6 +27,36 @@ const (
 	MaxInlineJSONBytes              = 64 << 10
 )
 
+// Upper bounds for configurable hydrator attachment limits.
+const (
+	MaxConfigFileMB  = 500
+	MaxConfigTotalMB = 2000
+	MaxConfigFiles   = 200
+)
+
+// MCP server discovery statuses recorded on MCPServer.Status.
+const (
+	MCPStatusEnabled      = "enabled"
+	MCPStatusDisabled     = "disabled"
+	MCPStatusConnected    = "connected"
+	MCPStatusDisconnected = "disconnected"
+	MCPStatusUnknown      = "unknown"
+)
+
+// MCP server discovery sources recorded on MCPServer.Source.
+const (
+	MCPSourceStandalone = "standalone"
+	MCPSourcePlugin     = "plugin"
+)
+
+const (
+	inlineBodyClipBytes    = 512
+	inlineBodyTightBytes   = 120
+	attachmentSHAPrefixLen = 12
+	maxAttachmentNameLen   = 128
+	maxAttachmentExtLen    = 12
+)
+
 var (
 	recordIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	attachmentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
@@ -183,14 +213,14 @@ func (c Config) EffectiveLimits() Limits {
 // Validate checks configured limits and MCP allowlists for valid bounds and consistency.
 func (c Config) Validate() error {
 	var errs []error
-	if c.Limits.MaxFileMB < 0 || c.Limits.MaxFileMB > 500 {
-		errs = append(errs, fmt.Errorf("hydrator max_file_mb %d must be between 0 and 500", c.Limits.MaxFileMB))
+	if c.Limits.MaxFileMB < 0 || c.Limits.MaxFileMB > MaxConfigFileMB {
+		errs = append(errs, fmt.Errorf("hydrator max_file_mb %d must be between 0 and %d", c.Limits.MaxFileMB, MaxConfigFileMB))
 	}
-	if c.Limits.MaxTotalMB < 0 || c.Limits.MaxTotalMB > 2000 {
-		errs = append(errs, fmt.Errorf("hydrator max_total_mb %d must be between 0 and 2000", c.Limits.MaxTotalMB))
+	if c.Limits.MaxTotalMB < 0 || c.Limits.MaxTotalMB > MaxConfigTotalMB {
+		errs = append(errs, fmt.Errorf("hydrator max_total_mb %d must be between 0 and %d", c.Limits.MaxTotalMB, MaxConfigTotalMB))
 	}
-	if c.Limits.MaxFiles < 0 || c.Limits.MaxFiles > 200 {
-		errs = append(errs, fmt.Errorf("hydrator max_files %d must be between 0 and 200", c.Limits.MaxFiles))
+	if c.Limits.MaxFiles < 0 || c.Limits.MaxFiles > MaxConfigFiles {
+		errs = append(errs, fmt.Errorf("hydrator max_files %d must be between 0 and %d", c.Limits.MaxFiles, MaxConfigFiles))
 	}
 	if c.Limits.MaxFileMB > 0 && c.Limits.MaxTotalMB > 0 && c.Limits.MaxTotalMB < c.Limits.MaxFileMB {
 		errs = append(errs, fmt.Errorf("hydrator max_total_mb (%d) must be at least max_file_mb (%d)", c.Limits.MaxTotalMB, c.Limits.MaxFileMB))
@@ -363,7 +393,7 @@ type MCPCatalog struct {
 // MCPServer describes one discovered standalone or plugin-bundled MCP server without commands, URLs, or secrets.
 type MCPServer struct {
 	Name      string    `json:"name"`
-	Source    string    `json:"source"` // "standalone" or "plugin"
+	Source    string    `json:"source"` // MCPSourceStandalone or MCPSourcePlugin
 	Plugin    string    `json:"plugin,omitempty"`
 	Transport string    `json:"transport,omitempty"`
 	Status    string    `json:"status,omitempty"`
@@ -382,7 +412,7 @@ type MCPTool struct {
 func (c MCPCatalog) StandaloneCount() int {
 	n := 0
 	for _, srv := range c.Servers {
-		if srv.Source != "plugin" {
+		if srv.Source != MCPSourcePlugin {
 			n++
 		}
 	}
@@ -393,7 +423,7 @@ func (c MCPCatalog) StandaloneCount() int {
 func (c MCPCatalog) PluginCount() int {
 	n := 0
 	for _, srv := range c.Servers {
-		if srv.Source == "plugin" {
+		if srv.Source == MCPSourcePlugin {
 			n++
 		}
 	}
@@ -544,8 +574,8 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		return cp
 	}
 	for i := range cp.Items {
-		if len(cp.Items[i].Body) > 512 {
-			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, 512) + "…"
+		if len(cp.Items[i].Body) > inlineBodyClipBytes {
+			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, inlineBodyClipBytes) + "…"
 		}
 	}
 	if encodedSize(cp) <= maxBytes {
@@ -554,8 +584,8 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 	for i := range cp.Items {
 		if cp.Items[i].StagedFile != "" {
 			cp.Items[i].Body = ""
-		} else if len(cp.Items[i].Body) > 120 {
-			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, 120) + "…"
+		} else if len(cp.Items[i].Body) > inlineBodyTightBytes {
+			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, inlineBodyTightBytes) + "…"
 		}
 	}
 	if encodedSize(cp) <= maxBytes {
@@ -653,8 +683,8 @@ func ClassifyAttachment(origName, sniffedMIME string) (kind string, allowed bool
 // SafeAttachmentName builds a deterministic lowercase filename safe for staging and socket transfer.
 func SafeAttachmentName(shaHex, origName string) string {
 	prefix := strings.ToLower(strings.TrimSpace(shaHex))
-	if len(prefix) > 12 {
-		prefix = prefix[:12]
+	if len(prefix) > attachmentSHAPrefixLen {
+		prefix = prefix[:attachmentSHAPrefixLen]
 	}
 	if prefix == "" {
 		prefix = "att"
@@ -666,7 +696,7 @@ func SafeAttachmentName(shaHex, origName string) string {
 	if stem == "" {
 		stem = "file"
 	}
-	maxStem := 128 - len(prefix) - 1 - len(ext)
+	maxStem := maxAttachmentNameLen - len(prefix) - 1 - len(ext)
 	if maxStem < 1 {
 		maxStem = 1
 	}
@@ -685,7 +715,7 @@ func SafeAttachmentName(shaHex, origName string) string {
 
 func cleanExt(ext string) string {
 	ext = strings.ToLower(ext)
-	if len(ext) < 2 || len(ext) > 12 || ext[0] != '.' {
+	if len(ext) < 2 || len(ext) > maxAttachmentExtLen || ext[0] != '.' {
 		return ""
 	}
 	for i := 1; i < len(ext); i++ {

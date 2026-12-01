@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // Exec is where macOS keeps sandbox-exec.
@@ -40,7 +42,7 @@ func Denied(home string, secrets ...string) []string {
 		filepath.Join(home, ".config", "gh"),
 		filepath.Join(home, ".gemini"),
 		filepath.Join(home, "Library", "Keychains"),
-		filepath.Join(home, ".agy-sdlc", "secrets"),
+		filepath.Join(home, layout.HomeDirName, "secrets"),
 	}
 	for _, s := range secrets {
 		if s != "" {

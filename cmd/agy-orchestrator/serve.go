@@ -75,7 +75,7 @@ func serveFlags(name string) (*flag.FlagSet, *env, *serveOptions) {
 		workerSocket: fs.String("worker-socket", "", "serve the queue here to a worker that runs as another user, in --group; the queue stays this user's own"),
 		group:        fs.String("group", "", "the group the worker on --worker-socket runs in"),
 		shared:       fs.Bool("shared-user", false, "run the tasks in this process too, as this user, though it holds the owner's GitHub login; for a single-user machine"),
-		workRoot:     fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "with --shared-user: the checkouts; agy may write here and nowhere else"),
+		workRoot:     fs.String("work", filepath.Join(home, layout.HomeDirName, "work"), "with --shared-user: the checkouts; agy may write here and nowhere else"),
 		sandbox:      fs.Bool("sandbox", true, "with --shared-user: run agy with --sandbox"),
 		keep:         fs.Bool("keep-checkout", false, "with --shared-user: leave each task's checkout in place after its run, for debugging"),
 		concurrency:  fs.Int("concurrency", 0, fmt.Sprintf("how many model calls (and tasks with --shared-user) to run at once (1..%d); the config's max_concurrent by default", worker.MaxConcurrency)),
@@ -169,7 +169,7 @@ func serveCmd(args []string) (int, error) {
 		runTasks = e.tasks(w)
 		p := e.triageAgy(w, o.Repos)
 		o.Triager, o.Planner = p, p
-		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, hydrator.Store{Root: filepath.Join(dirs.Own, "context")}, filepath.Join(dirs.Outputs.State, "plans"), e.agentModel, *sandbox, nil)
+		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, hydrator.Store{Root: filepath.Join(dirs.Own, "context")}, filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, *sandbox, nil)
 	} else if *workerSocket == "" {
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: %s\n", noTasksHere("serve"))
 	}
@@ -208,7 +208,7 @@ func serveCmd(args []string) (int, error) {
 			settings: doctor.AgySettings(home),
 			notifier: c.notifier(),
 			runSchedule: func(ctx context.Context, id string) (string, error) {
-				return act(o, q, between, ctx.Done(), actionWait)(ctx, page.Action{Kind: "schedule-run", ID: id})
+				return act(o, q, between, ctx.Done(), actionWait)(ctx, page.Action{Kind: page.ActionScheduleRun, ID: id})
 			},
 		}
 		context.AfterFunc(ctx, s.Close)
@@ -554,7 +554,7 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 	// layout.New kept --outputs apart from the work root. So must the rest
 	// of what the orchestrator trusts, compared by what each path names.
 	for _, d := range []struct{ flag, dir string }{{"--state", dirs.Own}, {"--queue", e.queueDir}} {
-		if err := os.MkdirAll(d.dir, 0o700); err != nil {
+		if err := os.MkdirAll(d.dir, layout.DirMode); err != nil {
 			return worker.Worker{}, nil, err
 		}
 		switch overlaps, err := layout.Overlap(d.dir, ly.Work); {
@@ -635,7 +635,7 @@ func (e *env) planModelChoice(in planner.Input, cfg repoconfig.Config) (string, 
 // private makes dir if it is missing, and refuses one that isn't this
 // user's alone: a real directory, owned by this user, mode 700.
 func private(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, layout.DirMode); err != nil {
 		return err
 	}
 	info, err := os.Lstat(dir)
@@ -643,7 +643,7 @@ func private(dir string) error {
 		return err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || int(st.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
+	if !ok || !info.IsDir() || int(st.Uid) != os.Getuid() || info.Mode().Perm()&layout.PrivatePermMask != 0 {
 		return errors.New("it must be a directory of this user's alone, mode 700")
 	}
 	return nil

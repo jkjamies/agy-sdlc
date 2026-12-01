@@ -101,9 +101,24 @@ type Passes struct {
 	Untaken string
 }
 
+// Action kinds accepted by the board and setup handlers.
+const (
+	ActionRetry       = "retry"
+	ActionReset       = "reset"
+	ActionContinue    = "continue"
+	ActionApprove     = "approve"
+	ActionModel       = "model"
+	ActionCancel      = "cancel"
+	ActionAdopt       = "adopt"
+	ActionDrop        = "drop"
+	ActionPause       = "pause"
+	ActionResume      = "resume"
+	ActionScheduleRun = "schedule-run"
+)
+
 // Action is something the owner asks of the page.
 type Action struct {
-	Kind string // retry, reset, continue, approve, model, cancel, adopt, drop, pause or resume
+	Kind string // ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionCancel, ActionAdopt, ActionDrop, ActionPause, or ActionResume
 	ID   string // the record, or pull request reference for adopt
 	// Asked is when the request the page showed was recorded, for approve:
 	// a plan asked for since is one the owner hasn't seen.
@@ -114,7 +129,7 @@ type Action struct {
 }
 
 // Kinds are the actions there are.
-var Kinds = []string{"retry", "reset", "continue", "approve", "model", "cancel", "adopt", "drop", "pause", "resume"}
+var Kinds = []string{ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionCancel, ActionAdopt, ActionDrop, ActionPause, ActionResume}
 
 //go:embed templates/*.html
 var templatesFS embed.FS
@@ -235,7 +250,7 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.record(w, r, id)
 		case sub == "left" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 			p.left(w, r, id)
-		case sub == "continue":
+		case sub == ActionContinue:
 			if r.Method != http.MethodPost {
 				w.Header().Set("Allow", http.MethodPost)
 				http.Error(w, "an action is a POST from the page", http.StatusMethodNotAllowed)
@@ -279,7 +294,10 @@ func (p *Page) fromPage(r *http.Request) bool {
 }
 
 // maxForm bounds an action's form: an ID, and nothing more.
-const maxForm = 4 << 10
+const (
+	maxForm       = 4 << 10
+	maxAdoptIDLen = 256
+)
 
 func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
 	if !p.fromPage(r) {
@@ -292,14 +310,14 @@ func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
 		return
 	}
 	a := Action{Kind: kind, ID: r.PostForm.Get("id"), Asked: r.PostForm.Get("asked"), Model: strings.TrimSpace(r.PostForm.Get("model"))}
-	if kind == "adopt" {
+	if kind == ActionAdopt {
 		a.ID = strings.TrimSpace(a.ID)
 	}
-	if (kind == "retry" || kind == "reset" || kind == "continue" || kind == "approve" || kind == "model" || kind == "cancel" || kind == "drop") && !store.ValidID(a.ID) {
+	if (kind == ActionRetry || kind == ActionReset || kind == ActionContinue || kind == ActionApprove || kind == ActionModel || kind == ActionCancel || kind == ActionDrop) && !store.ValidID(a.ID) {
 		http.Error(w, "no such record", http.StatusBadRequest)
 		return
 	}
-	if kind == "adopt" && (a.ID == "" || len(a.ID) > 256) {
+	if kind == ActionAdopt && (a.ID == "" || len(a.ID) > maxAdoptIDLen) {
 		http.Error(w, "no such pull request or record", http.StatusBadRequest)
 		return
 	}
@@ -326,7 +344,7 @@ func (p *Page) recordContinue(w http.ResponseWriter, r *http.Request, id string)
 		http.Error(w, "no such record", http.StatusBadRequest)
 		return
 	}
-	said, err := p.Act(r.Context(), Action{Kind: "continue", ID: id})
+	said, err := p.Act(r.Context(), Action{Kind: ActionContinue, ID: id})
 	if err != nil {
 		p.render(w, http.StatusConflict, "result", map[string]any{"Key": p.Key, "Said": err.Error(), "OK": false, "Back": "record/" + id})
 		return

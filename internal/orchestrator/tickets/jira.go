@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // Jira finds qualifying issues in Jira Cloud. Auth is the Authorization
@@ -33,7 +35,7 @@ type Jira struct {
 	owner      string // the token's account ID, once read
 }
 
-func (j *Jira) Name() string { return "jira" }
+func (j *Jira) Name() string { return task.SourceJira }
 
 // TriggerLabel reports the trigger label configured on this Jira source.
 func (j *Jira) TriggerLabel() string { return strings.TrimSpace(j.Label) }
@@ -813,7 +815,7 @@ func (j *Jira) qualify(is jiraIssue, owner string) (Ticket, bool) {
 	}
 	updated, _ := jiraTime(is.Fields.Updated)
 	t := Ticket{
-		Source: "jira", Key: is.Key, URL: strings.TrimSuffix(j.BaseURL, "/") + "/browse/" + is.Key,
+		Source: task.SourceJira, Key: is.Key, URL: strings.TrimSuffix(j.BaseURL, "/") + "/browse/" + is.Key,
 		Title: is.Fields.Summary, Body: adfText(is.Fields.Description), Repo: repo, Repos: repos,
 		Components: components, Labels: is.Fields.Labels, Updated: updated,
 	}

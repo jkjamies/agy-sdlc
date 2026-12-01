@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
@@ -27,8 +28,10 @@ import (
 
 const (
 	defaultMCPDiscoverTimeout = 30 * time.Second
+	mcpListGraceTimeout       = 5 * time.Second
 	maxMCPConfigBytes         = 2 << 20
 	maxMCPListOutputBytes     = 2 << 20
+	maxMCPListStderrBytes     = 8 << 10
 	maxMCPToolSchemaBytes     = 512 << 10
 	maxMCPTotalSchemaFiles    = 4096
 	maxMCPTotalSchemaBytes    = 32 << 20
@@ -145,9 +148,9 @@ func (d MCPDiscoverer) Discover(ctx context.Context) (ctxbundle.MCPCatalog, erro
 		servers[name] = &discoveredServer{
 			meta: ctxbundle.MCPServer{
 				Name:      name,
-				Source:    "standalone",
+				Source:    ctxbundle.MCPSourceStandalone,
 				Transport: entry.transport,
-				Status:    entry.initialStatus("unknown"),
+				Status:    entry.initialStatus(ctxbundle.MCPStatusUnknown),
 			},
 			disabled: entry.disabled,
 			filter:   entry.filter,
@@ -189,10 +192,10 @@ func (d MCPDiscoverer) Discover(ctx context.Context) (ctxbundle.MCPCatalog, erro
 			servers[fullName] = &discoveredServer{
 				meta: ctxbundle.MCPServer{
 					Name:      fullName,
-					Source:    "plugin",
+					Source:    ctxbundle.MCPSourcePlugin,
 					Plugin:    pluginName,
 					Transport: entry.transport,
-					Status:    entry.initialStatus("enabled"),
+					Status:    entry.initialStatus(ctxbundle.MCPStatusEnabled),
 				},
 				disabled: entry.disabled,
 				filter:   entry.filter,
@@ -210,7 +213,7 @@ func (d MCPDiscoverer) Discover(ctx context.Context) (ctxbundle.MCPCatalog, erro
 			if cur.collided {
 				continue
 			}
-			if cur.meta.Source == "plugin" && blockedPlugins[cur.meta.Plugin] {
+			if cur.meta.Source == ctxbundle.MCPSourcePlugin && blockedPlugins[cur.meta.Plugin] {
 				continue
 			}
 			if row.transport != "" {
@@ -236,17 +239,17 @@ func (d MCPDiscoverer) Discover(ctx context.Context) (ctxbundle.MCPCatalog, erro
 			}
 			srv := ctxbundle.MCPServer{
 				Name:      name,
-				Source:    "standalone",
+				Source:    ctxbundle.MCPSourceStandalone,
 				Transport: row.transport,
 				Status:    row.status,
 			}
 			if pluginName := matchEnabledPluginPrefix(name, enabledPlugins); pluginName != "" {
-				srv.Source = "plugin"
+				srv.Source = ctxbundle.MCPSourcePlugin
 				srv.Plugin = pluginName
 			}
 			servers[name] = &discoveredServer{
 				meta:     srv,
-				disabled: row.status == "disabled",
+				disabled: row.status == ctxbundle.MCPStatusDisabled,
 			}
 		}
 	}
@@ -288,7 +291,7 @@ func (d MCPDiscoverer) Discover(ctx context.Context) (ctxbundle.MCPCatalog, erro
 			continue
 		}
 		meta := srv.meta
-		if meta.Status != "enabled" && meta.Status != "connected" {
+		if meta.Status != ctxbundle.MCPStatusEnabled && meta.Status != ctxbundle.MCPStatusConnected {
 			meta.Cached = false
 			outServers = append(outServers, meta)
 			continue
@@ -331,14 +334,14 @@ func (d MCPDiscoverer) runListCommand(ctx context.Context, bin, home string, tim
 	cmd := exec.CommandContext(cmdCtx, bin, args...)
 	cmd.Dir = workDir
 	cmd.Env = proc.CleanEnv("HOME=" + home)
-	proc.Group(cmd, 5*time.Second)
+	proc.Group(cmd, mcpListGraceTimeout)
 
 	maxBytes := d.maxListBytes
 	if maxBytes <= 0 {
 		maxBytes = maxMCPListOutputBytes
 	}
 	stdout := &limitedBuffer{max: maxBytes}
-	stderr := &limitedBuffer{max: 8 << 10}
+	stderr := &limitedBuffer{max: maxMCPListStderrBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
@@ -587,7 +590,7 @@ type mcpConfigEntry struct {
 
 func (e mcpConfigEntry) initialStatus(defaultStatus string) string {
 	if e.disabled {
-		return "disabled"
+		return ctxbundle.MCPStatusDisabled
 	}
 	return defaultStatus
 }
@@ -956,7 +959,7 @@ func SaveMCPCatalog(path string, cat ctxbundle.MCPCatalog) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("mcp catalog path is empty")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), layout.DirMode); err != nil {
 		return err
 	}
 	if cat.Version == 0 {
@@ -970,7 +973,7 @@ func SaveMCPCatalog(path string, cat ctxbundle.MCPCatalog) error {
 	if int64(len(payload)) > maxMCPCatalogBytes {
 		return fmt.Errorf("mcp catalog exceeds %d bytes", maxMCPCatalogBytes)
 	}
-	return writeAtomicFile(path, payload, 0o600)
+	return writeAtomicFile(path, payload, layout.FileMode)
 }
 
 // LoadMCPCatalog reads a cached MCP catalog from path, returning false when absent.
@@ -1085,16 +1088,16 @@ func normalizeTransport(raw string) string {
 func normalizeStatus(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	switch {
-	case s == "enabled" || s == "ready" || s == "ok":
-		return "enabled"
-	case s == "connected":
-		return "connected"
+	case s == ctxbundle.MCPStatusEnabled || s == "ready" || s == "ok":
+		return ctxbundle.MCPStatusEnabled
+	case s == ctxbundle.MCPStatusConnected:
+		return ctxbundle.MCPStatusConnected
 	case strings.Contains(s, "disable"):
-		return "disabled"
+		return ctxbundle.MCPStatusDisabled
 	case strings.Contains(s, "disconnect") || strings.Contains(s, "unauth") || strings.Contains(s, "sign"):
-		return "disconnected"
+		return ctxbundle.MCPStatusDisconnected
 	default:
-		return "unknown"
+		return ctxbundle.MCPStatusUnknown
 	}
 }
 

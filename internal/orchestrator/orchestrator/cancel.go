@@ -225,7 +225,7 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 		}
 	}
 
-	agentOpened := existing != nil && existing.Ticket.Source != "github-pr"
+	agentOpened := existing != nil && existing.Ticket.Source != task.SourceGitHubPR
 	pr, err := o.GitHub.Adopt(ctx, cfg.Name, number, agentOpened)
 	if err != nil {
 		return "", err
@@ -235,7 +235,7 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 	if existing != nil {
 		rec = *existing
 		rec.PRURL = cmp.Or(pr.URL, rec.PRURL)
-		if rec.Ticket.Source == "github-pr" {
+		if rec.Ticket.Source == task.SourceGitHubPR {
 			rec.Ticket.Title = cmp.Or(pr.Title, rec.Ticket.Title)
 			rec.Ticket.Body = pr.Body
 			rec.Ticket.Updated = now
@@ -248,7 +248,7 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 		key := fmt.Sprintf("%s/%s#%d", owner, repo, number)
 		urlStr := cmp.Or(pr.URL, fmt.Sprintf("https://github.com/%s/%s/pull/%d", owner, repo, number))
 		tk := tickets.Ticket{
-			Source:  "github-pr",
+			Source:  task.SourceGitHubPR,
 			Key:     key,
 			Title:   cmp.Or(pr.Title, fmt.Sprintf("PR #%d", number)),
 			Body:    pr.Body,
@@ -257,7 +257,7 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 		}
 		rec = store.Record{
 			ID:      RecordID(tk),
-			Source:  "github-pr:" + cfg.Name,
+			Source:  task.SourceGitHubPR + ":" + cfg.Name,
 			PR:      number,
 			PRURL:   urlStr,
 			Linked:  true,

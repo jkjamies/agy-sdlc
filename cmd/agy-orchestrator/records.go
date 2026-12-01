@@ -12,8 +12,10 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
 
@@ -27,7 +29,7 @@ func listCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	recs, err := store.Dir{Root: filepath.Join(dirs.Own, "table")}.List()
+	recs, err := store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}.List()
 	snap, qerr := (queue.Dir{Root: e.queueDir}).Snapshot()
 	nowTime := time.Now()
 	omitted := 0
@@ -88,23 +90,23 @@ func listDisplayState(dirs flow.Dirs, snap queue.Snapshot, qerr error, r store.R
 		if !snap.Paused && qerr == nil {
 			if pp, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
 				stage := strings.ToLower(strings.TrimSpace(pp.Stage))
-				if stage == "hydrate" || stage == "hydrating" {
-					return "hydrating"
+				if stage == store.StageHydrate || stage == task.StageHydrating {
+					return task.StageHydrating
 				}
-				if stage == "plan" || stage == "planning" {
-					return "planning"
+				if stage == store.StagePlan || stage == task.StagePlanning {
+					return task.StagePlanning
 				}
-				return "triaging"
+				return task.StageTriaging
 			}
 		}
 	case store.Triaged:
 		if !snap.Paused && qerr == nil {
 			if pp, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
 				stage := strings.ToLower(strings.TrimSpace(pp.Stage))
-				if stage == "hydrate" || stage == "hydrating" {
-					return "hydrating"
+				if stage == store.StageHydrate || stage == task.StageHydrating {
+					return task.StageHydrating
 				}
-				return "planning"
+				return task.StagePlanning
 			}
 		}
 	}
@@ -193,14 +195,14 @@ func retryCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
 		// The orchestrator is running: it takes the retry, reset or continuation up between passes.
-		kind := "retry"
+		kind := page.ActionRetry
 		if *cont {
-			kind = "continue"
+			kind = page.ActionContinue
 		} else if *reset {
-			kind = "reset"
+			kind = page.ActionReset
 		}
 		return printAnswer(e.ask(context.Background(), request{Kind: kind, ID: *id}))
 	}
@@ -209,7 +211,7 @@ func retryCmd(args []string) (int, error) {
 	}
 	defer release()
 	o := &orchestrator.Orchestrator{
-		Table:    store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Results:  dirs.Result,
 		HasPatch: dirs.HasPatch,
 		ClearState: func(rec store.Record) error {
@@ -260,16 +262,16 @@ func approveCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
 		// The orchestrator is running: it takes the approval up between passes.
-		return printAnswer(e.ask(context.Background(), request{Kind: "approve", ID: *id}))
+		return printAnswer(e.ask(context.Background(), request{Kind: page.ActionApprove, ID: *id}))
 	}
 	if err != nil {
 		return 1, err
 	}
 	defer release()
-	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}
+	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}, Now: time.Now}
 	rec, err := o.Approve(*id)
 	if err != nil {
 		return 1, err

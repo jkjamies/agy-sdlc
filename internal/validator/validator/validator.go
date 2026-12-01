@@ -19,6 +19,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -594,7 +595,7 @@ func (v *Validator) refreshMergeSetup(ctx context.Context, round *task.Round) *O
 			p.CheckIndex = i + 1
 			p.CheckTotal = len(v.Config.Setup)
 			p.CurrentCheck = checkName
-			p.ActiveLog = "logs/" + logName
+			p.ActiveLog = layout.LogsDir + "/" + logName
 			p.RoundChecks = slices.Clone(round.Checks)
 		})
 		started := v.now()
@@ -602,7 +603,7 @@ func (v *Validator) refreshMergeSetup(ctx context.Context, round *task.Round) *O
 		took := max(v.now().Sub(started).Seconds(), 0)
 		v.checkSeconds += took
 		round.Checks = append(round.Checks, task.CheckResult{
-			Name: checkName, OK: setupErr == nil, Seconds: took, Log: "logs/" + logName,
+			Name: checkName, OK: setupErr == nil, Seconds: took, Log: layout.LogsDir + "/" + logName,
 		})
 		v.updateProgress(true, func(p *task.Progress) {
 			p.RoundChecks = slices.Clone(round.Checks)
@@ -662,7 +663,7 @@ func (v *Validator) checks(ctx context.Context, round *task.Round) (*repoconfig.
 			p.CheckIndex = i + 1
 			p.CheckTotal = len(v.Config.Checks)
 			p.CurrentCheck = ch.Name
-			p.ActiveLog = "logs/" + logName
+			p.ActiveLog = layout.LogsDir + "/" + logName
 			p.RoundChecks = slices.Clone(round.Checks)
 		})
 		started := v.now()
@@ -670,7 +671,7 @@ func (v *Validator) checks(ctx context.Context, round *task.Round) (*repoconfig.
 		took := max(v.now().Sub(started).Seconds(), 0)
 		v.checkSeconds += took
 		round.Checks = append(round.Checks, task.CheckResult{
-			Name: ch.Name, OK: err == nil, Seconds: took, Log: "logs/" + logName,
+			Name: ch.Name, OK: err == nil, Seconds: took, Log: layout.LogsDir + "/" + logName,
 		})
 		v.updateProgress(true, func(p *task.Progress) {
 			p.RoundChecks = slices.Clone(round.Checks)

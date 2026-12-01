@@ -69,20 +69,20 @@ func (r Row) DisplayState() string {
 		}
 	case store.Found:
 		if (r.ModelActive || r.LiveActive) && r.Spinning && !r.ModelWaiting {
-			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, "hydrate", "hydrating") {
-				return "hydrating"
+			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
+				return task.StageHydrating
 			}
-			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, "plan", "planning") {
-				return "planning"
+			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, store.StagePlan, task.StagePlanning) {
+				return task.StagePlanning
 			}
-			return "triaging"
+			return task.StageTriaging
 		}
 	case store.Triaged:
 		if (r.ModelActive || r.LiveActive) && r.Spinning && !r.ModelWaiting {
-			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, "hydrate", "hydrating") {
-				return "hydrating"
+			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
+				return task.StageHydrating
 			}
-			return "planning"
+			return task.StagePlanning
 		}
 	}
 	return string(r.State)
@@ -91,7 +91,7 @@ func (r Row) DisplayState() string {
 // DisplayStateClass returns the CSS class token matching DisplayState.
 func (r Row) DisplayStateClass() string {
 	switch r.DisplayState() {
-	case "running", "hydrating", "triaging", "planning":
+	case "running", task.StageHydrating, task.StageTriaging, task.StagePlanning:
 		return "running"
 	default:
 		return string(r.State)
@@ -160,20 +160,20 @@ func (r Row) DisplayReviewStats() task.ReviewStats {
 // pull request, or re-adopt it from the page, as the orchestrator would allow it.
 func (r Row) Can(kind string) bool {
 	switch kind {
-	case "retry", "reset":
+	case ActionRetry, ActionReset:
 		return (r.State == store.Waiting || r.State == store.Declined) && r.PR == 0
-	case "continue":
+	case ActionContinue:
 		return r.State == store.Waiting && r.PR == 0 && r.HasWorkerRun() && !r.Pruned && r.Continuable
-	case "approve":
+	case ActionApprove:
 		return r.State == store.Approval && r.HasAsked() && !r.ApprovedLocally
-	case "model":
+	case ActionModel:
 		return r.State != store.Merged && r.State != store.Closed && r.State != store.Dropped
-	case "cancel":
+	case ActionCancel:
 		// A task queued or running, or a record waiting on or running triage/planning.
 		return r.State == store.Found || r.State == store.Triaged || (r.State == store.Queued && r.Task.Kind == task.KindNew) || (r.State == store.Fixing && r.Task.Kind == task.KindResolve)
-	case "drop":
+	case ActionDrop:
 		return !r.State.Final() && r.State != store.Dropped
-	case "adopt":
+	case ActionAdopt:
 		return r.State == store.Dropped && r.PR > 0
 	}
 	return false
@@ -275,6 +275,10 @@ const (
 	liveClockSkew         = time.Hour
 	maxPageRunSeconds     = 24 * 60 * 60
 	maxPageReviewFindings = 1000
+	maxPageStageRunes     = 20
+	maxPageShortRunes     = 40
+	maxPageModelNameRunes = 100
+	maxPageWhyRunes       = 200
 )
 
 // overlayLiveRun projects an active live worker progress snapshot onto a cloned
@@ -345,23 +349,23 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 	if issued.IsZero() {
 		issued = prog.StartedAt
 	}
-	stage := "run"
+	stage := store.StageRun
 	if row.State == store.Fixing || row.Task.Kind == task.KindResolve {
-		stage = "fix"
+		stage = store.StageFix
 	}
-	mode := cutPage(plain(prog.Mode), 40)
+	mode := cutPage(plain(prog.Mode), maxPageShortRunes)
 	if mode == "" {
-		mode = cutPage(plain(row.Task.PassMode()), 40)
+		mode = cutPage(plain(row.Task.PassMode()), maxPageShortRunes)
 	}
 	model := task.Model{
-		ID:     cutPage(plain(prog.Model.ID), 100),
-		Label:  cutPage(plain(prog.Model.Label), 100),
-		Effort: cutPage(plain(prog.Model.Effort), 40),
+		ID:     cutPage(plain(prog.Model.ID), maxPageModelNameRunes),
+		Label:  cutPage(plain(prog.Model.Label), maxPageModelNameRunes),
+		Effort: cutPage(plain(prog.Model.Effort), maxPageShortRunes),
 	}
 	if model.ID == "" && row.Task.Budget.Model != "" {
-		model.ID = cutPage(plain(row.Task.Budget.Model), 100)
+		model.ID = cutPage(plain(row.Task.Budget.Model), maxPageModelNameRunes)
 	}
-	stageLabel := cutPage(plain(prog.Stage), 20)
+	stageLabel := cutPage(plain(prog.Stage), maxPageStageRunes)
 	if stageLabel == "" {
 		stageLabel = string(task.StageAgent)
 	}
@@ -377,7 +381,7 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		ReviewStats:   rs,
 		Stage:         stage,
 		Mode:          mode,
-		Why:           cutPage(plain(row.ModelWhy), 200),
+		Why:           cutPage(plain(row.ModelWhy), maxPageWhyRunes),
 		AgentSeconds:  agentSec,
 		CheckSeconds:  checkSec,
 		ReviewSeconds: reviewSec,

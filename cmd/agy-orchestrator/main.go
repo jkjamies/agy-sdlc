@@ -471,7 +471,7 @@ var testJiraHTTP *http.Client
 
 func newFlags(name string) (*flag.FlagSet, *env) {
 	home, _ := os.UserHomeDir()
-	root := filepath.Join(home, ".agy-sdlc")
+	root := filepath.Join(home, layout.HomeDirName)
 	e := &env{jiraHTTP: testJiraHTTP}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&e.orchPath, "orchestrator", filepath.Join(root, "orchestrator.json"), "the orchestrator config")
@@ -517,7 +517,7 @@ func (e *env) dirs() (flow.Dirs, error) {
 	if overlap(own, outputs) {
 		return flow.Dirs{}, fmt.Errorf("--state %s and --outputs %s must be separate", own, outputs)
 	}
-	if err := os.MkdirAll(own, 0o700); err != nil {
+	if err := os.MkdirAll(own, layout.DirMode); err != nil {
 		return flow.Dirs{}, err
 	}
 	return flow.Dirs{Outputs: layout.Layout{State: outputs}, Own: own}, nil
@@ -537,7 +537,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -558,7 +558,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	}
 	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
 	o := &orchestrator.Orchestrator{
-		Table:               store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Table:               store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Queue:               queue.Dir{Root: e.queueDir, Lock: e.queueLock},
 		GitHub:              githubFlows{ac: ac, loadApp: e.appConfig, repos: repos, dirs: dirs},
 		Sources:             sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP),
@@ -588,7 +588,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
 		Hydrate:         liveHydrator(e.orchPath, c, ctxStore),
-		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, filepath.Join(dirs.Outputs.State, "plans"), e.agentModel, true, nil),
+		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, true, nil),
 		LoadContext:     loadCachedContext(ctxStore),
 	}
 	if agents != nil {
@@ -815,7 +815,7 @@ func readSecret(path string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if info.Mode().Perm()&layout.PrivatePermMask != 0 {
 		return "", fmt.Errorf("%s is readable by other users; run chmod 600 on it", path)
 	}
 	b, err := os.ReadFile(path)

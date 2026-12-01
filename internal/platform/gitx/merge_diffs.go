@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
@@ -30,7 +31,7 @@ type fileDiff struct {
 }
 
 func (r Repo) writeMergeDiffs(ctx context.Context, mergeBase, headSHA, baseSHA, diffDir string) ([]DiffChunk, []DiffChunk, string, error) {
-	if err := os.MkdirAll(diffDir, 0o700); err != nil {
+	if err := os.MkdirAll(diffDir, layout.DirMode); err != nil {
 		return nil, nil, "", err
 	}
 	bRaw, err := r.git(ctx, append(append([]string{"diff"}, diffArgs...), "--no-renames", mergeBase, headSHA)...)
@@ -58,7 +59,7 @@ func (r Repo) writeMergeDiffs(ctx context.Context, mergeBase, headSHA, baseSHA, 
 		idx.WriteString(bIndex)
 		idx.WriteString("\n## Change A (Base branch: MergeBase..BaseSHA)\n")
 		idx.WriteString(aIndex)
-		if err := os.WriteFile(filepath.Join(diffDir, indexFile), []byte(idx.String()), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(diffDir, indexFile), []byte(idx.String()), layout.FileMode); err != nil {
 			return nil, nil, "", err
 		}
 	}
@@ -70,7 +71,7 @@ func writeChunkedDiff(diffDir, prefix, from, to string, raw []byte) ([]DiffChunk
 	if len(files) == 0 {
 		name := prefix + "-001.diff"
 		body := []byte(fmt.Sprintf("# (no diff between %s and %s)\n", shortSHA(from), shortSHA(to)))
-		if err := os.WriteFile(filepath.Join(diffDir, name), body, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(diffDir, name), body, layout.FileMode); err != nil {
 			return nil, "", err
 		}
 		chunk := DiffChunk{Name: name, Bytes: len(body)}
@@ -98,7 +99,7 @@ func writeChunkedDiff(diffDir, prefix, from, to string, raw []byte) ([]DiffChunk
 		if found := secretscan.Found(string(body)); len(found) > 0 {
 			body = fmt.Appendf(nil, "# [diff chunk %s withheld: matched credential rule (%s)]\n", name, strings.Join(found, "; "))
 		}
-		if err := os.WriteFile(filepath.Join(diffDir, name), body, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(diffDir, name), body, layout.FileMode); err != nil {
 			return err
 		}
 		chunks = append(chunks, DiffChunk{Name: name, Bytes: len(body), Files: filesCopy})

@@ -106,7 +106,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "star", "repo", "infer", "agent-model", "hydrator", "hydrator/mcp", "hydrator/mcp/sync", "schedule", "schedule-on", "schedule-run", "schedule-remove", "app", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
+var setupActions = []string{"login", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "star", "repo", "infer", "agent-model", "hydrator", "hydrator/mcp", "hydrator/mcp/sync", "schedule", "schedule-on", ActionScheduleRun, "schedule-remove", "app", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -349,7 +349,7 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		if fetchDone(w, r, err) {
 			return
 		}
-	case "schedule-run":
+	case ActionScheduleRun:
 		said, err = s.ScheduleRun(r.Context(), strings.TrimSpace(f.Get("id")))
 	case "schedule-remove":
 		said, err = s.ScheduleRemove(strings.TrimSpace(f.Get("id")))

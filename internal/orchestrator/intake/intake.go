@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"regexp"
 	"sync"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // maxBody bounds an event. Issue, comment and review events are a few
@@ -70,11 +72,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		io.WriteString(w, "ok\n")
 	case "/webhooks/github":
-		h.receive(w, r, "github", h.GitHubSecret, "X-Hub-Signature-256", "X-GitHub-Delivery",
+		h.receive(w, r, task.SourceGitHub, h.GitHubSecret, "X-Hub-Signature-256", "X-GitHub-Delivery",
 			githubEvents[r.Header.Get("X-GitHub-Event")])
 	case "/webhooks/jira":
 		// Jira sends only the events its webhook was set up for.
-		h.receive(w, r, "jira", h.JiraSecret, "X-Hub-Signature", "X-Atlassian-Webhook-Identifier", true)
+		h.receive(w, r, task.SourceJira, h.JiraSecret, "X-Hub-Signature", "X-Atlassian-Webhook-Identifier", true)
 	default:
 		http.NotFound(w, r)
 	}

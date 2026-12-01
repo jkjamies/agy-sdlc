@@ -161,13 +161,13 @@ func repoSetCmd(args []string) (int, error) {
 	sandbox := fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets")
 	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
 	model := fs.String("model", "", "the agy model for it")
-	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, "consecutive check-repair turns before a CodeRabbit review (0..10; default 5)")
-	maxReviews := fs.Int("max-reviews", repoconfig.DefaultMaxReviews, "CodeRabbit CLI review cycles per run (1..15; default 5)")
-	minorThreshold := fs.Int("minor-threshold", repoconfig.DefaultMinorThreshold, "minor findings that start a local fix round when no blocking finding remains (0..10, 0 disables; default 3)")
-	maxTokens := fs.Int64("max-tokens", repoconfig.DefaultMaxTokens, "input + output token cap per run (10000..75000000; default 7500000)")
+	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes))
+	maxReviews := fs.Int("max-reviews", repoconfig.DefaultMaxReviews, fmt.Sprintf("CodeRabbit CLI review cycles per run (%d..%d; default %d)", repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews, repoconfig.DefaultMaxReviews))
+	minorThreshold := fs.Int("minor-threshold", repoconfig.DefaultMinorThreshold, fmt.Sprintf("minor findings that start a local fix round when no blocking finding remains (%d..%d, 0 disables; default %d)", repoconfig.MinMinorThreshold, repoconfig.MaxMinorThreshold, repoconfig.DefaultMinorThreshold))
+	maxTokens := fs.Int64("max-tokens", repoconfig.DefaultMaxTokens, fmt.Sprintf("input + output token cap per run (%d..%d; default %d)", repoconfig.MinBudgetTokens, repoconfig.MaxBudgetTokens, repoconfig.DefaultMaxTokens))
 	maxDuration := fs.Duration("max-duration", time.Duration(repoconfig.DefaultMaxDuration), "wall-clock cap per run, such as 3h (10m..12h; default 3h)")
-	spendTokens := fs.Int64("spend-tokens", repoconfig.DefaultSpendTokens, "ticket-wide token spend cap across runs (10000..300000000; default 75000000)")
-	spendReviews := fs.Int("spend-reviews", repoconfig.DefaultSpendReviews, "ticket-wide CodeRabbit CLI review cap across runs (1..200; default 60)")
+	spendTokens := fs.Int64("spend-tokens", repoconfig.DefaultSpendTokens, fmt.Sprintf("ticket-wide token spend cap across runs (%d..%d; default %d)", repoconfig.MinSpendTokens, repoconfig.MaxSpendTokens, repoconfig.DefaultSpendTokens))
+	spendReviews := fs.Int("spend-reviews", repoconfig.DefaultSpendReviews, fmt.Sprintf("ticket-wide CodeRabbit CLI review cap across runs (%d..%d; default %d)", repoconfig.MinSpendReviews, repoconfig.MaxSpendReviews, repoconfig.DefaultSpendReviews))
 	if err := fs.Parse(rest); err != nil {
 		return 1, err
 	}
@@ -195,32 +195,32 @@ func repoSetCmd(args []string) (int, error) {
 		}
 		switch fl.Name {
 		case "max-check-fixes":
-			if *maxCheckFixes < 0 || *maxCheckFixes > 10 {
-				flagErr = fmt.Errorf("--max-check-fixes %d isn't between 0 and 10", *maxCheckFixes)
+			if *maxCheckFixes < repoconfig.MinCheckFixes || *maxCheckFixes > repoconfig.MaxCheckFixes {
+				flagErr = fmt.Errorf("--max-check-fixes %d isn't between %d and %d", *maxCheckFixes, repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes)
 			}
 		case "max-reviews":
-			if *maxReviews < 1 || *maxReviews > 15 {
-				flagErr = fmt.Errorf("--max-reviews %d isn't between 1 and 15", *maxReviews)
+			if *maxReviews < repoconfig.MinBudgetReviews || *maxReviews > repoconfig.MaxBudgetReviews {
+				flagErr = fmt.Errorf("--max-reviews %d isn't between %d and %d", *maxReviews, repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews)
 			}
 		case "minor-threshold":
-			if *minorThreshold < 0 || *minorThreshold > 10 {
-				flagErr = fmt.Errorf("--minor-threshold %d isn't between 0 and 10", *minorThreshold)
+			if *minorThreshold < repoconfig.MinMinorThreshold || *minorThreshold > repoconfig.MaxMinorThreshold {
+				flagErr = fmt.Errorf("--minor-threshold %d isn't between %d and %d", *minorThreshold, repoconfig.MinMinorThreshold, repoconfig.MaxMinorThreshold)
 			}
 		case "max-tokens":
-			if *maxTokens < 10_000 || *maxTokens > 75_000_000 {
-				flagErr = fmt.Errorf("--max-tokens %d isn't between 10000 and 75000000", *maxTokens)
+			if *maxTokens < repoconfig.MinBudgetTokens || *maxTokens > repoconfig.MaxBudgetTokens {
+				flagErr = fmt.Errorf("--max-tokens %d isn't between %d and %d", *maxTokens, repoconfig.MinBudgetTokens, repoconfig.MaxBudgetTokens)
 			}
 		case "max-duration":
-			if *maxDuration < 10*time.Minute || *maxDuration > 12*time.Hour {
+			if *maxDuration < repoconfig.MinBudgetDuration || *maxDuration > repoconfig.MaxBudgetDuration {
 				flagErr = fmt.Errorf("--max-duration %s isn't between 10m and 12h", *maxDuration)
 			}
 		case "spend-tokens":
-			if *spendTokens < 10_000 || *spendTokens > 300_000_000 {
-				flagErr = fmt.Errorf("--spend-tokens %d isn't between 10000 and 300000000", *spendTokens)
+			if *spendTokens < repoconfig.MinSpendTokens || *spendTokens > repoconfig.MaxSpendTokens {
+				flagErr = fmt.Errorf("--spend-tokens %d isn't between %d and %d", *spendTokens, repoconfig.MinSpendTokens, repoconfig.MaxSpendTokens)
 			}
 		case "spend-reviews":
-			if *spendReviews < 1 || *spendReviews > 200 {
-				flagErr = fmt.Errorf("--spend-reviews %d isn't between 1 and 200", *spendReviews)
+			if *spendReviews < repoconfig.MinSpendReviews || *spendReviews > repoconfig.MaxSpendReviews {
+				flagErr = fmt.Errorf("--spend-reviews %d isn't between %d and %d", *spendReviews, repoconfig.MinSpendReviews, repoconfig.MaxSpendReviews)
 			}
 		}
 	})

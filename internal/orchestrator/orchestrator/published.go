@@ -213,7 +213,7 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 				case p.Protected != "":
 					detail = "Modified review-held files require manual review: " + p.Protected
 				}
-				if rec.Ticket.Source != "github" && publish.IsPullURL(rec.PRURL) {
+				if rec.Ticket.Source != task.SourceGitHub && publish.IsPullURL(rec.PRURL) {
 					lead := "The agent opened " + rec.PRURL + ", waiting for a person."
 					if p.Draft {
 						lead = "The agent opened " + rec.PRURL + " as a draft waiting for a person."

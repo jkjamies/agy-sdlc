@@ -27,6 +27,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
@@ -75,11 +76,17 @@ func (c Config) IsTokenAuth() bool {
 }
 
 // DefaultLogin is where agy-orchestrator login keeps the owner's login.
-const DefaultLogin = "~/.agy-sdlc/secrets/github-user.json"
+const DefaultLogin = "~/" + layout.HomeDirName + "/secrets/github-user.json"
 
 // DefaultMaxRounds is the default cap on autonomous PR fix rounds before
 // handing off to the owner.
 const DefaultMaxRounds = 5
+
+// Bounds for Config.MaxRounds, the cap on autonomous pull request fix rounds.
+const (
+	MinMaxRounds = 1
+	MaxMaxRounds = 15
+)
 
 // LoginPath is the login file, with a leading ~/ expanded.
 func (c Config) LoginPath() string {
@@ -156,8 +163,8 @@ func Parse(b []byte, path string) (Config, error) {
 	if c.Owner != "" && (!ghname.IsLogin(c.Owner) || len(secretscan.Found(c.Owner)) > 0) {
 		errs = append(errs, errors.New("owner isn't a GitHub login"))
 	}
-	if c.MaxRounds < 1 || c.MaxRounds > 15 {
-		errs = append(errs, fmt.Errorf("max_rounds %d must be between 1 and 15", c.MaxRounds))
+	if c.MaxRounds < MinMaxRounds || c.MaxRounds > MaxMaxRounds {
+		errs = append(errs, fmt.Errorf("max_rounds %d must be between %d and %d", c.MaxRounds, MinMaxRounds, MaxMaxRounds))
 	}
 	if c.CommitAuthor != "bot" && c.CommitAuthor != "owner" {
 		errs = append(errs, errors.New("commit_author must be bot or owner"))

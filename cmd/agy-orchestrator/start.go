@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
@@ -193,9 +194,9 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 	if err != nil {
 		return 1, err
 	}
-	root := filepath.Join(home, ".agy-sdlc")
-	logs := filepath.Join(root, "logs")
-	if err := os.MkdirAll(logs, 0o700); err != nil {
+	root := filepath.Join(home, layout.HomeDirName)
+	logs := filepath.Join(root, layout.LogsDir)
+	if err := os.MkdirAll(logs, layout.DirMode); err != nil {
 		return 1, err
 	}
 	env, withheld := jobEnv()
@@ -206,7 +207,7 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 	}
 	// The job as it runs now, if it does, stops, and lets go of the lock.
 	_, _ = launchctl(launchd.Bootout(uid, jobLabel))
-	if err := waitFree(filepath.Join(dirs.Own, "locks"), "orchestrator", lockWait); err != nil {
+	if err := waitFree(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator", lockWait); err != nil {
 		return 1, fmt.Errorf("the orchestrator is running, though not under launchd; stop it, then start again: %w", err)
 	}
 	path := launchd.Path(home, jobLabel)
@@ -328,7 +329,7 @@ func stop(e *env, home string, uid int) (int, error) {
 	if err := os.Remove(launchd.Path(home, jobLabel)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 1, err
 	}
-	if err := waitFree(filepath.Join(dirs.Own, "locks"), "orchestrator", lockWait); err != nil {
+	if err := waitFree(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator", lockWait); err != nil {
 		return 1, fmt.Errorf("the orchestrator is still running, though not under launchd: %w", err)
 	}
 	// A link left by a run that stopped without removing it: never one to
@@ -360,7 +361,7 @@ func pageCmd(args []string) (int, error) {
 	// free, a link left behind belongs to a run that is gone, and whatever
 	// answers its port now, another user's program perhaps, isn't serve:
 	// the link is never sent there.
-	if release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator"); err == nil {
+	if release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator"); err == nil {
 		release()
 		if err := os.Remove(urlFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 1, err
