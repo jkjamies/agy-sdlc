@@ -1,0 +1,123 @@
+{{define "usageline"}}<td class="num">{{.Runs}}</td><td class="num">{{.Rounds}}</td><td class="num">{{thousands .Usage.Input}}</td><td class="num">{{thousands .Usage.Output}}{{if .Usage.Thinking}}, {{thousands .Usage.Thinking}} of it thinking{{end}}</td><td class="num">{{cacheReads .Usage}}</td><td class="num">{{.Reviews}}</td><td class="num">{{seconds .AgentSeconds}}</td><td class="num">{{seconds .CheckSeconds}}</td><td class="num">{{seconds .ReviewSeconds}}</td>{{end}}
+
+{{define "usagehead"}}<thead><tr><th scope="col">{{.}}</th><th scope="col">Runs</th><th scope="col">Rounds</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache reads</th><th scope="col">Reviews</th><th scope="col">The agent</th><th scope="col">Checks</th><th scope="col">Reviewing</th></tr></thead>{{end}}
+
+{{define "crhead"}}<th scope="col">CLI runs</th><th scope="col">PR runs</th><th scope="col">Total runs</th><th scope="col">Critical</th><th scope="col">Major</th><th scope="col">Minor</th><th scope="col">Nitpick</th><th scope="col">Accepted</th><th scope="col">Rejected</th><th scope="col">Escalated</th>{{end}}
+
+{{define "crline"}}<td class="num">{{.CLIReviews}}</td><td class="num">{{.PRReviews}}</td><td class="num">{{.TotalRuns}}</td><td class="num">{{.Critical}}</td><td class="num">{{.Major}}</td><td class="num">{{.Minor}}</td><td class="num">{{.Nitpick}}</td><td class="num">{{.Accepted}}</td><td class="num">{{.Rejected}}</td><td class="num">{{.Escalated}}</td>{{end}}
+
+{{define "usage"}}{{template "head" .}}
+<title>Usage · agy-sdlc</title>
+</head>
+<body>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to the usage</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "usage" .Setup)}}
+{{template "theme"}}
+</div></header>
+<main id="content" class="wrap">
+<h1>Usage</h1>
+<p class="lede">What the work used: its runs and their rounds, the tokens agy reports, CodeRabbit's reviews, and how long the agent, the checks and the reviews ran. The days come from the runs each record keeps, its last 20; all time comes from each record's total, counted since records kept one.</p>
+{{with .Problem}}<p class="problem">{{plain .}}</p>{{end}}
+{{range .S.Windows}}<section class="panel" aria-label="The last {{.Days}} days">
+<h2>The last {{.Days}} days</h2>
+{{if .All.Runs}}<div class="tablebox"><table>
+{{template "usagehead" "Of"}}
+<tbody>
+<tr><th scope="row">Every run</th>{{template "usageline" .All}}</tr>
+</tbody></table></div>
+<div class="tablebox"><table>
+{{template "usagehead" "By model"}}
+<tbody>
+{{range .ByModel}}<tr><th scope="row" class="mono">{{short 100 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>
+<div class="tablebox"><table>
+{{template "usagehead" "By repo"}}
+<tbody>
+{{range .ByRepo}}<tr><th scope="row">{{short 100 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>
+{{if .ByStage}}<div class="tablebox"><table>
+{{template "usagehead" "By stage"}}
+<tbody>
+{{range .ByStage}}<tr><th scope="row">{{short 40 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>{{end}}{{else}}<p class="muted">No run finished in these days.</p>{{end}}
+{{if or .All.Runs .All.ReviewStats.HasActivity}}<div class="tablebox"><table class="cr-reviews">
+<caption>CodeRabbit reviews · Last {{.Days}} days</caption>
+<thead><tr><th scope="col">Scope</th>{{template "crhead"}}</tr></thead>
+<tbody>
+<tr><th scope="row">Overall</th>{{template "crline" .All.ReviewStats}}</tr>
+{{range .ByRepo}}<tr><th scope="row">Repo · {{short 100 .Key}}</th>{{template "crline" .ReviewStats}}</tr>
+{{end}}{{range .ByModel}}<tr><th scope="row">Model · <span class="mono">{{short 100 .Key}}</span></th>{{template "crline" .ReviewStats}}</tr>
+{{end}}</tbody></table></div>{{end}}
+</section>
+{{end}}<section class="panel" aria-label="All time">
+<h2>All time</h2>
+{{if .S.AllTime.Runs}}<div class="tablebox"><table>
+{{template "usagehead" "Of"}}
+<tbody>
+<tr><th scope="row">Every run</th>{{template "usageline" .S.AllTime}}</tr>
+</tbody></table></div>
+{{if .S.AllTimeByRepo}}<div class="tablebox"><table>
+{{template "usagehead" "By repo"}}
+<tbody>
+{{range .S.AllTimeByRepo}}<tr><th scope="row">{{short 100 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>{{end}}{{else}}<p class="muted">No run counted yet.</p>{{end}}
+{{if or .S.AllTime.Runs .S.AllTime.ReviewStats.HasActivity}}<div class="tablebox"><table class="cr-reviews">
+<caption>CodeRabbit reviews · All time</caption>
+<thead><tr><th scope="col">Scope</th>{{template "crhead"}}</tr></thead>
+<tbody>
+<tr><th scope="row">Overall</th>{{template "crline" .S.AllTime.ReviewStats}}</tr>
+{{range .S.AllTimeByRepo}}<tr><th scope="row">Repo · {{short 100 .Key}}</th>{{template "crline" .ReviewStats}}</tr>
+{{end}}</tbody></table></div>{{end}}
+</section>
+<section class="panel" aria-label="Tickets and records">
+<h2>Tickets and records</h2>
+<p class="muted">Counts every tracked ticket and record, including tickets closed or declined without a PR. Pull requests below counts deduplicated GitHub PRs (#N).</p>
+{{if .S.Records.Total}}<div class="tablebox"><table>
+<thead><tr><th scope="col">All time</th><th scope="col">Total</th><th scope="col">Done</th><th scope="col">Merged</th><th scope="col">Closed</th><th scope="col">Declined</th><th scope="col">Open PR</th><th scope="col">Active</th></tr></thead>
+<tbody>
+<tr><th scope="row">Every repo</th><td class="num">{{.S.Records.Total}}</td><td class="num">{{.S.Records.Done}}</td><td class="num">{{.S.Records.Merged}}</td><td class="num">{{.S.Records.Closed}}</td><td class="num">{{.S.Records.Declined}}</td><td class="num">{{.S.Records.OpenPR}}</td><td class="num">{{.S.Records.Active}}</td></tr>
+{{range .S.Records.ByRepo}}<tr><th scope="row">{{short 100 .Repo}}</th><td class="num">{{.Total}}</td><td class="num">{{.Done}}</td><td class="num">{{.Merged}}</td><td class="num">{{.Closed}}</td><td class="num">{{.Declined}}</td><td class="num">{{.OpenPR}}</td><td class="num">{{.Active}}</td></tr>
+{{end}}</tbody></table></div>
+<div class="tablebox"><table>
+<thead><tr><th scope="col">Activity</th><th scope="col">Finished</th><th scope="col">Merged</th><th scope="col">Closed</th><th scope="col">Declined</th></tr></thead>
+<tbody>
+{{range .S.Windows}}<tr><th scope="row">Last {{.Days}} days (every repo)</th><td class="num">{{.Records.Finished}}</td><td class="num">{{.Records.Merged}}</td><td class="num">{{.Records.Closed}}</td><td class="num">{{.Records.Declined}}</td></tr>
+{{$days := .Days}}{{range .RecordsByRepo}}<tr><th scope="row" class="muted">Last {{$days}} days · {{short 100 .Repo}}</th><td class="num">{{.Finished}}</td><td class="num">{{.Merged}}</td><td class="num">{{.Closed}}</td><td class="num">{{.Declined}}</td></tr>
+{{end}}{{end}}</tbody></table></div>{{else}}<p class="muted">No records tracked yet.</p>{{end}}
+</section>
+<section class="panel" aria-label="Pull requests">
+<h2>Pull requests</h2>
+{{if .S.PR.Total}}<div class="tablebox"><table>
+<thead><tr><th scope="col">All time</th><th scope="col">Total</th><th scope="col">Merged</th><th scope="col">Open</th><th scope="col">Closed</th></tr></thead>
+<tbody>
+<tr><th scope="row">Every repo</th><td class="num">{{.S.PR.Total}}</td><td class="num">{{.S.PR.Merged}}</td><td class="num">{{.S.PR.Open}}</td><td class="num">{{.S.PR.Closed}}</td></tr>
+{{range .S.PR.ByRepo}}<tr><th scope="row">{{short 100 .Repo}}</th><td class="num">{{.Total}}</td><td class="num">{{.Merged}}</td><td class="num">{{.Open}}</td><td class="num">{{.Closed}}</td></tr>
+{{end}}</tbody></table></div>
+<div class="tablebox"><table>
+<thead><tr><th scope="col">Activity</th><th scope="col">Opened</th><th scope="col">Merged</th></tr></thead>
+<tbody>
+{{range .S.Windows}}<tr><th scope="row">Last {{.Days}} days (every repo)</th><td class="num">{{.PR.Opened}}</td><td class="num">{{.PR.Merged}}</td></tr>
+{{$days := .Days}}{{range .PRByRepo}}<tr><th scope="row" class="muted">Last {{$days}} days · {{short 100 .Repo}}</th><td class="num">{{.Opened}}</td><td class="num">{{.Merged}}</td></tr>
+{{end}}{{end}}</tbody></table></div>{{else}}<p class="muted">No pull requests addressed yet.</p>{{end}}
+</section>
+</main>
+{{template "foot"}}
+</body>
+</html>
+{{end}}
+
+{{define "result"}}{{template "head" .}}
+<title>agy-sdlc</title>
+</head>
+<body>
+<main class="wrap narrow result">
+<p class="brandline"><span class="name">agy-sdlc</span></p>
+<p class="{{if .OK}}banner{{else}}problem{{end}}">{{plain .Said}}</p>
+{{if not .Final}}<p><a class="btn" href="/{{.Key}}/{{.Back}}">Back</a></p>{{end}}
+</main>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,211 @@
+package page
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+)
+
+func TestLiveRepoSearchViewPillsAndSmoothStarInABrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	s := &setupFake{state: SetupState{
+		Jira: JiraState{
+			Site:       "https://acme.atlassian.net",
+			Email:      "saved@acme.com",
+			Projects:   "KW",
+			Discovered: []tickets.JiraProject{{Key: "KW", Name: "Kodality Wasm"}},
+			HasToken:   true,
+		},
+		Teams: TeamsState{HasWebhook: true},
+		Repos: []RepoState{
+			{Name: "alpha", CloneURL: "https://github.com/acme/alpha.git", Tickets: true},
+			{Name: "beta-api", CloneURL: "https://github.com/acme/beta-api.git"},
+			{Name: "gamma-api", CloneURL: "https://github.com/acme/gamma-api.git", Starred: true},
+		},
+		Schedules: []ScheduleState{
+			{ID: "kt-to-go", Repo: "alpha", Title: "Migrate", Prompt: "Port", Cadence: "daily", At: "09:00", When: "daily at 09:00", PR: true},
+		},
+	}}
+	f.withSetup(s, false)
+	f.page.Setup.JiraOn = func(on bool) (string, error) {
+		s.jiraOn = append(s.jiraOn, on)
+		s.state.Jira.Off = !on
+		return "Done.", s.err
+	}
+	f.page.Setup.TeamsOn = func(on bool) (string, error) {
+		s.teamsOn = append(s.teamsOn, on)
+		s.state.Teams.Off = !on
+		return "Done.", s.err
+	}
+	f.page.Setup.NotifyOn = func(on bool) (string, error) {
+		s.notifyOn = append(s.notifyOn, on)
+		s.state.Notify = on
+		return "Done.", s.err
+	}
+	f.page.Setup.Infer = func(_ context.Context, repo string) (string, error) {
+		s.inferred = append(s.inferred, repo)
+		for i := range s.state.Repos {
+			if s.state.Repos[i].Name == repo {
+				s.state.Repos[i].Checks = []string{"vet: go vet ./...", "test: go test ./..."}
+			}
+		}
+		return "Inferred " + repo + "'s toolchain (vet, test).", s.err
+	}
+	f.page.Setup.App = func(_ context.Context, form AppForm) (string, error) {
+		s.apps = append(s.apps, form)
+		return "", fmt.Errorf("refused mode switch")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+	var mu sync.Mutex
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("probe") == "repos" && r.Method == http.MethodGet {
+			rec := httptest.NewRecorder()
+			f.page.ServeHTTP(rec, r)
+			probeJS := `
+window.__pageAlive = "yes";
+const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+const until = async (pred, label) => {
+	for (let i = 0; i < 200; i++) {
+		if (pred()) {
+			return;
+		}
+		await wait(15);
+	}
+	document.body.dataset.probeTimeout = label;
+};
+await until(() => document.documentElement.classList.contains("js"), "js init");
+// 1. Switch pill to All without reloading
+document.querySelector('[data-repo-view="all"]').click();
+await until(() => document.querySelectorAll("li.repo-item:not([hidden])").length === 3, "all view");
+// 2. Type "api" into search input: debounced at first, then filters after settling
+const input = document.getElementById("repo-q");
+input.value = "api";
+input.dispatchEvent(new Event("input", { bubbles: true }));
+document.body.dataset.probeBeforeDebounce = String(document.querySelectorAll("li.repo-item:not([hidden])").length);
+await until(() => document.querySelectorAll("li.repo-item:not([hidden])").length === 2, "debounced search");
+// 3. Focus and click star on beta-api (keeps focus, stars it, and moves it above unstarred repos) and unstar gamma-api
+const betaStarForm = document.querySelector('[data-repo="beta-api"] form.repo-star-form');
+const betaStarBtn = betaStarForm.querySelector("button.star");
+betaStarBtn.focus();
+betaStarBtn.click();
+document.body.dataset.probeStarFocused = document.activeElement === betaStarBtn ? "yes" : "no";
+await until(() => !betaStarForm.dataset.busy && document.querySelector('[data-repo="beta-api"]')?.dataset.starred === "1", "star beta-api");
+const gammaStarForm = document.querySelector('[data-repo="gamma-api"] form.repo-star-form');
+gammaStarForm.querySelector("button.star").click();
+await until(() => !gammaStarForm.dataset.busy && document.querySelector('[data-repo="gamma-api"]')?.dataset.starred === "0", "unstar gamma-api");
+// 4. Toggle GitHub issues and CodeRabbit on beta-api, schedule-on, and Notifications without reloading
+const betaTicketsForm = document.querySelector('[data-repo="beta-api"] form.repo-tickets-form');
+betaTicketsForm.querySelector("button.switch").click();
+await until(() => !betaTicketsForm.dataset.busy && document.querySelector('[data-repo="beta-api"] form.repo-tickets-form button.switch')?.getAttribute("aria-checked") === "true", "beta-api tickets");
+const betaCrForm = document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-form');
+betaCrForm.querySelector("button.switch").click();
+await until(() => !betaCrForm.dataset.busy && document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-form button.switch')?.getAttribute("aria-checked") === "false", "beta-api coderabbit");
+const schedForm = document.querySelector('form.schedule-on-form');
+schedForm.querySelector("button.switch").click();
+await until(() => !schedForm.dataset.busy && document.querySelector('form.schedule-on-form button.switch')?.getAttribute("aria-checked") === "false", "schedule-on");
+document.querySelector('section[aria-label="Notifications"] button.switch').click();
+await until(() => {
+	const btn = document.querySelector('section[aria-label="Notifications"] button.switch');
+	const form = btn?.closest("form");
+	return Boolean(btn && form && !form.dataset.busy && btn.getAttribute("aria-checked") === "true");
+}, "notifications");
+// 4b. Unsaved Jira and Teams edits survive panel switch toggles
+const jiraEmail = document.getElementById("jira-email");
+jiraEmail.value = "unsaved@acme.com";
+const teamsDetails = document.querySelector('section[aria-label="Teams"] details.more');
+teamsDetails.open = true;
+const teamsWebhook = document.getElementById("teams-webhook");
+teamsWebhook.value = "https://example.powerplatform.com/unsaved";
+document.querySelector('section[aria-label="Jira"] button.switch').click();
+await until(() => {
+	const btn = document.querySelector('section[aria-label="Jira"] button.switch');
+	const form = btn?.closest("form");
+	return Boolean(btn && form && !form.dataset.busy && btn.getAttribute("aria-checked") === "false");
+}, "jira switch");
+document.querySelector('section[aria-label="Teams"] button.switch').click();
+await until(() => {
+	const btn = document.querySelector('section[aria-label="Teams"] button.switch');
+	const form = btn?.closest("form");
+	return Boolean(btn && form && !form.dataset.busy && btn.getAttribute("aria-checked") === "false");
+}, "teams switch");
+// 5. Open beta-api's Its settings and click Infer toolchain without reloading
+document.querySelector('[data-repo="beta-api"] details.more').open = true;
+document.querySelector('button[form="repo-infer-beta-api"]').click();
+await until(() => Boolean(document.querySelector('[data-repo="beta-api"]')?.textContent?.includes("vet: go vet ./...")), "infer beta-api");
+document.body.dataset.probeBanner = document.querySelector("main > p.banner")?.textContent ?? "";
+// 6. A refused GitHub mode switch (409) reverts the switch and keeps the active panel
+const ghSwitch = document.querySelector('section[aria-label="GitHub"] button.switch');
+const ghForm = ghSwitch.closest("form");
+ghSwitch.click();
+await until(() => !ghForm.dataset.busy, "refused github mode switch");
+const visible = Array.from(document.querySelectorAll("li.repo-item:not([hidden])")).map((el) => el.dataset.repo);
+document.body.dataset.probeAlive = window.__pageAlive ?? "reloaded";
+document.body.dataset.probeVisible = visible.join(",");
+document.body.dataset.probeStarCount = document.querySelector('[data-repo-view="starred"] .pill-num')?.textContent ?? "";
+document.body.dataset.probeBetaStarred = document.querySelector('[data-repo="beta-api"]')?.dataset.starred ?? "";
+document.body.dataset.probeGammaStarred = document.querySelector('[data-repo="gamma-api"]')?.dataset.starred ?? "";
+document.body.dataset.probeBetaTickets = document.querySelector('[data-repo="beta-api"] form.repo-tickets-form button.switch')?.getAttribute("aria-checked") ?? "";
+document.body.dataset.probeBetaCr = document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-form button.switch')?.getAttribute("aria-checked") ?? "";
+document.body.dataset.probeBetaOpen = String(document.querySelector('[data-repo="beta-api"] details.more')?.open ?? false);
+document.body.dataset.probeBetaChecks = document.querySelector('[data-repo="beta-api"]')?.textContent?.includes("vet: go vet ./...") ? "yes" : "no";
+document.body.dataset.probeSched = document.querySelector('form.schedule-on-form button.switch')?.getAttribute("aria-checked") ?? "";
+document.body.dataset.probeNotify = document.querySelector('section[aria-label="Notifications"] button.switch')?.getAttribute("aria-checked") ?? "";
+document.body.dataset.probeJiraEmail = document.getElementById("jira-email")?.value ?? "";
+document.body.dataset.probeTeamsWebhook = document.getElementById("teams-webhook")?.value ?? "";
+document.body.dataset.probeTeamsOpen = String(document.querySelector('section[aria-label="Teams"] details.more')?.open ?? false);
+document.body.dataset.probeGhChecked = document.querySelector('section[aria-label="GitHub"] button.switch')?.getAttribute("aria-checked") ?? "";
+document.body.dataset.probeGhOn = document.querySelector('section[aria-label="GitHub"] button.switch')?.classList.contains("on") ? "yes" : "no";
+document.body.dataset.probeGhProblem = document.querySelector("main > p.banner.problem")?.textContent ?? "";
+document.body.dataset.probeGhAlertRole = document.querySelector("main > p.banner.problem")?.getAttribute("role") ?? "";
+document.body.dataset.probeGhLocalProblem = document.querySelector('section[aria-label="GitHub"] p.async-problem')?.textContent ?? "";
+`
+			for k, v := range rec.Header() {
+				if k == "Content-Length" {
+					continue
+				}
+				if k == "Content-Security-Policy" && len(v) > 0 {
+					w.Header().Set(k, strings.Replace(v[0], "script-src "+scriptHash, "script-src "+scriptHash+" "+cspHash(probeJS), 1))
+					continue
+				}
+				w.Header()[k] = v
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), "</body>", `<script type="module">`+probeJS+`</script></body>`, 1)))
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		f.page.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	probeURL := "http://" + f.page.Addr + "/" + testKey + "/setup?probe=repos"
+	out := dumpDOM(t, browser, probeURL)
+	mu.Lock()
+	stars := append([]string(nil), s.stars...)
+	tix := append([]string(nil), s.tickets...)
+	revs := append([]string(nil), s.reviews...)
+	inf := append([]string(nil), s.inferred...)
+	scheds := append([]string(nil), s.scheduleOn...)
+	notif := append([]bool(nil), s.notifyOn...)
+	jiraOn := append([]bool(nil), s.jiraOn...)
+	teamsOn := append([]bool(nil), s.teamsOn...)
+	mu.Unlock()
+	if strings.Contains(out, `data-probe-timeout=`) || !strings.Contains(out, `data-probe-alive="yes"`) || !strings.Contains(out, `data-probe-before-debounce="3"`) || !strings.Contains(out, `data-probe-star-focused="yes"`) || !strings.Contains(out, `data-probe-visible="beta-api,gamma-api"`) || !strings.Contains(out, `data-probe-star-count="1"`) || !strings.Contains(out, `data-probe-beta-starred="1"`) || !strings.Contains(out, `data-probe-gamma-starred="0"`) || !strings.Contains(out, `data-probe-beta-tickets="true"`) || !strings.Contains(out, `data-probe-beta-cr="false"`) || !strings.Contains(out, `data-probe-beta-open="true"`) || !strings.Contains(out, `data-probe-beta-checks="yes"`) || !strings.Contains(out, `data-probe-banner="Inferred beta-api's toolchain (vet, test)."`) || !strings.Contains(out, `data-probe-sched="false"`) || !strings.Contains(out, `data-probe-notify="true"`) || !strings.Contains(out, `data-probe-jira-email="unsaved@acme.com"`) || !strings.Contains(out, `data-probe-teams-webhook="https://example.powerplatform.com/unsaved"`) || !strings.Contains(out, `data-probe-teams-open="true"`) || !strings.Contains(out, `data-probe-gh-checked="false"`) || !strings.Contains(out, `data-probe-gh-on="no"`) || !strings.Contains(out, `data-probe-gh-problem="refused mode switch"`) || !strings.Contains(out, `data-probe-gh-alert-role="alert"`) || !strings.Contains(out, `data-probe-gh-local-problem="refused mode switch"`) || len(stars) != 2 || stars[0] != "beta-api+" || stars[1] != "gamma-api-" || len(tix) != 1 || tix[0] != "beta-api+" || len(revs) != 1 || revs[0] != "beta-api-" || len(inf) != 1 || inf[0] != "beta-api" || len(scheds) != 1 || scheds[0] != "kt-to-go-" || len(notif) != 1 || !notif[0] || len(jiraOn) != 1 || jiraOn[0] || len(teamsOn) != 1 || teamsOn[0] {
+		t.Errorf("live search + smooth toggles + infer probe failed: stars=%v tix=%v revs=%v inf=%v scheds=%v notif=%v jiraOn=%v teamsOn=%v\n%.1200s", stars, tix, revs, inf, scheds, notif, jiraOn, teamsOn, out)
+	}
+}

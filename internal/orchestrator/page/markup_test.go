@@ -2,11 +2,14 @@ package page
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
@@ -312,12 +315,73 @@ func TestEveryPageCanBeUsedWithoutAMouse(t *testing.T) {
 
 func TestEveryIconThePageNamesIsDrawn(t *testing.T) {
 	t.Parallel()
-	for _, m := range regexp.MustCompile(`icon "([a-z-]+)"`).FindAllStringSubmatch(pageHTML, -1) {
+	files, err := fs.Glob(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatalf("glob templates: %v", err)
+	}
+	if len(files) == 0 {
+		t.Fatal("templatesFS matched no template files")
+	}
+	var all strings.Builder
+	for _, name := range files {
+		raw, rerr := fs.ReadFile(templatesFS, name)
+		if rerr != nil {
+			t.Fatalf("read %s: %v", name, rerr)
+		}
+		all.Write(raw)
+	}
+	templates := all.String()
+	for _, m := range regexp.MustCompile(`icon "([a-z-]+)"`).FindAllStringSubmatch(templates, -1) {
 		if !icons[m[1]] {
 			t.Errorf("the page names icon %q, which icon draws as nothing", m[1])
 		}
-		if !strings.Contains(pageHTML, `<symbol id="i-`+m[1]+`"`) {
+		if !strings.Contains(templates, `<symbol id="i-`+m[1]+`"`) {
 			t.Errorf("the page names icon %q, which has no symbol", m[1])
 		}
+	}
+}
+
+func TestEmbeddedStylesAndTemplatesLoadCleanly(t *testing.T) {
+	t.Parallel()
+	embedded, err := fs.Glob(stylesFS, "styles/*.css")
+	if err != nil {
+		t.Fatalf("glob styles: %v", err)
+	}
+	wantSorted := slices.Clone(styleFiles)
+	slices.Sort(wantSorted)
+	if !slices.Equal(embedded, wantSorted) {
+		t.Fatalf("embedded styles = %v, want %v", embedded, wantSorted)
+	}
+	if pageCSSErr != nil {
+		t.Fatalf("pageCSSErr = %v, want nil", pageCSSErr)
+	}
+	loaded, err := loadPageCSS(stylesFS, styleFiles)
+	if err != nil {
+		t.Fatalf("loadPageCSS(stylesFS) = %v", err)
+	}
+	if loaded == "" || loaded != pageCSS {
+		t.Fatalf("loaded CSS mismatch: len=%d, pageCSS len=%d", len(loaded), len(pageCSS))
+	}
+	if got := cspHash(pageCSS); got != styleHash {
+		t.Errorf("cspHash(pageCSS) = %q, want styleHash %q", got, styleHash)
+	}
+	if _, err := loadPageCSS(fstest.MapFS{}, []string{"styles/missing.css"}); err == nil {
+		t.Error("loadPageCSS with missing file succeeded; want error")
+	}
+	fakeCSS := fstest.MapFS{
+		"a.css": {Data: []byte("body{margin:0}")},
+		"b.css": {Data: nil},
+		"c.css": {Data: []byte("a{color:red}\n")},
+	}
+	got, err := loadPageCSS(fakeCSS, []string{"a.css", "b.css", "c.css"})
+	if err != nil || got != "body{margin:0}\na{color:red}\n" {
+		t.Errorf("loadPageCSS(fakeCSS) = %q, %v; want joined CSS with newline", got, err)
+	}
+	wantErr := errors.New("css failed")
+	if _, err := parseTemplates(templatesFS, wantErr); !errors.Is(err, wantErr) {
+		t.Errorf("parseTemplates(cssErr) = %v, want %v", err, wantErr)
+	}
+	if _, err := parseTemplates(fstest.MapFS{}, nil); err == nil {
+		t.Error("parseTemplates(empty FS) succeeded; want error")
 	}
 }
