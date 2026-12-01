@@ -561,8 +561,26 @@
 {{if .Href}}</a>{{else}}</div>{{end}}{{end}}
 </div>
 <div class="wf-track wf-track-bottom">
-<svg class="wf-svg wf-svg-bottom" viewBox="0 0 1000 132" preserveAspectRatio="none" aria-hidden="true">{{range .BottomCycles}}<path class="wf-arc wf-c-{{.State}}" d="{{.Path}}"/><path class="wf-arrow wf-c-{{.State}}" d="{{.ArrowPath}}"/>{{end}}</svg>
+<svg class="wf-svg wf-svg-bottom" viewBox="0 0 1000 140" preserveAspectRatio="none" aria-hidden="true">{{range .Hydrator.Connectors}}<path class="wf-conn wf-conn-{{.ID}} wf-h-{{.State}}" d="{{.Path}}"/><path class="wf-conn-arrow wf-conn-arrow-{{.ID}} wf-h-{{.State}}" d="{{.ArrowPath}}"/>{{end}}{{range .BottomCycles}}<path class="wf-arc wf-c-{{.State}}" d="{{.Path}}"/><path class="wf-arrow wf-c-{{.State}}" d="{{.ArrowPath}}"/>{{end}}</svg>
 <div class="wf-pills">{{range .BottomCycles}}<span class="wf-pill wf-pill-{{.ID}} wf-c-{{.State}}" aria-hidden="true">{{plain .Badge}}</span>{{end}}</div>
+{{with .Hydrator}}<div class="wf-hydrator-grid">
+<div class="wf-hydrator{{if .State}} wf-hyd-{{.State}}{{end}}" role="group" aria-label="{{plain .AriaLabel}}">
+<div class="wf-hyd-head"><span class="wf-hyd-title">{{.Label}}</span><span class="wf-hyd-trig">{{.Triggers}}</span></div>
+<div class="wf-hyd-cards">
+{{with .Native}}<div class="wf-stage wf-hyd-card wf-hyd-native wf-{{.State}}{{if .Tone}} wf-tone-{{.Tone}}{{end}} wf-kind-{{.Kind}}"{{if eq (printf "%s" .State) "active"}} aria-current="step"{{end}} aria-label="{{plain .AriaLabel}}" title="{{plain .AriaLabel}}">
+<div class="wf-stage-top"><span class="wf-ico{{if eq (printf "%s" .State) "active"}} spinning{{end}}" aria-hidden="true">{{icon .Icon}}</span><span class="wf-name">{{.Label}}</span></div>
+<span class="wf-state">{{.StateLabel}}</span>
+<span class="wf-cap">{{if .Caption}}{{plain .Caption}}{{else}}—{{end}}</span>
+</div>{{end}}
+<span class="wf-hyd-sep" aria-hidden="true">→</span>
+{{with .MCP}}<div class="wf-stage wf-hyd-card wf-hyd-mcp wf-{{.State}}{{if .Tone}} wf-tone-{{.Tone}}{{end}} wf-kind-{{.Kind}}"{{if eq (printf "%s" .State) "active"}} aria-current="step"{{end}} aria-label="{{plain .AriaLabel}}" title="{{plain .AriaLabel}}">
+<div class="wf-stage-top"><span class="wf-ico{{if eq (printf "%s" .State) "active"}} spinning{{end}}" aria-hidden="true">{{icon .Icon}}</span><span class="wf-name">{{.Label}}</span></div>
+<span class="wf-state">{{.StateLabel}}</span>
+<span class="wf-cap">{{if .Caption}}{{plain .Caption}}{{else}}—{{end}}</span>
+</div>{{end}}
+</div>
+</div>
+</div>{{end}}
 </div>
 </div>
 </div>

@@ -32,6 +32,7 @@ func TestPruneClearsAFinishedRecordsFilesAndNothingElse(t *testing.T) {
 	write(filepath.Join(d.Own, "tasks", "kodalitywasm-pr7-r12.json"))
 	write(filepath.Join(d.Own, "tasks", "kodalitywasm-pr7-r12.attempts.json"))
 	write(filepath.Join(d.Own, "prs", "kodalitywasm-7.json"))
+	write(filepath.Join(d.Outputs.State, "plans", "kw-12-hydrate.steps.log"))
 	write(filepath.Join(d.Outputs.State, "plans", "kw-12-triage.steps.log"))
 	write(filepath.Join(d.Outputs.State, "plans", "kw-12.progress.json"))
 	// Another pull request's round, another ticket's plan log, a name no round has, and a link out.
@@ -59,6 +60,7 @@ func TestPruneClearsAFinishedRecordsFilesAndNothingElse(t *testing.T) {
 		}
 	}
 	for _, p := range []string{filepath.Join(d.Own, "tasks", "kodalitywasm-pr7-r12.attempts.json"), filepath.Join(d.Own, "prs", "kodalitywasm-7.json"),
+		filepath.Join(d.Outputs.State, "plans", "kw-12-hydrate.steps.log"),
 		filepath.Join(d.Outputs.State, "plans", "kw-12-triage.steps.log"), filepath.Join(d.Outputs.State, "plans", "kw-12.progress.json")} {
 		if _, err := os.Lstat(p); !os.IsNotExist(err) {
 			t.Errorf("%s is still there", p)
@@ -304,12 +306,14 @@ func TestPruneAndClearResetPreserveSiblingPrefixPlanLogs(t *testing.T) {
 	t.Parallel()
 	ownFiles := []string{
 		"kw-12-app.progress.json",
+		"kw-12-app-hydrate.steps.log",
 		"kw-12-app-route.steps.log",
 		"kw-12-app-triage.steps.log",
 		"kw-12-app-plan.steps.log",
 	}
 	siblingFiles := []string{
 		"kw-12-app-ui.progress.json",
+		"kw-12-app-ui-hydrate.steps.log",
 		"kw-12-app-ui-route.steps.log",
 		"kw-12-app-ui-triage.steps.log",
 		"kw-12-app-ui-plan.steps.log",

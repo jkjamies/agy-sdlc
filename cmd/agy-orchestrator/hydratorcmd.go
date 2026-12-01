@@ -167,7 +167,7 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 	}
 }
 
-func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 	cfgFn := func() (ctxbundle.Config, error) {
 		edits.Lock()
 		defer edits.Unlock()
@@ -178,8 +178,9 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, chooseModel
 	}
 	if runner == nil {
 		runner = hydrator.AgyMCPRunner{
-			Bin:     "agy",
-			Sandbox: sandbox,
+			Bin:      "agy",
+			PlansDir: plansDir,
+			Sandbox:  sandbox,
 			Model: func() (string, string, error) {
 				if chooseModel == nil {
 					return task.DefaultHydratorModel, "the built-in default", nil

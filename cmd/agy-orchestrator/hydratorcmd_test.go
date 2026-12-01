@@ -438,7 +438,8 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	// Fast skip with no enabled MCP tools leaves PATH untouched and does not invoke agy.
 	t.Setenv("PATH", t.TempDir())
 	_, e := newFlags("serve")
-	fnDefault := liveMCPHydrator(orchPath, config{}, st, e.agentModel, true, nil)
+	plansDir := filepath.Join(t.TempDir(), "plans")
+	fnDefault := liveMCPHydrator(orchPath, config{}, st, plansDir, e.agentModel, true, nil)
 	rec := store.Record{
 		ID:     "KW-60",
 		Source: "jira",
@@ -511,7 +512,7 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	if code, err := modelCmd([]string{"set", "--hydrator", "gemini-4-neon-high"}); code != 0 || err != nil {
 		t.Fatalf("model set --hydrator = %d, %v", code, err)
 	}
-	fnNoSandbox := liveMCPHydrator(orchPath, config{}, st, e.agentModel, false, nil)
+	fnNoSandbox := liveMCPHydrator(orchPath, config{}, st, plansDir, e.agentModel, false, nil)
 	seed2 := &ctxbundle.Bundle{
 		Version:         1,
 		RecordID:        "KW-61",
@@ -521,6 +522,12 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	got2, sr2, outcome2, err := fnNoSandbox(context.Background(), rec2, seed2)
 	if err != nil || outcome2 != "hydrated" || sr2 == nil || sr2.Model.ID != "gemini-4-neon-high" || got2 == nil {
 		t.Fatalf("custom liveMCPHydrator = (%+v, %+v, %q, %v)", got2, sr2, outcome2, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(plansDir, "kw-61.progress.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("kw-61.progress.json remained after liveMCPHydrator: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(plansDir, "kw-61-hydrate.steps.log")); statErr != nil {
+		t.Fatalf("kw-61-hydrate.steps.log missing after liveMCPHydrator: %v", statErr)
 	}
 	argsRaw2, err := os.ReadFile(capturePath)
 	if err != nil {

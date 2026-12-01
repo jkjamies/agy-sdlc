@@ -100,11 +100,34 @@ type WorkflowCycle struct {
 	ArrowPath string
 }
 
-// WorkflowView holds the derived stage nodes, subsystem outlines, executor legend,
-// and nested feedback cycles for /left.
+// WorkflowConnector is one planar vertical arrow between planner and the
+// off-flow hydrator utility pod.
+type WorkflowConnector struct {
+	ID        string // "call" or "return"
+	Label     string
+	State     string // "unused", "active", "done", or "warn"
+	Path      string
+	ArrowPath string
+}
+
+// WorkflowHydrator describes the off-flow Layer 1 Native and Layer 2b MCP
+// hydration pod docked beneath planner.
+type WorkflowHydrator struct {
+	Label      string
+	Triggers   string
+	State      string // "", "active", or "warn"
+	Native     WorkflowStage
+	MCP        WorkflowStage
+	Connectors []WorkflowConnector
+	AriaLabel  string
+}
+
+// WorkflowView holds the derived stage nodes, subsystem outlines, off-flow
+// hydrator pod, executor legend, and nested feedback cycles for /left.
 type WorkflowView struct {
 	Stages       []WorkflowStage
 	Modules      []WorkflowModule
+	Hydrator     WorkflowHydrator
 	Legend       []WorkflowLegendItem
 	TopCycles    []WorkflowCycle
 	BottomCycles []WorkflowCycle
@@ -136,7 +159,6 @@ type workflowCycleSpec struct {
 }
 
 var workflowModuleSpecs = []workflowModuleSpec{
-	{id: "hydrator", label: "hydrator"},
 	{id: "triage", label: "planner"},
 	{id: "worker", label: "worker"},
 	{id: "validator", label: "validator"},
@@ -144,7 +166,7 @@ var workflowModuleSpecs = []workflowModuleSpec{
 }
 
 var workflowStageSpecs = []workflowStageSpec{
-	{id: "intake", label: "Intake", group: "pre", moduleID: "hydrator"},
+	{id: "intake", label: "Intake", group: "pre"},
 	{id: "route", label: "Route", group: "pre", moduleID: "triage"},
 	{id: "triage", label: "Triage", group: "pre", moduleID: "triage"},
 	{id: "plan", label: "Plan", group: "pre", moduleID: "triage"},
@@ -157,7 +179,7 @@ var workflowStageSpecs = []workflowStageSpec{
 }
 
 // Arc geometry aligns with the 10-column CSS grid centered at x = 50 + col*100.
-// Top SVG viewBox is 0 0 1000 56; bottom SVG viewBox is 0 0 1000 132.
+// Top SVG viewBox is 0 0 1000 56; bottom SVG viewBox is 0 0 1000 140.
 var workflowCycleSpecs = []workflowCycleSpec{
 	{
 		id:        "replan",
@@ -229,6 +251,7 @@ func BuildWorkflow(row Row, left *RunLeft) WorkflowView {
 	for _, spec := range workflowStageSpecs {
 		stages = append(stages, deriveWorkflowStage(spec, ctx))
 	}
+	hyd := deriveWorkflowHydrator(ctx)
 	cycles := deriveWorkflowCycles(ctx)
 	var topCycles, bottomCycles []WorkflowCycle
 	for _, c := range cycles {
@@ -241,11 +264,12 @@ func BuildWorkflow(row Row, left *RunLeft) WorkflowView {
 	return WorkflowView{
 		Stages:       stages,
 		Modules:      deriveWorkflowModules(stages),
-		Legend:       deriveWorkflowLegend(stages),
+		Hydrator:     hyd,
+		Legend:       deriveWorkflowLegend(stages, hyd),
 		TopCycles:    topCycles,
 		BottomCycles: bottomCycles,
 		Cycles:       cycles,
-		Summary:      workflowSummary(stages, cycles),
+		Summary:      workflowSummary(stages, hyd, cycles),
 	}
 }
 
@@ -410,11 +434,13 @@ func deriveWorkflowModules(stages []WorkflowStage) []WorkflowModule {
 	return out
 }
 
-func deriveWorkflowLegend(stages []WorkflowStage) []WorkflowLegendItem {
+func deriveWorkflowLegend(stages []WorkflowStage, hyd WorkflowHydrator) []WorkflowLegendItem {
 	counts := make(map[StageKind]int, len(workflowKindOrder))
 	for _, st := range stages {
 		counts[st.Kind]++
 	}
+	counts[hyd.Native.Kind]++
+	counts[hyd.MCP.Kind]++
 	out := make([]WorkflowLegendItem, 0, len(workflowKindOrder))
 	for _, k := range workflowKindOrder {
 		out = append(out, WorkflowLegendItem{
@@ -520,25 +546,37 @@ func finalizeStage(st *WorkflowStage) {
 	switch st.State {
 	case StageDone:
 		st.Icon = "check"
-		st.StateLabel = "done"
+		if st.StateLabel == "" {
+			st.StateLabel = "done"
+		}
 	case StageActive:
 		st.Icon = "run"
-		st.StateLabel = "active"
+		if st.StateLabel == "" {
+			st.StateLabel = "active"
+		}
 	case StageNeed:
 		if st.Tone == "fail" {
 			st.Icon = "x"
-			st.StateLabel = "stopped"
+			if st.StateLabel == "" {
+				st.StateLabel = "stopped"
+			}
 		} else {
 			st.Tone = "need"
 			st.Icon = "hand"
-			st.StateLabel = "needs you"
+			if st.StateLabel == "" {
+				st.StateLabel = "needs you"
+			}
 		}
 	case StageSkipped:
 		st.Icon = "skip"
-		st.StateLabel = "skipped"
+		if st.StateLabel == "" {
+			st.StateLabel = "skipped"
+		}
 	default:
 		st.Icon = "dot"
-		st.StateLabel = "todo"
+		if st.StateLabel == "" {
+			st.StateLabel = "todo"
+		}
 	}
 	var meta []string
 	if st.ModuleLabel != "" {
@@ -626,6 +664,10 @@ func fillTriageStage(st *WorkflowStage, ctx workflowCtx) {
 		st.State, st.Caption = StageSkipped, "adopted PR"
 	case row.State == store.Found:
 		if row.LivePlan != nil {
+			if isLiveStage(row.LivePlan.Stage, "hydrate", "hydrating") {
+				st.State, st.Caption = StageTodo, "waiting hydrate"
+				return
+			}
 			if isLiveStage(row.LivePlan.Stage, "triage", "triaging") {
 				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "triaging")
 				return
@@ -667,15 +709,25 @@ func fillPlanStage(st *WorkflowStage, ctx workflowCtx) {
 	case ctx.isAdoptedPR:
 		st.State, st.Caption = StageSkipped, "adopted PR"
 	case row.State == store.Found:
-		if row.LivePlan != nil && isLiveStage(row.LivePlan.Stage, "plan", "planning") {
-			st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "planning")
-			return
+		if row.LivePlan != nil {
+			if isLiveStage(row.LivePlan.Stage, "hydrate", "hydrating") {
+				st.State, st.Caption = StageTodo, "waiting hydrate"
+				return
+			}
+			if isLiveStage(row.LivePlan.Stage, "plan", "planning") {
+				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "planning")
+				return
+			}
 		}
 		st.State, st.Caption = StageTodo, "pending"
 	case row.State == store.Declined:
 		st.State, st.Caption = StageTodo, "pending"
 	case row.State == store.Triaged:
 		if row.LivePlan != nil {
+			if isLiveStage(row.LivePlan.Stage, "hydrate", "hydrating") {
+				st.State, st.Caption = StageTodo, "waiting hydrate"
+				return
+			}
 			st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "planning")
 		} else if row.Spinning || row.ModelWaiting {
 			st.State, st.Caption = StageActive, waitModelOrRun(row, "planning")
@@ -816,4 +868,205 @@ func fillMergedStage(st *WorkflowStage, ctx workflowCtx) {
 	default:
 		st.State, st.Caption = StageTodo, "pending"
 	}
+}
+
+func deriveWorkflowHydrator(ctx workflowCtx) WorkflowHydrator {
+	liveHydrate := (ctx.row.State == store.Found || ctx.row.State == store.Triaged) &&
+		ctx.row.LivePlan != nil && isLiveStage(ctx.row.LivePlan.Stage, "hydrate", "hydrating")
+	native := deriveHydratorNative(ctx, liveHydrate)
+	mcp := deriveHydratorMCP(ctx, liveHydrate)
+	podState := ""
+	switch {
+	case mcp.State == StageActive:
+		podState = "active"
+	case mcp.State == StageNeed:
+		podState = "warn"
+	}
+	triggers := "on found · edit · replan"
+	return WorkflowHydrator{
+		Label:      "hydrator",
+		Triggers:   triggers,
+		State:      podState,
+		Native:     native,
+		MCP:        mcp,
+		Connectors: deriveHydratorConnectors(native, mcp),
+		AriaLabel:  fmt.Sprintf("Hydrator (%s): %s; %s", triggers, native.AriaLabel, mcp.AriaLabel),
+	}
+}
+
+func deriveHydratorNative(ctx workflowCtx, liveHydrate bool) WorkflowStage {
+	st := WorkflowStage{
+		ID:          "hydrator_native",
+		Label:       "Native",
+		Group:       "pre",
+		ModuleLabel: "hydrator",
+		Kind:        KindGo,
+		KindLabel:   stageKindLabel(KindGo),
+	}
+	h := ctx.row.Hydration
+	switch {
+	case ctx.isSchedule:
+		st.State, st.Caption = StageSkipped, "schedule"
+	case ctx.isAdoptedPR:
+		st.State, st.Caption = StageSkipped, "adopted PR"
+	case h.NativeDisabled:
+		st.State, st.Caption = StageSkipped, "disabled"
+	case h.HasBundle:
+		st.State, st.Caption = StageDone, nativeHydrationCaption(h)
+	case liveHydrate || hasStageRun(ctx.runs, "hydrate") || nativePastFound(ctx):
+		st.State = StageDone
+		if ctx.row.Pruned {
+			st.Caption = "pruned"
+		} else {
+			st.Caption = "0 items"
+		}
+	default:
+		st.State, st.Caption = StageTodo, "pending"
+	}
+	finalizeStage(&st)
+	return st
+}
+
+func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
+	st := WorkflowStage{
+		ID:          "hydrator_mcp",
+		Label:       "MCP",
+		Group:       "pre",
+		ModuleLabel: "hydrator",
+	}
+	h := ctx.row.Hydration
+	hasRun := hasStageRun(ctx.runs, "hydrate")
+	outcome := latestStageOutcome(ctx.runs, "hydrate")
+	hasWarn := outcome == "failed" || h.MCPWarnings > 0 || h.LinkWarnings > 0
+	switch {
+	case ctx.isSchedule:
+		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "schedule"
+	case ctx.isAdoptedPR:
+		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "adopted PR"
+	case liveHydrate:
+		st.State, st.Kind = StageActive, KindLLM
+		pp := ctx.row.LivePlan
+		switch {
+		case pp.StepIndex != nil || pp.StepTool != "" || pp.StepBreadcrumb != "":
+			st.Caption = livePlanCaption(pp, "hydrating")
+		case h.TotalLinks > 0:
+			st.Caption = fmt.Sprintf("%d/%d links", h.HydratedLinks, h.TotalLinks)
+		default:
+			st.Caption = "hydrating"
+		}
+	case hasWarn:
+		st.State, st.Tone, st.StateLabel, st.Kind = StageNeed, "need", "warning", KindLLM
+		switch {
+		case h.HydratedLinks > 0 && h.TotalLinks > 0:
+			st.Caption = fmt.Sprintf("%d/%d · warn", h.HydratedLinks, h.TotalLinks)
+		case h.LinkWarnings > 0:
+			st.Caption = pluralCount(h.LinkWarnings, "link warn")
+		case h.MCPWarnings > 0:
+			st.Caption = pluralCount(h.MCPWarnings, "warning")
+		default:
+			st.Caption = "soft failure"
+		}
+	case hasRun || h.HydratedLinks > 0 || h.MCPItems > 0:
+		st.State, st.Kind = StageDone, KindLLM
+		switch {
+		case h.TotalLinks > 0:
+			st.Caption = fmt.Sprintf("%d/%d links", h.HydratedLinks, h.TotalLinks)
+		case h.MCPItems > 0:
+			st.Caption = pluralCount(h.MCPItems, "item")
+		case outcome == "unchanged":
+			st.Caption = "unchanged"
+		default:
+			st.Caption = "hydrated"
+		}
+	case h.MCPDisabled:
+		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "disabled"
+	case h.MCPTools == 0:
+		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "0 tools"
+	case h.HasBundle && h.TotalLinks == 0:
+		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "no links"
+	case ctx.row.State == store.Found || ctx.row.State == store.Triaged:
+		st.State, st.Kind = StageTodo, KindLLM
+		if h.TotalLinks > 0 {
+			st.Caption = fmt.Sprintf("%d/%d links", h.HydratedLinks, h.TotalLinks)
+		} else {
+			st.Caption = "pending"
+		}
+	default:
+		st.State, st.Kind = StageSkipped, KindGo
+		if h.HasBundle && h.TotalLinks > 0 {
+			st.Caption = "not run"
+		} else {
+			st.Caption = "no links"
+		}
+	}
+	st.KindLabel = stageKindLabel(st.Kind)
+	finalizeStage(&st)
+	return st
+}
+
+func deriveHydratorConnectors(native, mcp WorkflowStage) []WorkflowConnector {
+	callState := "unused"
+	switch {
+	case mcp.State == StageActive:
+		callState = "active"
+	case native.State == StageDone:
+		callState = "done"
+	}
+	returnState := "unused"
+	switch {
+	case mcp.State == StageActive:
+		returnState = "active"
+	case mcp.State == StageNeed:
+		returnState = "warn"
+	case mcp.State == StageDone || (native.State == StageDone && mcp.State == StageSkipped):
+		returnState = "done"
+	}
+	return []WorkflowConnector{
+		{
+			ID:        "call",
+			Label:     "planner calls hydrator",
+			State:     callState,
+			Path:      "M 175 0 L 175 20",
+			ArrowPath: "M 170 18 L 175 27 L 180 18 Z",
+		},
+		{
+			ID:        "return",
+			Label:     "hydrator returns to planner",
+			State:     returnState,
+			Path:      "M 325 28 L 325 8",
+			ArrowPath: "M 320 10 L 325 1 L 330 10 Z",
+		},
+	}
+}
+
+func nativePastFound(ctx workflowCtx) bool {
+	row := ctx.row
+	if row.State != store.Found || ctx.workerReached {
+		return true
+	}
+	if hasStageRun(ctx.runs, "triage") || hasStageRun(ctx.runs, "plan") {
+		return true
+	}
+	if row.LivePlan != nil && isLiveStage(row.LivePlan.Stage, "triage", "triaging", "plan", "planning") {
+		return true
+	}
+	return visitedAny(ctx.recent, store.Triaged, store.Planned, store.Approval, store.Queued, store.Verified, store.Fixing, store.Published, store.Merged, store.Declined)
+}
+
+func nativeHydrationCaption(h HydrationInfo) string {
+	switch {
+	case h.NativeItems > 0 && h.StagedFiles > 0:
+		return pluralCount(h.NativeItems, "item") + " · " + pluralCount(h.StagedFiles, "file")
+	case h.StagedFiles > 0:
+		return pluralCount(h.StagedFiles, "file")
+	default:
+		return pluralCount(h.NativeItems, "item")
+	}
+}
+
+func pluralCount(n int, singular string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %ss", n, singular)
 }

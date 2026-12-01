@@ -588,7 +588,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
 		Hydrate:         liveHydrator(e.orchPath, c, ctxStore),
-		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, e.agentModel, true, nil),
+		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, filepath.Join(dirs.Outputs.State, "plans"), e.agentModel, true, nil),
 		LoadContext:     loadCachedContext(ctxStore),
 	}
 	if agents != nil {

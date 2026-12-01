@@ -732,6 +732,38 @@ func TestDisplayStateAndClassTransitions(t *testing.T) {
 			wantClass: "running",
 		},
 		{
+			name: "found live hydrating displays hydrating",
+			row: Row{
+				Record:     store.Record{State: store.Found},
+				Spinning:   true,
+				LiveActive: true,
+				LivePlan:   &PlanProgress{Stage: "hydrating"},
+			},
+			wantState: "hydrating",
+			wantClass: "running",
+		},
+		{
+			name: "found model active hydrate displays hydrating",
+			row: Row{
+				Record:      store.Record{State: store.Found},
+				Spinning:    true,
+				ModelActive: true,
+				LivePlan:    &PlanProgress{Stage: "hydrate"},
+			},
+			wantState: "hydrating",
+			wantClass: "running",
+		},
+		{
+			name: "found spinning hydrating without active worker keeps found",
+			row: Row{
+				Record:   store.Record{State: store.Found},
+				Spinning: true,
+				LivePlan: &PlanProgress{Stage: "hydrating"},
+			},
+			wantState: "found",
+			wantClass: "found",
+		},
+		{
 			name:      "found model active while waiting keeps found",
 			row:       Row{Record: store.Record{State: store.Found}, Spinning: true, ModelActive: true, ModelWaiting: true},
 			wantState: "found",
@@ -765,6 +797,17 @@ func TestDisplayStateAndClassTransitions(t *testing.T) {
 			name:      "triaged live active displays planning",
 			row:       Row{Record: store.Record{State: store.Triaged}, Spinning: true, LiveActive: true},
 			wantState: "planning",
+			wantClass: "running",
+		},
+		{
+			name: "triaged live hydrating displays hydrating",
+			row: Row{
+				Record:     store.Record{State: store.Triaged},
+				Spinning:   true,
+				LiveActive: true,
+				LivePlan:   &PlanProgress{Stage: "hydrating"},
+			},
+			wantState: "hydrating",
 			wantClass: "running",
 		},
 		{

@@ -97,7 +97,7 @@ or `internal/orchestrator/store`), so that the `agy-worker` commands and the
   ([orchestrate](/workflows/orchestrate.md)): each task's state and outputs, the
   publisher's records and planned rounds, the pull request's resolver record,
   and `<state>/plans/<record-id>.progress.json` plus
-  `<state>/plans/<record-id>-{route,triage,plan}.steps.log` plan files. It finds the tasks
+  `<state>/plans/<record-id>-{hydrate,route,triage,plan}.steps.log` plan files. It finds the tasks
   by `PruneTarget.TaskID`, `PruneTarget.RunIDs`, and the names its pull request's rounds leave,
   touches only names a task ID or record ID can have (`task.ValidID`), under roots that must be
   absolute, and removes a link rather than follow it.

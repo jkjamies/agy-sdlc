@@ -335,7 +335,7 @@ footer .wrap{padding-block:1.1rem}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
-  .wf-arc.wf-c-active{stroke-dasharray:none}
+  .wf-arc.wf-c-active,.wf-conn.wf-h-active{stroke-dasharray:none}
 }
 .onoff{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem;margin:0 0 1rem;padding:.55rem .75rem;border:1px solid var(--line);border-radius:var(--r-sm);background:color-mix(in srgb,var(--raised) 45%,var(--surface))}
 .onoff p{margin:0;flex:1 1 18rem}
@@ -433,32 +433,39 @@ table.cr-reviews tbody th{font-weight:600;white-space:nowrap}
 .wf-canvas{position:relative;min-width:920px;display:flex;flex-direction:column;gap:0}
 .wf-track{position:relative;width:100%}
 .wf-track-top{height:56px}
-.wf-track-bottom{height:132px}
+.wf-track-bottom{height:140px}
 .wf-svg{display:block;width:100%;height:100%;overflow:visible}
-.wf-arc{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.wf-arc,.wf-conn{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .wf-arc.wf-c-unused{stroke:var(--line);stroke-dasharray:4 4;opacity:.7}
 .wf-arc.wf-c-used{stroke:var(--done)}
 .wf-arc.wf-c-warn{stroke:var(--fail)}
 .wf-arc.wf-c-active{stroke:var(--work);stroke-dasharray:6 5;animation:wf-dash 1.1s linear infinite}
-.wf-arrow{stroke:none}
+.wf-conn.wf-h-unused{stroke:var(--line);stroke-dasharray:4 4;opacity:.7}
+.wf-conn.wf-h-done{stroke:var(--done);stroke-dasharray:4 4}
+.wf-conn.wf-h-warn{stroke:var(--need);stroke-dasharray:4 4}
+.wf-conn.wf-h-active{stroke:var(--work);stroke-dasharray:5 4;animation:wf-dash 1.1s linear infinite}
+.wf-arrow,.wf-conn-arrow{stroke:none}
 .wf-arrow.wf-c-unused{fill:var(--line);opacity:.7}
 .wf-arrow.wf-c-used{fill:var(--done)}
 .wf-arrow.wf-c-warn{fill:var(--fail)}
 .wf-arrow.wf-c-active{fill:var(--work)}
+.wf-conn-arrow.wf-h-unused{fill:var(--line);opacity:.7}
+.wf-conn-arrow.wf-h-done{fill:var(--done)}
+.wf-conn-arrow.wf-h-warn{fill:var(--need)}
+.wf-conn-arrow.wf-h-active{fill:var(--work)}
 @keyframes wf-dash{to{stroke-dashoffset:-22}}
 .wf-pills{position:absolute;inset:0;pointer-events:none}
 .wf-pill{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:.25rem;padding:.14rem .48rem;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--muted);font:600 11px/1.25 var(--mono);white-space:nowrap}
 .wf-pill-replan{left:40%;top:35.7%}
-.wf-pill-check-fix{left:61.6%;top:21.2%}
-.wf-pill-review-fix{left:64.6%;top:51.5%}
-.wf-pill-pr-fix{left:68.4%;top:81.8%}
+.wf-pill-check-fix{left:61.6%;top:20%}
+.wf-pill-review-fix{left:64.6%;top:48.6%}
+.wf-pill-pr-fix{left:68.4%;top:77.1%}
 .wf-pill.wf-c-unused{border-style:dashed;color:var(--faint)}
 .wf-pill.wf-c-used{border-color:color-mix(in srgb,var(--done) 45%,var(--line));background:color-mix(in srgb,var(--done) 12%,var(--surface));color:var(--done)}
 .wf-pill.wf-c-active{border-color:color-mix(in srgb,var(--work) 55%,var(--line));background:color-mix(in srgb,var(--work) 14%,var(--surface));color:var(--work)}
 .wf-pill.wf-c-warn{border-color:color-mix(in srgb,var(--fail) 55%,var(--line));background:color-mix(in srgb,var(--fail) 14%,var(--surface));color:var(--fail)}
 .wf-stages-grid{position:relative;display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:.7rem;padding:1.65rem .35rem .45rem;align-items:stretch}
 .wf-module{grid-row:1;margin:-1.45rem -.22rem -.34rem;border:1px dashed color-mix(in srgb,var(--muted) 42%,var(--line));border-radius:var(--r);background:color-mix(in srgb,var(--raised) 32%,transparent);position:relative;pointer-events:none}
-.wf-mod-hydrator{grid-column:1/2}
 .wf-mod-triage{grid-column:2/5}
 .wf-mod-worker{grid-column:6/7}
 .wf-mod-validator{grid-column:7/9}
@@ -471,7 +478,19 @@ table.cr-reviews tbody th{font-weight:600;white-space:nowrap}
 .wf-stage{position:relative;z-index:1;grid-row:1;display:flex;flex-direction:column;gap:.24rem;min-width:0;padding:.48rem .45rem;border:2px solid var(--kind-c,var(--line));border-radius:var(--r-sm);background:var(--bg);color:var(--fg);text-decoration:none}
 a.wf-stage:hover{border-color:color-mix(in srgb,var(--kind-c,var(--brand-ink)) 82%,var(--fg));background:color-mix(in srgb,var(--brand) 6%,var(--bg));text-decoration:none}
 a.wf-stage:focus-visible{outline:2px solid var(--brand-ink);outline-offset:2px}
-.wf-stage:not(.wf-col-merged)::after{content:"";position:absolute;top:50%;right:calc(-.7rem - 2px);width:.7rem;height:2px;background:var(--line);transform:translateY(-50%);pointer-events:none}
+.wf-stages-grid>.wf-stage:not(.wf-col-merged)::after{content:"";position:absolute;top:50%;right:calc(-.7rem - 2px);width:.7rem;height:2px;background:var(--line);transform:translateY(-50%);pointer-events:none}
+.wf-hydrator-grid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:.7rem;padding:28px .35rem 2px;align-items:start;pointer-events:none}
+.wf-hydrator{grid-column:2/5;margin:0 -.22rem;padding:.28rem .38rem .32rem;border:1px dashed color-mix(in srgb,var(--muted) 42%,var(--line));border-radius:var(--r);background:color-mix(in srgb,var(--raised) 32%,transparent);display:flex;flex-direction:column;gap:.22rem;pointer-events:auto}
+.wf-hydrator.wf-hyd-active{border-color:color-mix(in srgb,var(--work) 72%,var(--line));background:color-mix(in srgb,var(--work) 6%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--work) 28%,transparent)}
+.wf-hydrator.wf-hyd-warn{border-color:color-mix(in srgb,var(--need) 72%,var(--line));background:color-mix(in srgb,var(--need) 6%,transparent)}
+.wf-hyd-head{display:flex;align-items:baseline;justify-content:space-between;gap:.4rem;font:600 10px/1.1 var(--mono);color:var(--muted)}
+.wf-hydrator.wf-hyd-active .wf-hyd-title{color:var(--work)}
+.wf-hydrator.wf-hyd-warn .wf-hyd-title{color:var(--need)}
+.wf-hyd-trig{color:var(--faint);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-hyd-cards{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:.32rem;align-items:stretch}
+.wf-hyd-sep{align-self:center;color:var(--muted);font:600 11px/1 var(--mono)}
+.wf-hydrator .wf-stage{grid-row:auto;padding:.3rem .38rem;gap:.18rem}
+.wf-hydrator .wf-cap{font-size:10.5px;line-height:1.25}
 .wf-col-intake{grid-column:1}
 .wf-col-route{grid-column:2}
 .wf-col-triage{grid-column:3}
