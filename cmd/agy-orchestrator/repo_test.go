@@ -1211,10 +1211,6 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 		t.Fatalf("after s.Repo(clear): %+v, %v", cfg, err)
 	}
 
-	// Strict config decoding rejects removed budget.max_fix_rounds.
-	if _, err := parseConfig([]byte(`{"github":[{"repo":"other","budget":{"max_fix_rounds":0}}]}`), e.orchPath); err == nil {
-		t.Fatal("parseConfig(budget.max_fix_rounds) = nil, want error")
-	}
 	for _, badForm := range []page.RepoForm{
 		{Repo: "other", Base: "main", MaxCheckFixes: "11"},
 		{Repo: "other", Base: "main", MaxReviews: "16"},

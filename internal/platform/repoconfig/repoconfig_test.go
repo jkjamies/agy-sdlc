@@ -140,10 +140,6 @@ func TestAMisspelledKeyIsRefused(t *testing.T) {
 	if _, err := Parse([]byte(typo), "kodalitywasm"); err == nil || !strings.Contains(err.Error(), "max_token") {
 		t.Fatalf("Parse() = %v; a misspelled key must not fall back to the default unnoticed", err)
 	}
-	removed := strings.Replace(sampleConfig, `"max_check_fixes"`, `"max_fix_rounds"`, 1)
-	if _, err := Parse([]byte(removed), "kodalitywasm"); err == nil || !strings.Contains(err.Error(), "max_fix_rounds") {
-		t.Fatalf("Parse(max_fix_rounds) = %v; removed key must be refused", err)
-	}
 }
 
 func TestProtected(t *testing.T) {

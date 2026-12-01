@@ -658,10 +658,10 @@ func TestRestoreCheckpointPreservesBypassIdentityAndScrubsReviewLog(t *testing.T
 
 	// Seeded bypassed entries missing or holding an invalid FingerprintID are skipped cleanly.
 	vInvalid := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
-	fInvalid := coderabbit.Finding{Severity: "major", FileName: "legacy.go", StartLine: 5, Title: "Legacy finding"}
+	fInvalid := coderabbit.Finding{Severity: "major", FileName: "invalid.go", StartLine: 5, Title: "Missing fingerprint"}
 	vInvalid.RestoreCheckpoint(nil, nil, []task.BypassedFinding{
-		{Severity: "major", File: "legacy.go", StartLine: 5, Title: "Legacy finding", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
-		{FingerprintID: "sha256:" + strings.Repeat("z", 64), Severity: "major", File: "legacy.go", StartLine: 5, Title: "Legacy finding", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
+		{Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
+		{FingerprintID: "sha256:" + strings.Repeat("z", 64), Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
 	})
 	if len(vInvalid.BypassedFindings()) != 0 {
 		t.Fatalf("invalid FingerprintID entries should be skipped: %+v", vInvalid.BypassedFindings())

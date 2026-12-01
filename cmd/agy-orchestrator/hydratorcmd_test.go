@@ -146,15 +146,7 @@ func TestHydratorCommandStatusSetAndReset(t *testing.T) {
 		t.Fatalf("unexpected limits: %+v", hc.Limits)
 	}
 
-	// Strict schema validation rejects removed hydrator.native and unknown hydrator keys.
-	removedFile := filepath.Join(t.TempDir(), "removed-native-orchestrator.json")
-	removedJSON := `{"hydrator":{"native":{"off":false},"limits":{"max_file_mb":25,"max_files":8}}}`
-	if err := os.WriteFile(removedFile, []byte(removedJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadConfig(removedFile); err == nil {
-		t.Fatal("loadConfig(removed hydrator.native) = nil, want error")
-	}
+	// Strict schema validation rejects unknown hydrator keys.
 	if _, err := parseConfig([]byte(`{"hydrator":{"bogus":true}}`), orchPath); err == nil {
 		t.Fatal("parseConfig(unknown hydrator key) = nil, want error")
 	}

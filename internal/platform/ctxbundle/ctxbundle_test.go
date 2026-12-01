@@ -45,13 +45,8 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if err != nil || !nullCfg.IsDefault() {
 		t.Fatalf("strict decode null Config = (%+v, %v), want zero", nullCfg, err)
 	}
-	for _, raw := range []string{
-		`{"native":{"off":true},"limits":{"max_files":8}}`,
-		`{"bogus":1}`,
-	} {
-		if _, err := decodeStrict(raw); err == nil {
-			t.Errorf("strict decode(%s) = nil, want error", raw)
-		}
+	if _, err := decodeStrict(`{"bogus":1}`); err == nil {
+		t.Error(`strict decode({"bogus":1}) = nil, want error`)
 	}
 
 	bad := []Config{
