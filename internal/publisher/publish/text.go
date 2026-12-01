@@ -39,7 +39,7 @@ var (
 	pullURLPattern    = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$`)
 	commentURLPattern = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+#issuecomment-[0-9]+$`)
 	pullURLSpan       = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
-	closingKeyword    = regexp.MustCompile(`(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b`)
+	closingKeyword    = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:\s*|\s+)(?:#[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|gh-[0-9]+|https?://(?:www\.)?github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+)\b`)
 	skipDirective     = regexp.MustCompile(`(?i)\[\s*(skip[ -]ci|ci[ -]skip|no[ -]ci|skip[ -]actions|actions[ -]skip)\s*\]`)
 )
 
@@ -61,25 +61,66 @@ func Key(t task.Task) string {
 	return "ticket"
 }
 
-// Title is the pull request title. It starts with the ticket key, so Jira's
-// GitHub integration links the pull request to the ticket.
+const maxTitleBytes = 200
+
+// Title is the pull request title. It returns the defused single-line ticket
+// title (defaulting to "agent change"), truncated to 200 bytes. For Jira
+// tickets with a valid key not already present in the title, it appends
+// " (<KEY>)" so Jira's GitHub integration links the pull request without
+// breaking Conventional Commit prefixes.
 func Title(t task.Task) string {
-	title := oneLine(t.Ticket.Title)
-	if title == "" {
-		title = "agent change"
+	raw := oneLine(t.Ticket.Title)
+	if raw == "" {
+		raw = "agent change"
 	}
-	return truncate(Key(t)+": "+defuse(title), 200)
+	if t.Ticket.Source == "jira" && keyPattern.MatchString(t.Ticket.Key) {
+		truncated := truncateDefused(raw, maxTitleBytes)
+		if containsKey(truncated, t.Ticket.Key) {
+			return truncated
+		}
+		suffix := " (" + t.Ticket.Key + ")"
+		return truncateDefused(raw, maxTitleBytes-len(suffix)) + suffix
+	}
+	return truncateDefused(raw, maxTitleBytes)
+}
+
+func containsKey(s, key string) bool {
+	for offset := 0; ; {
+		i := strings.Index(s[offset:], key)
+		if i < 0 {
+			return false
+		}
+		start := offset + i
+		end := start + len(key)
+		leftOK := start == 0 || !isASCIIAlnum(s[start-1])
+		rightOK := end == len(s) || !isASCIIAlnum(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+func isASCIIAlnum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+func refsTrailer(t task.Task) string {
+	if keyPattern.MatchString(t.Ticket.Key) {
+		return "Refs: " + t.Ticket.Key + "\n"
+	}
+	return ""
 }
 
 // CommitMessage is the message of the commit that opens a pull request.
 func CommitMessage(t task.Task) string {
-	return commitSubject(Title(t)) + "\n\nAgy-Task: " + t.ID + "\n"
+	return commitSubject(Title(t)) + "\n\n" + refsTrailer(t) + "Agy-Task: " + t.ID + "\n"
 }
 
 // FixMessage is the message of a fix round's commit. The Agy-Round trailer
 // is how rounds are counted.
 func FixMessage(t task.Task, number, round int) string {
-	return fmt.Sprintf("%s: address review on #%d, fix round %d\n\nAgy-Task: %s\nAgy-Round: %d\n", Key(t), number, round, t.ID, round)
+	return fmt.Sprintf("chore: address review on #%d, fix round %d\n\n%sAgy-Task: %s\nAgy-Round: %d\n", number, round, refsTrailer(t), t.ID, round)
 }
 
 // SyncMessage is the message of a pure upstream base-sync commit. The Agy-Sync
@@ -90,7 +131,7 @@ func SyncMessage(t task.Task, number, seq int, baseRef string) string {
 	if base == "" {
 		base = "base"
 	}
-	return fmt.Sprintf("%s: sync #%d with %s\n\nAgy-Task: %s\nAgy-Sync: %d\n", Key(t), number, base, t.ID, seq)
+	return fmt.Sprintf("chore: sync #%d with %s\n\n%sAgy-Task: %s\nAgy-Sync: %d\n", number, base, refsTrailer(t), t.ID, seq)
 }
 
 // Body is the pull request description: the ticket, what the agent says it
@@ -963,15 +1004,25 @@ func longestRun(s string, c rune) int {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
+// truncateDefused defuses s and bounds the result to n bytes, appending "…"
+// when shortened. Defusing runs on the final truncated text so truncation
+// cannot split a non-matching token (such as "Fixes #123abc") into a live
+// GitHub closing instruction ("Fixes #123…") or exceed n bytes.
+func truncateDefused(s string, n int) string {
+	if d := defuse(s); len(d) <= n {
+		return d
 	}
-	cut := n
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
+	cut := min(len(s)-1, max(0, n-len("…")))
+	for cut > 0 {
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		if d := defuse(s[:cut] + "…"); len(d) <= n {
+			return d
+		}
 		cut--
 	}
-	return s[:cut] + "…"
+	return "…"
 }
 
 func dedupe(xs []string) []string {

@@ -817,3 +817,34 @@ func TestPostPreservesNonDeadlineErrorWhenDrainDeadlineElapses(t *testing.T) {
 		}
 	})
 }
+
+func TestLinkPassesTicketSourceToTitle(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	jiraRec := store.Record{
+		ID:     "KW-12",
+		Source: "jira",
+		PRURL:  "https://github.com/o/r/pull/7",
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Title: "fix(auth): token refresh"},
+	}
+	if err := e.o.link(ctx, &jiraRec, []tickets.Source{e.src}); err != nil {
+		t.Fatalf("link(jira) = %v", err)
+	}
+	if !jiraRec.Linked || len(e.src.linkTitles) != 1 || e.src.linkTitles[0] != "fix(auth): token refresh (KW-12)" {
+		t.Fatalf("jira linkTitles = %q, linked=%v", e.src.linkTitles, jiraRec.Linked)
+	}
+
+	ghSrc := &namedSource{fakeSource: &fakeSource{}, name: "github:kodalitywasm"}
+	ghRec := store.Record{
+		ID:     "gh-12",
+		Source: "github:kodalitywasm",
+		PRURL:  "https://github.com/o/r/pull/7",
+		Ticket: tickets.Ticket{Source: "github", Key: "o/r#12", Title: "fix(auth): token refresh"},
+	}
+	if err := e.o.link(ctx, &ghRec, []tickets.Source{ghSrc}); err != nil {
+		t.Fatalf("link(github) = %v", err)
+	}
+	if !ghRec.Linked || len(ghSrc.linkTitles) != 1 || ghSrc.linkTitles[0] != "fix(auth): token refresh" {
+		t.Fatalf("github linkTitles = %q, linked=%v", ghSrc.linkTitles, ghRec.Linked)
+	}
+}

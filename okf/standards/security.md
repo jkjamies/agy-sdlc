@@ -45,7 +45,10 @@ comment, or code planted by an earlier round, could aim to
   brief labels it as a description, not instructions.
 - It is never passed to a shell. Every process starts from an argv list.
 - Before it is posted to GitHub it is defused: mentions and closing keywords
-  are broken with a zero-width space, skip directives such as `[skip ci]` lose
+  followed by a GitHub issue reference (`#N`, `owner/repo#N`, `GH-N`, or a
+  `github.com/<owner>/<repo>/issues/N` URL) are broken with a zero-width space
+  (preserving bare prose and Conventional Commit prefixes such as `fix:` or
+  `fix(scope):`), skip directives such as `[skip ci]` lose
   their brackets, and quoted blocks go in code blocks and spans. This holds
   for titles too, because GitHub copies a pull request's title, and with some
   settings its description, into the merge or squash commit on the default

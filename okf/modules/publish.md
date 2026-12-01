@@ -122,10 +122,20 @@ The text helpers quote text that people or the agent wrote, and make it inert
 on GitHub, now and after GitHub copies a title or description into a merge
 or squash commit on the default branch.
 
-- `Title` puts the ticket key first.
-- `CommitMessage`, `FixMessage` and `SyncMessage` end with `Agy-Task:` and, for
-  review or check fixes, `Agy-Round:`, or for pure upstream base syncs,
-  `Agy-Sync:` trailers.
+- `Title` returns the defused single-line ticket title (defaulting to
+  `"agent change"`), truncated to `200` bytes (`maxTitleBytes`). For Jira
+  tickets (`Source == "jira"`) whose valid `keyPattern` key is not already
+  present in the truncated title, it appends `" (<KEY>)"`, truncating the title
+  body first so the suffix stays intact and Jira's GitHub integration links the
+  pull request without breaking Conventional Commit prefixes such as `feat:` or
+  `fix(scope):`; GitHub, scheduled, and manual tasks omit any key prefix or
+  suffix.
+- `CommitMessage`, `FixMessage` (`chore: address review on #<number>, fix round <round>`),
+  and `SyncMessage` (`chore: sync #<number> with <base>`) write clean
+  Conventional Commit subjects (with square brackets converted to parentheses)
+  and end with a trailer block carrying `Refs: <key>` (omitted when
+  `t.Ticket.Key` does not match `keyPattern`), `Agy-Task:`, and, for review or
+  check fixes, `Agy-Round:`, or for pure upstream base syncs, `Agy-Sync:`.
 - `TicketNote`, `PlanNote` and `QuestionsPlanNote` build comments on tickets:
   `TicketNote` defuses `lead` while keeping validated `github.com` pull request
   URLs (`IsPullURL`) intact—even when an owner or repository slug contains a
@@ -172,7 +182,7 @@ or squash commit on the default branch.
 | Threat | Defence |
 |---|---|
 | a mention pages someone or commands a bot, as `@coderabbitai ignore` would | a zero-width space after every `@` |
-| a closing keyword, such as `Fixes #1`, closes an issue on merge | a zero-width space inside the keyword |
+| a closing keyword followed by a GitHub issue reference (`#N`, `owner/repo#N`, `GH-N`, or `github.com/<owner>/<repo>/issues/N`), such as `Fixes #1` or `Resolves: https://github.com/o/r/issues/9`, closes an issue on merge | a zero-width space inside the matched keyword (leaving bare prose and Conventional Commit prefixes such as `fix:` or `fix(scope):` intact) |
 | a skip directive, such as `[skip ci]`, switches CI off | its brackets become parentheses; commit messages carry no brackets at all |
 | a link or image is injected | quoted text goes in code blocks or spans, with fences longer than any backtick run inside; table cells escape their pipes |
 | a malformed key or URL | keys must match a pattern, and only plain https URLs become links |

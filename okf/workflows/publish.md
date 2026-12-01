@@ -77,10 +77,13 @@ rewritten the output after `run` ended.
      the bot in a `Co-authored-by` line. In `token` mode (where `bot.Login` is
      empty), the owner authors and commits the change with no `Co-authored-by`
      line.
-   - **The commit message** uses `SyncMessage` (`Agy-Sync: <seq>`) for a pure
-     upstream base sync with zero review threads and zero failing checks, or
-     `FixMessage` (`Agy-Round: <seq>`) / `CommitMessage`, and is scanned for
-     credentials.
+   - **The commit message** uses `CommitMessage` (whose subject is the
+     bracket-sanitized `Title(t)`), `SyncMessage` (`chore: sync #<N> with <base>`
+     with `Agy-Sync: <seq>`) for a pure upstream base sync with zero review
+     threads and zero failing checks, or `FixMessage` (`chore: address review
+     on #<N>, fix round <seq>` with `Agy-Round: <seq>`), each carrying a
+     `Refs: <key>` trailer before `Agy-Task:` when `t.Ticket.Key` is valid, and
+     is scanned for credentials.
    - **The push itself** is [Push](/modules/publish.md):
      - a fresh clone of the parent (plus `merge_parent` with progressive
        deepening until a complete merge base is reached on a base sync), with
@@ -105,8 +108,9 @@ rewritten the output after `run` ended.
    - **The record:** the push is recorded at once.
 7. **A new task: opens the pull request as a draft** (unless `no_pr` is set,
    in which case the push to `schedule_branch` finishes the task without
-   opening a pull request), with the ticket key
-   first in the title, so Jira's GitHub integration links it. If an open pull
+   opening a pull request), with the clean, defused ticket title (appending
+   `" (<KEY>)"` for Jira tickets when the key is not already present so Jira's
+   GitHub integration links it without breaking Conventional Commit prefixes). If an open pull
    request from the branch already exists, opened by an attempt that crashed
    before recording it, that one is adopted instead. Then it is labeled
    `agent-authored`, as a step of its own. It asks nobody to review it yet:
@@ -240,7 +244,7 @@ their own actions, so the owner hears through a macOS notification
 
 | Part | Holds |
 |---|---|
-| Title | `<KEY>: <ticket title>`, defused |
+| Title | `<ticket title>`, defused (plus trailing ` (<KEY>)` for Jira tickets when not already present) |
 | Banner | the hidden marker, then that the agent wrote it in its owner's name |
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
