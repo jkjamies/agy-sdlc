@@ -212,7 +212,7 @@ func (o *Orchestrator) link(ctx context.Context, rec *store.Record, sources []ti
 	if err != nil {
 		return err
 	}
-	title := publish.Title(task.Task{Ticket: task.Ticket{Key: rec.Ticket.Key, Title: rec.Ticket.Title}})
+	title := publish.Title(task.Task{Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, Title: rec.Ticket.Title}})
 	if err := publish.CheckOutgoing(title); err != nil {
 		rec.LinkAttempts = linkAttempts
 		return err

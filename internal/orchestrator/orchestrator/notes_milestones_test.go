@@ -62,11 +62,11 @@ func TestPullRequestMergedAndClosedMilestones(t *testing.T) {
 	const (
 		prURL      = "https://github.com/o/r/pull/7"
 		mergedNote = "The agent's pull request https://github.com/o/r/pull/7 merged.\n\n"
-		closedNote = "The agent's pull request https://github.com/o/r/pull/7 c\u200blosed without merging.\n\n"
+		closedNote = "The agent's pull request https://github.com/o/r/pull/7 closed without merging.\n\n"
 	)
 
 	// 1. Merging or closing a Published or Waiting PR posts the closing milestone on Jira
-	//    with a clickable ADF "link" mark on the PR URL (and U+200B defusal on "closed").
+	//    with a clickable ADF "link" mark on the PR URL (without U+200B defusal on prose "closed").
 	var mu sync.Mutex
 	var jiraBodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -91,8 +91,8 @@ func TestPullRequestMergedAndClosedMilestones(t *testing.T) {
 	}{
 		{store.Published, flow.PRMerged, store.Merged, " merged.", mergedNote},
 		{store.Waiting, flow.PRMerged, store.Merged, " merged.", mergedNote},
-		{store.Published, flow.PRClosed, store.Closed, " c\u200blosed without merging.", closedNote},
-		{store.Waiting, flow.PRClosed, store.Closed, " c\u200blosed without merging.", closedNote},
+		{store.Published, flow.PRClosed, store.Closed, " closed without merging.", closedNote},
+		{store.Waiting, flow.PRClosed, store.Closed, " closed without merging.", closedNote},
 	}
 
 	for _, tc := range transitions {
@@ -173,7 +173,7 @@ func TestPullRequestMergedAndClosedMilestones(t *testing.T) {
 		ef.o.notePRMerged(&recFallback)
 		ef.o.notePRClosed(&recFallback)
 		wantMerged := "The agent's pull request merged.\n\n"
-		wantClosed := "The agent's pull request c\u200blosed without merging.\n\n"
+		wantClosed := "The agent's pull request closed without merging.\n\n"
 		if len(recFallback.Notes) != 2 || recFallback.Notes[0] != wantMerged || recFallback.Notes[1] != wantClosed {
 			t.Fatalf("PRURL=%q fallbacks = %q", badURL, recFallback.Notes)
 		}

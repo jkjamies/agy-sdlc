@@ -172,13 +172,13 @@ func TestChangeTrustsNothingFromTheResult(t *testing.T) {
 	pureSync := fix
 	pureSync.PR = &task.PullRequest{Number: 7, HeadRef: "agy/KW-1", HeadSHA: sha, BaseSHA: baseSHA, Round: 4}
 	chSync, err := change(context.Background(), client, pureSync, task.Result{BaseSHA: sha, MergeParent: baseSHA}, out, "o", "r", cfg)
-	if err != nil || chSync.MergeParent != baseSHA || chSync.Patch != nil || !strings.Contains(chSync.Message, "Agy-Sync: 4") {
+	if err != nil || chSync.MergeParent != baseSHA || chSync.Patch != nil || !strings.HasPrefix(chSync.Message, "chore: sync #7 with main\n\nRefs: KW-1\n") || !strings.Contains(chSync.Message, "Agy-Sync: 4") {
 		t.Fatalf("pure sync change() = %+v, %v", chSync, err)
 	}
 	bundledSync := fix
 	bundledSync.PR = &task.PullRequest{Number: 7, HeadRef: "agy/KW-1", HeadSHA: sha, BaseSHA: baseSHA, Round: 4, Threads: fix.PR.Threads}
 	chBundled, err := change(context.Background(), client, bundledSync, task.Result{BaseSHA: sha, MergeParent: baseSHA, Patch: "change.patch"}, out, "o", "r", cfg)
-	if err != nil || chBundled.MergeParent != baseSHA || !strings.Contains(chBundled.Message, "Agy-Round: 4") {
+	if err != nil || chBundled.MergeParent != baseSHA || !strings.HasPrefix(chBundled.Message, "chore: address review on #7, fix round 4\n\nRefs: KW-1\n") || !strings.Contains(chBundled.Message, "Agy-Round: 4") {
 		t.Fatalf("bundled sync change() = %+v, %v", chBundled, err)
 	}
 	if _, err := change(context.Background(), client, pureSync, task.Result{BaseSHA: sha, MergeParent: strings.Repeat("f", 40)}, out, "o", "r", cfg); err == nil || !strings.Contains(err.Error(), "is not the task's base") {
@@ -699,7 +699,7 @@ func TestTheBotAuthorsTheAgentsCommits(t *testing.T) {
 	// Where push rules want a person, the owner authors it, and the bot is
 	// credited in the same trailer block as the round, which counts rounds.
 	a, m := authorship("owner", bot, owner, msg)
-	want := "KW-1: address review on #7, fix round 2\n\nAgy-Task: kw-pr7-r2\nAgy-Round: 2\n" +
+	want := "chore: address review on #7, fix round 2\n\nRefs: KW-1\nAgy-Task: kw-pr7-r2\nAgy-Round: 2\n" +
 		"Co-authored-by: agy-sdlc[bot] <342279362+agy-sdlc[bot]@users.noreply.github.com>\n"
 	if a != owner || m != want {
 		t.Fatalf("authorship(owner) = %+v, %q", a, m)

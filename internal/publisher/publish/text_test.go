@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -34,22 +35,291 @@ func TestTitleAndCommitMessageAreDefused(t *testing.T) {
 	t.Parallel()
 	tk, _ := sample()
 	title := Title(tk)
-	if !strings.HasPrefix(title, "KW-12: ") || len(live(title)) > 0 || !strings.Contains(title, "(skip ci)") {
+	if strings.HasPrefix(title, "KW-12: ") || !strings.HasSuffix(title, " (KW-12)") || len(live(title)) > 0 || !strings.Contains(title, "(skip ci)") {
 		t.Fatalf("Title() = %q, live: %v", title, live(title))
 	}
 	msg := CommitMessage(tk)
-	if len(live(msg)) > 0 || strings.ContainsAny(msg, "[]") || !strings.HasSuffix(msg, "Agy-Task: KW-LOCAL-1\n") {
+	if len(live(msg)) > 0 || strings.ContainsAny(msg, "[]") || !strings.HasSuffix(msg, "\n\nRefs: KW-12\nAgy-Task: KW-LOCAL-1\n") {
 		t.Fatalf("CommitMessage() = %q", msg)
 	}
-	if fix := FixMessage(tk, 7, 2); !strings.HasSuffix(fix, "Agy-Task: KW-LOCAL-1\nAgy-Round: 2\n") {
-		t.Fatalf("FixMessage() = %q", fix)
+	wantFix := "chore: address review on #7, fix round 2\n\nRefs: KW-12\nAgy-Task: KW-LOCAL-1\nAgy-Round: 2\n"
+	if fix := FixMessage(tk, 7, 2); fix != wantFix {
+		t.Fatalf("FixMessage() = %q, want %q", fix, wantFix)
 	}
 	syncMsg := SyncMessage(tk, 7, 3, "main [skip ci] @coderabbitai")
-	if len(live(syncMsg)) > 0 || strings.ContainsAny(syncMsg, "[]") || !strings.HasSuffix(syncMsg, "Agy-Task: KW-LOCAL-1\nAgy-Sync: 3\n") || strings.Contains(syncMsg, "Agy-Round:") {
+	if !strings.HasPrefix(syncMsg, "chore: sync #7 with main (skip ci) @\u200bcoderabbitai\n\n") || len(live(syncMsg)) > 0 || strings.ContainsAny(syncMsg, "[]") || !strings.HasSuffix(syncMsg, "\n\nRefs: KW-12\nAgy-Task: KW-LOCAL-1\nAgy-Sync: 3\n") || strings.Contains(syncMsg, "Agy-Round:") {
 		t.Fatalf("SyncMessage() = %q", syncMsg)
 	}
-	if emptyBase := SyncMessage(tk, 7, 1, "  "); !strings.Contains(emptyBase, "sync #7 with base\n") {
-		t.Fatalf("SyncMessage(empty base) = %q", emptyBase)
+	wantEmptyBase := "chore: sync #7 with base\n\nRefs: KW-12\nAgy-Task: KW-LOCAL-1\nAgy-Sync: 1\n"
+	if emptyBase := SyncMessage(tk, 7, 1, "  "); emptyBase != wantEmptyBase {
+		t.Fatalf("SyncMessage(empty base) = %q, want %q", emptyBase, wantEmptyBase)
+	}
+}
+
+func TestTitleFormattingBySource(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		tk   task.Task
+		want string
+	}{
+		{
+			name: "github feat title has no key prefix or suffix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "github", Key: "jkjamies/agy-sdlc#72", Title: "feat(publish): clean PR titles"}},
+			want: "feat(publish): clean PR titles",
+		},
+		{
+			name: "github fix title keeps clean fix prefix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "github", Key: "jkjamies/agy-sdlc#72", Title: "fix(hydrator): retry transient errors"}},
+			want: "fix(hydrator): retry transient errors",
+		},
+		{
+			name: "empty title on github defaults to agent change",
+			tk:   task.Task{Ticket: task.Ticket{Source: "github", Key: "jkjamies/agy-sdlc#72", Title: "   \n\t "}},
+			want: "agent change",
+		},
+		{
+			name: "empty title on jira defaults to agent change with suffix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "  "}},
+			want: "agent change (PROJ-123)",
+		},
+		{
+			name: "scheduled task omits key prefix and suffix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "schedule", Key: "weekly", Title: "chore: update dependencies"}},
+			want: "chore: update dependencies",
+		},
+		{
+			name: "manual task omits key prefix and suffix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "", Key: "MAN-1", Title: "fix: tighten check"}},
+			want: "fix: tighten check",
+		},
+		{
+			name: "jira appends trailing key suffix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "fix(auth): refresh expired token"}},
+			want: "fix(auth): refresh expired token (PROJ-123)",
+		},
+		{
+			name: "jira skips duplicate suffix when key already in parens",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "feat: add search (PROJ-123)"}},
+			want: "feat: add search (PROJ-123)",
+		},
+		{
+			name: "jira skips duplicate suffix when key already prefixed",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "PROJ-123: add search"}},
+			want: "PROJ-123: add search",
+		},
+		{
+			name: "jira skips duplicate suffix when key in brackets",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "[PROJ-123] add search"}},
+			want: "[PROJ-123] add search",
+		},
+		{
+			name: "jira detects exact key after superstring key",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "feat: PROJ-1230 and PROJ-123"}},
+			want: "feat: PROJ-1230 and PROJ-123",
+		},
+		{
+			name: "jira appends suffix when only superstring prefix matches",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "feat: follow up on PROJ-1230"}},
+			want: "feat: follow up on PROJ-1230 (PROJ-123)",
+		},
+		{
+			name: "jira appends suffix when only superstring suffix matches",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "feat: follow up on XPROJ-123"}},
+			want: "feat: follow up on XPROJ-123 (PROJ-123)",
+		},
+		{
+			name: "jira empty key omits suffix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "", Title: "feat: clean"}},
+			want: "feat: clean",
+		},
+		{
+			name: "jira invalid key omits suffix",
+			tk:   task.Task{Ticket: task.Ticket{Source: "jira", Key: "bad key @evil", Title: "feat: clean"}},
+			want: "feat: clean",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Title(tc.tk); got != tc.want {
+				t.Fatalf("Title() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Long Jira title without key truncates body before suffix and preserves valid UTF-8.
+	longASCII := task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "feat: " + strings.Repeat("a", 250)}}
+	gotASCII := Title(longASCII)
+	if len(gotASCII) > maxTitleBytes || !strings.HasSuffix(gotASCII, "… (PROJ-123)") || !utf8.ValidString(gotASCII) {
+		t.Fatalf("Title(long ASCII jira) = %q (len=%d)", gotASCII, len(gotASCII))
+	}
+
+	longUTF8 := task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: strings.Repeat("é", 110)}}
+	gotUTF8 := Title(longUTF8)
+	if len(gotUTF8) > maxTitleBytes || !strings.HasSuffix(gotUTF8, "… (PROJ-123)") || !utf8.ValidString(gotUTF8) {
+		t.Fatalf("Title(long UTF-8 jira) = %q (len=%d)", gotUTF8, len(gotUTF8))
+	}
+
+	// Key appearing past byte 200 is truncated away, so the suffix is still appended.
+	lateKey := task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: strings.Repeat("x", 210) + " PROJ-123"}}
+	gotLate := Title(lateKey)
+	if len(gotLate) > maxTitleBytes || !strings.HasSuffix(gotLate, "… (PROJ-123)") {
+		t.Fatalf("Title(late key jira) = %q (len=%d)", gotLate, len(gotLate))
+	}
+
+	// Long Jira title where key already appears within first 200 bytes does not duplicate suffix.
+	earlyKey := task.Task{Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "PROJ-123: " + strings.Repeat("y", 220)}}
+	gotEarly := Title(earlyKey)
+	if len(gotEarly) > maxTitleBytes || !strings.HasSuffix(gotEarly, "…") || strings.Contains(gotEarly, "(PROJ-123)") {
+		t.Fatalf("Title(early key jira) = %q (len=%d)", gotEarly, len(gotEarly))
+	}
+
+	// Long non-Jira title truncates cleanly with ellipsis and valid UTF-8.
+	longGH := task.Task{Ticket: task.Ticket{Source: "github", Key: "o/r#1", Title: strings.Repeat("é", 110)}}
+	gotGH := Title(longGH)
+	if len(gotGH) > maxTitleBytes || !strings.HasSuffix(gotGH, "…") || !utf8.ValidString(gotGH) {
+		t.Fatalf("Title(long github) = %q (len=%d)", gotGH, len(gotGH))
+	}
+}
+
+func TestTitleTruncationDefusesBoundaryDirectives(t *testing.T) {
+	t.Parallel()
+	boundaryCases := []struct {
+		name string
+		tk   task.Task
+		want string
+	}{
+		{
+			name: "github boundary truncating inside issue token",
+			tk:   task.Task{ID: "T-1", Ticket: task.Ticket{Source: "github", Key: "o/r#1", Title: strings.Repeat("a", 184) + " Fixes #12345abcx"}},
+			want: "…",
+		},
+		{
+			name: "github tighter boundary truncating inside issue token",
+			tk:   task.Task{ID: "T-2", Ticket: task.Ticket{Source: "github", Key: "o/r#2", Title: strings.Repeat("a", 187) + " Fixes #123abc"}},
+			want: "…",
+		},
+		{
+			name: "jira boundary truncating inside issue token",
+			tk:   task.Task{ID: "T-3", Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: strings.Repeat("a", 173) + " Fixes #12345abcx"}},
+			want: "… (PROJ-123)",
+		},
+	}
+	for _, tc := range boundaryCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Title(tc.tk)
+			if len(got) > maxTitleBytes || !utf8.ValidString(got) || !strings.HasSuffix(got, tc.want) {
+				t.Fatalf("Title() = %q (len=%d)", got, len(got))
+			}
+			if closingKeyword.MatchString(got) {
+				t.Fatalf("Title() still matches closingKeyword: %q", got)
+			}
+			subj, _, _ := strings.Cut(CommitMessage(tc.tk), "\n")
+			if len(subj) > maxTitleBytes || closingKeyword.MatchString(subj) {
+				t.Fatalf("CommitMessage() subject = %q", subj)
+			}
+		})
+	}
+
+	got1 := Title(boundaryCases[0].tk)
+	if !strings.Contains(got1, "F\u200bixes #12") {
+		t.Fatalf("Title(boundary 1) = %q, expected defused prefix", got1)
+	}
+	got3 := Title(boundaryCases[2].tk)
+	if !strings.Contains(got3, "F\u200bixes #12") {
+		t.Fatalf("Title(boundary 3) = %q, expected defused prefix", got3)
+	}
+
+	longFix := task.Task{Ticket: task.Ticket{Source: "github", Key: "o/r#3", Title: "fix(publish): " + strings.Repeat("a", 210)}}
+	gotFix := Title(longFix)
+	if len(gotFix) > maxTitleBytes || !strings.HasPrefix(gotFix, "fix(publish): ") || !strings.HasSuffix(gotFix, "…") || strings.Contains(gotFix, "\u200b") {
+		t.Fatalf("Title(long fix) = %q (len=%d)", gotFix, len(gotFix))
+	}
+
+	manyMentions := task.Task{Ticket: task.Ticket{Source: "github", Key: "o/r#4", Title: strings.Repeat("@", 100)}}
+	gotMentions := Title(manyMentions)
+	if len(gotMentions) > maxTitleBytes || !utf8.ValidString(gotMentions) || !strings.HasSuffix(gotMentions, "…") {
+		t.Fatalf("Title(many mentions) = %q (len=%d)", gotMentions, len(gotMentions))
+	}
+	for i := 0; i < len(gotMentions); i++ {
+		if gotMentions[i] == '@' && !strings.HasPrefix(gotMentions[i:], "@\u200b") {
+			t.Fatalf("Title(many mentions) has live @ at %d: %q", i, gotMentions)
+		}
+	}
+
+	if gotFallback := truncateDefused("@@@@@", 6); gotFallback != "…" {
+		t.Fatalf("truncateDefused(fallback) = %q, want %q", gotFallback, "…")
+	}
+}
+
+func TestCommitTrailersOmitInvalidKey(t *testing.T) {
+	t.Parallel()
+	gh := task.Task{
+		ID:     "gh-72",
+		Ticket: task.Ticket{Source: "github", Key: "jkjamies/agy-sdlc#72", Title: "feat(publish): clean commit subject"},
+	}
+	wantGH := "feat(publish): clean commit subject\n\nRefs: jkjamies/agy-sdlc#72\nAgy-Task: gh-72\n"
+	if got := CommitMessage(gh); got != wantGH {
+		t.Fatalf("CommitMessage(github) = %q, want %q", got, wantGH)
+	}
+
+	bracketed := task.Task{
+		ID:     "KW-2",
+		Ticket: task.Ticket{Source: "jira", Key: "PROJ-123", Title: "[PROJ-123] feat: work"},
+	}
+	wantBracketed := "(PROJ-123) feat: work\n\nRefs: PROJ-123\nAgy-Task: KW-2\n"
+	if got := CommitMessage(bracketed); got != wantBracketed {
+		t.Fatalf("CommitMessage(bracketed) = %q, want %q", got, wantBracketed)
+	}
+
+	for _, badKey := range []string{"", "](evil) @someone", "KW-1\nSigned-off-by: x"} {
+		tk := task.Task{ID: "T-1", Ticket: task.Ticket{Source: "manual", Key: badKey, Title: "fix: safe"}}
+		if got := CommitMessage(tk); got != "fix: safe\n\nAgy-Task: T-1\n" {
+			t.Fatalf("CommitMessage(%q) = %q", badKey, got)
+		}
+		if got := FixMessage(tk, 7, 2); got != "chore: address review on #7, fix round 2\n\nAgy-Task: T-1\nAgy-Round: 2\n" {
+			t.Fatalf("FixMessage(%q) = %q", badKey, got)
+		}
+		if got := SyncMessage(tk, 7, 3, "main"); got != "chore: sync #7 with main\n\nAgy-Task: T-1\nAgy-Sync: 3\n" {
+			t.Fatalf("SyncMessage(%q) = %q", badKey, got)
+		}
+	}
+}
+
+func TestDefuseClosingKeywordsScopedToIssueReferences(t *testing.T) {
+	t.Parallel()
+	preserved := []string{
+		"fix: handle nil pointer",
+		"fix(hydrator): retry transient errors",
+		"resolve conflicts before merge",
+		"The agent's pull request https://github.com/o/r/pull/7 closed without merging.",
+		"prefix #1",
+		"fix: address #12 in parser",
+	}
+	for _, in := range preserved {
+		if got := defuse(in); got != in {
+			t.Errorf("defuse(%q) = %q, want unchanged", in, got)
+		}
+	}
+
+	defused := []struct {
+		in   string
+		want string
+	}{
+		{"Fixes #1", "F\u200bixes #1"},
+		{"fix: #12", "f\u200bix: #12"},
+		{"fix:#12", "f\u200bix:#12"},
+		{"closes owner/repo#4", "c\u200bloses owner/repo#4"},
+		{"Closes: owner/repo#4", "C\u200bloses: owner/repo#4"},
+		{"Resolves: https://github.com/o/r/issues/9", "R\u200besolves: https://github.com/o/r/issues/9"},
+		{"resolved http://www.github.com/o/r/issues/9", "r\u200besolved http://www.github.com/o/r/issues/9"},
+		{"fixed GH-42", "f\u200bixed GH-42"},
+		{"fix(publish): closes #9", "fix(publish): c\u200bloses #9"},
+	}
+	for _, tc := range defused {
+		if got := defuse(tc.in); got != tc.want {
+			t.Errorf("defuse(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

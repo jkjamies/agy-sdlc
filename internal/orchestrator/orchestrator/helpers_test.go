@@ -29,6 +29,7 @@ type fakeSource struct {
 	getErr         error
 	comments       []string
 	links          []string
+	linkTitles     []string
 	unlabeled      []string
 	unlabelRepos   []string
 	linkErr        error
@@ -90,6 +91,7 @@ func (f *fakeSource) Link(_ context.Context, key, title, url string) error {
 		return f.linkErr
 	}
 	f.links = append(f.links, key+" "+url)
+	f.linkTitles = append(f.linkTitles, title)
 	return nil
 }
 
