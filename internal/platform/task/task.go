@@ -352,7 +352,6 @@ func hasControlRune(s string) bool {
 const (
 	DefaultCheckFixes         = repoconfig.DefaultCheckFixes
 	DefaultMinorThreshold     = repoconfig.DefaultMinorThreshold
-	DefaultFixRounds          = repoconfig.DefaultFixRounds
 	DefaultMaxTokens          = repoconfig.DefaultMaxTokens
 	DefaultResetContextTokens = repoconfig.DefaultResetContextTokens
 	DefaultMaxReviews         = repoconfig.DefaultMaxReviews

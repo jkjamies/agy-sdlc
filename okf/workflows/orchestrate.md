@@ -255,7 +255,7 @@ orchestrator keeps its own records apart from the worker's outputs.
   never drops the closing comment, and moves directly to `merged` or `closed`.
   If the ticket source fails transiently on that pass, `!idle(rec)` keeps
   retrying `Notes` across later passes after `State` is `merged` or `closed`,
-  up to the 5-try limit. Intermediate draft review asks, branch updates and clean fix rounds stay off the ticket, and `dropped` records, scheduled prompts and standalone adopted `github-pr` records post no ticket notes. Every agent comment uses a fixed `"The agent ..."` or `"The agent's pull request ..."` lead (or the unrouted repo guide suffix) so approval and open-question polling ignores it—including zero-width-space defused closing words—while keeping owner replies that mention `"The agent ..."`.
+  up to the 5-try limit. Intermediate draft review asks, branch updates and clean fix rounds stay off the ticket, and `dropped` records, scheduled prompts and standalone adopted `github-pr` records post no ticket notes. Every agent comment uses a fixed `"The agent ..."` or `"The agent's pull request ..."` lead (or the unrouted repo guide suffix) so approval and open-question polling ignores it while keeping owner replies that mention `"The agent ..."`.
 
 **Messages never hold the work back.** Comments for the ticket (`Notes`, up to
 8 pending non-terminal comments in FIFO order with `NoteAttempts` on `Notes[0]`,
@@ -271,8 +271,7 @@ follow-up queued notes cleanly when the local per-pass drain deadline elapses
 itself matches `context.DeadlineExceeded` or `context.Canceled` under a live
 parent context, never swallowing unrelated HTTP or delivery errors). Teams
 updates track root thread creation explicitly (`TeamsThreadPosted` and
-`TeamsThreadFailed`, preserving legacy `TeamsSent > 0` records via
-`HasTeamsThread()`), so if the initial `PostThread` gives up after 5 tries,
+`TeamsThreadFailed`, checked strictly via `HasTeamsThread()`), so if the initial `PostThread` gives up after 5 tries,
 subsequent events still call `PostThread` first after Teams recovers and never
 send `PostReply` against a non-existent thread. After 5 failed
 tries on a message, it is dropped with a `Remark` in the record's history

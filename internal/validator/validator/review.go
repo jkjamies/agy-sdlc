@@ -344,6 +344,10 @@ func (v *Validator) RestoreCheckpoint(reviewed map[string]string, open []string,
 			v.seenFindings = make(map[string]int, len(bypassed))
 		}
 		for _, bf := range bypassed {
+			fpID := bf.FingerprintID
+			if !isValidFingerprintID(fpID) {
+				continue
+			}
 			bf.Severity = ScrubFindingText(bf.Severity)
 			bf.File = ScrubFindingText(bf.File)
 			bf.Title = Clip(ScrubFindingText(bf.Title), 240)
@@ -351,17 +355,6 @@ func (v *Validator) RestoreCheckpoint(reviewed map[string]string, open []string,
 			bf.Note = Clip(ScrubFindingText(bf.Note), 400)
 			if bf.Occurrences < 1 {
 				bf.Occurrences = 1
-			}
-			fpID := bf.FingerprintID
-			if !isValidFingerprintID(fpID) {
-				legacyFP := coderabbit.Finding{
-					Severity:  bf.Severity,
-					FileName:  bf.File,
-					StartLine: bf.StartLine,
-					EndLine:   bf.EndLine,
-					Title:     bf.Title,
-				}.Fingerprint()
-				fpID = bypassFingerprintID(legacyFP)
 			}
 			bf.FingerprintID = fpID
 			prev, exists := v.bypassedFindings[fpID]

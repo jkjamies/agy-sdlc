@@ -319,7 +319,6 @@ var agentTicketLeads = []string{
 }
 
 func isAgentTicketLead(line string) bool {
-	line = strings.ReplaceAll(line, "\u200b", "")
 	if slices.Contains(agentTicketLeads, line) {
 		return true
 	}

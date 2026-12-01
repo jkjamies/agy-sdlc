@@ -425,9 +425,13 @@ func TestApprovalAndTeamsThreadHelpersRoundTrip(t *testing.T) {
 	if !withRemote.HasAsked() || withRemote.ApprovalStamp() != at(12).UTC().Format(time.RFC3339Nano) || !withRemote.HasTeamsThread() {
 		t.Fatalf("withRemote helpers = HasAsked:%v Stamp:%q HasTeamsThread:%v", withRemote.HasAsked(), withRemote.ApprovalStamp(), withRemote.HasTeamsThread())
 	}
-	legacy := Record{ID: "KW-59", TeamsSent: 2}
-	if !legacy.HasTeamsThread() {
-		t.Fatal("legacy record with TeamsSent > 0 and TeamsThreadFailed == false must report HasTeamsThread == true")
+	unposted := Record{ID: "KW-59", TeamsSent: 2}
+	if unposted.HasTeamsThread() {
+		t.Fatal("record with TeamsSent > 0 without TeamsThreadPosted must report HasTeamsThread == false")
+	}
+	postedAndFailed := Record{ID: "KW-59b", TeamsSent: 2, TeamsThreadPosted: true, TeamsThreadFailed: true}
+	if postedAndFailed.HasTeamsThread() {
+		t.Fatal("record with TeamsThreadFailed == true must report HasTeamsThread == false")
 	}
 
 	minimal := Record{ID: "KW-60", Created: at(0)}

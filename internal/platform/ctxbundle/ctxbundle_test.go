@@ -30,24 +30,31 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("custom EffectiveLimits() = %+v", customLim)
 	}
 
-	var legacy Config
-	if err := json.Unmarshal([]byte(`{"native":{"off":true},"limits":{"max_files":8}}`), &legacy); err != nil {
-		t.Fatalf("unmarshal legacy config with removed native field: %v", err)
+	decodeStrict := func(raw string) (Config, error) {
+		var out Config
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.DisallowUnknownFields()
+		err := dec.Decode(&out)
+		return out, err
 	}
-	if legacy.Limits.MaxFiles != 8 {
-		t.Fatalf("legacy Limits.MaxFiles = %d, want 8", legacy.Limits.MaxFiles)
+	gotCfg, err := decodeStrict(`{"limits":{"max_files":8}}`)
+	if err != nil || gotCfg.Limits.MaxFiles != 8 {
+		t.Fatalf("strict decode limits = (%+v, %v), want MaxFiles=8", gotCfg, err)
 	}
-	if err := json.Unmarshal([]byte(`null`), &legacy); err != nil || !legacy.IsDefault() {
-		t.Fatalf("unmarshal null Config = (%+v, %v), want zero", legacy, err)
+	nullCfg, err := decodeStrict(`null`)
+	if err != nil || !nullCfg.IsDefault() {
+		t.Fatalf("strict decode null Config = (%+v, %v), want zero", nullCfg, err)
 	}
-	if err := json.Unmarshal([]byte(`{"bogus":1}`), &legacy); err == nil {
-		t.Fatal("unmarshal unknown hydrator key = nil, want error")
+	if _, err := decodeStrict(`{"bogus":1}`); err == nil {
+		t.Error(`strict decode({"bogus":1}) = nil, want error`)
 	}
 
 	bad := []Config{
 		{Limits: LimitsConfig{MaxFileMB: -1}},
 		{Limits: LimitsConfig{MaxFileMB: 501}},
+		{Limits: LimitsConfig{MaxTotalMB: -1}},
 		{Limits: LimitsConfig{MaxTotalMB: 2001}},
+		{Limits: LimitsConfig{MaxFiles: -1}},
 		{Limits: LimitsConfig{MaxFiles: 201}},
 		{Limits: LimitsConfig{MaxFileMB: 100, MaxTotalMB: 50}},
 	}
@@ -107,10 +114,26 @@ func TestSafeAttachmentNameAndValidation(t *testing.T) {
 	if err := b.Validate(); err != nil {
 		t.Fatalf("Validate valid bundle = %v", err)
 	}
+	if !b.HasStagedAttachments() {
+		t.Fatal("HasStagedAttachments() = false, want true")
+	}
+	if (Bundle{Version: 1, Attachments: []Attachment{{Name: got, Kind: "skipped"}}}).HasStagedAttachments() {
+		t.Fatal("HasStagedAttachments(skipped) = true, want false")
+	}
 
-	bad := Bundle{Version: 1, Attachments: []Attachment{{Name: got, Kind: "text", Size: 10, SHA256: sha}}}
-	if err := bad.Validate(); err == nil {
-		t.Fatal("Validate missing RecordID with attachments = nil, want error")
+	for _, bad := range []Bundle{
+		{Version: 2},
+		{Version: 1, RecordID: "../escape"},
+		{Version: 1, Attachments: []Attachment{{Name: got, Kind: "text", Size: 10, SHA256: sha}}},
+		{Version: 1, RecordID: "KW-12", Attachments: []Attachment{{Name: "../evil", Kind: "text", Size: 10, SHA256: sha}}},
+		{Version: 1, RecordID: "KW-12", Attachments: []Attachment{{Name: got, Kind: "text", Size: 10, SHA256: sha}, {Name: got, Kind: "text", Size: 10, SHA256: sha}}},
+		{Version: 1, RecordID: "KW-12", Attachments: []Attachment{{Name: got, Kind: "text", Size: -1, SHA256: sha}}},
+		{Version: 1, RecordID: "KW-12", Attachments: []Attachment{{Name: got, Kind: "text", Size: 10, SHA256: "not-hex"}}},
+		{Version: 1, RecordID: "KW-12", Items: []Item{{ID: "c1", Kind: "comment", StagedFile: "../escape"}}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("Validate(%+v) = nil, want error", bad)
+		}
 	}
 }
 

@@ -1211,36 +1211,6 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 		t.Fatalf("after s.Repo(clear): %+v, %v", cfg, err)
 	}
 
-	// Migrating a legacy max_fix_rounds: 0 override through Setup preserves its
-	// effective 1-review cap rather than silently raising it to 10.
-	rawCfg := readConfig(t, e)
-	ghList := rawCfg["github"].([]any)
-	ghList[1].(map[string]any)["budget"] = map[string]any{"max_fix_rounds": 0}
-	rawBytes, err := json.Marshal(rawCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(e.orchPath, rawBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st = s.State()
-	if st.Repos[1].MaxCheckFixes != "0" || st.Repos[1].MaxReviews != "1" {
-		t.Fatalf("legacy max_fix_rounds=0 state = %+v; want MaxCheckFixes=0, MaxReviews=1", st.Repos[1])
-	}
-	if _, err := s.Repo(page.RepoForm{Repo: "other", Base: "main", MaxCheckFixes: "0"}); err != nil {
-		t.Fatalf("s.Repo(migrate legacy zero) = %v", err)
-	}
-	cfg, err = e.loadRepo("other")
-	if err != nil || cfg.Budget.CheckFixes() != 0 || cfg.Budget.Reviews() != 1 || cfg.Budget.MaxFixRounds != nil {
-		t.Fatalf("after migrating legacy max_fix_rounds=0: %+v, %v", cfg.Budget, err)
-	}
-	if _, err := s.Repo(page.RepoForm{Repo: "other", Base: "main"}); err != nil {
-		t.Fatalf("s.Repo(clear migrated legacy zero) = %v", err)
-	}
-	cfg, err = e.loadRepo("other")
-	if err != nil || cfg.Budget.CheckFixes() != repoconfig.DefaultCheckFixes || cfg.Budget.Reviews() != repoconfig.DefaultMaxReviews {
-		t.Fatalf("after clearing migrated legacy zero: %+v, %v", cfg.Budget, err)
-	}
 	for _, badForm := range []page.RepoForm{
 		{Repo: "other", Base: "main", MaxCheckFixes: "11"},
 		{Repo: "other", Base: "main", MaxReviews: "16"},

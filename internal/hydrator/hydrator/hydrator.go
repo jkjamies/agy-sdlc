@@ -684,7 +684,7 @@ func isAgentTicketComment(body, agentMarker string) bool {
 		return true
 	}
 	firstLine, _, _ := strings.Cut(trimmed, "\n")
-	line := strings.ReplaceAll(strings.TrimSpace(firstLine), "\u200b", "")
+	line := strings.TrimSpace(firstLine)
 	return strings.HasPrefix(line, "The agent ") || strings.HasPrefix(line, "The agent's ")
 }
 

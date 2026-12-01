@@ -146,19 +146,7 @@ func TestHydratorCommandStatusSetAndReset(t *testing.T) {
 		t.Fatalf("unexpected limits: %+v", hc.Limits)
 	}
 
-	// Production loadConfig accepts a full previous-CLI JSON with native toggles while rejecting unknown hydrator keys.
-	legacyFile := filepath.Join(t.TempDir(), "legacy-orchestrator.json")
-	legacyJSON := `{"hydrator":{"native":{"off":false,"jira_comments":true,"jira_links":true,"jira_attachments":false,"github_comments":true,"github_links":true,"github_images":false},"limits":{"max_file_mb":25,"max_files":8}}}`
-	if err := os.WriteFile(legacyFile, []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyLoaded, err := loadConfig(legacyFile)
-	if err != nil {
-		t.Fatalf("loadConfig(legacy native): %v", err)
-	}
-	if got := legacyLoaded.hydratorConfig().Limits; got.MaxFileMB != 25 || got.MaxFiles != 8 {
-		t.Fatalf("loadConfig(legacy native) Limits = %+v, want MaxFileMB=25 MaxFiles=8", got)
-	}
+	// Strict schema validation rejects unknown hydrator keys.
 	if _, err := parseConfig([]byte(`{"hydrator":{"bogus":true}}`), orchPath); err == nil {
 		t.Fatal("parseConfig(unknown hydrator key) = nil, want error")
 	}

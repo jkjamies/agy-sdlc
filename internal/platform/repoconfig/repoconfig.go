@@ -133,9 +133,8 @@ func (c Config) WithDefaults() Config {
 // Budget bounds one run, or sets the repo's defaults for the tasks the
 // orchestrator makes.
 type Budget struct {
-	MaxCheckFixes      *int     `json:"max_check_fixes,omitempty"`      // nil falls back to MaxFixRounds when set, else DefaultCheckFixes; 0 disables check fixes
+	MaxCheckFixes      *int     `json:"max_check_fixes,omitempty"`      // nil means DefaultCheckFixes; 0 disables check fixes
 	MinorThreshold     *int     `json:"minor_threshold,omitempty"`      // nil means DefaultMinorThreshold; 0 disables minor-only rounds
-	MaxFixRounds       *int     `json:"max_fix_rounds,omitempty"`       // legacy alias for max_check_fixes; nil means DefaultFixRounds
 	MaxTokens          int64    `json:"max_tokens,omitempty"`           // DefaultMaxTokens when 0
 	ResetContextTokens *int64   `json:"reset_context_tokens,omitempty"` // nil means DefaultResetContextTokens; 0 disables automatic between-round resets
 	MaxReviews         int      `json:"max_reviews,omitempty"`          // DefaultMaxReviews when 0
@@ -154,7 +153,6 @@ const (
 	DefaultMaxReviews         = 5
 	DefaultCheckFixes         = 5
 	DefaultMinorThreshold     = 3
-	DefaultFixRounds          = 2
 	DefaultMaxDuration        = 3 * time.Hour
 )
 
@@ -165,14 +163,10 @@ var modelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 // ValidModel reports whether s can name an agy model.
 func ValidModel(s string) bool { return modelPattern.MatchString(s) }
 
-// CheckFixes returns MaxCheckFixes, falling back to MaxFixRounds for legacy
-// configs that set only max_fix_rounds, or DefaultCheckFixes when neither is set.
+// CheckFixes returns MaxCheckFixes, or DefaultCheckFixes when it was not set.
 func (b Budget) CheckFixes() int {
 	if b.MaxCheckFixes != nil {
 		return *b.MaxCheckFixes
-	}
-	if b.MaxFixRounds != nil {
-		return *b.MaxFixRounds
 	}
 	return DefaultCheckFixes
 }
@@ -189,14 +183,6 @@ func (b Budget) Minors() int {
 // across its check-fix and CodeRabbit review cycles.
 func (b Budget) MaxRounds() int {
 	return (b.CheckFixes() + 1) * b.Reviews()
-}
-
-// FixRounds returns MaxFixRounds, or DefaultFixRounds when it was not set.
-func (b Budget) FixRounds() int {
-	if b.MaxFixRounds == nil {
-		return DefaultFixRounds
-	}
-	return *b.MaxFixRounds
 }
 
 // Tokens returns MaxTokens, or DefaultMaxTokens when it is not set.
@@ -216,13 +202,9 @@ func (b Budget) ResetContext() int64 {
 	return *b.ResetContextTokens
 }
 
-// Reviews returns MaxReviews, or 1 when a legacy config sets max_fix_rounds to
-// 0 without setting max_reviews or max_check_fixes, or DefaultMaxReviews otherwise.
+// Reviews returns MaxReviews, or DefaultMaxReviews when it is not set.
 func (b Budget) Reviews() int {
 	if b.MaxReviews == 0 {
-		if b.MaxCheckFixes == nil && b.MaxFixRounds != nil && *b.MaxFixRounds == 0 {
-			return 1
-		}
 		return DefaultMaxReviews
 	}
 	return b.MaxReviews
@@ -247,11 +229,6 @@ func (b Budget) Validate() error {
 	if b.MinorThreshold != nil {
 		if n := *b.MinorThreshold; n < 0 || n > 10 {
 			errs = append(errs, fmt.Errorf("minor_threshold %d must be between 0 and 10", n))
-		}
-	}
-	if b.MaxFixRounds != nil {
-		if n := *b.MaxFixRounds; n < 0 || n > 10 {
-			errs = append(errs, fmt.Errorf("max_fix_rounds %d must be between 0 and 10", n))
 		}
 	}
 	if n := b.Tokens(); n < 10_000 || n > 75_000_000 {

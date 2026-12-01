@@ -28,7 +28,7 @@
     "body": "At the very end of README.md, add a `## License` heading followed by `Private.` on the next line. Touch only README.md."
   },
   "budget": {
-    "max_fix_rounds": 1,
+    "max_check_fixes": 1,
     "agent_timeout": "10m"
   }
 }

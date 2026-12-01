@@ -444,9 +444,7 @@ verdict.
 - `max_check_fixes`: 5 by default, 0 to 10 (`nil` uses 5; an explicit 0 means no
   check-fix turns). Bounds consecutive agent repair turns across repository
   checks, symlinks and added-credential findings before review, and resets to `0`
-  whenever a CodeRabbit CLI review starts a new review-fix cycle. Legacy
-  `max_fix_rounds` (`0..10`) is accepted as a fallback when `max_check_fixes` is
-  unset.
+  whenever a CodeRabbit CLI review starts a new review-fix cycle.
 - `max_tokens`: 7,500,000 by default, 10,000 to 75,000,000, over the whole
   run, from agy's usage block: input plus output, not cache reads, charged as
   non-negative per-turn deltas (`max(cur - prev, 0)`) on resumed `--conversation`

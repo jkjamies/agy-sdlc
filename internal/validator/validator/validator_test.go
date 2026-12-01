@@ -447,10 +447,11 @@ func TestReviewedFilesCapBypassSeverityAndSeedMergeReviewedFiles(t *testing.T) {
 	// 4. RestoreCheckpoint and ScrubFindingText.
 	vr := &Validator{Config: repoconfig.Config{Name: "demo"}}
 	tok := "ghp_" + strings.Repeat("b", 36)
+	fpID := bypassFingerprintID(coderabbit.Finding{Severity: "major", FileName: "a.txt", StartLine: 1, Title: "Has " + tok}.Fingerprint())
 	vr.RestoreCheckpoint(
 		map[string]string{"a.txt": encodePathDigest("a.txt", "sha256:1")},
 		[]string{"fp-open"},
-		[]task.BypassedFinding{{Severity: "major", File: "a.txt", StartLine: 1, Title: "Has " + tok, Reason: task.BypassRepeated, Blocking: true}},
+		[]task.BypassedFinding{{FingerprintID: fpID, Severity: "major", File: "a.txt", StartLine: 1, Title: "Has " + tok, Reason: task.BypassRepeated, Blocking: true}},
 	)
 	if len(vr.ReviewedFiles()) != 1 || len(vr.OpenFindings()) != 1 || len(vr.BypassedFindings()) != 1 || strings.Contains(vr.BypassedFindings()[0].Title, tok) {
 		t.Fatalf("RestoreCheckpoint = reviewed:%v open:%v bypassed:%+v", vr.ReviewedFiles(), vr.OpenFindings(), vr.BypassedFindings())
@@ -655,15 +656,19 @@ func TestRestoreCheckpointPreservesBypassIdentityAndScrubsReviewLog(t *testing.T
 		t.Fatalf("restored occurrences = %+v; want 2 and 5", got)
 	}
 
-	// Legacy checkpoint without FingerprintID still matches via fallback reconstruction.
-	vLegacy := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
-	fLegacy := coderabbit.Finding{Severity: "major", FileName: "legacy.go", StartLine: 5, Title: "Legacy finding"}
-	vLegacy.RestoreCheckpoint(nil, nil, []task.BypassedFinding{{
-		Severity: "major", File: "legacy.go", StartLine: 5, Title: "Legacy finding", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true,
-	}})
-	blocking, _, _ = vLegacy.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fLegacy}}, nil)
-	if len(blocking) != 0 || len(vLegacy.BypassedFindings()) != 1 || vLegacy.BypassedFindings()[0].Occurrences != 5 {
-		t.Fatalf("legacy fallback = blocking:%d bypassed:%+v", len(blocking), vLegacy.BypassedFindings())
+	// Seeded bypassed entries missing or holding an invalid FingerprintID are skipped cleanly.
+	vInvalid := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
+	fInvalid := coderabbit.Finding{Severity: "major", FileName: "invalid.go", StartLine: 5, Title: "Missing fingerprint"}
+	vInvalid.RestoreCheckpoint(nil, nil, []task.BypassedFinding{
+		{Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
+		{FingerprintID: "sha256:" + strings.Repeat("z", 64), Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
+	})
+	if len(vInvalid.BypassedFindings()) != 0 {
+		t.Fatalf("invalid FingerprintID entries should be skipped: %+v", vInvalid.BypassedFindings())
+	}
+	blocking, _, _ = vInvalid.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fInvalid}}, nil)
+	if len(blocking) != 1 || len(vInvalid.BypassedFindings()) != 0 {
+		t.Fatalf("finding after skipping invalid bypasses = blocking:%d bypassed:%+v", len(blocking), vInvalid.BypassedFindings())
 	}
 
 	// 2. Retained review log scrubs credentials in both live Stream and res.Raw fallback without mutating res.

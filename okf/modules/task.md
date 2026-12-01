@@ -57,8 +57,7 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`budget.max_check_fixes`:** consecutive check-repair turns allowed before
   each CodeRabbit CLI review, 0 to 10, and 5 when unset (`CheckFixes()`). It is
   a pointer so an explicit 0 disables check-fix turns rather than reading as
-  "unset"; legacy `budget.max_fix_rounds` (0 to 10) is still accepted as a
-  fallback when `max_check_fixes` is nil.
+  "unset".
 - **`budget.max_tokens`:** the tokens the agent may use in one run of the
   task, charged as per-turn deltas across resumed `--conversation` turns:
   input plus output, not cache reads ([run package](/modules/run.md)). 10,000 to

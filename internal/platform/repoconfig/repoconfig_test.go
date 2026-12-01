@@ -21,7 +21,7 @@ const sampleConfig = `{
   "protected_paths": [".github/", ".agents/", ".coderabbit.yaml", "**/CODEOWNERS", ".claude/settings.json", ".claude/hooks/"],
   "blocking_severities": ["critical", "major"],
   "model": "gemini-3.8-flash-high",
-  "budget": { "max_fix_rounds": 2, "max_tokens": 2000000, "max_reviews": 3, "agent_timeout": "20m", "max_duration": "2h" }
+  "budget": { "max_check_fixes": 2, "max_tokens": 2000000, "max_reviews": 3, "agent_timeout": "20m", "max_duration": "2h" }
 }`
 
 func TestParseAndMethods(t *testing.T) {
@@ -42,7 +42,7 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Budget.Tokens() != 2_000_000 || c.Budget.Reviews() != 3 || c.Budget.FixRounds() != 2 || c.Budget.CheckFixes() != 2 || c.Budget.Duration() != 2*time.Hour {
+	if c.Budget.Tokens() != 2_000_000 || c.Budget.Reviews() != 3 || c.Budget.CheckFixes() != 2 || c.Budget.Duration() != 2*time.Hour {
 		t.Fatalf("budget = %+v", c.Budget)
 	}
 	var def Budget
@@ -52,8 +52,7 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 	}
 	zero := 0
 	zero64 := int64(0)
-	three := 3
-	explicit := Budget{MaxCheckFixes: &zero, MinorThreshold: &zero, MaxFixRounds: &three, ResetContextTokens: &zero64}
+	explicit := Budget{MaxCheckFixes: &zero, MinorThreshold: &zero, ResetContextTokens: &zero64}
 	if explicit.CheckFixes() != 0 || explicit.Minors() != 0 || explicit.ResetContext() != 0 {
 		t.Fatalf("explicit zero overrides = checkFixes %d, minors %d, resetContext %d", explicit.CheckFixes(), explicit.Minors(), explicit.ResetContext())
 	}
@@ -73,7 +72,8 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 		"check fixes too high":  `{"max_check_fixes": 11}`,
 		"minors negative":       `{"minor_threshold": -1}`,
 		"minors too high":       `{"minor_threshold": 11}`,
-		"fix rounds too high":   `{"max_fix_rounds": 11}`,
+		"agent timeout high":    `{"agent_timeout": "3h"}`,
+		"duration too short":    `{"max_duration": "5m"}`,
 		"a model in it":         `{"model": "x"}`,
 	} {
 		c := base

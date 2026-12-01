@@ -182,7 +182,7 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 
 	// 1. One or two minors below minor_threshold (default 3) ship on Round 1 without extra turn.
 	tkDefault := newTask()
-	tkDefault.Budget.MaxFixRounds = nil
+	tkDefault.Budget.MaxCheckFixes = nil
 	a1 := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
 	res1, _ := executeTask(context.Background(), t, tkDefault, a1, &fakeReviewer{results: []string{oneMinor}}, checkScript{})
 	if res1.Outcome != task.ReadyForPR || len(res1.Rounds) != 1 || res1.ReviewsUsed != 1 {
@@ -214,7 +214,7 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 	// 3. Explicit minor_threshold=0 skips minor-only clusters, explicit minor_threshold=2 still triggers on 2,
 	//    and blocking rounds still piggyback active minors even with minor_threshold=0.
 	tkZero := newTask()
-	tkZero.Budget.MaxFixRounds = nil
+	tkZero.Budget.MaxCheckFixes = nil
 	tkZero.Budget.MinorThreshold = ptr(0)
 	a3 := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "v1\n"), outcome: "done"}}}
 	res3, _ := executeTask(context.Background(), t, tkZero, a3, &fakeReviewer{results: []string{threeMinors}}, checkScript{})
@@ -222,7 +222,7 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 		t.Fatalf("minor_threshold=0 on minor cluster = %+v", res3)
 	}
 	tkTwo := newTask()
-	tkTwo.Budget.MaxFixRounds = nil
+	tkTwo.Budget.MaxCheckFixes = nil
 	tkTwo.Budget.MinorThreshold = ptr(2)
 	aTwo := &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "v1\n"), outcome: "done"},
@@ -248,7 +248,7 @@ func TestAdversarialInvalidVerdictSettlesUnchangedTreeWithoutExtraReview(t *test
 		`{"type":"finding","severity":"minor","fileName":"site.txt","startLine":40,"title":"Small nit","comment":"Optional."}` + "\n" +
 		`{"type":"complete","status":"review_completed","findings":2}`
 	tk := newTask()
-	tk.Budget.MaxFixRounds = nil
+	tk.Budget.MaxCheckFixes = nil
 
 	// Unchanged tree + cited invalid verdict settles immediately with 1 review and no extra check run.
 	agent := &fakeAgent{t: t, steps: []step{
@@ -295,7 +295,7 @@ func TestAdversarialInvalidVerdictSettlesUnchangedTreeWithoutExtraReview(t *test
 func TestCircuitBreakerAndNeedsPersonBypassFindingsSafely(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
-	tk.Budget.MaxFixRounds = nil
+	tk.Budget.MaxCheckFixes = nil
 	// Same finding in 4 consecutive review iterations (>3) trips the circuit breaker on pass 4.
 	var steps []step
 	for i := range 4 {
@@ -344,7 +344,7 @@ func TestCircuitBreakerAndNeedsPersonBypassFindingsSafely(t *testing.T) {
 func TestBypassedFindingRefreshesSeverityAndPreservesBlockingStatus(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
-	tk.Budget.MaxFixRounds = nil
+	tk.Budget.MaxCheckFixes = nil
 
 	// 1. A bypassed minor finding whose severity rises to major on a later review pass
 	//    updates its stored severity and becomes blocking.
@@ -416,7 +416,7 @@ func TestContinueRestoresBypassedFindings(t *testing.T) {
 			ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 			tk1 := newTask()
 			tk1.Budget.MaxReviews = 2
-			tk1.Budget.MaxFixRounds = ptr(5)
+			tk1.Budget.MaxCheckFixes = ptr(5)
 			agent1 := &fakeAgent{t: t, steps: []step{
 				{edit: both(write("a.txt", "v1\n"), write("b.txt", "v1\n")), outcome: "done"},
 				{edit: write("b.txt", "v2\n"), outcome: "done", findings: `[{"id":"F1","verdict":"needs_person","note":"owner decision"},{"id":"F2","verdict":"fixed","note":"fixed b"}]`},
@@ -432,7 +432,7 @@ func TestContinueRestoresBypassedFindings(t *testing.T) {
 
 			tk2 := newTask()
 			tk2.Resume = true
-			tk2.Budget.MaxFixRounds = ptr(5)
+			tk2.Budget.MaxCheckFixes = ptr(5)
 			agent2 := &fakeAgent{t: t, steps: []step{
 				{edit: write("b.txt", "v3\n"), outcome: "done"},
 			}}

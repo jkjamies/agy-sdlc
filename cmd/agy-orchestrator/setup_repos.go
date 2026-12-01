@@ -136,14 +136,9 @@ func (s *setup) Infer(ctx context.Context, repo string) (string, error) {
 func fillRepoOverrideState(r *page.RepoState, g githubRepo) {
 	if g.Budget.MaxCheckFixes != nil {
 		r.MaxCheckFixes = strconv.Itoa(*g.Budget.MaxCheckFixes)
-	} else if g.Budget.MaxFixRounds != nil {
-		r.MaxCheckFixes = strconv.Itoa(*g.Budget.MaxFixRounds)
 	}
-	legacyZero := g.Budget.MaxCheckFixes == nil && g.Budget.MaxFixRounds != nil && *g.Budget.MaxFixRounds == 0
 	if g.Budget.MaxReviews != 0 {
 		r.MaxReviews = strconv.Itoa(g.Budget.MaxReviews)
-	} else if legacyZero {
-		r.MaxReviews = "1"
 	}
 	if g.Budget.MinorThreshold != nil {
 		r.MinorThreshold = strconv.Itoa(*g.Budget.MinorThreshold)
@@ -165,23 +160,17 @@ func fillRepoOverrideState(r *page.RepoState, g githubRepo) {
 // applyRepoLimits parses optional iteration and spend overrides from f onto b
 // and sp, clearing fields left blank so defaults apply.
 func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend) error {
-	legacyZero := b.MaxReviews == 0 && b.MaxCheckFixes == nil && b.MaxFixRounds != nil && *b.MaxFixRounds == 0
 	if v := strings.TrimSpace(f.MaxCheckFixes); v == "" {
 		b.MaxCheckFixes = nil
-		b.MaxFixRounds = nil
 	} else {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 || n > 10 {
 			return errors.New("check-fix turns must be between 0 and 10")
 		}
 		b.MaxCheckFixes = &n
-		b.MaxFixRounds = nil
 	}
 	if v := strings.TrimSpace(f.MaxReviews); v == "" {
 		b.MaxReviews = 0
-		if legacyZero && b.MaxCheckFixes != nil {
-			b.MaxReviews = 1
-		}
 	} else {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 15 {

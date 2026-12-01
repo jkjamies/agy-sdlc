@@ -2,7 +2,6 @@
 package ctxbundle
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -149,29 +148,6 @@ func DefaultLimits() Limits {
 type Config struct {
 	Limits LimitsConfig `json:"limits,omitzero"`
 	MCP    MCPConfig    `json:"mcp,omitzero"`
-}
-
-// UnmarshalJSON decodes Config strictly while tolerating legacy "native" keys
-// so existing orchestrator.json files keep loading under DisallowUnknownFields.
-func (c *Config) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		*c = Config{}
-		return nil
-	}
-	type rawConfig struct {
-		Limits LimitsConfig    `json:"limits"`
-		MCP    MCPConfig       `json:"mcp"`
-		Native json.RawMessage `json:"native"`
-	}
-	var raw rawConfig
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&raw); err != nil {
-		return err
-	}
-	c.Limits = raw.Limits
-	c.MCP = raw.MCP
-	return nil
 }
 
 // LimitsConfig overrides default per-file and per-record attachment limits.

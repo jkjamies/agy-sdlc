@@ -350,14 +350,12 @@ func TestPullRequestMergedAndClosedMilestones(t *testing.T) {
 	}
 
 	// 6. isAgentTicketLead, isIgnoredComment, and ticketResponse recognize both new leads
-	//    (raw and zero-width-space defused) without matching owner replies.
+	//    without matching owner replies.
 	for _, lead := range []string{
 		"The agent's pull request merged.",
 		"The agent's pull request https://github.com/o/r/pull/7 merged.",
 		"The agent's pull request closed without merging.",
-		"The agent's pull request c\u200blosed without merging.",
 		"The agent's pull request https://github.com/o/r/pull/7 closed without merging.",
-		"The agent's pull request https://github.com/o/r/pull/7 c\u200blosed without merging.",
 	} {
 		if !isAgentTicketLead(lead) || !isIgnoredComment(lead) {
 			t.Fatalf("lead %q not recognized as agent ticket note", lead)

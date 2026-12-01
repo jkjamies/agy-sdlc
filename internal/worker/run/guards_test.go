@@ -397,7 +397,8 @@ func TestContinueKeepsBinaryCheckpointWhenBaseSHAIsUnknown(t *testing.T) {
 	t.Parallel()
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	first := newTask()
-	first.Budget.MaxFixRounds = ptr(0)
+	first.Budget.MaxCheckFixes = ptr(0)
+	first.Budget.MaxReviews = 1
 	const pngBytes = "\x89PNG\r\n\x1a\n\x00\x01\x02\x03"
 	res1, err := Execute(context.Background(), first, config(), ly,
 		newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("icon.png", pngBytes), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}))
