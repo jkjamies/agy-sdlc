@@ -24,6 +24,21 @@ keeps no state of its own: it reads the [task table](/modules/store.md), the
 [queue](/modules/queue.md) and, for what a run left, the worker's outputs,
 and hands each action to `serve`.
 
+Its files are organized by view and concern without changing package boundaries
+or HTTP output: `page.go` handles routing, security guards, and core views,
+`row.go` builds `Row` view models and live progress overlays, `format.go` holds
+template and formatting helpers, `setup.go` and `setup_state.go` separate setup
+HTTP handlers from state/form projections, `left.go`/`left_format.go` render
+run outputs, and `workflow.go`/`workflow_worker.go`/`workflow_cycles.go` build
+the workflow diagram. HTML templates live in `templates/*.html` (`layout.html`,
+`board.html`, `record.html`, `left.html`, `workflow.html`, `usage.html`,
+`setup.html`, `hydrator_mcp.html`, `setup_subpages.html`) and are parsed from
+`//go:embed templates/*.html` via `template.ParseFS`; stylesheets live in
+`styles/*.css` (`base.css`, `board.css`, `record.css`, `left.css`,
+`workflow.css`, `setup.css`, `hydrator_mcp.css`) and are concatenated in that
+fixed order at startup via `loadPageCSS` into a single inlined `pageCSS` string
+alongside `page.ts`/`page.js`.
+
 ## What it shows
 
 - **Needs you:** records waiting for approval, records handed to a
@@ -412,7 +427,8 @@ the dark or light theme, and keeps the banner sticky under the top bar.
   sent. The page checks it again when it is.
 
 *Why only hashed style and script, and no inline attributes:* the policy lets
-in the page's own stylesheet and script (`page.js`, for scroll and disclosure
+in the page's own concatenated stylesheet (`styles/*.css`, inlined as one
+`<style>` block with zero extra HTTP requests) and script (`page.js`, for scroll and disclosure
 persistence, adaptive live/idle DOM refresh, live repository filtering and
 starring, Jira preview removal sync, and theme switching) by their SHA-256
 hashes, allows `connect-src 'self'` and

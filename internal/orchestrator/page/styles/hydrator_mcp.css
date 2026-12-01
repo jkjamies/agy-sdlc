@@ -1,0 +1,33 @@
+/* Hydrator MCP settings */
+.tag.warn{border-color:color-mix(in srgb,var(--need) 45%,var(--line));color:var(--need)}
+.btn .state{padding:.18rem .45rem;font-size:11px}
+.mcp-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.65rem 1rem;margin-bottom:1rem}
+.mcp-summary{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .65rem;font-size:13px}
+.mcp-form{display:flex;flex-direction:column;gap:.85rem}
+.mcp-servers{display:flex;flex-direction:column;gap:.65rem}
+details.mcp-server{border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);padding:.65rem .85rem}
+summary.mcp-server-head{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .6rem;cursor:pointer;list-style:none}
+summary.mcp-server-head::-webkit-details-marker{display:none}
+summary.mcp-server-head::before{content:"";width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s;flex:none}
+details.mcp-server[open]>summary.mcp-server-head{margin-bottom:.75rem;padding-bottom:.6rem;border-bottom:1px solid var(--line)}
+details.mcp-server[open]>summary.mcp-server-head::before{transform:rotate(45deg)}
+.mcp-server-title{font-weight:650;font-size:13.5px}
+.mcp-server-count{margin-left:auto}
+.mcp-server-body{display:flex;flex-direction:column;gap:.75rem}
+.mcp-tool-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:.6rem}
+.mcp-tool-card{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.65rem .75rem;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface)}
+.mcp-tool-meta{display:flex;flex-direction:column;gap:.18rem;min-width:0;flex:1}
+.mcp-tool-name{font-weight:600;font-size:13px;overflow-wrap:anywhere}
+.mcp-tool-desc{margin:0;color:var(--muted);font-size:12px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mcp-tool-side{display:flex;align-items:center;gap:.45rem;flex:none}
+details.mcp-write-group{border:1px dashed var(--line);border-radius:var(--r-sm);background:color-mix(in srgb,var(--raised) 30%,var(--bg));padding:.55rem .75rem}
+summary.mcp-write-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;cursor:pointer;list-style:none;color:var(--muted);font-size:12.5px;font-weight:600}
+summary.mcp-write-head::-webkit-details-marker{display:none}
+summary.mcp-write-head::before{content:"";width:6px;height:6px;margin-right:.35rem;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s;flex:none}
+details.mcp-write-group[open]>summary.mcp-write-head{margin-bottom:.65rem}
+details.mcp-write-group[open]>summary.mcp-write-head::before{transform:rotate(45deg)}
+summary.mcp-write-head .state{margin-left:auto}
+@media (max-width:640px){
+  .mcp-tool-card{flex-direction:column;align-items:flex-start}
+  .mcp-tool-side{width:100%;justify-content:space-between}
+}
