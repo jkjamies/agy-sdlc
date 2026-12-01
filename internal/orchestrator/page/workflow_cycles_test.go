@@ -244,7 +244,7 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	// 2. Review-fix cap exhausted -> Waiting with Continue.
 	waitReview := record("KW-31", store.Waiting, "Review stuck", "the change still had CodeRabbit findings after 3 reviews")
 	waitReview.Task = task.Task{ID: "KW-31", Budget: repoconfig.Budget{MaxReviews: 3}}
-	waitReview.Runs = []store.Run{{TaskID: "KW-31", Stage: "run", Outcome: string(task.NeedsHuman), Rounds: 3, Reviews: 3, FinishedAt: now}}
+	waitReview.Runs = []store.Run{{TaskID: "KW-31", Stage: "run", Outcome: string(task.NeedsHuman), Rounds: 3, ReviewStats: task.ReviewStats{CLIReviews: 3}, FinishedAt: now}}
 	waitReview.History = []store.Event{{To: store.Queued}, {From: store.Queued, To: store.Waiting}}
 	wfRevWarn := BuildWorkflow(Row{Record: waitReview, Continuable: true}, &RunLeft{
 		TaskID:  "KW-31",
@@ -264,7 +264,7 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 
 	// 3. Verified spinning vs idle.
 	verified := record("KW-32", store.Verified, "Verified", "all checks passed")
-	verified.Runs = []store.Run{{TaskID: "KW-32", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1, FinishedAt: now}}
+	verified.Runs = []store.Run{{TaskID: "KW-32", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}, FinishedAt: now}}
 	if got := stageByID(t, BuildWorkflow(Row{Record: verified, Spinning: true}, nil), "open_pr"); got.State != StageActive || got.Caption != "publishing" {
 		t.Errorf("verified spinning open_pr = %+v", got)
 	}
@@ -288,8 +288,8 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	fixing.PR, fixing.PRURL = 43, "https://github.com/o/r/pull/43"
 	fixing.Task = task.Task{ID: "kodalitywasm-pr43-r2", Budget: repoconfig.Budget{MaxReviews: 3}}
 	fixing.Runs = []store.Run{
-		{TaskID: "KW-34", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 2, Reviews: 2, FinishedAt: now.Add(-time.Hour)},
-		{TaskID: "kodalitywasm-pr43-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1, FinishedAt: now.Add(-30 * time.Minute)},
+		{TaskID: "KW-34", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 2}, FinishedAt: now.Add(-time.Hour)},
+		{TaskID: "kodalitywasm-pr43-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}, FinishedAt: now.Add(-30 * time.Minute)},
 	}
 	fixing.History = []store.Event{
 		{To: store.Published},
@@ -341,8 +341,8 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	merged.PR, merged.PRURL = 77, "https://github.com/o/r/pull/77"
 	merged.Task = task.Task{ID: "kodalitywasm-pr77-r1", Budget: repoconfig.Budget{MaxReviews: 3}}
 	merged.Runs = []store.Run{
-		{TaskID: "KW-35", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 4, Reviews: 2, FinishedAt: now.Add(-2 * time.Hour)},
-		{TaskID: "kodalitywasm-pr77-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 3, Reviews: 2, FinishedAt: now.Add(-time.Hour)},
+		{TaskID: "KW-35", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 4, ReviewStats: task.ReviewStats{CLIReviews: 2}, FinishedAt: now.Add(-2 * time.Hour)},
+		{TaskID: "kodalitywasm-pr77-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 3, ReviewStats: task.ReviewStats{CLIReviews: 2}, FinishedAt: now.Add(-time.Hour)},
 	}
 	merged.History = []store.Event{
 		{To: store.Approval},
@@ -408,7 +408,7 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	// worker review stop inferred from RunLeft.Rounds, PR=0 open_pr captions, and parser bounds.
 	revFromRounds := record("KW-36", store.Waiting, "Review findings in rounds", "fix halted")
 	revFromRounds.History = []store.Event{{To: store.Queued}, {From: store.Queued, To: store.Waiting}}
-	revFromRounds.Runs = []store.Run{{TaskID: "KW-36", Stage: "run", Rounds: 2, Reviews: 1, Outcome: string(task.NeedsHuman)}}
+	revFromRounds.Runs = []store.Run{{TaskID: "KW-36", Stage: "run", Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1}, Outcome: string(task.NeedsHuman)}}
 	wfRevRounds := BuildWorkflow(Row{Record: revFromRounds}, &RunLeft{
 		TaskID:  "KW-36",
 		Outcome: string(task.NeedsHuman),
@@ -442,7 +442,7 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	// waitReview with left == nil covers reviewCapExhausted + inferRunReviewFixes(warn=true).
 	waitRevNoLeft := record("KW-37", store.Waiting, "Review cap", "budget of coderabbit reviews reached")
 	waitRevNoLeft.Task = task.Task{ID: "KW-37", Budget: repoconfig.Budget{MaxReviews: 3}}
-	waitRevNoLeft.Runs = []store.Run{{TaskID: "KW-37", Stage: "run", Rounds: 1, Reviews: 2, Outcome: string(task.NeedsHuman)}}
+	waitRevNoLeft.Runs = []store.Run{{TaskID: "KW-37", Stage: "run", Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 2}, Outcome: string(task.NeedsHuman)}}
 	waitRevNoLeft.History = []store.Event{{To: store.Queued}, {From: store.Queued, To: store.Waiting}}
 	if c := cycleByID(t, BuildWorkflow(Row{Record: waitRevNoLeft}, nil), "review-fix"); c.State != CycleWarn || c.Count != 3 {
 		t.Errorf("waitReview without left = %+v", c)
@@ -479,7 +479,7 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	}
 
 	// Edge cases in parsing & infer helpers.
-	if n := inferRunCheckFixes(store.Run{Rounds: 2, Reviews: 5}); n != 0 {
+	if n := inferRunCheckFixes(store.Run{Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 5}}); n != 0 {
 		t.Errorf("inferRunCheckFixes diff<0 = %d", n)
 	}
 	if n := parseFixRoundFromID("no-round"); n != 0 || parseFixRoundFromID("pr-rabc") != 0 {
@@ -667,7 +667,7 @@ func TestWorkflowReviewRegressionsAndRetryCaption(t *testing.T) {
 	postReset.Replans = 0
 	postReset.Runs = []store.Run{
 		{Stage: "plan", Outcome: "planned", FinishedAt: now.Add(-2 * time.Hour)},
-		{TaskID: "KW-T1-old", Stage: "run", Outcome: string(task.Failed), Rounds: 2, Reviews: 1, FinishedAt: now.Add(-time.Hour)},
+		{TaskID: "KW-T1-old", Stage: "run", Outcome: string(task.Failed), Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1}, FinishedAt: now.Add(-time.Hour)},
 	}
 	postReset.History = []store.Event{
 		{At: now.Add(-3 * time.Hour), To: store.Found, Why: "found"},
@@ -764,7 +764,7 @@ func TestWorkflowReviewRegressionsAndRetryCaption(t *testing.T) {
 	zeroCheckFromRounds := record("KW-T3a", store.Waiting, "Stopped in agent on r2", "agent failed")
 	zeroCheckFromRounds.Task = task.Task{ID: "KW-T3a", Budget: repoconfig.Budget{MaxReviews: 3}}
 	zeroCheckFromRounds.Runs = []store.Run{{
-		TaskID: "KW-T3a", Stage: "run", Outcome: string(task.Failed), Rounds: 2, Reviews: 1, FinishedAt: now,
+		TaskID: "KW-T3a", Stage: "run", Outcome: string(task.Failed), Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1}, FinishedAt: now,
 	}}
 	zeroCheckFromRounds.History = []store.Event{{To: store.Queued}, {From: store.Queued, To: store.Waiting}}
 	wfZeroCheck := BuildWorkflow(Row{Record: zeroCheckFromRounds}, &RunLeft{
@@ -786,7 +786,7 @@ func TestWorkflowReviewRegressionsAndRetryCaption(t *testing.T) {
 	zeroRevFromRounds.PR = 103
 	zeroRevFromRounds.Task = task.Task{ID: "KW-T3b", Budget: repoconfig.Budget{MaxReviews: 3}}
 	zeroRevFromRounds.Runs = []store.Run{{
-		TaskID: "KW-T3b", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 2, Reviews: 2, FinishedAt: now,
+		TaskID: "KW-T3b", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 2}, FinishedAt: now,
 	}}
 	zeroRevFromRounds.History = []store.Event{{To: store.Queued}, {From: store.Queued, To: store.Merged}}
 	wfZeroRev := BuildWorkflow(Row{Record: zeroRevFromRounds}, &RunLeft{
@@ -1099,7 +1099,7 @@ func TestWorkflowDoneQueueHandoffTransitionsToPublisher(t *testing.T) {
 	fixing := record("KW-D3", store.Fixing, "Fix PR", "fix round 2: review")
 	fixing.PR = 42
 	fixing.Task = task.Task{ID: "KW-D3-r2", Kind: task.KindResolve, PR: &task.PullRequest{Number: 42, Round: 2}}
-	fixing.Runs = []store.Run{{TaskID: "KW-D3-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 3, Reviews: 2}}
+	fixing.Runs = []store.Run{{TaskID: "KW-D3-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 3, ReviewStats: task.ReviewStats{CLIReviews: 2}}}
 	fixing.History = []store.Event{
 		{From: store.Queued, To: store.Published},
 		{From: store.Published, To: store.Fixing, Why: "fix round 2: review"},
@@ -1198,7 +1198,7 @@ func TestWorkflowActiveRunAndCheckpointKeptCaption(t *testing.T) {
 	rec := record("KW-MP1", store.Queued, "Active continue pass", "running")
 	rec.Plan = "1. Fix bug"
 	rec.Task = task.Task{ID: "KW-MP1", Kind: task.KindNew, Resume: true}
-	rec.Runs = []store.Run{{TaskID: "KW-MP1", Stage: "run", Mode: "implementing", Outcome: string(task.Failed), Rounds: 4, Reviews: 2}}
+	rec.Runs = []store.Run{{TaskID: "KW-MP1", Stage: "run", Mode: "implementing", Outcome: string(task.Failed), Rounds: 4, ReviewStats: task.ReviewStats{CLIReviews: 2}}}
 	live := &RunProgress{
 		TaskID:        "KW-MP1",
 		Resume:        true,

@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,7 +157,6 @@ func TestPRReviewStatsAndDedupSync(t *testing.T) {
 		TaskID:      "KW-1-1",
 		Stage:       "fix",
 		FinishedAt:  at(1),
-		Reviews:     1,
 		ReviewStats: task.ReviewStats{CLIReviews: 1, Major: 1, Accepted: 1},
 	})
 	// Zero-activity delta is ignored.
@@ -216,11 +216,16 @@ func TestRetryAfterRoundTripsAndOmitsZero(t *testing.T) {
 
 func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 	var r Record
-	// Pre-worker stage run (empty TaskID) and legacy zero-Issued worker run delegate to AddRun.
+	// UpsertRun ignores runs missing TaskID or Issued (pre-worker stages use AddRun).
 	r.UpsertRun(Run{Stage: "plan", FinishedAt: at(1), Outcome: "planned", Rounds: 1, Usage: task.Usage{Input: 100, Output: 50}, AgentSeconds: 3})
-	r.UpsertRun(Run{TaskID: "KW-1", Stage: "run", FinishedAt: at(2), Outcome: "failed", Rounds: 1, Tokens: 300, Usage: task.Usage{Input: 200, Output: 100}})
+	r.UpsertRun(Run{TaskID: "KW-1", Stage: "run", FinishedAt: at(2), Outcome: "failed", Rounds: 1, Usage: task.Usage{Input: 200, Output: 100}})
+	if len(r.Runs) != 0 || r.Total.Runs != 0 {
+		t.Fatalf("missing TaskID/Issued upserts recorded: runs=%d total.Runs=%d; want 0, 0", len(r.Runs), r.Total.Runs)
+	}
+	r.AddRun(Run{Stage: "plan", FinishedAt: at(1), Outcome: "planned", Rounds: 1, Usage: task.Usage{Input: 100, Output: 50}, AgentSeconds: 3})
+	r.AddRun(Run{TaskID: "KW-1", Issued: at(2), Stage: "run", FinishedAt: at(2), Outcome: "failed", Rounds: 1, Usage: task.Usage{Input: 200, Output: 100}})
 	if len(r.Runs) != 2 || r.Total.Runs != 2 {
-		t.Fatalf("legacy upserts = %d runs, total.Runs=%d; want 2, 2", len(r.Runs), r.Total.Runs)
+		t.Fatalf("AddRun setup = %d runs, total.Runs=%d; want 2, 2", len(r.Runs), r.Total.Runs)
 	}
 
 	issued := at(5)
@@ -235,11 +240,10 @@ func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 		Mode:         "continue",
 		Model:        task.Model{ID: "gemini-3.8-pro", Label: "Pro", Effort: "high"},
 		Rounds:       1,
-		Tokens:       1200,
 		Usage:        task.Usage{Input: 1000, Output: 200, Thinking: 40, CacheRead: 5000},
 		AgentSeconds: 18,
 	})
-	if len(r.Runs) != 3 || r.Total.Runs != 3 || !r.Runs[2].InProgress {
+	if len(r.Runs) != 3 || r.Total.Runs != 3 || !r.Runs[2].InProgress || r.Runs[2].Tokens() != 1200 {
 		t.Fatalf("after round 1 checkpoint: runs=%+v total=%+v", r.Runs, r.Total)
 	}
 	// LastWorkerRun skips InProgress runs and returns the prior finished worker run.
@@ -258,9 +262,7 @@ func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 		Outcome:       "running (review)",
 		Model:         task.Model{ID: "gemini-3.8-pro"},
 		Rounds:        2,
-		Tokens:        2500,
 		Usage:         task.Usage{Input: 900, Output: 500, Thinking: -5, CacheRead: 9000},
-		Reviews:       1,
 		ReviewStats:   task.ReviewStats{CLIReviews: 1, Major: 2},
 		AgentSeconds:  30,
 		CheckSeconds:  12,
@@ -276,10 +278,10 @@ func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 	if got.Mode != "continue" || got.Model.Label != "Pro" || got.Model.Effort != "high" {
 		t.Fatalf("round 2 upsert lost Mode/Model metadata: %+v", got)
 	}
-	if got.Usage != (task.Usage{Input: 1000, Output: 500, Thinking: 40, CacheRead: 9000}) || got.Reviews != 1 || got.ReviewStats.Major != 2 {
+	if got.Usage != (task.Usage{Input: 1000, Output: 500, Thinking: 40, CacheRead: 9000}) || got.Tokens() != 1500 || got.ReviewStats.CLIReviews != 1 || got.ReviewStats.Major != 2 {
 		t.Fatalf("round 2 upsert usage/reviews = %+v", got)
 	}
-	if r.Total.Usage != (task.Usage{Input: 1300, Output: 650, Thinking: 40, CacheRead: 9000}) || r.Total.Reviews != 1 || r.Total.Rounds != 4 {
+	if r.Total.Usage != (task.Usage{Input: 1300, Output: 650, Thinking: 40, CacheRead: 9000}) || r.Total.ReviewStats.CLIReviews != 1 || r.Total.Rounds != 4 {
 		t.Fatalf("Total after round 2 upsert = %+v", r.Total)
 	}
 
@@ -291,9 +293,7 @@ func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 		InProgress:    false,
 		Outcome:       "ready_for_pr",
 		Rounds:        2,
-		Tokens:        2500,
 		Usage:         task.Usage{Input: 1000, Output: 500, Thinking: 40, CacheRead: 9000},
-		Reviews:       1,
 		ReviewStats:   task.ReviewStats{CLIReviews: 1, Major: 2, Accepted: 2},
 		AgentSeconds:  30,
 		CheckSeconds:  14,
@@ -313,6 +313,17 @@ func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 	r.UpsertRun(Run{TaskID: "KW-1", Issued: issued, FinishedAt: at(11), InProgress: true, Outcome: "running (checks)", Rounds: 3, Usage: task.Usage{Input: 9999}})
 	if r.Runs[2].InProgress || r.Runs[2].Outcome != "ready_for_pr" || r.Total.Usage.Input != 1300 {
 		t.Fatalf("stale InProgress regressed finalized run: run=%+v total=%+v", r.Runs[2], r.Total)
+	}
+
+	// Dir.Get stays tolerant of archived JSON carrying removed legacy Run/Total keys.
+	d := Dir{Root: t.TempDir()}
+	legacyJSON := `{"id":"KW-OLD","state":"merged","runs":[{"task_id":"KW-OLD","rounds":1,"tokens":500,"reviews":2,"usage":{"input_tokens":400,"output_tokens":100},"review_stats":{"cli_reviews":2}}],"total":{"runs":1,"rounds":1,"reviews":2,"usage":{"input_tokens":400,"output_tokens":100},"review_stats":{"cli_reviews":2}}}`
+	if err := os.WriteFile(filepath.Join(d.Root, "kw-old.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldRec, ok, err := d.Get("KW-OLD")
+	if err != nil || !ok || len(oldRec.Runs) != 1 || oldRec.Runs[0].Tokens() != 500 || oldRec.Total.ReviewStats.CLIReviews != 2 {
+		t.Fatalf("Get(legacy JSON) = %+v, %v, %v", oldRec, ok, err)
 	}
 }
 
@@ -446,5 +457,112 @@ func TestApprovalAndTeamsThreadHelpersRoundTrip(t *testing.T) {
 		if strings.Contains(string(raw), field) {
 			t.Errorf("zero field %q serialized in JSON:\n%s", field, raw)
 		}
+	}
+}
+
+func TestUpsertRunMetadataFillAndSecondsClamping(t *testing.T) {
+	var r Record
+	issued := at(1)
+	r.UpsertRun(Run{
+		TaskID:        "KW-70",
+		Issued:        issued,
+		FinishedAt:    at(2),
+		InProgress:    true,
+		Outcome:       "running",
+		AgentSeconds:  -5,
+		CheckSeconds:  math.NaN(),
+		ReviewSeconds: math.Inf(1),
+	})
+	if len(r.Runs) != 1 {
+		t.Fatalf("len(Runs) = %d, want 1", len(r.Runs))
+	}
+	if got := r.Runs[0]; got.AgentSeconds != 0 || got.CheckSeconds != 0 || got.ReviewSeconds != 0 {
+		t.Fatalf("non-finite/negative seconds not clamped: %+v", got)
+	}
+
+	// Update without Model.ID fills missing Label/Effort, plus Stage, Mode, and Why.
+	r.UpsertRun(Run{
+		TaskID:     "KW-70",
+		Issued:     issued,
+		FinishedAt: at(3),
+		InProgress: false,
+		Outcome:    "ready_for_pr",
+		Model:      task.Model{Label: "Flash", Effort: "medium"},
+		Stage:      "fix",
+		Mode:       "fix round 1",
+		Why:        "rule: bugfix",
+	})
+	got := r.Runs[0]
+	if got.Model.Label != "Flash" || got.Model.Effort != "medium" || got.Stage != "fix" || got.Mode != "fix round 1" || got.Why != "rule: bugfix" {
+		t.Fatalf("metadata update = %+v", got)
+	}
+}
+
+func TestValidIDAndDirEdgeCases(t *testing.T) {
+	for _, id := range []string{"KW-1", "repo_1.2"} {
+		if !ValidID(id) {
+			t.Errorf("ValidID(%q) = false, want true", id)
+		}
+	}
+	for _, id := range []string{"", "../x", ".hidden", "bad name"} {
+		if ValidID(id) {
+			t.Errorf("ValidID(%q) = true, want false", id)
+		}
+	}
+
+	// Missing root directory returns nil slice and nil error.
+	missing := Dir{Root: filepath.Join(t.TempDir(), "does-not-exist")}
+	if got, err := missing.List(); err != nil || got != nil {
+		t.Fatalf("List(missing) = %+v, %v; want nil, nil", got, err)
+	}
+
+	// List ignores non-regular entries, dotfiles, and non-JSON files, and breaks Created ties by ID.
+	d := Dir{Root: t.TempDir()}
+	for _, id := range []string{"KW-B", "KW-A"} {
+		if err := d.Put(Record{ID: id, Created: at(1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(d.Root, "subdir.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Root, ".hidden.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Root, "notes.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.List()
+	if err != nil || len(got) != 2 || got[0].ID != "KW-A" || got[1].ID != "KW-B" {
+		t.Fatalf("List() = %+v, %v; want [KW-A, KW-B], nil", got, err)
+	}
+
+	// Non-NotExist read error on Get and rename failure on Put when target path is a directory.
+	if err := os.Mkdir(filepath.Join(d.Root, "kw-dir.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Get("KW-DIR"); err == nil {
+		t.Fatal("Get(directory) succeeded, want error")
+	}
+	if err := d.Put(Record{ID: "KW-DIR"}); err == nil {
+		t.Fatal("Put(directory target) succeeded, want error")
+	}
+
+	// JSON marshal error (NaN float) fails Put cleanly.
+	if err := d.Put(Record{ID: "KW-NAN", Total: Total{AgentSeconds: math.NaN()}}); err == nil {
+		t.Fatal("Put(NaN) succeeded, want error")
+	}
+
+	// Regular file as Root fails MkdirAll in Put and ReadDir in List.
+	fileRoot := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(fileRoot, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badDir := Dir{Root: fileRoot}
+	if err := badDir.Put(Record{ID: "KW-1"}); err == nil {
+		t.Fatal("Put(file root) succeeded, want error")
+	}
+	if _, err := badDir.List(); err == nil {
+		t.Fatal("List(file root) succeeded, want error")
 	}
 }

@@ -263,9 +263,7 @@ type Run struct {
 	Outcome     string           `json:"outcome"`
 	Model       task.Model       `json:"model,omitzero"`
 	Rounds      int              `json:"rounds"`
-	Tokens      int64            `json:"tokens,omitempty"`
 	Usage       task.Usage       `json:"usage"` // all its rounds'
-	Reviews     int              `json:"reviews"`
 	ReviewStats task.ReviewStats `json:"review_stats,omitzero"`
 	// Stage is "hydrate", "route", "triage", "plan", "run" (default when empty), or "fix".
 	Stage string `json:"stage,omitempty"`
@@ -278,6 +276,12 @@ type Run struct {
 	AgentSeconds  float64 `json:"agent_seconds,omitempty"`
 	CheckSeconds  float64 `json:"check_seconds,omitempty"`
 	ReviewSeconds float64 `json:"review_seconds,omitempty"`
+}
+
+// Tokens returns r's clamped input and output tokens, which a budget counts.
+func (r Run) Tokens() int64 {
+	u := r.Usage.Clamp()
+	return u.Input + u.Output
 }
 
 // StageName returns r.Stage, or "run" when unset on an older record.
@@ -295,7 +299,6 @@ type Total struct {
 	Runs          int              `json:"runs"`
 	Rounds        int              `json:"rounds"`
 	Usage         task.Usage       `json:"usage"`
-	Reviews       int              `json:"reviews"`
 	ReviewStats   task.ReviewStats `json:"review_stats,omitzero"`
 	AgentSeconds  float64          `json:"agent_seconds"`
 	CheckSeconds  float64          `json:"check_seconds"`
@@ -310,7 +313,6 @@ func (t *Total) Add(run Run) {
 	t.Usage.Output += run.Usage.Output
 	t.Usage.Thinking += run.Usage.Thinking
 	t.Usage.CacheRead += run.Usage.CacheRead
-	t.Reviews += run.Reviews
 	t.ReviewStats.Add(run.ReviewStats)
 	t.AgentSeconds += run.AgentSeconds
 	t.CheckSeconds += run.CheckSeconds
@@ -329,14 +331,14 @@ func (r *Record) AddRun(run Run) {
 
 // UpsertRun inserts run on first checkpoint (incrementing Total.Runs) or
 // updates the matching (TaskID, Issued) run in place, adding only clamped
-// non-negative deltas into Total. Legacy runs without a TaskID or Issued
-// timestamp fall back to AddRun. A finalized run never regresses to in-progress.
+// non-negative deltas into Total. Runs missing TaskID or Issued are ignored
+// (pre-worker stage runs use AddRun). A finalized run never regresses to
+// in-progress.
 func (r *Record) UpsertRun(run Run) {
-	run = clampRun(run)
 	if run.TaskID == "" || run.Issued.IsZero() {
-		r.AddRun(run)
 		return
 	}
+	run = clampRun(run)
 	idx := -1
 	for i := len(r.Runs) - 1; i >= 0; i-- {
 		if strings.EqualFold(r.Runs[i].TaskID, run.TaskID) && !r.Runs[i].Issued.IsZero() && r.Runs[i].Issued.Equal(run.Issued) {
@@ -353,12 +355,10 @@ func (r *Record) UpsertRun(run Run) {
 		return
 	}
 	rounds := max(prev.Rounds, run.Rounds)
-	tokens := max(prev.Tokens, run.Tokens)
 	uIn := max(prev.Usage.Input, run.Usage.Input)
 	uOut := max(prev.Usage.Output, run.Usage.Output)
 	uThink := max(prev.Usage.Thinking, run.Usage.Thinking)
 	uCache := max(prev.Usage.CacheRead, run.Usage.CacheRead)
-	reviews := max(prev.Reviews, run.Reviews)
 	rs, deltaRS := mergeReviewStats(prev.ReviewStats, run.ReviewStats)
 	agentSec := max(prev.AgentSeconds, run.AgentSeconds)
 	checkSec := max(prev.CheckSeconds, run.CheckSeconds)
@@ -366,9 +366,7 @@ func (r *Record) UpsertRun(run Run) {
 
 	merged := prev
 	merged.Rounds = rounds
-	merged.Tokens = tokens
 	merged.Usage = task.Usage{Input: uIn, Output: uOut, Thinking: uThink, CacheRead: uCache}
-	merged.Reviews = reviews
 	merged.ReviewStats = rs
 	merged.AgentSeconds = agentSec
 	merged.CheckSeconds = checkSec
@@ -416,7 +414,6 @@ func (r *Record) UpsertRun(run Run) {
 	r.Total.Usage.Output += uOut - prev.Usage.Output
 	r.Total.Usage.Thinking += uThink - prev.Usage.Thinking
 	r.Total.Usage.CacheRead += uCache - prev.Usage.CacheRead
-	r.Total.Reviews += reviews - prev.Reviews
 	r.Total.ReviewStats.Add(deltaRS)
 	r.Total.AgentSeconds += agentSec - prev.AgentSeconds
 	r.Total.CheckSeconds += checkSec - prev.CheckSeconds
@@ -425,9 +422,7 @@ func (r *Record) UpsertRun(run Run) {
 
 func clampRun(run Run) Run {
 	run.Rounds = max(run.Rounds, 0)
-	run.Tokens = max(run.Tokens, 0)
 	run.Usage = run.Usage.Clamp()
-	run.Reviews = max(run.Reviews, 0)
 	run.ReviewStats = clampReviewStats(run.ReviewStats)
 	run.AgentSeconds = clampSeconds(run.AgentSeconds)
 	run.CheckSeconds = clampSeconds(run.CheckSeconds)

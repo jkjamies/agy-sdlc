@@ -44,8 +44,8 @@ func TestReviewStatsTelemetryAccountingAndDedup(t *testing.T) {
 			Rejected:   2,
 			Escalated:  3000,
 		}
-		if got.Reviews != 2 || got.ReviewStats != want {
-			t.Fatalf("runOf Reviews=%d ReviewStats=%+v, want Reviews=2 ReviewStats=%+v", got.Reviews, got.ReviewStats, want)
+		if got.ReviewStats != want {
+			t.Fatalf("runOf ReviewStats=%+v, want %+v", got.ReviewStats, want)
 		}
 	})
 
@@ -98,10 +98,9 @@ func TestReviewStatsTelemetryAccountingAndDedup(t *testing.T) {
 		got.Runs = append(got.Runs, store.Run{
 			TaskID:      "kodalitywasm-pr7-r1",
 			FinishedAt:  now,
-			Reviews:     1,
 			ReviewStats: task.ReviewStats{CLIReviews: 1, Accepted: 1},
 		})
-		got.Total.Add(store.Run{Reviews: 1, ReviewStats: task.ReviewStats{CLIReviews: 1, Accepted: 1}})
+		got.Total.Add(store.Run{ReviewStats: task.ReviewStats{CLIReviews: 1, Accepted: 1}})
 		if err := e.table.Put(got); err != nil {
 			t.Fatal(err)
 		}

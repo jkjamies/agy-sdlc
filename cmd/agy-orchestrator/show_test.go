@@ -263,10 +263,10 @@ func TestListAndShowLiveProgressAndMultiRoundHistory(t *testing.T) {
 	p10 := task.Progress{
 		TaskID: "KW-10", Repo: "demo", StartedAt: now.Add(-41 * time.Minute), UpdatedAt: now.Add(-73 * time.Second),
 		MaxDuration: 3 * time.Hour, Round: 4, MaxRounds: 5, ReviewsUsed: 1, MaxReviews: 10, CheckFixes: 1, MaxCheckFixes: 4,
-		TotalTokens: 12000, MaxTokens: 100000, Stage: task.StageAgent, AgentReason: `fixing check "vet"`,
+		TotalTokens: 12000, MaxTokens: 100000, Usage: task.Usage{Input: 10000, Output: 2000}, Stage: task.StageAgent, AgentReason: `fixing check "vet"`,
 		StepIndex: &stepAgent, StepTool: "edit_file", StepBreadcrumb: "step 264 edit_file main.go",
 		ActiveLog: "logs/agent-4.steps.log",
-		Rounds:    []task.RoundSummary{{N: 1, AgentSeconds: 30, Tokens: 3000, Verdict: "check vet failed"}},
+		Rounds:    []task.RoundSummary{{N: 1, AgentSeconds: 30, Tokens: 3000, Usage: task.Usage{Input: 2500, Output: 500}, Verdict: "check vet failed"}},
 	}
 	b10, _ := json.Marshal(p10)
 	out10 := dirs.Outputs.For("KW-10").Out
@@ -283,7 +283,7 @@ func TestListAndShowLiveProgressAndMultiRoundHistory(t *testing.T) {
 	// Continue run staged in out.stage for KW-11-r2.
 	p11 := task.Progress{
 		TaskID: "KW-11-r2", Repo: "demo", Resume: true, StartedAt: now.Add(-10 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute),
-		MaxDuration: 3 * time.Hour, Round: 5, ReviewsUsed: 2, MaxReviews: 10, TotalTokens: 4000, MaxTokens: 100000,
+		MaxDuration: 3 * time.Hour, Round: 5, ReviewsUsed: 2, MaxReviews: 10, TotalTokens: 4000, MaxTokens: 100000, Usage: task.Usage{Input: 3500, Output: 500},
 		Stage: task.StageReview, ReviewAttempt: 2, ActiveLog: "logs/review-5.ndjson",
 		ReviewFindings: []task.ProgressFinding{{Severity: "major", File: "x.go", Line: 7, Title: "nil check"}},
 	}
@@ -460,8 +460,8 @@ func TestShowPrintsCodeRabbitReviewsTable(t *testing.T) {
 	}
 	rec := store.Record{
 		ID: "KW-9", State: store.Merged, Ticket: tickets.Ticket{Key: "KW-9", Repo: "demo"},
-		Runs:  []store.Run{{TaskID: "KW-9", Stage: "run", FinishedAt: finished, Reviews: 2}},
-		Total: store.Total{Runs: 1, Reviews: 2, ReviewStats: stats},
+		Runs:  []store.Run{{TaskID: "KW-9", Stage: "run", FinishedAt: finished, ReviewStats: task.ReviewStats{CLIReviews: 2}}},
+		Total: store.Total{Runs: 1, ReviewStats: stats},
 	}
 	if err := table.Put(rec); err != nil {
 		t.Fatal(err)
@@ -503,16 +503,14 @@ func TestShowPrintsCodeRabbitReviewsTable(t *testing.T) {
 		t.Errorf("showCmd PR-only output unexpected:\n%s", gotPR)
 	}
 
-	// Mixed legacy CLI counts and structured PR stats preserve Total.Reviews
-	// as the CLI count while keeping structured PR and finding counts.
+	// Combined CLI and PR structured ReviewStats render in one table row.
 	mixedRec := store.Record{
 		ID:     "MIX-11",
 		State:  store.Published,
 		PR:     11,
 		Ticket: tickets.Ticket{Key: "o/r#11", Repo: "demo"},
 		Total: store.Total{
-			Reviews:     5,
-			ReviewStats: task.ReviewStats{CLIReviews: 1, PRReviews: 1, Major: 2, Accepted: 1},
+			ReviewStats: task.ReviewStats{CLIReviews: 5, PRReviews: 1, Major: 2, Accepted: 1},
 		},
 	}
 	if err := table.Put(mixedRec); err != nil {
@@ -526,24 +524,23 @@ func TestShowPrintsCodeRabbitReviewsTable(t *testing.T) {
 		t.Errorf("showCmd mixed output unexpected:\n%s", gotMixed)
 	}
 
-	// Legacy-only record after a spend reset (rec.Reviews == 0) still shows
-	// lifetime Total.Reviews even without finished runs.
-	legacyRec := store.Record{
-		ID:     "LEG-12",
+	// Record with ReviewStats on kept Runs (and zero Total.ReviewStats) falls back to summing Runs.
+	runsOnlyRec := store.Record{
+		ID:     "RUN-12",
 		State:  store.Merged,
 		PR:     12,
-		Ticket: tickets.Ticket{Key: "LEG-12", Repo: "demo"},
-		Total:  store.Total{Reviews: 4},
+		Ticket: tickets.Ticket{Key: "RUN-12", Repo: "demo"},
+		Runs:   []store.Run{{Stage: "run", ReviewStats: task.ReviewStats{CLIReviews: 4}}},
 	}
-	if err := table.Put(legacyRec); err != nil {
+	if err := table.Put(runsOnlyRec); err != nil {
 		t.Fatal(err)
 	}
-	gotLegacy, code, err := printed(t, showCmd, append([]string{"LEG-12"}, flags...)...)
+	gotRunsOnly, code, err := printed(t, showCmd, append([]string{"RUN-12"}, flags...)...)
 	if code != 0 || err != nil {
-		t.Fatalf("showCmd legacy-only = %d, %v", code, err)
+		t.Fatalf("showCmd runs-only = %d, %v", code, err)
 	}
-	if !strings.Contains(strings.Join(strings.Fields(gotLegacy), " "), "LEG-12 4 0 4 0 0 0 0 0 0 0") {
-		t.Errorf("showCmd legacy-only output unexpected:\n%s", gotLegacy)
+	if !strings.Contains(strings.Join(strings.Fields(gotRunsOnly), " "), "RUN-12 4 0 4 0 0 0 0 0 0 0") {
+		t.Errorf("showCmd runs-only output unexpected:\n%s", gotRunsOnly)
 	}
 }
 
@@ -639,27 +636,27 @@ func TestShowUsageBreakdownAndLegacyFallback(t *testing.T) {
 		t.Fatalf("pageProgress mismatch = %+v", pageProg)
 	}
 
-	// Round 2 active row with zero RoundUsage/RoundTokens does not copy cumulative live Usage.
+	// Round 2 active row with zero RoundUsage does not copy cumulative live Usage,
+	// and rounds without structured Usage render "tokens -".
 	progR2Zero := flow.Progress{
-		TaskID:      "KW-21",
-		Stage:       task.StageCloning,
-		Round:       2,
-		TotalTokens: 900,
-		Usage:       task.Usage{Input: 750, Output: 150, CacheRead: 9000},
-		Rounds:      []flow.RoundSummary{{N: 1, Tokens: 900}},
+		TaskID: "KW-21",
+		Stage:  task.StageCloning,
+		Round:  2,
+		Usage:  task.Usage{Input: 750, Output: 150, CacheRead: 9000},
+		Rounds: []flow.RoundSummary{{N: 1}},
 	}
 	gotR2Zero := describeProgress("KW-21", progR2Zero, snap, nowTime)
-	if !strings.Contains(gotR2Zero, "tokens 900") || !strings.Contains(gotR2Zero, "round 2   active stage=cloning  tokens 0") {
-		t.Errorf("describeProgress round 2 isolation/legacy unexpected:\n%s", gotR2Zero)
+	if !strings.Contains(gotR2Zero, "round 1   agent    0s  tokens -") || !strings.Contains(gotR2Zero, "round 2   active stage=cloning  tokens -") {
+		t.Errorf("describeProgress round 2 isolation unexpected:\n%s", gotR2Zero)
 	}
 
-	// Finished run breakdown + legacy fallback.
+	// Finished run breakdown from top-level Usage and round-summed Usage.
 	leftWithUsage := flow.Left{
 		TaskID:  "KW-21",
 		Outcome: "needs_human",
 		Usage:   task.Usage{Input: 1000, Output: 200, Thinking: 50, CacheRead: 9000},
 		Rounds: []flow.RoundSummary{
-			{N: 1, AgentSeconds: 10, Tokens: 1200, Usage: task.Usage{Input: 1000, Output: 200, Thinking: 50, CacheRead: 9000}, Verdict: "failed"},
+			{N: 1, AgentSeconds: 10, Usage: task.Usage{Input: 1000, Output: 200, Thinking: 50, CacheRead: 9000}, Verdict: "failed"},
 		},
 	}
 	gotLeft := describeLeft("KW-21", run, leftWithUsage)
@@ -670,14 +667,17 @@ func TestShowUsageBreakdownAndLegacyFallback(t *testing.T) {
 		t.Fatalf("pageLeft usage mismatch = %+v", pl)
 	}
 
-	leftLegacy := flow.Left{
+	leftRoundSum := flow.Left{
 		TaskID:  "KW-21",
 		Outcome: "needs_human",
-		Rounds:  []flow.RoundSummary{{N: 1, Tokens: 1200}, {N: 2, Tokens: 800}},
+		Rounds: []flow.RoundSummary{
+			{N: 1, Usage: task.Usage{Input: 1000, Output: 200}},
+			{N: 2, Usage: task.Usage{Input: 600, Output: 200}},
+		},
 	}
-	gotLegacyLeft := describeLeft("KW-21", run, leftLegacy)
-	if !strings.Contains(gotLegacyLeft, "Tokens: 2000 total") || !strings.Contains(gotLegacyLeft, "tokens 1200") {
-		t.Errorf("describeLeft legacy fallback unexpected:\n%s", gotLegacyLeft)
+	gotRoundSumLeft := describeLeft("KW-21", run, leftRoundSum)
+	if !strings.Contains(gotRoundSumLeft, "Tokens: in 1600 / out 400 / cache 0") || !strings.Contains(gotRoundSumLeft, "in 1000 / out 200 / cache 0") {
+		t.Errorf("describeLeft round-summed usage unexpected:\n%s", gotRoundSumLeft)
 	}
 }
 
@@ -845,21 +845,21 @@ func TestShowMultiPassResetAndFallbackBranches(t *testing.T) {
 		t.Fatalf("loadShowPasses = %+v; want seq 2, 3", loaded)
 	}
 
-	// Legacy Fixing progress without explicit Mode uses fix round mode in both header and overview.
+	// Fixing progress without explicit Mode uses fix round mode in both header and overview.
 	fixRec := store.Record{ID: "KW-57", State: store.Fixing, Task: task.Task{ID: "KW-57-r2", Kind: task.KindResolve, PR: &task.PullRequest{Round: 2}}}
-	fixProg := flow.Progress{TaskID: "KW-57-r2", Stage: task.StageAgent, Round: 1, StartedAt: now.Add(-time.Minute), TotalTokens: 300}
+	fixProg := flow.Progress{TaskID: "KW-57-r2", Stage: task.StageAgent, Round: 1, StartedAt: now.Add(-time.Minute), Usage: task.Usage{Input: 250, Output: 50}}
 	gotFixHdr := describeProgressPassFor(fixRec, fixProg, queue.Snapshot{}, now, 2)
 	if !strings.Contains(gotFixHdr, "Active pass: Pass 2 · Round 1 (fix round 2)") {
 		t.Errorf("fix header = %s", gotFixHdr)
 	}
 	gotFixMP := describeMultiPass(fixRec, []store.Run{{TaskID: "KW-57", FinishedAt: now.Add(-time.Hour), Outcome: "failed", Rounds: 1, Usage: task.Usage{Input: 200, Output: 50}}}, nil, &fixProg, now)
-	if !strings.Contains(gotFixMP, "fix round 2") || !strings.Contains(gotFixMP, "+ 300 legacy (550 total)") {
+	if !strings.Contains(gotFixMP, "fix round 2") || !strings.Contains(gotFixMP, "in 450 / out 100 / cache 0") {
 		t.Errorf("fix multi-pass = %s", gotFixMP)
 	}
 
 	// Execution-identity reconciliation skips duplicate live snapshot while keeping distinct continuations, and merge retains unarchived runs.
 	tStart := now.Add(-5 * time.Minute)
-	sameArch := []flow.PassLeft{{Seq: 2, Left: flow.Left{TaskID: "KW-56", StartedAt: tStart, FinishedAt: now.Add(-4 * time.Minute), Outcome: "failed", Rounds: []flow.RoundSummary{{N: 1, Tokens: 400}}}}}
+	sameArch := []flow.PassLeft{{Seq: 2, Left: flow.Left{TaskID: "KW-56", StartedAt: tStart, FinishedAt: now.Add(-4 * time.Minute), Outcome: "failed", Rounds: []flow.RoundSummary{{N: 1, Usage: task.Usage{Input: 320, Output: 80}}}}}}
 	if !liveMatchesArchivedPass(flow.Progress{TaskID: "KW-56", StartedAt: tStart}, sameArch) {
 		t.Fatal("liveMatchesArchivedPass(same) = false, want true")
 	}
@@ -867,10 +867,10 @@ func TestShowMultiPassResetAndFallbackBranches(t *testing.T) {
 		t.Fatal("liveMatchesArchivedPass(newer continuation) = true, want false")
 	}
 	gotReconciled := describeMultiPass(resetRec, []store.Run{
-		{TaskID: "KW-56", FinishedAt: now.Add(-30 * time.Minute), Outcome: "failed", Rounds: 1, Tokens: 200},
-		{TaskID: "KW-56", FinishedAt: now.Add(-4 * time.Minute), Outcome: "failed", Rounds: 1, Tokens: 400},
-	}, sameArch, &flow.Progress{TaskID: "KW-56", StartedAt: tStart, Round: 1, TotalTokens: 400}, now)
-	if !strings.Contains(gotReconciled, "2 passes, 2 rounds") || !strings.Contains(gotReconciled, "600 total") {
+		{TaskID: "KW-56", FinishedAt: now.Add(-30 * time.Minute), Outcome: "failed", Rounds: 1, Usage: task.Usage{Input: 150, Output: 50}},
+		{TaskID: "KW-56", FinishedAt: now.Add(-4 * time.Minute), Outcome: "failed", Rounds: 1, Usage: task.Usage{Input: 320, Output: 80}},
+	}, sameArch, &flow.Progress{TaskID: "KW-56", StartedAt: tStart, Round: 1, Usage: task.Usage{Input: 320, Output: 80}}, now)
+	if !strings.Contains(gotReconciled, "2 passes, 2 rounds") || !strings.Contains(gotReconciled, "in 470 / out 130 / cache 0") {
 		t.Errorf("reconciled+merged multi-pass unexpected:\n%s", gotReconciled)
 	}
 
@@ -995,23 +995,22 @@ func TestShowMultiPassResetAndFallbackBranches(t *testing.T) {
 		t.Errorf("showCmd execution mismatch paired wrong heading with output:\n%s", gotMismatch)
 	}
 
-	// Mixed pass with one Tokens-only round (300) and one structured-usage round (150 in / 50 out) retains all 500 tokens.
-	mixedPass := flow.Left{
+	// Multi-round pass without top-level Left.Usage sums structured Usage across rounds.
+	multiRoundPass := flow.Left{
 		TaskID:  "KW-61",
 		Outcome: "failed",
-		Usage:   task.Usage{Input: 150, Output: 50},
 		Rounds: []flow.RoundSummary{
-			{N: 1, Tokens: 300},
-			{N: 2, Tokens: 200, Usage: task.Usage{Input: 150, Output: 50}},
+			{N: 1, Usage: task.Usage{Input: 250, Output: 50}},
+			{N: 2, Usage: task.Usage{Input: 150, Output: 50}},
 		},
 	}
-	gotMixedLeft := describeLeft("KW-61", store.Run{TaskID: "KW-61", FinishedAt: now}, mixedPass)
-	if !strings.Contains(gotMixedLeft, "Tokens: in 150 / out 50 / cache 0 + 300 legacy (500 total)") {
-		t.Errorf("describeLeft mixed rounds dropped unattributed tokens:\n%s", gotMixedLeft)
+	gotMultiLeft := describeLeft("KW-61", store.Run{TaskID: "KW-61", FinishedAt: now}, multiRoundPass)
+	if !strings.Contains(gotMultiLeft, "Tokens: in 400 / out 100 / cache 0") {
+		t.Errorf("describeLeft multi-round structured usage unexpected:\n%s", gotMultiLeft)
 	}
-	gotMixedMP := describeMultiPass(store.Record{ID: "KW-61"}, nil, []flow.PassLeft{{Seq: 1, Left: mixedPass}}, nil, now)
-	if !strings.Contains(gotMixedMP, "in 150 / out 50 / cache 0 + 300 legacy (500 total)") {
-		t.Errorf("describeMultiPass mixed rounds dropped unattributed tokens:\n%s", gotMixedMP)
+	gotMultiMP := describeMultiPass(store.Record{ID: "KW-61"}, nil, []flow.PassLeft{{Seq: 1, Left: multiRoundPass}}, nil, now)
+	if !strings.Contains(gotMultiMP, "in 400 / out 100 / cache 0") {
+		t.Errorf("describeMultiPass multi-round structured usage unexpected:\n%s", gotMultiMP)
 	}
 }
 
@@ -1070,5 +1069,11 @@ func TestShowPageProgressCopiesTelemetryAndDeduplicatesInProgress(t *testing.T) 
 	gotArch := mergeShowWorkerPasses(runs, arch, nil)
 	if len(gotArch) != 2 || gotArch[1].run == nil || !gotArch[1].run.InProgress {
 		t.Fatalf("mergeShowWorkerPasses with finished archive = %+v, want 2 with InProgress fallback attached", gotArch)
+	}
+	// Progress missing Issued does not match an InProgress checkpoint by task ID alone.
+	zeroLive := src
+	zeroLive.Issued = time.Time{}
+	if got := mergeShowWorkerPasses(runs, nil, &zeroLive); len(got) != 2 {
+		t.Fatalf("mergeShowWorkerPasses with zero-Issued live = %d, want 2", len(got))
 	}
 }

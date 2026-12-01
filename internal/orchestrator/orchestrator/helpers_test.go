@@ -324,7 +324,13 @@ func (e *env) jump(d time.Duration) {
 
 // uses scripts what task id's next run reports it used, finishing now.
 func (e *env) uses(id string, tokens int64, reviews int) {
-	e.used[id] = task.Result{TaskID: id, TotalTokens: tokens, ReviewsUsed: reviews, FinishedAt: e.o.Now()}
+	e.used[id] = task.Result{
+		TaskID:      id,
+		TotalTokens: tokens,
+		ReviewsUsed: reviews,
+		Rounds:      []task.Round{{N: 1, Usage: task.Usage{Input: tokens}}},
+		FinishedAt:  e.o.Now(),
+	}
 }
 
 func (e *env) tick(t *testing.T) {

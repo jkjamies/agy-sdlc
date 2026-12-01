@@ -155,7 +155,7 @@ func TestUsageShowsTheDaysByModelAndRepoAndAllTime(t *testing.T) {
 	}
 	rec := record("KW-1", store.Merged, "Add a sitemap", "merged")
 	rec.Ticket.Repo = "<b>repo</b>"
-	rec.AddRun(store.Run{FinishedAt: now.Add(-time.Hour), Model: task.Model{ID: "gemini-4-argon‮"}, Rounds: 2, Reviews: 1,
+	rec.AddRun(store.Run{FinishedAt: now.Add(-time.Hour), Model: task.Model{ID: "gemini-4-argon‮"}, Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1},
 		Usage: task.Usage{Input: 81723, Output: 7346, Thinking: 5872, CacheRead: 431529}, AgentSeconds: 125, CheckSeconds: 61, ReviewSeconds: 30})
 	f.recs = []store.Record{rec}
 	body := f.get(t, key+"usage").Body.String()
@@ -315,18 +315,18 @@ func TestLeftTokenBreakdownAndLegacyFallbacks(t *testing.T) {
 		}
 	}
 
-	// Legacy round without Usage renders total in Input and dashes in Output/Cache reads;
-	// Round 2 without RoundUsage does NOT leak cumulative live.Usage.
+	// Rounds without structured Usage render dashes; Round 2 without RoundUsage
+	// does NOT leak cumulative live.Usage.
 	f.page.Progress = func(string) (RunProgress, bool, error) {
 		return RunProgress{
-			TaskID:      "KW-20",
-			StartedAt:   now.Add(-time.Minute),
-			Round:       2,
-			TotalTokens: 5000,
-			MaxTokens:   100000,
-			Stage:       "cloning",
+			TaskID:    "KW-20",
+			StartedAt: now.Add(-time.Minute),
+			Round:     2,
+			MaxTokens: 100000,
+			Usage:     task.Usage{Input: 4000, Output: 1000},
+			Stage:     "cloning",
 			Rounds: []RoundSummary{
-				{N: 1, Tokens: 5000, Verdict: "continued"},
+				{N: 1, Verdict: "continued"},
 			},
 		}, true, nil
 	}
@@ -335,34 +335,33 @@ func TestLeftTokenBreakdownAndLegacyFallbacks(t *testing.T) {
 			TaskID:  "KW-20-r1",
 			Outcome: "needs_human",
 			Rounds: []RoundSummary{
-				{N: 1, Tokens: 1500},
-				{N: 2, Tokens: 2500},
+				{N: 1, Usage: task.Usage{Input: 1200, Output: 300}},
+				{N: 2, Usage: task.Usage{Input: 2000, Output: 500}},
 			},
 		}, nil
 	}
-	legacyBody := f.get(t, "/"+testKey+"/record/KW-20/left").Body.String()
+	roundSumBody := f.get(t, "/"+testKey+"/record/KW-20/left").Body.String()
 	for _, want := range []string{
-		`<td class="num">5,000 total</td><td class="num">—</td><td class="num">—</td>`,
 		`<td class="num">—</td><td class="num">—</td><td class="num">—</td>`,
-		`<dt>Tokens</dt><dd class="num">4,000 total</dd>`,
+		`<dt>Tokens</dt><dd class="num">In 3,200 · Out 800 · Cache 0</dd>`,
 	} {
-		if !strings.Contains(legacyBody, want) {
-			t.Errorf("KW-20/left legacy missing %q:\n%s", want, legacyBody)
+		if !strings.Contains(roundSumBody, want) {
+			t.Errorf("KW-20/left structured round sum missing %q:\n%s", want, roundSumBody)
 		}
 	}
 
-	// Helpers unit checks: zero cache omits %, negative clamped, round 1 legacy fallback.
+	// Helpers unit checks: zero cache omits %, negative clamped, round 1 Usage fallback, round 2 isolation.
 	if got := formatCacheReads(task.Usage{Input: -5, CacheRead: 0}); got != "0" {
 		t.Fatalf("formatCacheReads(zero) = %q, want 0", got)
 	}
 	if got := formatUsageLine(task.Usage{Input: 1000, Output: 200, CacheRead: 0}); got != "In 1,000 · Out 200 · Cache 0" {
 		t.Fatalf("formatUsageLine(zero cache) = %q", got)
 	}
-	r1Legacy := activeRoundRow(now, RunProgress{Round: 1, Stage: "agent", TotalTokens: 12000})
-	if r1Legacy.Input != "12,000 total" || r1Legacy.Output != "—" || r1Legacy.CacheReads != "—" {
-		t.Fatalf("activeRoundRow(round 1 legacy) = %+v", r1Legacy)
+	r1Fallback := activeRoundRow(now, RunProgress{Round: 1, Stage: "agent", Usage: task.Usage{Input: 10000, Output: 2000}})
+	if r1Fallback.Input != "10,000" || r1Fallback.Output != "2,000" || r1Fallback.CacheReads != "0" {
+		t.Fatalf("activeRoundRow(round 1 Usage fallback) = %+v", r1Fallback)
 	}
-	r2Empty := activeRoundRow(now, RunProgress{Round: 2, Stage: "agent", TotalTokens: 12000, Usage: task.Usage{Input: 10000, Output: 2000}})
+	r2Empty := activeRoundRow(now, RunProgress{Round: 2, Stage: "agent", Usage: task.Usage{Input: 10000, Output: 2000}})
 	if r2Empty.Input != "—" || r2Empty.Output != "—" || r2Empty.CacheReads != "—" {
 		t.Fatalf("activeRoundRow(round 2 isolated) = %+v", r2Empty)
 	}

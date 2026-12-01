@@ -174,6 +174,7 @@ func TestLiveWorkerAndPlanningProgressOnStatusRecordAndLeft(t *testing.T) {
 				MaxCheckFixes:  4,
 				TotalTokens:    12000,
 				MaxTokens:      100000,
+				Usage:          task.Usage{Input: 10000, Output: 2000},
 				Stage:          "agent",
 				AgentReason:    `fixing check "vet"`,
 				StepIndex:      &stepAgent,
@@ -205,6 +206,7 @@ func TestLiveWorkerAndPlanningProgressOnStatusRecordAndLeft(t *testing.T) {
 				MaxReviews:     10,
 				TotalTokens:    92000,
 				MaxTokens:      100000,
+				Usage:          task.Usage{Input: 80000, Output: 12000},
 				Stage:          "review",
 				ReviewAttempt:  2,
 				ReviewCounts:   map[string]int{"major": 1},
@@ -392,7 +394,7 @@ func TestLeftProgressHelpersAndEdgeCases(t *testing.T) {
 		StartedAt:   now.Add(time.Minute),
 		ReviewsUsed: 2,
 		CheckFixes:  1,
-		TotalTokens: 500,
+		Usage:       task.Usage{Input: 400, Output: 100},
 	})
 	if len(gauges) != 4 || gauges[0].HasCap || gauges[1].HasCap || gauges[2].HasCap || gauges[3].HasCap {
 		t.Fatalf("uncapped gauges = %+v", gauges)

@@ -21,7 +21,6 @@ type Line struct {
 	Runs          int
 	Rounds        int
 	Usage         task.Usage
-	Reviews       int
 	ReviewStats   task.ReviewStats
 	AgentSeconds  float64
 	CheckSeconds  float64
@@ -38,11 +37,7 @@ func (l *Line) add(t store.Total) {
 	l.Usage.Output += t.Usage.Output
 	l.Usage.Thinking += t.Usage.Thinking
 	l.Usage.CacheRead += t.Usage.CacheRead
-	l.Reviews += t.Reviews
 	l.ReviewStats.Add(t.ReviewStats)
-	if t.Reviews > t.ReviewStats.CLIReviews {
-		l.ReviewStats.CLIReviews += t.Reviews - t.ReviewStats.CLIReviews
-	}
 	l.AgentSeconds += t.AgentSeconds
 	l.CheckSeconds += t.CheckSeconds
 	l.ReviewSeconds += t.ReviewSeconds
@@ -184,7 +179,7 @@ func Of(recs []store.Record, now time.Time) Summary {
 	allByRepo := map[string]*Line{}
 	for _, rec := range recs {
 		s.AllTime.add(rec.Total)
-		if rec.Total.Runs > 0 || rec.Total.Reviews > 0 || rec.Total.ReviewStats.HasActivity() {
+		if rec.Total.Runs > 0 || rec.Total.ReviewStats.HasActivity() {
 			lineOf(allByRepo, repoKey(rec.Ticket.Repo)).add(rec.Total)
 		}
 	}

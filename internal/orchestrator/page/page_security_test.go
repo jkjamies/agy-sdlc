@@ -343,7 +343,6 @@ func TestCodeRabbitReviewTablesMarkupCSPAndHeadlineTotals(t *testing.T) {
 		Rounds:      2,
 		Model:       task.Model{ID: "gemini-4-pro"},
 		Usage:       task.Usage{Input: 1000, Output: 200},
-		Reviews:     2,
 		ReviewStats: task.ReviewStats{CLIReviews: 2, Critical: 1, Major: 2, Minor: 3, Accepted: 4},
 	}}
 	rec.PRReviews = []store.PRReviewEvent{{
@@ -353,19 +352,18 @@ func TestCodeRabbitReviewTablesMarkupCSPAndHeadlineTotals(t *testing.T) {
 	rec.Total = store.Total{
 		Runs:        1,
 		Rounds:      2,
-		Reviews:     2,
 		Usage:       task.Usage{Input: 1000, Output: 200},
 		ReviewStats: stats,
 	}
-	// Record with legacy Reviews fallback (no Total.ReviewStats set).
-	legacy := record("KW-51", store.Waiting, "Legacy review", "needs human")
-	legacy.Reviews = 3
+	// Record whose kept Runs carry ReviewStats without Total.ReviewStats populated.
+	runsOnly := record("KW-51", store.Waiting, "Runs review stats", "needs human")
+	runsOnly.Runs = []store.Run{{TaskID: "KW-51", ReviewStats: task.ReviewStats{CLIReviews: 3, Major: 1}}}
 	// PR-only record outside runs (e.g., adopted PR reviewed before any run).
 	prOnly := record("PR-52", store.Merged, "PR only", "merged")
 	prOnly.Ticket.Repo = "pronly-repo"
 	prOnly.Total = store.Total{ReviewStats: task.ReviewStats{PRReviews: 1, Minor: 2}}
 	prOnly.PRReviews = []store.PRReviewEvent{{At: now.Add(-time.Hour), Stats: task.ReviewStats{PRReviews: 1, Minor: 2}}}
-	f.recs = []store.Record{rec, legacy, prOnly}
+	f.recs = []store.Record{rec, runsOnly, prOnly}
 
 	tagStripper := regexp.MustCompile(`(?is)<(script|style)\b[^>]*>.*?</(script|style)>`)
 	inlineAttr := regexp.MustCompile(`(?i)<[^>]*\s(?:style|on[a-z]+)\s*=`)
@@ -401,17 +399,17 @@ func TestCodeRabbitReviewTablesMarkupCSPAndHeadlineTotals(t *testing.T) {
 		}
 	}
 
-	legacyBody := f.get(t, "/"+testKey+"/record/KW-51").Body.String()
-	if !strings.Contains(legacyBody, `<tr><th scope="row">Ticket total</th><td class="num">3</td><td class="num">0</td><td class="num">3</td>`) {
-		t.Errorf("record KW-51 legacy fallback missing:\n%s", legacyBody)
+	runsOnlyBody := f.get(t, "/"+testKey+"/record/KW-51").Body.String()
+	if !strings.Contains(runsOnlyBody, `<tr><th scope="row">Ticket total</th><td class="num">3</td><td class="num">0</td><td class="num">3</td><td class="num">0</td><td class="num">1</td>`) {
+		t.Errorf("record KW-51 Runs ReviewStats fallback missing:\n%s", runsOnlyBody)
 	}
 
-	mixed := record("KW-53", store.Published, "Mixed legacy + PR", "waiting")
-	mixed.Total = store.Total{Runs: 1, Reviews: 2, ReviewStats: task.ReviewStats{PRReviews: 1, Minor: 1}}
-	f.recs = append(f.recs, mixed)
-	mixedBody := f.get(t, "/"+testKey+"/record/KW-53").Body.String()
-	if !strings.Contains(mixedBody, `<tr><th scope="row">Ticket total</th><td class="num">2</td><td class="num">1</td><td class="num">3</td>`) {
-		t.Errorf("record KW-53 mixed legacy CLI + PR fallback missing:\n%s", mixedBody)
+	combined := record("KW-53", store.Published, "Combined CLI + PR", "waiting")
+	combined.Total = store.Total{Runs: 1, ReviewStats: task.ReviewStats{CLIReviews: 2, PRReviews: 1, Minor: 1}}
+	f.recs = append(f.recs, combined)
+	combinedBody := f.get(t, "/"+testKey+"/record/KW-53").Body.String()
+	if !strings.Contains(combinedBody, `<tr><th scope="row">Ticket total</th><td class="num">2</td><td class="num">1</td><td class="num">3</td>`) {
+		t.Errorf("record KW-53 combined CLI + PR stats missing:\n%s", combinedBody)
 	}
 
 	usageBody := f.get(t, "/"+testKey+"/usage").Body.String()

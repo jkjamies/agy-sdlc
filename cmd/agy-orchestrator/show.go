@@ -238,8 +238,8 @@ func describeProgressPassFor(rec store.Record, p flow.Progress, snap queue.Snaps
 	fmt.Fprintf(&b, "Active pass: Pass %d · %s (%s)\n", max(passNum, 1), printable(roundLabel), printable(mode))
 	pp := pageProgress(p)
 	fmt.Fprintf(&b, "Status: %s\n", printable(page.FormatRunLine(nowTime, pp)))
-	if ru, rtok := activeFlowRoundUsage(p); hasUsage(ru) || rtok > 0 {
-		fmt.Fprintf(&b, "Round tokens: %s\n", formatRoundTokensCLI(ru, rtok))
+	if ru := activeFlowRoundUsage(p); hasUsage(ru) {
+		fmt.Fprintf(&b, "Round tokens: %s\n", formatUsageCLI(ru))
 	}
 	if p.LastStepUsage != nil && hasUsage(*p.LastStepUsage) {
 		fmt.Fprintf(&b, "Last step: %s\n", formatUsageCLI(*p.LastStepUsage))
@@ -285,14 +285,16 @@ func describeProgressPassFor(rec store.Record, p flow.Progress, snap queue.Snaps
 	if p.MaxCheckFixes > 0 || p.CheckFixes > 0 {
 		fmt.Fprintf(&b, "  check_fixes: %d / %d\n", p.CheckFixes, p.MaxCheckFixes)
 	}
-	if p.MaxTokens > 0 || p.TotalTokens > 0 {
+	u := p.Usage.Clamp()
+	usedTokens := u.Input + u.Output
+	if p.MaxTokens > 0 || usedTokens > 0 || hasUsage(u) {
 		if p.MaxTokens > 0 {
-			fmt.Fprintf(&b, "  tokens:      %d / %d", p.TotalTokens, p.MaxTokens)
+			fmt.Fprintf(&b, "  tokens:      %d / %d", usedTokens, p.MaxTokens)
 		} else {
-			fmt.Fprintf(&b, "  tokens:      %d", p.TotalTokens)
+			fmt.Fprintf(&b, "  tokens:      %d", usedTokens)
 		}
-		if hasUsage(p.Usage) {
-			fmt.Fprintf(&b, " (%s)", formatUsageCLI(p.Usage))
+		if hasUsage(u) {
+			fmt.Fprintf(&b, " (%s)", formatUsageCLI(u))
 		}
 		b.WriteByte('\n')
 	}
@@ -378,11 +380,11 @@ func writeRoundsTable(b *strings.Builder, rounds []flow.RoundSummary, live *flow
 		if verdict == "" {
 			verdict = "-"
 		}
-		fmt.Fprintf(b, "  round %-2d  agent %4.0fs  %s  checks %d/%d  %s  %s\n", r.N, r.AgentSeconds, formatRoundTokensCLI(r.Usage, r.Tokens), passed, total, rev, printable(verdict))
+		fmt.Fprintf(b, "  round %-2d  agent %4.0fs  %s  checks %d/%d  %s  %s\n", r.N, r.AgentSeconds, formatRoundTokensCLI(r.Usage), passed, total, rev, printable(verdict))
 	}
 	if live != nil && live.Round > len(rounds) {
-		ru, rtok := activeFlowRoundUsage(*live)
-		fmt.Fprintf(b, "  round %-2d  active stage=%s  %s  %s\n", live.Round, printable(live.Stage), formatRoundTokensCLI(ru, rtok), printable(live.AgentReason))
+		ru := activeFlowRoundUsage(*live)
+		fmt.Fprintf(b, "  round %-2d  active stage=%s  %s  %s\n", live.Round, printable(live.Stage), formatRoundTokensCLI(ru), printable(live.AgentReason))
 	}
 }
 
@@ -762,6 +764,13 @@ func liveMatchesArchivedPass(live flow.Progress, passes []flow.PassLeft) bool {
 	return false
 }
 
+func showInProgressMatchesLive(run store.Run, live *flow.Progress) bool {
+	if !run.InProgress || live == nil || run.TaskID == "" || !strings.EqualFold(run.TaskID, live.TaskID) {
+		return false
+	}
+	return !run.Issued.IsZero() && !live.Issued.IsZero() && run.Issued.Equal(live.Issued)
+}
+
 func mergeShowWorkerPasses(attemptRuns []store.Run, passes []flow.PassLeft, live *flow.Progress) []mergedShowPass {
 	matchedRun := make([]bool, len(attemptRuns))
 	var out []mergedShowPass
@@ -781,12 +790,12 @@ func mergeShowWorkerPasses(attemptRuns []store.Run, passes []flow.PassLeft, live
 				}
 			}
 		}
-		if match == nil && (live == nil || !strings.EqualFold(live.TaskID, pl.Left.TaskID)) {
+		if match == nil {
 			for j := len(attemptRuns) - 1; j >= 0; j-- {
-				if matchedRun[j] || attemptRuns[j].TaskID == "" || !attemptRuns[j].InProgress {
+				if matchedRun[j] || attemptRuns[j].TaskID == "" || !attemptRuns[j].InProgress || showInProgressMatchesLive(attemptRuns[j], live) {
 					continue
 				}
-				if strings.EqualFold(attemptRuns[j].TaskID, pl.Left.TaskID) && (attemptRuns[j].Issued.IsZero() || (!pl.Left.FinishedAt.IsZero() && !pl.Left.FinishedAt.Before(attemptRuns[j].Issued))) {
+				if strings.EqualFold(attemptRuns[j].TaskID, pl.Left.TaskID) && !attemptRuns[j].Issued.IsZero() && !pl.Left.FinishedAt.IsZero() && !pl.Left.FinishedAt.Before(attemptRuns[j].Issued) {
 					matchedRun[j] = true
 					rCopy := attemptRuns[j]
 					match = &rCopy
@@ -807,7 +816,7 @@ func mergeShowWorkerPasses(attemptRuns []store.Run, passes []flow.PassLeft, live
 		if matchedRun[j] || attemptRuns[j].TaskID == "" {
 			continue
 		}
-		if attemptRuns[j].InProgress && live != nil && strings.EqualFold(attemptRuns[j].TaskID, live.TaskID) {
+		if showInProgressMatchesLive(attemptRuns[j], live) {
 			continue
 		}
 		rCopy := attemptRuns[j]
@@ -877,28 +886,20 @@ func showActivePassMode(rec store.Record, p flow.Progress) string {
 	return "implementing"
 }
 
-func showLeftUsage(l flow.Left) (task.Usage, int64) {
-	var roundUsage task.Usage
-	var legacy int64
-	for _, r := range l.Rounds {
-		ru := r.Usage.Clamp()
-		if hasUsage(ru) {
-			roundUsage.Input += ru.Input
-			roundUsage.Output += ru.Output
-			roundUsage.Thinking += ru.Thinking
-			roundUsage.CacheRead += ru.CacheRead
-		} else {
-			legacy += max(r.Tokens, 0)
-		}
-	}
+func showLeftUsage(l flow.Left) task.Usage {
 	u := l.Usage.Clamp()
 	if hasUsage(u) {
-		if !hasUsage(roundUsage) {
-			return u, 0
-		}
-		return u, legacy
+		return u
 	}
-	return roundUsage, legacy
+	var roundUsage task.Usage
+	for _, r := range l.Rounds {
+		ru := r.Usage.Clamp()
+		roundUsage.Input += ru.Input
+		roundUsage.Output += ru.Output
+		roundUsage.Thinking += ru.Thinking
+		roundUsage.CacheRead += ru.CacheRead
+	}
+	return roundUsage
 }
 
 func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.PassLeft, live *flow.Progress, nowTime time.Time) string {
@@ -924,8 +925,7 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 	var totalRounds int
 	var totalDur time.Duration
 	var totalUsage task.Usage
-	var legacyTokens int64
-	addUsage := func(u task.Usage, legacy int64) {
+	addUsage := func(u task.Usage) {
 		clamped := u.Clamp()
 		if hasUsage(clamped) {
 			totalUsage.Input += clamped.Input
@@ -933,17 +933,6 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 			totalUsage.Thinking += clamped.Thinking
 			totalUsage.CacheRead += clamped.CacheRead
 		}
-		if legacy > 0 {
-			legacyTokens += legacy
-		}
-	}
-	addRunUsage := func(u task.Usage, tok int64) {
-		clamped := u.Clamp()
-		if hasUsage(clamped) {
-			addUsage(clamped, 0)
-			return
-		}
-		addUsage(task.Usage{}, tok)
 	}
 	type item struct {
 		label   string
@@ -958,7 +947,7 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 		}
 		totalRounds += max(r.Rounds, 0)
 		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
-		addRunUsage(r.Usage, r.Tokens)
+		addUsage(r.Usage)
 		items = append(items, item{label: r.StageName(), mode: r.StageName(), outcome: r.Outcome, rounds: r.Rounds})
 	}
 	for i, mw := range merged {
@@ -973,14 +962,11 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 			if !l.StartedAt.IsZero() && !l.FinishedAt.IsZero() && l.FinishedAt.After(l.StartedAt) {
 				totalDur += l.FinishedAt.Sub(l.StartedAt)
 			}
-			lu, lt := showLeftUsage(l)
-			if !hasUsage(lu) && lt == 0 && mw.run != nil {
+			lu := showLeftUsage(l)
+			if !hasUsage(lu) && mw.run != nil {
 				lu = mw.run.Usage.Clamp()
-				if !hasUsage(lu) {
-					lt = max(mw.run.Tokens, 0)
-				}
 			}
-			addUsage(lu, lt)
+			addUsage(lu)
 			items = append(items, item{label: fmt.Sprintf("Pass %d", i+1), mode: mode, outcome: l.Outcome, rounds: len(l.Rounds)})
 			continue
 		}
@@ -988,7 +974,7 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 		mode := inferShowWorkerMode(i, r.TaskID, r.Mode)
 		totalRounds += max(r.Rounds, 0)
 		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
-		addRunUsage(r.Usage, r.Tokens)
+		addUsage(r.Usage)
 		items = append(items, item{label: fmt.Sprintf("Pass %d", i+1), mode: mode, outcome: r.Outcome, rounds: r.Rounds})
 	}
 	if live != nil {
@@ -999,13 +985,13 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 				totalDur += d
 			}
 		}
-		addRunUsage(live.Usage, live.TotalTokens)
+		addUsage(live.Usage)
 		items = append(items, item{label: fmt.Sprintf("Pass %d", workerCount+1), mode: showActivePassMode(rec, *live), outcome: "running", rounds: activeRounds})
 	}
 	fmt.Fprintf(&b, "Multi-pass summary for %s: %d passes, %d rounds, %s",
 		printable(rec.ID), totalPasses, totalRounds, totalDur.Round(time.Second))
-	if tok := formatUsageAndLegacyCLI(totalUsage, legacyTokens); tok != "" {
-		fmt.Fprintf(&b, ", %s", tok)
+	if hasUsage(totalUsage) {
+		fmt.Fprintf(&b, ", %s", formatUsageCLI(totalUsage))
 	}
 	b.WriteString("\n")
 	for _, it := range items {
@@ -1059,64 +1045,37 @@ func formatUsageCLI(u task.Usage) string {
 	return fmt.Sprintf("in %d / out %s / cache %s", u.Input, out, cache)
 }
 
-func formatRoundTokensCLI(u task.Usage, tokens int64) string {
-	u = u.Clamp()
-	if u.Input > 0 || u.Output > 0 || u.CacheRead > 0 {
-		return formatUsageCLI(u)
-	}
-	return fmt.Sprintf("tokens %-7d", max(tokens, 0))
-}
-
-func activeFlowRoundUsage(live flow.Progress) (task.Usage, int64) {
-	u := live.RoundUsage.Clamp()
-	tok := max(live.RoundTokens, 0)
-	if !hasUsage(u) && tok == 0 && live.Round <= 1 {
-		return live.Usage.Clamp(), max(live.TotalTokens, 0)
-	}
-	return u, tok
-}
-
-func formatUsageAndLegacyCLI(u task.Usage, legacy int64) string {
+func formatRoundTokensCLI(u task.Usage) string {
 	u = u.Clamp()
 	if hasUsage(u) {
-		s := formatUsageCLI(u)
-		if legacy > 0 {
-			combined := u.Input + u.Output + legacy
-			s += fmt.Sprintf(" + %d legacy (%d total)", legacy, combined)
-		}
-		return s
+		return formatUsageCLI(u)
 	}
-	if legacy > 0 {
-		return fmt.Sprintf("%d total", legacy)
+	return "tokens -"
+}
+
+func activeFlowRoundUsage(live flow.Progress) task.Usage {
+	u := live.RoundUsage.Clamp()
+	if !hasUsage(u) && live.Round <= 1 {
+		return live.Usage.Clamp()
 	}
-	return ""
+	return u
 }
 
 func formatLeftTokensCLI(l flow.Left) string {
-	u, legacy := showLeftUsage(l)
-	return formatUsageAndLegacyCLI(u, legacy)
+	u := showLeftUsage(l)
+	if !hasUsage(u) {
+		return ""
+	}
+	return formatUsageCLI(u)
 }
 
 func recordReviewStats(rec store.Record) task.ReviewStats {
-	var sum task.ReviewStats
 	if rec.Total.ReviewStats.HasActivity() {
-		sum = rec.Total.ReviewStats
-	} else {
-		for _, run := range rec.Runs {
-			sum.Add(run.ReviewStats)
-		}
+		return rec.Total.ReviewStats
 	}
-	legacyCLI := rec.Total.Reviews
-	if legacyCLI == 0 {
-		for _, run := range rec.Runs {
-			legacyCLI += run.Reviews
-		}
-	}
-	if legacyCLI == 0 {
-		legacyCLI = rec.Reviews
-	}
-	if sum.CLIReviews < legacyCLI {
-		sum.CLIReviews = legacyCLI
+	var sum task.ReviewStats
+	for _, run := range rec.Runs {
+		sum.Add(run.ReviewStats)
 	}
 	return sum
 }

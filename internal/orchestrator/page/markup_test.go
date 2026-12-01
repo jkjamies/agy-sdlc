@@ -40,7 +40,7 @@ func everyPage(t *testing.T) map[string]string {
 		step := 12
 		return RunProgress{
 			TaskID: "KW-5", Resume: true, SourceDir: "out.stage", StartedAt: now.Add(-20 * time.Minute), UpdatedAt: now.Add(-15 * time.Second),
-			MaxDuration: 3 * time.Hour, Round: 2, MaxRounds: 4, ReviewsUsed: 1, MaxReviews: 10, CheckFixes: 1, MaxCheckFixes: 4, TotalTokens: 4200, MaxTokens: 100000,
+			MaxDuration: 3 * time.Hour, Round: 2, MaxRounds: 4, ReviewsUsed: 1, MaxReviews: 10, CheckFixes: 1, MaxCheckFixes: 4, TotalTokens: 4200, MaxTokens: 100000, Usage: task.Usage{Input: 3500, Output: 700},
 			Stage: "agent", AgentReason: `fixing check "vet"`, StepIndex: &step, StepTool: "edit_file", StepBreadcrumb: "step 12 edit_file main.go",
 			ActiveLog: "logs/agent-2.steps.log", ActiveTail: "[+1.0s] step 12 edit_file main.go\n",
 			Rounds: []RoundSummary{{N: 1, AgentSeconds: 12, Tokens: 1000, Checks: []LeftCheck{{Name: "vet", OK: false, Took: 2 * time.Second}}, Verdict: "check vet failed"}},

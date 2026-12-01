@@ -441,14 +441,15 @@ func inferRunCheckFixes(run store.Run) int {
 }
 
 func inferRunReviewFixes(run store.Run, warn bool) int {
-	if run.Reviews <= 0 {
+	reviews := run.ReviewStats.CLIReviews
+	if reviews <= 0 {
 		return 0
 	}
 	if warn {
-		return run.Reviews
+		return reviews
 	}
-	if run.Reviews > 1 {
-		return run.Reviews - 1
+	if reviews > 1 {
+		return reviews - 1
 	}
 	return 0
 }

@@ -202,7 +202,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 		e.tick(t)
 		w2 := e.want(t, store.Waiting)
-		if len(w2.Runs) != 2 || w2.Runs[1].Mode != "continue" || w2.Runs[1].Tokens != 900 || w2.Runs[1].Reviews != 1 || w2.Tokens != 900 || w2.Reviews != 1 {
+		if len(w2.Runs) != 2 || w2.Runs[1].Mode != "continue" || w2.Runs[1].Tokens() != 900 || w2.Runs[1].ReviewStats.CLIReviews != 1 || w2.Tokens != 900 || w2.Reviews != 1 {
 			t.Fatalf("KeepOutputs LatestAttemptResult not counted: runs=%+v tokens=%d reviews=%d", w2.Runs, w2.Tokens, w2.Reviews)
 		}
 
@@ -242,7 +242,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 		e.tick(t)
 		w3 := e.want(t, store.Waiting)
-		if len(w3.Runs) != 3 || w3.Runs[2].Model.ID != "gemini-3.8-flash" || w3.Runs[2].Tokens != 450 || w3.Tokens != 450 || w3.Reviews != 1 {
+		if len(w3.Runs) != 3 || w3.Runs[2].Model.ID != "gemini-3.8-flash" || w3.Runs[2].Tokens() != 450 || w3.Tokens != 450 || w3.Reviews != 1 {
 			t.Fatalf("KeepOutputs Done.Telemetry not counted: runs=%+v tokens=%d reviews=%d", w3.Runs, w3.Tokens, w3.Reviews)
 		}
 	})
@@ -285,7 +285,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		e.jump(time.Second)
 		e.tick(t)
 		lost := e.want(t, store.Waiting)
-		if len(lost.Runs) != 1 || lost.Runs[0].InProgress || lost.Runs[0].Outcome != string(task.Failed) || lost.Runs[0].Tokens != 1800 || lost.Total.Usage.Input != 1500 {
+		if len(lost.Runs) != 1 || lost.Runs[0].InProgress || lost.Runs[0].Outcome != string(task.Failed) || lost.Runs[0].Tokens() != 1800 || lost.Total.Usage.Input != 1500 {
 			t.Fatalf("crashed worker lost-claim fallback = runs:%+v total:%+v", lost.Runs, lost.Total)
 		}
 	})
@@ -337,7 +337,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 		run := got.Runs[0]
 		b := rec.Task.Budget
-		if run.Tokens != 2*b.Tokens() || run.Usage.Input != 2*b.Tokens() || run.Usage.Output != 0 || run.Usage.CacheRead != 100*2*b.Tokens() || run.Reviews != b.Reviews() || run.Rounds != b.MaxRounds() || run.AgentSeconds != maxRunSeconds {
+		if run.Tokens() != 2*b.Tokens() || run.Usage.Input != 2*b.Tokens() || run.Usage.Output != 0 || run.Usage.CacheRead != 100*2*b.Tokens() || run.ReviewStats.CLIReviews != b.Reviews() || run.Rounds != b.MaxRounds() || run.AgentSeconds != maxRunSeconds {
 			t.Fatalf("clamped progress bounds failed: %+v", run)
 		}
 		if strings.Contains(run.Model.Label, tok) {
@@ -376,7 +376,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			Outcome:   task.Failed,
 			Telemetry: &queue.DoneTelemetry{Usage: task.Usage{Input: 300, Output: 100}},
 		}, now)
-		if !ok || telRun.Tokens != 400 || telRun.Model.ID != "gemini-3.8-pro" || telRun.Mode != "implementing" || !telRun.Issued.Equal(issued) || !telRun.FinishedAt.Equal(now) {
+		if !ok || telRun.Tokens() != 400 || telRun.Model.ID != "gemini-3.8-pro" || telRun.Mode != "implementing" || !telRun.Issued.Equal(issued) || !telRun.FinishedAt.Equal(now) {
 			t.Fatalf("runFromTelemetry fallbacks = %+v, %v", telRun, ok)
 		}
 
@@ -405,7 +405,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 				Checks: []flow.LeftCheck{{Name: "test", Seconds: 4}}, Review: &flow.LeftReview{Seconds: 6},
 			}},
 		}, now, true, "")
-		if !ok || sumRun.Tokens != 600 || sumRun.AgentSeconds != 12 || sumRun.CheckSeconds != 4 || sumRun.ReviewSeconds != 6 || sumRun.Model.ID != "gemini-3.8-pro" {
+		if !ok || sumRun.Tokens() != 600 || sumRun.AgentSeconds != 12 || sumRun.CheckSeconds != 4 || sumRun.ReviewSeconds != 6 || sumRun.Model.ID != "gemini-3.8-pro" {
 			t.Fatalf("postAgent round-sum fallback = %+v, %v", sumRun, ok)
 		}
 		// postAgent with nonzero run-wide Usage still fills missing durations from Rounds without clobbering Usage or existing durations.
@@ -424,12 +424,12 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		if !ok || durFallRun.Usage.Input != 1000 || durFallRun.Usage.Output != 200 || durFallRun.AgentSeconds != 25 || durFallRun.CheckSeconds != 7 || durFallRun.ReviewSeconds != 11 {
 			t.Fatalf("postAgent independent duration fallback = %+v, %v", durFallRun, ok)
 		}
-		// Finalized fallback on StageAgent with no Rounds but recorded tokens, plus empty-activity rejection.
+		// Finalized fallback on StageAgent with no Rounds but recorded Usage, plus empty-activity rejection.
 		if _, ok := e.o.runFromProgress(&rec, flow.Progress{TaskID: "KW-EDGE", Stage: task.StageAgent}, now, false, ""); ok {
 			t.Fatal("zero-activity finalized progress accepted")
 		}
-		crashRun, ok := e.o.runFromProgress(&rec, flow.Progress{TaskID: "KW-EDGE", Stage: task.StageAgent, TotalTokens: 250}, now, false, "")
-		if !ok || crashRun.Rounds != 1 || crashRun.Outcome != string(task.Failed) {
+		crashRun, ok := e.o.runFromProgress(&rec, flow.Progress{TaskID: "KW-EDGE", Stage: task.StageAgent, Usage: task.Usage{Input: 200, Output: 50}}, now, false, "")
+		if !ok || crashRun.Rounds != 1 || crashRun.Tokens() != 250 || crashRun.Outcome != string(task.Failed) {
 			t.Fatalf("crash StageAgent fallback = %+v, %v", crashRun, ok)
 		}
 
@@ -440,17 +440,18 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			return flow.Progress{TaskID: "KW-EDGE", Issued: issued, Stage: task.StageChecks, Round: 1, TotalTokens: 700, Usage: task.Usage{Input: 600, Output: 100}, UpdatedAt: now}, true, nil
 		}
 		e.o.count(&recD, queue.Done{TaskID: "KW-EDGE", Outcome: task.Failed, Finished: now})
-		if len(recD.Runs) != 1 || recD.Runs[0].InProgress || recD.Runs[0].Tokens != 700 {
+		if len(recD.Runs) != 1 || recD.Runs[0].InProgress || recD.Runs[0].Tokens() != 700 {
 			t.Fatalf("count Path D = %+v", recD.Runs)
 		}
-		// Stale InProgress applyRun after finalization must be ignored.
-		e.o.applyRun(&recD, store.Run{TaskID: "KW-EDGE", Issued: issued, InProgress: true, Tokens: 9999, FinishedAt: now}, false)
-		if recD.Runs[0].InProgress || recD.Runs[0].Tokens != 700 {
-			t.Fatalf("applyRun regressed finalized run: %+v", recD.Runs[0])
+		// Stale InProgress applyRun after finalization and runs missing Issued must be ignored.
+		e.o.applyRun(&recD, store.Run{TaskID: "KW-EDGE", Issued: issued, InProgress: true, Usage: task.Usage{Input: 9999}, FinishedAt: now}, false)
+		e.o.applyRun(&recD, store.Run{TaskID: "KW-EDGE", Usage: task.Usage{Input: 500}, FinishedAt: now}, true)
+		if len(recD.Runs) != 1 || recD.Runs[0].InProgress || recD.Runs[0].Tokens() != 700 {
+			t.Fatalf("applyRun regressed finalized run or accepted zero Issued: %+v", recD.Runs)
 		}
 
 		recE := rec
-		recE.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now.Add(-time.Minute), InProgress: true, Outcome: "running (checks)", Tokens: 500})
+		recE.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now.Add(-time.Minute), InProgress: true, Outcome: "running (checks)", Usage: task.Usage{Input: 500}})
 		e.o.Progress = nil
 		e.o.count(&recE, queue.Done{TaskID: "KW-EDGE", Outcome: task.Cancelled, Finished: time.Time{}})
 		if len(recE.Runs) != 1 || recE.Runs[0].InProgress || recE.Runs[0].Outcome != string(task.Cancelled) {
@@ -459,7 +460,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 
 		// finalizeLostProgress reads a completed matching result.json before falling back to Progress.
 		recLostRes := rec
-		recLostRes.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now.Add(-time.Minute), InProgress: true, Outcome: "running (checks)", Tokens: 800, Usage: task.Usage{Input: 650, Output: 150}})
+		recLostRes.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now.Add(-time.Minute), InProgress: true, Outcome: "running (checks)", Usage: task.Usage{Input: 650, Output: 150}})
 		recLostRes.Tokens = 800
 		e.o.Progress = func(string) (flow.Progress, bool, error) { return flow.Progress{}, false, nil }
 		e.o.Results = func(string) (task.Result, error) {
@@ -474,7 +475,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			}, nil
 		}
 		e.o.finalizeLostProgress(&recLostRes)
-		if len(recLostRes.Runs) != 1 || recLostRes.Runs[0].InProgress || recLostRes.Runs[0].Outcome != string(task.ReadyForPR) || recLostRes.Runs[0].Tokens != 1500 || recLostRes.Tokens != 1500 || recLostRes.Reviews != 1 {
+		if len(recLostRes.Runs) != 1 || recLostRes.Runs[0].InProgress || recLostRes.Runs[0].Outcome != string(task.ReadyForPR) || recLostRes.Runs[0].Tokens() != 1500 || recLostRes.Tokens != 1500 || recLostRes.Reviews != 1 {
 			t.Fatalf("finalizeLostProgress completed result.json = runs:%+v tokens:%d reviews:%d", recLostRes.Runs, recLostRes.Tokens, recLostRes.Reviews)
 		}
 		// Stale result.json from an earlier attempt is skipped and falls back to Progress.
@@ -486,7 +487,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			return flow.Progress{TaskID: "KW-EDGE", Issued: issued, Stage: task.StageChecks, Round: 1, TotalTokens: 650, Usage: task.Usage{Input: 500, Output: 150}, UpdatedAt: now}, true, nil
 		}
 		e.o.finalizeLostProgress(&recLostFallback)
-		if len(recLostFallback.Runs) != 1 || recLostFallback.Runs[0].InProgress || recLostFallback.Runs[0].Tokens != 650 || recLostFallback.Tokens != 650 {
+		if len(recLostFallback.Runs) != 1 || recLostFallback.Runs[0].InProgress || recLostFallback.Runs[0].Tokens() != 650 || recLostFallback.Tokens != 650 {
 			t.Fatalf("finalizeLostProgress stale result fallback = runs:%+v tokens:%d", recLostFallback.Runs, recLostFallback.Tokens)
 		}
 
@@ -494,7 +495,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		e.o.Results = nil
 		e.o.Progress = nil
 		recLost := rec
-		recLost.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now.Add(-time.Minute), InProgress: true, Outcome: "running (review)", Tokens: 800})
+		recLost.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now.Add(-time.Minute), InProgress: true, Outcome: "running (review)", Usage: task.Usage{Input: 800}})
 		e.o.finalizeLostProgress(&recLost)
 		if len(recLost.Runs) != 1 || recLost.Runs[0].InProgress || recLost.Runs[0].Outcome != string(task.Failed) {
 			t.Fatalf("finalizeLostProgress existing InProgress = %+v", recLost.Runs)
@@ -502,7 +503,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 
 		// applyOwnerActivity keeps InProgress run usage newer than owner activity.
 		recAct := rec
-		recAct.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now, InProgress: true, Tokens: 600, Reviews: 1})
+		recAct.UpsertRun(store.Run{TaskID: "KW-EDGE", Issued: issued, FinishedAt: now, InProgress: true, Usage: task.Usage{Input: 600}, ReviewStats: task.ReviewStats{CLIReviews: 1}})
 		recAct.Tokens, recAct.Reviews = 600, 1
 		applyOwnerActivity(&recAct, now.Add(-30*time.Second))
 		if recAct.Tokens != 600 || recAct.Reviews != 1 {
@@ -574,7 +575,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			State:    store.Queued,
 			Attempts: 1,
 			Task:     task.Task{ID: "KW-LEG", Kind: task.KindNew, Issued: t2, Budget: task.Budget{MaxTokens: 100_000, MaxReviews: 3}},
-			Runs:     []store.Run{{TaskID: "KW-LEG", Issued: t1, FinishedAt: t1.Add(time.Minute), Tokens: 200}},
+			Runs:     []store.Run{{TaskID: "KW-LEG", Issued: t1, FinishedAt: t1.Add(time.Minute), Usage: task.Usage{Input: 200}}},
 		}
 		e.o.Results = func(string) (task.Result, error) {
 			return task.Result{TaskID: "KW-LEG", Outcome: task.Failed, TotalTokens: 500, FinishedAt: t1.Add(2 * time.Minute)}, nil
@@ -601,4 +602,53 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			t.Fatalf("Progress fallback did not use Done.Finished: run=%+v countedAt=%v want=%v", recProgFin.Runs, recProgFin.CountedAt, doneAt)
 		}
 	})
+}
+
+func TestApplyRunTokenDeltaUsesMergedRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	issued := e.o.Now()
+	var rec store.Record
+
+	// Checkpoint 1: Input=1000, Output=200 -> 1200 tokens.
+	e.o.applyRun(&rec, store.Run{
+		TaskID:     "KW-M",
+		Issued:     issued,
+		FinishedAt: issued.Add(time.Minute),
+		InProgress: true,
+		Outcome:    "running (checks)",
+		Usage:      task.Usage{Input: 1000, Output: 200},
+	}, false)
+	if rec.Tokens != 1200 || len(rec.Runs) != 1 || rec.Runs[0].Tokens() != 1200 {
+		t.Fatalf("after checkpoint 1: tokens=%d runs=%+v", rec.Tokens, rec.Runs)
+	}
+
+	// Checkpoint 2: Input dips (900) while Output rises (500).
+	// UpsertRun merges component-wise to Input=1000, Output=500 (1500 tokens);
+	// rec.Tokens must advance by +300 to stay in lockstep with the merged run.
+	e.o.applyRun(&rec, store.Run{
+		TaskID:      "KW-M",
+		Issued:      issued,
+		FinishedAt:  issued.Add(2 * time.Minute),
+		InProgress:  true,
+		Outcome:     "running (review)",
+		Usage:       task.Usage{Input: 900, Output: 500},
+		ReviewStats: task.ReviewStats{CLIReviews: 1},
+	}, false)
+	if rec.Tokens != 1500 || rec.Reviews != 1 || rec.Runs[0].Tokens() != 1500 || rec.Total.Usage.Input+rec.Total.Usage.Output != 1500 {
+		t.Fatalf("after component-wise merge checkpoint: tokens=%d reviews=%d run=%+v total=%+v", rec.Tokens, rec.Reviews, rec.Runs[0], rec.Total)
+	}
+
+	// Finalization with lower values preserves non-negative zero delta.
+	e.o.applyRun(&rec, store.Run{
+		TaskID:     "KW-M",
+		Issued:     issued,
+		FinishedAt: issued.Add(3 * time.Minute),
+		InProgress: false,
+		Outcome:    string(task.ReadyForPR),
+		Usage:      task.Usage{Input: 800, Output: 100},
+	}, true)
+	if rec.Tokens != 1500 || rec.Reviews != 1 || rec.Runs[0].Tokens() != 1500 {
+		t.Fatalf("after regressive finalization: tokens=%d reviews=%d run=%+v", rec.Tokens, rec.Reviews, rec.Runs[0])
+	}
 }

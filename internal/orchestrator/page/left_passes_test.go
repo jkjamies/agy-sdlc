@@ -67,12 +67,12 @@ func TestLeftRendersMultiPassOverviewActiveBannerAndCollapsiblePastPasses(t *tes
 			{Seq: 2, Left: RunLeft{
 				TaskID: "KW-40", Mode: "implementing", StartedAt: now.Add(-65 * time.Minute), FinishedAt: now.Add(-60 * time.Minute),
 				Outcome: string(task.Failed), Reason: "test check failed", Failed: "test", Tail: "--- FAIL: TestOldPass",
-				Rounds: []RoundSummary{{N: 1, AgentSeconds: 45, Tokens: 1200, Checks: []LeftCheck{{Name: "test", OK: false, Took: 3 * time.Second}}, Verdict: "check test failed"}},
+				Rounds: []RoundSummary{{N: 1, AgentSeconds: 45, Usage: task.Usage{Input: 1000, Output: 200}, Checks: []LeftCheck{{Name: "test", OK: false, Took: 3 * time.Second}}, Verdict: "check test failed"}},
 			}},
 			{Seq: 3, Left: RunLeft{
 				TaskID: "KW-40", Mode: "continue", StartedAt: now.Add(-35 * time.Minute), FinishedAt: now.Add(-30 * time.Minute),
 				Outcome: string(task.Failed), Reason: "agent run untrusted: agy stalled", Steps: "[+1200s] stalled",
-				Rounds: []RoundSummary{{N: 1, AgentSeconds: 60, Tokens: 900, Verdict: "agent run untrusted: agy stalled"}},
+				Rounds: []RoundSummary{{N: 1, AgentSeconds: 60, Usage: task.Usage{Input: 750, Output: 150}, Verdict: "agent run untrusted: agy stalled"}},
 			}},
 		}, nil
 	}
@@ -87,7 +87,7 @@ func TestLeftRendersMultiPassOverviewActiveBannerAndCollapsiblePastPasses(t *tes
 		"4m / 30m",
 		"In 1,500 · Out 300 · Cache 4,500",
 		"Multi-pass overview",
-		"In 3,300 · Out 560 · Cache 9,000 (73.2%) &#43; 2,100 legacy (5,960 total)",
+		"In 5,050 · Out 910 · Cache 9,000 (64.1%)",
 		"Past passes (2)",
 		`data-disclosure="pass-kw-40-2"`,
 		`data-disclosure="pass-kw-40-3"`,
@@ -229,16 +229,16 @@ func TestMultiPassAndActiveBannerBranches(t *testing.T) {
 
 	// buildMultiPassView without archived passes (fallback to store.Run) + live plan + pruned record render.
 	runs := []store.Run{
-		{Stage: "route", Outcome: "routed", Rounds: 1, Tokens: 50, AgentSeconds: 2},
-		{TaskID: "KW-41", Stage: "run", Outcome: string(task.Failed), Rounds: 1, Tokens: 400, AgentSeconds: 20},
+		{Stage: "route", Outcome: "routed", Rounds: 1, Usage: task.Usage{Input: 40, Output: 10}, AgentSeconds: 2},
+		{TaskID: "KW-41", Stage: "run", Outcome: string(task.Failed), Rounds: 1, Usage: task.Usage{Input: 350, Output: 50}, AgentSeconds: 20},
 	}
-	mpLegacy := buildMultiPassView(now, Row{LivePlan: &PlanProgress{StartedAt: now.Add(-10 * time.Second)}}, runs, mergeWorkerPasses(runs, nil), nil)
-	if mpLegacy.TotalPasses != 3 || mpLegacy.TotalTokens != "450 total" {
-		t.Errorf("mpLegacy = %+v", mpLegacy)
+	mpRuns := buildMultiPassView(now, Row{LivePlan: &PlanProgress{StartedAt: now.Add(-10 * time.Second)}}, runs, mergeWorkerPasses(runs, nil), nil)
+	if mpRuns.TotalPasses != 3 || mpRuns.TotalTokens != "In 390 · Out 60 · Cache 0" {
+		t.Errorf("mpRuns = %+v", mpRuns)
 	}
-	liveOne := &RunProgress{TaskID: "KW-41", StartedAt: now.Add(time.Minute), TotalTokens: 100}
+	liveOne := &RunProgress{TaskID: "KW-41", StartedAt: now.Add(time.Minute), Usage: task.Usage{Input: 80, Output: 20}}
 	mpEmpty := buildMultiPassView(now, Row{LiveRun: liveOne}, nil, nil, liveOne)
-	if mpEmpty.TotalPasses != 1 || mpEmpty.TotalTokens != "100 total" {
+	if mpEmpty.TotalPasses != 1 || mpEmpty.TotalTokens != "In 80 · Out 20 · Cache 0" {
 		t.Errorf("mpEmpty = %+v", mpEmpty)
 	}
 	mpZeroTok := buildMultiPassView(now, Row{LivePlan: &PlanProgress{StartedAt: now.Add(time.Minute)}}, nil, nil, nil)
@@ -288,7 +288,7 @@ func TestMultiPassAndActiveBannerBranches(t *testing.T) {
 	// Merging keeps unarchived counted runs alongside retained archives and reconciles duplicate live snapshots by execution identity.
 	tStart := now.Add(-5 * time.Minute)
 	unarchivedRuns := []store.Run{
-		{TaskID: "KW-OK", Mode: "implementing", FinishedAt: t0.Add(-10 * time.Minute), Outcome: string(task.Failed), Rounds: 1, Tokens: 500, AgentSeconds: 15},
+		{TaskID: "KW-OK", Mode: "implementing", FinishedAt: t0.Add(-10 * time.Minute), Outcome: string(task.Failed), Rounds: 1, Usage: task.Usage{Input: 400, Output: 100}, AgentSeconds: 15},
 		{TaskID: "KW-OK", Mode: "continue", FinishedAt: t0, Outcome: string(task.Failed), Rounds: 1, Usage: task.Usage{Input: 200, Output: 50}},
 	}
 	retainedArch := []PassLeft{
@@ -305,38 +305,37 @@ func TestMultiPassAndActiveBannerBranches(t *testing.T) {
 		t.Fatal("reconcileLiveRun(newer continuation) = nil, want live")
 	}
 	mpArch := buildMultiPassView(now, Row{}, unarchivedRuns, mergedBoth, nil)
-	if mpArch.TotalPasses != 2 || mpArch.WorkerPasses != 2 || mpArch.Items[0].Mode != "implementing" || mpArch.Items[1].Mode != "continue" || !strings.Contains(mpArch.TotalTokens, "+ 500 legacy (750 total)") {
-		t.Fatalf("buildMultiPassView merged+legacy = %+v", mpArch)
+	if mpArch.TotalPasses != 2 || mpArch.WorkerPasses != 2 || mpArch.Items[0].Mode != "implementing" || mpArch.Items[1].Mode != "continue" || mpArch.TotalTokens != "In 600 · Out 150 · Cache 0" {
+		t.Fatalf("buildMultiPassView merged = %+v", mpArch)
 	}
 
-	// Archive without token figures recovers legacy Tokens from matched store.Run in both overview total and pass row.
-	recoveredRun := []store.Run{{TaskID: "KW-REC", Mode: "implementing", FinishedAt: t0, Outcome: string(task.Failed), Rounds: 1, Tokens: 500}}
+	// Archive without token figures recovers structured Usage from matched store.Run in both overview total and pass row.
+	recoveredRun := []store.Run{{TaskID: "KW-REC", Mode: "implementing", FinishedAt: t0, Outcome: string(task.Failed), Rounds: 1, Usage: task.Usage{Input: 400, Output: 100}}}
 	emptyTokArch := []PassLeft{{Seq: 1, Left: RunLeft{TaskID: "KW-REC", FinishedAt: t0, Outcome: string(task.Failed)}}}
 	mergedRec := mergeWorkerPasses(recoveredRun, emptyTokArch)
 	mpRec := buildMultiPassView(now, Row{}, recoveredRun, mergedRec, nil)
-	if mpRec.TotalTokens != "500 total" || len(mpRec.Items) != 1 || mpRec.Items[0].Tokens != "500 total" {
-		t.Fatalf("recovered legacy token row/total mismatch = %+v", mpRec)
+	if mpRec.TotalTokens != "In 400 · Out 100 · Cache 0" || len(mpRec.Items) != 1 || mpRec.Items[0].Tokens != "In 400 · Out 100 · Cache 0" {
+		t.Fatalf("recovered usage row/total mismatch = %+v", mpRec)
 	}
 	pastRec := buildPastPassViews(now, emptyTokArch, mergedRec)
-	if len(pastRec) != 1 || pastRec[0].Tokens != "500 total" {
-		t.Fatalf("buildPastPassViews recovered token mismatch = %+v", pastRec)
+	if len(pastRec) != 1 || pastRec[0].Tokens != "In 400 · Out 100 · Cache 0" {
+		t.Fatalf("buildPastPassViews recovered usage mismatch = %+v", pastRec)
 	}
 
-	// Mixed rounds (one legacy Tokens-only round + one structured Usage round) retain all tokens without double-counting.
-	mixedArch := []PassLeft{{Seq: 1, Left: RunLeft{
+	// Archive without top-level Left.Usage sums structured Usage across rounds.
+	multiRoundArch := []PassLeft{{Seq: 1, Left: RunLeft{
 		TaskID:     "KW-MIX",
 		FinishedAt: t0,
 		Outcome:    string(task.Failed),
-		Usage:      task.Usage{Input: 150, Output: 50},
 		Rounds: []RoundSummary{
-			{N: 1, Tokens: 300},
-			{N: 2, Tokens: 200, Usage: task.Usage{Input: 150, Output: 50}},
+			{N: 1, Usage: task.Usage{Input: 250, Output: 50}},
+			{N: 2, Usage: task.Usage{Input: 150, Output: 50}},
 		},
 	}}}
-	mpMixed := buildMultiPassView(now, Row{}, nil, mergeWorkerPasses(nil, mixedArch), nil)
-	wantMixedTok := "In 150 · Out 50 · Cache 0 + 300 legacy (500 total)"
-	if mpMixed.TotalTokens != wantMixedTok || len(mpMixed.Items) != 1 || mpMixed.Items[0].Tokens != wantMixedTok {
-		t.Fatalf("mixed rounds pass row/total = %+v, want %q", mpMixed, wantMixedTok)
+	mpMultiRound := buildMultiPassView(now, Row{}, nil, mergeWorkerPasses(nil, multiRoundArch), nil)
+	wantMultiRoundTok := "In 400 · Out 100 · Cache 0"
+	if mpMultiRound.TotalTokens != wantMultiRoundTok || len(mpMultiRound.Items) != 1 || mpMultiRound.Items[0].Tokens != wantMultiRoundTok {
+		t.Fatalf("multi-round pass row/total = %+v, want %q", mpMultiRound, wantMultiRoundTok)
 	}
 }
 
@@ -397,57 +396,21 @@ func TestMergeWorkerPassesDeduplicatesInProgressAgainstLiveAndArchive(t *testing
 		t.Fatalf("mergeWorkerPassesWithLive with mismatched Issued = %d, want 2 (retaining retry B checkpoint)", len(got))
 	}
 
-	// Legacy progress without Issued suppresses retry B only when timestamps identify the same attempt.
-	legacyEarlier := &RunProgress{
-		TaskID:    "KW-IP",
-		Stage:     string(task.StageChecks),
-		StartedAt: issued.Add(-5 * time.Minute),
-		UpdatedAt: issued.Add(-4 * time.Minute),
-	}
-	if got := mergeWorkerPassesWithLive(runs, nil, legacyEarlier); len(got) != 2 {
-		t.Fatalf("mergeWorkerPassesWithLive with earlier legacy progress = %d, want 2", len(got))
-	}
-	legacyUntimed := &RunProgress{TaskID: "KW-IP", Stage: string(task.StageChecks)}
-	if got := mergeWorkerPassesWithLive(runs, nil, legacyUntimed); len(got) != 2 {
-		t.Fatalf("mergeWorkerPassesWithLive with untimed legacy progress = %d, want 2", len(got))
-	}
-	legacySameAttempt := &RunProgress{
+	// Progress or InProgress runs missing Issued do not match by timestamp heuristics.
+	zeroIssuedLive := &RunProgress{
 		TaskID:    "KW-IP",
 		Stage:     string(task.StageChecks),
 		StartedAt: issued,
 		UpdatedAt: now.Add(-1 * time.Minute),
 	}
-	if got := mergeWorkerPassesWithLive(runs, nil, legacySameAttempt); len(got) != 1 {
-		t.Fatalf("mergeWorkerPassesWithLive with same-attempt legacy progress = %d, want 1", len(got))
+	if got := mergeWorkerPassesWithLive(runs, nil, zeroIssuedLive); len(got) != 2 {
+		t.Fatalf("mergeWorkerPassesWithLive with zero-Issued live = %d, want 2", len(got))
 	}
-	// Legacy progress with zero StartedAt and UpdatedAt before run.Issued must not suppress retry B.
-	legacyUpdatedBefore := &RunProgress{
-		TaskID:    "KW-IP",
-		Stage:     string(task.StageChecks),
-		UpdatedAt: issued.Add(-time.Second),
-	}
-	if got := mergeWorkerPassesWithLive(runs, nil, legacyUpdatedBefore); len(got) != 2 {
-		t.Fatalf("mergeWorkerPassesWithLive with UpdatedAt < Issued = %d, want 2", len(got))
-	}
-	// Legacy InProgress run without Issued matches live progress with Issued only when FinishedAt >= live.Issued,
-	// and matches legacy live progress without Issued unless FinishedAt < live.StartedAt.
-	legacyRuns := []store.Run{
-		{TaskID: "KW-IP", FinishedAt: issued.Add(-time.Minute), InProgress: true, Outcome: "running (checks)"},
-	}
-	if got := mergeWorkerPassesWithLive(legacyRuns, nil, live); len(got) != 1 {
-		t.Fatalf("legacy InProgress run before live.Issued = %d, want 1 (kept)", len(got))
-	}
-	legacyRunsAfter := []store.Run{
+	zeroIssuedRuns := []store.Run{
 		{TaskID: "KW-IP", FinishedAt: issued.Add(time.Second), InProgress: true, Outcome: "running (checks)"},
 	}
-	if got := mergeWorkerPassesWithLive(legacyRunsAfter, nil, live); len(got) != 0 {
-		t.Fatalf("legacy InProgress run at/after live.Issued = %d, want 0 (deduplicated)", len(got))
-	}
-	if got := mergeWorkerPassesWithLive(legacyRuns, nil, legacySameAttempt); len(got) != 1 {
-		t.Fatalf("legacy InProgress run before legacy live.StartedAt = %d, want 1 (kept)", len(got))
-	}
-	if got := mergeWorkerPassesWithLive(legacyRunsAfter, nil, legacySameAttempt); len(got) != 0 {
-		t.Fatalf("legacy InProgress run at/after legacy live.StartedAt = %d, want 0 (deduplicated)", len(got))
+	if got := mergeWorkerPassesWithLive(zeroIssuedRuns, nil, live); len(got) != 1 {
+		t.Fatalf("zero-Issued InProgress run matched live = %d, want 1 (kept)", len(got))
 	}
 }
 
@@ -472,7 +435,6 @@ func TestLeftConsistencyLastStepAndArchivedFallbackDuringRetry(t *testing.T) {
 		Mode:       "implementing",
 		Outcome:    string(task.Failed),
 		Rounds:     1,
-		Tokens:     323302,
 		Usage:      task.Usage{Input: 303031, Output: 20271, CacheRead: 3941756},
 	})
 	f.recs = []store.Record{rec}

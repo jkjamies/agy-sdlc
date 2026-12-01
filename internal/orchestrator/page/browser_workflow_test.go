@@ -452,7 +452,7 @@ func TestWorkflowDiagramTransitionsFromAgentThroughDoneToPublisherInABrowser(t *
 				pubRec.State = store.Published
 				pubRec.PR, pubRec.PRURL = 91, "https://github.com/o/r/pull/91"
 				pubRec.Reason = "pushed abc1234"
-				pubRec.Runs = []store.Run{{TaskID: "KW-91", Stage: "run", FinishedAt: now, Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1}}
+				pubRec.Runs = []store.Run{{TaskID: "KW-91", Stage: "run", FinishedAt: now, Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}}}
 				f.recs = []store.Record{pubRec}
 				f.snap = queue.Snapshot{}
 			}

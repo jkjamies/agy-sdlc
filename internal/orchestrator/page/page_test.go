@@ -237,7 +237,7 @@ func TestARecordShowsEachRunsModelAndTokens(t *testing.T) {
 	f := newFixture()
 	rec := record("KW-1", store.Queued, "Add a sitemap", "handed to the worker")
 	rec.Runs = []store.Run{
-		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 2, Reviews: 1, Why: "the rule docs = gemini-3.8-flash-high",
+		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1}, Why: "the rule docs = gemini-3.8-flash-high",
 			Model: task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)", Effort: "high"},
 			Usage: task.Usage{Input: 81723, Output: 7346, Thinking: 5872, CacheRead: 431529}},
 		{TaskID: "KW-1", FinishedAt: now, Outcome: "failed", Rounds: 1},

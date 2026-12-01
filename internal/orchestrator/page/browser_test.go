@@ -218,7 +218,7 @@ func TestRecordSplitLayoutAndNavigationWorkInABrowser(t *testing.T) {
 	rec.Runs = []store.Run{
 		{
 			TaskID: "KW-1", FinishedAt: now.Add(-20 * time.Minute), Outcome: "checks failed on wide integration matrix",
-			Rounds: 3, Reviews: 2, Why: "the rule feature high repo:kodalitywasm = gemini-3.8-pro-high",
+			Rounds: 3, ReviewStats: task.ReviewStats{CLIReviews: 2}, Why: "the rule feature high repo:kodalitywasm = gemini-3.8-pro-high",
 			Model: task.Model{ID: "gemini-3.8-pro-high-preview-2026-11", Label: "Gemini 3.8 Pro (High Effort)"},
 			Usage: task.Usage{Input: 198228, Output: 24510, Thinking: 18420, CacheRead: 1431529},
 		},
@@ -354,7 +354,6 @@ func TestCodeRabbitReviewTablesRenderInBothPalettesInBrowser(t *testing.T) {
 		Rounds:      1,
 		Model:       task.Model{ID: "gemini-4-pro"},
 		Usage:       task.Usage{Input: 500, Output: 100},
-		Reviews:     1,
 		ReviewStats: task.ReviewStats{CLIReviews: 1, Major: 1, Accepted: 1},
 	}}
 	rec.PRReviews = []store.PRReviewEvent{{
@@ -364,7 +363,6 @@ func TestCodeRabbitReviewTablesRenderInBothPalettesInBrowser(t *testing.T) {
 	rec.Total = store.Total{
 		Runs:        1,
 		Rounds:      1,
-		Reviews:     1,
 		Usage:       task.Usage{Input: 500, Output: 100},
 		ReviewStats: task.ReviewStats{CLIReviews: 1, PRReviews: 2, Critical: 1, Major: 1, Nitpick: 1, Accepted: 1, Rejected: 1, Escalated: 1},
 	}

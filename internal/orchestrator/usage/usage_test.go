@@ -14,7 +14,7 @@ var now = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 
 // run is a run that finished days ago, on model, using tokens in and out.
 func run(days int, model string, in, out int64) store.Run {
-	return store.Run{FinishedAt: now.AddDate(0, 0, -days), Model: task.Model{ID: model}, Rounds: 2, Reviews: 1,
+	return store.Run{FinishedAt: now.AddDate(0, 0, -days), Model: task.Model{ID: model}, Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1},
 		Usage: task.Usage{Input: in, Output: out, Thinking: out / 2, CacheRead: 10 * in}, AgentSeconds: 60, CheckSeconds: 30, ReviewSeconds: 15}
 }
 
@@ -38,7 +38,7 @@ func TestUsageIsSummedByWindowModelAndRepoAndAllTime(t *testing.T) {
 		t.Fatalf("windows = %+v", s.Windows)
 	}
 	week, month := s.Windows[0], s.Windows[1]
-	if week.All.Runs != 3 || week.All.Tokens() != 100+10+300+30+1+1 || week.All.Rounds != 6 || week.All.Reviews != 3 || week.All.AgentSeconds != 180 {
+	if week.All.Runs != 3 || week.All.Tokens() != 100+10+300+30+1+1 || week.All.Rounds != 6 || week.All.ReviewStats.CLIReviews != 3 || week.All.AgentSeconds != 180 {
 		t.Errorf("the week = %+v", week.All)
 	}
 	if month.All.Runs != 4 || month.All.Tokens() != 1100+442 {
@@ -78,7 +78,7 @@ func TestUsageIncludesStageBreakdownAllTimeByRepoAndDeduplicatedPRs(t *testing.T
 		r := run(days, model, in, out)
 		r.Stage = stage
 		r.Rounds = 1
-		r.Reviews = 0
+		r.ReviewStats = task.ReviewStats{}
 		r.CheckSeconds = 0
 		r.ReviewSeconds = 0
 		return r
@@ -464,7 +464,6 @@ func TestUsageCodeRabbitReviewStatsAcrossWindowsAndAllTime(t *testing.T) {
 					FinishedAt:  now.Add(-2 * 24 * time.Hour),
 					Model:       task.Model{ID: "gemini-3.8-flash-high"},
 					Usage:       task.Usage{Input: 100},
-					Reviews:     2,
 					ReviewStats: task.ReviewStats{CLIReviews: 2, Critical: 1, Major: 1, Accepted: 2},
 				},
 			},
@@ -478,7 +477,6 @@ func TestUsageCodeRabbitReviewStatsAcrossWindowsAndAllTime(t *testing.T) {
 			Total: store.Total{
 				Runs:        1,
 				Usage:       task.Usage{Input: 100},
-				Reviews:     2,
 				ReviewStats: task.ReviewStats{CLIReviews: 2, PRReviews: 3, Critical: 2, Major: 2, Minor: 2, Nitpick: 1, Accepted: 4, Rejected: 1, Escalated: 1},
 			},
 		},
@@ -497,8 +495,8 @@ func TestUsageCodeRabbitReviewStatsAcrossWindowsAndAllTime(t *testing.T) {
 
 	s := Of(records, now)
 	week := s.Windows[0]
-	if week.All.Reviews != 2 || week.All.ReviewStats.CLIReviews != 2 || week.All.ReviewStats.PRReviews != 2 {
-		t.Fatalf("7d ReviewStats = %+v (headline=%d)", week.All.ReviewStats, week.All.Reviews)
+	if week.All.ReviewStats.CLIReviews != 2 || week.All.ReviewStats.PRReviews != 2 {
+		t.Fatalf("7d ReviewStats = %+v", week.All.ReviewStats)
 	}
 	if len(week.ByModel) != 1 || week.ByModel[0].ReviewStats.CLIReviews != 2 || week.ByModel[0].ReviewStats.PRReviews != 0 {
 		t.Fatalf("7d ByModel = %+v", week.ByModel)
@@ -507,54 +505,11 @@ func TestUsageCodeRabbitReviewStatsAcrossWindowsAndAllTime(t *testing.T) {
 	if month.All.ReviewStats.PRReviews != 3 || month.All.ReviewStats.Major != 2 {
 		t.Fatalf("30d All.ReviewStats = %+v", month.All.ReviewStats)
 	}
-	if s.AllTime.Reviews != 2 || s.AllTime.ReviewStats.PRReviews != 4 || s.AllTime.ReviewStats.Critical != 2 {
-		t.Fatalf("AllTime ReviewStats = %+v (headline=%d)", s.AllTime.ReviewStats, s.AllTime.Reviews)
+	if s.AllTime.ReviewStats.CLIReviews != 2 || s.AllTime.ReviewStats.PRReviews != 4 || s.AllTime.ReviewStats.Critical != 2 {
+		t.Fatalf("AllTime ReviewStats = %+v", s.AllTime.ReviewStats)
 	}
 	if len(s.AllTimeByRepo) != 2 {
 		t.Fatalf("AllTimeByRepo = %+v, want 2 repos including PR-only beta", s.AllTimeByRepo)
-	}
-}
-
-func TestUsageCarriesLegacyCLIReviewsWithoutDoubleCounting(t *testing.T) {
-	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
-	records := []store.Record{
-		{
-			ID:     "LEG-1",
-			Ticket: tickets.Ticket{Repo: "alpha"},
-			Runs: []store.Run{
-				{
-					TaskID:     "LEG-1-1",
-					FinishedAt: now.Add(-24 * time.Hour),
-					Model:      task.Model{ID: "gemini-3.8-flash-high"},
-					Usage:      task.Usage{Input: 50},
-					Reviews:    3,
-				},
-			},
-			PRReviews: []store.PRReviewEvent{
-				{At: now.Add(-12 * time.Hour), Stats: task.ReviewStats{PRReviews: 1, Minor: 2}},
-			},
-			Total: store.Total{
-				Runs:        2,
-				Usage:       task.Usage{Input: 100},
-				Reviews:     5,
-				ReviewStats: task.ReviewStats{CLIReviews: 1, PRReviews: 1, Minor: 2},
-			},
-		},
-	}
-
-	s := Of(records, now)
-	week := s.Windows[0]
-	if week.All.Reviews != 3 || week.All.ReviewStats.CLIReviews != 3 || week.All.ReviewStats.PRReviews != 1 || week.All.ReviewStats.TotalRuns() != 4 {
-		t.Fatalf("7d legacy ReviewStats = %+v (headline=%d), want CLI=3 PR=1 Total=4", week.All.ReviewStats, week.All.Reviews)
-	}
-	if len(week.ByModel) != 1 || week.ByModel[0].ReviewStats.CLIReviews != 3 || week.ByModel[0].ReviewStats.PRReviews != 0 {
-		t.Fatalf("7d ByModel = %+v, want CLI=3 PR=0", week.ByModel)
-	}
-	if s.AllTime.Reviews != 5 || s.AllTime.ReviewStats.CLIReviews != 5 || s.AllTime.ReviewStats.PRReviews != 1 || s.AllTime.ReviewStats.TotalRuns() != 6 {
-		t.Fatalf("AllTime legacy ReviewStats = %+v (headline=%d), want CLI=5 PR=1 Total=6", s.AllTime.ReviewStats, s.AllTime.Reviews)
-	}
-	if len(s.AllTimeByRepo) != 1 || s.AllTimeByRepo[0].ReviewStats.CLIReviews != 5 {
-		t.Fatalf("AllTimeByRepo = %+v, want CLI=5", s.AllTimeByRepo)
 	}
 }
 
@@ -875,14 +830,13 @@ func TestUsageIncludesInProgressCheckpointsWithoutDoubleCounting(t *testing.T) {
 		Stage:        "run",
 		Model:        task.Model{ID: "gemini-3.8-pro"},
 		Rounds:       1,
-		Tokens:       1500,
 		Usage:        task.Usage{Input: 1000, Output: 500, CacheRead: 4000},
 		AgentSeconds: 25,
 	})
 	// Second record exercises fallback from zero FinishedAt to Issued for an InProgress checkpoint,
-	// plus ignoring a legacy non-InProgress run with zero FinishedAt.
+	// plus ignoring a non-InProgress run with zero FinishedAt.
 	recB := store.Record{ID: "IP-2", Ticket: tickets.Ticket{Repo: "beta"}, State: store.Fixing}
-	recB.Runs = append(recB.Runs, store.Run{TaskID: "legacy-zero", Stage: "run", Usage: task.Usage{Input: 9999}})
+	recB.Runs = append(recB.Runs, store.Run{TaskID: "zero-finished", Stage: "run", Usage: task.Usage{Input: 9999}})
 	recB.UpsertRun(store.Run{
 		TaskID:       "beta-pr1-r1",
 		Issued:       nowTime.Add(-5 * time.Minute),
@@ -891,15 +845,13 @@ func TestUsageIncludesInProgressCheckpointsWithoutDoubleCounting(t *testing.T) {
 		Stage:        "fix",
 		Model:        task.Model{ID: "gemini-3.8-flash"},
 		Rounds:       1,
-		Tokens:       600,
 		Usage:        task.Usage{Input: 400, Output: 200},
-		Reviews:      1,
 		ReviewStats:  task.ReviewStats{CLIReviews: 1, Minor: 2},
 		AgentSeconds: 10,
 	})
 
 	mid := Of([]store.Record{recA, recB}, nowTime)
-	if mid.Windows[0].All.Runs != 2 || mid.Windows[0].All.Tokens() != 2100 || mid.Windows[0].All.Reviews != 1 {
+	if mid.Windows[0].All.Runs != 2 || mid.Windows[0].All.Tokens() != 2100 || mid.Windows[0].All.ReviewStats.CLIReviews != 1 {
 		t.Fatalf("7d mid-run usage = %+v; want 2 runs, 2100 tokens, 1 review", mid.Windows[0].All)
 	}
 	if mid.Windows[1].All.Runs != 2 || mid.AllTime.Runs != 2 || mid.AllTime.Tokens() != 2100 {
@@ -916,16 +868,14 @@ func TestUsageIncludesInProgressCheckpointsWithoutDoubleCounting(t *testing.T) {
 		Stage:         "run",
 		Model:         task.Model{ID: "gemini-3.8-pro"},
 		Rounds:        2,
-		Tokens:        2400,
 		Usage:         task.Usage{Input: 1600, Output: 800, CacheRead: 7000},
-		Reviews:       1,
 		ReviewStats:   task.ReviewStats{CLIReviews: 1},
 		AgentSeconds:  40,
 		CheckSeconds:  15,
 		ReviewSeconds: 20,
 	})
 	fin := Of([]store.Record{recA}, nowTime)
-	if fin.Windows[0].All.Runs != 1 || fin.Windows[0].All.Tokens() != 2400 || fin.Windows[0].All.Rounds != 2 || fin.Windows[0].All.Reviews != 1 {
+	if fin.Windows[0].All.Runs != 1 || fin.Windows[0].All.Tokens() != 2400 || fin.Windows[0].All.Rounds != 2 || fin.Windows[0].All.ReviewStats.CLIReviews != 1 {
 		t.Fatalf("7d finalized usage = %+v; want 1 run, 2400 tokens, 2 rounds, 1 review", fin.Windows[0].All)
 	}
 	if fin.AllTime.Runs != 1 || fin.AllTime.Tokens() != 2400 || fin.AllTime.Rounds != 2 {

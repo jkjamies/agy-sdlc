@@ -27,7 +27,7 @@ func TestRecordLeftWorkflowModulesAndLegend(t *testing.T) {
 	}
 	rec.Runs = []store.Run{
 		{Stage: "plan", Outcome: "planned"},
-		{TaskID: "KW-WF-1", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, Reviews: 1},
+		{TaskID: "KW-WF-1", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 1, ReviewStats: task.ReviewStats{CLIReviews: 1}},
 	}
 	f.recs = []store.Record{rec}
 	f.page.Left = func(string) (RunLeft, error) {
@@ -273,17 +273,16 @@ func TestRecordLiveRunsOverlayAndSettling(t *testing.T) {
 	f.snap = queue.Snapshot{}
 	f.recs[0].State = store.Published
 	f.recs[0].UpsertRun(store.Run{
-		TaskID:     "KW-LIVE",
-		Issued:     issued,
-		FinishedAt: now.Add(-2 * time.Second),
-		InProgress: false,
-		Outcome:    string(task.ReadyForPR),
-		Stage:      "run",
-		Model:      task.Model{ID: "gemini-3.8-pro", Label: "Pro"},
-		Rounds:     2,
-		Tokens:     2400,
-		Usage:      task.Usage{Input: 1900, Output: 500},
-		Reviews:    1,
+		TaskID:      "KW-LIVE",
+		Issued:      issued,
+		FinishedAt:  now.Add(-2 * time.Second),
+		InProgress:  false,
+		Outcome:     string(task.ReadyForPR),
+		Stage:       "run",
+		Model:       task.Model{ID: "gemini-3.8-pro", Label: "Pro"},
+		Rounds:      2,
+		Usage:       task.Usage{Input: 1900, Output: 500},
+		ReviewStats: task.ReviewStats{CLIReviews: 1},
 	})
 	bodyDone := f.get(t, "/"+testKey+"/record/KW-LIVE").Body.String()
 	if strings.Contains(bodyDone, `class="round-active"`) || !strings.Contains(bodyDone, `ready_for_pr`) || !strings.Contains(bodyDone, `2,400 tokens`) {
@@ -326,7 +325,7 @@ func TestRecordLiveRunsOverlayAndSettling(t *testing.T) {
 			Checks: []LeftCheck{{Name: "test", Took: 3 * time.Second}}, Review: &LeftReview{Seconds: 5},
 		}},
 	})
-	if len(rFallback.Runs) != 1 || rFallback.Runs[0].Stage != "fix" || rFallback.Runs[0].Model.ID != "gemini-3.8-pro" || rFallback.Runs[0].Tokens != 800 || rFallback.Runs[0].AgentSeconds != 10 || rFallback.Runs[0].CheckSeconds != 3 || rFallback.Runs[0].ReviewSeconds != 5 {
+	if len(rFallback.Runs) != 1 || rFallback.Runs[0].Stage != "fix" || rFallback.Runs[0].Model.ID != "gemini-3.8-pro" || rFallback.Runs[0].Tokens() != 800 || rFallback.Runs[0].AgentSeconds != 10 || rFallback.Runs[0].CheckSeconds != 3 || rFallback.Runs[0].ReviewSeconds != 5 {
 		t.Fatalf("overlayLiveRun fallback mismatch: %+v", rFallback.Runs)
 	}
 	rEmptyStage := baseRow
@@ -377,31 +376,19 @@ func TestRecordLiveRunsOverlayAndSettling(t *testing.T) {
 		t.Errorf("/record missing live overlay row on MaxRuns record:\n%s", recFullBody)
 	}
 
-	// 8. Legacy record Tokens are preserved when the first structured live checkpoint appears,
-	// without double-counting Tokens on records whose usage is already represented in Total.
-	legacyRow := Row{
+	// 8. DisplayTokens derives strictly from structured Total.Usage / Runs without double-counting Record.Tokens.
+	runsFallbackRow := Row{
 		Record: store.Record{
-			ID:     "KW-LEGACY",
-			State:  store.Queued,
-			Tokens: 900,
-			Task:   task.Task{ID: "KW-LEGACY", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
+			ID:     "KW-RUNS-FALLBACK",
+			Tokens: 9999,
+			Runs: []store.Run{
+				{TaskID: "KW-RUNS-FALLBACK", Issued: issued, Usage: task.Usage{Input: 400, Output: 100}},
+			},
 		},
 		Now: now,
 	}
-	if legacyRow.DisplayTokens() != 900 {
-		t.Fatalf("legacy DisplayTokens before overlay = %d, want 900", legacyRow.DisplayTokens())
-	}
-	overlayLiveRun(&legacyRow, RunProgress{
-		TaskID:      "KW-LEGACY",
-		Issued:      issued,
-		Stage:       string(task.StageChecks),
-		Round:       1,
-		TotalTokens: 100,
-		Usage:       task.Usage{Input: 80, Output: 20},
-		UpdatedAt:   now.Add(-2 * time.Second),
-	})
-	if legacyRow.DisplayTokens() != 1000 {
-		t.Fatalf("legacy DisplayTokens after first structured checkpoint = %d, want 1000", legacyRow.DisplayTokens())
+	if runsFallbackRow.DisplayTokens() != 500 {
+		t.Fatalf("runs fallback DisplayTokens = %d, want 500", runsFallbackRow.DisplayTokens())
 	}
 	modernRow := Row{
 		Record: store.Record{
@@ -444,7 +431,7 @@ func TestRecordLiveRunsOverlayAndSettling(t *testing.T) {
 		Usage:       task.Usage{Input: 200_000, Output: 200_000, CacheRead: 5_000_000},
 		UpdatedAt:   now.Add(-2 * time.Second),
 	})
-	if len(capRow.Runs) != 1 || capRow.Runs[0].Tokens != 200_000 || capRow.Runs[0].Usage.Input+capRow.Runs[0].Usage.Output != 200_000 || capRow.DisplayTokens() != 200_000 || capRow.Runs[0].Usage.CacheRead != 5_000_000 {
+	if len(capRow.Runs) != 1 || capRow.Runs[0].Tokens() != 200_000 || capRow.Runs[0].Usage.Input+capRow.Runs[0].Usage.Output != 200_000 || capRow.DisplayTokens() != 200_000 || capRow.Runs[0].Usage.CacheRead != 5_000_000 {
 		t.Fatalf("combined Input+Output cap failed: runs=%+v displayTokens=%d", capRow.Runs, capRow.DisplayTokens())
 	}
 	validCapRow := Row{
@@ -468,16 +455,14 @@ func TestRecordLiveRunsOverlayAndSettling(t *testing.T) {
 		t.Fatalf("valid breakdown within cap altered: runs=%+v displayTokens=%d", validCapRow.Runs, validCapRow.DisplayTokens())
 	}
 
-	// 10. Additional overlayLiveRun branches: already-finalized matching run is ignored,
-	// existing InProgress checkpoint delta + priorRunsStructured + token-only live checkpoint,
-	// and postAgent duration fallback with nonzero Usage.
+	// 10. Already-finalized matching run is ignored, and existing InProgress checkpoint
+	// updates monotonically with postAgent duration fallback when Usage is nonzero.
 	finalizedRow := Row{
 		Record: store.Record{
-			ID:     "KW-FIN",
-			State:  store.Queued,
-			Tokens: 500,
+			ID:    "KW-FIN",
+			State: store.Queued,
 			Runs: []store.Run{
-				{TaskID: "KW-FIN", Issued: issued, InProgress: false, Outcome: string(task.ReadyForPR), Tokens: 500},
+				{TaskID: "KW-FIN", Issued: issued, InProgress: false, Outcome: string(task.ReadyForPR), Usage: task.Usage{Input: 400, Output: 100}},
 			},
 			Task: task.Task{ID: "KW-FIN", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
 		},
@@ -496,152 +481,25 @@ func TestRecordLiveRunsOverlayAndSettling(t *testing.T) {
 		t.Fatalf("overlayLiveRun mutated finalized run: runs=%+v displayTokens=%d", finalizedRow.Runs, finalizedRow.DisplayTokens())
 	}
 
-	structuredRunsOnlyRow := Row{
-		Record: store.Record{
-			ID:    "KW-RUNS-ONLY",
-			State: store.Queued,
-			Runs: []store.Run{
-				{TaskID: "KW-RUNS-ONLY", Issued: issued.Add(-time.Hour), Outcome: string(task.Failed), Usage: task.Usage{Input: 600, Output: 100}},
-				{TaskID: "KW-RUNS-ONLY", Issued: issued, InProgress: true, Outcome: "running (checks)", Tokens: 50},
-			},
-			Task: task.Task{ID: "KW-RUNS-ONLY", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
-		},
-		Now: now,
+	structuredRec := store.Record{
+		ID:    "KW-STRUCT-CP",
+		State: store.Queued,
+		Task:  task.Task{ID: "KW-STRUCT-CP", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
 	}
-	overlayLiveRun(&structuredRunsOnlyRow, RunProgress{
-		TaskID:       "KW-RUNS-ONLY",
+	structuredRec.AddRun(store.Run{TaskID: "KW-STRUCT-CP", Issued: issued.Add(-time.Hour), Outcome: string(task.Failed), Usage: task.Usage{Input: 600, Output: 100}})
+	structuredRec.UpsertRun(store.Run{TaskID: "KW-STRUCT-CP", Issued: issued, InProgress: true, Outcome: "running (checks)", Usage: task.Usage{Input: 40, Output: 10}})
+	structuredRow := Row{Record: structuredRec, Now: now}
+	overlayLiveRun(&structuredRow, RunProgress{
+		TaskID:       "KW-STRUCT-CP",
 		Issued:       issued,
 		Stage:        string(task.StageReview),
 		Round:        1,
-		TotalTokens:  200,
 		Usage:        task.Usage{Input: 150, Output: 50},
 		CheckSeconds: 4,
 		Rounds:       []RoundSummary{{N: 1, AgentSeconds: 25, Review: &LeftReview{Seconds: 9}}},
 		UpdatedAt:    now.Add(-2 * time.Second),
 	})
-	if structuredRunsOnlyRow.DisplayTokens() != 900 || structuredRunsOnlyRow.Runs[1].AgentSeconds != 25 || structuredRunsOnlyRow.Runs[1].CheckSeconds != 4 || structuredRunsOnlyRow.Runs[1].ReviewSeconds != 9 {
-		t.Fatalf("structuredRunsOnlyRow overlay = runs:%+v displayTokens:%d", structuredRunsOnlyRow.Runs, structuredRunsOnlyRow.DisplayTokens())
-	}
-
-	tokenOnlyLiveRow := Row{
-		Record: store.Record{
-			ID:     "KW-TOK-ONLY",
-			State:  store.Queued,
-			Tokens: 900,
-			Runs: []store.Run{
-				{TaskID: "KW-TOK-ONLY", Issued: issued, InProgress: true, Outcome: "running (checks)", Tokens: 40},
-			},
-			Task: task.Task{ID: "KW-TOK-ONLY", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
-		},
-		Now: now,
-	}
-	overlayLiveRun(&tokenOnlyLiveRow, RunProgress{
-		TaskID:      "KW-TOK-ONLY",
-		Issued:      issued,
-		Stage:       string(task.StageChecks),
-		Round:       1,
-		TotalTokens: 140,
-		UpdatedAt:   now.Add(-2 * time.Second),
-	})
-	if tokenOnlyLiveRow.DisplayTokens() != 1000 {
-		t.Fatalf("tokenOnlyLiveRow DisplayTokens = %d, want 1000", tokenOnlyLiveRow.DisplayTokens())
-	}
-
-	// 11. Mixed structured totals + token-only live progress (with and without an existing
-	// InProgress checkpoint) count unattributed live tokens without double-counting structured totals.
-	mixedStructuredTotalRow := Row{
-		Record: store.Record{
-			ID:     "KW-MIXED-TOTAL",
-			State:  store.Queued,
-			Tokens: 900,
-			Total:  store.Total{Runs: 1, Usage: task.Usage{Input: 700, Output: 200}},
-			Task:   task.Task{ID: "KW-MIXED-TOTAL", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
-		},
-		Now: now,
-	}
-	overlayLiveRun(&mixedStructuredTotalRow, RunProgress{
-		TaskID:      "KW-MIXED-TOTAL",
-		Issued:      issued,
-		Stage:       string(task.StageChecks),
-		Round:       1,
-		TotalTokens: 100,
-		UpdatedAt:   now.Add(-2 * time.Second),
-	})
-	if mixedStructuredTotalRow.DisplayTokens() != 1000 {
-		t.Fatalf("mixedStructuredTotalRow DisplayTokens = %d, want 1000", mixedStructuredTotalRow.DisplayTokens())
-	}
-
-	mixedCheckpointedLegacyRow := Row{
-		Record: store.Record{
-			ID:     "KW-MIXED-CP-LEG",
-			State:  store.Queued,
-			Tokens: 940,
-			Total:  store.Total{Runs: 2, Usage: task.Usage{Input: 700, Output: 200}},
-			Runs: []store.Run{
-				{TaskID: "KW-MIXED-CP-LEG", Issued: issued, InProgress: true, Outcome: "running (checks)", Tokens: 40},
-			},
-			Task: task.Task{ID: "KW-MIXED-CP-LEG", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
-		},
-		Now: now,
-	}
-	overlayLiveRun(&mixedCheckpointedLegacyRow, RunProgress{
-		TaskID:      "KW-MIXED-CP-LEG",
-		Issued:      issued,
-		Stage:       string(task.StageChecks),
-		Round:       1,
-		TotalTokens: 100,
-		UpdatedAt:   now.Add(-2 * time.Second),
-	})
-	if mixedCheckpointedLegacyRow.DisplayTokens() != 1000 {
-		t.Fatalf("mixedCheckpointedLegacyRow DisplayTokens = %d, want 1000", mixedCheckpointedLegacyRow.DisplayTokens())
-	}
-
-	mixedCheckpointedStructRow := Row{
-		Record: store.Record{
-			ID:     "KW-MIXED-CP-STRUCT",
-			State:  store.Queued,
-			Tokens: 900,
-			Total:  store.Total{Runs: 2, Usage: task.Usage{Input: 700, Output: 200}},
-			Runs: []store.Run{
-				{TaskID: "KW-MIXED-CP-STRUCT", Issued: issued, InProgress: true, Outcome: "running (checks)", Tokens: 40, Usage: task.Usage{Input: 30, Output: 10}},
-			},
-			Task: task.Task{ID: "KW-MIXED-CP-STRUCT", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
-		},
-		Now: now,
-	}
-	overlayLiveRun(&mixedCheckpointedStructRow, RunProgress{
-		TaskID:      "KW-MIXED-CP-STRUCT",
-		Issued:      issued,
-		Stage:       string(task.StageChecks),
-		Round:       1,
-		TotalTokens: 100,
-		UpdatedAt:   now.Add(-2 * time.Second),
-	})
-	if mixedCheckpointedStructRow.DisplayTokens() != 960 {
-		t.Fatalf("mixedCheckpointedStructRow DisplayTokens = %d, want 960", mixedCheckpointedStructRow.DisplayTokens())
-	}
-
-	structuredRunsLegacyLiveRow := Row{
-		Record: store.Record{
-			ID:    "KW-RUNS-LEG-LIVE",
-			State: store.Queued,
-			Runs: []store.Run{
-				{TaskID: "KW-RUNS-LEG-LIVE", Issued: issued.Add(-time.Hour), Outcome: string(task.Failed), Usage: task.Usage{Input: 600, Output: 100}},
-				{TaskID: "KW-RUNS-LEG-LIVE", Issued: issued, InProgress: true, Outcome: "running (checks)", Tokens: 40},
-			},
-			Task: task.Task{ID: "KW-RUNS-LEG-LIVE", Kind: task.KindNew, Issued: issued, Budget: task.Budget{MaxTokens: 100_000}},
-		},
-		Now: now,
-	}
-	overlayLiveRun(&structuredRunsLegacyLiveRow, RunProgress{
-		TaskID:      "KW-RUNS-LEG-LIVE",
-		Issued:      issued,
-		Stage:       string(task.StageChecks),
-		Round:       1,
-		TotalTokens: 140,
-		UpdatedAt:   now.Add(-2 * time.Second),
-	})
-	if structuredRunsLegacyLiveRow.DisplayTokens() != 840 {
-		t.Fatalf("structuredRunsLegacyLiveRow DisplayTokens = %d, want 840", structuredRunsLegacyLiveRow.DisplayTokens())
+	if structuredRow.DisplayTokens() != 900 || structuredRow.Runs[1].AgentSeconds != 25 || structuredRow.Runs[1].CheckSeconds != 4 || structuredRow.Runs[1].ReviewSeconds != 9 {
+		t.Fatalf("structuredRow overlay = runs:%+v displayTokens:%d", structuredRow.Runs, structuredRow.DisplayTokens())
 	}
 }
