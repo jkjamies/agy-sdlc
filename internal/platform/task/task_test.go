@@ -23,14 +23,14 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Kind != KindNew || got.Budget.FixRounds() != DefaultFixRounds || time.Duration(got.Budget.AgentTimeout) != 20*time.Minute {
+	if got.Kind != KindNew || got.Budget.CheckFixes() != DefaultCheckFixes || time.Duration(got.Budget.AgentTimeout) != 20*time.Minute {
 		t.Fatalf("defaults not applied: %+v", got)
 	}
 }
 
 func TestValidate(t *testing.T) {
 	two, eleven := 2, 11
-	ok := Task{ID: "T-1", Kind: KindNew, Repo: "r", BaseRef: "main", Ticket: Ticket{Title: "x"}, Budget: Budget{MaxFixRounds: &two}}
+	ok := Task{ID: "T-1", Kind: KindNew, Repo: "r", BaseRef: "main", Ticket: Ticket{Title: "x"}, Budget: Budget{MaxCheckFixes: &two}}
 	if err := ok.Validate(); err != nil {
 		t.Fatalf("valid task rejected: %v", err)
 	}
@@ -44,7 +44,6 @@ func TestValidate(t *testing.T) {
 		func() Task { t := ok; t.ID = "../escape"; return t }(), // the ID becomes a directory name
 		func() Task { t := ok; t.Repo = ""; return t }(),
 		func() Task { t := ok; t.Ticket = Ticket{}; return t }(),
-		func() Task { t := ok; t.Budget.MaxFixRounds = &eleven; return t }(),
 		func() Task { t := ok; t.Budget.MaxCheckFixes = &eleven; return t }(),
 		func() Task { t := ok; t.Budget.MinorThreshold = &eleven; return t }(),
 		func() Task { t := ok; t.Kind = KindResolve; return t }(),           // a resolve task needs its pull request
@@ -59,9 +58,9 @@ func TestValidate(t *testing.T) {
 
 func TestBudgetDefaultsAndLimits(t *testing.T) {
 	var b Budget
-	if b.Tokens() != 7_500_000 || b.ResetContext() != DefaultResetContextTokens || b.Reviews() != 5 || b.CheckFixes() != 5 || b.Minors() != 3 || b.FixRounds() != 2 || b.Duration() != 3*time.Hour || b.Validate() != nil {
-		t.Fatalf("an empty budget = tokens %d, resetContext %d, reviews %d, checkFixes %d, minors %d, rounds %d, %v",
-			b.Tokens(), b.ResetContext(), b.Reviews(), b.CheckFixes(), b.Minors(), b.FixRounds(), b.Validate())
+	if b.Tokens() != 7_500_000 || b.ResetContext() != DefaultResetContextTokens || b.Reviews() != 5 || b.CheckFixes() != 5 || b.Minors() != 3 || b.Duration() != 3*time.Hour || b.Validate() != nil {
+		t.Fatalf("an empty budget = tokens %d, resetContext %d, reviews %d, checkFixes %d, minors %d, %v",
+			b.Tokens(), b.ResetContext(), b.Reviews(), b.CheckFixes(), b.Minors(), b.Validate())
 	}
 	i64 := func(v int64) *int64 { return &v }
 	for _, c := range []struct {
@@ -123,9 +122,9 @@ func TestBudgetDefaultsAndLimits(t *testing.T) {
 	}
 }
 
-func TestExplicitZeroFixRoundsIsKept(t *testing.T) {
+func TestExplicitZeroCheckFixesIsKept(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "t.json")
-	body := `{"id":"T-1","repo":"r","base_ref":"main","ticket":{"title":"x"},"budget":{"max_fix_rounds":0}}`
+	body := `{"id":"T-1","repo":"r","base_ref":"main","ticket":{"title":"x"},"budget":{"max_check_fixes":0}}`
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +132,8 @@ func TestExplicitZeroFixRoundsIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Budget.FixRounds() != 0 {
-		t.Fatalf("FixRounds() = %d, want the explicit 0 kept", got.Budget.FixRounds())
+	if got.Budget.CheckFixes() != 0 {
+		t.Fatalf("CheckFixes() = %d, want the explicit 0 kept", got.Budget.CheckFixes())
 	}
 }
 

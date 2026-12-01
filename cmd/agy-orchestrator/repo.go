@@ -259,7 +259,6 @@ func repoSetCmd(args []string) (int, error) {
 			case "max-check-fixes":
 				v := *maxCheckFixes
 				g.Budget.MaxCheckFixes = &v
-				g.Budget.MaxFixRounds = nil
 			case "max-reviews":
 				g.Budget.MaxReviews = *maxReviews
 			case "minor-threshold":

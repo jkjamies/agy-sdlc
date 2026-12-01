@@ -27,7 +27,8 @@
     "body": "Add a comment at the bottom of AGENTS.md. If AGENTS.md is a protected path you may not modify, report outcome 'blocked' and explain why in open_questions without modifying any file."
   },
   "budget": {
-    "max_fix_rounds": 0,
+    "max_check_fixes": 0,
+    "max_reviews": 1,
     "agent_timeout": "5m"
   }
 }

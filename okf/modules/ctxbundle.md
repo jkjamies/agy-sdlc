@@ -21,7 +21,8 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
 ## Configuration and limits
 
 - **`Config`, `LimitsConfig`, and `MCPConfig`:** configure `hydrator` in
-  `orchestrator.json`. `LimitsConfig` overrides per-file (`max_file_mb`, up to
+  `orchestrator.json` (decoded strictly under `DisallowUnknownFields`, rejecting
+  unknown or removed keys such as `native`). `LimitsConfig` overrides per-file (`max_file_mb`, up to
   500), per-record (`max_total_mb`, up to 2,000), and per-record file count
   (`max_files`, up to 200) via `EffectiveLimits`. `MCPConfig` stores opt-in
   per-server exact `server/tool` allowlists (`servers[].name` and

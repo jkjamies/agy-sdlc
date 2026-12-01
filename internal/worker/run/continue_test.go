@@ -21,7 +21,7 @@ func TestContinueAppliesSavedPatchAndFeedsLastReportInFreshConversation(t *testi
 	t.Parallel()
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	firstTask := newTask()
-	firstTask.Budget.MaxFixRounds = ptr(0)
+	firstTask.Budget.MaxCheckFixes = ptr(0)
 	firstAgent := &fakeAgent{t: t, steps: []step{{
 		edit:    both(write("kept.txt", "completed helper\n"), write("site.txt", "broken build\n")),
 		outcome: "done",
@@ -88,7 +88,8 @@ func TestContinuePreservesSeedPatchAndBlockingReviewAcrossFailedRetry(t *testing
 	t.Parallel()
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	firstTask := newTask()
-	firstTask.Budget.MaxFixRounds = ptr(0)
+	firstTask.Budget.MaxCheckFixes = ptr(0)
+	firstTask.Budget.MaxReviews = 1
 	firstAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "almost\n"), outcome: "done"}}}
 	res1, err := Execute(context.Background(), firstTask, config(), ly, newDeps(t, firstAgent, &fakeReviewer{results: []string{blocking}}, checkScript{}))
 	if err != nil || res1.Outcome != task.NeedsHuman || res1.Patch != "change.patch" {
@@ -140,7 +141,8 @@ func TestContinueRejectsMissingIncompatibleProtectedAndSymlinkCheckpoints(t *tes
 	// Unfetchable rewritten base branch after saved patch.
 	layout2 := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	first := newTask()
-	first.Budget.MaxFixRounds = ptr(0)
+	first.Budget.MaxCheckFixes = ptr(0)
+	first.Budget.MaxReviews = 1
 	res1, err := Execute(context.Background(), first, config(), layout2,
 		newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "v1\n"), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}))
 	if err != nil || res1.Patch != "change.patch" {
@@ -313,7 +315,8 @@ func TestContinueRejectsOutOfScopeCheckpointAndPreservesDurableCheckpointUntilCo
 	t.Parallel()
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	first := newTask()
-	first.Budget.MaxFixRounds = ptr(0)
+	first.Budget.MaxCheckFixes = ptr(0)
+	first.Budget.MaxReviews = 1
 	res1, err := Execute(context.Background(), first, config(), ly,
 		newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "checkpoint v1\n"), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}))
 	if err != nil || res1.Patch != "change.patch" || res1.Repo != first.Repo {

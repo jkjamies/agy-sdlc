@@ -49,7 +49,8 @@ func TestContinueThreeWayMergesWhenBaseBranchAdvances(t *testing.T) {
 
 	// 1. Seed run writes a checkpoint patch rooted at res1.BaseSHA.
 	first := newTask()
-	first.Budget.MaxFixRounds = ptr(0)
+	first.Budget.MaxCheckFixes = ptr(0)
+	first.Budget.MaxReviews = 1
 	seedAgent := &fakeAgent{t: t, steps: []step{{
 		edit: both(
 			write("feature.txt", "new feature\n"),

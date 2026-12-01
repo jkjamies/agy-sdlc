@@ -573,10 +573,9 @@ func (r Record) ApprovalStamp() string {
 }
 
 // HasTeamsThread reports whether a root Teams thread has already been created
-// for r. Legacy records saved before TeamsThreadPosted existed are treated as
-// having a root thread when TeamsSent > 0 unless TeamsThreadFailed is set.
+// for r.
 func (r Record) HasTeamsThread() bool {
-	return r.TeamsThreadPosted || (r.TeamsSent > 0 && !r.TeamsThreadFailed)
+	return r.TeamsThreadPosted && !r.TeamsThreadFailed
 }
 
 // Event is one state change.

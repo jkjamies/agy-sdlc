@@ -773,24 +773,41 @@ func TestTeamsNeverSendsPostReplyBeforePostThreadSucceeds(t *testing.T) {
 		t.Fatalf("after merge: threads=%+v replies=%+v", tm.threads, tm.replies)
 	}
 
-	// Legacy record (TeamsSent > 0 without TeamsThreadPosted/TeamsThreadFailed)
-	// still uses PostReply, and PostReply failure gives up without losing thread state.
-	eLegacy := newEnv(t)
-	tmLegacy := &fakeTeams{err: errors.New("reply 502")}
-	eLegacy.o.Teams = tmLegacy
-	now := eLegacy.o.Now()
-	leg := store.Record{ID: "KW-12", Source: "jira", State: store.Published, PR: 7, Ticket: eLegacy.ticket, TeamsSent: 1, Created: now}
-	leg.History = []store.Event{{At: now, To: store.Found, Why: "picked"}, {At: now, From: store.Found, To: store.Published, Why: "opened"}}
-	if err := eLegacy.table.Put(leg); err != nil {
+	// An established thread (TeamsThreadPosted == true) uses PostReply, and
+	// PostReply failure gives up without losing thread state.
+	ePosted := newEnv(t)
+	tmPosted := &fakeTeams{err: errors.New("reply 502")}
+	ePosted.o.Teams = tmPosted
+	now := ePosted.o.Now()
+	posted := store.Record{ID: "KW-12", Source: "jira", State: store.Published, PR: 7, Ticket: ePosted.ticket, TeamsSent: 1, TeamsThreadPosted: true, Created: now}
+	posted.History = []store.Event{{At: now, To: store.Found, Why: "picked"}, {At: now, From: store.Found, To: store.Published, Why: "opened"}}
+	if err := ePosted.table.Put(posted); err != nil {
 		t.Fatal(err)
 	}
 	for range postAttempts {
-		if err := eLegacy.o.postTeams(ctx, &leg); err == nil {
-			t.Fatal("postTeams(legacy reply fail) = nil, want error")
+		if err := ePosted.o.postTeams(ctx, &posted); err == nil {
+			t.Fatal("postTeams(reply fail) = nil, want error")
 		}
 	}
-	if !leg.HasTeamsThread() || leg.TeamsThreadFailed || len(tmLegacy.threads) != 0 {
-		t.Fatalf("legacy after PostReply give-up: hasThread=%v failed=%v threads=%d", leg.HasTeamsThread(), leg.TeamsThreadFailed, len(tmLegacy.threads))
+	if !posted.HasTeamsThread() || posted.TeamsThreadFailed || len(tmPosted.threads) != 0 {
+		t.Fatalf("posted after PostReply give-up: hasThread=%v failed=%v threads=%d", posted.HasTeamsThread(), posted.TeamsThreadFailed, len(tmPosted.threads))
+	}
+
+	// TeamsSent > 0 without TeamsThreadPosted does not imply an existing root thread,
+	// so postTeams creates the root thread with PostThread instead of sending PostReply.
+	eUnposted := newEnv(t)
+	tmUnposted := &fakeTeams{}
+	eUnposted.o.Teams = tmUnposted
+	unposted := store.Record{ID: "KW-13", Source: "jira", State: store.Published, PR: 8, Ticket: eUnposted.ticket, TeamsSent: 1, Created: now}
+	unposted.History = []store.Event{{At: now, To: store.Found, Why: "picked"}, {At: now, From: store.Found, To: store.Published, Why: "opened"}}
+	if unposted.HasTeamsThread() {
+		t.Fatal("TeamsSent > 0 without TeamsThreadPosted must report HasTeamsThread() == false")
+	}
+	if err := eUnposted.o.postTeams(ctx, &unposted); err != nil {
+		t.Fatalf("postTeams(unposted) = %v", err)
+	}
+	if !unposted.HasTeamsThread() || len(tmUnposted.threads) != 1 || len(tmUnposted.replies) != 0 {
+		t.Fatalf("unposted after postTeams: hasThread=%v threads=%d replies=%d", unposted.HasTeamsThread(), len(tmUnposted.threads), len(tmUnposted.replies))
 	}
 }
 

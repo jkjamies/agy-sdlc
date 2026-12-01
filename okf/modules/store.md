@@ -32,9 +32,9 @@ table. A record holds:
   while it waited);
 - for Teams updates: `TeamsSent` and `TeamsAttempts`, plus `TeamsThreadPosted`
   (`teams_thread_posted,omitempty`) and `TeamsThreadFailed`
-  (`teams_thread_failed,omitempty`) with `HasTeamsThread()` (treating legacy
-  `TeamsSent > 0` records without `TeamsThreadFailed` as having a root thread)
-  so replies are never sent before a root thread succeeds;
+  (`teams_thread_failed,omitempty`) with `HasTeamsThread()` (`TeamsThreadPosted
+  && !TeamsThreadFailed`) so replies are never sent before a root thread
+  succeeds;
 - the task last handed to the worker, with how often it was handed over, and `RetryAfter` (`retry_after`) when a queued task or published fix round waits in automatic retry cooldown before the next attempt dispatches;
 - the pull request, whether it is linked on the ticket, and since when
   reading it has failed, if it is failing;

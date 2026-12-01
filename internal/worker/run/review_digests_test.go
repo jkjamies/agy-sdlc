@@ -20,7 +20,7 @@ import (
 func TestMultiRoundReviewReusesCheckpointAndFiltersUntouchedDrift(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
-	tk.Budget.MaxFixRounds = nil
+	tk.Budget.MaxCheckFixes = nil
 
 	// 1. Round 1 touches touched.txt and untouched.txt; Review #1 flags touched.txt.
 	//    Round 2 edits only touched.txt; Review #2 omits --fresh and emits brand-new
@@ -84,7 +84,7 @@ func TestContinuePreservesReviewedFilesAndFiltersUntouchedDrift(t *testing.T) {
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	tk1 := newTask()
 	tk1.Budget.MaxReviews = 1
-	tk1.Budget.MaxFixRounds = ptr(5)
+	tk1.Budget.MaxCheckFixes = ptr(5)
 	r1 := `{"type":"finding","severity":"major","fileName":"a.txt","startLine":1,"title":"Fix a","comment":"Fix a."}` + "\n" +
 		`{"type":"complete","status":"review_completed","findings":1}`
 	agent1 := &fakeAgent{t: t, steps: []step{
@@ -100,7 +100,7 @@ func TestContinuePreservesReviewedFilesAndFiltersUntouchedDrift(t *testing.T) {
 
 	tk2 := newTask()
 	tk2.Resume = true
-	tk2.Budget.MaxFixRounds = ptr(5)
+	tk2.Budget.MaxCheckFixes = ptr(5)
 
 	// Legacy checkpoint missing OpenFindings falls back to the last completed review log.
 	outDir := ly.For(tk1.ID).Out
@@ -200,7 +200,7 @@ func TestLoadCheckpointDiscardsReviewedFilesWhenOpenRecoveryFails(t *testing.T) 
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	tk1 := newTask()
 	tk1.Budget.MaxReviews = 1
-	tk1.Budget.MaxFixRounds = ptr(5)
+	tk1.Budget.MaxCheckFixes = ptr(5)
 	r1 := `{"type":"finding","severity":"major","fileName":"b.txt","startLine":1,"title":"Unresolved major","comment":"Fix b."}` + "\n" +
 		`{"type":"complete","status":"review_completed","findings":1}`
 	agent1 := &fakeAgent{t: t, steps: []step{
@@ -293,7 +293,7 @@ func TestLoadCheckpointDiscardsReviewedFilesWhenOpenRecoveryFails(t *testing.T) 
 		t.Fatal(err)
 	}
 	tk2.Budget.MaxReviews = 1
-	tk2.Budget.MaxFixRounds = ptr(5)
+	tk2.Budget.MaxCheckFixes = ptr(5)
 	r2 := `{"type":"finding","severity":"major","fileName":"b.txt","startLine":1,"title":"Unresolved major","comment":"Still broken."}` + "\n" +
 		`{"type":"finding","severity":"blocker","fileName":"b.txt","startLine":2,"title":"Unknown severity blocker","comment":"Also check."}` + "\n" +
 		`{"type":"complete","status":"review_completed","findings":2}`
@@ -422,7 +422,7 @@ func TestMergeSyncSeedsCleanMergeDigestsAndFiltersUntouchedPRFiles(t *testing.T)
 			tk := task.Task{
 				ID: "T-SYNC", Kind: task.KindResolve, Repo: "demo", BaseRef: "main",
 				Ticket: task.Ticket{Source: "manual", Key: "T-SYNC", Title: "Sync"},
-				Budget: task.Budget{MaxFixRounds: ptr(3)},
+				Budget: task.Budget{MaxCheckFixes: ptr(3)},
 				PR:     &task.PullRequest{Number: 7, HeadRef: "agy/t-sync", HeadSHA: headSHA, BaseSHA: baseSHA, Round: 1, PriorReviewed: tc.priorReviewed},
 			}
 			res, err := Execute(context.Background(), tk, config(), ly, d)
@@ -513,7 +513,7 @@ func TestMergeSyncExcludesPendingThreadPathsFromSeededCoverage(t *testing.T) {
 	tk := task.Task{
 		ID: "T-SYNC-TH", Kind: task.KindResolve, Repo: "demo", BaseRef: "main",
 		Ticket: task.Ticket{Source: "manual", Key: "T-SYNC-TH", Title: "Sync with thread"},
-		Budget: task.Budget{MaxFixRounds: ptr(3)},
+		Budget: task.Budget{MaxCheckFixes: ptr(3)},
 		PR: &task.PullRequest{
 			Number: 8, HeadRef: "agy/t-sync-thread", HeadSHA: headSHA, BaseSHA: baseSHA, Round: 1, PriorReviewed: true,
 			Threads: []task.Thread{{
@@ -587,7 +587,7 @@ func TestPreReviewDigestsPreservesLeadingSpaceGitPath(t *testing.T) {
 
 	t.Run("hashes exact path and filters drift", func(t *testing.T) {
 		tk := newTask()
-		tk.Budget.MaxFixRounds = ptr(5)
+		tk.Budget.MaxCheckFixes = ptr(5)
 		r1 := `{"type":"finding","severity":"major","fileName":"regular.txt","startLine":1,"title":"Fix regular","comment":"Fix."}` + "\n" +
 			`{"type":"complete","status":"review_completed","findings":1}`
 		r2 := `{"type":"finding","severity":"major","fileName":"spaced.txt","startLine":1,"title":"Drift on spaced","comment":"Ignore."}` + "\n" +
@@ -612,7 +612,7 @@ func TestPreReviewDigestsPreservesLeadingSpaceGitPath(t *testing.T) {
 	t.Run("does not suppress distinct disk path with identical bytes", func(t *testing.T) {
 		tk := newTask()
 		tk.Budget.MaxReviews = 2
-		tk.Budget.MaxFixRounds = ptr(5)
+		tk.Budget.MaxCheckFixes = ptr(5)
 		r1 := `{"type":"finding","severity":"major","fileName":"regular.txt","startLine":1,"title":"Fix regular","comment":"Fix."}` + "\n" +
 			`{"type":"complete","status":"review_completed","findings":1}`
 		r2 := `{"type":"finding","severity":"major","fileName":"spaced.txt","startLine":1,"title":"Real issue on trimmed file","comment":"Do not suppress."}` + "\n" +

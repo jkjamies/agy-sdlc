@@ -101,14 +101,15 @@ func TestCheckFailureGoesBackToTheSameConversation(t *testing.T) {
 	}
 }
 
-func TestExplicitZeroFixRounds(t *testing.T) {
+func TestExplicitZeroCheckFixesAndSingleReview(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
-	tk.Budget.MaxFixRounds = ptr(0)
+	tk.Budget.MaxCheckFixes = ptr(0)
+	tk.Budget.MaxReviews = 1
 	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
 	res, _ := executeTask(context.Background(), t, tk, agent, &fakeReviewer{results: []string{blocking}}, checkScript{})
 	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || res.ReviewsUsed != 1 {
-		t.Fatalf("result = %+v; max_fix_rounds 0 must mean a single round", res)
+		t.Fatalf("result = %+v; max_reviews 1 must mean a single review round", res)
 	}
 }
 
@@ -407,7 +408,6 @@ func TestMaxDurationDuringAgentTurnFinishesNeedsHumanWithPatch(t *testing.T) {
 func TestCheckFixesAreDecoupledFromReviewsAndResetPerCycle(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
-	tk.Budget.MaxFixRounds = nil
 	tk.Budget.MaxCheckFixes = ptr(2)
 	tk.Budget.MaxReviews = 2
 	var steps []step
@@ -426,7 +426,6 @@ func TestCheckFixesAreDecoupledFromReviewsAndResetPerCycle(t *testing.T) {
 
 	// Exceeding max_check_fixes in one cycle stops with NeedsHuman without burning a review.
 	tkCap := newTask()
-	tkCap.Budget.MaxFixRounds = nil
 	tkCap.Budget.MaxCheckFixes = ptr(1)
 	capAgent := &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "bad1\n"), outcome: "done"},
@@ -443,7 +442,7 @@ func TestSoftDenialRecoversOnceAndBriefEnforcesCheckoutAndExactCommands(t *testi
 	readDenied := `jetski: no output produced — a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied.`
 	cmdDenied := `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`
 	tk := newTask()
-	tk.Budget.MaxFixRounds = nil
+	tk.Budget.MaxCheckFixes = nil
 	agent := &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "draft\n"), tokens: 250, stderr: readDenied, convID: "conv-deny"},
 		{edit: write("site.txt", "hello\n"), outcome: "done", tokens: 150, convID: "conv-deny"},
@@ -644,7 +643,7 @@ func TestContextThresholdResetAndDisablement(t *testing.T) {
 	root := t.TempDir()
 	ly := layout.Layout{Work: filepath.Join(root, "work"), State: filepath.Join(root, "state")}
 	tkSeed := newTask()
-	tkSeed.Budget.MaxFixRounds = ptr(0)
+	tkSeed.Budget.MaxCheckFixes = ptr(0)
 	seedAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "partial\n"), outcome: "done"}}}
 	seedRes, err := Execute(context.Background(), tkSeed, config(), ly, newDeps(t, seedAgent, &fakeReviewer{results: []string{clean}}, checkScript{fail: map[string][]int{"build": {1}}}))
 	if err != nil || seedRes.Outcome != task.NeedsHuman || seedRes.Patch == "" {

@@ -63,7 +63,8 @@ validator verification through typed values.
    adversarial per-finding verdicts (`fixed`, `invalid`, `needs_person`),
    enforces the `>3` repeated-finding circuit breaker (`BypassedFindings`,
    persisted with a hashed `FingerprintID` so clipped or redacted titles keep
-   bypass identity across resume), accumulates `ReviewStats`, clears any stale
+   bypass identity across resume, with `RestoreCheckpoint` skipping seeded
+   entries lacking a valid `FingerprintID`), accumulates `ReviewStats`, clears any stale
    `Progress.Addressing` when `StageReview` starts, and formats retryable
    feedback using embedded templates under `internal/validator/validator/prompts/`
    (`Feedback`). `VerifyRound` returns a typed `Outcome`: `KindPass`,

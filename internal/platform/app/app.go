@@ -718,9 +718,6 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 	if g.Budget.MinorThreshold != nil {
 		cfg.Budget.MinorThreshold = g.Budget.MinorThreshold
 	}
-	if g.Budget.MaxFixRounds != nil {
-		cfg.Budget.MaxFixRounds = g.Budget.MaxFixRounds
-	}
 	if g.Budget.MaxTokens != 0 {
 		cfg.Budget.MaxTokens = g.Budget.MaxTokens
 	}
