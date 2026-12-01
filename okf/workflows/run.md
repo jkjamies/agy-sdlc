@@ -288,16 +288,16 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 | no symlink in the change (excluding symlinks already unchanged in `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed the offending symlink paths (`feedback.md`, `symlink_report.md`, `symlink_feedback.md`) back into the conversation; past `max_check_fixes`, `needs_human`, with `change.patch` written for inspection |
 | the change adds no credential (diffed against the committed base blobs of the file and any moved/modified paths in the diff, and against both `head_sha` and `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed only `path (rule)` findings (`feedback.md`, `secret_report.md`, `secret_feedback.md`, never matched text) back into the conversation so synthetic fixtures or accidental tokens are removed before review; past `max_check_fixes`, `needs_human`, and no patch is written |
 | the repo config has the review on, as it does unless `coderabbit_off` is set (and on a base sync the tree is not an untouched clean 3-way merge matching `CleanTreeSHA` both before and after checks, which finishes `ready_for_pr` with `clean_merge: true` without spending a CLI review) | `unreviewed`, with the patch the checks passed: no review runs, and nothing goes to CodeRabbit |
-| CodeRabbit's `--deep` CLI review ran and completed in full (`--deep --fresh --agent` on Checkout Review #1, `--deep --agent` reusing the local checkpoint on follow-ups; against `--base-commit <pr.base_sha>` when a base sync resolved conflicts or harmonized code) | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
-| fewer than `1` non-dismissed blocking finding (and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking findings with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round) | only when `>= 1` non-dismissed blocking finding remains, or `minor_threshold > 0` with `>= minor_threshold` non-dismissed in-scope `minor`s: all non-dismissed in-scope blocking and `minor` findings (`F1`, `F2`… in `review_feedback.md`) go back to the agent as the next round's prompt, resetting consecutive check fixes to `0` |
+| CodeRabbit's CLI review ran and completed in full (`--deep --fresh --agent` on Checkout Review #1, `--agent` reusing the local checkpoint on follow-ups; against `--base-commit <pr.base_sha>` when a base sync resolved conflicts or harmonized code) | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
+| fewer than `1` non-dismissed blocking defect (`IsQuestion()` `Question:` probes stay advisory in the log, except `critical`/unknown severity) and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking defects with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round | only when `>= 1` non-dismissed blocking defect remains, or `minor_threshold > 0` with `>= minor_threshold` non-dismissed in-scope `minor`s: all non-dismissed in-scope blocking and `minor` findings (`F1`, `F2`… in `review_feedback.md`) go back to the agent as the next round's prompt, resetting consecutive check fixes to `0` |
 
    **Checkpoint reuse, touched-file scoping, adversarial CLI triage, `minor` piggybacking and circuit breaker.**
    Checkout Review #1 in a worker checkout (`reviews_used == 0`) runs
    `coderabbit review --deep --fresh --agent --base-commit <baseSHA> --include-untracked`;
-   follow-up passes in the same checkout (`reviews_used >= 1`) omit `--fresh`
-   (`coderabbit review --deep --agent --base-commit <baseSHA> --include-untracked`)
-   while keeping `--deep` immediately before `--agent` so `--deep [focus]`
-   never consumes a positional token ([coderabbit](/modules/coderabbit.md)).
+   follow-up passes in the same checkout (`reviews_used >= 1`) run incrementally
+   without `--deep` or `--fresh`
+   (`coderabbit review --agent --base-commit <baseSHA> --include-untracked`)
+   ([coderabbit](/modules/coderabbit.md)).
    After each completed CLI pass, the worker snapshots per-file content digests
    for every file in the diff using exact Git paths off disk keyed by
    `NormalizedPath` (persisted in `result.json` as `reviewed_files`, bounded to
@@ -463,11 +463,12 @@ verdict.
   verification requests a retry, the next fix round starts a fresh `agy`
   conversation with a compact handoff brief while `Result.TotalTokens` sums
   independently across all conversations used by the run.
-- `max_reviews`: 10 by default, 1 to 15. Each round whose checks pass spends
-  one CodeRabbit `--deep` CLI review (`--fresh` on Checkout Review #1; omitted
-  on follow-ups in the same checkout), which counts against the account's
-  quota. Rounds that fail a check, symlink or credential gate (or settle without
-  file edits after `invalid` triage) spend none.
+- `max_reviews`: 5 by default, 1 to 15. Each round whose checks pass spends
+  one CodeRabbit CLI review (`--deep --fresh --agent` on Checkout Review #1;
+  incremental `--agent` reusing the local checkpoint on follow-ups in the same
+  checkout), which counts against the account's quota. Rounds that fail a
+  check, symlink or credential gate (or settle without file edits after
+  `invalid` triage) spend none.
 - `minor_threshold`: 3 by default, 0 to 10 (`nil` uses 3; an explicit 0 disables
   `minor`-only local CLI rounds while still piggybacking `minor`s onto blocking
   rounds; with `0` blocking findings, `1–2` non-dismissed `minor`s finish

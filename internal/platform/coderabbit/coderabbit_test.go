@@ -232,24 +232,48 @@ printf '{"type":"complete","status":"review_completed","findings":0}\n'
 		t.Fatalf("Review() GIT_DIR = %q, %v", string(gd), gerr)
 	}
 
-	resFollowUp, err := runner.ReviewWith(context.Background(), dir, ReviewOpts{
-		BaseSHA: "base222",
-		Fresh:   false,
-		Env:     []string{"GIT_DIR=/fake/git2"},
-	})
-	if err != nil || resFollowUp.Incomplete() != "" {
-		t.Fatalf("ReviewWith() = %+v, %v", resFollowUp, err)
-	}
-	rawFollowUp, err := os.ReadFile(bin + ".args")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantFollowUp := []string{"review", "--deep", "--agent", "--base-commit", "base222", "--include-untracked"}
-	if got := strings.Split(strings.TrimSpace(string(rawFollowUp)), "\n"); !slices.Equal(got, wantFollowUp) {
-		t.Fatalf("ReviewWith(Fresh:false) args = %q; want %q", got, wantFollowUp)
-	}
-	if gd, gerr := os.ReadFile(bin + ".gitdir"); gerr != nil || strings.TrimSpace(string(gd)) != "/fake/git2" {
-		t.Fatalf("ReviewWith() GIT_DIR = %q, %v", string(gd), gerr)
+	for _, tc := range []struct {
+		name string
+		opts ReviewOpts
+		want []string
+	}{
+		{
+			name: "deep_and_fresh",
+			opts: ReviewOpts{BaseSHA: "base222", Deep: true, Fresh: true, Env: []string{"GIT_DIR=/fake/git2"}},
+			want: []string{"review", "--deep", "--fresh", "--agent", "--base-commit", "base222", "--include-untracked"},
+		},
+		{
+			name: "deep_only",
+			opts: ReviewOpts{BaseSHA: "base222", Deep: true, Fresh: false, Env: []string{"GIT_DIR=/fake/git2"}},
+			want: []string{"review", "--deep", "--agent", "--base-commit", "base222", "--include-untracked"},
+		},
+		{
+			name: "incremental_only",
+			opts: ReviewOpts{BaseSHA: "base222", Deep: false, Fresh: false, Env: []string{"GIT_DIR=/fake/git2"}},
+			want: []string{"review", "--agent", "--base-commit", "base222", "--include-untracked"},
+		},
+		{
+			name: "fresh_only",
+			opts: ReviewOpts{BaseSHA: "base222", Deep: false, Fresh: true, Env: []string{"GIT_DIR=/fake/git2"}},
+			want: []string{"review", "--fresh", "--agent", "--base-commit", "base222", "--include-untracked"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := runner.ReviewWith(context.Background(), dir, tc.opts)
+			if err != nil || res.Incomplete() != "" {
+				t.Fatalf("ReviewWith() = %+v, %v", res, err)
+			}
+			rawArgs, err := os.ReadFile(bin + ".args")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Split(strings.TrimSpace(string(rawArgs)), "\n"); !slices.Equal(got, tc.want) {
+				t.Fatalf("ReviewWith() args = %q; want %q", got, tc.want)
+			}
+			if gd, gerr := os.ReadFile(bin + ".gitdir"); gerr != nil || strings.TrimSpace(string(gd)) != "/fake/git2" {
+				t.Fatalf("ReviewWith() GIT_DIR = %q, %v", string(gd), gerr)
+			}
+		})
 	}
 }
 
@@ -303,5 +327,51 @@ printf '{"type":"complete","status":"review_completed","findings":1}\n'
 	}
 	if _, ok := parseLine([]byte(`not-json`), &Result{}); ok {
 		t.Fatal("parseLine accepted invalid JSON")
+	}
+}
+
+func TestFindingIsQuestion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		f    Finding
+		want bool
+	}{
+		{
+			name: "major_comment_question",
+			f:    Finding{Severity: "major", Comment: "Question: Does X happen?\n\nCheck: run test."},
+			want: true,
+		},
+		{
+			name: "major_title_with_leading_blank_line",
+			f:    Finding{Severity: "major", Title: "\n  question: Could Y hold?"},
+			want: true,
+		},
+		{
+			name: "minor_comment_question",
+			f:    Finding{Severity: "minor", Comment: "Question: Should this check nil?"},
+			want: true,
+		},
+		{
+			name: "critical_question_stays_blocking",
+			f:    Finding{Severity: "critical", Comment: "Question: Does this bypass auth?"},
+			want: false,
+		},
+		{
+			name: "unknown_severity_question_stays_blocking",
+			f:    Finding{Severity: "blocker", Comment: "Question: Is this safe?"},
+			want: false,
+		},
+		{
+			name: "ordinary_defect_mentioning_question",
+			f:    Finding{Severity: "major", Title: "Handle edge case", Comment: "This raises a question about nil handling."},
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.f.IsQuestion(); got != tc.want {
+				t.Fatalf("IsQuestion(%+v) = %v, want %v", tc.f, got, tc.want)
+			}
+		})
 	}
 }

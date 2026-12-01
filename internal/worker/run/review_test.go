@@ -204,8 +204,8 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 	if res2.Outcome != task.ReadyForPR || len(res2.Rounds) != 2 || res2.ReviewsUsed != 2 {
 		t.Fatalf("three minors cluster = %+v", res2)
 	}
-	if len(rev2.opts) != 2 || !rev2.opts[0].Fresh || rev2.opts[1].Fresh {
-		t.Fatalf("review Fresh flags = %+v; want [true false]", rev2.opts)
+	if len(rev2.opts) != 2 || !rev2.opts[0].Deep || rev2.opts[1].Deep || !rev2.opts[0].Fresh || rev2.opts[1].Fresh {
+		t.Fatalf("review Deep/Fresh flags = %+v; want [true/true false/false]", rev2.opts)
 	}
 	if !strings.Contains(a2.prompts[1], "F1. [minor] site.txt:1 — Nit one") || !strings.Contains(a2.prompts[1], "F3. [minor] site.txt:60 — Nit three") {
 		t.Fatalf("minor cluster prompt = %q", a2.prompts[1])

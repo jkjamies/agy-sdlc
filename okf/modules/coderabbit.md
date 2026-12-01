@@ -13,15 +13,16 @@ verified: { by: human:jkjamies, at: 2026-11-11T17:58:00Z }
 
 # coderabbit
 
-`internal/platform/coderabbit` runs a pull-request-policy review of the working tree
-against the base commit, including untracked files. `Runner.ReviewWith` accepts
-`ReviewOpts` (`BaseSHA`, `Fresh`, `Env`, `Stream`, `OnEvent`): Checkout Review
-#1 (`Runner.Review` and callers with `Fresh: true`) passes `--fresh` to discard
-any stale local checkpoint, while in-checkout follow-up passes (`Fresh: false`)
-omit `--fresh` to reuse CodeRabbit's local checkpoint:
+`internal/platform/coderabbit` runs a review of the working tree against the
+base commit, including untracked files. `Runner.ReviewWith` accepts `ReviewOpts`
+(`BaseSHA`, `Deep`, `Fresh`, `Env`, `Stream`, `OnEvent`): Checkout Review #1
+(`Runner.Review` and callers with `Deep: true, Fresh: true`) passes `--deep` and
+`--fresh` for a full pull-request-policy review without stale local checkpoint
+reuse, while in-checkout follow-up passes (`Deep: false, Fresh: false`) omit
+both flags to run an incremental review reusing CodeRabbit's local checkpoint:
 
 ```sh
-coderabbit review --deep [--fresh] --agent --base-commit <sha> --include-untracked
+coderabbit review [--deep] [--fresh] --agent --base-commit <sha> --include-untracked
 ```
 
 (`--deep` precedes `--fresh` when set, or `--agent` directly otherwise, so
@@ -91,9 +92,13 @@ nothing about the change.
 ## Which findings block, piggyback or match across rounds
 
 `Finding.NormalizedSeverity()`, `Finding.IsCritical()`,
-`Finding.IsUnknownSeverity()`, `Finding.IsBlocking(blocks)` and
-`Finding.IsMinor()` classify each finding case-insensitively after trimming;
-`NormalizedPath(raw)` normalizes repository-relative slash paths and rejects
+`Finding.IsUnknownSeverity()`, `Finding.IsBlocking(blocks)`,
+`Finding.IsMinor()`, and `Finding.IsQuestion()` classify each finding
+case-insensitively after trimming. `IsQuestion()` returns `true` when the first
+non-empty trimmed line of `Title` or `Comment` starts with `question:` unless
+the finding is `critical` or unknown severity (so hard safety blocks are never
+downgraded by phrasing). `NormalizedPath(raw)` normalizes repository-relative
+slash paths and rejects
 empty, `.`, rooted or `..`-escaping paths. `Result.Blocking(blocks)` returns
 findings whose severity `blocks` matches, plus any severity CodeRabbit doesn't
 document (`critical`, `major`, `minor`, `trivial`, `info` and `none`), so a

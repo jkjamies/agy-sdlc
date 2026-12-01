@@ -28,7 +28,7 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   "repo_config": { "clone_url": "git@github.com:jkjamies/agy-sdlc.git", "base_branch": "main", "setup": [], "checks": [{ "name": "test", "command": ["go", "test", "./..."], "agent_may_run": true }] },
   "base_ref": "main",
   "ticket": { "source": "manual", "key": "AGY-LOCAL-1", "url": "", "title": "...", "body": "..." },
-  "budget": { "model": "", "agent_timeout": "20m", "max_check_fixes": 5, "max_tokens": 7500000, "max_reviews": 10, "minor_threshold": 3, "max_duration": "3h" }
+  "budget": { "model": "", "agent_timeout": "20m", "max_check_fixes": 5, "max_tokens": 7500000, "max_reviews": 5, "minor_threshold": 3, "max_duration": "3h" }
 }
 ```
 
@@ -71,7 +71,7 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   25,000 to 1,000,000. It is a pointer so an explicit `0` disables resets
   rather than reading as unset.
 - **`budget.max_reviews`:** one run's CodeRabbit CLI reviews, counting any
-  that failed or came back incomplete. 1 to 15, and 10 when unset.
+  that failed or came back incomplete. 1 to 15, and 5 when unset.
 - **`budget.minor_threshold`:** how many non-dismissed `minor` CodeRabbit CLI
   findings start a local fix round when zero blocking findings remain, 0 to 10,
   and 3 when unset (`Minors()`). It is a pointer so an explicit 0 disables

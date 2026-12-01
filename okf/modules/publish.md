@@ -157,7 +157,10 @@ or squash commit on the default branch.
   finding was blocking (`HasBypassedBlocking()`); when the latest review log
   reported blocking findings that the agent declined (`invalid`), `Body` lists
   them under `Declined findings` instead of claiming nothing was found at
-  blocking severity. It closes with
+  blocking severity; and when the latest review log included speculative
+  `Question:` verification probes (`IsQuestion()`), `Body` renders a defused,
+  credential-scrubbed list under `Verification questions` for manual owner
+  review. It closes with
   the run's cost: its rounds, the model they ran on, as inline code and
   defused like any text a result brings, its CodeRabbit reviews and its
   tokens.

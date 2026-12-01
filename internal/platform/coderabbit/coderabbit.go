@@ -82,6 +82,7 @@ type Event struct {
 // ReviewOpts selects how ReviewWith invokes the CodeRabbit CLI.
 type ReviewOpts struct {
 	BaseSHA string      // commit passed to --base-commit
+	Deep    bool        // pass --deep for full pull-request policy review
 	Fresh   bool        // pass --fresh to discard any prior local checkpoint
 	Env     []string    // extra environment variables added for this review only
 	Stream  io.Writer   // optional live raw NDJSON sink flushed per line
@@ -94,16 +95,20 @@ type ReviewOpts struct {
 // extraEnv is added to r.Env for this review only, such as the trusted git
 // directory of the checkout.
 func (r Runner) Review(ctx context.Context, dir, baseSHA string, extraEnv ...string) (Result, error) {
-	return r.ReviewWith(ctx, dir, ReviewOpts{BaseSHA: baseSHA, Fresh: true, Env: extraEnv})
+	return r.ReviewWith(ctx, dir, ReviewOpts{BaseSHA: baseSHA, Deep: true, Fresh: true, Env: extraEnv})
 }
 
-// ReviewWith runs `coderabbit review --deep` against opts.BaseSHA, passing
-// --fresh only when opts.Fresh is set and keeping --deep immediately before
-// --fresh or --agent so --deep [focus] never consumes a positional token.
+// ReviewWith runs `coderabbit review` against opts.BaseSHA, passing --deep
+// when opts.Deep is set and --fresh when opts.Fresh is set, keeping --deep
+// immediately before --fresh or --agent so --deep [focus] never consumes a
+// positional token.
 func (r Runner) ReviewWith(ctx context.Context, dir string, opts ReviewOpts) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
-	args := []string{"review", "--deep"}
+	args := []string{"review"}
+	if opts.Deep {
+		args = append(args, "--deep")
+	}
 	if opts.Fresh {
 		args = append(args, "--fresh")
 	}
@@ -367,6 +372,28 @@ func (f Finding) IsBlocking(blocks func(severity string) bool) bool {
 // IsMinor reports whether f has normalized severity "minor".
 func (f Finding) IsMinor() bool {
 	return normalize(f.Severity) == "minor"
+}
+
+// IsQuestion reports whether f is a speculative verification probe whose first
+// non-empty title or comment line begins with "Question:". Critical and
+// unknown-severity findings never qualify so safety blocks cannot be
+// downgraded by phrasing.
+func (f Finding) IsQuestion() bool {
+	if f.IsCritical() || f.IsUnknownSeverity() {
+		return false
+	}
+	return hasQuestionPrefix(f.Title) || hasQuestionPrefix(f.Comment)
+}
+
+func hasQuestionPrefix(s string) bool {
+	for _, line := range strings.Split(s, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		return strings.HasPrefix(strings.ToLower(trimmed), "question:")
+	}
+	return false
 }
 
 // NormalizedPath normalizes a repository-relative slash path, returning "" for

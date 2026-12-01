@@ -79,7 +79,7 @@ const DefaultLogin = "~/.agy-sdlc/secrets/github-user.json"
 
 // DefaultMaxRounds is the default cap on autonomous PR fix rounds before
 // handing off to the owner.
-const DefaultMaxRounds = 10
+const DefaultMaxRounds = 5
 
 // LoginPath is the login file, with a leading ~/ expanded.
 func (c Config) LoginPath() string {

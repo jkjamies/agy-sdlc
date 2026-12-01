@@ -27,7 +27,7 @@ func appCmd(args []string) (int, error) {
 	clientID := fs.String("client-id", "", "the GitHub App's client ID, on its settings page")
 	owner := fs.String("owner", "", "your GitHub login")
 	author := fs.String("commit-author", "", "whom the agent's commits name as their author: bot, the App's, or owner, yours")
-	maxRounds := fs.Int("max-rounds", 0, "autonomous pull request fix rounds since your last review before handing off (1..15; default 10)")
+	maxRounds := fs.Int("max-rounds", 0, "autonomous pull request fix rounds since your last review before handing off (1..15; default 5)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 1, err
 	}

@@ -153,8 +153,8 @@ Every file setup writes changes from the CLI or the page, never by hand:
 
 | To change | From the CLI | On the page's Setup |
 |---|---|---|
-| the App's auth mode (`app` or `token`), client ID, owner, commit author or pull-request autonomous round cap (`max_rounds`, `10` by default, `1..15`) | `app set --mode app\|token --client-id ID --owner LOGIN --commit-author bot\|owner --max-rounds N` | GitHub, **Personal access token** switch and **The App's settings** |
-| a repo's base branch, model override, per-run check-fix/CodeRabbit/token/duration limits (`max_check_fixes`, `max_reviews`, `minor_threshold`, `max_tokens`, `max_duration`), or per-ticket spend ceilings (`spend_tokens`, `spend_reviews`) | `repo set NAME --base main --model M --max-check-fixes 5 --max-reviews 10 --minor-threshold 3 --max-tokens 7500000 --max-duration 3h --spend-tokens 75000000 --spend-reviews 60` | Repos, **Its settings** |
+| the App's auth mode (`app` or `token`), client ID, owner, commit author or pull-request autonomous round cap (`max_rounds`, `5` by default, `1..15`) | `app set --mode app\|token --client-id ID --owner LOGIN --commit-author bot\|owner --max-rounds N` | GitHub, **Personal access token** switch and **The App's settings** |
+| a repo's base branch, model override, per-run check-fix/CodeRabbit/token/duration limits (`max_check_fixes`, `max_reviews`, `minor_threshold`, `max_tokens`, `max_duration`), or per-ticket spend ceilings (`spend_tokens`, `spend_reviews`) | `repo set NAME --base main --model M --max-check-fixes 5 --max-reviews 5 --minor-threshold 3 --max-tokens 7500000 --max-duration 3h --spend-tokens 75000000 --spend-reviews 60` | Repos, **Its settings** |
 | a repo's inferred `setup` and `checks` from its current root files on GitHub | `repo infer NAME` | Repos, **Its settings**, **Infer toolchain** |
 | the repositories synced from GitHub, or a personal access token's cached repository list | `repo sync [--refresh]` | GitHub, **Save** (or on `login` and `serve` startup) |
 | a repo's clone URL, setup, checks, reviewers or sandbox | `repo set NAME --check "test=npm test"`, or `edit orchestrator` | **The config files** |

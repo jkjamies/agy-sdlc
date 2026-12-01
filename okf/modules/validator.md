@@ -51,20 +51,24 @@ validator verification through typed values.
    clean conflict-free base merge where both the pre-check and post-check trees
    equal `CleanTreeSHA` and no bypassed blocking findings remain also skips
    review and returns `task.ReadyForPR` with `CleanMerge` set; otherwise runs
-   [coderabbit](/modules/coderabbit.md) `--deep` (retrying rate limits via
-   `Sleep`), scrubs retained `logs/review-<N>.ndjson` output without altering
-   in-memory parsing or rate-limit handling, filters untouched-file drift via
-   per-file content digests (`ReviewedFiles`, `RestoreCheckpoint`,
-   `SeedMergeReviewedFiles`), tracks adversarial per-finding verdicts (`fixed`,
-   `invalid`, `needs_person`), enforces the `>3` repeated-finding circuit
-   breaker (`BypassedFindings`, persisted with a hashed `FingerprintID` so
-   clipped or redacted titles keep bypass identity across resume), accumulates
-   `ReviewStats`, clears any stale `Progress.Addressing` when `StageReview` starts,
-   and formats retryable feedback using embedded templates under
-   `internal/validator/validator/prompts/` (`Feedback`). `VerifyRound` returns a
-   typed `Outcome`: `KindPass`, `KindRetry`, `KindNeedsHuman`, or `KindFailed`,
-   with `Outcome.FixItems` (`[]task.ProgressItem` built from active blocking and
-   `minor` findings via `ScrubFindingText`—scanning both raw text and an
-   unclipped copy normalized to strip invalid UTF-8, control, and format
-   runes—before single-line `160`-rune clipping and capped at `50`) populated
-   on CodeRabbit review-fix retries.
+   [coderabbit](/modules/coderabbit.md) (`Deep: true, Fresh: true` on Checkout
+   Review #1 and `Deep: false, Fresh: false` on in-checkout follow-ups, retrying
+   rate limits via `Sleep`), scrubs retained `logs/review-<N>.ndjson` output
+   without altering in-memory parsing or rate-limit handling, skips speculative
+   `Question:` verification probes (`IsQuestion()`, keeping them in the NDJSON
+   log so [publish package](/modules/publish.md) surfaces them under
+   `Verification questions` while `critical` and unknown-severity findings still
+   block), filters untouched-file drift via per-file content digests
+   (`ReviewedFiles`, `RestoreCheckpoint`, `SeedMergeReviewedFiles`), tracks
+   adversarial per-finding verdicts (`fixed`, `invalid`, `needs_person`),
+   enforces the `>3` repeated-finding circuit breaker (`BypassedFindings`,
+   persisted with a hashed `FingerprintID` so clipped or redacted titles keep
+   bypass identity across resume), accumulates `ReviewStats`, clears any stale
+   `Progress.Addressing` when `StageReview` starts, and formats retryable
+   feedback using embedded templates under `internal/validator/validator/prompts/`
+   (`Feedback`). `VerifyRound` returns a typed `Outcome`: `KindPass`,
+   `KindRetry`, `KindNeedsHuman`, or `KindFailed`, with `Outcome.FixItems`
+   (`[]task.ProgressItem` built from active blocking and `minor` findings via
+   `ScrubFindingText`—scanning both raw text and an unclipped copy normalized to
+   strip invalid UTF-8, control, and format runes—before single-line `160`-rune
+   clipping and capped at `50`) populated on CodeRabbit review-fix retries.

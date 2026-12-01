@@ -103,17 +103,18 @@ unless the owner names another. Its pull request:
   go-ahead for that pull request.
 - **Stays current by merging `main` in,** never by rebasing, since a pushed
   branch is never rewritten.
-- **Iterates the CodeRabbit CLI review until clean** before it goes ready
-  ([Code review](okf/tooling/code-review.md)): once the gate passes, run a
-  CodeRabbit CLI review iteration, fix valid in-scope findings, re-run the
-  gate, and re-run the review (`--fresh`) until clean—unless the same
-  issue in the same area of code has occurred more than 3 times across
-  iterations, at which point bypass that specific issue only, list it in the
-  pull request description for manual review, and keep the pull request a
-  draft until the owner reviews and accepts it, while continuing until all
-  other findings are clean. An agent that can't run the CLI, as in a cloud
-  session, says so in the pull request, which stays a draft until the review
-  has run on the owner's Mac.
+- **Iterates the CodeRabbit CLI review cleanly** before going ready
+  ([Code review](okf/tooling/code-review.md)): once the gate passes, run
+  `--deep --fresh` on round 1, fix valid confirmed findings, re-run the gate,
+  and run standard incremental reviews (omitting `--deep` and `--fresh`) on
+  follow-up passes up to `5` rounds (`budget.max_reviews`). Treat speculative
+  `Question:` verification probes (`IsQuestion()`) as manual-review checklist
+  items rather than blocking fix loops; bypass any repeated finding after >3
+  occurrences or any remaining non-critical/unverified items after the cap into
+  the pull request description for manual owner review, keeping the pull request
+  a draft until the owner reviews and accepts it. An agent that can't run the
+  CLI, as in a cloud session, says so in the pull request, which stays a draft
+  until the review has run on the owner's Mac.
 - **Moves its step on the roadmap** into **In review**, and the step before
   it into **Built** with its merge commit, if that isn't done yet.
 

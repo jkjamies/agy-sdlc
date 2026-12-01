@@ -403,8 +403,8 @@ func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: ""}); err != nil {
 		t.Errorf("App(MaxRounds=empty) = %v", err)
 	}
-	if st := s.State(); st.GitHub.MaxRounds != 10 {
-		t.Errorf("State().GitHub.MaxRounds after clear = %d, want 10", st.GitHub.MaxRounds)
+	if st := s.State(); st.GitHub.MaxRounds != 5 {
+		t.Errorf("State().GitHub.MaxRounds after clear = %d, want 5", st.GitHub.MaxRounds)
 	}
 	if said, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", MaxCheckFixes: "4", MaxReviews: "11", MinorThreshold: "3", MaxTokens: "8000000", MaxDuration: "4h", SpendTokens: "80000000", SpendReviews: "70"}); err != nil || !strings.Contains(said, "Saved") {
 		t.Fatalf("s.Repo(limits) = %q, %v", said, err)
@@ -422,7 +422,7 @@ func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 	}
 	st = s.State()
 	idx = slices.IndexFunc(st.Repos, func(r page.RepoState) bool { return r.Name == "demo" })
-	if idx < 0 || st.Repos[idx].MaxCheckFixes != "" || st.Repos[idx].MaxReviews != "" || st.Repos[idx].Limits != "5 check fixes · 10 reviews (minor ≥ 3)" {
+	if idx < 0 || st.Repos[idx].MaxCheckFixes != "" || st.Repos[idx].MaxReviews != "" || st.Repos[idx].Limits != "5 check fixes · 5 reviews (minor ≥ 3)" {
 		t.Fatalf("State().Repos[demo] after clear = %+v", st.Repos)
 	}
 }

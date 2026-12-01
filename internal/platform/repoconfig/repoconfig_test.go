@@ -46,7 +46,7 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 		t.Fatalf("budget = %+v", c.Budget)
 	}
 	var def Budget
-	if def.Tokens() != 7_500_000 || def.ResetContext() != DefaultResetContextTokens || def.Reviews() != 10 || def.CheckFixes() != 5 || def.Minors() != 3 || def.Duration() != 3*time.Hour || def.MaxRounds() != 60 {
+	if def.Tokens() != 7_500_000 || def.ResetContext() != DefaultResetContextTokens || def.Reviews() != 5 || def.CheckFixes() != 5 || def.Minors() != 3 || def.Duration() != 3*time.Hour || def.MaxRounds() != 30 {
 		t.Fatalf("default Budget = tokens %d, resetContext %d, reviews %d, checkFixes %d, minors %d, duration %s, maxRounds %d",
 			def.Tokens(), def.ResetContext(), def.Reviews(), def.CheckFixes(), def.Minors(), def.Duration(), def.MaxRounds())
 	}
