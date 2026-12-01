@@ -878,14 +878,15 @@ type Review struct {
 
 // Stage names recorded in progress.json and PlanProgress.
 const (
-	StageCloning  = "cloning"
-	StageSetup    = "setup"
-	StageAgent    = "agent"
-	StageChecks   = "checks"
-	StageReview   = "review"
-	StageRouting  = "routing"
-	StageTriaging = "triaging"
-	StagePlanning = "planning"
+	StageCloning   = "cloning"
+	StageSetup     = "setup"
+	StageAgent     = "agent"
+	StageChecks    = "checks"
+	StageReview    = "review"
+	StageHydrating = "hydrating"
+	StageRouting   = "routing"
+	StageTriaging  = "triaging"
+	StagePlanning  = "planning"
 )
 
 // RoundSummary summarizes one finished round for live progress snapshots and

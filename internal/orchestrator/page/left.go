@@ -175,6 +175,11 @@ func (p *Page) left(w http.ResponseWriter, r *http.Request, id string) {
 	if !ok {
 		return
 	}
+	if p.Hydration != nil {
+		if info, err := p.Hydration(row.ID); err == nil {
+			row.Hydration = info
+		}
+	}
 	nowTime := p.now()
 	data := map[string]any{"Key": p.Key, "Now": nowTime, "Row": row, "Setup": p.Setup != nil}
 	recent := currentAttemptHistory(row.History)

@@ -172,15 +172,34 @@ and hands each action to `serve`.
   outputs each time it is asked for ([flow](/modules/flow.md)). At the top of
   the page (inside `<main data-live="1">` when live so 5-second refreshes update
   it without reloading), a server-rendered workflow diagram (`BuildWorkflow` in
-  `internal/orchestrator/page/workflow.go`) derived from `Row` and optional `RunLeft` draws
-  all 10 declarative orchestrator stages (`Intake`, `Route`, `Triage`, `Plan`,
-  `Approval`, `Agent`, `Checks`, `Review`, `Open PR`, `Merged`) grouped under
-  five data-driven dashed subsystem outlines (`Modules []WorkflowModule`:
-  `hydrator` over `Intake`; `planner` over `Route`, `Triage`, `Plan`;
+  `internal/orchestrator/page/workflow.go`) derived from `Row` (including
+  layer-safe `HydrationInfo` populated via `Page.Hydration` without linking
+  `internal/hydrator/hydrator`) and optional `RunLeft` draws
+  all 10 declarative main-row orchestrator stages (`Intake`, `Route`, `Triage`,
+  `Plan`, `Approval`, `Agent`, `Checks`, `Review`, `Open PR`, `Merged`) with
+  standalone `Intake` and four data-driven dashed subsystem outlines
+  (`Modules []WorkflowModule`: `planner` over `Route`, `Triage`, `Plan`;
   standalone `Human` checkpoint `Approval`; `worker` over `Agent`; `validator`
   over `Checks`, `Review`; `publisher` over `Open PR`; and standalone `Human`
   checkpoint `Merged`), lighting active (`wf-mod-active`) and failed
   (`wf-mod-fail`) module frames distinctly without overlapping adjacent outlines.
+  Directly beneath `planner` (columns 2–4) inside the 140px bottom track
+  (`.wf-track-bottom`), an off-flow dotted utility pod (`Hydrator WorkflowHydrator`,
+  `.wf-hydrator` labeled `hydrator` / `on found · edit · replan`, glowing
+  `wf-hyd-active` during live `"hydrate"`/`"hydrating"`—when `Row.DisplayState()`
+  and `cmd/agy-orchestrator`'s `list` command report `"hydrating"` and `Triage`/`Plan`
+  wait at `"waiting hydrate"`—and amber `wf-hyd-warn` on non-blocking soft
+  failures/timeouts) joins two horizontal cards (`Native` `Go (0 tok)` → `MCP`
+  `LLM`) connected to `planner` via planar vertical dashed SVG call/return
+  arrows (`WorkflowConnector`, colored `unused`, `active`, `done`, or `warn`):
+  `Native` summarizes deterministic cached context (`N items · M files` or
+  `skipped` on schedules, adopted PRs, or nil `Hydrate`), while `MCP` spins
+  `active` during live Layer 2b hydration, settles `done` on completion, renders
+  amber non-blocking `StageNeed` with a `"warning"` pill label on soft
+  warnings/timeouts, and switches to dashed `KindGo` (`Go (0 tok)`) when skipped
+  (`0 tools`, `no links`, `disabled`, schedule, or adopted PR). The executor
+  legend (`.wf-legend`) tallies all 12 workflow cards (10 main stages plus
+  `Native` and `MCP`).
   Stage run status (`done`, `active` with `aria-current="step"`, `need`/`stopped`,
   `skipped`, `todo`) stays on the inner `.wf-ico` and `.wf-state` status pill,
   orthogonally separated from dynamic executor-kind border color-coding

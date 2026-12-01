@@ -87,7 +87,11 @@ func listDisplayState(dirs flow.Dirs, snap queue.Snapshot, qerr error, r store.R
 	case store.Found:
 		if !snap.Paused && qerr == nil {
 			if pp, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
-				if stage := strings.ToLower(strings.TrimSpace(pp.Stage)); stage == "plan" || stage == "planning" {
+				stage := strings.ToLower(strings.TrimSpace(pp.Stage))
+				if stage == "hydrate" || stage == "hydrating" {
+					return "hydrating"
+				}
+				if stage == "plan" || stage == "planning" {
 					return "planning"
 				}
 				return "triaging"
@@ -95,7 +99,11 @@ func listDisplayState(dirs flow.Dirs, snap queue.Snapshot, qerr error, r store.R
 		}
 	case store.Triaged:
 		if !snap.Paused && qerr == nil {
-			if _, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
+			if pp, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
+				stage := strings.ToLower(strings.TrimSpace(pp.Stage))
+				if stage == "hydrate" || stage == "hydrating" {
+					return "hydrating"
+				}
 				return "planning"
 			}
 		}

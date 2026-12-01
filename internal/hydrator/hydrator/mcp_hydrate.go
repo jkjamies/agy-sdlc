@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -127,6 +128,7 @@ type MCPRunner interface {
 // AgyMCPRunner runs headless agy with strict HydratorSettings to hydrate UnresolvedLinks.
 type AgyMCPRunner struct {
 	Bin         string
+	PlansDir    string
 	Model       func() (string, string, error)
 	Sandbox     bool
 	Timeout     time.Duration
@@ -214,11 +216,24 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 	}
 	prompt := buildMCPHydratePrompt(in, r.fence)
 	started := r.now()
+	prog, stepFile := startMCPPlanProgress(r.PlansDir, in.RecordID, model, started, r.now)
+	defer prog.close()
+	if stepFile != nil {
+		defer func() { _ = stepFile.Close() }()
+		runner.Steps = stepFile
+	}
+	var onProgress func(agy.TurnProgress)
+	if prog != nil {
+		onProgress = prog.step
+	}
 	var run agy.Run
 	if r.Run != nil {
 		run, err = r.Run(ctx, runner, workDir, prompt)
 	} else {
-		run, err = runner.RunTurnOpts(ctx, workDir, prompt, "", agy.TurnOpts{})
+		run, err = runner.RunTurnOpts(ctx, workDir, prompt, "", agy.TurnOpts{
+			Steps:      stepFile,
+			OnProgress: onProgress,
+		})
 	}
 	elapsed := r.now().Sub(started)
 	tel := buildMCPTelemetry(run, model, why, elapsed, r.now())
@@ -252,6 +267,148 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 		Warnings:     warnings,
 		Telemetry:    tel,
 	}, nil
+}
+
+type mcpPlanProgress struct {
+	mu       sync.Mutex
+	root     *os.Root
+	progName string
+	now      func() time.Time
+	snap     task.PlanProgress
+}
+
+func startMCPPlanProgress(plansDir, recordID, model string, started time.Time, nowFn func() time.Time) (*mcpPlanProgress, *os.File) {
+	dir := strings.TrimSpace(plansDir)
+	cleanID := strings.TrimSpace(recordID)
+	if dir == "" || !task.ValidID(cleanID) {
+		return nil, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil
+	}
+	lowerID := strings.ToLower(cleanID)
+	stepName := lowerID + "-hydrate.steps.log"
+	stepFile, err := createConfinedStepLog(root, stepName)
+	stepLog := ""
+	if err == nil {
+		stepLog = stepName
+	} else {
+		stepFile = nil
+	}
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	ts := started.UTC()
+	p := &mcpPlanProgress{
+		root:     root,
+		progName: lowerID + ".progress.json",
+		now:      nowFn,
+		snap: task.PlanProgress{
+			RecordID:  cleanID,
+			Stage:     task.StageHydrating,
+			Model:     model,
+			StepLog:   stepLog,
+			StartedAt: ts,
+			UpdatedAt: ts,
+		},
+	}
+	p.write()
+	return p, stepFile
+}
+
+func createConfinedStepLog(root *os.Root, stepName string) (*os.File, error) {
+	tmpName := ".tmp-hydrate-" + strings.ToLower(rand.Text())
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return nil, err
+	}
+	if err := root.Rename(tmpName, stepName); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return nil, err
+	}
+	return f, nil
+}
+
+func writeRootAtomicFile(root *os.Root, name string, data []byte, mode os.FileMode) error {
+	tmpName := ".tmp-progress-" + strings.ToLower(rand.Text())
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	if werr == nil {
+		werr = f.Chmod(mode)
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = root.Rename(tmpName, name)
+	}
+	if werr != nil {
+		_ = root.Remove(tmpName)
+	}
+	return werr
+}
+
+func (p *mcpPlanProgress) step(tp agy.TurnProgress) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.snap.UpdatedAt = p.now().UTC()
+	p.snap.StepIndex = tp.StepIndex
+	p.snap.StepTool = tp.ToolName
+	p.snap.StepBreadcrumb = tp.Breadcrumb
+	p.writeLocked()
+}
+
+func (p *mcpPlanProgress) write() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.writeLocked()
+}
+
+func (p *mcpPlanProgress) writeLocked() {
+	if p.root == nil || p.progName == "" {
+		return
+	}
+	b, err := json.MarshalIndent(p.snap, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = writeRootAtomicFile(p.root, p.progName, append(b, '\n'), 0o600)
+}
+
+func (p *mcpPlanProgress) close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.root == nil {
+		return
+	}
+	if p.progName != "" {
+		_ = p.root.Remove(p.progName)
+	}
+	_ = p.root.Close()
+	p.root = nil
+	p.progName = ""
 }
 
 func (r AgyMCPRunner) resolveModel(in MCPPassInput) (string, string, error) {

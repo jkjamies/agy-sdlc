@@ -44,15 +44,19 @@ func TestRecordLeftWorkflowModulesAndLegend(t *testing.T) {
 		t.Fatalf("GET /left = %d", w.Code)
 	}
 	body := w.Body.String()
+	if strings.Contains(body, `wf-mod-hydrator`) {
+		t.Fatalf("unexpected legacy wf-mod-hydrator wrapper on Intake")
+	}
 	for _, want := range []string{
-		`class="wf-module wf-mod-hydrator"`, `hydrator`,
+		`class="wf-hydrator`, `hydrator`,
+		`wf-hyd-native`, `wf-hyd-mcp`,
 		`class="wf-module wf-mod-triage"`, `planner`,
 		`class="wf-module wf-mod-worker"`, `worker`,
 		`class="wf-module wf-mod-validator"`, `validator`,
 		`class="wf-module wf-mod-publisher"`, `publisher`,
 		`<ul class="wf-legend" aria-label="Executor kinds">`,
 		`<span>3 LLM</span>`,
-		`<span>4 Go (0 tok)</span>`,
+		`<span>6 Go (0 tok)</span>`,
 		`<span>1 AI CLI</span>`,
 		`<span>2 Human</span>`,
 		`wf-kind-go`, `wf-kind-llm`, `wf-kind-cli`, `wf-kind-human`,

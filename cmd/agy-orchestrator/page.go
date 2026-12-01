@@ -15,9 +15,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
 
@@ -315,6 +317,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 	}
 	listening := ln.Addr().String()
 	table := store.Dir{Root: filepath.Join(dirs.Own, "table")}
+	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
 	p := &page.Page{
 		Key: key, Addr: listening,
 		Records:     table.List,
@@ -335,6 +338,53 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 				return page.PlanProgress{}, found, perr
 			}
 			return pagePlanProgress(pp), true, nil
+		},
+		Hydration: func(recordID string) (page.HydrationInfo, error) {
+			info := page.HydrationInfo{
+				NativeDisabled: o.Hydrate == nil,
+				MCPDisabled:    o.HydrateMCP == nil,
+			}
+			edits.Lock()
+			cfg, cerr := loadConfig(e.orchPath)
+			edits.Unlock()
+			if cerr == nil {
+				info.MCPTools = cfg.hydratorConfig().MCP.Count()
+			}
+			b, ok, err := ctxStore.Load(recordID)
+			if err != nil || !ok {
+				return info, nil
+			}
+			info.HasBundle = true
+			for _, it := range b.Items {
+				if it.Kind == "mcp" || strings.HasPrefix(it.Source, "mcp:") {
+					info.MCPItems++
+				} else {
+					info.NativeItems++
+				}
+			}
+			for _, att := range b.Attachments {
+				if att.Kind != "skipped" && att.SHA256 != "" && ctxbundle.ValidAttachmentName(att.Name) {
+					info.StagedFiles++
+				}
+			}
+			for _, link := range b.UnresolvedLinks {
+				if strings.TrimSpace(link.URL) == "" {
+					continue
+				}
+				info.TotalLinks++
+				if link.Hydrated {
+					info.HydratedLinks++
+				} else if strings.TrimSpace(link.Warning) != "" {
+					info.LinkWarnings++
+				}
+			}
+			for _, warn := range b.Warnings {
+				low := strings.ToLower(strings.TrimSpace(warn))
+				if strings.HasPrefix(low, "mcp ") || strings.Contains(low, "mcp hydration") || strings.HasPrefix(low, "agy denied ") {
+					info.MCPWarnings++
+				}
+			}
+			return info, nil
 		},
 		Left: func(id string) (page.RunLeft, error) {
 			l, err := dirs.Left(id)

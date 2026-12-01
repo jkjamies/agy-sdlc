@@ -1117,6 +1117,12 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 	if err := os.MkdirAll(plansDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(plansDir, "kw-hydrate.progress.json"), []byte(`{"record_id":"KW-HYDRATE","stage":"hydrating"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plansDir, "kw-rehydrate.progress.json"), []byte(`{"record_id":"KW-REHYDRATE","stage":"hydrate"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(plansDir, "kw-triage.progress.json"), []byte(`{"record_id":"KW-TRIAGE","stage":"triaging"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1142,6 +1148,8 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 		{ID: "KW-STALE", State: store.Queued, Task: tStale, Updated: nowAt, Reason: "queued"},
 		{ID: "KW-WAIT", State: store.Queued, Task: tWait, Updated: nowAt, Reason: "queued"},
 		{ID: "KW-FIX", State: store.Fixing, Task: tFix, PR: 7, Updated: nowAt, Reason: "fixing"},
+		{ID: "KW-HYDRATE", State: store.Found, Updated: nowAt, Reason: "found"},
+		{ID: "KW-REHYDRATE", State: store.Triaged, Updated: nowAt, Reason: "triaged"},
 		{ID: "KW-TRIAGE", State: store.Found, Updated: nowAt, Reason: "found"},
 		{ID: "KW-COMBINED", State: store.Found, Updated: nowAt, Reason: "found"},
 		{ID: "KW-IDLE", State: store.Found, Updated: nowAt, Reason: "found"},
@@ -1164,15 +1172,17 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 		}
 	}
 	for id, want := range map[string]string{
-		"KW-RUN":      "running",
-		"KW-LIVE":     "running",
-		"KW-STALE":    "queued",
-		"KW-WAIT":     "queued",
-		"KW-FIX":      "fixing",
-		"KW-TRIAGE":   "triaging",
-		"KW-COMBINED": "planning",
-		"KW-IDLE":     "found",
-		"KW-PLAN":     "planning",
+		"KW-RUN":       "running",
+		"KW-LIVE":      "running",
+		"KW-STALE":     "queued",
+		"KW-WAIT":      "queued",
+		"KW-FIX":       "fixing",
+		"KW-HYDRATE":   "hydrating",
+		"KW-REHYDRATE": "hydrating",
+		"KW-TRIAGE":    "triaging",
+		"KW-COMBINED":  "planning",
+		"KW-IDLE":      "found",
+		"KW-PLAN":      "planning",
 	} {
 		if got := lines[id]; got != want {
 			t.Errorf("%s display state = %q, want %q\nfull output:\n%s", id, got, want, out)
@@ -1194,12 +1204,14 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 		}
 	}
 	for id, want := range map[string]string{
-		"KW-RUN":      "running",
-		"KW-LIVE":     "queued",
-		"KW-STALE":    "queued",
-		"KW-TRIAGE":   "found",
-		"KW-COMBINED": "found",
-		"KW-PLAN":     "triaged",
+		"KW-RUN":       "running",
+		"KW-LIVE":      "queued",
+		"KW-STALE":     "queued",
+		"KW-HYDRATE":   "found",
+		"KW-REHYDRATE": "triaged",
+		"KW-TRIAGE":    "found",
+		"KW-COMBINED":  "found",
+		"KW-PLAN":      "triaged",
 	} {
 		if got := pausedLines[id]; got != want {
 			t.Errorf("paused %s display state = %q, want %q\nfull output:\n%s", id, got, want, pausedOut)
