@@ -79,15 +79,16 @@ updates this file.
 | GitHub personal access token auth mode, Setup repo views, smooth toggles, and toolchain re-inference | `auth_mode` (`"app"` or `"token"`), fine-grained PAT validation and `GET /user` owner verification, `init --token`, `login --token` and `app set --mode`, cached all-page repository discovery (`repo sync [--refresh]`) with lazy check inference in `token` mode, segmented **Set up** / **Starred** / **All** repo views with live search and smooth toggles, and forced toolchain re-inference (`repo infer NAME` and **Infer toolchain**) | `8db2cd3` |
 | Checkpoint continuations, 2-parent base syncs, async `ModelPool`, live round and token telemetry, modular workflow diagram, `/archive`, and pre-PR `drop` | Per-turn token deltas and `Continue` from saved patch (`c2f4157`), decoupled check fixes, local credential/symlink repair turns, and converged multi-round CLI reviews (`ac27573`, `25bb7d9`, `70973df`, `8e8fb9d`), verified 2-parent PR and seed merges (`9aadc9a`, `21db3e5`), staged check logs (`7a30f06`), async `ModelPool` (`ba350bf`), live worker/CLI/PR telemetry and `/archive` (`80109a7`..`27fd2f2`), modular workflow diagram (`e749480`, `f0b427d`), and pre-PR `drop` removing trigger/repo labels (`5f1fa70`) | `5f1fa70` |
 | Layer 2a: MCP & plugin tool discovery, `HydratorSettings`, CLI, Setup UI toggles, and built-in model defaults | Orchestrator-side discovery of active standalone (`agy mcp list` / `mcp_config.json`) and enabled plugin-bundled (`agy plugin list` / `plugins/<plugin>/mcp_config.json` as `<plugin>_<server>`) MCP servers intersected with bounded `~/.gemini/antigravity/mcp/<server>/<tool>.json` caches (`0600` `hydrator-mcp.json`), discarding server connection configs/commands/URLs/headers/secrets, conservative read-only vs `write / unverified` classification, strict exact-tool `agy.HydratorSettings`, `ctxbundle.Config` `hydrator.mcp` allowlists, `hydrator mcp sync\|status\|set`, `/<Key>/setup/hydrator/mcp`, and split built-in model defaults (`gemini-4-hydrogen-high` / `gemini-4-neon-high` + `agent_model.hydrator`) | `5ace813` |
+| CodeRabbit CLI review churn reduction and 5-round defaults (`#62`) | Separating speculative `Question:` findings (`IsQuestion()`) from blocking fix loops into defused `Verification questions` PR sections, scoping `--deep --fresh` to Checkout Review #1 with incremental follow-ups, lowering `DefaultMaxReviews` and `DefaultMaxRounds` from `10` to `5`, and updating `.coderabbit.yaml`, `AGENTS.md`, and `okf/` docs | `a9d82ac` |
 
 ## In review
 
-- **CodeRabbit CLI review churn reduction and 5-round defaults (`#62`):**
-  treating speculative `Question:` findings (`IsQuestion()`) as non-blocking
-  advisory PR notes (`Verification questions`), scoping `--deep --fresh` to
-  Checkout Review #1 while running incremental follow-up reviews, lowering
-  `DefaultMaxReviews` (`repoconfig`) and `DefaultMaxRounds` (`app`) from `10`
-  to `5`, and tightening `.coderabbit.yaml` and review guidance.
+- **Headless planner tracked file-tree index (`#61`):**
+  injecting a bounded, credential-filtered, control-escaped, and randomly
+  fenced tracked file tree (`git ls-files -z` via `gitx.Repo.TrackedFiles`) into
+  headless `agy` `Route`, `Triage`, `TriageAndPlan`, `Plan`, and `GrillPlan`
+  prompts while keeping `command(*)` denied for strict zero-shell read-only
+  planning, eliminating Turn 1 filename-guessing errors.
 - **Layer 1 deterministic native context hydrator:** orchestrator-side hydration
   of pre-pickup Jira/GitHub comments, linked issues/PRs, Jira remote links,
   and bounded read-only attachments (`.har` JSON scrubbing, streaming

@@ -164,7 +164,10 @@ more work ([intake](/modules/intake.md)).
   overriding the top-level `write_file(<work>/)` and any broader `read_file` rule
   in `settings.json`) ([agy](/modules/agy.md)). Read-only `planner.Agy` passes run
   outside `<work>` under `<state>/plans/<tmp>/work` with `ReadOnlySettings()`
-  denying `write_file(*)`, `command(*)` and `mcp(*)` ([planner](/modules/planner.md)).
+  denying `write_file(*)`, `command(*)` and `mcp(*)`, supplying the checkout's
+  tracked path index as control-escaped, [secretscan](/modules/secretscan.md)-filtered,
+  randomly fenced untrusted `REPO-FILES` metadata (`1,500` entries / `32 KiB`
+  cap) rather than loosening `command(*)` ([planner](/modules/planner.md)).
   When `sandbox_checks` is enabled, Seatbelt also denies `<state>/plans` and
   every sibling `<work>/slot-<j>` to setup and checks while keeping
   `<state>/<task-id>/git` readable ([seatbelt](/modules/seatbelt.md)).

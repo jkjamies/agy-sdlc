@@ -149,6 +149,25 @@ func (r Repo) Changed(ctx context.Context, base string) ([]string, error) {
 	return paths, nil
 }
 
+// TrackedFiles returns the sorted list of unique repository-relative tracked
+// file paths from the index in r's isolated git directory.
+func (r Repo) TrackedFiles(ctx context.Context) ([]string, error) {
+	out, err := r.git(ctx, "ls-files", "-z")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var paths []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
 // Patch stages everything (plus any ignored files introduced by a prepared
 // base sync) and returns a binary diff against base, plus the list of changed
 // files.

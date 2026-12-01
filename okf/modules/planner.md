@@ -57,16 +57,20 @@ remote (serializing on `copy-<name>` via `Copies.Clone`) and clones the repo's
 `base_branch` at depth 1 into a private temporary directory
 `<state>/plans/<tmp>/work` (outside `--work`) with its git directory separated
 at `<state>/plans/<tmp>/git` ([gitx](/modules/gitx.md)). It writes the step's
-JSON schema there, names the repo's present `instruction_files` and the fenced
-ticket in the prompt (explicitly forbidding MCP tools `call_mcp_tool`,
-`list_resources` and `read_resource`, and embedding search-first,
-parallel-batched, targeted-range read-discipline guidance in `agy_triage.md`,
-`agy_plan.md`, and `agy_triage_plan.md` across repos both with and without
-`instruction_files`—directing the planner to use built-in read-only search and
-directory tools first and never shell commands under `agy.ReadOnlySettings()`,
-prefer targeted `read_file` line ranges without re-reading unchanged ranges in
-the same turn, and expand reads whenever correctness requires wider context),
-and runs a fresh headless `agy` session
+JSON schema there, names the repo's present `instruction_files`, the fenced
+ticket, and a bounded, control-escaped, credential-filtered tracked file tree
+(`REPO-FILES` via `repo.TrackedFiles` and embedded `prompts/repo_files_section.md`,
+capped at `1,500` entries and `32 KiB` with top remaining directory counts and
+fair round-robin multi-repo selection during `RouteStage`) in the prompt
+(explicitly forbidding MCP tools `call_mcp_tool`, `list_resources` and
+`read_resource`, and embedding index-first, parallel-batched, targeted-range
+read-discipline guidance in `agy_triage.md`, `agy_plan.md`, and
+`agy_triage_plan.md` across repos both with and without `instruction_files`—directing
+the planner to choose exact paths from `REPO-FILES` before calling `read_file`,
+not guess unverified filenames, never run shell commands under
+`agy.ReadOnlySettings()`, prefer targeted `read_file` line ranges without
+re-reading unchanged ranges in the same turn, and expand reads whenever
+correctness requires wider context), and runs a fresh headless `agy` session
 (`conversationID = ""`, `Settings: agy.ReadOnlySettings()` denying
 `write_file(*)`, `command(*)` and `mcp(*)`, 10-minute sliding inactivity
 `Timeout` bounded by `MaxDuration = 3 * Timeout`) on the model
