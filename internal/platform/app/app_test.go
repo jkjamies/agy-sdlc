@@ -58,7 +58,7 @@ func TestAppConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.MaxRounds != 10 || c.CapLabel != "needs-human" || c.CommitAuthor != "bot" {
+	if c.MaxRounds != 5 || c.CapLabel != "needs-human" || c.CommitAuthor != "bot" {
 		t.Fatalf("defaults not applied: %+v", c)
 	}
 	if c15, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","max_rounds":15}`)); err != nil || c15.MaxRounds != 15 {
@@ -430,7 +430,7 @@ func TestSessionDiscoversAndResolvesInstalledRepos(t *testing.T) {
 	if err != nil || cfg.BaseBranch != "develop" || cfg.Model != "gemini-pro" || !cfg.SandboxChecks || !cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
 		t.Fatalf("ResolveRepoFrom(custom-kw) = %+v, %v", cfg, err)
 	}
-	if cfg.Budget.Tokens() != 500_000 || cfg.Budget.Reviews() != 10 || cfg.Budget.CheckFixes() != 5 || cfg.Budget.Minors() != 3 || cfg.Spend.Tokens() != 2_000_000 || cfg.Spend.Reviews() != 60 {
+	if cfg.Budget.Tokens() != 500_000 || cfg.Budget.Reviews() != 5 || cfg.Budget.CheckFixes() != 5 || cfg.Budget.Minors() != 3 || cfg.Spend.Tokens() != 2_000_000 || cfg.Spend.Reviews() != 60 {
 		t.Fatalf("ResolveRepoFrom(custom-kw) partial budget/spend overlay = %+v / %+v", cfg.Budget, cfg.Spend)
 	}
 	cfg, err = sess.ResolveRepoFrom(ctx, "jkjamies/KodalityWasm", orchPath)

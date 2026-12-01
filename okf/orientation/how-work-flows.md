@@ -67,7 +67,7 @@ flowchart TD
 4. **A handoff.** The pull request goes to the owner, labeled `needs-human`,
    assigned to them, and with a comment that says why, and the owner is
    notified. That happens:
-   - at 10 rounds (`max_rounds`) since the owner's last review, or at the ticket's spend
+   - at `max_rounds` (`5` by default) since the owner's last review, or at the ticket's spend
      cap;
    - when a round needs a person, or a thread needs the owner's decision;
    - when a round fails 3 times on one head;

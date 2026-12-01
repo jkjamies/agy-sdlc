@@ -59,7 +59,7 @@ func TestValidate(t *testing.T) {
 
 func TestBudgetDefaultsAndLimits(t *testing.T) {
 	var b Budget
-	if b.Tokens() != 7_500_000 || b.ResetContext() != DefaultResetContextTokens || b.Reviews() != 10 || b.CheckFixes() != 5 || b.Minors() != 3 || b.FixRounds() != 2 || b.Duration() != 3*time.Hour || b.Validate() != nil {
+	if b.Tokens() != 7_500_000 || b.ResetContext() != DefaultResetContextTokens || b.Reviews() != 5 || b.CheckFixes() != 5 || b.Minors() != 3 || b.FixRounds() != 2 || b.Duration() != 3*time.Hour || b.Validate() != nil {
 		t.Fatalf("an empty budget = tokens %d, resetContext %d, reviews %d, checkFixes %d, minors %d, rounds %d, %v",
 			b.Tokens(), b.ResetContext(), b.Reviews(), b.CheckFixes(), b.Minors(), b.FixRounds(), b.Validate())
 	}

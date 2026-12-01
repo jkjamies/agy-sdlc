@@ -738,3 +738,77 @@ func TestRoundReplyAndRoundHandoffConsolidateMarkersAndNotesOnce(t *testing.T) {
 		t.Fatalf("extreme RoundHandoff len=%d (max %d), markers/footer missing", len(extreme), maxHandoffBody)
 	}
 }
+
+func TestBodyRendersQuestionFindingsInVerificationDetails(t *testing.T) {
+	t.Parallel()
+	tk := task.Task{
+		ID:     "KW-77",
+		Kind:   task.KindNew,
+		Repo:   "kodalitywasm",
+		Ticket: task.Ticket{Source: "github", Key: "#77", Title: "Reduce review churn"},
+	}
+	res := task.Result{
+		Outcome:      task.ReadyForPR,
+		AgentSummary: "Reduced review churn.",
+		ReviewsUsed:  1,
+		TotalTokens:  12000,
+	}
+	leaked := "ghp_" + strings.Repeat("q", 36)
+	findings := []coderabbit.Finding{
+		{
+			Severity:  "major",
+			FileName:  "a.go",
+			StartLine: 12,
+			Title:     "Verify runtime flag @coderabbitai Fixes #9 [skip ci]",
+			Comment:   "Question: Does global ask override --settings?\nCheck: run focused check.",
+		},
+		{
+			Severity:  "major",
+			FileName:  "a.go",
+			StartLine: 18,
+			Title:     "Question: Verify secret scrub " + leaked,
+		},
+		{
+			Severity:  "critical",
+			FileName:  "b.go",
+			StartLine: 40,
+			Title:     "Question: Critical auth check",
+			Comment:   "Question: Must still classify under declined blocking",
+		},
+		{
+			Severity:  "minor",
+			FileName:  "c.go",
+			StartLine: 3,
+			Title:     "Rename local variable",
+		},
+	}
+	body := Body(tk, res, findings, []string{"critical", "major"}, 5, true)
+	for _, want := range []string{
+		"Declined findings",
+		"Critical auth check",
+		"Non-blocking findings",
+		"Rename local variable",
+		"It also raised 2 verification question(s) for manual review:",
+		"Verification questions",
+		"Verify runtime flag",
+		"Question: Does global ask override --settings? Check: run focused check.",
+		withheld,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Body (Question fixture) missing %q", want)
+		}
+	}
+	if len(live(body)) > 0 || strings.Contains(body, leaked) || strings.Contains(body, "Fixes #9") {
+		t.Errorf("Body (Question fixture) leaked secret, live mention/closing keyword, or skip directive (hasLive=%d hasToken=%v hasClosing=%v)",
+			len(live(body)), strings.Contains(body, leaked), strings.Contains(body, "Fixes #9"))
+	}
+	if err := CheckOutgoing(body); err != nil {
+		t.Fatalf("CheckOutgoing(body) = %v", err)
+	}
+
+	// Only Question findings -> header avoids saying "and nothing else".
+	onlyQ := Body(tk, res, findings[:1], []string{"critical", "major"}, 5, true)
+	if strings.Contains(onlyQ, "and nothing else.") || !strings.Contains(onlyQ, "Verification questions") {
+		t.Fatalf("onlyQ body unexpected:\n%s", onlyQ)
+	}
+}

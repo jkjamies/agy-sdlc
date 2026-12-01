@@ -206,6 +206,9 @@ func (v *Validator) applyFindingVerdicts(reports []agy.ThreadReport) {
 func (v *Validator) pendingSettled(pending []NumberedFinding) bool {
 	var remBlocking, remMinors int
 	for _, nf := range pending {
+		if nf.Finding.IsQuestion() {
+			continue
+		}
 		fp := nf.Finding.Fingerprint()
 		if _, declined := v.declinedFindings[fp]; declined {
 			continue
@@ -233,6 +236,9 @@ func (v *Validator) classifyReview(review coderabbit.Result, curDigests map[stri
 	useTouchGate := len(v.reviewedFiles) > 0
 	seenThisPass := map[string]bool{}
 	for _, f := range review.Findings {
+		if f.IsQuestion() {
+			continue
+		}
 		fp := f.Fingerprint()
 		fpID := bypassFingerprintID(fp)
 		if _, declined := v.declinedFindings[fp]; declined {
@@ -923,6 +929,7 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 		})
 		opts := coderabbit.ReviewOpts{
 			BaseSHA: v.reviewBaseSHA(),
+			Deep:    v.reviewsUsed == 0,
 			Fresh:   v.reviewsUsed == 0,
 			Env:     v.Repo.Env(),
 			Stream:  sw,

@@ -138,11 +138,14 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		}
 		return false
 	}
-	var declined, smaller []coderabbit.Finding
+	var questions, declined, smaller []coderabbit.Finding
 	for _, f := range nonBlocking {
-		if f.IsBlocking(blocks) {
+		switch {
+		case f.IsQuestion():
+			questions = append(questions, f)
+		case f.IsBlocking(blocks):
 			declined = append(declined, f)
-		} else {
+		default:
 			smaller = append(smaller, f)
 		}
 	}
@@ -171,12 +174,19 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 			b.WriteString(codeBlock(nonBlockingList(smaller)))
 			b.WriteString("\n</details>\n")
 		}
-	case len(smaller) == 0:
+	case len(smaller) == 0 && len(questions) == 0:
 		fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity, and nothing else.\n", strings.Join(blocking, " or "))
+	case len(smaller) == 0:
+		fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity.\n", strings.Join(blocking, " or "))
 	default:
 		fmt.Fprintf(&b, "The CodeRabbit CLI review found nothing at %s severity. It also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n",
 			strings.Join(blocking, " or "), len(smaller))
 		b.WriteString(codeBlock(nonBlockingList(smaller)))
+		b.WriteString("\n</details>\n")
+	}
+	if !unreviewed && len(questions) > 0 {
+		fmt.Fprintf(&b, "\nIt also raised %d verification question(s) for manual review:\n\n<details><summary>Verification questions</summary>\n\n", len(questions))
+		b.WriteString(codeBlock(clipQuote(questionList(questions))))
 		b.WriteString("\n</details>\n")
 	}
 	if res.HasProtectedFiles() {
@@ -222,14 +232,36 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	return b.String()
 }
 
+func appendFindingHead(b *strings.Builder, f coderabbit.Finding) {
+	fmt.Fprintf(b, "[%s] %s", strings.ToLower(strings.TrimSpace(scrub(f.Severity))), scrub(f.FileName))
+	if f.StartLine > 0 {
+		fmt.Fprintf(b, ":%d", f.StartLine)
+	}
+}
+
 func nonBlockingList(findings []coderabbit.Finding) string {
 	var list strings.Builder
 	for _, f := range findings {
-		fmt.Fprintf(&list, "[%s] %s", strings.ToLower(strings.TrimSpace(scrub(f.Severity))), scrub(f.FileName))
-		if f.StartLine > 0 {
-			fmt.Fprintf(&list, ":%d", f.StartLine)
-		}
+		appendFindingHead(&list, f)
 		fmt.Fprintf(&list, " %s\n", scrub(oneLine(f.Title)))
+	}
+	return list.String()
+}
+
+func questionList(findings []coderabbit.Finding) string {
+	var list strings.Builder
+	for _, f := range findings {
+		appendFindingHead(&list, f)
+		title := clip(scrub(oneLine(f.Title)), maxReplyLine)
+		comment := clip(scrub(oneLine(f.Comment)), maxReplyLine)
+		switch {
+		case title != "" && comment != "":
+			fmt.Fprintf(&list, " %s — %s\n", title, comment)
+		case title != "":
+			fmt.Fprintf(&list, " %s\n", title)
+		default:
+			fmt.Fprintf(&list, " %s\n", comment)
+		}
 	}
 	return list.String()
 }

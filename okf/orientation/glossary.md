@@ -17,7 +17,7 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 | **Task** | One unit of work for the worker, as a JSON file: the repo, the base branch, the ticket's text and a budget ([task](/modules/task.md)) |
 | **New task** | A task that starts from the base branch and ends in a new pull request |
 | **Resolve task** | A task that fixes review threads on an existing agent pull request, from its current head |
-| **Round** | One `agy` run inside a task, and the checks and review after it. Consecutive check-fix turns (up to `max_check_fixes`, 5 by default, reset on each review-fix cycle) are decoupled from CodeRabbit CLI review cycles (up to `max_reviews`, 10 by default) |
+| **Round** | One `agy` run inside a task, and the checks and review after it. Consecutive check-fix turns (up to `max_check_fixes`, 5 by default, reset on each review-fix cycle) are decoupled from CodeRabbit CLI review cycles (up to `max_reviews`, 5 by default) |
 | **Fix round** | One resolve task's worth of work on a pull request, ending in one commit with an `Agy-Round` trailer. Capped per pull request |
 | **Brief** | The first prompt of a task. It points the agent at the repo's instruction files and states the rules of the run |
 | **Fence** | A random marker around untrusted text in a prompt, which the text can't predict and so can't close |
@@ -30,7 +30,7 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 | **Owner** | The person the framework works for. Their threads count, they are asked to review, and their new review restarts the round count |
 | **Review bots** | Bot reviewers whose threads count too, such as CodeRabbit |
 | **Last word** | Whether the agent answered a thread last. A thread counts until it has, and after that only the owner's follow-up reopens it |
-| **Cap** | The most fix rounds a pull request gets since the owner's last review, 10 by default |
+| **Cap** | The most fix rounds a pull request gets since the owner's last review, 5 by default |
 | **Handoff** | Labeling a pull request `needs-human`, assigning it to the owner and explaining why in a comment. Nothing more runs on it until the owner reviews. A fix round hands off only for a thread that needs the owner's decision, or for a round that needs a person as a whole |
 | **Verdict** | The agent's answer to a review thread: `fixed`, `invalid` (it is sure the thread is mistaken) or `needs_person` (a choice, a doubt, or what it can't do). Each is answered on the thread ([publish](/workflows/publish.md)) |
 | **Backed** | A thread someone other than the owner or CodeRabbit started, once it counts: the owner reacted 👍 or ❤️ to it or replied in it, or, for a teammate, CodeRabbit replied in it ([resolve](/workflows/resolve.md)) |

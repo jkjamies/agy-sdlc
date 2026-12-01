@@ -39,8 +39,8 @@ func TestMultiRoundReviewReusesCheckpointAndFiltersUntouchedDrift(t *testing.T) 
 	if res.Outcome != task.ReadyForPR || len(res.Rounds) != 2 || res.ReviewsUsed != 2 {
 		t.Fatalf("untouched drift run = %+v", res)
 	}
-	if len(rev.opts) != 2 || !rev.opts[0].Fresh || rev.opts[1].Fresh {
-		t.Fatalf("review Fresh flags = %+v; want [true false]", rev.opts)
+	if len(rev.opts) != 2 || !rev.opts[0].Deep || rev.opts[1].Deep || !rev.opts[0].Fresh || rev.opts[1].Fresh {
+		t.Fatalf("review Deep/Fresh flags = %+v; want [true/true false/false]", rev.opts)
 	}
 	if rev2 := res.Rounds[1].Review; rev2 == nil || !rev2.Clean || rev2.Blocking != 0 || rev2.Filtered != 2 {
 		t.Fatalf("round 2 review = %+v; want clean with 2 filtered drift findings", rev2)
@@ -68,8 +68,8 @@ func TestMultiRoundReviewReusesCheckpointAndFiltersUntouchedDrift(t *testing.T) 
 	if resOpen.Outcome != task.ReadyForPR || len(resOpen.Rounds) != 3 || resOpen.ReviewsUsed != 3 {
 		t.Fatalf("open/critical passthrough = %+v", resOpen)
 	}
-	if len(revOpen.opts) != 3 || !revOpen.opts[0].Fresh || revOpen.opts[1].Fresh || revOpen.opts[2].Fresh {
-		t.Fatalf("open/critical Fresh flags = %+v; want [true false false]", revOpen.opts)
+	if len(revOpen.opts) != 3 || !revOpen.opts[0].Deep || revOpen.opts[1].Deep || revOpen.opts[2].Deep || !revOpen.opts[0].Fresh || revOpen.opts[1].Fresh || revOpen.opts[2].Fresh {
+		t.Fatalf("open/critical Deep/Fresh flags = %+v; want [true/true false/false false/false]", revOpen.opts)
 	}
 	if rev2 := resOpen.Rounds[1].Review; rev2 == nil || rev2.Filtered != 1 || rev2.Blocking != 2 {
 		t.Fatalf("round 2 review = %+v; want 2 blocking (open+critical) and 1 filtered", rev2)
@@ -150,8 +150,8 @@ func TestContinuePreservesReviewedFilesAndFiltersUntouchedDrift(t *testing.T) {
 	if err != nil || res2.Outcome != task.ReadyForPR || res2.ReviewsUsed != 1 {
 		t.Fatalf("resumed run = %+v, %v", res2, err)
 	}
-	if len(rev2.opts) != 1 || !rev2.opts[0].Fresh {
-		t.Fatalf("resumed checkout review #1 opts = %+v; want Fresh=true", rev2.opts)
+	if len(rev2.opts) != 1 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh {
+		t.Fatalf("resumed checkout review #1 opts = %+v; want Deep=true, Fresh=true", rev2.opts)
 	}
 	if rev := res2.Rounds[0].Review; rev == nil || !rev.Clean || rev.Filtered != 1 {
 		t.Fatalf("resumed review = %+v; want clean with Filtered=1", rev)

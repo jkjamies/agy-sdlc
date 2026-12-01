@@ -442,12 +442,15 @@ lives in [layout](/modules/layout.md).
   persistent credential findings once `r.checkFixes >= budget.CheckFixes()`—and
   reset to `0` whenever all local gates pass and a CodeRabbit CLI review starts a
   new review-fix cycle, while CodeRabbit
-  CLI reviews iterate up to `budget.Reviews()` (default 10) via
-  `Reviewer.ReviewWith`, passing `Fresh: r.res.ReviewsUsed == 0` so Checkout
-  Review #1 runs `--deep --fresh --agent` and in-checkout follow-up passes omit
-  `--fresh` to reuse CodeRabbit's local checkpoint. On Rounds 2+ (including
+  CLI reviews iterate up to `budget.Reviews()` (default 5) via
+  `Reviewer.ReviewWith`, passing `Deep: r.res.ReviewsUsed == 0` and
+  `Fresh: r.res.ReviewsUsed == 0` so Checkout Review #1 runs `--deep --fresh
+  --agent` and in-checkout follow-up passes omit both flags (`--agent`) to reuse
+  CodeRabbit's local checkpoint. On Rounds 2+ (including
   `task.Resume` after a completed prior review and base-sync runs seeded by
-  `seedMergeReviewedFiles`), `classifyReview` keeps `critical`,
+  `seedMergeReviewedFiles`), `classifyReview` ignores speculative `Question:`
+  probes (`f.IsQuestion()`, which stay in the review log for `publish.Body`) and
+  keeps `critical`,
   unknown-severity, repo-wide (no valid cleaned path), previously open
   (`openFindings`), and changed-file findings while filtering brand-new
   non-`critical` findings on unchanged files (`<perm>:<sha256>`, `"missing"`, or

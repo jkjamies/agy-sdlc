@@ -22,7 +22,7 @@ a personal access token.
   "client_id": "Iv23li...",
   "owner": "<login>",
   "review_bots": ["coderabbitai[bot]"],
-  "max_rounds": 10,
+  "max_rounds": 5,
   "cap_label": "needs-human",
   "commit_author": "bot"
 }
@@ -68,7 +68,7 @@ owner's login or personal access token has a file of its own
   - requires `owner` (which must be a login, [ghname](/modules/ghname.md), and
     pass `secretscan.Found`), and requires `client_id` in `app` mode (optional
     in `token` mode);
-  - defaults `auth_mode` to `app`, `max_rounds` (`DefaultMaxRounds`) to 10,
+  - defaults `auth_mode` to `app`, `max_rounds` (`DefaultMaxRounds`) to 5,
     `cap_label` to `needs-human`, and `commit_author` to `bot` in `app` mode or
     `owner` in `token` mode;
   - keeps `max_rounds` between 1 and 15;

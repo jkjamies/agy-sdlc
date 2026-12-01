@@ -1060,3 +1060,74 @@ func TestValidatorConflictSeparatorsAndCheckpointSerialization(t *testing.T) {
 		t.Fatalf("toTaskConflictSeparators truncated contexts: %d hunks, %d parents", len(intact["big.md"][0].Hunks), len(intact["big.md"][0].Parents))
 	}
 }
+
+func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Major Question: findings pass ReadyForPR cleanly without burning a fix round.
+	dir, repo, baseSHA := newTestRepo(t)
+	writeFile(t, dir, "site.txt", "hello\n")
+	qMajor := coderabbit.Finding{
+		Severity:  "major",
+		FileName:  "site.txt",
+		StartLine: 1,
+		Title:     "Verify runtime flag",
+		Comment:   "Question: Does external CLI obey setting X?\n\nCheck: run it.",
+	}
+	rev1 := &fakeReviewer{
+		results: []coderabbit.Result{{
+			Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+			Findings: []coderabbit.Finding{qMajor},
+			Raw:      []byte(`{"type":"complete"}` + "\n"),
+		}},
+	}
+	v1 := newValidatorFor(t, dir, repo, baseSHA, rev1)
+	v1.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rd1 := task.Round{N: 1}
+	out1 := v1.VerifyRound(ctx, &rd1, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if out1.Kind != KindPass || out1.TaskOutcome != task.ReadyForPR || v1.ReviewsUsed() != 1 || len(rev1.opts) != 1 || !rev1.opts[0].Deep || !rev1.opts[0].Fresh {
+		t.Fatalf("major Question pass = (%+v, reviews=%d, opts=%+v)", out1, v1.ReviewsUsed(), rev1.opts)
+	}
+	if stats := v1.ReviewStats(); stats == nil || stats.CLIReviews != 1 || stats.Escalated != 0 || stats.Rejected != 0 {
+		t.Fatalf("ReviewStats for Question = %+v, want CLIReviews=1 with 0 escalated/rejected", stats)
+	}
+
+	// 2. Critical Question: still blocks (KindRetry); follow-up review runs without Deep or Fresh.
+	dir2, repo2, baseSHA2 := newTestRepo(t)
+	writeFile(t, dir2, "site.txt", "v1\n")
+	qCrit := coderabbit.Finding{
+		Severity:  "critical",
+		FileName:  "site.txt",
+		StartLine: 1,
+		Title:     "Question: Auth bypass possible?",
+		Comment:   "Question: Does caller skip check?",
+	}
+	rev2 := &fakeReviewer{
+		results: []coderabbit.Result{
+			{
+				Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+				Findings: []coderabbit.Finding{qCrit},
+				Raw:      []byte(`{"type":"complete"}` + "\n"),
+			},
+			{
+				Complete: &coderabbit.Complete{Status: "review_completed"},
+				Raw:      []byte(`{"type":"complete"}` + "\n"),
+			},
+		},
+	}
+	v2 := newValidatorFor(t, dir2, repo2, baseSHA2, rev2)
+	v2.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rdA := task.Round{N: 1}
+	if out := v2.VerifyRound(ctx, &rdA, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || !strings.Contains(out.Feedback, "Auth bypass possible?") {
+		t.Fatalf("critical Question = %+v; want KindRetry", out)
+	}
+	writeFile(t, dir2, "site.txt", "v2\n")
+	rdB := task.Round{N: 2}
+	if out := v2.VerifyRound(ctx, &rdB, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
+		t.Fatalf("follow-up after critical Question = %+v", out)
+	}
+	if len(rev2.opts) != 2 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh || rev2.opts[1].Deep || rev2.opts[1].Fresh {
+		t.Fatalf("follow-up opts = %+v; want [Deep/Fresh=true, Deep/Fresh=false]", rev2.opts)
+	}
+}

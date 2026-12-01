@@ -205,7 +205,7 @@ func TestATicketsSpendIsCountedAcrossItsRuns(t *testing.T) {
 	e.work(t, task.Failed, "the review failed again")
 	e.tick(t)
 	r := e.want(t, store.Waiting)
-	if r.Tokens != 1_800_000 || r.Reviews != 11 || r.Attempts != 2 {
+	if r.Tokens != 1_800_000 || r.Reviews != 6 || r.Attempts != 2 {
 		t.Fatalf("record = %+v; over the cap, no run starts, and a claim is cut to what a run can spend", r)
 	}
 	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "spend cap") || !strings.Contains(e.src.comments[0], "1800000 tokens") {
@@ -219,8 +219,8 @@ func TestATicketsSpendIsCountedAcrossItsRuns(t *testing.T) {
 func TestAFixRoundOverTheSpendCapIsHandedOff(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.spend = repoconfig.Spend{MaxReviews: 10}
-	e.uses("KW-12", 100_000, 10)
+	e.spend = repoconfig.Spend{MaxReviews: 5}
+	e.uses("KW-12", 100_000, 5)
 	toPublished(t, e)
 	// A message that failed to post before: the handoff starts its tries
 	// afresh, and goes out at once.
@@ -233,7 +233,7 @@ func TestAFixRoundOverTheSpendCapIsHandedOff(t *testing.T) {
 	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "1 unanswered threads"}}
 	e.tick(t)
 	r := e.want(t, store.Waiting)
-	if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "10 CodeRabbit reviews") {
+	if len(e.gh.handOffs) != 1 || !strings.Contains(e.gh.handOffs[0], "5 CodeRabbit reviews") {
 		t.Fatalf("handoffs = %q, record = %+v; the pull request goes to its owner", e.gh.handOffs, r)
 	}
 	if pending, _ := e.q.Pending(fix.ID); pending {
@@ -243,7 +243,7 @@ func TestAFixRoundOverTheSpendCapIsHandedOff(t *testing.T) {
 	// after someone else took it off, starts nothing: the spend holds.
 	e.gh.plans = []flow.Plan{{Task: &fix, Reason: "the label was taken off"}}
 	e.tick(t)
-	if r := e.want(t, store.Waiting); r.Reviews != 10 {
+	if r := e.want(t, store.Waiting); r.Reviews != 5 {
 		t.Fatalf("record = %+v; only the owner's review starts the spend again", r)
 	}
 	// The owner's review starts the agent again, and its spend with it.
@@ -425,12 +425,12 @@ func TestARecordKeepsEachRunsModelAndTokens(t *testing.T) {
 func TestActivePullRequestOwnerReplyResetsSpend(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.spend = repoconfig.Spend{MaxTokens: 900_000, MaxReviews: 10}
-	e.uses("KW-12", 700_000, 10)
+	e.spend = repoconfig.Spend{MaxTokens: 900_000, MaxReviews: 5}
+	e.uses("KW-12", 700_000, 5)
 	toPublished(t, e)
 
 	r := e.want(t, store.Published)
-	if r.Tokens != 700_000 || r.Reviews != 10 {
+	if r.Tokens != 700_000 || r.Reviews != 5 {
 		t.Fatalf("initial published spend = %d tokens, %d reviews", r.Tokens, r.Reviews)
 	}
 
@@ -440,7 +440,7 @@ func TestActivePullRequestOwnerReplyResetsSpend(t *testing.T) {
 	e.gh.plans = []flow.Plan{{Reason: "waiting", Decision: resolve.Decision{OwnerActivityAt: older}}}
 	e.tick(t)
 	r = e.want(t, store.Published)
-	if r.Tokens != 700_000 || r.Reviews != 10 || !r.OwnerActivityAt.Equal(older) {
+	if r.Tokens != 700_000 || r.Reviews != 5 || !r.OwnerActivityAt.Equal(older) {
 		t.Fatalf("after older owner activity = %+v", r)
 	}
 
@@ -455,14 +455,14 @@ func TestActivePullRequestOwnerReplyResetsSpend(t *testing.T) {
 		t.Fatalf("after owner reply = %+v; want spend reset to 0", r)
 	}
 
-	// Finish round 1 after replyAt, charging 600,000 tokens and 8 reviews, then
+	// Finish round 1 after replyAt, charging 600,000 tokens and 3 reviews, then
 	// start round 2.
 	e.jump(2 * time.Minute)
-	e.uses(fix.ID, 600_000, 8)
+	e.uses(fix.ID, 600_000, 3)
 	e.work(t, task.ReadyForPR, "round 1")
 	e.tick(t)
 	r = e.want(t, store.Published)
-	if r.Tokens != 600_000 || r.Reviews != 8 {
+	if r.Tokens != 600_000 || r.Reviews != 3 {
 		t.Fatalf("after round 1 = %d tokens, %d reviews", r.Tokens, r.Reviews)
 	}
 	fix2 := task.Task{ID: "kodalitywasm-pr7-r2", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 2, HeadSHA: "def"}}
@@ -472,7 +472,7 @@ func TestActivePullRequestOwnerReplyResetsSpend(t *testing.T) {
 
 	// The owner replies while round 2 is fixing; round 2 finishes later with
 	// 70,000 tokens and 2 reviews, temporarily bringing the total to 670,000 and
-	// 10 reviews (at MaxReviews). The next Published pass must drop round 1's
+	// 5 reviews (at MaxReviews). The next Published pass must drop round 1's
 	// pre-reply spend and retain only round 2's post-reply usage so round 3 runs.
 	e.jump(time.Minute)
 	inFlightReply := e.o.Now()
@@ -481,7 +481,7 @@ func TestActivePullRequestOwnerReplyResetsSpend(t *testing.T) {
 	e.work(t, task.ReadyForPR, "round 2")
 	e.tick(t)
 	r = e.want(t, store.Published)
-	if r.Tokens != 670_000 || r.Reviews != 10 {
+	if r.Tokens != 670_000 || r.Reviews != 5 {
 		t.Fatalf("before PlanRound sees in-flight reply = %d tokens, %d reviews", r.Tokens, r.Reviews)
 	}
 	fix3 := task.Task{ID: "kodalitywasm-pr7-r3", Kind: task.KindResolve, PR: &task.PullRequest{Number: 7, Round: 3, HeadSHA: "ghi"}}

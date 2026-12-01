@@ -162,7 +162,7 @@ func repoSetCmd(args []string) (int, error) {
 	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
 	model := fs.String("model", "", "the agy model for it")
 	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, "consecutive check-repair turns before a CodeRabbit review (0..10; default 5)")
-	maxReviews := fs.Int("max-reviews", repoconfig.DefaultMaxReviews, "CodeRabbit CLI review cycles per run (1..15; default 10)")
+	maxReviews := fs.Int("max-reviews", repoconfig.DefaultMaxReviews, "CodeRabbit CLI review cycles per run (1..15; default 5)")
 	minorThreshold := fs.Int("minor-threshold", repoconfig.DefaultMinorThreshold, "minor findings that start a local fix round when no blocking finding remains (0..10, 0 disables; default 3)")
 	maxTokens := fs.Int64("max-tokens", repoconfig.DefaultMaxTokens, "input + output token cap per run (10000..75000000; default 7500000)")
 	maxDuration := fs.Duration("max-duration", time.Duration(repoconfig.DefaultMaxDuration), "wall-clock cap per run, such as 3h (10m..12h; default 3h)")

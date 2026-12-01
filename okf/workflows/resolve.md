@@ -321,7 +321,7 @@ the commit date. Pure upstream base syncs (rounds with zero review threads and
 zero failing checks) carry an `Agy-Sync:` trailer instead: they advance the
 monotonic `seq` over the pull request's life so task IDs stay unique, without
 counting against `max_rounds`.
-- At `max_rounds` `Agy-Round:` commits since the owner's last review, 10 by
+- At `max_rounds` `Agy-Round:` commits since the owner's last review, 5 by
   default, a review or check fix round hands the pull request off; pure
   upstream base syncs (`Agy-Sync:`) are not blocked by `max_rounds`, while
   per-ticket token and review spend caps remain enforced.
@@ -363,7 +363,7 @@ From the App config ([app](/modules/app.md)):
   restarts the count;
 - `review_bots`, such as `coderabbitai[bot]`, whose threads count, and
   CodeRabbit among them the reviewer a draft waits for;
-- `max_rounds`, 10 by default and between 1 and 15;
+- `max_rounds`, 5 by default and between 1 and 15;
 - `cap_label`, `needs-human` by default.
 
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,

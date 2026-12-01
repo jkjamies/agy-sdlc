@@ -151,7 +151,7 @@ const (
 	DefaultHydratorModel      = "gemini-4-hydrogen-high"
 	DefaultMaxTokens          = 7_500_000
 	DefaultResetContextTokens = 80_000
-	DefaultMaxReviews         = 10
+	DefaultMaxReviews         = 5
 	DefaultCheckFixes         = 5
 	DefaultMinorThreshold     = 3
 	DefaultFixRounds          = 2
