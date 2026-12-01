@@ -461,3 +461,31 @@ func TestTreeSymlinksResolveRepoSymlinksAndAliases(t *testing.T) {
 		t.Fatal("escapesRepoRoot(cycle exhausting hop limit) must fail closed")
 	}
 }
+
+func TestTrackedFilesListsSortedTrackedAndIgnoresUntracked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r, _ := newRepo(t)
+	writeFile(t, filepath.Join(r.WorkTree, "z.go"), "package main\n")
+	writeFile(t, filepath.Join(r.WorkTree, "a", "b.go"), "package a\n")
+	writeFile(t, filepath.Join(r.WorkTree, ".gitignore"), "ignored.tmp\n")
+	mustGit(t, r.WorkTree, "add", "-A")
+	mustGit(t, r.WorkTree, "commit", "-q", "-m", "add tracked files")
+	writeFile(t, filepath.Join(r.WorkTree, "untracked.go"), "package main\n")
+	writeFile(t, filepath.Join(r.WorkTree, "ignored.tmp"), "ignored\n")
+
+	got, err := r.TrackedFiles(ctx)
+	if err != nil {
+		t.Fatalf("TrackedFiles() = %v", err)
+	}
+	want := []string{".github/ci.yml", ".gitignore", "a/b.go", "z.go"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("TrackedFiles() = %q; want %q", got, want)
+	}
+
+	// Missing/corrupt git dir propagates error cleanly.
+	bad := Repo{GitDir: filepath.Join(t.TempDir(), "missing"), WorkTree: r.WorkTree}
+	if _, err := bad.TrackedFiles(ctx); err == nil {
+		t.Fatal("TrackedFiles(missing GitDir) succeeded, want error")
+	}
+}

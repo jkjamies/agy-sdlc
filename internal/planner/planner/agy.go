@@ -224,6 +224,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 	}
 	var checkouts []checkedOut
 	var names []string
+	trackedByRepo := make(map[string][]string, len(repos))
 	for _, cfg := range repos {
 		dir := filepath.Join(workDir, cfg.Name)
 		r := gitx.Repo{WorkTree: dir, GitDir: filepath.Join(stateDir, "git-"+cfg.Name)}
@@ -234,9 +235,13 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		if err != nil {
 			return nil, nil, fmt.Errorf("read base commit of %s: %w", cfg.Name, err)
 		}
+		if files, terr := r.TrackedFiles(ctx); terr == nil && len(files) > 0 {
+			trackedByRepo[cfg.Name] = files
+		}
 		checkouts = append(checkouts, checkedOut{repo: r, baseSHA: sha})
 		names = append(names, cfg.Name)
 	}
+	in.repoFiles = collectRouteRepoFiles(names, trackedByRepo)
 	schemaPath := filepath.Join(stateDir, "schema.json")
 	if err := os.WriteFile(schemaPath, []byte(routeJSONSchema), 0o600); err != nil {
 		return nil, nil, fmt.Errorf("write schema: %w", err)
@@ -272,6 +277,28 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		return nil, sr, err
 	}
 	return routed, sr, nil
+}
+
+func collectRouteRepoFiles(names []string, byRepo map[string][]string) []string {
+	if len(names) == 0 || len(byRepo) == 0 {
+		return nil
+	}
+	total := 0
+	for _, name := range names {
+		total += len(byRepo[name])
+	}
+	if total == 0 {
+		return nil
+	}
+	out := make([]string, 0, total)
+	for idx := 0; len(out) < total; idx++ {
+		for _, name := range names {
+			if idx < len(byRepo[name]) {
+				out = append(out, name+"/"+byRepo[name][idx])
+			}
+		}
+	}
+	return out
 }
 
 // Triage inspects the checked-out target repo and the ticket with headless agy
@@ -447,6 +474,9 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 		return "", nil, err
 	}
 	defer cleanupCtx()
+	if files, terr := repo.TrackedFiles(ctx); terr == nil && len(files) > 0 {
+		in.repoFiles = files
+	}
 	prompt, err := promptFn(in, cfg, presentInstructions(checkout, cfg.InstructionFiles))
 	if err != nil {
 		return "", nil, err

@@ -398,6 +398,9 @@ func TestAgyRouteChecksOutCandidatesAndVerifiesReadOnly(t *testing.T) {
 			if !strings.Contains(prompt, "demo, other") || !strings.Contains(prompt, "call_mcp_tool") {
 				t.Errorf("route prompt missing candidate names or MCP guardrail: %q", prompt)
 			}
+			if !strings.Contains(prompt, "<<<REPO-FILES-") || !strings.Contains(prompt, "demo/main.go") || !strings.Contains(prompt, "other/main.go") {
+				t.Errorf("route prompt missing fenced repo file tree: %q", prompt)
+			}
 			for _, name := range []string{"demo", "other"} {
 				if _, err := os.Stat(filepath.Join(dir, name, "main.go")); err != nil {
 					t.Errorf("missing checkout for %s: %v", name, err)
@@ -1115,7 +1118,8 @@ func TestAgyPromptsIncludeReadDisciplineWithoutShellCommands(t *testing.T) {
 	}
 
 	wantSubstrings := []string{
-		"built-in read-only search and directory tools",
+		"Consult the tracked file tree (`REPO-FILES` below, when provided)",
+		"do not guess unverified filenames",
 		"never run shell commands",
 		"in parallel in the same turn",
 		"targeted `read_file` line ranges",
