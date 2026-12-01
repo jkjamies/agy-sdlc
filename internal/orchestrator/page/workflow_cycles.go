@@ -237,13 +237,16 @@ func derivePRFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle {
 	}
 }
 
-func workflowSummary(stages []WorkflowStage, cycles []WorkflowCycle) string {
+func workflowSummary(stages []WorkflowStage, hyd WorkflowHydrator, cycles []WorkflowCycle) string {
 	var head string
 	for _, st := range stages {
 		if st.State == StageActive || st.State == StageNeed {
 			head = st.Label + " (" + st.StateLabel + ")"
 			break
 		}
+	}
+	if head == "" && hyd.MCP.State == StageActive {
+		head = "Hydrator MCP (" + hyd.MCP.StateLabel + ")"
 	}
 	if head == "" {
 		for i := len(stages) - 1; i >= 0; i-- {
@@ -253,19 +256,22 @@ func workflowSummary(stages []WorkflowStage, cycles []WorkflowCycle) string {
 			}
 		}
 	}
-	var cycleNotes []string
+	var notes []string
+	if hyd.MCP.State == StageNeed {
+		notes = append(notes, "hydrator MCP warning")
+	}
 	for _, c := range cycles {
 		if c.State != CycleUnused {
-			cycleNotes = append(cycleNotes, c.Badge)
+			notes = append(notes, c.Badge)
 		}
 	}
-	if len(cycleNotes) == 0 {
+	if len(notes) == 0 {
 		return head
 	}
 	if head == "" {
-		return strings.Join(cycleNotes, " · ")
+		return strings.Join(notes, " · ")
 	}
-	return head + " · " + strings.Join(cycleNotes, " · ")
+	return head + " · " + strings.Join(notes, " · ")
 }
 
 func isResetEvent(e store.Event) bool {

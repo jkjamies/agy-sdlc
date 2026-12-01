@@ -959,6 +959,20 @@ func TestWorkflowDiagramRendersInBothPalettesAndSwapsLiveInBrowser(t *testing.T)
 	}
 	f.recs = []store.Record{rec}
 	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-90", Since: now}}}
+	f.page.Hydration = func(id string) (HydrationInfo, error) {
+		if id != "KW-90" {
+			return HydrationInfo{}, nil
+		}
+		return HydrationInfo{
+			HasBundle:     true,
+			NativeItems:   3,
+			StagedFiles:   2,
+			TotalLinks:    2,
+			HydratedLinks: 2,
+			MCPItems:      2,
+			MCPTools:      2,
+		}, nil
+	}
 	var reviewPhase atomic.Bool
 	f.page.Progress = func(taskID string) (RunProgress, bool, error) {
 		if !strings.EqualFold(taskID, "KW-90") {
@@ -1010,7 +1024,7 @@ func TestWorkflowDiagramRendersInBothPalettesAndSwapsLiveInBrowser(t *testing.T)
 			const csArc = arc ? getComputedStyle(arc) : null;
 			const grid = panel ? panel.querySelector('.wf-stages-grid') : null;
 			const gridRect = grid ? grid.getBoundingClientRect() : null;
-			const stageEls = panel ? Array.from(panel.querySelectorAll('.wf-stage')) : [];
+			const stageEls = panel ? Array.from(panel.querySelectorAll('.wf-stages-grid .wf-stage')) : [];
 			const centersAligned = Boolean(gridRect && gridRect.width > 0 && stageEls.length === 10 && stageEls.every((el, idx) => {
 				const r = el.getBoundingClientRect();
 				const rel = ((r.left + r.width / 2) - gridRect.left) / gridRect.width;
@@ -1028,6 +1042,34 @@ func TestWorkflowDiagramRendersInBothPalettesAndSwapsLiveInBrowser(t *testing.T)
 					active: el.classList.contains('wf-mod-active'),
 				};
 			});
+			const hydEl = panel ? panel.querySelector('.wf-hydrator') : null;
+			const trackEl = panel ? panel.querySelector('.wf-track-bottom') : null;
+			const triageEl = panel ? panel.querySelector('.wf-mod-triage') : null;
+			const hydRect = hydEl ? hydEl.getBoundingClientRect() : null;
+			const trackRect = trackEl ? trackEl.getBoundingClientRect() : null;
+			const triageRect = triageEl ? triageEl.getBoundingClientRect() : null;
+			const bottomPills = trackEl ? Array.from(trackEl.querySelectorAll('.wf-pill')).map(el => el.getBoundingClientRect()) : [];
+			const hydOverlapPill = Boolean(hydRect && bottomPills.some(pr =>
+				!(pr.right <= hydRect.left || pr.left >= hydRect.right || pr.bottom <= hydRect.top || pr.top >= hydRect.bottom)
+			));
+			const hydAlignedToPlanner = Boolean(hydRect && triageRect &&
+				Math.abs(hydRect.left - triageRect.left) <= 2 &&
+				Math.abs(hydRect.right - triageRect.right) <= 2);
+			const hydInsideTrack = Boolean(hydRect && trackRect &&
+				hydRect.top >= trackRect.top &&
+				hydRect.bottom <= trackRect.bottom + 2);
+			const hydCards = hydEl ? hydEl.querySelectorAll('.wf-hyd-card').length : 0;
+			const nativeRect = hydEl ? hydEl.querySelector('.wf-hyd-native')?.getBoundingClientRect() : null;
+			const sepRect = hydEl ? hydEl.querySelector('.wf-hyd-sep')?.getBoundingClientRect() : null;
+			const mcpRect = hydEl ? hydEl.querySelector('.wf-hyd-mcp')?.getBoundingClientRect() : null;
+			const hydCardOrder = Boolean(nativeRect && sepRect && mcpRect &&
+				nativeRect.right <= sepRect.left + 1 &&
+				sepRect.right <= mcpRect.left + 1 &&
+				Math.abs(nativeRect.width - mcpRect.width) <= 2);
+			const hydConns = panel ? panel.querySelectorAll('.wf-conn-call, .wf-conn-return').length : 0;
+			const hydBorder = hydEl ? getComputedStyle(hydEl).borderTopColor : '';
+			const legendSum = panel ? Array.from(panel.querySelectorAll('.wf-legend-item span:last-child'))
+				.reduce((acc, el) => acc + (parseInt(el.textContent, 10) || 0), 0) : 0;
 			const kindColor = (k) => {
 				const el = panel ? panel.querySelector('.wf-stage.wf-kind-' + k) : null;
 				return el ? getComputedStyle(el).borderTopColor : '';
@@ -1045,6 +1087,14 @@ func TestWorkflowDiagramRendersInBothPalettesAndSwapsLiveInBrowser(t *testing.T)
 				sandbox: Boolean(panel && panel.querySelector('.wf-sandbox')),
 				modules,
 				legendCount: panel ? panel.querySelectorAll('.wf-legend-item').length : 0,
+				legendSum,
+				hydAlignedToPlanner,
+				hydInsideTrack,
+				hydOverlapPill,
+				hydCards,
+				hydCardOrder,
+				hydConns,
+				hydBorder,
 				centersAligned,
 				current: active ? active.getAttribute('aria-current') : '',
 				activeBg: csActive ? csActive.backgroundColor : '',
@@ -1114,20 +1164,28 @@ func TestWorkflowDiagramRendersInBothPalettesAndSwapsLiveInBrowser(t *testing.T)
 		Active bool    `json:"active"`
 	}
 	type wfSnap struct {
-		Stages         int               `json:"stages"`
-		Sandbox        bool              `json:"sandbox"`
-		Modules        []wfMod           `json:"modules"`
-		LegendCount    int               `json:"legendCount"`
-		CentersAligned bool              `json:"centersAligned"`
-		Current        string            `json:"current"`
-		ActiveBg       string            `json:"activeBg"`
-		ActiveBorder   string            `json:"activeBorder"`
-		KindBorders    map[string]string `json:"kindBorders"`
-		PillColor      string            `json:"pillColor"`
-		ArcAnim        string            `json:"arcAnim"`
-		NarrowOverflow bool              `json:"narrowOverflow"`
-		ReducedRule    bool              `json:"reducedRule"`
-		Links          []string          `json:"links"`
+		Stages              int               `json:"stages"`
+		Sandbox             bool              `json:"sandbox"`
+		Modules             []wfMod           `json:"modules"`
+		LegendCount         int               `json:"legendCount"`
+		LegendSum           int               `json:"legendSum"`
+		HydAlignedToPlanner bool              `json:"hydAlignedToPlanner"`
+		HydInsideTrack      bool              `json:"hydInsideTrack"`
+		HydOverlapPill      bool              `json:"hydOverlapPill"`
+		HydCards            int               `json:"hydCards"`
+		HydCardOrder        bool              `json:"hydCardOrder"`
+		HydConns            int               `json:"hydConns"`
+		HydBorder           string            `json:"hydBorder"`
+		CentersAligned      bool              `json:"centersAligned"`
+		Current             string            `json:"current"`
+		ActiveBg            string            `json:"activeBg"`
+		ActiveBorder        string            `json:"activeBorder"`
+		KindBorders         map[string]string `json:"kindBorders"`
+		PillColor           string            `json:"pillColor"`
+		ArcAnim             string            `json:"arcAnim"`
+		NarrowOverflow      bool              `json:"narrowOverflow"`
+		ReducedRule         bool              `json:"reducedRule"`
+		Links               []string          `json:"links"`
 	}
 	var got struct {
 		Live          bool   `json:"live"`
@@ -1138,13 +1196,19 @@ func TestWorkflowDiagramRendersInBothPalettesAndSwapsLiveInBrowser(t *testing.T)
 	if err := json.Unmarshal([]byte(m[1]), &got); err != nil {
 		t.Fatalf("unmarshal wf probe %q: %v", m[1], err)
 	}
-	if !got.Live || got.Dark.Stages != 10 || got.Dark.Sandbox || got.Dark.Current != "step" || got.Dark.LegendCount != 4 || !got.Dark.CentersAligned {
+	if !got.Live || got.Dark.Stages != 10 || got.Dark.Sandbox || got.Dark.Current != "step" || got.Dark.LegendCount != 4 || got.Dark.LegendSum != 12 || !got.Dark.CentersAligned {
 		t.Fatalf("unexpected workflow structure probe: %+v", got)
 	}
-	if len(got.Dark.Modules) != 5 {
-		t.Fatalf("modules count = %d, want 5: %+v", len(got.Dark.Modules), got.Dark.Modules)
+	if !got.Dark.HydAlignedToPlanner || !got.Dark.HydInsideTrack || got.Dark.HydOverlapPill || got.Dark.HydCards != 2 || !got.Dark.HydCardOrder || got.Dark.HydConns != 2 {
+		t.Fatalf("unexpected hydrator pod layout probe: %+v", got.Dark)
 	}
-	wantModLabels := []string{"hydrator", "planner", "worker", "validator", "publisher"}
+	if got.Dark.HydBorder == "" || got.Light.HydBorder == "" || got.Dark.HydBorder == got.Light.HydBorder {
+		t.Fatalf("hydrator pod border did not adapt across dark/light themes: dark=%q light=%q", got.Dark.HydBorder, got.Light.HydBorder)
+	}
+	if len(got.Dark.Modules) != 4 {
+		t.Fatalf("modules count = %d, want 4: %+v", len(got.Dark.Modules), got.Dark.Modules)
+	}
+	wantModLabels := []string{"planner", "worker", "validator", "publisher"}
 	for i, mod := range got.Dark.Modules {
 		if mod.Label != wantModLabels[i] {
 			t.Errorf("module[%d].Label = %q, want %q", i, mod.Label, wantModLabels[i])

@@ -473,3 +473,188 @@ func TestHydrateMCPScrubbingSpillingAndSoftFailures(t *testing.T) {
 		t.Fatalf("HydrateMCP(canceled) = %v, want context.Canceled", cerr)
 	}
 }
+
+func TestAgyMCPRunnerWritesAndCleansLivePlanProgress(t *testing.T) {
+	t.Parallel()
+	plansDir := t.TempDir()
+	nowFn := func() time.Time { return time.Date(2026, 12, 1, 11, 30, 0, 0, time.UTC) }
+	in := MCPPassInput{
+		RecordID: "KW-62",
+		Ticket:   Ticket{RecordID: "KW-62", Key: "KW-62"},
+		Links: []ctxbundle.Link{{
+			URL:  "https://docs.example.com/spec",
+			Host: "docs.example.com",
+		}},
+		EnabledTools: []string{"docs/search_docs"},
+	}
+
+	var inFlight task.PlanProgress
+	progPath := filepath.Join(plansDir, "kw-62.progress.json")
+	stepPath := filepath.Join(plansDir, "kw-62-hydrate.steps.log")
+
+	runner := AgyMCPRunner{
+		PlansDir: plansDir,
+		Now:      nowFn,
+		Run: func(_ context.Context, runnerArg agy.Runner, _, _ string) (agy.Run, error) {
+			raw, err := os.ReadFile(progPath)
+			if err != nil {
+				t.Fatalf("in-flight progress file missing: %v", err)
+			}
+			if err := json.Unmarshal(raw, &inFlight); err != nil {
+				t.Fatalf("unmarshal in-flight progress: %v", err)
+			}
+			if runnerArg.Steps != nil {
+				_, _ = runnerArg.Steps.Write([]byte("{\"step\":1}\n"))
+			}
+			return agy.Run{
+				Envelope: agy.Envelope{
+					Status:           "SUCCESS",
+					StructuredOutput: json.RawMessage(`{"items":[],"link_warnings":[],"warnings":[]}`),
+				},
+			}, nil
+		},
+	}
+	if _, err := runner.HydrateLinks(context.Background(), in); err != nil {
+		t.Fatalf("HydrateLinks = %v", err)
+	}
+	if inFlight.RecordID != "KW-62" || inFlight.Stage != task.StageHydrating || inFlight.StepLog != "kw-62-hydrate.steps.log" || inFlight.Model != task.DefaultHydratorModel {
+		t.Fatalf("in-flight PlanProgress = %+v", inFlight)
+	}
+	if _, err := os.Stat(progPath); !os.IsNotExist(err) {
+		t.Fatalf("progress file survived HydrateLinks return: %v", err)
+	}
+	if stepBytes, err := os.ReadFile(stepPath); err != nil || !strings.Contains(string(stepBytes), `"step":1`) {
+		t.Fatalf("step log = %q, err = %v", stepBytes, err)
+	}
+
+	// End-to-end fake agy binary run with PlansDir populates step log and cleans progress file on exit.
+	payload, err := json.Marshal(mcpStructuredOutput{Items: []MCPItemResult{}, LinkWarnings: []MCPLinkWarning{}, Warnings: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envJSON, err := json.Marshal(agy.Envelope{Status: "SUCCESS", StructuredOutput: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakePlansDir := t.TempDir()
+	bin := writeFakeAgy(t, fakeAgyFixture{TurnOut: string(envJSON) + "\n"})
+	fakeRunner := AgyMCPRunner{
+		Bin:      bin,
+		PlansDir: fakePlansDir,
+		Now:      nowFn,
+	}
+	if _, err := fakeRunner.HydrateLinks(context.Background(), in); err != nil {
+		t.Fatalf("fake binary HydrateLinks = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fakePlansDir, "kw-62.progress.json")); !os.IsNotExist(err) {
+		t.Fatalf("fake binary progress file left behind: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fakePlansDir, "kw-62-hydrate.steps.log")); err != nil {
+		t.Fatalf("fake binary step log missing: %v", err)
+	}
+
+	// Direct mcpPlanProgress step updates and nil/error guards.
+	var nilProg *mcpPlanProgress
+	nilProg.step(agy.TurnProgress{ToolName: "noop"})
+	nilProg.write()
+	nilProg.close()
+	(&mcpPlanProgress{}).writeLocked()
+
+	if badProg, badFile := startMCPPlanProgress("", "KW-63", "m", nowFn(), nil); badProg != nil || badFile != nil {
+		t.Fatalf("empty plansDir returned (%v, %v)", badProg, badFile)
+	}
+	if badProg, badFile := startMCPPlanProgress(plansDir, "bad/id", "m", nowFn(), nil); badProg != nil || badFile != nil {
+		t.Fatalf("invalid id returned (%v, %v)", badProg, badFile)
+	}
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if badProg, badFile := startMCPPlanProgress(blocker, "KW-63", "m", nowFn(), nil); badProg != nil || badFile != nil {
+		t.Fatalf("file plansDir returned (%v, %v)", badProg, badFile)
+	}
+
+	stepDir := t.TempDir()
+	prog, sf := startMCPPlanProgress(stepDir, "KW-63", task.DefaultHydratorModel, nowFn(), nil)
+	if prog == nil || sf == nil {
+		t.Fatalf("startMCPPlanProgress = (%v, %v)", prog, sf)
+	}
+	_ = sf.Close()
+	stepIdx := 2
+	prog.step(agy.TurnProgress{
+		StepIndex:  &stepIdx,
+		ToolName:   "docs/search_docs",
+		Breadcrumb: "step 2 · docs/search_docs",
+	})
+	rawUpdated, err := os.ReadFile(filepath.Join(stepDir, "kw-63.progress.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updated task.PlanProgress
+	if err := json.Unmarshal(rawUpdated, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.StepIndex == nil || *updated.StepIndex != 2 || updated.StepTool != "docs/search_docs" || updated.StepBreadcrumb != "step 2 · docs/search_docs" {
+		t.Fatalf("updated progress = %+v", updated)
+	}
+	prog.close()
+	if _, err := os.Stat(filepath.Join(stepDir, "kw-63.progress.json")); !os.IsNotExist(err) {
+		t.Fatalf("prog.close did not remove progress file: %v", err)
+	}
+
+	// Pre-existing symlink at the hydration step log path must be replaced atomically without touching the target.
+	outsideTarget := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outsideTarget, []byte("keep-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symDir := t.TempDir()
+	symLog := filepath.Join(symDir, "kw-64-hydrate.steps.log")
+	if err := os.Symlink(outsideTarget, symLog); err != nil {
+		t.Fatal(err)
+	}
+	symProg, symFile := startMCPPlanProgress(symDir, "KW-64", task.DefaultHydratorModel, nowFn(), nil)
+	if symProg == nil || symFile == nil {
+		t.Fatalf("startMCPPlanProgress(symlink) = (%v, %v)", symProg, symFile)
+	}
+	if _, err := symFile.Write([]byte("step-line\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := symFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	symProg.close()
+	symProg.close()
+	gotOutside, err := os.ReadFile(outsideTarget)
+	if err != nil || string(gotOutside) != "keep-me" {
+		t.Fatalf("outside target modified via symlink: %q, err = %v", gotOutside, err)
+	}
+	logInfo, err := os.Lstat(symLog)
+	if err != nil {
+		t.Fatalf("Lstat(%s) = %v", symLog, err)
+	}
+	if logInfo.Mode()&os.ModeSymlink != 0 || !logInfo.Mode().IsRegular() || logInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("step log mode = %v, want regular 0600 non-symlink", logInfo.Mode())
+	}
+	gotLog, err := os.ReadFile(symLog)
+	if err != nil || string(gotLog) != "step-line\n" {
+		t.Fatalf("step log contents = %q, err = %v", gotLog, err)
+	}
+
+	// Rename failure cleans up temporary files inside the confined root.
+	dirErr := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dirErr, "kw-65-hydrate.steps.log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	errProg, errFile := startMCPPlanProgress(dirErr, "KW-65", task.DefaultHydratorModel, nowFn(), nil)
+	if errProg == nil || errFile != nil {
+		t.Fatalf("startMCPPlanProgress(dir collision) = (%v, %v), want (non-nil, nil)", errProg, errFile)
+	}
+	errProg.close()
+	entries, err := os.ReadDir(dirErr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "kw-65-hydrate.steps.log" {
+		t.Fatalf("leftover entries after rename failure = %v, want only kw-65-hydrate.steps.log", entries)
+	}
+}

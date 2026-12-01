@@ -105,7 +105,11 @@ credentials:
   built-in tools, passes `agy.HydratorSettings(enabledTools)` (`--settings`)
   and `--sandbox` when enabled, and invokes `agy.Runner` under `proc.CleanEnv`
   with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high` unless overridden
-  by `agent_model.hydrator`), `2m` inactivity timeout, and `5m` max duration.
+  by `agent_model.hydrator`), `2m` inactivity timeout, and `5m` max duration;
+  when `PlansDir` (`<state>/plans`) is set, it also emits lightweight live
+  `<lower(record-id)>.progress.json` (`Stage: task.StageHydrating`,
+  `OnProgress` step breadcrumbs) alongside `<lower(record-id)>-hydrate.steps.log`,
+  removing `.progress.json` on exit.
 - **Scrubbing, spilling, and preservation:** accepts only items matching
   targeted `UnresolvedLinks` URLs and enabled `server/tool` attribution,
   scrubs titles, bodies, and warnings via [secretscan](/modules/secretscan.md)

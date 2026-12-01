@@ -54,7 +54,7 @@ import (
 	_ "embed"
 )
 
-// Page serves the page. Every field but CanContinue, ModelWaiting, ModelInFlight, Progress, PlanProgress, TaskPasses, Setup and Now must be set.
+// Page serves the page. Every field but CanContinue, ModelWaiting, ModelInFlight, Progress, PlanProgress, Hydration, TaskPasses, Setup and Now must be set.
 type Page struct {
 	// Key starts every path: the page is at /<Key>/.
 	Key string
@@ -79,6 +79,9 @@ type Page struct {
 	Progress func(taskID string) (RunProgress, bool, error)
 	// PlanProgress reads live route, triage or planning progress by record ID.
 	PlanProgress func(recordID string) (PlanProgress, bool, error)
+	// Hydration reads a record's cached Layer 1 native and Layer 2b MCP
+	// hydration summary by record ID.
+	Hydration func(recordID string) (HydrationInfo, error)
 	// Left reads what a task's last run left in the worker's outputs, by
 	// the task's ID.
 	Left func(taskID string) (RunLeft, error)
@@ -320,6 +323,22 @@ func said(r *http.Request) string {
 	return s
 }
 
+// HydrationInfo summarizes a record's cached Layer 1 native and Layer 2b MCP
+// context hydration state for the workflow diagram.
+type HydrationInfo struct {
+	HasBundle      bool
+	NativeDisabled bool
+	NativeItems    int
+	StagedFiles    int
+	TotalLinks     int
+	HydratedLinks  int
+	LinkWarnings   int
+	MCPItems       int
+	MCPWarnings    int
+	MCPDisabled    bool
+	MCPTools       int
+}
+
 // Row is one record as the page lists it.
 type Row struct {
 	store.Record
@@ -340,6 +359,7 @@ type Row struct {
 	LiveDetail      string
 	LiveRun         *RunProgress
 	LivePlan        *PlanProgress
+	Hydration       HydrationInfo
 	ProgressProblem string
 	// liveLegacyTokens holds legacy token spend preserved across live overlay.
 	liveLegacyTokens int64
@@ -362,6 +382,9 @@ func (r Row) DisplayState() string {
 		}
 	case store.Found:
 		if (r.ModelActive || r.LiveActive) && r.Spinning && !r.ModelWaiting {
+			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, "hydrate", "hydrating") {
+				return "hydrating"
+			}
 			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, "plan", "planning") {
 				return "planning"
 			}
@@ -369,6 +392,9 @@ func (r Row) DisplayState() string {
 		}
 	case store.Triaged:
 		if (r.ModelActive || r.LiveActive) && r.Spinning && !r.ModelWaiting {
+			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, "hydrate", "hydrating") {
+				return "hydrating"
+			}
 			return "planning"
 		}
 	}
@@ -378,7 +404,7 @@ func (r Row) DisplayState() string {
 // DisplayStateClass returns the CSS class token matching DisplayState.
 func (r Row) DisplayStateClass() string {
 	switch r.DisplayState() {
-	case "running", "triaging", "planning":
+	case "running", "hydrating", "triaging", "planning":
 		return "running"
 	default:
 		return string(r.State)

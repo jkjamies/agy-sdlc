@@ -14,12 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -957,5 +959,100 @@ func TestTheJobGetsTheProxyButNoPassword(t *testing.T) {
 		if _, ok := env[k]; ok || !slices.Contains(withheld, k) {
 			t.Errorf("%s, a proxy with a password, went into the job: env %q, withheld %q", k, env, withheld)
 		}
+	}
+}
+
+func TestStartPageWiresHydrationInfo(t *testing.T) {
+	e, o, q, table := pageEnv(t)
+	o.Hydrate = func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
+		return nil, nil
+	}
+	o.HydrateMCP = func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+		return nil, nil, "", nil
+	}
+	_, err := e.editHydrator(func(hc *ctxbundle.Config) error {
+		hc.MCP = ctxbundle.MCPConfig{
+			Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Tools: []string{"search_docs"}}},
+		}
+		return nil
+	}, "enabled docs tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxStore := hydrator.Store{Root: filepath.Join(e.stateRoot, "context")}
+	err = ctxStore.Save("KW-1", ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-1",
+		Items: []ctxbundle.Item{
+			{ID: "jira-1", Kind: "jira", Source: "jira", Title: "Desc", Body: "details"},
+			{ID: "mcp-1", Kind: "mcp", Source: "mcp:docs/search_docs", Title: "Spec", Body: "spec"},
+		},
+		Attachments: []ctxbundle.Attachment{
+			{Name: "trace.log", Kind: "text", SHA256: strings.Repeat("a", 64)},
+		},
+		UnresolvedLinks: []ctxbundle.Link{
+			{URL: "https://docs.example.com/ok", Host: "docs.example.com", Hydrated: true},
+			{URL: "https://docs.example.com/warn", Host: "docs.example.com", Warning: "timed out"},
+		},
+		Warnings: []string{"mcp hydration partial timeout"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = table.Put(store.Record{
+		ID:     "KW-DISABLED",
+		State:  store.Found,
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-DISABLED", Repo: "demo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status := &passStatus{p: page.Passes{Every: time.Minute}}
+	stop, err := e.startPage("127.0.0.1:0", o, q, status, make(chan func() bool, 1), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	link, err := readSecret(filepath.Join(e.stateRoot, pageURLFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(link + "record/KW-1/left")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /record/KW-1/left = %d, %v", resp.StatusCode, err)
+	}
+	bodyStr := string(rawBody)
+	for _, want := range []string{
+		`class="wf-hydrator wf-hyd-warn"`,
+		`1 item · 1 file`,
+		`1/2 · warn`,
+		`warning`,
+	} {
+		if !strings.Contains(bodyStr, want) {
+			t.Errorf("/record/KW-1/left missing %q", want)
+		}
+	}
+
+	// Nil Hydrate/HydrateMCP reports disabled on records without a cached bundle.
+	o.Hydrate = nil
+	o.HydrateMCP = nil
+	respDis, err := http.Get(link + "record/KW-DISABLED/left")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDis, err := io.ReadAll(respDis.Body)
+	_ = respDis.Body.Close()
+	if err != nil || respDis.StatusCode != http.StatusOK {
+		t.Fatalf("GET /record/KW-DISABLED/left = %d, %v", respDis.StatusCode, err)
+	}
+	if !strings.Contains(string(rawDis), `disabled`) {
+		t.Errorf("/record/KW-DISABLED/left missing disabled state when o.Hydrate and o.HydrateMCP are nil")
 	}
 }

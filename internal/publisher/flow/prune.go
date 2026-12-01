@@ -201,6 +201,7 @@ func (d Dirs) prunePlans(recordID string, errs *[]error) []string {
 	planPrefix := strings.ToLower(recordID)
 	planFiles := []string{
 		planPrefix + ".progress.json",
+		planPrefix + "-hydrate.steps.log",
 		planPrefix + "-route.steps.log",
 		planPrefix + "-triage.steps.log",
 		planPrefix + "-plan.steps.log",

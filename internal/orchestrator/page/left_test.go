@@ -1185,3 +1185,50 @@ func TestLeftConsistencyLastStepAndArchivedFallbackDuringRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestLeftRendersHydrationPodAndHandlesLookupErrors(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	planned := record("KW-HYD-L1", store.Planned, "Hydrated plan", "ready for approval")
+	foundErr := record("KW-HYD-L2", store.Found, "Hydration read error", "pending")
+	f.recs = []store.Record{planned, foundErr}
+	f.page.Hydration = func(id string) (HydrationInfo, error) {
+		if id == "KW-HYD-L2" {
+			return HydrationInfo{}, errors.New("corrupt bundle")
+		}
+		return HydrationInfo{
+			HasBundle:     true,
+			NativeItems:   3,
+			StagedFiles:   2,
+			TotalLinks:    2,
+			HydratedLinks: 1,
+			LinkWarnings:  1,
+			MCPTools:      2,
+		}, nil
+	}
+
+	key := "/" + testKey + "/"
+	w := f.get(t, key+"record/KW-HYD-L1/left")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /left KW-HYD-L1 = %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`class="wf-hydrator wf-hyd-warn"`,
+		`3 items · 2 files`,
+		`1/2 · warn`,
+		`warning`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/left hydration pod missing %q", want)
+		}
+	}
+
+	wErr := f.get(t, key+"record/KW-HYD-L2/left")
+	if wErr.Code != http.StatusOK {
+		t.Fatalf("GET /left KW-HYD-L2 = %d", wErr.Code)
+	}
+	if !strings.Contains(wErr.Body.String(), `class="wf-hydrator"`) {
+		t.Errorf("/left with Hydration error did not render fallback hydrator pod")
+	}
+}
