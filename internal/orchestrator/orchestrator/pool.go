@@ -47,26 +47,30 @@ type ticketSnapshot struct {
 }
 
 type modelResult struct {
-	gen         uint64
-	id          string
-	kind        store.State
-	snap        ticketSnapshot
-	disc        []string
-	recKind     string
-	recRisk     string
-	routed      []string
-	routeRun    *StageRun
-	triagedRepo string
-	combined    bool
-	triage      Triage
-	triageRun   *StageRun
-	plan        string
-	quest       []string
-	planBaseSHA string
-	planTargets []task.PlanTarget
-	planRun     *StageRun
-	err         error
+	gen            uint64
+	id             string
+	kind           store.State
+	snap           ticketSnapshot
+	disc           []string
+	recKind        string
+	recRisk        string
+	hydrateRun     *StageRun
+	hydrateOutcome string
+	routed         []string
+	routeRun       *StageRun
+	triagedRepo    string
+	combined       bool
+	triage         Triage
+	triageRun      *StageRun
+	plan           string
+	quest          []string
+	planBaseSHA    string
+	planTargets    []task.PlanTarget
+	planRun        *StageRun
+	err            error
 }
+
+type mcpHydrateFunc func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error)
 
 // NewModelPool returns a bounded ModelPool that runs at most limit model calls
 // concurrently, defaulting to 3 and clamping to 1..8.
@@ -123,10 +127,10 @@ func (p *ModelPool) SubmitFound(ctx context.Context, rec store.Record, candidate
 }
 
 func (p *ModelPool) submitFound(ctx context.Context, rec store.Record, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, pl Planner) bool {
-	return p.submitFoundWithContext(ctx, rec, nil, candidates, claimed, triager, pl)
+	return p.submitFoundWithContext(ctx, rec, nil, candidates, claimed, triager, pl, nil)
 }
 
-func (p *ModelPool) submitFoundWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, pl Planner) bool {
+func (p *ModelPool) submitFoundWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, pl Planner, hydrateMCP mcpHydrateFunc) bool {
 	if triager == nil {
 		return false
 	}
@@ -140,17 +144,17 @@ func (p *ModelPool) submitFoundWithContext(ctx context.Context, rec store.Record
 	if !ok {
 		return false
 	}
-	go p.runFound(jobCtx, cancel, gen, recCopy, ctxCopy, candsCopy, claimedCopy, triager, combined)
+	go p.runFound(jobCtx, cancel, gen, recCopy, ctxCopy, candsCopy, claimedCopy, triager, combined, hydrateMCP)
 	return true
 }
 
 // SubmitPlan starts a background GrillPlan/Plan job for rec when it is not
 // already in flight and a slot is free. It reports whether a job was started.
 func (p *ModelPool) SubmitPlan(ctx context.Context, rec store.Record, pl Planner) bool {
-	return p.submitPlanWithContext(ctx, rec, nil, pl)
+	return p.submitPlanWithContext(ctx, rec, nil, pl, nil)
 }
 
-func (p *ModelPool) submitPlanWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, pl Planner) bool {
+func (p *ModelPool) submitPlanWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, pl Planner, hydrateMCP mcpHydrateFunc) bool {
 	if pl == nil {
 		return false
 	}
@@ -161,8 +165,20 @@ func (p *ModelPool) submitPlanWithContext(ctx context.Context, rec store.Record,
 	if !ok {
 		return false
 	}
-	go p.runPlan(jobCtx, cancel, gen, recCopy, ctxCopy, pl)
+	go p.runPlan(jobCtx, cancel, gen, recCopy, ctxCopy, pl, hydrateMCP)
 	return true
+}
+
+func (p *ModelPool) canSubmit(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || len(p.running) >= p.limit {
+		return false
+	}
+	if _, exists := p.inFlight[id]; exists {
+		return false
+	}
+	return !slices.ContainsFunc(p.results, func(r modelResult) bool { return r.id == id })
 }
 
 // Drain returns all completed model results queued since the last Drain call.
@@ -247,7 +263,7 @@ func (p *ModelPool) finish(ctx context.Context, res modelResult) {
 	}
 }
 
-func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, combined bool) {
+func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, combined bool, hydrateMCP mcpHydrateFunc) {
 	defer p.wg.Done()
 	defer cancel()
 
@@ -256,6 +272,12 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 		id:   rec.ID,
 		kind: store.Found,
 		snap: snapshotTicket(rec.Ticket),
+	}
+	var ok bool
+	cb, ok = runMCPHydration(ctx, rec, cb, hydrateMCP, &res)
+	if !ok {
+		p.finish(ctx, res)
+		return
 	}
 	if len(candidates) > 0 {
 		if canRoute(triager) {
@@ -313,7 +335,7 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 	p.finish(ctx, res)
 }
 
-func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, pl Planner) {
+func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, pl Planner, hydrateMCP mcpHydrateFunc) {
 	defer p.wg.Done()
 	defer cancel()
 
@@ -326,6 +348,12 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 		recKind: rec.Kind,
 		recRisk: rec.Risk,
 	}
+	var ok bool
+	cb, ok = runMCPHydration(ctx, rec, cb, hydrateMCP, &res)
+	if !ok {
+		p.finish(ctx, res)
+		return
+	}
 	pr, planRun, err := callPlanInput(ctx, pl, plannerInputWithContext(rec, cb))
 	res.planRun = planRun
 	if err != nil {
@@ -337,6 +365,25 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 	res.planBaseSHA = pr.PlanBaseSHA
 	res.planTargets = task.ClonePlanTargets(pr.Targets)
 	p.finish(ctx, res)
+}
+
+func runMCPHydration(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, fn mcpHydrateFunc, res *modelResult) (*ctxbundle.Bundle, bool) {
+	if fn == nil || IsSchedule(rec) || !hasTicket(rec) {
+		return cb, true
+	}
+	updated, sr, outcome, err := fn(ctx, rec, cb)
+	if err != nil && ctx.Err() != nil {
+		res.err = err
+		return cb, false
+	}
+	if sr != nil {
+		res.hydrateRun = sr
+		res.hydrateOutcome = defaultHydrateOutcome(outcome, err)
+	}
+	if updated != nil {
+		cb = updated
+	}
+	return cb, true
 }
 
 func cloneBundle(b *ctxbundle.Bundle) *ctxbundle.Bundle {

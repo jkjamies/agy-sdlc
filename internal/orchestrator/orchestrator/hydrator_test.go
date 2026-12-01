@@ -2,11 +2,16 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -201,4 +206,313 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 	if tkTooMany.Context != nil {
 		t.Fatalf("expected unencodable Context to be dropped, got %+v", tkTooMany.Context)
 	}
+}
+
+func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
+	t.Parallel()
+	t.Run("sync lifecycle telemetry and recycling", func(t *testing.T) {
+		e := newEnv(t)
+		var mu sync.Mutex
+		cached := &ctxbundle.Bundle{
+			Version:         1,
+			RecordID:        "KW-12",
+			UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/spec", Host: "docs.example.com"}},
+		}
+		var hydrateCalls, mcpCalls, loadCalls int
+		var triageSawMCP, planSawMCP bool
+
+		e.o.Hydrate = func(_ context.Context, rec store.Record, _ []tickets.Source, extraTexts ...string) (*ctxbundle.Bundle, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			hydrateCalls++
+			if len(extraTexts) > 0 {
+				cached.UnresolvedLinks = append(cached.UnresolvedLinks, ctxbundle.Link{URL: "https://docs.example.com/replan", Host: "docs.example.com"})
+			}
+			cp := cached.Clone()
+			cp.RecordID = rec.ID
+			return &cp, nil
+		}
+		e.o.HydrateMCP = func(_ context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			mcpCalls++
+			out := b.Clone()
+			out.RecordID = rec.ID
+			for i := range out.UnresolvedLinks {
+				if !out.UnresolvedLinks[i].Hydrated {
+					out.UnresolvedLinks[i].Hydrated = true
+					out.Items = append(out.Items, ctxbundle.Item{
+						ID:     "mcp-" + out.UnresolvedLinks[i].URL,
+						Kind:   "mcp",
+						Source: "mcp:docs/search_docs",
+						URL:    out.UnresolvedLinks[i].URL,
+						Body:   "hydrated content",
+					})
+				}
+			}
+			cached = &out
+			cp := out.Clone()
+			outcome := "hydrated"
+			if mcpCalls == 2 {
+				outcome = ""
+			}
+			return &cp, &StageRun{
+				Model:        task.Model{ID: task.DefaultHydratorModel},
+				Rounds:       1,
+				Usage:        task.Usage{Input: 50, Output: 20},
+				AgentSeconds: 1.5,
+				FinishedAt:   e.o.Now(),
+				Why:          "the built-in default",
+			}, outcome, nil
+		}
+		e.o.LoadContext = func(recordID string) (*ctxbundle.Bundle, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			loadCalls++
+			cp := cached.Clone()
+			cp.RecordID = recordID
+			return &cp, nil
+		}
+
+		mock := newAsyncModelMock()
+		mock.triageFn = func(_ context.Context, in planner.Input) (Triage, error) {
+			triageSawMCP = in.Context != nil && len(in.Context.Items) == 1 && in.Context.Items[0].Kind == "mcp"
+			return Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"}, nil
+		}
+		mock.planFn = func(_ context.Context, in planner.Input) (string, []string, error) {
+			planSawMCP = in.Context != nil && len(in.Context.Items) >= 1
+			return "1. Fix it", nil, nil
+		}
+		e.o.Triager = mock
+		e.o.Planner = mock
+		e.o.NeedsApproval = func(store.Record) bool { return true }
+		e.src.postedAt = e.o.Now()
+
+		e.tick(t) // Found -> Triaged (Layer 1 + Layer 2b)
+		r := e.want(t, store.Triaged)
+		if !triageSawMCP || mcpCalls != 1 || len(r.Runs) != 1 || r.Runs[0].Stage != "hydrate" || r.Runs[0].Outcome != "hydrated" || r.Tokens != 0 || r.Attempts != 0 {
+			t.Fatalf("after Found: triageSawMCP=%v mcpCalls=%d record=%+v", triageSawMCP, mcpCalls, r)
+		}
+
+		e.tick(t) // Triaged -> Planned (normal 2-stage must NOT re-call Layer 2b)
+		e.want(t, store.Planned)
+		if !planSawMCP || mcpCalls != 1 {
+			t.Fatalf("after Triaged: planSawMCP=%v mcpCalls=%d, want 1", planSawMCP, mcpCalls)
+		}
+		e.tick(t) // Planned -> Approval
+		e.want(t, store.Approval)
+
+		// /replan reply carries a new URL -> Layer 1 in approval, Layer 2b in Triaged.
+		e.say(1, "/replan check https://docs.example.com/replan")
+		e.tick(t)
+		e.want(t, store.Triaged)
+		e.tick(t) // Triaged -> Planned (runs Layer 2b for new replan URL)
+		r = e.want(t, store.Planned)
+		if mcpCalls != 2 || len(r.Runs) != 2 || r.Runs[1].Stage != "hydrate" || r.Runs[1].Outcome != "hydrated" {
+			t.Fatalf("after replan: mcpCalls=%d runs=%+v", mcpCalls, r.Runs)
+		}
+
+		e.tick(t) // Planned -> Approval
+		e.say(2, "/approve")
+		e.tick(t) // Approval -> Queued (recycles cache)
+		e.want(t, store.Queued)
+		if hydrateCalls != 2 || mcpCalls != 2 || loadCalls == 0 {
+			t.Fatalf("after approve: hydrate=%d mcp=%d load=%d", hydrateCalls, mcpCalls, loadCalls)
+		}
+
+		// Continue recycles cache without re-running MCP.
+		e.work(t, task.NeedsHuman, "paused")
+		e.tick(t)
+		e.want(t, store.Waiting)
+		e.o.HasPatch = func(task.Task) error { return nil }
+		if err := e.o.Continue("KW-12"); err != nil {
+			t.Fatalf("Continue = %v", err)
+		}
+		e.tick(t)
+		e.want(t, store.Queued)
+		if mcpCalls != 2 {
+			t.Fatalf("Continue must recycle cache: mcpCalls=%d", mcpCalls)
+		}
+
+		// PR resolve recycles cache without re-running MCP.
+		e.work(t, task.ReadyForPR, "done")
+		e.tick(t)
+		e.want(t, store.Published)
+		e.gh.plans = []flow.Plan{{Task: &task.Task{
+			ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve, Repo: "kodalitywasm", BaseRef: "main",
+			PR: &task.PullRequest{Number: 7, Round: 1},
+		}, Reason: "1 thread"}}
+		e.tick(t)
+		e.want(t, store.Fixing)
+		if mcpCalls != 2 {
+			t.Fatalf("resolve round must not re-call MCP: mcpCalls=%d", mcpCalls)
+		}
+	})
+
+	t.Run("mcp helpers and fallbacks", func(t *testing.T) {
+		orig := &ctxbundle.Bundle{Version: 1, RecordID: "KW-12"}
+		var rec store.Record
+		rec.ID = "KW-12"
+		rec.Source = "jira"
+		rec.Ticket = tickets.Ticket{Source: "jira", Key: "KW-12"}
+		now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
+
+		o := &Orchestrator{
+			HydrateMCP: func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+				return nil, &StageRun{
+					Model:      task.Model{ID: task.DefaultHydratorModel},
+					Rounds:     1,
+					FinishedAt: now,
+				}, "", errors.New("boom")
+			},
+		}
+		got := o.hydrateRecordMCP(ctx, &rec, orig, now)
+		if got != orig || len(rec.Runs) != 1 || rec.Runs[0].Stage != "hydrate" || rec.Runs[0].Outcome != "failed" {
+			t.Fatalf("hydrateRecordMCP fallback = %v, runs=%+v", got == orig, rec.Runs)
+		}
+
+		if !needsTriagedMCPHydration(store.Record{}, true) {
+			t.Fatal("needsTriagedMCPHydration(fresh=true) = false, want true")
+		}
+		if needsTriagedMCPHydration(store.Record{}, false) {
+			t.Fatal("needsTriagedMCPHydration(empty history) = true, want false")
+		}
+		if needsTriagedMCPHydration(store.Record{History: []store.Event{{From: store.Found, To: store.Triaged}}}, false) {
+			t.Fatal("needsTriagedMCPHydration(Found->Triaged) = true, want false")
+		}
+		if !needsTriagedMCPHydration(store.Record{History: []store.Event{{From: store.Approval, To: store.Triaged}}}, false) {
+			t.Fatal("needsTriagedMCPHydration(Approval->Triaged) = false, want true")
+		}
+	})
+
+	t.Run("async pool execution soft failure and cancel", func(t *testing.T) {
+		e := newEnv(t)
+		pool := NewModelPool(1)
+		defer pool.Close()
+		var wakes atomic.Int32
+		pool.SetWake(func() { wakes.Add(1) })
+		e.o.Pool = pool
+
+		finishedAt := time.Date(2026, 10, 13, 12, 0, 10, 0, time.UTC)
+		var mcpEntered, planEntered sync.WaitGroup
+		mcpEntered.Add(1)
+		planEntered.Add(1)
+		mcpGate := make(chan struct{})
+		planGate := make(chan struct{})
+		var mcpCalls atomic.Int32
+		e.o.Hydrate = func(_ context.Context, rec store.Record, _ []tickets.Source, _ ...string) (*ctxbundle.Bundle, error) {
+			return &ctxbundle.Bundle{
+				Version:         1,
+				RecordID:        rec.ID,
+				UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
+			}, nil
+		}
+		e.o.HydrateMCP = func(callCtx context.Context, _ store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+			n := mcpCalls.Add(1)
+			switch n {
+			case 1:
+				mcpEntered.Done()
+				select {
+				case <-mcpGate:
+				case <-callCtx.Done():
+					return b, nil, "failed", callCtx.Err()
+				}
+			case 2:
+				// Soft failure returns warning + failed StageRun without blocking triage.
+				out := b.Clone()
+				out.Warnings = append(out.Warnings, "mcp hydration: temporary outage")
+				return &out, &StageRun{
+					Model:        task.Model{ID: task.DefaultHydratorModel},
+					Rounds:       1,
+					Usage:        task.Usage{Input: 10, Output: 5},
+					AgentSeconds: 0.4,
+					FinishedAt:   finishedAt,
+					Why:          "the built-in default",
+				}, "", errors.New("soft mcp error")
+			case 3:
+				planEntered.Done()
+				select {
+				case <-planGate:
+				case <-callCtx.Done():
+					return b, nil, "failed", callCtx.Err()
+				}
+			}
+			out := b.Clone()
+			out.Items = append(out.Items, ctxbundle.Item{
+				ID:     "mcp-1",
+				Kind:   "mcp",
+				Source: "mcp:docs/search_docs",
+				URL:    "https://docs.example.com/a",
+				Body:   "hydrated plan content",
+			})
+			return &out, &StageRun{
+				Model:        task.Model{ID: task.DefaultHydratorModel},
+				Rounds:       1,
+				Usage:        task.Usage{Input: 20, Output: 10},
+				AgentSeconds: 0.5,
+				FinishedAt:   finishedAt,
+				Why:          "the built-in default",
+			}, "hydrated", nil
+		}
+
+		mock := newAsyncModelMock()
+		var sawWarning, planSawMCP atomic.Bool
+		mock.triageFn = func(_ context.Context, in planner.Input) (Triage, error) {
+			sawWarning.Store(in.Context != nil && len(in.Context.Warnings) == 1)
+			return Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"}, nil
+		}
+		mock.planFn = func(_ context.Context, in planner.Input) (string, []string, error) {
+			planSawMCP.Store(in.Context != nil && len(in.Context.Items) == 1 && in.Context.Items[0].Kind == "mcp")
+			return "1. Plan", nil, nil
+		}
+		e.o.Triager = mock
+		e.o.Planner = mock
+
+		// Tick returns immediately while HydrateMCP runs in ModelPool.
+		doneTick := make(chan error, 1)
+		go func() { doneTick <- e.o.Tick(ctx) }()
+		select {
+		case err := <-doneTick:
+			if err != nil {
+				t.Fatalf("Tick = %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Tick blocked on async HydrateMCP")
+		}
+		mcpEntered.Wait()
+
+		// Cancel aborts in-flight HydrateMCP context cleanly.
+		if _, err := e.o.Cancel("KW-12"); err != nil {
+			t.Fatalf("Cancel = %v", err)
+		}
+		if err := e.o.Retry("KW-12"); err != nil {
+			t.Fatalf("Retry = %v", err)
+		}
+		waitUntil(t, func() bool { return pool.canSubmit("KW-12") }, "pool slot released after cancel")
+
+		close(mcpGate)
+		wakes.Store(0)
+		e.tick(t)
+		waitUntil(t, func() bool { return wakes.Load() >= 1 }, "async HydrateMCP + Triage")
+		e.tick(t)
+		r := e.want(t, store.Triaged)
+		if !sawWarning.Load() || len(r.Runs) != 1 || r.Runs[0].Stage != "hydrate" || r.Runs[0].Outcome != "failed" {
+			t.Fatalf("after async soft failure: sawWarning=%v runs=%+v", sawWarning.Load(), r.Runs)
+		}
+
+		// Exercise stepTriagedAsync -> runPlan HydrateMCP, cancel in-flight, and recovery.
+		e.tick(t)
+		planEntered.Wait()
+		pool.Cancel("KW-12")
+		waitUntil(t, func() bool { return pool.canSubmit("KW-12") }, "plan slot released")
+		close(planGate)
+		wakes.Store(0)
+		e.tick(t)
+		waitUntil(t, func() bool { return wakes.Load() >= 1 }, "async HydrateMCP + Plan")
+		e.tick(t)
+		r = e.want(t, store.Queued)
+		if !planSawMCP.Load() || len(r.Runs) != 2 || r.Runs[1].Stage != "hydrate" || r.Runs[1].Outcome != "hydrated" {
+			t.Fatalf("after async plan hydration: planSawMCP=%v runs=%+v", planSawMCP.Load(), r.Runs)
+		}
+	})
 }

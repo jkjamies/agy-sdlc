@@ -90,3 +90,33 @@ credentials:
   `<own>/hydrator-mcp.lock` (`lock.AcquireWait`) to write
   `<own>/hydrator-mcp.json` atomically (`0600`) via `SaveMCPCatalog` /
   `LoadMCPCatalog`.
+
+## MCP context hydration
+
+`Hydrator.HydrateMCP` runs optional Layer 2b read-only MCP hydration through
+`MCPRunner` (`AgyMCPRunner`) strictly orchestrator-side (never inside
+[worker](/modules/worker.md)):
+- **Zero-cost fast skip:** skips launching `agy` completely when `MCP` is nil,
+  `ctxbundle.Config.MCP.EnabledTools()` is empty, or `Bundle.UnresolvedLinks`
+  contains no `Hydrated == false` entries.
+- **Headless execution:** `AgyMCPRunner` writes a strict JSON schema (`0600`)
+  into an isolated temporary directory, constructs randomized `TICKET` and
+  `UNRESOLVED-LINKS` fences, explicitly forbids `search_web` and off-scope
+  built-in tools, passes `agy.HydratorSettings(enabledTools)` (`--settings`)
+  and `--sandbox` when enabled, and invokes `agy.Runner` under `proc.CleanEnv`
+  with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high` unless overridden
+  by `agent_model.hydrator`), `2m` inactivity timeout, and `5m` max duration.
+- **Scrubbing, spilling, and preservation:** accepts only items matching
+  targeted `UnresolvedLinks` URLs and enabled `server/tool` attribution,
+  scrubs titles, bodies, and warnings via [secretscan](/modules/secretscan.md)
+  and `ctxbundle.URLUserinfo`, marks hydrated links `Hydrated: true`, appends
+  `Kind: "mcp"` (or `"remotelink"`) items with `Source: "mcp:<server>/<tool>"`,
+  spills oversized bodies into randomly fenced `.md` files under
+  `<own>/context/<lower(record-id)>/attachments/`, saves `bundle.json`
+  atomically, and preserves valid hydrated MCP items and attachments across
+  subsequent `Hydrate` passes (resetting `Hydrated: false` if an overflow file
+  is missing on disk).
+- **Soft failure:** outages, timeouts, unsigned-in OAuth/plugin errors, or
+  denied off-scope tool calls record sanitized, credential-free `Bundle.Warnings`
+  and per-link `Warning` strings without blocking triage or planning, leaving
+  unhydrated links eligible for retry on subsequent edits or `/replan` rounds.

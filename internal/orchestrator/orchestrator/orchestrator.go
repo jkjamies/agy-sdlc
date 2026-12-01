@@ -289,6 +289,9 @@ type Orchestrator struct {
 	// Hydrate fetches and caches native ticket context before triage/planning
 	// and after owner Q&A replies. Nil skips hydration.
 	Hydrate func(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) (*ctxbundle.Bundle, error)
+	// HydrateMCP runs opt-in Layer 2b read-only MCP URL hydration for
+	// unhydrated Bundle.UnresolvedLinks and returns optional stage telemetry.
+	HydrateMCP func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error)
 	// LoadContext loads cached ticket context for recordID without fetching.
 	LoadContext func(recordID string) (*ctxbundle.Bundle, error)
 
@@ -786,6 +789,30 @@ func (o *Orchestrator) hydrateRecord(ctx context.Context, rec store.Record, sour
 		return o.loadContext(rec.ID)
 	}
 	return b
+}
+
+func defaultHydrateOutcome(outcome string, err error) string {
+	if outcome != "" {
+		return outcome
+	}
+	if err != nil {
+		return "failed"
+	}
+	return "hydrated"
+}
+
+func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, cb *ctxbundle.Bundle, now time.Time) *ctxbundle.Bundle {
+	if o.HydrateMCP == nil || IsSchedule(*rec) || !hasTicket(*rec) {
+		return cb
+	}
+	updated, sr, outcome, err := o.HydrateMCP(ctx, *rec, cb)
+	if sr != nil {
+		o.recordStageRun(rec, "hydrate", defaultHydrateOutcome(outcome, err), sr, now)
+	}
+	if updated != nil {
+		return updated
+	}
+	return cb
 }
 
 func (o *Orchestrator) loadContext(recordID string) *ctxbundle.Bundle {

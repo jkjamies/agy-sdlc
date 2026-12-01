@@ -728,6 +728,8 @@ func leftUsageTotal(l RunLeft) task.Usage {
 
 func stagePassLabel(stage string) string {
 	switch stage {
+	case "hydrate", "hydrating":
+		return "Hydrate"
 	case "route", "routing":
 		return "Route"
 	case "triage", "triaging":

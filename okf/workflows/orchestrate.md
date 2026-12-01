@@ -124,10 +124,20 @@ stops halfway, resumes where it was. Before triage/planning in `found`, and
 whenever an edited ticket or an owner `approval` Q&A/`/replan` reply arrives,
 [hydrator](/modules/hydrator.md) fetches Layer 1 deterministic native ticket
 context (pre-pickup comments, parent/linked issues, remote links, bounded
-attachments) into `<own>/context/<lower(record-id)>/`; subsequent `Continue`,
-`Retry`, worker execution, and PR `resolve` rounds recycle the cached
-`bundle.json` and attachments (trimmed via `fitTaskContext` when needed to stay
-within `queue.MaxItem`) without re-polling Jira or GitHub.
+attachments) into `<own>/context/<lower(record-id)>/`, followed by Layer 2b
+opt-in read-only MCP hydration (`HydrateMCP`) when `hydrator.mcp` enables tools
+and `UnresolvedLinks` still has `Hydrated == false` entries. In `serve`,
+`ModelPool` (`runFound` and `Approval -> Triaged` `runPlan`, gated by slot
+availability before hydrating) runs Layer 2b asynchronously off the pass loop;
+in standalone `tick`, `stepFoundSync` and `stepTriagedSync` run it
+synchronously. Each headless MCP invocation records a bounded `Stage: "hydrate"`
+entry in `rec.Runs` and `rec.Total` (without incrementing worker `Attempts` or
+active worker spend), and any `Hydrated == false` link is automatically
+re-attempted on later `found` edits or Q&A/`/replan` rounds. Subsequent
+`Continue`, `Retry`, worker execution, and PR `resolve` rounds recycle the
+cached `bundle.json` and attachments (trimmed via `fitTaskContext` when needed to
+stay within `queue.MaxItem`) without re-polling Jira or GitHub or re-calling
+MCP tools.
 
 **When passes run:** `serve` runs one every interval, two minutes by
 default. With `webhooks` in the config it also listens, and a signed event

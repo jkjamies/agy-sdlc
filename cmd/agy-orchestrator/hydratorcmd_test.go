@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,14 +16,19 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 type fakeAgyCLI struct {
-	MCPOut     string `json:"mcp_out"`
-	MCPCode    int    `json:"mcp_code"`
-	PluginOut  string `json:"plugin_out"`
-	PluginCode int    `json:"plugin_code"`
+	MCPOut      string `json:"mcp_out"`
+	MCPCode     int    `json:"mcp_code"`
+	PluginOut   string `json:"plugin_out"`
+	PluginCode  int    `json:"plugin_code"`
+	TurnOut     string `json:"turn_out,omitempty"`
+	TurnCode    int    `json:"turn_code,omitempty"`
+	CaptureFile string `json:"capture_file,omitempty"`
 }
 
 func TestMain(m *testing.M) {
@@ -67,6 +73,14 @@ func runFakeAgyCLI(args []string) int {
 	if len(args) >= 2 && args[0] == "plugin" && args[1] == "list" {
 		fmt.Print(fix.PluginOut)
 		return fix.PluginCode
+	}
+	if slices.Contains(args, "-p") {
+		if fix.CaptureFile != "" {
+			raw, _ := json.Marshal(args)
+			_ = os.WriteFile(fix.CaptureFile, raw, 0o600)
+		}
+		fmt.Print(fix.TurnOut)
+		return fix.TurnCode
 	}
 	return 1
 }
@@ -409,6 +423,115 @@ func TestLiveHydratorAndLoadCachedContext(t *testing.T) {
 	ghSrc.err = errors.New("gh boom")
 	if _, err := (githubHydrateAdapter{src: ghSrc}).HydrateData(context.Background(), "o/r#21"); err == nil {
 		t.Fatal("githubHydrateAdapter.HydrateData(error) = nil, want error")
+	}
+}
+
+func TestLiveMCPHydratorWiring(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
+		t.Fatalf("init = %d, %v", code, err)
+	}
+	orchPath := filepath.Join(home, ".agy-sdlc", "orchestrator.json")
+	st := hydrator.Store{Root: filepath.Join(home, ".agy-sdlc", "orchestrator", "context")}
+
+	// Fast skip with no enabled MCP tools leaves PATH untouched and does not invoke agy.
+	t.Setenv("PATH", t.TempDir())
+	_, e := newFlags("serve")
+	fnDefault := liveMCPHydrator(orchPath, config{}, st, e.agentModel, true, nil)
+	rec := store.Record{
+		ID:     "KW-60",
+		Source: "jira",
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-60", Title: "Docs"},
+	}
+	seed := &ctxbundle.Bundle{
+		Version:         1,
+		RecordID:        "KW-60",
+		UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
+	}
+	got, sr, outcome, err := fnDefault(context.Background(), rec, seed)
+	if err != nil || sr != nil || outcome != "" || got == nil || got.UnresolvedLinks[0].Hydrated {
+		t.Fatalf("fast skip = (%+v, %+v, %q, %v)", got, sr, outcome, err)
+	}
+
+	// Enable an MCP tool live via CLI and point PATH at fake agy binary.
+	if code, err := hydratorCmd([]string{"mcp", "set", "--tool", "google-developer-knowledge/search_documents"}); code != 0 || err != nil {
+		t.Fatalf("hydrator mcp set = %d, %v", code, err)
+	}
+	binDir := t.TempDir()
+	capturePath := filepath.Join(binDir, "args.json")
+	turnOut, err := json.Marshal(agy.Envelope{
+		ConversationID:   "conv-cli-1",
+		Status:           "SUCCESS",
+		DurationSeconds:  1.1,
+		NumTurns:         1,
+		StructuredOutput: json.RawMessage(`{"items":[{"url":"https://docs.example.com/a","tool":"google-developer-knowledge/search_documents","kind":"mcp","title":"Doc A","body":"Body A"}],"link_warnings":[],"warnings":[]}`),
+		Usage:            &agy.Usage{InputTokens: 40, OutputTokens: 15, TotalTokens: 55},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixRaw, err := json.Marshal(fakeAgyCLI{
+		TurnOut:     string(turnOut) + "\n",
+		CaptureFile: capturePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agy.fixture.json"), fixRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, filepath.Join(binDir, "agy")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	// DefaultHydratorModel + sandbox=true propagation.
+	got, sr, outcome, err = fnDefault(context.Background(), rec, seed)
+	if err != nil || outcome != "hydrated" || sr == nil || sr.Model.ID != task.DefaultHydratorModel || got == nil || !got.UnresolvedLinks[0].Hydrated {
+		t.Fatalf("default liveMCPHydrator = (%+v, %+v, %q, %v)", got, sr, outcome, err)
+	}
+	argsRaw, err := os.ReadFile(capturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	if err := json.Unmarshal(argsRaw, &args); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(args, "--sandbox") || !slices.Contains(args, task.DefaultHydratorModel) {
+		t.Fatalf("captured args = %v, want --sandbox and %s", args, task.DefaultHydratorModel)
+	}
+
+	// Custom agent_model.hydrator + sandbox=false propagation.
+	if code, err := modelCmd([]string{"set", "--hydrator", "gemini-4-neon-high"}); code != 0 || err != nil {
+		t.Fatalf("model set --hydrator = %d, %v", code, err)
+	}
+	fnNoSandbox := liveMCPHydrator(orchPath, config{}, st, e.agentModel, false, nil)
+	seed2 := &ctxbundle.Bundle{
+		Version:         1,
+		RecordID:        "KW-61",
+		UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
+	}
+	rec2 := store.Record{ID: "KW-61", Source: "jira", Ticket: tickets.Ticket{Source: "jira", Key: "KW-61"}}
+	got2, sr2, outcome2, err := fnNoSandbox(context.Background(), rec2, seed2)
+	if err != nil || outcome2 != "hydrated" || sr2 == nil || sr2.Model.ID != "gemini-4-neon-high" || got2 == nil {
+		t.Fatalf("custom liveMCPHydrator = (%+v, %+v, %q, %v)", got2, sr2, outcome2, err)
+	}
+	argsRaw2, err := os.ReadFile(capturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args2 []string
+	if err := json.Unmarshal(argsRaw2, &args2); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(args2, "--sandbox") || !slices.Contains(args2, "gemini-4-neon-high") {
+		t.Fatalf("captured args2 = %v, want no --sandbox and gemini-4-neon-high", args2)
 	}
 }
 

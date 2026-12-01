@@ -28,6 +28,7 @@ type Ticket struct {
 	Source   string
 	Key      string
 	URL      string
+	Title    string
 	Body     string
 }
 
@@ -132,6 +133,8 @@ type Hydrator struct {
 	Now         func() time.Time
 	Fence       func(label string) string
 	AgentMarker string
+	// MCP executes optional Layer 2b read-only MCP URL hydration when non-nil.
+	MCP MCPRunner
 }
 
 const (
@@ -213,11 +216,12 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 		h.hydrateGitHub(ctx, rec, in.GitHub, existing, haveExisting, dlState, knownURLs, &linkCandidates, &b)
 	}
 
+	b.UnresolvedLinks = mergeLinks(linkCandidates, knownURLs, existing.UnresolvedLinks, &b.Warnings)
+	h.preserveMCPItems(rec.RecordID, existing, &b)
 	if err := h.spillOverflow(rec.RecordID, attDir, limits, &b); err != nil {
 		b.Warnings = append(b.Warnings, redactText("overflow staging: "+err.Error()))
 	}
 	b.Attachments = dedupeAttachments(b.Attachments)
-	b.UnresolvedLinks = mergeLinks(linkCandidates, knownURLs, existing.UnresolvedLinks, &b.Warnings)
 	if err := h.Store.Save(rec.RecordID, b); err != nil {
 		return ctxbundle.Bundle{}, err
 	}
@@ -537,6 +541,10 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 	inlineUsed := 0
 	for i := range b.Items {
 		it := &b.Items[i]
+		if it.StagedFile != "" {
+			inlineUsed += len(it.Body) + len(it.Title) + len(it.URL)
+			continue
+		}
 		bodyLen := len(it.Body)
 		needSpill := bodyLen > perItemInlineBytes || (bodyLen > inlinePreviewBytes && inlineUsed+bodyLen > limits.MaxInlineBytes/2)
 		if needSpill && bodyLen > 0 {

@@ -715,6 +715,9 @@ func TestMultiPassAndActiveBannerBranches(t *testing.T) {
 	if got := leftUsageTotal(RunLeft{Rounds: []RoundSummary{{N: 1, Usage: task.Usage{Input: 10, Output: 5, Thinking: 2, CacheRead: 20}}}}); got.Input != 10 || got.CacheRead != 20 {
 		t.Errorf("leftUsageTotal(rounds) = %+v", got)
 	}
+	if got := stagePassLabel("hydrate"); got != "Hydrate" {
+		t.Errorf("stagePassLabel(hydrate) = %q", got)
+	}
 	if got := stagePassLabel("route"); got != "Route" {
 		t.Errorf("stagePassLabel(route) = %q", got)
 	}

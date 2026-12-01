@@ -83,6 +83,14 @@ updates this file.
 
 ## In review
 
+- **Layer 2b: orchestrator-side opt-in read-only MCP context hydration pass (`#60`):**
+  headless `agy` execution (`hydrator.AgyMCPRunner`, `HydrateMCP`) using configured
+  `hydrator.mcp` exact `server/tool` allowlists (`agy.HydratorSettings`) and
+  `agent_model.hydrator` (`gemini-4-hydrogen-high` by default) to hydrate
+  unhydrated `Bundle.UnresolvedLinks` asynchronously inside `ModelPool` (or
+  synchronously in `tick`) with `Stage: "hydrate"` telemetry, `secretscan`
+  scrubbing, fenced `.md` overflow spilling, soft-failure warnings, and cache
+  recycling across `Continue`, `Retry`, and PR `resolve`.
 - **Headless planner tracked file-tree index (`#61`):**
   injecting a bounded, credential-filtered, control-escaped, and randomly
   fenced tracked file tree (`git ls-files -z` via `gitx.Repo.TrackedFiles`) into
@@ -108,12 +116,6 @@ updates this file.
   rounds.
 
 ## Next
-
-- **Layer 2b: orchestrator-side opt-in read-only MCP context hydration pass:**
-  headless `agy` execution using configured `hydrator.mcp` exact
-  `server/tool` allowlists (`agy.HydratorSettings`) and `agent_model.hydrator`
-  (`gemini-4-hydrogen-high` by default) to resolve external URLs left in
-  `Bundle.UnresolvedLinks`.
 
 In the owner's order, set on 2026-10-16 after a round of ideas. Each item
 earns its place by how often its trouble comes and what it costs when it

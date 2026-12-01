@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,13 +18,17 @@ import (
 )
 
 type fakeAgyFixture struct {
-	MCPOut     string `json:"mcp_out"`
-	MCPCode    int    `json:"mcp_code"`
-	PluginOut  string `json:"plugin_out"`
-	PluginCode int    `json:"plugin_code"`
-	MarkerDir  string `json:"marker_dir,omitempty"`
-	Entered    string `json:"entered,omitempty"`
-	Hold       string `json:"hold,omitempty"`
+	MCPOut      string `json:"mcp_out"`
+	MCPCode     int    `json:"mcp_code"`
+	PluginOut   string `json:"plugin_out"`
+	PluginCode  int    `json:"plugin_code"`
+	TurnOut     string `json:"turn_out,omitempty"`
+	TurnErr     string `json:"turn_err,omitempty"`
+	TurnCode    int    `json:"turn_code,omitempty"`
+	CaptureFile string `json:"capture_file,omitempty"`
+	MarkerDir   string `json:"marker_dir,omitempty"`
+	Entered     string `json:"entered,omitempty"`
+	Hold        string `json:"hold,omitempty"`
 }
 
 func TestMain(m *testing.M) {
@@ -90,6 +95,41 @@ func runFakeAgy(args []string) int {
 	if len(args) >= 2 && args[0] == "plugin" && args[1] == "list" {
 		fmt.Print(fix.PluginOut)
 		return fix.PluginCode
+	}
+	if slices.Contains(args, "-p") {
+		if fix.CaptureFile != "" {
+			cwd, _ := os.Getwd()
+			var schemaText string
+			var schemaPerm uint32
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--json-schema" {
+					if rawSchema, rerr := os.ReadFile(args[i+1]); rerr == nil {
+						schemaText = string(rawSchema)
+					}
+					if info, serr := os.Stat(args[i+1]); serr == nil {
+						schemaPerm = uint32(info.Mode().Perm())
+					}
+					break
+				}
+			}
+			rec, _ := json.Marshal(struct {
+				Args       []string `json:"args"`
+				Dir        string   `json:"dir"`
+				Schema     string   `json:"schema"`
+				SchemaPerm uint32   `json:"schema_perm"`
+			}{
+				Args:       args,
+				Dir:        cwd,
+				Schema:     schemaText,
+				SchemaPerm: schemaPerm,
+			})
+			_ = os.WriteFile(fix.CaptureFile, rec, 0o600)
+		}
+		if fix.TurnErr != "" {
+			fmt.Fprint(os.Stderr, fix.TurnErr)
+		}
+		fmt.Print(fix.TurnOut)
+		return fix.TurnCode
 	}
 	return 1
 }
