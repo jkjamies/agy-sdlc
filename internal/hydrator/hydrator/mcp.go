@@ -147,7 +147,7 @@ func (d MCPDiscoverer) Discover(ctx context.Context) (ctxbundle.MCPCatalog, erro
 				Name:      name,
 				Source:    "standalone",
 				Transport: entry.transport,
-				Status:    entry.initialStatus(),
+				Status:    entry.initialStatus("unknown"),
 			},
 			disabled: entry.disabled,
 			filter:   entry.filter,
@@ -192,7 +192,7 @@ func (d MCPDiscoverer) Discover(ctx context.Context) (ctxbundle.MCPCatalog, erro
 					Source:    "plugin",
 					Plugin:    pluginName,
 					Transport: entry.transport,
-					Status:    entry.initialStatus(),
+					Status:    entry.initialStatus("enabled"),
 				},
 				disabled: entry.disabled,
 				filter:   entry.filter,
@@ -585,11 +585,11 @@ type mcpConfigEntry struct {
 	filter    mcpToolFilter
 }
 
-func (e mcpConfigEntry) initialStatus() string {
+func (e mcpConfigEntry) initialStatus(defaultStatus string) string {
 	if e.disabled {
 		return "disabled"
 	}
-	return "unknown"
+	return defaultStatus
 }
 
 type mcpToolFilter struct {
