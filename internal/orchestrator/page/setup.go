@@ -57,6 +57,10 @@ type Setup struct {
 	AgentModel func(f AgentModelForm) (string, error)
 	// Hydrator saves ticket context hydrator attachment limits.
 	Hydrator func(f HydratorForm) (string, error)
+	// HydratorMCP saves opt-in exact MCP tool allowlists for context hydration.
+	HydratorMCP func(tools []string) (string, error)
+	// HydratorMCPSync discovers standalone and plugin MCP tools and refreshes the local catalog cache.
+	HydratorMCPSync func(ctx context.Context) (string, error)
 	// ScheduleSet saves a scheduled prompt, adding or updating it.
 	ScheduleSet func(f ScheduleForm) (string, error)
 	// ScheduleOn turns a scheduled prompt on or off.
@@ -424,19 +428,22 @@ type RepoForm struct {
 // AgentModelState is how the model agy runs each ticket on is chosen, from
 // the orchestrator config.
 type AgentModelState struct {
-	Default string // the default; empty for Builtin
-	Plan    string // the plan model; empty falls back to the repo's model or Default
-	Builtin string // the built-in default's name
-	Rules   string // one rule a line, as the form takes them
+	Default         string // the default; empty for Builtin
+	Plan            string // the plan model; empty falls back to the repo's model, Default, or BuiltinPlan
+	Hydrator        string // the hydrator model; empty falls back to BuiltinHydrator
+	Builtin         string // the built-in implementation default's name
+	BuiltinPlan     string // the built-in planning/triage default's name
+	BuiltinHydrator string // the built-in hydrator default's name
+	Rules           string // one rule a line, as the form takes them
 }
 
 // AgentModelForm is what the owner enters for it: the default, the plan
-// model, and the rules, one a line, in place of those there.
+// model, the hydrator model, and the rules, one a line, in place of those there.
 type AgentModelForm struct {
-	Default, Plan, Rules string
+	Default, Plan, Hydrator, Rules string
 }
 
-// HydratorState holds ticket context hydrator attachment limits shown on the setup page.
+// HydratorState holds ticket context hydrator attachment limits and MCP summary shown on the setup page.
 type HydratorState struct {
 	MaxFileMB      string
 	MaxTotalMB     string
@@ -444,6 +451,50 @@ type HydratorState struct {
 	DefaultFileMB  int
 	DefaultTotalMB int
 	DefaultFiles   int
+	MCP            HydratorMCPState
+}
+
+// HydratorMCPState holds discovered MCP servers, tools, and enabled counts for /setup/hydrator/mcp.
+type HydratorMCPState struct {
+	Synced          bool
+	SyncedAt        time.Time
+	EnabledCount    int
+	TotalTools      int
+	StandaloneCount int
+	PluginCount     int
+	StaleCacheDirs  int
+	Warnings        []string
+	Problem         string
+	Servers         []HydratorMCPServer
+	UnlistedEnabled []HydratorMCPTool
+}
+
+// HydratorMCPServer describes one discovered standalone or plugin-bundled MCP server on /setup/hydrator/mcp.
+type HydratorMCPServer struct {
+	Name              string
+	Source            string
+	Plugin            string
+	Transport         string
+	Status            string
+	Badge             string
+	Cached            bool
+	NeedsAttention    bool
+	AttentionLabel    string
+	EnabledCount      int
+	TotalCount        int
+	ReadTools         []HydratorMCPTool
+	WriteTools        []HydratorMCPTool
+	WriteEnabledCount int
+}
+
+// HydratorMCPTool describes one toggleable exact server/tool switch on /setup/hydrator/mcp.
+type HydratorMCPTool struct {
+	ID           string
+	Spec         string
+	Name         string
+	Description  string
+	ReadOnlyHint bool
+	Enabled      bool
 }
 
 // HydratorForm is what the owner submits to configure context hydrator limits.
@@ -571,6 +622,8 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 			data["Problem"] = err.Error()
 		}
 		p.render(w, http.StatusOK, "models", data)
+	case rest == "setup/hydrator/mcp" && get:
+		p.render(w, http.StatusOK, "hydrator-mcp", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State(), "Said": said(r)})
 	case rest == "setup/schedule" && get:
 		st := s.State()
 		editing := false
@@ -599,7 +652,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "star", "repo", "infer", "agent-model", "schedule", "schedule-on", "schedule-run", "schedule-remove", "app", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
+var setupActions = []string{"login", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "star", "repo", "infer", "agent-model", "hydrator", "hydrator/mcp", "hydrator/mcp/sync", "schedule", "schedule-on", "schedule-run", "schedule-remove", "app", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -616,7 +669,7 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		return
 	}
 	limit := int64(maxSetupForm)
-	if action == "edit" || action == "schedule" {
+	if action == "edit" || action == "schedule" || action == "hydrator/mcp" {
 		limit = maxEditForm
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -764,12 +817,15 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		p.longer(w)
 		said, err = s.Infer(r.Context(), strings.TrimSpace(f.Get("repo")))
 	case "agent-model":
-		form := AgentModelForm{Default: f.Get("default"), Plan: f.Get("plan"), Rules: strings.ReplaceAll(f.Get("rules"), "\r\n", "\n")}
+		form := AgentModelForm{Default: f.Get("default"), Plan: f.Get("plan"), Hydrator: f.Get("hydrator"), Rules: strings.ReplaceAll(f.Get("rules"), "\r\n", "\n")}
 		if said, err = s.AgentModel(form); err != nil {
 			// A refusal keeps what was typed, to fix: one rule wrong
-			// shouldn't cost the rest.
+			// shouldn't cost the rest, unless a field matched a credential rule.
 			st := s.State()
-			st.Agent.Default, st.Agent.Plan, st.Agent.Rules = form.Default, form.Plan, form.Rules
+			keepSafe(&st.Agent.Default, form.Default)
+			keepSafe(&st.Agent.Plan, form.Plan)
+			keepSafe(&st.Agent.Hydrator, form.Hydrator)
+			keepSafe(&st.Agent.Rules, form.Rules)
 			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true, "RepoView": "setup", "Query": ""})
 			return
 		}
@@ -789,6 +845,31 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			p.render(w, http.StatusConflict, "setup", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true, "RepoView": "setup", "Query": ""})
 			return
 		}
+	case "hydrator/mcp":
+		if s.HydratorMCP == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if said, err = s.HydratorMCP(f["tool"]); err != nil {
+			st := s.State()
+			applyHydratorMCPSelections(&st.Hydrator.MCP, f["tool"])
+			p.render(w, http.StatusConflict, "hydrator-mcp", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true})
+			return
+		}
+		p.done(w, r, "setup/hydrator/mcp", said)
+		return
+	case "hydrator/mcp/sync":
+		if s.HydratorMCPSync == nil {
+			http.NotFound(w, r)
+			return
+		}
+		p.longer(w)
+		if said, err = s.HydratorMCPSync(r.Context()); err != nil {
+			p.render(w, http.StatusConflict, "hydrator-mcp", map[string]any{"Key": p.Key, "Now": p.now(), "S": s.State(), "Said": err.Error(), "Bad": true})
+			return
+		}
+		p.done(w, r, "setup/hydrator/mcp", said)
+		return
 	case "schedule":
 		form := ScheduleForm{
 			ID:      strings.TrimSpace(f.Get("id")),
@@ -912,4 +993,55 @@ func newPreviewID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return "p_" + hex.EncodeToString(b[:])
+}
+
+func keepSafe(dst *string, submitted string) {
+	if len(secretscan.Found(submitted)) == 0 {
+		*dst = submitted
+	}
+}
+
+func applyHydratorMCPSelections(mcp *HydratorMCPState, submitted []string) {
+	sel := make(map[string]bool, len(submitted))
+	for _, raw := range submitted {
+		spec := strings.TrimSpace(raw)
+		if spec == "" || len(secretscan.Found(spec)) > 0 {
+			continue
+		}
+		sel[spec] = true
+	}
+	totalEnabled := 0
+	for i := range mcp.Servers {
+		srv := &mcp.Servers[i]
+		srvEnabled := 0
+		for j := range srv.ReadTools {
+			on := sel[srv.ReadTools[j].Spec]
+			srv.ReadTools[j].Enabled = on
+			if on {
+				srvEnabled++
+			}
+		}
+		writeEnabled := 0
+		for j := range srv.WriteTools {
+			on := sel[srv.WriteTools[j].Spec]
+			srv.WriteTools[j].Enabled = on
+			if on {
+				srvEnabled++
+				writeEnabled++
+			}
+		}
+		srv.EnabledCount = srvEnabled
+		srv.WriteEnabledCount = writeEnabled
+		totalEnabled += srvEnabled
+	}
+	kept := make([]HydratorMCPTool, 0, len(mcp.UnlistedEnabled))
+	for _, tl := range mcp.UnlistedEnabled {
+		if sel[tl.Spec] {
+			tl.Enabled = true
+			kept = append(kept, tl)
+			totalEnabled++
+		}
+	}
+	mcp.UnlistedEnabled = kept
+	mcp.EnabledCount = totalEnabled
 }

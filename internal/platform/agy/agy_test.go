@@ -1039,3 +1039,62 @@ func TestReadOnlySettingsWithDirs(t *testing.T) {
 		t.Fatal("ReadOnlySettingsWithDirs allowed relative work root")
 	}
 }
+
+func TestHydratorSettingsScopesExactMCPTools(t *testing.T) {
+	t.Parallel()
+	raw, err := HydratorSettings([]string{
+		"coderabbit_coderabbit/get_architecture_capabilities",
+		"google-developer-knowledge/search_documents",
+		"google-developer-knowledge/search_documents",
+		"google-developer-knowledge/get_documents",
+	})
+	if err != nil {
+		t.Fatalf("HydratorSettings(valid) = %v", err)
+	}
+	var parsed inlineSettings
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.ToolPermission != "request-review" {
+		t.Fatalf("HydratorSettings toolPermission = %q, want request-review", parsed.ToolPermission)
+	}
+	wantAllow := []string{
+		"mcp(coderabbit_coderabbit/get_architecture_capabilities)",
+		"mcp(google-developer-knowledge/get_documents)",
+		"mcp(google-developer-knowledge/search_documents)",
+	}
+	if !slices.Equal(parsed.Permissions.Allow, wantAllow) {
+		t.Fatalf("HydratorSettings allow = %q, want %q", parsed.Permissions.Allow, wantAllow)
+	}
+	wantDeny := []string{
+		"write_file(*)",
+		"command(*)",
+		"read_file(*)",
+		"read_url(*)",
+		"execute_url(*)",
+		"download_url(*)",
+	}
+	if !slices.Equal(parsed.Permissions.Deny, wantDeny) {
+		t.Fatalf("HydratorSettings deny = %q, want %q", parsed.Permissions.Deny, wantDeny)
+	}
+	if slices.Contains(parsed.Permissions.Deny, "mcp(*)") {
+		t.Fatalf("HydratorSettings must not include mcp(*) in deny: %q", parsed.Permissions.Deny)
+	}
+
+	for _, bad := range [][]string{
+		nil,
+		{},
+		{"*"},
+		{"google-developer-knowledge/*"},
+		{"*/search_documents"},
+		{"google-developer-knowledge"},
+		{"a/b/c"},
+		{"../evil/tool"},
+		{"srv/tool(x)"},
+		{" srv/tool"},
+	} {
+		if got, err := HydratorSettings(bad); err == nil {
+			t.Errorf("HydratorSettings(%q) = %q, nil; want error", bad, got)
+		}
+	}
+}

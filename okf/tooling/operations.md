@@ -161,8 +161,8 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | which of a repo's pull requests' checks a draft doesn't wait for, such as a flaky one | `repo set NAME --ignore-check "e2e"`, or `--no-ignore-checks` | **The config files** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` | Repos, **Turn CodeRabbit off** |
-| how each ticket's model is chosen: the default, the plan model and the rules | `model set --default M --plan P --rule "feature high = M"` | Agent models, **Save** |
-| ticket context hydrator attachment size and count limits | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` | Context hydrator, **Save** |
+| how each ticket's model is chosen: the default, the plan model, the hydrator model and the rules | `model set --default M --plan P --hydrator H --rule "feature high = M"` | Agent models, **Save** |
+| ticket context hydrator attachment limits and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |
 | scheduled prompts (`once`, `daily` or `weekly`, with pull request or branch-only delivery) | `schedule set --repo R --title T --prompt P`, `schedule on\|off ID`, `schedule run ID`, `schedule remove ID` | Scheduled prompts |
 | one ticket's model | `model pick ID M`, or `auto` | the record's page, **Use it from the next run** |
 | Jira | `jira set` | Jira, **Test and save** |
@@ -392,7 +392,7 @@ or a task running when you pause finishes. The page has both buttons.
 | `~/.agy-sdlc/github-app.json` | the App config: client ID, owner, review bots ([app](/modules/app.md)) | no |
 | `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, per-repo switches and overrides, interval, models, approval ([repoconfig](/modules/repoconfig.md)) | no |
 | `~/.agy-sdlc/secrets/` | your GitHub login, `github-user.json`, the Jira token, and any webhook secrets, each mode 600 | no; `logout` forgets the login |
-| `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, cached Layer 1 ticket context in `context/` ([hydrator](/modules/hydrator.md)), locks, the page's link while it runs, and in `requests/` what the CLI asks of it while it runs, each request gone once answered | no |
+| `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, cached ticket context in `context/` and discovered MCP catalog `hydrator-mcp.json` (`0600`) ([hydrator](/modules/hydrator.md)), locks, the page's link while it runs, and in `requests/` what the CLI asks of it while it runs, each request gone once answered | no |
 | `~/.agy-sdlc/queue/` | the tasks waiting, claimed and done, and `paused` while the work is paused ([queue](/modules/queue.md)) | no |
 | `~/.agy-sdlc/state/` | the worker's state: each run's outputs in `<task>/out/` (or `out.stage/` while a resumed run is in flight), including live `progress.json` snapshots while executing and final results, patches and logs (`agent-*.steps.log`, `review-*.ndjson`); active planning `<record>.progress.json` and step logs under `plans/`; agy's report schemas; locks | no; publishing reads the outputs, and a pass clears a record's `prune_days`, 14, after it finishes ([orchestrate](/workflows/orchestrate.md)) |
 | `~/.agy-sdlc/state/copies/` | a copy of each repo kept between runs, so a run fetches only what changed ([gitx](/modules/gitx.md)) | yes, while no task runs: the next run clones afresh |
@@ -583,13 +583,13 @@ macOS user.
 | `jira set\|test [--site URL] [--email E] [--project KEY]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |
 | `jira on\|off` | takes Jira's tickets, or stops, keeping every setting and the token; the tickets it took go on |
 | `teams set\|test\|on\|off` | tests a Microsoft Teams Workflows webhook URL, and with `set` saves it; the URL comes from a hidden prompt or standard input, and `on` or `off` turns posting on or off while keeping the URL ([notify](/modules/notify.md)) |
-| `model list` | says how a ticket's model is chosen, its default, its plan model and its rules, then lists the models agy can run |
-| `model set [--default M] [--plan M] [--rule "KIND RISK repo:NAME = M"]... [--no-rules]` | changes the default, the plan model, the rules, or any of them, as the page's Agent models form does; a step or task run from then on is chosen so ([orchestrate](/workflows/orchestrate.md)) |
+| `model list` | says how a ticket's model is chosen, its default, its plan model, its hydrator model and its rules, then lists the models agy can run |
+| `model set [--default M] [--plan M] [--hydrator M] [--rule "KIND RISK repo:NAME = M"]... [--no-rules]` | changes the default, the plan model, the hydrator model, the rules, or any of them, as the page's Agent models form does; a step or task run from then on is chosen so ([orchestrate](/workflows/orchestrate.md)) |
 | `model pick ID M\|auto` | picks a model for one ticket's runs from the next one, or with `auto` lets the rules choose again, as the record's page does: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
 | `schedule list\|set\|on\|off\|run\|remove` | lists, adds, updates, enables, pauses, runs or removes scheduled prompts in `orchestrator.json`; `schedule run ID` goes as a request while `serve` runs ([orchestrate](/workflows/orchestrate.md)) |
 | `edit app\|orchestrator` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
 | `agy-rules [--write] [--work DIR] [--agy-settings FILE]` | lists the rules agy needs, and with `--write` adds those its settings lack |
-| `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` | shows or configures native ticket context hydrator attachment size and count limits in `orchestrator.json` |
+| `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | shows or configures ticket context hydrator attachment limits and opt-in exact `server/tool` MCP allowlists in `orchestrator.json`, or syncs/inspects `hydrator-mcp.json` |
 | `notify [on\|off]` | sends a test notification, or with `on` or `off` turns macOS notifications on or off |
 | `login [--token]` / `logout` / `whoami` | logs you in to GitHub through the App or with a personal access token, forgets the login here, or says whose it is |
 | `doctor [--work DIR] [--agy-settings FILE]` | checks everything, says how to fix each failure, and exits 1 while any remain |

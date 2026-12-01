@@ -17,11 +17,13 @@ import (
 // Default, then task.DefaultModel. A ticket's fix rounds are chosen the
 // same way, so they keep its model. For planning and triage, ChoosePlan
 // uses the owner's pick, then Plan, then the repo's model, Default and
-// task.DefaultModel.
+// task.DefaultPlanModel. ChooseHydrator uses Hydrator then
+// task.DefaultHydratorModel.
 type AgentModel struct {
-	Default string      `json:"default,omitempty"`
-	Plan    string      `json:"plan,omitempty"`
-	Rules   []ModelRule `json:"rules,omitempty"`
+	Default  string      `json:"default,omitempty"`
+	Plan     string      `json:"plan,omitempty"`
+	Hydrator string      `json:"hydrator,omitempty"`
+	Rules    []ModelRule `json:"rules,omitempty"`
 }
 
 // ModelRule picks Model for a ticket triage judged of Kind, at Risk, in
@@ -34,16 +36,19 @@ type ModelRule struct {
 	Model string `json:"model"`
 }
 
-// Validate refuses a default, plan model or rule that names no model agy
-// could run, a kind or risk triage never answers with, or a rule that
-// matches by repo alone.
+// Validate refuses a default, plan model, hydrator model, or rule that names
+// no model agy could run, a kind or risk triage never answers with, or a rule
+// that matches by repo alone.
 func (m AgentModel) Validate() error {
 	var errs []error
 	if m.Default != "" && !task.ValidModel(m.Default) {
 		errs = append(errs, fmt.Errorf("default %q isn't a model's name, such as %s", m.Default, task.DefaultModel))
 	}
 	if m.Plan != "" && !task.ValidModel(m.Plan) {
-		errs = append(errs, fmt.Errorf("plan %q isn't a model's name, such as %s", m.Plan, task.DefaultModel))
+		errs = append(errs, fmt.Errorf("plan %q isn't a model's name, such as %s", m.Plan, task.DefaultPlanModel))
+	}
+	if m.Hydrator != "" && !task.ValidModel(m.Hydrator) {
+		errs = append(errs, fmt.Errorf("hydrator %q isn't a model's name, such as %s", m.Hydrator, task.DefaultHydratorModel))
 	}
 	for i, r := range m.Rules {
 		if err := r.validate(); err != nil {
@@ -70,8 +75,8 @@ func (r ModelRule) validate() error {
 }
 
 // ParseModelRule reads a rule as a line: what it matches, then "=" and the
-// model, such as "feature high = gemini-4-argon", "docs = gemini-3.8-flash-low"
-// or "high repo:agy-sdlc = gemini-4-argon-high". The CLI and the
+// model, such as "feature high = gemini-4-neon-high", "docs = gemini-3.8-flash-low"
+// or "high repo:agy-sdlc = gemini-4-hydrogen-high". The CLI and the
 // page both take rules this way, and String writes them back so.
 func ParseModelRule(line string) (ModelRule, error) {
 	match, model, ok := strings.Cut(line, "=")
@@ -146,7 +151,16 @@ func (m AgentModel) ChoosePlan(rec store.Record, repo repoconfig.Config) (model,
 	case m.Default != "":
 		return m.Default, "the default"
 	}
-	return task.DefaultModel, "the built-in default"
+	return task.DefaultPlanModel, "the built-in default"
+}
+
+// ChooseHydrator picks the model for headless context hydration passes, and
+// says why.
+func (m AgentModel) ChooseHydrator() (model, why string) {
+	if m.Hydrator != "" {
+		return m.Hydrator, "the hydrator model"
+	}
+	return task.DefaultHydratorModel, "the built-in default"
 }
 
 // Pick sets the agent model for a ticket's runs, at the owner's word, on

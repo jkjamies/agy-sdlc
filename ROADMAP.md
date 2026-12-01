@@ -81,6 +81,19 @@ updates this file.
 
 ## In review
 
+- **Layer 2a: MCP & plugin tool discovery, `HydratorSettings`, CLI, and Setup UI toggles:**
+  orchestrator-side discovery of active standalone (`agy mcp list` /
+  `mcp_config.json`) and enabled plugin-bundled (`agy plugin list` /
+  `plugins/<plugin>/mcp_config.json` as `<plugin>_<server>`) MCP servers
+  intersected with cached `~/.gemini/antigravity/mcp/<server>/<tool>.json`
+  schemas, discarding all server connection configs, commands, raw URLs, headers,
+  and env secrets, filtering stale
+  cache dirs, classifying conservative read-looking vs `write / unverified`
+  hints (`0600` `hydrator-mcp.json`), adding strict exact-tool
+  `agy.HydratorSettings`, extending `ctxbundle.Config` (`hydrator.mcp`),
+  adding `hydrator mcp sync|status|set` and `/<Key>/setup/hydrator/mcp`, and
+  updating built-in default models (`gemini-4-hydrogen-high` /
+  `gemini-4-neon-high` + `agent_model.hydrator`).
 - **Layer 1 deterministic native context hydrator:** orchestrator-side hydration
   of pre-pickup Jira/GitHub comments, linked issues/PRs, Jira remote links,
   and bounded read-only attachments (`.har` JSON scrubbing, streaming
@@ -101,10 +114,11 @@ updates this file.
 
 ## Next
 
-- **Layer 2 opt-in read-only MCP context hydrator:** Setup UI + CLI
-  auto-detection of enabled standalone and plugin-bundled MCP servers paired
-  with exact `server/tool` read-only `--settings` scoping (`mcp(<server>/<tool>)`)
-  to resolve external URLs left in `UnresolvedLinks`.
+- **Layer 2b: orchestrator-side opt-in read-only MCP context hydration pass:**
+  headless `agy` execution using configured `hydrator.mcp` exact
+  `server/tool` allowlists (`agy.HydratorSettings`) and `agent_model.hydrator`
+  (`gemini-4-hydrogen-high` by default) to resolve external URLs left in
+  `Bundle.UnresolvedLinks`.
 
 In the owner's order, set on 2026-10-16 after a round of ideas. Each item
 earns its place by how often its trouble comes and what it costs when it

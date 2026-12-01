@@ -22,6 +22,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -257,7 +258,7 @@ func (s *setup) AgyRules() (string, error) {
 func (s *setup) page() *page.Setup {
 	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraPreview: s.JiraPreview, JiraOn: s.JiraOn,
 		Teams: s.Teams, TeamsOn: s.TeamsOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit, Star: s.Star, Repo: s.Repo, Infer: s.Infer,
-		AgentModel: s.AgentModel, Hydrator: s.Hydrator, AgyModels: s.AgyModels,
+		AgentModel: s.AgentModel, Hydrator: s.Hydrator, HydratorMCP: s.HydratorMCP, HydratorMCPSync: s.HydratorMCPSync, AgyModels: s.AgyModels,
 		ScheduleSet: s.ScheduleSet, ScheduleOn: s.ScheduleOn, ScheduleRemove: s.ScheduleRemove, ScheduleRun: s.ScheduleRun,
 		App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
 		Notify: s.Notify, NotifyOn: s.NotifyOn, Doctor: s.Doctor, Stop: s.Stop, Wait: setupWait}
@@ -309,14 +310,17 @@ func (s *setup) State() page.SetupState {
 		st.Notify = *c.Notify
 	}
 	st.Agent.Builtin = task.DefaultModel
+	st.Agent.BuiltinPlan = task.DefaultPlanModel
+	st.Agent.BuiltinHydrator = task.DefaultHydratorModel
 	if m := c.AgentModel; m != nil {
 		lines := make([]string, 0, len(m.Rules))
 		for _, r := range m.Rules {
 			lines = append(lines, r.String())
 		}
-		st.Agent.Default, st.Agent.Plan, st.Agent.Rules = m.Default, m.Plan, strings.Join(lines, "\n")
+		st.Agent.Default, st.Agent.Plan, st.Agent.Hydrator, st.Agent.Rules = m.Default, m.Plan, m.Hydrator, strings.Join(lines, "\n")
 	}
-	st.Hydrator = hydratorPageState(c.hydratorConfig())
+	mcpCat, mcpSynced, mcpErr := s.e.loadHydratorMCPCatalog()
+	st.Hydrator = hydratorPageState(c.hydratorConfig(), mcpCat, mcpSynced, mcpErr)
 	if j := c.Jira; j != nil {
 		discovered, manual := s.e.loadJiraProjects(j.BaseURL)
 		var previewID string
@@ -569,6 +573,16 @@ func (e *env) editConfigLocked(change func(map[string]json.RawMessage) error, be
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
+	if dir := strings.TrimSpace(e.stateRoot); dir != "" {
+		locksDir := filepath.Join(dir, "locks")
+		if info, serr := os.Stat(locksDir); serr == nil && info.IsDir() {
+			release, lerr := lock.AcquireWait(context.Background(), locksDir, "orchestrator-config")
+			if lerr != nil {
+				return lerr
+			}
+			defer release()
+		}
+	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		// No config yet: the change makes the first.
@@ -729,7 +743,7 @@ func (s *setup) Stop() (string, error) {
 	return "Stopped. It won't start at login until agy-orchestrator start, which brings this page back at a new link.", nil
 }
 
-// Hydrator saves ticket context hydrator attachment limits.
+// Hydrator saves ticket context hydrator attachment limits while preserving MCP settings.
 func (s *setup) Hydrator(f page.HydratorForm) (string, error) {
 	maxFile, err := parseOptionalLimit("max file size", f.MaxFileMB)
 	if err != nil {
@@ -743,21 +757,106 @@ func (s *setup) Hydrator(f page.HydratorForm) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cfg := ctxbundle.Config{
-		Limits: ctxbundle.LimitsConfig{
-			MaxFileMB:  maxFile,
-			MaxTotalMB: maxTotal,
-			MaxFiles:   maxFiles,
-		},
-	}
-	return s.e.saveHydrator(cfg)
+	return s.e.saveHydratorLimits(ctxbundle.LimitsConfig{
+		MaxFileMB:  maxFile,
+		MaxTotalMB: maxTotal,
+		MaxFiles:   maxFiles,
+	})
 }
 
-func hydratorPageState(hc ctxbundle.Config) page.HydratorState {
+// HydratorMCP saves the enabled exact MCP tools for context hydration.
+func (s *setup) HydratorMCP(tools []string) (string, error) {
+	return s.e.saveHydratorMCP(tools)
+}
+
+// HydratorMCPSync discovers standalone and plugin-bundled MCP tools and updates the local cache.
+func (s *setup) HydratorMCPSync(ctx context.Context) (string, error) {
+	cat, err := s.e.syncHydratorMCP(ctx)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Synced %d tools across %d servers (%d standalone, %d plugin, %d stale cache dirs ignored).",
+		cat.ToolCount(), len(cat.Servers), cat.StandaloneCount(), cat.PluginCount(), cat.StaleCacheDirs), nil
+}
+
+func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced bool, catErr error) page.HydratorState {
 	st := page.HydratorState{
 		DefaultFileMB:  int(ctxbundle.DefaultMaxFileBytes >> 20),
 		DefaultTotalMB: int(ctxbundle.DefaultMaxTotalBytes >> 20),
 		DefaultFiles:   ctxbundle.DefaultMaxFiles,
+		MCP: page.HydratorMCPState{
+			Synced:          synced,
+			SyncedAt:        cat.SyncedAt,
+			EnabledCount:    hc.MCP.Count(),
+			TotalTools:      cat.ToolCount(),
+			StandaloneCount: cat.StandaloneCount(),
+			PluginCount:     cat.PluginCount(),
+			StaleCacheDirs:  cat.StaleCacheDirs,
+			Warnings:        slices.Clone(cat.Warnings),
+		},
+	}
+	if catErr != nil {
+		st.MCP.Problem = catErr.Error()
+	}
+	inCatalog := map[string]bool{}
+	for si, srv := range cat.Servers {
+		pSrv := page.HydratorMCPServer{
+			Name:       srv.Name,
+			Source:     srv.Source,
+			Plugin:     srv.Plugin,
+			Transport:  srv.Transport,
+			Status:     srv.Status,
+			Badge:      mcpServerBadge(srv),
+			Cached:     srv.Cached,
+			TotalCount: len(srv.Tools),
+		}
+		if !srv.Cached || srv.Status == "sign-in required" || srv.Status == "uncached" || srv.Status == "error" || srv.Status == "disconnected" {
+			pSrv.NeedsAttention = true
+			switch srv.Status {
+			case "sign-in required", "uncached", "":
+				pSrv.AttentionLabel = "sign-in required / uncached"
+			case "enabled", "connected":
+				pSrv.AttentionLabel = "No available tools"
+			default:
+				pSrv.AttentionLabel = srv.Status
+			}
+		}
+		for ti, tl := range srv.Tools {
+			spec := srv.Name + "/" + tl.Name
+			inCatalog[spec] = true
+			enabled := hc.MCP.HasTool(srv.Name, tl.Name)
+			if enabled {
+				pSrv.EnabledCount++
+			}
+			pTool := page.HydratorMCPTool{
+				ID:           fmt.Sprintf("mcp-tool-%d-%d", si, ti),
+				Spec:         spec,
+				Name:         tl.Name,
+				Description:  tl.Description,
+				ReadOnlyHint: tl.ReadOnlyHint,
+				Enabled:      enabled,
+			}
+			if tl.ReadOnlyHint {
+				pSrv.ReadTools = append(pSrv.ReadTools, pTool)
+			} else {
+				if enabled {
+					pSrv.WriteEnabledCount++
+				}
+				pSrv.WriteTools = append(pSrv.WriteTools, pTool)
+			}
+		}
+		st.MCP.Servers = append(st.MCP.Servers, pSrv)
+	}
+	for ui, spec := range hc.MCP.EnabledTools() {
+		if inCatalog[spec] {
+			continue
+		}
+		st.MCP.UnlistedEnabled = append(st.MCP.UnlistedEnabled, page.HydratorMCPTool{
+			ID:      fmt.Sprintf("mcp-unlisted-%d", ui),
+			Spec:    spec,
+			Name:    spec,
+			Enabled: true,
+		})
 	}
 	if hc.Limits.MaxFileMB > 0 {
 		st.MaxFileMB = strconv.Itoa(hc.Limits.MaxFileMB)
@@ -769,6 +868,22 @@ func hydratorPageState(hc ctxbundle.Config) page.HydratorState {
 		st.MaxFiles = strconv.Itoa(hc.Limits.MaxFiles)
 	}
 	return st
+}
+
+func mcpServerBadge(srv ctxbundle.MCPServer) string {
+	if srv.Source == "plugin" && srv.Plugin != "" {
+		return "plugin: " + srv.Plugin
+	}
+	switch {
+	case srv.Transport != "" && srv.Status != "" && srv.Cached:
+		return srv.Transport + " · " + srv.Status
+	case srv.Transport != "":
+		return srv.Transport
+	case srv.Status != "" && srv.Cached:
+		return srv.Status
+	default:
+		return "standalone"
+	}
 }
 
 func parseOptionalLimit(label, raw string) (int, error) {

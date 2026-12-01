@@ -146,7 +146,9 @@ type Budget struct {
 
 // Defaults for a run's budget.
 const (
-	DefaultModel              = "gemini-4-argon-high"
+	DefaultModel              = "gemini-4-hydrogen-high"
+	DefaultPlanModel          = "gemini-4-neon-high"
+	DefaultHydratorModel      = "gemini-4-hydrogen-high"
 	DefaultMaxTokens          = 7_500_000
 	DefaultResetContextTokens = 80_000
 	DefaultMaxReviews         = 10

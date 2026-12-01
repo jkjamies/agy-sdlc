@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
-const hydratorUsage = "usage: agy-orchestrator hydrator status | hydrator set [--max-file-mb N] [--max-total-mb N] [--max-files N]"
+const hydratorUsage = "usage: agy-orchestrator hydrator status | hydrator set [--max-file-mb N] [--max-total-mb N] [--max-files N] | hydrator mcp sync | hydrator mcp status | hydrator mcp set [--tool SERVER/TOOL]... [--no-tools]"
 
 type ticketJiraReader interface {
 	HydrateData(ctx context.Context, key string) (tickets.JiraHydrateData, error)
@@ -191,6 +192,8 @@ func hydratorCmd(args []string) (int, error) {
 		return hydratorStatusCmd(args[1:])
 	case "set":
 		return hydratorSetCmd(args[1:])
+	case "mcp":
+		return hydratorMCPCmd(args[1:])
 	default:
 		return 1, errors.New(hydratorUsage)
 	}
@@ -213,6 +216,11 @@ func hydratorStatusCmd(args []string) (int, error) {
 	fmt.Printf("max file mb: %d\n", lim.MaxFileBytes>>20)
 	fmt.Printf("max total mb: %d\n", lim.MaxTotalBytes>>20)
 	fmt.Printf("max files: %d\n", lim.MaxFiles)
+	enabled := hc.MCP.EnabledTools()
+	fmt.Printf("mcp enabled tools: %d\n", len(enabled))
+	for _, tl := range enabled {
+		fmt.Printf("  %s\n", printable(tl))
+	}
 	return 0, nil
 }
 
@@ -241,21 +249,18 @@ func hydratorSetCmd(args []string) (int, error) {
 	if len(setFlags) == 0 {
 		return 1, errors.New(hydratorUsage)
 	}
-	cur, err := loadConfig(e.orchPath)
-	if err != nil {
-		return 1, err
-	}
-	hc := cur.hydratorConfig()
-	if setFlags["max-file-mb"] {
-		hc.Limits.MaxFileMB = maxFileMB
-	}
-	if setFlags["max-total-mb"] {
-		hc.Limits.MaxTotalMB = maxTotalMB
-	}
-	if setFlags["max-files"] {
-		hc.Limits.MaxFiles = maxFiles
-	}
-	said, err := e.saveHydrator(hc)
+	said, err := e.editHydrator(func(hc *ctxbundle.Config) error {
+		if setFlags["max-file-mb"] {
+			hc.Limits.MaxFileMB = maxFileMB
+		}
+		if setFlags["max-total-mb"] {
+			hc.Limits.MaxTotalMB = maxTotalMB
+		}
+		if setFlags["max-files"] {
+			hc.Limits.MaxFiles = maxFiles
+		}
+		return nil
+	}, "Saved context hydrator limits; active from the next pass.")
 	if err != nil {
 		return 1, err
 	}
@@ -263,16 +268,182 @@ func hydratorSetCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-func (e *env) saveHydrator(cfg ctxbundle.Config) (string, error) {
-	if err := cfg.Validate(); err != nil {
+func hydratorMCPCmd(args []string) (int, error) {
+	if len(args) == 0 {
+		return 1, errors.New(hydratorUsage)
+	}
+	switch args[0] {
+	case "sync":
+		return hydratorMCPSyncCmd(args[1:])
+	case "status":
+		return hydratorMCPStatusCmd(args[1:])
+	case "set":
+		return hydratorMCPSetCmd(args[1:])
+	default:
+		return 1, errors.New(hydratorUsage)
+	}
+}
+
+func hydratorMCPSyncCmd(args []string) (int, error) {
+	fs, e := newFlags("hydrator mcp sync")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if fs.NArg() > 0 {
+		return 1, errors.New(hydratorUsage)
+	}
+	cat, err := e.syncHydratorMCP(context.Background())
+	if err != nil {
+		return 1, err
+	}
+	fmt.Printf("synced %d tools across %d servers (%d standalone, %d plugin, %d stale cache dirs ignored)\n",
+		cat.ToolCount(), len(cat.Servers), cat.StandaloneCount(), cat.PluginCount(), cat.StaleCacheDirs)
+	for _, srv := range cat.Servers {
+		note := srv.Status
+		if !srv.Cached {
+			note += ", no cached tools"
+		}
+		fmt.Printf("  %s (%s, %s): %d tools\n", printable(srv.Name), printable(srv.Source), printable(note), len(srv.Tools))
+	}
+	for _, w := range cat.Warnings {
+		fmt.Printf("warning: %s\n", printable(w))
+	}
+	return 0, nil
+}
+
+func hydratorMCPStatusCmd(args []string) (int, error) {
+	fs, e := newFlags("hydrator mcp status")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if fs.NArg() > 0 {
+		return 1, errors.New(hydratorUsage)
+	}
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return 1, err
+	}
+	hc := c.hydratorConfig()
+	enabled := hc.MCP.EnabledTools()
+	fmt.Printf("enabled tools: %d\n", len(enabled))
+	for _, tl := range enabled {
+		fmt.Printf("  %s\n", printable(tl))
+	}
+	cat, synced, err := e.loadHydratorMCPCatalog()
+	if err != nil {
+		fmt.Printf("catalog: unreadable (%s)\n", printable(err.Error()))
+		return 1, err
+	}
+	if !synced {
+		fmt.Println("catalog: not synced yet (run agy-orchestrator hydrator mcp sync)")
+		return 0, nil
+	}
+	fmt.Printf("catalog: %d tools across %d servers (%d standalone, %d plugin, %d stale cache dirs ignored)\n",
+		cat.ToolCount(), len(cat.Servers), cat.StandaloneCount(), cat.PluginCount(), cat.StaleCacheDirs)
+	for _, srv := range cat.Servers {
+		note := srv.Status
+		if !srv.Cached {
+			note += ", no cached tools"
+		}
+		fmt.Printf("  %s (%s): %d tools (%s)\n", printable(srv.Name), printable(srv.Source), len(srv.Tools), printable(note))
+	}
+	return 0, nil
+}
+
+func hydratorMCPSetCmd(args []string) (int, error) {
+	fs, e := newFlags("hydrator mcp set")
+	var tools wordList
+	fs.Var(&tools, "tool", "enable an exact MCP tool as SERVER/TOOL (repeatable)")
+	none := fs.Bool("no-tools", false, "disable all MCP tools")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if fs.NArg() > 0 {
+		return 1, errors.New(hydratorUsage)
+	}
+	if *none && len(tools) > 0 {
+		return 1, errors.New("--tool and --no-tools together say two things; give one")
+	}
+	if !*none && len(tools) == 0 {
+		return 1, errors.New(hydratorUsage)
+	}
+	said, err := e.saveHydratorMCP(tools)
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(said)
+	return 0, nil
+}
+
+func (e *env) mcpCatalogPath() (string, error) {
+	own, err := filepath.Abs(e.stateRoot)
+	if err != nil {
 		return "", err
 	}
+	return hydrator.MCPCatalogPath(own), nil
+}
+
+func (e *env) syncHydratorMCP(ctx context.Context) (ctxbundle.MCPCatalog, error) {
+	catPath, err := e.mcpCatalogPath()
+	if err != nil {
+		return ctxbundle.MCPCatalog{}, err
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, doctorWait)
+	defer cancel()
+	return (hydrator.MCPDiscoverer{}).Sync(syncCtx, catPath)
+}
+
+func (e *env) loadHydratorMCPCatalog() (ctxbundle.MCPCatalog, bool, error) {
+	path, err := e.mcpCatalogPath()
+	if err != nil {
+		return ctxbundle.MCPCatalog{}, false, err
+	}
+	return hydrator.LoadMCPCatalog(path)
+}
+
+func (e *env) saveHydratorLimits(limits ctxbundle.LimitsConfig) (string, error) {
+	return e.editHydrator(func(hc *ctxbundle.Config) error {
+		hc.Limits = limits
+		return nil
+	}, "Saved context hydrator limits; active from the next pass.")
+}
+
+func (e *env) saveHydratorMCP(specs []string) (string, error) {
+	mcpCfg, err := ctxbundle.BuildMCPConfig(specs)
+	if err != nil {
+		return "", err
+	}
+	msg := "Cleared hydrator MCP tools."
+	if n := mcpCfg.Count(); n == 1 {
+		msg = "Saved 1 hydrator MCP tool."
+	} else if n > 1 {
+		msg = fmt.Sprintf("Saved %d hydrator MCP tools.", n)
+	}
+	return e.editHydrator(func(hc *ctxbundle.Config) error {
+		hc.MCP = mcpCfg
+		return nil
+	}, msg)
+}
+
+func (e *env) editHydrator(fn func(*ctxbundle.Config) error, successMsg string) (string, error) {
 	err := e.editConfig(func(m map[string]json.RawMessage) error {
-		if cfg.IsDefault() {
+		var hc ctxbundle.Config
+		if raw, ok := m["hydrator"]; ok {
+			if err := json.Unmarshal(raw, &hc); err != nil {
+				return fmt.Errorf("hydrator: %w", err)
+			}
+		}
+		if err := fn(&hc); err != nil {
+			return err
+		}
+		if err := hc.Validate(); err != nil {
+			return err
+		}
+		if hc.IsDefault() {
 			delete(m, "hydrator")
 			return nil
 		}
-		b, err := json.Marshal(cfg)
+		b, err := json.Marshal(hc)
 		if err != nil {
 			return err
 		}
@@ -282,5 +453,5 @@ func (e *env) saveHydrator(cfg ctxbundle.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "Saved context hydrator limits; active from the next pass.", nil
+	return successMsg, nil
 }

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -627,7 +628,8 @@ func Parse(run Run) Run {
 }
 
 type inlineSettings struct {
-	Permissions inlinePermissions `json:"permissions"`
+	ToolPermission string            `json:"toolPermission,omitempty"`
+	Permissions    inlinePermissions `json:"permissions"`
 }
 
 type inlinePermissions struct {
@@ -677,6 +679,48 @@ func ReadOnlySettingsWithDirs(stateRoot, workRoot string, readOnlyDirs ...string
 		Permissions: inlinePermissions{
 			Allow: allow,
 			Deny:  deny,
+		},
+	})
+	return string(b), nil
+}
+
+// HydratorSettings returns inline --settings JSON for a headless context
+// hydrator turn, setting toolPermission to request-review, allowing only exact
+// mcp(<server>/<tool>) calls, and denying local file, command, and URL
+// built-ins without adding mcp(*) to deny. Inline --settings overrides global
+// settings.json's permissions.deny and toolPermission for that session alone,
+// while global settings.json, ReadOnlySettings*, and SlotSettings* keep mcp(*)
+// denied.
+func HydratorSettings(allowedMCPTools []string) (string, error) {
+	if len(allowedMCPTools) == 0 {
+		return "", errors.New("hydrator settings require at least one allowed MCP tool")
+	}
+	seen := make(map[string]bool, len(allowedMCPTools))
+	allow := make([]string, 0, len(allowedMCPTools))
+	for i, raw := range allowedMCPTools {
+		srv, tl, ok := ctxbundle.ParseMCPTool(raw)
+		if !ok {
+			return "", fmt.Errorf("invalid hydrator MCP tool at index %d (want exact server/tool)", i)
+		}
+		rule := "mcp(" + srv + "/" + tl + ")"
+		if !seen[rule] {
+			seen[rule] = true
+			allow = append(allow, rule)
+		}
+	}
+	slices.Sort(allow)
+	b, _ := json.Marshal(inlineSettings{
+		ToolPermission: "request-review",
+		Permissions: inlinePermissions{
+			Allow: allow,
+			Deny: []string{
+				"write_file(*)",
+				"command(*)",
+				"read_file(*)",
+				"read_url(*)",
+				"execute_url(*)",
+				"download_url(*)",
+			},
 		},
 	})
 	return string(b), nil

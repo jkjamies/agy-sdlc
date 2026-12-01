@@ -890,20 +890,25 @@
 </div>
 <div class="field">
 <label for="agent-plan">Default plan model</label>
-<input id="agent-plan" name="plan" class="mono" value="{{.Agent.Plan}}" placeholder="{{if .Agent.Default}}{{.Agent.Default}}{{else}}{{.Agent.Builtin}}{{end}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="agent-plan-hint">
-<p class="hint" id="agent-plan-hint">For planning and triage; empty uses the repo's model or the default implementation model.</p>
+<input id="agent-plan" name="plan" class="mono" value="{{.Agent.Plan}}" placeholder="{{if .Agent.Default}}{{.Agent.Default}}{{else if .Agent.BuiltinPlan}}{{.Agent.BuiltinPlan}}{{else}}{{.Agent.Builtin}}{{end}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="agent-plan-hint">
+<p class="hint" id="agent-plan-hint">For planning and triage; empty uses the repo's model, the default, or the built-in <span class="mono">{{if .Agent.BuiltinPlan}}{{.Agent.BuiltinPlan}}{{else}}{{.Agent.Builtin}}{{end}}</span>.</p>
+</div>
+<div class="field">
+<label for="agent-hydrator">Default hydrator model</label>
+<input id="agent-hydrator" name="hydrator" class="mono" value="{{.Agent.Hydrator}}" placeholder="{{if .Agent.BuiltinHydrator}}{{.Agent.BuiltinHydrator}}{{else}}{{.Agent.Builtin}}{{end}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="agent-hydrator-hint">
+<p class="hint" id="agent-hydrator-hint">For context hydration; empty uses the built-in <span class="mono">{{if .Agent.BuiltinHydrator}}{{.Agent.BuiltinHydrator}}{{else}}{{.Agent.Builtin}}{{end}}</span>.</p>
 </div>
 <div class="field full">
 <label for="agent-rules">Rules, one a line, the first that fits winning</label>
-<textarea id="agent-rules" name="rules" rows="4" class="mono" placeholder="feature high = gemini-4-argon" aria-describedby="agent-rules-hint">{{.Agent.Rules}}</textarea>
-<p class="hint" id="agent-rules-hint">Each matches triage's kind, its risk, or both, and may name a repo, then <span class="mono">=</span> and the model: <span class="mono">docs = gemini-3.8-flash-low</span>, <span class="mono">high repo:agy-sdlc = gemini-4-argon</span>. Without triage, no rule fits.</p>
+<textarea id="agent-rules" name="rules" rows="4" class="mono" placeholder="feature high = gemini-4-hydrogen-high" aria-describedby="agent-rules-hint">{{.Agent.Rules}}</textarea>
+<p class="hint" id="agent-rules-hint">Each matches triage's kind, its risk, or both, and may name a repo, then <span class="mono">=</span> and the model: <span class="mono">docs = gemini-3.8-flash-low</span>, <span class="mono">high repo:agy-sdlc = gemini-4-hydrogen-high</span>. Without triage, no rule fits.</p>
 </div>
 <div class="formacts"><button class="primary">Save</button> <a href="/{{$.Key}}/setup/models">The models agy lists</a></div>
 </form>
 </section>
 
 <section class="panel wide" aria-label="Context hydrator">
-<div class="panel-head">{{icon "search"}}<h2>Context hydrator</h2></div>
+<div class="panel-head">{{icon "search"}}<h2>Context hydrator</h2>{{if .Hydrator.MCP.EnabledCount}}<span class="state ok">MCP: {{.Hydrator.MCP.EnabledCount}} {{if eq .Hydrator.MCP.EnabledCount 1}}tool{{else}}tools{{end}} enabled</span>{{end}}</div>
 <p class="muted">Automatically reads pre-pickup comments, linked issues, remote links, and bounded read-only attachments from each ticket's source (Jira or GitHub) once before planning, then reuses the cached bundle across replans, retries, worker runs, and PR fix rounds.</p>
 <form class="fields" method="post" action="/{{$.Key}}/setup/hydrator">
 <div class="field">
@@ -919,7 +924,7 @@
 <input id="hydrator-max-files" name="max_files" class="mono" value="{{.Hydrator.MaxFiles}}" placeholder="{{.Hydrator.DefaultFiles}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
 <p class="hint" id="hydrator-limits-hint">Leave empty for defaults (50 MiB/file, 200 MiB/ticket, 25 files).</p>
 </div>
-<div class="formacts"><button class="primary">Save</button></div>
+<div class="formacts"><button class="primary">Save</button> <a class="btn" href="/{{$.Key}}/setup/hydrator/mcp">Hydrator MCP settings{{if .Hydrator.MCP.EnabledCount}} <span class="state ok">{{.Hydrator.MCP.EnabledCount}} enabled</span>{{end}} →</a></div>
 </form>
 </section>
 
@@ -1078,6 +1083,96 @@
 {{range .Models}}<tr><td class="mono">{{short 100 .ID}}</td><td>{{short 100 .Label}}</td></tr>
 {{end}}</tbody></table></div>{{end}}
 </main>
+</body>
+</html>{{end}}
+
+{{define "hydrator-mcp"}}{{template "head" .}}
+<title>Hydrator MCP settings · agy-sdlc</title>
+</head>
+<body>
+{{template "sprite"}}
+<a class="skip" href="#content">Skip to hydrator MCP settings</a>
+<header class="bar"><div class="wrap">
+{{template "brand" .Key}}
+{{template "nav" (nav .Key "" true)}}
+{{template "theme"}}
+</div></header>
+<main id="content" class="wrap">
+<p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
+<h1>Hydrator MCP settings</h1>
+<p class="lede">Opt-in MCP context tools for resolving external ticket links during context hydration. Discovered from active standalone and enabled plugin MCP configs intersected with <span class="mono">~/.gemini/antigravity-cli/mcp/&lt;server&gt;/</span> and <span class="mono">~/.gemini/antigravity/mcp/&lt;server&gt;/</span> schemas. Servers start collapsed and every tool defaults to OFF; only exact enabled <span class="mono">server/tool</span> pairs are allowed in headless hydrator runs (never exposed to coding workers, no <span class="mono">*</span> wildcards, no raw URLs or tokens stored).</p>
+{{with .Said}}<p class="banner{{if $.Bad}} problem{{end}}">{{plain .}}</p>{{end}}
+{{with .S.Problem}}<p class="problem">{{plain .}}</p>{{end}}
+{{with .S.Hydrator.MCP}}{{if .Problem}}<p class="problem">{{plain .}}</p>{{end}}
+{{range .Warnings}}<p class="banner held">{{plain .}}</p>{{end}}
+<section class="panel" aria-label="MCP tool discovery and allowlist">
+<div class="mcp-toolbar">
+<div class="mcp-summary">
+<span class="state{{if .EnabledCount}} ok{{end}}">{{.EnabledCount}} of {{.TotalTools}} enabled</span>
+{{if .Synced}}<span class="muted num">{{.StandaloneCount}} standalone · {{.PluginCount}} plugin · {{.StaleCacheDirs}} stale cache dirs ignored</span>{{else}}<span class="muted">Not synced yet — click Sync MCP tools to discover local servers and schemas.</span>{{end}}
+</div>
+<form class="inline" method="post" action="/{{$.Key}}/setup/hydrator/mcp/sync"><button>{{icon "retry"}}Sync MCP tools</button></form>
+</div>
+<form class="mcp-form" method="post" action="/{{$.Key}}/setup/hydrator/mcp">
+{{if .Servers}}<div class="mcp-servers">
+{{range .Servers}}<details class="mcp-server">
+<summary class="mcp-server-head">
+<span class="mcp-server-title mono">{{plain .Name}}</span>
+<span class="tag">{{plain .Badge}}</span>
+{{if .NeedsAttention}}<span class="state warn">{{plain .AttentionLabel}}</span>{{end}}
+<span class="state{{if .EnabledCount}} ok{{end}} mcp-server-count">{{.EnabledCount}} of {{.TotalCount}} enabled</span>
+</summary>
+<div class="mcp-server-body">
+{{if .ReadTools}}<div class="mcp-tool-grid">
+{{range .ReadTools}}<div class="mcp-tool-card">
+<div class="mcp-tool-meta">
+<span class="mcp-tool-name mono">{{plain .Name}}</span>
+<p class="mcp-tool-desc" id="{{.ID}}-desc">{{if .Description}}{{plain .Description}}{{else}}No description cached.{{end}}</p>
+</div>
+<div class="mcp-tool-side">
+<span class="tag ok">read-only hint</span>
+<label for="{{.ID}}" class="switch-control"><input id="{{.ID}}" name="tool" type="checkbox" role="switch" value="{{.Spec}}"{{if .Enabled}} checked{{end}} aria-describedby="{{.ID}}-desc"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>{{if .Enabled}}On{{else}}Off{{end}}</span><span class="vh"> {{plain .Name}}</span></label>
+</div>
+</div>
+{{end}}</div>{{else if not .WriteTools}}<p class="muted">No cached tool schemas found for this server yet. Sign in or trigger the server in Antigravity, then run Sync MCP tools again.</p>{{end}}
+{{if .WriteTools}}<details class="mcp-write-group">
+<summary class="mcp-write-head"><span>{{len .WriteTools}} write / unverified {{if eq (len .WriteTools) 1}}tool{{else}}tools{{end}}</span><span class="state{{if .WriteEnabledCount}} warn{{end}}">{{.WriteEnabledCount}} of {{len .WriteTools}} enabled</span></summary>
+<div class="mcp-tool-grid">
+{{range .WriteTools}}<div class="mcp-tool-card">
+<div class="mcp-tool-meta">
+<span class="mcp-tool-name mono">{{plain .Name}}</span>
+<p class="mcp-tool-desc" id="{{.ID}}-desc">{{if .Description}}{{plain .Description}}{{else}}No description cached.{{end}}</p>
+</div>
+<div class="mcp-tool-side">
+<span class="tag warn">write / unverified</span>
+<label for="{{.ID}}" class="switch-control"><input id="{{.ID}}" name="tool" type="checkbox" role="switch" value="{{.Spec}}"{{if .Enabled}} checked{{end}} aria-describedby="{{.ID}}-desc"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>{{if .Enabled}}On{{else}}Off{{end}}</span><span class="vh"> {{plain .Name}}</span></label>
+</div>
+</div>
+{{end}}</div>
+</details>{{end}}
+</div>
+</details>
+{{end}}</div>{{else if .Synced}}<p class="empty">{{icon "search"}}<span>No active standalone or enabled plugin MCP servers found.</span></p>{{end}}
+{{if .UnlistedEnabled}}<details class="mcp-server">
+<summary class="mcp-server-head"><span class="mcp-server-title">Configured tools not in current catalog</span><span class="state warn">{{len .UnlistedEnabled}} enabled</span></summary>
+<div class="mcp-server-body"><div class="mcp-tool-grid">
+{{range .UnlistedEnabled}}<div class="mcp-tool-card">
+<div class="mcp-tool-meta">
+<span class="mcp-tool-name mono">{{plain .Spec}}</span>
+<p class="mcp-tool-desc" id="{{.ID}}-desc">Enabled in orchestrator.json outside the currently synced catalog.</p>
+</div>
+<div class="mcp-tool-side">
+<span class="tag warn">uncached</span>
+<label for="{{.ID}}" class="switch-control"><input id="{{.ID}}" name="tool" type="checkbox" role="switch" value="{{.Spec}}" checked aria-describedby="{{.ID}}-desc"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>On</span><span class="vh"> {{plain .Spec}}</span></label>
+</div>
+</div>
+{{end}}</div></div>
+</details>{{end}}
+<div class="formacts"><button class="primary">Save</button> <span class="hint">Matches <span class="mono">agy-orchestrator hydrator mcp set ...</span></span></div>
+</form>
+</section>{{end}}
+</main>
+{{template "foot"}}
 </body>
 </html>{{end}}
 

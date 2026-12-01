@@ -67,7 +67,22 @@ func everyPage(t *testing.T) map[string]string {
 			Repos: []RepoState{{Name: "kodalitywasm", CloneURL: "git@github.com:jkjamies/KodalityWasm.git", Base: "main",
 				Checks: []string{"test: npm test"}, Tickets: true, Sandboxed: true, Problem: "a <b>problem</b>"}},
 			Schedules: []ScheduleState{{ID: "kt-to-go", Repo: "kodalitywasm", Title: "Migrate next Kotlin package to Go", Prompt: "Port next", Cadence: "daily", At: "09:00", When: "daily at 09:00", PR: true}},
-			Notify:    true, Restart: true,
+			Hydrator: HydratorState{
+				DefaultFileMB: 50, DefaultTotalMB: 200, DefaultFiles: 25,
+				MCP: HydratorMCPState{
+					Synced: true, EnabledCount: 1, TotalTools: 2, StandaloneCount: 1, PluginCount: 1, StaleCacheDirs: 1,
+					Servers: []HydratorMCPServer{
+						{
+							Name: "google-developer-knowledge", Source: "standalone", Badge: "http · enabled", Cached: true, EnabledCount: 1, TotalCount: 2,
+							ReadTools:  []HydratorMCPTool{{ID: "mcp-tool-0-0", Spec: "google-developer-knowledge/search_documents", Name: "search_documents", Description: "Search docs", ReadOnlyHint: true, Enabled: true}},
+							WriteTools: []HydratorMCPTool{{ID: "mcp-tool-0-1", Spec: "google-developer-knowledge/create_doc", Name: "create_doc", Description: "Create doc"}},
+						},
+						{Name: "coderabbit_coderabbit", Source: "plugin", Plugin: "coderabbit", Badge: "plugin: coderabbit", NeedsAttention: true, AttentionLabel: "sign-in required / uncached"},
+					},
+					UnlistedEnabled: []HydratorMCPTool{{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Name: "custom/read_doc", Enabled: true}},
+				},
+			},
+			Notify: true, Restart: true,
 		},
 		file: FileView{Title: "The orchestrator config", Path: "/home/me/.agy-sdlc/orchestrator.json", Content: `{}`},
 		checks: []Check{{Status: "ok", Name: "git", Detail: "/usr/bin/git"}, {Status: "warn", Name: "login", Detail: "ends soon", Fix: "log in again"},
@@ -76,19 +91,20 @@ func everyPage(t *testing.T) map[string]string {
 	f.withSetup(s, true)
 	key := "/" + testKey + "/"
 	pages := map[string]string{
-		"status":    f.get(t, key).Body.String(),
-		"archive":   f.get(t, key+"archive").Body.String(),
-		"record":    f.get(t, key+"record/KW-1").Body.String(),
-		"runs":      f.get(t, key+"record/KW-2").Body.String(),
-		"left":      f.get(t, key+"record/KW-1/left").Body.String(),
-		"left live": f.get(t, key+"record/KW-5/left").Body.String(),
-		"left pr":   f.get(t, key+"record/KW-7/left").Body.String(),
-		"usage":     f.get(t, key+"usage").Body.String(),
-		"setup":     f.get(t, key+"setup").Body.String(),
-		"models":    f.get(t, key+"setup/models").Body.String(),
-		"doctor":    f.post(t, key+"setup/doctor", nil, nil).Body.String(),
-		"edit":      f.get(t, key+"setup/edit?kind=orchestrator").Body.String(),
-		"schedule":  f.get(t, key+"setup/schedule").Body.String(),
+		"status":       f.get(t, key).Body.String(),
+		"archive":      f.get(t, key+"archive").Body.String(),
+		"record":       f.get(t, key+"record/KW-1").Body.String(),
+		"runs":         f.get(t, key+"record/KW-2").Body.String(),
+		"left":         f.get(t, key+"record/KW-1/left").Body.String(),
+		"left live":    f.get(t, key+"record/KW-5/left").Body.String(),
+		"left pr":      f.get(t, key+"record/KW-7/left").Body.String(),
+		"usage":        f.get(t, key+"usage").Body.String(),
+		"setup":        f.get(t, key+"setup").Body.String(),
+		"hydrator-mcp": f.get(t, key+"setup/hydrator/mcp").Body.String(),
+		"models":       f.get(t, key+"setup/models").Body.String(),
+		"doctor":       f.post(t, key+"setup/doctor", nil, nil).Body.String(),
+		"edit":         f.get(t, key+"setup/edit?kind=orchestrator").Body.String(),
+		"schedule":     f.get(t, key+"setup/schedule").Body.String(),
 	}
 	s.state.GitHub.AuthMode = "token"
 	pages["setup token"] = f.get(t, key+"setup").Body.String()

@@ -493,7 +493,7 @@ verdict.
   review 40 minutes.
 - The model is the task's, which the orchestrator chooses as it queues the
   task ([orchestrate](/workflows/orchestrate.md)), else the repo config's,
-  else `gemini-4-argon-high`.
+  else `gemini-4-hydrogen-high`.
 
 ## On disk
 

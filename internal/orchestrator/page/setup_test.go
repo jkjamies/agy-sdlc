@@ -29,6 +29,8 @@ type setupFake struct {
 	repos        []RepoForm
 	agents       []AgentModelForm
 	hydrators    []HydratorForm
+	hydratorMCP  [][]string
+	hydratorSync int
 	listed       []AgyModel
 	notified     int
 	apps         []AppForm
@@ -106,6 +108,14 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 		Hydrator: func(f HydratorForm) (string, error) {
 			s.hydrators = append(s.hydrators, f)
 			return "Saved context hydrator settings.", s.err
+		},
+		HydratorMCP: func(tools []string) (string, error) {
+			s.hydratorMCP = append(s.hydratorMCP, tools)
+			return "Saved hydrator MCP tools.", s.err
+		},
+		HydratorMCPSync: func(context.Context) (string, error) {
+			s.hydratorSync++
+			return "Synced MCP tools.", s.err
 		},
 		AgyModels: func(context.Context) ([]AgyModel, error) { return s.listed, s.err },
 		App: func(_ context.Context, f AppForm) (string, error) {
@@ -560,20 +570,20 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 func TestSetupSetsHowModelsAreChosenAndListsAgys(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
-	s := &setupFake{state: SetupState{Agent: AgentModelState{Default: "gemini-3.8-flash-medium", Plan: "gemini-4-argon", Builtin: "gemini-3.8-flash-high",
+	s := &setupFake{state: SetupState{Agent: AgentModelState{Default: "gemini-3.8-flash-medium", Plan: "gemini-4-neon-high", Hydrator: "gemini-4-hydrogen-high", Builtin: "gemini-4-hydrogen-high", BuiltinPlan: "gemini-4-neon-high", BuiltinHydrator: "gemini-4-hydrogen-high",
 		Rules: "feature high = gemini-4-argon\ndocs = gemini-3.8-flash-low"}}}
 	f.withSetup(s, false)
 	key := "/" + testKey + "/"
 	body := f.get(t, key+"setup").Body.String()
-	for _, want := range []string{`action="/` + testKey + `/setup/agent-model"`, `value="gemini-3.8-flash-medium"`, `value="gemini-4-argon"`, `placeholder="gemini-3.8-flash-high"`,
+	for _, want := range []string{`action="/` + testKey + `/setup/agent-model"`, `value="gemini-3.8-flash-medium"`, `value="gemini-4-neon-high"`, `name="hydrator"`, `placeholder="gemini-4-hydrogen-high"`,
 		"feature high = gemini-4-argon\ndocs = gemini-3.8-flash-low</textarea>", `href="/` + testKey + `/setup/models"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup lacks %q", want)
 		}
 	}
 	// The form's rules come as typed, with a browser's CRLF made LF.
-	w := f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "plan": {"gemini-4-argon-high"}, "rules": {"docs = flash\r\nhigh = argon"}}, nil)
-	if w.Code != http.StatusSeeOther || len(s.agents) != 1 || s.agents[0] != (AgentModelForm{Default: "gemini-4-argon", Plan: "gemini-4-argon-high", Rules: "docs = flash\nhigh = argon"}) {
+	w := f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "plan": {"gemini-4-neon-high"}, "hydrator": {"gemini-4-hydrogen-high"}, "rules": {"docs = flash\r\nhigh = argon"}}, nil)
+	if w.Code != http.StatusSeeOther || len(s.agents) != 1 || s.agents[0] != (AgentModelForm{Default: "gemini-4-argon", Plan: "gemini-4-neon-high", Hydrator: "gemini-4-hydrogen-high", Rules: "docs = flash\nhigh = argon"}) {
 		t.Fatalf("POST agent-model = %d, %+v", w.Code, s.agents)
 	}
 	// The models agy lists, as text, and why there are none when it can't.
@@ -586,8 +596,8 @@ func TestSetupSetsHowModelsAreChosenAndListsAgys(t *testing.T) {
 		t.Errorf("the models page, with agy failing:\n%s", body)
 	}
 	// A refusal keeps what was typed, to fix.
-	w = f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "plan": {"gemini-4-argon-high"}, "rules": {"docs = flash\r\nurgent = x"}}, nil)
-	if body := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(body, `value="gemini-4-argon"`) || !strings.Contains(body, `value="gemini-4-argon-high"`) || !strings.Contains(body, "docs = flash\nurgent = x</textarea>") {
+	w = f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "plan": {"gemini-4-neon-high"}, "hydrator": {"gemini-4-hydrogen-high"}, "rules": {"docs = flash\r\nurgent = x"}}, nil)
+	if body := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(body, `value="gemini-4-argon"`) || !strings.Contains(body, `value="gemini-4-neon-high"`) || !strings.Contains(body, `value="gemini-4-hydrogen-high"`) || !strings.Contains(body, "docs = flash\nurgent = x</textarea>") {
 		t.Errorf("a refused save = %d:\n%s", w.Code, body)
 	}
 }
@@ -1014,5 +1024,154 @@ func TestSetupPageRendersAndSavesHydratorSettings(t *testing.T) {
 	f.page.Setup.Hydrator = nil
 	if wMissing := f.post(t, key+"setup/hydrator", url.Values{"max_file_mb": {"25"}}, nil); wMissing.Code != http.StatusNotFound {
 		t.Fatalf("POST setup/hydrator without handler = %d; want 404", wMissing.Code)
+	}
+}
+
+func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	s := &setupFake{state: SetupState{
+		Hydrator: HydratorState{
+			DefaultFileMB:  50,
+			DefaultTotalMB: 200,
+			DefaultFiles:   25,
+			MCP: HydratorMCPState{
+				Synced:          true,
+				EnabledCount:    2,
+				TotalTools:      3,
+				StandaloneCount: 1,
+				PluginCount:     1,
+				StaleCacheDirs:  2,
+				Servers: []HydratorMCPServer{
+					{
+						Name:         "knowledge-catalog",
+						Source:       "standalone",
+						Transport:    "http",
+						Status:       "enabled",
+						Badge:        "http · enabled",
+						Cached:       true,
+						EnabledCount: 1,
+						TotalCount:   2,
+						ReadTools: []HydratorMCPTool{
+							{ID: "mcp-tool-0-0", Spec: "knowledge-catalog/search_entries", Name: "search_entries", Description: "Search catalog", ReadOnlyHint: true, Enabled: true},
+						},
+						WriteTools: []HydratorMCPTool{
+							{ID: "mcp-tool-0-1", Spec: "knowledge-catalog/create_entry_group", Name: "create_entry_group", Description: "Create entry group"},
+						},
+					},
+					{
+						Name:           "coderabbit_coderabbit",
+						Source:         "plugin",
+						Plugin:         "coderabbit",
+						Badge:          "plugin: coderabbit",
+						NeedsAttention: true,
+						AttentionLabel: "sign-in required / uncached",
+					},
+				},
+				UnlistedEnabled: []HydratorMCPTool{
+					{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Name: "custom/read_doc", Enabled: true},
+				},
+			},
+		},
+	}}
+	f.withSetup(s, false)
+	key := "/" + testKey + "/"
+
+	setupBody := f.get(t, key+"setup").Body.String()
+	for _, want := range []string{
+		"MCP: 2 tools enabled",
+		`href="/` + testKey + `/setup/hydrator/mcp"`,
+		"Hydrator MCP settings",
+	} {
+		if !strings.Contains(setupBody, want) {
+			t.Errorf("GET setup missing %q", want)
+		}
+	}
+	for _, unwant := range []string{"Layer 1", "Layer 2", "url_hosts"} {
+		if strings.Contains(setupBody, unwant) {
+			t.Errorf("GET setup unexpectedly rendered %q", unwant)
+		}
+	}
+
+	mcpBody := f.get(t, key+"setup/hydrator/mcp").Body.String()
+	for _, want := range []string{
+		"Hydrator MCP settings",
+		`href="/` + testKey + `/setup"`,
+		`action="/` + testKey + `/setup/hydrator/mcp/sync"`,
+		`action="/` + testKey + `/setup/hydrator/mcp"`,
+		"2 of 3 enabled",
+		"1 standalone · 1 plugin · 2 stale cache dirs ignored",
+		`<details class="mcp-server">`,
+		`<details class="mcp-write-group">`,
+		"1 write / unverified tool",
+		"sign-in required / uncached",
+		"knowledge-catalog/search_entries",
+		"custom/read_doc",
+	} {
+		if !strings.Contains(mcpBody, want) {
+			t.Errorf("GET setup/hydrator/mcp missing %q:\n%s", want, mcpBody)
+		}
+	}
+	for _, unwant := range []string{"<details class=\"mcp-server\" open", "<details class=\"mcp-write-group\" open", "Layer 1", "Layer 2", "url_hosts"} {
+		if strings.Contains(mcpBody, unwant) {
+			t.Errorf("GET setup/hydrator/mcp unexpectedly rendered %q", unwant)
+		}
+	}
+
+	wSync := f.post(t, key+"setup/hydrator/mcp/sync", nil, nil)
+	if wSync.Code != http.StatusSeeOther || s.hydratorSync != 1 {
+		t.Fatalf("POST setup/hydrator/mcp/sync = %d, count=%d", wSync.Code, s.hydratorSync)
+	}
+	if wGetSync := f.get(t, key+"setup/hydrator/mcp/sync"); wGetSync.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET setup/hydrator/mcp/sync = %d, want 405", wGetSync.Code)
+	}
+
+	wSave := f.post(t, key+"setup/hydrator/mcp", url.Values{
+		"tool": {"knowledge-catalog/search_entries", "custom/read_doc"},
+	}, nil)
+	if wSave.Code != http.StatusSeeOther || len(s.hydratorMCP) != 1 || !slices.Equal(s.hydratorMCP[0], []string{"knowledge-catalog/search_entries", "custom/read_doc"}) {
+		t.Fatalf("POST setup/hydrator/mcp = %d, saved=%+v", wSave.Code, s.hydratorMCP)
+	}
+
+	s.err = errors.New("invalid mcp tool")
+	synToolCred := "ghp_" + strings.Repeat("Q7", 18)
+	wBadSave := f.post(t, key+"setup/hydrator/mcp", url.Values{"tool": {"", synToolCred, "knowledge-catalog/create_entry_group", "custom/read_doc"}}, nil)
+	if wBadSave.Code != http.StatusConflict || !strings.Contains(wBadSave.Body.String(), "invalid mcp tool") {
+		t.Fatalf("invalid POST setup/hydrator/mcp = %d", wBadSave.Code)
+	}
+	// Error render preserves submitted selection (create_entry_group and unlisted custom/read_doc checked, search_entries unchecked).
+	if !strings.Contains(wBadSave.Body.String(), `value="knowledge-catalog/create_entry_group" checked`) {
+		t.Errorf("failed save lost submitted MCP selection:\n%s", wBadSave.Body.String())
+	}
+	if !strings.Contains(wBadSave.Body.String(), `value="custom/read_doc" checked`) {
+		t.Errorf("failed save lost unlisted MCP selection:\n%s", wBadSave.Body.String())
+	}
+	if strings.Contains(wBadSave.Body.String(), `value="knowledge-catalog/search_entries" checked`) {
+		t.Errorf("failed save kept old MCP selection instead of submitted set")
+	}
+
+	// Rejected agent-model submission with a credential does not echo the credential back into HTML.
+	s.state.Agent.Hydrator = "gemini-4-hydrogen-high"
+	synCred := "ghp_" + strings.Repeat("Z9", 18)
+	s.err = errors.New("invalid hydrator model")
+	wCredSave := f.post(t, key+"setup/agent-model", url.Values{"hydrator": {synCred}}, nil)
+	if wCredSave.Code != http.StatusConflict || strings.Contains(wCredSave.Body.String(), synCred) {
+		t.Fatalf("rejected agent-model leaked credential into HTML response (status=%d)", wCredSave.Code)
+	}
+	if !strings.Contains(wCredSave.Body.String(), `value="gemini-4-hydrogen-high"`) {
+		t.Errorf("rejected agent-model did not retain saved hydrator model value")
+	}
+	s.err = errors.New("invalid mcp tool")
+	if wBadSync := f.post(t, key+"setup/hydrator/mcp/sync", nil, nil); wBadSync.Code != http.StatusConflict || !strings.Contains(wBadSync.Body.String(), "invalid mcp tool") {
+		t.Fatalf("invalid POST setup/hydrator/mcp/sync = %d", wBadSync.Code)
+	}
+
+	f.page.Setup.HydratorMCP = nil
+	if wNoSave := f.post(t, key+"setup/hydrator/mcp", nil, nil); wNoSave.Code != http.StatusNotFound {
+		t.Fatalf("POST setup/hydrator/mcp without handler = %d, want 404", wNoSave.Code)
+	}
+	f.page.Setup.HydratorMCPSync = nil
+	if wNoSync := f.post(t, key+"setup/hydrator/mcp/sync", nil, nil); wNoSync.Code != http.StatusNotFound {
+		t.Fatalf("POST setup/hydrator/mcp/sync without handler = %d, want 404", wNoSync.Code)
 	}
 }

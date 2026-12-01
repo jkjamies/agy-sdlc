@@ -492,6 +492,17 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   attachment's SHA-256 digest (failing closed on mismatch) before writing to an
   isolated `/tmp/agy-ctx-*` (`0700`) directory with file mode `0400`, granted
   read-only via session-scoped `--settings`.
+- **Opt-in MCP discovery and strict `--settings` scoping:** standalone and
+  enabled plugin-bundled MCP discovery (`agy mcp list`, `agy plugin list`, and
+  `mcp_config.json`) discards all `command`, `url`, `headers`, and `env` values,
+  intersects active servers with cached tool schemas, scrubs descriptions via
+  [secretscan](/modules/secretscan.md), and keeps every tool OFF by default in
+  `orchestrator.json` and `0600` `hydrator-mcp.json`. `agy.HydratorSettings`
+  grants only exact `mcp(<server>/<tool>)` allows while denying `write_file(*)`,
+  `command(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`, and
+  `download_url(*)` (omitting `mcp(*)` from `deny` only in `HydratorSettings`
+  while keeping `mcp(*)` denied in `settings.json`, `ReadOnlySettings*`, and
+  `SlotSettings*`).
 
 ## What remains
 

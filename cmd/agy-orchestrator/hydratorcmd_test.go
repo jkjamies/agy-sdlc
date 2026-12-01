@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +17,78 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 )
+
+type fakeAgyCLI struct {
+	MCPOut     string `json:"mcp_out"`
+	MCPCode    int    `json:"mcp_code"`
+	PluginOut  string `json:"plugin_out"`
+	PluginCode int    `json:"plugin_code"`
+}
+
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "agy" {
+		os.Exit(runFakeAgyCLI(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func runFakeAgyCLI(args []string) int {
+	var fixturePath string
+	if filepath.IsAbs(os.Args[0]) {
+		p := filepath.Join(filepath.Dir(os.Args[0]), "agy.fixture.json")
+		if _, err := os.Stat(p); err == nil {
+			fixturePath = p
+		}
+	}
+	if fixturePath == "" {
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			p := filepath.Join(dir, "agy.fixture.json")
+			if _, err := os.Stat(p); err == nil {
+				fixturePath = p
+				break
+			}
+		}
+	}
+	if fixturePath == "" {
+		return 1
+	}
+	b, err := os.ReadFile(fixturePath)
+	if err != nil {
+		return 1
+	}
+	var fix fakeAgyCLI
+	if err := json.Unmarshal(b, &fix); err != nil {
+		return 1
+	}
+	if len(args) >= 2 && args[0] == "mcp" && args[1] == "list" {
+		fmt.Print(fix.MCPOut)
+		return fix.MCPCode
+	}
+	if len(args) >= 2 && args[0] == "plugin" && args[1] == "list" {
+		fmt.Print(fix.PluginOut)
+		return fix.PluginCode
+	}
+	return 1
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = orig }()
+	fn()
+	_ = w.Close()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	return string(b)
+}
 
 func TestHydratorCommandStatusSetAndReset(t *testing.T) {
 	home := t.TempDir()
@@ -91,6 +165,150 @@ func TestHydratorCommandStatusSetAndReset(t *testing.T) {
 	}
 	if strings.Contains(string(raw), `"hydrator"`) {
 		t.Fatalf("orchestrator.json still contains hydrator after reset:\n%s", raw)
+	}
+}
+
+func TestHydratorMCPCommandsAndPreservation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
+		t.Fatalf("init = %d, %v", code, err)
+	}
+	orchPath := filepath.Join(home, ".agy-sdlc", "orchestrator.json")
+	ownDir := filepath.Join(home, ".agy-sdlc", "orchestrator")
+
+	// Before sync, mcp status succeeds without launching agy.
+	t.Setenv("PATH", t.TempDir())
+	if code, err := hydratorCmd([]string{"mcp", "status"}); code != 0 || err != nil {
+		t.Fatalf("hydrator mcp status (before sync) = %d, %v", code, err)
+	}
+
+	// Set up fake agy binary (no shell wrapper) + standalone/plugin configs + cached schemas + stale dir.
+	binDir := t.TempDir()
+	fakeToken := "ghp_" + strings.Repeat("b2C3", 9)
+	fixRaw, err := json.Marshal(fakeAgyCLI{
+		MCPOut:    "NAME\tTYPE\tSTATUS\tCOMMAND\ngoogle-developer-knowledge\thttp\tenabled\thttps://u:" + fakeToken + "@example.com/mcp\n",
+		PluginOut: "NAME\tSTATUS\ncoderabbit\tenabled\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agy.fixture.json"), fixRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, filepath.Join(binDir, "agy")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	writeTestFile := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestFile(".gemini/config/plugins/coderabbit/mcp_config.json", `{"mcpServers":{"coderabbit":{"url":"https://example.com"}}}`)
+	writeTestFile(".gemini/antigravity/mcp/google-developer-knowledge/search_documents.json", `{"name":"search_documents","description":"Search developer docs"}`)
+	writeTestFile(".gemini/antigravity/mcp/google-developer-knowledge/create_note.json", `{"name":"create_note","description":"Create a note"}`)
+	writeTestFile(".gemini/antigravity/mcp/StitchMCP/old.json", `{"name":"old"}`)
+
+	if code, err := hydratorCmd([]string{"mcp", "sync"}); code != 0 || err != nil {
+		t.Fatalf("hydrator mcp sync = %d, %v", code, err)
+	}
+	catPath := hydrator.MCPCatalogPath(ownDir)
+	if info, err := os.Stat(catPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("catalog stat = %v, %v; want mode 0600", info, err)
+	}
+	catRaw, err := os.ReadFile(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(catRaw), fakeToken) {
+		t.Fatalf("catalog leaked token: %s", catRaw)
+	}
+
+	// Setup.State reads only from the cached catalog without calling agy.
+	t.Setenv("PATH", t.TempDir())
+	statusOut := captureStdout(t, func() {
+		if code, err := hydratorCmd([]string{"mcp", "status"}); code != 0 || err != nil {
+			t.Fatalf("hydrator mcp status (after sync) = %d, %v", code, err)
+		}
+	})
+	if !strings.Contains(statusOut, "google-developer-knowledge") || !strings.Contains(statusOut, "catalog: 2 tools") {
+		t.Fatalf("hydrator mcp status output = %q, want synced catalog summary", statusOut)
+	}
+	if code, err := hydratorCmd([]string{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--tool", "coderabbit_coderabbit/get_architecture_capabilities"}); code != 0 || err != nil {
+		t.Fatalf("hydrator mcp set = %d, %v", code, err)
+	}
+	if code, err := hydratorCmd([]string{"set", "--max-file-mb", "25"}); code != 0 || err != nil {
+		t.Fatalf("hydrator set (preserving mcp) = %d, %v", code, err)
+	}
+	cfg, err := loadConfig(orchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := cfg.hydratorConfig()
+	if hc.Limits.MaxFileMB != 25 || hc.MCP.Count() != 2 {
+		t.Fatalf("after limits save: Limits=%+v MCP=%+v", hc.Limits, hc.MCP)
+	}
+
+	// Setup helper State() & Hydrator() preserve MCP and load cached catalog cleanly.
+	_, e := newFlags("serve")
+	s := &setup{e: e}
+	st := s.State()
+	if !st.Hydrator.MCP.Synced || st.Hydrator.MCP.EnabledCount != 2 || st.Hydrator.MCP.StaleCacheDirs != 1 || len(st.Hydrator.MCP.Servers) != 2 || len(st.Hydrator.MCP.UnlistedEnabled) != 1 {
+		t.Fatalf("setup State().Hydrator.MCP = %+v", st.Hydrator.MCP)
+	}
+
+	// Replacing MCP tools preserves Limits.
+	if code, err := hydratorCmd([]string{"mcp", "set", "--tool", "google-developer-knowledge/search_documents"}); code != 0 || err != nil {
+		t.Fatalf("hydrator mcp set replace = %d, %v", code, err)
+	}
+	cfg, _ = loadConfig(orchPath)
+	if cfg.hydratorConfig().Limits.MaxFileMB != 25 || cfg.hydratorConfig().MCP.Count() != 1 {
+		t.Fatalf("after mcp replace: %+v", cfg.hydratorConfig())
+	}
+
+	// Clearing MCP tools + resetting limits removes hydrator block entirely.
+	if code, err := hydratorCmd([]string{"mcp", "set", "--no-tools"}); code != 0 || err != nil {
+		t.Fatalf("hydrator mcp set --no-tools = %d, %v", code, err)
+	}
+	cfg, _ = loadConfig(orchPath)
+	if cfg.hydratorConfig().Limits.MaxFileMB != 25 || !cfg.hydratorConfig().MCP.IsEmpty() {
+		t.Fatalf("after --no-tools: %+v", cfg.hydratorConfig())
+	}
+	if code, err := hydratorCmd([]string{"set", "--max-file-mb", "0"}); code != 0 || err != nil {
+		t.Fatalf("hydrator reset = %d, %v", code, err)
+	}
+	raw, err := os.ReadFile(orchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"hydrator"`) {
+		t.Fatalf("orchestrator.json still has hydrator after clearing both:\n%s", raw)
+	}
+
+	for _, bad := range [][]string{
+		{"mcp"},
+		{"mcp", "bogus"},
+		{"mcp", "sync", "extra"},
+		{"mcp", "status", "extra"},
+		{"mcp", "set"},
+		{"mcp", "set", "extra"},
+		{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--no-tools"},
+		{"mcp", "set", "--tool", "google-developer-knowledge/*"},
+	} {
+		if code, err := hydratorCmd(bad); code == 0 || err == nil {
+			t.Errorf("hydratorCmd(%q) = %d, %v; want error", bad, code, err)
+		}
 	}
 }
 

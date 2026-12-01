@@ -70,7 +70,8 @@ and runs a fresh headless `agy` session
 (`conversationID = ""`, `Settings: agy.ReadOnlySettings()` denying
 `write_file(*)`, `command(*)` and `mcp(*)`, 10-minute sliding inactivity
 `Timeout` bounded by `MaxDuration = 3 * Timeout`) on the model
-`AgentModel.ChoosePlan` picks ([orchestrate](/workflows/orchestrate.md)),
+`AgentModel.ChoosePlan` picks (falling back to `task.DefaultPlanModel`,
+`gemini-4-neon-high` in `chooseModel`, [orchestrate](/workflows/orchestrate.md)),
 streaming live scrubbed step breadcrumbs to
 `<state>/plans/<record-id>-<stage>.steps.log` (`0600`, overwritten per pass,
 forwarding `Agy.Sleep` to `agy.Runner.Sleep` for pre-turn startup retries and

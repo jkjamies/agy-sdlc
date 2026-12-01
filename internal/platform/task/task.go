@@ -182,6 +182,14 @@ type Ticket struct {
 // one.
 const DefaultModel = repoconfig.DefaultModel
 
+// DefaultPlanModel is the model agy runs planning and triage on when nothing
+// else names one.
+const DefaultPlanModel = repoconfig.DefaultPlanModel
+
+// DefaultHydratorModel is the model agy runs context hydration on when nothing
+// else names one.
+const DefaultHydratorModel = repoconfig.DefaultHydratorModel
+
 // ValidID reports whether id can name a task.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
 
