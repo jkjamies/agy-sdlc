@@ -70,18 +70,18 @@ debate, and which an agent writes to as readily as a person.
 ## The gate
 
 ```sh
-make ci                                 # runs the full read-only gate below:
+make ci                                 # runs static/build/OKF checks in parallel, then cover and race:
 gofmt -s -l .                           # prints nothing
 go vet ./... && GOOS=linux go vet ./...  # each system's files; GOOS=darwin on Linux
 go mod tidy -diff && go mod verify
-go test -coverprofile=cover.out ./...
-go run ./tools/covercheck cover.out     # no package's coverage under its floor
-AGY_BROWSER_TESTS=0 go test -race ./...
+go test -coverprofile=/tmp/agy-cover.out ./... # Makefile cover uses mktemp; mktemp keeps parallel runs isolated
+go run ./tools/covercheck /tmp/agy-cover.out coverage.json && rm -f /tmp/agy-cover.out # no package's coverage under its floor
+AGY_BROWSER_TESTS=0 go test -race $(go list ./... | grep -v '/internal/check/')
 go -C scripts/okf test ./...
 go -C scripts/okf run .                 # --diff-base HEAD^1 in PR CI
 ```
 
-CI runs `make ci` and the OKF check on every pull request and push to `main`,
+CI fans out Go checks across `go / static`, `go / cover`, and `go / race` (feeding `go (make ci)`) alongside `okf (validate bundle)` on every pull request and push to `main`,
 diff-aware on pull requests ([CI](/tooling/ci-gates.md)), with
 `AGY_BROWSER_TESTS=1`, under
 which a missing Chrome fails the page's browser test rather than skipping it;

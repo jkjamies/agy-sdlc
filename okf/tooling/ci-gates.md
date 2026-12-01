@@ -19,25 +19,29 @@ One read-only command at the repository root runs the full local gate:
 
 | Target | What it runs |
 |---|---|
-| `make ci` | `fmt-check` → `tidy-check` → `vet` → `cover` → `race` → `build` → `docs-check` |
+| `make ci` | Runs fast static, cross-build, and OKF checks (`fmt-check`, `tidy-check`, `vet-darwin`, `vet-linux`, `build-darwin-arm64`, `build-darwin-amd64`, `build-linux-amd64`, `docs-check`) in parallel via `-j$(CI_JOBS)` (default `4`), followed by `cover` and `race` sequentially so each `go test` suite runs uncontended across local cores without starving headless Chrome |
 | `make fmt-check` | `gofmt -s -l .` (must print nothing; `make fmt` rewrites by hand) |
 | `make tidy-check` | `go mod tidy -diff` and `go mod verify` without modifying `go.mod`/`go.sum` |
-| `make vet` | `GOOS=darwin go vet ./...` and `GOOS=linux go vet ./...` |
-| `make cover` | `go test -coverprofile=cover.out ./...` (including the [architecture](/tooling/architecture-tests.md) and [lint](/tooling/lint-rules.md) tests and the page in Chrome) and `go run ./tools/covercheck cover.out coverage.json` |
-| `make race` | `AGY_BROWSER_TESTS=0 go test -race ./...` |
-| `make build` | `go build ./...` for `darwin/arm64`, `darwin/amd64` and `linux/amd64` |
+| `make vet` | `GOOS=darwin go vet ./...` (`vet-darwin`) and `GOOS=linux go vet ./...` (`vet-linux`) in parallel |
+| `make cover` | `go test` with a unique `mktemp` `-coverprofile` (including the [architecture](/tooling/architecture-tests.md) and [lint](/tooling/lint-rules.md) tests and the page in Chrome) and `go run ./tools/covercheck <profile> coverage.json` |
+| `make race` | `AGY_BROWSER_TESTS=0 go test -race` across all module packages excluding `./internal/check/...` (pure static AST/import checks already run in `make cover` and `make arch`) |
+| `make build` | `go build ./...` in parallel for `darwin/arm64` (`build-darwin-arm64`), `darwin/amd64` (`build-darwin-amd64`), and `linux/amd64` (`build-linux-amd64`) |
 | `make docs-check` | `go -C scripts/okf test ./...` and `go -C scripts/okf run .` ([OKF conformance](/tooling/okf-conformance.md)) |
 | `make docs-check-diff` | `go -C scripts/okf test ./...` and `go -C scripts/okf run . --diff-base main` |
 
 ## Hosted CI (`.github/workflows/pr.yml` and `.github/workflows/main.yml`)
 
 `.github/workflows/pr.yml` runs on pull requests targeting `main`;
-`.github/workflows/main.yml` runs on pushes to `main`. Both run two jobs side
-by side (`go (make ci)` and `okf (validate bundle)`):
+`.github/workflows/main.yml` runs on pushes to `main`. Both fan out Go checks
+into three parallel jobs (`go / static`, `go / cover`, and `go / race`) feeding a
+thin `go (make ci)` aggregator job, side by side with `okf (validate bundle)`:
 
 | Job | What it runs |
 |---|---|
-| `go` (`go (make ci)`) | `AGY_BROWSER_TESTS=1 make ci`, followed by `git diff --exit-code` as a read-only backstop |
+| `static` (`go / static`) | `make fmt-check tidy-check`, parallel `vet-darwin`, `vet-linux`, `arch`, and cross-OS `build-*` targets, followed by `git diff --exit-code` |
+| `cover` (`go / cover`) | `AGY_BROWSER_TESTS=1 make cover`, followed by `git diff --exit-code` |
+| `race` (`go / race`) | `make race`, followed by `git diff --exit-code` |
+| `go` (`go (make ci)`) | `needs: [static, cover, race]` (`if: always()`), verifies all three Go jobs succeeded and preserves the required `go (make ci)` check name |
 | `okf` (`okf (validate bundle)`) | `go -C scripts/okf test ./...` and `go -C scripts/okf run .` (with `--diff-base HEAD^1` and `fetch-depth: 0` in `pr.yml` so modified `stable` concepts must update `verified.at` and newly added concepts must carry a current `generated.at`) |
 
 CI sets `AGY_BROWSER_TESTS=1`, so a missing Chrome fails the page's browser
@@ -92,7 +96,7 @@ then in CI, measure the same.
 - **Go comes from `go.mod` and `scripts/okf/go.mod`,** both specifying `go 1.27.4`:
   CI installs that version through `go-version-file`, and local builds require at
   least `1.27.4` (using a newer installed Go release when present).
-- **The jobs time out** after 15 minutes (`go`) and 5 minutes (`okf`).
+- **The jobs time out** after 10 minutes (`static`), 15 minutes (`cover`, `race`), and 5 minutes (`go`, `okf`).
 
 Changing a pin means changing the SHA and its comment together, to a release
 of the action that has been out for some time. `.github/dependabot.yml` checks
