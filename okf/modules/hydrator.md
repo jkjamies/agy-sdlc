@@ -73,10 +73,15 @@ credentials:
   failing closed before replacing any cached catalog when live discovery fails.
 - **Plugin-bundled servers:** runs `agy plugin list` in the isolated temporary
   working directory (`- <plugin> (<state>, ...)`, table, or JSON output) to
-  identify enabled vs disabled plugins, reads each enabled plugin's
-  `~/.gemini/config/plugins/<plugin>/mcp_config.json`, namespaces servers as
-  `<plugin>_<server>`, and omits colliding standalone/plugin entries with a
-  warning.
+  identify enabled vs disabled plugins (skipping disabled plugins), reads each
+  enabled plugin's `~/.gemini/config/plugins/<plugin>/mcp_config.json`,
+  namespaces servers as `<plugin>_<server>`, initializes non-disabled entries
+  to `"enabled"` (keeping standalone entries `"unknown"` until confirmed by
+  `agy mcp list` and locally disabled `disabled: true` / `enabled: false`
+  entries `"disabled"` and omitted) so cached schemas still load when
+  `agy mcp list` omits plugin servers while allowing explicit `agy mcp list`
+  rows (such as `"disabled"` or `"disconnected"`) to override non-disabled
+  plugin entries, and omits colliding standalone/plugin entries with a warning.
 - **Bounded schema intersection & cache:** intersects active servers whose
   status is confirmed (`enabled` or `connected`) with cached schemas under
   `~/.gemini/antigravity-cli/mcp/` (preferred) and `~/.gemini/antigravity/mcp/`

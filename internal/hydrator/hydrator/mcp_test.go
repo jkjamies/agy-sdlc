@@ -564,3 +564,84 @@ func TestClassifyReadOnlyHintAndCatalogHelpers(t *testing.T) {
 		t.Error("parsePluginListJSON([]) = false, want true")
 	}
 }
+
+func TestDiscoverEnabledPluginServersOmittedFromMCPListAndOverrides(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+
+	writeMCPTestFile(t, home, ".gemini/config/plugins/coderabbit/mcp_config.json", `{
+  "mcpServers": {
+    "coderabbit": {"serverUrl":"https://cr.example.com/mcp","disabledTools":["create_ticket"]},
+    "local-disabled": {"command":"npx","disabled":true},
+    "cli-disabled": {"command":"npx"}
+  }
+}`)
+	writeMCPTestFile(t, home, ".gemini/config/plugins/offplugin/mcp_config.json", `{
+  "mcpServers": {
+    "hidden": {"command":"npx"}
+  }
+}`)
+
+	// Cached tool schemas under CLI and IDE roots for omitted enabled, locally disabled, CLI-disabled, and disabled plugin servers.
+	writeMCPTestFile(t, home, ".gemini/antigravity-cli/mcp/coderabbit_coderabbit/get_pull_request_review.json", `{"name":"get_pull_request_review","description":"Get pull request review details"}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity-cli/mcp/coderabbit_coderabbit/create_ticket.json", `{"name":"create_ticket","description":"Create a ticket"}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/coderabbit_coderabbit/list_repositories.json", `{"name":"list_repositories","description":"List repositories"}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity-cli/mcp/coderabbit_local-disabled/get_x.json", `{"name":"get_x","description":"Should stay disabled"}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity-cli/mcp/coderabbit_cli-disabled/get_y.json", `{"name":"get_y","description":"Should be blocked by CLI disabled override"}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity-cli/mcp/offplugin_hidden/get_z.json", `{"name":"get_z","description":"Should stay skipped"}`)
+
+	agyBin := writeFakeAgy(t, fakeAgyFixture{
+		MCPOut: strings.Join([]string{
+			"NAME\tTYPE\tSTATUS\tCOMMAND",
+			"coderabbit_cli-disabled\tstdio\tdisabled\tnpx cli-disabled",
+			"offplugin_hidden\tstdio\tenabled\tnpx offplugin",
+			"",
+		}, "\n"),
+		PluginOut: strings.Join([]string{
+			"Installed plugins:",
+			"- coderabbit (enabled, 1.3.4)",
+			"- offplugin (disabled, 1.0.0)",
+			"",
+		}, "\n"),
+	})
+
+	cat, err := (MCPDiscoverer{Bin: agyBin, HomeDir: home}).Discover(context.Background())
+	if err != nil {
+		t.Fatalf("Discover = %v", err)
+	}
+	if cat.StaleCacheDirs != 1 {
+		t.Fatalf("StaleCacheDirs = %d, want 1 (offplugin_hidden)", cat.StaleCacheDirs)
+	}
+
+	byName := map[string]ctxbundle.MCPServer{}
+	for _, s := range cat.Servers {
+		byName[s.Name] = s
+	}
+
+	cr, ok := byName["coderabbit_coderabbit"]
+	if !ok {
+		t.Fatalf("coderabbit_coderabbit missing from discovered servers: %+v", cat.Servers)
+	}
+	if cr.Source != "plugin" || cr.Plugin != "coderabbit" || cr.Transport != "http" || cr.Status != "enabled" || !cr.Cached {
+		t.Fatalf("coderabbit_coderabbit = %+v, want plugin enabled with Cached=true", cr)
+	}
+	if len(cr.Tools) != 2 || cr.Tools[0].Name != "get_pull_request_review" || !cr.Tools[0].ReadOnlyHint || cr.Tools[1].Name != "list_repositories" || !cr.Tools[1].ReadOnlyHint {
+		t.Fatalf("coderabbit_coderabbit.Tools = %+v, want [get_pull_request_review, list_repositories]", cr.Tools)
+	}
+
+	if _, exists := byName["coderabbit_local-disabled"]; exists {
+		t.Fatalf("coderabbit_local-disabled should be omitted: %+v", byName["coderabbit_local-disabled"])
+	}
+
+	cliDis, ok := byName["coderabbit_cli-disabled"]
+	if !ok {
+		t.Fatalf("coderabbit_cli-disabled missing from discovered servers: %+v", cat.Servers)
+	}
+	if cliDis.Status != "disabled" || cliDis.Cached || len(cliDis.Tools) != 0 {
+		t.Fatalf("coderabbit_cli-disabled = %+v, want disabled with Cached=false and 0 tools", cliDis)
+	}
+
+	if _, exists := byName["offplugin_hidden"]; exists {
+		t.Fatalf("disabled plugin server offplugin_hidden should be skipped: %+v", byName["offplugin_hidden"])
+	}
+}
