@@ -1,7 +1,7 @@
 name: main
 
-# Post-merge confirmation on main. Runs the full local CI gate
-# (fmt-check + tidy-check + vet + cover + race + build + docs-check) and
+# Post-merge confirmation on main. Runs parallel Go CI jobs
+# (static, cover, race) feeding the `go (make ci)` gate plus
 # OKF bundle validation — see okf/tooling/ci-gates.md.
 on:
   push:
@@ -15,8 +15,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  go:
-    name: go (make ci)
+  static:
+    name: go / static
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Verify (fmt-check + tidy-check + vet + arch + build)
+        run: make fmt-check tidy-check && make -j2 vet-darwin vet-linux arch build-darwin-arm64 build-darwin-amd64 build-linux-amd64
+
+      - name: Check for uncommitted changes
+        run: git diff --exit-code
+
+  cover:
+    name: go / cover
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -36,13 +58,59 @@ jobs:
           git config --global user.email "ci@agy-sdlc.local"
           git config --global user.name "agy-sdlc CI"
 
-      - name: Verify (fmt-check + tidy-check + vet + cover + race + build + docs-check)
+      - name: Verify (cover)
         env:
           AGY_BROWSER_TESTS: "1"
-        run: make ci
+        run: make cover
 
       - name: Check for uncommitted changes
         run: git diff --exit-code
+
+  race:
+    name: go / race
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Configure git identity (for temp-repo tests)
+        run: |
+          git config --global user.email "ci@agy-sdlc.local"
+          git config --global user.name "agy-sdlc CI"
+
+      - name: Verify (race)
+        run: make race
+
+      - name: Check for uncommitted changes
+        run: git diff --exit-code
+
+  go:
+    name: go (make ci)
+    needs: [static, cover, race]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check Go CI results
+        env:
+          STATIC_RESULT: ${{ needs.static.result }}
+          COVER_RESULT: ${{ needs.cover.result }}
+          RACE_RESULT: ${{ needs.race.result }}
+        run: |
+          if [ "$STATIC_RESULT" != "success" ] || [ "$COVER_RESULT" != "success" ] || [ "$RACE_RESULT" != "success" ]; then
+            echo "Go CI gate failed: static=$STATIC_RESULT cover=$COVER_RESULT race=$RACE_RESULT" >&2
+            exit 1
+          fi
+          echo "All Go CI jobs passed."
 
   okf:
     name: okf (validate bundle)

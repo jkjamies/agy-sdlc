@@ -36,13 +36,13 @@ loaded on its own; the bundle isn't.
 ## The gate
 
 ```sh
-make ci                                 # runs the full read-only gate below:
+make ci                                 # runs static/build/OKF checks in parallel, then cover and race:
 gofmt -s -l .                           # must print nothing
 go vet ./... && GOOS=linux go vet ./...  # each system's files; GOOS=darwin on Linux
 go mod tidy -diff && go mod verify
-go test -coverprofile=cover.out ./...   # the architecture and lint rules, and the page in Chrome
-go run ./tools/covercheck cover.out     # no package's coverage under its floor in coverage.json
-AGY_BROWSER_TESTS=0 go test -race ./...
+go test -coverprofile=/tmp/agy-cover.out ./... # Makefile cover uses mktemp; architecture/lint rules + page in Chrome
+go run ./tools/covercheck /tmp/agy-cover.out coverage.json && rm -f /tmp/agy-cover.out # no package's coverage under its floor
+AGY_BROWSER_TESTS=0 go test -race $(go list ./... | grep -v '/internal/check/')
 go -C scripts/okf test ./...            # OKF validator unit tests
 go -C scripts/okf run .                 # OKF v0.2 bundle conformance (--diff-base HEAD^1 in PR CI)
 ```
@@ -56,9 +56,9 @@ rises: a change that adds tests raises them with `make cover-update`
 (`go run ./tools/covercheck -update`), on the system whose floors it raises.
 
 CI runs these on every pull request (`.github/workflows/pr.yml`) and push to
-`main` (`.github/workflows/main.yml`), in two jobs, `go` (`make ci` +
-`git diff --exit-code`) and `okf` (`scripts/okf` with `--diff-base HEAD^1` on
-pull requests)
+`main` (`.github/workflows/main.yml`), fanning out `go / static`, `go / cover`,
+and `go / race` into `go (make ci)` alongside `okf` (`scripts/okf` with
+`--diff-base HEAD^1` on pull requests)
 ([CI](okf/tooling/ci-gates.md)). Run them before proposing a change.
 
 ## Must obey
