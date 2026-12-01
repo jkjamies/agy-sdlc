@@ -50,10 +50,21 @@ func TestTheMostSpecificModelChoiceWins(t *testing.T) {
 		"the plan model":     {AgentModel{Default: "flash-medium", Plan: "argon"}, store.Record{}, other, "argon", "the plan model"},
 		"the repo's model":   {AgentModel{Default: "flash-medium"}, store.Record{}, other, "flash-high", "other's model"},
 		"the default":        {AgentModel{Default: "flash-medium"}, store.Record{}, kw, "flash-medium", "the default"},
-		"nothing set at all": {AgentModel{}, store.Record{}, kw, task.DefaultModel, "the built-in default"},
+		"nothing set at all": {AgentModel{}, store.Record{}, kw, task.DefaultPlanModel, "the built-in default"},
 	} {
 		if model, why := c.m.ChoosePlan(c.rec, c.repo); model != c.model || why != c.why {
 			t.Errorf("%s: ChoosePlan() = %q, %q; want %q, %q", name, model, why, c.model, c.why)
+		}
+	}
+	for name, c := range map[string]struct {
+		m          AgentModel
+		model, why string
+	}{
+		"hydrator override":  {AgentModel{Hydrator: "gemini-4-neon-high"}, "gemini-4-neon-high", "the hydrator model"},
+		"nothing set at all": {AgentModel{}, task.DefaultHydratorModel, "the built-in default"},
+	} {
+		if model, why := c.m.ChooseHydrator(); model != c.model || why != c.why {
+			t.Errorf("%s: ChooseHydrator() = %q, %q; want %q, %q", name, model, why, c.model, c.why)
 		}
 	}
 }
@@ -95,16 +106,17 @@ func TestModelRulesReadAsLinesAndBack(t *testing.T) {
 
 func TestAnAgentModelNamesOnlyModelsAndKnownKinds(t *testing.T) {
 	t.Parallel()
-	if err := (AgentModel{Default: "gemini-3.8-flash-high", Plan: "gemini-4-argon", Rules: []ModelRule{{Kind: "docs", Model: "flash-low"}}}).Validate(); err != nil {
+	if err := (AgentModel{Default: "gemini-4-hydrogen-high", Plan: "gemini-4-neon-high", Hydrator: "gemini-4-hydrogen-high", Rules: []ModelRule{{Kind: "docs", Model: "flash-low"}}}).Validate(); err != nil {
 		t.Fatal(err)
 	}
 	for name, m := range map[string]AgentModel{
-		"a default that isn't a model": {Default: "--sandbox=false"},
-		"a plan that isn't a model":    {Plan: "--sandbox=false"},
-		"a rule of no kind or risk":    {Rules: []ModelRule{{Repo: "kw", Model: "x"}}},
-		"a kind triage never answers":  {Rules: []ModelRule{{Kind: "urgent", Model: "x"}}},
-		"a risk triage never answers":  {Rules: []ModelRule{{Risk: "severe", Model: "x"}}},
-		"a rule naming no model":       {Rules: []ModelRule{{Kind: "docs"}}},
+		"a default that isn't a model":  {Default: "--sandbox=false"},
+		"a plan that isn't a model":     {Plan: "--sandbox=false"},
+		"a hydrator that isn't a model": {Hydrator: "--sandbox=false"},
+		"a rule of no kind or risk":     {Rules: []ModelRule{{Repo: "kw", Model: "x"}}},
+		"a kind triage never answers":   {Rules: []ModelRule{{Kind: "urgent", Model: "x"}}},
+		"a risk triage never answers":   {Rules: []ModelRule{{Risk: "severe", Model: "x"}}},
+		"a rule naming no model":        {Rules: []ModelRule{{Kind: "docs"}}},
 	} {
 		if err := m.Validate(); err == nil {
 			t.Errorf("%s: Validate() = nil", name)

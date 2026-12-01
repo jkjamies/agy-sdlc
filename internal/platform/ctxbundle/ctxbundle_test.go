@@ -2,6 +2,7 @@ package ctxbundle
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -281,5 +282,116 @@ func TestStripURLQuery(t *testing.T) {
 		if got := StripURLQuery(tc.in); got != tc.want {
 			t.Errorf("StripURLQuery(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestMCPConfigAndCatalogHelpers(t *testing.T) {
+	t.Parallel()
+	for _, good := range []string{
+		"google-developer-knowledge/search_documents",
+		"coderabbit_coderabbit/get_architecture_capabilities",
+		"knowledge-catalog/lookup.entry",
+	} {
+		srv, tl, ok := ParseMCPTool(good)
+		if !ok || srv == "" || tl == "" {
+			t.Errorf("ParseMCPTool(%q) = (%q, %q, %v), want ok", good, srv, tl, ok)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"*",
+		"server/*",
+		"*/tool",
+		"server",
+		"a/b/c",
+		"../evil/tool",
+		"server/..",
+		"-bad/tool",
+		"server/.hidden",
+		"server/tool(x)",
+		"server/tool name",
+	} {
+		if srv, tl, ok := ParseMCPTool(bad); ok {
+			t.Errorf("ParseMCPTool(%q) = (%q, %q, true), want false", bad, srv, tl)
+		}
+	}
+
+	emptyCfg, err := BuildMCPConfig(nil)
+	if err != nil || !emptyCfg.IsEmpty() || emptyCfg.Count() != 0 || len(emptyCfg.EnabledTools()) != 0 {
+		t.Fatalf("BuildMCPConfig(nil) = (%+v, %v)", emptyCfg, err)
+	}
+	if _, err := BuildMCPConfig([]string{"server/*"}); err == nil {
+		t.Fatal("BuildMCPConfig(wildcard) = nil, want error")
+	}
+
+	built, err := BuildMCPConfig([]string{
+		"knowledge-catalog/search_entries",
+		"google-developer-knowledge/search_documents",
+		"google-developer-knowledge/get_documents",
+		"google-developer-knowledge/search_documents",
+	})
+	if err != nil {
+		t.Fatalf("BuildMCPConfig(valid) = %v", err)
+	}
+	if err := built.Validate(); err != nil {
+		t.Fatalf("built.Validate() = %v", err)
+	}
+	if built.Count() != 3 || !built.HasTool("google-developer-knowledge", "get_documents") || built.HasTool("google-developer-knowledge", "missing") {
+		t.Fatalf("built state unexpected: %+v", built)
+	}
+	wantTools := []string{
+		"google-developer-knowledge/get_documents",
+		"google-developer-knowledge/search_documents",
+		"knowledge-catalog/search_entries",
+	}
+	if got := built.EnabledTools(); !slices.Equal(got, wantTools) {
+		t.Fatalf("EnabledTools() = %v, want %v", got, wantTools)
+	}
+
+	cfg := Config{MCP: built}
+	if cfg.IsDefault() {
+		t.Fatal("Config with MCP tools reported IsDefault() = true")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("cfg.Validate() = %v", err)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip Config
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatalf("roundTrip Unmarshal = %v", err)
+	}
+	if !slices.Equal(roundTrip.MCP.EnabledTools(), wantTools) {
+		t.Fatalf("roundTrip EnabledTools = %v, want %v", roundTrip.MCP.EnabledTools(), wantTools)
+	}
+	zeroRaw, _ := json.Marshal(Config{})
+	if strings.Contains(string(zeroRaw), `"mcp"`) {
+		t.Fatalf("zero Config marshaled mcp key: %s", zeroRaw)
+	}
+
+	invalidMCP := []MCPConfig{
+		{Servers: []MCPServerConfig{{Name: "*", Tools: []string{"t"}}}},
+		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"a"}}, {Name: "srv", Tools: []string{"b"}}}},
+		{Servers: []MCPServerConfig{{Name: "srv"}}},
+		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"*"}}}},
+		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"a", "a"}}}},
+	}
+	for _, bad := range invalidMCP {
+		if err := (Config{MCP: bad}).Validate(); err == nil {
+			t.Errorf("Config{MCP: %+v}.Validate() = nil, want error", bad)
+		}
+	}
+
+	cat := MCPCatalog{
+		Version: 1,
+		Servers: []MCPServer{
+			{Name: "google-developer-knowledge", Source: "standalone", Cached: true, Tools: []MCPTool{{Name: "search_documents"}, {Name: "get_documents"}}},
+			{Name: "coderabbit_coderabbit", Source: "plugin", Plugin: "coderabbit", Cached: false},
+		},
+	}
+	if cat.StandaloneCount() != 1 || cat.PluginCount() != 1 || cat.ToolCount() != 2 {
+		t.Fatalf("catalog counts = (%d, %d, %d), want (1, 1, 2)", cat.StandaloneCount(), cat.PluginCount(), cat.ToolCount())
 	}
 }

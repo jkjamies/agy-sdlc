@@ -157,9 +157,12 @@ working tree for itself.
 
 ## Session-scoped `--settings` isolation
 
-`agy` evaluates tool permissions strictly as `Deny > Ask > Allow`, merging
-inline `--settings <json>` rules with `~/.gemini/antigravity-cli/settings.json`
-for that invocation alone:
+`agy` evaluates tool permissions strictly as `Deny > Ask > Allow` for each
+invocation, where inline `--settings <json>` overrides global
+`~/.gemini/antigravity-cli/settings.json`'s `permissions.deny` for that session
+alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
+`deny`, while `HydratorSettings` omits `mcp(*)` to allow exact
+`mcp(<server>/<tool>)` entries):
 - **`ReadOnlySettings()`** and **`ReadOnlySettingsWithDirs(stateRoot, workRoot, readOnlyDirs...)`**
   return inline `--settings` JSON denying `write_file(*)`, `command(*)` and
   `mcp(*)`, used by [planner](/modules/planner.md) so read-only routing, triage
@@ -168,6 +171,18 @@ for that invocation alone:
   commands, while `ReadOnlySettingsWithDirs` shares `readOnlyDirRules` with
   `SlotSettingsForMode` to open staged read-only context directories (such as
   `/tmp/agy-ctx-*`) safely.
+- **`HydratorSettings(allowedMCPTools)`** returns inline `--settings` JSON for
+  orchestrator-side headless MCP context hydration passes: it sets
+  `"toolPermission": "request-review"` (preventing a global `"always-proceed"`
+  policy from auto-approving unlisted MCP tools), rejects empty sets, wildcards
+  (`*`, `server/*`), and malformed `server/tool` specifiers via
+  `ctxbundle.ParseMCPTool`, allows **only** exact `mcp(<server>/<tool>)`
+  entries (supporting both standalone `server/tool` and plugin
+  `<plugin>_<server>/<tool>` names), and denies `write_file(*)`, `command(*)`,
+  `read_file(*)`, `read_url(*)`, `execute_url(*)`, and `download_url(*)` while
+  omitting `mcp(*)` from `deny` (since inline `mcp(*)` in `deny` overrides
+  exact `mcp(<server>/<tool>)` allows; global `settings.json`,
+  `ReadOnlySettings*`, and `SlotSettings*` keep `"deny": ["mcp(*)"]`).
 - **`SlotSettings(workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)`**
   and **`SlotSettingsForMode(sandbox, ...)`**
   return inline `--settings` JSON for worker slot `1..maxSlots`

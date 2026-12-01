@@ -232,8 +232,10 @@ func TestAModelIsNamedSoAgyCantReadAFlag(t *testing.T) {
 	if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "isn't a model's name") {
 		t.Fatalf("Validate() = %v", err)
 	}
-	if b.Model = DefaultModel; b.Validate() != nil {
-		t.Fatalf("Validate() = %v", b.Validate())
+	for _, m := range []string{DefaultModel, DefaultPlanModel, DefaultHydratorModel} {
+		if b.Model = m; b.Validate() != nil {
+			t.Fatalf("Validate(%q) = %v", m, b.Validate())
+		}
 	}
 }
 

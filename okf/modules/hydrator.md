@@ -14,7 +14,8 @@ generated: { by: agent:antigravity, at: 2026-11-30T21:00:00Z }
 
 `internal/hydrator/hydrator` sits in the peer `internal/hydrator/` layer,
 importing only the standard library and `internal/platform/`
-([ctxbundle](/modules/ctxbundle.md), [secretscan](/modules/secretscan.md)).
+([ctxbundle](/modules/ctxbundle.md), [lock](/modules/lock.md),
+[proc](/modules/proc.md), [secretscan](/modules/secretscan.md)).
 The orchestrator invokes `Hydrator.Hydrate` with normalized `Input` (`Ticket`,
 adapter-fed `JiraSource` / `GitHubSource`, and `AgentMarker`) and never grants
 it GitHub App credentials or direct imports to other subsystem modules
@@ -56,3 +57,36 @@ passed via `Input` alongside any extra feedback text (such as `approval` Q&A or
 - spills oversized inline text bodies into randomly fenced `.md` attachments so
   the queue item fits within `ctxbundle.MaxInlineJSONBytes` (`64 KiB`); and
 - records remaining unrecognized HTTPS URLs in `UnresolvedLinks`.
+
+## MCP tool discovery and catalog cache
+
+`MCPDiscoverer` (`Discover` and `Sync`) discovers opt-in MCP servers and tool
+schemas strictly orchestrator-side without launching the worker or exposing
+credentials:
+- **Standalone servers:** reads `~/.gemini/config/mcp_config.json` as the
+  structured source of truth for names, transports, disabled flags, and
+  `enabledTools`/`disabledTools` filters (strictly discarding `command`, `args`,
+  `url`, `serverUrl`, `headers`, and `env`), and runs `agy mcp list` under
+  `proc.CleanEnv` inside an isolated empty temporary working directory
+  (reading only recognized `NAME`, `TYPE`, and `STATUS` columns) to enrich
+  live server status (`enabled`/`connected`/`disabled`/`disconnected`) and
+  failing closed before replacing any cached catalog when live discovery fails.
+- **Plugin-bundled servers:** runs `agy plugin list` in the isolated temporary
+  working directory (`- <plugin> (<state>, ...)`, table, or JSON output) to
+  identify enabled vs disabled plugins, reads each enabled plugin's
+  `~/.gemini/config/plugins/<plugin>/mcp_config.json`, namespaces servers as
+  `<plugin>_<server>`, and omits colliding standalone/plugin entries with a
+  warning.
+- **Bounded schema intersection & cache:** intersects active servers whose
+  status is confirmed (`enabled` or `connected`) with cached schemas under
+  `~/.gemini/antigravity-cli/mcp/` (preferred) and `~/.gemini/antigravity/mcp/`
+  in bounded `256`-entry batches (`4096`-entry and `32 MiB` read budgets with
+  cancellation checks), honors `enabledTools` (including explicit `[]`) and
+  `disabledTools`, scrubs descriptions via `secretscan`, `ctxbundle.URLUserinfo`,
+  and `ctxbundle.StripURLQuery` (`160`-rune clip), counts unique stale cache
+  directories (`StaleCacheDirs`), classifies conservative read-looking prefixes
+  (`get_`, `list_`, `search_`, `lookup_`, `read_`, `describe_`, `answer_`) vs
+  `write / unverified` via `ClassifyReadOnlyHint`, and serializes `Sync` under
+  `<own>/hydrator-mcp.lock` (`lock.AcquireWait`) to write
+  `<own>/hydrator-mcp.json` atomically (`0600`) via `SaveMCPCatalog` /
+  `LoadMCPCatalog`.

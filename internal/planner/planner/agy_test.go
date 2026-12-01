@@ -355,8 +355,8 @@ func TestAgyDefaultRunnerCallsBinaryOnPath(t *testing.T) {
 	if err != nil || len(planEntries) != 1 || planEntries[0].Name() != "kw-12-plan.steps.log" {
 		t.Fatalf("plans dir entries = %v, %v; want temporary stateDir removed while keeping kw-12-plan.steps.log", planEntries, err)
 	}
-	if got, why, err := planner.chooseModel(rec, repoconfig.Config{}); err != nil || got != task.DefaultModel || why != "default model" {
-		t.Fatalf("chooseModel() = %q, %q, %v; want %q, %q", got, why, err, task.DefaultModel, "default model")
+	if got, why, err := planner.chooseModel(rec, repoconfig.Config{}); err != nil || got != task.DefaultPlanModel || why != "default model" {
+		t.Fatalf("chooseModel() = %q, %q, %v; want %q, %q", got, why, err, task.DefaultPlanModel, "default model")
 	}
 	if got := planStepLogPath(filepath.Join(ly.State, "plans"), "../bad", "route"); !strings.HasSuffix(got, "unknown-route.steps.log") {
 		t.Fatalf("planStepLogPath(invalid) = %q; want unknown-route.steps.log suffix", got)

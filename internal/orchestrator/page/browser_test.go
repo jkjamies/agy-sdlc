@@ -97,6 +97,18 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		Jira:   JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW", Discovered: []tickets.JiraProject{{Key: "KW", Name: "Kodality Wasm"}}, Manual: []tickets.JiraProject{{Key: "OPS", Name: "Operations"}}, HasToken: true},
 		Repos:  []RepoState{{Name: "kodalitywasm", Base: "main", Checks: []string{"test: go test ./..."}}},
 		Agy:    AgyState{Settings: "/h/settings.json", Missing: []string{"write_file(/h/work/)"}},
+		Hydrator: HydratorState{
+			DefaultFileMB: 50, DefaultTotalMB: 200, DefaultFiles: 25,
+			MCP: HydratorMCPState{
+				Synced: true, EnabledCount: 1, TotalTools: 1, StandaloneCount: 1,
+				Servers: []HydratorMCPServer{
+					{
+						Name: "google-developer-knowledge", Source: "standalone", Badge: "http · enabled", Cached: true, EnabledCount: 1, TotalCount: 1,
+						ReadTools: []HydratorMCPTool{{ID: "mcp-tool-0-0", Spec: "google-developer-knowledge/search_documents", Name: "search_documents", Description: "Search docs", ReadOnlyHint: true, Enabled: true}},
+					},
+				},
+			},
+		},
 		Notify: true, Restart: true,
 	}, file: FileView{Title: "A config", Path: "/h/a.json", Content: "{}"}}
 	f.withSetup(s, true)
@@ -161,6 +173,8 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		{"setup", "setup/restart", func() bool { return s.restarts == 1 }},
 		{"setup", "setup/stop", func() bool { return s.stops == 1 }},
 		{"setup/edit?kind=orchestrator", "setup/edit", func() bool { return len(s.edits) == 1 }},
+		{"setup/hydrator/mcp", "setup/hydrator/mcp/sync", func() bool { return s.hydratorSync == 1 }},
+		{"setup/hydrator/mcp", "setup/hydrator/mcp", func() bool { return len(s.hydratorMCP) == 1 }},
 	} {
 		target := base + c.page
 		if strings.Contains(target, "?") {

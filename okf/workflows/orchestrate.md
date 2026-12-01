@@ -546,7 +546,7 @@ task, and the task carries it to the worker. The most specific choice wins:
    repo:agy-sdlc = gemini-3.8-flash-low`. Without triage, no rule fits.
 3. **The repo config's `model`** ([repoconfig](/modules/repoconfig.md)).
 4. **`agent_model.default`.**
-5. **The built-in `gemini-4-argon-high`.**
+5. **The built-in `gemini-4-hydrogen-high`.**
 
 For headless `agy` triage and planning (`ChoosePlan`), before or apart from
 implementation rules, the most specific choice wins in this order:
@@ -554,11 +554,14 @@ implementation rules, the most specific choice wins in this order:
 2. **`agent_model.plan`** in the orchestrator config.
 3. **The repo config's `model`**.
 4. **`agent_model.default`**.
-5. **The built-in `gemini-4-argon-high`.**
+5. **The built-in `gemini-4-neon-high`.**
 
-`model set` (`--default`, `--plan`, `--rule`, `--no-rules`) and the page's
-Agent models form change the default (implement) model, the plan model and the
-rules, and `model list`, like the page's models list, shows what agy can
+For headless context hydration (`ChooseHydrator`), `agent_model.hydrator` is
+used when set, falling back to built-in `gemini-4-hydrogen-high`.
+
+`model set` (`--default`, `--plan`, `--hydrator`, `--rule`, `--no-rules`) and the page's
+Agent models form change the default (implement) model, the plan model, the
+hydrator model and the rules, and `model list`, like the page's models list, shows what agy can
 run, by asking it ([agy](/modules/agy.md)). The config is read as each step or
 task runs, so a change holds from the next one, with no restart, and a
 config that can't be read holds the task back for a pass, as a repo

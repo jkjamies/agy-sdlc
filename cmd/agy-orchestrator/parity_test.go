@@ -107,8 +107,8 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	run(repoCmd, "coderabbit", "kodalitywasm", "off")
 	run(repoCmd, "coderabbit", "kodalitywasm", "on")
 	run(repoCmd, "coderabbit", "kodalitywasm", "off")
-	// How models are chosen: a default and two rules.
-	run(modelCmd, "set", "--default", "gemini-3.8-flash-medium", "--rule", "feature high = gemini-4-argon", "--rule", "docs repo:kodalitywasm = gemini-3.8-flash-low")
+	// How models are chosen: a default, hydrator model, and two rules.
+	run(modelCmd, "set", "--default", "gemini-3.8-flash-medium", "--hydrator", "gemini-4-hydrogen-high", "--rule", "feature high = gemini-4-argon", "--rule", "docs repo:kodalitywasm = gemini-3.8-flash-low")
 
 	cli := homeFiles(t, cliHome)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "github-app.json"),
@@ -116,7 +116,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json"),
 		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": ["KW"], "off": true},
 		  "github": [{"repo": "kodalitywasm", "off": true, "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "model": "gemini-4-argon", "custom_base": true}],
-		  "agent_model": {"default": "gemini-3.8-flash-medium", "rules": [{"kind": "feature", "risk": "high", "model": "gemini-4-argon"}, {"kind": "docs", "repo": "kodalitywasm", "model": "gemini-3.8-flash-low"}]}}`)
+		  "agent_model": {"default": "gemini-3.8-flash-medium", "hydrator": "gemini-4-hydrogen-high", "rules": [{"kind": "feature", "risk": "high", "model": "gemini-4-argon"}, {"kind": "docs", "repo": "kodalitywasm", "model": "gemini-3.8-flash-low"}]}}`)
 	work, err := filepath.EvalSymlinks(filepath.Join(cliHome, ".agy-sdlc", "work"))
 	if err != nil {
 		t.Fatal(err)
@@ -171,8 +171,8 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	must(s.CodeRabbit("kodalitywasm", false))
 	must(s.CodeRabbit("kodalitywasm", true))
 	must(s.CodeRabbit("kodalitywasm", false))
-	must(s.AgentModel(page.AgentModelForm{Default: "gemini-3.8-flash-medium", Rules: "feature high = gemini-4-argon\n\ndocs repo:kodalitywasm = gemini-3.8-flash-low\n"}))
-	if st := s.State(); st.Agent.Default != "gemini-3.8-flash-medium" || st.Agent.Rules != "feature high = gemini-4-argon\ndocs repo:kodalitywasm = gemini-3.8-flash-low" {
+	must(s.AgentModel(page.AgentModelForm{Default: "gemini-3.8-flash-medium", Hydrator: "gemini-4-hydrogen-high", Rules: "feature high = gemini-4-argon\n\ndocs repo:kodalitywasm = gemini-3.8-flash-low\n"}))
+	if st := s.State(); st.Agent.Default != "gemini-3.8-flash-medium" || st.Agent.Hydrator != "gemini-4-hydrogen-high" || st.Agent.Rules != "feature high = gemini-4-argon\ndocs repo:kodalitywasm = gemini-3.8-flash-low" {
 		t.Errorf("the page's agent models = %+v; it shows them as the form takes them", st.Agent)
 	}
 	if st := s.State(); len(st.Repos) != 1 || !st.Repos[0].CodeRabbitOff {
@@ -183,14 +183,19 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		t.Errorf("the page's setup wrote\n%v\nwhere the CLI's wrote\n%v", got, cli)
 	}
 
-	// Hydrator settings also stay identical between CLI and Setup page.
+	// Hydrator limits and MCP settings also stay identical between CLI and Setup page.
 	t.Setenv("HOME", cliHome)
 	run(hydratorCmd, "set", "--max-file-mb", "25", "--max-total-mb", "100", "--max-files", "12")
+	run(hydratorCmd, "mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--tool", "coderabbit_coderabbit/get_architecture_capabilities")
 	t.Setenv("HOME", pageHome)
 	must(s.Hydrator(page.HydratorForm{
 		MaxFileMB:  "25",
 		MaxTotalMB: "100",
 		MaxFiles:   "12",
+	}))
+	must(s.HydratorMCP([]string{
+		"coderabbit_coderabbit/get_architecture_capabilities",
+		"google-developer-knowledge/search_documents",
 	}))
 	if !reflect.DeepEqual(homeFiles(t, pageHome), homeFiles(t, cliHome)) {
 		t.Errorf("hydrator config differed between page and CLI")

@@ -34,6 +34,8 @@ var (
 	sha256Pattern         = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	rawURLPattern         = regexp.MustCompile(`https://[^\s<>"'` + "`" + `]+`)
 	schemeStartPattern    = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
+	mcpServerPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	mcpToolPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
 // URLUserinfo reports whether raw is a URL with embedded credentials or contains
@@ -146,6 +148,7 @@ func DefaultLimits() Limits {
 // Config configures context hydration in orchestrator.json.
 type Config struct {
 	Limits LimitsConfig `json:"limits,omitzero"`
+	MCP    MCPConfig    `json:"mcp,omitzero"`
 }
 
 // UnmarshalJSON decodes Config strictly while tolerating legacy "native" keys
@@ -157,6 +160,7 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	}
 	type rawConfig struct {
 		Limits LimitsConfig    `json:"limits"`
+		MCP    MCPConfig       `json:"mcp"`
 		Native json.RawMessage `json:"native"`
 	}
 	var raw rawConfig
@@ -166,6 +170,7 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	c.Limits = raw.Limits
+	c.MCP = raw.MCP
 	return nil
 }
 
@@ -180,7 +185,8 @@ type LimitsConfig struct {
 func (c Config) IsDefault() bool {
 	return c.Limits.MaxFileMB == 0 &&
 		c.Limits.MaxTotalMB == 0 &&
-		c.Limits.MaxFiles == 0
+		c.Limits.MaxFiles == 0 &&
+		c.MCP.IsEmpty()
 }
 
 // EffectiveLimits returns the resolved byte and count limits for c.
@@ -198,21 +204,233 @@ func (c Config) EffectiveLimits() Limits {
 	return l
 }
 
-// Validate checks configured limits for valid bounds and consistency.
+// Validate checks configured limits and MCP allowlists for valid bounds and consistency.
 func (c Config) Validate() error {
+	var errs []error
 	if c.Limits.MaxFileMB < 0 || c.Limits.MaxFileMB > 500 {
-		return fmt.Errorf("hydrator max_file_mb %d must be between 0 and 500", c.Limits.MaxFileMB)
+		errs = append(errs, fmt.Errorf("hydrator max_file_mb %d must be between 0 and 500", c.Limits.MaxFileMB))
 	}
 	if c.Limits.MaxTotalMB < 0 || c.Limits.MaxTotalMB > 2000 {
-		return fmt.Errorf("hydrator max_total_mb %d must be between 0 and 2000", c.Limits.MaxTotalMB)
+		errs = append(errs, fmt.Errorf("hydrator max_total_mb %d must be between 0 and 2000", c.Limits.MaxTotalMB))
 	}
 	if c.Limits.MaxFiles < 0 || c.Limits.MaxFiles > 200 {
-		return fmt.Errorf("hydrator max_files %d must be between 0 and 200", c.Limits.MaxFiles)
+		errs = append(errs, fmt.Errorf("hydrator max_files %d must be between 0 and 200", c.Limits.MaxFiles))
 	}
 	if c.Limits.MaxFileMB > 0 && c.Limits.MaxTotalMB > 0 && c.Limits.MaxTotalMB < c.Limits.MaxFileMB {
-		return fmt.Errorf("hydrator max_total_mb (%d) must be at least max_file_mb (%d)", c.Limits.MaxTotalMB, c.Limits.MaxFileMB)
+		errs = append(errs, fmt.Errorf("hydrator max_total_mb (%d) must be at least max_file_mb (%d)", c.Limits.MaxTotalMB, c.Limits.MaxFileMB))
 	}
-	return nil
+	if err := c.MCP.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// ValidMCPServer reports whether name is a safe exact MCP server identifier without wildcards or path segments.
+func ValidMCPServer(name string) bool {
+	return mcpServerPattern.MatchString(name) && !strings.Contains(name, "..")
+}
+
+// ValidMCPTool reports whether name is a safe exact MCP tool identifier without wildcards or path segments.
+func ValidMCPTool(name string) bool {
+	return mcpToolPattern.MatchString(name) && !strings.Contains(name, "..")
+}
+
+// ParseMCPTool splits and validates an exact "<server>/<tool>" MCP tool specifier, rejecting wildcards.
+func ParseMCPTool(spec string) (server, tool string, ok bool) {
+	srv, tl, found := strings.Cut(spec, "/")
+	if !found || !ValidMCPServer(srv) || !ValidMCPTool(tl) {
+		return "", "", false
+	}
+	return srv, tl, true
+}
+
+// MCPConfig configures opt-in exact MCP server/tool allowlists for context hydration.
+type MCPConfig struct {
+	Servers []MCPServerConfig `json:"servers,omitempty"`
+}
+
+// MCPServerConfig lists the exact enabled tools for one MCP server.
+type MCPServerConfig struct {
+	Name  string   `json:"name"`
+	Tools []string `json:"tools,omitempty"`
+}
+
+// IsEmpty reports whether m enables no MCP servers or tools.
+func (m MCPConfig) IsEmpty() bool {
+	return len(m.Servers) == 0
+}
+
+// Validate checks that m contains only unique valid servers and non-empty unique valid tool names.
+func (m MCPConfig) Validate() error {
+	var errs []error
+	seenSrv := make(map[string]bool, len(m.Servers))
+	for i, srv := range m.Servers {
+		if !ValidMCPServer(srv.Name) {
+			errs = append(errs, fmt.Errorf("hydrator mcp server[%d] name is invalid", i))
+			continue
+		}
+		if seenSrv[srv.Name] {
+			errs = append(errs, fmt.Errorf("hydrator mcp server[%d] is duplicated", i))
+			continue
+		}
+		seenSrv[srv.Name] = true
+		if len(srv.Tools) == 0 {
+			errs = append(errs, fmt.Errorf("hydrator mcp server[%d] must list at least one tool", i))
+			continue
+		}
+		seenTool := make(map[string]bool, len(srv.Tools))
+		for j, tl := range srv.Tools {
+			if !ValidMCPTool(tl) {
+				errs = append(errs, fmt.Errorf("hydrator mcp server[%d] tool[%d] is invalid", i, j))
+				continue
+			}
+			if seenTool[tl] {
+				errs = append(errs, fmt.Errorf("hydrator mcp server[%d] tool[%d] is duplicated", i, j))
+				continue
+			}
+			seenTool[tl] = true
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// EnabledTools returns the sorted deduplicated list of enabled "<server>/<tool>" specs.
+func (m MCPConfig) EnabledTools() []string {
+	if len(m.Servers) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, srv := range m.Servers {
+		if !ValidMCPServer(srv.Name) {
+			continue
+		}
+		for _, tl := range srv.Tools {
+			if !ValidMCPTool(tl) {
+				continue
+			}
+			spec := srv.Name + "/" + tl
+			if !seen[spec] {
+				seen[spec] = true
+				out = append(out, spec)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// HasTool reports whether server/tool is enabled in m.
+func (m MCPConfig) HasTool(server, tool string) bool {
+	for _, srv := range m.Servers {
+		if srv.Name != server {
+			continue
+		}
+		if slices.Contains(srv.Tools, tool) {
+			return true
+		}
+	}
+	return false
+}
+
+// Count returns the total number of enabled MCP tools across all servers in m.
+func (m MCPConfig) Count() int {
+	n := 0
+	for _, srv := range m.Servers {
+		n += len(srv.Tools)
+	}
+	return n
+}
+
+// BuildMCPConfig validates, deduplicates, and sorts exact "<server>/<tool>" specs into an MCPConfig.
+func BuildMCPConfig(specs []string) (MCPConfig, error) {
+	if len(specs) == 0 {
+		return MCPConfig{}, nil
+	}
+	byServer := map[string]map[string]bool{}
+	for i, raw := range specs {
+		srv, tl, ok := ParseMCPTool(raw)
+		if !ok {
+			return MCPConfig{}, fmt.Errorf("invalid hydrator MCP tool at index %d (want exact server/tool without wildcards)", i)
+		}
+		if byServer[srv] == nil {
+			byServer[srv] = map[string]bool{}
+		}
+		byServer[srv][tl] = true
+	}
+	servers := make([]string, 0, len(byServer))
+	for srv := range byServer {
+		servers = append(servers, srv)
+	}
+	slices.Sort(servers)
+	out := make([]MCPServerConfig, 0, len(servers))
+	for _, srv := range servers {
+		tools := make([]string, 0, len(byServer[srv]))
+		for tl := range byServer[srv] {
+			tools = append(tools, tl)
+		}
+		slices.Sort(tools)
+		out = append(out, MCPServerConfig{Name: srv, Tools: tools})
+	}
+	return MCPConfig{Servers: out}, nil
+}
+
+// MCPCatalog is the sanitized, cached catalog of discovered standalone and plugin MCP servers and tools.
+type MCPCatalog struct {
+	Version        int         `json:"version"`
+	SyncedAt       time.Time   `json:"synced_at,omitzero"`
+	Servers        []MCPServer `json:"servers,omitempty"`
+	StaleCacheDirs int         `json:"stale_cache_dirs,omitempty"`
+	Warnings       []string    `json:"warnings,omitempty"`
+}
+
+// MCPServer describes one discovered standalone or plugin-bundled MCP server without commands, URLs, or secrets.
+type MCPServer struct {
+	Name      string    `json:"name"`
+	Source    string    `json:"source"` // "standalone" or "plugin"
+	Plugin    string    `json:"plugin,omitempty"`
+	Transport string    `json:"transport,omitempty"`
+	Status    string    `json:"status,omitempty"`
+	Cached    bool      `json:"cached"`
+	Tools     []MCPTool `json:"tools,omitempty"`
+}
+
+// MCPTool describes one cached tool schema belonging to an active MCP server.
+type MCPTool struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	ReadOnlyHint bool   `json:"read_only_hint,omitempty"`
+}
+
+// StandaloneCount returns the number of standalone MCP servers in c.
+func (c MCPCatalog) StandaloneCount() int {
+	n := 0
+	for _, srv := range c.Servers {
+		if srv.Source != "plugin" {
+			n++
+		}
+	}
+	return n
+}
+
+// PluginCount returns the number of plugin-bundled MCP servers in c.
+func (c MCPCatalog) PluginCount() int {
+	n := 0
+	for _, srv := range c.Servers {
+		if srv.Source == "plugin" {
+			n++
+		}
+	}
+	return n
+}
+
+// ToolCount returns the total number of cached tools across all servers in c.
+func (c MCPCatalog) ToolCount() int {
+	n := 0
+	for _, srv := range c.Servers {
+		n += len(srv.Tools)
+	}
+	return n
 }
 
 // Bundle is the serializable hydrated context carried across orchestrator, planner, and worker.

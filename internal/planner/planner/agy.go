@@ -143,7 +143,7 @@ type Agy struct {
 	// Repos loads a target repo's configuration by name.
 	Repos func(name string) (repoconfig.Config, error)
 	// Model chooses the agy model ID for in in cfg. When nil or returning
-	// "", cfg.Model and then task.DefaultModel are used.
+	// "", cfg.Model and then task.DefaultPlanModel are used.
 	Model func(in Input, cfg repoconfig.Config) (string, error)
 	// ModelWhy chooses the agy model ID for in in cfg and explains why it
 	// was chosen. When non-nil and returning a non-empty model, it takes
@@ -617,7 +617,7 @@ func (a *Agy) chooseModel(in Input, cfg repoconfig.Config) (string, string, erro
 		}
 	}
 	if model == "" {
-		model, why = task.DefaultModel, "default model"
+		model, why = task.DefaultPlanModel, "default model"
 	}
 	return model, why, nil
 }

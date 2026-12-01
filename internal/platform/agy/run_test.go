@@ -22,8 +22,11 @@ import (
 // AGY_FAKE_EXIT.
 func TestMain(m *testing.M) {
 	if pidFile := os.Getenv("AGY_FAKE_CHILD"); pidFile != "" {
-		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
-		time.Sleep(10 * time.Second)
+		tmp := pidFile + ".tmp"
+		if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o600); err == nil {
+			_ = os.Rename(tmp, pidFile)
+		}
+		time.Sleep(15 * time.Second)
 		os.Exit(0)
 	}
 	if out := os.Getenv("AGY_FAKE"); out != "" {
@@ -63,9 +66,12 @@ func fakeAgy(out string) int {
 				child := exec.CommandContext(context.Background(), exe)
 				child.Env = append(os.Environ(), "AGY_FAKE_CHILD="+a.SpawnChild)
 				_ = child.Start()
-				for range 100 {
+				for i := range 300 {
 					if _, err := os.Stat(a.SpawnChild); err == nil {
 						break
+					}
+					if i%5 == 0 {
+						_, _ = os.Stderr.WriteString("waiting for child\n")
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
@@ -337,23 +343,23 @@ func TestRunKillsProcessGroupOnInactivityStall(t *testing.T) {
 	r, _ := fake(t, scriptEnv(t,
 		fakeAction{Stdout: `{"event":"init","conversation_id":"c-stall"}` + "\n"},
 		fakeAction{SpawnChild: pidFile, Stdout: `{"event":"step_update","step_index":0,"tool_name":"run_command"}` + "\n"},
-		fakeAction{SleepMillis: 5000},
+		fakeAction{SleepMillis: 10000},
 	))
-	r.Timeout = 250 * time.Millisecond
-	r.MaxDuration = 5 * time.Second
+	r.Timeout = 500 * time.Millisecond
+	r.MaxDuration = 10 * time.Second
 	var steps bytes.Buffer
 
 	run, err := r.RunWithSteps(t.Context(), t.TempDir(), brief, "", &steps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Stalled != 250*time.Millisecond || run.Problem() != "agy stalled for 250ms without output" {
+	if run.Stalled != 500*time.Millisecond || run.Problem() != "agy stalled for 500ms without output" {
 		t.Fatalf("run = %+v, problem = %q", run, run.Problem())
 	}
 	if run.Envelope.ConversationID != "c-stall" {
 		t.Fatalf("ConversationID = %q, want fallback from init", run.Envelope.ConversationID)
 	}
-	if !strings.Contains(steps.String(), "stalled=250ms") {
+	if !strings.Contains(steps.String(), "stalled=500ms") {
 		t.Fatalf("step log missing stall breadcrumb:\n%s", steps.String())
 	}
 
