@@ -226,7 +226,7 @@ func (o *Orchestrator) link(ctx context.Context, rec *store.Record, sources []ti
 }
 
 func hasTicket(rec store.Record) bool {
-	return !IsSchedule(rec) && rec.Ticket.Source != "github-pr" && !strings.HasPrefix(rec.Source, "github-pr:")
+	return !IsSchedule(rec) && rec.Ticket.Source != task.SourceGitHubPR && !strings.HasPrefix(rec.Source, task.SourceGitHubPR+":")
 }
 
 // maxPendingNotes bounds how many non-terminal milestone notes a record holds
@@ -266,7 +266,7 @@ func (o *Orchestrator) enqueueNote(rec *store.Record, lead, reason string, limit
 }
 
 func (o *Orchestrator) notePROpened(rec *store.Record, draft bool) {
-	if rec.Ticket.Source == "github" || !publish.IsPullURL(rec.PRURL) {
+	if rec.Ticket.Source == task.SourceGitHub || !publish.IsPullURL(rec.PRURL) {
 		return
 	}
 	lead := "The agent opened " + rec.PRURL + "."

@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -133,16 +135,16 @@ func modelPickCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
 		// The orchestrator is running: it takes the pick up between passes.
-		return printAnswer(e.ask(context.Background(), request{Kind: "model", ID: id, Model: model}))
+		return printAnswer(e.ask(context.Background(), request{Kind: page.ActionModel, ID: id, Model: model}))
 	}
 	if err != nil {
 		return 1, err
 	}
 	defer release()
-	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Now: time.Now}
+	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}, Now: time.Now}
 	rec, err := o.Pick(id, model)
 	if err != nil {
 		return 1, err

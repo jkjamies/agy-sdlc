@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -167,7 +168,7 @@ func (d Dirs) prunePlans(recordID string, errs *[]error) []string {
 		return nil
 	}
 	defer stateRoot.Close()
-	info, err := stateRoot.Lstat("plans")
+	info, err := stateRoot.Lstat(layout.PlansDir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			*errs = append(*errs, err)
@@ -177,7 +178,7 @@ func (d Dirs) prunePlans(recordID string, errs *[]error) []string {
 	if !info.IsDir() {
 		return nil
 	}
-	plansRoot, err := stateRoot.OpenRoot("plans")
+	plansRoot, err := stateRoot.OpenRoot(layout.PlansDir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			*errs = append(*errs, err)
@@ -197,7 +198,7 @@ func (d Dirs) prunePlans(recordID string, errs *[]error) []string {
 	if err != nil {
 		*errs = append(*errs, err)
 	}
-	plansDir := filepath.Join(d.Outputs.State, "plans")
+	plansDir := filepath.Join(d.Outputs.State, layout.PlansDir)
 	planPrefix := strings.ToLower(recordID)
 	planFiles := []string{
 		planPrefix + ".progress.json",

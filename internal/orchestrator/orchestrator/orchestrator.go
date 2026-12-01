@@ -807,7 +807,7 @@ func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, 
 	}
 	updated, sr, outcome, err := o.HydrateMCP(ctx, *rec, cb)
 	if sr != nil {
-		o.recordStageRun(rec, "hydrate", defaultHydrateOutcome(outcome, err), sr, now)
+		o.recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
 	}
 	if updated != nil {
 		return updated

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 )
 
@@ -144,11 +145,11 @@ func (r Repo) prepareMerge(ctx context.Context, url, headRef, baseRef, headSHA, 
 		return MergePrep{}, err
 	}
 	altPath := filepath.Join(prep.GitDir, "objects", "info", "alternates")
-	if err := os.WriteFile(altPath, []byte(filepath.Join(r.GitDir, "objects")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(altPath, []byte(filepath.Join(r.GitDir, "objects")+"\n"), layout.FileMode); err != nil {
 		return MergePrep{}, err
 	}
 	if shallow, err := os.ReadFile(filepath.Join(r.GitDir, "shallow")); err == nil {
-		if err := os.WriteFile(filepath.Join(prep.GitDir, "shallow"), shallow, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(prep.GitDir, "shallow"), shallow, layout.FileMode); err != nil {
 			return MergePrep{}, err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -687,7 +688,7 @@ func (r Repo) writeSyncPaths(ctx context.Context, prep Repo, headSHA string) err
 		}
 		return nil
 	}
-	return os.WriteFile(dest, []byte(strings.Join(added, "\x00")), 0o600)
+	return os.WriteFile(dest, []byte(strings.Join(added, "\x00")), layout.FileMode)
 }
 
 func (r Repo) ignoredSyncPaths(ctx context.Context, env []string) ([]string, error) {

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
@@ -234,10 +235,10 @@ func (d Dirs) Progress(taskID string) (Progress, bool, error) {
 }
 
 func readProgressFromRoot(root *os.Root, taskID, dirPath, sourceDir string) (Progress, bool, error) {
-	if _, err := root.Lstat("result.json"); err == nil {
+	if _, err := root.Lstat(layout.ResultFile); err == nil {
 		return Progress{}, false, nil
 	}
-	b, cut, err := readRegular(root, "progress.json", 1<<20, false)
+	b, cut, err := readRegular(root, "progress.json", maxResultReadBytes, false)
 	if err != nil || cut {
 		return Progress{}, false, nil
 	}
@@ -318,13 +319,13 @@ func (d Dirs) PlanProgress(recordID string) (PlanProgress, bool, error) {
 	if !task.ValidID(id) {
 		return PlanProgress{}, false, fmt.Errorf("%q can't name a record", recordID)
 	}
-	plansDir := filepath.Join(d.Outputs.State, "plans")
+	plansDir := filepath.Join(d.Outputs.State, layout.PlansDir)
 	root, err := os.OpenRoot(plansDir)
 	if err != nil {
 		return PlanProgress{}, false, nil
 	}
 	defer root.Close()
-	b, cut, err := readRegular(root, id+".progress.json", 1<<20, false)
+	b, cut, err := readRegular(root, id+".progress.json", maxResultReadBytes, false)
 	if err != nil || cut {
 		return PlanProgress{}, false, nil
 	}

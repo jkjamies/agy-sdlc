@@ -177,7 +177,7 @@ func deriveDoneWorkerStages(row Row, left *RunLeft, out map[string]WorkflowStage
 }
 
 func hasPlan(row Row, runs []store.Run) bool {
-	return row.Plan != "" || len(row.Questions) > 0 || hasStageRun(runs, "plan")
+	return row.Plan != "" || len(row.Questions) > 0 || hasStageRun(runs, store.StagePlan)
 }
 
 func isLiveStage(stage string, names ...string) bool {
@@ -241,7 +241,7 @@ func preStopCaption(row Row, fallback string) string {
 
 func stoppedAtPreStage(row Row, recent []store.Event, runs []store.Run) string {
 	if row.Ticket.Repo == "" {
-		return "route"
+		return store.StageRoute
 	}
 	restartedFound := false
 	for i := len(recent) - 1; i >= 0; i-- {
@@ -255,20 +255,20 @@ func stoppedAtPreStage(row Row, recent []store.Event, runs []store.Run) string {
 			case store.Approval, store.Planned:
 				return "approval"
 			case store.Triaged:
-				return "plan"
+				return store.StagePlan
 			}
 		}
 	}
 	if containsAnyLower(row.Reason, "while planning", "planning") {
-		return "plan"
+		return store.StagePlan
 	}
 	if containsAnyLower(row.Reason, "approval", "replanned", "waited for approval") {
 		return "approval"
 	}
-	if !restartedFound && latestStageName(runs) == "plan" {
-		return "plan"
+	if !restartedFound && latestStageName(runs) == store.StagePlan {
+		return store.StagePlan
 	}
-	return "triage"
+	return store.StageTriage
 }
 
 func triageCaption(row Row) string {
@@ -497,7 +497,7 @@ func stoppedChecksCaption(row Row, left *RunLeft) string {
 	case containsAnyLower(row.Reason, "conflict"):
 		base = "conflicts"
 	}
-	if row.Can("continue") {
+	if row.Can(ActionContinue) {
 		return base + " · Continue"
 	}
 	return base
@@ -508,7 +508,7 @@ func stoppedReviewCaption(row Row) string {
 	if containsAnyLower(row.Reason, "budget of coderabbit reviews", "coderabbit findings after") {
 		base = "reviews spent"
 	}
-	if row.Can("continue") {
+	if row.Can(ActionContinue) {
 		return base + " · Continue"
 	}
 	return base
@@ -540,7 +540,7 @@ func stoppedAgentCaption(row Row) string {
 	case row.State == store.Published:
 		base = "failed"
 	}
-	if row.Can("continue") {
+	if row.Can(ActionContinue) {
 		return base + " · Continue"
 	}
 	return base

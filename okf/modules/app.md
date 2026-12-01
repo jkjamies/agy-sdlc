@@ -71,7 +71,7 @@ owner's login or personal access token has a file of its own
   - defaults `auth_mode` to `app`, `max_rounds` (`DefaultMaxRounds`) to 5,
     `cap_label` to `needs-human`, and `commit_author` to `bot` in `app` mode or
     `owner` in `token` mode;
-  - keeps `max_rounds` between 1 and 15;
+  - keeps `max_rounds` between `MinMaxRounds` (1) and `MaxMaxRounds` (15);
   - refuses a `web` or `api` that isn't https, so codes and tokens never
     cross a network in the clear. Plain http is allowed only on the
     loopback, as for tests.

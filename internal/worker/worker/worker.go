@@ -118,7 +118,7 @@ func StopSignals() []os.Signal {
 	return sigs
 }
 
-func (w Worker) locks() string { return filepath.Join(w.Layout.State, "locks") }
+func (w Worker) locks() string { return filepath.Join(w.Layout.State, layout.LocksDir) }
 
 func (w Worker) logf(format string, args ...any) {
 	if w.Logf != nil {
@@ -148,7 +148,7 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	}
 	defer release()
 	slotWork := filepath.Join(w.Layout.Work, fmt.Sprintf("slot-%d", slot))
-	if err := os.MkdirAll(slotWork, 0o700); err != nil {
+	if err := os.MkdirAll(slotWork, layout.DirMode); err != nil {
 		return task.Result{}, err
 	}
 	info, err := os.Lstat(slotWork)
@@ -256,7 +256,7 @@ func (w Worker) deniedForSlot(home string, slot, slots int) ([]string, error) {
 		extra = append(extra, more...)
 	}
 	if w.Layout.State != "" {
-		extra = append(extra, filepath.Join(w.Layout.State, "plans"))
+		extra = append(extra, filepath.Join(w.Layout.State, layout.PlansDir))
 	}
 	if w.Layout.Work != "" && slot >= 1 {
 		for j := 1; j <= slots; j++ {
@@ -281,7 +281,7 @@ func (w Worker) agentWithDirs(t task.Task, cfg repoconfig.Config, slot, slots in
 		return agy.Runner{}, err
 	}
 	schemaDir := filepath.Join(w.Layout.State, "schemas")
-	if err := os.MkdirAll(schemaDir, 0o700); err != nil {
+	if err := os.MkdirAll(schemaDir, layout.DirMode); err != nil {
 		return agy.Runner{}, err
 	}
 	name, schema := fmt.Sprintf("slot-%d-agent-report.json", slot), agy.ReportSchema
@@ -289,7 +289,7 @@ func (w Worker) agentWithDirs(t task.Task, cfg repoconfig.Config, slot, slots in
 		name, schema = fmt.Sprintf("slot-%d-agent-report-resolve.json", slot), agy.ResolveSchema
 	}
 	schemaPath := filepath.Join(schemaDir, name)
-	if err := os.WriteFile(schemaPath, []byte(schema), 0o600); err != nil {
+	if err := os.WriteFile(schemaPath, []byte(schema), layout.FileMode); err != nil {
 		return agy.Runner{}, err
 	}
 	model := t.Budget.Model

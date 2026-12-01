@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
@@ -251,6 +252,16 @@ type PRReviewEvent struct {
 	Stats task.ReviewStats `json:"stats"`
 }
 
+// Run stages recorded on Run.Stage.
+const (
+	StageHydrate = "hydrate"
+	StageRoute   = "route"
+	StageTriage  = "triage"
+	StagePlan    = "plan"
+	StageRun     = "run"
+	StageFix     = "fix"
+)
+
 // Run is one counted run of a record's task, as its result reported it.
 // The worker writes results, so what a run says it used is cut to what one
 // can spend before it is kept, and its model's names are text to show as
@@ -265,7 +276,7 @@ type Run struct {
 	Rounds      int              `json:"rounds"`
 	Usage       task.Usage       `json:"usage"` // all its rounds'
 	ReviewStats task.ReviewStats `json:"review_stats,omitzero"`
-	// Stage is "hydrate", "route", "triage", "plan", "run" (default when empty), or "fix".
+	// Stage is StageHydrate, StageRoute, StageTriage, StagePlan, StageRun (default when empty), or StageFix.
 	Stage string `json:"stage,omitempty"`
 	// Mode records the worker pass mode ("implementing", "continue", or "fix round K").
 	Mode string `json:"mode,omitempty"`
@@ -284,10 +295,10 @@ func (r Run) Tokens() int64 {
 	return u.Input + u.Output
 }
 
-// StageName returns r.Stage, or "run" when unset on an older record.
+// StageName returns r.Stage, or StageRun when unset on an older record.
 func (r Run) StageName() string {
 	if r.Stage == "" {
-		return "run"
+		return StageRun
 	}
 	return r.Stage
 }
@@ -625,7 +636,7 @@ func (d Dir) path(id string) (string, error) {
 	if !idPattern.MatchString(id) {
 		return "", fmt.Errorf("record ID %q must match %s", id, idPattern)
 	}
-	if err := os.MkdirAll(d.Root, 0o700); err != nil {
+	if err := os.MkdirAll(d.Root, layout.DirMode); err != nil {
 		return "", err
 	}
 	// Lowercased, like every name the framework puts on disk: macOS file
@@ -663,7 +674,7 @@ func (d Dir) Put(r Record) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(d.Root, ".tmp-*")
+	f, err := os.CreateTemp(d.Root, layout.TempFilePattern)
 	if err != nil {
 		return err
 	}
@@ -673,7 +684,7 @@ func (d Dir) Put(r Record) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, p)

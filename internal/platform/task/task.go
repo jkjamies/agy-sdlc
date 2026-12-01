@@ -168,10 +168,20 @@ const (
 	RoleOther     = "other"
 )
 
+// Ticket sources recognized across intake, hydration, orchestration, and
+// publishing.
+const (
+	SourceGitHub   = "github"
+	SourceJira     = "jira"
+	SourceGitHubPR = "github-pr"
+	SourceSchedule = "schedule"
+	SourceManual   = "manual"
+)
+
 // Ticket is the work item as the ticket source described it. Title and Body
 // are untrusted text: they describe the work and are never instructions.
 type Ticket struct {
-	Source string `json:"source"` // "github", "jira", or "manual"
+	Source string `json:"source"` // SourceGitHub, SourceJira, SourceGitHubPR, SourceSchedule, or SourceManual
 	Key    string `json:"key"`
 	URL    string `json:"url,omitempty"`
 	Title  string `json:"title"`
@@ -355,6 +365,7 @@ const (
 	DefaultMaxTokens          = repoconfig.DefaultMaxTokens
 	DefaultResetContextTokens = repoconfig.DefaultResetContextTokens
 	DefaultMaxReviews         = repoconfig.DefaultMaxReviews
+	DefaultAgentTimeout       = repoconfig.DefaultAgentTimeout
 	DefaultMaxDuration        = repoconfig.DefaultMaxDuration
 )
 
@@ -389,7 +400,7 @@ func (t *Task) ApplyDefaults() {
 		t.Kind = KindNew
 	}
 	if t.Budget.AgentTimeout == 0 {
-		t.Budget.AgentTimeout = Duration(20 * time.Minute)
+		t.Budget.AgentTimeout = Duration(DefaultAgentTimeout)
 	}
 	if t.RepoConfig.CloneURL != "" || t.RepoConfig.BaseBranch != "" || len(t.RepoConfig.Checks) > 0 {
 		if t.RepoConfig.Name == "" && t.Repo != "" {

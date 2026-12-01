@@ -15,6 +15,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -327,7 +328,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	}
 	defer releaseTask()
 	tasks := dirs.tasks()
-	if err := os.MkdirAll(tasks, 0o700); err != nil {
+	if err := os.MkdirAll(tasks, layout.DirMode); err != nil {
 		return p, err
 	}
 	name := strings.ToLower(t.ID)
@@ -602,7 +603,7 @@ func readPRRecord(path string) (prRecord, error) {
 }
 
 func writePRRecord(path string, r prRecord) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), layout.DirMode); err != nil {
 		return err
 	}
 	return writeJSON(path, r)
@@ -1024,7 +1025,7 @@ func resolveTaskWithPrior(ac app.Config, cfg repoconfig.Config, pr resolve.PR, d
 		Kind:    task.KindResolve,
 		Repo:    cfg.Name,
 		BaseRef: pr.BaseRef,
-		Ticket: task.Ticket{Source: "github-pr", Key: strings.TrimPrefix(pr.HeadRef, publish.BranchPrefix),
+		Ticket: task.Ticket{Source: task.SourceGitHubPR, Key: strings.TrimPrefix(pr.HeadRef, publish.BranchPrefix),
 			URL: pr.URL, Title: title, Body: pr.Body},
 		Budget: cfg.Budget,
 		PR:     &task.PullRequest{Number: pr.Number, HeadRef: pr.HeadRef, HeadSHA: pr.HeadSHA, BaseSHA: d.BaseSHA, Round: d.Seq, PriorReviewed: priorReviewed},

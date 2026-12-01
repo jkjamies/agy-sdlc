@@ -20,6 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
 
@@ -69,7 +70,7 @@ func newKey() (string, error) {
 // writePrivate writes a file only its owner can read, through a temporary
 // file and a rename, so no reader sees half of it.
 func writePrivate(path, body string) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), layout.TempFilePattern)
 	if err != nil {
 		return err
 	}
@@ -79,7 +80,7 @@ func writePrivate(path, body string) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, path)
@@ -175,12 +176,12 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			next = "once you resume: the work is paused"
 		}
 		switch a.Kind {
-		case "pause":
+		case page.ActionPause:
 			if err := q.Pause(); err != nil {
 				return "", err
 			}
 			return "Paused. A pass running now finishes, and so does a task; no other pass runs, and no task starts, until you resume.", nil
-		case "resume":
+		case page.ActionResume:
 			if err := q.Resume(); err != nil {
 				return "", err
 			}
@@ -191,7 +192,7 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			default:
 			}
 			return "Resumed. A pass starts within a minute.", nil
-		case "retry", "reset", "continue", "approve", "model", "cancel", "adopt", "drop", "schedule-run":
+		case page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun:
 		default:
 			return "", fmt.Errorf("there is no action %q", a.Kind)
 		}
@@ -212,31 +213,31 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			}
 			var r result
 			switch a.Kind {
-			case "retry":
+			case page.ActionRetry:
 				r.err = o.Retry(a.ID)
 				r.said = a.ID + " retries " + next + "."
-			case "reset":
+			case page.ActionReset:
 				r.err = o.Reset(a.ID)
 				r.said = a.ID + " starts over " + next + "."
-			case "continue":
+			case page.ActionContinue:
 				r.err = o.Continue(a.ID)
 				r.said = a.ID + " continues from its saved patch " + next + "."
-			case "model":
+			case page.ActionModel:
 				var rec store.Record
 				if rec, r.err = o.Pick(a.ID, a.Model); r.err == nil {
 					r.said = picked(rec)
 				}
-			case "cancel":
+			case page.ActionCancel:
 				r.said, r.err = o.Cancel(a.ID)
-			case "adopt":
+			case page.ActionAdopt:
 				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
 				r.said, r.err = o.Adopt(actCtx, a.ID)
 				cancel()
-			case "drop":
+			case page.ActionDrop:
 				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
 				r.said, r.err = o.Drop(actCtx, a.ID)
 				cancel()
-			case "schedule-run":
+			case page.ActionScheduleRun:
 				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
 				var rec store.Record
 				rec, r.err = o.RunSchedule(actCtx, a.ID)
@@ -316,7 +317,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		return nil, fmt.Errorf("--page: %w", err)
 	}
 	listening := ln.Addr().String()
-	table := store.Dir{Root: filepath.Join(dirs.Own, "table")}
+	table := store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}
 	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
 	p := &page.Page{
 		Key: key, Addr: listening,

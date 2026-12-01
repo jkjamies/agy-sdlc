@@ -149,9 +149,9 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 			},
 			ExtraTexts: extraTexts,
 		}
-		if js, ok := src.(ticketJiraReader); ok && rec.Ticket.Source == "jira" {
+		if js, ok := src.(ticketJiraReader); ok && rec.Ticket.Source == task.SourceJira {
 			in.Jira = jiraHydrateAdapter{src: js}
-		} else if gs, ok := src.(ticketGitHubReader); ok && rec.Ticket.Source == "github" {
+		} else if gs, ok := src.(ticketGitHubReader); ok && rec.Ticket.Source == task.SourceGitHub {
 			in.GitHub = githubHydrateAdapter{src: gs}
 		}
 		b, err := (hydrator.Hydrator{

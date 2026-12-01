@@ -11,6 +11,24 @@ import (
 	"strings"
 )
 
+// Private permissions and umask check for framework-owned directories and files.
+const (
+	DirMode         fs.FileMode = 0o700
+	FileMode        fs.FileMode = 0o600
+	PrivatePermMask fs.FileMode = 0o077
+)
+
+// Shared directory and file names under the framework's home and state roots.
+const (
+	HomeDirName     = ".agy-sdlc"
+	LocksDir        = "locks"
+	TableDir        = "table"
+	LogsDir         = "logs"
+	PlansDir        = "plans"
+	ResultFile      = "result.json"
+	TempFilePattern = ".tmp-*"
+)
+
 // Layout says where a task's files go. Work holds only checkouts, which agy is
 // allowed to write. State holds each checkout's git directory and the task's
 // outputs, which agy must not be able to write.
@@ -31,7 +49,7 @@ func New(work, state string) (Layout, error) {
 		if p == "" {
 			return Layout{}, errors.New("work and state roots are required")
 		}
-		if err := os.MkdirAll(p, 0o700); err != nil {
+		if err := os.MkdirAll(p, DirMode); err != nil {
 			return Layout{}, err
 		}
 		resolved, err := filepath.EvalSymlinks(p)

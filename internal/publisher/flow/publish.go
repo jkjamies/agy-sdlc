@@ -43,7 +43,7 @@ type Dirs struct {
 }
 
 func (d Dirs) out(id string) string { return d.Outputs.For(id).Out }
-func (d Dirs) locks() string        { return filepath.Join(d.Own, "locks") }
+func (d Dirs) locks() string        { return filepath.Join(d.Own, layout.LocksDir) }
 func (d Dirs) tasks() string        { return filepath.Join(d.Own, "tasks") }
 func (d Dirs) pr(repo string, number int) string {
 	return filepath.Join(d.Own, "prs", fmt.Sprintf("%s-%d.json", strings.ToLower(repo), number))
@@ -144,7 +144,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	}
 	out := dirs.out(t.ID)
 	marker := dirs.record(t.ID)
-	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(marker), layout.DirMode); err != nil {
 		return Published{}, err
 	}
 	p, err := readPublished(marker)
@@ -1186,7 +1186,7 @@ func (d Dirs) Result(id string) (task.Result, error) {
 // readResult reads a task's result.json and checks that it belongs to the
 // task.
 func readResult(out string, t task.Task) (task.Result, error) {
-	b, err := os.ReadFile(filepath.Join(out, "result.json"))
+	b, err := os.ReadFile(filepath.Join(out, layout.ResultFile))
 	if err != nil {
 		return task.Result{}, err
 	}
@@ -1214,7 +1214,7 @@ func reviewFindings(out string, res task.Result) ([]coderabbit.Finding, error) {
 		if res.Rounds[i].Review == nil || res.Rounds[i].Review.Log == "" {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(out, "logs", filepath.Base(res.Rounds[i].Review.Log)))
+		raw, err := os.ReadFile(filepath.Join(out, layout.LogsDir, filepath.Base(res.Rounds[i].Review.Log)))
 		if err != nil {
 			return nil, err
 		}
@@ -1278,7 +1278,7 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), layout.TempFilePattern)
 	if err != nil {
 		return err
 	}

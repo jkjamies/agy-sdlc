@@ -27,7 +27,7 @@ func appCmd(args []string) (int, error) {
 	clientID := fs.String("client-id", "", "the GitHub App's client ID, on its settings page")
 	owner := fs.String("owner", "", "your GitHub login")
 	author := fs.String("commit-author", "", "whom the agent's commits name as their author: bot, the App's, or owner, yours")
-	maxRounds := fs.Int("max-rounds", 0, "autonomous pull request fix rounds since your last review before handing off (1..15; default 5)")
+	maxRounds := fs.Int("max-rounds", 0, fmt.Sprintf("autonomous pull request fix rounds since your last review before handing off (%d..%d; default %d)", app.MinMaxRounds, app.MaxMaxRounds, app.DefaultMaxRounds))
 	if err := fs.Parse(args[1:]); err != nil {
 		return 1, err
 	}
@@ -101,8 +101,8 @@ func (e *env) setApp(s appSettings) (string, error) {
 	if s.CommitAuthor != nil && *s.CommitAuthor != "bot" && *s.CommitAuthor != "owner" {
 		return "", errors.New("the commit author must be bot, the App's, or owner, yours")
 	}
-	if s.MaxRounds != nil && (*s.MaxRounds < 1 || *s.MaxRounds > 15) {
-		return "", fmt.Errorf("max_rounds %d isn't between 1 and 15", *s.MaxRounds)
+	if s.MaxRounds != nil && (*s.MaxRounds < app.MinMaxRounds || *s.MaxRounds > app.MaxMaxRounds) {
+		return "", fmt.Errorf("max_rounds %d isn't between %d and %d", *s.MaxRounds, app.MinMaxRounds, app.MaxMaxRounds)
 	}
 	f, err := e.file("app", "")
 	if err != nil {

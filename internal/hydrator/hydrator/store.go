@@ -16,6 +16,12 @@ import (
 	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+)
+
+const (
+	maxBundleReadBytes       = 16 << 20
+	stagedAttachmentFileMode = fs.FileMode(0o400)
 )
 
 // Store manages the orchestrator's canonical context cache under <state>/context/<record-id>/.
@@ -40,7 +46,7 @@ func (s Store) AttachmentsDir(recordID string) (string, error) {
 		return "", err
 	}
 	attDir := filepath.Join(dir, "attachments")
-	if err := os.MkdirAll(attDir, 0o700); err != nil {
+	if err := os.MkdirAll(attDir, layout.DirMode); err != nil {
 		return "", err
 	}
 	return attDir, nil
@@ -75,7 +81,7 @@ func (s Store) Load(recordID string) (ctxbundle.Bundle, bool, error) {
 		return ctxbundle.Bundle{}, false, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(f, maxBundleReadBytes))
 	if err != nil {
 		return ctxbundle.Bundle{}, false, err
 	}
@@ -95,7 +101,7 @@ func (s Store) Save(recordID string, b ctxbundle.Bundle) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "attachments"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "attachments"), layout.DirMode); err != nil {
 		return err
 	}
 	b.RecordID = recordID
@@ -106,7 +112,7 @@ func (s Store) Save(recordID string, b ctxbundle.Bundle) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomicFile(filepath.Join(dir, "bundle.json"), append(data, '\n'), 0o600)
+	return writeAtomicFile(filepath.Join(dir, "bundle.json"), append(data, '\n'), layout.FileMode)
 }
 
 // AttachmentExists reports whether attachment name is cached as a regular file for recordID.
@@ -159,7 +165,7 @@ func (s Store) FetchAttachment(recordID, name, dstPath string, maxBytes int64) e
 		return err
 	}
 	defer f.Close()
-	return copyReaderAtomic(f, dstPath, maxBytes, 0o600)
+	return copyReaderAtomic(f, dstPath, maxBytes, layout.FileMode)
 }
 
 // Stage creates a temporary /tmp/agy-ctx-* read-only directory containing
@@ -200,7 +206,7 @@ func (s Store) Stage(recordID string, b ctxbundle.Bundle) (string, error) {
 			return "", ferr
 		}
 		dst := filepath.Join(stageDir, att.Name)
-		gotSHA, cerr := copyAndHashAtomic(f, dst, ctxbundle.MaxAllowedFileBytes, 0o400)
+		gotSHA, cerr := copyAndHashAtomic(f, dst, ctxbundle.MaxAllowedFileBytes, stagedAttachmentFileMode)
 		_ = f.Close()
 		if cerr != nil {
 			return "", cerr
@@ -222,7 +228,7 @@ func makeContextTempDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(d, 0o700); err != nil {
+	if err := os.Chmod(d, layout.DirMode); err != nil {
 		_ = os.RemoveAll(d)
 		return "", err
 	}
@@ -254,7 +260,7 @@ func openVerifiedRegular(root *os.Root, name string, info fs.FileInfo) (*os.File
 }
 
 func writeAtomicFile(path string, data []byte, mode fs.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), layout.TempFilePattern)
 	if err != nil {
 		return err
 	}

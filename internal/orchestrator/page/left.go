@@ -672,13 +672,13 @@ func passUsage(l RunLeft, run *store.Run) task.Usage {
 
 func stagePassLabel(stage string) string {
 	switch stage {
-	case "hydrate", "hydrating":
+	case store.StageHydrate, task.StageHydrating:
 		return "Hydrate"
-	case "route", "routing":
+	case store.StageRoute, task.StageRouting:
 		return "Route"
-	case "triage", "triaging":
+	case store.StageTriage, task.StageTriaging:
 		return "Triage"
-	case "plan", "planning":
+	case store.StagePlan, task.StagePlanning:
 		return "Plan"
 	default:
 		return stage

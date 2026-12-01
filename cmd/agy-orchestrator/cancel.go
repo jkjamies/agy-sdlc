@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
@@ -38,15 +40,15 @@ func cancelCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
-		return printAnswer(e.ask(context.Background(), request{Kind: "cancel", ID: pos[0]}))
+		return printAnswer(e.ask(context.Background(), request{Kind: page.ActionCancel, ID: pos[0]}))
 	}
 	if err != nil {
 		return 1, err
 	}
 	defer release()
-	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, "table")}, Queue: queue.Dir{Root: e.queueDir}, Now: time.Now}
+	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}, Queue: queue.Dir{Root: e.queueDir}, Now: time.Now}
 	said, err := o.Cancel(pos[0])
 	if err != nil {
 		return 1, err
@@ -71,9 +73,9 @@ func adoptCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
-		return printAnswer(e.ask(context.Background(), request{Kind: "adopt", ID: pos[0]}))
+		return printAnswer(e.ask(context.Background(), request{Kind: page.ActionAdopt, ID: pos[0]}))
 	}
 	if err != nil {
 		return 1, err
@@ -85,7 +87,7 @@ func adoptCmd(args []string) (int, error) {
 	}
 	repos := e.loadRepo
 	o := &orchestrator.Orchestrator{
-		Table:    store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Queue:    queue.Dir{Root: e.queueDir},
 		GitHub:   githubFlows{ac: ac, repos: repos, dirs: dirs},
 		Repos:    repos,
@@ -121,9 +123,9 @@ func dropCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	release, err := lock.Acquire(filepath.Join(dirs.Own, "locks"), "orchestrator")
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
-		return printAnswer(e.ask(context.Background(), request{Kind: "drop", ID: pos[0]}))
+		return printAnswer(e.ask(context.Background(), request{Kind: page.ActionDrop, ID: pos[0]}))
 	}
 	if err != nil {
 		return 1, err
@@ -131,7 +133,7 @@ func dropCmd(args []string) (int, error) {
 	defer release()
 	repos := e.loadRepo
 	o := &orchestrator.Orchestrator{
-		Table:    store.Dir{Root: filepath.Join(dirs.Own, "table")},
+		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Queue:    queue.Dir{Root: e.queueDir},
 		Repos:    repos,
 		RepoList: e.repoConfigs,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // API is the GitHub calls a GitHub source makes; githubapp.Client provides them.
@@ -267,7 +268,7 @@ func (g GitHub) qualify(is ghIssue) (Ticket, bool) {
 		return Ticket{}, false
 	}
 	return Ticket{
-		Source: "github", Key: fmt.Sprintf("%s/%s#%d", g.Owner, g.Repository, is.Number), URL: is.HTMLURL,
+		Source: task.SourceGitHub, Key: fmt.Sprintf("%s/%s#%d", g.Owner, g.Repository, is.Number), URL: is.HTMLURL,
 		Title: is.Title, Body: is.Body, Repo: g.RepoConfig, Labels: labels, Updated: is.UpdatedAt,
 	}, true
 }

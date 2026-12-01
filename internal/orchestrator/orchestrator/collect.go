@@ -495,7 +495,7 @@ func applyOwnerActivity(rec *store.Record, at time.Time) {
 	var reviews int
 	for _, r := range rec.Runs {
 		stage := r.StageName()
-		if (stage != "run" && stage != "fix") || !r.FinishedAt.After(at) {
+		if (stage != store.StageRun && stage != store.StageFix) || !r.FinishedAt.After(at) {
 			continue
 		}
 		tokens += r.Tokens()

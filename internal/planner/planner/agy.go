@@ -196,8 +196,8 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 	if err != nil {
 		return nil, nil, err
 	}
-	plansDir := filepath.Join(a.Layout.State, "plans")
-	if err := os.MkdirAll(plansDir, 0o700); err != nil {
+	plansDir := filepath.Join(a.Layout.State, layout.PlansDir)
+	if err := os.MkdirAll(plansDir, layout.DirMode); err != nil {
 		return nil, nil, err
 	}
 	stateDir, err := os.MkdirTemp(plansDir, "route-")
@@ -210,12 +210,12 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		}()
 	}
 	workDir := filepath.Join(stateDir, "work")
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
+	if err := os.MkdirAll(workDir, layout.DirMode); err != nil {
 		return nil, nil, err
 	}
 
 	stepLogPath := planStepLogPath(plansDir, in.ID, "route")
-	tracker := startPlanProgress(plansDir, in.ID, "routing", filepath.Base(stepLogPath))
+	tracker := startPlanProgress(plansDir, in.ID, task.StageRouting, filepath.Base(stepLogPath))
 	defer tracker.close()
 
 	type checkedOut struct {
@@ -243,7 +243,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 	}
 	in.repoFiles = collectRouteRepoFiles(names, trackedByRepo)
 	schemaPath := filepath.Join(stateDir, "schema.json")
-	if err := os.WriteFile(schemaPath, []byte(routeJSONSchema), 0o600); err != nil {
+	if err := os.WriteFile(schemaPath, []byte(routeJSONSchema), layout.FileMode); err != nil {
 		return nil, nil, fmt.Errorf("write schema: %w", err)
 	}
 	cleanupCtx, settings, err := a.stageInputContext(&in)
@@ -434,8 +434,8 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 	if err != nil {
 		return "", nil, err
 	}
-	plansDir := filepath.Join(a.Layout.State, "plans")
-	if err := os.MkdirAll(plansDir, 0o700); err != nil {
+	plansDir := filepath.Join(a.Layout.State, layout.PlansDir)
+	if err := os.MkdirAll(plansDir, layout.DirMode); err != nil {
 		return "", nil, err
 	}
 	stateDir, err := os.MkdirTemp(plansDir, "plan-")
@@ -448,7 +448,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 		}()
 	}
 	workDir := filepath.Join(stateDir, "work")
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
+	if err := os.MkdirAll(workDir, layout.DirMode); err != nil {
 		return "", nil, err
 	}
 
@@ -466,7 +466,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 		return "", nil, fmt.Errorf("read base commit: %w", err)
 	}
 	schemaPath := filepath.Join(stateDir, "schema.json")
-	if err := os.WriteFile(schemaPath, []byte(schema), 0o600); err != nil {
+	if err := os.WriteFile(schemaPath, []byte(schema), layout.FileMode); err != nil {
 		return "", nil, fmt.Errorf("write schema: %w", err)
 	}
 	cleanupCtx, settings, err := a.stageInputContext(&in)
@@ -658,7 +658,7 @@ func (a *Agy) cloneRepo(ctx context.Context, url, branch string, repo gitx.Repo)
 	}
 	copies := gitx.Copies{
 		Dir:   filepath.Join(a.Layout.State, "copies"),
-		Locks: filepath.Join(a.Layout.State, "locks"),
+		Locks: filepath.Join(a.Layout.State, layout.LocksDir),
 	}
 	return copies.Clone(ctx, url, branch, repo)
 }
@@ -695,11 +695,11 @@ func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schema
 	if a.Run != nil {
 		return a.Run(ctx, dir, prompt, model, schemaPath, timeout, a.Sandbox)
 	}
-	stepFile, err := os.OpenFile(stepLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	stepFile, err := os.OpenFile(stepLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode)
 	if err != nil {
 		return agy.Run{}, fmt.Errorf("open step log: %w", err)
 	}
-	_ = stepFile.Chmod(0o600)
+	_ = stepFile.Chmod(layout.FileMode)
 	defer stepFile.Close()
 	if settings == "" {
 		settings = agy.ReadOnlySettings()
@@ -737,9 +737,9 @@ func planStepLogPath(plansDir, recordID, stage string) string {
 func planProgressStage(stage string) string {
 	switch stage {
 	case "triage":
-		return "triaging"
+		return task.StageTriaging
 	case "plan":
-		return "planning"
+		return task.StagePlanning
 	default:
 		return stage
 	}
@@ -811,7 +811,7 @@ func writePlanAtomic(path string, b []byte) {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, path)

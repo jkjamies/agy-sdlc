@@ -107,9 +107,9 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	home, _ := os.UserHomeDir()
 	e := &env{}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.StringVar(&e.workRoot, "work", filepath.Join(home, ".agy-sdlc", "work"), "checkouts; agy must be allowed to write here and nowhere else")
-	fs.StringVar(&e.stateRoot, "state", filepath.Join(home, ".agy-sdlc", "state"), "git directories and outputs; must be outside --work")
-	fs.StringVar(&e.appPath, "app", filepath.Join(home, ".agy-sdlc", "github-app.json"), "the GitHub App config, for publish and resolve")
+	fs.StringVar(&e.workRoot, "work", filepath.Join(home, layout.HomeDirName, "work"), "checkouts; agy must be allowed to write here and nowhere else")
+	fs.StringVar(&e.stateRoot, "state", filepath.Join(home, layout.HomeDirName, "state"), "git directories and outputs; must be outside --work")
+	fs.StringVar(&e.appPath, "app", filepath.Join(home, layout.HomeDirName, "github-app.json"), "the GitHub App config, for publish and resolve")
 	fs.StringVar(&e.outputs, "outputs", "", "for publish and resolve: the worker's state root, to read results from; --state by default")
 	fs.BoolVar(&e.sandbox, "sandbox", true, "run agy with --sandbox")
 	fs.StringVar(&e.ownerLogin, "owner-login", "", "when this user isn't the orchestrator's: the owner's GitHub login file, which this user must not be able to read")
@@ -172,7 +172,7 @@ func (e *env) keyGuard(shared bool) error {
 	return nil
 }
 
-func (e *env) locks(l layout.Layout) string { return filepath.Join(l.State, "locks") }
+func (e *env) locks(l layout.Layout) string { return filepath.Join(l.State, layout.LocksDir) }
 
 // loadTask reads a task file and its embedded repo config.
 func (e *env) loadTask(path string) (task.Task, repoconfig.Config, error) {
@@ -233,7 +233,7 @@ func report(res task.Result, ly layout.Layout) {
 		model = printable(res.Model.ID)
 	}
 	fmt.Printf("rounds %d on %s, reviews %d, tokens %d\n", len(res.Rounds), model, res.ReviewsUsed, res.TotalTokens)
-	fmt.Printf("result: %s\n", filepath.Join(ly.For(res.TaskID).Out, "result.json"))
+	fmt.Printf("result: %s\n", filepath.Join(ly.For(res.TaskID).Out, layout.ResultFile))
 }
 
 func exitCode(o task.Outcome) int {

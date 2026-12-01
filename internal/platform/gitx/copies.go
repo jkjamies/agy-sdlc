@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 )
@@ -54,7 +55,7 @@ func (c Copies) Clone(ctx context.Context, url, branch string, r Repo) error {
 		return fmt.Errorf("the copies fetch over https, ssh or a local path, and %s is over %q", url, p)
 	}
 	name := copyName(url)
-	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+	if err := os.MkdirAll(c.Dir, layout.DirMode); err != nil {
 		return err
 	}
 	// A link here would send every copy, and what is written to it,
@@ -199,7 +200,7 @@ func prepare(ctx context.Context, dir string) error {
 	if err := os.Remove(cfg); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	f, err := os.OpenFile(cfg, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(cfg, os.O_WRONLY|os.O_CREATE|os.O_EXCL, layout.FileMode)
 	if err != nil {
 		return err
 	}

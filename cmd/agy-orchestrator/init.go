@@ -13,6 +13,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ghname"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
@@ -22,7 +23,7 @@ import (
 func initCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("init")
-	work := fs.String("work", filepath.Join(home, ".agy-sdlc", "work"), "the work root agy may write")
+	work := fs.String("work", filepath.Join(home, layout.HomeDirName, "work"), "the work root agy may write")
 	clientID := fs.String("client-id", "", "for a new App config: the GitHub App's client ID, on its settings page")
 	owner := fs.String("owner", "", "for a new App config: your GitHub login")
 	tokenMode := fs.Bool("token", false, "for a new App config: authenticate with a personal access token instead of a GitHub App")
@@ -174,7 +175,7 @@ func notHome(dir string) error {
 func (e *env) makeFolders(work string) ([]string, error) {
 	var tightened []string
 	for _, dir := range e.folders(work) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := os.MkdirAll(dir, layout.DirMode); err != nil {
 			return nil, err
 		}
 		info, err := os.Lstat(dir)
@@ -184,8 +185,8 @@ func (e *env) makeFolders(work string) ([]string, error) {
 		if !info.IsDir() {
 			return nil, fmt.Errorf("%s is not a folder", dir)
 		}
-		if info.Mode().Perm()&0o077 != 0 {
-			if err := os.Chmod(dir, 0o700); err != nil {
+		if info.Mode().Perm()&layout.PrivatePermMask != 0 {
+			if err := os.Chmod(dir, layout.DirMode); err != nil {
 				return nil, err
 			}
 			tightened = append(tightened, dir)
@@ -278,7 +279,7 @@ func writeNew(path string, v any) error {
 	if found := secretscan.Found(string(b)); len(found) > 0 {
 		return fmt.Errorf("%s holds what looks like a credential (%s); secrets belong in their own files", path, strings.Join(found, ", "))
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, layout.FileMode)
 	if err != nil {
 		return err
 	}

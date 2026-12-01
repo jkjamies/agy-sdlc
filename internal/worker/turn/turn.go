@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -120,7 +121,7 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 	if serr == nil {
 		stepWriter = stepFile
 		defer stepFile.Close()
-		round.AgentLog = "logs/" + stepName
+		round.AgentLog = layout.LogsDir + "/" + stepName
 		if round.ContextReset {
 			_, _ = fmt.Fprintf(stepFile, "--- context-reset fresh conversation (context_tokens >= reset_context_tokens=%d) ---\n", r.Task.Budget.ResetContext())
 		}
@@ -195,7 +196,7 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 		if rerr == nil {
 			defer recSteps.Close()
 			recWriter = recSteps
-			recLog = "logs/" + recName
+			recLog = layout.LogsDir + "/" + recName
 			if stepFile != nil {
 				_, _ = fmt.Fprintf(stepFile, "--- denial-recovery conversation=%s denied=%s ---\n", *conversation, strings.Join(denied, ","))
 				recWriter = io.MultiWriter(stepFile, recSteps)
@@ -288,7 +289,7 @@ func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, 
 	if cerr == nil {
 		defer contSteps.Close()
 		contWriter = contSteps
-		contLog = "logs/" + contName
+		contLog = layout.LogsDir + "/" + contName
 		if stepFile != nil {
 			_, _ = fmt.Fprintf(stepFile, "--- continuation conversation=%s turn=%d ---\n", *conversation, cont)
 			contWriter = io.MultiWriter(stepFile, contSteps)
@@ -458,14 +459,14 @@ func (r *Runner) clearIntra() {
 }
 
 func (r *Runner) openLog(name string) (*os.File, error) {
-	return os.OpenFile(filepath.Join(r.OutDir, "logs", name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	return os.OpenFile(filepath.Join(r.OutDir, layout.LogsDir, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode)
 }
 
 func (r *Runner) writeLog(name string, b []byte) {
 	if r.OutDir == "" {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(r.OutDir, "logs", name), b, 0o600)
+	_ = os.WriteFile(filepath.Join(r.OutDir, layout.LogsDir, name), b, layout.FileMode)
 }
 
 func appendUnique(dst []string, more ...string) []string {

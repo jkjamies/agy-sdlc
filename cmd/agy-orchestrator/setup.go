@@ -22,6 +22,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -109,8 +110,8 @@ func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
 			settings.ClearMaxRounds = true
 		} else {
 			n, err := strconv.Atoi(rounds)
-			if err != nil || n < 1 || n > 15 {
-				return "", errors.New("autonomous PR fix rounds must be between 1 and 15")
+			if err != nil || n < app.MinMaxRounds || n > app.MaxMaxRounds {
+				return "", fmt.Errorf("autonomous PR fix rounds must be between %d and %d", app.MinMaxRounds, app.MaxMaxRounds)
 			}
 			settings.MaxRounds = &n
 		}
@@ -574,7 +575,7 @@ func (e *env) editConfigLocked(change func(map[string]json.RawMessage) error, be
 		path = resolved
 	}
 	if dir := strings.TrimSpace(e.stateRoot); dir != "" {
-		locksDir := filepath.Join(dir, "locks")
+		locksDir := filepath.Join(dir, layout.LocksDir)
 		if info, serr := os.Stat(locksDir); serr == nil && info.IsDir() {
 			release, lerr := lock.AcquireWait(context.Background(), locksDir, "orchestrator-config")
 			if lerr != nil {
@@ -618,7 +619,7 @@ func (e *env) editConfigLocked(change func(map[string]json.RawMessage) error, be
 	if found := secretscan.Found(string(out)); len(found) > 0 {
 		return fmt.Errorf("it holds what looks like a credential (%s): keep it in a file of its own, which the config names", strings.Join(found, ", "))
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), layout.TempFilePattern)
 	if err != nil {
 		return err
 	}
@@ -629,7 +630,7 @@ func (e *env) editConfigLocked(change func(map[string]json.RawMessage) error, be
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr != nil {
 		return werr
@@ -810,12 +811,12 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 			Cached:     srv.Cached,
 			TotalCount: len(srv.Tools),
 		}
-		if !srv.Cached || srv.Status == "sign-in required" || srv.Status == "uncached" || srv.Status == "error" || srv.Status == "disconnected" {
+		if !srv.Cached || srv.Status == "sign-in required" || srv.Status == "uncached" || srv.Status == "error" || srv.Status == ctxbundle.MCPStatusDisconnected {
 			pSrv.NeedsAttention = true
 			switch srv.Status {
 			case "sign-in required", "uncached", "":
 				pSrv.AttentionLabel = "sign-in required / uncached"
-			case "enabled", "connected":
+			case ctxbundle.MCPStatusEnabled, ctxbundle.MCPStatusConnected:
 				pSrv.AttentionLabel = "No available tools"
 			default:
 				pSrv.AttentionLabel = srv.Status
@@ -871,7 +872,7 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 }
 
 func mcpServerBadge(srv ctxbundle.MCPServer) string {
-	if srv.Source == "plugin" && srv.Plugin != "" {
+	if srv.Source == ctxbundle.MCPSourcePlugin && srv.Plugin != "" {
 		return "plugin: " + srv.Plugin
 	}
 	switch {
@@ -882,7 +883,7 @@ func mcpServerBadge(srv ctxbundle.MCPServer) string {
 	case srv.Status != "" && srv.Cached:
 		return srv.Status
 	default:
-		return "standalone"
+		return ctxbundle.MCPSourceStandalone
 	}
 }
 

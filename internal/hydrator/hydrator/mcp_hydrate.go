@@ -20,6 +20,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 
 	_ "embed"
@@ -182,15 +183,15 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 		return MCPPassResult{}, fmt.Errorf("create mcp hydration temp dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
-	if err := os.Chmod(tmpDir, 0o700); err != nil {
+	if err := os.Chmod(tmpDir, layout.DirMode); err != nil {
 		return MCPPassResult{}, err
 	}
 	workDir := filepath.Join(tmpDir, "work")
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
+	if err := os.MkdirAll(workDir, layout.DirMode); err != nil {
 		return MCPPassResult{}, err
 	}
 	schemaPath := filepath.Join(tmpDir, "schema.json")
-	if err := os.WriteFile(schemaPath, []byte(mcpHydrateSchema), 0o600); err != nil {
+	if err := os.WriteFile(schemaPath, []byte(mcpHydrateSchema), layout.FileMode); err != nil {
 		return MCPPassResult{}, fmt.Errorf("write mcp hydration schema: %w", err)
 	}
 	timeout := r.Timeout
@@ -283,7 +284,7 @@ func startMCPPlanProgress(plansDir, recordID, model string, started time.Time, n
 	if dir == "" || !task.ValidID(cleanID) {
 		return nil, nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, layout.DirMode); err != nil {
 		return nil, nil
 	}
 	root, err := os.OpenRoot(dir)
@@ -322,11 +323,11 @@ func startMCPPlanProgress(plansDir, recordID, model string, started time.Time, n
 
 func createConfinedStepLog(root *os.Root, stepName string) (*os.File, error) {
 	tmpName := ".tmp-hydrate-" + strings.ToLower(rand.Text())
-	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, layout.FileMode)
 	if err != nil {
 		return nil, err
 	}
-	if err := f.Chmod(0o600); err != nil {
+	if err := f.Chmod(layout.FileMode); err != nil {
 		_ = f.Close()
 		_ = root.Remove(tmpName)
 		return nil, err
@@ -391,7 +392,7 @@ func (p *mcpPlanProgress) writeLocked() {
 	if err != nil {
 		return
 	}
-	_ = writeRootAtomicFile(p.root, p.progName, append(b, '\n'), 0o600)
+	_ = writeRootAtomicFile(p.root, p.progName, append(b, '\n'), layout.FileMode)
 }
 
 func (p *mcpPlanProgress) close() {

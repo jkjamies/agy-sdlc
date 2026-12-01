@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -69,11 +70,16 @@ type LeftFinding struct {
 
 // What Left shows of each part, at most.
 const (
-	maxLeftPatch    = 256 << 10
-	maxLeftTail     = 16 << 10
-	maxLeftFindings = 100
-	maxLeftText     = 2000 // characters of a reason, a summary or a finding's title
-	maxSavedPatch   = 16 << 20
+	maxLeftPatch          = 256 << 10
+	maxLeftTail           = 16 << 10
+	maxLeftFindings       = 100
+	maxLeftText           = 2000 // characters of a reason, a summary or a finding's title
+	maxSavedPatch         = 16 << 20
+	maxResultReadBytes    = 1 << 20
+	maxReviewLogReadBytes = 8 << 20
+	maxLeftModeRunes      = 40
+	maxLeftCheckNameRunes = 100
+	maxLeftSeverityRunes  = 20
 )
 
 // leftWithheld stands in for text that looks like it holds a credential.
@@ -165,7 +171,7 @@ func (d Dirs) LatestAttemptResult(id string, issued time.Time) (task.Result, boo
 		if oerr != nil {
 			continue
 		}
-		b, cut, rerr := readRegular(passRoot, "result.json", 1<<20, false)
+		b, cut, rerr := readRegular(passRoot, layout.ResultFile, maxResultReadBytes, false)
 		_ = passRoot.Close()
 		if rerr != nil || cut {
 			continue
@@ -265,7 +271,7 @@ func matchAttemptIssued(res task.Result, issued time.Time) bool {
 }
 
 func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, error) {
-	b, _, err := readRegular(root, "result.json", 1<<20, false)
+	b, _, err := readRegular(root, layout.ResultFile, maxResultReadBytes, false)
 	if err != nil {
 		return Left{}, fmt.Errorf("%s's result: %w", id, err)
 	}
@@ -273,7 +279,7 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 	if err != nil {
 		return Left{}, err
 	}
-	l := Left{TaskID: id, Mode: leftText(res.Mode, 40), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), 40), Reason: leftText(res.Reason, maxLeftText),
+	l := Left{TaskID: id, Mode: leftText(res.Mode, maxLeftModeRunes), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), maxLeftModeRunes), Reason: leftText(res.Reason, maxLeftText),
 		Summary: leftText(res.AgentSummary, maxLeftText), Usage: res.Usage()}
 	if len(res.Rounds) > 0 {
 		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
@@ -281,7 +287,7 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 	if n := len(res.Rounds); n > 0 {
 		last := res.Rounds[n-1]
 		for _, c := range last.Checks {
-			name := leftText(c.Name, 100)
+			name := leftText(c.Name, maxLeftCheckNameRunes)
 			l.Checks = append(l.Checks, LeftCheck{Name: name, OK: c.OK, Seconds: c.Seconds})
 			if c.OK || l.Failed != "" {
 				continue
@@ -310,12 +316,12 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 			}
 		}
 		if r := last.Review; r != nil && r.Log != "" {
-			if raw, _, err := readRegular(root, logName(r.Log), 8<<20, false); err == nil {
+			if raw, _, err := readRegular(root, logName(r.Log), maxReviewLogReadBytes, false); err == nil {
 				for _, f := range coderabbit.Parse(raw).Findings {
 					if len(l.Findings) == maxLeftFindings {
 						break
 					}
-					l.Findings = append(l.Findings, LeftFinding{Severity: leftText(strings.ToLower(strings.TrimSpace(f.Severity)), 20),
+					l.Findings = append(l.Findings, LeftFinding{Severity: leftText(strings.ToLower(strings.TrimSpace(f.Severity)), maxLeftSeverityRunes),
 						File: leftText(f.FileName, maxLeftText), Line: f.StartLine, Title: leftText(findingTitle(f), maxLeftText)})
 				}
 			} else {
@@ -351,7 +357,7 @@ func (d Dirs) HasPatch(t task.Task) error {
 		return fmt.Errorf("%s has no saved patch to continue from (its outputs are missing or pruned); use retry to start over", id)
 	}
 	defer root.Close()
-	b, cut, err := readRegular(root, "result.json", 1<<20, false)
+	b, cut, err := readRegular(root, layout.ResultFile, maxResultReadBytes, false)
 	if err != nil || cut {
 		return fmt.Errorf("%s has no saved patch to continue from (its last result is missing or unreadable); use retry to start over", id)
 	}
@@ -393,7 +399,7 @@ func (d Dirs) HasPatch(t task.Task) error {
 
 // logName is the file a result names in the outputs' logs, by its base name
 // alone, so a result can't name one elsewhere.
-func logName(name string) string { return "logs/" + path.Base(name) }
+func logName(name string) string { return layout.LogsDir + "/" + path.Base(name) }
 
 // findingTitle is a finding's title, or with none, the first line of what
 // it says.

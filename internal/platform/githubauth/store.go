@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 )
 
@@ -33,7 +34,7 @@ func (s Store) Load() (Tokens, error) {
 	if !info.Mode().IsRegular() {
 		return Tokens{}, fmt.Errorf("%s is not a regular file", s.Path)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if info.Mode().Perm()&layout.PrivatePermMask != 0 {
 		return Tokens{}, fmt.Errorf("%s is readable by other users; run chmod 600 on it", s.Path)
 	}
 	b, err := os.ReadFile(s.Path)
@@ -53,7 +54,7 @@ func (s Store) Load() (Tokens, error) {
 // Save writes the login, readable by its owner alone.
 func (s Store) Save(t Tokens) error {
 	dir := filepath.Dir(s.Path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, layout.DirMode); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(t, "", "  ")
@@ -70,7 +71,7 @@ func (s Store) Save(t Tokens) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, s.Path)

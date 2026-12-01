@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // RepoCache keeps the repositories a personal access token reaches, so the
@@ -61,7 +63,7 @@ func (r RepoCache) Load(owner, api, token string) ([]InstalledRepo, bool) {
 		return nil, false
 	}
 	info, err := os.Lstat(r.Path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&layout.PrivatePermMask != 0 {
 		return nil, false
 	}
 	b, err := os.ReadFile(r.Path)
@@ -82,7 +84,7 @@ func (r RepoCache) Save(owner, api, token string, repos []InstalledRepo) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(r.Path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(r.Path), layout.DirMode); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(r.Path), ".token-repos-*")
@@ -95,7 +97,7 @@ func (r RepoCache) Save(owner, api, token string, repos []InstalledRepo) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, r.Path)

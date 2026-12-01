@@ -153,7 +153,25 @@ const (
 	DefaultMaxReviews         = 5
 	DefaultCheckFixes         = 5
 	DefaultMinorThreshold     = 3
+	DefaultAgentTimeout       = 20 * time.Minute
 	DefaultMaxDuration        = 3 * time.Hour
+)
+
+// Bounds for a run's budget settings.
+const (
+	MinCheckFixes         = 0
+	MaxCheckFixes         = 10
+	MinMinorThreshold     = 0
+	MaxMinorThreshold     = 10
+	MinBudgetTokens       = 10_000
+	MaxBudgetTokens       = 75_000_000
+	MinResetContextTokens = 25_000
+	MaxResetContextTokens = 1_000_000
+	MinBudgetReviews      = 1
+	MaxBudgetReviews      = 15
+	MaxAgentTimeout       = 2 * time.Hour
+	MinBudgetDuration     = 10 * time.Minute
+	MaxBudgetDuration     = 12 * time.Hour
 )
 
 // modelPattern is an agy model ID: letters, digits, dots, underscores and
@@ -222,30 +240,30 @@ func (b Budget) Duration() time.Duration {
 func (b Budget) Validate() error {
 	var errs []error
 	if b.MaxCheckFixes != nil {
-		if n := *b.MaxCheckFixes; n < 0 || n > 10 {
-			errs = append(errs, fmt.Errorf("max_check_fixes %d must be between 0 and 10", n))
+		if n := *b.MaxCheckFixes; n < MinCheckFixes || n > MaxCheckFixes {
+			errs = append(errs, fmt.Errorf("max_check_fixes %d must be between %d and %d", n, MinCheckFixes, MaxCheckFixes))
 		}
 	}
 	if b.MinorThreshold != nil {
-		if n := *b.MinorThreshold; n < 0 || n > 10 {
-			errs = append(errs, fmt.Errorf("minor_threshold %d must be between 0 and 10", n))
+		if n := *b.MinorThreshold; n < MinMinorThreshold || n > MaxMinorThreshold {
+			errs = append(errs, fmt.Errorf("minor_threshold %d must be between %d and %d", n, MinMinorThreshold, MaxMinorThreshold))
 		}
 	}
-	if n := b.Tokens(); n < 10_000 || n > 75_000_000 {
-		errs = append(errs, fmt.Errorf("max_tokens %d must be between 10000 and 75000000", n))
+	if n := b.Tokens(); n < MinBudgetTokens || n > MaxBudgetTokens {
+		errs = append(errs, fmt.Errorf("max_tokens %d must be between %d and %d", n, MinBudgetTokens, MaxBudgetTokens))
 	}
 	if b.ResetContextTokens != nil {
-		if n := *b.ResetContextTokens; n != 0 && (n < 25_000 || n > 1_000_000) {
-			errs = append(errs, fmt.Errorf("reset_context_tokens %d must be 0 or between 25000 and 1000000", n))
+		if n := *b.ResetContextTokens; n != 0 && (n < MinResetContextTokens || n > MaxResetContextTokens) {
+			errs = append(errs, fmt.Errorf("reset_context_tokens %d must be 0 or between %d and %d", n, MinResetContextTokens, MaxResetContextTokens))
 		}
 	}
-	if n := b.Reviews(); n < 1 || n > 15 {
-		errs = append(errs, fmt.Errorf("max_reviews %d must be between 1 and 15", n))
+	if n := b.Reviews(); n < MinBudgetReviews || n > MaxBudgetReviews {
+		errs = append(errs, fmt.Errorf("max_reviews %d must be between %d and %d", n, MinBudgetReviews, MaxBudgetReviews))
 	}
-	if d := time.Duration(b.AgentTimeout); d < 0 || d > 2*time.Hour {
+	if d := time.Duration(b.AgentTimeout); d < 0 || d > MaxAgentTimeout {
 		errs = append(errs, fmt.Errorf("agent_timeout %s must be at most 2h", d))
 	}
-	if d := b.Duration(); d < 10*time.Minute || d > 12*time.Hour {
+	if d := b.Duration(); d < MinBudgetDuration || d > MaxBudgetDuration {
 		errs = append(errs, fmt.Errorf("max_duration %s must be between 10m and 12h", d))
 	}
 	if b.Model != "" && !ValidModel(b.Model) {
@@ -302,6 +320,14 @@ const (
 	DefaultSpendReviews = 60
 )
 
+// Bounds for a ticket's spend cap across runs.
+const (
+	MinSpendTokens  = 10_000
+	MaxSpendTokens  = 300_000_000
+	MinSpendReviews = 1
+	MaxSpendReviews = 200
+)
+
 // Tokens returns MaxTokens, or DefaultSpendTokens when it is not set.
 func (s Spend) Tokens() int64 {
 	if s.MaxTokens == 0 {
@@ -321,11 +347,11 @@ func (s Spend) Reviews() int {
 // Validate rejects a spend cap out of range.
 func (s Spend) Validate() error {
 	var errs []error
-	if n := s.Tokens(); n < 10_000 || n > 300_000_000 {
-		errs = append(errs, fmt.Errorf("max_tokens %d must be between 10000 and 300000000", n))
+	if n := s.Tokens(); n < MinSpendTokens || n > MaxSpendTokens {
+		errs = append(errs, fmt.Errorf("max_tokens %d must be between %d and %d", n, MinSpendTokens, MaxSpendTokens))
 	}
-	if n := s.Reviews(); n < 1 || n > 200 {
-		errs = append(errs, fmt.Errorf("max_reviews %d must be between 1 and 200", n))
+	if n := s.Reviews(); n < MinSpendReviews || n > MaxSpendReviews {
+		errs = append(errs, fmt.Errorf("max_reviews %d must be between %d and %d", n, MinSpendReviews, MaxSpendReviews))
 	}
 	return errors.Join(errs...)
 }

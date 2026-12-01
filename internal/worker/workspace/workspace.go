@@ -215,7 +215,7 @@ func (w *Workspace) RunSetup(ctx context.Context) error {
 				p.CheckIndex = i + 1
 				p.CheckTotal = len(w.Config.Setup)
 				p.CurrentCheck = fmt.Sprintf("setup-%d", i+1)
-				p.ActiveLog = "logs/" + logName
+				p.ActiveLog = layout.LogsDir + "/" + logName
 			})
 		}
 		if err := w.Exec(ctx, argv, DefaultCheckTimeout, logName); err != nil {
@@ -358,7 +358,7 @@ func makeScopedDir(pattern string) (string, error) {
 			return "", err
 		}
 	}
-	if err := os.Chmod(raw, 0o700); err != nil {
+	if err := os.Chmod(raw, layout.DirMode); err != nil {
 		_ = os.RemoveAll(raw)
 		return "", err
 	}
@@ -416,7 +416,7 @@ func PrepareResumeDirs(p layout.Paths) (string, error) {
 		}
 	}
 	stageOut := filepath.Join(p.State, "out.stage")
-	if err := os.MkdirAll(filepath.Join(stageOut, "logs"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(stageOut, layout.LogsDir), layout.DirMode); err != nil {
 		return "", fmt.Errorf("create output directory: %w", err)
 	}
 	return stageOut, nil
@@ -440,7 +440,7 @@ func PrepareCleanDirs(p layout.Paths) error {
 			return fmt.Errorf("clear old task files: %w", err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(p.Out, "logs"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(p.Out, layout.LogsDir), layout.DirMode); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
 	return nil
@@ -451,7 +451,7 @@ func PrepareCleanDirs(p layout.Paths) error {
 // MaxArchivedPasses.
 func ArchivePass(stateDir, srcOut string, resultBytes []byte) (string, error) {
 	attemptsRoot := filepath.Join(stateDir, AttemptsDir)
-	if err := os.MkdirAll(attemptsRoot, 0o700); err != nil {
+	if err := os.MkdirAll(attemptsRoot, layout.DirMode); err != nil {
 		return "", fmt.Errorf("create attempts directory: %w", err)
 	}
 	nextSeq, err := nextAttemptSeq(attemptsRoot)
@@ -468,27 +468,27 @@ func ArchivePass(stateDir, srcOut string, resultBytes []byte) (string, error) {
 			_ = os.RemoveAll(stage)
 		}
 	}()
-	if err := os.Chmod(stage, 0o700); err != nil {
+	if err := os.Chmod(stage, layout.DirMode); err != nil {
 		return "", fmt.Errorf("chmod archived pass: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(stage, "logs"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(stage, layout.LogsDir), layout.DirMode); err != nil {
 		return "", fmt.Errorf("create archived logs directory: %w", err)
 	}
 	if len(resultBytes) == 0 && srcOut != "" {
 		outRoot, oerr := os.OpenRoot(srcOut)
 		if oerr == nil {
-			resultBytes, _ = readRegularInRoot(outRoot, "result.json", MaxCheckpointResult)
+			resultBytes, _ = readRegularInRoot(outRoot, layout.ResultFile, MaxCheckpointResult)
 			_ = outRoot.Close()
 		}
 	}
 	if len(resultBytes) == 0 {
 		return "", errors.New("no result.json to archive")
 	}
-	if err := os.WriteFile(filepath.Join(stage, "result.json"), resultBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, layout.ResultFile), resultBytes, layout.FileMode); err != nil {
 		return "", fmt.Errorf("write archived result.json: %w", err)
 	}
 	if srcOut != "" {
-		copyLogsToArchive(srcOut, filepath.Join(stage, "logs"))
+		copyLogsToArchive(srcOut, filepath.Join(stage, layout.LogsDir))
 	}
 	dst := filepath.Join(attemptsRoot, fmt.Sprintf("%04d", nextSeq))
 	if err := os.Rename(stage, dst); err != nil {
@@ -530,11 +530,11 @@ func copyLogsToArchive(srcOut, dstLogs string) {
 		return
 	}
 	defer outRoot.Close()
-	info, err := outRoot.Lstat("logs")
+	info, err := outRoot.Lstat(layout.LogsDir)
 	if err != nil || !info.IsDir() {
 		return
 	}
-	logsRoot, err := outRoot.OpenRoot("logs")
+	logsRoot, err := outRoot.OpenRoot(layout.LogsDir)
 	if err != nil {
 		return
 	}
@@ -549,7 +549,7 @@ func copyLogsToArchive(srcOut, dstLogs string) {
 		if !ok {
 			continue
 		}
-		_ = os.WriteFile(filepath.Join(dstLogs, name), data, 0o600)
+		_ = os.WriteFile(filepath.Join(dstLogs, name), data, layout.FileMode)
 	}
 }
 
@@ -623,12 +623,12 @@ func CommitCheckpointDir(stageOut, finalOut, prevOut string) error {
 
 // OpenLog opens a mode-0600 log file under Paths.Out/logs for writing.
 func (w *Workspace) OpenLog(name string) (*os.File, error) {
-	return os.OpenFile(filepath.Join(w.Paths.Out, "logs", name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	return os.OpenFile(filepath.Join(w.Paths.Out, layout.LogsDir, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode)
 }
 
 // WriteLog writes b to Paths.Out/logs/name with mode 0600.
 func (w *Workspace) WriteLog(name string, b []byte) {
-	_ = os.WriteFile(filepath.Join(w.Paths.Out, "logs", name), b, 0o600)
+	_ = os.WriteFile(filepath.Join(w.Paths.Out, layout.LogsDir, name), b, layout.FileMode)
 }
 
 // InstructionFiles lists the configured repository instruction files that
@@ -727,7 +727,7 @@ func WriteAtomic(path string, b []byte) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, path)
@@ -751,7 +751,7 @@ func WriteTempPatch(dir string, patch []byte) (string, error) {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr != nil {
 		_ = os.Remove(tmp)

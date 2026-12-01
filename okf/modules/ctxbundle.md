@@ -23,18 +23,21 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
 - **`Config`, `LimitsConfig`, and `MCPConfig`:** configure `hydrator` in
   `orchestrator.json` (decoded strictly under `DisallowUnknownFields`, rejecting
   unknown keys). `LimitsConfig` overrides per-file (`max_file_mb`, up to
-  500), per-record (`max_total_mb`, up to 2,000), and per-record file count
-  (`max_files`, up to 200) via `EffectiveLimits`. `MCPConfig` stores opt-in
+  `MaxConfigFileMB` = 500), per-record (`max_total_mb`, up to
+  `MaxConfigTotalMB` = 2,000), and per-record file count (`max_files`, up to
+  `MaxConfigFiles` = 200) via `EffectiveLimits`. `MCPConfig` stores opt-in
   per-server exact `server/tool` allowlists (`servers[].name` and
   `servers[].tools`, all off by default and omitted when empty), validated by
   `ValidMCPServer`, `ValidMCPTool`, `ParseMCPTool`, and `BuildMCPConfig`
   (rejecting wildcards `*`, duplicate servers/tools, path traversal `..`, and
   malformed identifiers).
 - **`MCPCatalog`, `MCPServer`, and `MCPTool`:** shared pure-data catalog types
-  describing discovered standalone and `<plugin>_<server>` plugin MCP servers
-  and their cached tool schemas (`ReadOnlyHint` heuristic flag, `StaleCacheDirs`
-  count, and sanitized `Warnings`, omitting commands, URLs, headers, and env
-  values).
+  describing discovered standalone (`MCPSourceStandalone`) and `<plugin>_<server>`
+  plugin (`MCPSourcePlugin`) MCP servers, their status constants
+  (`MCPStatusEnabled`, `MCPStatusDisabled`, `MCPStatusConnected`,
+  `MCPStatusDisconnected`, `MCPStatusUnknown`), and their cached tool schemas
+  (`ReadOnlyHint` heuristic flag, `StaleCacheDirs` count, and sanitized
+  `Warnings`, omitting commands, URLs, headers, and env values).
 - **Enterprise defaults:** `50 MiB` per attachment (`DefaultMaxFileBytes`),
   `200 MiB` per record (`DefaultMaxTotalBytes`), `25` files per record
   (`DefaultMaxFiles`), `48 KiB` inline prompt body cap

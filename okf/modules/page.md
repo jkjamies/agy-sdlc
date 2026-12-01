@@ -450,7 +450,7 @@ and every field for its label.
 which a pass may be changing too. `serve` runs them between passes, never
 during one, and the page waits five seconds for that. Past five seconds it
 says the action applies when the pass ends, and its record shows it then.
-The CLI's `retry` (`--continue` sent as `"continue"`, `--reset` sent as `"reset"`), `approve`, `model pick`, `cancel`, `adopt`, `drop` and `schedule run` take the same way while the
+The CLI's `retry` (`--continue` sent as `ActionContinue` `"continue"`, `--reset` sent as `ActionReset` `"reset"`), `approve` (`ActionApprove`), `model pick` (`ActionModel`), `cancel` (`ActionCancel`), `adopt` (`ActionAdopt`), `drop` (`ActionDrop`) and `schedule run` (`ActionScheduleRun`, alongside board-level `ActionRetry`, `ActionPause`, and `ActionResume`; `Kinds` remains the 10 board actions excluding `ActionScheduleRun`) take the same way while the
 orchestrator runs: each writes a request into its own state, in
 `requests/`, which only the owner can use, and `serve` takes it up through
 these same actions, between passes, and answers beside it, for the CLI to

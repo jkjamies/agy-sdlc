@@ -19,7 +19,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // Ticket carries the ticket metadata needed to hydrate native context.
@@ -210,9 +212,9 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 	}
 
 	switch {
-	case rec.Source == "jira" && in.Jira != nil:
+	case rec.Source == task.SourceJira && in.Jira != nil:
 		h.hydrateJira(ctx, rec, in.Jira, existing, haveExisting, dlState, knownURLs, &linkCandidates, &b)
-	case rec.Source == "github" && in.GitHub != nil:
+	case rec.Source == task.SourceGitHub && in.GitHub != nil:
 		h.hydrateGitHub(ctx, rec, in.GitHub, existing, haveExisting, dlState, knownURLs, &linkCandidates, &b)
 	}
 
@@ -290,7 +292,7 @@ func (h Hydrator) hydrateJira(ctx context.Context, rec Ticket, js JiraSource, ex
 		b.Items = append(b.Items, ctxbundle.Item{
 			ID:     fmt.Sprintf("remotelink-%d", i+1),
 			Kind:   "remotelink",
-			Source: "jira",
+			Source: task.SourceJira,
 			Title:  redactText(cmpOr(rl.Title, rl.Relationship, fallback)),
 			URL:    itemURL,
 		})
@@ -302,7 +304,7 @@ func (h Hydrator) hydrateJira(ctx context.Context, rec Ticket, js JiraSource, ex
 		sourceID := "jira:" + cmpOr(att.ID, att.ContentURL, att.Filename)
 		staged := h.processDownload(ctx, dl, downloadSpec{
 			sourceID: sourceID,
-			source:   "jira",
+			source:   task.SourceJira,
 			origName: cmpOr(att.Filename, "attachment"),
 			url:      att.ContentURL,
 			declared: att.Size,
@@ -325,7 +327,7 @@ func (h Hydrator) hydrateGitHub(ctx context.Context, rec Ticket, gs GitHubSource
 		return
 	}
 	b.Warnings = append(b.Warnings, redactSlice(data.Warnings)...)
-	addRemarkItems("github", h.AgentMarker, data.Comments, links, b)
+	addRemarkItems(task.SourceGitHub, h.AgentMarker, data.Comments, links, b)
 	for _, li := range data.LinkedItems {
 		if li.URL != "" {
 			knownURLs[li.URL] = true
@@ -344,7 +346,7 @@ func (h Hydrator) hydrateGitHub(ctx context.Context, rec Ticket, gs GitHubSource
 		b.Items = append(b.Items, ctxbundle.Item{
 			ID:     itemID,
 			Kind:   itemKind,
-			Source: "github",
+			Source: task.SourceGitHub,
 			Title:  redactText(title),
 			URL:    li.URL,
 			Body:   body,
@@ -364,7 +366,7 @@ func (h Hydrator) hydrateGitHub(ctx context.Context, rec Ticket, gs GitHubSource
 		orig := imageBaseName(cleanURL, i+1)
 		staged := h.processDownload(ctx, dl, downloadSpec{
 			sourceID: "ghimg:" + cleanURL,
-			source:   "github",
+			source:   task.SourceGitHub,
 			origName: orig,
 			url:      cleanURL,
 			fetch:    func(dst io.Writer, maxB int64) (int64, error) { return gs.DownloadImage(ctx, imgURL, dst, maxB) },
@@ -459,7 +461,7 @@ func (h Hydrator) processDownload(ctx context.Context, dl *downloadState, spec d
 	}
 	safeName := ctxbundle.SafeAttachmentName(shaHex, spec.origName)
 	dstPath := filepath.Join(dl.attDir, safeName)
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
+	if err := os.Chmod(tmpPath, layout.FileMode); err != nil {
 		return skipped(err.Error(), sniffed, n)
 	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
@@ -518,7 +520,7 @@ func (h Hydrator) finalizeTextAttachment(tmpPath string, dl *downloadState, spec
 	shaHex := hex.EncodeToString(sum[:])
 	safeName := ctxbundle.SafeAttachmentName(shaHex, spec.origName)
 	dstPath := filepath.Join(dl.attDir, safeName)
-	if err := writeAtomicFile(dstPath, fenced, 0o600); err != nil {
+	if err := writeAtomicFile(dstPath, fenced, layout.FileMode); err != nil {
 		return ctxbundle.Attachment{}, false, err.Error()
 	}
 	dl.fileCount++
@@ -553,7 +555,7 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 			shaHex := hex.EncodeToString(sum[:])
 			orig := cmpOr(it.ID, "item") + ".md"
 			safeName := ctxbundle.SafeAttachmentName(shaHex, orig)
-			if err := writeAtomicFile(filepath.Join(attDir, safeName), fenced, 0o600); err != nil {
+			if err := writeAtomicFile(filepath.Join(attDir, safeName), fenced, layout.FileMode); err != nil {
 				return err
 			}
 			it.StagedFile = safeName
@@ -619,7 +621,7 @@ func addJiraIssueItem(kind string, li JiraLinkedIssue, knownURLs map[string]bool
 	b.Items = append(b.Items, ctxbundle.Item{
 		ID:     strings.ToLower(li.Key),
 		Kind:   kind,
-		Source: "jira",
+		Source: task.SourceJira,
 		Title:  redactText(title),
 		URL:    li.URL,
 		Body:   desc,

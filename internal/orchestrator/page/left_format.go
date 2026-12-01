@@ -161,7 +161,7 @@ func activeBannerStep(prog RunProgress) string {
 func buildActivePlanBanner(nowTime time.Time, pp PlanProgress) activeBanner {
 	stage := pp.Stage
 	if stage == "" {
-		stage = "planning"
+		stage = task.StagePlanning
 	}
 	var elapsedText string
 	if !pp.StartedAt.IsZero() {
@@ -438,7 +438,7 @@ func buildRoundRows(nowTime time.Time, rounds []RoundSummary, live *RunProgress)
 
 func activeRoundRow(nowTime time.Time, live RunProgress) roundRow {
 	checksText := "pending"
-	if live.Stage == "checks" && live.CurrentCheck != "" {
+	if live.Stage == task.StageChecks && live.CurrentCheck != "" {
 		if live.CheckTotal > 0 {
 			checksText = fmt.Sprintf("running %s (%d/%d)", short(40, live.CurrentCheck), live.CheckIndex, live.CheckTotal)
 		} else {
@@ -660,8 +660,8 @@ func FormatRunSummary(nowTime time.Time, p RunProgress) (head, budget, tail stri
 		parts = append(parts, fmt.Sprintf("round %d", p.Round))
 	}
 	switch p.Stage {
-	case "agent":
-		step := "agent"
+	case task.StageAgent:
+		step := task.StageAgent
 		if p.StepIndex != nil {
 			step += " step " + strconv.Itoa(*p.StepIndex)
 		}
@@ -672,7 +672,7 @@ func FormatRunSummary(nowTime time.Time, p RunProgress) (head, budget, tail stri
 		if p.AgentReason != "" {
 			tail = short(60, p.AgentReason)
 		}
-	case "checks":
+	case task.StageChecks:
 		if p.CurrentCheck != "" {
 			if p.CheckTotal > 0 {
 				parts = append(parts, fmt.Sprintf("check %d/%d %s", p.CheckIndex, p.CheckTotal, short(36, p.CurrentCheck)))
@@ -680,10 +680,10 @@ func FormatRunSummary(nowTime time.Time, p RunProgress) (head, budget, tail stri
 				parts = append(parts, "check "+short(36, p.CurrentCheck))
 			}
 		} else {
-			parts = append(parts, "checks")
+			parts = append(parts, task.StageChecks)
 		}
-	case "review":
-		rev := "review"
+	case task.StageReview:
+		rev := task.StageReview
 		if p.ReviewAttempt > 0 {
 			rev += fmt.Sprintf(" #%d", p.ReviewAttempt)
 		}
@@ -719,7 +719,7 @@ func FormatRunSummary(nowTime time.Time, p RunProgress) (head, budget, tail stri
 		}
 		bparts = append(bparts, durText)
 	}
-	if p.Stage == "review" && p.MaxReviews > 0 {
+	if p.Stage == task.StageReview && p.MaxReviews > 0 {
 		bparts = append(bparts, fmt.Sprintf("%d/%d reviews", p.ReviewsUsed, p.MaxReviews))
 	}
 	if p.Resume {
@@ -736,7 +736,7 @@ func FormatPlanSummary(nowTime time.Time, p PlanProgress) (head, budget string) 
 	if p.Stage != "" {
 		parts = append(parts, p.Stage)
 	} else {
-		parts = append(parts, "planning")
+		parts = append(parts, task.StagePlanning)
 	}
 	if p.StepIndex != nil {
 		step := "step " + strconv.Itoa(*p.StepIndex)

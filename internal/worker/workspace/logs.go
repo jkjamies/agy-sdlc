@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/worker/turn"
@@ -43,7 +44,7 @@ func (w *Workspace) StageLocalLog(logName string) (tail, stagedPath string) {
 		return "(log unavailable)", ""
 	}
 	defer root.Close()
-	b, overMax, withheld, err := readBoundedRootRegular(root, "logs/"+logBase, MaxStagedLog)
+	b, overMax, withheld, err := readBoundedRootRegular(root, layout.LogsDir+"/"+logBase, MaxStagedLog)
 	if err != nil {
 		return "(log unavailable)", ""
 	}

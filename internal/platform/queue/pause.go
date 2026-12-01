@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
 // pauseFile, at the queue's root, pauses it: while it is there, no task is
@@ -25,7 +27,7 @@ func (d Dir) Pause() error {
 	if _, ok, err := d.paused(); err != nil || ok {
 		return err
 	}
-	f, err := os.CreateTemp(d.Root, ".tmp-*")
+	f, err := os.CreateTemp(d.Root, layout.TempFilePattern)
 	if err != nil {
 		return err
 	}
@@ -35,7 +37,7 @@ func (d Dir) Pause() error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
+		werr = os.Chmod(tmp, layout.FileMode)
 	}
 	if werr == nil {
 		werr = os.Rename(tmp, filepath.Join(d.Root, pauseFile))
