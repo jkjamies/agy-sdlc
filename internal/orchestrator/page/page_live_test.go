@@ -34,8 +34,7 @@ func TestRecordLeftWorkflowModulesAndLegend(t *testing.T) {
 		return RunLeft{
 			TaskID:  "KW-WF-1",
 			Outcome: string(task.ReadyForPR),
-			Checks:  []LeftCheck{{Name: "test", OK: true}},
-			Rounds:  []RoundSummary{{N: 1, Review: &LeftReview{Clean: true}}},
+			Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: true}}},
 		}, nil
 	}
 

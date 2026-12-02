@@ -90,34 +90,21 @@
 {{with .Missing}}<p class="muted">Not in its outputs: {{range $i, $m := .}}{{if $i}}; {{end}}{{plain $m}}{{end}}.</p>{{end}}
 </section>
 {{if $.FinishedRounds}}<section class="panel" id="rounds" aria-label="Rounds">
-<h2>{{if or $.Live $.LivePlan}}Last finished run's rounds (1..N){{else}}Rounds (1..N){{end}}</h2>
+<div class="panel-head"><h2>{{if or $.Live $.LivePlan}}Last finished run's rounds (1..N){{else}}Rounds (1..N){{end}}</h2>{{with $.FinishedRoundsMeta}}<span class="muted num panel-meta">{{plain .}}</span>{{end}}</div>
 {{template "roundtable" $.FinishedRounds}}
 </section>{{end}}
-{{if .Checks}}<section class="panel" id="checks" aria-label="Checks">
-<h2>Its last round's checks</h2>
-<div class="tablebox"><table>
-<thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Took</th></tr></thead>
-<tbody>
-{{range .Checks}}<tr><td class="mono">{{short 100 .Name}}</td><td>{{if .OK}}<span class="state ok">passed</span>{{else}}<span class="state fail">failed</span>{{end}}</td><td class="num">{{dur .Took}}</td></tr>
-{{end}}</tbody></table></div>
-</section>{{end}}
-{{if .Tail}}<section class="panel" aria-label="The failed check's log">
-<h2>The end of {{short 100 .Failed}}'s log</h2>
-{{with .TailAt}}<p class="muted">Its log is at <span class="mono">{{plain .}}</span>.</p>{{end}}
-<pre>{{plain .Tail}}</pre>
+{{with $.CheckHistory}}<section class="panel" id="checks" aria-label="Checks">
+<div class="panel-head"><h2>Checks (1..N)</h2><span class="muted num panel-meta">{{plain .CountLabel}}</span></div>
+{{template "checkhistory" .}}
 </section>{{end}}
 {{if .Steps}}<section class="panel" id="agent-steps" aria-label="The agent's step log">
 <h2>The end of the agent's step log</h2>
 {{with .StepsAt}}<p class="muted">Its log is at <span class="mono">{{plain .}}</span>.</p>{{end}}
 <pre>{{plain .Steps}}</pre>
 </section>{{end}}
-{{if .Findings}}<section class="panel" id="review" aria-label="Findings">
-<h2>The review's findings</h2>
-<div class="tablebox"><table>
-<thead><tr><th scope="col">Severity</th><th scope="col">Where</th><th scope="col">Finding</th></tr></thead>
-<tbody>
-{{range .Findings}}<tr><td>{{short 20 .Severity}}</td><td class="mono">{{short 160 .File}}{{if .Line}}:{{.Line}}{{end}}</td><td>{{plain .Title}}</td></tr>
-{{end}}</tbody></table></div>
+{{with $.ReviewHistory}}<section class="panel" id="review" aria-label="Review findings">
+<div class="panel-head"><h2>Review findings (1..N)</h2><span class="muted num panel-meta">{{plain .CountLabel}}</span></div>
+{{template "reviewhistory" .}}
 </section>{{end}}
 {{if .Patch}}<section class="panel" aria-label="The patch">
 <h2>The patch</h2>
@@ -153,24 +140,13 @@
 {{with .Missing}}<p class="muted">Not in its archive: {{range $i, $m := .}}{{if $i}}; {{end}}{{plain $m}}{{end}}.</p>{{end}}
 {{if .Rounds}}<h3>Rounds (1..N)</h3>
 {{template "roundtable" .Rounds}}{{end}}
-{{if .Checks}}<h3>Last round checks</h3>
-<div class="tablebox"><table>
-<thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Took</th></tr></thead>
-<tbody>
-{{range .Checks}}<tr><td class="mono">{{short 100 .Name}}</td><td>{{if .OK}}<span class="state ok">passed</span>{{else}}<span class="state fail">failed</span>{{end}}</td><td class="num">{{dur .Took}}</td></tr>
-{{end}}</tbody></table></div>{{end}}
-{{if .Tail}}<h3>End of {{short 100 .Failed}}'s log</h3>
-{{with .TailAt}}<p class="muted">Archived at <span class="mono">{{plain .}}</span>.</p>{{end}}
-<pre>{{plain .Tail}}</pre>{{end}}
+{{with .CheckHistory}}<div class="pass-subhead"><h3>Checks (1..N)</h3><span class="muted num">{{plain .CountLabel}}</span></div>
+{{template "checkhistory" .}}{{end}}
 {{if .Steps}}<h3>End of the agent's step log</h3>
 {{with .StepsAt}}<p class="muted">Archived at <span class="mono">{{plain .}}</span>.</p>{{end}}
 <pre>{{plain .Steps}}</pre>{{end}}
-{{if .Findings}}<h3>Review findings</h3>
-<div class="tablebox"><table>
-<thead><tr><th scope="col">Severity</th><th scope="col">Where</th><th scope="col">Finding</th></tr></thead>
-<tbody>
-{{range .Findings}}<tr><td>{{short 20 .Severity}}</td><td class="mono">{{short 160 .File}}{{if .Line}}:{{.Line}}{{end}}</td><td>{{plain .Title}}</td></tr>
-{{end}}</tbody></table></div>{{end}}
+{{with .ReviewHistory}}<div class="pass-subhead"><h3>Review findings (1..N)</h3><span class="muted num">{{plain .CountLabel}}</span></div>
+{{template "reviewhistory" .}}{{end}}
 </div>
 </details>
 {{end}}</div>
@@ -180,3 +156,44 @@
 </body>
 </html>
 {{end}}
+
+{{define "checkhistory"}}<div class="round-history">
+{{range .Earlier}}<details class="pass-group" data-disclosure="{{.DisclosureKey}}">
+<summary class="pass-head"><span class="pass-title">Round {{.N}}</span><span class="state {{.StatusClass}}">{{plain .StatusLabel}}</span>{{with .Summary}}<span class="muted num">{{plain .}}</span>{{end}}</summary>
+<div class="pass-body">
+{{template "checktable" .}}
+</div>
+</details>
+{{end}}<div class="round-latest">
+<div class="round-latest-head"><span class="pass-title">Round {{.Latest.N}}</span><span class="state {{.Latest.StatusClass}}">{{plain .Latest.StatusLabel}}</span>{{with .Latest.Summary}}<span class="muted num">{{plain .}}</span>{{end}}</div>
+{{template "checktable" .Latest}}
+</div>
+</div>{{end}}
+
+{{define "checktable"}}{{if .Checks}}<div class="tablebox"><table>
+<thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Took</th></tr></thead>
+<tbody>
+{{range .Checks}}<tr><td class="mono">{{short 100 .Name}}</td><td>{{if .OK}}<span class="state ok">passed</span>{{else}}<span class="state fail">failed</span>{{end}}</td><td class="num">{{dur .Took}}</td></tr>
+{{end}}</tbody></table></div>{{end}}{{if .Tail}}<div class="check-tail">
+<p class="muted check-tail-meta">{{if .Failed}}The end of {{short 100 .Failed}}'s log{{else}}The failed check's log{{end}}{{with .TailAt}} · {{plain $.LogPrefix}} <span class="mono">{{plain .}}</span>{{end}}.</p>
+<pre>{{plain .Tail}}</pre>
+</div>{{end}}{{end}}
+
+{{define "reviewhistory"}}<div class="round-history">
+{{range .Earlier}}<details class="pass-group" data-disclosure="{{.DisclosureKey}}">
+<summary class="pass-head"><span class="pass-title">Round {{.N}}</span><span class="state {{.StatusClass}}">{{plain .StatusLabel}}</span>{{with .Summary}}<span class="muted num">{{plain .}}</span>{{end}}</summary>
+<div class="pass-body">
+{{template "findingstable" .}}
+</div>
+</details>
+{{end}}<div class="round-latest">
+<div class="round-latest-head"><span class="pass-title">Round {{.Latest.N}}</span><span class="state {{.Latest.StatusClass}}">{{plain .Latest.StatusLabel}}</span>{{with .Latest.Summary}}<span class="muted num">{{plain .}}</span>{{end}}</div>
+{{template "findingstable" .Latest}}
+</div>
+</div>{{end}}
+
+{{define "findingstable"}}{{if .Findings}}<div class="tablebox"><table>
+<thead><tr><th scope="col">Severity</th><th scope="col">Where</th><th scope="col">Finding</th></tr></thead>
+<tbody>
+{{range .Findings}}<tr><td><span class="state{{if .SeverityClass}} {{.SeverityClass}}{{end}}">{{plain .SeverityLabel}}</span></td><td class="mono">{{if .Where}}{{plain .Where}}{{else}}—{{end}}</td><td>{{plain .Title}}</td></tr>
+{{end}}</tbody></table></div>{{else if .Incomplete}}<p class="muted round-empty">Review did not finish: {{plain .Incomplete}}.</p>{{else}}<p class="muted round-empty">No findings in this round.</p>{{end}}{{end}}

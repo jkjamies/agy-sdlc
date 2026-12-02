@@ -20,13 +20,23 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
 
-const showUsage = "usage: agy-orchestrator show ID"
+const (
+	showUsage            = "usage: agy-orchestrator show ID"
+	showCheckPassed      = "passed"
+	showCheckFailed      = "FAILED"
+	showReviewClean      = "clean"
+	showReviewFindings   = "findings"
+	showReviewIncomplete = "incomplete"
+	showLatestLabel      = "latest"
+	showSeverityQuestion = "question"
+	showSeverityUnknown  = "unknown"
+)
 
 // showCmd prints what a record's current or last run left, as its page shows
 // it: live progress and budget gauges when in flight, round-by-round history,
-// how it ended and why, the agent's summary, its last round's checks, the end
-// of a failing one's log, the review's findings, and the patch. It only reads,
-// so it runs with the orchestrator running too.
+// how it ended and why, the agent's summary, per-round checks and failing log
+// tails, per-round review findings, and the patch. It only reads, so it runs
+// with the orchestrator running too.
 func showCmd(args []string) (int, error) {
 	pos, rest := leading(args)
 	fs, e := newFlags("show")
@@ -460,23 +470,7 @@ func writeLeftDetails(b *strings.Builder, l flow.Left) {
 	if len(l.Rounds) > 0 {
 		writeRoundsTable(b, l.Rounds, nil)
 	}
-	if len(l.Checks) > 0 {
-		b.WriteString("\nIts last round's checks:\n")
-		for _, c := range l.Checks {
-			result := "passed"
-			if !c.OK {
-				result = "FAILED"
-			}
-			fmt.Fprintf(b, "  %-6s  %s, in %s\n", result, printable(c.Name), time.Duration(c.Seconds*float64(time.Second)).Round(time.Second))
-		}
-	}
-	if l.Tail != "" {
-		fmt.Fprintf(b, "\nThe end of %s's log", printable(l.Failed))
-		if l.TailAt != "" {
-			fmt.Fprintf(b, ", at %s", printable(l.TailAt))
-		}
-		fmt.Fprintf(b, ":\n%s\n", strings.TrimRight(printableText(l.Tail), "\n"))
-	}
+	writeChecksHistory(b, l.Rounds, "")
 	if l.Steps != "" {
 		b.WriteString("\nThe end of the agent's step log")
 		if l.StepsAt != "" {
@@ -484,16 +478,7 @@ func writeLeftDetails(b *strings.Builder, l flow.Left) {
 		}
 		fmt.Fprintf(b, ":\n%s\n", strings.TrimRight(printableText(l.Steps), "\n"))
 	}
-	if len(l.Findings) > 0 {
-		b.WriteString("\nThe review's findings:\n")
-		for _, f := range l.Findings {
-			where := printable(f.File)
-			if f.Line > 0 {
-				where += fmt.Sprintf(":%d", f.Line)
-			}
-			fmt.Fprintf(b, "  %-8s  %s  %s\n", printable(f.Severity), where, printable(f.Title))
-		}
-	}
+	writeReviewHistory(b, l.Rounds, "")
 	if l.Patch != "" {
 		b.WriteString("\nThe patch")
 		if l.PatchAt != "" {
@@ -503,6 +488,135 @@ func writeLeftDetails(b *strings.Builder, l flow.Left) {
 			b.WriteString("; only its start is here, as it runs longer")
 		}
 		fmt.Fprintf(b, ":\n%s\n", strings.TrimRight(printableText(l.Patch), "\n"))
+	}
+}
+
+func showRoundFailedCheck(r flow.RoundSummary) string {
+	if r.Failed != "" {
+		return r.Failed
+	}
+	for _, c := range r.Checks {
+		if !c.OK {
+			return c.Name
+		}
+	}
+	return ""
+}
+
+func writeChecksHistory(b *strings.Builder, rounds []flow.RoundSummary, indent string) {
+	type item struct {
+		round    flow.RoundSummary
+		roundNum int
+	}
+	var checked []item
+	for i, r := range rounds {
+		if len(r.Checks) == 0 && r.Failed == "" && r.Tail == "" {
+			continue
+		}
+		num := r.N
+		if num <= 0 {
+			num = i + 1
+		}
+		checked = append(checked, item{round: r, roundNum: num})
+	}
+	if len(checked) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%sChecks (1..N):\n", indent)
+	for i, it := range checked {
+		r := it.round
+		passed := 0
+		for _, c := range r.Checks {
+			if c.OK {
+				passed++
+			}
+		}
+		failedName := showRoundFailedCheck(r)
+		status := showCheckPassed
+		if failedName != "" {
+			status = "failed: " + printable(failedName)
+		}
+		if i == len(checked)-1 {
+			status = showLatestLabel + ", " + status
+		}
+		if len(r.Checks) > 0 {
+			fmt.Fprintf(b, "%s  Round %d (%s, %d/%d passed):\n", indent, it.roundNum, status, passed, len(r.Checks))
+		} else {
+			fmt.Fprintf(b, "%s  Round %d (%s):\n", indent, it.roundNum, status)
+		}
+		for _, c := range r.Checks {
+			result := showCheckPassed
+			if !c.OK {
+				result = showCheckFailed
+			}
+			fmt.Fprintf(b, "%s    %-6s  %s, in %s\n", indent, result, printable(c.Name), time.Duration(c.Seconds*float64(time.Second)).Round(time.Second))
+		}
+		if r.Tail != "" {
+			fmt.Fprintf(b, "%s  The end of %s's log", indent, printable(failedName))
+			if r.TailAt != "" {
+				fmt.Fprintf(b, ", at %s", printable(r.TailAt))
+			}
+			fmt.Fprintf(b, ":\n%s\n", strings.TrimRight(printableText(r.Tail), "\n"))
+		}
+	}
+}
+
+func writeReviewHistory(b *strings.Builder, rounds []flow.RoundSummary, indent string) {
+	type item struct {
+		rev      *flow.LeftReview
+		roundNum int
+	}
+	var reviewed []item
+	for i, r := range rounds {
+		if r.Review == nil {
+			continue
+		}
+		num := r.N
+		if num <= 0 {
+			num = i + 1
+		}
+		reviewed = append(reviewed, item{rev: r.Review, roundNum: num})
+	}
+	if len(reviewed) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%sReview findings (1..N):\n", indent)
+	for i, it := range reviewed {
+		rev := it.rev
+		status := showReviewClean
+		switch {
+		case rev.Incomplete != "":
+			status = showReviewIncomplete + ": " + printable(rev.Incomplete)
+		case rev.Blocking > 0:
+			status = fmt.Sprintf("%d blocking", rev.Blocking)
+		case !rev.Clean:
+			status = showReviewFindings
+		}
+		if i == len(reviewed)-1 {
+			status = showLatestLabel + ", " + status
+		}
+		fmt.Fprintf(b, "%s  Round %d (%s):\n", indent, it.roundNum, status)
+		if len(rev.Findings) == 0 {
+			if rev.Incomplete != "" {
+				fmt.Fprintf(b, "%s    Review did not finish.\n", indent)
+			} else {
+				fmt.Fprintf(b, "%s    No findings in this round.\n", indent)
+			}
+			continue
+		}
+		for _, f := range rev.Findings {
+			sev := printable(f.Severity)
+			if f.Question {
+				sev = showSeverityQuestion
+			} else if sev == "" {
+				sev = showSeverityUnknown
+			}
+			where := printable(f.File)
+			if f.Line > 0 {
+				where += fmt.Sprintf(":%d", f.Line)
+			}
+			fmt.Fprintf(b, "%s    %-8s  %s  %s\n", indent, sev, where, printable(f.Title))
+		}
 	}
 }
 
@@ -537,7 +651,7 @@ func pageFindings(findings []flow.LeftFinding) []page.LeftFinding {
 	}
 	out := make([]page.LeftFinding, 0, len(findings))
 	for _, f := range findings {
-		out = append(out, page.LeftFinding{Severity: f.Severity, File: f.File, Title: f.Title, Line: f.Line})
+		out = append(out, page.LeftFinding{Severity: f.Severity, File: f.File, Title: f.Title, Line: f.Line, Question: f.Question})
 	}
 	return out
 }
@@ -557,6 +671,7 @@ func pageRounds(rounds []flow.RoundSummary) []page.RoundSummary {
 				Filtered:   r.Review.Filtered,
 				BySeverity: r.Review.BySeverity,
 				Incomplete: r.Review.Incomplete,
+				Findings:   pageFindings(r.Review.Findings),
 			}
 			rev = &cp
 		}
@@ -566,6 +681,9 @@ func pageRounds(rounds []flow.RoundSummary) []page.RoundSummary {
 			Tokens:       r.Tokens,
 			Usage:        r.Usage.Clamp(),
 			Checks:       pageChecks(r.Checks),
+			Failed:       r.Failed,
+			Tail:         r.Tail,
+			TailAt:       r.TailAt,
 			Review:       rev,
 			Verdict:      r.Verdict,
 		})
@@ -651,11 +769,9 @@ func pageLeft(l flow.Left) page.RunLeft {
 	return page.RunLeft{
 		TaskID: l.TaskID, Mode: l.Mode, StartedAt: l.StartedAt, FinishedAt: l.FinishedAt,
 		Outcome: l.Outcome, Reason: l.Reason, Summary: l.Summary,
-		Rounds: pageRounds(l.Rounds), Usage: l.Usage.Clamp(), Checks: pageChecks(l.Checks),
-		Failed: l.Failed, Tail: l.Tail, TailAt: l.TailAt,
+		Rounds: pageRounds(l.Rounds), Usage: l.Usage.Clamp(),
 		Steps: l.Steps, StepsAt: l.StepsAt,
-		Findings: pageFindings(l.Findings),
-		Patch:    l.Patch, PatchCut: l.PatchCut, PatchAt: l.PatchAt, Missing: l.Missing,
+		Patch: l.Patch, PatchCut: l.PatchCut, PatchAt: l.PatchAt, Missing: l.Missing,
 	}
 }
 
@@ -1017,12 +1133,11 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 			if len(l.Rounds) > 0 {
 				writeRoundsTable(&b, l.Rounds, nil)
 			}
-			if l.Tail != "" {
-				fmt.Fprintf(&b, "  End of %s's log:\n%s\n", printable(l.Failed), strings.TrimRight(printableText(l.Tail), "\n"))
-			}
+			writeChecksHistory(&b, l.Rounds, "  ")
 			if l.Steps != "" {
 				fmt.Fprintf(&b, "  End of the agent's step log:\n%s\n", strings.TrimRight(printableText(l.Steps), "\n"))
 			}
+			writeReviewHistory(&b, l.Rounds, "  ")
 		}
 	}
 	return b.String()

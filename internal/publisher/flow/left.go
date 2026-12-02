@@ -23,9 +23,10 @@ import (
 )
 
 // Left is what a task's last run left for a person to read, from the
-// worker's outputs: its outcome and why, the agent's summary, its last
-// round's checks, with the end of a failing one's log, the review's
-// findings, and the patch. All of it is the worker's, written by the agent
+// worker's outputs: its outcome and why, the agent's summary, its chronological
+// rounds (each with checks, the end of a failing check's log, and any review's
+// findings), the last round's agent step log on a non-publishable run without a
+// failing check, and the patch. All of it is the worker's, written by the agent
 // or by code it wrote, so it is text to show as such, cut to a size, and a
 // part that looks like it holds a credential is withheld whole.
 type Left struct {
@@ -36,13 +37,8 @@ type Left struct {
 	Outcome    string
 	Reason     string
 	Summary    string
-	Checks     []LeftCheck
-	Failed     string // the first check that failed in the last round, if one did
-	Tail       string // the end of its log, from a line's start
-	TailAt     string // where its log is
 	Steps      string // the end of the last round's agent step log, when no check failed
 	StepsAt    string // where the agent's step log is
-	Findings   []LeftFinding
 	Patch      string
 	PatchCut   bool   // the patch runs past what is shown, which ends at a line's end
 	PatchAt    string // where the patch is, whole, for the owner to read or apply
@@ -55,17 +51,18 @@ type Left struct {
 	Usage task.Usage
 }
 
-// LeftCheck is one check of the last round.
+// LeftCheck is one check run during a round.
 type LeftCheck struct {
 	Name    string
 	OK      bool
 	Seconds float64
 }
 
-// LeftFinding is one of the last review's findings.
+// LeftFinding is one CodeRabbit finding from a reviewed round.
 type LeftFinding struct {
 	Severity, File, Title string
 	Line                  int
+	Question              bool
 }
 
 // What Left shows of each part, at most.
@@ -283,27 +280,55 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 		Summary: leftText(res.AgentSummary, maxLeftText), Usage: res.Usage()}
 	if len(res.Rounds) > 0 {
 		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
-	}
-	if n := len(res.Rounds); n > 0 {
-		last := res.Rounds[n-1]
-		for _, c := range last.Checks {
-			name := leftText(c.Name, maxLeftCheckNameRunes)
-			l.Checks = append(l.Checks, LeftCheck{Name: name, OK: c.OK, Seconds: c.Seconds})
-			if c.OK || l.Failed != "" {
-				continue
+		for i, rd := range res.Rounds {
+			rs := &l.Rounds[i]
+			roundNum := rd.N
+			if roundNum <= 0 {
+				roundNum = i + 1
 			}
-			l.Failed = name
-			tail, cut, err := readRegular(root, logName(c.Log), maxLeftTail, true)
-			if err != nil {
-				l.Missing = append(l.Missing, "the log of "+name)
-				continue
+			for j, c := range rd.Checks {
+				if c.OK || rs.Failed != "" {
+					continue
+				}
+				name := rs.Checks[j].Name
+				rs.Failed = name
+				if c.Log == "" {
+					continue
+				}
+				logPath := logName(c.Log)
+				tail, cut, err := readRegular(root, logPath, maxLeftTail, true)
+				if err != nil {
+					l.Missing = append(l.Missing, missingRoundLog("the log of "+name, roundNum, len(res.Rounds)))
+					continue
+				}
+				if cut {
+					tail = fromLineStart(tail)
+				}
+				rs.Tail = leftText(string(tail), maxLeftTail)
+				rs.TailAt = filepath.Join(dirPath, filepath.FromSlash(logPath))
 			}
-			if cut {
-				tail = fromLineStart(tail)
+			if r := rd.Review; r != nil && rs.Review != nil && r.Log != "" {
+				if raw, _, err := readRegular(root, logName(r.Log), maxReviewLogReadBytes, false); err == nil {
+					for _, f := range coderabbit.Parse(raw).Findings {
+						if len(rs.Review.Findings) == maxLeftFindings {
+							break
+						}
+						rs.Review.Findings = append(rs.Review.Findings, LeftFinding{
+							Severity: leftText(strings.ToLower(strings.TrimSpace(f.Severity)), maxLeftSeverityRunes),
+							File:     leftText(f.FileName, maxLeftText),
+							Line:     f.StartLine,
+							Title:    leftText(findingTitle(f), maxLeftText),
+							Question: f.IsQuestion(),
+						})
+					}
+				} else {
+					l.Missing = append(l.Missing, missingRoundLog("the review's log", roundNum, len(res.Rounds)))
+				}
 			}
-			l.Tail, l.TailAt = leftText(string(tail), maxLeftTail), filepath.Join(dirPath, filepath.FromSlash(logName(c.Log)))
 		}
-		if !res.Outcome.Publishable() && l.Failed == "" && last.AgentLog != "" {
+		last := res.Rounds[len(res.Rounds)-1]
+		lastSummary := l.Rounds[len(l.Rounds)-1]
+		if !res.Outcome.Publishable() && lastSummary.Failed == "" && last.AgentLog != "" {
 			name := logName(last.AgentLog)
 			tail, cut, err := readRegular(root, name, maxLeftTail, true)
 			if err != nil {
@@ -313,19 +338,6 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 					tail = fromLineStart(tail)
 				}
 				l.Steps, l.StepsAt = leftText(string(tail), maxLeftTail), filepath.Join(dirPath, filepath.FromSlash(name))
-			}
-		}
-		if r := last.Review; r != nil && r.Log != "" {
-			if raw, _, err := readRegular(root, logName(r.Log), maxReviewLogReadBytes, false); err == nil {
-				for _, f := range coderabbit.Parse(raw).Findings {
-					if len(l.Findings) == maxLeftFindings {
-						break
-					}
-					l.Findings = append(l.Findings, LeftFinding{Severity: leftText(strings.ToLower(strings.TrimSpace(f.Severity)), maxLeftSeverityRunes),
-						File: leftText(f.FileName, maxLeftText), Line: f.StartLine, Title: leftText(findingTitle(f), maxLeftText)})
-				}
-			} else {
-				l.Missing = append(l.Missing, "the review's log")
 			}
 		}
 	}
@@ -400,6 +412,13 @@ func (d Dirs) HasPatch(t task.Task) error {
 // logName is the file a result names in the outputs' logs, by its base name
 // alone, so a result can't name one elsewhere.
 func logName(name string) string { return layout.LogsDir + "/" + path.Base(name) }
+
+func missingRoundLog(desc string, roundNum, totalRounds int) string {
+	if totalRounds > 1 && roundNum > 0 {
+		return fmt.Sprintf("%s (round %d)", desc, roundNum)
+	}
+	return desc
+}
 
 // findingTitle is a finding's title, or with none, the first line of what
 // it says.

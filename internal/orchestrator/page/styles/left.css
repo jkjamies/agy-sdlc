@@ -34,3 +34,15 @@ details.pass-group[open]>summary.pass-head::before{transform:rotate(45deg)}
 .pass-title{font-weight:600}
 .pass-outcome{font-size:12.5px}
 .pass-body h3{margin:1rem 0 .45rem;font-size:13.5px;color:var(--muted)}
+.pass-body details.pass-group{background:var(--surface)}
+.panel-head .panel-meta{margin-left:auto;font-size:12.5px}
+.pass-subhead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.5rem;margin:1rem 0 .45rem}
+.pass-subhead h3{margin:0;font-size:13.5px;color:var(--muted)}
+.round-history{display:flex;flex-direction:column;gap:.65rem}
+.round-latest{display:flex;flex-direction:column;gap:.65rem}
+.pass-group+.round-latest{margin-top:.15rem;padding-top:.75rem;border-top:1px solid var(--line)}
+.round-latest-head{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .65rem}
+.check-tail{margin-top:.65rem}
+.check-tail-meta{font-size:12.5px;margin-bottom:.35rem}
+.check-tail pre{margin-top:0}
+.round-empty{font-size:13px;padding:.55rem .75rem;border:1px dashed var(--line);border-radius:var(--r-sm);background:var(--bg)}

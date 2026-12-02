@@ -211,10 +211,9 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	wfCheckWarn := BuildWorkflow(Row{Record: waitCheck, Continuable: true}, &RunLeft{
 		TaskID:  "KW-30",
 		Outcome: string(task.NeedsHuman),
-		Failed:  "cover",
 		Rounds: []RoundSummary{
-			{N: 1, Checks: []LeftCheck{{Name: "cover", OK: false}}},
-			{N: 2, Checks: []LeftCheck{{Name: "cover", OK: false}}},
+			{N: 1, Checks: []LeftCheck{{Name: "cover", OK: false}}, Failed: "cover"},
+			{N: 2, Checks: []LeftCheck{{Name: "cover", OK: false}}, Failed: "cover"},
 		},
 	})
 	if got := stageByID(t, wfCheckWarn, "checks"); got.State != StageNeed || got.Icon != "hand" || got.Caption != "cover failed · Continue" {
@@ -355,7 +354,6 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	wfMergedLeft := BuildWorkflow(Row{Record: merged}, &RunLeft{
 		TaskID:  "kodalitywasm-pr77-r1",
 		Outcome: string(task.ReadyForPR),
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
 		Rounds: []RoundSummary{
 			{N: 1, Checks: []LeftCheck{{Name: "test", OK: false}}},
 			{N: 2, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: false, Blocking: 1}},
@@ -679,7 +677,6 @@ func TestWorkflowReviewRegressionsAndRetryCaption(t *testing.T) {
 	staleLeft := &RunLeft{
 		TaskID:  "KW-T1-old",
 		Outcome: string(task.Failed),
-		Checks:  []LeftCheck{{Name: "test", OK: false}},
 		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: false}}}, {N: 2}},
 	}
 	wfFoundAfterReset := BuildWorkflow(Row{Record: postReset}, staleLeft)
@@ -865,8 +862,7 @@ func TestWorkflowReviewRegressionsAndRetryCaption(t *testing.T) {
 	wfPubFail := BuildWorkflow(Row{Record: pubFailed}, &RunLeft{
 		TaskID:  "kodalitywasm-pr50-r1",
 		Outcome: string(task.Failed),
-		Failed:  "lint",
-		Checks:  []LeftCheck{{Name: "lint", OK: false}},
+		Rounds:  []RoundSummary{{N: 1, Failed: "lint", Checks: []LeftCheck{{Name: "lint", OK: false}}}},
 	})
 	if got := stageByID(t, wfPubFail, "checks"); got.State != StageNeed || got.Tone != "fail" || got.Caption != "lint failed" {
 		t.Errorf("published failed checks = %+v, want need/fail/lint failed", got)
@@ -880,7 +876,7 @@ func TestWorkflowReviewRegressionsAndRetryCaption(t *testing.T) {
 	wfPubCleared := BuildWorkflow(Row{Record: pubFailed}, &RunLeft{
 		TaskID:  "kodalitywasm-pr50-r2",
 		Outcome: string(task.ReadyForPR),
-		Checks:  []LeftCheck{{Name: "lint", OK: true}},
+		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "lint", OK: true}}}},
 	})
 	if got := stageByID(t, wfPubCleared, "checks"); got.State != StageDone || got.Caption != "1/1 passed" {
 		t.Errorf("published cleared checks = %+v, want done/1/1 passed", got)
@@ -1020,7 +1016,6 @@ func TestWorkflowDoneQueueHandoffTransitionsToPublisher(t *testing.T) {
 	pubLeft := &RunLeft{
 		TaskID:  "KW-D1",
 		Outcome: string(task.ReadyForPR),
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
 		Rounds: []RoundSummary{
 			{N: 1, Checks: []LeftCheck{{Name: "test", OK: false}}, Verdict: "check test failed"},
 			{N: 2, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: true}},
@@ -1060,7 +1055,7 @@ func TestWorkflowDoneQueueHandoffTransitionsToPublisher(t *testing.T) {
 	}
 
 	// Unreviewed skip in done/ marks Review skipped (Go 0 tok) and lights publisher.
-	unrevLeft := &RunLeft{TaskID: "KW-D1", Outcome: string(task.Unreviewed), Checks: []LeftCheck{{Name: "test", OK: true}}}
+	unrevLeft := &RunLeft{TaskID: "KW-D1", Outcome: string(task.Unreviewed), Rounds: []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}}}}
 	wfUnrev := BuildWorkflow(Row{Record: queued, Done: true, DoneTaskID: "KW-D1", Spinning: true}, unrevLeft)
 	if got := stageByID(t, wfUnrev, "review"); got.State != StageSkipped || got.Caption != "unreviewed" || got.Kind != KindGo {
 		t.Errorf("done unreviewed review = %+v, want skipped / Go", got)
@@ -1107,8 +1102,7 @@ func TestWorkflowDoneQueueHandoffTransitionsToPublisher(t *testing.T) {
 	wfFixDone := BuildWorkflow(Row{Record: fixing, Done: true, DoneTaskID: "KW-D3-r2", Spinning: true}, &RunLeft{
 		TaskID:  "KW-D3-r2",
 		Outcome: string(task.ReadyForPR),
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
-		Rounds:  []RoundSummary{{N: 1, Review: &LeftReview{Clean: true}}},
+		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: true}}},
 	})
 	if got := stageByID(t, wfFixDone, "open_pr"); got.State != StageActive || got.Caption != "publishing" {
 		t.Errorf("done fixing open_pr = %+v, want active (publishing)", got)
@@ -1154,7 +1148,7 @@ func TestWorkflowDoneQueueHandoffTransitionsToPublisher(t *testing.T) {
 	wfCheckFailPaused := BuildWorkflow(Row{Record: queued, Done: true, DoneTaskID: "KW-D1"}, &RunLeft{
 		TaskID:  "KW-D1",
 		Outcome: string(task.Failed),
-		Failed:  "vet",
+		Rounds:  []RoundSummary{{N: 1, Failed: "vet"}},
 	})
 	if got := stageByID(t, wfCheckFailPaused, "agent"); got.State != StageDone {
 		t.Errorf("paused done check-stop agent = %+v, want done", got)
@@ -1176,7 +1170,6 @@ func TestWorkflowDoneQueueHandoffTransitionsToPublisher(t *testing.T) {
 		TaskID:  "KW-D1",
 		Outcome: string(task.Failed),
 		Reason:  "review stream truncated",
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
 		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Incomplete: "stream ended early"}}},
 	})
 	if got := stageByID(t, wfRevIncomplete, "review"); got.State != StageActive || got.Caption != "finishing" {

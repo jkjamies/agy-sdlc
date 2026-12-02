@@ -361,7 +361,7 @@ func workerAnchors(row Row, left *RunLeft) (agent, checks, review string) {
 		agent = "#how-ended"
 	}
 	switch {
-	case len(left.Checks) > 0:
+	case hasAnyChecks(left):
 		checks = "#checks"
 	case len(left.Rounds) > 0:
 		checks = "#rounds"
@@ -369,7 +369,7 @@ func workerAnchors(row Row, left *RunLeft) (agent, checks, review string) {
 		checks = "#how-ended"
 	}
 	switch {
-	case len(left.Findings) > 0:
+	case hasAnyReview(left):
 		review = "#review"
 	case len(left.Rounds) > 0:
 		review = "#rounds"

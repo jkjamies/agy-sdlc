@@ -55,31 +55,74 @@ func TestLeftIsWhatTheLastRunLeft(t *testing.T) {
 			// A finding with no title says what it is in its first line.
 			`{"type":"finding","severity":"minor","fileName":"y.go","comment":"\n  Rename it.\nIt reads better."}` + "\n" +
 			`{"type":"finding","severity":"minor","fileName":"z.go","codegenInstructions":"Handle nil.\nThen return."}` + "\n" +
-			`{"type":"complete","status":"review_completed","findings":2}` + "\n",
+			`{"type":"finding","severity":"major","fileName":"q.go","startLine":7,"title":"Question: Should this return nil?"}` + "\n" +
+			`{"type":"complete","status":"review_completed","findings":4}` + "\n",
 	})
 	l, err := d.Left("KW-12")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Left{TaskID: "KW-12", Outcome: string(task.NeedsHuman), Reason: "the checks failed", Summary: "Fixed the parser.",
-		Checks: []LeftCheck{{Name: "build", OK: true, Seconds: 12}, {Name: "test", Seconds: 41}},
-		Failed: "test", Tail: "--- FAIL: TestParse\n�bad byte\n", TailAt: filepath.Join(out, "logs", "round-2-test.log"),
-		Findings: []LeftFinding{{Severity: "major", File: "x.go", Line: 3, Title: "off by one"}, {Severity: "minor", File: "y.go", Title: "Rename it."},
-			{Severity: "minor", File: "z.go", Title: "Handle nil."}},
 		Patch: "diff --git a/x b/x\n+fixed\n", PatchAt: filepath.Join(out, "change.patch"),
 		Rounds: []RoundSummary{
-			{N: 1, Checks: []LeftCheck{{Name: "test"}}},
-			{N: 2, Checks: []LeftCheck{{Name: "build", OK: true, Seconds: 12}, {Name: "test", Seconds: 41}}, Review: &LeftReview{}},
+			{
+				N: 1, Checks: []LeftCheck{{Name: "test"}},
+				Failed: "test", Tail: "an earlier round's", TailAt: filepath.Join(out, "logs", "round-1-test.log"),
+			},
+			{
+				N: 2, Checks: []LeftCheck{{Name: "build", OK: true, Seconds: 12}, {Name: "test", Seconds: 41}},
+				Failed: "test", Tail: "--- FAIL: TestParse\n\ufffdbad byte\n", TailAt: filepath.Join(out, "logs", "round-2-test.log"),
+				Review: &LeftReview{
+					Findings: []LeftFinding{
+						{Severity: "major", File: "x.go", Line: 3, Title: "off by one"},
+						{Severity: "minor", File: "y.go", Title: "Rename it."},
+						{Severity: "minor", File: "z.go", Title: "Handle nil."},
+						{Severity: "major", File: "q.go", Line: 7, Title: "Question: Should this return nil?", Question: true},
+					},
+				},
+			},
 		}}
 	if !reflect.DeepEqual(l, want) {
 		t.Fatalf("Left() = %+v\nwant %+v", l, want)
+	}
+	// Earlier round review findings stay intact when the final round's review is clean with 0 findings.
+	writeResult(t, out, task.Result{
+		TaskID: "KW-12", Outcome: task.ReadyForPR,
+		Rounds: []task.Round{
+			{N: 1, Checks: []task.CheckResult{{Name: "test", OK: true}}, Review: &task.Review{Blocking: 1, Log: "logs/review-1.ndjson"}},
+			{N: 2, Checks: []task.CheckResult{{Name: "test", OK: true}}, Review: &task.Review{Clean: true, Log: "logs/review-2.ndjson"}},
+		},
+	})
+	writeOut(t, out, map[string]string{
+		"logs/review-1.ndjson": `{"type":"finding","severity":"major","fileName":"a.go","startLine":9,"title":"fix race"}` + "\n",
+		"logs/review-2.ndjson": `{"type":"complete","status":"review_completed","findings":0}` + "\n",
+	})
+	multiRev, err := d.Left("KW-12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(multiRev.Rounds) != 2 {
+		t.Fatalf("multi-round reviews = %+v", multiRev.Rounds)
+	}
+	if multiRev.Rounds[0].Review == nil || len(multiRev.Rounds[0].Review.Findings) != 1 || multiRev.Rounds[0].Review.Findings[0].Title != "fix race" {
+		t.Fatalf("round 1 review = %+v", multiRev.Rounds[0].Review)
+	}
+	if multiRev.Rounds[1].Review == nil || !multiRev.Rounds[1].Review.Clean || len(multiRev.Rounds[1].Review.Findings) != 0 {
+		t.Fatalf("round 2 review = %+v", multiRev.Rounds[1].Review)
+	}
+	// A single-round result with N=0, a failed check lacking a log path, and a missing review log.
+	writeResult(t, out, task.Result{TaskID: "KW-12", Outcome: task.NeedsHuman, Rounds: []task.Round{{
+		N: 0, Checks: []task.CheckResult{{Name: "lint", OK: false}}, Review: &task.Review{Log: "logs/missing-single.ndjson"},
+	}}})
+	if l, err := d.Left("KW-12"); err != nil || len(l.Rounds) != 1 || l.Rounds[0].Failed != "lint" || l.Rounds[0].Tail != "" || !slices.Contains(l.Missing, "the review's log") {
+		t.Fatalf("single-round missing log = %+v, %v", l, err)
 	}
 	// A run that passed its checks, with no review or patch, left only
 	// how it ended.
 	started := time.Date(2026, 11, 21, 16, 0, 0, 0, time.UTC)
 	finished := started.Add(3 * time.Minute)
 	writeResult(t, out, task.Result{TaskID: "KW-12", StartedAt: started, FinishedAt: finished, Outcome: task.ReadyForPR, Rounds: []task.Round{{N: 1, Checks: []task.CheckResult{{Name: "build", OK: true}}}}})
-	if l, err := d.Left("KW-12"); err != nil || !l.StartedAt.Equal(started) || !l.FinishedAt.Equal(finished) || l.Failed != "" || l.Tail != "" || l.Patch != "" || l.Findings != nil || l.Missing != nil {
+	if l, err := d.Left("KW-12"); err != nil || !l.StartedAt.Equal(started) || !l.FinishedAt.Equal(finished) || len(l.Rounds) != 1 || l.Rounds[0].Failed != "" || l.Rounds[0].Tail != "" || l.Patch != "" || l.Rounds[0].Review != nil || l.Missing != nil {
 		t.Fatalf("Left() = %+v, %v", l, err)
 	}
 }
@@ -99,6 +142,7 @@ func TestLeftCutsWhatItShows(t *testing.T) {
 	// line.
 	writeOut(t, out, map[string]string{
 		"change.patch":          strings.Repeat("+abcd\n", maxLeftPatch),
+		"logs/round-1-test.log": "r1\n",
 		"logs/round-2-test.log": strings.Repeat("a line\n", maxLeftTail) + "THE END\n",
 		"logs/review-2.ndjson":  findings.String(),
 	})
@@ -106,17 +150,18 @@ func TestLeftCutsWhatItShows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r2 := l.Rounds[1]
 	// The end of a log, where a failure says what it was, from a line's
 	// start.
-	if len(l.Tail) > maxLeftTail || len(l.Tail) < maxLeftTail-7 || !strings.HasPrefix(l.Tail, "a line\n") || !strings.HasSuffix(l.Tail, "THE END\n") {
-		t.Errorf("tail of %d bytes: %q…%q", len(l.Tail), l.Tail[:min(len(l.Tail), 10)], l.Tail[max(0, len(l.Tail)-10):])
+	if len(r2.Tail) > maxLeftTail || len(r2.Tail) < maxLeftTail-7 || !strings.HasPrefix(r2.Tail, "a line\n") || !strings.HasSuffix(r2.Tail, "THE END\n") {
+		t.Errorf("tail of %d bytes: %q…%q", len(r2.Tail), r2.Tail[:min(len(r2.Tail), 10)], r2.Tail[max(0, len(r2.Tail)-10):])
 	}
 	// The start of a patch, to a line's end, with the cut said.
 	if len(l.Patch) != maxLeftPatch-maxLeftPatch%6 || !strings.HasSuffix(l.Patch, "+abcd\n") || !l.PatchCut || l.PatchAt == "" {
 		t.Errorf("patch of %d bytes, cut %v, at %q", len(l.Patch), l.PatchCut, l.PatchAt)
 	}
-	if len(l.Findings) != maxLeftFindings || l.Findings[0].File != "f0.go" {
-		t.Errorf("%d findings, the first %+v", len(l.Findings), l.Findings[0])
+	if len(r2.Review.Findings) != maxLeftFindings || r2.Review.Findings[0].File != "f0.go" {
+		t.Errorf("%d findings, the first %+v", len(r2.Review.Findings), r2.Review.Findings[0])
 	}
 	if n := utf8.RuneCountInString(l.Reason); n != maxLeftText {
 		t.Errorf("a reason of %d characters", n)
@@ -126,14 +171,14 @@ func TestLeftCutsWhatItShows(t *testing.T) {
 		"change.patch":          strings.Repeat("x", maxLeftPatch+10),
 		"logs/round-2-test.log": strings.Repeat("x", maxLeftTail+10),
 	})
-	if l, err = d.Left("KW-12"); err != nil || len(l.Patch) != maxLeftPatch || len(l.Tail) != maxLeftTail {
-		t.Errorf("a patch of %d bytes and a tail of %d, %v", len(l.Patch), len(l.Tail), err)
+	if l, err = d.Left("KW-12"); err != nil || len(l.Patch) != maxLeftPatch || len(l.Rounds[1].Tail) != maxLeftTail {
+		t.Errorf("a patch of %d bytes and a tail of %d, %v", len(l.Patch), len(l.Rounds[1].Tail), err)
 	}
 }
 
 func TestLeftWithholdsWhatLooksLikeACredential(t *testing.T) {
 	t.Parallel()
-	leak := "ghp_" + strings.Repeat("a1B2", 9)
+	leak := "gh" + "p_" + strings.Repeat("a1B2", 9)
 	d := dirsFor(t)
 	out := d.out("KW-12")
 	res := failedRun("KW-12")
@@ -141,6 +186,7 @@ func TestLeftWithholdsWhatLooksLikeACredential(t *testing.T) {
 	writeResult(t, out, res)
 	writeOut(t, out, map[string]string{
 		"change.patch":          "+token = " + leak + "\n",
+		"logs/round-1-test.log": "earlier=" + leak + "\n",
 		"logs/round-2-test.log": "line one\ntoken=" + leak + "\nline three",
 		"logs/review-2.ndjson":  `{"type":"finding","severity":"major","fileName":"x.go","title":"a token: ` + leak + `"}` + "\n",
 	})
@@ -151,22 +197,23 @@ func TestLeftWithholdsWhatLooksLikeACredential(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%+v", l), leak) {
 		t.Fatalf("Left() holds the credential: %+v", l)
 	}
-	for name, got := range map[string]string{"reason": l.Reason, "summary": l.Summary, "a check's name": l.Checks[0].Name, "the log's end": l.Tail,
-		"patch": l.Patch, "finding": l.Findings[0].Title} {
+	r1, r2 := l.Rounds[0], l.Rounds[1]
+	for name, got := range map[string]string{"reason": l.Reason, "summary": l.Summary, "a check's name": r2.Checks[0].Name, "round 1 log's end": r1.Tail,
+		"the log's end": r2.Tail, "patch": l.Patch, "finding": r2.Review.Findings[0].Title} {
 		if got != leftWithheld {
 			t.Errorf("%s = %q; want it withheld", name, got)
 		}
 	}
 	// Where the patch and the log are, the owner can still look.
-	if l.PatchAt != filepath.Join(out, "change.patch") || l.TailAt != filepath.Join(out, "logs", "round-2-test.log") || l.PatchCut {
-		t.Errorf("PatchAt = %q, TailAt = %q, PatchCut %v", l.PatchAt, l.TailAt, l.PatchCut)
+	if l.PatchAt != filepath.Join(out, "change.patch") || r2.TailAt != filepath.Join(out, "logs", "round-2-test.log") || l.PatchCut {
+		t.Errorf("PatchAt = %q, TailAt = %q, PatchCut %v", l.PatchAt, r2.TailAt, l.PatchCut)
 	}
 	// A private key spans lines, and its lines alone don't look like one,
 	// so a log is withheld whole.
 	key := "-----BEGIN " + "PRIVATE KEY-----\nbodyOfTheKeyAlone\n-----END " + "PRIVATE KEY-----\n"
 	writeOut(t, out, map[string]string{"logs/round-2-test.log": "line one\n" + key + "line three\n"})
-	if l, err := d.Left("KW-12"); err != nil || l.Tail != leftWithheld {
-		t.Errorf("a log with a private key: %q, %v", l.Tail, err)
+	if l, err := d.Left("KW-12"); err != nil || l.Rounds[1].Tail != leftWithheld {
+		t.Errorf("a log with a private key: %q, %v", l.Rounds[1].Tail, err)
 	}
 }
 
@@ -188,7 +235,7 @@ func TestLeftReadsNoLinkAndNothingOutside(t *testing.T) {
 		d := dirsFor(t)
 		out := d.out("KW-12")
 		writeResult(t, out, failedRun("KW-12"))
-		writeOut(t, out, map[string]string{"logs/round-2-test.log": "FAIL", "logs/review-2.ndjson": `{"type":"complete"}` + "\n"})
+		writeOut(t, out, map[string]string{"logs/round-1-test.log": "FAIL1", "logs/round-2-test.log": "FAIL", "logs/review-2.ndjson": `{"type":"complete"}` + "\n"})
 		return d, out
 	}
 	missing := func(t *testing.T, d Dirs, want ...string) Left {
@@ -207,12 +254,13 @@ func TestLeftReadsNoLinkAndNothingOutside(t *testing.T) {
 		}
 		return l
 	}
-	// Each file a link out.
+	// Each file a link out, including an earlier round's check log.
 	d, out := setup(t)
 	link(t, filepath.Join(out, "change.patch"), filepath.Join(outside, "secret"))
+	link(t, filepath.Join(out, "logs", "round-1-test.log"), filepath.Join(outside, "secret"))
 	link(t, filepath.Join(out, "logs", "round-2-test.log"), filepath.Join(outside, "secret"))
 	link(t, filepath.Join(out, "logs", "review-2.ndjson"), filepath.Join(outside, "secret"))
-	missing(t, d, "the patch", "the log of test", "the review's log")
+	missing(t, d, "the patch", "the log of test (round 1)", "the log of test (round 2)", "the review's log (round 2)")
 	// A link to a file of the outputs' own, which os.Root would follow, is
 	// a link still.
 	d, out = setup(t)
@@ -223,7 +271,7 @@ func TestLeftReadsNoLinkAndNothingOutside(t *testing.T) {
 	// The logs directory a link out.
 	d, out = setup(t)
 	link(t, filepath.Join(out, "logs"), outside)
-	missing(t, d, "the log of test", "the review's log")
+	missing(t, d, "the log of test (round 1)", "the log of test (round 2)", "the review's log (round 2)")
 	// A result naming files elsewhere names only those of its own outputs,
 	// by their base names: the check's log is its own.
 	d, out = setup(t)
@@ -232,8 +280,8 @@ func TestLeftReadsNoLinkAndNothingOutside(t *testing.T) {
 	res.Rounds[1].Checks[1].Log = filepath.Join(outside, "round-2-test.log")
 	res.Rounds[1].Review.Log = "../../secret"
 	writeResult(t, out, res)
-	if l := missing(t, d, "the patch", "the review's log"); l.Tail != "FAIL" {
-		t.Errorf("tail %q; want the outputs' own log", l.Tail)
+	if l := missing(t, d, "the patch", "the review's log (round 2)"); l.Rounds[1].Tail != "FAIL" {
+		t.Errorf("tail %q; want the outputs' own log", l.Rounds[1].Tail)
 	}
 	// A result that is a link is none.
 	d, out = setup(t)
@@ -290,7 +338,7 @@ func TestLeftIncludesAgentStepsWhenNoCheckFailedAndWithholdsSecrets(t *testing.T
 		t.Fatalf("StepsAt = %q", l.StepsAt)
 	}
 
-	leak := "ghp_" + strings.Repeat("a1B2", 9)
+	leak := "gh" + "p_" + strings.Repeat("a1B2", 9)
 	writeOut(t, out, map[string]string{
 		"logs/agent-1.steps.log": "[+1.0s] step \"" + leak + "\"\n",
 	})
@@ -447,11 +495,17 @@ func TestPassesReadsArchivedPassesWithConfinementAndRedaction(t *testing.T) {
 	p2 := filepath.Join(attemptsDir, "0002")
 	writeResult(t, p1, task.Result{
 		TaskID: "KW-20", Mode: "implementing", Outcome: task.Failed, Reason: "tests failed",
-		Rounds: []task.Round{{N: 1, Checks: []task.CheckResult{{Name: "test", OK: false, Seconds: 4, Log: "logs/round-1-test.log"}}, Verdict: "check test failed"}},
+		Rounds: []task.Round{
+			{N: 1, Checks: []task.CheckResult{{Name: "test", OK: false, Seconds: 4, Log: "logs/round-1-test.log"}}, Verdict: "check test failed"},
+			{N: 2, Checks: []task.CheckResult{{Name: "test", OK: true, Seconds: 5}}, Review: &task.Review{Blocking: 1, Log: "logs/review-2.ndjson"}, Verdict: "1 blocking finding"},
+		},
 	})
-	writeOut(t, p1, map[string]string{"logs/round-1-test.log": "--- FAIL: TestA\n"})
+	writeOut(t, p1, map[string]string{
+		"logs/round-1-test.log": "--- FAIL: TestA\n",
+		"logs/review-2.ndjson":  `{"type":"finding","severity":"major","fileName":"p1.go","startLine":12,"title":"nil map"}` + "\n",
+	})
 
-	leak := "ghp_" + strings.Repeat("a1B2", 9)
+	leak := "gh" + "p_" + strings.Repeat("a1B2", 9)
 	writeResult(t, p2, task.Result{
 		TaskID: "KW-20", Mode: "continue", Outcome: task.Failed, Reason: "agent run untrusted: agy stalled",
 		Rounds: []task.Round{{N: 1, AgentLog: "logs/agent-1.steps.log", Verdict: "agent run untrusted: agy stalled"}},
@@ -471,8 +525,11 @@ func TestPassesReadsArchivedPassesWithConfinementAndRedaction(t *testing.T) {
 	if len(passes) != 2 || passes[0].Seq != 1 || passes[1].Seq != 2 {
 		t.Fatalf("Passes() = %+v; want 2 passes (skipping symlink 0003)", passes)
 	}
-	if passes[0].Left.Mode != "implementing" || passes[0].Left.Failed != "test" || !strings.Contains(passes[0].Left.Tail, "FAIL: TestA") {
-		t.Fatalf("pass 1 = %+v", passes[0].Left)
+	if passes[0].Left.Mode != "implementing" || len(passes[0].Left.Rounds) != 2 || passes[0].Left.Rounds[0].Failed != "test" || !strings.Contains(passes[0].Left.Rounds[0].Tail, "FAIL: TestA") {
+		t.Fatalf("pass 1 checks = %+v", passes[0].Left)
+	}
+	if passes[0].Left.Rounds[1].Review == nil || len(passes[0].Left.Rounds[1].Review.Findings) != 1 || passes[0].Left.Rounds[1].Review.Findings[0].Title != "nil map" {
+		t.Fatalf("pass 1 review = %+v", passes[0].Left)
 	}
 	if passes[1].Left.Mode != "continue" || passes[1].Left.Steps != leftWithheld || strings.Contains(fmt.Sprintf("%+v", passes[1]), leak) {
 		t.Fatalf("pass 2 did not withhold credential: %+v", passes[1].Left)

@@ -601,8 +601,8 @@ func TestActiveBannerAndPastPassDisclosuresPersistAcrossLiveRefreshInBrowser(t *
 			Seq: 1,
 			Left: RunLeft{
 				TaskID: "KW-98", Mode: "implementing", FinishedAt: now.Add(-10 * time.Minute),
-				Outcome: string(task.Failed), Reason: "test failed", Failed: "test", Tail: "FAIL TestOld",
-				Rounds: []RoundSummary{{N: 1, AgentSeconds: 50, Tokens: 1000, Verdict: "check test failed"}},
+				Outcome: string(task.Failed), Reason: "test failed",
+				Rounds: []RoundSummary{{N: 1, AgentSeconds: 50, Tokens: 1000, Checks: []LeftCheck{{Name: "test", OK: false, Took: 4 * time.Second}}, Failed: "test", Tail: "FAIL TestOld", Verdict: "check test failed"}},
 			},
 		}}, nil
 	}

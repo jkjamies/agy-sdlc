@@ -282,8 +282,9 @@ alongside `page.ts`/`page.js`.
   collapsible `<details class="pass-group" data-disclosure="pass-...">` sections
   (populated via `Page.TaskPasses` / `flow.Dirs.Passes`, preserving open/closed
   state across 5-second live refreshes) for each completed pass (`Pass 1`,
-  `Pass 2`, …) with its `Rounds (1..N)` table, checks, check/step log tails,
-  and review findings.
+  `Pass 2`, …) with its `Rounds (1..N)` table, pass-scoped `Checks (1..N)`
+  (with failed check log tails), agent step log tail, and pass-scoped `Review
+  findings (1..N)`.
   For the last finished run, alongside any in-flight run when continuing or
   retrying (falling back to the matching archived pass via
   `matchingArchivedLeft` when a clean retry cleared `out/result.json`, and
@@ -291,23 +292,34 @@ alongside `page.ts`/`page.js`.
   `previous finished pass` and `Last finished run's rounds (1..N)` whenever a
   live pass is active), it
   renders how the run ended, why, a **Tokens** breakdown (`In … · Out … · Cache … (%)`), the agent's
-  summary, the finished **Rounds (1..N)** trajectory table, its last round's
-  checks, with the end of a failing one's log (or, on a non-publishable run
-  where no check failed, the end of the last round's agent step log), the
-  review's findings, and the patch, whose added, removed
+  summary, the finished **Rounds (1..N)** trajectory table, pass-scoped
+  **Checks (1..N)** (`#checks`) and **Review findings (1..N)** (`#review`) in
+  strict ascending `1..N` order—each collapsing earlier checked/reviewed rounds
+  into `<details class="pass-group" data-disclosure="...">` disclosures keyed
+  uniquely per pass, section, and round (persisted by `page.js`) with the latest
+  checked/reviewed round rendered directly visible below without a dropdown
+  (omitting dropdowns on single-round passes, showing a concise clean line when
+  the latest review has 0 findings so earlier rounds stay accessible, rendering
+  `Question:` verification probes as `question` warn pills alongside severity
+  pills, and never accumulating rounds across separate worker passes)—the end
+  of the last round's agent step log on a non-publishable run where no check
+  failed, and the patch, whose added, removed
   and header lines show in their own colors, with where the log and the whole
-  patch are. Each part is cut to a size: a check, review or agent step log to
-  its last 16 KiB and the patch to its first 256 KiB, each at a line's end, the
-  findings to 100, and a reason, summary or finding to 2,000 characters. A
-  part that looks like it holds a credential is withheld whole, a log's end
-  too: a private key spans lines, and its lines alone don't look like one. What the result names but the
+  patch are. Each part is cut to a size: each round's failed check log and the
+  agent step log to their last `16 KiB` from a line start, each reviewed round's
+  CodeRabbit log read to `8 MiB` and `100` findings per round, the patch to its
+  first `256 KiB` at a line's end, and a reason, summary or finding to `2,000`
+  characters. A part that looks like it holds a credential is withheld whole, a
+  log's end too: a private key spans lines, and its lines alone don't look like
+  one. What the result names but the
   outputs don't hold, such as a log a worker of its own user didn't hand
   over, is listed. While the record's task is running again, the view says a
   part may be the new run's. For a record pruned some days after it
   finished, the view says its files were cleared
   ([orchestrate](/workflows/orchestrate.md)). `agy-orchestrator show ID`
   prints the same active-pass header, live section, multi-pass summary,
-  past-pass `Rounds (1..N)` tables, and scrubbed tails.
+  ascending per-round `Checks (1..N)` and `Review findings (1..N)` history for
+  both the latest run and archived past passes, and scrubbed tails.
 
 The `status`, `record`, and `left` templates wrap `<meta http-equiv="refresh"
 content="30;...">` in `<noscript>` and mark `<main id="content">` with
