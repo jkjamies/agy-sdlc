@@ -404,8 +404,8 @@ const Banner = "🤖 **Written by the agy-sdlc agent**, which opened this pull r
 
 // Tag opens every comment the agent posts on a pull request, so people
 // can tell its comments from the owner's, whose name they carry. The
-// request for CodeRabbit's review alone goes without it, as the bare
-// command CodeRabbit reads.
+// requests for CodeRabbit's review and verify alone go without it, as the
+// bare commands CodeRabbit reads.
 const Tag = "🤖 **agy-sdlc agent:**"
 
 // AgentMarker tags everything the agent posts on a pull request: its
@@ -431,11 +431,19 @@ func ReadyMarker(head string) string { return headMarker("ready", head) }
 // AskMarker tags the comment that asked CodeRabbit to review head.
 func AskMarker(head string) string { return headMarker("review-asked", head) }
 
+// VerifyMarker tags the comment that asked CodeRabbit to verify head.
+func VerifyMarker(head string) string { return headMarker("verify-asked", head) }
+
 // AskCodeRabbit asks CodeRabbit to review a draft at head: it doesn't
-// review a draft on its own. It is the one command the agent gives a bot,
-// fixed text with nothing quoted in it.
+// review a draft on its own. It is fixed text with nothing quoted in it.
 func AskCodeRabbit(head string) string {
 	return "@coderabbitai review\n\n" + AskMarker(head) + "\n" + AgentMarker + "\n"
+}
+
+// AskCodeRabbitVerify asks CodeRabbit to verify a draft at head. It is fixed
+// text with nothing quoted in it.
+func AskCodeRabbitVerify(head string) string {
+	return "@coderabbitai verify\n\n" + VerifyMarker(head) + "\n" + AgentMarker + "\n"
 }
 
 // ReadyNote says why a draft is ready for review at head now. note is the

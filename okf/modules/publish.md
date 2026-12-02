@@ -226,5 +226,9 @@ notes, and withholding credentials.
 `head`, tagged with `ReadyMarker(head)`, so a retry finds the note it posted.
 The note is defused like every other text the agent posts.
 `AskCodeRabbit(head)` asks CodeRabbit to review a draft at `head`: the fixed
-`@coderabbitai review`, tagged with `AskMarker(head)`, the one command the
-agent gives a bot. Both markers hold the head only as a full SHA.
+`@coderabbitai review`, tagged with `AskMarker(head)` (`<!-- agy-sdlc:review-asked <head> -->`)
+and `AgentMarker`. `AskCodeRabbitVerify(head)` asks CodeRabbit to verify a draft
+at `head`: the fixed `@coderabbitai verify`, tagged with `VerifyMarker(head)`
+(`<!-- agy-sdlc:verify-asked <head> -->`) and `AgentMarker`. Both are fixed
+commands with zero untrusted text, posted as separate comments when both are
+due, and all three markers hold the head only as a full SHA.

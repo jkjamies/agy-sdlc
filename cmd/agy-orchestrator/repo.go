@@ -20,29 +20,31 @@ import (
 )
 
 const (
-	repoUsage           = "usage: agy-orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo sync [--refresh]"
-	repoSyncUsage       = "usage: agy-orchestrator repo sync [--refresh]"
-	repoInferUsage      = "usage: agy-orchestrator repo infer NAME"
-	repoSetUsage        = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--model MODEL] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
-	repoIssuesUsage     = "usage: agy-orchestrator repo issues NAME on|off"
-	repoCodeRabbitUsage = "usage: agy-orchestrator repo coderabbit NAME on|off"
+	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--refresh]"
+	repoSyncUsage             = "usage: agy-orchestrator repo sync [--refresh]"
+	repoInferUsage            = "usage: agy-orchestrator repo infer NAME"
+	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
+	repoIssuesUsage           = "usage: agy-orchestrator repo issues NAME on|off"
+	repoCodeRabbitUsage       = "usage: agy-orchestrator repo coderabbit NAME on|off"
+	repoCodeRabbitVerifyUsage = "usage: agy-orchestrator repo coderabbit-verify NAME on|off"
 )
 
 // repoCommands are repo's subcommands, by name, which the runbook's Commands
 // table lists, each, and no other.
 func repoCommands() map[string]func([]string) (int, error) {
 	return map[string]func([]string) (int, error){
-		"set":        repoSetCmd,
-		"infer":      repoInferCmd,
-		"issues":     repoIssuesCmd,
-		"coderabbit": repoCodeRabbitCmd,
-		"sync":       repoSyncCmd,
+		"set":               repoSetCmd,
+		"infer":             repoInferCmd,
+		"issues":            repoIssuesCmd,
+		"coderabbit":        repoCodeRabbitCmd,
+		"coderabbit-verify": repoCodeRabbitVerifyCmd,
+		"sync":              repoSyncCmd,
 	}
 }
 
 // repoCmd changes a repository's settings, re-infers its toolchain, takes its
-// GitHub issues as tickets or stops, turns the CodeRabbit CLI review of its
-// changes on or off, or syncs the repositories GitHub shows.
+// GitHub issues as tickets or stops, turns CodeRabbit review or verify on or
+// off, or syncs the repositories GitHub shows.
 func repoCmd(args []string) (int, error) {
 	if len(args) == 0 {
 		return 1, errors.New(repoUsage)
@@ -160,6 +162,7 @@ func repoSetCmd(args []string) (int, error) {
 	noIgnore := fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks")
 	sandbox := fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets")
 	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
+	coderabbitVerify := fs.Bool("coderabbit-verify", false, "ask CodeRabbit to verify each draft head on GitHub with @coderabbitai verify")
 	model := fs.String("model", "", "the agy model for it")
 	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes))
 	maxReviews := fs.Int("max-reviews", repoconfig.DefaultMaxReviews, fmt.Sprintf("CodeRabbit CLI review cycles per run (%d..%d; default %d)", repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews, repoconfig.DefaultMaxReviews))
@@ -185,7 +188,7 @@ func repoSetCmd(args []string) (int, error) {
 	var flagErr error
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
-		case "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "model":
+		case "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-verify", "model":
 			changed++
 		case "max-check-fixes", "max-reviews", "minor-threshold", "max-tokens", "max-duration", "spend-tokens", "spend-reviews":
 			changed++
@@ -254,6 +257,8 @@ func repoSetCmd(args []string) (int, error) {
 				g.SandboxChecks = *sandbox
 			case "coderabbit":
 				g.CodeRabbitOff = !*coderabbit
+			case "coderabbit-verify":
+				g.CodeRabbitVerify = *coderabbitVerify
 			case "model":
 				g.Model = *model
 			case "max-check-fixes":
@@ -379,6 +384,23 @@ func repoCodeRabbitCmd(args []string) (int, error) {
 	return 0, nil
 }
 
+func repoCodeRabbitVerifyCmd(args []string) (int, error) {
+	pos, rest := leading(args)
+	fs, e := newFlags("repo coderabbit-verify")
+	if err := fs.Parse(rest); err != nil {
+		return 1, err
+	}
+	if pos = append(pos, fs.Args()...); len(pos) != 2 || (pos[1] != "on" && pos[1] != "off") {
+		return 1, errors.New(repoCodeRabbitVerifyUsage)
+	}
+	said, err := e.useCodeRabbitVerify(pos[0], pos[1] == "on")
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(said)
+	return 0, nil
+}
+
 // useCodeRabbit turns the CodeRabbit CLI review of a repo's changes on or
 // off, as repo coderabbit and the page's switch do. Off, a change that
 // passes its checks goes up unreviewed, as a draft for the owner; on, as it
@@ -464,6 +486,51 @@ func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
 		return repo + "'s changes get the CodeRabbit CLI review from the next run: a clean one readies them for review.", nil
 	}
 	return repo + "'s changes skip the CodeRabbit CLI review from the next run: those that pass their checks go up as drafts for you.", nil
+}
+
+// useCodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's
+// draft pull requests, as repo coderabbit-verify and the page's switch do.
+func (e *env) useCodeRabbitVerify(repo string, on bool) (string, error) {
+	if !repoconfig.ValidName(repo) {
+		return "", fmt.Errorf("%q can't name a repo", repo)
+	}
+	_, onDisk := e.findGitHubRepo(repo)
+	cfg, cfgErr := e.loadRepo(repo)
+	if cfgErr != nil && !onDisk {
+		return "", cfgErr
+	}
+	err := e.editConfig(func(m map[string]json.RawMessage) error {
+		var list []githubRepo
+		if raw, ok := m["github"]; ok && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &list); err != nil {
+				return fmt.Errorf("github: %w", err)
+			}
+		}
+		i := slices.IndexFunc(list, func(g githubRepo) bool { return g.Repo == repo })
+		g := githubRepo{Repo: repo, Off: true}
+		if i >= 0 {
+			g = list[i]
+		}
+		g.CodeRabbitVerify = on
+		if cfgErr == nil {
+			g.FillShell(cfg)
+		}
+		if i >= 0 {
+			list[i] = g
+		} else {
+			list = append(list, g)
+		}
+		b, err := json.Marshal(list)
+		m["github"] = b
+		return err
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	if on {
+		return repo + "'s draft pull requests ask CodeRabbit to verify each head from the next pass.", nil
+	}
+	return repo + "'s draft pull requests skip CodeRabbit Verify from the next pass.", nil
 }
 
 // repoEntry is a repository in the orchestrator config, with its resolved

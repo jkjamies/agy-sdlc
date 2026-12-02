@@ -107,7 +107,7 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "star", "repo", "infer", "agent-model", "hydrator", "hydrator/mcp", "hydrator/mcp/sync", "schedule", "schedule-on", ActionScheduleRun, "schedule-remove", "app", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
+var setupActions = []string{"login", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "coderabbit-verify", "star", "repo", "infer", "agent-model", "hydrator", "hydrator/mcp", "hydrator/mcp/sync", "schedule", "schedule-on", ActionScheduleRun, "schedule-remove", "app", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -233,6 +233,16 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 	case "coderabbit":
 		p.longer(w)
 		said, err = s.CodeRabbit(f.Get("repo"), f.Get("on") == "1")
+		if fetchDone(w, r, err) {
+			return
+		}
+	case "coderabbit-verify":
+		if s.CodeRabbitVerify == nil {
+			http.NotFound(w, r)
+			return
+		}
+		p.longer(w)
+		said, err = s.CodeRabbitVerify(f.Get("repo"), f.Get("on") == "1")
 		if fetchDone(w, r, err) {
 			return
 		}

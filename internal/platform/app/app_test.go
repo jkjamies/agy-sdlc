@@ -407,6 +407,10 @@ func TestSessionDiscoversAndResolvesInstalledRepos(t *testing.T) {
 	if !(RepoOverride{CustomBase: true}).IsSetUp() {
 		t.Fatal("RepoOverride{CustomBase: true}.IsSetUp() = false; want true")
 	}
+	verifyOnly := RepoOverride{CodeRabbitVerify: true}
+	if !verifyOnly.IsSetUp() || !verifyOnly.HasSettings() || verifyOnly.HasBaseSettings() {
+		t.Fatalf("RepoOverride{CodeRabbitVerify: true}: IsSetUp=%v HasSettings=%v HasBaseSettings=%v", verifyOnly.IsSetUp(), verifyOnly.HasSettings(), verifyOnly.HasBaseSettings())
+	}
 
 	if _, err := sess.ResolveRepo(ctx, "bad name"); err == nil || !strings.Contains(err.Error(), "repo name") {
 		t.Fatalf("ResolveRepo(bad name) = %v", err)
@@ -420,14 +424,14 @@ func TestSessionDiscoversAndResolvesInstalledRepos(t *testing.T) {
 
 	orchPath := filepath.Join(dir, "orchestrator.json")
 	orchJSON := `{"github":[
-		{"repo":"custom-kw","clone_url":"git@github.com:jkjamies/KodalityWasm.git","base_branch":"develop","env":{"CI":"true"},"setup":[["npm","ci"]],"checks":[{"name":"test","command":["npm","test"]}],"instruction_files":["AGENTS.md"],"protected_paths":[".github"],"blocking_severities":["critical"],"coderabbit_off":true,"model":"gemini-pro","budget":{"max_tokens":500000},"spend":{"max_tokens":2000000},"reviewers":["octocat"],"ignore_checks":["e2e"],"sandbox_checks":true},
+		{"repo":"custom-kw","clone_url":"git@github.com:jkjamies/KodalityWasm.git","base_branch":"develop","env":{"CI":"true"},"setup":[["npm","ci"]],"checks":[{"name":"test","command":["npm","test"]}],"instruction_files":["AGENTS.md"],"protected_paths":[".github"],"blocking_severities":["critical"],"coderabbit_off":true,"coderabbit_verify":true,"model":"gemini-pro","budget":{"max_tokens":500000},"spend":{"max_tokens":2000000},"reviewers":["octocat"],"ignore_checks":["e2e"],"sandbox_checks":true},
 		{"repo":"partial-kw","clone_url":"git@github.com:jkjamies/KodalityWasm.git","model":"gemini-flash"}
 	]}`
 	if err := os.WriteFile(orchPath, []byte(orchJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = sess.ResolveRepoFrom(ctx, "custom-kw", orchPath)
-	if err != nil || cfg.BaseBranch != "develop" || cfg.Model != "gemini-pro" || !cfg.SandboxChecks || !cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
+	if err != nil || cfg.BaseBranch != "develop" || cfg.Model != "gemini-pro" || !cfg.SandboxChecks || !cfg.CodeRabbitOff || !cfg.CodeRabbitVerify || len(cfg.Reviewers) != 1 {
 		t.Fatalf("ResolveRepoFrom(custom-kw) = %+v, %v", cfg, err)
 	}
 	if cfg.Budget.Tokens() != 500_000 || cfg.Budget.Reviews() != 5 || cfg.Budget.CheckFixes() != 5 || cfg.Budget.Minors() != 3 || cfg.Spend.Tokens() != 2_000_000 || cfg.Spend.Reviews() != 60 {

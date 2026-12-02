@@ -160,7 +160,8 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | a repo's clone URL, setup, checks, reviewers or sandbox | `repo set NAME --check "test=npm test"`, or `edit orchestrator` | **The config files** |
 | which of a repo's pull requests' checks a draft doesn't wait for, such as a flaky one | `repo set NAME --ignore-check "e2e"`, or `--no-ignore-checks` | **The config files** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
-| the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` | Repos, **Turn CodeRabbit off** |
+| the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` | Repos, **CodeRabbit review** switch |
+| PR-side CodeRabbit Verify (`@coderabbitai verify`) on a repo's drafts | `repo coderabbit-verify NAME on` or `off`, or `--coderabbit-verify=true` on `repo set` | Repos, **CodeRabbit verify** switch |
 | how each ticket's model is chosen: the default, the plan model, the hydrator model and the rules | `model set --default M --plan P --hydrator H --rule "feature high = M"` | Agent models, **Save** |
 | ticket context hydrator attachment limits and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--mode SERVER=links\|ticket]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |
 | scheduled prompts (`once`, `daily` or `weekly`, with pull request or branch-only delivery) | `schedule set --repo R --title T --prompt P`, `schedule on\|off ID`, `schedule run ID`, `schedule remove ID` | Scheduled prompts |
@@ -574,10 +575,11 @@ macOS user.
 | Command | What it does |
 |---|---|
 | `init [--client-id ID \| --token] [--owner LOGIN] [--work DIR]` | makes the folders and the first configs, keeping what is there, and prints agy's rules |
-| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=BOOL] [--coderabbit=BOOL] [--model M] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration D] [--spend-tokens N] [--spend-reviews N]` | changes a repo's settings in `orchestrator.json`; each list given takes the place of the one there |
+| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=BOOL] [--coderabbit=BOOL] [--coderabbit-verify=BOOL] [--model M] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration D] [--spend-tokens N] [--spend-reviews N]` | changes a repo's settings in `orchestrator.json`; each list given takes the place of the one there |
 | `repo infer NAME` | re-inspects a repo's root files on GitHub at its base branch and replaces its `setup` and `checks` in `orchestrator.json`, keeping every other setting ([repoconfig](/modules/repoconfig.md)) |
 | `repo issues NAME on\|off` | takes a repo's GitHub issues as tickets, or stops, keeping it, off, so the issues it took go on |
 | `repo coderabbit NAME on\|off` | turns the CodeRabbit CLI review of a repo's changes on, or off, when those that pass their checks go up as drafts for you; it holds from the next run ([repoconfig](/modules/repoconfig.md)) |
+| `repo coderabbit-verify NAME on\|off` | turns PR-side CodeRabbit Verify (`@coderabbitai verify`) on or off for a repo's draft pull requests without blocking promotion; it holds from the next pass ([repoconfig](/modules/repoconfig.md)) |
 | `repo sync [--refresh]` | syncs the repositories GitHub shows into `orchestrator.json`, keeping existing settings, and with `--refresh` drops a personal access token's cached listing first ([repoconfig](/modules/repoconfig.md)) |
 | `app set [--mode app\|token] [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner] [--max-rounds N]` | changes the App config, or writes the first |
 | `jira set\|test [--site URL] [--email E] [--project KEY]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |

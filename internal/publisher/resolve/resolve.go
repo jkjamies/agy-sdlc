@@ -189,6 +189,13 @@ type Policy struct {
 	AskReview bool
 	AskMarker string
 	AskedAt   time.Time
+	// AskVerify says the agent asks the review bot to verify each head of a
+	// draft. VerifyMarker tags that request for this head, and VerifyAskedAt
+	// is when the publisher recorded making it, so it is made at most once per
+	// draft head without blocking promotion.
+	AskVerify     bool
+	VerifyMarker  string
+	VerifyAskedAt time.Time
 	// Held says the pull request holds a change waiting on owner review (such
 	// as an unreviewed change, bypassed CLI findings, or modified review-held
 	// paths). Then it stays a draft until the owner makes it ready, and while
@@ -298,7 +305,9 @@ type Decision struct {
 	Note    string
 	Noted   bool
 	// Ask asks the review bot to review the draft's head, once.
-	Ask bool
+	// AskVerify asks the review bot to verify the draft's head, once.
+	Ask       bool
+	AskVerify bool
 	// BaseSHA is the base commit to merge and harmonize into the head when
 	// Act is true, or "" when the round fixes threads or checks alone.
 	BaseSHA string
@@ -353,10 +362,10 @@ func decide(pr PR, p Policy) Decision {
 	ownerAt := lastOwnerReview(pr, p)
 	labeled := hasLabel(pr.Labels, p.CapLabel)
 	if labeled && !liveOwnerAt.After(pr.CapLabeledAt) {
-		// A held draft gets CodeRabbit's review on GitHub for the owner to
-		// read, though its threads wait for them like any others.
+		// A held draft gets CodeRabbit's review and/or verify on GitHub for
+		// the owner to read, though its threads wait for them like any others.
 		if p.Held && pr.IsDraft {
-			if d, ok := ask(pr, p); ok {
+			if d, ok := ask(pr, p, true); ok {
 				return d
 			}
 		}
@@ -966,7 +975,7 @@ func promoteOrWait(pr PR, p Policy, baseSeq int, labeled bool) Decision {
 		return Decision{Reason: "a draft again since it was ready, which is the owner's to undo"}
 	}
 	if p.Held {
-		if d, ok := ask(pr, p); ok {
+		if d, ok := ask(pr, p, true); ok {
 			return d
 		}
 		return Decision{Reason: "it holds a change waiting on owner review, so it stays a draft until the owner makes it ready"}
@@ -1002,6 +1011,9 @@ func promoteOrWait(pr PR, p Policy, baseSeq int, labeled bool) Decision {
 		return ready("no review bot to wait for", "Nothing is left to do. "+cliClean, false)
 	}
 	state, at := reviewOf(pr, p.ReviewBot)
+	if d, ok := ask(pr, p, state != reviewDone); ok {
+		return d
+	}
 	askedAt, asked := whenAsked(pr, p)
 	switch {
 	case state == reviewDone && !at.IsZero() && p.Now.Sub(at) < p.Settle:
@@ -1009,10 +1021,6 @@ func promoteOrWait(pr PR, p Policy, baseSeq int, labeled bool) Decision {
 	case state == reviewDone:
 		return ready("CodeRabbit reviewed "+head+", and nothing is left to do",
 			"CodeRabbit reviewed "+head+", and nothing is left to do. "+cliClean, true)
-	case p.AskReview && !asked:
-		// It skips pull requests opened by bots unless asked, so ask, once
-		// for each head.
-		return Decision{Ask: true, Reason: "asking CodeRabbit to review " + head}
 	case state == reviewSkipped && !p.AskReview:
 		return ready("CodeRabbit skipped its review",
 			"CodeRabbit skipped reviewing this pull request, and its summary says why. "+cliClean, false)
@@ -1053,14 +1061,38 @@ func whenAsked(pr PR, p Policy) (time.Time, bool) {
 	return postedAt(pr, p, p.AskMarker)
 }
 
-// ask is the decision to ask the review bot to review a draft's head, when
-// the policy asks it of each head and nobody has asked about this one.
-func ask(pr PR, p Policy) (Decision, bool) {
-	if _, asked := whenAsked(pr, p); !p.AskReview || asked {
+// whenVerifyAsked reports whether the review bot was asked to verify the pull
+// request's head, and when: by the publisher's record of making it, or by the
+// agent's comment.
+func whenVerifyAsked(pr PR, p Policy) (time.Time, bool) {
+	if !p.VerifyAskedAt.IsZero() {
+		return p.VerifyAskedAt, true
+	}
+	return postedAt(pr, p, p.VerifyMarker)
+}
+
+// ask is the decision to ask the review bot to review and/or verify a draft's
+// head, when enabled and not already asked about this head.
+func ask(pr PR, p Policy, wantReview bool) (Decision, bool) {
+	if p.CleanMerge {
+		return Decision{}, false
+	}
+	_, asked := whenAsked(pr, p)
+	_, verifyAsked := whenVerifyAsked(pr, p)
+	needReview := wantReview && p.AskReview && !asked
+	needVerify := p.AskVerify && !verifyAsked
+	if !needReview && !needVerify {
 		return Decision{}, false
 	}
 	head := short(pr.HeadSHA)
-	return Decision{Ask: true, Reason: "asking CodeRabbit to review " + head}, true
+	switch {
+	case needReview && needVerify:
+		return Decision{Ask: true, AskVerify: true, Reason: "asking CodeRabbit to review and verify " + head}, true
+	case needVerify:
+		return Decision{AskVerify: true, Reason: "asking CodeRabbit to verify " + head}, true
+	default:
+		return Decision{Ask: true, Reason: "asking CodeRabbit to review " + head}, true
+	}
 }
 
 // postedAt reports whether the agent commented with marker on the pull

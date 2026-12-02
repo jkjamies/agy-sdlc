@@ -120,6 +120,12 @@ func (s *setup) Tickets(repo string, on bool) (string, error) { return s.e.takeI
 // as repo coderabbit does.
 func (s *setup) CodeRabbit(repo string, on bool) (string, error) { return s.e.useCodeRabbit(repo, on) }
 
+// CodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's
+// draft pull requests, as repo coderabbit-verify does.
+func (s *setup) CodeRabbitVerify(repo string, on bool) (string, error) {
+	return s.e.useCodeRabbitVerify(repo, on)
+}
+
 // Star stars or unstars a repo on the setup page.
 func (s *setup) Star(repo string, on bool) (string, error) { return s.e.starRepo(repo, on) }
 

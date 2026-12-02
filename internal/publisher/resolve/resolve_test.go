@@ -204,12 +204,13 @@ func TestBehindBaseSyncsOnlyAtLifecycleGates(t *testing.T) {
 	cleanDraft.Checks = []Check{{Name: "ci", State: CheckRunning}}
 	cp := draftPolicy(5)
 	cp.AskReview, cp.AskMarker, cp.CheckGrace = true, "<!-- agy-sdlc:review-asked "+limited+" -->", 30*time.Minute
+	cp.AskVerify, cp.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+limited+" -->"
 	cp.DraftSynced, cp.CleanMerge = true, true
-	if d := Decide(cleanDraft, cp); d.Ask || d.Promote || !strings.Contains(d.Reason, "waiting for its checks") {
+	if d := Decide(cleanDraft, cp); d.Ask || d.AskVerify || d.Promote || !strings.Contains(d.Reason, "waiting for its checks") {
 		t.Fatalf("CleanMerge draft with running checks = %+v", d)
 	}
 	cleanDraft.Checks = []Check{{Name: "ci", State: CheckDone}}
-	if d := Decide(cleanDraft, cp); !d.Promote || d.Ask || !strings.Contains(d.Note, "Synced cleanly with main") {
+	if d := Decide(cleanDraft, cp); !d.Promote || d.Ask || d.AskVerify || !strings.Contains(d.Note, "Synced cleanly with main") {
 		t.Fatalf("CleanMerge draft with green checks = %+v", d)
 	}
 	// ForceSync on a behind draft syncs immediately.
@@ -967,9 +968,116 @@ func TestAHeldDraftWaitingForTheOwnerIsStillAskedAbout(t *testing.T) {
 		pr PR
 		p  Policy
 	}{"not held": {pr, unheld}, "not a draft": {ready, heldPolicy(40, reviewed)}} {
-		if d := Decide(c.pr, c.p); d.Ask || d.Reason != "the pull request is waiting for a person" {
+		if d := Decide(c.pr, c.p); d.Ask || d.AskVerify || d.Reason != "the pull request is waiting for a person" {
 			t.Errorf("%s: Decide() = %+v", name, d)
 		}
+	}
+}
+
+func TestDraftVerifyAskAndNonBlockingPromotion(t *testing.T) {
+	t.Parallel()
+	verifyComment := func(head string, minute int) Comment {
+		return Comment{
+			DatabaseID: 42,
+			Author:     "jkjamies",
+			AuthorType: "User",
+			Body:       "@coderabbitai verify\n\n<!-- agy-sdlc:verify-asked " + head + " -->\n" + agentMark + "\n",
+			CreatedAt:  at(minute),
+			UpdatedAt:  at(minute),
+		}
+	}
+
+	// 1. Normal draft with both AskReview and AskVerify fires both together,
+	// and someone else's copy of VerifyMarker does not suppress it.
+	pr := draftPR(limited)
+	pr.Comments = []Comment{{Author: "someone", AuthorType: "User", Body: verifyComment(limited, 2).Body, CreatedAt: at(2), UpdatedAt: at(2)}}
+	p := draftPolicy(2)
+	p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
+	p.AskVerify, p.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+limited+" -->"
+	if d := Decide(pr, p); !d.Ask || !d.AskVerify || d.Promote || d.Act {
+		t.Fatalf("normal draft both due: Decide() = %+v; want Ask and AskVerify", d)
+	}
+
+	// 2. When review is already asked (e.g. mid-pass partial retry), only AskVerify fires.
+	pMid := p
+	pMid.AskedAt = at(2)
+	if d := Decide(pr, pMid); d.Ask || !d.AskVerify || d.Promote {
+		t.Fatalf("mid-pass verify retry: Decide() = %+v; want AskVerify alone", d)
+	}
+
+	// 3. When CodeRabbit already reviewed the head, AskVerify fires once without
+	// asking review, then promotion proceeds immediately without waiting for Verify
+	// even if coderabbitai[bot] still has a running/failed verify check run.
+	revPR := draftPR(reviewed)
+	revPR.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
+	revPR.Checks = []Check{{Name: "CodeRabbit Verify", By: "coderabbitai", State: CheckRunning}}
+	rp := draftPolicy(10)
+	rp.AskReview, rp.AskMarker = true, "<!-- agy-sdlc:review-asked "+reviewed+" -->"
+	rp.AskVerify, rp.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+reviewed+" -->"
+	if d := Decide(revPR, rp); d.Ask || !d.AskVerify || d.Promote {
+		t.Fatalf("already-reviewed draft before verify ask: Decide() = %+v; want AskVerify alone", d)
+	}
+	// Agent's verify comment on PR marks verify asked and does not trigger owner activity.
+	revPR.Comments = append(revPR.Comments, verifyComment(reviewed, 5))
+	d := Decide(revPR, rp)
+	if d.Ask || d.AskVerify || !d.Promote || !d.OwnerReviewAt.IsZero() || !d.OwnerActivityAt.IsZero() {
+		t.Fatalf("after verify comment on reviewed draft: Decide() = %+v; want Promote without owner activity", d)
+	}
+	// VerifyAskedAt in Policy also prevents re-asking even without the comment.
+	revPR.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
+	rp.VerifyAskedAt = at(5)
+	if d := Decide(revPR, rp); d.Ask || d.AskVerify || !d.Promote {
+		t.Fatalf("with persisted VerifyAskedAt: Decide() = %+v; want Promote", d)
+	}
+
+	// 4. Held draft with coderabbit_off (AskReview=false) + AskVerify=true fires
+	// AskVerify once while labeled and unlabeled, and never promotes; CleanMerge
+	// on a held draft skips asking.
+	heldPR := draftPR(reviewed)
+	heldPR.Labels, heldPR.CapLabeledAt = []string{"needs-human"}, at(1)
+	hp := heldPolicy(10, reviewed)
+	hp.AskReview = false
+	hp.AskVerify, hp.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+reviewed+" -->"
+	if d := Decide(heldPR, hp); d.Ask || !d.AskVerify || d.Promote || d.Act {
+		t.Fatalf("labeled held draft (review off, verify on): Decide() = %+v; want AskVerify", d)
+	}
+	hpClean := hp
+	hpClean.CleanMerge = true
+	if d := Decide(heldPR, hpClean); d.Ask || d.AskVerify || d.Promote {
+		t.Fatalf("CleanMerge held draft: Decide() = %+v; want skip", d)
+	}
+	heldPR.Comments = []Comment{verifyComment(reviewed, 2)}
+	if d := Decide(heldPR, hp); d.Ask || d.AskVerify || d.Promote || d.Reason != "the pull request is waiting for a person" || !d.OwnerActivityAt.IsZero() {
+		t.Fatalf("labeled held draft after verify ask: Decide() = %+v; want waiting without owner activity", d)
+	}
+	heldPR.Labels = nil
+	heldPR.Comments = nil
+	if d := Decide(heldPR, hp); d.Ask || !d.AskVerify || d.Promote {
+		t.Fatalf("unlabeled held draft (review off, verify on): Decide() = %+v; want AskVerify", d)
+	}
+	hp.VerifyAskedAt = at(2)
+	if d := Decide(heldPR, hp); d.Ask || d.AskVerify || d.Promote || !strings.Contains(d.Reason, "until the owner makes it ready") {
+		t.Fatalf("unlabeled held draft after VerifyAskedAt: Decide() = %+v; want held", d)
+	}
+
+	// 5. Post-ready PR, WasReady draft, and non-held handoff never trigger AskVerify.
+	nonHeld := draftPR(reviewed)
+	nonHeld.Labels, nonHeld.CapLabeledAt = []string{"needs-human"}, at(1)
+	nhp := hp
+	nhp.Held = false
+	nhp.VerifyAskedAt = time.Time{}
+	if d := Decide(nonHeld, nhp); d.Ask || d.AskVerify || d.Reason != "the pull request is waiting for a person" {
+		t.Fatalf("non-held handoff: Decide() = %+v", d)
+	}
+	wasReady := draftPR(reviewed)
+	wasReady.WasReady = true
+	if d := Decide(wasReady, nhp); d.Ask || d.AskVerify || d.Promote {
+		t.Fatalf("WasReady draft: Decide() = %+v", d)
+	}
+	readyPR := draftPR(reviewed)
+	readyPR.IsDraft = false
+	if d := Decide(readyPR, nhp); d.Ask || d.AskVerify || d.Promote {
+		t.Fatalf("ready PR: Decide() = %+v", d)
 	}
 }
 

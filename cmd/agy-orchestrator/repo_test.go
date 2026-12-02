@@ -247,6 +247,18 @@ func TestRepoSetTakesCodeRabbitToo(t *testing.T) {
 	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit") {
 		t.Fatalf("after --coderabbit=true: %s, %v", b, err)
 	}
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit-verify=true"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit-verify=true = %d, %v", code, err)
+	}
+	if cfg, err := e.loadRepo("other"); err != nil || !cfg.CodeRabbitVerify || cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
+		t.Fatalf("after --coderabbit-verify=true: %+v, %v", cfg, err)
+	}
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit-verify=false"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit-verify=false = %d, %v", code, err)
+	}
+	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit_verify") {
+		t.Fatalf("after --coderabbit-verify=false: %s, %v", b, err)
+	}
 }
 
 func TestRepoSetIgnoresChecksByName(t *testing.T) {
@@ -293,6 +305,28 @@ func TestRepoCodeRabbitTurnsTheReviewOffAndOn(t *testing.T) {
 		t.Fatalf("after on: %s, %v", b, err)
 	}
 	for _, args := range [][]string{{"coderabbit", "other"}, {"coderabbit", "other", "maybe"}, {"coderabbit", "missing", "off"}, {"coderabbit", "../x", "off"}} {
+		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
+			t.Errorf("repo %q = %d, %v; want a refusal", args, code, err)
+		}
+	}
+}
+
+func TestRepoCodeRabbitVerifyTurnsVerifyOnAndOff(t *testing.T) {
+	e, _ := setupEnv(t, "")
+	if code, err := repoCmd(append([]string{"coderabbit-verify", "other", "on"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit-verify other on = %d, %v", code, err)
+	}
+	if cfg, err := e.loadRepo("other"); err != nil || !cfg.CodeRabbitVerify || cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
+		t.Fatalf("after on: %+v, %v; it turns verify on and keeps the rest", cfg, err)
+	}
+	if code, err := repoCmd(append([]string{"coderabbit-verify", "other", "off"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit-verify other off = %d, %v", code, err)
+	}
+	// Off is the config without the setting, its one form.
+	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit_verify") {
+		t.Fatalf("after off: %s, %v", b, err)
+	}
+	for _, args := range [][]string{{"coderabbit-verify", "other"}, {"coderabbit-verify", "other", "maybe"}, {"coderabbit-verify", "missing", "on"}, {"coderabbit-verify", "../x", "on"}} {
 		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
 			t.Errorf("repo %q = %d, %v; want a refusal", args, code, err)
 		}
@@ -1086,14 +1120,14 @@ func TestTokenModeActivationInfersChecksForBareShells(t *testing.T) {
 		switch r.URL.Path {
 		case "/user":
 			json.NewEncoder(w).Encode(map[string]any{"login": "jkjamies", "id": 1})
-		case "/repos/jkjamies/One", "/repos/jkjamies/Two", "/repos/jkjamies/Three", "/repos/jkjamies/Four":
+		case "/repos/jkjamies/One", "/repos/jkjamies/Two", "/repos/jkjamies/Three", "/repos/jkjamies/Four", "/repos/jkjamies/Five":
 			name := strings.TrimPrefix(r.URL.Path, "/repos/jkjamies/")
 			json.NewEncoder(w).Encode(map[string]any{
 				"full_name":      "jkjamies/" + name,
 				"ssh_url":        "git@github.com:jkjamies/" + name + ".git",
 				"default_branch": "main",
 			})
-		case "/repos/jkjamies/One/contents", "/repos/jkjamies/Two/contents", "/repos/jkjamies/Three/contents", "/repos/jkjamies/Four/contents":
+		case "/repos/jkjamies/One/contents", "/repos/jkjamies/Two/contents", "/repos/jkjamies/Three/contents", "/repos/jkjamies/Four/contents", "/repos/jkjamies/Five/contents":
 			json.NewEncoder(w).Encode([]map[string]string{{"name": "go.mod", "type": "file"}})
 		default:
 			http.NotFound(w, r)
@@ -1114,6 +1148,7 @@ func TestTokenModeActivationInfersChecksForBareShells(t *testing.T) {
 		{Repo: "two", CloneURL: "git@github.com:jkjamies/Two.git", BaseBranch: "main", Off: true},
 		{Repo: "three", CloneURL: "git@github.com:jkjamies/Three.git", BaseBranch: "main", Off: true},
 		{Repo: "four", CloneURL: "git@github.com:jkjamies/Four.git", BaseBranch: "main", Off: true},
+		{Repo: "five", CloneURL: "git@github.com:jkjamies/Five.git", BaseBranch: "main", Off: true},
 	}
 	orchJSON, err := json.Marshal(map[string]any{"github": shells})
 	if err != nil || os.WriteFile(e.orchPath, orchJSON, 0o600) != nil {
@@ -1132,8 +1167,11 @@ func TestTokenModeActivationInfersChecksForBareShells(t *testing.T) {
 	if _, err := e.useCodeRabbit("four", false); err != nil {
 		t.Fatalf("useCodeRabbit(four, false) = %v", err)
 	}
+	if _, err := s.CodeRabbitVerify("five", true); err != nil {
+		t.Fatalf("s.CodeRabbitVerify(five, true) = %v", err)
+	}
 
-	for _, name := range []string{"one", "two", "three", "four"} {
+	for _, name := range []string{"one", "two", "three", "four", "five"} {
 		g, ok := e.findGitHubRepo(name)
 		if !ok || len(g.Checks) != 2 {
 			t.Errorf("%s after activation = %+v (ok=%v); want 2 inferred Go checks", name, g, ok)

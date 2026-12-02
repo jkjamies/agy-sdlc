@@ -278,6 +278,21 @@ func TestSandboxingTheChecksIsTheRepoConfigsChoice(t *testing.T) {
 	}
 }
 
+func TestCodeRabbitVerifyDefaultsOffAndParses(t *testing.T) {
+	c, err := Parse([]byte(sampleConfig), "kodalitywasm")
+	if err != nil || c.CodeRabbitVerify {
+		t.Fatalf("Parse() = %v, coderabbit_verify %v; off unless set", err, c.CodeRabbitVerify)
+	}
+	if b, err := json.Marshal(c); err != nil || strings.Contains(string(b), "coderabbit_verify") {
+		t.Fatalf("Marshal(default) = %s, %v; false omits coderabbit_verify", b, err)
+	}
+	on := strings.Replace(sampleConfig, `"model"`, `"coderabbit_verify": true, "model"`, 1)
+	c, err = Parse([]byte(on), "kodalitywasm")
+	if err != nil || !c.CodeRabbitVerify {
+		t.Fatalf("Parse(coderabbit_verify) = %v, coderabbit_verify %v", err, c.CodeRabbitVerify)
+	}
+}
+
 func TestTheModelIsAModelsName(t *testing.T) {
 	for model, ok := range map[string]bool{"gemini-4-argon": true, "": true, "--sandbox=false": false, "two words": false} {
 		var m map[string]any

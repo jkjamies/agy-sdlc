@@ -94,8 +94,8 @@ posted an unedited top-level conversation comment other than `/sync` or a
 single-line `@coderabbitai` command)
 since it was added, nothing runs. "Run nothing more on it" means exactly that.
 A held draft, below, is still asked about, once for each head, so
-CodeRabbit's review is there when the owner looks; its threads wait for
-them like any others.
+CodeRabbit's review and/or verify run is there when the owner looks; its
+threads wait for them like any others.
 
 **A held draft stays one.** A pull request the publisher pushed a change to
 that no CodeRabbit review covers, that carries bypassed blocking local CLI
@@ -123,20 +123,31 @@ review it until then:
   after one failed, is no review. Nor is the commit range in its
   rate-limit notice, which names the commits it would have reviewed.
 - **Asked:** by default CodeRabbit doesn't review a draft unless asked. So,
-  unless the repo config turns CodeRabbit off, for each head of the agent's
+  unless the repo config sets `coderabbit_off`, for each head of the agent's
   draft the agent asks once, in the owner's
-  name, with the fixed comment `@coderabbitai review`, tagged with the head,
-  and waits for that review. It records the request in its own state too,
-  so it holds once the comment is no longer among the recent ones. A skip
-  from before it asked is no review. CodeRabbit doesn't act on the request
-  when the App's bot makes it, which is why the agent acts as the owner; if
-  it doesn't, the draft goes ready when the wait runs out. When a draft's
-  new head came from a clean 3-way base sync (`clean_merge`: zero conflict
-  resolutions and zero harmonization edits beyond the 3-way merge of a head
-  already covered before the sync), it goes ready once its checks settle
-  without re-asking `@coderabbitai review`. Only
-  drafts are asked about: once a pull request is ready, its reviewers have
-  it, and fix rounds on it aren't.
+  name, with the fixed comment `@coderabbitai review`, tagged with the head
+  (`AskMarker`) and `AgentMarker`, and waits for that review. Independently,
+  when `coderabbit_verify` is enabled for the repo (opt-in, default off) and
+  `coderabbitai[bot]` is in `review_bots`, the same draft-head ask path also
+  posts the fixed comment `@coderabbitai verify` (tagged with `VerifyMarker`
+  and `AgentMarker`) at most once per draft head—on both normal drafts and held
+  drafts (including `coderabbit_off: true` + `coderabbit_verify: true`), as its
+  own separate comment whenever both review and verify are due—and records
+  `verify_asked_at` in `prs/<repo>-<N>.json` independently of `asked_at` so a
+  mid-pass failure retries only the missing comment. Draft → Ready promotion
+  never waits for or parses the Verify run, and `coderabbitai[bot]` check runs
+  and statuses remain excluded from counted checks. It records both requests in
+  its own state too, so they hold once comments are no longer among the recent
+  ones. A skip from before it asked is no review. CodeRabbit doesn't act on the
+  request when the App's bot makes it, which is why the agent acts as the
+  owner; if it doesn't, the draft goes ready when the wait runs out. When a
+  draft's new head came from a clean 3-way base sync (`clean_merge`: zero
+  conflict resolutions and zero harmonization edits beyond the 3-way merge of a
+  head already covered before the sync), it goes ready once its checks settle
+  without re-asking `@coderabbitai review` or `@coderabbitai verify`. Only
+  drafts are asked about: once a pull request is ready (or on post-ready fix
+  rounds, `WasReady` non-held drafts, or non-held handoffs), neither command
+  fires automatically.
 - **No review in time:** rate-limited, skipped, or nothing about the head,
   for 30 minutes from the later of when the resolver first saw the head and
   when it asked. The first time is its own, since no date on a commit says
@@ -368,7 +379,9 @@ From the App config ([app](/modules/app.md)):
 
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked when a draft goes ready; `coderabbit_off`, with which the
-agent never asks CodeRabbit for a review; and `ignore_checks`, the head's
+agent never asks CodeRabbit for a review; `coderabbit_verify`, with which the
+agent asks `@coderabbitai verify` once per draft head without blocking
+promotion; and `ignore_checks`, the head's
 checks that count for nothing: a draft doesn't wait for them, and they
 start no round.
 

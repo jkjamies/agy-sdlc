@@ -59,7 +59,7 @@ type Plan struct {
 	// Promoted means a draft went ready for review, with the repository's
 	// reviewers asked.
 	Promoted bool
-	// Asked means CodeRabbit was asked to review a draft's head.
+	// Asked means CodeRabbit was asked to review or verify a draft's head.
 	Asked  bool
 	Reason string
 	// ReviewTelemetry reports newly observed CodeRabbit PR review heads and
@@ -205,6 +205,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
+		VerifyMarker: publish.VerifyMarker(pr.HeadSHA), VerifyAskedAt: rec.VerifyAskedAt,
 		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered, RequiresCurrent: requiresCurrent,
 		ConflictFirstSeen: rec.ConflictFirstSeen, ConflictBaseSeen: rec.ConflictBaseSeen,
 		SyncedBase: syncedBase, DraftSynced: rec.DraftSynced, RoundSeq: completedSeq,
@@ -217,6 +218,9 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	// CodeRabbit doesn't review a draft unless asked, and with the review
 	// off, the agent never asks it to.
 	policy.AskReview = policy.ReviewBot != "" && !cfg.CodeRabbitOff
+	// CodeRabbit Verify is opt-in per repository and runs only when CodeRabbit
+	// is among the configured review bots.
+	policy.AskVerify = policy.ReviewBot != "" && cfg.CodeRabbitVerify
 	// A pull request that holds a change no CodeRabbit review covers stays
 	// a draft until the owner makes it ready.
 	policy.Held = rec.Unreviewed
@@ -266,7 +270,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		}
 	}
 	d := resolve.Decide(pr, policy)
-	if (d.Act || d.Cap || d.Promote || d.Ask) && d.OwnerReviewAt.After(rec.OwnerReviewAt) {
+	if (d.Act || d.Cap || d.Promote || d.Ask || d.AskVerify) && d.OwnerReviewAt.After(rec.OwnerReviewAt) {
 		if err := setOwnerReviewAt(recPath, d.OwnerReviewAt); err != nil {
 			return p, err
 		}
@@ -276,24 +280,33 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		d.Seq = rec.RoundSeq
 	}
 	p.Decision, p.Reason = d, d.Reason
-	if !d.Act && !d.Cap && !d.Promote && !d.Ask {
+	if !d.Act && !d.Cap && !d.Promote && !d.Ask && !d.AskVerify {
 		return complete()
 	}
-	if d.Ask {
-		body := publish.AskCodeRabbit(pr.HeadSHA)
-		if err := publish.CheckOutgoing(body); err != nil {
-			return p, err
+	if d.Ask || d.AskVerify {
+		postAsk := func(body string, save func(string, time.Time) error) error {
+			if err := publish.CheckOutgoing(body); err != nil {
+				return err
+			}
+			w, err := writer()
+			if err != nil {
+				return acting(err)
+			}
+			if err := publish.Comment(ctx, w, owner, repo, number, body); err != nil {
+				return acting(err)
+			}
+			p.Asked = true
+			return save(recPath, now)
 		}
-		w, err := writer()
-		if err != nil {
-			return p, acting(err)
+		if d.Ask {
+			if err := postAsk(publish.AskCodeRabbit(pr.HeadSHA), setAsked); err != nil {
+				return p, err
+			}
 		}
-		if err := publish.Comment(ctx, w, owner, repo, number, body); err != nil {
-			return p, acting(err)
-		}
-		p.Asked = true
-		if err := setAsked(recPath, now); err != nil {
-			return p, err
+		if d.AskVerify {
+			if err := postAsk(publish.AskCodeRabbitVerify(pr.HeadSHA), setVerifyAsked); err != nil {
+				return p, err
+			}
 		}
 		return complete()
 	}
@@ -404,10 +417,11 @@ func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr res
 // first sight: no date on a commit says when it was pushed, and whoever made
 // the commit set its dates.
 type prRecord struct {
-	HeadSHA string    `json:"head_sha"`
-	At      time.Time `json:"at"`
-	AskedAt time.Time `json:"asked_at,omitzero"`
-	Handoff string    `json:"handoff,omitempty"`
+	HeadSHA       string    `json:"head_sha"`
+	At            time.Time `json:"at"`
+	AskedAt       time.Time `json:"asked_at,omitzero"`
+	VerifyAskedAt time.Time `json:"verify_asked_at,omitzero"`
+	Handoff       string    `json:"handoff,omitempty"`
 	// Unreviewed is set once the publisher has pushed a change no
 	// CodeRabbit review covers, for good: the pull request holds it.
 	Unreviewed bool `json:"unreviewed,omitempty"`
@@ -622,9 +636,12 @@ func headSeen(path, head string, now time.Time) (prRecord, error) {
 		if r.AskedAt.After(now) {
 			r.AskedAt = time.Time{}
 		}
+		if r.VerifyAskedAt.After(now) {
+			r.VerifyAskedAt = time.Time{}
+		}
 		return r, nil
 	}
-	r.HeadSHA, r.At, r.AskedAt, r.Answered = head, now, time.Time{}, nil
+	r.HeadSHA, r.At, r.AskedAt, r.VerifyAskedAt, r.Answered = head, now, time.Time{}, time.Time{}, nil
 	if r.RoundSeqHead != head {
 		r.RoundSeqHead = ""
 	}
@@ -843,6 +860,16 @@ func setAsked(path string, now time.Time) error {
 		return err
 	}
 	r.AskedAt = now
+	return writePRRecord(path, r)
+}
+
+// setVerifyAsked records that CodeRabbit was asked to verify the head, at now.
+func setVerifyAsked(path string, now time.Time) error {
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
+	}
+	r.VerifyAskedAt = now
 	return writePRRecord(path, r)
 }
 
