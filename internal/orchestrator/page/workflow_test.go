@@ -65,10 +65,16 @@ func TestWorkflowDeclarativeTopologyAndLinks(t *testing.T) {
 		TaskID:  "KW-1",
 		Outcome: string(task.ReadyForPR),
 		Steps:   "step log",
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
-		Findings: []LeftFinding{
-			{Severity: "minor", File: "a.go", Line: 4, Title: "nit"},
-		},
+		Rounds: []RoundSummary{{
+			N:      1,
+			Checks: []LeftCheck{{Name: "test", OK: true}},
+			Review: &LeftReview{
+				Clean: true,
+				Findings: []LeftFinding{
+					{Severity: "minor", File: "a.go", Line: 4, Title: "nit"},
+				},
+			},
+		}},
 	}
 	wf := BuildWorkflow(row, left)
 	if len(wf.Stages) != 10 {
@@ -469,8 +475,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	fullWF := BuildWorkflow(Row{Record: fullRec, Key: testKey}, &RunLeft{
 		TaskID:  "KW-K1",
 		Outcome: string(task.ReadyForPR),
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
-		Rounds:  []RoundSummary{{N: 1, Review: &LeftReview{Clean: true}}},
+		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: true}}},
 	})
 	wantFullKinds := map[string]StageKind{
 		"intake":   KindGo,
@@ -505,8 +510,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	}, &RunLeft{
 		TaskID:  "KW-K1",
 		Outcome: string(task.ReadyForPR),
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
-		Rounds:  []RoundSummary{{N: 1, Review: &LeftReview{Clean: true}}},
+		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: true}}},
 	})
 	wantMCPLegend := []WorkflowLegendItem{
 		{Kind: KindLLM, Label: "LLM", Count: 5},
@@ -535,7 +539,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	shortWF := BuildWorkflow(Row{Record: shortRec, Key: testKey}, &RunLeft{
 		TaskID:  "KW-K2",
 		Outcome: string(task.Unreviewed),
-		Checks:  []LeftCheck{{Name: "test", OK: true}},
+		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}}},
 	})
 	for id, wantKind := range map[string]StageKind{
 		"route":    KindGo,
@@ -571,8 +575,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 		TaskID:  "KW-K3-r1",
 		Outcome: string(task.ReadyForPR),
 		Reason:  "every check passed on the clean 3-way merge with main",
-		Checks:  []LeftCheck{{Name: "vet", OK: true}},
-		Rounds:  []RoundSummary{{N: 1, Verdict: "clean 3-way merge"}},
+		Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "vet", OK: true}}, Verdict: "clean 3-way merge"}},
 	})
 	if got := stageByID(t, cleanMergeWF, "review"); got.State != StageSkipped || got.Caption != "clean merge" || got.Kind != KindGo {
 		t.Errorf("clean 3-way merge review = %+v, want skipped / clean merge / Go", got)
@@ -690,12 +693,15 @@ func TestWorkflowAriaLabelsAndHTMLModules(t *testing.T) {
 	wf := BuildWorkflow(Row{Record: rec, Key: testKey}, &RunLeft{
 		TaskID:  "KW-ARIA-1",
 		Outcome: string(task.ReadyForPR),
-		Checks: []LeftCheck{
-			{Name: "fmt", OK: true},
-			{Name: "vet", OK: true},
-			{Name: "test", OK: true},
-		},
-		Rounds: []RoundSummary{{N: 1, Review: &LeftReview{Clean: true}}},
+		Rounds: []RoundSummary{{
+			N: 1,
+			Checks: []LeftCheck{
+				{Name: "fmt", OK: true},
+				{Name: "vet", OK: true},
+				{Name: "test", OK: true},
+			},
+			Review: &LeftReview{Clean: true},
+		}},
 	})
 	if got, want := stageByID(t, wf, "intake").AriaLabel, "Intake (Go (0 tok)): done (found)"; got != want {
 		t.Errorf("Intake AriaLabel = %q, want %q", got, want)

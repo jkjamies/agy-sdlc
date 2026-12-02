@@ -66,8 +66,8 @@ func TestLeftRendersMultiPassOverviewActiveBannerAndCollapsiblePastPasses(t *tes
 			{Seq: 1, Left: RunLeft{TaskID: "KW-40", Mode: "implementing", FinishedAt: now.Add(-4 * time.Hour), Outcome: string(task.Failed), Reason: "pre-reset failure"}},
 			{Seq: 2, Left: RunLeft{
 				TaskID: "KW-40", Mode: "implementing", StartedAt: now.Add(-65 * time.Minute), FinishedAt: now.Add(-60 * time.Minute),
-				Outcome: string(task.Failed), Reason: "test check failed", Failed: "test", Tail: "--- FAIL: TestOldPass",
-				Rounds: []RoundSummary{{N: 1, AgentSeconds: 45, Usage: task.Usage{Input: 1000, Output: 200}, Checks: []LeftCheck{{Name: "test", OK: false, Took: 3 * time.Second}}, Verdict: "check test failed"}},
+				Outcome: string(task.Failed), Reason: "test check failed",
+				Rounds: []RoundSummary{{N: 1, AgentSeconds: 45, Usage: task.Usage{Input: 1000, Output: 200}, Checks: []LeftCheck{{Name: "test", OK: false, Took: 3 * time.Second}}, Failed: "test", Tail: "--- FAIL: TestOldPass", Verdict: "check test failed"}},
 			}},
 			{Seq: 3, Left: RunLeft{
 				TaskID: "KW-40", Mode: "continue", StartedAt: now.Add(-35 * time.Minute), FinishedAt: now.Add(-30 * time.Minute),
@@ -694,5 +694,104 @@ func TestLeftRendersHydrationPodAndHandlesLookupErrors(t *testing.T) {
 	}
 	if !strings.Contains(wErr.Body.String(), `class="wf-hydrator"`) {
 		t.Errorf("/left with Hydration error did not render fallback hydrator pod")
+	}
+}
+
+func TestLeftPastPassesAndPassScopingIsolation(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	rec := record("KW-85", store.Published, "Pass-scoped checks and findings", "pushed fix")
+	rec.PR = 85
+	rec.Runs = []store.Run{
+		{TaskID: "KW-85", Stage: "run", Mode: "implementing", FinishedAt: now.Add(-2 * time.Hour), Outcome: string(task.ReadyForPR), Rounds: 2},
+		{TaskID: "demo-pr85-r1", Stage: "fix", Mode: "fix round 1", FinishedAt: now.Add(-15 * time.Minute), Outcome: string(task.ReadyForPR), Rounds: 2},
+	}
+	f.recs = []store.Record{rec}
+	// Latest pass (PR fix round 1) has its own 2 rounds only.
+	f.page.Left = func(taskID string) (RunLeft, error) {
+		return RunLeft{
+			TaskID:     taskID,
+			Mode:       "fix round 1",
+			FinishedAt: now.Add(-15 * time.Minute),
+			Outcome:    string(task.ReadyForPR),
+			Rounds: []RoundSummary{
+				{
+					N:      1,
+					Checks: []LeftCheck{{Name: "lint", OK: false, Took: 4 * time.Second}},
+					Failed: "lint", Tail: "PASS2_LINT_ERR", TailAt: "/out/logs/round-1-lint.log",
+				},
+				{
+					N:      2,
+					Checks: []LeftCheck{{Name: "lint", OK: true, Took: 3 * time.Second}},
+					Review: &LeftReview{Clean: true, Seconds: 25},
+				},
+			},
+		}, nil
+	}
+	// Archived initial run pass has its own 2 rounds with a distinct finding.
+	f.page.TaskPasses = func(taskID string) ([]PassLeft, error) {
+		if taskID != "KW-85" {
+			return nil, nil
+		}
+		return []PassLeft{{
+			Seq: 1,
+			Left: RunLeft{
+				TaskID:     "KW-85",
+				Mode:       "implementing",
+				FinishedAt: now.Add(-2 * time.Hour),
+				Outcome:    string(task.ReadyForPR),
+				Rounds: []RoundSummary{
+					{
+						N:      1,
+						Checks: []LeftCheck{{Name: "test", OK: false, Took: 8 * time.Second}},
+						Failed: "test", Tail: "PASS1_TEST_ERR", TailAt: "/attempts/0001/logs/round-1-test.log",
+					},
+					{
+						N:      2,
+						Checks: []LeftCheck{{Name: "test", OK: true, Took: 7 * time.Second}},
+						Review: &LeftReview{
+							Blocking:   1,
+							BySeverity: map[string]int{"major": 1},
+							Findings:   []LeftFinding{{Severity: "major", File: "old.go", Line: 5, Title: "PASS1_FINDING_ONLY"}},
+						},
+					},
+				},
+			},
+		}}, nil
+	}
+
+	body := f.get(t, "/"+testKey+"/record/KW-85/left").Body.String()
+	// Split top-level #review from Past passes to prove pass scoping is never cumulative.
+	pastIdx := strings.Index(body, `aria-label="Past passes"`)
+	if pastIdx < 0 {
+		t.Fatalf("missing Past passes section:\n%s", body)
+	}
+	topPart, pastPart := body[:pastIdx], body[pastIdx:]
+	if strings.Contains(topPart, "PASS1_TEST_ERR") || strings.Contains(topPart, "PASS1_FINDING_ONLY") {
+		t.Errorf("top-level /left leaked findings/tails from earlier pass:\n%s", topPart)
+	}
+	for _, want := range []string{
+		`data-disclosure="left-checks-r1"`,
+		`PASS2_LINT_ERR`,
+		`1 reviewed round`,
+		`No findings in this round.`,
+	} {
+		if !strings.Contains(topPart, want) {
+			t.Errorf("top-level /left missing %q:\n%s", want, topPart)
+		}
+	}
+	for _, want := range []string{
+		`data-disclosure="pass-kw-85-1"`,
+		`data-disclosure="pass-kw-85-1-checks-r1"`,
+		`Archived at <span class="mono">/attempts/0001/logs/round-1-test.log</span>`,
+		`PASS1_TEST_ERR`,
+		`PASS1_FINDING_ONLY`,
+	} {
+		if !strings.Contains(pastPart, want) {
+			t.Errorf("Past passes missing %q:\n%s", want, pastPart)
+		}
+	}
+	if strings.Contains(pastPart, "PASS2_LINT_ERR") {
+		t.Errorf("archived pass leaked latest pass tail:\n%s", pastPart)
 	}
 }

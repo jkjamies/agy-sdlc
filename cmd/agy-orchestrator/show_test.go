@@ -125,34 +125,54 @@ func TestShowSaysWhyItHasNothingToShow(t *testing.T) {
 
 func TestThePageGetsAllThatShowPrints(t *testing.T) {
 	l := flow.Left{
-		TaskID:   "KW-3",
-		Outcome:  "needs_human",
-		Reason:   "r",
-		Summary:  "s",
-		Checks:   []flow.LeftCheck{{Name: "test", Seconds: 41.5}},
-		Failed:   "test",
-		Tail:     "t",
-		TailAt:   "/x/logs/round-1-test.log",
+		TaskID:  "KW-3",
+		Outcome: "needs_human",
+		Reason:  "r",
+		Summary: "s",
+		Rounds: []flow.RoundSummary{{
+			N:      1,
+			Checks: []flow.LeftCheck{{Name: "test", Seconds: 41.5}},
+			Failed: "test",
+			Tail:   "t",
+			TailAt: "/x/logs/round-1-test.log",
+			Review: &flow.LeftReview{
+				Seconds:  12,
+				Blocking: 1,
+				Findings: []flow.LeftFinding{
+					{Severity: "major", File: "x.go", Title: "off", Line: 3},
+					{Severity: "major", File: "q.go", Title: "Question: check?", Line: 9, Question: true},
+				},
+			},
+		}},
 		Steps:    "st",
 		StepsAt:  "/x/logs/agent-1.steps.log",
-		Findings: []flow.LeftFinding{{Severity: "major", File: "x.go", Title: "off", Line: 3}},
 		Patch:    "p",
 		PatchCut: true,
 		PatchAt:  "/x/change.patch",
 		Missing:  []string{"the review's log"},
 	}
 	want := page.RunLeft{
-		TaskID:   "KW-3",
-		Outcome:  "needs_human",
-		Reason:   "r",
-		Summary:  "s",
-		Checks:   []page.LeftCheck{{Name: "test", Took: 41500 * time.Millisecond}},
-		Failed:   "test",
-		Tail:     "t",
-		TailAt:   "/x/logs/round-1-test.log",
+		TaskID:  "KW-3",
+		Outcome: "needs_human",
+		Reason:  "r",
+		Summary: "s",
+		Rounds: []page.RoundSummary{{
+			N:      1,
+			Checks: []page.LeftCheck{{Name: "test", Took: 41500 * time.Millisecond}},
+			Failed: "test",
+			Tail:   "t",
+			TailAt: "/x/logs/round-1-test.log",
+			Review: &page.LeftReview{
+				Seconds:  12,
+				Blocking: 1,
+				Findings: []page.LeftFinding{
+					{Severity: "major", File: "x.go", Title: "off", Line: 3},
+					{Severity: "major", File: "q.go", Title: "Question: check?", Line: 9, Question: true},
+				},
+			},
+		}},
 		Steps:    "st",
 		StepsAt:  "/x/logs/agent-1.steps.log",
-		Findings: []page.LeftFinding{{Severity: "major", File: "x.go", Title: "off", Line: 3}},
 		Patch:    "p",
 		PatchCut: true,
 		PatchAt:  "/x/change.patch",
@@ -802,7 +822,7 @@ func TestShowMultiPassResetAndFallbackBranches(t *testing.T) {
 	}
 	gotArchived := describeMultiPass(resetRec, filteredRuns, []flow.PassLeft{
 		{Seq: 1, Left: flow.Left{TaskID: "KW-56", Outcome: "failed", Reason: "err1", Steps: "step tail 1"}},
-		{Seq: 2, Left: flow.Left{TaskID: "KW-56", Outcome: "failed", Reason: "err2", Failed: "vet", Tail: "vet failed"}},
+		{Seq: 2, Left: flow.Left{TaskID: "KW-56", Outcome: "failed", Reason: "err2", Rounds: []flow.RoundSummary{{N: 1, Checks: []flow.LeftCheck{{Name: "vet", OK: false}}, Failed: "vet", Tail: "vet failed"}}}},
 	}, &flow.Progress{StartedAt: now.Add(-time.Minute), Round: 0, Resume: true}, now)
 	for _, want := range []string{"Pass 1 (KW-56, implementing, outcome=failed):", "step tail 1", "Pass 2 (KW-56, continue, outcome=failed):", "vet failed"} {
 		if !strings.Contains(gotArchived, want) {
@@ -1075,5 +1095,97 @@ func TestShowPageProgressCopiesTelemetryAndDeduplicatesInProgress(t *testing.T) 
 	zeroLive.Issued = time.Time{}
 	if got := mergeShowWorkerPasses(runs, nil, &zeroLive); len(got) != 2 {
 		t.Fatalf("mergeShowWorkerPasses with zero-Issued live = %d, want 2", len(got))
+	}
+}
+
+func TestShowPrintsPerRoundChecksAndReviewHistoryInAscendingOrder(t *testing.T) {
+	now := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
+	l := flow.Left{
+		TaskID:  "KW-84",
+		Outcome: string(task.ReadyForPR),
+		Rounds: []flow.RoundSummary{
+			{
+				N: 1, AgentSeconds: 60,
+				Checks: []flow.LeftCheck{{Name: "fmt", OK: true, Seconds: 1}, {Name: "cover", OK: false, Seconds: 24}},
+				Failed: "cover", Tail: "--- FAIL: TestR1\x1b[31m\n", TailAt: "/out/logs/round-1-cover.log",
+				Verdict: "check cover failed",
+			},
+			{
+				N: 2, AgentSeconds: 45,
+				Checks: []flow.LeftCheck{{Name: "fmt", OK: true, Seconds: 1}, {Name: "cover", OK: true, Seconds: 20}},
+				Review: &flow.LeftReview{
+					Seconds: 90, Blocking: 1,
+					Findings: []flow.LeftFinding{
+						{Severity: "major", File: "a.go", Line: 10, Title: "Fix race"},
+						{Severity: "major", File: "b.go", Line: 20, Title: "Question: Is nil ok?", Question: true},
+						{Severity: "", File: "c.go", Title: "Unlabelled"},
+					},
+				},
+				Verdict: "1 blocking finding",
+			},
+			{
+				N: 3, AgentSeconds: 20,
+				Checks:  []flow.LeftCheck{{Name: "fmt", OK: true, Seconds: 1}, {Name: "cover", OK: true, Seconds: 19}},
+				Review:  &flow.LeftReview{Seconds: 30, Clean: true},
+				Verdict: "clean",
+			},
+		},
+	}
+	got := describeLeft("KW-84", store.Run{TaskID: "KW-84", FinishedAt: now}, l)
+	for _, want := range []string{
+		"Checks (1..N):",
+		"Round 1 (failed: cover, 1/2 passed):",
+		"The end of cover's log, at /out/logs/round-1-cover.log:\n--- FAIL: TestR1[31m\n",
+		"Round 2 (passed, 2/2 passed):",
+		"Round 3 (latest, passed, 2/2 passed):",
+		"Review findings (1..N):",
+		"Round 2 (1 blocking):",
+		"major     a.go:10  Fix race",
+		"question  b.go:20  Question: Is nil ok?",
+		"unknown   c.go  Unlabelled",
+		"Round 3 (latest, clean):",
+		"No findings in this round.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("describeLeft missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "\x1b") {
+		t.Errorf("describeLeft leaked escape sequence:\n%s", got)
+	}
+	r1Idx := strings.Index(got, "Round 1 (failed: cover")
+	r2Idx := strings.Index(got, "Round 2 (passed")
+	r3Idx := strings.Index(got, "Round 3 (latest, passed")
+	if !(r1Idx > 0 && r1Idx < r2Idx && r2Idx < r3Idx) {
+		t.Errorf("show checks not in ascending order: r1=%d r2=%d r3=%d", r1Idx, r2Idx, r3Idx)
+	}
+	rev2Idx := strings.Index(got, "Round 2 (1 blocking):")
+	rev3Idx := strings.Index(got, "Round 3 (latest, clean):")
+	if !(rev2Idx > 0 && rev2Idx < rev3Idx) {
+		t.Errorf("show review findings not in ascending order: rev2=%d rev3=%d", rev2Idx, rev3Idx)
+	}
+
+	// Archived past passes print their own per-round checks and review findings independently.
+	archived := []flow.PassLeft{{
+		Seq: 1,
+		Left: flow.Left{
+			TaskID: "KW-84", Mode: "implementing", Outcome: string(task.Failed),
+			Rounds: []flow.RoundSummary{
+				{N: 1, Checks: []flow.LeftCheck{{Name: "vet", OK: false, Seconds: 2}}, Failed: "vet", Tail: "PAST_VET_FAIL"},
+				{N: 2, Review: &flow.LeftReview{Incomplete: "timed out"}},
+			},
+		},
+	}}
+	gotMP := describeMultiPass(store.Record{ID: "KW-84"}, nil, archived, nil, now)
+	for _, want := range []string{
+		"Checks (1..N):",
+		"PAST_VET_FAIL",
+		"Review findings (1..N):",
+		"Round 2 (latest, incomplete: timed out):",
+		"Review did not finish.",
+	} {
+		if !strings.Contains(gotMP, want) {
+			t.Errorf("describeMultiPass missing %q:\n%s", want, gotMP)
+		}
 	}
 }

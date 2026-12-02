@@ -42,7 +42,7 @@ func deriveWorkerStages(ctx workflowCtx) map[string]WorkflowStage {
 		return out
 	}
 
-	publishable := hasPublishableRun(ctx.lastRun, ctx.hasWorker, ctx.left) && (ctx.left == nil || ctx.left.Failed == "")
+	publishable := hasPublishableRun(ctx.lastRun, ctx.hasWorker, ctx.left) && lastRoundFailed(ctx.left) == ""
 	noWorkerFallback := !ctx.hasWorker && ctx.left == nil && !containsAnyLower(row.Reason, "spend cap", "left the queue", "cancelled", "fix round failed")
 	settledOK := row.State == store.Merged ||
 		(row.State == store.Verified && (publishable || noWorkerFallback)) ||
@@ -110,7 +110,7 @@ func doneLeftMatchesAttempt(row Row, l RunLeft) bool {
 			return true
 		}
 	}
-	return !row.Task.Resume || (hasPublishableRun(store.Run{}, false, &l) && l.Failed == "")
+	return !row.Task.Resume || (hasPublishableRun(store.Run{}, false, &l) && lastRoundFailed(&l) == "")
 }
 
 func doneRunLeft(row Row, left *RunLeft) *RunLeft {
@@ -128,7 +128,7 @@ func doneRunLeft(row Row, left *RunLeft) *RunLeft {
 
 func doneRunPublishable(row Row, left *RunLeft) bool {
 	dl := doneRunLeft(row, left)
-	return dl != nil && hasPublishableRun(store.Run{}, false, dl) && dl.Failed == ""
+	return dl != nil && hasPublishableRun(store.Run{}, false, dl) && lastRoundFailed(dl) == ""
 }
 
 func donePendingStage(spinning bool) WorkflowStage {
@@ -167,7 +167,7 @@ func deriveDoneWorkerStages(row Row, left *RunLeft, out map[string]WorkflowStage
 		out["agent"] = WorkflowStage{State: StageDone, Caption: finishedAgentCaption(store.Run{}, false, dl)}
 		out["checks"] = WorkflowStage{State: StageDone, Caption: finishedChecksCaption(dl)}
 		out["review"] = donePendingStage(row.Spinning)
-	case stoppedAtWorkerChecks(reasonRow, dl) || len(dl.Checks) > 0:
+	case stoppedAtWorkerChecks(reasonRow, dl) || len(lastRoundChecks(dl)) > 0:
 		out["agent"] = WorkflowStage{State: StageDone, Caption: finishedAgentCaption(store.Run{}, false, dl)}
 		out["checks"] = donePendingStage(row.Spinning)
 	default:
@@ -394,16 +394,17 @@ func finishedAgentCaption(lastRun store.Run, hasWorker bool, left *RunLeft) stri
 }
 
 func finishedChecksCaption(left *RunLeft) string {
-	if left == nil || len(left.Checks) == 0 {
+	checks := lastRoundChecks(left)
+	if len(checks) == 0 {
 		return "passed"
 	}
 	passed := 0
-	for _, c := range left.Checks {
+	for _, c := range checks {
 		if c.OK {
 			passed++
 		}
 	}
-	return fmt.Sprintf("%d/%d passed", passed, len(left.Checks))
+	return fmt.Sprintf("%d/%d passed", passed, len(checks))
 }
 
 func hasPublishableRun(lastRun store.Run, hasWorker bool, left *RunLeft) bool {
@@ -466,7 +467,7 @@ func skippedReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunL
 }
 
 func stoppedAtWorkerChecks(row Row, left *RunLeft) bool {
-	if left != nil && left.Failed != "" {
+	if lastRoundFailed(left) != "" {
 		return true
 	}
 	return containsAnyLower(row.Reason, "failed check", "check-fix rounds", "symlinks", "credential", "unresolved conflict", "conflict markers", "failed setup")
@@ -487,9 +488,9 @@ func stoppedAtWorkerReview(row Row, left *RunLeft) bool {
 
 func stoppedChecksCaption(row Row, left *RunLeft) string {
 	base := "checks failed"
-	switch {
-	case left != nil && left.Failed != "":
-		base = short(14, left.Failed) + " failed"
+	switch failed := lastRoundFailed(left); {
+	case failed != "":
+		base = short(14, failed) + " failed"
 	case containsAnyLower(row.Reason, "credential"):
 		base = "credential"
 	case containsAnyLower(row.Reason, "symlink"):

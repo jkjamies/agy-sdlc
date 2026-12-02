@@ -13,9 +13,10 @@ import (
 )
 
 // RunLeft is what a task's last run left for the owner to read, from the
-// worker's outputs: its outcome and why, the agent's summary, its last
-// round's checks, with the end of a failing one's log, the review's
-// findings, and the patch. All of it is the worker's word, shown as text.
+// worker's outputs: its outcome and why, the agent's summary, its chronological
+// rounds (each with checks, the end of a failing check's log, and any review's
+// findings), the last round's agent step log on a non-publishable run without a
+// failing check, and the patch. All of it is the worker's word, shown as text.
 type RunLeft struct {
 	TaskID     string
 	Mode       string
@@ -26,13 +27,8 @@ type RunLeft struct {
 	Summary    string
 	Rounds     []RoundSummary
 	Usage      task.Usage
-	Checks     []LeftCheck
-	Failed     string // the first check that failed in the last round, if one did
-	Tail       string // the end of its log
-	TailAt     string // where its log is
 	Steps      string // the end of the last round's agent step log, when no check failed
 	StepsAt    string // where the agent's step log is
-	Findings   []LeftFinding
 	Patch      string
 	PatchCut   bool   // the patch ran past what is shown
 	PatchAt    string // where the patch is, whole
@@ -47,6 +43,9 @@ type RoundSummary struct {
 	Tokens       int64
 	Usage        task.Usage
 	Checks       []LeftCheck
+	Failed       string // the first check that failed in this round, if one did
+	Tail         string // the end of its log
+	TailAt       string // where its log is
 	Review       *LeftReview
 	Verdict      string
 }
@@ -59,19 +58,21 @@ type LeftReview struct {
 	Filtered   int
 	BySeverity map[string]int
 	Incomplete string
+	Findings   []LeftFinding
 }
 
-// LeftCheck is one check of the run's last round.
+// LeftCheck is one check run during a round.
 type LeftCheck struct {
 	Name string
 	OK   bool
 	Took time.Duration
 }
 
-// LeftFinding is one of the last review's findings.
+// LeftFinding is one CodeRabbit finding from a reviewed round.
 type LeftFinding struct {
 	Severity, File, Title string
 	Line                  int
+	Question              bool
 }
 
 // PassLeft is one archived completed worker pass read from a task's attempts archive.
@@ -699,5 +700,62 @@ func fillLeftData(data map[string]any, nowTime time.Time, l RunLeft) {
 	}
 	if len(l.Rounds) > 0 {
 		data["FinishedRounds"] = buildRoundRows(nowTime, l.Rounds, nil)
+		data["FinishedRoundsMeta"] = formatRoundsMeta(l)
 	}
+	if ch := buildCheckHistory(l.Rounds, disclosurePrefixLeft, logPrefixCurrent); ch != nil {
+		data["CheckHistory"] = ch
+	}
+	if rh := buildReviewHistory(l.Rounds, disclosurePrefixLeft); rh != nil {
+		data["ReviewHistory"] = rh
+	}
+}
+
+func roundFailedCheck(rs RoundSummary) string {
+	if rs.Failed != "" {
+		return rs.Failed
+	}
+	for _, c := range rs.Checks {
+		if !c.OK {
+			return c.Name
+		}
+	}
+	return ""
+}
+
+func lastRoundChecks(l *RunLeft) []LeftCheck {
+	if l == nil || len(l.Rounds) == 0 {
+		return nil
+	}
+	return l.Rounds[len(l.Rounds)-1].Checks
+}
+
+func lastRoundFailed(l *RunLeft) string {
+	if l == nil || len(l.Rounds) == 0 {
+		return ""
+	}
+	return roundFailedCheck(l.Rounds[len(l.Rounds)-1])
+}
+
+func hasAnyChecks(l *RunLeft) bool {
+	if l == nil {
+		return false
+	}
+	for _, r := range l.Rounds {
+		if len(r.Checks) > 0 || r.Failed != "" || r.Tail != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyReview(l *RunLeft) bool {
+	if l == nil {
+		return false
+	}
+	for _, r := range l.Rounds {
+		if r.Review != nil {
+			return true
+		}
+	}
+	return false
 }

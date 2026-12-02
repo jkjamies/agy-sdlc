@@ -49,8 +49,45 @@ func everyPage(t *testing.T) map[string]string {
 	f.page.Left = func(taskID string) (RunLeft, error) {
 		return RunLeft{
 			TaskID: taskID, Outcome: "needs_human", Reason: "check failed",
-			Rounds: []RoundSummary{{N: 1, AgentSeconds: 12, Tokens: 1000, Checks: []LeftCheck{{Name: "vet", OK: false, Took: 2 * time.Second}}, Verdict: "check vet failed"}},
+			Rounds: []RoundSummary{
+				{
+					N: 1, AgentSeconds: 12, Tokens: 1000,
+					Checks: []LeftCheck{{Name: "vet", OK: false, Took: 2 * time.Second}},
+					Failed: "vet", Tail: "vet failed", TailAt: "/out/logs/round-1-vet.log",
+					Verdict: "check vet failed",
+				},
+				{
+					N: 2, AgentSeconds: 15, Tokens: 1200,
+					Checks: []LeftCheck{{Name: "vet", OK: true, Took: 1 * time.Second}},
+					Review: &LeftReview{
+						Seconds: 30, Blocking: 1, BySeverity: map[string]int{"major": 1},
+						Findings: []LeftFinding{{Severity: "major", File: "main.go", Line: 10, Title: "fix nil"}},
+					},
+					Verdict: "1 blocking finding",
+				},
+				{
+					N: 3, AgentSeconds: 10, Tokens: 900,
+					Checks:  []LeftCheck{{Name: "vet", OK: true, Took: 1 * time.Second}},
+					Review:  &LeftReview{Seconds: 20, Clean: true},
+					Verdict: "clean",
+				},
+			},
 		}, nil
+	}
+	f.page.TaskPasses = func(taskID string) ([]PassLeft, error) {
+		if taskID != "KW-5" {
+			return nil, nil
+		}
+		return []PassLeft{{
+			Seq: 1,
+			Left: RunLeft{
+				TaskID: taskID, Mode: "implementing", Outcome: "failed",
+				Rounds: []RoundSummary{
+					{N: 1, Checks: []LeftCheck{{Name: "vet", OK: false, Took: 2 * time.Second}}, Failed: "vet", Tail: "old fail"},
+					{N: 2, Checks: []LeftCheck{{Name: "vet", OK: true, Took: 1 * time.Second}}, Review: &LeftReview{Clean: true}},
+				},
+			},
+		}}, nil
 	}
 	published := record("KW-7", store.Published, "Open", "pull request opened")
 	published.PR, published.PRURL = 57, "https://github.com/jkjamies/KodalityWasm/pull/57"
@@ -297,6 +334,7 @@ func TestEveryPageCanBeUsedWithoutAMouse(t *testing.T) {
 		`--kind-llm`, `--kind-go`, `--kind-cli`, `--kind-human`,
 		`.wf-kind-llm`, `.wf-kind-go`, `.wf-kind-cli`, `.wf-kind-human`,
 		`details.done-group>summary.group-head`, `details.discussion-group>summary.discussion-head`, `.rows.compact .row`,
+		`.round-history`, `.round-latest`, `.pass-group+.round-latest`, `.round-empty`,
 	} {
 		if !strings.Contains(pages["status"], want) {
 			t.Errorf("the stylesheet lacks %q", want)

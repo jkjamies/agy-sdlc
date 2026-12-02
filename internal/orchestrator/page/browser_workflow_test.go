@@ -384,8 +384,7 @@ func TestWorkflowDiagramTransitionsFromAgentThroughDoneToPublisherInABrowser(t *
 			TaskID:  "KW-91",
 			Outcome: string(task.ReadyForPR),
 			Summary: "Ready to publish.",
-			Checks:  []LeftCheck{{Name: "test", OK: true, Took: 3 * time.Second}},
-			Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: true}}},
+			Rounds:  []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true, Took: 3 * time.Second}}, Review: &LeftReview{Clean: true}}},
 		}, nil
 	}
 
@@ -482,5 +481,160 @@ func TestWorkflowDiagramTransitionsFromAgentThroughDoneToPublisherInABrowser(t *
 	}
 	if got.InitialStep != "Agent" || !got.SawPublishing || !got.FocusKeptDuringDone || !got.LiveDuringDone || !got.SawPublished || !got.FocusKeptAtPublish || !got.IdleAtPublish {
 		t.Fatalf("workflow live handoff probe failed: %+v", got)
+	}
+}
+
+func TestLeftPerRoundHistoryDisclosuresAndThemesInABrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	rec := record("KW-92", store.Published, "Per-round history browser check", "pushed")
+	rec.PR = 92
+	rec.Runs = []store.Run{{TaskID: "KW-92", Stage: "run", FinishedAt: now.Add(-5 * time.Minute), Outcome: string(task.ReadyForPR), Rounds: 3}}
+	f.recs = []store.Record{rec}
+	f.page.Left = func(string) (RunLeft, error) {
+		return RunLeft{
+			TaskID:     "KW-92",
+			Outcome:    string(task.ReadyForPR),
+			StartedAt:  now.Add(-20 * time.Minute),
+			FinishedAt: now.Add(-5 * time.Minute),
+			Rounds: []RoundSummary{
+				{
+					N:      1,
+					Checks: []LeftCheck{{Name: "fmt", OK: true}, {Name: "cover", OK: false, Took: 24 * time.Second}},
+					Failed: "cover", Tail: "--- FAIL: TestR1", TailAt: "/out/logs/round-1-cover.log",
+				},
+				{
+					N:      2,
+					Checks: []LeftCheck{{Name: "fmt", OK: true}, {Name: "cover", OK: true, Took: 20 * time.Second}},
+					Review: &LeftReview{
+						Seconds: 90, Blocking: 1, BySeverity: map[string]int{"major": 2},
+						Findings: []LeftFinding{
+							{Severity: "major", File: "a.go", Line: 5, Title: "Fix race."},
+							{Severity: "major", File: "b.go", Line: 8, Title: "Question: Is nil possible?", Question: true},
+						},
+					},
+				},
+				{
+					N:      3,
+					Checks: []LeftCheck{{Name: "fmt", OK: true}, {Name: "cover", OK: true, Took: 18 * time.Second}},
+					Review: &LeftReview{Seconds: 40, Clean: true},
+				},
+			},
+		}, nil
+	}
+	f.page.TaskPasses = func(string) ([]PassLeft, error) {
+		return []PassLeft{{
+			Seq: 1,
+			Left: RunLeft{
+				TaskID:     "KW-92",
+				Mode:       "implementing",
+				FinishedAt: now.Add(-30 * time.Minute),
+				Outcome:    string(task.Failed),
+				Rounds: []RoundSummary{
+					{N: 1, Checks: []LeftCheck{{Name: "vet", OK: false, Took: 2 * time.Second}}, Failed: "vet", Tail: "OLD_PASS_FAIL"},
+					{N: 2, Checks: []LeftCheck{{Name: "vet", OK: true, Took: 2 * time.Second}}},
+				},
+			},
+		}}, nil
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+
+	probe := `(async () => {
+		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+		const until = async (pred, limit) => {
+			for (let i = 0; i < limit; i++) {
+				if (pred()) return true;
+				await wait(200);
+			}
+			return false;
+		};
+		await until(() => document.documentElement.classList.contains('js'), 40);
+		const c1 = () => document.querySelector('details[data-disclosure="left-checks-r1"]');
+		const c2 = () => document.querySelector('details[data-disclosure="left-checks-r2"]');
+		const r2 = () => document.querySelector('details[data-disclosure="left-review-r2"]');
+		const p1 = () => document.querySelector('details[data-disclosure="pass-kw-92-1"]');
+		const p1c1 = () => document.querySelector('details[data-disclosure="pass-kw-92-1-checks-r1"]');
+		const cLatest = document.querySelector('#checks .round-latest');
+		const rLatest = document.querySelector('#review .round-latest');
+		const initiallyCollapsed = Boolean(c1() && !c1().open && c2() && !c2().open && r2() && !r2().open && p1() && !p1().open);
+		const ascendingChecks = Boolean(c1() && c2() && cLatest &&
+			c1().getBoundingClientRect().bottom <= c2().getBoundingClientRect().top + 2 &&
+			c2().getBoundingClientRect().bottom <= cLatest.getBoundingClientRect().top + 2);
+		const ascendingReview = Boolean(r2() && rLatest &&
+			r2().getBoundingClientRect().bottom <= rLatest.getBoundingClientRect().top + 2);
+		const snapTheme = (theme) => {
+			document.documentElement.dataset.theme = theme;
+			const emptyBox = document.querySelector('#review .round-empty');
+			const warnPill = document.querySelector('#review .state.warn');
+			return {
+				emptyBg: emptyBox ? getComputedStyle(emptyBox).backgroundColor : '',
+				warnColor: warnPill ? getComputedStyle(warnPill).color : '',
+			};
+		};
+		c1().querySelector('summary').click();
+		r2().querySelector('summary').click();
+		const opened = Boolean(c1().open && !c2().open && r2().open && !p1c1().open);
+		const dark = snapTheme('dark');
+		const light = snapTheme('light');
+		const persistedKeys = await until(() => {
+			const rawSaved = sessionStorage.getItem('agy-page-scroll') || '';
+			return rawSaved.includes('left-checks-r1') && rawSaved.includes('left-review-r2') && !rawSaved.includes('pass-kw-92-1-checks-r1');
+		}, 20);
+		const out = document.createElement('pre');
+		out.id = 'probe-round-history';
+		out.textContent = JSON.stringify({initiallyCollapsed, ascendingChecks, ascendingReview, opened, persistedKeys, dark, light});
+		document.body.appendChild(out);
+	})()`
+
+	var injected atomic.Bool
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/"+testKey+"/record/KW-92/left" && injected.CompareAndSwap(false, true) {
+			recW := httptest.NewRecorder()
+			f.page.ServeHTTP(recW, r)
+			for k, v := range recW.Header() {
+				if k != "Content-Security-Policy" && k != "Content-Length" {
+					w.Header()[k] = v
+				}
+			}
+			w.WriteHeader(recW.Code)
+			_, _ = w.Write([]byte(strings.Replace(recW.Body.String(), "</body>", "<script>"+probe+"</script></body>", 1)))
+			return
+		}
+		f.page.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	dom := dumpDOM(t, browser, "http://"+f.page.Addr+"/"+testKey+"/record/KW-92/left")
+	m := regexp.MustCompile(`(?s)<pre id="probe-round-history">(.*?)</pre>`).FindStringSubmatch(dom)
+	if m == nil {
+		t.Fatalf("missing round history probe:\n%.1000s", dom)
+	}
+	type themeSnap struct {
+		EmptyBg   string `json:"emptyBg"`
+		WarnColor string `json:"warnColor"`
+	}
+	var got struct {
+		InitiallyCollapsed bool      `json:"initiallyCollapsed"`
+		AscendingChecks    bool      `json:"ascendingChecks"`
+		AscendingReview    bool      `json:"ascendingReview"`
+		Opened             bool      `json:"opened"`
+		PersistedKeys      bool      `json:"persistedKeys"`
+		Dark               themeSnap `json:"dark"`
+		Light              themeSnap `json:"light"`
+	}
+	if err := json.Unmarshal([]byte(m[1]), &got); err != nil {
+		t.Fatalf("unmarshal round history probe %q: %v", m[1], err)
+	}
+	if !got.InitiallyCollapsed || !got.AscendingChecks || !got.AscendingReview || !got.Opened || !got.PersistedKeys {
+		t.Fatalf("round history browser probe failed: %+v", got)
+	}
+	if got.Dark.EmptyBg == "" || got.Dark.EmptyBg == got.Light.EmptyBg || got.Dark.WarnColor == "" || got.Dark.WarnColor == got.Light.WarnColor {
+		t.Fatalf("round history theme colors did not adapt: dark=%+v light=%+v", got.Dark, got.Light)
 	}
 }

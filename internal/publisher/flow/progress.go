@@ -26,6 +26,9 @@ type RoundSummary struct {
 	Tokens       int64
 	Usage        task.Usage
 	Checks       []LeftCheck
+	Failed       string // the first check that failed in this round, if one did
+	Tail         string // the end of its log, from a line's start
+	TailAt       string // where its log is
 	Review       *LeftReview
 	Verdict      string
 }
@@ -38,6 +41,7 @@ type LeftReview struct {
 	Filtered   int
 	BySeverity map[string]int
 	Incomplete string
+	Findings   []LeftFinding
 }
 
 // Progress is the scrubbed live snapshot of an active worker run, read from
@@ -393,7 +397,7 @@ func scrubChecks(checks []task.CheckResult) []LeftCheck {
 	}
 	out := make([]LeftCheck, 0, len(checks))
 	for _, c := range checks {
-		out = append(out, LeftCheck{Name: leftText(c.Name, 100), OK: c.OK, Seconds: c.Seconds})
+		out = append(out, LeftCheck{Name: leftText(c.Name, maxLeftCheckNameRunes), OK: c.OK, Seconds: c.Seconds})
 	}
 	return out
 }
@@ -419,7 +423,7 @@ func scrubProgressFindings(findings []task.ProgressFinding) []LeftFinding {
 			break
 		}
 		out = append(out, LeftFinding{
-			Severity: leftText(strings.ToLower(strings.TrimSpace(f.Severity)), 20),
+			Severity: leftText(strings.ToLower(strings.TrimSpace(f.Severity)), maxLeftSeverityRunes),
 			File:     leftText(f.File, maxLeftText),
 			Line:     f.Line,
 			Title:    leftText(f.Title, maxLeftText),

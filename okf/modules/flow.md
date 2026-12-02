@@ -48,13 +48,18 @@ or `internal/orchestrator/store`), so that the `agy-worker` commands and the
   task's last run left, for the [page](/modules/page.md) and `show`
   (including `Mode`, `StartedAt`, and `FinishedAt`, the summed non-negative `Usage` from `Result.Usage()`, the full
   `Rounds` (`1..N`) chronological `RoundSummary` trajectory with clamped
-  non-negative `Usage`,
-  plus the last 16 KiB tail, from a line start, of the last round's
+  non-negative `Usage`, per-round checks, each round's first failing check log
+  tail (`RoundSummary.Failed`/`Tail`/`TailAt`, bounded to `16 KiB` from a line
+  start and scrubbed via `leftText`), and each reviewed round's parsed
+  CodeRabbit NDJSON findings (`LeftReview.Findings` with `LeftFinding.Question`
+  from `Finding.IsQuestion()`, bounded to `8 MiB` read and `100` findings per
+  round and scrubbed via `leftText`),
+  plus the last `16 KiB` tail, from a line start, of the last round's
   `agent_log` step trail on a non-publishable run that ended without a
   failing check). `Dirs.Passes(id)` reads archived worker passes (`[]PassLeft`)
   from `<state>/<id>/attempts/<seq>/` in ascending sequence order through
   `os.OpenRoot`, skipping symlinks and non-directories and applying the same
-  regular-file `O_NONBLOCK` checks, size caps, and `leftText` /
+  per-round parsing, regular-file `O_NONBLOCK` checks, size caps, and `leftText` /
   [secretscan](/modules/secretscan.md) credential redaction as `Dirs.Left`.
   `Dirs.LatestAttemptResult(id, issued)` reads the newest confined regular
   `attempts/<seq>/result.json` with a non-zero `FinishedAt` matching `issued`

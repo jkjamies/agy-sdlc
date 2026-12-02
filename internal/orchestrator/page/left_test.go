@@ -23,10 +23,17 @@ func TestARecordShowsWhatItsLastRunLeft(t *testing.T) {
 	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kodalitywasm-pr7-r2", Since: now}}}
 	var asked []string
 	left := RunLeft{Outcome: "needs_human", Reason: "<b>the checks</b> failed\u202e", Summary: "Fixed the parser.",
-		Checks: []LeftCheck{{Name: "build", OK: true, Took: 12 * time.Second}, {Name: "test", Took: 41 * time.Second}},
-		Failed: "test", Tail: "--- FAIL: TestParse <script>", TailAt: "/h/out/logs/round-1-test.log",
-		Findings: []LeftFinding{{Severity: "major", File: "x.go", Line: 3, Title: "off by one"}},
-		Patch:    "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- a removed line\n-old\n+<new>\n same\n", PatchCut: true, PatchAt: "/h/out/change.patch",
+		Rounds: []RoundSummary{{
+			N:      1,
+			Checks: []LeftCheck{{Name: "build", OK: true, Took: 12 * time.Second}, {Name: "test", Took: 41 * time.Second}},
+			Failed: "test", Tail: "--- FAIL: TestParse <script>", TailAt: "/h/out/logs/round-1-test.log",
+			Review: &LeftReview{
+				Blocking:   1,
+				BySeverity: map[string]int{"major": 1},
+				Findings:   []LeftFinding{{Severity: "major", File: "x.go", Line: 3, Title: "off by one"}},
+			},
+		}},
+		Patch: "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- a removed line\n-old\n+<new>\n same\n", PatchCut: true, PatchAt: "/h/out/change.patch",
 		Missing: []string{"the review's log"}}
 	f.page.Left = func(id string) (RunLeft, error) {
 		asked = append(asked, id)
@@ -44,9 +51,11 @@ func TestARecordShowsWhatItsLastRunLeft(t *testing.T) {
 	}
 	for _, want := range []string{
 		"kodalitywasm-pr7-r1", "its task is running again", "&lt;b&gt;the checks&lt;/b&gt; failed", "Fixed the parser.",
+		"<h2>Checks (1..N)</h2>", "1 checked round", "latest · failed: test",
 		`<td class="mono">build</td><td><span class="state ok">passed</span></td><td class="num">12s</td>`,
 		`<td class="mono">test</td><td><span class="state fail">failed</span></td><td class="num">41s</td>`,
-		"The end of test's log", "Its log is at <span class=\"mono\">/h/out/logs/round-1-test.log</span>.", "<pre>--- FAIL: TestParse &lt;script&gt;</pre>", "x.go:3", "off by one",
+		"The end of test's log", "Its log is at <span class=\"mono\">/h/out/logs/round-1-test.log</span>", "<pre>--- FAIL: TestParse &lt;script&gt;</pre>",
+		"<h2>Review findings (1..N)</h2>", "1 reviewed round", `<span class="state fail">major</span>`, "x.go:3", "off by one",
 		// The patch, a line of each kind, its text escaped, + too: a
 		// removed line that starts "--" is still one.
 		"<span class=\"file\">diff --git a/x b/x\n</span>", "<span class=\"file\">--- a/x\n</span>", "<span class=\"file\">&#43;&#43;&#43; b/x\n</span>",
@@ -58,6 +67,10 @@ func TestARecordShowsWhatItsLastRunLeft(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("what the run left lacks %q", want)
 		}
+	}
+	// Single-round passes show no dropdowns in Checks or Review findings.
+	if strings.Contains(body, `data-disclosure="left-checks-`) || strings.Contains(body, `data-disclosure="left-review-`) {
+		t.Errorf("single-round pass rendered unexpected round dropdown:\n%s", body)
 	}
 	for _, bad := range []string{"<b>", "<script>", "<new>", "\u202e"} {
 		if strings.Contains(body, bad) {
@@ -382,8 +395,7 @@ func TestLeftDoneQueueHandoffShowsFinishedOutputsAndStaysLive(t *testing.T) {
 			Outcome: string(task.ReadyForPR),
 			Summary: "Shipped clean change.",
 			Usage:   task.Usage{Input: 2000, Output: 400},
-			Checks:  []LeftCheck{{Name: "test", OK: true, Took: 5 * time.Second}},
-			Rounds:  []RoundSummary{{N: 1, Tokens: 2400, Usage: task.Usage{Input: 2000, Output: 400}, Review: &LeftReview{Clean: true}, Verdict: "ready"}},
+			Rounds:  []RoundSummary{{N: 1, Tokens: 2400, Usage: task.Usage{Input: 2000, Output: 400}, Checks: []LeftCheck{{Name: "test", OK: true, Took: 5 * time.Second}}, Review: &LeftReview{Clean: true}, Verdict: "ready"}},
 		}, nil
 	}
 
@@ -419,8 +431,7 @@ func TestLeftDoneQueueHandoffShowsFinishedOutputsAndStaysLive(t *testing.T) {
 			FinishedAt: now.Add(-10 * time.Second),
 			Outcome:    string(task.ReadyForPR),
 			Summary:    "Shipped clean change.",
-			Checks:     []LeftCheck{{Name: "test", OK: true, Took: 5 * time.Second}},
-			Rounds:     []RoundSummary{{N: 1, Review: &LeftReview{Clean: true}, Verdict: "ready"}},
+			Rounds:     []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true, Took: 5 * time.Second}}, Review: &LeftReview{Clean: true}, Verdict: "ready"}},
 		}, nil
 	}
 	retryDoneBody := f.get(t, key+"record/KW-30/left").Body.String()
@@ -437,8 +448,7 @@ func TestLeftDoneQueueHandoffShowsFinishedOutputsAndStaysLive(t *testing.T) {
 			FinishedAt: now.Add(-2 * time.Hour),
 			Outcome:    string(task.ReadyForPR),
 			Summary:    "Retained checkpoint summary.",
-			Checks:     []LeftCheck{{Name: "test", OK: true, Took: 2 * time.Second}},
-			Rounds:     []RoundSummary{{N: 1, Review: &LeftReview{Clean: true}}},
+			Rounds:     []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true, Took: 2 * time.Second}}, Review: &LeftReview{Clean: true}}},
 		}, nil
 	}
 	resumedRetainedBody := f.get(t, key+"record/KW-30/left").Body.String()
@@ -462,8 +472,7 @@ func TestLeftDoneQueueHandoffShowsFinishedOutputsAndStaysLive(t *testing.T) {
 			Outcome:    string(task.NeedsHuman),
 			Reason:     "coderabbit findings after 3 reviews",
 			Summary:    "New resumed non-publishable summary.",
-			Checks:     []LeftCheck{{Name: "test", OK: true, Took: 2 * time.Second}},
-			Rounds:     []RoundSummary{{N: 1, Review: &LeftReview{Clean: false, Blocking: 1}}},
+			Rounds:     []RoundSummary{{N: 1, Checks: []LeftCheck{{Name: "test", OK: true, Took: 2 * time.Second}}, Review: &LeftReview{Clean: false, Blocking: 1}}},
 		}, nil
 	}
 	resumedNewStopBody := f.get(t, key+"record/KW-30/left").Body.String()
@@ -506,5 +515,138 @@ func TestLeftDoneQueueHandoffShowsFinishedOutputsAndStaysLive(t *testing.T) {
 	fallbackBody := f.get(t, key+"record/KW-31/left").Body.String()
 	if len(asked) != 2 || asked[0] != "kodalitywasm-pr9-r2" || asked[1] != "kodalitywasm-pr9-r1" || !strings.Contains(fallbackBody, "Round 1 summary.") || !strings.Contains(fallbackBody, "while a newer run waits for the next pass to collect it") || !strings.Contains(fallbackBody, `data-live="1"`) {
 		t.Fatalf("done/ fixing fallback asked=%v:\n%s", asked, fallbackBody)
+	}
+}
+
+func TestLeftShowsPerRoundChecksAndReviewFindingsHistoryInAscendingOrder(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	rec := record("KW-84", store.Published, "Per-round history", "ready")
+	rec.PR = 84
+	rec.Runs = []store.Run{{TaskID: "KW-84", Stage: "run", FinishedAt: now.Add(-5 * time.Minute), Outcome: string(task.ReadyForPR), Rounds: 3}}
+	f.recs = []store.Record{rec}
+	f.page.Left = func(string) (RunLeft, error) {
+		return RunLeft{
+			TaskID:     "KW-84",
+			Outcome:    string(task.ReadyForPR),
+			StartedAt:  now.Add(-20 * time.Minute),
+			FinishedAt: now.Add(-5 * time.Minute),
+			Rounds: []RoundSummary{
+				{
+					N: 1, AgentSeconds: 120,
+					Checks: []LeftCheck{
+						{Name: "fmt", OK: true, Took: 0},
+						{Name: "cover", OK: false, Took: 24 * time.Second},
+					},
+					Failed:  "cover",
+					Tail:    "--- FAIL: TestHydrate <img onerror=alert(1)>",
+					TailAt:  "/out/logs/round-1-cover.log",
+					Verdict: "check cover failed",
+				},
+				{
+					N: 2, AgentSeconds: 60,
+					Checks: []LeftCheck{
+						{Name: "fmt", OK: true, Took: 1 * time.Second},
+						{Name: "cover", OK: true, Took: 20 * time.Second},
+					},
+					Review: &LeftReview{
+						Seconds:    90,
+						Blocking:   2,
+						BySeverity: map[string]int{"major": 3, "minor": 1},
+						Findings: []LeftFinding{
+							{Severity: "major", File: "a.go", Line: 10, Title: "Fence cached descriptions."},
+							{Severity: "major", File: "b.go", Line: 20, Title: "Question: Does schema allow empty?", Question: true},
+							{Severity: "minor", File: "c.go", Line: 30, Title: "Rename helper."},
+							{Severity: "medium", File: "d.go", Line: 40, Title: "Check bounds."},
+							{Severity: "", File: "", Title: "Unknown sev finding."},
+							{Severity: "custom", File: "e.go", Title: "Custom sev finding."},
+						},
+					},
+					Verdict: "2 blocking findings",
+				},
+				{
+					N: 3, AgentSeconds: 30,
+					Checks: []LeftCheck{
+						{Name: "fmt", OK: true, Took: 1 * time.Second},
+						{Name: "cover", OK: true, Took: 19 * time.Second},
+					},
+					Review:  &LeftReview{Seconds: 45, Clean: true},
+					Verdict: "clean",
+				},
+			},
+		}, nil
+	}
+
+	body := f.get(t, "/"+testKey+"/record/KW-84/left").Body.String()
+	for _, want := range []string{
+		"3 rounds · 15m",
+		"<h2>Checks (1..N)</h2>",
+		"3 checked rounds",
+		`<details class="pass-group" data-disclosure="left-checks-r1">`,
+		`<span class="state fail">failed: cover</span>`,
+		`1/2 passed`,
+		"--- FAIL: TestHydrate &lt;img onerror=alert(1)&gt;",
+		`<details class="pass-group" data-disclosure="left-checks-r2">`,
+		`<span class="state ok">passed</span>`,
+		`2/2 passed · 21s`,
+		`<div class="round-latest-head"><span class="pass-title">Round 3</span><span class="state ok">latest · passed</span><span class="muted num">2/2 passed · 20s</span></div>`,
+		"<h2>Review findings (1..N)</h2>",
+		"2 reviewed rounds",
+		`<details class="pass-group" data-disclosure="left-review-r2">`,
+		`<span class="state fail">2 blocking</span>`,
+		`3 major, 1 minor · 1m 30s`,
+		`<span class="state fail">major</span>`,
+		`<span class="state warn">question</span>`,
+		`<span class="state">minor</span>`,
+		`<span class="state warn">medium</span>`,
+		`<span class="state fail">unknown</span>`,
+		`<span class="state fail">custom</span>`,
+		`<div class="round-latest-head"><span class="pass-title">Round 3</span><span class="state ok">latest · clean</span><span class="muted num">0 findings · 45s</span></div>`,
+		`<p class="muted round-empty">No findings in this round.</p>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("KW-84/left missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `<img onerror=`) {
+		t.Errorf("KW-84/left leaked unescaped HTML:\n%s", body)
+	}
+	// Latest round must not be wrapped in a disclosure, and order must be strictly ascending.
+	if strings.Contains(body, `data-disclosure="left-checks-r3"`) || strings.Contains(body, `data-disclosure="left-review-r3"`) {
+		t.Errorf("latest round must not be collapsed into a disclosure:\n%s", body)
+	}
+	r1Idx := strings.Index(body, `data-disclosure="left-checks-r1"`)
+	r2Idx := strings.Index(body, `data-disclosure="left-checks-r2"`)
+	r3Idx := strings.Index(body, `<span class="state ok">latest · passed</span>`)
+	if !(r1Idx > 0 && r1Idx < r2Idx && r2Idx < r3Idx) {
+		t.Errorf("checks rounds not in strict ascending order: r1=%d r2=%d r3=%d", r1Idx, r2Idx, r3Idx)
+	}
+	rev2Idx := strings.Index(body, `data-disclosure="left-review-r2"`)
+	rev3Idx := strings.Index(body, `<span class="state ok">latest · clean</span>`)
+	if !(rev2Idx > 0 && rev2Idx < rev3Idx) {
+		t.Errorf("review rounds not in strict ascending order: rev2=%d rev3=%d", rev2Idx, rev3Idx)
+	}
+
+	// Incomplete review and non-clean zero-blocking review render distinct badges and empty text.
+	f.page.Left = func(string) (RunLeft, error) {
+		return RunLeft{
+			TaskID:  "KW-84",
+			Outcome: string(task.Failed),
+			Rounds: []RoundSummary{
+				{N: 0, Review: &LeftReview{Clean: false, Blocking: 0, Findings: []LeftFinding{{Severity: "minor", File: "x.go", Title: "minor threshold"}}}},
+				{N: 0, Review: &LeftReview{Incomplete: "rate limited"}},
+			},
+		}, nil
+	}
+	incBody := f.get(t, "/"+testKey+"/record/KW-84/left").Body.String()
+	for _, want := range []string{
+		`<span class="state fail">findings</span>`,
+		`1 finding`,
+		`<span class="state warn">latest · incomplete</span>`,
+		`Review did not finish: rate limited.`,
+	} {
+		if !strings.Contains(incBody, want) {
+			t.Errorf("incomplete review /left missing %q:\n%s", want, incBody)
+		}
 	}
 }
