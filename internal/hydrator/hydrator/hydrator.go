@@ -24,14 +24,17 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-// Ticket carries the ticket metadata needed to hydrate native context.
+// Ticket carries the ticket metadata needed to hydrate native and MCP context.
 type Ticket struct {
-	RecordID string
-	Source   string
-	Key      string
-	URL      string
-	Title    string
-	Body     string
+	RecordID       string
+	Source         string
+	Key            string
+	URL            string
+	Title          string
+	Body           string
+	Repo           string
+	Repos          []string
+	CandidateRepos []string
 }
 
 // Remark is one pre-pickup comment on a ticket.
@@ -135,8 +138,10 @@ type Hydrator struct {
 	Now         func() time.Time
 	Fence       func(label string) string
 	AgentMarker string
-	// MCP executes optional Layer 2b read-only MCP URL hydration when non-nil.
+	// MCP executes optional Layer 2b read-only MCP context hydration when non-nil.
 	MCP MCPRunner
+	// MCPCatalog optionally loads cached MCP tool descriptions for Layer 2b prompts.
+	MCPCatalog func() (ctxbundle.MCPCatalog, bool, error)
 }
 
 const (
@@ -544,7 +549,7 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 	for i := range b.Items {
 		it := &b.Items[i]
 		if it.StagedFile != "" {
-			inlineUsed += len(it.Body) + len(it.Title) + len(it.URL)
+			inlineUsed += len(it.Body) + len(it.Title) + len(it.URL) + len(it.Ref)
 			continue
 		}
 		bodyLen := len(it.Body)
@@ -573,7 +578,7 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 				Summary:  it.Title,
 			})
 		}
-		inlineUsed += len(it.Body) + len(it.Title) + len(it.URL)
+		inlineUsed += len(it.Body) + len(it.Title) + len(it.URL) + len(it.Ref)
 	}
 	_ = recordID
 	return nil

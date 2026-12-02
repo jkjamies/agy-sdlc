@@ -70,7 +70,7 @@ type modelResult struct {
 	err            error
 }
 
-type mcpHydrateFunc func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error)
+type mcpHydrateFunc func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *StageRun, string, error)
 
 // NewModelPool returns a bounded ModelPool that runs at most limit model calls
 // concurrently, defaulting to 3 and clamping to 1..8.
@@ -274,7 +274,7 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 		snap: snapshotTicket(rec.Ticket),
 	}
 	var ok bool
-	cb, ok = runMCPHydration(ctx, rec, cb, hydrateMCP, &res)
+	cb, ok = runMCPHydration(ctx, rec, cb, repoNames(candidates), hydrateMCP, &res)
 	if !ok {
 		p.finish(ctx, res)
 		return
@@ -349,7 +349,7 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 		recRisk: rec.Risk,
 	}
 	var ok bool
-	cb, ok = runMCPHydration(ctx, rec, cb, hydrateMCP, &res)
+	cb, ok = runMCPHydration(ctx, rec, cb, nil, hydrateMCP, &res)
 	if !ok {
 		p.finish(ctx, res)
 		return
@@ -367,11 +367,11 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 	p.finish(ctx, res)
 }
 
-func runMCPHydration(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, fn mcpHydrateFunc, res *modelResult) (*ctxbundle.Bundle, bool) {
+func runMCPHydration(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, candidateRepos []string, fn mcpHydrateFunc, res *modelResult) (*ctxbundle.Bundle, bool) {
 	if fn == nil || IsSchedule(rec) || !hasTicket(rec) {
 		return cb, true
 	}
-	updated, sr, outcome, err := fn(ctx, rec, cb)
+	updated, sr, outcome, err := fn(ctx, rec, cb, candidateRepos)
 	if err != nil && ctx.Err() != nil {
 		res.err = err
 		return cb, false

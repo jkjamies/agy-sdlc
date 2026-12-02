@@ -970,7 +970,7 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 	case hasRun || h.HydratedLinks > 0 || h.MCPItems > 0:
 		st.State, st.Kind = StageDone, KindLLM
 		switch {
-		case h.TotalLinks > 0:
+		case h.TotalLinks > 0 && h.MCPItems <= h.HydratedLinks:
 			st.Caption = fmt.Sprintf("%d/%d links", h.HydratedLinks, h.TotalLinks)
 		case h.MCPItems > 0:
 			st.Caption = pluralCount(h.MCPItems, "item")
@@ -983,7 +983,7 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "disabled"
 	case h.MCPTools == 0:
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "0 tools"
-	case h.HasBundle && h.TotalLinks == 0:
+	case h.HasBundle && h.TotalLinks == 0 && !h.MCPTicketMode:
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "no links"
 	case ctx.row.State == store.Found || ctx.row.State == store.Triaged:
 		st.State, st.Kind = StageTodo, KindLLM
@@ -994,7 +994,7 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 		}
 	default:
 		st.State, st.Kind = StageSkipped, KindGo
-		if h.HasBundle && h.TotalLinks > 0 {
+		if (h.HasBundle && h.TotalLinks > 0) || h.MCPTicketMode {
 			st.Caption = "not run"
 		} else {
 			st.Caption = "no links"

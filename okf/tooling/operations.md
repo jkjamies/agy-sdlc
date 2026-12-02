@@ -162,7 +162,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` | Repos, **Turn CodeRabbit off** |
 | how each ticket's model is chosen: the default, the plan model, the hydrator model and the rules | `model set --default M --plan P --hydrator H --rule "feature high = M"` | Agent models, **Save** |
-| ticket context hydrator attachment limits and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |
+| ticket context hydrator attachment limits and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--mode SERVER=links\|ticket]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |
 | scheduled prompts (`once`, `daily` or `weekly`, with pull request or branch-only delivery) | `schedule set --repo R --title T --prompt P`, `schedule on\|off ID`, `schedule run ID`, `schedule remove ID` | Scheduled prompts |
 | one ticket's model | `model pick ID M`, or `auto` | the record's page, **Use it from the next run** |
 | Jira | `jira set` | Jira, **Test and save** |
@@ -589,7 +589,7 @@ macOS user.
 | `schedule list\|set\|on\|off\|run\|remove` | lists, adds, updates, enables, pauses, runs or removes scheduled prompts in `orchestrator.json`; `schedule run ID` goes as a request while `serve` runs ([orchestrate](/workflows/orchestrate.md)) |
 | `edit app\|orchestrator` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
 | `agy-rules [--write] [--work DIR] [--agy-settings FILE]` | lists the rules agy needs, and with `--write` adds those its settings lack |
-| `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | shows or configures ticket context hydrator attachment limits and opt-in exact `server/tool` MCP allowlists in `orchestrator.json`, or syncs/inspects `hydrator-mcp.json` |
+| `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--mode SERVER=links\|ticket]... [--no-tools]` | shows or configures ticket context hydrator attachment limits, opt-in exact `server/tool` MCP allowlists, and per-server hydration scopes (`links` vs `ticket`) in `orchestrator.json`, or syncs/inspects `hydrator-mcp.json` |
 | `notify [on\|off]` | sends a test notification, or with `on` or `off` turns macOS notifications on or off |
 | `login [--token]` / `logout` / `whoami` | logs you in to GitHub through the App or with a personal access token, forgets the login here, or says whose it is |
 | `doctor [--work DIR] [--agy-settings FILE]` | checks everything, says how to fix each failure, and exits 1 while any remain |

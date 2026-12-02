@@ -429,6 +429,7 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 						Transport:    "http",
 						Status:       "enabled",
 						Badge:        "http · enabled",
+						Mode:         "ticket",
 						Cached:       true,
 						EnabledCount: 1,
 						TotalCount:   2,
@@ -444,12 +445,13 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 						Source:         "plugin",
 						Plugin:         "coderabbit",
 						Badge:          "plugin: coderabbit",
+						Mode:           "links",
 						NeedsAttention: true,
 						AttentionLabel: "sign-in required / uncached",
 					},
 				},
 				UnlistedEnabled: []HydratorMCPTool{
-					{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Name: "custom/read_doc", Enabled: true},
+					{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Server: "custom", Mode: "links", Name: "custom/read_doc", Enabled: true},
 				},
 			},
 		},
@@ -485,6 +487,11 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 		`<details class="mcp-write-group">`,
 		"1 write / unverified tool",
 		"sign-in required / uncached",
+		"ticket scope",
+		"links only",
+		`id="mcp-mode-0" name="mode:knowledge-catalog"`,
+		`value="ticket" selected`,
+		`id="mcp-mode-1" name="mode:coderabbit_coderabbit"`,
 		"knowledge-catalog/search_entries",
 		"custom/read_doc",
 	} {
@@ -507,27 +514,38 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 	}
 
 	wSave := f.post(t, key+"setup/hydrator/mcp", url.Values{
-		"tool": {"knowledge-catalog/search_entries", "custom/read_doc"},
+		"tool":                   {"knowledge-catalog/search_entries", "custom/read_doc"},
+		"mode:knowledge-catalog": {"ticket"},
+		"mode:custom":            {"ticket"},
+		"mode:":                  {"links"},
 	}, nil)
-	if wSave.Code != http.StatusSeeOther || len(s.hydratorMCP) != 1 || !slices.Equal(s.hydratorMCP[0], []string{"knowledge-catalog/search_entries", "custom/read_doc"}) {
+	if wSave.Code != http.StatusSeeOther || len(s.hydratorMCP) != 1 || !slices.Equal(s.hydratorMCP[0].Tools, []string{"knowledge-catalog/search_entries", "custom/read_doc"}) || s.hydratorMCP[0].Modes["knowledge-catalog"] != "ticket" || s.hydratorMCP[0].Modes["custom"] != "ticket" {
 		t.Fatalf("POST setup/hydrator/mcp = %d, saved=%+v", wSave.Code, s.hydratorMCP)
 	}
 
 	s.err = errors.New("invalid mcp tool")
 	synToolCred := "ghp_" + strings.Repeat("Q7", 18)
-	wBadSave := f.post(t, key+"setup/hydrator/mcp", url.Values{"tool": {"", synToolCred, "knowledge-catalog/create_entry_group", "custom/read_doc"}}, nil)
+	wBadSave := f.post(t, key+"setup/hydrator/mcp", url.Values{
+		"tool":                       {"", synToolCred, "knowledge-catalog/create_entry_group", "custom/read_doc"},
+		"mode:knowledge-catalog":     {"links"},
+		"mode:coderabbit_coderabbit": {"invalid"},
+		"mode:custom":                {"ticket"},
+	}, nil)
 	if wBadSave.Code != http.StatusConflict || !strings.Contains(wBadSave.Body.String(), "invalid mcp tool") {
 		t.Fatalf("invalid POST setup/hydrator/mcp = %d", wBadSave.Code)
 	}
-	// Error render preserves submitted selection (create_entry_group and unlisted custom/read_doc checked, search_entries unchecked).
+	// Error render preserves submitted selection and valid submitted per-server modes.
 	if !strings.Contains(wBadSave.Body.String(), `value="knowledge-catalog/create_entry_group" checked`) {
 		t.Errorf("failed save lost submitted MCP selection:\n%s", wBadSave.Body.String())
 	}
-	if !strings.Contains(wBadSave.Body.String(), `value="custom/read_doc" checked`) {
-		t.Errorf("failed save lost unlisted MCP selection:\n%s", wBadSave.Body.String())
+	if !strings.Contains(wBadSave.Body.String(), `value="custom/read_doc" checked`) || !strings.Contains(wBadSave.Body.String(), `<input type="hidden" name="mode:custom" value="ticket">`) {
+		t.Errorf("failed save lost unlisted MCP selection or mode:\n%s", wBadSave.Body.String())
 	}
 	if strings.Contains(wBadSave.Body.String(), `value="knowledge-catalog/search_entries" checked`) {
 		t.Errorf("failed save kept old MCP selection instead of submitted set")
+	}
+	if strings.Contains(wBadSave.Body.String(), `value="ticket" selected`) {
+		t.Errorf("failed save did not preserve submitted links mode for knowledge-catalog")
 	}
 
 	// Rejected agent-model submission with a credential does not echo the credential back into HTML.

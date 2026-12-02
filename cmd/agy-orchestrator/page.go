@@ -349,7 +349,9 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			cfg, cerr := loadConfig(e.orchPath)
 			edits.Unlock()
 			if cerr == nil {
-				info.MCPTools = cfg.hydratorConfig().MCP.Count()
+				mcpCfg := cfg.hydratorConfig().MCP
+				info.MCPTools = mcpCfg.Count()
+				info.MCPTicketMode = mcpCfg.HasTicketMode()
 			}
 			b, ok, err := ctxStore.Load(recordID)
 			if err != nil || !ok {

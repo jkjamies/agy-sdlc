@@ -247,7 +247,7 @@ func TestHydratorMCPCommandsAndPreservation(t *testing.T) {
 	if !strings.Contains(statusOut, "google-developer-knowledge") || !strings.Contains(statusOut, "catalog: 2 tools") {
 		t.Fatalf("hydrator mcp status output = %q, want synced catalog summary", statusOut)
 	}
-	if code, err := hydratorCmd([]string{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--tool", "coderabbit_coderabbit/get_architecture_capabilities"}); code != 0 || err != nil {
+	if code, err := hydratorCmd([]string{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--tool", "coderabbit_coderabbit/get_architecture_capabilities", "--mode", "google-developer-knowledge=ticket", "--mode", "coderabbit_coderabbit=links"}); code != 0 || err != nil {
 		t.Fatalf("hydrator mcp set = %d, %v", code, err)
 	}
 	if code, err := hydratorCmd([]string{"set", "--max-file-mb", "25"}); code != 0 || err != nil {
@@ -258,8 +258,24 @@ func TestHydratorMCPCommandsAndPreservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	hc := cfg.hydratorConfig()
-	if hc.Limits.MaxFileMB != 25 || hc.MCP.Count() != 2 {
+	if hc.Limits.MaxFileMB != 25 || hc.MCP.Count() != 2 || hc.MCP.ServerMode("google-developer-knowledge") != ctxbundle.MCPModeTicket || hc.MCP.ServerMode("coderabbit_coderabbit") != ctxbundle.MCPModeLinks {
 		t.Fatalf("after limits save: Limits=%+v MCP=%+v", hc.Limits, hc.MCP)
+	}
+	hydStatusOut := captureStdout(t, func() {
+		if code, err := hydratorCmd([]string{"status"}); code != 0 || err != nil {
+			t.Fatalf("hydrator status = %d, %v", code, err)
+		}
+	})
+	if !strings.Contains(hydStatusOut, "google-developer-knowledge/search_documents (ticket)") || !strings.Contains(hydStatusOut, "coderabbit_coderabbit/get_architecture_capabilities (links)") {
+		t.Fatalf("hydrator status output missing modes:\n%s", hydStatusOut)
+	}
+	mcpStatusModesOut := captureStdout(t, func() {
+		if code, err := hydratorCmd([]string{"mcp", "status"}); code != 0 || err != nil {
+			t.Fatalf("hydrator mcp status (with modes) = %d, %v", code, err)
+		}
+	})
+	if !strings.Contains(mcpStatusModesOut, "scope: ticket") || !strings.Contains(mcpStatusModesOut, "google-developer-knowledge/search_documents (ticket)") {
+		t.Fatalf("hydrator mcp status output missing modes:\n%s", mcpStatusModesOut)
 	}
 
 	// Setup helper State() & Hydrator() preserve MCP and load cached catalog cleanly.
@@ -268,6 +284,16 @@ func TestHydratorMCPCommandsAndPreservation(t *testing.T) {
 	st := s.State()
 	if !st.Hydrator.MCP.Synced || st.Hydrator.MCP.EnabledCount != 2 || st.Hydrator.MCP.StaleCacheDirs != 1 || len(st.Hydrator.MCP.Servers) != 2 || len(st.Hydrator.MCP.UnlistedEnabled) != 1 {
 		t.Fatalf("setup State().Hydrator.MCP = %+v", st.Hydrator.MCP)
+	}
+	serverModes := map[string]string{}
+	for _, srv := range st.Hydrator.MCP.Servers {
+		serverModes[srv.Name] = srv.Mode
+	}
+	if serverModes["google-developer-knowledge"] != ctxbundle.MCPModeTicket || serverModes["coderabbit_coderabbit"] != ctxbundle.MCPModeLinks {
+		t.Fatalf("setup State().Hydrator.MCP.Servers modes = %v", serverModes)
+	}
+	if st.Hydrator.MCP.UnlistedEnabled[0].Server != "coderabbit_coderabbit" || st.Hydrator.MCP.UnlistedEnabled[0].Mode != ctxbundle.MCPModeLinks {
+		t.Fatalf("setup State().Hydrator.MCP.UnlistedEnabled = %+v", st.Hydrator.MCP.UnlistedEnabled)
 	}
 
 	// Replacing MCP tools preserves Limits.
@@ -306,11 +332,22 @@ func TestHydratorMCPCommandsAndPreservation(t *testing.T) {
 		{"mcp", "set"},
 		{"mcp", "set", "extra"},
 		{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--no-tools"},
+		{"mcp", "set", "--mode", "google-developer-knowledge=ticket", "--no-tools"},
+		{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--mode", "google-developer-knowledge=bogus"},
+		{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--mode", "google-developer-knowledge=ticket", "--mode", "google-developer-knowledge=links"},
+		{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--mode", "other=ticket"},
 		{"mcp", "set", "--tool", "google-developer-knowledge/*"},
 	} {
 		if code, err := hydratorCmd(bad); code == 0 || err == nil {
 			t.Errorf("hydratorCmd(%q) = %d, %v; want error", bad, code, err)
 		}
+	}
+	invalidCode, invalidErr := hydratorCmd([]string{"mcp", "set", "--tool", "google-developer-knowledge/search_documents", "--mode", "google-developer-knowledge=raw-secret-like"})
+	if invalidCode == 0 || invalidErr == nil {
+		t.Fatalf("hydratorCmd(invalid --mode) = %d, %v; want error", invalidCode, invalidErr)
+	}
+	if strings.Contains(invalidErr.Error(), "raw-secret-like") || !strings.Contains(invalidErr.Error(), "SERVER=links") || !strings.Contains(invalidErr.Error(), "SERVER=ticket") {
+		t.Fatalf("invalid --mode error = %q, want expected syntax without raw argument", invalidErr.Error())
 	}
 }
 
@@ -423,22 +460,37 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	orchPath := filepath.Join(home, ".agy-sdlc", "orchestrator.json")
 	st := hydrator.Store{Root: filepath.Join(home, ".agy-sdlc", "orchestrator", "context")}
 
+	catPath := hydrator.MCPCatalogPath(filepath.Join(home, ".agy-sdlc", "orchestrator"))
+	cat := ctxbundle.MCPCatalog{
+		Version: 1,
+		Servers: []ctxbundle.MCPServer{{
+			Name:   "google-developer-knowledge",
+			Source: ctxbundle.MCPSourceStandalone,
+			Status: ctxbundle.MCPStatusEnabled,
+			Cached: true,
+			Tools:  []ctxbundle.MCPTool{{Name: "search_documents", Description: "Search official Google developer docs"}},
+		}},
+	}
+	if err := hydrator.SaveMCPCatalog(catPath, cat); err != nil {
+		t.Fatal(err)
+	}
+
 	// Fast skip with no enabled MCP tools leaves PATH untouched and does not invoke agy.
 	t.Setenv("PATH", t.TempDir())
 	_, e := newFlags("serve")
 	plansDir := filepath.Join(t.TempDir(), "plans")
-	fnDefault := liveMCPHydrator(orchPath, config{}, st, plansDir, e.agentModel, true, nil)
+	fnDefault := liveMCPHydrator(orchPath, config{}, st, catPath, plansDir, e.agentModel, true, nil)
 	rec := store.Record{
 		ID:     "KW-60",
 		Source: "jira",
-		Ticket: tickets.Ticket{Source: "jira", Key: "KW-60", Title: "Docs"},
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-60", Title: "Docs", Repo: "agy-sdlc"},
 	}
 	seed := &ctxbundle.Bundle{
 		Version:         1,
 		RecordID:        "KW-60",
 		UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
 	}
-	got, sr, outcome, err := fnDefault(context.Background(), rec, seed)
+	got, sr, outcome, err := fnDefault(context.Background(), rec, seed, nil)
 	if err != nil || sr != nil || outcome != "" || got == nil || got.UnresolvedLinks[0].Hydrated {
 		t.Fatalf("fast skip = (%+v, %+v, %q, %v)", got, sr, outcome, err)
 	}
@@ -479,8 +531,8 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir)
 
-	// DefaultHydratorModel + sandbox=true propagation.
-	got, sr, outcome, err = fnDefault(context.Background(), rec, seed)
+	// DefaultHydratorModel + sandbox=true propagation + cached catalog description + target repo metadata.
+	got, sr, outcome, err = fnDefault(context.Background(), rec, seed, []string{"billing-api"})
 	if err != nil || outcome != "hydrated" || sr == nil || sr.Model.ID != task.DefaultHydratorModel || got == nil || !got.UnresolvedLinks[0].Hydrated {
 		t.Fatalf("default liveMCPHydrator = (%+v, %+v, %q, %v)", got, sr, outcome, err)
 	}
@@ -495,19 +547,25 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	if !slices.Contains(args, "--sandbox") || !slices.Contains(args, task.DefaultHydratorModel) {
 		t.Fatalf("captured args = %v, want --sandbox and %s", args, task.DefaultHydratorModel)
 	}
+	joinedArgs := strings.Join(args, "\n")
+	for _, want := range []string{"Search official Google developer docs", "Target repositories: agy-sdlc", "Candidate repositories (routing): billing-api"} {
+		if !strings.Contains(joinedArgs, want) {
+			t.Fatalf("captured prompt missing %q:\n%s", want, joinedArgs)
+		}
+	}
 
 	// Custom agent_model.hydrator + sandbox=false propagation.
 	if code, err := modelCmd([]string{"set", "--hydrator", "gemini-4-neon-high"}); code != 0 || err != nil {
 		t.Fatalf("model set --hydrator = %d, %v", code, err)
 	}
-	fnNoSandbox := liveMCPHydrator(orchPath, config{}, st, plansDir, e.agentModel, false, nil)
+	fnNoSandbox := liveMCPHydrator(orchPath, config{}, st, catPath, plansDir, e.agentModel, false, nil)
 	seed2 := &ctxbundle.Bundle{
 		Version:         1,
 		RecordID:        "KW-61",
 		UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
 	}
 	rec2 := store.Record{ID: "KW-61", Source: "jira", Ticket: tickets.Ticket{Source: "jira", Key: "KW-61"}}
-	got2, sr2, outcome2, err := fnNoSandbox(context.Background(), rec2, seed2)
+	got2, sr2, outcome2, err := fnNoSandbox(context.Background(), rec2, seed2, nil)
 	if err != nil || outcome2 != "hydrated" || sr2 == nil || sr2.Model.ID != "gemini-4-neon-high" || got2 == nil {
 		t.Fatalf("custom liveMCPHydrator = (%+v, %+v, %q, %v)", got2, sr2, outcome2, err)
 	}

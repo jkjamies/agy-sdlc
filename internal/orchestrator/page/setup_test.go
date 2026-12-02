@@ -28,7 +28,7 @@ type setupFake struct {
 	repos        []RepoForm
 	agents       []AgentModelForm
 	hydrators    []HydratorForm
-	hydratorMCP  [][]string
+	hydratorMCP  []HydratorMCPForm
 	hydratorSync int
 	listed       []AgyModel
 	notified     int
@@ -108,8 +108,8 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 			s.hydrators = append(s.hydrators, f)
 			return "Saved context hydrator settings.", s.err
 		},
-		HydratorMCP: func(tools []string) (string, error) {
-			s.hydratorMCP = append(s.hydratorMCP, tools)
+		HydratorMCP: func(f HydratorMCPForm) (string, error) {
+			s.hydratorMCP = append(s.hydratorMCP, f)
 			return "Saved hydrator MCP tools.", s.err
 		},
 		HydratorMCPSync: func(context.Context) (string, error) {

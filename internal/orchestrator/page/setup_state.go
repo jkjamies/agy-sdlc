@@ -52,8 +52,8 @@ type Setup struct {
 	AgentModel func(f AgentModelForm) (string, error)
 	// Hydrator saves ticket context hydrator attachment limits.
 	Hydrator func(f HydratorForm) (string, error)
-	// HydratorMCP saves opt-in exact MCP tool allowlists for context hydration.
-	HydratorMCP func(tools []string) (string, error)
+	// HydratorMCP saves opt-in exact MCP tool allowlists and per-server hydration scopes.
+	HydratorMCP func(f HydratorMCPForm) (string, error)
 	// HydratorMCPSync discovers standalone and plugin MCP tools and refreshes the local catalog cache.
 	HydratorMCPSync func(ctx context.Context) (string, error)
 	// ScheduleSet saves a scheduled prompt, adding or updating it.
@@ -439,6 +439,12 @@ type HydratorMCPState struct {
 	UnlistedEnabled []HydratorMCPTool
 }
 
+// HydratorMCPForm is what the owner submits on /setup/hydrator/mcp.
+type HydratorMCPForm struct {
+	Tools []string
+	Modes map[string]string
+}
+
 // HydratorMCPServer describes one discovered standalone or plugin-bundled MCP server on /setup/hydrator/mcp.
 type HydratorMCPServer struct {
 	Name              string
@@ -447,6 +453,7 @@ type HydratorMCPServer struct {
 	Transport         string
 	Status            string
 	Badge             string
+	Mode              string
 	Cached            bool
 	NeedsAttention    bool
 	AttentionLabel    string
@@ -461,6 +468,8 @@ type HydratorMCPServer struct {
 type HydratorMCPTool struct {
 	ID           string
 	Spec         string
+	Server       string
+	Mode         string
 	Name         string
 	Description  string
 	ReadOnlyHint bool

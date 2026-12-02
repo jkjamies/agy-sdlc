@@ -26,11 +26,15 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
   `MaxConfigFileMB` = 500), per-record (`max_total_mb`, up to
   `MaxConfigTotalMB` = 2,000), and per-record file count (`max_files`, up to
   `MaxConfigFiles` = 200) via `EffectiveLimits`. `MCPConfig` stores opt-in
-  per-server exact `server/tool` allowlists (`servers[].name` and
-  `servers[].tools`, all off by default and omitted when empty), validated by
-  `ValidMCPServer`, `ValidMCPTool`, `ParseMCPTool`, and `BuildMCPConfig`
-  (rejecting wildcards `*`, duplicate servers/tools, path traversal `..`, and
-  malformed identifiers).
+  per-server exact `server/tool` allowlists (`servers[].name`, optional
+  `servers[].mode` using named constants `MCPModeLinks` `"links"`—the default
+  when unset—or `MCPModeTicket` `"ticket"`, and `servers[].tools`, all off by
+  default and omitted when empty), validated by `ValidMCPServer`,
+  `ValidMCPTool`, `ValidMCPMode`, `ParseMCPTool`, `BuildMCPConfig`, and
+  `BuildMCPConfigWithModes` (rejecting wildcards `*`, unknown modes, duplicate
+  servers/tools, path traversal `..`, and malformed identifiers) with mode
+  helpers `MCPServerConfig.EffectiveMode`, `MCPConfig.ServerMode`, and
+  `MCPConfig.HasTicketMode`.
 - **`MCPCatalog`, `MCPServer`, and `MCPTool`:** shared pure-data catalog types
   describing discovered standalone (`MCPSourceStandalone`) and `<plugin>_<server>`
   plugin (`MCPSourcePlugin`) MCP servers, their status constants
@@ -49,11 +53,12 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
 ## Contract and safety helpers
 
 - **`Bundle`, `Item`, `Attachment`, and `Link`:** represent hydrated text items
-  (`comment`, `parent`, `link`, `remotelink`, optional overflow `staged_file`),
-  staged or skipped attachments (validated by `ValidRecordID` and lowercase
-  `ValidAttachmentName`), and non-native `UnresolvedLinks` for manual review.
-  `Bundle.Validate` rejects path-traversal names, non-hex SHA-256 digests, and
-  duplicate attachment filenames.
+  (`comment`, `parent`, `link`, `remotelink`, `mcp`, optional non-URL lookup
+  `ref`, optional overflow `staged_file`), staged or skipped attachments
+  (validated by `ValidRecordID` and lowercase `ValidAttachmentName`), and
+  non-native `UnresolvedLinks` for manual review. `Bundle.Validate` rejects
+  path-traversal names, non-hex SHA-256 digests, and duplicate attachment
+  filenames.
 - **`SanitizeHAR`:** parses JSON HTTP Archive logs and redacts sensitive headers,
   query parameters, cookies, authorization tokens, and sensitive request/response
   body fields before `secretscan` runs in [hydrator](/modules/hydrator.md).
@@ -64,7 +69,8 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
   as skipped metadata.
 - **`InlineBounded` and `FormatPrompt`:** trim inline text items deterministically
   without dropping attachment manifests, and render a compact markdown summary
-  naming any staged read-only file paths under the active context directory.
+  (including scrubbed `Item.Ref` references and any staged read-only file paths
+  under the active context directory).
 - **`StripURLQuery`:** strips query strings and fragments before URLs are
   persisted, cached, or logged so short-lived signed parameters such as
   `?jwt=...` are never retained.

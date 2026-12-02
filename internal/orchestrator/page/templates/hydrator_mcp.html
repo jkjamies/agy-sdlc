@@ -12,7 +12,7 @@
 <main id="content" class="wrap">
 <p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
 <h1>Hydrator MCP settings</h1>
-<p class="lede">Opt-in MCP context tools for resolving external ticket links during context hydration. Discovered from active standalone and enabled plugin MCP configs intersected with <span class="mono">~/.gemini/antigravity-cli/mcp/&lt;server&gt;/</span> and <span class="mono">~/.gemini/antigravity/mcp/&lt;server&gt;/</span> schemas. Servers start collapsed and every tool defaults to OFF; only exact enabled <span class="mono">server/tool</span> pairs are allowed in headless hydrator runs (never exposed to coding workers, no <span class="mono">*</span> wildcards, no raw URLs or tokens stored).</p>
+<p class="lede">Opt-in MCP context tools for resolving external ticket links (<span class="mono">links</span>) or querying ticket, Native context, and repository knowledge (<span class="mono">ticket</span>) during context hydration. Discovered from active standalone and enabled plugin MCP configs intersected with <span class="mono">~/.gemini/antigravity-cli/mcp/&lt;server&gt;/</span> and <span class="mono">~/.gemini/antigravity/mcp/&lt;server&gt;/</span> schemas. Servers start collapsed and every tool defaults to OFF; only exact enabled <span class="mono">server/tool</span> pairs are allowed in headless hydrator runs (never exposed to coding workers, no <span class="mono">*</span> wildcards, no raw URLs or tokens stored).</p>
 {{with .Said}}<p class="banner{{if $.Bad}} problem{{end}}">{{plain .}}</p>{{end}}
 {{with .S.Problem}}<p class="problem">{{plain .}}</p>{{end}}
 {{with .S.Hydrator.MCP}}{{if .Problem}}<p class="problem">{{plain .}}</p>{{end}}
@@ -27,14 +27,23 @@
 </div>
 <form class="mcp-form" method="post" action="/{{$.Key}}/setup/hydrator/mcp">
 {{if .Servers}}<div class="mcp-servers">
-{{range .Servers}}<details class="mcp-server">
+{{range $i, $s := .Servers}}<details class="mcp-server">
 <summary class="mcp-server-head">
 <span class="mcp-server-title mono">{{plain .Name}}</span>
 <span class="tag">{{plain .Badge}}</span>
+<span class="tag{{if eq .Mode "ticket"}} ok{{end}}">{{if eq .Mode "ticket"}}ticket scope{{else}}links only{{end}}</span>
 {{if .NeedsAttention}}<span class="state warn">{{plain .AttentionLabel}}</span>{{end}}
 <span class="state{{if .EnabledCount}} ok{{end}} mcp-server-count">{{.EnabledCount}} of {{.TotalCount}} enabled</span>
 </summary>
 <div class="mcp-server-body">
+<div class="mcp-server-scope">
+<label for="mcp-mode-{{$i}}">Hydration scope</label>
+<select id="mcp-mode-{{$i}}" name="mode:{{.Name}}" aria-describedby="mcp-mode-{{$i}}-hint">
+<option value="links"{{if ne .Mode "ticket"}} selected{{end}}>Links only — run only when unresolved links exist</option>
+<option value="ticket"{{if eq .Mode "ticket"}} selected{{end}}>Ticket &amp; context — query from ticket, Native context, and repos</option>
+</select>
+<p class="hint" id="mcp-mode-{{$i}}-hint">Controls whether enabled tools on {{plain .Name}} run only for unresolved URLs (links) or also for ticket, Native context, and repository queries (ticket).</p>
+</div>
 {{if .ReadTools}}<div class="mcp-tool-grid">
 {{range .ReadTools}}<div class="mcp-tool-card">
 <div class="mcp-tool-meta">
@@ -74,6 +83,7 @@
 <p class="mcp-tool-desc" id="{{.ID}}-desc">Enabled in orchestrator.json outside the currently synced catalog.</p>
 </div>
 <div class="mcp-tool-side">
+{{if eq .Mode "ticket"}}<span class="tag ok">ticket scope</span>{{end}}{{if and .Server (eq .Mode "ticket")}}<input type="hidden" name="mode:{{.Server}}" value="{{.Mode}}">{{end}}
 <span class="tag warn">uncached</span>
 <label for="{{.ID}}" class="switch-control"><input id="{{.ID}}" name="tool" type="checkbox" role="switch" value="{{.Spec}}" checked aria-describedby="{{.ID}}-desc"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>On</span><span class="vh"> {{plain .Spec}}</span></label>
 </div>

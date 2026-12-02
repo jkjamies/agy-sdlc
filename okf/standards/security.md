@@ -510,12 +510,25 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   while keeping `mcp(*)` denied in `settings.json`, `ReadOnlySettings*`, and
   `SlotSettings*`).
 - **Headless Layer 2b MCP execution:** `hydrator.AgyMCPRunner` runs
-  orchestrator-side under `proc.CleanEnv` inside an isolated temporary directory
-  with `agy.HydratorSettings`, `--sandbox` (when enabled), strict `--json-schema`,
-  and `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`). Prompts wrap
-  ticket metadata and targeted `UnresolvedLinks` in fresh randomized fences,
-  explicitly forbid `search_web`, and reject off-scope URLs or unapproved tool
-  attributions before scrubbing every title, body, and soft-failure warning via
+  orchestrator-side under `proc.CleanEnv` inside an isolated empty temporary
+  directory with `agy.HydratorSettings` (restricting `--settings` to active
+  `ticket`-mode tools when `UnresolvedLinks` is empty, while keeping
+  `read_file(*)`, `write_file(*)`, `command(*)`, `read_url(*)`,
+  `execute_url(*)`, and `download_url(*)` denied so no repository files can be
+  exfiltrated), `--sandbox` (when enabled), strict `--json-schema`, and
+  `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`). Prompts wrap scrubbed
+  cached tool descriptions (`TOOL-DESCRIPTIONS`), ticket metadata (`TICKET`), a
+  bounded `secretscan`- and `URLUserinfo`-scrubbed `NATIVE-CONTEXT` summary
+  (Layer 1 comments, linked items, and bounded text-attachment clues), and
+  targeted `UnresolvedLinks` (`UNRESOLVED-LINKS`) in separate fresh randomized
+  untrusted-data fences alongside the validated `server/tool` + mode allowlist
+  and trusted target/candidate repository names,
+  explicitly forbid `search_web` and second-hop URL following, instruct PII and
+  credential redaction, and enforce active allowlisted `server/tool` attribution
+  plus verbatim `UNRESOLVED-LINKS` URL verification (for all `links`-mode items
+  and any supplied `url` on `ticket`-mode items, while permitting `ref`/title-keyed
+  non-URL `kind: "mcp"` items only from `ticket`-mode tools) before scrubbing
+  every title, reference, body, and soft-failure warning via
   [secretscan](/modules/secretscan.md) and `ctxbundle.URLUserinfo` and spilling
   oversized bodies into randomly fenced `.md` attachments.
 

@@ -289,9 +289,10 @@ type Orchestrator struct {
 	// Hydrate fetches and caches native ticket context before triage/planning
 	// and after owner Q&A replies. Nil skips hydration.
 	Hydrate func(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) (*ctxbundle.Bundle, error)
-	// HydrateMCP runs opt-in Layer 2b read-only MCP URL hydration for
-	// unhydrated Bundle.UnresolvedLinks and returns optional stage telemetry.
-	HydrateMCP func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error)
+	// HydrateMCP runs opt-in Layer 2b read-only MCP context hydration for a record
+	// (receiving routing candidate repo names when rec.Ticket.Repo is unset) and
+	// returns optional stage telemetry.
+	HydrateMCP func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *StageRun, string, error)
 	// LoadContext loads cached ticket context for recordID without fetching.
 	LoadContext func(recordID string) (*ctxbundle.Bundle, error)
 
@@ -801,11 +802,11 @@ func defaultHydrateOutcome(outcome string, err error) string {
 	return "hydrated"
 }
 
-func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, cb *ctxbundle.Bundle, now time.Time) *ctxbundle.Bundle {
+func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, now time.Time) *ctxbundle.Bundle {
 	if o.HydrateMCP == nil || IsSchedule(*rec) || !hasTicket(*rec) {
 		return cb
 	}
-	updated, sr, outcome, err := o.HydrateMCP(ctx, *rec, cb)
+	updated, sr, outcome, err := o.HydrateMCP(ctx, *rec, cb, repoNames(candidates))
 	if sr != nil {
 		o.recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
 	}
@@ -813,6 +814,19 @@ func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, 
 		return updated
 	}
 	return cb
+}
+
+func repoNames(repos []repoconfig.Config) []string {
+	if len(repos) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(repos))
+	for _, r := range repos {
+		if name := strings.TrimSpace(r.Name); name != "" && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func (o *Orchestrator) loadContext(recordID string) *ctxbundle.Bundle {

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
@@ -232,7 +234,7 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 			cp.RecordID = rec.ID
 			return &cp, nil
 		}
-		e.o.HydrateMCP = func(_ context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+		e.o.HydrateMCP = func(_ context.Context, rec store.Record, b *ctxbundle.Bundle, _ []string) (*ctxbundle.Bundle, *StageRun, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			mcpCalls++
@@ -357,8 +359,10 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 		rec.Ticket = tickets.Ticket{Source: "jira", Key: "KW-12"}
 		now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 
+		var gotCandidates []string
 		o := &Orchestrator{
-			HydrateMCP: func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+			HydrateMCP: func(_ context.Context, _ store.Record, _ *ctxbundle.Bundle, cands []string) (*ctxbundle.Bundle, *StageRun, string, error) {
+				gotCandidates = slices.Clone(cands)
 				return nil, &StageRun{
 					Model:      task.Model{ID: task.DefaultHydratorModel},
 					Rounds:     1,
@@ -366,9 +370,9 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 				}, "", errors.New("boom")
 			},
 		}
-		got := o.hydrateRecordMCP(ctx, &rec, orig, now)
-		if got != orig || len(rec.Runs) != 1 || rec.Runs[0].Stage != "hydrate" || rec.Runs[0].Outcome != "failed" {
-			t.Fatalf("hydrateRecordMCP fallback = %v, runs=%+v", got == orig, rec.Runs)
+		got := o.hydrateRecordMCP(ctx, &rec, orig, []repoconfig.Config{{Name: "repo-a"}, {Name: "repo-b"}, {Name: "repo-a"}}, now)
+		if got != orig || len(rec.Runs) != 1 || rec.Runs[0].Stage != "hydrate" || rec.Runs[0].Outcome != "failed" || !slices.Equal(gotCandidates, []string{"repo-a", "repo-b"}) {
+			t.Fatalf("hydrateRecordMCP fallback = %v, runs=%+v, cands=%v", got == orig, rec.Runs, gotCandidates)
 		}
 
 		if !needsTriagedMCPHydration(store.Record{}, true) {
@@ -407,7 +411,7 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 				UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
 			}, nil
 		}
-		e.o.HydrateMCP = func(callCtx context.Context, _ store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+		e.o.HydrateMCP = func(callCtx context.Context, _ store.Record, b *ctxbundle.Bundle, _ []string) (*ctxbundle.Bundle, *StageRun, string, error) {
 			n := mcpCalls.Add(1)
 			switch n {
 			case 1:
@@ -513,6 +517,64 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 		r = e.want(t, store.Queued)
 		if !planSawMCP.Load() || len(r.Runs) != 2 || r.Runs[1].Stage != "hydrate" || r.Runs[1].Outcome != "hydrated" {
 			t.Fatalf("after async plan hydration: planSawMCP=%v runs=%+v", planSawMCP.Load(), r.Runs)
+		}
+	})
+
+	t.Run("sync and async routing forward candidate repo names to HydrateMCP", func(t *testing.T) {
+		for _, async := range []bool{false, true} {
+			e := newEnv(t)
+			tk := e.src.tickets["KW-12"]
+			tk.Repo = ""
+			tk.Repos = nil
+			e.src.tickets["KW-12"] = tk
+			e.o.RouteRepos = func() ([]repoconfig.Config, error) {
+				return []repoconfig.Config{
+					{Name: "kodalitywasm"},
+					{Name: "billing-api"},
+				}, nil
+			}
+			e.o.LoadContext = func(recordID string) (*ctxbundle.Bundle, error) {
+				return &ctxbundle.Bundle{Version: 1, RecordID: recordID}, nil
+			}
+			var mu sync.Mutex
+			var gotCands []string
+			e.o.HydrateMCP = func(_ context.Context, _ store.Record, b *ctxbundle.Bundle, cands []string) (*ctxbundle.Bundle, *StageRun, string, error) {
+				mu.Lock()
+				gotCands = slices.Clone(cands)
+				mu.Unlock()
+				return b, nil, "", nil
+			}
+			mock := newAsyncModelMock()
+			mock.routeFn = func(_ context.Context, _ planner.Input, _ []repoconfig.Config) ([]string, error) {
+				return []string{"kodalitywasm"}, nil
+			}
+			mock.triageFn = func(_ context.Context, _ planner.Input) (Triage, error) {
+				return Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"}, nil
+			}
+			e.o.Triager = mock
+			e.o.Planner = mock
+			if async {
+				pool := NewModelPool(1)
+				defer pool.Close()
+				var wakes atomic.Int32
+				pool.SetWake(func() { wakes.Add(1) })
+				e.o.Pool = pool
+				e.tick(t)
+				waitUntil(t, func() bool { return wakes.Load() >= 1 }, "async route + HydrateMCP")
+				e.tick(t)
+			} else {
+				e.tick(t)
+			}
+			r := e.want(t, store.Triaged)
+			if r.Ticket.Repo != "kodalitywasm" {
+				t.Fatalf("async=%v routed repo = %q, want kodalitywasm", async, r.Ticket.Repo)
+			}
+			mu.Lock()
+			seen := slices.Clone(gotCands)
+			mu.Unlock()
+			if !slices.Equal(seen, []string{"kodalitywasm", "billing-api"}) {
+				t.Fatalf("async=%v HydrateMCP candidateRepos = %v, want [kodalitywasm billing-api]", async, seen)
+			}
 		}
 	})
 }
