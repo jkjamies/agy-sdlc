@@ -49,6 +49,8 @@ func everyPage(t *testing.T) map[string]string {
 	f.page.Left = func(taskID string) (RunLeft, error) {
 		return RunLeft{
 			TaskID: taskID, Outcome: "needs_human", Reason: "check failed",
+			Patch:    "diff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old\n+new\n",
+			PatchCut: true, PatchAt: "/out/change.patch",
 			Rounds: []RoundSummary{
 				{
 					N: 1, AgentSeconds: 12, Tokens: 1000,
@@ -335,6 +337,7 @@ func TestEveryPageCanBeUsedWithoutAMouse(t *testing.T) {
 		`.wf-kind-llm`, `.wf-kind-go`, `.wf-kind-cli`, `.wf-kind-human`,
 		`details.done-group>summary.group-head`, `details.discussion-group>summary.discussion-head`, `.rows.compact .row`,
 		`.round-history`, `.round-latest`, `.pass-group+.round-latest`, `.round-empty`,
+		`#review,#patch{scroll-margin-top:4.5rem}`, `.patch-add{color:var(--done);font-weight:600}`, `.patch-del{color:var(--fail);font-weight:600}`,
 	} {
 		if !strings.Contains(pages["status"], want) {
 			t.Errorf("the stylesheet lacks %q", want)

@@ -238,7 +238,7 @@ func (p *Page) left(w http.ResponseWriter, r *http.Request, id string) {
 					l.TaskID = row.DoneTaskID
 				}
 				if doneLeftMatchesAttempt(row, l) {
-					fillLeftData(data, nowTime, l)
+					fillLeftData(data, nowTime, row.ID, l)
 					data["Workflow"] = BuildWorkflow(row, &l)
 					data["LiveRefresh"] = hasLive || row.live()
 					p.render(w, http.StatusOK, "left", data)
@@ -268,14 +268,14 @@ func (p *Page) left(w http.ResponseWriter, r *http.Request, id string) {
 	} else if l, err := p.Left(run.TaskID); err != nil {
 		if arch, ok := matchingArchivedLeft(run, archived); ok {
 			data["LeftFromArchive"] = true
-			fillLeftData(data, nowTime, arch)
+			fillLeftData(data, nowTime, row.ID, arch)
 			data["Workflow"] = BuildWorkflow(row, &arch)
 		} else {
 			data["Problem"] = "What its last run left can't be read: " + err.Error()
 			data["Workflow"] = BuildWorkflow(row, nil)
 		}
 	} else {
-		fillLeftData(data, nowTime, l)
+		fillLeftData(data, nowTime, row.ID, l)
 		data["Workflow"] = BuildWorkflow(row, &l)
 	}
 	data["LiveRefresh"] = hasLive || row.live()
@@ -693,7 +693,7 @@ func formatOptDur(d time.Duration) string {
 	return briefDur(d)
 }
 
-func fillLeftData(data map[string]any, nowTime time.Time, l RunLeft) {
+func fillLeftData(data map[string]any, nowTime time.Time, recordID string, l RunLeft) {
 	data["Left"] = &l
 	if tok := formatLeftTokens(l); tok != "" {
 		data["FinishedTokens"] = tok
@@ -707,6 +707,12 @@ func fillLeftData(data map[string]any, nowTime time.Time, l RunLeft) {
 	}
 	if rh := buildReviewHistory(l.Rounds, disclosurePrefixLeft); rh != nil {
 		data["ReviewHistory"] = rh
+	}
+	if l.Patch != "" {
+		data["PatchDisclosureKey"] = patchDisclosureKey(recordID)
+		if stats := summarizePatch(l.Patch); stats.HasStats {
+			data["PatchStats"] = stats
+		}
 	}
 }
 
