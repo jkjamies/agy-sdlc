@@ -270,7 +270,9 @@ func TestURLUserinfoAndFormatPromptScrubbing(t *testing.T) {
 		Items: []Item{
 			{ID: "r1", Kind: "remotelink", Title: "Runbook (https://alice:itempass@example.com/logs)", URL: "https://alice:itemurlpass@example.com/logs"},
 			{ID: "r2", Kind: "comment", Title: "see https://alice:p(ss@example.com/logs", Body: "body https://alice:bodypass@example.com/logs"},
-			{ID: "r3", Kind: "remotelink", Title: "Ordinary spec (https://docs.example.com/spec)", URL: "https://docs.example.com/spec"},
+			{ID: "r3", Kind: "remotelink", Title: "Ordinary spec (https://docs.example.com/spec)", URL: "https://docs.example.com/spec", Ref: "docs:spec/1"},
+			{ID: "r4", Kind: "mcp", Title: "Catalog Architecture", Ref: "knowledge-catalog:entry/arch", Body: "Scoped overview."},
+			{ID: "r5", Kind: "mcp", Title: "Scrubbed ref", Ref: "https://alice:refpass@example.com/entry", Body: "Safe body."},
 		},
 		UnresolvedLinks: []Link{
 			{URL: "https://bob:linkpass@example.com/trace", Title: "https://bob:titlepass@example.com/trace"},
@@ -278,12 +280,12 @@ func TestURLUserinfoAndFormatPromptScrubbing(t *testing.T) {
 		},
 	}
 	prompt := FormatPrompt(b, "")
-	for _, leaked := range []string{"itempass", "itemurlpass", "p(ss", "bodypass", "linkpass", "titlepass"} {
+	for _, leaked := range []string{"itempass", "itemurlpass", "p(ss", "bodypass", "linkpass", "titlepass", "refpass"} {
 		if strings.Contains(prompt, leaked) {
 			t.Fatalf("FormatPrompt leaked %q:\n%s", leaked, prompt)
 		}
 	}
-	for _, kept := range []string{"Ordinary spec (https://docs.example.com/spec)", "https://docs.example.com/spec", "https://logs.example.com/1"} {
+	for _, kept := range []string{"Ordinary spec (https://docs.example.com/spec)", "https://docs.example.com/spec (docs:spec/1)", "Catalog Architecture — knowledge-catalog:entry/arch", "https://logs.example.com/1"} {
 		if !strings.Contains(prompt, kept) {
 			t.Fatalf("FormatPrompt dropped clean text %q:\n%s", kept, prompt)
 		}
@@ -398,6 +400,7 @@ func TestMCPConfigAndCatalogHelpers(t *testing.T) {
 		{Servers: []MCPServerConfig{{Name: "*", Tools: []string{"t"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"a"}}, {Name: "srv", Tools: []string{"b"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv"}}},
+		{Servers: []MCPServerConfig{{Name: "srv", Mode: "all", Tools: []string{"a"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"*"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"a", "a"}}}},
 	}
@@ -405,6 +408,39 @@ func TestMCPConfigAndCatalogHelpers(t *testing.T) {
 		if err := (Config{MCP: bad}).Validate(); err == nil {
 			t.Errorf("Config{MCP: %+v}.Validate() = nil, want error", bad)
 		}
+	}
+
+	if !ValidMCPMode(MCPModeLinks) || !ValidMCPMode(MCPModeTicket) || ValidMCPMode("") || ValidMCPMode("all") {
+		t.Fatal("ValidMCPMode returned unexpected result")
+	}
+	if built.HasTicketMode() || built.ServerMode("knowledge-catalog") != MCPModeLinks || built.ServerMode("missing") != MCPModeLinks {
+		t.Fatalf("default mode helpers unexpected: %+v", built)
+	}
+	withModes, err := BuildMCPConfigWithModes(
+		[]string{"knowledge-catalog/search_entries", "google-developer-knowledge/search_documents"},
+		map[string]string{
+			"knowledge-catalog":          MCPModeTicket,
+			"google-developer-knowledge": MCPModeLinks,
+			"unused-server":              MCPModeTicket,
+		},
+	)
+	if err != nil {
+		t.Fatalf("BuildMCPConfigWithModes = %v", err)
+	}
+	if !withModes.HasTicketMode() || withModes.ServerMode("knowledge-catalog") != MCPModeTicket || withModes.ServerMode("google-developer-knowledge") != MCPModeLinks {
+		t.Fatalf("withModes mode helpers unexpected: %+v", withModes)
+	}
+	if withModes.Servers[0].Name != "google-developer-knowledge" || withModes.Servers[0].Mode != "" || withModes.Servers[1].Name != "knowledge-catalog" || withModes.Servers[1].Mode != MCPModeTicket {
+		t.Fatalf("withModes.Servers = %+v, want omitted links mode and persisted ticket mode", withModes.Servers)
+	}
+	if _, err := BuildMCPConfigWithModes([]string{"srv/tool"}, map[string]string{"srv": "bogus"}); err == nil {
+		t.Fatal("BuildMCPConfigWithModes(bogus mode) = nil, want error")
+	}
+	if _, err := BuildMCPConfigWithModes([]string{"srv/tool"}, map[string]string{"*": MCPModeTicket}); err == nil {
+		t.Fatal("BuildMCPConfigWithModes(invalid server) = nil, want error")
+	}
+	if err := (MCPConfig{Servers: []MCPServerConfig{{Name: "srv", Mode: MCPModeLinks, Tools: []string{"a"}}}}).Validate(); err != nil {
+		t.Fatalf("explicit links mode Validate = %v", err)
 	}
 
 	cat := MCPCatalog{

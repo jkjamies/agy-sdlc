@@ -100,14 +100,32 @@ credentials:
 
 `Hydrator.HydrateMCP` runs optional Layer 2b read-only MCP hydration through
 `MCPRunner` (`AgyMCPRunner`) strictly orchestrator-side (never inside
-[worker](/modules/worker.md)):
-- **Zero-cost fast skip:** skips launching `agy` completely when `MCP` is nil,
-  `ctxbundle.Config.MCP.EnabledTools()` is empty, or `Bundle.UnresolvedLinks`
-  contains no `Hydrated == false` entries.
+[worker](/modules/worker.md)), supporting per-server `links` (`ctxbundle.MCPModeLinks`,
+default) and `ticket` (`ctxbundle.MCPModeTicket`) scopes:
+- **Zero-cost fast skip and mode filtering:** skips launching `agy` completely
+  when `MCP` is nil, `ctxbundle.Config.MCP.EnabledTools()` is empty, or
+  `Bundle.UnresolvedLinks` has no `Hydrated == false` entries and no enabled
+  server uses `ticket` mode. When `UnresolvedLinks` is empty and `ticket`-mode
+  servers are enabled, `HydrateMCP` and `AgyMCPRunner` restrict
+  `agy.HydratorSettings` and the prompt allowlist exclusively to the active
+  `ticket`-mode tools.
+- **Native-context, repo metadata, and cached tool descriptions:** `HydrateMCP`
+  builds a bounded, `secretscan`- and `URLUserinfo`-scrubbed `NATIVE-CONTEXT`
+  summary from Layer 1 items (comments, linked issues/PRs, remote links) and
+  attachments (including bounded text-attachment clues stripped of outer
+  `ATTACHMENT` fences), passes trusted target/candidate repository names
+  (`Ticket.Repo`, `Ticket.Repos`, `Ticket.CandidateRepos`), and attaches short
+  scrubbed descriptions from `Hydrator.MCPCatalog` (`hydrator-mcp.json`) inside
+  a separate randomized `TOOL-DESCRIPTIONS` untrusted-data fence (keeping the
+  trusted tool allowlist limited to validated `server/tool` names and modes) so
+  the model can skip all tool calls and return `items: []` immediately when no
+  enabled tool applies.
 - **Headless execution:** `AgyMCPRunner` writes a strict JSON schema (`0600`)
-  into an isolated temporary directory, constructs randomized `TICKET` and
-  `UNRESOLVED-LINKS` fences, explicitly forbids `search_web` and off-scope
-  built-in tools, passes `agy.HydratorSettings(enabledTools)` (`--settings`)
+  into an isolated empty temporary directory, constructs randomized
+  `TOOL-DESCRIPTIONS`, `TICKET`, `NATIVE-CONTEXT`, and `UNRESOLVED-LINKS`
+  fences, explicitly forbids
+  `search_web` and off-scope built-in tools alongside customer PII/credential
+  redaction guidance, passes `agy.HydratorSettings(activeTools)` (`--settings`)
   and `--sandbox` when enabled, and invokes `agy.Runner` under `proc.CleanEnv`
   with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high` unless overridden
   by `agent_model.hydrator`), `2m` inactivity timeout, and `5m` max duration;
@@ -115,16 +133,23 @@ credentials:
   `<lower(record-id)>.progress.json` (`Stage: task.StageHydrating`,
   `OnProgress` step breadcrumbs) alongside `<lower(record-id)>-hydrate.steps.log`,
   removing `.progress.json` on exit.
-- **Scrubbing, spilling, and preservation:** accepts only items matching
-  targeted `UnresolvedLinks` URLs and enabled `server/tool` attribution,
-  scrubs titles, bodies, and warnings via [secretscan](/modules/secretscan.md)
-  and `ctxbundle.URLUserinfo`, marks hydrated links `Hydrated: true`, appends
-  `Kind: "mcp"` (or `"remotelink"`) items with `Source: "mcp:<server>/<tool>"`,
-  spills oversized bodies into randomly fenced `.md` files under
+- **Scrubbing, spilling, and preservation:** accepts only items with an active
+  enabled `server/tool` attribution; enforces verbatim `UNRESOLVED-LINKS` URL
+  matching for every `links`-mode tool and for any non-empty `url` returned by
+  a `ticket`-mode tool, while allowing `ticket`-mode tools to return non-URL
+  `Kind: "mcp"` items keyed by optional `Ref` (or title); scrubs titles,
+  references, bodies, and warnings via [secretscan](/modules/secretscan.md) and
+  `ctxbundle.URLUserinfo`, marks hydrated links `Hydrated: true`, appends
+  `Kind: "mcp"` (or `"remotelink"` for target URLs) items with
+  `Source: "mcp:<server>/<tool>"`—refreshing an existing MCP item (and clearing
+  its stale overflow attachment) when a later pass returns updated content for
+  the same identity while deduplicating unchanged results—spills oversized
+  bodies into randomly fenced `.md` files under
   `<own>/context/<lower(record-id)>/attachments/`, saves `bundle.json`
-  atomically, and preserves valid hydrated MCP items and attachments across
-  subsequent `Hydrate` passes (resetting `Hydrated: false` if an overflow file
-  is missing on disk).
+  atomically, and preserves valid URL-keyed and non-URL (`ref`/title) MCP items
+  and attachments across subsequent `Hydrate` passes (dropping items and
+  resetting `Hydrated: false` for URL-keyed links if an overflow file is
+  missing on disk).
 - **Soft failure:** outages, timeouts, unsigned-in OAuth/plugin errors, or
   denied off-scope tool calls record sanitized, credential-free `Bundle.Warnings`
   and per-link `Warning` strings without blocking triage or planning, leaving

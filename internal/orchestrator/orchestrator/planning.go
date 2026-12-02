@@ -487,12 +487,12 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 		rec.PlanBaseSHA, rec.PlanTargets = "", nil
 	}
 	rec.Ticket = tk
-	cb := o.hydrateRecord(ctx, *rec, sources)
-	cb = o.hydrateRecordMCP(ctx, rec, cb, now)
 	candidates, err := o.routeCandidates(tk)
 	if err != nil {
 		return o.stepFailed(rec, "listing repositories", stepFailures, err)
 	}
+	cb := o.hydrateRecord(ctx, *rec, sources)
+	cb = o.hydrateRecordMCP(ctx, rec, cb, candidates, now)
 	if canRoute(o.Triager) && len(candidates) > 0 {
 		routed, routeRun, err := callRouteInput(ctx, o.Triager, plannerInputWithContext(*rec, cb), candidates)
 		if err != nil {
@@ -559,7 +559,7 @@ func (o *Orchestrator) stepTriagedSync(ctx context.Context, rec *store.Record, s
 			freshHydrate = true
 		}
 		if needsTriagedMCPHydration(*rec, freshHydrate) {
-			cb = o.hydrateRecordMCP(ctx, rec, cb, now)
+			cb = o.hydrateRecordMCP(ctx, rec, cb, nil, now)
 		}
 		var planRun *StageRun
 		var err error

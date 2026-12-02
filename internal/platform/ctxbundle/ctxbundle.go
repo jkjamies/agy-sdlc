@@ -49,6 +49,12 @@ const (
 	MCPSourcePlugin     = "plugin"
 )
 
+// MCP server hydration modes recorded on MCPServerConfig.Mode.
+const (
+	MCPModeLinks  = "links"
+	MCPModeTicket = "ticket"
+)
+
 const (
 	inlineBodyClipBytes    = 512
 	inlineBodyTightBytes   = 120
@@ -241,6 +247,11 @@ func ValidMCPTool(name string) bool {
 	return mcpToolPattern.MatchString(name) && !strings.Contains(name, "..")
 }
 
+// ValidMCPMode reports whether mode is a supported MCP hydration scope ("links" or "ticket").
+func ValidMCPMode(mode string) bool {
+	return mode == MCPModeLinks || mode == MCPModeTicket
+}
+
 // ParseMCPTool splits and validates an exact "<server>/<tool>" MCP tool specifier, rejecting wildcards.
 func ParseMCPTool(spec string) (server, tool string, ok bool) {
 	srv, tl, found := strings.Cut(spec, "/")
@@ -255,10 +266,19 @@ type MCPConfig struct {
 	Servers []MCPServerConfig `json:"servers,omitempty"`
 }
 
-// MCPServerConfig lists the exact enabled tools for one MCP server.
+// MCPServerConfig lists the exact enabled tools and hydration scope for one MCP server.
 type MCPServerConfig struct {
 	Name  string   `json:"name"`
+	Mode  string   `json:"mode,omitempty"`
 	Tools []string `json:"tools,omitempty"`
+}
+
+// EffectiveMode returns the resolved hydration scope for s, defaulting unset to MCPModeLinks.
+func (s MCPServerConfig) EffectiveMode() string {
+	if s.Mode == MCPModeTicket {
+		return MCPModeTicket
+	}
+	return MCPModeLinks
 }
 
 // IsEmpty reports whether m enables no MCP servers or tools.
@@ -266,7 +286,7 @@ func (m MCPConfig) IsEmpty() bool {
 	return len(m.Servers) == 0
 }
 
-// Validate checks that m contains only unique valid servers and non-empty unique valid tool names.
+// Validate checks that m contains only unique valid servers, valid modes, and non-empty unique valid tool names.
 func (m MCPConfig) Validate() error {
 	var errs []error
 	seenSrv := make(map[string]bool, len(m.Servers))
@@ -280,6 +300,9 @@ func (m MCPConfig) Validate() error {
 			continue
 		}
 		seenSrv[srv.Name] = true
+		if srv.Mode != "" && !ValidMCPMode(srv.Mode) {
+			errs = append(errs, fmt.Errorf("hydrator mcp server[%d] mode %q must be %q or %q", i, srv.Mode, MCPModeLinks, MCPModeTicket))
+		}
 		if len(srv.Tools) == 0 {
 			errs = append(errs, fmt.Errorf("hydrator mcp server[%d] must list at least one tool", i))
 			continue
@@ -298,6 +321,26 @@ func (m MCPConfig) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ServerMode returns the effective hydration mode for server, defaulting to MCPModeLinks.
+func (m MCPConfig) ServerMode(server string) string {
+	for _, srv := range m.Servers {
+		if srv.Name == server {
+			return srv.EffectiveMode()
+		}
+	}
+	return MCPModeLinks
+}
+
+// HasTicketMode reports whether at least one configured MCP server uses ticket-scope hydration.
+func (m MCPConfig) HasTicketMode() bool {
+	for _, srv := range m.Servers {
+		if srv.EffectiveMode() == MCPModeTicket && len(srv.Tools) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // EnabledTools returns the sorted deduplicated list of enabled "<server>/<tool>" specs.
@@ -350,6 +393,24 @@ func (m MCPConfig) Count() int {
 
 // BuildMCPConfig validates, deduplicates, and sorts exact "<server>/<tool>" specs into an MCPConfig.
 func BuildMCPConfig(specs []string) (MCPConfig, error) {
+	return BuildMCPConfigWithModes(specs, nil)
+}
+
+// BuildMCPConfigWithModes validates, deduplicates, and sorts exact "<server>/<tool>" specs and per-server hydration modes into an MCPConfig.
+func BuildMCPConfigWithModes(specs []string, modes map[string]string) (MCPConfig, error) {
+	cleanModes := make(map[string]string, len(modes))
+	for srv, rawMode := range modes {
+		if !ValidMCPServer(srv) {
+			return MCPConfig{}, fmt.Errorf("invalid hydrator MCP mode server %q", srv)
+		}
+		mode := strings.TrimSpace(rawMode)
+		if mode != "" && !ValidMCPMode(mode) {
+			return MCPConfig{}, fmt.Errorf("invalid hydrator MCP mode %q for server %q (want %q or %q)", mode, srv, MCPModeLinks, MCPModeTicket)
+		}
+		if mode == MCPModeTicket {
+			cleanModes[srv] = MCPModeTicket
+		}
+	}
 	if len(specs) == 0 {
 		return MCPConfig{}, nil
 	}
@@ -376,7 +437,7 @@ func BuildMCPConfig(specs []string) (MCPConfig, error) {
 			tools = append(tools, tl)
 		}
 		slices.Sort(tools)
-		out = append(out, MCPServerConfig{Name: srv, Tools: tools})
+		out = append(out, MCPServerConfig{Name: srv, Mode: cleanModes[srv], Tools: tools})
 	}
 	return MCPConfig{Servers: out}, nil
 }
@@ -450,13 +511,14 @@ type Bundle struct {
 	Warnings        []string     `json:"warnings,omitempty"`
 }
 
-// Item is one hydrated text entry such as a comment, linked issue, parent, or remote link.
+// Item is one hydrated text entry such as a comment, linked issue, parent, remote link, or MCP lookup.
 type Item struct {
 	ID         string    `json:"id"`
 	Kind       string    `json:"kind"`
 	Source     string    `json:"source,omitempty"`
 	Title      string    `json:"title,omitempty"`
 	URL        string    `json:"url,omitempty"`
+	Ref        string    `json:"ref,omitempty"`
 	Author     string    `json:"author,omitempty"`
 	Created    time.Time `json:"created,omitzero"`
 	Body       string    `json:"body,omitempty"`
@@ -808,6 +870,13 @@ func FormatPrompt(b Bundle, stagedDir string) string {
 			}
 			if it.URL != "" {
 				fmt.Fprintf(&sb, " — %s", scrubUserinfo(it.URL))
+			}
+			if it.Ref != "" {
+				if it.URL != "" {
+					fmt.Fprintf(&sb, " (%s)", singleLine(scrubUserinfo(it.Ref)))
+				} else {
+					fmt.Fprintf(&sb, " — %s", singleLine(scrubUserinfo(it.Ref)))
+				}
 			}
 			sb.WriteByte('\n')
 			if it.Body != "" {

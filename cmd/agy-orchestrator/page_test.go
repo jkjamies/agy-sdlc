@@ -967,12 +967,12 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 	o.Hydrate = func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
 		return nil, nil
 	}
-	o.HydrateMCP = func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	o.HydrateMCP = func(context.Context, store.Record, *ctxbundle.Bundle, []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 		return nil, nil, "", nil
 	}
 	_, err := e.editHydrator(func(hc *ctxbundle.Config) error {
 		hc.MCP = ctxbundle.MCPConfig{
-			Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Tools: []string{"search_docs"}}},
+			Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Mode: ctxbundle.MCPModeTicket, Tools: []string{"search_docs"}}},
 		}
 		return nil
 	}, "enabled docs tool")
@@ -1038,6 +1038,36 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		if !strings.Contains(bodyStr, want) {
 			t.Errorf("/record/KW-1/left missing %q", want)
 		}
+	}
+
+	// Ticket-mode MCP with a 0-link bundle stays pending on Found instead of skipping as "no links".
+	err = ctxStore.Save("KW-TICKET", ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-TICKET",
+		Items:    []ctxbundle.Item{{ID: "c1", Kind: "comment", Source: "jira", Title: "Comment #1", Body: "trace id"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = table.Put(store.Record{
+		ID:     "KW-TICKET",
+		State:  store.Found,
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-TICKET", Repo: "demo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	respTicket, err := http.Get(link + "record/KW-TICKET/left")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTicket, err := io.ReadAll(respTicket.Body)
+	_ = respTicket.Body.Close()
+	if err != nil || respTicket.StatusCode != http.StatusOK {
+		t.Fatalf("GET /record/KW-TICKET/left = %d, %v", respTicket.StatusCode, err)
+	}
+	if strings.Contains(string(rawTicket), "no links") || !strings.Contains(string(rawTicket), "pending") {
+		t.Errorf("/record/KW-TICKET/left rendered wrong ticket-mode MCP state:\n%s", rawTicket)
 	}
 
 	// Nil Hydrate/HydrateMCP reports disabled on records without a cached bundle.

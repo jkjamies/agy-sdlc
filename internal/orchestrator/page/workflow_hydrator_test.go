@@ -149,8 +149,9 @@ func TestWorkflowHydratorPodStatesConnectorsAndGuards(t *testing.T) {
 		want string
 	}{
 		{"links", HydrationInfo{HasBundle: true, TotalLinks: 2, HydratedLinks: 2, MCPTools: 2}, nil, "2/2 links"},
-		{"mcp items", HydrationInfo{HasBundle: true, MCPItems: 2, MCPTools: 2}, nil, "2 items"},
-		{"unchanged", HydrationInfo{HasBundle: true, MCPTools: 2}, []store.Run{{Stage: "hydrate", Outcome: "unchanged"}}, "unchanged"},
+		{"mcp items", HydrationInfo{HasBundle: true, MCPItems: 2, MCPTools: 2, MCPTicketMode: true}, nil, "2 items"},
+		{"mixed ticket items over links", HydrationInfo{HasBundle: true, TotalLinks: 1, HydratedLinks: 0, MCPItems: 2, MCPTools: 2, MCPTicketMode: true}, nil, "2 items"},
+		{"unchanged", HydrationInfo{HasBundle: true, MCPTools: 2, MCPTicketMode: true}, []store.Run{{Stage: "hydrate", Outcome: "unchanged"}}, "unchanged"},
 		{"hydrated run", HydrationInfo{HasBundle: true, MCPTools: 2}, []store.Run{{Stage: "hydrate", Outcome: "hydrated"}}, "hydrated"},
 	}
 	for _, tc := range doneCases {
@@ -250,5 +251,21 @@ func TestWorkflowHydratorPodStatesConnectorsAndGuards(t *testing.T) {
 	}, nil)
 	if wfNotRun.Hydrator.MCP.State != StageSkipped || wfNotRun.Hydrator.MCP.Kind != KindGo || wfNotRun.Hydrator.MCP.Caption != "not run" {
 		t.Errorf("post-found unhydrated links MCP = %+v, want skipped Go (not run)", wfNotRun.Hydrator.MCP)
+	}
+
+	// 6. Ticket-mode MCP with zero links stays pending in Found/Triaged and settles to "not run" (never "no links") post-Found.
+	wfTicketPending := BuildWorkflow(Row{
+		Record:    foundRec,
+		Hydration: HydrationInfo{HasBundle: true, NativeItems: 2, MCPTools: 2, MCPTicketMode: true},
+	}, nil)
+	if m := wfTicketPending.Hydrator.MCP; m.State != StageTodo || m.Kind != KindLLM || m.Caption != "pending" {
+		t.Errorf("ticket-mode 0-link pending MCP = %+v, want todo LLM (pending)", m)
+	}
+	wfTicketNotRun := BuildWorkflow(Row{
+		Record:    plannedRec,
+		Hydration: HydrationInfo{HasBundle: true, NativeItems: 2, MCPTools: 2, MCPTicketMode: true},
+	}, nil)
+	if m := wfTicketNotRun.Hydrator.MCP; m.State != StageSkipped || m.Kind != KindGo || m.Caption != "not run" {
+		t.Errorf("ticket-mode 0-link post-found MCP = %+v, want skipped Go (not run)", m)
 	}
 }

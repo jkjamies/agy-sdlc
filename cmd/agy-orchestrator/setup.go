@@ -765,9 +765,9 @@ func (s *setup) Hydrator(f page.HydratorForm) (string, error) {
 	})
 }
 
-// HydratorMCP saves the enabled exact MCP tools for context hydration.
-func (s *setup) HydratorMCP(tools []string) (string, error) {
-	return s.e.saveHydratorMCP(tools)
+// HydratorMCP saves the enabled exact MCP tools and per-server hydration scopes.
+func (s *setup) HydratorMCP(f page.HydratorMCPForm) (string, error) {
+	return s.e.saveHydratorMCP(f.Tools, f.Modes)
 }
 
 // HydratorMCPSync discovers standalone and plugin-bundled MCP tools and updates the local cache.
@@ -808,6 +808,7 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 			Transport:  srv.Transport,
 			Status:     srv.Status,
 			Badge:      mcpServerBadge(srv),
+			Mode:       hc.MCP.ServerMode(srv.Name),
 			Cached:     srv.Cached,
 			TotalCount: len(srv.Tools),
 		}
@@ -852,9 +853,12 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 		if inCatalog[spec] {
 			continue
 		}
+		srvName, _, _ := ctxbundle.ParseMCPTool(spec)
 		st.MCP.UnlistedEnabled = append(st.MCP.UnlistedEnabled, page.HydratorMCPTool{
 			ID:      fmt.Sprintf("mcp-unlisted-%d", ui),
 			Spec:    spec,
+			Server:  srvName,
+			Mode:    hc.MCP.ServerMode(srvName),
 			Name:    spec,
 			Enabled: true,
 		})

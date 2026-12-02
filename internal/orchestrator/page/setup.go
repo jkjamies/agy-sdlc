@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
@@ -304,9 +305,10 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			http.NotFound(w, r)
 			return
 		}
-		if said, err = s.HydratorMCP(f["tool"]); err != nil {
+		form := parseHydratorMCPForm(f)
+		if said, err = s.HydratorMCP(form); err != nil {
 			st := s.State()
-			applyHydratorMCPSelections(&st.Hydrator.MCP, f["tool"])
+			applyHydratorMCPSelections(&st.Hydrator.MCP, form)
 			p.render(w, http.StatusConflict, "hydrator-mcp", map[string]any{"Key": p.Key, "Now": p.now(), "S": st, "Said": err.Error(), "Bad": true})
 			return
 		}
@@ -455,9 +457,25 @@ func keepSafe(dst *string, submitted string) {
 	}
 }
 
-func applyHydratorMCPSelections(mcp *HydratorMCPState, submitted []string) {
-	sel := make(map[string]bool, len(submitted))
-	for _, raw := range submitted {
+func parseHydratorMCPForm(f url.Values) HydratorMCPForm {
+	var modes map[string]string
+	for k, vals := range f {
+		srv, ok := strings.CutPrefix(k, "mode:")
+		srv = strings.TrimSpace(srv)
+		if !ok || srv == "" || len(vals) == 0 {
+			continue
+		}
+		if modes == nil {
+			modes = make(map[string]string)
+		}
+		modes[srv] = strings.TrimSpace(vals[0])
+	}
+	return HydratorMCPForm{Tools: f["tool"], Modes: modes}
+}
+
+func applyHydratorMCPSelections(mcp *HydratorMCPState, form HydratorMCPForm) {
+	sel := make(map[string]bool, len(form.Tools))
+	for _, raw := range form.Tools {
 		spec := strings.TrimSpace(raw)
 		if spec == "" || len(secretscan.Found(spec)) > 0 {
 			continue
@@ -467,6 +485,9 @@ func applyHydratorMCPSelections(mcp *HydratorMCPState, submitted []string) {
 	totalEnabled := 0
 	for i := range mcp.Servers {
 		srv := &mcp.Servers[i]
+		if mode := form.Modes[srv.Name]; ctxbundle.ValidMCPMode(mode) {
+			srv.Mode = mode
+		}
 		srvEnabled := 0
 		for j := range srv.ReadTools {
 			on := sel[srv.ReadTools[j].Spec]
@@ -492,6 +513,9 @@ func applyHydratorMCPSelections(mcp *HydratorMCPState, submitted []string) {
 	for _, tl := range mcp.UnlistedEnabled {
 		if sel[tl.Spec] {
 			tl.Enabled = true
+			if mode := form.Modes[tl.Server]; ctxbundle.ValidMCPMode(mode) {
+				tl.Mode = mode
+			}
 			kept = append(kept, tl)
 			totalEnabled++
 		}

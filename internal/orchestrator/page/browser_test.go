@@ -190,7 +190,9 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		{"setup", "setup/stop", func() bool { return s.stops == 1 }},
 		{"setup/edit?kind=orchestrator", "setup/edit", func() bool { return len(s.edits) == 1 }},
 		{"setup/hydrator/mcp", "setup/hydrator/mcp/sync", func() bool { return s.hydratorSync == 1 }},
-		{"setup/hydrator/mcp", "setup/hydrator/mcp", func() bool { return len(s.hydratorMCP) == 1 }},
+		{"setup/hydrator/mcp", "setup/hydrator/mcp", func() bool {
+			return len(s.hydratorMCP) == 1 && s.hydratorMCP[0].Modes["google-developer-knowledge"] == "links"
+		}},
 	} {
 		target := base + c.page
 		if strings.Contains(target, "?") {

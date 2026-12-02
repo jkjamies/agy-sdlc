@@ -133,6 +133,35 @@ func (s Store) AttachmentExists(recordID, name string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+func (s Store) readTextAttachmentPreview(recordID, name string, maxBytes int64) string {
+	if !ctxbundle.ValidAttachmentName(name) || maxBytes <= 0 {
+		return ""
+	}
+	dir, err := s.recordDir(recordID)
+	if err != nil {
+		return ""
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, "attachments"))
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := openVerifiedRegular(root, name, info)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
 // FetchAttachment copies cached attachment name for recordID into dstPath, bounded by maxBytes.
 func (s Store) FetchAttachment(recordID, name, dstPath string, maxBytes int64) error {
 	if !ctxbundle.ValidAttachmentName(name) {

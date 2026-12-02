@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,8 +34,17 @@ const (
 	defaultMCPHydrateTimeout     = 2 * time.Minute
 	defaultMCPHydrateMaxDuration = 5 * time.Minute
 	maxMCPTicketBodyRunes        = 4000
+	maxMCPNativeContextRunes     = 6000
+	maxMCPNativeItemBodyRunes    = 800
+	maxMCPNativeAttachmentRunes  = 600
+	maxMCPAttachmentReadBytes    = 4096
+	maxMCPNativeItems            = 20
+	maxMCPNativeAttachments      = 12
+	maxMCPToolDescRunes          = 160
 	maxMCPItemTitleRunes         = 240
+	maxMCPRefRunes               = 240
 	maxMCPWarningRunes           = 240
+	maxMCPRepos                  = 24
 	maxMCPBodyBytes              = 1 << 20
 	maxMCPItemsPerPass           = 32
 	maxMCPWarningsPerPass        = 16
@@ -48,9 +58,10 @@ const mcpHydrateSchema = `{
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["url", "tool", "kind", "title", "body"],
+        "required": ["tool", "kind", "title", "body"],
         "properties": {
           "url": { "type": "string" },
+          "ref": { "type": "string" },
           "tool": { "type": "string" },
           "kind": { "type": "string", "enum": ["mcp", "remotelink"] },
           "title": { "type": "string" },
@@ -88,19 +99,31 @@ type MCPTelemetry struct {
 	Outcome      string
 }
 
-// MCPPassInput describes the targeted unhydrated links and enabled tools for one MCP pass.
-type MCPPassInput struct {
-	RecordID     string
-	Ticket       Ticket
-	Links        []ctxbundle.Link
-	EnabledTools []string
-	Model        string
-	ModelWhy     string
+// MCPToolInfo describes one allowlisted MCP tool, its hydration scope, and optional cached description.
+type MCPToolInfo struct {
+	Spec        string
+	Mode        string
+	Description string
 }
 
-// MCPItemResult holds one hydrated external link returned by the headless MCP pass.
+// MCPPassInput describes the ticket, bounded native context, repository scope, links, and enabled tools for one MCP pass.
+type MCPPassInput struct {
+	RecordID       string
+	Ticket         Ticket
+	TargetRepos    []string
+	CandidateRepos []string
+	NativeContext  string
+	Links          []ctxbundle.Link
+	EnabledTools   []string
+	Tools          []MCPToolInfo
+	Model          string
+	ModelWhy       string
+}
+
+// MCPItemResult holds one hydrated external item returned by the headless MCP pass.
 type MCPItemResult struct {
-	URL   string `json:"url"`
+	URL   string `json:"url,omitempty"`
+	Ref   string `json:"ref,omitempty"`
 	Tool  string `json:"tool"`
 	Kind  string `json:"kind"`
 	Title string `json:"title"`
@@ -162,15 +185,19 @@ func (r AgyMCPRunner) fence(label, body string) string {
 	return "<<<" + mark + "\n" + clean + "\n" + mark + ">>>"
 }
 
-// HydrateLinks runs one isolated headless agy turn restricted to in.EnabledTools.
+// HydrateLinks runs one isolated headless agy turn restricted to the active MCP allowlist.
 func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPassResult, error) {
-	if len(in.EnabledTools) == 0 {
+	if len(in.EnabledTools) == 0 && len(in.Tools) == 0 {
 		return MCPPassResult{}, errors.New("mcp hydration requires at least one enabled MCP tool")
 	}
-	if len(in.Links) == 0 {
+	activeTools, allowedSpecs, err := resolveEffectiveMCPTools(in)
+	if err != nil {
+		return MCPPassResult{}, err
+	}
+	if len(allowedSpecs) == 0 {
 		return MCPPassResult{}, nil
 	}
-	settings, err := agy.HydratorSettings(in.EnabledTools)
+	settings, err := agy.HydratorSettings(allowedSpecs)
 	if err != nil {
 		return MCPPassResult{}, err
 	}
@@ -215,7 +242,10 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 		Sandbox:     r.Sandbox,
 		Sleep:       r.Sleep,
 	}
-	prompt := buildMCPHydratePrompt(in, r.fence)
+	promptInput := in
+	promptInput.Tools = activeTools
+	promptInput.EnabledTools = allowedSpecs
+	prompt := buildMCPHydratePrompt(promptInput, r.fence)
 	started := r.now()
 	prog, stepFile := startMCPPlanProgress(r.PlansDir, in.RecordID, model, started, r.now)
 	defer prog.close()
@@ -432,14 +462,86 @@ func (r AgyMCPRunner) resolveModel(in MCPPassInput) (string, string, error) {
 	return model, why, nil
 }
 
+func resolveEffectiveMCPTools(in MCPPassInput) ([]MCPToolInfo, []string, error) {
+	raw := in.Tools
+	if len(raw) == 0 {
+		raw = make([]MCPToolInfo, 0, len(in.EnabledTools))
+		for _, spec := range in.EnabledTools {
+			raw = append(raw, MCPToolInfo{Spec: spec, Mode: ctxbundle.MCPModeLinks})
+		}
+	}
+	hasLinks := len(in.Links) > 0
+	seen := make(map[string]bool, len(raw))
+	var active []MCPToolInfo
+	var specs []string
+	for _, item := range raw {
+		srv, name, ok := ctxbundle.ParseMCPTool(strings.TrimSpace(item.Spec))
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid hydrator MCP tool %q", item.Spec)
+		}
+		spec := srv + "/" + name
+		if seen[spec] {
+			continue
+		}
+		seen[spec] = true
+		mode := strings.TrimSpace(item.Mode)
+		if mode == "" {
+			mode = ctxbundle.MCPModeLinks
+		}
+		if !ctxbundle.ValidMCPMode(mode) {
+			return nil, nil, fmt.Errorf("invalid hydrator MCP mode %q for %s", mode, spec)
+		}
+		if !hasLinks && mode != ctxbundle.MCPModeTicket {
+			continue
+		}
+		active = append(active, MCPToolInfo{
+			Spec:        spec,
+			Mode:        mode,
+			Description: sanitizeMCPText(item.Description, maxMCPToolDescRunes),
+		})
+		specs = append(specs, spec)
+	}
+	return active, specs, nil
+}
+
 func buildMCPHydratePrompt(in MCPPassInput, fenceFn func(label, body string) string) string {
+	tools := in.Tools
+	if len(tools) == 0 {
+		tools = make([]MCPToolInfo, 0, len(in.EnabledTools))
+		for _, tl := range in.EnabledTools {
+			tools = append(tools, MCPToolInfo{Spec: tl, Mode: ctxbundle.MCPModeLinks})
+		}
+	}
 	var toolsSB strings.Builder
-	for _, tl := range in.EnabledTools {
-		srv, name, ok := ctxbundle.ParseMCPTool(tl)
+	var toolDescsSB strings.Builder
+	for _, tl := range tools {
+		srv, name, ok := ctxbundle.ParseMCPTool(strings.TrimSpace(tl.Spec))
 		if !ok {
 			continue
 		}
-		fmt.Fprintf(&toolsSB, "- %s/%s\n", srv, name)
+		mode := tl.Mode
+		if !ctxbundle.ValidMCPMode(mode) {
+			mode = ctxbundle.MCPModeLinks
+		}
+		fmt.Fprintf(&toolsSB, "- %s/%s [mode: %s]\n", srv, name, mode)
+		if desc := sanitizeMCPText(tl.Description, maxMCPToolDescRunes); desc != "" {
+			fmt.Fprintf(&toolDescsSB, "- %s/%s: %s\n", srv, name, desc)
+		}
+	}
+	toolDescsText := strings.TrimRight(toolDescsSB.String(), "\n")
+	if toolDescsText == "" {
+		toolDescsText = "(none)"
+	}
+	var reposSB strings.Builder
+	if targets := sanitizeRepoNames(in.TargetRepos); len(targets) > 0 {
+		fmt.Fprintf(&reposSB, "Target repositories: %s\n", strings.Join(targets, ", "))
+	}
+	if candidates := sanitizeRepoNames(in.CandidateRepos); len(candidates) > 0 {
+		fmt.Fprintf(&reposSB, "Candidate repositories (routing): %s\n", strings.Join(candidates, ", "))
+	}
+	reposText := strings.TrimRight(reposSB.String(), "\n")
+	if reposText == "" {
+		reposText = "(none)"
 	}
 	var ticketSB strings.Builder
 	if in.Ticket.Key != "" {
@@ -454,8 +556,12 @@ func buildMCPHydratePrompt(in MCPPassInput, fenceFn func(label, body string) str
 	if in.Ticket.URL != "" {
 		fmt.Fprintf(&ticketSB, "URL: %s\n", redactText(strings.TrimSpace(in.Ticket.URL)))
 	}
-	if body := redactClippedTicketBody(in.Ticket.Body); body != "" {
+	if body := redactClippedText(in.Ticket.Body, maxMCPTicketBodyRunes); body != "" {
 		fmt.Fprintf(&ticketSB, "Body:\n%s\n", body)
+	}
+	nativeText := redactClippedText(in.NativeContext, maxMCPNativeContextRunes)
+	if nativeText == "" {
+		nativeText = "(none)"
 	}
 	var linksSB strings.Builder
 	for _, ln := range in.Links {
@@ -468,12 +574,36 @@ func buildMCPHydratePrompt(in MCPPassInput, fenceFn func(label, body string) str
 		}
 		linksSB.WriteByte('\n')
 	}
+	linksText := strings.TrimRight(linksSB.String(), "\n")
+	if linksText == "" {
+		linksText = "(none)"
+	}
+	toolDescsFence := fenceFn("TOOL-DESCRIPTIONS", toolDescsText)
 	ticketFence := fenceFn("TICKET", strings.TrimRight(ticketSB.String(), "\n"))
-	linksFence := fenceFn("UNRESOLVED-LINKS", strings.TrimRight(linksSB.String(), "\n"))
-	return fmt.Sprintf(strings.TrimSpace(mcpHydratePromptTemplate)+"\n", strings.TrimRight(toolsSB.String(), "\n"), ticketFence, linksFence)
+	nativeFence := fenceFn("NATIVE-CONTEXT", nativeText)
+	linksFence := fenceFn("UNRESOLVED-LINKS", linksText)
+	return fmt.Sprintf(strings.TrimSpace(mcpHydratePromptTemplate)+"\n", strings.TrimRight(toolsSB.String(), "\n"), reposText, toolDescsFence, ticketFence, nativeFence, linksFence)
 }
 
-func redactClippedTicketBody(raw string) string {
+func sanitizeRepoNames(repos []string) []string {
+	if len(repos) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(repos), maxMCPRepos))
+	for _, raw := range repos {
+		if len(out) >= maxMCPRepos {
+			break
+		}
+		clean := sanitizeMCPText(raw, 128)
+		if clean == "" || slices.Contains(out, clean) {
+			continue
+		}
+		out = append(out, clean)
+	}
+	return out
+}
+
+func redactClippedText(raw string, maxRunes int) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
@@ -481,7 +611,22 @@ func redactClippedTicketBody(raw string) string {
 	if rules := credentialURLRules(trimmed); len(rules) > 0 {
 		return withheldRules(rules)
 	}
-	clipped := clipRunes(trimmed, maxMCPTicketBodyRunes)
+	normalized := strings.ReplaceAll(trimmed, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	cleaned := strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, normalized)
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return ""
+	}
+	if rules := credentialURLRules(cleaned); len(rules) > 0 {
+		return withheldRules(rules)
+	}
+	clipped := clipRunes(cleaned, maxRunes)
 	if rules := credentialURLRules(clipped); len(rules) > 0 {
 		return withheldRules(rules)
 	}
@@ -566,9 +711,8 @@ func parseMCPOutput(raw json.RawMessage) (mcpStructuredOutput, error) {
 	return out, nil
 }
 
-// HydrateMCP runs the opt-in Layer 2b headless MCP hydration pass for unhydrated
-// Bundle.UnresolvedLinks, skipping immediately when no MCP tools are enabled or
-// no unhydrated links exist.
+// HydrateMCP runs the opt-in Layer 2b headless MCP hydration pass for active
+// links-mode and ticket-mode tools, fast-skipping when no tools apply.
 func (h Hydrator) HydrateMCP(ctx context.Context, ticket Ticket, b ctxbundle.Bundle) (ctxbundle.Bundle, *MCPTelemetry, error) {
 	recordID := cmp.Or(b.RecordID, ticket.RecordID)
 	if !ctxbundle.ValidRecordID(recordID) {
@@ -592,22 +736,25 @@ func (h Hydrator) HydrateMCP(ctx context.Context, ticket Ticket, b ctxbundle.Bun
 		full.Version = 1
 	}
 	targets, targetByURL := unhydratedTargets(full.UnresolvedLinks)
-	if len(targets) == 0 {
+	activeTools, activeSpecs, toolModes := h.selectActiveMCPTools(cfg.MCP, len(targets) > 0)
+	if len(activeSpecs) == 0 {
 		return full.InlineBounded(limits.MaxInlineBytes), nil, nil
 	}
 	for _, idx := range targetByURL {
 		full.UnresolvedLinks[idx].Warning = ""
 	}
-	enabledSet := make(map[string]bool, len(enabledTools))
-	for _, tl := range enabledTools {
-		enabledSet[tl] = true
-	}
+	targetRepos, candidateRepos := splitTicketRepos(ticket)
+	nativeSummary := h.buildNativeContextSummary(recordID, full)
 
 	passRes, runErr := h.MCP.HydrateLinks(ctx, MCPPassInput{
-		RecordID:     recordID,
-		Ticket:       ticket,
-		Links:        targets,
-		EnabledTools: enabledTools,
+		RecordID:       recordID,
+		Ticket:         ticket,
+		TargetRepos:    targetRepos,
+		CandidateRepos: candidateRepos,
+		NativeContext:  nativeSummary,
+		Links:          targets,
+		EnabledTools:   activeSpecs,
+		Tools:          activeTools,
 	})
 	if runErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -627,7 +774,7 @@ func (h Hydrator) HydrateMCP(ctx context.Context, ticket Ticket, b ctxbundle.Bun
 
 	appendSanitizedWarnings(&full.Warnings, passRes.Warnings)
 	applyMCPLinkWarnings(full.UnresolvedLinks, targetByURL, passRes.LinkWarnings)
-	hydratedCount := h.applyMCPItems(&full, passRes.Items, targetByURL, enabledSet)
+	hydratedCount := h.applyMCPItems(&full, passRes.Items, targetByURL, toolModes)
 
 	attDir, err := h.Store.AttachmentsDir(recordID)
 	if err != nil {
@@ -650,6 +797,175 @@ func (h Hydrator) HydrateMCP(ctx context.Context, ticket Ticket, b ctxbundle.Bun
 	return full.InlineBounded(limits.MaxInlineBytes), passRes.Telemetry, nil
 }
 
+func (h Hydrator) selectActiveMCPTools(mcpCfg ctxbundle.MCPConfig, hasLinks bool) ([]MCPToolInfo, []string, map[string]string) {
+	descs := h.loadMCPToolDescriptions()
+	enabled := mcpCfg.EnabledTools()
+	activeTools := make([]MCPToolInfo, 0, len(enabled))
+	activeSpecs := make([]string, 0, len(enabled))
+	toolModes := make(map[string]string, len(enabled))
+	for _, spec := range enabled {
+		srv, _, ok := ctxbundle.ParseMCPTool(spec)
+		if !ok {
+			continue
+		}
+		mode := mcpCfg.ServerMode(srv)
+		if !hasLinks && mode != ctxbundle.MCPModeTicket {
+			continue
+		}
+		activeTools = append(activeTools, MCPToolInfo{
+			Spec:        spec,
+			Mode:        mode,
+			Description: descs[spec],
+		})
+		activeSpecs = append(activeSpecs, spec)
+		toolModes[spec] = mode
+	}
+	return activeTools, activeSpecs, toolModes
+}
+
+func (h Hydrator) loadMCPToolDescriptions() map[string]string {
+	if h.MCPCatalog == nil {
+		return nil
+	}
+	cat, ok, err := h.MCPCatalog()
+	if err != nil || !ok {
+		return nil
+	}
+	out := make(map[string]string, cat.ToolCount())
+	for _, srv := range cat.Servers {
+		for _, tl := range srv.Tools {
+			desc := sanitizeMCPText(tl.Description, maxMCPToolDescRunes)
+			if desc == "" {
+				continue
+			}
+			out[srv.Name+"/"+tl.Name] = desc
+		}
+	}
+	return out
+}
+
+func splitTicketRepos(tk Ticket) (targetRepos, candidateRepos []string) {
+	addUnique := func(dst *[]string, raw string) {
+		name := strings.TrimSpace(raw)
+		if name == "" || slices.Contains(*dst, name) {
+			return
+		}
+		*dst = append(*dst, name)
+	}
+	addUnique(&targetRepos, tk.Repo)
+	for _, r := range tk.Repos {
+		addUnique(&targetRepos, r)
+	}
+	for _, c := range tk.CandidateRepos {
+		name := strings.TrimSpace(c)
+		if name == "" || slices.Contains(targetRepos, name) {
+			continue
+		}
+		addUnique(&candidateRepos, name)
+	}
+	return targetRepos, candidateRepos
+}
+
+func (h Hydrator) buildNativeContextSummary(recordID string, b ctxbundle.Bundle) string {
+	var sb strings.Builder
+	itemCount := 0
+	for _, it := range b.Items {
+		if isMCPItem(it) {
+			continue
+		}
+		if itemCount >= maxMCPNativeItems {
+			break
+		}
+		if itemCount == 0 {
+			sb.WriteString("Native items:\n")
+		}
+		itemCount++
+		title := sanitizeMCPText(it.Title, maxMCPItemTitleRunes)
+		if title == "" {
+			title = sanitizeMCPText(it.Kind, 64)
+		}
+		fmt.Fprintf(&sb, "- [%s] %s", sanitizeMCPText(it.Kind, 64), title)
+		if it.Author != "" {
+			fmt.Fprintf(&sb, " (by %s)", sanitizeMCPText(it.Author, 64))
+		}
+		if it.URL != "" {
+			fmt.Fprintf(&sb, " — %s", redactText(strings.TrimSpace(it.URL)))
+		}
+		sb.WriteByte('\n')
+		if body := redactClippedText(it.Body, maxMCPNativeItemBodyRunes); body != "" {
+			for _, line := range strings.Split(body, "\n") {
+				fmt.Fprintf(&sb, "  %s\n", line)
+			}
+		}
+	}
+	attCount := 0
+	for _, att := range b.Attachments {
+		if strings.HasPrefix(att.SourceID, "overflow:") {
+			continue
+		}
+		if attCount >= maxMCPNativeAttachments {
+			break
+		}
+		if attCount == 0 {
+			if sb.Len() > 0 {
+				sb.WriteByte('\n')
+			}
+			sb.WriteString("Attachments:\n")
+		}
+		attCount++
+		orig := sanitizeMCPText(cmp.Or(att.OrigName, att.Name), 128)
+		if att.Kind == "skipped" {
+			fmt.Fprintf(&sb, "- %s (%s, %d bytes) [skipped: %s]\n", orig, sanitizeMCPText(att.MIME, 64), att.Size, sanitizeMCPText(att.SkippedReason, maxMCPWarningRunes))
+			continue
+		}
+		fmt.Fprintf(&sb, "- %s (%s, %s, %d bytes)\n", orig, sanitizeMCPText(att.Kind, 32), sanitizeMCPText(att.MIME, 64), att.Size)
+		if att.Kind == "text" && att.Name != "" {
+			rawPreview := h.Store.readTextAttachmentPreview(recordID, att.Name, maxMCPAttachmentReadBytes)
+			if clue := redactClippedText(stripOuterAttachmentFence(rawPreview), maxMCPNativeAttachmentRunes); clue != "" {
+				for _, line := range strings.Split(clue, "\n") {
+					fmt.Fprintf(&sb, "  %s\n", line)
+				}
+			}
+		}
+	}
+	return redactClippedText(sb.String(), maxMCPNativeContextRunes)
+}
+
+func stripOuterAttachmentFence(raw string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if !strings.HasPrefix(s, "<<<ATTACHMENT-") {
+		return s
+	}
+	firstNL := strings.IndexByte(s, '\n')
+	if firstNL < 0 {
+		return ""
+	}
+	mark := strings.TrimPrefix(s[:firstNL], "<<<")
+	body := s[firstNL+1:]
+	if end := strings.LastIndex(body, "\n"+mark+">>>"); end >= 0 {
+		body = body[:end]
+	}
+	return strings.TrimSpace(body)
+}
+
+func stripOuterFence(raw, prefix string) (string, bool) {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if !strings.HasPrefix(s, "<<<"+prefix+"-") {
+		return "", false
+	}
+	firstNL := strings.IndexByte(s, '\n')
+	if firstNL < 0 {
+		return "", false
+	}
+	mark := strings.TrimPrefix(s[:firstNL], "<<<")
+	body := s[firstNL+1:]
+	end := strings.LastIndex(body, "\n"+mark+">>>")
+	if end < 0 {
+		return "", false
+	}
+	return strings.TrimSpace(body[:end]), true
+}
+
 func unhydratedTargets(links []ctxbundle.Link) ([]ctxbundle.Link, map[string]int) {
 	var targets []ctxbundle.Link
 	byURL := make(map[string]int)
@@ -667,30 +983,39 @@ func unhydratedTargets(links []ctxbundle.Link) ([]ctxbundle.Link, map[string]int
 	return targets, byURL
 }
 
-func (h Hydrator) applyMCPItems(b *ctxbundle.Bundle, items []MCPItemResult, targetByURL map[string]int, enabledSet map[string]bool) int {
+func (h Hydrator) applyMCPItems(b *ctxbundle.Bundle, items []MCPItemResult, targetByURL map[string]int, toolModes map[string]string) int {
 	if len(items) == 0 {
 		return 0
 	}
-	seenID := make(map[string]bool, len(b.Items))
-	for _, it := range b.Items {
+	existingIdx := make(map[string]int, len(b.Items))
+	for i, it := range b.Items {
 		if it.ID != "" {
-			seenID[it.ID] = true
+			existingIdx[it.ID] = i
 		}
 	}
+	seenInPass := make(map[string]bool, len(items))
 	hydratedCount := 0
 	var ignoredOffScope, ignoredTool int
 	limit := min(len(items), maxMCPItemsPerPass)
 	for _, it := range items[:limit] {
-		targetURL := strings.TrimSpace(it.URL)
-		idx, inScope := targetByURL[targetURL]
-		if !inScope {
-			ignoredOffScope++
-			continue
-		}
 		srv, tl, ok := ctxbundle.ParseMCPTool(strings.TrimSpace(it.Tool))
 		toolSpec := srv + "/" + tl
-		if !ok || !enabledSet[toolSpec] {
+		mode, enabled := toolModes[toolSpec]
+		if !ok || !enabled {
 			ignoredTool++
+			continue
+		}
+		targetURL := strings.TrimSpace(it.URL)
+		idx := -1
+		if targetURL != "" {
+			var inScope bool
+			idx, inScope = targetByURL[targetURL]
+			if !inScope {
+				ignoredOffScope++
+				continue
+			}
+		} else if mode != ctxbundle.MCPModeTicket {
+			ignoredOffScope++
 			continue
 		}
 		body := redactMCPBody(it.Body)
@@ -698,32 +1023,58 @@ func (h Hydrator) applyMCPItems(b *ctxbundle.Bundle, items []MCPItemResult, targ
 			continue
 		}
 		kind := "mcp"
-		if strings.EqualFold(strings.TrimSpace(it.Kind), "remotelink") {
+		if idx >= 0 && strings.EqualFold(strings.TrimSpace(it.Kind), "remotelink") {
 			kind = "remotelink"
 		}
+		ref := sanitizeMCPText(it.Ref, maxMCPRefRunes)
 		title := sanitizeMCPText(it.Title, maxMCPItemTitleRunes)
-		if title == "" {
+		if title == "" && idx >= 0 {
 			title = sanitizeMCPText(b.UnresolvedLinks[idx].Title, maxMCPItemTitleRunes)
 		}
 		if title == "" {
-			title = sanitizeMCPText(targetURL, maxMCPItemTitleRunes)
+			title = cmp.Or(sanitizeMCPText(targetURL, maxMCPItemTitleRunes), ref, toolSpec)
 		}
-		itemID := mcpItemID(targetURL, toolSpec)
-		if !seenID[itemID] {
-			b.Items = append(b.Items, ctxbundle.Item{
-				ID:      itemID,
-				Kind:    kind,
-				Source:  "mcp:" + toolSpec,
-				Title:   title,
-				URL:     targetURL,
-				Created: h.now().UTC(),
-				Body:    body,
-			})
-			seenID[itemID] = true
+		var itemID string
+		switch {
+		case targetURL != "":
+			itemID = mcpItemID(targetURL, toolSpec)
+		case ref != "":
+			itemID = mcpRefItemID(ref, toolSpec)
+		default:
+			itemID = mcpTitleItemID(title, toolSpec)
 		}
-		b.UnresolvedLinks[idx].Hydrated = true
-		b.UnresolvedLinks[idx].Warning = ""
-		hydratedCount++
+		nextItem := ctxbundle.Item{
+			ID:      itemID,
+			Kind:    kind,
+			Source:  "mcp:" + toolSpec,
+			Title:   title,
+			URL:     targetURL,
+			Ref:     ref,
+			Created: h.now().UTC(),
+			Body:    body,
+		}
+		if !seenInPass[itemID] {
+			seenInPass[itemID] = true
+			if pos, exists := existingIdx[itemID]; !exists {
+				existingIdx[itemID] = len(b.Items)
+				b.Items = append(b.Items, nextItem)
+				if idx < 0 {
+					hydratedCount++
+				}
+			} else if isMCPItem(b.Items[pos]) && !h.mcpItemUnchanged(b, b.Items[pos], nextItem) {
+				oldStaged := b.Items[pos].StagedFile
+				b.Items[pos] = nextItem
+				removeOverflowAttachment(b, itemID, oldStaged)
+				if idx < 0 {
+					hydratedCount++
+				}
+			}
+		}
+		if idx >= 0 {
+			b.UnresolvedLinks[idx].Hydrated = true
+			b.UnresolvedLinks[idx].Warning = ""
+			hydratedCount++
+		}
 	}
 	if ignoredOffScope > 0 {
 		appendSanitizedWarnings(&b.Warnings, []string{fmt.Sprintf("mcp hydration ignored %d off-scope item(s)", ignoredOffScope)})
@@ -732,6 +1083,31 @@ func (h Hydrator) applyMCPItems(b *ctxbundle.Bundle, items []MCPItemResult, targ
 		appendSanitizedWarnings(&b.Warnings, []string{fmt.Sprintf("mcp hydration ignored %d item(s) without an enabled tool attribution", ignoredTool)})
 	}
 	return hydratedCount
+}
+
+func (h Hydrator) mcpItemUnchanged(b *ctxbundle.Bundle, existing, next ctxbundle.Item) bool {
+	if existing.Kind != next.Kind || existing.Source != next.Source || existing.Title != next.Title || existing.URL != next.URL || existing.Ref != next.Ref {
+		return false
+	}
+	if existing.StagedFile == "" {
+		return existing.Body == next.Body
+	}
+	if !slices.ContainsFunc(b.Attachments, func(att ctxbundle.Attachment) bool { return att.Name == existing.StagedFile }) {
+		return false
+	}
+	raw := h.Store.readTextAttachmentPreview(b.RecordID, existing.StagedFile, maxMCPBodyBytes+1024)
+	body, ok := stripOuterFence(raw, "CONTEXT-ITEM")
+	return ok && body == next.Body
+}
+
+func removeOverflowAttachment(b *ctxbundle.Bundle, itemID, oldStaged string) {
+	overflowID := "overflow:" + itemID
+	b.Attachments = slices.DeleteFunc(b.Attachments, func(att ctxbundle.Attachment) bool {
+		if att.SourceID == overflowID {
+			return true
+		}
+		return oldStaged != "" && att.Name == oldStaged && strings.HasPrefix(att.SourceID, "overflow:")
+	})
 }
 
 func appendSanitizedWarnings(dst *[]string, raw []string) {
@@ -832,6 +1208,16 @@ func mcpItemID(targetURL, toolSpec string) string {
 	return "mcp-" + hex.EncodeToString(sum[:6])
 }
 
+func mcpRefItemID(ref, toolSpec string) string {
+	sum := sha256.Sum256([]byte(toolSpec + "\x00ref\x00" + ref))
+	return "mcp-" + hex.EncodeToString(sum[:6])
+}
+
+func mcpTitleItemID(title, toolSpec string) string {
+	sum := sha256.Sum256([]byte(toolSpec + "\x00title\x00" + title))
+	return "mcp-" + hex.EncodeToString(sum[:6])
+}
+
 func isMCPItem(it ctxbundle.Item) bool {
 	return it.Kind == "mcp" || strings.HasPrefix(it.Source, "mcp:")
 }
@@ -859,22 +1245,38 @@ func (h Hydrator) preserveMCPItems(recordID string, existing ctxbundle.Bundle, b
 		}
 	}
 	for _, it := range existing.Items {
-		if !isMCPItem(it) || seenID[it.ID] || it.URL == "" {
+		if !isMCPItem(it) || (it.ID != "" && seenID[it.ID]) {
 			continue
 		}
-		idx, ok := hydratedByURL[it.URL]
-		if !ok {
+		if it.URL != "" {
+			idx, ok := hydratedByURL[it.URL]
+			if !ok {
+				continue
+			}
+			if it.StagedFile != "" {
+				att, hasAtt := attByName[it.StagedFile]
+				if !hasAtt || !h.Store.AttachmentExists(recordID, it.StagedFile) {
+					b.UnresolvedLinks[idx].Hydrated = false
+					continue
+				}
+				b.Attachments = append(b.Attachments, att)
+			}
+			b.Items = append(b.Items, it)
+			if it.ID != "" {
+				seenID[it.ID] = true
+			}
 			continue
 		}
 		if it.StagedFile != "" {
 			att, hasAtt := attByName[it.StagedFile]
 			if !hasAtt || !h.Store.AttachmentExists(recordID, it.StagedFile) {
-				b.UnresolvedLinks[idx].Hydrated = false
 				continue
 			}
 			b.Attachments = append(b.Attachments, att)
 		}
 		b.Items = append(b.Items, it)
-		seenID[it.ID] = true
+		if it.ID != "" {
+			seenID[it.ID] = true
+		}
 	}
 }

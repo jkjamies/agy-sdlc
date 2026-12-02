@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
-const hydratorUsage = "usage: agy-orchestrator hydrator status | hydrator set [--max-file-mb N] [--max-total-mb N] [--max-files N] | hydrator mcp sync | hydrator mcp status | hydrator mcp set [--tool SERVER/TOOL]... [--no-tools]"
+const hydratorUsage = "usage: agy-orchestrator hydrator status | hydrator set [--max-file-mb N] [--max-total-mb N] [--max-files N] | hydrator mcp sync | hydrator mcp status | hydrator mcp set [--tool SERVER/TOOL]... [--mode SERVER=links|ticket]... [--no-tools]"
 
 type ticketJiraReader interface {
 	HydrateData(ctx context.Context, key string) (tickets.JiraHydrateData, error)
@@ -167,7 +168,7 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 	}
 }
 
-func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle, []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 	cfgFn := func() (ctxbundle.Config, error) {
 		edits.Lock()
 		defer edits.Unlock()
@@ -175,6 +176,12 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, plansDir st
 			c = fresh
 		}
 		return c.hydratorConfig(), nil
+	}
+	var catFn func() (ctxbundle.MCPCatalog, bool, error)
+	if trimmed := strings.TrimSpace(catalogPath); trimmed != "" {
+		catFn = func() (ctxbundle.MCPCatalog, bool, error) {
+			return hydrator.LoadMCPCatalog(trimmed)
+		}
 	}
 	if runner == nil {
 		runner = hydrator.AgyMCPRunner{
@@ -194,18 +201,21 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, plansDir st
 			},
 		}
 	}
-	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 		var inBundle ctxbundle.Bundle
 		if b != nil {
 			inBundle = *b
 		}
 		tk := hydrator.Ticket{
-			RecordID: rec.ID,
-			Source:   rec.Ticket.Source,
-			Key:      rec.Ticket.Key,
-			URL:      rec.Ticket.URL,
-			Title:    rec.Ticket.Title,
-			Body:     rec.Ticket.Body,
+			RecordID:       rec.ID,
+			Source:         rec.Ticket.Source,
+			Key:            rec.Ticket.Key,
+			URL:            rec.Ticket.URL,
+			Title:          rec.Ticket.Title,
+			Body:           rec.Ticket.Body,
+			Repo:           rec.Ticket.Repo,
+			Repos:          slices.Clone(rec.Ticket.Repos),
+			CandidateRepos: slices.Clone(candidateRepos),
 		}
 		out, tel, err := (hydrator.Hydrator{
 			Store:       ctxStore,
@@ -213,6 +223,7 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, plansDir st
 			Now:         time.Now,
 			AgentMarker: publish.AgentMarker,
 			MCP:         runner,
+			MCPCatalog:  catFn,
 		}).HydrateMCP(ctx, tk, inBundle)
 		var sr *orchestrator.StageRun
 		var outcome string
@@ -289,7 +300,8 @@ func hydratorStatusCmd(args []string) (int, error) {
 	enabled := hc.MCP.EnabledTools()
 	fmt.Printf("mcp enabled tools: %d\n", len(enabled))
 	for _, tl := range enabled {
-		fmt.Printf("  %s\n", printable(tl))
+		srv, _, _ := ctxbundle.ParseMCPTool(tl)
+		fmt.Printf("  %s (%s)\n", printable(tl), printable(hc.MCP.ServerMode(srv)))
 	}
 	return 0, nil
 }
@@ -397,7 +409,8 @@ func hydratorMCPStatusCmd(args []string) (int, error) {
 	enabled := hc.MCP.EnabledTools()
 	fmt.Printf("enabled tools: %d\n", len(enabled))
 	for _, tl := range enabled {
-		fmt.Printf("  %s\n", printable(tl))
+		srv, _, _ := ctxbundle.ParseMCPTool(tl)
+		fmt.Printf("  %s (%s)\n", printable(tl), printable(hc.MCP.ServerMode(srv)))
 	}
 	cat, synced, err := e.loadHydratorMCPCatalog()
 	if err != nil {
@@ -415,7 +428,7 @@ func hydratorMCPStatusCmd(args []string) (int, error) {
 		if !srv.Cached {
 			note += ", no cached tools"
 		}
-		fmt.Printf("  %s (%s): %d tools (%s)\n", printable(srv.Name), printable(srv.Source), len(srv.Tools), printable(note))
+		fmt.Printf("  %s (%s, scope: %s): %d tools (%s)\n", printable(srv.Name), printable(srv.Source), printable(hc.MCP.ServerMode(srv.Name)), len(srv.Tools), printable(note))
 	}
 	return 0, nil
 }
@@ -423,7 +436,9 @@ func hydratorMCPStatusCmd(args []string) (int, error) {
 func hydratorMCPSetCmd(args []string) (int, error) {
 	fs, e := newFlags("hydrator mcp set")
 	var tools wordList
+	var modeArgs wordList
 	fs.Var(&tools, "tool", "enable an exact MCP tool as SERVER/TOOL (repeatable)")
+	fs.Var(&modeArgs, "mode", "set a server's hydration scope as SERVER=links or SERVER=ticket (repeatable)")
 	none := fs.Bool("no-tools", false, "disable all MCP tools")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
@@ -431,18 +446,50 @@ func hydratorMCPSetCmd(args []string) (int, error) {
 	if fs.NArg() > 0 {
 		return 1, errors.New(hydratorUsage)
 	}
-	if *none && len(tools) > 0 {
-		return 1, errors.New("--tool and --no-tools together say two things; give one")
+	if *none && (len(tools) > 0 || len(modeArgs) > 0) {
+		return 1, errors.New("--tool/--mode and --no-tools together say two things; give one")
 	}
 	if !*none && len(tools) == 0 {
 		return 1, errors.New(hydratorUsage)
 	}
-	said, err := e.saveHydratorMCP(tools)
+	modes, err := parseMCPModeArgs(modeArgs, tools)
+	if err != nil {
+		return 1, err
+	}
+	said, err := e.saveHydratorMCP(tools, modes)
 	if err != nil {
 		return 1, err
 	}
 	fmt.Println(said)
 	return 0, nil
+}
+
+func parseMCPModeArgs(rawModes, specs []string) (map[string]string, error) {
+	if len(rawModes) == 0 {
+		return nil, nil
+	}
+	enabledServers := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		if srv, _, ok := ctxbundle.ParseMCPTool(spec); ok {
+			enabledServers[srv] = true
+		}
+	}
+	modes := make(map[string]string, len(rawModes))
+	for _, raw := range rawModes {
+		srv, mode, ok := strings.Cut(strings.TrimSpace(raw), "=")
+		srv, mode = strings.TrimSpace(srv), strings.TrimSpace(mode)
+		if !ok || !ctxbundle.ValidMCPServer(srv) || !ctxbundle.ValidMCPMode(mode) {
+			return nil, fmt.Errorf("invalid --mode value (want SERVER=%s or SERVER=%s)", ctxbundle.MCPModeLinks, ctxbundle.MCPModeTicket)
+		}
+		if _, dup := modes[srv]; dup {
+			return nil, fmt.Errorf("duplicate --mode for server %q", srv)
+		}
+		if !enabledServers[srv] {
+			return nil, fmt.Errorf("--mode %s requires at least one enabled --tool for %s", srv, srv)
+		}
+		modes[srv] = mode
+	}
+	return modes, nil
 }
 
 func (e *env) mcpCatalogPath() (string, error) {
@@ -478,8 +525,8 @@ func (e *env) saveHydratorLimits(limits ctxbundle.LimitsConfig) (string, error) 
 	}, "Saved context hydrator limits; active from the next pass.")
 }
 
-func (e *env) saveHydratorMCP(specs []string) (string, error) {
-	mcpCfg, err := ctxbundle.BuildMCPConfig(specs)
+func (e *env) saveHydratorMCP(specs []string, modes map[string]string) (string, error) {
+	mcpCfg, err := ctxbundle.BuildMCPConfigWithModes(specs, modes)
 	if err != nil {
 		return "", err
 	}
