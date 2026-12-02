@@ -14,8 +14,8 @@ import (
 )
 
 // usageCmd prints what the work used, as the page's Usage does: the last 7
-// and 30 days, by model and by repo, and all time. It only reads, so it runs
-// with the orchestrator running too.
+// and 30 days and all time, by model, by repo and by stage. It only reads, so
+// it runs with the orchestrator running too.
 func usageCmd(args []string) (int, error) {
 	fs, e := newFlags("usage")
 	if err := fs.Parse(args); err != nil {
@@ -93,15 +93,17 @@ func describeUsage(s usage.Summary) string {
 		}
 		revRows := append([]usage.Line{{Key: "overall", ReviewStats: win.All.ReviewStats}},
 			prefixedLines("repo: ", win.ByRepo)...)
-		revRows = append(revRows, prefixedLines("model: ", win.ByModel)...)
 		reviewTable(fmt.Sprintf("CodeRabbit reviews, the last %d days:", win.Days), revRows)
 	}
 	if s.AllTime.Runs == 0 {
 		b.WriteString("All time: no run counted yet.\n")
 	} else {
-		table("All time, since records kept a total:", []usage.Line{s.AllTime})
+		table("All time, since records kept a total:", append([]usage.Line{s.AllTime}, s.AllTimeByModel...))
 		if len(s.AllTimeByRepo) > 0 {
 			table("All time, by repo:", s.AllTimeByRepo)
+		}
+		if len(s.AllTimeByStage) > 0 {
+			table("All time, by stage:", s.AllTimeByStage)
 		}
 	}
 	hasAllTimeReviews := s.AllTime.ReviewStats.HasActivity()

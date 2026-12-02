@@ -322,8 +322,8 @@ orchestrator runs ([page](/modules/page.md)). It shows what needs you, what
 is working and queued, the open pull requests, what is done (collapsed by
 default with a total count and compact rows for the latest 20), and each
 record's history, and refreshes every 30 seconds. Its **Usage** sums what
-the work used: runs, tokens, reviews and time, the last 7 and 30 days by
-stage, by model and by repo, and all time (overall and by repo), plus tracked
+the work used: runs, tokens, reviews and time, the last 7 and 30 days and all
+time by model, by repo and by stage, plus tracked
 ticket/record outcomes (`Done`, `Merged`, `Closed`, `Declined`, `Open PR`,
 `Active` and `7`/`30`-day finished activity) and deduplicated pull request
 totals and activity. A record's **What its
@@ -600,7 +600,7 @@ macOS user.
 | `serve [--every D] [--shared-user] [--concurrency N] [--page ADDR] [--work DIR] [--sandbox=false] [--keep-checkout] [--worker-socket PATH --group G]` | passes until stopped, every `D` or the config's `every` |
 | `tick` | one pass, with the orchestrator stopped |
 | `list [--all]` | active records in the task table (`merged`, `closed` and `declined` hidden with a count footer unless `--all` is passed) |
-| `usage` | prints what the work used, as the page's **Usage** does: the last 7 and 30 days, by stage, by model and by repo, all time (overall and by repo), tracked ticket/record outcomes and activity, and deduplicated pull request totals and activity ([usage](/modules/usage.md)) |
+| `usage` | prints what the work used, as the page's **Usage** does: the last 7 and 30 days and all time, by model, by repo and by stage, tracked ticket/record outcomes and activity, and deduplicated pull request totals and activity ([usage](/modules/usage.md)) |
 | `show ID` | prints what a record's last worker run left, as its page's **What its last run left** does: how it ended and why, the agent's summary, its last round's checks with the end of a failing one's log (or the end of the agent's step log when no check failed), the review's findings, and the patch, with where the whole patch is ([page](/modules/page.md)) |
 | `approve --id ID` / `retry --id ID [--continue\|--reset]` | approves a record's plan, retries a stopped record cleanly keeping the approved plan (or restarts declined/pre-execution work from `found`), resumes a `waiting` record from its saved patch and plan with `--continue`, or wipes plan, discussion and triage back to `found` with `--reset`: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
 | `adopt OWNER/REPO#N\|URL\|ID` / `drop ID` | takes over an open pull request on GitHub, reconnects a dropped record, disconnects a pull request (`PR > 0`), or closes a non-final pre-PR record (`PR == 0`) while stripping its trigger/repo label at the ticket source and cancelling any task queued or running: at once with the orchestrator stopped, or as a request it takes up between passes while it runs ([orchestrate](/workflows/orchestrate.md)) |

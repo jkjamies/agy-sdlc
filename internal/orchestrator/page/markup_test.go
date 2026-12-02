@@ -28,8 +28,8 @@ func everyPage(t *testing.T) map[string]string {
 	asked.Questions = []string{"Include draft posts?"}
 	asked.Discussion = []string{"Questions asked:\n1. Format?\n\nOwner's reply:\nXML."}
 	found := record("KW-2", store.Found, "Triage now", "found")
-	found.Runs = []store.Run{{TaskID: "KW-2", FinishedAt: now, Outcome: "ok", Rounds: 1, Why: "default",
-		Model: task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)"}}}
+	found.AddRun(store.Run{TaskID: "KW-2", FinishedAt: now, Outcome: "ok", Rounds: 1, Why: "default",
+		Model: task.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)"}})
 	stuck := record("KW-3", store.Waiting, "Stuck", "the checks kept failing")
 	running := record("KW-5", store.Queued, "Running now", "queued for the worker")
 	running.Runs = []store.Run{{TaskID: "KW-5", FinishedAt: now.Add(-time.Hour), Outcome: "needs_human", Rounds: 1}}

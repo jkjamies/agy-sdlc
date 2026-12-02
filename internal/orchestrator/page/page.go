@@ -622,8 +622,8 @@ func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool
 	return row, true
 }
 
-// usage shows what the work used: the last 7 and 30 days, by model and by
-// repo, and all time.
+// usage shows what the work used: the last 7 and 30 days and all time, by
+// model, by repo and by stage.
 func (p *Page) usage(w http.ResponseWriter, r *http.Request) {
 	recs, err := p.Records()
 	problem := ""

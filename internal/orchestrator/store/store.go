@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -155,9 +156,12 @@ type Record struct {
 	OwnerActivityAt time.Time `json:"owner_activity_at,omitzero"`
 	// Runs are the counted runs, oldest first, the last MaxRuns of them:
 	// the model each ran on and what it used, for the page. Total is all of
-	// them, the dropped ones too.
-	Runs  []Run `json:"runs,omitempty"`
-	Total Total `json:"total,omitzero"`
+	// them, the dropped ones too, and TotalByModel / TotalByStage keep the
+	// same lifetime sums broken down by model ID and stage name.
+	Runs         []Run            `json:"runs,omitempty"`
+	Total        Total            `json:"total,omitzero"`
+	TotalByModel map[string]Total `json:"total_by_model,omitempty"`
+	TotalByStage map[string]Total `json:"total_by_stage,omitempty"`
 	// PRReviews carries bounded timestamped PR CodeRabbit review telemetry
 	// events for rolling window rollups. Total.ReviewStats accumulates every
 	// run and event regardless of pruning or caps.
@@ -246,6 +250,15 @@ const MaxPRReviewEvents = 200
 // maxPRReviewDedup bounds per-record PR review deduplication sets.
 const maxPRReviewDedup = 500
 
+// Bounds on TotalByModel and TotalByStage keys and per-record map cardinality
+// so untrusted worker output cannot grow a record unboundedly.
+const (
+	maxModelKeyRunes = 100
+	maxStageKeyRunes = 40
+	maxTotalModels   = 64
+	maxTotalStages   = 16
+)
+
 // PRReviewEvent records one timestamped PR CodeRabbit review telemetry delta.
 type PRReviewEvent struct {
 	At    time.Time        `json:"at"`
@@ -330,10 +343,41 @@ func (t *Total) Add(run Run) {
 	t.ReviewSeconds += run.ReviewSeconds
 }
 
+func (t *Total) addDelta(d Total) {
+	t.Rounds += d.Rounds
+	t.Usage.Input += d.Usage.Input
+	t.Usage.Output += d.Usage.Output
+	t.Usage.Thinking += d.Usage.Thinking
+	t.Usage.CacheRead += d.Usage.CacheRead
+	t.ReviewStats.Add(d.ReviewStats)
+	t.AgentSeconds += d.AgentSeconds
+	t.CheckSeconds += d.CheckSeconds
+	t.ReviewSeconds += d.ReviewSeconds
+}
+
+func (t *Total) sub(run Run) {
+	t.Runs = max(t.Runs-1, 0)
+	t.Rounds = max(t.Rounds-run.Rounds, 0)
+	t.Usage.Input = max(t.Usage.Input-run.Usage.Input, 0)
+	t.Usage.Output = max(t.Usage.Output-run.Usage.Output, 0)
+	t.Usage.Thinking = max(t.Usage.Thinking-run.Usage.Thinking, 0)
+	t.Usage.CacheRead = max(t.Usage.CacheRead-run.Usage.CacheRead, 0)
+	t.ReviewStats = subReviewStats(t.ReviewStats, run.ReviewStats)
+	t.AgentSeconds = max(t.AgentSeconds-run.AgentSeconds, 0)
+	t.CheckSeconds = max(t.CheckSeconds-run.CheckSeconds, 0)
+	t.ReviewSeconds = max(t.ReviewSeconds-run.ReviewSeconds, 0)
+}
+
+func (t Total) isEmpty() bool {
+	return t.Runs == 0 && t.Rounds == 0 && t.Usage == (task.Usage{}) && !t.ReviewStats.HasActivity()
+}
+
 // AddRun keeps run, and the MaxRuns-1 runs before it, and counts it in the
-// record's total.
+// record's totals.
 func (r *Record) AddRun(run Run) {
 	r.Total.Add(run)
+	r.TotalByModel = addBucket(r.TotalByModel, modelKey(run.Model.ID), "", maxTotalModels, run)
+	r.TotalByStage = addBucket(r.TotalByStage, stageKey(run.StageName()), StageRun, maxTotalStages, run)
 	r.Runs = append(r.Runs, run)
 	if over := len(r.Runs) - MaxRuns; over > 0 {
 		r.Runs = slices.Delete(r.Runs, 0, over)
@@ -342,9 +386,10 @@ func (r *Record) AddRun(run Run) {
 
 // UpsertRun inserts run on first checkpoint (incrementing Total.Runs) or
 // updates the matching (TaskID, Issued) run in place, adding only clamped
-// non-negative deltas into Total. Runs missing TaskID or Issued are ignored
-// (pre-worker stage runs use AddRun). A finalized run never regresses to
-// in-progress.
+// non-negative deltas into Total, TotalByModel, and TotalByStage (migrating
+// previously accrued totals if Model.ID or Stage changes and deleting zeroed
+// buckets). Runs missing TaskID or Issued are ignored (pre-worker stage runs
+// use AddRun). A finalized run never regresses to in-progress.
 func (r *Record) UpsertRun(run Run) {
 	if run.TaskID == "" || run.Issued.IsZero() {
 		return
@@ -420,15 +465,128 @@ func (r *Record) UpsertRun(run Run) {
 	runs[idx] = merged
 	r.Runs = runs
 
-	r.Total.Rounds += rounds - prev.Rounds
-	r.Total.Usage.Input += uIn - prev.Usage.Input
-	r.Total.Usage.Output += uOut - prev.Usage.Output
-	r.Total.Usage.Thinking += uThink - prev.Usage.Thinking
-	r.Total.Usage.CacheRead += uCache - prev.Usage.CacheRead
-	r.Total.ReviewStats.Add(deltaRS)
-	r.Total.AgentSeconds += agentSec - prev.AgentSeconds
-	r.Total.CheckSeconds += checkSec - prev.CheckSeconds
-	r.Total.ReviewSeconds += reviewSec - prev.ReviewSeconds
+	delta := Total{
+		Rounds: rounds - prev.Rounds,
+		Usage: task.Usage{
+			Input:     uIn - prev.Usage.Input,
+			Output:    uOut - prev.Usage.Output,
+			Thinking:  uThink - prev.Usage.Thinking,
+			CacheRead: uCache - prev.Usage.CacheRead,
+		},
+		ReviewStats:   deltaRS,
+		AgentSeconds:  agentSec - prev.AgentSeconds,
+		CheckSeconds:  checkSec - prev.CheckSeconds,
+		ReviewSeconds: reviewSec - prev.ReviewSeconds,
+	}
+	r.Total.addDelta(delta)
+	r.TotalByModel = upsertBucket(r.TotalByModel, modelKey(prev.Model.ID), modelKey(merged.Model.ID), "", maxTotalModels, prev, merged, delta)
+	r.TotalByStage = upsertBucket(r.TotalByStage, stageKey(prev.StageName()), stageKey(merged.StageName()), StageRun, maxTotalStages, prev, merged, delta)
+}
+
+func clipRunes(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == limit {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+func modelKey(id string) string {
+	return clipRunes(id, maxModelKeyRunes)
+}
+
+func stageKey(stage string) string {
+	if stage == "" {
+		return StageRun
+	}
+	return clipRunes(stage, maxStageKeyRunes)
+}
+
+func resolveBucketKey(m map[string]Total, key, fallback string, limit int) string {
+	if key == fallback {
+		return fallback
+	}
+	if _, ok := m[key]; ok || len(m) < limit {
+		return key
+	}
+	return fallback
+}
+
+func addBucket(src map[string]Total, key, fallback string, limit int, run Run) map[string]Total {
+	m := maps.Clone(src)
+	if m == nil {
+		m = make(map[string]Total, 1)
+	}
+	k := resolveBucketKey(m, key, fallback, limit)
+	t := m[k]
+	t.Add(run)
+	m[k] = t
+	return m
+}
+
+func addBucketReviewStats(src map[string]Total, key, fallback string, limit int, delta task.ReviewStats) map[string]Total {
+	m := maps.Clone(src)
+	if m == nil {
+		m = make(map[string]Total, 1)
+	}
+	k := resolveBucketKey(m, key, fallback, limit)
+	t := m[k]
+	t.ReviewStats.Add(delta)
+	m[k] = t
+	return m
+}
+
+func upsertBucket(src map[string]Total, oldKey, newKey, fallback string, limit int, prev, merged Run, delta Total) map[string]Total {
+	m := maps.Clone(src)
+	if m == nil {
+		m = make(map[string]Total, 1)
+	}
+	if oldKey == newKey {
+		k := resolveBucketKey(m, oldKey, fallback, limit)
+		if cur, ok := m[k]; ok {
+			cur.addDelta(delta)
+			m[k] = cur
+		} else {
+			var t Total
+			t.Add(merged)
+			m[k] = t
+		}
+		return m
+	}
+	prevKey := resolveBucketKey(m, oldKey, fallback, limit)
+	if cur, ok := m[prevKey]; ok {
+		cur.sub(prev)
+		if cur.isEmpty() {
+			delete(m, prevKey)
+		} else {
+			m[prevKey] = cur
+		}
+	}
+	nextKey := resolveBucketKey(m, newKey, fallback, limit)
+	t := m[nextKey]
+	t.Add(merged)
+	m[nextKey] = t
+	return m
+}
+
+func subReviewStats(a, b task.ReviewStats) task.ReviewStats {
+	return task.ReviewStats{
+		CLIReviews: max(a.CLIReviews-b.CLIReviews, 0),
+		PRReviews:  max(a.PRReviews-b.PRReviews, 0),
+		Critical:   max(a.Critical-b.Critical, 0),
+		Major:      max(a.Major-b.Major, 0),
+		Minor:      max(a.Minor-b.Minor, 0),
+		Nitpick:    max(a.Nitpick-b.Nitpick, 0),
+		Accepted:   max(a.Accepted-b.Accepted, 0),
+		Rejected:   max(a.Rejected-b.Rejected, 0),
+		Escalated:  max(a.Escalated-b.Escalated, 0),
+	}
 }
 
 func clampRun(run Run) Run {
@@ -489,8 +647,9 @@ func mergeReviewStats(prev, next task.ReviewStats) (merged, delta task.ReviewSta
 }
 
 // AddPRReviewStats accumulates a PR review telemetry delta into Total and
-// either the matching resolve Run (when resolveTaskID matches a kept run) or
-// the bounded timestamped PRReviews list.
+// either the matching resolve Run (when resolveTaskID matches a kept run,
+// also updating its TotalByModel and TotalByStage buckets) or the bounded
+// timestamped PRReviews list.
 //
 // Windowed usage follows the run-completion-time contract for matched resolve
 // runs: when resolveTaskID matches a kept Run, delta is attributed directly to
@@ -509,7 +668,11 @@ func (r *Record) AddPRReviewStats(at time.Time, delta task.ReviewStats, resolveT
 			if r.Runs[i].TaskID == resolveTaskID {
 				// Attribute matched resolve deltas to the run itself (windowed by
 				// Run.FinishedAt); recording a PRReviewEvent at at would double-count.
-				r.Runs[i].ReviewStats.Add(delta)
+				runs := slices.Clone(r.Runs)
+				runs[i].ReviewStats.Add(delta)
+				r.Runs = runs
+				r.TotalByModel = addBucketReviewStats(r.TotalByModel, modelKey(runs[i].Model.ID), "", maxTotalModels, delta)
+				r.TotalByStage = addBucketReviewStats(r.TotalByStage, stageKey(runs[i].StageName()), StageRun, maxTotalStages, delta)
 				return
 			}
 		}

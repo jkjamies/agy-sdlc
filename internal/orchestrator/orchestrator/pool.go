@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -423,6 +424,8 @@ func cloneRecord(rec store.Record) store.Record {
 	cp.Discussion = slices.Clone(rec.Discussion)
 	cp.Notes = slices.Clone(rec.Notes)
 	cp.Runs = slices.Clone(rec.Runs)
+	cp.TotalByModel = maps.Clone(rec.TotalByModel)
+	cp.TotalByStage = maps.Clone(rec.TotalByStage)
 	cp.History = slices.Clone(rec.History)
 	return cp
 }

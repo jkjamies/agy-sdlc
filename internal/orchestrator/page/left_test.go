@@ -274,6 +274,23 @@ func TestUsageShowsByStageAllTimeByRepoAndPullRequests(t *testing.T) {
 			t.Errorf("usage lacks %q:\n%s", want, body)
 		}
 	}
+	allTimeIdx := strings.Index(body, "<h2>All time</h2>")
+	if allTimeIdx < 0 {
+		t.Fatalf("usage lacks All time section")
+	}
+	allTime := body[allTimeIdx:]
+	for _, want := range []string{
+		`<th scope="col">By model</th>`, `<th scope="row" class="mono">gemini-4-argon</th>`, `<th scope="row" class="mono">gemini-3.8-flash</th>`,
+		`<th scope="col">By repo</th>`, `<th scope="row">kodalitywasm</th>`,
+		`<th scope="col">By stage</th>`, `<th scope="row">run</th>`, `<th scope="row">triage</th>`,
+	} {
+		if !strings.Contains(allTime, want) {
+			t.Errorf("All time section lacks %q:\n%s", want, allTime)
+		}
+	}
+	if strings.Contains(body, "Model ·") {
+		t.Errorf("usage unexpectedly rendered per-model CodeRabbit rows:\n%s", body)
+	}
 }
 
 func TestLeftTokenBreakdownAndLegacyFallbacks(t *testing.T) {

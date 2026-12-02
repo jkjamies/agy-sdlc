@@ -1,8 +1,8 @@
 // Package usage sums what the work used, from the task table's records:
 // runs, rounds, tokens and CodeRabbit reviews, and how long the agent, the
 // checks and the reviews ran. The last days come from the runs each record
-// keeps, by model and by repo; all time comes from each record's total,
-// which keeps what its kept runs no longer hold.
+// keeps, by model, by repo and by stage; all time comes from each record's
+// lifetime totals, which keep what its kept runs no longer hold.
 package usage
 
 import (
@@ -17,7 +17,7 @@ import (
 
 // Line is what some runs used.
 type Line struct {
-	Key           string // a model's ID or a repo's name; "" for every run
+	Key           string // a model's ID, a repo's name, or a stage's name; "" for every run
 	Runs          int
 	Rounds        int
 	Usage         task.Usage
@@ -112,10 +112,12 @@ type Window struct {
 type Summary struct {
 	Windows []Window // the last 7 and the last 30 days
 	// AllTime is every run counted since records kept a total.
-	AllTime       Line
-	AllTimeByRepo []Line
-	PR            PRSummary
-	Records       RecordSummary
+	AllTime        Line
+	AllTimeByModel []Line
+	AllTimeByRepo  []Line
+	AllTimeByStage []Line
+	PR             PRSummary
+	Records        RecordSummary
 }
 
 // Days are the windows a summary gives, in days.
@@ -176,14 +178,34 @@ func Of(recs []store.Record, now time.Time) Summary {
 		w.Records, w.RecordsByRepo = windowRecords(recs, since, now)
 		s.Windows = append(s.Windows, w)
 	}
-	allByRepo := map[string]*Line{}
+	allByModel, allByRepo, allByStage := map[string]*Line{}, map[string]*Line{}, map[string]*Line{}
 	for _, rec := range recs {
 		s.AllTime.add(rec.Total)
 		if rec.Total.Runs > 0 || rec.Total.ReviewStats.HasActivity() {
 			lineOf(allByRepo, repoKey(rec.Ticket.Repo)).add(rec.Total)
 		}
+		for model, t := range rec.TotalByModel {
+			if t.Runs == 0 && !t.ReviewStats.HasActivity() {
+				continue
+			}
+			if model == "" {
+				model = unnamed
+			}
+			lineOf(allByModel, model).add(t)
+		}
+		for stage, t := range rec.TotalByStage {
+			if t.Runs == 0 && !t.ReviewStats.HasActivity() {
+				continue
+			}
+			if stage == "" {
+				stage = store.StageRun
+			}
+			lineOf(allByStage, stage).add(t)
+		}
 	}
+	s.AllTimeByModel = sorted(allByModel)
 	s.AllTimeByRepo = sorted(allByRepo)
+	s.AllTimeByStage = sorted(allByStage)
 	s.PR = summarizePRs(prs)
 	s.Records = summarizeRecords(recs)
 	return s

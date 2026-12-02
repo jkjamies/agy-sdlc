@@ -56,6 +56,7 @@ func TestUsagePrintsStageRepoAndPullRequestBreakdowns(t *testing.T) {
 		History: []store.Event{{At: now.Add(-48 * time.Hour), To: store.Published, Why: "opened"}},
 	}
 	rec1.AddRun(store.Run{Stage: "triage", FinishedAt: now.Add(-48 * time.Hour), Model: task.Model{ID: "fast"}, Rounds: 1, Usage: task.Usage{Input: 100, Output: 10}})
+	rec1.AddRun(store.Run{Stage: "plan", FinishedAt: now.AddDate(0, 0, -45), Model: task.Model{ID: "archive-model"}, Rounds: 1, Usage: task.Usage{Input: 250, Output: 25}})
 
 	rec2 := store.Record{
 		ID: "PR-12", State: store.Merged, PR: 12,
@@ -83,11 +84,22 @@ func TestUsagePrintsStageRepoAndPullRequestBreakdowns(t *testing.T) {
 	}
 	for _, want := range []string{
 		"The last 7 days, by stage:", "triage", "fix",
-		"All time, by repo:", "Pull requests, all time:", "every repo",
+		"All time, since records kept a total:", "All time, by repo:", "All time, by stage:",
+		"Pull requests, all time:", "every repo",
 		"Pull request activity:", "last 7 days (every repo)", "last 30 days (every repo)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("usage lacks %q:\n%s", want, out)
+		}
+	}
+	allTimeStart := strings.Index(out, "All time, since records kept a total:")
+	if allTimeStart < 0 {
+		t.Fatalf("usage lacks All time section:\n%s", out)
+	}
+	allTimeOut := out[allTimeStart:]
+	for _, want := range []string{"archive-model", "strong", "fast", "All time, by stage:", "plan", "fix", "triage"} {
+		if !strings.Contains(allTimeOut, want) {
+			t.Errorf("All time CLI output lacks %q:\n%s", want, allTimeOut)
 		}
 	}
 	// Deduplicated PR count must be 1 total, 1 merged (excluding NoPR and double-counting PR #12).
@@ -130,17 +142,21 @@ func TestUsagePrintsCodeRabbitReviewsBreakdown(t *testing.T) {
 	}
 	norm := strings.Join(strings.Fields(out), " ")
 	for _, want := range []string{
+		"All time, since records kept a total:",
+		"All time, by stage:",
 		"CodeRabbit reviews, the last 7 days:",
 		"CodeRabbit reviews, the last 30 days:",
 		"CodeRabbit reviews, all time:",
 		"cli pr total critical major minor nitpick accepted rejected escalated",
 		"overall 2 1 3 1 2 3 1 2 2 1",
 		"repo: alpha 2 1 3 1 2 3 1 2 2 1",
-		"model: gemini-4-pro 2 0 2 1 2 0 0 2 0 0",
 	} {
 		if !strings.Contains(norm, want) {
 			t.Errorf("usage output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "model: ") {
+		t.Errorf("usage output unexpectedly included per-model CodeRabbit rows:\n%s", out)
 	}
 }
 

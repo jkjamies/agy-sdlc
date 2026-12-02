@@ -2486,13 +2486,25 @@ func TestAsyncPoolPropagatesAndClonesPlanTargets(t *testing.T) {
 	t1 := []task.PlanTarget{{Path: "a.go", BlobSHA: strings.Repeat("a", 40), Symbols: []string{"Foo"}}}
 	t2 := []task.PlanTarget{{Path: "b.go", BlobSHA: strings.Repeat("b", 40), Symbols: []string{"Bar"}}}
 
-	// cloneRecord deep-copies PlanTargets and PriorTargets.
-	orig := store.Record{ID: "KW-12", PlanBaseSHA: sha1, PlanTargets: task.ClonePlanTargets(t1), PriorTargets: task.ClonePlanTargets(t2)}
+	// cloneRecord deep-copies PlanTargets, PriorTargets, TotalByModel, and TotalByStage.
+	orig := store.Record{
+		ID:           "KW-12",
+		PlanBaseSHA:  sha1,
+		PlanTargets:  task.ClonePlanTargets(t1),
+		PriorTargets: task.ClonePlanTargets(t2),
+		TotalByModel: map[string]store.Total{"m1": {Runs: 1}},
+		TotalByStage: map[string]store.Total{store.StageRun: {Runs: 1}},
+	}
 	cp := cloneRecord(orig)
 	cp.PlanTargets[0].Symbols[0] = "Mutated"
 	cp.PriorTargets[0].Symbols[0] = "MutatedPrior"
+	cp.TotalByModel["m1"] = store.Total{Runs: 99}
+	cp.TotalByStage[store.StageRun] = store.Total{Runs: 99}
 	if orig.PlanTargets[0].Symbols[0] != "Foo" || orig.PriorTargets[0].Symbols[0] != "Bar" {
 		t.Fatal("cloneRecord aliased PlanTargets or PriorTargets Symbols")
+	}
+	if orig.TotalByModel["m1"].Runs != 1 || orig.TotalByStage[store.StageRun].Runs != 1 {
+		t.Fatal("cloneRecord aliased TotalByModel or TotalByStage")
 	}
 
 	// Async combined pass propagates PlanBaseSHA and PlanTargets into Record and Task.
