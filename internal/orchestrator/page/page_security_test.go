@@ -355,6 +355,12 @@ func TestCodeRabbitReviewTablesMarkupCSPAndHeadlineTotals(t *testing.T) {
 		Usage:       task.Usage{Input: 1000, Output: 200},
 		ReviewStats: stats,
 	}
+	rec.TotalByModel = map[string]store.Total{
+		"gemini-4-pro": {Runs: 1, Rounds: 2, Usage: task.Usage{Input: 1000, Output: 200}, ReviewStats: rec.Runs[0].ReviewStats},
+	}
+	rec.TotalByStage = map[string]store.Total{
+		store.StageRun: {Runs: 1, Rounds: 2, Usage: task.Usage{Input: 1000, Output: 200}, ReviewStats: rec.Runs[0].ReviewStats},
+	}
 	// Record whose kept Runs carry ReviewStats without Total.ReviewStats populated.
 	runsOnly := record("KW-51", store.Waiting, "Runs review stats", "needs human")
 	runsOnly.Runs = []store.Run{{TaskID: "KW-51", ReviewStats: task.ReviewStats{CLIReviews: 3, Major: 1}}}
@@ -420,12 +426,68 @@ func TestCodeRabbitReviewTablesMarkupCSPAndHeadlineTotals(t *testing.T) {
 		`<tr><th scope="row">Overall</th><td class="num">2</td><td class="num">4</td><td class="num">6</td><td class="num">1</td><td class="num">4</td><td class="num">7</td><td class="num">2</td><td class="num">6</td><td class="num">3</td><td class="num">1</td></tr>`,
 		`<tr><th scope="row">Repo · kodalitywasm</th><td class="num">2</td><td class="num">3</td><td class="num">5</td>`,
 		`<tr><th scope="row">Repo · pronly-repo</th><td class="num">0</td><td class="num">1</td><td class="num">1</td>`,
-		`<th scope="row">Model · <span class="mono">gemini-4-pro</span></th><td class="num">2</td><td class="num">0</td><td class="num">2</td>`,
 		// Existing headline usage columns remain in place:
 		`<tr><th scope="row">Every run</th><td class="num">1</td><td class="num">2</td>`,
 	} {
 		if !strings.Contains(usageBody, want) {
 			t.Errorf("usage page missing %q:\n%s", want, usageBody)
+		}
+	}
+	if strings.Contains(usageBody, "Model ·") {
+		t.Errorf("usage page CodeRabbit reviews tables unexpectedly rendered per-model rows:\n%s", usageBody)
+	}
+	allTimeIdx := strings.Index(usageBody, "<h2>All time</h2>")
+	if allTimeIdx < 0 {
+		t.Fatalf("usage page missing All time section:\n%s", usageBody)
+	}
+	allTimeSection := usageBody[allTimeIdx:]
+	for _, want := range []string{
+		`<th scope="col">By model</th>`,
+		`<th scope="row" class="mono">gemini-4-pro</th>`,
+		`<th scope="col">By repo</th>`,
+		`<th scope="col">By stage</th>`,
+		`<th scope="row">run</th>`,
+	} {
+		if !strings.Contains(allTimeSection, want) {
+			t.Errorf("usage All time section missing %q:\n%s", want, allTimeSection)
+		}
+	}
+}
+
+func TestUsageAllTimeModelAndStageEscaping(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	rec := record("KW-88", store.Merged, "Old run", "merged")
+	// Finished 45 days ago so it appears only in All time, not in 7d/30d windows.
+	rec.AddRun(store.Run{
+		TaskID:     "KW-88-1",
+		FinishedAt: now.AddDate(0, 0, -45),
+		Model:      task.Model{ID: `<script>alert(1)</script>` + "\u202e" + `m`},
+		Stage:      `<b>stage</b>` + "\u202e",
+		Rounds:     1,
+		Usage:      task.Usage{Input: 500, Output: 50},
+	})
+	f.recs = []store.Record{rec}
+
+	body := f.get(t, "/"+testKey+"/usage").Body.String()
+	for _, bad := range []string{"<script>alert(1)</script>", "<b>stage</b>", "\u202e", "Model ·"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("usage page leaked unescaped or forbidden %q:\n%s", bad, body)
+		}
+	}
+	allTimeIdx := strings.Index(body, "<h2>All time</h2>")
+	if allTimeIdx < 0 {
+		t.Fatalf("usage page missing All time section:\n%s", body)
+	}
+	allTime := body[allTimeIdx:]
+	for _, want := range []string{
+		`<th scope="col">By model</th>`,
+		`<th scope="row" class="mono">&lt;script&gt;alert(1)&lt;/script&gt;m</th>`,
+		`<th scope="col">By stage</th>`,
+		`<th scope="row">&lt;b&gt;stage&lt;/b&gt;</th>`,
+	} {
+		if !strings.Contains(allTime, want) {
+			t.Errorf("All time section missing escaped %q:\n%s", want, allTime)
 		}
 	}
 }

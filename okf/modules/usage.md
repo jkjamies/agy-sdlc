@@ -1,7 +1,7 @@
 ---
 type: Package
 title: usage
-description: What the work used, ticket and record outcomes, and pull request outcomes, summed from the task table's records, over the last 7 and 30 days by stage, by model and by repo, over all time (overall and by repo), plus record outcomes and deduplicated pull request totals and activity, for the page and the usage command.
+description: What the work used, ticket and record outcomes, and pull request outcomes, summed from the task table's records, over the last 7 and 30 days and all time by model, by repo and by stage, plus record outcomes and deduplicated pull request totals and activity, for the page and the usage command.
 tags: [usage, tokens, prs, page, cli]
 resource: internal/orchestrator/usage
 sensitivity: internal
@@ -38,10 +38,10 @@ nothing itself, so both show the same sums.
   window, sorted by `Finished` desc, `Merged` desc, `Repo` asc) and windowed
   pull request activity (`Opened` and `Merged` overall and `PRByRepo`). These
   run sums come from the runs each record keeps, its last 20.
-- **All time:** every run and GitHub PR CodeRabbit review counted since records kept a total, from each
-  record's `Total` (`AllTime` and `AllTimeByRepo`, grouped by repo, including records with `Total.ReviewStats.HasActivity()` even before a worker run finishes), which grows
-  as each run or PR review event is counted and keeps what its kept runs or pruned `prs/` state no longer hold. Nothing
-  that clears old files touches it.
+- **All time:** every run and GitHub PR CodeRabbit review counted since records kept totals, from each
+  record's `Total` (`AllTime` and `AllTimeByRepo`, grouped by repo, including records with `Total.ReviewStats.HasActivity()` even before a worker run finishes) and its persisted `TotalByModel` and `TotalByStage` maps (`AllTimeByModel`, normalizing `""` to `"not named"`, and `AllTimeByStage`, normalizing `""` to `store.StageRun`, skipping zero-activity entries and sorted most tokens first, then key—with no runtime fallback to `Record.Runs` when the maps are empty), which grow
+  as each run or PR review event is counted and keep what its kept runs or pruned `prs/` state no longer hold. Nothing
+  that clears old files touches them.
 - **Tickets and records (`Summary.Records`):** accounts for every tracked
   `store.Record` regardless of whether a GitHub PR was opened (`PR == 0`),
   reconciling 1:1 with the Work board's finished total (`DoneTotal` / Archive) ([page](/modules/page.md)):

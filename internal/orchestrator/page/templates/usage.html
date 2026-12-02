@@ -19,7 +19,7 @@
 </div></header>
 <main id="content" class="wrap">
 <h1>Usage</h1>
-<p class="lede">What the work used: its runs and their rounds, the tokens agy reports, CodeRabbit's reviews, and how long the agent, the checks and the reviews ran. The days come from the runs each record keeps, its last 20; all time comes from each record's total, counted since records kept one.</p>
+<p class="lede">What the work used: its runs and their rounds, the tokens agy reports, CodeRabbit's reviews, and how long the agent, the checks and the reviews ran. The days come from the runs each record keeps, its last 20; all time comes from each record's lifetime totals (overall, by model, by repo and by stage), counted since records kept them.</p>
 {{with .Problem}}<p class="problem">{{plain .}}</p>{{end}}
 {{range .S.Windows}}<section class="panel" aria-label="The last {{.Days}} days">
 <h2>The last {{.Days}} days</h2>
@@ -49,7 +49,6 @@
 <tbody>
 <tr><th scope="row">Overall</th>{{template "crline" .All.ReviewStats}}</tr>
 {{range .ByRepo}}<tr><th scope="row">Repo · {{short 100 .Key}}</th>{{template "crline" .ReviewStats}}</tr>
-{{end}}{{range .ByModel}}<tr><th scope="row">Model · <span class="mono">{{short 100 .Key}}</span></th>{{template "crline" .ReviewStats}}</tr>
 {{end}}</tbody></table></div>{{end}}
 </section>
 {{end}}<section class="panel" aria-label="All time">
@@ -59,10 +58,20 @@
 <tbody>
 <tr><th scope="row">Every run</th>{{template "usageline" .S.AllTime}}</tr>
 </tbody></table></div>
+{{if .S.AllTimeByModel}}<div class="tablebox"><table>
+{{template "usagehead" "By model"}}
+<tbody>
+{{range .S.AllTimeByModel}}<tr><th scope="row" class="mono">{{short 100 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>{{end}}
 {{if .S.AllTimeByRepo}}<div class="tablebox"><table>
 {{template "usagehead" "By repo"}}
 <tbody>
 {{range .S.AllTimeByRepo}}<tr><th scope="row">{{short 100 .Key}}</th>{{template "usageline" .}}</tr>
+{{end}}</tbody></table></div>{{end}}
+{{if .S.AllTimeByStage}}<div class="tablebox"><table>
+{{template "usagehead" "By stage"}}
+<tbody>
+{{range .S.AllTimeByStage}}<tr><th scope="row">{{short 40 .Key}}</th>{{template "usageline" .}}</tr>
 {{end}}</tbody></table></div>{{end}}{{else}}<p class="muted">No run counted yet.</p>{{end}}
 {{if or .S.AllTime.Runs .S.AllTime.ReviewStats.HasActivity}}<div class="tablebox"><table class="cr-reviews">
 <caption>CodeRabbit reviews · All time</caption>

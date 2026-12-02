@@ -57,6 +57,13 @@ func TestUsageIsSummedByWindowModelAndRepoAndAllTime(t *testing.T) {
 	if a := s.AllTime; a.Runs != 6 || a.Tokens() != 1220+339 || a.Usage.CacheRead != 10*(1105+301) || a.CheckSeconds != 150 {
 		t.Errorf("all time = %+v", a)
 	}
+	// AllTimeByModel and AllTimeByStage include runs past the 30d window and future runs.
+	if m := s.AllTimeByModel; len(m) != 3 || m[0].Key != "gemini-4-argon" || m[0].Runs != 3 || m[0].Tokens() != 1440 || m[1].Key != "gemini-3.8-flash-high" || m[2].Key != unnamed || m[2].Runs != 2 || m[2].Tokens() != 9 {
+		t.Errorf("all time by model = %+v", m)
+	}
+	if st := s.AllTimeByStage; len(st) != 1 || st[0].Key != store.StageRun || st[0].Runs != 6 || st[0].Tokens() != 1559 {
+		t.Errorf("all time by stage = %+v", st)
+	}
 }
 
 func TestAllTimeOutlivesTheRunsARecordKeeps(t *testing.T) {
@@ -68,7 +75,13 @@ func TestAllTimeOutlivesTheRunsARecordKeeps(t *testing.T) {
 	if len(rec.Runs) != store.MaxRuns || s.AllTime.Runs != store.MaxRuns+5 || s.Windows[0].All.Runs != store.MaxRuns {
 		t.Fatalf("kept %d runs; all time %d, the week %d", len(rec.Runs), s.AllTime.Runs, s.Windows[0].All.Runs)
 	}
-	if empty := Of(nil, now); empty.AllTime.Runs != 0 || len(empty.Windows[0].ByModel) != 0 {
+	if len(s.AllTimeByModel) != 1 || s.AllTimeByModel[0].Key != "m" || s.AllTimeByModel[0].Runs != store.MaxRuns+5 {
+		t.Fatalf("AllTimeByModel after eviction = %+v; want m with %d runs", s.AllTimeByModel, store.MaxRuns+5)
+	}
+	if len(s.AllTimeByStage) != 1 || s.AllTimeByStage[0].Key != store.StageRun || s.AllTimeByStage[0].Runs != store.MaxRuns+5 {
+		t.Fatalf("AllTimeByStage after eviction = %+v; want run with %d runs", s.AllTimeByStage, store.MaxRuns+5)
+	}
+	if empty := Of(nil, now); empty.AllTime.Runs != 0 || len(empty.Windows[0].ByModel) != 0 || len(empty.AllTimeByModel) != 0 || len(empty.AllTimeByStage) != 0 {
 		t.Fatalf("Of(nil) = %+v", empty)
 	}
 }
@@ -151,9 +164,19 @@ func TestUsageIncludesStageBreakdownAllTimeByRepoAndDeduplicatedPRs(t *testing.T
 		t.Fatalf("month stage tokens = %+v", stageMap)
 	}
 
-	// AllTimeByRepo includes runs older than 30d (rec3's 40d-old 55 tokens).
+	// AllTimeByRepo, AllTimeByModel, and AllTimeByStage include runs older than 30d (rec3's 40d-old 55 tokens).
 	if len(s.AllTimeByRepo) != 3 {
 		t.Fatalf("AllTimeByRepo = %+v, want 3 repos", s.AllTimeByRepo)
+	}
+	if len(s.AllTimeByModel) != 2 || s.AllTimeByModel[0].Key != "m-strong" || s.AllTimeByModel[0].Tokens() != 2475 || s.AllTimeByModel[1].Key != "m-fast" || s.AllTimeByModel[1].Tokens() != 330 {
+		t.Fatalf("AllTimeByModel = %+v", s.AllTimeByModel)
+	}
+	allStages := map[string]int64{}
+	for _, st := range s.AllTimeByStage {
+		allStages[st.Key] = st.Tokens()
+	}
+	if allStages["plan"] != 495 || allStages["run"] != 1100 || allStages["fix"] != 880 || allStages["triage"] != 220 || allStages["route"] != 110 {
+		t.Fatalf("AllTimeByStage tokens = %+v", allStages)
 	}
 
 	// Deduplicated PR counts: #10 merged (deduped across rec1+rec2), #11 open, #12 closed; noPR ignored.
@@ -880,5 +903,51 @@ func TestUsageIncludesInProgressCheckpointsWithoutDoubleCounting(t *testing.T) {
 	}
 	if fin.AllTime.Runs != 1 || fin.AllTime.Tokens() != 2400 || fin.AllTime.Rounds != 2 {
 		t.Fatalf("AllTime finalized usage = %+v; want 1 run, 2400 tokens, 2 rounds", fin.AllTime)
+	}
+	if len(fin.AllTimeByModel) != 1 || fin.AllTimeByModel[0].Key != "gemini-3.8-pro" || fin.AllTimeByModel[0].Runs != 1 || fin.AllTimeByModel[0].Tokens() != 2400 {
+		t.Fatalf("AllTimeByModel finalized = %+v", fin.AllTimeByModel)
+	}
+	if len(fin.AllTimeByStage) != 1 || fin.AllTimeByStage[0].Key != store.StageRun || fin.AllTimeByStage[0].Runs != 1 || fin.AllTimeByStage[0].Tokens() != 2400 {
+		t.Fatalf("AllTimeByStage finalized = %+v", fin.AllTimeByStage)
+	}
+}
+
+func TestAllTimeByModelAndStageNormalizationNoFallbackAndZeroSkip(t *testing.T) {
+	// Record with Runs and Total populated but empty TotalByModel/TotalByStage
+	// must NOT synthesize AllTimeByModel/AllTimeByStage from Runs (greenfield rule).
+	noMaps := store.Record{
+		ID:     "LEGACY-1",
+		Ticket: tickets.Ticket{Repo: "alpha"},
+		Runs:   []store.Run{{Stage: store.StagePlan, FinishedAt: now.Add(-time.Hour), Model: task.Model{ID: "old-model"}, Rounds: 1, Usage: task.Usage{Input: 500}}},
+		Total:  store.Total{Runs: 1, Rounds: 1, Usage: task.Usage{Input: 500}},
+	}
+	onlyLegacy := Of([]store.Record{noMaps}, now)
+	if len(onlyLegacy.AllTimeByModel) != 0 || len(onlyLegacy.AllTimeByStage) != 0 {
+		t.Fatalf("expected no fallback to Runs: models=%+v stages=%+v", onlyLegacy.AllTimeByModel, onlyLegacy.AllTimeByStage)
+	}
+
+	// Normalization of "" keys, skipping zero-activity entries, and preserving ReviewStats-only activity.
+	rec := store.Record{
+		ID:     "NORM-1",
+		Ticket: tickets.Ticket{Repo: "beta"},
+		Total:  store.Total{Runs: 3, Usage: task.Usage{Input: 300}},
+		TotalByModel: map[string]store.Total{
+			"":       {Runs: 1, Usage: task.Usage{Input: 100}},
+			"m-high": {Runs: 2, Usage: task.Usage{Input: 200}},
+			"m-rev":  {ReviewStats: task.ReviewStats{Accepted: 2}},
+			"m-zero": {},
+		},
+		TotalByStage: map[string]store.Total{
+			"":           {Runs: 2, Usage: task.Usage{Input: 200}},
+			"fix":        {Runs: 1, Usage: task.Usage{Input: 100}},
+			"stage-zero": {},
+		},
+	}
+	s := Of([]store.Record{rec}, now)
+	if len(s.AllTimeByModel) != 3 || s.AllTimeByModel[0].Key != "m-high" || s.AllTimeByModel[1].Key != unnamed || s.AllTimeByModel[2].Key != "m-rev" || s.AllTimeByModel[2].ReviewStats.Accepted != 2 {
+		t.Fatalf("AllTimeByModel normalized = %+v", s.AllTimeByModel)
+	}
+	if len(s.AllTimeByStage) != 2 || s.AllTimeByStage[0].Key != store.StageRun || s.AllTimeByStage[0].Tokens() != 200 || s.AllTimeByStage[1].Key != store.StageFix {
+		t.Fatalf("AllTimeByStage normalized = %+v", s.AllTimeByStage)
 	}
 }

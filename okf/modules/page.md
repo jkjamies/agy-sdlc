@@ -97,8 +97,10 @@ alongside `page.ts`/`page.js`.
   badge, `when .Updated` (`ago`), PR/Ticket links and `Retry` on retryable
   `declined` records.
 - **Usage:** what the work used, ticket/record outcomes, and pull request
-  outcomes, matching `agy-orchestrator usage`: the last 7 and 30 days by stage
-  (`By stage`), by model and by repo, all time (overall and `By repo`)—showing
+  outcomes, matching `agy-orchestrator usage`: the last 7 and 30 days and all
+  time, each broken down by overall (`Every run`), `By model`, `By repo`, and
+  `By stage` (with all-time `By model` and `By stage` rendered when non-empty
+  from each record's lifetime maps)—showing
   input, output (with thinking share), and cache reads alongside the prompt
   cache-hit rate (`CacheRead * 100 / (Input + CacheRead)` formatted as
   ` (%.1f%%)` whenever `CacheRead > 0` and `Input + CacheRead > 0`), dedicated
@@ -106,8 +108,9 @@ alongside `page.ts`/`page.js`.
   `<th scope="col">`, and `<th scope="row">`) alongside the existing
   token/run tables reporting `CLI runs`, `PR runs`, `Total runs`, findings by
   severity (`Critical`, `Major`, `Minor`, `Nitpick`), and dispositions
-  (`Accepted`, `Rejected`, `Escalated`) for Last 7 days, Last 30 days (overall,
-  repo, model), and All time (overall, repo), **Tickets and records** all-time
+  (`Accepted`, `Rejected`, `Escalated`) scoped to `Overall` and per-repo rows
+  (`Repo · ...`) across Last 7 days, Last 30 days, and All time (with no
+  per-model review rows), **Tickets and records** all-time
   outcomes (`Total`, `Done`, `Merged`, `Closed`, `Declined`, `Open PR`, `Active`
   overall and by repo, including PR-less `closed`/`declined` tickets so `Done`
   reconciles 1:1 with the Work board's `DoneTotal` and Archive) alongside `7`- and `30`-day finished
