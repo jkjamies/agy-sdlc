@@ -53,9 +53,12 @@ comment, or code planted by an earlier round, could aim to
   for titles too, because GitHub copies a pull request's title, and with some
   settings its description, into the merge or squash commit on the default
   branch ([publish](/modules/publish.md)).
-- The one command the agent gives a bot is its own fixed `@coderabbitai
-  review`, once for each head of its own drafts
-  ([resolve](/workflows/resolve.md)). Nothing untrusted reaches that comment.
+- The only commands the agent gives a bot are its own fixed `@coderabbitai
+  review` and (when `coderabbit_verify` is enabled for the repo)
+  `@coderabbitai verify`, each posted at most once per head of its own drafts
+  as a separate comment carrying its head marker and `AgentMarker`
+  ([resolve](/workflows/resolve.md)). Nothing untrusted reaches either comment,
+  and both are validated with `publish.CheckOutgoing` before posting.
 
 ### Model answers are untrusted too
 

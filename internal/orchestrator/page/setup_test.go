@@ -24,7 +24,8 @@ type setupFake struct {
 	jiraPreview  map[string][2][]tickets.JiraProject
 	saved        []bool
 	tickets      []string
-	reviews      []string // repo+ or repo-, CodeRabbit turned on or off
+	reviews      []string // repo+ or repo-, CodeRabbit review turned on or off
+	verifies     []string // repo+ or repo-, CodeRabbit verify turned on or off
 	repos        []RepoForm
 	agents       []AgentModelForm
 	hydrators    []HydratorForm
@@ -79,6 +80,15 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 			for i := range s.state.Repos {
 				if s.state.Repos[i].Name == repo {
 					s.state.Repos[i].CodeRabbitOff = !on
+				}
+			}
+			return "done", s.err
+		},
+		CodeRabbitVerify: func(repo string, on bool) (string, error) {
+			s.verifies = append(s.verifies, repo+map[bool]string{true: "+", false: "-"}[on])
+			for i := range s.state.Repos {
+				if s.state.Repos[i].Name == repo {
+					s.state.Repos[i].CodeRabbitVerify = on
 				}
 			}
 			return "done", s.err
@@ -495,14 +505,22 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	f.withSetup(s, false)
 	key := "/" + testKey + "/"
 	body := f.get(t, key+"setup?repos=all").Body.String()
-	for _, want := range []string{"CodeRabbit reviews its changes", "Turn CodeRabbit off", `action="/` + testKey + `/setup/coderabbit"`, `name="repos" value="all"`, `data-repo-view="all" aria-current="true"`, `placeholder="3"`, `empty uses <span class="mono">3</span>`} {
+	for _, want := range []string{
+		"CodeRabbit reviews its changes", "CodeRabbit review", "Turn CodeRabbit review off",
+		"CodeRabbit verify off", "CodeRabbit verify", "Turn CodeRabbit verify on",
+		`action="/` + testKey + `/setup/coderabbit"`, `action="/` + testKey + `/setup/coderabbit-verify"`,
+		`data-coderabbit-verify="0"`, `name="repos" value="all"`, `data-repo-view="all" aria-current="true"`, `placeholder="3"`, `empty uses <span class="mono">3</span>`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup, CodeRabbit on, lacks %q", want)
 		}
 	}
-	// Every repo on the page can switch CodeRabbit on or off in the orchestrator config.
-	if n := strings.Count(body, "setup/coderabbit"); n != 2 {
-		t.Errorf("setup offers CodeRabbit's switch %d times; want 2", n)
+	// Every repo on the page can switch CodeRabbit review and verify on or off in the orchestrator config.
+	if n := strings.Count(body, `setup/coderabbit"`); n != 2 {
+		t.Errorf("setup offers CodeRabbit review's switch %d times; want 2", n)
+	}
+	if n := strings.Count(body, `setup/coderabbit-verify"`); n != 2 {
+		t.Errorf("setup offers CodeRabbit verify's switch %d times; want 2", n)
 	}
 	// A repo a sync found, off and with nothing set, is hidden in the default set-up view unless all are asked for.
 	body = f.get(t, key+"setup").Body.String()
@@ -514,10 +532,14 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	}
 	s.reviews = nil
 	s.state.Repos[0].CodeRabbitOff = true
+	s.state.Repos[0].CodeRabbitVerify = true
 	body = f.get(t, key+"setup").Body.String()
-	for _, want := range []string{"CodeRabbit off: its changes go up as drafts for you", "Turn CodeRabbit on", `class="state warn"`} {
+	for _, want := range []string{
+		"CodeRabbit off: its changes go up as drafts for you", "Turn CodeRabbit review on", `class="state warn"`,
+		"CodeRabbit verifies its drafts", "Turn CodeRabbit verify off", `data-coderabbit-verify="1"`,
+	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("setup, CodeRabbit off, lacks %q", want)
+			t.Errorf("setup, CodeRabbit review off + verify on, lacks %q", want)
 		}
 	}
 	for i, on := range []string{"0", "1"} {
@@ -525,15 +547,30 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 		if w := f.post(t, key+"setup/coderabbit", url.Values{"repo": {"kodalitywasm"}, "on": {on}}, nil); w.Code != http.StatusSeeOther || len(s.reviews) != i+1 || s.reviews[i] != want {
 			t.Errorf("POST coderabbit %s = %d, %v", on, w.Code, s.reviews)
 		}
+		if w := f.post(t, key+"setup/coderabbit-verify", url.Values{"repo": {"kodalitywasm"}, "on": {on}}, nil); w.Code != http.StatusSeeOther || len(s.verifies) != i+1 || s.verifies[i] != want {
+			t.Errorf("POST coderabbit-verify %s = %d, %v", on, w.Code, s.verifies)
+		}
 	}
 	if w := f.get(t, key+"setup/coderabbit"); w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET setup/coderabbit = %d", w.Code)
+	}
+	if w := f.get(t, key+"setup/coderabbit-verify"); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET setup/coderabbit-verify = %d", w.Code)
 	}
 	s.err = errors.New("there is no repo config nope")
 	if w := f.post(t, key+"setup/coderabbit", url.Values{"repo": {"nope"}, "on": {"0"}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no repo config nope") {
 		t.Errorf("a refused switch = %d:\n%s", w.Code, w.Body)
 	}
+	if w := f.post(t, key+"setup/coderabbit-verify", url.Values{"repo": {"nope"}, "on": {"1"}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no repo config nope") {
+		t.Errorf("a refused verify switch = %d:\n%s", w.Code, w.Body)
+	}
 	s.err = nil
+	savedVerify := f.page.Setup.CodeRabbitVerify
+	f.page.Setup.CodeRabbitVerify = nil
+	if w := f.post(t, key+"setup/coderabbit-verify", url.Values{"repo": {"kodalitywasm"}, "on": {"1"}}, nil); w.Code != http.StatusNotFound {
+		t.Errorf("POST setup/coderabbit-verify without handler = %d; want 404", w.Code)
+	}
+	f.page.Setup.CodeRabbitVerify = savedVerify
 	form := url.Values{
 		"repo":            {"kodalitywasm"},
 		"base":            {"develop"},

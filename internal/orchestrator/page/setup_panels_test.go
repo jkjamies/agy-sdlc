@@ -258,7 +258,10 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 		t.Errorf("OtherSetUp() = [%v %v %v], want [true false false]", st.Repos[0].OtherSetUp(), st.Repos[1].OtherSetUp(), st.Repos[2].OtherSetUp())
 	}
 	if st.Repos[0].BaseSetUp() || !(RepoState{Checks: []string{"test"}}).BaseSetUp() || !(RepoState{CustomBase: true}).SetUp() || !(RepoState{Configured: true}).BaseSetUp() {
-		t.Error("BaseSetUp() should exclude Tickets/CodeRabbitOff and include Checks, CustomBase, and Configured")
+		t.Error("BaseSetUp() should exclude Tickets/CodeRabbitOff/CodeRabbitVerify and include Checks, CustomBase, and Configured")
+	}
+	if verifyOnly := (RepoState{CodeRabbitVerify: true}); verifyOnly.BaseSetUp() || !verifyOnly.OtherSetUp() || !verifyOnly.SetUp() {
+		t.Errorf("CodeRabbitVerify RepoState: BaseSetUp=%v OtherSetUp=%v SetUp=%v", verifyOnly.BaseSetUp(), verifyOnly.OtherSetUp(), verifyOnly.SetUp())
 	}
 
 	f := newFixture()
@@ -313,13 +316,14 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 	if w := f.post(t, key+"setup/star", url.Values{"repo": {"nope"}, "on": {"1"}, "repos": {"starred"}, "q": {long}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `data-repo-view="starred" aria-current="true"`) || strings.Contains(w.Body.String(), long) {
 		t.Errorf("refused form star = %d:\n%s", w.Code, w.Body)
 	}
-	// Background fetch POSTs on tickets, coderabbit, and schedule-on also return 204 No Content (or 409 on refusal).
+	// Background fetch POSTs on tickets, coderabbit, coderabbit-verify, and schedule-on also return 204 No Content (or 409 on refusal).
 	for _, act := range []struct {
 		path string
 		form url.Values
 	}{
 		{"setup/tickets", url.Values{"repo": {"beta-api"}, "on": {"1"}}},
 		{"setup/coderabbit", url.Values{"repo": {"beta-api"}, "on": {"0"}}},
+		{"setup/coderabbit-verify", url.Values{"repo": {"beta-api"}, "on": {"1"}}},
 		{"setup/schedule-on", url.Values{"id": {"kt-to-go"}, "on": {"0"}}},
 	} {
 		s.err = nil

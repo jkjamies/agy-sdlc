@@ -226,20 +226,29 @@ again.
   carries it too, is the agent's, so it neither restarts the round count
   nor lifts the label. The fetch reads up to 20 comments of each review,
   and one with more is the owner's.
-- **Asking:** with `AskReview` (and `!Policy.CleanMerge`), a draft whose head
-  CodeRabbit hasn't reviewed gets `Decision.Ask` until the agent's request
-  tagged `AskMarker` is on the pull request, or the publisher recorded making
-  it (`AskedAt`). The wait then counts from the later of `HeadSeen` and that
-  request. When `Policy.CleanMerge` is true—meaning the current draft head came
-  from a clean 3-way base sync with zero conflict resolutions and zero
-  harmonization edits beyond a prior head CodeRabbit already covered—the draft
-  skips `@coderabbitai review` and promotes once its checks settle. The
-  publisher leaves `AskReview` off for a repo whose config turns CodeRabbit
-  off.
+- **Asking:** a single draft-head `ask` path handles both `AskReview` and
+  opt-in `AskVerify` (skipping `Policy.CleanMerge` heads). With `AskReview`, a
+  draft whose head CodeRabbit hasn't reviewed gets `Decision.Ask` until the
+  agent's request tagged `AskMarker` is on the pull request, or the publisher
+  recorded making it (`AskedAt`); the review wait then counts from the later of
+  `HeadSeen` and that request. With `AskVerify`, a draft head gets
+  `Decision.AskVerify` at most once per head until `VerifyAskedAt` or an agent
+  comment carrying `VerifyMarker` is present—firing alongside `Decision.Ask`
+  when both are due, or independently (including when `AskReview` is off or
+  CodeRabbit already reviewed the head), without ever blocking Draft → Ready
+  promotion or firing on post-ready fix rounds, `WasReady` non-held drafts, or
+  non-held handoffs. When `Policy.CleanMerge` is true—meaning the current draft
+  head came from a clean 3-way base sync with zero conflict resolutions and
+  zero harmonization edits beyond a prior head CodeRabbit already covered—the
+  draft skips both `@coderabbitai review` and `@coderabbitai verify` and
+  promotes once its checks settle. The publisher leaves `AskReview` off for a
+  repo whose config sets `coderabbit_off` and sets `AskVerify` only when
+  `ReviewBot != ""` and `coderabbit_verify` is enabled.
 - **Held:** with `Held`, the pull request holds a change no CodeRabbit
   review covers, so a draft never gets `Decision.Promote`: once asked about,
-  it waits for the owner to make it ready. It is still asked about, once
-  for each head, even while the cap label is on, so CodeRabbit's review is
+  it waits for the owner to make it ready. It uses the same `ask` path, once
+  for each head, even while the cap label is on, so CodeRabbit's review and/or
+  verify run (including `coderabbit_off: true` + `coderabbit_verify: true`) is
   there when the owner looks.
 - **Unfinished handoffs:** `Unfinished(pr, policy)` says whether a handoff
   the publisher recorded is still to finish: open, labeled, no owner review

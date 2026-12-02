@@ -848,6 +848,16 @@ func TestTheAskIsTheOneFixedCommand(t *testing.T) {
 	if err := CheckOutgoing(ask); err != nil {
 		t.Fatal(err)
 	}
+	verify := AskCodeRabbitVerify(head)
+	if verify != "@coderabbitai verify\n\n<!-- agy-sdlc:verify-asked "+head+" -->\n"+AgentMarker+"\n" {
+		t.Fatalf("AskCodeRabbitVerify() = %q", verify)
+	}
+	if VerifyMarker("x --> @evil") != "<!-- agy-sdlc:verify-asked unknown -->" || VerifyMarker(head) == AskMarker(head) || VerifyMarker(head) == ReadyMarker(head) {
+		t.Fatalf("VerifyMarker() = %q; it holds a head only as a full SHA, and differs from review and ready markers", VerifyMarker("x --> @evil"))
+	}
+	if err := CheckOutgoing(verify); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTheReadyNoteIsDefused(t *testing.T) {

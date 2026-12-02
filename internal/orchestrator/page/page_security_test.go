@@ -302,6 +302,8 @@ func TestThemeToggleAndScriptStayInSync(t *testing.T) {
 		`btn.setAttribute("aria-pressed", pressed)`,
 		`const repoSearchDebounceMs = 150;`,
 		`CodeRabbit off: its changes go up as drafts for you`,
+		`CodeRabbit verifies its drafts`,
+		`applyCoderabbitVerifyDom`,
 		`const idleRefreshMs = 10000;`,
 		`readFocusedControl`,
 		`restoreFocusedControl`,

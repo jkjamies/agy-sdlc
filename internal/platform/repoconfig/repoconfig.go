@@ -56,6 +56,12 @@ type Config struct {
 	// a review that fails to run or to finish leaves a draft for the owner.
 	CodeRabbitOff bool `json:"coderabbit_off,omitempty"`
 
+	// CodeRabbitVerify turns PR-side CodeRabbit Verify on. When set and
+	// CodeRabbit is among the review bots, the resolver posts
+	// "@coderabbitai verify" once per draft head without blocking Draft ->
+	// Ready promotion. Off unless set.
+	CodeRabbitVerify bool `json:"coderabbit_verify,omitempty"`
+
 	// Model is the repo's own agent model, which its tickets' runs use
 	// unless the owner picked one for the ticket or a rule chose one by
 	// its triage. Empty leaves it to the orchestrator config's default.

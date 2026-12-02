@@ -556,6 +556,7 @@ func TestEverythingTheAgentPostsCarriesItsMark(t *testing.T) {
 	for name, text := range map[string]string{
 		"the description":  Body(tk, res, nil, []string{"major"}, 3, true),
 		"the ask":          AskCodeRabbit(head),
+		"the verify ask":   AskCodeRabbitVerify(head),
 		"the ready note":   ReadyNote(head, "Nothing is left to do."),
 		"a fixed reply":    FixedReply(head, "renamed it"),
 		"a declined reply": DeclinedReply("it is spelled right"),
@@ -614,9 +615,12 @@ func TestTheAgentsPullRequestCommentsAreTagged(t *testing.T) {
 			t.Errorf("%s isn't tagged as the agent's: %q", name, text)
 		}
 	}
-	// CodeRabbit reads its command bare.
+	// CodeRabbit reads its commands bare.
 	if ask := AskCodeRabbit(head); strings.Contains(ask, Tag) || !strings.HasPrefix(ask, "@coderabbitai review\n") {
 		t.Fatalf("the ask = %q", ask)
+	}
+	if verify := AskCodeRabbitVerify(head); strings.Contains(verify, Tag) || !strings.HasPrefix(verify, "@coderabbitai verify\n") {
+		t.Fatalf("the verify ask = %q", verify)
 	}
 }
 

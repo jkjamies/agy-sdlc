@@ -233,7 +233,7 @@ const syncReposPanel = () => {
 
 	items.forEach((li) => {
 		const isStarred = li.dataset.starred === "1";
-		const isSetUp = isStarred || li.dataset.tickets === "1" || li.dataset.coderabbitOff === "1" || li.dataset.baseSetup === "1";
+		const isSetUp = isStarred || li.dataset.tickets === "1" || li.dataset.coderabbitOff === "1" || li.dataset.coderabbitVerify === "1" || li.dataset.baseSetup === "1";
 		if (isStarred) {
 			starredTotal++;
 		}
@@ -534,13 +534,36 @@ const applyCoderabbitDom = (st) => {
 		btn.setAttribute("aria-checked", st.on ? "true" : "false");
 		const vh = btn.querySelector(".vh");
 		if (vh) {
-			vh.textContent = st.on ? " Turn CodeRabbit off" : " Turn CodeRabbit on";
+			vh.textContent = st.on ? " Turn CodeRabbit review off" : " Turn CodeRabbit review on";
 		}
 	}
 	const badge = form?.previousElementSibling;
 	if (badge && badge.classList.contains("state")) {
 		badge.className = st.on ? "state ok" : "state warn";
 		badge.textContent = st.on ? "CodeRabbit reviews its changes" : "CodeRabbit off: its changes go up as drafts for you";
+	}
+};
+
+const applyCoderabbitVerifyDom = (st) => {
+	st.li.dataset.coderabbitVerify = st.on ? "1" : "0";
+	const form = st.li.querySelector("form.repo-coderabbit-verify-form");
+	const btn = form?.querySelector("button.switch");
+	const onInput = form?.elements.namedItem("on");
+	if (onInput instanceof HTMLInputElement) {
+		onInput.value = st.on ? "0" : "1";
+	}
+	if (btn) {
+		btn.classList.toggle("on", st.on);
+		btn.setAttribute("aria-checked", st.on ? "true" : "false");
+		const vh = btn.querySelector(".vh");
+		if (vh) {
+			vh.textContent = st.on ? " Turn CodeRabbit verify off" : " Turn CodeRabbit verify on";
+		}
+	}
+	const badge = form?.previousElementSibling;
+	if (badge && badge.classList.contains("state")) {
+		badge.className = st.on ? "state ok" : "state";
+		badge.textContent = st.on ? "CodeRabbit verifies its drafts" : "CodeRabbit verify off";
 	}
 };
 
@@ -792,6 +815,56 @@ document.addEventListener("submit", (ev) => {
 			return;
 		}
 	}
+	if (form instanceof HTMLFormElement && form.classList.contains("repo-coderabbit-verify-form") && typeof window.fetch === "function") {
+		const li = form.closest("li.repo-item");
+		const repoName = li instanceof HTMLLIElement ? (li.dataset.repo ?? "") : "";
+		if (li instanceof HTMLLIElement && repoName !== "") {
+			ev.preventDefault();
+			if (form.dataset.busy === "1") {
+				return;
+			}
+			form.dataset.busy = "1";
+			li.dataset.mutSeq = String(Number(li.dataset.mutSeq ?? "0") + 1);
+			const prev = li.dataset.coderabbitVerify === "1";
+			const next = !prev;
+			const body = encodeFormBody({ form, sub: ev.submitter });
+			if (!li.hidden) {
+				li.dataset.keepVisible = "1";
+			}
+			applyCoderabbitVerifyDom({ li, on: next });
+			flushRepoSearch();
+			void fetch(form.action, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+					"X-Requested-With": "fetch",
+				},
+				body,
+			}).then(async (res) => {
+				const msg = !res.ok ? await res.text() : "";
+				const curLi = findRepoItem(repoName) ?? li;
+				const curForm = curLi.querySelector("form.repo-coderabbit-verify-form") ?? form;
+				delete curForm.dataset.busy;
+				delete form.dataset.busy;
+				if (!res.ok) {
+					applyCoderabbitVerifyDom({ li: curLi, on: prev });
+					syncReposPanel();
+					showProblemBanner({ msg, near: curLi });
+					return;
+				}
+				clearProblemBanner();
+			}).catch(() => {
+				const curLi = findRepoItem(repoName) ?? li;
+				const curForm = curLi.querySelector("form.repo-coderabbit-verify-form") ?? form;
+				delete curForm.dataset.busy;
+				delete form.dataset.busy;
+				applyCoderabbitVerifyDom({ li: curLi, on: prev });
+				syncReposPanel();
+				showProblemBanner({ msg: "", near: curLi });
+			});
+			return;
+		}
+	}
 	if (form instanceof HTMLFormElement && form.classList.contains("schedule-on-form") && typeof window.fetch === "function") {
 		const btn = form.querySelector("button.switch");
 		const schedLi = form.closest("li.repo");
@@ -842,7 +915,7 @@ document.addEventListener("submit", (ev) => {
 			}
 			form.dataset.busy = "1";
 			const startSeq = Number(li.dataset.mutSeq ?? "0");
-			const hadBusyToggle = ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form"].some(
+			const hadBusyToggle = ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form", "repo-coderabbit-verify-form"].some(
 				(cls) => li.querySelector("form." + cls)?.dataset.busy === "1",
 			);
 			const subBtn = ev.submitter instanceof HTMLButtonElement
@@ -893,7 +966,7 @@ document.addEventListener("submit", (ev) => {
 					const curBase = li.querySelector('input[name="base"]')?.value;
 					const curModel = li.querySelector('input[name="model"]')?.value;
 					let hasBusyToggle = false;
-					for (const cls of ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form"]) {
+					for (const cls of ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form", "repo-coderabbit-verify-form"]) {
 						if (li.querySelector("form." + cls)?.dataset.busy === "1") {
 							hasBusyToggle = true;
 							const dstForm = nextLi.querySelector("form." + cls);
@@ -915,6 +988,7 @@ document.addEventListener("submit", (ev) => {
 						applyStarDom({ li: nextLi, starred: li.dataset.starred === "1" });
 						applyTicketsDom({ li: nextLi, on: li.dataset.tickets === "1" });
 						applyCoderabbitDom({ li: nextLi, on: li.dataset.coderabbitOff !== "1" });
+						applyCoderabbitVerifyDom({ li: nextLi, on: li.dataset.coderabbitVerify === "1" });
 					}
 					const nextBase = nextLi.querySelector('input[name="base"]');
 					if (nextBase && typeof curBase === "string") {
@@ -939,6 +1013,7 @@ document.addEventListener("submit", (ev) => {
 							"form.repo-star-form button",
 							"form.repo-tickets-form button",
 							"form.repo-coderabbit-form button",
+							"form.repo-coderabbit-verify-form button",
 							"details.more > summary",
 						]) {
 							if (active.matches(sel)) {

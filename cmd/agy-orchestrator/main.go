@@ -1,8 +1,8 @@
 // Command agy-orchestrator decides when work starts and moves it along.
 //
 //	agy-orchestrator init               make this machine's folders and first configs, keeping what is there
-//	agy-orchestrator repo set | infer | issues | coderabbit | sync
-//	                                    change a repo's settings, infer its toolchain, take its GitHub issues, toggle CodeRabbit, or sync repos
+//	agy-orchestrator repo set | infer | issues | coderabbit | coderabbit-verify | sync
+//	                                    change a repo's settings, infer its toolchain, take its GitHub issues, toggle CodeRabbit review or verify, or sync repos
 //	agy-orchestrator app set            change the App config
 //	agy-orchestrator jira set | test    test Jira's details, and save them
 //	agy-orchestrator jira on | off      take Jira's tickets, or stop, keeping its settings
@@ -83,7 +83,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
-const usageText = "usage: agy-orchestrator init [--client-id ID --owner LOGIN | --token --owner LOGIN] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit NAME on|off | repo sync [--refresh] | app set [flags] | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|orchestrator | agy-rules [--write] | hydrator status|set|mcp sync|status|set [flags] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--token] | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
+const usageText = "usage: agy-orchestrator init [--client-id ID --owner LOGIN | --token --owner LOGIN] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit|coderabbit-verify NAME on|off | repo sync [--refresh] | app set [flags] | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|orchestrator | agy-rules [--write] | hydrator status|set|mcp sync|status|set [flags] | notify | doctor | start [serve's flags] | stop | page [--print] | pause | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--token] | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
 
 // commands are the orchestrator's commands, by name, which the runbook's
 // Commands table lists, each, and no other.

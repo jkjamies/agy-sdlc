@@ -29,13 +29,14 @@ import (
 // resolver's read of the pull request with pr, and records every call and
 // the login it was made with.
 type fakeGitHub struct {
-	t       *testing.T
-	mu      sync.Mutex
-	pr      map[string]any // the pull request, as the resolver's query reads it
-	calls   []string
-	bodies  []string
-	failOn  string // a call that gets a 502
-	readied bool   // the pull request has been ready before
+	t        *testing.T
+	mu       sync.Mutex
+	pr       map[string]any // the pull request, as the resolver's query reads it
+	calls    []string
+	bodies   []string
+	failOn   string // a call that gets a 502
+	failBody string // a request body substring that gets a 502
+	readied  bool   // the pull request has been ready before
 	// noDrafts refuses to open drafts, as some repositories must.
 	noDrafts bool
 	// auths are the Authorization header each call was made with.
@@ -94,6 +95,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.auths[call] = r.Header.Get("Authorization")
 	f.mu.Unlock()
 	if f.failOn != "" && strings.Contains(call, f.failOn) {
+		http.Error(w, `{"message":"no"}`, http.StatusBadGateway)
+		return
+	}
+	if f.failBody != "" && strings.Contains(string(b), f.failBody) {
 		http.Error(w, `{"message":"no"}`, http.StatusBadGateway)
 		return
 	}
@@ -1161,6 +1166,71 @@ func TestADraftAsksCodeRabbitToReviewItsHeadOnce(t *testing.T) {
 	}
 }
 
+func TestDraftVerifyPostsSeparatelyRetriesMidPassAndPersistsVerifyAskedAt(t *testing.T) {
+	t.Parallel()
+	// 1. Both review and verify enabled; mid-pass failure on verify persists
+	// AskedAt and retries only verify on the next pass without double-posting review.
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), failBody: "@coderabbitai verify"}
+	ac, cfg, dirs := appOn(t, f)
+	cfg.CodeRabbitVerify = true
+	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
+	if err == nil || !errors.Is(err, ErrActing) || !p.Asked || !p.Decision.Ask || !p.Decision.AskVerify {
+		t.Fatalf("first pass with verify failure = %+v, %v; want partial Asked=true and ErrActing", p, err)
+	}
+	rec, err := readPRRecord(dirs.pr("kw", 7))
+	if err != nil || rec.AskedAt.IsZero() || !rec.VerifyAskedAt.IsZero() {
+		t.Fatalf("after mid-pass failure: rec = %+v, %v; want AskedAt set and VerifyAskedAt zero", rec, err)
+	}
+	if bodies := f.commentBodies(); len(bodies) != 1 || !strings.HasPrefix(bodies[0], "@coderabbitai review\n") {
+		t.Fatalf("comments after partial failure = %q; want only review comment", bodies)
+	}
+	// Retry after transient failure posts only @coderabbitai verify.
+	f.failBody = ""
+	p, err = PlanRound(context.Background(), ac, cfg, dirs, 7)
+	if err != nil || !p.Asked || p.Decision.Ask || !p.Decision.AskVerify {
+		t.Fatalf("retry pass = %+v, %v; want AskVerify alone", p, err)
+	}
+	rec, err = readPRRecord(dirs.pr("kw", 7))
+	if err != nil || rec.VerifyAskedAt.IsZero() {
+		t.Fatalf("after retry: rec = %+v, %v; want VerifyAskedAt set", rec, err)
+	}
+	bodies := f.commentBodies()
+	if len(bodies) != 2 || !strings.HasPrefix(bodies[0], "@coderabbitai review\n") || !strings.HasPrefix(bodies[1], "@coderabbitai verify\n") || !strings.Contains(bodies[1], publish.VerifyMarker(sha)) {
+		t.Fatalf("comments after retry = %q; want separate review and verify comments", bodies)
+	}
+	// Subsequent pass posts nothing more (even if comments scroll away).
+	f.forget = true
+	f.pr["comments"] = map[string]any{"nodes": []any{skipSummary()}}
+	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || p.Asked || p.Promoted {
+		t.Fatalf("after both persisted: %+v, %v", p, err)
+	}
+
+	// 2. Held draft with coderabbit_off + coderabbit_verify posts only @coderabbitai verify once.
+	fHeld := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	acHeld, cfgHeld, dirsHeld := appOn(t, fHeld)
+	cfgHeld.CodeRabbitOff, cfgHeld.CodeRabbitVerify = true, true
+	if err := setUnreviewed(dirsHeld.pr("kw", 7)); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := PlanRound(context.Background(), acHeld, cfgHeld, dirsHeld, 7); err != nil || !p.Asked || p.Promoted || p.Decision.Ask || !p.Decision.AskVerify {
+		t.Fatalf("held draft (review off, verify on) = %+v, %v", p, err)
+	}
+	if bodies := fHeld.commentBodies(); len(bodies) != 1 || !strings.HasPrefix(bodies[0], "@coderabbitai verify\n") {
+		t.Fatalf("held draft comments = %q; want only verify", bodies)
+	}
+	if p, err := PlanRound(context.Background(), acHeld, cfgHeld, dirsHeld, 7); err != nil || p.Asked || p.Promoted {
+		t.Fatalf("held draft second pass = %+v, %v", p, err)
+	}
+
+	// 3. Without coderabbitai[bot] in review_bots, CodeRabbitVerify posts nothing.
+	fNoBot := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	acNoBot, cfgNoBot, dirsNoBot := appOn(t, fNoBot, "other-bot[bot]")
+	cfgNoBot.CodeRabbitVerify = true
+	if p, err := PlanRound(context.Background(), acNoBot, cfgNoBot, dirsNoBot, 7); err != nil || p.Asked || !p.Promoted {
+		t.Fatalf("without coderabbitai[bot] = %+v, %v; want immediate promotion without verify", p, err)
+	}
+}
+
 func TestADraftThatFailedToGoReadyIsNotNotedTwice(t *testing.T) {
 	t.Parallel()
 	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), failOn: " ready"}
@@ -1553,15 +1623,21 @@ func TestHeadSeen(t *testing.T) {
 	if err := setAsked(path, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	if err := setVerifyAsked(path, t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	if err := setHandoff(path, "why"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := headSeen(path, sha, t0.Add(time.Hour)); !got.At.Equal(t0) || !got.AskedAt.Equal(t0.Add(time.Minute)) {
-		t.Fatalf("the same head seen again = %+v; it keeps its first sight and its ask", got)
+	if got, _ := headSeen(path, sha, t0.Add(time.Hour)); !got.At.Equal(t0) || !got.AskedAt.Equal(t0.Add(time.Minute)) || !got.VerifyAskedAt.Equal(t0.Add(2*time.Minute)) {
+		t.Fatalf("the same head seen again = %+v; it keeps its first sight and its asks", got)
+	}
+	if got, _ := headSeen(path, sha, t0.Add(90*time.Second)); !got.AskedAt.Equal(t0.Add(time.Minute)) || !got.VerifyAskedAt.IsZero() {
+		t.Fatalf("future VerifyAskedAt = %+v; must clear when clock moves back", got)
 	}
 	other := strings.Repeat("f", 40)
 	got, _ := headSeen(path, other, t0.Add(time.Hour))
-	if !got.At.Equal(t0.Add(time.Hour)) || !got.AskedAt.IsZero() {
+	if !got.At.Equal(t0.Add(time.Hour)) || !got.AskedAt.IsZero() || !got.VerifyAskedAt.IsZero() {
 		t.Fatalf("a new head = %+v; it starts its own wait, unasked", got)
 	}
 	if got.Handoff != "why" {
