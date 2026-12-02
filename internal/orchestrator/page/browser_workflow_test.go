@@ -638,3 +638,144 @@ func TestLeftPerRoundHistoryDisclosuresAndThemesInABrowser(t *testing.T) {
 		t.Fatalf("round history theme colors did not adapt: dark=%+v light=%+v", got.Dark, got.Light)
 	}
 }
+
+func TestLeftPatchDisclosureCollapsesByDefaultAndPersistsAcrossRefreshInABrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	rec := record("KW-93", store.Queued, "Patch disclosure browser check", "running")
+	rec.Runs = []store.Run{{TaskID: "KW-93-r1", Stage: "run", FinishedAt: now.Add(-10 * time.Minute), Outcome: string(task.NeedsHuman), Rounds: 1}}
+	f.recs = []store.Record{rec}
+	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-93", Since: now.Add(-2 * time.Minute)}}}
+
+	var liveStep atomic.Int32
+	liveStep.Store(7)
+	f.page.Progress = func(taskID string) (RunProgress, bool, error) {
+		if !strings.EqualFold(taskID, "KW-93") {
+			return RunProgress{}, false, nil
+		}
+		s := int(liveStep.Load())
+		return RunProgress{
+			TaskID:         "KW-93",
+			Mode:           "continue",
+			Stage:          string(task.StageAgent),
+			Round:          1,
+			MaxRounds:      4,
+			StartedAt:      now.Add(-2 * time.Minute),
+			UpdatedAt:      now.Add(-5 * time.Second),
+			StepIndex:      &s,
+			StepBreadcrumb: fmt.Sprintf("step %d edit_file patch.go", s),
+		}, true, nil
+	}
+	multiPatch := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+newA\n+newB\n" +
+		"diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n same\n"
+	f.page.Left = func(string) (RunLeft, error) {
+		return RunLeft{
+			TaskID:   "KW-93-r1",
+			Outcome:  string(task.NeedsHuman),
+			Reason:   "checks failed",
+			Patch:    multiPatch,
+			PatchCut: true,
+			PatchAt:  "/out/change.patch",
+		}, nil
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+
+	probe := `(async () => {
+		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+		const until = async (pred, limit) => {
+			for (let i = 0; i < limit; i++) {
+				if (pred()) return true;
+				await wait(250);
+			}
+			return false;
+		};
+		await until(() => document.documentElement.classList.contains('js'), 40);
+		const patchSec = document.getElementById('patch');
+		const patchDet = () => document.querySelector('#patch details[data-disclosure="patch-kw-93"]');
+		const summaryText = patchDet()?.querySelector('summary')?.textContent || '';
+		const initiallyCollapsed = Boolean(patchSec && patchDet() && !patchDet().open);
+		const snapTheme = (theme) => {
+			document.documentElement.dataset.theme = theme;
+			const addEl = patchDet()?.querySelector('.patch-add');
+			const delEl = patchDet()?.querySelector('.patch-del');
+			return {
+				add: addEl ? getComputedStyle(addEl).color : '',
+				del: delEl ? getComputedStyle(delEl).color : '',
+			};
+		};
+		const dark = snapTheme('dark');
+		const light = snapTheme('light');
+		patchDet().querySelector('summary').click();
+		const openedAfterClick = Boolean(patchDet() && patchDet().open);
+		const diffHeight = patchDet()?.querySelector('.pass-body pre.diff')?.getBoundingClientRect().height || 0;
+		const persistedKey = await until(() => (sessionStorage.getItem('agy-page-scroll') || '').includes('patch-kw-93'), 20);
+		const refreshed = await until(() => document.getElementById('active-pass')?.textContent.includes('step 8 edit_file patch.go'), 40);
+		const stayedOpen = Boolean(patchDet() && patchDet().open);
+		const out = document.createElement('pre');
+		out.id = 'probe-patch';
+		out.textContent = JSON.stringify({initiallyCollapsed, summaryText, dark, light, openedAfterClick, diffHeight, persistedKey, refreshed, stayedOpen});
+		document.body.appendChild(out);
+	})()`
+
+	var injected atomic.Bool
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/"+testKey+"/record/KW-93/left" {
+			if injected.CompareAndSwap(false, true) {
+				recW := httptest.NewRecorder()
+				f.page.ServeHTTP(recW, r)
+				for k, v := range recW.Header() {
+					if k != "Content-Security-Policy" && k != "Content-Length" {
+						w.Header()[k] = v
+					}
+				}
+				w.WriteHeader(recW.Code)
+				_, _ = w.Write([]byte(strings.Replace(recW.Body.String(), "</body>", "<script>"+probe+"</script></body>", 1)))
+				return
+			}
+			liveStep.Store(8)
+		}
+		f.page.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	dom := dumpDOMBudget(t, browser, "http://"+f.page.Addr+"/"+testKey+"/record/KW-93/left", 15000)
+	m := regexp.MustCompile(`(?s)<pre id="probe-patch">(.*?)</pre>`).FindStringSubmatch(dom)
+	if m == nil {
+		t.Fatalf("missing patch browser probe:\n%.1000s", dom)
+	}
+	type patchColors struct {
+		Add string `json:"add"`
+		Del string `json:"del"`
+	}
+	var got struct {
+		InitiallyCollapsed bool        `json:"initiallyCollapsed"`
+		SummaryText        string      `json:"summaryText"`
+		Dark               patchColors `json:"dark"`
+		Light              patchColors `json:"light"`
+		OpenedAfterClick   bool        `json:"openedAfterClick"`
+		DiffHeight         float64     `json:"diffHeight"`
+		PersistedKey       bool        `json:"persistedKey"`
+		Refreshed          bool        `json:"refreshed"`
+		StayedOpen         bool        `json:"stayedOpen"`
+	}
+	if err := json.Unmarshal([]byte(m[1]), &got); err != nil {
+		t.Fatalf("unmarshal patch probe %q: %v", m[1], err)
+	}
+	if !got.InitiallyCollapsed || !got.OpenedAfterClick || got.DiffHeight <= 0 || !got.PersistedKey || !got.Refreshed || !got.StayedOpen {
+		t.Fatalf("patch disclosure browser probe failed: %+v", got)
+	}
+	for _, want := range []string{"The patch", "2 files", "+2", "-1", "truncated"} {
+		if !strings.Contains(got.SummaryText, want) {
+			t.Errorf("patch summary %q missing %q", got.SummaryText, want)
+		}
+	}
+	if got.Dark.Add == "" || got.Dark.Del == "" || got.Dark.Add == got.Dark.Del || got.Dark.Add == got.Light.Add || got.Dark.Del == got.Light.Del {
+		t.Fatalf("patch summary diff colors did not adapt across dark/light themes: dark=%+v light=%+v", got.Dark, got.Light)
+	}
+}

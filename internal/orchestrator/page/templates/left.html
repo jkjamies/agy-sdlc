@@ -106,10 +106,14 @@
 <div class="panel-head"><h2>Review findings (1..N)</h2><span class="muted num panel-meta">{{plain .CountLabel}}</span></div>
 {{template "reviewhistory" .}}
 </section>{{end}}
-{{if .Patch}}<section class="panel" aria-label="The patch">
-<h2>The patch</h2>
+{{if .Patch}}<section class="panel" id="patch" aria-label="The patch">
+<details class="pass-group" data-disclosure="{{$.PatchDisclosureKey}}">
+<summary class="pass-head"><h2>The patch</h2>{{with $.PatchStats}}<span class="muted num">{{if .Files}}{{.Files}} {{if eq .Files 1}}file{{else}}files{{end}} · {{end}}<span class="patch-add">+{{.Added}}</span> / <span class="patch-del">-{{.Deleted}}</span></span>{{end}}{{if .PatchCut}}<span class="state warn">truncated</span>{{end}}</summary>
+<div class="pass-body">
 {{if or .PatchCut .PatchAt}}<p class="muted">{{if .PatchCut}}Only its start shows here: it runs longer. {{end}}{{with .PatchAt}}The whole patch is at <span class="mono">{{plain .}}</span>.{{end}}</p>{{end}}
 <pre class="diff">{{range diff .Patch}}{{if .Kind}}<span class="{{.Kind}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</pre>
+</div>
+</details>
 </section>{{end}}{{end}}
 {{with .MultiPass}}<section class="panel pass-summary" aria-label="Multi-pass overview">
 <div class="panel-head">{{icon "run"}}<h2>Multi-pass overview</h2><span class="muted num">{{.TotalPasses}} {{if eq .TotalPasses 1}}pass{{else}}passes{{end}} · {{.TotalRounds}} {{if eq .TotalRounds 1}}round{{else}}rounds{{end}} · {{.TotalDuration}}</span></div>

@@ -1,9 +1,11 @@
 /* Live worker progress, diff, active banner, and past passes on /left */
-#live-progress,#live-rounds,#live-checks,#live-review,#live-addressing,#how-ended,#rounds,#checks,#agent-steps,#review{scroll-margin-top:4.5rem}
+#live-progress,#live-rounds,#live-checks,#live-review,#live-addressing,#how-ended,#rounds,#checks,#agent-steps,#review,#patch{scroll-margin-top:4.5rem}
 .diff .file{font-weight:650}
 .diff .hunk{color:var(--muted)}
 .diff .add{color:var(--done)}
 .diff .del{color:var(--fail)}
+.patch-add{color:var(--done);font-weight:600}
+.patch-del{color:var(--fail);font-weight:600}
 .gauges{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.75rem;margin-top:1rem;padding-top:.9rem;border-top:1px solid var(--line)}
 .gauge{display:flex;flex-direction:column;gap:.35rem;padding:.65rem .75rem;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);--c:var(--work)}
 .gauge.warn{--c:var(--need);border-color:color-mix(in srgb,var(--need) 45%,var(--line))}

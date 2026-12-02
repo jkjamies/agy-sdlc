@@ -303,9 +303,13 @@ alongside `page.ts`/`page.js`.
   `Question:` verification probes as `question` warn pills alongside severity
   pills, and never accumulating rounds across separate worker passes)—the end
   of the last round's agent step log on a non-publishable run where no check
-  failed, and the patch, whose added, removed
-  and header lines show in their own colors, with where the log and the whole
-  patch are. Each part is cut to a size: each round's failed check log and the
+  failed, and the patch (`#patch`), collapsed by default inside `<details
+  class="pass-group" data-disclosure="patch-<lower(recordID)>">` (persisted by
+  `page.js`) with a `<summary class="pass-head">` displaying `The patch`,
+  diff-derived file and `+add / -del` line counts (omitted when zero, such as on
+  withheld patches), and a `truncated` warn pill when `PatchCut` holds, keeping
+  the `PatchCut`/`PatchAt` note and colored `<pre class="diff">` (added, removed,
+  and header lines in their own colors) inside `.pass-body`. Each part is cut to a size: each round's failed check log and the
   agent step log to their last `16 KiB` from a line start, each reviewed round's
   CodeRabbit log read to `8 MiB` and `100` findings per round, the patch to its
   first `256 KiB` at a line's end, and a reason, summary or finding to `2,000`

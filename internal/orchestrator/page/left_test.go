@@ -56,8 +56,13 @@ func TestARecordShowsWhatItsLastRunLeft(t *testing.T) {
 		`<td class="mono">test</td><td><span class="state fail">failed</span></td><td class="num">41s</td>`,
 		"The end of test's log", "Its log is at <span class=\"mono\">/h/out/logs/round-1-test.log</span>", "<pre>--- FAIL: TestParse &lt;script&gt;</pre>",
 		"<h2>Review findings (1..N)</h2>", "1 reviewed round", `<span class="state fail">major</span>`, "x.go:3", "off by one",
-		// The patch, a line of each kind, its text escaped, + too: a
+		// The patch, collapsed by default with stats and truncated pill in summary,
+		// and a line of each kind inside .pass-body, its text escaped, + too: a
 		// removed line that starts "--" is still one.
+		`<section class="panel" id="patch" aria-label="The patch">`,
+		`<details class="pass-group" data-disclosure="patch-kw-1">`,
+		`<h2>The patch</h2><span class="muted num">1 file · <span class="patch-add">+1</span> / <span class="patch-del">-2</span></span><span class="state warn">truncated</span>`,
+		`<div class="pass-body">`,
 		"<span class=\"file\">diff --git a/x b/x\n</span>", "<span class=\"file\">--- a/x\n</span>", "<span class=\"file\">&#43;&#43;&#43; b/x\n</span>",
 		"<span class=\"hunk\">@@ -1 &#43;1 @@\n</span>", "<span class=\"del\">--- a removed line\n</span>", "<span class=\"del\">-old\n</span>",
 		"<span class=\"add\">&#43;&lt;new&gt;\n</span> same\n",
@@ -68,6 +73,9 @@ func TestARecordShowsWhatItsLastRunLeft(t *testing.T) {
 			t.Errorf("what the run left lacks %q", want)
 		}
 	}
+	if strings.Contains(body, `data-disclosure="patch-kw-1" open`) {
+		t.Errorf("patch disclosure should render collapsed by default:\n%s", body)
+	}
 	// Single-round passes show no dropdowns in Checks or Review findings.
 	if strings.Contains(body, `data-disclosure="left-checks-`) || strings.Contains(body, `data-disclosure="left-review-`) {
 		t.Errorf("single-round pass rendered unexpected round dropdown:\n%s", body)
@@ -77,12 +85,12 @@ func TestARecordShowsWhatItsLastRunLeft(t *testing.T) {
 			t.Errorf("what the run left has %q, from what the worker wrote", bad)
 		}
 	}
-	// A patch shown whole says only where it is.
+	// A patch shown whole says only where it is, and omits the truncated pill.
 	left.PatchCut = false
 	left.Steps = "[+0.1s] step read_file <script>\n"
 	left.StepsAt = "/h/out/logs/agent-1.steps.log"
 	stepBody := f.get(t, key+"record/KW-1/left").Body.String()
-	if strings.Contains(stepBody, "Only its start") || !strings.Contains(stepBody, "/h/out/change.patch") {
+	if strings.Contains(stepBody, "Only its start") || strings.Contains(stepBody, `<span class="state warn">truncated</span>`) || !strings.Contains(stepBody, "/h/out/change.patch") {
 		t.Errorf("a whole patch:\n%s", stepBody)
 	}
 	for _, want := range []string{"The end of the agent's step log", "/h/out/logs/agent-1.steps.log", "<pre>[&#43;0.1s] step read_file &lt;script&gt;\n</pre>"} {
@@ -648,5 +656,109 @@ func TestLeftShowsPerRoundChecksAndReviewFindingsHistoryInAscendingOrder(t *test
 		if !strings.Contains(incBody, want) {
 			t.Errorf("incomplete review /left missing %q:\n%s", want, incBody)
 		}
+	}
+}
+
+func TestPatchSummaryAndCollapsiblePatchPanel(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]string{
+		"KW-1":   "patch-kw-1",
+		"  kw-2": "patch-kw-2",
+		"":       "patch",
+	} {
+		if got := patchDisclosureKey(input); got != want {
+			t.Errorf("patchDisclosureKey(%q) = %q, want %q", input, got, want)
+		}
+	}
+
+	multiFilePatch := "diff --git a/a.go b/a.go\nnew file mode 100644\n--- /dev/null\n+++ b/a.go\n@@ -0,0 +1,2 @@\n+line1\n+line2\n" +
+		"diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1,2 +1,1 @@\n--- double-dash removed\n same\n"
+	cases := []struct {
+		name  string
+		patch string
+		want  patchSummary
+	}{
+		{
+			name:  "empty",
+			patch: "",
+			want:  patchSummary{},
+		},
+		{
+			name:  "withheld",
+			patch: "(withheld: it looked like it held a credential)",
+			want:  patchSummary{},
+		},
+		{
+			name:  "binary",
+			patch: "diff --git a/img.png b/img.png\nBinary files /dev/null and b/img.png differ\n",
+			want:  patchSummary{Files: 1, HasStats: true},
+		},
+		{
+			name:  "headerless_hunk",
+			patch: "@@ -1 +1 @@\n-old\n+new\n",
+			want:  patchSummary{Added: 1, Deleted: 1, HasStats: true},
+		},
+		{
+			name:  "multi_file",
+			patch: multiFilePatch,
+			want:  patchSummary{Files: 2, Added: 2, Deleted: 1, HasStats: true},
+		},
+	}
+	for _, tc := range cases {
+		if got := summarizePatch(tc.patch); got != tc.want {
+			t.Errorf("%s: summarizePatch() = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+
+	f := newFixture()
+	rec := record("KW-86", store.Published, "Collapsible patch panel", "ready")
+	rec.PR = 86
+	rec.Runs = []store.Run{{TaskID: "KW-86", Stage: "run", FinishedAt: now.Add(-5 * time.Minute), Outcome: string(task.ReadyForPR), Rounds: 1}}
+	f.recs = []store.Record{rec}
+
+	var curLeft RunLeft
+	f.page.Left = func(string) (RunLeft, error) { return curLeft, nil }
+	key := "/" + testKey + "/"
+
+	twoFilePatch := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n+first\n+second\n" +
+		"diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-removed\n"
+	curLeft = RunLeft{
+		TaskID:  "KW-86",
+		Outcome: string(task.ReadyForPR),
+		Patch:   twoFilePatch,
+		PatchAt: "/h/out/change.patch",
+	}
+	multiBody := f.get(t, key+"record/KW-86/left").Body.String()
+	for _, want := range []string{
+		`<section class="panel" id="patch" aria-label="The patch">`,
+		`<details class="pass-group" data-disclosure="patch-kw-86">`,
+		`<h2>The patch</h2><span class="muted num">2 files · <span class="patch-add">+2</span> / <span class="patch-del">-1</span></span></summary>`,
+		`<div class="pass-body">`,
+		`The whole patch is at <span class="mono">/h/out/change.patch</span>.`,
+	} {
+		if !strings.Contains(multiBody, want) {
+			t.Errorf("multi-file /left missing %q:\n%s", want, multiBody)
+		}
+	}
+	if strings.Contains(multiBody, `<span class="state warn">truncated</span>`) || strings.Contains(multiBody, `data-disclosure="patch-kw-86" open`) {
+		t.Errorf("non-truncated patch rendered truncated pill or open attribute:\n%s", multiBody)
+	}
+
+	curLeft = RunLeft{TaskID: "KW-86", Outcome: string(task.NeedsHuman), Patch: "(withheld: it looked like it held a credential)", PatchAt: "/h/out/change.patch"}
+	withheldBody := f.get(t, key+"record/KW-86/left").Body.String()
+	if !strings.Contains(withheldBody, `<summary class="pass-head"><h2>The patch</h2></summary>`) || strings.Contains(withheldBody, `class="patch-add"`) || strings.Contains(withheldBody, `class="patch-del"`) || strings.Contains(withheldBody, "0 files") {
+		t.Errorf("withheld patch rendered unexpected stats:\n%s", withheldBody)
+	}
+
+	curLeft = RunLeft{TaskID: "KW-86", Outcome: string(task.ReadyForPR), Patch: "@@ -1 +1 @@\n-old\n+new\n"}
+	hunkBody := f.get(t, key+"record/KW-86/left").Body.String()
+	if !strings.Contains(hunkBody, `<h2>The patch</h2><span class="muted num"><span class="patch-add">+1</span> / <span class="patch-del">-1</span></span></summary>`) || strings.Contains(hunkBody, "0 files") {
+		t.Errorf("headerless hunk /left summary unexpected:\n%s", hunkBody)
+	}
+
+	curLeft = RunLeft{TaskID: "KW-86", Outcome: string(task.ReadyForPR)}
+	emptyBody := f.get(t, key+"record/KW-86/left").Body.String()
+	if strings.Contains(emptyBody, `id="patch"`) {
+		t.Errorf("empty patch unexpectedly rendered #patch section:\n%s", emptyBody)
 	}
 }
