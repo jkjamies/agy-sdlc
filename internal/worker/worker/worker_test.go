@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -565,10 +566,9 @@ func TestStartingClearsTheCheckoutsCrashedRunsLeft(t *testing.T) {
 func TestAgentSetsSlidingTimeoutMaxDurationAndSlotIsolation(t *testing.T) {
 	t.Parallel()
 	w := newWorker(t, ready)
-	w.Sandbox = true
 	tk := newTask("KW-9")
 	tk.ApplyDefaults()
-	ag, err := w.newAgent(tk, tk.RepoConfig, 2, MaxConcurrency, nil)
+	ag, err := w.newAgent(tk, tk.RepoConfig, 2, MaxConcurrency, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,7 +576,7 @@ func TestAgentSetsSlidingTimeoutMaxDurationAndSlotIsolation(t *testing.T) {
 	if time.Duration(spec.Task.Budget.AgentTimeout) != 20*time.Minute || spec.Task.Budget.Duration() != task.DefaultMaxDuration {
 		t.Fatalf("Timeout = %s, MaxDuration = %s; want 20m and %s", time.Duration(spec.Task.Budget.AgentTimeout), spec.Task.Budget.Duration(), task.DefaultMaxDuration)
 	}
-	if spec.Model() != task.DefaultModel || !spec.Sandbox || spec.Slot != 2 || spec.Slots != MaxConcurrency || filepath.Base(spec.SchemaPath) != "slot-2-agent-report.json" {
+	if spec.Model() != task.DefaultModel || spec.Slot != 2 || spec.Slots != MaxConcurrency {
 		t.Fatalf("spec = %+v", spec)
 	}
 
@@ -584,15 +584,15 @@ func TestAgentSetsSlidingTimeoutMaxDurationAndSlotIsolation(t *testing.T) {
 	tk.Budget.AgentTimeout = task.Duration(15 * time.Minute)
 	tk.Budget.MaxDuration = task.Duration(45 * time.Minute)
 	tk.RepoConfig.Env = map[string]string{"NODE_ENV": "test"}
-	ag, err = w.newAgent(tk, tk.RepoConfig, 3, MaxConcurrency, nil)
+	ag, err = w.newAgent(tk, tk.RepoConfig, 3, MaxConcurrency, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	spec = ag.(stubAgent).spec
-	if time.Duration(spec.Task.Budget.AgentTimeout) != 15*time.Minute || spec.Task.Budget.Duration() != 45*time.Minute || filepath.Base(spec.SchemaPath) != "slot-3-agent-report-resolve.json" {
+	if time.Duration(spec.Task.Budget.AgentTimeout) != 15*time.Minute || spec.Task.Budget.Duration() != 45*time.Minute || spec.Task.Kind != task.KindResolve {
 		t.Fatalf("resolve spec = %+v", spec)
 	}
-	if _, err := w.newAgent(tk, tk.RepoConfig, 0, MaxConcurrency, nil); err == nil {
+	if _, err := w.newAgent(tk, tk.RepoConfig, 0, MaxConcurrency, nil, nil); err == nil {
 		t.Fatal("newAgent() accepted invalid slot 0")
 	}
 }
@@ -687,13 +687,26 @@ func TestExecuteClaimsSlotsAndIsolatesCheckouts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// With slot 3 free and real, Execute writes slot-3's schema and runs in slot-3.
+	// With slot 3 free and real, Execute passes slot 3 to NewAgent and runs in slot-3.
+	var gotSpec agentrt.AgentSpec
+	var sawFactory bool
+	w.NewAgent = func(spec agentrt.AgentSpec) (agentrt.Agent, error) {
+		gotSpec = spec
+		sawFactory = true
+		return stubFactory(spec)
+	}
 	res, err := w.Execute(context.Background(), tk, tk.RepoConfig)
 	if err != nil || res.Outcome != task.Failed {
 		t.Fatalf("Execute() = %+v, %v", res, err)
 	}
-	if _, err := os.Stat(filepath.Join(w.Layout.State, "schemas", "slot-3-agent-report.json")); err != nil {
-		t.Fatalf("slot-3 schema missing: %v", err)
+	if !sawFactory || gotSpec.Slot != 3 || gotSpec.Slots != MaxConcurrency {
+		t.Fatalf("NewAgent spec = %+v (called=%v); want slot 3 of %d", gotSpec, sawFactory, MaxConcurrency)
+	}
+	if seatbelt.Available() && gotSpec.CheckSandbox == nil {
+		t.Fatal("NewAgent spec missing CheckSandbox when SandboxChecks=true")
+	}
+	if _, err := os.Stat(slot3); err != nil {
+		t.Fatalf("slot-3 checkout dir missing: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(w.Layout.For("KW-10").Out, "result.json")); err != nil {
 		t.Fatalf("result.json missing under state root: %v", err)
@@ -1017,7 +1030,7 @@ func TestExecuteStagesReadOnlyDiffDirOnBaseSyncAndResume(t *testing.T) {
 	tk.RepoConfig = tk.RepoConfig.WithDefaults()
 	tk.RepoConfig.CloneURL = filepath.Join(t.TempDir(), "missing-repo.git")
 
-	ag, err := w.newAgent(tk, tk.RepoConfig, 1, MaxConcurrency, []string{diffDir})
+	ag, err := w.newAgent(tk, tk.RepoConfig, 1, MaxConcurrency, []string{diffDir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1055,7 +1068,7 @@ func TestExecuteStagesReadOnlyLogDirForAllTasks(t *testing.T) {
 	tk.RepoConfig = tk.RepoConfig.WithDefaults()
 	tk.RepoConfig.CloneURL = filepath.Join(t.TempDir(), "missing-repo.git")
 
-	ag, err := w.newAgent(tk, tk.RepoConfig, 1, MaxConcurrency, []string{logDir})
+	ag, err := w.newAgent(tk, tk.RepoConfig, 1, MaxConcurrency, []string{logDir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1246,7 +1259,7 @@ func TestStageContextDirAndRemoteAttachmentStaging(t *testing.T) {
 	}
 	tkLocal.ApplyDefaults()
 	tkLocal.RepoConfig = tkLocal.RepoConfig.WithDefaults()
-	ag, err := wLocal.newAgent(tkLocal, tkLocal.RepoConfig, 1, MaxConcurrency, []string{ctxDir})
+	ag, err := wLocal.newAgent(tkLocal, tkLocal.RepoConfig, 1, MaxConcurrency, []string{ctxDir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

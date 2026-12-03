@@ -262,7 +262,7 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 	if r.Run != nil {
 		run, err = r.Run(ctx, runner, workDir, prompt)
 	} else {
-		run, err = runner.RunTurnOpts(ctx, workDir, prompt, "", agentrt.TurnOpts{
+		run, err = runner.RunTurn(ctx, workDir, prompt, "", agentrt.TurnOpts{
 			Steps:      stepFile,
 			OnProgress: onProgress,
 		})

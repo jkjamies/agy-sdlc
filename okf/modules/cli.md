@@ -1,7 +1,7 @@
 ---
 type: Package
 title: CLI
-description: The agy-worker binary, covering its commands, shared flags, the credential guard, schemas and exit codes.
+description: The agy-worker and adk-worker binaries and shared workercli helpers, covering their commands, flags, credential guard, runtime wiring, and exit codes.
 tags: [cli, configuration, credentials]
 resource: cmd/agy-worker
 sensitivity: internal
@@ -15,16 +15,33 @@ verified:
 
 # CLI
 
-`cmd/agy-worker` is one binary with four commands, and `version`:
+`cmd/agy-worker` and `cmd/adk-worker` share pure-stdlib execution helpers in
+`internal/worker/workercli` (`Run`, `Serve`, `KeyGuard`, `LoadTask`, `Report`,
+`ExitCode`, `Version`, and `OwnerLoginSecretPaths` / `ReadableOwnerLogin`) so
+neither binary duplicates worker CLI wiring.
+
+`cmd/agy-worker` stays 100% stdlib-only and provides four commands plus `version`:
 - [run](/workflows/run.md);
 - [publish](/workflows/publish.md);
 - [resolve](/workflows/resolve.md);
 - `serve`, which runs tasks from the orchestrator's queue
   ([orchestrate](/workflows/orchestrate.md)).
 
-`publish` and `resolve` are thin wrappers over [flow](/modules/flow.md),
-and `run` and `serve` over [worker](/modules/worker.md) (wiring
-`agy.NewFactory("agy")` into `worker.Worker.NewAgent`). The orchestrator,
+`cmd/adk-worker` is a slim peer worker binary providing **`run`, `serve`, and
+`version` only** (omitting `publish` and `resolve` and linking zero GitHub,
+publisher, `app`, or `agy` code) ([Architecture tests](/tooling/architecture-tests.md)).
+It wires `adk.NewFactory(...)` ([adk](/modules/adk.md)) into `worker.Worker.NewAgent`,
+configures Gemini Developer API or Vertex AI via `--provider` (`ADK_PROVIDER`),
+`--api-key-file` (`ADK_API_KEY_FILE`), `--project` (`GOOGLE_CLOUD_PROJECT`),
+`--location` (`GOOGLE_CLOUD_LOCATION`), `--credentials-file`
+(`ADK_CREDENTIALS_FILE`), `--default-model` (`ADK_DEFAULT_MODEL`), and
+`--max-steps` (`ADK_MAX_STEPS`), and feeds its `--owner-login` path, configured
+secret files (`models.Config.SecretFiles()`), and `~/.config/gcloud` (for
+Vertex ADC) into `worker.Worker.Secrets`.
+
+In `cmd/agy-worker`, `publish` and `resolve` are thin wrappers over
+[flow](/modules/flow.md), and `run` and `serve` over [worker](/modules/worker.md)
+(wiring `agy.NewFactory("agy", sandbox)` into `worker.Worker.NewAgent`). The orchestrator,
 `cmd/orchestrator`, calls the same functions: with
 `serve --shared-user`, it runs the worker's loop in its own process, its
 `repo` subcommands (`set`, `infer`, `issues`, `coderabbit`, `coderabbit-verify`,
@@ -75,7 +92,7 @@ no repo config files from disk.
 
 ## Which build
 
-Both binaries take `version`, or `--version`: the version a release stamps
+All three binaries (`orchestrator`, `agy-worker`, and `adk-worker`) take `version`, or `--version`: the version a release stamps
 in with `-ldflags "-X main.version=<tag>"`, `dev` for a build from source,
 then the commit, its time and the Go version where the build recorded
 them, with a commit built from a changed tree marked modified
@@ -83,8 +100,9 @@ them, with a commit built from a changed tree marked modified
 
 ## Schemas and exit codes
 
-`run` writes the [agentrt](/modules/agentrt.md) report schema for the task's kind to
-`<state>/schemas/slot-<slot>-<schema>.json` and passes its path to the injected
-agent ([agy](/modules/agy.md)). Every
-command exits `0` when done, `2` when a person is needed, `3` when unreviewed
+For `agy-worker`, `agy.NewFactory` writes the [agentrt](/modules/agentrt.md)
+report schema for the task's kind to `<state>/schemas/slot-<slot>-<schema>.json`
+for `agy --json-schema` ([agy](/modules/agy.md)); `adk-worker` validates
+`submit_report` tool calls against the same schemas in process ([adk](/modules/adk.md)).
+Every command exits `0` when done, `2` when a person is needed, `3` when unreviewed
 and `1` when it failed.

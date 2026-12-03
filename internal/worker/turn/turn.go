@@ -223,7 +223,11 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 		round.Verdict = "agent run untrusted: " + problem
 		fail := round.Verdict
 		if len(res.Denied) > 0 {
-			fail += "; agy denied " + strings.Join(res.Denied, ", ")
+			label := res.Runtime
+			if label == "" {
+				label = "agy"
+			}
+			fail += "; " + label + " denied " + strings.Join(res.Denied, ", ")
 		}
 		out.FailReason = fail
 		return out
@@ -302,7 +306,7 @@ func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, 
 }
 
 func (r *Runner) canContinue(ctx context.Context, res agentrt.Run) bool {
-	transient := res.ExitCode != 0 || res.Envelope.Status == "ERROR" || res.Stalled > 0
+	transient := res.Incomplete || res.ExitCode != 0 || res.Envelope.Status == "ERROR" || res.Stalled > 0
 	if !transient || res.TimedOut > 0 || len(res.Denied) > 0 || res.Envelope.ConversationID == "" {
 		return false
 	}
@@ -331,25 +335,19 @@ func (r *Runner) canRecoverDenial(ctx context.Context, res agentrt.Run) bool {
 }
 
 func (r *Runner) callAgent(ctx context.Context, prompt, conv string, maxDur time.Duration, steps io.Writer) (agentrt.Run, error) {
-	if ta, ok := r.Agent.(agentrt.TurnOptsAgent); ok {
-		var baseUsage map[string]agentrt.Usage
-		if r.Usage != nil {
-			baseUsage = r.Usage.Snapshot()
-		}
-		return ta.RunTurnOpts(ctx, r.Checkout, prompt, conv, agentrt.TurnOpts{
-			MaxDuration: maxDur,
-			Steps:       steps,
-			OnProgress: func(tp agentrt.TurnProgress) {
-				if r.OnStepProgress != nil {
-					r.OnStepProgress(tp, conv, baseUsage)
-				}
-			},
-		})
+	var baseUsage map[string]agentrt.Usage
+	if r.Usage != nil {
+		baseUsage = r.Usage.Snapshot()
 	}
-	if ta, ok := r.Agent.(agentrt.TurnAgent); ok {
-		return ta.RunTurn(ctx, r.Checkout, prompt, conv, maxDur, steps)
-	}
-	return r.Agent.Run(ctx, r.Checkout, prompt, conv)
+	return r.Agent.RunTurn(ctx, r.Checkout, prompt, conv, agentrt.TurnOpts{
+		MaxDuration: maxDur,
+		Steps:       steps,
+		OnProgress: func(tp agentrt.TurnProgress) {
+			if r.OnStepProgress != nil {
+				r.OnStepProgress(tp, conv, baseUsage)
+			}
+		},
+	})
 }
 
 func (r *Runner) recordTurn(round *task.Round, res agentrt.Run, conversation *string, out *Outcome) {
@@ -400,7 +398,11 @@ func (r *Runner) prompts() Prompts {
 	if r.Prompts != nil {
 		return r.Prompts()
 	}
-	return Prompts{}
+	var p Prompts
+	if sp, ok := r.Agent.(agentrt.PromptScopeProvider); ok {
+		p.Scope = sp
+	}
+	return p
 }
 
 func (r *Runner) now() time.Time {

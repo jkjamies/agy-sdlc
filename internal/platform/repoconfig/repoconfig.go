@@ -180,12 +180,28 @@ const (
 	MaxBudgetDuration     = 12 * time.Hour
 )
 
-// modelPattern is an agy model ID: letters, digits, dots, underscores and
-// dashes, starting with a letter or digit so it can never be read as a flag.
-var modelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+// modelSegmentPattern matches one segment of a model ID or Vertex AI resource
+// path: letters, digits, dots, underscores and dashes, starting with a letter
+// or digit so it can never be read as a flag.
+var modelSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 
-// ValidModel reports whether s can name an agy model.
-func ValidModel(s string) bool { return modelPattern.MatchString(s) }
+// maxModelLen caps a full model ID or Vertex AI model resource path.
+const maxModelLen = 256
+
+// ValidModel reports whether s can name a model ID or slash-separated Vertex
+// AI model resource path without path traversal, leading dashes, whitespace,
+// control characters, or shell metacharacters.
+func ValidModel(s string) bool {
+	if s == "" || len(s) > maxModelLen || strings.Contains(s, "..") {
+		return false
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if !modelSegmentPattern.MatchString(seg) {
+			return false
+		}
+	}
+	return true
+}
 
 // CheckFixes returns MaxCheckFixes, or DefaultCheckFixes when it was not set.
 func (b Budget) CheckFixes() int {

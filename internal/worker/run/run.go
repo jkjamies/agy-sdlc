@@ -259,8 +259,13 @@ func (r *runner) prompts() turn.Prompts {
 	if r.ws.HasMergePrep {
 		mp = &r.ws.MergePrep
 	}
+	var scope agentrt.PromptScopeProvider
+	if sp, ok := r.d.Agent.(agentrt.PromptScopeProvider); ok {
+		scope = sp
+	}
 	return turn.Prompts{
 		Fence:            r.d.Fence,
+		Scope:            scope,
 		ReadOnlyDirs:     r.ws.ReadOnlyDirs,
 		UnsandboxedAgent: r.d.UnsandboxedAgent,
 		MergePrep:        mp,

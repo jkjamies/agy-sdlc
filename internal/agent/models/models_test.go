@@ -2,54 +2,24 @@ package models
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
-
-// fakeOllama answers /api/chat with lines, and keeps the request it got.
-func fakeOllama(t *testing.T, status int, lines ...string) (*httptest.Server, *map[string]any) {
-	got := &map[string]any{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/chat" {
-			http.NotFound(w, r)
-			return
-		}
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, got)
-		w.WriteHeader(status)
-		for _, l := range lines {
-			io.WriteString(w, l+"\n")
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv, got
-}
-
-func schema() *genai.Schema {
-	return &genai.Schema{Type: genai.TypeObject, Required: []string{"ok"}, Properties: map[string]*genai.Schema{
-		"ok":   {Type: genai.TypeBoolean},
-		"kind": {Type: genai.TypeString, Enum: []string{"docs", "bugfix"}},
-	}}
-}
-
-func request() *model.LLMRequest {
-	temp := float32(0)
-	return &model.LLMRequest{
-		Contents: []*genai.Content{genai.NewContentFromText("the ticket", genai.RoleUser), genai.NewContentFromText("earlier answer", genai.RoleModel)},
-		Config: &genai.GenerateContentConfig{
-			SystemInstruction: genai.NewContentFromText("you triage", genai.RoleUser),
-			ResponseSchema:    schema(), ResponseMIMEType: "application/json", Temperature: &temp,
-		},
-	}
-}
 
 func collect(t *testing.T, seq func(func(*model.LLMResponse, error) bool)) ([]*model.LLMResponse, error) {
 	t.Helper()
@@ -63,218 +33,6 @@ func collect(t *testing.T, seq func(func(*model.LLMResponse, error) bool)) ([]*m
 	return out, nil
 }
 
-func TestOllamaStreamsAndCompletes(t *testing.T) {
-	srv, got := fakeOllama(t, 200,
-		`{"message":{"role":"assistant","content":"{\"ok\":"}}`,
-		`{"message":{"role":"assistant","content":"true}"}}`,
-		`{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":5}`)
-	o := Ollama{Host: srv.URL, Model: "gemma4:12b", NumCtx: 8192}
-	resps, err := collect(t, o.GenerateContent(context.Background(), request(), true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resps) != 3 || !resps[0].Partial || !resps[2].TurnComplete || resps[2].Partial {
-		t.Fatalf("responses = %d, partial %v, complete %v", len(resps), resps[0].Partial, resps[len(resps)-1].TurnComplete)
-	}
-	final := resps[2]
-	if text(final.Content) != `{"ok":true}` || final.UsageMetadata.TotalTokenCount != 17 || final.FinishReason != genai.FinishReasonStop {
-		t.Fatalf("final = %q, usage %+v", text(final.Content), final.UsageMetadata)
-	}
-	// The request carries the system instruction, both turns, the schema and the options.
-	msgs := (*got)["messages"].([]any)
-	roles := []string{}
-	for _, m := range msgs {
-		roles = append(roles, m.(map[string]any)["role"].(string))
-	}
-	if strings.Join(roles, ",") != "system,user,assistant" {
-		t.Fatalf("roles = %v", roles)
-	}
-	format := (*got)["format"].(map[string]any)
-	if format["type"] != "object" || format["properties"].(map[string]any)["kind"].(map[string]any)["enum"] == nil {
-		t.Fatalf("format = %v", format)
-	}
-	opts := (*got)["options"].(map[string]any)
-	if opts["num_ctx"].(float64) != 8192 || opts["temperature"].(float64) != 0 || (*got)["stream"] != true {
-		t.Fatalf("options = %v", opts)
-	}
-	// A prompt too long for the context must fail, never lose its start.
-	if (*got)["truncate"] != false || (*got)["shift"] != false {
-		t.Fatalf("truncate = %v, shift = %v; both must be sent, and false", (*got)["truncate"], (*got)["shift"])
-	}
-}
-
-func TestOllamaWithoutStreamingYieldsOnlyTheAnswer(t *testing.T) {
-	srv, _ := fakeOllama(t, 200, `{"message":{"content":"a"}}`, `{"message":{"content":"b"},"done":true}`)
-	resps, err := collect(t, Ollama{Host: srv.URL, Model: "m"}.GenerateContent(context.Background(), request(), false))
-	if err != nil || len(resps) != 1 || text(resps[0].Content) != "ab" {
-		t.Fatalf("responses = %v, %v", resps, err)
-	}
-}
-
-func TestOllamaFailures(t *testing.T) {
-	cases := map[string]struct {
-		status int
-		lines  []string
-		req    *model.LLMRequest
-		want   string
-	}{
-		"status":         {404, []string{`{"error":"model \"x\" not found"}`}, request(), "not found"},
-		"error line":     {200, []string{`{"error":"out of memory"}`}, request(), "out of memory"},
-		"unfinished":     {200, []string{`{"message":{"content":"a"}}`}, request(), "ended before"},
-		"unreadable":     {200, []string{`not json`}, request(), "unreadable"},
-		"tools":          {200, nil, &model.LLMRequest{Tools: map[string]any{"read_file": nil}}, "tools"},
-		"function calls": {200, nil, &model.LLMRequest{Contents: []*genai.Content{{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "x"}}}}}}, "function calls"},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			srv, _ := fakeOllama(t, c.status, c.lines...)
-			_, err := collect(t, Ollama{Host: srv.URL, Model: "m"}.GenerateContent(context.Background(), c.req, true))
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err = %v, want %q", err, c.want)
-			}
-		})
-	}
-}
-
-func TestOllamaErrorsAreBounded(t *testing.T) {
-	for name, c := range map[string]struct{ status, size int }{
-		"status, quoted":   {500, 32 << 10},
-		"status, past cap": {500, 8 << 20},
-		"error line":       {200, 1 << 20},
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv, _ := fakeOllama(t, c.status, `{"error":"`+strings.Repeat("e", c.size)+`"}`)
-			_, err := collect(t, Ollama{Host: srv.URL, Model: "m"}.GenerateContent(context.Background(), request(), true))
-			if err == nil || len(err.Error()) > 2*maxErrText {
-				t.Fatalf("error is %d bytes; a server's error must be quoted only in part", len(err.Error()))
-			}
-		})
-	}
-}
-
-func TestOllamaCapsTheAnswer(t *testing.T) {
-	big := strings.Repeat("x", 64*1024)
-	var lines []string
-	for i := 0; i <= maxAnswer/len(big); i++ {
-		lines = append(lines, `{"message":{"content":"`+big+`"}}`)
-	}
-	srv, _ := fakeOllama(t, 200, lines...)
-	if _, err := collect(t, Ollama{Host: srv.URL, Model: "m"}.GenerateContent(context.Background(), request(), false)); err == nil || !strings.Contains(err.Error(), "passed") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestNewChoosesAProvider(t *testing.T) {
-	p, err := New(context.Background(), Config{Provider: "ollama", Fast: "gemma4:12b", Strong: "gemma4:26b"})
-	if err != nil || p.Fast.Name() != "gemma4:12b" || p.Strong.Name() != "gemma4:26b" {
-		t.Fatalf("New() = %+v, %v", p, err)
-	}
-	if p.Fast.(Ollama).Host != "http://127.0.0.1:11434" {
-		t.Fatalf("host = %q", p.Fast.(Ollama).Host)
-	}
-	for _, bad := range []Config{{Provider: "ollama", Fast: "x"}, {Provider: "claude", Fast: "x", Strong: "y"}} {
-		if _, err := New(context.Background(), bad); err == nil {
-			t.Errorf("New(%+v) succeeded", bad)
-		}
-	}
-}
-
-func TestOllamaHostsAreLocalOrHTTPS(t *testing.T) {
-	for host, ok := range map[string]bool{
-		"http://127.0.0.1:11434":     true,
-		"http://localhost:11434":     true,
-		"http://[::1]:11434/":        true,
-		"https://ollama.example.com": true,
-		"http://ollama.example.com":  false, // tickets in clear text
-		"http://10.0.0.5:11434":      false,
-		"http://user:pw@127.0.0.1:1": false,
-		"127.0.0.1:11434":            false,
-		"http://127.0.0.1:11434/api": false,
-	} {
-		_, err := New(context.Background(), Config{Provider: "ollama", Host: host, Fast: "a", Strong: "b"})
-		if (err == nil) != ok {
-			t.Errorf("host %q: err = %v, want ok %v", host, err, ok)
-		}
-	}
-	// A password in the host stays out of the message.
-	if err := checkHost("http://user:s3cret@127.0.0.1:1"); err == nil || strings.Contains(err.Error(), "s3cret") {
-		t.Errorf("checkHost() = %v", err)
-	}
-}
-
-func TestValidateRefusesWhatNewRefuses(t *testing.T) {
-	for _, c := range []Config{
-		{Provider: "olama", Fast: "a", Strong: "b"},
-		{Provider: "Ollama", Fast: "a", Strong: "b"},
-		{Provider: "gemini"},
-		{Provider: "ollama", Fast: "a", Strong: "b", NumCtx: -1},
-		{Provider: "ollama", Host: "http://10.0.0.5:11434", Fast: "a", Strong: "b"},
-	} {
-		if err := c.Validate(); err == nil {
-			t.Errorf("Validate(%+v) passed", c)
-		}
-		if _, err := New(context.Background(), c); err == nil {
-			t.Errorf("New(%+v) succeeded", c)
-		}
-	}
-	for _, c := range []Config{{Provider: "ollama", Fast: "a", Strong: "b"}, {Provider: "gemini", Fast: "a", Strong: "b"}} {
-		if err := c.Validate(); err != nil {
-			t.Errorf("Validate(%+v) = %v", c, err)
-		}
-	}
-}
-
-func TestMissingNamesTheModelsOllamaHasntPulled(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/tags" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Write([]byte(`{"models":[{"name":"gemma4:12b"},{"name":"qwen:latest"}]}`))
-	}))
-	defer srv.Close()
-	got, err := Missing(context.Background(), Config{Provider: "ollama", Host: srv.URL, Fast: "gemma4:12b", Strong: "gemma4:26b"})
-	if err != nil || len(got) != 1 || got[0] != "gemma4:26b" {
-		t.Fatalf("Missing() = %q, %v", got, err)
-	}
-	// A model pulled without a tag is listed as :latest.
-	if got, err := Missing(context.Background(), Config{Provider: "ollama", Host: srv.URL, Fast: "qwen", Strong: "gemma4:12b"}); err != nil || len(got) != 0 {
-		t.Fatalf("Missing() = %q, %v", got, err)
-	}
-	if got, err := Missing(context.Background(), Config{Provider: "gemini", Fast: "a", Strong: "b"}); err != nil || got != nil {
-		t.Fatalf("Missing(gemini) = %q, %v; genai isn't asked", got, err)
-	}
-	if _, err := Missing(context.Background(), Config{Provider: "ollama", Host: "http://example.com:11434", Fast: "a", Strong: "b"}); err == nil {
-		t.Fatal("an Ollama elsewhere over plain http was asked")
-	}
-	if got := clip(strings.Repeat("a", 299) + "é"); got != strings.Repeat("a", 299)+"…" {
-		t.Fatalf("clip(utf8 boundary) = %q", got)
-	}
-	if got := (Ollama{Model: "gemma4:12b"}).Name(); got != "gemma4:12b" {
-		t.Fatalf("Ollama.Name() = %q", got)
-	}
-}
-
-func TestOllamaGenerateContentClampsNegativeTokenCounts(t *testing.T) {
-	srv, _ := fakeOllama(t, http.StatusOK,
-		`{"message":{"content":"{\"ok\":true}"},"done":true,"done_reason":"stop","prompt_eval_count":-5,"eval_count":-2}`,
-	)
-	o := Ollama{Host: srv.URL, Model: "gemma4:12b"}
-	var got []*model.LLMResponse
-	for resp, err := range o.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false) {
-		if err != nil {
-			t.Fatalf("GenerateContent() error = %v", err)
-		}
-		got = append(got, resp)
-	}
-	if len(got) != 1 || got[0].UsageMetadata == nil {
-		t.Fatalf("responses = %+v", got)
-	}
-	if u := got[0].UsageMetadata; u.PromptTokenCount != 0 || u.CandidatesTokenCount != 0 || u.TotalTokenCount != 0 {
-		t.Fatalf("UsageMetadata = %+v, want zeros", u)
-	}
-}
-
 func unsetEnv(t *testing.T, keys ...string) {
 	t.Helper()
 	for _, k := range keys {
@@ -285,70 +43,246 @@ func unsetEnv(t *testing.T, keys ...string) {
 	}
 }
 
-func TestGeminiClientConfigPreservesAPIVersions(t *testing.T) {
-	unsetEnv(t, "GOOGLE_GENAI_API_VERSION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE")
+func writeSecretFile(t *testing.T, dir, name, content string, mode os.FileMode) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
-	if got := geminiClientConfig().HTTPOptions.APIVersion; got != "v1beta" {
-		t.Fatalf("geminiClientConfig() APIVersion = %q, want v1beta", got)
+func writeSyntheticServiceAccount(t *testing.T, dir string, mode os.FileMode) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	sa := map[string]any{
+		"type":         "service_account",
+		"project_id":   "demo-project",
+		"private_key":  string(pemBlock),
+		"client_email": "worker@demo-project.iam.gserviceaccount.com",
+		"token_uri":    "https://oauth2.googleapis.com/token",
+	}
+	raw, err := json.Marshal(sa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeSecretFile(t, dir, "sa.json", string(raw), mode)
+}
+
+func TestValidateRefusesUnsupportedProvidersAndBadSecretFiles(t *testing.T) {
+	dir := t.TempDir()
+	key0400 := writeSecretFile(t, dir, "key-0400", "synthetic-test-key\n", 0o400)
+	key0600 := writeSecretFile(t, dir, "key-0600", "synthetic-test-key\n", 0o600)
+	key0644 := writeSecretFile(t, dir, "key-0644", "synthetic-test-key\n", 0o644)
+	emptyKey := writeSecretFile(t, dir, "key-empty", "   \n", 0o600)
+	sa0400 := writeSyntheticServiceAccount(t, dir, 0o400)
+	sa0644 := writeSecretFile(t, dir, "sa-0644.json", `{"type":"service_account"}`, 0o644)
+
+	fifo := filepath.Join(dir, "key.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
-	if got := geminiClientConfig().HTTPOptions.APIVersion; got != "" {
-		t.Fatalf("geminiClientConfig(vertex=true) APIVersion = %q, want empty for genai v1beta1 default", got)
+	for _, bad := range []Config{
+		{Provider: "ollama", Fast: "a", Strong: "b"},
+		{Provider: "Gemini", Fast: "a", Strong: "b"},
+		{Provider: ProviderGemini},
+		{Provider: ProviderGemini, Fast: "a"},
+		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: key0644},
+		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: emptyKey},
+		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: fifo},
+		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: dir},
+		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: filepath.Join(dir, "missing")},
+		{Provider: ProviderVertex, Fast: "a", Strong: "b"},
+		{Provider: ProviderVertex, Project: "p", Fast: "a", Strong: "b"},
+		{Provider: ProviderVertex, Location: "us-central1", Fast: "a", Strong: "b"},
+		{Provider: ProviderVertex, Project: "p", Location: "us-central1", CredentialsFile: sa0644, Fast: "a", Strong: "b"},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("Validate(%+v) passed, want error", bad)
+		}
+		if _, err := New(context.Background(), bad); err == nil {
+			t.Errorf("New(%+v) succeeded, want error", bad)
+		}
 	}
 
-	t.Setenv("GOOGLE_GENAI_USE_ENTERPRISE", "false")
-	if got := geminiClientConfig().HTTPOptions.APIVersion; got != "v1beta" {
-		t.Fatalf("geminiClientConfig(enterprise=false overriding vertex=true) APIVersion = %q, want v1beta", got)
-	}
-
-	t.Setenv("GOOGLE_GENAI_USE_ENTERPRISE", "1")
-	if got := geminiClientConfig().HTTPOptions.APIVersion; got != "" {
-		t.Fatalf("geminiClientConfig(enterprise=1) APIVersion = %q, want empty for genai v1beta1 default", got)
-	}
-
-	unsetEnv(t, "GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_USE_VERTEXAI")
-	t.Setenv("GOOGLE_GENAI_API_VERSION", "v1")
-	if got := geminiClientConfig().HTTPOptions.APIVersion; got != "" {
-		t.Fatalf("geminiClientConfig(explicit version) APIVersion = %q, want empty so genai applies env", got)
+	for _, good := range []Config{
+		{Provider: ProviderGemini, Fast: DefaultHydratorModel, Strong: DefaultModel},
+		{Provider: ProviderGemini, APIKeyFile: key0400, Fast: DefaultHydratorModel, Strong: DefaultModel},
+		{Provider: ProviderGemini, APIKeyFile: key0600, Fast: DefaultHydratorModel, Strong: DefaultModel},
+		{Provider: ProviderVertex, Project: "demo-project", Location: "us-central1", Fast: DefaultHydratorModel, Strong: DefaultModel},
+		{Provider: ProviderVertex, Project: "demo-project", Location: "global", CredentialsFile: sa0400, Fast: DefaultHydratorModel, Strong: DefaultModel},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Errorf("Validate(%+v) = %v, want nil", good, err)
+		}
 	}
 }
 
-func TestGeminiNewUsesV1BetaByDefaultAndHonorsEnvOverride(t *testing.T) {
-	var paths []string
+func TestGeminiNewAndNewModelUseAPIKeyFileOrEnvAndKeepV1Beta(t *testing.T) {
+	var gotPaths []string
+	var gotKeys []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
+		gotPaths = append(gotPaths, r.URL.Path)
+		gotKeys = append(gotKeys, r.Header.Get("x-goog-api-key"))
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"ok\":true}"}]}, "finishReason":"STOP"}]}`)
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"ok\":true}"}]}, "finishReason":"STOP"}]}`)
 	}))
 	t.Cleanup(srv.Close)
 
-	unsetEnv(t, "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_API_VERSION", "GEMINI_API_KEY")
-	t.Setenv("GOOGLE_API_KEY", "fake-test-key")
+	unsetEnv(t, "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_API_VERSION", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
 
-	pair, err := New(context.Background(), Config{Provider: "gemini", Fast: "gemini-flash-latest", Strong: "gemini-2.5-pro"})
-	if err != nil {
-		t.Fatalf("New(gemini) error = %v", err)
+	dir := t.TempDir()
+	keyVal := "synthetic-file-api-key-value"
+	keyFile := writeSecretFile(t, dir, "gemini.key", keyVal+"\n", 0o400)
+
+	// Without key file or env, NewModel fails without leaking anything.
+	if _, err := NewModel(context.Background(), Config{Provider: ProviderGemini}, DefaultModel); err == nil {
+		t.Fatal("NewModel without key succeeded, want error")
 	}
-	resps, err := collect(t, pair.Fast.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false))
+	if _, err := NewModel(context.Background(), Config{Provider: ProviderGemini, APIKeyFile: keyFile}, "-bad"); err == nil {
+		t.Fatal("NewModel with invalid model name succeeded, want error")
+	}
+
+	// APIKeyFile takes precedence and sends key over header on v1beta by default.
+	llm, err := NewModel(context.Background(), Config{Provider: ProviderGemini, APIKeyFile: keyFile}, DefaultModel)
+	if err != nil {
+		t.Fatalf("NewModel(api_key_file) error = %v", err)
+	}
+	resps, err := collect(t, llm.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false))
 	if err != nil || len(resps) != 1 {
 		t.Fatalf("GenerateContent(v1beta) = %v, %v", resps, err)
 	}
-	if len(paths) != 1 || paths[0] != "/v1beta/models/gemini-flash-latest:generateContent" {
-		t.Fatalf("request paths = %v, want [/v1beta/models/gemini-flash-latest:generateContent]", paths)
+	if len(gotPaths) != 1 || gotPaths[0] != "/v1beta/models/"+DefaultModel+":generateContent" || gotKeys[0] != keyVal {
+		t.Fatalf("got paths=%v keys=%v", gotPaths, gotKeys)
 	}
 
-	paths = nil
+	// Env fallback works for both GEMINI_API_KEY and GOOGLE_API_KEY, honoring GOOGLE_GENAI_API_VERSION.
+	gotPaths, gotKeys = nil, nil
 	t.Setenv("GOOGLE_GENAI_API_VERSION", "v1")
-	pairV1, err := New(context.Background(), Config{Provider: "gemini", Fast: "gemini-2.5-flash", Strong: "gemini-2.5-pro"})
+	t.Setenv("GOOGLE_API_KEY", "synthetic-google-env-key")
+	pair, err := New(context.Background(), Config{Provider: ProviderGemini, Fast: DefaultHydratorModel, Strong: DefaultModel})
 	if err != nil {
-		t.Fatalf("New(gemini v1) error = %v", err)
+		t.Fatalf("New(gemini env) error = %v", err)
 	}
-	if _, err := collect(t, pairV1.Fast.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false)); err != nil {
+	if _, err := collect(t, pair.Fast.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false)); err != nil {
 		t.Fatalf("GenerateContent(v1) error = %v", err)
 	}
-	if len(paths) != 1 || paths[0] != "/v1/models/gemini-2.5-flash:generateContent" {
-		t.Fatalf("request paths = %v, want [/v1/models/gemini-2.5-flash:generateContent]", paths)
+	if len(gotPaths) != 1 || gotPaths[0] != "/v1/models/"+DefaultHydratorModel+":generateContent" || gotKeys[0] != "synthetic-google-env-key" {
+		t.Fatalf("got paths=%v keys=%v", gotPaths, gotKeys)
+	}
+
+	gotPaths, gotKeys = nil, nil
+	t.Setenv("GEMINI_API_KEY", "synthetic-gemini-env-key")
+	llmEnv, err := NewModel(context.Background(), Config{Provider: ProviderGemini}, DefaultModel)
+	if err != nil {
+		t.Fatalf("NewModel(GEMINI_API_KEY) error = %v", err)
+	}
+	if _, err := collect(t, llmEnv.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false)); err != nil {
+		t.Fatalf("GenerateContent(GEMINI_API_KEY) error = %v", err)
+	}
+	if len(gotKeys) != 1 || gotKeys[0] != "synthetic-gemini-env-key" {
+		t.Fatalf("got keys=%v, want GEMINI_API_KEY", gotKeys)
+	}
+}
+
+func TestVertexCredentialsFileDoesNotMutateProcessEnv(t *testing.T) {
+	unsetEnv(t, "GOOGLE_APPLICATION_CREDENTIALS")
+	dir := t.TempDir()
+	saPath := writeSyntheticServiceAccount(t, dir, 0o400)
+
+	cfg := Config{
+		Provider:        ProviderVertex,
+		Project:         "demo-project",
+		Location:        "us-central1",
+		CredentialsFile: saPath,
+	}
+	cc, err := cfg.clientConfig()
+	if err != nil {
+		t.Fatalf("clientConfig(vertex) error = %v", err)
+	}
+	if cc.Backend != genai.BackendVertexAI || cc.Project != "demo-project" || cc.Location != "us-central1" || cc.Credentials == nil {
+		t.Fatalf("clientConfig = %+v", cc)
+	}
+	if got := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); got != "" {
+		t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS was mutated to %q", got)
+	}
+
+	llm, err := NewModel(context.Background(), cfg, "publishers/google/models/gemini-2.5-pro")
+	if err != nil {
+		t.Fatalf("NewModel(vertex) error = %v", err)
+	}
+	if llm.Name() != "publishers/google/models/gemini-2.5-pro" {
+		t.Fatalf("Name() = %q", llm.Name())
+	}
+
+	// Corrupt JSON credentials file returns an error without leaking file contents.
+	badSA := writeSecretFile(t, dir, "bad-sa.json", `{"not":"valid","secret":"do-not-print-me"}`, 0o600)
+	if _, err := (Config{Provider: ProviderVertex, Project: "p", Location: "global", CredentialsFile: badSA}).clientConfig(); err == nil {
+		t.Fatal("clientConfig(bad SA JSON) succeeded, want error")
+	} else if strings.Contains(err.Error(), "do-not-print-me") {
+		t.Fatalf("error leaked secret content: %v", err)
+	}
+}
+
+func TestListReturnsValidGenerateContentModelsSorted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"models":[
+			{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},
+			{"name":"models/text-embedding-004","displayName":"Embedding","supportedGenerationMethods":["embedContent"]},
+			{"name":"models/../bad-traversal","displayName":"Bad","supportedGenerationMethods":["generateContent"]}
+		]}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	unsetEnv(t, "GOOGLE_GENAI_API_VERSION", "GOOGLE_API_KEY")
+	t.Setenv("GEMINI_API_KEY", "synthetic-list-key")
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
+
+	got, err := List(context.Background(), Config{Provider: ProviderGemini})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(got) != 2 || got[0].ID != "gemini-2.5-flash" || got[1].ID != "gemini-2.5-pro" || got[1].Label != "Gemini 2.5 Pro" {
+		t.Fatalf("List() = %+v", got)
+	}
+	if _, err := List(context.Background(), Config{Provider: "unknown"}); err == nil {
+		t.Fatal("List(unknown provider) succeeded, want error")
+	}
+}
+
+func TestSecretFilesExpandsHomeAndOmitsEmpty(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := Config{
+		Provider:        ProviderVertex,
+		APIKeyFile:      "~/keys/gemini.key",
+		CredentialsFile: "/var/secrets/sa.json",
+	}
+	got := cfg.SecretFiles()
+	want := []string{filepath.Join(home, "keys", "gemini.key"), "/var/secrets/sa.json"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("SecretFiles() = %v, want %v", got, want)
+	}
+	if empty := (Config{Provider: ProviderGemini}).SecretFiles(); len(empty) != 0 {
+		t.Fatalf("SecretFiles(empty) = %v, want empty", empty)
 	}
 }

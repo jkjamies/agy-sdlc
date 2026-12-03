@@ -715,7 +715,7 @@ func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schema
 		Sandbox:     a.Sandbox,
 		Sleep:       a.Sleep,
 	}
-	return runner.RunTurnOpts(ctx, dir, prompt, "", agentrt.TurnOpts{
+	return runner.RunTurn(ctx, dir, prompt, "", agentrt.TurnOpts{
 		Steps: stepFile,
 		OnProgress: func(tp agentrt.TurnProgress) {
 			tracker.step(tp)

@@ -3,13 +3,13 @@ module github.com/jkjamies/agy-sdlc
 go 1.27.4
 
 require (
+	cloud.google.com/go/auth v0.24.1
 	google.golang.org/adk/v2 v2.8.0
 	google.golang.org/genai v1.79.1
 )
 
 require (
 	cloud.google.com/go v0.123.0 // indirect
-	cloud.google.com/go/auth v0.24.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect

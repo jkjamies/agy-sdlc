@@ -168,7 +168,7 @@ func serveCmd(args []string) (int, error) {
 		// from those the config names when each task starts.
 		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
-		p := e.triageAgy(w, o.Repos)
+		p := e.triageAgy(w, *sandbox, o.Repos)
 		o.Triager, o.Planner = p, p
 		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, hydrator.Store{Root: filepath.Join(dirs.Own, "context")}, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, *sandbox, nil)
 	} else if *workerSocket == "" {
@@ -576,7 +576,7 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 	// The config's secret files are asked for as each task starts: the
 	// page saves a Jira token, and the sources are read each pass, without
 	// a restart.
-	w := worker.Worker{Layout: ly, Sandbox: sandbox, NewAgent: agy.NewFactory("agy"), Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets,
+	w := worker.Worker{Layout: ly, NewAgent: agy.NewFactory("agy", sandbox), Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets,
 		AttachmentFetcher: hydrator.Store{Root: filepath.Join(dirs.Own, "context")}.FetchAttachment,
 		Logf: func(format string, args ...any) {
 			logLine(os.Stderr, "worker: "+format, args...)
@@ -604,14 +604,14 @@ func (e *env) tasks(w worker.Worker) func(ctx context.Context, wake <-chan struc
 
 // triageAgy builds the headless agy triager and planner for --shared-user,
 // using the worker's validated layout and the configured plan model.
-func (e *env) triageAgy(w worker.Worker, repos func(string) (repoconfig.Config, error)) *planner.Agy {
+func (e *env) triageAgy(w worker.Worker, sandbox bool, repos func(string) (repoconfig.Config, error)) *planner.Agy {
 	root := e.stateRoot
 	if dirs, err := e.dirs(); err == nil {
 		root = dirs.Own
 	}
 	return &planner.Agy{
 		Layout:       w.Layout,
-		Sandbox:      w.Sandbox,
+		Sandbox:      sandbox,
 		Repos:        repos,
 		Model:        e.planModel,
 		ModelWhy:     e.planModelChoice,

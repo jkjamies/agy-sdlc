@@ -106,8 +106,8 @@ func TestTheWorkRootHoldsNothingTheOrchestratorTrusts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	if realOutputs, _ := filepath.EvalSymlinks(e.outputs); w.Layout.State != realOutputs || !w.Sandbox {
-		t.Fatalf("worker = %+v; its state root must be %s, and agy sandboxed", w, realOutputs)
+	if realOutputs, _ := filepath.EvalSymlinks(e.outputs); w.Layout.State != realOutputs || w.NewAgent == nil {
+		t.Fatalf("worker = %+v; its state root must be %s, and agent factory configured", w, realOutputs)
 	}
 	// A sandboxed task is kept from the secrets the config names as it
 	// starts, not only those it named when serve started.
@@ -303,7 +303,7 @@ func TestSharedUserTriageAgyUsesPlanModelAndLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	p := e.triageAgy(w, func(name string) (repoconfig.Config, error) {
+	p := e.triageAgy(w, true, func(name string) (repoconfig.Config, error) {
 		return repoconfig.Config{Name: name}, nil
 	})
 	if p.Layout != w.Layout || !p.Sandbox {

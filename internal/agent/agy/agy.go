@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -24,23 +25,28 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 var (
-	_ agentrt.Agent         = Runner{}
-	_ agentrt.TurnAgent     = Runner{}
-	_ agentrt.TurnOptsAgent = Runner{}
-	_ agentrt.ModelLister   = Runner{}
+	_ agentrt.Agent               = Runner{}
+	_ agentrt.ModelLister         = Runner{}
+	_ agentrt.PromptScopeProvider = Runner{}
 )
 
-// NewFactory returns an agentrt.Factory that builds a slot-isolated Runner for
-// each worker task using bin (defaulting to "agy" when empty).
-func NewFactory(bin string) agentrt.Factory {
+// NewFactory returns an agentrt.Factory that writes the slot-private report
+// schema and builds a slot-isolated Runner for each worker task using bin
+// (defaulting to "agy" when empty) and sandbox (--sandbox when true).
+func NewFactory(bin string, sandbox bool) agentrt.Factory {
 	bin = cmp.Or(bin, "agy")
 	return func(spec agentrt.AgentSpec) (agentrt.Agent, error) {
-		settings, err := SlotSettingsForMode(spec.Sandbox, spec.Layout.Work, spec.Layout.State, spec.Task.ID, spec.Slot, spec.Slots, spec.ReadOnlyDirs...)
+		settings, err := SlotSettingsForMode(sandbox, spec.Layout.Work, spec.Layout.State, spec.Task.ID, spec.Slot, spec.Slots, spec.ReadOnlyDirs...)
+		if err != nil {
+			return nil, err
+		}
+		schemaPath, err := writeSlotSchema(spec.Layout.State, spec.Slot, spec.Task.Kind)
 		if err != nil {
 			return nil, err
 		}
@@ -49,12 +55,28 @@ func NewFactory(bin string) agentrt.Factory {
 			Model:       spec.Model(),
 			Timeout:     time.Duration(spec.Task.Budget.AgentTimeout),
 			MaxDuration: spec.Task.Budget.Duration(),
-			SchemaPath:  spec.SchemaPath,
+			SchemaPath:  schemaPath,
 			Settings:    settings,
-			Sandbox:     spec.Sandbox,
+			Sandbox:     sandbox,
 			Env:         envFrom(spec.Config.Env),
 		}, nil
 	}
+}
+
+func writeSlotSchema(stateRoot string, slot int, kind task.Kind) (string, error) {
+	schemaDir := filepath.Join(stateRoot, "schemas")
+	if err := os.MkdirAll(schemaDir, layout.DirMode); err != nil {
+		return "", err
+	}
+	name, schema := fmt.Sprintf("slot-%d-agent-report.json", slot), agentrt.ReportSchema
+	if kind == task.KindResolve {
+		name, schema = fmt.Sprintf("slot-%d-agent-report-resolve.json", slot), agentrt.ResolveSchema
+	}
+	schemaPath := filepath.Join(schemaDir, name)
+	if err := os.WriteFile(schemaPath, []byte(schema), layout.FileMode); err != nil {
+		return "", err
+	}
+	return schemaPath, nil
 }
 
 func envFrom(m map[string]string) []string {
@@ -87,19 +109,37 @@ func (r Runner) Run(ctx context.Context, dir, prompt, conversationID string) (ag
 	return r.RunWithSteps(ctx, dir, prompt, conversationID, r.Steps)
 }
 
-// RunTurn starts agy in dir like RunWithSteps, clamping the turn's wall-clock
-// ceiling to maxDuration when positive and shorter than Runner.MaxDuration.
-func (r Runner) RunTurn(ctx context.Context, dir, prompt, conversationID string, maxDuration time.Duration, steps io.Writer) (agentrt.Run, error) {
-	return r.RunTurnOpts(ctx, dir, prompt, conversationID, agentrt.TurnOpts{
-		MaxDuration: maxDuration,
-		Steps:       steps,
-	})
-}
-
 // RunWithSteps starts agy in dir like Run, streaming compact, scrubbed step
 // breadcrumbs to steps when non-nil.
 func (r Runner) RunWithSteps(ctx context.Context, dir, prompt, conversationID string, steps io.Writer) (agentrt.Run, error) {
-	return r.RunTurnOpts(ctx, dir, prompt, conversationID, agentrt.TurnOpts{Steps: steps})
+	return r.RunTurn(ctx, dir, prompt, conversationID, agentrt.TurnOpts{Steps: steps})
+}
+
+// PromptScope returns the AGY-specific command scope, tool and read-discipline
+// rules, and JSON-report submission instructions for cfg.
+func (r Runner) PromptScope(cfg repoconfig.Config) agentrt.PromptScope {
+	var cmdScope string
+	checks := cfg.AgentChecks()
+	switch {
+	case !r.Sandbox && len(checks) > 0:
+		cmdScope = fmt.Sprintf("The only commands you may run are: %s. Running anything else ends your turn without a result. Allowed commands match by exact literal command line only (no git, unlisted commands, VAR=... environment prefixes, cd, or && / ; / | shell chaining); this overrides any broader gate commands in AGENTS.md or repository docs because the worker runs all repository checks automatically when you finish.", strings.Join(checks, ", "))
+	case !r.Sandbox:
+		cmdScope = "Do not run shell, build, test, or git commands; edit files with file tools only. Running any command ends your turn without a result; this overrides any gate commands in AGENTS.md or repository docs because the worker runs all repository checks automatically when you finish."
+	case len(checks) > 0:
+		cmdScope = fmt.Sprintf("The only commands you may run are: %s, plus standalone ls [-1|-a|-l|-F|-R], find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>], grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>... (quote patterns containing spaces, parens, +, ^, or punctuation with single quotes '...' or safe double quotes \"...\" without $, `, \\, or !; pass -- before a quoted pattern starting with -), mkdir [-p], mv [-f], and rm -f|-rf|-fr on clean repo-relative paths inside the checkout (no leading /, .., .git, globs, quotes on paths or non-grep arguments, or shell chaining). Running anything else ends your turn without a result. Allowed commands match by exact literal command line only (no git, unlisted commands, VAR=... environment prefixes, cd, or && / ; / | shell chaining); this overrides any broader gate commands in AGENTS.md or repository docs because the worker runs all repository checks automatically when you finish.", strings.Join(checks, ", "))
+	default:
+		cmdScope = "Do not run build, test, or git commands; the only commands you may run are standalone ls [-1|-a|-l|-F|-R], find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>], grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>... (quote patterns containing spaces, parens, +, ^, or punctuation with single quotes '...' or safe double quotes \"...\" without $, `, \\, or !; pass -- before a quoted pattern starting with -), mkdir [-p], mv [-f], and rm -f|-rf|-fr on clean repo-relative paths inside the checkout (no leading /, .., .git, globs, quotes on paths or non-grep arguments, or shell chaining). Running anything else ends your turn without a result. Allowed commands match by exact literal command line only (no git, make, formatters, VAR=... environment prefixes, cd, or && / ; / | shell chaining); this overrides any broader gate commands in AGENTS.md or repository docs because the worker runs all repository checks automatically when you finish."
+	}
+	return agentrt.PromptScope{
+		CommandScope:     cmdScope,
+		ToolRules:        "Do not invoke any MCP tools (`call_mcp_tool`, `list_resources`, `read_resource`), browser tools, or subagents that run unapproved commands or access paths outside the checkout: MCP servers and unapproved tools are disabled in headless runs.",
+		ReadDiscipline:   "Read discipline (efficiency guidance, never a hard line-count cap): search first with your built-in search and directory tools to locate symbol definitions, callers, and tests before calling `read_file` (use standalone repo-relative shell `grep -n` or `find` only when permitted by the command-scope rule above). Batch independent searches and `read_file` slices in parallel in the same turn rather than issuing sequential single-tool steps, prefer targeted `read_file` line ranges (file headers, imports, types, and focused windows around target symbols) instead of paging entire multi-thousand-line files sequentially from line 1, and avoid re-reading unchanged ranges already loaded earlier in the turn. Correctness takes priority over token savings: always expand reads whenever control flow, shared state, invariants, or tests require wider context.",
+		ReportFooter:     "- When you finish, answer with the JSON object the schema asks for. Use outcome \"done\" when the change is complete, or \"blocked\" with open_questions when the ticket cannot be done as written.\n",
+		ResolveFooter:    "- When you finish, answer with the JSON object the schema asks for. List every thread in \"threads\" by its ID, with its verdict and note, and every check and pull request comment there too, by its ID. Use outcome \"done\" when you have answered every item, even when none needed a change, or \"blocked\" with open_questions when you can't work on them at all.\n",
+		SyncFooter:       "- When you finish, answer with the JSON object the schema asks for. Set \"threads\" to [] since no review threads or failing CI checks are open in this sync pass. Use outcome \"done\" when all conflict markers (if any) are resolved and semantic compatibility is verified—even when 0 extra edits were needed beyond the clean 3-way merge—or \"blocked\" with open_questions when a conflict or upstream contract change requires the owner's decision.\n",
+		Continuation:     "Your previous turn ended unexpectedly before returning its final JSON report. Inspect the current working tree using file-reading and search tools (do not run git commands), finish any remaining edits under the same rules as before, and answer with the JSON object the schema asks for.\n",
+		UnsandboxedShell: !r.Sandbox,
+	}
 }
 
 var startupRetryBackoff = []time.Duration{
@@ -175,9 +215,9 @@ func shouldRetryStartup(run agentrt.Run, sawStep bool, ctxErr error) bool {
 	return false
 }
 
-// RunTurnOpts starts agy in dir with per-turn duration, step log, and live
+// RunTurn starts agy in dir with per-turn duration, step log, and live
 // progress callback options.
-func (r Runner) RunTurnOpts(ctx context.Context, dir, prompt, conversationID string, opts agentrt.TurnOpts) (agentrt.Run, error) {
+func (r Runner) RunTurn(ctx context.Context, dir, prompt, conversationID string, opts agentrt.TurnOpts) (agentrt.Run, error) {
 	if opts.MaxDuration > 0 && (r.MaxDuration == 0 || opts.MaxDuration < r.MaxDuration) {
 		r.MaxDuration = opts.MaxDuration
 	}

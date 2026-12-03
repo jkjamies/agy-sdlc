@@ -58,8 +58,6 @@ type Worker struct {
 	// 1..MaxConcurrency; 0 runs one at a time in Serve and claims any of the
 	// MaxConcurrency slots in Execute.
 	Concurrency int
-	// Sandbox runs the coding agent with --sandbox.
-	Sandbox bool
 	// NewAgent constructs the coding agent for each worker slot; Execute
 	// fails when nil.
 	NewAgent agentrt.Factory
@@ -186,9 +184,18 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	if ctxDir != "" {
 		readOnlyDirs = append(readOnlyDirs, ctxDir)
 	}
-	agent, err := w.newAgent(t, cfg, slot, slots, readOnlyDirs)
+	var checkSandbox func(argv []string) ([]string, error)
+	if cfg.SandboxChecks {
+		if checkSandbox, err = w.sandboxForSlot(slot, slots); err != nil {
+			return task.Result{}, err
+		}
+	}
+	agent, err := w.newAgent(t, cfg, slot, slots, readOnlyDirs, checkSandbox)
 	if err != nil {
 		return task.Result{}, err
+	}
+	if closer, ok := agent.(io.Closer); ok {
+		defer closer.Close()
 	}
 	reviewer := coderabbit.Runner{
 		Bin: "coderabbit", Timeout: 40 * time.Minute,
@@ -196,7 +203,6 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
 	}
 	deps := run.DefaultDeps(agent, reviewer)
-	deps.UnsandboxedAgent = !w.Sandbox
 	deps.ReadOnlyDirs = readOnlyDirs
 	deps.DiffDir = diffDir
 	deps.LogDir = logDir
@@ -204,11 +210,7 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	// Through a copy of the repo kept between runs, so a run fetches what
 	// changed rather than cloning it all again.
 	deps.Clone = gitx.Copies{Dir: filepath.Join(w.Layout.State, "copies"), Locks: w.locks()}.Clone
-	if cfg.SandboxChecks {
-		if deps.Sandbox, err = w.sandboxForSlot(slot, slots); err != nil {
-			return task.Result{}, err
-		}
-	}
+	deps.Sandbox = checkSandbox
 	slotLayout := w.Layout
 	slotLayout.Work = slotWork
 	res, err := run.Execute(ctx, t, cfg, slotLayout, deps)
@@ -273,23 +275,10 @@ func (w Worker) deniedForSlot(home string, slot, slots int) ([]string, error) {
 	return seatbelt.Denied(home, extra...), nil
 }
 
-// newAgent writes the slot-private report schema and builds the turn agent via
-// NewAgent.
-func (w Worker) newAgent(t task.Task, cfg repoconfig.Config, slot, slots int, readOnlyDirs []string) (agentrt.Agent, error) {
+// newAgent builds the slot's coding agent via NewAgent.
+func (w Worker) newAgent(t task.Task, cfg repoconfig.Config, slot, slots int, readOnlyDirs []string, checkSandbox func(argv []string) ([]string, error)) (agentrt.Agent, error) {
 	if w.NewAgent == nil {
 		return nil, errors.New("worker has no agent factory configured")
-	}
-	schemaDir := filepath.Join(w.Layout.State, "schemas")
-	if err := os.MkdirAll(schemaDir, layout.DirMode); err != nil {
-		return nil, err
-	}
-	name, schema := fmt.Sprintf("slot-%d-agent-report.json", slot), agentrt.ReportSchema
-	if t.Kind == task.KindResolve {
-		name, schema = fmt.Sprintf("slot-%d-agent-report-resolve.json", slot), agentrt.ResolveSchema
-	}
-	schemaPath := filepath.Join(schemaDir, name)
-	if err := os.WriteFile(schemaPath, []byte(schema), layout.FileMode); err != nil {
-		return nil, err
 	}
 	return w.NewAgent(agentrt.AgentSpec{
 		Task:         t,
@@ -297,9 +286,8 @@ func (w Worker) newAgent(t task.Task, cfg repoconfig.Config, slot, slots int, re
 		Layout:       w.Layout,
 		Slot:         slot,
 		Slots:        slots,
-		Sandbox:      w.Sandbox,
 		ReadOnlyDirs: readOnlyDirs,
-		SchemaPath:   schemaPath,
+		CheckSandbox: checkSandbox,
 	})
 }
 

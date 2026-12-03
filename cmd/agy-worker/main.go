@@ -32,25 +32,18 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"strings"
-	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
-	"github.com/jkjamies/agy-sdlc/internal/platform/buildinfo"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
-	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
-	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
+	"github.com/jkjamies/agy-sdlc/internal/worker/workercli"
 )
 
 const usage = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N [--sync] | serve [--queue DIR] [--concurrency N] | version  [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
@@ -84,11 +77,7 @@ var version = "dev"
 
 // versionCmd says which build this is.
 func versionCmd(args []string) (int, error) {
-	if len(args) > 0 {
-		return 1, errors.New("version takes no arguments")
-	}
-	fmt.Println(buildinfo.Describe("agy-worker", version))
-	return 0, nil
+	return workercli.Version(os.Stdout, "agy-worker", version, args)
 }
 
 // env is what every command shares: where things are on this machine.
@@ -123,25 +112,25 @@ func (e *env) layout() (layout.Layout, error) {
 	return l, err
 }
 
-// worker is what runs tasks here, for run and serve.
-func (e *env) worker(ly layout.Layout) worker.Worker {
-	return worker.Worker{Layout: ly, Sandbox: e.sandbox, NewAgent: agy.NewFactory("agy"), Secrets: app.SecretPaths(e.appPath, e.ownerLogin), Logf: func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "agy-worker: %s\n", printable(fmt.Sprintf(format, args...)))
-	}}
+func (e *env) cliOptions() workercli.Options {
+	return workercli.Options{
+		Binary:       "agy-worker",
+		RuntimeLabel: "agy",
+		WorkRoot:     e.workRoot,
+		StateRoot:    e.stateRoot,
+		OwnerLogin:   e.ownerLogin,
+		KeepCheckout: e.keepCheckout,
+		NewAgent:     agy.NewFactory("agy", e.sandbox),
+		Secrets: func() []string {
+			return app.SecretPaths(e.appPath, e.ownerLogin)
+		},
+		ReadableSecret: func() (string, bool) {
+			return app.ReadableSecret(e.appPath, e.ownerLogin)
+		},
+	}
 }
 
-// printable drops control and format characters, as orchestrator's
-// does: a task's reason can quote the agent, whose words mustn't drive the
-// operator's terminal with escape sequences, start a line of their own, or
-// reorder what the terminal shows with a right-to-left override.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
-			return -1
-		}
-		return r
-	}, s)
-}
+func printable(s string) string { return workercli.Printable(s) }
 
 // dirs is where publish and resolve read the worker's results and keep
 // their own records: one state root on a single-user pilot, two in
@@ -161,35 +150,12 @@ func (e *env) dirs(ly layout.Layout) (flow.Dirs, error) {
 // keyGuard refuses to run agent-written code as a user that can read the
 // owner's GitHub login, unless shared says this is a single-user machine.
 func (e *env) keyGuard(shared bool) error {
-	secret, ok := app.ReadableSecret(e.appPath, e.ownerLogin)
-	if !ok {
-		return nil
-	}
-	if !shared {
-		return fmt.Errorf("this user can read %s, a GitHub credential of the owner's, and the checks run code the agent wrote as this user. "+
-			"Run the worker as a user that can't read it, or pass --shared-user to accept the risk on a single-user machine", secret)
-	}
-	fmt.Fprintf(os.Stderr, "agy-worker: warning: the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", secret)
-	return nil
+	return workercli.KeyGuard(e.cliOptions(), shared)
 }
-
-func (e *env) locks(l layout.Layout) string { return filepath.Join(l.State, layout.LocksDir) }
 
 // loadTask reads a task file and its embedded repo config.
 func (e *env) loadTask(path string) (task.Task, repoconfig.Config, error) {
-	if path == "" {
-		return task.Task{}, repoconfig.Config{}, errors.New("--task is required")
-	}
-	t, err := task.Load(path)
-	if err != nil {
-		return task.Task{}, repoconfig.Config{}, err
-	}
-	cfg := t.RepoConfig
-	if cfg.Name == "" {
-		cfg.Name = t.Repo
-	}
-	cfg = cfg.WithDefaults()
-	return t, cfg, cfg.Validate()
+	return workercli.LoadTask(path)
 }
 
 func runCmd(args []string) (int, error) {
@@ -200,52 +166,16 @@ func runCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	if err := e.keyGuard(*shared); err != nil {
-		return 1, err
-	}
-	t, cfg, err := e.loadTask(*taskPath)
-	if err != nil {
-		return 1, err
-	}
-	ly, err := e.layout()
-	if err != nil {
-		return 1, err
-	}
-	release, err := lock.Acquire(e.locks(ly), "task-"+t.ID)
-	if err != nil {
-		return 1, err
-	}
-	defer release()
-
-	ctx, stop := signal.NotifyContext(context.Background(), worker.StopSignals()...)
-	defer stop()
-	res, err := e.worker(ly).Execute(ctx, t, cfg)
-	if err != nil {
-		return 1, err
-	}
-	report(res, ly)
-	return exitCode(res.Outcome), nil
+	return workercli.Run(e.cliOptions(), workercli.RunRequest{
+		TaskPath:   *taskPath,
+		SharedUser: *shared,
+	})
 }
 
 func report(res task.Result, ly layout.Layout) {
-	fmt.Printf("%s: %s (%s)\n", res.TaskID, res.Outcome, printable(res.Reason))
-	model := "a model agy didn't name"
-	if res.Model != nil {
-		model = printable(res.Model.ID)
-	}
-	fmt.Printf("rounds %d on %s, reviews %d, tokens %d\n", len(res.Rounds), model, res.ReviewsUsed, res.TotalTokens)
-	fmt.Printf("result: %s\n", filepath.Join(ly.For(res.TaskID).Out, layout.ResultFile))
+	workercli.Report(os.Stdout, res, ly, "agy")
 }
 
 func exitCode(o task.Outcome) int {
-	switch o {
-	case task.ReadyForPR:
-		return 0
-	case task.NeedsHuman:
-		return 2
-	case task.Unreviewed:
-		return 3
-	default:
-		return 1
-	}
+	return workercli.ExitCode(o)
 }

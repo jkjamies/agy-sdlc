@@ -29,7 +29,7 @@ Changing anything that touches the agent, the checks, git or GitHub?
 
 # Modules
 
-* [modules](/modules/index.md) - The Go packages the commands are built from: the run contract, the agent runtime contract, repo configs, the agy and CodeRabbit adapters, git, processes, the GitHub App, credential scanning, locks and the CLI.
+* [modules](/modules/index.md) - The Go packages the commands are built from: the run contract, the agent runtime contract, repo configs, the agy, adk, models, and CodeRabbit adapters, git, processes, the GitHub App, credential scanning, locks and the CLI.
 
 # Tooling
 

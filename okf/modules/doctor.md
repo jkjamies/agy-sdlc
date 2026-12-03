@@ -120,9 +120,8 @@ order:
 7. agy's permissions, against the work root and every repo's
    `agent_may_run` checks;
 8. where configured: Jira's token file, and that Jira takes the token
-   (`Myself`); the models, as `serve` takes them (`models.Config.Validate`),
-   and that Ollama has pulled them (`models.Missing`); and each webhook
-   secret, with a fix that makes one private.
+   (`Myself`); the models, as `serve` takes them (`models.Config.Validate`);
+   and each webhook secret, with a fix that makes one private.
 
 Each check that asks the network waits 30 seconds at most. Names and
 details are printed without control or format characters, since some

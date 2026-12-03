@@ -401,7 +401,7 @@ func TestRunKillsChatteringTurnAtMaxDuration(t *testing.T) {
 	r.MaxDuration = 5 * time.Second
 	var steps bytes.Buffer
 
-	run, err := r.RunTurn(t.Context(), t.TempDir(), brief, "", 150*time.Millisecond, &steps)
+	run, err := r.RunTurn(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{MaxDuration: 150 * time.Millisecond, Steps: &steps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 		return nil
 	}
 	var steps bytes.Buffer
-	run, err := r.RunTurnOpts(t.Context(), t.TempDir(), brief, "conv-prev", agentrt.TurnOpts{Steps: &steps})
+	run, err := r.RunTurn(t.Context(), t.TempDir(), brief, "conv-prev", agentrt.TurnOpts{Steps: &steps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 	)...)
 	rSec.Sleep = func(_ context.Context, _ time.Duration) error { return nil }
 	var secSteps bytes.Buffer
-	if secRun, serr := rSec.RunTurnOpts(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{Steps: &secSteps}); serr != nil || secRun.Problem() != "" {
+	if secRun, serr := rSec.RunTurn(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{Steps: &secSteps}); serr != nil || secRun.Problem() != "" {
 		t.Fatalf("secret retry = %+v, %v", secRun, serr)
 	}
 	if strings.Contains(secSteps.String(), "ghp_") || !strings.Contains(secSteps.String(), withheldBreadcrumb) {
@@ -516,7 +516,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 		exhaustSleeps = append(exhaustSleeps, d)
 		return nil
 	}
-	failedRun, err := rExhaust.RunTurnOpts(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
+	failedRun, err := rExhaust.RunTurn(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +536,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 		ceilSlept++
 		return nil
 	}
-	ceilRun, err := rCeil.RunTurnOpts(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
+	ceilRun, err := rCeil.RunTurn(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
 	if err != nil || ceilSlept != 0 || ceilRun.ExitCode != 1 {
 		t.Fatalf("MaxDuration 4s retry: run=%+v slept=%d err=%v", ceilRun, ceilSlept, err)
 	}
@@ -552,7 +552,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 		fakeNow = fakeNow.Add(11 * time.Second)
 		return nil
 	}
-	overrunRun, err := rOverrun.RunTurnOpts(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
+	overrunRun, err := rOverrun.RunTurn(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
 	if err != nil || overrunSleeps != 1 || overrunRun.ExitCode != 1 {
 		t.Fatalf("deadline overrun after sleep: run=%+v slept=%d err=%v", overrunRun, overrunSleeps, err)
 	}
@@ -567,7 +567,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 		fakeNow2 = fakeNow2.Add(d)
 		return nil
 	}
-	clampedRun, err := rClamped.RunTurnOpts(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
+	clampedRun, err := rClamped.RunTurn(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
 	if err != nil || clampedRun.Problem() != "" {
 		t.Fatalf("clamped retry failed: run=%+v problem=%q err=%v", clampedRun, clampedRun.Problem(), err)
 	}
@@ -580,7 +580,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 		cancelSleep()
 		return c.Err()
 	}
-	cancelRun, err := rCancel.RunTurnOpts(sleepCtx, t.TempDir(), brief, "", agentrt.TurnOpts{})
+	cancelRun, err := rCancel.RunTurn(sleepCtx, t.TempDir(), brief, "", agentrt.TurnOpts{})
 	if err != nil || cancelRun.ExitCode != 1 {
 		t.Fatalf("sleep cancel run = %+v, err = %v", cancelRun, err)
 	}
@@ -627,7 +627,7 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 				called++
 				return nil
 			}
-			got, gerr := rr.RunTurnOpts(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
+			got, gerr := rr.RunTurn(t.Context(), t.TempDir(), brief, "", agentrt.TurnOpts{})
 			if gerr != nil || called != 0 || got.Problem() == "" {
 				t.Fatalf("%s: slept=%d problem=%q err=%v", name, called, got.Problem(), gerr)
 			}

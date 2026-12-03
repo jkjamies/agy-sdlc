@@ -62,7 +62,7 @@ func report(w io.Writer, results []doctor.Result) {
 	}
 }
 
-// doctorWait bounds each check that asks the network: GitHub, Jira, Ollama
+// doctorWait bounds each check that asks the network: GitHub, Jira
 // and each repo's remote.
 const doctorWait = 30 * time.Second
 
@@ -221,7 +221,7 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 		add(e.teamsCheck())
 	}
 	if m := c.Models; m != nil {
-		add(modelsCheck(ctx, *m, e.orchPath))
+		add(modelsCheck(*m, e.orchPath))
 	}
 	if w := c.Webhooks; w != nil {
 		for _, f := range []string{w.GitHubSecretFile, w.JiraSecretFile} {
@@ -432,22 +432,11 @@ func (e *env) reachCheck(ctx context.Context, repo string, cfg repoconfig.Config
 	return append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: fix})
 }
 
-// modelsCheck checks the models as serve takes them, and that Ollama has
-// pulled them.
-func modelsCheck(ctx context.Context, m models.Config, orchPath string) doctor.Result {
+// modelsCheck checks the models configuration as serve takes it.
+func modelsCheck(m models.Config, orchPath string) doctor.Result {
 	const name = "models"
 	if err := m.Validate(); err != nil {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "fix models in " + orchPath + ": serve refuses them"}
-	}
-	ask, cancel := context.WithTimeout(ctx, doctorWait)
-	defer cancel()
-	missing, err := models.Missing(ask, m)
-	switch {
-	case err != nil:
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "start Ollama: ollama serve"}
-	case len(missing) > 0:
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "not pulled: " + strings.Join(missing, ", "),
-			Fix: "ollama pull " + strings.Join(missing, " && ollama pull ")}
 	}
 	return doctor.Result{Name: name, Status: doctor.OK, Detail: m.Provider + ": " + m.Fast + ", " + m.Strong}
 }

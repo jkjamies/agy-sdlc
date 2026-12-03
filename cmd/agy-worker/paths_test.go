@@ -104,14 +104,36 @@ func TestEachCommandSaysWhatItNeeds(t *testing.T) {
 		want string
 	}{
 		"run without a task":       {runCmd, []string{"--shared-user"}, "--task is required"},
+		"run with unknown flag":    {runCmd, []string{"--nope"}, "-nope"},
+		"serve with unknown flag":  {serveCmd, []string{"--nope"}, "-nope"},
 		"publish without a task":   {publishCmd, nil, "--task is required"},
 		"resolve without a repo":   {resolveCmd, []string{"--pr", "3"}, "--repo and --pr are required"},
 		"resolve without a number": {resolveCmd, []string{"--repo", "demo"}, "--repo and --pr are required"},
 		"resolve with no app":      {resolveCmd, []string{"--repo", "demo", "--pr", "3"}, "github-app.json"},
+		"resolve with bad flag":    {resolveCmd, []string{"--nope"}, "-nope"},
 		"a flag there isn't":       {publishCmd, []string{"--nope"}, "-nope"},
 	} {
 		if code, err := c.cmd(c.args); code != 1 || err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s = %d, %v; want a refusal saying %q", name, code, err, c.want)
 		}
+	}
+
+	taskFile := filepath.Join(home, "task.json")
+	withCfg := `{"id": "kw-1", "kind": "new", "repo": "demo", "base_ref": "main",
+		"repo_config": {"name": "demo", "clone_url": "git@github.com:o/demo.git", "base_branch": "main", "checks": [{"name": "t", "command": ["true"]}]},
+		"ticket": {"source": "manual", "key": "KW-1", "title": "Do it", "body": "Do it."}, "budget": {"agent_timeout": "10m"}}`
+	if err := os.WriteFile(taskFile, []byte(withCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := publishCmd([]string{"--task", taskFile, "--app", filepath.Join(home, "missing-app.json")}); code != 1 || err == nil {
+		t.Fatalf("publishCmd(missing app) = %d, %v; want error", code, err)
+	}
+	e := &env{workRoot: filepath.Join(home, "work"), stateRoot: filepath.Join(home, "state"), appPath: filepath.Join(home, "app.json"), ownerLogin: filepath.Join(home, "login.json"), keepCheckout: true}
+	ly, err := e.layout()
+	if err != nil || !ly.KeepCheckout {
+		t.Fatalf("layout() = %+v, %v", ly, err)
+	}
+	if secrets := e.cliOptions().Secrets(); len(secrets) == 0 {
+		t.Fatal("cliOptions().Secrets() returned empty slice")
 	}
 }

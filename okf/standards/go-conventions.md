@@ -19,23 +19,27 @@ sources:
 
 ## The module
 
-`github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. Two
-binaries, `cmd/agy-worker` and `cmd/orchestrator`, built from layer-isolated
-packages under `internal/` (`internal/platform/`, `internal/agent/`,
-`internal/hydrator/`, `internal/planner/`, `internal/worker/`,
-`internal/validator/`, `internal/publisher/`, `internal/orchestrator/`,
-`internal/check/`). Example tasks are in
+`github.com/jkjamies/agy-sdlc`, on the Go version `go.mod` names. Three
+binaries—`cmd/agy-worker`, `cmd/adk-worker`, and `cmd/orchestrator`—built from
+layer-isolated packages under `internal/` (`internal/platform/`,
+`internal/agent/`, `internal/hydrator/`, `internal/planner/`,
+`internal/worker/`, `internal/validator/`, `internal/publisher/`,
+`internal/orchestrator/`, `internal/check/`). Example tasks are in
 `examples/tasks/`, the install script and standalone OKF validator in
 `scripts/`, and this bundle in `okf/`.
 
-**Standard library, plus ADK at the model steps.** The only modules in the
-root `go.mod` are Google's Agent Development Kit (`google.golang.org/adk/v2`)
-and genai. Only [models](/modules/models.md) (`internal/agent/models`) and
-[planner](/modules/planner.md) (`internal/planner/planner`)
-import them, and only the orchestrator links them. The worker, which runs
-agent-written code, links the standard library and this module alone.
-[The architecture tests](/tooling/architecture-tests.md) hold both lines,
-through `go list`. A new dependency needs the owner's agreement.
+**Standard library, plus ADK/genai/auth at the model and ADK runtime layers.**
+The only direct third-party modules in the root `go.mod` are Google's Agent
+Development Kit (`google.golang.org/adk/v2`), `google.golang.org/genai`, and
+`cloud.google.com/go/auth` (for in-process Vertex credential loading in
+[models](/modules/models.md)). Only [models](/modules/models.md)
+(`internal/agent/models`), [adk](/modules/adk.md) (`internal/agent/adk`), and
+[planner](/modules/planner.md) (`internal/planner/planner`) import ADK or
+genai, and only [models](/modules/models.md) imports `cloud.google.com/go/auth`.
+`cmd/agy-worker` stays 100% stdlib-only (standard library and this module
+alone), and `cmd/adk-worker` links zero GitHub, publisher, `app`, or `agy`
+code. [The architecture tests](/tooling/architecture-tests.md) hold every line,
+through `go list`. Any other new dependency needs the owner's agreement.
 
 *Why:* the code handles credentials, untrusted text and a GitHub identity,
 and every dependency is attack surface and review cost. ADK earns its place

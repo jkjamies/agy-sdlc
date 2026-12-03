@@ -31,28 +31,38 @@ var never = []struct {
 	why         string
 }{
 	{
-		pkgs:  []string{"internal/agent/agy", "internal/worker/run", "internal/worker/worker", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator"},
-		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/orchestrator/orchestrator", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
-		why:   "the agent, its run, the validator and the worker's loop never hold GitHub, hydrator, planner, ticket or notification access: the worker reads the tree, and only the orchestrator, or a person by hand, publishes",
+		pkgs:  []string{"internal/agent/agy", "internal/worker/run", "internal/worker/worker", "internal/worker/workercli", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/agent/adk", "internal/orchestrator/orchestrator", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
+		why:   "the agy adapter, run, validator, and worker packages never hold GitHub, hydrator, planner, ADK, models, ticket or notification access: the worker reads the tree, and only the orchestrator, or a person by hand, publishes",
 	},
 	{
-		pkgs:  []string{"internal/worker/run", "internal/worker/worker", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator"},
-		links: []string{"internal/agent/agy", "internal/agent/models"},
+		pkgs:  []string{"internal/agent/adk"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/worker/run", "internal/worker/worker", "internal/worker/workercli", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
+		why:   "the ADK coding runtime never links GitHub adapters, hydrator, publisher, planner, worker, validator, or orchestrator packages",
+	},
+	{
+		pkgs:  []string{"cmd/adk-worker"},
+		links: []string{"internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/agent/agy", "internal/orchestrator/orchestrator"},
+		why:   "adk-worker executes coding tasks only and never links GitHub credentials, publisher flows, agy, or the orchestrator",
+	},
+	{
+		pkgs:  []string{"internal/worker/run", "internal/worker/worker", "internal/worker/workercli", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator"},
+		links: []string{"internal/agent/agy", "internal/agent/adk", "internal/agent/models"},
 		why:   "the worker and validator depend only on internal/platform/agentrt and never link an agent runtime implementation or model factory",
 	},
 	{
 		pkgs:  []string{"internal/hydrator/hydrator"},
-		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/agent/adk", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
 		why:   "the hydrator consumes normalized data from the orchestrator and holds no GitHub credentials or direct links to other modules",
 	},
 	{
 		pkgs:  []string{"internal/planner/planner", "internal/agent/models"},
-		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
-		why:   "the planner runs read-only ticket routing, triage and planning and never holds GitHub credentials or links the orchestrator, hydrator, publisher, worker or validator",
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/agent/adk", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
+		why:   "the planner and model factory never hold GitHub credentials or link the orchestrator, hydrator, publisher, ADK coding runtime, worker or validator",
 	},
 	{
 		pkgs:  []string{"internal/orchestrator/page"},
-		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/platform/gitx", "internal/agent/agy", "internal/worker/run", "internal/platform/proc", "os/exec"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/agent/adk", "internal/platform/gitx", "internal/agent/agy", "internal/worker/run", "internal/platform/proc", "os/exec"},
 		why:   "the page acts only through the functions serve gives it: it reaches no GitHub, runs no git, agent or program, of itself",
 	},
 	{
@@ -142,7 +152,7 @@ func TestLayerBoundaries(t *testing.T) {
 						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
 				case strings.HasPrefix(rel, "internal/worker/"):
-					allowValidator := strings.HasPrefix(dep, module+"/internal/validator/") && (rel == "internal/worker/run" || (rel == "internal/worker/worker" && slices.Contains(trail, module+"/internal/worker/run")))
+					allowValidator := strings.HasPrefix(dep, module+"/internal/validator/") && (rel == "internal/worker/run" || ((rel == "internal/worker/worker" || rel == "internal/worker/workercli") && slices.Contains(trail, module+"/internal/worker/run")))
 					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/worker/", module+"/internal/platform/") && !allowValidator {
 						t.Errorf("%s: %s may only link stdlib, internal/worker/, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
 					}

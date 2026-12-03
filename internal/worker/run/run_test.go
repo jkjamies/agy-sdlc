@@ -360,8 +360,8 @@ func TestASandboxedRepoDoesntRunBareWhereThereIsNoSandbox(t *testing.T) {
 
 type plainAgent struct{ *fakeAgent }
 
-func (p plainAgent) Run(ctx context.Context, dir, prompt, conv string) (agentrt.Run, error) {
-	return p.fakeAgent.Run(ctx, dir, prompt, conv)
+func (p plainAgent) RunTurn(ctx context.Context, dir, prompt, conv string, opts agentrt.TurnOpts) (agentrt.Run, error) {
+	return p.fakeAgent.RunTurn(ctx, dir, prompt, conv, opts)
 }
 
 func TestPlainAgentWithoutTurnInterfaceStillRuns(t *testing.T) {

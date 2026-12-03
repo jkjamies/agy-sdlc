@@ -2,8 +2,10 @@
   "darwin": {
     "total": 88.7,
     "packages": {
+      "cmd/adk-worker": 65,
       "cmd/agy-worker": 69.2,
       "cmd/orchestrator": 86.5,
+      "internal/agent/adk": 75,
       "internal/agent/agy": 100,
       "internal/agent/models": 86.9,
       "internal/hydrator/hydrator": 69.5,
@@ -41,6 +43,7 @@
       "internal/worker/seatbelt": 96.1,
       "internal/worker/turn": 93.3,
       "internal/worker/worker": 91.3,
+      "internal/worker/workercli": 75,
       "internal/worker/workspace": 75.7,
       "tools/covercheck": 85.9
     }
@@ -48,8 +51,10 @@
   "linux": {
     "total": 80.5,
     "packages": {
+      "cmd/adk-worker": 60,
       "cmd/agy-worker": 56,
       "cmd/orchestrator": 80.2,
+      "internal/agent/adk": 70,
       "internal/agent/agy": 99.9,
       "internal/agent/models": 86,
       "internal/hydrator/hydrator": 69.5,
@@ -87,6 +92,7 @@
       "internal/worker/seatbelt": 88.4,
       "internal/worker/turn": 85,
       "internal/worker/worker": 71.6,
+      "internal/worker/workercli": 70,
       "internal/worker/workspace": 68,
       "tools/covercheck": 85
     }

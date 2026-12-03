@@ -16,7 +16,7 @@ generated: { by: agent:antigravity, at: 2026-11-21T03:20:00Z }
 [agentrt](/modules/agentrt.md) turn execution for
 [run package](/modules/run.md). It links only the standard library and
 non-GitHub `internal/platform/` packages (never `internal/agent/*`), staying
-decoupled from concrete agent adapters ([agy](/modules/agy.md)), checkout
+decoupled from concrete agent adapters ([agy](/modules/agy.md), [adk](/modules/adk.md)), checkout
 management ([workspace](/modules/workspace.md)), and post-turn verification
 ([validator](/modules/validator.md)).
 
@@ -52,24 +52,19 @@ management ([workspace](/modules/workspace.md)), and post-turn verification
   `ResolveBrief`, scrubbed per field via `secretscan.Found` and naming any
   worker-staged `/tmp/sdlc-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
-  input) and scoping checkout read, write, protected-path, and command rules
-  (advertising safe quoted `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...`
-  syntax in sandboxed `command_scope.md` and `command_scope_none.md` while keeping
-  unsandboxed templates free of `TreeCommandRules` commands when `UnsandboxedAgent` is set) alongside
-  search-first, parallel-batched, targeted-range read-discipline guidance in
-  `prompts/rules.md` (included in `Brief`, `ResumeBrief`, `ResolveBrief`, and
-  `FixResetBrief`): preferring built-in search and directory tools first (and
-  using standalone repo-relative shell `grep -n` or `find` only when permitted
-  by the command-scope rule so `UnsandboxedAgent` stays safe), preferring
-  targeted `read_file` line ranges without re-reading unchanged ranges in the
-  same turn, and expanding reads whenever correctness requires wider context.
+  input) and scoping checkout read, write, protected-path, command, read/tool-discipline,
+  and report-submission rules via `Prompts.Scope` (populated from
+  `agentrt.PromptScopeProvider` when implemented by the injected agent—so
+  [agy](/modules/agy.md) injects its sandboxed or unsandboxed shell command
+  rules and raw-JSON footer while [adk](/modules/adk.md) injects typed
+  `os.Root` tool rules, `run_check`, and `submit_report` guidance—with default
+  embedded templates used as fallback when `Scope` fields are empty).
 - **Turn execution, continuations, and soft-denial recovery.** `Runner.ResolveModel`
-  queries the active `agy` model in the task's state directory before Round 1.
-  `Runner.RunRound` runs one outer round through `Agent` (`agentrt.Agent`,
-  optionally upgrading to `agentrt.TurnAgent` or `agentrt.TurnOptsAgent`), writes a `--- context-reset ... ---` header to
+  queries the active agent's model in the task's state directory before Round 1.
+  `Runner.RunRound` runs one outer round through `Agent.RunTurn`, writes a `--- context-reset ... ---` header to
   `agent-<N>.steps.log` when `round.ContextReset` is set, handles up to `MaxContinuations` (`3`) transient-failure
-  continuations with exponential backoff (`5s`, `15s`, `45s`, stopping early on
-  consecutive stalls) and one soft-denial recovery turn per round when `agy`
+  or `res.Incomplete` continuations with exponential backoff (`5s`, `15s`, `45s`, stopping early on
+  consecutive stalls) and one soft-denial recovery turn per round when an agent
   exits without structured output after an auto-denied tool call—re-including
   the aborted round's full prompt alongside randomly-fenced `DENIALS` (carrying
   both clean denied permission names and any optional `secretscan`-scrubbed,

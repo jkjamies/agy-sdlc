@@ -1,0 +1,107 @@
+---
+type: Package
+title: adk
+description: Running Go ADK v2 coding turns over Gemini Developer API and Vertex AI with os.Root-confined tools, exact-argv check execution, structured submit_report completion, and in-memory session lifecycle.
+tags: [adk, agent, gemini, vertex, tools]
+resource: internal/agent/adk
+sensitivity: internal
+bundle: agy-sdlc
+status: draft
+generated: { by: agent:antigravity, at: 2026-12-03T05:20:00Z }
+---
+
+# adk
+
+`internal/agent/adk` sits in the peer `internal/agent/` layer alongside
+[agy](/modules/agy.md) and [models](/modules/models.md), implementing
+[agentrt](/modules/agentrt.md)'s `Agent`, `ModelLister`, `PromptScopeProvider`,
+and `io.Closer` interfaces on `Runner` over Google's Go ADK v2
+(`google.golang.org/adk/v2`) and [models](/modules/models.md) for Gemini
+Developer API and Vertex AI. It links only the standard library,
+`google.golang.org/adk/v2`, `google.golang.org/genai`, `internal/agent/models`,
+and non-GitHub `internal/platform/` packages (never GitHub, publisher, worker,
+or orchestrator packages) ([Architecture tests](/tooling/architecture-tests.md)).
+
+## Factory, configuration, and defaults
+
+- **`DefaultModel`** is `models.DefaultModel` (`gemini-2.5-pro`), used when
+  neither `Task.Budget.Model`, `Config.Model`, nor `adk.Config.DefaultModel`
+  names a model (`spec.ModelWithDefault(...)`), avoiding AGY-only model IDs on
+  Gemini API and Vertex AI.
+- **`DefaultMaxSteps = 150`** caps LLM calls per turn via ADK v2's native
+  `agent.RunConfig{MaxLLMCalls: maxSteps}` (`Config.MaxSteps` overrides it when
+  positive).
+- **`NewFactory(cfg)`** validates `cfg.Models` (`models.ProviderGemini` or
+  `models.ProviderVertex`), constructs an `agentrt.Factory` that creates a
+  slot-scoped `*Runner` from each `agentrt.AgentSpec` (resolving the model name
+  and `agent_may_run` checks, forwarding `ReadOnlyDirs`, `CheckSandbox`,
+  `Config.Env`, `Task.Kind`, and `Task.Budget.AgentTimeout()`).
+- **`Runner.Resolve(ctx, dir)`** validates the configured model name and returns
+  `agentrt.Model{ID, Label}` without spending an LLM turn; **`Runner.Models(ctx, dir)`**
+  delegates to `models.List(ctx, cfg)`.
+- **`Runner.PromptScope(cfg)`** returns ADK-native `agentrt.PromptScope` rules
+  (replacing AGY's shell `TreeCommandRules`, `call_mcp_tool` warnings, and raw
+  JSON output footer with typed `os.Root` tool rules, `run_check` rules, and
+  `submit_report` submission instructions) so [turn](/modules/turn.md) stays
+  free of runtime conditionals.
+
+## Pure-Go `os.Root`-confined tools
+
+Every filesystem operation uses Go's kernel-enforced `os.Root` without starting
+a shell, behaving identically on macOS and Linux:
+
+- **Read-only toolset (`ReadOnlyTools(opts)`):** exported for reuse by read-only
+  agents and planners:
+  - `read_file`: line-ranged regular-file reads (`start_line`, `end_line`,
+    bounded byte/line caps) inside the checkout `os.Root`, plus explicit
+    read-only `os.Root` mounts for worker-staged `ReadOnlyDirs`
+    (`/tmp/sdlc-{diff,logs,ctx}-*`, handling macOS `/tmp` `<->` `/private/tmp`
+    aliases). Rejects `.git` (case-insensitive) segments, `..`, escaping
+    symlinks, and non-regular files/FIFOs (`O_NONBLOCK` open + `IsRegular`).
+  - `list_dir`: bounded directory listing inside checkout `os.Root`, skipping
+    `.git`.
+  - `grep_search`: pure-Go bounded literal or RE2 search across regular files
+    inside checkout `os.Root`, skipping `.git`, binary files, and oversized
+    files.
+- **Coding toolset (`CodingTools(opts, submit)`):** includes `ReadOnlyTools`,
+  plus checkout-confined write tools (`edit_file` exact search-and-replace,
+  `write_file` create/overwrite with parent-dir creation inside root, `move_file`
+  rename within root, `delete_file` remove within root—all refusing `.git`,
+  root itself, and symlink escapes), optional exact-argv `run_check`, and
+  `submit_report`.
+- **Exact-argv `run_check`:** registered only when `agent_may_run` checks are
+  configured. Matches the requested `argv` list strictly element-for-element
+  against the allowlisted checks (never invoking a shell or accepting
+  chaining/pipes/env prefixes), executes via `exec.CommandContext` with
+  `proc.Group`, `proc.CleanEnv` (plus repo `Env` pass-through), optional
+  `CheckSandbox` wrapping, and `proc.KillGroup` cleanup, capturing bounded
+  output scrubbed through [secretscan](/modules/secretscan.md).
+- **Structured `submit_report`:** validates the submitted report against
+  `agentrt.ReportSchema` (`new` tasks) or `agentrt.ResolveSchema` (`resolve`
+  tasks). Validation failures return a structured error to the LLM so it can
+  repair and resubmit; a valid submission records the report and sets
+  `session.EventActions{SkipSummarization: true}` so ADK ends the turn
+  immediately without an extra summarization call.
+
+## Turn execution, usage, and session lifecycle
+
+- **Per-LLM-call timeout and turn ceiling:** wraps the `model.LLM` with a
+  per-call timeout (`Config.CallTimeout` / `AgentTimeout`) alongside
+  `TurnOpts.MaxDuration` wall-clock enforcement.
+- **Turn-delta usage and breadcrumbs:** maps
+  `genai.GenerateContentResponseUsageMetadata` directly into `agentrt.Usage`
+  and `ContextTokens` (setting `Run.UsageIsTurnDelta = true` and
+  `TurnProgress.TurnDelta = true` so [turn](/modules/turn.md)'s `UsageTracker`
+  accumulates deltas cleanly across resumed conversations) and streams
+  workspace-relative, [secretscan](/modules/secretscan.md)-scrubbed breadcrumbs
+  to `TurnOpts.Steps` and `TurnOpts.OnProgress`.
+- **Continuation handoff:** when a turn hits transient `429`/`5xx` upstream
+  errors or exhausts `MaxLLMCalls` before calling `submit_report`, `RunTurn`
+  sets `Run.Incomplete = true` (with a scrubbed `IncompleteReason`), keeping
+  the active `ConversationID` and accumulated usage so [turn](/modules/turn.md)
+  can resume cleanly in the same conversation.
+- **Session eviction:** backs multi-round conversations with
+  `session.InMemoryService()` keyed by `conversationID`, explicitly deleting
+  evicted sessions when a conversation resets (`conversationID == ""`) and
+  clearing all remaining sessions in `Runner.Close()` so long-running
+  `adk-worker serve` processes never leak session memory.
