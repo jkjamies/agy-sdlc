@@ -95,34 +95,34 @@ func TestValidateRefusesUnsupportedProvidersAndBadSecretFiles(t *testing.T) {
 	}
 
 	for _, bad := range []Config{
-		{Provider: "ollama", Fast: "a", Strong: "b"},
-		{Provider: "Gemini", Fast: "a", Strong: "b"},
-		{Provider: ProviderGemini},
-		{Provider: ProviderGemini, Fast: "a"},
-		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: key0644},
-		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: emptyKey},
-		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: fifo},
-		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: dir},
-		{Provider: ProviderGemini, Fast: "a", Strong: "b", APIKeyFile: filepath.Join(dir, "missing")},
-		{Provider: ProviderVertex, Fast: "a", Strong: "b"},
-		{Provider: ProviderVertex, Project: "p", Fast: "a", Strong: "b"},
-		{Provider: ProviderVertex, Location: "us-central1", Fast: "a", Strong: "b"},
-		{Provider: ProviderVertex, Project: "p", Location: "us-central1", CredentialsFile: sa0644, Fast: "a", Strong: "b"},
+		{Provider: "ollama"},
+		{Provider: "Gemini"},
+		{Provider: ""},
+		{Provider: ProviderGemini, APIKeyFile: key0644},
+		{Provider: ProviderGemini, APIKeyFile: emptyKey},
+		{Provider: ProviderGemini, APIKeyFile: fifo},
+		{Provider: ProviderGemini, APIKeyFile: dir},
+		{Provider: ProviderGemini, APIKeyFile: filepath.Join(dir, "missing")},
+		{Provider: ProviderGemini, DefaultModel: "-bad"},
+		{Provider: ProviderGemini, PlanModel: "--flag"},
+		{Provider: ProviderGemini, HydratorModel: "has space"},
+		{Provider: ProviderGemini, MaxSteps: -1},
+		{Provider: ProviderVertex},
+		{Provider: ProviderVertex, Project: "p"},
+		{Provider: ProviderVertex, Location: "us-central1"},
+		{Provider: ProviderVertex, Project: "p", Location: "us-central1", CredentialsFile: sa0644},
 	} {
 		if err := bad.Validate(); err == nil {
 			t.Errorf("Validate(%+v) passed, want error", bad)
 		}
-		if _, err := New(context.Background(), bad); err == nil {
-			t.Errorf("New(%+v) succeeded, want error", bad)
-		}
 	}
 
 	for _, good := range []Config{
-		{Provider: ProviderGemini, Fast: DefaultHydratorModel, Strong: DefaultModel},
-		{Provider: ProviderGemini, APIKeyFile: key0400, Fast: DefaultHydratorModel, Strong: DefaultModel},
-		{Provider: ProviderGemini, APIKeyFile: key0600, Fast: DefaultHydratorModel, Strong: DefaultModel},
-		{Provider: ProviderVertex, Project: "demo-project", Location: "us-central1", Fast: DefaultHydratorModel, Strong: DefaultModel},
-		{Provider: ProviderVertex, Project: "demo-project", Location: "global", CredentialsFile: sa0400, Fast: DefaultHydratorModel, Strong: DefaultModel},
+		{Provider: ProviderGemini},
+		{Provider: ProviderGemini, APIKeyFile: key0400, DefaultModel: DefaultModel, PlanModel: DefaultPlanModel, HydratorModel: DefaultHydratorModel, MaxSteps: 150},
+		{Provider: ProviderGemini, APIKeyFile: key0600},
+		{Provider: ProviderVertex, Project: "demo-project", Location: "us-central1"},
+		{Provider: ProviderVertex, Project: "demo-project", Location: "global", CredentialsFile: sa0400, DefaultModel: "publishers/google/models/gemini-2.5-pro"},
 	} {
 		if err := good.Validate(); err != nil {
 			t.Errorf("Validate(%+v) = %v, want nil", good, err)
@@ -173,11 +173,11 @@ func TestGeminiNewAndNewModelUseAPIKeyFileOrEnvAndKeepV1Beta(t *testing.T) {
 	gotPaths, gotKeys = nil, nil
 	t.Setenv("GOOGLE_GENAI_API_VERSION", "v1")
 	t.Setenv("GOOGLE_API_KEY", "synthetic-google-env-key")
-	pair, err := New(context.Background(), Config{Provider: ProviderGemini, Fast: DefaultHydratorModel, Strong: DefaultModel})
+	llmGoogle, err := NewModel(context.Background(), Config{Provider: ProviderGemini}, DefaultHydratorModel)
 	if err != nil {
-		t.Fatalf("New(gemini env) error = %v", err)
+		t.Fatalf("NewModel(GOOGLE_API_KEY) error = %v", err)
 	}
-	if _, err := collect(t, pair.Fast.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false)); err != nil {
+	if _, err := collect(t, llmGoogle.GenerateContent(context.Background(), &model.LLMRequest{Contents: genai.Text("hi")}, false)); err != nil {
 		t.Fatalf("GenerateContent(v1) error = %v", err)
 	}
 	if len(gotPaths) != 1 || gotPaths[0] != "/v1/models/"+DefaultHydratorModel+":generateContent" || gotKeys[0] != "synthetic-google-env-key" {
@@ -284,5 +284,49 @@ func TestSecretFilesExpandsHomeAndOmitsEmpty(t *testing.T) {
 	}
 	if empty := (Config{Provider: ProviderGemini}).SecretFiles(); len(empty) != 0 {
 		t.Fatalf("SecretFiles(empty) = %v, want empty", empty)
+	}
+}
+
+func TestCheckAuthCoversGeminiAndVertexPaths(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := writeSecretFile(t, dir, "gemini.key", "synthetic-check-auth-key\n", 0o400)
+	saFile := writeSyntheticServiceAccount(t, dir, 0o400)
+	badSA := writeSecretFile(t, dir, "bad-sa.json", `{"bad":"json"}`, 0o600)
+
+	unsetEnv(t, "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GCE_METADATA_HOST", "CLOUDSDK_CONFIG", "XDG_CONFIG_HOME")
+	t.Setenv("HOME", dir)
+
+	// Gemini: missing key fails, then file, GOOGLE_API_KEY, and GEMINI_API_KEY succeed.
+	if _, err := (Config{Provider: ProviderGemini}).CheckAuth(); err == nil {
+		t.Fatal("CheckAuth(gemini without key) = nil, want error")
+	}
+	if src, err := (Config{Provider: ProviderGemini, APIKeyFile: keyFile}).CheckAuth(); err != nil || src != "api_key_file" {
+		t.Fatalf("CheckAuth(api_key_file) = %q, %v", src, err)
+	}
+	t.Setenv("GOOGLE_API_KEY", "synthetic-google-key")
+	if src, err := (Config{Provider: ProviderGemini}).CheckAuth(); err != nil || src != "GOOGLE_API_KEY" {
+		t.Fatalf("CheckAuth(GOOGLE_API_KEY) = %q, %v", src, err)
+	}
+	t.Setenv("GEMINI_API_KEY", "synthetic-gemini-key")
+	if src, err := (Config{Provider: ProviderGemini}).CheckAuth(); err != nil || src != "GEMINI_API_KEY" {
+		t.Fatalf("CheckAuth(GEMINI_API_KEY) = %q, %v", src, err)
+	}
+
+	// Vertex: private SA file succeeds, corrupt SA fails, missing ADC fails, ADC via env succeeds.
+	if src, err := (Config{Provider: ProviderVertex, Project: "demo", Location: "us-central1", CredentialsFile: saFile}).CheckAuth(); err != nil || src != "credentials_file" {
+		t.Fatalf("CheckAuth(vertex SA file) = %q, %v", src, err)
+	}
+	if _, err := (Config{Provider: ProviderVertex, Project: "demo", Location: "us-central1", CredentialsFile: badSA}).CheckAuth(); err == nil {
+		t.Fatal("CheckAuth(vertex corrupt SA) = nil, want error")
+	}
+	if _, err := (Config{Provider: ProviderVertex, Project: "demo", Location: "us-central1"}).CheckAuth(); err == nil {
+		t.Fatal("CheckAuth(vertex without ADC) = nil, want error")
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", saFile)
+	if src, err := (Config{Provider: ProviderVertex, Project: "demo", Location: "us-central1"}).CheckAuth(); err != nil || src != "ADC" {
+		t.Fatalf("CheckAuth(vertex ADC) = %q, %v", src, err)
+	}
+	if _, err := (Config{Provider: "unknown"}).CheckAuth(); err == nil {
+		t.Fatal("CheckAuth(unknown provider) = nil, want error")
 	}
 }

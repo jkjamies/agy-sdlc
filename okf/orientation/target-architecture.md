@@ -15,8 +15,8 @@ This concept is written ahead of the code it describes, which is what its
 `draft` status means. In code, and described in their own concepts, are:
 - the orchestrator's state machine, the ticket sources, the task table and
   the queue ([orchestrate](/workflows/orchestrate.md));
-- triage and planning on ADK, and the approval pause
-  ([planner](/modules/planner.md));
+- runtime-agnostic triage, grill-me, and planning on `agy` or ADK, and the
+  approval pause ([planner](/modules/planner.md), [adk](/modules/adk.md));
 - signed webhooks ([intake](/modules/intake.md)) and the worker's socket
   ([queue](/modules/queue.md));
 - one program for a single-user Mac, the orchestrator running the worker's
@@ -48,14 +48,17 @@ PR reviews    ─┴─> intake ─> queue ─> ADK orchestrator ─> task ─> 
   - dedupes events by their signed bodies, since the delivery ID is a
     header the signature doesn't cover;
   - starts the same pass that polling runs.
-- **Models at cutover.** Vertex AI Gemini in the company project, through the
-  same [models](/modules/models.md) interface that Ollama serves locally.
+- **Models at cutover.** Vertex AI Gemini in the company project (using
+  Workload Identity / Application Default Credentials or a private
+  `credentials_file`), through the same [models](/modules/models.md) and
+  `runtime.adk` configuration that Gemini Developer API uses locally.
 - **Worker.** [run](/workflows/run.md), which pulls tasks from the queue
-  rather than being pushed to. On a single-user Mac, as the owner runs it,
-  the orchestrator runs it in its own process
-  ([worker](/modules/worker.md)). On a Mac with a second user, it can run
-  as that user, `agent-runner`, which holds none of the owner's
-  credentials, only its own sign-ins.
+  rather than being pushed to, running either `agy` (`cmd/agy-worker`) or Go
+  ADK v2 (`cmd/adk-worker`, zero `agy` CLI required). On a single-user Mac, as
+  the owner runs it, the orchestrator runs it in its own process
+  ([worker](/modules/worker.md)) with whichever runtime `runtime.code` selects.
+  On a Mac with a second user, it can run as that user, `agent-runner`, which
+  holds none of the owner's credentials, only its own sign-ins.
   - **Reaching the queue** then: through a Unix socket the orchestrator
     serves, which only the two users' group may connect to. The worker
     touches no file of the orchestrator's: it claims tasks and hands in
@@ -87,6 +90,6 @@ configuration, not code.
 | Secret Manager | files or environment variables readable only by the publisher's user |
 | `GOOGLE_CLOUD_PROJECT` | any placeholder ID, which the emulators accept |
 
-GitHub, the GitHub App, CodeRabbit and the `agy` sign-in stay real in local
-mode. Jira runs against mocks and recorded fixtures until a company instance
-is connected.
+GitHub, the GitHub App, CodeRabbit, and the selected runtime (`agy` or ADK
+over Gemini/Vertex) stay real in local mode. Jira runs against mocks and
+recorded fixtures until a company instance is connected.

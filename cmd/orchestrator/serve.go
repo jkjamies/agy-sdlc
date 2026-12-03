@@ -15,15 +15,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/agent/adk"
 	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/intake"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -168,7 +169,10 @@ func serveCmd(args []string) (int, error) {
 		// from those the config names when each task starts.
 		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
-		p := e.triageAgy(w, *sandbox, o.Repos)
+		p, err := e.buildPlanner(c, w.Layout, *sandbox, o.Repos)
+		if err != nil {
+			return 1, fmt.Errorf("planner: %w", err)
+		}
 		o.Triager, o.Planner = p, p
 		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, hydrator.Store{Root: filepath.Join(dirs.Own, "context")}, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, *sandbox, nil)
 	} else if *workerSocket == "" {
@@ -206,7 +210,7 @@ func serveCmd(args []string) (int, error) {
 		s := &setup{
 			e:        e,
 			work:     *workRoot,
-			settings: doctor.AgySettings(home),
+			settings: agy.SettingsPath(home),
 			notifier: c.notifier(),
 			runSchedule: func(ctx context.Context, id string) (string, error) {
 				return act(o, q, between, ctx.Done(), actionWait)(ctx, page.Action{Kind: page.ActionScheduleRun, ID: id})
@@ -573,10 +577,28 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, ly.Work)
 		}
 	}
+	// Select the coding agent factory from runtime.code (defaulting to agy).
+	var newAgent agentrt.Factory
+	var extraSecrets []string
+	c, cfgErr := loadConfig(e.orchPath)
+	if cfgErr != nil && !errors.Is(cfgErr, os.ErrNotExist) {
+		return worker.Worker{}, nil, cfgErr
+	}
+	if cfgErr == nil && c.codeRuntime() == runtimeADK {
+		adkCfg, err := c.adkConfig()
+		if err != nil {
+			return worker.Worker{}, nil, err
+		}
+		newAgent = adk.NewFactory(adkCfg)
+		extraSecrets = c.secretFiles()
+	} else {
+		newAgent = agy.NewFactory("agy", sandbox)
+	}
 	// The config's secret files are asked for as each task starts: the
 	// page saves a Jira token, and the sources are read each pass, without
 	// a restart.
-	w := worker.Worker{Layout: ly, NewAgent: agy.NewFactory("agy", sandbox), Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets,
+	secrets := append(app.SecretPaths(e.appPath, e.login()), extraSecrets...)
+	w := worker.Worker{Layout: ly, NewAgent: newAgent, Secrets: secrets, MoreSecrets: e.configSecrets,
 		AttachmentFetcher: hydrator.Store{Root: filepath.Join(dirs.Own, "context")}.FetchAttachment,
 		Logf: func(format string, args ...any) {
 			logLine(os.Stderr, "worker: "+format, args...)
@@ -602,21 +624,31 @@ func (e *env) tasks(w worker.Worker) func(ctx context.Context, wake <-chan struc
 	}
 }
 
-// triageAgy builds the headless agy triager and planner for --shared-user,
-// using the worker's validated layout and the configured plan model.
-func (e *env) triageAgy(w worker.Worker, sandbox bool, repos func(string) (repoconfig.Config, error)) *planner.Agy {
+// buildPlanner constructs the unified read-only planner powered by the runtime
+// selected for runtime.plan (agy or adk).
+func (e *env) buildPlanner(c config, ly layout.Layout, sandbox bool, repos func(string) (repoconfig.Config, error)) (*planner.Planner, error) {
+	var runner planner.TurnRunner
+	if c.planRuntime() == runtimeADK {
+		adkCfg, err := c.adkConfig()
+		if err != nil {
+			return nil, err
+		}
+		runner = adk.NewPlanRunner(adkCfg)
+	} else {
+		runner = agy.NewPlanRunner("agy", sandbox)
+	}
 	root := e.stateRoot
 	if dirs, err := e.dirs(); err == nil {
 		root = dirs.Own
 	}
-	return &planner.Agy{
-		Layout:       w.Layout,
-		Sandbox:      sandbox,
+	return &planner.Planner{
+		Layout:       ly,
+		Runner:       runner,
 		Repos:        repos,
 		Model:        e.planModel,
 		ModelWhy:     e.planModelChoice,
 		StageContext: hydrator.Store{Root: filepath.Join(root, "context")}.Stage,
-	}
+	}, nil
 }
 
 func (e *env) planModel(in planner.Input, cfg repoconfig.Config) (string, error) {

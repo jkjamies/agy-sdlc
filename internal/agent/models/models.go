@@ -1,8 +1,8 @@
 // Package models builds ADK model.LLM values and lists available models for
 // the official Gemini Developer API and Vertex AI backends. With
-// internal/agent/adk and internal/planner/planner it is the only code that
-// imports ADK or genai, and it is the only package allowed to import
-// cloud.google.com/go/auth for private Vertex AI credential files.
+// internal/agent/adk it is the only code that imports ADK or genai, and it is
+// the only package allowed to import cloud.google.com/go/auth for private
+// Vertex AI credential files and Application Default Credentials checks.
 package models
 
 import (
@@ -44,26 +44,22 @@ const (
 	maxSecretFileBytes = 1 << 20
 )
 
-// Config configures the Gemini Developer API or Vertex AI backend for ADK
-// models. Fast and Strong remain for legacy planner pair construction until
-// unified runtime configuration replaces them.
+// Config configures the Gemini Developer API or Vertex AI backend and optional
+// ADK runtime defaults for model execution.
 type Config struct {
 	Provider        string `json:"provider"` // "gemini" or "vertex"
 	APIKeyFile      string `json:"api_key_file,omitempty"`
 	Project         string `json:"project,omitempty"`
 	Location        string `json:"location,omitempty"`
 	CredentialsFile string `json:"credentials_file,omitempty"`
-	Fast            string `json:"fast,omitempty"`
-	Strong          string `json:"strong,omitempty"`
-}
-
-// Pair is the two models used by legacy planner configuration.
-type Pair struct {
-	Fast, Strong model.LLM
+	DefaultModel    string `json:"default_model,omitempty"`
+	PlanModel       string `json:"plan_model,omitempty"`
+	HydratorModel   string `json:"hydrator_model,omitempty"`
+	MaxSteps        int    `json:"max_steps,omitempty"`
 }
 
 // ValidateProvider checks the provider configuration and any configured
-// private credential files without requiring legacy Fast/Strong model names.
+// private credential files.
 func (c Config) ValidateProvider() error {
 	switch c.Provider {
 	case ProviderGemini:
@@ -88,13 +84,65 @@ func (c Config) ValidateProvider() error {
 	}
 }
 
-// Validate checks c as New does, without building anything, so doctor passes
-// only what New takes.
+// Validate checks c's provider settings, private secret files, optional model
+// defaults, and max_steps bound.
 func (c Config) Validate() error {
-	if c.Fast == "" || c.Strong == "" {
-		return errors.New("models need fast and strong")
+	if err := c.ValidateProvider(); err != nil {
+		return err
 	}
-	return c.ValidateProvider()
+	for _, field := range []struct {
+		name, val string
+	}{
+		{"default_model", c.DefaultModel},
+		{"plan_model", c.PlanModel},
+		{"hydrator_model", c.HydratorModel},
+	} {
+		v := strings.TrimSpace(field.val)
+		if v != "" && !repoconfig.ValidModel(v) {
+			return fmt.Errorf("%s %q is not a valid model ID", field.name, field.val)
+		}
+	}
+	if c.MaxSteps < 0 {
+		return fmt.Errorf("max_steps %d must be non-negative", c.MaxSteps)
+	}
+	return nil
+}
+
+// CheckAuth verifies that c has valid provider configuration and usable
+// credentials (a private Gemini API key file or environment key, a private
+// Vertex service-account file, or Application Default Credentials) without
+// mutating process environment variables or returning secret contents. It
+// returns a short non-secret label naming the resolved credential source.
+func (c Config) CheckAuth() (string, error) {
+	if err := c.ValidateProvider(); err != nil {
+		return "", err
+	}
+	switch c.Provider {
+	case ProviderGemini:
+		if strings.TrimSpace(c.APIKeyFile) != "" {
+			return "api_key_file", nil
+		}
+		if strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != "" {
+			return "GEMINI_API_KEY", nil
+		}
+		if strings.TrimSpace(os.Getenv("GOOGLE_API_KEY")) != "" {
+			return "GOOGLE_API_KEY", nil
+		}
+		return "", errors.New("Gemini provider requires api_key_file, GEMINI_API_KEY, or GOOGLE_API_KEY")
+	case ProviderVertex:
+		if strings.TrimSpace(c.CredentialsFile) != "" {
+			if _, err := c.clientConfig(); err != nil {
+				return "", err
+			}
+			return "credentials_file", nil
+		}
+		if _, err := credentials.DetectDefault(&credentials.DetectOptions{Scopes: []string{cloudPlatformScope}}); err != nil {
+			return "", fmt.Errorf("vertex Application Default Credentials not found: %w", err)
+		}
+		return "ADC", nil
+	default:
+		return "", fmt.Errorf("model provider %q must be %s or %s", c.Provider, ProviderGemini, ProviderVertex)
+	}
 }
 
 // SecretFiles returns the expanded paths of any configured credential files so
@@ -108,26 +156,6 @@ func (c Config) SecretFiles() []string {
 		files = append(files, expandHome(p))
 	}
 	return files
-}
-
-// New builds the configured Fast/Strong model pair for legacy planner wiring.
-func New(ctx context.Context, c Config) (Pair, error) {
-	if err := c.Validate(); err != nil {
-		return Pair{}, err
-	}
-	cc, err := c.clientConfig()
-	if err != nil {
-		return Pair{}, err
-	}
-	fast, err := gemini.NewModel(ctx, c.Fast, cc)
-	if err != nil {
-		return Pair{}, err
-	}
-	strong, err := gemini.NewModel(ctx, c.Strong, cc)
-	if err != nil {
-		return Pair{}, err
-	}
-	return Pair{Fast: fast, Strong: strong}, nil
 }
 
 // NewModel builds one ADK model.LLM for modelName using c's provider backend.

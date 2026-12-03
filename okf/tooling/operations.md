@@ -362,7 +362,7 @@ or a task running when you pause finishes. The page has both buttons.
   `closed`, and `declined` with an omitted-count footer; pass `--all` to show
   finished records too): each record's ID, live display state (`running`,
   `fixing`, `triaging`, or `planning`—including `found` records running a
-  combined `planner.Agy` `planning` pass—falling back to the persisted state when
+  combined `planner.Planner` `planning` pass—falling back to the persisted state when
   paused or idle), pull request,
   when it last changed, and its live round/phase/step/check/review/planning
   progress with elapsed and ceiling gauges while in flight (or why it is where
@@ -391,7 +391,7 @@ or a task running when you pause finishes. The page has both buttons.
 | Path | What | Safe to delete |
 |---|---|---|
 | `~/.agy-sdlc/github-app.json` | the App config: client ID, owner, review bots ([app](/modules/app.md)) | no |
-| `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, per-repo switches and overrides, interval, models, approval ([repoconfig](/modules/repoconfig.md)) | no |
+| `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, per-repo switches and overrides, interval, `runtime` (`agy` or `adk` per stage and `runtime.adk`), `agent_model`, approval ([repoconfig](/modules/repoconfig.md)) | no |
 | `~/.agy-sdlc/secrets/` | your GitHub login, `github-user.json`, the Jira token, and any webhook secrets, each mode 600 | no; `logout` forgets the login |
 | `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, cached ticket context in `context/` and discovered MCP catalog `hydrator-mcp.json` (`0600`) ([hydrator](/modules/hydrator.md)), locks, the page's link while it runs, and in `requests/` what the CLI asks of it while it runs, each request gone once answered | no |
 | `~/.agy-sdlc/queue/` | the tasks waiting, claimed and done, and `paused` while the work is paused ([queue](/modules/queue.md)) | no |
@@ -407,9 +407,10 @@ A task's checkout is kept only with `--keep-checkout`, for debugging.
 ## When something is wrong
 
 - **Run `doctor` first.** It checks the programs, the folders, the configs,
-  the login with GitHub, each repo's remote and tools, agy's permissions,
-  and Jira, the models and the webhooks where configured, each with how to
-  fix it. The page's **Setup** runs the same checks.
+  the login with GitHub, each repo's remote and tools, the active runtime
+  (`agy` permissions and/or `runtime.adk` provider/auth), and Jira, Teams, and
+  the webhooks where configured, each with how to fix it. The page's **Setup**
+  runs the same checks.
 - **Under launchd, read the log,** `~/.agy-sdlc/logs/orchestrator.log`.
   Each line is timestamped, and a task's lines say `worker:`.
 - **The job fails once a minute:** a config that doesn't load stops `serve`
@@ -564,8 +565,10 @@ macOS user.
 - **A second macOS user,** `agent-runner`, keeps the agent's code away from
   your login altogether. Its user, group and sign-ins are system changes
   you make, in [Machine setup](/tooling/machine-setup.md).
-- **Triage, planning and approval,** with `models` in the orchestrator
-  config ([planner](/modules/planner.md), [models](/modules/models.md)).
+- **ADK runtime (`runtime` in `orchestrator.json`),** enabling zero-`agy`
+  triage, grill-me, planning, and coding turns on Gemini Developer API or
+  Vertex AI ([planner](/modules/planner.md), [models](/modules/models.md),
+  [adk](/modules/adk.md)).
 
 ## Commands
 
@@ -585,7 +588,7 @@ macOS user.
 | `jira set\|test [--site URL] [--email E] [--project KEY]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |
 | `jira on\|off` | takes Jira's tickets, or stops, keeping every setting and the token; the tickets it took go on |
 | `teams set\|test\|on\|off` | tests a Microsoft Teams Workflows webhook URL, and with `set` saves it; the URL comes from a hidden prompt or standard input, and `on` or `off` turns posting on or off while keeping the URL ([notify](/modules/notify.md)) |
-| `model list` | says how a ticket's model is chosen, its default, its plan model, its hydrator model and its rules, then lists the models agy can run |
+| `model list` | says how a ticket's model is chosen, its default, its plan model, its hydrator model and its rules, then lists the models each active runtime (`agy` and/or `adk`) can run |
 | `model set [--default M] [--plan M] [--hydrator M] [--rule "KIND RISK repo:NAME = M"]... [--no-rules]` | changes the default, the plan model, the hydrator model, the rules, or any of them, as the page's Agent models form does; a step or task run from then on is chosen so ([orchestrate](/workflows/orchestrate.md)) |
 | `model pick ID M\|auto` | picks a model for one ticket's runs from the next one, or with `auto` lets the rules choose again, as the record's page does: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
 | `schedule list\|set\|on\|off\|run\|remove` | lists, adds, updates, enables, pauses, runs or removes scheduled prompts in `orchestrator.json`; `schedule run ID` goes as a request while `serve` runs ([orchestrate](/workflows/orchestrate.md)) |

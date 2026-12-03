@@ -152,23 +152,17 @@ type StageCombinedTriager interface {
 }
 
 var (
-	_ Triager              = planner.Agents{}
-	_ StageTriager         = planner.Agents{}
-	_ Router               = planner.Agents{}
-	_ StageRouter          = planner.Agents{}
-	_ Planner              = planner.Agents{}
-	_ StagePlanner         = planner.Agents{}
-	_ Triager              = (*planner.Agy)(nil)
-	_ StageTriager         = (*planner.Agy)(nil)
-	_ CombinedTriager      = (*planner.Agy)(nil)
-	_ StageCombinedTriager = (*planner.Agy)(nil)
-	_ Router               = (*planner.Agy)(nil)
-	_ StageRouter          = (*planner.Agy)(nil)
-	_ Planner              = (*planner.Agy)(nil)
-	_ StagePlanner         = (*planner.Agy)(nil)
-	_ Griller              = (*planner.Agy)(nil)
-	_ StageGriller         = (*planner.Agy)(nil)
-	_ StageTargetGriller   = (*planner.Agy)(nil)
+	_ Triager              = (*planner.Planner)(nil)
+	_ StageTriager         = (*planner.Planner)(nil)
+	_ CombinedTriager      = (*planner.Planner)(nil)
+	_ StageCombinedTriager = (*planner.Planner)(nil)
+	_ Router               = (*planner.Planner)(nil)
+	_ StageRouter          = (*planner.Planner)(nil)
+	_ Planner              = (*planner.Planner)(nil)
+	_ StagePlanner         = (*planner.Planner)(nil)
+	_ Griller              = (*planner.Planner)(nil)
+	_ StageGriller         = (*planner.Planner)(nil)
+	_ StageTargetGriller   = (*planner.Planner)(nil)
 )
 
 // TeamsPoster posts a record's root thread card and its state changes to a

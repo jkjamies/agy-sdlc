@@ -782,20 +782,22 @@ func ReadRepoOverrides(orchPath string) ([]RepoOverride, error) {
 		return nil, err
 	}
 	var m struct {
-		Label       json.RawMessage `json:"label"`
-		Every       json.RawMessage `json:"every"`
-		MaxAttempts json.RawMessage `json:"max_attempts"`
-		PruneDays   json.RawMessage `json:"prune_days"`
-		GitHub      []RepoOverride  `json:"github"`
-		Jira        json.RawMessage `json:"jira"`
-		Teams       json.RawMessage `json:"teams"`
-		Schedules   json.RawMessage `json:"schedules"`
-		Models      json.RawMessage `json:"models"`
-		AgentModel  json.RawMessage `json:"agent_model"`
-		Approval    json.RawMessage `json:"approval"`
-		Webhooks    json.RawMessage `json:"webhooks"`
-		PickedUp    json.RawMessage `json:"picked_up"`
-		Notify      json.RawMessage `json:"notify"`
+		Label         json.RawMessage `json:"label"`
+		Every         json.RawMessage `json:"every"`
+		MaxAttempts   json.RawMessage `json:"max_attempts"`
+		MaxConcurrent json.RawMessage `json:"max_concurrent"`
+		PruneDays     json.RawMessage `json:"prune_days"`
+		GitHub        []RepoOverride  `json:"github"`
+		Jira          json.RawMessage `json:"jira"`
+		Teams         json.RawMessage `json:"teams"`
+		Schedules     json.RawMessage `json:"schedules"`
+		Runtime       json.RawMessage `json:"runtime"`
+		AgentModel    json.RawMessage `json:"agent_model"`
+		Approval      json.RawMessage `json:"approval"`
+		Webhooks      json.RawMessage `json:"webhooks"`
+		PickedUp      json.RawMessage `json:"picked_up"`
+		Notify        json.RawMessage `json:"notify"`
+		Hydrator      json.RawMessage `json:"hydrator"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()

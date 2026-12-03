@@ -22,9 +22,8 @@ const module = "github.com/jkjamies/agy-sdlc"
 // agy-worker runs agent-written code and must link neither, so the dependency
 // tree that comes with them stays out of its binary.
 var llmPackages = map[string]bool{
-	module + "/internal/agent/adk":       true,
-	module + "/internal/agent/models":    true,
-	module + "/internal/planner/planner": true,
+	module + "/internal/agent/adk":    true,
+	module + "/internal/agent/models": true,
 }
 
 func isAuth(path string) bool {

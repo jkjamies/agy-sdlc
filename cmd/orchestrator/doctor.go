@@ -16,7 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/agent/models"
+	"github.com/jkjamies/agy-sdlc/internal/agent/adk"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
@@ -38,7 +39,7 @@ func doctorCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("doctor")
 	work := fs.String("work", filepath.Join(home, layout.HomeDirName, "work"), "the work root agy may write, as serve --shared-user has it")
-	settings := fs.String("agy-settings", doctor.AgySettings(home), "agy's settings, where its permissions are")
+	settings := fs.String("agy-settings", agy.SettingsPath(home), "agy's settings, where its permissions are")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -74,7 +75,6 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	var rs []doctor.Result
 	add := func(r ...doctor.Result) { rs = append(rs, r...) }
 	add(doctor.Program("git", "install git, such as with xcode-select --install", false))
-	add(doctor.Program("agy", "install Antigravity's CLI, then sign in to it", false))
 	add(e.codeRabbitChecks(ctx)...)
 	if runtime.GOOS == "darwin" {
 		add(doctor.Program("terminal-notifier", "brew install terminal-notifier, so a click on a notice opens its pull request", true))
@@ -125,8 +125,8 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	if err != nil {
 		add(doctor.Result{Name: "orchestrator config", Status: doctor.Fail, Detail: err.Error(),
 			Fix: "orchestrator init, or edit " + e.orchPath})
-		// agy's settings are agy's: they can still let it do too much.
-		return append(rs, doctor.AgyPermissions(settings, w, root, nil)...)
+		// Without a readable config, fall back to checking agy readiness.
+		return append(rs, agy.DoctorChecks(settings, w, root, nil)...)
 	}
 	add(doctor.Result{Name: "orchestrator config", Status: doctor.OK, Detail: e.orchPath})
 	switch {
@@ -213,15 +213,24 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			Detail: fmt.Sprintf("skipped remote reachability on %d unstarred synced repositories with no checks or settings", skippedReach),
 			Fix:    "star or configure the repositories Jira routes tickets to so doctor checks their SSH remotes and base branches"})
 	}
-	add(doctor.AgyPermissions(settings, w, root, commands)...)
+	var checkers []doctor.Checker
+	if c.usesRuntime(runtimeAgy) {
+		checkers = append(checkers, doctor.CheckerFunc(func(context.Context) []doctor.Result {
+			return agy.DoctorChecks(settings, w, root, commands)
+		}))
+	}
+	if c.usesRuntime(runtimeADK) && c.Runtime != nil && c.Runtime.ADK != nil {
+		adkCfg := *c.Runtime.ADK
+		checkers = append(checkers, doctor.CheckerFunc(func(context.Context) []doctor.Result {
+			return adk.DoctorChecks(adkCfg, e.orchPath)
+		}))
+	}
+	add(doctor.Run(ctx, checkers...)...)
 	if c.Jira != nil {
 		add(e.jiraCheck(ctx))
 	}
 	if c.Teams != nil {
 		add(e.teamsCheck())
-	}
-	if m := c.Models; m != nil {
-		add(modelsCheck(*m, e.orchPath))
 	}
 	if w := c.Webhooks; w != nil {
 		for _, f := range []string{w.GitHubSecretFile, w.JiraSecretFile} {
@@ -430,15 +439,6 @@ func (e *env) reachCheck(ctx context.Context, repo string, cfg repoconfig.Config
 		fix = "clone over SSH, as git@github.com:owner/repo.git does: git has no login for other URLs, so only a public repo is read"
 	}
 	return append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: fix})
-}
-
-// modelsCheck checks the models configuration as serve takes it.
-func modelsCheck(m models.Config, orchPath string) doctor.Result {
-	const name = "models"
-	if err := m.Validate(); err != nil {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "fix models in " + orchPath + ": serve refuses them"}
-	}
-	return doctor.Result{Name: name, Status: doctor.OK, Detail: m.Provider + ": " + m.Fast + ", " + m.Strong}
 }
 
 // jiraCheck checks Jira's token file, and that Jira takes the token.

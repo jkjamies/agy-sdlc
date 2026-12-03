@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/agent/models"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -228,10 +229,10 @@ func start(e *env, flags *flag.FlagSet, so *serveOptions, home string, uid int) 
 	if err != nil {
 		return 1, fmt.Errorf("started under launchd, but the page didn't come up; %s says why: %w", job.Log, err)
 	}
-	if c.Models != nil && c.Models.Provider == "gemini" {
+	if c.Runtime != nil && c.Runtime.ADK != nil && c.Runtime.ADK.Provider == models.ProviderGemini && strings.TrimSpace(c.Runtime.ADK.APIKeyFile) == "" {
 		for _, k := range []string{"GOOGLE_API_KEY", "GEMINI_API_KEY"} {
 			if os.Getenv(k) != "" {
-				fmt.Printf("Note: %s isn't passed to the job, since a key doesn't belong in its file; give Gemini GOOGLE_APPLICATION_CREDENTIALS instead.\n", k)
+				fmt.Printf("Note: %s isn't passed to the job, since a key doesn't belong in its file; set runtime.adk.api_key_file (mode 0400/0600) instead.\n", k)
 			}
 		}
 	}

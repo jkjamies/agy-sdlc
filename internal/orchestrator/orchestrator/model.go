@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,19 +12,34 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-// AgentModel says which model agy runs a ticket's work on. The most
-// specific choice wins: the owner's pick for the ticket, then the first
-// rule that matches its triage, then its repo config's model, then
-// Default, then task.DefaultModel. A ticket's fix rounds are chosen the
-// same way, so they keep its model. For planning and triage, ChoosePlan
-// uses the owner's pick, then Plan, then the repo's model, Default and
-// task.DefaultPlanModel. ChooseHydrator uses Hydrator then
-// task.DefaultHydratorModel.
+// StageModelDefaults holds runtime-scoped fallback defaults and stage runtime
+// assignments populated from orchestrator.json's runtime block so ADK and AGY
+// stages never cross-contaminate defaults in hybrid deployments.
+type StageModelDefaults struct {
+	CodeRuntime      string // "agy" (or "") or "adk"
+	PlanRuntime      string // "agy" (or "") or "adk"
+	HydrateRuntime   string // "agy" (or "") or "adk"
+	CodeOverride     string // configured ADK default_model
+	PlanOverride     string // configured ADK plan_model
+	HydratorOverride string // configured ADK hydrator_model
+	CodeBuiltin      string // built-in ADK default model
+	PlanBuiltin      string // built-in ADK plan model
+	HydratorBuiltin  string // built-in ADK hydrator model
+}
+
+// AgentModel says which model each stage runs on. For coding tasks, the most
+// specific choice wins: the owner's pick for the ticket, then the first rule
+// that matches its triage, then its repo config's model, then the active code
+// runtime's default. For planning and triage, ChoosePlan inherits the owner's
+// pick and repo model only when the plan and code stages share a runtime, and
+// otherwise resolves strictly from the active plan runtime's own defaults.
+// ChooseHydrator resolves from the active hydrate runtime's defaults.
 type AgentModel struct {
-	Default  string      `json:"default,omitempty"`
-	Plan     string      `json:"plan,omitempty"`
-	Hydrator string      `json:"hydrator,omitempty"`
-	Rules    []ModelRule `json:"rules,omitempty"`
+	Default       string             `json:"default,omitempty"`
+	Plan          string             `json:"plan,omitempty"`
+	Hydrator      string             `json:"hydrator,omitempty"`
+	Rules         []ModelRule        `json:"rules,omitempty"`
+	StageDefaults StageModelDefaults `json:"-"`
 }
 
 // ModelRule picks Model for a ticket triage judged of Kind, at Risk, in
@@ -129,24 +145,48 @@ func (m AgentModel) choose(rec store.Record, repo repoconfig.Config) (model, why
 			return r.Model, "the rule " + r.String()
 		}
 	}
-	switch {
-	case repo.Model != "":
+	if repo.Model != "" {
 		return repo.Model, repo.Name + "'s model"
-	case m.Default != "":
+	}
+	if cmp.Or(m.StageDefaults.CodeRuntime, "agy") == "adk" {
+		if m.StageDefaults.CodeOverride != "" {
+			return m.StageDefaults.CodeOverride, "the ADK default"
+		}
+		return cmp.Or(m.StageDefaults.CodeBuiltin, task.DefaultModel), "the built-in ADK default"
+	}
+	if m.Default != "" {
 		return m.Default, "the default"
 	}
 	return task.DefaultModel, "the built-in default"
 }
 
 // ChoosePlan picks the model for rec's planning and triage in its repo, and
-// says why.
+// says why. In hybrid deployments where plan and code use different runtimes,
+// ticket picks and repo models stay bound to code so ADK and AGY model names
+// never cross-contaminate.
 func (m AgentModel) ChoosePlan(rec store.Record, repo repoconfig.Config) (model, why string) {
+	codeRt := cmp.Or(m.StageDefaults.CodeRuntime, "agy")
+	planRt := cmp.Or(m.StageDefaults.PlanRuntime, "agy")
+	sameRuntime := planRt == codeRt
+	if planRt == "adk" {
+		switch {
+		case sameRuntime && rec.Model != "":
+			return rec.Model, "picked for this ticket"
+		case m.StageDefaults.PlanOverride != "":
+			return m.StageDefaults.PlanOverride, "the ADK plan model"
+		case sameRuntime && repo.Model != "":
+			return repo.Model, repo.Name + "'s model"
+		case m.StageDefaults.CodeOverride != "":
+			return m.StageDefaults.CodeOverride, "the ADK default"
+		}
+		return cmp.Or(m.StageDefaults.PlanBuiltin, task.DefaultPlanModel), "the built-in ADK default"
+	}
 	switch {
-	case rec.Model != "":
+	case sameRuntime && rec.Model != "":
 		return rec.Model, "picked for this ticket"
 	case m.Plan != "":
 		return m.Plan, "the plan model"
-	case repo.Model != "":
+	case sameRuntime && repo.Model != "":
 		return repo.Model, repo.Name + "'s model"
 	case m.Default != "":
 		return m.Default, "the default"
@@ -157,6 +197,15 @@ func (m AgentModel) ChoosePlan(rec store.Record, repo repoconfig.Config) (model,
 // ChooseHydrator picks the model for headless context hydration passes, and
 // says why.
 func (m AgentModel) ChooseHydrator() (model, why string) {
+	if cmp.Or(m.StageDefaults.HydrateRuntime, "agy") == "adk" {
+		if m.StageDefaults.HydratorOverride != "" {
+			return m.StageDefaults.HydratorOverride, "the ADK hydrator model"
+		}
+		if m.StageDefaults.CodeOverride != "" {
+			return m.StageDefaults.CodeOverride, "the ADK default"
+		}
+		return cmp.Or(m.StageDefaults.HydratorBuiltin, task.DefaultHydratorModel), "the built-in ADK default"
+	}
 	if m.Hydrator != "" {
 		return m.Hydrator, "the hydrator model"
 	}
