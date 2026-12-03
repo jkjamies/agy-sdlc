@@ -15,29 +15,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // Agent makes the change, and says which model it makes it with.
-type Agent interface {
-	Run(ctx context.Context, dir, prompt, conversationID string) (agy.Run, error)
-	Resolve(ctx context.Context, dir string) (agy.Model, error)
-}
-
-// turnAgent is implemented by Agent adapters (such as agy.Runner) that stream
-// live step breadcrumbs and accept a per-turn wall-clock ceiling.
-type turnAgent interface {
-	RunTurn(ctx context.Context, dir, prompt, conversationID string, maxDuration time.Duration, steps io.Writer) (agy.Run, error)
-}
-
-// turnOptsAgent is implemented by Agent adapters (such as agy.Runner) that
-// accept RunTurnOpts with live step and token progress callbacks.
-type turnOptsAgent interface {
-	RunTurnOpts(ctx context.Context, dir, prompt, conversationID string, opts agy.TurnOpts) (agy.Run, error)
-}
+type Agent = agentrt.Agent
 
 // MaxContinuations is the most in-round continuation retries after transient
 // mid-turn failures before the round fails.
@@ -52,9 +37,9 @@ var continuationBackoff = [MaxContinuations]time.Duration{
 // Outcome is the result of running one agent round, including any bounded
 // continuation retries and optional soft-denial recovery.
 type Outcome struct {
-	Run                agy.Run
+	Run                agentrt.Run
 	Summary            string
-	Threads            []agy.ThreadReport
+	Threads            []agentrt.ThreadReport
 	HasThreads         bool
 	LastContextTokens  int64
 	TimeBudgetExceeded bool
@@ -81,8 +66,8 @@ type Runner struct {
 	TotalTokens    func() int64
 	OnBeginRound   func(n int, conv, logRel string)
 	OnProgress     func(force bool, fn func(*task.Progress))
-	OnStepProgress func(tp agy.TurnProgress, conv string, baseUsage map[string]agy.Usage)
-	OnTurnRecorded func(delta agy.Usage, hasDelta bool, conv string)
+	OnStepProgress func(tp agentrt.TurnProgress, conv string, baseUsage map[string]agentrt.Usage)
+	OnTurnRecorded func(delta agentrt.Usage, hasDelta bool, conv string)
 	OnClearIntra   func()
 }
 
@@ -257,28 +242,28 @@ func (r *Runner) Ceiling(now time.Time) (time.Duration, string) {
 	return 0, fmt.Sprintf("the run exceeded its %s time budget (%s elapsed)", budget, took.Round(time.Second))
 }
 
-func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, backoff time.Duration, conversation *string, stepFile *os.File, stepWriter io.Writer, out *Outcome) (agy.Run, string, error) {
+func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, backoff time.Duration, conversation *string, stepFile *os.File, stepWriter io.Writer, out *Outcome) (agentrt.Run, string, error) {
 	rem, reason := r.Ceiling(r.now())
 	if reason != "" {
 		round.Verdict = "time budget spent"
-		return agy.Run{}, reason, nil
+		return agentrt.Run{}, reason, nil
 	}
 	if backoff >= rem {
 		round.Verdict = "time budget spent"
 		budget := r.Task.Budget.Duration()
 		took := r.now().Sub(r.StartedAt)
-		return agy.Run{}, fmt.Sprintf("the run exceeded its %s time budget (%s elapsed)", budget, took.Round(time.Second)), nil
+		return agentrt.Run{}, fmt.Sprintf("the run exceeded its %s time budget (%s elapsed)", budget, took.Round(time.Second)), nil
 	}
 	if backoff > 0 {
 		if err := r.sleep(ctx, backoff); err != nil {
-			return agy.Run{}, "", err
+			return agentrt.Run{}, "", err
 		}
 	}
 	contStart := r.now()
 	rem, reason = r.Ceiling(contStart)
 	if reason != "" {
 		round.Verdict = "time budget spent"
-		return agy.Run{}, reason, nil
+		return agentrt.Run{}, reason, nil
 	}
 	contPrompt := r.FollowUp(r.prompts().Continuation())
 	r.writeLog(fmt.Sprintf("prompt-%d-cont-%d.txt", round.N, cont), []byte(contPrompt))
@@ -302,7 +287,7 @@ func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, 
 	rem, reason = r.Ceiling(r.now())
 	if reason != "" {
 		round.Verdict = "time budget spent"
-		return agy.Run{}, reason, nil
+		return agentrt.Run{}, reason, nil
 	}
 	nextRun, err := r.callAgent(ctx, contPrompt, *conversation, rem, contWriter)
 	round.AgentSeconds += r.now().Sub(contStart).Seconds()
@@ -310,13 +295,13 @@ func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, 
 	r.writeLog(fmt.Sprintf("agent-%d-cont-%d.stderr.log", round.N, cont), []byte(nextRun.Stderr))
 	if err != nil {
 		r.clearIntra()
-		return agy.Run{}, "", fmt.Errorf("agent: %w", err)
+		return agentrt.Run{}, "", fmt.Errorf("agent: %w", err)
 	}
 	r.recordTurn(round, nextRun, conversation, out)
 	return nextRun, "", nil
 }
 
-func (r *Runner) canContinue(ctx context.Context, res agy.Run) bool {
+func (r *Runner) canContinue(ctx context.Context, res agentrt.Run) bool {
 	transient := res.ExitCode != 0 || res.Envelope.Status == "ERROR" || res.Stalled > 0
 	if !transient || res.TimedOut > 0 || len(res.Denied) > 0 || res.Envelope.ConversationID == "" {
 		return false
@@ -330,7 +315,7 @@ func (r *Runner) canContinue(ctx context.Context, res agy.Run) bool {
 	return r.TreeIntact(ctx)
 }
 
-func (r *Runner) canRecoverDenial(ctx context.Context, res agy.Run) bool {
+func (r *Runner) canRecoverDenial(ctx context.Context, res agentrt.Run) bool {
 	noOutput := len(res.Envelope.StructuredOutput) == 0 || string(res.Envelope.StructuredOutput) == "null"
 	ok := res.ExitCode == 0 && res.Stalled == 0 && res.TimedOut == 0 && res.Envelope.Status == "SUCCESS"
 	if !ok || !noOutput || len(res.Denied) == 0 || res.Envelope.ConversationID == "" || res.Envelope.Usage == nil {
@@ -345,29 +330,29 @@ func (r *Runner) canRecoverDenial(ctx context.Context, res agy.Run) bool {
 	return r.TreeIntact(ctx)
 }
 
-func (r *Runner) callAgent(ctx context.Context, prompt, conv string, maxDur time.Duration, steps io.Writer) (agy.Run, error) {
-	if ta, ok := r.Agent.(turnOptsAgent); ok {
-		var baseUsage map[string]agy.Usage
+func (r *Runner) callAgent(ctx context.Context, prompt, conv string, maxDur time.Duration, steps io.Writer) (agentrt.Run, error) {
+	if ta, ok := r.Agent.(agentrt.TurnOptsAgent); ok {
+		var baseUsage map[string]agentrt.Usage
 		if r.Usage != nil {
 			baseUsage = r.Usage.Snapshot()
 		}
-		return ta.RunTurnOpts(ctx, r.Checkout, prompt, conv, agy.TurnOpts{
+		return ta.RunTurnOpts(ctx, r.Checkout, prompt, conv, agentrt.TurnOpts{
 			MaxDuration: maxDur,
 			Steps:       steps,
-			OnProgress: func(tp agy.TurnProgress) {
+			OnProgress: func(tp agentrt.TurnProgress) {
 				if r.OnStepProgress != nil {
 					r.OnStepProgress(tp, conv, baseUsage)
 				}
 			},
 		})
 	}
-	if ta, ok := r.Agent.(turnAgent); ok {
+	if ta, ok := r.Agent.(agentrt.TurnAgent); ok {
 		return ta.RunTurn(ctx, r.Checkout, prompt, conv, maxDur, steps)
 	}
 	return r.Agent.Run(ctx, r.Checkout, prompt, conv)
 }
 
-func (r *Runner) recordTurn(round *task.Round, res agy.Run, conversation *string, out *Outcome) {
+func (r *Runner) recordTurn(round *task.Round, res agentrt.Run, conversation *string, out *Outcome) {
 	if res.Envelope.ConversationID != "" {
 		round.ConversationID = res.Envelope.ConversationID
 		*conversation = res.Envelope.ConversationID
@@ -379,7 +364,7 @@ func (r *Runner) recordTurn(round *task.Round, res agy.Run, conversation *string
 		round.ContextTokens = res.ContextTokens
 		out.LastContextTokens = res.ContextTokens
 	}
-	var delta agy.Usage
+	var delta agentrt.Usage
 	hasDelta := false
 	if u := res.Envelope.Usage; u != nil {
 		hasDelta = true

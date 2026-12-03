@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -61,7 +61,7 @@ type Outcome struct {
 // RoundInput carries the untrusted agent report and denied-tool list from the
 // turn just completed.
 type RoundInput struct {
-	Report agy.Report
+	Report agentrt.Report
 	Denied []string
 }
 

@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -21,19 +21,19 @@ import (
 
 type progressTurnHookAgent struct {
 	base   *fakeAgent
-	onCall func(call int, opts agy.TurnOpts)
+	onCall func(call int, opts agentrt.TurnOpts)
 	calls  int
 }
 
-func (p *progressTurnHookAgent) Run(ctx context.Context, dir, prompt, conv string) (agy.Run, error) {
+func (p *progressTurnHookAgent) Run(ctx context.Context, dir, prompt, conv string) (agentrt.Run, error) {
 	return p.base.Run(ctx, dir, prompt, conv)
 }
 
-func (p *progressTurnHookAgent) Resolve(ctx context.Context, dir string) (agy.Model, error) {
+func (p *progressTurnHookAgent) Resolve(ctx context.Context, dir string) (agentrt.Model, error) {
 	return p.base.Resolve(ctx, dir)
 }
 
-func (p *progressTurnHookAgent) RunTurnOpts(ctx context.Context, dir, prompt, conv string, opts agy.TurnOpts) (agy.Run, error) {
+func (p *progressTurnHookAgent) RunTurnOpts(ctx context.Context, dir, prompt, conv string, opts agentrt.TurnOpts) (agentrt.Run, error) {
 	p.calls++
 	if p.onCall != nil {
 		p.onCall(p.calls, opts)
@@ -74,30 +74,30 @@ func TestExecuteProgressLifecycleAndIntraTurnTokens(t *testing.T) {
 			{edit: write("site.txt", "v1\n"), outcome: "done", tokens: 100, numTurns: 1},
 			{edit: write("site.txt", "v2\n"), outcome: "done", tokens: 150, numTurns: 2},
 		}},
-		onCall: func(call int, opts agy.TurnOpts) {
+		onCall: func(call int, opts agentrt.TurnOpts) {
 			idx := 7
 			if call == 1 {
-				opts.OnProgress(agy.TurnProgress{
+				opts.OnProgress(agentrt.TurnProgress{
 					ConversationID: "conv-1",
 					StepIndex:      &idx,
 					StepState:      "active",
 					ToolName:       "edit_file",
 					Target:         "site.txt",
 					Breadcrumb:     "step 7 edit_file site.txt [active]",
-					Usage:          &agy.Usage{TotalTokens: 45},
+					Usage:          &agentrt.Usage{TotalTokens: 45},
 				})
 				midTurn1 = readProgressFile(t, progressPath)
 				return
 			}
 			idx = 9
-			opts.OnProgress(agy.TurnProgress{
+			opts.OnProgress(agentrt.TurnProgress{
 				ConversationID: "conv-1",
 				StepIndex:      &idx,
 				StepState:      "active",
 				ToolName:       "edit_file",
 				Target:         "site.txt",
 				Breadcrumb:     "step 9 edit_file site.txt [active]",
-				Usage:          &agy.Usage{TotalTokens: 130},
+				Usage:          &agentrt.Usage{TotalTokens: 130},
 			})
 			midTurn2 = readProgressFile(t, progressPath)
 		},
@@ -210,9 +210,9 @@ func TestExecuteResumeProgressStagesInOutStage(t *testing.T) {
 		base: &fakeAgent{t: t, steps: []step{
 			{edit: write("site.txt", "final v2\n"), outcome: "done"},
 		}},
-		onCall: func(_ int, opts agy.TurnOpts) {
+		onCall: func(_ int, opts agentrt.TurnOpts) {
 			idx := 2
-			opts.OnProgress(agy.TurnProgress{ConversationID: "conv-r", StepIndex: &idx, ToolName: "edit_file", Breadcrumb: "step 2 edit_file"})
+			opts.OnProgress(agentrt.TurnProgress{ConversationID: "conv-r", StepIndex: &idx, ToolName: "edit_file", Breadcrumb: "step 2 edit_file"})
 			midSnap = readProgressFile(t, stageProgressPath)
 			_, midStage = os.Stat(stageProgressPath)
 			_, midOutErr = os.Stat(outProgressPath)
@@ -256,18 +256,18 @@ func TestLiveUsageAndRoundUsageIsolationInProgress(t *testing.T) {
 
 	step1 := 1
 	r.beginRoundProgress(1, "", "logs/agent-1.steps.log")
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
 		StepIndex:      &step1,
 		ToolName:       "read_file",
-		Usage: &agy.Usage{
+		Usage: &agentrt.Usage{
 			InputTokens:     1000,
 			OutputTokens:    200,
 			ThinkingTokens:  50,
 			CacheReadTokens: 3000,
 			TotalTokens:     1200,
 		},
-	}, "", map[string]agy.Usage{})
+	}, "", map[string]agentrt.Usage{})
 
 	p := readProg(t)
 	wantRound1Live := task.Usage{Input: 1000, Output: 200, Thinking: 50, CacheRead: 3000}
@@ -275,7 +275,7 @@ func TestLiveUsageAndRoundUsageIsolationInProgress(t *testing.T) {
 		t.Fatalf("step 1 progress = %+v", p)
 	}
 
-	delta1 := r.usage.Delta("conv-1", 1, agy.Usage{
+	delta1 := r.usage.Delta("conv-1", 1, agentrt.Usage{
 		InputTokens:     1500,
 		OutputTokens:    300,
 		ThinkingTokens:  80,
@@ -292,9 +292,9 @@ func TestLiveUsageAndRoundUsageIsolationInProgress(t *testing.T) {
 
 	// Continuation turn within round 1 computes delta against baseUsage["conv-1"].
 	baseCont := r.usage.Snapshot()
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
-		Usage: &agy.Usage{
+		Usage: &agentrt.Usage{
 			InputTokens:     1800,
 			OutputTokens:    400,
 			ThinkingTokens:  110,
@@ -310,9 +310,9 @@ func TestLiveUsageAndRoundUsageIsolationInProgress(t *testing.T) {
 	}
 
 	// Counter reset on any field (with negative clamping) takes cur directly as delta.
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
-		Usage: &agy.Usage{
+		Usage: &agentrt.Usage{
 			InputTokens:     50,
 			OutputTokens:    10,
 			ThinkingTokens:  -3,
@@ -327,7 +327,7 @@ func TestLiveUsageAndRoundUsageIsolationInProgress(t *testing.T) {
 	}
 
 	// Completing continuation turn 2 adds delta into round 1 and run totals.
-	delta2 := r.usage.Delta("conv-1", 2, agy.Usage{
+	delta2 := r.usage.Delta("conv-1", 2, agentrt.Usage{
 		InputTokens:     2000,
 		OutputTokens:    450,
 		ThinkingTokens:  120,
@@ -349,9 +349,9 @@ func TestLiveUsageAndRoundUsageIsolationInProgress(t *testing.T) {
 	}
 
 	baseR2 := r.usage.Snapshot()
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
-		Usage: &agy.Usage{
+		Usage: &agentrt.Usage{
 			InputTokens:     2100,
 			OutputTokens:    500,
 			ThinkingTokens:  130,
@@ -370,9 +370,9 @@ func TestLiveUsageAndRoundUsageIsolationInProgress(t *testing.T) {
 	if r.intraTokens != 0 || r.intraUsage != (task.Usage{}) {
 		t.Fatalf("clearIntraTokens left intraTokens=%d intraUsage=%+v", r.intraTokens, r.intraUsage)
 	}
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
-		Usage:          &agy.Usage{InputTokens: 2150, OutputTokens: 510, TotalTokens: 2660},
+		Usage:          &agentrt.Usage{InputTokens: 2150, OutputTokens: 510, TotalTokens: 2660},
 	}, "conv-1", baseR2)
 	r.closeProgress()
 	if r.intraTokens != 0 || r.intraUsage != (task.Usage{}) {
@@ -404,7 +404,7 @@ func TestLiveMultiStepTurnDeltaAccumulationAndLastStepUsage(t *testing.T) {
 
 	// Turn 1 completes on conv-1 with 22,127 in / 722 out.
 	r.beginRoundProgress(1, "", "logs/agent-1.steps.log")
-	delta1 := r.usage.Delta("conv-1", 1, agy.Usage{
+	delta1 := r.usage.Delta("conv-1", 1, agentrt.Usage{
 		InputTokens:  22127,
 		OutputTokens: 722,
 		TotalTokens:  22849,
@@ -414,12 +414,12 @@ func TestLiveMultiStepTurnDeltaAccumulationAndLastStepUsage(t *testing.T) {
 	// Resumed Turn 2 streams accumulated TurnDelta=true step updates with separate LastStepUsage.
 	baseTurn2 := r.usage.Snapshot()
 	step1 := 1
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
 		StepIndex:      &step1,
 		TurnDelta:      true,
-		Usage:          &agy.Usage{InputTokens: 10000, OutputTokens: 500, ThinkingTokens: 200, CacheReadTokens: 80000, TotalTokens: 10500},
-		LastStepUsage:  &agy.Usage{InputTokens: 10000, OutputTokens: 500, ThinkingTokens: 200, CacheReadTokens: 80000, TotalTokens: 10500},
+		Usage:          &agentrt.Usage{InputTokens: 10000, OutputTokens: 500, ThinkingTokens: 200, CacheReadTokens: 80000, TotalTokens: 10500},
+		LastStepUsage:  &agentrt.Usage{InputTokens: 10000, OutputTokens: 500, ThinkingTokens: 200, CacheReadTokens: 80000, TotalTokens: 10500},
 	}, "conv-1", baseTurn2)
 	p := readProg(t)
 	wantRun1 := task.Usage{Input: 32127, Output: 1222, Thinking: 200, CacheRead: 80000}
@@ -429,12 +429,12 @@ func TestLiveMultiStepTurnDeltaAccumulationAndLastStepUsage(t *testing.T) {
 	}
 
 	step2 := 2
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
 		StepIndex:      &step2,
 		TurnDelta:      true,
-		Usage:          &agy.Usage{InputTokens: 18000, OutputTokens: 900, ThinkingTokens: 350, CacheReadTokens: 150000, TotalTokens: 18900},
-		LastStepUsage:  &agy.Usage{InputTokens: 8000, OutputTokens: 400, ThinkingTokens: 150, CacheReadTokens: 70000, TotalTokens: 8400},
+		Usage:          &agentrt.Usage{InputTokens: 18000, OutputTokens: 900, ThinkingTokens: 350, CacheReadTokens: 150000, TotalTokens: 18900},
+		LastStepUsage:  &agentrt.Usage{InputTokens: 8000, OutputTokens: 400, ThinkingTokens: 150, CacheReadTokens: 70000, TotalTokens: 8400},
 	}, "conv-1", baseTurn2)
 	p = readProg(t)
 	wantRun2 := task.Usage{Input: 40127, Output: 1622, Thinking: 350, CacheRead: 150000}
@@ -444,19 +444,19 @@ func TestLiveMultiStepTurnDeltaAccumulationAndLastStepUsage(t *testing.T) {
 	}
 
 	// Terminal result event (TurnDelta=false, cumulative conversation total) reconciles cleanly with zero jump.
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
 		StepState:      "result",
 		TurnDelta:      false,
-		Usage:          &agy.Usage{InputTokens: 40127, OutputTokens: 1622, ThinkingTokens: 350, CacheReadTokens: 150000, TotalTokens: 41749},
-		LastStepUsage:  &agy.Usage{InputTokens: 8000, OutputTokens: 400, ThinkingTokens: 150, CacheReadTokens: 70000, TotalTokens: 8400},
+		Usage:          &agentrt.Usage{InputTokens: 40127, OutputTokens: 1622, ThinkingTokens: 350, CacheReadTokens: 150000, TotalTokens: 41749},
+		LastStepUsage:  &agentrt.Usage{InputTokens: 8000, OutputTokens: 400, ThinkingTokens: 150, CacheReadTokens: 70000, TotalTokens: 8400},
 	}, "conv-1", baseTurn2)
 	p = readProg(t)
 	if p.TotalTokens != 41749 || p.RoundTokens != 41749 || p.Usage != wantRun2 || p.RoundUsage != wantRun2 {
 		t.Fatalf("turn 2 terminal result progress = %+v", p)
 	}
 
-	delta2 := r.usage.Delta("conv-1", 2, agy.Usage{
+	delta2 := r.usage.Delta("conv-1", 2, agentrt.Usage{
 		InputTokens:     40127,
 		OutputTokens:    1622,
 		ThinkingTokens:  350,
@@ -473,12 +473,12 @@ func TestLiveMultiStepTurnDeltaAccumulationAndLastStepUsage(t *testing.T) {
 	}
 
 	baseR2 := r.usage.Snapshot()
-	r.recordAgentStepProgress(agy.TurnProgress{
+	r.recordAgentStepProgress(agentrt.TurnProgress{
 		ConversationID: "conv-1",
 		StepIndex:      &step1,
 		TurnDelta:      true,
-		Usage:          &agy.Usage{InputTokens: 5000, OutputTokens: 300, ThinkingTokens: 80, CacheReadTokens: 40000, TotalTokens: 5300},
-		LastStepUsage:  &agy.Usage{InputTokens: 5000, OutputTokens: 300, ThinkingTokens: 80, CacheReadTokens: 40000, TotalTokens: 5300},
+		Usage:          &agentrt.Usage{InputTokens: 5000, OutputTokens: 300, ThinkingTokens: 80, CacheReadTokens: 40000, TotalTokens: 5300},
+		LastStepUsage:  &agentrt.Usage{InputTokens: 5000, OutputTokens: 300, ThinkingTokens: 80, CacheReadTokens: 40000, TotalTokens: 5300},
 	}, "conv-1", baseR2)
 	p = readProg(t)
 	wantRunR2 := task.Usage{Input: 45127, Output: 1922, Thinking: 430, CacheRead: 190000}
@@ -554,8 +554,8 @@ func TestProgressCheckpointsIssuedModelReviewStatsAndPhaseSeconds(t *testing.T) 
 	agent := &fakeAgent{
 		t: t,
 		steps: []step{
-			{edit: write("site.txt", "v1\n"), outcome: "done", usage: &agy.Usage{InputTokens: 1000, OutputTokens: 200, CacheReadTokens: 4000, TotalTokens: 1200}},
-			{edit: write("site.txt", "v2\n"), outcome: "done", numTurns: 2, usage: &agy.Usage{InputTokens: 1800, OutputTokens: 350, CacheReadTokens: 7000, TotalTokens: 2150}, findings: `[{"id":"F1","verdict":"fixed","note":"fixed"}]`},
+			{edit: write("site.txt", "v1\n"), outcome: "done", usage: &agentrt.Usage{InputTokens: 1000, OutputTokens: 200, CacheReadTokens: 4000, TotalTokens: 1200}},
+			{edit: write("site.txt", "v2\n"), outcome: "done", numTurns: 2, usage: &agentrt.Usage{InputTokens: 1800, OutputTokens: 350, CacheReadTokens: 7000, TotalTokens: 2150}, findings: `[{"id":"F1","verdict":"fixed","note":"fixed"}]`},
 		},
 	}
 	reviewer := &fakeReviewer{
@@ -609,7 +609,7 @@ func TestProgressAddressingLifecycleThroughFixAndCheckRounds(t *testing.T) {
 					{edit: write("site.txt", "v2\n"), outcome: "done", findings: `[{"id":"F1","verdict":"fixed","note":"fixed"}]`},
 				},
 			},
-			onCall: func(int, agy.TurnOpts) {
+			onCall: func(int, agentrt.TurnOpts) {
 				duringAgent = append(duringAgent, readProgressFile(t, progPath))
 			},
 		}
@@ -670,7 +670,7 @@ func TestProgressAddressingLifecycleThroughFixAndCheckRounds(t *testing.T) {
 					{edit: write("site.txt", "v3\n"), outcome: "done"},
 				},
 			},
-			onCall: func(int, agy.TurnOpts) {
+			onCall: func(int, agentrt.TurnOpts) {
 				duringAgent = append(duringAgent, readProgressFile(t, progPath))
 			},
 		}
@@ -746,7 +746,7 @@ func TestProgressResolveAddressingInitScrubAndCaps(t *testing.T) {
 				},
 			},
 		},
-		onCall: func(int, agy.TurnOpts) {
+		onCall: func(int, agentrt.TurnOpts) {
 			duringAgent = append(duringAgent, readProgressFile(t, progPath))
 		},
 	}

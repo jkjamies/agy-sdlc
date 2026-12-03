@@ -1,6 +1,7 @@
 # Build output
 /bin/
 /agy-orchestrator
+/orchestrator
 /agy-worker
 *.test
 

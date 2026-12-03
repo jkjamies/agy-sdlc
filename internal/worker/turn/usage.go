@@ -1,14 +1,14 @@
 package turn
 
 import (
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // UsageTracker records the last cumulative usage reported per agy conversation
 // so resumed --conversation turns charge only non-negative deltas.
 type UsageTracker struct {
-	conv map[string]agy.Usage
+	conv map[string]agentrt.Usage
 }
 
 // Delta records cur for convID and returns the non-negative usage increment for
@@ -16,14 +16,14 @@ type UsageTracker struct {
 // previous value, it charges cur directly; once convID has been seen, numTurns
 // is ignored so resumed calls that still report num_turns <= 1 (such as
 // soft-denial recovery or mid-turn stalls) charge only the cumulative delta.
-func (u *UsageTracker) Delta(convID string, numTurns int, cur agy.Usage) agy.Usage {
+func (u *UsageTracker) Delta(convID string, numTurns int, cur agentrt.Usage) agentrt.Usage {
 	_ = numTurns
 	cur = ClampUsage(cur)
 	if convID == "" {
 		return cur
 	}
 	if u.conv == nil {
-		u.conv = map[string]agy.Usage{}
+		u.conv = map[string]agentrt.Usage{}
 	}
 	prev, seen := u.conv[convID]
 	if !seen {
@@ -38,13 +38,13 @@ func (u *UsageTracker) Delta(convID string, numTurns int, cur agy.Usage) agy.Usa
 		delta := cur.TotalTokens - prev.TotalTokens
 		prev.TotalTokens = cur.TotalTokens
 		u.conv[convID] = prev
-		return agy.Usage{TotalTokens: delta}
+		return agentrt.Usage{TotalTokens: delta}
 	}
 	u.conv[convID] = cur
 	if CounterReset(cur, prev) {
 		return cur
 	}
-	return agy.Usage{
+	return agentrt.Usage{
 		InputTokens:     max(cur.InputTokens-prev.InputTokens, 0),
 		OutputTokens:    max(cur.OutputTokens-prev.OutputTokens, 0),
 		ThinkingTokens:  max(cur.ThinkingTokens-prev.ThinkingTokens, 0),
@@ -57,16 +57,16 @@ func (u *UsageTracker) Delta(convID string, numTurns int, cur agy.Usage) agy.Usa
 // step_update fallback usage from a stalled or timed-out turn without a
 // terminal result) for convID, advancing the tracked cumulative baseline by
 // delta so subsequent resumed turns neither double-count nor under-count.
-func (u *UsageTracker) AddDelta(convID string, delta agy.Usage) agy.Usage {
+func (u *UsageTracker) AddDelta(convID string, delta agentrt.Usage) agentrt.Usage {
 	delta = ClampUsage(delta)
 	if convID == "" {
 		return delta
 	}
 	if u.conv == nil {
-		u.conv = map[string]agy.Usage{}
+		u.conv = map[string]agentrt.Usage{}
 	}
 	prev := u.conv[convID]
-	u.conv[convID] = agy.Usage{
+	u.conv[convID] = agentrt.Usage{
 		InputTokens:     prev.InputTokens + delta.InputTokens,
 		OutputTokens:    prev.OutputTokens + delta.OutputTokens,
 		ThinkingTokens:  prev.ThinkingTokens + delta.ThinkingTokens,
@@ -78,7 +78,7 @@ func (u *UsageTracker) AddDelta(convID string, delta agy.Usage) agy.Usage {
 
 // Snapshot returns a copy of the tracked per-conversation cumulative usage for
 // live intra-turn progress callbacks.
-func (u *UsageTracker) Snapshot() map[string]agy.Usage {
+func (u *UsageTracker) Snapshot() map[string]agentrt.Usage {
 	if u == nil {
 		return nil
 	}
@@ -89,7 +89,7 @@ func (u *UsageTracker) Snapshot() map[string]agy.Usage {
 // step update against baseUsage captured before the turn started. When
 // tp.TurnDelta is true, tp.Usage is already this turn's accumulated step usage
 // and is returned directly without subtracting cumulative baseUsage.
-func StepDelta(tp agy.TurnProgress, conv string, baseUsage map[string]agy.Usage) (cid string, intra int64, intraUsage task.Usage, hasUsage bool) {
+func StepDelta(tp agentrt.TurnProgress, conv string, baseUsage map[string]agentrt.Usage) (cid string, intra int64, intraUsage task.Usage, hasUsage bool) {
 	cid = tp.ConversationID
 	if cid == "" {
 		cid = conv
@@ -131,8 +131,8 @@ func StepDelta(tp agy.TurnProgress, conv string, baseUsage map[string]agy.Usage)
 }
 
 // ClampUsage replaces any negative counter in u with zero.
-func ClampUsage(u agy.Usage) agy.Usage {
-	return agy.Usage{
+func ClampUsage(u agentrt.Usage) agentrt.Usage {
+	return agentrt.Usage{
 		InputTokens:     max(u.InputTokens, 0),
 		OutputTokens:    max(u.OutputTokens, 0),
 		ThinkingTokens:  max(u.ThinkingTokens, 0),
@@ -142,7 +142,7 @@ func ClampUsage(u agy.Usage) agy.Usage {
 }
 
 // TaskUsageFromAgy converts an agy usage summary into a task usage record.
-func TaskUsageFromAgy(u agy.Usage) task.Usage {
+func TaskUsageFromAgy(u agentrt.Usage) task.Usage {
 	return task.Usage{
 		Input:     u.InputTokens,
 		Output:    u.OutputTokens,
@@ -162,12 +162,12 @@ func AddTaskUsage(a, b task.Usage) task.Usage {
 }
 
 // HasUsageBreakdown reports whether any per-category usage counter is positive.
-func HasUsageBreakdown(u agy.Usage) bool {
+func HasUsageBreakdown(u agentrt.Usage) bool {
 	return u.InputTokens > 0 || u.OutputTokens > 0 || u.ThinkingTokens > 0 || u.CacheReadTokens > 0
 }
 
 // CounterReset reports whether any counter in cur dropped below prev.
-func CounterReset(cur, prev agy.Usage) bool {
+func CounterReset(cur, prev agentrt.Usage) bool {
 	return cur.TotalTokens < prev.TotalTokens ||
 		cur.InputTokens < prev.InputTokens ||
 		cur.OutputTokens < prev.OutputTokens ||
@@ -176,11 +176,11 @@ func CounterReset(cur, prev agy.Usage) bool {
 }
 
 // CloneUsageMap returns a shallow copy of m, or nil when m is empty.
-func CloneUsageMap(m map[string]agy.Usage) map[string]agy.Usage {
+func CloneUsageMap(m map[string]agentrt.Usage) map[string]agentrt.Usage {
 	if len(m) == 0 {
 		return nil
 	}
-	out := make(map[string]agy.Usage, len(m))
+	out := make(map[string]agentrt.Usage, len(m))
 	for k, v := range m {
 		out[k] = v
 	}

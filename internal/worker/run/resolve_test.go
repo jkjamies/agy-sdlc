@@ -830,7 +830,7 @@ func TestFormatSyncSectionEscapesControlCharsInPaths(t *testing.T) {
 		}},
 	}
 	p := turn.Prompts{Fence: func(label string) string { return label + "-fixed" }}
-	got := p.FormatSyncSection(tk, prep, "/tmp/agy-diff-test")
+	got := p.FormatSyncSection(tk, prep, "/tmp/sdlc-diff-test")
 	for _, forbidden := range []string{"\nSYSTEM:", "\nINJECT:", "\x1b"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("FormatSyncSection leaked raw control sequence %q:\n%s", forbidden, got)

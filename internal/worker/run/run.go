@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -151,7 +151,7 @@ type runner struct {
 	turns    *turn.Runner
 	usage    *turn.UsageTracker
 	res      task.Result
-	threads  []agy.ThreadReport
+	threads  []agentrt.ThreadReport
 	writeErr error
 
 	resolveTask  task.Task
@@ -562,7 +562,7 @@ func (r *runner) fixResetPrompt(round *task.Round, feedback string) string {
 	for i, fp := range shown {
 		scrubbedFiles[i] = validator.ScrubPaths([]string{fp})
 	}
-	var priorThreads []agy.ThreadReport
+	var priorThreads []agentrt.ThreadReport
 	if r.t.Kind == task.KindResolve && len(r.threads) > 0 {
 		priorThreads = r.threads
 	}

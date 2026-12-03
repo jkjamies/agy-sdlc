@@ -40,7 +40,7 @@ type Labeler interface {
 }
 ```
 
-`IntakeEnabled(src)` returns `false` when `src` is `nil` or implements `IntakeState` returning `false`, and `true` otherwise; `cmd/agy-orchestrator`'s `offSource` and `*Jira` with empty `Projects` return `false` so turning a source off preserves repickup suppression. `TriggerLabel(src)` returns the trimmed trigger label from `Labeler` (`GitHub`, `*Jira`, and `offSource` forwarding to its wrapped source) or `""` when unimplemented.
+`IntakeEnabled(src)` returns `false` when `src` is `nil` or implements `IntakeState` returning `false`, and `true` otherwise; `cmd/orchestrator`'s `offSource` and `*Jira` with empty `Projects` return `false` so turning a source off preserves repickup suppression. `TriggerLabel(src)` returns the trimmed trigger label from `Labeler` (`GitHub`, `*Jira`, and `offSource` forwarding to its wrapped source) or `""` when unimplemented.
 
 `Comments` is how the orchestrator reads the owner's `/approve`
 ([orchestrate](/workflows/orchestrate.md)), against the time `Comment` gave

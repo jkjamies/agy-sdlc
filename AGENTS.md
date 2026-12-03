@@ -7,7 +7,7 @@ GitHub App and marked as the agent's work, and review threads on the pull
 request become fix rounds. A change with no review to cover it, since its
 repo turns CodeRabbit off or the review failed, goes up as a draft for the
 owner. Two Go binaries:
-- `cmd/agy-orchestrator` finds tickets and drives the work. It holds the
+- `cmd/orchestrator` finds tickets and drives the work. It holds the
   owner's GitHub login, and runs agent code only on a single-user Mac, where
   `serve --shared-user` runs the tasks itself.
 - `cmd/agy-worker` runs the agent as a program of its own, for a second
@@ -76,14 +76,14 @@ and `go / race` into `go (make ci)` alongside `okf` (`scripts/okf` with
   tree. Agent code, the agent and the repo's checks, never runs as a user
   that can read the owner's GitHub login, except on a single-user machine
   with `--shared-user`: on `agy-worker run` and `serve`, or on
-  `agy-orchestrator serve`, which then runs the tasks itself.
+  `orchestrator serve`, which then runs the tasks itself.
 - **Secrets are never printed, logged or committed.** Credential findings
   name the rule, never the match. Mask `agy mcp list` output: it prints API
   keys.
 - **Never merge or approve a pull request without the owner's go-ahead for
   that pull request.** Never force-push or overwrite a branch, and never
   weaken branch protection or required checks.
-- **Standard library, plus ADK and genai in `internal/planner/models`
+- **Standard library, plus ADK and genai in `internal/agent/models`
   and `internal/planner/planner` only.** The worker must never link
   them, and the architecture tests say so. The standalone validator in
   `scripts/okf` uses `gopkg.in/yaml.v3`; neither binary links it. Any other new

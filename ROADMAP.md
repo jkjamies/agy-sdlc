@@ -83,6 +83,15 @@ updates this file.
 
 ## In review
 
+- **Backend-neutral `agentrt` contract, `internal/agent/` layer, and `cmd/orchestrator` (`#90`, Phase 1 of `#89`):**
+  zero-behavior-change prerequisite refactor extracting the pure-stdlib
+  `internal/platform/agentrt` turn contract and report schemas, establishing
+  the symmetrical `internal/agent/` layer (`internal/agent/agy` with
+  `agy.NewFactory` and `internal/agent/models`), decoupling `internal/worker/`
+  and `internal/validator/` onto `agentrt` with `worker.Worker.NewAgent` DI,
+  renaming `cmd/agy-orchestrator` to `cmd/orchestrator` and temp staging
+  prefixes to `/tmp/sdlc-{diff,logs,ctx}-*`, and enforcing the new layer
+  boundaries in `internal/check/archcheck`.
 - **Layer 2b: orchestrator-side opt-in read-only MCP context hydration pass (`#60`):**
   headless `agy` execution (`hydrator.AgyMCPRunner`, `HydrateMCP`) using configured
   `hydrator.mcp` exact `server/tool` allowlists (`agy.HydratorSettings`) and
@@ -103,7 +112,7 @@ updates this file.
   `secretscan` up to `64 MiB`, magic-byte checks, overflow `.md` spilling,
   `<own>/context/<lower(record-id)>/` caching cleaned by `Prune`/`ClearReset`,
   `--worker-socket` `POST /v1/attachment/<claim>/<name>` streaming, and
-  SHA-256-verified `/tmp/agy-ctx-*` `0700`/`0400` read-only staging across
+  SHA-256-verified `/tmp/sdlc-ctx-*` `0700`/`0400` read-only staging across
   planning and worker passes, configured via `hydrator status|set` and the
   Setup page's **Context hydrator** card).
 - **Repo-relative tree commands, review-held paths as held Draft PRs, and top-level owner PR comments,**

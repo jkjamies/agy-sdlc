@@ -19,7 +19,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -160,7 +161,7 @@ type AgyMCPRunner struct {
 	Now         func() time.Time
 	Fence       func(label string) string
 	Sleep       func(ctx context.Context, d time.Duration) error
-	Run         func(ctx context.Context, runner agy.Runner, dir, prompt string) (agy.Run, error)
+	Run         func(ctx context.Context, runner agy.Runner, dir, prompt string) (agentrt.Run, error)
 }
 
 type mcpStructuredOutput struct {
@@ -253,15 +254,15 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 		defer func() { _ = stepFile.Close() }()
 		runner.Steps = stepFile
 	}
-	var onProgress func(agy.TurnProgress)
+	var onProgress func(agentrt.TurnProgress)
 	if prog != nil {
 		onProgress = prog.step
 	}
-	var run agy.Run
+	var run agentrt.Run
 	if r.Run != nil {
 		run, err = r.Run(ctx, runner, workDir, prompt)
 	} else {
-		run, err = runner.RunTurnOpts(ctx, workDir, prompt, "", agy.TurnOpts{
+		run, err = runner.RunTurnOpts(ctx, workDir, prompt, "", agentrt.TurnOpts{
 			Steps:      stepFile,
 			OnProgress: onProgress,
 		})
@@ -392,7 +393,7 @@ func writeRootAtomicFile(root *os.Root, name string, data []byte, mode os.FileMo
 	return werr
 }
 
-func (p *mcpPlanProgress) step(tp agy.TurnProgress) {
+func (p *mcpPlanProgress) step(tp agentrt.TurnProgress) {
 	if p == nil {
 		return
 	}
@@ -633,7 +634,7 @@ func redactClippedText(raw string, maxRunes int) string {
 	return clipped
 }
 
-func buildMCPTelemetry(run agy.Run, model, why string, elapsed time.Duration, now time.Time) *MCPTelemetry {
+func buildMCPTelemetry(run agentrt.Run, model, why string, elapsed time.Duration, now time.Time) *MCPTelemetry {
 	if run.Envelope.Usage == nil && run.Envelope.Status != "SUCCESS" {
 		return nil
 	}
@@ -664,7 +665,7 @@ func buildMCPTelemetry(run agy.Run, model, why string, elapsed time.Duration, no
 	}
 }
 
-func mcpRunProblem(run agy.Run) string {
+func mcpRunProblem(run agentrt.Run) string {
 	switch {
 	case run.Stalled > 0:
 		return fmt.Sprintf("agy stalled for %s without output%s", run.Stalled, mcpDeniedSuffix(run.Denied))
@@ -680,7 +681,7 @@ func mcpRunProblem(run agy.Run) string {
 	return ""
 }
 
-func mcpErrorDetailSuffix(run agy.Run) string {
+func mcpErrorDetailSuffix(run agentrt.Run) string {
 	if detail := run.Envelope.ErrorDetail(); detail != "" {
 		return ": " + detail
 	}

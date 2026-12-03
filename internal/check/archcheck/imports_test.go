@@ -21,7 +21,7 @@ const module = "github.com/jkjamies/agy-sdlc"
 // llmPackages are the only packages that may import ADK or genai. The
 // worker runs agent-written code and must link neither, so the dependency
 // tree that comes with them stays out of its binary.
-var llmPackages = map[string]bool{module + "/internal/planner/models": true, module + "/internal/planner/planner": true}
+var llmPackages = map[string]bool{module + "/internal/agent/models": true, module + "/internal/planner/planner": true}
 
 // platforms are the systems the binaries are built for: the worker's Mac,
 // and the Linux that CI and Cloud Run use. Files for one system can import
@@ -252,8 +252,8 @@ func TestNothingImportsACommand(t *testing.T) {
 				if p.Name == "main" {
 					t.Errorf("%s: %s is package main; internal packages are libraries", goos, p.ImportPath)
 				}
-				if !hasAnyPrefix(rel, "internal/platform/", "internal/hydrator/", "internal/planner/", "internal/worker/", "internal/validator/", "internal/publisher/", "internal/orchestrator/", "internal/check/") {
-					t.Errorf("%s: %s is outside internal/platform/, internal/hydrator/, internal/planner/, internal/worker/, internal/validator/, internal/publisher/, internal/orchestrator/ and internal/check/", goos, p.ImportPath)
+				if !hasAnyPrefix(rel, "internal/platform/", "internal/agent/", "internal/hydrator/", "internal/planner/", "internal/worker/", "internal/validator/", "internal/publisher/", "internal/orchestrator/", "internal/check/") {
+					t.Errorf("%s: %s is outside internal/platform/, internal/agent/, internal/hydrator/, internal/planner/, internal/worker/, internal/validator/, internal/publisher/, internal/orchestrator/ and internal/check/", goos, p.ImportPath)
 				}
 			case rel == "scripts", strings.HasPrefix(rel, "scripts/"):
 				if p.Name == "main" {

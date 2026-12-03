@@ -152,11 +152,11 @@ more work ([intake](/modules/intake.md)).
   under `~/.agy-sdlc/work`) and `TreeCommandRules()` (plus surgical `read_file(<dir>)` and an
   explicit `write_file(<dir>)` deny only for any clean absolute
   worker-staged `readOnlyDirs` (including macOS `/tmp` `<->` `/private/tmp`
-  aliases)—such as a base sync's `/tmp/agy-diff-*` chunk directory or a task's
-  `/tmp/agy-logs-*` staged check log directory—validated outside `<state>`,
+  aliases)—such as a base sync's `/tmp/sdlc-diff-*` chunk directory or a task's
+  `/tmp/sdlc-logs-*` staged check log directory—validated outside `<state>`,
   `<work>` and sibling slots, while host paths outside the checkout stay
   default-closed in headless `agy`; any log or CI check output staged into
-  `/tmp/agy-logs-*` is bounded to `8 MiB` (`4 MiB` head + omission notice +
+  `/tmp/sdlc-logs-*` is bounded to `8 MiB` (`4 MiB` head + omission notice +
   `4 MiB` tail), scans the full unclipped stream in bounded `1 MiB` overlapping
   chunks (`4 KiB` overlap) up to a `64 MiB` scan budget (`MaxLogScanBytes`,
   withholding oversized logs that cannot finish scanning within budget) before
@@ -328,7 +328,7 @@ What it doesn't stop:
 - a program of another user's that takes the port while `serve` is down,
   and shows an open tab a page of its own when it refreshes. The link it is
   sent opens nothing once `serve` is back, but what that page asks of the
-  owner is its own. Open the page with `agy-orchestrator page`, which checks
+  owner is its own. Open the page with `orchestrator page`, which checks
   `serve` is running.
 
 ### Credentials never leave the machine
@@ -354,7 +354,7 @@ findings remain once `max_check_fixes` is exhausted, the run halts as
 ### Identities
 
 - **The owner's GitHub login** is how the framework acts on GitHub. It
-  comes from `agy-orchestrator login` or the Setup page
+  comes from `orchestrator login` or the Setup page
   ([githubauth](/modules/githubauth.md), [app](/modules/app.md)).
   - In `app` mode, it is a token that acts as the owner, with the App's
     badge. It is limited to the owner's access, the App's permissions and
@@ -499,7 +499,7 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   URLs) and enforce HTTPS redirects; media files require matching magic bytes.
 - **Read-only SHA-256 staging:** both planner and worker verify every staged
   attachment's SHA-256 digest (failing closed on mismatch) before writing to an
-  isolated `/tmp/agy-ctx-*` (`0700`) directory with file mode `0400`, granted
+  isolated `/tmp/sdlc-ctx-*` (`0700`) directory with file mode `0400`, granted
   read-only via session-scoped `--settings`.
 - **Opt-in MCP discovery and strict `--settings` scoping:** standalone and
   enabled plugin-bundled MCP discovery (`agy mcp list`, `agy plugin list`, and

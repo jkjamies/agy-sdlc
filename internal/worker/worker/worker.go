@@ -1,7 +1,7 @@
 // Package worker runs tasks on this machine: up to MaxConcurrency at a time
 // in isolated slots from the orchestrator's queue, each as agy-worker run
 // runs it, with its outcome reported back through the queue. agy-worker serve
-// runs it as a program of its own, and agy-orchestrator serve --shared-user
+// runs it as a program of its own, and orchestrator serve --shared-user
 // runs it in the orchestrator's own process, on a single-user machine.
 //
 // It runs code the agent wrote: the agent itself, and the repo's setup and
@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -27,7 +28,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
@@ -57,8 +58,11 @@ type Worker struct {
 	// 1..MaxConcurrency; 0 runs one at a time in Serve and claims any of the
 	// MaxConcurrency slots in Execute.
 	Concurrency int
-	// Sandbox runs agy with --sandbox.
+	// Sandbox runs the coding agent with --sandbox.
 	Sandbox bool
+	// NewAgent constructs the coding agent for each worker slot; Execute
+	// fails when nil.
+	NewAgent agentrt.Factory
 	// Secrets are the owner's credentials, wherever they are, that a repo's
 	// setup and checks may not read when its config asks for them to be
 	// sandboxed: the login, wherever the guard looks for it, and the
@@ -127,7 +131,7 @@ func (w Worker) logf(format string, args ...any) {
 }
 
 // Lock takes the worker lock, in the state root, which agy-worker serve and
-// agy-orchestrator serve --shared-user both take: the tasks claimed from
+// orchestrator serve --shared-user both take: the tasks claimed from
 // the queue are then this worker's own, to put back after a crash.
 func (w Worker) Lock() (release func(), err error) {
 	return lock.Acquire(w.locks(), "worker")
@@ -182,7 +186,7 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	if ctxDir != "" {
 		readOnlyDirs = append(readOnlyDirs, ctxDir)
 	}
-	agent, err := w.agentWithDirs(t, cfg, slot, slots, readOnlyDirs)
+	agent, err := w.newAgent(t, cfg, slot, slots, readOnlyDirs)
 	if err != nil {
 		return task.Result{}, err
 	}
@@ -269,49 +273,34 @@ func (w Worker) deniedForSlot(home string, slot, slots int) ([]string, error) {
 	return seatbelt.Denied(home, extra...), nil
 }
 
-// agent configures agy for a task in slot 1..slots, with a slot-private
-// report schema for its kind and inline settings isolating its slot.
-func (w Worker) agent(t task.Task, cfg repoconfig.Config, slot, slots int) (agy.Runner, error) {
-	return w.agentWithDirs(t, cfg, slot, slots, w.ReadOnlyDirs)
-}
-
-func (w Worker) agentWithDirs(t task.Task, cfg repoconfig.Config, slot, slots int, readOnlyDirs []string) (agy.Runner, error) {
-	settings, err := agy.SlotSettingsForMode(w.Sandbox, w.Layout.Work, w.Layout.State, t.ID, slot, slots, readOnlyDirs...)
-	if err != nil {
-		return agy.Runner{}, err
+// newAgent writes the slot-private report schema and builds the turn agent via
+// NewAgent.
+func (w Worker) newAgent(t task.Task, cfg repoconfig.Config, slot, slots int, readOnlyDirs []string) (agentrt.Agent, error) {
+	if w.NewAgent == nil {
+		return nil, errors.New("worker has no agent factory configured")
 	}
 	schemaDir := filepath.Join(w.Layout.State, "schemas")
 	if err := os.MkdirAll(schemaDir, layout.DirMode); err != nil {
-		return agy.Runner{}, err
+		return nil, err
 	}
-	name, schema := fmt.Sprintf("slot-%d-agent-report.json", slot), agy.ReportSchema
+	name, schema := fmt.Sprintf("slot-%d-agent-report.json", slot), agentrt.ReportSchema
 	if t.Kind == task.KindResolve {
-		name, schema = fmt.Sprintf("slot-%d-agent-report-resolve.json", slot), agy.ResolveSchema
+		name, schema = fmt.Sprintf("slot-%d-agent-report-resolve.json", slot), agentrt.ResolveSchema
 	}
 	schemaPath := filepath.Join(schemaDir, name)
 	if err := os.WriteFile(schemaPath, []byte(schema), layout.FileMode); err != nil {
-		return agy.Runner{}, err
+		return nil, err
 	}
-	model := t.Budget.Model
-	if model == "" {
-		model = cfg.Model
-	}
-	if model == "" {
-		model = task.DefaultModel
-	}
-	return agy.Runner{
-		Bin: "agy", Model: model,
-		Timeout: time.Duration(t.Budget.AgentTimeout), MaxDuration: t.Budget.Duration(),
-		SchemaPath: schemaPath, Settings: settings, Sandbox: w.Sandbox, Env: envFrom(cfg.Env),
-	}, nil
-}
-
-func envFrom(m map[string]string) []string {
-	var env []string
-	for k, v := range m {
-		env = append(env, k+"="+v)
-	}
-	return env
+	return w.NewAgent(agentrt.AgentSpec{
+		Task:         t,
+		Config:       cfg,
+		Layout:       w.Layout,
+		Slot:         slot,
+		Slots:        slots,
+		Sandbox:      w.Sandbox,
+		ReadOnlyDirs: readOnlyDirs,
+		SchemaPath:   schemaPath,
+	})
 }
 
 // Queue is the queue as the worker uses it: the directory itself, when the

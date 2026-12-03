@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -316,7 +316,7 @@ type FixResetInput struct {
 	History      []RoundNote
 	FilesChanged []string
 	TotalFiles   int
-	PriorThreads []agy.ThreadReport
+	PriorThreads []agentrt.ThreadReport
 	Feedback     string
 }
 

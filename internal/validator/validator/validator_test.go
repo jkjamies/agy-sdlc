@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
@@ -296,12 +296,12 @@ func TestVerifyRoundGatesAndReviewLifecycle(t *testing.T) {
 
 	// Blocked outcome stops NeedsHuman.
 	rd := task.Round{N: 1}
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "blocked", OpenQuestions: []string{"which color?"}}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "which color?") {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "blocked", OpenQuestions: []string{"which color?"}}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "which color?") {
 		t.Fatalf("blocked = %+v", out)
 	}
 
 	// No change on KindNew stops NeedsHuman.
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "without changing anything") {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "without changing anything") {
 		t.Fatalf("no change = %+v", out)
 	}
 
@@ -315,7 +315,7 @@ func TestVerifyRoundGatesAndReviewLifecycle(t *testing.T) {
 		}
 		return nil
 	}
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 1 || !strings.Contains(out.Feedback, "npm run build") {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 1 || !strings.Contains(out.Feedback, "npm run build") {
 		t.Fatalf("check retry = %+v, checkFixes=%d", out, v.CheckFixes())
 	}
 
@@ -323,7 +323,7 @@ func TestVerifyRoundGatesAndReviewLifecycle(t *testing.T) {
 	if err := os.Symlink("/etc/hosts", filepath.Join(dir, "hosts")); err != nil {
 		t.Fatal(err)
 	}
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 2 || !strings.Contains(out.Feedback, "hosts") {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 2 || !strings.Contains(out.Feedback, "hosts") {
 		t.Fatalf("symlink retry = %+v", out)
 	}
 	_ = os.Remove(filepath.Join(dir, "hosts"))
@@ -331,22 +331,22 @@ func TestVerifyRoundGatesAndReviewLifecycle(t *testing.T) {
 	// Added credential returns KindRetry, then removed.
 	tok := "ghp_" + strings.Repeat("a", 36)
 	writeFile(t, dir, "site.txt", "tok="+tok+"\n")
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 3 || strings.Contains(out.Feedback, tok) {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 3 || strings.Contains(out.Feedback, tok) {
 		t.Fatalf("secret retry = %+v", out)
 	}
 	writeFile(t, dir, "site.txt", "hello\n")
 
 	// Review #1 reports blocking finding -> KindRetry with checkFixes reset to 0.
 	rd2 := task.Round{N: 2}
-	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 0 || v.ReviewsUsed() != 1 || !strings.Contains(out.Feedback, "F1.") {
+	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry || v.CheckFixes() != 0 || v.ReviewsUsed() != 1 || !strings.Contains(out.Feedback, "F1.") {
 		t.Fatalf("review #1 = %+v, checkFixes=%d, reviews=%d", out, v.CheckFixes(), v.ReviewsUsed())
 	}
 
 	// Round 3 settles F1 as invalid on sameTree -> KindPass without burning Review #2.
 	rd3 := task.Round{N: 3}
-	out := v.VerifyRound(ctx, &rd3, RoundInput{Report: agy.Report{
+	out := v.VerifyRound(ctx, &rd3, RoundInput{Report: agentrt.Report{
 		Outcome:  "done",
-		Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictInvalid, Note: "out of scope"}},
+		Findings: []agentrt.ThreadReport{{ID: "F1", Verdict: task.VerdictInvalid, Note: "out of scope"}},
 	}})
 	if out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR || v.ReviewsUsed() != 1 || rd3.Verdict != "clean after finding triage" {
 		t.Fatalf("triage pass = %+v, rd3=%+v, reviews=%d", out, rd3, v.ReviewsUsed())
@@ -489,7 +489,7 @@ func TestVerifyRoundProtectedHeadMovedAndUnreviewed(t *testing.T) {
 	// Protected path edit stops NeedsHuman.
 	writeFile(t, dir, ".github/workflows/ci.yml", "on: push\n")
 	rd := task.Round{N: 1}
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, ".github/workflows/ci.yml") {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, ".github/workflows/ci.yml") {
 		t.Fatalf("protected edit = %+v", out)
 	}
 	writeFile(t, dir, ".github/workflows/ci.yml", "on: pull_request\n")
@@ -497,14 +497,14 @@ func TestVerifyRoundProtectedHeadMovedAndUnreviewed(t *testing.T) {
 	// CodeRabbitOff produces Unreviewed.
 	v.Config.CodeRabbitOff = true
 	writeFile(t, dir, "site.txt", "hello\n")
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.Unreviewed {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.Unreviewed {
 		t.Fatalf("CodeRabbitOff = %+v", out)
 	}
 
 	// Moved HEAD stops NeedsHuman.
 	testGit(t, dir, "add", "site.txt")
 	testGit(t, dir, "commit", "-q", "-m", "agent commit")
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") {
 		t.Fatalf("moved HEAD = %+v", out)
 	}
 }
@@ -554,7 +554,7 @@ func TestPostCheckHeadMoveAndPreCheckPatchInvalidation(t *testing.T) {
 		return nil
 	}
 	rd := task.Round{N: 1}
-	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") {
+	if out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") {
 		t.Fatalf("post-check HEAD move = %+v; want NeedsHuman mentioning moved HEAD", out)
 	}
 
@@ -576,7 +576,7 @@ func TestPostCheckHeadMoveAndPreCheckPatchInvalidation(t *testing.T) {
 		return errors.New("exit 1")
 	}
 	rd2 := task.Round{N: 1}
-	if out := v2.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry {
+	if out := v2.VerifyRound(ctx, &rd2, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry {
 		t.Fatalf("failing mutated check = %+v; want KindRetry", out)
 	}
 	if gotPatch, _ := v2.LastVerifiedPatch(); gotPatch != nil || v2.SeedPatchVerified || !invalidated {
@@ -592,7 +592,7 @@ func TestPostCheckHeadMoveAndPreCheckPatchInvalidation(t *testing.T) {
 		return errors.New("exit 1")
 	}
 	rd3 := task.Round{N: 2}
-	if out := v2.VerifyRound(ctx, &rd3, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry {
+	if out := v2.VerifyRound(ctx, &rd3, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry {
 		t.Fatalf("failing different tree check = %+v; want KindRetry", out)
 	}
 	if gotPatch, _ := v2.LastVerifiedPatch(); len(gotPatch) == 0 || !v2.SeedPatchVerified || invalidated {
@@ -618,7 +618,7 @@ func TestPostCheckHeadMoveAndPreCheckPatchInvalidation(t *testing.T) {
 		return errors.New("exit 1")
 	}
 	rd4 := task.Round{N: 1}
-	if out := v3.VerifyRound(ctx, &rd4, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") || rd4.Verdict != "checks moved HEAD" {
+	if out := v3.VerifyRound(ctx, &rd4, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "moved HEAD") || rd4.Verdict != "checks moved HEAD" {
 		t.Fatalf("failing check moving HEAD = %+v, verdict=%q; want NeedsHuman mentioning moved HEAD", out, rd4.Verdict)
 	}
 	if gotPatch, _ := v3.LastVerifiedPatch(); gotPatch != nil || v3.SeedPatchVerified || !headInvalidated {
@@ -803,7 +803,7 @@ func TestRunReviewGateFixItemsScrubsBoundsAndClearsAddressingOnReviewStart(t *te
 	}
 
 	rd := task.Round{N: 1}
-	out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+	out := v.VerifyRound(ctx, &rd, RoundInput{Report: agentrt.Report{Outcome: "done"}})
 	if !sawCleared {
 		t.Fatal("StageReview did not clear Progress.Addressing")
 	}
@@ -1090,7 +1090,7 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 	v1 := newValidatorFor(t, dir, repo, baseSHA, rev1)
 	v1.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
 	rd1 := task.Round{N: 1}
-	out1 := v1.VerifyRound(ctx, &rd1, RoundInput{Report: agy.Report{Outcome: "done"}})
+	out1 := v1.VerifyRound(ctx, &rd1, RoundInput{Report: agentrt.Report{Outcome: "done"}})
 	if out1.Kind != KindPass || out1.TaskOutcome != task.ReadyForPR || v1.ReviewsUsed() != 1 || len(rev1.opts) != 1 || !rev1.opts[0].Deep || !rev1.opts[0].Fresh {
 		t.Fatalf("major Question pass = (%+v, reviews=%d, opts=%+v)", out1, v1.ReviewsUsed(), rev1.opts)
 	}
@@ -1124,12 +1124,12 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 	v2 := newValidatorFor(t, dir2, repo2, baseSHA2, rev2)
 	v2.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
 	rdA := task.Round{N: 1}
-	if out := v2.VerifyRound(ctx, &rdA, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || !strings.Contains(out.Feedback, "Auth bypass possible?") {
+	if out := v2.VerifyRound(ctx, &rdA, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry || !strings.Contains(out.Feedback, "Auth bypass possible?") {
 		t.Fatalf("critical Question = %+v; want KindRetry", out)
 	}
 	writeFile(t, dir2, "site.txt", "v2\n")
 	rdB := task.Round{N: 2}
-	if out := v2.VerifyRound(ctx, &rdB, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
+	if out := v2.VerifyRound(ctx, &rdB, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
 		t.Fatalf("follow-up after critical Question = %+v", out)
 	}
 	if len(rev2.opts) != 2 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh || rev2.opts[1].Deep || rev2.opts[1].Fresh {

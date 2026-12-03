@@ -197,7 +197,7 @@ func (s Store) FetchAttachment(recordID, name, dstPath string, maxBytes int64) e
 	return copyReaderAtomic(f, dstPath, maxBytes, layout.FileMode)
 }
 
-// Stage creates a temporary /tmp/agy-ctx-* read-only directory containing
+// Stage creates a temporary /tmp/sdlc-ctx-* read-only directory containing
 // SHA-256-verified copies of every staged attachment in b.
 func (s Store) Stage(recordID string, b ctxbundle.Bundle) (string, error) {
 	if !b.HasStagedAttachments() {
@@ -253,7 +253,7 @@ func makeContextTempDir() (string, error) {
 	if info, err := os.Stat(base); err != nil || !info.IsDir() {
 		base = ""
 	}
-	d, err := os.MkdirTemp(base, "agy-ctx-")
+	d, err := os.MkdirTemp(base, "sdlc-ctx-")
 	if err != nil {
 		return "", err
 	}

@@ -1,9 +1,9 @@
 ---
 type: Package
 title: agy
-description: Running Antigravity's CLI headless and deciding whether a run can be trusted, covering the envelope, the report schemas and denied tools.
+description: Running Antigravity's CLI headless as an agentrt adapter, covering stream-json parsing, session-scoped --settings isolation, denied tools, and worker factory wiring.
 tags: [agy, antigravity, agent, trust]
-resource: internal/platform/agy
+resource: internal/agent/agy
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
@@ -15,8 +15,13 @@ verified:
 
 # agy
 
-`internal/platform/agy` runs one headless turn of Antigravity's CLI (`Run`, `RunWithSteps`
-and `RunTurn`):
+`internal/agent/agy` sits in the peer `internal/agent/` layer (linking only
+the standard library and non-GitHub `internal/platform/` packages, with zero
+third-party dependencies) and implements [agentrt](/modules/agentrt.md)'s
+`Agent`, `TurnAgent`, `TurnOptsAgent`, and `ModelLister` interfaces on `Runner`
+for headless turns of Antigravity's CLI (`Run`, `RunWithSteps`, `RunTurn`, and
+`RunTurnOpts`), plus `NewFactory(bin)` returning an `agentrt.Factory` injected
+into [worker](/modules/worker.md) by `cmd/agy-worker` and `cmd/orchestrator`:
 
 ```sh
 agy -p <prompt> --output-format stream-json --json-schema <schema> --print-timeout 0s
@@ -114,26 +119,11 @@ saying it is fetching them, is skipped, and a list of none is an error.
 
 ## When a run can be trusted
 
-`Run.Problem()` returns why it can't, or nothing, in this order:
-
-1. `Stalled > 0` (`agy stalled for <d> without output`);
-2. `TimedOut > 0` (`agy exceeded <d> max duration`);
-3. the exit code isn't `0` (appending `": " + detail` from `Envelope.ErrorDetail()`,
-   which extracts string or `{"message": ...}` error payloads, collapses
-   whitespace to one line, replaces credential matches via
-   [secretscan](/modules/secretscan.md) with `[credential withheld]`, and
-   bounds to 160 runes);
-4. the envelope's `status` isn't `SUCCESS` (likewise appending `": " + detail`
-   when present);
-5. there's no `conversation_id`, without which a fix round would start a
-   conversation that never saw the brief's rules;
-6. there's no structured output;
-7. the report's `outcome` isn't `done` or `blocked`;
-8. there's no `usage` block, without which the task's token budget couldn't
-   be kept. It gives `input_tokens`, `output_tokens`, `thinking_tokens`,
-   `cache_read_tokens` and `total_tokens`. The total is input plus output,
-   and thinking is counted in output: the runs on record add up so. Cache
-   reads can be many times the total and aren't in it.
+Neutral trust checks (`agentrt.Run.Problem()`, `agentrt.Envelope.ErrorDetail()`,
+`agentrt.ParseReport`), turn types, and JSON schemas (`agentrt.ReportSchema`,
+`agentrt.ResolveSchema`) live in [agentrt](/modules/agentrt.md). `agy.Parse`
+decodes `agy`'s NDJSON stream or single-object JSON envelope into an
+`agentrt.Run`, extracting `Run.Denied` and `Run.DeniedDetails`:
 
 *Why so many checks:* headless `agy` soft-denies a tool it lacks permission
 for. The run exits `0`, stderr says the tool was auto-denied, and a denied
@@ -170,7 +160,7 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   even when `settings.json` allows writes in the work root and `agent_may_run`
   commands, while `ReadOnlySettingsWithDirs` shares `readOnlyDirRules` with
   `SlotSettingsForMode` to open staged read-only context directories (such as
-  `/tmp/agy-ctx-*`) safely.
+  `/tmp/sdlc-ctx-*`) safely.
 - **`HydratorSettings(allowedMCPTools)`** returns inline `--settings` JSON for
   orchestrator-side headless MCP context hydration passes: it sets
   `"toolPermission": "request-review"` (preventing a global `"always-proceed"`
@@ -227,20 +217,14 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   an in-flight planning checkout. Setup and check commands that the worker runs
   are not covered by these settings.
 
-## The report schemas
+## Worker factory and schemas
 
-`ReportSchema` asks for `outcome` (`done` or `blocked`), `summary`,
-`files_changed`, `checks_run` and, optionally, `open_questions` and `findings`
-(one `{ id, verdict, note }` per local CodeRabbit CLI finding from `F1`…, with
-`verdict` one of `fixed`, `invalid` and `needs_person`).
-`ResolveSchema` adds `threads`, one `{ id, verdict, note }` per review
-thread (`T1`…), failing check (`C1`…), or top-level owner pull-request comment
-(`P1`…), with `verdict` one of `fixed`, `invalid` and `needs_person` (sharing the
-same `findings` definition when local CLI review rounds run on a resolve task).
-The worker writes them to slot-private paths
-`<state>/schemas/slot-<slot>-<schema>.json` (so concurrent `new` and `resolve`
-slots never overwrite each other's schema) and passes the path to
-`--json-schema`. Every schema node declares its `"type"` (including `"type":
-"string"` on `"enum"` properties, which Gemini's `functionDeclaration`
-validator requires), and tests check both that invariant and that the two
-schemas stay in agreement.
+`NewFactory(bin)` returns an `agentrt.Factory` that constructs a `*Runner` from
+an `agentrt.AgentSpec`: picking `spec.Model()`, applying
+`SlotSettingsForMode(spec.Sandbox, spec.Layout.Work, spec.Layout.State, spec.Task.ID, spec.Slot, spec.Slots, spec.ReadOnlyDirs...)`,
+propagating `spec.SchemaPath` and `spec.Task.Budget.AgentTimeout()`, and passing
+the scrubbed environment (`proc.CleanEnv` plus repo-config `Env` pass-through).
+[worker](/modules/worker.md) writes `agentrt.ReportSchema` or
+`agentrt.ResolveSchema` ([agentrt](/modules/agentrt.md)) to
+`<state>/schemas/slot-<slot>-<schema>.json` before invoking the injected
+factory.

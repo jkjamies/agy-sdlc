@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -360,7 +360,7 @@ func TestASandboxedRepoDoesntRunBareWhereThereIsNoSandbox(t *testing.T) {
 
 type plainAgent struct{ *fakeAgent }
 
-func (p plainAgent) Run(ctx context.Context, dir, prompt, conv string) (agy.Run, error) {
+func (p plainAgent) Run(ctx context.Context, dir, prompt, conv string) (agentrt.Run, error) {
 	return p.fakeAgent.Run(ctx, dir, prompt, conv)
 }
 

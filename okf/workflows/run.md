@@ -20,7 +20,7 @@ agy-worker run --task FILE [--work ~/.agy-sdlc/work]
 
 `run` makes one change and verifies it. `agy-worker serve` runs tasks from
 the orchestrator's queue the same way, and so does
-`agy-orchestrator serve --shared-user`, in its own process
+`orchestrator serve --shared-user`, in its own process
 ([worker](/modules/worker.md)). The agent edits; everything else in this
 concept is plain code in `internal/worker/run` (coordinating [workspace](/modules/workspace.md), [turn](/modules/turn.md), and the peer [validator](/modules/validator.md)), which decides every outcome.
 
@@ -99,7 +99,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    `<work>/slot-<slot>/<task>` while resetting `<state>/<task>/git`'s `HEAD` and
    index back to `head_sha`, and writes pre-chunked (`<= 40 KiB`) unified code
    diffs of Change B (`MergeBase..HeadSHA`) and Change A (`MergeBase..BaseSHA`)
-   into a task-scoped read-only `/tmp/agy-diff-*` directory removed when
+   into a task-scoped read-only `/tmp/sdlc-diff-*` directory removed when
    the run ends ([gitx](/modules/gitx.md), [worker](/modules/worker.md)). The
    clone gets 10 minutes: a connection that dies mid-clone, as one can
    while the Mac sleeps, would otherwise hold the worker, and every task
@@ -128,7 +128,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    `base_ref` tip—stopping `needs_human` before `agy` if any protected path has
    a 3-way conflict, materializing clean 3-way merges and conflict markers into
    `<work>/slot-<slot>/<task>` while keeping `HEAD` at the current `base_ref`
-   tip, staging pre-chunked Change B and Change A diffs into `/tmp/agy-diff-*`,
+   tip, staging pre-chunked Change B and Change A diffs into `/tmp/sdlc-diff-*`,
    scanning merged/staged paths with `ConflictMarkersWithSeparators` against
    `base_ref` and the saved `base_sha` using adapted persisted
    `conflict_separators` baselines (adding saved markers and leftover separators
@@ -212,7 +212,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    `mv [-f]`, and `rm -f|-rf|-fr` without globs, quotes outside `grep` patterns, shell
    chaining, variables or wrappers, forbid
    any MCP tools (`call_mcp_tool`, `list_resources`, `read_resource`), and ask
-   for a JSON report against a schema ([agy](/modules/agy.md)).
+   for a JSON report against a schema ([agentrt](/modules/agentrt.md)).
    - **No sign-off in anyone's name.** The brief forbids the agent to add or
      change a verification, approval or sign-off, such as a `verified:`
      entry or a `Signed-off-by:` line, and says to leave one the repository
@@ -283,7 +283,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 | the agent didn't report the ticket blocked | `needs_human`, with its open questions |
 | no unresolved conflict markers or markerless conflicts remain (on a base sync, 3-way seed merge, or direct seed fallback with saved markers or restored markerless conflicts) | up to `max_check_fixes` consecutive repair turns feed the remaining conflict-marker or markerless/binary conflict paths back into the conversation; past `max_check_fixes`, `needs_human` |
 | something changed | `sameTree` CLI review-fix rounds whose remaining non-dismissed findings satisfy the clean condition (`0` blocking and `< minor_threshold` `minor`s, or `0` blocking when `minor_threshold == 0`) are checked **before** `len(run.Denied) > 0` so a harmless mid-turn soft denial on a settled `SUCCESS` turn still finishes `ready_for_pr` on the prior round's verified patch without re-running checks or spending another review; unsettled `sameTree` rounds with soft denials fail (`failed`) while preserving `verifiedPatch` rather than discarding it; non-review `new` rounds with denied tools fail (`failed`, saving any safe checkpoint); else for a `new` task on a non-review round, `needs_human`; a non-sync resolve fix round that changed nothing has answered its threads, and is `ready_for_pr` without a patch; a base sync (`pr.base_sha != ""`) always runs every repo check even when `agy` made `0` extra edits beyond the 3-way merge |
-| each repo check passes, in order | up to `max_check_fixes` consecutive repair turns feed the end of the failing check's log (`feedback.md`, plus a read-only staged path under `/tmp/agy-logs-*` when over `8 KiB`, bounded to `8 MiB`, credential-withheld and randomly fenced) back into the conversation; past `max_check_fixes`, `needs_human` |
+| each repo check passes, in order | up to `max_check_fixes` consecutive repair turns feed the end of the failing check's log (`feedback.md`, plus a read-only staged path under `/tmp/sdlc-logs-*` when over `8 KiB`, bounded to `8 MiB`, credential-withheld and randomly fenced) back into the conversation; past `max_check_fixes`, `needs_human` |
 | still no protected path changed, now that the checks ran agent code | `needs_human` |
 | no symlink in the change (excluding symlinks already unchanged in `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed the offending symlink paths (`feedback.md`, `symlink_report.md`, `symlink_feedback.md`) back into the conversation; past `max_check_fixes`, `needs_human`, with `change.patch` written for inspection |
 | the change adds no credential (diffed against the committed base blobs of the file and any moved/modified paths in the diff, and against both `head_sha` and `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed only `path (rule)` findings (`feedback.md`, `secret_report.md`, `secret_feedback.md`, never matched text) back into the conversation so synthetic fixtures or accidental tokens are removed before review; past `max_check_fixes`, `needs_human`, and no patch is written |
