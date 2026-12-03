@@ -7,4 +7,4 @@ Decide whether the ticket is work for that agent:
 - risk is low for docs, tests and small isolated changes; medium for a change of behavior confined to one area; high for cross-cutting, security-sensitive or data-affecting changes.
 - reason is one or two sentences for the ticket's owner.
 
-Answer with the JSON object the schema describes, and nothing else.
+%s

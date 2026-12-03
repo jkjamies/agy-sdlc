@@ -321,29 +321,54 @@ brew install terminal-notifier
 - Either way, each notice waits in Notification Center, under the date in
   the menu bar, until cleared.
 
-Triage and planning on models, and the approval policy, are optional too:
+Runtime selection (`agy` vs. `adk`), ADK provider settings, and the approval
+policy are optional too:
 
 ```json
 {
-  "models": { "provider": "ollama", "fast": "gemma4:12b", "strong": "gemma4:26b", "num_ctx": 16384 },
+  "runtime": {
+    "default": "agy",
+    "plan": "adk",
+    "code": "adk",
+    "hydrate": "agy",
+    "adk": {
+      "provider": "vertex",
+      "project": "my-gcp-project",
+      "location": "us-central1",
+      "credentials_file": "/path/to/sa.json",
+      "default_model": "gemini-2.5-pro",
+      "plan_model": "gemini-2.5-pro",
+      "hydrator_model": "gemini-2.5-flash",
+      "max_steps": 150
+    }
+  },
   "approval": { "skip": [] }
 }
 ```
 
-- **`ollama`:** the models must be pulled (`ollama pull gemma4:26b`) and the
-  server running, by default at `http://127.0.0.1:11434`; another host must
-  use https. Prompts are never truncated, so `num_ctx` must hold the longest
-  ticket expected plus the instruction and the answer. Without it, Ollama's
-  own default applies, as little as 4,096 tokens, and a long ticket fails
-  triage instead.
-- **`gemini`:** genai reads its environment ([models](/modules/models.md)).
+- **`runtime`:** `runtime.default` defaults to `"agy"` when omitted, and
+  `runtime.plan`, `runtime.code`, and `runtime.hydrate` override individual
+  stages (`""` inherits `runtime.default`). `runtime.adk` is required whenever
+  any active stage (`plan`, `code`, or active `hydrate`—when `runtime.hydrate`
+  is explicitly set or `hydrator.mcp` has enabled tools) resolves to `"adk"`.
+  While `runtime.hydrate` resolves to `"adk"`, Layer 2b MCP hydration is
+  disabled cleanly with a warning if `hydrator.mcp` tools are configured rather
+  than spawning `agy`.
+- **`runtime.adk`:** supports `"gemini"` (with a private `0400`/`0600`
+  `api_key_file` or `GEMINI_API_KEY` / `GOOGLE_API_KEY`) and `"vertex"` (with
+  `project`, `location`, Application Default Credentials / Workload Identity
+  first-class, or an optional private `0400`/`0600` `credentials_file`)
+  ([models](/modules/models.md), [adk](/modules/adk.md)). In hybrid mode
+  (`runtime.plan != runtime.code`), each stage resolves models strictly from
+  its own runtime defaults so AGY-only aliases never leak to ADK stages and
+  ADK/Vertex IDs never leak to AGY stages.
 - **Approval:** every planned change waits for the owner's `/approve` by
-  default (`serve --shared-user` and `models` alike). Each `skip` entry, such
-  as `"docs:low"`, lets that kind and risk go ahead unasked when there are no
-  open questions, and trusts whoever can write the tickets to not dress other
-  work up as it ([orchestrate](/workflows/orchestrate.md)).
-- **Unknown keys are errors,** so a misspelt setting can't quietly leave its
-  default in place.
+  default (`agy` and `adk` alike). Each `skip` entry, such as `"docs:low"`,
+  lets that kind and risk go ahead unasked when there are no open questions,
+  and trusts whoever can write the tickets to not dress other work up as it
+  ([orchestrate](/workflows/orchestrate.md)).
+- **Unknown keys are errors,** so a misspelt setting (or a legacy `models`
+  block) can't quietly leave its default in place.
 
 ### Webhooks
 
@@ -395,9 +420,11 @@ orchestrator stop                       # stop it, and keep it from starting at 
   `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`),
   and the proxy, `HTTPS_PROXY` and the like, unless its address holds a user
   name or password, however it is written.
-  A Gemini API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`,
-  or Ollama. The SSH agent is launchd's own, which a Mac's terminals use
-  too unless told otherwise; one a shell profile starts isn't passed on.
+  A Gemini API key isn't passed on in the launchd plist; configure
+  `runtime.adk.api_key_file` (mode `0400`/`0600`) or Vertex AI with ADC /
+  `runtime.adk.credentials_file`. The SSH agent is launchd's own, which a
+  Mac's terminals use too unless told otherwise; one a shell profile starts
+  isn't passed on.
 - **Login Items:** macOS lists the job under **System Settings → General →
   Login Items → Allow in the Background**, where it must stay allowed; on a
   managed Mac, the MDM may decide.

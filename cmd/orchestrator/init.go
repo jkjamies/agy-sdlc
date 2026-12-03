@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
@@ -55,7 +55,7 @@ func initCmd(args []string) (int, error) {
 	default:
 		newApp = true
 	}
-	settings := doctor.AgySettings(home)
+	settings := agy.SettingsPath(home)
 	w, err := resolved(*work)
 	if err != nil {
 		return 1, fmt.Errorf("--work: %w", err)
@@ -117,7 +117,7 @@ func initCmd(args []string) (int, error) {
 	for _, r := range rules {
 		fmt.Printf("  %s\n", printable(r))
 	}
-	fmt.Printf("and in permissions.deny:\n  %s\n", doctor.MCPDenyRule)
+	fmt.Printf("and in permissions.deny:\n  %s\n", agy.MCPDenyRule)
 	if len(unread) > 0 {
 		fmt.Printf("They leave out the checks of %s, which don't load; orchestrator doctor says why.\n", printable(strings.Join(unread, ", ")))
 	}
@@ -213,7 +213,7 @@ func agyRules(e *env, work string) (rules, unread []string) {
 			continue
 		}
 		for _, ch := range cfg.Checks {
-			if rule := doctor.CommandRule(ch.Command); ch.AgentMayRun && !seen[rule] {
+			if rule := agy.CommandRule(ch.Command); ch.AgentMayRun && !seen[rule] {
 				seen[rule] = true
 				rules = append(rules, rule)
 			}
@@ -239,7 +239,7 @@ func agyRulesFor(e *env, work string, entries []repoEntry) []string {
 			continue
 		}
 		for _, ch := range en.Cfg.Checks {
-			if rule := doctor.CommandRule(ch.Command); ch.AgentMayRun && !seen[rule] {
+			if rule := agy.CommandRule(ch.Command); ch.AgentMayRun && !seen[rule] {
 				seen[rule] = true
 				rules = append(rules, rule)
 			}

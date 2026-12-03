@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
@@ -82,8 +82,8 @@ func (s *setup) agyState(entries []repoEntry) page.AgyState {
 			st.Missing = append(st.Missing, r)
 		}
 	}
-	if !slices.Contains(deny, doctor.MCPDenyRule) {
-		st.Missing = append(st.Missing, "deny: "+doctor.MCPDenyRule)
+	if !slices.Contains(deny, agy.MCPDenyRule) {
+		st.Missing = append(st.Missing, "deny: "+agy.MCPDenyRule)
 	}
 	return st
 }

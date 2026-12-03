@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/agent/adk"
 	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
@@ -40,7 +42,8 @@ func modelCmd(args []string) (int, error) {
 	return 1, fmt.Errorf("%q isn't a model command; %s", args[0], modelUsage)
 }
 
-// modelListCmd prints the default, the rules, and the models agy lists.
+// modelListCmd prints the default, the rules, and the models each active
+// runtime can execute.
 func modelListCmd(args []string) (int, error) {
 	fs, e := newFlags("model list")
 	if err := fs.Parse(args); err != nil {
@@ -59,16 +62,43 @@ func modelListCmd(args []string) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), doctorWait)
 	defer cancel()
-	listed, err := e.agyModels(ctx)
+	dirs, err := e.dirs()
 	if err != nil {
-		fmt.Printf("agy didn't list its models: %s\n", printable(err.Error()))
+		fmt.Printf("couldn't list models: %s\n", printable(err.Error()))
 		return 0, nil
 	}
-	fmt.Println("agy can run:")
-	for _, l := range listed {
-		fmt.Printf("  %s\t%s\n", printable(l.ID), printable(l.Label))
+	for _, entry := range e.modelListers() {
+		listed, lerr := entry.lister.Models(ctx, dirs.Own)
+		if lerr != nil {
+			fmt.Printf("%s didn't list its models: %s\n", entry.label, printable(lerr.Error()))
+			continue
+		}
+		fmt.Printf("%s can run:\n", entry.label)
+		for _, l := range listed {
+			fmt.Printf("  %s\t%s\n", printable(l.ID), printable(l.Label))
+		}
 	}
 	return 0, nil
+}
+
+type labeledModelLister struct {
+	label  string
+	lister agentrt.ModelLister
+}
+
+func (e *env) modelListers() []labeledModelLister {
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return []labeledModelLister{{label: runtimeAgy, lister: agy.Runner{Bin: "agy"}}}
+	}
+	var out []labeledModelLister
+	if c.usesRuntime(runtimeAgy) {
+		out = append(out, labeledModelLister{label: runtimeAgy, lister: agy.Runner{Bin: "agy"}})
+	}
+	if c.usesRuntime(runtimeADK) && c.Runtime != nil && c.Runtime.ADK != nil {
+		out = append(out, labeledModelLister{label: runtimeADK, lister: &adk.Runner{ModelsConfig: *c.Runtime.ADK}})
+	}
+	return out
 }
 
 // modelSetCmd changes the default, the plan model, the hydrator model, the rules, or any of them.
@@ -169,10 +199,15 @@ func (e *env) agentModel() (orchestrator.AgentModel, error) {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return orchestrator.AgentModel{}, nil
-	case err != nil || c.AgentModel == nil:
+	case err != nil:
 		return orchestrator.AgentModel{}, err
 	}
-	return *c.AgentModel, nil
+	var m orchestrator.AgentModel
+	if c.AgentModel != nil {
+		m = *c.AgentModel
+	}
+	m.StageDefaults = c.stageModelDefaults()
+	return m, nil
 }
 
 // agyModels lists the models agy can run, from the orchestrator's own state
@@ -182,13 +217,24 @@ func (e *env) agyModels(ctx context.Context) ([]agentrt.Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	return agy.Runner{Bin: "agy"}.Models(ctx, dirs.Own)
+	var lister agentrt.ModelLister = agy.Runner{Bin: "agy"}
+	return lister.Models(ctx, dirs.Own)
 }
 
 // describeAgentModel says how models are chosen, in a line.
 func describeAgentModel(m orchestrator.AgentModel) string {
+	codeRt := cmp.Or(m.StageDefaults.CodeRuntime, runtimeAgy)
+	planRt := cmp.Or(m.StageDefaults.PlanRuntime, runtimeAgy)
+	hydRt := cmp.Or(m.StageDefaults.HydrateRuntime, runtimeAgy)
+	samePlanCode := planRt == codeRt
+
 	def := "the built-in " + task.DefaultModel
-	if m.Default != "" {
+	if codeRt == runtimeADK {
+		def = "the built-in " + cmp.Or(m.StageDefaults.CodeBuiltin, task.DefaultModel)
+		if m.StageDefaults.CodeOverride != "" {
+			def = m.StageDefaults.CodeOverride
+		}
+	} else if m.Default != "" {
 		def = m.Default
 	}
 	rules := ""
@@ -199,16 +245,50 @@ func describeAgentModel(m orchestrator.AgentModel) string {
 	default:
 		rules = fmt.Sprintf(" else the first of %d rules its triage fits,", n)
 	}
-	planFallback := "the built-in " + task.DefaultPlanModel
-	if m.Default != "" {
-		planFallback = m.Default
-	}
-	plan := fmt.Sprintf(" Planning and triage use the model picked for the ticket, else its repo config's model, else %s.", planFallback)
-	if m.Plan != "" {
-		plan = fmt.Sprintf(" Planning and triage use %s, unless a model is picked for the ticket.", m.Plan)
+	var plan string
+	switch {
+	case planRt == runtimeADK && m.StageDefaults.PlanOverride != "":
+		if samePlanCode {
+			plan = fmt.Sprintf(" Planning and triage use %s, unless a model is picked for the ticket.", m.StageDefaults.PlanOverride)
+		} else {
+			plan = fmt.Sprintf(" Planning and triage (%s) use %s.", runtimeADK, m.StageDefaults.PlanOverride)
+		}
+	case planRt == runtimeADK:
+		planFallback := "the built-in " + cmp.Or(m.StageDefaults.PlanBuiltin, task.DefaultPlanModel)
+		if m.StageDefaults.CodeOverride != "" {
+			planFallback = m.StageDefaults.CodeOverride
+		}
+		if samePlanCode {
+			plan = fmt.Sprintf(" Planning and triage use the model picked for the ticket, else its repo config's model, else %s.", planFallback)
+		} else {
+			plan = fmt.Sprintf(" Planning and triage (%s) use %s.", runtimeADK, planFallback)
+		}
+	case m.Plan != "":
+		if samePlanCode {
+			plan = fmt.Sprintf(" Planning and triage use %s, unless a model is picked for the ticket.", m.Plan)
+		} else {
+			plan = fmt.Sprintf(" Planning and triage (%s) use %s.", runtimeAgy, m.Plan)
+		}
+	default:
+		planFallback := "the built-in " + task.DefaultPlanModel
+		if m.Default != "" {
+			planFallback = m.Default
+		}
+		if samePlanCode {
+			plan = fmt.Sprintf(" Planning and triage use the model picked for the ticket, else its repo config's model, else %s.", planFallback)
+		} else {
+			plan = fmt.Sprintf(" Planning and triage (%s) use %s.", runtimeAgy, planFallback)
+		}
 	}
 	hydratorDef := "the built-in " + task.DefaultHydratorModel
-	if m.Hydrator != "" {
+	if hydRt == runtimeADK {
+		hydratorDef = "the built-in " + cmp.Or(m.StageDefaults.HydratorBuiltin, task.DefaultHydratorModel)
+		if m.StageDefaults.HydratorOverride != "" {
+			hydratorDef = m.StageDefaults.HydratorOverride
+		} else if m.StageDefaults.CodeOverride != "" {
+			hydratorDef = m.StageDefaults.CodeOverride
+		}
+	} else if m.Hydrator != "" {
 		hydratorDef = m.Hydrator
 	}
 	hyd := fmt.Sprintf(" Context hydration uses %s.", hydratorDef)
@@ -273,6 +353,9 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 	}, nil)
 	if err != nil {
 		return "", err
+	}
+	if c, cerr := loadConfig(e.orchPath); cerr == nil {
+		now.StageDefaults = c.stageModelDefaults()
 	}
 	return describeAgentModel(now) + " It holds for every task queued from now on.", nil
 }

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
@@ -209,8 +210,8 @@ func TestAgyRulesAddsAllowAndMCPDenyWithoutTouchingOtherSettings(t *testing.T) {
 	}
 	_, e := newFlags("setup")
 	s := &setup{e: e, work: realWork, settings: settingsPath}
-	if st := s.State().Agy; !slices.Contains(st.Missing, "deny: "+doctor.MCPDenyRule) {
-		t.Fatalf("Agy.Missing before write = %q, want deny: %s", st.Missing, doctor.MCPDenyRule)
+	if st := s.State().Agy; !slices.Contains(st.Missing, "deny: "+agy.MCPDenyRule) {
+		t.Fatalf("Agy.Missing before write = %q, want deny: %s", st.Missing, agy.MCPDenyRule)
 	}
 	if code, err := agyRulesCmd([]string{"--work", realWork, "--agy-settings", settingsPath}); code != 0 || err != nil {
 		t.Fatalf("agyRulesCmd(list) = %d, %v", code, err)
@@ -221,10 +222,10 @@ func TestAgyRulesAddsAllowAndMCPDenyWithoutTouchingOtherSettings(t *testing.T) {
 	if st := s.State().Agy; len(st.Missing) != 0 || st.Problem != "" {
 		t.Fatalf("Agy after write = %+v, want no missing rules", st)
 	}
-	res := doctor.AgyPermissions(settingsPath, realWork, filepath.Join(home, ".agy-sdlc"), nil)
+	res := agy.Permissions(settingsPath, realWork, filepath.Join(home, ".agy-sdlc"), nil)
 	for _, r := range res {
 		if r.Status == doctor.Fail {
-			t.Fatalf("AgyPermissions failed after write: %+v", res)
+			t.Fatalf("Permissions failed after write: %+v", res)
 		}
 	}
 	raw, err := os.ReadFile(settingsPath)

@@ -48,6 +48,16 @@ importing ADK, genai, or any coding-agent implementation)
   - `Factory`: `func(AgentSpec) (Agent, error)`, injected into
     [worker](/modules/worker.md) (`Worker.NewAgent`) by the CLI binaries so
     `internal/worker/` stays decoupled from any concrete agent adapter.
+- **Planner and readiness value types:**
+  - `PlanSchemaKind` (`PlanSchemaRoute`, `PlanSchemaTriage`, `PlanSchemaPlan`,
+    `PlanSchemaTriagePlan`), `PlanTurnRequest`, `PlanPromptGuidance`, and
+    `PlanGuidanceProvider` let [planner](/modules/planner.md) stay 100%
+    runtime-agnostic while [agy](/modules/agy.md) and [adk](/modules/adk.md)
+    supply their own read-only turn runners and prompt submission instructions;
+  - `CheckStatus` (`CheckOK`, `CheckWarn`, `CheckFail`) and `CheckResult` let
+    [agy](/modules/agy.md) and [adk](/modules/adk.md) return structured
+    readiness results to [doctor](/modules/doctor.md) without importing
+    `internal/orchestrator/doctor`.
 
 ## When a run can be trusted
 

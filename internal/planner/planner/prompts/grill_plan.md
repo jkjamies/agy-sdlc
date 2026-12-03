@@ -11,4 +11,4 @@ Second, write "plan":
 - Write a short, concrete plan the agent can follow: the approach, the actual files, types, and functions to change, and how the change can be verified. Use at most 300 words of plain prose or a short list. Don't include commands to run, and don't restate the ticket.
 - When "questions" is non-empty, write "plan" assuming the recommended defaults so it is ready to execute if the owner approves as-is.
 
-Answer with the JSON object the schema describes, and nothing else.
+%s

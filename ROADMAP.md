@@ -83,6 +83,20 @@ updates this file.
 
 ## In review
 
+- **Unified `runtime` config, ADK planner parity, and runtime-aware `doctor` (`#92`, Phase 3 of `#89`):**
+  replacing the legacy `models` block in `orchestrator.json` with a unified
+  `runtime` block (`default`, per-stage `plan`/`code`/`hydrate` overrides, and
+  `adk` provider/defaults config) plus hybrid-safe runtime-scoped model
+  defaults on `orchestrator.AgentModel`; making `internal/planner/planner` 100%
+  runtime-agnostic (stdlib + non-GitHub `internal/platform/*` only) behind
+  `TurnRunner` DI with `agy.PlanRunner` and `adk.PlanRunner` (`os.Root`
+  `ReadOnlyTools`, `InstructionProvider`, `submit_{route,triage,plan,triage_plan}`
+  with `SkipSummarization: true`); making `internal/orchestrator/doctor` 100%
+  runtime-agnostic behind `doctor.Checker` with `agy.DoctorChecks` and
+  `adk.DoctorChecks` so ADK-only setups pass `orchestrator doctor` on macOS and
+  Linux with zero `agy` installed; wiring `cmd/orchestrator` (`serve --shared-user`,
+  `build()`, `model list`, `doctor`, and Layer 2b ADK disable/warning); and
+  tightening `internal/check/archcheck`.
 - **Go ADK v2 coding runtime and slim `cmd/adk-worker` binary (`#91`, Phase 2 of `#89`):**
   implementing `internal/agent/adk` with pure-Go `os.Root`-confined read/write
   tools, exact-argv `run_check` with `proc.CleanEnv`/`proc.KillGroup`/`secretscan`,

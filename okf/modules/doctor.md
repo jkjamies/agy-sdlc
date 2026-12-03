@@ -1,7 +1,7 @@
 ---
 type: Package
 title: doctor
-description: The checks that a machine is ready to run the framework, each saying how to fix what isn't, covering programs, folders, agy's permissions, and what the orchestrator's doctor command adds of its own.
+description: The runtime-agnostic readiness checks that a machine can run the framework, each saying how to fix what isn't, covering programs, folders, injected runtime checkers, and what the orchestrator's doctor command adds.
 tags: [setup, checks, diagnostics]
 resource: internal/orchestrator/doctor
 sensitivity: internal
@@ -13,15 +13,24 @@ verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor,
 
 # doctor
 
-`internal/orchestrator/doctor` checks that a machine is ready to run the framework. Each
-check reads files and asks where programs are, changes nothing, and comes
-back as a `Result`: a name, `ok`, `warn` or `fail`, what it found, and for
-anything but `ok`, how to fix it. `agy-orchestrator doctor` runs them with
-checks of its own ([orchestrate](/workflows/orchestrate.md)), and exits 1
+`internal/orchestrator/doctor` checks that a machine is ready to run the
+framework and is 100% runtime-agnostic (linking only the standard library and
+non-GitHub `internal/platform/` packages, with zero `internal/agent/*` or
+ADK/genai imports). Each check reads files and asks where programs are, changes
+nothing, and comes back as a `Result` (aliased to `agentrt.CheckResult`): a
+name, `ok`, `warn`, or `fail` (`Status` aliased to `agentrt.CheckStatus`), what
+it found, and for anything but `ok`, how to fix it. `orchestrator doctor` runs
+the generic checks alongside injected runtime `Checker` implementations for
+whichever runtimes (`agy`, `adk`, or both in hybrid mode) are active in
+`orchestrator.json` ([orchestrate](/workflows/orchestrate.md)), and exits 1
 when any fails.
 
 ## The package's checks
 
+- **`Checker`, `CheckerFunc`, `Run(ctx, checkers...)`:** consumer-owned DI
+  interface and runner that execute injected runtime-specific readiness checks
+  without coupling `doctor` to [agy](/modules/agy.md) or [adk](/modules/adk.md).
+- **`Failed(results)`:** reports whether any check failed.
 - **`Program(name, fix, optional)`:** the program is on the path. A
   missing one fails, or only warns when it is optional, such as
   terminal-notifier.
@@ -30,54 +39,40 @@ when any fails.
   elsewhere, or another user's folder fails; one that other users can reach
   warns, with `chmod 700`; one not yet made passes, since it is made
   private.
-- **`AgyPermissions(settings, work, root, commands)`:** agy's settings, in
-  `~/.gemini/antigravity-cli/settings.json`, give headless runs what the
-  worker relies on, and nothing more ([Machine setup](/tooling/machine-setup.md)):
-  - `write_file(<work root>/)` must be there, and no write rule may reach
-    beyond the work root, where git directories and outputs live;
-  - each check a repo config marks `agent_may_run` must have its rule,
-    `CommandRule(argv)`: `command(regex:^<argv>$)`, every character taken
-    literally, since a denied command can end the agent's turn with no
-    result;
-  - a command rule that lets agy run git, a shell, or anything at all
-    fails. A regex rule is read as a search, as its anchors suggest agy
-    reads it, and tried on commands no check is, such as `git status`,
-    `/usr/bin/git push --force`, `env git push` and `sh -c id`, and on
-    each check with git or a shell chained to it, in case agy hands the
-    line to a shell. Any other command rule is read as a prefix, and an
-    empty one or `*` as everything. A regex Go can't read, such as one
-    with a lookahead, can't be judged, so it fails too. A rule for another
-    command no repo config lists warns;
-  - a rule of a kind doctor doesn't know, such as `run_shell_command(*)`,
-    warns;
-  - `mcp(*)` (`MCPDenyRule`) must be in `permissions.deny`, and no `mcp(...)`
-    rule may appear in `permissions.allow`. *Why:* unconfigured MCP servers
-    default to `ask` in `agy`, which aborts a headless `-p` turn with no
-    output (`agy denied mcp`), while denying `mcp(*)` blocks user MCP
-    credentials and returns an immediate tool refusal instead;
-  - no trusted workspace may hold the framework's folder, `root`, or the
-    work root, or be inside either, or a target repo's own agy hooks would
-    run. Paths compare as spelled, with `~/` as the home folder and, on a
-    Mac, without regard to case;
-  - settings that aren't a regular file fail, rather than hang the read.
 - **`Inside(path, dir)`:** whether a path, as spelled, is a folder or
   inside it, as a Mac's disks compare names.
 
+## Runtime checkers
+
+Runtime-specific checks live in their own `internal/agent/` packages and return
+`[]agentrt.CheckResult`:
+- **`agy.DoctorChecks(settings, work, root, commands)`** ([agy](/modules/agy.md)):
+  checks that `agy` is on `PATH` and runs `agy.Permissions(settings, work, root, commands)`
+  against `~/.gemini/antigravity-cli/settings.json` (`write_file(<work root>/)`
+  alone, exact `agy.CommandRule(argv)` for each `agent_may_run` check, no git /
+  shell / catch-all command rules, `agy.MCPDenyRule` (`mcp(*)`) in
+  `permissions.deny` and no `mcp(...)` in `permissions.allow`, no
+  `trustedWorkspaces` overlapping `root` or `work`, regular-file read only).
+- **`adk.DoctorChecks(cfg, orchPath)`** ([adk](/modules/adk.md)): validates
+  `runtime.adk` (`models.Config.Validate`: provider `gemini` or `vertex`,
+  private `0400`/`0600` secret files, optional model IDs, `max_steps >= 0`) and
+  runs `models.Config.CheckAuth()` to confirm Gemini API key file/env or Vertex
+  `project`/`location` plus service-account JSON / ADC availability without
+  printing secrets.
+
 ## What the orchestrator's doctor adds
 
-`agy-orchestrator doctor [--work DIR] [--agy-settings FILE]` checks, in
-order:
-1. git, agy and the CodeRabbit CLI, and on a Mac terminal-notifier, and
-   the background job `start` installs: none, one that runs this binary,
-   one that runs another, which warns, or one whose binary is gone, which
-   fails, since it then fails at every login. The CodeRabbit CLI is checked
-   only where a repo config has its review on, as each does unless
-   `coderabbit_off` is set, and one that can't be read counts as on; then
-   it must be on the path and signed in, by `coderabbit auth status
-   --agent`, whose `authenticated` field alone is read, never the account
-   it names. *Why:* a review that can't run leaves each change a draft for
-   the owner, so a CLI that is missing or signed out fails here, where it
-   shows, rather than quietly at every run;
+`orchestrator doctor [--work DIR] [--agy-settings FILE]` checks, in order:
+1. `git`, the CodeRabbit CLI, and on macOS `terminal-notifier` and the
+   background job `start` installs: none, one that runs this binary, one that
+   runs another (which warns), or one whose binary is gone (which fails, since
+   it then fails at every login). The CodeRabbit CLI is checked only where a
+   repo config has its review on, as each does unless `coderabbit_off` is set,
+   and one that can't be read counts as on; then it must be on the path and
+   signed in, by `coderabbit auth status --agent`, whose `authenticated` field
+   alone is read, never the account it names. *Why:* a review that can't run
+   leaves each change a draft for the owner, so a CLI that is missing or signed
+   out fails here, where it shows, rather than quietly at every run;
 2. the work root, resolved as `serve` resolves it, links and all, and
    apart from all the orchestrator trusts, as `serve --shared-user` wants
    it: no overlap with the state, the worker's results or the queue; not
@@ -107,7 +102,7 @@ order:
    none, `serve` runs and takes none, so it fails, with `repo issues NAME on`
    and `jira set` to fix it; with every one off, it warns, since that may
    be meant, with `repo issues NAME on` and `jira on`. When the config
-   doesn't load, agy's permissions are still checked, against no checks;
+   doesn't load, `agy.DoctorChecks` still runs as fallback;
 6. each repo config its sources name, read without inferring or saving checks:
    that it loads; that its clone URL names a repo on github.com, where tickets
    are found and published; that its remote has its base branch, read as a
@@ -117,25 +112,27 @@ order:
    remotes were skipped), with a fix that suits what failed;
    and that the programs its setup and checks start are on the path, where the
    worker finds them too;
-7. agy's permissions, against the work root and every repo's
-   `agent_may_run` checks;
+7. active runtime checks via `doctor.Run`: `agy.DoctorChecks` whenever any
+   active stage (`plan`, `code`, or active `hydrate`) resolves to `"agy"`, and
+   `adk.DoctorChecks` whenever any active stage resolves to `"adk"`. An
+   ADK-only deployment passes `orchestrator doctor` on both macOS and Linux
+   with no `agy` binary installed;
 8. where configured: Jira's token file, and that Jira takes the token
-   (`Myself`); the models, as `serve` takes them (`models.Config.Validate`);
-   and each webhook secret, with a fix that makes one private.
+   (`Myself`); Teams's webhook file; and each webhook secret, with a fix that
+   makes one private.
 
 Each check that asks the network waits 30 seconds at most. Names and
 details are printed without control or format characters, since some
 quote what a remote or a config said, and a URL's user and password never
-appear. It
-changes nothing but the login, which it renews when that is due, as every
-command that uses it does.
+appear. It changes nothing but the login, which it renews when that is due, as
+every command that uses it does.
 
-`agy-orchestrator init` is the doctor's other half. It checks every answer
+`orchestrator init` is the doctor's other half. It checks every answer
 before it writes anything: its flags, that an App config is there or can
 be written, the work root, as above, and the folders, refusing a link,
 another user's folder, or the home folder. Then it makes the folders, and
 makes private those that aren't, saying which. It writes the first App
 config from its flags, and an orchestrator config with no ticket sources,
 keeping any already there and saying which flags that left unused, and
-lists the rules agy needs, as `agy-rules` does: `write_file(<work root>/)`, the work root resolved, a
-`CommandRule` for each check, and `mcp(*)` in `permissions.deny`, naming any repo whose config doesn't load.
+lists the rules agy needs, as `agy-rules` does: `write_file(<work root>/)`, the work root resolved, an
+`agy.CommandRule` for each check, and `mcp(*)` in `permissions.deny`, naming any repo whose config doesn't load.

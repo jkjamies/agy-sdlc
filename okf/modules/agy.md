@@ -218,7 +218,7 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   an in-flight planning checkout. Setup and check commands that the worker runs
   are not covered by these settings.
 
-## Worker factory and schemas
+## Worker factory, planner runner, and doctor checks
 
 `NewFactory(bin, sandbox)` returns an `agentrt.Factory` that writes
 `agentrt.ReportSchema` or `agentrt.ResolveSchema` ([agentrt](/modules/agentrt.md))
@@ -230,3 +230,15 @@ passing the scrubbed environment (`proc.CleanEnv` plus repo-config `Env`
 pass-through). `Runner.PromptScope(cfg)` supplies AGY's sandboxed or unsandboxed
 command-scope rules (`TreeCommandRules` vs. `agent_may_run`-only), read/tool
 rules, and raw-JSON report footer to [turn](/modules/turn.md).
+
+`PlanRunner` (`NewPlanRunner(bin, sandbox)`) executes read-only planner turns
+for [planner](/modules/planner.md) (`RunPlanTurn`) using `ReadOnlySettings` /
+`ReadOnlySettingsWithDirs` and writes temporary JSON schemas under
+`<state>/plans/`, implementing `agentrt.PlanGuidanceProvider` (`PlanGuidance`)
+for AGY's MCP-forbidden read-only rules and JSON-schema submission instructions.
+
+`DoctorChecks(settingsPath, work, root, commands)` verifies that `agy` is on
+`PATH` and delegates to `Permissions(path, work, root, commands)` (alongside
+`SettingsPath`, `CommandRule`, and `MCPDenyRule`), returning
+`[]agentrt.CheckResult` for [doctor](/modules/doctor.md) without importing
+`internal/orchestrator/doctor`.

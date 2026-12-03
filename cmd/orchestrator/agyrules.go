@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
 
@@ -20,7 +20,7 @@ func agyRulesCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("agy-rules")
 	work := fs.String("work", filepath.Join(home, layout.HomeDirName, "work"), "the work root agy may write")
-	settings := fs.String("agy-settings", doctor.AgySettings(home), "agy's settings")
+	settings := fs.String("agy-settings", agy.SettingsPath(home), "agy's settings")
 	write := fs.Bool("write", false, "add the rules agy's settings lack, keeping everything else in them")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
@@ -41,7 +41,7 @@ func agyRulesCmd(args []string) (int, error) {
 		for _, r := range rules {
 			fmt.Printf("  %s\n", printable(r))
 		}
-		fmt.Printf("and in permissions.deny:\n  %s\n", doctor.MCPDenyRule)
+		fmt.Printf("and in permissions.deny:\n  %s\n", agy.MCPDenyRule)
 		fmt.Println("orchestrator agy-rules --write adds those it lacks.")
 		return 0, nil
 	}
@@ -98,8 +98,8 @@ func addAgyRules(path string, rules []string) (string, error) {
 		}
 	}
 	addedDeny := false
-	if !slices.Contains(deny, doctor.MCPDenyRule) {
-		deny = append(deny, doctor.MCPDenyRule)
+	if !slices.Contains(deny, agy.MCPDenyRule) {
+		deny = append(deny, agy.MCPDenyRule)
 		addedDeny = true
 	}
 	if len(added) == 0 && !addedDeny {
@@ -141,7 +141,7 @@ func addAgyRules(path string, rules []string) (string, error) {
 		changes = append(changes, "permissions.allow: "+strings.Join(quoted, ", "))
 	}
 	if addedDeny {
-		changes = append(changes, "permissions.deny: "+doctor.MCPDenyRule)
+		changes = append(changes, "permissions.deny: "+agy.MCPDenyRule)
 	}
 	return fmt.Sprintf("Added to %s (%s). The file as it was is %s.agy-sdlc.bak.", path, strings.Join(changes, "; "), path), nil
 }

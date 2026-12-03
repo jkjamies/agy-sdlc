@@ -224,3 +224,107 @@ func TestARunsTimesAreCountedEachWithinADay(t *testing.T) {
 		t.Fatalf("total = %+v, %d runs kept", rec.Total, len(rec.Runs))
 	}
 }
+
+func TestHybridAndADKRuntimeScopedModelDefaults(t *testing.T) {
+	t.Parallel()
+	adkBuiltins := StageModelDefaults{
+		CodeBuiltin:     "gemini-2.5-pro",
+		PlanBuiltin:     "gemini-2.5-pro",
+		HydratorBuiltin: "gemini-2.5-flash",
+	}
+
+	// Hybrid: plan=adk, code=agy. Ticket pick, repo model, and agent_model stay bound to code (agy),
+	// while plan (adk) uses only ADK plan_model -> default_model -> ADK built-in default.
+	hybridPlanADK := AgentModel{
+		Default:  "gemini-4-hydrogen-high",
+		Plan:     "gemini-4-neon-high",
+		Hydrator: "gemini-4-hydrogen-high",
+		StageDefaults: StageModelDefaults{
+			CodeRuntime:     "agy",
+			PlanRuntime:     "adk",
+			HydrateRuntime:  "agy",
+			CodeOverride:    "gemini-2.5-pro-custom",
+			PlanOverride:    "gemini-2.5-pro-plan",
+			CodeBuiltin:     adkBuiltins.CodeBuiltin,
+			PlanBuiltin:     adkBuiltins.PlanBuiltin,
+			HydratorBuiltin: adkBuiltins.HydratorBuiltin,
+		},
+	}
+	recAgy := store.Record{Model: "gemini-4-argon"}
+	repoAgy := repoconfig.Config{Name: "kw", Model: "gemini-4-hydrogen-high"}
+	if got, why := hybridPlanADK.choose(recAgy, repoAgy); got != "gemini-4-argon" || why != "picked for this ticket" {
+		t.Fatalf("hybrid code pick = %q, %q", got, why)
+	}
+	if got, why := hybridPlanADK.ChoosePlan(recAgy, repoAgy); got != "gemini-2.5-pro-plan" || why != "the ADK plan model" {
+		t.Fatalf("hybrid plan(adk) leaked agy pick/repo: %q, %q", got, why)
+	}
+	hybridPlanADK.StageDefaults.PlanOverride = ""
+	if got, why := hybridPlanADK.ChoosePlan(recAgy, repoAgy); got != "gemini-2.5-pro-custom" || why != "the ADK default" {
+		t.Fatalf("hybrid plan(adk) fallback to default_model = %q, %q", got, why)
+	}
+	hybridPlanADK.StageDefaults.CodeOverride = ""
+	if got, why := hybridPlanADK.ChoosePlan(recAgy, repoAgy); got != "gemini-2.5-pro" || why != "the built-in ADK default" {
+		t.Fatalf("hybrid plan(adk) fallback to builtin = %q, %q", got, why)
+	}
+
+	// Reverse hybrid: plan=agy, code=adk. Ticket pick and repo model bind to code (adk) and never reach plan (agy).
+	hybridCodeADK := AgentModel{
+		Default: "gemini-4-hydrogen-high",
+		Plan:    "gemini-4-neon-high",
+		StageDefaults: StageModelDefaults{
+			CodeRuntime:     "adk",
+			PlanRuntime:     "agy",
+			HydrateRuntime:  "adk",
+			CodeOverride:    "publishers/google/models/gemini-2.5-pro",
+			CodeBuiltin:     adkBuiltins.CodeBuiltin,
+			PlanBuiltin:     adkBuiltins.PlanBuiltin,
+			HydratorBuiltin: adkBuiltins.HydratorBuiltin,
+		},
+	}
+	recADK := store.Record{Model: "publishers/google/models/gemini-2.5-flash"}
+	repoADK := repoconfig.Config{Name: "kw", Model: "gemini-2.5-pro"}
+	if got, why := hybridCodeADK.choose(store.Record{}, repoconfig.Config{Name: "kw"}); got != "publishers/google/models/gemini-2.5-pro" || why != "the ADK default" {
+		t.Fatalf("code(adk) default_model = %q, %q", got, why)
+	}
+	if got, why := hybridCodeADK.ChoosePlan(recADK, repoADK); got != "gemini-4-neon-high" || why != "the plan model" {
+		t.Fatalf("hybrid plan(agy) leaked adk pick/repo: %q, %q", got, why)
+	}
+	if got, why := hybridCodeADK.ChooseHydrator(); got != "publishers/google/models/gemini-2.5-pro" || why != "the ADK default" {
+		t.Fatalf("hydrate(adk) default fallback = %q, %q", got, why)
+	}
+	hybridCodeADK.StageDefaults.HydratorOverride = "gemini-2.5-flash-lite"
+	if got, why := hybridCodeADK.ChooseHydrator(); got != "gemini-2.5-flash-lite" || why != "the ADK hydrator model" {
+		t.Fatalf("hydrate(adk) override = %q, %q", got, why)
+	}
+	hybridCodeADK.StageDefaults.HydratorOverride = ""
+	hybridCodeADK.StageDefaults.CodeOverride = ""
+	if got, why := hybridCodeADK.ChooseHydrator(); got != "gemini-2.5-flash" || why != "the built-in ADK default" {
+		t.Fatalf("hydrate(adk) builtin = %q, %q", got, why)
+	}
+	if got, why := hybridCodeADK.choose(store.Record{}, repoconfig.Config{Name: "kw"}); got != "gemini-2.5-pro" || why != "the built-in ADK default" {
+		t.Fatalf("code(adk) builtin = %q, %q", got, why)
+	}
+
+	// Pure ADK (plan=adk, code=adk): rec.Model and repo.Model flow into plan too.
+	allADK := AgentModel{
+		Default: "gemini-4-hydrogen-high", // ignored for ADK
+		Plan:    "gemini-4-neon-high",     // ignored for ADK
+		StageDefaults: StageModelDefaults{
+			CodeRuntime:     "adk",
+			PlanRuntime:     "adk",
+			HydrateRuntime:  "adk",
+			CodeBuiltin:     adkBuiltins.CodeBuiltin,
+			PlanBuiltin:     adkBuiltins.PlanBuiltin,
+			HydratorBuiltin: adkBuiltins.HydratorBuiltin,
+		},
+	}
+	if got, why := allADK.ChoosePlan(recADK, repoADK); got != "publishers/google/models/gemini-2.5-flash" || why != "picked for this ticket" {
+		t.Fatalf("allADK plan pick = %q, %q", got, why)
+	}
+	if got, why := allADK.ChoosePlan(store.Record{}, repoADK); got != "gemini-2.5-pro" || why != "kw's model" {
+		t.Fatalf("allADK plan repo model = %q, %q", got, why)
+	}
+	if err := (AgentModel{Default: "publishers/google/models/gemini-2.5-pro", Rules: []ModelRule{{Kind: "docs", Model: "gemini-2.5-flash"}}}).Validate(); err != nil {
+		t.Fatalf("Validate(vertex model) = %v", err)
+	}
+}

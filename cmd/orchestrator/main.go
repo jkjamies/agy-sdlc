@@ -43,6 +43,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -62,6 +63,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/agent/adk"
 	"github.com/jkjamies/agy-sdlc/internal/agent/models"
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
@@ -77,6 +79,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/resolve"
@@ -139,12 +142,13 @@ type config struct {
 	Jira      *jiraConfig             `json:"jira,omitempty"`
 	Teams     *teamsConfig            `json:"teams,omitempty"`
 	Schedules []orchestrator.Schedule `json:"schedules,omitempty"`
-	// Models runs triage and planning on ADK agents. Without it, every
-	// ticket is taken as workable and goes to the agent as written.
-	Models *models.Config `json:"models,omitempty"`
-	// AgentModel says how the model agy runs each ticket on is chosen:
-	// a default, and rules by triage's kind and risk. It is read as each
-	// task is queued, so a change holds from the next one.
+	// Runtime selects the agent runtime ("agy" or "adk") by default and per
+	// stage (plan, code, hydrate) along with ADK provider settings.
+	Runtime *runtimeConfig `json:"runtime,omitempty"`
+	// AgentModel says how the model for each ticket is chosen: a default,
+	// plan/hydrator overrides (for agy stages), and rules by triage's kind and
+	// risk. It is read as each task is queued, so a change holds from the next
+	// one.
 	AgentModel *orchestrator.AgentModel `json:"agent_model,omitempty"`
 	Approval   approval                 `json:"approval"`
 	// Webhooks makes serve listen for GitHub and Jira events, which start a
@@ -160,6 +164,98 @@ type config struct {
 	Notify *bool `json:"notify,omitempty"`
 	// Hydrator configures ticket context hydrator attachment limits.
 	Hydrator *ctxbundle.Config `json:"hydrator,omitempty"`
+}
+
+const (
+	runtimeAgy = "agy"
+	runtimeADK = "adk"
+)
+
+// runtimeConfig selects which runtime executes each stage and holds the ADK
+// provider configuration when any active stage uses ADK.
+type runtimeConfig struct {
+	Default string         `json:"default,omitempty"`
+	Plan    string         `json:"plan,omitempty"`
+	Code    string         `json:"code,omitempty"`
+	Hydrate string         `json:"hydrate,omitempty"`
+	ADK     *models.Config `json:"adk,omitempty"`
+}
+
+func (c config) defaultRuntime() string {
+	if c.Runtime != nil && strings.TrimSpace(c.Runtime.Default) != "" {
+		return strings.TrimSpace(c.Runtime.Default)
+	}
+	return runtimeAgy
+}
+
+func (c config) planRuntime() string {
+	if c.Runtime != nil && strings.TrimSpace(c.Runtime.Plan) != "" {
+		return strings.TrimSpace(c.Runtime.Plan)
+	}
+	return c.defaultRuntime()
+}
+
+func (c config) codeRuntime() string {
+	if c.Runtime != nil && strings.TrimSpace(c.Runtime.Code) != "" {
+		return strings.TrimSpace(c.Runtime.Code)
+	}
+	return c.defaultRuntime()
+}
+
+func (c config) hydrateRuntime() string {
+	if c.Runtime != nil && strings.TrimSpace(c.Runtime.Hydrate) != "" {
+		return strings.TrimSpace(c.Runtime.Hydrate)
+	}
+	return c.defaultRuntime()
+}
+
+// hydrateActive reports whether the Layer 2b MCP hydrator stage is active:
+// only when runtime.hydrate is explicitly configured or hydrator.mcp has
+// enabled tools, so ADK-only plan+code configs do not spuriously require agy.
+func (c config) hydrateActive() bool {
+	if c.Runtime != nil && strings.TrimSpace(c.Runtime.Hydrate) != "" {
+		return true
+	}
+	return c.hydratorConfig().MCP.Count() > 0
+}
+
+func (c config) usesRuntime(name string) bool {
+	if c.planRuntime() == name || c.codeRuntime() == name {
+		return true
+	}
+	return c.hydrateActive() && c.hydrateRuntime() == name
+}
+
+func (c config) adkConfig() (adk.Config, error) {
+	if c.Runtime == nil || c.Runtime.ADK == nil {
+		return adk.Config{}, errors.New("runtime.adk is required when an active stage uses adk")
+	}
+	mcfg := *c.Runtime.ADK
+	if err := mcfg.Validate(); err != nil {
+		return adk.Config{}, fmt.Errorf("runtime.adk: %w", err)
+	}
+	return adk.Config{
+		Models:       mcfg,
+		DefaultModel: cmp.Or(strings.TrimSpace(mcfg.DefaultModel), models.DefaultModel),
+		MaxSteps:     mcfg.MaxSteps,
+	}, nil
+}
+
+func (c config) stageModelDefaults() orchestrator.StageModelDefaults {
+	d := orchestrator.StageModelDefaults{
+		CodeRuntime:     c.codeRuntime(),
+		PlanRuntime:     c.planRuntime(),
+		HydrateRuntime:  c.hydrateRuntime(),
+		CodeBuiltin:     models.DefaultModel,
+		PlanBuiltin:     models.DefaultPlanModel,
+		HydratorBuiltin: models.DefaultHydratorModel,
+	}
+	if c.Runtime != nil && c.Runtime.ADK != nil {
+		d.CodeOverride = strings.TrimSpace(c.Runtime.ADK.DefaultModel)
+		d.PlanOverride = strings.TrimSpace(c.Runtime.ADK.PlanModel)
+		d.HydratorOverride = strings.TrimSpace(c.Runtime.ADK.HydratorModel)
+	}
+	return d
 }
 
 func (c config) hydratorConfig() ctxbundle.Config {
@@ -202,6 +298,17 @@ func (c config) secretFiles() []string {
 		for _, f := range []string{w.GitHubSecretFile, w.JiraSecretFile} {
 			if f != "" {
 				files = append(files, app.ExpandHome(f))
+			}
+		}
+	}
+	if c.Runtime != nil && c.Runtime.ADK != nil {
+		files = append(files, c.Runtime.ADK.SecretFiles()...)
+		if c.Runtime.ADK.Provider == models.ProviderVertex && strings.TrimSpace(c.Runtime.ADK.CredentialsFile) == "" {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				files = append(files, filepath.Join(home, ".config", "gcloud"))
+			}
+			if gac := strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")); gac != "" {
+				files = append(files, app.ExpandHome(gac))
 			}
 		}
 	}
@@ -329,6 +436,9 @@ func loadConfig(path string) (config, error) {
 // parseConfig reads an orchestrator config's JSON, b, as loadConfig does the
 // file at path, which names it in errors.
 func parseConfig(b []byte, path string) (config, error) {
+	if found := secretscan.Found(string(b)); len(found) > 0 {
+		return config{}, fmt.Errorf("%s holds what looks like a credential (%s): keep it in a file of its own, which the config names", path, strings.Join(found, ", "))
+	}
 	// An unknown key is an error, not a default: a misspelt "skip" would
 	// otherwise leave approval as it was without a word.
 	c := config{MaxConcurrent: worker.DefaultConcurrency}
@@ -422,7 +532,37 @@ func parseConfig(b []byte, path string) (config, error) {
 			return config{}, err
 		}
 	}
+	if err := validateRuntime(c); err != nil {
+		return config{}, err
+	}
 	return c, nil
+}
+
+func validateRuntime(c config) error {
+	if rt := c.Runtime; rt != nil {
+		for _, field := range []struct {
+			name, val string
+		}{
+			{"runtime.default", rt.Default},
+			{"runtime.plan", rt.Plan},
+			{"runtime.code", rt.Code},
+			{"runtime.hydrate", rt.Hydrate},
+		} {
+			v := strings.TrimSpace(field.val)
+			if v != "" && v != runtimeAgy && v != runtimeADK {
+				return fmt.Errorf("%s %q must be %s or %s", field.name, field.val, runtimeAgy, runtimeADK)
+			}
+		}
+		if rt.ADK != nil {
+			if err := rt.ADK.Validate(); err != nil {
+				return fmt.Errorf("runtime.adk: %w", err)
+			}
+		}
+	}
+	if c.usesRuntime(runtimeADK) && (c.Runtime == nil || c.Runtime.ADK == nil) {
+		return errors.New("runtime.adk is required when any active stage uses adk")
+	}
+	return nil
 }
 
 // checkProjects says what is wrong with Jira's projects, if anything: each
@@ -542,18 +682,12 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		return nil, nil, err
 	}
 	repos := e.loadRepo
-	var agents *planner.Agents
-	if c.Models != nil {
-		pair, err := models.New(context.Background(), *c.Models)
+	var planStage *planner.Planner
+	if c.planRuntime() == runtimeADK {
+		planStage, err = e.buildPlanner(c, layout.Layout{State: dirs.Outputs.State}, false, repos)
 		if err != nil {
 			release()
-			return nil, nil, fmt.Errorf("models: %w", err)
-		}
-		agents = &planner.Agents{
-			Fast:      pair.Fast,
-			Strong:    pair.Strong,
-			FastWhy:   c.Models.Provider + " fast config",
-			StrongWhy: c.Models.Provider + " strong config",
+			return nil, nil, fmt.Errorf("planner: %w", err)
 		}
 	}
 	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
@@ -591,8 +725,8 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, true, nil),
 		LoadContext:     loadCachedContext(ctxStore),
 	}
-	if agents != nil {
-		o.Triager, o.Planner = agents, agents
+	if planStage != nil {
+		o.Triager, o.Planner = planStage, planStage
 	}
 	return o, release, nil
 }

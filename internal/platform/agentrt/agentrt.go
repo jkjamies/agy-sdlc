@@ -250,6 +250,69 @@ type ModelLister interface {
 // Factory constructs an Agent for a worker slot from spec.
 type Factory func(spec AgentSpec) (Agent, error)
 
+// PlanSchemaKind identifies which structured response schema a read-only
+// planner turn produces.
+type PlanSchemaKind string
+
+// Supported read-only planner schema kinds.
+const (
+	PlanSchemaRoute      PlanSchemaKind = "route"
+	PlanSchemaTriage     PlanSchemaKind = "triage"
+	PlanSchemaPlan       PlanSchemaKind = "plan"
+	PlanSchemaTriagePlan PlanSchemaKind = "triage_plan"
+)
+
+// PlanTurnRequest configures one read-only planner turn executed by an agent
+// runtime against a repository checkout.
+type PlanTurnRequest struct {
+	Dir          string
+	StateRoot    string
+	WorkRoot     string
+	ContextDir   string
+	SchemaKind   PlanSchemaKind
+	SchemaJSON   string
+	AllowedRepos []string
+	Prompt       string
+	Model        string
+	Timeout      time.Duration
+	Steps        io.Writer
+	OnProgress   func(TurnProgress)
+}
+
+// PlanPromptGuidance carries runtime-specific prompt sections for read-only
+// planner turns so each runtime describes its own tools and structured output
+// mechanism (such as JSON schema output or submit_* completion tools).
+type PlanPromptGuidance struct {
+	ToolRules      string
+	ReadDiscipline string
+	Submit         string
+	Reminder       string
+}
+
+// PlanGuidanceProvider is optionally implemented by a planner turn runner to
+// supply runtime-specific prompt guidance for each planner schema kind.
+type PlanGuidanceProvider interface {
+	PlanGuidance(kind PlanSchemaKind) PlanPromptGuidance
+}
+
+// CheckStatus is how a readiness check came out.
+type CheckStatus string
+
+// The ways a readiness check comes out.
+const (
+	CheckOK   CheckStatus = "ok"   // works as it should
+	CheckWarn CheckStatus = "warn" // works, but something is off
+	CheckFail CheckStatus = "fail" // won't work until it is fixed
+)
+
+// CheckResult is one readiness check's outcome.
+type CheckResult struct {
+	Name   string      `json:"name"`
+	Status CheckStatus `json:"status"`
+	Detail string      `json:"detail"`
+	Fix    string      `json:"fix,omitempty"`
+}
+
 const (
 	maxErrorDetailRunes = 160
 	withheldText        = "[credential withheld]"

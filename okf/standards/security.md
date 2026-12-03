@@ -173,28 +173,34 @@ more work ([intake](/modules/intake.md)).
   `write_file` on every sibling `<work>/slot-<j>` (`j != slot`),
   `read_file(<state>/plans)` and `write_file(<state>)` (`Deny > Ask > Allow`,
   overriding the top-level `write_file(<work>/)` and any broader `read_file` rule
-  in `settings.json`) ([agy](/modules/agy.md)). Read-only `planner.Agy` passes run
-  outside `<work>` under `<state>/plans/<tmp>/work` with `ReadOnlySettings()`
-  denying `write_file(*)`, `command(*)` and `mcp(*)`, supplying the checkout's
-  tracked path index as control-escaped, [secretscan](/modules/secretscan.md)-filtered,
-  randomly fenced untrusted `REPO-FILES` metadata (`1,500` entries / `32 KiB`
-  cap) rather than loosening `command(*)` ([planner](/modules/planner.md)).
+  in `settings.json`) ([agy](/modules/agy.md)). Read-only `planner.Planner`
+  passes run outside `<work>` under `<state>/plans/<tmp>/work`—with
+  `agy.ReadOnlySettings()` denying `write_file(*)`, `command(*)`, and `mcp(*)`
+  under `agy`, or `adk.ReadOnlyTools` (`os.Root`-confined `read_file`,
+  `list_dir`, `grep_search`, zero write/shell/MCP tools) under `adk`—supplying
+  the checkout's tracked path index as control-escaped,
+  [secretscan](/modules/secretscan.md)-filtered, randomly fenced untrusted
+  `REPO-FILES` metadata (`1,500` entries / `32 KiB` cap) and verifying
+  `HEAD` and `repo.Changed` stayed untouched before accepting any structured
+  output ([planner](/modules/planner.md)).
   When `sandbox_checks` is enabled, Seatbelt also denies `<state>/plans` and
   every sibling `<work>/slot-<j>` to setup and checks while keeping
   `<state>/<task-id>/git` readable ([seatbelt](/modules/seatbelt.md)).
-- **`internal/agent/adk` and `cmd/adk-worker`:** the Go ADK v2 coding runtime
-  ([adk](/modules/adk.md)) uses zero shell for filesystem operations, confining
-  all reads and writes to kernel-enforced `os.Root` handles over the active
-  checkout plus explicit read-only `os.Root` mounts for staged `ReadOnlyDirs`
+- **`internal/agent/adk`, `cmd/adk-worker`, and `orchestrator serve --shared-user`:**
+  the Go ADK v2 runtime ([adk](/modules/adk.md)) uses zero shell for filesystem
+  operations, confining all reads and writes (and read-only `adk.PlanRunner`
+  turns) to kernel-enforced `os.Root` handles over the active checkout plus
+  explicit read-only `os.Root` mounts for staged `ReadOnlyDirs`
   (`/tmp/sdlc-{diff,logs,ctx}-*`), rejecting `.git` (case-insensitive)
   segments, `..`, escaping symlinks, and non-regular files/FIFOs (`O_NONBLOCK`).
-  Its `run_check` tool is registered only when `agent_may_run` checks exist,
-  requires an exact argv list match, runs under `proc.Group` + `proc.CleanEnv`
-  + `proc.KillGroup` (plus `CheckSandbox` when enabled), and scrubs captured
-  output with [secretscan](/modules/secretscan.md). `cmd/adk-worker` links zero
-  GitHub client, login, `app`, or publisher code and passes its owner-login
-  path, configured provider secret files, and `~/.config/gcloud` (for Vertex
-  ADC) into `worker.Worker.Secrets`.
+  Its `run_check` tool is registered only when `agent_may_run` checks exist on
+  coding turns, requires an exact argv list match, runs under `proc.Group` +
+  `proc.CleanEnv` + `proc.KillGroup` (plus `CheckSandbox` when enabled), and
+  scrubs captured output with [secretscan](/modules/secretscan.md).
+  `cmd/adk-worker` links zero GitHub client, login, `app`, or publisher code,
+  and both `cmd/adk-worker` and `orchestrator serve --shared-user` pass
+  configured `runtime.adk` secret files (`api_key_file` / `credentials_file`)
+  and `~/.config/gcloud` (for Vertex ADC) into `worker.Worker.Secrets`.
 
 ### The worker trusts nothing the agent says
 

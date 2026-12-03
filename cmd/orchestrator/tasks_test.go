@@ -293,9 +293,13 @@ func TestServeRunsTheTasksItQueues(t *testing.T) {
 	}
 }
 
-func TestSharedUserTriageAgyUsesPlanModelAndLayout(t *testing.T) {
+func TestSharedUserBuildPlannerUsesPlanModelAndLayout(t *testing.T) {
 	e, root := sharedEnv(t)
 	if err := os.WriteFile(e.orchPath, []byte(`{"agent_model":{"default":"gemini-3.8-flash-medium","plan":"gemini-4-argon"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	w, release, err := e.worker(filepath.Join(root, "work"), true, false)
@@ -303,11 +307,14 @@ func TestSharedUserTriageAgyUsesPlanModelAndLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	p := e.triageAgy(w, true, func(name string) (repoconfig.Config, error) {
+	p, err := e.buildPlanner(c, w.Layout, true, func(name string) (repoconfig.Config, error) {
 		return repoconfig.Config{Name: name}, nil
 	})
-	if p.Layout != w.Layout || !p.Sandbox {
-		t.Fatalf("triageAgy = %+v", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Layout != w.Layout || p.Runner == nil {
+		t.Fatalf("buildPlanner = %+v", p)
 	}
 	model, err := p.Model(planner.Input{}, repoconfig.Config{Name: "demo"})
 	if err != nil || model != "gemini-4-argon" {

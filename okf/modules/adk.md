@@ -105,3 +105,21 @@ a shell, behaving identically on macOS and Linux:
   evicted sessions when a conversation resets (`conversationID == ""`) and
   clearing all remaining sessions in `Runner.Close()` so long-running
   `adk-worker serve` processes never leak session memory.
+
+## Read-only planner runner and doctor checks
+
+- **`PlanRunner` (`NewPlanRunner(cfg)`):** implements
+  [planner](/modules/planner.md)'s `TurnRunner` and
+  `agentrt.PlanGuidanceProvider` (`PlanGuidance` / `RunPlanTurn`) over the
+  exported `ReadOnlyTools` (`read_file` including staged `ContextDir`,
+  `list_dir`, `grep_search`; zero write, shell, or MCP tools), a static
+  `InstructionProvider` (so untrusted ticket braces never enter ADK instruction
+  templates), schema-validated completion tools (`submit_route`,
+  `submit_triage`, `submit_plan`, `submit_triage_plan`) setting
+  `session.EventActions{SkipSummarization: true}`, `MaxLLMCalls`, and per-turn
+  in-memory session eviction.
+- **`DoctorChecks(cfg, orchPath)`:** validates `runtime.adk` via
+  `models.Config.Validate()` and `models.Config.CheckAuth()` (`gemini` key
+  file/env or `vertex` `project`/`location` + `credentials_file`/ADC) without
+  leaking secrets, returning `[]agentrt.CheckResult` for
+  [doctor](/modules/doctor.md).

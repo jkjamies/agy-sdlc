@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
@@ -169,13 +171,25 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 }
 
 func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle, []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
-	cfgFn := func() (ctxbundle.Config, error) {
+	var warnADKOnce sync.Once
+	warnADK := func() {
+		warnADKOnce.Do(func() {
+			logLine(os.Stderr, "hydrator: Layer 2b MCP hydration is disabled while runtime.hydrate is %q (configured hydrator.mcp tools are skipped until ADK MCP hydration is implemented)", runtimeADK)
+		})
+	}
+	if c.hydrateRuntime() == runtimeADK && c.hydratorConfig().MCP.Count() > 0 {
+		warnADK()
+	}
+	loadCurrent := func() config {
 		edits.Lock()
 		defer edits.Unlock()
 		if fresh, err := loadConfig(path); err == nil {
 			c = fresh
 		}
-		return c.hydratorConfig(), nil
+		return c
+	}
+	cfgFn := func() (ctxbundle.Config, error) {
+		return loadCurrent().hydratorConfig(), nil
 	}
 	var catFn func() (ctxbundle.MCPCatalog, bool, error)
 	if trimmed := strings.TrimSpace(catalogPath); trimmed != "" {
@@ -202,6 +216,13 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath
 		}
 	}
 	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+		cur := loadCurrent()
+		if cur.hydrateRuntime() == runtimeADK {
+			if cur.hydratorConfig().MCP.Count() > 0 {
+				warnADK()
+			}
+			return b, nil, "", nil
+		}
 		var inBundle ctxbundle.Bundle
 		if b != nil {
 			inBundle = *b
