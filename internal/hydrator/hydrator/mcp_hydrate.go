@@ -12,14 +12,12 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
-	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -145,24 +143,16 @@ type MCPPassResult struct {
 	Telemetry    *MCPTelemetry
 }
 
-// MCPRunner executes a read-only Layer 2b MCP hydration pass for unhydrated external links.
+// MCPRunner executes one bounded read-only Layer 2b MCP hydration turn against
+// the explicit allowlist in req and returns the raw agent turn outcome.
 type MCPRunner interface {
-	HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPassResult, error)
+	RunMCPTurn(ctx context.Context, req agentrt.MCPTurnRequest) (agentrt.Run, error)
 }
 
-// AgyMCPRunner runs headless agy with strict HydratorSettings to hydrate UnresolvedLinks.
-type AgyMCPRunner struct {
-	Bin         string
-	PlansDir    string
-	Model       func() (string, string, error)
-	Sandbox     bool
-	Timeout     time.Duration
-	MaxDuration time.Duration
-	Now         func() time.Time
-	Fence       func(label string) string
-	Sleep       func(ctx context.Context, d time.Duration) error
-	Run         func(ctx context.Context, runner agy.Runner, dir, prompt string) (agentrt.Run, error)
-}
+const (
+	defaultMCPToolRules = "- Do NOT call `search_web` or any web-search, web-browsing, file (`read_file`, `write_file`), shell (`command`), or URL (`read_url`, `execute_url`, `download_url`) tools."
+	defaultMCPSubmit    = "- Return a single JSON object matching the provided JSON schema."
+)
 
 type mcpStructuredOutput struct {
 	Items        []MCPItemResult  `json:"items"`
@@ -170,24 +160,33 @@ type mcpStructuredOutput struct {
 	Warnings     []string         `json:"warnings"`
 }
 
-func (r AgyMCPRunner) now() time.Time {
-	if r.Now != nil {
-		return r.Now()
-	}
-	return time.Now()
-}
-
-func (r AgyMCPRunner) fence(label, body string) string {
+func (h Hydrator) mcpFence(label, body string) string {
 	mark := label + "-" + strings.ToLower(rand.Text())
-	if r.Fence != nil {
-		mark = r.Fence(label)
+	if h.Fence != nil {
+		mark = h.Fence(label)
 	}
 	clean := strings.ReplaceAll(body, mark, "")
 	return "<<<" + mark + "\n" + clean + "\n" + mark + ">>>"
 }
 
-// HydrateLinks runs one isolated headless agy turn restricted to the active MCP allowlist.
-func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPassResult, error) {
+func (h Hydrator) mcpGuidance() agentrt.MCPPromptGuidance {
+	g := agentrt.MCPPromptGuidance{
+		ToolRules: defaultMCPToolRules,
+		Submit:    defaultMCPSubmit,
+	}
+	if gp, ok := h.MCP.(agentrt.MCPGuidanceProvider); ok {
+		custom := gp.MCPGuidance()
+		if strings.TrimSpace(custom.ToolRules) != "" {
+			g.ToolRules = strings.TrimSpace(custom.ToolRules)
+		}
+		if strings.TrimSpace(custom.Submit) != "" {
+			g.Submit = strings.TrimSpace(custom.Submit)
+		}
+	}
+	return g
+}
+
+func (h Hydrator) runMCPPass(ctx context.Context, in MCPPassInput) (MCPPassResult, error) {
 	if len(in.EnabledTools) == 0 && len(in.Tools) == 0 {
 		return MCPPassResult{}, errors.New("mcp hydration requires at least one enabled MCP tool")
 	}
@@ -198,77 +197,52 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 	if len(allowedSpecs) == 0 {
 		return MCPPassResult{}, nil
 	}
-	settings, err := agy.HydratorSettings(allowedSpecs)
+	model, why, err := h.resolveMCPModel(in)
 	if err != nil {
 		return MCPPassResult{}, err
 	}
-	model, why, err := r.resolveModel(in)
-	if err != nil {
-		return MCPPassResult{}, err
-	}
-	tmpDir, err := os.MkdirTemp("", "agy-mcp-hydrate-*")
-	if err != nil {
-		return MCPPassResult{}, fmt.Errorf("create mcp hydration temp dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-	if err := os.Chmod(tmpDir, layout.DirMode); err != nil {
-		return MCPPassResult{}, err
-	}
-	workDir := filepath.Join(tmpDir, "work")
-	if err := os.MkdirAll(workDir, layout.DirMode); err != nil {
-		return MCPPassResult{}, err
-	}
-	schemaPath := filepath.Join(tmpDir, "schema.json")
-	if err := os.WriteFile(schemaPath, []byte(mcpHydrateSchema), layout.FileMode); err != nil {
-		return MCPPassResult{}, fmt.Errorf("write mcp hydration schema: %w", err)
-	}
-	timeout := r.Timeout
+	timeout := h.MCPTimeout
 	if timeout <= 0 {
 		timeout = defaultMCPHydrateTimeout
 	}
-	maxDur := r.MaxDuration
+	maxDur := h.MCPMaxDuration
 	if maxDur <= 0 {
 		maxDur = defaultMCPHydrateMaxDuration
 	}
-	if maxDur < timeout {
-		maxDur = timeout
-	}
-	runner := agy.Runner{
-		Bin:         cmp.Or(strings.TrimSpace(r.Bin), "agy"),
-		Model:       model,
-		Timeout:     timeout,
-		MaxDuration: maxDur,
-		SchemaPath:  schemaPath,
-		Settings:    settings,
-		Sandbox:     r.Sandbox,
-		Sleep:       r.Sleep,
+	if timeout > maxDur {
+		timeout = maxDur
 	}
 	promptInput := in
 	promptInput.Tools = activeTools
 	promptInput.EnabledTools = allowedSpecs
-	prompt := buildMCPHydratePrompt(promptInput, r.fence)
-	started := r.now()
-	prog, stepFile := startMCPPlanProgress(r.PlansDir, in.RecordID, model, started, r.now)
+	prompt := buildMCPHydratePrompt(promptInput, h.mcpGuidance(), h.mcpFence)
+	started := h.now()
+	prog, stepFile := startMCPPlanProgress(h.MCPPlansDir, in.RecordID, model, started, h.now)
 	defer prog.close()
+	var stepsWriter *os.File
 	if stepFile != nil {
 		defer func() { _ = stepFile.Close() }()
-		runner.Steps = stepFile
+		stepsWriter = stepFile
 	}
 	var onProgress func(agentrt.TurnProgress)
 	if prog != nil {
 		onProgress = prog.step
 	}
-	var run agentrt.Run
-	if r.Run != nil {
-		run, err = r.Run(ctx, runner, workDir, prompt)
-	} else {
-		run, err = runner.RunTurn(ctx, workDir, prompt, "", agentrt.TurnOpts{
-			Steps:      stepFile,
-			OnProgress: onProgress,
-		})
+	req := agentrt.MCPTurnRequest{
+		AllowedTools: allowedSpecs,
+		SchemaJSON:   mcpHydrateSchema,
+		Prompt:       prompt,
+		Model:        model,
+		Timeout:      timeout,
+		MaxDuration:  maxDur,
+		OnProgress:   onProgress,
 	}
-	elapsed := r.now().Sub(started)
-	tel := buildMCPTelemetry(run, model, why, elapsed, r.now())
+	if stepsWriter != nil {
+		req.Steps = stepsWriter
+	}
+	run, err := h.MCP.RunMCPTurn(ctx, req)
+	elapsed := h.now().Sub(started)
+	tel := buildMCPTelemetry(run, model, why, elapsed, h.now())
 	if err != nil {
 		if tel != nil {
 			tel.Outcome = "failed"
@@ -290,7 +264,8 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 	}
 	warnings := out.Warnings
 	if len(run.Denied) > 0 {
-		deniedMsg := "agy denied off-scope tool: " + strings.Join(run.Denied, ", ")
+		label := cmp.Or(strings.TrimSpace(run.Runtime), "agy")
+		deniedMsg := label + " denied off-scope tool: " + strings.Join(run.Denied, ", ")
 		warnings = append([]string{deniedMsg}, warnings...)
 	}
 	return MCPPassResult{
@@ -443,10 +418,10 @@ func (p *mcpPlanProgress) close() {
 	p.progName = ""
 }
 
-func (r AgyMCPRunner) resolveModel(in MCPPassInput) (string, string, error) {
+func (h Hydrator) resolveMCPModel(in MCPPassInput) (string, string, error) {
 	model, why := strings.TrimSpace(in.Model), strings.TrimSpace(in.ModelWhy)
-	if model == "" && r.Model != nil {
-		m, mWhy, err := r.Model()
+	if model == "" && h.MCPModel != nil {
+		m, mWhy, err := h.MCPModel()
 		if err != nil {
 			return "", "", fmt.Errorf("choose hydrator model: %w", err)
 		}
@@ -505,7 +480,7 @@ func resolveEffectiveMCPTools(in MCPPassInput) ([]MCPToolInfo, []string, error) 
 	return active, specs, nil
 }
 
-func buildMCPHydratePrompt(in MCPPassInput, fenceFn func(label, body string) string) string {
+func buildMCPHydratePrompt(in MCPPassInput, guidance agentrt.MCPPromptGuidance, fenceFn func(label, body string) string) string {
 	tools := in.Tools
 	if len(tools) == 0 {
 		tools = make([]MCPToolInfo, 0, len(in.EnabledTools))
@@ -583,7 +558,9 @@ func buildMCPHydratePrompt(in MCPPassInput, fenceFn func(label, body string) str
 	ticketFence := fenceFn("TICKET", strings.TrimRight(ticketSB.String(), "\n"))
 	nativeFence := fenceFn("NATIVE-CONTEXT", nativeText)
 	linksFence := fenceFn("UNRESOLVED-LINKS", linksText)
-	return fmt.Sprintf(strings.TrimSpace(mcpHydratePromptTemplate)+"\n", strings.TrimRight(toolsSB.String(), "\n"), reposText, toolDescsFence, ticketFence, nativeFence, linksFence)
+	toolRules := cmp.Or(strings.TrimSpace(guidance.ToolRules), defaultMCPToolRules)
+	submitRule := cmp.Or(strings.TrimSpace(guidance.Submit), defaultMCPSubmit)
+	return fmt.Sprintf(strings.TrimSpace(mcpHydratePromptTemplate)+"\n", strings.TrimRight(toolsSB.String(), "\n"), reposText, toolRules, submitRule, toolDescsFence, ticketFence, nativeFence, linksFence)
 }
 
 func sanitizeRepoNames(repos []string) []string {
@@ -666,17 +643,23 @@ func buildMCPTelemetry(run agentrt.Run, model, why string, elapsed time.Duration
 }
 
 func mcpRunProblem(run agentrt.Run) string {
+	label := cmp.Or(strings.TrimSpace(run.Runtime), "agy")
 	switch {
 	case run.Stalled > 0:
-		return fmt.Sprintf("agy stalled for %s without output%s", run.Stalled, mcpDeniedSuffix(run.Denied))
+		return fmt.Sprintf("%s stalled for %s without output%s", label, run.Stalled, mcpDeniedSuffix(label, run.Denied))
 	case run.TimedOut > 0:
-		return fmt.Sprintf("agy exceeded %s max duration%s", run.TimedOut, mcpDeniedSuffix(run.Denied))
+		return fmt.Sprintf("%s exceeded %s max duration%s", label, run.TimedOut, mcpDeniedSuffix(label, run.Denied))
+	case run.Incomplete:
+		if reason := strings.TrimSpace(run.IncompleteReason); reason != "" {
+			return fmt.Sprintf("%s turn incomplete: %s%s", label, reason, mcpDeniedSuffix(label, run.Denied))
+		}
+		return fmt.Sprintf("%s turn incomplete%s%s", label, mcpErrorDetailSuffix(run), mcpDeniedSuffix(label, run.Denied))
 	case run.ExitCode != 0:
-		return fmt.Sprintf("agy exited %d%s%s", run.ExitCode, mcpErrorDetailSuffix(run), mcpDeniedSuffix(run.Denied))
+		return fmt.Sprintf("%s exited %d%s%s", label, run.ExitCode, mcpErrorDetailSuffix(run), mcpDeniedSuffix(label, run.Denied))
 	case run.Envelope.Status != "SUCCESS":
-		return fmt.Sprintf("agy status %q%s%s", run.Envelope.Status, mcpErrorDetailSuffix(run), mcpDeniedSuffix(run.Denied))
+		return fmt.Sprintf("%s status %q%s%s", label, run.Envelope.Status, mcpErrorDetailSuffix(run), mcpDeniedSuffix(label, run.Denied))
 	case len(run.Envelope.StructuredOutput) == 0 || string(bytes.TrimSpace(run.Envelope.StructuredOutput)) == "null":
-		return fmt.Sprintf("agy returned no structured output%s", mcpDeniedSuffix(run.Denied))
+		return fmt.Sprintf("%s returned no structured output%s", label, mcpDeniedSuffix(label, run.Denied))
 	}
 	return ""
 }
@@ -688,11 +671,11 @@ func mcpErrorDetailSuffix(run agentrt.Run) string {
 	return ""
 }
 
-func mcpDeniedSuffix(denied []string) string {
+func mcpDeniedSuffix(label string, denied []string) string {
 	if len(denied) == 0 {
 		return ""
 	}
-	return "; agy denied " + strings.Join(denied, ", ")
+	return fmt.Sprintf("; %s denied %s", label, strings.Join(denied, ", "))
 }
 
 func parseMCPOutput(raw json.RawMessage) (mcpStructuredOutput, error) {
@@ -708,6 +691,9 @@ func parseMCPOutput(raw json.RawMessage) (mcpStructuredOutput, error) {
 	}
 	if dec.More() {
 		return mcpStructuredOutput{}, errors.New("unexpected trailing JSON data")
+	}
+	if out.Items == nil || out.LinkWarnings == nil || out.Warnings == nil {
+		return mcpStructuredOutput{}, errors.New("structured output requires non-null items, link_warnings, and warnings arrays")
 	}
 	return out, nil
 }
@@ -747,7 +733,7 @@ func (h Hydrator) HydrateMCP(ctx context.Context, ticket Ticket, b ctxbundle.Bun
 	targetRepos, candidateRepos := splitTicketRepos(ticket)
 	nativeSummary := h.buildNativeContextSummary(recordID, full)
 
-	passRes, runErr := h.MCP.HydrateLinks(ctx, MCPPassInput{
+	passRes, runErr := h.runMCPPass(ctx, MCPPassInput{
 		RecordID:       recordID,
 		Ticket:         ticket,
 		TargetRepos:    targetRepos,

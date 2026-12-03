@@ -167,14 +167,14 @@ func serveCmd(args []string) (int, error) {
 		fmt.Fprintf(os.Stderr, "orchestrator: warning: this process runs the tasks too, so the checks can read %s, a GitHub credential of the owner's (--shared-user)\n", e.credential())
 		// A repo whose checks are sandboxed keeps them from these too, and
 		// from those the config names when each task starts.
-		w.Secrets = append(w.Secrets, c.secretFiles()...)
+		w.Secrets = append(w.Secrets, e.secretFiles(c)...)
 		runTasks = e.tasks(w)
 		p, err := e.buildPlanner(c, w.Layout, *sandbox, o.Repos)
 		if err != nil {
 			return 1, fmt.Errorf("planner: %w", err)
 		}
 		o.Triager, o.Planner = p, p
-		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, hydrator.Store{Root: filepath.Join(dirs.Own, "context")}, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, *sandbox, nil)
+		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, hydrator.Store{Root: filepath.Join(dirs.Own, "context")}, dirs.Own, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, *sandbox, nil)
 	} else if *workerSocket == "" {
 		fmt.Fprintf(os.Stderr, "orchestrator: warning: %s\n", noTasksHere("serve"))
 	}
@@ -590,7 +590,7 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, err
 		}
 		newAgent = adk.NewFactory(adkCfg)
-		extraSecrets = c.secretFiles()
+		extraSecrets = e.secretFiles(c)
 	} else {
 		newAgent = agy.NewFactory("agy", sandbox)
 	}

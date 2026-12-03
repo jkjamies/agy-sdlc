@@ -28,16 +28,17 @@ type LLM interface {
 `List(ctx, Config)` queries `genai` `Models.All` and returns `[]agentrt.Model`.
 `Config` carries the provider settings (`provider`, `api_key_file`, `project`,
 `location`, `credentials_file`) plus optional ADK runtime defaults
-(`default_model`, `plan_model`, `hydrator_model`, `max_steps`) used under
-`runtime.adk` in `orchestrator.json`. `Config.Validate()` checks the provider
-(`gemini` or `vertex`), Vertex `project`/`location`, private secret files,
-optional model IDs (`repoconfig.ValidModel`), and `max_steps >= 0`;
-`Config.ValidateProvider()` checks provider and private secret files alone;
-`Config.CheckAuth()` verifies that usable credentials (private `api_key_file`
-or env key for `gemini`; private `credentials_file` or Application Default
-Credentials for `vertex`) are available without mutating process env or
-returning secret contents; and `Config.SecretFiles()` returns expanded
-`api_key_file` and `credentials_file` paths so workers can deny them to checks.
+(`default_model`, `plan_model`, `hydrator_model`, `max_steps`,
+`mcp_config_file`) used under `runtime.adk` in `orchestrator.json`.
+`Config.Validate()` checks the provider (`gemini` or `vertex`), Vertex
+`project`/`location`, private secret files, optional model IDs
+(`repoconfig.ValidModel`), and `max_steps >= 0`; `Config.ValidateProvider()`
+checks provider and private secret files alone; `Config.CheckAuth()` verifies
+that usable credentials (private `api_key_file` or env key for `gemini`;
+private `credentials_file` or Application Default Credentials for `vertex`) are
+available without mutating process env or returning secret contents; and
+`Config.SecretFiles()` returns expanded `api_key_file`, `credentials_file`, and
+`mcp_config_file` paths so workers can deny them to checks.
 Built-in ADK defaults (`DefaultModel` / `DefaultPlanModel` = `gemini-2.5-pro`,
 `DefaultHydratorModel` = `gemini-2.5-flash`) name official Gemini/Vertex IDs
 rather than AGY-only aliases.
@@ -57,9 +58,10 @@ nothing a ticket can reach.
 
 ## The dependency line
 
-With [adk](/modules/adk.md), this is one of the only two packages in the module
-that imports ADK or genai, and the sole package allowlisted to import
-`cloud.google.com/go/auth` (for in-process Vertex credential loading and ADC
-checks). `cmd/agy-worker` links none of them: only the standard library and
-this module. [The architecture tests](/tooling/architecture-tests.md) hold
-every boundary ([Go conventions](/standards/go-conventions.md)).
+With [adk](/modules/adk.md) (`internal/agent/adk` and `internal/agent/adk/mcp`),
+this is one of the only three packages in the module that imports ADK or genai,
+and the sole package allowlisted to import `cloud.google.com/go/auth` (for
+in-process Vertex credential loading and ADC checks). `cmd/agy-worker` links
+none of them: only the standard library and this module. [The architecture
+tests](/tooling/architecture-tests.md) hold every boundary
+([Go conventions](/standards/go-conventions.md)).

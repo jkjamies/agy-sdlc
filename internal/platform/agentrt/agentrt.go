@@ -295,6 +295,34 @@ type PlanGuidanceProvider interface {
 	PlanGuidance(kind PlanSchemaKind) PlanPromptGuidance
 }
 
+// MCPTurnRequest configures one isolated Layer 2b read-only MCP hydration turn
+// executed by an agent runtime against an explicit server/tool allowlist.
+type MCPTurnRequest struct {
+	AllowedTools []string
+	SchemaJSON   string
+	Prompt       string
+	Model        string
+	Timeout      time.Duration
+	MaxDuration  time.Duration
+	Steps        io.Writer
+	OnProgress   func(TurnProgress)
+}
+
+// MCPPromptGuidance carries runtime-specific prompt sections for Layer 2b MCP
+// hydration turns so each runtime describes its own tool invocation and
+// structured completion mechanism (such as raw JSON schema output or a
+// submit_hydration tool).
+type MCPPromptGuidance struct {
+	ToolRules string
+	Submit    string
+}
+
+// MCPGuidanceProvider is optionally implemented by an MCP hydration turn runner
+// to supply runtime-specific prompt guidance.
+type MCPGuidanceProvider interface {
+	MCPGuidance() MCPPromptGuidance
+}
+
 // CheckStatus is how a readiness check came out.
 type CheckStatus string
 

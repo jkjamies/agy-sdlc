@@ -242,3 +242,23 @@ for AGY's MCP-forbidden read-only rules and JSON-schema submission instructions.
 `SettingsPath`, `CommandRule`, and `MCPDenyRule`), returning
 `[]agentrt.CheckResult` for [doctor](/modules/doctor.md) without importing
 `internal/orchestrator/doctor`.
+
+## Layer 2b MCP subpackage (`internal/agent/agy/mcp`)
+
+`internal/agent/agy/mcp` is a dedicated pure-stdlib subpackage (linking only
+`internal/agent/agy` and non-GitHub `internal/platform/` packages, imported
+only by `cmd/orchestrator` so `cmd/agy-worker` never links MCP discovery or
+execution):
+- **`Discoverer`:** implements `hydrator.MCPDiscoverer` by reading
+  `~/.gemini/config/mcp_config.json` and enabled plugin configs from
+  `agy plugin list`, enriching live status via `agy mcp list` under
+  `proc.CleanEnv` in an isolated temporary directory (strictly discarding
+  commands, args, URLs, headers, env values, and secrets), intersecting active
+  servers with bounded `~/.gemini/antigravity{-cli,}/mcp/` cached tool schemas
+  (`4096` files / `32 MiB`), honoring `enabledTools`/`disabledTools`, scrubbing
+  descriptions, classifying conservative `ReadOnlyHint` via
+  `ctxbundle.ClassifyReadOnlyHint`, and counting `StaleCacheDirs`.
+- **`Runner`:** implements `hydrator.MCPRunner` and
+  `agentrt.MCPGuidanceProvider`, writing `req.SchemaJSON` (`0600`) into an
+  isolated `0700` temp directory, applying `agy.HydratorSettings(req.AllowedTools)`
+  and optional `--sandbox`, and executing one bounded `agy.Runner.RunTurn` pass.

@@ -28,19 +28,23 @@ layer-isolated packages under `internal/` (`internal/platform/`,
 `examples/tasks/`, the install script and standalone OKF validator in
 `scripts/`, and this bundle in `okf/`.
 
-**Standard library, plus ADK/genai/auth at the model and ADK runtime layers.**
+**Standard library, plus ADK/genai/auth/go-sdk at the agent layer only.**
 The only direct third-party modules in the root `go.mod` are Google's Agent
-Development Kit (`google.golang.org/adk/v2`), `google.golang.org/genai`, and
+Development Kit (`google.golang.org/adk/v2`), `google.golang.org/genai`,
 `cloud.google.com/go/auth` (for in-process Vertex credential loading in
-[models](/modules/models.md)). Only [models](/modules/models.md)
-(`internal/agent/models`) and [adk](/modules/adk.md) (`internal/agent/adk`)
-import ADK or genai, and only [models](/modules/models.md) imports
-`cloud.google.com/go/auth`. [planner](/modules/planner.md)
-(`internal/planner/planner`) and [doctor](/modules/doctor.md)
-(`internal/orchestrator/doctor`) link only the standard library and non-GitHub
-`internal/platform/` packages. `cmd/agy-worker` stays 100% stdlib-only
-(standard library and this module alone), and `cmd/adk-worker` links zero
-GitHub, publisher, `app`, or `agy` code.
+[models](/modules/models.md)), and `github.com/modelcontextprotocol/go-sdk`
+(strictly in `internal/agent/adk/mcp` for ADK Layer 2b MCP hydration). Only
+[models](/modules/models.md) (`internal/agent/models`),
+[adk](/modules/adk.md) (`internal/agent/adk`), and `internal/agent/adk/mcp`
+import ADK or genai; only [models](/modules/models.md) imports
+`cloud.google.com/go/auth`; and only `internal/agent/adk/mcp` imports
+`github.com/modelcontextprotocol/go-sdk`. [hydrator](/modules/hydrator.md),
+[planner](/modules/planner.md), [doctor](/modules/doctor.md),
+`internal/worker/`, `internal/validator/`, and `internal/orchestrator/` have
+zero direct or transitive links to `internal/agent/*` or third-party modules.
+`cmd/agy-worker` stays 100% stdlib-only (standard library and this module
+alone, with zero `agy/mcp` or ADK links), and `cmd/adk-worker` links zero
+GitHub, publisher, `app`, MCP, or `agy` code.
 [The architecture tests](/tooling/architecture-tests.md) hold every line,
 through `go list`. Any other new dependency needs the owner's agreement.
 

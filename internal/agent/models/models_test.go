@@ -276,9 +276,14 @@ func TestSecretFilesExpandsHomeAndOmitsEmpty(t *testing.T) {
 		Provider:        ProviderVertex,
 		APIKeyFile:      "~/keys/gemini.key",
 		CredentialsFile: "/var/secrets/sa.json",
+		MCPConfigFile:   "~/keys/adk-mcp.json",
 	}
 	got := cfg.SecretFiles()
-	want := []string{filepath.Join(home, "keys", "gemini.key"), "/var/secrets/sa.json"}
+	want := []string{
+		filepath.Join(home, "keys", "gemini.key"),
+		"/var/secrets/sa.json",
+		filepath.Join(home, "keys", "adk-mcp.json"),
+	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("SecretFiles() = %v, want %v", got, want)
 	}

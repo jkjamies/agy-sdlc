@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/agent/adk"
+	"github.com/jkjamies/agy-sdlc/internal/agent/adk/mcp"
 	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/launchd"
@@ -221,8 +222,14 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	}
 	if c.usesRuntime(runtimeADK) && c.Runtime != nil && c.Runtime.ADK != nil {
 		adkCfg := *c.Runtime.ADK
+		checkMCP := c.hydrateActive() && c.hydrateRuntime() == runtimeADK
+		mcpPath := e.adkMCPConfigPath(c)
 		checkers = append(checkers, doctor.CheckerFunc(func(context.Context) []doctor.Result {
-			return adk.DoctorChecks(adkCfg, e.orchPath)
+			out := adk.DoctorChecks(adkCfg, e.orchPath)
+			if checkMCP {
+				out = append(out, mcp.DoctorChecks(mcpPath)...)
+			}
+			return out
 		}))
 	}
 	add(doctor.Run(ctx, checkers...)...)

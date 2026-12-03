@@ -83,6 +83,20 @@ updates this file.
 
 ## In review
 
+- **ADK MCP Layer 2b hydration parity and runtime-agnostic `hydrator` (`#93`, Phase 4 of `#89`):**
+  making `internal/hydrator/hydrator` 100% runtime-agnostic (stdlib + non-GitHub
+  `internal/platform/*` only) behind consumer-owned `MCPRunner` (`RunMCPTurn`)
+  and `MCPDiscoverer` (`Discover`), plus `SyncMCPCatalog`, moving AGY MCP into
+  `internal/agent/agy/mcp` and implementing standalone ADK MCP in
+  `internal/agent/adk/mcp` (`adk-mcp.json` registry with `0400`/`0600`
+  enforcement for registry + `env_files`/`header_files`, HTTPS/loopback +
+  cross-origin-rejecting, response-bounded Streamable HTTP and
+  `proc.Group`/`proc.CleanEnv` stdio transports, `Discoverer`, `Runner` using `mcptoolset.New` +
+  `tool.FilterToolset` + `submit_hydration`, `SecretFiles`, and static
+  `DoctorChecks`), wiring `cmd/orchestrator` (`liveMCPHydrator`,
+  `syncHydratorMCP`, `doctor`, and `secretFiles`), and locking final transitive
+  `internal/agent/*` isolation across `internal/hydrator/*` and
+  `internal/orchestrator/*` in `internal/check/archcheck`.
 - **Unified `runtime` config, ADK planner parity, and runtime-aware `doctor` (`#92`, Phase 3 of `#89`):**
   replacing the legacy `models` block in `orchestrator.json` with a unified
   `runtime` block (`default`, per-stage `plan`/`code`/`hydrate` overrides, and

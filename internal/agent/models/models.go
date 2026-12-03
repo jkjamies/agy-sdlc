@@ -1,8 +1,9 @@
 // Package models builds ADK model.LLM values and lists available models for
 // the official Gemini Developer API and Vertex AI backends. With
-// internal/agent/adk it is the only code that imports ADK or genai, and it is
-// the only package allowed to import cloud.google.com/go/auth for private
-// Vertex AI credential files and Application Default Credentials checks.
+// internal/agent/adk and internal/agent/adk/mcp it is the only code that
+// imports ADK or genai, and it is the only package allowed to import
+// cloud.google.com/go/auth for private Vertex AI credential files and
+// Application Default Credentials checks.
 package models
 
 import (
@@ -56,6 +57,7 @@ type Config struct {
 	PlanModel       string `json:"plan_model,omitempty"`
 	HydratorModel   string `json:"hydrator_model,omitempty"`
 	MaxSteps        int    `json:"max_steps,omitempty"`
+	MCPConfigFile   string `json:"mcp_config_file,omitempty"`
 }
 
 // ValidateProvider checks the provider configuration and any configured
@@ -153,6 +155,9 @@ func (c Config) SecretFiles() []string {
 		files = append(files, expandHome(p))
 	}
 	if p := strings.TrimSpace(c.CredentialsFile); p != "" {
+		files = append(files, expandHome(p))
+	}
+	if p := strings.TrimSpace(c.MCPConfigFile); p != "" {
 		files = append(files, expandHome(p))
 	}
 	return files

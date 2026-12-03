@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,13 +12,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	adkmcp "github.com/jkjamies/agy-sdlc/internal/agent/adk/mcp"
+	agymcp "github.com/jkjamies/agy-sdlc/internal/agent/agy/mcp"
+	"github.com/jkjamies/agy-sdlc/internal/agent/models"
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
@@ -170,16 +174,16 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 	}
 }
 
-func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle, []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
-	var warnADKOnce sync.Once
-	warnADK := func() {
-		warnADKOnce.Do(func() {
-			logLine(os.Stderr, "hydrator: Layer 2b MCP hydration is disabled while runtime.hydrate is %q (configured hydrator.mcp tools are skipped until ADK MCP hydration is implemented)", runtimeADK)
-		})
-	}
-	if c.hydrateRuntime() == runtimeADK && c.hydratorConfig().MCP.Count() > 0 {
-		warnADK()
-	}
+type errMCPRunner struct {
+	runtime string
+	err     error
+}
+
+func (r errMCPRunner) RunMCPTurn(context.Context, agentrt.MCPTurnRequest) (agentrt.Run, error) {
+	return agentrt.Run{Runtime: r.runtime}, r.err
+}
+
+func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, ownDir, catalogPath, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle, []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 	loadCurrent := func() config {
 		edits.Lock()
 		defer edits.Unlock()
@@ -188,40 +192,52 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath
 		}
 		return c
 	}
-	cfgFn := func() (ctxbundle.Config, error) {
-		return loadCurrent().hydratorConfig(), nil
-	}
 	var catFn func() (ctxbundle.MCPCatalog, bool, error)
 	if trimmed := strings.TrimSpace(catalogPath); trimmed != "" {
 		catFn = func() (ctxbundle.MCPCatalog, bool, error) {
 			return hydrator.LoadMCPCatalog(trimmed)
 		}
 	}
-	if runner == nil {
-		runner = hydrator.AgyMCPRunner{
-			Bin:      "agy",
-			PlansDir: plansDir,
-			Sandbox:  sandbox,
-			Model: func() (string, string, error) {
-				if chooseModel == nil {
-					return task.DefaultHydratorModel, "the built-in default", nil
-				}
+	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+		// Derive runner, tool allowlist, and hydrator model from one config snapshot
+		// per call so live edits between reads cannot mix AGY and ADK settings.
+		cur := loadCurrent()
+		hc := cur.hydratorConfig()
+		cfgFn := func() (ctxbundle.Config, error) { return hc, nil }
+		modelFn := func() (string, string, error) {
+			model, why := cur.resolvedAgentModel().ChooseHydrator()
+			return model, why, nil
+		}
+		if chooseModel != nil && strings.TrimSpace(path) == "" {
+			modelFn = func() (string, string, error) {
 				m, err := chooseModel()
 				if err != nil {
 					return "", "", err
 				}
 				model, why := m.ChooseHydrator()
 				return model, why, nil
-			},
-		}
-	}
-	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
-		cur := loadCurrent()
-		if cur.hydrateRuntime() == runtimeADK {
-			if cur.hydratorConfig().MCP.Count() > 0 {
-				warnADK()
 			}
-			return b, nil, "", nil
+		}
+		activeRunner := runner
+		if activeRunner == nil {
+			if cur.hydrateRuntime() == runtimeADK {
+				adkCfg, err := cur.adkConfig()
+				if err != nil {
+					activeRunner = errMCPRunner{runtime: runtimeADK, err: err}
+				} else {
+					activeRunner = &adkmcp.Runner{
+						ModelsConfig: adkCfg.Models,
+						DefaultModel: cmp.Or(strings.TrimSpace(adkCfg.Models.HydratorModel), models.DefaultHydratorModel),
+						ConfigPath:   cur.adkMCPConfigPath(ownDir),
+						MaxSteps:     adkCfg.MaxSteps,
+					}
+				}
+			} else {
+				activeRunner = agymcp.Runner{
+					Bin:     "agy",
+					Sandbox: sandbox,
+				}
+			}
 		}
 		var inBundle ctxbundle.Bundle
 		if b != nil {
@@ -243,8 +259,10 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath
 			Config:      cfgFn,
 			Now:         time.Now,
 			AgentMarker: publish.AgentMarker,
-			MCP:         runner,
+			MCP:         activeRunner,
 			MCPCatalog:  catFn,
+			MCPPlansDir: plansDir,
+			MCPModel:    modelFn,
 		}).HydrateMCP(ctx, tk, inBundle)
 		var sr *orchestrator.StageRun
 		var outcome string
@@ -526,9 +544,17 @@ func (e *env) syncHydratorMCP(ctx context.Context) (ctxbundle.MCPCatalog, error)
 	if err != nil {
 		return ctxbundle.MCPCatalog{}, err
 	}
+	c, cfgErr := loadConfig(e.orchPath)
+	if cfgErr != nil && !errors.Is(cfgErr, os.ErrNotExist) {
+		return ctxbundle.MCPCatalog{}, fmt.Errorf("load orchestrator config: %w", cfgErr)
+	}
+	var disc hydrator.MCPDiscoverer = agymcp.Discoverer{}
+	if cfgErr == nil && c.hydrateRuntime() == runtimeADK {
+		disc = adkmcp.Discoverer{ConfigPath: e.adkMCPConfigPath(c)}
+	}
 	syncCtx, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
-	return (hydrator.MCPDiscoverer{}).Sync(syncCtx, catPath)
+	return hydrator.SyncMCPCatalog(syncCtx, catPath, disc)
 }
 
 func (e *env) loadHydratorMCPCatalog() (ctxbundle.MCPCatalog, bool, error) {

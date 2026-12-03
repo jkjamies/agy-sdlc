@@ -123,3 +123,45 @@ a shell, behaving identically on macOS and Linux:
   file/env or `vertex` `project`/`location` + `credentials_file`/ADC) without
   leaking secrets, returning `[]agentrt.CheckResult` for
   [doctor](/modules/doctor.md).
+
+## Standalone ADK MCP hydration (`internal/agent/adk/mcp`)
+
+`internal/agent/adk/mcp` is a dedicated subpackage imported only by
+`cmd/orchestrator` so `cmd/adk-worker` never links MCP client code
+([Architecture tests](/tooling/architecture-tests.md)). It is the sole package
+allowlisted to import `github.com/modelcontextprotocol/go-sdk/mcp` alongside
+`google.golang.org/adk/v2/tool/mcptoolset`:
+- **Registry (`adk-mcp.json`):** `LoadRegistry(path)` reads the standalone
+  server registry (default `<own>/adk-mcp.json`, overridable by
+  `runtime.adk.mcp_config_file`) enforcing regular-file, current-user ownership,
+  and `perm & layout.PrivatePermMask == 0` (`0400`/`0600`) on both the registry
+  and every referenced `env_files`/`header_files` secret file, rejecting unknown
+  JSON fields, inline secrets (`secretscan.Found`), URL userinfo, and plain
+  `http://` outside loopback (`127.0.0.1`, `::1`, `localhost`). `SecretFiles`
+  returns the registry path and every referenced `env_files`/`header_files`
+  path so `cmd/orchestrator` denies them to sandboxed checks. `DoctorChecks`
+  statically validates the registry and secret-file permissions without opening
+  live MCP connections.
+- **Scoped transports:** `stdio` servers run under `exec.CommandContext` with
+  `proc.Group` process-group termination and `proc.CleanEnv` merged with
+  configured `env`/`env_files` (`TerminateDuration: 5s`); Streamable HTTP
+  servers use `StreamableClientTransport` (`DisableStandaloneSSE: true`) with
+  an origin-scoped HTTP client that attaches `headers`/`header_files` only to
+  the configured origin, refuses cross-origin redirects and HTTPS-to-HTTP
+  downgrades, and bounds HTTP response bodies to `16 MiB` before decoding.
+- **Discovery (`Discoverer`):** implements `hydrator.MCPDiscoverer`, returning
+  an empty catalog with a warning when `adk-mcp.json` is absent, failing closed
+  on malformed JSON or weak permissions, querying enabled servers with bounded
+  timeouts (`cs.Tools`), scrubbing tool descriptions, classifying
+  `ReadOnlyHint` conservatively via `ctxbundle.ClassifyReadOnlyHint` (ignoring
+  untrusted server annotations), and recording unreachable servers as
+  `disconnected` / `cached: false` while cataloging healthy servers.
+- **Hydration runner (`Runner`):** implements `hydrator.MCPRunner` and
+  `agentrt.MCPGuidanceProvider`, exposing only allowlisted `<server>/<tool>`
+  entries as prefixed `<server>_<tool>` functions via `mcptoolset.New` +
+  `tool.FilterToolset(rawSet, tool.AllowedToolsPredicate(...))` (retaining and
+  closing every underlying `io.Closer` toolset on return), registering a
+  validated `submit_hydration` completion tool (`SkipSummarization: true`),
+  enforcing static `InstructionProvider`, `MaxLLMCalls`, per-call and turn
+  timeouts, scrubbed step breadcrumbs, turn-delta usage reporting, and
+  in-memory session eviction.

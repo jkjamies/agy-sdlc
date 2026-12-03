@@ -454,3 +454,25 @@ func TestMCPConfigAndCatalogHelpers(t *testing.T) {
 		t.Fatalf("catalog counts = (%d, %d, %d), want (1, 1, 2)", cat.StandaloneCount(), cat.PluginCount(), cat.ToolCount())
 	}
 }
+
+func TestClassifyReadOnlyHint(t *testing.T) {
+	cases := []struct {
+		name, desc string
+		want       bool
+	}{
+		{"", "anything", false},
+		{"search_documents", "Search developer docs", true},
+		{"get_entry", "Fetch a catalog entry", true},
+		{"list_items", "List items", true},
+		{"read_file", "Read a document", true},
+		{"get_and_update", "Fetches entry", false},
+		{"list_entries", "Creates or updates entries", false},
+		{"create_entry", "Create an entry", false},
+		{"answer_query", "Answer a read-only question", true},
+	}
+	for _, tc := range cases {
+		if got := ClassifyReadOnlyHint(tc.name, tc.desc); got != tc.want {
+			t.Errorf("ClassifyReadOnlyHint(%q, %q) = %v, want %v", tc.name, tc.desc, got, tc.want)
+		}
+	}
+}
