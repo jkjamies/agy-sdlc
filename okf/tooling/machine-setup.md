@@ -150,7 +150,7 @@ organization's) **Settings → Developer settings → GitHub Apps**:
   client ID alone, so neither is made, and nothing secret ships with the
   tool.
 
-`agy-orchestrator init --client-id <it> --owner <your login>` checks
+`orchestrator init --client-id <it> --owner <your login>` checks
 every answer, then makes the folders private and writes this config and
 the orchestrator's, keeping any already there; it also lists the rules
 agy needs. Repositories are discovered from the App's installations and
@@ -187,8 +187,8 @@ as `package.json` scripts, remain editable unless listed in `protected_paths`):
 page's **Generate a token on GitHub** link opens GitHub's form with the
 name, a 90-day expiry and these permissions filled in; GitHub can't fill in
 the resource owner or the repositories, so pick those there:
-`agy-orchestrator init --token --owner <your login>`, then
-`agy-orchestrator login --token` (or toggle **Personal access token** on the
+`orchestrator init --token --owner <your login>`, then
+`orchestrator login --token` (or toggle **Personal access token** on the
 page's **GitHub** panel). In token mode, `client_id` is omitted and the owner
 authors the agent's commits directly. The repositories the token reaches are
 the ones discovered, as an App installation's are: with All repositories,
@@ -196,7 +196,7 @@ every one its resource owner (you, or the one organization it is made for)
 holds. The first sync lists them all, page by page, which for a large
 organization takes minutes, and caches the list in `token-repos.json` beside
 the login; later syncs read the cache. Saving a new token drops it, and
-`agy-orchestrator repo sync --refresh` lists the repositories again, to pick
+`orchestrator repo sync --refresh` lists the repositories again, to pick
 up ones made or granted since. A sync adds each new repository turned off,
 with the clone URL and base branch the listing gives, and asks GitHub nothing
 more about it: its setup and checks are inferred from its root files and saved
@@ -208,8 +208,8 @@ it expires or is revoked, run `login --token` again with a new one.
 In `app` mode, log in, as the owner, and check the machine:
 
 ```sh
-agy-orchestrator login    # shows a code to enter at github.com/login/device
-agy-orchestrator doctor   # every check, with how to fix what fails
+orchestrator login        # shows a code to enter at github.com/login/device
+orchestrator doctor       # every check, with how to fix what fails
 ```
 
 - **The code:** enter only a code you started yourself. Whoever gets you to
@@ -297,7 +297,7 @@ ticket when no `Router` is configured or routing is ambiguous)
 - **`"schedules"`** lists scheduled prompts (`id`, `repo`, `title`, `prompt`,
   `cadence` as `once`, `daily` or `weekly`, `day`, `at`, `pr`, and `off`),
   added and managed from the page's **Scheduled prompts** panel or with
-  `agy-orchestrator schedule` ([orchestrate](/workflows/orchestrate.md)).
+  `orchestrator schedule` ([orchestrate](/workflows/orchestrate.md)).
 
 ### Notifications
 
@@ -381,9 +381,9 @@ runs at login and again after a failure, and opens its page
 ([launchd](/modules/launchd.md)):
 
 ```sh
-agy-orchestrator start --shared-user    # with serve's flags, which it passes on
-agy-orchestrator page                   # open the page again, later
-agy-orchestrator stop                   # stop it, and keep it from starting at login
+orchestrator start --shared-user        # with serve's flags, which it passes on
+orchestrator page                       # open the page again, later
+orchestrator stop                       # stop it, and keep it from starting at login
 ```
 
 - **Run `doctor` first:** `start` checks the config, but a job that fails at
@@ -405,7 +405,7 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   the link `page` hands the browser ([page](/modules/page.md)). Keep the link
   to yourself: it is what opens the page, until `serve` next starts, which
   makes a new one.
-- **Elsewhere,** run `agy-orchestrator serve --page 127.0.0.1:8249` under
+- **Elsewhere,** run `orchestrator serve --page 127.0.0.1:8249` under
   what keeps services running there, and `page --print` gives the link.
 - **Setup on the page:** once `init` has written the first configs and
   `start` runs, the page's **Setup** logs in to GitHub, sets up Jira after
@@ -421,7 +421,7 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
 **One user, one program.** Everything runs as the owner, in one process:
 
 ```sh
-agy-orchestrator serve --shared-user    # or start --shared-user, under launchd
+orchestrator serve --shared-user        # or start --shared-user, under launchd
 ```
 
 - **`--shared-user`** runs the tasks in the orchestrator, accepting that the
@@ -442,7 +442,7 @@ agy-orchestrator serve --shared-user    # or start --shared-user, under launchd
   `approve`, `retry`, `model pick` and `cancel` commands don't need it
   stopped: while it runs, each goes to it as a request.
 - **A worker of its own** still works on one user:
-  `agy-worker serve --shared-user` beside a plain `agy-orchestrator serve`.
+  `agy-worker serve --shared-user` beside a plain `orchestrator serve`.
   It takes the lock `serve --shared-user` takes, so the two can't both run
   tasks.
 - **Directories and files:** mode 700 and 600, so only their owner can use
@@ -499,7 +499,7 @@ Start the two sides:
 
 ```sh
 # as the owner: the queue and the outputs stay the owner's, mode 700
-agy-orchestrator serve --worker-socket /Users/Shared/agy-sdlc/worker.sock --group agy-sdlc --outputs ~/.agy-sdlc/worker-outputs
+orchestrator serve --worker-socket /Users/Shared/agy-sdlc/worker.sock --group agy-sdlc --outputs ~/.agy-sdlc/worker-outputs
 # as agent-runner, without --shared-user
 agy-worker serve --connect /Users/Shared/agy-sdlc/worker.sock --owner-login /Users/<owner>/.agy-sdlc/secrets/github-user.json
 ```

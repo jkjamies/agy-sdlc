@@ -13,7 +13,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -155,7 +156,7 @@ type Agy struct {
 	Clone func(ctx context.Context, url, branch string, repo gitx.Repo) error
 	// Run executes agy in dir with prompt, model, schemaPath and timeout.
 	// When nil, agy.Runner.Run is used with a fresh conversation.
-	Run func(ctx context.Context, dir, prompt, model, schemaPath string, timeout time.Duration, sandbox bool) (agy.Run, error)
+	Run func(ctx context.Context, dir, prompt, model, schemaPath string, timeout time.Duration, sandbox bool) (agentrt.Run, error)
 	// Sleep waits between agy pre-turn startup retries when Run is nil; nil
 	// uses agy.Runner's default context-aware sleep.
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -683,11 +684,11 @@ func (a *Agy) stageInputContext(in *Input) (func(), string, error) {
 	return func() { _ = os.RemoveAll(ctxDir) }, settings, nil
 }
 
-func (a *Agy) runAgy(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath string, tracker *planProgress) (agy.Run, error) {
+func (a *Agy) runAgy(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath string, tracker *planProgress) (agentrt.Run, error) {
 	return a.runAgyWithSettings(ctx, dir, prompt, model, schemaPath, stepLogPath, "", tracker)
 }
 
-func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath, settings string, tracker *planProgress) (agy.Run, error) {
+func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath, settings string, tracker *planProgress) (agentrt.Run, error) {
 	timeout := a.Timeout
 	if timeout <= 0 {
 		timeout = DefaultAgyTimeout
@@ -697,7 +698,7 @@ func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schema
 	}
 	stepFile, err := os.OpenFile(stepLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode)
 	if err != nil {
-		return agy.Run{}, fmt.Errorf("open step log: %w", err)
+		return agentrt.Run{}, fmt.Errorf("open step log: %w", err)
 	}
 	_ = stepFile.Chmod(layout.FileMode)
 	defer stepFile.Close()
@@ -714,9 +715,9 @@ func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schema
 		Sandbox:     a.Sandbox,
 		Sleep:       a.Sleep,
 	}
-	return runner.RunTurnOpts(ctx, dir, prompt, "", agy.TurnOpts{
+	return runner.RunTurnOpts(ctx, dir, prompt, "", agentrt.TurnOpts{
 		Steps: stepFile,
-		OnProgress: func(tp agy.TurnProgress) {
+		OnProgress: func(tp agentrt.TurnProgress) {
 			tracker.step(tp)
 		},
 	})
@@ -772,7 +773,7 @@ func startPlanProgress(plansDir, recordID, stage, stepLog string) *planProgress 
 	return p
 }
 
-func (p *planProgress) step(tp agy.TurnProgress) {
+func (p *planProgress) step(tp agentrt.TurnProgress) {
 	if p == nil {
 		return
 	}
@@ -839,7 +840,7 @@ func checkReadOnly(ctx context.Context, repo gitx.Repo, baseSHA string) error {
 	return nil
 }
 
-func buildStageRun(res agy.Run, model, why string, elapsed time.Duration) *StageRun {
+func buildStageRun(res agentrt.Run, model, why string, elapsed time.Duration) *StageRun {
 	if res.Envelope.Usage == nil && res.Envelope.Status != "SUCCESS" {
 		return nil
 	}
@@ -870,7 +871,7 @@ func buildStageRun(res agy.Run, model, why string, elapsed time.Duration) *Stage
 	}
 }
 
-func extractStructured(res agy.Run, model, why string, elapsed time.Duration) (string, *StageRun, error) {
+func extractStructured(res agentrt.Run, model, why string, elapsed time.Duration) (string, *StageRun, error) {
 	sr := buildStageRun(res, model, why, elapsed)
 	switch {
 	case res.Stalled > 0:
@@ -887,7 +888,7 @@ func extractStructured(res agy.Run, model, why string, elapsed time.Duration) (s
 	return string(res.Envelope.StructuredOutput), sr, nil
 }
 
-func errorDetailSuffix(res agy.Run) string {
+func errorDetailSuffix(res agentrt.Run) string {
 	if detail := res.Envelope.ErrorDetail(); detail != "" {
 		return ": " + detail
 	}

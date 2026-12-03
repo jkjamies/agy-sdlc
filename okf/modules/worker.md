@@ -1,7 +1,7 @@
 ---
 type: Package
 title: worker
-description: The loop that runs tasks from the queue across bounded isolated slots, each as run runs it, shared by agy-worker serve and by agy-orchestrator serve --shared-user, covering its locks, its reports and how it stops.
+description: The loop that runs tasks from the queue across bounded isolated slots, each as run runs it, shared by agy-worker serve and by orchestrator serve --shared-user, covering its locks, its reports and how it stops.
 tags: [worker, queue, loop, locks]
 resource: internal/worker/worker
 sensitivity: internal
@@ -19,7 +19,7 @@ loop:
 - `agy-worker serve`, a program of its own: as `agent-runner`, reaching the
   queue through the orchestrator's socket ([queue](/modules/queue.md)), or
   as the owner with `--shared-user`;
-- `agy-orchestrator serve --shared-user`, in the orchestrator's own process,
+- `orchestrator serve --shared-user`, in the orchestrator's own process,
   on a single-user machine ([orchestrate](/workflows/orchestrate.md)).
 
 `agy-worker run` runs one task by hand through the same `Execute`. The loop
@@ -28,27 +28,33 @@ is a package of its own because no package may import a command
 
 ## API
 
-- **`Execute(ctx, task, config)`** runs one task with agy and the
+- **`Execute(ctx, task, config)`** runs one task through the injected
+  `Worker.NewAgent` (`agentrt.Factory`, failing closed when `nil`) and the
   CodeRabbit CLI. It claims a numbered agent slot (`agent-1` .. `agent-<N>`)
   without waiting via `lock.AcquireSlot(locks, "agent", max(Concurrency,
   MaxConcurrency))` ([lock](/modules/lock.md)), isolates the task's checkout
   under `<work>/slot-<slot>/<task-id>` (verifying `<work>/slot-<slot>` is a
   real directory, while keeping `<state>/<task-id>` under the per-task
   `task-<id>` lock), writes a slot-private report schema
-  `<state>/schemas/slot-<slot>-<schema>.json`, stages a task-scoped read-only
-  `/tmp/agy-diff-*` directory via `run.MakeDiffDir` when `pr.base_sha` is
-  set or `t.Resume` is true and a task-scoped read-only `/tmp/agy-logs-*` directory via
-  `run.MakeLogDir` on every task (removing both on exit), passes session-scoped
-  `agy.SlotSettingsForMode(w.Sandbox, ...)` (`--settings`, scoping `write_file` to
-  `<work>/slot-<slot>/<lower(task.ID)>` without trailing slashes, granting
-  `TreeCommandRules()` only when `w.Sandbox` is true and setting
-  `run.Deps.UnsandboxedAgent = !w.Sandbox` otherwise, and including
-  any `Worker.ReadOnlyDirs`, any staged `/tmp/agy-ctx-*` attachment directory (`0700` dir, `0400` SHA-256-verified files fetched via `AttachmentQueue` or `Worker.AttachmentFetcher`) forwarded to `run.Deps.ContextDir`, the log staging directory forwarded to
-  `run.Deps.LogDir`, and any base-sync or resume diff directory forwarded to
-  `run.Deps.DiffDir` and `run.Deps.ReadOnlyDirs`) on `agy.Runner`
-  ([agy](/modules/agy.md)),
-  and picks the model: the task's budget's, which the orchestrator chose for
-  it, else the repo config's, else `task.DefaultModel`, `gemini-4-hydrogen-high`.
+  `<state>/schemas/slot-<slot>-<schema>.json` from `agentrt.ReportSchema` or
+  `agentrt.ResolveSchema` ([agentrt](/modules/agentrt.md)), stages a
+  task-scoped read-only `/tmp/sdlc-diff-*` directory via `run.MakeDiffDir` when
+  `pr.base_sha` is set or `t.Resume` is true and a task-scoped read-only
+  `/tmp/sdlc-logs-*` directory via `run.MakeLogDir` on every task (removing
+  both on exit), stages any `/tmp/sdlc-ctx-*` attachment directory (`0700` dir,
+  `0400` SHA-256-verified files fetched via `AttachmentQueue` or
+  `Worker.AttachmentFetcher`) forwarded to `run.Deps.ContextDir`, sets
+  `run.Deps.UnsandboxedAgent = !w.Sandbox`, forwards `LogDir`, `DiffDir`, and
+  `ReadOnlyDirs` into `run.Deps`, and builds the slot's `agentrt.Agent` by
+  invoking `Worker.NewAgent` with an `agentrt.AgentSpec` (carrying `Task`,
+  `Config`, `Layout`, `Slot`, `Slots`, `Sandbox`, `ReadOnlyDirs`, and
+  `SchemaPath`). Both `cmd/agy-worker` and `cmd/orchestrator` inject
+  `agy.NewFactory("agy")` ([agy](/modules/agy.md)), keeping `internal/worker/`
+  free of any concrete coding-agent dependency
+  ([Architecture tests](/tooling/architecture-tests.md)).
+  `AgentSpec.Model()` picks the model: the task's budget's, which the
+  orchestrator chose for it, else the repo config's, else `task.DefaultModel`,
+  `gemini-4-hydrogen-high`.
   It clones through the copy of the repo kept in `<state>/copies/`, waiting on
   `copy-<name>` so concurrent slots serialize around the bare-mirror fetch
   ([gitx](/modules/gitx.md)). For a repo that sets `sandbox_checks`, it builds
@@ -67,7 +73,7 @@ is a package of its own because no package may import a command
 - **`Lock()`** takes the `worker` lock in the state root
   ([lock](/modules/lock.md)). Both commands take it before they serve, so
   with the default directories `agy-worker serve` and
-  `agy-orchestrator serve --shared-user` never take tasks from one queue at
+  `orchestrator serve --shared-user` never take tasks from one queue at
   once, and the tasks claimed in it are this worker's to put back.
 - **`Serve(ctx, queue)`** runs `min(max(Concurrency, 1), MaxConcurrency)`
   worker goroutines sharing a thread-safe `claimer` (synchronizing `Logf` and

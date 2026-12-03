@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/worker/turn"
@@ -295,21 +295,21 @@ func TestResumedConversationTurnsChargePerTurnTokenDeltas(t *testing.T) {
 			exitCode: 1,
 			convID:   "conv-cum",
 			numTurns: 1,
-			usage:    &agy.Usage{InputTokens: 900, OutputTokens: 100, ThinkingTokens: 40, CacheReadTokens: 2000, TotalTokens: 1000},
+			usage:    &agentrt.Usage{InputTokens: 900, OutputTokens: 100, ThinkingTokens: 40, CacheReadTokens: 2000, TotalTokens: 1000},
 		},
 		{
 			edit:     write("site.txt", "round1\n"),
 			outcome:  "done",
 			convID:   "conv-cum",
 			numTurns: 2,
-			usage:    &agy.Usage{InputTokens: 1400, OutputTokens: 200, ThinkingTokens: 90, CacheReadTokens: 3500, TotalTokens: 1600},
+			usage:    &agentrt.Usage{InputTokens: 1400, OutputTokens: 200, ThinkingTokens: 90, CacheReadTokens: 3500, TotalTokens: 1600},
 		},
 		{
 			edit:     write("site.txt", "round2\n"),
 			outcome:  "done",
 			convID:   "conv-cum",
 			numTurns: 3,
-			usage:    &agy.Usage{InputTokens: 2200, OutputTokens: 300, ThinkingTokens: 130, CacheReadTokens: 6000, TotalTokens: 2500},
+			usage:    &agentrt.Usage{InputTokens: 2200, OutputTokens: 300, ThinkingTokens: 130, CacheReadTokens: 6000, TotalTokens: 2500},
 		},
 	}}
 	reviewer := &fakeReviewer{results: []string{blocking, clean}}
@@ -337,14 +337,14 @@ func TestResumedConversationTurnsChargePerTurnTokenDeltas(t *testing.T) {
 			outcome:  "done",
 			convID:   "conv-reset",
 			numTurns: 1,
-			usage:    &agy.Usage{InputTokens: 900, OutputTokens: 100, TotalTokens: 1000},
+			usage:    &agentrt.Usage{InputTokens: 900, OutputTokens: 100, TotalTokens: 1000},
 		},
 		{
 			edit:     write("site.txt", "v2\n"),
 			outcome:  "done",
 			convID:   "conv-reset",
 			numTurns: 2,
-			usage:    &agy.Usage{InputTokens: 360, OutputTokens: 40, TotalTokens: 400},
+			usage:    &agentrt.Usage{InputTokens: 360, OutputTokens: 40, TotalTokens: 400},
 		},
 	}}
 	res2, _ := executeTask(context.Background(), t, newTask(), resetAgent, &fakeReviewer{results: []string{blocking, clean}}, checkScript{})
@@ -360,14 +360,14 @@ func TestResumedConversationTurnsChargePerTurnTokenDeltas(t *testing.T) {
 			stderr:   `permission denied: required the "read_file" permission`,
 			convID:   "conv-den-1",
 			numTurns: 1,
-			usage:    &agy.Usage{InputTokens: 2100, OutputTokens: 100, ThinkingTokens: 30, CacheReadTokens: 4000, TotalTokens: 2200},
+			usage:    &agentrt.Usage{InputTokens: 2100, OutputTokens: 100, ThinkingTokens: 30, CacheReadTokens: 4000, TotalTokens: 2200},
 		},
 		{
 			edit:     write("site.txt", "fixed\n"),
 			outcome:  "done",
 			convID:   "conv-den-1",
 			numTurns: 1,
-			usage:    &agy.Usage{InputTokens: 2800, OutputTokens: 200, ThinkingTokens: 60, CacheReadTokens: 6000, TotalTokens: 3000},
+			usage:    &agentrt.Usage{InputTokens: 2800, OutputTokens: 200, ThinkingTokens: 60, CacheReadTokens: 6000, TotalTokens: 3000},
 		},
 	}}
 	tkDen := newTask()
@@ -387,14 +387,14 @@ func TestResumedConversationTurnsChargePerTurnTokenDeltas(t *testing.T) {
 			status:   "ERROR",
 			convID:   "conv-stall-0",
 			numTurns: 0,
-			usage:    &agy.Usage{InputTokens: 1200, OutputTokens: 100, TotalTokens: 1300},
+			usage:    &agentrt.Usage{InputTokens: 1200, OutputTokens: 100, TotalTokens: 1300},
 		},
 		{
 			edit:     write("site.txt", "done\n"),
 			outcome:  "done",
 			convID:   "conv-stall-0",
 			numTurns: 0,
-			usage:    &agy.Usage{InputTokens: 1700, OutputTokens: 200, TotalTokens: 1900},
+			usage:    &agentrt.Usage{InputTokens: 1700, OutputTokens: 200, TotalTokens: 1900},
 		},
 	}}
 	res4, _ := executeTask(context.Background(), t, tkDen, stallAgent, &fakeReviewer{results: []string{clean}}, checkScript{})

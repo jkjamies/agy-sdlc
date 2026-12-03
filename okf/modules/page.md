@@ -18,8 +18,8 @@ verified:
 
 # page
 
-`internal/orchestrator/page` is the page `agy-orchestrator serve --page` offers, and
-`agy-orchestrator start` opens ([orchestrate](/workflows/orchestrate.md)). It
+`internal/orchestrator/page` is the page `orchestrator serve --page` offers, and
+`orchestrator start` opens ([orchestrate](/workflows/orchestrate.md)). It
 keeps no state of its own: it reads the [task table](/modules/store.md), the
 [queue](/modules/queue.md) and, for what a run left, the worker's outputs,
 and hands each action to `serve`.
@@ -201,7 +201,7 @@ alongside `page.ts`/`page.js`.
   (`.wf-track-bottom`), an off-flow dotted utility pod (`Hydrator WorkflowHydrator`,
   `.wf-hydrator` labeled `hydrator` / `on found · edit · replan`, glowing
   `wf-hyd-active` during live `"hydrate"`/`"hydrating"`—when `Row.DisplayState()`
-  and `cmd/agy-orchestrator`'s `list` command report `"hydrating"` and `Triage`/`Plan`
+  and `cmd/orchestrator`'s `list` command report `"hydrating"` and `Triage`/`Plan`
   wait at `"waiting hydrate"`—and amber `wf-hyd-warn` on non-blocking soft
   failures/timeouts) joins two horizontal cards (`Native` `Go (0 tok)` → `MCP`
   `LLM`) connected to `planner` via planar vertical dashed SVG call/return

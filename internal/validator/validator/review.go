@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -169,11 +169,11 @@ func reviewVerdict(blocking, minors int) string {
 	}
 }
 
-func (v *Validator) applyFindingVerdicts(reports []agy.ThreadReport) {
+func (v *Validator) applyFindingVerdicts(reports []agentrt.ThreadReport) {
 	if len(reports) == 0 {
 		return
 	}
-	byID := make(map[string]agy.ThreadReport, len(reports))
+	byID := make(map[string]agentrt.ThreadReport, len(reports))
 	for _, rep := range reports {
 		byID[strings.TrimSpace(rep.ID)] = rep
 	}

@@ -13,10 +13,12 @@ generated: { by: agent:antigravity, at: 2026-11-21T03:20:00Z }
 # validator
 
 `internal/validator/validator` lives in the peer `internal/validator/` layer,
-isolated from worker authoring (`internal/worker/`) and control-plane
-(`internal/orchestrator/`) packages ([Architecture tests](/tooling/architecture-tests.md)).
-It links only the standard library, `internal/validator/`, and
-`internal/platform/`. [run package](/modules/run.md) wires worker turns and
+isolated from worker authoring (`internal/worker/`), agent implementations
+(`internal/agent/`), and control-plane (`internal/orchestrator/`) packages
+([Architecture tests](/tooling/architecture-tests.md)). It links only the
+standard library, `internal/validator/`, and non-GitHub `internal/platform/`
+(consuming [agentrt](/modules/agentrt.md) report types `agentrt.Report` and
+`agentrt.ThreadReport`). [run package](/modules/run.md) wires worker turns and
 validator verification through typed values.
 
 ## Verification order

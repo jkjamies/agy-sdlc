@@ -216,8 +216,8 @@ func TestInlineBoundedAndFormatPrompt(t *testing.T) {
 	if len(raw) > 1200 {
 		t.Fatalf("InlineBounded exceeded maxBytes: got %d", len(raw))
 	}
-	prompt := FormatPrompt(b, "/tmp/agy-ctx-123")
-	if !strings.Contains(prompt, "/tmp/agy-ctx-123/bbbbbbbbbbbb-shot.png") || !strings.Contains(prompt, "skipped: unsupported archive") {
+	prompt := FormatPrompt(b, "/tmp/sdlc-ctx-123")
+	if !strings.Contains(prompt, "/tmp/sdlc-ctx-123/bbbbbbbbbbbb-shot.png") || !strings.Contains(prompt, "skipped: unsupported archive") {
 		t.Fatalf("FormatPrompt missing expected content:\n%s", prompt)
 	}
 }

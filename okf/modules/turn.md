@@ -1,7 +1,7 @@
 ---
 type: Package
 title: turn
-description: Agent prompt assembly, headless agy turn execution, in-round continuation and soft-denial recovery, and per-conversation token-delta tracking.
+description: Agent prompt assembly, backend-neutral agentrt turn execution, in-round continuation and soft-denial recovery, and per-conversation token-delta tracking.
 tags: [worker, agy, prompts, turns, usage]
 resource: internal/worker/turn
 sensitivity: internal
@@ -12,10 +12,12 @@ generated: { by: agent:antigravity, at: 2026-11-21T03:20:00Z }
 
 # turn
 
-`internal/worker/turn` owns prompt construction and headless [agy](/modules/agy.md)
-turn execution for [run package](/modules/run.md). It links only the standard
-library and `internal/platform/` packages, staying decoupled from checkout
-management ([workspace](/modules/workspace.md)) and post-turn verification
+`internal/worker/turn` owns prompt construction and backend-neutral
+[agentrt](/modules/agentrt.md) turn execution for
+[run package](/modules/run.md). It links only the standard library and
+non-GitHub `internal/platform/` packages (never `internal/agent/*`), staying
+decoupled from concrete agent adapters ([agy](/modules/agy.md)), checkout
+management ([workspace](/modules/workspace.md)), and post-turn verification
 ([validator](/modules/validator.md)).
 
 ## Responsibilities
@@ -48,7 +50,7 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `MaxQuestions = 8 KiB`, and subordinate to the ticket and repository
   instructions), hydrated ticket context (`CONTEXT` in `Brief` and
   `ResolveBrief`, scrubbed per field via `secretscan.Found` and naming any
-  worker-staged `/tmp/agy-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
+  worker-staged `/tmp/sdlc-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
   input) and scoping checkout read, write, protected-path, and command rules
   (advertising safe quoted `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...`
@@ -63,15 +65,15 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   same turn, and expanding reads whenever correctness requires wider context.
 - **Turn execution, continuations, and soft-denial recovery.** `Runner.ResolveModel`
   queries the active `agy` model in the task's state directory before Round 1.
-  `Runner.RunRound` runs one outer round through `Agent` (`Run`, `RunTurn`, or
-  `RunTurnOpts`), writes a `--- context-reset ... ---` header to
+  `Runner.RunRound` runs one outer round through `Agent` (`agentrt.Agent`,
+  optionally upgrading to `agentrt.TurnAgent` or `agentrt.TurnOptsAgent`), writes a `--- context-reset ... ---` header to
   `agent-<N>.steps.log` when `round.ContextReset` is set, handles up to `MaxContinuations` (`3`) transient-failure
   continuations with exponential backoff (`5s`, `15s`, `45s`, stopping early on
   consecutive stalls) and one soft-denial recovery turn per round when `agy`
   exits without structured output after an auto-denied tool call—re-including
   the aborted round's full prompt alongside randomly-fenced `DENIALS` (carrying
   both clean denied permission names and any optional `secretscan`-scrubbed,
-  single-line `agy.Run.DeniedDetails` offending command/tool call entries
+  single-line `agentrt.Run.DeniedDetails` offending command/tool call entries
   strictly inside the fence, omitted when empty, while keeping `round.DeniedTools`
   as clean permission names) via
   `Prompts.DenialRecovery` so a rolled-back uncommitted turn (`step 0`) retains
@@ -83,7 +85,7 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   positive `res.ContextTokens` gauge across in-round continuations and
   denial-recovery turns.
 - **Per-conversation token-delta tracking.** `UsageTracker` tracks cumulative
-  `agy.Usage` per `conversation_id` across resumed turns on any seen
+  `agentrt.Usage` per `conversation_id` across resumed turns on any seen
   `conversation_id` (regardless of `num_turns`, including soft-denial recovery
   and mid-turn stalls that still report `num_turns <= 1`), computing
   non-negative deltas (`Delta`, `AddDelta`, `StepDelta`, `ClampUsage`, `CounterReset`,

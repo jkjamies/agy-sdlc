@@ -23,8 +23,9 @@ verified:
   ([orchestrate](/workflows/orchestrate.md)).
 
 `publish` and `resolve` are thin wrappers over [flow](/modules/flow.md),
-and `run` and `serve` over [worker](/modules/worker.md). The orchestrator,
-`cmd/agy-orchestrator`, calls the same functions: with
+and `run` and `serve` over [worker](/modules/worker.md) (wiring
+`agy.NewFactory("agy")` into `worker.Worker.NewAgent`). The orchestrator,
+`cmd/orchestrator`, calls the same functions: with
 `serve --shared-user`, it runs the worker's loop in its own process, its
 `repo` subcommands (`set`, `infer`, `issues`, `coderabbit`, `coderabbit-verify`,
 `sync`) manage per-repo overrides in `orchestrator.json` with full Setup page
@@ -42,9 +43,9 @@ and archived past passes matching [page](/modules/page.md).
 | `--state` | `~/.agy-sdlc/state` | git directories, outputs, task files and locks; never inside `--work` |
 | `--app` | `~/.agy-sdlc/github-app.json` | the App config |
 | `--sandbox` | `true` | run agy with `--sandbox` (`run` and `serve`) |
-| `--shared-user` | `false` | let `run` or `serve` start although its user can read the owner's GitHub login, on a single-user machine; `agy-orchestrator serve` takes it too, to run the tasks itself |
+| `--shared-user` | `false` | let `run` or `serve` start although its user can read the owner's GitHub login, on a single-user machine; `orchestrator serve` takes it too, to run the tasks itself |
 | `--keep-checkout` | `false` | for `run` and `serve`: leave each task's checkout in place after its run, for debugging |
-| `--concurrency` | `3` | for `serve`: how many tasks to run in parallel across isolated worker slots (`1..8`); `agy-orchestrator serve` and `start` take it with `--shared-user` to override `max_concurrent` |
+| `--concurrency` | `3` | for `serve`: how many tasks to run in parallel across isolated worker slots (`1..8`); `orchestrator serve` and `start` take it with `--shared-user` to override `max_concurrent` |
 | `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from, when the worker and the orchestrator run as one user |
 | `--connect` | none | for `serve`: the orchestrator's worker socket, when it runs as another user; instead of `--queue` ([queue](/modules/queue.md)). It needs `--owner-login` |
 | `--owner-login` | none | the owner's GitHub login file, when this user isn't the orchestrator's: the guard refuses to start if this user can read it |
@@ -66,7 +67,7 @@ flag they warn each time one starts. With `--connect`, the worker runs as a
 user that can't read the owner's App config, so `--owner-login` is
 required. *Why:* they execute code the agent wrote, so a credential they can
 read is one that code can read ([Security](/standards/security.md)).
-`agy-orchestrator serve --shared-user` has no guard to pass, since it acts
+`orchestrator serve --shared-user` has no guard to pass, since it acts
 with the login: the flag is its opt-in, and it warns the same way, naming
 what `ReadableSecret` finds ([app](/modules/app.md)). Each queued task carries
 its own resolved `repo_config` ([task](/modules/task.md)), so the worker reads
@@ -82,7 +83,8 @@ them, with a commit built from a changed tree marked modified
 
 ## Schemas and exit codes
 
-`run` writes the [agy](/modules/agy.md) report schema for the task's kind to
-`<state>/schemas/slot-<slot>-<schema>.json` and passes its path to agy. Every
+`run` writes the [agentrt](/modules/agentrt.md) report schema for the task's kind to
+`<state>/schemas/slot-<slot>-<schema>.json` and passes its path to the injected
+agent ([agy](/modules/agy.md)). Every
 command exits `0` when done, `2` when a person is needed, `3` when unreviewed
 and `1` when it failed.

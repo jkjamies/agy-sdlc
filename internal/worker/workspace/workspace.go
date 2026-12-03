@@ -333,21 +333,21 @@ func (w *Workspace) ensureScopedDir(preset string, dst *string, mk func() (strin
 // OS temp directory) with resolved symlinks and 0700 permissions for staging
 // read-only unified diff chunks.
 func MakeDiffDir() (string, error) {
-	return makeScopedDir("agy-diff-*")
+	return makeScopedDir("sdlc-diff-*")
 }
 
 // MakeLogDir creates a task-scoped directory under /tmp (falling back to the
 // OS temp directory) with resolved symlinks and 0700 permissions for staging
 // read-only check logs and CI check outputs.
 func MakeLogDir() (string, error) {
-	return makeScopedDir("agy-logs-*")
+	return makeScopedDir("sdlc-logs-*")
 }
 
 // MakeContextDir creates a task-scoped directory under /tmp (falling back to
 // the OS temp directory) with resolved symlinks and 0700 permissions for
 // staging read-only hydrated context attachments.
 func MakeContextDir() (string, error) {
-	return makeScopedDir("agy-ctx-*")
+	return makeScopedDir("sdlc-ctx-*")
 }
 
 func makeScopedDir(pattern string) (string, error) {

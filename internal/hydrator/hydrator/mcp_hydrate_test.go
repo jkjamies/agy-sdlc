@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -135,13 +136,13 @@ func TestAgyMCPRunnerEndToEndWithPureGoFakeBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turnEnvelope, err := json.Marshal(agy.Envelope{
+	turnEnvelope, err := json.Marshal(agentrt.Envelope{
 		ConversationID:   "conv-mcp-1",
 		Status:           "SUCCESS",
 		DurationSeconds:  1.75,
 		NumTurns:         2,
 		StructuredOutput: payload,
-		Usage: &agy.Usage{
+		Usage: &agentrt.Usage{
 			InputTokens:     120,
 			OutputTokens:    45,
 			ThinkingTokens:  10,
@@ -261,14 +262,14 @@ func TestAgyMCPRunnerModelOverrideAndFailures(t *testing.T) {
 		Model: func() (string, string, error) {
 			return "gemini-4-neon-high", "configured hydrator model", nil
 		},
-		Run: func(_ context.Context, runner agy.Runner, _, _ string) (agy.Run, error) {
+		Run: func(_ context.Context, runner agy.Runner, _, _ string) (agentrt.Run, error) {
 			gotRunner = runner
-			return agy.Run{
+			return agentrt.Run{
 				Denied: []string{"search_web"},
-				Envelope: agy.Envelope{
+				Envelope: agentrt.Envelope{
 					Status:           "SUCCESS",
 					StructuredOutput: json.RawMessage(`{"items":[],"link_warnings":[],"warnings":["OAuth token expired for docs"]}`),
-					Usage:            &agy.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+					Usage:            &agentrt.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
 				},
 			}, nil
 		},
@@ -287,14 +288,14 @@ func TestAgyMCPRunnerModelOverrideAndFailures(t *testing.T) {
 	// Non-zero exit with credential-bearing detail scrubs error detail cleanly.
 	synTok := "gh" + "p_" + strings.Repeat("z", 36)
 	rErr := AgyMCPRunner{
-		Run: func(context.Context, agy.Runner, string, string) (agy.Run, error) {
-			return agy.Run{
+		Run: func(context.Context, agy.Runner, string, string) (agentrt.Run, error) {
+			return agentrt.Run{
 				ExitCode: 1,
 				Denied:   []string{"read_url"},
-				Envelope: agy.Envelope{
+				Envelope: agentrt.Envelope{
 					Status: "ERROR",
 					Error:  json.RawMessage(`"auth failed for ` + synTok + `"`),
-					Usage:  &agy.Usage{InputTokens: 5, TotalTokens: 5},
+					Usage:  &agentrt.Usage{InputTokens: 5, TotalTokens: 5},
 				},
 			}, nil
 		},
@@ -495,7 +496,7 @@ func TestAgyMCPRunnerWritesAndCleansLivePlanProgress(t *testing.T) {
 	runner := AgyMCPRunner{
 		PlansDir: plansDir,
 		Now:      nowFn,
-		Run: func(_ context.Context, runnerArg agy.Runner, _, _ string) (agy.Run, error) {
+		Run: func(_ context.Context, runnerArg agy.Runner, _, _ string) (agentrt.Run, error) {
 			raw, err := os.ReadFile(progPath)
 			if err != nil {
 				t.Fatalf("in-flight progress file missing: %v", err)
@@ -506,8 +507,8 @@ func TestAgyMCPRunnerWritesAndCleansLivePlanProgress(t *testing.T) {
 			if runnerArg.Steps != nil {
 				_, _ = runnerArg.Steps.Write([]byte("{\"step\":1}\n"))
 			}
-			return agy.Run{
-				Envelope: agy.Envelope{
+			return agentrt.Run{
+				Envelope: agentrt.Envelope{
 					Status:           "SUCCESS",
 					StructuredOutput: json.RawMessage(`{"items":[],"link_warnings":[],"warnings":[]}`),
 				},
@@ -532,7 +533,7 @@ func TestAgyMCPRunnerWritesAndCleansLivePlanProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	envJSON, err := json.Marshal(agy.Envelope{Status: "SUCCESS", StructuredOutput: payload})
+	envJSON, err := json.Marshal(agentrt.Envelope{Status: "SUCCESS", StructuredOutput: payload})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +556,7 @@ func TestAgyMCPRunnerWritesAndCleansLivePlanProgress(t *testing.T) {
 
 	// Direct mcpPlanProgress step updates and nil/error guards.
 	var nilProg *mcpPlanProgress
-	nilProg.step(agy.TurnProgress{ToolName: "noop"})
+	nilProg.step(agentrt.TurnProgress{ToolName: "noop"})
 	nilProg.write()
 	nilProg.close()
 	(&mcpPlanProgress{}).writeLocked()
@@ -581,7 +582,7 @@ func TestAgyMCPRunnerWritesAndCleansLivePlanProgress(t *testing.T) {
 	}
 	_ = sf.Close()
 	stepIdx := 2
-	prog.step(agy.TurnProgress{
+	prog.step(agentrt.TurnProgress{
 		StepIndex:  &stepIdx,
 		ToolName:   "docs/search_docs",
 		Breadcrumb: "step 2 · docs/search_docs",
@@ -739,13 +740,13 @@ func TestHydrateMCPTicketModeNativeContextReposCatalogAndRefPreservation(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	turnEnvelope, err := json.Marshal(agy.Envelope{
+	turnEnvelope, err := json.Marshal(agentrt.Envelope{
 		ConversationID:   "conv-ticket-1",
 		Status:           "SUCCESS",
 		DurationSeconds:  1.2,
 		NumTurns:         1,
 		StructuredOutput: payload,
-		Usage:            &agy.Usage{InputTokens: 90, OutputTokens: 30, TotalTokens: 120},
+		Usage:            &agentrt.Usage{InputTokens: 90, OutputTokens: 30, TotalTokens: 120},
 	})
 	if err != nil {
 		t.Fatal(err)

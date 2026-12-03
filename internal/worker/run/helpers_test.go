@@ -2,17 +2,19 @@ package run
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -30,16 +32,16 @@ type step struct {
 	findings      string // a JSON array of finding verdicts, for CodeRabbit CLI rounds
 	threads       string // a JSON array of thread answers, for resolve tasks
 	stderr        string
-	tokens        int64         // what agy reports the turn used; 100 if 0
-	contextTokens int64         // active single-step context window reported by agy.Runner
-	usage         *agy.Usage    // explicit usage payload when non-nil
-	numTurns      int           // num_turns reported in the terminal agy envelope when > 0
-	noUsage       bool          // agy reports no usage at all
-	exitCode      int           // non-zero process exit
-	convID        string        // overrides "conv-1"; "-" omits conversation_id
-	stalled       time.Duration // inactivity stall reported by agy.Runner
-	timedOut      time.Duration // wall-clock max_duration expiry reported by agy.Runner
-	breadcrumb    string        // step log line emitted during the turn
+	tokens        int64          // what agy reports the turn used; 100 if 0
+	contextTokens int64          // active single-step context window reported by agy.Runner
+	usage         *agentrt.Usage // explicit usage payload when non-nil
+	numTurns      int            // num_turns reported in the terminal agy envelope when > 0
+	noUsage       bool           // agy reports no usage at all
+	exitCode      int            // non-zero process exit
+	convID        string         // overrides "conv-1"; "-" omits conversation_id
+	stalled       time.Duration  // inactivity stall reported by agy.Runner
+	timedOut      time.Duration  // wall-clock max_duration expiry reported by agy.Runner
+	breadcrumb    string         // step log line emitted during the turn
 }
 
 type fakeAgent struct {
@@ -50,30 +52,30 @@ type fakeAgent struct {
 	maxDurations []time.Duration
 	// model is the model Resolve names, flashHigh if it is zero, unless
 	// modelErr is set; resolvedIn records where it was asked.
-	model      agy.Model
+	model      agentrt.Model
 	modelErr   error
 	resolvedIn []string
 }
 
 // flashHigh is the model agy resolves the worker's default to.
-var flashHigh = agy.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)", Effort: "high"}
+var flashHigh = agentrt.Model{ID: "gemini-3.8-flash-high", Label: "Gemini 3.8 Flash (High)", Effort: "high"}
 
-func (a *fakeAgent) Resolve(_ context.Context, dir string) (agy.Model, error) {
+func (a *fakeAgent) Resolve(_ context.Context, dir string) (agentrt.Model, error) {
 	a.resolvedIn = append(a.resolvedIn, dir)
 	if a.modelErr != nil {
-		return agy.Model{}, a.modelErr
+		return agentrt.Model{}, a.modelErr
 	}
-	if a.model == (agy.Model{}) {
+	if a.model == (agentrt.Model{}) {
 		return flashHigh, nil
 	}
 	return a.model, nil
 }
 
-func (a *fakeAgent) Run(ctx context.Context, dir, prompt, conv string) (agy.Run, error) {
+func (a *fakeAgent) Run(ctx context.Context, dir, prompt, conv string) (agentrt.Run, error) {
 	return a.RunTurn(ctx, dir, prompt, conv, 0, nil)
 }
 
-func (a *fakeAgent) RunTurn(_ context.Context, dir, prompt, conv string, maxDur time.Duration, steps io.Writer) (agy.Run, error) {
+func (a *fakeAgent) RunTurn(_ context.Context, dir, prompt, conv string, maxDur time.Duration, steps io.Writer) (agentrt.Run, error) {
 	n := len(a.prompts)
 	a.prompts, a.convs = append(a.prompts, prompt), append(a.convs, conv)
 	a.maxDurations = append(a.maxDurations, maxDur)
@@ -139,7 +141,7 @@ func (a *fakeAgent) RunTurn(_ context.Context, dir, prompt, conv string, maxDur 
 		}
 		out = fmt.Sprintf(`{%s%s"status":%q,"structured_output":{"outcome":%q,"summary":%q,"files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s}%s}`, convField, turnsField, status, s.outcome, summary, extra, usage)
 	}
-	return agy.Parse(agy.Run{
+	return parseFakeRun(agentrt.Run{
 		Stdout:        []byte(out),
 		Stderr:        s.stderr,
 		ExitCode:      s.exitCode,
@@ -147,6 +149,26 @@ func (a *fakeAgent) RunTurn(_ context.Context, dir, prompt, conv string, maxDur 
 		TimedOut:      s.timedOut,
 		ContextTokens: s.contextTokens,
 	}), nil
+}
+
+var fakeDeniedPerm = regexp.MustCompile(`required the "([^"]+)" permission`)
+
+func parseFakeRun(r agentrt.Run) agentrt.Run {
+	_ = json.Unmarshal(r.Stdout, &r.Envelope)
+	if rep, err := agentrt.ParseReport(r.Envelope.StructuredOutput); err == nil {
+		r.Report = rep
+	}
+	for _, line := range strings.Split(r.Stderr, "\n") {
+		if !strings.Contains(line, "denied") {
+			continue
+		}
+		if m := fakeDeniedPerm.FindStringSubmatch(line); m != nil {
+			r.Denied = append(r.Denied, m[1])
+		} else {
+			r.Denied = append(r.Denied, strings.TrimSpace(line))
+		}
+	}
+	return r
 }
 
 type fakeReviewer struct {

@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
@@ -503,7 +503,7 @@ func (r *runner) commentOutcomes() []task.ThreadOutcome {
 }
 
 func (r *runner) outcome(id, kind string) task.ThreadOutcome {
-	var a agy.ThreadReport
+	var a agentrt.ThreadReport
 	ok := false
 	for _, answer := range r.threads {
 		if answer.ID == id {

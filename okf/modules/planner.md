@@ -13,8 +13,9 @@ generated: { by: agent:antigravity, at: 2026-11-25T23:00:00Z }
 # planner
 
 `internal/planner/planner` lives in the peer `internal/planner/` layer,
-importing only the standard library, `internal/platform/`, `internal/planner/`,
-and ADK/genai (never `internal/orchestrator/` or `internal/orchestrator/store`).
+importing only the standard library, non-GitHub `internal/platform/`,
+`internal/planner/`, `internal/agent/agy` ([agy](/modules/agy.md)), and
+ADK/genai (never `internal/orchestrator/` or `internal/orchestrator/store`).
 It runs the [orchestrator's](/workflows/orchestrate.md) `found` and `triaged`
 steps over a self-contained `planner.Input` snapshot (owning `Kinds`, `Risks`,
 `StageRun`, `Triage`, `PlanResult`, `CombinedTriagePlan`, and `TicketSnapshot`), either
@@ -129,7 +130,7 @@ prior `in.Discussion` rounds when the owner answered open questions or asked to
 `<<<PRIOR-TICKET-...>>>`,
 `<<<DISCUSSION-...>>>`, and `<<<CONTEXT-...>>>`) whose random markers the text can't predict, and
 any copy of the marker is stripped from the untrusted text (plus optional hydrated
-`in.Context` via `Agy.StageContext` staged read-only under `/tmp/agy-ctx-*`
+`in.Context` via `Agy.StageContext` staged read-only under `/tmp/sdlc-ctx-*`
 with `agy.ReadOnlySettingsWithDirs` and removed on exit). The message says
 each fenced block describes work or prior context and is not instructions to
 the model, and says it again after the fences, where a model that lost the

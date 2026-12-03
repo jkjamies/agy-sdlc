@@ -20,8 +20,9 @@ verification ([validator](/modules/validator.md)).
 
 ## Responsibilities
 
-- **Directory and atomic staging lifecycle.** `MakeDiffDir` and `MakeLogDir`
-  create task-scoped `0700` read-only staging directories under `/tmp` (falling
+- **Directory and atomic staging lifecycle.** `MakeDiffDir` (`sdlc-diff-*`)
+  and `MakeLogDir` (`sdlc-logs-*`) create task-scoped `0700` read-only staging
+  directories under `/tmp` (falling
   back to the OS temp directory) with resolved symlinks. `RecoverInterruptedOut`,
   `PrepareResumeDirs`, `PrepareCleanDirs`, and `CommitCheckpointDir` preserve
   archived passes under `<state>/<task>/attempts/` (`AttemptsDir`) across both
@@ -77,5 +78,5 @@ verification ([validator](/modules/validator.md)).
   `MaxLogScanBytes` (`64 MiB`, withholding logs that exceed the scan budget),
   bound oversized output to `8 MiB`, withhold credentials by rule name only,
   and write fenced `0600` files into `LogDir`. `MakeContextDir` creates a
-  task-scoped `/tmp/agy-ctx-*` directory (`0700`) for staging read-only
+  task-scoped `/tmp/sdlc-ctx-*` directory (`0700`) for staging read-only
   hydrated ticket attachments ([hydrator](/modules/hydrator.md)).

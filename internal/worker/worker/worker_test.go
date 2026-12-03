@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -40,7 +39,7 @@ func newWorker(t *testing.T, runTask func(context.Context, task.Task, repoconfig
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Worker{Layout: ly, Idle: time.Millisecond, runTask: runTask}
+	return Worker{Layout: ly, Idle: time.Millisecond, NewAgent: stubFactory, runTask: runTask}
 }
 
 func newTask(id string) task.Task {
@@ -569,33 +568,32 @@ func TestAgentSetsSlidingTimeoutMaxDurationAndSlotIsolation(t *testing.T) {
 	w.Sandbox = true
 	tk := newTask("KW-9")
 	tk.ApplyDefaults()
-	runner, err := w.agent(tk, tk.RepoConfig, 2, MaxConcurrency)
+	ag, err := w.newAgent(tk, tk.RepoConfig, 2, MaxConcurrency, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runner.Timeout != 20*time.Minute || runner.MaxDuration != task.DefaultMaxDuration {
-		t.Fatalf("Timeout = %s, MaxDuration = %s; want 20m and %s", runner.Timeout, runner.MaxDuration, task.DefaultMaxDuration)
+	spec := ag.(stubAgent).spec
+	if time.Duration(spec.Task.Budget.AgentTimeout) != 20*time.Minute || spec.Task.Budget.Duration() != task.DefaultMaxDuration {
+		t.Fatalf("Timeout = %s, MaxDuration = %s; want 20m and %s", time.Duration(spec.Task.Budget.AgentTimeout), spec.Task.Budget.Duration(), task.DefaultMaxDuration)
 	}
-	if runner.Model != task.DefaultModel || !runner.Sandbox || filepath.Base(runner.SchemaPath) != "slot-2-agent-report.json" {
-		t.Fatalf("runner = %+v", runner)
-	}
-	if !strings.Contains(runner.Settings, "write_file("+filepath.Join(w.Layout.Work, "slot-2", "kw-9")+")") || !strings.Contains(runner.Settings, "mcp(*)") {
-		t.Fatalf("runner.Settings = %s; missing checkout-scoped slot isolation rules", runner.Settings)
+	if spec.Model() != task.DefaultModel || !spec.Sandbox || spec.Slot != 2 || spec.Slots != MaxConcurrency || filepath.Base(spec.SchemaPath) != "slot-2-agent-report.json" {
+		t.Fatalf("spec = %+v", spec)
 	}
 
 	tk.Kind = task.KindResolve
 	tk.Budget.AgentTimeout = task.Duration(15 * time.Minute)
 	tk.Budget.MaxDuration = task.Duration(45 * time.Minute)
 	tk.RepoConfig.Env = map[string]string{"NODE_ENV": "test"}
-	runner, err = w.agent(tk, tk.RepoConfig, 3, MaxConcurrency)
+	ag, err = w.newAgent(tk, tk.RepoConfig, 3, MaxConcurrency, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runner.Timeout != 15*time.Minute || runner.MaxDuration != 45*time.Minute || filepath.Base(runner.SchemaPath) != "slot-3-agent-report-resolve.json" {
-		t.Fatalf("resolve runner = %+v", runner)
+	spec = ag.(stubAgent).spec
+	if time.Duration(spec.Task.Budget.AgentTimeout) != 15*time.Minute || spec.Task.Budget.Duration() != 45*time.Minute || filepath.Base(spec.SchemaPath) != "slot-3-agent-report-resolve.json" {
+		t.Fatalf("resolve spec = %+v", spec)
 	}
-	if _, err := w.agent(tk, tk.RepoConfig, 0, MaxConcurrency); err == nil {
-		t.Fatal("agent() accepted invalid slot 0")
+	if _, err := w.newAgent(tk, tk.RepoConfig, 0, MaxConcurrency, nil); err == nil {
+		t.Fatal("newAgent() accepted invalid slot 0")
 	}
 }
 
@@ -1019,11 +1017,13 @@ func TestExecuteStagesReadOnlyDiffDirOnBaseSyncAndResume(t *testing.T) {
 	tk.RepoConfig = tk.RepoConfig.WithDefaults()
 	tk.RepoConfig.CloneURL = filepath.Join(t.TempDir(), "missing-repo.git")
 
-	runner, err := w.agentWithDirs(tk, tk.RepoConfig, 1, MaxConcurrency, []string{diffDir})
+	ag, err := w.newAgent(tk, tk.RepoConfig, 1, MaxConcurrency, []string{diffDir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertReadOnlyDirSettings(t, runner.Settings, diffDir)
+	if !slices.Contains(ag.(stubAgent).spec.ReadOnlyDirs, diffDir) {
+		t.Fatalf("ReadOnlyDirs = %q; missing %s", ag.(stubAgent).spec.ReadOnlyDirs, diffDir)
+	}
 
 	res, err := w.Execute(context.Background(), tk, tk.RepoConfig)
 	if err != nil || res.Outcome != task.Failed {
@@ -1055,37 +1055,17 @@ func TestExecuteStagesReadOnlyLogDirForAllTasks(t *testing.T) {
 	tk.RepoConfig = tk.RepoConfig.WithDefaults()
 	tk.RepoConfig.CloneURL = filepath.Join(t.TempDir(), "missing-repo.git")
 
-	runner, err := w.agentWithDirs(tk, tk.RepoConfig, 1, MaxConcurrency, []string{logDir})
+	ag, err := w.newAgent(tk, tk.RepoConfig, 1, MaxConcurrency, []string{logDir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertReadOnlyDirSettings(t, runner.Settings, logDir)
+	if !slices.Contains(ag.(stubAgent).spec.ReadOnlyDirs, logDir) {
+		t.Fatalf("ReadOnlyDirs = %q; missing %s", ag.(stubAgent).spec.ReadOnlyDirs, logDir)
+	}
 
 	res, err := w.Execute(context.Background(), tk, tk.RepoConfig)
 	if err != nil || res.Outcome != task.Failed {
 		t.Fatalf("Execute(new task) = %+v, %v; want Failed on missing clone URL", res, err)
-	}
-}
-
-func assertReadOnlyDirSettings(t *testing.T, rawSettings, dir string) {
-	t.Helper()
-	var parsed struct {
-		Permissions struct {
-			Allow []string `json:"allow"`
-			Deny  []string `json:"deny"`
-		} `json:"permissions"`
-	}
-	if err := json.Unmarshal([]byte(rawSettings), &parsed); err != nil {
-		t.Fatalf("unmarshal runner.Settings: %v\n%s", err, rawSettings)
-	}
-	clean := filepath.Clean(dir)
-	readRule := "read_file(" + clean + ")"
-	writeRule := "write_file(" + clean + ")"
-	if !slices.Contains(parsed.Permissions.Allow, readRule) || slices.Contains(parsed.Permissions.Deny, readRule) {
-		t.Fatalf("permissions = %+v; want %q in allow only", parsed.Permissions, readRule)
-	}
-	if !slices.Contains(parsed.Permissions.Deny, writeRule) || slices.Contains(parsed.Permissions.Allow, writeRule) {
-		t.Fatalf("permissions = %+v; want %q in deny only", parsed.Permissions, writeRule)
 	}
 }
 
@@ -1266,11 +1246,13 @@ func TestStageContextDirAndRemoteAttachmentStaging(t *testing.T) {
 	}
 	tkLocal.ApplyDefaults()
 	tkLocal.RepoConfig = tkLocal.RepoConfig.WithDefaults()
-	ag, err := wLocal.agentWithDirs(tkLocal, tkLocal.RepoConfig, 1, MaxConcurrency, []string{ctxDir})
+	ag, err := wLocal.newAgent(tkLocal, tkLocal.RepoConfig, 1, MaxConcurrency, []string{ctxDir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertReadOnlyDirSettings(t, ag.Settings, ctxDir)
+	if !slices.Contains(ag.(stubAgent).spec.ReadOnlyDirs, ctxDir) {
+		t.Fatalf("ReadOnlyDirs = %q; missing %s", ag.(stubAgent).spec.ReadOnlyDirs, ctxDir)
+	}
 	cleanCtx()
 	if _, err := os.Stat(ctxDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("ctxDir %s still exists after cleanup: %v", ctxDir, err)

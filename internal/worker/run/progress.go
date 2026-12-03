@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/validator/validator"
@@ -170,7 +170,7 @@ func firstNonEmptyAsk(asks []task.Ask) (task.Ask, bool) {
 	return task.Ask{}, false
 }
 
-func (r *runner) onTurnRecorded(delta agy.Usage, hasDelta bool, conv string) {
+func (r *runner) onTurnRecorded(delta agentrt.Usage, hasDelta bool, conv string) {
 	if hasDelta {
 		r.res.TotalTokens += delta.TotalTokens
 	}
@@ -265,7 +265,7 @@ func (r *runner) closeProgress() {
 	}
 }
 
-func (r *runner) recordAgentStepProgress(tp agy.TurnProgress, conv string, baseUsage map[string]agy.Usage) {
+func (r *runner) recordAgentStepProgress(tp agentrt.TurnProgress, conv string, baseUsage map[string]agentrt.Usage) {
 	cid, intra, intraUsage, hasUsage := turn.StepDelta(tp, conv, baseUsage)
 	r.progMu.Lock()
 	defer r.progMu.Unlock()

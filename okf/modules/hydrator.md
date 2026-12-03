@@ -13,9 +13,11 @@ generated: { by: agent:antigravity, at: 2026-11-30T21:00:00Z }
 # hydrator
 
 `internal/hydrator/hydrator` sits in the peer `internal/hydrator/` layer,
-importing only the standard library and `internal/platform/`
-([ctxbundle](/modules/ctxbundle.md), [lock](/modules/lock.md),
-[proc](/modules/proc.md), [secretscan](/modules/secretscan.md)).
+importing only the standard library, non-GitHub `internal/platform/`
+([agentrt](/modules/agentrt.md), [ctxbundle](/modules/ctxbundle.md),
+[lock](/modules/lock.md), [proc](/modules/proc.md),
+[secretscan](/modules/secretscan.md)), and [agy](/modules/agy.md)
+(`internal/agent/agy`) for optional Layer 2b headless MCP hydration.
 The orchestrator invokes `Hydrator.Hydrate` with normalized `Input` (`Ticket`,
 adapter-fed `JiraSource` / `GitHubSource`, and `AgentMarker`) and never grants
 it GitHub App credentials or direct imports to other subsystem modules
@@ -34,7 +36,7 @@ written atomically with `os.OpenRoot` regular-file verification:
 - **`FetchAttachment`:** copies a cached attachment with bounded `io.LimitReader`
   for local `--shared-user` worker staging and serves [queue](/modules/queue.md)
   `POST /v1/attachment/<claim>/<name>` downloads.
-- **`Stage`:** creates a temporary `/tmp/agy-ctx-*` directory (`0700`), copies
+- **`Stage`:** creates a temporary `/tmp/sdlc-ctx-*` directory (`0700`), copies
   each non-skipped attachment, verifies its SHA-256 digest (failing closed on
   mismatch), and sets file mode `0400` for read-only [planner](/modules/planner.md)
   inspection.

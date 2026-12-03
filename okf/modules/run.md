@@ -18,7 +18,7 @@ verified:
 
 `internal/worker/run` coordinates the loop that [run](/workflows/run.md) describes
 end to end, wiring checkout and checkpoint setup ([workspace](/modules/workspace.md)),
-agent prompts and headless `agy` turns ([turn](/modules/turn.md)), and peer
+agent prompts and [agentrt](/modules/agentrt.md) turns ([turn](/modules/turn.md)), and peer
 post-turn verification ([validator](/modules/validator.md)) into live progress
 snapshots (`progress.json`) and verified `change.patch` + `result.json` packaging.
 This concept covers the `Execute` API and the combined round behaviors; the work
@@ -33,14 +33,14 @@ lives in [layout](/modules/layout.md).
   outcome.
 - `Deps` are the effects: the agent, which runs a turn and says which model
   it runs on, the reviewer, clone, `PrepareMerge`, `PrepareSeedMerge`, `DiffDir`
-  (`MakeDiffDir`, creating a task-scoped `/tmp/agy-diff-*` read-only directory on
+  (`MakeDiffDir`, creating a task-scoped `/tmp/sdlc-diff-*` read-only directory on
   base syncs and resumed base-branch advances and removing it when the run ends),
   `LogDir` (`MakeLogDir`, creating a
-  task-scoped `/tmp/agy-logs-*` read-only directory where failed local setup/check
+  task-scoped `/tmp/sdlc-logs-*` read-only directory where failed local setup/check
   logs, resumed checkpoint check logs, and full `KindResolve` check outputs and
   oversized owner pull-request comments are
   staged as `0600` fenced files when truncated inline), `ContextDir` (`MakeContextDir`,
-  forwarding any worker-staged `/tmp/agy-ctx-*` read-only attachment directory
+  forwarding any worker-staged `/tmp/sdlc-ctx-*` read-only attachment directory
   into `turn.Prompts`), exec, the clock,
   `ReadOnlyDirs` (any worker-staged read-only directories outside the checkout
   that `read_scope_readonly.md` explicitly permits inspecting with read and search
@@ -70,7 +70,7 @@ lives in [layout](/modules/layout.md).
     `prompts/command_scope.md` and `prompts/command_scope_none.md` templates):
     edit files only inside the checkout and read files only inside the checkout
     plus any worker-staged `Deps.ReadOnlyDirs` (such as a base sync's
-    `/tmp/agy-diff-*` chunk directory or staged check log `/tmp/agy-logs-*`
+    `/tmp/sdlc-diff-*` chunk directory or staged check log `/tmp/sdlc-logs-*`
     directory, which `read_scope_readonly.md` explicitly permits reading and
     searching while keeping writes denied; `<appDataDir>`, `~/.gemini`,
     `~/.agy-sdlc`, arbitrary `/tmp` paths and all other host paths stay
@@ -215,8 +215,8 @@ lives in [layout](/modules/layout.md).
 ## Inside the loop
 
 - **The model and per-turn token deltas.** Before the first round the run asks
-  the agent which model its rounds run on, through [agy](/modules/agy.md)'s
-  `Resolve`, and the result names it. It asks in the task's own state
+  the agent which model its rounds run on, through [agentrt](/modules/agentrt.md)'s
+  `Agent.Resolve`, and the result names it. It asks in the task's own state
   directory, not the checkout, so nothing the repository holds is read for it.
   An answer that doesn't come stops nothing: the result names no model, and
   `model.log` says why. On resumed `--conversation` turns for any seen
@@ -224,7 +224,7 @@ lives in [layout](/modules/layout.md).
   recovery, regardless of `num_turns`—including calls that still report
   `num_turns <= 1` after an aborted or stalled first turn), `agy` reports
   cumulative conversation usage totals rather than single-turn increments, so
-  `runner` tracks the last cumulative `agy.Usage` per `conversation_id`
+  `runner` tracks the last cumulative `agentrt.Usage` per `conversation_id`
   (`UsageTracker`) and charges only non-negative deltas (`max(cur - prev, 0)`)
   to the turn, `Round.Tokens` / `Round.Usage` (input plus output for the
   budget), and `Result.TotalTokens`—falling back to standalone usage only when a

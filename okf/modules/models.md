@@ -3,7 +3,7 @@ type: Package
 title: models
 description: The models the orchestrator's agents run on, through ADK's model interface, covering Ollama on this machine through a small adapter, Gemini through genai, and how a provider is chosen.
 tags: [adk, models, ollama, gemini]
-resource: internal/planner/models
+resource: internal/agent/models
 sensitivity: internal
 bundle: agy-sdlc
 status: draft
@@ -13,8 +13,8 @@ verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 
 # models
 
-`internal/planner/models` gives ADK its models, as `model.LLM` values from
-`google.golang.org/adk/v2/model`:
+`internal/agent/models` sits in the peer `internal/agent/` layer and gives ADK
+its models, as `model.LLM` values from `google.golang.org/adk/v2/model`:
 
 ```go
 type LLM interface {

@@ -14,7 +14,7 @@
 //	agy-worker serve [--queue DIR] [--concurrency N]
 //	    Take tasks from the orchestrator's queue, up to --concurrency at a
 //	    time, run each as run does, and report the outcome back through the
-//	    queue. On a single-user machine, agy-orchestrator serve --shared-user
+//	    queue. On a single-user machine, orchestrator serve --shared-user
 //	    runs the same loop in its own process instead.
 //	agy-worker version
 //	    Say which build this is.
@@ -42,6 +42,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/buildinfo"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -124,12 +125,12 @@ func (e *env) layout() (layout.Layout, error) {
 
 // worker is what runs tasks here, for run and serve.
 func (e *env) worker(ly layout.Layout) worker.Worker {
-	return worker.Worker{Layout: ly, Sandbox: e.sandbox, Secrets: app.SecretPaths(e.appPath, e.ownerLogin), Logf: func(format string, args ...any) {
+	return worker.Worker{Layout: ly, Sandbox: e.sandbox, NewAgent: agy.NewFactory("agy"), Secrets: app.SecretPaths(e.appPath, e.ownerLogin), Logf: func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "agy-worker: %s\n", printable(fmt.Sprintf(format, args...)))
 	}}
 }
 
-// printable drops control and format characters, as agy-orchestrator's
+// printable drops control and format characters, as orchestrator's
 // does: a task's reason can quote the agent, whose words mustn't drive the
 // operator's terminal with escape sequences, start a line of their own, or
 // reorder what the terminal shows with a right-to-left override.

@@ -60,13 +60,13 @@ Or build them from a checkout, with the Go version `go.mod` names:
 ### Set up
 
 ```sh
-agy-orchestrator init --client-id CLIENT_ID --owner YOUR_LOGIN
-agy-orchestrator login
-agy-orchestrator repo issues REPO on       # take GitHub issues for a repo the App is installed on
-agy-orchestrator jira set --site https://yourcompany.atlassian.net --email YOU --project KEY
-agy-orchestrator agy-rules --write
-agy-orchestrator doctor
-agy-orchestrator start --shared-user
+orchestrator init --client-id CLIENT_ID --owner YOUR_LOGIN
+orchestrator login
+orchestrator repo issues REPO on       # take GitHub issues for a repo the App is installed on
+orchestrator jira set --site https://yourcompany.atlassian.net --email YOU --project KEY
+orchestrator agy-rules --write
+orchestrator doctor
+orchestrator start --shared-user
 ```
 
 Replace `CLIENT_ID` with the App's client ID and `YOUR_LOGIN` with your
@@ -114,7 +114,7 @@ underscore and the enterprise's short code, as `octocat_acme` does.
    `~/.agy-sdlc/secrets/jira-token`, mode
    600, and the rest to the orchestrator config. It asks for the token
    without showing it, or reads it from standard input, as from
-   `pbpaste | agy-orchestrator jira set ...`; it is never a flag, which any
+   `pbpaste | orchestrator jira set ...`; it is never a flag, which any
    user's `ps` would show. On the Setup page, testing or saving Jira
    credentials loads the discovered projects as switches (`KEY — Name`, such as
    `PROJ — Example Project`, with **Add project key** for any project without recent
@@ -143,7 +143,7 @@ underscore and the enterprise's short code, as `octocat_acme` does.
    6 do, so a machine can be set up from the page once `init` and `start`
    have run, and from the CLI alone as well.
 
-**Send the test notification once,** with `agy-orchestrator notify` or the
+**Send the test notification once,** with `orchestrator notify` or the
 page's button. macOS asks permission for the first notification it sees,
 and the first real one can be lost while it does.
 
@@ -251,10 +251,10 @@ The same steps, with what a managed machine changes, in order:
 The same program either way: `start` runs `serve --page` under launchd, with
 the `serve` flags you give it.
 
-| | `agy-orchestrator serve` | `agy-orchestrator start` |
+| | `orchestrator serve` | `orchestrator start` |
 |---|---|---|
 | Runs | in your terminal | in the background, under launchd, as `agy-sdlc.orchestrator` |
-| Stops | on Ctrl-C, the page's **Stop**, or when the terminal closes, unless under `nohup` | on `agy-orchestrator stop`, or the page's **Stop** |
+| Stops | on Ctrl-C, the page's **Stop**, or when the terminal closes, unless under `nohup` | on `orchestrator stop`, or the page's **Stop** |
 | After a login | nothing; start it again | starts again |
 | After a crash | nothing | launchd starts it again, at most once a minute |
 | Its output | the terminal | `~/.agy-sdlc/logs/orchestrator.log` |
@@ -318,7 +318,7 @@ title and description. The agent sees that and the repo's checkout, and
 nothing else, so name what it can't find there, such as the exact version
 to bump to.
 
-**The page.** `agy-orchestrator page` opens it in your browser, while the
+**The page.** `orchestrator page` opens it in your browser, while the
 orchestrator runs ([page](/modules/page.md)). It shows what needs you, what
 is working and queued, the open pull requests, what is done (collapsed by
 default with a total count and compact rows for the latest 20), and each
@@ -351,14 +351,14 @@ terminal-notifier, a click opens the pull request or the ticket
 | "needs you", on a pull request | handed off: labeled `needs-human`, assigned to you, with a comment that says why, such as a protected-path conflict with its base, repeated round failures, or the round cap, and lists the threads and checks left to you ([resolve](/workflows/resolve.md)) | review it on GitHub. A new review of yours resumes the waiting record, starts the fix rounds again, and takes the `needs-human` label off; once unlabeled (or resumed by your review), commenting `/sync` on a behind or conflicting pull request requests a base-sync and harmonization pass on the next poll once GitHub has computed mergeability and `base_ref` has an unsynced commit (subject to the fix-round cap when review threads or failing checks are bundled). Or finish it yourself |
 | "needs you", with no CodeRabbit review | the change passed its checks, but no CodeRabbit review covers it: the repo turns CodeRabbit off, or the review failed, as with the CLI missing, signed out or rate-limited. It is a draft, handed to you, which stays one until you make it ready | review it yourself, and make it ready when it is. If the review failed, fix the CLI, which `doctor` checks, so later changes get it |
 | "is ready for review" | CodeRabbit has had its say on the draft, its checks have finished, or run for an hour, and it went ready, and the repo's reviewers were asked | review and merge it yourself: the agent never merges |
-| "Nothing is taking tasks", on the page and in a notification | tasks have waited 5 minutes with none running. Most often the orchestrator started without `--shared-user`, so it runs none, and no `agy-worker serve` takes them; with two users, the worker isn't running. A task a crashed worker left claimed counts as none running | on a single-user Mac, start it again with `agy-orchestrator start --shared-user`, whose worker puts a left task back as it starts; with two users, start the worker or read its log |
+| "Nothing is taking tasks", on the page and in a notification | tasks have waited 5 minutes with none running. Most often the orchestrator started without `--shared-user`, so it runs none, and no `agy-worker serve` takes them; with two users, the worker isn't running. A task a crashed worker left claimed counts as none running | on a single-user Mac, start it again with `orchestrator start --shared-user`, whose worker puts a left task back as it starts; with two users, start the worker or read its log |
 
-**Holding the work.** `agy-orchestrator pause` stops every pass and every
-task from starting, until `agy-orchestrator resume`, across restarts. A pass
+**Holding the work.** `orchestrator pause` stops every pass and every
+task from starting, until `orchestrator resume`, across restarts. A pass
 or a task running when you pause finishes. The page has both buttons.
 
 **At the command line:**
-- `agy-orchestrator list` prints active records by default (hiding `merged`,
+- `orchestrator list` prints active records by default (hiding `merged`,
   `closed`, and `declined` with an omitted-count footer; pass `--all` to show
   finished records too): each record's ID, live display state (`running`,
   `fixing`, `triaging`, or `planning`—including `found` records running a
@@ -367,14 +367,14 @@ or a task running when you pause finishes. The page has both buttons.
   when it last changed, and its live round/phase/step/check/review/planning
   progress with elapsed and ceiling gauges while in flight (or why it is where
   it is when idle/waiting).
-- `agy-orchestrator show KW-12` prints any in-flight live run or planning
+- `orchestrator show KW-12` prints any in-flight live run or planning
   snapshot (`Current run` with budget gauges, `Rounds (1..N)` table, streamed
   findings, and scrubbed active log tail) along with what the record's last run
   left (including its finished `Rounds (1..N)` trajectory and patch), as its page
   does. It only reads, so it runs while the orchestrator does.
-- `agy-orchestrator whoami` says whose the GitHub login is, renewing it first
+- `orchestrator whoami` says whose the GitHub login is, renewing it first
   if it is due, and when the token renews and the login ends.
-- `agy-orchestrator approve --id KW-12`, `retry --id KW-12 [--continue|--reset]`,
+- `orchestrator approve --id KW-12`, `retry --id KW-12 [--continue|--reset]`,
   `model pick KW-12 M`, `cancel KW-12`, `adopt OWNER/REPO#N` (or a pull
   request's URL or a dropped record's ID), `drop KW-12` and
   `schedule run ID` do what the
@@ -383,7 +383,7 @@ or a task running when you pause finishes. The page has both buttons.
   as it does the page's buttons, since they change a record a pass may be
   changing, and each prints what came of it. With it stopped, they apply
   at once.
-- `agy-orchestrator tick` runs one pass and exits, with the orchestrator
+- `orchestrator tick` runs one pass and exits, with the orchestrator
   stopped. It is for trying things.
 
 ## Where things live
@@ -446,9 +446,9 @@ A task's checkout is kept only with `--keep-checkout`, for debugging.
 ```sh
 gh release download --repo jkjamies/agy-sdlc --pattern install.sh --clobber
 sh install.sh                                   # the newest release, or name one
-agy-orchestrator version
-agy-orchestrator doctor
-agy-orchestrator start --shared-user            # with the flags you started it with
+orchestrator version
+orchestrator doctor
+orchestrator start --shared-user                # with the flags you started it with
 ```
 
 From a checkout, `git pull` and build again into the folder you built into
@@ -469,8 +469,8 @@ when no `Router` is configured or routing is ambiguous. If an earlier installati
 `~/.agy-sdlc/repos/*.json` (such as `sandbox_checks`, custom `checks`, `setup`,
 `protected_paths`, `instruction_files` or per-check `agent_may_run`), move
 those overrides into the repository's entry under `github` in
-`orchestrator.json` with `agy-orchestrator repo set`—or with
-`agy-orchestrator edit orchestrator` for fields `repo set` doesn't take, such as
+`orchestrator.json` with `orchestrator repo set`—or with
+`orchestrator edit orchestrator` for fields `repo set` doesn't take, such as
 `protected_paths`, `instruction_files` and per-check `agent_may_run`—and verify
 the resulting configuration before `start`, since standalone repo files are no
 longer read and `sandbox_checks` defaults to off.
@@ -496,11 +496,11 @@ that setup left behind, and what to do with each part:
 In this order, from the checkout:
 
 ```sh
-./bin/agy-orchestrator stop        # the old job, with the binary that started it
+./bin/orchestrator stop            # the old job, with the binary that started it
 gh release download --repo jkjamies/agy-sdlc --pattern install.sh
 sh install.sh                      # installs into ~/.local/bin
-agy-orchestrator doctor            # from ~/.local/bin, which must be on your PATH
-agy-orchestrator start --shared-user
+orchestrator doctor                # from ~/.local/bin, which must be on your PATH
+orchestrator start --shared-user
 rm -r bin                          # once start has switched the job
 ```
 
@@ -515,10 +515,10 @@ switches the job either way.
 In this order, since `stop` and `logout` read what the later steps remove:
 
 ```sh
-agy-orchestrator stop                                      # the job, and its file
-agy-orchestrator logout                                    # your login, on this Mac
+orchestrator stop                                          # the job, and its file
+orchestrator logout                                        # your login, on this Mac
 rm -rf ~/.agy-sdlc                                         # loses every record and its history
-rm ~/.local/bin/agy-orchestrator ~/.local/bin/agy-worker   # or the checkout's bin/
+rm ~/.local/bin/orchestrator ~/.local/bin/agy-worker       # or the checkout's bin/
 ```
 
 1. **`stop`** stops the job and the task running then, and removes
@@ -569,7 +569,7 @@ macOS user.
 
 ## Commands
 
-**`agy-orchestrator`.** Every command takes `--orchestrator`, `--app`,
+**`orchestrator`.** Every command takes `--orchestrator`, `--app`,
 `--github-login`, `--state`, `--outputs` and `--queue`:
 
 | Command | What it does |

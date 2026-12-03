@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/agent/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -103,7 +104,7 @@ func TestAgyChecksOutAndUpdatesTheRepoForTriageAndPlanning(t *testing.T) {
 		Model: func(in Input, repo repoconfig.Config) (string, error) {
 			return "gemini-4-argon", nil
 		},
-		Run: func(_ context.Context, dir, prompt, model, schemaPath string, _ time.Duration, sandbox bool) (agy.Run, error) {
+		Run: func(_ context.Context, dir, prompt, model, schemaPath string, _ time.Duration, sandbox bool) (agentrt.Run, error) {
 			if !sandbox {
 				t.Error("expected sandbox=true")
 			}
@@ -123,7 +124,7 @@ func TestAgyChecksOutAndUpdatesTheRepoForTriageAndPlanning(t *testing.T) {
 				out = `{"workable":true,"kind":"feature","risk":"low","reason":"clear scope"}`
 			}
 			body := fmt.Sprintf(`{"conversation_id":"c-1","status":"SUCCESS","structured_output":%s}`, out)
-			return agy.Parse(agy.Run{Stdout: []byte(body)}), nil
+			return agy.Parse(agentrt.Run{Stdout: []byte(body)}), nil
 		},
 	}
 
@@ -205,53 +206,53 @@ func TestAgyRefusesModificationsOrErrorsDuringReadOnlyPass(t *testing.T) {
 	cfg := repoconfig.Config{Name: "demo", CloneURL: "file://" + remote, BaseBranch: "main"}
 	rec := Input{ID: "KW-12", Key: "KW-12", Repo: "demo", Title: "T", Body: "B", Kind: "feature", Risk: "low"}
 
-	var hook func(dir string) (agy.Run, error)
+	var hook func(dir string) (agentrt.Run, error)
 	planner := &Agy{
 		Layout: ly,
 		Repos:  func(string) (repoconfig.Config, error) { return cfg, nil },
-		Run: func(_ context.Context, dir, _, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+		Run: func(_ context.Context, dir, _, _, _ string, _ time.Duration, _ bool) (agentrt.Run, error) {
 			return hook(dir)
 		},
 	}
 
 	// 1. Agent modifies a file in the checkout during planning.
-	hook = func(dir string) (agy.Run, error) {
+	hook = func(dir string) (agentrt.Run, error) {
 		_ = os.WriteFile(filepath.Join(dir, "main.go"), []byte("dirty\n"), 0o600)
-		return agy.Parse(agy.Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"plan":"1. x"}}`)}), nil
+		return agy.Parse(agentrt.Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"plan":"1. x"}}`)}), nil
 	}
 	if _, err := planner.Plan(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "modified files during a read-only pass") {
 		t.Fatalf("Plan() with modified file = %v", err)
 	}
 
 	// 2. Non-zero exit code, stall, and max-duration ceiling with denied tool permission.
-	hook = func(string) (agy.Run, error) {
-		return agy.Parse(agy.Run{ExitCode: 1, Stderr: `Action required the "write_file" permission, which was denied`}), nil
+	hook = func(string) (agentrt.Run, error) {
+		return agy.Parse(agentrt.Run{ExitCode: 1, Stderr: `Action required the "write_file" permission, which was denied`}), nil
 	}
 	if _, err := planner.Triage(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "agy denied write_file") {
 		t.Fatalf("Triage() with denied tool = %v", err)
 	}
-	hook = func(string) (agy.Run, error) {
-		return agy.Parse(agy.Run{ExitCode: -1, Stalled: 10 * time.Minute}), nil
+	hook = func(string) (agentrt.Run, error) {
+		return agy.Parse(agentrt.Run{ExitCode: -1, Stalled: 10 * time.Minute}), nil
 	}
 	if _, err := planner.Plan(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "agy stalled for 10m0s without output") {
 		t.Fatalf("Plan() with stalled turn = %v", err)
 	}
-	hook = func(string) (agy.Run, error) {
-		return agy.Parse(agy.Run{ExitCode: -1, TimedOut: 30 * time.Minute}), nil
+	hook = func(string) (agentrt.Run, error) {
+		return agy.Parse(agentrt.Run{ExitCode: -1, TimedOut: 30 * time.Minute}), nil
 	}
 	if _, err := planner.Plan(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "agy exceeded 30m0s max duration") {
 		t.Fatalf("Plan() with max-duration turn = %v", err)
 	}
 
 	// 3. Non-SUCCESS status and missing structured output.
-	hook = func(string) (agy.Run, error) {
-		return agy.Parse(agy.Run{Stdout: []byte(`{"status":"ERROR"}`)}), nil
+	hook = func(string) (agentrt.Run, error) {
+		return agy.Parse(agentrt.Run{Stdout: []byte(`{"status":"ERROR"}`)}), nil
 	}
 	if _, err := planner.Plan(context.Background(), rec); err == nil || !strings.Contains(err.Error(), `agy status "ERROR"`) {
 		t.Fatalf("Plan() with ERROR status = %v", err)
 	}
-	hook = func(string) (agy.Run, error) {
-		return agy.Parse(agy.Run{Stdout: []byte(`{"status":"SUCCESS","structured_output":null}`)}), nil
+	hook = func(string) (agentrt.Run, error) {
+		return agy.Parse(agentrt.Run{Stdout: []byte(`{"status":"SUCCESS","structured_output":null}`)}), nil
 	}
 	if _, err := planner.Plan(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "no structured output") {
 		t.Fatalf("Plan() with null structured_output = %v", err)
@@ -276,8 +277,8 @@ func TestAgyRefusesModificationsOrErrorsDuringReadOnlyPass(t *testing.T) {
 		t.Fatalf("Plan() with failing Clone = %v", err)
 	}
 	planner.Clone = nil
-	hook = func(string) (agy.Run, error) {
-		return agy.Run{}, errors.New("start agy failed")
+	hook = func(string) (agentrt.Run, error) {
+		return agentrt.Run{}, errors.New("start agy failed")
 	}
 	if _, err := planner.Plan(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "start agy failed") {
 		t.Fatalf("Plan() with failing Run = %v", err)
@@ -394,7 +395,7 @@ func TestAgyRouteChecksOutCandidatesAndVerifiesReadOnly(t *testing.T) {
 	rec := Input{ID: "KW-12", Key: "KW-12", Title: "T", Body: "B"}
 	router := &Agy{
 		Layout: ly,
-		Run: func(_ context.Context, dir, prompt, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+		Run: func(_ context.Context, dir, prompt, _, _ string, _ time.Duration, _ bool) (agentrt.Run, error) {
 			if !strings.Contains(prompt, "demo, other") || !strings.Contains(prompt, "call_mcp_tool") {
 				t.Errorf("route prompt missing candidate names or MCP guardrail: %q", prompt)
 			}
@@ -406,7 +407,7 @@ func TestAgyRouteChecksOutCandidatesAndVerifiesReadOnly(t *testing.T) {
 					t.Errorf("missing checkout for %s: %v", name, err)
 				}
 			}
-			return agy.Parse(agy.Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"repos":["other","demo"]}}`)}), nil
+			return agy.Parse(agentrt.Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"repos":["other","demo"]}}`)}), nil
 		},
 	}
 	if got, err := router.Route(context.Background(), rec, nil); err != nil || len(got) != 0 {
@@ -420,9 +421,9 @@ func TestAgyRouteChecksOutCandidatesAndVerifiesReadOnly(t *testing.T) {
 		t.Fatalf("Route() = %v, %v", got, err)
 	}
 	// Modifying a candidate checkout during Route fails the read-only check.
-	router.Run = func(_ context.Context, dir, _, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+	router.Run = func(_ context.Context, dir, _, _, _ string, _ time.Duration, _ bool) (agentrt.Run, error) {
 		_ = os.WriteFile(filepath.Join(dir, "other", "main.go"), []byte("dirty\n"), 0o600)
-		return agy.Parse(agy.Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"repos":["other"]}}`)}), nil
+		return agy.Parse(agentrt.Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"repos":["other"]}}`)}), nil
 	}
 	if _, err := router.Route(context.Background(), rec, candidates); err == nil || !strings.Contains(err.Error(), "modified files during a read-only pass") {
 		t.Fatalf("Route() with modified checkout = %v", err)
@@ -502,13 +503,13 @@ func TestAgyRunsConcurrentlyWhileAllWorkerSlotsAreHeld(t *testing.T) {
 	planner := &Agy{
 		Layout: ly,
 		Repos:  func(string) (repoconfig.Config, error) { return candidates[0], nil },
-		Run: func(_ context.Context, dir, _, _, schemaPath string, _ time.Duration, _ bool) (agy.Run, error) {
+		Run: func(_ context.Context, dir, _, _, schemaPath string, _ time.Duration, _ bool) (agentrt.Run, error) {
 			dirMu.Lock()
 			seenDirs = append(seenDirs, dir)
 			dirMu.Unlock()
 			schema, err := os.ReadFile(schemaPath)
 			if err != nil {
-				return agy.Run{}, err
+				return agentrt.Run{}, err
 			}
 			out := `{"plan":"1. Edit main.go","questions":[]}`
 			switch {
@@ -518,7 +519,7 @@ func TestAgyRunsConcurrentlyWhileAllWorkerSlotsAreHeld(t *testing.T) {
 				out = `{"repos":["demo"]}`
 			}
 			body := fmt.Sprintf(`{"conversation_id":"c","status":"SUCCESS","structured_output":%s}`, out)
-			return agy.Parse(agy.Run{Stdout: []byte(body)}), nil
+			return agy.Parse(agentrt.Run{Stdout: []byte(body)}), nil
 		},
 	}
 
@@ -576,7 +577,7 @@ func TestAgyWritesAndCleansPlanProgressSnapshots(t *testing.T) {
 	planner := &Agy{
 		Layout: ly,
 		Repos:  func(string) (repoconfig.Config, error) { return candidates[0], nil },
-		Run: func(_ context.Context, _, _, _, schemaPath string, _ time.Duration, _ bool) (agy.Run, error) {
+		Run: func(_ context.Context, _, _, _, schemaPath string, _ time.Duration, _ bool) (agentrt.Run, error) {
 			b, err := os.ReadFile(progPath)
 			if err != nil {
 				t.Fatalf("read active progress %s: %v", progPath, err)
@@ -589,7 +590,7 @@ func TestAgyWritesAndCleansPlanProgressSnapshots(t *testing.T) {
 
 			schema, err := os.ReadFile(schemaPath)
 			if err != nil {
-				return agy.Run{}, err
+				return agentrt.Run{}, err
 			}
 			out := `{"plan":"1. Edit main.go","questions":[]}`
 			switch {
@@ -599,7 +600,7 @@ func TestAgyWritesAndCleansPlanProgressSnapshots(t *testing.T) {
 				out = `{"repos":["demo"]}`
 			}
 			body := fmt.Sprintf(`{"conversation_id":"c","status":"SUCCESS","structured_output":%s}`, out)
-			return agy.Parse(agy.Run{Stdout: []byte(body)}), nil
+			return agy.Parse(agentrt.Run{Stdout: []byte(body)}), nil
 		},
 	}
 
@@ -642,7 +643,7 @@ func TestAgyWritesAndCleansPlanProgressSnapshots(t *testing.T) {
 	tr := startPlanProgress(filepath.Join(ly.State, "plans"), "KW-77", "planning", "kw-77-plan.steps.log")
 	defer tr.close()
 	idx := 4
-	tr.step(agy.TurnProgress{StepIndex: &idx, ToolName: "read_file", Breadcrumb: "step 4 read_file main.go"})
+	tr.step(agentrt.TurnProgress{StepIndex: &idx, ToolName: "read_file", Breadcrumb: "step 4 read_file main.go"})
 	b, err := os.ReadFile(progPath)
 	if err != nil {
 		t.Fatal(err)
@@ -659,7 +660,7 @@ func TestAgyWritesAndCleansPlanProgressSnapshots(t *testing.T) {
 func TestPlanProgressHelpersAndRunAgyCallback(t *testing.T) {
 	// Nil/empty guards and helpers.
 	var nilProg *planProgress
-	nilProg.step(agy.TurnProgress{ToolName: "read_file"})
+	nilProg.step(agentrt.TurnProgress{ToolName: "read_file"})
 	nilProg.write()
 	nilProg.close()
 	(&planProgress{}).write()
@@ -735,8 +736,8 @@ func TestAgyStageTelemetryAcrossRouteTriageAndGrillPlan(t *testing.T) {
 		ModelWhy: func(_ Input, _ repoconfig.Config) (string, string, error) {
 			return "gemini-3.8-flash-high", "repo rule", nil
 		},
-		Run: func(_ context.Context, _, _, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
-			return agy.Parse(agy.Run{Stdout: []byte(nextJSON)}), nil
+		Run: func(_ context.Context, _, _, _, _ string, _ time.Duration, _ bool) (agentrt.Run, error) {
+			return agy.Parse(agentrt.Run{Stdout: []byte(nextJSON)}), nil
 		},
 	}
 
@@ -767,9 +768,9 @@ func TestAgyStageTelemetryAcrossRouteTriageAndGrillPlan(t *testing.T) {
 
 	// Elapsed fallback when DurationSeconds is missing from the envelope.
 	nextJSON = `{"status":"SUCCESS","usage":{"input_tokens":500,"output_tokens":100},"structured_output":{"plan":"1. Edit file","questions":["Keep API?"]}}`
-	a.Run = func(_ context.Context, _, _, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+	a.Run = func(_ context.Context, _, _, _, _ string, _ time.Duration, _ bool) (agentrt.Run, error) {
 		time.Sleep(5 * time.Millisecond)
-		return agy.Parse(agy.Run{Stdout: []byte(nextJSON)}), nil
+		return agy.Parse(agentrt.Run{Stdout: []byte(nextJSON)}), nil
 	}
 	plan, qs, sr, err := a.GrillPlanStage(context.Background(), rec)
 	if err != nil || plan != "1. Edit file" || len(qs) != 1 || sr == nil {
@@ -799,13 +800,13 @@ func TestAgyStageTelemetryPreservedOnFailure(t *testing.T) {
 		ModelWhy: func(_ Input, _ repoconfig.Config) (string, string, error) {
 			return "gemini-3.8-flash-high", "repo rule", nil
 		},
-		Run: func(_ context.Context, dir, _, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+		Run: func(_ context.Context, dir, _, _, _ string, _ time.Duration, _ bool) (agentrt.Run, error) {
 			if writeDirty {
 				if wErr := os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("x"), 0o600); wErr != nil {
-					return agy.Run{}, wErr
+					return agentrt.Run{}, wErr
 				}
 			}
-			parsed := agy.Parse(agy.Run{Stdout: []byte(nextJSON)})
+			parsed := agy.Parse(agentrt.Run{Stdout: []byte(nextJSON)})
 			if parsed.Envelope.Status == "ERROR" {
 				return parsed, errors.New("agy error")
 			}
@@ -915,15 +916,15 @@ func TestAgyStageStartupRetryAndScrubbedErrorDetail(t *testing.T) {
 
 	// extractStructured surfaces scrubbed Envelope.Error details.
 	tok := "ghp_" + strings.Repeat("a1B2", 9)
-	exitErrRun := agy.Run{
+	exitErrRun := agentrt.Run{
 		ExitCode: 1,
-		Envelope: agy.Envelope{Status: "ERROR", Error: json.RawMessage(`"failed to start conversation: backend returned an empty conversation id"`)},
+		Envelope: agentrt.Envelope{Status: "ERROR", Error: json.RawMessage(`"failed to start conversation: backend returned an empty conversation id"`)},
 	}
 	if _, _, err := extractStructured(exitErrRun, "m", "w", time.Second); err == nil || !strings.Contains(err.Error(), "agy exited 1: failed to start conversation: backend returned an empty conversation id") {
 		t.Fatalf("extractStructured(exit) = %v", err)
 	}
-	statusErrRun := agy.Run{
-		Envelope: agy.Envelope{Status: "ERROR", Error: json.RawMessage(`"503 Service Unavailable ` + tok + `"`)},
+	statusErrRun := agentrt.Run{
+		Envelope: agentrt.Envelope{Status: "ERROR", Error: json.RawMessage(`"503 Service Unavailable ` + tok + `"`)},
 	}
 	if _, _, err := extractStructured(statusErrRun, "m", "w", time.Second); err == nil || !strings.Contains(err.Error(), `agy status "ERROR": [credential withheld]`) || strings.Contains(err.Error(), "ghp_") {
 		t.Fatalf("extractStructured(secret) = %v", err)
@@ -982,7 +983,7 @@ func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
 		}
 		return "gemini-4-argon", "plan default", nil
 	}
-	a.Run = func(_ context.Context, _, prompt, model, schemaPath string, _ time.Duration, _ bool) (agy.Run, error) {
+	a.Run = func(_ context.Context, _, prompt, model, schemaPath string, _ time.Duration, _ bool) (agentrt.Run, error) {
 		if b, rerr := os.ReadFile(progPath); rerr == nil {
 			var cur task.PlanProgress
 			if uerr := json.Unmarshal(b, &cur); uerr == nil {
@@ -993,16 +994,16 @@ func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
 		seenPrompt = prompt
 		seenModel = model
 		if runErr != nil {
-			return agy.Run{}, runErr
+			return agentrt.Run{}, runErr
 		}
 		schema, serr := os.ReadFile(schemaPath)
 		if serr != nil {
-			return agy.Run{}, serr
+			return agentrt.Run{}, serr
 		}
 		if !strings.Contains(string(schema), `"workable"`) || !strings.Contains(string(schema), `"questions"`) {
-			return agy.Run{}, fmt.Errorf("unexpected schema: %s", schema)
+			return agentrt.Run{}, fmt.Errorf("unexpected schema: %s", schema)
 		}
-		return agy.Parse(agy.Run{Stdout: []byte(nextJSON)}), nil
+		return agy.Parse(agentrt.Run{Stdout: []byte(nextJSON)}), nil
 	}
 
 	rec := Input{
@@ -1201,14 +1202,14 @@ func TestAgyPlanTargetsCaptureResolutionBoundsAndFiltering(t *testing.T) {
 	a := &Agy{
 		Layout: ly,
 		Repos:  func(string) (repoconfig.Config, error) { return cfg, nil },
-		Run: func(_ context.Context, _, _, _, schemaPath string, _ time.Duration, _ bool) (agy.Run, error) {
+		Run: func(_ context.Context, _, _, _, schemaPath string, _ time.Duration, _ bool) (agentrt.Run, error) {
 			sb, serr := os.ReadFile(schemaPath)
 			if serr != nil {
 				t.Fatal(serr)
 			}
 			seenSchemas = append(seenSchemas, string(sb))
 			body := fmt.Sprintf(`{"conversation_id":"c-1","status":"SUCCESS","structured_output":%s}`, respJSON)
-			return agy.Parse(agy.Run{Stdout: []byte(body)}), nil
+			return agy.Parse(agentrt.Run{Stdout: []byte(body)}), nil
 		},
 	}
 	in := Input{ID: "KW-99", Key: "KW-99", Repo: "demo", Title: "Plan targets", Body: "Test", Kind: "feature", Risk: "low"}
@@ -1320,7 +1321,7 @@ func TestAgyPlanTargetsCaptureResolutionBoundsAndFiltering(t *testing.T) {
 
 func TestAgyContextStagingAndFencing(t *testing.T) {
 	t.Parallel()
-	stageDir, err := os.MkdirTemp("/tmp", "agy-ctx-test-")
+	stageDir, err := os.MkdirTemp("/tmp", "sdlc-ctx-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
