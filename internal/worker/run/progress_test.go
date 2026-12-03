@@ -25,20 +25,16 @@ type progressTurnHookAgent struct {
 	calls  int
 }
 
-func (p *progressTurnHookAgent) Run(ctx context.Context, dir, prompt, conv string) (agentrt.Run, error) {
-	return p.base.Run(ctx, dir, prompt, conv)
-}
-
 func (p *progressTurnHookAgent) Resolve(ctx context.Context, dir string) (agentrt.Model, error) {
 	return p.base.Resolve(ctx, dir)
 }
 
-func (p *progressTurnHookAgent) RunTurnOpts(ctx context.Context, dir, prompt, conv string, opts agentrt.TurnOpts) (agentrt.Run, error) {
+func (p *progressTurnHookAgent) RunTurn(ctx context.Context, dir, prompt, conv string, opts agentrt.TurnOpts) (agentrt.Run, error) {
 	p.calls++
 	if p.onCall != nil {
 		p.onCall(p.calls, opts)
 	}
-	return p.base.RunTurn(ctx, dir, prompt, conv, opts.MaxDuration, opts.Steps)
+	return p.base.RunTurn(ctx, dir, prompt, conv, opts)
 }
 
 func readProgressFile(t *testing.T, path string) task.Progress {

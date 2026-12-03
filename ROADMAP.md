@@ -83,6 +83,20 @@ updates this file.
 
 ## In review
 
+- **Go ADK v2 coding runtime and slim `cmd/adk-worker` binary (`#91`, Phase 2 of `#89`):**
+  implementing `internal/agent/adk` with pure-Go `os.Root`-confined read/write
+  tools, exact-argv `run_check` with `proc.CleanEnv`/`proc.KillGroup`/`secretscan`,
+  schema-checked `submit_report` (`SkipSummarization: true`), `MaxLLMCalls`
+  (`DefaultMaxSteps = 150`), and `InMemoryService` session eviction; streamlining
+  `internal/agent/models` to official Gemini Developer API and Vertex AI
+  (dropping Ollama and using `cloud.google.com/go/auth/credentials` for optional
+  private `credentials_file` without mutating process env); extending
+  `repoconfig.ValidModel` for Vertex resource paths; collapsing `agentrt.Agent`,
+  moving AGY schema/sandbox ownership into `agy.NewFactory`, and adding neutral
+  `Run.Incomplete`/`Runtime` plus `PromptScopeProvider`; extracting pure-stdlib
+  `internal/worker/workercli` and shipping slim `cmd/adk-worker` (`run`, `serve`,
+  `version` only, zero GitHub/publisher links); and enforcing the updated
+  boundaries in `internal/check/archcheck`.
 - **Backend-neutral `agentrt` contract, `internal/agent/` layer, and `cmd/orchestrator` (`#90`, Phase 1 of `#89`):**
   zero-behavior-change prerequisite refactor extracting the pure-stdlib
   `internal/platform/agentrt` turn contract and report schemas, establishing

@@ -18,9 +18,10 @@ verified:
 `internal/agent/agy` sits in the peer `internal/agent/` layer (linking only
 the standard library and non-GitHub `internal/platform/` packages, with zero
 third-party dependencies) and implements [agentrt](/modules/agentrt.md)'s
-`Agent`, `TurnAgent`, `TurnOptsAgent`, and `ModelLister` interfaces on `Runner`
-for headless turns of Antigravity's CLI (`Run`, `RunWithSteps`, `RunTurn`, and
-`RunTurnOpts`), plus `NewFactory(bin)` returning an `agentrt.Factory` injected
+`Agent`, `ModelLister`, and `PromptScopeProvider` interfaces on `Runner`
+for headless turns of Antigravity's CLI (`Run`, `RunWithSteps`, and
+`RunTurn(ctx, dir, prompt, conversationID, opts)`), plus
+`NewFactory(bin, sandbox)` returning an `agentrt.Factory` injected
 into [worker](/modules/worker.md) by `cmd/agy-worker` and `cmd/orchestrator`:
 
 ```sh
@@ -41,7 +42,7 @@ the process group (`proc.Group`) and records `Run.Stalled` or `Run.TimedOut`.
 After a normal exit, the group is left alone so `agy` is not cut off if it is
 replacing its own binary in the background. A non-zero exit is the run's own
 exit code, for `Problem` to judge, and only an `agy` that won't start is an
-error. Before a turn begins producing work, `RunTurnOpts` retries transient
+error. Before a turn begins producing work, `RunTurn` retries transient
 pre-turn startup failures (where the context is active, `Stalled == 0`,
 `TimedOut == 0`, `len(Denied) == 0`, no `step_update` or `text_delta` arrived, `NumTurns == 0`,
 reported token usage is zero, and `Envelope.Error` or `Stderr` indicates a
@@ -61,7 +62,7 @@ steps while preserving `ACTIVE`, `DONE`, and `ERROR` transitions), and reports
 live `TurnProgress` (stage step index/state/tool/target/breadcrumb,
 turn-accumulated `Usage` with `TurnDelta: true` on `step_update` events versus
 cumulative conversation `Usage` with `TurnDelta: false` on terminal `result`,
-and separate single-step `LastStepUsage`) through `TurnOpts.OnProgress` / `RunTurnOpts`
+and separate single-step `LastStepUsage`) through `TurnOpts.OnProgress`
 callbacks. Because `agy` emits `step_update.usage` per individual LLM step while
 terminal `result.usage` is cumulative across the conversation, `streamState`
 (and `Parse`'s fallback on failed/stalled turns without `result`) accumulates
@@ -219,12 +220,13 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
 
 ## Worker factory and schemas
 
-`NewFactory(bin)` returns an `agentrt.Factory` that constructs a `*Runner` from
+`NewFactory(bin, sandbox)` returns an `agentrt.Factory` that writes
+`agentrt.ReportSchema` or `agentrt.ResolveSchema` ([agentrt](/modules/agentrt.md))
+to `<state>/schemas/slot-<slot>-<schema>.json` and constructs a `*Runner` from
 an `agentrt.AgentSpec`: picking `spec.Model()`, applying
-`SlotSettingsForMode(spec.Sandbox, spec.Layout.Work, spec.Layout.State, spec.Task.ID, spec.Slot, spec.Slots, spec.ReadOnlyDirs...)`,
-propagating `spec.SchemaPath` and `spec.Task.Budget.AgentTimeout()`, and passing
-the scrubbed environment (`proc.CleanEnv` plus repo-config `Env` pass-through).
-[worker](/modules/worker.md) writes `agentrt.ReportSchema` or
-`agentrt.ResolveSchema` ([agentrt](/modules/agentrt.md)) to
-`<state>/schemas/slot-<slot>-<schema>.json` before invoking the injected
-factory.
+`SlotSettingsForMode(sandbox, spec.Layout.Work, spec.Layout.State, spec.Task.ID, spec.Slot, spec.Slots, spec.ReadOnlyDirs...)`,
+setting `Sandbox`, `SchemaPath`, and `spec.Task.Budget.AgentTimeout()`, and
+passing the scrubbed environment (`proc.CleanEnv` plus repo-config `Env`
+pass-through). `Runner.PromptScope(cfg)` supplies AGY's sandboxed or unsandboxed
+command-scope rules (`TreeCommandRules` vs. `agent_may_run`-only), read/tool
+rules, and raw-JSON report footer to [turn](/modules/turn.md).

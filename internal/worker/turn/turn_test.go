@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,10 +27,9 @@ type fakeAgent struct {
 	model     agentrt.Model
 	modelErr  error
 	modelDirs []string
-	optsCalls int
-	turnCalls int
 	runCalls  int
 	stepEmit  *agentrt.TurnProgress
+	scope     *agentrt.PromptScope
 }
 
 func (a *fakeAgent) Resolve(_ context.Context, dir string) (agentrt.Model, error) {
@@ -53,30 +51,19 @@ func (a *fakeAgent) next(prompt, conv string) (agentrt.Run, error) {
 	return agentrt.Run{}, err
 }
 
-func (a *fakeAgent) Run(_ context.Context, _, prompt, conv string) (agentrt.Run, error) {
+func (a *fakeAgent) RunTurn(_ context.Context, _, prompt, conv string, opts agentrt.TurnOpts) (agentrt.Run, error) {
 	a.runCalls++
-	return a.next(prompt, conv)
-}
-
-type fakeTurnAgent struct {
-	*fakeAgent
-}
-
-func (a fakeTurnAgent) RunTurn(_ context.Context, _, prompt, conv string, _ time.Duration, _ io.Writer) (agentrt.Run, error) {
-	a.turnCalls++
-	return a.next(prompt, conv)
-}
-
-type fakeOptsAgent struct {
-	*fakeAgent
-}
-
-func (a fakeOptsAgent) RunTurnOpts(_ context.Context, _, prompt, conv string, opts agentrt.TurnOpts) (agentrt.Run, error) {
-	a.optsCalls++
 	if a.stepEmit != nil && opts.OnProgress != nil {
 		opts.OnProgress(*a.stepEmit)
 	}
 	return a.next(prompt, conv)
+}
+
+func (a *fakeAgent) PromptScope(_ repoconfig.Config) agentrt.PromptScope {
+	if a.scope != nil {
+		return *a.scope
+	}
+	return agentrt.PromptScope{}
 }
 
 func okRun(conv string, numTurns int, in, out int64) agentrt.Run {
@@ -507,7 +494,7 @@ func TestRunnerResolveModelAndRoundLifecycle(t *testing.T) {
 	var gotStep bool
 	var gotRecorded bool
 	rOpts := &Runner{
-		Agent:          fakeOptsAgent{agOpts},
+		Agent:          agOpts,
 		Task:           newTestTask(),
 		Config:         newTestConfig(),
 		Checkout:       t.TempDir(),
@@ -534,7 +521,7 @@ func TestRunnerResolveModelAndRoundLifecycle(t *testing.T) {
 	agCont := &fakeAgent{runs: []agentrt.Run{stalled, okRun("conv-2", 2, 50, 10)}}
 	var slept []time.Duration
 	rCont := &Runner{
-		Agent:      fakeTurnAgent{agCont},
+		Agent:      agCont,
 		Task:       newTestTask(),
 		Config:     newTestConfig(),
 		Checkout:   t.TempDir(),
@@ -548,8 +535,45 @@ func TestRunnerResolveModelAndRoundLifecycle(t *testing.T) {
 	conv = ""
 	rd = task.Round{N: 2}
 	out = rCont.RunRound(context.Background(), &rd, "hello", &conv)
-	if out.FailReason != "" || len(slept) != 1 || slept[0] != 5*time.Second || agCont.turnCalls != 2 {
-		t.Fatalf("continuation RunRound = %+v, slept=%v, calls=%d", out, slept, agCont.turnCalls)
+	if out.FailReason != "" || len(slept) != 1 || slept[0] != 5*time.Second || agCont.runCalls != 2 {
+		t.Fatalf("continuation RunRound = %+v, slept=%v, calls=%d", out, slept, agCont.runCalls)
+	}
+
+	// Neutral Incomplete flag triggers continuation without faking subprocess ExitCode or ERROR status.
+	incomplete := agentrt.Run{
+		Runtime:          "adk",
+		Incomplete:       true,
+		IncompleteReason: "reached max_steps (150)",
+		UsageIsTurnDelta: true,
+		Envelope:         agentrt.Envelope{ConversationID: "conv-adk", Status: "INCOMPLETE", Usage: &agentrt.Usage{InputTokens: 20, OutputTokens: 10, TotalTokens: 30}},
+	}
+	adkOK := okRun("conv-adk", 1, 40, 20)
+	adkOK.Runtime = "adk"
+	adkOK.UsageIsTurnDelta = true
+	agInc := &fakeAgent{
+		runs: []agentrt.Run{incomplete, adkOK},
+		scope: &agentrt.PromptScope{
+			Continuation: "Call submit_report now.\n",
+		},
+	}
+	var incSleeps []time.Duration
+	rInc := &Runner{
+		Agent:      agInc,
+		Task:       newTestTask(),
+		Config:     newTestConfig(),
+		Checkout:   t.TempDir(),
+		OutDir:     outDir,
+		StartedAt:  baseTime,
+		Now:        func() time.Time { return baseTime.Add(time.Second) },
+		Sleep:      func(_ context.Context, d time.Duration) error { incSleeps = append(incSleeps, d); return nil },
+		TreeIntact: func(context.Context) bool { return true },
+		OnProgress: func(bool, func(*task.Progress)) {},
+	}
+	conv = ""
+	rd = task.Round{N: 3}
+	out = rInc.RunRound(context.Background(), &rd, "hello", &conv)
+	if out.FailReason != "" || len(incSleeps) != 1 || agInc.runCalls != 2 || rd.Tokens != 90 || agInc.prompts[1] != "Call submit_report now.\n" {
+		t.Fatalf("incomplete RunRound = %+v, rd=%+v, prompts=%q", out, rd, agInc.prompts)
 	}
 
 	// Double stall stops early after 1 continuation.
@@ -1606,5 +1630,64 @@ func TestBriefAndResolveBriefIncludeHydratedContext(t *testing.T) {
 	}
 	if strings.Contains(rb, "cached-url-pass") || !strings.Contains(rb, "Clean runbook (https://docs.example.com/spec)") {
 		t.Fatalf("ResolveBrief credential/clean title check failed:\n%s", rb)
+	}
+}
+
+func TestPromptsUsesPromptScopeProvider(t *testing.T) {
+	t.Parallel()
+	scope := agentrt.PromptScope{
+		CommandScope:     "Use typed tools and run_check only.",
+		ToolRules:        "Only checkout tools are available.",
+		ReadDiscipline:   "Use grep_search and list_dir before read_file.",
+		ReportFooter:     "- Call submit_report when done.\n",
+		ResolveFooter:    "- Call submit_report with all threads.\n",
+		SyncFooter:       "- Call submit_report with threads=[].\n",
+		Continuation:     "Resume and call submit_report.\n",
+		UnsandboxedShell: true,
+	}
+	ag := &fakeAgent{scope: &scope}
+	p := Prompts{
+		Fence:       func(label string) string { return label + "-fixed" },
+		Scope:       ag,
+		PlanTargets: []task.ResolvedPlanTarget{{Target: task.PlanTarget{Path: "main.go"}, Drift: task.DriftUnchanged}},
+	}
+	cfg := newTestConfig()
+	brief := p.Brief(newTestTask(), cfg, "/work", nil)
+	for _, want := range []string{scope.CommandScope, scope.ToolRules, scope.ReadDiscipline, scope.ReportFooter} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("Brief missing injected scope %q:\n%s", want, brief)
+		}
+	}
+	if strings.Contains(brief, "call_mcp_tool") || strings.Contains(brief, "grep -n") {
+		t.Errorf("Brief leaked AGY assumptions when PromptScopeProvider was supplied:\n%s", brief)
+	}
+
+	rt := newTestTask()
+	rt.Kind = task.KindResolve
+	rt.PR = &task.PullRequest{
+		Number:  7,
+		HeadRef: "agy/T-1",
+		Round:   1,
+		Threads: []task.Thread{{ID: "T1", Path: "main.go", Line: 1, Asks: []task.Ask{{Author: "rev", Body: "fix"}}}},
+	}
+	rb := p.ResolveBrief(rt, cfg, "/work", nil, nil)
+	if !strings.Contains(rb, scope.ResolveFooter) || strings.Contains(rb, "answer with the JSON object") {
+		t.Errorf("ResolveBrief did not use ResolveFooter:\n%s", rb)
+	}
+
+	st := newTestTask()
+	st.Kind = task.KindResolve
+	st.PR = &task.PullRequest{Number: 7, HeadRef: "agy/T-1", BaseSHA: strings.Repeat("a", 40), Round: 1}
+	sb := p.ResolveBrief(st, cfg, "/work", nil, nil)
+	if !strings.Contains(sb, scope.SyncFooter) || strings.Contains(sb, "answer with the JSON object") {
+		t.Errorf("ResolveBrief(pure sync) did not use SyncFooter:\n%s", sb)
+	}
+
+	if got := p.Continuation(); got != scope.Continuation {
+		t.Errorf("Continuation() = %q, want %q", got, scope.Continuation)
+	}
+	dr := p.DenialRecovery([]string{"run_check"}, nil, "/work", cfg, "")
+	if !strings.Contains(dr, scope.CommandScope) {
+		t.Errorf("DenialRecovery missing injected CommandScope:\n%s", dr)
 	}
 }

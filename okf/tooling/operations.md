@@ -619,3 +619,11 @@ macOS user.
 | `resolve --repo NAME --pr N [--sync]` | plans a fix round or base sync from a pull request's review, or hands it off at the cap |
 | `serve [--queue DIR \| --connect SOCKET --owner-login FILE] [--shared-user] [--concurrency N] [--idle D] [--once]` | takes tasks from the orchestrator's queue, up to `--concurrency` (3 by default, 1..8) in parallel, until stopped |
 | `version` | says which build this is |
+
+**`adk-worker`.** Slim Go ADK v2 worker binary (`run`, `serve`, and `version` only, linking zero GitHub or publisher code); `run` and `serve` take `--work`, `--state`, `--provider`, `--api-key-file`, `--project`, `--location`, `--credentials-file`, `--default-model`, `--max-steps`, `--owner-login`, `--shared-user`, and `--keep-checkout` ([CLI](/modules/cli.md), [adk](/modules/adk.md)):
+
+| Command | What it does |
+|---|---|
+| `run --task FILE [--provider gemini\|vertex] [--api-key-file FILE] [--project ID --location REGION] [--credentials-file FILE] [--default-model M] [--max-steps N] [--shared-user] [--keep-checkout]` | runs one task through the Go ADK v2 coding runtime: the clone, ADK turns with `os.Root` tools, the checks and the review. Exits 0 when ready, 2 when it needs a person, 3 when unreviewed, 1 on failure |
+| `serve [--queue DIR \| --connect SOCKET --owner-login FILE] [--provider gemini\|vertex] [--shared-user] [--concurrency N] [--idle D] [--once]` | takes tasks from the orchestrator's queue using the Go ADK v2 coding runtime, up to `--concurrency` (3 by default, 1..8) in parallel, until stopped |
+| `version` | says which build this is |

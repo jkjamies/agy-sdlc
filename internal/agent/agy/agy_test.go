@@ -721,7 +721,7 @@ func TestRunTurnOptsStreamsProgressAndUsesRunnerSteps(t *testing.T) {
 	var runnerSteps bytes.Buffer
 	r := Runner{Bin: bin, SchemaPath: filepath.Join(dir, "schema.json"), Steps: &runnerSteps}
 	var seen []agentrt.TurnProgress
-	run, err := r.RunTurnOpts(context.Background(), dir, "hi", "", agentrt.TurnOpts{
+	run, err := r.RunTurn(context.Background(), dir, "hi", "", agentrt.TurnOpts{
 		OnProgress: func(p agentrt.TurnProgress) {
 			seen = append(seen, p)
 		},
@@ -1069,7 +1069,7 @@ func TestNewFactoryConfiguresRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	factory := NewFactory("")
+	factory := NewFactory("", true)
 	cfg := repoconfig.Config{Model: "repo-model", Env: map[string]string{"A": "1", "B": "two"}}
 	for _, tc := range []struct {
 		taskModel, cfgModel, want string
@@ -1080,13 +1080,11 @@ func TestNewFactoryConfiguresRunner(t *testing.T) {
 	} {
 		cfg.Model = tc.cfgModel
 		ag, err := factory(agentrt.AgentSpec{
-			Task:       task.Task{ID: "T-1", Kind: task.KindNew, Budget: task.Budget{Model: tc.taskModel, AgentTimeout: task.Duration(7 * time.Minute)}},
-			Config:     cfg,
-			Layout:     ly,
-			Slot:       1,
-			Slots:      3,
-			Sandbox:    true,
-			SchemaPath: "/tmp/schema.json",
+			Task:   task.Task{ID: "T-1", Kind: task.KindNew, Budget: task.Budget{Model: tc.taskModel, AgentTimeout: task.Duration(7 * time.Minute)}},
+			Config: cfg,
+			Layout: ly,
+			Slot:   1,
+			Slots:  3,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1095,8 +1093,14 @@ func TestNewFactoryConfiguresRunner(t *testing.T) {
 		if !ok {
 			t.Fatalf("NewFactory returned %T, want Runner", ag)
 		}
-		if r.Model != tc.want || r.Bin != "agy" || !r.Sandbox || r.Timeout != 7*time.Minute || r.SchemaPath != "/tmp/schema.json" {
+		if r.Model != tc.want || r.Bin != "agy" || !r.Sandbox || r.Timeout != 7*time.Minute || filepath.Base(r.SchemaPath) != "slot-1-agent-report.json" {
 			t.Errorf("Runner = %+v; want model %s", r, tc.want)
+		}
+		if b, err := os.ReadFile(r.SchemaPath); err != nil || string(b) != agentrt.ReportSchema {
+			t.Errorf("new schema = %s, %v", r.SchemaPath, err)
+		}
+		if info, err := os.Stat(filepath.Dir(r.SchemaPath)); err != nil || info.Mode().Perm() != layout.DirMode {
+			t.Errorf("schemas dir = %v, %v", info, err)
 		}
 		env := slices.Clone(r.Env)
 		slices.Sort(env)
@@ -1104,7 +1108,64 @@ func TestNewFactoryConfiguresRunner(t *testing.T) {
 			t.Errorf("Runner.Env = %q", env)
 		}
 	}
+	agRes, err := factory(agentrt.AgentSpec{
+		Task:   task.Task{ID: "T-2", Kind: task.KindResolve},
+		Config: cfg,
+		Layout: ly,
+		Slot:   2,
+		Slots:  3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resRunner := agRes.(Runner)
+	if b, err := os.ReadFile(resRunner.SchemaPath); err != nil || string(b) != agentrt.ResolveSchema || filepath.Base(resRunner.SchemaPath) != "slot-2-agent-report-resolve.json" {
+		t.Errorf("resolve schema = %s, %v", resRunner.SchemaPath, err)
+	}
 	if _, err := factory(agentrt.AgentSpec{Layout: layout.Layout{Work: "relative", State: "/tmp/state"}, Slot: 1, Slots: 3}); err == nil {
 		t.Fatal("NewFactory with invalid layout succeeded, want error")
+	}
+	badDirLy, err := layout.New(filepath.Join(t.TempDir(), "work"), filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDirLy.State, "schemas"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factory(agentrt.AgentSpec{Task: task.Task{ID: "T-3"}, Layout: badDirLy, Slot: 1, Slots: 3}); err == nil {
+		t.Fatal("NewFactory with file at schemas dir succeeded, want error")
+	}
+	badFileLy, err := layout.New(filepath.Join(t.TempDir(), "work"), filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(badFileLy.State, "schemas", "slot-1-agent-report.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factory(agentrt.AgentSpec{Task: task.Task{ID: "T-4"}, Layout: badFileLy, Slot: 1, Slots: 3}); err == nil {
+		t.Fatal("NewFactory with dir at schema file succeeded, want error")
+	}
+}
+
+func TestRunnerPromptScope(t *testing.T) {
+	t.Parallel()
+	withChecks := repoconfig.Config{
+		Checks: []repoconfig.Check{{Name: "test", Command: []string{"go", "test", "./..."}, AgentMayRun: true}},
+	}
+	s1 := (Runner{Sandbox: true}).PromptScope(withChecks)
+	if s1.UnsandboxedShell || !strings.Contains(s1.CommandScope, "go test ./...") || !strings.Contains(s1.CommandScope, "mkdir [-p]") || !strings.Contains(s1.ToolRules, "call_mcp_tool") {
+		t.Errorf("sandboxed with checks scope = %+v", s1)
+	}
+	s2 := (Runner{Sandbox: true}).PromptScope(repoconfig.Config{})
+	if s2.UnsandboxedShell || !strings.Contains(s2.CommandScope, "Do not run build, test, or git commands") || !strings.Contains(s2.CommandScope, "mkdir [-p]") {
+		t.Errorf("sandboxed without checks scope = %+v", s2)
+	}
+	s3 := (Runner{Sandbox: false}).PromptScope(withChecks)
+	if !s3.UnsandboxedShell || !strings.Contains(s3.CommandScope, "go test ./...") || strings.Contains(s3.CommandScope, "mkdir") {
+		t.Errorf("unsandboxed with checks scope = %+v", s3)
+	}
+	s4 := (Runner{Sandbox: false}).PromptScope(repoconfig.Config{})
+	if !s4.UnsandboxedShell || !strings.Contains(s4.CommandScope, "edit files with file tools only") {
+		t.Errorf("unsandboxed without checks scope = %+v", s4)
 	}
 }

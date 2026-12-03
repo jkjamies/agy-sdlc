@@ -144,6 +144,7 @@ const ResolveSchema = `{
 
 // Run is the outcome of one agent turn.
 type Run struct {
+	Runtime          string // runtime label for diagnostics (e.g. "agy", "adk"); defaults to "agy" when empty
 	Envelope         Envelope
 	Report           Report
 	Stdout           []byte
@@ -151,10 +152,12 @@ type Run struct {
 	ExitCode         int
 	Stalled          time.Duration // non-zero when killed after this much inactivity
 	TimedOut         time.Duration // non-zero when killed at this wall-clock ceiling
+	Incomplete       bool          // true when the turn stopped early (e.g. step cap or transient API error) and can continue
+	IncompleteReason string        // human-readable reason when Incomplete is true
 	Denied           []string      // permissions auto-denied, from stderr
 	DeniedDetails    []string      // bounded, scrubbed tool/command details from aborted step_update events when Denied is non-empty
 	ContextTokens    int64         // latest active single-step context window (input + cache_read) from step_update
-	UsageIsTurnDelta bool          // true when Envelope.Usage came from accumulated step_update fallback
+	UsageIsTurnDelta bool          // true when Envelope.Usage is this turn's delta rather than a cumulative conversation total
 }
 
 // TurnProgress reports one live step or token update during an agent turn.
@@ -185,39 +188,58 @@ type AgentSpec struct {
 	Layout       layout.Layout
 	Slot         int
 	Slots        int
-	Sandbox      bool
 	ReadOnlyDirs []string
-	SchemaPath   string
+	// CheckSandbox wraps an agent-run check command inside the slot's Seatbelt
+	// sandbox when Config.SandboxChecks is enabled; nil otherwise.
+	CheckSandbox func(argv []string) ([]string, error)
 }
 
 // Model returns the configured model name for s, preferring the task's budget
 // model, then the repo config's model, then task.DefaultModel.
 func (s AgentSpec) Model() string {
+	return s.ModelWithDefault(task.DefaultModel)
+}
+
+// ModelWithDefault returns the configured model name for s, preferring the
+// task's budget model, then the repo config's model, then fallback (or
+// task.DefaultModel when fallback is empty).
+func (s AgentSpec) ModelWithDefault(fallback string) string {
 	if s.Task.Budget.Model != "" {
 		return s.Task.Budget.Model
 	}
 	if s.Config.Model != "" {
 		return s.Config.Model
 	}
+	if fallback != "" {
+		return fallback
+	}
 	return task.DefaultModel
 }
 
 // Agent runs coding turns against a checkout and resolves the model it runs on.
 type Agent interface {
-	Run(ctx context.Context, dir, prompt, conversationID string) (Run, error)
+	RunTurn(ctx context.Context, dir, prompt, conversationID string, opts TurnOpts) (Run, error)
 	Resolve(ctx context.Context, dir string) (Model, error)
 }
 
-// TurnAgent is implemented by Agent adapters that stream live step breadcrumbs
-// and accept a per-turn wall-clock ceiling.
-type TurnAgent interface {
-	RunTurn(ctx context.Context, dir, prompt, conversationID string, maxDuration time.Duration, steps io.Writer) (Run, error)
+// PromptScope carries runtime-specific prompt text for a coding agent's tool
+// and command scope, read/tool discipline rules, and report submission
+// instructions. Any empty field falls back to the turn package's default text.
+type PromptScope struct {
+	CommandScope     string
+	ToolRules        string
+	ReadDiscipline   string
+	ReportFooter     string
+	ResolveFooter    string
+	SyncFooter       string
+	Continuation     string
+	UnsandboxedShell bool
 }
 
-// TurnOptsAgent is implemented by Agent adapters that accept RunTurnOpts with
-// live step and token progress callbacks.
-type TurnOptsAgent interface {
-	RunTurnOpts(ctx context.Context, dir, prompt, conversationID string, opts TurnOpts) (Run, error)
+// PromptScopeProvider is optionally implemented by an Agent to supply
+// runtime-specific prompt sections without runtime conditionals in turn.
+type PromptScopeProvider interface {
+	PromptScope(cfg repoconfig.Config) PromptScope
 }
 
 // ModelLister lists the models an agent runtime can execute.
@@ -276,35 +298,51 @@ func ParseReport(raw json.RawMessage) (Report, error) {
 	return rep, nil
 }
 
+func (r Run) runtimeLabel() string {
+	if s := cleanErrorLabel(r.Runtime, 32); s != "" {
+		return s
+	}
+	return "agy"
+}
+
 // Problem explains why a run cannot be trusted, or returns "" if it can.
 func (r Run) Problem() string {
+	label := r.runtimeLabel()
 	switch {
 	case r.Stalled > 0:
-		return fmt.Sprintf("agy stalled for %s without output", r.Stalled)
+		return fmt.Sprintf("%s stalled for %s without output", label, r.Stalled)
 	case r.TimedOut > 0:
-		return fmt.Sprintf("agy exceeded %s max duration", r.TimedOut)
+		return fmt.Sprintf("%s exceeded %s max duration", label, r.TimedOut)
+	case r.Incomplete:
+		if reason := cleanErrorLabel(r.IncompleteReason, maxErrorDetailRunes); reason != "" {
+			return fmt.Sprintf("%s turn incomplete: %s", label, reason)
+		}
+		if detail := r.Envelope.ErrorDetail(); detail != "" {
+			return fmt.Sprintf("%s turn incomplete: %s", label, detail)
+		}
+		return fmt.Sprintf("%s turn incomplete", label)
 	case r.ExitCode != 0:
 		if detail := r.Envelope.ErrorDetail(); detail != "" {
-			return fmt.Sprintf("agy exited %d: %s", r.ExitCode, detail)
+			return fmt.Sprintf("%s exited %d: %s", label, r.ExitCode, detail)
 		}
-		return fmt.Sprintf("agy exited %d", r.ExitCode)
+		return fmt.Sprintf("%s exited %d", label, r.ExitCode)
 	case r.Envelope.Status != "SUCCESS":
 		status := cleanErrorLabel(r.Envelope.Status, maxErrorDetailRunes)
 		if detail := r.Envelope.ErrorDetail(); detail != "" {
-			return fmt.Sprintf("agy status %q: %s", status, detail)
+			return fmt.Sprintf("%s status %q: %s", label, status, detail)
 		}
-		return fmt.Sprintf("agy status %q", status)
+		return fmt.Sprintf("%s status %q", label, status)
 	case r.Envelope.ConversationID == "":
 		// Without it a fix round would start a fresh conversation that never
 		// saw the brief's rules.
-		return "agy returned no conversation id"
+		return label + " returned no conversation id"
 	case len(r.Envelope.StructuredOutput) == 0 || string(r.Envelope.StructuredOutput) == "null":
-		return "agy returned no structured output"
+		return label + " returned no structured output"
 	case r.Report.Outcome != "done" && r.Report.Outcome != "blocked":
-		return fmt.Sprintf("agy report has outcome %q", cleanErrorLabel(r.Report.Outcome, maxErrorDetailRunes))
+		return fmt.Sprintf("%s report has outcome %q", label, cleanErrorLabel(r.Report.Outcome, maxErrorDetailRunes))
 	case r.Envelope.Usage == nil:
 		// Without it the task's token budget couldn't be kept.
-		return "agy reported no token usage"
+		return label + " reported no token usage"
 	}
 	return ""
 }

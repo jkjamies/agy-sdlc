@@ -221,8 +221,27 @@ func TestOnlyAReadyOrUnreviewedChangeGoesUp(t *testing.T) {
 }
 
 func TestAModelIsNamedSoAgyCantReadAFlag(t *testing.T) {
-	for name, want := range map[string]bool{"gemini-3.8-flash-high": true, "gemini-4-argon-high": true, "gpt-oss-120b-medium": true,
-		"-x": false, "--sandbox=false": false, "": false, "two words": false, strings.Repeat("a", 101): false} {
+	for name, want := range map[string]bool{
+		"gemini-3.8-flash-high":                   true,
+		"gemini-4-argon-high":                     true,
+		"gpt-oss-120b-medium":                     true,
+		"publishers/google/models/gemini-2.5-pro": true,
+		"projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5": true,
+		"-x":                                     false,
+		"--sandbox=false":                        false,
+		"":                                       false,
+		"two words":                              false,
+		"/publishers/google/models/gemini-2.5":   false,
+		"publishers/google/models/gemini-2.5/":   false,
+		"publishers//models/gemini-2.5":          false,
+		"publishers/../models/gemini-2.5":        false,
+		"publishers/google/models/gemini..2.5":   false,
+		"publishers/google/models/-gemini":       false,
+		"publishers/google/models/gemini;ls":     false,
+		"publishers/google/models/gemini\n":      false,
+		strings.Repeat("a", 101):                 false,
+		strings.Repeat("a/", 130) + "gemini-2.5": false,
+	} {
 		if got := ValidModel(name); got != want {
 			t.Errorf("ValidModel(%q) = %v, want %v", name, got, want)
 		}

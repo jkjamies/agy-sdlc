@@ -14,15 +14,17 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 # worker
 
 `internal/worker/worker` runs tasks on this machine across bounded, isolated execution
-slots (`DefaultConcurrency = 3`, `MaxConcurrency = 8`). Two commands run its
+slots (`DefaultConcurrency = 3`, `MaxConcurrency = 8`). Three commands run its
 loop:
 - `agy-worker serve`, a program of its own: as `agent-runner`, reaching the
   queue through the orchestrator's socket ([queue](/modules/queue.md)), or
   as the owner with `--shared-user`;
+- `adk-worker serve`, a slim peer worker running the Go ADK v2 coding runtime
+  ([adk](/modules/adk.md)) against the same queue and socket protocol;
 - `orchestrator serve --shared-user`, in the orchestrator's own process,
   on a single-user machine ([orchestrate](/workflows/orchestrate.md)).
 
-`agy-worker run` runs one task by hand through the same `Execute`. The loop
+`agy-worker run` and `adk-worker run` run one task by hand through the same `Execute`. The loop
 is a package of its own because no package may import a command
 ([Architecture tests](/tooling/architecture-tests.md)).
 
@@ -35,26 +37,27 @@ is a package of its own because no package may import a command
   MaxConcurrency))` ([lock](/modules/lock.md)), isolates the task's checkout
   under `<work>/slot-<slot>/<task-id>` (verifying `<work>/slot-<slot>` is a
   real directory, while keeping `<state>/<task-id>` under the per-task
-  `task-<id>` lock), writes a slot-private report schema
-  `<state>/schemas/slot-<slot>-<schema>.json` from `agentrt.ReportSchema` or
-  `agentrt.ResolveSchema` ([agentrt](/modules/agentrt.md)), stages a
+  `task-<id>` lock), stages a
   task-scoped read-only `/tmp/sdlc-diff-*` directory via `run.MakeDiffDir` when
   `pr.base_sha` is set or `t.Resume` is true and a task-scoped read-only
   `/tmp/sdlc-logs-*` directory via `run.MakeLogDir` on every task (removing
   both on exit), stages any `/tmp/sdlc-ctx-*` attachment directory (`0700` dir,
   `0400` SHA-256-verified files fetched via `AttachmentQueue` or
-  `Worker.AttachmentFetcher`) forwarded to `run.Deps.ContextDir`, sets
-  `run.Deps.UnsandboxedAgent = !w.Sandbox`, forwards `LogDir`, `DiffDir`, and
-  `ReadOnlyDirs` into `run.Deps`, and builds the slot's `agentrt.Agent` by
-  invoking `Worker.NewAgent` with an `agentrt.AgentSpec` (carrying `Task`,
-  `Config`, `Layout`, `Slot`, `Slots`, `Sandbox`, `ReadOnlyDirs`, and
-  `SchemaPath`). Both `cmd/agy-worker` and `cmd/orchestrator` inject
-  `agy.NewFactory("agy")` ([agy](/modules/agy.md)), keeping `internal/worker/`
-  free of any concrete coding-agent dependency
+  `Worker.AttachmentFetcher`) forwarded to `run.Deps.ContextDir`, builds any
+  slot Seatbelt `CheckSandbox` via `sandboxForSlot` before constructing the
+  agent, forwards `LogDir`, `DiffDir`, and `ReadOnlyDirs` into `run.Deps`, and
+  builds the slot's `agentrt.Agent` by invoking `Worker.NewAgent` with a
+  runtime-neutral `agentrt.AgentSpec` (carrying `Task`, `Config`, `Layout`,
+  `Slot`, `Slots`, `ReadOnlyDirs`, and `CheckSandbox`), closing any `io.Closer`
+  agent when the task finishes. `cmd/agy-worker` and `cmd/orchestrator` inject
+  `agy.NewFactory("agy", sandbox)` ([agy](/modules/agy.md)), while
+  `cmd/adk-worker` injects `adk.NewFactory(...)` ([adk](/modules/adk.md)),
+  keeping `internal/worker/` free of any concrete coding-agent dependency
   ([Architecture tests](/tooling/architecture-tests.md)).
   `AgentSpec.Model()` picks the model: the task's budget's, which the
   orchestrator chose for it, else the repo config's, else `task.DefaultModel`,
-  `gemini-4-hydrogen-high`.
+  `gemini-4-hydrogen-high` (or a runtime-supplied fallback via
+  `AgentSpec.ModelWithDefault(...)`, such as `adk.DefaultModel`).
   It clones through the copy of the repo kept in `<state>/copies/`, waiting on
   `copy-<name>` so concurrent slots serialize around the bare-mirror fetch
   ([gitx](/modules/gitx.md)). For a repo that sets `sandbox_checks`, it builds

@@ -19,9 +19,17 @@ import (
 const module = "github.com/jkjamies/agy-sdlc"
 
 // llmPackages are the only packages that may import ADK or genai. The
-// worker runs agent-written code and must link neither, so the dependency
+// agy-worker runs agent-written code and must link neither, so the dependency
 // tree that comes with them stays out of its binary.
-var llmPackages = map[string]bool{module + "/internal/agent/models": true, module + "/internal/planner/planner": true}
+var llmPackages = map[string]bool{
+	module + "/internal/agent/adk":       true,
+	module + "/internal/agent/models":    true,
+	module + "/internal/planner/planner": true,
+}
+
+func isAuth(path string) bool {
+	return path == "cloud.google.com/go/auth" || strings.HasPrefix(path, "cloud.google.com/go/auth/")
+}
 
 // platforms are the systems the binaries are built for: the worker's Mac,
 // and the Linux that CI and Cloud Run use. Files for one system can import
@@ -173,13 +181,16 @@ func TestOnlyTheLLMLayerImportsADKOrGenai(t *testing.T) {
 				if llmPackages[p.ImportPath] && isLLM(imp) {
 					continue
 				}
-				t.Errorf("%s: %s imports %s; only %v may import ADK or genai, and no package may import any other third-party module", goos, p.ImportPath, imp, keys(llmPackages))
+				if p.ImportPath == module+"/internal/agent/models" && isAuth(imp) {
+					continue
+				}
+				t.Errorf("%s: %s imports %s; only %v may import ADK or genai, only internal/agent/models may import cloud.google.com/go/auth, and no package may import any other third-party module", goos, p.ImportPath, imp, keys(llmPackages))
 			}
 		}
 	}
 	for _, req := range directRequires(t, filepath.Join("..", "..", "..", "go.mod")) {
-		if req != "google.golang.org/adk/v2" && req != "google.golang.org/genai" {
-			t.Errorf("go.mod directly requires %s; only google.golang.org/adk/v2 and google.golang.org/genai are allowed", req)
+		if req != "google.golang.org/adk/v2" && req != "google.golang.org/genai" && req != "cloud.google.com/go/auth" {
+			t.Errorf("go.mod directly requires %s; only google.golang.org/adk/v2, google.golang.org/genai, and cloud.google.com/go/auth are allowed", req)
 		}
 	}
 	for _, req := range directRequires(t, filepath.Join("..", "..", "..", "scripts", "okf", "go.mod")) {

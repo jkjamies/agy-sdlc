@@ -71,11 +71,8 @@ func (a *fakeAgent) Resolve(_ context.Context, dir string) (agentrt.Model, error
 	return a.model, nil
 }
 
-func (a *fakeAgent) Run(ctx context.Context, dir, prompt, conv string) (agentrt.Run, error) {
-	return a.RunTurn(ctx, dir, prompt, conv, 0, nil)
-}
-
-func (a *fakeAgent) RunTurn(_ context.Context, dir, prompt, conv string, maxDur time.Duration, steps io.Writer) (agentrt.Run, error) {
+func (a *fakeAgent) RunTurn(_ context.Context, dir, prompt, conv string, opts agentrt.TurnOpts) (agentrt.Run, error) {
+	maxDur, steps := opts.MaxDuration, opts.Steps
 	n := len(a.prompts)
 	a.prompts, a.convs = append(a.prompts, prompt), append(a.convs, conv)
 	a.maxDurations = append(a.maxDurations, maxDur)

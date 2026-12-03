@@ -169,6 +169,10 @@ func TestProblems(t *testing.T) {
 		},
 		"stalled turn":              {Run{ExitCode: -1, Stalled: 20 * time.Minute}, "agy stalled for 20m0s without output"},
 		"max duration turn":         {Run{ExitCode: -1, TimedOut: 2 * time.Hour}, "agy exceeded 2h0m0s max duration"},
+		"adk incomplete reason":     {Run{Runtime: "adk", Incomplete: true, IncompleteReason: "reached max_steps (150)"}, "adk turn incomplete: reached max_steps (150)"},
+		"adk incomplete env detail": {Run{Runtime: "adk", Incomplete: true, Envelope: Envelope{Error: json.RawMessage(`"429 rate limit"`)}}, "adk turn incomplete: 429 rate limit"},
+		"adk incomplete bare":       {Run{Runtime: "adk", Incomplete: true}, "adk turn incomplete"},
+		"adk missing usage":         {Run{Runtime: "adk", Envelope: Envelope{ConversationID: "c", Status: "SUCCESS", StructuredOutput: validOutput}, Report: Report{Outcome: "done"}}, "adk reported no token usage"},
 		"no conversation id":        {Run{Envelope: Envelope{Status: "SUCCESS", StructuredOutput: validOutput, Usage: &Usage{TotalTokens: 1}}, Report: Report{Outcome: "done"}}, "no conversation id"},
 		"null structured output":    {Run{Envelope: Envelope{ConversationID: "c", Status: "SUCCESS", StructuredOutput: json.RawMessage(`null`)}}, "no structured output"},
 		"missing structured output": {Run{Envelope: Envelope{ConversationID: "c", Status: "SUCCESS"}}, "no structured output"},
@@ -210,18 +214,22 @@ func TestParseReport(t *testing.T) {
 
 func TestAgentSpecModelResolution(t *testing.T) {
 	for _, tc := range []struct {
-		taskModel, cfgModel, want string
+		taskModel, cfgModel, fallback, want string
 	}{
-		{"task-model", "repo-model", "task-model"},
-		{"", "repo-model", "repo-model"},
-		{"", "", task.DefaultModel},
+		{"task-model", "repo-model", "adk-default", "task-model"},
+		{"", "repo-model", "adk-default", "repo-model"},
+		{"", "", "adk-default", "adk-default"},
+		{"", "", "", task.DefaultModel},
 	} {
 		spec := AgentSpec{
 			Task:   task.Task{Budget: task.Budget{Model: tc.taskModel}},
 			Config: repoconfig.Config{Model: tc.cfgModel},
 		}
-		if got := spec.Model(); got != tc.want {
-			t.Errorf("AgentSpec.Model(%q, %q) = %q, want %q", tc.taskModel, tc.cfgModel, got, tc.want)
+		if got := spec.ModelWithDefault(tc.fallback); got != tc.want {
+			t.Errorf("AgentSpec.ModelWithDefault(%q, %q, %q) = %q, want %q", tc.taskModel, tc.cfgModel, tc.fallback, got, tc.want)
 		}
+	}
+	if got := (AgentSpec{}).Model(); got != task.DefaultModel {
+		t.Errorf("AgentSpec{}.Model() = %q, want %q", got, task.DefaultModel)
 	}
 }

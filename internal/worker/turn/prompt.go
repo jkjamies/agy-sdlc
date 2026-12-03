@@ -147,6 +147,7 @@ func RandomFence(label string) string {
 // know the fence to forge it. So the zero value fences safely too.
 type Prompts struct {
 	Fence            func(label string) string
+	Scope            agentrt.PromptScopeProvider
 	ReadOnlyDirs     []string
 	UnsandboxedAgent bool
 	MergePrep        *gitx.MergePrep
@@ -157,6 +158,19 @@ type Prompts struct {
 	SeedBaseSHA      string
 	CurrentBaseSHA   string
 	PlanTargets      []task.ResolvedPlanTarget
+}
+
+const (
+	defaultToolRules      = "Do not invoke any MCP tools (`call_mcp_tool`, `list_resources`, `read_resource`), browser tools, or subagents that run unapproved commands or access paths outside the checkout: MCP servers and unapproved tools are disabled in headless runs."
+	defaultReadDiscipline = "Read discipline (efficiency guidance, never a hard line-count cap): search first with your built-in search and directory tools to locate symbol definitions, callers, and tests before calling `read_file` (use standalone repo-relative shell `grep -n` or `find` only when permitted by the command-scope rule above). Batch independent searches and `read_file` slices in parallel in the same turn rather than issuing sequential single-tool steps, prefer targeted `read_file` line ranges (file headers, imports, types, and focused windows around target symbols) instead of paging entire multi-thousand-line files sequentially from line 1, and avoid re-reading unchanged ranges already loaded earlier in the turn. Correctness takes priority over token savings: always expand reads whenever control flow, shared state, invariants, or tests require wider context."
+	defaultResolveFooter  = "- When you finish, answer with the JSON object the schema asks for. List every thread in \"threads\" by its ID, with its verdict and note, and every check and pull request comment there too, by its ID. Use outcome \"done\" when you have answered every item, even when none needed a change, or \"blocked\" with open_questions when you can't work on them at all.\n"
+)
+
+func (p Prompts) promptScope(cfg repoconfig.Config) agentrt.PromptScope {
+	if p.Scope != nil {
+		return p.Scope.PromptScope(cfg)
+	}
+	return agentrt.PromptScope{UnsandboxedShell: p.UnsandboxedAgent}
 }
 
 // Fenced wraps untrusted text in a fresh fence, removing any copy of the fence
@@ -208,8 +222,13 @@ func (p Prompts) Brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 		b.WriteString(p.formatPlanTargetsSection(t))
 	}
 	b.WriteString(p.formatContextSection(t))
-	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent)
-	b.WriteString(briefFooter)
+	scope := p.promptScope(cfg)
+	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, scope)
+	footer := scope.ReportFooter
+	if footer == "" {
+		footer = briefFooter
+	}
+	b.WriteString(footer)
 	return b.String()
 }
 
@@ -286,18 +305,33 @@ func (p Prompts) ResolveBrief(t task.Task, cfg repoconfig.Config, checkout strin
 		b.WriteString(p.FormatSyncSection(t, *p.MergePrep, p.DiffDir))
 	}
 	b.WriteString(p.formatContextSection(t))
-	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent)
+	scope := p.promptScope(cfg)
+	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, scope)
 	if len(t.PR.Threads) == 0 && len(t.PR.Checks) == 0 && len(t.PR.Comments) == 0 && t.PR.BaseSHA != "" {
-		b.WriteString(syncRulesOnly)
+		syncFooter := scope.SyncFooter
+		if syncFooter == "" {
+			syncFooter = syncRulesOnly
+		}
+		b.WriteString(syncFooter)
 		return b.String()
 	}
 	b.WriteString(threadRules)
+	resolveFooter := scope.ResolveFooter
+	if resolveFooter == "" {
+		resolveFooter = defaultResolveFooter
+	}
+	b.WriteString(resolveFooter)
 	return b.String()
 }
 
 // Continuation resumes a turn that exited mid-stream after establishing a
 // conversation, without discarding the edits already in the working tree.
-func (Prompts) Continuation() string {
+func (p Prompts) Continuation() string {
+	if p.Scope != nil {
+		if cont := p.Scope.PromptScope(repoconfig.Config{}).Continuation; cont != "" {
+			return cont
+		}
+	}
 	return ContinuationText
 }
 
@@ -480,7 +514,7 @@ func (p Prompts) formatPlanTargetsSection(t task.Task) string {
 	}
 	tf, tBody := p.Fenced("PLAN-TARGETS", strings.TrimRight(body.String(), "\n"))
 	tmpl := planTargetsTemplate
-	if p.UnsandboxedAgent {
+	if p.promptScope(repoconfig.Config{}).UnsandboxedShell {
 		tmpl = planTargetsUnsandboxedTemplate
 	}
 	return fmt.Sprintf(strings.TrimSpace(tmpl)+"\n", tf, tf, untrusted, tBody)
@@ -542,7 +576,11 @@ func (p Prompts) DenialRecovery(denied, details []string, checkout string, cfg r
 	if strings.TrimSpace(originalPrompt) != "" {
 		roundContext = "\n\nBecause headless mode may have rolled back the aborted turn from conversation history, the full prompt for this round is repeated below:\n\n" + originalPrompt
 	}
-	return fmt.Sprintf(strings.TrimRight(denialRecoveryTemplate, "\n"), fence, fence, untrusted, body, readScopeRule(checkout, p.ReadOnlyDirs), commandScopeRuleForMode(cfg, p.UnsandboxedAgent), roundContext)
+	cmdScope := p.promptScope(cfg).CommandScope
+	if cmdScope == "" {
+		cmdScope = commandScopeRuleForMode(cfg, p.UnsandboxedAgent)
+	}
+	return fmt.Sprintf(strings.TrimRight(denialRecoveryTemplate, "\n"), fence, fence, untrusted, body, readScopeRule(checkout, p.ReadOnlyDirs), cmdScope, roundContext)
 }
 
 func cleanSingleLine(s string) string {
@@ -691,8 +729,20 @@ func protectedScopeRule(cfg repoconfig.Config) string {
 	return strings.Join(parts, " ")
 }
 
-func rules(b *strings.Builder, cfg repoconfig.Config, checkout string, readOnlyDirs []string, unsandboxed bool) {
-	fmt.Fprintf(b, rulesTemplate, readScopeRule(checkout, readOnlyDirs), protectedScopeRule(cfg), commandScopeRuleForMode(cfg, unsandboxed))
+func rules(b *strings.Builder, cfg repoconfig.Config, checkout string, readOnlyDirs []string, unsandboxed bool, scope agentrt.PromptScope) {
+	toolRules := scope.ToolRules
+	if toolRules == "" {
+		toolRules = defaultToolRules
+	}
+	cmdScope := scope.CommandScope
+	if cmdScope == "" {
+		cmdScope = commandScopeRuleForMode(cfg, unsandboxed)
+	}
+	readDisc := scope.ReadDiscipline
+	if readDisc == "" {
+		readDisc = defaultReadDiscipline
+	}
+	fmt.Fprintf(b, rulesTemplate, readScopeRule(checkout, readOnlyDirs), protectedScopeRule(cfg), toolRules, cmdScope, readDisc)
 }
 
 // CheckList formats failing CI checks for the agent prompt, reporting whether

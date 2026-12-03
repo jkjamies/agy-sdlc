@@ -64,9 +64,14 @@ comment, or code planted by an earlier round, could aim to
 
 The ticket shapes what triage and planning answer.
 - **Instructions:** the ticket never reaches an agent's instruction, which
-  ADK would fill from session state ([planner](/modules/planner.md)). Ollama is
-  told never to truncate a prompt, so a long ticket can't push the
-  instruction out ([models](/modules/models.md)).
+  ADK would fill from session state ([planner](/modules/planner.md)).
+- **Private provider secret files:** `internal/agent/models` reads Gemini
+  `api_key_file` and optional Vertex `credentials_file` from user-owned regular
+  files with `perm & layout.PrivatePermMask == 0` (permitting `0400` read-only
+  mounts and `0600`), never printing secret contents in errors and loading
+  Vertex credentials in-process via `cloud.google.com/go/auth/credentials`
+  without mutating process-global `GOOGLE_APPLICATION_CREDENTIALS`
+  ([models](/modules/models.md)).
 - **Checking:** each answer is checked against its schema before it is used.
 - **Kind and risk decide nothing alone.** A ticket can talk triage into any
   kind and risk, so every planned change waits for the owner's approval
@@ -177,6 +182,19 @@ more work ([intake](/modules/intake.md)).
   When `sandbox_checks` is enabled, Seatbelt also denies `<state>/plans` and
   every sibling `<work>/slot-<j>` to setup and checks while keeping
   `<state>/<task-id>/git` readable ([seatbelt](/modules/seatbelt.md)).
+- **`internal/agent/adk` and `cmd/adk-worker`:** the Go ADK v2 coding runtime
+  ([adk](/modules/adk.md)) uses zero shell for filesystem operations, confining
+  all reads and writes to kernel-enforced `os.Root` handles over the active
+  checkout plus explicit read-only `os.Root` mounts for staged `ReadOnlyDirs`
+  (`/tmp/sdlc-{diff,logs,ctx}-*`), rejecting `.git` (case-insensitive)
+  segments, `..`, escaping symlinks, and non-regular files/FIFOs (`O_NONBLOCK`).
+  Its `run_check` tool is registered only when `agent_may_run` checks exist,
+  requires an exact argv list match, runs under `proc.Group` + `proc.CleanEnv`
+  + `proc.KillGroup` (plus `CheckSandbox` when enabled), and scrubs captured
+  output with [secretscan](/modules/secretscan.md). `cmd/adk-worker` links zero
+  GitHub client, login, `app`, or publisher code and passes its owner-login
+  path, configured provider secret files, and `~/.config/gcloud` (for Vertex
+  ADC) into `worker.Worker.Secrets`.
 
 ### The worker trusts nothing the agent says
 

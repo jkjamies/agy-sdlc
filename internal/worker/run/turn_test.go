@@ -14,6 +14,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/worker/turn"
 )
@@ -691,5 +692,90 @@ func TestResolveOnlyUsesAcceptedSuccessThreadVerdicts(t *testing.T) {
 		if th.Verdict != task.VerdictNeedsPerson {
 			t.Fatalf("thread %s verdict = %q (%q); want needs_person after empty accepted report", th.ID, th.Verdict, th.Note)
 		}
+	}
+}
+
+type scopedFakeAgent struct {
+	*fakeAgent
+	scope agentrt.PromptScope
+}
+
+func (a *scopedFakeAgent) PromptScope(_ repoconfig.Config) agentrt.PromptScope {
+	return a.scope
+}
+
+func TestExecuteWiresPromptScopeProvider(t *testing.T) {
+	t.Parallel()
+	base := &fakeAgent{t: t, steps: []step{{
+		edit:    write("site.txt", "scoped\n"),
+		outcome: "done",
+	}}}
+	agent := &scopedFakeAgent{
+		fakeAgent: base,
+		scope: agentrt.PromptScope{
+			CommandScope:   "Use only typed root tools and run_check.",
+			ToolRules:      "No external network or MCP tools.",
+			ReadDiscipline: "Inspect symbols before reading files.",
+			ReportFooter:   "- Call submit_report when done.\n",
+		},
+	}
+	res, _ := executeWith(t, newTask(), base, &fakeReviewer{results: []string{clean}}, checkScript{}, func(d *Deps) {
+		d.Agent = agent
+	})
+	if res.Outcome != task.ReadyForPR || len(base.prompts) != 1 {
+		t.Fatalf("result = %+v, prompts = %d", res, len(base.prompts))
+	}
+	got := base.prompts[0]
+	for _, want := range []string{
+		"Use only typed root tools and run_check.",
+		"No external network or MCP tools.",
+		"Inspect symbols before reading files.",
+		"Call submit_report when done.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestMakeTempDirsSleepAndShort(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fn   func() (string, error)
+	}{
+		{name: "diff", fn: MakeDiffDir},
+		{name: "log", fn: MakeLogDir},
+		{name: "context", fn: MakeContextDir},
+	} {
+		dir, err := tc.fn()
+		if err != nil {
+			t.Fatalf("%s dir: %v", tc.name, err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("%s dir %q: stat: %v", tc.name, dir, err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("%s dir %q: isDir=%v, perm=%o", tc.name, dir, info.IsDir(), info.Mode().Perm())
+		}
+	}
+
+	r := &runner{}
+	if err := r.sleep(t.Context(), time.Millisecond); err != nil {
+		t.Fatalf("sleep(1ms) = %v, want nil", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.sleep(ctx, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatalf("sleep(canceled) = %v, want context.Canceled", err)
+	}
+
+	if got := short("1234567890"); got != "12345678" {
+		t.Fatalf("short(long) = %q, want 12345678", got)
+	}
+	if got := short("abcd"); got != "abcd" {
+		t.Fatalf("short(short) = %q, want abcd", got)
 	}
 }
