@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 )
 
@@ -390,13 +391,13 @@ func TestHydrateIncrementalPreservesMCPItemsAndAttachments(t *testing.T) {
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
 	runner := &stubMCPRunner{
-		fn: func(context.Context, MCPPassInput) (MCPPassResult, error) {
-			return MCPPassResult{
+		fn: func(context.Context, agentrt.MCPTurnRequest) (agentrt.Run, error) {
+			return mustStructuredRun(t, mcpStructuredOutput{
 				Items: []MCPItemResult{
 					{URL: keptURL, Tool: "docs/search_docs", Kind: "mcp", Title: "Kept Doc", Body: hugeMCPBody},
 					{URL: removedURL, Tool: "docs/search_docs", Kind: "mcp", Title: "Removed Doc", Body: "short body"},
 				},
-			}, nil
+			}, agentrt.Envelope{}), nil
 		},
 	}
 	h := Hydrator{

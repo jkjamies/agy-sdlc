@@ -83,11 +83,15 @@ and `go / race` into `go (make ci)` alongside `okf` (`scripts/okf` with
 - **Never merge or approve a pull request without the owner's go-ahead for
   that pull request.** Never force-push or overwrite a branch, and never
   weaken branch protection or required checks.
-- **Standard library, plus ADK and genai in `internal/agent/models`
-  and `internal/planner/planner` only.** The worker must never link
-  them, and the architecture tests say so. The standalone validator in
-  `scripts/okf` uses `gopkg.in/yaml.v3`; neither binary links it. Any other new
-  module dependency needs the owner's agreement.
+- **Standard library, plus ADK/genai/auth/go-sdk at the agent layer only.**
+  Only `internal/agent/models`, `internal/agent/adk`, and `internal/agent/adk/mcp`
+  import ADK or genai; only `internal/agent/models` imports
+  `cloud.google.com/go/auth`; and only `internal/agent/adk/mcp` imports
+  `github.com/modelcontextprotocol/go-sdk`. `cmd/agy-worker` stays 100%
+  stdlib-only (and never links `agy/mcp`), `cmd/adk-worker` never links GitHub,
+  publisher, MCP, or `agy`, and the architecture tests enforce every boundary.
+  The standalone validator in `scripts/okf` uses `gopkg.in/yaml.v3`; neither
+  binary links it. Any other new module dependency needs the owner's agreement.
 - **Pin GitHub Actions to full commit SHAs**, with the version in a comment.
 - **`docs/agents/` stays out of git.** It holds the working brief and build
   log, and is excluded locally; never reference it from code or the bundle.

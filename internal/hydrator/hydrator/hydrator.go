@@ -142,6 +142,13 @@ type Hydrator struct {
 	MCP MCPRunner
 	// MCPCatalog optionally loads cached MCP tool descriptions for Layer 2b prompts.
 	MCPCatalog func() (ctxbundle.MCPCatalog, bool, error)
+	// MCPPlansDir optionally receives live Stage: "hydrate" progress files and step logs.
+	MCPPlansDir string
+	// MCPModel selects the model ID and explanation for Layer 2b hydration passes.
+	MCPModel func() (string, string, error)
+	// MCPTimeout and MCPMaxDuration optionally override per-pass hydration timeouts.
+	MCPTimeout     time.Duration
+	MCPMaxDuration time.Duration
 }
 
 const (

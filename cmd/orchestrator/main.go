@@ -64,6 +64,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/agent/adk"
+	"github.com/jkjamies/agy-sdlc/internal/agent/adk/mcp"
 	"github.com/jkjamies/agy-sdlc/internal/agent/models"
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
@@ -278,12 +279,37 @@ func (c config) notifier() func(ctx context.Context, n notify.Notice) error {
 // secretFiles are the orchestrator's secrets besides the login: the Jira
 // token and the webhooks' secrets.
 // configSecrets are the secret files the App and orchestrator configs name now.
+func (c config) adkMCPConfigPath(ownDir string) string {
+	if c.Runtime != nil && c.Runtime.ADK != nil && strings.TrimSpace(c.Runtime.ADK.MCPConfigFile) != "" {
+		return app.ExpandHome(strings.TrimSpace(c.Runtime.ADK.MCPConfigFile))
+	}
+	return mcp.DefaultConfigPath(ownDir)
+}
+
+func (e *env) adkMCPConfigPath(c config) string {
+	own := e.stateRoot
+	if abs, err := filepath.Abs(own); err == nil {
+		own = abs
+	}
+	return c.adkMCPConfigPath(own)
+}
+
 func (e *env) configSecrets() ([]string, error) {
 	c, err := loadConfig(e.orchPath)
 	if err != nil {
 		return nil, err
 	}
-	return append(app.SecretPaths(e.appPath, e.login()), c.secretFiles()...), nil
+	return append(app.SecretPaths(e.appPath, e.login()), e.secretFiles(c)...), nil
+}
+
+func (e *env) secretFiles(c config) []string {
+	files := c.secretFiles()
+	if c.Runtime != nil && c.Runtime.ADK != nil {
+		if p := e.adkMCPConfigPath(c); p != "" {
+			files = append(files, mcp.SecretFiles(p)...)
+		}
+	}
+	return files
 }
 
 func (c config) secretFiles() []string {
@@ -303,6 +329,9 @@ func (c config) secretFiles() []string {
 	}
 	if c.Runtime != nil && c.Runtime.ADK != nil {
 		files = append(files, c.Runtime.ADK.SecretFiles()...)
+		if p := strings.TrimSpace(c.Runtime.ADK.MCPConfigFile); p != "" {
+			files = append(files, mcp.SecretFiles(app.ExpandHome(p))...)
+		}
 		if c.Runtime.ADK.Provider == models.ProviderVertex && strings.TrimSpace(c.Runtime.ADK.CredentialsFile) == "" {
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
 				files = append(files, filepath.Join(home, ".config", "gcloud"))
@@ -722,7 +751,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
 		Hydrate:         liveHydrator(e.orchPath, c, ctxStore),
-		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, true, nil),
+		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, dirs.Own, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, true, nil),
 		LoadContext:     loadCachedContext(ctxStore),
 	}
 	if planStage != nil {

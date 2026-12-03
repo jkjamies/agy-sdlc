@@ -479,7 +479,7 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	_, e := newFlags("serve")
 	plansDir := filepath.Join(t.TempDir(), "plans")
-	fnDefault := liveMCPHydrator(orchPath, config{}, st, catPath, plansDir, e.agentModel, true, nil)
+	fnDefault := liveMCPHydrator(orchPath, config{}, st, filepath.Dir(catPath), catPath, plansDir, e.agentModel, true, nil)
 	rec := store.Record{
 		ID:     "KW-60",
 		Source: "jira",
@@ -558,7 +558,7 @@ func TestLiveMCPHydratorWiring(t *testing.T) {
 	if code, err := modelCmd([]string{"set", "--hydrator", "gemini-4-neon-high"}); code != 0 || err != nil {
 		t.Fatalf("model set --hydrator = %d, %v", code, err)
 	}
-	fnNoSandbox := liveMCPHydrator(orchPath, config{}, st, catPath, plansDir, e.agentModel, false, nil)
+	fnNoSandbox := liveMCPHydrator(orchPath, config{}, st, filepath.Dir(catPath), catPath, plansDir, e.agentModel, false, nil)
 	seed2 := &ctxbundle.Bundle{
 		Version:         1,
 		RecordID:        "KW-61",

@@ -287,7 +287,13 @@ func TestHybridModelDefaultsModelListAndSharedUserADKWiring(t *testing.T) {
 		t.Fatalf("p.Runner = %T, want *adk.PlanRunner", p.Runner)
 	}
 
-	// Layer 2b MCP hydration is disabled cleanly when runtime.hydrate == "adk" without spawning agy.
+	// Layer 2b MCP hydration in ADK mode uses adkmcp.Runner (no agy binary needed):
+	// fast-skips with no unhydrated links, and degrades softly when adk-mcp.json is absent.
+	envSec := writeRuntimeSecret(t, root, "mcp.token", "synthetic-mcp-secret\n", 0o400)
+	adkMCPPath := filepath.Join(e.stateRoot, "adk-mcp.json")
+	if err := os.WriteFile(adkMCPPath, []byte(fmt.Sprintf(`{"servers":{"docs":{"command":"echo","env_files":{"TOK":%q}}}}`, envSec)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	mcpADKCfg := fmt.Sprintf(`{
 		"runtime": {"default": "adk", "adk": {"provider": "gemini", "api_key_file": %q}},
 		"hydrator": {"mcp": {"servers": [{"name": "docs", "tools": ["search"]}]}}
@@ -299,11 +305,42 @@ func TestHybridModelDefaultsModelListAndSharedUserADKWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inBundle := &ctxbundle.Bundle{Version: 1, RecordID: "KW-1", Items: []ctxbundle.Item{{ID: "c1", Kind: "comment", Body: "hi"}}}
-	mcpFn := liveMCPHydrator(e.orchPath, loaded, hydrator.Store{Root: filepath.Join(root, "ctx")}, "", filepath.Join(root, "plans"), e.agentModel, true, nil)
-	gotBundle, gotSR, gotOutcome, err := mcpFn(context.Background(), store.Record{ID: "KW-1"}, inBundle, []string{"demo"})
-	if err != nil || gotBundle != inBundle || gotSR != nil || gotOutcome != "" {
-		t.Fatalf("liveMCPHydrator(adk) = (%v, %v, %q, %v); want pass-through nil", gotBundle, gotSR, gotOutcome, err)
+	secAll := e.secretFiles(loaded)
+	if !slices.Contains(secAll, adkMCPPath) || !slices.Contains(secAll, envSec) {
+		t.Fatalf("e.secretFiles(adk+mcp) = %v, want %s and %s", secAll, adkMCPPath, envSec)
+	}
+	// Remove adk-mcp.json so syncHydratorMCP returns an empty catalog with a warning (without spawning agy).
+	if err := os.Remove(adkMCPPath); err != nil {
+		t.Fatal(err)
+	}
+	syncCat, err := e.syncHydratorMCP(context.Background())
+	if err != nil || len(syncCat.Servers) != 0 || len(syncCat.Warnings) == 0 {
+		t.Fatalf("syncHydratorMCP(adk missing config) = (%+v, %v), want empty catalog with warning", syncCat, err)
+	}
+	// Malformed orchestrator.json fails closed before running any discoverer.
+	origOrch, err := os.ReadFile(e.orchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.orchPath, []byte(`{"runtime":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.syncHydratorMCP(context.Background()); err == nil {
+		t.Fatal("syncHydratorMCP(malformed orchestrator.json) = nil, want error")
+	}
+	if err := os.WriteFile(e.orchPath, origOrch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inBundle := &ctxbundle.Bundle{
+		Version:         1,
+		RecordID:        "KW-1",
+		Items:           []ctxbundle.Item{{ID: "c1", Kind: "comment", Body: "hi"}},
+		UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
+	}
+	mcpFn := liveMCPHydrator(e.orchPath, loaded, hydrator.Store{Root: filepath.Join(root, "ctx")}, e.stateRoot, "", filepath.Join(root, "plans"), e.agentModel, true, nil)
+	gotBundle, _, _, err := mcpFn(context.Background(), store.Record{ID: "KW-1"}, inBundle, []string{"demo"})
+	if err != nil || gotBundle == nil || len(gotBundle.Warnings) == 0 {
+		t.Fatalf("liveMCPHydrator(adk missing adk-mcp.json) = (%+v, %v), want soft warning without error", gotBundle, err)
 	}
 }
 
@@ -387,6 +424,44 @@ func TestDoctorPassesWithZeroAgyBinaryOnPathInADKMode(t *testing.T) {
 	}
 	if !slices.Contains(names, "adk runtime") || !slices.Contains(names, "adk auth") {
 		t.Fatalf("ADK-only doctor missed ADK checks: %v", names)
+	}
+	if slices.Contains(names, "adk mcp config") {
+		t.Fatalf("doctor ran adk mcp config when hydrate stage was inactive: %v", names)
+	}
+
+	// Enabling runtime.hydrate=adk runs static adk mcp config checks (0600 passes, 0644 fails).
+	mcpCfgPath := filepath.Join(root, "orchestrator", "adk-mcp.json")
+	if err := os.WriteFile(mcpCfgPath, []byte(`{"servers":{"docs":{"url":"https://docs.example.com/mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orchWithMCP := fmt.Sprintf(`{
+		"github": [{"repo": "demo", "clone_url": "git@github.com:jkjamies/demo.git", "base_branch": "main", "coderabbit_off": true, "checks": [{"name": "t", "command": ["/bin/true"]}]}],
+		"runtime": {
+			"default": "adk",
+			"hydrate": "adk",
+			"adk": {"provider": "gemini", "api_key_file": %q}
+		}
+	}`, key0400)
+	if err := os.WriteFile(filepath.Join(root, "orchestrator.json"), []byte(orchWithMCP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resMCP := e.doctor(context.Background(), filepath.Join(root, "work"), filepath.Join(home, "missing-agy-settings.json"))
+	if doctor.Failed(resMCP) {
+		t.Fatalf("doctor with valid adk-mcp.json failed: %+v", resMCP)
+	}
+	var mcpNames []string
+	for _, r := range resMCP {
+		mcpNames = append(mcpNames, r.Name)
+	}
+	if !slices.Contains(mcpNames, "adk mcp config") {
+		t.Fatalf("doctor missed adk mcp config check: %v", mcpNames)
+	}
+	if err := os.Chmod(mcpCfgPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resWeak := e.doctor(context.Background(), filepath.Join(root, "work"), filepath.Join(home, "missing-agy-settings.json"))
+	if !doctor.Failed(resWeak) {
+		t.Fatalf("doctor with 0644 adk-mcp.json passed, want fail: %+v", resWeak)
 	}
 }
 

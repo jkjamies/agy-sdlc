@@ -35,13 +35,14 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
   servers/tools, path traversal `..`, and malformed identifiers) with mode
   helpers `MCPServerConfig.EffectiveMode`, `MCPConfig.ServerMode`, and
   `MCPConfig.HasTicketMode`.
-- **`MCPCatalog`, `MCPServer`, and `MCPTool`:** shared pure-data catalog types
-  describing discovered standalone (`MCPSourceStandalone`) and `<plugin>_<server>`
-  plugin (`MCPSourcePlugin`) MCP servers, their status constants
-  (`MCPStatusEnabled`, `MCPStatusDisabled`, `MCPStatusConnected`,
-  `MCPStatusDisconnected`, `MCPStatusUnknown`), and their cached tool schemas
-  (`ReadOnlyHint` heuristic flag, `StaleCacheDirs` count, and sanitized
-  `Warnings`, omitting commands, URLs, headers, and env values).
+- **`MCPCatalog`, `MCPServer`, `MCPTool`, and `ClassifyReadOnlyHint`:** shared
+  pure-data catalog types describing discovered standalone
+  (`MCPSourceStandalone`) and `<plugin>_<server>` plugin (`MCPSourcePlugin`)
+  MCP servers, their status constants (`MCPStatusEnabled`, `MCPStatusDisabled`,
+  `MCPStatusConnected`, `MCPStatusDisconnected`, `MCPStatusUnknown`), their
+  cached tool schemas (`ReadOnlyHint` heuristic flag computed conservatively by
+  `ClassifyReadOnlyHint`, `StaleCacheDirs` count, and sanitized `Warnings`,
+  omitting commands, URLs, headers, and env values).
 - **Enterprise defaults:** `50 MiB` per attachment (`DefaultMaxFileBytes`),
   `200 MiB` per record (`DefaultMaxTotalBytes`), `25` files per record
   (`DefaultMaxFiles`), `48 KiB` inline prompt body cap

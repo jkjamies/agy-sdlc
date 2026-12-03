@@ -48,12 +48,16 @@ importing ADK, genai, or any coding-agent implementation)
   - `Factory`: `func(AgentSpec) (Agent, error)`, injected into
     [worker](/modules/worker.md) (`Worker.NewAgent`) by the CLI binaries so
     `internal/worker/` stays decoupled from any concrete agent adapter.
-- **Planner and readiness value types:**
+- **Planner, hydrator, and readiness value types:**
   - `PlanSchemaKind` (`PlanSchemaRoute`, `PlanSchemaTriage`, `PlanSchemaPlan`,
     `PlanSchemaTriagePlan`), `PlanTurnRequest`, `PlanPromptGuidance`, and
     `PlanGuidanceProvider` let [planner](/modules/planner.md) stay 100%
     runtime-agnostic while [agy](/modules/agy.md) and [adk](/modules/adk.md)
     supply their own read-only turn runners and prompt submission instructions;
+  - `MCPTurnRequest`, `MCPPromptGuidance`, and `MCPGuidanceProvider` let
+    [hydrator](/modules/hydrator.md) stay 100% runtime-agnostic while
+    `internal/agent/agy/mcp` and `internal/agent/adk/mcp` supply runtime-native
+    Layer 2b MCP execution and prompt submission guidance;
   - `CheckStatus` (`CheckOK`, `CheckWarn`, `CheckFail`) and `CheckResult` let
     [agy](/modules/agy.md) and [adk](/modules/adk.md) return structured
     readiness results to [doctor](/modules/doctor.md) without importing

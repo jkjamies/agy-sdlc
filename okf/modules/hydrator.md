@@ -13,19 +13,19 @@ generated: { by: agent:antigravity, at: 2026-11-30T21:00:00Z }
 # hydrator
 
 `internal/hydrator/hydrator` sits in the peer `internal/hydrator/` layer,
-importing only the standard library, non-GitHub `internal/platform/`
+importing only the standard library and non-GitHub `internal/platform/`
 ([agentrt](/modules/agentrt.md), [ctxbundle](/modules/ctxbundle.md),
-[lock](/modules/lock.md), [proc](/modules/proc.md),
-[secretscan](/modules/secretscan.md)), and [agy](/modules/agy.md)
-(`internal/agent/agy`) for optional Layer 2b headless MCP hydration.
+[layout](/modules/layout.md), [lock](/modules/lock.md),
+[secretscan](/modules/secretscan.md), [task](/modules/task.md)). It has zero
+direct or transitive dependencies on `internal/agent/*`, ADK, `genai`, or MCP
+SDKs ([Architecture tests](/tooling/architecture-tests.md)).
 The orchestrator invokes `Hydrator.Hydrate` with normalized `Input` (`Ticket`,
 adapter-fed `JiraSource` / `GitHubSource`, and `AgentMarker`) and never grants
-it GitHub App credentials or direct imports to other subsystem modules
-([Architecture tests](/tooling/architecture-tests.md)). Native hydration is
-always active for every ticket's source (`jira` or `github`) without per-feature
-boolean toggles. The worker never receives Jira or GitHub tokens or calls
-external APIs; it consumes only the scrubbed, cached bundle and SHA-256-verified
-read-only files.
+it GitHub App credentials or direct imports to other subsystem modules. Native
+hydration is always active for every ticket's source (`jira` or `github`)
+without per-feature boolean toggles. The worker never receives Jira or GitHub
+tokens or calls external APIs; it consumes only the scrubbed, cached bundle and
+SHA-256-verified read-only files.
 
 ## Canonical store
 
@@ -62,55 +62,35 @@ passed via `Input` alongside any extra feedback text (such as `approval` Q&A or
 
 ## MCP tool discovery and catalog cache
 
-`MCPDiscoverer` (`Discover` and `Sync`) discovers opt-in MCP servers and tool
-schemas strictly orchestrator-side without launching the worker or exposing
-credentials:
-- **Standalone servers:** reads `~/.gemini/config/mcp_config.json` as the
-  structured source of truth for names, transports, disabled flags, and
-  `enabledTools`/`disabledTools` filters (strictly discarding `command`, `args`,
-  `url`, `serverUrl`, `headers`, and `env`), and runs `agy mcp list` under
-  `proc.CleanEnv` inside an isolated empty temporary working directory
-  (reading only recognized `NAME`, `TYPE`, and `STATUS` columns) to enrich
-  live server status (`enabled`/`connected`/`disabled`/`disconnected`) and
-  failing closed before replacing any cached catalog when live discovery fails.
-- **Plugin-bundled servers:** runs `agy plugin list` in the isolated temporary
-  working directory (`- <plugin> (<state>, ...)`, table, or JSON output) to
-  identify enabled vs disabled plugins (skipping disabled plugins), reads each
-  enabled plugin's `~/.gemini/config/plugins/<plugin>/mcp_config.json`,
-  namespaces servers as `<plugin>_<server>`, initializes non-disabled entries
-  to `"enabled"` (keeping standalone entries `"unknown"` until confirmed by
-  `agy mcp list` and locally disabled `disabled: true` / `enabled: false`
-  entries `"disabled"` and omitted) so cached schemas still load when
-  `agy mcp list` omits plugin servers while allowing explicit `agy mcp list`
-  rows (such as `"disabled"` or `"disconnected"`) to override non-disabled
-  plugin entries, and omits colliding standalone/plugin entries with a warning.
-- **Bounded schema intersection & cache:** intersects active servers whose
-  status is confirmed (`enabled` or `connected`) with cached schemas under
-  `~/.gemini/antigravity-cli/mcp/` (preferred) and `~/.gemini/antigravity/mcp/`
-  in bounded `256`-entry batches (`4096`-entry and `32 MiB` read budgets with
-  cancellation checks), honors `enabledTools` (including explicit `[]`) and
-  `disabledTools`, scrubs descriptions via `secretscan`, `ctxbundle.URLUserinfo`,
-  and `ctxbundle.StripURLQuery` (`160`-rune clip), counts unique stale cache
-  directories (`StaleCacheDirs`), classifies conservative read-looking prefixes
-  (`get_`, `list_`, `search_`, `lookup_`, `read_`, `describe_`, `answer_`) vs
-  `write / unverified` via `ClassifyReadOnlyHint`, and serializes `Sync` under
-  `<own>/hydrator-mcp.lock` (`lock.AcquireWait`) to write
-  `<own>/hydrator-mcp.json` atomically (`0600`) via `SaveMCPCatalog` /
-  `LoadMCPCatalog`.
+`hydrator` owns the runtime-agnostic catalog contract and persistence helpers:
+- **`MCPDiscoverer`:** consumer-owned interface
+  `Discover(ctx) (ctxbundle.MCPCatalog, error)` implemented by
+  `internal/agent/agy/mcp.Discoverer` ([agy](/modules/agy.md)) for AGY
+  standalone/plugin discovery and `internal/agent/adk/mcp.Discoverer`
+  ([adk](/modules/adk.md)) for standalone `adk-mcp.json` discovery.
+- **`SyncMCPCatalog(ctx, cachePath, discoverer)`:** serializes discovery and
+  atomic publication under `<own>/hydrator-mcp.lock` (`lock.AcquireWait`),
+  writing `<own>/hydrator-mcp.json` atomically (`0600`) via `SaveMCPCatalog` /
+  `LoadMCPCatalog` and preserving any previously saved catalog when discovery
+  fails.
+- **`ClassifyReadOnlyHint(toolName, description)`:** delegates to
+  `ctxbundle.ClassifyReadOnlyHint` for conservative read-looking classification.
 
 ## MCP context hydration
 
 `Hydrator.HydrateMCP` runs optional Layer 2b read-only MCP hydration through
-`MCPRunner` (`AgyMCPRunner`) strictly orchestrator-side (never inside
-[worker](/modules/worker.md)), supporting per-server `links` (`ctxbundle.MCPModeLinks`,
-default) and `ticket` (`ctxbundle.MCPModeTicket`) scopes:
-- **Zero-cost fast skip and mode filtering:** skips launching `agy` completely
+the runtime-agnostic `MCPRunner` interface
+(`RunMCPTurn(ctx, agentrt.MCPTurnRequest) (agentrt.Run, error)`) strictly
+orchestrator-side (never inside [worker](/modules/worker.md)), supporting
+per-server `links` (`ctxbundle.MCPModeLinks`, default) and `ticket`
+(`ctxbundle.MCPModeTicket`) scopes across both AGY
+(`internal/agent/agy/mcp.Runner`) and ADK (`internal/agent/adk/mcp.Runner`):
+- **Zero-cost fast skip and mode filtering:** skips launching any runner
   when `MCP` is nil, `ctxbundle.Config.MCP.EnabledTools()` is empty, or
   `Bundle.UnresolvedLinks` has no `Hydrated == false` entries and no enabled
   server uses `ticket` mode. When `UnresolvedLinks` is empty and `ticket`-mode
-  servers are enabled, `HydrateMCP` and `AgyMCPRunner` restrict
-  `agy.HydratorSettings` and the prompt allowlist exclusively to the active
-  `ticket`-mode tools.
+  servers are enabled, `HydrateMCP` restricts `req.AllowedTools` and the prompt
+  allowlist exclusively to the active `ticket`-mode tools.
 - **Native-context, repo metadata, and cached tool descriptions:** `HydrateMCP`
   builds a bounded, `secretscan`- and `URLUserinfo`-scrubbed `NATIVE-CONTEXT`
   summary from Layer 1 items (comments, linked issues/PRs, remote links) and
@@ -122,19 +102,17 @@ default) and `ticket` (`ctxbundle.MCPModeTicket`) scopes:
   trusted tool allowlist limited to validated `server/tool` names and modes) so
   the model can skip all tool calls and return `items: []` immediately when no
   enabled tool applies.
-- **Headless execution:** `AgyMCPRunner` writes a strict JSON schema (`0600`)
-  into an isolated empty temporary directory, constructs randomized
-  `TOOL-DESCRIPTIONS`, `TICKET`, `NATIVE-CONTEXT`, and `UNRESOLVED-LINKS`
-  fences, explicitly forbids
-  `search_web` and off-scope built-in tools alongside customer PII/credential
-  redaction guidance, passes `agy.HydratorSettings(activeTools)` (`--settings`)
-  and `--sandbox` when enabled, and invokes `agy.Runner` under `proc.CleanEnv`
-  with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high` unless overridden
-  by `agent_model.hydrator`), `2m` inactivity timeout, and `5m` max duration;
-  when `PlansDir` (`<state>/plans`) is set, it also emits lightweight live
-  `<lower(record-id)>.progress.json` (`Stage: task.StageHydrating`,
-  `OnProgress` step breadcrumbs) alongside `<lower(record-id)>-hydrate.steps.log`,
-  removing `.progress.json` on exit.
+- **Shared pass execution and progress:** `Hydrator.runMCPPass` resolves
+  runtime-specific tool/submission rules via `agentrt.MCPGuidanceProvider`
+  (falling back to AGY's defaults), builds the fenced prompt (`TOOL-DESCRIPTIONS`,
+  `TICKET`, `NATIVE-CONTEXT`, `UNRESOLVED-LINKS`), resolves the hydrator model
+  via `Hydrator.MCPModel` (defaulting to `task.DefaultHydratorModel`), opens
+  confined `<lower(record-id)>.progress.json` (`Stage: task.StageHydrating`)
+  and `<lower(record-id)>-hydrate.steps.log` under `Hydrator.MCPPlansDir`
+  (removing `.progress.json` on exit), enforces `MCPTimeout` (`2m`) and
+  `MCPMaxDuration` (`5m`), calls `MCPRunner.RunMCPTurn`, validates the returned
+  `agentrt.Run` (`Runtime`, `Stalled`, `TimedOut`, `Incomplete`, `ExitCode`,
+  `Status`, `StructuredOutput`), and builds `MCPTelemetry`.
 - **Scrubbing, spilling, and preservation:** accepts only items with an active
   enabled `server/tool` attribution; enforces verbatim `UNRESOLVED-LINKS` URL
   matching for every `links`-mode tool and for any non-empty `url` returned by

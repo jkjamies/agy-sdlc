@@ -32,28 +32,38 @@ var never = []struct {
 }{
 	{
 		pkgs:  []string{"internal/agent/agy", "internal/worker/run", "internal/worker/worker", "internal/worker/workercli", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator"},
-		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/agent/adk", "internal/orchestrator/orchestrator", "internal/orchestrator/doctor", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
-		why:   "the agy adapter, run, validator, and worker packages never hold GitHub, hydrator, planner, ADK, models, doctor, ticket or notification access: the worker reads the tree, and only the orchestrator, or a person by hand, publishes",
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/agent/adk", "internal/agent/adk/mcp", "internal/agent/agy/mcp", "internal/orchestrator/orchestrator", "internal/orchestrator/doctor", "internal/orchestrator/tickets", "internal/orchestrator/notify"},
+		why:   "the agy adapter, run, validator, and worker packages never hold GitHub, hydrator, planner, MCP, ADK, models, doctor, ticket or notification access: the worker reads the tree, and only the orchestrator, or a person by hand, publishes",
+	},
+	{
+		pkgs:  []string{"cmd/agy-worker"},
+		links: []string{"internal/agent/agy/mcp", "internal/agent/adk", "internal/agent/adk/mcp", "internal/agent/models", "internal/hydrator/hydrator", "internal/planner/planner", "internal/orchestrator/orchestrator"},
+		why:   "agy-worker runs coding tasks and manual publish/resolve only; it never links MCP hydrator code, ADK, models, planner, or orchestrator",
 	},
 	{
 		pkgs:  []string{"internal/agent/adk"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/agy", "internal/agent/agy/mcp", "internal/agent/adk/mcp", "internal/worker/run", "internal/worker/worker", "internal/worker/workercli", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/doctor", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
+		why:   "the ADK runtime never links GitHub adapters, MCP hydrator adapters, hydrator, publisher, planner, doctor, worker, validator, or orchestrator packages",
+	},
+	{
+		pkgs:  []string{"internal/agent/agy/mcp", "internal/agent/adk/mcp"},
 		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/worker/run", "internal/worker/worker", "internal/worker/workercli", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/doctor", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
-		why:   "the ADK runtime never links GitHub adapters, hydrator, publisher, planner, doctor, worker, validator, or orchestrator packages",
+		why:   "the runtime MCP subpackages serve Layer 2b hydration only and never link GitHub adapters, hydrator, publisher, planner, doctor, worker, validator, or orchestrator packages",
 	},
 	{
 		pkgs:  []string{"cmd/adk-worker"},
-		links: []string{"internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/agent/agy", "internal/orchestrator/orchestrator"},
-		why:   "adk-worker executes coding tasks only and never links GitHub credentials, publisher flows, agy, or the orchestrator",
+		links: []string{"internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/agent/agy", "internal/agent/agy/mcp", "internal/agent/adk/mcp", "internal/orchestrator/orchestrator", "github.com/modelcontextprotocol/go-sdk/mcp"},
+		why:   "adk-worker executes coding tasks only and never links GitHub credentials, publisher flows, MCP client code, agy, or the orchestrator",
 	},
 	{
 		pkgs:  []string{"internal/worker/run", "internal/worker/worker", "internal/worker/workercli", "internal/worker/workspace", "internal/worker/turn", "internal/validator/validator"},
-		links: []string{"internal/agent/agy", "internal/agent/adk", "internal/agent/models"},
+		links: []string{"internal/agent/agy", "internal/agent/agy/mcp", "internal/agent/adk", "internal/agent/adk/mcp", "internal/agent/models"},
 		why:   "the worker and validator depend only on internal/platform/agentrt and never link an agent runtime implementation or model factory",
 	},
 	{
 		pkgs:  []string{"internal/hydrator/hydrator"},
-		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/models", "internal/agent/adk", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
-		why:   "the hydrator consumes normalized data from the orchestrator and holds no GitHub credentials or direct links to other modules",
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/agent/agy", "internal/agent/agy/mcp", "internal/agent/models", "internal/agent/adk", "internal/agent/adk/mcp", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
+		why:   "the hydrator is runtime-agnostic, consumes normalized data from the orchestrator, and holds no GitHub credentials or direct links to other modules",
 	},
 	{
 		pkgs:  []string{"internal/planner/planner"},
@@ -133,6 +143,13 @@ func TestLayerBoundaries(t *testing.T) {
 					if githubPlatformPackages[dep] {
 						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
+				case rel == "internal/agent/agy/mcp":
+					if !std[dep] && dep != module+"/internal/agent/agy" && !hasAnyPrefix(dep, module+"/internal/agent/agy/mcp", module+"/internal/platform/") {
+						t.Errorf("%s: %s may only link stdlib, internal/agent/agy, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
+					}
+					if githubPlatformPackages[dep] {
+						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
 				case strings.HasPrefix(rel, "internal/agent/"):
 					if !std[dep] && inModule(dep) && !hasAnyPrefix(depRel, "internal/agent/", "internal/platform/") {
 						t.Errorf("%s: %s may only link internal/agent/ and internal/platform/ within module, links %s through %s", goos, rel, depRel, strings.Join(trail, " → "))
@@ -141,8 +158,8 @@ func TestLayerBoundaries(t *testing.T) {
 						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
 				case strings.HasPrefix(rel, "internal/hydrator/"):
-					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/hydrator/", module+"/internal/platform/") && dep != module+"/internal/agent/agy" {
-						t.Errorf("%s: %s may only link stdlib, internal/hydrator/, internal/platform/, and internal/agent/agy, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
+					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/hydrator/", module+"/internal/platform/") {
+						t.Errorf("%s: %s may only link stdlib, internal/hydrator/, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
 					}
 					if githubPlatformPackages[dep] {
 						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
@@ -181,9 +198,8 @@ func TestLayerBoundaries(t *testing.T) {
 						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
 				case strings.HasPrefix(rel, "internal/orchestrator/"):
-					allowTransitiveAgy := depRel == "internal/agent/agy" && slices.Contains(trail, module+"/internal/hydrator/hydrator")
-					if !std[dep] && inModule(dep) && !hasAnyPrefix(depRel, "internal/orchestrator/", "internal/platform/", "internal/hydrator/", "internal/planner/", "internal/publisher/") && !allowTransitiveAgy {
-						t.Errorf("%s: %s may only link internal/orchestrator/, internal/platform/, internal/hydrator/, internal/planner/, and internal/publisher/ within module, links %s through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					if !std[dep] && !hasAnyPrefix(depRel, "internal/orchestrator/", "internal/platform/", "internal/hydrator/", "internal/planner/", "internal/publisher/") {
+						t.Errorf("%s: %s may only link stdlib, internal/orchestrator/, internal/platform/, internal/hydrator/, internal/planner/, and internal/publisher/, links %s through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
 					if rel == "internal/orchestrator/page" && (githubPlatformPackages[dep] || hasAnyPrefix(depRel, "internal/agent/", "internal/hydrator/", "internal/publisher/", "internal/planner/")) {
 						t.Errorf("%s: %s must not link %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))

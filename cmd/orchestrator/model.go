@@ -194,6 +194,15 @@ func picked(rec store.Record) string {
 
 // agentModel is how the orchestrator config chooses models, as serve reads
 // it when it queues a task. With no config yet, nothing is set.
+func (c config) resolvedAgentModel() orchestrator.AgentModel {
+	var m orchestrator.AgentModel
+	if c.AgentModel != nil {
+		m = *c.AgentModel
+	}
+	m.StageDefaults = c.stageModelDefaults()
+	return m
+}
+
 func (e *env) agentModel() (orchestrator.AgentModel, error) {
 	c, err := loadConfig(e.orchPath)
 	switch {
@@ -202,12 +211,7 @@ func (e *env) agentModel() (orchestrator.AgentModel, error) {
 	case err != nil:
 		return orchestrator.AgentModel{}, err
 	}
-	var m orchestrator.AgentModel
-	if c.AgentModel != nil {
-		m = *c.AgentModel
-	}
-	m.StageDefaults = c.stageModelDefaults()
-	return m, nil
+	return c.resolvedAgentModel(), nil
 }
 
 // agyModels lists the models agy can run, from the orchestrator's own state

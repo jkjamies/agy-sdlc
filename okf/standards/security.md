@@ -525,39 +525,52 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   attachment's SHA-256 digest (failing closed on mismatch) before writing to an
   isolated `/tmp/sdlc-ctx-*` (`0700`) directory with file mode `0400`, granted
   read-only via session-scoped `--settings`.
-- **Opt-in MCP discovery and strict `--settings` scoping:** standalone and
-  enabled plugin-bundled MCP discovery (`agy mcp list`, `agy plugin list`, and
-  `mcp_config.json`) discards all `command`, `url`, `headers`, and `env` values,
-  intersects active servers with cached tool schemas, scrubs descriptions via
-  [secretscan](/modules/secretscan.md), and keeps every tool OFF by default in
-  `orchestrator.json` and `0600` `hydrator-mcp.json`. `agy.HydratorSettings`
-  grants only exact `mcp(<server>/<tool>)` allows while denying `write_file(*)`,
-  `command(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`, and
-  `download_url(*)` (omitting `mcp(*)` from `deny` only in `HydratorSettings`
-  while keeping `mcp(*)` denied in `settings.json`, `ReadOnlySettings*`, and
-  `SlotSettings*`).
-- **Headless Layer 2b MCP execution:** `hydrator.AgyMCPRunner` runs
-  orchestrator-side under `proc.CleanEnv` inside an isolated empty temporary
-  directory with `agy.HydratorSettings` (restricting `--settings` to active
-  `ticket`-mode tools when `UnresolvedLinks` is empty, while keeping
-  `read_file(*)`, `write_file(*)`, `command(*)`, `read_url(*)`,
-  `execute_url(*)`, and `download_url(*)` denied so no repository files can be
-  exfiltrated), `--sandbox` (when enabled), strict `--json-schema`, and
-  `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`). Prompts wrap scrubbed
-  cached tool descriptions (`TOOL-DESCRIPTIONS`), ticket metadata (`TICKET`), a
-  bounded `secretscan`- and `URLUserinfo`-scrubbed `NATIVE-CONTEXT` summary
-  (Layer 1 comments, linked items, and bounded text-attachment clues), and
-  targeted `UnresolvedLinks` (`UNRESOLVED-LINKS`) in separate fresh randomized
-  untrusted-data fences alongside the validated `server/tool` + mode allowlist
-  and trusted target/candidate repository names,
-  explicitly forbid `search_web` and second-hop URL following, instruct PII and
-  credential redaction, and enforce active allowlisted `server/tool` attribution
-  plus verbatim `UNRESOLVED-LINKS` URL verification (for all `links`-mode items
-  and any supplied `url` on `ticket`-mode items, while permitting `ref`/title-keyed
-  non-URL `kind: "mcp"` items only from `ticket`-mode tools) before scrubbing
-  every title, reference, body, and soft-failure warning via
-  [secretscan](/modules/secretscan.md) and `ctxbundle.URLUserinfo` and spilling
-  oversized bodies into randomly fenced `.md` attachments.
+- **Opt-in MCP discovery and strict allowlist scoping:** AGY discovery
+  (`internal/agent/agy/mcp.Discoverer` over `agy mcp list`, `agy plugin list`,
+  and `mcp_config.json`) discards all `command`, `url`, `headers`, and `env`
+  values and intersects active servers with cached tool schemas; standalone ADK
+  discovery (`internal/agent/adk/mcp.Discoverer` over `0400`/`0600`
+  `adk-mcp.json`, default `<own>/adk-mcp.json`, or `runtime.adk.mcp_config_file`)
+  enforces regular-file ownership and `0400`/`0600` permissions on both the
+  registry and all referenced `env_files`/`header_files` secret files, rejects
+  inline secrets (`secretscan.Found`), URL userinfo, and non-loopback plain
+  `http://` URLs, refuses cross-origin redirects and HTTPS-to-HTTP downgrades
+  while bounding HTTP response bodies (`16 MiB`) and placing `stdio` servers in
+  `proc.Group`, strips URL queries/userinfo from discovery warnings, ignores
+  untrusted server `ReadOnlyHint` annotations in favor of
+  `ctxbundle.ClassifyReadOnlyHint`, and includes `adk-mcp.json` plus all
+  `env_files`/`header_files` in sandboxed worker `Secrets` deny lists. Both
+  runtimes scrub descriptions via
+  [secretscan](/modules/secretscan.md) and keep every tool OFF by default in
+  `orchestrator.json` and `0600` `hydrator-mcp.json`. Under AGY,
+  `agy.HydratorSettings` grants only exact `mcp(<server>/<tool>)` allows while
+  denying `write_file(*)`, `command(*)`, `read_file(*)`, `read_url(*)`,
+  `execute_url(*)`, and `download_url(*)` (omitting `mcp(*)` from `deny` only
+  in `HydratorSettings` while keeping `mcp(*)` denied in `settings.json`,
+  `ReadOnlySettings*`, and `SlotSettings*`). Under ADK,
+  `internal/agent/adk/mcp.Runner` exposes only allowlisted `<server>/<tool>`
+  entries via `mcptoolset.New` + `tool.FilterToolset` (`AllowedToolsPredicate`)
+  and a schema-validated `submit_hydration` tool, with zero file, shell, or web
+  tools.
+- **Headless Layer 2b MCP execution:** `hydrator.Hydrator.HydrateMCP` runs
+  orchestrator-side through runtime-agnostic `MCPRunner` (`internal/agent/agy/mcp.Runner`
+  or `internal/agent/adk/mcp.Runner`, never linked into `cmd/agy-worker` or
+  `cmd/adk-worker`), restricting active tools to `ticket`-mode servers when
+  `UnresolvedLinks` is empty. Prompts wrap scrubbed cached tool descriptions
+  (`TOOL-DESCRIPTIONS`), ticket metadata (`TICKET`), a bounded `secretscan`-
+  and `URLUserinfo`-scrubbed `NATIVE-CONTEXT` summary (Layer 1 comments, linked
+  items, and bounded text-attachment clues), and targeted `UnresolvedLinks`
+  (`UNRESOLVED-LINKS`) in separate fresh randomized untrusted-data fences
+  alongside the validated `server/tool` + mode allowlist and trusted
+  target/candidate repository names, explicitly forbid `search_web` and
+  second-hop URL following, instruct PII and credential redaction, and enforce
+  active allowlisted `server/tool` attribution plus verbatim `UNRESOLVED-LINKS`
+  URL verification (for all `links`-mode items and any supplied `url` on
+  `ticket`-mode items, while permitting `ref`/title-keyed non-URL `kind: "mcp"`
+  items only from `ticket`-mode tools) before scrubbing every title, reference,
+  body, and soft-failure warning via [secretscan](/modules/secretscan.md) and
+  `ctxbundle.URLUserinfo` and spilling oversized bodies into randomly fenced
+  `.md` attachments.
 
 ## What remains
 
