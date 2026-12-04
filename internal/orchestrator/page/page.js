@@ -98,6 +98,92 @@ const applyDisclosures = (snap) => {
 	});
 };
 
+const normalizeRepoTab = (raw) => {
+	if (raw === "coderabbit" || raw === "limits") {
+		return raw;
+	}
+	return "general";
+};
+
+const activeRepoTab = (li) => {
+	const active = li.querySelector('.repo-tabs [role="tab"][aria-selected="true"]');
+	return normalizeRepoTab(active?.dataset.repoTab ?? "general");
+};
+
+const readAllRepoTabs = () => {
+	const tabs = {};
+	const list = document.getElementById("repo-list");
+	if (!list) {
+		return tabs;
+	}
+	list.querySelectorAll("li.repo-item").forEach((li) => {
+		const repo = li.dataset.repo ?? "";
+		if (repo !== "") {
+			tabs[repo] = activeRepoTab(li);
+		}
+	});
+	return tabs;
+};
+
+const saveRepoTabState = (opts) => {
+	try {
+		const state = readState();
+		const view = currentView();
+		const prev = state.views[view] ?? { y: 0, open: [], keys: [], panel: "", top: 0 };
+		const nextTabs = { ...(prev.tabs ?? {}) };
+		nextTabs[opts.repo] = opts.tab;
+		state.views[view] = {
+			y: prev.y,
+			open: prev.open,
+			keys: prev.keys,
+			tabs: nextTabs,
+			panel: prev.panel,
+			top: prev.top,
+		};
+		sessionStorage.setItem(storageKey, JSON.stringify(state));
+	} catch {
+		// Ignore storage errors.
+	}
+};
+
+const activateRepoTab = (opts) => {
+	const next = normalizeRepoTab(opts.tab);
+	const tabs = Array.from(opts.li.querySelectorAll('.repo-tabs [role="tab"]'));
+	const panels = Array.from(opts.li.querySelectorAll('.repo-tabpanel[role="tabpanel"]'));
+	tabs.forEach((btn) => {
+		const on = btn.dataset.repoTab === next;
+		btn.setAttribute("aria-selected", on ? "true" : "false");
+		btn.tabIndex = on ? 0 : -1;
+		if (on && opts.focus) {
+			btn.focus();
+		}
+	});
+	panels.forEach((panel) => {
+		const on = panel.dataset.repoPanel === next;
+		panel.classList.toggle("is-active", on);
+		panel.hidden = !on;
+	});
+	opts.li.dataset.activeTab = next;
+	if (opts.persist) {
+		const repo = opts.li.dataset.repo ?? "";
+		if (repo !== "") {
+			saveRepoTabState({ repo, tab: next });
+		}
+	}
+};
+
+const initRepoTabs = (saved) => {
+	const list = document.getElementById("repo-list");
+	if (!list) {
+		return;
+	}
+	list.querySelectorAll("li.repo-item").forEach((li) => {
+		const repo = li.dataset.repo ?? "";
+		const tab = repo !== "" && saved[repo] ? saved[repo] : activeRepoTab(li);
+		activateRepoTab({ li, tab, focus: false, persist: false });
+	});
+};
+
 const saveDisclosureState = (target) => {
 	if (!(target instanceof HTMLDetailsElement)) {
 		return;
@@ -122,6 +208,7 @@ const saveDisclosureState = (target) => {
 			y: prev.y,
 			open: cur.open,
 			keys: Array.from(keySet),
+			tabs: prev.tabs,
 			panel: prev.panel,
 			top: prev.top,
 		};
@@ -138,8 +225,11 @@ document.addEventListener("toggle", (ev) => {
 const saveCurrentView = (opts) => {
 	try {
 		const state = readState();
+		const view = currentView();
+		const prev = state.views[view];
 		const cur = readOpenDisclosures();
-		state.views[currentView()] = { y: window.scrollY, open: cur.open, keys: cur.keys, panel: opts.panel, top: opts.top };
+		const tabs = { ...(prev?.tabs ?? {}), ...readAllRepoTabs() };
+		state.views[view] = { y: window.scrollY, open: cur.open, keys: cur.keys, tabs, panel: opts.panel, top: opts.top };
 		state.restore = opts.restore;
 		sessionStorage.setItem(storageKey, JSON.stringify(state));
 	} catch {
@@ -151,6 +241,7 @@ const restoreCurrentView = () => {
 	applyTheme(readSavedTheme() ?? systemTheme());
 	const state = readState();
 	const saved = state.views[currentView()];
+	initRepoTabs(saved?.tabs ?? {});
 	if (!state.restore) {
 		if (saved && saved.keys && saved.keys.length > 0) {
 			applyDisclosures({ open: [], keys: saved.keys, indices: false });
@@ -498,6 +589,52 @@ const clearKeepVisible = () => {
 	});
 };
 
+const isJiraActive = () =>
+	document.getElementById("repos")?.dataset.jiraActive === "1";
+
+const syncRepoSourcesUi = (li) => {
+	const ticketsOn = li.dataset.tickets === "1";
+	const jiraOn = isJiraActive();
+	const tag = li.querySelector(".repo-sources-tag");
+	if (tag) {
+		if (ticketsOn && jiraOn) {
+			tag.className = "tag repo-sources-tag ok";
+			tag.textContent = "Sources: GitHub + Jira";
+		} else if (ticketsOn) {
+			tag.className = "tag repo-sources-tag ok";
+			tag.textContent = "Sources: GitHub";
+		} else if (jiraOn) {
+			tag.className = "tag repo-sources-tag brand";
+			tag.textContent = "Sources: Jira";
+		} else {
+			tag.className = "tag repo-sources-tag";
+			tag.textContent = "No ticket intake";
+		}
+	}
+	const hint = li.querySelector(".repo-intake-hint");
+	if (hint) {
+		if (ticketsOn && jiraOn) {
+			hint.textContent = "Taking GitHub issues from this repo. Jira is enabled globally and routes matching tickets here.";
+		} else if (ticketsOn) {
+			hint.textContent = "Taking GitHub issues from this repo. Global Jira intake is currently off.";
+		} else if (jiraOn) {
+			hint.textContent = "GitHub issues are off for this repo. Jira is enabled globally and routes matching tickets here.";
+		} else {
+			hint.textContent = "GitHub issues are off for this repo, and global Jira intake is off.";
+		}
+	}
+};
+
+const syncAllRepoSourcesUi = () => {
+	const list = document.getElementById("repo-list");
+	if (!list) {
+		return;
+	}
+	list.querySelectorAll("li.repo-item").forEach((li) => {
+		syncRepoSourcesUi(li);
+	});
+};
+
 const applyTicketsDom = (st) => {
 	st.li.dataset.tickets = st.on ? "1" : "0";
 	const form = st.li.querySelector("form.repo-tickets-form");
@@ -514,19 +651,39 @@ const applyTicketsDom = (st) => {
 			vh.textContent = st.on ? " Stop taking its GitHub issues" : " Take its GitHub issues";
 		}
 	}
-	const badge = form?.previousElementSibling;
-	if (badge && badge.classList.contains("state")) {
-		badge.className = st.on ? "state ok" : "state";
-		badge.textContent = st.on ? "takes its GitHub issues" : "not its GitHub issues";
-	}
+	syncRepoSourcesUi(st.li);
 };
 
-const syncCoderabbitDeepUi = (li) => {
+const syncCoderabbitUi = (li) => {
 	const reviewOff = li.dataset.coderabbitOff === "1";
 	const deepOn = li.dataset.coderabbitDeepOff !== "1";
-	const row = li.querySelector(".repo-deep-row");
-	if (row) {
-		row.classList.toggle("is-disabled", reviewOff);
+	const verifyOn = li.dataset.coderabbitVerify === "1";
+	const tag = li.querySelector(".repo-coderabbit-tag");
+	if (tag) {
+		if (reviewOff) {
+			tag.className = "tag repo-coderabbit-tag warn";
+			tag.textContent = verifyOn ? "CodeRabbit: Verify only (drafts)" : "CodeRabbit: Off (drafts)";
+		} else if (!deepOn) {
+			tag.className = "tag repo-coderabbit-tag warn";
+			tag.textContent = verifyOn ? "CodeRabbit: Standard + Verify" : "CodeRabbit: Standard";
+		} else {
+			tag.className = "tag repo-coderabbit-tag ok";
+			tag.textContent = verifyOn ? "CodeRabbit: Deep + Verify" : "CodeRabbit: Deep";
+		}
+	}
+	const reviewHint = li.querySelector(".repo-cr-review-hint");
+	if (reviewHint) {
+		reviewHint.textContent = reviewOff
+			? "Off: verified changes open as drafts for you."
+			: "Local CLI gate before push + draft PR review.";
+	}
+	const deepCard = li.querySelector(".repo-deep-card");
+	if (deepCard) {
+		deepCard.classList.toggle("is-disabled", reviewOff);
+	}
+	const limits = li.querySelector(".repo-cr-limits");
+	if (limits) {
+		limits.classList.toggle("is-dimmed", reviewOff);
 	}
 	const form = li.querySelector("form.repo-coderabbit-deep-form");
 	const btn = form?.querySelector("button.switch");
@@ -545,36 +702,20 @@ const syncCoderabbitDeepUi = (li) => {
 	}
 	const hint = li.querySelector(".repo-deep-hint");
 	if (hint) {
-		const mono = document.createElement("span");
-		mono.className = "mono";
-		mono.textContent = "--deep";
 		if (reviewOff) {
+			const mono = document.createElement("span");
+			mono.className = "mono";
+			mono.textContent = "--deep";
 			hint.replaceChildren(
-				document.createTextNode("Enable CodeRabbit review on this repo to configure "),
+				document.createTextNode("Enable Review on this repo to configure "),
 				mono,
 				document.createTextNode("."),
 			);
 		} else if (!deepOn) {
-			hint.textContent = "Off: Round 1 runs standard diff-focused CLI review (recommended only for noisy legacy repos).";
+			hint.textContent = "Off: Round 1 runs standard diff-focused CLI review.";
 		} else {
-			hint.replaceChildren(
-				document.createTextNode("On (default): Round 1 runs "),
-				mono,
-				document.createTextNode(" (full PR review policy); follow-ups stay incremental."),
-			);
+			hint.textContent = "Full PR policy on Round 1 (turn off for noisy legacy repos).";
 		}
-	}
-	const tags = li.querySelector(".tags");
-	const existing = tags?.querySelector(".coderabbit-deep-tag");
-	const showTag = !reviewOff && !deepOn;
-	if (showTag && tags && !existing) {
-		const badge = document.createElement("span");
-		badge.className = "tag warn coderabbit-deep-tag";
-		badge.textContent = "CLI standard review (--deep off)";
-		const before = tags.querySelector(".tag.ok, .tag.mono");
-		tags.insertBefore(badge, before);
-	} else if (!showTag && existing) {
-		existing.remove();
 	}
 };
 
@@ -594,17 +735,12 @@ const applyCoderabbitDom = (st) => {
 			vh.textContent = st.on ? " Turn CodeRabbit review off" : " Turn CodeRabbit review on";
 		}
 	}
-	const badge = form?.previousElementSibling;
-	if (badge && badge.classList.contains("state")) {
-		badge.className = st.on ? "state ok" : "state warn";
-		badge.textContent = st.on ? "CodeRabbit reviews its changes" : "CodeRabbit off: its changes go up as drafts for you";
-	}
-	syncCoderabbitDeepUi(st.li);
+	syncCoderabbitUi(st.li);
 };
 
 const applyCoderabbitDeepDom = (st) => {
 	st.li.dataset.coderabbitDeepOff = st.on ? "0" : "1";
-	syncCoderabbitDeepUi(st.li);
+	syncCoderabbitUi(st.li);
 };
 
 const applyCoderabbitVerifyDom = (st) => {
@@ -623,12 +759,20 @@ const applyCoderabbitVerifyDom = (st) => {
 			vh.textContent = st.on ? " Turn CodeRabbit verify off" : " Turn CodeRabbit verify on";
 		}
 	}
-	const badge = form?.previousElementSibling;
-	if (badge && badge.classList.contains("state")) {
-		badge.className = st.on ? "state ok" : "state";
-		badge.textContent = st.on ? "CodeRabbit verifies its drafts" : "CodeRabbit verify off";
-	}
+	syncCoderabbitUi(st.li);
 };
+
+const repoSettingFields = [
+	"base",
+	"model",
+	"max_check_fixes",
+	"max_reviews",
+	"minor_threshold",
+	"max_tokens",
+	"max_duration",
+	"spend_tokens",
+	"spend_reviews",
+];
 
 const applyScheduleDom = (st) => {
 	const idInput = st.form.elements.namedItem("id");
@@ -1075,9 +1219,15 @@ document.addEventListener("submit", (ev) => {
 				if (nextLi && li.isConnected) {
 					const curSeq = Number(li.dataset.mutSeq ?? "0");
 					const isOpen = Boolean(li.querySelector("details.more")?.hasAttribute("open"));
+					const curTab = activeRepoTab(li);
 					const curKeep = li.dataset.keepVisible ?? "";
-					const curBase = li.querySelector('input[name="base"]')?.value;
-					const curModel = li.querySelector('input[name="model"]')?.value;
+					const curFields = new Map();
+					for (const name of repoSettingFields) {
+						const field = li.querySelector('input[name="' + name + '"]');
+						if (field) {
+							curFields.set(name, field.value);
+						}
+					}
 					let hasBusyToggle = false;
 					for (const cls of ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form", "repo-coderabbit-deep-form", "repo-coderabbit-verify-form"]) {
 						if (li.querySelector("form." + cls)?.dataset.busy === "1") {
@@ -1093,6 +1243,7 @@ document.addEventListener("submit", (ev) => {
 					} else {
 						nextLi.querySelector("details.more")?.removeAttribute("open");
 					}
+					activateRepoTab({ li: nextLi, tab: curTab, focus: false, persist: false });
 					if (curKeep !== "") {
 						nextLi.dataset.keepVisible = curKeep;
 					}
@@ -1103,15 +1254,15 @@ document.addEventListener("submit", (ev) => {
 						applyCoderabbitDom({ li: nextLi, on: li.dataset.coderabbitOff !== "1" });
 						applyCoderabbitDeepDom({ li: nextLi, on: li.dataset.coderabbitDeepOff !== "1" });
 						applyCoderabbitVerifyDom({ li: nextLi, on: li.dataset.coderabbitVerify === "1" });
+					} else {
+						syncRepoSourcesUi(nextLi);
 					}
-					const nextBase = nextLi.querySelector('input[name="base"]');
-					if (nextBase && typeof curBase === "string") {
-						nextBase.value = curBase;
-					}
-					const nextModel = nextLi.querySelector('input[name="model"]');
-					if (nextModel && typeof curModel === "string") {
-						nextModel.value = curModel;
-					}
+					curFields.forEach((val, name) => {
+						const dst = nextLi.querySelector('input[name="' + String(name) + '"]');
+						if (dst && typeof val === "string") {
+							dst.value = val;
+						}
+					});
 					const findRestoreFocus = () => {
 						const active = document.activeElement;
 						if (!(active instanceof HTMLElement) || !li.contains(active)) {
@@ -1124,6 +1275,7 @@ document.addEventListener("submit", (ev) => {
 						}
 						for (const sel of [
 							'button[form^="repo-infer-"]',
+							'button[form^="repo-settings-"]',
 							"form.repo-star-form button",
 							"form.repo-tickets-form button",
 							"form.repo-coderabbit-form button",
@@ -1212,6 +1364,14 @@ document.addEventListener("submit", (ev) => {
 						} else if (nextOnOff) {
 							panel.querySelector(":scope > .panel-head")?.insertAdjacentElement("afterend", nextOnOff);
 						}
+						if (panelLabel === "Jira") {
+							const curRepos = document.getElementById("repos");
+							const nextRepos = doc.getElementById("repos");
+							if (curRepos && nextRepos) {
+								curRepos.dataset.jiraActive = nextRepos.dataset.jiraActive ?? "0";
+								syncAllRepoSourcesUi();
+							}
+						}
 						if (wasFocused) {
 							panel.querySelector('button.switch[role="switch"]')?.focus({ preventScroll: true });
 						}
@@ -1244,10 +1404,69 @@ document.addEventListener("submit", (ev) => {
 	});
 });
 
+document.addEventListener("invalid", (ev) => {
+	const target = ev.target;
+	if (!(target instanceof HTMLElement)) {
+		return;
+	}
+	const panel = target.closest(".repo-tabpanel");
+	const li = target.closest("li.repo-item");
+	const tabName = panel instanceof HTMLElement ? (panel.dataset.repoPanel ?? "") : "";
+	if (li instanceof HTMLLIElement && tabName !== "") {
+		const details = li.querySelector("details.repo-settings");
+		if (details instanceof HTMLDetailsElement && !details.open) {
+			details.open = true;
+		}
+		activateRepoTab({ li, tab: tabName, focus: false, persist: true });
+	}
+}, true);
+
+document.addEventListener("keydown", (ev) => {
+	const target = ev.target;
+	if (!(target instanceof HTMLButtonElement) || !target.matches('.repo-tabs [role="tab"]')) {
+		return;
+	}
+	const li = target.closest("li.repo-item");
+	if (!(li instanceof HTMLLIElement)) {
+		return;
+	}
+	const tabs = Array.from(li.querySelectorAll('.repo-tabs [role="tab"]'));
+	const idx = tabs.indexOf(target);
+	if (idx < 0 || tabs.length === 0) {
+		return;
+	}
+	let nextIdx = -1;
+	if (ev.key === "ArrowRight") {
+		nextIdx = (idx + 1) % tabs.length;
+	} else if (ev.key === "ArrowLeft") {
+		nextIdx = (idx - 1 + tabs.length) % tabs.length;
+	} else if (ev.key === "Home") {
+		nextIdx = 0;
+	} else if (ev.key === "End") {
+		nextIdx = tabs.length - 1;
+	}
+	if (nextIdx < 0) {
+		return;
+	}
+	const nextBtn = tabs[nextIdx];
+	if (nextBtn && nextBtn.dataset.repoTab) {
+		ev.preventDefault();
+		activateRepoTab({ li, tab: nextBtn.dataset.repoTab, focus: true, persist: true });
+	}
+});
+
 document.addEventListener("click", (ev) => {
 	const target = ev.target;
 	if (!(target instanceof Element)) {
 		return;
+	}
+	const tabBtn = target.closest('.repo-tabs [role="tab"]');
+	if (tabBtn instanceof HTMLButtonElement) {
+		const li = tabBtn.closest("li.repo-item");
+		if (li instanceof HTMLLIElement && tabBtn.dataset.repoTab) {
+			activateRepoTab({ li, tab: tabBtn.dataset.repoTab, focus: false, persist: true });
+			return;
+		}
 	}
 	const toggle = target.closest(".theme-toggle");
 	if (toggle) {

@@ -246,6 +246,12 @@ func (j JiraState) HasSelected() bool {
 	return false
 }
 
+// Active reports whether Jira is configured, enabled, has a saved token,
+// and has at least one selected project.
+func (j JiraState) Active() bool {
+	return j.Site != "" && j.HasToken && !j.Off && j.HasSelected()
+}
+
 func removeProjectKey(text, remove, sep string) string {
 	var kept []string
 	for _, raw := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' || r == ',' }) {
@@ -310,6 +316,78 @@ func (r RepoState) SetUp() bool {
 // and server-side substring matching.
 func (r RepoState) SearchText() string {
 	return strings.ToLower(r.Name + " " + r.CloneURL)
+}
+
+// SourcesLabel returns the at-a-glance ticket intake pill text for r given
+// whether global Jira intake is active.
+func (r RepoState) SourcesLabel(jiraActive bool) string {
+	switch {
+	case r.Tickets && jiraActive:
+		return "Sources: GitHub + Jira"
+	case r.Tickets:
+		return "Sources: GitHub"
+	case jiraActive:
+		return "Sources: Jira"
+	default:
+		return "No ticket intake"
+	}
+}
+
+// SourcesClass returns the tag tone class ("ok", "brand", or "") for r's
+// ticket intake pill.
+func (r RepoState) SourcesClass(jiraActive bool) string {
+	switch {
+	case r.Tickets:
+		return "ok"
+	case jiraActive:
+		return "brand"
+	default:
+		return ""
+	}
+}
+
+// IntakeSummary describes both r's GitHub issues switch and global Jira
+// routing for the General & Sources tab.
+func (r RepoState) IntakeSummary(jiraActive bool) string {
+	switch {
+	case r.Tickets && jiraActive:
+		return "Taking GitHub issues from this repo. Jira is enabled globally and routes matching tickets here."
+	case r.Tickets:
+		return "Taking GitHub issues from this repo. Global Jira intake is currently off."
+	case jiraActive:
+		return "GitHub issues are off for this repo. Jira is enabled globally and routes matching tickets here."
+	default:
+		return "GitHub issues are off for this repo, and global Jira intake is off."
+	}
+}
+
+// CodeRabbitLabel returns the at-a-glance CodeRabbit status pill text for r.
+func (r RepoState) CodeRabbitLabel() string {
+	if r.CodeRabbitOff {
+		if r.CodeRabbitVerify {
+			return "CodeRabbit: Verify only (drafts)"
+		}
+		return "CodeRabbit: Off (drafts)"
+	}
+	if r.CodeRabbitDeepOff {
+		if r.CodeRabbitVerify {
+			return "CodeRabbit: Standard + Verify"
+		}
+		return "CodeRabbit: Standard"
+	}
+	if r.CodeRabbitVerify {
+		return "CodeRabbit: Deep + Verify"
+	}
+	return "CodeRabbit: Deep"
+}
+
+// CodeRabbitClass returns the tag tone class ("ok" or "warn") for r's
+// CodeRabbit status pill.
+func (r RepoState) CodeRabbitClass() string {
+	if r.CodeRabbitOff || r.CodeRabbitDeepOff {
+		return "warn"
+	}
+	return "ok"
 }
 
 // Matches reports whether r belongs in view ("setup", "starred", or "all")
