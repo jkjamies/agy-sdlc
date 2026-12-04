@@ -263,6 +263,9 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 	if verifyOnly := (RepoState{CodeRabbitVerify: true}); verifyOnly.BaseSetUp() || !verifyOnly.OtherSetUp() || !verifyOnly.SetUp() {
 		t.Errorf("CodeRabbitVerify RepoState: BaseSetUp=%v OtherSetUp=%v SetUp=%v", verifyOnly.BaseSetUp(), verifyOnly.OtherSetUp(), verifyOnly.SetUp())
 	}
+	if deepOffOnly := (RepoState{CodeRabbitDeepOff: true}); deepOffOnly.BaseSetUp() || !deepOffOnly.OtherSetUp() || !deepOffOnly.SetUp() {
+		t.Errorf("CodeRabbitDeepOff RepoState: BaseSetUp=%v OtherSetUp=%v SetUp=%v", deepOffOnly.BaseSetUp(), deepOffOnly.OtherSetUp(), deepOffOnly.SetUp())
+	}
 
 	f := newFixture()
 	s := &setupFake{state: st}
@@ -316,12 +319,13 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 	if w := f.post(t, key+"setup/star", url.Values{"repo": {"nope"}, "on": {"1"}, "repos": {"starred"}, "q": {long}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `data-repo-view="starred" aria-current="true"`) || strings.Contains(w.Body.String(), long) {
 		t.Errorf("refused form star = %d:\n%s", w.Code, w.Body)
 	}
-	// Background fetch POSTs on tickets, coderabbit, coderabbit-verify, and schedule-on also return 204 No Content (or 409 on refusal).
+	// Background fetch POSTs on tickets, coderabbit-deep, coderabbit, coderabbit-verify, and schedule-on also return 204 No Content (or 409 on refusal).
 	for _, act := range []struct {
 		path string
 		form url.Values
 	}{
 		{"setup/tickets", url.Values{"repo": {"beta-api"}, "on": {"1"}}},
+		{"setup/coderabbit-deep", url.Values{"repo": {"beta-api"}, "on": {"0"}}},
 		{"setup/coderabbit", url.Values{"repo": {"beta-api"}, "on": {"0"}}},
 		{"setup/coderabbit-verify", url.Values{"repo": {"beta-api"}, "on": {"1"}}},
 		{"setup/schedule-on", url.Values{"id": {"kt-to-go"}, "on": {"0"}}},
@@ -334,6 +338,11 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 		if w := f.post(t, key+act.path, act.form, map[string]string{"X-Requested-With": "fetch"}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "refused toggle") {
 			t.Errorf("refused fetch %s = %d (%q); want 409", act.path, w.Code, w.Body.String())
 		}
+	}
+	// With beta-api's CodeRabbit review now off, fetch POST to setup/coderabbit-deep returns 409 Conflict.
+	s.err = nil
+	if w := f.post(t, key+"setup/coderabbit-deep", url.Values{"repo": {"beta-api"}, "on": {"1"}}, map[string]string{"X-Requested-With": "fetch"}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "CodeRabbit review is off") {
+		t.Errorf("fetch setup/coderabbit-deep while review off = %d (%q); want 409", w.Code, w.Body.String())
 	}
 	s.err = nil
 	if w := f.get(t, key+"setup/infer"); w.Code != http.StatusMethodNotAllowed {

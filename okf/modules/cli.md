@@ -26,8 +26,8 @@ verified:
 and `run` and `serve` over [worker](/modules/worker.md). The orchestrator,
 `cmd/agy-orchestrator`, calls the same functions: with
 `serve --shared-user`, it runs the worker's loop in its own process, its
-`repo` subcommands (`set`, `infer`, `issues`, `coderabbit`, `coderabbit-verify`,
-`sync`) manage per-repo overrides in `orchestrator.json` with full Setup page
+`repo` subcommands (`set`, `infer`, `issues`, `coderabbit`, `coderabbit-deep`,
+`coderabbit-verify`, `sync`) manage per-repo overrides in `orchestrator.json` with full Setup page
 parity ([Running it](/tooling/operations.md)), and its
 `show` command reads [flow](/modules/flow.md) outputs (`Dirs.Left` and
 `Dirs.Passes`) to display pass-scoped ascending `1..N` per-round checks,

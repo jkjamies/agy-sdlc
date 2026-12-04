@@ -259,6 +259,33 @@ func TestRepoSetTakesCodeRabbitToo(t *testing.T) {
 	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit_verify") {
 		t.Fatalf("after --coderabbit-verify=false: %s, %v", b, err)
 	}
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit-deep=false"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit-deep=false = %d, %v", code, err)
+	}
+	if cfg, err := e.loadRepo("other"); err != nil || !cfg.CodeRabbitDeepOff || cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
+		t.Fatalf("after --coderabbit-deep=false: %+v, %v", cfg, err)
+	}
+	// Turning review off without --coderabbit-deep preserves the saved deep preference.
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit=false"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit=false = %d, %v", code, err)
+	}
+	if cfg, err := e.loadRepo("other"); err != nil || !cfg.CodeRabbitOff || !cfg.CodeRabbitDeepOff {
+		t.Fatalf("after --coderabbit=false preserving deep_off: %+v, %v", cfg, err)
+	}
+	// Changing --coderabbit-deep while resulting review state is off is refused.
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit-deep=true"}, cliFlags(e)...)); code != 1 || err == nil {
+		t.Fatalf("repo set other --coderabbit-deep=true while review off = %d, %v; want refusal", code, err)
+	}
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit=false", "--coderabbit-deep=false"}, cliFlags(e)...)); code != 1 || err == nil {
+		t.Fatalf("repo set other --coderabbit=false --coderabbit-deep=false = %d, %v; want refusal", code, err)
+	}
+	// Re-enabling review and configuring --coderabbit-deep in one command validates against the resulting state.
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit=true", "--coderabbit-deep=true"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit=true --coderabbit-deep=true = %d, %v", code, err)
+	}
+	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit_deep_off") || strings.Contains(string(b), "coderabbit_off") {
+		t.Fatalf("after --coderabbit=true --coderabbit-deep=true: %s, %v", b, err)
+	}
 }
 
 func TestRepoSetIgnoresChecksByName(t *testing.T) {
@@ -305,6 +332,48 @@ func TestRepoCodeRabbitTurnsTheReviewOffAndOn(t *testing.T) {
 		t.Fatalf("after on: %s, %v", b, err)
 	}
 	for _, args := range [][]string{{"coderabbit", "other"}, {"coderabbit", "other", "maybe"}, {"coderabbit", "missing", "off"}, {"coderabbit", "../x", "off"}} {
+		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
+			t.Errorf("repo %q = %d, %v; want a refusal", args, code, err)
+		}
+	}
+}
+
+func TestRepoCodeRabbitDeepTurnsDeepOffAndOnAndRequiresReviewOn(t *testing.T) {
+	e, _ := setupEnv(t, "")
+	if code, err := repoCmd(append([]string{"coderabbit-deep", "other", "off"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit-deep other off = %d, %v", code, err)
+	}
+	if cfg, err := e.loadRepo("other"); err != nil || !cfg.CodeRabbitDeepOff || cfg.CodeRabbitOff || len(cfg.Reviewers) != 1 {
+		t.Fatalf("after off: %+v, %v; it turns deep off and keeps the rest", cfg, err)
+	}
+	// Turning review off preserves coderabbit_deep_off and rejects direct deep toggles while review is off.
+	if code, err := repoCmd(append([]string{"coderabbit", "other", "off"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit other off = %d, %v", code, err)
+	}
+	before, _ := os.ReadFile(e.orchPath)
+	for _, args := range [][]string{{"coderabbit-deep", "other", "on"}, {"coderabbit-deep", "other", "off"}} {
+		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
+			t.Errorf("repo %q while review off = %d, %v; want refusal", args, code, err)
+		}
+	}
+	if after, _ := os.ReadFile(e.orchPath); !bytes.Equal(before, after) {
+		t.Fatalf("refused coderabbit-deep wrote config:\n%s", after)
+	}
+	// Re-enabling review keeps the saved coderabbit_deep_off preference until deep is turned back on.
+	if code, err := repoCmd(append([]string{"coderabbit", "other", "on"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit other on = %d, %v", code, err)
+	}
+	if cfg, err := e.loadRepo("other"); err != nil || cfg.CodeRabbitOff || !cfg.CodeRabbitDeepOff {
+		t.Fatalf("after review back on: %+v, %v; want deep_off preserved", cfg, err)
+	}
+	if code, err := repoCmd(append([]string{"coderabbit-deep", "other", "on"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo coderabbit-deep other on = %d, %v", code, err)
+	}
+	// On is the config without the setting, its one form.
+	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit_deep_off") {
+		t.Fatalf("after on: %s, %v", b, err)
+	}
+	for _, args := range [][]string{{"coderabbit-deep", "other"}, {"coderabbit-deep", "other", "maybe"}, {"coderabbit-deep", "missing", "off"}, {"coderabbit-deep", "../x", "off"}} {
 		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
 			t.Errorf("repo %q = %d, %v; want a refusal", args, code, err)
 		}
@@ -1120,14 +1189,14 @@ func TestTokenModeActivationInfersChecksForBareShells(t *testing.T) {
 		switch r.URL.Path {
 		case "/user":
 			json.NewEncoder(w).Encode(map[string]any{"login": "jkjamies", "id": 1})
-		case "/repos/jkjamies/One", "/repos/jkjamies/Two", "/repos/jkjamies/Three", "/repos/jkjamies/Four", "/repos/jkjamies/Five":
+		case "/repos/jkjamies/One", "/repos/jkjamies/Two", "/repos/jkjamies/Three", "/repos/jkjamies/Four", "/repos/jkjamies/Five", "/repos/jkjamies/Six":
 			name := strings.TrimPrefix(r.URL.Path, "/repos/jkjamies/")
 			json.NewEncoder(w).Encode(map[string]any{
 				"full_name":      "jkjamies/" + name,
 				"ssh_url":        "git@github.com:jkjamies/" + name + ".git",
 				"default_branch": "main",
 			})
-		case "/repos/jkjamies/One/contents", "/repos/jkjamies/Two/contents", "/repos/jkjamies/Three/contents", "/repos/jkjamies/Four/contents", "/repos/jkjamies/Five/contents":
+		case "/repos/jkjamies/One/contents", "/repos/jkjamies/Two/contents", "/repos/jkjamies/Three/contents", "/repos/jkjamies/Four/contents", "/repos/jkjamies/Five/contents", "/repos/jkjamies/Six/contents":
 			json.NewEncoder(w).Encode([]map[string]string{{"name": "go.mod", "type": "file"}})
 		default:
 			http.NotFound(w, r)
@@ -1149,6 +1218,7 @@ func TestTokenModeActivationInfersChecksForBareShells(t *testing.T) {
 		{Repo: "three", CloneURL: "git@github.com:jkjamies/Three.git", BaseBranch: "main", Off: true},
 		{Repo: "four", CloneURL: "git@github.com:jkjamies/Four.git", BaseBranch: "main", Off: true},
 		{Repo: "five", CloneURL: "git@github.com:jkjamies/Five.git", BaseBranch: "main", Off: true},
+		{Repo: "six", CloneURL: "git@github.com:jkjamies/Six.git", BaseBranch: "main", Off: true},
 	}
 	orchJSON, err := json.Marshal(map[string]any{"github": shells})
 	if err != nil || os.WriteFile(e.orchPath, orchJSON, 0o600) != nil {
@@ -1170,8 +1240,11 @@ func TestTokenModeActivationInfersChecksForBareShells(t *testing.T) {
 	if _, err := s.CodeRabbitVerify("five", true); err != nil {
 		t.Fatalf("s.CodeRabbitVerify(five, true) = %v", err)
 	}
+	if _, err := s.CodeRabbitDeep("six", false); err != nil {
+		t.Fatalf("s.CodeRabbitDeep(six, false) = %v", err)
+	}
 
-	for _, name := range []string{"one", "two", "three", "four", "five"} {
+	for _, name := range []string{"one", "two", "three", "four", "five", "six"} {
 		g, ok := e.findGitHubRepo(name)
 		if !ok || len(g.Checks) != 2 {
 			t.Errorf("%s after activation = %+v (ok=%v); want 2 inferred Go checks", name, g, ok)

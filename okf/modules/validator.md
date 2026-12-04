@@ -51,7 +51,7 @@ validator verification through typed values.
    clean conflict-free base merge where both the pre-check and post-check trees
    equal `CleanTreeSHA` and no bypassed blocking findings remain also skips
    review and returns `task.ReadyForPR` with `CleanMerge` set; otherwise runs
-   [coderabbit](/modules/coderabbit.md) (`Deep: true, Fresh: true` on Checkout
+   [coderabbit](/modules/coderabbit.md) (`Deep: !Config.CodeRabbitDeepOff, Fresh: true` on Checkout
    Review #1 and `Deep: false, Fresh: false` on in-checkout follow-ups, retrying
    rate limits via `Sleep`), scrubs retained `logs/review-<N>.ndjson` output
    without altering in-memory parsing or rate-limit handling, skips speculative

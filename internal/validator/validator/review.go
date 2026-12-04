@@ -923,7 +923,7 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 		})
 		opts := coderabbit.ReviewOpts{
 			BaseSHA: v.reviewBaseSHA(),
-			Deep:    v.reviewsUsed == 0,
+			Deep:    !v.Config.CodeRabbitDeepOff && v.reviewsUsed == 0,
 			Fresh:   v.reviewsUsed == 0,
 			Env:     v.Repo.Env(),
 			Stream:  sw,

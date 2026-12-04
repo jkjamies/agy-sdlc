@@ -1212,3 +1212,46 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 		t.Fatalf("follow-up opts = %+v; want [Deep/Fresh=true, Deep/Fresh=false]", rev2.opts)
 	}
 }
+
+func TestCodeRabbitDeepOffOmitsDeepOnRoundOneWhileKeepingFresh(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	writeFile(t, dir, "site.txt", "v1\n")
+	blocking := coderabbit.Finding{
+		Severity:  "major",
+		FileName:  "site.txt",
+		StartLine: 1,
+		Title:     "Fix error check",
+		Comment:   "Check returned error.",
+	}
+	rev := &fakeReviewer{
+		results: []coderabbit.Result{
+			{
+				Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+				Findings: []coderabbit.Finding{blocking},
+				Raw:      []byte(`{"type":"complete"}` + "\n"),
+			},
+			{
+				Complete: &coderabbit.Complete{Status: "review_completed"},
+				Raw:      []byte(`{"type":"complete"}` + "\n"),
+			},
+		},
+	}
+	v := newValidatorFor(t, dir, repo, baseSHA, rev)
+	v.Config.CodeRabbitDeepOff = true
+	v.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+
+	rd1 := task.Round{N: 1}
+	if out := v.VerifyRound(ctx, &rd1, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry {
+		t.Fatalf("round 1 with CodeRabbitDeepOff = %+v; want KindRetry", out)
+	}
+	writeFile(t, dir, "site.txt", "v2\n")
+	rd2 := task.Round{N: 2}
+	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
+		t.Fatalf("round 2 with CodeRabbitDeepOff = %+v; want ReadyForPR", out)
+	}
+	if len(rev.opts) != 2 || rev.opts[0].Deep || !rev.opts[0].Fresh || rev.opts[1].Deep || rev.opts[1].Fresh {
+		t.Fatalf("CodeRabbitDeepOff opts = %+v; want [{Deep:false Fresh:true}, {Deep:false Fresh:false}]", rev.opts)
+	}
+}

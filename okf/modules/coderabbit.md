@@ -16,10 +16,11 @@ verified: { by: human:jkjamies, at: 2026-11-11T17:58:00Z }
 `internal/platform/coderabbit` runs a review of the working tree against the
 base commit, including untracked files. `Runner.ReviewWith` accepts `ReviewOpts`
 (`BaseSHA`, `Deep`, `Fresh`, `Env`, `Stream`, `OnEvent`): Checkout Review #1
-(`Runner.Review` and callers with `Deep: true, Fresh: true`) passes `--deep` and
-`--fresh` for a full pull-request-policy review without stale local checkpoint
-reuse, while in-checkout follow-up passes (`Deep: false, Fresh: false`) omit
-both flags to run an incremental review reusing CodeRabbit's local checkpoint:
+(`Runner.Review` and callers with `Deep: true, Fresh: true`, or `Deep: false,
+Fresh: true` when a repo sets `coderabbit_deep_off`) passes `--deep` (unless
+opted out) and `--fresh` without stale local checkpoint reuse, while in-checkout
+follow-up passes (`Deep: false, Fresh: false`) omit both flags to run an
+incremental review reusing CodeRabbit's local checkpoint:
 
 ```sh
 coderabbit review [--deep] [--fresh] --agent --base-commit <sha> --include-untracked

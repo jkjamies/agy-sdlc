@@ -55,8 +55,9 @@ background, since a review takes minutes.
 - **Automated worker runs ([run](/workflows/run.md)):** local CLI rounds follow
   the same rules automatically up to `budget.max_reviews` (`5` by default,
   decoupled from `budget.max_check_fixes`): Checkout Review #1 runs `--deep
-  --fresh --agent`, while follow-up passes in the same checkout omit both flags
-  (`--agent`) to reuse CodeRabbit's local checkpoint; `classifyReview` ignores
+  --fresh --agent` by default (or `--fresh --agent` when the repo opts out of
+  `--deep` via `coderabbit_deep_off`), while follow-up passes in the same
+  checkout omit both flags (`--agent`) to reuse CodeRabbit's local checkpoint; `classifyReview` ignores
   speculative `Question:` probes (`IsQuestion()`, keeping them in the review log
   so [publish](/workflows/publish.md) surfaces them under `Verification questions`
   while `critical` and unknown-severity findings still block); completed passes
