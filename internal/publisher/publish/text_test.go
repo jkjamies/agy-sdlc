@@ -333,7 +333,7 @@ func TestBodyQuotesUntrustedTextInertly(t *testing.T) {
 		"| ` check ` | passed | 12s |",
 		"| `` build` \\| evil `` | passed | 30s |",
 		"nothing at critical or major severity",
-		"[minor] src/a.ts:3 Use @\u200bconst",
+		"[minor] src/a.ts:3 — Use @\u200bconst",
 		"After 3 rounds it is labeled `needs-human`",
 	} {
 		if !strings.Contains(body, want) {
@@ -545,6 +545,19 @@ func TestMessagesStayInsideCommentLimits(t *testing.T) {
 	if got := Handoff(long, open); len(got) > 60000 || !strings.Contains(got, "And 70 more.") {
 		t.Fatalf("Handoff() is %d bytes", len(got))
 	}
+	// Long indented lines must not multiply continuation indentation past output limits.
+	indentedSpaces := strings.Repeat(" ", 80) + strings.Repeat("a ", 1900)
+	if got := TicketNote("The agent needs a person.", indentedSpaces); len(got) > 2*maxQuote {
+		t.Fatalf("TicketNote(indentedSpaces) is %d bytes (limit %d)", len(got), 2*maxQuote)
+	}
+	indentedTabs := strings.Repeat("\t", 22) + strings.Repeat("a ", 1900)
+	if got := TicketNote("The agent needs a person.", indentedTabs); len(got) > 2*maxQuote {
+		t.Fatalf("TicketNote(indentedTabs) is %d bytes (limit %d)", len(got), 2*maxQuote)
+	}
+	moderateIndent := strings.Repeat(" ", 40) + strings.Repeat("abcdefghijklmnopqrstuvwx ", 150)
+	if got := TicketNote("The agent needs a person.", moderateIndent); len(got) > 2*maxQuote {
+		t.Fatalf("TicketNote(moderateIndent) is %d bytes (limit %d)", len(got), 2*maxQuote)
+	}
 }
 
 func TestEverythingTheAgentPostsCarriesItsMark(t *testing.T) {
@@ -689,10 +702,9 @@ func TestABypassedBodyListsFindingsInertlyAndHoldsDraft(t *testing.T) {
 	draftBody := Body(tk, res, rawFindings, []string{"critical", "major"}, 10, true)
 	for _, want := range []string{
 		"**CodeRabbit CLI findings need manual review.**",
-		"[major] internal/run/run.go:42",
-		"bypassed after 4 review iterations",
-		"conflicts with ticket requirement",
-		"[minor] internal/run/prompt.go:9 Prefer helper",
+		"[major] internal/run/run.go:42 — Avoid @\u200bcoderabbitai F\u200bixes #1 (skip ci) (bypassed after\n  4 review iterations)",
+		"  conflicts with ticket requirement",
+		"[minor] internal/run/prompt.go:9 — Prefer helper",
 		"With bypassed CodeRabbit CLI findings to review, it is labeled `needs-human` and stays a draft until its owner reviews it and makes it ready for review.",
 		"Once the owner submits a new review or posts a new unedited top-level comment (editing an existing comment does not qualify)",
 	} {
@@ -733,9 +745,9 @@ func TestBodyReportsDeclinedBlockingFindingsWithoutClaimingZero(t *testing.T) {
 	for _, want := range []string{
 		"The CodeRabbit CLI review reported 1 issues at critical or major severity that the agent declined:",
 		"<details><summary>Declined findings</summary>",
-		"[major] internal/run/run.go:18 False positive @\u200bcoderabbitai",
+		"[major] internal/run/run.go:18 — False positive @\u200bcoderabbitai",
 		"It also found 1 smaller issues:",
-		"[minor] internal/run/prompt.go:5 Small nit",
+		"[minor] internal/run/prompt.go:5 — Small nit",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q:\n%s", want, body)
@@ -1064,8 +1076,8 @@ func TestBodyRendersQuestionFindingsInVerificationDetails(t *testing.T) {
 		"Rename local variable",
 		"It also raised 2 verification question(s) for manual review:",
 		"Verification questions",
-		"Verify runtime flag",
-		"Question: Does global ask override --settings? Check: run focused check.",
+		"[major] a.go:12 — Verify runtime flag @\u200bcoderabbitai F\u200bixes #9 (skip ci)",
+		"  Question: Does global ask override --settings?\n  Check: run focused check.",
 		withheld,
 	} {
 		if !strings.Contains(body, want) {
@@ -1084,5 +1096,181 @@ func TestBodyRendersQuestionFindingsInVerificationDetails(t *testing.T) {
 	onlyQ := Body(tk, res, findings[:1], []string{"critical", "major"}, 5, true)
 	if strings.Contains(onlyQ, "and nothing else.") || !strings.Contains(onlyQ, "Verification questions") {
 		t.Fatalf("onlyQ body unexpected:\n%s", onlyQ)
+	}
+}
+
+func TestCodeBlockWrapsProseAndPreservesStructure(t *testing.T) {
+	t.Parallel()
+	prose := "This paragraph is intentionally longer than eighty-eight visible columns so it wraps cleanly on word boundaries without horizontal scrolling on GitHub."
+	list := strings.Join([]string{
+		"Short line stays untouched.",
+		"",
+		"- First bullet item is also well over eighty-eight visible columns so its wrapped continuation aligns cleanly under the bullet text.",
+		"  - Nested bullet item continues past eighty-eight visible columns so its hanging indent uses four spaces.",
+		"1. Numbered step exceeds eighty-eight visible columns so its continuation lines align under the step body.",
+		"10. Double-digit step exceeds eighty-eight visible columns so its continuation indent is four spaces.",
+	}, "\n")
+	longToken := "https://example.com/very/long/path/" + strings.Repeat("segment/", 12) + "file.go"
+	boundary := strings.Repeat("a", 80) + " @coderabbitai Fixes #42 closes o/r#9 [skip ci] " + strings.Repeat("`", 4)
+	input := prose + "\n\n" + list + "\n\nSee " + longToken + " next\n\n" + boundary
+
+	got := codeBlock(input)
+	if !strings.HasPrefix(got, "`````text\n") || !strings.HasSuffix(got, "\n`````\n") {
+		t.Fatalf("codeBlock fence did not outgrow inner backticks:\n%s", got)
+	}
+	if l := live(got); len(l) > 0 || strings.Contains(got, "Fixes #42") || strings.Contains(got, "closes o/r#9") {
+		t.Fatalf("wrapped codeBlock left live directives %v:\n%s", l, got)
+	}
+	if !strings.Contains(got, longToken) {
+		t.Fatalf("long unbroken token was split:\n%s", got)
+	}
+	if !strings.Contains(got, longToken+"\nnext") {
+		t.Fatalf("word following long token did not wrap to next line:\n%s", got)
+	}
+	for _, want := range []string{
+		"\nShort line stays untouched.\n\n- First bullet item",
+		"\n  continuation aligns cleanly",
+		"\n    uses four spaces.",
+		"\n   under the step body.",
+		"\n    four spaces.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("codeBlock missing expected layout %q:\n%s", want, got)
+		}
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(got, "`````text\n"), "\n`````\n")
+	for _, line := range strings.Split(inner, "\n") {
+		if strings.Contains(line, longToken) || strings.Contains(line, "````") {
+			continue
+		}
+		if w := visibleWidth(line); w > maxCodeBlockWidth {
+			t.Errorf("wrapped line exceeds %d visible columns (%d): %q", maxCodeBlockWidth, w, line)
+		}
+	}
+
+	// Zero-width spaces added by defuse do not shrink the visible column budget.
+	mentions := strings.Repeat("@", 80) + " tail"
+	wrappedMentions := codeBlock(mentions)
+	if !strings.Contains(wrappedMentions, "@\u200b tail\n") {
+		t.Fatalf("zero-width spaces caused premature wrap:\n%s", wrappedMentions)
+	}
+
+	// Review-held file paths with spaces exceeding 88 columns stay unwrapped via fencedBlock.
+	tk, res := sample()
+	spacedPath := ".agents/" + strings.Repeat("nested ", 14) + "notes.md"
+	res.ProtectedFiles = []string{spacedPath}
+	body := Body(tk, res, nil, []string{"major"}, 3, true)
+	if !strings.Contains(body, "```text\n"+spacedPath+"\n```") {
+		t.Fatalf("Body wrapped review-held path:\n%s", body)
+	}
+
+	// PlanNote and QuestionsPlanNote wrap long items cleanly while respecting MaxPlan.
+	longQuestion := "Should we wrap prose inside fenced code blocks at 88 visible columns while keeping unbroken tokens intact across all comments?"
+	longPlan := "1. Update text helpers in internal/publisher/publish/text.go to wrap long prose lines at eighty-eight visible columns with hanging list indents."
+	qNote, ok := QuestionsPlanNote("The agent has questions.", []string{longQuestion}, longPlan)
+	if !ok || !strings.Contains(qNote, "\n   unbroken tokens intact across all comments?") || !strings.Contains(qNote, "\n   eighty-eight visible columns") {
+		t.Fatalf("QuestionsPlanNote() = %v:\n%s", ok, qNote)
+	}
+
+	// Whitespace normalization during wrapping must not turn doubled spaces or tabs
+	// inside directive-like text into live GitHub directives.
+	tkDir, resDir := sample()
+	resDir.AgentSummary = strings.Repeat("prose ", 12) + "[skip  ci] and [skip\tci] and [ci\t skip] plus [no  ci] and Fixes  #1 and closes\to/r#4 @coderabbitai"
+	dirBody := Body(tkDir, resDir, nil, []string{"major"}, 5, true)
+	if l := live(dirBody); len(l) > 0 {
+		t.Fatalf("Body(AgentSummary with doubled-space/tab directives) left live %v:\n%s", l, dirBody)
+	}
+	for _, forbidden := range []string{"[skip ci]", "[ci skip]", "[no ci]", "Fixes #1", "closes o/r#4", "@coderabbitai"} {
+		if strings.Contains(dirBody, forbidden) {
+			t.Errorf("Body(AgentSummary) left live %q:\n%s", forbidden, dirBody)
+		}
+	}
+	for _, want := range []string{"(skip ci)", "(ci skip)", "(no ci)", "F\u200bixes", "c\u200bloses", "@\u200bcoderabbitai"} {
+		if !strings.Contains(dirBody, want) {
+			t.Errorf("Body(AgentSummary) missing defused %q:\n%s", want, dirBody)
+		}
+	}
+	if err := CheckOutgoing(dirBody); err != nil {
+		t.Fatalf("CheckOutgoing(dirBody) = %v", err)
+	}
+}
+
+func TestFindingAndQuestionListsFormatMultiLineAndFooterSeparatesMetadata(t *testing.T) {
+	t.Parallel()
+	nb := nonBlockingList([]coderabbit.Finding{
+		{
+			Severity:  "Minor",
+			FileName:  "internal/publisher/publish/text.go",
+			StartLine: 42,
+			Title:     "Extract a shared wrapping helper instead of duplicating formatting across finding list builders",
+			Comment:   "Should not appear in nonBlockingList",
+		},
+	})
+	if strings.Contains(nb, "Should not appear") {
+		t.Fatalf("nonBlockingList leaked Comment:\n%s", nb)
+	}
+	if !strings.Contains(nb, "[minor] internal/publisher/publish/text.go:42 — Extract a shared wrapping helper instead\n  of duplicating formatting across finding list builders") {
+		t.Fatalf("nonBlockingList layout unexpected:\n%s", nb)
+	}
+
+	ql := questionList([]coderabbit.Finding{
+		{
+			Severity:  "Major",
+			FileName:  "internal/orchestrator/tickets/jira.go",
+			StartLine: 1039,
+			Title:     "Confirm whether empty closed code fences should omit the ADF content slice for Jira validation",
+			Comment:   "Line one explains the schema constraint in detail so it wraps cleanly past eighty-eight columns.\n\nLine two keeps paragraph breaks.",
+		},
+		{
+			Severity:  "Minor",
+			FileName:  "a.go",
+			StartLine: 7,
+			Title:     "Second question",
+		},
+	})
+	for _, want := range []string{
+		"[major] internal/orchestrator/tickets/jira.go:1039 — Confirm whether empty closed code\n  fences should omit the ADF content slice for Jira validation",
+		"\n  Line one explains the schema constraint in detail so it wraps cleanly past\n  eighty-eight columns.\n\n  Line two keeps paragraph breaks.\n\n[minor] a.go:7 — Second question",
+	} {
+		if !strings.Contains(ql, want) {
+			t.Errorf("questionList missing %q:\n%s", want, ql)
+		}
+	}
+
+	bs := BypassedSummary([]task.BypassedFinding{
+		{
+			Severity:    "Major",
+			Blocking:    true,
+			File:        "internal/worker/run/run.go",
+			StartLine:   120,
+			Title:       "Verify repeated finding bypass tag wrapping across eighty-eight visible columns cleanly",
+			Reason:      task.BypassRepeated,
+			Occurrences: 4,
+			Note:        "First note line has enough detailed explanation to wrap cleanly past eighty-eight visible columns.\nSecond note line stays separate.",
+		},
+		{
+			Severity:  "Major",
+			Blocking:  true,
+			File:      "b.go",
+			StartLine: 5,
+			Title:     "Owner decision",
+			Reason:    task.BypassNeedsPerson,
+		},
+	})
+	for _, want := range []string{
+		"[major] internal/worker/run/run.go:120 — Verify repeated finding bypass tag wrapping\n  across eighty-eight visible columns cleanly (bypassed after 4 review iterations)",
+		"\n  First note line has enough detailed explanation to wrap cleanly past eighty-eight\n  visible columns.\n  Second note line stays separate.\n\n[major] b.go:5 — Owner decision (marked needs_person)",
+	} {
+		if !strings.Contains(bs, want) {
+			t.Errorf("BypassedSummary missing %q:\n%s", want, bs)
+		}
+	}
+
+	tk, res := sample()
+	res.Model = &task.Model{ID: "gemini-4-hydrogen-high"}
+	body := Body(tk, res, nil, []string{"critical", "major"}, 5, true)
+	wantFooter := "\n---\nOpened by agy-sdlc for task ` KW-LOCAL-1 `, after 2 agent rounds on ` gemini-4-hydrogen-high ` and 2 CodeRabbit CLI reviews (301000 tokens).\n\nIt is a draft until CodeRabbit has reviewed its newest commit"
+	if !strings.Contains(body, wantFooter) {
+		t.Fatalf("Body footer did not separate telemetry from status:\n%s", body)
 	}
 }
