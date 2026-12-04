@@ -27,9 +27,9 @@ importing ADK, genai, or any coding-agent implementation)
   `Report`, `ThreadReport`, `TurnProgress`, and `TurnOpts` represent one coding
   turn's structured outcome, cumulative or per-step token usage
   (`UsageIsTurnDelta` / `TurnDelta`), runtime label (`Run.Runtime`), neutral
-  continuation signal (`Run.Incomplete`, `Run.IncompleteReason`), live step
-  progress callbacks, soft-denied tool names/details, and active single-step
-  context window (`ContextTokens`).
+  continuation and fast-fail signals (`Run.Incomplete`, `Run.IncompleteReason`,
+  `Run.NonRetryable`), live step progress callbacks, soft-denied tool
+  names/details, and active single-step context window (`ContextTokens`).
 - **Worker slot specification (`AgentSpec`):** carries `Task`, `Config`,
   `Layout`, `Slot`, `Slots`, `ReadOnlyDirs`, and optional `CheckSandbox`
   (leaving AGY-only `Sandbox` and schema-file creation inside

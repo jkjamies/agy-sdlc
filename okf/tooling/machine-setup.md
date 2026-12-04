@@ -334,11 +334,11 @@ policy are optional too:
     "adk": {
       "provider": "vertex",
       "project": "my-gcp-project",
-      "location": "us-central1",
+      "location": "global",
       "credentials_file": "/path/to/sa.json",
-      "default_model": "gemini-2.5-pro",
-      "plan_model": "gemini-2.5-pro",
-      "hydrator_model": "gemini-2.5-flash",
+      "default_model": "gemini-3.1-pro-preview",
+      "plan_model": "gemini-3.1-pro-preview",
+      "hydrator_model": "gemini-3.5-flash",
       "max_steps": 150
     }
   },
@@ -351,9 +351,10 @@ policy are optional too:
   stages (`""` inherits `runtime.default`). `runtime.adk` is required whenever
   any active stage (`plan`, `code`, or active `hydrate`—when `runtime.hydrate`
   is explicitly set or `hydrator.mcp` has enabled tools) resolves to `"adk"`.
-  While `runtime.hydrate` resolves to `"adk"`, Layer 2b MCP hydration is
-  disabled cleanly with a warning if `hydrator.mcp` tools are configured rather
-  than spawning `agy`.
+  When `runtime.hydrate` resolves to `"adk"`, Layer 2b MCP discovery and
+  hydration load their standalone server registry from `<own>/adk-mcp.json` (or
+  `runtime.adk.mcp_config_file`) without spawning `agy`, returning an empty
+  catalog with a warning when that file is absent ([adk](/modules/adk.md)).
 - **`runtime.adk`:** supports `"gemini"` (with a private `0400`/`0600`
   `api_key_file` or `GEMINI_API_KEY` / `GOOGLE_API_KEY`) and `"vertex"` (with
   `project`, `location`, Application Default Credentials / Workload Identity

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 
+	"cloud.google.com/go/auth"
 	"cloud.google.com/go/auth/credentials"
 	"github.com/jkjamies/agy-sdlc/internal/platform/agentrt"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -35,9 +36,9 @@ const (
 
 // Built-in ADK model defaults for Gemini Developer API and Vertex AI.
 const (
-	DefaultModel         = "gemini-2.5-pro"
-	DefaultPlanModel     = "gemini-2.5-pro"
-	DefaultHydratorModel = "gemini-2.5-flash"
+	DefaultModel         = "gemini-3.1-pro-preview"
+	DefaultPlanModel     = "gemini-3.1-pro-preview"
+	DefaultHydratorModel = "gemini-3.5-flash"
 )
 
 const (
@@ -204,7 +205,9 @@ func List(ctx context.Context, c Config) ([]agentrt.Model, error) {
 		if len(m.SupportedActions) > 0 && !slices.Contains(m.SupportedActions, "generateContent") {
 			continue
 		}
-		id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+		id := strings.TrimSpace(m.Name)
+		id = strings.TrimPrefix(id, "publishers/google/models/")
+		id = strings.TrimPrefix(id, "models/")
 		if !repoconfig.ValidModel(id) || seen[id] {
 			continue
 		}
@@ -231,9 +234,10 @@ func (c Config) clientConfig() (*genai.ClientConfig, error) {
 		}
 		return cc, nil
 	case ProviderVertex:
+		project := strings.TrimSpace(c.Project)
 		cc := &genai.ClientConfig{
 			Backend:  genai.BackendVertexAI,
-			Project:  strings.TrimSpace(c.Project),
+			Project:  project,
 			Location: strings.TrimSpace(c.Location),
 		}
 		if strings.TrimSpace(c.CredentialsFile) != "" {
@@ -248,12 +252,45 @@ func (c Config) clientConfig() (*genai.ClientConfig, error) {
 			if err != nil {
 				return nil, fmt.Errorf("load vertex credentials from %s: %w", c.CredentialsFile, err)
 			}
-			cc.Credentials = creds
+			cc.Credentials = alignQuotaProject(creds, project)
+		} else {
+			creds, err := credentials.DetectDefault(&credentials.DetectOptions{
+				Scopes: []string{cloudPlatformScope},
+			})
+			if err != nil {
+				return nil, fmt.Errorf("load vertex Application Default Credentials: %w", err)
+			}
+			cc.Credentials = alignQuotaProject(creds, project)
 		}
 		return cc, nil
 	default:
 		return nil, fmt.Errorf("model provider %q must be %s or %s", c.Provider, ProviderGemini, ProviderVertex)
 	}
+}
+
+// alignQuotaProject wraps creds so that when credentials carry a default quota
+// project (such as local gcloud authorized_user ADC) and
+// GOOGLE_CLOUD_QUOTA_PROJECT is not explicitly set, Vertex AI requests bill
+// quota against project rather than an unrelated ADC default project. Service
+// accounts and metadata credentials with an empty quota project are left
+// untouched.
+func alignQuotaProject(creds *auth.Credentials, project string) *auth.Credentials {
+	if creds == nil || project == "" || strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_QUOTA_PROJECT")) != "" {
+		return creds
+	}
+	return auth.NewCredentials(&auth.CredentialsOptions{
+		TokenProvider:          creds,
+		JSON:                   creds.JSON(),
+		ProjectIDProvider:      auth.CredentialsPropertyFunc(creds.ProjectID),
+		UniverseDomainProvider: auth.CredentialsPropertyFunc(creds.UniverseDomain),
+		QuotaProjectIDProvider: auth.CredentialsPropertyFunc(func(ctx context.Context) (string, error) {
+			q, err := creds.QuotaProjectID(ctx)
+			if err != nil || q == "" {
+				return q, err
+			}
+			return project, nil
+		}),
+	})
 }
 
 func (c Config) geminiAPIKey() (string, error) {
