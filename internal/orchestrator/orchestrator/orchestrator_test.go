@@ -197,16 +197,19 @@ func TestAdoptAndDropPullRequest(t *testing.T) {
 	}
 	e.gh.adoptErr = nil
 
-	// Adopt-by-ID refuses records not dropped; Drop closes pre-PR waiting records and refuses finished records.
+	// Adopt-by-ID refuses records not dropped; Drop refuses pre-PR records (directing to cancel) and finished records; Cancel closes pre-PR waiting records.
 	_ = e.table.Put(store.Record{ID: "NO-PR", State: store.Waiting, Source: "jira", Ticket: tickets.Ticket{Source: "jira", Key: "NO-PR", Repo: "kodalitywasm"}})
 	if _, err := e.o.Adopt(ctx, "NO-PR"); err == nil || !strings.Contains(err.Error(), "only a dropped record") {
 		t.Fatalf("Adopt(NO-PR) = %v", err)
 	}
-	if _, err := e.o.Drop(ctx, "NO-PR"); err != nil {
-		t.Fatalf("Drop(NO-PR) = %v", err)
+	if _, err := e.o.Drop(ctx, "NO-PR"); err == nil || !strings.Contains(err.Error(), "use cancel") {
+		t.Fatalf("Drop(NO-PR) = %v, want pointer to cancel", err)
+	}
+	if _, err := e.o.Cancel(ctx, "NO-PR"); err != nil {
+		t.Fatalf("Cancel(NO-PR) = %v", err)
 	}
 	if got, _, err := e.table.Get("NO-PR"); err != nil || got.State != store.Closed {
-		t.Fatalf("NO-PR after Drop = %+v, %v", got, err)
+		t.Fatalf("NO-PR after Cancel = %+v, %v", got, err)
 	}
 	_ = e.table.Put(store.Record{ID: "MERGED-1", State: store.Merged, PR: 9, Ticket: tickets.Ticket{Key: "MERGED-1", Repo: "kodalitywasm"}})
 	if _, err := e.o.Drop(ctx, "MERGED-1"); err == nil || !strings.Contains(err.Error(), "already finished") {

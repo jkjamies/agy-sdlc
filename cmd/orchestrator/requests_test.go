@@ -67,6 +67,7 @@ func TestTheCLIReachesARunningOrchestratorThroughARequest(t *testing.T) {
 		{retryCmd, []string{"--id", "KW-12", "--continue"}, "continue"},
 		{approveCmd, []string{"--id", "KW-12"}, "approve"},
 		{modelCmd, []string{"pick", "KW-12", "argon"}, "model"},
+		{pauseCmd, []string{"KW-12"}, page.ActionPauseRecord},
 		{cancelCmd, []string{"KW-12"}, "cancel"},
 		{adoptCmd, []string{"KW-12"}, "adopt"},
 		{dropCmd, []string{"KW-12"}, "drop"},
@@ -82,9 +83,9 @@ func TestTheCLIReachesARunningOrchestratorThroughARequest(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	badRetry := len(asked) != 9 || asked[1] != (page.Action{Kind: "reset", ID: "KW-12"}) || asked[2] != (page.Action{Kind: "continue", ID: "KW-12"})
-	badModel := badRetry || asked[4] != (page.Action{Kind: "model", ID: "KW-12", Model: "argon"}) || asked[5] != (page.Action{Kind: "cancel", ID: "KW-12"})
-	if badModel || asked[6] != (page.Action{Kind: "adopt", ID: "KW-12"}) || asked[7] != (page.Action{Kind: "drop", ID: "KW-12"}) {
+	badRetry := len(asked) != 10 || asked[1] != (page.Action{Kind: "reset", ID: "KW-12"}) || asked[2] != (page.Action{Kind: "continue", ID: "KW-12"})
+	badModel := badRetry || asked[4] != (page.Action{Kind: "model", ID: "KW-12", Model: "argon"}) || asked[5] != (page.Action{Kind: page.ActionPauseRecord, ID: "KW-12"}) || asked[6] != (page.Action{Kind: "cancel", ID: "KW-12"})
+	if badModel || asked[7] != (page.Action{Kind: "adopt", ID: "KW-12"}) || asked[8] != (page.Action{Kind: "drop", ID: "KW-12"}) {
 		t.Fatalf("asked %+v", asked)
 	}
 	// Each request and its answer are gone once taken.

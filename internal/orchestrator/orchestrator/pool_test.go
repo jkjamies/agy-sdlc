@@ -374,11 +374,11 @@ func TestAsyncPoolAllowsNewIntakeAndBetweenPassActionsWhileModelRuns(t *testing.
 	if _, err := e.o.Drop(ctx, "KW-4"); err != nil {
 		t.Fatalf("Drop(KW-4) while GrillPlan runs: %v", err)
 	}
-	if _, err := e.o.Cancel("KW-1"); err != nil {
-		t.Fatalf("Cancel(KW-1) while GrillPlan runs: %v", err)
+	if _, err := e.o.Pause("KW-1"); err != nil {
+		t.Fatalf("Pause(KW-1) while GrillPlan runs: %v", err)
 	}
 	if pool.InFlight("KW-1") {
-		t.Fatal("KW-1 stayed InFlight after Cancel")
+		t.Fatal("KW-1 stayed InFlight after Pause")
 	}
 	if err := mock.ctxFor(t, "plan:KW-1").Err(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("plan:KW-1 ctx err = %v, want Canceled", err)
@@ -714,28 +714,28 @@ func TestAsyncPoolCancelInFoundAndTriagedAndCloseWait(t *testing.T) {
 	e.o.Triager = mock
 	e.o.Planner = mock
 
-	// Cancel during Found -> Waiting ("cancelled by the owner"), Failures=0, Retry -> Found.
+	// Pause during Found -> Waiting ("paused by the owner"), Failures=0, Retry -> Found.
 	e.tick(t)
 	mock.waitStarted(t, "triage:KW-12")
-	said, err := e.o.Cancel("KW-12")
-	if err != nil || !strings.Contains(said, "cancelled") {
-		t.Fatalf("Cancel(Found) = %q, %v", said, err)
+	said, err := e.o.Pause("KW-12")
+	if err != nil || !strings.Contains(said, "paused") {
+		t.Fatalf("Pause(Found) = %q, %v", said, err)
 	}
 	if err := mock.ctxFor(t, "triage:KW-12").Err(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled Found ctx err = %v", err)
+		t.Fatalf("paused Found ctx err = %v", err)
 	}
 	r := recordState(t, e.table, "KW-12")
-	if r.State != store.Waiting || r.Reason != "cancelled by the owner" || r.Failures != 0 {
-		t.Fatalf("after Cancel(Found) = %+v", r)
+	if r.State != store.Waiting || r.Reason != "paused by the owner" || r.Failures != 0 {
+		t.Fatalf("after Pause(Found) = %+v", r)
 	}
 	if err := e.o.Retry("KW-12"); err != nil {
-		t.Fatalf("Retry after Cancel = %v", err)
+		t.Fatalf("Retry after Pause = %v", err)
 	}
 	if r := recordState(t, e.table, "KW-12"); r.State != store.Found {
 		t.Fatalf("after Retry = %s, want found", r.State)
 	}
 
-	// Cancel during Triaged -> Waiting ("cancelled by the owner"), Failures=0.
+	// Pause during Triaged -> Waiting ("paused by the owner"), Failures=0.
 	close(gate)
 	mock.resetStats(nil)
 	planGate := make(chan struct{})
@@ -747,14 +747,14 @@ func TestAsyncPoolCancelInFoundAndTriagedAndCloseWait(t *testing.T) {
 	waitUntil(t, func() bool { return wakes.Load() >= 1 }, "triage retry done")
 	e.tick(t)
 	mock.waitStarted(t, "plan:KW-12")
-	if _, err := e.o.Cancel("KW-12"); err != nil {
-		t.Fatalf("Cancel(Triaged) = %v", err)
+	if _, err := e.o.Pause("KW-12"); err != nil {
+		t.Fatalf("Pause(Triaged) = %v", err)
 	}
 	if err := mock.ctxFor(t, "plan:KW-12").Err(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled Triaged ctx err = %v", err)
+		t.Fatalf("paused Triaged ctx err = %v", err)
 	}
-	if r := recordState(t, e.table, "KW-12"); r.State != store.Waiting || r.Reason != "cancelled by the owner" || r.Failures != 0 {
-		t.Fatalf("after Cancel(Triaged) = %+v", r)
+	if r := recordState(t, e.table, "KW-12"); r.State != store.Waiting || r.Reason != "paused by the owner" || r.Failures != 0 {
+		t.Fatalf("after Pause(Triaged) = %+v", r)
 	}
 	closeOnce(planGate)
 

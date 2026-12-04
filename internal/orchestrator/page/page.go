@@ -108,6 +108,7 @@ const (
 	ActionContinue    = "continue"
 	ActionApprove     = "approve"
 	ActionModel       = "model"
+	ActionPauseRecord = "pause-record"
 	ActionCancel      = "cancel"
 	ActionAdopt       = "adopt"
 	ActionDrop        = "drop"
@@ -118,7 +119,7 @@ const (
 
 // Action is something the owner asks of the page.
 type Action struct {
-	Kind string // ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionCancel, ActionAdopt, ActionDrop, ActionPause, or ActionResume
+	Kind string // ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionAdopt, ActionDrop, ActionPause, or ActionResume
 	ID   string // the record, or pull request reference for adopt
 	// Asked is when the request the page showed was recorded, for approve:
 	// a plan asked for since is one the owner hasn't seen.
@@ -129,7 +130,7 @@ type Action struct {
 }
 
 // Kinds are the actions there are.
-var Kinds = []string{ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionCancel, ActionAdopt, ActionDrop, ActionPause, ActionResume}
+var Kinds = []string{ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionAdopt, ActionDrop, ActionPause, ActionResume}
 
 //go:embed templates/*.html
 var templatesFS embed.FS
@@ -313,7 +314,7 @@ func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
 	if kind == ActionAdopt {
 		a.ID = strings.TrimSpace(a.ID)
 	}
-	if (kind == ActionRetry || kind == ActionReset || kind == ActionContinue || kind == ActionApprove || kind == ActionModel || kind == ActionCancel || kind == ActionDrop) && !store.ValidID(a.ID) {
+	if (kind == ActionRetry || kind == ActionReset || kind == ActionContinue || kind == ActionApprove || kind == ActionModel || kind == ActionPauseRecord || kind == ActionCancel || kind == ActionDrop) && !store.ValidID(a.ID) {
 		http.Error(w, "no such record", http.StatusBadRequest)
 		return
 	}

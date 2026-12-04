@@ -34,8 +34,8 @@ func TestFoundAndTriagedCancelAndModelSlotStatus(t *testing.T) {
 	} {
 		rec := record("KW-1", c.state, "Title", "why")
 		rec.Task.Kind = c.kind
-		if got := (Row{Record: rec}).Can("cancel"); got != c.want {
-			t.Errorf("Can(cancel) for %s (%s) = %v, want %v", c.state, c.kind, got, c.want)
+		if got := (Row{Record: rec}).Can(ActionPauseRecord); got != c.want {
+			t.Errorf("Can(pause-record) for %s (%s) = %v, want %v", c.state, c.kind, got, c.want)
 		}
 	}
 
@@ -68,11 +68,11 @@ func TestFoundAndTriagedCancelAndModelSlotStatus(t *testing.T) {
 
 	body := f.get(t, "/"+testKey+"/").Body.String()
 	activeRow := rowOf(body, "KW-1")
-	if !strings.Contains(activeRow, "in progress") || !strings.Contains(activeRow, `<span class="glyph found spinning"`) || !strings.Contains(activeRow, `<span class="state found">found</span>`) || strings.Contains(activeRow, ">triaging<") || !strings.Contains(activeRow, `action="/`+testKey+`/cancel"`) || !strings.Contains(activeRow, ">Cancel</button>") {
+	if !strings.Contains(activeRow, "in progress") || !strings.Contains(activeRow, `<span class="glyph found spinning"`) || !strings.Contains(activeRow, `<span class="state found">found</span>`) || strings.Contains(activeRow, ">triaging<") || !strings.Contains(activeRow, `action="/`+testKey+`/pause-record"`) || !strings.Contains(activeRow, ">Pause</button>") || !strings.Contains(activeRow, `action="/`+testKey+`/cancel"`) || !strings.Contains(activeRow, ">Cancel</button>") {
 		t.Fatalf("handoff Found row = %q", activeRow)
 	}
 	waitingRow := rowOf(body, "KW-2")
-	if !strings.Contains(waitingRow, "waiting for model") || !strings.Contains(waitingRow, `<span class="state triaged">triaged</span>`) || strings.Contains(waitingRow, "spinning") || !strings.Contains(waitingRow, `action="/`+testKey+`/cancel"`) {
+	if !strings.Contains(waitingRow, "waiting for model") || !strings.Contains(waitingRow, `<span class="state triaged">triaged</span>`) || strings.Contains(waitingRow, "spinning") || !strings.Contains(waitingRow, `action="/`+testKey+`/pause-record"`) || !strings.Contains(waitingRow, `action="/`+testKey+`/cancel"`) {
 		t.Fatalf("waiting Triaged row = %q", waitingRow)
 	}
 	liveRow := rowOf(body, "KW-3")
@@ -556,8 +556,8 @@ func TestPageRendersRetryCooldownOnBoardAndRecord(t *testing.T) {
 	expired.Task.Kind = task.KindNew
 	expired.RetryAfter = now.Add(-5 * time.Second)
 
-	if !(Row{Record: queued, Now: now}).Can("cancel") {
-		t.Fatal("Queued record in cooldown must remain cancellable")
+	if !(Row{Record: queued, Now: now}).Can(ActionPauseRecord) || !(Row{Record: queued, Now: now}).Can(ActionCancel) {
+		t.Fatal("Queued record in cooldown must remain pausable and cancellable")
 	}
 
 	f.recs = []store.Record{queued, pub, expired}
@@ -584,7 +584,7 @@ func TestPageRendersRetryCooldownOnBoardAndRecord(t *testing.T) {
 		t.Fatalf("record KW-1 status = %d", queuedRes.Code)
 	}
 	queuedBody := queuedRes.Body.String()
-	for _, want := range []string{"retrying in 30s", "<dt>Next retry</dt>", "Cancel"} {
+	for _, want := range []string{"retrying in 30s", "<dt>Next retry</dt>", "Pause", "Cancel"} {
 		if !strings.Contains(queuedBody, want) {
 			t.Errorf("record KW-1 missing %q:\n%s", want, queuedBody)
 		}

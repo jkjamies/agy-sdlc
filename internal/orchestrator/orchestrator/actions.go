@@ -83,7 +83,7 @@ func (o *Orchestrator) Reset(id string) error {
 
 func (o *Orchestrator) ensureTaskSettledForReset(rec *store.Record) error {
 	if rec.UnlabelPending != "" {
-		return fmt.Errorf("%s still has an unsettled ticket unlabel (%s) from a failed drop; wait for it to settle before resetting", rec.ID, rec.UnlabelPending)
+		return fmt.Errorf("%s still has an unsettled ticket unlabel (%s) from a failed cancel; wait for it to settle before resetting", rec.ID, rec.UnlabelPending)
 	}
 	if !rec.CancelPending && (o.Queue == nil || rec.Task.ID == "") {
 		return nil

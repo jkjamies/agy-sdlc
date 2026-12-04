@@ -46,7 +46,10 @@ In `cmd/agy-worker`, `publish` and `resolve` are thin wrappers over
 `serve --shared-user`, it runs the worker's loop in its own process, its
 `repo` subcommands (`set`, `infer`, `issues`, `coderabbit`, `coderabbit-deep`,
 `coderabbit-verify`, `sync`) manage per-repo overrides in `orchestrator.json` with full Setup page
-parity ([Running it](/tooling/operations.md)), and its
+parity ([Running it](/tooling/operations.md)), its record lifecycle commands
+split global/per-record `pause [ID]`, pre-PR `cancel ID` (unlabeling, clearing
+local outputs via `ClearReset`, and closing), and post-PR `drop ID`
+(disconnecting open pull requests for `adopt`) cleanly ([orchestrate](/workflows/orchestrate.md)), and its
 `show` command reads [flow](/modules/flow.md) outputs (`Dirs.Left` and
 `Dirs.Passes`) to display pass-scoped ascending `1..N` per-round checks,
 failed check log tails, and CodeRabbit review findings for both the latest run

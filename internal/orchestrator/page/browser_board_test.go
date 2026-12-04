@@ -831,3 +831,107 @@ func TestRecordLiveRunsTableUpdatesInABrowser(t *testing.T) {
 		t.Fatalf("review live swap mismatch: %+v", got.Review)
 	}
 }
+
+func TestPauseCancelDropButtonHierarchyInBrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	queued := record("KW-41", store.Queued, "Pre-PR running task", "queued")
+	queued.Task = task.Task{ID: "KW-41", Kind: task.KindNew}
+	fixing := record("KW-35", store.Fixing, "PR fix round", "fix round 2")
+	fixing.PR, fixing.PRURL = 122, "https://github.com/o/r/pull/122"
+	fixing.Task = task.Task{ID: "KW-35-r2", Kind: task.KindResolve}
+	waiting := record("KW-38", store.Waiting, "Pre-PR waiting", "paused by the owner")
+	waiting.Runs = []store.Run{{TaskID: "KW-38", FinishedAt: now, Outcome: "needs_human", Rounds: 1}}
+	published := record("KW-31", store.Published, "Open PR", "pushed abc")
+	published.PR, published.PRURL = 118, "https://github.com/o/r/pull/118"
+	f.recs = []store.Record{queued, fixing, waiting, published}
+	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-41", Since: now}, {TaskID: "kw-35-r2", Since: now}}}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+
+	probe := `(() => {
+		const rowFor = (id) => {
+			const link = document.querySelector('a.record-link[href$="/record/' + id + '"]');
+			return link ? link.closest('li.row') : null;
+		};
+		const inspect = (theme) => {
+			document.documentElement.dataset.theme = theme;
+			const headerBtn = document.querySelector('header.bar form.inline button');
+			const maxDanger = Math.max(...Array.from(document.querySelectorAll('li.row')).map((r) => r.querySelectorAll('button.danger').length));
+			const warnCol = getComputedStyle(rowFor('KW-41').querySelector('button.warn')).color;
+			const dangerCol = getComputedStyle(rowFor('KW-41').querySelector('button.danger')).color;
+			const neutralDrop = rowFor('KW-35').querySelector('form[action$="/drop"] button');
+			const neutralCol = getComputedStyle(neutralDrop).color;
+			const resetBtn = rowFor('KW-38').querySelector('form[action$="/reset"] button');
+			return {
+				headerText: headerBtn?.textContent.trim() || '',
+				maxDanger,
+				warnCol,
+				dangerCol,
+				neutralCol,
+				dropIsDanger: neutralDrop.classList.contains('danger'),
+				dropIcon: neutralDrop.querySelector('use')?.getAttribute('href') || '',
+				resetIsWarn: resetBtn.classList.contains('warn'),
+				resetIcon: resetBtn.querySelector('use')?.getAttribute('href') || '',
+			};
+		};
+		const out = document.createElement('pre');
+		out.id = 'probe-hierarchy';
+		out.textContent = JSON.stringify({dark: inspect('dark'), light: inspect('light')});
+		document.body.appendChild(out);
+	})()`
+
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("probe") == "hierarchy" && r.Method == http.MethodGet {
+			recW := httptest.NewRecorder()
+			f.page.ServeHTTP(recW, r)
+			for k, v := range recW.Header() {
+				if k != "Content-Security-Policy" && k != "Content-Length" {
+					w.Header()[k] = v
+				}
+			}
+			w.WriteHeader(recW.Code)
+			_, _ = w.Write([]byte(strings.Replace(recW.Body.String(), "</body>", "<script>"+probe+"</script></body>", 1)))
+			return
+		}
+		f.page.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	dom := dumpDOM(t, browser, "http://"+f.page.Addr+"/"+testKey+"/?probe=hierarchy")
+	m := regexp.MustCompile(`(?s)<pre id="probe-hierarchy">(.*?)</pre>`).FindStringSubmatch(dom)
+	if m == nil {
+		t.Fatalf("missing hierarchy probe:\n%.800s", dom)
+	}
+	type themeSnap struct {
+		HeaderText   string `json:"headerText"`
+		MaxDanger    int    `json:"maxDanger"`
+		WarnCol      string `json:"warnCol"`
+		DangerCol    string `json:"dangerCol"`
+		NeutralCol   string `json:"neutralCol"`
+		DropIsDanger bool   `json:"dropIsDanger"`
+		DropIcon     string `json:"dropIcon"`
+		ResetIsWarn  bool   `json:"resetIsWarn"`
+		ResetIcon    string `json:"resetIcon"`
+	}
+	var got struct {
+		Dark  themeSnap `json:"dark"`
+		Light themeSnap `json:"light"`
+	}
+	if err := json.Unmarshal([]byte(m[1]), &got); err != nil {
+		t.Fatalf("unmarshal hierarchy probe %q: %v", m[1], err)
+	}
+	for name, s := range map[string]themeSnap{"dark": got.Dark, "light": got.Light} {
+		if s.HeaderText != "Pause orchestrator" || s.MaxDanger != 1 || s.DropIsDanger || s.DropIcon != "#i-unlink" || !s.ResetIsWarn || s.ResetIcon != "#i-retry" {
+			t.Errorf("%s hierarchy mismatch: %+v", name, s)
+		}
+		if s.WarnCol == s.DangerCol || s.WarnCol == s.NeutralCol || s.DangerCol == s.NeutralCol {
+			t.Errorf("%s button tier colors did not stay distinct: %+v", name, s)
+		}
+	}
+}

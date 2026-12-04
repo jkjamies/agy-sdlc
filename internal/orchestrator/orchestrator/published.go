@@ -408,11 +408,11 @@ func (o *Orchestrator) settlePendingCancel(rec *store.Record) (bool, error) {
 	return true, nil
 }
 
-// reconcileDropLabel keeps the pre-PR drop barrier set for ticket-backed
+// reconcileDropLabel keeps the pre-PR cancel barrier set for ticket-backed
 // records while a remote label-removal outcome is unknown. A source read
 // showing the label still present cannot rule out an in-flight write committing
 // later, so CancelPending and UnlabelPending stay persisted (blocking Publish
-// and Reset) until Drop retries and confirms completion.
+// and Reset) until Cancel retries and confirms completion.
 func (o *Orchestrator) reconcileDropLabel(rec *store.Record) bool {
 	if !hasTicket(*rec) {
 		rec.UnlabelPending = ""
@@ -427,6 +427,12 @@ func (o *Orchestrator) cancelSettledTask(rec *store.Record, checkPending bool) e
 		taskID = rec.ID
 	}
 	if taskID == "" || o.Queue == nil {
+		if rec.State == store.Closed && rec.PR == 0 && o.ClearState != nil {
+			if err := o.ClearState(*rec); err != nil {
+				rec.CancelPending = true
+				return fmt.Errorf("clear cancelled state: %w", err)
+			}
+		}
 		rec.CancelPending = false
 		return nil
 	}
@@ -454,7 +460,17 @@ func (o *Orchestrator) cancelSettledTask(rec *store.Record, checkPending bool) e
 				rec.CancelPending = true
 				return fmt.Errorf("check cancelled task in queue: %w", err)
 			}
-			rec.CancelPending = finished
+			if finished {
+				rec.CancelPending = true
+				return nil
+			}
+			if o.ClearState != nil {
+				if err := o.ClearState(*rec); err != nil {
+					rec.CancelPending = true
+					return fmt.Errorf("clear cancelled state: %w", err)
+				}
+			}
+			rec.CancelPending = false
 			return nil
 		}
 		rec.CancelPending = false

@@ -264,7 +264,8 @@ type Orchestrator struct {
 	Prune      func(store.Record) error
 	PruneAfter time.Duration
 	// ClearState clears a record's saved checkpoints, archived pass logs, and
-	// plan logs when the owner explicitly resets the record. Nil clears nothing.
+	// plan logs when the owner explicitly resets or cancels a pre-PR record. Nil
+	// clears nothing.
 	ClearState func(store.Record) error
 	// Schedules reads the owner's scheduled prompts on each pass, so a
 	// change on the page or CLI takes effect on the next pass.
@@ -615,7 +616,7 @@ func (o *Orchestrator) hasPendingCancelledTask(rec store.Record) (bool, error) {
 	}
 	taskID := cmp.Or(rec.Task.ID, rec.ID)
 	if taskID == "" {
-		return false, nil
+		return rec.CancelPending, nil
 	}
 	pending, err := o.Queue.Pending(taskID)
 	if err != nil {
@@ -624,7 +625,11 @@ func (o *Orchestrator) hasPendingCancelledTask(rec store.Record) (bool, error) {
 	if pending {
 		return true, nil
 	}
-	return o.Queue.Finished(taskID)
+	finished, err := o.Queue.Finished(taskID)
+	if err != nil {
+		return false, err
+	}
+	return finished || rec.CancelPending, nil
 }
 
 func (o *Orchestrator) spawnRepoRecord(parent store.Record, t tickets.Ticket, repo string, now time.Time) error {
@@ -655,7 +660,7 @@ func (o *Orchestrator) spawnRepoRecordWithLabel(parent store.Record, t tickets.T
 			triggerLabel = o.triggerLabel()
 		}
 		why := fmt.Sprintf("the ticket names %s again", repo)
-		if existing.Reason == "dropped by the owner" {
+		if existing.Reason == "cancelled by the owner" || existing.Reason == "dropped by the owner" {
 			why = fmt.Sprintf("assigned to the owner and labeled %s (%s)", triggerLabel, repo)
 		}
 		existing.Ticket = tk

@@ -444,20 +444,20 @@ func TestCancelAndManualActionsClearRetryAfter(t *testing.T) {
 			t.Fatalf("expected active RetryAfter + Resume before Cancel: retryAfter=%v resume=%v", r.RetryAfter, r.Task.Resume)
 		}
 
-		msg, err := e.o.Cancel("KW-12")
+		msg, err := e.o.Pause("KW-12")
 		if err != nil {
-			t.Fatalf("Cancel = %v", err)
+			t.Fatalf("Pause = %v", err)
 		}
-		if !strings.Contains(msg, "scheduled retry was cancelled") {
-			t.Fatalf("Cancel message = %q", msg)
+		if !strings.Contains(msg, "scheduled retry was paused") {
+			t.Fatalf("Pause message = %q", msg)
 		}
 		got := e.want(t, store.Waiting)
 		if !got.RetryAfter.IsZero() || got.Task.Resume {
-			t.Fatalf("stored record after Cancel = %+v", got)
+			t.Fatalf("stored record after Pause = %+v", got)
 		}
 	})
 
-	t.Run("cancel_with_pending_task_uses_queue_cancel", func(t *testing.T) {
+	t.Run("pause_with_pending_task_uses_queue_cancel", func(t *testing.T) {
 		e := newEnv(t)
 		for range 3 {
 			e.tick(t)
@@ -467,26 +467,26 @@ func TestCancelAndManualActionsClearRetryAfter(t *testing.T) {
 		if err := e.table.Put(rec); err != nil {
 			t.Fatal(err)
 		}
-		msg, err := e.o.Cancel("KW-12")
+		msg, err := e.o.Pause("KW-12")
 		if err != nil {
-			t.Fatalf("Cancel = %v", err)
+			t.Fatalf("Pause = %v", err)
 		}
-		if !strings.Contains(msg, "won't run") {
-			t.Fatalf("Cancel message = %q, want queue cancel message", msg)
+		if !strings.Contains(msg, "was paused before it ran") {
+			t.Fatalf("Pause message = %q, want queue pause message", msg)
 		}
 		if mustPending(t, e.q, rec.Task.ID) {
-			t.Fatal("pending task remained in queue after Cancel")
+			t.Fatal("pending task remained in queue after Pause")
 		}
 		if got := e.record(t); !got.RetryAfter.IsZero() {
-			t.Fatalf("RetryAfter after queue Cancel = %v, want zero", got.RetryAfter)
+			t.Fatalf("RetryAfter after queue Pause = %v, want zero", got.RetryAfter)
 		}
 		rec.RetryAfter = e.o.Now().Add(time.Minute)
 		if err := e.table.Put(rec); err != nil {
 			t.Fatal(err)
 		}
 		e.o.Queue = queue.Dir{Root: "/dev/null/queue"}
-		if _, err := e.o.Cancel("KW-12"); err == nil {
-			t.Fatal("Cancel() during cooldown with failing queue = nil")
+		if _, err := e.o.Pause("KW-12"); err == nil {
+			t.Fatal("Pause() during cooldown with failing queue = nil")
 		}
 	})
 

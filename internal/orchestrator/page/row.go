@@ -157,8 +157,9 @@ func (r Row) DisplayReviewStats() task.ReviewStats {
 }
 
 // Can says whether the owner can retry r, reset r to start over, continue it
-// from its saved patch, approve it, pick its model, cancel it, drop it or its
-// pull request, or re-adopt it from the page, as the orchestrator would allow it.
+// from its saved patch, approve it, pick its model, pause its active work,
+// cancel a pre-PR ticket, drop a pull request, or re-adopt it from the page,
+// as the orchestrator would allow it.
 func (r Row) Can(kind string) bool {
 	switch kind {
 	case ActionRetry, ActionReset:
@@ -169,11 +170,13 @@ func (r Row) Can(kind string) bool {
 		return r.State == store.Approval && r.HasAsked() && !r.ApprovedLocally
 	case ActionModel:
 		return r.State != store.Merged && r.State != store.Closed && r.State != store.Dropped
-	case ActionCancel:
+	case ActionPauseRecord:
 		// A task queued or running, or a record waiting on or running triage/planning.
 		return r.State == store.Found || r.State == store.Triaged || (r.State == store.Queued && r.Task.Kind == task.KindNew) || (r.State == store.Fixing && r.Task.Kind == task.KindResolve)
+	case ActionCancel:
+		return !r.State.Final() && r.State != store.Dropped && r.PR == 0
 	case ActionDrop:
-		return !r.State.Final() && r.State != store.Dropped
+		return !r.State.Final() && r.State != store.Dropped && r.PR > 0
 	case ActionAdopt:
 		return r.State == store.Dropped && r.PR > 0
 	}
