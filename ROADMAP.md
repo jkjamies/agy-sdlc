@@ -83,6 +83,15 @@ updates this file.
 
 ## In review
 
+- **Split Pause, pre-PR Cancel (with local state cleanup), and post-PR Drop (`#116`):**
+  separating global **Pause orchestrator** / **Resume orchestrator** (`pause` / `resume`),
+  per-record **Pause** (`pause ID` / `ActionPauseRecord`, `.warn` + `pause` icon, moving
+  active work to `waiting` while keeping `AGY`, plan, and checkpoint intact), pre-PR
+  **Cancel** (`cancel ID`, `.danger` + `x` icon, unlabeling `AGY`/`repo:<name>`,
+  clearing local outputs via `ClearState` once settled, closing to `closed`, and refusing
+  open PRs with a pointer to `drop`), and post-PR **Drop** (`drop ID`, neutral button +
+  `unlink` icon, disconnecting open PRs into `dropped` for **Adopt** and refusing
+  pre-PR records with a pointer to `cancel`), alongside `.warn` + `retry` **Start over**.
 - **Layer 2b: orchestrator-side opt-in read-only MCP context hydration pass (`#60`):**
   headless `agy` execution (`hydrator.AgyMCPRunner`, `HydrateMCP`) using configured
   `hydrator.mcp` exact `server/tool` allowlists (`agy.HydratorSettings`) and

@@ -192,7 +192,7 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			default:
 			}
 			return "Resumed. A pass starts within a minute.", nil
-		case page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun:
+		case page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionPauseRecord, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun:
 		default:
 			return "", fmt.Errorf("there is no action %q", a.Kind)
 		}
@@ -227,8 +227,12 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 				if rec, r.err = o.Pick(a.ID, a.Model); r.err == nil {
 					r.said = picked(rec)
 				}
+			case page.ActionPauseRecord:
+				r.said, r.err = o.Pause(a.ID)
 			case page.ActionCancel:
-				r.said, r.err = o.Cancel(a.ID)
+				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
+				r.said, r.err = o.Cancel(actCtx, a.ID)
+				cancel()
 			case page.ActionAdopt:
 				actCtx, cancel := context.WithTimeout(context.Background(), installedWait)
 				r.said, r.err = o.Adopt(actCtx, a.ID)

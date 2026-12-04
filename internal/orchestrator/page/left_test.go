@@ -146,23 +146,38 @@ func TestARecordWithNoRunHasNothingLeftToShow(t *testing.T) {
 	}
 }
 
-func TestARecordsTaskInFlightCanBeCancelled(t *testing.T) {
+func TestARecordsTaskInFlightCanBePaused(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	queued := record("KW-1", store.Queued, "Add a sitemap", "handed to the worker")
 	queued.Task = task.Task{ID: "KW-1", Kind: task.KindNew}
 	fixing := record("KW-2", store.Fixing, "Fix it", "fix round 1")
+	fixing.PR = 7
 	fixing.Task = task.Task{ID: "kodalitywasm-pr7-r1", Kind: task.KindResolve}
 	published := record("KW-3", store.Published, "Done", "pushed abc")
+	published.PR = 7
 	f.recs = []store.Record{queued, fixing, published}
 	key := "/" + testKey + "/"
-	for id, want := range map[string]bool{"KW-1": true, "KW-2": true, "KW-3": false} {
+	for id, want := range map[string]struct{ pause, cancel, drop bool }{
+		"KW-1": {pause: true, cancel: true, drop: false},
+		"KW-2": {pause: true, cancel: false, drop: true},
+		"KW-3": {pause: false, cancel: false, drop: true},
+	} {
 		body := f.get(t, key+"record/"+id).Body.String()
-		if got := strings.Contains(body, `action="`+key+`cancel"`); got != want {
-			t.Errorf("%s offers a cancel: %v, want %v", id, got, want)
+		if got := strings.Contains(body, `action="`+key+`pause-record"`); got != want.pause {
+			t.Errorf("%s offers a pause: %v, want %v", id, got, want.pause)
+		}
+		if got := strings.Contains(body, `action="`+key+`cancel"`); got != want.cancel {
+			t.Errorf("%s offers a cancel: %v, want %v", id, got, want.cancel)
+		}
+		if got := strings.Contains(body, `action="`+key+`drop"`); got != want.drop {
+			t.Errorf("%s offers a drop: %v, want %v", id, got, want.drop)
 		}
 	}
-	if w := f.post(t, key+"cancel", url.Values{"id": {"KW-1"}}, nil); w.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: "cancel", ID: "KW-1"}) {
+	if w := f.post(t, key+"pause-record", url.Values{"id": {"KW-1"}}, nil); w.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: ActionPauseRecord, ID: "KW-1"}) {
+		t.Fatalf("POST pause-record = %d, acted %+v", w.Code, f.acted)
+	}
+	if w := f.post(t, key+"cancel", url.Values{"id": {"KW-1"}}, nil); w.Code != http.StatusSeeOther || len(f.acted) != 2 || f.acted[1] != (Action{Kind: ActionCancel, ID: "KW-1"}) {
 		t.Fatalf("POST cancel = %d, acted %+v", w.Code, f.acted)
 	}
 }

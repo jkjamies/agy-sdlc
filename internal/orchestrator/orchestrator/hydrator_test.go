@@ -485,9 +485,9 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 		}
 		mcpEntered.Wait()
 
-		// Cancel aborts in-flight HydrateMCP context cleanly.
-		if _, err := e.o.Cancel("KW-12"); err != nil {
-			t.Fatalf("Cancel = %v", err)
+		// Pause aborts in-flight HydrateMCP context cleanly.
+		if _, err := e.o.Pause("KW-12"); err != nil {
+			t.Fatalf("Pause = %v", err)
 		}
 		if err := e.o.Retry("KW-12"); err != nil {
 			t.Fatalf("Retry = %v", err)

@@ -391,11 +391,20 @@ func pageCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// pauseCmd pauses the queue: no pass runs, and no task starts.
+// pauseCmd holds every pass and task when given no ID, or pauses one active
+// record's model or worker work when given its ID.
 func pauseCmd(args []string) (int, error) {
+	pos, rest := leading(args)
 	fs, e := newFlags("pause")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(rest); err != nil {
 		return 1, err
+	}
+	pos = append(pos, fs.Args()...)
+	if len(pos) > 1 {
+		return 1, errors.New(pauseUsage)
+	}
+	if len(pos) == 1 {
+		return pauseRecord(e, pos[0])
 	}
 	q := queue.Dir{Root: e.queueDir}
 	if err := q.Pause(); err != nil {

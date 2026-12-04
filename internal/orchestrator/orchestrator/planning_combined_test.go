@@ -307,17 +307,17 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 		t.Fatalf("Reset() kept prior fields: %+v", r)
 	}
 
-	// Drop clears PriorPlan and PriorTicket via closePrePRDrop.
+	// Cancel clears PriorPlan and PriorTicket via closePrePRCancel.
 	r.PriorPlan = "drop plan"
 	r.PriorTicket = "drop ticket"
 	if err := e.table.Put(r); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
 		t.Fatal(err)
 	}
 	if r = e.want(t, store.Closed); r.PriorPlan != "" || r.PriorTicket != "" {
-		t.Fatalf("Drop() kept prior fields: %+v", r)
+		t.Fatalf("Cancel() kept prior fields: %+v", r)
 	}
 
 	// 6. ask() dropping an unshowable plan clears PriorPlan and PriorTicket.
@@ -549,11 +549,11 @@ func TestPlanTargetsLifecyclePropagationReplacementAndClearing(t *testing.T) {
 	if err := e.table.Put(rDrop); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.want(t, store.Closed); got.PlanBaseSHA != "" || len(got.PlanTargets) != 0 || len(got.PriorTargets) != 0 {
-		t.Fatalf("Drop() kept PlanBaseSHA/PlanTargets/PriorTargets: %+v", got)
+		t.Fatalf("Cancel() kept PlanBaseSHA/PlanTargets/PriorTargets: %+v", got)
 	}
 
 	// 4. ask() dropping an unshowable plan clears PlanBaseSHA/PlanTargets/PriorTargets.

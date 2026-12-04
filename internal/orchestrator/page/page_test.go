@@ -82,8 +82,8 @@ func TestThePageShowsWhatWaitsOnTheOwnerAndWhatRuns(t *testing.T) {
 	if !strings.Contains(body, "Last pass 3m ago, in 14s. A pass runs every 2m.") {
 		t.Errorf("the passes line is wrong:\n%s", body)
 	}
-	if !strings.Contains(body, `action="/`+testKey+`/pause"`) || strings.Contains(body, "Paused since") {
-		t.Error("a running orchestrator must offer a pause, and say nothing of one")
+	if !strings.Contains(body, `action="/`+testKey+`/pause"><button class="warn"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-pause"/></svg>Pause orchestrator</button>`) || strings.Contains(body, "Paused since") {
+		t.Error("a running orchestrator must offer Pause orchestrator, and say nothing of one")
 	}
 }
 
@@ -141,7 +141,7 @@ func TestAPausedPageSaysSoAndOffersResume(t *testing.T) {
 		return Passes{Every: 2 * time.Minute, Running: true, Tasks: true, Errors: []string{"KW-1: <b>GitHub</b> said 502"}}
 	}
 	body := f.get(t, "/"+testKey+"/").Body.String()
-	for _, want := range []string{"Paused since", `action="/` + testKey + `/resume"`, "A pass is running.", "this process runs the tasks too",
+	for _, want := range []string{"Paused since", `action="/` + testKey + `/resume"`, "Resume orchestrator</button>", "waits for Resume orchestrator.", "passes wait for Resume orchestrator", "A pass is running.", "this process runs the tasks too",
 		"The last pass couldn't do 1 thing", "KW-1: &lt;b&gt;GitHub&lt;/b&gt; said 502"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q:\n%s", want, body)
@@ -280,10 +280,10 @@ func TestAdoptAndDropOnThePage(t *testing.T) {
 	f.recs = []store.Record{openRec, droppedRec}
 
 	body := f.get(t, "/"+testKey+"/").Body.String()
-	dropForm := `action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-7"`
+	dropForm := `action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-7"><button><svg class="i" aria-hidden="true" focusable="false"><use href="#i-unlink"/></svg>Drop</button>`
 	adoptForm := `action="/` + testKey + `/adopt"><input type="hidden" name="id" value="KW-8"`
 	if !strings.Contains(body, dropForm) {
-		t.Errorf("open PR row lacks Drop button:\n%s", body)
+		t.Errorf("open PR row lacks neutral unlink Drop button:\n%s", body)
 	}
 	if !strings.Contains(body, adoptForm) || !strings.Contains(body, `<span class="state dropped">dropped</span>`) {
 		t.Errorf("dropped PR row lacks Adopt button or dropped pill:\n%s", body)
@@ -355,11 +355,12 @@ func TestContinueOnThePageAndRecordRoute(t *testing.T) {
 
 	contForm := `action="/` + testKey + `/record/KW-3/continue"><input type="hidden" name="id" value="KW-3"><button class="primary">`
 	retryForm := `action="/` + testKey + `/retry"><input type="hidden" name="id" value="KW-3"><button>`
-	resetForm := `action="/` + testKey + `/reset"><input type="hidden" name="id" value="KW-3"><button class="danger">`
+	resetForm := `action="/` + testKey + `/reset"><input type="hidden" name="id" value="KW-3"><button class="warn"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-retry"/></svg>Start over</button>`
+	cancelForm := `action="/` + testKey + `/cancel"><input type="hidden" name="id" value="KW-3"><button class="danger"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>Cancel</button>`
 	for _, path := range []string{"/" + testKey + "/", "/" + testKey + "/record/KW-3"} {
 		body := f.get(t, path).Body.String()
-		if !strings.Contains(body, contForm) || !strings.Contains(body, retryForm) || !strings.Contains(body, resetForm) {
-			t.Errorf("%s lacks Continue, Retry, or Start over:\n%s", path, body)
+		if !strings.Contains(body, contForm) || !strings.Contains(body, retryForm) || !strings.Contains(body, resetForm) || !strings.Contains(body, cancelForm) {
+			t.Errorf("%s lacks Continue, Retry, Start over (warn), or Cancel (danger):\n%s", path, body)
 		}
 	}
 	if withPRBody := f.get(t, "/"+testKey+"/record/KW-6").Body.String(); strings.Contains(withPRBody, `action="/`+testKey+`/reset"`) {
@@ -630,37 +631,59 @@ func TestApprovalRowsLinkToPlanAndRecordAnchorsIt(t *testing.T) {
 	}
 }
 
-func TestDropPrePRVisibilityAndAction(t *testing.T) {
+func TestPauseCancelDropVisibilityAndActions(t *testing.T) {
 	t.Parallel()
+	withKind := func(id string, state store.State, pr int, kind task.Kind) store.Record {
+		r := record(id, state, id, "why")
+		r.PR = pr
+		r.Task.Kind = kind
+		return r
+	}
 	cases := []struct {
-		name string
-		rec  store.Record
-		want bool
+		name       string
+		rec        store.Record
+		wantPause  bool
+		wantCancel bool
+		wantDrop   bool
 	}{
-		{name: "waiting pre-PR", rec: record("KW-W", store.Waiting, "Waiting", "stopped"), want: true},
-		{name: "approval pre-PR", rec: record("KW-A", store.Approval, "Approval", "asked"), want: true},
-		{name: "queued pre-PR", rec: record("KW-Q", store.Queued, "Queued", "queued"), want: true},
-		{name: "found pre-PR", rec: record("KW-F", store.Found, "Found", "found"), want: true},
-		{name: "published open PR", rec: func() store.Record { r := record("KW-P", store.Published, "Pub", "open"); r.PR = 9; return r }(), want: true},
-		{name: "waiting open PR", rec: func() store.Record { r := record("KW-WP", store.Waiting, "Wait PR", "paused"); r.PR = 9; return r }(), want: true},
-		{name: "fixing open PR", rec: func() store.Record { r := record("KW-FX", store.Fixing, "Fix PR", "fixing"); r.PR = 9; return r }(), want: true},
-		{name: "dropped", rec: record("KW-D", store.Dropped, "Dropped", "dropped"), want: false},
-		{name: "closed", rec: record("KW-C", store.Closed, "Closed", "closed"), want: false},
-		{name: "merged", rec: record("KW-M", store.Merged, "Merged", "merged"), want: false},
-		{name: "declined", rec: record("KW-X", store.Declined, "Declined", "declined"), want: false},
+		{name: "found pre-PR", rec: withKind("KW-F", store.Found, 0, ""), wantPause: true, wantCancel: true, wantDrop: false},
+		{name: "triaged pre-PR", rec: withKind("KW-T", store.Triaged, 0, ""), wantPause: true, wantCancel: true, wantDrop: false},
+		{name: "planned pre-PR", rec: withKind("KW-PL", store.Planned, 0, ""), wantPause: false, wantCancel: true, wantDrop: false},
+		{name: "approval pre-PR", rec: withKind("KW-A", store.Approval, 0, ""), wantPause: false, wantCancel: true, wantDrop: false},
+		{name: "queued pre-PR", rec: withKind("KW-Q", store.Queued, 0, task.KindNew), wantPause: true, wantCancel: true, wantDrop: false},
+		{name: "verified pre-PR", rec: withKind("KW-V", store.Verified, 0, task.KindNew), wantPause: false, wantCancel: true, wantDrop: false},
+		{name: "waiting pre-PR", rec: withKind("KW-W", store.Waiting, 0, ""), wantPause: false, wantCancel: true, wantDrop: false},
+		{name: "verified open PR", rec: withKind("KW-VP", store.Verified, 9, task.KindResolve), wantPause: false, wantCancel: false, wantDrop: true},
+		{name: "published open PR", rec: withKind("KW-P", store.Published, 9, ""), wantPause: false, wantCancel: false, wantDrop: true},
+		{name: "waiting open PR", rec: withKind("KW-WP", store.Waiting, 9, ""), wantPause: false, wantCancel: false, wantDrop: true},
+		{name: "fixing open PR", rec: withKind("KW-FX", store.Fixing, 9, task.KindResolve), wantPause: true, wantCancel: false, wantDrop: true},
+		{name: "dropped", rec: withKind("KW-D", store.Dropped, 9, ""), wantPause: false, wantCancel: false, wantDrop: false},
+		{name: "closed", rec: withKind("KW-C", store.Closed, 0, ""), wantPause: false, wantCancel: false, wantDrop: false},
+		{name: "merged", rec: withKind("KW-M", store.Merged, 9, ""), wantPause: false, wantCancel: false, wantDrop: false},
+		{name: "declined", rec: withKind("KW-X", store.Declined, 0, ""), wantPause: false, wantCancel: false, wantDrop: false},
 	}
 	for _, tc := range cases {
-		if got := (Row{Record: tc.rec}).Can("drop"); got != tc.want {
-			t.Errorf("%s: Row.Can(\"drop\") = %v, want %v", tc.name, got, tc.want)
+		row := Row{Record: tc.rec}
+		if got := row.Can(ActionPauseRecord); got != tc.wantPause {
+			t.Errorf("%s: Row.Can(pause-record) = %v, want %v", tc.name, got, tc.wantPause)
+		}
+		if got := row.Can(ActionCancel); got != tc.wantCancel {
+			t.Errorf("%s: Row.Can(cancel) = %v, want %v", tc.name, got, tc.wantCancel)
+		}
+		if got := row.Can(ActionDrop); got != tc.wantDrop {
+			t.Errorf("%s: Row.Can(drop) = %v, want %v", tc.name, got, tc.wantDrop)
 		}
 	}
 
 	f := newFixture()
-	f.said = "Dropped KW-1 and removed AGY from KW-1."
-	waitRec := record("KW-1", store.Waiting, "Needs drop", "cancelled")
+	f.said = "Cancelled KW-1 and removed AGY from KW-1."
+	waitRec := record("KW-1", store.Waiting, "Needs cancel", "paused by the owner")
 	apprRec := record("KW-2", store.Approval, "Needs approval", "asked")
 	apprRec.AskedAt = now.Add(-10 * time.Minute)
-	f.recs = []store.Record{waitRec, apprRec}
+	queuedRec := withKind("KW-3", store.Queued, 0, task.KindNew)
+	fixingRec := withKind("KW-4", store.Fixing, 44, task.KindResolve)
+	fixingRec.PRURL = "https://github.com/o/r/pull/44"
+	f.recs = []store.Record{waitRec, apprRec, queuedRec, fixingRec}
 
 	board := f.get(t, "/"+testKey+"/")
 	if board.Code != http.StatusOK {
@@ -668,21 +691,45 @@ func TestDropPrePRVisibilityAndAction(t *testing.T) {
 	}
 	body := board.Body.String()
 	for _, want := range []string{
-		`action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-1"`,
-		`action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-2"`,
+		`action="/` + testKey + `/cancel"><input type="hidden" name="id" value="KW-1"><button class="danger"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>Cancel</button>`,
+		`action="/` + testKey + `/cancel"><input type="hidden" name="id" value="KW-2"><button class="danger"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>Cancel</button>`,
+		`action="/` + testKey + `/pause-record"><input type="hidden" name="id" value="KW-3"><button class="warn"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-pause"/></svg>Pause</button>`,
+		`action="/` + testKey + `/cancel"><input type="hidden" name="id" value="KW-3"><button class="danger"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>Cancel</button>`,
+		`action="/` + testKey + `/pause-record"><input type="hidden" name="id" value="KW-4"><button class="warn"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-pause"/></svg>Pause</button>`,
+		`action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-4"><button><svg class="i" aria-hidden="true" focusable="false"><use href="#i-unlink"/></svg>Drop</button>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("board missing %q:\n%s", want, body)
 		}
 	}
-
-	recPage := f.get(t, "/"+testKey+"/record/KW-2")
-	if recPage.Code != http.StatusOK || !strings.Contains(recPage.Body.String(), `action="/`+testKey+`/drop"`) {
-		t.Fatalf("record page missing pre-PR drop action: code=%d", recPage.Code)
+	for _, bad := range []string{
+		"Cancel its task",
+		`action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-1"`,
+		`action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-2"`,
+		`action="/` + testKey + `/drop"><input type="hidden" name="id" value="KW-3"`,
+		`action="/` + testKey + `/cancel"><input type="hidden" name="id" value="KW-4"`,
+	} {
+		if strings.Contains(body, bad) {
+			t.Errorf("board unexpectedly contains %q:\n%s", bad, body)
+		}
 	}
 
-	res := f.post(t, "/"+testKey+"/drop", url.Values{"id": {"KW-1"}}, nil)
-	if res.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: "drop", ID: "KW-1"}) {
-		t.Fatalf("POST /drop = code %d, acted=%+v", res.Code, f.acted)
+	recPage := f.get(t, "/"+testKey+"/record/KW-2")
+	if recPage.Code != http.StatusOK || !strings.Contains(recPage.Body.String(), `action="/`+testKey+`/cancel"`) || strings.Contains(recPage.Body.String(), `action="/`+testKey+`/drop"`) {
+		t.Fatalf("record page KW-2 pre-PR actions mismatch: code=%d", recPage.Code)
+	}
+
+	res := f.post(t, "/"+testKey+"/pause-record", url.Values{"id": {"KW-3"}}, nil)
+	if res.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: ActionPauseRecord, ID: "KW-3"}) {
+		t.Fatalf("POST /pause-record = code %d, acted=%+v", res.Code, f.acted)
+	}
+	if w := f.post(t, "/"+testKey+"/pause-record", url.Values{"id": {"../bad"}}, nil); w.Code != http.StatusBadRequest {
+		t.Errorf("POST bad pause-record = %d, want 400", w.Code)
+	}
+
+	f.acted = nil
+	res = f.post(t, "/"+testKey+"/cancel", url.Values{"id": {"KW-1"}}, nil)
+	if res.Code != http.StatusSeeOther || len(f.acted) != 1 || f.acted[0] != (Action{Kind: ActionCancel, ID: "KW-1"}) {
+		t.Fatalf("POST /cancel = code %d, acted=%+v", res.Code, f.acted)
 	}
 }
