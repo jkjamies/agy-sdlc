@@ -587,7 +587,7 @@ func TestAnAppSessionRefusesAPersonalAccessToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess := NewSession(Config{ClientID: "Iv23test", Owner: "jkjamies", Login: login, API: "https://api.github.invalid"})
-	if _, _, err := sess.Client(t.Context()); err == nil || !strings.Contains(err.Error(), "agy-orchestrator login") {
+	if _, _, err := sess.Client(t.Context()); err == nil || !strings.Contains(err.Error(), "orchestrator login") {
 		t.Fatalf("Client() with a personal access token in app mode = %v; want a refusal", err)
 	}
 }

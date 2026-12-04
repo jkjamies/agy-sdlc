@@ -33,7 +33,7 @@ var (
 	// ErrLoginNeeded means the person has to log in again: there is no
 	// login yet, or its refresh token is spent, has expired, or was used
 	// somewhere else.
-	ErrLoginNeeded = errors.New("log in to GitHub: run agy-orchestrator login")
+	ErrLoginNeeded = errors.New("log in to GitHub: run orchestrator login")
 	// ErrCodeExpired means nobody entered the code in time.
 	ErrCodeExpired = errors.New("the login code expired before it was entered; start again")
 	// ErrDenied means the person turned the login down on GitHub.

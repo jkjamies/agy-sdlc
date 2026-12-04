@@ -254,10 +254,10 @@ func (s Session) Client(ctx context.Context) (githubapp.Client, string, error) {
 		return githubapp.Client{}, "", err
 	}
 	if s.cfg.IsTokenAuth() && !githubauth.IsFineGrainedToken(tok) {
-		return githubapp.Client{}, "", errors.New("token mode requires a fine-grained personal access token (github_pat_...): run agy-orchestrator login --token")
+		return githubapp.Client{}, "", errors.New("token mode requires a fine-grained personal access token (github_pat_...): run orchestrator login --token")
 	}
 	if !s.cfg.IsTokenAuth() && githubauth.IsFineGrainedToken(tok) {
-		return githubapp.Client{}, "", errors.New("app mode requires a login through the App, which limits it to the App's permissions, and the saved login is a personal access token: run agy-orchestrator login")
+		return githubapp.Client{}, "", errors.New("app mode requires a login through the App, which limits it to the App's permissions, and the saved login is a personal access token: run orchestrator login")
 	}
 	me, err := s.Me()
 	if err != nil {

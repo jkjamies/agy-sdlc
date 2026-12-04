@@ -215,3 +215,88 @@ document.body.dataset.probeGhLocalProblem = document.querySelector('section[aria
 		t.Errorf("live search + smooth toggles + infer probe failed: stars=%v tix=%v revs=%v vers=%v inf=%v scheds=%v notif=%v jiraOn=%v teamsOn=%v\n%.1200s", stars, tix, revs, vers, inf, scheds, notif, jiraOn, teamsOn, out)
 	}
 }
+
+func TestADKSetupVertexModelPathsAndUnusedAgyPanelInABrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	s := &setupFake{
+		state: SetupState{
+			GitHub: GitHubState{AuthMode: "app", Owner: "jkjamies", ClientID: "Iv23test", Login: "jkjamies"},
+			Agy:    AgyState{Unused: true},
+			Agent: AgentModelState{
+				Default:         "publishers/google/models/gemini-3.5-flash",
+				Builtin:         "gemini-3.1-pro-preview",
+				BuiltinPlan:     "gemini-3.1-pro-preview",
+				BuiltinHydrator: "gemini-3.5-flash",
+			},
+		},
+		listed: []AgyModel{
+			{ID: "gemini-3.5-flash", Label: "Gemini 3.5 Flash"},
+			{ID: "publishers/google/models/gemini-3.1-pro-preview", Label: "Gemini 3.1 Pro Preview"},
+		},
+	}
+	f.withSetup(s, false)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/"+testKey+"/setup" && r.URL.Query().Get("probe") == "adk" {
+			rec := httptest.NewRecorder()
+			f.page.ServeHTTP(rec, r)
+			probeJS := `
+const defIn = document.getElementById("agent-default");
+const planIn = document.getElementById("agent-plan");
+const hydIn = document.getElementById("agent-hydrator");
+planIn.value = "publishers/google/models/gemini-3.1-pro-preview";
+hydIn.value = "gemini-3.5-flash";
+const agyPanel = document.querySelector('section[aria-label="agy\'s rules"]');
+document.body.dataset.probeDefValid = String(defIn.checkValidity());
+document.body.dataset.probePlanValid = String(planIn.checkValidity());
+document.body.dataset.probeHydValid = String(hydIn.checkValidity());
+hydIn.value = "bad model!";
+document.body.dataset.probeBadInvalid = String(!hydIn.checkValidity());
+document.body.dataset.probeAgyUnused = agyPanel?.querySelector(".state")?.textContent?.trim() ?? "";
+document.body.dataset.probeAgyBtn = String(Boolean(agyPanel?.querySelector("button")));
+`
+			for k, v := range rec.Header() {
+				if k == "Content-Length" {
+					continue
+				}
+				if k == "Content-Security-Policy" && len(v) > 0 {
+					w.Header().Set(k, strings.Replace(v[0], "script-src "+scriptHash, "script-src "+scriptHash+" "+cspHash(probeJS), 1))
+					continue
+				}
+				w.Header()[k] = v
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), "</body>", `<script type="module">`+probeJS+`</script></body>`, 1)))
+			return
+		}
+		f.page.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	out := dumpDOM(t, browser, "http://"+f.page.Addr+"/"+testKey+"/setup?probe=adk")
+	for _, want := range []string{
+		`data-probe-def-valid="true"`,
+		`data-probe-plan-valid="true"`,
+		`data-probe-hyd-valid="true"`,
+		`data-probe-bad-invalid="true"`,
+		`data-probe-agy-unused="not used"`,
+		`data-probe-agy-btn="false"`,
+		`Available models`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("ADK setup browser probe missing %q:\n%.1200s", want, out)
+		}
+	}
+	modelsDOM := dumpDOM(t, browser, "http://"+f.page.Addr+"/"+testKey+"/setup/models")
+	for _, want := range []string{"Available models", "gemini-3.5-flash", "publishers/google/models/gemini-3.1-pro-preview"} {
+		if !strings.Contains(modelsDOM, want) {
+			t.Errorf("ADK /setup/models browser DOM missing %q:\n%.1200s", want, modelsDOM)
+		}
+	}
+}

@@ -310,15 +310,37 @@ func (s *setup) State() page.SetupState {
 	if c.Notify != nil {
 		st.Notify = *c.Notify
 	}
+	sd := c.stageModelDefaults()
 	st.Agent.Builtin = task.DefaultModel
+	if sd.CodeRuntime == runtimeADK {
+		st.Agent.Builtin = sd.CodeBuiltin
+		st.Agent.Default = sd.CodeOverride
+	}
 	st.Agent.BuiltinPlan = task.DefaultPlanModel
+	if sd.PlanRuntime == runtimeADK {
+		st.Agent.BuiltinPlan = sd.PlanBuiltin
+		st.Agent.Plan = sd.PlanOverride
+	}
 	st.Agent.BuiltinHydrator = task.DefaultHydratorModel
+	if sd.HydrateRuntime == runtimeADK {
+		st.Agent.BuiltinHydrator = sd.HydratorBuiltin
+		st.Agent.Hydrator = sd.HydratorOverride
+	}
 	if m := c.AgentModel; m != nil {
 		lines := make([]string, 0, len(m.Rules))
 		for _, r := range m.Rules {
 			lines = append(lines, r.String())
 		}
-		st.Agent.Default, st.Agent.Plan, st.Agent.Hydrator, st.Agent.Rules = m.Default, m.Plan, m.Hydrator, strings.Join(lines, "\n")
+		if sd.CodeRuntime != runtimeADK {
+			st.Agent.Default = m.Default
+		}
+		if sd.PlanRuntime != runtimeADK {
+			st.Agent.Plan = m.Plan
+		}
+		if sd.HydrateRuntime != runtimeADK {
+			st.Agent.Hydrator = m.Hydrator
+		}
+		st.Agent.Rules = strings.Join(lines, "\n")
 	}
 	mcpCat, mcpSynced, mcpErr := s.e.loadHydratorMCPCatalog()
 	st.Hydrator = hydratorPageState(c.hydratorConfig(), mcpCat, mcpSynced, mcpErr)
@@ -367,7 +389,11 @@ func (s *setup) State() page.SetupState {
 		})
 	}
 	entries := s.e.localRepos()
-	st.Agy = s.agyState(entries)
+	if err == nil && !c.usesRuntime(runtimeAgy) {
+		st.Agy = page.AgyState{Unused: true}
+	} else {
+		st.Agy = s.agyState(entries)
+	}
 	for _, en := range entries {
 		name := en.Name
 		i := slices.IndexFunc(c.GitHub, func(g githubRepo) bool { return g.Repo == name })

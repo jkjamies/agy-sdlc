@@ -502,6 +502,7 @@ type AgyModel struct {
 
 // AgyState is how agy's settings stand with the rules it needs.
 type AgyState struct {
+	Unused   bool     // true when no active runtime stage uses agy
 	Settings string   // agy's settings file
 	Missing  []string // the rules it needs that the file lacks
 	Problem  string   // what keeps the file from being read, if anything
