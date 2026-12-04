@@ -237,6 +237,50 @@ func TestVertexCredentialsFileDoesNotMutateProcessEnv(t *testing.T) {
 	}
 }
 
+func TestVertexQuotaProjectAlignment(t *testing.T) {
+	dir := t.TempDir()
+	saPath := writeSyntheticServiceAccount(t, dir, 0o400)
+	adcJSON := `{"type":"authorized_user","client_id":"synthetic-client","client_secret":"synthetic-secret","refresh_token":"synthetic-refresh","quota_project_id":"unrelated-adc-project"}`
+	adcPath := writeSecretFile(t, dir, "adc.json", adcJSON, 0o600)
+
+	// Service account credentials have an empty quota project and must stay empty.
+	unsetEnv(t, "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_QUOTA_PROJECT")
+	ccSA, err := (Config{Provider: ProviderVertex, Project: "demo-project", Location: "global", CredentialsFile: saPath}).clientConfig()
+	if err != nil {
+		t.Fatalf("clientConfig(SA) error = %v", err)
+	}
+	if got, err := ccSA.Credentials.QuotaProjectID(context.Background()); err != nil || got != "" {
+		t.Fatalf("SA QuotaProjectID = %q, %v; want empty", got, err)
+	}
+
+	// Authorized-user ADC carrying a default quota_project_id aligns with Config.Project.
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adcPath)
+	ccADC, err := (Config{Provider: ProviderVertex, Project: "demo-project", Location: "global"}).clientConfig()
+	if err != nil {
+		t.Fatalf("clientConfig(ADC) error = %v", err)
+	}
+	if got, err := ccADC.Credentials.QuotaProjectID(context.Background()); err != nil || got != "demo-project" {
+		t.Fatalf("ADC QuotaProjectID = %q, %v; want demo-project", got, err)
+	}
+
+	// Explicit GOOGLE_CLOUD_QUOTA_PROJECT is preserved untouched.
+	t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", "explicit-quota-project")
+	ccExplicit, err := (Config{Provider: ProviderVertex, Project: "demo-project", Location: "global"}).clientConfig()
+	if err != nil {
+		t.Fatalf("clientConfig(ADC explicit quota) error = %v", err)
+	}
+	if got, err := ccExplicit.Credentials.QuotaProjectID(context.Background()); err != nil || got != "explicit-quota-project" {
+		t.Fatalf("ADC explicit QuotaProjectID = %q, %v; want explicit-quota-project", got, err)
+	}
+
+	// Missing ADC returns an error deterministically without probing metadata.
+	unsetEnv(t, "GOOGLE_CLOUD_QUOTA_PROJECT")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(dir, "missing-adc.json"))
+	if _, err := (Config{Provider: ProviderVertex, Project: "demo-project", Location: "global"}).clientConfig(); err == nil {
+		t.Fatal("clientConfig(missing ADC) succeeded, want error")
+	}
+}
+
 func TestListReturnsValidGenerateContentModelsSorted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1beta/models" {
@@ -245,8 +289,8 @@ func TestListReturnsValidGenerateContentModelsSorted(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"models":[
-			{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]},
-			{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemini-3.1-pro-preview","displayName":"Gemini 3.1 Pro Preview","supportedGenerationMethods":["generateContent"]},
+			{"name":"publishers/google/models/gemini-3.5-flash","displayName":"Gemini 3.5 Flash","supportedGenerationMethods":["generateContent"]},
 			{"name":"models/text-embedding-004","displayName":"Embedding","supportedGenerationMethods":["embedContent"]},
 			{"name":"models/../bad-traversal","displayName":"Bad","supportedGenerationMethods":["generateContent"]}
 		]}`)
@@ -261,7 +305,7 @@ func TestListReturnsValidGenerateContentModelsSorted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
-	if len(got) != 2 || got[0].ID != "gemini-2.5-flash" || got[1].ID != "gemini-2.5-pro" || got[1].Label != "Gemini 2.5 Pro" {
+	if len(got) != 2 || got[0].ID != "gemini-3.1-pro-preview" || got[0].Label != "Gemini 3.1 Pro Preview" || got[1].ID != "gemini-3.5-flash" {
 		t.Fatalf("List() = %+v", got)
 	}
 	if _, err := List(context.Background(), Config{Provider: "unknown"}); err == nil {

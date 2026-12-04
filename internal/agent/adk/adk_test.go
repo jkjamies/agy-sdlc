@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -562,12 +563,34 @@ func TestRunnerPermanentErrorTimeoutAndFactory(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	// Permanent 401 error sets Status=ERROR and Incomplete=false.
+	// Permanent 401/404 API errors set Status=ERROR, Incomplete=false, and NonRetryable=true.
 	permLLM := &scriptedLLM{steps: []scriptedStep{{err: genai.APIError{Code: 401, Message: "unauthorized"}}}}
 	rPerm := &Runner{ModelName: DefaultModel, LLM: permLLM, MaxSteps: 5}
 	resPerm, err := rPerm.RunTurn(context.Background(), dir, "hi", "", agentrt.TurnOpts{})
-	if err != nil || resPerm.Incomplete || resPerm.Envelope.Status != "ERROR" || !strings.Contains(resPerm.Problem(), "adk status") {
+	if err != nil || resPerm.Incomplete || !resPerm.NonRetryable || resPerm.Envelope.Status != "ERROR" || !strings.Contains(resPerm.Problem(), "adk status") {
 		t.Fatalf("permanent error run = %+v, err=%v, problem=%q", resPerm, err, resPerm.Problem())
+	}
+
+	// Temporary DNS failures and HTTP 408 timeouts classify as Incomplete (retryable), never NonRetryable.
+	dnsLLM := &scriptedLLM{steps: []scriptedStep{{err: &net.DNSError{Err: "temporary failure in name resolution", Name: "aiplatform.googleapis.com", IsTemporary: true}}}}
+	rDNS := &Runner{ModelName: DefaultModel, LLM: dnsLLM, MaxSteps: 5}
+	resDNS, err := rDNS.RunTurn(context.Background(), dir, "hi", "", agentrt.TurnOpts{})
+	if err != nil || !resDNS.Incomplete || resDNS.NonRetryable || resDNS.Envelope.Status != "INCOMPLETE" {
+		t.Fatalf("DNS error run = %+v, err=%v; want Incomplete and retryable", resDNS, err)
+	}
+	timeout408LLM := &scriptedLLM{steps: []scriptedStep{{err: &genai.APIError{Code: 408, Message: "request timeout"}}}}
+	r408 := &Runner{ModelName: DefaultModel, LLM: timeout408LLM, MaxSteps: 5}
+	res408, err := r408.RunTurn(context.Background(), dir, "hi", "", agentrt.TurnOpts{})
+	if err != nil || !res408.Incomplete || res408.NonRetryable || res408.Envelope.Status != "INCOMPLETE" {
+		t.Fatalf("408 error run = %+v, err=%v; want Incomplete and retryable", res408, err)
+	}
+
+	// Unrecognized non-API errors return Status=ERROR without marking NonRetryable.
+	unknownLLM := &scriptedLLM{steps: []scriptedStep{{err: errors.New("unexpected stream framing error")}}}
+	rUnknown := &Runner{ModelName: DefaultModel, LLM: unknownLLM, MaxSteps: 5}
+	resUnknown, err := rUnknown.RunTurn(context.Background(), dir, "hi", "", agentrt.TurnOpts{})
+	if err != nil || resUnknown.Incomplete || resUnknown.NonRetryable || resUnknown.Envelope.Status != "ERROR" {
+		t.Fatalf("unknown error run = %+v, err=%v; want Status=ERROR with NonRetryable=false", resUnknown, err)
 	}
 
 	// MaxDuration timeout returns TimedOut > 0.

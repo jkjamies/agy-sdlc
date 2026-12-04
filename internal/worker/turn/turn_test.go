@@ -1691,3 +1691,50 @@ func TestPromptsUsesPromptScopeProvider(t *testing.T) {
 		t.Errorf("DenialRecovery missing injected CommandScope:\n%s", dr)
 	}
 }
+
+func TestRunRoundSkipsContinuationsOnNonRetryableError(t *testing.T) {
+	t.Parallel()
+	outDir := t.TempDir()
+	ag := &fakeAgent{
+		runs: []agentrt.Run{
+			{
+				Runtime:      "adk",
+				NonRetryable: true,
+				Stdout:       []byte(`{"status":"ERROR","error":"Error 404"}`),
+				Envelope: agentrt.Envelope{
+					ConversationID: "adk-perm-1",
+					Status:         "ERROR",
+					Error:          json.RawMessage(`"Error 404: model not found"`),
+				},
+			},
+		},
+	}
+	slept := 0
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	r := &Runner{
+		Agent:     ag,
+		Task:      newTestTask(),
+		Config:    newTestConfig(),
+		Checkout:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		OutDir:    outDir,
+		StartedAt: now,
+		Now:       func() time.Time { return now },
+		Sleep: func(context.Context, time.Duration) error {
+			slept++
+			return nil
+		},
+	}
+	round := &task.Round{N: 1}
+	conv := ""
+	out := r.RunRound(context.Background(), round, "prompt", &conv)
+	if ag.runCalls != 1 {
+		t.Fatalf("runCalls = %d, want 1 (no continuations for NonRetryable error)", ag.runCalls)
+	}
+	if slept != 0 {
+		t.Fatalf("slept = %d, want 0", slept)
+	}
+	if !strings.Contains(out.FailReason, `adk status "ERROR"`) {
+		t.Fatalf("FailReason = %q, want adk status ERROR", out.FailReason)
+	}
+}

@@ -64,7 +64,7 @@ management ([workspace](/modules/workspace.md)), and post-turn verification
   `Runner.RunRound` runs one outer round through `Agent.RunTurn`, writes a `--- context-reset ... ---` header to
   `agent-<N>.steps.log` when `round.ContextReset` is set, handles up to `MaxContinuations` (`3`) transient-failure
   or `res.Incomplete` continuations with exponential backoff (`5s`, `15s`, `45s`, stopping early on
-  consecutive stalls) and one soft-denial recovery turn per round when an agent
+  consecutive stalls and skipping continuations immediately when `res.NonRetryable` is set) and one soft-denial recovery turn per round when an agent
   exits without structured output after an auto-denied tool call—re-including
   the aborted round's full prompt alongside randomly-fenced `DENIALS` (carrying
   both clean denied permission names and any optional `secretscan`-scrubbed,

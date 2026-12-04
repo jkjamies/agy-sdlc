@@ -24,7 +24,7 @@ or orchestrator packages) ([Architecture tests](/tooling/architecture-tests.md))
 
 ## Factory, configuration, and defaults
 
-- **`DefaultModel`** is `models.DefaultModel` (`gemini-2.5-pro`), used when
+- **`DefaultModel`** is `models.DefaultModel` (`gemini-3.1-pro-preview`), used when
   neither `Task.Budget.Model`, `Config.Model`, nor `adk.Config.DefaultModel`
   names a model (`spec.ModelWithDefault(...)`), avoiding AGY-only model IDs on
   Gemini API and Vertex AI.
@@ -95,11 +95,17 @@ a shell, behaving identically on macOS and Linux:
   accumulates deltas cleanly across resumed conversations) and streams
   workspace-relative, [secretscan](/modules/secretscan.md)-scrubbed breadcrumbs
   to `TurnOpts.Steps` and `TurnOpts.OnProgress`.
-- **Continuation handoff:** when a turn hits transient `429`/`5xx` upstream
-  errors or exhausts `MaxLLMCalls` before calling `submit_report`, `RunTurn`
-  sets `Run.Incomplete = true` (with a scrubbed `IncompleteReason`), keeping
-  the active `ConversationID` and accumulated usage so [turn](/modules/turn.md)
-  can resume cleanly in the same conversation.
+- **Continuation handoff and permanent-error fast-fail:** when a turn hits
+  transient `408`/`429`/`5xx` upstream errors, DNS/network timeouts, or
+  exhausts `MaxLLMCalls` before calling `submit_report`, `RunTurn` sets
+  `Run.Incomplete = true` (with a scrubbed `IncompleteReason`), keeping the
+  active `ConversationID` and accumulated usage so [turn](/modules/turn.md) can
+  resume cleanly in the same conversation. When a turn hits a permanent HTTP
+  4xx `genai.APIError` (excluding `408` and `429`, e.g. `400`, `401`, `403`,
+  `404`), `RunTurn` sets `Envelope.Status = "ERROR"` and
+  `Run.NonRetryable = true` so [turn](/modules/turn.md) fails fast without
+  spending continuation retries; unrecognized non-API errors return
+  `Envelope.Status = "ERROR"` with `Run.NonRetryable = false`.
 - **Session eviction:** backs multi-round conversations with
   `session.InMemoryService()` keyed by `conversationID`, explicitly deleting
   evicted sessions when a conversation resets (`conversationID == ""`) and

@@ -154,6 +154,7 @@ type Run struct {
 	TimedOut         time.Duration // non-zero when killed at this wall-clock ceiling
 	Incomplete       bool          // true when the turn stopped early (e.g. step cap or transient API error) and can continue
 	IncompleteReason string        // human-readable reason when Incomplete is true
+	NonRetryable     bool          // true when the turn failed with a permanent error (e.g. HTTP 400/401/403/404) that must not trigger in-round continuations
 	Denied           []string      // permissions auto-denied, from stderr
 	DeniedDetails    []string      // bounded, scrubbed tool/command details from aborted step_update events when Denied is non-empty
 	ContextTokens    int64         // latest active single-step context window (input + cache_read) from step_update
