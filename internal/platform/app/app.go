@@ -616,6 +616,7 @@ type RepoOverride struct {
 	ProtectedPaths     []string             `json:"protected_paths,omitempty"`
 	BlockingSeverities []string             `json:"blocking_severities,omitempty"`
 	CodeRabbitOff      bool                 `json:"coderabbit_off,omitempty"`
+	CodeRabbitDeepOff  bool                 `json:"coderabbit_deep_off,omitempty"`
 	CodeRabbitVerify   bool                 `json:"coderabbit_verify,omitempty"`
 	Model              string               `json:"model,omitempty"`
 	Budget             repoconfig.Budget    `json:"budget,omitzero"`
@@ -658,8 +659,8 @@ func (g RepoOverride) HasSettings() bool {
 }
 
 // HasBaseSettings reports whether g carries any setup, checks, or owner
-// override independent of its Off, Starred, CodeRabbitOff, and
-// CodeRabbitVerify switches.
+// override independent of its Off, Starred, CodeRabbitOff, CodeRabbitDeepOff,
+// and CodeRabbitVerify switches.
 func (g RepoOverride) HasBaseSettings() bool {
 	return g.CustomBase || len(g.Env) > 0 || len(g.Setup) > 0 ||
 		len(g.Checks) > 0 || len(g.InstructionFiles) > 0 || len(g.ProtectedPaths) > 0 ||
@@ -671,7 +672,7 @@ func (g RepoOverride) HasBaseSettings() bool {
 // IsSetUp reports whether g carries any setup, checks, or owner override beyond
 // its synced clone_url, base_branch, Off, and Starred fields.
 func (g RepoOverride) IsSetUp() bool {
-	return g.CodeRabbitOff || g.CodeRabbitVerify || g.HasBaseSettings()
+	return g.CodeRabbitOff || g.CodeRabbitDeepOff || g.CodeRabbitVerify || g.HasBaseSettings()
 }
 
 // Validate checks that g's fields are well-formed.
@@ -718,6 +719,7 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 		cfg.BlockingSeverities = g.BlockingSeverities
 	}
 	cfg.CodeRabbitOff = g.CodeRabbitOff
+	cfg.CodeRabbitDeepOff = g.CodeRabbitDeepOff
 	cfg.CodeRabbitVerify = g.CodeRabbitVerify
 	if g.Model != "" {
 		cfg.Model = g.Model

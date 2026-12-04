@@ -742,7 +742,8 @@ func TestJiraCommentLinksPullRequestURLsOutsideCodeFences(t *testing.T) {
 
 	var doc struct {
 		Content []struct {
-			Type    string `json:"type"`
+			Type    string            `json:"type"`
+			Attrs   map[string]string `json:"attrs"`
 			Content []struct {
 				Type  string `json:"type"`
 				Text  string `json:"text"`
@@ -758,7 +759,19 @@ func TestJiraCommentLinksPullRequestURLsOutsideCodeFences(t *testing.T) {
 	}
 
 	var linked []string
+	var codeBlocks []string
 	for _, p := range doc.Content {
+		if p.Type == "codeBlock" {
+			if p.Attrs["language"] != "text" {
+				t.Fatalf("codeBlock language = %q, want %q", p.Attrs["language"], "text")
+			}
+			for _, run := range p.Content {
+				if len(run.Marks) > 0 {
+					t.Fatalf("codeBlock text node unexpectedly carries marks: %+v", run.Marks)
+				}
+				codeBlocks = append(codeBlocks, run.Text)
+			}
+		}
 		for _, run := range p.Content {
 			if run.Text == "" {
 				t.Fatal("ADF text node must never have empty text")
@@ -773,6 +786,10 @@ func TestJiraCommentLinksPullRequestURLsOutsideCodeFences(t *testing.T) {
 			}
 		}
 	}
+	wantCode := "Quoted untrusted https://github.com/o/r/pull/99\n```\nStill fenced https://github.com/o/r/pull/100"
+	if !slices.Equal(codeBlocks, []string{wantCode}) {
+		t.Fatalf("codeBlocks = %q, want [%q]", codeBlocks, wantCode)
+	}
 	wantLinked := []string{
 		"https://github.com/o/r/pull/7",
 		"https://github.com/o/my.repo/pull/12",
@@ -786,13 +803,77 @@ func TestJiraCommentLinksPullRequestURLsOutsideCodeFences(t *testing.T) {
 
 	// adfText round-trips the full comment cleanly.
 	flat := adfText(payload.Body)
-	if !strings.HasPrefix(flat, "The agent opened https://github.com/o/r/pull/7.") || !strings.Contains(flat, "After fence: https://github.com/o/r/pull/101!") {
+	if !strings.HasPrefix(flat, "The agent opened https://github.com/o/r/pull/7.") || !strings.Contains(flat, wantCode) || !strings.Contains(flat, "After fence: https://github.com/o/r/pull/101!") {
 		t.Fatalf("adfText round-trip = %q", flat)
 	}
 	for _, badURL := range []string{"https://github.com/../r/pull/7", "https://github.com/o/./pull/7"} {
 		if err := j.Link(ctx, "KW-1", "KW-1: title", badURL); err == nil {
 			t.Fatalf("Link(%q) succeeded, want rejection", badURL)
 		}
+	}
+}
+
+func TestJiraADFCodeBlockEdgeCases(t *testing.T) {
+	// Empty closed fence omits content (no empty text node) and defaults language.
+	emptyRaw, err := json.Marshal(adfDoc("```text\n```"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var emptyDoc struct {
+		Content []struct {
+			Type    string            `json:"type"`
+			Attrs   map[string]string `json:"attrs"`
+			Content []any             `json:"content"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(emptyRaw, &emptyDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyDoc.Content) != 1 || emptyDoc.Content[0].Type != "codeBlock" || emptyDoc.Content[0].Attrs["language"] != "text" || len(emptyDoc.Content[0].Content) != 0 {
+		t.Fatalf("empty closed fence = %+v", emptyDoc.Content)
+	}
+
+	// Unclosed fence falls back to plain unmarked paragraphs without linkifying PR URLs.
+	unclosedRaw, err := json.Marshal(adfDoc("Before https://github.com/o/r/pull/1\n```text\nInside https://github.com/o/r/pull/2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unclosedDoc struct {
+		Content []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type  string `json:"type"`
+				Text  string `json:"text"`
+				Marks []any  `json:"marks"`
+			} `json:"content"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(unclosedRaw, &unclosedDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(unclosedDoc.Content) != 3 {
+		t.Fatalf("unclosed fence nodes = %d, want 3", len(unclosedDoc.Content))
+	}
+	for i, n := range unclosedDoc.Content {
+		if n.Type != "paragraph" {
+			t.Fatalf("node %d type = %q, want paragraph", i, n.Type)
+		}
+	}
+	if len(unclosedDoc.Content[0].Content) < 2 || len(unclosedDoc.Content[0].Content[1].Marks) != 1 {
+		t.Fatalf("outer URL before unclosed fence not linked: %+v", unclosedDoc.Content[0])
+	}
+	if len(unclosedDoc.Content[2].Content) != 1 || len(unclosedDoc.Content[2].Content[0].Marks) != 0 {
+		t.Fatalf("URL inside unclosed fence unexpectedly linked: %+v", unclosedDoc.Content[2])
+	}
+
+	// Multi-line wrapped block stays a single codeBlock without paragraph-gap breaks and round-trips.
+	wrapped := "Plan:\n\n```text\n1. First wrapped line\n   continues cleanly\n\n2. Second item\n```\n"
+	wrappedRaw, err := json.Marshal(adfDoc(wrapped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := adfText(wrappedRaw); !strings.Contains(got, "1. First wrapped line\n   continues cleanly\n\n2. Second item") {
+		t.Fatalf("adfText(wrapped) = %q", got)
 	}
 }
 

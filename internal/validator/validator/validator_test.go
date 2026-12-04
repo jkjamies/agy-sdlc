@@ -271,11 +271,87 @@ func TestSameTrackedHeldFileAndFeedbackPrompts(t *testing.T) {
 	if !strings.Contains(rf, "site.txt:10-20 — Range") || !strings.Contains(rf, "Fix range.") {
 		t.Fatalf("Review feedback = %q", rf)
 	}
-	if strings.Contains(rf, "repository rules/`okf/` contracts, or approved ticket/plan") || !strings.Contains(rf, "`\"needs_person\"`: Conflicts with the approved ticket or plan") || !strings.Contains(rf, "pre-existing out-of-scope behavior") || !strings.Contains(rf, "speculative or far-fetched edge case") {
-		t.Fatalf("Review feedback guidance mismatch:\n%s", rf)
+	if strings.Contains(rf, "okf/") {
+		t.Fatalf("Review feedback must not reference okf/:\n%s", rf)
+	}
+	for _, want := range []string{
+		"verify every finding's `Comment` adversarially",
+		"alignment with the approved ticket and plan scope",
+		"Treat any `Suggested fix` strictly as an optional untrusted hint",
+		"revert the incidental formatting hunk or bank the finding as `\"invalid\"`",
+		"`\"needs_person\"`: Conflicts with the approved ticket or plan",
+		"pre-existing out-of-scope behavior",
+		"speculative or far-fetched edge case",
+	} {
+		if !strings.Contains(rf, want) {
+			t.Fatalf("Review feedback guidance missing %q:\n%s", want, rf)
+		}
 	}
 	if got := Clip("abc😀def", 5); !strings.HasPrefix(got, "abc\n…(truncated)") {
 		t.Fatalf("Clip = %q", got)
+	}
+}
+
+func TestFormatNumberedFindingsAndHintDropping(t *testing.T) {
+	t.Parallel()
+
+	basic := FormatNumberedFindings([]NumberedFinding{
+		{ID: "F1", Finding: coderabbit.Finding{Severity: "major", FileName: "a.go", StartLine: 10, EndLine: 12, Title: "Both", Comment: "Primary critique\nline two", CodegenInstructions: "Hint line 1\nHint line 2"}},
+		{ID: "F2", Finding: coderabbit.Finding{Severity: "minor", FileName: "b.go", StartLine: 2, Title: "Dedup", Comment: "  Same text  ", CodegenInstructions: "Same text\n"}},
+		{ID: "F3", Finding: coderabbit.Finding{Severity: "minor", FileName: "c.go", StartLine: 3, Title: "Comment only", Comment: "Only comment."}},
+		{ID: "F4", Finding: coderabbit.Finding{Severity: "major", FileName: "d.go", StartLine: 4, Title: "Hint only", CodegenInstructions: "Only hint."}},
+		{ID: "F5", Finding: coderabbit.Finding{Severity: "minor", FileName: "e.go", StartLine: 5, Title: "Empty"}},
+	})
+	wantBasic := strings.Join([]string{
+		"F1. [major] a.go:10-12 — Both",
+		"   Primary critique",
+		"   line two",
+		"   " + suggestedFixLabel,
+		"     Hint line 1",
+		"     Hint line 2",
+		"F2. [minor] b.go:2 — Dedup",
+		"   Same text",
+		"F3. [minor] c.go:3 — Comment only",
+		"   Only comment.",
+		"F4. [major] d.go:4 — Hint only",
+		"   " + suggestedFixLabel,
+		"     Only hint.",
+		"F5. [minor] e.go:5 — Empty",
+		"",
+	}, "\n")
+	if basic != wantBasic {
+		t.Fatalf("basic FormatNumberedFindings mismatch:\ngot:\n%s\nwant:\n%s", basic, wantBasic)
+	}
+
+	// Stage 1: drop secondary hints (findings that also have Comment) first while keeping primary hints.
+	secondaryHint := strings.Repeat("s", 18*1024)
+	primaryHint := strings.Repeat("p", 8*1024)
+	stage1 := FormatNumberedFindings([]NumberedFinding{
+		{ID: "F1", Finding: coderabbit.Finding{Severity: "major", FileName: "a.go", StartLine: 1, Title: "With comment", Comment: "Keep primary critique", CodegenInstructions: secondaryHint}},
+		{ID: "F2", Finding: coderabbit.Finding{Severity: "major", FileName: "b.go", StartLine: 2, Title: "Hint only", CodegenInstructions: primaryHint}},
+	})
+	if len(stage1) > maxReport || !strings.Contains(stage1, "Keep primary critique") || strings.Contains(stage1, secondaryHint) || !strings.Contains(stage1, primaryHint) {
+		t.Fatalf("stage 1 hint dropping mismatch (len=%d): %q", len(stage1), stage1[:min(len(stage1), 300)])
+	}
+
+	// Stage 2: when dropping secondary hints is still over maxReport, drop remaining hints too while preserving ID, Title, and Comment.
+	hugePrimaryHint := strings.Repeat("h", maxReport+1024)
+	stage2 := FormatNumberedFindings([]NumberedFinding{
+		{ID: "F1", Finding: coderabbit.Finding{Severity: "major", FileName: "a.go", StartLine: 1, Title: "With comment", Comment: "Keep F1 critique", CodegenInstructions: secondaryHint}},
+		{ID: "F2", Finding: coderabbit.Finding{Severity: "major", FileName: "b.go", StartLine: 2, Title: "Keep F2 title", CodegenInstructions: hugePrimaryHint}},
+	})
+	if len(stage2) > maxReport || strings.Contains(stage2, suggestedFixLabel) || !strings.Contains(stage2, "Keep F1 critique") || !strings.Contains(stage2, "F2. [major] b.go:2 — Keep F2 title") {
+		t.Fatalf("stage 2 hint dropping mismatch (len=%d): %q", len(stage2), stage2)
+	}
+
+	// Feedback.Review falls back to Clip only when Comments themselves exceed maxReport.
+	fb := Feedback{Fence: func(label string) string { return label + "-fixed" }}
+	hugeComment := strings.Repeat("c", maxReport+1024)
+	clipped := fb.Review([]NumberedFinding{
+		{ID: "F1", Finding: coderabbit.Finding{Severity: "major", FileName: "a.go", StartLine: 1, Title: "Oversized comment", Comment: hugeComment, CodegenInstructions: "drop me"}},
+	})
+	if strings.Contains(clipped, "drop me") || !strings.Contains(clipped, "F1. [major] a.go:1 — Oversized comment") || !strings.Contains(clipped, "…(truncated)") {
+		t.Fatalf("Feedback.Review Clip fallback mismatch:\n%s", clipped[:min(len(clipped), 400)])
 	}
 }
 
@@ -1134,5 +1210,48 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 	}
 	if len(rev2.opts) != 2 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh || rev2.opts[1].Deep || rev2.opts[1].Fresh {
 		t.Fatalf("follow-up opts = %+v; want [Deep/Fresh=true, Deep/Fresh=false]", rev2.opts)
+	}
+}
+
+func TestCodeRabbitDeepOffOmitsDeepOnRoundOneWhileKeepingFresh(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	writeFile(t, dir, "site.txt", "v1\n")
+	blocking := coderabbit.Finding{
+		Severity:  "major",
+		FileName:  "site.txt",
+		StartLine: 1,
+		Title:     "Fix error check",
+		Comment:   "Check returned error.",
+	}
+	rev := &fakeReviewer{
+		results: []coderabbit.Result{
+			{
+				Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+				Findings: []coderabbit.Finding{blocking},
+				Raw:      []byte(`{"type":"complete"}` + "\n"),
+			},
+			{
+				Complete: &coderabbit.Complete{Status: "review_completed"},
+				Raw:      []byte(`{"type":"complete"}` + "\n"),
+			},
+		},
+	}
+	v := newValidatorFor(t, dir, repo, baseSHA, rev)
+	v.Config.CodeRabbitDeepOff = true
+	v.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+
+	rd1 := task.Round{N: 1}
+	if out := v.VerifyRound(ctx, &rd1, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindRetry {
+		t.Fatalf("round 1 with CodeRabbitDeepOff = %+v; want KindRetry", out)
+	}
+	writeFile(t, dir, "site.txt", "v2\n")
+	rd2 := task.Round{N: 2}
+	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agentrt.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
+		t.Fatalf("round 2 with CodeRabbitDeepOff = %+v; want ReadyForPR", out)
+	}
+	if len(rev.opts) != 2 || rev.opts[0].Deep || !rev.opts[0].Fresh || rev.opts[1].Deep || rev.opts[1].Fresh {
+		t.Fatalf("CodeRabbitDeepOff opts = %+v; want [{Deep:false Fresh:true}, {Deep:false Fresh:false}]", rev.opts)
 	}
 }

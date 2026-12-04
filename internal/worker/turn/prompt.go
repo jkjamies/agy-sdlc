@@ -223,7 +223,7 @@ func (p Prompts) Brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 	}
 	b.WriteString(p.formatContextSection(t))
 	scope := p.promptScope(cfg)
-	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, scope)
+	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, ticketEditScope, scope)
 	footer := scope.ReportFooter
 	if footer == "" {
 		footer = briefFooter
@@ -306,7 +306,7 @@ func (p Prompts) ResolveBrief(t task.Task, cfg repoconfig.Config, checkout strin
 	}
 	b.WriteString(p.formatContextSection(t))
 	scope := p.promptScope(cfg)
-	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, scope)
+	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, resolveEditScope, scope)
 	if len(t.PR.Threads) == 0 && len(t.PR.Checks) == 0 && len(t.PR.Comments) == 0 && t.PR.BaseSHA != "" {
 		syncFooter := scope.SyncFooter
 		if syncFooter == "" {
@@ -729,7 +729,12 @@ func protectedScopeRule(cfg repoconfig.Config) string {
 	return strings.Join(parts, " ")
 }
 
-func rules(b *strings.Builder, cfg repoconfig.Config, checkout string, readOnlyDirs []string, unsandboxed bool, scope agentrt.PromptScope) {
+const (
+	ticketEditScope  = "the ticket and approved plan"
+	resolveEditScope = "the pull request feedback, failing checks, and base-sync harmonization (even outside the original ticket or approved plan; apply semantic harmonization when needed, and leave a clean three-way-merged tree untouched when none is needed)"
+)
+
+func rules(b *strings.Builder, cfg repoconfig.Config, checkout string, readOnlyDirs []string, unsandboxed bool, editScope string, scope agentrt.PromptScope) {
 	toolRules := scope.ToolRules
 	if toolRules == "" {
 		toolRules = defaultToolRules
@@ -742,7 +747,7 @@ func rules(b *strings.Builder, cfg repoconfig.Config, checkout string, readOnlyD
 	if readDisc == "" {
 		readDisc = defaultReadDiscipline
 	}
-	fmt.Fprintf(b, rulesTemplate, readScopeRule(checkout, readOnlyDirs), protectedScopeRule(cfg), toolRules, cmdScope, readDisc)
+	fmt.Fprintf(b, rulesTemplate, editScope, readScopeRule(checkout, readOnlyDirs), protectedScopeRule(cfg), toolRules, cmdScope, readDisc)
 }
 
 // CheckList formats failing CI checks for the agent prompt, reporting whether

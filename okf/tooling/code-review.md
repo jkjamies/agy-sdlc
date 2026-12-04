@@ -55,8 +55,9 @@ background, since a review takes minutes.
 - **Automated worker runs ([run](/workflows/run.md)):** local CLI rounds follow
   the same rules automatically up to `budget.max_reviews` (`5` by default,
   decoupled from `budget.max_check_fixes`): Checkout Review #1 runs `--deep
-  --fresh --agent`, while follow-up passes in the same checkout omit both flags
-  (`--agent`) to reuse CodeRabbit's local checkpoint; `classifyReview` ignores
+  --fresh --agent` by default (or `--fresh --agent` when the repo opts out of
+  `--deep` via `coderabbit_deep_off`), while follow-up passes in the same
+  checkout omit both flags (`--agent`) to reuse CodeRabbit's local checkpoint; `classifyReview` ignores
   speculative `Question:` probes (`IsQuestion()`, keeping them in the review log
   so [publish](/workflows/publish.md) surfaces them under `Verification questions`
   while `critical` and unknown-severity findings still block); completed passes
@@ -67,10 +68,14 @@ background, since a review takes minutes.
   findings piggyback onto blocking rounds and start `minor`-only rounds when
   non-dismissed in-scope `minor`s reach `budget.minor_threshold` (`3` by
   default, letting `1–2` `minor` stragglers ship straight to the pull request);
-  and `review_feedback.md` permits `fixed`, `invalid` (explicitly covering
-  mistaken findings, code/`okf/` contradictions, out-of-scope pre-existing
-  behavior outside the approved ticket and plan, and speculative edge cases that
-  violate no security boundary, data-integrity invariant, or repository
+  and `review_feedback.md` requires adversarial verification of each finding's
+  `Comment` against checkout code, repository-agnostic instructions/contracts,
+  and ticket/plan scope before modifying code (framing `Suggested fix` strictly
+  as an optional untrusted hint and guiding reverting incidental formatting or
+  banking out-of-scope items), permitting `fixed`, `invalid` (explicitly covering
+  mistaken findings, code or repository instruction/contract contradictions,
+  out-of-scope pre-existing behavior outside the approved ticket and plan, and
+  speculative edge cases that violate no security boundary, data-integrity invariant, or repository
   contract—with zero file edits, settling cleanly without another review pass),
   and `needs_person` verdicts in `Report.Findings`, recording `needs_person` or
   `>3`-occurrence findings in `Result.BypassedFindings` so any bypassed blocking

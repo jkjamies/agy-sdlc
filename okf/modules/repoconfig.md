@@ -38,7 +38,7 @@ rules; in `token` mode, where a token can reach thousands of repositories,
 `syncRepos` writes only each repository's initial shell (`clone_url` and
 `base_branch`), and `setup` and `checks` are inferred and saved when a
 repository is starred, enabled for GitHub issues, configured (`repo set`,
-`repo coderabbit`, `repo coderabbit-verify` or Setup **Its settings**), or loaded for a task, schedule or
+`repo coderabbit`, `repo coderabbit-deep`, `repo coderabbit-verify` or Setup **Its settings**), or loaded for a task, schedule or
 command (`loadRepo`). `doctor`, `agy-rules`, building each pass's ticket sources
 and listing the repos for routing (`locateRepo`) read the entry alone, while
 `agy-orchestrator repo infer NAME` and the Setup page's **Infer toolchain**
@@ -46,8 +46,9 @@ button re-inspect a repository's root files on GitHub and replace its `setup`
 and `checks` in `orchestrator.json` whenever its toolchain changes (refusing if
 `setup` or `checks` were edited concurrently while inspection ran). Per-repo entries in `github` hold
 on/off switches (`off` for GitHub issues, `coderabbit_off` for CodeRabbit CLI
-reviews, `coderabbit_verify` for PR-side CodeRabbit Verify, `sandbox_checks` for Seatbelt) and optional overrides (`repo set`,
-`repo infer`, `repo issues`, `repo coderabbit`, `repo coderabbit-verify`, `repo sync`, and the Setup page;
+reviews, `coderabbit_deep_off` for omitting `--deep` on Checkout Review #1,
+`coderabbit_verify` for PR-side CodeRabbit Verify, `sandbox_checks` for Seatbelt) and optional overrides (`repo set`,
+`repo infer`, `repo issues`, `repo coderabbit`, `repo coderabbit-deep`, `repo coderabbit-verify`, `repo sync`, and the Setup page;
 [Running it](/tooling/operations.md)).
 
 | Field | Meaning |
@@ -61,7 +62,8 @@ reviews, `coderabbit_verify` for PR-side CodeRabbit Verify, `sandbox_checks` for
 | `instruction_files` | the repo's agent instructions, pointed at in the brief when present and included in the review-held path set (`AllHeld`) unless overridden in `protected_paths` |
 | `protected_paths` | hard-blocked paths the agent must never change (`.github/`, `.claude/`, `.gemini/`, `.cursor/`, and `.vscode/` by default) |
 | `blocking_severities` | the CodeRabbit severities that fail a review |
-| `coderabbit_off` | turns the CodeRabbit CLI review off. A change that passes its checks then goes up unreviewed, as a draft for the owner, and the agent never asks CodeRabbit for a review ([run](/workflows/run.md)). On unless set: then a clean review readies a change for review, and one that fails to run or to finish leaves a draft for the owner. `agy-orchestrator repo coderabbit NAME on\|off`, `--coderabbit=BOOL` on `repo set`, and the setup page's **CodeRabbit review** switch change it, all writing it one way, which leaves the field out when the review is on ([CLI](/modules/cli.md)) |
+| `coderabbit_off` | turns the CodeRabbit CLI review off. A change that passes its checks then goes up unreviewed, as a draft for the owner, and the agent never asks CodeRabbit for a review ([run](/workflows/run.md)). On unless set: then a clean review readies a change for review, and one that fails to run or to finish leaves a draft for the owner. `agy-orchestrator repo coderabbit NAME on\|off`, `--coderabbit=BOOL` on `repo set`, and the setup page's **CodeRabbit review** switch change it, all writing it one way, which leaves the field out when the review is on ([CLI](/modules/cli.md)); turning review off preserves any saved `coderabbit_deep_off` preference |
+| `coderabbit_deep_off` | omits `--deep` on Checkout Review #1 so it runs a standard diff-focused CLI review instead of CodeRabbit's full pull-request review policy, while keeping `--fresh` on Round 1 and omitting both on in-checkout follow-ups ([validator](/modules/validator.md), [coderabbit](/modules/coderabbit.md)). Off unless set (`--deep` stays on by default). `agy-orchestrator repo coderabbit-deep NAME on\|off`, `--coderabbit-deep=BOOL` on `repo set`, and the setup page's **Deep review** switch inside **Its settings** change it—leaving the field out when on, refusing direct changes while `coderabbit_off` is true (evaluating `--coderabbit` and `--coderabbit-deep` together against the resulting state in `repo set`), counting the repository as set up, and triggering lazy toolchain inference in `token` mode |
 | `coderabbit_verify` | opt-in per-repository toggle (off unless set) that posts `@coderabbitai verify` once per draft head when `coderabbitai[bot]` is in `review_bots`, independent of `coderabbit_off` and without blocking Draft → Ready promotion ([resolve](/workflows/resolve.md)). `agy-orchestrator repo coderabbit-verify NAME on\|off`, `--coderabbit-verify=BOOL` on `repo set`, and the setup page's **CodeRabbit verify** switch change it, all leaving the field out when off; enabling it counts the repository as set up and triggers lazy toolchain inference in `token` mode |
 | `reviewers` | who is asked to review the agent's pull requests once they go ready: logins, a managed user's such as `octocat_acme` among them, or `org/team` for a team of the repository's own organization, since GitHub finds a team there by its slug alone. The owner is left out, since the pull requests are in their name and GitHub won't ask a pull request's author to review it. With nobody listed, nobody is asked, and the owner hears through a notification ([publish](/workflows/publish.md)). A thread a reviewer listed by login starts, a teammate's, counts once the owner or CodeRabbit backs it ([resolve](/workflows/resolve.md)) |
 | `ignore_checks` | checks of the agent's pull requests, by name, in any case, that a draft doesn't wait for: one that is flaky or slow, or that isn't the change's to pass. Each is a line of at most 200 characters. `repo set NAME --ignore-check NAME`, once per check, sets them in place of those there, and `--no-ignore-checks` clears them ([resolve](/workflows/resolve.md)) |

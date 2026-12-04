@@ -20,12 +20,13 @@ import (
 )
 
 const (
-	repoUsage                 = "usage: orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--refresh]"
+	repoUsage                 = "usage: orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--refresh]"
 	repoSyncUsage             = "usage: orchestrator repo sync [--refresh]"
 	repoInferUsage            = "usage: orchestrator repo infer NAME"
-	repoSetUsage              = "usage: orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
+	repoSetUsage              = "usage: orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
 	repoIssuesUsage           = "usage: orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage       = "usage: orchestrator repo coderabbit NAME on|off"
+	repoCodeRabbitDeepUsage   = "usage: orchestrator repo coderabbit-deep NAME on|off"
 	repoCodeRabbitVerifyUsage = "usage: orchestrator repo coderabbit-verify NAME on|off"
 )
 
@@ -37,14 +38,15 @@ func repoCommands() map[string]func([]string) (int, error) {
 		"infer":             repoInferCmd,
 		"issues":            repoIssuesCmd,
 		"coderabbit":        repoCodeRabbitCmd,
+		"coderabbit-deep":   repoCodeRabbitDeepCmd,
 		"coderabbit-verify": repoCodeRabbitVerifyCmd,
 		"sync":              repoSyncCmd,
 	}
 }
 
 // repoCmd changes a repository's settings, re-infers its toolchain, takes its
-// GitHub issues as tickets or stops, turns CodeRabbit review or verify on or
-// off, or syncs the repositories GitHub shows.
+// GitHub issues as tickets or stops, turns CodeRabbit review, deep review, or
+// verify on or off, or syncs the repositories GitHub shows.
 func repoCmd(args []string) (int, error) {
 	if len(args) == 0 {
 		return 1, errors.New(repoUsage)
@@ -162,6 +164,7 @@ func repoSetCmd(args []string) (int, error) {
 	noIgnore := fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks")
 	sandbox := fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets")
 	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
+	coderabbitDeep := fs.Bool("coderabbit-deep", true, "run Checkout Review #1 with --deep (full PR review policy); false runs a standard diff-focused CLI review")
 	coderabbitVerify := fs.Bool("coderabbit-verify", false, "ask CodeRabbit to verify each draft head on GitHub with @coderabbitai verify")
 	model := fs.String("model", "", "the agy model for it")
 	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes))
@@ -185,11 +188,15 @@ func repoSetCmd(args []string) (int, error) {
 		return 1, fmt.Errorf("%q can't name a repo: give lower case letters, digits and dashes", repo)
 	}
 	changed := 0
+	deepSet := false
 	var flagErr error
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
-		case "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-verify", "model":
+		case "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-deep", "coderabbit-verify", "model":
 			changed++
+			if fl.Name == "coderabbit-deep" {
+				deepSet = true
+			}
 		case "max-check-fixes", "max-reviews", "minor-threshold", "max-tokens", "max-duration", "spend-tokens", "spend-reviews":
 			changed++
 		}
@@ -257,6 +264,8 @@ func repoSetCmd(args []string) (int, error) {
 				g.SandboxChecks = *sandbox
 			case "coderabbit":
 				g.CodeRabbitOff = !*coderabbit
+			case "coderabbit-deep":
+				g.CodeRabbitDeepOff = !*coderabbitDeep
 			case "coderabbit-verify":
 				g.CodeRabbitVerify = *coderabbitVerify
 			case "model":
@@ -282,6 +291,9 @@ func repoSetCmd(args []string) (int, error) {
 	}
 	g, _ := e.findGitHubRepo(repo)
 	apply(&g)
+	if deepSet && g.CodeRabbitOff {
+		return 1, fmt.Errorf("CodeRabbit review is off for %s: enable it before changing --coderabbit-deep", repo)
+	}
 	if err := g.Validate(); err != nil {
 		return 1, err
 	}
@@ -305,6 +317,9 @@ func repoSetCmd(args []string) (int, error) {
 			cur = list[i]
 		}
 		apply(&cur)
+		if deepSet && cur.CodeRabbitOff {
+			return fmt.Errorf("CodeRabbit review is off for %s: enable it before changing --coderabbit-deep", repo)
+		}
 		if err := cur.Validate(); err != nil {
 			return err
 		}
@@ -377,6 +392,23 @@ func repoCodeRabbitCmd(args []string) (int, error) {
 		return 1, errors.New(repoCodeRabbitUsage)
 	}
 	said, err := e.useCodeRabbit(pos[0], pos[1] == "on")
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(said)
+	return 0, nil
+}
+
+func repoCodeRabbitDeepCmd(args []string) (int, error) {
+	pos, rest := leading(args)
+	fs, e := newFlags("repo coderabbit-deep")
+	if err := fs.Parse(rest); err != nil {
+		return 1, err
+	}
+	if pos = append(pos, fs.Args()...); len(pos) != 2 || (pos[1] != "on" && pos[1] != "off") {
+		return 1, errors.New(repoCodeRabbitDeepUsage)
+	}
+	said, err := e.useCodeRabbitDeep(pos[0], pos[1] == "on")
 	if err != nil {
 		return 1, err
 	}
@@ -486,6 +518,61 @@ func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
 		return repo + "'s changes get the CodeRabbit CLI review from the next run: a clean one readies them for review.", nil
 	}
 	return repo + "'s changes skip the CodeRabbit CLI review from the next run: those that pass their checks go up as drafts for you.", nil
+}
+
+// useCodeRabbitDeep turns CodeRabbit CLI --deep on or off for a repo's
+// Checkout Review #1, as repo coderabbit-deep and the page's switch do. It
+// refuses changes while CodeRabbit CLI review is off for the repo.
+func (e *env) useCodeRabbitDeep(repo string, on bool) (string, error) {
+	if !repoconfig.ValidName(repo) {
+		return "", fmt.Errorf("%q can't name a repo", repo)
+	}
+	cur, onDisk := e.findGitHubRepo(repo)
+	if onDisk && cur.CodeRabbitOff {
+		return "", fmt.Errorf("CodeRabbit review is off for %s: enable it before changing deep review", repo)
+	}
+	cfg, cfgErr := e.loadRepo(repo)
+	if cfgErr != nil && !onDisk {
+		return "", cfgErr
+	}
+	if cfgErr == nil && cfg.CodeRabbitOff {
+		return "", fmt.Errorf("CodeRabbit review is off for %s: enable it before changing deep review", repo)
+	}
+	err := e.editConfig(func(m map[string]json.RawMessage) error {
+		var list []githubRepo
+		if raw, ok := m["github"]; ok && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &list); err != nil {
+				return fmt.Errorf("github: %w", err)
+			}
+		}
+		i := slices.IndexFunc(list, func(g githubRepo) bool { return g.Repo == repo })
+		g := githubRepo{Repo: repo, Off: true}
+		if i >= 0 {
+			g = list[i]
+		}
+		if g.CodeRabbitOff {
+			return fmt.Errorf("CodeRabbit review is off for %s: enable it before changing deep review", repo)
+		}
+		g.CodeRabbitDeepOff = !on
+		if cfgErr == nil {
+			g.FillShell(cfg)
+		}
+		if i >= 0 {
+			list[i] = g
+		} else {
+			list = append(list, g)
+		}
+		b, err := json.Marshal(list)
+		m["github"] = b
+		return err
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	if on {
+		return repo + "'s Checkout Review #1 runs with --deep from the next run.", nil
+	}
+	return repo + "'s Checkout Review #1 runs standard diff-focused CLI review (--deep off) from the next run.", nil
 }
 
 // useCodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's

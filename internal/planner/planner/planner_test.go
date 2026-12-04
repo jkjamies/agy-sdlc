@@ -183,8 +183,8 @@ func TestPlannerChecksOutUpdatesRepoAndUsesRunnerGuidance(t *testing.T) {
 	if !strings.Contains(seenPrompts[0], "Call submit_triage tool.") || strings.Contains(seenPrompts[0], "JSON object the schema describes") {
 		t.Fatalf("triage prompt did not apply ADK submission guidance:\n%s", seenPrompts[0])
 	}
-	if !strings.Contains(seenPrompts[1], "AGENTS.md") || strings.Contains(seenPrompts[1], "MISSING.md") || !strings.Contains(seenPrompts[1], "REPO-FILES-fixedid") {
-		t.Fatalf("plan prompt missing expected metadata:\n%s", seenPrompts[1])
+	if !strings.Contains(seenPrompts[1], "AGENTS.md") || strings.Contains(seenPrompts[1], "MISSING.md") || !strings.Contains(seenPrompts[1], "REPO-FILES-fixedid") || !strings.Contains(seenPrompts[1], "Keep the plan tightly scoped to the ticket") || !strings.Contains(seenPrompts[1], "untouched surrounding code") {
+		t.Fatalf("plan prompt missing expected metadata or scope discipline:\n%s", seenPrompts[1])
 	}
 	if !slices.Equal(seenKinds, []agentrt.PlanSchemaKind{agentrt.PlanSchemaTriage, agentrt.PlanSchemaPlan}) || !slices.Equal(seenModels, []string{"gemini-2.5-pro", "gemini-2.5-pro"}) {
 		t.Fatalf("seenKinds=%v seenModels=%v", seenKinds, seenModels)

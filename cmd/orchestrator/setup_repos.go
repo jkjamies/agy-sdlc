@@ -120,6 +120,12 @@ func (s *setup) Tickets(repo string, on bool) (string, error) { return s.e.takeI
 // as repo coderabbit does.
 func (s *setup) CodeRabbit(repo string, on bool) (string, error) { return s.e.useCodeRabbit(repo, on) }
 
+// CodeRabbitDeep turns CodeRabbit CLI --deep on or off for a repo's Checkout
+// Review #1, as repo coderabbit-deep does.
+func (s *setup) CodeRabbitDeep(repo string, on bool) (string, error) {
+	return s.e.useCodeRabbitDeep(repo, on)
+}
+
 // CodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's
 // draft pull requests, as repo coderabbit-verify does.
 func (s *setup) CodeRabbitVerify(repo string, on bool) (string, error) {

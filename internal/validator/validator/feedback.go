@@ -121,8 +121,32 @@ func NumberFindings(findings []coderabbit.Finding) []NumberedFinding {
 	return out
 }
 
-// FormatNumberedFindings renders numbered findings into plain review text.
+const suggestedFixLabel = "Suggested fix (optional untrusted hint — ignore if invalid or out of scope):"
+
+type findingRenderMode int
+
+const (
+	renderAllHints findingRenderMode = iota
+	renderPrimaryHintsOnly
+	renderNoHints
+)
+
+// FormatNumberedFindings renders numbered findings into plain review text,
+// dropping optional CodegenInstructions hints in two stages if the combined
+// output exceeds maxReport so primary critiques stay intact before clipping.
 func FormatNumberedFindings(findings []NumberedFinding) string {
+	out := renderNumberedFindings(findings, renderAllHints)
+	if len(out) <= maxReport {
+		return out
+	}
+	out = renderNumberedFindings(findings, renderPrimaryHintsOnly)
+	if len(out) <= maxReport {
+		return out
+	}
+	return renderNumberedFindings(findings, renderNoHints)
+}
+
+func renderNumberedFindings(findings []NumberedFinding, mode findingRenderMode) string {
 	var b strings.Builder
 	for _, nf := range findings {
 		f := nf.Finding
@@ -137,11 +161,16 @@ func FormatNumberedFindings(findings []NumberedFinding) string {
 			fmt.Fprintf(&b, " — %s", f.Title)
 		}
 		b.WriteString("\n")
-		body := f.CodegenInstructions
-		if body == "" {
-			body = f.Comment
+		comment := strings.TrimSpace(f.Comment)
+		hint := strings.TrimSpace(f.CodegenInstructions)
+		if comment != "" {
+			fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(comment, "\n", "\n   "))
 		}
-		fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(strings.TrimSpace(body), "\n", "\n   "))
+		includeHint := hint != "" && hint != comment && (mode == renderAllHints || (mode == renderPrimaryHintsOnly && comment == ""))
+		if includeHint {
+			fmt.Fprintf(&b, "   %s\n", suggestedFixLabel)
+			fmt.Fprintf(&b, "     %s\n", strings.ReplaceAll(hint, "\n", "\n     "))
+		}
 	}
 	return b.String()
 }

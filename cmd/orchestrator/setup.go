@@ -258,7 +258,7 @@ func (s *setup) AgyRules() (string, error) {
 // page is what the setup page calls.
 func (s *setup) page() *page.Setup {
 	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraPreview: s.JiraPreview, JiraOn: s.JiraOn,
-		Teams: s.Teams, TeamsOn: s.TeamsOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit, CodeRabbitVerify: s.CodeRabbitVerify, Star: s.Star, Repo: s.Repo, Infer: s.Infer,
+		Teams: s.Teams, TeamsOn: s.TeamsOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit, CodeRabbitDeep: s.CodeRabbitDeep, CodeRabbitVerify: s.CodeRabbitVerify, Star: s.Star, Repo: s.Repo, Infer: s.Infer,
 		AgentModel: s.AgentModel, Hydrator: s.Hydrator, HydratorMCP: s.HydratorMCP, HydratorMCPSync: s.HydratorMCPSync, AgyModels: s.AgyModels,
 		ScheduleSet: s.ScheduleSet, ScheduleOn: s.ScheduleOn, ScheduleRemove: s.ScheduleRemove, ScheduleRun: s.ScheduleRun,
 		App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
@@ -408,7 +408,7 @@ func (s *setup) State() page.SetupState {
 			fillRepoOverrideState(&r, g)
 		}
 		cfg := en.Cfg
-		r.CloneURL, r.Base, r.Model, r.Reviewers, r.Sandboxed, r.CodeRabbitOff, r.CodeRabbitVerify = cfg.CloneURL, cfg.BaseBranch, cfg.Model, cfg.Reviewers, cfg.SandboxChecks, cfg.CodeRabbitOff, cfg.CodeRabbitVerify
+		r.CloneURL, r.Base, r.Model, r.Reviewers, r.Sandboxed, r.CodeRabbitOff, r.CodeRabbitDeepOff, r.CodeRabbitVerify = cfg.CloneURL, cfg.BaseBranch, cfg.Model, cfg.Reviewers, cfg.SandboxChecks, cfg.CodeRabbitOff, cfg.CodeRabbitDeepOff, cfg.CodeRabbitVerify
 		r.IgnoreChecks = cfg.IgnoreChecks
 		for _, ch := range cfg.Checks {
 			r.Checks = append(r.Checks, ch.Name+": "+strings.Join(ch.Command, " "))
@@ -419,6 +419,7 @@ func (s *setup) State() page.SetupState {
 			r.Problem = en.Err.Error()
 			if i >= 0 {
 				r.CodeRabbitOff = c.GitHub[i].CodeRabbitOff
+				r.CodeRabbitDeepOff = c.GitHub[i].CodeRabbitDeepOff
 				r.CodeRabbitVerify = c.GitHub[i].CodeRabbitVerify
 				r.Sandboxed = c.GitHub[i].SandboxChecks
 			}
