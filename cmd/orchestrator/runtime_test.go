@@ -32,6 +32,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 func writeRuntimeSecret(t *testing.T, dir, name, body string, mode os.FileMode) string {
@@ -587,5 +588,138 @@ func TestADKPlannerEndToEndParityAgainstTempGitRepo(t *testing.T) {
 	})
 	if err != nil || sr == nil || len(res.Questions) != 0 || len(res.Targets) != 1 || res.Targets[0].BlobSHA == "" || res.PlanBaseSHA == "" {
 		t.Fatalf("TargetPlanStage() = %+v, %+v, %v", res, sr, err)
+	}
+}
+
+func TestADKAndHybridModelSetSetupStateModelsListAndInit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1beta/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-3.5-flash","displayName":"Gemini 3.5 Flash","supportedGenerationMethods":["generateContent"]}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	for _, k := range []string{"GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_API_VERSION", "GEMINI_API_KEY", "GOOGLE_API_KEY"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", srv.URL)
+	t.Setenv("PATH", t.TempDir()) // prove zero agy binary needed on ADK-only paths
+
+	e, dir := sharedEnv(t)
+	keyPath := writeRuntimeSecret(t, dir, "gemini.key", "synthetic-adk-ui-key\n", 0o400)
+	if err := os.WriteFile(e.appPath, []byte(`{"owner":"jkjamies","auth_mode":"token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orchPath := e.orchPath
+	adkJSON := fmt.Sprintf(`{"runtime":{"default":"adk","adk":{"provider":"gemini","api_key_file":%q}}}`, keyPath)
+	if err := os.WriteFile(orchPath, []byte(adkJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ADK-only model set updates runtime.adk.* (never agent_model.{default,plan,hydrator}) while keeping rules
+	// and preserving full Vertex resource-path model IDs.
+	defM := "gemini-3.5-flash"
+	planM := "publishers/google/models/gemini-3.1-pro-preview"
+	hydM := "gemini-3.5-flash-lite"
+	rules := []string{"docs = gemini-3.5-flash"}
+	said, err := e.setAgentModel(agentModelChange{Default: &defM, Plan: &planM, Hydrator: &hydM, Rules: &rules})
+	if err != nil {
+		t.Fatalf("setAgentModel(adk) error = %v", err)
+	}
+	for _, want := range []string{"gemini-3.5-flash", "publishers/google/models/gemini-3.1-pro-preview", "gemini-3.5-flash-lite"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("setAgentModel(adk) reply missing %q: %s", want, said)
+		}
+	}
+	cfg, err := loadConfig(orchPath)
+	if err != nil {
+		t.Fatalf("loadConfig after ADK setAgentModel error = %v", err)
+	}
+	if cfg.Runtime == nil || cfg.Runtime.ADK == nil || cfg.Runtime.ADK.DefaultModel != defM || cfg.Runtime.ADK.PlanModel != planM || cfg.Runtime.ADK.HydratorModel != hydM {
+		t.Fatalf("runtime.adk after setAgentModel = %+v", cfg.Runtime)
+	}
+	if cfg.AgentModel == nil || cfg.AgentModel.Default != "" || cfg.AgentModel.Plan != "" || cfg.AgentModel.Hydrator != "" || len(cfg.AgentModel.Rules) != 1 {
+		t.Fatalf("agent_model after ADK setAgentModel = %+v, want only rules", cfg.AgentModel)
+	}
+
+	// 2. Setup state reflects ADK defaults/overrides and marks agy unused; setup.AgyModels lists ADK models without agy.
+	s := &setup{e: e, work: filepath.Join(dir, "work"), settings: filepath.Join(dir, "missing-agy-settings.json")}
+	st := s.State()
+	if !st.Agy.Unused || st.Agy.Problem != "" || len(st.Agy.Missing) != 0 {
+		t.Fatalf("setup.State().Agy (adk-only) = %+v, want Unused=true", st.Agy)
+	}
+	if st.Agent.Default != defM || st.Agent.Plan != planM || st.Agent.Hydrator != hydM || st.Agent.Builtin != models.DefaultModel || st.Agent.BuiltinPlan != models.DefaultPlanModel || st.Agent.BuiltinHydrator != models.DefaultHydratorModel {
+		t.Fatalf("setup.State().Agent (adk-only) = %+v", st.Agent)
+	}
+	listed, err := s.AgyModels(context.Background())
+	if err != nil || len(listed) != 1 || listed[0].ID != "gemini-3.5-flash" {
+		t.Fatalf("setup.AgyModels(adk-only) = %+v, %v", listed, err)
+	}
+
+	// 3. orchestrator init on existing ADK-only config omits agy-rules output.
+	initRoot := filepath.Join(dir, "init-home")
+	if err := os.MkdirAll(initRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initOrch := filepath.Join(initRoot, "orchestrator.json")
+	initApp := filepath.Join(initRoot, "github-app.json")
+	if err := os.WriteFile(initOrch, []byte(adkJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(initApp, []byte(`{"owner":"jkjamies","auth_mode":"token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initOut := captureStdout(t, func() {
+		code, ierr := initCmd([]string{
+			"--orchestrator", initOrch,
+			"--app", initApp,
+			"--state", filepath.Join(initRoot, "own"),
+			"--queue", filepath.Join(initRoot, "queue"),
+			"--outputs", filepath.Join(initRoot, "state"),
+			"--work", filepath.Join(initRoot, "work"),
+		})
+		if code != 0 || ierr != nil {
+			t.Fatalf("initCmd(adk-only) = %d, %v", code, ierr)
+		}
+	})
+	if strings.Contains(initOut, "agy needs exactly these") || strings.Contains(initOut, "agy-rules") {
+		t.Errorf("initCmd(adk-only) unexpectedly printed agy-rules guidance:\n%s", initOut)
+	}
+
+	// 4. Hybrid mode (code/hydrate=agy, plan=adk) routes each stage strictly to its own config block.
+	hybridJSON := fmt.Sprintf(`{"runtime":{"default":"agy","plan":"adk","adk":{"provider":"gemini","api_key_file":%q}}}`, keyPath)
+	if err := os.WriteFile(orchPath, []byte(hybridJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agyDef := "gemini-4-hydrogen-high"
+	adkPlan := "gemini-3.1-pro-preview"
+	agyHyd := "gemini-3.8-flash-low"
+	if _, err := e.setAgentModel(agentModelChange{Default: &agyDef, Plan: &adkPlan, Hydrator: &agyHyd}); err != nil {
+		t.Fatalf("setAgentModel(hybrid) error = %v", err)
+	}
+	hcfg, err := loadConfig(orchPath)
+	if err != nil {
+		t.Fatalf("loadConfig(hybrid) error = %v", err)
+	}
+	if hcfg.AgentModel == nil || hcfg.AgentModel.Default != agyDef || hcfg.AgentModel.Plan != "" || hcfg.AgentModel.Hydrator != agyHyd {
+		t.Fatalf("hybrid agent_model = %+v", hcfg.AgentModel)
+	}
+	if hcfg.Runtime == nil || hcfg.Runtime.ADK == nil || hcfg.Runtime.ADK.DefaultModel != "" || hcfg.Runtime.ADK.PlanModel != adkPlan || hcfg.Runtime.ADK.HydratorModel != "" {
+		t.Fatalf("hybrid runtime.adk = %+v", hcfg.Runtime.ADK)
+	}
+	hst := s.State()
+	if hst.Agy.Unused {
+		t.Fatalf("hybrid setup.State().Agy.Unused = true, want false")
+	}
+	if hst.Agent.Default != agyDef || hst.Agent.Plan != adkPlan || hst.Agent.Hydrator != agyHyd || hst.Agent.Builtin != task.DefaultModel || hst.Agent.BuiltinPlan != models.DefaultPlanModel || hst.Agent.BuiltinHydrator != task.DefaultHydratorModel {
+		t.Fatalf("hybrid setup.State().Agent = %+v", hst.Agent)
+	}
+	// Hybrid model listing returns ADK models alongside the agy error when agy is absent.
+	hybridListed, hybridErr := s.AgyModels(context.Background())
+	if hybridErr == nil || !strings.Contains(hybridErr.Error(), "agy:") || len(hybridListed) != 1 || hybridListed[0].ID != "gemini-3.5-flash" || !strings.HasPrefix(hybridListed[0].Label, "adk · ") {
+		t.Fatalf("setup.AgyModels(hybrid without agy) = %+v, %v", hybridListed, hybridErr)
 	}
 }

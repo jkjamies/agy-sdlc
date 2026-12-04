@@ -400,7 +400,7 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		return
 	case "restart":
 		if s.Restart == nil {
-			http.Error(w, "nothing here would start the orchestrator again; run agy-orchestrator start", http.StatusConflict)
+			http.Error(w, "nothing here would start the orchestrator again; run orchestrator start", http.StatusConflict)
 			return
 		}
 		if said, err = s.Restart(); err == nil {

@@ -79,7 +79,7 @@
 <form class="fields" method="post" action="/{{$.Key}}/setup/repo">
 <input type="hidden" name="repo" value="{{.Name}}">{{if ne $view "setup"}}<input type="hidden" name="repos" value="{{$view}}">{{end}}{{if $q}}<input type="hidden" name="q" value="{{$q}}">{{end}}
 <div class="field"><label for="repo-base-{{.Name}}">Base branch</label><input id="repo-base-{{.Name}}" name="base" class="mono" value="{{plain .Base}}" placeholder="main" required aria-describedby="repo-base-hint-{{.Name}}"><p class="hint" id="repo-base-hint-{{.Name}}">Branch pull requests target and tasks branch from.</p></div>
-<div class="field"><label for="repo-model-{{.Name}}">Model override</label><input id="repo-model-{{.Name}}" name="model" class="mono" value="{{.Model}}" placeholder="default" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="repo-model-hint-{{.Name}}"><p class="hint" id="repo-model-hint-{{.Name}}">Optional model for this repo when no ticket or rule picks one.</p></div>
+<div class="field"><label for="repo-model-{{.Name}}">Model override</label><input id="repo-model-{{.Name}}" name="model" class="mono" value="{{.Model}}" placeholder="default" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,255}" aria-describedby="repo-model-hint-{{.Name}}"><p class="hint" id="repo-model-hint-{{.Name}}">Optional model for this repo when no ticket or rule picks one.</p></div>
 <div class="field"><label for="repo-check-fixes-{{.Name}}">Check-fix turns</label><input id="repo-check-fixes-{{.Name}}" name="max_check_fixes" type="number" min="0" max="10" value="{{.MaxCheckFixes}}" placeholder="5" aria-describedby="repo-check-fixes-hint-{{.Name}}"><p class="hint" id="repo-check-fixes-hint-{{.Name}}">Consecutive check-repair turns before a CodeRabbit review (<span class="mono">0</span>–<span class="mono">10</span>; empty uses <span class="mono">5</span>).</p></div>
 <div class="field"><label for="repo-max-reviews-{{.Name}}">CodeRabbit reviews per run</label><input id="repo-max-reviews-{{.Name}}" name="max_reviews" type="number" min="1" max="15" value="{{.MaxReviews}}" placeholder="5" aria-describedby="repo-max-reviews-hint-{{.Name}}"><p class="hint" id="repo-max-reviews-hint-{{.Name}}">Local CodeRabbit CLI cycles per run (<span class="mono">1</span>–<span class="mono">15</span>; empty uses <span class="mono">5</span>).</p></div>
 <div class="field"><label for="repo-minor-threshold-{{.Name}}">Minor finding threshold</label><input id="repo-minor-threshold-{{.Name}}" name="minor_threshold" type="number" min="0" max="10" value="{{.MinorThreshold}}" placeholder="3" aria-describedby="repo-minor-threshold-hint-{{.Name}}"><p class="hint" id="repo-minor-threshold-hint-{{.Name}}">Minor findings that start a local fix round when no blocking finding remains (<span class="mono">0</span>–<span class="mono">10</span>, <span class="mono">0</span> disables; empty uses <span class="mono">3</span>).</p></div>
@@ -192,17 +192,17 @@
 <form class="fields" method="post" action="/{{$.Key}}/setup/agent-model">
 <div class="field">
 <label for="agent-default">Default implementation model</label>
-<input id="agent-default" name="default" class="mono" value="{{.Agent.Default}}" placeholder="{{.Agent.Builtin}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="agent-default-hint">
+<input id="agent-default" name="default" class="mono" value="{{.Agent.Default}}" placeholder="{{.Agent.Builtin}}" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,255}" aria-describedby="agent-default-hint">
 <p class="hint" id="agent-default-hint">Empty for the built-in <span class="mono">{{.Agent.Builtin}}</span>.</p>
 </div>
 <div class="field">
 <label for="agent-plan">Default plan model</label>
-<input id="agent-plan" name="plan" class="mono" value="{{.Agent.Plan}}" placeholder="{{if .Agent.Default}}{{.Agent.Default}}{{else if .Agent.BuiltinPlan}}{{.Agent.BuiltinPlan}}{{else}}{{.Agent.Builtin}}{{end}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="agent-plan-hint">
+<input id="agent-plan" name="plan" class="mono" value="{{.Agent.Plan}}" placeholder="{{if .Agent.Default}}{{.Agent.Default}}{{else if .Agent.BuiltinPlan}}{{.Agent.BuiltinPlan}}{{else}}{{.Agent.Builtin}}{{end}}" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,255}" aria-describedby="agent-plan-hint">
 <p class="hint" id="agent-plan-hint">For planning and triage; empty uses the repo's model, the default, or the built-in <span class="mono">{{if .Agent.BuiltinPlan}}{{.Agent.BuiltinPlan}}{{else}}{{.Agent.Builtin}}{{end}}</span>.</p>
 </div>
 <div class="field">
 <label for="agent-hydrator">Default hydrator model</label>
-<input id="agent-hydrator" name="hydrator" class="mono" value="{{.Agent.Hydrator}}" placeholder="{{if .Agent.BuiltinHydrator}}{{.Agent.BuiltinHydrator}}{{else}}{{.Agent.Builtin}}{{end}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" aria-describedby="agent-hydrator-hint">
+<input id="agent-hydrator" name="hydrator" class="mono" value="{{.Agent.Hydrator}}" placeholder="{{if .Agent.BuiltinHydrator}}{{.Agent.BuiltinHydrator}}{{else}}{{.Agent.Builtin}}{{end}}" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,255}" aria-describedby="agent-hydrator-hint">
 <p class="hint" id="agent-hydrator-hint">For context hydration; empty uses the built-in <span class="mono">{{if .Agent.BuiltinHydrator}}{{.Agent.BuiltinHydrator}}{{else}}{{.Agent.Builtin}}{{end}}</span>.</p>
 </div>
 <div class="field full">
@@ -210,7 +210,7 @@
 <textarea id="agent-rules" name="rules" rows="4" class="mono" placeholder="feature high = gemini-4-hydrogen-high" aria-describedby="agent-rules-hint">{{.Agent.Rules}}</textarea>
 <p class="hint" id="agent-rules-hint">Each matches triage's kind, its risk, or both, and may name a repo, then <span class="mono">=</span> and the model: <span class="mono">docs = gemini-3.8-flash-low</span>, <span class="mono">high repo:agy-sdlc = gemini-4-hydrogen-high</span>. Without triage, no rule fits.</p>
 </div>
-<div class="formacts"><button class="primary">Save</button> <a href="/{{$.Key}}/setup/models">The models agy lists</a></div>
+<div class="formacts"><button class="primary">Save</button> <a href="/{{$.Key}}/setup/models">Available models</a></div>
 </form>
 </section>
 
@@ -272,8 +272,9 @@
 </section>
 
 <section class="panel" aria-label="agy's rules">
-<div class="panel-head">{{icon "shield"}}<h2>agy's rules</h2>{{with .Agy}}{{if .Problem}}<span class="state fail">can't tell</span>{{else if .Missing}}<span class="state warn">{{len .Missing}} missing</span>{{else}}<span class="state ok">{{icon "check"}}in place</span>{{end}}{{end}}</div>
-{{with .Agy}}{{if .Problem}}<p class="problem">{{plain .Problem}}</p>
+<div class="panel-head">{{icon "shield"}}<h2>agy's rules</h2>{{with .Agy}}{{if .Unused}}<span class="state">not used</span>{{else if .Problem}}<span class="state fail">can't tell</span>{{else if .Missing}}<span class="state warn">{{len .Missing}} missing</span>{{else}}<span class="state ok">{{icon "check"}}in place</span>{{end}}{{end}}</div>
+{{with .Agy}}{{if .Unused}}<p class="muted">Not used: no active stage runs on agy.</p>
+{{else if .Problem}}<p class="problem">{{plain .Problem}}</p>
 {{else if .Missing}}<p>agy's settings, <span class="mono">{{.Settings}}</span>, lack these rules, which let it write in the work root and run the checks it may:</p>
 <ul>{{range .Missing}}<li class="mono">{{plain .}}</li>{{end}}</ul>
 <form class="inline" method="post" action="/{{$.Key}}/setup/agy"><button class="primary">{{icon "shield"}}Add them to agy's settings</button></form>
@@ -283,7 +284,7 @@
 
 <section class="panel" aria-label="The config files">
 <div class="panel-head">{{icon "repo"}}<h2>The config files</h2></div>
-<p class="muted">Every setting, as agy-orchestrator edit opens it. An edit is saved once the orchestrator would load it, and the file left as it was otherwise.</p>
+<p class="muted">Every setting, as orchestrator edit opens it. An edit is saved once the orchestrator would load it, and the file left as it was otherwise.</p>
 <ul class="links">
 <li><a href="/{{$.Key}}/setup/edit?kind=orchestrator">The orchestrator config</a></li>
 <li><a href="/{{$.Key}}/setup/edit?kind=app">The App config</a></li>
@@ -292,16 +293,16 @@
 
 <section class="panel" aria-label="Checks">
 <div class="panel-head">{{icon "pulse"}}<h2>Checks</h2></div>
-<p class="muted">As agy-orchestrator doctor does, with how to fix what fails.</p>
+<p class="muted">As orchestrator doctor does, with how to fix what fails.</p>
 <form class="inline" method="post" action="/{{$.Key}}/setup/doctor"><button>{{icon "pulse"}}Run every check</button></form>
 </section>
 
 <section class="panel" aria-label="Restart or stop">
 <div class="panel-head">{{icon "power"}}<h2>Restart or stop</h2></div>
-<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed in an editor, when the orchestrator starts again{{if not .Restart}}: agy-orchestrator start{{end}}. A task the orchestrator runs itself, with --shared-user, stops with it, and starts over once it is back.</p>
+<p class="muted">Jira and the repos whose issues are tickets take effect on the next pass; a setting changed in an editor, when the orchestrator starts again{{if not .Restart}}: orchestrator start{{end}}. A task the orchestrator runs itself, with --shared-user, stops with it, and starts over once it is back.</p>
 {{if .Restart}}<form class="inline" method="post" action="/{{$.Key}}/setup/restart"><button class="warn">{{icon "power"}}Restart the orchestrator</button></form>
 {{end}}<form class="inline" method="post" action="/{{$.Key}}/setup/stop"><button class="danger">{{icon "stop"}}Stop the orchestrator</button></form>
-<p class="muted">{{if .Restart}}A restart brings this page back at a new link. A stop keeps the orchestrator from starting at login too, as agy-orchestrator stop does, until agy-orchestrator start.{{else}}A stop ends it as Ctrl-C does where it runs.{{end}}</p>
+<p class="muted">{{if .Restart}}A restart brings this page back at a new link. A stop keeps the orchestrator from starting at login too, as orchestrator stop does, until orchestrator start.{{else}}A stop ends it as Ctrl-C does where it runs.{{end}}</p>
 </section>
 
 </div>

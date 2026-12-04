@@ -74,7 +74,7 @@ func TestOnlyThePagesOwnLinkOpensIt(t *testing.T) {
 	if w := f.get(t, "/"+testKey+"/"); w.Code != http.StatusOK {
 		t.Fatalf("GET the page = %d: %s", w.Code, w.Body)
 	}
-	if w := f.get(t, "/"); !strings.Contains(w.Body.String(), "agy-orchestrator page") {
+	if w := f.get(t, "/"); !strings.Contains(w.Body.String(), "orchestrator page") {
 		t.Errorf("the bare address doesn't say how to open the page: %s", w.Body)
 	}
 	// A name a rebinding DNS points here, with the right key, still gets

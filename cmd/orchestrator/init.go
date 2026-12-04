@@ -112,16 +112,18 @@ func initCmd(args []string) (int, error) {
 		fmt.Printf("Orchestrator config: wrote %s, with no ticket sources yet.\n", e.orchPath)
 	}
 
-	rules, unread := agyRules(e, w)
-	fmt.Printf("\nagy needs exactly these in permissions.allow of %s:\n", settings)
-	for _, r := range rules {
-		fmt.Printf("  %s\n", printable(r))
+	if c, cerr := loadConfig(e.orchPath); cerr != nil || c.usesRuntime(runtimeAgy) {
+		rules, unread := agyRules(e, w)
+		fmt.Printf("\nagy needs exactly these in permissions.allow of %s:\n", settings)
+		for _, r := range rules {
+			fmt.Printf("  %s\n", printable(r))
+		}
+		fmt.Printf("and in permissions.deny:\n  %s\n", agy.MCPDenyRule)
+		if len(unread) > 0 {
+			fmt.Printf("They leave out the checks of %s, which don't load; orchestrator doctor says why.\n", printable(strings.Join(unread, ", ")))
+		}
+		fmt.Println("orchestrator agy-rules --write adds them, keeping everything else there.")
 	}
-	fmt.Printf("and in permissions.deny:\n  %s\n", agy.MCPDenyRule)
-	if len(unread) > 0 {
-		fmt.Printf("They leave out the checks of %s, which don't load; orchestrator doctor says why.\n", printable(strings.Join(unread, ", ")))
-	}
-	fmt.Println("orchestrator agy-rules --write adds them, keeping everything else there.")
 	fmt.Println("\nNext: orchestrator login; orchestrator repo issues NAME on for each repo whose GitHub issues are tickets; orchestrator jira set, for Jira's; then orchestrator doctor.")
 	return 0, nil
 }

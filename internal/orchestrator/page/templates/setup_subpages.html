@@ -47,7 +47,7 @@
 <input type="hidden" name="kind" value="{{.F.Kind}}"><input type="hidden" name="name" value="{{.F.Name}}">
 <div class="field full"><label for="file">Its JSON</label>
 <textarea id="file" name="content" rows="28" spellcheck="false" autocomplete="off" aria-describedby="file-hint">{{.F.Content}}</textarea>
-<p class="hint" id="file-hint">JSON, as agy-orchestrator edit opens it. A secret goes in a file of its own, which the config names.</p></div>
+<p class="hint" id="file-hint">JSON, as orchestrator edit opens it. A secret goes in a file of its own, which the config names.</p></div>
 <div class="formacts"><button class="primary">Save</button></div>
 </form>
 </main>
@@ -67,13 +67,13 @@
 </div></header>
 <main id="content" class="wrap">
 <p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
-<h1>The models agy lists</h1>
-<p class="lede">What agy can run on this Mac's sign-in. A rule, the default or a ticket's pick names one by its ID.</p>
+<h1>Available models</h1>
+<p class="lede">Models the configured runtime can run. A rule, the default or a ticket's pick names one by its ID.</p>
 {{if .Problem}}<p class="problem">{{plain .Problem}}</p>{{end}}
 {{if .Models}}<div class="tablebox"><table>
 <thead><tr><th scope="col">ID</th><th scope="col">Label</th></tr></thead>
 <tbody>
-{{range .Models}}<tr><td class="mono">{{short 100 .ID}}</td><td>{{short 100 .Label}}</td></tr>
+{{range .Models}}<tr><td class="mono">{{short 256 .ID}}</td><td>{{short 100 .Label}}</td></tr>
 {{end}}</tbody></table></div>{{end}}
 </main>
 </body>
@@ -93,7 +93,7 @@
 <main id="content" class="wrap">
 <p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
 <h1>Checks</h1>
-<p class="lede">As agy-orchestrator doctor runs them, each with how to fix it when it fails.</p>
+<p class="lede">As orchestrator doctor runs them, each with how to fix it when it fails.</p>
 <section class="panel" aria-label="Results">
 <ul class="checks">
 {{range .Checks}}<li class="check {{.Status}}"><span class="mark" aria-hidden="true">{{icon (mark .Status)}}</span><span class="state {{.Status}}">{{.Status}}</span><span class="name">{{plain .Name}}</span><span class="detail">{{plain .Detail}}</span>{{with .Fix}}<span class="fix">{{plain .}}</span>{{end}}</li>

@@ -35,10 +35,10 @@
 <div class="field full">
 <label for="pick-model">Model for its runs</label>
 <div class="input-row">
-<input id="pick-model" name="model" class="mono" value="{{.Model}}" placeholder="gemini-3.8-flash-high" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,99}" required aria-describedby="pick-model-hint">
+<input id="pick-model" name="model" class="mono" value="{{.Model}}" placeholder="gemini-3.8-flash-high" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,255}" required aria-describedby="pick-model-hint">
 <button>{{icon "check"}}Use it from the next run</button>
 </div>
-<p class="hint" id="pick-model-hint">Every run of this ticket from the next one uses it, its fix rounds too. <a href="/{{$.Key}}/setup/models">The models agy lists</a></p>
+<p class="hint" id="pick-model-hint">Every run of this ticket from the next one uses it, its fix rounds too. <a href="/{{$.Key}}/setup/models">Available models</a></p>
 </div>
 </form>
 {{if .Model}}<form class="inline" method="post" action="/{{$.Key}}/model"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="model" value=""><button>Let the rules choose</button></form>{{end}}{{end}}

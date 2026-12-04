@@ -221,8 +221,31 @@ func (e *env) agyModels(ctx context.Context) ([]agentrt.Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lister agentrt.ModelLister = agy.Runner{Bin: "agy"}
-	return lister.Models(ctx, dirs.Own)
+	listers := e.modelListers()
+	multi := len(listers) > 1
+	var out []agentrt.Model
+	var errs []error
+	for _, entry := range listers {
+		listed, lerr := entry.lister.Models(ctx, dirs.Own)
+		if lerr != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", entry.label, lerr))
+			continue
+		}
+		for _, m := range listed {
+			if multi {
+				if m.Label != "" {
+					m.Label = entry.label + " · " + m.Label
+				} else {
+					m.Label = entry.label
+				}
+			}
+			out = append(out, m)
+		}
+	}
+	if len(errs) > 0 {
+		return out, errors.Join(errs...)
+	}
+	return out, nil
 }
 
 // describeAgentModel says how models are chosen, in a line.
@@ -335,17 +358,57 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 				return fmt.Errorf("agent_model: %w", err)
 			}
 		}
+		var (
+			rt        runtimeConfig
+			hasRT     bool
+			rtChanged bool
+		)
+		if raw, ok := m["runtime"]; ok {
+			if err := json.Unmarshal(raw, &rt); err != nil {
+				return fmt.Errorf("runtime: %w", err)
+			}
+			hasRT = true
+		}
+		var cfg config
+		if hasRT {
+			cfg.Runtime = &rt
+		}
 		if ch.Default != nil {
-			now.Default = strings.TrimSpace(*ch.Default)
+			val := strings.TrimSpace(*ch.Default)
+			if cfg.codeRuntime() == runtimeADK && rt.ADK != nil {
+				rt.ADK.DefaultModel = val
+				rtChanged = true
+			} else {
+				now.Default = val
+			}
 		}
 		if ch.Plan != nil {
-			now.Plan = strings.TrimSpace(*ch.Plan)
+			val := strings.TrimSpace(*ch.Plan)
+			if cfg.planRuntime() == runtimeADK && rt.ADK != nil {
+				rt.ADK.PlanModel = val
+				rtChanged = true
+			} else {
+				now.Plan = val
+			}
 		}
 		if ch.Hydrator != nil {
-			now.Hydrator = strings.TrimSpace(*ch.Hydrator)
+			val := strings.TrimSpace(*ch.Hydrator)
+			if cfg.hydrateRuntime() == runtimeADK && rt.ADK != nil {
+				rt.ADK.HydratorModel = val
+				rtChanged = true
+			} else {
+				now.Hydrator = val
+			}
 		}
 		if ch.Rules != nil {
 			now.Rules = rules
+		}
+		if rtChanged {
+			b, err := json.Marshal(rt)
+			if err != nil {
+				return err
+			}
+			m["runtime"] = b
 		}
 		if now.Default == "" && now.Plan == "" && now.Hydrator == "" && len(now.Rules) == 0 {
 			delete(m, "agent_model")

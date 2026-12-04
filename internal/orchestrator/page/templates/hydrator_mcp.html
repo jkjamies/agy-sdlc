@@ -12,7 +12,7 @@
 <main id="content" class="wrap">
 <p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
 <h1>Hydrator MCP settings</h1>
-<p class="lede">Opt-in MCP context tools for resolving external ticket links (<span class="mono">links</span>) or querying ticket, Native context, and repository knowledge (<span class="mono">ticket</span>) during context hydration. Discovered from active standalone and enabled plugin MCP configs intersected with <span class="mono">~/.gemini/antigravity-cli/mcp/&lt;server&gt;/</span> and <span class="mono">~/.gemini/antigravity/mcp/&lt;server&gt;/</span> schemas. Servers start collapsed and every tool defaults to OFF; only exact enabled <span class="mono">server/tool</span> pairs are allowed in headless hydrator runs (never exposed to coding workers, no <span class="mono">*</span> wildcards, no raw URLs or tokens stored).</p>
+<p class="lede">Opt-in MCP context tools for resolving external ticket links (<span class="mono">links</span>) or querying ticket, Native context, and repository knowledge (<span class="mono">ticket</span>) during context hydration. Discovered from active standalone and enabled plugin MCP configs (on <span class="mono">agy</span>, intersected with <span class="mono">~/.gemini/antigravity-cli/mcp/&lt;server&gt;/</span> and <span class="mono">~/.gemini/antigravity/mcp/&lt;server&gt;/</span> schemas; on <span class="mono">adk</span>, directly from <span class="mono">adk-mcp.json</span>). Servers start collapsed and every tool defaults to OFF; only exact enabled <span class="mono">server/tool</span> pairs are allowed in headless hydrator runs (never exposed to coding workers, no <span class="mono">*</span> wildcards, no raw URLs or tokens stored).</p>
 {{with .Said}}<p class="banner{{if $.Bad}} problem{{end}}">{{plain .}}</p>{{end}}
 {{with .S.Problem}}<p class="problem">{{plain .}}</p>{{end}}
 {{with .S.Hydrator.MCP}}{{if .Problem}}<p class="problem">{{plain .}}</p>{{end}}
@@ -90,7 +90,7 @@
 </div>
 {{end}}</div></div>
 </details>{{end}}
-<div class="formacts"><button class="primary">Save</button> <span class="hint">Matches <span class="mono">agy-orchestrator hydrator mcp set ...</span></span></div>
+<div class="formacts"><button class="primary">Save</button> <span class="hint">Matches <span class="mono">orchestrator hydrator mcp set ...</span></span></div>
 </form>
 </section>{{end}}
 </main>

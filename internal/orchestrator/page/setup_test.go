@@ -622,14 +622,19 @@ func TestSetupSetsHowModelsAreChosenAndListsAgys(t *testing.T) {
 	if w.Code != http.StatusSeeOther || len(s.agents) != 1 || s.agents[0] != (AgentModelForm{Default: "gemini-4-argon", Plan: "gemini-4-neon-high", Hydrator: "gemini-4-hydrogen-high", Rules: "docs = flash\nhigh = argon"}) {
 		t.Fatalf("POST agent-model = %d, %+v", w.Code, s.agents)
 	}
-	// The models agy lists, as text, and why there are none when it can't.
-	s.listed = []AgyModel{{ID: "gemini-4-argon", Label: "Gemini 4 Argon <b>"}}
-	if body := f.get(t, key+"setup/models").Body.String(); !strings.Contains(body, ">gemini-4-argon<") || !strings.Contains(body, "Gemini 4 Argon &lt;b&gt;") {
+	// Available models page renders IDs (including long Vertex paths) and escapes labels.
+	s.listed = []AgyModel{{ID: "publishers/google/models/gemini-3.5-flash", Label: "Gemini 3.5 Flash <b>"}}
+	if body := f.get(t, key+"setup/models").Body.String(); !strings.Contains(body, "<h1>Available models</h1>") || !strings.Contains(body, ">publishers/google/models/gemini-3.5-flash<") || !strings.Contains(body, "Gemini 3.5 Flash &lt;b&gt;") {
 		t.Errorf("the models page:\n%s", body)
 	}
-	s.listed, s.err = nil, errors.New("agy models: exit status 1")
-	if body := f.get(t, key+"setup/models").Body.String(); !strings.Contains(body, "agy models: exit status 1") {
-		t.Errorf("the models page, with agy failing:\n%s", body)
+	s.listed, s.err = nil, errors.New("adk: 403 forbidden")
+	if body := f.get(t, key+"setup/models").Body.String(); !strings.Contains(body, "adk: 403 forbidden") {
+		t.Errorf("the models page, with model lister failing:\n%s", body)
+	}
+	// ADK-only setup shows agy's rules as unused (no false problem or add-rules button) and allows '/' in model input patterns.
+	s.state.Agy = AgyState{Unused: true}
+	if body := f.get(t, key+"setup").Body.String(); !strings.Contains(body, `<span class="state">not used</span>`) || !strings.Contains(body, "Not used: no active stage runs on agy.") || strings.Contains(body, "Add them to agy's settings") || !strings.Contains(body, `pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,255}"`) {
+		t.Errorf("ADK-only setup page:\n%s", body)
 	}
 	// A refusal keeps what was typed, to fix.
 	w = f.post(t, key+"setup/agent-model", url.Values{"default": {"gemini-4-argon"}, "plan": {"gemini-4-neon-high"}, "hydrator": {"gemini-4-hydrogen-high"}, "rules": {"docs = flash\r\nurgent = x"}}, nil)

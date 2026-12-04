@@ -229,7 +229,7 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		msg := "404 page not found"
 		if r.URL.Path == "/" {
 			// The owner, most likely, who came by the address alone.
-			msg = "This page opens with its link, which agy-orchestrator page opens."
+			msg = "This page opens with its link, which orchestrator page opens."
 		}
 		http.Error(w, msg, http.StatusNotFound)
 		return
