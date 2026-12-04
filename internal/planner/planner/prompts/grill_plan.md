@@ -8,7 +8,7 @@ First, grill the ticket against the repository:
 - For each genuine remaining ambiguity (at most 5 concise items), add an entry to "questions" that states the question clearly and ends with a recommended default assumption ("(Recommended: ...)") so the owner can either reply with a different answer or approve the plan with the recommended defaults.
 
 Second, write "plan":
-- Write a short, concrete plan the agent can follow: the approach, the actual files, types, and functions to change, and how the change can be verified. Use at most 300 words of plain prose or a short list. Don't include commands to run, and don't restate the ticket.
+- Write a short, concrete plan the agent can follow: the approach, the actual files, types, and functions to change, and how the change can be verified. Use at most 300 words of plain prose or a short list. Don't include commands to run, and don't restate the ticket. Keep the plan tightly scoped to the ticket: only specify changes needed to satisfy the ticket, and do not expand scope into unrelated cleanup, reformatting, import reordering, or refactoring of untouched surrounding code.
 - When "questions" is non-empty, write "plan" assuming the recommended defaults so it is ready to execute if the owner approves as-is.
 
 Answer with the JSON object the schema describes, and nothing else.

@@ -75,7 +75,14 @@ lives in [layout](/modules/layout.md).
     searching while keeping writes denied; `<appDataDir>`, `~/.gemini`,
     `~/.agy-sdlc`, arbitrary `/tmp` paths and all other host paths stay
     denied),
-    never use git to change anything, keep away from the hard-protected paths
+    never use git to change anything, keep edits tightly scoped to the ticket
+    and approved plan in `brief`—or to pull request feedback, failing checks,
+    and base-sync harmonization in `resolveBrief` (allowing edits outside the
+    original ticket or plan when needed for feedback or semantic harmonization,
+    and leaving a clean three-way-merged tree untouched when none is needed)—while
+    matching existing formatting in touched files and avoiding drive-by
+    reformatting, import reordering, cleanup, or refactoring of untouched
+    surrounding code, keep away from the hard-protected paths
     (while allowing review-held paths such as instruction files, `.agents/`,
     `**/CODEOWNERS` and `.coderabbit.yaml`/`.yml` when the ticket or owner
     comment calls for it, noting that modifying them opens or keeps a held
@@ -178,12 +185,21 @@ lives in [layout](/modules/layout.md).
   unresolved markerless conflicts, offending symlink paths, `path (rule)` credential
   findings (never matched text, instructing removal or runtime-constructed
   synthetic test fixtures), or the actionable non-dismissed blocking and `minor`
-  CodeRabbit CLI findings (`F1`…, at most 24 KB), as a fenced untrusted report. `reviewFeedback` instructs the
-  agent to verify each finding adversarially against the current code,
-  repository rules and approved ticket/plan, never apply a suggestion that
-  introduces a bug or violates a contract, fix real bugs, race conditions and
-  security findings, and return a per-finding verdict (`fixed`, `invalid` for
-  mistaken findings, code/`okf/` contract contradictions, out-of-scope pre-existing
+  CodeRabbit CLI findings (`F1`…, at most 24 KB, formatted by
+  `FormatNumberedFindings` with `Title`, `Comment` first as primary critique,
+  and distinct `CodegenInstructions` underneath under a `Suggested fix`
+  optional untrusted-hint label, dropping secondary hints then remaining hints
+  if total exceeds `24 KiB` before clipping), as a fenced untrusted report.
+  `reviewFeedback` instructs the agent to verify each finding's `Comment`
+  adversarially against the current code, repository-agnostic instructions and
+  contracts, and alignment with the approved ticket and plan scope before
+  modifying code, treat `Suggested fix` as an optional untrusted hint (ignoring
+  it if invalid or out of scope and keeping fixes minimal), revert incidental
+  formatting hunks or bank out-of-scope/formatting-surfaced findings as
+  `invalid`, never apply a suggestion that introduces a bug or violates a
+  contract, fix valid in-scope bugs, race conditions and security findings, and
+  return a per-finding verdict (`fixed`, `invalid` for mistaken findings,
+  code/repository-contract contradictions, out-of-scope pre-existing
   code/behavior outside the approved ticket and plan, or speculative/far-fetched
   edge cases violating no security boundary, data-integrity invariant or
   repository contract—making zero file edits and citing the scope/plausibility

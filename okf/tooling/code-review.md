@@ -67,10 +67,14 @@ background, since a review takes minutes.
   findings piggyback onto blocking rounds and start `minor`-only rounds when
   non-dismissed in-scope `minor`s reach `budget.minor_threshold` (`3` by
   default, letting `1–2` `minor` stragglers ship straight to the pull request);
-  and `review_feedback.md` permits `fixed`, `invalid` (explicitly covering
-  mistaken findings, code/`okf/` contradictions, out-of-scope pre-existing
-  behavior outside the approved ticket and plan, and speculative edge cases that
-  violate no security boundary, data-integrity invariant, or repository
+  and `review_feedback.md` requires adversarial verification of each finding's
+  `Comment` against checkout code, repository-agnostic instructions/contracts,
+  and ticket/plan scope before modifying code (framing `Suggested fix` strictly
+  as an optional untrusted hint and guiding reverting incidental formatting or
+  banking out-of-scope items), permitting `fixed`, `invalid` (explicitly covering
+  mistaken findings, code or repository instruction/contract contradictions,
+  out-of-scope pre-existing behavior outside the approved ticket and plan, and
+  speculative edge cases that violate no security boundary, data-integrity invariant, or repository
   contract—with zero file edits, settling cleanly without another review pass),
   and `needs_person` verdicts in `Report.Findings`, recording `needs_person` or
   `>3`-occurrence findings in `Result.BypassedFindings` so any bypassed blocking

@@ -198,7 +198,13 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    or file names, resolve any conflict markers, and either apply semantic
    harmonization edits or leave the clean 3-way merged tree untouched (`0` extra
    edits). Both point the agent at the repo's instruction
-   files, keep `read_file` and search calls inside the checkout (plus any
+   files, keep edits tightly scoped—to the ticket and approved plan in new/resumed
+   runs, or to pull request feedback, failing checks, and base-sync harmonization
+   (outside the original ticket/plan when needed, while leaving a clean
+   three-way-merged tree untouched when no harmonization is needed) in resolve
+   runs—while matching existing formatting in touched files without drive-by
+   reformatting, import reordering, or refactoring of untouched code, keep
+   `read_file` and search calls inside the checkout (plus any
    worker-staged read-only directory explicitly listed in the prompt), list the
    hard-protected paths (noting that review-held paths such as instruction
    files, `.agents/`, `**/CODEOWNERS` and `.coderabbit.yaml`/`.yml` may be
@@ -323,13 +329,19 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    non-dismissed in-scope `minor` findings are `>= minor_threshold` (at the
    default threshold of `3`, `1–2` stragglers with `0` blocking finish cleanly). Whenever a round starts, all
    non-dismissed in-scope blocking and `minor` findings piggyback into
-   `review_feedback.md` as untrusted review data (`F1`, `F2`…), and the agent
-   verifies each against the code, repository rules and ticket before returning a
+   `review_feedback.md` as untrusted review data (`F1`, `F2`…, rendered
+   `Comment`-first with distinct `CodegenInstructions` underneath under a
+   `Suggested fix` optional untrusted-hint label and two-stage `24 KiB` hint
+   dropping before clipping), and the agent
+   verifies each finding's `Comment` against the code, repository instructions
+   and contracts, and approved ticket/plan scope before modifying code (treating
+   `Suggested fix` as an optional untrusted hint and reverting incidental
+   formatting or banking out-of-scope items as `invalid`) before returning a
    per-finding verdict (`fixed`, `invalid` or `needs_person`) with a cited `note`
    in `Report.Findings`:
-   - `invalid` (explicitly covering mistaken findings, code/`okf/` contract
-     contradictions, out-of-scope pre-existing code or behavior outside the
-     approved ticket and plan, and speculative or far-fetched edge cases that
+   - `invalid` (explicitly covering mistaken findings, code or repository
+     instruction/contract contradictions, out-of-scope pre-existing code or
+     behavior outside the approved ticket and plan, and speculative or far-fetched edge cases that
      violate no security boundary, data-integrity invariant or repository
      contract—with zero file edits and a cited scope/plausibility rationale in
      `note`, settling immediately without re-running checks or another review)
