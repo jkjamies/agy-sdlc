@@ -21,11 +21,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/worker/turn"
 )
 
 func testEnv() []string {
@@ -936,7 +938,7 @@ func TestCheckpointReportRestrictsSourceAndPreservesReviewAcrossChecks(t *testin
 	}
 	tk := task.Task{ID: "t-1", Repo: "demo", Ticket: task.Ticket{Source: "jira", Key: "T-1"}}
 	const cleanRev = `{"type":"complete","status":"review_completed","findings":0}` + "\n"
-	const blockingRev = `{"type":"finding","severity":"major","fileName":"site.txt","startLine":1,"title":"Greeting","comment":"Say hello properly."}` + "\n" + `{"type":"complete","status":"review_completed","findings":1}` + "\n"
+	const blockingRev = `{"type":"finding","severity":"major","fileName":"site.txt","startLine":1,"title":"Greeting","comment":"Say hello properly.","codegenInstructions":"Use Hello World."}` + "\n" + `{"type":"complete","status":"review_completed","findings":1}` + "\n"
 
 	dir := t.TempDir()
 	logsDir := filepath.Join(dir, "logs")
@@ -1013,7 +1015,7 @@ func TestCheckpointReportRestrictsSourceAndPreservesReviewAcrossChecks(t *testin
 			{N: 2, Checks: []task.CheckResult{{Name: "build", OK: true}, {Name: "a11y", OK: true}}},
 		},
 	}, tk, cfg)
-	if src != "CodeRabbit's review" || !strings.Contains(rep, "Say hello properly.") || !strings.Contains(rep, "later round stopped") {
+	if src != "CodeRabbit's review" || !strings.Contains(rep, "Say hello properly.") || !strings.Contains(rep, checkpointSuggestedFixLabel) || !strings.Contains(rep, "Use Hello World.") || !strings.Contains(rep, "later round stopped") {
 		t.Fatalf("unresolved review across clean checks = (%q, %q)", src, rep)
 	}
 
@@ -1088,6 +1090,61 @@ func TestCheckpointReportRestrictsSourceAndPreservesReviewAcrossChecks(t *testin
 	if _, err := LoadCheckpoint(overDir, tk, cfg); err == nil || !strings.Contains(err.Error(), "exceeding limit") {
 		t.Fatalf("LoadCheckpoint(overflow) = %v", err)
 	}
+}
+
+func TestFormatCheckpointFindingsAndHintDropping(t *testing.T) {
+	t.Parallel()
+
+	basic := formatCheckpointFindings([]coderabbit.Finding{
+		{Severity: "major", FileName: "a.go", StartLine: 10, EndLine: 12, Title: "Both", Comment: "Primary critique\nline two", CodegenInstructions: "Hint line 1\nHint line 2"},
+		{Severity: "minor", FileName: "b.go", StartLine: 2, Title: "Dedup", Comment: "  Same text  ", CodegenInstructions: "Same text\n"},
+		{Severity: "minor", FileName: "c.go", StartLine: 3, Title: "Comment only", Comment: "Only comment."},
+		{Severity: "major", FileName: "d.go", StartLine: 4, Title: "Hint only", CodegenInstructions: "Only hint."},
+		{Severity: "minor", FileName: "e.go", StartLine: 5, Title: "Empty"},
+	})
+	wantBasic := strings.Join([]string{
+		"F1. [major] a.go:10-12 — Both",
+		"   Primary critique",
+		"   line two",
+		"   " + checkpointSuggestedFixLabel,
+		"     Hint line 1",
+		"     Hint line 2",
+		"F2. [minor] b.go:2 — Dedup",
+		"   Same text",
+		"F3. [minor] c.go:3 — Comment only",
+		"   Only comment.",
+		"F4. [major] d.go:4 — Hint only",
+		"   " + checkpointSuggestedFixLabel,
+		"     Only hint.",
+		"F5. [minor] e.go:5 — Empty",
+		"",
+	}, "\n")
+	if basic != wantBasic {
+		t.Fatalf("basic formatCheckpointFindings mismatch:\ngot:\n%s\nwant:\n%s", basic, wantBasic)
+	}
+
+	secondaryHint := strings.Repeat("s", 18*1024)
+	primaryHint := strings.Repeat("p", 8*1024)
+	stage1 := formatCheckpointFindings([]coderabbit.Finding{
+		{Severity: "major", FileName: "a.go", StartLine: 1, Title: "With comment", Comment: "Keep primary critique", CodegenInstructions: secondaryHint},
+		{Severity: "major", FileName: "b.go", StartLine: 2, Title: "Hint only", CodegenInstructions: primaryHint},
+	})
+	if len(stage1) > turn.MaxReport || !strings.Contains(stage1, "Keep primary critique") || strings.Contains(stage1, secondaryHint) || !strings.Contains(stage1, primaryHint) {
+		t.Fatalf("stage 1 checkpoint hint dropping mismatch (len=%d)", len(stage1))
+	}
+
+	hugePrimaryHint := strings.Repeat("h", turn.MaxReport+1024)
+	stage2 := formatCheckpointFindings([]coderabbit.Finding{
+		{Severity: "major", FileName: "a.go", StartLine: 1, Title: "With comment", Comment: "Keep F1 critique", CodegenInstructions: secondaryHint},
+		{Severity: "major", FileName: "b.go", StartLine: 2, Title: "Keep F2 title", CodegenInstructions: hugePrimaryHint},
+	})
+	if len(stage2) > turn.MaxReport || strings.Contains(stage2, checkpointSuggestedFixLabel) || !strings.Contains(stage2, "Keep F1 critique") || !strings.Contains(stage2, "F2. [major] b.go:2 — Keep F2 title") {
+		t.Fatalf("stage 2 checkpoint hint dropping mismatch (len=%d): %q", len(stage2), stage2)
+	}
+}
+
+func TestCheckpointSwapAndFIFOResumeSafety(t *testing.T) {
+	t.Parallel()
 
 	// Replacing a regular file with a writerless FIFO or another regular file
 	// between Lstat and openVerifiedRegular returns immediately without blocking.

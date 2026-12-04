@@ -1106,15 +1106,16 @@ func TestAgyPromptsIncludeReadDisciplineWithoutShellCommands(t *testing.T) {
 		promptFn     func(Input, repoconfig.Config, []string) (string, error)
 		in           Input
 		instructions []string
+		wantScope    bool
 	}{
 		{name: "triage_no_instructions", promptFn: agyTriagePrompt, in: base},
 		{name: "triage_with_instructions", promptFn: agyTriagePrompt, in: base, instructions: []string{"AGENTS.md"}},
-		{name: "plan_no_instructions", promptFn: agyPlanPrompt, in: base},
-		{name: "plan_with_instructions", promptFn: agyPlanPrompt, in: base, instructions: []string{"AGENTS.md"}},
-		{name: "plan_prior_no_instructions", promptFn: agyPlanPrompt, in: withPrior},
-		{name: "triage_plan_no_instructions", promptFn: agyTriagePlanPrompt, in: base},
-		{name: "triage_plan_with_instructions", promptFn: agyTriagePlanPrompt, in: base, instructions: []string{"AGENTS.md"}},
-		{name: "triage_plan_prior_with_instructions", promptFn: agyTriagePlanPrompt, in: withPrior, instructions: []string{"AGENTS.md"}},
+		{name: "plan_no_instructions", promptFn: agyPlanPrompt, in: base, wantScope: true},
+		{name: "plan_with_instructions", promptFn: agyPlanPrompt, in: base, instructions: []string{"AGENTS.md"}, wantScope: true},
+		{name: "plan_prior_no_instructions", promptFn: agyPlanPrompt, in: withPrior, wantScope: true},
+		{name: "triage_plan_no_instructions", promptFn: agyTriagePlanPrompt, in: base, wantScope: true},
+		{name: "triage_plan_with_instructions", promptFn: agyTriagePlanPrompt, in: base, instructions: []string{"AGENTS.md"}, wantScope: true},
+		{name: "triage_plan_prior_with_instructions", promptFn: agyTriagePlanPrompt, in: withPrior, instructions: []string{"AGENTS.md"}, wantScope: true},
 	}
 
 	wantSubstrings := []string{
@@ -1126,6 +1127,10 @@ func TestAgyPromptsIncludeReadDisciplineWithoutShellCommands(t *testing.T) {
 		"avoid re-reading unchanged ranges",
 		"never a hard line-count cap",
 		"Correctness takes priority over token savings",
+	}
+	wantScopeSubstrings := []string{
+		"Keep the plan tightly scoped to the ticket",
+		"untouched surrounding code",
 	}
 	forbidSubstrings := []string{
 		"%!",
@@ -1146,6 +1151,13 @@ func TestAgyPromptsIncludeReadDisciplineWithoutShellCommands(t *testing.T) {
 			for _, want := range wantSubstrings {
 				if !strings.Contains(got, want) {
 					t.Errorf("prompt missing %q:\n%s", want, got)
+				}
+			}
+			if tc.wantScope {
+				for _, want := range wantScopeSubstrings {
+					if !strings.Contains(got, want) {
+						t.Errorf("planning prompt missing %q:\n%s", want, got)
+					}
 				}
 			}
 			instructions, _, hasTicket := strings.Cut(got, "<<<TICKET-")

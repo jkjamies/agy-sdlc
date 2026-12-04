@@ -56,7 +56,14 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   unsandboxed templates free of `TreeCommandRules` commands when `UnsandboxedAgent` is set) alongside
   search-first, parallel-batched, targeted-range read-discipline guidance in
   `prompts/rules.md` (included in `Brief`, `ResumeBrief`, `ResolveBrief`, and
-  `FixResetBrief`): preferring built-in search and directory tools first (and
+  `FixResetBrief`): keeping edits tightly scoped to the ticket and approved plan
+  in `Brief`/`ResumeBrief`—or to pull request feedback, failing checks, and
+  base-sync harmonization in `ResolveBrief` (allowing edits outside the
+  original ticket or approved plan when addressing PR feedback or applying
+  semantic harmonization, while leaving a clean three-way-merged tree untouched
+  when none is needed)—while matching existing formatting in touched files and
+  avoiding drive-by reformatting, import reordering, cleanup, or refactoring of
+  untouched surrounding code; preferring built-in search and directory tools first (and
   using standalone repo-relative shell `grep -n` or `find` only when permitted
   by the command-scope rule so `UnsandboxedAgent` stays safe), preferring
   targeted `read_file` line ranges without re-reading unchanged ranges in the

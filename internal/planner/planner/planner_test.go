@@ -130,7 +130,7 @@ func TestPlan(t *testing.T) {
 	if err != nil || !strings.HasPrefix(plan, "Add lastmod") {
 		t.Fatalf("Plan() = %q, %v", plan, err)
 	}
-	if system := text(strong.last(t).Config.SystemInstruction); !strings.Contains(system, "feature work at low risk") || strings.Contains(system, "{name}") {
+	if system := text(strong.last(t).Config.SystemInstruction); !strings.Contains(system, "feature work at low risk") || !strings.Contains(system, "Keep the plan tightly scoped to the ticket") || !strings.Contains(system, "untouched surrounding code") || strings.Contains(system, "{name}") {
 		t.Fatalf("instruction = %q", system)
 	}
 	// Only checked values from triage reach the instruction.
