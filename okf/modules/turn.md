@@ -52,11 +52,18 @@ management ([workspace](/modules/workspace.md)), and post-turn verification
   `ResolveBrief`, scrubbed per field via `secretscan.Found` and naming any
   worker-staged `/tmp/sdlc-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
-  input) and scoping checkout read, write, protected-path, command, read/tool-discipline,
-  and report-submission rules via `Prompts.Scope` (populated from
-  `agentrt.PromptScopeProvider` when implemented by the injected agent—so
-  [agy](/modules/agy.md) injects its sandboxed or unsandboxed shell command
-  rules and raw-JSON footer while [adk](/modules/adk.md) injects typed
+  input) and scoping checkout edit-scope (`prompts/rules.md`: tightly scoped to
+  the ticket and approved plan in `Brief`/`ResumeBrief`, or to pull request
+  feedback, failing checks, and base-sync harmonization in `ResolveBrief`—allowing
+  edits outside the original ticket or approved plan when addressing PR feedback
+  or applying semantic harmonization while leaving clean three-way-merged trees
+  untouched when none is needed—while matching existing formatting in touched
+  files and avoiding drive-by reformatting, import reordering, cleanup, or
+  refactoring of untouched surrounding code), read, write, protected-path,
+  command, read/tool-discipline, and report-submission rules via `Prompts.Scope`
+  (populated from `agentrt.PromptScopeProvider` when implemented by the injected
+  agent—so [agy](/modules/agy.md) injects its sandboxed or unsandboxed shell
+  command rules and raw-JSON footer while [adk](/modules/adk.md) injects typed
   `os.Root` tool rules, `run_check`, and `submit_report` guidance—with default
   embedded templates used as fallback when `Scope` fields are empty).
 - **Turn execution, continuations, and soft-denial recovery.** `Runner.ResolveModel`

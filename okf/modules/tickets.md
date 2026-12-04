@@ -184,13 +184,17 @@ token, kept in a file that only its owner can read.
   type is skipped rather than losing the rest.
 - **A search that stops early,** at the page cap, still gives the tickets it
   found.
-- **Comments:** written as ADF v1 paragraphs, one paragraph per line, and read
-  newest first, a page at a time, until they pass `since`. Outside fenced
-  markdown code blocks (`3+` leading backticks), `adfDoc` attaches an ADF
-  `"link"` mark strictly to validated `https://github.com/<owner>/<repo>/pull/<N>`
-  URLs at clean word/punctuation boundaries so pull request URLs in milestone
-  notes are clickable in Jira, while quoted untrusted text inside code fences
-  and non-PR URLs remain plain unmarked text.
+- **Comments:** written as ADF v1 documents and read
+  newest first, a page at a time, until they pass `since`. `adfDoc` converts
+  closed fenced markdown code blocks (`3+` leading backticks) into ADF
+  `"codeBlock"` nodes (defaulting `"language"` to `"text"` and omitting
+  `"content"` when empty) while falling back to plain unmarked paragraphs for
+  unclosed fences. Outside code fences, lines become paragraphs where `adfRuns`
+  attaches an ADF `"link"` mark strictly to validated
+  `https://github.com/<owner>/<repo>/pull/<N>` URLs at clean word/punctuation
+  boundaries so pull request URLs in milestone notes are clickable in Jira,
+  while quoted untrusted text inside code fences and non-PR URLs remain plain
+  unmarked text.
 - **Times:** Jira's own form, such as `2026-10-13T12:00:00.000-0600`, with
   or without milliseconds, or RFC 3339. A comment whose time can't be read
   fails the read, so an approval never goes unseen without a word. A posted

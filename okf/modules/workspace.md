@@ -59,7 +59,10 @@ verification ([validator](/modules/validator.md)).
   `MaxConflictSeparatorContexts` (`512`) SHA-256-hashed neighbor contexts, with
   `ToTaskConflictSeparators` converting all widths and contexts intact without
   silent truncation), and
-  `logs/seed.json` / `logs/seed-check.log` notes.
+  `logs/seed.json` / `logs/seed-check.log` notes (with `formatCheckpointFindings`
+  locally mirroring `Comment`-first + deduplicated labeled `Suggested fix`
+  formatting and two-stage `turn.MaxReport` `24 KiB` hint dropping without
+  importing `validator`).
   `Workspace.ApplySeed` and `Workspace.ApplySeedMerge` apply saved patches onto
   current `BaseRef` (or 3-way merge them when `BaseRef` advanced, adapting and
   carrying `ConflictSeparators` via `ConflictMarkersWithSeparators` and

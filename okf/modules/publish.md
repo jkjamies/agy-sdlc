@@ -120,7 +120,17 @@ masked before it's returned.
 
 The text helpers quote text that people or the agent wrote, and make it inert
 on GitHub, now and after GitHub copies a title or description into a merge
-or squash commit on the default branch.
+or squash commit on the default branch. `codeBlock` word-wraps quoted prose
+lines past `88` visible columns (`maxCodeBlockWidth`, excluding zero-width
+spaces) on word boundaries while preserving blank lines, leading indents,
+hanging indents on numbered and bulleted list items, and unbroken long tokens
+(paths, URLs, SHAs)—leaving excessively indented lines (`>= width/2`) or lines
+whose wrapped continuation indentation would exceed `2x` byte expansion
+unwrapped—then runs `defuse` on the wrapped text (so whitespace normalization
+cannot turn doubled-space or tab-separated directive-like text into a live
+directive) and sizes the outer backtick fence from the final body
+(`longestRun`); `fencedBlock` keeps exact line-oriented path lists
+(`ProtectedSummary`) unwrapped.
 
 - `Title` returns the defused single-line ticket title (defaulting to
   `"agent change"`), truncated to `200` bytes (`maxTitleBytes`). For Jira
@@ -139,11 +149,11 @@ or squash commit on the default branch.
 - `TicketNote`, `PlanNote` and `QuestionsPlanNote` build comments on tickets:
   `TicketNote` defuses `lead` while keeping validated `github.com` pull request
   URLs (`IsPullURL`) intact—even when an owner or repository slug contains a
-  word like `fix`—and quotes `reason` as a scrubbed code block; `PlanNote` notes
+  word like `fix`—and quotes `reason` as a scrubbed, wrapped `codeBlock`; `PlanNote` notes
   `Open questions: none (0 open questions).` and quotes a plan
-  whole as a code block (refusing if over `MaxPlan` or holding a credential),
+  whole as a wrapped `codeBlock` (refusing if over `MaxPlan` or holding a credential),
   and `QuestionsPlanNote` precedes the draft plan block with a numbered `Open
-  questions:` code block when the planning pass surfaced questions for the
+  questions:` `codeBlock` when the planning pass surfaced questions for the
   owner (or delegates to `PlanNote` when there are none). `Scrub` withholds text
   that matches a credential rule before callers shorten or store untrusted
   worker reasons, so truncation cannot split a token past a scan.
@@ -151,17 +161,22 @@ or squash commit on the default branch.
   comment. `Body` opens with `Banner`, which says the agent wrote the pull
   request and opened it in its owner's name, through the App. For an
   unreviewed change it says, where the review's result would be, that no
-  CodeRabbit review covers it, quoting the worker's reason as a code block,
+  CodeRabbit review covers it, quoting the worker's reason as a wrapped `codeBlock`,
   withheld if it looks like it holds a credential, and how it waits for its
   owner, a draft or, where drafts can't be, labeled. When review-held files were
   modified (`ProtectedSummary`, deduplicating exact original paths before
-  escaping whitespace), `Body` and `Handoff` list the modified
+  escaping whitespace), `Body` (`fencedBlock`) and `Handoff` list the modified
   review-held paths for owner review and keep the pull request a held draft
   (`needs-human`), stating that submitting a new review or posting a qualifying
   new unedited top-level owner comment (excluding edited comments, `/sync`, and
   single-line `@coderabbitai` commands) lifts `needs-human`, while unresolved
   threads or that qualifying comment start a fix round and a held draft stays a
-  draft until the owner marks it ready. When local CodeRabbit CLI
+  draft until the owner marks it ready. Finding and question lists format each
+  entry with a `[severity] path:line — title` header (plus bypass tag in
+  `BypassedSummary`) and `2`-space wrapped continuations: `nonBlockingList`
+  remains title-only, while `questionList` and `BypassedSummary` render
+  `2`-space indented, wrapped multi-line `Comment`/`Note` blocks underneath
+  with blank lines separating entries. When local CodeRabbit CLI
   findings were bypassed (`BypassedSummary`), `Body` includes a defused summary
   of them for manual review and keeps the pull request a draft when any bypassed
   finding was blocking (`HasBypassedBlocking()`); when the latest review log
@@ -170,10 +185,9 @@ or squash commit on the default branch.
   blocking severity; and when the latest review log included speculative
   `Question:` verification probes (`IsQuestion()`), `Body` renders a defused,
   credential-scrubbed list under `Verification questions` for manual owner
-  review. It closes with
-  the run's cost: its rounds, the model they ran on, as inline code and
-  defused like any text a result brings, its CodeRabbit reviews and its
-  tokens.
+  review. It closes with a horizontal rule, a standalone run-telemetry line
+  (task ID, rounds, optional defused inline-code model ID, CodeRabbit CLI
+  reviews, and tokens), and a separate workflow status / next-step paragraph.
 - `AgentMarker`, a hidden HTML comment, is in the description and in every
   comment the agent posts on a pull request. The agent posts as the owner,
   so the marker, from the owner's account, is how the resolver tells the

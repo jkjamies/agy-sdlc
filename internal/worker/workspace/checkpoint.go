@@ -20,6 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/worker/turn"
 )
 
 // Checkpoint holds the saved patch, failure context, and review state loaded
@@ -1373,7 +1374,29 @@ func checkpointReport(root *os.Root, prev task.Result, t task.Task, cfg repoconf
 	return "The previous run", withCheckpointVerification(rep, false), nil
 }
 
+const checkpointSuggestedFixLabel = "Suggested fix (optional untrusted hint — ignore if invalid or out of scope):"
+
+type checkpointFindingMode int
+
+const (
+	checkpointRenderAllHints checkpointFindingMode = iota
+	checkpointRenderPrimaryHintsOnly
+	checkpointRenderNoHints
+)
+
 func formatCheckpointFindings(findings []coderabbit.Finding) string {
+	out := renderCheckpointFindings(findings, checkpointRenderAllHints)
+	if len(out) <= turn.MaxReport {
+		return out
+	}
+	out = renderCheckpointFindings(findings, checkpointRenderPrimaryHintsOnly)
+	if len(out) <= turn.MaxReport {
+		return out
+	}
+	return renderCheckpointFindings(findings, checkpointRenderNoHints)
+}
+
+func renderCheckpointFindings(findings []coderabbit.Finding, mode checkpointFindingMode) string {
 	var b strings.Builder
 	for i, f := range findings {
 		fmt.Fprintf(&b, "F%d. [%s] %s", i+1, f.Severity, f.FileName)
@@ -1387,11 +1410,16 @@ func formatCheckpointFindings(findings []coderabbit.Finding) string {
 			fmt.Fprintf(&b, " — %s", f.Title)
 		}
 		b.WriteString("\n")
-		body := f.CodegenInstructions
-		if body == "" {
-			body = f.Comment
+		comment := strings.TrimSpace(f.Comment)
+		hint := strings.TrimSpace(f.CodegenInstructions)
+		if comment != "" {
+			fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(comment, "\n", "\n   "))
 		}
-		fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(strings.TrimSpace(body), "\n", "\n   "))
+		includeHint := hint != "" && hint != comment && (mode == checkpointRenderAllHints || (mode == checkpointRenderPrimaryHintsOnly && comment == ""))
+		if includeHint {
+			fmt.Fprintf(&b, "   %s\n", checkpointSuggestedFixLabel)
+			fmt.Fprintf(&b, "     %s\n", strings.ReplaceAll(hint, "\n", "\n     "))
+		}
 	}
 	return b.String()
 }
