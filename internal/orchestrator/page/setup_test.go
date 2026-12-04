@@ -216,8 +216,12 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 		`id="jira-project-PROJ" name="projects" type="checkbox" role="switch" value="PROJ"`, "— Example Project",
 		`id="jira-project-KW" name="projects" type="checkbox" role="switch" value="KW" checked`, "— KodalityWasm",
 		"saved</span> kept for this site, email and cloud ID",
-		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "&lt;i&gt;flaky&lt;/i&gt;", "Stop taking its GitHub issues", "takes its GitHub issues",
-		`action="/` + testKey + `/setup/repo"`, "<summary>Its settings</summary>",
+		"test: npm test", "&lt;b&gt;someone&lt;/b&gt;", "&lt;i&gt;flaky&lt;/i&gt;", "Stop taking its GitHub issues",
+		`data-jira-active="1"`, `<span class="tag repo-sources-tag ok">Sources: GitHub &#43; Jira</span>`,
+		`<span class="tag repo-coderabbit-tag ok">CodeRabbit: Deep</span>`,
+		"Taking GitHub issues from this repo. Jira is enabled globally and routes matching tickets here.",
+		`action="/` + testKey + `/setup/repo"`, "<summary>Settings</summary>",
+		"General &amp; Sources", "Limits &amp; Spend", "Save settings", `form="repo-settings-kodalitywasm"`,
 		`action="/` + testKey + `/setup/infer"`, `form="repo-infer-kodalitywasm"`, "Infer toolchain",
 		`action="/` + testKey + `/setup/notify"`, `action="/` + testKey + `/setup/doctor"`, `action="/` + testKey + `/setup/restart"`,
 		`action="/` + testKey + `/setup/stop"`, "keeps the orchestrator from starting at login",
@@ -535,9 +539,10 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	}
 	body := mainHTML(key + "setup?repos=all")
 	for _, want := range []string{
-		"CodeRabbit reviews its changes", "CodeRabbit review", "Turn CodeRabbit review off",
-		"CodeRabbit CLI deep review", "On (default): Round 1 runs", "Deep review", "Turn CodeRabbit CLI deep review off",
-		"CodeRabbit verify off", "CodeRabbit verify", "Turn CodeRabbit verify on",
+		`<span class="tag repo-coderabbit-tag ok">CodeRabbit: Deep</span>`,
+		"CLI &amp; PR Review", "Local CLI gate before push + draft PR review.", "Turn CodeRabbit review off",
+		"Deep Review", "Full PR policy on Round 1 (turn off for noisy legacy repos).", "Turn CodeRabbit CLI deep review off",
+		"PR Verify", "Turn CodeRabbit verify on",
 		`action="/` + testKey + `/setup/coderabbit"`, `action="/` + testKey + `/setup/coderabbit-deep"`, `action="/` + testKey + `/setup/coderabbit-verify"`,
 		`data-coderabbit-deep-off="0"`, `data-coderabbit-verify="0"`, `name="repos" value="all"`, `data-repo-view="all" aria-current="true"`, `placeholder="3"`, `empty uses <span class="mono">3</span>`,
 	} {
@@ -545,8 +550,8 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 			t.Errorf("setup, CodeRabbit on, lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "CLI standard review (--deep off)") || strings.Contains(body, "repo-deep-row is-disabled") {
-		t.Error("setup, default deep-on state, should not render the opted-out tag or disabled deep row")
+	if strings.Contains(body, "CodeRabbit: Standard") || strings.Contains(body, "CodeRabbit: Off (drafts)") || strings.Contains(body, "repo-deep-card is-disabled") || strings.Contains(body, "repo-cr-limits is-dimmed") {
+		t.Error("setup, default deep-on state, should not render opted-out/off pill or disabled/dimmed CodeRabbit controls")
 	}
 	// Every repo on the page can switch CodeRabbit review, deep review, and verify on or off in the orchestrator config.
 	if n := strings.Count(body, `setup/coderabbit"`); n != 2 {
@@ -563,22 +568,28 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	if !strings.Contains(body, `data-repo="kodalitywasm" hidden`) || strings.Contains(body, `data-repo="gone" hidden`) || !strings.Contains(body, `href="/`+testKey+`/setup?repos=all#repos"`) {
 		t.Errorf("setup by default should hide kodalitywasm (not set up) and show gone, with a pill to show all:\n%s", body)
 	}
-	// Opted-out deep review with review on shows the warning tag in .tags and enabled switch inside Its settings.
+	// Opted-out deep review with review on shows the Standard warning pill and enabled Deep card.
 	s.state.Repos[0].CodeRabbitDeepOff = true
 	body = mainHTML(key + "setup")
 	for _, want := range []string{
 		`data-coderabbit-deep-off="1"`,
-		`<span class="tag warn coderabbit-deep-tag">CLI standard review (--deep off)</span>`,
-		"Off: Round 1 runs standard diff-focused CLI review (recommended only for noisy legacy repos).",
+		`<span class="tag repo-coderabbit-tag warn">CodeRabbit: Standard</span>`,
+		"Off: Round 1 runs standard diff-focused CLI review.",
 		"Turn CodeRabbit CLI deep review on",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup, deep off with review on, lacks %q", want)
 		}
 	}
-	if strings.Contains(body, `data-repo="kodalitywasm" hidden`) || strings.Contains(body, "repo-deep-row is-disabled") {
-		t.Error("setup, deep off with review on, should show kodalitywasm in set-up view with an enabled deep row")
+	if strings.Contains(body, `data-repo="kodalitywasm" hidden`) || strings.Contains(body, "repo-deep-card is-disabled") || strings.Contains(body, "repo-cr-limits is-dimmed") {
+		t.Error("setup, deep off with review on, should show kodalitywasm in set-up view with enabled Deep card and undimmed limits")
 	}
+	// Deep off + Verify on renders Standard + Verify.
+	s.state.Repos[0].CodeRabbitVerify = true
+	if body := mainHTML(key + "setup"); !strings.Contains(body, `<span class="tag repo-coderabbit-tag warn">CodeRabbit: Standard &#43; Verify</span>`) {
+		t.Error("setup, deep off + verify on, lacks Standard + Verify pill")
+	}
+	s.state.Repos[0].CodeRabbitVerify = false
 	if w := f.post(t, key+"setup/coderabbit", url.Values{"repo": {"kodalitywasm"}, "on": {"0"}, "repos": {"all"}}, nil); w.Code != http.StatusSeeOther || !strings.HasPrefix(w.Header().Get("Location"), "/"+testKey+"/setup?repos=all&said=") {
 		t.Errorf("a switch from the full list = %d, back to %q; want the full list again", w.Code, w.Header().Get("Location"))
 	}
@@ -587,17 +598,30 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	s.state.Repos[0].CodeRabbitVerify = true
 	body = mainHTML(key + "setup")
 	for _, want := range []string{
-		"CodeRabbit off: its changes go up as drafts for you", "Turn CodeRabbit review on", `class="state warn"`,
-		"repo-deep-row is-disabled", "Enable CodeRabbit review on this repo to configure", `aria-checked="false" disabled>`,
-		"CodeRabbit verifies its drafts", "Turn CodeRabbit verify off", `data-coderabbit-verify="1"`,
+		`<span class="tag repo-coderabbit-tag warn">CodeRabbit: Verify only (drafts)</span>`,
+		"Off: verified changes open as drafts for you.", "Turn CodeRabbit review on",
+		"repo-deep-card is-disabled", "repo-cr-limits is-dimmed", "Enable Review on this repo to configure", `aria-checked="false" disabled>`,
+		"Turn CodeRabbit verify off", `data-coderabbit-verify="1"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup, CodeRabbit review off + verify on, lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "CLI standard review (--deep off)") {
-		t.Error("setup, CodeRabbit review off, should hide the CLI standard review (--deep off) tag")
+	if strings.Contains(body, "CodeRabbit: Standard") {
+		t.Error("setup, CodeRabbit review off, should not render the Standard pill")
 	}
+	s.state.Repos[0].CodeRabbitVerify = false
+	if body := mainHTML(key + "setup"); !strings.Contains(body, `<span class="tag repo-coderabbit-tag warn">CodeRabbit: Off (drafts)</span>`) {
+		t.Error("setup, CodeRabbit review off + verify off, lacks Off (drafts) pill")
+	}
+	s.state.Repos[0].CodeRabbitOff = false
+	s.state.Repos[0].CodeRabbitDeepOff = false
+	s.state.Repos[0].CodeRabbitVerify = true
+	if body := mainHTML(key + "setup"); !strings.Contains(body, `<span class="tag repo-coderabbit-tag ok">CodeRabbit: Deep &#43; Verify</span>`) {
+		t.Error("setup, CodeRabbit review on + deep on + verify on, lacks Deep + Verify pill")
+	}
+	s.state.Repos[0].CodeRabbitOff = true
+	s.state.Repos[0].CodeRabbitDeepOff = true
 	if w := f.post(t, key+"setup/coderabbit-deep", url.Values{"repo": {"kodalitywasm"}, "on": {"1"}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "CodeRabbit review is off") {
 		t.Errorf("POST coderabbit-deep while review off = %d:\n%s", w.Code, w.Body)
 	}

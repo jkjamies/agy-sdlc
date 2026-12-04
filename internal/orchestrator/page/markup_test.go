@@ -338,6 +338,7 @@ func TestEveryPageCanBeUsedWithoutAMouse(t *testing.T) {
 		`details.done-group>summary.group-head`, `details.discussion-group>summary.discussion-head`, `.rows.compact .row`,
 		`.round-history`, `.round-latest`, `.pass-group+.round-latest`, `.round-empty`,
 		`#review,#patch{scroll-margin-top:4.5rem}`, `.patch-add{color:var(--done);font-weight:600}`, `.patch-del{color:var(--fail);font-weight:600}`,
+		`.tag.brand{`, `.repo-tabs{`, `html:not(.js) .repo-tabs{display:none}`, `.repo-switch-card{`, `.repo-cr-limits.is-dimmed{`, `.repo-drawer-foot{`,
 	} {
 		if !strings.Contains(pages["status"], want) {
 			t.Errorf("the stylesheet lacks %q", want)
@@ -351,6 +352,50 @@ func TestEveryPageCanBeUsedWithoutAMouse(t *testing.T) {
 	}
 	if code := newFixture().get(t, "/"+testKey+"/").Code; code != http.StatusOK {
 		t.Fatalf("the page = %d", code)
+	}
+}
+
+func TestNoPageNestsFormsAndRepoTabsAreAccessible(t *testing.T) {
+	t.Parallel()
+	stripBlocks := regexp.MustCompile(`(?is)<(script|style)\b[^>]*>.*?</(script|style)>`)
+	formTagRE := regexp.MustCompile(`(?i)</?form\b[^>]*>`)
+	pages := everyPage(t)
+	for name, body := range pages {
+		markup := stripBlocks.ReplaceAllString(body, "")
+		depth := 0
+		for _, tok := range formTagRE.FindAllString(markup, -1) {
+			if strings.HasPrefix(strings.ToLower(tok), "</form") {
+				depth--
+				if depth < 0 {
+					t.Errorf("%s has an unexpected closing form tag: %s", name, tok)
+				}
+				continue
+			}
+			depth++
+			if depth > 1 {
+				t.Errorf("%s has nested <form> tags: %s", name, tok)
+			}
+		}
+		if depth != 0 {
+			t.Errorf("%s has %d unclosed <form> tag(s)", name, depth)
+		}
+	}
+	setup := pages["setup"]
+	for _, want := range []string{
+		`data-disclosure="repo-settings-kodalitywasm"`,
+		`class="repo-tabs" role="tablist" aria-label="Settings for kodalitywasm"`,
+		`role="tab" id="repo-tab-general-kodalitywasm" aria-selected="true" aria-controls="repo-panel-general-kodalitywasm" data-repo-tab="general" tabindex="0"`,
+		`role="tab" id="repo-tab-coderabbit-kodalitywasm" aria-selected="false" aria-controls="repo-panel-coderabbit-kodalitywasm" data-repo-tab="coderabbit" tabindex="-1"`,
+		`role="tab" id="repo-tab-limits-kodalitywasm" aria-selected="false" aria-controls="repo-panel-limits-kodalitywasm" data-repo-tab="limits" tabindex="-1"`,
+		`role="tabpanel" id="repo-panel-general-kodalitywasm" aria-labelledby="repo-tab-general-kodalitywasm" data-repo-panel="general"`,
+		`role="tabpanel" id="repo-panel-coderabbit-kodalitywasm" aria-labelledby="repo-tab-coderabbit-kodalitywasm" data-repo-panel="coderabbit"`,
+		`role="tabpanel" id="repo-panel-limits-kodalitywasm" aria-labelledby="repo-tab-limits-kodalitywasm" data-repo-panel="limits"`,
+		`id="repo-settings-kodalitywasm"`,
+		`form="repo-settings-kodalitywasm"`,
+	} {
+		if !strings.Contains(setup, want) {
+			t.Errorf("setup lacks accessible repo tab/form markup %q", want)
+		}
 	}
 }
 

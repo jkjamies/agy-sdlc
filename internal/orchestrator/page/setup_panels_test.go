@@ -22,14 +22,17 @@ func TestJiraHasItsOwnOnAndOffAndReposTheirGitHubIssues(t *testing.T) {
 	key := "/" + testKey + "/"
 	body := f.get(t, key+"setup").Body.String()
 	for _, want := range []string{"takes its tickets", "Stop taking Jira tickets", `action="/` + testKey + `/setup/jira-on"`, `name="on" value="0"`,
-		"takes its GitHub issues", "Stop taking its GitHub issues"} {
+		`data-jira-active="1"`, `<span class="tag repo-sources-tag ok">Sources: GitHub &#43; Jira</span>`,
+		"Taking GitHub issues from this repo. Jira is enabled globally and routes matching tickets here.", "Stop taking its GitHub issues"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup, Jira on, lacks %q", want)
 		}
 	}
 	s.state.Jira.Off = true
 	body = f.get(t, key+"setup").Body.String()
-	for _, want := range []string{">off<", "Take Jira tickets", `name="on" value="1"`} {
+	for _, want := range []string{">off<", "Take Jira tickets", `name="on" value="1"`,
+		`data-jira-active="0"`, `<span class="tag repo-sources-tag ok">Sources: GitHub</span>`,
+		"Taking GitHub issues from this repo. Global Jira intake is currently off."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup, Jira off, lacks %q", want)
 		}
@@ -364,6 +367,66 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 	f.page.Setup.Star = nil
 	if w := f.post(t, key+"setup/star", url.Values{"repo": {"beta-api"}, "on": {"1"}}, nil); w.Code != http.StatusNotFound {
 		t.Errorf("star without handler = %d; want 404", w.Code)
+	}
+}
+
+func TestRepoStatusPillsAndJiraActiveStates(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		jira JiraState
+		want bool
+	}{
+		{"empty", JiraState{}, false},
+		{"no token", JiraState{Site: "https://acme.atlassian.net", Projects: "KW"}, false},
+		{"off", JiraState{Site: "https://acme.atlassian.net", Projects: "KW", HasToken: true, Off: true}, false},
+		{"no selected projects", JiraState{Site: "https://acme.atlassian.net", HasToken: true}, false},
+		{"active", JiraState{Site: "https://acme.atlassian.net", Projects: "KW", HasToken: true}, true},
+	} {
+		if got := tc.jira.Active(); got != tc.want {
+			t.Errorf("JiraState(%s).Active() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		tickets, jiraActive   bool
+		label, class, summary string
+	}{
+		{true, true, "Sources: GitHub + Jira", "ok", "Taking GitHub issues from this repo. Jira is enabled globally and routes matching tickets here."},
+		{true, false, "Sources: GitHub", "ok", "Taking GitHub issues from this repo. Global Jira intake is currently off."},
+		{false, true, "Sources: Jira", "brand", "GitHub issues are off for this repo. Jira is enabled globally and routes matching tickets here."},
+		{false, false, "No ticket intake", "", "GitHub issues are off for this repo, and global Jira intake is off."},
+	} {
+		r := RepoState{Tickets: tc.tickets}
+		if got := r.SourcesLabel(tc.jiraActive); got != tc.label {
+			t.Errorf("SourcesLabel(%v,%v) = %q, want %q", tc.tickets, tc.jiraActive, got, tc.label)
+		}
+		if got := r.SourcesClass(tc.jiraActive); got != tc.class {
+			t.Errorf("SourcesClass(%v,%v) = %q, want %q", tc.tickets, tc.jiraActive, got, tc.class)
+		}
+		if got := r.IntakeSummary(tc.jiraActive); got != tc.summary {
+			t.Errorf("IntakeSummary(%v,%v) = %q, want %q", tc.tickets, tc.jiraActive, got, tc.summary)
+		}
+	}
+	for _, tc := range []struct {
+		off, deepOff, verify bool
+		label, class         string
+	}{
+		{false, false, true, "CodeRabbit: Deep + Verify", "ok"},
+		{false, false, false, "CodeRabbit: Deep", "ok"},
+		{false, true, true, "CodeRabbit: Standard + Verify", "warn"},
+		{false, true, false, "CodeRabbit: Standard", "warn"},
+		{true, false, true, "CodeRabbit: Verify only (drafts)", "warn"},
+		{true, true, true, "CodeRabbit: Verify only (drafts)", "warn"},
+		{true, false, false, "CodeRabbit: Off (drafts)", "warn"},
+		{true, true, false, "CodeRabbit: Off (drafts)", "warn"},
+	} {
+		r := RepoState{CodeRabbitOff: tc.off, CodeRabbitDeepOff: tc.deepOff, CodeRabbitVerify: tc.verify}
+		if got := r.CodeRabbitLabel(); got != tc.label {
+			t.Errorf("CodeRabbitLabel(%v,%v,%v) = %q, want %q", tc.off, tc.deepOff, tc.verify, got, tc.label)
+		}
+		if got := r.CodeRabbitClass(); got != tc.class {
+			t.Errorf("CodeRabbitClass(%v,%v,%v) = %q, want %q", tc.off, tc.deepOff, tc.verify, got, tc.class)
+		}
 	}
 }
 
