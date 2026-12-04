@@ -459,9 +459,10 @@ lives in [layout](/modules/layout.md).
   reset to `0` whenever all local gates pass and a CodeRabbit CLI review starts a
   new review-fix cycle, while CodeRabbit
   CLI reviews iterate up to `budget.Reviews()` (default 5) via
-  `Reviewer.ReviewWith`, passing `Deep: r.res.ReviewsUsed == 0` and
-  `Fresh: r.res.ReviewsUsed == 0` so Checkout Review #1 runs `--deep --fresh
-  --agent` and in-checkout follow-up passes omit both flags (`--agent`) to reuse
+  `Reviewer.ReviewWith`, passing `Deep: !cfg.CodeRabbitDeepOff && reviewsUsed == 0`
+  and `Fresh: reviewsUsed == 0` so Checkout Review #1 runs `--deep --fresh
+  --agent` by default (or `--fresh --agent` when `coderabbit_deep_off` is set)
+  and in-checkout follow-up passes omit both flags (`--agent`) to reuse
   CodeRabbit's local checkpoint. On Rounds 2+ (including
   `task.Resume` after a completed prior review and base-sync runs seeded by
   `seedMergeReviewedFiles`), `classifyReview` ignores speculative `Question:`

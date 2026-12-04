@@ -41,6 +41,9 @@ type Setup struct {
 	// CodeRabbit turns the CodeRabbit CLI review of repo's changes on, or
 	// off, when they go up unreviewed, as drafts for the owner.
 	CodeRabbit func(repo string, on bool) (string, error)
+	// CodeRabbitDeep turns CodeRabbit CLI --deep on or off for repo's
+	// Checkout Review #1.
+	CodeRabbitDeep func(repo string, on bool) (string, error)
 	// CodeRabbitVerify turns PR-side CodeRabbit Verify on or off for repo's
 	// draft pull requests.
 	CodeRabbitVerify func(repo string, on bool) (string, error)
@@ -272,6 +275,7 @@ type RepoState struct {
 	Tickets              bool     // its GitHub issues are tickets, new ones too
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	CodeRabbitOff        bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
+	CodeRabbitDeepOff    bool     // Checkout Review #1 omits --deep (standard diff-focused CLI review)
 	CodeRabbitVerify     bool     // its draft pull requests ask CodeRabbit to verify each head
 	CustomBase           bool     // its base branch was explicitly saved by the owner
 	Configured           bool     // it has owner settings beyond what RepoState's own fields list
@@ -280,8 +284,8 @@ type RepoState struct {
 }
 
 // BaseSetUp reports whether the repository has checks, settings or a problem
-// independent of its Starred, Tickets, CodeRabbitOff and CodeRabbitVerify
-// switches.
+// independent of its Starred, Tickets, CodeRabbitOff, CodeRabbitDeepOff and
+// CodeRabbitVerify switches.
 func (r RepoState) BaseSetUp() bool {
 	return r.Configured || r.CustomBase || len(r.Checks) > 0 || r.Model != "" || len(r.Reviewers) > 0 ||
 		len(r.IgnoreChecks) > 0 || r.Sandboxed || r.Problem != ""
@@ -291,7 +295,7 @@ func (r RepoState) BaseSetUp() bool {
 // starred: it takes GitHub issues, has checks or a setting of the owner's,
 // or has a problem to show.
 func (r RepoState) OtherSetUp() bool {
-	return r.Tickets || r.CodeRabbitOff || r.CodeRabbitVerify || r.BaseSetUp()
+	return r.Tickets || r.CodeRabbitOff || r.CodeRabbitDeepOff || r.CodeRabbitVerify || r.BaseSetUp()
 }
 
 // SetUp reports whether the owner has set the repository up: it is starred,

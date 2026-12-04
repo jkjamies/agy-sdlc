@@ -103,10 +103,16 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	run(repoCmd, "set", "kodalitywasm", "--base", "develop", "--model", "gemini-4-argon")
 	run(agyRulesCmd, "--write", "--agy-settings", settings)
 	run(jiraCmd, "off")
-	// CodeRabbit review off, on and off again; verify on, off and on again.
+	// CodeRabbit review off, on, deep review off/on/off, review off again (preserving deep_off); verify on, off and on again.
 	run(repoCmd, "coderabbit", "kodalitywasm", "off")
 	run(repoCmd, "coderabbit", "kodalitywasm", "on")
+	run(repoCmd, "coderabbit-deep", "kodalitywasm", "off")
+	run(repoCmd, "coderabbit-deep", "kodalitywasm", "on")
+	run(repoCmd, "coderabbit-deep", "kodalitywasm", "off")
 	run(repoCmd, "coderabbit", "kodalitywasm", "off")
+	if code, err := repoCmd([]string{"coderabbit-deep", "kodalitywasm", "on"}); code != 1 || err == nil {
+		t.Fatalf("CLI coderabbit-deep while review off = %d, %v; want refusal", code, err)
+	}
 	run(repoCmd, "coderabbit-verify", "kodalitywasm", "on")
 	run(repoCmd, "coderabbit-verify", "kodalitywasm", "off")
 	run(repoCmd, "coderabbit-verify", "kodalitywasm", "on")
@@ -118,7 +124,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		`{"client_id": "Iv23liTEST", "owner": "jkjamies", "review_bots": ["coderabbitai[bot]"], "api": "`+github.URL+`", "web": "`+github.URL+`", "commit_author": "owner"}`)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json"),
 		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": ["KW"], "off": true},
-		  "github": [{"repo": "kodalitywasm", "off": true, "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "coderabbit_verify": true, "model": "gemini-4-argon", "custom_base": true}],
+		  "github": [{"repo": "kodalitywasm", "off": true, "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "coderabbit_deep_off": true, "coderabbit_verify": true, "model": "gemini-4-argon", "custom_base": true}],
 		  "agent_model": {"default": "gemini-3.8-flash-medium", "hydrator": "gemini-4-hydrogen-high", "rules": [{"kind": "feature", "risk": "high", "model": "gemini-4-argon"}, {"kind": "docs", "repo": "kodalitywasm", "model": "gemini-3.8-flash-low"}]}}`)
 	work, err := filepath.EvalSymlinks(filepath.Join(cliHome, ".agy-sdlc", "work"))
 	if err != nil {
@@ -139,7 +145,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		t.Error(err)
 	}
 	_, cliEnv := newFlags("serve")
-	if cfg, err := cliEnv.loadRepo("kodalitywasm"); err != nil || cfg.BaseBranch != "develop" || cfg.Model != "gemini-4-argon" || !cfg.CodeRabbitOff || !cfg.CodeRabbitVerify {
+	if cfg, err := cliEnv.loadRepo("kodalitywasm"); err != nil || cfg.BaseBranch != "develop" || cfg.Model != "gemini-4-argon" || !cfg.CodeRabbitOff || !cfg.CodeRabbitDeepOff || !cfg.CodeRabbitVerify {
 		t.Errorf("loadRepo(kodalitywasm) = %+v, %v", cfg, err)
 	}
 
@@ -173,7 +179,13 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	must(s.JiraOn(false))
 	must(s.CodeRabbit("kodalitywasm", false))
 	must(s.CodeRabbit("kodalitywasm", true))
+	must(s.CodeRabbitDeep("kodalitywasm", false))
+	must(s.CodeRabbitDeep("kodalitywasm", true))
+	must(s.CodeRabbitDeep("kodalitywasm", false))
 	must(s.CodeRabbit("kodalitywasm", false))
+	if _, err := s.CodeRabbitDeep("kodalitywasm", true); err == nil {
+		t.Fatal("page CodeRabbitDeep while review off succeeded; want refusal")
+	}
 	must(s.CodeRabbitVerify("kodalitywasm", true))
 	must(s.CodeRabbitVerify("kodalitywasm", false))
 	must(s.CodeRabbitVerify("kodalitywasm", true))
@@ -181,8 +193,8 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	if st := s.State(); st.Agent.Default != "gemini-3.8-flash-medium" || st.Agent.Hydrator != "gemini-4-hydrogen-high" || st.Agent.Rules != "feature high = gemini-4-argon\ndocs repo:kodalitywasm = gemini-3.8-flash-low" {
 		t.Errorf("the page's agent models = %+v; it shows them as the form takes them", st.Agent)
 	}
-	if st := s.State(); len(st.Repos) != 1 || !st.Repos[0].CodeRabbitOff || !st.Repos[0].CodeRabbitVerify {
-		t.Errorf("the page's repos = %+v; it shows CodeRabbit review off and verify on", st.Repos)
+	if st := s.State(); len(st.Repos) != 1 || !st.Repos[0].CodeRabbitOff || !st.Repos[0].CodeRabbitDeepOff || !st.Repos[0].CodeRabbitVerify {
+		t.Errorf("the page's repos = %+v; it shows CodeRabbit review off, deep off and verify on", st.Repos)
 	}
 
 	if got := homeFiles(t, pageHome); !reflect.DeepEqual(got, cli) {

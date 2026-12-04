@@ -233,7 +233,7 @@ const syncReposPanel = () => {
 
 	items.forEach((li) => {
 		const isStarred = li.dataset.starred === "1";
-		const isSetUp = isStarred || li.dataset.tickets === "1" || li.dataset.coderabbitOff === "1" || li.dataset.coderabbitVerify === "1" || li.dataset.baseSetup === "1";
+		const isSetUp = isStarred || li.dataset.tickets === "1" || li.dataset.coderabbitOff === "1" || li.dataset.coderabbitDeepOff === "1" || li.dataset.coderabbitVerify === "1" || li.dataset.baseSetup === "1";
 		if (isStarred) {
 			starredTotal++;
 		}
@@ -521,6 +521,63 @@ const applyTicketsDom = (st) => {
 	}
 };
 
+const syncCoderabbitDeepUi = (li) => {
+	const reviewOff = li.dataset.coderabbitOff === "1";
+	const deepOn = li.dataset.coderabbitDeepOff !== "1";
+	const row = li.querySelector(".repo-deep-row");
+	if (row) {
+		row.classList.toggle("is-disabled", reviewOff);
+	}
+	const form = li.querySelector("form.repo-coderabbit-deep-form");
+	const btn = form?.querySelector("button.switch");
+	const onInput = form?.elements.namedItem("on");
+	if (onInput instanceof HTMLInputElement) {
+		onInput.value = deepOn ? "0" : "1";
+	}
+	if (btn) {
+		btn.disabled = reviewOff;
+		btn.classList.toggle("on", deepOn);
+		btn.setAttribute("aria-checked", deepOn ? "true" : "false");
+		const vh = btn.querySelector(".vh");
+		if (vh) {
+			vh.textContent = deepOn ? " Turn CodeRabbit CLI deep review off" : " Turn CodeRabbit CLI deep review on";
+		}
+	}
+	const hint = li.querySelector(".repo-deep-hint");
+	if (hint) {
+		const mono = document.createElement("span");
+		mono.className = "mono";
+		mono.textContent = "--deep";
+		if (reviewOff) {
+			hint.replaceChildren(
+				document.createTextNode("Enable CodeRabbit review on this repo to configure "),
+				mono,
+				document.createTextNode("."),
+			);
+		} else if (!deepOn) {
+			hint.textContent = "Off: Round 1 runs standard diff-focused CLI review (recommended only for noisy legacy repos).";
+		} else {
+			hint.replaceChildren(
+				document.createTextNode("On (default): Round 1 runs "),
+				mono,
+				document.createTextNode(" (full PR review policy); follow-ups stay incremental."),
+			);
+		}
+	}
+	const tags = li.querySelector(".tags");
+	const existing = tags?.querySelector(".coderabbit-deep-tag");
+	const showTag = !reviewOff && !deepOn;
+	if (showTag && tags && !existing) {
+		const badge = document.createElement("span");
+		badge.className = "tag warn coderabbit-deep-tag";
+		badge.textContent = "CLI standard review (--deep off)";
+		const before = tags.querySelector(".tag.ok, .tag.mono");
+		tags.insertBefore(badge, before);
+	} else if (!showTag && existing) {
+		existing.remove();
+	}
+};
+
 const applyCoderabbitDom = (st) => {
 	st.li.dataset.coderabbitOff = st.on ? "0" : "1";
 	const form = st.li.querySelector("form.repo-coderabbit-form");
@@ -542,6 +599,12 @@ const applyCoderabbitDom = (st) => {
 		badge.className = st.on ? "state ok" : "state warn";
 		badge.textContent = st.on ? "CodeRabbit reviews its changes" : "CodeRabbit off: its changes go up as drafts for you";
 	}
+	syncCoderabbitDeepUi(st.li);
+};
+
+const applyCoderabbitDeepDom = (st) => {
+	st.li.dataset.coderabbitDeepOff = st.on ? "0" : "1";
+	syncCoderabbitDeepUi(st.li);
 };
 
 const applyCoderabbitVerifyDom = (st) => {
@@ -815,6 +878,56 @@ document.addEventListener("submit", (ev) => {
 			return;
 		}
 	}
+	if (form instanceof HTMLFormElement && form.classList.contains("repo-coderabbit-deep-form") && typeof window.fetch === "function") {
+		const li = form.closest("li.repo-item");
+		const repoName = li instanceof HTMLLIElement ? (li.dataset.repo ?? "") : "";
+		if (li instanceof HTMLLIElement && repoName !== "") {
+			ev.preventDefault();
+			if (form.dataset.busy === "1" || li.dataset.coderabbitOff === "1") {
+				return;
+			}
+			form.dataset.busy = "1";
+			li.dataset.mutSeq = String(Number(li.dataset.mutSeq ?? "0") + 1);
+			const prev = li.dataset.coderabbitDeepOff !== "1";
+			const next = !prev;
+			const body = encodeFormBody({ form, sub: ev.submitter });
+			if (!li.hidden) {
+				li.dataset.keepVisible = "1";
+			}
+			applyCoderabbitDeepDom({ li, on: next });
+			flushRepoSearch();
+			void fetch(form.action, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+					"X-Requested-With": "fetch",
+				},
+				body,
+			}).then(async (res) => {
+				const msg = !res.ok ? await res.text() : "";
+				const curLi = findRepoItem(repoName) ?? li;
+				const curForm = curLi.querySelector("form.repo-coderabbit-deep-form") ?? form;
+				delete curForm.dataset.busy;
+				delete form.dataset.busy;
+				if (!res.ok) {
+					applyCoderabbitDeepDom({ li: curLi, on: prev });
+					syncReposPanel();
+					showProblemBanner({ msg, near: curLi });
+					return;
+				}
+				clearProblemBanner();
+			}).catch(() => {
+				const curLi = findRepoItem(repoName) ?? li;
+				const curForm = curLi.querySelector("form.repo-coderabbit-deep-form") ?? form;
+				delete curForm.dataset.busy;
+				delete form.dataset.busy;
+				applyCoderabbitDeepDom({ li: curLi, on: prev });
+				syncReposPanel();
+				showProblemBanner({ msg: "", near: curLi });
+			});
+			return;
+		}
+	}
 	if (form instanceof HTMLFormElement && form.classList.contains("repo-coderabbit-verify-form") && typeof window.fetch === "function") {
 		const li = form.closest("li.repo-item");
 		const repoName = li instanceof HTMLLIElement ? (li.dataset.repo ?? "") : "";
@@ -915,7 +1028,7 @@ document.addEventListener("submit", (ev) => {
 			}
 			form.dataset.busy = "1";
 			const startSeq = Number(li.dataset.mutSeq ?? "0");
-			const hadBusyToggle = ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form", "repo-coderabbit-verify-form"].some(
+			const hadBusyToggle = ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form", "repo-coderabbit-deep-form", "repo-coderabbit-verify-form"].some(
 				(cls) => li.querySelector("form." + cls)?.dataset.busy === "1",
 			);
 			const subBtn = ev.submitter instanceof HTMLButtonElement
@@ -966,7 +1079,7 @@ document.addEventListener("submit", (ev) => {
 					const curBase = li.querySelector('input[name="base"]')?.value;
 					const curModel = li.querySelector('input[name="model"]')?.value;
 					let hasBusyToggle = false;
-					for (const cls of ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form", "repo-coderabbit-verify-form"]) {
+					for (const cls of ["repo-star-form", "repo-tickets-form", "repo-coderabbit-form", "repo-coderabbit-deep-form", "repo-coderabbit-verify-form"]) {
 						if (li.querySelector("form." + cls)?.dataset.busy === "1") {
 							hasBusyToggle = true;
 							const dstForm = nextLi.querySelector("form." + cls);
@@ -988,6 +1101,7 @@ document.addEventListener("submit", (ev) => {
 						applyStarDom({ li: nextLi, starred: li.dataset.starred === "1" });
 						applyTicketsDom({ li: nextLi, on: li.dataset.tickets === "1" });
 						applyCoderabbitDom({ li: nextLi, on: li.dataset.coderabbitOff !== "1" });
+						applyCoderabbitDeepDom({ li: nextLi, on: li.dataset.coderabbitDeepOff !== "1" });
 						applyCoderabbitVerifyDom({ li: nextLi, on: li.dataset.coderabbitVerify === "1" });
 					}
 					const nextBase = nextLi.querySelector('input[name="base"]');
@@ -1013,6 +1127,7 @@ document.addEventListener("submit", (ev) => {
 							"form.repo-star-form button",
 							"form.repo-tickets-form button",
 							"form.repo-coderabbit-form button",
+							"form.repo-coderabbit-deep-form button",
 							"form.repo-coderabbit-verify-form button",
 							"details.more > summary",
 						]) {

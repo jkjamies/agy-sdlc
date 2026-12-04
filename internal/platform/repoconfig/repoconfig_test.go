@@ -293,6 +293,29 @@ func TestCodeRabbitVerifyDefaultsOffAndParses(t *testing.T) {
 	}
 }
 
+func TestCodeRabbitDeepOffDefaultsFalseAndParses(t *testing.T) {
+	c, err := Parse([]byte(sampleConfig), "kodalitywasm")
+	if err != nil || c.CodeRabbitDeepOff {
+		t.Fatalf("Parse() = %v, coderabbit_deep_off %v; false (--deep on) unless set", err, c.CodeRabbitDeepOff)
+	}
+	if b, err := json.Marshal(c); err != nil || strings.Contains(string(b), "coderabbit_deep_off") {
+		t.Fatalf("Marshal(default) = %s, %v; false omits coderabbit_deep_off", b, err)
+	}
+	off := strings.Replace(sampleConfig, `"model"`, `"coderabbit_deep_off": true, "model"`, 1)
+	c, err = Parse([]byte(off), "kodalitywasm")
+	if err != nil || !c.CodeRabbitDeepOff {
+		t.Fatalf("Parse(coderabbit_deep_off) = %v, coderabbit_deep_off %v", err, c.CodeRabbitDeepOff)
+	}
+	if b, err := json.Marshal(c); err != nil || !strings.Contains(string(b), `"coderabbit_deep_off":true`) {
+		t.Fatalf("Marshal(deep_off) = %s, %v; want coderabbit_deep_off:true", b, err)
+	}
+	both := strings.Replace(sampleConfig, `"model"`, `"coderabbit_off": true, "coderabbit_deep_off": true, "model"`, 1)
+	c, err = Parse([]byte(both), "kodalitywasm")
+	if err != nil || !c.CodeRabbitOff || !c.CodeRabbitDeepOff {
+		t.Fatalf("Parse(coderabbit_off+deep_off) = %v, off=%v deep_off=%v", err, c.CodeRabbitOff, c.CodeRabbitDeepOff)
+	}
+}
+
 func TestTheModelIsAModelsName(t *testing.T) {
 	for model, ok := range map[string]bool{"gemini-4-argon": true, "": true, "--sandbox=false": false, "two words": false} {
 		var m map[string]any
