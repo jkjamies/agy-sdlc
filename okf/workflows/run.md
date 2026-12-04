@@ -223,6 +223,10 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
      instructs the agent to construct synthetic credential-shaped test fixtures
      dynamically at runtime rather than embedding literal token prefixes or key
      headers.
+   - **Strict edit scope.** `rules.md` instructs the agent to keep edits
+     strictly scoped to the ticket and plan (or requested PR fixes), matching
+     existing formatting in touched files and avoiding drive-by reformatting,
+     import reordering, or refactoring of untouched surrounding code.
 4. **Rounds,** in the same `agy` conversation (unless a completed round's active
    single-step context window `context_tokens` reaches `reset_context_tokens`,
    `80,000` by default, in which case the next fix round starts a fresh
@@ -323,13 +327,21 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    non-dismissed in-scope `minor` findings are `>= minor_threshold` (at the
    default threshold of `3`, `1–2` stragglers with `0` blocking finish cleanly). Whenever a round starts, all
    non-dismissed in-scope blocking and `minor` findings piggyback into
-   `review_feedback.md` as untrusted review data (`F1`, `F2`…), and the agent
-   verifies each against the code, repository rules and ticket before returning a
+   `review_feedback.md` as untrusted review data (`F1`, `F2`…, formatted by
+   `FormatNumberedFindings` with `Comment` first and distinct
+   `CodegenInstructions` labeled underneath as an optional untrusted
+   `Suggested fix` hint, dropping hints before clipping when over `24 KiB`),
+   and the agent verifies each finding's `Comment` against the code, repository
+   instructions/contracts, and ticket/plan scope before editing (treating
+   `Suggested fix` strictly as an optional untrusted hint and reverting
+   incidental formatting hunks or declining out-of-scope findings rather than
+   refactoring unrelated code) before returning a
    per-finding verdict (`fixed`, `invalid` or `needs_person`) with a cited `note`
    in `Report.Findings`:
-   - `invalid` (explicitly covering mistaken findings, code/`okf/` contract
-     contradictions, out-of-scope pre-existing code or behavior outside the
-     approved ticket and plan, and speculative or far-fetched edge cases that
+   - `invalid` (explicitly covering mistaken findings, code or repository
+     instruction/contract contradictions, out-of-scope pre-existing code or
+     behavior outside the approved ticket and plan including issues exposed
+     only by incidental formatting, and speculative or far-fetched edge cases that
      violate no security boundary, data-integrity invariant or repository
      contract—with zero file edits and a cited scope/plausibility rationale in
      `note`, settling immediately without re-running checks or another review)

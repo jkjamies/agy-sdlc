@@ -68,7 +68,10 @@ lives in [layout](/modules/layout.md).
     `prompts/protected_scope_hard.md`, `prompts/protected_scope_held.md`,
     `prompts/protected_scope_none.md`,
     `prompts/command_scope.md` and `prompts/command_scope_none.md` templates):
-    edit files only inside the checkout and read files only inside the checkout
+    edit files only inside the checkout, keep edits strictly scoped to the ticket
+    and plan (or requested PR fixes) while matching existing formatting and
+    avoiding drive-by reformatting, import reordering, or refactoring of
+    untouched surrounding code, and read files only inside the checkout
     plus any worker-staged `Deps.ReadOnlyDirs` (such as a base sync's
     `/tmp/sdlc-diff-*` chunk directory or staged check log `/tmp/sdlc-logs-*`
     directory, which `read_scope_readonly.md` explicitly permits reading and
@@ -178,13 +181,14 @@ lives in [layout](/modules/layout.md).
   unresolved markerless conflicts, offending symlink paths, `path (rule)` credential
   findings (never matched text, instructing removal or runtime-constructed
   synthetic test fixtures), or the actionable non-dismissed blocking and `minor`
-  CodeRabbit CLI findings (`F1`…, at most 24 KB), as a fenced untrusted report. `reviewFeedback` instructs the
-  agent to verify each finding adversarially against the current code,
-  repository rules and approved ticket/plan, never apply a suggestion that
-  introduces a bug or violates a contract, fix real bugs, race conditions and
-  security findings, and return a per-finding verdict (`fixed`, `invalid` for
-  mistaken findings, code/`okf/` contract contradictions, out-of-scope pre-existing
-  code/behavior outside the approved ticket and plan, or speculative/far-fetched
+  findings (`F1`…, at most 24 KB, rendered via `FormatNumberedFindings` with
+  `Comment` first as the primary critique and distinct `CodegenInstructions`
+  labeled underneath as an optional untrusted `Suggested fix` hint, dropping
+  hints before clipping if combined output exceeds `24 KiB`), as a fenced untrusted report. `reviewFeedback` instructs the
+  agent to verify each finding's `Comment` adversarially against the current code,
+  repository instructions and contracts, and approved ticket/plan scope before editing, treat `Suggested fix` strictly as an optional untrusted hint (ignoring it when invalid or out of scope and keeping valid fixes minimal), revert incidental formatting hunks or return `"invalid"` rather than refactoring unrelated code, and return a per-finding verdict (`fixed`, `invalid` for
+  mistaken findings, code or repository instruction/contract contradictions, out-of-scope pre-existing
+  code/behavior outside the approved ticket and plan including issues exposed only by incidental formatting, or speculative/far-fetched
   edge cases violating no security boundary, data-integrity invariant or
   repository contract—making zero file edits and citing the scope/plausibility
   rationale in `note`, or `needs_person` for owner decisions including approved

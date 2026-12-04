@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
@@ -1636,5 +1637,93 @@ func TestConflictSeparatorCheckpointHelpers(t *testing.T) {
 	}
 	if _, err := LoadCheckpoint(outDir, tk, cfg); err == nil {
 		t.Fatal("LoadCheckpoint(bad ConflictSeparators) succeeded, want error")
+	}
+}
+
+func TestFormatCheckpointFindingsCommentHintAndBudget(t *testing.T) {
+	t.Parallel()
+	formatted := formatCheckpointFindings([]coderabbit.Finding{
+		{
+			Severity:            "major",
+			FileName:            "a.go",
+			StartLine:           3,
+			EndLine:             7,
+			Title:               "Both fields",
+			Comment:             "Primary critique\nsecond line",
+			CodegenInstructions: "Hint step 1\nHint step 2",
+		},
+		{
+			Severity:            "minor",
+			FileName:            "b.go",
+			Title:               "Duplicate hint",
+			Comment:             "Identical text.",
+			CodegenInstructions: " Identical text. ",
+		},
+		{
+			Severity: "minor",
+			FileName: "c.go",
+			Title:    "Comment only",
+			Comment:  "Only comment.",
+		},
+		{
+			Severity:            "minor",
+			FileName:            "d.go",
+			Title:               "Hint only",
+			CodegenInstructions: "Only hint.",
+		},
+	})
+	commentIdx := strings.Index(formatted, "Primary critique\n   second line")
+	labelIdx := strings.Index(formatted, suggestedFixLabel)
+	hintIdx := strings.Index(formatted, "Hint step 1\n   Hint step 2")
+	if commentIdx < 0 || labelIdx < 0 || hintIdx < 0 || !(commentIdx < labelIdx && labelIdx < hintIdx) {
+		t.Fatalf("expected Comment before labeled Suggested fix:\n%s", formatted)
+	}
+	if strings.Count(formatted, "Identical text.") != 1 {
+		t.Fatalf("expected identical Comment and CodegenInstructions to deduplicate:\n%s", formatted)
+	}
+	if strings.Contains(formatted, "Only comment.\n   "+suggestedFixLabel) {
+		t.Fatalf("unexpected Suggested fix label on comment-only finding:\n%s", formatted)
+	}
+	if !strings.Contains(formatted, "F4. [minor] d.go — Hint only\n   "+suggestedFixLabel+"\n   Only hint.\n") {
+		t.Fatalf("unexpected hint-only formatting:\n%s", formatted)
+	}
+
+	bigHint := strings.Repeat("h", maxCheckpointFindingsReport)
+	trimmed := formatCheckpointFindings([]coderabbit.Finding{
+		{
+			Severity:            "major",
+			FileName:            "one.go",
+			Title:               "Keep comment",
+			Comment:             "Primary critique one.",
+			CodegenInstructions: bigHint,
+		},
+		{
+			Severity:            "minor",
+			FileName:            "two.go",
+			Title:               "Keep primary hint",
+			CodegenInstructions: "Fallback hint two.",
+		},
+	})
+	if len(trimmed) > maxCheckpointFindingsReport || !strings.Contains(trimmed, "Primary critique one.") || !strings.Contains(trimmed, "Fallback hint two.") || strings.Contains(trimmed, bigHint) {
+		t.Fatalf("formatCheckpointFindings secondary overflow = %q", trimmed)
+	}
+
+	droppedAll := formatCheckpointFindings([]coderabbit.Finding{
+		{
+			Severity:            "major",
+			FileName:            "one.go",
+			Title:               "With comment",
+			Comment:             "Short critique.",
+			CodegenInstructions: "Short secondary hint.",
+		},
+		{
+			Severity:            "major",
+			FileName:            "two.go",
+			Title:               "Huge primary hint",
+			CodegenInstructions: bigHint,
+		},
+	})
+	if len(droppedAll) > maxCheckpointFindingsReport || strings.Contains(droppedAll, suggestedFixLabel) || !strings.Contains(droppedAll, "Short critique.") || !strings.Contains(droppedAll, "F2. [major] two.go — Huge primary hint") {
+		t.Fatalf("formatCheckpointFindings primary overflow = %q", droppedAll)
 	}
 }

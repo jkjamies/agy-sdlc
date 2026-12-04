@@ -1,5 +1,6 @@
 How to work in this run:
 - Edit files in the working tree only. Do not commit, push, create branches, or run any git command that changes anything.
+- Keep edits strictly scoped to the ticket and plan (or requested PR fixes): match the existing formatting in touched files, and avoid drive-by reformatting, import reordering, or refactoring of untouched surrounding code.
 - %s
 - %s
 - Never add or change a verification, approval or sign-off in anyone's name, such as a `verified:` entry, or a `Signed-off-by:` or `Reviewed-by:` line. Only a person can record that they checked something: where the repository's rules call for one, leave it to them and say so in your answer.

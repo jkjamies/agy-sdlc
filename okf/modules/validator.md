@@ -67,9 +67,17 @@ validator verification through typed values.
    persisted with a hashed `FingerprintID` so clipped or redacted titles keep
    bypass identity across resume, with `RestoreCheckpoint` skipping seeded
    entries lacking a valid `FingerprintID`), accumulates `ReviewStats`, clears any stale
-   `Progress.Addressing` when `StageReview` starts, and formats retryable
-   feedback using embedded templates under `internal/validator/validator/prompts/`
-   (`Feedback`). `VerifyRound` returns a typed `Outcome`: `KindPass`,
+   `Progress.Addressing` when `StageReview` starts, formats numbered findings
+   via `FormatNumberedFindings` (`Title` + `Comment` first as the primary
+   critique + distinct `CodegenInstructions` underneath under a labeled optional
+   untrusted `Suggested fix` hint, dropping secondary and then remaining hints
+   if combined output exceeds `maxReport` `24 KiB` before `Clip` runs), and
+   formats retryable feedback using repository-agnostic embedded templates under
+   `internal/validator/validator/prompts/` (`Feedback`, guiding adversarial
+   verification of `Comment` against code, repository instructions/contracts,
+   and ticket/plan scope before editing, ignoring `Suggested fix` on invalid or
+   out-of-scope findings, and reverting incidental formatting hunks or declining
+   pre-existing out-of-scope findings as `invalid`). `VerifyRound` returns a typed `Outcome`: `KindPass`,
    `KindRetry`, `KindNeedsHuman`, or `KindFailed`, with `Outcome.FixItems`
    (`[]task.ProgressItem` built from active blocking and `minor` findings via
    `ScrubFindingText`—scanning both raw text and an unclipped copy normalized to

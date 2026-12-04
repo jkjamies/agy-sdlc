@@ -1373,7 +1373,22 @@ func checkpointReport(root *os.Root, prev task.Result, t task.Task, cfg repoconf
 	return "The previous run", withCheckpointVerification(rep, false), nil
 }
 
+const (
+	maxCheckpointFindingsReport = 24 * 1024
+	suggestedFixLabel           = "Suggested fix (optional untrusted hint — ignore if invalid or out of scope):"
+)
+
 func formatCheckpointFindings(findings []coderabbit.Finding) string {
+	if out := renderCheckpointFindings(findings, true, true); len(out) <= maxCheckpointFindingsReport {
+		return out
+	}
+	if out := renderCheckpointFindings(findings, false, true); len(out) <= maxCheckpointFindingsReport {
+		return out
+	}
+	return renderCheckpointFindings(findings, false, false)
+}
+
+func renderCheckpointFindings(findings []coderabbit.Finding, includeSecondaryHints, includePrimaryHints bool) string {
 	var b strings.Builder
 	for i, f := range findings {
 		fmt.Fprintf(&b, "F%d. [%s] %s", i+1, f.Severity, f.FileName)
@@ -1387,11 +1402,21 @@ func formatCheckpointFindings(findings []coderabbit.Finding) string {
 			fmt.Fprintf(&b, " — %s", f.Title)
 		}
 		b.WriteString("\n")
-		body := f.CodegenInstructions
-		if body == "" {
-			body = f.Comment
+		comment := strings.TrimSpace(f.Comment)
+		hint := strings.TrimSpace(f.CodegenInstructions)
+		if hint == comment {
+			hint = ""
 		}
-		fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(strings.TrimSpace(body), "\n", "\n   "))
+		if comment != "" {
+			fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(comment, "\n", "\n   "))
+			if hint != "" && includeSecondaryHints {
+				fmt.Fprintf(&b, "   %s\n   %s\n", suggestedFixLabel, strings.ReplaceAll(hint, "\n", "\n   "))
+			}
+			continue
+		}
+		if hint != "" && includePrimaryHints {
+			fmt.Fprintf(&b, "   %s\n   %s\n", suggestedFixLabel, strings.ReplaceAll(hint, "\n", "\n   "))
+		}
 	}
 	return b.String()
 }

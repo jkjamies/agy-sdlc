@@ -34,7 +34,10 @@ var (
 	markerlessConflictReportTemplate string
 )
 
-const maxReport = 24 * 1024
+const (
+	maxReport         = 24 * 1024
+	suggestedFixLabel = "Suggested fix (optional untrusted hint — ignore if invalid or out of scope):"
+)
 
 // NumberedFinding pairs a local CodeRabbit CLI finding with its round ID
 // (F1, F2, ...).
@@ -121,8 +124,22 @@ func NumberFindings(findings []coderabbit.Finding) []NumberedFinding {
 	return out
 }
 
-// FormatNumberedFindings renders numbered findings into plain review text.
+// FormatNumberedFindings renders numbered findings into plain review text,
+// preferring Comment as the primary critique and appending distinct
+// CodegenInstructions as a labeled optional hint. When the combined output
+// exceeds maxReport, secondary and then remaining hints are dropped before any
+// caller clipping so every finding's ID, title, and Comment remain intact.
 func FormatNumberedFindings(findings []NumberedFinding) string {
+	if out := renderNumberedFindings(findings, true, true); len(out) <= maxReport {
+		return out
+	}
+	if out := renderNumberedFindings(findings, false, true); len(out) <= maxReport {
+		return out
+	}
+	return renderNumberedFindings(findings, false, false)
+}
+
+func renderNumberedFindings(findings []NumberedFinding, includeSecondaryHints, includePrimaryHints bool) string {
 	var b strings.Builder
 	for _, nf := range findings {
 		f := nf.Finding
@@ -137,11 +154,21 @@ func FormatNumberedFindings(findings []NumberedFinding) string {
 			fmt.Fprintf(&b, " — %s", f.Title)
 		}
 		b.WriteString("\n")
-		body := f.CodegenInstructions
-		if body == "" {
-			body = f.Comment
+		comment := strings.TrimSpace(f.Comment)
+		hint := strings.TrimSpace(f.CodegenInstructions)
+		if hint == comment {
+			hint = ""
 		}
-		fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(strings.TrimSpace(body), "\n", "\n   "))
+		if comment != "" {
+			fmt.Fprintf(&b, "   %s\n", strings.ReplaceAll(comment, "\n", "\n   "))
+			if hint != "" && includeSecondaryHints {
+				fmt.Fprintf(&b, "   %s\n   %s\n", suggestedFixLabel, strings.ReplaceAll(hint, "\n", "\n   "))
+			}
+			continue
+		}
+		if hint != "" && includePrimaryHints {
+			fmt.Fprintf(&b, "   %s\n   %s\n", suggestedFixLabel, strings.ReplaceAll(hint, "\n", "\n   "))
+		}
 	}
 	return b.String()
 }

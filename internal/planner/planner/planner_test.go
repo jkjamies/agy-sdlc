@@ -183,7 +183,7 @@ func TestPlannerChecksOutUpdatesRepoAndUsesRunnerGuidance(t *testing.T) {
 	if !strings.Contains(seenPrompts[0], "Call submit_triage tool.") || strings.Contains(seenPrompts[0], "JSON object the schema describes") {
 		t.Fatalf("triage prompt did not apply ADK submission guidance:\n%s", seenPrompts[0])
 	}
-	if !strings.Contains(seenPrompts[1], "AGENTS.md") || strings.Contains(seenPrompts[1], "MISSING.md") || !strings.Contains(seenPrompts[1], "REPO-FILES-fixedid") {
+	if !strings.Contains(seenPrompts[1], "AGENTS.md") || strings.Contains(seenPrompts[1], "MISSING.md") || !strings.Contains(seenPrompts[1], "REPO-FILES-fixedid") || !strings.Contains(seenPrompts[1], "strictly scoped to the ticket") {
 		t.Fatalf("plan prompt missing expected metadata:\n%s", seenPrompts[1])
 	}
 	if !slices.Equal(seenKinds, []agentrt.PlanSchemaKind{agentrt.PlanSchemaTriage, agentrt.PlanSchemaPlan}) || !slices.Equal(seenModels, []string{"gemini-2.5-pro", "gemini-2.5-pro"}) {
@@ -474,7 +474,7 @@ func TestPlannerRouteCombinedTargetsContextProgressAndDeltaPrompts(t *testing.T)
 	if len(comb.Targets) != 2 || comb.Targets[0].Path != "main.go" || comb.Targets[0].BlobSHA == "" || comb.Targets[1].Path != "new.go" || comb.Targets[1].BlobSHA != "" {
 		t.Fatalf("Targets = %+v", comb.Targets)
 	}
-	for _, want := range []string{"PRIOR-PLAN-", "PRIOR-TARGETS-", "TICKET-DIFF-", "DISCUSSION-", "CONTEXT-", "REPO-FILES-"} {
+	for _, want := range []string{"PRIOR-PLAN-", "PRIOR-TARGETS-", "TICKET-DIFF-", "DISCUSSION-", "CONTEXT-", "REPO-FILES-", "strictly scoped to the ticket"} {
 		if !strings.Contains(sawCombPrompt, want) {
 			t.Errorf("combined prompt missing %s", want)
 		}
