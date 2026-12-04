@@ -759,7 +759,8 @@ func TestBypassedFindingsHandOffAndReadLatestReviewLog(t *testing.T) {
 	p := &Published{Commit: "abc123"}
 	answerThreads(context.Background(), client, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", tk, res, false, "", p)
 	all := strings.Join(rec.calls, "\n")
-	if !p.Answered || !p.HandedOff || !strings.Contains(all, "bypassed blocking CodeRabbit CLI findings") || strings.Contains(all, "markPullRequestReadyForReview") {
+	flat := strings.ReplaceAll(all, `\n`, " ")
+	if !p.Answered || !p.HandedOff || !strings.Contains(flat, "bypassed blocking CodeRabbit CLI findings") || strings.Contains(all, "markPullRequestReadyForReview") {
 		t.Fatalf("published = %+v, calls:\n%s", p, all)
 	}
 
@@ -792,14 +793,14 @@ func TestBypassedFindingsHandOffAndReadLatestReviewLog(t *testing.T) {
 	clientUnrev := githubapp.Client{Auth: "token x", API: recUnrev.server(t).URL}
 	pUnrev := &Published{Commit: sha}
 	answerThreads(context.Background(), clientUnrev, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", syncTask, task.Result{Outcome: task.Unreviewed, Reason: "CodeRabbit CLI off"}, true, "", pUnrev)
-	if !pUnrev.HandedOff || !strings.Contains(strings.Join(recUnrev.calls, "\n"), "to sync with main, but no CodeRabbit review covers that change") {
+	if !pUnrev.HandedOff || !strings.Contains(strings.ReplaceAll(strings.Join(recUnrev.calls, "\n"), `\n`, " "), "to sync with main, but no CodeRabbit review covers that change") {
 		t.Fatalf("pure sync unreviewed handoff = %+v, calls:\n%s", pUnrev, strings.Join(recUnrev.calls, "\n"))
 	}
 	recByp := &recorder{}
 	clientByp := githubapp.Client{Auth: "token x", API: recByp.server(t).URL}
 	pByp := &Published{Commit: sha}
 	answerThreads(context.Background(), clientByp, app.Config{Owner: "jkjamies", CapLabel: "needs-human"}, "o", "r", syncTask, res, false, "", pByp)
-	if !pByp.HandedOff || !strings.Contains(strings.Join(recByp.calls, "\n"), "to sync with main, and bypassed blocking CodeRabbit CLI findings") {
+	if !pByp.HandedOff || !strings.Contains(strings.ReplaceAll(strings.Join(recByp.calls, "\n"), `\n`, " "), "to sync with main, and bypassed blocking CodeRabbit CLI findings") {
 		t.Fatalf("pure sync bypassed handoff = %+v, calls:\n%s", pByp, strings.Join(recByp.calls, "\n"))
 	}
 

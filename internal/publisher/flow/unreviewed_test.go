@@ -60,7 +60,7 @@ func TestAnUnreviewedChangeOpensAsADraftForItsOwner(t *testing.T) {
 	if body := f.body("POST /repos/o/r/pulls"); !strings.Contains(body, "No CodeRabbit review covers this change") || !strings.Contains(body, `"draft":true`) {
 		t.Fatalf("opened %s", body)
 	}
-	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(notes[0], "stays a draft until they make it ready") || !strings.Contains(notes[0], "executable file not found") {
+	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(strings.Join(strings.Fields(notes[0]), " "), "stays a draft until they make it ready") || !strings.Contains(strings.Join(strings.Fields(notes[0]), " "), "executable file not found") {
 		t.Fatalf("comments = %q", notes)
 	}
 	if held, err := dirs.held("kw", 7); err != nil || !held {
@@ -385,7 +385,7 @@ func TestHeldPathsOpenAsHeldDraftAndOwnerCommentDrivesFollowUpRound(t *testing.T
 	if len(notes) != 1 || !strings.Contains(notes[0], publish.HandoffMarker) || !strings.Contains(notes[0], "<!-- agy-sdlc:comment-501 -->") || !strings.Contains(notes[0], "addressed in "+nextSHA) {
 		t.Fatalf("fix round consolidated handoff = %q", notes)
 	}
-	if !strings.Contains(notes[0], "answered every pull request comment, and modified review-held files") {
+	if !strings.Contains(strings.Join(strings.Fields(notes[0]), " "), "answered every pull request comment, and modified review-held files") {
 		t.Fatalf("fix round handoff = %q", notes)
 	}
 	rec, err := readPRRecord(dirs.pr("kw", 7))

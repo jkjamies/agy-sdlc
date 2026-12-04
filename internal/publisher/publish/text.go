@@ -232,14 +232,14 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	}
 	if res.HasProtectedFiles() {
 		b.WriteString("\n**Review-held files need manual review.** This change modifies repository files that require the owner's review:\n\n")
-		b.WriteString(codeBlock(clipQuote(ProtectedSummary(res.ProtectedFiles))))
+		b.WriteString(fencedBlock(clipQuote(ProtectedSummary(res.ProtectedFiles))))
 	}
 
 	on := ""
 	if res.Model != nil && res.Model.ID != "" {
 		on = " on " + codeSpan(res.Model.ID)
 	}
-	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens). ",
+	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens).\n\n",
 		codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, res.TotalTokens)
 	switch {
 	case unreviewed && draft:
@@ -273,38 +273,49 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	return b.String()
 }
 
-func appendFindingHead(b *strings.Builder, f coderabbit.Finding) {
-	fmt.Fprintf(b, "[%s] %s", strings.ToLower(strings.TrimSpace(scrub(f.Severity))), scrub(f.FileName))
-	if f.StartLine > 0 {
-		fmt.Fprintf(b, ":%d", f.StartLine)
+func findingHead(severity, fileName string, startLine int) string {
+	sev := strings.ToLower(strings.TrimSpace(scrub(oneLine(severity))))
+	if sev == "" {
+		sev = "finding"
 	}
+	loc := clip(scrub(oneLine(fileName)), 300)
+	if loc == "" {
+		loc = "(file unknown)"
+	}
+	if startLine > 0 {
+		loc = fmt.Sprintf("%s:%d", loc, startLine)
+	}
+	return fmt.Sprintf("[%s] %s", sev, loc)
 }
 
 func nonBlockingList(findings []coderabbit.Finding) string {
 	var list strings.Builder
 	for _, f := range findings {
-		appendFindingHead(&list, f)
-		fmt.Fprintf(&list, " %s\n", scrub(oneLine(f.Title)))
+		head := findingHead(f.Severity, f.FileName, f.StartLine)
+		if title := scrub(oneLine(f.Title)); title != "" {
+			head += " — " + title
+		}
+		writeWrappedLines(&list, head, maxCodeBlockWidth, "", "  ")
 	}
-	return list.String()
+	return strings.TrimRight(list.String(), "\n")
 }
 
 func questionList(findings []coderabbit.Finding) string {
 	var list strings.Builder
-	for _, f := range findings {
-		appendFindingHead(&list, f)
-		title := clip(scrub(oneLine(f.Title)), maxReplyLine)
-		comment := clip(scrub(oneLine(f.Comment)), maxReplyLine)
-		switch {
-		case title != "" && comment != "":
-			fmt.Fprintf(&list, " %s — %s\n", title, comment)
-		case title != "":
-			fmt.Fprintf(&list, " %s\n", title)
-		default:
-			fmt.Fprintf(&list, " %s\n", comment)
+	for i, f := range findings {
+		if i > 0 {
+			list.WriteByte('\n')
+		}
+		head := findingHead(f.Severity, f.FileName, f.StartLine)
+		if title := clip(scrub(oneLine(f.Title)), maxReplyLine); title != "" {
+			head += " — " + title
+		}
+		writeWrappedLines(&list, head, maxCodeBlockWidth, "", "  ")
+		if comment := clipTo(scrub(strings.TrimSpace(f.Comment)), maxNote); comment != "" {
+			writeIndentedBlock(&list, comment, "  ", maxCodeBlockWidth)
 		}
 	}
-	return list.String()
+	return strings.TrimRight(list.String(), "\n")
 }
 
 // BypassedSummary formats bypassed blocking CodeRabbit CLI findings for a
@@ -322,30 +333,26 @@ func BypassedSummary(findings []task.BypassedFinding) string {
 	}
 	var b strings.Builder
 	for i, f := range blocking {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
 		if i == maxThreadsListed {
 			fmt.Fprintf(&b, "And %d more.\n", len(blocking)-maxThreadsListed)
 			break
 		}
-		sev := strings.ToLower(strings.TrimSpace(scrub(oneLine(f.Severity))))
-		if sev == "" {
-			sev = "finding"
-		}
-		loc := clip(scrub(oneLine(f.File)), 300)
-		if loc == "" {
-			loc = "(file unknown)"
-		}
-		if f.StartLine > 0 {
-			loc = fmt.Sprintf("%s:%d", loc, f.StartLine)
+		head := findingHead(f.Severity, f.File, f.StartLine)
+		if title := clip(scrub(oneLine(f.Title)), maxReplyLine); title != "" {
+			head += " — " + title
 		}
 		why := fmt.Sprintf("bypassed after %d review iterations", max(f.Occurrences, 1))
 		if f.Reason == task.BypassNeedsPerson {
 			why = "marked needs_person"
 		}
-		fmt.Fprintf(&b, "[%s] %s %s (%s)", sev, loc, clip(scrub(oneLine(f.Title)), maxReplyLine), why)
-		if note := clip(scrub(oneLine(f.Note)), maxReplyLine); note != "" {
-			fmt.Fprintf(&b, " — %s", note)
+		head += fmt.Sprintf(" (%s)", why)
+		writeWrappedLines(&b, head, maxCodeBlockWidth, "", "  ")
+		if note := clipTo(scrub(strings.TrimSpace(f.Note)), maxNote); note != "" {
+			writeIndentedBlock(&b, note, "  ", maxCodeBlockWidth)
 		}
-		b.WriteString("\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -866,13 +873,14 @@ func QuestionsPlanNote(lead string, questions []string, plan string) (note strin
 // and Jira's limits, about 65,000 and 32,000 characters. A comment that
 // can't be posted would otherwise stall whatever waits on it.
 const (
-	maxQuote         = 4000
-	maxNote          = 1500 // per thread in a handoff, which can list 30
-	maxReplyLine     = 300  // what a fix changed, on one line
-	maxCheckName     = 200  // a check's name, on one line
-	maxThreadsListed = 30
-	// MaxPlan is the longest plan a note quotes whole. Defusing at most
-	// doubles a plan's characters, which still fits both limits.
+	maxQuote          = 4000
+	maxNote           = 1500 // per thread in a handoff, which can list 30
+	maxReplyLine      = 300  // what a fix changed, on one line
+	maxCheckName      = 200  // a check's name, on one line
+	maxThreadsListed  = 30
+	maxCodeBlockWidth = 88 // visible columns before prose wraps in fenced blocks
+	// MaxPlan is the longest plan a note quotes whole. Defusing and
+	// 88-column wrapping stay well within both GitHub and Jira limits.
 	MaxPlan = 8000
 )
 
@@ -972,15 +980,202 @@ func commitSubject(s string) string {
 	return strings.NewReplacer("[", "(", "]", ")").Replace(oneLine(s))
 }
 
-// codeBlock fences text so GitHub renders it literally. The fence is longer
-// than any run of backticks in the text, so the text can't close it.
+// codeBlock fences text so GitHub renders it literally, wrapping long prose
+// lines at maxCodeBlockWidth visible columns before defusing. The fence is
+// longer than any run of backticks in the text, so the text can't close it.
 func codeBlock(text string) string {
-	text = strings.TrimSpace(text)
+	return renderCodeBlock(text, true)
+}
+
+// fencedBlock fences exact line-oriented text (such as ProtectedSummary paths)
+// without line-wrapping.
+func fencedBlock(text string) string {
+	return renderCodeBlock(text, false)
+}
+
+func renderCodeBlock(text string, wrap bool) string {
+	text = normalizeNewlines(strings.TrimSpace(text))
 	if text == "" {
 		text = none
 	}
+	if wrap {
+		text = wrapCodeBlock(text, maxCodeBlockWidth)
+	}
+	text = defuse(text)
 	fence := strings.Repeat("`", max(3, longestRun(text, '`')+1))
-	return fence + "text\n" + defuse(text) + "\n" + fence + "\n"
+	return fence + "text\n" + text + "\n" + fence + "\n"
+}
+
+func normalizeNewlines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+func wrapCodeBlock(text string, width int) string {
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, wrapLine(line, width)...)
+	}
+	return strings.Join(out, "\n")
+}
+
+func wrapLine(line string, width int) []string {
+	if strings.TrimRight(line, " \t") == "" {
+		return []string{""}
+	}
+	if visibleWidth(line) <= width {
+		return []string{line}
+	}
+	indentLen := 0
+	for indentLen < len(line) && (line[indentLen] == ' ' || line[indentLen] == '\t') {
+		indentLen++
+	}
+	leading := line[:indentLen]
+	rest := line[indentLen:]
+	firstIndent := leading
+	contIndent := leading
+	body := rest
+	if marker, after, ok := listMarker(rest); ok {
+		firstIndent = leading + marker
+		contIndent = leading + strings.Repeat(" ", visibleWidth(marker))
+		body = after
+	}
+	return wrapWords(body, width, firstIndent, contIndent)
+}
+
+func listMarker(rest string) (string, string, bool) {
+	if len(rest) >= 3 && (rest[0] == '-' || rest[0] == '*' || rest[0] == '+') && (rest[1] == ' ' || rest[1] == '\t') {
+		i := 1
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+			i++
+		}
+		if i < len(rest) {
+			return rest[:i], rest[i:], true
+		}
+		return "", "", false
+	}
+	d := 0
+	for d < len(rest) && d < 4 && rest[d] >= '0' && rest[d] <= '9' {
+		d++
+	}
+	if d > 0 && d+1 < len(rest) && (rest[d] == '.' || rest[d] == ')') && (rest[d+1] == ' ' || rest[d+1] == '\t') {
+		i := d + 1
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+			i++
+		}
+		if i < len(rest) {
+			return rest[:i], rest[i:], true
+		}
+	}
+	return "", "", false
+}
+
+func splitWords(s string) []string {
+	var words []string
+	start := -1
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' || s[i] == '\t' {
+			if start >= 0 {
+				words = append(words, s[start:i])
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		words = append(words, s[start:])
+	}
+	return words
+}
+
+func wrapWords(body string, width int, firstIndent, contIndent string) []string {
+	if width <= 0 || visibleWidth(contIndent) >= width/2 || visibleWidth(firstIndent) >= width {
+		return []string{firstIndent + body}
+	}
+	words := splitWords(body)
+	if len(words) == 0 {
+		return []string{strings.TrimRight(firstIndent, " \t")}
+	}
+	// Cap wrapped output so repeated continuation indentation cannot expand a
+	// line beyond 2x its unwrapped byte length.
+	maxBytes := 2 * (len(firstIndent) + len(body))
+	var out []string
+	var cur strings.Builder
+	cur.WriteString(firstIndent)
+	curWidth := visibleWidth(firstIndent)
+	totalBytes := 0
+	hasWord := false
+	for _, w := range words {
+		ww := visibleWidth(w)
+		if !hasWord {
+			cur.WriteString(w)
+			curWidth += ww
+			hasWord = true
+			continue
+		}
+		if curWidth+1+ww <= width {
+			cur.WriteByte(' ')
+			cur.WriteString(w)
+			curWidth += 1 + ww
+			continue
+		}
+		line := cur.String()
+		totalBytes += len(line) + 1 // +1 for the joining newline
+		if totalBytes+len(contIndent)+len(w) > maxBytes {
+			return []string{firstIndent + body}
+		}
+		out = append(out, line)
+		cur.Reset()
+		cur.WriteString(contIndent)
+		cur.WriteString(w)
+		curWidth = visibleWidth(contIndent) + ww
+		hasWord = true
+	}
+	if hasWord {
+		line := cur.String()
+		if totalBytes+len(line) > maxBytes {
+			return []string{firstIndent + body}
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func visibleWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		switch r {
+		case '\u200b':
+			// Zero-width space inserted by defuse takes no visible column.
+		case '\t':
+			w += 4
+		default:
+			w++
+		}
+	}
+	return w
+}
+
+func writeWrappedLines(b *strings.Builder, line string, width int, firstIndent, contIndent string) {
+	for _, wl := range wrapWords(line, width, firstIndent, contIndent) {
+		b.WriteString(wl)
+		b.WriteByte('\n')
+	}
+}
+
+func writeIndentedBlock(b *strings.Builder, text, indent string, width int) {
+	for _, nl := range strings.Split(normalizeNewlines(text), "\n") {
+		if strings.TrimRight(nl, " \t") == "" {
+			b.WriteByte('\n')
+			continue
+		}
+		for _, wl := range wrapLine(indent+nl, width) {
+			b.WriteString(wl)
+			b.WriteByte('\n')
+		}
+	}
 }
 
 // codeSpan is codeBlock for one line of text.

@@ -1033,33 +1033,65 @@ func (n adfNode) writeWith(b *strings.Builder, links *[]ADFLink, mediaIDs *[]str
 
 var pullURLSpan = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
 
-// adfDoc wraps plain text as an ADF document, one paragraph per line. Pull
-// request URLs on github.com outside fenced code blocks carry an ADF link mark
-// so they are clickable in Jira while quoted text inside fences stays plain.
+// adfDoc wraps plain text as an ADF document, converting closed fenced code
+// blocks into ADF codeBlock nodes and rendering other lines as paragraphs. Pull
+// request URLs on github.com outside code fences carry an ADF link mark so
+// they are clickable in Jira while quoted text inside fences stays plain.
 func adfDoc(text string) map[string]any {
-	var paras []map[string]any
-	fence := 0
-	for _, line := range strings.Split(text, "\n") {
-		inFence := fence > 0
-		if ticks, rest := fenceRun(line); ticks >= 3 {
-			if fence == 0 && !strings.ContainsRune(rest, '`') {
-				fence = ticks
-				inFence = true
-			} else if fence > 0 && ticks >= fence && strings.TrimSpace(rest) == "" {
-				fence = 0
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	lines := strings.Split(text, "\n")
+	var nodes []map[string]any
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if ticks, rest := fenceRun(line); ticks >= 3 && !strings.ContainsRune(rest, '`') {
+			if closeIdx := findClosingFence(lines, i+1, ticks); closeIdx >= 0 {
+				lang := "text"
+				if fields := strings.Fields(rest); len(fields) > 0 {
+					lang = fields[0]
+				}
+				body := strings.Join(lines[i+1:closeIdx], "\n")
+				node := map[string]any{
+					"type":  "codeBlock",
+					"attrs": map[string]any{"language": lang},
+				}
+				if body != "" {
+					node["content"] = []map[string]any{{"type": "text", "text": body}}
+				}
+				nodes = append(nodes, node)
+				i = closeIdx
+				continue
 			}
+			// Unclosed fence: fall back to plain unmarked paragraphs without linkification.
+			for j := i; j < len(lines); j++ {
+				nodes = append(nodes, plainParagraph(lines[j]))
+			}
+			break
 		}
 		p := map[string]any{"type": "paragraph"}
 		if line != "" {
-			if inFence {
-				p["content"] = []map[string]any{{"type": "text", "text": line}}
-			} else {
-				p["content"] = adfRuns(line)
-			}
+			p["content"] = adfRuns(line)
 		}
-		paras = append(paras, p)
+		nodes = append(nodes, p)
 	}
-	return map[string]any{"type": "doc", "version": 1, "content": paras}
+	return map[string]any{"type": "doc", "version": 1, "content": nodes}
+}
+
+func findClosingFence(lines []string, start, openTicks int) int {
+	for i := start; i < len(lines); i++ {
+		if ticks, rest := fenceRun(lines[i]); ticks >= openTicks && strings.TrimSpace(rest) == "" {
+			return i
+		}
+	}
+	return -1
+}
+
+func plainParagraph(line string) map[string]any {
+	p := map[string]any{"type": "paragraph"}
+	if line != "" {
+		p["content"] = []map[string]any{{"type": "text", "text": line}}
+	}
+	return p
 }
 
 func fenceRun(line string) (ticks int, rest string) {
