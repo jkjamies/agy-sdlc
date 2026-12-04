@@ -1226,12 +1226,19 @@ func TestWorkflowActiveRunAndCheckpointKeptCaption(t *testing.T) {
 		t.Errorf("active pass review-fix count = %d, want 0 (not stale prior pass)", got.Count)
 	}
 
-	// Waiting record paused with saved checkpoint preserved shows checkpoint kept caption.
+	// Waiting record paused with saved checkpoint preserved shows checkpoint kept caption,
+	// while owner-paused records without worker runs show paused caption.
 	paused := record("KW-MP2", store.Waiting, "Checkpoint preserved", "paused with saved checkpoint preserved: agent exited 2")
 	paused.Task = task.Task{ID: "KW-MP2", Kind: task.KindNew}
 	paused.Runs = []store.Run{{TaskID: "KW-MP2", Stage: "run", Outcome: string(task.Failed), Rounds: 1}}
 	wfPaused := BuildWorkflow(Row{Record: paused, Continuable: true}, nil)
 	if got := stageByID(t, wfPaused, "agent"); got.State != StageNeed || got.Caption != "checkpoint kept · Continue" {
 		t.Errorf("checkpoint-kept agent stage = %+v, want need (checkpoint kept · Continue)", got)
+	}
+	ownerPaused := record("KW-MP3", store.Waiting, "Paused by owner", "paused by the owner")
+	ownerPaused.History = []store.Event{{To: store.Queued}, {From: store.Queued, To: store.Waiting, Why: "paused by the owner"}}
+	wfOwnerPaused := BuildWorkflow(Row{Record: ownerPaused}, nil)
+	if got := stageByID(t, wfOwnerPaused, "agent"); got.State != StageNeed || got.Caption != "paused" {
+		t.Errorf("owner-paused agent stage = %+v, want need (paused)", got)
 	}
 }

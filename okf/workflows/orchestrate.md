@@ -22,7 +22,7 @@ agy-orchestrator doctor             # check this machine is ready, and say how t
 agy-orchestrator start              # serve under launchd, with the page, and open it; on a Mac
 agy-orchestrator stop               # stop it, and keep it from starting at login
 agy-orchestrator page               # open the page: what is running, what waits on you
-agy-orchestrator pause | resume     # hold every pass and task, or let them go again
+agy-orchestrator pause [ID] | resume # hold every pass and task, pause one active record, or let them go again
 agy-orchestrator tick               # one pass
 agy-orchestrator serve [--every 2m] [--concurrency 3] # a pass every interval, with up to N async model calls
 agy-orchestrator serve --shared-user [--concurrency 3] # the same, also running up to N tasks at once, on a single-user Mac
@@ -30,7 +30,8 @@ agy-orchestrator serve --page 127.0.0.1:8249 # the same, with the page
 agy-orchestrator list [--all]        # active records in the task table (or --all with finished)
 agy-orchestrator schedule           # list, add, enable, pause, run or remove scheduled prompts
 agy-orchestrator adopt OWNER/REPO#N # take over an open pull request, or reconnect one dropped
-agy-orchestrator drop KW-12         # drop an open pull request or pre-PR record (removing trigger label)
+agy-orchestrator cancel KW-12       # abort a pre-PR ticket (remove trigger label, clear local outputs, close)
+agy-orchestrator drop KW-12         # disconnect an open pull request (keeping PR, branch, and label for adopt)
 agy-orchestrator retry --id KW-12 [--continue | --reset] # retry keeping approved plan, continue from saved patch, or reset to re-triage
 agy-orchestrator approve --id KW-12 # approve a plan, as /approve would
 agy-orchestrator login              # log in to GitHub as yourself, through the App
@@ -60,12 +61,12 @@ others:
    `found`. Records are keyed by the ticket (a Jira key as it is, or a GitHub
    issue's owner, repo and number), so a ticket never starts twice. When a
    ticket matches an unclaimed `closed` record with `PR == 0` and empty `Notes`
-   (such as a dropped or lapsed pre-PR ticket whose owner re-applied `AGY`),
+   (such as a cancelled or lapsed pre-PR ticket whose owner re-applied `AGY`),
    intake resets run/plan/triage counters cleanly and moves it back to `found`
    unless `SuppressRepickup` is set without an explicit `repo:<repo>` label;
    `SuppressRepickup` clears when a ticket leaves an enabled, healthy `Find`
    pass (`tickets.IntakeEnabled(src)`, so turning a source off keeps suppression
-   intact) or its `repo:<repo>` label is present again (and dropped child
+   intact) or its `repo:<repo>` label is present again (and cancelled child
    `closed` records stay attached to their own repo IDs rather than hijacking
    the primary record). Each enabled scheduled prompt (`schedules` in
    enabled scheduled prompt (`schedules` in `orchestrator.json`) is evaluated
@@ -146,15 +147,19 @@ than 30 seconds after the last ([intake](/modules/intake.md)). Polling goes
 on either way, so a lost event only means a later pass. Completed background
 model calls in `ModelPool` trigger a pass wake (`soon`), and when `serve`
 runs the tasks itself, a report from its worker starts a pass sooner too, as
-do Resume, Continue, Retry, Reset, Cancel, Drop, and Approve on the page.
+do Resume orchestrator, Continue, Retry, Reset, Pause, Cancel, Drop, and Approve on the page.
 
-**Pausing:** `pause`, or Pause on the page, holds everything: no pass runs,
+**Pausing:** `agy-orchestrator pause`, or **Pause orchestrator** on the page,
+holds everything: no pass runs,
 `tick` included, and no task or new background model call starts, whichever
 worker would take it ([queue](/modules/queue.md)). A pass or a task already
 running finishes, and the report waits; already-running model calls finish or
-are cancelled on shutdown/cancel, with `collectModels` collecting their
-results when passes resume. `resume` lets it all go again. The pause lasts
-across restarts.
+are cancelled on shutdown/pause, with `collectModels` collecting their
+results when passes resume. `agy-orchestrator resume` (**Resume orchestrator**)
+lets it all go again. The global pause lasts across restarts.
+Passing a record ID (`agy-orchestrator pause ID` or a row's **Pause** button)
+instead pauses that single active record (`found`, `triaged`, `queued`, or
+`fixing`) into `waiting`, keeping its `AGY` label, plan, and checkpoint intact.
 
 ## The page
 
@@ -164,13 +169,16 @@ with it under launchd and opens it ([page](/modules/page.md),
 working and queued, the open pull requests, what is done, and each
 record's history. The owner can approve a plan, continue a stopped record from
 its saved patch, retry it on a clean checkout keeping its approved plan, or
-reset it (`--reset` / **Start over**) from scratch, pick its model, cancel a
-queued/running task or a `found`/`triaged` record (cancelling any in-flight
-model call and moving it to `waiting` as `"cancelled by the owner"`, not
-counted as a failure and retryable via `retry`), adopt an open pull request,
-drop (also cancelling any in-flight model call) or re-adopt a pull request, and
-pause or resume there.
-- **Continue, retry, reset, approve, a model's pick, a cancel, an adopt and a drop run between passes,** never
+reset it (`--reset` / **Start over**) from scratch, pick its model, pause a
+queued/running task or a `found`/`triaged` record (`pause ID` / **Pause**,
+stopping any in-flight model or worker call and moving it to `waiting` without
+removing `AGY` or counting as a failure), cancel a pre-PR ticket (`cancel ID` /
+**Cancel**, removing `AGY`/`repo:<name>`, clearing local outputs via
+`ClearState` once settled, and closing to `closed`), adopt an open pull request,
+drop a pull request (`drop ID` / **Drop**, disconnecting an open PR into
+`dropped` while keeping PR, branch, JSON, and `AGY` for **Adopt**), and pause
+or resume the orchestrator globally there.
+- **Continue, retry, reset, approve, a model's pick, a record pause, a cancel, an adopt and a drop run between passes,** never
   during one, since a pass may be changing the same record. They do what
   the commands do, which while `serve` runs go to it as requests it takes
   up the same way ([page](/modules/page.md)).
@@ -209,7 +217,7 @@ orchestrator keeps its own records apart from the worker's outputs.
 
 | What fails | Limit | Then |
 |---|---|---|
-| a new task's run, including a task lost from the queue. `serve` and `start` configure `RetryBackoff` (`30s`, `2m`) so automatic re-attempts in `queued` wait until `Record.RetryAfter` before queueing again (preserving prepared `Task.Resume` and `UnverifiedCheckpoint` while keeping `Cancel` available; `Retry`, `Continue`, `Reset`, `Approve`, `Cancel`, and `waiting`/terminal transitions clear `RetryAfter`) | `max_attempts`, 3 | a note on the ticket, `waiting` |
+| a new task's run, including a task lost from the queue. `serve` and `start` configure `RetryBackoff` (`30s`, `2m`) so automatic re-attempts in `queued` wait until `Record.RetryAfter` before queueing again (preserving prepared `Task.Resume` and `UnverifiedCheckpoint` while keeping `Pause` and `Cancel` available; `Retry`, `Continue`, `Reset`, `Approve`, `Pause`, `Cancel`, and `waiting`/terminal transitions clear `RetryAfter`) | `max_attempts`, 3 | a note on the ticket, `waiting` |
 | each run's check-fix turns, CodeRabbit reviews, tokens and wall-clock time, which the worker enforces, with a limit on each step of the run as well ([run](/workflows/run.md)); a run tried again starts afresh | the repo config's `budget` | `needs_human`: a note on the ticket, plus a fix round's handoff on the pull request when one is open, `waiting` |
 | a ticket's tokens and CodeRabbit reviews over all its runs, checkpointed per completed worker round from bounded `Dirs.Progress` (`Orchestrator.Progress`, filling missing post-agent phase durations from completed round summaries independently of run-wide `Usage`) while a `queued`/`fixing` task is active and finalized in `count()` (or on lost claims, checking `out/result.json` and `Dirs.LatestAttemptResult` before falling back to `progress.json` or an in-progress checkpoint) from `out/result.json`, `Dirs.LatestAttemptResult` (`Orchestrator.LatestAttemptResult`) on `keep_outputs` reports, bounded `Done.Telemetry`, or the last `progress.json` / in-progress run snapshot, checked before every run the orchestrator queues. Active checkpoints update the `(TaskID, Issued)` `store.Run` in place via `store.Record.UpsertRun` (without advancing `CountedAt` until finalization), adding only clamped non-negative deltas to `Total`, active `Tokens`, and active `Reviews`, so rolled-back `Continue` attempts (`Done.KeepOutputs`) and mid-run worker crashes retain spent telemetry without overwriting preserved `out/change.patch` or double-counting. Each claim is cut to what a run can spend: twice its token budget, `100×` that for cache reads, its review budget (`spend.max_reviews` remains governed by worker CLI runs), a day per phase duration, bounded string lengths scrubbed via `publish.Scrub`, and rejected past `clockSkew` (1 hour). Bounded integer `ReviewStats` from worker runs flow into `store.Run` (with `PRReviews` forced to `0`), while `PlanRound`, `ObservePR` (on `Adopt` and before PR close/merge), and `KindResolve` `Publish` outcomes fold deduplicated GitHub `coderabbitai[bot]` PR review runs, normalized bot thread severities, and per-thread/round dispositions (`PRReviewEvent` and `PRReviewHeadSHAs`/`PRReviewThreadIDs`/`PRReviewDispositions`) into `store.Record` and `Record.Total.ReviewStats` without retaining untrusted finding text. Any new review or reply from the owner on an open `published` pull request (`Decision.OwnerActivityAt` advancing past `Record.OwnerActivityAt`, dropping active spend from runs that finished at or before `Decision.OwnerActivityAt` while retaining usage from runs that finished after it), as well as the owner's review that lifts the cap label or `retry`, resets active `Record.Tokens` and `Record.Reviews` (while keeping `Record.Total` intact) | the repo config's `spend`: 75,000,000 tokens and 60 reviews | a note on the ticket, plus a handoff on the pull request when one is open, `waiting` |
 | a fix round or base sync, counted on one pull request head (or one `(head_sha, base_sha)` sync pair), whether or not the worker left a result. While `RetryBackoff` (`30s`, `2m`) holds `RetryAfter` on `published`, `step` still runs settled/closed-PR checks (`closePR`) immediately and waits until `!now.Before(RetryAfter)` before calling `PlanRound` (`Drop` and `Adopt` clear `RetryAfter`) | 3 | the pull request is handed off and a note goes on the ticket, `waiting` |
@@ -322,7 +330,7 @@ are none.
 | `fixing` | Each pass runs courtesy `link` and checks `GitHub.State` when `PR != 0`. If the pull request merged or closed while the fix round was queued or running, `step` clears `Applied` and any pending `HandOff`, queues the closing milestone note, moves via `closePR` directly to `merged` or `closed`, and calls `Queue.Cancel(rec.Task.ID)` (dropping queued tasks and signalling active workers to stop). If `Queue.Cancel` fails, `CancelPending` is set and the error is surfaced on the pass without reopening the record or delaying the closing milestone; subsequent passes treat the record as non-idle (`!idle(rec)`) and check `Queue.Pending(rec.Task.ID)` to retry `Queue.Cancel` while the task remains pending or claimed until cancellation succeeds or the task leaves the queue. Any late `queue.Done` (`task.Cancelled` or already-written result) arriving for that settled `Fixing` task in `collect` (`settledFixing`) counts valid `result.json` usage (`o.count`), records `Applied`, and is acknowledged without reopening the terminal record. If `GitHub.State` fails transiently while the round is open or active, `step` falls through to normal `Queue.Pending`/`Queue.Finished`/`failFix` handling without cancelling or failing active work. Otherwise the worker runs the fix round, which is then published like the first change. A fix round lost from the queue counts as a failed one. One whose branch moved while it ran, as when someone pushed to it or updated it, goes back to `published`, so the pull request is read again: the round is planned again on its head as it is now, or, where the branch was deleted, GitHub has closed the pull request, and the record closes with it. It isn't counted as a failure, and the ticket's spend cap still bounds its runs |
 | `waiting` | A person has it. With a pull request, merging or closing queues a closing milestone note on the ticket and ends the record (`merged` or `closed`), and the owner's next review starts a round again; without one, **Continue** (`retry --id ID --continue` or the page's button, gated by `Orchestrator.CanContinue` on the same `waiting`, no-PR, unpruned, `sameTaskScope` and `flow.Dirs.HasPatch` checks as `Orchestrator.Continue` ([flow](/modules/flow.md), [page](/modules/page.md)), with `<outputs>/<task>/out/` preserved across resumed remote execution errors or checkpoint rejections via `Done.KeepOutputs` ([queue](/modules/queue.md))) resumes from the last run's saved `change.patch` and approved plan (preserving `Questions` and `Discussion`) on a fresh budget; **Retry** (`retry --id ID` or the page's button) on an in-scope `waiting` record that already reached worker execution (`rec.Task.ID != ""` and `sameTaskScope`) keeps `Kind`, `Risk`, `Plan`, `Questions`, and `Discussion`, resets counters and `Resume` / `UnverifiedCheckpoint`, sets `KeepPlan: true`, and moves to `planned` (freshness-checked via `resumePlanned` before queuing a clean checkout without re-approval unless edited, while pre-execution `waiting` or `declined` records restart from `found`); and **Start over** (`retry --id ID --reset` or the page's button on `waiting` or `declined` records with `PR == 0`) invokes `Orchestrator.ClearState` (`flow.Dirs.ClearReset`, clearing plan logs and non-active task directories first and returning before deleting the active task's saved checkpoint and `attempts/` archives if cleanup fails) and, once cleanup succeeds, clears `Kind`, `Risk`, `Plan`, `Questions`, `Discussion`, `AskedAt`, `AskedLocalAt`, `ApprovedLocally`, `Resume`, `KeepPlan`, `UnverifiedCheckpoint`, and `Task` back to `found`; if cleanup fails, `Reset` returns the error and leaves the record unchanged in `waiting` or `declined` (preserving the active checkpoint when plan-log or prior-task cleanup failed, while leaving the record recoverable via **Start over** or **Retry**). A ticket that waits only for its repo to be named returns to `found` automatically once the pass finds one named |
 | `dropped` | Disconnected from its pull request by the owner (`drop`). Passes never plan rounds or touch the pull request on GitHub, and intake never takes its ticket again; each pass only checks whether the pull request merged or closed (moving it to `merged` or `closed`), while its runs, files and pull request record stay in place so `adopt` can reconnect it |
-| `merged`, `closed`, `declined` | Finished. `merged`, `declined`, and PR-backed `closed` records never re-enter intake (`closed` records with `PR == 0` and empty `Notes` re-enter `found` only if the ticket qualifies again on a future poll, is not gated by `SuppressRepickup`, and has no pending/claimed task or unacknowledged queue report from a prior attempt). If `CancelPending` is set on a `merged` or `closed` record, each pass checks `Queue.Pending` (and `Queue.Finished` for pre-PR `closed` records) and retries `Queue.Cancel` until cancellation succeeds and no unacknowledged report remains |
+| `merged`, `closed`, `declined` | Finished. `merged`, `declined`, and PR-backed `closed` records never re-enter intake (`closed` records with `PR == 0` and empty `Notes` re-enter `found` only if the ticket qualifies again on a future poll, is not gated by `SuppressRepickup`, and has no pending/claimed task, unacknowledged queue report, or unsettled `CancelPending` from a prior attempt). If `CancelPending` is set on a `merged` or `closed` record, each pass checks `Queue.Pending` (and `Queue.Finished` for pre-PR `closed` records), retries `Queue.Cancel` while queued, and for settled pre-PR `closed` records runs `Orchestrator.ClearState` (`flow.Dirs.ClearReset`) before clearing `CancelPending` and allowing `intake` to reopen the ticket |
 
 Worker outcomes:
 
@@ -332,7 +340,7 @@ Worker outcomes:
 | `unreviewed` | `verified`, then published as a draft for the owner: `waiting`, a combined open-and-waiting note goes on the ticket (or a handoff note beside `GitHub.Link` on GitHub Issues), and the owner is told why no review covers it (appending `Published.Protected` when review-held files were modified too) | `verified`, so publishing pushes the fix, hands the pull request to the owner (a draft kept one, or converted back to a draft when review-held files changed), and posts a handoff note on the ticket |
 | `needs_human` | a note on the ticket, then `waiting` | `verified`, so publishing hands the pull request to the owner with the agent's notes and posts a handoff note on the ticket |
 | `failed` | queued again via `dispatch` (which stamps `Task.Issued = o.Now()` for each new run), up to `max_attempts` (3), auto-resuming (`Task.Resume: true`, tracking `UnverifiedCheckpoint: !res.PatchVerified`) whenever `HasPatch` and `sameTaskScope` match a saved checkpoint and—for an unresumed attempt—the saved checkpoint result has `Patch != ""` newer than `Task.Issued` (`FinishedAt` and any non-zero `StartedAt` not before `Task.Issued`). Pre-check infrastructure failures (`task.IsPreCheckInfraFailure`: failures that produce no result such as worker lock timeouts, zero-round runner/setup errors, or final rounds with no checks/review run due to `agent:` / `agent run untrusted:` / `agent failed to run` / `continuation failed` process/stall failures—with saved-patch errors in `reason` or `res.Reason` always taking precedence and never classified as pre-check failures) do not count as bad-patch strikes and preserve `Task.Resume: true` and `UnverifiedCheckpoint` across automatic retries. When a resumed run hits a non-transient second unverified failure (`unverifiedSecondFail`) or fails to apply the saved checkpoint (`applySeedFailed`), the orchestrator pauses the record in `waiting` with a ticket note keeping `out/change.patch` intact for manual Continue, Retry, or Reset rather than silently restarting from `main`; past `max_attempts`, a note and `waiting`. Counted worker runs also persist `store.Run.Mode` (`implementing`, `continue`, or `fix round K`) | counted on the pull request's head (or `(head_sha, base_sha)` sync pair), then `published` to plan the round again; the third failure hands the pull request off and posts a handoff note on the ticket |
-| `cancelled` | `waiting`, not counted as a failure: the owner cancelled it, before it ran or while it ran ([queue](/modules/queue.md)) | the pull request is handed to the owner, saying they cancelled the round, so it isn't planned straight back: their review starts it again |
+| `cancelled` | `waiting`, not counted as a failure: the owner paused it, before it ran or while it ran ([queue](/modules/queue.md)) | the pull request is handed to the owner (`"The owner paused fix round N."`), so it isn't planned straight back: their review starts it again |
 
 *Why `retry` is explicit:* a ticket's update time can't tell the owner's
 edit from the agent's own comment, so restarting on a change could loop.
@@ -372,26 +380,28 @@ record:
   `<owner>/<repo>#<N>`; a reconnected `dropped` record moves back to
   `published`, keeping its ID, ticket, runs and Teams thread.
 
-**Dropping (`drop`).** From the page's **Drop** button or with
-`agy-orchestrator drop ID`, the owner drops any non-final, non-`dropped` record
-(`Row.Can("drop")` matches `Orchestrator.Drop`), either with an open pull
-request (`PR > 0`, including `published`, `waiting`, and `fixing`) or before a
-pull request opens (`PR == 0`); `Final()` and `dropped` records are refused:
-- **With an open pull request (`PR > 0`):** any queued or claimed task is
-  cancelled in the queue (`Pending` + `Cancel`, skipping `Finished` reads on
-  `done/`, with `os.ErrNotExist` ignored), pending notes and handoffs are
-  cleared along with `CancelPending` and `UnlabelPending`, the record moves to
-  `dropped`, and a best-effort disconnect comment is posted on GitHub. Passes
-  only watch whether the pull request merged or closed, intake never takes its
-  ticket again, and pruning leaves its files in place so `adopt` can reconnect it.
-- **Before a pull request opens (`PR == 0`, non-final, not `dropped`):** when
-  `Task.Kind == task.KindNew`, `!NoPR`, and `Task.ID != ""`, `Orchestrator.Drop`
-  first checks publisher state via `PublishedPR` (refusing on `verified` if
-  GitHub is unconfigured), switching to the `PR > 0` drop path (`dropped` and
-  `Disconnect`, leaving the trigger label in place) if an open pull request
-  already exists from that publish run.
-  Otherwise, for ticket-backed records (`!IsSchedule` and not `github-pr`),
-  `Orchestrator.Drop` first resolves the matching [ticket source](/modules/tickets.md)
+**Pausing a record (`pause ID`).** From a row's **Pause** button (`ActionPauseRecord`)
+or `agy-orchestrator pause ID`, the owner stops active work on a `found`,
+`triaged`, `queued` (`KindNew`), or `fixing` (`KindResolve`) record without
+removing its `AGY` label or deleting local state. Model calls in `ModelPool`
+cancel and move to `waiting` (`"paused by the owner"`), queued/running tasks
+cancel via `Queue.Cancel` into `waiting` (preserving checkpoints for **Continue**
+/ **Retry** / **Start over**), and a paused fix round hands the pull request to
+the owner (`"The owner paused fix round N."`). Records without active model or
+worker work are refused.
+
+**Cancelling a pre-PR ticket (`cancel ID`).** From a pre-PR row's **Cancel**
+button (`ActionCancel`, `Row.Can("cancel")`) or `agy-orchestrator cancel ID`,
+the owner aborts any non-final, non-`dropped` pre-PR record (`PR == 0`);
+records that already have `PR > 0` are refused with a pointer to `drop`:
+- **Open-PR race guard:** when `Task.Kind == task.KindNew`, `!NoPR`, and
+  `Task.ID != ""`, `Orchestrator.Cancel` first checks publisher state via
+  `PublishedPR` (refusing on `verified` if GitHub is unconfigured). If an open
+  pull request `#N` already exists from that publish run, `Cancel` persists
+  `rec.PR` and `rec.PRURL`, leaves the trigger label intact, and refuses with
+  `"already opened pull request #N; use drop to disconnect it"`.
+- **Unlabeling and draining:** for ticket-backed records (`!IsSchedule` and not
+  `github-pr`), `Orchestrator.Cancel` resolves the matching [ticket source](/modules/tickets.md)
   and checks `hasActiveSibling` before persisting `CancelPending = true` and
   `UnlabelPending` (`"repo"` when an active sibling shares the source and key,
   or `"trigger"` when no active sibling remains). If an active sibling exists,
@@ -399,8 +409,8 @@ pull request opens (`PR == 0`); `Final()` and `dropped` records are refused:
   the ticket to check remaining routing (setting `SuppressRepickup` when unread,
   absent with nothing removed, or still routing to that repository—such as via
   Jira components or unrouted fallback—so active siblings keep `AGY` and other
-  `repo:<other>` labels stay routable while the dropped repository stays
-  closed, and clearing `SuppressRepickup` on a repeated drop if the ticket still
+  `repo:<other>` labels stay routable while the cancelled repository stays
+  closed, and clearing `SuppressRepickup` on a repeated cancel if the ticket still
   reads back without routing to that repository; the owner message states that
   suppression clears either when `repo:<repo>` is re-added or when a healthy
   scan no longer finds the ticket); otherwise it calls `Unlabel(ctx, key)` to
@@ -411,26 +421,39 @@ pull request opens (`PR == 0`); `Final()` and `dropped` records are refused:
   before any remote change; on unknown-outcome errors (such as `5xx`, `408`,
   transport failures, or partial multi-label deletes), `CancelPending` and
   `UnlabelPending` stay persisted on ticket-backed records so `step` blocks
-  publication and `Reset` refuses until `Drop` retries and confirms label
-  removal complete (a source read showing the label still present does not rule
-  out an in-flight write committing later). It
-  then cancels any queued or running
-  worker task (`os.ErrNotExist` ignored) and active model work, setting
-  `CancelPending` if a queued/claimed task or unacknowledged `done/` report
-  remains (blocking reopening in intake/`spawnRepoRecord` until the cancelled
-  claim finishes and `collect` acknowledges its report, while non-final active
-  records with `CancelPending && PR == 0`—including `Reset` tasks subsequently
-  moved to `planned` via `Retry`—cancel any pending work and hold until
-  neither `Queue.Pending` nor `Queue.Finished` nor `UnlabelPending` remains,
-  clearing and persisting `CancelPending` before resuming), clears pending
-  `Notes`, `HandOff`, plan, resume, and retry state, and moves the record to
-  `closed` (`"dropped by the owner"`), aging out normally under `prune_days`
-  while staying closed unless the owner re-adds the trigger or repo label
-  later—or, for a `SuppressRepickup` sibling drop whose suppression clears
-  once a healthy `Find` scan no longer finds the ticket, the ticket later
-  qualifies again with its existing labels without another label edit.
-  `agy-orchestrator drop ID` wires configured ticket sources (including Jira)
-  when running offline while the orchestrator is stopped.
+  publication and `Reset` refuses until `Cancel` retries and confirms label
+  removal complete. It then cancels any queued or running worker task
+  (`os.ErrNotExist` ignored) and active model work.
+- **Local state cleanup (`ClearState`) and closing:** when no queued/claimed
+  task or unacknowledged `done/` report remains (`!cancelPending`), `Cancel`
+  invokes `Orchestrator.ClearState(rec)` (`flow.Dirs.ClearReset`) before
+  clearing `rec.Task` to delete worker outputs (`out/`), archived attempts,
+  plan logs, and cached context while keeping `records/<ID>.json` (history and
+  `Total` usage) intact (returning the error and keeping `CancelPending`/
+  `UnlabelPending` blocking publication if cleanup fails). If a cancelled task
+  is still draining (`CancelPending == true`), `Cancel` closes the record to
+  `closed` (`"cancelled by the owner"`) with `CancelPending: true`, blocking
+  `intake`/`spawnRepoRecord` via `hasPendingCancelledTask` until `collect`
+  acknowledges the finished report and `cancelSettledTask` runs `ClearState`
+  before clearing `CancelPending`. Re-adding `AGY` (or `repo:<repo>`) after
+  settlement reopens the record cleanly. `agy-orchestrator cancel ID` wires
+  configured ticket sources (including Jira), GitHub `PublishedPR`, and
+  `ClearState` when running offline while the orchestrator is stopped.
+
+**Dropping a pull request (`drop ID`).** From an open-PR row's **Drop** button
+(`ActionDrop`, `Row.Can("drop")`) or `agy-orchestrator drop ID`, the owner
+disconnects any non-final, non-`dropped` record with an open pull request
+(`PR > 0`, including `published`, `waiting`, `fixing`, and resolve `verified`,
+also checking `PublishedPR` on `KindNew` when `PR == 0`). Pre-PR records
+(`PR == 0`) are refused with a pointer to `cancel`, and `Final()` / `dropped`
+records are refused. Any queued or claimed fix round is cancelled in the queue
+(`Pending` + `Cancel`, skipping `Finished` reads on `done/`, with
+`os.ErrNotExist` ignored), pending notes and handoffs are cleared along with
+`CancelPending` and `UnlabelPending`, the record moves to `dropped`, and a
+best-effort disconnect comment is posted on GitHub. Passes only watch whether
+the pull request merged or closed, intake never takes its ticket again, and the
+PR, `agy/<KEY>` branch, JSON record, runs, files, and `AGY` label stay in place
+so `adopt` can reconnect it.
 
 ## Scheduled prompts
 

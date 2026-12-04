@@ -646,8 +646,8 @@ func TestCooldownRedispatchDoesNotRepushWhenReportIsWaiting(t *testing.T) {
 	if rec.State != store.Queued {
 		t.Fatalf("record state after skipped redispatch = %s, want queued", rec.State)
 	}
-	if _, err := e.o.Cancel("KW-12"); err == nil || !strings.Contains(err.Error(), "its result is in") {
-		t.Fatalf("Cancel with waiting finished report = %v, want result-is-in error", err)
+	if _, err := e.o.Pause("KW-12"); err == nil || !strings.Contains(err.Error(), "its result is in") {
+		t.Fatalf("Pause with waiting finished report = %v, want result-is-in error", err)
 	}
 	e.want(t, store.Queued)
 

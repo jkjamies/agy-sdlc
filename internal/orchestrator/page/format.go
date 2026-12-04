@@ -24,7 +24,7 @@ type navView struct {
 var icons = map[string]bool{
 	"hand": true, "run": true, "pr": true, "check": true, "x": true, "pause": true, "play": true, "out": true, "retry": true,
 	"back": true, "github": true, "ticket": true, "repo": true, "bell": true, "pulse": true, "shield": true, "power": true, "tray": true,
-	"plus": true, "stop": true, "sun": true, "moon": true, "star": true, "search": true, "skip": true, "dot": true,
+	"plus": true, "stop": true, "sun": true, "moon": true, "star": true, "search": true, "skip": true, "dot": true, "unlink": true,
 }
 
 // icon draws one of the sprite's symbols, as decoration: the words beside

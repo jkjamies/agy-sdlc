@@ -22,11 +22,12 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-// Cancel cancels the task a record has queued or running, or an in-flight or
+// Pause stops the task a record has queued or running, or an in-flight or
 // pending model step in Found or Triaged, at the owner's word on the page or
 // at the command line. Either way it leaves the record waiting for the owner,
-// not counted as a failure and retryable via retry. It says which.
-func (o *Orchestrator) Cancel(id string) (string, error) {
+// keeping the trigger label, plan, and checkpoint intact, not counted as a
+// failure and resumable via continue or retry. It says which.
+func (o *Orchestrator) Pause(id string) (string, error) {
 	rec, ok, err := o.Table.Get(id)
 	if err != nil {
 		return "", err
@@ -38,14 +39,14 @@ func (o *Orchestrator) Cancel(id string) (string, error) {
 		active := o.Pool != nil && o.Pool.Cancel(rec.ID)
 		rec.Failures = 0
 		rec.RetryAfter = time.Time{}
-		rec.Move(store.Waiting, "cancelled by the owner", o.Now())
+		rec.Move(store.Waiting, "paused by the owner", o.Now())
 		if err := o.Table.Put(rec); err != nil {
 			return "", err
 		}
 		if active {
-			return id + " was cancelled and waits for you until you retry.", nil
+			return id + " was paused and waits for you until you retry.", nil
 		}
-		return id + " was moved to waiting; it waits for you until you retry.", nil
+		return id + " was paused and moved to waiting; it waits for you until you retry.", nil
 	}
 	if rec.State == store.Queued && !rec.RetryAfter.IsZero() {
 		active := false
@@ -67,11 +68,11 @@ func (o *Orchestrator) Cancel(id string) (string, error) {
 			rec.RetryAfter = time.Time{}
 			rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
 			rec.Task.Resume = false
-			rec.Move(store.Waiting, "the owner cancelled it before its next retry", o.Now())
+			rec.Move(store.Waiting, "the owner paused it before its next retry", o.Now())
 			if err := o.Table.Put(rec); err != nil {
 				return "", err
 			}
-			return id + "'s scheduled retry was cancelled; it waits for you until you retry.", nil
+			return id + "'s scheduled retry was paused; it waits for you until you retry.", nil
 		}
 	}
 	if waiting([]store.Record{rec}, rec.Task.ID) == nil {
@@ -84,12 +85,12 @@ func (o *Orchestrator) Cancel(id string) (string, error) {
 	switch c {
 	case queue.Dropped:
 		rec.RetryAfter = time.Time{}
-		rec.Remark("the owner cancelled its task before it ran", o.Now())
-		return id + "'s task won't run; it waits for you from the next pass.", o.Table.Put(rec)
+		rec.Remark("the owner paused its task before it ran", o.Now())
+		return id + "'s task was paused before it ran; it waits for you from the next pass.", o.Table.Put(rec)
 	case queue.Stopping:
 		rec.RetryAfter = time.Time{}
-		rec.Remark("the owner cancelled its run, which stops within seconds", o.Now())
-		return id + "'s run is stopping; it waits for you once it has.", o.Table.Put(rec)
+		rec.Remark("the owner paused its run, which stops within seconds", o.Now())
+		return id + "'s run is pausing; it waits for you once it stops.", o.Table.Put(rec)
 	}
 	return "", fmt.Errorf("%s's task is neither queued nor running: its result is in, for the next pass", id)
 }
@@ -310,11 +311,51 @@ func (o *Orchestrator) findRecord(id string) (store.Record, bool, error) {
 	return store.Record{}, false, nil
 }
 
-// Drop disconnects a record from the orchestrator: open pull requests move
-// to dropped with a best-effort disconnect note, while pre-PR records remove
-// their trigger or repo label at the ticket source (when ticket-backed) and
-// close cleanly so they leave active queues without re-entering on the next
-// poll.
+// Cancel aborts a pre-PR record: it removes its trigger or repo label at the
+// ticket source (when ticket-backed), cancels any queued or running work,
+// clears local outputs via ClearState once settled, and closes the record so
+// it leaves active queues without re-entering on the next poll. Records that
+// already have an open pull request (or whose publish run opened one) are
+// refused and directed to Drop.
+func (o *Orchestrator) Cancel(ctx context.Context, id string) (string, error) {
+	rec, ok, err := o.findRecord(id)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("no record %s", id)
+	}
+	if rec.State == store.Dropped {
+		return "", fmt.Errorf("%s is already dropped", rec.ID)
+	}
+	if rec.State.Final() {
+		return "", fmt.Errorf("%s is %s and already finished", rec.ID, rec.State)
+	}
+	if rec.PR > 0 {
+		return "", fmt.Errorf("%s already opened pull request #%d; use drop to disconnect it", rec.ID, rec.PR)
+	}
+	if rec.Task.Kind == task.KindNew && !rec.NoPR && rec.Task.ID != "" {
+		pr, prURL, err := o.publishedPR(ctx, rec)
+		if err != nil {
+			return "", err
+		}
+		if pr > 0 {
+			rec.PR, rec.PRURL = pr, prURL
+			refusal := fmt.Errorf("%s already opened pull request #%d; use drop to disconnect it", rec.ID, rec.PR)
+			if putErr := o.Table.Put(rec); putErr != nil {
+				return "", errors.Join(refusal, putErr)
+			}
+			return "", refusal
+		}
+	}
+	return o.cancelPrePR(ctx, rec)
+}
+
+// Drop disconnects an open pull request record from the orchestrator: it
+// cancels any queued or running fix round, posts a best-effort disconnect note
+// on GitHub, and moves the record to dropped while keeping the pull request,
+// branch, JSON record, and trigger label intact so Adopt can reconnect it.
+// Pre-PR records (PR == 0) are refused and directed to Cancel.
 func (o *Orchestrator) Drop(ctx context.Context, id string) (string, error) {
 	rec, ok, err := o.findRecord(id)
 	if err != nil {
@@ -338,10 +379,10 @@ func (o *Orchestrator) Drop(ctx context.Context, id string) (string, error) {
 			rec.PR, rec.PRURL = pr, prURL
 		}
 	}
-	if rec.PR > 0 {
-		return o.dropPR(ctx, rec)
+	if rec.PR == 0 {
+		return "", fmt.Errorf("%s has no pull request yet; use cancel to abort the ticket and remove its trigger label", rec.ID)
 	}
-	return o.dropPrePR(ctx, rec)
+	return o.dropPR(ctx, rec)
 }
 
 type publishedPRFinder interface {
@@ -398,7 +439,7 @@ type dropUnlabelResult struct {
 	repoRemoved      bool
 }
 
-func (o *Orchestrator) dropPrePR(ctx context.Context, rec store.Record) (string, error) {
+func (o *Orchestrator) cancelPrePR(ctx context.Context, rec store.Record) (string, error) {
 	var (
 		src          tickets.Source
 		triggerLabel string
@@ -445,12 +486,28 @@ func (o *Orchestrator) dropPrePR(ctx context.Context, rec store.Record) (string,
 		}
 		return "", err
 	}
-	o.closePrePRDrop(&rec, cancelPending, unlabeled.suppressRepickup)
+	o.cancelModel(rec.ID)
+	if !cancelPending && o.ClearState != nil {
+		if err := o.ClearState(rec); err != nil {
+			rec.Notes, rec.NoteAttempts = nil, 0
+			rec.HandOff, rec.PostAttempts = "", 0
+			rec.CancelPending = true
+			rec.UnlabelPending = unlabelKind
+			rec.RetryAfter = time.Time{}
+			rec.ApprovedLocally = false
+			rec.SuppressRepickup = unlabeled.suppressRepickup
+			if putErr := o.Table.Put(rec); putErr != nil {
+				return "", errors.Join(err, putErr)
+			}
+			return "", err
+		}
+	}
+	o.closePrePRCancel(&rec, cancelPending, unlabeled.suppressRepickup)
 	if err := o.Table.Put(rec); err != nil {
 		return "", err
 	}
 	if !hasTicket(rec) {
-		return fmt.Sprintf("Dropped %s.", rec.ID), nil
+		return fmt.Sprintf("Cancelled %s.", rec.ID), nil
 	}
 	if unlabeled.suppressRepickup {
 		heldLabel := unlabeled.label
@@ -461,28 +518,28 @@ func (o *Orchestrator) dropPrePR(ctx context.Context, rec store.Record) (string,
 		if rec.Ticket.Repo != "" {
 			repoLabel = "repo:" + rec.Ticket.Repo
 		}
-		prefix := fmt.Sprintf("Dropped %s.", rec.ID)
+		prefix := fmt.Sprintf("Cancelled %s.", rec.ID)
 		if unlabeled.repoRemoved && rec.Ticket.Repo != "" {
-			prefix = fmt.Sprintf("Dropped %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key)
+			prefix = fmt.Sprintf("Cancelled %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key)
 		}
 		return fmt.Sprintf("%s Left %s on %s for active sibling work; this repository stays suppressed until %s is re-added or a healthy scan no longer finds the ticket (after which it can qualify and reopen without a repo label).", prefix, heldLabel, rec.Ticket.Key, repoLabel), nil
 	}
 	if unlabeled.sibling {
 		if unlabeled.repoRemoved {
-			return fmt.Sprintf("Dropped %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key), nil
+			return fmt.Sprintf("Cancelled %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key), nil
 		}
 		if rec.Ticket.Repo != "" {
-			return fmt.Sprintf("Dropped %s (repo:%s was already absent from %s).", rec.ID, rec.Ticket.Repo, rec.Ticket.Key), nil
+			return fmt.Sprintf("Cancelled %s (repo:%s was already absent from %s).", rec.ID, rec.Ticket.Repo, rec.Ticket.Key), nil
 		}
-		return fmt.Sprintf("Dropped %s (repo label was already absent from %s).", rec.ID, rec.Ticket.Key), nil
+		return fmt.Sprintf("Cancelled %s (repo label was already absent from %s).", rec.ID, rec.Ticket.Key), nil
 	}
 	if unlabeled.label != "" {
-		return fmt.Sprintf("Dropped %s and removed %s from %s.", rec.ID, unlabeled.label, rec.Ticket.Key), nil
+		return fmt.Sprintf("Cancelled %s and removed %s from %s.", rec.ID, unlabeled.label, rec.Ticket.Key), nil
 	}
-	return fmt.Sprintf("Dropped %s and removed the trigger label from %s.", rec.ID, rec.Ticket.Key), nil
+	return fmt.Sprintf("Cancelled %s and removed the trigger label from %s.", rec.ID, rec.Ticket.Key), nil
 }
 
-func (o *Orchestrator) closePrePRDrop(rec *store.Record, cancelPending, suppressRepickup bool) {
+func (o *Orchestrator) closePrePRCancel(rec *store.Record, cancelPending, suppressRepickup bool) {
 	o.cancelModel(rec.ID)
 	rec.Notes, rec.NoteAttempts = nil, 0
 	rec.HandOff, rec.PostAttempts = "", 0
@@ -496,7 +553,7 @@ func (o *Orchestrator) closePrePRDrop(rec *store.Record, cancelPending, suppress
 	rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = time.Time{}, time.Time{}, false
 	rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint, rec.Task = false, false, false, task.Task{}
 	rec.SuppressRepickup = suppressRepickup
-	rec.Move(store.Closed, "dropped by the owner", o.Now())
+	rec.Move(store.Closed, "cancelled by the owner", o.Now())
 }
 
 func (o *Orchestrator) cancelQueueForDrop(rec store.Record, checkFinished bool) (bool, error) {

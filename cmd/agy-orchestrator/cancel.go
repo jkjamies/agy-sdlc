@@ -18,15 +18,42 @@ import (
 )
 
 const (
+	pauseUsage  = "usage: agy-orchestrator pause [ID]"
 	cancelUsage = "usage: agy-orchestrator cancel ID"
 	adoptUsage  = "usage: agy-orchestrator adopt OWNER/REPO#N|URL|ID"
 	dropUsage   = "usage: agy-orchestrator drop ID"
 )
 
-// cancelCmd cancels the task a record has queued or running, as the page's
-// Cancel its task does: through a request a running orchestrator takes up
-// between passes, or at once with it stopped, which reads the queue's
-// report of it once it starts.
+// pauseRecord pauses the task a record has queued or running, or an active
+// model step in Found or Triaged, as the page's Pause button does: through a
+// request a running orchestrator takes up between passes, or at once with it
+// stopped.
+func pauseRecord(e *env, id string) (int, error) {
+	dirs, err := e.dirs()
+	if err != nil {
+		return 1, err
+	}
+	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
+	if errors.Is(err, lock.ErrBusy) {
+		return printAnswer(e.ask(context.Background(), request{Kind: page.ActionPauseRecord, ID: id}))
+	}
+	if err != nil {
+		return 1, err
+	}
+	defer release()
+	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}, Queue: queue.Dir{Root: e.queueDir}, Now: time.Now}
+	said, err := o.Pause(id)
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(printable(said))
+	return 0, nil
+}
+
+// cancelCmd aborts a pre-PR record, removing its trigger or repo label at the
+// ticket source, cancelling any queued or running work, clearing local outputs
+// once settled, and closing the record, through a request when the
+// orchestrator is running or at once when it is stopped.
 func cancelCmd(args []string) (int, error) {
 	pos, rest := leading(args)
 	fs, e := newFlags("cancel")
@@ -48,8 +75,35 @@ func cancelCmd(args []string) (int, error) {
 		return 1, err
 	}
 	defer release()
-	o := &orchestrator.Orchestrator{Table: store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}, Queue: queue.Dir{Root: e.queueDir}, Now: time.Now}
-	said, err := o.Cancel(pos[0])
+	repos := e.loadRepo
+	o := &orchestrator.Orchestrator{
+		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
+		Queue:    queue.Dir{Root: e.queueDir},
+		Repos:    repos,
+		RepoList: e.repoConfigs,
+		Label:    "AGY",
+		ClearState: func(rec store.Record) error {
+			return dirs.ClearReset(pruneTarget(rec))
+		},
+		Now: time.Now,
+	}
+	if c, err := loadConfig(e.orchPath); err == nil && strings.TrimSpace(c.Label) != "" {
+		o.Label = c.Label
+	}
+	if ac, err := e.appConfig(); err == nil {
+		o.GitHub = githubFlows{ac: ac, repos: repos, dirs: dirs}
+	}
+	o.Sources = func(ctx context.Context) ([]tickets.Source, error) {
+		c, err := loadConfig(e.orchPath)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", e.orchPath, err)
+		}
+		ac, _ := e.appConfig()
+		return sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP)(ctx)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), installedWait)
+	defer cancel()
+	said, err := o.Cancel(ctx, pos[0])
 	if err != nil {
 		return 1, err
 	}
@@ -107,9 +161,10 @@ func adoptCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// dropCmd disconnects a record from its pull request, cancelling any task
-// queued or running for it, through a request when the orchestrator is
-// running or at once when it is stopped.
+// dropCmd disconnects a record's open pull request, cancelling any fix round
+// queued or running for it, through a request when the orchestrator is running
+// or at once when it is stopped. Pre-PR records are refused and directed to
+// cancel.
 func dropCmd(args []string) (int, error) {
 	pos, rest := leading(args)
 	fs, e := newFlags("drop")
@@ -137,22 +192,10 @@ func dropCmd(args []string) (int, error) {
 		Queue:    queue.Dir{Root: e.queueDir},
 		Repos:    repos,
 		RepoList: e.repoConfigs,
-		Label:    "AGY",
 		Now:      time.Now,
-	}
-	if c, err := loadConfig(e.orchPath); err == nil && strings.TrimSpace(c.Label) != "" {
-		o.Label = c.Label
 	}
 	if ac, err := e.appConfig(); err == nil {
 		o.GitHub = githubFlows{ac: ac, repos: repos, dirs: dirs}
-	}
-	o.Sources = func(ctx context.Context) ([]tickets.Source, error) {
-		c, err := loadConfig(e.orchPath)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", e.orchPath, err)
-		}
-		ac, _ := e.appConfig()
-		return sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP)(ctx)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), installedWait)
 	defer cancel()

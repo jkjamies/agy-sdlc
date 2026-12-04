@@ -241,7 +241,7 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 				round = rec.Task.PR.Round
 			}
 			rec.KeepPlan, rec.UnverifiedCheckpoint = false, false
-			rec.HandOff = fmt.Sprintf("The owner cancelled fix round %d.", round)
+			rec.HandOff = fmt.Sprintf("The owner paused fix round %d.", round)
 			rec.PostAttempts = 0
 			rec.Move(store.Waiting, rec.HandOff, now)
 			return nil

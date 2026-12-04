@@ -18,19 +18,19 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
 
-func TestTheOwnerCancelsATaskBeforeItRuns(t *testing.T) {
+func TestTheOwnerPausesATaskBeforeItRuns(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for range 3 {
 		e.tick(t)
 	}
 	e.want(t, store.Queued)
-	said, err := e.o.Cancel("KW-12")
-	if err != nil || !strings.Contains(said, "won't run") {
-		t.Fatalf("Cancel() = %q, %v", said, err)
+	said, err := e.o.Pause("KW-12")
+	if err != nil || !strings.Contains(said, "was paused before it ran") {
+		t.Fatalf("Pause() = %q, %v", said, err)
 	}
 	if pending, _ := e.q.Pending("KW-12"); pending {
-		t.Fatal("the cancelled task is still in the queue")
+		t.Fatal("the paused task is still in the queue")
 	}
 	// The next pass takes the queue's report: it waits for the owner, and
 	// nothing counts against it.
@@ -39,16 +39,16 @@ func TestTheOwnerCancelsATaskBeforeItRuns(t *testing.T) {
 	if r.Reason != "the owner cancelled it before it ran" || r.Failures != 0 || r.HandOff != "" {
 		t.Fatalf("record = %+v", r)
 	}
-	// With no task in flight, there is nothing to cancel.
-	if _, err := e.o.Cancel("KW-12"); err == nil || !strings.Contains(err.Error(), "no task queued or running") {
-		t.Fatalf("Cancel() of a record waiting = %v", err)
+	// With no task in flight, there is nothing to pause.
+	if _, err := e.o.Pause("KW-12"); err == nil || !strings.Contains(err.Error(), "no task queued or running") {
+		t.Fatalf("Pause() of a record waiting = %v", err)
 	}
-	if _, err := e.o.Cancel("KW-99"); err == nil {
-		t.Fatal("Cancel() of no record = nil")
+	if _, err := e.o.Pause("KW-99"); err == nil {
+		t.Fatal("Pause() of no record = nil")
 	}
 }
 
-func TestTheOwnerCancelsARunningTask(t *testing.T) {
+func TestTheOwnerPausesARunningTask(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for range 3 {
@@ -59,11 +59,11 @@ func TestTheOwnerCancelsARunningTask(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Claim() = %v, %v", ok, err)
 	}
-	said, err := e.o.Cancel("KW-12")
-	if err != nil || !strings.Contains(said, "is stopping") {
-		t.Fatalf("Cancel() = %q, %v", said, err)
+	said, err := e.o.Pause("KW-12")
+	if err != nil || !strings.Contains(said, "is pausing") {
+		t.Fatalf("Pause() = %q, %v", said, err)
 	}
-	if last := e.record(t).History; !strings.Contains(last[len(last)-1].Why, "the owner cancelled its run") {
+	if last := e.record(t).History; !strings.Contains(last[len(last)-1].Why, "the owner paused its run") {
 		t.Fatalf("history = %+v", last)
 	}
 	if cancelled, _ := e.q.Cancelled(claim); !cancelled {
@@ -79,7 +79,7 @@ func TestTheOwnerCancelsARunningTask(t *testing.T) {
 	}
 }
 
-func TestACancelledFixRoundGoesToTheOwnerSoItIsntPlannedBack(t *testing.T) {
+func TestAPausedFixRoundGoesToTheOwnerSoItIsntPlannedBack(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	toPublished(t, e)
@@ -87,57 +87,57 @@ func TestACancelledFixRoundGoesToTheOwnerSoItIsntPlannedBack(t *testing.T) {
 	e.gh.plans = []flow.Plan{{Task: &fix}}
 	e.tick(t)
 	e.want(t, store.Fixing)
-	if _, err := e.o.Cancel("KW-12"); err != nil {
+	if _, err := e.o.Pause("KW-12"); err != nil {
 		t.Fatal(err)
 	}
 	// The queue's report, then the handoff, which a pass posts.
 	e.tick(t)
 	e.tick(t)
 	r := e.want(t, store.Waiting)
-	if len(e.gh.handOffs) != 1 || e.gh.handOffs[0] != "The owner cancelled fix round 2." || r.FixFailures != 0 {
+	if len(e.gh.handOffs) != 1 || e.gh.handOffs[0] != "The owner paused fix round 2." || r.FixFailures != 0 {
 		t.Fatalf("handoffs = %q, record = %+v; the pull request goes to the owner, saying why, so the round isn't planned back", e.gh.handOffs, r)
 	}
 }
 
-func TestACancelThatCantBeMadeSaysWhy(t *testing.T) {
+func TestAPauseThatCantBeMadeSaysWhy(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for range 3 {
 		e.tick(t)
 	}
-	// Its result came in before the cancel did.
+	// Its result came in before the pause did.
 	e.work(t, task.ReadyForPR, "clean")
-	if _, err := e.o.Cancel("KW-12"); err == nil || !strings.Contains(err.Error(), "neither queued nor running") {
-		t.Fatalf("Cancel() of a finished task = %v", err)
+	if _, err := e.o.Pause("KW-12"); err == nil || !strings.Contains(err.Error(), "neither queued nor running") {
+		t.Fatalf("Pause() of a finished task = %v", err)
 	}
-	if _, err := e.o.Cancel("../x"); err == nil {
-		t.Fatal("Cancel() of a name no record has = nil")
+	if _, err := e.o.Pause("../x"); err == nil {
+		t.Fatal("Pause() of a name no record has = nil")
 	}
-	// A queue that fails, fails the cancel.
+	// A queue that fails, fails the pause.
 	e = newEnv(t)
 	for range 3 {
 		e.tick(t)
 	}
 	e.o.Queue = queue.Dir{Root: "/dev/null/queue"}
-	if _, err := e.o.Cancel("KW-12"); err == nil {
-		t.Fatal("Cancel() with the queue failing = nil")
+	if _, err := e.o.Pause("KW-12"); err == nil {
+		t.Fatal("Pause() with the queue failing = nil")
 	}
 }
 
-func TestDropPrePRFromWaitingAndReAddLabel(t *testing.T) {
+func TestCancelPrePRFromWaitingAndReAddLabel(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for range 3 {
 		e.tick(t)
 	}
 	e.want(t, store.Queued)
-	if _, err := e.o.Cancel("KW-12"); err != nil {
+	if _, err := e.o.Pause("KW-12"); err != nil {
 		t.Fatal(err)
 	}
 	e.tick(t)
 	e.want(t, store.Waiting)
 
-	// Attach pending messages and retry state to verify pre-PR drop clears them.
+	// Attach pending messages and retry state to verify pre-PR cancel clears them and calls ClearState.
 	r := e.record(t)
 	r.Notes = []string{"pending note"}
 	r.NoteAttempts = 2
@@ -148,29 +148,39 @@ func TestDropPrePRFromWaitingAndReAddLabel(t *testing.T) {
 	if err := e.o.Table.Put(r); err != nil {
 		t.Fatal(err)
 	}
-
-	said, err := e.o.Drop(ctx, "KW-12")
-	if err != nil {
-		t.Fatalf("Drop(KW-12) = %v", err)
+	var clearedTaskID string
+	clearCalls := 0
+	e.o.ClearState = func(rec store.Record) error {
+		clearCalls++
+		clearedTaskID = rec.Task.ID
+		return nil
 	}
-	if !strings.Contains(said, "Dropped KW-12") || !strings.Contains(said, "AGY") {
-		t.Fatalf("Drop(KW-12) message = %q", said)
+
+	said, err := e.o.Cancel(ctx, "KW-12")
+	if err != nil {
+		t.Fatalf("Cancel(KW-12) = %v", err)
+	}
+	if !strings.Contains(said, "Cancelled KW-12") || !strings.Contains(said, "AGY") {
+		t.Fatalf("Cancel(KW-12) message = %q", said)
+	}
+	if clearCalls != 1 || clearedTaskID != "KW-12" {
+		t.Fatalf("ClearState calls=%d taskID=%q, want 1 and KW-12", clearCalls, clearedTaskID)
 	}
 	if !slices.Equal(e.src.unlabeled, []string{"KW-12"}) {
 		t.Fatalf("unlabeled = %v, want [KW-12]", e.src.unlabeled)
 	}
 	r = e.want(t, store.Closed)
-	if r.Reason != "dropped by the owner" || len(r.Notes) != 0 || r.NoteAttempts != 0 || r.HandOff != "" || r.PostAttempts != 0 || !r.RetryAfter.IsZero() || r.KeepPlan || r.Plan != "" || r.SuppressRepickup {
-		t.Fatalf("dropped pre-PR record = %+v", r)
+	if r.Reason != "cancelled by the owner" || len(r.Notes) != 0 || r.NoteAttempts != 0 || r.HandOff != "" || r.PostAttempts != 0 || !r.RetryAfter.IsZero() || r.KeepPlan || r.Plan != "" || r.SuppressRepickup {
+		t.Fatalf("cancelled pre-PR record = %+v", r)
 	}
 
 	// Next poll without AGY keeps the record closed.
 	e.tick(t)
 	e.want(t, store.Closed)
 
-	// Dropping again returns a finished error.
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(closed KW-12) = nil, want error")
+	// Cancelling again returns a finished error.
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(closed KW-12) = nil, want error")
 	}
 
 	// Re-adding AGY on a future poll cleanly re-picks up the ticket.
@@ -192,34 +202,34 @@ func TestDropPrePRFromWaitingAndReAddLabel(t *testing.T) {
 	}
 }
 
-func TestDropPrePRFromApprovalQueuedAndSchedule(t *testing.T) {
+func TestCancelPrePRFromApprovalQueuedAndSchedule(t *testing.T) {
 	t.Parallel()
-	// Approval state -> Drop removes label and closes cleanly.
+	// Approval state -> Cancel removes label and closes cleanly.
 	e := newEnv(t)
 	e.o.NeedsApproval = func(store.Record) bool { return true }
 	for range 3 {
 		e.tick(t)
 	}
 	e.want(t, store.Approval)
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop from Approval = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel from Approval = %v", err)
 	}
 	e.want(t, store.Closed)
 	if !slices.Equal(e.src.unlabeled, []string{"KW-12"}) {
 		t.Fatalf("unlabeled = %v", e.src.unlabeled)
 	}
 
-	// Queued state with missing queue file still cancels cleanly via os.ErrNotExist.
+	// Queued state removes pending task from queue and closes cleanly.
 	e = newEnv(t)
 	for range 3 {
 		e.tick(t)
 	}
 	e.want(t, store.Queued)
 	if pending, _ := e.q.Pending("KW-12"); !pending {
-		t.Fatal("expected pending task before Drop")
+		t.Fatal("expected pending task before Cancel")
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop from Queued = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel from Queued = %v", err)
 	}
 	if pending, _ := e.q.Pending("KW-12"); pending {
 		t.Fatal("expected task to be removed from queue")
@@ -237,8 +247,8 @@ func TestDropPrePRFromApprovalQueuedAndSchedule(t *testing.T) {
 	if err := e.o.Table.Put(rec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop(Queued missing queue item) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel(Queued missing queue item) = %v", err)
 	}
 	e.want(t, store.Closed)
 
@@ -253,16 +263,16 @@ func TestDropPrePRFromApprovalQueuedAndSchedule(t *testing.T) {
 	if err := e.o.Table.Put(sched); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.o.Drop(ctx, "sched-nightly-1"); err != nil {
-		t.Fatalf("Drop(schedule) = %v", err)
+	if _, err := e.o.Cancel(ctx, "sched-nightly-1"); err != nil {
+		t.Fatalf("Cancel(schedule) = %v", err)
 	}
 	got, _, err := e.o.Table.Get("sched-nightly-1")
 	if err != nil || got.State != store.Closed {
-		t.Fatalf("schedule after Drop = %+v, %v", got, err)
+		t.Fatalf("schedule after Cancel = %+v, %v", got, err)
 	}
 }
 
-func TestDropPrePRUnlabelFailurePreservesState(t *testing.T) {
+func TestCancelPrePRUnlabelFailurePreservesState(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for range 3 {
@@ -270,8 +280,8 @@ func TestDropPrePRUnlabelFailurePreservesState(t *testing.T) {
 	}
 	e.want(t, store.Queued)
 	e.src.unlabelErr = errors.New("jira unavailable")
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "jira unavailable") {
-		t.Fatalf("Drop with failing Unlabel = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "jira unavailable") {
+		t.Fatalf("Cancel with failing Unlabel = %v", err)
 	}
 	e.want(t, store.Queued)
 	if pending, _ := e.q.Pending("KW-12"); !pending {
@@ -280,13 +290,13 @@ func TestDropPrePRUnlabelFailurePreservesState(t *testing.T) {
 
 	e.src.unlabelErr = nil
 	e.o.Sources = nil
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop without Sources = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel without Sources = nil, want error")
 	}
 	e.want(t, store.Queued)
 }
 
-func TestDropPrePRMultiRepoWithRepoLabels(t *testing.T) {
+func TestCancelPrePRMultiRepoWithRepoLabels(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.o.NeedsApproval = func(store.Record) bool { return true }
@@ -307,10 +317,10 @@ func TestDropPrePRMultiRepoWithRepoLabels(t *testing.T) {
 		t.Fatalf("primary=%s child=%s, want both approval", primary.State, child.State)
 	}
 
-	// Dropping primary while sibling is active strips only repo:kodalitywasm.
-	said, err := e.o.Drop(ctx, "KW-12")
+	// Cancelling primary while sibling is active strips only repo:kodalitywasm.
+	said, err := e.o.Cancel(ctx, "KW-12")
 	if err != nil {
-		t.Fatalf("Drop(primary) = %v", err)
+		t.Fatalf("Cancel(primary) = %v", err)
 	}
 	if !strings.Contains(said, "repo:kodalitywasm") || len(e.src.unlabeled) != 0 {
 		t.Fatalf("said=%q unlabeled=%v", said, e.src.unlabeled)
@@ -318,7 +328,7 @@ func TestDropPrePRMultiRepoWithRepoLabels(t *testing.T) {
 	primary, _, _ = e.o.Table.Get("KW-12")
 	child, _, _ = e.o.Table.Get(childID)
 	if primary.State != store.Closed || primary.SuppressRepickup || child.State != store.Approval {
-		t.Fatalf("after primary drop: primary=%+v child=%s", primary, child.State)
+		t.Fatalf("after primary cancel: primary=%+v child=%s", primary, child.State)
 	}
 
 	// Polling again keeps primary closed (even though ticket still matches for child).
@@ -329,16 +339,16 @@ func TestDropPrePRMultiRepoWithRepoLabels(t *testing.T) {
 		t.Fatalf("after tick: primary=%s child=%s", primary.State, child.State)
 	}
 
-	// Dropping the last active sibling strips AGY.
-	if _, err := e.o.Drop(ctx, childID); err != nil {
-		t.Fatalf("Drop(child) = %v", err)
+	// Cancelling the last active sibling strips AGY.
+	if _, err := e.o.Cancel(ctx, childID); err != nil {
+		t.Fatalf("Cancel(child) = %v", err)
 	}
 	if !slices.Equal(e.src.unlabeled, []string{"KW-12"}) {
-		t.Fatalf("unlabeled after final sibling drop = %v", e.src.unlabeled)
+		t.Fatalf("unlabeled after final sibling cancel = %v", e.src.unlabeled)
 	}
 	child, _, _ = e.o.Table.Get(childID)
 	if child.State != store.Closed {
-		t.Fatalf("child after drop = %s, want closed", child.State)
+		t.Fatalf("child after cancel = %s, want closed", child.State)
 	}
 
 	// Re-adding only AGY + repo:docs reopens childID cleanly without hijacking primary KW-12.
@@ -355,9 +365,9 @@ func TestDropPrePRMultiRepoWithRepoLabels(t *testing.T) {
 		t.Fatalf("after re-adding repo:docs: primary=%s child=%s", primary.State, child.State)
 	}
 
-	// Dropping child again and re-adding both repos reopens primary and child together.
-	if _, err := e.o.Drop(ctx, childID); err != nil {
-		t.Fatalf("Drop(child 2) = %v", err)
+	// Cancelling child again and re-adding both repos reopens primary and child together.
+	if _, err := e.o.Cancel(ctx, childID); err != nil {
+		t.Fatalf("Cancel(child 2) = %v", err)
 	}
 	e.src.tickets["KW-12"] = tickets.Ticket{
 		Source: "jira", Key: "KW-12", Repo: "kodalitywasm",
@@ -375,7 +385,7 @@ func TestDropPrePRMultiRepoWithRepoLabels(t *testing.T) {
 	}
 }
 
-func TestDropPrePRMultiRepoWithoutRepoLabelsSuppressesRepickup(t *testing.T) {
+func TestCancelPrePRMultiRepoWithoutRepoLabelsSuppressesRepickup(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.o.NeedsApproval = func(store.Record) bool { return true }
@@ -390,9 +400,9 @@ func TestDropPrePRMultiRepoWithoutRepoLabelsSuppressesRepickup(t *testing.T) {
 	}
 
 	childID := RecordIDForRepo(e.src.tickets["KW-12"], "docs")
-	said, err := e.o.Drop(ctx, "KW-12")
+	said, err := e.o.Cancel(ctx, "KW-12")
 	if err != nil {
-		t.Fatalf("Drop(KW-12) = %v", err)
+		t.Fatalf("Cancel(KW-12) = %v", err)
 	}
 	if !strings.Contains(said, "active sibling") {
 		t.Fatalf("said = %q", said)
@@ -446,7 +456,7 @@ func TestDropPrePRMultiRepoWithoutRepoLabelsSuppressesRepickup(t *testing.T) {
 	}
 }
 
-func TestDropPrePRErrorPathsAndExplicitRepoRepickup(t *testing.T) {
+func TestCancelPrePRErrorPathsAndExplicitRepoRepickup(t *testing.T) {
 	t.Parallel()
 	// Source builder error + missing source surfaces both errors.
 	e := newEnv(t)
@@ -456,15 +466,15 @@ func TestDropPrePRErrorPathsAndExplicitRepoRepickup(t *testing.T) {
 	e.o.Sources = func(context.Context) ([]tickets.Source, error) {
 		return nil, errors.New("config unreadable")
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "config unreadable") {
-		t.Fatalf("Drop with source build error = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "config unreadable") {
+		t.Fatalf("Cancel with source build error = %v", err)
 	}
 
-	// Queued task queue cancellation error aborts pre-PR Drop before closing.
+	// Queued task queue cancellation error aborts pre-PR Cancel before closing.
 	e.o.Sources = func(context.Context) ([]tickets.Source, error) { return []tickets.Source{e.src}, nil }
 	e.o.Queue = queue.Dir{Root: "/dev/null/queue"}
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop with failing Queue.Cancel = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel with failing Queue.Cancel = nil, want error")
 	}
 
 	// UnlabelRepo error with an active sibling leaves record state untouched.
@@ -480,8 +490,8 @@ func TestDropPrePRErrorPathsAndExplicitRepoRepickup(t *testing.T) {
 		e.tick(t)
 	}
 	e.src.unlabelRepoErr = errors.New("repo unlabel denied")
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "repo unlabel denied") {
-		t.Fatalf("Drop with failing UnlabelRepo = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "repo unlabel denied") {
+		t.Fatalf("Cancel with failing UnlabelRepo = %v", err)
 	}
 	e.src.unlabelRepoErr = nil
 
@@ -493,8 +503,8 @@ func TestDropPrePRErrorPathsAndExplicitRepoRepickup(t *testing.T) {
 		Labels: []string{"AGY"},
 		Title:  "Sibling error test",
 	}
-	if _, err := e.o.Drop(ctx, childID); err != nil {
-		t.Fatalf("Drop(child) = %v", err)
+	if _, err := e.o.Cancel(ctx, childID); err != nil {
+		t.Fatalf("Cancel(child) = %v", err)
 	}
 	tkNoLabel := e.src.tickets["KW-12"]
 	if !e.o.hasRepoRecord(tkNoLabel, "docs") {
@@ -581,13 +591,13 @@ func (f *faultTable) List() ([]store.Record, error) {
 	return f.Table.List()
 }
 
-func TestDropPrePRTableErrorsAndEdgeCases(t *testing.T) {
+func TestCancelPrePRTableErrorsAndEdgeCases(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	_ = e.o.Table.Put(store.Record{ID: "OTHER-1", State: store.Found, Source: "jira", Ticket: tickets.Ticket{Source: "jira", Key: "OTHER-1", Repo: "docs"}})
 	_ = e.o.Table.Put(store.Record{ID: "KW-12", State: store.Waiting, Source: "jira", Ticket: e.src.tickets["KW-12"]})
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop(KW-12) with unrelated OTHER-1 = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel(KW-12) with unrelated OTHER-1 = %v", err)
 	}
 	if !slices.Equal(e.src.unlabeled, []string{"KW-12"}) {
 		t.Fatalf("unlabeled = %v, want [KW-12]", e.src.unlabeled)
@@ -596,6 +606,9 @@ func TestDropPrePRTableErrorsAndEdgeCases(t *testing.T) {
 	_ = e.o.Table.Put(store.Record{ID: "KW-90", State: store.Dropped, Source: "jira", PR: 7, Ticket: tickets.Ticket{Source: "jira", Key: "KW-90", Repo: "docs"}})
 	if _, err := e.o.Drop(ctx, "KW-90"); err == nil || !strings.Contains(err.Error(), "already dropped") {
 		t.Fatalf("Drop(Dropped) = %v", err)
+	}
+	if _, err := e.o.Cancel(ctx, "KW-90"); err == nil || !strings.Contains(err.Error(), "already dropped") {
+		t.Fatalf("Cancel(Dropped) = %v", err)
 	}
 
 	_ = e.o.Table.Put(store.Record{ID: "KW-12", State: store.Closed, Source: "jira", SuppressRepickup: true, Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "kodalitywasm"}})
@@ -612,8 +625,8 @@ func TestDropPrePRTableErrorsAndEdgeCases(t *testing.T) {
 	e.o.Table = ft
 	_ = ft.Table.Put(store.Record{ID: "KW-12", State: store.Waiting, Source: "jira", Ticket: e.src.tickets["KW-12"]})
 	ft.listErr = errors.New("list failed")
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "list failed") {
-		t.Fatalf("Drop with Table.List error = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "list failed") {
+		t.Fatalf("Cancel with Table.List error = %v", err)
 	}
 	if err := e.o.clearSuppressedMissing("jira", map[string]bool{}); err == nil {
 		t.Fatal("clearSuppressedMissing with Table.List error = nil")
@@ -621,8 +634,8 @@ func TestDropPrePRTableErrorsAndEdgeCases(t *testing.T) {
 	ft.listErr = nil
 
 	ft.putErr = errors.New("put failed")
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "put failed") {
-		t.Fatalf("Drop with Table.Put error = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "put failed") {
+		t.Fatalf("Cancel with Table.Put error = %v", err)
 	}
 	e.src.tickets["KW-12"] = tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "kodalitywasm", Repos: []string{"kodalitywasm"}, Labels: []string{"AGY"}, Title: "Put error"}
 	_ = ft.Table.Put(store.Record{ID: "KW-12", State: store.Closed, Source: "jira", Ticket: e.src.tickets["KW-12"]})
@@ -665,9 +678,9 @@ func TestDropPrePRTableErrorsAndEdgeCases(t *testing.T) {
 	}
 }
 
-func TestDropPrePRComponentRoutingSuppressionAndPrunedReset(t *testing.T) {
+func TestCancelPrePRComponentRoutingSuppressionAndPrunedReset(t *testing.T) {
 	t.Parallel()
-	// F1: Removing repo:<dropped> when Jira components still route to the dropped repo sets SuppressRepickup.
+	// F1: Removing repo:<cancelled> when Jira components still route to the cancelled repo sets SuppressRepickup.
 	e := newEnv(t)
 	e.o.NeedsApproval = func(store.Record) bool { return true }
 	e.src.tickets["KW-12"] = tickets.Ticket{
@@ -681,16 +694,16 @@ func TestDropPrePRComponentRoutingSuppressionAndPrunedReset(t *testing.T) {
 		e.tick(t)
 	}
 	childKW := RecordIDForRepo(e.src.tickets["KW-12"], "kodalitywasm")
-	said, err := e.o.Drop(ctx, childKW)
+	said, err := e.o.Cancel(ctx, childKW)
 	if err != nil {
-		t.Fatalf("Drop(childKW) = %v", err)
+		t.Fatalf("Cancel(childKW) = %v", err)
 	}
 	if !strings.Contains(said, "active sibling") {
 		t.Fatalf("said = %q, want active sibling suppression notice", said)
 	}
 	child, _, _ := e.o.Table.Get(childKW)
 	if child.State != store.Closed || !child.SuppressRepickup {
-		t.Fatalf("child after component-fallback drop = %+v", child)
+		t.Fatalf("child after component-fallback cancel = %+v", child)
 	}
 	// Next poll sees KW-12 routing to [docs, kodalitywasm] via components; child must stay Closed and not respawn.
 	e.tick(t)
@@ -712,9 +725,9 @@ func TestDropPrePRComponentRoutingSuppressionAndPrunedReset(t *testing.T) {
 		e.tick(t)
 	}
 	child13Docs := RecordIDForRepo(e.src.tickets["KW-13"], "docs")
-	said, err = e.o.Drop(ctx, "KW-13")
+	said, err = e.o.Cancel(ctx, "KW-13")
 	if err != nil || !strings.Contains(said, "removed repo:kodalitywasm") {
-		t.Fatalf("Drop(KW-13) = %q, %v", said, err)
+		t.Fatalf("Cancel(KW-13) = %q, %v", said, err)
 	}
 	p13, _, _ := e.o.Table.Get("KW-13")
 	c13Docs, _, _ := e.o.Table.Get(child13Docs)
@@ -722,13 +735,13 @@ func TestDropPrePRComponentRoutingSuppressionAndPrunedReset(t *testing.T) {
 		t.Fatalf("KW-13=%+v childDocs=%s", p13, c13Docs.State)
 	}
 
-	// src.Get error after UnlabelRepo fails closed with SuppressRepickup = true without aborting Drop.
+	// src.Get error after UnlabelRepo fails closed with SuppressRepickup = true without aborting Cancel.
 	e.src.getErr = errors.New("temporary get error")
 	_ = e.o.Table.Put(store.Record{ID: "KW-14", State: store.Waiting, Source: "jira", Ticket: tickets.Ticket{Source: "jira", Key: "KW-14", Repo: "kodalitywasm"}})
 	_ = e.o.Table.Put(store.Record{ID: "KW-14-docs", State: store.Approval, Source: "jira", Ticket: tickets.Ticket{Source: "jira", Key: "KW-14", Repo: "docs"}})
 	e.src.tickets["KW-14"] = tickets.Ticket{Source: "jira", Key: "KW-14", Repo: "kodalitywasm", Labels: []string{"AGY", "repo:kodalitywasm"}}
-	if _, err := e.o.Drop(ctx, "KW-14"); err != nil {
-		t.Fatalf("Drop with post-unlabel Get error = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-14"); err != nil {
+		t.Fatalf("Cancel with post-unlabel Get error = %v", err)
 	}
 	p14, _, _ := e.o.Table.Get("KW-14")
 	if !p14.SuppressRepickup || p14.State != store.Closed {
@@ -790,25 +803,34 @@ func (f *faultQueue) Cancel(id string) (queue.CancelOutcome, error) {
 	return f.Queue.Cancel(id)
 }
 
-func TestDropPrePRBlocksReopenUntilCancelledClaimAcked(t *testing.T) {
+func TestCancelPrePRBlocksReopenUntilCancelledClaimAckedAndClearsState(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	var clearCalls int
+	var clearErr error
+	e.o.ClearState = func(store.Record) error {
+		clearCalls++
+		return clearErr
+	}
 	for range 3 {
 		e.tick(t)
 	}
 	e.want(t, store.Queued)
 
-	// Worker claims attempt 1, then owner drops KW-12 while the claim is still running.
+	// Worker claims attempt 1, then owner cancels KW-12 while the claim is still running.
 	it, claim1, ok, err := e.q.Claim()
 	if err != nil || !ok {
 		t.Fatalf("Claim() = %v, %v", ok, err)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop(claimed) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel(claimed) = %v", err)
+	}
+	if clearCalls != 0 {
+		t.Fatalf("ClearState ran while claimed task was still draining: calls=%d", clearCalls)
 	}
 	rec := e.want(t, store.Closed)
 	if !rec.CancelPending {
-		t.Fatal("CancelPending = false after dropping a claimed task")
+		t.Fatal("CancelPending = false after cancelling a claimed task")
 	}
 
 	// Owner immediately re-adds AGY while claim1 is still running; tick must keep KW-12 closed.
@@ -818,18 +840,31 @@ func TestDropPrePRBlocksReopenUntilCancelledClaimAcked(t *testing.T) {
 	}
 	e.tick(t)
 	rec = e.want(t, store.Closed)
-	if !rec.CancelPending {
-		t.Fatal("CancelPending cleared while claim1 was still claimed")
+	if !rec.CancelPending || clearCalls != 0 {
+		t.Fatalf("CancelPending=%v clearCalls=%d while claim1 was still claimed", rec.CancelPending, clearCalls)
 	}
 
-	// Worker finishes claim1 (with Cancelled); next tick drains/acks done/ without reopening yet.
+	// Worker finishes claim1 (with Cancelled); if ClearState fails, CancelPending stays set
+	// so intake still refuses to reopen on the following tick until ClearState succeeds.
+	clearErr = errors.New("disk busy")
 	if err := e.q.Finish(claim1, queue.Done{TaskID: it.Task.ID, Outcome: task.Cancelled, Reason: "stopped"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.o.Tick(ctx); err == nil || !strings.Contains(err.Error(), "disk busy") {
+		t.Fatalf("Tick with ClearState error = %v, want disk busy", err)
+	}
+	rec = e.want(t, store.Closed)
+	if !rec.CancelPending || clearCalls != 1 {
+		t.Fatalf("after failed ClearState: CancelPending=%v clearCalls=%d", rec.CancelPending, clearCalls)
+	}
+
+	// Next tick with ClearState recovered runs ClearState, clears CancelPending, and stays Closed for that tick
+	// because intake ran before cancelSettledTask cleared CancelPending.
+	clearErr = nil
 	e.tick(t)
 	rec = e.want(t, store.Closed)
-	if rec.CancelPending {
-		t.Fatal("CancelPending still set after done/ was acknowledged")
+	if rec.CancelPending || clearCalls != 2 {
+		t.Fatalf("after settled ClearState: CancelPending=%v clearCalls=%d", rec.CancelPending, clearCalls)
 	}
 
 	// Next tick reopens cleanly and reaches a fresh Queued attempt without stale report interference.
@@ -847,26 +882,34 @@ func TestDropPrePRBlocksReopenUntilCancelledClaimAcked(t *testing.T) {
 		t.Fatalf("reopened Task.ID = %q, want KW-12", rec.Task.ID)
 	}
 
-	// Dropping a pending task (Cancelled report sits in done/) also waits for Ack before reopen.
+	// Cancelling a pending task (Cancelled report sits in done/) also waits for Ack and ClearState before reopen.
 	e = newEnv(t)
+	clearCalls = 0
+	e.o.ClearState = func(store.Record) error {
+		clearCalls++
+		return nil
+	}
 	for range 3 {
 		e.tick(t)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop(pending) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel(pending) = %v", err)
+	}
+	if clearCalls != 0 {
+		t.Fatalf("ClearState called before cancelled pending report acked: %d", clearCalls)
 	}
 	e.src.tickets["KW-12"] = tickets.Ticket{
 		Source: "jira", Key: "KW-12", Repo: "kodalitywasm",
 		Labels: []string{"AGY"}, Title: "Readded before collect",
 	}
 	e.tick(t)
-	if got := e.want(t, store.Closed); got.CancelPending {
-		t.Fatal("CancelPending remained set after collect acked dropped pending report")
+	if got := e.want(t, store.Closed); got.CancelPending || clearCalls != 1 {
+		t.Fatalf("after collect acked cancelled pending report: CancelPending=%v clearCalls=%d", got.CancelPending, clearCalls)
 	}
 	e.tick(t)
 	e.want(t, store.Triaged)
 
-	// Child record dropped while claimed also stays closed in spawnRepoRecord until acked.
+	// Child record cancelled while claimed also stays closed in spawnRepoRecord until acked.
 	e = newEnv(t)
 	e.src.tickets["KW-20"] = tickets.Ticket{
 		Source: "jira", Key: "KW-20", Repo: "kodalitywasm",
@@ -885,8 +928,8 @@ func TestDropPrePRBlocksReopenUntilCancelledClaimAcked(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatalf("failed to claim %s: ok=%v err=%v", childID, ok, err)
 	}
-	if _, err := e.o.Drop(ctx, childID); err != nil {
-		t.Fatalf("Drop(claimed child) = %v", err)
+	if _, err := e.o.Cancel(ctx, childID); err != nil {
+		t.Fatalf("Cancel(claimed child) = %v", err)
 	}
 	e.src.tickets["KW-20"] = tickets.Ticket{
 		Source: "jira", Key: "KW-20", Repo: "kodalitywasm",
@@ -990,12 +1033,12 @@ func TestDropPrePRPreservesSuppressionWhileSourceIsOff(t *testing.T) {
 	if err := e.table.Put(store.Record{ID: "KW-12-other", Source: "jira", State: store.Waiting, Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "other"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop(KW-12) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel(KW-12) = %v", err)
 	}
 	rec := e.want(t, store.Closed)
 	if !rec.SuppressRepickup {
-		t.Fatalf("SuppressRepickup = false after drop with preserved label")
+		t.Fatalf("SuppressRepickup = false after cancel with preserved label")
 	}
 
 	// Turning the source off via IntakeState preserves SuppressRepickup even though Find returns no tickets.
@@ -1055,7 +1098,7 @@ type labeledSource struct {
 
 func (s labeledSource) TriggerLabel() string { return s.label }
 
-func TestDropVerifiedRecordChecksPublisherStateForOpenPR(t *testing.T) {
+func TestCancelAndDropVerifiedRecordChecksPublisherStateForOpenPR(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	verified := store.Record{
@@ -1069,29 +1112,41 @@ func TestDropVerifiedRecordChecksPublisherStateForOpenPR(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verified with nil GitHub refuses to drop blindly.
+	// Verified with nil GitHub refuses to cancel blindly.
 	e.o.GitHub = nil
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(Verified) with nil GitHub = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(Verified) with nil GitHub = nil, want error")
 	}
 
-	// Publisher lookup failure aborts Drop and preserves Verified.
+	// Publisher lookup failure aborts Cancel and preserves Verified.
 	e.o.GitHub = e.gh
 	e.gh.publishedPRErr = errors.New("github unreachable")
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "github unreachable") {
-		t.Fatalf("Drop(Verified) with PublishedPR error = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "github unreachable") {
+		t.Fatalf("Cancel(Verified) with PublishedPR error = %v", err)
 	}
 	e.want(t, store.Verified)
 
-	// Publisher reporting an open PR switches to dropPR: Dropped + Disconnect, keeping trigger label.
+	// Publisher reporting an open PR causes Cancel to persist PR metadata, refuse, and direct to drop.
 	e.gh.publishedPRErr = nil
 	e.gh.publishedPRNum = 42
 	e.gh.publishedPRURL = "https://github.com/o/r/pull/42"
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "already opened pull request #42; use drop to disconnect it") {
+		t.Fatalf("Cancel(Verified with open PR) = %v, want pointer to drop #42", err)
+	}
+	got := e.want(t, store.Verified)
+	if got.PR != 42 || got.PRURL != "https://github.com/o/r/pull/42" {
+		t.Fatalf("record after refused Cancel = %+v, want persisted PR #42", got)
+	}
+	if len(e.src.unlabeled) != 0 {
+		t.Fatalf("unlabeled = %v, want none when Cancel refused for open PR", e.src.unlabeled)
+	}
+
+	// Drop then disconnects PR #42 cleanly, keeping the trigger label.
 	said, err := e.o.Drop(ctx, "KW-12")
 	if err != nil || !strings.Contains(said, "pull request #42") {
 		t.Fatalf("Drop(Verified with open PR) = %q, %v", said, err)
 	}
-	got := e.want(t, store.Dropped)
+	got = e.want(t, store.Dropped)
 	if got.PR != 42 || got.PRURL != "https://github.com/o/r/pull/42" {
 		t.Fatalf("dropped record = %+v, want PR #42", got)
 	}
@@ -1102,7 +1157,45 @@ func TestDropVerifiedRecordChecksPublisherStateForOpenPR(t *testing.T) {
 		t.Fatalf("unlabeled = %v, want none on PR drop", e.src.unlabeled)
 	}
 
-	// Verified without an opened PR takes dropPrePR cleanly.
+	// Cancel on an already-published PR record also refuses and directs to drop.
+	e.gh.publishedPRNum = 0
+	e.gh.publishedPRURL = ""
+	pubRec := verified
+	pubRec.ID = "KW-14"
+	pubRec.State = store.Published
+	pubRec.PR = 77
+	pubRec.PRURL = "https://github.com/o/r/pull/77"
+	if err := e.table.Put(pubRec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.o.Cancel(ctx, "KW-14"); err == nil || !strings.Contains(err.Error(), "already opened pull request #77; use drop to disconnect it") {
+		t.Fatalf("Cancel(Published PR #77) = %v, want pointer to drop #77", err)
+	}
+
+	// Drop on a Verified record with PR == 0 also checks PublishedPR: error propagates,
+	// and an already-opened PR disconnects directly into Dropped.
+	verifiedDrop := verified
+	verifiedDrop.ID = "KW-15"
+	verifiedDrop.Ticket.Key = "KW-15"
+	verifiedDrop.Task.ID = "KW-15"
+	if err := e.table.Put(verifiedDrop); err != nil {
+		t.Fatal(err)
+	}
+	e.gh.publishedPRErr = errors.New("github lookup failed")
+	if _, err := e.o.Drop(ctx, "KW-15"); err == nil || !strings.Contains(err.Error(), "github lookup failed") {
+		t.Fatalf("Drop(Verified with PublishedPR error) = %v", err)
+	}
+	e.gh.publishedPRErr = nil
+	e.gh.publishedPRNum = 55
+	e.gh.publishedPRURL = "https://github.com/o/r/pull/55"
+	if said, err := e.o.Drop(ctx, "KW-15"); err != nil || !strings.Contains(said, "pull request #55") {
+		t.Fatalf("Drop(Verified finding PR #55) = %q, %v", said, err)
+	}
+	if got15, _, _ := e.table.Get("KW-15"); got15.State != store.Dropped || got15.PR != 55 {
+		t.Fatalf("KW-15 after Drop = %+v, want Dropped PR #55", got15)
+	}
+
+	// Verified without an opened PR is refused by Drop (directing to cancel) and succeeds via Cancel.
 	e.gh.publishedPRNum = 0
 	e.gh.publishedPRURL = ""
 	verified2 := verified
@@ -1113,8 +1206,11 @@ func TestDropVerifiedRecordChecksPublisherStateForOpenPR(t *testing.T) {
 	if err := e.table.Put(verified2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.o.Drop(ctx, "KW-13"); err != nil {
-		t.Fatalf("Drop(Verified without PR) = %v", err)
+	if _, err := e.o.Drop(ctx, "KW-13"); err == nil || !strings.Contains(err.Error(), "use cancel") {
+		t.Fatalf("Drop(Verified without PR) = %v, want pointer to cancel", err)
+	}
+	if _, err := e.o.Cancel(ctx, "KW-13"); err != nil {
+		t.Fatalf("Cancel(Verified without PR) = %v", err)
 	}
 	got2, _, _ := e.table.Get("KW-13")
 	if got2.State != store.Closed {
@@ -1122,9 +1218,9 @@ func TestDropVerifiedRecordChecksPublisherStateForOpenPR(t *testing.T) {
 	}
 }
 
-func TestDropPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.T) {
+func TestCancelPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.T) {
 	t.Parallel()
-	// Single-repo Drop failing on Queue.Cancel and then Table.Put finishes on retry with label already absent.
+	// Single-repo Cancel failing on Queue.Cancel and then Table.Put finishes on retry with label already absent.
 	e := newEnv(t)
 	for range 3 {
 		e.tick(t)
@@ -1133,8 +1229,8 @@ func TestDropPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.
 	ft := &faultTable{Table: e.table}
 	e.o.Queue = fq
 	e.o.Table = ft
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "queue locked") {
-		t.Fatalf("first Drop(Cancel err) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "queue locked") {
+		t.Fatalf("first Cancel(Cancel err) = %v", err)
 	}
 	if len(e.src.tickets) != 0 {
 		t.Fatalf("tickets remaining after Unlabel = %v", e.src.tickets)
@@ -1143,18 +1239,18 @@ func TestDropPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.
 
 	fq.cancelErr = nil
 	ft.putErr = errors.New("table busy")
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "table busy") {
-		t.Fatalf("second Drop(Put err) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "table busy") {
+		t.Fatalf("second Cancel(Put err) = %v", err)
 	}
 	e.want(t, store.Queued)
 
 	ft.putErr = nil
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("retry Drop after label absent and cancel done = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("retry Cancel after label absent and cancel done = %v", err)
 	}
 	e.want(t, store.Closed)
 
-	// Sibling multi-repo Drop whose Queue.Cancel fails after UnlabelRepo still finishes without spurious SuppressRepickup.
+	// Sibling multi-repo Cancel whose Queue.Cancel fails after UnlabelRepo still finishes without spurious SuppressRepickup.
 	e = newEnv(t)
 	tk := tickets.Ticket{
 		Source: "jira", Key: "KW-13", Repo: "kodalitywasm",
@@ -1167,17 +1263,17 @@ func TestDropPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.
 	_ = e.q.Push(task.Task{ID: "KW-13", Kind: task.KindNew, Repo: "kodalitywasm"})
 	fq = &faultQueue{Queue: e.q, cancelErr: errors.New("queue busy")}
 	e.o.Queue = fq
-	if _, err := e.o.Drop(ctx, "KW-13"); err == nil {
-		t.Fatal("sibling Drop with Queue.Cancel error = nil")
+	if _, err := e.o.Cancel(ctx, "KW-13"); err == nil {
+		t.Fatal("sibling Cancel with Queue.Cancel error = nil")
 	}
 	fq.cancelErr = nil
-	said, err := e.o.Drop(ctx, "KW-13")
+	said, err := e.o.Cancel(ctx, "KW-13")
 	if err != nil {
-		t.Fatalf("retry sibling Drop = %v", err)
+		t.Fatalf("retry sibling Cancel = %v", err)
 	}
 	gotSib, _, _ := e.table.Get("KW-13")
 	if gotSib.State != store.Closed || gotSib.SuppressRepickup || !strings.Contains(said, "repo:kodalitywasm was already absent") {
-		t.Fatalf("retried sibling Drop = (%q, %+v); want Closed, SuppressRepickup=false, already-absent note", said, gotSib)
+		t.Fatalf("retried sibling Cancel = (%q, %+v); want Closed, SuppressRepickup=false, already-absent note", said, gotSib)
 	}
 
 	// Live source TriggerLabel wins over stale startup o.Label, and suppression explains both clearing paths.
@@ -1187,9 +1283,9 @@ func TestDropPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.
 		return []tickets.Source{labeledSource{Source: e.src, label: "BOT-LIVE"}}, nil
 	}
 	_ = e.table.Put(store.Record{ID: "KW-14", State: store.Waiting, Source: "jira", Ticket: tickets.Ticket{Source: "jira", Key: "KW-14", Repo: "kodalitywasm"}})
-	said, err = e.o.Drop(ctx, "KW-14")
+	said, err = e.o.Cancel(ctx, "KW-14")
 	if err != nil || !strings.Contains(said, "BOT-LIVE") || strings.Contains(said, "STALE") {
-		t.Fatalf("live label Drop = %q, %v; want BOT-LIVE without STALE", said, err)
+		t.Fatalf("live label Cancel = %q, %v; want BOT-LIVE without STALE", said, err)
 	}
 
 	tkSup := tickets.Ticket{
@@ -1200,9 +1296,9 @@ func TestDropPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.
 	e.src.tickets["KW-15"] = tkSup
 	_ = e.table.Put(store.Record{ID: "KW-15", State: store.Waiting, Source: "jira", Ticket: tkSup})
 	_ = e.table.Put(store.Record{ID: RecordIDForRepo(tkSup, "docs"), State: store.Waiting, Source: "jira", Ticket: tkSup})
-	said, err = e.o.Drop(ctx, "KW-15")
+	said, err = e.o.Cancel(ctx, "KW-15")
 	if err != nil {
-		t.Fatalf("Drop(suppressed) = %v", err)
+		t.Fatalf("Cancel(suppressed) = %v", err)
 	}
 	for _, want := range []string{"BOT-LIVE", "repo:kodalitywasm", "healthy scan no longer finds the ticket"} {
 		if !strings.Contains(said, want) {
@@ -1214,9 +1310,9 @@ func TestDropPrePRRetryAfterQueueOrTableFailureAndLiveLabelReporting(t *testing.
 	}
 }
 
-func TestDropPrePRQueueFailureBlocksResultAndPublishUntilRetry(t *testing.T) {
+func TestCancelPrePRQueueFailureBlocksResultAndPublishUntilRetry(t *testing.T) {
 	t.Parallel()
-	// Queued drop whose Queue.Cancel fails persists CancelPending, rejects worker ReadyForPR results,
+	// Queued cancel whose Queue.Cancel fails persists CancelPending, rejects worker ReadyForPR results,
 	// never publishes, and closes cleanly on retry even after the trigger label is already gone.
 	e := newEnv(t)
 	for range 3 {
@@ -1230,34 +1326,34 @@ func TestDropPrePRQueueFailureBlocksResultAndPublishUntilRetry(t *testing.T) {
 	}
 	fq := &faultQueue{Queue: e.q, cancelErr: errors.New("queue locked")}
 	e.o.Queue = fq
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "queue locked") {
-		t.Fatalf("Drop(Queue.Cancel err) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "queue locked") {
+		t.Fatalf("Cancel(Queue.Cancel err) = %v", err)
 	}
 	if len(e.src.tickets) != 0 {
 		t.Fatalf("tickets after unlabel = %v, want empty", e.src.tickets)
 	}
 	got := e.want(t, store.Queued)
 	if !got.CancelPending {
-		t.Fatal("CancelPending = false after failed Queue.Cancel in dropPrePR")
+		t.Fatal("CancelPending = false after failed Queue.Cancel in cancelPrePR")
 	}
 
-	// Worker writes ReadyForPR after the failed Drop; Tick must discard the result and never publish.
+	// Worker writes ReadyForPR after the failed Cancel; Tick must discard the result and never publish.
 	if err := e.q.Finish(claim, queue.Done{TaskID: "KW-12", Outcome: task.ReadyForPR, Reason: "done"}); err != nil {
 		t.Fatal(err)
 	}
 	e.tick(t)
 	got = e.want(t, store.Queued)
 	if !got.CancelPending || len(e.gh.published) != 0 {
-		t.Fatalf("after Tick with failed Drop: rec=%+v, published=%d", got, len(e.gh.published))
+		t.Fatalf("after Tick with failed Cancel: rec=%+v, published=%d", got, len(e.gh.published))
 	}
 	if fin, err := e.q.Finished("KW-12"); err != nil || fin {
 		t.Fatalf("Finished(KW-12) after collect = (%v, %v), want false", fin, err)
 	}
 
-	// Retrying Drop once Queue recovers completes cleanly.
+	// Retrying Cancel once Queue recovers completes cleanly.
 	fq.cancelErr = nil
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("retry Drop = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("retry Cancel = %v", err)
 	}
 	if closed := e.want(t, store.Closed); closed.CancelPending {
 		t.Fatalf("closed record kept CancelPending = %+v", closed)
@@ -1276,14 +1372,14 @@ func TestDropPrePRQueueFailureBlocksResultAndPublishUntilRetry(t *testing.T) {
 	e.src.tickets["KW-16"] = tickets.Ticket{Source: "jira", Key: "KW-16", Repo: "kodalitywasm", Labels: []string{"AGY"}}
 	fq = &faultQueue{Queue: e.q, pendingErr: errors.New("queue unreadable")}
 	e.o.Queue = fq
-	if _, err := e.o.Drop(ctx, "KW-16"); err == nil || !strings.Contains(err.Error(), "queue unreadable") {
-		t.Fatalf("Drop(Verified pendingErr) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-16"); err == nil || !strings.Contains(err.Error(), "queue unreadable") {
+		t.Fatalf("Cancel(Verified pendingErr) = %v", err)
 	}
 	if err := e.o.Tick(ctx); err == nil || !strings.Contains(err.Error(), "queue unreadable") {
 		t.Fatalf("Tick with Pending error = %v, want queue unreadable", err)
 	}
 	if got16, _, _ := e.table.Get("KW-16"); got16.State != store.Verified || !got16.CancelPending || len(e.gh.published) != 0 {
-		t.Fatalf("Verified after failed Drop + Tick = (%+v, published=%d)", got16, len(e.gh.published))
+		t.Fatalf("Verified after failed Cancel + Tick = (%+v, published=%d)", got16, len(e.gh.published))
 	}
 	fq.pendingErr = nil
 	fq.finishedErr = errors.New("done unreadable")
@@ -1305,11 +1401,11 @@ func TestDropPrePRQueueFailureBlocksResultAndPublishUntilRetry(t *testing.T) {
 		t.Fatalf("Verified after Cancel error + Tick = (%+v, published=%d)", got16, len(e.gh.published))
 	}
 	fq.cancelErr = nil
-	if _, err := e.o.Drop(ctx, "KW-16"); err != nil {
-		t.Fatalf("retry Drop(KW-16) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-16"); err != nil {
+		t.Fatalf("retry Cancel(KW-16) = %v", err)
 	}
 	if got16, _, _ := e.table.Get("KW-16"); got16.State != store.Closed || !got16.CancelPending {
-		t.Fatalf("KW-16 after retry Drop while cancelled report awaits ack = %+v", got16)
+		t.Fatalf("KW-16 after retry Cancel while cancelled report awaits ack = %+v", got16)
 	}
 	e.tick(t)
 	if got16, _, _ := e.table.Get("KW-16"); got16.State != store.Closed || got16.CancelPending || len(e.gh.published) != 0 {
@@ -1317,7 +1413,7 @@ func TestDropPrePRQueueFailureBlocksResultAndPublishUntilRetry(t *testing.T) {
 	}
 }
 
-func TestDropPrePRSiblingKeepsComponentRoutingSuppressedUntilExplicitRepoLabel(t *testing.T) {
+func TestCancelPrePRSiblingKeepsComponentRoutingSuppressedUntilExplicitRepoLabel(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.o.NeedsApproval = func(store.Record) bool { return true }
@@ -1333,16 +1429,16 @@ func TestDropPrePRSiblingKeepsComponentRoutingSuppressedUntilExplicitRepoLabel(t
 		e.tick(t)
 	}
 
-	said, err := e.o.Drop(ctx, "KW-17")
+	said, err := e.o.Cancel(ctx, "KW-17")
 	if err != nil {
-		t.Fatalf("Drop(KW-17) = %v", err)
+		t.Fatalf("Cancel(KW-17) = %v", err)
 	}
 	if !strings.Contains(said, "removed repo:kodalitywasm") || !strings.Contains(said, "active sibling") {
-		t.Fatalf("Drop(KW-17) said = %q", said)
+		t.Fatalf("Cancel(KW-17) said = %q", said)
 	}
 	primary, _, _ := e.table.Get("KW-17")
 	if primary.State != store.Closed || !primary.SuppressRepickup {
-		t.Fatalf("primary after Drop = %+v, want Closed with SuppressRepickup=true", primary)
+		t.Fatalf("primary after Cancel = %+v, want Closed with SuppressRepickup=true", primary)
 	}
 
 	// Removing the remaining repo:docs label falls back to Components ([kodalitywasm docs]),
@@ -1379,7 +1475,7 @@ func TestDropPrePRSiblingKeepsComponentRoutingSuppressedUntilExplicitRepoLabel(t
 	}
 }
 
-func TestDropPrePRFinalSaveFailureBlocksPublishUntilRetry(t *testing.T) {
+func TestCancelPrePRFinalSaveAndClearStateFailureBlockPublishUntilRetry(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for range 3 {
@@ -1395,17 +1491,34 @@ func TestDropPrePRFinalSaveFailureBlocksPublishUntilRetry(t *testing.T) {
 
 	// A pre-write HTTP 4xx rejection must roll back a newly set CancelPending.
 	e.src.unlabelErr = dropStatusError(http.StatusForbidden)
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(KW-12) with 403 unlabel error = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(KW-12) with 403 unlabel error = nil, want error")
 	}
 	if rec := e.record(t); rec.CancelPending || rec.UnlabelPending != "" {
 		t.Fatalf("CancelPending/UnlabelPending stayed set after 403 rollback: %+v", rec)
 	}
 
-	// If Unlabel succeeds but the final Closed Put fails, CancelPending and
-	// UnlabelPending stay persisted so subsequent ticks do not publish until
-	// Drop retries cleanly.
+	// If ClearState fails during synchronous Cancel, CancelPending and UnlabelPending
+	// stay persisted so Publish stays blocked until Cancel retries cleanly.
 	e.src.unlabelErr = nil
+	clearErr := errors.New("plans unreadable")
+	e.o.ClearState = func(store.Record) error { return clearErr }
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil || !strings.Contains(err.Error(), "plans unreadable") {
+		t.Fatalf("Cancel(KW-12) with ClearState error = %v", err)
+	}
+	rec := e.record(t)
+	if rec.State != store.Verified || !rec.CancelPending || rec.UnlabelPending != unlabelTrigger {
+		t.Fatalf("record after ClearState failure = %+v, want Verified with CancelPending and UnlabelPending", rec)
+	}
+	e.tick(t)
+	if len(e.gh.published) != 0 {
+		t.Fatalf("Publish ran despite ClearState failure barrier: %+v", e.gh.published)
+	}
+	clearErr = nil
+
+	// If Unlabel and ClearState succeed but the final Closed Put fails, CancelPending and
+	// UnlabelPending stay persisted so subsequent ticks do not publish until
+	// Cancel retries cleanly.
 	ft := &faultTable{Table: e.table}
 	ft.onPut = func(r store.Record) error {
 		if r.ID == "KW-12" && r.State == store.Closed {
@@ -1414,27 +1527,27 @@ func TestDropPrePRFinalSaveFailureBlocksPublishUntilRetry(t *testing.T) {
 		return nil
 	}
 	e.o.Table = ft
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(KW-12) with final Put error = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(KW-12) with final Put error = nil, want error")
 	}
-	rec := e.record(t)
+	rec = e.record(t)
 	if rec.State != store.Verified || !rec.CancelPending || rec.UnlabelPending != unlabelTrigger {
 		t.Fatalf("record after final Put failure = %+v, want Verified with CancelPending and UnlabelPending", rec)
 	}
 
 	ft.onPut = nil
 	if err := e.o.Tick(ctx); err != nil {
-		t.Fatalf("Tick while Drop is unreconciled = %v", err)
+		t.Fatalf("Tick while Cancel is unreconciled = %v", err)
 	}
 	if len(e.gh.published) != 0 {
 		t.Fatalf("Publish ran despite persisted CancelPending: %+v", e.gh.published)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("retry Drop(KW-12) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("retry Cancel(KW-12) = %v", err)
 	}
 	rec = e.record(t)
 	if rec.State != store.Closed || rec.CancelPending || rec.UnlabelPending != "" {
-		t.Fatalf("record after retry Drop = %+v, want Closed without pending flags", rec)
+		t.Fatalf("record after retry Cancel = %+v, want Closed without pending flags", rec)
 	}
 	if len(e.gh.published) != 0 {
 		t.Fatalf("published = %+v, want empty", e.gh.published)
@@ -1615,8 +1728,8 @@ func TestReopenRecordsLiveSourceTriggerLabel(t *testing.T) {
 	}
 	e.src.tickets["KW-12"] = tk
 	for _, r := range []store.Record{
-		{ID: "KW-12", State: store.Closed, Source: "jira", Reason: "dropped by the owner", Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "kodalitywasm"}},
-		{ID: "KW-12-docs", State: store.Closed, Source: "jira", Reason: "dropped by the owner", Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "docs"}},
+		{ID: "KW-12", State: store.Closed, Source: "jira", Reason: "cancelled by the owner", Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "kodalitywasm"}},
+		{ID: "KW-12-docs", State: store.Closed, Source: "jira", Reason: "cancelled by the owner", Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "docs"}},
 	} {
 		if err := e.table.Put(r); err != nil {
 			t.Fatal(err)
@@ -1637,7 +1750,7 @@ func TestReopenRecordsLiveSourceTriggerLabel(t *testing.T) {
 	}
 }
 
-func TestDropPrePRCancelsPendingTaskWhenNotWaiting(t *testing.T) {
+func TestCancelPrePRCancelsPendingTaskWhenNotWaiting(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for range 3 {
@@ -1653,15 +1766,15 @@ func TestDropPrePRCancelsPendingTaskWhenNotWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("Drop(KW-12) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("Cancel(KW-12) = %v", err)
 	}
 	if cancelled, err := e.q.Cancelled(claim); err != nil || !cancelled {
 		t.Fatalf("Cancelled(claim) = (%v, %v), want (true, nil)", cancelled, err)
 	}
 	got := e.want(t, store.Closed)
 	if !got.CancelPending {
-		t.Fatalf("Closed record after Drop = %+v, want CancelPending=true while stopping", got)
+		t.Fatalf("Closed record after Cancel = %+v, want CancelPending=true while stopping", got)
 	}
 
 	if err := e.q.Finish(claim, queue.Done{TaskID: it.Task.ID, Outcome: task.Cancelled, Reason: "stopped"}); err != nil {
@@ -1759,11 +1872,11 @@ func TestDropAllowsFixingOpenPR(t *testing.T) {
 	}
 }
 
-func TestDropPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T) {
+func TestCancelPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T) {
 	t.Parallel()
 	// Case 1: Trigger label write succeeded remotely before returning 502;
 	// step reconciles against source, keeps CancelPending blocking Publish when
-	// the label is gone, and lets a Drop retry close the record.
+	// the label is gone, and lets a Cancel retry close the record.
 	e := newEnv(t)
 	hookSrc := &unlabelHookSource{fakeSource: e.src}
 	e.o.Sources = func(context.Context) ([]tickets.Source, error) { return []tickets.Source{hookSrc}, nil }
@@ -1782,12 +1895,12 @@ func TestDropPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T
 		delete(e.src.tickets, "KW-12")
 		return dropStatusError(http.StatusBadGateway)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(Verified with 502) = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(Verified with 502) = nil, want error")
 	}
 	rec := e.record(t)
 	if !rec.CancelPending || rec.UnlabelPending != unlabelTrigger || rec.State != store.Verified {
-		t.Fatalf("after 502 Drop = %+v, want Verified with CancelPending and UnlabelPending", rec)
+		t.Fatalf("after 502 Cancel = %+v, want Verified with CancelPending and UnlabelPending", rec)
 	}
 
 	// While source reads fail or confirm the label is already gone, step keeps
@@ -1811,18 +1924,18 @@ func TestDropPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T
 		t.Fatalf("after label-gone reconciliation = %+v, want CancelPending and UnlabelPending kept", rec)
 	}
 	hookSrc.onUnlabel = nil
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("retry Drop(KW-12) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("retry Cancel(KW-12) = %v", err)
 	}
 	rec = e.want(t, store.Closed)
 	if rec.CancelPending || rec.UnlabelPending != "" {
-		t.Fatalf("after retry Drop close = %+v, want flags cleared", rec)
+		t.Fatalf("after retry Cancel close = %+v, want flags cleared", rec)
 	}
 
 	// Case 2: 502/timeout occurred without removing the remote trigger label; a
 	// subsequent Get showing the label still present does NOT release the barrier
 	// (an in-flight write could commit after the read), so Verified stays blocked
-	// from Publish until Drop retries and confirms removal.
+	// from Publish until Cancel retries and confirms removal.
 	e = newEnv(t)
 	hookSrc = &unlabelHookSource{fakeSource: e.src}
 	e.o.Sources = func(context.Context) ([]tickets.Source, error) { return []tickets.Source{hookSrc}, nil }
@@ -1836,8 +1949,8 @@ func TestDropPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T
 	hookSrc.onUnlabel = func(context.Context, string) error {
 		return dropStatusError(http.StatusBadGateway)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(502 unchanged) = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(502 unchanged) = nil, want error")
 	}
 	hookSrc.onUnlabel = nil
 	e.tick(t)
@@ -1845,16 +1958,16 @@ func TestDropPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T
 	if !rec.CancelPending || rec.UnlabelPending != unlabelTrigger || len(e.gh.published) != 0 {
 		t.Fatalf("after unchanged label Tick = %+v (published=%v), want barrier kept", rec, e.gh.published)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("retry Drop(unchanged KW-12) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("retry Cancel(unchanged KW-12) = %v", err)
 	}
 	rec = e.want(t, store.Closed)
 	if rec.CancelPending || rec.UnlabelPending != "" || len(e.gh.published) != 0 {
-		t.Fatalf("after retry Drop(unchanged KW-12) = %+v (published=%v)", rec, e.gh.published)
+		t.Fatalf("after retry Cancel(unchanged KW-12) = %+v (published=%v)", rec, e.gh.published)
 	}
 
 	// Case 3: Sibling UnlabelRepo removes repo:<repo> before returning 502;
-	// step keeps CancelPending blocking Publish, and retry Drop closes cleanly.
+	// step keeps CancelPending blocking Publish, and retry Cancel closes cleanly.
 	e = newEnv(t)
 	e.o.NeedsApproval = func(r store.Record) bool { return r.ID != "KW-12" }
 	hookSrc = &unlabelHookSource{fakeSource: e.src}
@@ -1878,12 +1991,12 @@ func TestDropPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T
 		_, _ = e.src.UnlabelRepo(c, key, repo)
 		return true, dropStatusError(http.StatusBadGateway)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(sibling UnlabelRepo 502) = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(sibling UnlabelRepo 502) = nil, want error")
 	}
 	rec = e.record(t)
 	if !rec.CancelPending || rec.UnlabelPending != unlabelRepo || rec.State != store.Verified {
-		t.Fatalf("after sibling 502 Drop = %+v, want Verified with CancelPending and UnlabelPending=repo", rec)
+		t.Fatalf("after sibling 502 Cancel = %+v, want Verified with CancelPending and UnlabelPending=repo", rec)
 	}
 	e.tick(t)
 	if len(e.gh.published) != 0 {
@@ -1894,12 +2007,12 @@ func TestDropPrePRUnknownUnlabelOutcomeBlocksPublishUntilReconciled(t *testing.T
 		t.Fatalf("after sibling reconciliation = %+v, want CancelPending and UnlabelPending=repo kept", rec)
 	}
 	hookSrc.onUnlabelRepo = nil
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("retry Drop(sibling KW-12) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("retry Cancel(sibling KW-12) = %v", err)
 	}
 	rec = e.want(t, store.Closed)
 	if rec.CancelPending || rec.UnlabelPending != "" {
-		t.Fatalf("after sibling retry Drop close = %+v", rec)
+		t.Fatalf("after sibling retry Cancel close = %+v", rec)
 	}
 }
 
@@ -1965,21 +2078,21 @@ func TestResetRefusesUnsettledUnlabelPending(t *testing.T) {
 		e.tick(t)
 	}
 	e.want(t, store.Queued)
-	if _, err := e.o.Cancel("KW-12"); err != nil {
-		t.Fatalf("Cancel(KW-12) = %v", err)
+	if _, err := e.o.Pause("KW-12"); err != nil {
+		t.Fatalf("Pause(KW-12) = %v", err)
 	}
 	e.tick(t)
 	e.want(t, store.Waiting)
 
-	// Simulate an interrupted pre-PR drop that removed the trigger label remotely
+	// Simulate an interrupted pre-PR cancel that removed the trigger label remotely
 	// and failed with 502, leaving both CancelPending and UnlabelPending persisted.
 	tk := e.src.tickets["KW-12"]
 	hookSrc.onUnlabel = func(context.Context, string) error {
 		delete(e.src.tickets, "KW-12")
 		return dropStatusError(http.StatusBadGateway)
 	}
-	if _, err := e.o.Drop(ctx, "KW-12"); err == nil {
-		t.Fatal("Drop(Waiting with 502) = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-12"); err == nil {
+		t.Fatal("Cancel(Waiting with 502) = nil, want error")
 	}
 
 	if err := e.o.Reset("KW-12"); err == nil {
@@ -2001,7 +2114,7 @@ func TestResetRefusesUnsettledUnlabelPending(t *testing.T) {
 	}
 
 	// Even when source shows the trigger label intact, Tick keeps the barrier and
-	// Reset still refuses until Drop retries and confirms completion.
+	// Reset still refuses until Cancel retries and confirms completion.
 	e.src.tickets["KW-12"] = tk
 	e.tick(t)
 	rec = e.want(t, store.Waiting)
@@ -2012,12 +2125,12 @@ func TestResetRefusesUnsettledUnlabelPending(t *testing.T) {
 		t.Fatal("Reset after Get-only Tick = nil, want error")
 	}
 	hookSrc.onUnlabel = nil
-	if _, err := e.o.Drop(ctx, "KW-12"); err != nil {
-		t.Fatalf("retry Drop(KW-12) = %v", err)
+	if _, err := e.o.Cancel(ctx, "KW-12"); err != nil {
+		t.Fatalf("retry Cancel(KW-12) = %v", err)
 	}
 	rec = e.want(t, store.Closed)
 	if rec.CancelPending || rec.UnlabelPending != "" {
-		t.Fatalf("after retry Drop close = %+v, want flags cleared", rec)
+		t.Fatalf("after retry Cancel close = %+v, want flags cleared", rec)
 	}
 
 	// A pre-change rejection (403) rolls back CancelPending and UnlabelPending
@@ -2029,11 +2142,11 @@ func TestResetRefusesUnsettledUnlabelPending(t *testing.T) {
 	hookSrc.onUnlabel = func(context.Context, string) error {
 		return dropStatusError(http.StatusForbidden)
 	}
-	if _, err := e.o.Drop(ctx, "KW-13"); err == nil {
-		t.Fatal("Drop(Waiting with 403) = nil, want error")
+	if _, err := e.o.Cancel(ctx, "KW-13"); err == nil {
+		t.Fatal("Cancel(Waiting with 403) = nil, want error")
 	}
 	if err := e.o.Reset("KW-13"); err != nil {
-		t.Fatalf("Reset after pre-change 403 Drop = %v", err)
+		t.Fatalf("Reset after pre-change 403 Cancel = %v", err)
 	}
 	if got13, _, _ := e.table.Get("KW-13"); got13.State != store.Found || got13.CancelPending || got13.UnlabelPending != "" {
 		t.Fatalf("KW-13 after Reset = %+v, want Found with cleared flags", got13)

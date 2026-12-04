@@ -43,7 +43,7 @@ func deriveWorkerStages(ctx workflowCtx) map[string]WorkflowStage {
 	}
 
 	publishable := hasPublishableRun(ctx.lastRun, ctx.hasWorker, ctx.left) && lastRoundFailed(ctx.left) == ""
-	noWorkerFallback := !ctx.hasWorker && ctx.left == nil && !containsAnyLower(row.Reason, "spend cap", "left the queue", "cancelled", "fix round failed")
+	noWorkerFallback := !ctx.hasWorker && ctx.left == nil && !containsAnyLower(row.Reason, "spend cap", "left the queue", "cancelled", "paused", "fix round failed")
 	settledOK := row.State == store.Merged ||
 		(row.State == store.Verified && (publishable || noWorkerFallback)) ||
 		(row.State == store.Published && (noWorkerFallback || (publishable && !containsAnyLower(row.Reason, "fix round failed", "left the queue"))))
@@ -80,7 +80,7 @@ func deriveWorkerStages(ctx workflowCtx) map[string]WorkflowStage {
 	if row.State == store.Published {
 		tone = "fail"
 	}
-	if !ctx.hasWorker && ctx.left == nil && containsAnyLower(row.Reason, "spend cap", "left the queue", "cancelled") {
+	if !ctx.hasWorker && ctx.left == nil && containsAnyLower(row.Reason, "spend cap", "left the queue", "cancelled", "paused") {
 		out["agent"] = WorkflowStage{State: StageNeed, Tone: tone, Caption: stoppedAgentCaption(row)}
 		return out
 	}
@@ -530,12 +530,14 @@ func stoppedAgentCaption(row Row) string {
 		base = "time spent"
 	case containsAnyLower(row.Reason, "protected path"):
 		base = "protected path"
+	case containsAnyLower(row.Reason, "paused with saved checkpoint preserved"):
+		base = "checkpoint kept"
+	case containsAnyLower(row.Reason, "paused"):
+		base = "paused"
 	case containsAnyLower(row.Reason, "cancelled"):
 		base = "cancelled"
 	case containsAnyLower(row.Reason, "left the queue"):
 		base = "left queue"
-	case containsAnyLower(row.Reason, "paused with saved checkpoint preserved"):
-		base = "checkpoint kept"
 	case containsAnyLower(row.Reason, "failed"):
 		base = "failed"
 	case row.State == store.Published:
