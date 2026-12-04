@@ -307,7 +307,7 @@ func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, 
 
 func (r *Runner) canContinue(ctx context.Context, res agentrt.Run) bool {
 	transient := res.Incomplete || res.ExitCode != 0 || res.Envelope.Status == "ERROR" || res.Stalled > 0
-	if !transient || res.TimedOut > 0 || len(res.Denied) > 0 || res.Envelope.ConversationID == "" {
+	if !transient || res.NonRetryable || res.TimedOut > 0 || len(res.Denied) > 0 || res.Envelope.ConversationID == "" {
 		return false
 	}
 	if r.totalTokens() >= r.Task.Budget.Tokens() || r.now().Sub(r.StartedAt) >= r.Task.Budget.Duration() {

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -394,6 +395,7 @@ func (r *Runner) RunTurn(ctx context.Context, dir, prompt, conversationID string
 		return out, nil
 	case runErr != nil:
 		reason := scrubLabel(runErr.Error(), 160)
+		out.NonRetryable = isPermanentError(runErr)
 		out.Envelope.Status = "ERROR"
 		out.Envelope.Error = jsonStringError(reason)
 		out.Stdout = marshalEnvelope(out.Envelope)
@@ -552,27 +554,49 @@ func addUsage(a, b agentrt.Usage) agentrt.Usage {
 	}
 }
 
+func apiErrorCode(err error) (int, bool) {
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Code, true
+	}
+	var apiErrPtr *genai.APIError
+	if errors.As(err, &apiErrPtr) && apiErrPtr != nil {
+		return apiErrPtr.Code, true
+	}
+	return 0, false
+}
+
+func isPermanentError(err error) bool {
+	code, ok := apiErrorCode(err)
+	return ok && code >= 400 && code < 500 && code != 408 && code != 429
+}
+
 func isTransientError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var apiErr genai.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.Code == 429 || (apiErr.Code >= 500 && apiErr.Code < 600)
-	}
-	var apiErrPtr *genai.APIError
-	if errors.As(err, &apiErrPtr) && apiErrPtr != nil {
-		return apiErrPtr.Code == 429 || (apiErrPtr.Code >= 500 && apiErrPtr.Code < 600)
+	if code, ok := apiErrorCode(err); ok {
+		return code == 408 || code == 429 || (code >= 500 && code < 600)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
 	lower := strings.ToLower(err.Error())
 	for _, pat := range []string{
-		"429", "500", "502", "503", "504",
+		"408", "429", "500", "502", "503", "504",
 		"resource_exhausted", "rate limit", "too many requests",
 		"unavailable", "internal error", "deadline_exceeded",
-		"timed out", "connection reset", "unexpected eof", "eof",
+		"timed out", "timeout", "temporary failure in name resolution",
+		"no such host", "connection refused", "connection reset",
+		"broken pipe", "unexpected eof", "eof",
 	} {
 		if strings.Contains(lower, pat) {
 			return true

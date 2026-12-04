@@ -106,7 +106,7 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	fs.StringVar(&e.provider, "provider", cmp.Or(strings.TrimSpace(os.Getenv("ADK_PROVIDER")), models.ProviderGemini), "ADK model provider: gemini or vertex (env: ADK_PROVIDER)")
 	fs.StringVar(&e.apiKeyFile, "api-key-file", strings.TrimSpace(os.Getenv("ADK_API_KEY_FILE")), "private file (0400/0600) holding the Gemini API key (env: ADK_API_KEY_FILE)")
 	fs.StringVar(&e.project, "project", strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")), "GCP project ID for Vertex AI (env: GOOGLE_CLOUD_PROJECT)")
-	fs.StringVar(&e.location, "location", strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION")), "GCP location for Vertex AI, e.g. us-central1 or global (env: GOOGLE_CLOUD_LOCATION)")
+	fs.StringVar(&e.location, "location", strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION")), "GCP location for Vertex AI, e.g. global (required for Gemini 3.x defaults) or a regional endpoint (env: GOOGLE_CLOUD_LOCATION)")
 	fs.StringVar(&e.credentialsFile, "credentials-file", strings.TrimSpace(os.Getenv("ADK_CREDENTIALS_FILE")), "optional private Vertex AI service-account/ADC JSON file; ADC when empty (env: ADK_CREDENTIALS_FILE)")
 	fs.StringVar(&e.defaultModel, "default-model", cmp.Or(strings.TrimSpace(os.Getenv("ADK_DEFAULT_MODEL")), adk.DefaultModel), "default model ID when a task and repo name none (env: ADK_DEFAULT_MODEL)")
 	fs.IntVar(&e.maxSteps, "max-steps", maxStepsDef, "maximum LLM calls per ADK turn (env: ADK_MAX_STEPS)")

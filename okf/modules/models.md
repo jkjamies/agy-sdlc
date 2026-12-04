@@ -25,7 +25,9 @@ type LLM interface {
 
 `NewModel(ctx, Config, name)` builds any single `model.LLM` on demand for
 [adk](/modules/adk.md) (coding and planner turns alike), and
-`List(ctx, Config)` queries `genai` `Models.All` and returns `[]agentrt.Model`.
+`List(ctx, Config)` queries `genai` `Models.All`, stripping both
+`publishers/google/models/` (Vertex AI) and `models/` (Gemini API) prefixes,
+and returns `[]agentrt.Model`.
 `Config` carries the provider settings (`provider`, `api_key_file`, `project`,
 `location`, `credentials_file`) plus optional ADK runtime defaults
 (`default_model`, `plan_model`, `hydrator_model`, `max_steps`,
@@ -39,14 +41,17 @@ private `credentials_file` or Application Default Credentials for `vertex`) are
 available without mutating process env or returning secret contents; and
 `Config.SecretFiles()` returns expanded `api_key_file`, `credentials_file`, and
 `mcp_config_file` paths so workers can deny them to checks.
-Built-in ADK defaults (`DefaultModel` / `DefaultPlanModel` = `gemini-2.5-pro`,
-`DefaultHydratorModel` = `gemini-2.5-flash`) name official Gemini/Vertex IDs
-rather than AGY-only aliases.
+Built-in ADK defaults (`DefaultModel` / `DefaultPlanModel` =
+`gemini-3.1-pro-preview`, `DefaultHydratorModel` = `gemini-3.5-flash`) name
+official Gemini/Vertex IDs rather than AGY-only aliases. On Vertex AI, Gemini
+3.x defaults require `location: "global"`; regional endpoints (such as
+`us-central1`) must override `default_model`/`plan_model`/`hydrator_model` to
+models published in that region.
 
 | `provider` | Models | Credentials |
 |---|---|---|
 | `gemini` | Gemini Developer API via `google.golang.org/adk/v2/model/gemini` (`genai.BackendGeminiAPI`) | `api_key_file` (regular file owned by the current user with `perm & layout.PrivatePermMask == 0`, allowing both `0400` read-only mounts and `0600`, non-empty, never printed in errors), or `GEMINI_API_KEY` / `GOOGLE_API_KEY` when `api_key_file` is empty |
-| `vertex` | Vertex AI via `google.golang.org/adk/v2/model/gemini` (`genai.BackendVertexAI`) | `project` and `location`, with Application Default Credentials / Workload Identity first-class when `credentials_file` is omitted, plus optional `credentials_file` (`0400` or `0600`, user-owned regular file) loaded in-process through `cloud.google.com/go/auth/credentials` without mutating process-global `GOOGLE_APPLICATION_CREDENTIALS` |
+| `vertex` | Vertex AI via `google.golang.org/adk/v2/model/gemini` (`genai.BackendVertexAI`) | `project` and `location`, with Application Default Credentials / Workload Identity first-class when `credentials_file` is omitted, plus optional `credentials_file` (`0400` or `0600`, user-owned regular file) loaded in-process through `cloud.google.com/go/auth/credentials` without mutating process-global `GOOGLE_APPLICATION_CREDENTIALS`; when credentials carry a default quota project (such as local `gcloud` `authorized_user` ADC) and `GOOGLE_CLOUD_QUOTA_PROJECT` is unset, `alignQuotaProject` aligns `X-Goog-User-Project` with `Config.Project` while leaving service accounts and metadata credentials with an empty quota project untouched |
 
 genai also reads `GOOGLE_GEMINI_BASE_URL` and `GOOGLE_VERTEX_BASE_URL`, which
 send every request somewhere else, and `GOOGLE_GENAI_API_VERSION`, which
