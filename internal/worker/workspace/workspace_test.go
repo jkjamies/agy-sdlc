@@ -352,6 +352,16 @@ func TestCloneSetupSandboxScopedDirsAndCheckpointDirSwap(t *testing.T) {
 	if len(inst) != 2 || inst[0] != "AGENTS.md" || inst[1] != "LINK.md" {
 		t.Fatalf("InstructionFiles = %v", inst)
 	}
+	lowerDir := t.TempDir()
+	writeFile(t, lowerDir, "agents.md", "lowercase rules\n")
+	wLower := &Workspace{
+		Paths:  layout.Paths{Checkout: lowerDir},
+		Config: repoconfig.Config{InstructionFiles: []string{"AGENTS.md"}},
+	}
+	lowerInst := wLower.InstructionFiles()
+	if len(lowerInst) != 1 || (lowerInst[0] != "agents.md" && lowerInst[0] != "AGENTS.md") {
+		t.Fatalf("InstructionFiles(lowercase) = %v, want [agents.md] or [AGENTS.md]", lowerInst)
+	}
 
 	// RecoverInterruptedOut, PrepareResumeDirs, CommitCheckpointDir
 	stateDir := p.State

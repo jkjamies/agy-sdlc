@@ -266,18 +266,19 @@ const (
 // PlanTurnRequest configures one read-only planner turn executed by an agent
 // runtime against a repository checkout.
 type PlanTurnRequest struct {
-	Dir          string
-	StateRoot    string
-	WorkRoot     string
-	ContextDir   string
-	SchemaKind   PlanSchemaKind
-	SchemaJSON   string
-	AllowedRepos []string
-	Prompt       string
-	Model        string
-	Timeout      time.Duration
-	Steps        io.Writer
-	OnProgress   func(TurnProgress)
+	Dir              string
+	StateRoot        string
+	WorkRoot         string
+	ContextDir       string
+	InstructionFiles []string // resolved repository instruction file paths relative to Dir to preload on Turn 0 when supported by the runtime
+	SchemaKind       PlanSchemaKind
+	SchemaJSON       string
+	AllowedRepos     []string
+	Prompt           string
+	Model            string
+	Timeout          time.Duration
+	Steps            io.Writer
+	OnProgress       func(TurnProgress)
 }
 
 // PlanPromptGuidance carries runtime-specific prompt sections for read-only

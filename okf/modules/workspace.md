@@ -83,3 +83,7 @@ verification ([validator](/modules/validator.md)).
   and write fenced `0600` files into `LogDir`. `MakeContextDir` creates a
   task-scoped `/tmp/sdlc-ctx-*` directory (`0700`) for staging read-only
   hydrated ticket attachments ([hydrator](/modules/hydrator.md)).
+- **Instruction file discovery.** `Workspace.InstructionFiles` delegates to
+  `repoconfig.ResolveInstructionFiles` ([repoconfig](/modules/repoconfig.md))
+  so configured repository instruction files resolve safely inside `os.Root`
+  with case-insensitive fallback on Linux.

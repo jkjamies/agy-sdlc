@@ -84,21 +84,26 @@ func NewFactory(cfg Config) agentrt.Factory {
 		if maxSteps <= 0 {
 			maxSteps = DefaultMaxSteps
 		}
+		instrFiles := spec.Config.InstructionFiles
+		if instrFiles == nil {
+			instrFiles = repoconfig.DefaultInstructionFiles
+		}
 		return &Runner{
-			ModelName:     modelName,
-			ModelsConfig:  cfg.Models,
-			NewModel:      cfg.NewModel,
-			MaxSteps:      maxSteps,
-			CallTimeout:   cfg.CallTimeout,
-			MaxDuration:   spec.Task.Budget.Duration(),
-			StateRoot:     spec.Layout.State,
-			WorkRoot:      spec.Layout.Work,
-			ReadOnlyDirs:  slices.Clone(spec.ReadOnlyDirs),
-			Checks:        slices.Clone(spec.Config.Checks),
-			Env:           envFrom(spec.Config.Env),
-			CheckSandbox:  spec.CheckSandbox,
-			ResolveSchema: spec.Task.Kind == task.KindResolve,
-			Sessions:      session.InMemoryService(),
+			ModelName:        modelName,
+			ModelsConfig:     cfg.Models,
+			NewModel:         cfg.NewModel,
+			MaxSteps:         maxSteps,
+			CallTimeout:      cfg.CallTimeout,
+			MaxDuration:      spec.Task.Budget.Duration(),
+			StateRoot:        spec.Layout.State,
+			WorkRoot:         spec.Layout.Work,
+			ReadOnlyDirs:     slices.Clone(spec.ReadOnlyDirs),
+			InstructionFiles: slices.Clone(instrFiles),
+			Checks:           slices.Clone(spec.Config.Checks),
+			Env:              envFrom(spec.Config.Env),
+			CheckSandbox:     spec.CheckSandbox,
+			ResolveSchema:    spec.Task.Kind == task.KindResolve,
+			Sessions:         session.InMemoryService(),
 		}, nil
 	}
 }
@@ -115,23 +120,24 @@ func envFrom(m map[string]string) []string {
 // Runner executes coding turns through Google ADK v2 with os.Root-confined
 // tools and bounded in-memory session state.
 type Runner struct {
-	ModelName     string
-	ModelsConfig  models.Config
-	LLM           model.LLM
-	NewModel      func(ctx context.Context, modelName string) (model.LLM, error)
-	MaxSteps      int
-	CallTimeout   time.Duration
-	MaxDuration   time.Duration
-	StateRoot     string
-	WorkRoot      string
-	ReadOnlyDirs  []string
-	Checks        []repoconfig.Check
-	Env           []string
-	CheckSandbox  func(argv []string) ([]string, error)
-	ResolveSchema bool
-	Steps         io.Writer
-	Sessions      session.Service
-	NewID         func() string
+	ModelName        string
+	ModelsConfig     models.Config
+	LLM              model.LLM
+	NewModel         func(ctx context.Context, modelName string) (model.LLM, error)
+	MaxSteps         int
+	CallTimeout      time.Duration
+	MaxDuration      time.Duration
+	StateRoot        string
+	WorkRoot         string
+	ReadOnlyDirs     []string
+	InstructionFiles []string
+	Checks           []repoconfig.Check
+	Env              []string
+	CheckSandbox     func(argv []string) ([]string, error)
+	ResolveSchema    bool
+	Steps            io.Writer
+	Sessions         session.Service
+	NewID            func() string
 
 	mu       sync.Mutex
 	sessions map[string]bool
@@ -230,11 +236,17 @@ func (r *Runner) RunTurn(ctx context.Context, dir, prompt, conversationID string
 	}
 	defer cleanupTools()
 
+	instrFiles := r.InstructionFiles
+	if instrFiles == nil {
+		instrFiles = repoconfig.DefaultInstructionFiles
+	}
+	inst := buildSystemInstruction(systemInstruction, dir, instrFiles)
+
 	ag, err := llmagent.New(llmagent.Config{
 		Name:                     "coder",
 		Description:              "repository coding agent",
 		Model:                    wrappedLLM,
-		InstructionProvider:      func(agent.ReadonlyContext) (string, error) { return systemInstruction, nil },
+		InstructionProvider:      func(agent.ReadonlyContext) (string, error) { return inst, nil },
 		Tools:                    tools,
 		DisallowTransferToParent: true,
 		DisallowTransferToPeers:  true,

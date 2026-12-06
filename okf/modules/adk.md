@@ -114,13 +114,29 @@ a shell, behaving identically on macOS and Linux:
 
 ## Read-only planner runner and doctor checks
 
+- **Turn-0 repository instruction preloading:** both coding `Runner`
+  (`InstructionFiles` seeded from `spec.Config.InstructionFiles`, defaulting to
+  `repoconfig.DefaultInstructionFiles` when `nil` and disabled when non-nil
+  empty `[]string{}`) and `PlanRunner` (`req.InstructionFiles`) preload present
+  checkout instruction files (such as `AGENTS.md` pointing at an OKF bundle)
+  into the static `InstructionProvider` at Turn 0 (skipping ADK `{key}` template
+  interpolation) via `repoconfig.ResolveInstructionFiles` and
+  `os.Root` + `O_NONBLOCK` regular-file reads (skipping binary files, empty
+  files, FIFOs, `.git`, and escaping symlinks), bounding each file to `32 KiB`
+  (UTF-8 rune-aligned truncation with a `read_file` hint) and total preloaded
+  text to `64 KiB` (listing overflow paths), withholding full file bodies via
+  [secretscan](/modules/secretscan.md) when a credential rule matches, wrapping
+  each file in a fresh randomized `<<<REPO-INSTRUCTION-...>>>` fence, and
+  stating precedence so system instructions, tool/command scope, protected-path
+  guards, and untrusted-data fencing override repo instructions.
 - **`PlanRunner` (`NewPlanRunner(cfg)`):** implements
   [planner](/modules/planner.md)'s `TurnRunner` and
   `agentrt.PlanGuidanceProvider` (`PlanGuidance` / `RunPlanTurn`) over the
   exported `ReadOnlyTools` (`read_file` including staged `ContextDir`,
   `list_dir`, `grep_search`; zero write, shell, or MCP tools), a static
-  `InstructionProvider` (so untrusted ticket braces never enter ADK instruction
-  templates), schema-validated completion tools (`submit_route`,
+  `InstructionProvider` (with Turn-0 preloading for `req.InstructionFiles` so
+  untrusted ticket braces never enter ADK instruction templates),
+  schema-validated completion tools (`submit_route`,
   `submit_triage`, `submit_plan`, `submit_triage_plan`) setting
   `session.EventActions{SkipSummarization: true}`, `MaxLLMCalls`, and per-turn
   in-memory session eviction.

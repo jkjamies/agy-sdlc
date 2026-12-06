@@ -50,7 +50,9 @@ importing ADK, genai, or any coding-agent implementation)
     `internal/worker/` stays decoupled from any concrete agent adapter.
 - **Planner, hydrator, and readiness value types:**
   - `PlanSchemaKind` (`PlanSchemaRoute`, `PlanSchemaTriage`, `PlanSchemaPlan`,
-    `PlanSchemaTriagePlan`), `PlanTurnRequest`, `PlanPromptGuidance`, and
+    `PlanSchemaTriagePlan`), `PlanTurnRequest` (carrying `Dir`, `ContextDir`,
+    `InstructionFiles` resolved for single-repo Turn-0 preloading, schema,
+    prompt, and telemetry callbacks), `PlanPromptGuidance`, and
     `PlanGuidanceProvider` let [planner](/modules/planner.md) stay 100%
     runtime-agnostic while [agy](/modules/agy.md) and [adk](/modules/adk.md)
     supply their own read-only turn runners and prompt submission instructions;

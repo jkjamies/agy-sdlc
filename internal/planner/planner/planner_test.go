@@ -124,6 +124,7 @@ func TestPlannerChecksOutUpdatesRepoAndUsesRunnerGuidance(t *testing.T) {
 	}
 	var seenFiles, seenPrompts, seenModels []string
 	var seenKinds []agentrt.PlanSchemaKind
+	var seenInstructionFiles [][]string
 	p := &Planner{
 		Layout: ly,
 		Repos:  func(string) (repoconfig.Config, error) { return cfg, nil },
@@ -147,6 +148,7 @@ func TestPlannerChecksOutUpdatesRepoAndUsesRunnerGuidance(t *testing.T) {
 				seenPrompts = append(seenPrompts, req.Prompt)
 				seenModels = append(seenModels, req.Model)
 				seenKinds = append(seenKinds, req.SchemaKind)
+				seenInstructionFiles = append(seenInstructionFiles, slices.Clone(req.InstructionFiles))
 				if req.SchemaKind == agentrt.PlanSchemaTriage {
 					return okRun("adk", `{"workable":true,"kind":"feature","risk":"low","reason":"clear scope"}`, 100, 20, 5, 10), nil
 				}
@@ -188,6 +190,9 @@ func TestPlannerChecksOutUpdatesRepoAndUsesRunnerGuidance(t *testing.T) {
 	}
 	if !slices.Equal(seenKinds, []agentrt.PlanSchemaKind{agentrt.PlanSchemaTriage, agentrt.PlanSchemaPlan}) || !slices.Equal(seenModels, []string{"gemini-2.5-pro", "gemini-2.5-pro"}) {
 		t.Fatalf("seenKinds=%v seenModels=%v", seenKinds, seenModels)
+	}
+	if len(seenInstructionFiles) != 2 || !slices.Equal(seenInstructionFiles[0], []string{"AGENTS.md"}) || !slices.Equal(seenInstructionFiles[1], []string{"AGENTS.md"}) {
+		t.Fatalf("seenInstructionFiles = %v, want [[AGENTS.md] [AGENTS.md]]", seenInstructionFiles)
 	}
 
 	// Wrapper methods Plan, PlanStage, Triage, GrillPlan also work.
@@ -386,7 +391,7 @@ func TestPlannerRouteCombinedTargetsContextProgressAndDeltaPrompts(t *testing.T)
 	if err != nil || !slices.Equal(routed, []string{"beta", "alpha"}) || sr == nil || sr.Why != "the ADK plan model" {
 		t.Fatalf("RouteStage() = %v, %+v, %v", routed, sr, err)
 	}
-	if !slices.Equal(routeReq.AllowedRepos, []string{"alpha", "beta"}) || !strings.Contains(routeReq.Prompt, "alpha/main.go") || !strings.Contains(routeReq.Prompt, "beta/main.go") {
+	if !slices.Equal(routeReq.AllowedRepos, []string{"alpha", "beta"}) || !strings.Contains(routeReq.Prompt, "alpha/main.go") || !strings.Contains(routeReq.Prompt, "beta/main.go") || len(routeReq.InstructionFiles) != 0 {
 		t.Fatalf("routeReq = %+v", routeReq)
 	}
 
@@ -692,6 +697,21 @@ func TestPlannerRunsConcurrentlyWhileWorkerSlotsHeldAndHandlesHelpers(t *testing
 	}
 	if got := presentInstructions(t.TempDir(), []string{".", "../escape.md", "/abs.md"}); len(got) != 0 {
 		t.Fatalf("presentInstructions(unsafe) = %v, want empty", got)
+	}
+	instrCheckout := t.TempDir()
+	instrOutside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(instrOutside, "secret.md"), []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instrCheckout, "agents.md"), []byte("# lower\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(instrOutside, "secret.md"), filepath.Join(instrCheckout, "ESCAPE.md")); err != nil {
+		t.Fatal(err)
+	}
+	gotInstr := presentInstructions(instrCheckout, []string{"AGENTS.md", "ESCAPE.md"})
+	if len(gotInstr) != 1 || (gotInstr[0] != "agents.md" && gotInstr[0] != "AGENTS.md") {
+		t.Fatalf("presentInstructions(symlink+lowercase) = %v, want [agents.md] or [AGENTS.md]", gotInstr)
 	}
 	if sr := buildStageRun(agentrt.Run{Envelope: agentrt.Envelope{Status: "SUCCESS"}}, "m1", "why", 2*time.Second); sr == nil || sr.Rounds != 1 || sr.AgentSeconds <= 0 {
 		t.Fatalf("buildStageRun(zero fields) = %+v", sr)

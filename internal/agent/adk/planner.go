@@ -145,11 +145,13 @@ func (p *PlanRunner) RunPlanTurn(ctx context.Context, req agentrt.PlanTurnReques
 	}
 	tools := append(roTools, submitTool)
 
+	inst := buildSystemInstruction(planSystemInstruction, req.Dir, req.InstructionFiles)
+
 	ag, err := llmagent.New(llmagent.Config{
 		Name:                     "planner_" + string(req.SchemaKind),
 		Description:              "read-only repository planning agent",
 		Model:                    wrappedLLM,
-		InstructionProvider:      func(agent.ReadonlyContext) (string, error) { return planSystemInstruction, nil },
+		InstructionProvider:      func(agent.ReadonlyContext) (string, error) { return inst, nil },
 		Tools:                    tools,
 		DisallowTransferToParent: true,
 		DisallowTransferToPeers:  true,

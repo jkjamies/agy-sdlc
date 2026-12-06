@@ -532,20 +532,22 @@ func (p *Planner) exec(ctx context.Context, in Input, stage string, schemaKind a
 		in.repoFiles = files
 	}
 	guidance := p.guidanceFor(schemaKind)
-	prompt, err := promptFn(in, cfg, presentInstructions(checkout, cfg.InstructionFiles), guidance)
+	instrFiles := presentInstructions(checkout, cfg.InstructionFiles)
+	prompt, err := promptFn(in, cfg, instrFiles, guidance)
 	if err != nil {
 		return "", nil, err
 	}
 	started := time.Now()
 	res, err := p.runTurn(ctx, agentrt.PlanTurnRequest{
-		Dir:        checkout,
-		StateRoot:  p.Layout.State,
-		WorkRoot:   p.Layout.Work,
-		ContextDir: in.ContextDir,
-		SchemaKind: schemaKind,
-		SchemaJSON: schemaJSON,
-		Prompt:     prompt,
-		Model:      model,
+		Dir:              checkout,
+		StateRoot:        p.Layout.State,
+		WorkRoot:         p.Layout.Work,
+		ContextDir:       in.ContextDir,
+		InstructionFiles: instrFiles,
+		SchemaKind:       schemaKind,
+		SchemaJSON:       schemaJSON,
+		Prompt:           prompt,
+		Model:            model,
 	}, stepLogPath, tracker)
 	elapsed := time.Since(started)
 	if err != nil {
@@ -949,18 +951,7 @@ func deniedSuffix(label string, denied []string) string {
 }
 
 func presentInstructions(checkout string, files []string) []string {
-	var out []string
-	for _, f := range files {
-		clean := filepath.Clean(f)
-		if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-			continue
-		}
-		info, err := os.Stat(filepath.Join(checkout, clean))
-		if err == nil && info.Mode().IsRegular() {
-			out = append(out, clean)
-		}
-	}
-	return out
+	return repoconfig.ResolveInstructionFiles(checkout, files)
 }
 
 func (p *Planner) triagePrompt(in Input, cfg repoconfig.Config, instructions []string, guidance agentrt.PlanPromptGuidance) (string, error) {

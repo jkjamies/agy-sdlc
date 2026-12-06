@@ -68,7 +68,11 @@ top remaining directory counts and fair round-robin multi-repo selection during
 `agentrt.PlanGuidanceProvider` (`ToolRules`, `ReadDiscipline`, `Submit`, and
 `Reminder` so ADK instructs the model to call `submit_route` / `submit_triage`
 / `submit_plan` / `submit_triage_plan` with `read_file`/`list_dir`/`grep_search`
-while AGY instructs raw JSON schema output with MCP forbidden), and executes
+while AGY instructs raw JSON schema output with MCP forbidden), resolves
+present `cfg.InstructionFiles` safely via `presentInstructions`
+(`repoconfig.ResolveInstructionFiles`) and threads them into
+`agentrt.PlanTurnRequest.InstructionFiles` on single-repo stages (leaving
+multi-repo `RouteStage` empty), and executes
 one read-only turn (`DefaultTimeout = 10m`) on the runtime-scoped model
 `AgentModel.ChoosePlan` picks ([orchestrate](/workflows/orchestrate.md)),
 streaming live scrubbed step breadcrumbs to

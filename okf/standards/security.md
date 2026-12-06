@@ -200,7 +200,16 @@ more work ([intake](/modules/intake.md)).
   `cmd/adk-worker` links zero GitHub client, login, `app`, or publisher code,
   and both `cmd/adk-worker` and `orchestrator serve --shared-user` pass
   configured `runtime.adk` secret files (`api_key_file` / `credentials_file`)
-  and `~/.config/gcloud` (for Vertex ADC) into `worker.Worker.Secrets`.
+  and `~/.config/gcloud` (for Vertex ADC) into `worker.Worker.Secrets`. Both
+  coding `adk.Runner` and `adk.PlanRunner` preload present checkout
+  `instruction_files` (resolved case-insensitively inside `os.Root` via
+  `repoconfig.ResolveInstructionFiles`) at Turn 0 through `InstructionProvider`
+  (bypassing ADK template interpolation), reading only regular non-binary
+  non-FIFO files (`O_NONBLOCK`), withholding credential-matching files via
+  [secretscan](/modules/secretscan.md), bounding preloads to `32 KiB` per file
+  and `64 KiB` total, wrapping each file in a fresh randomized
+  `REPO-INSTRUCTION` fence, and keeping system/tool/protected-path/fencing rules
+  authoritative over repository instructions.
 
 ### The worker trusts nothing the agent says
 

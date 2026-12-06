@@ -108,7 +108,14 @@ Path guards are split between hard-blocked `protected_paths` (`AllProtected` /
 
 Matching ignores case. macOS file systems usually do, so `.CodeRabbit.yaml`
 is `.coderabbit.yaml` to anything that opens it there, even when the change
-was made on a case-sensitive machine.
+was made on a case-sensitive machine. For discovery at prompt-build time,
+`ResolveInstructionFiles(checkout, files)` resolves configured
+`instruction_files` strictly inside an `os.Root` handle over the checkout
+(exact `Lstat` first, falling back to sorted case-insensitive directory lookup
+on case-sensitive filesystems so lowercase `agents.md` matches `AGENTS.md`),
+rejects traversal (`..`), `.git` segments, and escaping symlinks while allowing
+repo-internal symlinks, and deduplicates matches case-insensitively while
+preserving on-disk casing and leaf symlink names.
 
 ## Toolchain inference and defaults
 
