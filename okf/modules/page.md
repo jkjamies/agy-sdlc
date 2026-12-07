@@ -259,7 +259,14 @@ alongside `page.ts`/`page.js`.
   back to `Plan`, plus nested bottom arcs `check-fix k/MaxCheckFixes`,
   `review-fix k/MaxReviews`, and `PR fix rN` returning to `Agent` in `unused`,
   `active`, `warn`, or settled `used` states, preserving zero counts from
-  available `RunLeft.Rounds` trajectories before falling back to `store.Run`). While a worker run (`out.stage/progress.json` on
+  available `RunLeft.Rounds` trajectories before falling back to `store.Run`;
+  each outer loop resets its inner loop counters—pending `Queued`/`Fixing`
+  passes before `LiveRun` or `Done` reset both `review-fix` and `check-fix` to
+  `0`, and each `review-fix` cycle resets `check-fix` to `0` in
+  `countRoundCheckFixes` so the badge matches `Validator.CheckFixes()` and the
+  live **Check fixes** gauge and never exceeds `MaxCheckFixes`, with
+  `inferRunCheckFixes` returning `0` once `CLIReviews >= 2` on pruned runs and
+  clamping single-cycle fallbacks to `MaxCheckFixes`). While a worker run (`out.stage/progress.json` on
   `Resume`, else `out/progress.json`) is in flight, it pins a prominent
   active-pass status banner (`#active-pass`: `Pass M · Round N`—or
   `Pass M · <stage>` before Round 1—mode `implementing` / `continue` /

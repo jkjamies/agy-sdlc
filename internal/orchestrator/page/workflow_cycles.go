@@ -86,7 +86,7 @@ func deriveCheckFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle 
 		if isLiveCheckFixStage(p) && !isReviewFixReason(p.AgentReason) && (p.CheckFixes > 0 || isCheckFixReason(p.AgentReason)) {
 			active = true
 		}
-	} else if ctx.workerReached {
+	} else if ctx.workerReached && !isPendingWorkerPass(row) {
 		warn = checkCapExhausted(row, capVal)
 		cycleLeft := ctx.left
 		if row.Done {
@@ -95,7 +95,7 @@ func deriveCheckFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle 
 		if hasRoundTrajectory(cycleLeft) {
 			count = countRoundCheckFixes(cycleLeft.Rounds, false, 0)
 		} else if ctx.hasWorker && !row.Done {
-			count = inferRunCheckFixes(ctx.lastRun)
+			count = inferRunCheckFixes(ctx.lastRun, capVal)
 		}
 		if parsed := parseCountBefore(row.Reason, "check-fix rounds"); parsed > count {
 			count = parsed
@@ -149,7 +149,7 @@ func deriveReviewFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle
 		if count > 0 && !checkFixRunning {
 			active = true
 		}
-	} else if ctx.workerReached {
+	} else if ctx.workerReached && !isPendingWorkerPass(row) {
 		warn = reviewCapExhausted(row, capVal)
 		cycleLeft := ctx.left
 		if row.Done {
@@ -361,6 +361,10 @@ func latestStageName(runs []store.Run) string {
 	return ""
 }
 
+func isPendingWorkerPass(row Row) bool {
+	return (row.State == store.Queued || row.State == store.Fixing) && row.LiveRun == nil && !row.Done
+}
+
 func isLiveCheckFixStage(p *RunProgress) bool {
 	return p.Stage == "" || p.Stage == string(task.StageAgent) || p.Stage == string(task.StageChecks) ||
 		p.Stage == string(task.StageSetup) || p.Stage == string(task.StageCloning)
@@ -395,7 +399,13 @@ func countRoundCheckFixes(rounds []RoundSummary, live bool, liveRound int) int {
 	count := 0
 	for i, rs := range rounds {
 		hasNext := i < len(rounds)-1 || (live && liveRound > rs.N)
-		if !hasNext || rs.Review != nil {
+		if !hasNext {
+			continue
+		}
+		if rs.Review != nil {
+			if !rs.Review.Clean && rs.Review.Incomplete == "" {
+				count = 0
+			}
 			continue
 		}
 		if hasFailedCheck(rs.Checks) || containsAnyLower(rs.Verdict, "check", "conflict", "symlink", "credential", "setup") {
@@ -428,16 +438,20 @@ func hasFailedCheck(checks []LeftCheck) bool {
 	return false
 }
 
-func inferRunCheckFixes(run store.Run) int {
+func inferRunCheckFixes(run store.Run, capVal int) int {
 	if run.Rounds <= 1 {
 		return 0
 	}
-	revFixes := inferRunReviewFixes(run, false)
-	diffCount := (run.Rounds - 1) - revFixes
-	if diffCount < 0 {
+	// Without per-round history (for example after outputs are pruned), we
+	// cannot tell which check-fixes happened before vs. after a review-fix reset.
+	if inferRunReviewFixes(run, false) > 0 {
 		return 0
 	}
-	return diffCount
+	count := run.Rounds - 1
+	if capVal >= 0 && count > capVal {
+		return capVal
+	}
+	return count
 }
 
 func inferRunReviewFixes(run store.Run, warn bool) int {
