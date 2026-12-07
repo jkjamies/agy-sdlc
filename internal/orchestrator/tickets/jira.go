@@ -318,6 +318,12 @@ type ADFLink struct {
 	URL  string
 }
 
+// ADFMedia records one media node extracted from an Atlassian Document Format tree.
+type ADFMedia struct {
+	ID  string
+	Alt string
+}
+
 // JiraAttachment is metadata for an attachment on a Jira issue.
 type JiraAttachment struct {
 	ID         string
@@ -344,12 +350,14 @@ type JiraLinkedIssue struct {
 	URL         string
 	Description string
 	Links       []ADFLink
+	Comments    []Remark
 }
 
 // JiraHydrateData holds all deterministic native context fetched for one Jira issue.
 type JiraHydrateData struct {
 	DescriptionLinks []ADFLink
 	MediaIDs         []string
+	MediaRefs        []ADFMedia
 	Comments         []Remark
 	CommentLinks     []ADFLink
 	Attachments      []JiraAttachment
@@ -368,6 +376,14 @@ type jiraHydrateIssue struct {
 		Status      struct {
 			Name string `json:"name"`
 		} `json:"status"`
+		Comment struct {
+			Comments []struct {
+				Author       *jiraUser       `json:"author"`
+				UpdateAuthor *jiraUser       `json:"updateAuthor"`
+				Body         json.RawMessage `json:"body"`
+				Created      string          `json:"created"`
+			} `json:"comments"`
+		} `json:"comment"`
 		Attachment []struct {
 			ID       string `json:"id"`
 			Filename string `json:"filename"`
@@ -395,7 +411,10 @@ type jiraHydrateIssue struct {
 	} `json:"fields"`
 }
 
-const maxJiraLinkedIssues = 10
+const (
+	maxJiraLinkedIssues   = 10
+	maxJiraLinkedComments = 5
+)
 
 // HydrateData reads comments, ADF links/media, attachments, parent, linked issues,
 // and remote links for one Jira issue. Linked-issue and remote-link fetches degrade
@@ -409,10 +428,17 @@ func (j *Jira) HydrateData(ctx context.Context, key string) (JiraHydrateData, er
 	if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"?fields="+url.QueryEscape(fields), nil, &is); err != nil {
 		return JiraHydrateData{}, fmt.Errorf("hydrate %s: %w", key, err)
 	}
-	_, descLinks, mediaIDs := adfExtract(is.Fields.Description)
+	_, descLinks, mediaRefs := adfExtractMedia(is.Fields.Description)
+	mediaIDs := make([]string, 0, len(mediaRefs))
+	for _, mr := range mediaRefs {
+		if mr.ID != "" {
+			mediaIDs = append(mediaIDs, mr.ID)
+		}
+	}
 	out := JiraHydrateData{
 		DescriptionLinks: descLinks,
 		MediaIDs:         mediaIDs,
+		MediaRefs:        mediaRefs,
 	}
 	for _, att := range is.Fields.Attachment {
 		created, _ := jiraTime(att.Created)
@@ -483,11 +509,26 @@ func cmpOr(vals ...string) string {
 
 func (j *Jira) fetchLinkedIssue(ctx context.Context, key, relation string) (JiraLinkedIssue, error) {
 	var is jiraHydrateIssue
-	fields := "summary,description,status"
+	fields := "summary,description,status,comment"
 	if err := j.do(ctx, "GET", "/rest/api/3/issue/"+key+"?fields="+url.QueryEscape(fields), nil, &is); err != nil {
 		return JiraLinkedIssue{}, err
 	}
 	desc, links, _ := adfExtract(is.Fields.Description)
+	rawComments := is.Fields.Comment.Comments
+	if len(rawComments) > maxJiraLinkedComments {
+		rawComments = rawComments[len(rawComments)-maxJiraLinkedComments:]
+	}
+	var comments []Remark
+	for _, c := range rawComments {
+		body, cLinks, _ := adfExtract(c.Body)
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		created, _ := jiraTime(c.Created)
+		mine := j.owner != "" && c.Author != nil && c.Author.AccountID == j.owner && (c.UpdateAuthor == nil || c.UpdateAuthor.AccountID == j.owner)
+		comments = append(comments, Remark{ByOwner: mine, Body: body, Created: created})
+		links = append(links, cLinks...)
+	}
 	return JiraLinkedIssue{
 		Key:         key,
 		Relation:    relation,
@@ -496,6 +537,7 @@ func (j *Jira) fetchLinkedIssue(ctx context.Context, key, relation string) (Jira
 		URL:         strings.TrimSuffix(j.BaseURL, "/") + "/browse/" + key,
 		Description: desc,
 		Links:       links,
+		Comments:    comments,
 	}, nil
 }
 
@@ -906,6 +948,20 @@ func adfText(raw json.RawMessage) string {
 }
 
 func adfExtract(raw json.RawMessage) (string, []ADFLink, []string) {
+	text, links, media := adfExtractMedia(raw)
+	if len(media) == 0 {
+		return text, links, nil
+	}
+	ids := make([]string, 0, len(media))
+	for _, m := range media {
+		if m.ID != "" {
+			ids = append(ids, m.ID)
+		}
+	}
+	return text, links, ids
+}
+
+func adfExtractMedia(raw json.RawMessage) (string, []ADFLink, []ADFMedia) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil, nil
 	}
@@ -915,9 +971,9 @@ func adfExtract(raw json.RawMessage) (string, []ADFLink, []string) {
 	}
 	var b strings.Builder
 	var links []ADFLink
-	var mediaIDs []string
-	root.writeWith(&b, &links, &mediaIDs)
-	return strings.TrimSpace(blankLines.ReplaceAllString(b.String(), "\n\n")), links, mediaIDs
+	var media []ADFMedia
+	root.writeWith(&b, &links, &media)
+	return strings.TrimSpace(blankLines.ReplaceAllString(b.String(), "\n\n")), links, media
 }
 
 // blankLines are more than one blank line in a row, which adfText makes one.
@@ -966,7 +1022,7 @@ func (n adfNode) linkHref() string {
 	return ""
 }
 
-func (n adfNode) writeWith(b *strings.Builder, links *[]ADFLink, mediaIDs *[]string) {
+func (n adfNode) writeWith(b *strings.Builder, links *[]ADFLink, media *[]ADFMedia) {
 	switch n.Type {
 	case "text":
 		href := n.linkHref()
@@ -984,7 +1040,7 @@ func (n adfNode) writeWith(b *strings.Builder, links *[]ADFLink, mediaIDs *[]str
 	case "codeBlock", "blockquote":
 		var inner strings.Builder
 		for _, c := range n.Content {
-			c.writeWith(&inner, links, mediaIDs)
+			c.writeWith(&inner, links, media)
 		}
 		text := strings.Trim(inner.String(), "\n")
 		if n.Type == "codeBlock" {
@@ -1009,10 +1065,12 @@ func (n adfNode) writeWith(b *strings.Builder, links *[]ADFLink, mediaIDs *[]str
 		b.WriteString(u)
 		return
 	case "media":
-		if id := strings.TrimSpace(n.attr("id")); id != "" && mediaIDs != nil {
-			*mediaIDs = append(*mediaIDs, id)
+		id := strings.TrimSpace(n.attr("id"))
+		alt := strings.TrimSpace(n.attr("alt"))
+		if (id != "" || alt != "") && media != nil {
+			*media = append(*media, ADFMedia{ID: id, Alt: alt})
 		}
-		if alt := strings.TrimSpace(n.attr("alt")); alt != "" {
+		if alt != "" {
 			b.WriteString("[" + alt + "]")
 		}
 		return
@@ -1023,7 +1081,7 @@ func (n adfNode) writeWith(b *strings.Builder, links *[]ADFLink, mediaIDs *[]str
 		b.WriteString("\n")
 	}
 	for _, c := range n.Content {
-		c.writeWith(b, links, mediaIDs)
+		c.writeWith(b, links, media)
 	}
 	switch n.Type {
 	case "paragraph", "heading", "rule":

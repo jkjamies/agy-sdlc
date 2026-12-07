@@ -149,9 +149,9 @@ func TestWorkflowHydratorPodStatesConnectorsAndGuards(t *testing.T) {
 		want string
 	}{
 		{"links", HydrationInfo{HasBundle: true, TotalLinks: 2, HydratedLinks: 2, MCPTools: 2}, nil, "2/2 links"},
-		{"mcp items", HydrationInfo{HasBundle: true, MCPItems: 2, MCPTools: 2, MCPTicketMode: true}, nil, "2 items"},
-		{"mixed ticket items over links", HydrationInfo{HasBundle: true, TotalLinks: 1, HydratedLinks: 0, MCPItems: 2, MCPTools: 2, MCPTicketMode: true}, nil, "2 items"},
-		{"unchanged", HydrationInfo{HasBundle: true, MCPTools: 2, MCPTicketMode: true}, []store.Run{{Stage: "hydrate", Outcome: "unchanged"}}, "unchanged"},
+		{"mcp items", HydrationInfo{HasBundle: true, MCPItems: 2, MCPTools: 2}, nil, "2 items"},
+		{"mixed items over links", HydrationInfo{HasBundle: true, TotalLinks: 1, HydratedLinks: 0, MCPItems: 2, MCPTools: 2}, nil, "2 items"},
+		{"unchanged", HydrationInfo{HasBundle: true, MCPTools: 2}, []store.Run{{Stage: "hydrate", Outcome: "unchanged"}}, "unchanged"},
 		{"hydrated run", HydrationInfo{HasBundle: true, MCPTools: 2}, []store.Run{{Stage: "hydrate", Outcome: "hydrated"}}, "hydrated"},
 	}
 	for _, tc := range doneCases {
@@ -173,8 +173,8 @@ func TestWorkflowHydratorPodStatesConnectorsAndGuards(t *testing.T) {
 	if n := wfPruned.Hydrator.Native; n.State != StageDone || n.Caption != "pruned" {
 		t.Errorf("pruned Native = %+v, want done (pruned)", n)
 	}
-	if m := wfPruned.Hydrator.MCP; m.State != StageSkipped || m.Kind != KindGo || m.Caption != "no links" {
-		t.Errorf("pruned MCP = %+v, want skipped Go (no links)", m)
+	if m := wfPruned.Hydrator.MCP; m.State != StageSkipped || m.Kind != KindGo || m.Caption != "not run" {
+		t.Errorf("pruned MCP = %+v, want skipped Go (not run)", m)
 	}
 
 	schedRec := record("KW-HYD-S", store.Found, "Schedule run", "found")
@@ -218,11 +218,8 @@ func TestWorkflowHydratorPodStatesConnectorsAndGuards(t *testing.T) {
 		Record:    foundRec,
 		Hydration: HydrationInfo{HasBundle: true, NativeItems: 1, MCPTools: 2},
 	}, nil)
-	if wfNoLinks.Hydrator.MCP.State != StageSkipped || wfNoLinks.Hydrator.MCP.Kind != KindGo || wfNoLinks.Hydrator.MCP.Caption != "no links" {
-		t.Errorf("no links MCP = %+v, want skipped Go (no links)", wfNoLinks.Hydrator.MCP)
-	}
-	if connState(wfNoLinks.Hydrator, "call") != "done" || connState(wfNoLinks.Hydrator, "return") != "done" {
-		t.Errorf("native-done + mcp-skipped connectors = %+v, want done/done", wfNoLinks.Hydrator.Connectors)
+	if wfNoLinks.Hydrator.MCP.State != StageTodo || wfNoLinks.Hydrator.MCP.Kind != KindLLM || wfNoLinks.Hydrator.MCP.Caption != "pending" {
+		t.Errorf("no links MCP in Found = %+v, want todo LLM (pending)", wfNoLinks.Hydrator.MCP)
 	}
 
 	wfPending := BuildWorkflow(Row{
@@ -252,20 +249,18 @@ func TestWorkflowHydratorPodStatesConnectorsAndGuards(t *testing.T) {
 	if wfNotRun.Hydrator.MCP.State != StageSkipped || wfNotRun.Hydrator.MCP.Kind != KindGo || wfNotRun.Hydrator.MCP.Caption != "not run" {
 		t.Errorf("post-found unhydrated links MCP = %+v, want skipped Go (not run)", wfNotRun.Hydrator.MCP)
 	}
-
-	// 6. Ticket-mode MCP with zero links stays pending in Found/Triaged and settles to "not run" (never "no links") post-Found.
-	wfTicketPending := BuildWorkflow(Row{
-		Record:    foundRec,
-		Hydration: HydrationInfo{HasBundle: true, NativeItems: 2, MCPTools: 2, MCPTicketMode: true},
-	}, nil)
-	if m := wfTicketPending.Hydrator.MCP; m.State != StageTodo || m.Kind != KindLLM || m.Caption != "pending" {
-		t.Errorf("ticket-mode 0-link pending MCP = %+v, want todo LLM (pending)", m)
+	if connState(wfNotRun.Hydrator, "call") != "done" || connState(wfNotRun.Hydrator, "return") != "done" {
+		t.Errorf("native-done + mcp-skipped connectors = %+v, want done/done", wfNotRun.Hydrator.Connectors)
 	}
-	wfTicketNotRun := BuildWorkflow(Row{
-		Record:    plannedRec,
-		Hydration: HydrationInfo{HasBundle: true, NativeItems: 2, MCPTools: 2, MCPTicketMode: true},
+
+	// 6. Capped MCP hydration surfaces a soft warning ("token cap").
+	cappedRec := record("KW-HYD-CAP", store.Planned, "Token cap", "planned")
+	cappedRec.Runs = []store.Run{{Stage: store.StageHydrate, Outcome: "capped"}}
+	wfCapped := BuildWorkflow(Row{
+		Record:    cappedRec,
+		Hydration: HydrationInfo{HasBundle: true, NativeItems: 1, MCPTools: 2},
 	}, nil)
-	if m := wfTicketNotRun.Hydrator.MCP; m.State != StageSkipped || m.Kind != KindGo || m.Caption != "not run" {
-		t.Errorf("ticket-mode 0-link post-found MCP = %+v, want skipped Go (not run)", m)
+	if m := wfCapped.Hydrator.MCP; m.State != StageNeed || m.Tone != "need" || m.Caption != "token cap" {
+		t.Errorf("capped MCP = %+v, want need warning (token cap)", m)
 	}
 }

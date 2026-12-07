@@ -355,7 +355,6 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			if cerr == nil {
 				mcpCfg := cfg.hydratorConfig().MCP
 				info.MCPTools = mcpCfg.Count()
-				info.MCPTicketMode = mcpCfg.HasTicketMode()
 			}
 			b, ok, err := ctxStore.Load(recordID)
 			if err != nil || !ok {
@@ -370,7 +369,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 				}
 			}
 			for _, att := range b.Attachments {
-				if att.Kind != "skipped" && att.SHA256 != "" && ctxbundle.ValidAttachmentName(att.Name) {
+				if att.Kind != "skipped" && att.SHA256 != "" && ctxbundle.ValidAttachmentName(att.Name) && !strings.HasPrefix(att.SourceID, "overflow:") {
 					info.StagedFiles++
 				}
 			}

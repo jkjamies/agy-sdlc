@@ -56,9 +56,9 @@ type Setup struct {
 	Infer func(ctx context.Context, repo string) (string, error)
 	// AgentModel sets how the model agy runs each ticket on is chosen.
 	AgentModel func(f AgentModelForm) (string, error)
-	// Hydrator saves ticket context hydrator attachment limits.
+	// Hydrator saves ticket context hydrator limits.
 	Hydrator func(f HydratorForm) (string, error)
-	// HydratorMCP saves opt-in exact MCP tool allowlists and per-server hydration scopes.
+	// HydratorMCP saves opt-in exact MCP tool allowlists.
 	HydratorMCP func(f HydratorMCPForm) (string, error)
 	// HydratorMCPSync discovers standalone and plugin MCP tools and refreshes the local catalog cache.
 	HydratorMCPSync func(ctx context.Context) (string, error)
@@ -500,14 +500,16 @@ type AgentModelForm struct {
 	Default, Plan, Hydrator, Rules string
 }
 
-// HydratorState holds ticket context hydrator attachment limits and MCP summary shown on the setup page.
+// HydratorState holds ticket context hydrator limits and MCP summary shown on the setup page.
 type HydratorState struct {
 	MaxFileMB      string
 	MaxTotalMB     string
 	MaxFiles       string
+	MaxTokens      string
 	DefaultFileMB  int
 	DefaultTotalMB int
 	DefaultFiles   int
+	DefaultTokens  int64
 	MCP            HydratorMCPState
 }
 
@@ -529,7 +531,6 @@ type HydratorMCPState struct {
 // HydratorMCPForm is what the owner submits on /setup/hydrator/mcp.
 type HydratorMCPForm struct {
 	Tools []string
-	Modes map[string]string
 }
 
 // HydratorMCPServer describes one discovered standalone or plugin-bundled MCP server on /setup/hydrator/mcp.
@@ -540,7 +541,6 @@ type HydratorMCPServer struct {
 	Transport         string
 	Status            string
 	Badge             string
-	Mode              string
 	Cached            bool
 	NeedsAttention    bool
 	AttentionLabel    string
@@ -556,7 +556,6 @@ type HydratorMCPTool struct {
 	ID           string
 	Spec         string
 	Server       string
-	Mode         string
 	Name         string
 	Description  string
 	ReadOnlyHint bool
@@ -568,12 +567,14 @@ type HydratorForm struct {
 	MaxFileMB  string
 	MaxTotalMB string
 	MaxFiles   string
+	MaxTokens  string
 }
 
 func (f HydratorForm) applyTo(st *HydratorState) {
 	st.MaxFileMB = f.MaxFileMB
 	st.MaxTotalMB = f.MaxTotalMB
 	st.MaxFiles = f.MaxFiles
+	st.MaxTokens = f.MaxTokens
 }
 
 // AgyModel is a model agy can run: its ID, which a rule or a pick names,

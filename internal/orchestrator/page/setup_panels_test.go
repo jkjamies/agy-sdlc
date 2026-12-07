@@ -448,6 +448,7 @@ func TestSetupPageRendersAndSavesHydratorSettings(t *testing.T) {
 		`name="max_file_mb"`,
 		`name="max_total_mb"`,
 		`name="max_files"`,
+		`name="max_tokens"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET setup missing %q", want)
@@ -466,8 +467,9 @@ func TestSetupPageRendersAndSavesHydratorSettings(t *testing.T) {
 		"max_file_mb":  {"25"},
 		"max_total_mb": {"100"},
 		"max_files":    {"15"},
+		"max_tokens":   {"250000"},
 	}, nil)
-	if w.Code != http.StatusSeeOther || len(s.hydrators) != 1 || s.hydrators[0].MaxFileMB != "25" || s.hydrators[0].MaxTotalMB != "100" || s.hydrators[0].MaxFiles != "15" {
+	if w.Code != http.StatusSeeOther || len(s.hydrators) != 1 || s.hydrators[0].MaxFileMB != "25" || s.hydrators[0].MaxTotalMB != "100" || s.hydrators[0].MaxFiles != "15" || s.hydrators[0].MaxTokens != "250000" {
 		t.Fatalf("POST setup/hydrator = %d, saved=%+v", w.Code, s.hydrators)
 	}
 
@@ -491,6 +493,7 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 			DefaultFileMB:  50,
 			DefaultTotalMB: 200,
 			DefaultFiles:   25,
+			DefaultTokens:  500_000,
 			MCP: HydratorMCPState{
 				Synced:          true,
 				EnabledCount:    2,
@@ -505,7 +508,6 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 						Transport:    "http",
 						Status:       "enabled",
 						Badge:        "http · enabled",
-						Mode:         "ticket",
 						Cached:       true,
 						EnabledCount: 1,
 						TotalCount:   2,
@@ -521,13 +523,12 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 						Source:         "plugin",
 						Plugin:         "coderabbit",
 						Badge:          "plugin: coderabbit",
-						Mode:           "links",
 						NeedsAttention: true,
 						AttentionLabel: "sign-in required / uncached",
 					},
 				},
 				UnlistedEnabled: []HydratorMCPTool{
-					{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Server: "custom", Mode: "links", Name: "custom/read_doc", Enabled: true},
+					{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Server: "custom", Name: "custom/read_doc", Enabled: true},
 				},
 			},
 		},
@@ -563,11 +564,6 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 		`<details class="mcp-write-group">`,
 		"1 write / unverified tool",
 		"sign-in required / uncached",
-		"ticket scope",
-		"links only",
-		`id="mcp-mode-0" name="mode:knowledge-catalog"`,
-		`value="ticket" selected`,
-		`id="mcp-mode-1" name="mode:coderabbit_coderabbit"`,
 		"knowledge-catalog/search_entries",
 		"custom/read_doc",
 	} {
@@ -575,7 +571,7 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 			t.Errorf("GET setup/hydrator/mcp missing %q:\n%s", want, mcpBody)
 		}
 	}
-	for _, unwant := range []string{"<details class=\"mcp-server\" open", "<details class=\"mcp-write-group\" open", "Layer 1", "Layer 2", "url_hosts"} {
+	for _, unwant := range []string{"<details class=\"mcp-server\" open", "<details class=\"mcp-write-group\" open", "Layer 1", "Layer 2", "url_hosts", "name=\"mode:", "ticket scope", "links only"} {
 		if strings.Contains(mcpBody, unwant) {
 			t.Errorf("GET setup/hydrator/mcp unexpectedly rendered %q", unwant)
 		}
@@ -590,38 +586,29 @@ func TestSetupHydratorMCPSubpageAndSync(t *testing.T) {
 	}
 
 	wSave := f.post(t, key+"setup/hydrator/mcp", url.Values{
-		"tool":                   {"knowledge-catalog/search_entries", "custom/read_doc"},
-		"mode:knowledge-catalog": {"ticket"},
-		"mode:custom":            {"ticket"},
-		"mode:":                  {"links"},
+		"tool": {"knowledge-catalog/search_entries", "custom/read_doc"},
 	}, nil)
-	if wSave.Code != http.StatusSeeOther || len(s.hydratorMCP) != 1 || !slices.Equal(s.hydratorMCP[0].Tools, []string{"knowledge-catalog/search_entries", "custom/read_doc"}) || s.hydratorMCP[0].Modes["knowledge-catalog"] != "ticket" || s.hydratorMCP[0].Modes["custom"] != "ticket" {
+	if wSave.Code != http.StatusSeeOther || len(s.hydratorMCP) != 1 || !slices.Equal(s.hydratorMCP[0].Tools, []string{"knowledge-catalog/search_entries", "custom/read_doc"}) {
 		t.Fatalf("POST setup/hydrator/mcp = %d, saved=%+v", wSave.Code, s.hydratorMCP)
 	}
 
 	s.err = errors.New("invalid mcp tool")
 	synToolCred := "ghp_" + strings.Repeat("Q7", 18)
 	wBadSave := f.post(t, key+"setup/hydrator/mcp", url.Values{
-		"tool":                       {"", synToolCred, "knowledge-catalog/create_entry_group", "custom/read_doc"},
-		"mode:knowledge-catalog":     {"links"},
-		"mode:coderabbit_coderabbit": {"invalid"},
-		"mode:custom":                {"ticket"},
+		"tool": {"", synToolCred, "knowledge-catalog/create_entry_group", "custom/read_doc"},
 	}, nil)
 	if wBadSave.Code != http.StatusConflict || !strings.Contains(wBadSave.Body.String(), "invalid mcp tool") {
 		t.Fatalf("invalid POST setup/hydrator/mcp = %d", wBadSave.Code)
 	}
-	// Error render preserves submitted selection and valid submitted per-server modes.
+	// Error render preserves submitted selection.
 	if !strings.Contains(wBadSave.Body.String(), `value="knowledge-catalog/create_entry_group" checked`) {
 		t.Errorf("failed save lost submitted MCP selection:\n%s", wBadSave.Body.String())
 	}
-	if !strings.Contains(wBadSave.Body.String(), `value="custom/read_doc" checked`) || !strings.Contains(wBadSave.Body.String(), `<input type="hidden" name="mode:custom" value="ticket">`) {
-		t.Errorf("failed save lost unlisted MCP selection or mode:\n%s", wBadSave.Body.String())
+	if !strings.Contains(wBadSave.Body.String(), `value="custom/read_doc" checked`) {
+		t.Errorf("failed save lost unlisted MCP selection:\n%s", wBadSave.Body.String())
 	}
 	if strings.Contains(wBadSave.Body.String(), `value="knowledge-catalog/search_entries" checked`) {
 		t.Errorf("failed save kept old MCP selection instead of submitted set")
-	}
-	if strings.Contains(wBadSave.Body.String(), `value="ticket" selected`) {
-		t.Errorf("failed save did not preserve submitted links mode for knowledge-catalog")
 	}
 
 	// Rejected agent-model submission with a credential does not echo the credential back into HTML.

@@ -44,9 +44,20 @@ written atomically with `os.OpenRoot` regular-file verification:
 ## Native hydration
 
 `Hydrator.Hydrate` unconditionally hydrates `jira` (`JiraData` /
-`DownloadAttachment`) and `github` (`GitHubData` / `DownloadImage`) tickets
-passed via `Input` alongside any extra feedback text (such as `approval` Q&A or
-`/replan` replies), bounded by `ctxbundle.Config.EffectiveLimits()`:
+`DownloadAttachment`), `github` (`GitHubData` / `DownloadImage` /
+`DownloadFile`), and cross-source `GitHubRefs` (`GitHubRefSource`, resolving
+explicitly cited GitHub PRs with bounded `/pulls/{N}/files` diffstat/patches,
+commits, and `blob/<sha>/path#L...` permalinks with optional fast local
+`gitx.Copies.Blob` lookup across any repo readable by the owner's GitHub
+client, capped at 5 PRs, 5 commits, and 10 blobs per ticket) passed via `Input`
+alongside any extra feedback text (such as `approval` Q&A or `/replan`
+replies), bounded by `ctxbundle.Config.EffectiveLimits()`:
+- maps Jira ADF `MediaRefs` to downloaded attachment filenames so screenshots
+  align with ticket steps, and fetches bounded recent comments on parent and
+  linked Jira issues (`maxJiraLinkedComments = 5`);
+- downloads GitHub issue images (`DownloadImage`) and uploaded non-image files
+  (`FileURLs` at `github.com/user-attachments/files/...` via `DownloadFile`,
+  passing through `.har` sanitization and `secretscan`);
 - deduplicates previously downloaded attachments by source key and preserves
   unique filenames across truncated hashes;
 - runs `ctxbundle.SanitizeHAR` on `.har` logs and streams text files up to
@@ -54,8 +65,12 @@ passed via `Input` alongside any extra feedback text (such as `approval` Q&A or
   clipping head and tail to `8 MiB` inside a randomized fence (`0400`/`0600`)
   and withholding files that leak credentials or exceed the scan budget;
 - verifies image/PDF/audio/video magic bytes before accepting media attachments;
-- spills oversized inline text bodies into randomly fenced `.md` attachments so
-  the queue item fits within `ctxbundle.MaxInlineJSONBytes` (`64 KiB`); and
+- stages every non-empty text item into a randomly fenced `.md` overflow
+  attachment (`overflow:<id>`, excluded from `Limits.MaxFiles` so user
+  attachments keep their full quota) so manifest-only follow-up prompts
+  (`Route`, `ResolveBrief`, `FixResetBrief`) preserve zero-loss access via
+  `read_file` while keeping the queue item within `ctxbundle.MaxInlineJSONBytes`
+  (`64 KiB`); and
 - records remaining unrecognized HTTPS URLs in `UnresolvedLinks`.
 
 ## MCP tool discovery and catalog cache
@@ -87,70 +102,95 @@ credentials:
   `~/.gemini/antigravity-cli/mcp/` (preferred) and `~/.gemini/antigravity/mcp/`
   in bounded `256`-entry batches (`4096`-entry and `32 MiB` read budgets with
   cancellation checks), honors `enabledTools` (including explicit `[]`) and
-  `disabledTools`, scrubs descriptions via `secretscan`, `ctxbundle.URLUserinfo`,
-  and `ctxbundle.StripURLQuery` (`160`-rune clip), counts unique stale cache
-  directories (`StaleCacheDirs`), classifies conservative read-looking prefixes
-  (`get_`, `list_`, `search_`, `lookup_`, `read_`, `describe_`, `answer_`) vs
-  `write / unverified` via `ClassifyReadOnlyHint`, and serializes `Sync` under
+  `disabledTools`, parses standard MCP `annotations.readOnlyHint` (and
+  `destructiveHint`) when present alongside conservative read-looking prefixes
+  (`get_`, `list_`, `search_`, `lookup_`, `read_`, `describe_`, `answer_`,
+  `query_`, `fetch_`, `find_`, `inspect_`, `show_`, `view_`, still guarded by
+  mutating-token and mutating-description checks) in `ClassifyReadOnlyHint`,
+  scrubs descriptions via `secretscan`, `ctxbundle.URLUserinfo`, and
+  `ctxbundle.StripURLQuery` (`160`-rune clip), counts unique stale cache
+  directories (`StaleCacheDirs`), and serializes `Sync` under
   `<own>/hydrator-mcp.lock` (`lock.AcquireWait`) to write
   `<own>/hydrator-mcp.json` atomically (`0600`) via `SaveMCPCatalog` /
   `LoadMCPCatalog`.
 
 ## MCP context hydration
 
-`Hydrator.HydrateMCP` runs optional Layer 2b read-only MCP hydration through
-`MCPRunner` (`AgyMCPRunner`) strictly orchestrator-side (never inside
-[worker](/modules/worker.md)), supporting per-server `links` (`ctxbundle.MCPModeLinks`,
-default) and `ticket` (`ctxbundle.MCPModeTicket`) scopes:
-- **Zero-cost fast skip and mode filtering:** skips launching `agy` completely
-  when `MCP` is nil, `ctxbundle.Config.MCP.EnabledTools()` is empty, or
-  `Bundle.UnresolvedLinks` has no `Hydrated == false` entries and no enabled
-  server uses `ticket` mode. When `UnresolvedLinks` is empty and `ticket`-mode
-  servers are enabled, `HydrateMCP` and `AgyMCPRunner` restrict
-  `agy.HydratorSettings` and the prompt allowlist exclusively to the active
-  `ticket`-mode tools.
-- **Native-context, repo metadata, and cached tool descriptions:** `HydrateMCP`
-  builds a bounded, `secretscan`- and `URLUserinfo`-scrubbed `NATIVE-CONTEXT`
-  summary from Layer 1 items (comments, linked issues/PRs, remote links) and
+`Hydrator.HydrateMCP` and `Hydrator.HydrateMCPWithOptions` run optional Layer 2b
+read-only MCP hydration through `MCPRunner` (`AgyMCPRunner`) strictly
+orchestrator-side (never inside [worker](/modules/worker.md)), with a modular
+`MCPOptions` (`Scope` / `MCPScope` such as `MCPScopePlan`, shared read-only
+`Checkout`, `ContextDir`, `RepoFiles`, and `Discussion`) so post-route planning
+shares the single read-only checkout while future `Resolve`/`TBI` scopes can
+attach without rewrites:
+- **Zero-cost fast skip and SHA-256 fingerprint gating:** skips launching `agy`
+  completely when `MCP` is nil, `ctxbundle.Config.MCP.EnabledTools()` is empty,
+  or `Bundle.MCPFingerprint` already matches the SHA-256 fingerprint over ticket
+  title/body, routed `targetRepos` and effective `candidateRepos`, bounded
+  formatted `Discussion` text (`formatMCPDiscussion`), non-MCP native `Items`
+  (reading unfenced bodies for truncated spilled items), non-overflow
+  `Attachments` metadata/hashes (excluding MCP-sourced items and `overflow:`
+  attachments so saving MCP results never self-invalidates), `UnresolvedLinks`,
+  and enabled `server/tool` specs on unchanged `Approval -> Triaged` replans.
+  `MCPFingerprint` is only persisted when a pass completes without hitting the
+  token cap (`Outcome != "capped"`). Every globally enabled read-only MCP tool
+  handles both verbatim `UNRESOLVED-LINKS` and scoped ticket/codebase queries
+  without per-server mode configuration.
+- **Native-context, prior-MCP index, repo metadata, and cached tool descriptions:**
+  `HydrateMCPWithOptions` builds a bounded, `secretscan`- and
+  `URLUserinfo`-scrubbed `NATIVE-CONTEXT` summary from Layer 1 items,
   attachments (including bounded text-attachment clues stripped of outer
-  `ATTACHMENT` fences), passes trusted target/candidate repository names
-  (`Ticket.Repo`, `Ticket.Repos`, `Ticket.CandidateRepos`), and attaches short
-  scrubbed descriptions from `Hydrator.MCPCatalog` (`hydrator-mcp.json`) inside
-  a separate randomized `TOOL-DESCRIPTIONS` untrusted-data fence (keeping the
-  trusted tool allowlist limited to validated `server/tool` names and modes) so
-  the model can skip all tool calls and return `items: []` immediately when no
-  enabled tool applies.
-- **Headless execution:** `AgyMCPRunner` writes a strict JSON schema (`0600`)
-  into an isolated empty temporary directory, constructs randomized
-  `TOOL-DESCRIPTIONS`, `TICKET`, `NATIVE-CONTEXT`, and `UNRESOLVED-LINKS`
-  fences, explicitly forbids
-  `search_web` and off-scope built-in tools alongside customer PII/credential
-  redaction guidance, passes `agy.HydratorSettings(activeTools)` (`--settings`)
-  and `--sandbox` when enabled, and invokes `agy.Runner` under `proc.CleanEnv`
-  with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high` unless overridden
-  by `agent_model.hydrator`), `2m` inactivity timeout, and `5m` max duration;
-  when `PlansDir` (`<state>/plans`) is set, it also emits lightweight live
-  `<lower(record-id)>.progress.json` (`Stage: task.StageHydrating`,
-  `OnProgress` step breadcrumbs) alongside `<lower(record-id)>-hydrate.steps.log`,
-  removing `.progress.json` on exit.
+  `ATTACHMENT` fences), and a compact 1-line-per-item `Prior MCP items (already
+  hydrated; do not re-fetch):` index (`[tool] title (ref)`) so follow-up passes
+  do not repeat completed MCP lookups; passes trusted target/candidate
+  repository names (`Ticket.Repo`, `Ticket.Repos`, `Ticket.CandidateRepos`),
+  optional tracked `REPO-FILES`, and short scrubbed descriptions from
+  `Hydrator.MCPCatalog` (`hydrator-mcp.json`) inside a separate randomized
+  `TOOL-DESCRIPTIONS` untrusted-data fence so the model can skip all tool calls
+  and return `items: []` immediately when no enabled tool applies.
+- **Headless execution, shared-checkout scoping, and live token cap:**
+  `AgyMCPRunner` writes a strict JSON schema (`0600`) into an isolated temporary
+  directory, constructs randomized `TOOL-DESCRIPTIONS`, `TICKET`,
+  `NATIVE-CONTEXT`, optional bounded `DISCUSSION`, optional `REPO-FILES`, and
+  `UNRESOLVED-LINKS` fences,
+  instructs distilled technical facts (contracts, schemas, error signatures,
+  owning services, constraints, IDs) and intra-server `1 search/discovery call
+  + 1-2 targeted detail fetches` while explicitly forbidding `search_web`,
+  second-hop crawling of untrusted URLs inside MCP responses, and off-scope
+  built-in tools alongside customer PII/credential redaction guidance, passes
+  `agy.HydratorSettingsWithScope` (when `Checkout` is provided, granting
+  `read_file` strictly on the checkout and staged `/tmp/agy-ctx-*` directories
+  while denying `write_file(*)`, `command(*)`, URL tools, secret globs, and
+  non-checkout `<state>`/`<work>`/`<own>` paths) or `agy.HydratorSettings`
+  (`--settings`) and `--sandbox` when enabled, and invokes `agy.Runner` under
+  `proc.CleanEnv` with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`
+  unless overridden by `agent_model.hydrator`), `2m` inactivity timeout, `5m`
+  max duration, and a live mid-turn token ceiling (`hydrator.limits.max_tokens`,
+  default `500,000`) enforced via `OnProgress` child-context cancellation
+  (failing soft with `MCPTelemetry.Outcome = "capped"` and a sanitized
+  `Bundle.Warnings` entry); when `PlansDir` (`<state>/plans`) is set, it also
+  emits lightweight live `<lower(record-id)>.progress.json`
+  (`Stage: task.StageHydrating`, `OnProgress` step breadcrumbs) alongside
+  `<lower(record-id)>-hydrate.steps.log`, removing `.progress.json` on exit.
 - **Scrubbing, spilling, and preservation:** accepts only items with an active
   enabled `server/tool` attribution; enforces verbatim `UNRESOLVED-LINKS` URL
-  matching for every `links`-mode tool and for any non-empty `url` returned by
-  a `ticket`-mode tool, while allowing `ticket`-mode tools to return non-URL
-  `Kind: "mcp"` items keyed by optional `Ref` (or title); scrubs titles,
-  references, bodies, and warnings via [secretscan](/modules/secretscan.md) and
-  `ctxbundle.URLUserinfo`, marks hydrated links `Hydrated: true`, appends
-  `Kind: "mcp"` (or `"remotelink"` for target URLs) items with
-  `Source: "mcp:<server>/<tool>"`—refreshing an existing MCP item (and clearing
-  its stale overflow attachment) when a later pass returns updated content for
-  the same identity while deduplicating unchanged results—spills oversized
-  bodies into randomly fenced `.md` files under
-  `<own>/context/<lower(record-id)>/attachments/`, saves `bundle.json`
-  atomically, and preserves valid URL-keyed and non-URL (`ref`/title) MCP items
-  and attachments across subsequent `Hydrate` passes (dropping items and
-  resetting `Hydrated: false` for URL-keyed links if an overflow file is
-  missing on disk).
-- **Soft failure:** outages, timeouts, unsigned-in OAuth/plugin errors, or
-  denied off-scope tool calls record sanitized, credential-free `Bundle.Warnings`
-  and per-link `Warning` strings without blocking triage or planning, leaving
-  unhydrated links eligible for retry on subsequent edits or `/replan` rounds.
+  matching for any non-empty `url` while allowing non-URL `Kind: "mcp"` items
+  keyed by optional `Ref` (or title); scrubs titles, references, bodies, and
+  warnings via [secretscan](/modules/secretscan.md) and `ctxbundle.URLUserinfo`,
+  marks hydrated links `Hydrated: true`, appends `Kind: "mcp"` (or
+  `"remotelink"` for target URLs) items with `Source: "mcp:<server>/<tool>"`—
+  refreshing an existing MCP item (and clearing its stale overflow attachment)
+  when a later pass returns updated content for the same identity while
+  deduplicating unchanged results—spills every non-empty item body into a
+  randomly fenced `.md` file under `<own>/context/<lower(record-id)>/attachments/`,
+  persists `Bundle.MCPFingerprint` (when not token-capped), saves `bundle.json`
+  atomically, and
+  preserves valid URL-keyed and non-URL (`ref`/title) MCP items, attachments,
+  and `MCPFingerprint` across subsequent `Hydrate` passes (dropping items,
+  clearing `MCPFingerprint`, and resetting `Hydrated: false` for URL-keyed
+  links if an overflow file is missing on disk).
+- **Soft failure:** outages, timeouts, token caps, unsigned-in OAuth/plugin
+  errors, or denied off-scope tool calls record sanitized, credential-free
+  `Bundle.Warnings` and per-link `Warning` strings without blocking triage or
+  planning, leaving unhydrated links eligible for retry on subsequent edits or
+  `/replan` rounds.

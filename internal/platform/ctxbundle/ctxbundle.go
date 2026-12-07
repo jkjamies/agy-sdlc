@@ -20,6 +20,7 @@ const (
 	DefaultMaxFileBytes       int64 = 50 << 20
 	DefaultMaxTotalBytes      int64 = 200 << 20
 	DefaultMaxFiles                 = 25
+	DefaultMaxTokens          int64 = 500_000
 	DefaultMaxInlineBytes           = 48 << 10
 	DefaultMaxStagedTextBytes int64 = 8 << 20
 	DefaultMaxScanBytes       int64 = 64 << 20
@@ -27,11 +28,12 @@ const (
 	MaxInlineJSONBytes              = 64 << 10
 )
 
-// Upper bounds for configurable hydrator attachment limits.
+// Upper bounds for configurable hydrator attachment and token limits.
 const (
 	MaxConfigFileMB  = 500
 	MaxConfigTotalMB = 2000
 	MaxConfigFiles   = 200
+	MaxConfigTokens  = 10_000_000
 )
 
 // MCP server discovery statuses recorded on MCPServer.Status.
@@ -47,12 +49,6 @@ const (
 const (
 	MCPSourceStandalone = "standalone"
 	MCPSourcePlugin     = "plugin"
-)
-
-// MCP server hydration modes recorded on MCPServerConfig.Mode.
-const (
-	MCPModeLinks  = "links"
-	MCPModeTicket = "ticket"
 )
 
 const (
@@ -158,11 +154,12 @@ func scrubUserinfo(s string) string {
 	return s
 }
 
-// Limits bounds attachment downloads, secret scanning, and inline prompt context.
+// Limits bounds attachment downloads, secret scanning, MCP token usage, and inline prompt context.
 type Limits struct {
 	MaxFileBytes       int64
 	MaxTotalBytes      int64
 	MaxFiles           int
+	MaxTokens          int64
 	MaxInlineBytes     int
 	MaxStagedTextBytes int64
 	MaxScanBytes       int64
@@ -174,6 +171,7 @@ func DefaultLimits() Limits {
 		MaxFileBytes:       DefaultMaxFileBytes,
 		MaxTotalBytes:      DefaultMaxTotalBytes,
 		MaxFiles:           DefaultMaxFiles,
+		MaxTokens:          DefaultMaxTokens,
 		MaxInlineBytes:     DefaultMaxInlineBytes,
 		MaxStagedTextBytes: DefaultMaxStagedTextBytes,
 		MaxScanBytes:       DefaultMaxScanBytes,
@@ -186,11 +184,12 @@ type Config struct {
 	MCP    MCPConfig    `json:"mcp,omitzero"`
 }
 
-// LimitsConfig overrides default per-file and per-record attachment limits.
+// LimitsConfig overrides default per-file, per-record, and MCP token limits.
 type LimitsConfig struct {
-	MaxFileMB  int `json:"max_file_mb,omitempty"`
-	MaxTotalMB int `json:"max_total_mb,omitempty"`
-	MaxFiles   int `json:"max_files,omitempty"`
+	MaxFileMB  int   `json:"max_file_mb,omitempty"`
+	MaxTotalMB int   `json:"max_total_mb,omitempty"`
+	MaxFiles   int   `json:"max_files,omitempty"`
+	MaxTokens  int64 `json:"max_tokens,omitempty"`
 }
 
 // IsDefault reports whether c matches all built-in defaults.
@@ -198,10 +197,11 @@ func (c Config) IsDefault() bool {
 	return c.Limits.MaxFileMB == 0 &&
 		c.Limits.MaxTotalMB == 0 &&
 		c.Limits.MaxFiles == 0 &&
+		c.Limits.MaxTokens == 0 &&
 		c.MCP.IsEmpty()
 }
 
-// EffectiveLimits returns the resolved byte and count limits for c.
+// EffectiveLimits returns the resolved byte, count, and token limits for c.
 func (c Config) EffectiveLimits() Limits {
 	l := DefaultLimits()
 	if c.Limits.MaxFileMB > 0 {
@@ -212,6 +212,9 @@ func (c Config) EffectiveLimits() Limits {
 	}
 	if c.Limits.MaxFiles > 0 {
 		l.MaxFiles = c.Limits.MaxFiles
+	}
+	if c.Limits.MaxTokens > 0 {
+		l.MaxTokens = c.Limits.MaxTokens
 	}
 	return l
 }
@@ -227,6 +230,9 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxFiles < 0 || c.Limits.MaxFiles > MaxConfigFiles {
 		errs = append(errs, fmt.Errorf("hydrator max_files %d must be between 0 and %d", c.Limits.MaxFiles, MaxConfigFiles))
+	}
+	if c.Limits.MaxTokens < 0 || c.Limits.MaxTokens > MaxConfigTokens {
+		errs = append(errs, fmt.Errorf("hydrator max_tokens %d must be between 0 and %d", c.Limits.MaxTokens, MaxConfigTokens))
 	}
 	if c.Limits.MaxFileMB > 0 && c.Limits.MaxTotalMB > 0 && c.Limits.MaxTotalMB < c.Limits.MaxFileMB {
 		errs = append(errs, fmt.Errorf("hydrator max_total_mb (%d) must be at least max_file_mb (%d)", c.Limits.MaxTotalMB, c.Limits.MaxFileMB))
@@ -247,11 +253,6 @@ func ValidMCPTool(name string) bool {
 	return mcpToolPattern.MatchString(name) && !strings.Contains(name, "..")
 }
 
-// ValidMCPMode reports whether mode is a supported MCP hydration scope ("links" or "ticket").
-func ValidMCPMode(mode string) bool {
-	return mode == MCPModeLinks || mode == MCPModeTicket
-}
-
 // ParseMCPTool splits and validates an exact "<server>/<tool>" MCP tool specifier, rejecting wildcards.
 func ParseMCPTool(spec string) (server, tool string, ok bool) {
 	srv, tl, found := strings.Cut(spec, "/")
@@ -266,19 +267,10 @@ type MCPConfig struct {
 	Servers []MCPServerConfig `json:"servers,omitempty"`
 }
 
-// MCPServerConfig lists the exact enabled tools and hydration scope for one MCP server.
+// MCPServerConfig lists the exact enabled tools for one MCP server.
 type MCPServerConfig struct {
 	Name  string   `json:"name"`
-	Mode  string   `json:"mode,omitempty"`
 	Tools []string `json:"tools,omitempty"`
-}
-
-// EffectiveMode returns the resolved hydration scope for s, defaulting unset to MCPModeLinks.
-func (s MCPServerConfig) EffectiveMode() string {
-	if s.Mode == MCPModeTicket {
-		return MCPModeTicket
-	}
-	return MCPModeLinks
 }
 
 // IsEmpty reports whether m enables no MCP servers or tools.
@@ -286,7 +278,7 @@ func (m MCPConfig) IsEmpty() bool {
 	return len(m.Servers) == 0
 }
 
-// Validate checks that m contains only unique valid servers, valid modes, and non-empty unique valid tool names.
+// Validate checks that m contains only unique valid servers and non-empty unique valid tool names.
 func (m MCPConfig) Validate() error {
 	var errs []error
 	seenSrv := make(map[string]bool, len(m.Servers))
@@ -300,9 +292,6 @@ func (m MCPConfig) Validate() error {
 			continue
 		}
 		seenSrv[srv.Name] = true
-		if srv.Mode != "" && !ValidMCPMode(srv.Mode) {
-			errs = append(errs, fmt.Errorf("hydrator mcp server[%d] mode %q must be %q or %q", i, srv.Mode, MCPModeLinks, MCPModeTicket))
-		}
 		if len(srv.Tools) == 0 {
 			errs = append(errs, fmt.Errorf("hydrator mcp server[%d] must list at least one tool", i))
 			continue
@@ -321,26 +310,6 @@ func (m MCPConfig) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// ServerMode returns the effective hydration mode for server, defaulting to MCPModeLinks.
-func (m MCPConfig) ServerMode(server string) string {
-	for _, srv := range m.Servers {
-		if srv.Name == server {
-			return srv.EffectiveMode()
-		}
-	}
-	return MCPModeLinks
-}
-
-// HasTicketMode reports whether at least one configured MCP server uses ticket-scope hydration.
-func (m MCPConfig) HasTicketMode() bool {
-	for _, srv := range m.Servers {
-		if srv.EffectiveMode() == MCPModeTicket && len(srv.Tools) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // EnabledTools returns the sorted deduplicated list of enabled "<server>/<tool>" specs.
@@ -393,24 +362,6 @@ func (m MCPConfig) Count() int {
 
 // BuildMCPConfig validates, deduplicates, and sorts exact "<server>/<tool>" specs into an MCPConfig.
 func BuildMCPConfig(specs []string) (MCPConfig, error) {
-	return BuildMCPConfigWithModes(specs, nil)
-}
-
-// BuildMCPConfigWithModes validates, deduplicates, and sorts exact "<server>/<tool>" specs and per-server hydration modes into an MCPConfig.
-func BuildMCPConfigWithModes(specs []string, modes map[string]string) (MCPConfig, error) {
-	cleanModes := make(map[string]string, len(modes))
-	for srv, rawMode := range modes {
-		if !ValidMCPServer(srv) {
-			return MCPConfig{}, fmt.Errorf("invalid hydrator MCP mode server %q", srv)
-		}
-		mode := strings.TrimSpace(rawMode)
-		if mode != "" && !ValidMCPMode(mode) {
-			return MCPConfig{}, fmt.Errorf("invalid hydrator MCP mode %q for server %q (want %q or %q)", mode, srv, MCPModeLinks, MCPModeTicket)
-		}
-		if mode == MCPModeTicket {
-			cleanModes[srv] = MCPModeTicket
-		}
-	}
 	if len(specs) == 0 {
 		return MCPConfig{}, nil
 	}
@@ -437,7 +388,7 @@ func BuildMCPConfigWithModes(specs []string, modes map[string]string) (MCPConfig
 			tools = append(tools, tl)
 		}
 		slices.Sort(tools)
-		out = append(out, MCPServerConfig{Name: srv, Mode: cleanModes[srv], Tools: tools})
+		out = append(out, MCPServerConfig{Name: srv, Tools: tools})
 	}
 	return MCPConfig{Servers: out}, nil
 }
@@ -505,6 +456,7 @@ type Bundle struct {
 	Version         int          `json:"version"`
 	RecordID        string       `json:"record_id,omitempty"`
 	Updated         time.Time    `json:"updated,omitzero"`
+	MCPFingerprint  string       `json:"mcp_fingerprint,omitempty"`
 	Items           []Item       `json:"items,omitempty"`
 	Attachments     []Attachment `json:"attachments,omitempty"`
 	UnresolvedLinks []Link       `json:"unresolved_links,omitempty"`
@@ -523,6 +475,7 @@ type Item struct {
 	Created    time.Time `json:"created,omitzero"`
 	Body       string    `json:"body,omitempty"`
 	StagedFile string    `json:"staged_file,omitempty"`
+	Truncated  bool      `json:"truncated,omitempty"`
 }
 
 // Attachment describes one staged or skipped ticket attachment.
@@ -572,6 +525,20 @@ func (b Bundle) HasStagedAttachments() bool {
 	return false
 }
 
+// HasNonOverflowAttachments reports whether b includes at least one downloadable
+// staged ticket attachment other than item-overflow markdown files.
+func (b Bundle) HasNonOverflowAttachments() bool {
+	for _, att := range b.Attachments {
+		if strings.HasPrefix(att.SourceID, "overflow:") {
+			continue
+		}
+		if att.Kind != "skipped" && att.SHA256 != "" && ValidAttachmentName(att.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // Clone returns a deep copy of b.
 func (b Bundle) Clone() Bundle {
 	cp := b
@@ -590,6 +557,9 @@ func (b Bundle) Validate() error {
 	}
 	if b.RecordID != "" && !ValidRecordID(b.RecordID) {
 		errs = append(errs, fmt.Errorf("context record_id %q is invalid", b.RecordID))
+	}
+	if b.MCPFingerprint != "" && !sha256Pattern.MatchString(b.MCPFingerprint) {
+		errs = append(errs, fmt.Errorf("context mcp_fingerprint %q is invalid", b.MCPFingerprint))
 	}
 	seenAtt := map[string]bool{}
 	hasStaged := false
@@ -623,10 +593,17 @@ func (b Bundle) Validate() error {
 	return errors.Join(errs...)
 }
 
-// InlineBounded returns a clone of b trimmed so its JSON encoding stays within maxBytes.
+// InlineBounded returns a clone of b trimmed to fit within maxBytes (clamped to
+// MaxInlineJSONBytes) without dropping accepted user attachment manifests. If
+// accepted user attachment manifests alone exceed maxBytes even after removing
+// optional metadata, all accepted user attachment manifests are preserved so
+// callers can handle the oversize condition explicitly.
 func (b Bundle) InlineBounded(maxBytes int) Bundle {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxInlineBytes
+	}
+	if maxBytes > MaxInlineJSONBytes {
+		maxBytes = MaxInlineJSONBytes
 	}
 	cp := b.Clone()
 	if cp.Version == 0 {
@@ -638,6 +615,7 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 	for i := range cp.Items {
 		if len(cp.Items[i].Body) > inlineBodyClipBytes {
 			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, inlineBodyClipBytes) + "…"
+			cp.Items[i].Truncated = true
 		}
 	}
 	if encodedSize(cp) <= maxBytes {
@@ -645,22 +623,85 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 	}
 	for i := range cp.Items {
 		if cp.Items[i].StagedFile != "" {
-			cp.Items[i].Body = ""
+			if cp.Items[i].Body != "" {
+				cp.Items[i].Body = ""
+				cp.Items[i].Truncated = true
+			}
 		} else if len(cp.Items[i].Body) > inlineBodyTightBytes {
 			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, inlineBodyTightBytes) + "…"
+			cp.Items[i].Truncated = true
+		}
+	}
+	if encodedSize(cp) <= maxBytes {
+		return cp
+	}
+	for i := range cp.Attachments {
+		if strings.HasPrefix(cp.Attachments[i].SourceID, "overflow:") {
+			cp.Attachments[i].Summary = ""
 		}
 	}
 	if encodedSize(cp) <= maxBytes {
 		return cp
 	}
 	for len(cp.Items) > 0 && encodedSize(cp) > maxBytes {
+		dropped := cp.Items[len(cp.Items)-1]
 		cp.Items = cp.Items[:len(cp.Items)-1]
+		if dropped.StagedFile != "" {
+			stillUsed := slices.ContainsFunc(cp.Items, func(it Item) bool { return it.StagedFile == dropped.StagedFile })
+			if !stillUsed {
+				cp.Attachments = slices.DeleteFunc(cp.Attachments, func(att Attachment) bool {
+					return strings.HasPrefix(att.SourceID, "overflow:") && att.Name == dropped.StagedFile
+				})
+			}
+		}
 	}
 	for len(cp.UnresolvedLinks) > 0 && encodedSize(cp) > maxBytes {
 		cp.UnresolvedLinks = cp.UnresolvedLinks[:len(cp.UnresolvedLinks)-1]
 	}
 	for len(cp.Warnings) > 0 && encodedSize(cp) > maxBytes {
 		cp.Warnings = cp.Warnings[:len(cp.Warnings)-1]
+	}
+	for encodedSize(cp) > maxBytes {
+		idx := -1
+		for i := len(cp.Attachments) - 1; i >= 0; i-- {
+			if strings.HasPrefix(cp.Attachments[i].SourceID, "overflow:") {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		removed := cp.Attachments[idx].Name
+		cp.Attachments = append(cp.Attachments[:idx], cp.Attachments[idx+1:]...)
+		for i := range cp.Items {
+			if cp.Items[i].StagedFile == removed {
+				cp.Items[i].StagedFile = ""
+			}
+		}
+	}
+	if encodedSize(cp) <= maxBytes {
+		return cp
+	}
+	cp.Attachments = slices.DeleteFunc(cp.Attachments, func(att Attachment) bool {
+		return att.Kind == "skipped"
+	})
+	if encodedSize(cp) <= maxBytes {
+		return cp
+	}
+	for i := range cp.Attachments {
+		cp.Attachments[i].Summary = ""
+		cp.Attachments[i].URL = ""
+		cp.Attachments[i].Source = ""
+		cp.Attachments[i].SourceID = ""
+		cp.Attachments[i].SkippedReason = ""
+	}
+	if encodedSize(cp) <= maxBytes {
+		return cp
+	}
+	for i := range cp.Attachments {
+		cp.Attachments[i].OrigName = ""
+		cp.Attachments[i].MIME = ""
 	}
 	return cp
 }
@@ -848,8 +889,22 @@ func trimURL(raw string) string {
 	return s
 }
 
+// PromptOptions configures how FormatPromptOpts renders hydrated context.
+type PromptOptions struct {
+	// ManifestOnly renders a 1-line index plus staged file path per item when
+	// stagedDir is non-empty, falling back to bounded inline previews when
+	// stagedDir is empty.
+	ManifestOnly bool
+}
+
 // FormatPrompt formats b as plain untrusted text suitable for wrapping in a random fence.
 func FormatPrompt(b Bundle, stagedDir string) string {
+	return FormatPromptOpts(b, stagedDir, PromptOptions{})
+}
+
+// FormatPromptOpts formats b as plain untrusted text suitable for wrapping in a random fence,
+// omitting overflow item markdown files from the Attachments block to avoid double-listing.
+func FormatPromptOpts(b Bundle, stagedDir string, opts PromptOptions) string {
 	if b.Empty() {
 		return ""
 	}
@@ -878,13 +933,30 @@ func FormatPrompt(b Bundle, stagedDir string) string {
 					fmt.Fprintf(&sb, " — %s", singleLine(scrubUserinfo(it.Ref)))
 				}
 			}
+			if opts.ManifestOnly {
+				if stagedDir != "" && it.StagedFile != "" {
+					fmt.Fprintf(&sb, " — staged read-only at %s (inspect with read_file)\n", filepath.Join(stagedDir, it.StagedFile))
+					continue
+				}
+				sb.WriteByte('\n')
+				if it.Body != "" {
+					preview := scrubUserinfo(it.Body)
+					if len(preview) > inlineBodyClipBytes {
+						preview = clipUTF8(preview, inlineBodyClipBytes) + "…"
+					}
+					for _, line := range strings.Split(strings.TrimRight(preview, "\n"), "\n") {
+						fmt.Fprintf(&sb, "  %s\n", line)
+					}
+				}
+				continue
+			}
 			sb.WriteByte('\n')
 			if it.Body != "" {
 				for _, line := range strings.Split(strings.TrimRight(scrubUserinfo(it.Body), "\n"), "\n") {
 					fmt.Fprintf(&sb, "  %s\n", line)
 				}
 			}
-			if it.StagedFile != "" {
+			if it.StagedFile != "" && (it.Truncated || it.Body == "" || strings.HasSuffix(it.Body, "…")) {
 				if stagedDir != "" {
 					fmt.Fprintf(&sb, "  Full text staged read-only at %s (inspect with read_file).\n", filepath.Join(stagedDir, it.StagedFile))
 				} else {
@@ -893,12 +965,19 @@ func FormatPrompt(b Bundle, stagedDir string) string {
 			}
 		}
 	}
-	if len(b.Attachments) > 0 {
+	var visibleAtts []Attachment
+	for _, att := range b.Attachments {
+		if strings.HasPrefix(att.SourceID, "overflow:") {
+			continue
+		}
+		visibleAtts = append(visibleAtts, att)
+	}
+	if len(visibleAtts) > 0 {
 		if sb.Len() > 0 {
 			sb.WriteByte('\n')
 		}
 		sb.WriteString("Attachments:\n")
-		for _, att := range b.Attachments {
+		for _, att := range visibleAtts {
 			if att.Kind == "skipped" {
 				fmt.Fprintf(&sb, "- %s (%s, %d bytes) [skipped: %s]\n", singleLine(att.OrigName), att.MIME, att.Size, singleLine(scrubUserinfo(att.SkippedReason)))
 				continue
@@ -907,7 +986,15 @@ func FormatPrompt(b Bundle, stagedDir string) string {
 			if stagedDir != "" {
 				loc = filepath.Join(stagedDir, att.Name)
 			}
-			fmt.Fprintf(&sb, "- %s (%s, %s, %d bytes) at %s", singleLine(att.OrigName), att.Kind, att.MIME, att.Size, loc)
+			label := singleLine(att.OrigName)
+			if label == "" {
+				label = att.Name
+			}
+			if att.MIME != "" {
+				fmt.Fprintf(&sb, "- %s (%s, %s, %d bytes) at %s", label, att.Kind, att.MIME, att.Size, loc)
+			} else {
+				fmt.Fprintf(&sb, "- %s (%s, %d bytes) at %s", label, att.Kind, att.Size, loc)
+			}
 			if att.Fenced {
 				sb.WriteString(" (fenced as untrusted data)")
 			}

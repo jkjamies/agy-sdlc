@@ -9,6 +9,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -71,7 +72,7 @@ type modelResult struct {
 	err            error
 }
 
-type mcpHydrateFunc func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *StageRun, string, error)
+type mcpHydrateFunc func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error)
 
 // NewModelPool returns a bounded ModelPool that runs at most limit model calls
 // concurrently, defaulting to 3 and clamping to 1..8.
@@ -152,10 +153,10 @@ func (p *ModelPool) submitFoundWithContext(ctx context.Context, rec store.Record
 // SubmitPlan starts a background GrillPlan/Plan job for rec when it is not
 // already in flight and a slot is free. It reports whether a job was started.
 func (p *ModelPool) SubmitPlan(ctx context.Context, rec store.Record, pl Planner) bool {
-	return p.submitPlanWithContext(ctx, rec, nil, pl, nil)
+	return p.submitPlanWithContext(ctx, rec, nil, pl, nil, false)
 }
 
-func (p *ModelPool) submitPlanWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, pl Planner, hydrateMCP mcpHydrateFunc) bool {
+func (p *ModelPool) submitPlanWithContext(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, pl Planner, hydrateMCP mcpHydrateFunc, wantMCP bool) bool {
 	if pl == nil {
 		return false
 	}
@@ -166,7 +167,7 @@ func (p *ModelPool) submitPlanWithContext(ctx context.Context, rec store.Record,
 	if !ok {
 		return false
 	}
-	go p.runPlan(jobCtx, cancel, gen, recCopy, ctxCopy, pl, hydrateMCP)
+	go p.runPlan(jobCtx, cancel, gen, recCopy, ctxCopy, pl, hydrateMCP, wantMCP)
 	return true
 }
 
@@ -274,12 +275,6 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 		kind: store.Found,
 		snap: snapshotTicket(rec.Ticket),
 	}
-	var ok bool
-	cb, ok = runMCPHydration(ctx, rec, cb, repoNames(candidates), hydrateMCP, &res)
-	if !ok {
-		p.finish(ctx, res)
-		return
-	}
 	if len(candidates) > 0 {
 		if canRoute(triager) {
 			routed, routeRun, err := callRouteInput(ctx, triager, plannerInputWithContext(rec, cb), candidates)
@@ -308,10 +303,33 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 		return
 	}
 	res.triagedRepo = rec.Ticket.Repo
+	in := plannerInputWithContext(rec, cb)
+	if handlesMCPHydration(triager) {
+		if !IsSchedule(rec) && hasTicket(rec) {
+			if combined {
+				in.HydrateScope = planner.HydrateScopeTriagePlan
+			} else {
+				in.HydrateScope = planner.HydrateScopeTriage
+			}
+		}
+	} else {
+		var ok bool
+		cb, ok = runMCPHydration(ctx, rec, cb, hydrateMCP, &res)
+		if !ok {
+			p.finish(ctx, res)
+			return
+		}
+		in = plannerInputWithContext(rec, cb)
+	}
 	if combined {
 		res.combined = true
-		comb, combRun, err := callCombinedInput(ctx, triager, plannerInputWithContext(rec, cb))
+		comb, rawRun, err := callCombinedInput(ctx, triager, in)
+		combRun, hRun, hOut := extractHydrateRun(rawRun)
 		res.triageRun = combRun
+		if hRun != nil {
+			res.hydrateRun = hRun
+			res.hydrateOutcome = defaultHydrateOutcome(hOut, err)
+		}
 		if err != nil {
 			res.err = err
 			p.finish(ctx, res)
@@ -325,8 +343,13 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 		p.finish(ctx, res)
 		return
 	}
-	tr, triageRun, err := callTriageInput(ctx, triager, plannerInputWithContext(rec, cb))
+	tr, rawRun, err := callTriageInput(ctx, triager, in)
+	triageRun, hRun, hOut := extractHydrateRun(rawRun)
 	res.triageRun = triageRun
+	if hRun != nil {
+		res.hydrateRun = hRun
+		res.hydrateOutcome = defaultHydrateOutcome(hOut, err)
+	}
 	if err != nil {
 		res.err = err
 		p.finish(ctx, res)
@@ -336,7 +359,7 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 	p.finish(ctx, res)
 }
 
-func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, pl Planner, hydrateMCP mcpHydrateFunc) {
+func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, cb *ctxbundle.Bundle, pl Planner, hydrateMCP mcpHydrateFunc, wantMCP bool) {
 	defer p.wg.Done()
 	defer cancel()
 
@@ -349,14 +372,29 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 		recKind: rec.Kind,
 		recRisk: rec.Risk,
 	}
-	var ok bool
-	cb, ok = runMCPHydration(ctx, rec, cb, nil, hydrateMCP, &res)
-	if !ok {
-		p.finish(ctx, res)
-		return
+	in := plannerInputWithContext(rec, cb)
+	if wantMCP {
+		if handlesMCPHydration(pl) {
+			if !IsSchedule(rec) && hasTicket(rec) {
+				in.HydrateScope = planner.HydrateScopePlan
+			}
+		} else {
+			var ok bool
+			cb, ok = runMCPHydration(ctx, rec, cb, hydrateMCP, &res)
+			if !ok {
+				p.finish(ctx, res)
+				return
+			}
+			in = plannerInputWithContext(rec, cb)
+		}
 	}
-	pr, planRun, err := callPlanInput(ctx, pl, plannerInputWithContext(rec, cb))
+	pr, rawRun, err := callPlanInput(ctx, pl, in)
+	planRun, hRun, hOut := extractHydrateRun(rawRun)
 	res.planRun = planRun
+	if hRun != nil {
+		res.hydrateRun = hRun
+		res.hydrateOutcome = defaultHydrateOutcome(hOut, err)
+	}
 	if err != nil {
 		res.err = err
 		p.finish(ctx, res)
@@ -368,11 +406,11 @@ func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen 
 	p.finish(ctx, res)
 }
 
-func runMCPHydration(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, candidateRepos []string, fn mcpHydrateFunc, res *modelResult) (*ctxbundle.Bundle, bool) {
+func runMCPHydration(ctx context.Context, rec store.Record, cb *ctxbundle.Bundle, fn mcpHydrateFunc, res *modelResult) (*ctxbundle.Bundle, bool) {
 	if fn == nil || IsSchedule(rec) || !hasTicket(rec) {
 		return cb, true
 	}
-	updated, sr, outcome, err := fn(ctx, rec, cb, candidateRepos)
+	updated, sr, outcome, err := fn(ctx, rec, cb)
 	if err != nil && ctx.Err() != nil {
 		res.err = err
 		return cb, false

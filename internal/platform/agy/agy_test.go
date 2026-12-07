@@ -1098,3 +1098,162 @@ func TestHydratorSettingsScopesExactMCPTools(t *testing.T) {
 		}
 	}
 }
+
+func TestHydratorSettingsWithScope(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	stateRoot := filepath.Join(root, "state")
+	workRoot := filepath.Join(root, "work")
+	ownRoot := filepath.Join(root, "own")
+	planDir := filepath.Join(stateRoot, "plans", "plan-123")
+	checkout := filepath.Join(planDir, "work", "repo")
+	staged := filepath.Join(root, "agy-ctx-abc")
+	for _, d := range []string{
+		checkout,
+		filepath.Join(planDir, "git"),
+		filepath.Join(stateRoot, "copies"),
+		filepath.Join(stateRoot, "locks"),
+		filepath.Join(stateRoot, "plans", "plan-other"),
+		workRoot,
+		ownRoot,
+		staged,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := HydratorSettingsWithScope(
+		[]string{"knowledge-catalog/search_entries"},
+		HydratorReadScope{
+			Checkout:     checkout,
+			ReadOnlyDirs: []string{staged},
+			StateRoot:    stateRoot,
+			WorkRoot:     workRoot,
+			OwnRoot:      ownRoot,
+		},
+	)
+	if err != nil {
+		t.Fatalf("HydratorSettingsWithScope = %v", err)
+	}
+	var parsed inlineSettings
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "mcp(knowledge-catalog/search_entries)") {
+		t.Fatalf("missing MCP allow rule: %q", parsed.Permissions.Allow)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "read_file("+checkout+")") {
+		t.Fatalf("missing checkout read_file allow rule: %q", parsed.Permissions.Allow)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "read_file("+staged+")") {
+		t.Fatalf("missing staged dir read_file allow rule: %q", parsed.Permissions.Allow)
+	}
+	if slices.Contains(parsed.Permissions.Deny, "read_file(*)") {
+		t.Fatalf("scoped hydrator settings must not deny read_file(*): %q", parsed.Permissions.Deny)
+	}
+	for _, mustDeny := range []string{
+		"write_file(*)",
+		"command(*)",
+		"read_url(*)",
+		"execute_url(*)",
+		"download_url(*)",
+		"read_file(.env*)",
+		"read_file(**/.env*)",
+		"read_file(*.pem)",
+		"read_file(**/*.pem)",
+		"read_file(*.key)",
+		"read_file(**/*.key)",
+		"read_file(" + workRoot + ")",
+		"read_file(" + ownRoot + ")",
+		"read_file(" + filepath.Join(stateRoot, "copies") + ")",
+		"read_file(" + filepath.Join(stateRoot, "locks") + ")",
+		"read_file(" + filepath.Join(stateRoot, "plans", "plan-other") + ")",
+		"read_file(" + filepath.Join(planDir, "git") + ")",
+	} {
+		if !slices.Contains(parsed.Permissions.Deny, mustDeny) {
+			t.Errorf("scoped hydrator settings missing deny %q in %q", mustDeny, parsed.Permissions.Deny)
+		}
+	}
+	for _, mustNotDeny := range []string{
+		"read_file(" + stateRoot + ")",
+		"read_file(" + filepath.Join(stateRoot, "plans") + ")",
+		"read_file(" + planDir + ")",
+	} {
+		if slices.Contains(parsed.Permissions.Deny, mustNotDeny) {
+			t.Errorf("scoped hydrator settings must not wholesale-deny checkout ancestor %q: %q", mustNotDeny, parsed.Permissions.Deny)
+		}
+	}
+	if _, err := HydratorSettingsWithScope([]string{"knowledge-catalog/search_entries"}, HydratorReadScope{Checkout: "relative/path"}); err == nil {
+		t.Fatal("HydratorSettingsWithScope(relative checkout) = nil, want error")
+	}
+	for _, badScope := range []HydratorReadScope{
+		{Checkout: checkout, StateRoot: "relative/state"},
+		{Checkout: checkout, WorkRoot: "relative/work"},
+		{Checkout: checkout, OwnRoot: "relative/own"},
+		{Checkout: filepath.Join(workRoot, "slot-1"), WorkRoot: workRoot},
+		{Checkout: filepath.Join(ownRoot, "sub"), OwnRoot: ownRoot},
+		{Checkout: stateRoot, StateRoot: stateRoot},
+		{Checkout: filepath.Join(stateRoot, "plans"), StateRoot: stateRoot},
+		{Checkout: checkout, StateRoot: stateRoot, ReadOnlyDirs: []string{"relative/staged"}},
+	} {
+		if _, err := HydratorSettingsWithScope([]string{"knowledge-catalog/search_entries"}, badScope); err == nil {
+			t.Errorf("HydratorSettingsWithScope(%+v) = nil, want error", badScope)
+		}
+	}
+
+	// Checkout outside stateRoot denies stateRoot wholesale; duplicate ReadOnlyDirs deduplicate.
+	outsideCO := filepath.Join(root, "outside-checkout")
+	if err := os.MkdirAll(outsideCO, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideRaw, err := HydratorSettingsWithScope(
+		[]string{"knowledge-catalog/search_entries"},
+		HydratorReadScope{
+			Checkout:     outsideCO,
+			ReadOnlyDirs: []string{staged, staged},
+			StateRoot:    stateRoot,
+		},
+	)
+	if err != nil {
+		t.Fatalf("HydratorSettingsWithScope(outside checkout) = %v", err)
+	}
+	var outsideParsed inlineSettings
+	if err := json.Unmarshal([]byte(outsideRaw), &outsideParsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(outsideParsed.Permissions.Deny, "read_file("+stateRoot+")") {
+		t.Fatalf("outside checkout must deny stateRoot wholesale: %q", outsideParsed.Permissions.Deny)
+	}
+
+	// Sibling with parentheses in name is ignored by addDenyPath, and checkout under
+	// a hydratorStateSubdirs prefix skips denying its own ancestor directory.
+	subState := filepath.Join(root, "state-sub")
+	subCO := filepath.Join(subState, "context", "nested")
+	for _, d := range []string{subCO, filepath.Join(subState, "bad(dir)")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subRaw, err := HydratorSettingsWithScope(
+		[]string{"knowledge-catalog/search_entries"},
+		HydratorReadScope{Checkout: subCO, StateRoot: subState},
+	)
+	if err != nil {
+		t.Fatalf("HydratorSettingsWithScope(subdir checkout) = %v", err)
+	}
+	var subParsed inlineSettings
+	if err := json.Unmarshal([]byte(subRaw), &subParsed); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(subParsed.Permissions.Deny, "read_file("+filepath.Join(subState, "context")+")") {
+		t.Fatalf("subdir checkout must not deny its own ancestor: %q", subParsed.Permissions.Deny)
+	}
+
+	// Direct guard check on denyStateSiblings when checkout equals or sits outside stateRoot.
+	var called int
+	denyStateSiblings(stateRoot, stateRoot, func(string) { called++ })
+	denyStateSiblings(stateRoot, outsideCO, func(string) { called++ })
+	if called != 0 {
+		t.Fatalf("denyStateSiblings called %d times for non-descendant paths, want 0", called)
+	}
+}

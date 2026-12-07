@@ -216,7 +216,7 @@ func TestHydrateGitHubAndDisabledConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Hydrate(github) = %v", err)
 	}
-	if len(b.Items) != 2 || len(b.Attachments) != 1 || b.Attachments[0].Kind != "image" {
+	if len(b.Items) != 2 || len(b.Attachments) != 3 || b.Attachments[0].Kind != "image" {
 		t.Fatalf("github bundle = %+v", b)
 	}
 
@@ -226,8 +226,8 @@ func TestHydrateGitHubAndDisabledConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Hydrate(fallback) = %v", err)
 	}
-	if len(cached.Items) != 2 || len(cached.Attachments) != 1 || len(cached.Warnings) == 0 {
-		t.Fatalf("Hydrate(fallback) = %+v, want cached items, attachment, and warning", cached)
+	if len(cached.Items) != 2 || len(cached.Attachments) != 3 || len(cached.Warnings) == 0 {
+		t.Fatalf("Hydrate(fallback) = %+v, want cached items, attachments, and warning", cached)
 	}
 
 	// Custom Hydrator.Config applies valid limits and fails closed on invalid limits.
@@ -356,7 +356,7 @@ func TestHydrateGitHubStripsSignedImageQueryAndDeduplicatesRotatedJWT(t *testing
 	if err != nil {
 		t.Fatalf("first Hydrate = %v", err)
 	}
-	if len(b.Attachments) != 1 || b.Attachments[0].Kind != "image" || b.Attachments[0].URL != cleanURL {
+	if len(b.Attachments) != 2 || b.Attachments[0].Kind != "image" || b.Attachments[0].URL != cleanURL {
 		t.Fatalf("Attachments = %+v", b.Attachments)
 	}
 	if len(b.UnresolvedLinks) != 0 {
@@ -376,7 +376,7 @@ func TestHydrateGitHubStripsSignedImageQueryAndDeduplicatesRotatedJWT(t *testing
 	if err != nil {
 		t.Fatalf("second Hydrate = %v", err)
 	}
-	if gs.downloads != 1 || len(b2.Attachments) != 1 || b2.Attachments[0].URL != cleanURL {
+	if gs.downloads != 1 || len(b2.Attachments) != 2 || b2.Attachments[0].URL != cleanURL {
 		t.Fatalf("downloads=%d Attachments=%+v, want 1 cached download", gs.downloads, b2.Attachments)
 	}
 }
@@ -461,5 +461,115 @@ func TestHydrateIncrementalPreservesMCPItemsAndAttachments(t *testing.T) {
 	}
 	if len(b3.Items) != 0 || b3.UnresolvedLinks[0].Hydrated {
 		t.Fatalf("b3 = %+v, want broken MCP item dropped and Hydrated reset to false", b3)
+	}
+}
+
+type fakeGitHubRefSource struct {
+	data GitHubRefData
+	err  error
+	seen []string
+}
+
+func (f *fakeGitHubRefSource) ResolveURLs(_ context.Context, urls []string) (GitHubRefData, error) {
+	f.seen = append(f.seen, urls...)
+	return f.data, f.err
+}
+
+func TestHydrateJiraMediaMappingLinkedCommentsGitHubRefsAndFiles(t *testing.T) {
+	t.Parallel()
+	pngHeader := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	js := &fakeJiraSource{
+		data: JiraData{
+			MediaRefs: []MediaRef{{ID: "med-1", Alt: "login-error.png"}},
+			Attachments: []JiraAttachment{
+				{ID: "att-1", Filename: "login-error.png", MIME: "image/png", Size: int64(len(pngHeader)), ContentURL: "https://acme.atlassian.net/att/1"},
+			},
+			LinkedIssues: []JiraLinkedIssue{{
+				Key: "KW-91", Relation: "blocks", Summary: "Related", Status: "Open",
+				URL:         "https://acme.atlassian.net/browse/KW-91",
+				Description: "Linked body",
+				Comments:    []Remark{{ByOwner: true, Body: "Owner note on linked issue"}},
+			}},
+		},
+		files: map[string][]byte{"https://acme.atlassian.net/att/1": pngHeader},
+	}
+	ghRefURL := "https://github.com/acme/svc/pull/77"
+	refs := &fakeGitHubRefSource{
+		data: GitHubRefData{
+			Items:        []GitHubRefItem{{ID: "ghref-pr-77", Kind: "linked_pr", Title: "acme/svc#77: Fix cache", URL: ghRefURL, Body: "diffstat"}},
+			ResolvedURLs: []string{ghRefURL},
+		},
+	}
+	st := Store{Root: t.TempDir()}
+	h := Hydrator{
+		Store: st,
+		Config: func() (ctxbundle.Config, error) {
+			return ctxbundle.Config{Limits: ctxbundle.LimitsConfig{MaxFiles: 1}}, nil
+		},
+		AgentMarker: testAgentMarker,
+	}
+	b, err := h.Hydrate(context.Background(), Input{
+		Ticket:     Ticket{RecordID: "KW-90", Source: "jira", Key: "KW-90", Body: "Follow-up to " + ghRefURL},
+		Jira:       js,
+		GitHubRefs: refs,
+	})
+	if err != nil {
+		t.Fatalf("Hydrate = %v", err)
+	}
+	if len(refs.seen) != 1 || refs.seen[0] != ghRefURL {
+		t.Fatalf("GitHubRefs.ResolveURLs saw %v, want [%s]", refs.seen, ghRefURL)
+	}
+	if len(b.UnresolvedLinks) != 0 {
+		t.Fatalf("resolved GitHub PR fell into UnresolvedLinks: %+v", b.UnresolvedLinks)
+	}
+	// Overflow staging must not be blocked by Limits.MaxFiles=1 (which is consumed by login-error.png).
+	var foundLinkedComment, foundPR bool
+	for _, it := range b.Items {
+		if it.StagedFile == "" {
+			t.Errorf("non-empty item %q missing overflow StagedFile despite MaxFiles=1", it.ID)
+		}
+		if strings.Contains(it.Body, "Owner note on linked issue") {
+			foundLinkedComment = true
+		}
+		if it.URL == ghRefURL {
+			foundPR = true
+		}
+	}
+	if !foundLinkedComment || !foundPR {
+		t.Fatalf("Items = %+v, want linked issue comment and resolved GitHub PR", b.Items)
+	}
+	var foundMappedPNG bool
+	for _, att := range b.Attachments {
+		if att.OrigName == "login-error.png" && strings.Contains(att.Summary, "med-1") {
+			foundMappedPNG = true
+		}
+	}
+	if !foundMappedPNG {
+		t.Fatalf("Attachments = %+v, want login-error.png mapped to MediaRef med-1", b.Attachments)
+	}
+
+	// GitHub non-image file attachments (.har / .log) are downloaded and scrubbed.
+	harBytes := []byte(`{"log":{"entries":[{"request":{"url":"https://api.example.com/x","headers":[{"name":"Authorization","value":"Bearer topsecret"}]}}]}}`)
+	fileURL := "https://github.com/user-attachments/files/42/capture.har"
+	gs := &fakeGitHubSource{
+		data:  GitHubData{FileURLs: []string{fileURL}},
+		files: map[string][]byte{fileURL: harBytes},
+	}
+	gb, err := (Hydrator{Store: st, AgentMarker: testAgentMarker}).Hydrate(context.Background(), Input{
+		Ticket: Ticket{RecordID: "o-r-42-abc123", Source: "github", Key: "o/r#42"},
+		GitHub: gs,
+	})
+	if err != nil {
+		t.Fatalf("Hydrate(github file) = %v", err)
+	}
+	if len(gb.Attachments) != 1 || gb.Attachments[0].OrigName != "capture.har" {
+		t.Fatalf("GitHub file attachments = %+v", gb.Attachments)
+	}
+	rawHAR, err := os.ReadFile(filepath.Join(st.Root, "o-r-42-abc123", "attachments", gb.Attachments[0].Name))
+	if err != nil {
+		t.Fatalf("read staged HAR: %v", err)
+	}
+	if strings.Contains(string(rawHAR), "topsecret") {
+		t.Fatal("staged HAR leaked Authorization header secret")
 	}
 }

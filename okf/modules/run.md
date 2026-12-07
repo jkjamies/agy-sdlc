@@ -210,7 +210,10 @@ lives in [layout](/modules/layout.md).
   final answer covers every `T1`…, `C1`…, and `P1`… item, while pure base-sync
   prompts (`pr.base_sha` with no threads, checks, or comments) append
   `SyncReminder` instead.
-- **`FixResetBrief`** (embedded from `prompts/fix_reset.md` in [turn](/modules/turn.md))
+- **`FixResetBrief`** (embedded from `prompts/fix_reset.md` in [turn](/modules/turn.md), setting
+  `Prompts.ManifestOnlyContext = true` so hydrated context stays a compact
+  1-line manifest plus staged `/tmp/agy-ctx-*/*.md` paths rather than
+  re-inlining multi-KB dumps)
   seeds a fresh `agy` conversation between fix rounds whenever
   `Validator.VerifyRound` returns `KindRetry` after a completed edit turn
   (`Report.Outcome == "done"` or `"blocked"`) and `round.ContextTokens >=

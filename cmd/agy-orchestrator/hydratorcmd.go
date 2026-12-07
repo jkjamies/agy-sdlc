@@ -16,12 +16,17 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
-const hydratorUsage = "usage: agy-orchestrator hydrator status | hydrator set [--max-file-mb N] [--max-total-mb N] [--max-files N] | hydrator mcp sync | hydrator mcp status | hydrator mcp set [--tool SERVER/TOOL]... [--mode SERVER=links|ticket]... [--no-tools]"
+const hydratorUsage = "usage: agy-orchestrator hydrator status | hydrator set [--max-file-mb N] [--max-total-mb N] [--max-files N] [--max-tokens N] | hydrator mcp sync | hydrator mcp status | hydrator mcp set [--tool SERVER/TOOL]... [--no-tools]"
 
 type ticketJiraReader interface {
 	HydrateData(ctx context.Context, key string) (tickets.JiraHydrateData, error)
@@ -31,6 +36,10 @@ type ticketJiraReader interface {
 type ticketGitHubReader interface {
 	HydrateData(ctx context.Context, key string) (tickets.GitHubHydrateData, error)
 	DownloadImage(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error)
+}
+
+type ticketGitHubFileDownloader interface {
+	DownloadFile(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error)
 }
 
 type jiraHydrateAdapter struct{ src ticketJiraReader }
@@ -46,6 +55,9 @@ func (a jiraHydrateAdapter) HydrateData(ctx context.Context, key string) (hydrat
 		Comments:         toHydratorRemarks(d.Comments),
 		CommentLinks:     toLinkRefs(d.CommentLinks),
 		Warnings:         d.Warnings,
+	}
+	for _, mr := range d.MediaRefs {
+		out.MediaRefs = append(out.MediaRefs, hydrator.MediaRef{ID: mr.ID, Alt: mr.Alt})
 	}
 	for _, att := range d.Attachments {
 		out.Attachments = append(out.Attachments, hydrator.JiraAttachment{
@@ -79,14 +91,21 @@ func (a githubHydrateAdapter) HydrateData(ctx context.Context, key string) (hydr
 		return hydrator.GitHubData{}, err
 	}
 	out := hydrator.GitHubData{
-		Comments:       toHydratorRemarks(d.Comments),
-		ImageURLs:      d.ImageURLs,
-		KnownImageURLs: d.KnownImageURLs,
-		Warnings:       d.Warnings,
+		Comments:        toHydratorRemarks(d.Comments),
+		ImageURLs:       d.ImageURLs,
+		KnownImageURLs:  d.KnownImageURLs,
+		FileURLs:        d.FileURLs,
+		ResolvedRefURLs: d.ResolvedRefURLs,
+		Warnings:        d.Warnings,
 	}
 	for _, li := range d.LinkedItems {
 		out.LinkedItems = append(out.LinkedItems, hydrator.GitHubLinkedItem{
 			Repo: li.Repo, Number: li.Number, IsPR: li.IsPR, Title: li.Title, State: li.State, URL: li.URL, Body: li.Body,
+		})
+	}
+	for _, ri := range d.RefItems {
+		out.RefItems = append(out.RefItems, hydrator.GitHubRefItem{
+			ID: ri.ID, Kind: ri.Kind, Title: ri.Title, URL: ri.URL, Body: ri.Body,
 		})
 	}
 	return out, nil
@@ -94,6 +113,31 @@ func (a githubHydrateAdapter) HydrateData(ctx context.Context, key string) (hydr
 
 func (a githubHydrateAdapter) DownloadImage(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error) {
 	return a.src.DownloadImage(ctx, rawURL, dst, maxBytes)
+}
+
+func (a githubHydrateAdapter) DownloadFile(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error) {
+	if dl, ok := a.src.(ticketGitHubFileDownloader); ok {
+		return dl.DownloadFile(ctx, rawURL, dst, maxBytes)
+	}
+	return a.src.DownloadImage(ctx, rawURL, dst, maxBytes)
+}
+
+type githubRefAdapter struct {
+	resolver tickets.GitHubRefResolver
+}
+
+func (a githubRefAdapter) ResolveURLs(ctx context.Context, urls []string) (hydrator.GitHubRefData, error) {
+	d, err := a.resolver.ResolveURLs(ctx, urls)
+	out := hydrator.GitHubRefData{
+		ResolvedURLs: d.ResolvedURLs,
+		Warnings:     d.Warnings,
+	}
+	for _, it := range d.Items {
+		out.Items = append(out.Items, hydrator.GitHubRefItem{
+			ID: it.ID, Kind: it.Kind, Title: it.Title, URL: it.URL, Body: it.Body,
+		})
+	}
+	return out, err
 }
 
 func toHydratorRemarks(remarks []tickets.Remark) []hydrator.Remark {
@@ -114,11 +158,54 @@ func toLinkRefs(links []tickets.ADFLink) []hydrator.LinkRef {
 
 func toHydratorJiraLinked(li tickets.JiraLinkedIssue) hydrator.JiraLinkedIssue {
 	return hydrator.JiraLinkedIssue{
-		Key: li.Key, Relation: li.Relation, Summary: li.Summary, Status: li.Status, URL: li.URL, Description: li.Description, Links: toLinkRefs(li.Links),
+		Key: li.Key, Relation: li.Relation, Summary: li.Summary, Status: li.Status, URL: li.URL, Description: li.Description, Links: toLinkRefs(li.Links), Comments: toHydratorRemarks(li.Comments),
+	}
+}
+
+func findGitHubAPI(sources []tickets.Source) tickets.API {
+	for _, s := range sources {
+		for {
+			off, ok := s.(offSource)
+			if !ok {
+				break
+			}
+			s = off.Source
+		}
+		if gs, ok := s.(tickets.GitHub); ok && gs.API != nil {
+			return gs.API
+		}
+	}
+	return nil
+}
+
+func localBlobLookup(reposFn func() ([]repoconfig.Config, error), stateDir string) func(context.Context, string, string, string, string) ([]byte, bool) {
+	if reposFn == nil || strings.TrimSpace(stateDir) == "" {
+		return nil
+	}
+	copies := gitx.Copies{
+		Dir:   filepath.Join(stateDir, "copies"),
+		Locks: filepath.Join(stateDir, layout.LocksDir),
+	}
+	return func(ctx context.Context, owner, repo, rev, filePath string) ([]byte, bool) {
+		cfgs, err := reposFn()
+		if err != nil {
+			return nil, false
+		}
+		for _, cfg := range cfgs {
+			o, r, err := app.GitHubRepo(cfg.CloneURL)
+			if err == nil && strings.EqualFold(o, owner) && strings.EqualFold(r, repo) {
+				return copies.Blob(ctx, cfg.CloneURL, rev, filePath)
+			}
+		}
+		return nil, false
 	}
 }
 
 func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
+	return liveHydratorWithGitHub(path, c, ctxStore, nil, nil)
+}
+
+func liveHydratorWithGitHub(path string, c config, ctxStore hydrator.Store, ghClientFn func(context.Context) (tickets.API, error), localBlob func(context.Context, string, string, string, string) ([]byte, bool)) func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
 	cfgFn := func() (ctxbundle.Config, error) {
 		edits.Lock()
 		defer edits.Unlock()
@@ -152,8 +239,20 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 		}
 		if js, ok := src.(ticketJiraReader); ok && rec.Ticket.Source == task.SourceJira {
 			in.Jira = jiraHydrateAdapter{src: js}
+		} else if gs, ok := src.(tickets.GitHub); ok && rec.Ticket.Source == task.SourceGitHub {
+			if gs.LocalBlob == nil && localBlob != nil {
+				gs.LocalBlob = localBlob
+			}
+			in.GitHub = githubHydrateAdapter{src: gs}
 		} else if gs, ok := src.(ticketGitHubReader); ok && rec.Ticket.Source == task.SourceGitHub {
 			in.GitHub = githubHydrateAdapter{src: gs}
+		}
+		if api := findGitHubAPI(sources); api != nil {
+			in.GitHubRefs = githubRefAdapter{resolver: tickets.GitHubRefResolver{API: api, LocalBlob: localBlob}}
+		} else if ghClientFn != nil {
+			if api, cerr := ghClientFn(ctx); cerr == nil && api != nil {
+				in.GitHubRefs = githubRefAdapter{resolver: tickets.GitHubRefResolver{API: api, LocalBlob: localBlob}}
+			}
 		}
 		b, err := (hydrator.Hydrator{
 			Store:       ctxStore,
@@ -168,7 +267,7 @@ func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.C
 	}
 }
 
-func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle, []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+func mcpHydratorBuilder(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir, stateRoot, workRoot, ownRoot string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) hydrator.Hydrator {
 	cfgFn := func() (ctxbundle.Config, error) {
 		edits.Lock()
 		defer edits.Unlock()
@@ -185,9 +284,12 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath
 	}
 	if runner == nil {
 		runner = hydrator.AgyMCPRunner{
-			Bin:      "agy",
-			PlansDir: plansDir,
-			Sandbox:  sandbox,
+			Bin:       "agy",
+			PlansDir:  plansDir,
+			StateRoot: stateRoot,
+			WorkRoot:  workRoot,
+			OwnRoot:   ownRoot,
+			Sandbox:   sandbox,
 			Model: func() (string, string, error) {
 				if chooseModel == nil {
 					return task.DefaultHydratorModel, "the built-in default", nil
@@ -201,43 +303,82 @@ func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath
 			},
 		}
 	}
-	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	return hydrator.Hydrator{
+		Store:       ctxStore,
+		Config:      cfgFn,
+		Now:         time.Now,
+		AgentMarker: publish.AgentMarker,
+		MCP:         runner,
+		MCPCatalog:  catFn,
+	}
+}
+
+func mcpStageRun(tel *hydrator.MCPTelemetry) (*orchestrator.StageRun, string) {
+	if tel == nil {
+		return nil, ""
+	}
+	return &orchestrator.StageRun{
+		Model:        tel.Model,
+		Rounds:       tel.Rounds,
+		Usage:        tel.Usage,
+		AgentSeconds: tel.AgentSeconds,
+		FinishedAt:   tel.FinishedAt,
+		Why:          tel.Why,
+	}, tel.Outcome
+}
+
+func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	h := mcpHydratorBuilder(path, c, ctxStore, catalogPath, plansDir, "", "", "", chooseModel, sandbox, runner)
+	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 		var inBundle ctxbundle.Bundle
 		if b != nil {
 			inBundle = *b
 		}
 		tk := hydrator.Ticket{
-			RecordID:       rec.ID,
-			Source:         rec.Ticket.Source,
-			Key:            rec.Ticket.Key,
-			URL:            rec.Ticket.URL,
-			Title:          rec.Ticket.Title,
-			Body:           rec.Ticket.Body,
-			Repo:           rec.Ticket.Repo,
-			Repos:          slices.Clone(rec.Ticket.Repos),
-			CandidateRepos: slices.Clone(candidateRepos),
+			RecordID: rec.ID,
+			Source:   rec.Ticket.Source,
+			Key:      rec.Ticket.Key,
+			URL:      rec.Ticket.URL,
+			Title:    rec.Ticket.Title,
+			Body:     rec.Ticket.Body,
+			Repo:     rec.Ticket.Repo,
+			Repos:    slices.Clone(rec.Ticket.Repos),
 		}
-		out, tel, err := (hydrator.Hydrator{
-			Store:       ctxStore,
-			Config:      cfgFn,
-			Now:         time.Now,
-			AgentMarker: publish.AgentMarker,
-			MCP:         runner,
-			MCPCatalog:  catFn,
-		}).HydrateMCP(ctx, tk, inBundle)
-		var sr *orchestrator.StageRun
-		var outcome string
-		if tel != nil {
-			sr = &orchestrator.StageRun{
-				Model:        tel.Model,
-				Rounds:       tel.Rounds,
-				Usage:        tel.Usage,
-				AgentSeconds: tel.AgentSeconds,
-				FinishedAt:   tel.FinishedAt,
-				Why:          tel.Why,
-			}
-			outcome = tel.Outcome
+		out, tel, err := h.HydrateMCPWithOptions(ctx, tk, inBundle, hydrator.MCPHydrateOptions{
+			Discussion: slices.Clone(rec.Discussion),
+		})
+		sr, outcome := mcpStageRun(tel)
+		if out.Empty() {
+			return nil, sr, outcome, err
 		}
+		return &out, sr, outcome, err
+	}
+}
+
+func liveCheckoutMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir, stateRoot, workRoot, ownRoot string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
+	h := mcpHydratorBuilder(path, c, ctxStore, catalogPath, plansDir, stateRoot, workRoot, ownRoot, chooseModel, sandbox, runner)
+	return func(ctx context.Context, req planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
+		var inBundle ctxbundle.Bundle
+		if req.Bundle != nil {
+			inBundle = *req.Bundle
+		}
+		tk := hydrator.Ticket{
+			RecordID: req.Input.ID,
+			Source:   req.Input.Source,
+			Key:      req.Input.Key,
+			URL:      req.Input.URL,
+			Title:    req.Input.Title,
+			Body:     req.Input.Body,
+			Repo:     req.Input.Repo,
+		}
+		out, tel, err := h.HydrateMCPWithOptions(ctx, tk, inBundle, hydrator.MCPHydrateOptions{
+			Scope:      hydrator.MCPScope(req.Scope),
+			Checkout:   req.Checkout,
+			ContextDir: req.ContextDir,
+			RepoFiles:  req.RepoFiles,
+			Discussion: slices.Clone(req.Input.Discussion),
+		})
+		sr, outcome := mcpStageRun(tel)
 		if out.Empty() {
 			return nil, sr, outcome, err
 		}
@@ -297,11 +438,11 @@ func hydratorStatusCmd(args []string) (int, error) {
 	fmt.Printf("max file mb: %d\n", lim.MaxFileBytes>>20)
 	fmt.Printf("max total mb: %d\n", lim.MaxTotalBytes>>20)
 	fmt.Printf("max files: %d\n", lim.MaxFiles)
+	fmt.Printf("max tokens: %d\n", lim.MaxTokens)
 	enabled := hc.MCP.EnabledTools()
 	fmt.Printf("mcp enabled tools: %d\n", len(enabled))
 	for _, tl := range enabled {
-		srv, _, _ := ctxbundle.ParseMCPTool(tl)
-		fmt.Printf("  %s (%s)\n", printable(tl), printable(hc.MCP.ServerMode(srv)))
+		fmt.Printf("  %s\n", printable(tl))
 	}
 	return 0, nil
 }
@@ -312,10 +453,12 @@ func hydratorSetCmd(args []string) (int, error) {
 		maxFileMB  int
 		maxTotalMB int
 		maxFiles   int
+		maxTokens  int64
 	)
 	fs.IntVar(&maxFileMB, "max-file-mb", 0, "per-attachment size limit in MiB (0 resets default)")
 	fs.IntVar(&maxTotalMB, "max-total-mb", 0, "per-record total attachment size limit in MiB (0 resets default)")
 	fs.IntVar(&maxFiles, "max-files", 0, "maximum attachments per record (0 resets default)")
+	fs.Int64Var(&maxTokens, "max-tokens", 0, "live token ceiling per MCP hydration pass (0 resets default)")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -340,6 +483,9 @@ func hydratorSetCmd(args []string) (int, error) {
 		}
 		if setFlags["max-files"] {
 			hc.Limits.MaxFiles = maxFiles
+		}
+		if setFlags["max-tokens"] {
+			hc.Limits.MaxTokens = maxTokens
 		}
 		return nil
 	}, "Saved context hydrator limits; active from the next pass.")
@@ -409,8 +555,7 @@ func hydratorMCPStatusCmd(args []string) (int, error) {
 	enabled := hc.MCP.EnabledTools()
 	fmt.Printf("enabled tools: %d\n", len(enabled))
 	for _, tl := range enabled {
-		srv, _, _ := ctxbundle.ParseMCPTool(tl)
-		fmt.Printf("  %s (%s)\n", printable(tl), printable(hc.MCP.ServerMode(srv)))
+		fmt.Printf("  %s\n", printable(tl))
 	}
 	cat, synced, err := e.loadHydratorMCPCatalog()
 	if err != nil {
@@ -428,7 +573,7 @@ func hydratorMCPStatusCmd(args []string) (int, error) {
 		if !srv.Cached {
 			note += ", no cached tools"
 		}
-		fmt.Printf("  %s (%s, scope: %s): %d tools (%s)\n", printable(srv.Name), printable(srv.Source), printable(hc.MCP.ServerMode(srv.Name)), len(srv.Tools), printable(note))
+		fmt.Printf("  %s (%s): %d tools (%s)\n", printable(srv.Name), printable(srv.Source), len(srv.Tools), printable(note))
 	}
 	return 0, nil
 }
@@ -436,9 +581,7 @@ func hydratorMCPStatusCmd(args []string) (int, error) {
 func hydratorMCPSetCmd(args []string) (int, error) {
 	fs, e := newFlags("hydrator mcp set")
 	var tools wordList
-	var modeArgs wordList
 	fs.Var(&tools, "tool", "enable an exact MCP tool as SERVER/TOOL (repeatable)")
-	fs.Var(&modeArgs, "mode", "set a server's hydration scope as SERVER=links or SERVER=ticket (repeatable)")
 	none := fs.Bool("no-tools", false, "disable all MCP tools")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
@@ -446,50 +589,18 @@ func hydratorMCPSetCmd(args []string) (int, error) {
 	if fs.NArg() > 0 {
 		return 1, errors.New(hydratorUsage)
 	}
-	if *none && (len(tools) > 0 || len(modeArgs) > 0) {
-		return 1, errors.New("--tool/--mode and --no-tools together say two things; give one")
+	if *none && len(tools) > 0 {
+		return 1, errors.New("--tool and --no-tools together say two things; give one")
 	}
 	if !*none && len(tools) == 0 {
 		return 1, errors.New(hydratorUsage)
 	}
-	modes, err := parseMCPModeArgs(modeArgs, tools)
-	if err != nil {
-		return 1, err
-	}
-	said, err := e.saveHydratorMCP(tools, modes)
+	said, err := e.saveHydratorMCP(tools)
 	if err != nil {
 		return 1, err
 	}
 	fmt.Println(said)
 	return 0, nil
-}
-
-func parseMCPModeArgs(rawModes, specs []string) (map[string]string, error) {
-	if len(rawModes) == 0 {
-		return nil, nil
-	}
-	enabledServers := make(map[string]bool, len(specs))
-	for _, spec := range specs {
-		if srv, _, ok := ctxbundle.ParseMCPTool(spec); ok {
-			enabledServers[srv] = true
-		}
-	}
-	modes := make(map[string]string, len(rawModes))
-	for _, raw := range rawModes {
-		srv, mode, ok := strings.Cut(strings.TrimSpace(raw), "=")
-		srv, mode = strings.TrimSpace(srv), strings.TrimSpace(mode)
-		if !ok || !ctxbundle.ValidMCPServer(srv) || !ctxbundle.ValidMCPMode(mode) {
-			return nil, fmt.Errorf("invalid --mode value (want SERVER=%s or SERVER=%s)", ctxbundle.MCPModeLinks, ctxbundle.MCPModeTicket)
-		}
-		if _, dup := modes[srv]; dup {
-			return nil, fmt.Errorf("duplicate --mode for server %q", srv)
-		}
-		if !enabledServers[srv] {
-			return nil, fmt.Errorf("--mode %s requires at least one enabled --tool for %s", srv, srv)
-		}
-		modes[srv] = mode
-	}
-	return modes, nil
 }
 
 func (e *env) mcpCatalogPath() (string, error) {
@@ -525,8 +636,8 @@ func (e *env) saveHydratorLimits(limits ctxbundle.LimitsConfig) (string, error) 
 	}, "Saved context hydrator limits; active from the next pass.")
 }
 
-func (e *env) saveHydratorMCP(specs []string, modes map[string]string) (string, error) {
-	mcpCfg, err := ctxbundle.BuildMCPConfigWithModes(specs, modes)
+func (e *env) saveHydratorMCP(specs []string) (string, error) {
+	mcpCfg, err := ctxbundle.BuildMCPConfig(specs)
 	if err != nil {
 		return "", err
 	}

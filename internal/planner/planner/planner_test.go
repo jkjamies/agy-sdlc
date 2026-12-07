@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"google.golang.org/adk/v2/model"
@@ -521,5 +522,45 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 	}
 	if capped := formatTrackedFiles(tenDirs, 1, 220); len(capped) > 220 || !strings.Contains(capped, "1 of 12 tracked files shown") {
 		t.Fatalf("formatTrackedFiles(>8 dirs cap) len=%d = %q", len(capped), capped)
+	}
+
+	// 10. Route uses manifest-only context when ContextDir is set (with inline fallback when empty),
+	// and non-overflow staged attachments add the explicit read_file inspection instruction.
+	sha := strings.Repeat("a", 64)
+	ctxIn := Input{
+		ID:         "KW-90",
+		Key:        "KW-90",
+		Title:      "Route context test",
+		Body:       "Ticket body",
+		ContextDir: "/tmp/agy-ctx-route",
+		Context: &ctxbundle.Bundle{
+			Version:  1,
+			RecordID: "KW-90",
+			Items:    []ctxbundle.Item{{ID: "c1", Kind: "comment", Title: "Owner note", Body: "INLINE_BODY_MARKER", StagedFile: "01-c1.md"}},
+			Attachments: []ctxbundle.Attachment{
+				{Name: "01-c1.md", SourceID: "overflow:c1", Kind: "text", SHA256: sha},
+				{Name: "02-app.log", SourceID: "att:1", OrigName: "app.log", Kind: "text", MIME: "text/plain", Size: 42, SHA256: sha},
+			},
+		},
+	}
+	routeMsg := fencedMessage(ctxIn, "route", "FIXED")
+	if strings.Contains(routeMsg, "INLINE_BODY_MARKER") {
+		t.Fatalf("route fencedMessage inlined body instead of manifest-only:\n%s", routeMsg)
+	}
+	if !strings.Contains(routeMsg, "staged read-only at /tmp/agy-ctx-route/01-c1.md") {
+		t.Fatalf("route fencedMessage missing manifest staged path:\n%s", routeMsg)
+	}
+	if !strings.Contains(routeMsg, "Inspect staged logs, screenshots, and other attachments listed under /tmp/agy-ctx-route with read_file before finalizing your answer.") {
+		t.Fatalf("route fencedMessage missing staged attachment inspection instruction:\n%s", routeMsg)
+	}
+	planMsg := fencedMessage(ctxIn, "plan", "FIXED")
+	if !strings.Contains(planMsg, "INLINE_BODY_MARKER") {
+		t.Fatalf("plan fencedMessage should inline normal item body:\n%s", planMsg)
+	}
+	noDirIn := ctxIn
+	noDirIn.ContextDir = ""
+	routeNoDir := fencedMessage(noDirIn, "route", "FIXED")
+	if !strings.Contains(routeNoDir, "INLINE_BODY_MARKER") {
+		t.Fatalf("route fencedMessage without ContextDir lost bounded inline fallback:\n%s", routeNoDir)
 	}
 }

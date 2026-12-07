@@ -74,14 +74,21 @@ login, and comments in their name.
   which the issues API also returns, are skipped. It pages 100 at a time.
 - **Keys:** `owner/repo#12`. The pull request body then starts with
   `Closes owner/repo#12`, so GitHub links and closes the issue on merge.
-- **Native hydration (`HydrateData`, `DownloadImage`):** requests issues and
-  pre-pickup comments (omitting `since` when zero) with
+- **Native hydration (`HydrateData`, `DownloadImage`, `DownloadFile`, `GitHubRefResolver`):**
+  requests issues and pre-pickup comments (omitting `since` when zero) with
   `application/vnd.github.full+json` (`Client.DoAccept`) so private-repo
   `user-attachments` asset URLs resolve via `body_html` signed image URLs
   without storing `?jwt=...` query parameters or logging them on download errors,
-  alongside same-organization linked issue or PR summaries for
-  [hydrator](/modules/hydrator.md), refusing untrusted off-host image downloads
-  without credentials.
+  extracts uploaded non-image file URLs (`FileURLs` under
+  `github.com/user-attachments/files/...`) downloaded via `DownloadFile`
+  (`Client.Download` with cross-origin `Authorization`/`Cookie`-stripping HTTPS
+  redirect protection), enriches same-organization linked PRs with bounded
+  `GET /pulls/{N}/files` diffstat/patches, and exposes `GitHubRefResolver` for
+  cross-source O(1) resolution of explicitly cited GitHub PRs (with bounded
+  `/pulls/{N}/files`), commits, and `blob/<sha>/path#L...` permalinks (with an
+  optional `LocalBlob` fast path backed by `gitx.Copies.Blob`) across any repo
+  readable by the owner's GitHub client for [hydrator](/modules/hydrator.md),
+  refusing untrusted off-host downloads without credentials.
 - **`Link`:** a comment saying the agent opened the pull request, with its
   URL and nothing else. GitHub shows the title beside the link by itself,
   and a title written here would be ticket text rendered as markdown in the
@@ -211,8 +218,10 @@ token, kept in a file that only its owner can read.
 - **Errors:** they carry the status and the start of the body, never the
   Authorization header.
 - **Layer 1 hydration (`HydrateData`, `DownloadAttachment`):** requests
-  `attachment`, `issuelinks`, `parent`, `/remotelink`, and pre-pickup comments
-  using ADF AST link-mark and media-node traversal (`adfExtract`), routing API
-  calls through Atlassian's gateway when configured and stripping
-  `Authorization` on cross-host HTTPS attachment redirects while failing closed
-  on insecure schemes.
+  `attachment`, `issuelinks`, `parent`, `/remotelink`, pre-pickup comments, and
+  bounded recent comments on parent/linked issues (`maxJiraLinkedComments = 5`)
+  using ADF AST link-mark and media-node traversal (`adfExtract`, preserving
+  `MediaRefs` so downloaded screenshots map to ticket steps), routing API calls
+  through Atlassian's gateway when configured and stripping `Authorization` on
+  cross-host HTTPS attachment redirects while failing closed on insecure
+  schemes.

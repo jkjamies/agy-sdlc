@@ -1610,4 +1610,39 @@ func TestBriefAndResolveBriefIncludeHydratedContext(t *testing.T) {
 	if strings.Contains(rb, "cached-url-pass") || !strings.Contains(rb, "Clean runbook (https://docs.example.com/spec)") {
 		t.Fatalf("ResolveBrief credential/clean title check failed:\n%s", rb)
 	}
+
+	// Staged items render inline in Round 1 Brief, but manifest-only in ResolveBrief and ManifestOnlyContext Brief.
+	tkManifest := newTestTask()
+	tkManifest.Context = &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-2",
+		Items: []ctxbundle.Item{{
+			ID:         "c1",
+			Kind:       "comment",
+			Title:      "API contract",
+			Body:       "INLINE_CONTRACT_BODY",
+			StagedFile: "01-c1.md",
+		}},
+		Attachments: []ctxbundle.Attachment{{
+			Name:     "01-c1.md",
+			SourceID: "overflow:c1",
+			Kind:     "text",
+			SHA256:   strings.Repeat("a", 64),
+		}},
+	}
+	r1Brief := fixed.Brief(tkManifest, newTestConfig(), "/work", nil)
+	if !strings.Contains(r1Brief, "INLINE_CONTRACT_BODY") {
+		t.Fatalf("Round 1 Brief should inline normal item body:\n%s", r1Brief)
+	}
+	manifestPrompts := fixed
+	manifestPrompts.ManifestOnlyContext = true
+	resetBase := manifestPrompts.Brief(tkManifest, newTestConfig(), "/work", nil)
+	if strings.Contains(resetBase, "INLINE_CONTRACT_BODY") || !strings.Contains(resetBase, "staged read-only at /tmp/agy-ctx-test/01-c1.md") {
+		t.Fatalf("ManifestOnlyContext Brief should render 1-line manifest + staged path:\n%s", resetBase)
+	}
+	rt.Context = tkManifest.Context
+	rbManifest := fixed.ResolveBrief(rt, newTestConfig(), "/work", nil, nil)
+	if strings.Contains(rbManifest, "INLINE_CONTRACT_BODY") || !strings.Contains(rbManifest, "staged read-only at /tmp/agy-ctx-test/01-c1.md") {
+		t.Fatalf("ResolveBrief should render manifest-only staged path:\n%s", rbManifest)
+	}
 }

@@ -87,7 +87,13 @@ func dumpDOMBudget(t *testing.T, browser, target string, budgetMs int) string {
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			if stderr := strings.TrimSpace(string(ee.Stderr)); stderr != "" {
+			stderr := strings.TrimSpace(string(ee.Stderr))
+			// Headless Chrome on macOS can hit its internal teardown watchdog under parallel
+			// test load after --dump-dom has already written the full document to stdout.
+			if strings.Contains(stderr, "Teardown watchdog expired") && strings.Contains(string(dom), "</html>") {
+				return string(dom)
+			}
+			if stderr != "" {
 				if len(stderr) > 4096 {
 					stderr = stderr[:4096]
 				}
@@ -191,7 +197,7 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		{"setup/edit?kind=orchestrator", "setup/edit", func() bool { return len(s.edits) == 1 }},
 		{"setup/hydrator/mcp", "setup/hydrator/mcp/sync", func() bool { return s.hydratorSync == 1 }},
 		{"setup/hydrator/mcp", "setup/hydrator/mcp", func() bool {
-			return len(s.hydratorMCP) == 1 && s.hydratorMCP[0].Modes["google-developer-knowledge"] == "links"
+			return len(s.hydratorMCP) == 1 && len(s.hydratorMCP[0].Tools) == 1 && s.hydratorMCP[0].Tools[0] == "google-developer-knowledge/search_documents"
 		}},
 	} {
 		target := base + c.page

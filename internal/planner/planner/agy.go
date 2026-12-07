@@ -127,6 +127,17 @@ const triagePlanJSONSchema = `{
 }
 `
 
+// HydrateRequest carries the shared read-only checkout inputs passed to
+// Agy.HydrateMCP after routing and before triage or planning.
+type HydrateRequest struct {
+	Scope      HydrateScope
+	Input      Input
+	Bundle     *ctxbundle.Bundle
+	Checkout   string
+	ContextDir string
+	RepoFiles  []string
+}
+
 // Agy runs triage and planning through the headless agy CLI in a fresh,
 // read-only checkout of the target repo's base branch, updating the local
 // repo copy from the remote first so the agent inspects the current codebase.
@@ -162,7 +173,16 @@ type Agy struct {
 	// StageContext stages read-only hydrated attachments into a temporary
 	// directory outside State and Work for read_file inspection during planning.
 	StageContext func(recordID string, b ctxbundle.Bundle) (string, error)
-	bin          string // test override for agy binary
+	// HydrateMCP runs opt-in Layer 2b read-only MCP hydration on the shared
+	// read-only repository checkout before triage or planning begins.
+	HydrateMCP func(ctx context.Context, req HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error)
+	bin        string // test override for agy binary
+}
+
+// HandlesMCPHydration reports whether a runs post-route MCP hydration itself
+// on its shared read-only checkout.
+func (a *Agy) HandlesMCPHydration() bool {
+	return a != nil && a.HydrateMCP != nil
 }
 
 const routeJSONSchema = `{
@@ -469,37 +489,97 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 	if err := os.WriteFile(schemaPath, []byte(schema), layout.FileMode); err != nil {
 		return "", nil, fmt.Errorf("write schema: %w", err)
 	}
+	if files, terr := repo.TrackedFiles(ctx); terr == nil && len(files) > 0 {
+		in.repoFiles = files
+	}
 	cleanupCtx, settings, err := a.stageInputContext(&in)
 	if err != nil {
 		return "", nil, err
 	}
-	defer cleanupCtx()
-	if files, terr := repo.TrackedFiles(ctx); terr == nil && len(files) > 0 {
-		in.repoFiles = files
+	defer func() {
+		if cleanupCtx != nil {
+			cleanupCtx()
+		}
+	}()
+	var hydrateRun *StageRun
+	var hydrateOutcome string
+	attachHydrate := func(sr *StageRun) *StageRun {
+		if hydrateRun == nil {
+			return sr
+		}
+		if sr == nil {
+			return &StageRun{HydrateRun: hydrateRun, HydrateOutcome: hydrateOutcome}
+		}
+		cp := *sr
+		cp.HydrateRun = hydrateRun
+		cp.HydrateOutcome = hydrateOutcome
+		return &cp
+	}
+	if a.HydrateMCP != nil && in.HydrateScope != "" {
+		req := HydrateRequest{
+			Scope:      in.HydrateScope,
+			Input:      in,
+			Bundle:     in.Context,
+			Checkout:   checkout,
+			ContextDir: in.ContextDir,
+			RepoFiles:  in.repoFiles,
+		}
+		updated, hRun, hOut, herr := a.HydrateMCP(ctx, req)
+		if hRun != nil {
+			hydrateRun = hRun
+			if hOut != "" {
+				hydrateOutcome = hOut
+			} else if herr != nil {
+				hydrateOutcome = "failed"
+			} else {
+				hydrateOutcome = "hydrated"
+			}
+		}
+		if herr != nil && ctx.Err() != nil {
+			return "", attachHydrate(nil), herr
+		}
+		if err := checkReadOnly(ctx, repo, baseSHA); err != nil {
+			return "", attachHydrate(nil), err
+		}
+		if updated != nil {
+			nextIn := in
+			nextIn.Context = updated
+			nextIn.ContextDir = ""
+			nextCleanup, nextSettings, err := a.stageInputContext(&nextIn)
+			if err != nil {
+				return "", attachHydrate(nil), err
+			}
+			if cleanupCtx != nil {
+				cleanupCtx()
+			}
+			in = nextIn
+			cleanupCtx, settings = nextCleanup, nextSettings
+		}
+		tracker.reset()
 	}
 	prompt, err := promptFn(in, cfg, presentInstructions(checkout, cfg.InstructionFiles))
 	if err != nil {
-		return "", nil, err
+		return "", attachHydrate(nil), err
 	}
 	started := time.Now()
 	res, err := a.runAgyWithSettings(ctx, checkout, prompt, model, schemaPath, stepLogPath, settings, tracker)
 	elapsed := time.Since(started)
 	if err != nil {
-		return "", buildStageRun(res, model, why, elapsed), err
+		return "", attachHydrate(buildStageRun(res, model, why, elapsed)), err
 	}
 	if err := checkReadOnly(ctx, repo, baseSHA); err != nil {
-		return "", buildStageRun(res, model, why, elapsed), err
+		return "", attachHydrate(buildStageRun(res, model, why, elapsed)), err
 	}
 	raw, sr, err := extractStructured(res, model, why, elapsed)
 	if err != nil {
-		return "", sr, err
+		return "", attachHydrate(sr), err
 	}
 	if afterFn != nil {
 		if err := afterFn(ctx, repo, baseSHA, raw); err != nil {
-			return "", sr, err
+			return "", attachHydrate(sr), err
 		}
 	}
-	return raw, sr, nil
+	return raw, attachHydrate(sr), nil
 }
 
 const maxRawTargetCandidates = task.MaxPlanTargets * 4
@@ -665,13 +745,15 @@ func (a *Agy) cloneRepo(ctx context.Context, url, branch string, repo gitx.Repo)
 
 func (a *Agy) stageInputContext(in *Input) (func(), string, error) {
 	if in.Context == nil || !in.Context.HasStagedAttachments() || a.StageContext == nil {
+		in.ContextDir = ""
 		return func() {}, agy.ReadOnlySettings(), nil
 	}
 	ctxDir, err := a.StageContext(in.ID, *in.Context)
 	if err != nil {
-		return func() {}, agy.ReadOnlySettings(), nil
+		return nil, "", fmt.Errorf("stage context: %w", err)
 	}
 	if ctxDir == "" {
+		in.ContextDir = ""
 		return func() {}, agy.ReadOnlySettings(), nil
 	}
 	settings, err := agy.ReadOnlySettingsWithDirs(a.Layout.State, a.Layout.Work, ctxDir)
@@ -770,6 +852,19 @@ func startPlanProgress(plansDir, recordID, stage, stepLog string) *planProgress 
 	}
 	p.write()
 	return p
+}
+
+func (p *planProgress) reset() {
+	if p == nil {
+		return
+	}
+	now := time.Now()
+	p.snap.StartedAt = now
+	p.snap.UpdatedAt = now
+	p.snap.StepIndex = nil
+	p.snap.StepTool = ""
+	p.snap.StepBreadcrumb = ""
+	p.write()
 }
 
 func (p *planProgress) step(tp agy.TurnProgress) {

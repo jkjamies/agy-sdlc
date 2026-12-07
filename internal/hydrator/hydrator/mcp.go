@@ -845,6 +845,10 @@ func readOneToolSchema(root *os.Root, filename string, filter mcpToolFilter, bud
 	var schema struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
+		Annotations *struct {
+			ReadOnlyHint    *bool `json:"readOnlyHint"`
+			DestructiveHint *bool `json:"destructiveHint"`
+		} `json:"annotations"`
 	}
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		return ctxbundle.MCPTool{}, false, nil
@@ -857,10 +861,18 @@ func readOneToolSchema(root *os.Root, filename string, filter mcpToolFilter, bud
 		return ctxbundle.MCPTool{}, false, nil
 	}
 	desc, fullDesc, withheld := sanitizeMCPDescription(schema.Description)
+	readOnly := false
+	if !withheld {
+		if schema.Annotations != nil && schema.Annotations.ReadOnlyHint != nil {
+			readOnly = *schema.Annotations.ReadOnlyHint && (schema.Annotations.DestructiveHint == nil || !*schema.Annotations.DestructiveHint)
+		} else {
+			readOnly = ClassifyReadOnlyHint(toolName, fullDesc)
+		}
+	}
 	return ctxbundle.MCPTool{
 		Name:         toolName,
 		Description:  desc,
-		ReadOnlyHint: !withheld && ClassifyReadOnlyHint(toolName, fullDesc),
+		ReadOnlyHint: readOnly,
 	}, true, nil
 }
 
@@ -906,6 +918,7 @@ func clipRunes(s string, maxRunes int) string {
 
 var readOnlyNamePrefixes = []string{
 	"get_", "list_", "search_", "lookup_", "read_", "describe_", "answer_",
+	"query_", "fetch_", "find_", "inspect_", "show_", "view_",
 }
 
 var mutatingNameTokens = map[string]bool{

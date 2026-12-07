@@ -151,6 +151,12 @@ type StageCombinedTriager interface {
 	TriageAndPlanStage(ctx context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error)
 }
 
+// CheckoutMCPHydrator reports whether a Triager or Planner runs post-route
+// MCP hydration itself on its shared read-only repository checkout.
+type CheckoutMCPHydrator interface {
+	HandlesMCPHydration() bool
+}
+
 var (
 	_ Triager              = planner.Agents{}
 	_ StageTriager         = planner.Agents{}
@@ -169,6 +175,7 @@ var (
 	_ Griller              = (*planner.Agy)(nil)
 	_ StageGriller         = (*planner.Agy)(nil)
 	_ StageTargetGriller   = (*planner.Agy)(nil)
+	_ CheckoutMCPHydrator  = (*planner.Agy)(nil)
 )
 
 // TeamsPoster posts a record's root thread card and its state changes to a
@@ -290,10 +297,9 @@ type Orchestrator struct {
 	// Hydrate fetches and caches native ticket context before triage/planning
 	// and after owner Q&A replies. Nil skips hydration.
 	Hydrate func(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) (*ctxbundle.Bundle, error)
-	// HydrateMCP runs opt-in Layer 2b read-only MCP context hydration for a record
-	// (receiving routing candidate repo names when rec.Ticket.Repo is unset) and
-	// returns optional stage telemetry.
-	HydrateMCP func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle, candidateRepos []string) (*ctxbundle.Bundle, *StageRun, string, error)
+	// HydrateMCP runs opt-in Layer 2b read-only MCP context hydration for a
+	// routed record and returns optional stage telemetry.
+	HydrateMCP func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error)
 	// LoadContext loads cached ticket context for recordID without fetching.
 	LoadContext func(recordID string) (*ctxbundle.Bundle, error)
 
@@ -807,11 +813,31 @@ func defaultHydrateOutcome(outcome string, err error) string {
 	return "hydrated"
 }
 
-func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, cb *ctxbundle.Bundle, candidates []repoconfig.Config, now time.Time) *ctxbundle.Bundle {
+func handlesMCPHydration(v any) bool {
+	h, ok := v.(CheckoutMCPHydrator)
+	return ok && h.HandlesMCPHydration()
+}
+
+func extractHydrateRun(sr *StageRun) (*StageRun, *StageRun, string) {
+	if sr == nil || sr.HydrateRun == nil {
+		return sr, nil, ""
+	}
+	hRun := sr.HydrateRun
+	hOut := sr.HydrateOutcome
+	cp := *sr
+	cp.HydrateRun = nil
+	cp.HydrateOutcome = ""
+	if cp.Model == (task.Model{}) && cp.Rounds == 0 && cp.Usage == (task.Usage{}) && cp.AgentSeconds == 0 && cp.FinishedAt.IsZero() && cp.Why == "" {
+		return nil, hRun, hOut
+	}
+	return &cp, hRun, hOut
+}
+
+func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, cb *ctxbundle.Bundle, now time.Time) *ctxbundle.Bundle {
 	if o.HydrateMCP == nil || IsSchedule(*rec) || !hasTicket(*rec) {
 		return cb
 	}
-	updated, sr, outcome, err := o.HydrateMCP(ctx, *rec, cb, repoNames(candidates))
+	updated, sr, outcome, err := o.HydrateMCP(ctx, *rec, cb)
 	if sr != nil {
 		o.recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
 	}
@@ -819,19 +845,6 @@ func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, 
 		return updated
 	}
 	return cb
-}
-
-func repoNames(repos []repoconfig.Config) []string {
-	if len(repos) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(repos))
-	for _, r := range repos {
-		if name := strings.TrimSpace(r.Name); name != "" && !slices.Contains(out, name) {
-			out = append(out, name)
-		}
-	}
-	return out
 }
 
 func (o *Orchestrator) loadContext(recordID string) *ctxbundle.Bundle {

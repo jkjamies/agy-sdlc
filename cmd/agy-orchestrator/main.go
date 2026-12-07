@@ -589,7 +589,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		AgentModel:      e.agentModel,
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
-		Hydrate:         liveHydrator(e.orchPath, c, ctxStore),
+		Hydrate:         liveHydratorWithGitHub(e.orchPath, c, ctxStore, e.githubAPIClient, localBlobLookup(e.repoConfigs, dirs.Outputs.State)),
 		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, true, nil),
 		LoadContext:     loadCachedContext(ctxStore),
 	}
@@ -597,6 +597,18 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		o.Triager, o.Planner = agents, agents
 	}
 	return o, release, nil
+}
+
+func (e *env) githubAPIClient(ctx context.Context) (tickets.API, error) {
+	ac, err := e.appConfig()
+	if err != nil {
+		return nil, err
+	}
+	client, _, err := app.NewSession(ac).Client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 func liveNotifier(path string, c config) func(ctx context.Context, n notify.Notice) error {

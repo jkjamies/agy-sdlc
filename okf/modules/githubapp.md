@@ -29,6 +29,12 @@ library alone, acting as the owner with the token
   (preserving any explicit positive `Timeout` on a custom `Client.HTTP` and
   defaulting zero timeouts back to 60 seconds), and responses are capped at
   16 MB.
+- `Client.Download(ctx, rawURL, maxBytes)` fetches an authenticated GitHub
+  attachment (such as `github.com/user-attachments/files/...`) up to
+  `maxBytes`, restricting requests and redirects to HTTPS (plus loopback when
+  `Client.API` is loopback), stripping `Authorization` and `Cookie` headers on
+  any cross-origin redirect, and stripping URL query strings from errors so
+  pre-signed CDN parameters never leak.
 - `Client.JobLogTail(ctx, owner, repo, jobID, maxBytes)` fetches a bounded
   trailing log from `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`
   after validating `owner`, `repo`, and positive `jobID`. It restricts
