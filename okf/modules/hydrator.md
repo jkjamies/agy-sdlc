@@ -125,11 +125,17 @@ shares the single read-only checkout while future `Resolve`/`TBI` scopes can
 attach without rewrites:
 - **Zero-cost fast skip and SHA-256 fingerprint gating:** skips launching `agy`
   completely when `MCP` is nil, `ctxbundle.Config.MCP.EnabledTools()` is empty,
-  or `Bundle.MCPFingerprint` already matches `ComputeMCPFingerprint` (SHA-256
-  over ticket title/body, `Discussion` entries, `UnresolvedLinks`, and enabled
-  `server/tool` specs) on unchanged `Approval -> Triaged` replans. Every
-  globally enabled read-only MCP tool handles both verbatim `UNRESOLVED-LINKS`
-  and scoped ticket/codebase queries without per-server mode configuration.
+  or `Bundle.MCPFingerprint` already matches the SHA-256 fingerprint over ticket
+  title/body, routed `targetRepos` and effective `candidateRepos`, bounded
+  formatted `Discussion` text (`formatMCPDiscussion`), non-MCP native `Items`
+  (reading unfenced bodies for truncated spilled items), non-overflow
+  `Attachments` metadata/hashes (excluding MCP-sourced items and `overflow:`
+  attachments so saving MCP results never self-invalidates), `UnresolvedLinks`,
+  and enabled `server/tool` specs on unchanged `Approval -> Triaged` replans.
+  `MCPFingerprint` is only persisted when a pass completes without hitting the
+  token cap (`Outcome != "capped"`). Every globally enabled read-only MCP tool
+  handles both verbatim `UNRESOLVED-LINKS` and scoped ticket/codebase queries
+  without per-server mode configuration.
 - **Native-context, prior-MCP index, repo metadata, and cached tool descriptions:**
   `HydrateMCPWithOptions` builds a bounded, `secretscan`- and
   `URLUserinfo`-scrubbed `NATIVE-CONTEXT` summary from Layer 1 items,
@@ -145,7 +151,8 @@ attach without rewrites:
 - **Headless execution, shared-checkout scoping, and live token cap:**
   `AgyMCPRunner` writes a strict JSON schema (`0600`) into an isolated temporary
   directory, constructs randomized `TOOL-DESCRIPTIONS`, `TICKET`,
-  `NATIVE-CONTEXT`, optional `REPO-FILES`, and `UNRESOLVED-LINKS` fences,
+  `NATIVE-CONTEXT`, optional bounded `DISCUSSION`, optional `REPO-FILES`, and
+  `UNRESOLVED-LINKS` fences,
   instructs distilled technical facts (contracts, schemas, error signatures,
   owning services, constraints, IDs) and intra-server `1 search/discovery call
   + 1-2 targeted detail fetches` while explicitly forbidding `search_web`,
@@ -176,7 +183,8 @@ attach without rewrites:
   when a later pass returns updated content for the same identity while
   deduplicating unchanged results—spills every non-empty item body into a
   randomly fenced `.md` file under `<own>/context/<lower(record-id)>/attachments/`,
-  persists `Bundle.MCPFingerprint`, saves `bundle.json` atomically, and
+  persists `Bundle.MCPFingerprint` (when not token-capped), saves `bundle.json`
+  atomically, and
   preserves valid URL-keyed and non-URL (`ref`/title) MCP items, attachments,
   and `MCPFingerprint` across subsequent `Hydrate` passes (dropping items,
   clearing `MCPFingerprint`, and resetting `Hydrated: false` for URL-keyed

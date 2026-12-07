@@ -443,10 +443,19 @@ func TestClientDownload(t *testing.T) {
 			},
 		},
 	}
-	if _, err := cCustom.Download(context.Background(), origin.URL+"/redirect?init=origin-secret", &buf, 1024); err == nil || !prevCalled {
-		t.Fatalf("Download(prev CheckRedirect) = %v, prevCalled=%v", err, prevCalled)
-	} else if strings.Contains(err.Error(), "nested-secret") || strings.Contains(err.Error(), "origin-secret") || !strings.Contains(err.Error(), origin.URL+"/redirect") {
-		t.Fatalf("Download(prev CheckRedirect) leaked signed URL or lost clean URL: %v", err)
+	_, customErr := cCustom.Download(context.Background(), origin.URL+"/redirect?init=origin-secret", &buf, 1024)
+	if customErr == nil {
+		t.Fatalf("Download(prev CheckRedirect) = nil, prevCalled=%v, want error", prevCalled)
+	}
+	if !prevCalled {
+		t.Fatal("Download(prev CheckRedirect) did not invoke previous CheckRedirect")
+	}
+	customMsg := customErr.Error()
+	if strings.Contains(customMsg, "nested-secret") || strings.Contains(customMsg, "origin-secret") {
+		t.Fatal("Download(prev CheckRedirect) leaked secret query parameter in error")
+	}
+	if !strings.Contains(customMsg, origin.URL+"/redirect") {
+		t.Fatalf("Download(prev CheckRedirect) missing clean URL %q in error", origin.URL+"/redirect")
 	}
 
 	// Signed CDN redirect timeout strips query parameters and omits raw nested URLs.
@@ -466,10 +475,19 @@ func TestClientDownload(t *testing.T) {
 		API:  redirOrigin.URL,
 		HTTP: &http.Client{Timeout: 40 * time.Millisecond},
 	}
-	if _, err := cTimeout.Download(context.Background(), redirOrigin.URL+"/att?token=initial-secret", &buf, 1024); err == nil {
+	_, timeoutErr := cTimeout.Download(context.Background(), redirOrigin.URL+"/att?token=initial-secret", &buf, 1024)
+	if timeoutErr == nil {
 		t.Fatal("Download(signed CDN timeout) = nil, want timeout error")
-	} else if strings.Contains(err.Error(), "cdn-signed-secret") || strings.Contains(err.Error(), "deadbeef") || strings.Contains(err.Error(), "initial-secret") || !strings.Contains(err.Error(), redirOrigin.URL+"/att") || !strings.Contains(err.Error(), "Get failed") {
-		t.Fatalf("Download(signed CDN timeout) = %v; want op + query-free URL without signed params", err)
+	}
+	timeoutMsg := timeoutErr.Error()
+	if strings.Contains(timeoutMsg, "cdn-signed-secret") || strings.Contains(timeoutMsg, "deadbeef") || strings.Contains(timeoutMsg, "initial-secret") {
+		t.Fatal("Download(signed CDN timeout) leaked secret query parameter in error")
+	}
+	if !strings.Contains(timeoutMsg, redirOrigin.URL+"/att") {
+		t.Fatalf("Download(signed CDN timeout) missing clean URL %q in error", redirOrigin.URL+"/att")
+	}
+	if !strings.Contains(timeoutMsg, "Get failed") {
+		t.Fatal("Download(signed CDN timeout) missing \"Get failed\" in error")
 	}
 	if got := downloadError("https://github.com/a.log", errors.New("boom")).Error(); !strings.Contains(got, "https://github.com/a.log") || !strings.Contains(got, "request failed") {
 		t.Fatalf("downloadError(non-url error) = %q", got)

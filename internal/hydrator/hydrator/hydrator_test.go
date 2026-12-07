@@ -566,7 +566,10 @@ func TestHydrateJiraMediaMappingLinkedCommentsGitHubRefsAndFiles(t *testing.T) {
 		t.Fatalf("GitHub file attachments = %+v", gb.Attachments)
 	}
 	rawHAR, err := os.ReadFile(filepath.Join(st.Root, "o-r-42-abc123", "attachments", gb.Attachments[0].Name))
-	if err != nil || strings.Contains(string(rawHAR), "topsecret") {
-		t.Fatalf("staged HAR leaked secret or unreadable: %q, %v", rawHAR, err)
+	if err != nil {
+		t.Fatalf("read staged HAR: %v", err)
+	}
+	if strings.Contains(string(rawHAR), "topsecret") {
+		t.Fatal("staged HAR leaked Authorization header secret")
 	}
 }

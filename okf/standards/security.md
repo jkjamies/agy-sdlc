@@ -545,7 +545,8 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   bundle for triage/planning. Prompts wrap scrubbed cached tool descriptions
   (`TOOL-DESCRIPTIONS`), ticket metadata (`TICKET`), bounded `secretscan`- and
   `URLUserinfo`-scrubbed `NATIVE-CONTEXT` (including a compact 1-line prior-MCP
-  index), tracked `REPO-FILES`, and `UNRESOLVED-LINKS` in separate fresh
+  index), optional bounded `DISCUSSION`, tracked `REPO-FILES`, and
+  `UNRESOLVED-LINKS` in separate fresh
   randomized untrusted-data fences alongside the validated exact `server/tool`
   allowlist and trusted repository names. Every globally enabled read-only MCP
   tool handles both verbatim `UNRESOLVED-LINKS` and scoped technical queries
@@ -556,7 +557,10 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   attribution and verbatim `UNRESOLVED-LINKS` matching for any returned `url`,
   scrubbing every title, reference, body, and soft-failure warning via
   [secretscan](/modules/secretscan.md) and `ctxbundle.URLUserinfo`, and gating
-  re-runs on a SHA-256 `Bundle.MCPFingerprint`.
+  re-runs on a SHA-256 `Bundle.MCPFingerprint` over ticket metadata, target and
+  candidate repos, formatted discussion, non-MCP native items and non-overflow
+  attachments,
+  `UnresolvedLinks`, and enabled tools (persisted only on uncapped passes).
 
 ## What remains
 
