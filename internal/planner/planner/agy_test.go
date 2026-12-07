@@ -1371,4 +1371,201 @@ func TestAgyContextStagingAndFencing(t *testing.T) {
 	if !strings.Contains(msg, "<<<CONTEXT-FIXED") || !strings.Contains(msg, filepath.Join(stageDir, "aaaaaaaaaaaa-shot.png")) {
 		t.Fatalf("fencedMessage missing staged context:\n%s", msg)
 	}
+
+	// StageContext failure (e.g. SHA-256 mismatch) fails closed instead of silently clearing context.
+	aFail := *a
+	aFail.StageContext = func(string, ctxbundle.Bundle) (string, error) {
+		return "", errors.New("attachment aaaaaaaaaaaa-shot.png sha256 mismatch")
+	}
+	inFail := in
+	if _, _, err := aFail.stageInputContext(&inFail); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("stageInputContext(error) = %v, want sha256 mismatch error", err)
+	}
+}
+
+func TestAgySharedCheckoutMCPHydrationAndReadOnlyCheck(t *testing.T) {
+	t.Parallel()
+	remote, _ := makeRemoteRepo(t)
+	root := t.TempDir()
+	ly, err := layout.New(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := repoconfig.Config{Name: "demo", CloneURL: "file://" + remote, BaseBranch: "main"}
+	sha := strings.Repeat("a", 64)
+
+	var nilAgy *Agy
+	if nilAgy.HandlesMCPHydration() || (&Agy{}).HandlesMCPHydration() {
+		t.Fatal("HandlesMCPHydration = true when HydrateMCP is nil")
+	}
+
+	var seenReq HydrateRequest
+	var seenPrompt string
+	stageCalls := 0
+	var mutateCheckout bool
+	a := &Agy{
+		Layout: ly,
+		Repos:  func(string) (repoconfig.Config, error) { return cfg, nil },
+		StageContext: func(_ string, b ctxbundle.Bundle) (string, error) {
+			stageCalls++
+			d, derr := os.MkdirTemp("/tmp", "agy-ctx-shared-")
+			if derr != nil {
+				return "", derr
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(d) })
+			return d, nil
+		},
+		HydrateMCP: func(_ context.Context, req HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error) {
+			seenReq = req
+			if mutateCheckout {
+				_ = os.WriteFile(filepath.Join(req.Checkout, "dirty.txt"), []byte("bad"), 0o600)
+			}
+			updated := req.Bundle.Clone()
+			updated.Items = append(updated.Items, ctxbundle.Item{
+				ID:     "mcp-1",
+				Kind:   "mcp",
+				Source: "mcp:docs/search_docs",
+				Title:  "Hydrated Shared Fact",
+				Body:   "SHARED_MCP_FACT",
+			})
+			updated.Attachments = append(updated.Attachments, ctxbundle.Attachment{
+				Name:     "02-mcp.md",
+				SourceID: "overflow:mcp-1",
+				Kind:     "text",
+				SHA256:   sha,
+			})
+			return &updated, &StageRun{
+				Model:        task.Model{ID: task.DefaultHydratorModel},
+				Rounds:       1,
+				Usage:        task.Usage{Input: 40, Output: 10},
+				AgentSeconds: 0.8,
+				FinishedAt:   time.Now().UTC(),
+				Why:          "the built-in default",
+			}, "hydrated", nil
+		},
+		Run: func(_ context.Context, _, prompt, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+			seenPrompt = prompt
+			return agy.Parse(agy.Run{Stdout: []byte(`{"conversation_id":"c-1","status":"SUCCESS","usage":{"input_tokens":100,"output_tokens":20},"structured_output":{"workable":true,"kind":"feature","risk":"low","reason":"ok","plan":"1. Edit main.go","questions":[]}}`)}), nil
+		},
+	}
+	if !a.HandlesMCPHydration() {
+		t.Fatal("HandlesMCPHydration = false when HydrateMCP is set")
+	}
+
+	in := Input{
+		ID:           "KW-119",
+		Key:          "KW-119",
+		Repo:         "demo",
+		Title:        "Shared checkout hydration",
+		Body:         "Test",
+		HydrateScope: HydrateScopeTriagePlan,
+		Context: &ctxbundle.Bundle{
+			Version:     1,
+			RecordID:    "KW-119",
+			Attachments: []ctxbundle.Attachment{{Name: "01-native.md", SourceID: "overflow:n1", Kind: "text", SHA256: sha}},
+		},
+	}
+	comb, sr, err := a.TriageAndPlanStage(context.Background(), in)
+	if err != nil {
+		t.Fatalf("TriageAndPlanStage = %v", err)
+	}
+	if !comb.Triage.Workable || sr == nil || sr.HydrateRun == nil || sr.HydrateOutcome != "hydrated" {
+		t.Fatalf("TriageAndPlanStage result = (%+v, %+v)", comb, sr)
+	}
+	if seenReq.Scope != HydrateScopeTriagePlan || seenReq.Checkout == "" || len(seenReq.RepoFiles) == 0 || seenReq.ContextDir == "" {
+		t.Fatalf("HydrateRequest = %+v", seenReq)
+	}
+	if stageCalls != 2 {
+		t.Fatalf("StageContext calls = %d, want 2 (native + re-staged after MCP)", stageCalls)
+	}
+	if !strings.Contains(seenPrompt, "SHARED_MCP_FACT") {
+		t.Fatalf("planner prompt missing re-staged MCP fact:\n%s", seenPrompt)
+	}
+
+	// Mutating the shared checkout during HydrateMCP is caught by checkReadOnly before planning starts.
+	mutateCheckout = true
+	_, srDirty, err := a.TriageAndPlanStage(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), "modified files") {
+		t.Fatalf("dirty HydrateMCP = %v, want read-only violation error", err)
+	}
+	if srDirty == nil || srDirty.HydrateRun == nil {
+		t.Fatalf("dirty HydrateMCP lost HydrateRun telemetry: %+v", srDirty)
+	}
+	mutateCheckout = false
+
+	// Default HydrateOutcome when HydrateMCP leaves outcome empty (both nil error and soft error).
+	aDefault := *a
+	aDefault.HydrateMCP = func(_ context.Context, _ HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error) {
+		return nil, &StageRun{Model: task.Model{ID: task.DefaultHydratorModel}, Rounds: 1, FinishedAt: time.Now().UTC()}, "", nil
+	}
+	if _, srDef, err := aDefault.TriageAndPlanStage(context.Background(), in); err != nil || srDef == nil || srDef.HydrateOutcome != "hydrated" {
+		t.Fatalf("default hydrated outcome = (%+v, %v)", srDef, err)
+	}
+	aDefault.HydrateMCP = func(_ context.Context, _ HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error) {
+		return nil, &StageRun{Model: task.Model{ID: task.DefaultHydratorModel}, Rounds: 1, FinishedAt: time.Now().UTC()}, "", errors.New("soft mcp failure")
+	}
+	if _, srSoft, err := aDefault.TriageAndPlanStage(context.Background(), in); err != nil || srSoft == nil || srSoft.HydrateOutcome != "failed" {
+		t.Fatalf("soft error outcome = (%+v, %v)", srSoft, err)
+	}
+
+	// Cancelled context during HydrateMCP aborts before planning while preserving HydrateRun.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	aCancel := *a
+	aCancel.HydrateMCP = func(_ context.Context, _ HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error) {
+		cancel()
+		return nil, &StageRun{Model: task.Model{ID: task.DefaultHydratorModel}, Rounds: 1, FinishedAt: time.Now().UTC()}, "", context.Canceled
+	}
+	if _, srCancel, err := aCancel.TriageAndPlanStage(cancelCtx, in); !errors.Is(err, context.Canceled) || srCancel == nil || srCancel.HydrateRun == nil {
+		t.Fatalf("cancelled HydrateMCP = (%+v, %v), want context.Canceled with HydrateRun", srCancel, err)
+	}
+
+	// Replacement StageContext error (e.g. SHA-256 mismatch) fails closed with
+	// HydrateRun attached and keeps the original staged directory intact until
+	// the replacement attempt finishes (then cleans it up on return).
+	aRestageFail := *a
+	restageCalls := 0
+	var firstDir string
+	var firstDirAliveDuringRetry bool
+	aRestageFail.StageContext = func(_ string, b ctxbundle.Bundle) (string, error) {
+		restageCalls++
+		if restageCalls == 1 {
+			d, derr := os.MkdirTemp("/tmp", "agy-ctx-keep-")
+			if derr != nil {
+				return "", derr
+			}
+			firstDir = d
+			return d, nil
+		}
+		_, statErr := os.Stat(firstDir)
+		firstDirAliveDuringRetry = statErr == nil
+		return "", errors.New("attachment 02-mcp.md sha256 mismatch")
+	}
+	if _, srFail, err := aRestageFail.TriageAndPlanStage(context.Background(), in); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") || srFail == nil || srFail.HydrateRun == nil {
+		t.Fatalf("replacement StageContext error = (%+v, %v), want sha256 mismatch with HydrateRun", srFail, err)
+	}
+	if !firstDirAliveDuringRetry {
+		t.Fatal("original staged directory was deleted before replacement staging finished")
+	}
+	if _, statErr := os.Stat(firstDir); !os.IsNotExist(statErr) {
+		_ = os.RemoveAll(firstDir)
+		t.Fatalf("original staged directory %s was not cleaned up on return", firstDir)
+	}
+
+	// Re-staging settings error after HydrateMCP returns an updated bundle propagates with HydrateRun attached.
+	aStageErr := *a
+	stageCount := 0
+	aStageErr.StageContext = func(_ string, b ctxbundle.Bundle) (string, error) {
+		stageCount++
+		if stageCount == 2 {
+			return filepath.Join(root, "bad(dir)"), nil
+		}
+		return a.StageContext("", b)
+	}
+	if _, srStage, err := aStageErr.TriageAndPlanStage(context.Background(), in); err == nil || !strings.Contains(err.Error(), "invalid read-only dir") || srStage == nil || srStage.HydrateRun == nil {
+		t.Fatalf("restage error = (%+v, %v)", srStage, err)
+	}
+
+	// Nil planProgress.reset is a safe no-op.
+	var nilProg *planProgress
+	nilProg.reset()
 }

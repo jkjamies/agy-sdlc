@@ -171,18 +171,27 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   commands, while `ReadOnlySettingsWithDirs` shares `readOnlyDirRules` with
   `SlotSettingsForMode` to open staged read-only context directories (such as
   `/tmp/agy-ctx-*`) safely.
-- **`HydratorSettings(allowedMCPTools)`** returns inline `--settings` JSON for
-  orchestrator-side headless MCP context hydration passes: it sets
-  `"toolPermission": "request-review"` (preventing a global `"always-proceed"`
-  policy from auto-approving unlisted MCP tools), rejects empty sets, wildcards
-  (`*`, `server/*`), and malformed `server/tool` specifiers via
-  `ctxbundle.ParseMCPTool`, allows **only** exact `mcp(<server>/<tool>)`
+- **`HydratorSettings(allowedMCPTools)`** and
+  **`HydratorSettingsWithScope(allowedMCPTools, HydratorReadScope)`** return
+  inline `--settings` JSON for orchestrator-side headless MCP context hydration
+  passes: both set `"toolPermission": "request-review"` (preventing a global
+  `"always-proceed"` policy from auto-approving unlisted MCP tools), reject
+  empty sets, wildcards (`*`, `server/*`), and malformed `server/tool`
+  specifiers via `ctxbundle.ParseMCPTool`, allow exact `mcp(<server>/<tool>)`
   entries (supporting both standalone `server/tool` and plugin
-  `<plugin>_<server>/<tool>` names), and denies `write_file(*)`, `command(*)`,
-  `read_file(*)`, `read_url(*)`, `execute_url(*)`, and `download_url(*)` while
-  omitting `mcp(*)` from `deny` (since inline `mcp(*)` in `deny` overrides
-  exact `mcp(<server>/<tool>)` allows; global `settings.json`,
-  `ReadOnlySettings*`, and `SlotSettings*` keep `"deny": ["mcp(*)"]`).
+  `<plugin>_<server>/<tool>` names), and omit `mcp(*)` from `deny` (since inline
+  `mcp(*)` in `deny` overrides exact `mcp(<server>/<tool>)` allows; global
+  `settings.json`, `ReadOnlySettings*`, and `SlotSettings*` keep
+  `"deny": ["mcp(*)"]`). `HydratorSettings` denies `write_file(*)`, `command(*)`,
+  `read_file(*)`, `read_url(*)`, `execute_url(*)`, and `download_url(*)` for
+  empty-dir runs; `HydratorSettingsWithScope` opens `read_file` strictly to the
+  active read-only planning `Checkout` and validated `ReadOnlyDirs` (e.g.
+  `/tmp/agy-ctx-*`, resolving symlinks and macOS `/tmp` `<->` `/private/tmp`
+  aliases) while denying `write_file(*)`, `command(*)`, `read_url(*)`,
+  `execute_url(*)`, `download_url(*)`, secret-shaped globs (`.env*`, `**/.env*`,
+  `*.pem`, `**/*.pem`, `*.key`, `**/*.key`), `<work>`, `<own>`, and non-checkout
+  siblings under `<state>` (including sibling `plan-*` directories and
+  `plan-*/git`).
 - **`SlotSettings(workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)`**
   and **`SlotSettingsForMode(sandbox, ...)`**
   return inline `--settings` JSON for worker slot `1..maxSlots`

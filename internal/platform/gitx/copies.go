@@ -98,6 +98,59 @@ func (c Copies) Clone(ctx context.Context, url, branch string, r Repo) error {
 	return nil
 }
 
+// Blob reads filePath at rev from url's cached bare copy without fetching or
+// modifying the copy. It returns (nil, false) when the copy is busy, does not
+// exist, is not a verified copy, or does not hold rev/filePath as a regular blob.
+func (c Copies) Blob(ctx context.Context, cloneURL, rev, filePath string) ([]byte, bool) {
+	if strings.TrimSpace(c.Dir) == "" || strings.TrimSpace(cloneURL) == "" || !shortOrFullObjectName.MatchString(rev) || !cleanRepoRelPath(filePath) {
+		return nil, false
+	}
+	name := copyName(cloneURL)
+	if strings.TrimSpace(c.Locks) != "" {
+		release, err := lock.Acquire(c.Locks, "copy-"+name)
+		if err != nil {
+			return nil, false
+		}
+		defer release()
+	}
+	dir := filepath.Join(c.Dir, name+".git")
+	ok, err := isCopy(dir)
+	if err != nil || !ok {
+		return nil, false
+	}
+	commitOut, err := run(ctx, copyEnv(), "--git-dir="+dir, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return nil, false
+	}
+	commitSHA := strings.TrimSpace(string(commitOut))
+	out, err := run(ctx, copyEnv(), "--git-dir="+dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commitSHA, "--", filePath)
+	if err != nil {
+		return nil, false
+	}
+	meta, _, found := strings.Cut(string(out), "\t")
+	fields := strings.Fields(meta)
+	if !found || len(fields) != 3 || fields[1] != "blob" {
+		return nil, false
+	}
+	data, err := run(ctx, copyEnv(), "--git-dir="+dir, "cat-file", "blob", fields[2])
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+func cleanRepoRelPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsRune(p, '\\') || strings.IndexByte(p, 0) >= 0 {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // cloneThrough brings the copy at dir to want, the commit branch of url is
 // at, then clones that branch from it into r, and checks that r holds want.
 func (c Copies) cloneThrough(ctx context.Context, dir, url, branch, want string, r Repo) error {
@@ -169,7 +222,10 @@ func remoteHead(ctx context.Context, url, branch string) (string, error) {
 	return "", fmt.Errorf("%s has no branch %s", url, branch)
 }
 
-var objectName = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+var (
+	objectName            = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	shortOrFullObjectName = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+)
 
 // copyConfig is all a copy's config ever holds.
 const copyConfig = "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"

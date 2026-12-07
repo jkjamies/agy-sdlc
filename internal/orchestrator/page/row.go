@@ -26,7 +26,6 @@ type HydrationInfo struct {
 	MCPWarnings    int
 	MCPDisabled    bool
 	MCPTools       int
-	MCPTicketMode  bool
 }
 
 // Row is one record as the page lists it.

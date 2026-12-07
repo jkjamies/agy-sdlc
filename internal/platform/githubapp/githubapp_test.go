@@ -1,6 +1,7 @@
 package githubapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -347,3 +348,146 @@ func TestAccountEmailAndBotFor(t *testing.T) {
 		}
 	}
 }
+
+func TestClientDownload(t *testing.T) {
+	t.Parallel()
+	var cdnAuth string
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte("downloaded-log-body"))
+	}))
+	defer cdn.Close()
+
+	var originAuth string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originAuth = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, cdn.URL+"/file.log", http.StatusFound)
+		case "/huge":
+			_, _ = w.Write([]byte("0123456789abcdef"))
+		default:
+			_, _ = w.Write([]byte("direct-ok"))
+		}
+	}))
+	defer origin.Close()
+
+	c := Client{Auth: "Bearer secret-tok", API: origin.URL}
+	var buf bytes.Buffer
+	n, err := c.Download(context.Background(), origin.URL+"/redirect", &buf, 1024)
+	if err != nil || n != int64(len("downloaded-log-body")) || buf.String() != "downloaded-log-body" {
+		t.Fatalf("Download(redirect) = (%d, %q, %v)", n, buf.String(), err)
+	}
+	if originAuth != "Bearer secret-tok" {
+		t.Fatalf("origin Authorization = %q, want Bearer secret-tok", originAuth)
+	}
+	if cdnAuth != "" {
+		t.Fatalf("cross-origin redirect leaked Authorization %q", cdnAuth)
+	}
+
+	buf.Reset()
+	if _, err := c.Download(context.Background(), origin.URL+"/huge", &buf, 8); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("Download(oversize) = %v, want size cap error", err)
+	}
+
+	prod := Client{Auth: "Bearer secret-tok", API: "https://api.github.com"}
+	if _, err := prod.Download(context.Background(), "http://github.com/user-attachments/files/1/app.log", &buf, 1024); err == nil {
+		t.Fatal("Download(non-https in prod) = nil, want error")
+	}
+	if _, err := prod.Download(context.Background(), "://bad-url", &buf, 1024); err == nil {
+		t.Fatal("Download(bad URL) = nil, want error")
+	}
+	if _, err := (Client{API: "://bad-api"}).Download(context.Background(), "https://github.com/x", &buf, 1024); err == nil {
+		t.Fatal("Download(bad API) = nil, want error")
+	}
+	if _, err := (Client{}).Download(context.Background(), "http://github.com/x", &buf, 1024); err == nil {
+		t.Fatal("Download(default API non-https) = nil, want error")
+	}
+
+	// Non-2xx status, default maxBytes <= 0, writer error, and isGitHubAuthHost checks.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/missing":
+			http.Error(w, "nope", http.StatusNotFound)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/ok":
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+	defer errSrv.Close()
+	cErr := Client{Auth: "Bearer tok", API: errSrv.URL}
+	buf.Reset()
+	if n, err := cErr.Download(context.Background(), errSrv.URL+"/ok", &buf, 0); err != nil || n != 2 || buf.String() != "ok" {
+		t.Fatalf("Download(default maxBytes) = (%d, %q, %v)", n, buf.String(), err)
+	}
+	if _, err := cErr.Download(context.Background(), errSrv.URL+"/missing", &buf, 1024); err == nil {
+		t.Fatal("Download(404) = nil, want error")
+	}
+	if _, err := cErr.Download(context.Background(), errSrv.URL+"/ok", errWriter{}, 1024); err == nil {
+		t.Fatal("Download(writer error) = nil, want error")
+	}
+	if _, err := cErr.Download(context.Background(), errSrv.URL+"/loop", &buf, 1024); err == nil || !strings.Contains(err.Error(), "redirected 10 times") {
+		t.Fatalf("Download(redirect loop) = %v, want 10-redirect error", err)
+	}
+
+	// Custom HTTP client with zero timeout + CheckRedirect hook and non-HTTPS redirect refusal.
+	var prevCalled bool
+	cCustom := Client{
+		Auth: "Bearer tok",
+		API:  origin.URL,
+		HTTP: &http.Client{
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				prevCalled = true
+				return errors.New("blocked https://cdn.example.com/a.log?jwt=nested-secret")
+			},
+		},
+	}
+	if _, err := cCustom.Download(context.Background(), origin.URL+"/redirect?init=origin-secret", &buf, 1024); err == nil || !prevCalled {
+		t.Fatalf("Download(prev CheckRedirect) = %v, prevCalled=%v", err, prevCalled)
+	} else if strings.Contains(err.Error(), "nested-secret") || strings.Contains(err.Error(), "origin-secret") || !strings.Contains(err.Error(), origin.URL+"/redirect") {
+		t.Fatalf("Download(prev CheckRedirect) leaked signed URL or lost clean URL: %v", err)
+	}
+
+	// Signed CDN redirect timeout strips query parameters and omits raw nested URLs.
+	slowCDN := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer slowCDN.Close()
+	redirOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, slowCDN.URL+"/file.log?jwt=cdn-signed-secret&sig=deadbeef", http.StatusFound)
+	}))
+	defer redirOrigin.Close()
+	cTimeout := Client{
+		Auth: "Bearer tok",
+		API:  redirOrigin.URL,
+		HTTP: &http.Client{Timeout: 40 * time.Millisecond},
+	}
+	if _, err := cTimeout.Download(context.Background(), redirOrigin.URL+"/att?token=initial-secret", &buf, 1024); err == nil {
+		t.Fatal("Download(signed CDN timeout) = nil, want timeout error")
+	} else if strings.Contains(err.Error(), "cdn-signed-secret") || strings.Contains(err.Error(), "deadbeef") || strings.Contains(err.Error(), "initial-secret") || !strings.Contains(err.Error(), redirOrigin.URL+"/att") || !strings.Contains(err.Error(), "Get failed") {
+		t.Fatalf("Download(signed CDN timeout) = %v; want op + query-free URL without signed params", err)
+	}
+	if got := downloadError("https://github.com/a.log", errors.New("boom")).Error(); !strings.Contains(got, "https://github.com/a.log") || !strings.Contains(got, "request failed") {
+		t.Fatalf("downloadError(non-url error) = %q", got)
+	}
+	dc := downloadClient(&http.Client{}, false)
+	origReq, _ := http.NewRequest(http.MethodGet, "https://github.com/user-attachments/files/1/a.log", nil)
+	nextReq, _ := http.NewRequest(http.MethodGet, "http://cdn.example.com/a.log", nil)
+	if err := dc.CheckRedirect(nextReq, []*http.Request{origReq}); err == nil || !strings.Contains(err.Error(), "non-https") {
+		t.Fatalf("downloadClient non-https redirect = %v, want refusal", err)
+	}
+	ghU, _ := url.Parse("https://github.com/user-attachments/files/1/a.log")
+	apiU, _ := url.Parse("https://api.github.com/repos/o/r")
+	extU, _ := url.Parse("https://cdn.example.com/a.log")
+	if !isGitHubAuthHost(ghU, apiU) || !isGitHubAuthHost(apiU, apiU) || isGitHubAuthHost(extU, apiU) {
+		t.Fatal("isGitHubAuthHost returned unexpected result")
+	}
+}
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write boom") }

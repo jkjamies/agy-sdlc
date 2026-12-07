@@ -24,27 +24,26 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
   `orchestrator.json` (decoded strictly under `DisallowUnknownFields`, rejecting
   unknown keys). `LimitsConfig` overrides per-file (`max_file_mb`, up to
   `MaxConfigFileMB` = 500), per-record (`max_total_mb`, up to
-  `MaxConfigTotalMB` = 2,000), and per-record file count (`max_files`, up to
-  `MaxConfigFiles` = 200) via `EffectiveLimits`. `MCPConfig` stores opt-in
-  per-server exact `server/tool` allowlists (`servers[].name`, optional
-  `servers[].mode` using named constants `MCPModeLinks` `"links"`—the default
-  when unset—or `MCPModeTicket` `"ticket"`, and `servers[].tools`, all off by
-  default and omitted when empty), validated by `ValidMCPServer`,
-  `ValidMCPTool`, `ValidMCPMode`, `ParseMCPTool`, `BuildMCPConfig`, and
-  `BuildMCPConfigWithModes` (rejecting wildcards `*`, unknown modes, duplicate
-  servers/tools, path traversal `..`, and malformed identifiers) with mode
-  helpers `MCPServerConfig.EffectiveMode`, `MCPConfig.ServerMode`, and
-  `MCPConfig.HasTicketMode`.
+  `MaxConfigTotalMB` = 2,000), per-record file count (`max_files`, up to
+  `MaxConfigFiles` = 200), and live MCP turn token ceiling (`max_tokens`, up to
+  `MaxConfigTokens` = 10,000,000) via `EffectiveLimits`. `MCPConfig` stores
+  global opt-in per-server exact `server/tool` allowlists (`servers[].name` and
+  `servers[].tools`, all off by default and omitted when empty), validated by
+  `ValidMCPServer`, `ValidMCPTool`, `ParseMCPTool`, and `BuildMCPConfig`
+  (rejecting wildcards `*`, duplicate servers/tools, path traversal `..`, and
+  malformed identifiers).
 - **`MCPCatalog`, `MCPServer`, and `MCPTool`:** shared pure-data catalog types
   describing discovered standalone (`MCPSourceStandalone`) and `<plugin>_<server>`
   plugin (`MCPSourcePlugin`) MCP servers, their status constants
   (`MCPStatusEnabled`, `MCPStatusDisabled`, `MCPStatusConnected`,
   `MCPStatusDisconnected`, `MCPStatusUnknown`), and their cached tool schemas
-  (`ReadOnlyHint` heuristic flag, `StaleCacheDirs` count, and sanitized
-  `Warnings`, omitting commands, URLs, headers, and env values).
+  (`ReadOnlyHint` from MCP annotations or conservative name classification,
+  `StaleCacheDirs` count, and sanitized `Warnings`, omitting commands, URLs,
+  headers, and env values).
 - **Enterprise defaults:** `50 MiB` per attachment (`DefaultMaxFileBytes`),
   `200 MiB` per record (`DefaultMaxTotalBytes`), `25` files per record
-  (`DefaultMaxFiles`), `48 KiB` inline prompt body cap
+  (`DefaultMaxFiles`), `500,000` tokens per MCP hydration turn
+  (`DefaultMaxTokens`), `48 KiB` inline prompt body cap
   (`DefaultMaxInlineBytes`), `8 MiB` staged text cap
   (`DefaultMaxStagedTextBytes`), and `64 MiB` `secretscan` streaming cap
   (`DefaultMaxScanBytes`). Queue-carried bundles stay within
@@ -54,11 +53,13 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
 
 - **`Bundle`, `Item`, `Attachment`, and `Link`:** represent hydrated text items
   (`comment`, `parent`, `link`, `remotelink`, `mcp`, optional non-URL lookup
-  `ref`, optional overflow `staged_file`), staged or skipped attachments
-  (validated by `ValidRecordID` and lowercase `ValidAttachmentName`), and
-  non-native `UnresolvedLinks` for manual review. `Bundle.Validate` rejects
-  path-traversal names, non-hex SHA-256 digests, and duplicate attachment
-  filenames.
+  `ref`, optional overflow `staged_file`, and `truncated`), staged or skipped
+  attachments (validated by `ValidRecordID` and lowercase `ValidAttachmentName`,
+  with `Bundle.HasNonOverflowAttachments` distinguishing ticket attachments from
+  internal `overflow:` `.md` spill files), persisted `MCPFingerprint` (SHA-256
+  gating redundant MCP passes), and non-native `UnresolvedLinks` for manual
+  review. `Bundle.Validate` rejects path-traversal names, non-hex SHA-256
+  digests, and duplicate attachment filenames.
 - **`SanitizeHAR`:** parses JSON HTTP Archive logs and redacts sensitive headers,
   query parameters, cookies, authorization tokens, and sensitive request/response
   body fields before `secretscan` runs in [hydrator](/modules/hydrator.md).
@@ -67,10 +68,16 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
   PDFs (`application/pdf`), audio (`mp3`, `wav`, `m4a`), and video (`mp4`, `mov`,
   `webm`), while classifying archives/executables (`.zip`, `.dmg`, `.exe`, etc.)
   as skipped metadata.
-- **`InlineBounded` and `FormatPrompt`:** trim inline text items deterministically
-  without dropping attachment manifests, and render a compact markdown summary
-  (including scrubbed `Item.Ref` references and any staged read-only file paths
-  under the active context directory).
+- **`InlineBounded`, `FormatPrompt`, and `FormatPromptOpts`:** `InlineBounded`
+  trims inline text items deterministically (pruning orphaned overflow files
+  when items drop) without dropping user attachment manifests. `FormatPrompt`
+  and `FormatPromptOpts(ctxDir, PromptOptions)` render a compact markdown
+  summary omitting internal `overflow:` entries from the `Attachments:` list:
+  default mode inlines up to `2 KiB` per item (linking `StagedFile` when
+  truncated or oversized), while `PromptOptions{ManifestOnly: true}` (used on
+  `Route`, PR `ResolveBrief`, and `FixResetBrief`) emits a 1-line index + staged
+  `/tmp/agy-ctx-*/*.md` path per item so full text stays accessible via
+  `read_file` at a fraction of the prompt token cost.
 - **`StripURLQuery`:** strips query strings and fragments before URLs are
   persisted, cached, or logged so short-lived signed parameters such as
   `?jwt=...` are never retained.

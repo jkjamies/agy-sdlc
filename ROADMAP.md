@@ -83,6 +83,20 @@ updates this file.
 
 ## In review
 
+- **Post-route shared-checkout MCP hydration, token caps, manifest-only follow-ups, and native enrichment (`#119`):**
+  moving Layer 2b read-only MCP hydration post-route into `planner.Agy`'s single
+  read-only checkout via an injected `HydrateMCP` callback (preserving `archcheck`
+  layer isolation, running `checkReadOnly` immediately afterward, and scoping
+  `agy.HydratorSettingsWithScope` to the checkout plus `/tmp/agy-ctx-*` with
+  secret-glob and sibling-`<state>` denials), removing the `links`/`ticket` MCP
+  mode split, adding SHA-256 `MCPFingerprint` gating, compact prior-MCP indexing,
+  live `500k` mid-turn token caps (`hydrator.limits.max_tokens`), distilled
+  technical-fact output with `1 search + 1-2 targeted detail fetches` intra-server
+  chaining and MCP `annotations.readOnlyHint` parsing, manifest-only context
+  rendering on `Route`, `ResolveBrief`, and `FixResetBrief`, and deterministic
+  native hydration of cross-source GitHub PR/commit/`blob/<sha>` URLs, GitHub
+  PR diffstat/patches and non-image file attachments, and Jira ADF `MediaRefs`
+  and linked-issue recent comments.
 - **Split Pause, pre-PR Cancel (with local state cleanup), and post-PR Drop (`#116`):**
   separating global **Pause orchestrator** / **Resume orchestrator** (`pause` / `resume`),
   per-record **Pause** (`pause ID` / `ActionPauseRecord`, `.warn` + `pause` icon, moving

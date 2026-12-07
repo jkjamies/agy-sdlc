@@ -266,7 +266,11 @@
 <div class="field">
 <label for="hydrator-max-files">Max attachments per ticket</label>
 <input id="hydrator-max-files" name="max_files" class="mono" value="{{.Hydrator.MaxFiles}}" placeholder="{{.Hydrator.DefaultFiles}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
-<p class="hint" id="hydrator-limits-hint">Leave empty for defaults (50 MiB/file, 200 MiB/ticket, 25 files).</p>
+</div>
+<div class="field">
+<label for="hydrator-max-tokens">Max MCP hydration tokens</label>
+<input id="hydrator-max-tokens" name="max_tokens" class="mono" value="{{.Hydrator.MaxTokens}}" placeholder="{{.Hydrator.DefaultTokens}}" inputmode="numeric" aria-describedby="hydrator-limits-hint">
+<p class="hint" id="hydrator-limits-hint">Leave empty for defaults (50 MiB/file, 200 MiB/ticket, 25 files, 500000 MCP tokens).</p>
 </div>
 <div class="formacts"><button class="primary">Save</button> <a class="btn" href="/{{$.Key}}/setup/hydrator/mcp">Hydrator MCP settings{{if .Hydrator.MCP.EnabledCount}} <span class="state ok">{{.Hydrator.MCP.EnabledCount}} enabled</span>{{end}} →</a></div>
 </form>

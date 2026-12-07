@@ -493,10 +493,21 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   `ctxbundle.SanitizeHAR` (redacting auth headers, cookies, query params, and
   sensitive request/response body fields) and text/structured files stream
   through [secretscan](/modules/secretscan.md) up to `64 MiB` before clipping
-  and random fencing; archives and executables stay skipped metadata.
-- **Cross-host token protection:** Jira attachment downloads strip the
-  `Authorization` header when redirected off-origin (e.g. CDN/media pre-signed
-  URLs) and enforce HTTPS redirects; media files require matching magic bytes.
+  and random fencing; archives and executables stay skipped metadata. Every
+  non-empty text item is also staged as a randomly fenced `.md` overflow file
+  on disk so manifest-only follow-up prompts (`Route`, `ResolveBrief`,
+  `FixResetBrief`) preserve full context via `read_file` without inlining
+  multi-KB dumps.
+- **Cross-host token protection:** Jira attachment downloads and GitHub
+  non-image file downloads (`githubapp.Client.Download` for
+  `github.com/user-attachments/files/...`) strip `Authorization` and `Cookie`
+  headers when redirected off-origin (e.g. CDN/media pre-signed URLs) and
+  enforce HTTPS redirects; media files require matching magic bytes. Explicit
+  non-issue GitHub URLs cited in Jira or GitHub tickets (PRs, commits,
+  `blob/<sha>/path#L...` permalinks) resolve via O(1) lookups using the
+  already-authenticated GitHub client (or read-only `gitx.Copies.Blob` fast
+  local lookup when cached), bounded in count and size and scrubbed through
+  [secretscan](/modules/secretscan.md) before caching.
 - **Read-only SHA-256 staging:** both planner and worker verify every staged
   attachment's SHA-256 digest (failing closed on mismatch) before writing to an
   isolated `/tmp/agy-ctx-*` (`0700`) directory with file mode `0400`, granted
@@ -504,36 +515,48 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
 - **Opt-in MCP discovery and strict `--settings` scoping:** standalone and
   enabled plugin-bundled MCP discovery (`agy mcp list`, `agy plugin list`, and
   `mcp_config.json`) discards all `command`, `url`, `headers`, and `env` values,
-  intersects active servers with cached tool schemas, scrubs descriptions via
-  [secretscan](/modules/secretscan.md), and keeps every tool OFF by default in
-  `orchestrator.json` and `0600` `hydrator-mcp.json`. `agy.HydratorSettings`
-  grants only exact `mcp(<server>/<tool>)` allows while denying `write_file(*)`,
-  `command(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`, and
-  `download_url(*)` (omitting `mcp(*)` from `deny` only in `HydratorSettings`
-  while keeping `mcp(*)` denied in `settings.json`, `ReadOnlySettings*`, and
-  `SlotSettings*`).
-- **Headless Layer 2b MCP execution:** `hydrator.AgyMCPRunner` runs
-  orchestrator-side under `proc.CleanEnv` inside an isolated empty temporary
-  directory with `agy.HydratorSettings` (restricting `--settings` to active
-  `ticket`-mode tools when `UnresolvedLinks` is empty, while keeping
-  `read_file(*)`, `write_file(*)`, `command(*)`, `read_url(*)`,
-  `execute_url(*)`, and `download_url(*)` denied so no repository files can be
-  exfiltrated), `--sandbox` (when enabled), strict `--json-schema`, and
-  `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`). Prompts wrap scrubbed
-  cached tool descriptions (`TOOL-DESCRIPTIONS`), ticket metadata (`TICKET`), a
-  bounded `secretscan`- and `URLUserinfo`-scrubbed `NATIVE-CONTEXT` summary
-  (Layer 1 comments, linked items, and bounded text-attachment clues), and
-  targeted `UnresolvedLinks` (`UNRESOLVED-LINKS`) in separate fresh randomized
-  untrusted-data fences alongside the validated `server/tool` + mode allowlist
-  and trusted target/candidate repository names,
-  explicitly forbid `search_web` and second-hop URL following, instruct PII and
-  credential redaction, and enforce active allowlisted `server/tool` attribution
-  plus verbatim `UNRESOLVED-LINKS` URL verification (for all `links`-mode items
-  and any supplied `url` on `ticket`-mode items, while permitting `ref`/title-keyed
-  non-URL `kind: "mcp"` items only from `ticket`-mode tools) before scrubbing
-  every title, reference, body, and soft-failure warning via
-  [secretscan](/modules/secretscan.md) and `ctxbundle.URLUserinfo` and spilling
-  oversized bodies into randomly fenced `.md` attachments.
+  intersects active servers with cached tool schemas, parses standard MCP
+  `annotations.readOnlyHint`/`destructiveHint` alongside conservative read-only
+  name classification, scrubs descriptions via [secretscan](/modules/secretscan.md),
+  and keeps every tool OFF by default in `orchestrator.json` and `0600`
+  `hydrator-mcp.json`. `agy.HydratorSettings` (empty-dir mode) and
+  `agy.HydratorSettingsWithScope` (post-route shared-checkout mode) grant only
+  exact `mcp(<server>/<tool>)` allows while omitting `mcp(*)` from `deny`
+  (keeping `mcp(*)` denied in `settings.json`, `ReadOnlySettings*`, and
+  `SlotSettings*`). Under `HydratorSettingsWithScope`, `read_file` is permitted
+  strictly for the single active planning checkout and staged `/tmp/agy-ctx-*`
+  read-only context directories (resolving symlinks and macOS `/tmp` `<->`
+  `/private/tmp` aliases), while `write_file(*)`, `command(*)`, `read_url(*)`,
+  `execute_url(*)`, `download_url(*)`, secret-shaped globs (`.env*`, `**/.env*`,
+  `*.pem`, `**/*.pem`, `*.key`, `**/*.key`), `<work>`, `<own>`, and every
+  non-checkout sibling under `<state>` (including sibling `plan-*` directories
+  and `plan-*/git`) stay explicitly denied.
+- **Post-route shared-checkout Layer 2b MCP execution:** `hydrator.AgyMCPRunner`
+  runs orchestrator-side under `proc.CleanEnv` with `--sandbox` (when enabled),
+  strict `--json-schema`, `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`),
+  and a live mid-turn token ceiling (`hydrator.limits.max_tokens`, default
+  `500,000`, enforced via `OnProgress` child-context cancellation that fails
+  soft into `Bundle.Warnings`). When wired into `planner.Agy` (`serve` / `tick`),
+  `HydrateMCP` runs post-route inside the single read-only planning checkout
+  (leaving `Route` MCP-free on manifest-only native context + `REPO-FILES`),
+  sharing the checkout path and tracked `REPO-FILES` index so MCP queries are
+  codebase-aware; `planner.Agy` verifies `HEAD` and `repo.Changed` via
+  `checkReadOnly` immediately after hydration before re-staging the updated
+  bundle for triage/planning. Prompts wrap scrubbed cached tool descriptions
+  (`TOOL-DESCRIPTIONS`), ticket metadata (`TICKET`), bounded `secretscan`- and
+  `URLUserinfo`-scrubbed `NATIVE-CONTEXT` (including a compact 1-line prior-MCP
+  index), tracked `REPO-FILES`, and `UNRESOLVED-LINKS` in separate fresh
+  randomized untrusted-data fences alongside the validated exact `server/tool`
+  allowlist and trusted repository names. Every globally enabled read-only MCP
+  tool handles both verbatim `UNRESOLVED-LINKS` and scoped technical queries
+  (supporting `1 search/discovery call + 1-2 targeted detail fetches` within the
+  same allowlisted server) while continuing to forbid `search_web` and
+  second-hop crawling of untrusted URLs found inside MCP responses, instructing
+  PII and credential redaction, verifying active allowlisted `server/tool`
+  attribution and verbatim `UNRESOLVED-LINKS` matching for any returned `url`,
+  scrubbing every title, reference, body, and soft-failure warning via
+  [secretscan](/modules/secretscan.md) and `ctxbundle.URLUserinfo`, and gating
+  re-runs on a SHA-256 `Bundle.MCPFingerprint`.
 
 ## What remains
 

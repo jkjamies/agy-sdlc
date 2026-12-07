@@ -24,7 +24,9 @@ checkout of the target repo, or as ADK Go v2 agents (`planner.Agents`) on the
 stage-telemetry methods (`RouteStage`, `TriageStage`, `PlanStage`, plus
 `TriageAndPlanStage`, `GrillPlanStage`, and `TargetPlanStage` on `planner.Agy`) that return a
 populated `StageRun` (`Model`, input/output/thinking/cache-read token usage,
-rounds, elapsed seconds, `FinishedAt`, and selection reason `Why`; `RouteStage`
+rounds, elapsed seconds, `FinishedAt`, selection reason `Why`, plus optional
+nested `HydrateRun` and `HydrateOutcome` when post-route shared-checkout MCP
+hydration ran inside `planner.Agy.exec`; `RouteStage`
 returns no run when short-circuiting on `<= 1` candidate repo) and preserve
 already-produced telemetry alongside errors (validation/parsing failures,
 read-only violations, or reported usage) so callers can record failed runs.
@@ -56,7 +58,18 @@ while worker slots are busy. It updates the cached bare repo copy from the
 remote (serializing on `copy-<name>` via `Copies.Clone`) and clones the repo's
 `base_branch` at depth 1 into a private temporary directory
 `<state>/plans/<tmp>/work` (outside `--work`) with its git directory separated
-at `<state>/plans/<tmp>/git` ([gitx](/modules/gitx.md)). It writes the step's
+at `<state>/plans/<tmp>/git` ([gitx](/modules/gitx.md)). `RouteStage` renders hydrated context in manifest-only mode (`PromptOptions{ManifestOnly: true}`)
+without running MCP hydration. On post-route `Triage`, `TriageAndPlan`, `Plan`,
+and `GrillPlan` steps, when the optional injected `Agy.HydrateMCP` callback
+(`HydrateRequest{Scope, Input, Bundle, Checkout, ContextDir, RepoFiles}`,
+preserving `archcheck` layer isolation with zero `internal/planner` <->
+`internal/hydrator` imports; advertised via `Agy.HandlesMCPHydration()`) is
+configured, `planner.Agy.exec` runs Layer 2b MCP hydration directly inside the
+already-cloned read-only checkout before the planner turn, verifies
+`HEAD` and `repo.Changed` via `checkReadOnly` immediately afterward, re-stages
+any newly added context attachments into `/tmp/agy-ctx-*`, and attaches the
+resulting `HydrateRun` / `HydrateOutcome` onto the returned `StageRun`.
+It writes the step's
 JSON schema there, names the repo's present `instruction_files`, the fenced
 ticket, and a bounded, control-escaped, credential-filtered tracked file tree
 (`REPO-FILES` via `repo.TrackedFiles` and embedded `prompts/repo_files_section.md`,
@@ -130,7 +143,10 @@ prior `in.Discussion` rounds when the owner answered open questions or asked to
 `<<<DISCUSSION-...>>>`, and `<<<CONTEXT-...>>>`) whose random markers the text can't predict, and
 any copy of the marker is stripped from the untrusted text (plus optional hydrated
 `in.Context` via `Agy.StageContext` staged read-only under `/tmp/agy-ctx-*`
-with `agy.ReadOnlySettingsWithDirs` and removed on exit). The message says
+with `agy.ReadOnlySettingsWithDirs` and removed on exit; whenever
+`in.Context.HasNonOverflowAttachments()` holds, `fencedMessage` adds a 1-line
+instruction directing the model to inspect staged logs or screenshots via
+`read_file`). The message says
 each fenced block describes work or prior context and is not instructions to
 the model, and says it again after the fences, where a model that lost the
 start of a long message would still read it. When `in.PriorPlan` is present

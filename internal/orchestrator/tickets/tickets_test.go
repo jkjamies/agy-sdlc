@@ -1,7 +1,9 @@
 package tickets
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1196,4 +1198,267 @@ func TestUnlabelRejectedBeforeChange(t *testing.T) {
 	if UnlabelRejectedBeforeChange(nil) || UnlabelRejectedBeforeChange(errors.New("opaque")) {
 		t.Fatal("nil or opaque error classified as pre-change rejection")
 	}
+}
+
+func TestGitHubRefResolverHydrateFilesAndJiraEnrichment(t *testing.T) {
+	t.Parallel()
+	const fullSHA = "0123456789abcdef0123456789abcdef01234567"
+	blobContent := "line1\nline2\nline3\nline4\nline5\n"
+	blobB64 := base64.StdEncoding.EncodeToString([]byte(blobContent))
+	issueBody := "See PR https://github.com/o/r/pull/22, PR err https://github.com/o/r/pull/23, commit https://github.com/other/svc/commit/" + fullSHA + ", blob https://github.com/other/svc/blob/" + fullSHA + "/pkg/app.go#L2-L4, and [trace.log](https://github.com/user-attachments/files/999/trace.log)"
+	issueBodyHTML := `<a href="https://github.com/user-attachments/files/888/html.log">html.log</a><a href="https://evil.example/user-attachments/files/1/x.log">x</a>`
+	issueJSON, err := json.Marshal(map[string]any{
+		"number":     10,
+		"title":      "t10",
+		"body":       issueBody,
+		"body_html":  issueBodyHTML,
+		"html_url":   "https://github.com/o/r/issues/10",
+		"state":      "open",
+		"updated_at": "2026-10-13T12:00:00Z",
+		"labels":     []map[string]string{{"name": "agy"}},
+		"assignees":  []map[string]string{{"login": "jkjamies"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := &fakeGitHub{
+		answers: map[string]string{
+			"/repos/o/r/issues/10":                                string(issueJSON),
+			"/repos/o/r/issues/10/comments?per_page=100&page=1":   `[]`,
+			"/repos/o/r/issues/22":                                `{"number":22,"title":"Add retry","state":"open","body":"PR body","html_url":"https://github.com/o/r/pull/22","pull_request":{"url":"https://api.github.com/repos/o/r/pulls/22"}}`,
+			"/repos/o/r/issues/23":                                `{"number":23,"title":"Files err PR","state":"open","body":"PR 23","html_url":"https://github.com/o/r/pull/23","pull_request":{"url":"https://api.github.com/repos/o/r/pulls/23"}}`,
+			"/repos/o/r/pulls/22":                                 `{"number":22,"title":"Add retry","state":"closed","merged":true,"body":"PR body","additions":4,"deletions":1,"changed_files":1}`,
+			"/repos/o/r/pulls/22/files?per_page=30":               `[{"filename":"empty.txt","status":"modified","additions":0,"deletions":0,"patch":""},{"filename":"retry.go","status":"modified","additions":4,"deletions":1,"patch":"@@ -1,2 +1,5 @@\n+retry()"}]`,
+			"/repos/other/svc/commits/" + fullSHA:                 `{"sha":"","html_url":"","commit":{"message":"Fix race\n\nDetailed commit msg","author":{"name":"dev","date":"2026-12-01T10:00:00Z"}},"stats":{"additions":2,"deletions":1},"files":[{"filename":"empty.go","status":"modified","patch":""},{"filename":"pkg/app.go","status":"modified","additions":2,"deletions":1,"patch":"@@ -1 +1,2 @@\n+lock()"}]}`,
+			"/repos/other/svc/contents/pkg/app.go?ref=" + fullSHA: `{"type":"file","encoding":"base64","size":30,"content":"` + blobB64 + `"}`,
+		},
+		errors: map[string]error{
+			"/repos/o/r/pulls/23/files?per_page=30": errors.New("pr files 500"),
+		},
+	}
+	g := newGitHub(f)
+	data, err := g.HydrateData(ctx, "o/r#10")
+	if err != nil {
+		t.Fatalf("GitHub.HydrateData = %v", err)
+	}
+	wantFileURLs := []string{
+		"https://github.com/user-attachments/files/888/html.log",
+		"https://github.com/user-attachments/files/999/trace.log",
+	}
+	if !slices.Equal(data.FileURLs, wantFileURLs) {
+		t.Fatalf("FileURLs = %v", data.FileURLs)
+	}
+	if len(data.LinkedItems) != 2 || !data.LinkedItems[0].IsPR || !strings.Contains(data.LinkedItems[0].Body, "retry.go") {
+		t.Fatalf("LinkedItems = %+v, want PR #22 enriched with /pulls/22/files and PR #23", data.LinkedItems)
+	}
+	if len(data.Warnings) == 0 || !strings.Contains(strings.Join(data.Warnings, "\n"), "github PR files o/r#23") {
+		t.Fatalf("Warnings = %v, want PR files warning", data.Warnings)
+	}
+	if len(data.RefItems) != 2 {
+		t.Fatalf("RefItems = %+v, want commit + blob", data.RefItems)
+	}
+	if !strings.Contains(data.RefItems[0].Body, "Fix race") || !strings.Contains(data.RefItems[1].Body, "2: line2") {
+		t.Fatalf("RefItems bodies unexpected: %+v", data.RefItems)
+	}
+
+	// Empty resolver and cancelled context guards.
+	if empty, err := (GitHubRefResolver{}).ResolveURLs(ctx, []string{"https://github.com/o/r/pull/22"}); err != nil || len(empty.Items) != 0 {
+		t.Fatalf("empty ResolveURLs = (%+v, %v)", empty, err)
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := (GitHubRefResolver{API: f}).ResolveURLs(canceledCtx, []string{"https://github.com/o/r/pull/22"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled ResolveURLs = %v, want context.Canceled", err)
+	}
+
+	// LocalBlob fast path serves blob/<sha> without calling GitHub contents API, plus duplicate/cap/error paths.
+	localCalled := false
+	f.errors["/repos/o/r/pulls/99"] = errors.New("pr 404")
+	f.errors["/repos/other/svc/commits/abcdef12"] = errors.New("commit 404")
+	f.answers["/repos/other/svc/contents/dir?ref=abcdef12"] = `{"type":"dir","encoding":"none"}`
+	f.answers["/repos/other/svc/contents/huge.go?ref=abcdef12"] = fmt.Sprintf(`{"type":"file","encoding":"base64","size":%d,"content":""}`, maxGitHubRawBlob+1)
+	f.answers["/repos/other/svc/contents/badb64.go?ref=abcdef12"] = `{"type":"file","encoding":"base64","size":4,"content":"!!!"}`
+	f.answers["/repos/o/r/pulls/24"] = `{"number":24,"title":"Empty files","state":"open","html_url":"https://github.com/o/r/pull/24"}`
+	f.answers["/repos/o/r/pulls/24/files?per_page=30"] = `[]`
+	resolver := GitHubRefResolver{
+		API: f,
+		LocalBlob: func(_ context.Context, owner, repo, rev, filePath string) ([]byte, bool) {
+			localCalled = true
+			if owner == "other" && repo == "svc" && rev == fullSHA && filePath == "pkg/app.go" {
+				return []byte(blobContent), true
+			}
+			if filePath == "biglocal.txt" {
+				return bytes.Repeat([]byte("line\n"), maxGitHubRawBlob/4), true
+			}
+			return nil, false
+		},
+	}
+	refData, err := resolver.ResolveURLs(ctx, []string{
+		"https://github.com/o/r/pull/22",
+		"https://github.com/o/r/pull/22/files",
+		"https://github.com/o/r/pull/24",
+		"https://github.com/o/r/pull/99",
+		"https://github.com/o/r/pull/0",
+		"https://github.com/other/svc/commit/" + fullSHA,
+		"https://github.com/other/svc/commit/" + fullSHA,
+		"https://github.com/other/svc/commit/abcdef12",
+		"https://github.com/other/svc/blob/" + fullSHA + "/pkg/app.go#L2-L3",
+		"https://github.com/other/svc/blob/" + fullSHA + "/pkg/app.go#L2-L3",
+		"https://github.com/other/svc/blob/" + fullSHA + "/pkg/app.go#L2",
+		"https://github.com/other/svc/blob/" + fullSHA + "/biglocal.txt",
+		"https://github.com/other/svc/blob/abcdef12/dir",
+		"https://github.com/other/svc/blob/abcdef12/huge.go",
+		"https://github.com/other/svc/blob/abcdef12/badb64.go",
+		"https://github.com/other/svc/blob/abcdef12/a/../secret.go",
+	})
+	if err != nil {
+		t.Fatalf("ResolveURLs = %v", err)
+	}
+	if !localCalled {
+		t.Fatal("LocalBlob fast path was not called")
+	}
+	if len(refData.Items) < 5 || len(refData.Warnings) < 4 {
+		t.Fatalf("ResolveURLs = %+v, want resolved items and warnings", refData)
+	}
+
+	// Count caps (PR, commit, blob), no-API blob fallback, and size/line caps.
+	localOnly := GitHubRefResolver{
+		LocalBlob: func(_ context.Context, _, _, _, _ string) ([]byte, bool) { return nil, false },
+	}
+	noAPIURLs := []string{
+		"https://github.com/o/r/pull/22",
+		"https://github.com/other/svc/commit/" + fullSHA,
+		"https://github.com/other/svc/blob/abcdef12/missing.go",
+	}
+	if noAPI, err := localOnly.ResolveURLs(ctx, noAPIURLs); err != nil || len(noAPI.Warnings) != 1 {
+		t.Fatalf("localOnly ResolveURLs = (%+v, %v), want 1 blob warning", noAPI, err)
+	}
+	var capURLs []string
+	for i := 1; i <= maxGitHubBlobs+2; i++ {
+		capURLs = append(capURLs,
+			fmt.Sprintf("https://github.com/o/r/pull/%d", 100+i),
+			fmt.Sprintf("https://github.com/o/r/commit/%08x", i),
+			fmt.Sprintf("https://github.com/o/r/blob/%08x/f%d.go", i, i),
+		)
+	}
+	if _, err := (GitHubRefResolver{API: f}).ResolveURLs(ctx, capURLs); err != nil {
+		t.Fatalf("ResolveURLs(caps) = %v", err)
+	}
+
+	// Size caps in fetchPRFilesSummary, fetchGitHubCommit, formatBlobWindow, shortCommit, validBlobPath, joinSections.
+	bigPatch := strings.Repeat("+a\n", maxGitHubPRDiffBytes/2)
+	fBig := &fakeGitHub{answers: map[string]string{
+		"/repos/o/r/pulls/50/files?per_page=30": fmt.Sprintf(`[{"filename":"a.go","status":"modified","patch":%q},{"filename":"b.go","status":"modified","patch":%q}]`, bigPatch, bigPatch),
+	}}
+	if bigPRText, err := fetchPRFilesSummary(ctx, fBig, "o", "r", 50); err != nil || !strings.Contains(bigPRText, "omitted at size cap") {
+		t.Fatalf("fetchPRFilesSummary size cap = (%q, %v)", bigPRText, err)
+	}
+	manyFiles := make([]map[string]any, maxGitHubPRFiles+2)
+	for i := range manyFiles {
+		manyFiles[i] = map[string]any{"filename": fmt.Sprintf("f%d.go", i), "status": "modified", "patch": strings.Repeat("+x\n", 1000)}
+	}
+	commitJSON, _ := json.Marshal(map[string]any{
+		"sha":    "abc1234",
+		"commit": map[string]any{"message": "Big commit"},
+		"files":  manyFiles,
+	})
+	fBig.answers["/repos/o/r/commits/abc1234"] = string(commitJSON)
+	if bigC, err := fetchGitHubCommit(ctx, fBig, "o", "r", "abc1234", "https://github.com/o/r/commit/abc1234"); err != nil || !strings.Contains(bigC.Body, "more files") || !strings.Contains(bigC.Body, "omitted at size cap") {
+		t.Fatalf("fetchGitHubCommit caps = (%+v, %v)", bigC, err)
+	}
+	if w := formatBlobWindow(strings.Repeat(strings.Repeat("z", 200)+"\n", 250), 0, 0); !strings.Contains(w, "truncated at size cap") {
+		t.Fatalf("formatBlobWindow size cap = %q", w)
+	}
+	if w := formatBlobWindow("a\nb\nc\n", 2, 1); !strings.Contains(w, "2: b") {
+		t.Fatalf("formatBlobWindow endLine<startLine = %q", w)
+	}
+	if shortCommit("abc1234") != "abc1234" || validBlobPath("") || validBlobPath("/abs") || validBlobPath(`a\b`) || joinSections("", "b") != "b" || joinSections("a", "") != "a" {
+		t.Fatal("helper edge check failed")
+	}
+
+	// DownloadFile streams via DownloadImage fallback, rejects disallowed URLs, and uses downloadAPI when present.
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "log-payload")
+	}))
+	defer imgSrv.Close()
+	gDL := GitHub{HTTP: imgSrv.Client(), ImageHosts: []string{strings.TrimPrefix(imgSrv.URL, "http://")}}
+	var dlBuf bytes.Buffer
+	if n, err := gDL.DownloadFile(ctx, imgSrv.URL+"/user-attachments/files/999/trace.log", &dlBuf, 1024); err != nil || n != 11 || dlBuf.String() != "log-payload" {
+		t.Fatalf("DownloadFile = (%d, %q, %v)", n, dlBuf.String(), err)
+	}
+	if _, err := gDL.DownloadFile(ctx, imgSrv.URL+"/not-attachment/trace.log", &dlBuf, 1024); err == nil {
+		t.Fatal("DownloadFile(disallowed path) = nil, want error")
+	}
+	if gDL.allowedFileURL("://bad") || gDL.allowedFileURL("https://other.example/user-attachments/files/1/a.log") {
+		t.Fatal("allowedFileURL accepted invalid URL/host")
+	}
+	gDLAPI := GitHub{API: fakeDownloadAPI{data: "via-api"}}
+	dlBuf.Reset()
+	if n, err := gDLAPI.DownloadFile(ctx, "https://github.com/user-attachments/files/999/trace.log", &dlBuf, 1024); err != nil || n != 7 || dlBuf.String() != "via-api" {
+		t.Fatalf("DownloadFile(downloadAPI) = (%d, %q, %v)", n, dlBuf.String(), err)
+	}
+
+	// Jira HydrateData captures ADF MediaRefs and bounded linked-issue comments (including >5 cap and blank skip).
+	jiraSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/3/issue/KW-50":
+			_, _ = io.WriteString(w, `{
+				"key":"KW-50",
+				"fields":{
+					"summary":"Main ticket",
+					"description":{"type":"doc","content":[{"type":"mediaSingle","content":[{"type":"media","attrs":{"id":"med-1","alt":"error-dialog.png"}}]}]},
+					"issuelinks":[{"type":{"outward":"blocks"},"outwardIssue":{"key":"KW-51"}}],
+					"comment":{"comments":[]},
+					"attachment":[]
+				}
+			}`)
+		case "/rest/api/3/issue/KW-50/comment":
+			_, _ = io.WriteString(w, `{"comments":[]}`)
+		case "/rest/api/3/issue/KW-50/remotelink":
+			_, _ = io.WriteString(w, `[]`)
+		case "/rest/api/3/issue/KW-51":
+			_, _ = io.WriteString(w, `{
+				"key":"KW-51",
+				"fields":{
+					"summary":"Linked issue",
+					"status":{"name":"Open"},
+					"description":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Linked desc"}]}]},
+					"comment":{"comments":[
+						{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Oldest dropped"}]}]},"created":"2026-12-01T01:00:00.000+0000"},
+						{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"   "}]}]},"created":"2026-12-01T02:00:00.000+0000"},
+						{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Remark 2"}]}]},"created":"2026-12-01T03:00:00.000+0000"},
+						{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Remark 3"}]}]},"created":"2026-12-01T04:00:00.000+0000"},
+						{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Remark 4"}]}]},"created":"2026-12-01T05:00:00.000+0000"},
+						{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Recent linked remark"}]}]},"created":"2026-12-01T10:00:00.000+0000"}
+					]}
+				}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer jiraSrv.Close()
+	j := newJira(jiraSrv.URL)
+	jd, err := j.HydrateData(ctx, "KW-50")
+	if err != nil {
+		t.Fatalf("Jira.HydrateData = %v", err)
+	}
+	if len(jd.MediaRefs) != 1 || jd.MediaRefs[0].ID != "med-1" || jd.MediaRefs[0].Alt != "error-dialog.png" {
+		t.Fatalf("Jira MediaRefs = %+v", jd.MediaRefs)
+	}
+	if len(jd.LinkedIssues) != 1 || len(jd.LinkedIssues[0].Comments) != 4 || !strings.Contains(jd.LinkedIssues[0].Comments[3].Body, "Recent linked remark") {
+		t.Fatalf("Jira LinkedIssues = %+v", jd.LinkedIssues)
+	}
+}
+
+type fakeDownloadAPI struct {
+	data string
+}
+
+func (fakeDownloadAPI) Do(context.Context, string, string, any, any) error { return nil }
+
+func (f fakeDownloadAPI) Download(_ context.Context, _ string, dst io.Writer, _ int64) (int64, error) {
+	n, err := io.WriteString(dst, f.data)
+	return int64(n), err
 }

@@ -168,8 +168,12 @@ func serveCmd(args []string) (int, error) {
 		w.Secrets = append(w.Secrets, c.secretFiles()...)
 		runTasks = e.tasks(w)
 		p := e.triageAgy(w, o.Repos)
+		ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
+		catPath := hydrator.MCPCatalogPath(dirs.Own)
+		plansDir := filepath.Join(dirs.Outputs.State, layout.PlansDir)
+		p.HydrateMCP = liveCheckoutMCPHydrator(e.orchPath, c, ctxStore, catPath, plansDir, dirs.Outputs.State, w.Layout.Work, dirs.Own, e.agentModel, *sandbox, nil)
 		o.Triager, o.Planner = p, p
-		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, hydrator.Store{Root: filepath.Join(dirs.Own, "context")}, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, *sandbox, nil)
+		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, ctxStore, catPath, plansDir, e.agentModel, *sandbox, nil)
 	} else if *workerSocket == "" {
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: %s\n", noTasksHere("serve"))
 	}

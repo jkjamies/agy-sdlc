@@ -201,29 +201,23 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		t.Errorf("the page's setup wrote\n%v\nwhere the CLI's wrote\n%v", got, cli)
 	}
 
-	// Hydrator limits and MCP settings (including per-server modes) stay identical between CLI and Setup page.
+	// Hydrator limits and MCP settings stay identical between CLI and Setup page.
 	t.Setenv("HOME", cliHome)
-	run(hydratorCmd, "set", "--max-file-mb", "25", "--max-total-mb", "100", "--max-files", "12")
+	run(hydratorCmd, "set", "--max-file-mb", "25", "--max-total-mb", "100", "--max-files", "12", "--max-tokens", "300000")
 	run(hydratorCmd, "mcp", "set",
 		"--tool", "google-developer-knowledge/search_documents",
-		"--tool", "coderabbit_coderabbit/get_architecture_capabilities",
-		"--mode", "coderabbit_coderabbit=ticket",
-		"--mode", "google-developer-knowledge=links")
+		"--tool", "coderabbit_coderabbit/get_architecture_capabilities")
 	t.Setenv("HOME", pageHome)
 	must(s.Hydrator(page.HydratorForm{
 		MaxFileMB:  "25",
 		MaxTotalMB: "100",
 		MaxFiles:   "12",
+		MaxTokens:  "300000",
 	}))
 	must(s.HydratorMCP(page.HydratorMCPForm{
 		Tools: []string{
 			"coderabbit_coderabbit/get_architecture_capabilities",
 			"google-developer-knowledge/search_documents",
-		},
-		Modes: map[string]string{
-			"coderabbit_coderabbit":      "ticket",
-			"google-developer-knowledge": "links",
-			"unselected-server":          "ticket",
 		},
 	}))
 	if !reflect.DeepEqual(homeFiles(t, pageHome), homeFiles(t, cliHome)) {

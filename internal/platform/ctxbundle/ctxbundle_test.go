@@ -2,6 +2,7 @@ package ctxbundle
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -400,7 +401,6 @@ func TestMCPConfigAndCatalogHelpers(t *testing.T) {
 		{Servers: []MCPServerConfig{{Name: "*", Tools: []string{"t"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"a"}}, {Name: "srv", Tools: []string{"b"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv"}}},
-		{Servers: []MCPServerConfig{{Name: "srv", Mode: "all", Tools: []string{"a"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"*"}}}},
 		{Servers: []MCPServerConfig{{Name: "srv", Tools: []string{"a", "a"}}}},
 	}
@@ -408,39 +408,6 @@ func TestMCPConfigAndCatalogHelpers(t *testing.T) {
 		if err := (Config{MCP: bad}).Validate(); err == nil {
 			t.Errorf("Config{MCP: %+v}.Validate() = nil, want error", bad)
 		}
-	}
-
-	if !ValidMCPMode(MCPModeLinks) || !ValidMCPMode(MCPModeTicket) || ValidMCPMode("") || ValidMCPMode("all") {
-		t.Fatal("ValidMCPMode returned unexpected result")
-	}
-	if built.HasTicketMode() || built.ServerMode("knowledge-catalog") != MCPModeLinks || built.ServerMode("missing") != MCPModeLinks {
-		t.Fatalf("default mode helpers unexpected: %+v", built)
-	}
-	withModes, err := BuildMCPConfigWithModes(
-		[]string{"knowledge-catalog/search_entries", "google-developer-knowledge/search_documents"},
-		map[string]string{
-			"knowledge-catalog":          MCPModeTicket,
-			"google-developer-knowledge": MCPModeLinks,
-			"unused-server":              MCPModeTicket,
-		},
-	)
-	if err != nil {
-		t.Fatalf("BuildMCPConfigWithModes = %v", err)
-	}
-	if !withModes.HasTicketMode() || withModes.ServerMode("knowledge-catalog") != MCPModeTicket || withModes.ServerMode("google-developer-knowledge") != MCPModeLinks {
-		t.Fatalf("withModes mode helpers unexpected: %+v", withModes)
-	}
-	if withModes.Servers[0].Name != "google-developer-knowledge" || withModes.Servers[0].Mode != "" || withModes.Servers[1].Name != "knowledge-catalog" || withModes.Servers[1].Mode != MCPModeTicket {
-		t.Fatalf("withModes.Servers = %+v, want omitted links mode and persisted ticket mode", withModes.Servers)
-	}
-	if _, err := BuildMCPConfigWithModes([]string{"srv/tool"}, map[string]string{"srv": "bogus"}); err == nil {
-		t.Fatal("BuildMCPConfigWithModes(bogus mode) = nil, want error")
-	}
-	if _, err := BuildMCPConfigWithModes([]string{"srv/tool"}, map[string]string{"*": MCPModeTicket}); err == nil {
-		t.Fatal("BuildMCPConfigWithModes(invalid server) = nil, want error")
-	}
-	if err := (MCPConfig{Servers: []MCPServerConfig{{Name: "srv", Mode: MCPModeLinks, Tools: []string{"a"}}}}).Validate(); err != nil {
-		t.Fatalf("explicit links mode Validate = %v", err)
 	}
 
 	cat := MCPCatalog{
@@ -452,5 +419,193 @@ func TestMCPConfigAndCatalogHelpers(t *testing.T) {
 	}
 	if cat.StandaloneCount() != 1 || cat.PluginCount() != 1 || cat.ToolCount() != 2 {
 		t.Fatalf("catalog counts = (%d, %d, %d), want (1, 1, 2)", cat.StandaloneCount(), cat.PluginCount(), cat.ToolCount())
+	}
+}
+
+func TestLimitsMaxTokensFingerprintInlineAndManifestOnly(t *testing.T) {
+	t.Parallel()
+	if got := (Config{}).EffectiveLimits().MaxTokens; got != DefaultMaxTokens {
+		t.Fatalf("default MaxTokens = %d, want %d", got, DefaultMaxTokens)
+	}
+	cfg := Config{Limits: LimitsConfig{MaxTokens: 250_000}}
+	if cfg.IsDefault() {
+		t.Fatal("Config with MaxTokens reported IsDefault() = true")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Config{MaxTokens: 250000}.Validate() = %v", err)
+	}
+	if got := cfg.EffectiveLimits().MaxTokens; got != 250_000 {
+		t.Fatalf("EffectiveLimits().MaxTokens = %d, want 250000", got)
+	}
+	for _, bad := range []int64{-1, MaxConfigTokens + 1} {
+		if err := (Config{Limits: LimitsConfig{MaxTokens: bad}}).Validate(); err == nil {
+			t.Errorf("Config{MaxTokens: %d}.Validate() = nil, want error", bad)
+		}
+	}
+
+	validFP := strings.Repeat("a", 64)
+	if err := (Bundle{Version: 1, RecordID: "KW-1", MCPFingerprint: validFP}).Validate(); err != nil {
+		t.Fatalf("Validate(valid fingerprint) = %v", err)
+	}
+	if err := (Bundle{Version: 1, RecordID: "KW-1", MCPFingerprint: "not-a-sha"}).Validate(); err == nil {
+		t.Fatal("Validate(bad fingerprint) = nil, want error")
+	}
+
+	onlyOverflow := Bundle{
+		Version:  1,
+		RecordID: "KW-2",
+		Attachments: []Attachment{
+			{Name: "01-item.md", SourceID: "overflow:item-1", Kind: "text", SHA256: validFP},
+		},
+	}
+	if onlyOverflow.HasNonOverflowAttachments() {
+		t.Fatal("HasNonOverflowAttachments = true for overflow-only bundle")
+	}
+	withReal := onlyOverflow.Clone()
+	withReal.Attachments = append(withReal.Attachments, Attachment{Name: "02-app.log", SourceID: "att:1", Kind: "text", SHA256: validFP})
+	if !withReal.HasNonOverflowAttachments() {
+		t.Fatal("HasNonOverflowAttachments = false when non-overflow attachment is present")
+	}
+
+	big := Bundle{Version: 1, RecordID: "KW-3"}
+	for i := range 80 {
+		id := fmt.Sprintf("item-%03d", i)
+		name := fmt.Sprintf("%02d-item.md", i+1)
+		big.Items = append(big.Items, Item{
+			ID:         id,
+			Kind:       "comment",
+			Title:      "Comment " + id,
+			Body:       strings.Repeat("x", 1800),
+			StagedFile: name,
+		})
+		big.Attachments = append(big.Attachments, Attachment{
+			Name:     name,
+			SourceID: "overflow:" + id,
+			Kind:     "text",
+			Summary:  strings.Repeat("summary ", 30),
+			SHA256:   validFP,
+		})
+	}
+	bounded := big.InlineBounded(MaxInlineJSONBytes)
+	raw, err := json.Marshal(bounded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > MaxInlineJSONBytes {
+		t.Fatalf("InlineBounded marshaled to %d bytes, want <= %d", len(raw), MaxInlineJSONBytes)
+	}
+
+	b := Bundle{
+		Version:  1,
+		RecordID: "KW-4",
+		Items: []Item{
+			{ID: "c1", Kind: "comment", Title: "Short comment", Body: "concise body", StagedFile: "01-c1.md"},
+			{ID: "c2", Kind: "mcp", Title: "Distilled fact", Ref: "docs/api", Body: "clipped body", Truncated: true, StagedFile: "02-c2.md"},
+		},
+		Attachments: []Attachment{
+			{Name: "01-c1.md", SourceID: "overflow:c1", Kind: "text", SHA256: validFP},
+			{Name: "02-c2.md", SourceID: "overflow:c2", Kind: "text", SHA256: validFP},
+			{Name: "03-trace.log", SourceID: "ghfile:1", OrigName: "trace.log", Kind: "text", MIME: "text/plain", Size: 512, Summary: "error trace", SHA256: validFP},
+		},
+	}
+	normal := FormatPromptOpts(b, "/tmp/agy-ctx-test", PromptOptions{})
+	if !strings.Contains(normal, "concise body") {
+		t.Fatalf("normal prompt missing inline body:\n%s", normal)
+	}
+	if strings.Contains(normal, "/tmp/agy-ctx-test/01-c1.md") {
+		t.Fatalf("normal prompt unexpectedly printed overflow pointer for non-truncated item:\n%s", normal)
+	}
+	if !strings.Contains(normal, "Full text staged read-only at /tmp/agy-ctx-test/02-c2.md (inspect with read_file).") {
+		t.Fatalf("normal prompt missing staged pointer for truncated item:\n%s", normal)
+	}
+	if strings.Contains(normal, "Attachments:\n- 01-c1.md") || strings.Contains(normal, "02-c2.md (text") {
+		t.Fatalf("normal prompt listed internal overflow attachment under Attachments:\n%s", normal)
+	}
+	if !strings.Contains(normal, "trace.log (text, text/plain, 512 bytes) at /tmp/agy-ctx-test/03-trace.log — error trace") {
+		t.Fatalf("normal prompt missing real attachment entry:\n%s", normal)
+	}
+
+	manifest := FormatPromptOpts(b, "/tmp/agy-ctx-test", PromptOptions{ManifestOnly: true})
+	if strings.Contains(manifest, "concise body") || strings.Contains(manifest, "clipped body") {
+		t.Fatalf("manifest prompt inlined item bodies when stagedDir was set:\n%s", manifest)
+	}
+	if !strings.Contains(manifest, "staged read-only at /tmp/agy-ctx-test/01-c1.md") || !strings.Contains(manifest, "staged read-only at /tmp/agy-ctx-test/02-c2.md") {
+		t.Fatalf("manifest prompt missing staged paths:\n%s", manifest)
+	}
+
+	manifestNoDir := FormatPromptOpts(b, "", PromptOptions{ManifestOnly: true})
+	if !strings.Contains(manifestNoDir, "concise body") {
+		t.Fatalf("manifest prompt without stagedDir lost bounded inline preview:\n%s", manifestNoDir)
+	}
+
+	// InlineBounded trims optional metadata before touching user attachments and
+	// never drops accepted user attachment manifests.
+	maxUserAtts := Bundle{Version: 1, RecordID: "KW-5"}
+	for i := range MaxConfigFiles {
+		maxUserAtts.Attachments = append(maxUserAtts.Attachments, Attachment{
+			Name:     fmt.Sprintf("%012x-shot-%03d.png", i+1, i+1),
+			OrigName: fmt.Sprintf("screenshot-with-long-name-%03d.png", i+1),
+			SourceID: fmt.Sprintf("jira:%d", i+1),
+			Source:   "jira",
+			MIME:     "image/png",
+			Kind:     "image",
+			Size:     2048,
+			SHA256:   validFP,
+			URL:      fmt.Sprintf("https://acme.atlassian.net/rest/api/3/attachment/content/%d", i+1),
+			Summary:  strings.Repeat("metadata ", 25),
+		})
+	}
+	maxUserAtts.Attachments = append(maxUserAtts.Attachments, Attachment{
+		Name:          "archive.zip",
+		OrigName:      "archive.zip",
+		Kind:          "skipped",
+		MIME:          "application/zip",
+		Size:          4096,
+		SkippedReason: "unsupported archive",
+	})
+	boundedUsers := maxUserAtts.InlineBounded(MaxInlineJSONBytes)
+	rawUsers, err := json.Marshal(boundedUsers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawUsers) > MaxInlineJSONBytes {
+		t.Fatalf("InlineBounded(200 user attachments) marshaled to %d bytes, want <= %d", len(rawUsers), MaxInlineJSONBytes)
+	}
+	if len(boundedUsers.Attachments) != MaxConfigFiles {
+		t.Fatalf("InlineBounded(200 user attachments) kept %d attachments, want %d", len(boundedUsers.Attachments), MaxConfigFiles)
+	}
+	if err := boundedUsers.Validate(); err != nil {
+		t.Fatalf("InlineBounded(200 user attachments) Validate = %v", err)
+	}
+
+	// Dropping skipped attachment notices frees space without stripping metadata
+	// from accepted user attachments when that alone fits maxBytes.
+	skipTrim := Bundle{
+		Version:  1,
+		RecordID: "KW-6",
+		Attachments: []Attachment{
+			{Name: "01-keep.png", OrigName: "keep.png", Kind: "image", MIME: "image/png", Size: 128, SHA256: validFP, Summary: "important"},
+			{Name: "02-drop.zip", OrigName: "drop.zip", Kind: "skipped", MIME: "application/zip", Size: 999, SkippedReason: strings.Repeat("reason ", 60)},
+		},
+	}
+	skipBounded := skipTrim.InlineBounded(500)
+	if len(skipBounded.Attachments) != 1 || skipBounded.Attachments[0].Summary != "important" {
+		t.Fatalf("skipTrim.InlineBounded(500) = %+v, want accepted attachment with Summary intact", skipBounded.Attachments)
+	}
+
+	// Even when accepted user attachment manifests alone exceed maxBytes, all
+	// accepted user attachment manifests are preserved and render cleanly.
+	tiny := boundedUsers.InlineBounded(200)
+	if len(tiny.Attachments) != MaxConfigFiles {
+		t.Fatalf("InlineBounded(200) dropped user attachments: got %d, want %d", len(tiny.Attachments), MaxConfigFiles)
+	}
+	strippedPrompt := FormatPrompt(Bundle{
+		Version:     1,
+		RecordID:    "KW-5",
+		Attachments: tiny.Attachments[:1],
+	}, "/tmp/agy-ctx-test")
+	wantLine := fmt.Sprintf("- %s (image, 2048 bytes) at /tmp/agy-ctx-test/%s", tiny.Attachments[0].Name, tiny.Attachments[0].Name)
+	if !strings.Contains(strippedPrompt, wantLine) {
+		t.Fatalf("stripped attachment prompt = %q, want %q", strippedPrompt, wantLine)
 	}
 }

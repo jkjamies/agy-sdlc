@@ -67,6 +67,12 @@ type JiraRemoteLink struct {
 	Relationship string
 }
 
+// MediaRef records one inline ADF media reference discovered in a Jira issue.
+type MediaRef struct {
+	ID  string
+	Alt string
+}
+
 // JiraLinkedIssue describes a parent or linked Jira issue.
 type JiraLinkedIssue struct {
 	Key         string
@@ -76,12 +82,14 @@ type JiraLinkedIssue struct {
 	URL         string
 	Description string
 	Links       []LinkRef
+	Comments    []Remark
 }
 
 // JiraData holds deterministic native context fetched for one Jira issue.
 type JiraData struct {
 	DescriptionLinks []LinkRef
 	MediaIDs         []string
+	MediaRefs        []MediaRef
 	Comments         []Remark
 	CommentLinks     []LinkRef
 	Attachments      []JiraAttachment
@@ -102,13 +110,34 @@ type GitHubLinkedItem struct {
 	Body   string
 }
 
-// GitHubData holds pre-pickup comments, embedded image URLs, and same-org linked items.
+// GitHubRefItem summarizes one explicitly cited non-issue GitHub URL (pull
+// request, commit, or blob/<sha> permalink).
+type GitHubRefItem struct {
+	ID    string
+	Kind  string
+	Title string
+	URL   string
+	Body  string
+}
+
+// GitHubRefData holds deterministically resolved non-issue GitHub URL items.
+type GitHubRefData struct {
+	Items        []GitHubRefItem
+	ResolvedURLs []string
+	Warnings     []string
+}
+
+// GitHubData holds pre-pickup comments, embedded image/file attachment URLs,
+// same-org linked items, and resolved commit/blob permalink items.
 type GitHubData struct {
-	Comments       []Remark
-	ImageURLs      []string
-	KnownImageURLs []string
-	LinkedItems    []GitHubLinkedItem
-	Warnings       []string
+	Comments        []Remark
+	ImageURLs       []string
+	KnownImageURLs  []string
+	FileURLs        []string
+	LinkedItems     []GitHubLinkedItem
+	RefItems        []GitHubRefItem
+	ResolvedRefURLs []string
+	Warnings        []string
 }
 
 // JiraSource provides deterministic native hydration reads for Jira issues.
@@ -123,11 +152,24 @@ type GitHubSource interface {
 	DownloadImage(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error)
 }
 
-// Input bundles the ticket descriptor, optional source reader, and discussion text for Hydrate.
+// GitHubFileDownloader optionally downloads non-image GitHub issue file attachments
+// (github.com/user-attachments/files/...) with cross-host auth-stripping redirects.
+type GitHubFileDownloader interface {
+	DownloadFile(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error)
+}
+
+// GitHubRefSource resolves explicitly cited non-issue GitHub URLs (pull requests,
+// commits, and blob/<sha> permalinks) across any repository readable by the owner.
+type GitHubRefSource interface {
+	ResolveURLs(ctx context.Context, urls []string) (GitHubRefData, error)
+}
+
+// Input bundles the ticket descriptor, optional source readers, and discussion text for Hydrate.
 type Input struct {
 	Ticket     Ticket
 	Jira       JiraSource
 	GitHub     GitHubSource
+	GitHubRefs GitHubRefSource
 	ExtraTexts []string
 }
 
@@ -222,6 +264,9 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 	case rec.Source == task.SourceGitHub && in.GitHub != nil:
 		h.hydrateGitHub(ctx, rec, in.GitHub, existing, haveExisting, dlState, knownURLs, &linkCandidates, &b)
 	}
+	if in.GitHubRefs != nil {
+		h.hydrateGitHubRefs(ctx, in.GitHubRefs, knownURLs, linkCandidates, &b)
+	}
 
 	b.UnresolvedLinks = mergeLinks(linkCandidates, knownURLs, existing.UnresolvedLinks, &b.Warnings)
 	h.preserveMCPItems(rec.RecordID, existing, &b)
@@ -281,10 +326,10 @@ func (h Hydrator) hydrateJira(ctx context.Context, rec Ticket, js JiraSource, ex
 		*links = append(*links, linkCandidate{url: cl.URL, title: cl.Text, source: "jira-comment"})
 	}
 	if data.Parent != nil {
-		addJiraIssueItem("parent", *data.Parent, knownURLs, links, b)
+		addJiraIssueItem("parent", h.AgentMarker, *data.Parent, knownURLs, links, b)
 	}
 	for _, li := range data.LinkedIssues {
-		addJiraIssueItem("linked_issue", li, knownURLs, links, b)
+		addJiraIssueItem("linked_issue", h.AgentMarker, li, knownURLs, links, b)
 	}
 	for i, rl := range data.RemoteLinks {
 		*links = append(*links, linkCandidate{url: rl.URL, title: rl.Title, source: "jira-remotelink"})
@@ -302,7 +347,8 @@ func (h Hydrator) hydrateJira(ctx context.Context, rec Ticket, js JiraSource, ex
 			URL:    itemURL,
 		})
 	}
-	for _, att := range data.Attachments {
+	mediaLabels := mapJiraMediaToAttachments(data.MediaRefs, data.MediaIDs, data.Attachments)
+	for i, att := range data.Attachments {
 		if att.ContentURL != "" {
 			knownURLs[att.ContentURL] = true
 		}
@@ -317,8 +363,69 @@ func (h Hydrator) hydrateJira(ctx context.Context, rec Ticket, js JiraSource, ex
 				return js.DownloadAttachment(ctx, att.ContentURL, dst, maxB)
 			},
 		})
+		if label := mediaLabels[i]; label != "" && staged.Summary == "" {
+			staged.Summary = redactText(label)
+		}
 		b.Attachments = append(b.Attachments, staged)
 	}
+}
+
+func mapJiraMediaToAttachments(refs []MediaRef, mediaIDs []string, atts []JiraAttachment) map[int]string {
+	if len(atts) == 0 {
+		return nil
+	}
+	ordered := refs
+	if len(ordered) == 0 && len(mediaIDs) > 0 {
+		ordered = make([]MediaRef, 0, len(mediaIDs))
+		for _, id := range mediaIDs {
+			ordered = append(ordered, MediaRef{ID: id})
+		}
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+	labels := make(map[int]string, len(ordered))
+	used := make(map[int]bool, len(ordered))
+	for pos, mr := range ordered {
+		matchIdx := -1
+		if mr.ID != "" {
+			for i, att := range atts {
+				if used[i] {
+					continue
+				}
+				if strings.EqualFold(att.ID, mr.ID) || (att.ContentURL != "" && strings.Contains(att.ContentURL, mr.ID)) {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx < 0 && mr.Alt != "" {
+			for i, att := range atts {
+				if used[i] {
+					continue
+				}
+				if strings.EqualFold(att.Filename, mr.Alt) {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx < 0 && pos < len(atts) && !used[pos] && strings.HasPrefix(strings.ToLower(atts[pos].MIME), "image/") {
+			matchIdx = pos
+		}
+		if matchIdx < 0 {
+			continue
+		}
+		used[matchIdx] = true
+		label := fmt.Sprintf("inline media #%d", pos+1)
+		if mr.Alt != "" && !strings.EqualFold(mr.Alt, atts[matchIdx].Filename) {
+			label += fmt.Sprintf(" (%s)", mr.Alt)
+		} else if mr.ID != "" {
+			label += fmt.Sprintf(" (id: %s)", mr.ID)
+		}
+		labels[matchIdx] = label
+	}
+	return labels
 }
 
 func (h Hydrator) hydrateGitHub(ctx context.Context, rec Ticket, gs GitHubSource, existing ctxbundle.Bundle, haveExisting bool, dl *downloadState, knownURLs map[string]bool, links *[]linkCandidate, b *ctxbundle.Bundle) {
@@ -357,6 +464,12 @@ func (h Hydrator) hydrateGitHub(ctx context.Context, rec Ticket, gs GitHubSource
 			Body:   body,
 		})
 	}
+	for _, u := range data.ResolvedRefURLs {
+		if u != "" {
+			knownURLs[u] = true
+		}
+	}
+	appendGitHubRefItems(data.RefItems, knownURLs, b)
 	for _, rawImg := range data.KnownImageURLs {
 		if rawImg != "" {
 			knownURLs[rawImg] = true
@@ -377,6 +490,98 @@ func (h Hydrator) hydrateGitHub(ctx context.Context, rec Ticket, gs GitHubSource
 			fetch:    func(dst io.Writer, maxB int64) (int64, error) { return gs.DownloadImage(ctx, imgURL, dst, maxB) },
 		})
 		b.Attachments = append(b.Attachments, staged)
+	}
+	fileDownloader, hasFileDL := gs.(GitHubFileDownloader)
+	for i, fileURL := range data.FileURLs {
+		knownURLs[fileURL] = true
+		cleanURL := ctxbundle.StripURLQuery(fileURL)
+		if cleanURL != "" {
+			knownURLs[cleanURL] = true
+		}
+		orig := imageBaseName(cleanURL, i+1)
+		fetchFn := func(dst io.Writer, maxB int64) (int64, error) {
+			if hasFileDL {
+				return fileDownloader.DownloadFile(ctx, fileURL, dst, maxB)
+			}
+			return gs.DownloadImage(ctx, fileURL, dst, maxB)
+		}
+		staged := h.processDownload(ctx, dl, downloadSpec{
+			sourceID: "ghfile:" + cleanURL,
+			source:   task.SourceGitHub,
+			origName: orig,
+			url:      cleanURL,
+			fetch:    fetchFn,
+		})
+		b.Attachments = append(b.Attachments, staged)
+	}
+}
+
+func (h Hydrator) hydrateGitHubRefs(ctx context.Context, refs GitHubRefSource, knownURLs map[string]bool, candidates []linkCandidate, b *ctxbundle.Bundle) {
+	seen := map[string]bool{}
+	var ghURLs []string
+	for _, c := range candidates {
+		raw := strings.TrimSpace(c.url)
+		if raw == "" || knownURLs[raw] || seen[raw] {
+			continue
+		}
+		if !strings.HasPrefix(raw, "https://github.com/") {
+			continue
+		}
+		if rules := credentialURLRules(raw); len(rules) > 0 {
+			continue
+		}
+		seen[raw] = true
+		ghURLs = append(ghURLs, raw)
+	}
+	if len(ghURLs) == 0 {
+		return
+	}
+	res, err := refs.ResolveURLs(ctx, ghURLs)
+	if err != nil {
+		b.Warnings = append(b.Warnings, redactText("github ref hydration: "+err.Error()))
+	}
+	b.Warnings = append(b.Warnings, redactSlice(res.Warnings)...)
+	for _, u := range res.ResolvedURLs {
+		if u != "" {
+			knownURLs[u] = true
+		}
+	}
+	appendGitHubRefItems(res.Items, knownURLs, b)
+}
+
+func appendGitHubRefItems(items []GitHubRefItem, knownURLs map[string]bool, b *ctxbundle.Bundle) {
+	if len(items) == 0 {
+		return
+	}
+	seenID := make(map[string]bool, len(b.Items))
+	for _, it := range b.Items {
+		if it.ID != "" {
+			seenID[it.ID] = true
+		}
+	}
+	for _, ri := range items {
+		if ri.URL != "" {
+			knownURLs[ri.URL] = true
+		}
+		if ri.ID != "" && seenID[ri.ID] {
+			continue
+		}
+		if ri.ID != "" {
+			seenID[ri.ID] = true
+		}
+		itemURL := ri.URL
+		if rules := credentialURLRules(itemURL); len(rules) > 0 {
+			itemURL = ""
+		}
+		kind := cmpOr(ri.Kind, "linked_issue")
+		b.Items = append(b.Items, ctxbundle.Item{
+			ID:     ri.ID,
+			Kind:   kind,
+			Source: task.SourceGitHub,
+			Title:  redactText(ri.Title),
+			URL:    itemURL,
+			Body:   redactText(ri.Body),
+		})
 	}
 }
 
@@ -553,8 +758,11 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 			continue
 		}
 		bodyLen := len(it.Body)
-		needSpill := bodyLen > perItemInlineBytes || (bodyLen > inlinePreviewBytes && inlineUsed+bodyLen > limits.MaxInlineBytes/2)
-		if needSpill && bodyLen > 0 {
+		if bodyLen > 0 {
+			// Stage every non-empty item on disk so ManifestOnly follow-up prompts
+			// retain zero-loss read_file access; overflow: entries never count
+			// against Limits.MaxFiles and are omitted from FormatPrompt's
+			// Attachments block.
 			fenced := []byte(h.fence("CONTEXT-ITEM", it.Body))
 			sum := sha256.Sum256(fenced)
 			shaHex := hex.EncodeToString(sum[:])
@@ -564,7 +772,11 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 				return err
 			}
 			it.StagedFile = safeName
-			it.Body = clipUTF8(it.Body, inlinePreviewBytes) + "…"
+			needClip := bodyLen > perItemInlineBytes || (bodyLen > inlinePreviewBytes && inlineUsed+bodyLen > limits.MaxInlineBytes/2)
+			if needClip {
+				it.Body = clipUTF8(it.Body, inlinePreviewBytes) + "…"
+				it.Truncated = true
+			}
 			b.Attachments = append(b.Attachments, ctxbundle.Attachment{
 				Name:     safeName,
 				OrigName: orig,
@@ -611,7 +823,7 @@ func addRemarkItems(source, agentMarker string, remarks []Remark, links *[]linkC
 	}
 }
 
-func addJiraIssueItem(kind string, li JiraLinkedIssue, knownURLs map[string]bool, links *[]linkCandidate, b *ctxbundle.Bundle) {
+func addJiraIssueItem(kind, agentMarker string, li JiraLinkedIssue, knownURLs map[string]bool, links *[]linkCandidate, b *ctxbundle.Bundle) {
 	if li.URL != "" {
 		knownURLs[li.URL] = true
 	}
@@ -622,6 +834,35 @@ func addJiraIssueItem(kind string, li JiraLinkedIssue, knownURLs map[string]bool
 	for _, u := range ctxbundle.ExtractURLs(desc) {
 		*links = append(*links, linkCandidate{url: u, source: "jira-" + li.Key})
 	}
+	var commentsSB strings.Builder
+	for _, c := range li.Comments {
+		if isAgentTicketComment(c.Body, agentMarker) {
+			continue
+		}
+		cBody := redactText(strings.TrimSpace(c.Body))
+		if cBody == "" {
+			continue
+		}
+		for _, u := range ctxbundle.ExtractURLs(cBody) {
+			*links = append(*links, linkCandidate{url: u, source: "jira-" + li.Key})
+		}
+		author := "commenter"
+		if c.ByOwner {
+			author = "owner"
+		}
+		if !c.Created.IsZero() {
+			fmt.Fprintf(&commentsSB, "- [%s at %s]: %s\n", author, c.Created.UTC().Format(time.RFC3339), cBody)
+		} else {
+			fmt.Fprintf(&commentsSB, "- [%s]: %s\n", author, cBody)
+		}
+	}
+	body := desc
+	if commentsSB.Len() > 0 {
+		if strings.TrimSpace(body) != "" {
+			body += "\n\n"
+		}
+		body += "Recent comments:\n" + strings.TrimRight(commentsSB.String(), "\n")
+	}
 	title := fmt.Sprintf("%s (%s, %s): %s", li.Key, li.Relation, li.Status, li.Summary)
 	b.Items = append(b.Items, ctxbundle.Item{
 		ID:     strings.ToLower(li.Key),
@@ -629,7 +870,7 @@ func addJiraIssueItem(kind string, li JiraLinkedIssue, knownURLs map[string]bool
 		Source: task.SourceJira,
 		Title:  redactText(title),
 		URL:    li.URL,
-		Body:   desc,
+		Body:   body,
 	})
 }
 
