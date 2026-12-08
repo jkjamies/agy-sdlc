@@ -372,8 +372,8 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	if got := stageByID(t, wfMergedLeft, "merged"); got.State != StageDone || got.Caption != "merged" {
 		t.Errorf("merged stage = %+v", got)
 	}
-	if c := cycleByID(t, wfMergedLeft, "check-fix"); c.State != CycleUsed || c.Badge != "check-fix 1/5" {
-		t.Errorf("merged check-fix = %+v", c)
+	if c := cycleByID(t, wfMergedLeft, "check-fix"); c.State != CycleUnused || c.Badge != "check-fix 0/5" {
+		t.Errorf("merged check-fix after review-fix reset = %+v", c)
 	}
 	if c := cycleByID(t, wfMergedLeft, "review-fix"); c.State != CycleUsed || c.Badge != "review-fix 1/3" {
 		t.Errorf("merged review-fix = %+v", c)
@@ -381,13 +381,20 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	if c := cycleByID(t, wfMergedLeft, "pr-fix"); c.State != CycleUsed || c.Badge != "PR fix r1" {
 		t.Errorf("merged pr-fix = %+v", c)
 	}
-	// Fallback when left == nil infers from lastRun (3 rounds, 2 reviews -> 1 review-fix, 1 check-fix).
+	// Fallback when left == nil infers from lastRun: once a review-fix reset occurred
+	// (CLIReviews >= 2), check-fix stays 0 without per-round data rather than guessing
+	// across cycles; single-review-cycle runs still infer (Rounds-1).
 	wfMergedInferred := BuildWorkflow(Row{Record: merged}, nil)
-	if c := cycleByID(t, wfMergedInferred, "check-fix"); c.State != CycleUsed || c.Badge != "check-fix 1/5" {
-		t.Errorf("inferred check-fix = %+v", c)
+	if c := cycleByID(t, wfMergedInferred, "check-fix"); c.State != CycleUnused || c.Badge != "check-fix 0/5" {
+		t.Errorf("inferred check-fix across review-fix = %+v", c)
 	}
 	if c := cycleByID(t, wfMergedInferred, "review-fix"); c.State != CycleUsed || c.Badge != "review-fix 1/3" {
 		t.Errorf("inferred review-fix = %+v", c)
+	}
+	mergedSingleCycle := merged
+	mergedSingleCycle.Runs = []store.Run{{TaskID: "kodalitywasm-pr77-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 3, ReviewStats: task.ReviewStats{CLIReviews: 1}, FinishedAt: now}}
+	if c := cycleByID(t, BuildWorkflow(Row{Record: mergedSingleCycle}, nil), "check-fix"); c.State != CycleUsed || c.Badge != "check-fix 2/5" {
+		t.Errorf("inferred single-cycle check-fix = %+v", c)
 	}
 
 	// Closed PR & Dropped PR terminal tones.
@@ -477,8 +484,14 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	}
 
 	// Edge cases in parsing & infer helpers.
-	if n := inferRunCheckFixes(store.Run{Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 5}}); n != 0 {
-		t.Errorf("inferRunCheckFixes diff<0 = %d", n)
+	if n := inferRunCheckFixes(store.Run{Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 5}}, 5); n != 0 {
+		t.Errorf("inferRunCheckFixes across review-fix = %d, want 0", n)
+	}
+	if n := inferRunCheckFixes(store.Run{Rounds: 9, ReviewStats: task.ReviewStats{CLIReviews: 1}}, 5); n != 5 {
+		t.Errorf("inferRunCheckFixes clamped = %d, want 5", n)
+	}
+	if n := inferRunCheckFixes(store.Run{Rounds: 3}, 0); n != 0 {
+		t.Errorf("inferRunCheckFixes cap 0 = %d, want 0", n)
 	}
 	if n := parseFixRoundFromID("no-round"); n != 0 || parseFixRoundFromID("pr-rabc") != 0 {
 		t.Errorf("parseFixRoundFromID invalid should be 0")
@@ -1240,5 +1253,159 @@ func TestWorkflowActiveRunAndCheckpointKeptCaption(t *testing.T) {
 	wfOwnerPaused := BuildWorkflow(Row{Record: ownerPaused}, nil)
 	if got := stageByID(t, wfOwnerPaused, "agent"); got.State != StageNeed || got.Caption != "paused" {
 		t.Errorf("owner-paused agent stage = %+v, want need (paused)", got)
+	}
+}
+
+func TestWorkflowOuterLoopsResetInnerCycleCounters(t *testing.T) {
+	t.Parallel()
+	max5 := 5
+	base := record("KW-RST", store.Queued, "Nested loop reset", "running")
+	base.Plan = "plan"
+	base.Task = task.Task{
+		ID:     "KW-RST",
+		Budget: repoconfig.Budget{MaxCheckFixes: &max5, MaxReviews: 5},
+	}
+	base.History = []store.Event{
+		{To: store.Found},
+		{From: store.Found, To: store.Triaged},
+		{From: store.Triaged, To: store.Approval},
+		{From: store.Approval, To: store.Queued},
+	}
+
+	// 1. Live run: 4 check-fixes before Review #1, then review-fix 1/5 resets check-fix,
+	// followed by 2 check-fixes in the new cycle (Round 8 in Checks). Must show 2/5, never 6/5.
+	wfLiveAfterRev := BuildWorkflow(Row{
+		Record: base,
+		LiveRun: &RunProgress{
+			Stage:         string(task.StageChecks),
+			Round:         8,
+			CheckFixes:    2,
+			MaxCheckFixes: 5,
+			ReviewsUsed:   1,
+			MaxReviews:    5,
+			CurrentCheck:  "race",
+			CheckIndex:    5,
+			CheckTotal:    7,
+			AgentReason:   "fixing check race",
+			Rounds: []RoundSummary{
+				{N: 1, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 2, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 3, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 4, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 5, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: false, Blocking: 1}},
+				{N: 6, Checks: []LeftCheck{{Name: "race", OK: false}}},
+				{N: 7, Checks: []LeftCheck{{Name: "race", OK: false}}},
+			},
+		},
+	}, nil)
+	if c := cycleByID(t, wfLiveAfterRev, "check-fix"); c.State != CycleActive || c.Count != 2 || c.Badge != "check-fix 2/5" {
+		t.Errorf("live check-fix after review-fix = %+v, want active 2/5", c)
+	}
+	if c := cycleByID(t, wfLiveAfterRev, "review-fix"); c.State != CycleUsed || c.Count != 1 || c.Badge != "review-fix 1/5" {
+		t.Errorf("live review-fix during inner check-fix = %+v, want used 1/5", c)
+	}
+
+	// 2. Live run right after review-fix 1/5 begins (before any check fails in the new cycle):
+	// check-fix resets to 0/5 (unused) even though 4 check-fixes ran before Review #1.
+	wfLiveFreshRev := BuildWorkflow(Row{
+		Record: base,
+		LiveRun: &RunProgress{
+			Stage:         string(task.StageAgent),
+			Round:         6,
+			CheckFixes:    0,
+			MaxCheckFixes: 5,
+			ReviewsUsed:   1,
+			MaxReviews:    5,
+			AgentReason:   "fixing 1 blocking finding",
+			Rounds: []RoundSummary{
+				{N: 1, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 2, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 3, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 4, Checks: []LeftCheck{{Name: "test", OK: false}}},
+				{N: 5, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: false, Blocking: 1}},
+			},
+		},
+	}, nil)
+	if c := cycleByID(t, wfLiveFreshRev, "check-fix"); c.State != CycleUnused || c.Count != 0 || c.Badge != "check-fix 0/5" {
+		t.Errorf("live check-fix right after review-fix = %+v, want unused 0/5", c)
+	}
+	if c := cycleByID(t, wfLiveFreshRev, "review-fix"); c.State != CycleActive || c.Count != 1 || c.Badge != "review-fix 1/5" {
+		t.Errorf("live review-fix active = %+v, want active 1/5", c)
+	}
+
+	// 3. Finished run with check-fixes before AND after Review #1 shows only the final cycle's count.
+	finished := base
+	finished.State = store.Published
+	finished.PR = 99
+	finished.Runs = []store.Run{{
+		TaskID:      "KW-RST",
+		Stage:       "run",
+		Outcome:     string(task.ReadyForPR),
+		Rounds:      8,
+		ReviewStats: task.ReviewStats{CLIReviews: 2},
+		FinishedAt:  now,
+	}}
+	finished.History = append(append([]store.Event(nil), base.History...), store.Event{From: store.Queued, To: store.Published})
+	wfFinished := BuildWorkflow(Row{Record: finished}, &RunLeft{
+		TaskID:  "KW-RST",
+		Outcome: string(task.ReadyForPR),
+		Rounds: []RoundSummary{
+			{N: 1, Checks: []LeftCheck{{Name: "test", OK: false}}},
+			{N: 2, Checks: []LeftCheck{{Name: "test", OK: false}}},
+			{N: 3, Checks: []LeftCheck{{Name: "test", OK: false}}},
+			{N: 4, Checks: []LeftCheck{{Name: "test", OK: false}}},
+			{N: 5, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: false, Blocking: 1}},
+			{N: 6, Checks: []LeftCheck{{Name: "race", OK: false}}},
+			{N: 7, Checks: []LeftCheck{{Name: "race", OK: false}}},
+			{N: 8, Checks: []LeftCheck{{Name: "race", OK: true}}, Review: &LeftReview{Clean: true}},
+		},
+	})
+	if c := cycleByID(t, wfFinished, "check-fix"); c.State != CycleUsed || c.Count != 2 || c.Badge != "check-fix 2/5" {
+		t.Errorf("finished check-fix after review-fix = %+v, want used 2/5", c)
+	}
+	if c := cycleByID(t, wfFinished, "review-fix"); c.State != CycleUsed || c.Count != 1 || c.Badge != "review-fix 1/5" {
+		t.Errorf("finished review-fix = %+v, want used 1/5", c)
+	}
+
+	// 4. Queued PR fix (outer loop) or queued Continue pass (LiveRun == nil, !Done) resets
+	// both check-fix and review-fix to 0/N instead of displaying the prior pass's stale counts.
+	priorLeft := &RunLeft{
+		TaskID:  "KW-RST",
+		Outcome: string(task.ReadyForPR),
+		Rounds: []RoundSummary{
+			{N: 1, Checks: []LeftCheck{{Name: "test", OK: false}}},
+			{N: 2, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: false, Blocking: 1}},
+			{N: 3, Checks: []LeftCheck{{Name: "test", OK: false}}},
+			{N: 4, Checks: []LeftCheck{{Name: "test", OK: true}}, Review: &LeftReview{Clean: true}},
+		},
+	}
+	queuedPRFix := finished
+	queuedPRFix.State = store.Fixing
+	queuedPRFix.Task = task.Task{
+		ID:     "repo-pr99-r1",
+		Budget: repoconfig.Budget{MaxCheckFixes: &max5, MaxReviews: 5},
+		PR:     &task.PullRequest{Number: 99, Round: 1},
+	}
+	queuedPRFix.History = append(append([]store.Event(nil), finished.History...), store.Event{From: store.Published, To: store.Fixing, Why: "fix round 1: review"})
+	wfQueuedPRFix := BuildWorkflow(Row{Record: queuedPRFix, Waiting: 1}, priorLeft)
+	if c := cycleByID(t, wfQueuedPRFix, "pr-fix"); c.State != CycleActive || c.Badge != "PR fix r1" {
+		t.Errorf("queued PR fix pr-fix = %+v, want active r1", c)
+	}
+	if c := cycleByID(t, wfQueuedPRFix, "review-fix"); c.State != CycleUnused || c.Count != 0 || c.Badge != "review-fix 0/5" {
+		t.Errorf("queued PR fix review-fix = %+v, want unused 0/5", c)
+	}
+	if c := cycleByID(t, wfQueuedPRFix, "check-fix"); c.State != CycleUnused || c.Count != 0 || c.Badge != "check-fix 0/5" {
+		t.Errorf("queued PR fix check-fix = %+v, want unused 0/5", c)
+	}
+
+	queuedContinue := base
+	queuedContinue.Task.Resume = true
+	queuedContinue.Runs = finished.Runs
+	wfQueuedContinue := BuildWorkflow(Row{Record: queuedContinue, Waiting: 1}, priorLeft)
+	if c := cycleByID(t, wfQueuedContinue, "review-fix"); c.State != CycleUnused || c.Count != 0 {
+		t.Errorf("queued Continue review-fix = %+v, want unused 0", c)
+	}
+	if c := cycleByID(t, wfQueuedContinue, "check-fix"); c.State != CycleUnused || c.Count != 0 {
+		t.Errorf("queued Continue check-fix = %+v, want unused 0", c)
 	}
 }
