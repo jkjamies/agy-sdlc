@@ -128,14 +128,14 @@ const triagePlanJSONSchema = `{
 `
 
 // HydrateRequest carries the shared read-only checkout inputs passed to
-// Agy.HydrateMCP after routing and before triage or planning.
+// Agy.Hydrate after routing and before triage or planning.
 type HydrateRequest struct {
-	Scope      HydrateScope
-	Input      Input
-	Bundle     *ctxbundle.Bundle
-	Checkout   string
-	ContextDir string
-	RepoFiles  []string
+	Scope     HydrateScope
+	Input     Input
+	Checkout  string
+	BaseSHA   string
+	CloneURL  string
+	RepoFiles []string
 }
 
 // Agy runs triage and planning through the headless agy CLI in a fresh,
@@ -173,16 +173,17 @@ type Agy struct {
 	// StageContext stages read-only hydrated attachments into a temporary
 	// directory outside State and Work for read_file inspection during planning.
 	StageContext func(recordID string, b ctxbundle.Bundle) (string, error)
-	// HydrateMCP runs opt-in Layer 2b read-only MCP hydration on the shared
-	// read-only repository checkout before triage or planning begins.
-	HydrateMCP func(ctx context.Context, req HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error)
-	bin        string // test override for agy binary
+	// Hydrate runs unified post-route context hydration (native Layer 1 +
+	// opt-in Layer 2 read-only MCP) on the shared read-only repository
+	// checkout before triage or planning begins.
+	Hydrate func(ctx context.Context, req HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error)
+	bin     string // test override for agy binary
 }
 
-// HandlesMCPHydration reports whether a runs post-route MCP hydration itself
+// HandlesHydration reports whether a runs unified post-route hydration itself
 // on its shared read-only checkout.
-func (a *Agy) HandlesMCPHydration() bool {
-	return a != nil && a.HydrateMCP != nil
+func (a *Agy) HandlesHydration() bool {
+	return a != nil && a.Hydrate != nil
 }
 
 const routeJSONSchema = `{
@@ -261,16 +262,13 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		checkouts = append(checkouts, checkedOut{repo: r, baseSHA: sha})
 		names = append(names, cfg.Name)
 	}
+	in.Context = nil
+	in.ContextDir = ""
 	in.repoFiles = collectRouteRepoFiles(names, trackedByRepo)
 	schemaPath := filepath.Join(stateDir, "schema.json")
 	if err := os.WriteFile(schemaPath, []byte(routeJSONSchema), layout.FileMode); err != nil {
 		return nil, nil, fmt.Errorf("write schema: %w", err)
 	}
-	cleanupCtx, settings, err := a.stageInputContext(&in)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer cleanupCtx()
 	prompt := fmt.Sprintf(
 		"%s\n\nEach configured repository is checked out in its own subdirectory of the current workspace (%s). Do not modify any files or run git commands that change state.\n\n%s\n",
 		routeInstruction(repos),
@@ -278,7 +276,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		strings.TrimSpace(fencedMessage(in, "route", "")),
 	)
 	started := time.Now()
-	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, settings, tracker)
+	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, agy.ReadOnlySettings(), tracker)
 	elapsed := time.Since(started)
 	if err != nil {
 		return nil, buildStageRun(res, model, why, elapsed), err
@@ -492,15 +490,6 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 	if files, terr := repo.TrackedFiles(ctx); terr == nil && len(files) > 0 {
 		in.repoFiles = files
 	}
-	cleanupCtx, settings, err := a.stageInputContext(&in)
-	if err != nil {
-		return "", nil, err
-	}
-	defer func() {
-		if cleanupCtx != nil {
-			cleanupCtx()
-		}
-	}()
 	var hydrateRun *StageRun
 	var hydrateOutcome string
 	attachHydrate := func(sr *StageRun) *StageRun {
@@ -515,16 +504,16 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 		cp.HydrateOutcome = hydrateOutcome
 		return &cp
 	}
-	if a.HydrateMCP != nil && in.HydrateScope != "" {
+	if a.Hydrate != nil && in.HydrateScope != "" {
 		req := HydrateRequest{
-			Scope:      in.HydrateScope,
-			Input:      in,
-			Bundle:     in.Context,
-			Checkout:   checkout,
-			ContextDir: in.ContextDir,
-			RepoFiles:  in.repoFiles,
+			Scope:     in.HydrateScope,
+			Input:     in,
+			Checkout:  checkout,
+			BaseSHA:   baseSHA,
+			CloneURL:  cfg.CloneURL,
+			RepoFiles: in.repoFiles,
 		}
-		updated, hRun, hOut, herr := a.HydrateMCP(ctx, req)
+		updated, hRun, hOut, herr := a.Hydrate(ctx, req)
 		if hRun != nil {
 			hydrateRun = hRun
 			if hOut != "" {
@@ -542,21 +531,15 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 			return "", attachHydrate(nil), err
 		}
 		if updated != nil {
-			nextIn := in
-			nextIn.Context = updated
-			nextIn.ContextDir = ""
-			nextCleanup, nextSettings, err := a.stageInputContext(&nextIn)
-			if err != nil {
-				return "", attachHydrate(nil), err
-			}
-			if cleanupCtx != nil {
-				cleanupCtx()
-			}
-			in = nextIn
-			cleanupCtx, settings = nextCleanup, nextSettings
+			in.Context = updated
 		}
 		tracker.reset()
 	}
+	cleanupCtx, settings, err := a.stageInputContext(&in)
+	if err != nil {
+		return "", attachHydrate(nil), err
+	}
+	defer cleanupCtx()
 	prompt, err := promptFn(in, cfg, presentInstructions(checkout, cfg.InstructionFiles))
 	if err != nil {
 		return "", attachHydrate(nil), err

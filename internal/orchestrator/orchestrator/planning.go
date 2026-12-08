@@ -246,6 +246,7 @@ func plannerInputWithContext(rec store.Record, cb *ctxbundle.Bundle) planner.Inp
 	return planner.Input{
 		ID:           rec.ID,
 		Source:       rec.Ticket.Source,
+		SourceName:   rec.Source,
 		Key:          rec.Ticket.Key,
 		URL:          rec.Ticket.URL,
 		Title:        rec.Ticket.Title,
@@ -287,10 +288,6 @@ func callRouteInput(ctx context.Context, t Triager, in planner.Input, repos []re
 	return nil, nil, nil
 }
 
-func callTriageStage(ctx context.Context, t Triager, rec store.Record) (Triage, *StageRun, error) {
-	return callTriageInput(ctx, t, plannerInput(rec))
-}
-
 func callTriageInput(ctx context.Context, t Triager, in planner.Input) (Triage, *StageRun, error) {
 	if st, ok := t.(StageTriager); ok {
 		return st.TriageStage(ctx, in)
@@ -325,10 +322,6 @@ func callCombinedInput(ctx context.Context, t Triager, in planner.Input) (Combin
 		return comb, nil, err
 	}
 	return CombinedTriagePlan{}, nil, errors.New("triager does not support combined triage and planning")
-}
-
-func callPlanStage(ctx context.Context, p Planner, rec store.Record) (PlanResult, *StageRun, error) {
-	return callPlanInput(ctx, p, plannerInput(rec))
 }
 
 func callPlanInput(ctx context.Context, p Planner, in planner.Input) (PlanResult, *StageRun, error) {
@@ -493,9 +486,8 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 	if err != nil {
 		return o.stepFailed(rec, "listing repositories", stepFailures, err)
 	}
-	cb := o.hydrateRecord(ctx, *rec, sources)
 	if canRoute(o.Triager) && len(candidates) > 0 {
-		routed, routeRun, err := callRouteInput(ctx, o.Triager, plannerInputWithContext(*rec, cb), candidates)
+		routed, routeRun, err := callRouteStage(ctx, o.Triager, *rec, candidates)
 		if err != nil {
 			if errors.Is(err, lock.ErrBusy) {
 				return nil
@@ -519,18 +511,19 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 	}
 	tr := Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}
 	if o.Triager != nil {
-		in := plannerInputWithContext(*rec, cb)
 		combined := canCombine(o.Triager, o.Planner)
-		if handlesMCPHydration(o.Triager) {
+		scope := planner.HydrateScopeTriage
+		if combined {
+			scope = planner.HydrateScopeTriagePlan
+		}
+		var in planner.Input
+		if handlesHydration(o.Triager) {
+			in = plannerInput(*rec)
 			if !IsSchedule(*rec) && hasTicket(*rec) {
-				if combined {
-					in.HydrateScope = planner.HydrateScopeTriagePlan
-				} else {
-					in.HydrateScope = planner.HydrateScopeTriage
-				}
+				in.HydrateScope = scope
 			}
 		} else {
-			cb = o.hydrateRecordMCP(ctx, rec, cb, now)
+			cb := o.hydrateRecord(ctx, rec, scope, now)
 			in = plannerInputWithContext(*rec, cb)
 		}
 		if combined {
@@ -566,34 +559,27 @@ func (o *Orchestrator) stepFoundSync(ctx context.Context, rec *store.Record, sou
 		}
 		o.recordStageRun(rec, store.StageTriage, triageOutcome(tr), triageRun, now)
 	} else {
-		_ = o.hydrateRecordMCP(ctx, rec, cb, now)
+		_ = o.hydrateRecord(ctx, rec, planner.HydrateScopeTriage, now)
 	}
 	o.applyTriageOutcome(rec, tr, now)
 	return nil
 }
 
-func (o *Orchestrator) stepTriagedSync(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) error {
+func (o *Orchestrator) stepTriagedSync(ctx context.Context, rec *store.Record, _ []tickets.Source, now time.Time) error {
 	var pr PlanResult
 	if o.Planner != nil {
 		if o.modelDown {
 			return nil
 		}
-		cb := o.loadContext(rec.ID)
-		freshHydrate := false
-		if cb == nil {
-			cb = o.hydrateRecord(ctx, *rec, sources)
-			freshHydrate = true
-		}
-		in := plannerInputWithContext(*rec, cb)
-		if needsTriagedMCPHydration(*rec, freshHydrate) {
-			if handlesMCPHydration(o.Planner) {
-				if !IsSchedule(*rec) && hasTicket(*rec) {
-					in.HydrateScope = planner.HydrateScopePlan
-				}
-			} else {
-				cb = o.hydrateRecordMCP(ctx, rec, cb, now)
-				in = plannerInputWithContext(*rec, cb)
+		var in planner.Input
+		if handlesHydration(o.Planner) {
+			in = plannerInput(*rec)
+			if !IsSchedule(*rec) && hasTicket(*rec) {
+				in.HydrateScope = planner.HydrateScopePlan
 			}
+		} else {
+			cb := o.hydrateRecord(ctx, rec, planner.HydrateScopePlan, now)
+			in = plannerInputWithContext(*rec, cb)
 		}
 		var rawRun *StageRun
 		var err error
@@ -643,7 +629,14 @@ func (o *Orchestrator) stepFoundAsync(ctx context.Context, rec *store.Record, so
 		if err != nil || done {
 			return err
 		}
-		o.applyTriageOutcome(rec, Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}, now)
+		if o.Hydrate == nil || IsSchedule(*rec) || !hasTicket(*rec) {
+			o.applyTriageOutcome(rec, Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}, now)
+			return nil
+		}
+		if o.isPaused() || !o.Pool.canSubmit(rec.ID) {
+			return nil
+		}
+		o.Pool.submitFound(ctx, *rec, nil, nil, nil, nil, o.Hydrate, o.LoadContext)
 		return nil
 	}
 	candidates, err := o.routeCandidates(tk)
@@ -659,8 +652,7 @@ func (o *Orchestrator) stepFoundAsync(ctx context.Context, rec *store.Record, so
 	if o.isPaused() || !o.Pool.canSubmit(rec.ID) {
 		return nil
 	}
-	cb := o.hydrateRecord(ctx, *rec, sources)
-	o.Pool.submitFoundWithContext(ctx, *rec, cb, candidates, o.claimedRepos(rec.Ticket, candidates), o.Triager, o.Planner, o.HydrateMCP)
+	o.Pool.submitFound(ctx, *rec, candidates, o.claimedRepos(rec.Ticket, candidates), o.Triager, o.Planner, o.Hydrate, o.LoadContext)
 	return nil
 }
 
@@ -696,30 +688,8 @@ func (o *Orchestrator) stepTriagedAsync(ctx context.Context, rec *store.Record, 
 	if o.isPaused() || !o.Pool.canSubmit(rec.ID) {
 		return nil
 	}
-	cb := o.loadContext(rec.ID)
-	freshHydrate := false
-	if cb == nil {
-		cb = o.hydrateRecord(ctx, *rec, sources)
-		freshHydrate = true
-	}
-	wantMCP := needsTriagedMCPHydration(*rec, freshHydrate)
-	var mcpFn mcpHydrateFunc
-	if wantMCP {
-		mcpFn = o.HydrateMCP
-	}
-	o.Pool.submitPlanWithContext(ctx, *rec, cb, o.Planner, mcpFn, wantMCP)
+	o.Pool.submitPlan(ctx, *rec, o.Planner, o.Hydrate, o.LoadContext)
 	return nil
-}
-
-func needsTriagedMCPHydration(rec store.Record, freshHydrate bool) bool {
-	if freshHydrate {
-		return true
-	}
-	if len(rec.History) == 0 {
-		return false
-	}
-	last := rec.History[len(rec.History)-1]
-	return last.From == store.Approval && last.To == store.Triaged
 }
 
 func (o *Orchestrator) requeueEditedTriaged(rec *store.Record, tk tickets.Ticket, now time.Time) {

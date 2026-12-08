@@ -25,8 +25,8 @@ stage-telemetry methods (`RouteStage`, `TriageStage`, `PlanStage`, plus
 `TriageAndPlanStage`, `GrillPlanStage`, and `TargetPlanStage` on `planner.Agy`) that return a
 populated `StageRun` (`Model`, input/output/thinking/cache-read token usage,
 rounds, elapsed seconds, `FinishedAt`, selection reason `Why`, plus optional
-nested `HydrateRun` and `HydrateOutcome` when post-route shared-checkout MCP
-hydration ran inside `planner.Agy.exec`; `RouteStage`
+nested `HydrateRun` and `HydrateOutcome` when unified post-route
+shared-checkout hydration ran inside `planner.Agy.exec`; `RouteStage`
 returns no run when short-circuiting on `<= 1` candidate repo) and preserve
 already-produced telemetry alongside errors (validation/parsing failures,
 read-only violations, or reported usage) so callers can record failed runs.
@@ -58,17 +58,21 @@ while worker slots are busy. It updates the cached bare repo copy from the
 remote (serializing on `copy-<name>` via `Copies.Clone`) and clones the repo's
 `base_branch` at depth 1 into a private temporary directory
 `<state>/plans/<tmp>/work` (outside `--work`) with its git directory separated
-at `<state>/plans/<tmp>/git` ([gitx](/modules/gitx.md)). `RouteStage` renders hydrated context in manifest-only mode (`PromptOptions{ManifestOnly: true}`)
-without running MCP hydration. On post-route `Triage`, `TriageAndPlan`, `Plan`,
-and `GrillPlan` steps, when the optional injected `Agy.HydrateMCP` callback
-(`HydrateRequest{Scope, Input, Bundle, Checkout, ContextDir, RepoFiles}`,
+at `<state>/plans/<tmp>/git` ([gitx](/modules/gitx.md)). `RouteStage` (on both
+`planner.Agy` and `planner.Agents`) is completely hydration-free: it clears
+`in.Context` and `in.ContextDir`, skips context staging, and omits `CONTEXT`
+blocks in `fencedMessage` so unroutable tickets run on ticket metadata plus
+`REPO-FILES` alone. On post-route `Triage`, `TriageAndPlan`, `Plan`,
+and `GrillPlan` steps, when the optional injected `Agy.Hydrate` callback
+(`HydrateRequest{Scope, Input, Checkout, BaseSHA, CloneURL, RepoFiles}`,
 preserving `archcheck` layer isolation with zero `internal/planner` <->
-`internal/hydrator` imports; advertised via `Agy.HandlesMCPHydration()`) is
-configured, `planner.Agy.exec` runs Layer 2b MCP hydration directly inside the
-already-cloned read-only checkout before the planner turn, verifies
-`HEAD` and `repo.Changed` via `checkReadOnly` immediately afterward, re-stages
-any newly added context attachments into `/tmp/agy-ctx-*`, and attaches the
-resulting `HydrateRun` / `HydrateOutcome` onto the returned `StageRun`.
+`internal/hydrator` imports; advertised via `Agy.HandlesHydration()`) is
+configured, `planner.Agy.exec` runs unified post-route hydration (Layer 1 native
++ opt-in Layer 2 read-only MCP) directly inside the already-cloned read-only
+checkout before staging context, verifies `HEAD` and `repo.Changed` via
+`checkReadOnly` immediately afterward, attaches any resulting `HydrateRun` /
+`HydrateOutcome` onto the returned `StageRun`, and then stages the final merged
+bundle once into `/tmp/agy-ctx-*` via `stageInputContext` for the planner turn.
 It writes the step's
 JSON schema there, names the repo's present `instruction_files`, the fenced
 ticket, and a bounded, control-escaped, credential-filtered tracked file tree

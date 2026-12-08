@@ -524,8 +524,9 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 		t.Fatalf("formatTrackedFiles(>8 dirs cap) len=%d = %q", len(capped), capped)
 	}
 
-	// 10. Route uses manifest-only context when ContextDir is set (with inline fallback when empty),
-	// and non-overflow staged attachments add the explicit read_file inspection instruction.
+	// 10. Route stays hydration-free (omits CONTEXT even if supplied on Input),
+	// while plan inlines item bodies and adds the explicit read_file inspection
+	// instruction for non-overflow staged attachments.
 	sha := strings.Repeat("a", 64)
 	ctxIn := Input{
 		ID:         "KW-90",
@@ -544,23 +545,27 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 		},
 	}
 	routeMsg := fencedMessage(ctxIn, "route", "FIXED")
-	if strings.Contains(routeMsg, "INLINE_BODY_MARKER") {
-		t.Fatalf("route fencedMessage inlined body instead of manifest-only:\n%s", routeMsg)
+	if strings.Contains(routeMsg, "<<<CONTEXT-") || strings.Contains(routeMsg, "INLINE_BODY_MARKER") {
+		t.Fatalf("route fencedMessage unexpectedly included hydrated context:\n%s", routeMsg)
 	}
-	if !strings.Contains(routeMsg, "staged read-only at /tmp/agy-ctx-route/01-c1.md") {
-		t.Fatalf("route fencedMessage missing manifest staged path:\n%s", routeMsg)
+	routeLLM := &fakeLLM{answer: `{"repos":["agy-sdlc"]}`}
+	if _, _, err := (Agents{Fast: routeLLM}).RouteStage(context.Background(), ctxIn, []repoconfig.Config{{Name: "agy-sdlc"}, {Name: "agy-web"}}); err != nil {
+		t.Fatalf("Agents.RouteStage = %v", err)
 	}
-	if !strings.Contains(routeMsg, "Inspect staged logs, screenshots, and other attachments listed under /tmp/agy-ctx-route with read_file before finalizing your answer.") {
-		t.Fatalf("route fencedMessage missing staged attachment inspection instruction:\n%s", routeMsg)
+	var routeUser string
+	for _, c := range routeLLM.last(t).Contents {
+		if c.Role == genai.RoleUser {
+			routeUser += text(c)
+		}
+	}
+	if strings.Contains(routeUser, "<<<CONTEXT-") || strings.Contains(routeUser, "INLINE_BODY_MARKER") {
+		t.Fatalf("Agents.RouteStage leaked hydrated context into user prompt:\n%s", routeUser)
 	}
 	planMsg := fencedMessage(ctxIn, "plan", "FIXED")
 	if !strings.Contains(planMsg, "INLINE_BODY_MARKER") {
 		t.Fatalf("plan fencedMessage should inline normal item body:\n%s", planMsg)
 	}
-	noDirIn := ctxIn
-	noDirIn.ContextDir = ""
-	routeNoDir := fencedMessage(noDirIn, "route", "FIXED")
-	if !strings.Contains(routeNoDir, "INLINE_BODY_MARKER") {
-		t.Fatalf("route fencedMessage without ContextDir lost bounded inline fallback:\n%s", routeNoDir)
+	if !strings.Contains(planMsg, "Inspect staged logs, screenshots, and other attachments listed under /tmp/agy-ctx-route with read_file before finalizing your answer.") {
+		t.Fatalf("plan fencedMessage missing staged attachment inspection instruction:\n%s", planMsg)
 	}
 }

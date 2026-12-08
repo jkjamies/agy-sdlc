@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/hydrator/hydrator"
@@ -162,20 +164,104 @@ func toHydratorJiraLinked(li tickets.JiraLinkedIssue) hydrator.JiraLinkedIssue {
 	}
 }
 
+func unwrapSource(s tickets.Source) tickets.Source {
+	for {
+		off, ok := s.(offSource)
+		if !ok {
+			break
+		}
+		s = off.Source
+	}
+	return s
+}
+
 func findGitHubAPI(sources []tickets.Source) tickets.API {
 	for _, s := range sources {
-		for {
-			off, ok := s.(offSource)
-			if !ok {
-				break
-			}
-			s = off.Source
-		}
-		if gs, ok := s.(tickets.GitHub); ok && gs.API != nil {
+		if gs, ok := unwrapSource(s).(tickets.GitHub); ok && gs.API != nil {
 			return gs.API
 		}
 	}
 	return nil
+}
+
+const maxCheckoutBlobBytes = 64 << 10
+
+func checkoutBlobLookup(checkout, baseSHA, cloneURL string, fallback func(context.Context, string, string, string, string) ([]byte, bool)) func(context.Context, string, string, string, string) ([]byte, bool) {
+	coDir := strings.TrimSpace(checkout)
+	sha := strings.ToLower(strings.TrimSpace(baseSHA))
+	coOwner, coRepo, err := app.GitHubRepo(cloneURL)
+	if coDir == "" || sha == "" || err != nil {
+		return fallback
+	}
+	return func(ctx context.Context, owner, repo, rev, filePath string) ([]byte, bool) {
+		revLower := strings.ToLower(strings.TrimSpace(rev))
+		sameRepo := strings.EqualFold(owner, coOwner) && strings.EqualFold(repo, coRepo)
+		sameRev := len(revLower) >= 7 && len(revLower) <= len(sha) && strings.HasPrefix(sha, revLower)
+		if sameRepo && sameRev {
+			if data, ok := readCheckoutBlob(coDir, filePath); ok {
+				return data, true
+			}
+		}
+		if fallback != nil {
+			return fallback(ctx, owner, repo, rev, filePath)
+		}
+		return nil, false
+	}
+}
+
+func readCheckoutBlob(checkout, filePath string) ([]byte, bool) {
+	if !validCheckoutRelPath(filePath) {
+		return nil, false
+	}
+	cur, err := os.OpenRoot(checkout)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = cur.Close() }()
+	segs := strings.Split(filePath, "/")
+	for _, seg := range segs[:len(segs)-1] {
+		info, err := cur.Lstat(seg)
+		if err != nil || !info.IsDir() {
+			return nil, false
+		}
+		next, err := cur.OpenRoot(seg)
+		if err != nil {
+			return nil, false
+		}
+		_ = cur.Close()
+		cur = next
+	}
+	leaf := segs[len(segs)-1]
+	info, err := cur.Lstat(leaf)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false
+	}
+	f, err := cur.OpenFile(leaf, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	got, err := f.Stat()
+	if err != nil || !got.Mode().IsRegular() || !os.SameFile(info, got) {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxCheckoutBlobBytes))
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+func validCheckoutRelPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsRune(p, '\\') || strings.IndexByte(p, 0) >= 0 {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.EqualFold(seg, ".git") {
+			return false
+		}
+	}
+	return true
 }
 
 func localBlobLookup(reposFn func() ([]repoconfig.Config, error), stateDir string) func(context.Context, string, string, string, string) ([]byte, bool) {
@@ -201,100 +287,80 @@ func localBlobLookup(reposFn func() ([]repoconfig.Config, error), stateDir strin
 	}
 }
 
-func liveHydrator(path string, c config, ctxStore hydrator.Store) func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
-	return liveHydratorWithGitHub(path, c, ctxStore, nil, nil)
+type unavailableJiraSource struct{ err error }
+
+func (u unavailableJiraSource) HydrateData(context.Context, string) (hydrator.JiraData, error) {
+	return hydrator.JiraData{}, u.err
 }
 
-func liveHydratorWithGitHub(path string, c config, ctxStore hydrator.Store, ghClientFn func(context.Context) (tickets.API, error), localBlob func(context.Context, string, string, string, string) ([]byte, bool)) func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
+func (u unavailableJiraSource) DownloadAttachment(context.Context, string, io.Writer, int64) (int64, error) {
+	return 0, u.err
+}
+
+type unavailableGitHubSource struct{ err error }
+
+func (u unavailableGitHubSource) HydrateData(context.Context, string) (hydrator.GitHubData, error) {
+	return hydrator.GitHubData{}, u.err
+}
+
+func (u unavailableGitHubSource) DownloadImage(context.Context, string, io.Writer, int64) (int64, error) {
+	return 0, u.err
+}
+
+type unifiedHydratorOptions struct {
+	orchPath    string
+	baseConfig  config
+	ctxStore    hydrator.Store
+	sourcesFn   func(context.Context) ([]tickets.Source, error)
+	ghClientFn  func(context.Context) (tickets.API, error)
+	localBlob   func(context.Context, string, string, string, string) ([]byte, bool)
+	catalogPath string
+	plansDir    string
+	stateRoot   string
+	workRoot    string
+	ownRoot     string
+	chooseModel func() (orchestrator.AgentModel, error)
+	sandbox     bool
+	runner      hydrator.MCPRunner
+}
+
+type unifiedHydrator struct {
+	h          hydrator.Hydrator
+	sourcesFn  func(context.Context) ([]tickets.Source, error)
+	ghClientFn func(context.Context) (tickets.API, error)
+	localBlob  func(context.Context, string, string, string, string) ([]byte, bool)
+}
+
+func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
+	cfg := opts.baseConfig
 	cfgFn := func() (ctxbundle.Config, error) {
 		edits.Lock()
 		defer edits.Unlock()
-		if fresh, err := loadConfig(path); err == nil {
-			c = fresh
+		if fresh, err := loadConfig(opts.orchPath); err == nil {
+			cfg = fresh
 		}
-		return c.hydratorConfig(), nil
-	}
-	return func(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) (*ctxbundle.Bundle, error) {
-		src := findTicketSource(sources, rec.Source)
-		for {
-			off, ok := src.(offSource)
-			if !ok {
-				break
-			}
-			src = off.Source
-		}
-		if src == nil {
-			return nil, fmt.Errorf("ticket source %q is unavailable", rec.Source)
-		}
-		in := hydrator.Input{
-			Ticket: hydrator.Ticket{
-				RecordID: rec.ID,
-				Source:   rec.Ticket.Source,
-				Key:      rec.Ticket.Key,
-				URL:      rec.Ticket.URL,
-				Title:    rec.Ticket.Title,
-				Body:     rec.Ticket.Body,
-			},
-			ExtraTexts: extraTexts,
-		}
-		if js, ok := src.(ticketJiraReader); ok && rec.Ticket.Source == task.SourceJira {
-			in.Jira = jiraHydrateAdapter{src: js}
-		} else if gs, ok := src.(tickets.GitHub); ok && rec.Ticket.Source == task.SourceGitHub {
-			if gs.LocalBlob == nil && localBlob != nil {
-				gs.LocalBlob = localBlob
-			}
-			in.GitHub = githubHydrateAdapter{src: gs}
-		} else if gs, ok := src.(ticketGitHubReader); ok && rec.Ticket.Source == task.SourceGitHub {
-			in.GitHub = githubHydrateAdapter{src: gs}
-		}
-		if api := findGitHubAPI(sources); api != nil {
-			in.GitHubRefs = githubRefAdapter{resolver: tickets.GitHubRefResolver{API: api, LocalBlob: localBlob}}
-		} else if ghClientFn != nil {
-			if api, cerr := ghClientFn(ctx); cerr == nil && api != nil {
-				in.GitHubRefs = githubRefAdapter{resolver: tickets.GitHubRefResolver{API: api, LocalBlob: localBlob}}
-			}
-		}
-		b, err := (hydrator.Hydrator{
-			Store:       ctxStore,
-			Config:      cfgFn,
-			Now:         time.Now,
-			AgentMarker: publish.AgentMarker,
-		}).Hydrate(ctx, in)
-		if b.Empty() {
-			return nil, err
-		}
-		return &b, err
-	}
-}
-
-func mcpHydratorBuilder(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir, stateRoot, workRoot, ownRoot string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) hydrator.Hydrator {
-	cfgFn := func() (ctxbundle.Config, error) {
-		edits.Lock()
-		defer edits.Unlock()
-		if fresh, err := loadConfig(path); err == nil {
-			c = fresh
-		}
-		return c.hydratorConfig(), nil
+		return cfg.hydratorConfig(), nil
 	}
 	var catFn func() (ctxbundle.MCPCatalog, bool, error)
-	if trimmed := strings.TrimSpace(catalogPath); trimmed != "" {
+	if trimmed := strings.TrimSpace(opts.catalogPath); trimmed != "" {
 		catFn = func() (ctxbundle.MCPCatalog, bool, error) {
 			return hydrator.LoadMCPCatalog(trimmed)
 		}
 	}
+	runner := opts.runner
 	if runner == nil {
 		runner = hydrator.AgyMCPRunner{
 			Bin:       "agy",
-			PlansDir:  plansDir,
-			StateRoot: stateRoot,
-			WorkRoot:  workRoot,
-			OwnRoot:   ownRoot,
-			Sandbox:   sandbox,
+			PlansDir:  opts.plansDir,
+			StateRoot: opts.stateRoot,
+			WorkRoot:  opts.workRoot,
+			OwnRoot:   opts.ownRoot,
+			Sandbox:   opts.sandbox,
 			Model: func() (string, string, error) {
-				if chooseModel == nil {
+				if opts.chooseModel == nil {
 					return task.DefaultHydratorModel, "the built-in default", nil
 				}
-				m, err := chooseModel()
+				m, err := opts.chooseModel()
 				if err != nil {
 					return "", "", err
 				}
@@ -303,14 +369,132 @@ func mcpHydratorBuilder(path string, c config, ctxStore hydrator.Store, catalogP
 			},
 		}
 	}
-	return hydrator.Hydrator{
-		Store:       ctxStore,
-		Config:      cfgFn,
-		Now:         time.Now,
-		AgentMarker: publish.AgentMarker,
-		MCP:         runner,
-		MCPCatalog:  catFn,
+	return &unifiedHydrator{
+		h: hydrator.Hydrator{
+			Store:       opts.ctxStore,
+			Config:      cfgFn,
+			Now:         time.Now,
+			AgentMarker: publish.AgentMarker,
+			MCP:         runner,
+			MCPCatalog:  catFn,
+		},
+		sourcesFn:  opts.sourcesFn,
+		ghClientFn: opts.ghClientFn,
+		localBlob:  opts.localBlob,
 	}
+}
+
+func (u *unifiedHydrator) hydrate(ctx context.Context, sourceName string, in hydrator.AllInput, baseSHA, cloneURL string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	var sources []tickets.Source
+	if u.sourcesFn != nil {
+		sources, _ = u.sourcesFn(ctx)
+	}
+	blobLookup := checkoutBlobLookup(in.Checkout, baseSHA, cloneURL, u.localBlob)
+	src := findHydrateTicketSource(sources, sourceName, in.Ticket.Source, in.Ticket.Repo, in.Ticket.Key)
+	if src != nil {
+		if js, ok := src.(ticketJiraReader); ok && in.Ticket.Source == task.SourceJira {
+			in.Jira = jiraHydrateAdapter{src: js}
+		} else if gs, ok := src.(tickets.GitHub); ok && in.Ticket.Source == task.SourceGitHub {
+			if blobLookup != nil {
+				gs.LocalBlob = blobLookup
+			}
+			in.GitHub = githubHydrateAdapter{src: gs}
+		} else if gs, ok := src.(ticketGitHubReader); ok && in.Ticket.Source == task.SourceGitHub {
+			in.GitHub = githubHydrateAdapter{src: gs}
+		}
+	} else if u.sourcesFn != nil {
+		unavail := fmt.Errorf("ticket source %q is unavailable", sourceName)
+		switch in.Ticket.Source {
+		case task.SourceJira:
+			in.Jira = unavailableJiraSource{err: unavail}
+		case task.SourceGitHub:
+			in.GitHub = unavailableGitHubSource{err: unavail}
+		}
+	}
+	api := findGitHubAPI(sources)
+	if api == nil && u.ghClientFn != nil {
+		if c, cerr := u.ghClientFn(ctx); cerr == nil {
+			api = c
+		}
+	}
+	if api != nil || blobLookup != nil {
+		in.GitHubRefs = githubRefAdapter{resolver: tickets.GitHubRefResolver{API: api, LocalBlob: blobLookup}}
+	}
+	out, tel, err := u.h.HydrateAll(ctx, in)
+	sr, outcome := mcpStageRun(tel)
+	if out.Empty() {
+		return nil, sr, outcome, err
+	}
+	return &out, sr, outcome, err
+}
+
+func (u *unifiedHydrator) fallbackFunc() func(context.Context, store.Record, planner.HydrateScope) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	return func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+		return u.hydrate(ctx, rec.Source, hydrator.AllInput{
+			Ticket: hydrator.Ticket{
+				RecordID: rec.ID,
+				Source:   rec.Ticket.Source,
+				Key:      rec.Ticket.Key,
+				URL:      rec.Ticket.URL,
+				Title:    rec.Ticket.Title,
+				Body:     rec.Ticket.Body,
+				Repo:     rec.Ticket.Repo,
+				Repos:    slices.Clone(rec.Ticket.Repos),
+			},
+			Scope:      hydrator.MCPScope(scope),
+			Discussion: slices.Clone(rec.Discussion),
+		}, "", "")
+	}
+}
+
+func (u *unifiedHydrator) checkoutFunc() func(context.Context, planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
+	return func(ctx context.Context, req planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
+		return u.hydrate(ctx, req.Input.SourceName, hydrator.AllInput{
+			Ticket: hydrator.Ticket{
+				RecordID: req.Input.ID,
+				Source:   req.Input.Source,
+				Key:      req.Input.Key,
+				URL:      req.Input.URL,
+				Title:    req.Input.Title,
+				Body:     req.Input.Body,
+				Repo:     req.Input.Repo,
+			},
+			Scope:      hydrator.MCPScope(req.Scope),
+			Checkout:   req.Checkout,
+			RepoFiles:  req.RepoFiles,
+			Discussion: slices.Clone(req.Input.Discussion),
+		}, req.BaseSHA, req.CloneURL)
+	}
+}
+
+func findHydrateTicketSource(sources []tickets.Source, sourceName, ticketSource, repo, key string) tickets.Source {
+	if sourceName != "" {
+		if s := findTicketSource(sources, sourceName); s != nil {
+			return unwrapSource(s)
+		}
+	}
+	if ticketSource == task.SourceJira {
+		if s := findTicketSource(sources, task.SourceJira); s != nil {
+			return unwrapSource(s)
+		}
+	}
+	if ticketSource == task.SourceGitHub {
+		if repo != "" {
+			if s := findTicketSource(sources, "github:"+repo); s != nil {
+				return unwrapSource(s)
+			}
+		}
+		if prefix, _, hasHash := strings.Cut(key, "#"); hasHash {
+			if owner, repoName, ok := strings.Cut(prefix, "/"); ok {
+				for _, s := range sources {
+					if gs, isGH := unwrapSource(s).(tickets.GitHub); isGH && strings.EqualFold(gs.Owner, owner) && strings.EqualFold(gs.Repository, repoName) {
+						return gs
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func mcpStageRun(tel *hydrator.MCPTelemetry) (*orchestrator.StageRun, string) {
@@ -325,65 +509,6 @@ func mcpStageRun(tel *hydrator.MCPTelemetry) (*orchestrator.StageRun, string) {
 		FinishedAt:   tel.FinishedAt,
 		Why:          tel.Why,
 	}, tel.Outcome
-}
-
-func liveMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
-	h := mcpHydratorBuilder(path, c, ctxStore, catalogPath, plansDir, "", "", "", chooseModel, sandbox, runner)
-	return func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
-		var inBundle ctxbundle.Bundle
-		if b != nil {
-			inBundle = *b
-		}
-		tk := hydrator.Ticket{
-			RecordID: rec.ID,
-			Source:   rec.Ticket.Source,
-			Key:      rec.Ticket.Key,
-			URL:      rec.Ticket.URL,
-			Title:    rec.Ticket.Title,
-			Body:     rec.Ticket.Body,
-			Repo:     rec.Ticket.Repo,
-			Repos:    slices.Clone(rec.Ticket.Repos),
-		}
-		out, tel, err := h.HydrateMCPWithOptions(ctx, tk, inBundle, hydrator.MCPHydrateOptions{
-			Discussion: slices.Clone(rec.Discussion),
-		})
-		sr, outcome := mcpStageRun(tel)
-		if out.Empty() {
-			return nil, sr, outcome, err
-		}
-		return &out, sr, outcome, err
-	}
-}
-
-func liveCheckoutMCPHydrator(path string, c config, ctxStore hydrator.Store, catalogPath, plansDir, stateRoot, workRoot, ownRoot string, chooseModel func() (orchestrator.AgentModel, error), sandbox bool, runner hydrator.MCPRunner) func(context.Context, planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
-	h := mcpHydratorBuilder(path, c, ctxStore, catalogPath, plansDir, stateRoot, workRoot, ownRoot, chooseModel, sandbox, runner)
-	return func(ctx context.Context, req planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
-		var inBundle ctxbundle.Bundle
-		if req.Bundle != nil {
-			inBundle = *req.Bundle
-		}
-		tk := hydrator.Ticket{
-			RecordID: req.Input.ID,
-			Source:   req.Input.Source,
-			Key:      req.Input.Key,
-			URL:      req.Input.URL,
-			Title:    req.Input.Title,
-			Body:     req.Input.Body,
-			Repo:     req.Input.Repo,
-		}
-		out, tel, err := h.HydrateMCPWithOptions(ctx, tk, inBundle, hydrator.MCPHydrateOptions{
-			Scope:      hydrator.MCPScope(req.Scope),
-			Checkout:   req.Checkout,
-			ContextDir: req.ContextDir,
-			RepoFiles:  req.RepoFiles,
-			Discussion: slices.Clone(req.Input.Discussion),
-		})
-		sr, outcome := mcpStageRun(tel)
-		if out.Empty() {
-			return nil, sr, outcome, err
-		}
-		return &out, sr, outcome, err
-	}
 }
 
 func loadCachedContext(ctxStore hydrator.Store) func(string) (*ctxbundle.Bundle, error) {

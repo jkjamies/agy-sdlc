@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -173,6 +174,21 @@ type Input struct {
 	ExtraTexts []string
 }
 
+// AllInput bundles native source readers and optional Layer 2 MCP options for
+// a single post-route black-box HydrateAll pass.
+type AllInput struct {
+	Ticket     Ticket
+	Jira       JiraSource
+	GitHub     GitHubSource
+	GitHubRefs GitHubRefSource
+	ExtraTexts []string
+	Scope      MCPScope
+	Checkout   string
+	ContextDir string
+	RepoFiles  []string
+	Discussion []string
+}
+
 // Hydrator fetches, scrubs, caches, and bounds native ticket context.
 type Hydrator struct {
 	Store       Store
@@ -278,6 +294,31 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 		return ctxbundle.Bundle{}, err
 	}
 	return b.InlineBounded(limits.MaxInlineBytes), nil
+}
+
+// HydrateAll runs Layer 1 deterministic native hydration followed by Layer 2
+// opt-in read-only MCP hydration in a single black-box pass. Discussion entries
+// are folded into ExtraTexts so URLs added during Q&A or /replan are extracted
+// natively, and Layer 2 fast-skips with zero tokens when no MCP tools are
+// enabled or Bundle.MCPFingerprint is unchanged.
+func (h Hydrator) HydrateAll(ctx context.Context, in AllInput) (ctxbundle.Bundle, *MCPTelemetry, error) {
+	b, err := h.Hydrate(ctx, Input{
+		Ticket:     in.Ticket,
+		Jira:       in.Jira,
+		GitHub:     in.GitHub,
+		GitHubRefs: in.GitHubRefs,
+		ExtraTexts: slices.Concat(in.ExtraTexts, in.Discussion),
+	})
+	if err != nil {
+		return ctxbundle.Bundle{}, nil, err
+	}
+	return h.HydrateMCPWithOptions(ctx, in.Ticket, b, MCPHydrateOptions{
+		Scope:      in.Scope,
+		Checkout:   in.Checkout,
+		ContextDir: in.ContextDir,
+		RepoFiles:  in.RepoFiles,
+		Discussion: in.Discussion,
+	})
 }
 
 type linkCandidate struct {

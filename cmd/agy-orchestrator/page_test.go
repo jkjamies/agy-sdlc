@@ -964,10 +964,7 @@ func TestTheJobGetsTheProxyButNoPassword(t *testing.T) {
 
 func TestStartPageWiresHydrationInfo(t *testing.T) {
 	e, o, q, table := pageEnv(t)
-	o.Hydrate = func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
-		return nil, nil
-	}
-	o.HydrateMCP = func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	o.Hydrate = func(context.Context, store.Record, planner.HydrateScope) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 		return nil, nil, "", nil
 	}
 	_, err := e.editHydrator(func(hc *ctxbundle.Config) error {
@@ -1070,9 +1067,8 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		t.Errorf("/record/KW-TICKET/left rendered wrong ticket-mode MCP state:\n%s", rawTicket)
 	}
 
-	// Nil Hydrate/HydrateMCP reports disabled on records without a cached bundle.
+	// Nil Hydrate (and no CheckoutHydrator) reports disabled on records without a cached bundle.
 	o.Hydrate = nil
-	o.HydrateMCP = nil
 	respDis, err := http.Get(link + "record/KW-DISABLED/left")
 	if err != nil {
 		t.Fatal(err)
@@ -1083,6 +1079,14 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		t.Fatalf("GET /record/KW-DISABLED/left = %d, %v", respDis.StatusCode, err)
 	}
 	if !strings.Contains(string(rawDis), `disabled`) {
-		t.Errorf("/record/KW-DISABLED/left missing disabled state when o.Hydrate and o.HydrateMCP are nil")
+		t.Errorf("/record/KW-DISABLED/left missing disabled state when o.Hydrate is nil")
+	}
+
+	// CheckoutHydrator on Triager keeps hydration enabled even when o.Hydrate is nil.
+	o.Triager = &planner.Agy{Hydrate: func(context.Context, planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
+		return nil, nil, "", nil
+	}}
+	if !hydrationEnabled(o) {
+		t.Fatal("hydrationEnabled = false with CheckoutHydrator on Triager")
 	}
 }

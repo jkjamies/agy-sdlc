@@ -16,14 +16,19 @@ generated: { by: agent:antigravity, at: 2026-11-30T21:00:00Z }
 importing only the standard library and `internal/platform/`
 ([ctxbundle](/modules/ctxbundle.md), [lock](/modules/lock.md),
 [proc](/modules/proc.md), [secretscan](/modules/secretscan.md)).
-The orchestrator invokes `Hydrator.Hydrate` with normalized `Input` (`Ticket`,
-adapter-fed `JiraSource` / `GitHubSource`, and `AgentMarker`) and never grants
+The orchestrator configures `Hydrator` (including `Store`, `Config`,
+`AgentMarker`, and optional `MCP` / `MCPCatalog`) and invokes
+`Hydrator.HydrateAll` (or Layer 1 `Hydrate` / Layer 2
+`HydrateMCPWithOptions`) with normalized `AllInput` / `Input` (`Ticket`,
+adapter-fed `JiraSource` / `GitHubSource` / `GitHubRefSource`, `ExtraTexts`,
+and optional shared-checkout MCP options) and never grants
 it GitHub App credentials or direct imports to other subsystem modules
 ([Architecture tests](/tooling/architecture-tests.md)). Native hydration is
 always active for every ticket's source (`jira` or `github`) without per-feature
-boolean toggles. The worker never receives Jira or GitHub tokens or calls
-external APIs; it consumes only the scrubbed, cached bundle and SHA-256-verified
-read-only files.
+boolean toggles, and runs post-route so unroutable tickets never download
+attachments or fetch external refs. The worker never receives Jira or GitHub
+tokens or calls external APIs; it consumes only the scrubbed, cached bundle and
+SHA-256-verified read-only files.
 
 ## Canonical store
 
@@ -43,15 +48,23 @@ written atomically with `os.OpenRoot` regular-file verification:
 
 ## Native hydration
 
+`Hydrator.HydrateAll` (`AllInput`) is the unified post-route black-box
+entrypoint: it folds `Discussion` into `ExtraTexts` so URLs added during Q&A or
+`/replan` are extracted automatically, runs Layer 1 `Hydrator.Hydrate`, and
+then runs Layer 2 `Hydrator.HydrateMCPWithOptions` on the resulting bundle
+inside the optional shared read-only checkout (fast-skipping Layer 2 with zero
+tokens when no MCP tools are enabled or `Bundle.MCPFingerprint` is unchanged).
+
 `Hydrator.Hydrate` unconditionally hydrates `jira` (`JiraData` /
 `DownloadAttachment`), `github` (`GitHubData` / `DownloadImage` /
 `DownloadFile`), and cross-source `GitHubRefs` (`GitHubRefSource`, resolving
 explicitly cited GitHub PRs with bounded `/pulls/{N}/files` diffstat/patches,
-commits, and `blob/<sha>/path#L...` permalinks with optional fast local
-`gitx.Copies.Blob` lookup across any repo readable by the owner's GitHub
-client, capped at 5 PRs, 5 commits, and 10 blobs per ticket) passed via `Input`
-alongside any extra feedback text (such as `approval` Q&A or `/replan`
-replies), bounded by `ctxbundle.Config.EffectiveLimits()`:
+commits, and `blob/<sha>/path#L...` permalinks with optional checkout-local
+`os.OpenRoot` regular-file lookup matching `CloneURL`/`BaseSHA` ahead of
+`gitx.Copies.Blob` and the GitHub API across any repo readable by the owner's
+GitHub client, capped at 5 PRs, 5 commits, and 8 blobs per ticket) passed via
+`Input` alongside any extra feedback or discussion text, bounded by
+`ctxbundle.Config.EffectiveLimits()`:
 - maps Jira ADF `MediaRefs` to downloaded attachment filenames so screenshots
   align with ticket steps, and fetches bounded recent comments on parent and
   linked Jira issues (`maxJiraLinkedComments = 5`);
@@ -68,7 +81,7 @@ replies), bounded by `ctxbundle.Config.EffectiveLimits()`:
 - stages every non-empty text item into a randomly fenced `.md` overflow
   attachment (`overflow:<id>`, excluded from `Limits.MaxFiles` so user
   attachments keep their full quota) so manifest-only follow-up prompts
-  (`Route`, `ResolveBrief`, `FixResetBrief`) preserve zero-loss access via
+  (`ResolveBrief`, `FixResetBrief`) preserve zero-loss access via
   `read_file` while keeping the queue item within `ctxbundle.MaxInlineJSONBytes`
   (`64 KiB`); and
 - records remaining unrecognized HTTPS URLs in `UnresolvedLinks`.
@@ -118,11 +131,17 @@ credentials:
 
 `Hydrator.HydrateMCP` and `Hydrator.HydrateMCPWithOptions` run optional Layer 2b
 read-only MCP hydration through `MCPRunner` (`AgyMCPRunner`) strictly
-orchestrator-side (never inside [worker](/modules/worker.md)), with a modular
-`MCPOptions` (`Scope` / `MCPScope` such as `MCPScopePlan`, shared read-only
-`Checkout`, `ContextDir`, `RepoFiles`, and `Discussion`) so post-route planning
-shares the single read-only checkout while future `Resolve`/`TBI` scopes can
-attach without rewrites:
+orchestrator-side (never inside [worker](/modules/worker.md)), with modular
+`MCPHydrateOptions` (`Scope` / `MCPScope` such as `MCPScopePlan`, shared
+read-only `Checkout`, `ContextDir`, `RepoFiles`, and `Discussion`) so
+post-route planning shares the single read-only checkout while future
+`Resolve`/`TBI` scopes can attach without rewrites. When Layer 2 MCP actually
+runs (enabled tools present and `Bundle.MCPFingerprint` changed), `opts.ContextDir`
+is empty, and `full.HasNonOverflowAttachments()` holds, `HydrateMCPWithOptions`
+stages a temporary SHA-256-verified `0400` read-only `/tmp/agy-ctx-*` directory
+via `Store.Stage` for that MCP pass and removes it immediately on return
+(failing closed into a sanitized warning with empty `ContextDir` if staging
+fails, and never staging when MCP is disabled or fingerprint-skipped):
 - **Zero-cost fast skip and SHA-256 fingerprint gating:** skips launching `agy`
   completely when `MCP` is nil, `ctxbundle.Config.MCP.EnabledTools()` is empty,
   or `Bundle.MCPFingerprint` already matches the SHA-256 fingerprint over ticket
@@ -133,9 +152,10 @@ attach without rewrites:
   attachments so saving MCP results never self-invalidates), `UnresolvedLinks`,
   and enabled `server/tool` specs on unchanged `Approval -> Triaged` replans.
   `MCPFingerprint` is only persisted when a pass completes without hitting the
-  token cap (`Outcome != "capped"`). Every globally enabled read-only MCP tool
-  handles both verbatim `UNRESOLVED-LINKS` and scoped ticket/codebase queries
-  without per-server mode configuration.
+  token cap (`Outcome != "capped"`) and without an attachment staging failure.
+  Every globally enabled read-only MCP tool handles both verbatim
+  `UNRESOLVED-LINKS` and scoped ticket/codebase queries without per-server mode
+  configuration.
 - **Native-context, prior-MCP index, repo metadata, and cached tool descriptions:**
   `HydrateMCPWithOptions` builds a bounded, `secretscan`- and
   `URLUserinfo`-scrubbed `NATIVE-CONTEXT` summary from Layer 1 items,

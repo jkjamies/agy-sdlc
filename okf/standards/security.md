@@ -483,8 +483,10 @@ findings remain once `max_check_fixes` is exhausted, the run halts as
 
 ## Hydrated ticket context
 
-Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
-[ctxbundle](/modules/ctxbundle.md)) runs strictly orchestrator-side:
+Unified post-route context hydration ([hydrator](/modules/hydrator.md),
+[ctxbundle](/modules/ctxbundle.md)) runs strictly orchestrator-side (`HydrateAll`
+combining Layer 1 deterministic native hydration and Layer 2 opt-in read-only
+MCP hydration after `Route` confirms a target repository):
 - **Worker isolation preserved:** `agy-worker` never holds Jira or GitHub
   tokens, makes external API calls, or runs MCP tools. Over `--worker-socket`,
   attachments stream per claim via `POST /v1/attachment/<claim>/<name>`
@@ -495,23 +497,29 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   through [secretscan](/modules/secretscan.md) up to `64 MiB` before clipping
   and random fencing; archives and executables stay skipped metadata. Every
   non-empty text item is also staged as a randomly fenced `.md` overflow file
-  on disk so manifest-only follow-up prompts (`Route`, `ResolveBrief`,
+  on disk so manifest-only follow-up prompts (`ResolveBrief`,
   `FixResetBrief`) preserve full context via `read_file` without inlining
-  multi-KB dumps.
+  multi-KB dumps (`Route` stays completely hydration-free).
 - **Cross-host token protection:** Jira attachment downloads and GitHub
   non-image file downloads (`githubapp.Client.Download` for
   `github.com/user-attachments/files/...`) strip `Authorization` and `Cookie`
   headers when redirected off-origin (e.g. CDN/media pre-signed URLs) and
   enforce HTTPS redirects; media files require matching magic bytes. Explicit
   non-issue GitHub URLs cited in Jira or GitHub tickets (PRs, commits,
-  `blob/<sha>/path#L...` permalinks) resolve via O(1) lookups using the
-  already-authenticated GitHub client (or read-only `gitx.Copies.Blob` fast
-  local lookup when cached), bounded in count and size and scrubbed through
-  [secretscan](/modules/secretscan.md) before caching.
+  `blob/<sha>/path#L...` permalinks) resolve via O(1) lookups using a
+  checkout-local `os.OpenRoot` regular-file `O_NONBLOCK` read when `Checkout`
+  matches the cited repository and `BaseSHA` (rejecting symlinks, traversal,
+  and `.git` segments), falling back to read-only `gitx.Copies.Blob` and the
+  already-authenticated GitHub client, bounded in count and size and scrubbed
+  through [secretscan](/modules/secretscan.md) before caching.
 - **Read-only SHA-256 staging:** both planner and worker verify every staged
   attachment's SHA-256 digest (failing closed on mismatch) before writing to an
   isolated `/tmp/agy-ctx-*` (`0700`) directory with file mode `0400`, granted
-  read-only via session-scoped `--settings`.
+  read-only via session-scoped `--settings`. Inside `HydrateMCPWithOptions`, a
+  temporary `0400` `/tmp/agy-ctx-*` directory is staged only when Layer 2 MCP
+  actually executes with non-overflow attachments (removed immediately on
+  return; skipped when MCP is disabled or fingerprint-skipped), and
+  `planner.Agy.exec` stages the final merged bundle once after `Agy.Hydrate`.
 - **Opt-in MCP discovery and strict `--settings` scoping:** standalone and
   enabled plugin-bundled MCP discovery (`agy mcp list`, `agy plugin list`, and
   `mcp_config.json`) discards all `command`, `url`, `headers`, and `env` values,
@@ -531,18 +539,18 @@ Layer 1 native context hydration ([hydrator](/modules/hydrator.md),
   `*.pem`, `**/*.pem`, `*.key`, `**/*.key`), `<work>`, `<own>`, and every
   non-checkout sibling under `<state>` (including sibling `plan-*` directories
   and `plan-*/git`) stay explicitly denied.
-- **Post-route shared-checkout Layer 2b MCP execution:** `hydrator.AgyMCPRunner`
+- **Unified post-route shared-checkout hydration:** `hydrator.AgyMCPRunner`
   runs orchestrator-side under `proc.CleanEnv` with `--sandbox` (when enabled),
   strict `--json-schema`, `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`),
   and a live mid-turn token ceiling (`hydrator.limits.max_tokens`, default
   `500,000`, enforced via `OnProgress` child-context cancellation that fails
-  soft into `Bundle.Warnings`). When wired into `planner.Agy` (`serve` / `tick`),
-  `HydrateMCP` runs post-route inside the single read-only planning checkout
-  (leaving `Route` MCP-free on manifest-only native context + `REPO-FILES`),
-  sharing the checkout path and tracked `REPO-FILES` index so MCP queries are
-  codebase-aware; `planner.Agy` verifies `HEAD` and `repo.Changed` via
-  `checkReadOnly` immediately after hydration before re-staging the updated
-  bundle for triage/planning. Prompts wrap scrubbed cached tool descriptions
+  soft into `Bundle.Warnings`). When wired into `planner.Agy` (`serve --shared-user`),
+  `Agy.Hydrate` runs post-route inside the single read-only planning checkout
+  (leaving `Route` completely hydration-free on ticket intake + `REPO-FILES`),
+  sharing the checkout path, `BaseSHA`/`CloneURL`, and tracked `REPO-FILES`
+  index so native blob lookups and MCP queries are codebase-aware; `planner.Agy`
+  verifies `HEAD` and `repo.Changed` via `checkReadOnly` immediately after
+  hydration before staging the final merged bundle once for triage/planning. Prompts wrap scrubbed cached tool descriptions
   (`TOOL-DESCRIPTIONS`), ticket metadata (`TICKET`), bounded `secretscan`- and
   `URLUserinfo`-scrubbed `NATIVE-CONTEXT` (including a compact 1-line prior-MCP
   index), optional bounded `DISCUSSION`, tracked `REPO-FILES`, and
