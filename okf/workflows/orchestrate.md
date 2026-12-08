@@ -121,31 +121,36 @@ others:
      orchestrator lock.
 
 Each step is saved before the next begins, so a restart, or a pass that
-stops halfway, resumes where it was. Before routing/triage/planning in `found`,
-and whenever an edited ticket or an owner `approval` Q&A/`/replan` reply
-arrives, [hydrator](/modules/hydrator.md) fetches Layer 1 deterministic native
-ticket context (pre-pickup comments, parent/linked issues and recent comments,
-remote links, explicitly cited GitHub PRs/commits/`blob/<sha>` permalinks, and
-bounded image/file attachments) into `<own>/context/<lower(record-id)>/`.
-`Route` runs next on manifest-only native context plus `REPO-FILES` (no MCP, so
-unroutable tickets never spend MCP tokens). Layer 2b opt-in read-only MCP
-hydration runs post-route only when `hydrator.mcp` enables tools and the
-bundle's SHA-256 `MCPFingerprint` is missing or changed: when the active
-triager/planner implements `CheckoutMCPHydrator` (such as `planner.Agy` with
-`HydrateMCP` wired in `serve` and `tick`), MCP hydration runs inside the single
-shared read-only planning checkout without invoking `o.HydrateMCP` separately
-and returns its `HydrateRun` telemetry alongside `StageRun`; otherwise
-`ModelPool` (`runFound` and `Approval -> Triaged` `runPlan`, gated by slot
-availability before hydrating) or standalone `tick` (`stepFoundSync` and
-`stepTriagedSync`) invokes `o.HydrateMCP` post-route. Each headless MCP
-invocation records a bounded `Stage: "hydrate"` entry in `rec.Runs` and
-`rec.Total` (without incrementing worker `Attempts` or active worker spend),
-skips unchanged `Approval -> Triaged` replans via `MCPFingerprint`, and retries
-any remaining unhydrated links when the ticket or discussion changes.
-Subsequent `Continue`, `Retry`, worker execution, and PR `resolve` rounds
-recycle the cached `bundle.json` and attachments (trimmed via `fitTaskContext`
-when needed to stay within `queue.MaxItem`) without re-polling Jira or GitHub
-or re-calling MCP tools.
+stops halfway, resumes where it was. `Route` runs first on ticket intake
+(`Title`, `Body`, `Labels`, `Components`) plus `REPO-FILES` with zero hydration,
+so unroutable or ambiguous tickets never download attachments, fetch external
+GitHub refs, or spend MCP tokens (and `approval` Q&A/`/replan` replies never
+block the synchronous `Tick` loop with network hydration). Once a target
+repository is confirmed, [hydrator](/modules/hydrator.md) runs as a single
+unified post-route black-box (`Hydrator.HydrateAll`) covering Layer 1
+deterministic native context (pre-pickup comments, parent/linked issues and
+recent comments, remote links, `Discussion` URLs, explicitly cited GitHub
+PRs/commits/`blob/<sha>` permalinks with checkout-local regular-file reads, and
+bounded image/file attachments) into `<own>/context/<lower(record-id)>/`
+followed by Layer 2 opt-in read-only MCP hydration when `hydrator.mcp` enables
+tools and the bundle's SHA-256 `MCPFingerprint` is missing or changed: when the
+active triager or planner implements `CheckoutHydrator` (`HandlesHydration() ==
+true`, such as `planner.Agy` with `Agy.Hydrate` wired in `serve --shared-user`),
+hydration runs once inside the single read-only planning checkout via
+`HydrateScope` (`triage_plan`, `triage`, or `plan` on `Triaged` / Q&A /
+`/replan`) without invoking `o.Hydrate` separately and returns its `HydrateRun`
+telemetry alongside `StageRun`; otherwise (non-checkout planners such as ADK
+`planner.Agents`, or `Triager == nil`), `ModelPool` (`runFound` and `runPlan`,
+gated by slot availability off the tick loop) or standalone `tick`
+(`stepFoundSync` and `stepTriagedSync`) invokes the single post-route
+`Orchestrator.Hydrate` callback. Each headless MCP pass records a bounded
+`Stage: "hydrate"` entry in `rec.Runs` and `rec.Total` (without incrementing
+worker `Attempts` or active worker spend), fast-skips unchanged `Triaged` or
+replan passes via `MCPFingerprint`, and retries any remaining unhydrated links
+when the ticket or discussion changes. Subsequent `Continue`, `Retry`, worker
+execution, and PR `resolve` rounds recycle the cached `bundle.json` and
+attachments (trimmed via `fitTaskContext` when needed to stay within
+`queue.MaxItem`) without re-polling Jira or GitHub or re-calling MCP tools.
 
 **When passes run:** `serve` runs one every interval, two minutes by
 default. With `webhooks` in the config it also listens, and a signed event

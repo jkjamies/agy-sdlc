@@ -559,11 +559,27 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		}
 	}
 	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
+	sourcesFn := sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP)
+	plansDir := filepath.Join(dirs.Outputs.State, layout.PlansDir)
+	fallbackHyd := newUnifiedHydrator(unifiedHydratorOptions{
+		orchPath:    e.orchPath,
+		baseConfig:  c,
+		ctxStore:    ctxStore,
+		sourcesFn:   sourcesFn,
+		ghClientFn:  e.githubAPIClient,
+		localBlob:   localBlobLookup(e.repoConfigs, dirs.Outputs.State),
+		catalogPath: hydrator.MCPCatalogPath(dirs.Own),
+		plansDir:    plansDir,
+		stateRoot:   dirs.Outputs.State,
+		ownRoot:     dirs.Own,
+		chooseModel: e.agentModel,
+		sandbox:     true,
+	})
 	o := &orchestrator.Orchestrator{
 		Table:               store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Queue:               queue.Dir{Root: e.queueDir, Lock: e.queueLock},
 		GitHub:              githubFlows{ac: ac, loadApp: e.appConfig, repos: repos, dirs: dirs},
-		Sources:             sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP),
+		Sources:             sourcesFn,
 		Repos:               repos,
 		RepoList:            e.repoConfigs,
 		RouteRepos:          e.routeRepoConfigs,
@@ -589,8 +605,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		AgentModel:      e.agentModel,
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
-		Hydrate:         liveHydratorWithGitHub(e.orchPath, c, ctxStore, e.githubAPIClient, localBlobLookup(e.repoConfigs, dirs.Outputs.State)),
-		HydrateMCP:      liveMCPHydrator(e.orchPath, c, ctxStore, hydrator.MCPCatalogPath(dirs.Own), filepath.Join(dirs.Outputs.State, layout.PlansDir), e.agentModel, true, nil),
+		Hydrate:         fallbackHyd.fallbackFunc(),
 		LoadContext:     loadCachedContext(ctxStore),
 	}
 	if agents != nil {
@@ -725,6 +740,10 @@ func sourcesWithHTTP(path string, c config, ac app.Config, loadApp func() (app.C
 				token, tokenErr = readSecret(app.ExpandHome(c.Jira.TokenFile))
 			}
 		}
+		snapCfg := c
+		snapApp := ac
+		snapToken := token
+		snapTokenErr := tokenErr
 		edits.Unlock()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the ticket sources are as they were, since the config can't be read: %w", err))
@@ -732,19 +751,19 @@ func sourcesWithHTTP(path string, c config, ac app.Config, loadApp func() (app.C
 		// A source that is off still serves the tickets it took, to the end,
 		// and finds no new ones. One that can't be built goes unsaid while
 		// it is off: its tickets, if any, say so themselves.
-		repos := passRepos(ctx, c.GitHub)
+		repos := passRepos(ctx, snapCfg.GitHub)
 		var ghClient githubapp.Client
 		hasGHClient := false
 		var ghClientErr error
 		ghClientForPass := func() (githubapp.Client, error) {
 			if !hasGHClient {
-				ghClient, _, ghClientErr = app.NewSession(ac).Client(ctx)
+				ghClient, _, ghClientErr = app.NewSession(snapApp).Client(ctx)
 				hasGHClient = true
 			}
 			return ghClient, ghClientErr
 		}
-		for _, g := range c.GitHub {
-			src, err := githubSourceWithClient(c, ac, repos, ghClientForPass, g.Repo)
+		for _, g := range snapCfg.GitHub {
+			src, err := githubSourceWithClient(snapCfg, snapApp, repos, ghClientForPass, g.Repo)
 			switch {
 			case err != nil && !g.Off:
 				errs = append(errs, fmt.Errorf("github %s: %w", g.Repo, err))
@@ -755,19 +774,19 @@ func sourcesWithHTTP(path string, c config, ac app.Config, loadApp func() (app.C
 				out = append(out, src)
 			}
 		}
-		if j := c.Jira; j != nil {
+		if j := snapCfg.Jira; j != nil {
 			switch {
-			case tokenErr != nil && !j.Off:
-				errs = append(errs, fmt.Errorf("jira: %w", tokenErr))
-			case tokenErr != nil:
+			case snapTokenErr != nil && !j.Off:
+				errs = append(errs, fmt.Errorf("jira: %w", snapTokenErr))
+			case snapTokenErr != nil:
 			default:
-				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+token))
-				allRepos := c.repoNames()
+				auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+snapToken))
+				allRepos := snapCfg.repoNames()
 				jiraRepos := allRepos
-				if ac.IsTokenAuth() {
-					jiraRepos = c.activeRepoNames()
+				if snapApp.IsTokenAuth() {
+					jiraRepos = snapCfg.activeRepoNames()
 				}
-				var src tickets.Source = &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Repos: jiraRepos, KnownRepos: allRepos, Label: c.Label, HTTP: jiraHTTP}
+				var src tickets.Source = &tickets.Jira{BaseURL: j.BaseURL, API: j.api(), Auth: auth, Projects: j.Projects, Repos: jiraRepos, KnownRepos: allRepos, Label: snapCfg.Label, HTTP: jiraHTTP}
 				if j.Off || len(j.Projects) == 0 {
 					src = offSource{src}
 				}

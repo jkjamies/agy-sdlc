@@ -2,6 +2,8 @@ package hydrator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -673,13 +675,15 @@ func TestHydrateMCPTicketModeNativeContextReposCatalogAndRefPreservation(t *test
 		t.Fatal(err)
 	}
 	traceBody := "<<<ATTACHMENT-FIXED\nRequestID: req-98765 failed in billing-api\nATTACHMENT-FIXED>>>\n"
-	traceSHA := strings.Repeat("1", 64)
+	traceSum := sha256.Sum256([]byte(traceBody))
+	traceSHA := hex.EncodeToString(traceSum[:])
 	traceName := ctxbundle.SafeAttachmentName(traceSHA, "trace.log")
 	if err := os.WriteFile(filepath.Join(attDir, traceName), []byte(traceBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	secretAttBody := "<<<ATTACHMENT-FIXED\nAuthorization: " + synTok + "\nATTACHMENT-FIXED>>>\n"
-	secretSHA := strings.Repeat("2", 64)
+	secretSum := sha256.Sum256([]byte(secretAttBody))
+	secretSHA := hex.EncodeToString(secretSum[:])
 	secretName := ctxbundle.SafeAttachmentName(secretSHA, "leaked.log")
 	if err := os.WriteFile(filepath.Join(attDir, secretName), []byte(secretAttBody), 0o600); err != nil {
 		t.Fatal(err)
@@ -827,14 +831,30 @@ func TestHydrateMCPTicketModeNativeContextReposCatalogAndRefPreservation(t *test
 		}
 		return ""
 	}
-	wantSettings, err := agy.HydratorSettings([]string{"docs/search_docs", "knowledge-catalog/search_entries"})
+	prompt := argValue("-p")
+	var stagedDir string
+	for _, line := range strings.Split(prompt, "\n") {
+		if after, ok := strings.CutPrefix(line, "Staged attachments (read-only): "); ok {
+			stagedDir = strings.TrimSpace(after)
+			break
+		}
+	}
+	if stagedDir == "" {
+		t.Fatalf("prompt missing staged attachments dir:\n%s", prompt)
+	}
+	if _, statErr := os.Stat(stagedDir); !os.IsNotExist(statErr) {
+		t.Fatalf("staged temp dir %q still exists after HydrateMCPWithOptions: %v", stagedDir, statErr)
+	}
+	wantSettings, err := agy.HydratorSettingsWithScope(
+		[]string{"docs/search_docs", "knowledge-catalog/search_entries"},
+		agy.HydratorReadScope{ReadOnlyDirs: []string{stagedDir}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotSettings := argValue("--settings"); gotSettings != wantSettings {
 		t.Fatalf("--settings = %q, want %q", gotSettings, wantSettings)
 	}
-	prompt := argValue("-p")
 	for _, want := range []string{
 		"- docs/search_docs\n",
 		"- knowledge-catalog/search_entries\n",
@@ -1180,9 +1200,11 @@ func TestHydrateMCPFingerprintInvalidationAndStability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attSHA := strings.Repeat("a", 64)
+	attPayload := []byte("trace line 1\n")
+	attSum := sha256.Sum256(attPayload)
+	attSHA := hex.EncodeToString(attSum[:])
 	attName := ctxbundle.SafeAttachmentName(attSHA, "trace.log")
-	if err := os.WriteFile(filepath.Join(attDir, attName), []byte("trace line 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(attDir, attName), attPayload, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1317,6 +1339,17 @@ func TestHydrateMCPFingerprintInvalidationAndStability(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(attDir, comment2File), []byte(editedFenced), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	editedSum := sha256.Sum256([]byte(editedFenced))
+	editedSHA := hex.EncodeToString(editedSum[:])
+	for i := range stored.Attachments {
+		if stored.Attachments[i].Name == comment2File {
+			stored.Attachments[i].SHA256 = editedSHA
+			stored.Attachments[i].Size = int64(len(editedFenced))
+		}
+	}
+	if err := st.Save("KW-82", stored); err != nil {
+		t.Fatal(err)
+	}
 	b5, tel5, err := h.HydrateMCP(context.Background(), tk, b4)
 	if err != nil {
 		t.Fatalf("HydrateMCP #5 (truncated item tail edit) = %v", err)
@@ -1333,10 +1366,15 @@ func TestHydrateMCPFingerprintInvalidationAndStability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	att2SHA := strings.Repeat("b", 64)
+	att2Payload := []byte("stack trace line 1\nstack trace line 2\n")
+	att2Sum := sha256.Sum256(att2Payload)
+	att2SHA := hex.EncodeToString(att2Sum[:])
 	att2Name := ctxbundle.SafeAttachmentName(att2SHA, "stack.log")
+	if err := os.WriteFile(filepath.Join(attDir, att2Name), att2Payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	stored.Attachments = append(stored.Attachments, ctxbundle.Attachment{
-		Name: att2Name, OrigName: "stack.log", SourceID: "jira:2", Source: "jira", MIME: "text/plain", Kind: "text", Size: 42, SHA256: att2SHA,
+		Name: att2Name, OrigName: "stack.log", SourceID: "jira:2", Source: "jira", MIME: "text/plain", Kind: "text", Size: int64(len(att2Payload)), SHA256: att2SHA,
 	})
 	if err := st.Save("KW-82", stored); err != nil {
 		t.Fatal(err)
@@ -1435,5 +1473,161 @@ func TestHydrateMCPFingerprintInvalidationAndStability(t *testing.T) {
 	}
 	if stub.calls != 10 || tel9Edit == nil {
 		t.Fatalf("pass #9 visible edit calls=%d tel=%+v, want invalidation on visible reply edit", stub.calls, tel9Edit)
+	}
+}
+
+func TestHydrateMCPConditionalContextDirStaging(t *testing.T) {
+	t.Parallel()
+	st := Store{Root: t.TempDir()}
+	attDir, err := st.AttachmentsDir("KW-124")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("<<<ATTACHMENT-FIXED\nreal trace body\nATTACHMENT-FIXED>>>\n")
+	sum := sha256.Sum256(payload)
+	realSHA := hex.EncodeToString(sum[:])
+	attName := ctxbundle.SafeAttachmentName(realSHA, "trace.log")
+	if err := os.WriteFile(filepath.Join(attDir, attName), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seed := ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-124",
+		Attachments: []ctxbundle.Attachment{{
+			Name:     attName,
+			OrigName: "trace.log",
+			SourceID: "jira:1",
+			MIME:     "text/plain",
+			Kind:     "text",
+			Size:     int64(len(payload)),
+			SHA256:   realSHA,
+			Fenced:   true,
+		}},
+	}
+	if err := st.Save("KW-124", seed); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenDir string
+	var seenFileMode os.FileMode
+	stub := &stubMCPRunner{
+		fn: func(_ context.Context, in MCPPassInput) (MCPPassResult, error) {
+			seenDir = in.ContextDir
+			if in.ContextDir != "" {
+				if info, serr := os.Stat(filepath.Join(in.ContextDir, attName)); serr == nil {
+					seenFileMode = info.Mode().Perm()
+				}
+			}
+			return MCPPassResult{Telemetry: &MCPTelemetry{Rounds: 1}}, nil
+		},
+	}
+	h := Hydrator{
+		Store: st,
+		MCP:   stub,
+		Config: func() (ctxbundle.Config, error) {
+			return ctxbundle.Config{
+				MCP: ctxbundle.MCPConfig{
+					Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Tools: []string{"search_docs"}}},
+				},
+			}, nil
+		},
+	}
+	tk := Ticket{RecordID: "KW-124", Source: "jira", Key: "KW-124", Repo: "svc"}
+
+	// 1. Valid non-overflow attachment stages a temp 0400 ContextDir and removes it on return.
+	b1, tel1, err := h.HydrateMCPWithOptions(context.Background(), tk, seed, MCPHydrateOptions{})
+	if err != nil || tel1 == nil {
+		t.Fatalf("HydrateMCPWithOptions #1 = (%+v, %v)", tel1, err)
+	}
+	if seenDir == "" || seenFileMode != 0o400 {
+		t.Fatalf("seenDir=%q seenFileMode=%o, want temp dir with 0400 file", seenDir, seenFileMode)
+	}
+	if _, statErr := os.Stat(seenDir); !os.IsNotExist(statErr) {
+		t.Fatalf("staged temp dir %q still exists after return: %v", seenDir, statErr)
+	}
+
+	// 2. Caller-provided ContextDir is forwarded and never deleted by HydrateMCPWithOptions.
+	callerDir := t.TempDir()
+	seenDir = ""
+	_, telCaller, err := h.HydrateMCPWithOptions(context.Background(), tk, b1, MCPHydrateOptions{
+		ContextDir: callerDir,
+		Discussion: []string{"trigger rerun"},
+	})
+	if err != nil || telCaller == nil {
+		t.Fatalf("caller ContextDir run = (%+v, %v)", telCaller, err)
+	}
+	if seenDir != callerDir {
+		t.Fatalf("seenDir = %q, want callerDir %q", seenDir, callerDir)
+	}
+	if _, statErr := os.Stat(callerDir); statErr != nil {
+		t.Fatalf("callerDir %q was removed unexpectedly: %v", callerDir, statErr)
+	}
+
+	// 3. Overflow-only bundle (no user attachments) does not stage ContextDir even when the file exists on disk.
+	ovAttDir, err := st.AttachmentsDir("KW-125")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ovAttDir, attName), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overflowOnly := ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-125",
+		Attachments: []ctxbundle.Attachment{{
+			Name:     attName,
+			OrigName: "item.md",
+			SourceID: "overflow:c1",
+			MIME:     "text/markdown",
+			Kind:     "text",
+			Size:     int64(len(payload)),
+			SHA256:   realSHA,
+			Fenced:   true,
+		}},
+	}
+	if err := st.Save("KW-125", overflowOnly); err != nil {
+		t.Fatal(err)
+	}
+	seenDir = "sentinel"
+	bOv, telOv, err := h.HydrateMCPWithOptions(context.Background(), Ticket{RecordID: "KW-125", Source: "jira", Key: "KW-125"}, overflowOnly, MCPHydrateOptions{})
+	if err != nil || telOv == nil {
+		t.Fatalf("overflow-only run = (%+v, %v)", telOv, err)
+	}
+	if seenDir != "" {
+		t.Fatalf("overflow-only bundle staged ContextDir = %q, want empty", seenDir)
+	}
+	if len(bOv.Warnings) != 0 {
+		t.Fatalf("overflow-only Warnings = %+v, want none", bOv.Warnings)
+	}
+
+	// 4. Corrupt SHA-256 fails closed: ContextDir stays empty, a warning is recorded, and MCPFingerprint is not saved so a retry succeeds once recovered.
+	if err := os.WriteFile(filepath.Join(attDir, attName), []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seenDir = "sentinel"
+	bTampered, _, err := h.HydrateMCPWithOptions(context.Background(), tk, b1, MCPHydrateOptions{Discussion: []string{"tamper check"}})
+	if err != nil {
+		t.Fatalf("tampered run = %v", err)
+	}
+	if seenDir != "" {
+		t.Fatalf("tampered attachment exposed ContextDir = %q, want empty", seenDir)
+	}
+	if !slices.ContainsFunc(bTampered.Warnings, func(w string) bool { return strings.Contains(w, "sha256 mismatch") }) {
+		t.Fatalf("tampered Warnings = %+v, want sha256 mismatch warning", bTampered.Warnings)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, attName), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seenDir = ""
+	seenFileMode = 0
+	bRetry, telRetry, err := h.HydrateMCPWithOptions(context.Background(), tk, bTampered, MCPHydrateOptions{Discussion: []string{"tamper check"}})
+	if err != nil || telRetry == nil {
+		t.Fatalf("post-staging-failure retry = (%+v, %v), want retry run after staging recovers", telRetry, err)
+	}
+	if seenDir == "" || seenFileMode != 0o400 {
+		t.Fatalf("retry seenDir=%q seenFileMode=%o, want temp dir with 0400 file", seenDir, seenFileMode)
+	}
+	if _, telSkip, err := h.HydrateMCPWithOptions(context.Background(), tk, bRetry, MCPHydrateOptions{Discussion: []string{"tamper check"}}); err != nil || telSkip != nil {
+		t.Fatalf("post-retry fast-skip = (%+v, %v), want nil telemetry fast-skip", telSkip, err)
 	}
 }

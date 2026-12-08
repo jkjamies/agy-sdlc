@@ -151,10 +151,11 @@ type StageCombinedTriager interface {
 	TriageAndPlanStage(ctx context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error)
 }
 
-// CheckoutMCPHydrator reports whether a Triager or Planner runs post-route
-// MCP hydration itself on its shared read-only repository checkout.
-type CheckoutMCPHydrator interface {
-	HandlesMCPHydration() bool
+// CheckoutHydrator reports whether a Triager or Planner runs unified
+// post-route hydration (native Layer 1 + opt-in Layer 2 MCP) itself on its
+// shared read-only repository checkout.
+type CheckoutHydrator interface {
+	HandlesHydration() bool
 }
 
 var (
@@ -175,7 +176,7 @@ var (
 	_ Griller              = (*planner.Agy)(nil)
 	_ StageGriller         = (*planner.Agy)(nil)
 	_ StageTargetGriller   = (*planner.Agy)(nil)
-	_ CheckoutMCPHydrator  = (*planner.Agy)(nil)
+	_ CheckoutHydrator     = (*planner.Agy)(nil)
 )
 
 // TeamsPoster posts a record's root thread card and its state changes to a
@@ -294,12 +295,11 @@ type Orchestrator struct {
 	// Paused reports whether the queue is currently paused so new model work
 	// does not start while paused.
 	Paused func() bool
-	// Hydrate fetches and caches native ticket context before triage/planning
-	// and after owner Q&A replies. Nil skips hydration.
-	Hydrate func(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) (*ctxbundle.Bundle, error)
-	// HydrateMCP runs opt-in Layer 2b read-only MCP context hydration for a
-	// routed record and returns optional stage telemetry.
-	HydrateMCP func(ctx context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error)
+	// Hydrate runs unified post-route context hydration (native Layer 1 +
+	// opt-in Layer 2 read-only MCP) for a routed record and returns optional
+	// stage telemetry. Used when the active Triager or Planner does not
+	// implement CheckoutHydrator (or when Triager is nil). Nil skips hydration.
+	Hydrate func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error)
 	// LoadContext loads cached ticket context for recordID without fetching.
 	LoadContext func(recordID string) (*ctxbundle.Bundle, error)
 
@@ -758,12 +758,12 @@ func changed(a, b store.Record) bool {
 		a.UnlabelPending != b.UnlabelPending || a.SuppressRepickup != b.SuppressRepickup || !a.RetryAfter.Equal(b.RetryAfter)
 }
 
-// usesModel reports whether a record's next step calls a model.
+// usesModel reports whether a record's next step calls a model or runs hydration.
 func (o *Orchestrator) usesModel(r store.Record) bool {
 	if IsSchedule(r) {
 		return false
 	}
-	return (r.State == store.Found && o.Triager != nil) || (r.State == store.Triaged && o.Planner != nil)
+	return (r.State == store.Found && (o.Triager != nil || o.Hydrate != nil)) || (r.State == store.Triaged && o.Planner != nil)
 }
 
 func find(sources []tickets.Source, name string) (tickets.Source, error) {
@@ -792,15 +792,21 @@ func (o *Orchestrator) cancelModel(id string) {
 	}
 }
 
-func (o *Orchestrator) hydrateRecord(ctx context.Context, rec store.Record, sources []tickets.Source, extraTexts ...string) *ctxbundle.Bundle {
-	if o.Hydrate == nil || IsSchedule(rec) || !hasTicket(rec) {
+func (o *Orchestrator) hydrateRecord(ctx context.Context, rec *store.Record, scope planner.HydrateScope, now time.Time) *ctxbundle.Bundle {
+	if o.Hydrate == nil || IsSchedule(*rec) || !hasTicket(*rec) {
 		return o.loadContext(rec.ID)
 	}
-	b, err := o.Hydrate(ctx, rec, sources, extraTexts...)
+	b, sr, outcome, err := o.Hydrate(ctx, *rec, scope)
+	if sr != nil {
+		o.recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
+	}
+	if b != nil {
+		return b
+	}
 	if err != nil {
 		return o.loadContext(rec.ID)
 	}
-	return b
+	return nil
 }
 
 func defaultHydrateOutcome(outcome string, err error) string {
@@ -813,9 +819,9 @@ func defaultHydrateOutcome(outcome string, err error) string {
 	return "hydrated"
 }
 
-func handlesMCPHydration(v any) bool {
-	h, ok := v.(CheckoutMCPHydrator)
-	return ok && h.HandlesMCPHydration()
+func handlesHydration(v any) bool {
+	h, ok := v.(CheckoutHydrator)
+	return ok && h.HandlesHydration()
 }
 
 func extractHydrateRun(sr *StageRun) (*StageRun, *StageRun, string) {
@@ -831,20 +837,6 @@ func extractHydrateRun(sr *StageRun) (*StageRun, *StageRun, string) {
 		return nil, hRun, hOut
 	}
 	return &cp, hRun, hOut
-}
-
-func (o *Orchestrator) hydrateRecordMCP(ctx context.Context, rec *store.Record, cb *ctxbundle.Bundle, now time.Time) *ctxbundle.Bundle {
-	if o.HydrateMCP == nil || IsSchedule(*rec) || !hasTicket(*rec) {
-		return cb
-	}
-	updated, sr, outcome, err := o.HydrateMCP(ctx, *rec, cb)
-	if sr != nil {
-		o.recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
-	}
-	if updated != nil {
-		return updated
-	}
-	return cb
 }
 
 func (o *Orchestrator) loadContext(recordID string) *ctxbundle.Bundle {

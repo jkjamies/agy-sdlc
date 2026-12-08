@@ -573,3 +573,132 @@ func TestHydrateJiraMediaMappingLinkedCommentsGitHubRefsAndFiles(t *testing.T) {
 		t.Fatal("staged HAR leaked Authorization header secret")
 	}
 }
+
+func TestHydrateAllUnifiedNativeAndMCPWithDiscussion(t *testing.T) {
+	t.Parallel()
+	pngHeader := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	js := &fakeJiraSource{
+		data: JiraData{
+			Comments: []Remark{{ByOwner: true, Body: "See initial spec https://docs.example.com/v1"}},
+			Attachments: []JiraAttachment{
+				{ID: "1", Filename: "shot.png", MIME: "image/png", Size: int64(len(pngHeader)), ContentURL: "https://acme.atlassian.net/att/1"},
+			},
+		},
+		files: map[string][]byte{"https://acme.atlassian.net/att/1": pngHeader},
+	}
+	ghRefURL := "https://github.com/acme/svc/blob/1234567890abcdef1234567890abcdef12345678/main.go#L1"
+	refs := &fakeGitHubRefSource{
+		data: GitHubRefData{
+			Items:        []GitHubRefItem{{ID: "gh-blob-1", Kind: "permalink", Title: "acme/svc main.go", URL: ghRefURL, Body: "1: package main"}},
+			ResolvedURLs: []string{ghRefURL},
+		},
+	}
+
+	var stagedDirs []string
+	var stagedModeOK bool
+	stub := &stubMCPRunner{
+		fn: func(_ context.Context, in MCPPassInput) (MCPPassResult, error) {
+			stagedDirs = append(stagedDirs, in.ContextDir)
+			if in.ContextDir != "" {
+				entries, err := os.ReadDir(in.ContextDir)
+				if err == nil && len(entries) > 0 {
+					info, serr := os.Stat(filepath.Join(in.ContextDir, entries[0].Name()))
+					if serr == nil && info.Mode().Perm() == 0o400 {
+						stagedModeOK = true
+					}
+				}
+			}
+			var items []MCPItemResult
+			for _, ln := range in.Links {
+				items = append(items, MCPItemResult{
+					URL:   ln.URL,
+					Tool:  "docs/search_docs",
+					Kind:  "remotelink",
+					Title: "Doc " + ln.URL,
+					Body:  "Hydrated body for " + ln.URL,
+				})
+			}
+			return MCPPassResult{
+				Items:     items,
+				Telemetry: &MCPTelemetry{Rounds: 1},
+			}, nil
+		},
+	}
+
+	st := Store{Root: t.TempDir()}
+	h := Hydrator{
+		Store: st,
+		MCP:   stub,
+		Config: func() (ctxbundle.Config, error) {
+			return ctxbundle.Config{
+				MCP: ctxbundle.MCPConfig{
+					Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Tools: []string{"search_docs"}}},
+				},
+			}, nil
+		},
+		AgentMarker: testAgentMarker,
+	}
+
+	// Invalid record id fails before invoking MCP.
+	if _, _, err := h.HydrateAll(context.Background(), AllInput{Ticket: Ticket{RecordID: "../bad"}}); err == nil || stub.calls != 0 {
+		t.Fatalf("HydrateAll(invalid id) err=%v calls=%d", err, stub.calls)
+	}
+
+	// Pass 1: native hydration + Discussion GitHub ref + conditional 0400 MCP staging + cleanup.
+	allIn := AllInput{
+		Ticket:     Ticket{RecordID: "KW-123", Source: "jira", Key: "KW-123", Repo: "svc", Title: "Unify hydrator"},
+		Jira:       js,
+		GitHubRefs: refs,
+		Scope:      MCPScopeTriagePlan,
+		Checkout:   t.TempDir(),
+		RepoFiles:  []string{"main.go"},
+		Discussion: []string{"Owner's reply:\nCheck " + ghRefURL},
+	}
+	b1, tel1, err := h.HydrateAll(context.Background(), allIn)
+	if err != nil {
+		t.Fatalf("HydrateAll #1 = %v", err)
+	}
+	if stub.calls != 1 || tel1 == nil || tel1.Outcome != "hydrated" {
+		t.Fatalf("pass #1 calls=%d tel=%+v", stub.calls, tel1)
+	}
+	if len(refs.seen) != 1 || refs.seen[0] != ghRefURL {
+		t.Fatalf("GitHubRefs saw %v, want [%s] from Discussion", refs.seen, ghRefURL)
+	}
+	if len(stagedDirs) != 1 || stagedDirs[0] == "" || !stagedModeOK {
+		t.Fatalf("stagedDirs=%v stagedModeOK=%v, want temp 0400 ContextDir during MCP", stagedDirs, stagedModeOK)
+	}
+	if _, statErr := os.Stat(stagedDirs[0]); !os.IsNotExist(statErr) {
+		t.Fatalf("temp MCP ContextDir %q was not cleaned up after HydrateAll: %v", stagedDirs[0], statErr)
+	}
+	if stub.in[0].Scope != MCPScopeTriagePlan || stub.in[0].Checkout != allIn.Checkout || len(stub.in[0].RepoFiles) != 1 {
+		t.Fatalf("MCPPassInput = %+v", stub.in[0])
+	}
+	if !b1.HasNonOverflowAttachments() || b1.MCPFingerprint == "" {
+		t.Fatalf("b1 missing attachment or fingerprint: %+v", b1)
+	}
+
+	// Pass 2: unchanged inputs fast-skip MCP with zero tokens and do not re-download attachment.
+	b2, tel2, err := h.HydrateAll(context.Background(), allIn)
+	if err != nil {
+		t.Fatalf("HydrateAll #2 = %v", err)
+	}
+	if stub.calls != 1 || tel2 != nil || js.downloads != 1 {
+		t.Fatalf("pass #2 calls=%d tel=%+v downloads=%d, want fast-skip and cached download", stub.calls, tel2, js.downloads)
+	}
+	if len(b2.Items) != len(b1.Items) {
+		t.Fatalf("pass #2 items=%d, want %d", len(b2.Items), len(b1.Items))
+	}
+
+	// Pass 3: new Discussion URL invalidates MCPFingerprint and hydrates the new link.
+	allIn.Discussion = append(allIn.Discussion, "Owner's reply:\nAlso read https://docs.example.com/v2")
+	b3, tel3, err := h.HydrateAll(context.Background(), allIn)
+	if err != nil {
+		t.Fatalf("HydrateAll #3 = %v", err)
+	}
+	if stub.calls != 2 || tel3 == nil || tel3.Outcome != "hydrated" {
+		t.Fatalf("pass #3 calls=%d tel=%+v", stub.calls, tel3)
+	}
+	if len(b3.UnresolvedLinks) != 2 || !b3.UnresolvedLinks[1].Hydrated {
+		t.Fatalf("pass #3 UnresolvedLinks = %+v, want second Discussion link hydrated", b3.UnresolvedLinks)
+	}
+}

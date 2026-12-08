@@ -923,6 +923,18 @@ func (h Hydrator) HydrateMCPWithOptions(ctx context.Context, ticket Ticket, b ct
 		full.UnresolvedLinks[idx].Warning = ""
 	}
 	nativeSummary := h.buildNativeContextSummary(recordID, full)
+	contextDir := strings.TrimSpace(opts.ContextDir)
+	stagingFailed := false
+	if contextDir == "" && full.HasNonOverflowAttachments() && strings.TrimSpace(h.Store.Root) != "" {
+		stagedDir, serr := h.Store.Stage(recordID, full)
+		if serr != nil {
+			stagingFailed = true
+			appendSanitizedWarnings(&full.Warnings, []string{"mcp attachment staging: " + serr.Error()})
+		} else if stagedDir != "" {
+			contextDir = stagedDir
+			defer func() { _ = os.RemoveAll(stagedDir) }()
+		}
+	}
 
 	passRes, runErr := h.MCP.HydrateLinks(ctx, MCPPassInput{
 		Scope:          opts.Scope,
@@ -936,7 +948,7 @@ func (h Hydrator) HydrateMCPWithOptions(ctx context.Context, ticket Ticket, b ct
 		EnabledTools:   activeSpecs,
 		Tools:          activeTools,
 		Checkout:       opts.Checkout,
-		ContextDir:     opts.ContextDir,
+		ContextDir:     contextDir,
 		RepoFiles:      opts.RepoFiles,
 		MaxTokens:      limits.MaxTokens,
 	})
@@ -967,7 +979,7 @@ func (h Hydrator) HydrateMCPWithOptions(ctx context.Context, ticket Ticket, b ct
 		appendSanitizedWarnings(&full.Warnings, []string{"mcp overflow staging: " + serr.Error()})
 	}
 	full.Attachments = dedupeAttachments(full.Attachments)
-	if passRes.Telemetry == nil || passRes.Telemetry.Outcome != "capped" {
+	if !stagingFailed && (passRes.Telemetry == nil || passRes.Telemetry.Outcome != "capped") {
 		full.MCPFingerprint = fp
 	}
 	full.Updated = h.now().UTC()

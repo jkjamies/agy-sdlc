@@ -171,9 +171,24 @@ func serveCmd(args []string) (int, error) {
 		ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
 		catPath := hydrator.MCPCatalogPath(dirs.Own)
 		plansDir := filepath.Join(dirs.Outputs.State, layout.PlansDir)
-		p.HydrateMCP = liveCheckoutMCPHydrator(e.orchPath, c, ctxStore, catPath, plansDir, dirs.Outputs.State, w.Layout.Work, dirs.Own, e.agentModel, *sandbox, nil)
+		uh := newUnifiedHydrator(unifiedHydratorOptions{
+			orchPath:    e.orchPath,
+			baseConfig:  c,
+			ctxStore:    ctxStore,
+			sourcesFn:   o.Sources,
+			ghClientFn:  e.githubAPIClient,
+			localBlob:   localBlobLookup(e.repoConfigs, dirs.Outputs.State),
+			catalogPath: catPath,
+			plansDir:    plansDir,
+			stateRoot:   dirs.Outputs.State,
+			workRoot:    w.Layout.Work,
+			ownRoot:     dirs.Own,
+			chooseModel: e.agentModel,
+			sandbox:     *sandbox,
+		})
+		p.Hydrate = uh.checkoutFunc()
 		o.Triager, o.Planner = p, p
-		o.HydrateMCP = liveMCPHydrator(e.orchPath, c, ctxStore, catPath, plansDir, e.agentModel, *sandbox, nil)
+		o.Hydrate = uh.fallbackFunc()
 	} else if *workerSocket == "" {
 		fmt.Fprintf(os.Stderr, "agy-orchestrator: warning: %s\n", noTasksHere("serve"))
 	}

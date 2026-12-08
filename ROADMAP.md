@@ -83,6 +83,16 @@ updates this file.
 
 ## In review
 
+- **Unified post-route black-box context hydrator (`#123`):**
+  collapsing Layer 1 native hydration and Layer 2 opt-in read-only MCP hydration
+  into a single post-route black-box (`Hydrator.HydrateAll`, `planner.Agy.Hydrate`
+  / `HandlesHydration`, `orchestrator.CheckoutHydrator`, and single post-route
+  `Orchestrator.Hydrate` fallback), keeping `Route` completely hydration-free,
+  eliminating pre-route and `approval`-loop hydration, conditionally staging
+  temporary `0400` read-only attachments for MCP only when needed, staging
+  context once post-hydration in `planner.Agy.exec`, and adding an `os.OpenRoot`
+  checkout-local regular-file blob shortcut ahead of `gitx.Copies.Blob` and the
+  GitHub API.
 - **Post-route shared-checkout MCP hydration, token caps, manifest-only follow-ups, and native enrichment (`#119`):**
   moving Layer 2b read-only MCP hydration post-route into `planner.Agy`'s single
   read-only checkout via an injected `HydrateMCP` callback (preserving `archcheck`

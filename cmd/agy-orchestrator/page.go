@@ -345,9 +345,10 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			return pagePlanProgress(pp), true, nil
 		},
 		Hydration: func(recordID string) (page.HydrationInfo, error) {
+			disabled := !hydrationEnabled(o)
 			info := page.HydrationInfo{
-				NativeDisabled: o.Hydrate == nil,
-				MCPDisabled:    o.HydrateMCP == nil,
+				NativeDisabled: disabled,
+				MCPDisabled:    disabled,
 			}
 			edits.Lock()
 			cfg, cerr := loadConfig(e.orchPath)
@@ -443,3 +444,18 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 
 // pageURL is the page's link: its address, and the key that opens it.
 func pageURL(addr, key string) string { return "http://" + addr + "/" + key + "/" }
+
+func hydrationEnabled(o *orchestrator.Orchestrator) bool {
+	if o == nil {
+		return false
+	}
+	if o.Hydrate != nil {
+		return true
+	}
+	for _, v := range []any{o.Triager, o.Planner} {
+		if h, ok := v.(orchestrator.CheckoutHydrator); ok && h.HandlesHydration() {
+			return true
+		}
+	}
+	return false
+}
