@@ -84,7 +84,10 @@ GitHub client, capped at 5 PRs, 5 commits, and 8 blobs per ticket) passed via
   (`ResolveBrief`, `FixResetBrief`) preserve zero-loss access via
   `read_file` while keeping the queue item within `ctxbundle.MaxInlineJSONBytes`
   (`64 KiB`); and
-- records remaining unrecognized HTTPS URLs in `UnresolvedLinks`.
+- records remaining unrecognized HTTPS URLs in `UnresolvedLinks` (filtering out
+  `ctxbundle.IsPlaceholderURL` candidates from both `hydrateGitHubRefs` and
+  `mergeLinks` so template or ellipsis placeholder URLs never trigger ref
+  lookups or pollute `UnresolvedLinks`).
 
 ## MCP tool discovery and catalog cache
 

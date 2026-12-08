@@ -609,3 +609,179 @@ func TestLimitsMaxTokensFingerprintInlineAndManifestOnly(t *testing.T) {
 		t.Fatalf("stripped attachment prompt = %q, want %q", strippedPrompt, wantLine)
 	}
 }
+
+func TestStripMarkdownCode(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "plain text unchanged",
+			in:   "See #120 and https://example.com/a",
+			want: "See #120 and https://example.com/a",
+		},
+		{
+			name: "inline backtick span replaced with space",
+			in:   "Check `CLI Verify #1` and `https://app.coderabbit.ai/...` then #120",
+			want: "Check   and   then #120",
+		},
+		{
+			name: "multi-backtick inline span containing single backtick",
+			in:   "Example ``see `https://example.com/fake` and #1`` done",
+			want: "Example   done",
+		},
+		{
+			name: "adjacent tokens do not merge around inline code",
+			in:   "foo`#1`bar",
+			want: "foo bar",
+		},
+		{
+			name: "unmatched backtick left literal and stops at blank line",
+			in:   "Unmatched `tick\n\nNext paragraph https://example.com/real `ok`",
+			want: "Unmatched `tick\n\nNext paragraph https://example.com/real  ",
+		},
+		{
+			name: "backtick fenced code block stripped",
+			in:   "Before #10\n```go\n// #1 https://example.com/in-fence\n```\nAfter #20",
+			want: "Before #10\n\n\n\nAfter #20",
+		},
+		{
+			name: "tilde fenced code block stripped",
+			in:   "Before\n~~~\n#2 https://example.com/in-tilde\n~~~\nAfter",
+			want: "Before\n\n\n\nAfter",
+		},
+		{
+			name: "four-backtick fence encloses three-backtick lines",
+			in:   "Start\n````md\n```\n#1\n```\n````\nEnd #42",
+			want: "Start\n\n\n\n\n\nEnd #42",
+		},
+		{
+			name: "backtick in info string treated as inline span not fence",
+			in:   "```#1``` and #2",
+			want: "  and #2",
+		},
+		{
+			name: "quoted fenced code ends when quote ends",
+			in:   "> ```\n> #1\nOutside #2",
+			want: "\n\nOutside #2",
+		},
+		{
+			name: "unclosed fence strips to end",
+			in:   "Keep #5\n```\n#1\n#2",
+			want: "Keep #5\n\n\n",
+		},
+		{
+			name: "multiline inline code preserves newline boundary",
+			in:   "Before `line1\n#1` After",
+			want: "Before \n After",
+		},
+		{
+			name: "escaped backticks do not open spans while backslashes inside spans stay literal",
+			in:   "See \\` https://example.com/live \\` and `code\\` and \\\\`#1`",
+			want: "See \\` https://example.com/live \\` and   and \\\\ ",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := StripMarkdownCode(tc.in); got != tc.want {
+				t.Fatalf("StripMarkdownCode(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsPlaceholderURL(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{"", false},
+		{"https://app.coderabbit.ai/...", true},
+		{"(https://app.coderabbit.ai/...)", true},
+		{"https://app.coderabbit.ai/…", true},
+		{"https://example.com/.../details", true},
+		{"https://example.com/…/details", true},
+		{"https://example.com/...?q=1", true},
+		{"https://example.com/reviews...", true},
+		{"https://github.com/<owner>/<repo>/issues/1", true},
+		{"https://api.example.com/{org}/{repo}", true},
+		{"https://example.com/items?id=<id>", true},
+		{"https://example.com/items?id={id}", true},
+		{"https://example.com/page#{section}", true},
+		{"https://example.com/page#<section>", true},
+		{"https://example.com/page#L10", false},
+		{"https://acme.atlassian.net/wiki/spaces/ENG/pages/123.", false},
+		{"https://github.com/owner/repo/compare/abc123...def456", false},
+		{"https://example.com/assets/...notes.md", false},
+		{"https://example.com/search?q=/...", false},
+		{"https://example.com/api?filter={}", false},
+		{"https://app.coderabbit.ai/prs/123", false},
+	}
+	for _, tc := range tests {
+		if got := IsPlaceholderURL(tc.raw); got != tc.want {
+			t.Errorf("IsPlaceholderURL(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestExtractURLsSkipsCodeAndPlaceholders(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{
+			name: "skips inline and fenced code URLs",
+			in: "Inline `https://app.coderabbit.ai/...` and `https://example.com/in-code`.\n" +
+				"```text\nhttps://example.com/in-fence\n```\n" +
+				"Real: https://example.com/real.",
+			want: []string{"https://example.com/real"},
+		},
+		{
+			name: "skips bare ellipsis and angle/brace template URLs",
+			in: "Placeholders: https://app.coderabbit.ai/... " +
+				"https://github.com/<owner>/<repo>/issues/1 " +
+				"https://<host>/path " +
+				"https://example.com/<placeholder> " +
+				"https://example.com/item-<id> " +
+				"https://example.com/page#<section> " +
+				"https://example.com/page#{section} " +
+				"https://example.com/items?id=<id> " +
+				"https://example.com/items/<p>/details</p> " +
+				"https://api.example.com/{org}/{repo} " +
+				"Concrete: https://github.com/o/r/compare/a...b and https://example.com/assets/...notes.md",
+			want: []string{
+				"https://github.com/o/r/compare/a...b",
+				"https://example.com/assets/...notes.md",
+			},
+		},
+		{
+			name: "preserves URLs adjacent to HTML markup and autolinks",
+			in: "<p>See https://example.com/in-p</p> " +
+				"https://example.com/guide<sup>#1</sup> " +
+				"https://example.com/<br> " +
+				"https://example.com/foo<https://other.example.com/bar>",
+			want: []string{
+				"https://example.com/in-p",
+				"https://example.com/guide",
+				"https://example.com/",
+				"https://example.com/foo",
+				"https://other.example.com/bar",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ExtractURLs(tc.in)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ExtractURLs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

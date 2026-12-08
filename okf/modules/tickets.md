@@ -83,7 +83,13 @@ login, and comments in their name.
   `github.com/user-attachments/files/...`) downloaded via `DownloadFile`
   (`Client.Download` with cross-origin `Authorization`/`Cookie`-stripping HTTPS
   redirect protection), enriches same-organization linked PRs with bounded
-  `GET /pulls/{N}/files` diffstat/patches, and exposes `GitHubRefResolver` for
+  `GET /pulls/{N}/files` diffstat/patches (running `ctxbundle.StripMarkdownCode`
+  before scanning for issue/PR references and filtering bare `#N` matches
+  immediately preceded on the same line by a standalone case-insensitive ordinal
+  noun such as `verify`, `review`, `round`, `pass`, `step`, or `check` while
+  keeping parenthesized `(#N)`, compound words like `double-check #N`, explicit
+  `issue`/`PR`/`ticket`/`fixes`/`see #N`, `owner/repo#N`, and full GitHub URLs),
+  and exposes `GitHubRefResolver` for
   cross-source O(1) resolution of explicitly cited GitHub PRs (with bounded
   `/pulls/{N}/files`), commits, and `blob/<sha>/path#L...` permalinks (with an
   optional `LocalBlob` fast path backed by `gitx.Copies.Blob`) across any repo

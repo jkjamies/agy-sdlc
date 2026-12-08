@@ -395,6 +395,73 @@ func TestGitHubHydrateDataResolvesPrivateAssetViaBodyHTML(t *testing.T) {
 	}
 }
 
+func TestGitHubExtractSameOrgRefsFiltersOrdinalsAndCode(t *testing.T) {
+	t.Parallel()
+	g := GitHub{Owner: "o", Repository: "r"}
+	tests := []struct {
+		name string
+		text string
+		want []ghRef
+	}{
+		{
+			name: "filters ordinal prose nouns",
+			text: "CLI Verify #1, CLI Verify #2, Checkout Review #1, Round #2, Pass #1, Step #1, " +
+				"**Phase** #3, _Attempt_ #4, Run #5, Option #6, Item #7, Case #8, Comment #9, " +
+				"Check #10, Turn #11, Trial #12, Stage #13, Layer #14, Part #15, Version #16, " +
+				"Example #17, Test #18, Scenario #19, Thread #20, Batch #21, Worker #22, Slot #23.",
+			want: nil,
+		},
+		{
+			name: "filters refs inside inline and fenced code and placeholder GitHub URLs",
+			text: "Inline `#1` and `o/r#2` and `https://github.com/o/r/issues/3`.\n" +
+				"Placeholder https://github.com/o/r/pull/123/... and https://github.com/o/r/issues/124/<tab>.\n" +
+				"```go\n// fixes #4 and o/r#5\n```\n" +
+				"~~~\nPR #6\n~~~",
+			want: nil,
+		},
+		{
+			name: "keeps explicit and parenthesized issue/PR refs",
+			text: "See #120, (#62), issue #1, PR #2, pull request #3, ticket #4, fixes #5, " +
+				"Please double-check #42, pre_check #43, o/r#6, o/other#9, " +
+				"`a`~~~\nhttps://github.com/o/r/issues/7 and https://github.com/o/r/pull/8.",
+			want: []ghRef{
+				{owner: "o", repo: "r", num: 7},
+				{owner: "o", repo: "r", num: 8},
+				{owner: "o", repo: "r", num: 6},
+				{owner: "o", repo: "other", num: 9},
+				{owner: "o", repo: "r", num: 120},
+				{owner: "o", repo: "r", num: 62},
+				{owner: "o", repo: "r", num: 1},
+				{owner: "o", repo: "r", num: 2},
+				{owner: "o", repo: "r", num: 3},
+				{owner: "o", repo: "r", num: 4},
+				{owner: "o", repo: "r", num: 5},
+				{owner: "o", repo: "r", num: 42},
+				{owner: "o", repo: "r", num: 43},
+			},
+		},
+		{
+			name: "keeps bare ref at start of line after ordinal on previous line",
+			text: "CLI Verify\n#12 is the real issue",
+			want: []ghRef{{owner: "o", repo: "r", num: 12}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := g.extractSameOrgRefs([]string{tc.text}, 999)
+			if len(got) != len(tc.want) {
+				t.Fatalf("extractSameOrgRefs = %+v, want %+v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("extractSameOrgRefs[%d] = %+v, want %+v", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func jsonStr(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
