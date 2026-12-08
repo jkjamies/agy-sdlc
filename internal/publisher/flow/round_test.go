@@ -1204,6 +1204,18 @@ func TestDraftVerifyPostsSeparatelyRetriesMidPassAndPersistsVerifyAskedAt(t *tes
 	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || p.Asked || p.Promoted {
 		t.Fatalf("after both persisted: %+v, %v", p, err)
 	}
+	// A new head commit (e.g. from a follow-up fix round) asks for review again
+	// when needed, but preserves VerifyAskedAt and never re-posts @coderabbitai verify.
+	nextHead := strings.Repeat("c", 40)
+	f.pr["headRefOid"] = nextHead
+	f.forget = false
+	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || !p.Asked || !p.Decision.Ask || p.Decision.AskVerify {
+		t.Fatalf("new head pass = %+v, %v; want Ask alone without re-posting AskVerify", p, err)
+	}
+	rec, err = readPRRecord(dirs.pr("kw", 7))
+	if err != nil || rec.VerifyAskedAt.IsZero() {
+		t.Fatalf("after new head: rec = %+v, %v; want VerifyAskedAt preserved", rec, err)
+	}
 
 	// 2. Held draft with coderabbit_off + coderabbit_verify posts only @coderabbitai verify once.
 	fHeld := &fakeGitHub{t: t, pr: draftOnGitHub()}
@@ -1637,15 +1649,15 @@ func TestHeadSeen(t *testing.T) {
 	}
 	other := strings.Repeat("f", 40)
 	got, _ := headSeen(path, other, t0.Add(time.Hour))
-	if !got.At.Equal(t0.Add(time.Hour)) || !got.AskedAt.IsZero() || !got.VerifyAskedAt.IsZero() {
-		t.Fatalf("a new head = %+v; it starts its own wait, unasked", got)
+	if !got.At.Equal(t0.Add(time.Hour)) || !got.AskedAt.IsZero() || !got.VerifyAskedAt.Equal(t0.Add(2*time.Minute)) {
+		t.Fatalf("a new head = %+v; it starts its own review wait while keeping once-per-PR VerifyAskedAt", got)
 	}
 	if got.Handoff != "why" {
 		t.Fatalf("a new head = %+v; a handoff in progress carries over", got)
 	}
-	// A time ahead of now, as a clock that went back leaves, starts again.
-	if got, _ := headSeen(path, other, t0); !got.At.Equal(t0) {
-		t.Fatalf("a recorded time in the future = %v, want now", got.At)
+	// A time ahead of now, as a clock that went back leaves, starts again and clears future VerifyAskedAt.
+	if got, _ := headSeen(path, other, t0); !got.At.Equal(t0) || !got.VerifyAskedAt.IsZero() {
+		t.Fatalf("a recorded time in the future = %+v, want now and cleared future VerifyAskedAt", got)
 	}
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)

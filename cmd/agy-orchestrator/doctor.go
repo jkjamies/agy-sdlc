@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -245,21 +244,36 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 }
 
 // codeRabbitChecks check the CodeRabbit CLI, on the path and signed in,
-// wherever a repo config has its review on, as each does unless turned off.
-// A review that can't run leaves the change a draft for the owner, so a CLI
-// missing or signed out fails here, where it shows, rather than at each run.
+// wherever a repo config has its review or local CLI Verify on. A review that
+// can't run leaves the change a draft for the owner, so a CLI missing or
+// signed out fails here, where it shows, rather than at each run. When any
+// repo enables local CLI Verify, it also checks offline that the installed
+// CLI supports the verify subcommand.
 func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
 	const name, fix = "coderabbit", "install the CodeRabbit CLI, then sign in to it with coderabbit auth login"
+	anyVerify := false
 	if c, err := loadConfig(e.orchPath); err == nil {
 		names := c.repoNames()
 		resolve := e.passRepoResolver(ctx, c.GitHub)
-		anyOn := slices.ContainsFunc(names, func(repo string) bool {
+		anyOn := false
+		for _, repo := range names {
 			if ctx.Err() != nil {
-				return true
+				anyOn = true
+				break
 			}
 			cfg, rerr := resolve(repo)
-			return rerr != nil || !cfg.CodeRabbitOff
-		})
+			if rerr != nil {
+				anyOn = true
+				continue
+			}
+			if !cfg.CodeRabbitOff {
+				anyOn = true
+			}
+			if cfg.CodeRabbitVerify && cfg.Budget.Verifies() > 0 {
+				anyOn = true
+				anyVerify = true
+			}
+		}
 		if ctx.Err() == nil && len(names) > 0 && !anyOn {
 			return []doctor.Result{{Name: name, Status: doctor.OK, Detail: "off for every repo: their changes go up as drafts for you"}}
 		}
@@ -271,7 +285,8 @@ func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
 	ask, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
 	const signIn = "coderabbit sign-in"
-	in, err := (coderabbit.Runner{Bin: name, Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"}}).SignedIn(ask)
+	runner := coderabbit.Runner{Bin: name, Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"}}
+	in, err := runner.SignedIn(ask)
 	switch {
 	case err != nil:
 		return []doctor.Result{found, {Name: signIn, Status: doctor.Fail, Detail: err.Error(), Fix: "coderabbit auth login"}}
@@ -279,7 +294,20 @@ func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
 		return []doctor.Result{found, {Name: signIn, Status: doctor.Fail, Fix: "coderabbit auth login",
 			Detail: "the CLI isn't signed in, so its reviews fail, and each change goes up as a draft for you"}}
 	}
-	return []doctor.Result{found, {Name: signIn, Status: doctor.OK, Detail: "signed in"}}
+	rs := []doctor.Result{found, {Name: signIn, Status: doctor.OK, Detail: "signed in"}}
+	if anyVerify {
+		const verifyName = "coderabbit verify"
+		supported, detail, verr := runner.VerifySupported(ask)
+		switch {
+		case verr != nil:
+			rs = append(rs, doctor.Result{Name: verifyName, Status: doctor.Fail, Detail: verr.Error(), Fix: "upgrade the CodeRabbit CLI to 0.9.7 or newer"})
+		case !supported:
+			rs = append(rs, doctor.Result{Name: verifyName, Status: doctor.Fail, Detail: detail, Fix: "upgrade the CodeRabbit CLI to 0.9.7 or newer"})
+		default:
+			rs = append(rs, doctor.Result{Name: verifyName, Status: doctor.OK, Detail: "verify subcommand available"})
+		}
+	}
+	return rs
 }
 
 // maxPages bounds each listing GitHub pages: a hundred a page.

@@ -53,6 +53,34 @@ the status's `authenticated` field and nothing else: the rest names the
 account. A status that says, signed out with a non-zero exit among them,
 is the answer; one that doesn't, or a CLI that can't start, is an error.
 
+## Local CLI Verify
+
+`Runner.VerifyWith` runs CodeRabbit CLI Verify (`0.9.7+`) against the working
+tree in the same scrubbed environment, detached checkout `GIT_DIR`,
+`NODE_USE_SYSTEM_CA=1`, `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true`, and
+process-group teardown:
+
+```sh
+coderabbit verify --agent --base-commit <sha> --include-untracked
+```
+
+`VerifyOpts` streams raw NDJSON lines live to `Stream` (with per-line flushing,
+written to `out/logs/verify-<N>.ndjson` by the worker) and invokes `OnEvent`
+for parsed `VerifyEvent`s while handling `heartbeat` events cleanly.
+`ParseVerify` decodes `type: "verify"` (`phase`, `invocationId`,
+`locator.runId`, and `result` `schemaVersion: 3` with `status`, `summary`,
+`scenarios[]`, and `caveats[]`), `error`, and outer `type: "complete"`
+(`command: "verify"`, `status`, `message`) defensively, ignoring unknown fields
+and treating `status: "skipped"` (`exit 0`, no selected changes) as a clean
+skip. `VerifyResult` exposes `Skipped()`, `Passed()`, `Blocked()`, `HasBugs()`,
+`RateLimited()`, fail-closed `Incomplete()`, and `ErrorKind()` (`rate_limit`,
+`out_of_credits`, `unconfigured`, `timeout`, `incomplete`). `ValidateVerifyURL` strictly
+accepts only plain `https://app.coderabbit.ai/...` URLs (rejecting non-HTTPS,
+userinfo, control/whitespace characters, or foreign hosts), with
+`VerifyActivityURL` (`https://app.coderabbit.ai/verify/activity`) as the safe
+fallback when only `locator.runId` is emitted. `Runner.VerifySupported` checks
+`coderabbit verify --help` offline (spending zero credits) for `doctor`.
+
 ## The stream
 
 Agent mode prints one JSON event per line, which `Runner.ReviewWith` reads live

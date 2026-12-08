@@ -25,6 +25,8 @@ type Line struct {
 	AgentSeconds  float64
 	CheckSeconds  float64
 	ReviewSeconds float64
+	VerifyRuns    int
+	VerifySeconds float64
 }
 
 // Tokens is the line's input and output, which a budget counts.
@@ -41,6 +43,8 @@ func (l *Line) add(t store.Total) {
 	l.AgentSeconds += t.AgentSeconds
 	l.CheckSeconds += t.CheckSeconds
 	l.ReviewSeconds += t.ReviewSeconds
+	l.VerifyRuns += t.VerifyRuns
+	l.VerifySeconds += t.VerifySeconds
 }
 
 // PRCounts is deduplicated pull request counts for all time or one repo.

@@ -18,20 +18,25 @@ import (
 // findings), the last round's agent step log on a non-publishable run without a
 // failing check, and the patch. All of it is the worker's word, shown as text.
 type RunLeft struct {
-	TaskID     string
-	Mode       string
-	StartedAt  time.Time
-	FinishedAt time.Time
-	Outcome    string
-	Reason     string
-	Summary    string
-	Rounds     []RoundSummary
-	Usage      task.Usage
-	Steps      string // the end of the last round's agent step log, when no check failed
-	StepsAt    string // where the agent's step log is
-	Patch      string
-	PatchCut   bool   // the patch ran past what is shown
-	PatchAt    string // where the patch is, whole
+	TaskID        string
+	Mode          string
+	StartedAt     time.Time
+	FinishedAt    time.Time
+	Outcome       string
+	Reason        string
+	Summary       string
+	Rounds        []RoundSummary
+	Usage         task.Usage
+	VerifiesUsed  int
+	VerifySeconds float64
+	VerifySummary *task.VerifySummary
+	VerifyLog     string
+	VerifyLogAt   string
+	Steps         string // the end of the last round's agent step log, when no check failed
+	StepsAt       string // where the agent's step log is
+	Patch         string
+	PatchCut      bool   // the patch ran past what is shown
+	PatchAt       string // where the patch is, whole
 	// Missing says what the outputs don't hold that the result names.
 	Missing []string
 }
@@ -97,6 +102,8 @@ type RunProgress struct {
 	MaxRounds      int
 	ReviewsUsed    int
 	MaxReviews     int
+	VerifiesUsed   int
+	MaxVerifies    int
 	ReviewStats    task.ReviewStats
 	CheckFixes     int
 	MaxCheckFixes  int
@@ -109,6 +116,7 @@ type RunProgress struct {
 	AgentSeconds   float64
 	CheckSeconds   float64
 	ReviewSeconds  float64
+	VerifySeconds  float64
 	Stage          string
 	ConversationID string
 	AgentReason    string
@@ -124,6 +132,9 @@ type RunProgress struct {
 	ReviewAttempt  int
 	ReviewCounts   map[string]int
 	ReviewFindings []LeftFinding
+	VerifyAttempt  int
+	VerifyPhase    string
+	VerifyMessage  string
 	Addressing     []task.ProgressItem
 	RateLimitWait  string
 	ActiveLog      string

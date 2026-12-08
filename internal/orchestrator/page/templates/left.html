@@ -34,6 +34,7 @@
 {{with .LastStep}}<dt>Last step</dt><dd class="num">{{plain .}}</dd>{{end}}
 {{with .CurrentCheck}}<dt>Running check</dt><dd class="mono">{{plain .}}{{if $.Live.CheckTotal}} ({{$.Live.CheckIndex}}/{{$.Live.CheckTotal}}){{end}}</dd>{{end}}
 {{if .ReviewAttempt}}<dt>Review</dt><dd>#{{.ReviewAttempt}}{{with .RateLimitWait}} · {{plain .}}{{end}}</dd>{{end}}
+{{if .VerifyAttempt}}<dt>Verify</dt><dd>#{{.VerifyAttempt}}{{with .VerifyPhase}} · {{plain .}}{{end}}{{with .VerifyMessage}} — {{plain .}}{{end}}</dd>{{end}}
 {{with .ConversationID}}<dt>Conversation</dt><dd class="mono">{{short 60 .}}</dd>{{end}}
 </dl>
 {{if .Gauges}}<div class="gauges" role="group" aria-label="Budget gauges">
@@ -105,6 +106,29 @@
 {{with $.ReviewHistory}}<section class="panel" id="review" aria-label="Review findings">
 <div class="panel-head"><h2>Review findings (1..N)</h2><span class="muted num panel-meta">{{plain .CountLabel}}</span></div>
 {{template "reviewhistory" .}}
+</section>{{end}}
+{{if or .VerifySummary .VerifiesUsed}}<section class="panel" id="verify" aria-label="CodeRabbit Verify">
+<h2>CodeRabbit Verify</h2>
+<dl class="facts">
+{{if .VerifiesUsed}}<dt>CLI runs</dt><dd class="num">{{.VerifiesUsed}} ({{seconds .VerifySeconds}})</dd>{{end}}
+{{with .VerifySummary}}{{with .Status}}<dt>Status</dt><dd class="mono">{{plain .}}</dd>{{end}}
+{{with .RunID}}<dt>Run ID</dt><dd class="mono">{{plain .}}</dd>{{end}}
+{{with https .ReportURL}}<dt>Report</dt><dd><a href="{{.}}" rel="noreferrer noopener" target="_blank">View CodeRabbit Verify report<span class="vh">, opens in a new tab</span></a></dd>{{else}}{{if .RunID}}<dt>Report</dt><dd><a href="https://app.coderabbit.ai/verify/activity" rel="noreferrer noopener" target="_blank">CodeRabbit Verify activity<span class="vh">, opens in a new tab</span></a></dd>{{end}}{{end}}
+{{if .ScenariosTotal}}<dt>Scenarios</dt><dd class="num">{{.ScenariosPassed}}/{{.ScenariosTotal}} passed{{if .ScenariosFailed}}, {{.ScenariosFailed}} failed{{end}}{{if .ScenariosBlocked}}, {{.ScenariosBlocked}} blocked{{end}}</dd>{{end}}
+{{with .Summary}}<dt>Summary</dt><dd>{{plain .}}</dd>{{end}}
+{{with .Reason}}<dt>Note</dt><dd>{{plain .}}</dd>{{end}}{{end}}
+</dl>
+{{with .VerifySummary}}{{if .Bugs}}<div class="tablebox"><table>
+<thead><tr><th scope="col">Severity</th><th scope="col">Scenario</th><th scope="col">Bug</th></tr></thead>
+<tbody>
+{{range .Bugs}}<tr><td><span class="state fail">{{plain (or .Severity "bug")}}</span></td><td>{{plain .Scenario}}</td><td>{{plain .Title}}{{with .Detail}} — {{plain .}}{{end}}</td></tr>
+{{end}}</tbody></table></div>{{end}}
+{{if .Blockers}}<div class="tablebox"><table>
+<thead><tr><th scope="col">Scenario</th><th scope="col">Blocker</th><th scope="col">Details</th></tr></thead>
+<tbody>
+{{range .Blockers}}<tr><td>{{plain .Scenario}}</td><td>{{plain .Title}}</td><td>{{plain .Reason}}</td></tr>
+{{end}}</tbody></table></div>{{end}}{{end}}
+{{with .VerifyLogAt}}<p class="muted">Verify log at <span class="mono">{{plain .}}</span>.</p>{{end}}
 </section>{{end}}
 {{if .Patch}}<section class="panel" id="patch" aria-label="The patch">
 <details class="pass-group" data-disclosure="{{$.PatchDisclosureKey}}">

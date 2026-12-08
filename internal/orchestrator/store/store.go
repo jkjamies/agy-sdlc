@@ -295,11 +295,13 @@ type Run struct {
 	Mode string `json:"mode,omitempty"`
 	// Why says why the run got its model, as the orchestrator chose it.
 	Why string `json:"why,omitempty"`
-	// AgentSeconds, CheckSeconds and ReviewSeconds are how long its agent,
-	// its checks and its CodeRabbit reviews ran, over all its rounds.
+	// AgentSeconds, CheckSeconds, ReviewSeconds and VerifySeconds are how long
+	// its agent, checks, CodeRabbit reviews and CodeRabbit verifies ran.
 	AgentSeconds  float64 `json:"agent_seconds,omitempty"`
 	CheckSeconds  float64 `json:"check_seconds,omitempty"`
 	ReviewSeconds float64 `json:"review_seconds,omitempty"`
+	VerifyRuns    int     `json:"verify_runs,omitempty"`
+	VerifySeconds float64 `json:"verify_seconds,omitempty"`
 }
 
 // Tokens returns r's clamped input and output tokens, which a budget counts.
@@ -327,6 +329,8 @@ type Total struct {
 	AgentSeconds  float64          `json:"agent_seconds"`
 	CheckSeconds  float64          `json:"check_seconds"`
 	ReviewSeconds float64          `json:"review_seconds"`
+	VerifyRuns    int              `json:"verify_runs,omitempty"`
+	VerifySeconds float64          `json:"verify_seconds,omitempty"`
 }
 
 // Add counts run in t.
@@ -341,6 +345,8 @@ func (t *Total) Add(run Run) {
 	t.AgentSeconds += run.AgentSeconds
 	t.CheckSeconds += run.CheckSeconds
 	t.ReviewSeconds += run.ReviewSeconds
+	t.VerifyRuns += run.VerifyRuns
+	t.VerifySeconds += run.VerifySeconds
 }
 
 func (t *Total) addDelta(d Total) {
@@ -353,6 +359,8 @@ func (t *Total) addDelta(d Total) {
 	t.AgentSeconds += d.AgentSeconds
 	t.CheckSeconds += d.CheckSeconds
 	t.ReviewSeconds += d.ReviewSeconds
+	t.VerifyRuns += d.VerifyRuns
+	t.VerifySeconds += d.VerifySeconds
 }
 
 func (t *Total) sub(run Run) {
@@ -366,10 +374,12 @@ func (t *Total) sub(run Run) {
 	t.AgentSeconds = max(t.AgentSeconds-run.AgentSeconds, 0)
 	t.CheckSeconds = max(t.CheckSeconds-run.CheckSeconds, 0)
 	t.ReviewSeconds = max(t.ReviewSeconds-run.ReviewSeconds, 0)
+	t.VerifyRuns = max(t.VerifyRuns-run.VerifyRuns, 0)
+	t.VerifySeconds = max(t.VerifySeconds-run.VerifySeconds, 0)
 }
 
 func (t Total) isEmpty() bool {
-	return t.Runs == 0 && t.Rounds == 0 && t.Usage == (task.Usage{}) && !t.ReviewStats.HasActivity()
+	return t.Runs == 0 && t.Rounds == 0 && t.Usage == (task.Usage{}) && !t.ReviewStats.HasActivity() && t.VerifyRuns == 0
 }
 
 // AddRun keeps run, and the MaxRuns-1 runs before it, and counts it in the
@@ -419,6 +429,8 @@ func (r *Record) UpsertRun(run Run) {
 	agentSec := max(prev.AgentSeconds, run.AgentSeconds)
 	checkSec := max(prev.CheckSeconds, run.CheckSeconds)
 	reviewSec := max(prev.ReviewSeconds, run.ReviewSeconds)
+	verifyRuns := max(prev.VerifyRuns, run.VerifyRuns)
+	verifySec := max(prev.VerifySeconds, run.VerifySeconds)
 
 	merged := prev
 	merged.Rounds = rounds
@@ -427,6 +439,8 @@ func (r *Record) UpsertRun(run Run) {
 	merged.AgentSeconds = agentSec
 	merged.CheckSeconds = checkSec
 	merged.ReviewSeconds = reviewSec
+	merged.VerifyRuns = verifyRuns
+	merged.VerifySeconds = verifySec
 	merged.InProgress = run.InProgress
 	if run.Outcome != "" {
 		merged.Outcome = run.Outcome
@@ -477,6 +491,8 @@ func (r *Record) UpsertRun(run Run) {
 		AgentSeconds:  agentSec - prev.AgentSeconds,
 		CheckSeconds:  checkSec - prev.CheckSeconds,
 		ReviewSeconds: reviewSec - prev.ReviewSeconds,
+		VerifyRuns:    verifyRuns - prev.VerifyRuns,
+		VerifySeconds: verifySec - prev.VerifySeconds,
 	}
 	r.Total.addDelta(delta)
 	r.TotalByModel = upsertBucket(r.TotalByModel, modelKey(prev.Model.ID), modelKey(merged.Model.ID), "", maxTotalModels, prev, merged, delta)
@@ -596,6 +612,8 @@ func clampRun(run Run) Run {
 	run.AgentSeconds = clampSeconds(run.AgentSeconds)
 	run.CheckSeconds = clampSeconds(run.CheckSeconds)
 	run.ReviewSeconds = clampSeconds(run.ReviewSeconds)
+	run.VerifyRuns = max(run.VerifyRuns, 0)
+	run.VerifySeconds = clampSeconds(run.VerifySeconds)
 	return run
 }
 

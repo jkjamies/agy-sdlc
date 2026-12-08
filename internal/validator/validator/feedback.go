@@ -28,6 +28,8 @@ var (
 	secretFeedbackText string
 	//go:embed prompts/review_feedback.md
 	reviewFeedbackTemplate string
+	//go:embed prompts/verify_feedback.md
+	verifyFeedbackTemplate string
 	//go:embed prompts/conflict_report.md
 	conflictReportTemplate string
 	//go:embed prompts/markerless_conflict_report.md
@@ -110,6 +112,13 @@ func (f Feedback) Review(findings []NumberedFinding) string {
 	report := Clip(FormatNumberedFindings(findings), maxReport)
 	fence, body := f.Fenced("REPORT", report)
 	return fmt.Sprintf(reviewFeedbackTemplate, fence, fence) + body
+}
+
+// Verify formats the retry prompt after CodeRabbit Verify reported runtime bugs.
+func (f Feedback) Verify(bugs []NumberedVerifyBug) string {
+	report := Clip(FormatNumberedVerifyBugs(bugs), maxReport)
+	fence, body := f.Fenced("VERIFY-FINDINGS", report)
+	return fmt.Sprintf(verifyFeedbackTemplate, fence, fence) + body
 }
 
 // NumberFindings assigns sequential round IDs (F1, F2, ...) to findings.

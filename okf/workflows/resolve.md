@@ -130,14 +130,19 @@ review it until then:
   when `coderabbit_verify` is enabled for the repo (opt-in, default off) and
   `coderabbitai[bot]` is in `review_bots`, the same draft-head ask path also
   posts the fixed comment `@coderabbitai verify` (tagged with `VerifyMarker`
-  and `AgentMarker`) at most once per draft head—on both normal drafts and held
-  drafts (including `coderabbit_off: true` + `coderabbit_verify: true`), as its
-  own separate comment whenever both review and verify are due—and records
-  `verify_asked_at` in `prs/<repo>-<N>.json` independently of `asked_at` so a
-  mid-pass failure retries only the missing comment. Draft → Ready promotion
-  never waits for or parses the Verify run, and `coderabbitai[bot]` check runs
-  and statuses remain excluded from counted checks. It records both requests in
-  its own state too, so they hold once comments are no longer among the recent
+  and `AgentMarker`) at most **once per pull request** (initial draft head
+  only, skipping follow-up `Agy-Round:` / `Agy-Sync:` heads)—on both normal
+  drafts and held drafts (including `coderabbit_off: true` +
+  `coderabbit_verify: true`, and even when `budget.max_verifies` is `0`), as
+  its own separate comment whenever both review and verify are due—and persists
+  `verify_asked_at` across head changes in `prs/<repo>-<N>.json` (also
+  recognizing any prior owner + `AgentMarker` `<!-- agy-sdlc:verify-asked `
+  comment across heads) so follow-up PR fix rounds never automatically
+  re-trigger `@coderabbitai verify` (developers can comment `@coderabbitai
+  verify` manually when warranted). Draft → Ready promotion never waits for or
+  parses the Verify run, and `coderabbitai[bot]` check runs and statuses remain
+  excluded from counted checks. It records both requests in its own state too,
+  so they hold once comments are no longer among the recent
   ones. A skip from before it asked is no review. CodeRabbit doesn't act on the
   request when the App's bot makes it, which is why the agent acts as the
   owner; if it doesn't, the draft goes ready when the wait runs out. When a
@@ -380,8 +385,10 @@ From the App config ([app](/modules/app.md)):
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked when a draft goes ready; `coderabbit_off`, with which the
 agent never asks CodeRabbit for a review; `coderabbit_verify`, with which the
-agent asks `@coderabbitai verify` once per draft head without blocking
-promotion; and `ignore_checks`, the head's
+worker runs bounded local CLI Verify on `new` tasks (up to `budget.max_verifies`,
+default `2`) and the resolver asks `@coderabbitai verify` at most once per pull
+request (initial draft head only) without blocking promotion; and
+`ignore_checks`, the head's
 checks that count for nothing: a draft doesn't wait for them, and they
 start no round.
 

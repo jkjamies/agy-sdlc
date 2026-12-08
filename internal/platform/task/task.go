@@ -365,6 +365,7 @@ const (
 	DefaultMaxTokens          = repoconfig.DefaultMaxTokens
 	DefaultResetContextTokens = repoconfig.DefaultResetContextTokens
 	DefaultMaxReviews         = repoconfig.DefaultMaxReviews
+	DefaultMaxVerifies        = repoconfig.DefaultMaxVerifies
 	DefaultAgentTimeout       = repoconfig.DefaultAgentTimeout
 	DefaultMaxDuration        = repoconfig.DefaultMaxDuration
 )
@@ -628,13 +629,19 @@ type Result struct {
 	FilesChanged []string `json:"files_changed,omitempty"`
 	// Model is the model the rounds ran on, as agy resolved the name the
 	// task gave it; nil when agy didn't say.
-	Model         *Model       `json:"model,omitempty"`
-	Rounds        []Round      `json:"rounds,omitempty"`
-	ReviewsUsed   int          `json:"reviews_used"`
-	ReviewStats   *ReviewStats `json:"review_stats,omitempty"`
-	TotalTokens   int64        `json:"total_tokens"`
-	Patch         string       `json:"patch,omitempty"`          // file name inside the output directory
-	PatchVerified bool         `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
+	Model       *Model       `json:"model,omitempty"`
+	Rounds      []Round      `json:"rounds,omitempty"`
+	ReviewsUsed int          `json:"reviews_used"`
+	ReviewStats *ReviewStats `json:"review_stats,omitempty"`
+	// VerifiesUsed, VerifySeconds, VerifySummary and VerifyPatchDigest record
+	// local CodeRabbit CLI Verify execution and checkpoint state for KindNew.
+	VerifiesUsed      int            `json:"verifies_used,omitempty"`
+	VerifySeconds     float64        `json:"verify_seconds,omitempty"`
+	VerifySummary     *VerifySummary `json:"verify_summary,omitempty"`
+	VerifyPatchDigest string         `json:"verify_patch_digest,omitempty"`
+	TotalTokens       int64          `json:"total_tokens"`
+	Patch             string         `json:"patch,omitempty"`          // file name inside the output directory
+	PatchVerified     bool           `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
 	// BypassedFindings lists CodeRabbit CLI findings bypassed during the run
 	// (marked needs_person or recurring past the 3-iteration circuit breaker).
 	BypassedFindings []BypassedFinding `json:"bypassed_findings,omitempty"`
@@ -700,6 +707,12 @@ func (r Result) HasBypassedBlocking() bool {
 // require manual owner review on a draft PR.
 func (r Result) HasProtectedFiles() bool {
 	return len(r.ProtectedFiles) > 0
+}
+
+// HasUnresolvedVerifyBugs reports whether local CodeRabbit CLI Verify left
+// unresolved runtime bugs that require manual owner review on a draft PR.
+func (r Result) HasUnresolvedVerifyBugs() bool {
+	return r.VerifySummary != nil && r.VerifySummary.HasUnresolvedBugs()
 }
 
 // IsPreCheckInfraFailure reports whether a failed task ended from a runner,
@@ -893,6 +906,7 @@ const (
 	StageAgent     = "agent"
 	StageChecks    = "checks"
 	StageReview    = "review"
+	StageVerify    = "verify"
 	StageHydrating = "hydrating"
 	StageRouting   = "routing"
 	StageTriaging  = "triaging"
@@ -1008,6 +1022,12 @@ type Progress struct {
 	ReviewsUsed    int               `json:"reviews_used"`
 	MaxReviews     int               `json:"max_reviews"`
 	ReviewStats    ReviewStats       `json:"review_stats,omitzero"`
+	VerifiesUsed   int               `json:"verifies_used,omitempty"`
+	MaxVerifies    int               `json:"max_verifies,omitempty"`
+	VerifyAttempt  int               `json:"verify_attempt,omitempty"`
+	VerifyPhase    string            `json:"verify_phase,omitempty"`
+	VerifyMessage  string            `json:"verify_message,omitempty"`
+	VerifySeconds  float64           `json:"verify_seconds,omitempty"`
 	CheckFixes     int               `json:"check_fixes"`
 	MaxCheckFixes  int               `json:"max_check_fixes"`
 	TotalTokens    int64             `json:"total_tokens"`
@@ -1106,6 +1126,72 @@ func NormalizeSeverity(severity string) string {
 	default:
 		return "nitpick"
 	}
+}
+
+// VerifyStatus values recorded on VerifySummary.Status.
+const (
+	VerifyStatusPassed       = "passed"
+	VerifyStatusSkipped      = "skipped"
+	VerifyStatusBugs         = "bugs"
+	VerifyStatusBlocked      = "blocked"
+	VerifyStatusUnconfigured = "unconfigured"
+	VerifyStatusOutOfCredits = "out_of_credits"
+	VerifyStatusRateLimited  = "rate_limited"
+	VerifyStatusTimeout      = "timeout"
+	VerifyStatusIncomplete   = "incomplete"
+)
+
+// VerifyBugSummary records one bounded, credential-scrubbed runtime bug from
+// local CodeRabbit CLI Verify.
+type VerifyBugSummary struct {
+	Scenario string `json:"scenario,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+// VerifyBlockerSummary records one bounded, credential-scrubbed sandbox or
+// environment blocker from local CodeRabbit CLI Verify.
+type VerifyBlockerSummary struct {
+	Scenario string `json:"scenario,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// VerifySummary summarizes the outcome of local CodeRabbit CLI Verify for a
+// task result and checkpoint.
+type VerifySummary struct {
+	Status           string                 `json:"status"`
+	RunID            string                 `json:"run_id,omitempty"`
+	ReportURL        string                 `json:"report_url,omitempty"`
+	Summary          string                 `json:"summary,omitempty"`
+	Reason           string                 `json:"reason,omitempty"`
+	Log              string                 `json:"log,omitempty"`
+	ScenariosTotal   int                    `json:"scenarios_total,omitempty"`
+	ScenariosPassed  int                    `json:"scenarios_passed,omitempty"`
+	ScenariosFailed  int                    `json:"scenarios_failed,omitempty"`
+	ScenariosBlocked int                    `json:"scenarios_blocked,omitempty"`
+	Bugs             []VerifyBugSummary     `json:"bugs,omitempty"`
+	DeclinedBugs     []VerifyBugSummary     `json:"declined_bugs,omitempty"`
+	Blockers         []VerifyBlockerSummary `json:"blockers,omitempty"`
+}
+
+// HasUnresolvedBugs reports whether v recorded unresolved runtime bugs.
+func (v *VerifySummary) HasUnresolvedBugs() bool {
+	return v != nil && (v.Status == VerifyStatusBugs || len(v.Bugs) > 0)
+}
+
+// Clone returns a deep copy of v, or nil when v is nil.
+func (v *VerifySummary) Clone() *VerifySummary {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	cp.Bugs = slices.Clone(v.Bugs)
+	cp.DeclinedBugs = slices.Clone(v.DeclinedBugs)
+	cp.Blockers = slices.Clone(v.Blockers)
+	return &cp
 }
 
 // SummarizeRounds converts rounds into cloned summaries safe for snapshots.

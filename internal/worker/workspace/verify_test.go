@@ -1,0 +1,88 @@
+package workspace
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+)
+
+func TestLoadCheckpointSanitizesVerifyState(t *testing.T) {
+	dir := t.TempDir()
+	tk := task.Task{
+		ID:      "KW-120",
+		Kind:    task.KindNew,
+		Repo:    "demo",
+		BaseRef: "main",
+		Ticket:  task.Ticket{Source: task.SourceGitHub, Key: "#120", Title: "Verify"},
+	}
+	cfg := repoconfig.Config{Name: "demo", CloneURL: "git@github.com:o/demo.git", BaseBranch: "main"}.WithDefaults()
+	synthSecret := "gh" + "p_" + strings.Repeat("A", 36)
+	validDigest := strings.Repeat("a", 64)
+	res := task.Result{
+		TaskID:            tk.ID,
+		Repo:              tk.Repo,
+		Ticket:            tk.Ticket,
+		Outcome:           task.NeedsHuman,
+		Reason:            "verify bugs remained",
+		Patch:             "change.patch",
+		PatchVerified:     true,
+		VerifiesUsed:      2,
+		VerifyPatchDigest: validDigest,
+		VerifySummary: &task.VerifySummary{
+			Status:    task.VerifyStatusBugs,
+			RunID:     "run-120",
+			ReportURL: "https://evil.example.com/phish",
+			Summary:   "Found runtime bug",
+			Bugs: []task.VerifyBugSummary{{
+				Scenario: "checkout",
+				Severity: "high",
+				Title:    "Leaked " + synthSecret,
+				Detail:   "Broken flow",
+			}},
+			DeclinedBugs: []task.VerifyBugSummary{{Title: "Declined item"}},
+			Blockers:     []task.VerifyBlockerSummary{{Reason: "Missing seed"}},
+		},
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, layout.ResultFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "change.patch"), []byte("diff --git a/x b/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cp, err := LoadCheckpoint(dir, tk, cfg)
+	if err != nil {
+		t.Fatalf("LoadCheckpoint() = %v", err)
+	}
+	if cp.VerifiesUsed != 2 || cp.VerifyPatchDigest != validDigest || cp.VerifySummary == nil {
+		t.Fatalf("LoadCheckpoint() verify fields = %+v", cp)
+	}
+	if cp.VerifySummary.ReportURL != "" {
+		t.Fatalf("foreign ReportURL not stripped: %q", cp.VerifySummary.ReportURL)
+	}
+	if len(cp.VerifySummary.Bugs) != 1 || cp.VerifySummary.Bugs[0].Title != "[credential withheld]" {
+		t.Fatalf("Bugs not scrubbed: %+v", cp.VerifySummary.Bugs)
+	}
+	if cp.Source != "CodeRabbit Verify" || !strings.Contains(cp.Report, "unresolved runtime bugs") {
+		t.Fatalf("checkpointReport = %q / %q", cp.Source, cp.Report)
+	}
+	if got := sanitizeVerifyDigest("not-a-digest"); got != "" {
+		t.Fatalf("sanitizeVerifyDigest(bad) = %q", got)
+	}
+	if got := sanitizeVerifyDigest(strings.Repeat("G", 64)); got != "" {
+		t.Fatalf("sanitizeVerifyDigest(non-hex) = %q", got)
+	}
+	if sanitizeVerifySummary(nil) != nil {
+		t.Fatal("sanitizeVerifySummary(nil) != nil")
+	}
+}

@@ -205,7 +205,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
 		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
-		VerifyMarker: publish.VerifyMarker(pr.HeadSHA), VerifyAskedAt: rec.VerifyAskedAt,
+		VerifyMarker: publish.VerifyMarker(pr.HeadSHA), VerifyMarkerPrefix: publish.VerifyMarkerPrefix, VerifyAskedAt: rec.VerifyAskedAt,
 		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered, RequiresCurrent: requiresCurrent,
 		ConflictFirstSeen: rec.ConflictFirstSeen, ConflictBaseSeen: rec.ConflictBaseSeen,
 		SyncedBase: syncedBase, DraftSynced: rec.DraftSynced, RoundSeq: completedSeq,
@@ -626,7 +626,7 @@ func writePRRecord(path string, r prRecord) error {
 // headSeen returns the record for head: when it was first seen, recording
 // now if it is new, and when CodeRabbit was asked about it. A time ahead of
 // now, left by a clock that went back, starts again from now. A handoff in
-// progress carries over to a new head.
+// progress and VerifyAskedAt (once per pull request) carry over to a new head.
 func headSeen(path, head string, now time.Time) (prRecord, error) {
 	r, err := readPRRecord(path)
 	if err != nil {
@@ -641,7 +641,10 @@ func headSeen(path, head string, now time.Time) (prRecord, error) {
 		}
 		return r, nil
 	}
-	r.HeadSHA, r.At, r.AskedAt, r.VerifyAskedAt, r.Answered = head, now, time.Time{}, time.Time{}, nil
+	if r.VerifyAskedAt.After(now) {
+		r.VerifyAskedAt = time.Time{}
+	}
+	r.HeadSHA, r.At, r.AskedAt, r.Answered = head, now, time.Time{}, nil
 	if r.RoundSeqHead != head {
 		r.RoundSeqHead = ""
 	}

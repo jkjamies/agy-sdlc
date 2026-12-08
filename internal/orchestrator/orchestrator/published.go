@@ -196,6 +196,10 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 				why = "handed to the owner on the pull request with bypassed CodeRabbit findings (" + p.Bypassed + ") and modified review-held files: " + p.Protected
 			case p.Bypassed != "":
 				why = "handed to the owner on the pull request with bypassed CodeRabbit findings: " + p.Bypassed
+			case p.VerifyBugs != "" && p.Protected != "":
+				why = "handed to the owner on the pull request with unresolved CodeRabbit Verify bugs (" + p.VerifyBugs + ") and modified review-held files: " + p.Protected
+			case p.VerifyBugs != "":
+				why = "handed to the owner on the pull request with unresolved CodeRabbit Verify bugs: " + p.VerifyBugs
 			case p.Protected != "":
 				why = "handed to the owner on the pull request with modified review-held files: " + p.Protected
 			}
@@ -210,6 +214,10 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review (" + p.Bypassed + ") and modified review-held files require manual review: " + p.Protected
 				case p.Bypassed != "":
 					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review: " + p.Bypassed
+				case p.VerifyBugs != "" && p.Protected != "":
+					detail = "CodeRabbit Verify reported unresolved runtime bugs (" + p.VerifyBugs + ") and modified review-held files require manual review: " + p.Protected
+				case p.VerifyBugs != "":
+					detail = "CodeRabbit Verify reported unresolved runtime bugs: " + p.VerifyBugs
 				case p.Protected != "":
 					detail = "Modified review-held files require manual review: " + p.Protected
 				}

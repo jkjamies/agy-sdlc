@@ -27,6 +27,10 @@ import (
 
 func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch []byte, files []string) Outcome {
 	if spent := v.Task.Budget.Reviews(); v.reviewsUsed >= spent {
+		if v.verifyFixActive {
+			round.Verdict = "review budget spent after verify fix"
+			return v.runVerifyGate(ctx, round, unreviewed(fmt.Sprintf("every check passed after CodeRabbit Verify fix, but the task's budget of CodeRabbit reviews, %d, is spent", spent), patch, files))
+		}
 		round.Verdict = "review budget spent"
 		return Outcome{
 			Kind:        KindNeedsHuman,
@@ -58,7 +62,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		if end := v.settled(ctx, round, patch, moved); end != nil {
 			return *end
 		}
-		return unreviewed("every check passed, but the CodeRabbit review failed to run: "+err.Error(), patch, files)
+		return v.runVerifyGate(ctx, round, unreviewed("every check passed, but the CodeRabbit review failed to run: "+err.Error(), patch, files))
 	}
 	if why := review.Incomplete(); why != "" {
 		summary.Incomplete = why
@@ -66,7 +70,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		if end := v.settled(ctx, round, patch, moved); end != nil {
 			return *end
 		}
-		return unreviewed("every check passed, but the CodeRabbit review didn't finish: "+why, patch, files)
+		return v.runVerifyGate(ctx, round, unreviewed("every check passed, but the CodeRabbit review didn't finish: "+why, patch, files))
 	}
 	activeBlocking, activeMinors, filtered := v.classifyReview(review, preDigests)
 	summary.Blocking = len(activeBlocking)
@@ -760,7 +764,7 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 	}
 	if repoconfig.IsAlwaysHeld(held) {
 		round.Verdict = "modified review configuration"
-		return unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files)
+		return v.runVerifyGate(ctx, round, unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files))
 	}
 	if v.hasBypassedBlocking() {
 		if v.Task.NoPR {
@@ -775,27 +779,27 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 			}
 		}
 		round.Verdict = "clean with bypassed findings"
-		return Outcome{
+		return v.runVerifyGate(ctx, round, Outcome{
 			Kind:        KindPass,
 			TaskOutcome: task.ReadyForPR,
 			Reason:      "every check passed; bypassed CodeRabbit findings need manual owner review on the draft pull request",
 			WithPatch:   true,
 			Patch:       patch,
 			Files:       files,
-		}
+		})
 	}
 	round.Verdict = "clean"
 	if fromTriage {
 		round.Verdict = "clean after finding triage"
 	}
-	return Outcome{
+	return v.runVerifyGate(ctx, round, Outcome{
 		Kind:        KindPass,
 		TaskOutcome: task.ReadyForPR,
 		Reason:      "every check passed and the CodeRabbit review was clean",
 		WithPatch:   true,
 		Patch:       patch,
 		Files:       files,
-	}
+	})
 }
 
 func unreviewed(reason string, patch []byte, files []string) Outcome {
