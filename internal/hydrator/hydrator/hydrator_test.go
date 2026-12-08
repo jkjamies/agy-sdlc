@@ -702,3 +702,48 @@ func TestHydrateAllUnifiedNativeAndMCPWithDiscussion(t *testing.T) {
 		t.Fatalf("pass #3 UnresolvedLinks = %+v, want second Discussion link hydrated", b3.UnresolvedLinks)
 	}
 }
+
+func TestHydrateFiltersPlaceholderAndCodeSpanLinks(t *testing.T) {
+	t.Parallel()
+	refs := &fakeGitHubRefSource{}
+	js := &fakeJiraSource{
+		data: JiraData{
+			DescriptionLinks: []LinkRef{
+				{Text: "Example ellipsis", URL: "https://app.coderabbit.ai/..."},
+				{Text: "Template GitHub URL", URL: "https://github.com/<owner>/<repo>/pull/1"},
+				{Text: "Brace template", URL: "https://api.example.com/{org}/items"},
+				{Text: "Real doc", URL: "https://docs.example.com/spec"},
+			},
+			RemoteLinks: []JiraRemoteLink{
+				{Title: "Placeholder remote", URL: "https://example.com/.../tail"},
+			},
+		},
+	}
+	h := Hydrator{Store: Store{Root: t.TempDir()}}
+	b, err := h.Hydrate(context.Background(), Input{
+		Ticket: Ticket{
+			RecordID: "KW-125",
+			Source:   "jira",
+			Key:      "KW-125",
+			Repo:     "svc",
+			Title:    "Filter placeholders",
+			Body: "Ignore `https://app.coderabbit.ai/...` and `https://github.com/o/r/pull/2`.\n" +
+				"```\nhttps://example.com/in-fence\n```\n" +
+				"Keep https://docs.example.com/live.",
+		},
+		Jira:       js,
+		GitHubRefs: refs,
+	})
+	if err != nil {
+		t.Fatalf("Hydrate = %v", err)
+	}
+	if len(refs.seen) != 0 {
+		t.Fatalf("GitHubRefs saw placeholder/code URLs: %v", refs.seen)
+	}
+	if len(b.UnresolvedLinks) != 2 {
+		t.Fatalf("UnresolvedLinks = %+v, want 2 concrete links", b.UnresolvedLinks)
+	}
+	if b.UnresolvedLinks[0].URL != "https://docs.example.com/live" || b.UnresolvedLinks[1].URL != "https://docs.example.com/spec" {
+		t.Fatalf("UnresolvedLinks = %+v, want live and spec URLs only", b.UnresolvedLinks)
+	}
+}

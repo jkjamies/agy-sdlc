@@ -507,6 +507,35 @@ type ghRef struct {
 	num         int
 }
 
+var ordinalRefNouns = map[string]bool{
+	"verify":   true,
+	"review":   true,
+	"round":    true,
+	"pass":     true,
+	"step":     true,
+	"phase":    true,
+	"attempt":  true,
+	"run":      true,
+	"option":   true,
+	"item":     true,
+	"case":     true,
+	"comment":  true,
+	"check":    true,
+	"turn":     true,
+	"trial":    true,
+	"stage":    true,
+	"layer":    true,
+	"part":     true,
+	"version":  true,
+	"example":  true,
+	"test":     true,
+	"scenario": true,
+	"thread":   true,
+	"batch":    true,
+	"worker":   true,
+	"slot":     true,
+}
+
 func (g GitHub) extractSameOrgRefs(texts []string, selfNum int) []ghRef {
 	seen := map[string]bool{
 		strings.ToLower(fmt.Sprintf("%s/%s#%d", g.Owner, g.Repository, selfNum)): true,
@@ -524,23 +553,59 @@ func (g GitHub) extractSameOrgRefs(texts []string, selfNum int) []ghRef {
 		refs = append(refs, ghRef{owner: owner, repo: repo, num: num})
 	}
 	for _, txt := range texts {
-		for _, m := range ghSameIssueURL.FindAllStringSubmatch(txt, -1) {
+		for _, u := range ctxbundle.ExtractURLs(txt) {
+			if m := ghSameIssueURL.FindStringSubmatch(u); m != nil {
+				if n, err := strconv.Atoi(m[3]); err == nil {
+					add(m[1], m[2], n)
+				}
+			}
+		}
+		cleaned := ctxbundle.StripMarkdownCode(txt)
+		for _, m := range ghCrossRef.FindAllStringSubmatch(cleaned, -1) {
 			if n, err := strconv.Atoi(m[3]); err == nil {
 				add(m[1], m[2], n)
 			}
 		}
-		for _, m := range ghCrossRef.FindAllStringSubmatch(txt, -1) {
-			if n, err := strconv.Atoi(m[3]); err == nil {
-				add(m[1], m[2], n)
+		for _, m := range ghLocalRef.FindAllStringSubmatchIndex(cleaned, -1) {
+			if isOrdinalLocalRef(cleaned, m[2]-1) {
+				continue
 			}
-		}
-		for _, m := range ghLocalRef.FindAllStringSubmatch(txt, -1) {
-			if n, err := strconv.Atoi(m[1]); err == nil {
+			if n, err := strconv.Atoi(cleaned[m[2]:m[3]]); err == nil {
 				add(g.Owner, g.Repository, n)
 			}
 		}
 	}
 	return refs
+}
+
+func isOrdinalLocalRef(text string, hashIdx int) bool {
+	if hashIdx <= 0 || text[hashIdx-1] == '(' || text[hashIdx-1] == '\n' || text[hashIdx-1] == '\r' {
+		return false
+	}
+	i := hashIdx
+	sawSpace := false
+	for i > 0 && (text[i-1] == ' ' || text[i-1] == '\t') {
+		sawSpace = true
+		i--
+	}
+	if !sawSpace {
+		return false
+	}
+	for i > 0 && (text[i-1] == '*' || text[i-1] == '_') {
+		i--
+	}
+	end := i
+	for i > 0 && isASCIIWordByte(text[i-1]) {
+		i--
+	}
+	if i == end || (i > 0 && text[i-1] == '-') || (i >= 2 && text[i-1] == '_' && isASCIIWordByte(text[i-2])) {
+		return false
+	}
+	return ordinalRefNouns[strings.ToLower(text[i:end])]
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 func extractGitHubImages(text string) []string {

@@ -562,7 +562,7 @@ func (h Hydrator) hydrateGitHubRefs(ctx context.Context, refs GitHubRefSource, k
 	var ghURLs []string
 	for _, c := range candidates {
 		raw := strings.TrimSpace(c.url)
-		if raw == "" || knownURLs[raw] || seen[raw] {
+		if raw == "" || knownURLs[raw] || seen[raw] || ctxbundle.IsPlaceholderURL(raw) {
 			continue
 		}
 		if !strings.HasPrefix(raw, "https://github.com/") {
@@ -934,7 +934,7 @@ func mergeLinks(candidates []linkCandidate, knownURLs map[string]bool, prev []ct
 	var out []ctxbundle.Link
 	for _, c := range candidates {
 		raw := strings.TrimSpace(c.url)
-		if raw == "" || knownURLs[raw] || seen[raw] {
+		if raw == "" || knownURLs[raw] || seen[raw] || ctxbundle.IsPlaceholderURL(raw) {
 			continue
 		}
 		u, err := url.Parse(raw)

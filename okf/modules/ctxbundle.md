@@ -78,6 +78,18 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
   `Route`, PR `ResolveBrief`, and `FixResetBrief`) emits a 1-line index + staged
   `/tmp/agy-ctx-*/*.md` path per item so full text stays accessible via
   `read_file` at a fraction of the prompt token cost.
+- **`StripMarkdownCode`, `IsPlaceholderURL`, and `ExtractURLs`:**
+  `StripMarkdownCode` runs a lightweight linear scanner that removes fenced
+  code blocks (3+ backticks or tildes, including quoted fences) and inline
+  backtick code spans (replacing stripped regions with newlines or spaces so
+  adjacent tokens do not merge, while leaving unmatched backticks literal and
+  bounded per paragraph). `IsPlaceholderURL` rejects documentation ellipsis
+  segments (`/…`, `/...`, trailing `...`) and `<...>` / `{...}` template
+  placeholders while preserving concrete URLs such as compare ranges (`a...b`)
+  and dot-prefixed filenames. `ExtractURLs` strips Markdown code first, skips
+  placeholder URLs (including adjacent `<placeholder>` segments where the URL
+  regex stops at `<`), strips trailing punctuation, and returns deduplicated
+  `https://` URLs.
 - **`StripURLQuery`:** strips query strings and fragments before URLs are
   persisted, cached, or logged so short-lived signed parameters such as
   `?jwt=...` are never retained.
