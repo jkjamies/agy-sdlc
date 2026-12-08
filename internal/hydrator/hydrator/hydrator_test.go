@@ -747,3 +747,184 @@ func TestHydrateFiltersPlaceholderAndCodeSpanLinks(t *testing.T) {
 		t.Fatalf("UnresolvedLinks = %+v, want live and spec URLs only", b.UnresolvedLinks)
 	}
 }
+
+func TestCheckDownloadLimitsMediaSniffingAndNativeHelpers(t *testing.T) {
+	t.Parallel()
+	limits := ctxbundle.Limits{MaxFiles: 2, MaxFileBytes: 10 << 20, MaxTotalBytes: 20 << 20}
+	dl := &downloadState{limits: limits, fileCount: 2}
+	if got := checkDownloadLimits(context.Background(), dl, downloadSpec{}); !strings.Contains(got, "max_files") {
+		t.Errorf("checkDownloadLimits(max_files) = %q, want max_files reason", got)
+	}
+	dl.fileCount = 0
+	if got := checkDownloadLimits(context.Background(), dl, downloadSpec{declared: 11 << 20}); !strings.Contains(got, "max_file_mb") {
+		t.Errorf("checkDownloadLimits(max_file_mb) = %q, want max_file_mb reason", got)
+	}
+	dl.totalBytes = 15 << 20
+	if got := checkDownloadLimits(context.Background(), dl, downloadSpec{declared: 6 << 20}); !strings.Contains(got, "max_total_mb") {
+		t.Errorf("checkDownloadLimits(max_total_mb) = %q, want max_total_mb reason", got)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dl.totalBytes = 0
+	if got := checkDownloadLimits(canceledCtx, dl, downloadSpec{}); got == "" {
+		t.Error("checkDownloadLimits(canceled) = empty, want context error")
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{name: "mp4", raw: []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, want: "video/mp4"},
+		{name: "quicktime", raw: []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'q', 't', ' ', ' '}, want: "video/quicktime"},
+		{name: "webm", raw: []byte{0x1a, 0x45, 0xdf, 0xa3, 0x01}, want: "video/webm"},
+		{name: "wav", raw: []byte("RIFF\x00\x00\x00\x00WAVEfmt "), want: "audio/wav"},
+		{name: "mp3-id3", raw: []byte("ID3\x03\x00"), want: "audio/mpeg"},
+		{name: "mp3-sync", raw: []byte{0xff, 0xfb, 0x90, 0x00}, want: "audio/mpeg"},
+		{name: "plain", raw: []byte("hello world"), want: ""},
+	} {
+		if got := sniffMediaMagic(tc.raw); got != tc.want {
+			t.Errorf("sniffMediaMagic(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	synCredURL := "https://user:pass@github.com/o/r/pull/9"
+	ghURLs := collectGitHubRefURLs([]linkCandidate{
+		{url: "https://github.com/o/r/pull/1"},
+		{url: "https://github.com/o/r/pull/1"},
+		{url: "https://github.com/o/r/pull/2"},
+		{url: "https://github.com/<o>/<r>/pull/3"},
+		{url: "https://docs.example.com/not-gh"},
+		{url: synCredURL},
+	}, map[string]bool{"https://github.com/o/r/pull/2": true})
+	if len(ghURLs) != 1 || ghURLs[0] != "https://github.com/o/r/pull/1" {
+		t.Fatalf("collectGitHubRefURLs = %v, want [https://github.com/o/r/pull/1]", ghURLs)
+	}
+
+	atts := []JiraAttachment{
+		{ID: "10", Filename: "first.png", MIME: "image/png", ContentURL: "https://jira.example/10"},
+		{ID: "20", Filename: "second.png", MIME: "image/png", ContentURL: "https://jira.example/content/uuid-20"},
+		{ID: "30", Filename: "notes.txt", MIME: "text/plain", ContentURL: "https://jira.example/30"},
+	}
+	labels := mapJiraMediaToAttachments([]MediaRef{
+		{ID: "uuid-20", Alt: "second.png"},
+		{Alt: "first.png"},
+	}, nil, atts)
+	if labels[1] != "inline media #1 (id: uuid-20)" || labels[0] != "inline media #2" {
+		t.Fatalf("mapJiraMediaToAttachments = %v, want idx 1 and idx 0 labeled", labels)
+	}
+}
+
+func TestProcessDownloadScrubsCredentialURLs(t *testing.T) {
+	t.Parallel()
+	attDir := t.TempDir()
+	h := Hydrator{}
+	limits := (ctxbundle.Config{}).EffectiveLimits()
+	pngHeader := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+
+	userPass := "download-secret-pass"
+	userinfoURL := "https://" + "alice:" + userPass + "@files.example.com/att/1"
+	synToken := "gh" + "p_" + strings.Repeat("d", 36)
+	tokenURL := "https://files.example.com/att/2?token=" + synToken
+	cleanURL := "https://files.example.com/att/clean"
+
+	dl := &downloadState{
+		limits: limits,
+		attDir: attDir,
+		cached: map[string]ctxbundle.Attachment{
+			"cached-cred": {
+				Name:     "cached.txt",
+				SourceID: "cached-cred",
+				Kind:     "text",
+				Size:     5,
+				SHA256:   "abc",
+				URL:      userinfoURL,
+			},
+		},
+	}
+
+	writePayload := func(payload []byte) func(io.Writer, int64) (int64, error) {
+		return func(dst io.Writer, _ int64) (int64, error) {
+			n, err := dst.Write(payload)
+			return int64(n), err
+		}
+	}
+
+	txtAtt := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "txt-userinfo",
+		source:   "jira",
+		origName: "notes.txt",
+		url:      userinfoURL,
+		fetch:    writePayload([]byte("plain text note")),
+	})
+	if txtAtt.Kind != "text" || txtAtt.URL != "" {
+		t.Errorf("text attachment with userinfo URL: Kind=%q, URL empty=%v, want Kind=text and empty URL", txtAtt.Kind, txtAtt.URL == "")
+	}
+
+	binAtt := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "bin-token",
+		source:   "github",
+		origName: "shot.png",
+		url:      tokenURL,
+		fetch:    writePayload(pngHeader),
+	})
+	if binAtt.Kind != "image" || binAtt.URL != "" {
+		t.Errorf("binary attachment with token URL: Kind=%q, URL empty=%v, want Kind=image and empty URL", binAtt.Kind, binAtt.URL == "")
+	}
+
+	skipUserinfo := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "skip-userinfo",
+		source:   "jira",
+		origName: "big.bin",
+		url:      userinfoURL,
+		declared: limits.MaxFileBytes + 1,
+	})
+	if skipUserinfo.Kind != "skipped" || skipUserinfo.URL != "" {
+		t.Errorf("skipped attachment with userinfo URL: Kind=%q, URL empty=%v, want Kind=skipped and empty URL", skipUserinfo.Kind, skipUserinfo.URL == "")
+	}
+
+	skipToken := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "skip-token",
+		source:   "jira",
+		origName: "fail.txt",
+		url:      tokenURL,
+		fetch: func(io.Writer, int64) (int64, error) {
+			return 0, errors.New("fetch failed for " + tokenURL)
+		},
+	})
+	if skipToken.Kind != "skipped" || skipToken.URL != "" || strings.Contains(skipToken.SkippedReason, synToken) {
+		t.Errorf("skipped attachment with token URL: Kind=%q, URL empty=%v, reason redacted=%v", skipToken.Kind, skipToken.URL == "", !strings.Contains(skipToken.SkippedReason, synToken))
+	}
+
+	cachedAtt := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "cached-cred",
+		source:   "jira",
+		origName: "cached.txt",
+		url:      userinfoURL,
+	})
+	if cachedAtt.Kind != "text" || cachedAtt.URL != "" {
+		t.Errorf("cached attachment with userinfo URL: Kind=%q, URL empty=%v, want Kind=text and empty URL", cachedAtt.Kind, cachedAtt.URL == "")
+	}
+
+	cleanOK := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "clean-ok",
+		source:   "jira",
+		origName: "clean.txt",
+		url:      cleanURL,
+		fetch:    writePayload([]byte("clean content")),
+	})
+	if cleanOK.Kind != "text" || cleanOK.URL != cleanURL {
+		t.Errorf("clean text attachment = (Kind=%q, URL=%q), want (text, %q)", cleanOK.Kind, cleanOK.URL, cleanURL)
+	}
+
+	cleanSkip := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "clean-skip",
+		source:   "jira",
+		origName: "clean-big.bin",
+		url:      cleanURL,
+		declared: limits.MaxFileBytes + 1,
+	})
+	if cleanSkip.Kind != "skipped" || cleanSkip.URL != cleanURL {
+		t.Errorf("clean skipped attachment = (Kind=%q, URL=%q), want (skipped, %q)", cleanSkip.Kind, cleanSkip.URL, cleanURL)
+	}
+}

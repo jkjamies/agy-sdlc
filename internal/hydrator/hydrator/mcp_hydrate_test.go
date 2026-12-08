@@ -1631,3 +1631,338 @@ func TestHydrateMCPConditionalContextDirStaging(t *testing.T) {
 		t.Fatalf("post-retry fast-skip = (%+v, %v), want nil telemetry fast-skip", telSkip, err)
 	}
 }
+
+func TestBuildMCPHydratePromptAndNativeContextSummary(t *testing.T) {
+	t.Parallel()
+	st := Store{Root: t.TempDir()}
+	attDir, err := st.AttachmentsDir("KW-200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fencedAtt := "<<<ATTACHMENT-FIXED\nline one\nline two\nATTACHMENT-FIXED>>>\n"
+	attName := "abcd1234-app.log"
+	if err := os.WriteFile(filepath.Join(attDir, attName), []byte(fencedAtt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Hydrator{Store: st}
+	bundle := ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-200",
+		Items: []ctxbundle.Item{
+			{
+				ID:     "comment-1",
+				Kind:   "comment",
+				Source: "jira",
+				Title:  "Comment #1",
+				Author: "owner",
+				URL:    "https://acme.atlassian.net/browse/KW-200",
+				Body:   "first line\nsecond line",
+			},
+			{
+				ID:     "mcp-1",
+				Kind:   "mcp",
+				Source: "mcp:docs/search_docs",
+				Title:  "Auth Spec",
+				Ref:    "doc-42",
+				Body:   "prior body",
+			},
+			{
+				ID:     "mcp-2",
+				Kind:   "mcp",
+				Source: "mcp:docs/get_doc",
+				Title:  "Fallback URL Item",
+				URL:    "https://docs.example.com/fallback",
+				Body:   "prior url body",
+			},
+		},
+		Attachments: []ctxbundle.Attachment{
+			{
+				Name:          "skip.zip",
+				OrigName:      "archive.zip",
+				SourceID:      "jira:1",
+				MIME:          "application/zip",
+				Kind:          "skipped",
+				Size:          512,
+				SkippedReason: "unsupported binary or archive type",
+			},
+			{
+				Name:     attName,
+				OrigName: "app.log",
+				SourceID: "jira:2",
+				MIME:     "text/plain",
+				Kind:     "text",
+				Size:     int64(len(fencedAtt)),
+				Fenced:   true,
+			},
+			{
+				Name:     "overflow.md",
+				OrigName: "comment-1.md",
+				SourceID: "overflow:comment-1",
+				MIME:     "text/markdown",
+				Kind:     "text",
+				Size:     64,
+			},
+		},
+	}
+
+	summary := h.buildNativeContextSummary("KW-200", bundle)
+	for _, want := range []string{
+		"Native items:",
+		"- [comment] Comment #1 (by owner)",
+		"  first line",
+		"Prior MCP items (already hydrated; do not re-fetch):",
+		"- [docs/search_docs] Auth Spec (doc-42)",
+		"- [docs/get_doc] Fallback URL Item (https://docs.example.com/fallback)",
+		"Attachments:",
+		"- archive.zip (application/zip, 512 bytes) [skipped: unsupported binary or archive type]",
+		"- app.log (text, text/plain,",
+		"  line one",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary missing %q:\n%s", want, summary)
+		}
+	}
+	if strings.Contains(summary, "ATTACHMENT-FIXED") || strings.Contains(summary, "overflow.md") {
+		t.Errorf("summary leaked outer attachment fence or overflow file:\n%s", summary)
+	}
+
+	synToken := "gh" + "p_" + strings.Repeat("k", 36)
+	prompt := buildMCPHydratePrompt(MCPPassInput{
+		Ticket: Ticket{
+			Key:    "KW-200",
+			Source: "jira",
+			Title:  "Fix auth",
+			URL:    "https://acme.atlassian.net/browse/KW-200",
+			Body:   "Investigate auth failure",
+		},
+		TargetRepos:    []string{"org/svc", "org/svc"},
+		CandidateRepos: []string{"org/lib"},
+		NativeContext:  summary,
+		Discussion:     []string{"Owner note", "Secret " + synToken},
+		Links: []ctxbundle.Link{
+			{URL: "https://docs.example.com/spec", Title: "Spec", Source: "ticket"},
+		},
+		Tools: []MCPToolInfo{
+			{Spec: "docs/search_docs", Description: "Search internal docs"},
+			{Spec: "invalid-tool-spec", Description: "Should be skipped"},
+		},
+		Checkout:   "/tmp/checkout",
+		ContextDir: "/tmp/ctx",
+		RepoFiles:  []string{"cmd/main.go", "internal/auth.go"},
+	}, func(label, body string) string {
+		return "<<<" + label + "\n" + body + "\n" + label + ">>>"
+	})
+	for _, want := range []string{
+		"- docs/search_docs",
+		"- docs/search_docs: Search internal docs",
+		"Target repositories: org/svc",
+		"Candidate repositories (routing): org/lib",
+		"Staged attachments (read-only): /tmp/ctx",
+		"<<<DISCUSSION",
+		"<<<REPO-FILES",
+		"cmd/main.go",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	if strings.Contains(prompt, synToken) {
+		t.Error("prompt leaked synthetic credential from discussion")
+	}
+
+	if got := stripOuterAttachmentFence("plain text"); got != "plain text" {
+		t.Errorf("stripOuterAttachmentFence(plain) = %q, want plain text", got)
+	}
+	if got := stripOuterAttachmentFence("<<<ATTACHMENT-123\r\nhello\r\nATTACHMENT-123>>>"); got != "hello" {
+		t.Errorf("stripOuterAttachmentFence(crlf) = %q, want hello", got)
+	}
+	if body, ok := stripOuterFence("<<<CONTEXT-ITEM-1\nhello\nCONTEXT-ITEM-1>>>", "CONTEXT-ITEM"); !ok || body != "hello" {
+		t.Errorf("stripOuterFence(valid) = (%q, %v), want (hello, true)", body, ok)
+	}
+	if _, ok := stripOuterFence("<<<CONTEXT-ITEM-1\nmissing close", "CONTEXT-ITEM"); ok {
+		t.Error("stripOuterFence(unclosed) = true, want false")
+	}
+}
+
+func TestValidateAndApplyMCPItems(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	h := Hydrator{Now: func() time.Time { return fixedNow }}
+
+	b := ctxbundle.Bundle{
+		RecordID: "KW-201",
+		Items: []ctxbundle.Item{
+			{
+				ID:         mcpRefItemID("doc-1", "docs/search_docs"),
+				Kind:       "mcp",
+				Source:     "mcp:docs/search_docs",
+				Title:      "Doc 1",
+				Ref:        "doc-1",
+				Body:       "old body",
+				StagedFile: "old-overflow.md",
+			},
+			{
+				ID:     "native-1",
+				Kind:   "comment",
+				Source: "jira",
+				Title:  "Native",
+				Body:   "keep me",
+			},
+		},
+		Attachments: []ctxbundle.Attachment{
+			{
+				Name:     "old-overflow.md",
+				SourceID: "overflow:" + mcpRefItemID("doc-1", "docs/search_docs"),
+				Kind:     "text",
+			},
+		},
+		UnresolvedLinks: []ctxbundle.Link{
+			{URL: "https://docs.example.com/a", Title: "Link A", Warning: "old warning"},
+		},
+	}
+	targetByURL := map[string]int{"https://docs.example.com/a": 0}
+	enabledTools := map[string]bool{"docs/search_docs": true}
+	synToken := "gh" + "p_" + strings.Repeat("z", 36)
+
+	count := h.applyMCPItems(&b, []MCPItemResult{
+		{Tool: "other/tool", URL: "https://docs.example.com/a", Body: "disallowed tool"},
+		{Tool: "docs/search_docs", URL: "https://evil.example.com/off", Body: "off-scope url"},
+		{Tool: "docs/search_docs", Ref: "empty", Body: "   \n\t  "},
+		{Tool: "docs/search_docs", URL: "https://docs.example.com/a", Kind: "remotelink", Body: "hydrated link body"},
+		{Tool: "docs/search_docs", Ref: "doc-1", Title: "Doc 1", Body: "updated body"},
+		{Tool: "docs/search_docs", Title: "Credential Body", Body: "secret=" + synToken},
+	}, targetByURL, enabledTools)
+
+	if count != 3 {
+		t.Fatalf("applyMCPItems count = %d, want 3", count)
+	}
+	if !b.UnresolvedLinks[0].Hydrated || b.UnresolvedLinks[0].Warning != "" {
+		t.Fatalf("UnresolvedLinks[0] = %+v, want Hydrated=true and cleared Warning", b.UnresolvedLinks[0])
+	}
+	if len(b.Attachments) != 0 {
+		t.Fatalf("stale overflow attachment was not removed on refresh: %+v", b.Attachments)
+	}
+	if len(b.Warnings) != 2 {
+		t.Fatalf("Warnings = %+v, want 2 (off-scope and bad tool)", b.Warnings)
+	}
+
+	byID := map[string]ctxbundle.Item{}
+	for _, it := range b.Items {
+		byID[it.ID] = it
+	}
+	if got := byID[mcpRefItemID("doc-1", "docs/search_docs")]; got.Body != "updated body" || got.StagedFile != "" {
+		t.Fatalf("refreshed item = %+v, want updated body and cleared StagedFile", got)
+	}
+	if got := byID[mcpItemID("https://docs.example.com/a", "docs/search_docs")]; got.Kind != "remotelink" || got.Title != "Link A" {
+		t.Fatalf("url item = %+v, want kind=remotelink and fallback title Link A", got)
+	}
+	if got := byID[mcpTitleItemID("Credential Body", "docs/search_docs")]; strings.Contains(got.Body, synToken) || !strings.Contains(got.Body, "credential withheld") {
+		t.Fatalf("credential item leaked token or was not withheld: %q", got.Body)
+	}
+
+	// Re-applying an identical item reports 0 changes.
+	repeat := h.applyMCPItems(&b, []MCPItemResult{
+		{Tool: "docs/search_docs", Ref: "doc-1", Title: "Doc 1", Body: "updated body"},
+	}, targetByURL, enabledTools)
+	if repeat != 0 {
+		t.Fatalf("repeat unchanged applyMCPItems = %d, want 0", repeat)
+	}
+}
+
+func TestApplyMCPItemsLongRefIdentityAndDeduplication(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	h := Hydrator{Now: func() time.Time { return fixedNow }}
+	b := ctxbundle.Bundle{RecordID: "KW-202"}
+	enabledTools := map[string]bool{"docs/search_docs": true}
+
+	prefix := strings.Repeat("a", maxMCPRefRunes+10)
+	refA := prefix + "/doc-a"
+	refB := prefix + "/doc-b"
+
+	count := h.applyMCPItems(&b, []MCPItemResult{
+		{Tool: "docs/search_docs", Ref: refA, Title: "Doc A", Body: "body A"},
+		{Tool: "docs/search_docs", Ref: refB, Title: "Doc B", Body: "body B"},
+		{Tool: "docs/search_docs", Ref: "  " + refA + "\n", Title: "Doc A dup", Body: "dup body"},
+	}, nil, enabledTools)
+
+	if count != 2 {
+		t.Fatalf("applyMCPItems count = %d, want 2", count)
+	}
+	if len(b.Items) != 2 {
+		t.Fatalf("len(b.Items) = %d, want 2", len(b.Items))
+	}
+	wantIDA := mcpRefItemID(refA, "docs/search_docs")
+	wantIDB := mcpRefItemID(refB, "docs/search_docs")
+	if wantIDA == wantIDB {
+		t.Fatalf("distinct full refs produced same ID %q", wantIDA)
+	}
+	if b.Items[0].ID != wantIDA || b.Items[1].ID != wantIDB {
+		t.Fatalf("item IDs = [%q, %q], want [%q, %q]", b.Items[0].ID, b.Items[1].ID, wantIDA, wantIDB)
+	}
+	for i, it := range b.Items {
+		if len([]rune(it.Ref)) > maxMCPRefRunes {
+			t.Errorf("b.Items[%d].Ref rune len = %d, want <= %d", i, len([]rune(it.Ref)), maxMCPRefRunes)
+		}
+	}
+
+	// Re-applying identical full ref reports 0 changes.
+	repeat := h.applyMCPItems(&b, []MCPItemResult{
+		{Tool: "docs/search_docs", Ref: refA, Title: "Doc A", Body: "body A"},
+	}, nil, enabledTools)
+	if repeat != 0 {
+		t.Fatalf("repeat unchanged long-ref applyMCPItems = %d, want 0", repeat)
+	}
+}
+
+func TestApplyMCPItemsRedactedRefDoesNotCollideOnPlaceholderID(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	h := Hydrator{Now: func() time.Time { return fixedNow }}
+	b := ctxbundle.Bundle{RecordID: "KW-203"}
+	enabledTools := map[string]bool{"docs/search_docs": true}
+
+	userPassA := "ref-secret-a"
+	userPassB := "ref-secret-b"
+	redactedRefA := "https://" + "alice:" + userPassA + "@internal.example.com/doc-a"
+	redactedRefB := "https://" + "bob:" + userPassB + "@internal.example.com/doc-b"
+	synToken := "gh" + "p_" + strings.Repeat("r", 36)
+	redactedRefC := "entry:" + synToken
+
+	count := h.applyMCPItems(&b, []MCPItemResult{
+		{Tool: "docs/search_docs", Ref: redactedRefA, Title: "Doc A", Body: "body A"},
+		{Tool: "docs/search_docs", Ref: redactedRefB, Title: "Doc B", Body: "body B"},
+		{Tool: "docs/search_docs", Ref: redactedRefC, Body: "body without title"},
+	}, nil, enabledTools)
+
+	if count != 3 {
+		t.Fatalf("applyMCPItems count = %d, want 3", count)
+	}
+	if len(b.Items) != 3 {
+		t.Fatalf("len(b.Items) = %d, want 3", len(b.Items))
+	}
+
+	wantIDA := mcpTitleItemID("Doc A", "docs/search_docs")
+	wantIDB := mcpTitleItemID("Doc B", "docs/search_docs")
+	wantIDC := mcpTitleItemID("docs/search_docs", "docs/search_docs")
+	placeholderID := mcpRefItemID(b.Items[0].Ref, "docs/search_docs")
+
+	if b.Items[0].ID != wantIDA || b.Items[0].ID == placeholderID {
+		t.Errorf("item 0 ID = %q, want title fallback %q (not placeholder ID %q)", b.Items[0].ID, wantIDA, placeholderID)
+	}
+	if b.Items[1].ID != wantIDB || b.Items[1].ID == b.Items[0].ID {
+		t.Errorf("item 1 ID = %q, want distinct title fallback %q", b.Items[1].ID, wantIDB)
+	}
+	if b.Items[2].ID != wantIDC || b.Items[2].Title != "docs/search_docs" {
+		t.Errorf("item 2 = (ID=%q, Title=%q), want (%q, docs/search_docs)", b.Items[2].ID, b.Items[2].Title, wantIDC)
+	}
+	for i, it := range b.Items {
+		if !strings.HasPrefix(it.Ref, "[credential withheld:") {
+			t.Errorf("b.Items[%d].Ref = %q, want credential withheld marker", i, it.Ref)
+		}
+		if strings.Contains(it.Ref, userPassA) || strings.Contains(it.Ref, userPassB) || strings.Contains(it.Ref, synToken) {
+			t.Errorf("b.Items[%d].Ref leaked secret", i)
+		}
+	}
+}
