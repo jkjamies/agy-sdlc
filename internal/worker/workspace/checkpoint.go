@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
@@ -156,7 +157,12 @@ func sanitizeVerifySummary(in *task.VerifySummary) *task.VerifySummary {
 		if len(secretscan.Found(s)) > 0 {
 			return "[credential withheld]"
 		}
-		return task.ClipProgressLine(s, maxRunes)
+		clean := strings.ToValidUTF8(s, "")
+		norm := task.ClipProgressLine(clean, utf8.RuneCountInString(clean))
+		if len(secretscan.Found(norm)) > 0 {
+			return "[credential withheld]"
+		}
+		return task.ClipProgressLine(norm, maxRunes)
 	}
 	out := &task.VerifySummary{
 		Status:           scrubField(strings.ToLower(in.Status), 32),

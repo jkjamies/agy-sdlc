@@ -92,6 +92,16 @@ func TestShowDescribesVerifyProgressAndLeftDetails(t *testing.T) {
 	if pl.VerifiesUsed != 2 || pl.VerifySummary == nil || pl.VerifySummary.RunID != "run-9" {
 		t.Fatalf("pageLeft = %+v", pl)
 	}
+
+	// Multi-pass fallback duration sums include VerifySeconds for stage and unarchived worker runs.
+	runs := []store.Run{
+		{Stage: store.StagePlan, Outcome: "planned", Rounds: 1, AgentSeconds: 10, CheckSeconds: 5, ReviewSeconds: 5, VerifySeconds: 20},
+		{TaskID: "T-1", Stage: store.StageRun, Outcome: "ready_for_pr", Rounds: 1, AgentSeconds: 10, CheckSeconds: 10, ReviewSeconds: 10, VerifySeconds: 30},
+	}
+	gotMP := describeMultiPass(store.Record{ID: "T-1"}, runs, nil, nil, now)
+	if !strings.Contains(gotMP, "1m40s") {
+		t.Errorf("describeMultiPass fallback duration missing VerifySeconds (want 1m40s):\n%s", gotMP)
+	}
 }
 
 type fakeCodeRabbitCLI struct {

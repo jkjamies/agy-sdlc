@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -230,6 +231,10 @@ func (v *Validator) runVerifyGate(ctx context.Context, round *task.Round, base O
 		return base
 	}
 	if v.verifiesUsed >= maxVerifies {
+		if v.verifyPatchDigest != "" && v.verifyPatchDigest != curDigest {
+			v.verifySummary = nil
+			v.verifyPatchDigest = ""
+		}
 		return base
 	}
 	rem := v.Task.Budget.Duration() - v.now().Sub(v.StartedAt)
@@ -259,7 +264,7 @@ func (v *Validator) runVerifyGate(ctx context.Context, round *task.Round, base O
 	logRel := layout.LogsDir + "/" + logName
 	if err != nil {
 		status := task.VerifyStatusIncomplete
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 			status = task.VerifyStatusTimeout
 		}
 		v.verifySummary = &task.VerifySummary{

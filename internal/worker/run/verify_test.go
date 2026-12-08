@@ -142,3 +142,63 @@ func TestRunVerifyMaxVerifies3WithCheckFixesDoesNotCutOffEarly(t *testing.T) {
 		t.Fatalf("VerifySummary = %+v, want passed run-3", res.VerifySummary)
 	}
 }
+
+func TestContinueDoesNotRestoreStaleVerifySummaryWhenDisabledOrZeroBudget(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		enable      bool
+		maxVerifies *int
+	}{
+		{name: "verify disabled", enable: false},
+		{name: "max_verifies zero", enable: true, maxVerifies: ptr(0)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+
+			firstTask := newTask()
+			firstTask.NoPR = true
+			firstTask.Budget.MaxVerifies = ptr(1)
+			firstCfg := config()
+			firstCfg.CodeRabbitVerify = true
+			firstAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "buggy\n"), outcome: "done"}}}
+			firstVer := &fakeVerifier{results: []coderabbit.VerifyResult{{
+				Raw:             []byte(`{"type":"complete","command":"verify","status":"failed"}` + "\n"),
+				ExitCode:        2,
+				RunID:           "run-1",
+				Status:          "failed",
+				Summary:         "Checkout crashed",
+				ScenariosTotal:  1,
+				ScenariosFailed: 1,
+				HasResult:       true,
+				Bugs:            []coderabbit.VerifyBug{{Scenario: "checkout", Severity: "high", Title: "Crash", Description: "boom"}},
+				Complete:        &coderabbit.VerifyComplete{Command: "verify", Status: "failed"},
+			}}}
+			d1 := newDeps(t, firstAgent, &fakeReviewer{results: []string{clean}}, checkScript{})
+			d1.Verifier = firstVer
+			res1, err := Execute(context.Background(), firstTask, firstCfg, ly, d1)
+			if err != nil || res1.Outcome != task.NeedsHuman || res1.Patch != "change.patch" || !res1.HasUnresolvedVerifyBugs() {
+				t.Fatalf("first run = %+v, err=%v; want NeedsHuman with saved patch and unresolved Verify bugs", res1, err)
+			}
+
+			contTask := newTask()
+			contTask.Resume = true
+			contTask.Budget.MaxVerifies = tc.maxVerifies
+			contCfg := config()
+			contCfg.CodeRabbitVerify = tc.enable
+			contAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "fixed\n"), outcome: "done"}}}
+			contVer := &fakeVerifier{results: []coderabbit.VerifyResult{{Status: "passed", HasResult: true}}}
+			d2 := newDeps(t, contAgent, &fakeReviewer{results: []string{clean}}, checkScript{})
+			d2.Verifier = contVer
+			res2, err := Execute(context.Background(), contTask, contCfg, ly, d2)
+			if err != nil || res2.Outcome != task.ReadyForPR {
+				t.Fatalf("continued run = %+v, err=%v; want ReadyForPR", res2, err)
+			}
+			if contVer.calls != 0 || res2.VerifiesUsed != 0 || res2.VerifySummary != nil || res2.VerifyPatchDigest != "" || res2.HasUnresolvedVerifyBugs() {
+				t.Fatalf("stale Verify state carried into Continue: calls=%d used=%d summary=%+v digest=%q", contVer.calls, res2.VerifiesUsed, res2.VerifySummary, res2.VerifyPatchDigest)
+			}
+		})
+	}
+}

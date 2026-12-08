@@ -120,6 +120,9 @@ func TestParseVerifyIncompleteAndErrorClassification(t *testing.T) {
 		"rate limited":         {`{"type":"error","errorType":"rate_limit","recoverable":true,"waitTime":"12 seconds"}`, 1, "reported an error", "rate_limit"},
 		"rate limit text":      {`{"type":"complete","command":"verify","status":"error","message":"Rate limit exceeded"}`, 1, "exited 1", "rate_limit"},
 		"out of credits":       {`{"type":"complete","command":"verify","status":"error","message":"Insufficient Verify credits"}`, 1, "exited 1", "out_of_credits"},
+		"out of credits msg":   {`{"type":"complete","command":"verify","status":"error","message":"Out of credits for this organization"}`, 1, "exited 1", "out_of_credits"},
+		"billing limit":        {`{"type":"complete","command":"verify","status":"error","message":"Monthly billing limit reached"}`, 1, "exited 1", "out_of_credits"},
+		"credit card summary":  {`{"type":"complete","command":"verify","status":"error","message":"Credit card validation failed during billing flow"}`, 1, "exited 1", "incomplete"},
 		"timeout":              {`{"type":"complete","command":"verify","status":"incomplete","message":"Verify timed out"}`, 0, `status "incomplete"`, "timeout"},
 		"result status error":  {`{"type":"verify","phase":"complete","result":{"schemaVersion":3,"status":"error","summary":"boom"}}` + "\n" + `{"type":"complete","command":"verify","status":"passed"}`, 0, `result status "error"`, "incomplete"},
 		"exit 2 empty":         {`{"type":"complete","command":"verify","status":"failed"}`, 2, "exited 2 without reporting bugs", "incomplete"},
@@ -253,6 +256,9 @@ func TestVerifyWithAndVerifySupported(t *testing.T) {
 	slowRunner.Timeout = 150 * time.Millisecond
 	if ok, _, err := slowRunner.VerifySupported(context.Background()); err == nil || ok {
 		t.Fatalf("VerifySupported(timeout) = %v, %v; want timeout error", ok, err)
+	}
+	if _, err := slowRunner.VerifyWith(context.Background(), dir, VerifyOpts{BaseSHA: "abc"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("VerifyWith(timeout) err = %v; want context.DeadlineExceeded", err)
 	}
 
 	missingRunner := Runner{Bin: filepath.Join(dir, "does-not-exist")}

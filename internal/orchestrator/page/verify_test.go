@@ -103,3 +103,18 @@ func TestVerifyStageProgressAndLeftRendering(t *testing.T) {
 		t.Errorf("GET usage = %d, missing Verifies/Verifying columns", usageW.Code)
 	}
 }
+
+func TestBuildMultiPassViewIncludesVerifySeconds(t *testing.T) {
+	t.Parallel()
+	runs := []store.Run{
+		{Stage: store.StagePlan, Outcome: "planned", Rounds: 1, AgentSeconds: 10, CheckSeconds: 5, ReviewSeconds: 5, VerifySeconds: 20},
+		{TaskID: "KW-9", Stage: store.StageRun, Outcome: "ready_for_pr", Rounds: 1, AgentSeconds: 10, CheckSeconds: 10, ReviewSeconds: 10, VerifySeconds: 30},
+	}
+	mp := buildMultiPassView(now, Row{}, runs, mergeWorkerPasses(runs, nil), nil)
+	if mp.TotalDuration != "1m 40s" {
+		t.Fatalf("TotalDuration = %q, want %q", mp.TotalDuration, "1m 40s")
+	}
+	if len(mp.Items) != 2 || mp.Items[0].Took != "40s" || mp.Items[1].Took != "1m" {
+		t.Fatalf("Items = %+v, want stage Took=40s and worker Took=1m", mp.Items)
+	}
+}

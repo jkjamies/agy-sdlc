@@ -1124,7 +1124,7 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 			continue
 		}
 		totalRounds += max(r.Rounds, 0)
-		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
+		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds + r.VerifySeconds) * float64(time.Second))
 		addUsage(r.Usage)
 		items = append(items, item{label: r.StageName(), mode: r.StageName(), outcome: r.Outcome, rounds: r.Rounds})
 	}
@@ -1151,7 +1151,7 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 		r := *mw.run
 		mode := inferShowWorkerMode(i, r.TaskID, r.Mode)
 		totalRounds += max(r.Rounds, 0)
-		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
+		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds + r.VerifySeconds) * float64(time.Second))
 		addUsage(r.Usage)
 		items = append(items, item{label: fmt.Sprintf("Pass %d", i+1), mode: mode, outcome: r.Outcome, rounds: r.Rounds})
 	}

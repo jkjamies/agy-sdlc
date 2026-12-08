@@ -295,7 +295,9 @@ func (r *runner) prepareDirs(p layout.Paths) (task.Result, bool, error) {
 		r.ws.Seed = seed
 		r.val.SeedPatch, r.val.SeedPatchVerified = seed.Patch, seed.PatchVerified
 		r.val.RestoreCheckpoint(seed.ReviewedFiles, seed.OpenFindings, seed.BypassedFindings)
-		r.val.RestoreVerifyCheckpoint(seed.VerifiesUsed, seed.VerifyPatchDigest, seed.VerifySummary)
+		if r.t.Kind == task.KindNew && r.cfg.CodeRabbitVerify && r.t.Budget.Verifies() > 0 {
+			r.val.RestoreVerifyCheckpoint(seed.VerifiesUsed, seed.VerifyPatchDigest, seed.VerifySummary)
+		}
 		r.syncReviewResult()
 		stageOut, err := workspace.PrepareResumeDirs(p)
 		if err != nil {

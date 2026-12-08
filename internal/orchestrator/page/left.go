@@ -519,7 +519,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 		stage := r.StageName()
 		mp.StagePasses++
 		mp.TotalRounds += max(r.Rounds, 0)
-		durVal := time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
+		durVal := time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds + r.VerifySeconds) * float64(time.Second))
 		if durVal > 0 {
 			totalDur += durVal
 		}
@@ -578,7 +578,7 @@ func buildMultiPassView(nowTime time.Time, row Row, attemptRuns []store.Run, mer
 		}
 		r := *mw.run
 		mp.TotalRounds += max(r.Rounds, 0)
-		durVal := time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
+		durVal := time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds + r.VerifySeconds) * float64(time.Second))
 		if durVal > 0 {
 			totalDur += durVal
 		}

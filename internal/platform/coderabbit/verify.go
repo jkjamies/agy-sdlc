@@ -147,6 +147,8 @@ func (r Runner) VerifyWith(ctx context.Context, dir string, opts VerifyOpts) (Ve
 	}
 	var exitErr *exec.ExitError
 	switch {
+	case ctx.Err() != nil:
+		return res, fmt.Errorf("coderabbit verify: %w", ctx.Err())
 	case errors.As(err, &exitErr):
 		res.ExitCode = exitErr.ExitCode()
 	case err != nil:
@@ -784,7 +786,7 @@ func (r VerifyResult) ErrorKind() string {
 	switch {
 	case strings.Contains(joined, "rate_limit") || strings.Contains(joined, "rate limit"):
 		return "rate_limit"
-	case strings.Contains(joined, "credit") || strings.Contains(joined, "quota") || strings.Contains(joined, "billing"):
+	case isOutOfCreditsError(joined):
 		return "out_of_credits"
 	case strings.Contains(joined, "not configured") || strings.Contains(joined, "unconfigured") || strings.Contains(joined, "not enabled") || strings.Contains(joined, "no verify environment"):
 		return "unconfigured"
@@ -793,4 +795,25 @@ func (r VerifyResult) ErrorKind() string {
 	default:
 		return "incomplete"
 	}
+}
+
+func isOutOfCreditsError(s string) bool {
+	for _, phrase := range []string{
+		"out of credit",
+		"out_of_credits",
+		"insufficient credit",
+		"insufficient verify credit",
+		"credit limit",
+		"no credits",
+		"no verify credits",
+		"credits exhausted",
+		"credit exhausted",
+		"quota",
+		"billing limit",
+	} {
+		if strings.Contains(s, phrase) {
+			return true
+		}
+	}
+	return false
 }

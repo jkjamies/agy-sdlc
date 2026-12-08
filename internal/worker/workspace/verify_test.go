@@ -86,3 +86,29 @@ func TestLoadCheckpointSanitizesVerifyState(t *testing.T) {
 		t.Fatal("sanitizeVerifySummary(nil) != nil")
 	}
 }
+
+func TestSanitizeVerifySummaryScrubsSplitCredentials(t *testing.T) {
+	splitCtrl := "gh" + "p_\x1b" + strings.Repeat("B", 36)
+	splitFormat := "gh" + "p_\u202e" + strings.Repeat("C", 36)
+	got := sanitizeVerifySummary(&task.VerifySummary{
+		Status:  task.VerifyStatusBugs,
+		Summary: "prefix " + splitCtrl,
+		Reason:  strings.Repeat("p", 450) + splitFormat,
+		Bugs: []task.VerifyBugSummary{{
+			Title:  splitFormat,
+			Detail: "safe detail",
+		}},
+	})
+	if got == nil {
+		t.Fatal("sanitizeVerifySummary(split) = nil")
+	}
+	if got.Summary != "[credential withheld]" {
+		t.Fatalf("Summary with control-split credential not withheld (redacted=%v)", got.Summary == "[credential withheld]")
+	}
+	if got.Reason != "[credential withheld]" {
+		t.Fatalf("Reason with format-split credential past clip limit not withheld (redacted=%v)", got.Reason == "[credential withheld]")
+	}
+	if len(got.Bugs) != 1 || got.Bugs[0].Title != "[credential withheld]" || got.Bugs[0].Detail != "safe detail" {
+		t.Fatalf("Bug with split credential not scrubbed cleanly (count=%d, title_redacted=%v, detail=%q)", len(got.Bugs), len(got.Bugs) == 1 && got.Bugs[0].Title == "[credential withheld]", got.Bugs[0].Detail)
+	}
+}

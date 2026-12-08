@@ -3,6 +3,7 @@ package validator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -265,6 +266,10 @@ func TestVerifySoftDegradesBlockersErrorsAndBudget(t *testing.T) {
 			err:        errors.New("exec failed"),
 			wantStatus: task.VerifyStatusIncomplete,
 		},
+		"child_timeout": {
+			err:        fmt.Errorf("coderabbit verify: %w", context.DeadlineExceeded),
+			wantStatus: task.VerifyStatusTimeout,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -393,4 +398,67 @@ func TestVerifyEligibilityCheckpointAndPostFixReviewSoftDegrade(t *testing.T) {
 	if out := vTime.VerifyRound(context.Background(), &rTime, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || verUnused.calls != 0 || vTime.VerifySummary().Status != task.VerifyStatusTimeout {
 		t.Fatalf("exhausted time budget = %+v, calls=%d, summary=%+v", out, verUnused.calls, vTime.VerifySummary())
 	}
+}
+
+func TestVerifyBudgetExhaustedClearsStaleSummaryOnPatchDivergence(t *testing.T) {
+	t.Run("stale passed summary", func(t *testing.T) {
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "v1\n")
+		one := 1
+		ver := &fakeVerifier{results: []coderabbit.VerifyResult{passVerify("run-1")}}
+		v1 := newValidatorFor(t, dir, repo, baseSHA, nil)
+		v1.Config.CodeRabbitOff = true
+		v1.Config.CodeRabbitVerify = true
+		v1.Task.Budget.MaxVerifies = &one
+		v1.Verifier = ver
+		r1 := task.Round{N: 1}
+		if out := v1.VerifyRound(context.Background(), &r1, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || v1.VerifySummary() == nil || v1.VerifySummary().Status != task.VerifyStatusPassed {
+			t.Fatalf("initial verify = %+v, summary=%+v", out, v1.VerifySummary())
+		}
+
+		// Resume with the exhausted budget and a modified patch: stale passed summary must be cleared.
+		writeFile(t, dir, "site.txt", "v2\n")
+		verUnused := &fakeVerifier{results: []coderabbit.VerifyResult{passVerify("run-should-not-run")}}
+		v2 := newValidatorFor(t, dir, repo, baseSHA, nil)
+		v2.Config.CodeRabbitOff = true
+		v2.Config.CodeRabbitVerify = true
+		v2.Task.Budget.MaxVerifies = &one
+		v2.Verifier = verUnused
+		v2.RestoreVerifyCheckpoint(v1.VerifiesUsed(), v1.VerifyPatchDigest(), v1.VerifySummary())
+		r2 := task.Round{N: 1}
+		out := v2.VerifyRound(context.Background(), &r2, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || verUnused.calls != 0 {
+			t.Fatalf("diverged patch outcome = %+v, calls=%d; want KindPass with 0 calls", out, verUnused.calls)
+		}
+		if v2.VerifySummary() != nil || v2.VerifyPatchDigest() != "" {
+			t.Fatalf("stale passed verify state not cleared: summary=%+v digest=%q", v2.VerifySummary(), v2.VerifyPatchDigest())
+		}
+	})
+
+	t.Run("stale bugs summary", func(t *testing.T) {
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "v1\n")
+		one := 1
+		ver := &fakeVerifier{results: []coderabbit.VerifyResult{bugVerify("run-1", "Old bug")}}
+		v := newValidatorFor(t, dir, repo, baseSHA, nil)
+		v.Config.CodeRabbitOff = true
+		v.Config.CodeRabbitVerify = true
+		v.Task.Budget.MaxVerifies = &one
+		v.Verifier = ver
+		r1 := task.Round{N: 1}
+		if out := v.VerifyRound(context.Background(), &r1, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || v.VerifySummary() == nil || v.VerifySummary().Status != task.VerifyStatusBugs {
+			t.Fatalf("initial bug verify = %+v, summary=%+v", out, v.VerifySummary())
+		}
+
+		// Patch changes after verify budget is exhausted: stale bugs summary must be cleared.
+		writeFile(t, dir, "site.txt", "v2\n")
+		r2 := task.Round{N: 2}
+		out := v.VerifyRound(context.Background(), &r2, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || ver.calls != 1 {
+			t.Fatalf("diverged patch outcome = %+v, calls=%d; want KindPass with 1 total call", out, ver.calls)
+		}
+		if v.VerifySummary() != nil || v.VerifyPatchDigest() != "" {
+			t.Fatalf("stale bugs verify state not cleared: summary=%+v digest=%q", v.VerifySummary(), v.VerifyPatchDigest())
+		}
+	})
 }
