@@ -65,13 +65,13 @@ func TestLoadCheckpointSanitizesVerifyState(t *testing.T) {
 		t.Fatalf("LoadCheckpoint() = %v", err)
 	}
 	if cp.VerifiesUsed != 2 || cp.VerifyPatchDigest != validDigest || cp.VerifySummary == nil {
-		t.Fatalf("LoadCheckpoint() verify fields = %+v", cp)
+		t.Fatalf("fixture KW-120: LoadCheckpoint() verifies=%d digest_match=%v summary_present=%v", cp.VerifiesUsed, cp.VerifyPatchDigest == validDigest, cp.VerifySummary != nil)
 	}
 	if cp.VerifySummary.ReportURL != "" {
 		t.Fatalf("foreign ReportURL not stripped: %q", cp.VerifySummary.ReportURL)
 	}
-	if len(cp.VerifySummary.Bugs) != 1 || cp.VerifySummary.Bugs[0].Title != "[credential withheld]" {
-		t.Fatalf("Bugs not scrubbed: %+v", cp.VerifySummary.Bugs)
+	if len(cp.VerifySummary.Bugs) != 1 || strings.Contains(cp.VerifySummary.Bugs[0].Title, synthSecret) || cp.VerifySummary.Bugs[0].Title != "[credential withheld]" {
+		t.Fatalf("fixture KW-120: Bugs not scrubbed (count=%d, redacted=%v)", len(cp.VerifySummary.Bugs), len(cp.VerifySummary.Bugs) == 1 && cp.VerifySummary.Bugs[0].Title == "[credential withheld]")
 	}
 	if cp.Source != "CodeRabbit Verify" || !strings.Contains(cp.Report, "unresolved runtime bugs") {
 		t.Fatalf("checkpointReport = %q / %q", cp.Source, cp.Report)

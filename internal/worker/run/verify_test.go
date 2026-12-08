@@ -81,3 +81,64 @@ func TestRunSkipsCLIVerifyOnKindResolveAndZeroBudget(t *testing.T) {
 		t.Fatalf("zero budget Execute() = %+v, err=%v, calls=%d", res, err, ver.calls)
 	}
 }
+
+func TestRunVerifyMaxVerifies3WithCheckFixesDoesNotCutOffEarly(t *testing.T) {
+	t.Parallel()
+	tk := newTask()
+	tk.Budget.MaxReviews = 1
+	tk.Budget.MaxCheckFixes = ptr(1)
+	tk.Budget.MaxVerifies = ptr(3)
+
+	agent := &fakeAgent{t: t, steps: []step{
+		{edit: write("site.txt", "v1\n"), outcome: "done"},
+		{edit: write("site.txt", "v2\n"), outcome: "done"},
+		{edit: write("site.txt", "v3\n"), outcome: "done"},
+		{edit: write("site.txt", "v4\n"), outcome: "done"},
+		{edit: write("site.txt", "v5\n"), outcome: "done"},
+		{edit: write("site.txt", "v6\n"), outcome: "done"},
+	}}
+	bugRes := func(runID, title string) coderabbit.VerifyResult {
+		return coderabbit.VerifyResult{
+			Raw:             []byte(`{"type":"complete","command":"verify","status":"failed"}` + "\n"),
+			ExitCode:        2,
+			RunID:           runID,
+			Status:          "failed",
+			Summary:         title,
+			ScenariosTotal:  1,
+			ScenariosFailed: 1,
+			HasResult:       true,
+			Bugs:            []coderabbit.VerifyBug{{Scenario: "checkout", Severity: "high", Title: title, Description: "failed"}},
+			Complete:        &coderabbit.VerifyComplete{Command: "verify", Status: "failed"},
+		}
+	}
+	ver := &fakeVerifier{results: []coderabbit.VerifyResult{
+		bugRes("run-1", "Bug 1"),
+		bugRes("run-2", "Bug 2"),
+		{
+			Raw:             []byte(`{"type":"complete","command":"verify","status":"passed"}` + "\n"),
+			RunID:           "run-3",
+			Status:          "passed",
+			Summary:         "All checks passed",
+			ScenariosTotal:  1,
+			ScenariosPassed: 1,
+			HasResult:       true,
+			Complete:        &coderabbit.VerifyComplete{Command: "verify", Status: "passed"},
+		},
+	}}
+	cfg := config()
+	cfg.CodeRabbitVerify = true
+	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+	// Fail a11y once on initial pass (call 1) and once during each verify-fix round (calls 3 and 5).
+	d := newDeps(t, agent, &fakeReviewer{results: []string{clean}}, checkScript{fail: map[string][]int{"a11y": {1, 3, 5}}})
+	d.Verifier = ver
+	res, err := Execute(context.Background(), tk, cfg, ly, d)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if res.Outcome != task.Unreviewed || ver.calls != 3 || res.VerifiesUsed != 3 || len(res.Rounds) != 6 {
+		t.Fatalf("Execute() outcome=%s verifies=%d calls=%d rounds=%d reason=%q", res.Outcome, res.VerifiesUsed, ver.calls, len(res.Rounds), res.Reason)
+	}
+	if res.VerifySummary == nil || res.VerifySummary.Status != task.VerifyStatusPassed || res.VerifySummary.RunID != "run-3" {
+		t.Fatalf("VerifySummary = %+v, want passed run-3", res.VerifySummary)
+	}
+}

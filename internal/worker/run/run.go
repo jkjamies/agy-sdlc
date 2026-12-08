@@ -440,7 +440,7 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	nextContextReset := false
 	maxTurns := r.t.Budget.MaxRounds() + 1
 	if r.t.Kind == task.KindNew && r.cfg.CodeRabbitVerify && r.t.Budget.Verifies() > 1 {
-		maxTurns++
+		maxTurns += (r.t.Budget.Verifies() - 1) * (r.t.Budget.CheckFixes() + 1)
 	}
 	for n := 1; n <= maxTurns; n++ {
 		if spent, budget := r.res.TotalTokens, r.t.Budget.Tokens(); n > 1 && spent >= budget {

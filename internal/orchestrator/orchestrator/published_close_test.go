@@ -608,6 +608,93 @@ func TestHeldPathsPublishToWaitingAndCommentSyncUsesFixRoundLabel(t *testing.T) 
 	}
 }
 
+func TestCombinedHoldReasonsIncludeAllActiveSummaries(t *testing.T) {
+	t.Parallel()
+	// End-to-end KindNew with BOTH Bypassed and VerifyBugs includes both in record reason and ticket note.
+	e := newEnv(t)
+	e.gh.pubResult = &flow.Published{
+		PR:         11,
+		URL:        "https://github.com/jkjamies/KodalityWasm/pull/11",
+		Branch:     "agy/KW-12",
+		Commit:     strings.Repeat("1", 40),
+		Draft:      true,
+		Labeled:    true,
+		HandedOff:  true,
+		Bypassed:   "[major] app.go:10 skipped finding",
+		VerifyBugs: "[high] Checkout: 500 on submit",
+	}
+	for range 3 {
+		e.tick(t)
+	}
+	e.work(t, task.ReadyForPR, "every check passed")
+	e.tick(t)
+	rec := e.want(t, store.Waiting)
+	lastNote := e.src.comments[len(e.src.comments)-1]
+	flatNote := strings.Join(strings.Fields(lastNote), " ")
+	for _, want := range []string{"[major] app.go:10 skipped finding", "[high] Checkout: 500 on submit"} {
+		if !strings.Contains(rec.Reason, want) {
+			t.Fatalf("bypassed+verify Waiting reason = %q; missing %q", rec.Reason, want)
+		}
+		if !strings.Contains(flatNote, want) {
+			t.Fatalf("bypassed+verify ticket note = %q; missing %q", lastNote, want)
+		}
+	}
+
+	// End-to-end KindNew with Bypassed + VerifyBugs + Protected includes all three.
+	e2 := newEnv(t)
+	e2.gh.pubResult = &flow.Published{
+		PR:         12,
+		URL:        "https://github.com/jkjamies/KodalityWasm/pull/12",
+		Branch:     "agy/KW-12",
+		Commit:     strings.Repeat("2", 40),
+		Draft:      true,
+		Labeled:    true,
+		HandedOff:  true,
+		Bypassed:   "[major] b.go:5 bypassed issue",
+		VerifyBugs: "[high] Login: redirect loop",
+		Protected:  "AGENTS.md",
+	}
+	for range 3 {
+		e2.tick(t)
+	}
+	e2.work(t, task.ReadyForPR, "every check passed")
+	e2.tick(t)
+	rec2 := e2.want(t, store.Waiting)
+	lastNote2 := e2.src.comments[len(e2.src.comments)-1]
+	flatNote2 := strings.Join(strings.Fields(lastNote2), " ")
+	for _, want := range []string{"[major] b.go:5 bypassed issue", "[high] Login: redirect loop", "AGENTS.md"} {
+		if !strings.Contains(rec2.Reason, want) {
+			t.Fatalf("three-way Waiting reason = %q; missing %q", rec2.Reason, want)
+		}
+		if !strings.Contains(flatNote2, want) {
+			t.Fatalf("three-way ticket note = %q; missing %q", lastNote2, want)
+		}
+	}
+
+	// Unreviewed + VerifyBugs + Protected also preserves all three active reasons.
+	unrevAll := flow.Published{
+		Unreviewed: "review budget exhausted",
+		VerifyBugs: "[high] Cart: crash",
+		Protected:  "AGENTS.md",
+	}
+	whyAll := handoffWhy(unrevAll)
+	detailAll := handoffDetail(unrevAll, true, "")
+	for _, want := range []string{"review budget exhausted", "[high] Cart: crash", "AGENTS.md"} {
+		if !strings.Contains(whyAll, want) {
+			t.Fatalf("handoffWhy(unrevAll) = %q; missing %q", whyAll, want)
+		}
+		if !strings.Contains(detailAll, want) {
+			t.Fatalf("handoffDetail(unrevAll) = %q; missing %q", detailAll, want)
+		}
+	}
+	if got := handoffWhy(flow.Published{VerifyBugs: "[high] Solo bug"}); !strings.Contains(got, "unresolved CodeRabbit Verify bugs: [high] Solo bug") {
+		t.Fatalf("handoffWhy(solo verify) = %q", got)
+	}
+	if got := handoffDetail(flow.Published{VerifyBugs: "[high] Solo bug"}, true, ""); !strings.Contains(got, "CodeRabbit Verify reported unresolved runtime bugs: [high] Solo bug") {
+		t.Fatalf("handoffDetail(solo verify) = %q", got)
+	}
+}
+
 func TestPublishFailureAfterPRHandoffDoesNotQueueDuplicatePRHandoff(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

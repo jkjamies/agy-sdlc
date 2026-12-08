@@ -315,3 +315,60 @@ func TestVerifyStreamSinkBoundsAndFlush(t *testing.T) {
 		t.Fatalf("overflowErr() = %v, want raw limit error", err)
 	}
 }
+
+func TestLimitedBufferCapsStderrCapture(t *testing.T) {
+	under := &limitedBuffer{max: 32}
+	n, err := under.Write([]byte("  short error\n"))
+	if err != nil || n != 14 || under.Len() != 14 || under.truncated || under.String() != "short error" {
+		t.Fatalf("under = len:%d trunc:%v str:%q err:%v", under.Len(), under.truncated, under.String(), err)
+	}
+
+	over := &limitedBuffer{max: 16}
+	n1, err1 := over.Write([]byte("0123456789"))
+	n2, err2 := over.Write([]byte("abcdefghij"))
+	n3, err3 := over.Write([]byte("extra ignored bytes"))
+	if err1 != nil || n1 != 10 || err2 != nil || n2 != 10 || err3 != nil || n3 != 19 {
+		t.Fatalf("Write returns = (%d,%v) (%d,%v) (%d,%v)", n1, err1, n2, err2, n3, err3)
+	}
+	if over.Len() != 16 || !over.truncated || over.String() != "0123456789abcdef ...(truncated)" {
+		t.Fatalf("over = len:%d trunc:%v str:%q", over.Len(), over.truncated, over.String())
+	}
+
+	ws := &limitedBuffer{max: 4}
+	_, _ = ws.Write([]byte("        "))
+	if ws.Len() != 4 || !ws.truncated || ws.String() != "...(truncated)" {
+		t.Fatalf("whitespace overflow = len:%d trunc:%v str:%q", ws.Len(), ws.truncated, ws.String())
+	}
+}
+
+func TestParseVerifyUnrecognizedScenarioStatusBlocksPass(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"verify","phase":"complete","result":{"schemaVersion":3,"locator":{"runId":"run-inc"},"status":"passed","summary":"Partial pass","scenarios":[{"name":"login","status":"passed","summary":"ok"},{"name":"checkout","status":"inconclusive","summary":"Timed out waiting for webhook"},{"name":"billing","outcome":"error"},{"name":"untagged","summary":"Unexpected state"},{"name":"blank"}]}}`,
+		`{"type":"complete","command":"verify","status":"passed","message":"Verify completed."}`,
+	}, "\n")
+	res := ParseVerify([]byte(stream))
+	if res.Incomplete() != "" {
+		t.Fatalf("Incomplete() = %q, want empty", res.Incomplete())
+	}
+	if res.Passed() {
+		t.Fatalf("Passed() = true for run with unclassified scenario statuses: %+v", res)
+	}
+	if !res.Blocked() {
+		t.Fatalf("Blocked() = false, want true for run with unclassified scenario statuses: %+v", res)
+	}
+	if res.ScenariosTotal != 5 || res.ScenariosPassed != 1 || res.ScenariosBlocked != 4 || len(res.Blockers) != 4 {
+		t.Fatalf("scenario counts = total:%d passed:%d blocked:%d blockers:%+v", res.ScenariosTotal, res.ScenariosPassed, res.ScenariosBlocked, res.Blockers)
+	}
+	if res.Blockers[0].Scenario != "checkout" || !strings.Contains(res.Blockers[0].Reason, `"inconclusive"`) || !strings.Contains(res.Blockers[0].Reason, "Timed out waiting for webhook") {
+		t.Fatalf("blocker[0] = %+v", res.Blockers[0])
+	}
+	if res.Blockers[1].Scenario != "billing" || res.Blockers[1].Reason != `scenario status "error"` {
+		t.Fatalf("blocker[1] = %+v", res.Blockers[1])
+	}
+	if res.Blockers[2].Scenario != "untagged" || res.Blockers[2].Reason != "unclassified scenario outcome: Unexpected state" {
+		t.Fatalf("blocker[2] = %+v", res.Blockers[2])
+	}
+	if res.Blockers[3].Scenario != "blank" || !strings.Contains(res.Blockers[3].Reason, "unclassified scenario outcome:") {
+		t.Fatalf("blocker[3] = %+v", res.Blockers[3])
+	}
+}

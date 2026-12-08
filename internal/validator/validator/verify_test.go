@@ -118,6 +118,74 @@ func TestVerifyGatePassAndFixLoopAndFinalCap(t *testing.T) {
 	}
 }
 
+func TestVerifyScalesFixRoundsWithMaxVerifies(t *testing.T) {
+	t.Run("max_verifies 1 runs zero fix rounds", func(t *testing.T) {
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "v1\n")
+		one := 1
+		rev := &fakeReviewer{results: []coderabbit.Result{cleanReview()}}
+		ver := &fakeVerifier{results: []coderabbit.VerifyResult{bugVerify("run-1", "Single-pass bug")}}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		v.Config.CodeRabbitVerify = true
+		v.Task.Budget.MaxVerifies = &one
+		v.Verifier = ver
+
+		r1 := task.Round{N: 1}
+		out := v.VerifyRound(context.Background(), &r1, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
+			t.Fatalf("max_verifies=1 round 1 = %+v, want KindPass ReadyForPR", out)
+		}
+		if ver.calls != 1 || v.VerifiesUsed() != 1 || v.VerifySummary() == nil || !v.VerifySummary().HasUnresolvedBugs() {
+			t.Fatalf("max_verifies=1 verify state: calls=%d used=%d summary=%+v", ver.calls, v.VerifiesUsed(), v.VerifySummary())
+		}
+	})
+
+	t.Run("max_verifies 3 runs two fix rounds and third final verify", func(t *testing.T) {
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "v1\n")
+		three := 3
+		rev := &fakeReviewer{results: []coderabbit.Result{cleanReview(), cleanReview(), cleanReview()}}
+		ver := &fakeVerifier{results: []coderabbit.VerifyResult{
+			bugVerify("run-1", "Bug round 1"),
+			bugVerify("run-2", "Bug round 2"),
+			bugVerify("run-3", "Bug round 3"),
+		}}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		v.Config.CodeRabbitVerify = true
+		v.Task.Budget.MaxVerifies = &three
+		v.Verifier = ver
+
+		r1 := task.Round{N: 1}
+		out1 := v.VerifyRound(context.Background(), &r1, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out1.Kind != KindRetry || !strings.Contains(out1.Feedback, "VERIFY-FINDINGS") || ver.calls != 1 || v.VerifiesUsed() != 1 {
+			t.Fatalf("round 1 = %+v, calls=%d used=%d; want KindRetry after verify #1", out1, ver.calls, v.VerifiesUsed())
+		}
+
+		writeFile(t, dir, "site.txt", "v2\n")
+		r2 := task.Round{N: 2}
+		out2 := v.VerifyRound(context.Background(), &r2, RoundInput{Report: agy.Report{
+			Outcome:  "done",
+			Findings: []agy.ThreadReport{{ID: "V1", Verdict: "fixed", Note: "first fix"}},
+		}})
+		if out2.Kind != KindRetry || !strings.Contains(out2.Feedback, "VERIFY-FINDINGS") || ver.calls != 2 || v.VerifiesUsed() != 2 {
+			t.Fatalf("round 2 = %+v, calls=%d used=%d; want KindRetry after verify #2", out2, ver.calls, v.VerifiesUsed())
+		}
+
+		writeFile(t, dir, "site.txt", "v3\n")
+		r3 := task.Round{N: 3}
+		out3 := v.VerifyRound(context.Background(), &r3, RoundInput{Report: agy.Report{
+			Outcome:  "done",
+			Findings: []agy.ThreadReport{{ID: "V1", Verdict: "fixed", Note: "second fix"}},
+		}})
+		if out3.Kind != KindPass || out3.TaskOutcome != task.ReadyForPR {
+			t.Fatalf("round 3 = %+v, want KindPass ReadyForPR after verify #3", out3)
+		}
+		if ver.calls != 3 || v.VerifiesUsed() != 3 || v.VerifySummary() == nil || v.VerifySummary().RunID != "run-3" || !v.VerifySummary().HasUnresolvedBugs() {
+			t.Fatalf("final verify #3 state: calls=%d used=%d summary=%+v", ver.calls, v.VerifiesUsed(), v.VerifySummary())
+		}
+	})
+}
+
 func TestVerifyZeroEditDeclinedSkipsSecondRun(t *testing.T) {
 	dir, repo, baseSHA := newTestRepo(t)
 	writeFile(t, dir, "site.txt", "changed\n")

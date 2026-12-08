@@ -65,14 +65,18 @@ coderabbit verify --agent --base-commit <sha> --include-untracked
 ```
 
 `VerifyOpts` streams raw NDJSON lines live to `Stream` (with per-line flushing,
-written to `out/logs/verify-<N>.ndjson` by the worker) and invokes `OnEvent`
-for parsed `VerifyEvent`s while handling `heartbeat` events cleanly.
-`ParseVerify` decodes `type: "verify"` (`phase`, `invocationId`,
+written to `out/logs/verify-<N>.ndjson` by the worker) while bounding raw stdout
+capture (`64 MiB`), per-line buffering (`16 MiB`), and stderr capture (`1 MiB`)
+and invoking `OnEvent` for parsed `VerifyEvent`s while handling `heartbeat`
+events cleanly. `ParseVerify` decodes `type: "verify"` (`phase`, `invocationId`,
 `locator.runId`, and `result` `schemaVersion: 3` with `status`, `summary`,
 `scenarios[]`, and `caveats[]`), `error`, and outer `type: "complete"`
-(`command: "verify"`, `status`, `message`) defensively, ignoring unknown fields
-and treating `status: "skipped"` (`exit 0`, no selected changes) as a clean
-skip. `VerifyResult` exposes `Skipped()`, `Passed()`, `Blocked()`, `HasBugs()`,
+(`command: "verify"`, `status`, `message`) defensively, ignoring unknown fields,
+treating `status: "skipped"` (`exit 0`, no selected changes) as a clean skip,
+and conservatively classifying unrecognized or unclassified scenario statuses
+(such as `inconclusive` or `error`) as blocked (`ScenariosBlocked` plus a
+`VerifyBlocker`) so a partially inconclusive run cannot silently pass.
+`VerifyResult` exposes `Skipped()`, `Passed()`, `Blocked()`, `HasBugs()`,
 `RateLimited()`, fail-closed `Incomplete()`, and `ErrorKind()` (`rate_limit`,
 `out_of_credits`, `unconfigured`, `timeout`, `incomplete`). `ValidateVerifyURL` strictly
 accepts only plain `https://app.coderabbit.ai/...` URLs (rejecting non-HTTPS,

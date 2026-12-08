@@ -314,12 +314,11 @@ func (v *Validator) runVerifyGate(ctx context.Context, round *task.Round, base O
 	}
 	v.verifySummary = verifySummaryFrom(res, task.VerifyStatusBugs, res.Summary, logRel, bugSummaries, declined)
 	v.verifyPatchDigest = curDigest
-	if v.verifiesUsed < maxVerifies && v.verifyFixCount < 1 {
+	if v.verifiesUsed < maxVerifies {
 		numbered := NumberVerifyBugs(activeBugs)
 		v.pendingVerifyBugs = numbered
 		v.verifiedPatch, v.verifiedFiles = base.Patch, base.Files
 		v.verifyBaseOutcome = base
-		v.verifyFixCount++
 		v.verifyFixActive = true
 		v.checkFixes = 0
 		round.Verdict = fmt.Sprintf("%d verify bug(s)", len(numbered))

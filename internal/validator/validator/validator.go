@@ -112,7 +112,6 @@ type Validator struct {
 	checkSeconds       float64
 	reviewSeconds      float64
 	verifySeconds      float64
-	verifyFixCount     int
 	verifyFixActive    bool
 	verifySummary      *task.VerifySummary
 	verifyPatchDigest  string

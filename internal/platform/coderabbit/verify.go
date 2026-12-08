@@ -25,6 +25,7 @@ const (
 	verifySupportTimeout = 15 * time.Second
 	verifyMaxLineBytes   = 16 * 1024 * 1024
 	verifyMaxRawBytes    = 64 * 1024 * 1024
+	verifyMaxStderrBytes = 1024 * 1024
 )
 
 // VerifyOpts selects how VerifyWith invokes `coderabbit verify`.
@@ -133,9 +134,9 @@ func (r Runner) VerifyWith(ctx context.Context, dir string, opts VerifyOpts) (Ve
 	cmd.Dir = dir
 	cmd.Env = r.env(opts.Env...)
 	proc.Group(cmd, 10*time.Second)
-	var stderr bytes.Buffer
+	stderr := &limitedBuffer{max: verifyMaxStderrBytes}
 	stdout := &verifyStreamSink{stream: opts.Stream, onEvent: opts.OnEvent}
-	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	proc.KillGroup(cmd)
 	stdout.finish()
@@ -152,7 +153,7 @@ func (r Runner) VerifyWith(ctx context.Context, dir string, opts VerifyOpts) (Ve
 		return res, fmt.Errorf("start coderabbit verify: %w", err)
 	}
 	if stderr.Len() > 0 && res.Complete == nil {
-		res.Errors = append(res.Errors, "stderr: "+strings.TrimSpace(stderr.String()))
+		res.Errors = append(res.Errors, "stderr: "+stderr.String())
 	}
 	res.finalize()
 	return res, nil
@@ -218,6 +219,41 @@ func ParseVerify(raw []byte) VerifyResult {
 	res.ScanErr = sc.Err()
 	res.finalize()
 	return res
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if !b.truncated && b.max > 0 {
+		rem := b.max - b.buf.Len()
+		if len(p) <= rem {
+			b.buf.Write(p)
+		} else {
+			if rem > 0 {
+				b.buf.Write(p[:rem])
+			}
+			b.truncated = true
+		}
+	}
+	return n, nil
+}
+
+func (b *limitedBuffer) Len() int { return b.buf.Len() }
+
+func (b *limitedBuffer) String() string {
+	s := strings.TrimSpace(b.buf.String())
+	if b.truncated {
+		if s == "" {
+			return "...(truncated)"
+		}
+		return s + " ...(truncated)"
+	}
+	return s
 }
 
 type verifyStreamSink struct {
@@ -545,6 +581,22 @@ func (r *VerifyResult) parseScenario(raw json.RawMessage) {
 		r.ScenariosFailed++
 	case len(sc.Blockers) > 0:
 		r.ScenariosBlocked++
+	default:
+		r.ScenariosBlocked++
+		rawStatus := firstNonEmpty(sc.Status, sc.Outcome)
+		detail := firstNonEmpty(sc.Error, sc.Message, sc.Details, sc.Summary, sc.Description)
+		var reason string
+		switch {
+		case rawStatus != "" && detail != "":
+			reason = fmt.Sprintf("scenario status %q: %s", rawStatus, detail)
+		case rawStatus != "":
+			reason = fmt.Sprintf("scenario status %q", rawStatus)
+		case detail != "":
+			reason = "unclassified scenario outcome: " + detail
+		default:
+			reason = "unclassified scenario outcome: " + truncate(strings.TrimSpace(string(raw)), 300)
+		}
+		r.Blockers = append(r.Blockers, VerifyBlocker{Scenario: name, Title: name, Reason: reason})
 	}
 }
 

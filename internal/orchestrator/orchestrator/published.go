@@ -186,41 +186,9 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			return nil
 		}
 		if p.HandedOff {
-			why := "handed to the owner on the pull request"
-			switch {
-			case p.Unreviewed != "" && p.Protected != "":
-				why = "handed to the owner on the pull request, which no CodeRabbit review covers (" + p.Unreviewed + ") and with modified review-held files: " + p.Protected
-			case p.Unreviewed != "":
-				why = "handed to the owner on the pull request, which no CodeRabbit review covers: " + p.Unreviewed
-			case p.Bypassed != "" && p.Protected != "":
-				why = "handed to the owner on the pull request with bypassed CodeRabbit findings (" + p.Bypassed + ") and modified review-held files: " + p.Protected
-			case p.Bypassed != "":
-				why = "handed to the owner on the pull request with bypassed CodeRabbit findings: " + p.Bypassed
-			case p.VerifyBugs != "" && p.Protected != "":
-				why = "handed to the owner on the pull request with unresolved CodeRabbit Verify bugs (" + p.VerifyBugs + ") and modified review-held files: " + p.Protected
-			case p.VerifyBugs != "":
-				why = "handed to the owner on the pull request with unresolved CodeRabbit Verify bugs: " + p.VerifyBugs
-			case p.Protected != "":
-				why = "handed to the owner on the pull request with modified review-held files: " + p.Protected
-			}
+			why := handoffWhy(p)
 			if rec.Task.Kind == task.KindNew {
-				detail := why
-				switch {
-				case p.Unreviewed != "" && p.Protected != "":
-					detail = "No CodeRabbit review covers this change (" + p.Unreviewed + ") and modified review-held files require manual review: " + p.Protected
-				case p.Unreviewed != "":
-					detail = "No CodeRabbit review covers this change: " + p.Unreviewed
-				case p.Bypassed != "" && p.Protected != "":
-					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review (" + p.Bypassed + ") and modified review-held files require manual review: " + p.Protected
-				case p.Bypassed != "":
-					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review: " + p.Bypassed
-				case p.VerifyBugs != "" && p.Protected != "":
-					detail = "CodeRabbit Verify reported unresolved runtime bugs (" + p.VerifyBugs + ") and modified review-held files require manual review: " + p.Protected
-				case p.VerifyBugs != "":
-					detail = "CodeRabbit Verify reported unresolved runtime bugs: " + p.VerifyBugs
-				case p.Protected != "":
-					detail = "Modified review-held files require manual review: " + p.Protected
-				}
+				detail := handoffDetail(p, true, why)
 				if rec.Ticket.Source != task.SourceGitHub && publish.IsPullURL(rec.PRURL) {
 					lead := "The agent opened " + rec.PRURL + ", waiting for a person."
 					if p.Draft {
@@ -231,24 +199,11 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 					o.notePRHandoff(rec, detail)
 				}
 			} else {
-				detail := "One or more review items on the pull request need the owner's decision."
-				switch {
-				case p.Unreviewed != "" && p.Protected != "":
-					detail = "No CodeRabbit review covers the latest round (" + p.Unreviewed + ") and modified review-held files require manual review: " + p.Protected
-				case p.Unreviewed != "":
-					detail = "No CodeRabbit review covers the latest round: " + p.Unreviewed
-				case p.Bypassed != "" && p.Protected != "":
-					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review (" + p.Bypassed + ") and modified review-held files require manual review: " + p.Protected
-				case p.Bypassed != "":
-					detail = "Blocking CodeRabbit CLI findings were bypassed for manual review: " + p.Bypassed
-				case p.Protected != "":
-					detail = "Modified review-held files require manual review: " + p.Protected
-				default:
-					if after, ok := strings.CutPrefix(rec.Reason, "the fix round needs a person: "); ok && strings.TrimSpace(after) != "" {
-						detail = after
-					}
+				fallback := "One or more review items on the pull request need the owner's decision."
+				if after, ok := strings.CutPrefix(rec.Reason, "the fix round needs a person: "); ok && strings.TrimSpace(after) != "" {
+					fallback = after
 				}
-				o.notePRHandoff(rec, detail)
+				o.notePRHandoff(rec, handoffDetail(p, false, fallback))
 			}
 			rec.Move(store.Waiting, why, now)
 			// An unreviewed change's pull request is new, so it is linked at
@@ -735,4 +690,86 @@ func (o *Orchestrator) closePR(rec *store.Record, state flow.PRState, now time.T
 	o.notePRClosed(rec)
 	rec.Move(store.Closed, "the pull request closed without merging", now)
 	return true
+}
+
+type holdClause struct {
+	lead string
+	cont string
+	text string
+}
+
+func handoffWhy(p flow.Published) string {
+	var parts []holdClause
+	if p.Bypassed != "" {
+		parts = append(parts, holdClause{lead: "bypassed CodeRabbit findings", cont: "bypassed CodeRabbit findings", text: p.Bypassed})
+	}
+	if p.VerifyBugs != "" {
+		parts = append(parts, holdClause{lead: "unresolved CodeRabbit Verify bugs", cont: "unresolved CodeRabbit Verify bugs", text: p.VerifyBugs})
+	}
+	if p.Protected != "" {
+		parts = append(parts, holdClause{lead: "modified review-held files", cont: "modified review-held files", text: p.Protected})
+	}
+	if p.Unreviewed != "" {
+		if len(parts) == 0 {
+			return "handed to the owner on the pull request, which no CodeRabbit review covers: " + p.Unreviewed
+		}
+		return "handed to the owner on the pull request, which no CodeRabbit review covers (" + p.Unreviewed + ") and with " + joinHoldClauses(parts)
+	}
+	if len(parts) == 0 {
+		return "handed to the owner on the pull request"
+	}
+	return "handed to the owner on the pull request with " + joinHoldClauses(parts)
+}
+
+func handoffDetail(p flow.Published, isNew bool, fallback string) string {
+	var parts []holdClause
+	if p.Unreviewed != "" {
+		lead := "No CodeRabbit review covers the latest round"
+		if isNew {
+			lead = "No CodeRabbit review covers this change"
+		}
+		parts = append(parts, holdClause{lead: lead, cont: lead, text: p.Unreviewed})
+	}
+	if p.Bypassed != "" {
+		parts = append(parts, holdClause{
+			lead: "Blocking CodeRabbit CLI findings were bypassed for manual review",
+			cont: "blocking CodeRabbit CLI findings were bypassed for manual review",
+			text: p.Bypassed,
+		})
+	}
+	if p.VerifyBugs != "" {
+		parts = append(parts, holdClause{
+			lead: "CodeRabbit Verify reported unresolved runtime bugs",
+			cont: "CodeRabbit Verify reported unresolved runtime bugs",
+			text: p.VerifyBugs,
+		})
+	}
+	if p.Protected != "" {
+		parts = append(parts, holdClause{
+			lead: "Modified review-held files require manual review",
+			cont: "modified review-held files require manual review",
+			text: p.Protected,
+		})
+	}
+	if len(parts) == 0 {
+		return fallback
+	}
+	return joinHoldClauses(parts)
+}
+
+func joinHoldClauses(parts []holdClause) string {
+	if len(parts) == 1 {
+		return parts[0].lead + ": " + parts[0].text
+	}
+	if len(parts) == 2 {
+		return parts[0].lead + " (" + parts[0].text + ") and " + parts[1].cont + ": " + parts[1].text
+	}
+	var b strings.Builder
+	b.WriteString(parts[0].lead + " (" + parts[0].text + ")")
+	for _, part := range parts[1 : len(parts)-1] {
+		b.WriteString(", " + part.cont + " (" + part.text + ")")
+	}
+	last := parts[len(parts)-1]
+	b.WriteString(", and " + last.cont + ": " + last.text)
+	return b.String()
 }

@@ -83,11 +83,11 @@ updates this file.
 
 ## In review
 
-- **Local CodeRabbit CLI Verify with 1-fix-round cap and once-per-PR `@coderabbitai verify` (`#120`):**
+- **Bounded local CodeRabbit CLI Verify and once-per-PR `@coderabbitai verify` (`#120`):**
   upgrading per-repo `coderabbit_verify` from every-draft-head PR comments to a
   tightly bounded pre-push local `coderabbit verify --agent` pass on `KindNew`
-  tasks (`budget.max_verifies`, default `2`, range `0..3`, at most 1 local fix
-  round with adversarial `fixed`/`invalid`/`needs_person` triage, live
+  tasks (`budget.max_verifies`, default `2`, range `0..3`, up to `max_verifies - 1`
+  local fix rounds with adversarial `fixed`/`invalid`/`needs_person` triage, live
   `verify-<N>.ndjson` streaming, soft-degrade on blockers/quota/timeout/incomplete,
   checkpoint patch-digest reuse on `Continue`, and `needs-human` draft hold on
   unresolved final Verify bugs) paired with once-per-PR `@coderabbitai verify`
