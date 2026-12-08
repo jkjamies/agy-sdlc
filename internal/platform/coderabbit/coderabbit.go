@@ -297,7 +297,11 @@ func (r Result) Incomplete() string {
 // rate_limit, marked recoverable, with a wait it states. A refused review
 // isn't one CodeRabbit counted.
 func (r Result) RateLimited() (time.Duration, bool) {
-	for _, raw := range r.Errors {
+	return rateLimitedFromErrors(r.Errors)
+}
+
+func rateLimitedFromErrors(errs []string) (time.Duration, bool) {
+	for _, raw := range errs {
 		var e struct {
 			ErrorType   string `json:"errorType"`
 			Recoverable bool   `json:"recoverable"`

@@ -60,7 +60,9 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 	agentSec := seconds(tel.AgentSeconds)
 	checkSec := seconds(tel.CheckSeconds)
 	reviewSec := seconds(tel.ReviewSeconds)
-	if rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
+	verifies := min(max(tel.Verifies, 0), max(b.Verifies(), task.DefaultMaxVerifies))
+	verifySec := seconds(tel.VerifySeconds)
+	if rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 && verifies == 0 && verifySec == 0 {
 		return store.Run{}, false
 	}
 	runIssued := tel.Issued
@@ -91,6 +93,8 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 		AgentSeconds:  agentSec,
 		CheckSeconds:  checkSec,
 		ReviewSeconds: reviewSec,
+		VerifyRuns:    verifies,
+		VerifySeconds: verifySec,
 	}, true
 }
 
@@ -123,7 +127,7 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 		checkSec  float64
 		reviewSec float64
 	)
-	postAgent := prog.Stage == string(task.StageChecks) || prog.Stage == string(task.StageReview)
+	postAgent := prog.Stage == string(task.StageChecks) || prog.Stage == string(task.StageReview) || prog.Stage == string(task.StageVerify)
 	if inProgress {
 		if prog.Stage == string(task.StageCloning) || prog.Stage == string(task.StageSetup) {
 			return store.Run{}, false
@@ -167,7 +171,9 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 	}
 	reviews := min(max(prog.ReviewsUsed, 0), b.Reviews())
 	rs := clampRunReviewStats(prog.ReviewStats, reviews, b)
-	if !inProgress && rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
+	verifies := min(max(prog.VerifiesUsed, 0), max(b.Verifies(), task.DefaultMaxVerifies))
+	verifySec := seconds(prog.VerifySeconds)
+	if !inProgress && rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 && verifies == 0 && verifySec == 0 {
 		return store.Run{}, false
 	}
 	at := prog.UpdatedAt
@@ -212,6 +218,8 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 		AgentSeconds:  agentSec,
 		CheckSeconds:  checkSec,
 		ReviewSeconds: reviewSec,
+		VerifyRuns:    verifies,
+		VerifySeconds: verifySec,
 	}, true
 }
 
@@ -358,6 +366,8 @@ func runOf(res task.Result, b task.Budget) store.Run {
 		}
 	}
 	run.AgentSeconds, run.CheckSeconds, run.ReviewSeconds = seconds(run.AgentSeconds), seconds(run.CheckSeconds), seconds(run.ReviewSeconds)
+	run.VerifyRuns = min(max(res.VerifiesUsed, 0), max(b.Verifies(), task.DefaultMaxVerifies))
+	run.VerifySeconds = seconds(res.VerifySeconds)
 	if m := res.Model; m != nil {
 		run.Model = scrubModel(*m)
 	}

@@ -49,6 +49,13 @@ type Left struct {
 	Rounds []RoundSummary
 	// Usage sums clamped non-negative token usage across the run's rounds.
 	Usage task.Usage
+	// VerifiesUsed, VerifySeconds, VerifySummary, VerifyLog and VerifyLogAt
+	// hold scrubbed local CodeRabbit CLI Verify results and log tail.
+	VerifiesUsed  int
+	VerifySeconds float64
+	VerifySummary *task.VerifySummary
+	VerifyLog     string
+	VerifyLogAt   string
 }
 
 // LeftCheck is one check run during a round.
@@ -277,7 +284,18 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 		return Left{}, err
 	}
 	l := Left{TaskID: id, Mode: leftText(res.Mode, maxLeftModeRunes), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), maxLeftModeRunes), Reason: leftText(res.Reason, maxLeftText),
-		Summary: leftText(res.AgentSummary, maxLeftText), Usage: res.Usage()}
+		Summary: leftText(res.AgentSummary, maxLeftText), Usage: res.Usage(),
+		VerifiesUsed: max(res.VerifiesUsed, 0), VerifySeconds: clampSeconds(res.VerifySeconds), VerifySummary: scrubVerifySummary(res.VerifySummary)}
+	if res.VerifiesUsed > 0 {
+		vLog := fmt.Sprintf("%s/verify-%d.ndjson", layout.LogsDir, res.VerifiesUsed)
+		if tail, cut, verr := readRegular(root, vLog, maxLeftTail, true); verr == nil {
+			if cut {
+				tail = fromLineStart(tail)
+			}
+			l.VerifyLog = leftText(string(tail), maxLeftTail)
+			l.VerifyLogAt = filepath.Join(dirPath, filepath.FromSlash(vLog))
+		}
+	}
 	if len(res.Rounds) > 0 {
 		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
 		for i, rd := range res.Rounds {
@@ -489,6 +507,57 @@ func leftText(s string, n int) string {
 		return leftWithheld
 	}
 	return cutRunes(strings.ToValidUTF8(s, "�"), n)
+}
+
+func scrubVerifySummary(in *task.VerifySummary) *task.VerifySummary {
+	if in == nil {
+		return nil
+	}
+	out := &task.VerifySummary{
+		Status:           leftText(in.Status, 40),
+		RunID:            leftText(in.RunID, 128),
+		ReportURL:        coderabbit.ValidateVerifyURL(in.ReportURL),
+		Summary:          leftText(in.Summary, maxLeftText),
+		Reason:           leftText(in.Reason, maxLeftText),
+		Log:              leftText(in.Log, 128),
+		ScenariosTotal:   max(in.ScenariosTotal, 0),
+		ScenariosPassed:  max(in.ScenariosPassed, 0),
+		ScenariosFailed:  max(in.ScenariosFailed, 0),
+		ScenariosBlocked: max(in.ScenariosBlocked, 0),
+	}
+	for _, b := range in.Bugs {
+		if len(out.Bugs) == maxLeftFindings {
+			break
+		}
+		out.Bugs = append(out.Bugs, scrubVerifyBug(b))
+	}
+	for _, b := range in.DeclinedBugs {
+		if len(out.DeclinedBugs) == maxLeftFindings {
+			break
+		}
+		out.DeclinedBugs = append(out.DeclinedBugs, scrubVerifyBug(b))
+	}
+	for _, bl := range in.Blockers {
+		if len(out.Blockers) == maxLeftFindings {
+			break
+		}
+		out.Blockers = append(out.Blockers, task.VerifyBlockerSummary{
+			Scenario: leftText(bl.Scenario, 200),
+			Title:    leftText(bl.Title, 300),
+			Reason:   leftText(bl.Reason, maxLeftText),
+		})
+	}
+	return out
+}
+
+func scrubVerifyBug(b task.VerifyBugSummary) task.VerifyBugSummary {
+	return task.VerifyBugSummary{
+		Severity: leftText(strings.ToLower(strings.TrimSpace(b.Severity)), maxLeftSeverityRunes),
+		Scenario: leftText(b.Scenario, 200),
+		Title:    leftText(b.Title, 300),
+		Detail:   leftText(b.Detail, maxLeftText),
+		Note:     leftText(b.Note, maxLeftText),
+	}
 }
 
 // cutRunes is s cut to n characters.

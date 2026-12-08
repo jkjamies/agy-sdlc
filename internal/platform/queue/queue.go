@@ -57,9 +57,11 @@ type DoneTelemetry struct {
 	Usage         task.Usage       `json:"usage,omitzero"`
 	Reviews       int              `json:"reviews,omitempty"`
 	ReviewStats   task.ReviewStats `json:"review_stats,omitzero"`
+	Verifies      int              `json:"verifies,omitempty"`
 	AgentSeconds  float64          `json:"agent_seconds,omitempty"`
 	CheckSeconds  float64          `json:"check_seconds,omitempty"`
 	ReviewSeconds float64          `json:"review_seconds,omitempty"`
+	VerifySeconds float64          `json:"verify_seconds,omitempty"`
 	FinishedAt    time.Time        `json:"finished_at,omitzero"`
 }
 
@@ -394,7 +396,7 @@ func checkTelemetry(tel *DoneTelemetry) error {
 	if len(tel.Mode) > maxTelemetryMode || len(tel.Model.ID) > maxTelemetryModel || len(tel.Model.Label) > maxTelemetryModel || len(tel.Model.Effort) > maxTelemetryEffort {
 		return errors.New("telemetry text exceeds limit")
 	}
-	if tel.Rounds < 0 || tel.Rounds > maxTelemetryRounds || tel.Tokens < 0 || tel.Reviews < 0 {
+	if tel.Rounds < 0 || tel.Rounds > maxTelemetryRounds || tel.Tokens < 0 || tel.Reviews < 0 || tel.Verifies < 0 {
 		return errors.New("telemetry counts are out of range")
 	}
 	if tel.Usage.Input < 0 || tel.Usage.Output < 0 || tel.Usage.Thinking < 0 || tel.Usage.CacheRead < 0 {
@@ -403,7 +405,7 @@ func checkTelemetry(tel *DoneTelemetry) error {
 	if !validReviewStats(tel.ReviewStats) {
 		return errors.New("telemetry review stats must not be negative")
 	}
-	if !validSeconds(tel.AgentSeconds) || !validSeconds(tel.CheckSeconds) || !validSeconds(tel.ReviewSeconds) {
+	if !validSeconds(tel.AgentSeconds) || !validSeconds(tel.CheckSeconds) || !validSeconds(tel.ReviewSeconds) || !validSeconds(tel.VerifySeconds) {
 		return errors.New("telemetry durations must be finite and non-negative")
 	}
 	return nil

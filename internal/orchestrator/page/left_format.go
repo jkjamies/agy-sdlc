@@ -222,6 +222,18 @@ func activeBannerStep(prog RunProgress) string {
 			return fmt.Sprintf("review #%d", prog.ReviewAttempt)
 		}
 		return "running CodeRabbit review"
+	case string(task.StageVerify):
+		label := "running CodeRabbit verify"
+		if prog.VerifyAttempt > 0 {
+			label = fmt.Sprintf("verify #%d", prog.VerifyAttempt)
+		}
+		if prog.VerifyPhase != "" {
+			label += " · " + prog.VerifyPhase
+		}
+		if prog.VerifyMessage != "" {
+			label += ": " + short(60, prog.VerifyMessage)
+		}
+		return label
 	}
 	if prog.StepBreadcrumb != "" {
 		return prog.StepBreadcrumb
@@ -448,6 +460,20 @@ func buildGauges(nowTime time.Time, p RunProgress) []gaugeView {
 			Value:  int64(p.ReviewsUsed),
 			Cap:    int64(p.MaxReviews),
 			HasCap: p.MaxReviews > 0,
+		})
+	}
+	if p.MaxVerifies > 0 || p.VerifiesUsed > 0 {
+		text := strconv.Itoa(p.VerifiesUsed)
+		if p.MaxVerifies > 0 {
+			text += " / " + strconv.Itoa(p.MaxVerifies)
+		}
+		out = append(out, gaugeView{
+			Label:  "Verifies",
+			Text:   text,
+			Level:  gaugeLevel(int64(p.VerifiesUsed), int64(p.MaxVerifies)),
+			Value:  int64(p.VerifiesUsed),
+			Cap:    int64(p.MaxVerifies),
+			HasCap: p.MaxVerifies > 0,
 		})
 	}
 	if p.MaxCheckFixes > 0 || p.CheckFixes > 0 {
@@ -1006,6 +1032,18 @@ func FormatRunSummary(nowTime time.Time, p RunProgress) (head, budget, tail stri
 		} else if len(p.ReviewFindings) > 0 {
 			tail = fmt.Sprintf("%d finding(s)", len(p.ReviewFindings))
 		}
+	case task.StageVerify:
+		ver := task.StageVerify
+		if p.VerifyAttempt > 0 {
+			ver += fmt.Sprintf(" #%d", p.VerifyAttempt)
+		}
+		if p.VerifyPhase != "" {
+			ver += " " + short(24, p.VerifyPhase)
+		}
+		parts = append(parts, ver)
+		if p.VerifyMessage != "" {
+			tail = short(60, p.VerifyMessage)
+		}
 	default:
 		if p.Stage != "" {
 			parts = append(parts, p.Stage)
@@ -1034,6 +1072,9 @@ func FormatRunSummary(nowTime time.Time, p RunProgress) (head, budget, tail stri
 	}
 	if p.Stage == task.StageReview && p.MaxReviews > 0 {
 		bparts = append(bparts, fmt.Sprintf("%d/%d reviews", p.ReviewsUsed, p.MaxReviews))
+	}
+	if p.Stage == task.StageVerify && p.MaxVerifies > 0 {
+		bparts = append(bparts, fmt.Sprintf("%d/%d verifies", p.VerifiesUsed, p.MaxVerifies))
 	}
 	if p.Resume {
 		bparts = append(bparts, "continue")

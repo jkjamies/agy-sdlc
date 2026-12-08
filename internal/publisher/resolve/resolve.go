@@ -189,13 +189,15 @@ type Policy struct {
 	AskReview bool
 	AskMarker string
 	AskedAt   time.Time
-	// AskVerify says the agent asks the review bot to verify each head of a
-	// draft. VerifyMarker tags that request for this head, and VerifyAskedAt
-	// is when the publisher recorded making it, so it is made at most once per
-	// draft head without blocking promotion.
-	AskVerify     bool
-	VerifyMarker  string
-	VerifyAskedAt time.Time
+	// AskVerify says the agent asks the review bot to verify a draft once per
+	// pull request (initial draft head only). VerifyMarker tags that request
+	// for this head, VerifyMarkerPrefix matches any prior agent verify-asked
+	// comment across heads, and VerifyAskedAt is when the publisher recorded
+	// making it, so follow-up fix rounds never automatically re-trigger verify.
+	AskVerify          bool
+	VerifyMarker       string
+	VerifyMarkerPrefix string
+	VerifyAskedAt      time.Time
 	// Held says the pull request holds a change waiting on owner review (such
 	// as an unreviewed change, bypassed CLI findings, or modified review-held
 	// paths). Then it stays a draft until the owner makes it ready, and while
@@ -1061,18 +1063,22 @@ func whenAsked(pr PR, p Policy) (time.Time, bool) {
 	return postedAt(pr, p, p.AskMarker)
 }
 
-// whenVerifyAsked reports whether the review bot was asked to verify the pull
-// request's head, and when: by the publisher's record of making it, or by the
-// agent's comment.
+// whenVerifyAsked reports whether the review bot was already asked to verify
+// the pull request, and when: by the publisher's record of making it, or by
+// any prior agent comment carrying VerifyMarkerPrefix (or VerifyMarker).
 func whenVerifyAsked(pr PR, p Policy) (time.Time, bool) {
 	if !p.VerifyAskedAt.IsZero() {
 		return p.VerifyAskedAt, true
+	}
+	if p.VerifyMarkerPrefix != "" {
+		return postedAt(pr, p, p.VerifyMarkerPrefix)
 	}
 	return postedAt(pr, p, p.VerifyMarker)
 }
 
 // ask is the decision to ask the review bot to review and/or verify a draft's
-// head, when enabled and not already asked about this head.
+// head, when enabled and not already asked. Automatic PR verify runs at most
+// once per pull request and skips follow-up agent fix/sync commits.
 func ask(pr PR, p Policy, wantReview bool) (Decision, bool) {
 	if p.CleanMerge {
 		return Decision{}, false
@@ -1080,7 +1086,7 @@ func ask(pr PR, p Policy, wantReview bool) (Decision, bool) {
 	_, asked := whenAsked(pr, p)
 	_, verifyAsked := whenVerifyAsked(pr, p)
 	needReview := wantReview && p.AskReview && !asked
-	needVerify := p.AskVerify && !verifyAsked
+	needVerify := p.AskVerify && !verifyAsked && !HeadByAgent(pr)
 	if !needReview && !needVerify {
 		return Decision{}, false
 	}

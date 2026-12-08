@@ -231,13 +231,16 @@ again.
   draft whose head CodeRabbit hasn't reviewed gets `Decision.Ask` until the
   agent's request tagged `AskMarker` is on the pull request, or the publisher
   recorded making it (`AskedAt`); the review wait then counts from the later of
-  `HeadSeen` and that request. With `AskVerify`, a draft head gets
-  `Decision.AskVerify` at most once per head until `VerifyAskedAt` or an agent
-  comment carrying `VerifyMarker` is present—firing alongside `Decision.Ask`
-  when both are due, or independently (including when `AskReview` is off or
-  CodeRabbit already reviewed the head), without ever blocking Draft → Ready
-  promotion or firing on post-ready fix rounds, `WasReady` non-held drafts, or
-  non-held handoffs. When `Policy.CleanMerge` is true—meaning the current draft
+  `HeadSeen` and that request. With `AskVerify`, a draft gets
+  `Decision.AskVerify` at most **once per pull request** (initial draft head
+  only) until `VerifyAskedAt` (persisted across head changes) or any prior
+  agent comment (owner + `AgentMarker`) carrying `VerifyMarkerPrefix`
+  (`<!-- agy-sdlc:verify-asked `) or `VerifyMarker` is present, skipping
+  follow-up agent fix/sync commits (`HeadByAgent`)—firing alongside
+  `Decision.Ask` when both are due, or independently (including when
+  `AskReview` is off or CodeRabbit already reviewed the head), without ever
+  blocking Draft → Ready promotion or firing on post-ready fix rounds,
+  `WasReady` non-held drafts, or non-held handoffs. When `Policy.CleanMerge` is true—meaning the current draft
   head came from a clean 3-way base sync with zero conflict resolutions and
   zero harmonization edits beyond a prior head CodeRabbit already covered—the
   draft skips both `@coderabbitai review` and `@coderabbitai verify` and

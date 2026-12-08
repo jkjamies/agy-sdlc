@@ -1079,6 +1079,31 @@ func TestDraftVerifyAskAndNonBlockingPromotion(t *testing.T) {
 	if d := Decide(readyPR, nhp); d.Ask || d.AskVerify || d.Promote {
 		t.Fatalf("ready PR: Decide() = %+v", d)
 	}
+
+	// 6. Once-per-PR verify cap: a prior agent verify-asked comment for an earlier
+	// head suppresses AskVerify via VerifyMarkerPrefix, while a spoofed third-party
+	// comment does not; and a follow-up fix round commit (Agy-Round:) never triggers AskVerify.
+	head2 := strings.Repeat("d", 40)
+	prHead2 := draftPR(head2)
+	prHead2.Comments = []Comment{
+		{Author: "someone", AuthorType: "User", Body: verifyComment(limited, 2).Body, CreatedAt: at(2), UpdatedAt: at(2)},
+	}
+	p2 := draftPolicy(5)
+	p2.AskReview, p2.AskMarker = true, "<!-- agy-sdlc:review-asked "+head2+" -->"
+	p2.AskVerify, p2.VerifyMarker, p2.VerifyMarkerPrefix = true, "<!-- agy-sdlc:verify-asked "+head2+" -->", "<!-- agy-sdlc:verify-asked "
+	if d := Decide(prHead2, p2); !d.Ask || !d.AskVerify {
+		t.Fatalf("spoofed prior-head verify marker must not suppress AskVerify: Decide() = %+v", d)
+	}
+	prHead2.Comments = append(prHead2.Comments, verifyComment(limited, 3))
+	if d := Decide(prHead2, p2); !d.Ask || d.AskVerify {
+		t.Fatalf("prior agent verify marker across heads must suppress AskVerify: Decide() = %+v", d)
+	}
+	// Follow-up agent fix round commit (Agy-Round:) skips AskVerify even with no prior marker.
+	prFixHead := draftPR(head2)
+	prFixHead.Commits = []Commit{{SHA: head2, Message: "chore: address review\n\nAgy-Round: 1\n", AuthoredAt: at(4)}}
+	if d := Decide(prFixHead, p2); !d.Ask || d.AskVerify {
+		t.Fatalf("fix round commit must not trigger AskVerify: Decide() = %+v", d)
+	}
 }
 
 func TestWithoutCodeRabbitADraftGoesReadyAtOnce(t *testing.T) {

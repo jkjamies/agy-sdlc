@@ -36,8 +36,11 @@ type fakeAgyCLI struct {
 }
 
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == "agy" {
+	switch filepath.Base(os.Args[0]) {
+	case "agy":
 		os.Exit(runFakeAgyCLI(os.Args[1:]))
+	case "coderabbit":
+		os.Exit(runFakeCodeRabbitCLI(os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }

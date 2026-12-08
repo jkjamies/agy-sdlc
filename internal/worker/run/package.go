@@ -352,6 +352,10 @@ func (r *runner) finish(o task.Outcome, reason string) task.Result {
 	}
 	if r.val != nil {
 		r.res.ReviewStats = r.val.ReviewStats()
+		r.res.VerifiesUsed = r.val.VerifiesUsed()
+		r.res.VerifySeconds = r.val.VerifySeconds()
+		r.res.VerifySummary = r.val.VerifySummary()
+		r.res.VerifyPatchDigest = r.val.VerifyPatchDigest()
 	}
 	if r.t.Resume && !o.Publishable() && r.res.Patch == "" && len(r.ws.Seed.Patch) > 0 {
 		v := r.ws.EnsureSeedVerdict()
@@ -384,6 +388,11 @@ func (r *runner) finish(o task.Outcome, reason string) task.Result {
 				r.res.PatchVerified = r.ws.Seed.PatchVerified && r.ws.Seed.BaseSHA != "" && (origRunBase == "" || r.ws.Seed.BaseSHA == origRunBase)
 				r.res.MarkerlessConflicts = workspace.ToTaskMarkerless(r.ws.Seed.MarkerlessConflicts)
 				r.res.ConflictSeparators = workspace.ToTaskConflictSeparators(r.ws.Seed.ConflictSeparators)
+				if r.res.VerifySummary == nil && r.ws.Seed.VerifySummary != nil {
+					r.res.VerifySummary = r.ws.Seed.VerifySummary.Clone()
+					r.res.VerifyPatchDigest = r.ws.Seed.VerifyPatchDigest
+					r.res.VerifiesUsed = max(r.res.VerifiesUsed, r.ws.Seed.VerifiesUsed)
+				}
 			}
 			if err := r.ws.WriteSeedNotes(); err != nil && r.ws.FinalOut != "" {
 				r.abortStage(err)

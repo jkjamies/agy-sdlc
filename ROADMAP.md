@@ -83,6 +83,17 @@ updates this file.
 
 ## In review
 
+- **Bounded local CodeRabbit CLI Verify and once-per-PR `@coderabbitai verify` (`#120`):**
+  upgrading per-repo `coderabbit_verify` from every-draft-head PR comments to a
+  tightly bounded pre-push local `coderabbit verify --agent` pass on `KindNew`
+  tasks (`budget.max_verifies`, default `2`, range `0..3`, up to `max_verifies - 1`
+  local fix rounds with adversarial `fixed`/`invalid`/`needs_person` triage, live
+  `verify-<N>.ndjson` streaming, soft-degrade on blockers/quota/timeout/incomplete,
+  checkpoint patch-digest reuse on `Continue`, and `needs-human` draft hold on
+  unresolved final Verify bugs) paired with once-per-PR `@coderabbitai verify`
+  (persisting `VerifyAskedAt` across heads, recognizing owner + `AgentMarker`
+  `VerifyMarkerPrefix`, and skipping `KindResolve` fix rounds), plus `doctor`,
+  `usage`, `show`, `repo set --max-verifies`, and Setup/Record/Left UI parity.
 - **Unified post-route black-box context hydrator (`#123`):**
   collapsing Layer 1 native hydration and Layer 2 opt-in read-only MCP hydration
   into a single post-route black-box (`Hydrator.HydrateAll`, `planner.Agy.Hydrate`
