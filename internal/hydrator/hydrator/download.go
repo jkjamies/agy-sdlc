@@ -56,6 +56,13 @@ func indexCachedAttachments(st Store, recordID string, b ctxbundle.Bundle) map[s
 	return out
 }
 
+func scrubAttachmentURL(raw string) string {
+	if rules := credentialURLRules(raw); len(rules) > 0 {
+		return ""
+	}
+	return raw
+}
+
 func skippedAttachment(spec downloadSpec, reason, mime string, size int64) ctxbundle.Attachment {
 	sum := sha256.Sum256([]byte(spec.sourceID + ":" + spec.origName))
 	prefix := hex.EncodeToString(sum[:6])
@@ -67,7 +74,7 @@ func skippedAttachment(spec downloadSpec, reason, mime string, size int64) ctxbu
 		MIME:          mime,
 		Kind:          "skipped",
 		Size:          size,
-		URL:           spec.url,
+		URL:           scrubAttachmentURL(spec.url),
 		SkippedReason: redactText(reason),
 	}
 }
@@ -90,6 +97,7 @@ func checkDownloadLimits(ctx context.Context, dl *downloadState, spec downloadSp
 
 func (h Hydrator) processDownload(ctx context.Context, dl *downloadState, spec downloadSpec) ctxbundle.Attachment {
 	if cached, ok := dl.cached[spec.sourceID]; ok {
+		cached.URL = scrubAttachmentURL(cached.URL)
 		dl.fileCount++
 		dl.totalBytes += cached.Size
 		return cached
@@ -166,7 +174,7 @@ func commitBinaryAttachment(tmpPath string, dl *downloadState, spec downloadSpec
 		Kind:     kind,
 		Size:     size,
 		SHA256:   shaHex,
-		URL:      spec.url,
+		URL:      scrubAttachmentURL(spec.url),
 	}, true, ""
 }
 
@@ -206,7 +214,7 @@ func (h Hydrator) finalizeTextAttachment(tmpPath string, dl *downloadState, spec
 		Kind:     "text",
 		Size:     int64(len(fenced)),
 		SHA256:   shaHex,
-		URL:      spec.url,
+		URL:      scrubAttachmentURL(spec.url),
 		Fenced:   true,
 	}, true, ""
 }

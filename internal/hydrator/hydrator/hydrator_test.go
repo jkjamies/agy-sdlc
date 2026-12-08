@@ -814,3 +814,117 @@ func TestCheckDownloadLimitsMediaSniffingAndNativeHelpers(t *testing.T) {
 		t.Fatalf("mapJiraMediaToAttachments = %v, want idx 1 and idx 0 labeled", labels)
 	}
 }
+
+func TestProcessDownloadScrubsCredentialURLs(t *testing.T) {
+	t.Parallel()
+	attDir := t.TempDir()
+	h := Hydrator{}
+	limits := (ctxbundle.Config{}).EffectiveLimits()
+	pngHeader := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+
+	userPass := "download-secret-pass"
+	userinfoURL := "https://" + "alice:" + userPass + "@files.example.com/att/1"
+	synToken := "gh" + "p_" + strings.Repeat("d", 36)
+	tokenURL := "https://files.example.com/att/2?token=" + synToken
+	cleanURL := "https://files.example.com/att/clean"
+
+	dl := &downloadState{
+		limits: limits,
+		attDir: attDir,
+		cached: map[string]ctxbundle.Attachment{
+			"cached-cred": {
+				Name:     "cached.txt",
+				SourceID: "cached-cred",
+				Kind:     "text",
+				Size:     5,
+				SHA256:   "abc",
+				URL:      userinfoURL,
+			},
+		},
+	}
+
+	writePayload := func(payload []byte) func(io.Writer, int64) (int64, error) {
+		return func(dst io.Writer, _ int64) (int64, error) {
+			n, err := dst.Write(payload)
+			return int64(n), err
+		}
+	}
+
+	txtAtt := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "txt-userinfo",
+		source:   "jira",
+		origName: "notes.txt",
+		url:      userinfoURL,
+		fetch:    writePayload([]byte("plain text note")),
+	})
+	if txtAtt.Kind != "text" || txtAtt.URL != "" {
+		t.Errorf("text attachment with userinfo URL: Kind=%q, URL empty=%v, want Kind=text and empty URL", txtAtt.Kind, txtAtt.URL == "")
+	}
+
+	binAtt := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "bin-token",
+		source:   "github",
+		origName: "shot.png",
+		url:      tokenURL,
+		fetch:    writePayload(pngHeader),
+	})
+	if binAtt.Kind != "image" || binAtt.URL != "" {
+		t.Errorf("binary attachment with token URL: Kind=%q, URL empty=%v, want Kind=image and empty URL", binAtt.Kind, binAtt.URL == "")
+	}
+
+	skipUserinfo := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "skip-userinfo",
+		source:   "jira",
+		origName: "big.bin",
+		url:      userinfoURL,
+		declared: limits.MaxFileBytes + 1,
+	})
+	if skipUserinfo.Kind != "skipped" || skipUserinfo.URL != "" {
+		t.Errorf("skipped attachment with userinfo URL: Kind=%q, URL empty=%v, want Kind=skipped and empty URL", skipUserinfo.Kind, skipUserinfo.URL == "")
+	}
+
+	skipToken := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "skip-token",
+		source:   "jira",
+		origName: "fail.txt",
+		url:      tokenURL,
+		fetch: func(io.Writer, int64) (int64, error) {
+			return 0, errors.New("fetch failed for " + tokenURL)
+		},
+	})
+	if skipToken.Kind != "skipped" || skipToken.URL != "" || strings.Contains(skipToken.SkippedReason, synToken) {
+		t.Errorf("skipped attachment with token URL: Kind=%q, URL empty=%v, reason redacted=%v", skipToken.Kind, skipToken.URL == "", !strings.Contains(skipToken.SkippedReason, synToken))
+	}
+
+	cachedAtt := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "cached-cred",
+		source:   "jira",
+		origName: "cached.txt",
+		url:      userinfoURL,
+	})
+	if cachedAtt.Kind != "text" || cachedAtt.URL != "" {
+		t.Errorf("cached attachment with userinfo URL: Kind=%q, URL empty=%v, want Kind=text and empty URL", cachedAtt.Kind, cachedAtt.URL == "")
+	}
+
+	cleanOK := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "clean-ok",
+		source:   "jira",
+		origName: "clean.txt",
+		url:      cleanURL,
+		fetch:    writePayload([]byte("clean content")),
+	})
+	if cleanOK.Kind != "text" || cleanOK.URL != cleanURL {
+		t.Errorf("clean text attachment = (Kind=%q, URL=%q), want (text, %q)", cleanOK.Kind, cleanOK.URL, cleanURL)
+	}
+
+	cleanSkip := h.processDownload(context.Background(), dl, downloadSpec{
+		sourceID: "clean-skip",
+		source:   "jira",
+		origName: "clean-big.bin",
+		url:      cleanURL,
+		declared: limits.MaxFileBytes + 1,
+	})
+	if cleanSkip.Kind != "skipped" || cleanSkip.URL != cleanURL {
+		t.Errorf("clean skipped attachment = (Kind=%q, URL=%q), want (skipped, %q)", cleanSkip.Kind, cleanSkip.URL, cleanURL)
+	}
+}

@@ -1915,3 +1915,54 @@ func TestApplyMCPItemsLongRefIdentityAndDeduplication(t *testing.T) {
 		t.Fatalf("repeat unchanged long-ref applyMCPItems = %d, want 0", repeat)
 	}
 }
+
+func TestApplyMCPItemsRedactedRefDoesNotCollideOnPlaceholderID(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	h := Hydrator{Now: func() time.Time { return fixedNow }}
+	b := ctxbundle.Bundle{RecordID: "KW-203"}
+	enabledTools := map[string]bool{"docs/search_docs": true}
+
+	userPassA := "ref-secret-a"
+	userPassB := "ref-secret-b"
+	redactedRefA := "https://" + "alice:" + userPassA + "@internal.example.com/doc-a"
+	redactedRefB := "https://" + "bob:" + userPassB + "@internal.example.com/doc-b"
+	synToken := "gh" + "p_" + strings.Repeat("r", 36)
+	redactedRefC := "entry:" + synToken
+
+	count := h.applyMCPItems(&b, []MCPItemResult{
+		{Tool: "docs/search_docs", Ref: redactedRefA, Title: "Doc A", Body: "body A"},
+		{Tool: "docs/search_docs", Ref: redactedRefB, Title: "Doc B", Body: "body B"},
+		{Tool: "docs/search_docs", Ref: redactedRefC, Body: "body without title"},
+	}, nil, enabledTools)
+
+	if count != 3 {
+		t.Fatalf("applyMCPItems count = %d, want 3", count)
+	}
+	if len(b.Items) != 3 {
+		t.Fatalf("len(b.Items) = %d, want 3", len(b.Items))
+	}
+
+	wantIDA := mcpTitleItemID("Doc A", "docs/search_docs")
+	wantIDB := mcpTitleItemID("Doc B", "docs/search_docs")
+	wantIDC := mcpTitleItemID("docs/search_docs", "docs/search_docs")
+	placeholderID := mcpRefItemID(b.Items[0].Ref, "docs/search_docs")
+
+	if b.Items[0].ID != wantIDA || b.Items[0].ID == placeholderID {
+		t.Errorf("item 0 ID = %q, want title fallback %q (not placeholder ID %q)", b.Items[0].ID, wantIDA, placeholderID)
+	}
+	if b.Items[1].ID != wantIDB || b.Items[1].ID == b.Items[0].ID {
+		t.Errorf("item 1 ID = %q, want distinct title fallback %q", b.Items[1].ID, wantIDB)
+	}
+	if b.Items[2].ID != wantIDC || b.Items[2].Title != "docs/search_docs" {
+		t.Errorf("item 2 = (ID=%q, Title=%q), want (%q, docs/search_docs)", b.Items[2].ID, b.Items[2].Title, wantIDC)
+	}
+	for i, it := range b.Items {
+		if !strings.HasPrefix(it.Ref, "[credential withheld:") {
+			t.Errorf("b.Items[%d].Ref = %q, want credential withheld marker", i, it.Ref)
+		}
+		if strings.Contains(it.Ref, userPassA) || strings.Contains(it.Ref, userPassB) || strings.Contains(it.Ref, synToken) {
+			t.Errorf("b.Items[%d].Ref leaked secret", i)
+		}
+	}
+}

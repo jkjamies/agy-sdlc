@@ -314,9 +314,12 @@ func readOneToolSchema(root *os.Root, filename string, filter mcpToolFilter, bud
 	desc, fullDesc, withheld := sanitizeMCPDescription(schema.Description)
 	readOnly := false
 	if !withheld {
-		if schema.Annotations != nil && schema.Annotations.ReadOnlyHint != nil {
-			readOnly = *schema.Annotations.ReadOnlyHint && (schema.Annotations.DestructiveHint == nil || !*schema.Annotations.DestructiveHint)
-		} else {
+		switch {
+		case schema.Annotations != nil && schema.Annotations.DestructiveHint != nil && *schema.Annotations.DestructiveHint:
+			readOnly = false
+		case schema.Annotations != nil && schema.Annotations.ReadOnlyHint != nil:
+			readOnly = *schema.Annotations.ReadOnlyHint
+		default:
 			readOnly = ClassifyReadOnlyHint(toolName, fullDesc)
 		}
 	}

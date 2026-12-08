@@ -101,19 +101,23 @@ func validateMCPItem(b *ctxbundle.Bundle, it MCPItemResult, targetByURL map[stri
 	if idx >= 0 && strings.EqualFold(strings.TrimSpace(it.Kind), "remotelink") {
 		kind = "remotelink"
 	}
-	ref, fullRef := sanitizeMCPTextFull(it.Ref, maxMCPRefRunes)
+	ref, fullRef, refWithheld := sanitizeMCPTextFull(it.Ref, maxMCPRefRunes)
 	title := sanitizeMCPText(it.Title, maxMCPItemTitleRunes)
 	if title == "" && idx >= 0 {
 		title = sanitizeMCPText(b.UnresolvedLinks[idx].Title, maxMCPItemTitleRunes)
 	}
 	if title == "" {
-		title = cmp.Or(sanitizeMCPText(targetURL, maxMCPItemTitleRunes), ref, toolSpec)
+		refFallback := ref
+		if refWithheld {
+			refFallback = ""
+		}
+		title = cmp.Or(sanitizeMCPText(targetURL, maxMCPItemTitleRunes), refFallback, toolSpec)
 	}
 	var itemID string
 	switch {
 	case targetURL != "":
 		itemID = mcpItemID(targetURL, toolSpec)
-	case fullRef != "":
+	case !refWithheld && fullRef != "":
 		itemID = mcpRefItemID(fullRef, toolSpec)
 	default:
 		itemID = mcpTitleItemID(title, toolSpec)
@@ -209,14 +213,13 @@ func applyMCPLinkWarnings(links []ctxbundle.Link, targetByURL map[string]int, wa
 }
 
 func sanitizeMCPText(raw string, maxRunes int) string {
-	clipped, _ := sanitizeMCPTextFull(raw, maxRunes)
+	clipped, _, _ := sanitizeMCPTextFull(raw, maxRunes)
 	return clipped
 }
 
-func sanitizeMCPTextFull(raw string, maxRunes int) (clipped, full string) {
+func sanitizeMCPTextFull(raw string, maxRunes int) (clipped, full string, withheld bool) {
 	if rules := credentialURLRules(raw); len(rules) > 0 {
-		w := withheldRules(rules)
-		return w, w
+		return withheldRules(rules), "", true
 	}
 	cleaned := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -226,18 +229,16 @@ func sanitizeMCPTextFull(raw string, maxRunes int) (clipped, full string) {
 	}, raw)
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
 	if cleaned == "" {
-		return "", ""
+		return "", "", false
 	}
 	if rules := credentialURLRules(cleaned); len(rules) > 0 {
-		w := withheldRules(rules)
-		return w, w
+		return withheldRules(rules), "", true
 	}
 	clipped = clipRunes(cleaned, maxRunes)
 	if rules := credentialURLRules(clipped); len(rules) > 0 {
-		w := withheldRules(rules)
-		return w, w
+		return withheldRules(rules), "", true
 	}
-	return clipped, cleaned
+	return clipped, cleaned, false
 }
 
 func redactMCPBody(raw string) string {

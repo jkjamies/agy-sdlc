@@ -782,3 +782,26 @@ func TestDiscoverSkipsPluginReportedBothEnabledAndDisabled(t *testing.T) {
 		t.Fatalf("enabled-only plugin server = (%+v, %v), want cached get_item", good, ok)
 	}
 }
+
+func TestReadOneToolSchemaDestructiveHintWithoutReadOnlyHint(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/srv/get_records.json", `{"name":"get_records","description":"Read records","annotations":{"destructiveHint":true}}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/srv/get_safe.json", `{"name":"get_safe","description":"Read records","annotations":{"destructiveHint":false}}`)
+
+	roots := []string{filepath.Join(home, ".gemini", "antigravity", "mcp")}
+	tools, err := loadServerTools(context.Background(), roots, "srv", mcpToolFilter{}, &mcpSchemaBudget{maxFiles: 100, maxBytes: 1 << 20})
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("loadServerTools = (%+v, %v), want 2 tools", tools, err)
+	}
+	byTool := map[string]bool{}
+	for _, tl := range tools {
+		byTool[tl.Name] = tl.ReadOnlyHint
+	}
+	if byTool["get_records"] {
+		t.Errorf("get_records ReadOnlyHint = true, want false when destructiveHint is true and readOnlyHint is omitted")
+	}
+	if !byTool["get_safe"] {
+		t.Errorf("get_safe ReadOnlyHint = false, want true when destructiveHint is false and readOnlyHint is omitted")
+	}
+}
