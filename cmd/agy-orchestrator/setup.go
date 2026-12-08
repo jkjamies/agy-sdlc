@@ -746,7 +746,7 @@ func (s *setup) Stop() (string, error) {
 	return "Stopped. It won't start at login until agy-orchestrator start, which brings this page back at a new link.", nil
 }
 
-// Hydrator saves ticket context hydrator attachment limits while preserving MCP settings.
+// Hydrator saves ticket context hydrator limits while preserving MCP settings.
 func (s *setup) Hydrator(f page.HydratorForm) (string, error) {
 	maxFile, err := parseOptionalLimit("max file size", f.MaxFileMB)
 	if err != nil {
@@ -760,16 +760,21 @@ func (s *setup) Hydrator(f page.HydratorForm) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	maxTokens, err := parseOptionalInt64Limit("max tokens", f.MaxTokens)
+	if err != nil {
+		return "", err
+	}
 	return s.e.saveHydratorLimits(ctxbundle.LimitsConfig{
 		MaxFileMB:  maxFile,
 		MaxTotalMB: maxTotal,
 		MaxFiles:   maxFiles,
+		MaxTokens:  maxTokens,
 	})
 }
 
-// HydratorMCP saves the enabled exact MCP tools and per-server hydration scopes.
+// HydratorMCP saves the enabled exact MCP tools.
 func (s *setup) HydratorMCP(f page.HydratorMCPForm) (string, error) {
-	return s.e.saveHydratorMCP(f.Tools, f.Modes)
+	return s.e.saveHydratorMCP(f.Tools)
 }
 
 // HydratorMCPSync discovers standalone and plugin-bundled MCP tools and updates the local cache.
@@ -787,6 +792,7 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 		DefaultFileMB:  int(ctxbundle.DefaultMaxFileBytes >> 20),
 		DefaultTotalMB: int(ctxbundle.DefaultMaxTotalBytes >> 20),
 		DefaultFiles:   ctxbundle.DefaultMaxFiles,
+		DefaultTokens:  ctxbundle.DefaultMaxTokens,
 		MCP: page.HydratorMCPState{
 			Synced:          synced,
 			SyncedAt:        cat.SyncedAt,
@@ -810,7 +816,6 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 			Transport:  srv.Transport,
 			Status:     srv.Status,
 			Badge:      mcpServerBadge(srv),
-			Mode:       hc.MCP.ServerMode(srv.Name),
 			Cached:     srv.Cached,
 			TotalCount: len(srv.Tools),
 		}
@@ -860,7 +865,6 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 			ID:      fmt.Sprintf("mcp-unlisted-%d", ui),
 			Spec:    spec,
 			Server:  srvName,
-			Mode:    hc.MCP.ServerMode(srvName),
 			Name:    spec,
 			Enabled: true,
 		})
@@ -873,6 +877,9 @@ func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced boo
 	}
 	if hc.Limits.MaxFiles > 0 {
 		st.MaxFiles = strconv.Itoa(hc.Limits.MaxFiles)
+	}
+	if hc.Limits.MaxTokens > 0 {
+		st.MaxTokens = strconv.FormatInt(hc.Limits.MaxTokens, 10)
 	}
 	return st
 }
@@ -899,6 +906,18 @@ func parseOptionalLimit(label, raw string) (int, error) {
 		return 0, nil
 	}
 	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s %q must be a whole number", label, s)
+	}
+	return n, nil
+}
+
+func parseOptionalInt64Limit(label, raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("%s %q must be a whole number", label, s)
 	}

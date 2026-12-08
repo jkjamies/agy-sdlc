@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -196,9 +197,32 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 		t.Fatalf("tkLinks.Context = %+v, want trimmed fit", tkLinks.Context)
 	}
 
+	var maxUserAtts []ctxbundle.Attachment
+	for i := 0; i < ctxbundle.MaxConfigFiles; i++ {
+		maxUserAtts = append(maxUserAtts, ctxbundle.Attachment{
+			Name:     fmt.Sprintf("%012x-file-%03d.log", i+1, i+1),
+			OrigName: fmt.Sprintf("application-log-%03d.log", i+1),
+			SourceID: fmt.Sprintf("jira:%d", i+1),
+			Source:   "jira",
+			MIME:     "text/plain",
+			Kind:     "text",
+			Size:     1024,
+			SHA256:   strings.Repeat("d", 64),
+			Summary:  strings.Repeat("s", 160),
+		})
+	}
+	tkMaxFiles := task.Task{
+		ID: "KW-12", Kind: task.KindNew, Repo: "r", BaseRef: "main",
+		Context: &ctxbundle.Bundle{Version: 1, RecordID: "KW-12", Attachments: maxUserAtts},
+	}
+	o.fitTaskContext(&tkMaxFiles)
+	if tkMaxFiles.Context == nil || len(tkMaxFiles.Context.Attachments) != ctxbundle.MaxConfigFiles || !taskContextFits(tkMaxFiles) {
+		t.Fatalf("tkMaxFiles.Context = %+v, want all %d user attachments preserved within MaxInlineJSONBytes", tkMaxFiles.Context, ctxbundle.MaxConfigFiles)
+	}
+
 	var manyAtts []ctxbundle.Attachment
 	for i := 0; i < 400; i++ {
-		manyAtts = append(manyAtts, ctxbundle.Attachment{Name: strings.Repeat("a", 80), Kind: "text", Summary: strings.Repeat("s", 120), SHA256: strings.Repeat("d", 64)})
+		manyAtts = append(manyAtts, ctxbundle.Attachment{Name: fmt.Sprintf("%03d-%s", i, strings.Repeat("a", 76)), Kind: "text", Summary: strings.Repeat("s", 120), SHA256: strings.Repeat("d", 64)})
 	}
 	tkTooMany := task.Task{
 		ID: "KW-12", Kind: task.KindNew, Repo: "r", BaseRef: "main",
@@ -206,7 +230,39 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 	}
 	o.fitTaskContext(&tkTooMany)
 	if tkTooMany.Context != nil {
-		t.Fatalf("expected unencodable Context to be dropped, got %+v", tkTooMany.Context)
+		t.Fatalf("tkTooMany.Context = %+v, want nil when even minimal user attachment manifests exceed MaxInlineJSONBytes", tkTooMany.Context)
+	}
+
+	// When Plan leaves only enough room in queue.MaxItem for attachments-only Context,
+	// fitTaskContext drops items/links and keeps Attachments; when even that won't fit, Context becomes nil.
+	baseTask := task.Task{ID: "KW-12", Kind: task.KindNew, Repo: "r", BaseRef: "main"}
+	baseEncoded, err := queue.EncodeItem(queue.Item{Task: baseTask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tkAttachOnly := baseTask
+	tkAttachOnly.Plan = strings.Repeat("p", queue.MaxItem-len(baseEncoded)-500)
+	tkAttachOnly.Context = &ctxbundle.Bundle{
+		Version:     1,
+		RecordID:    "KW-12",
+		Items:       []ctxbundle.Item{{ID: "i", Kind: "comment", Body: strings.Repeat("b", 550)}},
+		Attachments: []ctxbundle.Attachment{{Name: "01-trace.log", Kind: "text", Size: 64, SHA256: strings.Repeat("c", 64)}},
+	}
+	o.fitTaskContext(&tkAttachOnly)
+	if tkAttachOnly.Context == nil || len(tkAttachOnly.Context.Items) != 0 || len(tkAttachOnly.Context.Attachments) != 1 || !taskContextFits(tkAttachOnly) {
+		t.Fatalf("tkAttachOnly.Context = %+v, want attachments-only trim", tkAttachOnly.Context)
+	}
+
+	tkNoRoom := baseTask
+	tkNoRoom.Plan = strings.Repeat("p", queue.MaxItem-len(baseEncoded)-20)
+	tkNoRoom.Context = &ctxbundle.Bundle{
+		Version:     1,
+		RecordID:    "KW-12",
+		Attachments: []ctxbundle.Attachment{{Name: "01-trace.log", Kind: "text", Size: 64, SHA256: strings.Repeat("c", 64)}},
+	}
+	o.fitTaskContext(&tkNoRoom)
+	if tkNoRoom.Context != nil {
+		t.Fatalf("expected unencodable Context to be dropped, got %+v", tkNoRoom.Context)
 	}
 }
 
@@ -234,7 +290,7 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 			cp.RecordID = rec.ID
 			return &cp, nil
 		}
-		e.o.HydrateMCP = func(_ context.Context, rec store.Record, b *ctxbundle.Bundle, _ []string) (*ctxbundle.Bundle, *StageRun, string, error) {
+		e.o.HydrateMCP = func(_ context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			mcpCalls++
@@ -359,10 +415,8 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 		rec.Ticket = tickets.Ticket{Source: "jira", Key: "KW-12"}
 		now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 
-		var gotCandidates []string
 		o := &Orchestrator{
-			HydrateMCP: func(_ context.Context, _ store.Record, _ *ctxbundle.Bundle, cands []string) (*ctxbundle.Bundle, *StageRun, string, error) {
-				gotCandidates = slices.Clone(cands)
+			HydrateMCP: func(_ context.Context, _ store.Record, _ *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
 				return nil, &StageRun{
 					Model:      task.Model{ID: task.DefaultHydratorModel},
 					Rounds:     1,
@@ -370,9 +424,9 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 				}, "", errors.New("boom")
 			},
 		}
-		got := o.hydrateRecordMCP(ctx, &rec, orig, []repoconfig.Config{{Name: "repo-a"}, {Name: "repo-b"}, {Name: "repo-a"}}, now)
-		if got != orig || len(rec.Runs) != 1 || rec.Runs[0].Stage != "hydrate" || rec.Runs[0].Outcome != "failed" || !slices.Equal(gotCandidates, []string{"repo-a", "repo-b"}) {
-			t.Fatalf("hydrateRecordMCP fallback = %v, runs=%+v, cands=%v", got == orig, rec.Runs, gotCandidates)
+		got := o.hydrateRecordMCP(ctx, &rec, orig, now)
+		if got != orig || len(rec.Runs) != 1 || rec.Runs[0].Stage != "hydrate" || rec.Runs[0].Outcome != "failed" {
+			t.Fatalf("hydrateRecordMCP fallback = %v, runs=%+v", got == orig, rec.Runs)
 		}
 
 		if !needsTriagedMCPHydration(store.Record{}, true) {
@@ -411,7 +465,7 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 				UnresolvedLinks: []ctxbundle.Link{{URL: "https://docs.example.com/a", Host: "docs.example.com"}},
 			}, nil
 		}
-		e.o.HydrateMCP = func(callCtx context.Context, _ store.Record, b *ctxbundle.Bundle, _ []string) (*ctxbundle.Bundle, *StageRun, string, error) {
+		e.o.HydrateMCP = func(callCtx context.Context, _ store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
 			n := mcpCalls.Add(1)
 			switch n {
 			case 1:
@@ -520,7 +574,7 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 		}
 	})
 
-	t.Run("sync and async routing forward candidate repo names to HydrateMCP", func(t *testing.T) {
+	t.Run("post-route MCP ordering and skip on unroutable", func(t *testing.T) {
 		for _, async := range []bool{false, true} {
 			e := newEnv(t)
 			tk := e.src.tickets["KW-12"]
@@ -537,18 +591,26 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 				return &ctxbundle.Bundle{Version: 1, RecordID: recordID}, nil
 			}
 			var mu sync.Mutex
-			var gotCands []string
-			e.o.HydrateMCP = func(_ context.Context, _ store.Record, b *ctxbundle.Bundle, cands []string) (*ctxbundle.Bundle, *StageRun, string, error) {
+			var order []string
+			var mcpRepo string
+			e.o.HydrateMCP = func(_ context.Context, rec store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
 				mu.Lock()
-				gotCands = slices.Clone(cands)
+				order = append(order, "mcp")
+				mcpRepo = rec.Ticket.Repo
 				mu.Unlock()
 				return b, nil, "", nil
 			}
 			mock := newAsyncModelMock()
 			mock.routeFn = func(_ context.Context, _ planner.Input, _ []repoconfig.Config) ([]string, error) {
+				mu.Lock()
+				order = append(order, "route")
+				mu.Unlock()
 				return []string{"kodalitywasm"}, nil
 			}
 			mock.triageFn = func(_ context.Context, _ planner.Input) (Triage, error) {
+				mu.Lock()
+				order = append(order, "triage")
+				mu.Unlock()
 				return Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"}, nil
 			}
 			e.o.Triager = mock
@@ -570,11 +632,235 @@ func TestOrchestratorLayer2MCPHydrationSyncAndAsync(t *testing.T) {
 				t.Fatalf("async=%v routed repo = %q, want kodalitywasm", async, r.Ticket.Repo)
 			}
 			mu.Lock()
-			seen := slices.Clone(gotCands)
+			gotOrder := slices.Clone(order)
+			gotRepo := mcpRepo
 			mu.Unlock()
-			if !slices.Equal(seen, []string{"kodalitywasm", "billing-api"}) {
-				t.Fatalf("async=%v HydrateMCP candidateRepos = %v, want [kodalitywasm billing-api]", async, seen)
+			if !slices.Equal(gotOrder, []string{"route", "mcp", "triage"}) || gotRepo != "kodalitywasm" {
+				t.Fatalf("async=%v order=%v mcpRepo=%q, want [route mcp triage] with kodalitywasm", async, gotOrder, gotRepo)
+			}
+
+			// Unroutable ticket must never invoke HydrateMCP.
+			eUn := newEnv(t)
+			tkUn := eUn.src.tickets["KW-12"]
+			tkUn.Repo = ""
+			tkUn.Repos = nil
+			tkUn.Unrouted = "names no repo"
+			eUn.src.tickets["KW-12"] = tkUn
+			eUn.o.RouteRepos = e.o.RouteRepos
+			var unCalls atomic.Int32
+			eUn.o.HydrateMCP = func(_ context.Context, _ store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+				unCalls.Add(1)
+				return b, nil, "", nil
+			}
+			unMock := newAsyncModelMock()
+			unMock.routeFn = func(_ context.Context, _ planner.Input, _ []repoconfig.Config) ([]string, error) {
+				return nil, nil
+			}
+			eUn.o.Triager = unMock
+			eUn.o.Planner = unMock
+			if async {
+				pool := NewModelPool(1)
+				defer pool.Close()
+				var wakes atomic.Int32
+				pool.SetWake(func() { wakes.Add(1) })
+				eUn.o.Pool = pool
+				eUn.tick(t)
+				waitUntil(t, func() bool { return wakes.Load() >= 1 }, "async unrouted")
+				eUn.tick(t)
+			} else {
+				eUn.tick(t)
+			}
+			eUn.want(t, store.Waiting)
+			if unCalls.Load() != 0 {
+				t.Fatalf("async=%v HydrateMCP called %d times for unroutable ticket, want 0", async, unCalls.Load())
 			}
 		}
 	})
+
+	t.Run("CheckoutMCPHydrator avoids duplicate HydrateMCP and records StageHydrate", func(t *testing.T) {
+		for _, async := range []bool{false, true} {
+			e := newEnv(t)
+			var dupCalls atomic.Int32
+			e.o.HydrateMCP = func(_ context.Context, _ store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+				dupCalls.Add(1)
+				return b, nil, "", nil
+			}
+			now := e.o.Now()
+			ch := &checkoutHydrateMock{
+				triageStageFn: func(_ context.Context, in planner.Input) (Triage, *StageRun, error) {
+					if in.HydrateScope != planner.HydrateScopeTriage {
+						t.Errorf("async=%v triage HydrateScope = %q, want %q", async, in.HydrateScope, planner.HydrateScopeTriage)
+					}
+					return Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"}, &StageRun{
+						Model:      task.Model{ID: task.DefaultPlanModel},
+						Rounds:     1,
+						FinishedAt: now,
+						HydrateRun: &StageRun{
+							Model:      task.Model{ID: task.DefaultHydratorModel},
+							Rounds:     1,
+							Usage:      task.Usage{Input: 30, Output: 10},
+							FinishedAt: now,
+						},
+						HydrateOutcome: "hydrated",
+					}, nil
+				},
+			}
+			e.o.Triager = ch
+			e.o.Planner = ch
+			ch.planStageFn = func(_ context.Context, in planner.Input) (string, *StageRun, error) {
+				if in.HydrateScope != planner.HydrateScopePlan {
+					t.Errorf("async=%v plan HydrateScope = %q, want %q", async, in.HydrateScope, planner.HydrateScopePlan)
+				}
+				return "1. Edit file", &StageRun{
+					Model:      task.Model{ID: task.DefaultPlanModel},
+					Rounds:     1,
+					FinishedAt: now,
+					HydrateRun: &StageRun{
+						Model:      task.Model{ID: task.DefaultHydratorModel},
+						Rounds:     1,
+						Usage:      task.Usage{Input: 20, Output: 5},
+						FinishedAt: now,
+					},
+					HydrateOutcome: "hydrated",
+				}, nil
+			}
+			if async {
+				pool := NewModelPool(1)
+				defer pool.Close()
+				var wakes atomic.Int32
+				pool.SetWake(func() { wakes.Add(1) })
+				e.o.Pool = pool
+				e.tick(t)
+				waitUntil(t, func() bool { return wakes.Load() >= 1 }, "async checkout hydrate triage")
+				e.tick(t)
+				r := e.want(t, store.Triaged)
+				if dupCalls.Load() != 0 {
+					t.Fatalf("async=true o.HydrateMCP called %d times despite CheckoutMCPHydrator", dupCalls.Load())
+				}
+				if len(r.Runs) != 2 || r.Runs[0].Stage != store.StageHydrate || r.Runs[0].Outcome != "hydrated" || r.Runs[1].Stage != store.StageTriage {
+					t.Fatalf("async=true runs = %+v, want [hydrate, triage]", r.Runs)
+				}
+				// Plan step runs in the pool with HydrateScopePlan (fresh hydrate because LoadContext is nil).
+				waitUntil(t, func() bool { return wakes.Load() >= 2 }, "async checkout hydrate plan")
+				e.tick(t)
+				r = e.want(t, store.Queued)
+				if len(r.Runs) != 4 || r.Runs[2].Stage != store.StageHydrate || r.Runs[3].Stage != store.StagePlan {
+					t.Fatalf("async=true plan runs = %+v, want [hydrate, triage, hydrate, plan]", r.Runs)
+				}
+			} else {
+				e.tick(t)
+				r := e.want(t, store.Triaged)
+				if dupCalls.Load() != 0 {
+					t.Fatalf("async=false o.HydrateMCP called %d times despite CheckoutMCPHydrator", dupCalls.Load())
+				}
+				if len(r.Runs) != 2 || r.Runs[0].Stage != store.StageHydrate || r.Runs[0].Outcome != "hydrated" || r.Runs[1].Stage != store.StageTriage {
+					t.Fatalf("async=false runs = %+v, want [hydrate, triage]", r.Runs)
+				}
+				e.tick(t)
+				r = e.want(t, store.Planned)
+				if len(r.Runs) != 4 || r.Runs[2].Stage != store.StageHydrate || r.Runs[3].Stage != store.StagePlan {
+					t.Fatalf("async=false plan runs = %+v, want [hydrate, triage, hydrate, plan]", r.Runs)
+				}
+			}
+
+			// Combined TriageAndPlan with CheckoutMCPHydrator (sync and async).
+			eComb := newEnv(t)
+			var combDup atomic.Int32
+			eComb.o.HydrateMCP = func(_ context.Context, _ store.Record, b *ctxbundle.Bundle) (*ctxbundle.Bundle, *StageRun, string, error) {
+				combDup.Add(1)
+				return b, nil, "", nil
+			}
+			chComb := &checkoutHydrateMock{
+				combine: true,
+				combinedStageFn: func(_ context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
+					if in.HydrateScope != planner.HydrateScopeTriagePlan {
+						t.Errorf("async=%v combined HydrateScope = %q, want %q", async, in.HydrateScope, planner.HydrateScopeTriagePlan)
+					}
+					return CombinedTriagePlan{
+						Triage: Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"},
+						Plan:   "1. Fix bug",
+					}, &StageRun{
+						Model:      task.Model{ID: task.DefaultPlanModel},
+						Rounds:     1,
+						FinishedAt: now,
+						HydrateRun: &StageRun{
+							Model:      task.Model{ID: task.DefaultHydratorModel},
+							Rounds:     1,
+							Usage:      task.Usage{Input: 25, Output: 8},
+							FinishedAt: now,
+						},
+						HydrateOutcome: "hydrated",
+					}, nil
+				},
+			}
+			eComb.o.Triager = chComb
+			eComb.o.Planner = chComb
+			var rc store.Record
+			if async {
+				pool := NewModelPool(1)
+				defer pool.Close()
+				var wakes atomic.Int32
+				pool.SetWake(func() { wakes.Add(1) })
+				eComb.o.Pool = pool
+				eComb.tick(t)
+				waitUntil(t, func() bool { return wakes.Load() >= 1 }, "async checkout combined")
+				eComb.tick(t)
+				rc = eComb.want(t, store.Queued)
+			} else {
+				eComb.tick(t)
+				rc = eComb.want(t, store.Planned)
+			}
+			if combDup.Load() != 0 {
+				t.Fatalf("async=%v combined HydrateMCP called %d times, want 0", async, combDup.Load())
+			}
+			if len(rc.Runs) != 2 || rc.Runs[0].Stage != store.StageHydrate || rc.Runs[1].Stage != store.StagePlan {
+				t.Fatalf("async=%v combined runs = %+v, want [hydrate, plan]", async, rc.Runs)
+			}
+		}
+
+		// extractHydrateRun returns nil primary StageRun when only HydrateRun is populated.
+		hOnly := &StageRun{Model: task.Model{ID: task.DefaultHydratorModel}, Rounds: 1}
+		primary, extracted, outcome := extractHydrateRun(&StageRun{HydrateRun: hOnly, HydrateOutcome: "hydrated"})
+		if primary != nil || extracted != hOnly || outcome != "hydrated" {
+			t.Fatalf("extractHydrateRun(hydrate-only) = (%+v, %+v, %q)", primary, extracted, outcome)
+		}
+	})
+}
+
+type checkoutHydrateMock struct {
+	combine         bool
+	triageStageFn   func(context.Context, planner.Input) (Triage, *StageRun, error)
+	combinedStageFn func(context.Context, planner.Input) (CombinedTriagePlan, *StageRun, error)
+	planStageFn     func(context.Context, planner.Input) (string, *StageRun, error)
+}
+
+func (m *checkoutHydrateMock) HandlesMCPHydration() bool { return true }
+
+func (m *checkoutHydrateMock) CanCombine(p any) bool { return m.combine && p == m }
+
+func (m *checkoutHydrateMock) Triage(ctx context.Context, in planner.Input) (Triage, error) {
+	tr, _, err := m.triageStageFn(ctx, in)
+	return tr, err
+}
+
+func (m *checkoutHydrateMock) TriageStage(ctx context.Context, in planner.Input) (Triage, *StageRun, error) {
+	return m.triageStageFn(ctx, in)
+}
+
+func (m *checkoutHydrateMock) TriageAndPlan(ctx context.Context, in planner.Input) (CombinedTriagePlan, error) {
+	c, _, err := m.combinedStageFn(ctx, in)
+	return c, err
+}
+
+func (m *checkoutHydrateMock) TriageAndPlanStage(ctx context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
+	return m.combinedStageFn(ctx, in)
+}
+
+func (m *checkoutHydrateMock) Plan(ctx context.Context, in planner.Input) (string, error) {
+	p, _, err := m.planStageFn(ctx, in)
+	return p, err
+}
+
+func (m *checkoutHydrateMock) PlanStage(ctx context.Context, in planner.Input) (string, *StageRun, error) {
+	return m.planStageFn(ctx, in)
 }

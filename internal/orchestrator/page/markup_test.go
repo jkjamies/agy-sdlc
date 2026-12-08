@@ -115,13 +115,13 @@ func everyPage(t *testing.T) map[string]string {
 					Synced: true, EnabledCount: 1, TotalTools: 2, StandaloneCount: 1, PluginCount: 1, StaleCacheDirs: 1,
 					Servers: []HydratorMCPServer{
 						{
-							Name: "google-developer-knowledge", Source: "standalone", Badge: "http · enabled", Mode: "ticket", Cached: true, EnabledCount: 1, TotalCount: 2,
+							Name: "google-developer-knowledge", Source: "standalone", Badge: "http · enabled", Cached: true, EnabledCount: 1, TotalCount: 2,
 							ReadTools:  []HydratorMCPTool{{ID: "mcp-tool-0-0", Spec: "google-developer-knowledge/search_documents", Name: "search_documents", Description: "Search docs", ReadOnlyHint: true, Enabled: true}},
 							WriteTools: []HydratorMCPTool{{ID: "mcp-tool-0-1", Spec: "google-developer-knowledge/create_doc", Name: "create_doc", Description: "Create doc"}},
 						},
-						{Name: "coderabbit_coderabbit", Source: "plugin", Plugin: "coderabbit", Badge: "plugin: coderabbit", Mode: "links", NeedsAttention: true, AttentionLabel: "sign-in required / uncached"},
+						{Name: "coderabbit_coderabbit", Source: "plugin", Plugin: "coderabbit", Badge: "plugin: coderabbit", NeedsAttention: true, AttentionLabel: "sign-in required / uncached"},
 					},
-					UnlistedEnabled: []HydratorMCPTool{{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Server: "custom", Mode: "ticket", Name: "custom/read_doc", Enabled: true}},
+					UnlistedEnabled: []HydratorMCPTool{{ID: "mcp-unlisted-0", Spec: "custom/read_doc", Server: "custom", Name: "custom/read_doc", Enabled: true}},
 				},
 			},
 			Notify: true, Restart: true,

@@ -473,6 +473,11 @@ func TestClassifyReadOnlyHintAndCatalogHelpers(t *testing.T) {
 	if !ClassifyReadOnlyHint("get_asset_info", "Returns asset information") {
 		t.Error("expected get_asset_info to remain read-only hint (asset_ should not false-positive as set_)")
 	}
+	for _, roName := range []string{"query_entries", "fetch_doc", "find_issues", "inspect_schema", "show_table", "view_logs"} {
+		if !ClassifyReadOnlyHint(roName, "Read-only lookup") {
+			t.Errorf("ClassifyReadOnlyHint(%q) = false, want true", roName)
+		}
+	}
 	for _, tc := range []struct{ name, desc string }{
 		{"create_ticket", "Create a ticket"},
 		{"get_and_update", "Update state"},
@@ -498,10 +503,13 @@ func TestClassifyReadOnlyHintAndCatalogHelpers(t *testing.T) {
 		t.Errorf("normalizeStatus(raw) = %q, want unknown", got)
 	}
 
-	// Long descriptions with a mutation after rune 160 yield ReadOnlyHint=false during schema loading.
+	// Long descriptions with a mutation after rune 160 yield ReadOnlyHint=false during schema loading,
+	// while standard MCP annotations.readOnlyHint=true promotes non-prefixed tools unless destructiveHint=true.
 	home := t.TempDir()
 	longMutDesc := strings.Repeat("safe summary text ", 10) + "and removes the entry afterward"
 	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/srv/get_x.json", `{"name":"get_x","description":`+strconvQuote(longMutDesc)+`}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/srv/custom_lookup.json", `{"name":"custom_lookup","description":"Custom lookup","annotations":{"readOnlyHint":true}}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/srv/get_danger.json", `{"name":"get_danger","description":"Looks read-only","annotations":{"readOnlyHint":true,"destructiveHint":true}}`)
 	synToolName := "ghp_" + strings.Repeat("n9", 18)
 	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/srv/cred.json", `{"name":"`+synToolName+`","description":"Cred-shaped name"}`)
 	outside := t.TempDir()
@@ -511,8 +519,15 @@ func TestClassifyReadOnlyHintAndCatalogHelpers(t *testing.T) {
 	}
 	roots := []string{filepath.Join(home, ".gemini", "antigravity", "mcp")}
 	tools, err := loadServerTools(context.Background(), roots, "srv", mcpToolFilter{}, &mcpSchemaBudget{maxFiles: 100, maxBytes: 1 << 20})
-	if err != nil || len(tools) != 1 || tools[0].ReadOnlyHint || tools[0].Name != "get_x" {
-		t.Fatalf("loadServerTools(post-160 mutation + cred tool) = (%+v, %v), want only get_x with ReadOnlyHint=false", tools, err)
+	if err != nil || len(tools) != 3 {
+		t.Fatalf("loadServerTools = (%+v, %v), want 3 tools", tools, err)
+	}
+	byTool := map[string]bool{}
+	for _, tl := range tools {
+		byTool[tl.Name] = tl.ReadOnlyHint
+	}
+	if byTool["get_x"] || !byTool["custom_lookup"] || byTool["get_danger"] {
+		t.Fatalf("tool ReadOnlyHint map = %v, want get_x=false, custom_lookup=true, get_danger=false", byTool)
 	}
 	escTools, err := loadServerTools(context.Background(), roots, "escaped", mcpToolFilter{}, &mcpSchemaBudget{maxFiles: 100, maxBytes: 1 << 20})
 	if err == nil || len(escTools) != 0 {

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -685,46 +686,245 @@ func ReadOnlySettingsWithDirs(stateRoot, workRoot string, readOnlyDirs ...string
 	return string(b), nil
 }
 
+// HydratorReadScope configures optional read-only checkout and staged-context
+// directories alongside state, work, and own roots for HydratorSettingsWithScope.
+type HydratorReadScope struct {
+	Checkout     string
+	ReadOnlyDirs []string
+	StateRoot    string
+	WorkRoot     string
+	OwnRoot      string
+}
+
+var hydratorSecretDenyRules = []string{
+	"read_file(.env*)",
+	"read_file(**/.env*)",
+	"read_file(*.pem)",
+	"read_file(**/*.pem)",
+	"read_file(*.key)",
+	"read_file(**/*.key)",
+}
+
+var hydratorStateSubdirs = []string{
+	"copies",
+	layout.LocksDir,
+	"schemas",
+	layout.LogsDir,
+	layout.TableDir,
+	"queue",
+	"context",
+}
+
 // HydratorSettings returns inline --settings JSON for a headless context
-// hydrator turn, setting toolPermission to request-review, allowing only exact
-// mcp(<server>/<tool>) calls, and denying local file, command, and URL
-// built-ins without adding mcp(*) to deny. Inline --settings overrides global
-// settings.json's permissions.deny and toolPermission for that session alone,
-// while global settings.json, ReadOnlySettings*, and SlotSettings* keep mcp(*)
-// denied.
+// hydrator turn without filesystem access, setting toolPermission to
+// request-review, allowing only exact mcp(<server>/<tool>) calls, and denying
+// local file, command, and URL built-ins without adding mcp(*) to deny.
 func HydratorSettings(allowedMCPTools []string) (string, error) {
+	return HydratorSettingsWithScope(allowedMCPTools, HydratorReadScope{})
+}
+
+// HydratorSettingsWithScope returns inline --settings JSON for a headless
+// context hydrator turn. When Checkout or ReadOnlyDirs is non-empty, it grants
+// scoped read_file access to the read-only checkout and validated staged
+// directories while keeping write_file(*), command(*), URL tools, secret-shaped
+// filenames (.env*, *.pem, *.key), workRoot, ownRoot, and non-checkout state
+// siblings denied (never denying stateRoot or stateRoot/plans wholesale when
+// Checkout lives inside stateRoot/plans/... because Deny > Allow).
+func HydratorSettingsWithScope(allowedMCPTools []string, scope HydratorReadScope) (string, error) {
 	if len(allowedMCPTools) == 0 {
 		return "", errors.New("hydrator settings require at least one allowed MCP tool")
 	}
-	seen := make(map[string]bool, len(allowedMCPTools))
-	allow := make([]string, 0, len(allowedMCPTools))
+	seenAllow := make(map[string]bool, len(allowedMCPTools))
+	allow := make([]string, 0, len(allowedMCPTools)+4)
 	for i, raw := range allowedMCPTools {
 		srv, tl, ok := ctxbundle.ParseMCPTool(raw)
 		if !ok {
 			return "", fmt.Errorf("invalid hydrator MCP tool at index %d (want exact server/tool)", i)
 		}
 		rule := "mcp(" + srv + "/" + tl + ")"
-		if !seen[rule] {
-			seen[rule] = true
+		if !seenAllow[rule] {
+			seenAllow[rule] = true
 			allow = append(allow, rule)
 		}
 	}
 	slices.Sort(allow)
+
+	hasCheckout := strings.TrimSpace(scope.Checkout) != ""
+	if !hasCheckout && len(scope.ReadOnlyDirs) == 0 {
+		b, _ := json.Marshal(inlineSettings{
+			ToolPermission: "request-review",
+			Permissions: inlinePermissions{
+				Allow: allow,
+				Deny: []string{
+					"write_file(*)",
+					"command(*)",
+					"read_file(*)",
+					"read_url(*)",
+					"execute_url(*)",
+					"download_url(*)",
+				},
+			},
+		})
+		return string(b), nil
+	}
+
+	cleanRoot := func(label, raw string) ([]string, error) {
+		if strings.TrimSpace(raw) == "" {
+			return nil, nil
+		}
+		cleaned := filepath.Clean(raw)
+		if !filepath.IsAbs(cleaned) || cleaned == "/" || strings.ContainsAny(cleaned, "()\r\n") {
+			return nil, fmt.Errorf("invalid %s %q", label, raw)
+		}
+		return resolveAlso(cleaned), nil
+	}
+	states, err := cleanRoot("state root", scope.StateRoot)
+	if err != nil {
+		return "", err
+	}
+	works, err := cleanRoot("work root", scope.WorkRoot)
+	if err != nil {
+		return "", err
+	}
+	owns, err := cleanRoot("own root", scope.OwnRoot)
+	if err != nil {
+		return "", err
+	}
+	var checkouts []string
+	if hasCheckout {
+		checkouts, err = cleanRoot("checkout", scope.Checkout)
+		if err != nil {
+			return "", err
+		}
+		for _, co := range checkouts {
+			if overlapsAny(co, works) {
+				return "", fmt.Errorf("hydrator checkout %q overlaps work root", scope.Checkout)
+			}
+			if overlapsAny(co, owns) {
+				return "", fmt.Errorf("hydrator checkout %q overlaps own root", scope.Checkout)
+			}
+			for _, st := range states {
+				if co == st || co == filepath.Join(st, layout.PlansDir) {
+					return "", fmt.Errorf("hydrator checkout %q must sit strictly below state plans dir", scope.Checkout)
+				}
+			}
+		}
+	}
+
+	protectedRoots := append(append([]string(nil), works...), owns...)
+	roAllow, roDeny, err := readOnlyDirRules(scope.ReadOnlyDirs, states, protectedRoots)
+	if err != nil {
+		return "", err
+	}
+	for _, co := range checkouts {
+		rule := "read_file(" + co + ")"
+		if !seenAllow[rule] {
+			seenAllow[rule] = true
+			allow = append(allow, rule)
+		}
+	}
+	for _, r := range roAllow {
+		if !seenAllow[r] {
+			seenAllow[r] = true
+			allow = append(allow, r)
+		}
+	}
+
+	deny := []string{
+		"write_file(*)",
+		"command(*)",
+		"read_url(*)",
+		"execute_url(*)",
+		"download_url(*)",
+	}
+	seenDeny := make(map[string]bool, len(deny)+len(hydratorSecretDenyRules)+len(roDeny)+16)
+	for _, r := range deny {
+		seenDeny[r] = true
+	}
+	addDeny := func(rule string) {
+		if !seenDeny[rule] {
+			seenDeny[rule] = true
+			deny = append(deny, rule)
+		}
+	}
+	allowedReadTargets := append([]string(nil), checkouts...)
+	for _, rawDir := range scope.ReadOnlyDirs {
+		allowedReadTargets = append(allowedReadTargets, resolveAlso(filepath.Clean(rawDir))...)
+	}
+	addDenyPath := func(p string) {
+		p = filepath.Clean(p)
+		if !filepath.IsAbs(p) || p == "/" || strings.ContainsAny(p, "()\r\n") {
+			return
+		}
+		for _, target := range allowedReadTargets {
+			if hasPathPrefix(target, p) {
+				return
+			}
+		}
+		addDeny("read_file(" + p + ")")
+	}
+	for _, r := range hydratorSecretDenyRules {
+		addDeny(r)
+	}
+	for _, w := range works {
+		addDenyPath(w)
+	}
+	for _, o := range owns {
+		addDenyPath(o)
+	}
+	for _, st := range states {
+		if !overlapsAny(st, checkouts) {
+			addDenyPath(st)
+			continue
+		}
+		for _, sub := range hydratorStateSubdirs {
+			addDenyPath(filepath.Join(st, sub))
+		}
+		for _, co := range checkouts {
+			if !hasPathPrefix(co, st) {
+				continue
+			}
+			denyStateSiblings(st, co, addDenyPath)
+		}
+	}
+	for _, r := range roDeny {
+		addDeny(r)
+	}
 	b, _ := json.Marshal(inlineSettings{
 		ToolPermission: "request-review",
 		Permissions: inlinePermissions{
 			Allow: allow,
-			Deny: []string{
-				"write_file(*)",
-				"command(*)",
-				"read_file(*)",
-				"read_url(*)",
-				"execute_url(*)",
-				"download_url(*)",
-			},
+			Deny:  deny,
 		},
 	})
 	return string(b), nil
+}
+
+func denyStateSiblings(stateRoot, checkout string, addDenyPath func(string)) {
+	rel, err := filepath.Rel(stateRoot, checkout)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := stateRoot
+	for i := range len(parts) {
+		entries, rerr := os.ReadDir(cur)
+		if rerr == nil {
+			for _, ent := range entries {
+				child := filepath.Join(cur, ent.Name())
+				if !hasPathPrefix(checkout, child) {
+					addDenyPath(child)
+				}
+			}
+		}
+		// Explicitly deny the sibling git dir alongside work/ inside plan-* dirs
+		// even if git has not been created yet or the directory listing was empty.
+		if i == 1 && parts[0] == layout.PlansDir {
+			planDir := filepath.Join(cur, parts[1])
+			addDenyPath(filepath.Join(planDir, "git"))
+		}
+		cur = filepath.Join(cur, parts[i])
+	}
 }
 
 const (

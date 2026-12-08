@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -711,5 +712,52 @@ func TestExecutePlanTargetsInRound1BriefAndOmittedInFixResetBrief(t *testing.T) 
 	}
 	if !strings.Contains(p2, "<<<CHANGED-FILES-") || strings.Contains(p2, "<<<PLAN-TARGETS-") || strings.Contains(p2, "PLAN-TARGETS") {
 		t.Fatalf("Round 2 FixResetBrief should include CHANGED-FILES and omit PLAN-TARGETS:\n%s", p2)
+	}
+}
+
+func TestExecuteFixResetBriefUsesManifestOnlyContext(t *testing.T) {
+	t.Parallel()
+	const bodyText = "INLINE_ROUND1_CONTEXT_BODY"
+	sha := strings.Repeat("a", 64)
+
+	tk := newTask()
+	tk.Context = &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "T-1",
+		Items: []ctxbundle.Item{{
+			ID:         "c1",
+			Kind:       "comment",
+			Title:      "Ticket context item",
+			Body:       bodyText,
+			StagedFile: "01-c1.md",
+		}},
+		Attachments: []ctxbundle.Attachment{{
+			Name:     "01-c1.md",
+			SourceID: "overflow:c1",
+			Kind:     "text",
+			Size:     int64(len(bodyText)),
+			SHA256:   sha,
+		}},
+	}
+	ag := &fakeAgent{
+		t: t,
+		steps: []step{
+			{edit: write("site.txt", "v1\n"), outcome: "done", summary: "first try", convID: "conv-1", tokens: 500, contextTokens: 90_000},
+			{edit: write("site.txt", "v2\n"), outcome: "done", summary: "fixed build", convID: "conv-2", tokens: 300, contextTokens: 20_000},
+		},
+	}
+	root := t.TempDir()
+	ly := layout.Layout{Work: filepath.Join(root, "work"), State: filepath.Join(root, "state")}
+	deps := newDeps(t, ag, &fakeReviewer{results: []string{clean}}, checkScript{fail: map[string][]int{"build": {1}}})
+	deps.ContextDir = filepath.Join(root, "ctx")
+	res, err := Execute(context.Background(), tk, config(), ly, deps)
+	if err != nil || res.Outcome != task.ReadyForPR || len(ag.prompts) != 2 {
+		t.Fatalf("Execute() = %+v, %v (prompts=%d)", res, err, len(ag.prompts))
+	}
+	if !strings.Contains(ag.prompts[0], bodyText) {
+		t.Fatalf("Round 1 Brief missing inline context body:\n%s", ag.prompts[0])
+	}
+	if strings.Contains(ag.prompts[1], bodyText) || !strings.Contains(ag.prompts[1], "01-c1.md") {
+		t.Fatalf("Round 2 FixResetBrief should render manifest-only staged path:\n%s", ag.prompts[1])
 	}
 }

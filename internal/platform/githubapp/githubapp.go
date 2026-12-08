@@ -183,6 +183,125 @@ func validSegment(s string) bool {
 	return s != "" && s != "." && s != ".." && repoSegment.MatchString(s)
 }
 
+// Download streams a GitHub file or attachment from rawURL into dst up to
+// maxBytes, sending Authorization only to the initial GitHub origin and
+// stripping Authorization and Cookie headers across cross-origin redirects
+// while refusing non-HTTPS redirects (except loopback HTTP in tests). Returned
+// errors strip URL query strings and omit raw nested redirect errors so
+// pre-signed CDN parameters never leak.
+func (c Client) Download(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) (int64, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return 0, errors.New("invalid GitHub download URL")
+	}
+	cleanURL := sanitizeURL(u)
+	api := c.API
+	if api == "" {
+		api = "https://api.github.com"
+	}
+	apiURL, err := url.Parse(api)
+	if err != nil {
+		return 0, errors.New("invalid GitHub API URL")
+	}
+	apiLoopback := isLoopbackHost(apiURL.Hostname())
+	if !strings.EqualFold(u.Scheme, "https") && !(strings.EqualFold(u.Scheme, "http") && apiLoopback && isLoopbackHost(u.Hostname())) {
+		return 0, fmt.Errorf("refusing non-https GitHub download scheme %s", u.Scheme)
+	}
+	if maxBytes <= 0 {
+		maxBytes = 50 << 20
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return 0, fmt.Errorf("download GitHub attachment %s: build request failed", cleanURL)
+	}
+	if c.Auth != "" && isGitHubAuthHost(u, apiURL) {
+		req.Header.Set("Authorization", c.Auth)
+	}
+	hc := downloadClient(c.HTTP, apiLoopback)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, downloadError(cleanURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return 0, &Error{Status: resp.StatusCode, Body: resp.Status}
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return n, fmt.Errorf("download GitHub attachment %s: read failed", cleanURL)
+	}
+	if n > maxBytes {
+		return n, fmt.Errorf("GitHub attachment exceeds %d bytes", maxBytes)
+	}
+	return n, nil
+}
+
+type downloadRedirectError struct {
+	msg string
+}
+
+func (e downloadRedirectError) Error() string { return e.msg }
+
+func sanitizeURL(u *url.URL) string {
+	cp := *u
+	cp.User = nil
+	cp.RawQuery = ""
+	cp.Fragment = ""
+	return cp.String()
+}
+
+func downloadError(cleanURL string, err error) error {
+	op := "request"
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if ue.Op != "" {
+			op = ue.Op
+		}
+		var redirErr downloadRedirectError
+		if errors.As(ue.Err, &redirErr) {
+			return fmt.Errorf("download GitHub attachment %s: %s failed: %s", cleanURL, op, redirErr.msg)
+		}
+	}
+	return fmt.Errorf("download GitHub attachment %s: %s failed", cleanURL, op)
+}
+
+func isGitHubAuthHost(u, apiURL *url.URL) bool {
+	h := strings.ToLower(u.Hostname())
+	if h == "github.com" || h == "api.github.com" {
+		return true
+	}
+	return apiURL != nil && strings.EqualFold(h, apiURL.Hostname())
+}
+
+func downloadClient(base *http.Client, allowLoopbackHTTP bool) *http.Client {
+	hc := &http.Client{Timeout: 2 * time.Minute}
+	var prev func(*http.Request, []*http.Request) error
+	if base != nil {
+		*hc = *base
+		if hc.Timeout <= 0 {
+			hc.Timeout = 2 * time.Minute
+		}
+		prev = base.CheckRedirect
+	}
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return downloadRedirectError{msg: fmt.Sprintf("GitHub download redirected %d times", len(via))}
+		}
+		if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+			if !strings.EqualFold(req.URL.Scheme, "https") && !(allowLoopbackHTTP && strings.EqualFold(req.URL.Scheme, "http") && isLoopbackHost(req.URL.Hostname())) {
+				return downloadRedirectError{msg: fmt.Sprintf("GitHub download redirected to non-https scheme %s", req.URL.Scheme)}
+			}
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		return nil
+	}
+	return hc
+}
+
 // JobLogTail fetches the bounded trailing lines of a GitHub Actions job log,
 // validating owner, repo, and jobID, stripping Authorization across
 // cross-origin redirects, restricting redirects to GitHub and Azure Actions

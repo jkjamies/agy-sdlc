@@ -110,6 +110,12 @@ kept between runs, so a run fetches only what changed since the last one.
   local clone share the time a run gives its clone. A copy's first fetch
   brings one commit whole, as a fresh clone does, and later ones what
   changed. When the time runs out, nothing is tried again.
+- **Read-only local blob lookup (`Copies.Blob`):** serves bounded `git cat-file
+  blob <sha>:<path>` reads directly from an already-cached bare copy under its
+  `copy-<name>` lock (validating 40-hex commit SHAs, clean repo-relative paths,
+  and symlink-free copy layout without touching the network or modifying the
+  copy) as a zero-API fast path for native GitHub `blob/<sha>` permalink
+  hydration ([hydrator](/modules/hydrator.md)).
 
 *Why nothing in the copy is trusted:* the repo's checks run as the same user
 as the worker, so they could have written the copy between runs, and a

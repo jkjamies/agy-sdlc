@@ -938,7 +938,7 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 	h := ctx.row.Hydration
 	hasRun := hasStageRun(ctx.runs, store.StageHydrate)
 	outcome := latestStageOutcome(ctx.runs, store.StageHydrate)
-	hasWarn := outcome == "failed" || h.MCPWarnings > 0 || h.LinkWarnings > 0
+	hasWarn := outcome == "failed" || outcome == "capped" || h.MCPWarnings > 0 || h.LinkWarnings > 0
 	switch {
 	case ctx.isSchedule:
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "schedule"
@@ -964,6 +964,8 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 			st.Caption = pluralCount(h.LinkWarnings, "link warn")
 		case h.MCPWarnings > 0:
 			st.Caption = pluralCount(h.MCPWarnings, "warning")
+		case outcome == "capped":
+			st.Caption = "token cap"
 		default:
 			st.Caption = "soft failure"
 		}
@@ -983,8 +985,6 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "disabled"
 	case h.MCPTools == 0:
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "0 tools"
-	case h.HasBundle && h.TotalLinks == 0 && !h.MCPTicketMode:
-		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "no links"
 	case ctx.row.State == store.Found || ctx.row.State == store.Triaged:
 		st.State, st.Kind = StageTodo, KindLLM
 		if h.TotalLinks > 0 {
@@ -993,12 +993,7 @@ func deriveHydratorMCP(ctx workflowCtx, liveHydrate bool) WorkflowStage {
 			st.Caption = "pending"
 		}
 	default:
-		st.State, st.Kind = StageSkipped, KindGo
-		if (h.HasBundle && h.TotalLinks > 0) || h.MCPTicketMode {
-			st.Caption = "not run"
-		} else {
-			st.Caption = "no links"
-		}
+		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "not run"
 	}
 	st.KindLabel = stageKindLabel(st.Kind)
 	finalizeStage(&st)

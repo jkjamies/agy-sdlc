@@ -626,3 +626,45 @@ func TestNewRepoDisablesAutoGCAndMaintenance(t *testing.T) {
 		}
 	}
 }
+
+func TestCopiesBlob(t *testing.T) {
+	t.Parallel()
+	src, _ := newRepo(t)
+	sha := commit(t, src, "dir/hello.txt", "line1\nline2\n")
+	cloneURL := "file://" + src.WorkTree
+	c := newCopies(t)
+	if _, ok := c.Blob(t.Context(), cloneURL, sha, "dir/hello.txt"); ok {
+		t.Fatal("Blob before Clone = true, want false")
+	}
+	if err := c.Clone(t.Context(), cloneURL, "main", runRepo(t)); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := c.Blob(t.Context(), cloneURL, sha, "dir/hello.txt")
+	if !ok || string(got) != "line1\nline2\n" {
+		t.Fatalf("Blob(full SHA) = (%q, %v), want line1\\nline2\\n", got, ok)
+	}
+	gotShort, ok := c.Blob(t.Context(), cloneURL, sha[:7], "dir/hello.txt")
+	if !ok || string(gotShort) != "line1\nline2\n" {
+		t.Fatalf("Blob(short SHA) = (%q, %v), want line1\\nline2\\n", gotShort, ok)
+	}
+	for _, bad := range []struct{ rev, path string }{
+		{sha, "missing.txt"},
+		{sha, "../escape"},
+		{sha, "/abs/path"},
+		{sha, ".git/config"},
+		{"not-a-sha", "dir/hello.txt"},
+		{sha[:5], "dir/hello.txt"},
+	} {
+		if _, ok := c.Blob(t.Context(), cloneURL, bad.rev, bad.path); ok {
+			t.Errorf("Blob(%q, %q) = true, want false", bad.rev, bad.path)
+		}
+	}
+	held, err := lock.Acquire(c.Locks, "copy-"+copyName(cloneURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held()
+	if _, ok := c.Blob(t.Context(), cloneURL, sha, "dir/hello.txt"); ok {
+		t.Fatal("Blob while copy lock held = true, want false without blocking")
+	}
+}

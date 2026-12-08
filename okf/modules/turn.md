@@ -46,9 +46,11 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `prompts/approved_defaults.md` when `Task.Questions` is non-empty,
   numbered, per-item scrubbed via `secretscan.Found`, clipped to
   `MaxQuestions = 8 KiB`, and subordinate to the ticket and repository
-  instructions), hydrated ticket context (`CONTEXT` in `Brief` and
-  `ResolveBrief`, scrubbed per field via `secretscan.Found` and naming any
-  worker-staged `/tmp/agy-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
+  instructions), hydrated ticket context (`CONTEXT` in `Brief` with up to 2 KiB
+  inline per item and in `ResolveBrief` and `FixResetBrief` via
+  `Prompts.ManifestOnlyContext` using manifest-only 1-line summaries plus staged
+  `/tmp/agy-ctx-*/*.md` file paths, scrubbed per field via `secretscan.Found`
+  and naming any worker-staged `/tmp/agy-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
   input) and scoping checkout read, write, protected-path, and command rules
   (advertising safe quoted `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...`

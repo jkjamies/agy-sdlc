@@ -967,12 +967,12 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 	o.Hydrate = func(context.Context, store.Record, []tickets.Source, ...string) (*ctxbundle.Bundle, error) {
 		return nil, nil
 	}
-	o.HydrateMCP = func(context.Context, store.Record, *ctxbundle.Bundle, []string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+	o.HydrateMCP = func(context.Context, store.Record, *ctxbundle.Bundle) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 		return nil, nil, "", nil
 	}
 	_, err := e.editHydrator(func(hc *ctxbundle.Config) error {
 		hc.MCP = ctxbundle.MCPConfig{
-			Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Mode: ctxbundle.MCPModeTicket, Tools: []string{"search_docs"}}},
+			Servers: []ctxbundle.MCPServerConfig{{Name: "docs", Tools: []string{"search_docs"}}},
 		}
 		return nil
 	}, "enabled docs tool")
