@@ -660,3 +660,125 @@ func TestDiscoverEnabledPluginServersOmittedFromMCPListAndOverrides(t *testing.T
 		t.Fatalf("disabled plugin server offplugin_hidden should be skipped: %+v", byName["offplugin_hidden"])
 	}
 }
+
+func TestParseMCPListTableAndPluginListOutput(t *testing.T) {
+	t.Parallel()
+
+	pipeTable := strings.Join([]string{
+		"\x1b[1m| NAME | TRANSPORT | STATE | COMMAND |\x1b[0m",
+		"|------+-----------+-------+---------|",
+		"| docs | http | connected | curl -H secret |",
+		"| issues | sse | unauthenticated | npx issues |",
+		"| local | stdio | ready | bin --flag |",
+		"| off | stdio | disabled | bin |",
+		"| bad/name | stdio | enabled | ignored |",
+		"",
+	}, "\n")
+	rows, ok := parseMCPListTable(pipeTable)
+	if !ok {
+		t.Fatal("parseMCPListTable(pipeTable) ok = false, want true")
+	}
+	if len(rows) != 4 {
+		t.Fatalf("parseMCPListTable(pipeTable) len = %d (%+v), want 4", len(rows), rows)
+	}
+	if rows["docs"] != (cliMCPRow{transport: "http", status: ctxbundle.MCPStatusConnected}) {
+		t.Errorf("rows[docs] = %+v, want http/connected", rows["docs"])
+	}
+	if rows["issues"] != (cliMCPRow{transport: "sse", status: ctxbundle.MCPStatusDisconnected}) {
+		t.Errorf("rows[issues] = %+v, want sse/disconnected", rows["issues"])
+	}
+	if rows["local"] != (cliMCPRow{transport: "stdio", status: ctxbundle.MCPStatusEnabled}) {
+		t.Errorf("rows[local] = %+v, want stdio/enabled", rows["local"])
+	}
+	if rows["off"] != (cliMCPRow{transport: "stdio", status: ctxbundle.MCPStatusDisabled}) {
+		t.Errorf("rows[off] = %+v, want stdio/disabled", rows["off"])
+	}
+	if _, badOK := parseMCPListTable("no header here\njust text\n"); badOK {
+		t.Error("parseMCPListTable(unrecognized) = true, want false")
+	}
+
+	if en, dis, emptyOK := parsePluginListOutput("No plugins installed.\n"); !emptyOK || len(en) != 0 || len(dis) != 0 {
+		t.Fatalf("parsePluginListOutput(empty) = (%v, %v, %v), want empty ok", en, dis, emptyOK)
+	}
+	pipePlugins := "| PLUGIN | STATE |\n|--------+-------|\n| alpha | enabled |\n| beta | disabled |\n"
+	en, dis, pOK := parsePluginListOutput(pipePlugins)
+	if !pOK || !slices.Equal(en, []string{"alpha"}) || !slices.Equal(dis, []string{"beta"}) {
+		t.Fatalf("parsePluginListOutput(pipe) = (%v, %v, %v), want ([alpha], [beta], true)", en, dis, pOK)
+	}
+	wrappedJSON := `{"plugins":[{"name":"one","enabled":true},{"name":"two","enabled":false},{"name":"three","status":"disabled"}]}`
+	enJ, disJ, jOK := parsePluginListOutput(wrappedJSON)
+	if !jOK || !slices.Equal(enJ, []string{"one"}) || !slices.Equal(disJ, []string{"three", "two"}) {
+		t.Fatalf("parsePluginListOutput(json) = (%v, %v, %v), want ([one], [three two], true)", enJ, disJ, jOK)
+	}
+	if _, _, badPlugin := parsePluginListOutput("   \n"); badPlugin {
+		t.Error("parsePluginListOutput(blank) = true, want false")
+	}
+	if _, _, badText := parsePluginListOutput("unrelated status message"); badText {
+		t.Error("parsePluginListOutput(unrelated) = true, want false")
+	}
+}
+
+func TestClassifyReadOnlyHintEdgeCases(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		desc string
+		want bool
+	}{
+		{name: "GET_ISSUE", desc: "Fetch issue details", want: true},
+		{name: "describe_service", desc: "Describe service metadata", want: true},
+		{name: "answer_query", desc: "Answer developer documentation questions", want: true},
+		{name: "lookup_entry", desc: "Lookup catalog entry", want: true},
+		{name: "read_document", desc: "Read document contents", want: true},
+		{name: "get-and-delete", desc: "Read-only", want: false},
+		{name: "list.modify", desc: "List entries", want: false},
+		{name: "search_publish", desc: "Search docs", want: false},
+		{name: "get_ticket", desc: "Assigns the ticket to a user", want: false},
+		{name: "list_jobs", desc: "Cancels stalled jobs", want: false},
+		{name: "view_thread", desc: "Reopens or resolves the thread", want: false},
+		{name: "fetch_user", desc: "Modifies cached session", want: false},
+	} {
+		if got := ClassifyReadOnlyHint(tc.name, tc.desc); got != tc.want {
+			t.Errorf("ClassifyReadOnlyHint(%q, %q) = %v, want %v", tc.name, tc.desc, got, tc.want)
+		}
+	}
+}
+
+func TestDiscoverSkipsPluginReportedBothEnabledAndDisabled(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeMCPTestFile(t, home, ".gemini/config/plugins/docs/mcp_config.json", `{
+  "mcpServers": {"search": {"command":"npx"}}
+}`)
+	writeMCPTestFile(t, home, ".gemini/config/plugins/good/mcp_config.json", `{
+  "mcpServers": {"read": {"command":"npx"}}
+}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/docs_search/get_doc.json", `{"name":"get_doc","description":"Read doc"}`)
+	writeMCPTestFile(t, home, ".gemini/antigravity/mcp/good_read/get_item.json", `{"name":"get_item","description":"Read item"}`)
+
+	agyBin := writeFakeAgy(t, fakeAgyFixture{
+		MCPOut: "No MCP servers configured.\n",
+		PluginOut: strings.Join([]string{
+			"Installed plugins:",
+			"- docs (enabled, 1.0.0)",
+			"- docs (disabled, 1.0.0)",
+			"- good (enabled, 1.0.0)",
+			"",
+		}, "\n"),
+	})
+	cat, err := (MCPDiscoverer{Bin: agyBin, HomeDir: home}).Discover(context.Background())
+	if err != nil {
+		t.Fatalf("Discover = %v", err)
+	}
+	byName := map[string]ctxbundle.MCPServer{}
+	for _, s := range cat.Servers {
+		byName[s.Name] = s
+	}
+	if _, leaked := byName["docs_search"]; leaked {
+		t.Fatalf("plugin reported both enabled and disabled must be skipped, got %+v", byName["docs_search"])
+	}
+	good, ok := byName["good_read"]
+	if !ok || !good.Cached || len(good.Tools) != 1 || good.Tools[0].Name != "get_item" {
+		t.Fatalf("enabled-only plugin server = (%+v, %v), want cached get_item", good, ok)
+	}
+}
