@@ -563,27 +563,6 @@ func copyLogsToArchive(srcOut, dstLogs string) {
 	}
 }
 
-func readRegularInRoot(root *os.Root, name string, limit int64) ([]byte, bool) {
-	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, false
-	}
-	return readRegularInRootVerified(root, name, info, limit)
-}
-
-func readRegularInRootVerified(root *os.Root, name string, info fs.FileInfo, limit int64) ([]byte, bool) {
-	f, err := openVerifiedRegular(root, name, info)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, limit))
-	if err != nil {
-		return nil, false
-	}
-	return b, true
-}
-
 func pruneArchivedPasses(attemptsRoot string, limit int) {
 	entries, err := os.ReadDir(attemptsRoot)
 	if err != nil {
