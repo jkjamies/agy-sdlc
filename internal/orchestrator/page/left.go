@@ -18,20 +18,21 @@ import (
 // findings), the last round's agent step log on a non-publishable run without a
 // failing check, and the patch. All of it is the worker's word, shown as text.
 type RunLeft struct {
-	TaskID     string
-	Mode       string
-	StartedAt  time.Time
-	FinishedAt time.Time
-	Outcome    string
-	Reason     string
-	Summary    string
-	Rounds     []RoundSummary
-	Usage      task.Usage
-	Steps      string // the end of the last round's agent step log, when no check failed
-	StepsAt    string // where the agent's step log is
-	Patch      string
-	PatchCut   bool   // the patch ran past what is shown
-	PatchAt    string // where the patch is, whole
+	TaskID              string
+	Mode                string
+	StartedAt           time.Time
+	FinishedAt          time.Time
+	Outcome             string
+	Reason              string
+	ReviewSkippedReason string
+	Summary             string
+	Rounds              []RoundSummary
+	Usage               task.Usage
+	Steps               string // the end of the last round's agent step log, when no check failed
+	StepsAt             string // where the agent's step log is
+	Patch               string
+	PatchCut            bool   // the patch ran past what is shown
+	PatchAt             string // where the patch is, whole
 	// Missing says what the outputs don't hold that the result names.
 	Missing []string
 }
@@ -55,7 +56,6 @@ type LeftReview struct {
 	Seconds    float64
 	Clean      bool
 	Blocking   int
-	Filtered   int
 	BySeverity map[string]int
 	Incomplete string
 	Findings   []LeftFinding
@@ -96,7 +96,6 @@ type RunProgress struct {
 	Round          int
 	MaxRounds      int
 	ReviewsUsed    int
-	MaxReviews     int
 	ReviewStats    task.ReviewStats
 	CheckFixes     int
 	MaxCheckFixes  int

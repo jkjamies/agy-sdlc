@@ -347,6 +347,9 @@ func (r *runner) unsafeCheckpointPatch(ctx context.Context, patch []byte, hits, 
 
 func (r *runner) finish(o task.Outcome, reason string) task.Result {
 	r.res.Outcome, r.res.Reason, r.res.FinishedAt = o, reason, r.d.Now()
+	if o != task.ReadyForPR {
+		r.res.ReviewSkippedReason = ""
+	}
 	if r.t.PR != nil {
 		r.res.Threads, r.res.FailedChecks, r.res.PRComments = r.threadOutcomes(), r.checkOutcomes(), r.commentOutcomes()
 	}

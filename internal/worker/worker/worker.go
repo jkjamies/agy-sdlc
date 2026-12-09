@@ -785,13 +785,17 @@ func telemetryFromResult(t task.Task, res task.Result) *queue.DoneTelemetry {
 		stats = clampReviewStats(*res.ReviewStats)
 	}
 	var agentSec, checkSec, reviewSec float64
-	for _, rd := range res.Rounds {
+	reviewFixed := false
+	for i, rd := range res.Rounds {
 		agentSec += cleanSeconds(rd.AgentSeconds)
 		for _, ch := range rd.Checks {
 			checkSec += cleanSeconds(ch.Seconds)
 		}
 		if rd.Review != nil {
 			reviewSec += cleanSeconds(rd.Review.Seconds)
+			if i+1 < len(res.Rounds) && !rd.Review.Clean && rd.Review.Incomplete == "" {
+				reviewFixed = true
+			}
 		}
 	}
 	return &queue.DoneTelemetry{
@@ -802,6 +806,7 @@ func telemetryFromResult(t task.Task, res task.Result) *queue.DoneTelemetry {
 		Tokens:        max(res.TotalTokens, 0),
 		Usage:         res.Usage(),
 		Reviews:       max(res.ReviewsUsed, 0),
+		ReviewFixed:   reviewFixed,
 		ReviewStats:   stats,
 		AgentSeconds:  cleanSeconds(agentSec),
 		CheckSeconds:  cleanSeconds(checkSec),

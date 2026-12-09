@@ -26,12 +26,18 @@ func deriveWorkerStages(ctx workflowCtx) map[string]WorkflowStage {
 			case string(task.StageChecks):
 				out["agent"] = WorkflowStage{State: StageDone, Caption: roundCaption(p.Round)}
 				out["checks"] = WorkflowStage{State: StageActive, Caption: liveChecksCaption(p)}
+				if liveReviewRan(p) {
+					out["review"] = WorkflowStage{State: StageDone, Caption: liveReviewDoneCaption(p)}
+				}
 			case string(task.StageReview):
 				out["agent"] = WorkflowStage{State: StageDone, Caption: roundCaption(p.Round)}
 				out["checks"] = WorkflowStage{State: StageDone, Caption: liveChecksDoneCaption(p)}
 				out["review"] = WorkflowStage{State: StageActive, Caption: liveReviewCaption(p)}
 			default:
 				out["agent"] = WorkflowStage{State: StageActive, Caption: liveAgentCaption(p)}
+				if liveReviewRan(p) {
+					out["review"] = WorkflowStage{State: StageDone, Caption: liveReviewDoneCaption(p)}
+				}
 			}
 			return out
 		}
@@ -66,11 +72,7 @@ func deriveWorkerStages(ctx workflowCtx) map[string]WorkflowStage {
 		if capText := skippedReviewCaption(row, ctx.lastRun, ctx.hasWorker, ctx.left); capText != "" {
 			out["review"] = WorkflowStage{State: StageSkipped, Caption: capText}
 		} else {
-			revCap := "clean"
-			if containsAnyLower(row.Reason, "bypassed") {
-				revCap = "bypassed findings"
-			}
-			out["review"] = WorkflowStage{State: StageDone, Caption: revCap}
+			out["review"] = WorkflowStage{State: StageDone, Caption: doneReviewCaption(row, ctx.lastRun, ctx.hasWorker, ctx.left)}
 		}
 		return out
 	}
@@ -146,7 +148,7 @@ func deriveDoneWorkerStages(row Row, left *RunLeft, out map[string]WorkflowStage
 		if capText := skippedReviewCaption(row, store.Run{}, false, dl); capText != "" {
 			out["review"] = WorkflowStage{State: StageSkipped, Caption: capText}
 		} else {
-			out["review"] = WorkflowStage{State: StageDone, Caption: "clean"}
+			out["review"] = WorkflowStage{State: StageDone, Caption: doneReviewCaption(row, store.Run{}, false, dl)}
 		}
 		return out
 	}
@@ -364,6 +366,48 @@ func liveReviewCaption(p *RunProgress) string {
 	return "reviewing"
 }
 
+func liveReviewRan(p *RunProgress) bool {
+	if p == nil {
+		return false
+	}
+	for _, r := range p.Rounds {
+		if r.Review != nil && r.Review.Incomplete == "" {
+			return true
+		}
+	}
+	return p.ReviewsUsed > 0
+}
+
+func liveReviewDoneCaption(p *RunProgress) string {
+	for i := len(p.Rounds) - 1; i >= 0; i-- {
+		if r := p.Rounds[i].Review; r != nil && r.Incomplete == "" {
+			if r.Clean {
+				return "clean"
+			}
+			return "findings"
+		}
+	}
+	return "reviewed"
+}
+
+func doneReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunLeft) string {
+	if containsAnyLower(row.Reason, "bypassed") || (left != nil && containsAnyLower(left.Reason, "bypassed")) {
+		return "bypassed findings"
+	}
+	if left != nil && len(left.Rounds) > 0 {
+		lastVerdict := left.Rounds[len(left.Rounds)-1].Verdict
+		if countRoundReviewFixes(left.Rounds, false, 0) > 0 && lastVerdict != "clean after finding triage" {
+			return "fixed"
+		}
+		if containsAnyLower(lastVerdict, "fixed after review") || containsAnyLower(left.Reason, "addressing coderabbit cli findings") {
+			return "fixed"
+		}
+	} else if containsAnyLower(row.Reason, "addressing coderabbit cli findings") || (hasWorker && lastRun.ReviewFixed) {
+		return "fixed"
+	}
+	return "clean"
+}
+
 func queuedWorkerCaption(row Row) string {
 	if row.Running {
 		return "running"
@@ -433,6 +477,12 @@ func skippedReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunL
 	}
 	var lastVerdict, leftReason string
 	if left != nil {
+		switch left.ReviewSkippedReason {
+		case task.ReviewSkippedLowRisk:
+			return "low risk"
+		case task.ReviewSkippedResolve:
+			return "PR fix round"
+		}
 		leftReason = left.Reason
 		for _, round := range left.Rounds {
 			if round.Review != nil {
@@ -453,6 +503,8 @@ func skippedReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunL
 	}{
 		{"clean merge", []string{"clean 3-way merge", "clean merge"}},
 		{"no diff", []string{"without changing anything", "without a change"}},
+		{"low risk", []string{"low-risk", "low risk"}},
+		{"PR fix round", []string{"pr fix round"}},
 	} {
 		for _, text := range texts {
 			if containsAnyLower(text, tc.subs...) {
@@ -461,6 +513,16 @@ func skippedReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunL
 		}
 	}
 	if left == nil && hasWorker && lastRun.ReviewStats.CLIReviews == 0 {
+		if row.Task.Kind == task.KindResolve {
+			return "PR fix round"
+		}
+		risk := row.Task.Risk
+		if risk == "" && lastRun.Stage != store.StageFix {
+			risk = row.Risk
+		}
+		if !row.Task.NoPR && strings.EqualFold(strings.TrimSpace(risk), task.RiskLow) {
+			return "low risk"
+		}
 		return "0 reviews"
 	}
 	return ""
@@ -474,7 +536,7 @@ func stoppedAtWorkerChecks(row Row, left *RunLeft) bool {
 }
 
 func stoppedAtWorkerReview(row Row, left *RunLeft) bool {
-	if containsAnyLower(row.Reason, "coderabbit findings after", "budget of coderabbit reviews", "tree changed during review", "tree changed while coderabbit", "findings left unaddressed") {
+	if containsAnyLower(row.Reason, "tree changed during review", "tree changed while coderabbit", "findings left unaddressed") {
 		return true
 	}
 	if left != nil && len(left.Rounds) > 0 {
@@ -506,9 +568,6 @@ func stoppedChecksCaption(row Row, left *RunLeft) string {
 
 func stoppedReviewCaption(row Row) string {
 	base := "review findings"
-	if containsAnyLower(row.Reason, "budget of coderabbit reviews", "coderabbit findings after") {
-		base = "reviews spent"
-	}
 	if row.Can(ActionContinue) {
 		return base + " · Continue"
 	}

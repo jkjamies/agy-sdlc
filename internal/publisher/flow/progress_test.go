@@ -45,7 +45,6 @@ func TestDirsProgressChecksOutStageFirstAndRedactsSecrets(t *testing.T) {
 		Round:          2,
 		MaxRounds:      4,
 		ReviewsUsed:    1,
-		MaxReviews:     10,
 		CheckFixes:     1,
 		MaxCheckFixes:  4,
 		TotalTokens:    4200,

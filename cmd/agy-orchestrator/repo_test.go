@@ -1260,7 +1260,6 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 	args := []string{
 		"set", "other",
 		"--max-check-fixes", "6",
-		"--max-reviews", "12",
 		"--minor-threshold", "0",
 		"--max-tokens", "12000000",
 		"--max-duration", "4h",
@@ -1274,16 +1273,15 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Budget.CheckFixes() != 6 || cfg.Budget.Reviews() != 12 || cfg.Budget.Minors() != 0 || cfg.Budget.Tokens() != 12_000_000 || cfg.Budget.Duration() != 4*time.Hour || cfg.Spend.Tokens() != 120_000_000 || cfg.Spend.Reviews() != 80 {
+	if cfg.Budget.CheckFixes() != 6 || cfg.Budget.Minors() != 0 || cfg.Budget.Tokens() != 12_000_000 || cfg.Budget.Duration() != 4*time.Hour || cfg.Spend.Tokens() != 120_000_000 || cfg.Spend.Reviews() != 80 {
 		t.Fatalf("loaded caps = budget %+v, spend %+v", cfg.Budget, cfg.Spend)
 	}
 	st := s.State()
-	if len(st.Repos) != 2 || st.Repos[1].MaxCheckFixes != "6" || st.Repos[1].MaxReviews != "12" || st.Repos[1].MinorThreshold != "0" || !strings.Contains(st.Repos[1].Limits, "6 check fixes · 12 reviews (minor ≥ 0)") {
+	if len(st.Repos) != 2 || st.Repos[1].MaxCheckFixes != "6" || st.Repos[1].MinorThreshold != "0" || !strings.Contains(st.Repos[1].Limits, "6 check fixes · minor ≥ 0") {
 		t.Fatalf("Setup state repo[1] = %+v", st.Repos)
 	}
 	for _, bad := range [][]string{
 		{"--max-check-fixes", "11"},
-		{"--max-reviews", "16"},
 		{"--minor-threshold", "11"},
 		{"--max-tokens", "9999"},
 		{"--max-duration", "5m"},
@@ -1300,7 +1298,6 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 		Repo:           "other",
 		Base:           "main",
 		MaxCheckFixes:  "4",
-		MaxReviews:     "11",
 		MinorThreshold: "3",
 		MaxTokens:      "9000000",
 		MaxDuration:    "3h30m",
@@ -1311,20 +1308,19 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 		t.Fatalf("s.Repo(update limits) = %v", err)
 	}
 	cfg, err = e.loadRepo("other")
-	if err != nil || cfg.Budget.CheckFixes() != 4 || cfg.Budget.Reviews() != 11 || cfg.Budget.Minors() != 3 || cfg.Spend.Tokens() != 90_000_000 || cfg.Spend.Reviews() != 70 {
+	if err != nil || cfg.Budget.CheckFixes() != 4 || cfg.Budget.Minors() != 3 || cfg.Spend.Tokens() != 90_000_000 || cfg.Spend.Reviews() != 70 {
 		t.Fatalf("after s.Repo(update): %+v, %v", cfg, err)
 	}
 	if _, err := s.Repo(page.RepoForm{Repo: "other", Base: "main"}); err != nil {
 		t.Fatalf("s.Repo(clear limits) = %v", err)
 	}
 	cfg, err = e.loadRepo("other")
-	if err != nil || cfg.Budget.CheckFixes() != repoconfig.DefaultCheckFixes || cfg.Budget.Reviews() != repoconfig.DefaultMaxReviews || cfg.Budget.Minors() != repoconfig.DefaultMinorThreshold {
+	if err != nil || cfg.Budget.CheckFixes() != repoconfig.DefaultCheckFixes || cfg.Budget.Minors() != repoconfig.DefaultMinorThreshold {
 		t.Fatalf("after s.Repo(clear): %+v, %v", cfg, err)
 	}
 
 	for _, badForm := range []page.RepoForm{
 		{Repo: "other", Base: "main", MaxCheckFixes: "11"},
-		{Repo: "other", Base: "main", MaxReviews: "16"},
 		{Repo: "other", Base: "main", MinorThreshold: "11"},
 		{Repo: "other", Base: "main", MaxTokens: "100"},
 		{Repo: "other", Base: "main", MaxDuration: "5m"},

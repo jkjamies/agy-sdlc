@@ -388,7 +388,7 @@ func (s *setup) State() page.SetupState {
 			r.Checks = append(r.Checks, ch.Name+": "+strings.Join(ch.Command, " "))
 		}
 		if en.Err == nil {
-			r.Limits = fmt.Sprintf("%d check fixes · %d reviews (minor ≥ %d)", cfg.Budget.CheckFixes(), cfg.Budget.Reviews(), cfg.Budget.Minors())
+			r.Limits = fmt.Sprintf("%d check fixes · minor ≥ %d", cfg.Budget.CheckFixes(), cfg.Budget.Minors())
 		} else {
 			r.Problem = en.Err.Error()
 			if i >= 0 {

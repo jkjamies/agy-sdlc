@@ -436,7 +436,7 @@ func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
 	f := newFixture()
 	s := &setupFake{
 		state: SetupState{GitHub: GitHubState{Owner: "jkjamies", ClientID: "Iv23li<x>", CommitAuthor: "owner", MaxRounds: 12},
-			Repos: []RepoState{{Name: "kodalitywasm", Limits: "5 check fixes · 10 reviews (minor ≥ 2)", MaxCheckFixes: "4", MaxReviews: "11", MinorThreshold: "3", MaxTokens: "9000000", MaxDuration: "4h0m0s", SpendTokens: "90000000", SpendReviews: "70"}},
+			Repos: []RepoState{{Name: "kodalitywasm", Limits: "5 check fixes · minor ≥ 2", MaxCheckFixes: "4", MinorThreshold: "3", MaxTokens: "9000000", MaxDuration: "4h0m0s", SpendTokens: "90000000", SpendReviews: "70"}},
 			Agy:   AgyState{Settings: "/h/.gemini/antigravity-cli/settings.json", Missing: []string{"write_file(/h/.agy-sdlc/work/)"}}},
 		file: FileView{Title: "The orchestrator config", Path: "/h/.agy-sdlc/orchestrator.json", Content: `{"github": "</textarea><script>x</script>"}`},
 	}
@@ -444,8 +444,7 @@ func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
 	key := "/" + testKey + "/"
 	body := f.get(t, key+"setup").Body.String()
 	for _, want := range []string{`value="Iv23li&lt;x&gt;"`, `<option value="owner" selected>`, `id="app-rounds" name="max_rounds" type="number" min="1" max="15" value="12"`,
-		"5 check fixes · 10 reviews (minor ≥ 2)", `id="repo-check-fixes-kodalitywasm" name="max_check_fixes" type="number" min="0" max="10" value="4"`,
-		`id="repo-max-reviews-kodalitywasm" name="max_reviews" type="number" min="1" max="15" value="11"`,
+		"5 check fixes · minor ≥ 2", `id="repo-check-fixes-kodalitywasm" name="max_check_fixes" type="number" min="0" max="10" value="4"`,
 		`id="repo-minor-threshold-kodalitywasm" name="minor_threshold" type="number" min="0" max="10" value="3"`,
 		`id="repo-spend-reviews-kodalitywasm" name="spend_reviews" type="number" min="1" max="200" value="70"`,
 		"write_file(/h/.agy-sdlc/work/)",
@@ -541,7 +540,7 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	for _, want := range []string{
 		`<span class="tag repo-coderabbit-tag ok">CodeRabbit: Deep</span>`,
 		"CLI &amp; PR Review", "Local CLI gate before push + draft PR review.", "Turn CodeRabbit review off",
-		"Deep Review", "Full PR policy on Round 1 (turn off for noisy legacy repos).", "Turn CodeRabbit CLI deep review off",
+		"Deep Review", "Full PR policy on local CLI review (turn off for noisy legacy repos).", "Turn CodeRabbit CLI deep review off",
 		"CodeRabbit Verify", "Turn CodeRabbit verify on", "once per draft PR",
 		`action="/` + testKey + `/setup/coderabbit"`, `action="/` + testKey + `/setup/coderabbit-deep"`, `action="/` + testKey + `/setup/coderabbit-verify"`,
 		`data-coderabbit-deep-off="0"`, `data-coderabbit-verify="0"`, `name="repos" value="all"`, `data-repo-view="all" aria-current="true"`, `placeholder="3"`, `empty uses <span class="mono">3</span>`,
@@ -574,7 +573,7 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	for _, want := range []string{
 		`data-coderabbit-deep-off="1"`,
 		`<span class="tag repo-coderabbit-tag warn">CodeRabbit: Standard</span>`,
-		"Off: Round 1 runs standard diff-focused CLI review.",
+		"Off: local CLI review runs standard diff-focused review.",
 		"Turn CodeRabbit CLI deep review on",
 	} {
 		if !strings.Contains(body, want) {
@@ -678,7 +677,6 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 		"base":            {"develop"},
 		"model":           {"gemini-4-argon"},
 		"max_check_fixes": {"6"},
-		"max_reviews":     {"12"},
 		"minor_threshold": {"3"},
 		"max_tokens":      {"9000000"},
 		"max_duration":    {"4h"},
@@ -690,7 +688,6 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 		Base:           "develop",
 		Model:          "gemini-4-argon",
 		MaxCheckFixes:  "6",
-		MaxReviews:     "12",
 		MinorThreshold: "3",
 		MaxTokens:      "9000000",
 		MaxDuration:    "4h",

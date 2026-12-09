@@ -275,7 +275,6 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 			Base:           strings.TrimSpace(f.Get("base")),
 			Model:          strings.TrimSpace(f.Get("model")),
 			MaxCheckFixes:  strings.TrimSpace(f.Get("max_check_fixes")),
-			MaxReviews:     strings.TrimSpace(f.Get("max_reviews")),
 			MinorThreshold: strings.TrimSpace(f.Get("minor_threshold")),
 			MaxTokens:      strings.TrimSpace(f.Get("max_tokens")),
 			MaxDuration:    strings.TrimSpace(f.Get("max_duration")),

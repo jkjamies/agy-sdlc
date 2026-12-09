@@ -55,8 +55,9 @@ func TestResolveTask(t *testing.T) {
 		t.Fatalf("agent timeout = %v", time.Duration(tk.Budget.AgentTimeout))
 	}
 	// A fix round gets the repo's budget.
-	cfg := repoconfig.Config{Name: "kodalitywasm", Budget: task.Budget{MaxTokens: 500_000, MaxReviews: 2}}
-	if b := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, cfg, pr, d).Budget; b.MaxTokens != 500_000 || b.MaxReviews != 2 || time.Duration(b.AgentTimeout) != 20*time.Minute {
+	maxCheckFixes := 4
+	cfg := repoconfig.Config{Name: "kodalitywasm", Budget: task.Budget{MaxTokens: 500_000, MaxCheckFixes: &maxCheckFixes}}
+	if b := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, cfg, pr, d).Budget; b.MaxTokens != 500_000 || b.CheckFixes() != 4 || time.Duration(b.AgentTimeout) != 20*time.Minute {
 		t.Fatalf("budget = %+v", b)
 	}
 }
@@ -751,7 +752,7 @@ func TestBypassedFindingsHandOffAndReadLatestReviewLog(t *testing.T) {
 		Threads: []task.ThreadOutcome{{ID: "T1", Verdict: task.VerdictFixed, Note: "done"}},
 		BypassedFindings: []task.BypassedFinding{{
 			Severity: "major", Blocking: true, File: "a.ts", StartLine: 3,
-			Title: "false loop", Reason: task.BypassRepeated, Occurrences: 4, Note: "by design",
+			Title: "false loop", Reason: task.BypassNeedsPerson, Note: "by design",
 		}},
 	}
 	rec := &recorder{}

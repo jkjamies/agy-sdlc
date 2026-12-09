@@ -32,8 +32,6 @@ type Checkpoint struct {
 	Source              string
 	Report              string
 	CheckLog            []byte
-	ReviewedFiles       map[string]string
-	OpenFindings        []string
 	BypassedFindings    []task.BypassedFinding
 	MarkerlessConflicts map[string]gitx.MarkerlessConflict
 	ConflictSeparators  map[string][]gitx.ConflictSeparator
@@ -100,11 +98,6 @@ func LoadCheckpoint(outDir string, t task.Task, cfg repoconfig.Config) (Checkpoi
 		return Checkpoint{}, fmt.Errorf("%s is empty", patchName)
 	}
 	src, rep, checkLog := checkpointReport(root, prev, t, cfg)
-	reviewed := sanitizeReviewedFiles(prev.ReviewedFiles)
-	openFPs, recovered := checkpointOpenFindings(root, prev, t, cfg, len(reviewed) > 0)
-	if !recovered {
-		reviewed = nil
-	}
 	markerless, err := SanitizeMarkerlessConflicts(prev.MarkerlessConflicts)
 	if err != nil {
 		return Checkpoint{}, err
@@ -120,8 +113,6 @@ func LoadCheckpoint(outDir string, t task.Task, cfg repoconfig.Config) (Checkpoi
 		Source:              src,
 		Report:              rep,
 		CheckLog:            checkLog,
-		ReviewedFiles:       reviewed,
-		OpenFindings:        openFPs,
 		BypassedFindings:    slices.Clone(prev.BypassedFindings),
 		MarkerlessConflicts: markerless,
 		ConflictSeparators:  separators,
@@ -865,7 +856,7 @@ func stagedPaths(staged []gitx.PatchFile) []string {
 
 // SanitizeMarkerlessConflicts validates and converts serialized markerless
 // conflict entries from a checkpoint result, rejecting maps over
-// MaxReviewedFiles.
+// MaxCheckpointEntries.
 func SanitizeMarkerlessConflicts(raw map[string]task.MarkerlessConflict) (map[string]gitx.MarkerlessConflict, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -880,8 +871,8 @@ func SanitizeMarkerlessConflicts(raw map[string]task.MarkerlessConflict) (map[st
 	if len(out) == 0 {
 		return nil, nil
 	}
-	if len(out) > MaxReviewedFiles {
-		return nil, fmt.Errorf("markerless conflict metadata has %d entries, exceeding limit %d", len(out), MaxReviewedFiles)
+	if len(out) > MaxCheckpointEntries {
+		return nil, fmt.Errorf("markerless conflict metadata has %d entries, exceeding limit %d", len(out), MaxCheckpointEntries)
 	}
 	return out, nil
 }
@@ -941,14 +932,14 @@ func MarkerlessPaths(src map[string]gitx.MarkerlessConflict) []string {
 
 // SanitizeConflictSeparators validates and converts serialized conflict
 // separator baselines from a checkpoint result, rejecting maps over
-// MaxReviewedFiles or entries with invalid bounds, duplicate marker widths, or
+// MaxCheckpointEntries or entries with invalid bounds, duplicate marker widths, or
 // malformed digests.
 func SanitizeConflictSeparators(raw map[string][]task.ConflictSeparator) (map[string][]gitx.ConflictSeparator, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	if len(raw) > MaxReviewedFiles {
-		return nil, fmt.Errorf("conflict separator metadata has %d entries, exceeding limit %d", len(raw), MaxReviewedFiles)
+	if len(raw) > MaxCheckpointEntries {
+		return nil, fmt.Errorf("conflict separator metadata has %d entries, exceeding limit %d", len(raw), MaxCheckpointEntries)
 	}
 	out := make(map[string][]gitx.ConflictSeparator, len(raw))
 	for p, list := range raw {
@@ -1156,84 +1147,6 @@ func shortSHA(sha string) string {
 		return sha[:8]
 	}
 	return sha
-}
-
-func sanitizeReviewedFiles(raw map[string]string) map[string]string {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(raw))
-	for rawPath, digest := range raw {
-		norm := coderabbit.NormalizedPath(rawPath)
-		if norm == "" || digest == "" {
-			continue
-		}
-		out[norm] = digest
-	}
-	if len(out) == 0 || len(out) > MaxReviewedFiles {
-		return nil
-	}
-	return out
-}
-
-func checkpointOpenFindings(root *os.Root, prev task.Result, t task.Task, cfg repoconfig.Config, hasReviewed bool) ([]string, bool) {
-	var out []string
-	seen := map[string]bool{}
-	add := func(fp string) {
-		if fp != "" && !seen[fp] {
-			seen[fp] = true
-			out = append(out, fp)
-		}
-	}
-	if len(prev.OpenFindings) > 0 {
-		for _, fp := range prev.OpenFindings {
-			add(fp)
-		}
-		if len(out) == 0 {
-			return nil, !hasReviewed
-		}
-		sort.Strings(out)
-		return out, true
-	}
-	if !hasReviewed {
-		return nil, true
-	}
-	for i := len(prev.Rounds) - 1; i >= 0; i-- {
-		rev := prev.Rounds[i].Review
-		if rev == nil {
-			continue
-		}
-		if rev.Incomplete != "" || rev.Log == "" {
-			return nil, false
-		}
-		revBase := slashBase(rev.Log)
-		if revBase == "" || revBase == "." || revBase == ".." || strings.Contains(revBase, "\\") {
-			return nil, false
-		}
-		rawRev, cut, err := readRootRegular(root, layout.LogsDir+"/"+revBase, MaxCheckpointReview, false)
-		if err != nil || cut {
-			return nil, false
-		}
-		parsed := coderabbit.Parse(rawRev)
-		if parsed.Incomplete() != "" {
-			return nil, false
-		}
-		blocking := parsed.Blocking(cfg.Blocking)
-		minors := parsed.Minor()
-		minorThreshold := t.Budget.Minors()
-		if len(blocking) == 0 && (minorThreshold == 0 || len(minors) < minorThreshold) {
-			return nil, true
-		}
-		for _, f := range append(slices.Clone(blocking), minors...) {
-			add(f.Fingerprint())
-		}
-		if len(out) == 0 {
-			return nil, false
-		}
-		sort.Strings(out)
-		return out, true
-	}
-	return nil, false
 }
 
 const checkpointVerifiedPrefix = "Patch verification status (patch_verified="

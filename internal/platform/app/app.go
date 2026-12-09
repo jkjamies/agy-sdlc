@@ -737,9 +737,6 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 		v := *g.Budget.ResetContextTokens
 		cfg.Budget.ResetContextTokens = &v
 	}
-	if g.Budget.MaxReviews != 0 {
-		cfg.Budget.MaxReviews = g.Budget.MaxReviews
-	}
 	if g.Budget.MaxDuration != 0 {
 		cfg.Budget.MaxDuration = g.Budget.MaxDuration
 	}

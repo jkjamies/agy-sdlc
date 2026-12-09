@@ -50,7 +50,7 @@ func TestContinueThreeWayMergesWhenBaseBranchAdvances(t *testing.T) {
 	// 1. Seed run writes a checkpoint patch rooted at res1.BaseSHA.
 	first := newTask()
 	first.Budget.MaxCheckFixes = ptr(0)
-	first.Budget.MaxReviews = 1
+	first.Budget.MaxTokens = 10_000
 	seedAgent := &fakeAgent{t: t, steps: []step{{
 		edit: both(
 			write("feature.txt", "new feature\n"),
@@ -58,6 +58,7 @@ func TestContinueThreeWayMergesWhenBaseBranchAdvances(t *testing.T) {
 			write("log.md", "# Log\n\n## 2026-11-16\n- seed log\n\n## 2026-11-15\n- initial\n"),
 		),
 		outcome: "done",
+		tokens:  10_000,
 	}}}
 	res1, err := Execute(context.Background(), first, config(), ly, withBaseFiles(newDeps(t, seedAgent, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
 	if err != nil || res1.Patch != "change.patch" || !res1.PatchVerified {
@@ -145,7 +146,7 @@ func TestContinueThreeWayMergesWhenBaseBranchAdvances(t *testing.T) {
 	// 4. Protected-path 3-way conflict (and clean upstream rename into a protected path) stops NeedsHuman before calling agy and preserves BaseSHA + change.patch.
 	layoutProt := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	resSeedProt, err := Execute(context.Background(), first, config(), layoutProt,
-		withBaseFiles(newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("shared.txt", "top-1\n\n\n\nbottom-seed\n"), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
+		withBaseFiles(newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("shared.txt", "top-1\n\n\n\nbottom-seed\n"), outcome: "done", tokens: 10_000}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
 	if err != nil || resSeedProt.Patch != "change.patch" {
 		t.Fatalf("seed prot run = %+v, %v", resSeedProt, err)
 	}
@@ -191,7 +192,7 @@ func TestContinueThreeWayMergesWhenBaseBranchAdvances(t *testing.T) {
 	}
 	layoutClean := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	_, err = Execute(context.Background(), first, config(), layoutClean,
-		withBaseFiles(newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("shared.txt", "top-1\n\n\n\nbottom-seed\n"), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
+		withBaseFiles(newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("shared.txt", "top-1\n\n\n\nbottom-seed\n"), outcome: "done", tokens: 10_000}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestContinueThreeWayMergesWhenBaseBranchAdvances(t *testing.T) {
 	} {
 		layoutBad := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 		resSeedBad, serr := Execute(context.Background(), first, config(), layoutBad,
-			withBaseFiles(newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("feature.txt", "ok\n"), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
+			withBaseFiles(newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("feature.txt", "ok\n"), outcome: "done", tokens: 10_000}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
 		if serr != nil || resSeedBad.BaseSHA == "" {
 			t.Fatalf("seed bad setup = %+v, %v", resSeedBad, serr)
 		}
@@ -819,8 +820,8 @@ func TestContinueCarriesMarkerlessConflictWhenBaseAdvancesUnrelatedAndClearsWhen
 
 func TestMarkerlessOverflowStopsWithKeptCheckpoint(t *testing.T) {
 	t.Parallel()
-	overflow := make(map[string]task.MarkerlessConflict, workspace.MaxReviewedFiles+1)
-	for i := range workspace.MaxReviewedFiles + 1 {
+	overflow := make(map[string]task.MarkerlessConflict, workspace.MaxCheckpointEntries+1)
+	for i := range workspace.MaxCheckpointEntries + 1 {
 		overflow[fmt.Sprintf("f-%04d.bin", i)] = task.MarkerlessConflict{PrepEntry: "100644:aaa"}
 	}
 	tk := newTask()
@@ -1135,8 +1136,8 @@ func TestContinueCarriesConflictSeparatorsWhenBaseAdvances(t *testing.T) {
 
 func TestConflictSeparatorsOverflowStopsWithKeptCheckpoint(t *testing.T) {
 	t.Parallel()
-	overflow := make(map[string][]task.ConflictSeparator, workspace.MaxReviewedFiles+1)
-	for i := range workspace.MaxReviewedFiles + 1 {
+	overflow := make(map[string][]task.ConflictSeparator, workspace.MaxCheckpointEntries+1)
+	for i := range workspace.MaxCheckpointEntries + 1 {
 		overflow[fmt.Sprintf("f-%04d.md", i)] = []task.ConflictSeparator{{MarkerSize: 7}}
 	}
 	tk := newTask()
@@ -1294,8 +1295,8 @@ func TestFinishCheckpointResultSizeLimitPreservesPreviousCheckpoint(t *testing.T
 		t.Fatalf("encodeResultJSON(over context limit) = %v; want metadata invalid error", err)
 	}
 
-	overML := make(map[string]task.MarkerlessConflict, workspace.MaxReviewedFiles+1)
-	for i := range workspace.MaxReviewedFiles + 1 {
+	overML := make(map[string]task.MarkerlessConflict, workspace.MaxCheckpointEntries+1)
+	for i := range workspace.MaxCheckpointEntries + 1 {
 		overML[fmt.Sprintf("b-%04d.bin", i)] = task.MarkerlessConflict{PrepEntry: "100644:aaa"}
 	}
 	overMLRes := task.Result{

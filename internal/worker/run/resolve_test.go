@@ -63,8 +63,8 @@ func TestResolveFixesThreadsOnThePullRequestBranch(t *testing.T) {
 			return inner(ctx, url, b, repo)
 		}
 	})
-	if res.Outcome != task.ReadyForPR {
-		t.Fatalf("outcome = %s (%s)", res.Outcome, res.Reason)
+	if res.Outcome != task.ReadyForPR || res.ReviewsUsed != 0 || res.ReviewSkippedReason != task.ReviewSkippedResolve {
+		t.Fatalf("outcome = %s (%s), reviews=%d, skip=%q", res.Outcome, res.Reason, res.ReviewsUsed, res.ReviewSkippedReason)
 	}
 	if branch != "agy/T-1" || res.BaseSHA != tk.PR.HeadSHA {
 		t.Fatalf("worked on %s at %s; want the pull request's branch and head", branch, res.BaseSHA)
@@ -649,8 +649,8 @@ func TestBaseSyncCleanMergeShortcutRequiresUnchangedPreCheckTree(t *testing.T) {
 	reviewer := &fakeReviewer{results: []string{clean}}
 
 	res, _ := runMergeSyncTask(t, tk, cfg, agent, reviewer, cs, nil)
-	if res.Outcome != task.ReadyForPR || res.CleanMerge || len(reviewer.bases) != 1 || res.ReviewsUsed != 1 {
-		t.Fatalf("result = %+v, reviewer bases = %v; want ReadyForPR with CleanMerge=false and 1 CodeRabbit review", res, reviewer.bases)
+	if res.Outcome != task.ReadyForPR || res.CleanMerge || len(reviewer.bases) != 0 || res.ReviewsUsed != 0 || res.ReviewSkippedReason != task.ReviewSkippedResolve {
+		t.Fatalf("result = %+v, reviewer bases = %v; want ReadyForPR with CleanMerge=false and 0 local CodeRabbit reviews", res, reviewer.bases)
 	}
 }
 
@@ -679,11 +679,11 @@ func TestBaseSyncSemanticHarmonizationReviewsAgainstBaseSHA(t *testing.T) {
 	reviewer := &fakeReviewer{results: []string{clean}}
 
 	res, paths := runMergeSyncTask(t, tk, cfg, agent, reviewer, checkScript{}, nil)
-	if res.Outcome != task.ReadyForPR || res.CleanMerge || res.MergeParent != baseSHA || res.ReviewsUsed != 1 {
-		t.Fatalf("harmonized result = %+v; want ReadyForPR, CleanMerge=false, MergeParent=%s, ReviewsUsed=1", res, baseSHA)
+	if res.Outcome != task.ReadyForPR || res.CleanMerge || res.MergeParent != baseSHA || res.ReviewsUsed != 0 || res.ReviewSkippedReason != task.ReviewSkippedResolve {
+		t.Fatalf("harmonized result = %+v; want ReadyForPR, CleanMerge=false, MergeParent=%s, ReviewsUsed=0", res, baseSHA)
 	}
-	if len(reviewer.bases) != 1 || reviewer.bases[0] != baseSHA {
-		t.Fatalf("reviewer bases = %v; want [%s] (--base-commit BaseSHA)", reviewer.bases, baseSHA)
+	if len(reviewer.bases) != 0 {
+		t.Fatalf("reviewer bases = %v; want 0 local CLI reviews on resolve round", reviewer.bases)
 	}
 	if len(res.Threads) != 2 || res.Threads[0].Verdict != task.VerdictFixed || res.Threads[1].Verdict != task.VerdictInvalid {
 		t.Fatalf("threads = %+v", res.Threads)
@@ -743,14 +743,14 @@ func TestBaseSyncConflictResolutionRepairsLeftoverMarkersAndAllowsZeroByteOursPa
 	if !sawConflictMarkers {
 		t.Fatal("expected 3-way conflict markers in site.txt before Round 1")
 	}
-	if res.Outcome != task.ReadyForPR || res.CleanMerge || res.MergeParent != baseSHA || res.ReviewsUsed != 1 {
-		t.Fatalf("conflict resolution result = %+v; want ReadyForPR, CleanMerge=false, MergeParent=%s, ReviewsUsed=1", res, baseSHA)
+	if res.Outcome != task.ReadyForPR || res.CleanMerge || res.MergeParent != baseSHA || res.ReviewsUsed != 0 || res.ReviewSkippedReason != task.ReviewSkippedResolve {
+		t.Fatalf("conflict resolution result = %+v; want ReadyForPR, CleanMerge=false, MergeParent=%s, ReviewsUsed=0", res, baseSHA)
 	}
 	if res.Rounds[0].Verdict != "unresolved conflict markers" || !strings.Contains(agent.prompts[1], "Unresolved 3-way merge conflict markers") || !strings.HasSuffix(agent.prompts[1], SyncReminder) {
 		t.Fatalf("round 1 = %+v, prompt 2 = %q", res.Rounds[0], agent.prompts[1])
 	}
-	if len(reviewer.bases) != 1 || reviewer.bases[0] != baseSHA {
-		t.Fatalf("reviewer bases = %v; want [%s]", reviewer.bases, baseSHA)
+	if len(reviewer.bases) != 0 {
+		t.Fatalf("reviewer bases = %v; want 0 local CLI reviews on resolve round", reviewer.bases)
 	}
 	if res.Patch != "" {
 		t.Fatalf("res.Patch = %q; want empty patch when conflict resolved identically to HeadSHA", res.Patch)

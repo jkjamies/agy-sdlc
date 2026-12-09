@@ -248,7 +248,7 @@ their own actions, so the owner hears through a macOS notification
 | Banner | the hidden marker, then that the agent wrote it in its owner's name |
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
-| How the worker verified it | the last round's checks, then the latest non-empty review log's result, with any non-blocking findings in a collapsed list and any bypassed CLI findings summarized for manual review; or, unreviewed, that no review covers it and the worker's reason |
+| How the worker verified it | the last round's checks, then the local CodeRabbit CLI review outcome: skipped for a low-risk `new` PR (`review_skipped_reason: "low_risk"`) or a `resolve` PR fix round (`review_skipped_reason: "resolve"`), clean, addressed CLI findings awaiting CodeRabbit PR review confirmation alongside any declined or non-blocking findings, any bypassed `needs_person` CLI findings summarized for manual review, or, when `unreviewed`, that no review covers it and the worker's reason |
 | Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers (or that it asked as it opened, where drafts can't be), or, when held (unreviewed or with bypassed blocking CLI findings), that it waits for its owner, and how review rounds work |
 
 All quoted text is defused ([publish package](/modules/publish.md)).

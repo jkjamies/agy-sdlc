@@ -102,15 +102,14 @@ func TestCheckFailureGoesBackToTheSameConversation(t *testing.T) {
 	}
 }
 
-func TestExplicitZeroCheckFixesAndSingleReview(t *testing.T) {
+func TestExplicitZeroCheckFixesStopsOnFirstFailure(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
 	tk.Budget.MaxCheckFixes = ptr(0)
-	tk.Budget.MaxReviews = 1
 	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
-	res, _ := executeTask(context.Background(), t, tk, agent, &fakeReviewer{results: []string{blocking}}, checkScript{})
-	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || res.ReviewsUsed != 1 {
-		t.Fatalf("result = %+v; max_reviews 1 must mean a single review round", res)
+	res, _ := executeTask(context.Background(), t, tk, agent, &fakeReviewer{}, checkScript{fail: map[string][]int{"a11y": {1}}})
+	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || res.ReviewsUsed != 0 {
+		t.Fatalf("result = %+v; max_check_fixes 0 must stop without retrying checks", res)
 	}
 }
 
@@ -165,27 +164,6 @@ func TestARoundOverTheTimeBudgetStillFinishes(t *testing.T) {
 	res, _ := executeWith(t, tk, agent, &fakeReviewer{results: []string{clean}}, checkScript{}, slowClock(4*time.Minute))
 	if res.Outcome != task.ReadyForPR {
 		t.Fatalf("result = %+v; the cap stops the next round, not the one running", res)
-	}
-}
-
-func TestTheReviewBudgetCanBindBeforeTheRounds(t *testing.T) {
-	t.Parallel()
-	tk := newTask()
-	tk.Budget.MaxCheckFixes, tk.Budget.MaxReviews = ptr(5), 2
-	var steps []step
-	for i := 0; i < 2; i++ {
-		steps = append(steps, step{edit: write("site.txt", fmt.Sprintf("attempt %d\n", i)), outcome: "done"})
-	}
-	agent := &fakeAgent{t: t, steps: steps}
-	res, p := executeTask(context.Background(), t, tk, agent, &fakeReviewer{results: []string{blocking, blocking}}, checkScript{})
-	if res.Outcome != task.NeedsHuman || res.ReviewsUsed != 2 || len(res.Rounds) != 2 {
-		t.Fatalf("result = %+v; stopping at the second review avoids an unreviewable third turn", res)
-	}
-	if !strings.Contains(res.Reason, "after 2 reviews") {
-		t.Fatalf("reason = %q", res.Reason)
-	}
-	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
-		t.Fatal("the work so far must be packaged for a person")
 	}
 }
 
@@ -410,18 +388,17 @@ func TestCheckFixesAreDecoupledFromReviewsAndResetPerCycle(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
 	tk.Budget.MaxCheckFixes = ptr(2)
-	tk.Budget.MaxReviews = 2
 	var steps []step
 	for i := range 6 {
 		steps = append(steps, step{edit: write("site.txt", fmt.Sprintf("v%d\n", i+1)), outcome: "done"})
 	}
 	agent := &fakeAgent{t: t, steps: steps}
-	reviewer := &fakeReviewer{results: []string{blocking, clean}}
+	reviewer := &fakeReviewer{results: []string{blocking}}
 	// Calls 1 & 2 fail before Review 1; Call 3 passes -> Review 1 runs and resets checkFixes;
-	// Calls 4 & 5 fail on the review-fix cycle; Call 6 passes -> Review 2 runs clean!
+	// Calls 4 & 5 fail on the post-review fix cycle; Call 6 passes -> finishes ReadyForPR without a 2nd CLI review!
 	cs := checkScript{fail: map[string][]int{"a11y": {1, 2, 4, 5}}}
 	res, _ := executeTask(context.Background(), t, tk, agent, reviewer, cs)
-	if res.Outcome != task.ReadyForPR || res.ReviewsUsed != 2 || len(res.Rounds) != 6 {
+	if res.Outcome != task.ReadyForPR || res.ReviewsUsed != 1 || len(res.Rounds) != 6 {
 		t.Fatalf("decoupled check fixes = %+v", res)
 	}
 

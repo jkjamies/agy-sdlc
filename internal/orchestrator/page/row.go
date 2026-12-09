@@ -339,8 +339,8 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 			reviewSec = rr
 		}
 	}
-	reviews := min(max(prog.ReviewsUsed, 0), b.Reviews())
-	rs := clampPageReviewStats(prog.ReviewStats, reviews, b)
+	reviews := min(max(prog.ReviewsUsed, 0), 1)
+	rs := clampPageReviewStats(prog.ReviewStats, reviews)
 	at := prog.UpdatedAt
 	if at.IsZero() || at.After(row.Now) {
 		at = row.Now
@@ -382,6 +382,7 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		Rounds:        rounds,
 		Usage:         u,
 		ReviewStats:   rs,
+		ReviewFixed:   countRoundReviewFixes(prog.Rounds, true, rounds) > 0,
 		Stage:         stage,
 		Mode:          mode,
 		Why:           cutPage(plain(row.ModelWhy), maxPageWhyRunes),
@@ -435,8 +436,8 @@ func clampPageSeconds(s float64) float64 {
 	return min(s, maxPageRunSeconds)
 }
 
-func clampPageReviewStats(rs task.ReviewStats, reviews int, b task.Budget) task.ReviewStats {
-	capFindings := max(b.Reviews(), 1) * maxPageReviewFindings
+func clampPageReviewStats(rs task.ReviewStats, reviews int) task.ReviewStats {
+	capFindings := maxPageReviewFindings
 	return task.ReviewStats{
 		CLIReviews: reviews,
 		Critical:   min(max(rs.Critical, 0), capFindings),

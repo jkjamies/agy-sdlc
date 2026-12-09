@@ -33,7 +33,6 @@ func (r *runner) initProgress() {
 		StageStartedAt: now,
 		MaxDuration:    r.t.Budget.Duration(),
 		MaxRounds:      r.t.Budget.MaxRounds(),
-		MaxReviews:     r.t.Budget.Reviews(),
 		MaxCheckFixes:  r.t.Budget.CheckFixes(),
 		MaxTokens:      r.t.Budget.Tokens(),
 		Stage:          task.StageCloning,

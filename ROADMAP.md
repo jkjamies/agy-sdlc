@@ -84,6 +84,20 @@ updates this file.
 
 ## In review
 
+- **Risk-tiered single-pass local CLI review and skip on resolve rounds (`#138`):**
+  threading triage `Risk` onto `task.Task`, skipping local CodeRabbit CLI review
+  cleanly as `ready_for_pr` on low-risk `KindNew` PR tasks (`review_skipped_reason:
+  "low_risk"`) and `KindResolve` PR fix rounds (`review_skipped_reason:
+  "resolve"`) while preserving `coderabbit_off` and `AlwaysHeld` hold precedence,
+  bounding medium/high-risk, untriaged, and `NoPR` tasks to at most 1 fresh
+  local CLI pass plus 1 post-review fix turn settling directly to `ready_for_pr`
+  once local checks/guards pass, removing dead multi-round local review code
+  (`budget.max_reviews` / `--max-reviews` / Setup `MaxReviews`, review-budget
+  pauses, incremental follow-up CLI mode, `reviewed_files`/`open_findings` drift
+  filtering, and `BypassRepeated`) while updating `Budget.MaxRounds()` to
+  `(CheckFixes() + 1) * 2` and preserving `spend.max_reviews`, and updating PR
+  body summaries, workflow diagrams (`StageSkipped` / `StageDone` + `review-fix`
+  cap `1`), telemetry, tests, and `okf/` docs.
 - **PR-comment-only `coderabbit_verify` (remove local CodeRabbit CLI Verify loop, `#136`):**
   removing pre-push local `coderabbit verify --agent` execution, its local fix
   loop, `budget.max_verifies` / `--max-verifies`, `doctor` CLI verify probes,

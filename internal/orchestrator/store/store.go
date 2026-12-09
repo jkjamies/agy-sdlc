@@ -289,6 +289,9 @@ type Run struct {
 	Rounds      int              `json:"rounds"`
 	Usage       task.Usage       `json:"usage"` // all its rounds'
 	ReviewStats task.ReviewStats `json:"review_stats,omitzero"`
+	// ReviewFixed records that this run looped from a local CLI review into a
+	// post-review fix round, independent of PR-thread dispositions.
+	ReviewFixed bool `json:"review_fixed,omitempty"`
 	// Stage is StageHydrate, StageRoute, StageTriage, StagePlan, StageRun (default when empty), or StageFix.
 	Stage string `json:"stage,omitempty"`
 	// Mode records the worker pass mode ("implementing", "continue", or "fix round K").
@@ -424,6 +427,7 @@ func (r *Record) UpsertRun(run Run) {
 	merged.Rounds = rounds
 	merged.Usage = task.Usage{Input: uIn, Output: uOut, Thinking: uThink, CacheRead: uCache}
 	merged.ReviewStats = rs
+	merged.ReviewFixed = prev.ReviewFixed || run.ReviewFixed
 	merged.AgentSeconds = agentSec
 	merged.CheckSeconds = checkSec
 	merged.ReviewSeconds = reviewSec

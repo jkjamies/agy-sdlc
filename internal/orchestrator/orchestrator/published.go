@@ -501,6 +501,22 @@ func (o *Orchestrator) stepFailedWith(rec *store.Record, step string, limit int,
 	return fmt.Errorf("%s: %w", step, err)
 }
 
+// taskRisk normalizes a record's triage risk onto the worker's task contract.
+// Untriaged or "unknown" values become "" so the worker runs its single local
+// CLI review pass.
+func taskRisk(risk string) string {
+	switch strings.ToLower(strings.TrimSpace(risk)) {
+	case task.RiskLow:
+		return task.RiskLow
+	case task.RiskMedium:
+		return task.RiskMedium
+	case task.RiskHigh:
+		return task.RiskHigh
+	default:
+		return ""
+	}
+}
+
 // start turns a ready record into a task for the worker.
 func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string) error {
 	cfg, err := o.Repos(rec.Ticket.Repo)
@@ -522,6 +538,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 	resumed := rec.Resume
 	rec.Task = task.Task{
 		ID: rec.ID, Kind: task.KindNew, Repo: cfg.Name, BaseRef: baseRef,
+		Risk: taskRisk(rec.Risk),
 		Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, URL: rec.Ticket.URL,
 			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
 		Plan:           rec.Plan,

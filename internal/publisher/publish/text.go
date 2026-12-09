@@ -179,20 +179,66 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		}
 		return false
 	}
-	var questions, declined, smaller []coderabbit.Finding
+	fixedSet := make(map[string]bool, len(res.FixedFindings))
+	for _, id := range res.FixedFindings {
+		fixedSet[id] = true
+	}
+	declinedSet := make(map[string]bool, len(res.DeclinedFindings))
+	for _, id := range res.DeclinedFindings {
+		declinedSet[id] = true
+	}
+	unreviewed := res.Outcome == task.Unreviewed
+	bypassed := !unreviewed && res.HasBypassedBlocking()
+	bypassedSet := make(map[string]bool, len(res.BypassedFindings))
+	if bypassed {
+		for _, bf := range res.BypassedFindings {
+			if bf.Blocking && bf.FingerprintID != "" {
+				bypassedSet[bf.FingerprintID] = true
+			}
+		}
+	}
+	postReviewFixed := len(fixedSet) == 0 && len(declinedSet) == 0 && hasPostReviewFixRound(res)
+	var questions, fixed, declined, smaller []coderabbit.Finding
 	for _, f := range nonBlocking {
-		switch {
-		case f.IsQuestion():
+		if f.IsQuestion() {
 			questions = append(questions, f)
-		case f.IsBlocking(blocks):
+			continue
+		}
+		fpID := f.FingerprintID()
+		if bypassedSet[fpID] {
+			continue
+		}
+		switch {
+		case fixedSet[fpID]:
+			fixed = append(fixed, f)
+		case declinedSet[fpID]:
 			declined = append(declined, f)
+		case f.IsBlocking(blocks):
+			if postReviewFixed {
+				fixed = append(fixed, f)
+			} else {
+				declined = append(declined, f)
+			}
 		default:
 			smaller = append(smaller, f)
 		}
 	}
-	unreviewed := res.Outcome == task.Unreviewed
-	bypassed := !unreviewed && res.HasBypassedBlocking()
 	heldPaths := !unreviewed && res.HasProtectedFiles()
+	writeDeclined := func(also bool) {
+		prefix := "The CodeRabbit CLI review reported"
+		if also {
+			prefix = "\nIt also reported"
+		}
+		if allBlockingFindings(declined, blocks) {
+			fmt.Fprintf(&b, "%s %d issues at %s severity that the agent declined:\n\n<details><summary>Declined findings</summary>\n\n",
+				prefix, len(declined), strings.Join(blocking, " or "))
+		} else {
+			fmt.Fprintf(&b, "%s %d issue(s) that the agent declined:\n\n<details><summary>Declined findings</summary>\n\n",
+				prefix, len(declined))
+		}
+		b.WriteString(codeBlock(clipQuote(nonBlockingList(declined))))
+		b.WriteString("\n</details>\n")
+	}
 	switch {
 	case unreviewed:
 		b.WriteString("**No CodeRabbit review covers this change.** The worker says why:\n\n")
@@ -200,16 +246,37 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	case bypassed:
 		b.WriteString("**CodeRabbit CLI findings need manual review.** The agent bypassed or flagged these blocking findings for the owner:\n\n")
 		b.WriteString(codeBlock(clipQuote(BypassedSummary(res.BypassedFindings))))
+		if len(fixed) > 0 {
+			fmt.Fprintf(&b, "\nIt also addressed %d finding(s) in a single local fix pass (pending CodeRabbit pull request review confirmation):\n\n<details><summary>Addressed CLI findings</summary>\n\n", len(fixed))
+			b.WriteString(codeBlock(clipQuote(nonBlockingList(fixed))))
+			b.WriteString("\n</details>\n")
+		}
+		if len(declined) > 0 {
+			writeDeclined(true)
+		}
+		if len(smaller) > 0 {
+			fmt.Fprintf(&b, "\nIt also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n", len(smaller))
+			b.WriteString(codeBlock(nonBlockingList(smaller)))
+			b.WriteString("\n</details>\n")
+		}
+	case res.ReviewSkippedReason == task.ReviewSkippedLowRisk:
+		b.WriteString("Local CodeRabbit CLI review was skipped (low-risk change); this change awaits CodeRabbit's pull request review.\n")
+	case res.ReviewSkippedReason == task.ReviewSkippedResolve:
+		b.WriteString("Local CodeRabbit CLI review was skipped (pull request fix round); the pushed commit awaits CodeRabbit's pull request review.\n")
+	case len(fixed) > 0:
+		fmt.Fprintf(&b, "The CodeRabbit CLI review reported %d issue(s) that the agent addressed in a single local fix pass (pending CodeRabbit pull request review confirmation):\n\n<details><summary>Addressed CLI findings</summary>\n\n", len(fixed))
+		b.WriteString(codeBlock(clipQuote(nonBlockingList(fixed))))
+		b.WriteString("\n</details>\n")
+		if len(declined) > 0 {
+			writeDeclined(true)
+		}
 		if len(smaller) > 0 {
 			fmt.Fprintf(&b, "\nIt also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n", len(smaller))
 			b.WriteString(codeBlock(nonBlockingList(smaller)))
 			b.WriteString("\n</details>\n")
 		}
 	case len(declined) > 0:
-		fmt.Fprintf(&b, "The CodeRabbit CLI review reported %d issues at %s severity that the agent declined:\n\n<details><summary>Declined findings</summary>\n\n",
-			len(declined), strings.Join(blocking, " or "))
-		b.WriteString(codeBlock(clipQuote(nonBlockingList(declined))))
-		b.WriteString("\n</details>\n")
+		writeDeclined(false)
 		if len(smaller) > 0 {
 			fmt.Fprintf(&b, "\nIt also found %d smaller issues:\n\n<details><summary>Non-blocking findings</summary>\n\n", len(smaller))
 			b.WriteString(codeBlock(nonBlockingList(smaller)))
@@ -225,7 +292,7 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		b.WriteString(codeBlock(nonBlockingList(smaller)))
 		b.WriteString("\n</details>\n")
 	}
-	if !unreviewed && len(questions) > 0 {
+	if !unreviewed && res.ReviewSkippedReason == "" && len(questions) > 0 {
 		fmt.Fprintf(&b, "\nIt also raised %d verification question(s) for manual review:\n\n<details><summary>Verification questions</summary>\n\n", len(questions))
 		b.WriteString(codeBlock(clipQuote(questionList(questions))))
 		b.WriteString("\n</details>\n")
@@ -264,6 +331,32 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	fmt.Fprintf(&b, "Unresolved review threads from the owner or CodeRabbit, or a new unedited top-level comment from the owner (editing an existing comment does not qualify) other than a sync or single-line CodeRabbit command, start a fix round on this branch. "+
 		"After %d rounds it is labeled `needs-human`, and submitting a new review or posting a qualifying new unedited top-level comment from the owner starts the count again.\n", maxRounds)
 	return b.String()
+}
+
+func allBlockingFindings(findings []coderabbit.Finding, blocks func(string) bool) bool {
+	for _, f := range findings {
+		if !f.IsBlocking(blocks) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasPostReviewFixRound(res task.Result) bool {
+	if res.ReviewsUsed <= 0 {
+		return false
+	}
+	reviewIdx := -1
+	for i, rd := range res.Rounds {
+		if rd.Review != nil && !rd.Review.Clean && rd.Review.Incomplete == "" {
+			reviewIdx = i
+			break
+		}
+	}
+	if reviewIdx < 0 || reviewIdx == len(res.Rounds)-1 {
+		return false
+	}
+	return res.Rounds[len(res.Rounds)-1].Verdict != "clean after finding triage"
 }
 
 func findingHead(severity, fileName string, startLine int) string {
@@ -337,11 +430,7 @@ func BypassedSummary(findings []task.BypassedFinding) string {
 		if title := clip(scrub(oneLine(f.Title)), maxReplyLine); title != "" {
 			head += " — " + title
 		}
-		why := fmt.Sprintf("bypassed after %d review iterations", max(f.Occurrences, 1))
-		if f.Reason == task.BypassNeedsPerson {
-			why = "marked needs_person"
-		}
-		head += fmt.Sprintf(" (%s)", why)
+		head += " (marked needs_person)"
 		writeWrappedLines(&b, head, maxCodeBlockWidth, "", "  ")
 		if note := clipTo(scrub(strings.TrimSpace(f.Note)), maxNote); note != "" {
 			writeIndentedBlock(&b, note, "  ", maxCodeBlockWidth)

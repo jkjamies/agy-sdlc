@@ -88,7 +88,6 @@ func TestRepoSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 		"--sandbox-checks=false",
 		"--model", "gemini-pro",
 		"--max-check-fixes", "6",
-		"--max-reviews", "12",
 		"--minor-threshold", "3",
 		"--max-tokens", "9000000",
 		"--max-duration", "4h",
@@ -103,7 +102,7 @@ func TestRepoSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks := len(cfg.Checks) == 2 && strings.Join(cfg.Checks[0].Command, " ") == "go test -race ./..." && len(cfg.Setup) == 1 && !cfg.SandboxChecks
-	limits := cfg.Budget.CheckFixes() == 6 && cfg.Budget.Reviews() == 12 && cfg.Budget.Minors() == 3 && cfg.Budget.Tokens() == 9_000_000 && cfg.Budget.Duration() == 4*time.Hour && cfg.Spend.Tokens() == 90_000_000 && cfg.Spend.Reviews() == 80
+	limits := cfg.Budget.CheckFixes() == 6 && cfg.Budget.Minors() == 3 && cfg.Budget.Tokens() == 9_000_000 && cfg.Budget.Duration() == 4*time.Hour && cfg.Spend.Tokens() == 90_000_000 && cfg.Spend.Reviews() == 80
 	if cfg.BaseBranch != "trunk" || !checks || !limits || cfg.Model != "gemini-pro" || len(cfg.Reviewers) != 1 || cfg.CloneURL != "git@github.com:jkjamies/Other.git" {
 		t.Fatalf("after repo set, the config = %+v", cfg)
 	}
@@ -117,9 +116,8 @@ func TestRepoSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 		"a check with none":  {"set", "other", "--check", "test="},
 		"a credential":       {"set", "other", "--setup", "echo " + fakeToken},
 		"a bad reviewer":     {"set", "other", "--reviewer", "a b"},
-		"zero max-reviews":   {"set", "other", "--max-reviews", "0"},
 		"high check-fixes":   {"set", "other", "--max-check-fixes", "11"},
-		"low spend-reviews":  {"set", "other", "--spend-reviews", "5"},
+		"zero spend-reviews": {"set", "other", "--spend-reviews", "0"},
 	} {
 		if code, err := repoCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
 			t.Errorf("repo %s = %d, %v; want a refusal", name, code, err)
@@ -406,23 +404,23 @@ func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 	if st := s.State(); st.GitHub.MaxRounds != 5 {
 		t.Errorf("State().GitHub.MaxRounds after clear = %d, want 5", st.GitHub.MaxRounds)
 	}
-	if said, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", MaxCheckFixes: "4", MaxReviews: "11", MinorThreshold: "3", MaxTokens: "8000000", MaxDuration: "4h", SpendTokens: "80000000", SpendReviews: "70"}); err != nil || !strings.Contains(said, "Saved") {
+	if said, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", MaxCheckFixes: "4", MinorThreshold: "3", MaxTokens: "8000000", MaxDuration: "4h", SpendTokens: "80000000", SpendReviews: "70"}); err != nil || !strings.Contains(said, "Saved") {
 		t.Fatalf("s.Repo(limits) = %q, %v", said, err)
 	}
 	st := s.State()
 	idx := slices.IndexFunc(st.Repos, func(r page.RepoState) bool { return r.Name == "demo" })
-	if idx < 0 || st.Repos[idx].MaxCheckFixes != "4" || st.Repos[idx].MaxReviews != "11" || st.Repos[idx].MinorThreshold != "3" || st.Repos[idx].SpendReviews != "70" || st.Repos[idx].Limits != "4 check fixes · 11 reviews (minor ≥ 3)" {
+	if idx < 0 || st.Repos[idx].MaxCheckFixes != "4" || st.Repos[idx].MinorThreshold != "3" || st.Repos[idx].SpendReviews != "70" || st.Repos[idx].Limits != "4 check fixes · minor ≥ 3" {
 		t.Fatalf("State().Repos[demo] = %+v", st.Repos)
 	}
-	if _, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", MaxReviews: "0"}); err == nil {
-		t.Error("s.Repo(MaxReviews=0) succeeded")
+	if _, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", SpendReviews: "0"}); err == nil {
+		t.Error("s.Repo(SpendReviews=0) succeeded")
 	}
 	if _, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main"}); err != nil {
 		t.Fatalf("s.Repo(clear limits) = %v", err)
 	}
 	st = s.State()
 	idx = slices.IndexFunc(st.Repos, func(r page.RepoState) bool { return r.Name == "demo" })
-	if idx < 0 || st.Repos[idx].MaxCheckFixes != "" || st.Repos[idx].MaxReviews != "" || st.Repos[idx].Limits != "5 check fixes · 5 reviews (minor ≥ 3)" {
+	if idx < 0 || st.Repos[idx].MaxCheckFixes != "" || st.Repos[idx].Limits != "5 check fixes · minor ≥ 3" {
 		t.Fatalf("State().Repos[demo] after clear = %+v", st.Repos)
 	}
 }

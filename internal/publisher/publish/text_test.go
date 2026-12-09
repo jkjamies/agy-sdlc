@@ -677,14 +677,13 @@ func TestABypassedBodyListsFindingsInertlyAndHoldsDraft(t *testing.T) {
 	res.Outcome = task.ReadyForPR
 	res.BypassedFindings = []task.BypassedFinding{
 		{
-			Severity:    "major",
-			Blocking:    true,
-			File:        "internal/run/run.go",
-			StartLine:   42,
-			Title:       "Avoid @coderabbitai Fixes #1 [skip ci]",
-			Reason:      task.BypassRepeated,
-			Occurrences: 4,
-			Note:        "conflicts with ticket requirement",
+			Severity:  "major",
+			Blocking:  true,
+			File:      "internal/run/run.go",
+			StartLine: 42,
+			Title:     "Avoid @coderabbitai Fixes #1 [skip ci]",
+			Reason:    task.BypassNeedsPerson,
+			Note:      "conflicts with ticket requirement",
 		},
 		{
 			Severity:  "minor",
@@ -702,7 +701,7 @@ func TestABypassedBodyListsFindingsInertlyAndHoldsDraft(t *testing.T) {
 	draftBody := Body(tk, res, rawFindings, []string{"critical", "major"}, 10, true)
 	for _, want := range []string{
 		"**CodeRabbit CLI findings need manual review.**",
-		"[major] internal/run/run.go:42 — Avoid @\u200bcoderabbitai F\u200bixes #1 (skip ci) (bypassed after\n  4 review iterations)",
+		"[major] internal/run/run.go:42 — Avoid @\u200bcoderabbitai F\u200bixes #1 (skip ci) (marked\n  needs_person)",
 		"  conflicts with ticket requirement",
 		"[minor] internal/run/prompt.go:9 — Prefer helper",
 		"With bypassed CodeRabbit CLI findings to review, it is labeled `needs-human` and stays a draft until its owner reviews it and makes it ready for review.",
@@ -787,7 +786,7 @@ func TestBodyHeldPathsAndCommentsReplyAreTaggedAndDefused(t *testing.T) {
 	}
 
 	// Combined bypassed + review-held paths mentions both in the body and footer.
-	res.BypassedFindings = []task.BypassedFinding{{Severity: "major", Blocking: true, File: "a.go", StartLine: 1, Title: "issue", Reason: task.BypassRepeated, Occurrences: 4}}
+	res.BypassedFindings = []task.BypassedFinding{{Severity: "major", Blocking: true, File: "a.go", StartLine: 1, Title: "issue", Reason: task.BypassNeedsPerson}}
 	bothDraft := Body(tk, res, nil, []string{"major"}, 10, true)
 	if !strings.Contains(bothDraft, "With bypassed CodeRabbit CLI findings and modified review-held files to review") {
 		t.Errorf("combined draft body = %q", bothDraft)
@@ -1239,14 +1238,13 @@ func TestFindingAndQuestionListsFormatMultiLineAndFooterSeparatesMetadata(t *tes
 
 	bs := BypassedSummary([]task.BypassedFinding{
 		{
-			Severity:    "Major",
-			Blocking:    true,
-			File:        "internal/worker/run/run.go",
-			StartLine:   120,
-			Title:       "Verify repeated finding bypass tag wrapping across eighty-eight visible columns cleanly",
-			Reason:      task.BypassRepeated,
-			Occurrences: 4,
-			Note:        "First note line has enough detailed explanation to wrap cleanly past eighty-eight visible columns.\nSecond note line stays separate.",
+			Severity:  "Major",
+			Blocking:  true,
+			File:      "internal/worker/run/run.go",
+			StartLine: 120,
+			Title:     "Verify manual finding bypass tag wrapping across eighty-eight visible columns cleanly",
+			Reason:    task.BypassNeedsPerson,
+			Note:      "First note line has enough detailed explanation to wrap cleanly past eighty-eight visible columns.\nSecond note line stays separate.",
 		},
 		{
 			Severity:  "Major",
@@ -1258,7 +1256,7 @@ func TestFindingAndQuestionListsFormatMultiLineAndFooterSeparatesMetadata(t *tes
 		},
 	})
 	for _, want := range []string{
-		"[major] internal/worker/run/run.go:120 — Verify repeated finding bypass tag wrapping\n  across eighty-eight visible columns cleanly (bypassed after 4 review iterations)",
+		"[major] internal/worker/run/run.go:120 — Verify manual finding bypass tag wrapping\n  across eighty-eight visible columns cleanly (marked needs_person)",
 		"\n  First note line has enough detailed explanation to wrap cleanly past eighty-eight\n  visible columns.\n  Second note line stays separate.\n\n[major] b.go:5 — Owner decision (marked needs_person)",
 	} {
 		if !strings.Contains(bs, want) {
@@ -1273,4 +1271,158 @@ func TestFindingAndQuestionListsFormatMultiLineAndFooterSeparatesMetadata(t *tes
 	if !strings.Contains(body, wantFooter) {
 		t.Fatalf("Body footer did not separate telemetry from status:\n%s", body)
 	}
+}
+
+func TestBodyReviewSkippedAndSinglePassFixSummaries(t *testing.T) {
+	t.Parallel()
+	t.Run("low risk skip", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 0
+		res.ReviewSkippedReason = task.ReviewSkippedLowRisk
+		body := Body(tk, res, nil, []string{"critical", "major"}, 10, true)
+		if !strings.Contains(body, "Local CodeRabbit CLI review was skipped (low-risk change); this change awaits CodeRabbit's pull request review.") {
+			t.Fatalf("low-risk body = %q", body)
+		}
+		if strings.Contains(body, "unreviewed") || strings.Contains(body, "found nothing at") {
+			t.Fatalf("low-risk body misstated review status:\n%s", body)
+		}
+	})
+
+	t.Run("resolve skip", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 0
+		res.ReviewSkippedReason = task.ReviewSkippedResolve
+		body := Body(tk, res, nil, []string{"critical", "major"}, 10, true)
+		if !strings.Contains(body, "Local CodeRabbit CLI review was skipped (pull request fix round); the pushed commit awaits CodeRabbit's pull request review.") {
+			t.Fatalf("resolve body = %q", body)
+		}
+	})
+
+	t.Run("single pass fixed findings pending PR confirmation", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 1
+		res.Rounds = []task.Round{
+			{N: 1, Checks: []task.CheckResult{{Name: "test", OK: true}}, Review: &task.Review{Blocking: 1}},
+			{N: 2, Checks: []task.CheckResult{{Name: "test", OK: true}}, Verdict: "fixed after review"},
+		}
+		fixed := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 18, Title: "Fix nil check"}
+		declined := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 44, Title: "False positive"}
+		minor := coderabbit.Finding{Severity: "minor", FileName: "internal/run/prompt.go", StartLine: 5, Title: "Small nit"}
+		res.FixedFindings = []string{fixed.FingerprintID()}
+		res.DeclinedFindings = []string{declined.FingerprintID()}
+		body := Body(tk, res, []coderabbit.Finding{fixed, declined, minor}, []string{"critical", "major"}, 10, true)
+		for _, want := range []string{
+			"The CodeRabbit CLI review reported 1 issue(s) that the agent addressed in a single local fix pass (pending CodeRabbit pull request review confirmation):",
+			"<details><summary>Addressed CLI findings</summary>",
+			"[major] internal/run/run.go:18 — Fix nil check",
+			"It also reported 1 issues at critical or major severity that the agent declined:",
+			"<details><summary>Declined findings</summary>",
+			"[major] internal/run/run.go:44 — False positive",
+			"It also found 1 smaller issues:",
+			"[minor] internal/run/prompt.go:5 — Small nit",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("single-pass fix body missing %q:\n%s", want, body)
+			}
+		}
+	})
+
+	t.Run("single pass all findings addressed without explicit lists", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 1
+		res.Rounds = []task.Round{
+			{N: 1, Checks: []task.CheckResult{{Name: "test", OK: true}}, Review: &task.Review{Blocking: 1}},
+			{N: 2, Checks: []task.CheckResult{{Name: "test", OK: true}}, Verdict: "fixed after review"},
+		}
+		fixed := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 18, Title: "Fix nil check"}
+		body := Body(tk, res, []coderabbit.Finding{fixed}, []string{"critical", "major"}, 10, true)
+		if !strings.Contains(body, "<details><summary>Addressed CLI findings</summary>") || strings.Contains(body, "Declined findings") {
+			t.Fatalf("fallback post-review fix body misclassified fixed finding as declined:\n%s", body)
+		}
+	})
+
+	t.Run("declined minor finding stays under Declined findings", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 1
+		fixed := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 18, Title: "Fix nil check"}
+		declinedMinor := coderabbit.Finding{Severity: "minor", FileName: "internal/run/prompt.go", StartLine: 5, Title: "Disagreed style nit"}
+		undisposedMinor := coderabbit.Finding{Severity: "minor", FileName: "internal/run/prompt.go", StartLine: 9, Title: "Optional cleanup"}
+		res.FixedFindings = []string{fixed.FingerprintID()}
+		res.DeclinedFindings = []string{declinedMinor.FingerprintID()}
+		body := Body(tk, res, []coderabbit.Finding{fixed, declinedMinor, undisposedMinor}, []string{"critical", "major"}, 10, true)
+		for _, want := range []string{
+			"It also reported 1 issue(s) that the agent declined:",
+			"<details><summary>Declined findings</summary>",
+			"[minor] internal/run/prompt.go:5 — Disagreed style nit",
+			"It also found 1 smaller issues:",
+			"[minor] internal/run/prompt.go:9 — Optional cleanup",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("declined minor body missing %q:\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, "issues at critical or major severity that the agent declined") {
+			t.Errorf("declined minor body falsely claimed blocking severity:\n%s", body)
+		}
+	})
+
+	t.Run("partial fixed dispositions do not mark unrecorded blocking findings as addressed", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 1
+		res.Rounds = []task.Round{
+			{N: 1, Review: &task.Review{Clean: false, Blocking: 2}},
+			{N: 2, Verdict: "fixed after review"},
+		}
+		fixed := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 18, Title: "Handled bug"}
+		unrecorded := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 42, Title: "Unrecorded bug"}
+		res.FixedFindings = []string{fixed.FingerprintID()}
+		body := Body(tk, res, []coderabbit.Finding{fixed, unrecorded}, []string{"critical", "major"}, 10, true)
+		if !strings.Contains(body, "reported 1 issue(s) that the agent addressed") || !strings.Contains(body, "Handled bug") {
+			t.Errorf("expected 1 addressed finding in body:\n%s", body)
+		}
+		if !strings.Contains(body, "<details><summary>Declined findings</summary>") || !strings.Contains(body, "Unrecorded bug") {
+			t.Errorf("expected unrecorded blocking finding outside addressed list:\n%s", body)
+		}
+	})
+
+	t.Run("non-blocking bypassed findings stay visible", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 1
+		minorBypass := coderabbit.Finding{Severity: "minor", FileName: "a.go", StartLine: 4, Title: "Minor product choice"}
+		res.BypassedFindings = []task.BypassedFinding{{
+			FingerprintID: minorBypass.FingerprintID(),
+			Severity:      "minor",
+			File:          "a.go",
+			StartLine:     4,
+			Title:         "Minor product choice",
+			Reason:        task.BypassNeedsPerson,
+			Blocking:      false,
+		}}
+		bodyOnlyMinor := Body(tk, res, []coderabbit.Finding{minorBypass}, []string{"critical", "major"}, 10, true)
+		if !strings.Contains(bodyOnlyMinor, "<details><summary>Non-blocking findings</summary>") || !strings.Contains(bodyOnlyMinor, "Minor product choice") || strings.Contains(bodyOnlyMinor, "and nothing else") {
+			t.Fatalf("non-blocking bypass without blocking bypass was hidden:\n%s", bodyOnlyMinor)
+		}
+
+		majorBypass := coderabbit.Finding{Severity: "major", FileName: "b.go", StartLine: 9, Title: "Blocking owner call"}
+		res.BypassedFindings = append(res.BypassedFindings, task.BypassedFinding{
+			FingerprintID: majorBypass.FingerprintID(),
+			Severity:      "major",
+			File:          "b.go",
+			StartLine:     9,
+			Title:         "Blocking owner call",
+			Reason:        task.BypassNeedsPerson,
+			Blocking:      true,
+		})
+		bodyBoth := Body(tk, res, []coderabbit.Finding{majorBypass, minorBypass}, []string{"critical", "major"}, 10, true)
+		if !strings.Contains(bodyBoth, "Blocking owner call") || !strings.Contains(bodyBoth, "<details><summary>Non-blocking findings</summary>") || !strings.Contains(bodyBoth, "Minor product choice") {
+			t.Fatalf("non-blocking bypass alongside blocking bypass was hidden:\n%s", bodyBoth)
+		}
+	})
 }

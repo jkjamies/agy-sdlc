@@ -712,9 +712,9 @@ const syncCoderabbitUi = (li) => {
 				document.createTextNode("."),
 			);
 		} else if (!deepOn) {
-			hint.textContent = "Off: Round 1 runs standard diff-focused CLI review.";
+			hint.textContent = "Off: local CLI review runs standard diff-focused review.";
 		} else {
-			hint.textContent = "Full PR policy on Round 1 (turn off for noisy legacy repos).";
+			hint.textContent = "Full PR policy on local CLI review (turn off for noisy legacy repos).";
 		}
 	}
 };
@@ -766,7 +766,6 @@ const repoSettingFields = [
 	"base",
 	"model",
 	"max_check_fixes",
-	"max_reviews",
 	"minor_threshold",
 	"max_tokens",
 	"max_duration",

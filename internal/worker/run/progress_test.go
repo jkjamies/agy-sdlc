@@ -58,7 +58,6 @@ func TestExecuteProgressLifecycleAndIntraTurnTokens(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
 	tk.Budget.MaxTokens = 5000
-	tk.Budget.MaxReviews = 4
 	maxCheckFixes := 3
 	tk.Budget.MaxCheckFixes = &maxCheckFixes
 	root := t.TempDir()
@@ -559,7 +558,7 @@ func TestProgressCheckpointsIssuedModelReviewStatsAndPhaseSeconds(t *testing.T) 
 		},
 	}
 	reviewer := &fakeReviewer{
-		results: []string{blocking, clean},
+		results: []string{blocking},
 		during: func(string) {
 			duringReview = append(duringReview, readProg(t))
 		},
@@ -569,8 +568,8 @@ func TestProgressCheckpointsIssuedModelReviewStatsAndPhaseSeconds(t *testing.T) 
 	if err != nil || res.Outcome != task.ReadyForPR {
 		t.Fatalf("Execute = %+v, %v; want ReadyForPR", res, err)
 	}
-	if len(duringCheck) < 2 || len(duringReview) < 2 {
-		t.Fatalf("captured checkpoints: checks=%d reviews=%d; want >= 2 each", len(duringCheck), len(duringReview))
+	if len(duringCheck) < 2 || len(duringReview) != 1 {
+		t.Fatalf("captured checkpoints: checks=%d reviews=%d; want >= 2 checks and 1 review", len(duringCheck), len(duringReview))
 	}
 	// Round 1 entering checks already carries Issued, resolved Model, Mode, round-1 usage, and AgentSeconds.
 	c1 := duringCheck[0]
@@ -622,7 +621,7 @@ func TestProgressAddressingLifecycleThroughFixAndCheckRounds(t *testing.T) {
 			},
 		}
 		reviewer := &fakeReviewer{
-			results: []string{blocking, clean},
+			results: []string{blocking},
 			during: func(string) {
 				duringReview = append(duringReview, readProgressFile(t, progPath))
 			},
@@ -633,8 +632,8 @@ func TestProgressAddressingLifecycleThroughFixAndCheckRounds(t *testing.T) {
 		if err != nil || res.Outcome != task.ReadyForPR {
 			t.Fatalf("Execute = %+v, %v; want ReadyForPR", res, err)
 		}
-		if len(duringAgent) != 2 || len(duringCheck) != 2 || len(duringReview) != 2 {
-			t.Fatalf("snapshots agent=%d check=%d review=%d; want 2 each", len(duringAgent), len(duringCheck), len(duringReview))
+		if len(duringAgent) != 2 || len(duringCheck) != 2 || len(duringReview) != 1 {
+			t.Fatalf("snapshots agent=%d check=%d review=%d; want 2, 2, 1", len(duringAgent), len(duringCheck), len(duringReview))
 		}
 		if len(duringAgent[0].Addressing) != 0 || len(duringCheck[0].Addressing) != 0 || len(duringReview[0].Addressing) != 0 {
 			t.Fatalf("round 1 had unexpected Addressing: a=%+v c=%+v r=%+v", duringAgent[0].Addressing, duringCheck[0].Addressing, duringReview[0].Addressing)
@@ -647,9 +646,6 @@ func TestProgressAddressingLifecycleThroughFixAndCheckRounds(t *testing.T) {
 			if len(snap.ReviewFindings) != 0 {
 				t.Fatalf("%s ReviewFindings = %+v; want cleared", name, snap.ReviewFindings)
 			}
-		}
-		if duringReview[1].Stage != task.StageReview || len(duringReview[1].Addressing) != 0 {
-			t.Fatalf("round 2 StageReview did not clear Addressing: stage=%s addressing=%+v", duringReview[1].Stage, duringReview[1].Addressing)
 		}
 	})
 
@@ -739,11 +735,6 @@ func TestProgressResolveAddressingInitScrubAndCaps(t *testing.T) {
 					outcome: "done",
 					threads: `[{"id":"T1","verdict":"fixed","note":"done"},{"id":"T2","verdict":"fixed","note":"done"}]`,
 				},
-				{
-					edit:     write("site.txt", "fixed review\n"),
-					outcome:  "done",
-					findings: `[{"id":"F1","verdict":"fixed","note":"done"}]`,
-				},
 			},
 		},
 		onCall: func(int, agy.TurnOpts) {
@@ -758,14 +749,15 @@ func TestProgressResolveAddressingInitScrubAndCaps(t *testing.T) {
 			},
 		},
 	}
-	deps := newDeps(t, nil, &fakeReviewer{results: []string{blocking, clean}}, cs)
+	rev := &fakeReviewer{results: []string{blocking}}
+	deps := newDeps(t, nil, rev, cs)
 	deps.Agent = hook
 	res, err := Execute(context.Background(), tk, config(), ly, deps)
-	if err != nil || res.Outcome != task.ReadyForPR {
-		t.Fatalf("Execute = %+v, %v; want ReadyForPR", res, err)
+	if err != nil || res.Outcome != task.ReadyForPR || res.ReviewsUsed != 0 || res.ReviewSkippedReason != task.ReviewSkippedResolve || len(rev.opts) != 0 {
+		t.Fatalf("Execute = %+v, %v (rev calls=%d); want ReadyForPR with skipped resolve review", res, err, len(rev.opts))
 	}
-	if len(duringAgent) != 2 || len(duringCheck) != 2 {
-		t.Fatalf("snapshots agent=%d check=%d; want 2 each", len(duringAgent), len(duringCheck))
+	if len(duringAgent) != 1 || len(duringCheck) != 1 {
+		t.Fatalf("snapshots agent=%d check=%d; want 1 each", len(duringAgent), len(duringCheck))
 	}
 	r1 := duringAgent[0]
 	if len(r1.Addressing) != task.MaxProgressAddressing {
@@ -790,10 +782,6 @@ func TestProgressResolveAddressingInitScrubAndCaps(t *testing.T) {
 	}
 	if len(duringCheck[0].Addressing) != task.MaxProgressAddressing {
 		t.Fatalf("round 1 check Addressing count = %d; want %d", len(duringCheck[0].Addressing), task.MaxProgressAddressing)
-	}
-	wantR2 := task.ProgressItem{Kind: "blocking", Severity: "major", Where: "site.txt", Summary: "Wrong"}
-	if len(duringAgent[1].Addressing) != 1 || duringAgent[1].Addressing[0] != wantR2 {
-		t.Fatalf("round 2 review-fix Addressing = %+v; want %+v", duringAgent[1].Addressing, wantR2)
 	}
 }
 

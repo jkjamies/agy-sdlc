@@ -282,7 +282,7 @@ func TestListAndShowLiveProgressAndMultiRoundHistory(t *testing.T) {
 	stepAgent := 264
 	p10 := task.Progress{
 		TaskID: "KW-10", Repo: "demo", StartedAt: now.Add(-41 * time.Minute), UpdatedAt: now.Add(-73 * time.Second),
-		MaxDuration: 3 * time.Hour, Round: 4, MaxRounds: 5, ReviewsUsed: 1, MaxReviews: 10, CheckFixes: 1, MaxCheckFixes: 4,
+		MaxDuration: 3 * time.Hour, Round: 4, MaxRounds: 5, ReviewsUsed: 1, CheckFixes: 1, MaxCheckFixes: 4,
 		TotalTokens: 12000, MaxTokens: 100000, Usage: task.Usage{Input: 10000, Output: 2000}, Stage: task.StageAgent, AgentReason: `fixing check "vet"`,
 		StepIndex: &stepAgent, StepTool: "edit_file", StepBreadcrumb: "step 264 edit_file main.go",
 		ActiveLog: "logs/agent-4.steps.log",
@@ -303,7 +303,7 @@ func TestListAndShowLiveProgressAndMultiRoundHistory(t *testing.T) {
 	// Continue run staged in out.stage for KW-11-r2.
 	p11 := task.Progress{
 		TaskID: "KW-11-r2", Repo: "demo", Resume: true, StartedAt: now.Add(-10 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute),
-		MaxDuration: 3 * time.Hour, Round: 5, ReviewsUsed: 2, MaxReviews: 10, TotalTokens: 4000, MaxTokens: 100000, Usage: task.Usage{Input: 3500, Output: 500},
+		MaxDuration: 3 * time.Hour, Round: 5, ReviewsUsed: 1, TotalTokens: 4000, MaxTokens: 100000, Usage: task.Usage{Input: 3500, Output: 500},
 		Stage: task.StageReview, ReviewAttempt: 2, ActiveLog: "logs/review-5.ndjson",
 		ReviewFindings: []task.ProgressFinding{{Severity: "major", File: "x.go", Line: 7, Title: "nil check"}},
 	}
@@ -362,7 +362,8 @@ func TestListAndShowLiveProgressAndMultiRoundHistory(t *testing.T) {
 		`round 4 · agent step 264 edit_file`,
 		`fixing check "vet"`,
 		`round 5 · review #2`,
-		`2/10 reviews`,
+		`/3h · continue`,
+		`1 finding(s)`,
 		`triaging · step 5 read_file`,
 	} {
 		if !strings.Contains(listOut, want) {

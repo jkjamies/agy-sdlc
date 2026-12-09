@@ -287,7 +287,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	var title, body, readyBody string
 	var findings []coderabbit.Finding
 	if t.Kind == task.KindNew && !t.NoPR {
-		if !unreviewed {
+		if !unreviewed && res.ReviewSkippedReason == "" {
 			if findings, err = reviewFindings(out, res); err != nil {
 				return p, fmt.Errorf("read the review's findings: %w", err)
 			}

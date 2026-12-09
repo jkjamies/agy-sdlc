@@ -29,12 +29,23 @@ const (
 	KindResolve Kind = "resolve"
 )
 
+// Triage risk tiers carried on a Task.
+const (
+	RiskLow    = "low"
+	RiskMedium = "medium"
+	RiskHigh   = "high"
+)
+
 // Task is one unit of work for the worker.
 type Task struct {
 	ID      string `json:"id"`
 	Kind    Kind   `json:"kind"`
 	Repo    string `json:"repo"`     // key into the framework's repo config
 	BaseRef string `json:"base_ref"` // the branch the work starts from (a branch name, not a commit)
+	// Risk is the ticket's triage risk tier ("", "low", "medium", or "high"),
+	// used to skip the local CodeRabbit CLI review on low-risk new-change PRs
+	// and run a single local CLI review pass otherwise.
+	Risk string `json:"risk,omitempty"`
 	// RepoConfig is the resolved configuration for Repo, carried with the
 	// task so the worker needs no separate repo config directory on disk.
 	RepoConfig repoconfig.Config `json:"repo_config,omitzero"`
@@ -94,8 +105,8 @@ type PullRequest struct {
 	BaseSHA string `json:"base_sha,omitempty"`
 	Round   int    `json:"round"` // the resolver round, from 1
 	// PriorReviewed reports whether HeadSHA already had CodeRabbit review
-	// coverage before this round, so base-sync rounds only treat clean
-	// 3-way merged PR files as previously reviewed when coverage exists.
+	// coverage before this round, used by flow to record clean-merge coverage
+	// on base-sync rounds.
 	PriorReviewed bool     `json:"prior_reviewed,omitempty"`
 	Threads       []Thread `json:"threads"`
 	// Checks are the head's checks that failed, which the round fixes or
@@ -364,7 +375,6 @@ const (
 	DefaultMinorThreshold     = repoconfig.DefaultMinorThreshold
 	DefaultMaxTokens          = repoconfig.DefaultMaxTokens
 	DefaultResetContextTokens = repoconfig.DefaultResetContextTokens
-	DefaultMaxReviews         = repoconfig.DefaultMaxReviews
 	DefaultAgentTimeout       = repoconfig.DefaultAgentTimeout
 	DefaultMaxDuration        = repoconfig.DefaultMaxDuration
 )
@@ -419,6 +429,11 @@ func (t Task) Validate() error {
 	}
 	if t.Kind != KindNew && t.Kind != KindResolve {
 		errs = append(errs, fmt.Errorf("kind %q must be %q or %q", t.Kind, KindNew, KindResolve))
+	}
+	switch t.Risk {
+	case "", RiskLow, RiskMedium, RiskHigh:
+	default:
+		errs = append(errs, fmt.Errorf("risk %q must be empty, %q, %q, or %q", t.Risk, RiskLow, RiskMedium, RiskHigh))
 	}
 	switch {
 	case t.Kind == KindResolve && t.PR == nil:
@@ -608,6 +623,13 @@ const (
 // a change: ready for review, or unreviewed, as a draft for the owner.
 func (o Outcome) Publishable() bool { return o == ReadyForPR || o == Unreviewed }
 
+// Reasons a publishable run intentionally skipped the local CodeRabbit CLI
+// review without holding the pull request as unreviewed.
+const (
+	ReviewSkippedLowRisk = "low_risk"
+	ReviewSkippedResolve = "resolve"
+)
+
 // Result is what the worker writes to result.json.
 type Result struct {
 	TaskID  string    `json:"task_id"`
@@ -628,27 +650,30 @@ type Result struct {
 	FilesChanged []string `json:"files_changed,omitempty"`
 	// Model is the model the rounds ran on, as agy resolved the name the
 	// task gave it; nil when agy didn't say.
-	Model         *Model       `json:"model,omitempty"`
-	Rounds        []Round      `json:"rounds,omitempty"`
-	ReviewsUsed   int          `json:"reviews_used"`
-	ReviewStats   *ReviewStats `json:"review_stats,omitempty"`
-	TotalTokens   int64        `json:"total_tokens"`
-	Patch         string       `json:"patch,omitempty"`          // file name inside the output directory
-	PatchVerified bool         `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
-	// BypassedFindings lists CodeRabbit CLI findings bypassed during the run
-	// (marked needs_person or recurring past the 3-iteration circuit breaker).
+	Model       *Model       `json:"model,omitempty"`
+	Rounds      []Round      `json:"rounds,omitempty"`
+	ReviewsUsed int          `json:"reviews_used"`
+	ReviewStats *ReviewStats `json:"review_stats,omitempty"`
+	// ReviewSkippedReason records why a publishable run intentionally skipped
+	// the local CodeRabbit CLI review without holding the pull request as
+	// unreviewed (ReviewSkippedLowRisk or ReviewSkippedResolve).
+	ReviewSkippedReason string `json:"review_skipped_reason,omitempty"`
+	TotalTokens         int64  `json:"total_tokens"`
+	Patch               string `json:"patch,omitempty"`          // file name inside the output directory
+	PatchVerified       bool   `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
+	// BypassedFindings lists CodeRabbit CLI findings marked needs_person for
+	// manual owner review on the draft pull request.
 	BypassedFindings []BypassedFinding `json:"bypassed_findings,omitempty"`
+	// FixedFindings lists sha256 fingerprint IDs of CodeRabbit CLI findings
+	// addressed in the single post-review fix turn (pending PR confirmation).
+	FixedFindings []string `json:"fixed_findings,omitempty"`
+	// DeclinedFindings lists sha256 fingerprint IDs of CodeRabbit CLI findings
+	// the agent explicitly declined as invalid during the post-review fix turn.
+	DeclinedFindings []string `json:"declined_findings,omitempty"`
 	// ProtectedFiles lists review-held paths (such as AGENTS.md, .agents/,
 	// CODEOWNERS, or .coderabbit.yaml) modified by the run, which hold the
 	// pull request as a draft with needs-human for manual owner review.
 	ProtectedFiles []string `json:"protected_files,omitempty"`
-	// ReviewedFiles maps each reviewed diff path to its content digest after
-	// a completed CodeRabbit CLI review so resumed or follow-up rounds skip
-	// brand-new non-critical drift on untouched files.
-	ReviewedFiles map[string]string `json:"reviewed_files,omitempty"`
-	// OpenFindings lists active CodeRabbit finding fingerprints carried into
-	// the next fix/review cycle so unchanged-file checks still track unresolved items.
-	OpenFindings []string `json:"open_findings,omitempty"`
 	// MarkerlessConflicts preserves unresolved binary or markerless merge
 	// conflict snapshots across non-publishable checkpoints so resumed runs keep
 	// blocking until resolved.
@@ -729,15 +754,12 @@ func isAgentInfraError(s string) bool {
 	return s == "agent failed to run" || s == "continuation failed"
 }
 
-// Reasons a local CodeRabbit CLI finding was bypassed.
-const (
-	BypassNeedsPerson = "needs_person"
-	BypassRepeated    = "repeated"
-)
+// BypassNeedsPerson is the bypass reason for a local CodeRabbit CLI finding
+// that the agent flagged for manual owner review.
+const BypassNeedsPerson = "needs_person"
 
-// BypassedFinding records one CodeRabbit CLI finding that was bypassed during
-// a local review loop, either because the agent marked it needs_person or
-// because it recurred more than three times across review iterations.
+// BypassedFinding records one CodeRabbit CLI finding that the agent marked
+// needs_person for manual owner review on a draft pull request.
 type BypassedFinding struct {
 	FingerprintID string `json:"fingerprint_id,omitempty"`
 	Severity      string `json:"severity"`
@@ -746,7 +768,6 @@ type BypassedFinding struct {
 	EndLine       int    `json:"end_line,omitempty"`
 	Title         string `json:"title,omitempty"`
 	Reason        string `json:"reason"`
-	Occurrences   int    `json:"occurrences,omitempty"`
 	Note          string `json:"note,omitempty"`
 	Blocking      bool   `json:"blocking,omitempty"`
 }
@@ -880,7 +901,6 @@ type Review struct {
 	Clean      bool           `json:"clean"`
 	Incomplete string         `json:"incomplete,omitempty"` // why the review itself can't be trusted
 	Blocking   int            `json:"blocking"`
-	Filtered   int            `json:"filtered,omitempty"` // brand-new non-critical findings ignored on untouched files
 	BySeverity map[string]int `json:"by_severity,omitempty"`
 	Log        string         `json:"log"` // NDJSON file name inside the output directory
 	Seconds    float64        `json:"seconds"`
@@ -1006,7 +1026,6 @@ type Progress struct {
 	StageStartedAt time.Time         `json:"stage_started_at,omitzero"`
 	MaxDuration    time.Duration     `json:"max_duration"`
 	ReviewsUsed    int               `json:"reviews_used"`
-	MaxReviews     int               `json:"max_reviews"`
 	ReviewStats    ReviewStats       `json:"review_stats,omitzero"`
 	CheckFixes     int               `json:"check_fixes"`
 	MaxCheckFixes  int               `json:"max_check_fixes"`

@@ -15,19 +15,17 @@ verified: { by: human:jkjamies, at: 2026-11-11T17:58:00Z }
 
 `internal/platform/coderabbit` runs a review of the working tree against the
 base commit, including untracked files. `Runner.ReviewWith` accepts `ReviewOpts`
-(`BaseSHA`, `Deep`, `Fresh`, `Env`, `Stream`, `OnEvent`): Checkout Review #1
-(`Runner.Review` and callers with `Deep: true, Fresh: true`, or `Deep: false,
-Fresh: true` when a repo sets `coderabbit_deep_off`) passes `--deep` (unless
-opted out) and `--fresh` without stale local checkpoint reuse, while in-checkout
-follow-up passes (`Deep: false, Fresh: false`) omit both flags to run an
-incremental review reusing CodeRabbit's local checkpoint:
+(`BaseSHA`, `Deep`, `Env`, `Stream`, `OnEvent`): worker runs execute
+at most one fresh single pass (`Deep: !cfg.CodeRabbitDeepOff`), always passing
+`--fresh` (without stale local checkpoint reuse) and passing `--deep` unless
+opted out via `coderabbit_deep_off`:
 
 ```sh
-coderabbit review [--deep] [--fresh] --agent --base-commit <sha> --include-untracked
+coderabbit review [--deep] --fresh --agent --base-commit <sha> --include-untracked
 ```
 
-(`--deep` precedes `--fresh` when set, or `--agent` directly otherwise, so
-`--deep [focus]` never consumes a positional argument.)
+(`--deep` precedes `--fresh` when set so `--deep [focus]` never consumes a
+positional argument.)
 
 `Runner` defaults `NODE_USE_SYSTEM_CA=1` before the scrubbed environment and
 caller overrides so the CLI's Bun/Node runtime trusts the system's root
@@ -107,5 +105,7 @@ renamed level can't slip through; `Result.Minor()` returns findings whose
 normalized severity is `minor`. `Finding.Fingerprint()` combines the normalized
 slash path, 25-line band (`(startLine-1)/25 + 1`, or `0`), and normalized title
 (falling back to the comment or codegen instructions) as
-`<file>#<band>#<summary>` so [run](/modules/run.md) can track open, declined
-(`invalid`), `needs_person` and recurring findings across review iterations.
+`<file>#<band>#<summary>`, and `Finding.FingerprintID()` returns its SHA-256
+hash (`"sha256:<hex>"`) so [validator](/modules/validator.md) and
+[publish package](/modules/publish.md) can match `fixed`, `invalid`, and
+`needs_person` findings cleanly without retaining untrusted text.

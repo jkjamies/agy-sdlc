@@ -46,25 +46,32 @@ validator verification through typed values.
    edits while recording tracked held edits in `ProtectedFiles`), disallowed
    symlinks, and added credentials (`secretscan.Baseline`). Failures return
    `KindRetry` with fenced feedback up to `Budget.CheckFixes()`.
-4. **CodeRabbit CLI review and triage.** Skips review when `CodeRabbitOff` is
-   set or `.coderabbit.yaml`/`.yml` was modified, returning `task.Unreviewed`. A
-   clean conflict-free base merge where both the pre-check and post-check trees
-   equal `CleanTreeSHA` and no bypassed blocking findings remain also skips
-   review and returns `task.ReadyForPR` with `CleanMerge` set; otherwise runs
-   [coderabbit](/modules/coderabbit.md) (`Deep: !Config.CodeRabbitDeepOff, Fresh: true` on Checkout
-   Review #1 and `Deep: false, Fresh: false` on in-checkout follow-ups, retrying
-   rate limits via `Sleep`), scrubs retained `logs/review-<N>.ndjson` output
-   without altering in-memory parsing or rate-limit handling, skips speculative
-   `Question:` verification probes (`IsQuestion()`, keeping them in the NDJSON
-   log so [publish package](/modules/publish.md) surfaces them under
+4. **Risk-tiered single-pass CodeRabbit CLI review and triage.** Preserves
+   hold precedence first: returns `task.Unreviewed` when `CodeRabbitOff` is set
+   or `.coderabbit.yaml`/`.yml` was modified (`AlwaysHeld`), and `KindNeedsHuman`
+   on `NoPR` review-held edits. A clean conflict-free base merge where both the
+   pre-check and post-check trees equal `CleanTreeSHA` and no bypassed blocking
+   findings remain returns `task.ReadyForPR` with `CleanMerge` set. `KindResolve`
+   PR fix rounds skip local CLI review with `ReviewSkippedReason: "resolve"`, and
+   low-risk `KindNew` PR tasks (`!NoPR && Risk == "low"`) skip local CLI review
+   with `ReviewSkippedReason: "low_risk"`, both finishing `task.ReadyForPR`.
+   Medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks) run at most
+   1 fresh [coderabbit](/modules/coderabbit.md) CLI pass (`Deep: !Config.CodeRabbitDeepOff`, retrying
+   rate limits via `Sleep` and verifying `preDigests` vs `postDigests` so
+   intra-review tree mutation stops as `KindNeedsHuman`), scrub retained
+   `logs/review-<N>.ndjson` output without altering in-memory parsing or
+   rate-limit handling, skip speculative `Question:` verification probes
+   (`IsQuestion()`, keeping them in the NDJSON log so
+   [publish package](/modules/publish.md) surfaces them under
    `Verification questions` while `critical` and unknown-severity findings still
-   block), filters untouched-file drift via per-file content digests
-   (`ReviewedFiles`, `RestoreCheckpoint`, `SeedMergeReviewedFiles`), tracks
-   adversarial per-finding verdicts (`fixed`, `invalid`, `needs_person`),
-   enforces the `>3` repeated-finding circuit breaker (`BypassedFindings`,
-   persisted with a hashed `FingerprintID` so clipped or redacted titles keep
-   bypass identity across resume, with `RestoreCheckpoint` skipping seeded
-   entries lacking a valid `FingerprintID`), accumulates `ReviewStats`, clears any stale
+   block), and track adversarial per-finding verdicts (`fixed`, `invalid`,
+   `needs_person`) across at most 1 post-review fix turn: `RestoreCheckpoint`
+   restores valid `BypassedFindings` (`FingerprintID`), `FixedFindings` and
+   `DeclinedFindings` record addressed vs declined `FingerprintID`s, `ReviewStats`
+   computes `Accepted` directly from `fixed` verdicts once post-fix checks pass,
+   and once post-fix checks and guards pass (`reviewsUsed >= 1`) `runReviewGate`
+   settles directly via `finishVerified` (`verdict: "fixed after review"`)
+   without a second local CLI pass. `Validator` clears any stale
    `Progress.Addressing` when `StageReview` starts, formats retryable
    feedback using embedded templates under `internal/validator/validator/prompts/`
    (`Feedback`, with `review_feedback.md` requiring adversarial verification of

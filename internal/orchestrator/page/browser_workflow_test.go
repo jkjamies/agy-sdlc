@@ -67,7 +67,6 @@ func TestWorkflowDiagramRendersInBothPalettesAndSwapsLiveInBrowser(t *testing.T)
 			CheckFixes:    2,
 			MaxCheckFixes: 5,
 			ReviewsUsed:   1,
-			MaxReviews:    3,
 			CurrentCheck:  "cover",
 			CheckIndex:    5,
 			CheckTotal:    7,

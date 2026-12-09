@@ -179,10 +179,16 @@ directive) and sizes the outer backtick fence from the final body
   with blank lines separating entries. When local CodeRabbit CLI
   findings were bypassed (`BypassedSummary`), `Body` includes a defused summary
   of them for manual review and keeps the pull request a draft when any bypassed
-  finding was blocking (`HasBypassedBlocking()`); when the latest review log
-  reported blocking findings that the agent declined (`invalid`), `Body` lists
-  them under `Declined findings` instead of claiming nothing was found at
-  blocking severity; and when the latest review log included speculative
+  finding was blocking (`HasBypassedBlocking()`); when `Result.ReviewSkippedReason`
+  is `"low_risk"` or `"resolve"`, `Body` explicitly states that local CLI review
+  was skipped and CodeRabbit's pull request review covers the change without
+  holding the PR as `unreviewed`; when a single-pass CLI review triggered a
+  post-review fix turn that passed local checks, `Body` distinguishes fixed
+  findings (`Result.FixedFindings`, rendered under `Addressed CLI findings`
+  pending CodeRabbit pull request review confirmation) from declined findings
+  (`Result.DeclinedFindings`, rendered under `Declined findings`) instead of
+  labeling fixed findings as declined or claiming nothing was found at blocking
+  severity; and when the review log included speculative
   `Question:` verification probes (`IsQuestion()`), `Body` renders a defused,
   credential-scrubbed list under `Verification questions` for manual owner
   review. It closes with a horizontal rule, a standalone run-telemetry line

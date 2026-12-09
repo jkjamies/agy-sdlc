@@ -134,7 +134,7 @@ const betaCrDeepForm = document.querySelector('[data-repo="beta-api"] form.repo-
 betaCrDeepForm.querySelector("button.switch").click();
 await until(() => !betaCrDeepForm.dataset.busy && document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-deep-form button.switch')?.getAttribute("aria-checked") === "false", "beta-api coderabbit deep off");
 document.body.dataset.probeBetaDeepOptOutTag = document.querySelector('[data-repo="beta-api"] .repo-coderabbit-tag')?.textContent ?? "";
-document.body.dataset.probeBetaDeepOptOutHint = document.querySelector('[data-repo="beta-api"] .repo-deep-hint')?.textContent?.includes("standard diff-focused CLI review") ? "yes" : "no";
+document.body.dataset.probeBetaDeepOptOutHint = document.querySelector('[data-repo="beta-api"] .repo-deep-hint')?.textContent?.includes("standard diff-focused review") ? "yes" : "no";
 const betaCrForm = document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-form');
 betaCrForm.querySelector("button.switch").click();
 await until(() => !betaCrForm.dataset.busy && document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-form button.switch')?.getAttribute("aria-checked") === "false", "beta-api coderabbit");
@@ -142,7 +142,7 @@ document.body.dataset.probeBetaDeepOffTag = document.querySelector('[data-repo="
 document.body.dataset.probeBetaDeepOffDisabled = document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-deep-form button.switch')?.disabled ? "yes" : "no";
 document.body.dataset.probeBetaDeepOffDimmed = document.querySelector('[data-repo="beta-api"] .repo-deep-card')?.classList.contains("is-disabled") ? "yes" : "no";
 document.body.dataset.probeBetaLimitsDimmed = document.querySelector('[data-repo="beta-api"] .repo-cr-limits')?.classList.contains("is-dimmed") ? "yes" : "no";
-document.body.dataset.probeBetaMaxReviewsEnabled = document.getElementById("repo-max-reviews-beta-api")?.disabled ? "no" : "yes";
+document.body.dataset.probeBetaMinorThresholdEnabled = document.getElementById("repo-minor-threshold-beta-api")?.disabled ? "no" : "yes";
 document.body.dataset.probeBetaDeepOffHint = document.querySelector('[data-repo="beta-api"] .repo-deep-hint')?.textContent?.includes("Enable Review") ? "yes" : "no";
 const betaCrVerifyForm = document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-verify-form');
 betaCrVerifyForm.querySelector("button.switch").click();
@@ -194,7 +194,7 @@ await until(() => {
 }, "teams switch");
 // 5. Edit fields across all 3 tabs on beta-api, stay on Limits & Spend, and click Infer toolchain without reloading
 document.getElementById("repo-base-beta-api").value = "release";
-document.getElementById("repo-max-reviews-beta-api").value = "7";
+document.getElementById("repo-minor-threshold-beta-api").value = "7";
 document.getElementById("repo-tab-limits-beta-api").click();
 document.getElementById("repo-max-tokens-beta-api").value = "2000000";
 document.querySelector('button[form="repo-infer-beta-api"]').click();
@@ -202,7 +202,7 @@ await until(() => Boolean(document.querySelector('[data-repo="beta-api"]')?.text
 document.body.dataset.probeBanner = document.querySelector("main > p.banner")?.textContent ?? "";
 document.body.dataset.probeInferTab = document.getElementById("repo-tab-limits-beta-api")?.getAttribute("aria-selected") ?? "";
 document.body.dataset.probeInferBase = document.getElementById("repo-base-beta-api")?.value ?? "";
-document.body.dataset.probeInferMaxReviews = document.getElementById("repo-max-reviews-beta-api")?.value ?? "";
+document.body.dataset.probeInferMinorThreshold = document.getElementById("repo-minor-threshold-beta-api")?.value ?? "";
 document.body.dataset.probeInferMaxTokens = document.getElementById("repo-max-tokens-beta-api")?.value ?? "";
 // 6. A refused GitHub mode switch (409) reverts the switch and keeps the active panel
 const ghSwitch = document.querySelector('section[aria-label="GitHub"] button.switch');
@@ -299,7 +299,7 @@ document.body.dataset.probeGhLocalProblem = document.querySelector('section[aria
 		`data-probe-beta-deep-off-disabled="yes"`,
 		`data-probe-beta-deep-off-dimmed="yes"`,
 		`data-probe-beta-limits-dimmed="yes"`,
-		`data-probe-beta-max-reviews-enabled="yes"`,
+		`data-probe-beta-minor-threshold-enabled="yes"`,
 		`data-probe-beta-deep-off-hint="yes"`,
 		`data-probe-beta-cr-deep-data="1"`,
 		`data-probe-beta-cr-deep-disabled="yes"`,
@@ -314,7 +314,7 @@ document.body.dataset.probeGhLocalProblem = document.querySelector('section[aria
 		`data-probe-beta-intake-jira-off="yes"`,
 		`data-probe-infer-tab="true"`,
 		`data-probe-infer-base="release"`,
-		`data-probe-infer-max-reviews="7"`,
+		`data-probe-infer-minor-threshold="7"`,
 		`data-probe-infer-max-tokens="2000000"`,
 		`data-probe-beta-open="true"`,
 		`data-probe-beta-checks="yes"`,
@@ -347,12 +347,12 @@ func TestRepoSettingsDrawerSubmitsAllTabsAndRestoresActiveTabInBrowser(t *testin
 	f := newFixture()
 	s := &setupFake{state: SetupState{
 		Repos: []RepoState{{
-			Name:          "beta-api",
-			CloneURL:      "https://github.com/acme/beta-api.git",
-			Base:          "main",
-			CustomBase:    true,
-			CodeRabbitOff: true,
-			MaxReviews:    "9",
+			Name:           "beta-api",
+			CloneURL:       "https://github.com/acme/beta-api.git",
+			Base:           "main",
+			CustomBase:     true,
+			CodeRabbitOff:  true,
+			MinorThreshold: "4",
 		}},
 	}}
 	f.withSetup(s, false)
@@ -411,13 +411,13 @@ document.querySelector('button[form="repo-settings-beta-api"]').click();
 	saved := append([]RepoForm(nil), s.repos...)
 	mu.Unlock()
 	want := RepoForm{
-		Repo:          "beta-api",
-		Base:          "develop",
-		Model:         "gemini-4-argon",
-		MaxCheckFixes: "4",
-		MaxReviews:    "9",
-		MaxDuration:   "2h",
-		SpendReviews:  "45",
+		Repo:           "beta-api",
+		Base:           "develop",
+		Model:          "gemini-4-argon",
+		MaxCheckFixes:  "4",
+		MinorThreshold: "4",
+		MaxDuration:    "2h",
+		SpendReviews:   "45",
 	}
 	if len(saved) != 1 || saved[0] != want {
 		t.Fatalf("Save settings across tabs submitted %+v, want [%+v]", saved, want)

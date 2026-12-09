@@ -56,11 +56,10 @@ type Config struct {
 	// a review that fails to run or to finish leaves a draft for the owner.
 	CodeRabbitOff bool `json:"coderabbit_off,omitempty"`
 
-	// CodeRabbitDeepOff omits --deep on Checkout Review #1 so it runs a
+	// CodeRabbitDeepOff omits --deep on the local CLI review so it runs a
 	// standard diff-focused CLI review instead of CodeRabbit's full
-	// pull-request review policy (while still passing --fresh on Round 1
-	// and keeping follow-up rounds incremental). Off unless set, so --deep
-	// stays on by default.
+	// pull-request review policy (while still passing --fresh). Off unless set,
+	// so --deep stays on by default.
 	CodeRabbitDeepOff bool `json:"coderabbit_deep_off,omitempty"`
 
 	// CodeRabbitVerify turns CodeRabbit Verify on for the repo: the resolver
@@ -151,7 +150,6 @@ type Budget struct {
 	MinorThreshold     *int     `json:"minor_threshold,omitempty"`      // nil means DefaultMinorThreshold; 0 disables minor-only rounds
 	MaxTokens          int64    `json:"max_tokens,omitempty"`           // DefaultMaxTokens when 0
 	ResetContextTokens *int64   `json:"reset_context_tokens,omitempty"` // nil means DefaultResetContextTokens; 0 disables automatic between-round resets
-	MaxReviews         int      `json:"max_reviews,omitempty"`          // DefaultMaxReviews when 0
 	AgentTimeout       Duration `json:"agent_timeout,omitempty"`        // sliding inactivity timeout per agy turn; 20m when 0
 	MaxDuration        Duration `json:"max_duration,omitempty"`         // wall-clock ceiling for the run and each agy turn; DefaultMaxDuration when 0
 	Model              string   `json:"model,omitempty"`                // DefaultModel when empty
@@ -164,7 +162,6 @@ const (
 	DefaultHydratorModel      = "gemini-4-hydrogen-high"
 	DefaultMaxTokens          = 7_500_000
 	DefaultResetContextTokens = 80_000
-	DefaultMaxReviews         = 5
 	DefaultCheckFixes         = 5
 	DefaultMinorThreshold     = 3
 	DefaultAgentTimeout       = 20 * time.Minute
@@ -181,8 +178,6 @@ const (
 	MaxBudgetTokens       = 75_000_000
 	MinResetContextTokens = 25_000
 	MaxResetContextTokens = 1_000_000
-	MinBudgetReviews      = 1
-	MaxBudgetReviews      = 15
 	MaxAgentTimeout       = 2 * time.Hour
 	MinBudgetDuration     = 10 * time.Minute
 	MaxBudgetDuration     = 12 * time.Hour
@@ -212,9 +207,9 @@ func (b Budget) Minors() int {
 }
 
 // MaxRounds returns the upper bound on agent turns a single run can take
-// across its check-fix and CodeRabbit review cycles.
+// across its initial check-fix cycle and the single post-review fix cycle.
 func (b Budget) MaxRounds() int {
-	return (b.CheckFixes() + 1) * b.Reviews()
+	return (b.CheckFixes() + 1) * 2
 }
 
 // Tokens returns MaxTokens, or DefaultMaxTokens when it is not set.
@@ -232,14 +227,6 @@ func (b Budget) ResetContext() int64 {
 		return DefaultResetContextTokens
 	}
 	return *b.ResetContextTokens
-}
-
-// Reviews returns MaxReviews, or DefaultMaxReviews when it is not set.
-func (b Budget) Reviews() int {
-	if b.MaxReviews == 0 {
-		return DefaultMaxReviews
-	}
-	return b.MaxReviews
 }
 
 // Duration returns MaxDuration, or DefaultMaxDuration when it is not set.
@@ -270,9 +257,6 @@ func (b Budget) Validate() error {
 		if n := *b.ResetContextTokens; n != 0 && (n < MinResetContextTokens || n > MaxResetContextTokens) {
 			errs = append(errs, fmt.Errorf("reset_context_tokens %d must be 0 or between %d and %d", n, MinResetContextTokens, MaxResetContextTokens))
 		}
-	}
-	if n := b.Reviews(); n < MinBudgetReviews || n > MaxBudgetReviews {
-		errs = append(errs, fmt.Errorf("max_reviews %d must be between %d and %d", n, MinBudgetReviews, MaxBudgetReviews))
 	}
 	if d := time.Duration(b.AgentTimeout); d < 0 || d > MaxAgentTimeout {
 		errs = append(errs, fmt.Errorf("agent_timeout %s must be at most 2h", d))
@@ -563,9 +547,9 @@ func (c Config) Validate() error {
 	if err := c.Spend.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("spend: %w", err))
 	}
-	if c.Spend.Tokens() < c.Budget.Tokens() || c.Spend.Reviews() < c.Budget.Reviews() {
-		errs = append(errs, fmt.Errorf("spend (%d tokens, %d reviews) must allow at least one run's budget (%d tokens, %d reviews)",
-			c.Spend.Tokens(), c.Spend.Reviews(), c.Budget.Tokens(), c.Budget.Reviews()))
+	if c.Spend.Tokens() < c.Budget.Tokens() {
+		errs = append(errs, fmt.Errorf("spend (%d tokens) must allow at least one run's budget (%d tokens)",
+			c.Spend.Tokens(), c.Budget.Tokens()))
 	}
 	return errors.Join(errs...)
 }

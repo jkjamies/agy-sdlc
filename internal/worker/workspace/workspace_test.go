@@ -642,8 +642,8 @@ func TestLoadCheckpointAndMarkerlessHelpers(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("SanitizeMarkerlessConflicts = %v, %v", got, err)
 	}
-	overflow := make(map[string]task.MarkerlessConflict, MaxReviewedFiles+1)
-	for i := range MaxReviewedFiles + 1 {
+	overflow := make(map[string]task.MarkerlessConflict, MaxCheckpointEntries+1)
+	for i := range MaxCheckpointEntries + 1 {
 		overflow[fmt.Sprintf("f-%04d.bin", i)] = task.MarkerlessConflict{PrepEntry: "100644:aaa"}
 	}
 	if over, err := SanitizeMarkerlessConflicts(overflow); err == nil || over != nil {
@@ -686,7 +686,6 @@ func TestLoadCheckpointAndMarkerlessHelpers(t *testing.T) {
 		BaseSHA:       strings.Repeat("a", 40),
 		Patch:         "change.patch",
 		PatchVerified: true,
-		ReviewedFiles: map[string]string{"a.txt": "sha256:1"},
 		Rounds:        []task.Round{{N: 1, Review: &task.Review{Log: "logs/review-1.ndjson"}}},
 	}
 	b, err := json.Marshal(prev)
@@ -697,7 +696,7 @@ func TestLoadCheckpointAndMarkerlessHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp, err := LoadCheckpoint(outDir, tk, cfg)
-	if err != nil || len(cp.OpenFindings) != 1 || len(cp.ReviewedFiles) != 1 || cp.Source != "CodeRabbit's review" {
+	if err != nil || cp.Source != "CodeRabbit's review" {
 		t.Fatalf("LoadCheckpoint = %+v, %v", cp, err)
 	}
 
@@ -1072,8 +1071,8 @@ func TestCheckpointReportRestrictsSourceAndPreservesReviewAcrossChecks(t *testin
 	}
 
 	// Markerless overflow rejected by LoadCheckpoint.
-	overflow := make(map[string]task.MarkerlessConflict, MaxReviewedFiles+1)
-	for i := range MaxReviewedFiles + 1 {
+	overflow := make(map[string]task.MarkerlessConflict, MaxCheckpointEntries+1)
+	for i := range MaxCheckpointEntries + 1 {
 		overflow[fmt.Sprintf("f-%04d.bin", i)] = task.MarkerlessConflict{PrepEntry: "100644:aaa"}
 	}
 	overDir := t.TempDir()
@@ -1558,8 +1557,8 @@ func TestConflictSeparatorCheckpointHelpers(t *testing.T) {
 		t.Fatalf("SanitizeConflictSeparators(only invalid paths) = %+v, %v", onlyInvalid, err)
 	}
 
-	overflow := make(map[string][]task.ConflictSeparator, MaxReviewedFiles+1)
-	for i := range MaxReviewedFiles + 1 {
+	overflow := make(map[string][]task.ConflictSeparator, MaxCheckpointEntries+1)
+	for i := range MaxCheckpointEntries + 1 {
 		overflow[fmt.Sprintf("f-%04d.md", i)] = []task.ConflictSeparator{{MarkerSize: 7}}
 	}
 	if _, err := SanitizeConflictSeparators(overflow); err == nil {

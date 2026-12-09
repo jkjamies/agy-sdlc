@@ -48,6 +48,14 @@ func TestValidate(t *testing.T) {
 		func() Task { t := ok; t.Budget.MinorThreshold = &eleven; return t }(),
 		func() Task { t := ok; t.Kind = KindResolve; return t }(),           // a resolve task needs its pull request
 		func() Task { t := ok; t.PR = &PullRequest{Number: 1}; return t }(), // and only resolve tasks have one
+		func() Task { t := ok; t.Risk = "critical"; return t }(),            // unknown triage risk
+	}
+	for _, risk := range []string{"", RiskLow, RiskMedium, RiskHigh} {
+		good := ok
+		good.Risk = risk
+		if err := good.Validate(); err != nil {
+			t.Errorf("valid risk %q rejected: %v", risk, err)
+		}
 	}
 	for i, b := range bad {
 		if err := b.Validate(); err == nil {
@@ -58,9 +66,9 @@ func TestValidate(t *testing.T) {
 
 func TestBudgetDefaultsAndLimits(t *testing.T) {
 	var b Budget
-	if b.Tokens() != 7_500_000 || b.ResetContext() != DefaultResetContextTokens || b.Reviews() != 5 || b.CheckFixes() != 5 || b.Minors() != 3 || b.Duration() != 3*time.Hour || b.Validate() != nil {
-		t.Fatalf("an empty budget = tokens %d, resetContext %d, reviews %d, checkFixes %d, minors %d, %v",
-			b.Tokens(), b.ResetContext(), b.Reviews(), b.CheckFixes(), b.Minors(), b.Validate())
+	if b.Tokens() != 7_500_000 || b.ResetContext() != DefaultResetContextTokens || b.CheckFixes() != 5 || b.Minors() != 3 || b.Duration() != 3*time.Hour || b.MaxRounds() != 12 || b.Validate() != nil {
+		t.Fatalf("an empty budget = tokens %d, resetContext %d, checkFixes %d, minors %d, maxRounds %d, %v",
+			b.Tokens(), b.ResetContext(), b.CheckFixes(), b.Minors(), b.MaxRounds(), b.Validate())
 	}
 	i64 := func(v int64) *int64 { return &v }
 	for _, c := range []struct {
@@ -78,10 +86,6 @@ func TestBudgetDefaultsAndLimits(t *testing.T) {
 		{Budget{ResetContextTokens: i64(-1)}, false},
 		{Budget{ResetContextTokens: i64(24_999)}, false},
 		{Budget{ResetContextTokens: i64(1_000_001)}, false},
-		{Budget{MaxReviews: 1}, true},
-		{Budget{MaxReviews: 15}, true},
-		{Budget{MaxReviews: 16}, false},
-		{Budget{MaxReviews: -1}, false},
 		{Budget{AgentTimeout: Duration(-time.Second)}, false},
 		{Budget{AgentTimeout: Duration(2 * time.Hour)}, true},
 		{Budget{AgentTimeout: Duration(2*time.Hour + time.Second)}, false},
@@ -96,7 +100,7 @@ func TestBudgetDefaultsAndLimits(t *testing.T) {
 		}
 	}
 	// A task is checked with its budget.
-	task := Task{ID: "T-1", Kind: KindNew, Repo: "r", BaseRef: "main", Ticket: Ticket{Title: "x"}, Budget: Budget{MaxReviews: 16}}
+	task := Task{ID: "T-1", Kind: KindNew, Repo: "r", BaseRef: "main", Ticket: Ticket{Title: "x"}, Budget: Budget{MaxTokens: 1}}
 	if err := task.Validate(); err == nil {
 		t.Fatal("a task with an out-of-range budget was accepted")
 	}

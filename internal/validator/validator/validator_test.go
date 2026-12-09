@@ -432,127 +432,116 @@ func TestVerifyRoundGatesAndReviewLifecycle(t *testing.T) {
 	}
 }
 
-func TestReviewedFilesCapBypassSeverityAndSeedMergeReviewedFiles(t *testing.T) {
+func TestRestoreCheckpointAndRiskTieredSinglePassReview(t *testing.T) {
 	t.Parallel()
-	// 1. recordReviewedFiles cap behavior.
-	v := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
-	atCap := make(map[string]string, maxReviewedFiles)
-	for i := range maxReviewedFiles {
-		name := fmt.Sprintf("f-%04d.txt", i)
-		atCap[name] = encodePathDigest(name, "sha256:aaa")
-	}
-	v.recordReviewedFiles(atCap)
-	if len(v.ReviewedFiles()) != maxReviewedFiles || v.reviewedCapped {
-		t.Fatalf("atCap len=%d capped=%v", len(v.ReviewedFiles()), v.reviewedCapped)
-	}
-	v.recordReviewedFiles(map[string]string{"f-0000.txt": encodePathDigest("f-0000.txt", "sha256:bbb")})
-	if len(v.ReviewedFiles()) != maxReviewedFiles || v.reviewedCapped {
-		t.Fatalf("update existing tripped cap")
-	}
-	v.recordReviewedFiles(map[string]string{"overflow.txt": encodePathDigest("overflow.txt", "sha256:ccc")})
-	if len(v.ReviewedFiles()) != 0 || !v.reviewedCapped {
-		t.Fatalf("overflow did not cap and clear")
-	}
-	v.recordReviewedFiles(map[string]string{"small.txt": encodePathDigest("small.txt", "sha256:ddd")})
-	if len(v.ReviewedFiles()) != 0 {
-		t.Fatalf("capped validator recorded new files")
-	}
+	ctx := context.Background()
 
-	// 2. Severity rank transitions in recordBypass.
-	baseFinding := coderabbit.Finding{FileName: "site.txt", StartLine: 5, Title: "Recurring"}
-	for _, tc := range []struct {
-		sev     string
-		wantSev string
-		wantBlk bool
-	}{
-		{"none", "none", false},
-		{"trivial", "trivial", false},
-		{"info", "info", false},
-		{"minor", "minor", false},
-		{"", "unknown", true},
-		{"major", "major", true},
-		{"critical", "critical", true},
-		{"minor", "critical", true},
-	} {
-		f := baseFinding
-		f.Severity = tc.sev
-		v.recordBypass(f, task.BypassRepeated, "note", 4)
-		got := v.bypassedFindings[bypassFingerprintID(f.Fingerprint())]
-		if got.Severity != tc.wantSev || got.Blocking != tc.wantBlk {
-			t.Fatalf("recordBypass(%q) = (%q, %v); want (%q, %v)", tc.sev, got.Severity, got.Blocking, tc.wantSev, tc.wantBlk)
-		}
-	}
-	if !v.HasBypassedBlocking() || len(v.BypassedFindings()) != 1 {
-		t.Fatalf("BypassedFindings = %+v", v.BypassedFindings())
-	}
-
-	// 3. SeedMergeReviewedFiles overflow.
-	dir := t.TempDir()
-	testGit(t, dir, "init", "-q", "-b", "main")
-	writeFile(t, dir, "seed.txt", "base\n")
-	testGit(t, dir, "add", "-A")
-	testGit(t, dir, "commit", "-q", "-m", "base")
-	baseSHA := testGit(t, dir, "rev-parse", "HEAD")
-
-	testGit(t, dir, "checkout", "-q", "-b", "agy/many")
-	for i := range maxReviewedFiles + 1 {
-		writeFile(t, dir, fmt.Sprintf("many-%04d.txt", i), "pr\n")
-	}
-	testGit(t, dir, "add", "-A")
-	testGit(t, dir, "commit", "-q", "-m", "many")
-	headSHA := testGit(t, dir, "rev-parse", "HEAD")
-
-	vm := &Validator{
-		Task: task.Task{
-			ID:   "T-MANY",
-			Kind: task.KindResolve,
-			PR:   &task.PullRequest{Number: 9, HeadRef: "agy/many", HeadSHA: headSHA, BaseSHA: baseSHA, Round: 1, PriorReviewed: true},
-		},
-		Checkout:      dir,
-		Repo:          gitx.Repo{GitDir: filepath.Join(dir, ".git"), WorkTree: dir},
-		BaseSHA:       headSHA,
-		reviewedFiles: map[string]string{"prior.txt": encodePathDigest("prior.txt", "sha256:111")},
-	}
-	if err := vm.SeedMergeReviewedFiles(context.Background()); err != nil {
-		t.Fatalf("SeedMergeReviewedFiles = %v", err)
-	}
-	if len(vm.ReviewedFiles()) != 0 || !vm.reviewedCapped {
-		t.Fatalf("SeedMergeReviewedFiles did not cap on overflow")
-	}
-
-	// 4. RestoreCheckpoint and ScrubFindingText.
-	vr := &Validator{Config: repoconfig.Config{Name: "demo"}}
+	// 1. RestoreCheckpoint scrubs credentials and preserves bypassed findings.
+	vr := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
 	tok := "ghp_" + strings.Repeat("b", 36)
 	fpID := bypassFingerprintID(coderabbit.Finding{Severity: "major", FileName: "a.txt", StartLine: 1, Title: "Has " + tok}.Fingerprint())
-	vr.RestoreCheckpoint(
-		map[string]string{"a.txt": encodePathDigest("a.txt", "sha256:1")},
-		[]string{"fp-open"},
-		[]task.BypassedFinding{{FingerprintID: fpID, Severity: "major", File: "a.txt", StartLine: 1, Title: "Has " + tok, Reason: task.BypassRepeated, Blocking: true}},
-	)
-	if len(vr.ReviewedFiles()) != 1 || len(vr.OpenFindings()) != 1 || len(vr.BypassedFindings()) != 1 || strings.Contains(vr.BypassedFindings()[0].Title, tok) {
-		t.Fatalf("RestoreCheckpoint = reviewed:%v open:%v bypassed:%+v", vr.ReviewedFiles(), vr.OpenFindings(), vr.BypassedFindings())
+	vr.RestoreCheckpoint([]task.BypassedFinding{{FingerprintID: fpID, Severity: "major", File: "a.txt", StartLine: 1, Title: "Has " + tok, Reason: task.BypassNeedsPerson, Blocking: true}})
+	if len(vr.BypassedFindings()) != 1 || !vr.HasBypassedBlocking() || strings.Contains(vr.BypassedFindings()[0].Title, tok) {
+		t.Fatalf("RestoreCheckpoint = bypassed:%+v", vr.BypassedFindings())
 	}
 	if got := ScrubFindingText(""); got != "" {
 		t.Fatalf("ScrubFindingText(empty) = %q", got)
 	}
-	if got := decodePathDigest("spaced.txt", encodePathDigest(" spaced.txt", "sha256:abc")); got != " spaced.txt" {
-		t.Fatalf("decodePathDigest = %q, want %q", got, " spaced.txt")
+
+	// 2. Low-risk KindNew with PR skips local CLI review as ReadyForPR with ReviewSkippedLowRisk.
+	dirLow, repoLow, baseLow := newTestRepo(t)
+	writeFile(t, dirLow, "site.txt", "low\n")
+	revLow := &fakeReviewer{}
+	vLow := newValidatorFor(t, dirLow, repoLow, baseLow, revLow)
+	vLow.Task.Risk = task.RiskLow
+	vLow.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rdLow := task.Round{N: 1}
+	outLow := vLow.VerifyRound(ctx, &rdLow, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if outLow.Kind != KindPass || outLow.TaskOutcome != task.ReadyForPR || outLow.ReviewSkippedReason != task.ReviewSkippedLowRisk || vLow.ReviewsUsed() != 0 || len(revLow.opts) != 0 {
+		t.Fatalf("low-risk KindNew = (%+v, reviews=%d, calls=%d)", outLow, vLow.ReviewsUsed(), len(revLow.opts))
 	}
 
-	// 5. Empty ReviewedFiles on resume reports all findings rather than filtering.
-	for _, openFPs := range [][]string{nil, {"fp-prior-open"}} {
-		ve := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
-		ve.RestoreCheckpoint(nil, openFPs, nil)
-		rev := coderabbit.Result{Findings: []coderabbit.Finding{{
-			Severity:  "major",
-			FileName:  "a.txt",
-			StartLine: 1,
-			Title:     "Brand new finding",
-		}}}
-		blocking, minors, filtered := ve.classifyReview(rev, map[string]string{"a.txt": encodePathDigest("a.txt", "sha256:same")})
-		if len(blocking) != 1 || len(minors) != 0 || filtered != 0 {
-			t.Fatalf("classifyReview(open=%v) = blocking:%d minors:%d filtered:%d", openFPs, len(blocking), len(minors), filtered)
-		}
+	// 3. Low-risk KindNew with CodeRabbitOff or .coderabbit.yaml still holds as Unreviewed.
+	vLowOff := newValidatorFor(t, dirLow, repoLow, baseLow, &fakeReviewer{})
+	vLowOff.Task.Risk = task.RiskLow
+	vLowOff.Config.CodeRabbitOff = true
+	vLowOff.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rdOff := task.Round{N: 1}
+	if out := vLowOff.VerifyRound(ctx, &rdOff, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.Unreviewed || out.ReviewSkippedReason != "" {
+		t.Fatalf("low-risk CodeRabbitOff = %+v; want Unreviewed without skip reason", out)
+	}
+
+	dirCR, repoCR, baseCR := newTestRepo(t)
+	writeFile(t, dirCR, ".coderabbit.yaml", "reviews:\n  profile: chill\n")
+	vLowCR := newValidatorFor(t, dirCR, repoCR, baseCR, &fakeReviewer{})
+	vLowCR.Task.Risk = task.RiskLow
+	vLowCR.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rdCR := task.Round{N: 1}
+	if out := vLowCR.VerifyRound(ctx, &rdCR, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.Unreviewed || out.ReviewSkippedReason != "" {
+		t.Fatalf("low-risk .coderabbit.yaml = %+v; want Unreviewed", out)
+	}
+
+	// 4. Low-risk NoPR task still runs 1 local CLI review.
+	dirNoPR, repoNoPR, baseNoPR := newTestRepo(t)
+	writeFile(t, dirNoPR, "site.txt", "scheduled\n")
+	revNoPR := &fakeReviewer{results: []coderabbit.Result{{Complete: &coderabbit.Complete{Status: "review_completed"}, Raw: []byte(`{"type":"complete"}` + "\n")}}}
+	vNoPR := newValidatorFor(t, dirNoPR, repoNoPR, baseNoPR, revNoPR)
+	vNoPR.Task.Risk = task.RiskLow
+	vNoPR.Task.NoPR = true
+	vNoPR.Task.ScheduleBranch = "agy/sched-tidy"
+	vNoPR.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rdNoPR := task.Round{N: 1}
+	if out := vNoPR.VerifyRound(ctx, &rdNoPR, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR || vNoPR.ReviewsUsed() != 1 || len(revNoPR.opts) != 1 {
+		t.Fatalf("low-risk NoPR = (%+v, reviews=%d, calls=%d)", out, vNoPR.ReviewsUsed(), len(revNoPR.opts))
+	}
+
+	// 5. KindResolve skips local CLI review with ReviewSkippedResolve.
+	dirRes, repoRes, baseRes := newTestRepo(t)
+	writeFile(t, dirRes, "site.txt", "resolved\n")
+	revRes := &fakeReviewer{}
+	vRes := newValidatorFor(t, dirRes, repoRes, baseRes, revRes)
+	vRes.Task.Kind = task.KindResolve
+	vRes.Task.PR = &task.PullRequest{Number: 1, HeadRef: "agy/t-1", HeadSHA: baseRes, Round: 1}
+	vRes.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rdRes := task.Round{N: 1}
+	if out := vRes.VerifyRound(ctx, &rdRes, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR || out.ReviewSkippedReason != task.ReviewSkippedResolve || vRes.ReviewsUsed() != 0 || len(revRes.opts) != 0 {
+		t.Fatalf("KindResolve = (%+v, reviews=%d, calls=%d)", out, vRes.ReviewsUsed(), len(revRes.opts))
+	}
+
+	// 6. Medium-risk single-pass review -> 1 fix turn -> finishes ReadyForPR directly without 2nd review.
+	dirMed, repoMed, baseMed := newTestRepo(t)
+	writeFile(t, dirMed, "site.txt", "v1\n")
+	fFix := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 1, Title: "Fix bug", Comment: "Handle error."}
+	fDecline := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 2, Title: "False alarm", Comment: "Check caller."}
+	revMed := &fakeReviewer{results: []coderabbit.Result{{
+		Complete: &coderabbit.Complete{Status: "review_completed", Findings: 2},
+		Findings: []coderabbit.Finding{fFix, fDecline},
+		Raw:      []byte(`{"type":"complete"}` + "\n"),
+	}}}
+	vMed := newValidatorFor(t, dirMed, repoMed, baseMed, revMed)
+	vMed.Task.Risk = task.RiskMedium
+	vMed.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	rd1 := task.Round{N: 1}
+	if out := vMed.VerifyRound(ctx, &rd1, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry || vMed.ReviewsUsed() != 1 {
+		t.Fatalf("med round 1 = (%+v, reviews=%d)", out, vMed.ReviewsUsed())
+	}
+	writeFile(t, dirMed, "site.txt", "v2\n")
+	rd2 := task.Round{N: 2}
+	out2 := vMed.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{
+		Outcome: "done",
+		Findings: []agy.ThreadReport{
+			{ID: "F1", Verdict: task.VerdictFixed, Note: "handled error"},
+			{ID: "F2", Verdict: task.VerdictInvalid, Note: "caller guarantees non-nil"},
+		},
+	}})
+	if out2.Kind != KindPass || out2.TaskOutcome != task.ReadyForPR || vMed.ReviewsUsed() != 1 || len(revMed.opts) != 1 || rd2.Verdict != "fixed after review" {
+		t.Fatalf("med round 2 = (%+v, rd2=%+v, reviews=%d, calls=%d)", out2, rd2, vMed.ReviewsUsed(), len(revMed.opts))
+	}
+	if stats := vMed.ReviewStats(); stats == nil || stats.CLIReviews != 1 || stats.Major != 2 || stats.Accepted != 1 || stats.Rejected != 1 || stats.Escalated != 0 {
+		t.Fatalf("med ReviewStats = %+v", stats)
+	}
+	if !slices.Equal(vMed.FixedFindings(), []string{fFix.FingerprintID()}) || !slices.Equal(vMed.DeclinedFindings(), []string{fDecline.FingerprintID()}) {
+		t.Fatalf("FixedFindings=%v DeclinedFindings=%v", vMed.FixedFindings(), vMed.DeclinedFindings())
 	}
 }
 
@@ -711,38 +700,35 @@ func TestRestoreCheckpointPreservesBypassIdentityAndScrubsReviewLog(t *testing.T
 	fLong := coderabbit.Finding{Severity: "major", FileName: "a.go", StartLine: 10, Title: longTitle}
 	fSecret := coderabbit.Finding{Severity: "major", FileName: "b.go", StartLine: 20, Title: secretTitle}
 	v1 := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
-	v1.recordBypass(fLong, task.BypassNeedsPerson, "owner call", 1)
-	v1.recordBypass(fSecret, task.BypassRepeated, "repeated", 4)
+	v1.recordBypass(fLong, task.BypassNeedsPerson, "owner call")
+	v1.recordBypass(fSecret, task.BypassNeedsPerson, "needs owner review")
 	saved := v1.BypassedFindings()
 	if len(saved) != 2 || saved[0].FingerprintID == "" || strings.Contains(saved[1].Title, tok) || strings.Contains(saved[1].FingerprintID, tok) {
 		t.Fatalf("saved bypassed = %+v", saved)
 	}
 
 	v2 := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
-	v2.RestoreCheckpoint(nil, []string{fLong.Fingerprint()}, saved)
-	if len(v2.OpenFindings()) != 0 {
-		t.Fatalf("OpenFindings should clear restored bypass: %v", v2.OpenFindings())
-	}
-	blocking, minors, _ := v2.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fLong, fSecret}}, nil)
+	v2.RestoreCheckpoint(saved)
+	blocking, minors := v2.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fLong, fSecret}})
 	if len(blocking) != 0 || len(minors) != 0 {
 		t.Fatalf("re-emitted bypassed findings were not suppressed: blocking=%d minors=%d", len(blocking), len(minors))
 	}
 	got := v2.BypassedFindings()
-	if len(got) != 2 || got[0].Occurrences != 2 || got[1].Occurrences != 5 {
-		t.Fatalf("restored occurrences = %+v; want 2 and 5", got)
+	if len(got) != 2 {
+		t.Fatalf("restored bypassed = %+v; want 2 entries", got)
 	}
 
 	// Seeded bypassed entries missing or holding an invalid FingerprintID are skipped cleanly.
 	vInvalid := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
 	fInvalid := coderabbit.Finding{Severity: "major", FileName: "invalid.go", StartLine: 5, Title: "Missing fingerprint"}
-	vInvalid.RestoreCheckpoint(nil, nil, []task.BypassedFinding{
-		{Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
-		{FingerprintID: "sha256:" + strings.Repeat("z", 64), Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassRepeated, Occurrences: 4, Blocking: true},
+	vInvalid.RestoreCheckpoint([]task.BypassedFinding{
+		{Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassNeedsPerson, Blocking: true},
+		{FingerprintID: "sha256:" + strings.Repeat("z", 64), Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassNeedsPerson, Blocking: true},
 	})
 	if len(vInvalid.BypassedFindings()) != 0 {
 		t.Fatalf("invalid FingerprintID entries should be skipped: %+v", vInvalid.BypassedFindings())
 	}
-	blocking, _, _ = vInvalid.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fInvalid}}, nil)
+	blocking, _ = vInvalid.classifyReview(coderabbit.Result{Findings: []coderabbit.Finding{fInvalid}})
 	if len(blocking) != 1 || len(vInvalid.BypassedFindings()) != 0 {
 		t.Fatalf("finding after skipping invalid bypasses = blocking:%d bypassed:%+v", len(blocking), vInvalid.BypassedFindings())
 	}
@@ -1167,14 +1153,14 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 	v1.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
 	rd1 := task.Round{N: 1}
 	out1 := v1.VerifyRound(ctx, &rd1, RoundInput{Report: agy.Report{Outcome: "done"}})
-	if out1.Kind != KindPass || out1.TaskOutcome != task.ReadyForPR || v1.ReviewsUsed() != 1 || len(rev1.opts) != 1 || !rev1.opts[0].Deep || !rev1.opts[0].Fresh {
+	if out1.Kind != KindPass || out1.TaskOutcome != task.ReadyForPR || v1.ReviewsUsed() != 1 || len(rev1.opts) != 1 || !rev1.opts[0].Deep {
 		t.Fatalf("major Question pass = (%+v, reviews=%d, opts=%+v)", out1, v1.ReviewsUsed(), rev1.opts)
 	}
 	if stats := v1.ReviewStats(); stats == nil || stats.CLIReviews != 1 || stats.Escalated != 0 || stats.Rejected != 0 {
 		t.Fatalf("ReviewStats for Question = %+v, want CLIReviews=1 with 0 escalated/rejected", stats)
 	}
 
-	// 2. Critical Question: still blocks (KindRetry); follow-up review runs without Deep or Fresh.
+	// 2. Critical Question: still blocks (KindRetry); post-fix round finishes ReadyForPR directly without a 2nd CLI review.
 	dir2, repo2, baseSHA2 := newTestRepo(t)
 	writeFile(t, dir2, "site.txt", "v1\n")
 	qCrit := coderabbit.Finding{
@@ -1191,10 +1177,6 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 				Findings: []coderabbit.Finding{qCrit},
 				Raw:      []byte(`{"type":"complete"}` + "\n"),
 			},
-			{
-				Complete: &coderabbit.Complete{Status: "review_completed"},
-				Raw:      []byte(`{"type":"complete"}` + "\n"),
-			},
 		},
 	}
 	v2 := newValidatorFor(t, dir2, repo2, baseSHA2, rev2)
@@ -1205,15 +1187,15 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 	}
 	writeFile(t, dir2, "site.txt", "v2\n")
 	rdB := task.Round{N: 2}
-	if out := v2.VerifyRound(ctx, &rdB, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
+	if out := v2.VerifyRound(ctx, &rdB, RoundInput{Report: agy.Report{Outcome: "done", Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "enforced auth check"}}}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
 		t.Fatalf("follow-up after critical Question = %+v", out)
 	}
-	if len(rev2.opts) != 2 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh || rev2.opts[1].Deep || rev2.opts[1].Fresh {
-		t.Fatalf("follow-up opts = %+v; want [Deep/Fresh=true, Deep/Fresh=false]", rev2.opts)
+	if len(rev2.opts) != 1 || !rev2.opts[0].Deep {
+		t.Fatalf("single-pass opts = %+v; want [{Deep:true}]", rev2.opts)
 	}
 }
 
-func TestCodeRabbitDeepOffOmitsDeepOnRoundOneWhileKeepingFresh(t *testing.T) {
+func TestCodeRabbitDeepOffOmitsDeepWhileKeepingFreshSinglePass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir, repo, baseSHA := newTestRepo(t)
@@ -1232,10 +1214,6 @@ func TestCodeRabbitDeepOffOmitsDeepOnRoundOneWhileKeepingFresh(t *testing.T) {
 				Findings: []coderabbit.Finding{blocking},
 				Raw:      []byte(`{"type":"complete"}` + "\n"),
 			},
-			{
-				Complete: &coderabbit.Complete{Status: "review_completed"},
-				Raw:      []byte(`{"type":"complete"}` + "\n"),
-			},
 		},
 	}
 	v := newValidatorFor(t, dir, repo, baseSHA, rev)
@@ -1248,10 +1226,64 @@ func TestCodeRabbitDeepOffOmitsDeepOnRoundOneWhileKeepingFresh(t *testing.T) {
 	}
 	writeFile(t, dir, "site.txt", "v2\n")
 	rd2 := task.Round{N: 2}
-	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
+	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done", Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "checked error"}}}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
 		t.Fatalf("round 2 with CodeRabbitDeepOff = %+v; want ReadyForPR", out)
 	}
-	if len(rev.opts) != 2 || rev.opts[0].Deep || !rev.opts[0].Fresh || rev.opts[1].Deep || rev.opts[1].Fresh {
-		t.Fatalf("CodeRabbitDeepOff opts = %+v; want [{Deep:false Fresh:true}, {Deep:false Fresh:false}]", rev.opts)
+	if len(rev.opts) != 1 || rev.opts[0].Deep {
+		t.Fatalf("CodeRabbitDeepOff opts = %+v; want [{Deep:false}]", rev.opts)
+	}
+}
+
+func TestClassifyReviewSkipsRestoredBypassesUnchanged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	writeFile(t, dir, "site.txt", "changed\n")
+
+	keptBlocking := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 2, Title: "Already blocking"}
+	stayedMinor := coderabbit.Finding{Severity: "minor", FileName: "site.txt", StartLine: 3, Title: "Still minor"}
+
+	rev := &fakeReviewer{
+		results: []coderabbit.Result{{
+			Complete: &coderabbit.Complete{Status: "review_completed", Findings: 2},
+			Findings: []coderabbit.Finding{keptBlocking, stayedMinor},
+			Raw:      []byte(`{"type":"complete"}` + "\n"),
+		}},
+	}
+	v := newValidatorFor(t, dir, repo, baseSHA, rev)
+	v.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+	v.RestoreCheckpoint([]task.BypassedFinding{
+		{
+			FingerprintID: keptBlocking.FingerprintID(),
+			Severity:      "critical",
+			File:          "site.txt",
+			Title:         "Already blocking",
+			Reason:        task.BypassNeedsPerson,
+			Blocking:      true,
+		},
+		{
+			FingerprintID: stayedMinor.FingerprintID(),
+			Severity:      "info",
+			File:          "site.txt",
+			Title:         "Still minor",
+			Reason:        task.BypassNeedsPerson,
+			Blocking:      false,
+		},
+	})
+
+	rd := task.Round{N: 1}
+	out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR || rd.Verdict != "clean with bypassed findings" {
+		t.Fatalf("VerifyRound = %+v (verdict=%q); want ReadyForPR with bypassed manual-review hold", out, rd.Verdict)
+	}
+	byID := map[string]task.BypassedFinding{}
+	for _, bf := range v.BypassedFindings() {
+		byID[bf.FingerprintID] = bf
+	}
+	if got := byID[keptBlocking.FingerprintID()]; !got.Blocking || got.Severity != "critical" {
+		t.Errorf("keptBlocking bypass = %+v; want Blocking=true Severity=critical", got)
+	}
+	if got := byID[stayedMinor.FingerprintID()]; got.Blocking || got.Severity != "info" {
+		t.Errorf("stayedMinor bypass = %+v; want Blocking=false Severity=info", got)
 	}
 }

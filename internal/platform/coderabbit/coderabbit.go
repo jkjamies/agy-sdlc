@@ -8,6 +8,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,7 +85,6 @@ type Event struct {
 type ReviewOpts struct {
 	BaseSHA string      // commit passed to --base-commit
 	Deep    bool        // pass --deep for full pull-request policy review
-	Fresh   bool        // pass --fresh to discard any prior local checkpoint
 	Env     []string    // extra environment variables added for this review only
 	Stream  io.Writer   // optional live raw NDJSON sink flushed per line
 	OnEvent func(Event) // optional live parsed event callback per NDJSON line
@@ -95,13 +96,12 @@ type ReviewOpts struct {
 // extraEnv is added to r.Env for this review only, such as the trusted git
 // directory of the checkout.
 func (r Runner) Review(ctx context.Context, dir, baseSHA string, extraEnv ...string) (Result, error) {
-	return r.ReviewWith(ctx, dir, ReviewOpts{BaseSHA: baseSHA, Deep: true, Fresh: true, Env: extraEnv})
+	return r.ReviewWith(ctx, dir, ReviewOpts{BaseSHA: baseSHA, Deep: true, Env: extraEnv})
 }
 
-// ReviewWith runs `coderabbit review` against opts.BaseSHA, passing --deep
-// when opts.Deep is set and --fresh when opts.Fresh is set, keeping --deep
-// immediately before --fresh or --agent so --deep [focus] never consumes a
-// positional token.
+// ReviewWith runs `coderabbit review` against opts.BaseSHA, always passing
+// --fresh and passing --deep when opts.Deep is set, keeping --deep immediately
+// before --fresh so --deep [focus] never consumes a positional token.
 func (r Runner) ReviewWith(ctx context.Context, dir string, opts ReviewOpts) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
@@ -109,10 +109,7 @@ func (r Runner) ReviewWith(ctx context.Context, dir string, opts ReviewOpts) (Re
 	if opts.Deep {
 		args = append(args, "--deep")
 	}
-	if opts.Fresh {
-		args = append(args, "--fresh")
-	}
-	args = append(args, "--agent", "--base-commit", opts.BaseSHA, "--include-untracked")
+	args = append(args, "--fresh", "--agent", "--base-commit", opts.BaseSHA, "--include-untracked")
 	cmd := exec.CommandContext(ctx, r.Bin, args...)
 	cmd.Dir = dir
 	cmd.Env = r.env(opts.Env...)
@@ -436,6 +433,13 @@ func (f Finding) Fingerprint() string {
 		summary = strings.TrimSpace(f.CodegenInstructions)
 	}
 	return fmt.Sprintf("%s#%d#%s", file, band, normalizeText(summary))
+}
+
+// FingerprintID returns the hex-encoded SHA-256 digest of f.Fingerprint()
+// prefixed with "sha256:".
+func (f Finding) FingerprintID() string {
+	sum := sha256.Sum256([]byte(f.Fingerprint()))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func normalizeText(s string) string {
