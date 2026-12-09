@@ -86,31 +86,28 @@ func listDisplayState(dirs flow.Dirs, snap queue.Snapshot, qerr error, r store.R
 		if _, found, perr := dirs.Progress(tid); perr == nil && found {
 			return "running"
 		}
-	case store.Found:
-		if !snap.Paused && qerr == nil {
-			if pp, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
-				stage := strings.ToLower(strings.TrimSpace(pp.Stage))
-				if stage == store.StageHydrate || stage == task.StageHydrating {
-					return task.StageHydrating
-				}
-				if stage == store.StagePlan || stage == task.StagePlanning {
-					return task.StagePlanning
-				}
-				return task.StageTriaging
-			}
+	case store.Found, store.Triaged:
+		if snap.Paused || qerr != nil {
+			return string(r.State)
 		}
-	case store.Triaged:
-		if !snap.Paused && qerr == nil {
-			if pp, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
-				stage := strings.ToLower(strings.TrimSpace(pp.Stage))
-				if stage == store.StageHydrate || stage == task.StageHydrating {
-					return task.StageHydrating
-				}
-				return task.StagePlanning
-			}
+		if pp, found, perr := dirs.PlanProgress(r.ID); perr == nil && found {
+			return planDisplayStage(r.State, pp.Stage)
 		}
 	}
 	return string(r.State)
+}
+
+func planDisplayStage(state store.State, stage string) string {
+	switch strings.ToLower(strings.TrimSpace(stage)) {
+	case store.StageHydrate, task.StageHydrating:
+		return task.StageHydrating
+	case store.StagePlan, task.StagePlanning:
+		return task.StagePlanning
+	}
+	if state == store.Triaged {
+		return task.StagePlanning
+	}
+	return task.StageTriaging
 }
 
 func liveListNote(dirs flow.Dirs, snap queue.Snapshot, r store.Record, nowTime time.Time) string {
