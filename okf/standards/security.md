@@ -61,16 +61,9 @@ comment, or code planted by an earlier round, could aim to
   cannot spoof suppression), each posted as a separate comment carrying its
   head marker and `AgentMarker` ([resolve](/workflows/resolve.md)). Nothing
   untrusted reaches either comment, and both are validated with
-  `publish.CheckOutgoing` before posting.
-- All local CodeRabbit CLI Verify output (bug titles, details, repro steps,
-  logs, DOM text, blocker messages, and suggestions) is treated as untrusted
-  data: scrubbed via `secretscan`, fenced with randomized `VERIFY-FINDINGS`
-  delimiters in agent prompts (`verify_feedback.md`), defused and clipped
-  before writing to GitHub PR bodies or handoffs, strictly host-validated for
-  report links (`https://app.coderabbit.ai/...` via `ValidateVerifyURL`,
-  rejecting non-HTTPS, userinfo, and foreign hosts), and followed by a
-  post-Verify working-tree patch and protected-path integrity check before
-  finishing ([coderabbit](/modules/coderabbit.md), [run](/workflows/run.md)).
+  `publish.CheckOutgoing` before posting. Worker runs never invoke
+  `coderabbit verify` locally; `coderabbit_verify` is strictly PR-comment-only,
+  and CodeRabbit-side Verify setup remains manual per project.
 
 ### Model answers are untrusted too
 

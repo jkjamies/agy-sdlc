@@ -740,10 +740,6 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 	if g.Budget.MaxReviews != 0 {
 		cfg.Budget.MaxReviews = g.Budget.MaxReviews
 	}
-	if g.Budget.MaxVerifies != nil {
-		v := *g.Budget.MaxVerifies
-		cfg.Budget.MaxVerifies = &v
-	}
 	if g.Budget.MaxDuration != 0 {
 		cfg.Budget.MaxDuration = g.Budget.MaxDuration
 	}

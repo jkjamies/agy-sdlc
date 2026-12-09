@@ -277,16 +277,6 @@ func describeProgressPassFor(rec store.Record, p flow.Progress, snap queue.Snaps
 		}
 		b.WriteByte('\n')
 	}
-	if p.VerifyAttempt > 0 {
-		fmt.Fprintf(&b, "Verify attempt: #%d", p.VerifyAttempt)
-		if p.VerifyPhase != "" {
-			fmt.Fprintf(&b, " (%s)", printable(p.VerifyPhase))
-		}
-		if p.VerifyMessage != "" {
-			fmt.Fprintf(&b, ": %s", printable(p.VerifyMessage))
-		}
-		b.WriteByte('\n')
-	}
 	b.WriteString("\nBudgets:\n")
 	var elapsed time.Duration
 	if !p.StartedAt.IsZero() {
@@ -302,9 +292,6 @@ func describeProgressPassFor(rec store.Record, p flow.Progress, snap queue.Snaps
 	}
 	if p.MaxReviews > 0 {
 		fmt.Fprintf(&b, "  reviews:     %d / %d\n", p.ReviewsUsed, p.MaxReviews)
-	}
-	if p.MaxVerifies > 0 || p.VerifiesUsed > 0 {
-		fmt.Fprintf(&b, "  verifies:    %d / %d\n", p.VerifiesUsed, p.MaxVerifies)
 	}
 	if p.MaxCheckFixes > 0 || p.CheckFixes > 0 {
 		fmt.Fprintf(&b, "  check_fixes: %d / %d\n", p.CheckFixes, p.MaxCheckFixes)
@@ -492,7 +479,6 @@ func writeLeftDetails(b *strings.Builder, l flow.Left) {
 		fmt.Fprintf(b, ":\n%s\n", strings.TrimRight(printableText(l.Steps), "\n"))
 	}
 	writeReviewHistory(b, l.Rounds, "")
-	writeVerifyDetails(b, l)
 	if l.Patch != "" {
 		b.WriteString("\nThe patch")
 		if l.PatchAt != "" {
@@ -726,8 +712,6 @@ func pageProgress(p flow.Progress) page.RunProgress {
 		MaxRounds:      p.MaxRounds,
 		ReviewsUsed:    p.ReviewsUsed,
 		MaxReviews:     p.MaxReviews,
-		VerifiesUsed:   p.VerifiesUsed,
-		MaxVerifies:    p.MaxVerifies,
 		ReviewStats:    p.ReviewStats,
 		CheckFixes:     p.CheckFixes,
 		MaxCheckFixes:  p.MaxCheckFixes,
@@ -740,7 +724,6 @@ func pageProgress(p flow.Progress) page.RunProgress {
 		AgentSeconds:   p.AgentSeconds,
 		CheckSeconds:   p.CheckSeconds,
 		ReviewSeconds:  p.ReviewSeconds,
-		VerifySeconds:  p.VerifySeconds,
 		Stage:          p.Stage,
 		ConversationID: p.ConversationID,
 		AgentReason:    p.AgentReason,
@@ -756,9 +739,6 @@ func pageProgress(p flow.Progress) page.RunProgress {
 		ReviewAttempt:  p.ReviewAttempt,
 		ReviewCounts:   p.ReviewCounts,
 		ReviewFindings: pageFindings(p.ReviewFindings),
-		VerifyAttempt:  p.VerifyAttempt,
-		VerifyPhase:    p.VerifyPhase,
-		VerifyMessage:  p.VerifyMessage,
 		Addressing:     slices.Clone(p.Addressing),
 		RateLimitWait:  p.RateLimitWait,
 		ActiveLog:      p.ActiveLog,
@@ -790,49 +770,8 @@ func pageLeft(l flow.Left) page.RunLeft {
 		TaskID: l.TaskID, Mode: l.Mode, StartedAt: l.StartedAt, FinishedAt: l.FinishedAt,
 		Outcome: l.Outcome, Reason: l.Reason, Summary: l.Summary,
 		Rounds: pageRounds(l.Rounds), Usage: l.Usage.Clamp(),
-		VerifiesUsed: l.VerifiesUsed, VerifySeconds: l.VerifySeconds, VerifySummary: l.VerifySummary.Clone(),
-		VerifyLog: l.VerifyLog, VerifyLogAt: l.VerifyLogAt,
 		Steps: l.Steps, StepsAt: l.StepsAt,
 		Patch: l.Patch, PatchCut: l.PatchCut, PatchAt: l.PatchAt, Missing: l.Missing,
-	}
-}
-
-func writeVerifyDetails(b *strings.Builder, l flow.Left) {
-	if l.VerifySummary == nil && l.VerifiesUsed == 0 {
-		return
-	}
-	b.WriteString("\nCodeRabbit Verify:\n")
-	if l.VerifiesUsed > 0 {
-		fmt.Fprintf(b, "  runs: %d (%s)\n", l.VerifiesUsed, took(l.VerifySeconds))
-	}
-	if v := l.VerifySummary; v != nil {
-		if v.Status != "" {
-			fmt.Fprintf(b, "  status: %s\n", printable(v.Status))
-		}
-		if v.RunID != "" {
-			fmt.Fprintf(b, "  run_id: %s\n", printable(v.RunID))
-		}
-		if v.ReportURL != "" {
-			fmt.Fprintf(b, "  report: %s\n", printable(v.ReportURL))
-		}
-		if v.ScenariosTotal > 0 {
-			fmt.Fprintf(b, "  scenarios: %d/%d passed, %d failed, %d blocked\n", v.ScenariosPassed, v.ScenariosTotal, v.ScenariosFailed, v.ScenariosBlocked)
-		}
-		if v.Summary != "" {
-			fmt.Fprintf(b, "  summary: %s\n", printableText(v.Summary))
-		}
-		if v.Reason != "" {
-			fmt.Fprintf(b, "  reason: %s\n", printableText(v.Reason))
-		}
-		for _, bug := range v.Bugs {
-			fmt.Fprintf(b, "  bug [%s] %s: %s\n", printable(bug.Severity), printable(bug.Scenario), printable(bug.Title))
-		}
-		for _, bl := range v.Blockers {
-			fmt.Fprintf(b, "  blocker %s: %s\n", printable(bl.Scenario), printable(bl.Title))
-		}
-	}
-	if l.VerifyLogAt != "" {
-		fmt.Fprintf(b, "  log: %s\n", printable(l.VerifyLogAt))
 	}
 }
 
@@ -1124,7 +1063,7 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 			continue
 		}
 		totalRounds += max(r.Rounds, 0)
-		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds + r.VerifySeconds) * float64(time.Second))
+		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
 		addUsage(r.Usage)
 		items = append(items, item{label: r.StageName(), mode: r.StageName(), outcome: r.Outcome, rounds: r.Rounds})
 	}
@@ -1151,7 +1090,7 @@ func describeMultiPass(rec store.Record, attemptRuns []store.Run, passes []flow.
 		r := *mw.run
 		mode := inferShowWorkerMode(i, r.TaskID, r.Mode)
 		totalRounds += max(r.Rounds, 0)
-		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds + r.VerifySeconds) * float64(time.Second))
+		totalDur += time.Duration((r.AgentSeconds + r.CheckSeconds + r.ReviewSeconds) * float64(time.Second))
 		addUsage(r.Usage)
 		items = append(items, item{label: fmt.Sprintf("Pass %d", i+1), mode: mode, outcome: r.Outcome, rounds: r.Rounds})
 	}

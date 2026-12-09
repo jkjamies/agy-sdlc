@@ -246,7 +246,8 @@ again.
   draft skips both `@coderabbitai review` and `@coderabbitai verify` and
   promotes once its checks settle. The publisher leaves `AskReview` off for a
   repo whose config sets `coderabbit_off` and sets `AskVerify` only when
-  `ReviewBot != ""` and `coderabbit_verify` is enabled.
+  `ReviewBot != ""` and `coderabbit_verify` is enabled (`coderabbit_verify` is
+  PR-comment-only; CodeRabbit-side Verify setup is managed manually per project).
 - **Held:** with `Held`, the pull request holds a change no CodeRabbit
   review covers, so a draft never gets `Decision.Promote`: once asked about,
   it waits for the owner to make it ready. It uses the same `ask` path, once

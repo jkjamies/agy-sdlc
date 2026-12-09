@@ -74,16 +74,6 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   rather than reading as unset.
 - **`budget.max_reviews`:** one run's CodeRabbit CLI reviews, counting any
   that failed or came back incomplete. 1 to 15, and 5 when unset.
-- **`budget.max_verifies`:** local CodeRabbit CLI Verify runs allowed on `new`
-  tasks (`*int`, `0..3`, default `2` via `Verifies()`; `0` disables local CLI
-  Verify while preserving once-per-PR `@coderabbitai verify`). `Progress`
-  reports `StageVerify` (`"verify"`), `verifies_used`, `max_verifies`,
-  `verify_attempt`, `verify_phase`, `verify_message`, and `verify_seconds`, and
-  `Result` persists `verifies_used`, `verify_seconds`, `verify_summary`
-  (`VerifySummary` with status, `run_id`, validated `report_url`, scenario
-  counts, unresolved/declined bugs, blockers, and reason), and
-  `verify_patch_digest` (skipping redundant Verify runs on identical passed
-  patches across `Continue`).
 - **`budget.minor_threshold`:** how many non-dismissed `minor` CodeRabbit CLI
   findings start a local fix round when zero blocking findings remain, 0 to 10,
   and 3 when unset (`Minors()`). It is a pointer so an explicit 0 disables

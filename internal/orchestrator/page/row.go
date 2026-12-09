@@ -312,7 +312,7 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 	if prog.Stage == string(task.StageCloning) || prog.Stage == string(task.StageSetup) {
 		return
 	}
-	postAgent := prog.Stage == string(task.StageChecks) || prog.Stage == string(task.StageReview) || prog.Stage == string(task.StageVerify)
+	postAgent := prog.Stage == string(task.StageChecks) || prog.Stage == string(task.StageReview)
 	hasActivity := len(prog.Rounds) > 0 || hasNonZeroUsage(prog.Usage) || hasNonZeroUsage(prog.RoundUsage) || prog.StepIndex != nil || prog.StepTool != "" || prog.StepBreadcrumb != ""
 	if !postAgent && !hasActivity {
 		return
@@ -341,8 +341,6 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 	}
 	reviews := min(max(prog.ReviewsUsed, 0), b.Reviews())
 	rs := clampPageReviewStats(prog.ReviewStats, reviews, b)
-	verifies := min(max(prog.VerifiesUsed, 0), max(b.Verifies(), task.DefaultMaxVerifies))
-	verifySec := clampPageSeconds(prog.VerifySeconds)
 	at := prog.UpdatedAt
 	if at.IsZero() || at.After(row.Now) {
 		at = row.Now
@@ -390,8 +388,6 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		AgentSeconds:  agentSec,
 		CheckSeconds:  checkSec,
 		ReviewSeconds: reviewSec,
-		VerifyRuns:    verifies,
-		VerifySeconds: verifySec,
 	}
 	row.Runs = slices.Clone(row.Runs)
 	row.UpsertRun(liveRun)

@@ -246,10 +246,4 @@ fixed `@coderabbitai verify`, tagged with `VerifyMarker(head)`
 (`<!-- agy-sdlc:verify-asked <head> -->`, matched across heads via
 `VerifyMarkerPrefix`) and `AgentMarker`. Both are fixed commands with zero
 untrusted text, posted as separate comments when both are due, and all three
-markers hold the head only as a full SHA. When `Result.VerifySummary` is
-present, `Body` renders a defused, credential-scrubbed `### CodeRabbit Verify`
-section with outcome, scenario counts, validated `https://app.coderabbit.ai/...`
-report link (or `run_id` + `https://app.coderabbit.ai/verify/activity`),
-unresolved/declined bugs (`VerifySummaryText`), sandbox blockers, and
-incomplete/error notes, holding the pull request as a `needs-human` draft when
-`Result.HasUnresolvedVerifyBugs()` is true.
+markers hold the head only as a full SHA.

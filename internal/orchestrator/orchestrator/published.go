@@ -703,9 +703,6 @@ func handoffWhy(p flow.Published) string {
 	if p.Bypassed != "" {
 		parts = append(parts, holdClause{lead: "bypassed CodeRabbit findings", cont: "bypassed CodeRabbit findings", text: p.Bypassed})
 	}
-	if p.VerifyBugs != "" {
-		parts = append(parts, holdClause{lead: "unresolved CodeRabbit Verify bugs", cont: "unresolved CodeRabbit Verify bugs", text: p.VerifyBugs})
-	}
 	if p.Protected != "" {
 		parts = append(parts, holdClause{lead: "modified review-held files", cont: "modified review-held files", text: p.Protected})
 	}
@@ -735,13 +732,6 @@ func handoffDetail(p flow.Published, isNew bool, fallback string) string {
 			lead: "Blocking CodeRabbit CLI findings were bypassed for manual review",
 			cont: "blocking CodeRabbit CLI findings were bypassed for manual review",
 			text: p.Bypassed,
-		})
-	}
-	if p.VerifyBugs != "" {
-		parts = append(parts, holdClause{
-			lead: "CodeRabbit Verify reported unresolved runtime bugs",
-			cont: "CodeRabbit Verify reported unresolved runtime bugs",
-			text: p.VerifyBugs,
 		})
 	}
 	if p.Protected != "" {
