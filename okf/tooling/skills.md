@@ -8,7 +8,7 @@ sensitivity: internal
 bundle: agy-sdlc
 status: stable
 generated: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
-verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }]
+verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }, { by: agent:antigravity, at: 2026-12-09T03:55:00Z }]
 ---
 
 # Agent skills
@@ -38,5 +38,5 @@ The two are linked in one direction only:
 | `/grill-me` | `.agents/skills/grill-me/SKILL.md` | Walks unresolved decision branches one question at a time with a recommended default grounded in `okf/` and the codebase |
 | `/verify` | `.agents/skills/verify/SKILL.md` | Runs `make ci`, `AGY_BROWSER_TESTS=1 make ci`, and `make docs-check` / `make docs-check-diff` ([CI](/tooling/ci-gates.md)) |
 | `/update-okf` | `.agents/skills/update-okf/SKILL.md` | Maps changed paths to owning concepts under `okf/`, updates `verified.at`, `index.md` descriptions, and [the log](/log.md), and runs the OKF validator |
-| `/review-branch` | `.agents/skills/review-branch/SKILL.md` | Runs `/verify`, scans the review scope for secrets, runs `coderabbit review --deep --fresh --agent --base main --include-untracked` and the `--fresh` triage loop with the >3-iteration circuit breaker ([Code review](/tooling/code-review.md)), and waits for owner approval |
+| `/review-branch` | `.agents/skills/review-branch/SKILL.md` | Runs `/verify full`, scans the review scope for secrets, runs a single `coderabbit review --deep --fresh --agent --base main --include-untracked` pass, triages and fixes valid in-scope findings, re-verifies with `/verify full` ([Code review](/tooling/code-review.md)), and waits for owner approval |
 | `/summarize` | `.agents/skills/summarize/SKILL.md` | Produces a structured briefing on the whole system, a workflow, a package, a standard, or a tooling concept from `okf/` |

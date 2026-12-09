@@ -118,10 +118,10 @@ reviews:
   # PR Summary
   high_level_summary: true
 
-  # Review all branches, all draft PRs, & all stacked PRs
+  # Review all non-draft branches & stacked PRs (draft PRs stay quiet until Ready for Review)
   auto_review:
     enabled: true
-    drafts: true
+    drafts: false
     base_branches: [ ".*" ]
     ignore_title_keywords:
       - "[skip-review]"

@@ -103,16 +103,16 @@ unless the owner names another. Its pull request:
   go-ahead for that pull request.
 - **Stays current by merging `main` in,** never by rebasing, since a pushed
   branch is never rewritten.
-- **Iterates the CodeRabbit CLI review cleanly** before going ready
-  ([Code review](okf/tooling/code-review.md)): once the gate passes, run
-  `--deep --fresh` on round 1, fix valid confirmed findings, re-run the gate,
-  and run standard incremental reviews (omitting `--deep` and `--fresh`) on
-  follow-up passes up to `5` rounds (`budget.max_reviews`). Treat speculative
-  `Question:` verification probes (`IsQuestion()`) as manual-review checklist
-  items rather than blocking fix loops; bypass any repeated finding after >3
-  occurrences or any remaining non-critical/unverified items after the cap into
-  the pull request description for manual owner review, keeping the pull request
-  a draft until the owner reviews and accepts it. An agent that can't run the
+- **Runs a single CodeRabbit CLI review cleanly** before going ready
+  ([Code review](okf/tooling/code-review.md)): once the gate passes, run one
+  `--deep --fresh` local CLI pass, fix valid confirmed in-scope findings,
+  re-run the gate (`AGY_BROWSER_TESTS=1 make ci` and `make docs-check-diff`)
+  and credential scan, and present the diff and triage summary without looping
+  additional local CLI reviews—letting the Ready pull request review confirm
+  the fixes. Treat speculative `Question:` verification probes (`IsQuestion()`)
+  as manual-review checklist items rather than blocking fixes, and note any
+  owner-decision items in the pull request description (keeping the pull request
+  a draft until the owner reviews and accepts them). An agent that can't run the
   CLI, as in a cloud session, says so in the pull request, which stays a draft
   until the review has run on the owner's Mac.
 - **Moves its step on the roadmap** into **In review**, and the step before
