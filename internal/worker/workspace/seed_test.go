@@ -353,3 +353,108 @@ func TestSeedVerdictAndStaticHelpers(t *testing.T) {
 		t.Fatalf("formatSecretFinding = %q", got)
 	}
 }
+
+func TestSeedDiagnosticsScrubPaths(t *testing.T) {
+	t.Parallel()
+	tok := strings.Join([]string{"gh", "p_", strings.Repeat("a", 36)}, "")
+	credPath := "dir/" + tok
+	ctrlPath := "dir/bad\nname\t\r\x7f\u2028"
+	escapedCtrl := `dir/bad\nname\t\r\x7f\u2028`
+
+	wantScrubbed := escapedCtrl + ", withheld (GitHub token), withheld (GitHub token)"
+	if got := ScrubPaths([]string{ctrlPath, credPath, credPath + "\n@evil"}); got != wantScrubbed {
+		t.Fatalf("ScrubPaths = %q, want %q", got, wantScrubbed)
+	}
+
+	assertScrubbed := func(t *testing.T, msg string) {
+		t.Helper()
+		if !strings.Contains(msg, escapedCtrl) || !strings.Contains(msg, "withheld (GitHub token)") {
+			t.Fatalf("diagnostic %q missing scrubbed path", msg)
+		}
+		if strings.ContainsAny(msg, "\n\r\t\x7f\u2028") || strings.Contains(msg, tok) {
+			t.Fatalf("diagnostic %q leaked raw control char or credential", msg)
+		}
+	}
+
+	ctx := context.Background()
+	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+	p := ly.For("seed-scrub")
+	if err := os.MkdirAll(p.Checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p.State, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo := gitx.Repo{GitDir: p.GitDir, WorkTree: p.Checkout}
+	runTestGit(t, repo, "2026-10-13T12:00:00Z", "init", "-q", "-b", "main")
+	writeFile(t, p.Checkout, "site.txt", "hi\n")
+	runTestGit(t, repo, "2026-10-13T12:00:00Z", "add", "-A")
+	runTestGit(t, repo, "2026-10-13T12:00:00Z", "commit", "-q", "-m", "root")
+	baseSHA, err := repo.HeadSHA(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &Workspace{
+		Task:           task.Task{ID: "seed-scrub", BaseRef: "main"},
+		Paths:          p,
+		Repo:           repo,
+		BaseSHA:        baseSHA,
+		InspectTreeFn:  func(context.Context) ([]string, []string, error) { return nil, nil, nil },
+		FindSymlinksFn: func([]string) []string { return []string{ctrlPath, credPath} },
+	}
+	stop := w.VerifyAppliedSeedTree(ctx, nil, baseSHA)
+	if stop == nil || stop.Outcome != task.NeedsHuman || !strings.Contains(stop.Reason, "adds symlinks") {
+		t.Fatalf("VerifyAppliedSeedTree(symlinks) = %+v", stop)
+	}
+	assertScrubbed(t, stop.Reason)
+
+	noProtected := func([]string) []string { return nil }
+	for _, tc := range []struct {
+		name string
+		got  SeedVerdict
+		want string
+	}{
+		{
+			name: "staged_links",
+			got:  resolveStagedSeedVerdict(SeedVerdict{Checked: true}, stagedFindings{links: []string{ctrlPath, credPath}}, noProtected),
+			want: "adds symlinks",
+		},
+		{
+			name: "staged_submodules",
+			got:  resolveStagedSeedVerdict(SeedVerdict{Checked: true}, stagedFindings{submodules: []string{ctrlPath, credPath}}, noProtected),
+			want: "touches submodules",
+		},
+		{
+			name: "staged_unverified",
+			got:  resolveStagedSeedVerdict(SeedVerdict{Checked: true}, stagedFindings{blobReadFailed: true, unverifiedStaged: []string{ctrlPath, credPath}}, noProtected),
+			want: "could not be verified",
+		},
+		{
+			name: "static_links",
+			got:  buildStaticSeedVerdict(staticFindings{links: []string{ctrlPath, credPath}}, "base", false, false, false, noProtected),
+			want: "adds symlinks",
+		},
+		{
+			name: "static_submodules",
+			got:  buildStaticSeedVerdict(staticFindings{submodules: []string{ctrlPath, credPath}}, "base", false, false, false, noProtected),
+			want: "touches submodules",
+		},
+		{
+			name: "static_binary",
+			got:  buildStaticSeedVerdict(staticFindings{binary: []string{ctrlPath, credPath}}, "base", false, false, false, noProtected),
+			want: "binary hunks",
+		},
+		{
+			name: "static_unverified_ctx",
+			got:  buildStaticSeedVerdict(staticFindings{unverifiedCtx: []string{ctrlPath, credPath}}, "", false, true, false, noProtected),
+			want: "context lines",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.got.Problem, tc.want) {
+				t.Fatalf("%s Problem = %q, want %q", tc.name, tc.got.Problem, tc.want)
+			}
+			assertScrubbed(t, tc.got.Problem)
+		})
+	}
+}
