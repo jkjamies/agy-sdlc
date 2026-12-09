@@ -765,3 +765,51 @@ func TestARefusedGitHubFormShowsWhatItPostedButTheToken(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupBackPathAndJiraProjectionHelpers(t *testing.T) {
+	t.Parallel()
+	if got := setupBackPath(url.Values{}); got != "setup" {
+		t.Errorf("setupBackPath(empty) = %q", got)
+	}
+	if got := setupBackPath(url.Values{"repos": {"starred"}, "q": {"  web  "}}); got != "setup?q=web&repos=starred" {
+		t.Errorf("setupBackPath(starred+q) = %q", got)
+	}
+	longQ := strings.Repeat("a", maxQuery+10)
+	if got := setupBackPath(url.Values{"repos": {"all"}, "q": {longQ}}); got != "setup?repos=all" {
+		t.Errorf("setupBackPath(overlong q) = %q", got)
+	}
+	if got := clampRepoQuery("  " + longQ + "  "); len(got) != maxQuery {
+		t.Errorf("len(clampRepoQuery) = %d, want %d", len(got), maxQuery)
+	}
+
+	form := parseJiraForm(url.Values{
+		"site":        {"https://other.atlassian.net"},
+		"email":       {"owner@example.com"},
+		"projects":    {"ENG", "OPS"},
+		"add_project": {"SEC"},
+		"cloud_id":    {"not-a-valid-cloud-id"},
+		"preview":     {"p_abc"},
+	})
+	if form.Projects != "ENG\nOPS" || !form.Preview || form.PreviewID != "p_abc" {
+		t.Fatalf("parseJiraForm = %+v", form)
+	}
+	jira := JiraState{
+		Site:       "https://saved.atlassian.net",
+		Discovered: []tickets.JiraProject{{Key: "OLD"}},
+	}
+	projectJiraSetupState(&jira, nil, form, false, errors.New("refused"))
+	if len(jira.Discovered) != 0 || jira.CloudID != "" || !jira.Preview || jira.Site != "https://other.atlassian.net" {
+		t.Errorf("projectJiraSetupState(site changed error) = %+v", jira)
+	}
+	rmForm := parseJiraForm(url.Values{
+		"site":           {"https://saved.atlassian.net"},
+		"projects":       {"ENG\nOPS"},
+		"add_project":    {"OPS, SEC"},
+		"remove_project": {"OPS"},
+		"do":             {"test"},
+	})
+	projectJiraSetupState(&jira, nil, rmForm, false, nil)
+	if jira.Projects != "ENG" || jira.AddProjects != "SEC" || !jira.Preview {
+		t.Errorf("projectJiraSetupState(remove preview) = %+v", jira)
+	}
+}

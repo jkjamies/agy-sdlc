@@ -794,3 +794,72 @@ func TestPatchSummaryAndCollapsiblePatchPanel(t *testing.T) {
 		t.Errorf("empty patch unexpectedly rendered #patch section:\n%s", emptyBody)
 	}
 }
+
+func TestLeftPureViewBuildersCoverLiveHistoryAndDiff(t *testing.T) {
+	t.Parallel()
+	if got := gaugeLevel(0, 100); got != "" {
+		t.Errorf("gaugeLevel(0, 100) = %q", got)
+	}
+	if got := gaugeLevel(75, 100); got != "warn" {
+		t.Errorf("gaugeLevel(75, 100) = %q", got)
+	}
+	if got := gaugeLevel(90, 100); got != "high" {
+		t.Errorf("gaugeLevel(90, 100) = %q", got)
+	}
+	gauges := buildGauges(now, RunProgress{
+		StartedAt:     now.Add(-90 * time.Second),
+		MaxDuration:   100 * time.Second,
+		CheckFixes:    2,
+		MaxCheckFixes: 4,
+		Usage:         task.Usage{Input: 800, Output: 200, CacheRead: 200},
+		MaxTokens:     1200,
+	})
+	if len(gauges) != 3 || gauges[0].Level != "high" || gauges[1].Text != "2 / 4" || gauges[2].Level != "warn" {
+		t.Errorf("buildGauges = %+v", gauges)
+	}
+
+	rounds := []RoundSummary{
+		{
+			N:      1,
+			Checks: []LeftCheck{{Name: "test", OK: false, Took: 5 * time.Second}},
+			Failed: "test",
+			Review: &LeftReview{
+				Blocking:   1,
+				BySeverity: map[string]int{"major": 1},
+				Findings:   []LeftFinding{{Severity: "major", File: "a.go", Line: 12, Title: "bug"}, {Question: true, File: "a.go", Title: "check?"}},
+			},
+		},
+		{
+			N:      2,
+			Checks: []LeftCheck{{Name: "test", OK: true, Took: 3 * time.Second}},
+			Review: &LeftReview{Clean: true, Seconds: 4},
+		},
+	}
+	ch := buildCheckHistory(rounds, disclosurePrefixLeft, logPrefixCurrent)
+	if ch == nil || len(ch.Earlier) != 1 || ch.Earlier[0].DisclosureKey != "left-checks-r1" || ch.Latest.StatusClass != pillClassOK {
+		t.Errorf("buildCheckHistory = %+v", ch)
+	}
+	rh := buildReviewHistory(rounds, disclosurePrefixLeft)
+	if rh == nil || len(rh.Earlier) != 1 || rh.Earlier[0].DisclosureKey != "left-review-r1" || len(rh.Earlier[0].Findings) != 2 || rh.Earlier[0].Findings[1].SeverityLabel != severityQuestion {
+		t.Errorf("buildReviewHistory = %+v", rh)
+	}
+	if cls, lbl := findingSeverityBadge(LeftFinding{}); cls != pillClassFail || lbl != severityUnknown {
+		t.Errorf("findingSeverityBadge(empty) = %q, %q", cls, lbl)
+	}
+
+	if got := patchDisclosureKey("  "); got != disclosureKindPatch {
+		t.Errorf("patchDisclosureKey(blank) = %q", got)
+	}
+	if got := patchDisclosureKey("KW-9"); got != "patch-kw-9" {
+		t.Errorf("patchDisclosureKey(KW-9) = %q", got)
+	}
+	patch := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n ctx\n"
+	sum := summarizePatch(patch)
+	if !sum.HasStats || sum.Files != 1 || sum.Added != 1 || sum.Deleted != 1 {
+		t.Errorf("summarizePatch = %+v", sum)
+	}
+	lines := diff(patch)
+	if len(lines) != 7 || lines[0].Kind != diffKindFile || lines[3].Kind != diffKindHunk || lines[4].Kind != diffKindDel || lines[5].Kind != diffKindAdd || lines[6].Kind != "" {
+		t.Errorf("diff = %+v", lines)
+	}
+}

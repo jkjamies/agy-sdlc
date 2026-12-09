@@ -733,3 +733,46 @@ func TestPauseCancelDropVisibilityAndActions(t *testing.T) {
 		t.Fatalf("POST /cancel = code %d, acted=%+v", res.Code, f.acted)
 	}
 }
+
+func TestArchiveHelpersFilterPaginateAndBuildPaths(t *testing.T) {
+	t.Parallel()
+	// Window defaults to 30d unless 30d is empty while older records exist.
+	got30 := parseArchiveParams(url.Values{}, 2, 5)
+	if got30.window != "30d" || got30.state != "all" || got30.page != 1 {
+		t.Errorf("parseArchiveParams(empty, 2, 5) = %+v", got30)
+	}
+	gotAll := parseArchiveParams(url.Values{"state": {"DECLINED"}, "q": {"  pr42 "}, "page": {"3"}}, 0, 4)
+	if gotAll.window != "all" || gotAll.state != "declined" || gotAll.rawQuery != "pr42" || gotAll.page != 3 {
+		t.Errorf("parseArchiveParams(fallback all) = %+v", gotAll)
+	}
+	gotInvalid := parseArchiveParams(url.Values{"window": {"bad"}, "state": {"unknown"}, "page": {"-1"}}, 1, 1)
+	if gotInvalid.window != "30d" || gotInvalid.state != "all" || gotInvalid.page != 1 {
+		t.Errorf("parseArchiveParams(invalid) = %+v", gotInvalid)
+	}
+
+	rRecent := record("KW-10", store.Merged, "Add archive helper", "merged")
+	rRecent.PR = 42
+	rRecent.Updated = now.AddDate(0, 0, -2)
+	rOld := record("KW-11", store.Closed, "Older issue", "cancelled")
+	rOld.Updated = now.AddDate(0, 0, -45)
+	rActive := record("KW-12", store.Published, "Still open", "open")
+	rActive.Updated = now
+
+	if !archiveMatchesQuery(rRecent, "") || !archiveMatchesQuery(rRecent, "#42") || !archiveMatchesQuery(rRecent, "archive helper") || archiveMatchesQuery(rRecent, "nonexistent") {
+		t.Errorf("archiveMatchesQuery unexpected results for %+v", rRecent)
+	}
+
+	v := buildArchiveView(testKey, now, []store.Record{rOld, rActive, rRecent}, url.Values{"window": {"7d"}, "q": {"#42"}})
+	if v.DoneTotal != 2 || v.Count7d != 1 || v.Count30d != 1 || v.MatchingTotal != 1 || len(v.Rows) != 1 || v.Rows[0].ID != "KW-10" {
+		t.Errorf("buildArchiveView(7d, #42) = %+v", v)
+	}
+	if v.PrevHref != "" || v.NextHref != "" || v.ClearHref != "/"+testKey+"/archive?window=7d" {
+		t.Errorf("buildArchiveView hrefs = prev:%q next:%q clear:%q", v.PrevHref, v.NextHref, v.ClearHref)
+	}
+	if got := archivePath(testKey, "", "all", "", 1); got != "/"+testKey+"/archive" {
+		t.Errorf("archivePath(bare) = %q", got)
+	}
+	if got := archivePath(testKey, "30d", "merged", "foo", 2); got != "/"+testKey+"/archive?page=2&q=foo&state=merged&window=30d" {
+		t.Errorf("archivePath(full) = %q", got)
+	}
+}

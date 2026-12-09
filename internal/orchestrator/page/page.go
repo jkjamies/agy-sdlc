@@ -42,7 +42,6 @@ import (
 	"net/url"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -214,14 +213,23 @@ func cspHash(s string) string {
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 }
 
-// ServeHTTP answers a request: the guards first, then the route.
-func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func setSecurityHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src "+styleHash+"; script-src "+scriptHash+"; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
+}
+
+func writePostOnly(w http.ResponseWriter) {
+	w.Header().Set("Allow", http.MethodPost)
+	http.Error(w, "an action is a POST from the page", http.StatusMethodNotAllowed)
+}
+
+// ServeHTTP answers a request: the guards first, then the route.
+func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
 	if r.Host != p.Addr {
 		http.Error(w, "this page answers to its own address only", http.StatusForbidden)
 		return
@@ -239,36 +247,40 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.setupRoute(w, r, rest) {
 		return
 	}
+	isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
 	switch {
-	case rest == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+	case rest == "" && isRead:
 		p.status(w, r)
-	case rest == "archive" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+	case rest == "archive" && isRead:
 		p.archive(w, r)
-	case rest == "usage" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+	case rest == "usage" && isRead:
 		p.usage(w, r)
 	case strings.HasPrefix(rest, "record/"):
-		switch id, sub, hasSub := strings.Cut(strings.TrimPrefix(rest, "record/"), "/"); {
-		case !hasSub && (r.Method == http.MethodGet || r.Method == http.MethodHead):
-			p.record(w, r, id)
-		case sub == "left" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
-			p.left(w, r, id)
-		case sub == ActionContinue:
-			if r.Method != http.MethodPost {
-				w.Header().Set("Allow", http.MethodPost)
-				http.Error(w, "an action is a POST from the page", http.StatusMethodNotAllowed)
-				return
-			}
-			p.recordContinue(w, r, id)
-		default:
-			http.NotFound(w, r)
-		}
+		p.serveRecordRoute(w, r, rest)
 	case slices.Contains(Kinds, rest):
 		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			http.Error(w, "an action is a POST from the page", http.StatusMethodNotAllowed)
+			writePostOnly(w)
 			return
 		}
 		p.act(w, r, rest)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (p *Page) serveRecordRoute(w http.ResponseWriter, r *http.Request, rest string) {
+	isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
+	switch id, sub, hasSub := strings.Cut(strings.TrimPrefix(rest, "record/"), "/"); {
+	case !hasSub && isRead:
+		p.record(w, r, id)
+	case sub == "left" && isRead:
+		p.left(w, r, id)
+	case sub == ActionContinue:
+		if r.Method != http.MethodPost {
+			writePostOnly(w)
+			return
+		}
+		p.recordContinue(w, r, id)
 	default:
 		http.NotFound(w, r)
 	}
@@ -301,21 +313,37 @@ const (
 	maxAdoptIDLen = 256
 )
 
-func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
+func (p *Page) parseActionForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
 	if !p.fromPage(r) {
 		http.Error(w, "an action must come from the page itself", http.StatusForbidden)
-		return
+		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "the action's form can't be read", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func needsRecordID(kind string) bool {
+	switch kind {
+	case ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionDrop:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
+	if !p.parseActionForm(w, r, maxForm) {
 		return
 	}
 	a := Action{Kind: kind, ID: r.PostForm.Get("id"), Asked: r.PostForm.Get("asked"), Model: strings.TrimSpace(r.PostForm.Get("model"))}
 	if kind == ActionAdopt {
 		a.ID = strings.TrimSpace(a.ID)
 	}
-	if (kind == ActionRetry || kind == ActionReset || kind == ActionContinue || kind == ActionApprove || kind == ActionModel || kind == ActionPauseRecord || kind == ActionCancel || kind == ActionDrop) && !store.ValidID(a.ID) {
+	if needsRecordID(kind) && !store.ValidID(a.ID) {
 		http.Error(w, "no such record", http.StatusBadRequest)
 		return
 	}
@@ -332,13 +360,7 @@ func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
 }
 
 func (p *Page) recordContinue(w http.ResponseWriter, r *http.Request, id string) {
-	if !p.fromPage(r) {
-		http.Error(w, "an action must come from the page itself", http.StatusForbidden)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "the action's form can't be read", http.StatusBadRequest)
+	if !p.parseActionForm(w, r, maxForm) {
 		return
 	}
 	formID := r.PostForm.Get("id")
@@ -382,9 +404,6 @@ func said(r *http.Request) string {
 
 // maxDone is how many finished records the main status board lists inline.
 const maxDone = 20
-
-// archivePageSize is how many finished records each archive page shows.
-const archivePageSize = 50
 
 func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 	recs, err := p.Records()
@@ -435,147 +454,6 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 		"Key": p.Key, "Now": now, "Passes": passes, "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
 		"Untaken": untaken, "Needs": needs, "Working": working, "Open": open, "Done": done, "DoneRecentTotal": doneRecentTotal, "DoneTotal": doneTotal, "LiveRefresh": liveRefresh,
 	})
-}
-
-func (p *Page) archive(w http.ResponseWriter, r *http.Request) {
-	recs, err := p.Records()
-	var problems []string
-	if err != nil {
-		problems = append(problems, "Some records can't be read: "+err.Error())
-	}
-	now := p.now()
-	cutoff7d := now.AddDate(0, 0, -7)
-	cutoff30d := now.AddDate(0, 0, -30)
-	var finished []Row
-	var count7d, count30d int
-	for _, rec := range recs {
-		if !isFinishedState(rec.State) {
-			continue
-		}
-		if !rec.Updated.Before(cutoff7d) {
-			count7d++
-		}
-		if !rec.Updated.Before(cutoff30d) {
-			count30d++
-		}
-		finished = append(finished, Row{Record: rec, Key: p.Key, Now: now})
-	}
-	sort.SliceStable(finished, func(i, j int) bool { return finished[i].Updated.After(finished[j].Updated) })
-	doneTotal := len(finished)
-
-	win := r.URL.Query().Get("window")
-	switch win {
-	case "7d", "30d", "all":
-	default:
-		win = "30d"
-		if count30d == 0 && doneTotal > 0 {
-			win = "all"
-		}
-	}
-
-	stateFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("state")))
-	switch stateFilter {
-	case "merged", "closed", "declined":
-	default:
-		stateFilter = "all"
-	}
-
-	rawQuery := strings.TrimSpace(r.URL.Query().Get("q"))
-	needle := strings.ToLower(rawQuery)
-
-	var matching []Row
-	for _, row := range finished {
-		if win == "7d" && row.Updated.Before(cutoff7d) {
-			continue
-		}
-		if win == "30d" && row.Updated.Before(cutoff30d) {
-			continue
-		}
-		if stateFilter != "all" && string(row.State) != stateFilter {
-			continue
-		}
-		if needle != "" && !archiveMatchesQuery(row.Record, needle) {
-			continue
-		}
-		matching = append(matching, row)
-	}
-
-	matchingTotal := len(matching)
-	totalPages := max(1, (matchingTotal+archivePageSize-1)/archivePageSize)
-	pageNum := 1
-	if n, perr := strconv.Atoi(r.URL.Query().Get("page")); perr == nil && n > 1 {
-		pageNum = min(n, totalPages)
-	}
-	start := (pageNum - 1) * archivePageSize
-	end := min(start+archivePageSize, matchingTotal)
-	pageRows := matching[start:end]
-
-	prevHref := ""
-	if pageNum > 1 {
-		prevHref = archivePath(p.Key, win, stateFilter, rawQuery, pageNum-1)
-	}
-	nextHref := ""
-	if pageNum < totalPages {
-		nextHref = archivePath(p.Key, win, stateFilter, rawQuery, pageNum+1)
-	}
-
-	p.render(w, http.StatusOK, "archive", map[string]any{
-		"Key":           p.Key,
-		"Now":           now,
-		"Setup":         p.Setup != nil,
-		"Said":          said(r),
-		"Problems":      problems,
-		"DoneTotal":     doneTotal,
-		"Count7d":       count7d,
-		"Count30d":      count30d,
-		"CountAll":      doneTotal,
-		"Window":        win,
-		"State":         stateFilter,
-		"Query":         rawQuery,
-		"Rows":          pageRows,
-		"MatchingTotal": matchingTotal,
-		"Page":          pageNum,
-		"TotalPages":    totalPages,
-		"PrevHref":      prevHref,
-		"NextHref":      nextHref,
-		"Win7dHref":     archivePath(p.Key, "7d", stateFilter, rawQuery, 1),
-		"Win30dHref":    archivePath(p.Key, "30d", stateFilter, rawQuery, 1),
-		"WinAllHref":    archivePath(p.Key, "all", stateFilter, rawQuery, 1),
-		"ClearHref":     archivePath(p.Key, win, "all", "", 1),
-	})
-}
-
-func archiveMatchesQuery(rec store.Record, needle string) bool {
-	if needle == "" {
-		return true
-	}
-	for _, field := range []string{rec.ID, rec.Ticket.Key, rec.Ticket.Title, rec.Ticket.Repo, rec.Reason} {
-		if strings.Contains(strings.ToLower(field), needle) {
-			return true
-		}
-	}
-	return rec.PR > 0 && strings.Contains(fmt.Sprintf("#%d", rec.PR), needle)
-}
-
-func archivePath(key, win, state, q string, pageNum int) string {
-	v := url.Values{}
-	if win != "" {
-		v.Set("window", win)
-	}
-	if state != "" && state != "all" {
-		v.Set("state", state)
-	}
-	if q != "" {
-		v.Set("q", q)
-	}
-	if pageNum > 1 {
-		v.Set("page", strconv.Itoa(pageNum))
-	}
-	base := "/" + key + "/archive"
-	if enc := v.Encode(); enc != "" {
-		return base + "?" + enc
-	}
-	return base
 }
 
 func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {

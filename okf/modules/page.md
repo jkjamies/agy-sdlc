@@ -26,12 +26,17 @@ and hands each action to `serve`.
 
 Its files are organized by view and concern without changing package boundaries
 or HTTP output: `page.go` handles routing, security guards, and core views,
-`row.go` builds `Row` view models and live progress overlays, `format.go` holds
-template and formatting helpers, `setup.go` and `setup_state.go` separate setup
-HTTP handlers from state/form projections, `left.go`/`left_format.go` render
-run outputs, `addressing.go` builds `#live-addressing` row views with
-deterministic hashed disclosure keys, and `workflow.go`/`workflow_worker.go`/`workflow_cycles.go` build
-the workflow diagram. HTML templates live in `templates/*.html` (`layout.html`,
+`archive.go` handles the finished-record archive view and filtering/pagination
+helpers, `row.go` builds `Row` view models and live progress overlays,
+`format.go` holds template and formatting helpers, `setup.go`,
+`setup_actions.go`, and `setup_state.go` separate setup routing, single-action
+POST handlers, and state/form projections,
+`left.go`/`left_format.go`/`left_live.go`/`left_history.go`/`left_diff.go`
+render run outputs, live progress, round histories, and patch diffs,
+`addressing.go` builds `#live-addressing` row views with deterministic hashed
+disclosure keys, and
+`workflow.go`/`workflow_stages.go`/`workflow_hydrator.go`/`workflow_worker.go`/`workflow_cycles.go`
+build the workflow diagram. HTML templates live in `templates/*.html` (`layout.html`,
 `board.html`, `record.html`, `left.html`, `workflow.html`, `usage.html`,
 `setup.html`, `hydrator_mcp.html`, `setup_subpages.html`) and are parsed from
 `//go:embed templates/*.html` via `template.ParseFS`; stylesheets live in
