@@ -356,22 +356,22 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 
 		// runFromTelemetry edge rejections and fallbacks.
-		if _, ok := e.o.runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE"}, now); ok {
+		if _, ok := runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE"}, now); ok {
 			t.Fatal("nil telemetry accepted")
 		}
-		if _, ok := e.o.runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{Issued: issued.Add(-time.Minute), Tokens: 10}}, now); ok {
+		if _, ok := runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{Issued: issued.Add(-time.Minute), Tokens: 10}}, now); ok {
 			t.Fatal("mismatched issued telemetry accepted")
 		}
-		if _, ok := e.o.runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{FinishedAt: issued.Add(-time.Second), Tokens: 10}}, now); ok {
+		if _, ok := runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{FinishedAt: issued.Add(-time.Second), Tokens: 10}}, now); ok {
 			t.Fatal("pre-issued telemetry accepted")
 		}
-		if _, ok := e.o.runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{FinishedAt: now.Add(2 * time.Hour), Tokens: 10}}, now); ok {
+		if _, ok := runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{FinishedAt: now.Add(2 * time.Hour), Tokens: 10}}, now); ok {
 			t.Fatal("future telemetry accepted")
 		}
-		if _, ok := e.o.runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{}}, now); ok {
+		if _, ok := runFromTelemetry(&rec, queue.Done{TaskID: "KW-EDGE", Telemetry: &queue.DoneTelemetry{}}, now); ok {
 			t.Fatal("empty telemetry accepted")
 		}
-		telRun, ok := e.o.runFromTelemetry(&rec, queue.Done{
+		telRun, ok := runFromTelemetry(&rec, queue.Done{
 			TaskID:    "KW-EDGE",
 			Outcome:   task.Failed,
 			Telemetry: &queue.DoneTelemetry{Usage: task.Usage{Input: 300, Output: 100}},
@@ -382,7 +382,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 
 		// runFromProgress edge rejections and round-sum / empty-stage fallbacks.
 		emptyTaskRec := store.Record{ID: "KW-EMPTY"}
-		if _, ok := e.o.runFromProgress(&emptyTaskRec, flow.Progress{}, now, true, ""); ok {
+		if _, ok := runFromProgress(&emptyTaskRec, flow.Progress{}, now, true, ""); ok {
 			t.Fatal("empty task ID accepted")
 		}
 		for _, badProg := range []flow.Progress{
@@ -391,12 +391,12 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			{TaskID: "KW-EDGE", StartedAt: issued.Add(-time.Minute), Stage: task.StageChecks, UpdatedAt: now},
 			{TaskID: "KW-EDGE", Issued: issued, Stage: task.StageCloning, UpdatedAt: now},
 		} {
-			if _, ok := e.o.runFromProgress(&rec, badProg, now, true, ""); ok {
+			if _, ok := runFromProgress(&rec, badProg, now, true, ""); ok {
 				t.Fatalf("bad progress accepted: %+v", badProg)
 			}
 		}
 		// postAgent with zero top-level Usage falls back to sumProgressRounds (including Checks and Review seconds).
-		sumRun, ok := e.o.runFromProgress(&rec, flow.Progress{
+		sumRun, ok := runFromProgress(&rec, flow.Progress{
 			TaskID: "KW-EDGE",
 			Stage:  task.StageChecks,
 			Round:  1,
@@ -409,7 +409,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			t.Fatalf("postAgent round-sum fallback = %+v, %v", sumRun, ok)
 		}
 		// postAgent with nonzero run-wide Usage still fills missing durations from Rounds without clobbering Usage or existing durations.
-		durFallRun, ok := e.o.runFromProgress(&rec, flow.Progress{
+		durFallRun, ok := runFromProgress(&rec, flow.Progress{
 			TaskID:       "KW-EDGE",
 			Stage:        task.StageReview,
 			Round:        1,
@@ -425,10 +425,10 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			t.Fatalf("postAgent independent duration fallback = %+v, %v", durFallRun, ok)
 		}
 		// Finalized fallback on StageAgent with no Rounds but recorded Usage, plus empty-activity rejection.
-		if _, ok := e.o.runFromProgress(&rec, flow.Progress{TaskID: "KW-EDGE", Stage: task.StageAgent}, now, false, ""); ok {
+		if _, ok := runFromProgress(&rec, flow.Progress{TaskID: "KW-EDGE", Stage: task.StageAgent}, now, false, ""); ok {
 			t.Fatal("zero-activity finalized progress accepted")
 		}
-		crashRun, ok := e.o.runFromProgress(&rec, flow.Progress{TaskID: "KW-EDGE", Stage: task.StageAgent, Usage: task.Usage{Input: 200, Output: 50}}, now, false, "")
+		crashRun, ok := runFromProgress(&rec, flow.Progress{TaskID: "KW-EDGE", Stage: task.StageAgent, Usage: task.Usage{Input: 200, Output: 50}}, now, false, "")
 		if !ok || crashRun.Rounds != 1 || crashRun.Tokens() != 250 || crashRun.Outcome != string(task.Failed) {
 			t.Fatalf("crash StageAgent fallback = %+v, %v", crashRun, ok)
 		}
@@ -444,8 +444,8 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			t.Fatalf("count Path D = %+v", recD.Runs)
 		}
 		// Stale InProgress applyRun after finalization and runs missing Issued must be ignored.
-		e.o.applyRun(&recD, store.Run{TaskID: "KW-EDGE", Issued: issued, InProgress: true, Usage: task.Usage{Input: 9999}, FinishedAt: now}, false)
-		e.o.applyRun(&recD, store.Run{TaskID: "KW-EDGE", Usage: task.Usage{Input: 500}, FinishedAt: now}, true)
+		applyRun(&recD, store.Run{TaskID: "KW-EDGE", Issued: issued, InProgress: true, Usage: task.Usage{Input: 9999}, FinishedAt: now}, false)
+		applyRun(&recD, store.Run{TaskID: "KW-EDGE", Usage: task.Usage{Input: 500}, FinishedAt: now}, true)
 		if len(recD.Runs) != 1 || recD.Runs[0].InProgress || recD.Runs[0].Tokens() != 700 {
 			t.Fatalf("applyRun regressed finalized run or accepted zero Issued: %+v", recD.Runs)
 		}
@@ -611,7 +611,7 @@ func TestApplyRunTokenDeltaUsesMergedRun(t *testing.T) {
 	var rec store.Record
 
 	// Checkpoint 1: Input=1000, Output=200 -> 1200 tokens.
-	e.o.applyRun(&rec, store.Run{
+	applyRun(&rec, store.Run{
 		TaskID:     "KW-M",
 		Issued:     issued,
 		FinishedAt: issued.Add(time.Minute),
@@ -626,7 +626,7 @@ func TestApplyRunTokenDeltaUsesMergedRun(t *testing.T) {
 	// Checkpoint 2: Input dips (900) while Output rises (500).
 	// UpsertRun merges component-wise to Input=1000, Output=500 (1500 tokens);
 	// rec.Tokens must advance by +300 to stay in lockstep with the merged run.
-	e.o.applyRun(&rec, store.Run{
+	applyRun(&rec, store.Run{
 		TaskID:      "KW-M",
 		Issued:      issued,
 		FinishedAt:  issued.Add(2 * time.Minute),
@@ -640,7 +640,7 @@ func TestApplyRunTokenDeltaUsesMergedRun(t *testing.T) {
 	}
 
 	// Finalization with lower values preserves non-negative zero delta.
-	e.o.applyRun(&rec, store.Run{
+	applyRun(&rec, store.Run{
 		TaskID:     "KW-M",
 		Issued:     issued,
 		FinishedAt: issued.Add(3 * time.Minute),

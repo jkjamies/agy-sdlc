@@ -168,10 +168,9 @@ func TestPullRequestMergedAndClosedMilestones(t *testing.T) {
 
 	// 3. Fallback leads when PRURL is missing or not a valid github.com pull request URL.
 	for _, badURL := range []string{"", "https://example.com/o/r/pull/7"} {
-		ef := newEnv(t)
 		recFallback := store.Record{ID: "KW-12", Source: "jira", PR: 7, PRURL: badURL, Ticket: tickets.Ticket{Source: "jira", Key: "KW-12"}}
-		ef.o.notePRMerged(&recFallback)
-		ef.o.notePRClosed(&recFallback)
+		notePRMerged(&recFallback)
+		notePRClosed(&recFallback)
 		wantMerged := "The agent's pull request merged.\n\n"
 		wantClosed := "The agent's pull request closed without merging.\n\n"
 		if len(recFallback.Notes) != 2 || recFallback.Notes[0] != wantMerged || recFallback.Notes[1] != wantClosed {

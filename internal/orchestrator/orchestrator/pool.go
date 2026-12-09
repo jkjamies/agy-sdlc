@@ -74,6 +74,23 @@ type modelResult struct {
 
 type hydrateFunc func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error)
 
+type foundJobReq struct {
+	rec        store.Record
+	candidates []repoconfig.Config
+	claimed    map[string]bool
+	triager    Triager
+	combined   bool
+	hydrate    hydrateFunc
+	loadCtx    func(string) (*ctxbundle.Bundle, error)
+}
+
+type planJobReq struct {
+	rec     store.Record
+	pl      Planner
+	hydrate hydrateFunc
+	loadCtx func(string) (*ctxbundle.Bundle, error)
+}
+
 // NewModelPool returns a bounded ModelPool that runs at most limit model calls
 // concurrently, defaulting to 3 and clamping to 1..8.
 func NewModelPool(limit int) *ModelPool {
@@ -125,43 +142,47 @@ func (p *ModelPool) Waiting(id string) bool {
 // SubmitFound starts a background Route+Triage job for rec when it is not
 // already in flight and a slot is free. It reports whether a job was started.
 func (p *ModelPool) SubmitFound(ctx context.Context, rec store.Record, candidates []repoconfig.Config, claimed map[string]bool, triager Triager) bool {
-	return p.submitFound(ctx, rec, candidates, claimed, triager, nil, nil, nil)
+	return p.submitFound(ctx, foundJobReq{
+		rec:        rec,
+		candidates: candidates,
+		claimed:    claimed,
+		triager:    triager,
+	})
 }
 
-func (p *ModelPool) submitFound(ctx context.Context, rec store.Record, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, pl Planner, hydrate hydrateFunc, loadCtx func(string) (*ctxbundle.Bundle, error)) bool {
-	if triager == nil && hydrate == nil {
+func (p *ModelPool) submitFound(ctx context.Context, req foundJobReq) bool {
+	if req.triager == nil && req.hydrate == nil {
 		return false
 	}
-	recCopy := cloneRecord(rec)
-	candsCopy := slices.Clone(candidates)
-	claimedCopy := cloneClaimed(claimed)
-	combined := canCombine(triager, pl)
+	req.rec = cloneRecord(req.rec)
+	req.candidates = slices.Clone(req.candidates)
+	req.claimed = cloneClaimed(req.claimed)
 
-	jobCtx, cancel, gen, ok := p.acquire(ctx, rec.ID)
+	jobCtx, cancel, gen, ok := p.acquire(ctx, req.rec.ID)
 	if !ok {
 		return false
 	}
-	go p.runFound(jobCtx, cancel, gen, recCopy, candsCopy, claimedCopy, triager, combined, hydrate, loadCtx)
+	go p.runFound(jobCtx, cancel, gen, req)
 	return true
 }
 
 // SubmitPlan starts a background GrillPlan/Plan job for rec when it is not
 // already in flight and a slot is free. It reports whether a job was started.
 func (p *ModelPool) SubmitPlan(ctx context.Context, rec store.Record, pl Planner) bool {
-	return p.submitPlan(ctx, rec, pl, nil, nil)
+	return p.submitPlan(ctx, planJobReq{rec: rec, pl: pl})
 }
 
-func (p *ModelPool) submitPlan(ctx context.Context, rec store.Record, pl Planner, hydrate hydrateFunc, loadCtx func(string) (*ctxbundle.Bundle, error)) bool {
-	if pl == nil {
+func (p *ModelPool) submitPlan(ctx context.Context, req planJobReq) bool {
+	if req.pl == nil {
 		return false
 	}
-	recCopy := cloneRecord(rec)
+	req.rec = cloneRecord(req.rec)
 
-	jobCtx, cancel, gen, ok := p.acquire(ctx, rec.ID)
+	jobCtx, cancel, gen, ok := p.acquire(ctx, req.rec.ID)
 	if !ok {
 		return false
 	}
-	go p.runPlan(jobCtx, cancel, gen, recCopy, pl, hydrate, loadCtx)
+	go p.runPlan(jobCtx, cancel, gen, req)
 	return true
 }
 
@@ -259,79 +280,95 @@ func (p *ModelPool) finish(ctx context.Context, res modelResult) {
 	}
 }
 
-func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, candidates []repoconfig.Config, claimed map[string]bool, triager Triager, combined bool, hydrate hydrateFunc, loadCtx func(string) (*ctxbundle.Bundle, error)) {
+func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen uint64, req foundJobReq) {
 	defer p.wg.Done()
 	defer cancel()
+	p.finish(ctx, executeFoundJob(ctx, gen, req))
+}
 
+func executeFoundJob(ctx context.Context, gen uint64, req foundJobReq) modelResult {
 	res := modelResult{
 		gen:  gen,
-		id:   rec.ID,
+		id:   req.rec.ID,
 		kind: store.Found,
-		snap: snapshotTicket(rec.Ticket),
+		snap: snapshotTicket(req.rec.Ticket),
 	}
-	if len(candidates) > 0 {
-		if canRoute(triager) {
-			routed, routeRun, err := callRouteStage(ctx, triager, rec, candidates)
-			res.routeRun = routeRun
-			if err != nil {
-				res.err = err
-				p.finish(ctx, res)
-				return
-			}
-			routed = filterChildRoute(rec, validRoutedRepos(routed, candidates))
-			res.routed = routed
-			if len(routed) > 0 {
-				own := pickUnclaimedRepo(rec.Ticket, routed, claimed)
-				if own == "" {
-					p.finish(ctx, res)
-					return
-				}
-				rec.Ticket.Repo = own
-				rec.Ticket.Repos = []string{own}
-				rec.Ticket.Unrouted = ""
-			}
-		}
+	if !routeFoundJob(ctx, &req, &res) || req.rec.Ticket.Repo == "" {
+		return res
 	}
-	if rec.Ticket.Repo == "" {
-		p.finish(ctx, res)
-		return
-	}
-	res.triagedRepo = rec.Ticket.Repo
+	res.triagedRepo = req.rec.Ticket.Repo
 	scope := planner.HydrateScopeTriage
-	if combined {
+	if req.combined {
 		scope = planner.HydrateScopeTriagePlan
 	}
-	var in planner.Input
-	if handlesHydration(triager) {
-		in = plannerInput(rec)
+	in, ok := prepareAsyncStageInput(ctx, req.rec, req.triager, scope, req.hydrate, req.loadCtx, &res)
+	if !ok {
+		return res
+	}
+	if req.triager == nil {
+		res.triage = Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}
+		return res
+	}
+	executeFoundTriage(ctx, req, in, &res)
+	return res
+}
+
+func routeFoundJob(ctx context.Context, req *foundJobReq, res *modelResult) bool {
+	if len(req.candidates) == 0 || !canRoute(req.triager) {
+		return true
+	}
+	routed, routeRun, err := callRouteStage(ctx, req.triager, req.rec, req.candidates)
+	res.routeRun = routeRun
+	if err != nil {
+		res.err = err
+		return false
+	}
+	routed = filterChildRoute(req.rec, validRoutedRepos(routed, req.candidates))
+	res.routed = routed
+	if len(routed) == 0 {
+		return true
+	}
+	own := pickUnclaimedRepo(req.rec.Ticket, routed, req.claimed)
+	if own == "" {
+		return false
+	}
+	req.rec.Ticket.Repo = own
+	req.rec.Ticket.Repos = []string{own}
+	req.rec.Ticket.Unrouted = ""
+	return true
+}
+
+func prepareAsyncStageInput(ctx context.Context, rec store.Record, actor any, scope planner.HydrateScope, hydrate hydrateFunc, loadCtx func(string) (*ctxbundle.Bundle, error), res *modelResult) (planner.Input, bool) {
+	if handlesHydration(actor) {
+		in := plannerInput(rec)
 		if !IsSchedule(rec) && hasTicket(rec) {
 			in.HydrateScope = scope
 		}
-	} else {
-		cb, ok := runHydration(ctx, rec, scope, hydrate, loadCtx, &res)
-		if !ok {
-			p.finish(ctx, res)
-			return
-		}
-		if triager == nil {
-			res.triage = Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}
-			p.finish(ctx, res)
-			return
-		}
-		in = plannerInputWithContext(rec, cb)
+		return in, true
 	}
-	if combined {
+	cb, ok := runHydration(ctx, rec, scope, hydrate, loadCtx, res)
+	if !ok {
+		return planner.Input{}, false
+	}
+	return plannerInputWithContext(rec, cb), true
+}
+
+func recordAsyncHydrateRun(res *modelResult, hRun *StageRun, hOut string, err error) {
+	if hRun != nil {
+		res.hydrateRun = hRun
+		res.hydrateOutcome = defaultHydrateOutcome(hOut, err)
+	}
+}
+
+func executeFoundTriage(ctx context.Context, req foundJobReq, in planner.Input, res *modelResult) {
+	if req.combined {
 		res.combined = true
-		comb, rawRun, err := callCombinedInput(ctx, triager, in)
+		comb, rawRun, err := callCombinedInput(ctx, req.triager, in)
 		combRun, hRun, hOut := extractHydrateRun(rawRun)
 		res.triageRun = combRun
-		if hRun != nil {
-			res.hydrateRun = hRun
-			res.hydrateOutcome = defaultHydrateOutcome(hOut, err)
-		}
+		recordAsyncHydrateRun(res, hRun, hOut, err)
 		if err != nil {
 			res.err = err
-			p.finish(ctx, res)
 			return
 		}
 		res.triage = comb.Triage
@@ -339,68 +376,51 @@ func (p *ModelPool) runFound(ctx context.Context, cancel context.CancelFunc, gen
 		res.quest = slices.Clone(comb.Questions)
 		res.planBaseSHA = comb.PlanBaseSHA
 		res.planTargets = task.ClonePlanTargets(comb.Targets)
-		p.finish(ctx, res)
 		return
 	}
-	tr, rawRun, err := callTriageInput(ctx, triager, in)
+	tr, rawRun, err := callTriageInput(ctx, req.triager, in)
 	triageRun, hRun, hOut := extractHydrateRun(rawRun)
 	res.triageRun = triageRun
-	if hRun != nil {
-		res.hydrateRun = hRun
-		res.hydrateOutcome = defaultHydrateOutcome(hOut, err)
-	}
+	recordAsyncHydrateRun(res, hRun, hOut, err)
 	if err != nil {
 		res.err = err
-		p.finish(ctx, res)
 		return
 	}
 	res.triage = tr
-	p.finish(ctx, res)
 }
 
-func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, rec store.Record, pl Planner, hydrate hydrateFunc, loadCtx func(string) (*ctxbundle.Bundle, error)) {
+func (p *ModelPool) runPlan(ctx context.Context, cancel context.CancelFunc, gen uint64, req planJobReq) {
 	defer p.wg.Done()
 	defer cancel()
+	p.finish(ctx, executePlanJob(ctx, gen, req))
+}
 
+func executePlanJob(ctx context.Context, gen uint64, req planJobReq) modelResult {
 	res := modelResult{
 		gen:     gen,
-		id:      rec.ID,
+		id:      req.rec.ID,
 		kind:    store.Triaged,
-		snap:    snapshotTicket(rec.Ticket),
-		disc:    slices.Clone(rec.Discussion),
-		recKind: rec.Kind,
-		recRisk: rec.Risk,
+		snap:    snapshotTicket(req.rec.Ticket),
+		disc:    slices.Clone(req.rec.Discussion),
+		recKind: req.rec.Kind,
+		recRisk: req.rec.Risk,
 	}
-	var in planner.Input
-	if handlesHydration(pl) {
-		in = plannerInput(rec)
-		if !IsSchedule(rec) && hasTicket(rec) {
-			in.HydrateScope = planner.HydrateScopePlan
-		}
-	} else {
-		cb, ok := runHydration(ctx, rec, planner.HydrateScopePlan, hydrate, loadCtx, &res)
-		if !ok {
-			p.finish(ctx, res)
-			return
-		}
-		in = plannerInputWithContext(rec, cb)
+	in, ok := prepareAsyncStageInput(ctx, req.rec, req.pl, planner.HydrateScopePlan, req.hydrate, req.loadCtx, &res)
+	if !ok {
+		return res
 	}
-	pr, rawRun, err := callPlanInput(ctx, pl, in)
+	pr, rawRun, err := callPlanInput(ctx, req.pl, in)
 	planRun, hRun, hOut := extractHydrateRun(rawRun)
 	res.planRun = planRun
-	if hRun != nil {
-		res.hydrateRun = hRun
-		res.hydrateOutcome = defaultHydrateOutcome(hOut, err)
-	}
+	recordAsyncHydrateRun(&res, hRun, hOut, err)
 	if err != nil {
 		res.err = err
-		p.finish(ctx, res)
-		return
+		return res
 	}
 	res.plan, res.quest = pr.Plan, slices.Clone(pr.Questions)
 	res.planBaseSHA = pr.PlanBaseSHA
 	res.planTargets = task.ClonePlanTargets(pr.Targets)
-	p.finish(ctx, res)
+	return res
 }
 
 func runHydration(ctx context.Context, rec store.Record, scope planner.HydrateScope, fn hydrateFunc, loadCtx func(string) (*ctxbundle.Bundle, error), res *modelResult) (*ctxbundle.Bundle, bool) {

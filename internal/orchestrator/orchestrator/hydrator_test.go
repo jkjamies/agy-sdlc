@@ -155,7 +155,6 @@ func TestOrchestratorHydrationAndRecycling(t *testing.T) {
 
 func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 	t.Parallel()
-	o := &Orchestrator{}
 	hugeBody := strings.Repeat("log line with details\n", 8000)
 	tk := task.Task{
 		ID:      "KW-12",
@@ -180,7 +179,7 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 			}},
 		},
 	}
-	o.fitTaskContext(&tk)
+	fitTaskContext(&tk)
 	if tk.Context == nil {
 		t.Fatal("fitTaskContext dropped Context unexpectedly")
 	}
@@ -206,7 +205,7 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 			Attachments:     []ctxbundle.Attachment{{Name: "01-trace.log", Kind: "text", Size: 64, SHA256: strings.Repeat("c", 64)}},
 		},
 	}
-	o.fitTaskContext(&tkLinks)
+	fitTaskContext(&tkLinks)
 	if tkLinks.Context == nil || len(tkLinks.Context.Attachments) != 1 || len(tkLinks.Context.Items) != 0 || !taskContextFits(tkLinks) {
 		t.Fatalf("tkLinks.Context = %+v, want trimmed fit", tkLinks.Context)
 	}
@@ -229,7 +228,7 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 		ID: "KW-12", Kind: task.KindNew, Repo: "r", BaseRef: "main",
 		Context: &ctxbundle.Bundle{Version: 1, RecordID: "KW-12", Attachments: maxUserAtts},
 	}
-	o.fitTaskContext(&tkMaxFiles)
+	fitTaskContext(&tkMaxFiles)
 	if tkMaxFiles.Context == nil || len(tkMaxFiles.Context.Attachments) != ctxbundle.MaxConfigFiles || !taskContextFits(tkMaxFiles) {
 		t.Fatalf("tkMaxFiles.Context = %+v, want all %d user attachments preserved within MaxInlineJSONBytes", tkMaxFiles.Context, ctxbundle.MaxConfigFiles)
 	}
@@ -242,7 +241,7 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 		ID: "KW-12", Kind: task.KindNew, Repo: "r", BaseRef: "main",
 		Context: &ctxbundle.Bundle{Version: 1, RecordID: "KW-12", Attachments: manyAtts},
 	}
-	o.fitTaskContext(&tkTooMany)
+	fitTaskContext(&tkTooMany)
 	if tkTooMany.Context != nil {
 		t.Fatalf("tkTooMany.Context = %+v, want nil when even minimal user attachment manifests exceed MaxInlineJSONBytes", tkTooMany.Context)
 	}
@@ -262,7 +261,7 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 		Items:       []ctxbundle.Item{{ID: "i", Kind: "comment", Body: strings.Repeat("b", 550)}},
 		Attachments: []ctxbundle.Attachment{{Name: "01-trace.log", Kind: "text", Size: 64, SHA256: strings.Repeat("c", 64)}},
 	}
-	o.fitTaskContext(&tkAttachOnly)
+	fitTaskContext(&tkAttachOnly)
 	if tkAttachOnly.Context == nil || len(tkAttachOnly.Context.Items) != 0 || len(tkAttachOnly.Context.Attachments) != 1 || !taskContextFits(tkAttachOnly) {
 		t.Fatalf("tkAttachOnly.Context = %+v, want attachments-only trim", tkAttachOnly.Context)
 	}
@@ -274,7 +273,7 @@ func TestFitTaskContextTrimsOversizedInlineBodies(t *testing.T) {
 		RecordID:    "KW-12",
 		Attachments: []ctxbundle.Attachment{{Name: "01-trace.log", Kind: "text", Size: 64, SHA256: strings.Repeat("c", 64)}},
 	}
-	o.fitTaskContext(&tkNoRoom)
+	fitTaskContext(&tkNoRoom)
 	if tkNoRoom.Context != nil {
 		t.Fatalf("expected unencodable Context to be dropped, got %+v", tkNoRoom.Context)
 	}
