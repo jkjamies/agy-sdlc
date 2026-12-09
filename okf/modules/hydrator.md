@@ -1,7 +1,7 @@
 ---
 type: Package
 title: hydrator
-description: Orchestrator-driven deterministic native context hydrator and canonical cache store, downloading bounded Jira and GitHub attachments through normalized inputs, scrubbing HAR captures and secrets, spilling oversized items, and staging read-only bundles.
+description: Orchestrator-driven unified post-route context hydrator and canonical cache store, combining Layer 1 deterministic native hydration (attachments, HAR scrubbing, cross-source GitHub refs, 0400 staging) with Layer 2 opt-in read-only MCP discovery and headless hydration.
 tags: [context, hydrator]
 resource: internal/hydrator/hydrator
 sensitivity: internal
@@ -13,9 +13,15 @@ generated: { by: agent:antigravity, at: 2026-11-30T21:00:00Z }
 # hydrator
 
 `internal/hydrator/hydrator` sits in the peer `internal/hydrator/` layer,
-importing only the standard library and `internal/platform/`
-([ctxbundle](/modules/ctxbundle.md), [lock](/modules/lock.md),
-[proc](/modules/proc.md), [secretscan](/modules/secretscan.md)).
+importing only the standard library and non-GitHub `internal/platform/`
+packages ([agy](/modules/agy.md), [ctxbundle](/modules/ctxbundle.md),
+[gitx](/modules/gitx.md), [layout](/modules/layout.md), [lock](/modules/lock.md),
+[proc](/modules/proc.md), [secretscan](/modules/secretscan.md),
+[task](/modules/task.md)), decomposed across cohesive files (`hydrator.go`,
+`store.go`, `download.go`, `native_github.go`, `native_jira.go`,
+`mcp_discover.go`, `mcp_config.go`, `mcp_classify.go`, `mcp_hydrate.go`,
+`mcp_prompt.go`, `mcp_runner.go`, `mcp_apply.go`, plus embedded
+`prompts/mcp_hydrate.md`).
 The orchestrator configures `Hydrator` (including `Store`, `Config`,
 `AgentMarker`, and optional `MCP` / `MCPCatalog`) and invokes
 `Hydrator.HydrateAll` (or Layer 1 `Hydrate` / Layer 2
@@ -180,12 +186,13 @@ fails, and never staging when MCP is disabled or fingerprint-skipped):
   owning services, constraints, IDs) and intra-server `1 search/discovery call
   + 1-2 targeted detail fetches` while explicitly forbidding `search_web`,
   second-hop crawling of untrusted URLs inside MCP responses, and off-scope
-  built-in tools alongside customer PII/credential redaction guidance, passes
-  `agy.HydratorSettingsWithScope` (when `Checkout` is provided, granting
-  `read_file` strictly on the checkout and staged `/tmp/agy-ctx-*` directories
-  while denying `write_file(*)`, `command(*)`, URL tools, secret globs, and
-  non-checkout `<state>`/`<work>`/`<own>` paths) or `agy.HydratorSettings`
-  (`--settings`) and `--sandbox` when enabled, and invokes `agy.Runner` under
+  built-in tools alongside customer PII/credential redaction guidance,
+  unconditionally builds `agy.HydratorSettingsWithScope` (passing `Checkout`,
+  `ReadOnlyDirs`, `StateRoot`, `WorkRoot`, and `OwnRoot`, granting `read_file`
+  strictly on the active checkout and staged `/tmp/agy-ctx-*` directories when
+  present while denying `write_file(*)`, `command(*)`, URL tools, secret globs,
+  and non-checkout `<state>`/`<work>`/`<own>` paths) for `--settings` and
+  passes `--sandbox` when enabled, and invokes `agy.Runner` under
   `proc.CleanEnv` with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`
   unless overridden by `agent_model.hydrator`), `2m` inactivity timeout, `5m`
   max duration, and a live mid-turn token ceiling (`hydrator.limits.max_tokens`,

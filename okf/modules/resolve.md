@@ -1,7 +1,7 @@
 ---
 type: Package
 title: resolve package
-description: Fetching a pull request's review state and deciding whether it starts a fix round, waits, or goes to a person.
+description: Fetching a pull request's review state, CI checks, and Actions logs, deciding two-step promotion, base syncs, and fix rounds, and collecting deduplicated CodeRabbit PR telemetry.
 tags: [resolver, graphql, decision, cap]
 resource: internal/publisher/resolve
 sensitivity: internal
@@ -265,3 +265,19 @@ again.
 
 The tests read CodeRabbit's real summaries, trimmed and with their IDs
 zeroed, from `testdata/`.
+
+## Review telemetry and answer helpers
+
+- **`CollectReviewTelemetry(pr, reviewBot)`** (`review.go`) returns
+  `ReviewTelemetry` (reviewed head SHAs and deduplicated `BotThread` entries
+  with normalized severities) so [flow](/modules/flow.md) and
+  [orchestrate](/workflows/orchestrate.md) fold GitHub CodeRabbit PR reviews
+  into `store.Record` without retaining untrusted comment text.
+- **`ParseBotSeverity(body)`** runs a linear-time scan over the first two
+  non-empty lines of a bot root comment to extract CodeRabbit emoji/markdown
+  severity headers normalized to `critical`, `major`, `minor`, or `nitpick`.
+- **`HeadReviewed(pr, policy)`**, **`ChecksAnswered(pr, policy)`**, and
+  **`CommentsAnswered(pr, policy)`** inspect unedited agent comments carrying
+  `AskMarker`, `CheckMarker`, and `CommentMarker` headers before `AgentMarker`
+  so [flow](/modules/flow.md) and [publish](/workflows/publish.md) remain
+  idempotent across crashes and retries.

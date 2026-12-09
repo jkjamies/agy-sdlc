@@ -13,7 +13,10 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 # Code review
 
 Every change reaches `main` through a pull request whose [CI](/tooling/ci-gates.md)
-run passed. Three reviews stand between a branch and a merge.
+run passed. Three reviews stand between a branch and a merge—the local
+CodeRabbit CLI pass, CodeRabbit's Ready pull-request review, and the owner
+(plus an independent adversarial agent review whenever a change touches a
+trust boundary).
 
 ## The CodeRabbit CLI
 

@@ -1,7 +1,7 @@
 ---
 type: Package
 title: flow
-description: What the commands do on GitHub, as functions the CLI and the orchestrator share, covering Publish, PlanRound and a pull request's state.
+description: Shared GitHub publishing, round planning, PR adoption/observation, and output/pass reading and pruning used by both the CLI and the orchestrator.
 tags: [publisher, resolver, shared]
 resource: internal/publisher/flow
 sensitivity: internal
@@ -17,7 +17,10 @@ verified:
 
 `internal/publisher/flow` holds the GitHub-side work, importing only
 `internal/platform/` and `internal/publisher/` (never `internal/orchestrator/`
-or `internal/orchestrator/store`), so that the `agy-worker` commands and the
+or `internal/orchestrator/store`), organized across cohesive files
+(`publish.go`, `publish_change.go`, `publish_record.go`, `publish_threads.go`,
+`round.go`, `round_comments.go`, `round_handoff.go`, `pr_record.go`, `left.go`,
+`progress.go`, `prune.go`) so that the `agy-worker` commands and the
 [orchestrator](/workflows/orchestrate.md) run the same code.
 
 | Function | Does | Described in |
@@ -96,7 +99,8 @@ or `internal/orchestrator/store`), so that the `agy-worker` commands and the
   and withhold whole any part that looks like it holds a credential, whereas
   `Dirs.Result` and `Dirs.LatestAttemptResult` return raw decoded `task.Result`
   values for accounting callers to bound and scrub. `Dirs.ClearReset(target)` clears a
-  `PruneTarget`'s plan logs, `attempts/` pass archives, cached Layer 1 context
+  `PruneTarget`'s plan logs, `attempts/` pass archives, cached hydrated context
+  (Layer 1 native items/attachments and Layer 2 MCP items/overflow files)
   under `<own>/context/<lower(record-id)>/` (`pruneContext`), and saved checkpoints under `Outputs.State`
   via `os.OpenRoot` when the owner explicitly resets the record, removing plan
   logs and non-active task directories first and returning before deleting the

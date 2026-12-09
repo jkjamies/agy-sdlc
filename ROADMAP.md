@@ -80,114 +80,23 @@ updates this file.
 | Checkpoint continuations, 2-parent base syncs, async `ModelPool`, live round and token telemetry, modular workflow diagram, `/archive`, and pre-PR `drop` | Per-turn token deltas and `Continue` from saved patch (`c2f4157`), decoupled check fixes, local credential/symlink repair turns, and converged multi-round CLI reviews (`ac27573`, `25bb7d9`, `70973df`, `8e8fb9d`), verified 2-parent PR and seed merges (`9aadc9a`, `21db3e5`), staged check logs (`7a30f06`), async `ModelPool` (`ba350bf`), live worker/CLI/PR telemetry and `/archive` (`80109a7`..`27fd2f2`), modular workflow diagram (`e749480`, `f0b427d`), and pre-PR `drop` removing trigger/repo labels (`5f1fa70`) | `5f1fa70` |
 | Layer 2a: MCP & plugin tool discovery, `HydratorSettings`, CLI, Setup UI toggles, and built-in model defaults | Orchestrator-side discovery of active standalone (`agy mcp list` / `mcp_config.json`) and enabled plugin-bundled (`agy plugin list` / `plugins/<plugin>/mcp_config.json` as `<plugin>_<server>`) MCP servers intersected with bounded `~/.gemini/antigravity/mcp/<server>/<tool>.json` caches (`0600` `hydrator-mcp.json`), discarding server connection configs/commands/URLs/headers/secrets, conservative read-only vs `write / unverified` classification, strict exact-tool `agy.HydratorSettings`, `ctxbundle.Config` `hydrator.mcp` allowlists, `hydrator mcp sync\|status\|set`, `/<Key>/setup/hydrator/mcp`, and split built-in model defaults (`gemini-4-hydrogen-high` / `gemini-4-neon-high` + `agent_model.hydrator`) | `5ace813` |
 | CodeRabbit CLI review churn reduction and 5-round defaults (`#62`) | Separating speculative `Question:` findings (`IsQuestion()`) from blocking fix loops into defused `Verification questions` PR sections, scoping `--deep --fresh` to Checkout Review #1 with incremental follow-ups, lowering `DefaultMaxReviews` and `DefaultMaxRounds` from `10` to `5`, and updating `.coderabbit.yaml`, `AGENTS.md`, and `okf/` docs | `a9d82ac` |
-| Bounded local CodeRabbit CLI Verify and once-per-PR `@coderabbitai verify` (`#120`) | Added pre-push local `coderabbit verify --agent` execution and tightened PR `@coderabbitai verify` to once per pull request (superseded locally by `#136`, preserving once-per-PR PR comments) | `3940a4b` |
+| Bounded local CodeRabbit CLI Verify and once-per-PR `@coderabbitai verify` (`#120`, `#126`) | Added pre-push local `coderabbit verify --agent` execution and tightened PR `@coderabbitai verify` to once per pull request (superseded locally by `#145`, preserving once-per-PR PR comments) | `3940a4b` |
+| Repo-relative tree commands, review-held paths as held Draft PRs, and top-level owner PR comments | Auto-allowing standalone repo-relative `mkdir`/`mv`/`rm` in checkout-scoped worker `SlotSettings`, splitting review-held paths (`instruction_files`, `.agents/`, `**/CODEOWNERS`, `.coderabbit.yaml`/`.yml`) from hard-blocked `protected_paths` so worker edits publish to held `needs-human` Draft PRs verified by `publish.Push`, and letting unedited top-level owner PR comments lift `needs-human` and drive fix rounds | `cbd76a5` |
+| Layer 1 deterministic native context hydrator (`#58`) | Orchestrator-side hydration of pre-pickup Jira/GitHub comments, linked issues/PRs, Jira remote links, and bounded read-only attachments (`.har` scrubbing, streaming `secretscan` up to `64 MiB`, magic-byte checks, overflow `.md` spilling, `<own>/context/<lower(record-id)>/` caching, `--worker-socket` `POST /v1/attachment/<claim>/<name>` streaming, and SHA-256-verified `0400` `/tmp/agy-ctx-*` staging) | `0e456cf` |
+| Headless planner tracked file-tree index (`#61`, `#65`) | Injecting a bounded, credential-filtered, control-escaped, and randomly fenced tracked file tree (`git ls-files -z` via `gitx.Repo.TrackedFiles`) into headless `agy` planning prompts while keeping `command(*)` denied | `db50aa1` |
+| Layer 2b: orchestrator-side opt-in read-only MCP context hydration (`#60`, `#66`, `#73`, `#83`) | Headless `agy` execution (`hydrator.AgyMCPRunner`, `HydrateMCP`) using configured `hydrator.mcp` exact `server/tool` allowlists, plugin-bundled MCP server discovery, query-backed hydration over native context, workflow diagram hydrator pod (`c4ce4bf`), and `secretscan` scrubbing | `aa463c0` |
+| CI fan-out, Conventional Commit PR titles, and Setup/page/usage polish (`#70`, `#74`, `#79`–`#87`, `#94`) | Parallel `Makefile` and GitHub Actions CI fan-out (`79ef0dd`), clean Conventional Commit PR titles (`1f36a56`), view-split `page` templates/CSS/tests (`a903d60`), legacy shim cleanup (`4849885`–`59c4d38`), per-round checks/review history on `/left` and `show` (`2467800`), collapsible patch (`5549eb1`), and All-time `By model`/`By stage` usage breakdowns (`e7ca16f`) | `e7ca16f` |
+| Per-repo `coderabbit_verify`, `--deep` toggle, wrapped prose, scope discipline, and 3-tab Setup repo drawer (`#96`, `#110`–`#115`) | Opt-in PR `@coderabbitai verify` toggle (`1407968`), 88-column wrapped code blocks and Jira ADF `codeBlock` (`3ce1334`), adversarial review scope discipline preferring `Comment` over `CodegenInstructions` (`0569505`), per-repo `--deep` toggle (`67fb9f6`), and 3-tab accessible Setup repo Settings drawer (`e1e509d`) | `e1e509d` |
+| Split Pause, pre-PR Cancel (with local state cleanup), and post-PR Drop (`#116`, `#117`) | Separating global Pause/Resume orchestrator, per-record Pause (`pause ID` keeping labels/plan/checkpoint intact), pre-PR Cancel (`cancel ID` unlabeling, clearing local state via `ClearState`, closing), and post-PR Drop (`drop ID` disconnecting open PRs into `dropped` for `adopt`) | `b04e6a2` |
+| Post-route shared-checkout MCP hydration, token caps, manifest-only follow-ups, and native enrichment (`#119`, `#121`, `#122`) | Moving Layer 2b MCP hydration post-route into `planner.Agy`'s single read-only checkout with `HydratorSettingsWithScope`, SHA-256 `MCPFingerprint` gating, live `500k` mid-turn token caps, `annotations.readOnlyHint` parsing, manifest-only follow-up prompts, deterministic GitHub PR/commit/`blob/<sha>` + Jira ADF `MediaRefs` enrichment, and outer-loop workflow diagram counter resets (`4bd5edf`) | `987f2ac` |
+| Unified post-route black-box context hydrator (`#123`, `#124`, `#140`) | Collapsing Layer 1 native and Layer 2 MCP hydration into `Hydrator.HydrateAll` / `planner.Agy.Hydrate` post-route (keeping `Route` hydration-free), conditional `0400` MCP attachment staging, `os.OpenRoot` checkout-local blob shortcut, and filtering false-positive ordinal `#N` refs and code-span/placeholder URLs (`7c1de90`) | `6f79fe2` |
+| PR-comment-only `coderabbit_verify` and hardened `agy` stream framing (`#136`, `#145`, `#146`) | Removing local `coderabbit verify --agent` execution, fix loop, budget, and UI while preserving per-repo PR-comment-only `coderabbit_verify` (`d7d5167`), plus directional hydrator state-root denial and bounded `16 MiB`/`1 MiB` `agy` stdout/stderr line framing (`30a2f1f`) | `30a2f1f` |
+| Risk-tiered single-pass local CLI review, staged `base_sha` review diffs, and two-step Ready reviewer handoff (`#137`–`#139`, `#144`, `#147`–`#156`, `#167`) | Skipping local CLI review cleanly as `ready_for_pr` on low-risk `KindNew` PR tasks and `KindResolve` rounds while bounding medium/high-risk/untriaged/`no_pr` runs to 1 fresh CLI pass + 1 fix turn (`ec46566`), disabling draft auto-review and single-pass `/review-branch` (`06ab591`), staging `0400` rename/copy-aware `base_sha` diffs for review triage (`0b3ec58`), moving all CodeRabbit PR comments (`@coderabbitai review` and risk-gated `@coderabbitai verify`) from Draft to Ready with Step 1 `MarkReady` and Step 2 `HandOffReview` (`c7599bf`), expandable `#live-addressing` details and Go file-size standard (`b639b32`), review/handoff/marker hardening (`d9b5f7c`), and bounded transient CodeRabbit CLI connection-error backoff (`a6dd447`) | `a6dd447` |
+| Cohesive package decomposition sweep (`#141`, `#142`, `#153`–`#155`, `#157`–`#160`, `#168`–`#172`) | Breaking down `hydrator`, `agy`, `publish`, `resolve`, `workspace`, `flow`, `page`, `orchestrator`, `cmd/agy-orchestrator`, `ctxbundle`, `tickets`, `planner`, `app`, and `task` into cohesive responsibility-focused sibling files, plus seed diagnostic path scrubbing and `Adopt` error surfacing (`9161fbb`) | `3b93ac1` |
 
 ## In review
 
-- **Ready-for-Review CodeRabbit PR review, risk-gated Verify, and two-step reviewer handoff (`#139`):**
-  moving all CodeRabbit PR comments (`@coderabbitai review` and risk-gated
-  `@coderabbitai verify` for `medium`/`high` risk tickets) from Draft to Ready
-  for Review so Draft CI failures, Gate A draft base syncs, and held drafts
-  spend zero CodeRabbit PR usage; splitting promotion into Step 1
-  (`Decision.MarkReady` → `publish.MarkReady` + `ready_at` without pinging
-  reviewers) and Step 2 (`Decision.HandOffReview` → `publish.RequestReview`,
-  `ReadyNote` with `ReadyMarkerPrefix`, `ready_handed_off`, and owner
-  notification once CodeRabbit review and checks settle on Ready); deferring
-  no-draft repo `RequestReview` out of `flow.Publish` into Step 2; threading
-  `taskRisk(rec.Risk)` through `GitHub.PlanRound` and `flow.RoundOptions.Risk`;
-  marking external already-Ready adopted PRs as `ready_handed_off` in
-  `flow.Adopt`; removing obsolete Draft-review `PriorReviewed` /
-  `PlannedPriorReviewed` / `PublishedHead` plumbing while retaining
-  `CleanMergeHead` for verified clean pure syncs of already-reviewed Ready
-  heads; and updating copy, tests, and `okf/` docs.
-- **Risk-tiered single-pass local CLI review and skip on resolve rounds (`#138`):**
-  threading triage `Risk` onto `task.Task`, skipping local CodeRabbit CLI review
-  cleanly as `ready_for_pr` on low-risk `KindNew` PR tasks (`review_skipped_reason:
-  "low_risk"`) and `KindResolve` PR fix rounds (`review_skipped_reason:
-  "resolve"`) while preserving `coderabbit_off` and `AlwaysHeld` hold precedence,
-  bounding medium/high-risk, untriaged, and `NoPR` tasks to at most 1 fresh
-  local CLI pass plus 1 post-review fix turn settling directly to `ready_for_pr`
-  once local checks/guards pass, removing dead multi-round local review code
-  (`budget.max_reviews` / `--max-reviews` / Setup `MaxReviews`, review-budget
-  pauses, incremental follow-up CLI mode, `reviewed_files`/`open_findings` drift
-  filtering, and `BypassRepeated`) while updating `Budget.MaxRounds()` to
-  `(CheckFixes() + 1) * 2` and preserving `spend.max_reviews`, and updating PR
-  body summaries, workflow diagrams (`StageSkipped` / `StageDone` + `review-fix`
-  cap `1`), telemetry, tests, and `okf/` docs.
-- **PR-comment-only `coderabbit_verify` (remove local CodeRabbit CLI Verify loop, `#136`):**
-  removing pre-push local `coderabbit verify --agent` execution, its local fix
-  loop, `budget.max_verifies` / `--max-verifies`, `doctor` CLI verify probes,
-  and local verify telemetry/UI (`StageVerify`, `VerifySummary`, `VerifyRuns`,
-  `VerifySeconds`) so worker runs never invoke `coderabbit verify` locally while
-  preserving per-repo `coderabbit_verify` (`repo coderabbit-verify`,
-  `repo set --coderabbit-verify`, Setup **CodeRabbit Verify** switch) and
-  once-per-PR `@coderabbitai verify` comment state (`VerifyMarker`,
-  `VerifyMarkerPrefix`, `VerifyAskedAt`), with CodeRabbit-side Verify
-  configuration kept manual per project.
-- **Unified post-route black-box context hydrator (`#123`):**
-  collapsing Layer 1 native hydration and Layer 2 opt-in read-only MCP hydration
-  into a single post-route black-box (`Hydrator.HydrateAll`, `planner.Agy.Hydrate`
-  / `HandlesHydration`, `orchestrator.CheckoutHydrator`, and single post-route
-  `Orchestrator.Hydrate` fallback), keeping `Route` completely hydration-free,
-  eliminating pre-route and `approval`-loop hydration, conditionally staging
-  temporary `0400` read-only attachments for MCP only when needed, staging
-  context once post-hydration in `planner.Agy.exec`, and adding an `os.OpenRoot`
-  checkout-local regular-file blob shortcut ahead of `gitx.Copies.Blob` and the
-  GitHub API.
-- **Post-route shared-checkout MCP hydration, token caps, manifest-only follow-ups, and native enrichment (`#119`):**
-  moving Layer 2b read-only MCP hydration post-route into `planner.Agy`'s single
-  read-only checkout via an injected `HydrateMCP` callback (preserving `archcheck`
-  layer isolation, running `checkReadOnly` immediately afterward, and scoping
-  `agy.HydratorSettingsWithScope` to the checkout plus `/tmp/agy-ctx-*` with
-  secret-glob and sibling-`<state>` denials), removing the `links`/`ticket` MCP
-  mode split, adding SHA-256 `MCPFingerprint` gating, compact prior-MCP indexing,
-  live `500k` mid-turn token caps (`hydrator.limits.max_tokens`), distilled
-  technical-fact output with `1 search + 1-2 targeted detail fetches` intra-server
-  chaining and MCP `annotations.readOnlyHint` parsing, manifest-only context
-  rendering on `Route`, `ResolveBrief`, and `FixResetBrief`, and deterministic
-  native hydration of cross-source GitHub PR/commit/`blob/<sha>` URLs, GitHub
-  PR diffstat/patches and non-image file attachments, and Jira ADF `MediaRefs`
-  and linked-issue recent comments.
-- **Split Pause, pre-PR Cancel (with local state cleanup), and post-PR Drop (`#116`):**
-  separating global **Pause orchestrator** / **Resume orchestrator** (`pause` / `resume`),
-  per-record **Pause** (`pause ID` / `ActionPauseRecord`, `.warn` + `pause` icon, moving
-  active work to `waiting` while keeping `AGY`, plan, and checkpoint intact), pre-PR
-  **Cancel** (`cancel ID`, `.danger` + `x` icon, unlabeling `AGY`/`repo:<name>`,
-  clearing local outputs via `ClearState` once settled, closing to `closed`, and refusing
-  open PRs with a pointer to `drop`), and post-PR **Drop** (`drop ID`, neutral button +
-  `unlink` icon, disconnecting open PRs into `dropped` for **Adopt** and refusing
-  pre-PR records with a pointer to `cancel`), alongside `.warn` + `retry` **Start over**.
-- **Layer 2b: orchestrator-side opt-in read-only MCP context hydration pass (`#60`):**
-  headless `agy` execution (`hydrator.AgyMCPRunner`, `HydrateMCP`) using configured
-  `hydrator.mcp` exact `server/tool` allowlists (`agy.HydratorSettings`) and
-  `agent_model.hydrator` (`gemini-4-hydrogen-high` by default) to hydrate
-  unhydrated `Bundle.UnresolvedLinks` asynchronously inside `ModelPool` (or
-  synchronously in `tick`) with `Stage: "hydrate"` telemetry, `secretscan`
-  scrubbing, fenced `.md` overflow spilling, soft-failure warnings, and cache
-  recycling across `Continue`, `Retry`, and PR `resolve`.
-- **Headless planner tracked file-tree index (`#61`):**
-  injecting a bounded, credential-filtered, control-escaped, and randomly
-  fenced tracked file tree (`git ls-files -z` via `gitx.Repo.TrackedFiles`) into
-  headless `agy` `Route`, `Triage`, `TriageAndPlan`, `Plan`, and `GrillPlan`
-  prompts while keeping `command(*)` denied for strict zero-shell read-only
-  planning, eliminating Turn 1 filename-guessing errors.
-- **Layer 1 deterministic native context hydrator:** orchestrator-side hydration
-  of pre-pickup Jira/GitHub comments, linked issues/PRs, Jira remote links,
-  and bounded read-only attachments (`.har` JSON scrubbing, streaming
-  `secretscan` up to `64 MiB`, magic-byte checks, overflow `.md` spilling,
-  `<own>/context/<lower(record-id)>/` caching cleaned by `Prune`/`ClearReset`,
-  `--worker-socket` `POST /v1/attachment/<claim>/<name>` streaming, and
-  SHA-256-verified `/tmp/agy-ctx-*` `0700`/`0400` read-only staging across
-  planning and worker passes, configured via `hydrator status|set` and the
-  Setup page's **Context hydrator** card).
-- **Repo-relative tree commands, review-held paths as held Draft PRs, and top-level owner PR comments,**
-  auto-allowing standalone repo-relative `mkdir [-p]`, `mv [-f]`, and
-  `rm -f|-rf|-fr` in checkout-scoped worker `SlotSettings`, splitting review-held paths
-  (`instruction_files`, `.agents/`, `**/CODEOWNERS`, `.coderabbit.yaml`/`.yml`)
-  from hard-blocked `protected_paths` so worker edits publish straight to a held
-  `needs-human` Draft PR verified by `publish.Push`, and letting unedited
-  top-level owner PR conversation comments lift `needs-human` and drive fix
-  rounds.
+- **Full OKF knowledge bundle sweep, architectural diagrams, and roadmap reconciliation:** auditing every concept across `okf/`, `README.md`, and `ROADMAP.md` against the codebase, fixing stale claims, and adding Mermaid architecture, state-machine, trust-boundary, and decision-tree diagrams.
 
 ## Next
 
@@ -254,12 +163,6 @@ nightly maintenance job, since the machines are closed and asleep at night.
 - A record waiting on a pull request that GitHub no longer shows, as when
   its repository is deleted or the owner loses access to it, fails on every
   pass, and nobody is told.
-- One agent runs at a time on a machine, by design: agy may write anywhere
-  in the work root, so two at once could write into each other's
-  checkouts. Running tasks side by side waits on confining each run's agy
-  to its own checkout, and would mostly wait anyway on the CodeRabbit CLI's
-  3 reviews an hour. Shared worktrees would loosen the isolation each
-  task's own clone gives, so they aren't the way.
 - Three-way merge conflicts on hard-protected paths themselves (such as
   `.github/workflows/*`, `.claude/` or `.gemini/`) are handed
   straight to the owner without running `agy`, since the agent may never edit

@@ -1,7 +1,7 @@
 ---
 type: Package
 title: ctxbundle
-description: Serializable native context-hydrator contract shared across orchestrator, planner, and worker, covering attachment size limits, HAR credential scrubbing, attachment allowlisting, URL extraction, inline bounding, and prompt formatting.
+description: Serializable native and MCP context-hydrator contract shared across orchestrator, planner, and worker, covering attachment/token limits, HAR scrubbing, URLUserinfo redaction, URL extraction, inline shedding, and prompt formatting.
 tags: [context, hydrator, contract]
 resource: internal/platform/ctxbundle
 sensitivity: internal
@@ -14,15 +14,21 @@ generated: { by: agent:antigravity, at: 2026-11-30T21:00:00Z }
 
 `internal/platform/ctxbundle` holds the stdlib-only contract shared across
 [orchestrator](/workflows/orchestrate.md), [planner](/modules/planner.md), and
-[worker](/modules/worker.md) for deterministic native ticket context hydration
-([Architecture tests](/tooling/architecture-tests.md)). Native hydration is always
-enabled for Jira and GitHub tickets without boolean feature toggles.
+[worker](/modules/worker.md) for unified native + opt-in MCP context hydration
+([Architecture tests](/tooling/architecture-tests.md)), organized across five
+files: `ctxbundle.go` (limits, `Config`, `Bundle`, `InlineBounded`,
+`ClassifyAttachment`, `SafeAttachmentName`), `har.go` (`SanitizeHAR`), `mcp.go`
+(`MCPConfig`, `MCPCatalog`, validators), `prompt.go` (`FormatPrompt*`), and
+`urls.go` (`URLUserinfo`, `StripMarkdownCode`, `IsPlaceholderURL`,
+`ExtractURLs`, `StripURLQuery`). Native hydration is always enabled for Jira
+and GitHub tickets without boolean feature toggles.
 
 ## Configuration and limits
 
 - **`Config`, `LimitsConfig`, and `MCPConfig`:** configure `hydrator` in
-  `orchestrator.json` (decoded strictly under `DisallowUnknownFields`, rejecting
-  unknown keys). `LimitsConfig` overrides per-file (`max_file_mb`, up to
+  `orchestrator.json` (decoded strictly under `DisallowUnknownFields` by the
+  orchestrator; `Config.Validate` also requires `MaxTotalMB >= MaxFileMB` when
+  both are positive). `LimitsConfig` overrides per-file (`max_file_mb`, up to
   `MaxConfigFileMB` = 500), per-record (`max_total_mb`, up to
   `MaxConfigTotalMB` = 2,000), per-record file count (`max_files`, up to
   `MaxConfigFiles` = 200), and live MCP turn token ceiling (`max_tokens`, up to
@@ -60,36 +66,50 @@ enabled for Jira and GitHub tickets without boolean feature toggles.
   gating redundant MCP passes), and non-native `UnresolvedLinks` for manual
   review. `Bundle.Validate` rejects path-traversal names, non-hex SHA-256
   digests, and duplicate attachment filenames.
-- **`SanitizeHAR`:** parses JSON HTTP Archive logs and redacts sensitive headers,
-  query parameters, cookies, authorization tokens, and sensitive request/response
-  body fields before `secretscan` runs in [hydrator](/modules/hydrator.md).
-- **`ClassifyAttachment`:** allows `agy`-readable text/structured files (`.log`,
-  `.har`, `.json`, `.txt`, `.md`, etc.), images (`png`, `jpeg`, `webp`, `gif`),
-  PDFs (`application/pdf`), audio (`mp3`, `wav`, `m4a`), and video (`mp4`, `mov`,
-  `webm`), while classifying archives/executables (`.zip`, `.dmg`, `.exe`, etc.)
-  as skipped metadata.
+- **`SanitizeHAR`:** parses JSON HTTP Archive logs and redacts 4 sensitive node
+  keys—`cookies` (emptied to `[]`), `headers` (10 sensitive header names such as
+  `authorization`, `cookie`, `x-api-key`), `querystring` (14 sensitive parameter
+  names), and `url` query parameters—before downstream `secretscan` scans
+  request/response bodies in [hydrator](/modules/hydrator.md).
+- **`ClassifyAttachment` and `SafeAttachmentName`:** `ClassifyAttachment` allows
+  `agy`-readable text/structured files (`.log`, `.har`, `.json`, `.txt`, `.md`,
+  etc.), images (`png`, `jpeg`, `webp`, `gif`), PDFs (`application/pdf`), audio
+  (`mp3`, `wav`, `m4a`, `ogg`, `webm`), and video (`mp4`, `mov`, `webm`), while
+  classifying archives/executables (`.zip`, `.dmg`, `.exe`, etc.) as skipped
+  metadata. `SafeAttachmentName(shaHex, origName)` builds a deterministic
+  `<12-hex-sha>-<sanitized-stem><clean-ext>` name bounded to 128 characters that
+  always satisfies `ValidAttachmentName`.
 - **`InlineBounded`, `FormatPrompt`, and `FormatPromptOpts`:** `InlineBounded`
-  trims inline text items deterministically (pruning orphaned overflow files
-  when items drop) without dropping user attachment manifests. `FormatPrompt`
-  and `FormatPromptOpts(ctxDir, PromptOptions)` render a compact markdown
-  summary omitting internal `overflow:` entries from the `Attachments:` list:
-  default mode inlines up to `2 KiB` per item (linking `StagedFile` when
+  runs a deterministic 9-stage shedding cascade to fit within `maxBytes`
+  (clamped to `MaxInlineJSONBytes` = `64 KiB`, default `48 KiB`): clipping item
+  bodies to `512 B` → clearing staged item bodies and clipping the rest to
+  `120 B` → clearing overflow summaries → dropping tail items (pruning orphaned
+  overflow attachments) → dropping `UnresolvedLinks` → dropping `Warnings` →
+  dropping remaining overflow attachments → dropping `skipped` attachments →
+  stripping optional fields on accepted attachments—never dropping accepted user
+  attachment manifests. `FormatPrompt` and `FormatPromptOpts(ctxDir, PromptOptions)`
+  render a compact markdown summary omitting internal `overflow:` entries from
+  the `Attachments:` list and scrubbing every field through `URLUserinfo`
+  (replacing matches with `[credential withheld: url-userinfo]`): default mode
+  (`ManifestOnly: false`) emits `Item.Body` verbatim (linking `StagedFile` when
   truncated or oversized), while `PromptOptions{ManifestOnly: true}` (used on
-  `Route`, PR `ResolveBrief`, and `FixResetBrief`) emits a 1-line index + staged
-  `/tmp/agy-ctx-*/*.md` path per item so full text stays accessible via
-  `read_file` at a fraction of the prompt token cost.
-- **`StripMarkdownCode`, `IsPlaceholderURL`, and `ExtractURLs`:**
-  `StripMarkdownCode` runs a lightweight linear scanner that removes fenced
-  code blocks (3+ backticks or tildes, including quoted fences) and inline
-  backtick code spans (replacing stripped regions with newlines or spaces so
-  adjacent tokens do not merge, while leaving unmatched backticks literal and
-  bounded per paragraph). `IsPlaceholderURL` rejects documentation ellipsis
-  segments (`/…`, `/...`, trailing `...`) and `<...>` / `{...}` template
-  placeholders while preserving concrete URLs such as compare ranges (`a...b`)
-  and dot-prefixed filenames. `ExtractURLs` strips Markdown code first, skips
-  placeholder URLs (including adjacent `<placeholder>` segments where the URL
-  regex stops at `<`), strips trailing punctuation, and returns deduplicated
-  `https://` URLs.
+  PR `ResolveBrief` and `FixResetBrief`) emits a 1-line index + staged
+  `/tmp/agy-ctx-*/*.md` path per item (falling back to a `512 B` inline preview
+  only when unstaged) so full text stays accessible via `read_file` at a
+  fraction of prompt token cost.
+- **`URLUserinfo`, `StripMarkdownCode`, `IsPlaceholderURL`, and `ExtractURLs`:**
+  `URLUserinfo` detects both whole-string and inline `scheme://user@host`
+  credentials (including IPv6 bracketed hosts). `StripMarkdownCode` runs a
+  lightweight linear scanner that removes fenced code blocks (3+ backticks or
+  tildes, including quoted fences) and inline backtick code spans (replacing
+  stripped regions with newlines or spaces so adjacent tokens do not merge,
+  while leaving unmatched backticks literal and bounded per paragraph).
+  `IsPlaceholderURL` rejects documentation ellipsis segments (`/…`, `/...`,
+  trailing `...`) and `<...>` / `{...}` template placeholders (distinguishing
+  `<placeholder>` from common HTML tags) while preserving concrete URLs such as
+  compare ranges (`a...b`) and dot-prefixed filenames. `ExtractURLs` strips
+  Markdown code first, skips placeholder URLs, strips trailing punctuation, and
+  returns deduplicated `https://` URLs.
 - **`StripURLQuery`:** strips query strings and fragments before URLs are
   persisted, cached, or logged so short-lived signed parameters such as
   `?jwt=...` are never retained.

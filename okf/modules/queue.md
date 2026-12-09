@@ -14,8 +14,9 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 # queue
 
 `internal/platform/queue` carries tasks from the [orchestrator](/workflows/orchestrate.md)
-to the worker, and outcomes back. The local queue is a directory with three
-parts:
+to the worker, and outcomes back (split across `queue.go`, `pause.go`, and
+`remote.go`). The local queue is a directory with four active subdirectories
+(plus `rejected/` for invalid items and a `paused` marker file):
 
 | Directory | Holds | Who writes it |
 |---|---|---|
@@ -62,7 +63,9 @@ parts:
   the rest: one that isn't a regular file, one over `MaxItem` (`256 KiB`, encoded
   via `EncodeItem` as indented JSON), one that isn't
   JSON, a report naming a task other than its own, one with an outcome
-  nobody knows, or a publishable report with `keep_outputs` set, which would
+  nobody knows, a report with invalid `Telemetry` (`checkTelemetry`: finite
+  non-negative counters, `Mode <= 40`, `Model.ID/Label <= 200`, `Effort <= 32`,
+  `Rounds <= 100`), or a publishable report with `keep_outputs` set, which would
   otherwise fail every pass. Items are mode 600.
 - **`Lock`,** when set, makes the operations of every `Dir` sharing it run
   one at a time: `agy-orchestrator serve` shares one when running
@@ -101,14 +104,18 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
 | `POST /v1/claim` | claims the oldest task, or answers 204 when there is none |
 | `POST /v1/finish/<claim>` | hands in a report on a claim, with the files publishing reads |
 | `POST /v1/cancelled/<claim>` | says whether the owner cancelled the task the claim holds |
+| `POST /v1/attachment/<claim>/<name>` | streams a validated read-only hydrated attachment for the live claim from `<ContextRoot>/<lower(record-id)>/attachments/<name>` |
 
 - **The socket:** mode 660 in a group just for the two users, in a
   directory `ListenUnix` makes for it: owned by the orchestrator's user, mode
   750 in the group, in an existing directory that only root, this user, or
   a sticky bit governs, such as `/Users/Shared`. So only the group may
   connect, and nobody can put another socket in its place.
-  - A group every user is in (`staff`, `everyone`, `admin` and the like), or
-    the user's own primary group, is refused.
+  - A group every user is in (`staff`, `everyone`, `admin`, `wheel`, `users`,
+    `localaccounts`, `root`), or the user's own primary group, is refused;
+    `safeAncestors` walks every parent to `/` verifying ownership and no
+    group/world-writable non-sticky directories, and `intoGroup` uses
+    `O_NOFOLLOW|O_DIRECTORY` + `f.Chown`/`f.Chmod` to prevent TOCTOU swaps.
   - An existing directory is used only if it is already exactly that, so
     pointing the socket at another directory changes nothing about it.
   - A stale socket of this user's is replaced; anything else in its place
@@ -129,16 +136,18 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
     of the last round's failing check's log (or, on a non-publishable run
     where no check failed, the end of that round's
     `logs/agent-<N>.steps.log`), for the [page](/modules/page.md)
-    and `show`. They are capped at 1, 16 and 8 MB and 64 KiB. A check or
+    and `show`. They are capped at `1 MiB`, `16 MiB`, `8 MiB`, and `64 KiB`
+    respectively (and `POST /v1/finish` rejects unknown JSON fields). A check or
     step log goes only under a name a report may carry. Names are plain and
     lowercase, so two can't be one file on macOS.
   - A non-publishable report with no files on a resumed claim (`Task.Resume`)
     may set `keep_outputs` (`Done.KeepOutputs`) when the worker ended without
     writing a replacement checkpoint, and every completed report with spent
     telemetry may carry bounded `telemetry` (`Done.Telemetry`: `Issued`, `Mode`,
-    `Model`, `Rounds`, `Tokens`, `Usage`, `Reviews`, `ReviewStats`, phase
-    seconds, and `FinishedAt`, validated for non-negative finite values and
-    length caps by `Dir.Results` and `Server.check`), which `Remote.Finish`
+    `Model`, `Rounds`, `Tokens`, `Usage`, `Reviews`, `ReviewFixed`,
+    `ReviewStats`, phase seconds, and `FinishedAt`, validated for non-negative
+    finite values and length caps by `Dir.Results` and `Server.check`), which
+    `Remote.Finish`
     preserves even if reading outputs fails; `Server` rejects `keep_outputs` on a
     publishable outcome, alongside any files, or on a non-resumed claim, and
     when valid skips replacing `<outputs>/<task>/out/` so the orchestrator's
@@ -153,9 +162,13 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
   `<outputs>/<task>/out/` (preserving `<outputs>/<task>/attempts/`), writing the
   report's files mode 600 in a directory of the orchestrator's own, which is
   where publishing reads the worker's outputs, and the page what a run left.
-  When `Server.ContextRoot` is set, `POST /v1/attachment/<claim>/<name>` streams
-  validated read-only attachments from `<ContextRoot>/<lower(record-id)>/attachments/<name>`
-  to the claiming worker via `Remote.FetchAttachment`.
+  When `Server.ContextRoot` is set, `POST /v1/attachment/<claim>/<name>` verifies
+  that `<name>` appears in the live claim's `Task.Context.Attachments`
+  (non-skipped, valid SHA-256, `Size >= 0`), opens `<ContextRoot>/<lower(record-id)>/attachments`
+  via `os.OpenRoot`, checks `Lstat` regular-file mode (`<= 500 MiB`), opens
+  `O_RDONLY|O_NONBLOCK` verifying `os.SameFile`, and streams exact `io.CopyN`
+  bytes to the claiming worker via `Remote.FetchAttachment` (which defaults to
+  `50 MiB` max and writes atomically `0600`).
   Once `Queue.Finish` accepts a non-`keep_outputs` report with a non-empty
   `result.json`, the server atomically archives that `result.json` (the last
   entry, matching `keep`) and any `logs/*` files under

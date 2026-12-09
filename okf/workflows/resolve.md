@@ -1,7 +1,7 @@
 ---
 type: Workflow
 title: resolve
-description: How review on an agent's pull request becomes a planned fix round or a handoff, covering whose threads count, the cap, failures and the task it writes.
+description: How pull requests advance through two-step Draft→Ready→Reviewer Handoff promotion and turn review threads, failing CI checks, top-level owner comments, and base-branch syncs into planned fix rounds or handoffs.
 tags: [resolver, review, fix-rounds, cap]
 resource: internal/publisher/flow
 sensitivity: internal
@@ -16,10 +16,16 @@ verified:
 # resolve
 
 ```sh
-agy-worker resolve --repo NAME --pr N [--sync] [--app ...] [--state ...]
+agy-worker resolve --repo NAME --pr N [--sync] [--orchestrator FILE]
+                   [--app FILE] [--state DIR] [--outputs DIR] [--work DIR]
+                   [--owner-login LOGIN]
 agy-worker run --task <state>/tasks/<repo>-pr<N>-r<seq>.json       # as the worker's user
 agy-worker publish --task <state>/tasks/<repo>-pr<N>-r<seq>.json   # as the publisher's
 ```
+
+(`--repo` accepts either the configured repo name or `OWNER/REPO`. Exit codes:
+`0` when a round is planned or nothing is due, `2` when handed off to the
+owner, `1` on error.)
 
 `resolve` plans one fix round; it never runs the agent. The
 [orchestrator](/workflows/orchestrate.md) plans rounds the same way, through
@@ -39,7 +45,9 @@ the two commands after it.
    100 comments plus a trailing `last: 100` window when needed) and the review threads; then, in a
    query of their own, the head's checks (reading standard GraphQL
    `CheckRun.text` alongside title, summary and annotations, and hydrating a
-   bounded 64 KiB credential-scrubbed log tail from GitHub Actions for failed
+   bounded 64 KiB credential-scrubbed log tail from GitHub Actions—sharing a
+   `30s` deadline across up to `10` failed same-repo jobs and breaking
+   immediately on HTTP `403`—for failed
    same-repo jobs whose `Text` is empty or only a generic exit-code line,
    falling back cleanly to the GraphQL summary on `403`/`404` when `Actions:
    Read-only` is absent), and via GitHub's compare API whether
@@ -78,6 +86,59 @@ the two commands after it.
 
 ## The decision
 
+```mermaid
+flowchart TD
+    START["resolve.Decide(pr, policy)"]
+    OPEN{"Open, same-repo,<br/>agent-opened or adopted?"}
+    CAP{"needs-human label on?"}
+    LIFT{"Live unedited owner<br/>review or PR comment<br/>after CapLabeledAt?"}
+    TRUNC{"Threads > 100 OR<br/>CommentsTruncated past<br/>OwnerCommentID?"}
+    CONF{"CONFLICTING?"}
+    WORK{"Pending hasWork?<br/>(threads / CI checks /<br/>top-level owner comments)"}
+    DRAFT{"PR is Draft?"}
+    DSTEP{"Checks settled (1h)<br/>+ !Held & !WasReady?"}
+    GATEA{"Behind base &<br/>!DraftSynced (Gate A)?"}
+    MARK["Step 1: MarkReady<br/>(checkpoint ReadyAt first;<br/>no CodeRabbit or reviewers yet)"]
+    ASK{"Ready & due?<br/>review (!CleanMerge & !CodeRabbitOff)<br/>and/or verify (coderabbit_verify + medium/high)"}
+    POSTASK["Post due comment(s) separately:<br/>@coderabbitai review (when review due)<br/>@coderabbitai verify (once/PR when verify due)"]
+    RSTEP{"!ReadyHandedOff &<br/>Ready checks + review<br/>(or 30m grace) settled?"}
+    HANDOFF["Step 2: HandOffReview<br/>RequestReview + ReadyNote<br/>+ owner notification"]
+    SYNC{"Gate C (APPROVED) or<br/>/sync / --sync behind base?"}
+    ACT["Plan Resolve Task<br/>(Gate B bundles BaseSHA if behind)<br/>cap check: max_rounds (5) / 3 failures"]
+    HO["Handoff (needs-human)"]
+    WAIT["Wait (Unlabel if owner lifted cap)"]
+
+    START --> OPEN
+    OPEN -->|no| WAIT
+    OPEN -->|yes| CAP
+    CAP -->|yes| LIFT
+    LIFT -->|no| WAIT
+    LIFT -->|"yes (Unlabel + reset failures)"| TRUNC
+    CAP -->|no| TRUNC
+    TRUNC -->|yes| HO
+    TRUNC -->|no| CONF
+    CONF -->|"yes & hasWork & rounds >= max"| HO
+    CONF -->|"yes & settled (10m/30m) or /sync"| ACT
+    CONF -->|"yes & settling"| WAIT
+    CONF -->|no| WORK
+    WORK -->|"yes & rounds >= max"| HO
+    WORK -->|"yes & under cap"| ACT
+    WORK -->|no| DRAFT
+    DRAFT -->|"yes & /sync"| ACT
+    DRAFT -->|yes| DSTEP
+    DSTEP -->|no| WAIT
+    DSTEP -->|yes| GATEA
+    GATEA -->|yes| ACT
+    GATEA -->|no| MARK
+    DRAFT -->|no (Ready)| ASK
+    ASK -->|yes| POSTASK
+    ASK -->|no| RSTEP
+    RSTEP -->|yes| HANDOFF
+    RSTEP -->|no| SYNC
+    SYNC -->|yes| ACT
+    SYNC -->|no| WAIT
+```
+
 **Which pull requests:** open, from a branch in the same repo, and either:
 - opened by the agent: on an `agy/` branch, by the owner's account, with the
   agent's marker in the description ([publish](/workflows/publish.md));
@@ -89,12 +150,23 @@ the two commands after it.
 Anything else is left alone, the owner's other pull requests and any a bot
 opened among them.
 
-**When it waits:** while the cap label is on and the owner hasn't reviewed (or
-posted an unedited top-level conversation comment other than `/sync` or a
-single-line `@coderabbitai` command)
+**When it waits:** while the cap label is on and the owner hasn't left **live**
+unedited evidence (`liveOwnerReview > CapLabeledAt`, never relying on persisted
+`OwnerReviewAt` alone—a new GitHub review or an unedited top-level conversation
+comment other than `/sync` or a single-line `@coderabbitai` command)
 since it was added, nothing runs. "Run nothing more on it" means exactly that:
 no fix round runs and no `@coderabbitai review` or `@coderabbitai verify`
-comment is posted while waiting for a person (including on held drafts).
+comment is posted while waiting for a person (including on held drafts). When
+the owner lifts `needs-human` with a bare review or comment and no new work is
+due, `Decision.Unlabel` still strips the label across `Wait`, `Ask`,
+`MarkReady`, and `HandOffReview` (and resets `attempts.Failures = 0` before
+checking the 3-failure cap on `Act`).
+
+**Manual Draft → Ready transitions (`observeDraftTransition`):** `prRecord`
+tracks `SeenDraft`. If the owner manually converts a Draft PR (such as a held
+draft) to Ready on GitHub while `!ReadyHandedOff`, `observeDraftTransition`
+stamps `ReadyAt = now` so Ready-phase `reviewGrace` (`30m`) and `checkGrace`
+(`1h`) start fresh rather than expiring immediately from an old `HeadSeen`.
 
 **A held draft stays one.** A pull request the publisher pushed a change to
 that no CodeRabbit review covers, that carries bypassed blocking local CLI
@@ -121,11 +193,15 @@ verify` and never waiting on CodeRabbit review:
     (spending no CodeRabbit review).
   - **Made a draft again or held:** a draft that has been ready before
     (`WasReady`) or is `Held` stays a draft until the owner marks it ready.
+  - **Explicit `/sync` on Draft:** when a Draft has no pending work, an owner
+    `/sync` comment or `--sync` triggers a sync immediately even before
+    `CheckGrace` / Gate A, and even when `Held` or `WasReady`.
   - **Step 1 (`MarkReady`):** once checks settle (or `CheckGrace` expires, naming
     still-running checks in the reason), Gate A is clean/done, and
-    the draft is neither `Held` nor `WasReady`, `agy-sdlc` records `ready_at`
-    in `prs/<repo>-<N>.json` and transitions the pull request from Draft to
-    **Ready for Review** (`publish.MarkReady`) *without* requesting the repo's
+    the draft is neither `Held` nor `WasReady`, `agy-sdlc` checkpoints `ready_at`
+    in `prs/<repo>-<N>.json` **before** calling `publish.MarkReady` (so a crash
+    immediately after the GraphQL mutation never loses `ReadyAt`) and transitions
+    the pull request from Draft to **Ready for Review** *without* requesting the repo's
     configured `reviewers`, posting a ready note, or sending the owner ready
     notification yet. (This deferral applies to `agy-sdlc`'s own reviewer
     requests and notifications; if the target repository's base branch defines
@@ -162,8 +238,10 @@ verify` and never waiting on CodeRabbit review:
     review` once unless `coderabbit_off` is set.
   - **Verify (`@coderabbitai verify`):** independently, when `coderabbit_verify`
     is enabled for the repo (opt-in, default off), `coderabbitai[bot]` is in
-    `review_bots`, **and** the ticket's normalized triage risk (threaded from
-    `store.Record.Risk` via `RoundOptions.Risk`) is **`medium` or `high`**
+    `review_bots`, `!CleanMerge`, **and** the ticket's normalized triage risk
+    (`cmp.Or(opts.Risk, rec.Risk)`, threaded from `store.Record.Risk` via
+    `RoundOptions.Risk` or persisted in `prRecord.Risk` by `flow.Publish` so
+    standalone `agy-worker resolve` retains it) is **`medium` or `high`**
     (skipping `low`-risk tickets and untriaged / `adopt`ed PRs with risk `""`),
     the Ready ask path posts `@coderabbitai verify` (tagged with `VerifyMarker`
     and `AgentMarker`) at most **once per pull request** prior to Step 2
@@ -293,8 +371,14 @@ top-level comment on the pull request's Conversation tab from the owner's
 activity: it lifts `needs-human` when posted after the label, resets the round
 and active ticket spend counters, and joins the round as `P1`, `P2`… alongside
 any pending review threads and failing checks.
-- **Once per comment:** each comment has a positive GitHub `DatabaseID`. On a
-  normal round, the publisher posts one conversation reply (`publish.CommentsReply`) carrying
+- **Once per comment:** each comment has a positive GitHub `DatabaseID`
+  (batched up to `10` normal comments per round, `20` when oversized comments
+  occur, within `240 KiB` JSON, ignoring standalone `/sync`, quoted `> /sync`,
+  and single-line `@coderabbitai` commands). On a
+  normal round, the publisher posts one consolidated `publish.RoundReply`
+  combining failing CI checks and top-level owner comments (or one
+  `publish.RoundHandoff` when handing off; `publish.CommentsReply` is a thin
+  wrapper over `RoundReply`), carrying
   `CommentMarker(commentID)` (`<!-- agy-sdlc:comment-<id> -->`) and advances
   `owner_comment_id` (or records out-of-order `answered_comment_ids` when an
   earlier oversized comment was skipped via `pr.skipped_comment_id`) in
@@ -305,8 +389,9 @@ any pending review threads and failing checks.
   unrecorded), so an answered comment
   never triggers another round.
 - **Unedited only:** anyone with repository write access can edit an existing
-  pull request comment on GitHub, so edited top-level owner comments and edited
-  agent replies carrying `CommentMarker` are both ignored.
+  pull request comment on GitHub, so top-level owner comments require **both**
+  `!Edited` (`lastEditedAt == nil`) and `UpdatedAt.Equal(CreatedAt)`, and
+  edited agent replies carrying `CommentMarker` are ignored.
 
 **Behind or in conflict.** *Why:* when `base_ref` advances under an open pull
 request, blind server-side merges miss cross-PR semantic drift while eager
@@ -347,28 +432,32 @@ semantic harmonization flow ([run](/workflows/run.md),
     harmonization pass against `BaseSHA` while still Draft (spending no
     CodeRabbit review) before marking ready for review.
   - **Piggybacked onto an active fix round (Gate B):** whenever pending review
-    threads or failing checks already start a fix round and the pull request is
+    threads, failing checks, or top-level owner comments already start a fix
+    round and the pull request is
     behind `base_ref`, `BaseSHA` joins that same round so merging `base_ref`
     and harmonizing happen in the same 2-parent commit at no extra round or
     push cost.
   - **Once `APPROVED` (Gate C), or on `/sync` / `--sync`:** once the pull
     request is approved (`reviewDecision == "APPROVED"` or a latest
     non-dismissed human `APPROVED` review with no active `CHANGES_REQUESTED` or
-    `REVIEW_REQUIRED`) and behind `base_ref` (at most once per approval cycle
-    tracked by `approved_sync_at`, plus post-check catch-up when strict status
-    checks require the branch to be current), or when the owner posts an
+    `REVIEW_REQUIRED`; bot/agent reviews are ignored) and behind `base_ref`
+    (at most once per approval cycle tracked by `approved_sync_at`, plus
+    post-check catch-up when strict status checks require the branch to be
+    current, waiting until `len(running checks) == 0`), or when the owner posts an
     unedited `/sync` comment on the pull request (`sync_comment_id`) or runs
     `agy-worker resolve --sync`, it runs one base-sync and harmonization pass
     coalescing everything merged to `base_ref` in the interim.
 
-**The cap:** fix rounds triggered by review threads or failing checks carry an
+**The cap:** fix rounds triggered by review threads, failing checks, or
+top-level owner comments carry an
 `Agy-Round:` trailer, counted by author date, which survives a rebase, unlike
-the commit date. Pure upstream base syncs (rounds with zero review threads and
-zero failing checks) carry an `Agy-Sync:` trailer instead: they advance the
+the commit date. Pure upstream base syncs (rounds with zero review threads,
+zero failing checks, and zero owner comments) carry an `Agy-Sync:` trailer instead: they advance the
 monotonic `seq` over the pull request's life so task IDs stay unique, without
 counting against `max_rounds`.
 - At `max_rounds` `Agy-Round:` commits since the owner's last review, 5 by
-  default, a review or check fix round hands the pull request off; pure
+  default, a review, check, or owner-comment fix round (including one bundled
+  with `CONFLICTING`) hands the pull request off; pure
   upstream base syncs (`Agy-Sync:`) are not blocked by `max_rounds`, while
   per-ticket token and review spend caps remain enforced.
 - A new review from the owner starts the count again, and takes the label
@@ -390,8 +479,9 @@ counting against `max_rounds`.
 - **A draft** the agent opened goes ready for review with it, unless it is
   held.
 - **Other triggers:**
-  - a pull request with more than 100 review threads, more than the resolver
-    reads, so some could go unseen;
+  - a pull request with more than 100 review threads, or truncated pull request
+    comments (`CommentsTruncated` with `OwnerCommentID < CommentsTailFromID`),
+    more than the resolver reads, so some could go unseen (fail-closed);
   - a round that fails 3 times;
   - from [publish](/workflows/publish.md), a round that ends `needs_human`,
     or threads or checks that need the owner's decision, or a change that
@@ -416,8 +506,9 @@ From the App config ([app](/modules/app.md)):
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked in Step 2 once a ready pull request's CodeRabbit review and
 checks settle; `coderabbit_off`, with which the agent neither runs local CLI
-review nor asks or waits for CodeRabbit on Ready; `coderabbit_verify`, which is
-PR-comment-only (the resolver asks `@coderabbitai verify` at most once per pull
+review nor asks or waits for `@coderabbitai review` on Ready; `coderabbit_verify`, which is
+PR-comment-only and evaluated independently of `coderabbit_off` (when
+`coderabbitai[bot]` is in `review_bots`, the resolver asks `@coderabbitai verify` at most once per pull
 request on Ready prior to Step 2 handoff when triage risk is `medium` or
 `high`, without blocking reviewer handoff, while CodeRabbit-side Verify setup
 remains manual per project); and `ignore_checks`, the head's checks that count

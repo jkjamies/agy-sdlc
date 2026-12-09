@@ -33,8 +33,10 @@ certificate store (such as macOS's `System.keychain` behind an enterprise TLS
 proxy) without requiring an exported PEM bundle, while still letting an
 explicit `NODE_USE_SYSTEM_CA` setting override it. The worker passes it the
 checkout's trusted git directory through the environment, and
-`CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` so the CLI can't update mid-run. The
-timeout is 40 minutes.
+`CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` so the CLI can't update mid-run.
+`ReviewWith` applies `Runner.Timeout` when positive (callers such as
+[worker](/modules/worker.md) pass `40m`; the package itself sets no hardcoded
+default).
 
 The environment is otherwise scrubbed to a short allowlist. The CLI runs in
 the checkout, in its own group, which is killed once it exits, leftovers and
@@ -53,16 +55,20 @@ is the answer; one that doesn't, or a CLI that can't start, is an error.
 
 ## The stream
 
-Agent mode prints one JSON event per line, which `Runner.ReviewWith` reads live
-as lines arrive, copying each line to `ReviewOpts.Stream` (when set, flushing
-per line) and emitting parsed `Event` values (`finding`, `complete`, `error`) to
-`ReviewOpts.OnEvent` rather than buffering until exit. `review_context` and
-`heartbeat` are ignored. A `finding` carries `severity`, `fileName`, `startLine`,
+Agent mode prints one JSON event per line, which `Runner.ReviewWith` tees live
+as lines arrive—copying each line to `ReviewOpts.Stream` (when set, flushing
+per line) and emitting parsed `Event` values for every valid JSON line
+(including `finding`, `complete`, `error`, `review_context`, `heartbeat`, and
+unknown types) to `ReviewOpts.OnEvent`—while also buffering stdout to run
+`Parse` (64 KiB initial / 16 MiB max scanner line) after process exit. `Parse`'s
+`Result` ignores `review_context`, `heartbeat`, and unknown event types so newer
+CLI versions don't break parsing. A `finding` carries `severity`, `fileName`, `startLine`,
 `endLine`, `title`, `comment` and `codegenInstructions`. `complete` carries
-`status`, `outcome`, `findings` and, in some versions, `unreviewedFileCount`.
+`status`, `outcome`, `findings`, `message`, `reused`, and, in some versions,
+`unreviewedFileCount`.
 `error` carries `errorType` and `metadata`. A rate limit, for example, comes
-as `errorType: rate_limit` with a `waitTime`. Unknown event types are
-ignored, so newer CLI versions don't break the parser.
+as `errorType: rate_limit` with a `waitTime` (capped at `24h` per numeric unit
+by `parseWait` to prevent overflow).
 
 `RateLimited()` says whether the CLI refused the review because the account
 had used its reviews for now, and how long it said to wait. Only the CLI's

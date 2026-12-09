@@ -16,6 +16,24 @@ The framework runs an AI agent on text written by other people, then runs
 code that agent wrote, then acts on GitHub in its owner's name. Every rule
 here exists because one of those steps can be turned against the next.
 
+```mermaid
+flowchart LR
+    subgraph Untrusted["Untrusted Inputs"]
+        T["Tickets, PRs, reviews,<br/>webhooks, HARs, MCP outputs"]
+    end
+    subgraph Defense1["Prompt & Intake Defenses"]
+        F["Random fences · no shell (argv)<br/>HMAC-SHA256 webhooks · schema checks<br/>secretscan + HAR/URLUserinfo scrub"]
+    end
+    subgraph Defense2["Execution Isolation"]
+        E["SlotSettings (sibling slots denied)<br/>TreeCommandRules · mcp(*) denied<br/>external .git · optional Seatbelt<br/>os.OpenRoot + 0400 staged inputs"]
+    end
+    subgraph Defense3["Publish & GitHub Defenses"]
+        P["Independent patch & 2-parent merge check<br/>2-tier protected vs review-held paths<br/>lease-only push · defuse + HTML comment<br/>neutralization · owner + AgentMarker auth"]
+    end
+
+    T --> F --> E --> P
+```
+
 ## The threat model
 
 **Untrusted inputs:** ticket titles and bodies, pull request titles and
@@ -123,7 +141,7 @@ more work ([intake](/modules/intake.md)).
   marks `agent_may_run` (matched literally in `settings.json`) plus, when
   `--sandbox` is active, the worker slot's built-in `TreeCommandRules`
   (`ls [-1|-a|-l|-F|-R]`, `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]`,
-  `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...`—also allowing
+  `grep` (`-[rnliEFwc]+` one or more flag groups, `[--] 'pattern' <path>...`—also allowing
   unquoted safe tokens and safe double-quoted `"pattern"` without `$`, `` ` ``,
   `\`, or `!`, limited to printable ASCII (forbidding non-ASCII, control
   characters and newlines), and forbidding leading `-` inside quoted patterns
@@ -180,8 +198,11 @@ more work ([intake](/modules/intake.md)).
   `read_file(<state>/plans)` and `write_file(<state>)` (`Deny > Ask > Allow`,
   overriding the top-level `write_file(<work>/)` and any broader `read_file` rule
   in `settings.json`) ([agy](/modules/agy.md)). Read-only `planner.Agy` passes run
-  outside `<work>` under `<state>/plans/<tmp>/work` with `ReadOnlySettings()`
-  denying `write_file(*)`, `command(*)` and `mcp(*)`, supplying the checkout's
+  outside `<work>` under `<state>/plans/<tmp>/work` (or `plans/route-<tmp>/work/<repo>`
+  for routing) with `ReadOnlySettings()`—or `ReadOnlySettingsWithDirs(...)`
+  when staged hydrated attachments exist, adding surgical read-only access to
+  the `/tmp/agy-ctx-*` directory while explicitly denying `write_file` on
+  it—denying `write_file(*)`, `command(*)` and `mcp(*)`, supplying the checkout's
   tracked path index as control-escaped, [secretscan](/modules/secretscan.md)-filtered,
   randomly fenced untrusted `REPO-FILES` metadata (`1,500` entries / `32 KiB`
   cap) rather than loosening `command(*)` ([planner](/modules/planner.md)).
@@ -422,7 +443,8 @@ findings remain once `max_check_fixes` is exhausted, the run halts as
   start as a user that can read the owner's GitHub login. `--shared-user`
   overrides that on a single-user machine, with a warning each time one
   starts. Each queued task carries its own resolved `repo_config`, which the
-  orchestrator builds from the GitHub App installation and `orchestrator.json`
+  orchestrator builds from the GitHub App installation (or fine-grained PAT in
+  `auth_mode: "token"`) and `orchestrator.json`
   ([CLI](/modules/cli.md)).
 - **The orchestrator holds the login, and runs agent code only when told
   to.** Without `serve --shared-user` it never does: the tasks wait in the
@@ -450,6 +472,24 @@ findings remain once `max_check_fixes` is exhausted, the run halts as
   token with scopes, to Atlassian's gateway under a cloud ID that the page
   and the doctor check is the site's own. A redirect is followed only
   within the scheme and host it began on ([tickets](/modules/tickets.md)).
+- **The Microsoft Teams webhook URL** (`teams.webhook_file`) lives in a
+  mode-`600` secret file, is validated against allowed webhook URL rules and
+  tested before saving, is denied to Seatbelt-sandboxed checks via
+  `secretFiles()`, is replaced with `<webhook>` on transport errors, and every
+  Adaptive Card/reply payload is cleaned and refused if `secretscan.Found`
+  matches ([notify](/modules/notify.md)).
+- **Scheduled prompts and adopted PRs** carry explicit input guards: scheduled
+  prompts in `orchestrator.json` are bounded to `16 KiB`, scanned with
+  `secretscan.Found`, and branch-only (`no_pr`) schedules hard-block any
+  review-held path edits; `flow.Adopt` refuses forks, closed/merged PRs,
+  non-owner PRs (unless reconnecting an agent-opened PR), `needs-human` PRs,
+  and invalid branch names, snapshotting `OwnerCommentID` and `ReadyHandedOff`
+  so pre-adoption activity cannot trigger surprise rounds or duplicate
+  handoffs.
+- **Pre-PR Cancel and Reset barrier:** `CancelPending` and `UnlabelPending`
+  block `Publish` and `Reset` until in-flight task cancellations settle and
+  remote trigger/repo unlabeling finishes, preventing race conditions between
+  cancelling and publishing or restarting work.
 
 ### Writes to GitHub
 
@@ -619,7 +659,9 @@ MCP hydration after `Route` confirms a target repository):
   orchestrator is re-verified; installing the worker and agy's permissions
   where it can't write them narrows the rest.
 - **What `agent-runner` can read.** Its own sign-ins, to agy and CodeRabbit,
-  and any MCP keys, are within reach of the code its checks run. So is
+  are within reach of the code its checks run (the worker denies `mcp(*)` and
+  runs no MCP tools, so `agent-runner` needs no MCP keys, though any extra
+  files placed in its home remain readable to checks). So is
   anything of the owner's that other users can read: macOS opens homes to
   group `staff`, which every user is in, until the owner closes theirs with
   `chmod 700 ~` ([Machine setup](/tooling/machine-setup.md)). The owner's

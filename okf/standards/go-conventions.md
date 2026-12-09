@@ -23,13 +23,15 @@ sources:
 binaries, `cmd/agy-worker` and `cmd/agy-orchestrator`, built from layer-isolated
 packages under `internal/` (`internal/platform/`, `internal/hydrator/`,
 `internal/planner/`, `internal/worker/`, `internal/validator/`,
-`internal/publisher/`, `internal/orchestrator/`, `internal/check/`). Example tasks are in
-`examples/tasks/`, the install script and standalone OKF validator in
-`scripts/`, and this bundle in `okf/`.
+`internal/publisher/`, `internal/orchestrator/`, `internal/check/`). The
+ratcheting coverage gate lives in `tools/covercheck` (stdlib-only `package
+main`), example tasks in `examples/tasks/`, the install script and standalone
+OKF validator in `scripts/`, and this bundle in `okf/`.
 
-**Standard library, plus ADK at the model steps.** The only modules in the
-root `go.mod` are Google's Agent Development Kit (`google.golang.org/adk/v2`)
-and genai. Only [models](/modules/models.md) and [planner](/modules/planner.md)
+**Standard library, plus ADK at the model steps.** The only direct modules in
+the root `go.mod` are Google's Agent Development Kit (`google.golang.org/adk/v2`)
+and genai (plus their transitive `// indirect` dependencies). Only
+[models](/modules/models.md) and [planner](/modules/planner.md)
 import them, and only the orchestrator links them. The worker, which runs
 agent-written code, links the standard library and this module alone.
 [The architecture tests](/tooling/architecture-tests.md) hold both lines,
@@ -97,7 +99,9 @@ debate, and which an agent writes to as readily as a person.
   nesting and early returns; separate pure logic from side-effectful I/O so
   business rules stay directly unit-testable; prefer explicit dependency
   injection over package-level mutable globals; define small interfaces at the
-  consumer rather than upfront on producers; and keep helper or tool packages
+  consumer rather than upfront on producers; keep prompt templates in embedded
+  `.md` files (`//go:embed`, under `internal/{planner,worker/turn,validator,hydrator}/.../prompts/`)
+  rather than inline Go string literals; and keep helper or tool packages
   small and single-purpose.
 
 ## The gate
@@ -107,6 +111,7 @@ make ci                                 # runs static/build/OKF checks in parall
 gofmt -s -l .                           # prints nothing
 go vet ./... && GOOS=linux go vet ./...  # each system's files; GOOS=darwin on Linux
 go mod tidy -diff && go mod verify
+GOOS=darwin GOARCH=arm64 go build ./... && GOOS=darwin GOARCH=amd64 go build ./... && GOOS=linux GOARCH=amd64 go build ./...
 go test -coverprofile=/tmp/agy-cover.out ./... # Makefile cover uses mktemp; mktemp keeps parallel runs isolated
 go run ./tools/covercheck /tmp/agy-cover.out coverage.json && rm -f /tmp/agy-cover.out # no package's coverage under its floor
 AGY_BROWSER_TESTS=0 go test -race $(go list ./... | grep -v '/internal/check/')
@@ -145,7 +150,12 @@ in a checkout with its default configuration.
 - Outputs others read, such as `result.json`, `change.patch` and
   `published.json`, are written through a temporary file and a rename, so a
   reader never sees half a file.
-- Files the framework writes are mode 600, and its directories 700.
+- Files the framework writes are mode `600`, and its directories `700`.
+  Exceptions are deliberate: read-only staged inputs for headless `agy`
+  (`/tmp/agy-ctx-*` attachments and `/tmp/agy-diff-*` `review-*` chunks) are
+  written mode `400` inside `700` directories, the two-user Unix worker
+  socket grants group permissions (`queue.ListenUnix`), and binaries installed
+  by `scripts/install.sh` are mode `755`.
 - Directory names derived from task IDs are lowercased, because macOS file
   systems usually ignore case.
 
@@ -177,6 +187,11 @@ in a checkout with its default configuration.
   reproduced a review finding stays, as the guard against it coming back.
 - Test names state the behaviour, for example
   `TestPushNeverOverwritesABranch`.
+- UI forms, tabs, disclosures, and workflow diagrams are verified in headless
+  Chrome (`internal/orchestrator/page/browser*_test.go`, required when
+  `AGY_BROWSER_TESTS=1`), CLI↔Setup-page option parity is verified in
+  `cmd/agy-orchestrator/parity_test.go`, and `internal/check/lintcheck`
+  enforces 36 AST-based style rules across the module.
 
 ## Comments and commits
 

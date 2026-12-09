@@ -27,7 +27,7 @@ Run the full read-only gate from the repository root:
 make ci
 ```
 
-`make ci` runs `gofmt -s -l .`, `go mod tidy -diff && go mod verify`, `GOOS=darwin go vet ./...`, `GOOS=linux go vet ./...`, `go test -coverprofile=cover.out ./...` (including `internal/archcheck` and `internal/lintcheck`), `go run ./tools/covercheck cover.out coverage.json`, `AGY_BROWSER_TESTS=0 go test -race ./...`, `go build ./...` for `darwin/arm64`, `darwin/amd64` and `linux/amd64`, and `make docs-check` (`go -C scripts/okf test ./...` and `go -C scripts/okf run .`).
+`make ci` runs `gofmt -s -l .`, `go mod tidy -diff && go mod verify`, `GOOS=darwin go vet ./...`, `GOOS=linux go vet ./...`, `go test -coverprofile=... ./...` (including `internal/check/archcheck` and `internal/check/lintcheck`), `go run ./tools/covercheck <profile> coverage.json`, `AGY_BROWSER_TESTS=0 go test -race` (excluding `/internal/check/`), `go build ./...` for `darwin/arm64`, `darwin/amd64` and `linux/amd64`, and `make docs-check` (`go -C scripts/okf test ./...` and `go -C scripts/okf run .`).
 
 ### When to use
 
@@ -43,7 +43,7 @@ AGY_BROWSER_TESTS=1 make ci
 make docs-check-diff
 ```
 
-Use before opening or updating a pull request, and **always** when the change touches `internal/page`, `cmd/agy-orchestrator`, or `okf/`.
+Use before opening or updating a pull request, and **always** when the change touches `internal/orchestrator/page`, `cmd/agy-orchestrator`, or `okf/`.
 
 ## Scope: `okf`
 

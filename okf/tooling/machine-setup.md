@@ -85,29 +85,51 @@ Bun/Node runtime trusts the system's root certificate store (such as macOS's
 exported PEM bundle, and the worker sets
 `CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true` for its reviews.
 
-**Its GitHub app, on the agent's pull requests.** They open as drafts and go
-ready once CodeRabbit has had its say ([resolve](/workflows/resolve.md)).
+**Its GitHub app, on the agent's pull requests.** Promotion is two-step so
+drafts spend zero CodeRabbit PR usage ([resolve](/workflows/resolve.md)):
+
+```mermaid
+sequenceDiagram
+    participant O as Orchestrator (Owner's Login)
+    participant GH as GitHub PR
+    participant CR as CodeRabbit GitHub App
+    participant R as Repo Reviewers
+
+    O->>GH: Open Draft PR (agent-authored)
+    Note over GH: Phase 1 (Draft): wait for CI checks (1h grace) + Gate A sync<br/>Zero CodeRabbit PR comments while Draft
+    O->>GH: Step 1: markPullRequestReadyForReview (checkpoint ReadyAt)
+    O->>GH: Phase 2 (Ready): @coderabbitai review (+ once/PR @coderabbitai verify on medium/high)
+    CR->>GH: Review / summary (30m grace + 2m settle)
+    O->>GH: Step 2 (HandOffReview): RequestReview + ReadyNote
+    GH->>R: Human review requested (+ macOS & Teams owner notification)
+```
+
 - **What it skips:** CodeRabbit's GitHub app skips pull requests opened by
   bots ("Bot user detected"), and by default drafts. The agent's pull
-  requests are in the owner's name, so only drafts are skipped, and for
-  each head of a draft the agent asks for the review itself, with
-  `@coderabbitai review`. Without a review in 30 minutes, the draft goes
-  ready on the CLI review alone, with a note saying so.
+  requests are in the owner's name, and stay Draft only while CI checks and
+  Gate A base sync settle—spending zero CodeRabbit PR comments on Draft. Once
+  Step 1 marks the pull request Ready for Review, the agent posts
+  `@coderabbitai review` on each unreviewed non-clean-merge head (unless
+  `coderabbit_off` or positive Ready `auto_review` evidence already exists) and,
+  when `coderabbit_verify` is enabled for `medium`/`high` risk tickets, posts
+  `@coderabbitai verify` at most once per PR. Without a review in 30 minutes
+  (`reviewGrace`, plus `2m` `reviewSettle`), Step 2 proceeds to request human
+  reviewers and post `ReadyNote` with a note saying so.
 - **On the Free plan:** it writes only a summary for private repositories,
   with no threads, and its summaries say it includes one review an hour. A
-  push past that gets a rate-limit notice, and the draft goes ready after
-  its wait.
-- **Permissions:** marking a draft ready goes through GraphQL's
+  push past that gets a rate-limit notice, and Step 2 hands off to reviewers
+  after its 30-minute wait.
+- **Permissions:** Step 1 (`MarkReady`) calls GraphQL
   `markPullRequestReadyForReview`, which GitHub refuses to a token without
   Contents write, even with Pull requests write ("Resource not accessible by
   integration"). The App has Contents write for pushes, so a login through
   it can. If marking ready keeps failing, the orchestrator hands the pull
   request off after 10 tries in a row, and the handoff says it may still be
   a draft.
-- **What asking costs:** each request for a review uses one of CodeRabbit's
-  included reviews, which the owner's own pull requests draw on too. On the
-  Free plan, a private repository's review is a summary without threads, so
-  asking can delay a draft but never start a fix round.
+- **What asking costs:** each Ready-phase request uses one of CodeRabbit's
+  included reviews, which the owner's own pull requests draw on too. Keeping
+  draft CI failures, held drafts, and Gate A syncs off CodeRabbit avoids
+  wasting PR reviews.
 
 ## Git and toolchains
 
@@ -180,7 +202,8 @@ installing a GitHub App isn't practical, use a fine-grained personal access
 token with **Repository access** set to **All repositories**, or to **Only
 select repositories** (GitHub allows at most 50) naming the target
 repositories (Contents, Issues and Pull requests set
-to **Read and write**, and Commit statuses to **Read-only**; fine-grained
+to **Read and write**, and **Actions** and **Commit statuses** to **Read-only**
+so fix rounds can read failed GitHub Actions job logs; fine-grained
 tokens offer no Checks permission, so GitHub Check Runs can go unread and a
 draft can be marked ready before its CI finishes). Leave Workflows off, so the token can't
 push changes to `.github/workflows` files (scripts those workflows invoke, such
@@ -300,6 +323,15 @@ ticket when no `Router` is configured or routing is ambiguous)
   `cadence` as `once`, `daily` or `weekly`, `day`, `at`, `pr`, and `off`),
   added and managed from the page's **Scheduled prompts** panel or with
   `agy-orchestrator schedule` ([orchestrate](/workflows/orchestrate.md)).
+- **`"teams"`** configures optional Microsoft Teams Workflows channel threads
+  (`webhook_file`, `off`), managed via `teams set|test|on|off` and the Setup
+  page ([notify](/modules/notify.md)).
+- **`"agent_model"`** sets `default`, `plan`, `hydrator`, and `rules`
+  (managed via `model set` and Setup; [orchestrate](/workflows/orchestrate.md)).
+- **`"hydrator"`** sets native attachment/MCP token `limits` (`max_file_mb`,
+  `max_total_mb`, `max_files`, `max_tokens`) and opt-in `mcp` exact
+  `server/tool` allowlists (managed via `hydrator set` / `hydrator mcp` and
+  Setup; [hydrator](/modules/hydrator.md)).
 
 ### Notifications
 
@@ -323,7 +355,10 @@ brew install terminal-notifier
 - Either way, each notice waits in Notification Center, under the date in
   the menu bar, until cleared.
 
-Triage and planning on models, and the approval policy, are optional too:
+Under `serve --shared-user`, headless `planner.Agy` (with shared-checkout
+unified hydration) is wired automatically—superseding any `models` block.
+Without `--shared-user`, add `models` to run triage and planning on ADK
+models. The `approval` policy applies to **both** execution modes:
 
 ```json
 {
@@ -392,11 +427,14 @@ agy-orchestrator stop                   # stop it, and keep it from starting at 
   once fails again each minute. Its log, `~/.agy-sdlc/logs/orchestrator.log`,
   says why.
 - **Its environment** is the terminal's `PATH`, so agy, CodeRabbit and the
-  repos' tools are found as there, Gemini's project settings, TLS root
+  repos' tools are found as there, Gemini/Vertex settings
+  (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
+  `GOOGLE_GENAI_USE_VERTEXAI`, `GOOGLE_APPLICATION_CREDENTIALS`), TLS root
   certificate settings (`NODE_USE_SYSTEM_CA`, `NODE_EXTRA_CA_CERTS`,
-  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`),
-  and the proxy, `HTTPS_PROXY` and the like, unless its address holds a user
-  name or password, however it is written.
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`,
+  resolving relative CA paths to absolute paths),
+  `NO_PROXY`/`no_proxy`, and `HTTPS_PROXY`/`HTTP_PROXY` (withholding any proxy
+  URL containing `@` or failing URL parse).
   A Gemini API key isn't passed on; use `GOOGLE_APPLICATION_CREDENTIALS`,
   or Ollama. The SSH agent is launchd's own, which a Mac's terminals use
   too unless told otherwise; one a shell profile starts isn't passed on.

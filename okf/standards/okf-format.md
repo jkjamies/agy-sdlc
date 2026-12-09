@@ -57,8 +57,11 @@ except `type: Template`), `description` (one line, matching its directory
 `index.md` entry), `tags` (a non-empty list of unique lowercase `kebab-case`
 slugs), `sensitivity` (`public`, `internal`, `confidential` or `restricted`;
 `internal` today), `bundle: agy-sdlc`, `status` (`draft`, `stable` or
-`deprecated`; defaults to `stable` when omitted), and `generated`. Unknown
-frontmatter keys are rejected.
+`deprecated`; defaults to `stable` when omitted), and `generated`. Optional
+keys are `verified`, `resource`, `sources`, `stale_after` (an ISO-8601 UTC
+date/timestamp enforced to be in the future under `E6`), and `usage_window`
+(`{ from, to }` with `from <= to`, valid only when `sources` is present under
+`E5`). Unknown frontmatter keys are rejected.
 
 `generated` is `{ by: <actor>, at: <time> }`:
 - `by` is an actor: `human:<id>` for a person, `agent:<id>` or `<agent>/<model>`
@@ -99,10 +102,19 @@ are rejected with a pointer to `Package`.
   `description`, every subdirectory `index.md` must be listed in its parent
   `index.md`, and every concept must be reachable within 3 hops of `/index.md`.
 
-**Logs.** Every material addition, removal or rewrite gets an entry in
-[`log.md`](/log.md). Entries open with a bold action: `**Creation**`,
-`**Update**`, `**Deprecation**`, `**Initialization**`, or `**Correction**`
-when earlier text was wrong rather than merely superseded.
+**Logs.** `log.md` is permitted only at the bundle root (`okf/log.md`; `E3`
+rejects subdirectory `log.md` files). Every material addition, removal or
+rewrite gets an entry in [`log.md`](/log.md) under a valid `## YYYY-MM-DD`
+calendar-date heading in reverse-chronological order (enforced by `E3`).
+Entries open with a bold action convention: `**Creation**`, `**Update**`,
+`**Deprecation**`, `**Initialization**`, or `**Correction**` when earlier
+text was wrong rather than merely superseded.
+
+**Bundle boundary and isolation (`E8`).** Directory and non-markdown symlinks
+are forbidden inside `okf/`, and no `.md` symlink may resolve outside `okf/`.
+No bundle file other than [Agent skills](/tooling/skills.md) may reference
+external skill paths, keeping a strict one-way dependency (skills cite OKF
+concepts; concepts stay self-contained).
 
 ## The root AGENTS.md
 

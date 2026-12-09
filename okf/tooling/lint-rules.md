@@ -13,9 +13,11 @@ verified: { by: human:jkjamies, at: 2026-11-18T15:52:00Z }
 
 # Lint rules
 
-`internal/check/lintcheck` reads every Go file of the module with the Go parser,
-comments too, and its tests are the rules. `go test ./...` runs them, and so
-does [CI](/tooling/ci-gates.md)'s `test` job. A finding names the file, the
+`internal/check/lintcheck` reads every Go file of the repository (skipping
+dot-directories, `testdata`, and `node_modules`—so `scripts/okf/*.go` is
+checked too) with the Go parser, comments too, and its 36 tests are the rules.
+`go test ./...` runs them, and so do [CI](/tooling/ci-gates.md)'s `go / static`
+(`make arch`) and `go / cover` (`make cover`) jobs. A finding names the file, the
 line and the guide's section, such as `(Style Decisions, Error strings)`,
 or says the rule is the module's own.
 
@@ -32,7 +34,7 @@ A rule's file is the guide's section: `naming`, `commentary`, `imports`,
 | Receiver names | `TestReceiversAreShortAndTheSameInEveryMethod` | one or two letters, the same in every method of a type, never `_` |
 | Initialisms | `TestInitialismsKeepOneCase` | `URL` or `url`, never `Url`, in every name |
 | Underscores | `TestNamesHaveNoUnderscores` | MixedCaps, but a test's, a benchmark's, an example's or a fuzz target's name |
-| Package names | `TestPackageNamesAreOneLowerCaseWord` | one lower-case word; with Best Practices' Util packages, never `util`, `helper` or `common` |
+| Package names | `TestPackageNamesAreOneLowerCaseWord` | one lower-case word; with Best Practices' Util packages, never `util`, `utils`, `helper`, `helpers`, `common`, `misc`, `base`, or `shared` |
 | Constant names | `TestNoConstantHasAKPrefix` | no `k` prefix |
 | Getters | `TestGettersHaveNoGet` | `Counts`, not `GetCounts` |
 | Package vs. exported symbol name | `TestNoExportedNameRepeatsItsPackage` | no `queue.QueueItem`, and `New`, not `queue.NewQueue` |
@@ -53,7 +55,7 @@ A rule's file is the guide's section: `naming`, `commentary`, `imports`,
 | Must functions | `TestMustIsForStartup` | a `MustXxx` only as the program starts: a package-level value, `init` or `main` |
 | Contexts | `TestAContextComesFirst`, `TestNoContextIsKeptInAStruct` | a context is the first parameter, and no struct keeps one |
 | Flags | `TestFlagsAreForMains` | only a main package defines flags |
-| crypto/rand | `TestNoMathRand` | no `math/rand`, anywhere |
+| crypto/rand | `TestNoMathRand` | no `math/rand` or `math/rand/v2`, anywhere |
 | Test helpers | `TestHelpersCallHelper` | a helper that fails the test itself calls `t.Helper`, and takes its `*testing.T` first, or after a context |
 | Subtest names | `TestSubtestNamesHaveNoSlash` | no `/` in a subtest's name |
 
@@ -71,7 +73,8 @@ A rule's file is the guide's section: `naming`, `commentary`, `imports`,
 
 - **Programs:** `TestEveryProgramStartsWithAContextAndNoShell` refuses an
   `exec.Command`, which can't be stopped, and an `exec.CommandContext` that
-  starts a shell, `sh`, `bash`, `zsh`, `dash` or `/usr/bin/env`, which would
+  starts a shell (`sh`, `bash`, `zsh`, `dash`, `/bin/sh`, `/bin/bash`,
+  `/bin/zsh`, or `/usr/bin/env`), which would
   parse a command line of its own. It finds `os/exec` under any name a file
   imports it as. When it came in, it found three: the editor `edit` opens,
   and `launchctl` and `osascript` in `start`.
@@ -88,8 +91,9 @@ A rule's file is the guide's section: `naming`, `commentary`, `imports`,
   - a receiver is one or two letters, which the guide says it usually is;
   - no `math/rand` at all, where the guide forbids it for keys: a prompt's
     fence and a key are alike easy to take for throwaway;
-  - an error value is `ErrXxx`, or `errXxx` unexported, as the standard
-    library's are, which Best Practices' sentinels follow.
+  - `TestErrorValuesAreNamedErr`: an error value is `ErrXxx`, or `errXxx`
+    unexported, as the standard library's are, which Best Practices' sentinels
+    follow.
 - **One departure:** flags use hyphens, `--shared-user`, where the guide
   prefers underscores. They are typed beside git's, gh's and agy's.
 

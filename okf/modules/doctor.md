@@ -103,12 +103,15 @@ order:
    can go ready before CI finishes) and reminds the owner to verify Contents,
    Issues and Pull requests read-write, Actions and Commit statuses read-only,
    and Workflows no access on GitHub;
-5. the orchestrator config, and that a ticket source takes tickets: with
-   none, `serve` runs and takes none, so it fails, with `repo issues NAME on`
-   and `jira set` to fix it; with every one off, it warns, since that may
-   be meant, with `repo issues NAME on` and `jira on`. When the config
-   doesn't load, agy's permissions are still checked, against no checks;
-6. each repo config its sources name, read without inferring or saving checks:
+5. the orchestrator config, and that a ticket source (GitHub issues, Jira, or
+   `schedules`) takes work: with none, `serve` runs and takes none, so it fails,
+   with `repo issues NAME on` and `jira set` to fix it; with every one off, it
+   warns, since that may be meant, with `repo issues NAME on` and `jira on`,
+   and when Jira is enabled with empty `projects`, it separately warns that no
+   new Jira tickets will be taken while already-taken tickets continue. When
+   the config doesn't load, agy's permissions are still checked, against no checks;
+6. each repo config its sources name (checked concurrently behind a bounded
+   8-worker semaphore), read without inferring or saving checks:
    that it loads; that its clone URL names a repo on github.com, where tickets
    are found and published; that its remote has its base branch, read as a
    clone reads it (`gitx.Reach`, checked on every repo in `app` mode and on
@@ -120,9 +123,10 @@ order:
 7. agy's permissions, against the work root and every repo's
    `agent_may_run` checks;
 8. where configured: Jira's token file, and that Jira takes the token
-   (`Myself`); the models, as `serve` takes them (`models.Config.Validate`),
-   and that Ollama has pulled them (`models.Missing`); and each webhook
-   secret, with a fix that makes one private.
+   (`Myself`); Microsoft Teams webhook file (`e.teamsCheck()`, verifying private
+   permissions and `notify.CheckTeamsURL`); the models, as `serve` takes them
+   (`models.Config.Validate`), and that Ollama has pulled them (`models.Missing`);
+   and each webhook secret, with a fix that makes one private.
 
 Each check that asks the network waits 30 seconds at most. Names and
 details are printed without control or format characters, since some
