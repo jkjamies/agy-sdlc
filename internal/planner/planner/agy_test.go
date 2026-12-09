@@ -1174,6 +1174,63 @@ func TestAgyPromptsIncludeReadDisciplineWithoutShellCommands(t *testing.T) {
 	}
 }
 
+func TestTriagePromptsAlignWithReviewHeldPaths(t *testing.T) {
+	t.Parallel()
+	cfg := repoconfig.Config{Name: "demo", BaseBranch: "main"}
+	in := Input{
+		ID:    "KW-61",
+		Key:   "KW-61",
+		Repo:  "demo",
+		Title: "Update review config",
+		Body:  "Set auto_review.drafts to false in .coderabbit.yaml.",
+	}
+
+	agyTriage, err := agyTriagePrompt(in, cfg, nil)
+	if err != nil {
+		t.Fatalf("agyTriagePrompt() error = %v", err)
+	}
+	agyTriagePlan, err := agyTriagePlanPrompt(in, cfg, nil)
+	if err != nil {
+		t.Fatalf("agyTriagePlanPrompt() error = %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		prompt string
+	}{
+		{name: "triage_template", prompt: triageInstruction(cfg.Name)},
+		{name: "agy_triage", prompt: agyTriage},
+		{name: "agy_triage_plan", prompt: agyTriagePlan},
+	}
+
+	wantSubstrings := []string{
+		"in-repo review/instruction/ownership configuration",
+		"repo instruction files like `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, `.agents/`, `CODEOWNERS` outside `.github/`, or `.coderabbit.yaml`/`.yml`",
+		"default to opening as a held draft PR for owner review",
+		"CI workflows or local IDE/CLI agent settings (such as `.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.vscode/`)",
+		"review/instruction/ownership configuration changes",
+	}
+	forbidSubstrings := []string{
+		"changes to CI, security or review settings",
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, want := range wantSubstrings {
+				if !strings.Contains(tc.prompt, want) {
+					t.Errorf("prompt missing %q:\n%s", want, tc.prompt)
+				}
+			}
+			for _, forbid := range forbidSubstrings {
+				if strings.Contains(tc.prompt, forbid) {
+					t.Errorf("prompt still contains %q:\n%s", forbid, tc.prompt)
+				}
+			}
+		})
+	}
+}
+
 func TestAgyPlanTargetsCaptureResolutionBoundsAndFiltering(t *testing.T) {
 	t.Parallel()
 	remote, upstream := makeRemoteRepo(t)
