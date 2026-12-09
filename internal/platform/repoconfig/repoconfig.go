@@ -49,11 +49,13 @@ type Config struct {
 	// BlockingSeverities are the CodeRabbit severities that fail a review.
 	BlockingSeverities []string `json:"blocking_severities"`
 
-	// CodeRabbitOff turns the CodeRabbit CLI review off. Then a change that
-	// passes its checks goes up unreviewed, as a draft for the owner, and
-	// the agent never asks CodeRabbit for a review. With the review on, as
-	// it is unless set, a clean review is what readies a change for review:
-	// a review that fails to run or to finish leaves a draft for the owner.
+	// CodeRabbitOff turns both local CodeRabbit CLI review and Ready-for-Review
+	// @coderabbitai review comment/wait off. Then a change that passes its
+	// checks goes up unreviewed, as a draft for the owner, and the agent never
+	// posts @coderabbitai review or waits on CodeRabbit review. With the review
+	// on, as it is unless set, a clean CLI review (or low-risk skip) lets the
+	// draft go ready once CI settles, and Ready asks CodeRabbit to review each
+	// unreviewed head before requesting human reviewers.
 	CodeRabbitOff bool `json:"coderabbit_off,omitempty"`
 
 	// CodeRabbitDeepOff omits --deep on the local CLI review so it runs a
@@ -63,8 +65,9 @@ type Config struct {
 	CodeRabbitDeepOff bool `json:"coderabbit_deep_off,omitempty"`
 
 	// CodeRabbitVerify turns CodeRabbit Verify on for the repo: the resolver
-	// posts "@coderabbitai verify" once per pull request (initial draft head
-	// only) without blocking Draft -> Ready promotion. CodeRabbit-side Verify
+	// posts "@coderabbitai verify" at most once per pull request on Ready for
+	// medium/high-risk tickets (skipping low-risk and untriaged adopted PRs)
+	// without blocking human reviewer handoff. CodeRabbit-side Verify
 	// configuration (environment, user journeys, and keeping auto-verify
 	// manual/on-demand) is managed manually per project. Off unless set.
 	CodeRabbitVerify bool `json:"coderabbit_verify,omitempty"`

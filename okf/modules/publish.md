@@ -242,14 +242,16 @@ exceed `maxThreadsListed` (`30`), bounding the combined comment body within
 header markers and the closing instructions, neutralizing `<!--` in untrusted
 notes, and withholding credentials.
 
-`ReadyNote(head, note)` is the comment that says why a draft went ready at
-`head`, tagged with `ReadyMarker(head)`, so a retry finds the note it posted.
-The note is defused like every other text the agent posts.
-`AskCodeRabbit(head)` asks CodeRabbit to review a draft at `head`: the fixed
-`@coderabbitai review`, tagged with `AskMarker(head)` (`<!-- agy-sdlc:review-asked <head> -->`)
-and `AgentMarker`. `AskCodeRabbitVerify(head)` asks CodeRabbit to verify a draft at `head`: the
-fixed `@coderabbitai verify`, tagged with `VerifyMarker(head)`
-(`<!-- agy-sdlc:verify-asked <head> -->`, matched across heads via
-`VerifyMarkerPrefix`) and `AgentMarker`. Both are fixed commands with zero
-untrusted text, posted as separate comments when both are due, and all three
-markers hold the head only as a full SHA.
+`ReadyNote(head, note)` is the comment that says why a ready pull request is
+handed off to reviewers at `head`, tagged with `ReadyMarker(head)` (matched
+across heads via `ReadyMarkerPrefix`, `<!-- agy-sdlc:ready `), so Step 2
+reviewer handoff runs at most once per pull request. The note is defused like
+every other text the agent posts. `AskCodeRabbit(head)` asks CodeRabbit to
+review a ready pull request at `head`: the fixed `@coderabbitai review`, tagged
+with `AskMarker(head)` (`<!-- agy-sdlc:review-asked <head> -->`) and
+`AgentMarker`. `AskCodeRabbitVerify(head)` asks CodeRabbit to verify a ready
+pull request at `head`: the fixed `@coderabbitai verify`, tagged with
+`VerifyMarker(head)` (`<!-- agy-sdlc:verify-asked <head> -->`, matched across
+heads via `VerifyMarkerPrefix`) and `AgentMarker`. Both are fixed commands with
+zero untrusted text, posted as separate comments when both are due, and all
+three markers hold the head only as a full SHA.

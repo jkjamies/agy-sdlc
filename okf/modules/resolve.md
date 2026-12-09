@@ -163,14 +163,14 @@ The order:
      between sync planning and commit creation or during a fix round remain
      eligible), `Decision.BaseSHA = pr.BaseSHA` starts a sync round when the pull
      request is behind `BaseRef` with a known mergeable `BaseSHA`.
-   - **Gate A (before Draft → Ready promotion):** when a draft has finished its
-     review and check waits and would set `Decision.Promote`, if behind base and
-     `!Policy.DraftSynced`, it waits if `pr.BaseSHA` is missing or `pr.Mergeable`
-     is `UNKNOWN`, and otherwise plans a base-sync round (`Decision.BaseSHA =
-     pr.BaseSHA`, `Decision.DraftSync = true`, `Decision.Unlabel` when an owner
-     review lifted the cap label, and `Decision.PriorReviewed = true` when
-     CodeRabbit completed a review of the prior head) first instead of promoting
-     stale code.
+   - **Gate A (before Draft → Ready Step 1):** when a draft has settled its
+     running checks (or `CheckGrace` elapsed) and would set
+     `Decision.MarkReady`, if behind base and `!Policy.DraftSynced`, it waits
+     if `pr.BaseSHA` is missing or `pr.Mergeable` is `UNKNOWN`, and otherwise
+     plans a base-sync round (`Decision.BaseSHA = pr.BaseSHA`,
+     `Decision.DraftSync = true`, `Decision.Unlabel` when an owner review
+     lifted the cap label) while still Draft instead of marking stale code
+     ready.
    - **Gate C (`APPROVED`):** on a non-draft pull request with nothing else to
      fix, once the pull request is approved (`pr.ReviewDecision == "APPROVED"`
      or a latest non-dismissed human `APPROVED` review with no active
@@ -195,8 +195,35 @@ The tests pin each rule, including two cases an independent review found: a bot'
 acknowledgement reopening a thread, and a rebase making old rounds count
 again.
 
-**Drafts.** `Decision.Promote`, with `Note`, says a draft should go ready
-([resolve](/workflows/resolve.md)).
+**Draft and Ready lifecycle.** Promotion is split into two steps
+([resolve](/workflows/resolve.md)):
+- **Step 1 (`Decision.MarkReady` on Draft):** when a draft has nothing to fix,
+  is neither `WasReady` nor `Held`, its counted `PR.Checks` have settled (or
+  `CheckGrace` elapsed from `HeadSeen`), and any Gate A `DraftSync` is clean or
+  already done (`DraftSynced`), `Decide` returns `Decision.MarkReady` with zero
+  CodeRabbit asks while Draft.
+- **Ready asks (`Decision.Ask` / `Decision.AskVerify` on Ready):** on a Ready
+  pull request with nothing to fix, `ask` skips `Policy.CleanMerge` heads and
+  empty `Policy.ReviewBot`. With `AskReview`, an unreviewed Ready head gets
+  `Decision.Ask` until the agent's request tagged `AskMarker` is on the pull
+  request or recorded in `AskedAt` (including on follow-up unreviewed Ready fix
+  heads after `ReadyHandedOff`). With `AskVerify`, a Ready pull request gets
+  `Decision.AskVerify` at most **once per pull request** prior to Step 2
+  handoff (`!handedOff`) when `Policy.Risk` is `"medium"` or `"high"` (skipping
+  `"low"` and `""`), until `VerifyAskedAt` (persisted across head changes) or
+  any prior agent comment (owner + `AgentMarker`) carrying `VerifyMarkerPrefix`
+  (`<!-- agy-sdlc:verify-asked `) or `VerifyMarker` is present—allowing
+  one-time Verify on the first Ready head even after Draft CI-fix (`Agy-Round:`)
+  or Gate A draft sync (`Agy-Sync:`) commits while never blocking Step 2
+  handoff.
+- **Step 2 (`Decision.HandOffReview` with `Note` on Ready):** once a Ready pull
+  request is not yet handed off (`!Policy.ReadyHandedOff` and no prior agent
+  comment matching `ReadyMarkerPrefix` / `ReadyMarker`), has CodeRabbit review
+  coverage (or `Grace` elapsed from `max(HeadSeen, ReadyAt, askedAt)`,
+  `Policy.CleanMerge`, `Policy.ReviewBot == ""`, or `!Policy.AskReview` under
+  `coderabbit_off`), and counted running checks have settled (or `CheckGrace`
+  elapsed from `max(HeadSeen, ReadyAt)`), `Decide` returns
+  `Decision.HandOffReview` with `Note`.
 - **Who it waits for:** `Policy.ReviewBot`, which `ReviewBotFrom(bots)` sets
   to `CodeRabbit` when it is among the configured review bots, wherever it
   is listed. Only a bot's own reviews and comments count (`AuthorType`), and
@@ -205,12 +232,8 @@ again.
   newest commit in the summary's recent-review section, once it has stood
   for `Settle`. Its rate-limit notice names commits too, so the rest of the
   summary is never read for one.
-- **How long:** `HeadSeen`, `Grace` and `Now`. A zero `HeadSeen`, or one
-  after `Now`, waits.
-- **Its checks:** a draft that would go ready waits while any of
-  `PR.Checks` runs that counts: not named in `IgnoreChecks`, in any case,
-  and not the `ReviewBot`'s own. After `CheckGrace` from `HeadSeen` it goes
-  ready, with a note that names them.
+- **How long:** `HeadSeen`, `ReadyAt`, `AskedAt`, `Grace`, `CheckGrace` and
+  `Now`. A zero `HeadSeen`, or one after `Now`, waits.
 - **Failing checks:** one of `PR.Checks` that failed and counts acts as a
   thread does, in `Decision.Checks`, beside any threads, the first 10 of
   them. One the agent answered on the head isn't taken up again: one named
@@ -226,39 +249,12 @@ again.
   carries it too, is the agent's, so it neither restarts the round count
   nor lifts the label. The fetch reads up to 20 comments of each review,
   and one with more is the owner's.
-- **Asking:** a single draft-head `ask` path handles both `AskReview` and
-  opt-in `AskVerify` (skipping `Policy.CleanMerge` heads). With `AskReview`, a
-  draft whose head CodeRabbit hasn't reviewed gets `Decision.Ask` until the
-  agent's request tagged `AskMarker` is on the pull request, or the publisher
-  recorded making it (`AskedAt`); the review wait then counts from the later of
-  `HeadSeen` and that request. With `AskVerify`, a draft gets
-  `Decision.AskVerify` at most **once per pull request** (initial draft head
-  only) until `VerifyAskedAt` (persisted across head changes) or any prior
-  agent comment (owner + `AgentMarker`) carrying `VerifyMarkerPrefix`
-  (`<!-- agy-sdlc:verify-asked `) or `VerifyMarker` is present, skipping
-  follow-up agent fix/sync commits (`HeadByAgent`)—firing alongside
-  `Decision.Ask` when both are due, or independently (including when
-  `AskReview` is off or CodeRabbit already reviewed the head), without ever
-  blocking Draft → Ready promotion or firing on post-ready fix rounds,
-  `WasReady` non-held drafts, or non-held handoffs. When `Policy.CleanMerge` is true—meaning the current draft
-  head came from a clean 3-way base sync with zero conflict resolutions and
-  zero harmonization edits beyond a prior head CodeRabbit already covered—the
-  draft skips both `@coderabbitai review` and `@coderabbitai verify` and
-  promotes once its checks settle. The publisher leaves `AskReview` off for a
-  repo whose config sets `coderabbit_off` and sets `AskVerify` only when
-  `ReviewBot != ""` and `coderabbit_verify` is enabled (`coderabbit_verify` is
-  PR-comment-only; CodeRabbit-side Verify setup is managed manually per project).
-- **Held:** with `Held`, the pull request holds a change no CodeRabbit
-  review covers, so a draft never gets `Decision.Promote`: once asked about,
-  it waits for the owner to make it ready. It uses the same `ask` path, once
-  for each head, even while the cap label is on, so CodeRabbit's review and/or
-  verify run (including `coderabbit_off: true` + `coderabbit_verify: true`) is
-  there when the owner looks.
+- **Held:** with `Held`, the pull request holds a change waiting on owner
+  review, so a draft never gets `Decision.MarkReady` and never asks CodeRabbit
+  while Draft: it waits for the owner to make it ready.
 - **Unfinished handoffs:** `Unfinished(pr, policy)` says whether a handoff
   the publisher recorded is still to finish: open, labeled, no owner review
   since the label, and no handoff comment from the agent since.
-- **Once per head:** `Decision.Noted` says the agent already posted the note
-  tagged `ReadyMarker`, on a try that failed after it.
 - **What the fetch adds:** the node ID and draft state; `WasReady`, from the
   pull request's ready-for-review and convert-to-draft events (the
   connection's counts ignore its type filter, so the nodes say); the commit
@@ -267,5 +263,5 @@ again.
   review's body and comments; and the reactions on each thread's first
   comment, 20 at most.
 
-The draft tests read CodeRabbit's real summaries, trimmed and with their IDs
+The tests read CodeRabbit's real summaries, trimmed and with their IDs
 zeroed, from `testdata/`.

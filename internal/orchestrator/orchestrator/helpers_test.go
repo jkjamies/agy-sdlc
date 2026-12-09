@@ -157,6 +157,7 @@ type fakeGitHub struct {
 	handOff    bool
 	handOffErr error
 	plans      []flow.Plan
+	planRisks  []string
 	state      flow.PRState
 	handOffs   []string
 	stateCalls int
@@ -240,7 +241,8 @@ func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, er
 	}
 	return flow.Published{PR: 7, URL: prURL, Commit: "abc", Draft: g.draft}, nil
 }
-func (g *fakeGitHub) PlanRound(context.Context, string, int) (flow.Plan, error) {
+func (g *fakeGitHub) PlanRound(_ context.Context, _ string, _ int, risk string) (flow.Plan, error) {
+	g.planRisks = append(g.planRisks, risk)
 	if g.planFails > 0 {
 		g.planFails--
 		return g.planPartial, g.planErr

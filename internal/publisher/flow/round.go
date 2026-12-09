@@ -56,10 +56,13 @@ type Plan struct {
 	TaskFile string
 	// HandedOff means the pull request went to a person instead.
 	HandedOff bool
-	// Promoted means a draft went ready for review, with the repository's
-	// reviewers asked.
+	// MarkedReady means a draft transitioned to ready for review (Step 1)
+	// without requesting human reviewers yet.
+	MarkedReady bool
+	// Promoted means Step 2 reviewer handoff completed on a ready pull
+	// request: repository reviewers were requested and the ready note posted.
 	Promoted bool
-	// Asked means CodeRabbit was asked to review or verify a draft's head.
+	// Asked means CodeRabbit was asked to review or verify a ready head.
 	Asked  bool
 	Reason string
 	// ReviewTelemetry reports newly observed CodeRabbit PR review heads and
@@ -72,6 +75,10 @@ type RoundOptions struct {
 	// Sync explicitly requests a base sync on a behind or conflicting pull
 	// request, bypassing the conflict settle window and waiting gates.
 	Sync bool
+	// Risk is the ticket's normalized triage risk ("low", "medium", "high",
+	// or "" for untriaged or adopted pull requests), used to gate ready-phase
+	// @coderabbitai verify.
+	Risk string
 	// Seen carries prior PR review deduplication sets (e.g. from store.Record).
 	Seen PRReviewSeen
 }
@@ -84,13 +91,12 @@ var ErrActing = errors.New("acting on GitHub")
 
 func acting(err error) error { return fmt.Errorf("%w: %w", ErrActing, err) }
 
-// reviewGrace is how long a draft waits for CodeRabbit's review of a new
-// head, from when the resolver first saw it, before it goes ready without
-// one. reviewSettle is how long CodeRabbit's summary of a review stands
-// before the review counts, so the review's threads have landed.
-// checkGrace is how long a draft waits for the head's checks to finish,
-// from when the resolver first saw it, before it goes ready with some still
-// running.
+// reviewGrace is how long a ready pull request waits for CodeRabbit's review
+// of a new head before handing off to reviewers without one. reviewSettle is
+// how long CodeRabbit's summary of a review stands before the review counts,
+// so the review's threads have landed. checkGrace is how long a draft waits
+// before going ready, or a ready pull request waits before handing off to
+// reviewers, with checks still running.
 const (
 	reviewGrace  = 30 * time.Minute
 	reviewSettle = 2 * time.Minute
@@ -202,10 +208,12 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		Teammates: teammates(cfg, ac.Owner),
 		Owner:     ac.Owner, MaxRounds: ac.MaxRounds, CapLabel: ac.CapLabel, BranchPrefix: publish.BranchPrefix,
 		Adopted: rec.Adopted, AllowedBranch: rec.Branch,
-		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA),
-		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, Grace: reviewGrace, Settle: reviewSettle, Now: now,
+		HandoffMarker: publish.HandoffMarker, ReadyMarker: publish.ReadyMarker(pr.HeadSHA), ReadyMarkerPrefix: publish.ReadyMarkerPrefix,
+		ReviewBot: resolve.ReviewBotFrom(ac.ReviewBots), HeadSeen: rec.At, ReadyAt: rec.ReadyAt, ReadyHandedOff: rec.ReadyHandedOff,
+		Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
 		VerifyMarker: publish.VerifyMarker(pr.HeadSHA), VerifyMarkerPrefix: publish.VerifyMarkerPrefix, VerifyAskedAt: rec.VerifyAskedAt,
+		Risk:         opts.Risk,
 		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered, RequiresCurrent: requiresCurrent,
 		ConflictFirstSeen: rec.ConflictFirstSeen, ConflictBaseSeen: rec.ConflictBaseSeen,
 		SyncedBase: syncedBase, DraftSynced: rec.DraftSynced, RoundSeq: completedSeq,
@@ -215,11 +223,11 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		CheckMarker:   func(name string) string { return publish.CheckMarker(pr.HeadSHA, name) },
 		CommentMarker: publish.CommentMarker,
 	}
-	// CodeRabbit doesn't review a draft unless asked, and with the review
-	// off, the agent never asks it to.
+	// With CodeRabbit enabled, the agent asks CodeRabbit to review each
+	// unreviewed Ready head; with coderabbit_off, it neither asks nor waits.
 	policy.AskReview = policy.ReviewBot != "" && !cfg.CodeRabbitOff
-	// CodeRabbit Verify is opt-in per repository and runs only when CodeRabbit
-	// is among the configured review bots.
+	// CodeRabbit Verify is opt-in per repository and runs once on Ready for
+	// medium/high risk tickets when CodeRabbit is among the review bots.
 	policy.AskVerify = policy.ReviewBot != "" && cfg.CodeRabbitVerify
 	// A pull request that holds a change no CodeRabbit review covers stays
 	// a draft until the owner makes it ready.
@@ -270,7 +278,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		}
 	}
 	d := resolve.Decide(pr, policy)
-	if (d.Act || d.Cap || d.Promote || d.Ask || d.AskVerify) && d.OwnerReviewAt.After(rec.OwnerReviewAt) {
+	if (d.Act || d.Cap || d.MarkReady || d.HandOffReview || d.Ask || d.AskVerify) && d.OwnerReviewAt.After(rec.OwnerReviewAt) {
 		if err := setOwnerReviewAt(recPath, d.OwnerReviewAt); err != nil {
 			return p, err
 		}
@@ -280,7 +288,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		d.Seq = rec.RoundSeq
 	}
 	p.Decision, p.Reason = d, d.Reason
-	if !d.Act && !d.Cap && !d.Promote && !d.Ask && !d.AskVerify {
+	if !d.Act && !d.Cap && !d.MarkReady && !d.HandOffReview && !d.Ask && !d.AskVerify {
 		return complete()
 	}
 	if d.Ask || d.AskVerify {
@@ -310,15 +318,36 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		}
 		return complete()
 	}
-	if d.Promote {
+	if d.MarkReady {
 		w, err := writer()
 		if err != nil {
 			return p, acting(err)
 		}
-		if err := promote(ctx, w, owner, repo, pr, cfg.ReviewersBut(ac.Owner), d); err != nil {
+		// Recorded first: if MarkReady succeeds on GitHub before a local
+		// error or crash, the next pass still sees the Ready transition time
+		// rather than losing the Ready-phase grace window; if MarkReady fails
+		// and the pull request stays a draft, the next retry overwrites it.
+		if err := setReadyAt(recPath, now); err != nil {
+			return p, err
+		}
+		if err := publish.MarkReady(ctx, w, pr.ID); err != nil {
+			return p, acting(err)
+		}
+		p.MarkedReady, p.Reason = true, d.Reason
+		return complete()
+	}
+	if d.HandOffReview {
+		w, err := writer()
+		if err != nil {
+			return p, acting(err)
+		}
+		if err := handOffReview(ctx, w, owner, repo, pr, cfg.ReviewersBut(ac.Owner), d); err != nil {
 			return p, acting(err)
 		}
 		p.Promoted, p.Reason = true, "ready for review: "+d.Reason
+		if err := setReadyHandedOff(recPath); err != nil {
+			return p, err
+		}
 		return complete()
 	}
 	if d.Cap {
@@ -329,8 +358,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	if err := full.Validate(); err != nil {
 		return p, fmt.Errorf("repo config %s: %w", cfg.Name, err)
 	}
-	prior := d.BaseSHA != "" && priorMergeReviewCoverage(pr, rec, policy.ReviewBot, policy.Now, policy.Settle)
-	t := resolveTaskWithPrior(ac, full, pr, d, prior)
+	t := resolveTask(ac, full, pr, d)
 	t.Issued = now
 	if err := t.Validate(); err != nil {
 		return p, fmt.Errorf("resolve task: %w", err)
@@ -377,7 +405,8 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 			return p, acting(fmt.Errorf("take the %s label off: %w", ac.CapLabel, err))
 		}
 	}
-	if err := recordPlannedRound(recPath, pr.HeadSHA, t.ID, d, opts.Sync); err != nil {
+	headReviewed := !pr.IsDraft && resolve.HeadReviewed(pr, policy.ReviewBot, now, reviewSettle)
+	if err := recordPlannedRound(recPath, pr.HeadSHA, pr.IsDraft, headReviewed, t.ID, d, opts.Sync); err != nil {
 		return p, err
 	}
 	taskFile := filepath.Join(tasks, name+".json")
@@ -388,13 +417,11 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	return complete()
 }
 
-// promote takes a draft out of draft and asks the repository's reviewers
-// to review it, with a note saying why. The note is checked before anything
-// is written. Taking it out of draft comes last, since only a draft is
-// promoted: a step that failed after it went ready would never be tried
-// again. Asking twice is harmless, and the note goes out once per head: a
-// retry finds the one an earlier try posted.
-func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr resolve.PR, reviewers []string, d resolve.Decision) error {
+// handOffReview completes Step 2 on a ready pull request: checks the ready
+// note before anything is written, requests the repository's reviewers, and
+// posts the ready note. Requesting reviewers runs before posting the note so
+// a retry after a partial failure never posts duplicate notes.
+func handOffReview(ctx context.Context, w githubapp.Client, owner, repo string, pr resolve.PR, reviewers []string, d resolve.Decision) error {
 	body := publish.ReadyNote(pr.HeadSHA, d.Note)
 	if err := publish.CheckOutgoing(body); err != nil {
 		return err
@@ -402,26 +429,21 @@ func promote(ctx context.Context, w githubapp.Client, owner, repo string, pr res
 	if err := publish.RequestReview(ctx, w, owner, repo, pr.Number, reviewers); err != nil {
 		return err
 	}
-	if !d.Noted {
-		if err := publish.Comment(ctx, w, owner, repo, pr.Number, body); err != nil {
-			return err
-		}
-	}
-	return publish.MarkReady(ctx, w, pr.ID)
+	return publish.Comment(ctx, w, owner, repo, pr.Number, body)
 }
 
 // prRecord is the publisher's own state for one pull request: when the
-// resolver first saw its head and asked CodeRabbit to review it, a handoff
-// it started and hasn't finished, and whether it holds a change no
-// CodeRabbit review covers. A draft's wait for CodeRabbit counts from that
-// first sight: no date on a commit says when it was pushed, and whoever made
-// the commit set its dates.
+// resolver first saw its head, when Step 1 marked it ready, whether Step 2
+// reviewer handoff completed, when CodeRabbit was asked, a handoff it started
+// and hasn't finished, and whether it holds a change waiting on owner review.
 type prRecord struct {
-	HeadSHA       string    `json:"head_sha"`
-	At            time.Time `json:"at"`
-	AskedAt       time.Time `json:"asked_at,omitzero"`
-	VerifyAskedAt time.Time `json:"verify_asked_at,omitzero"`
-	Handoff       string    `json:"handoff,omitempty"`
+	HeadSHA        string    `json:"head_sha"`
+	At             time.Time `json:"at"`
+	ReadyAt        time.Time `json:"ready_at,omitzero"`
+	ReadyHandedOff bool      `json:"ready_handed_off,omitempty"`
+	AskedAt        time.Time `json:"asked_at,omitzero"`
+	VerifyAskedAt  time.Time `json:"verify_asked_at,omitzero"`
+	Handoff        string    `json:"handoff,omitempty"`
 	// Unreviewed is set once the publisher has pushed a change no
 	// CodeRabbit review covers, for good: the pull request holds it.
 	Unreviewed bool `json:"unreviewed,omitempty"`
@@ -443,7 +465,9 @@ type prRecord struct {
 	// Completed base-sync watermarks:
 	SyncedHead         string    `json:"synced_head,omitempty"`
 	SyncedBase         string    `json:"synced_base,omitempty"`
+	SyncedDraft        bool      `json:"synced_draft,omitempty"`
 	DraftSynced        bool      `json:"draft_synced,omitempty"`
+	ReviewedHead       string    `json:"reviewed_head,omitempty"`
 	CleanMergeHead     string    `json:"clean_merge_head,omitempty"`
 	ApprovedSyncAt     time.Time `json:"approved_sync_at,omitzero"`
 	SyncCommentID      int64     `json:"sync_comment_id,omitempty"`
@@ -459,10 +483,9 @@ type prRecord struct {
 
 	// Pending sync metadata recorded when PlanRoundWith plans a sync task,
 	// promoted into the watermarks above once Publish pushes its merge commit:
-	PublishedHead        string    `json:"published_head,omitempty"`
 	PlannedSyncTask      string    `json:"planned_sync_task,omitempty"`
 	PlannedDraftSync     bool      `json:"planned_draft_sync,omitempty"`
-	PlannedPriorReviewed bool      `json:"planned_prior_reviewed,omitempty"`
+	PlannedSyncDraft     bool      `json:"planned_sync_draft,omitempty"`
 	PlannedApprovedAt    time.Time `json:"planned_approved_at,omitzero"`
 	PlannedSyncCommentID int64     `json:"planned_sync_comment_id,omitempty"`
 
@@ -568,6 +591,9 @@ func Adopt(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs,
 				rec.OwnerCommentID = c.DatabaseID
 			}
 		}
+		if !pr.IsDraft {
+			rec.ReadyHandedOff = true
+		}
 	}
 	rec.Adopted, rec.Branch = true, pr.HeadRef
 	if err := writePRRecord(recPath, rec); err != nil {
@@ -639,10 +665,16 @@ func headSeen(path, head string, now time.Time) (prRecord, error) {
 		if r.VerifyAskedAt.After(now) {
 			r.VerifyAskedAt = time.Time{}
 		}
+		if r.ReadyAt.After(now) {
+			r.ReadyAt = time.Time{}
+		}
 		return r, nil
 	}
 	if r.VerifyAskedAt.After(now) {
 		r.VerifyAskedAt = time.Time{}
+	}
+	if r.ReadyAt.After(now) {
+		r.ReadyAt = time.Time{}
 	}
 	r.HeadSHA, r.At, r.AskedAt, r.Answered = head, now, time.Time{}, nil
 	if r.RoundSeqHead != head {
@@ -704,7 +736,7 @@ func capHandoffWhy(d resolve.Decision, owner, repo string, number int) string {
 	return b.String()
 }
 
-func recordPlannedRound(path, headSHA, taskID string, d resolve.Decision, forceSync bool) error {
+func recordPlannedRound(path, headSHA string, prIsDraft, headReviewed bool, taskID string, d resolve.Decision, forceSync bool) error {
 	r, err := readPRRecord(path)
 	if err != nil {
 		return err
@@ -716,27 +748,17 @@ func recordPlannedRound(path, headSHA, taskID string, d resolve.Decision, forceS
 		r.OwnerReviewAt = d.OwnerReviewAt
 	}
 	r.RoundSeqHead = headSHA
+	if headReviewed && headSHA != "" {
+		r.ReviewedHead = headSHA
+	}
 	if d.BaseSHA != "" {
 		draftSync := d.DraftSync && d.SyncCommentID == 0 && !forceSync
-		priorReviewed := draftSync && d.PriorReviewed
-		r.PlannedSyncTask, r.PlannedDraftSync, r.PlannedPriorReviewed = taskID, draftSync, priorReviewed
+		r.PlannedSyncTask, r.PlannedDraftSync, r.PlannedSyncDraft = taskID, draftSync, prIsDraft
 		r.PlannedApprovedAt, r.PlannedSyncCommentID = d.ApprovedAt, d.SyncCommentID
 	} else if r.PlannedSyncTask != "" {
-		r.PlannedSyncTask, r.PlannedDraftSync, r.PlannedPriorReviewed = "", false, false
+		r.PlannedSyncTask, r.PlannedDraftSync, r.PlannedSyncDraft = "", false, false
 		r.PlannedApprovedAt, r.PlannedSyncCommentID = time.Time{}, 0
 	}
-	return writePRRecord(path, r)
-}
-
-func setPublishedHead(path, head string) error {
-	if head == "" {
-		return nil
-	}
-	r, err := readPRRecord(path)
-	if err != nil {
-		return err
-	}
-	r.PublishedHead = head
 	return writePRRecord(path, r)
 }
 
@@ -761,16 +783,14 @@ func finishSyncRecord(path string, t task.Task, res task.Result, commit string, 
 		r.RoundSeq = t.PR.Round
 	}
 	r.RoundSeqHead = ""
-	r.SyncedHead, r.SyncedBase = commit, res.MergeParent
-	priorCovered := (t.PR != nil && t.PR.PriorReviewed) || (r.PlannedSyncTask == t.ID && r.PlannedPriorReviewed) || r.PublishedHead == commit
-	if commit != "" && !r.Unreviewed && (!res.CleanMerge || (verifiedCleanMerge && priorCovered)) {
-		r.PublishedHead = commit
-	}
+	sameSyncedHead := commit != "" && r.SyncedHead == commit && r.PlannedSyncTask != t.ID
+	isDraftSync := (r.PlannedSyncTask == t.ID && (r.PlannedDraftSync || r.PlannedSyncDraft)) || (sameSyncedHead && r.SyncedDraft)
+	r.SyncedHead, r.SyncedBase, r.SyncedDraft = commit, res.MergeParent, isDraftSync
 	r.ConflictHead, r.ConflictFirstSeen = "", time.Time{}
 	r.ConflictBaseSHA, r.ConflictBaseSeen = "", time.Time{}
 	pureVerifiedClean := verifiedCleanMerge && res.CleanMerge && t.PR != nil && t.PR.IsPureSync()
-	reviewedGateASync := (r.PlannedSyncTask == t.ID && r.PlannedDraftSync && r.PlannedPriorReviewed) || r.CleanMergeHead == commit
-	if reviewedGateASync && pureVerifiedClean {
+	priorHeadReviewed := t.PR != nil && t.PR.HeadSHA != "" && (r.ReviewedHead == t.PR.HeadSHA || slices.Contains(r.CountedHeads, t.PR.HeadSHA) || r.CleanMergeHead == t.PR.HeadSHA)
+	if pureVerifiedClean && !isDraftSync && (priorHeadReviewed || (commit != "" && r.CleanMergeHead == commit)) {
 		r.CleanMergeHead = commit
 	} else if r.CleanMergeHead == commit {
 		r.CleanMergeHead = ""
@@ -785,7 +805,7 @@ func finishSyncRecord(path string, t task.Task, res task.Result, commit string, 
 		if r.PlannedSyncCommentID > r.SyncCommentID {
 			r.SyncCommentID = r.PlannedSyncCommentID
 		}
-		r.PlannedSyncTask, r.PlannedDraftSync, r.PlannedPriorReviewed = "", false, false
+		r.PlannedSyncTask, r.PlannedDraftSync, r.PlannedSyncDraft = "", false, false
 		r.PlannedApprovedAt, r.PlannedSyncCommentID = time.Time{}, 0
 	}
 	return writePRRecord(path, r)
@@ -873,6 +893,26 @@ func setVerifyAsked(path string, now time.Time) error {
 		return err
 	}
 	r.VerifyAskedAt = now
+	return writePRRecord(path, r)
+}
+
+// setReadyAt records when Step 1 marked the draft pull request ready for review.
+func setReadyAt(path string, now time.Time) error {
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
+	}
+	r.ReadyAt = now
+	return writePRRecord(path, r)
+}
+
+// setReadyHandedOff records that Step 2 reviewer handoff has completed.
+func setReadyHandedOff(path string) error {
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
+	}
+	r.ReadyHandedOff = true
 	return writePRRecord(path, r)
 }
 
@@ -1031,21 +1071,7 @@ func roleOf(c resolve.Comment, owner string, bots, mates []string) string {
 	return task.RoleOther
 }
 
-func priorMergeReviewCoverage(pr resolve.PR, rec prRecord, reviewBot string, now time.Time, settle time.Duration) bool {
-	if resolve.HeadReviewed(pr, reviewBot, now, settle) {
-		return true
-	}
-	if rec.Unreviewed || pr.HeadSHA == "" {
-		return false
-	}
-	return rec.PublishedHead == pr.HeadSHA || rec.CleanMergeHead == pr.HeadSHA
-}
-
 func resolveTask(ac app.Config, cfg repoconfig.Config, pr resolve.PR, d resolve.Decision) task.Task {
-	return resolveTaskWithPrior(ac, cfg, pr, d, false)
-}
-
-func resolveTaskWithPrior(ac app.Config, cfg repoconfig.Config, pr resolve.PR, d resolve.Decision, priorReviewed bool) task.Task {
 	title := pr.Title
 	if title == "" && pr.Body == "" {
 		title = fmt.Sprintf("PR #%d", pr.Number)
@@ -1058,7 +1084,7 @@ func resolveTaskWithPrior(ac app.Config, cfg repoconfig.Config, pr resolve.PR, d
 		Ticket: task.Ticket{Source: task.SourceGitHubPR, Key: strings.TrimPrefix(pr.HeadRef, publish.BranchPrefix),
 			URL: pr.URL, Title: title, Body: pr.Body},
 		Budget: cfg.Budget,
-		PR:     &task.PullRequest{Number: pr.Number, HeadRef: pr.HeadRef, HeadSHA: pr.HeadSHA, BaseSHA: d.BaseSHA, Round: d.Seq, PriorReviewed: priorReviewed},
+		PR:     &task.PullRequest{Number: pr.Number, HeadRef: pr.HeadRef, HeadSHA: pr.HeadSHA, BaseSHA: d.BaseSHA, Round: d.Seq},
 	}
 	if cfg := cfg.WithDefaults(); cfg.Validate() == nil {
 		t.RepoConfig = cfg

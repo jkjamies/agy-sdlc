@@ -231,22 +231,19 @@ func TestTheOrchestratorsHandoffKeepsAHeldDraft(t *testing.T) {
 
 func TestARoundNeverReadiesAHeldDraft(t *testing.T) {
 	t.Parallel()
-	// CodeRabbit reviewed the head long ago, and nothing is left to fix: a
-	// draft that wasn't held would go ready now.
+	// A held draft stays a draft until the owner makes it ready, with zero
+	// CodeRabbit asks while Draft.
 	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary())}
 	plan, dirs := planOn(t, f)
 	if err := setUnreviewed(dirs.pr("kw", 7)); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := plan(); err != nil || !p.Asked || p.Promoted {
-		t.Fatalf("PlanRound() = %+v, %v; CodeRabbit is asked about the head, for the owner to read", p, err)
-	}
 	p, err := plan()
-	if err != nil || p.Asked || p.Promoted || !strings.Contains(p.Reason, "until the owner makes it ready") {
-		t.Fatalf("PlanRound() = %+v, %v; it stays a draft for the owner", p, err)
+	if err != nil || p.Asked || p.MarkedReady || p.Promoted || !strings.Contains(p.Reason, "until the owner makes it ready") {
+		t.Fatalf("PlanRound() = %+v, %v; it stays a draft for the owner with zero asks", p, err)
 	}
-	if w := f.writes(); len(w) != 1 || w[0] != "POST /repos/o/r/issues/7/comments" {
-		t.Fatalf("writes = %v; the ask alone", w)
+	if w := f.writes(); len(w) != 0 {
+		t.Fatalf("writes = %v; a held draft writes nothing", w)
 	}
 }
 

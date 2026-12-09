@@ -439,9 +439,9 @@ func TestPublishedRecordIsDoneOnlyWhenEveryStepIs(t *testing.T) {
 		{"opened as a draft", newTask, Published{Commit: "abc", PR: 7, Draft: true, Labeled: true}, true},
 		{"bypassed draft not handed off", newTask, Published{Commit: "abc", PR: 7, Draft: true, Labeled: true, Bypassed: "major finding"}, false},
 		{"bypassed draft handed off", newTask, Published{Commit: "abc", PR: 7, Draft: true, Labeled: true, Bypassed: "major finding", HandedOff: true}, true},
-		// Opened ready, where drafts can't be, or before drafts: it asks now.
-		{"opened ready, review not asked", newTask, Published{Commit: "abc", PR: 7, Labeled: true}, false},
-		{"opened ready, review asked", newTask, Published{Commit: "abc", PR: 7, Labeled: true, ReviewRequested: true}, true},
+		// Opened ready, where drafts can't be: Step 2 requests reviewers after CodeRabbit settles.
+		{"opened ready, not labeled", newTask, Published{Commit: "abc", PR: 7}, false},
+		{"opened ready, labeled", newTask, Published{Commit: "abc", PR: 7, Labeled: true}, true},
 		{"fix pushed, threads not answered", fix, Published{Commit: "abc", Replied: []string{"T1"}}, false},
 		{"fix pushed and answered", fix, Published{Commit: "abc", Answered: true}, true},
 		{"handed off without a push", fix, Published{HandedOff: true}, true},
@@ -870,7 +870,7 @@ func TestPublishSyncRecordFailureStaysIncompleteAndWaitsForPRLock(t *testing.T) 
 	}
 
 	// Repair prs/<repo>-7.json and hold pr-kw-7 briefly so Publish waits on lock.AcquireWait.
-	if err := writePRRecord(prPath, prRecord{HeadSHA: sha, PlannedSyncTask: syncTask.ID, PlannedDraftSync: true, PlannedPriorReviewed: true}); err != nil {
+	if err := writePRRecord(prPath, prRecord{HeadSHA: sha, ReadyAt: time.Now().Add(-time.Minute), PlannedSyncTask: syncTask.ID, CountedHeads: []string{sha}}); err != nil {
 		t.Fatal(err)
 	}
 	releasePR, err := lock.Acquire(dirs.locks(), "pr-kw-7")
@@ -885,7 +885,7 @@ func TestPublishSyncRecordFailureStaysIncompleteAndWaitsForPRLock(t *testing.T) 
 		t.Fatalf("Publish(retry under PR lock) = %+v, %v; want Answered=true", pub2, err)
 	}
 	rec, err := readPRRecord(prPath)
-	if err != nil || rec.SyncedHead != pushedSHA || rec.SyncedBase != baseB || !rec.DraftSynced || rec.CleanMergeHead != pushedSHA || rec.PlannedSyncTask != "" {
+	if err != nil || rec.SyncedHead != pushedSHA || rec.SyncedBase != baseB || rec.CleanMergeHead != pushedSHA || rec.PlannedSyncTask != "" {
 		t.Fatalf("prRecord after retry = %+v, %v", rec, err)
 	}
 	// Simulate a retry after finishSyncRecord already succeeded and cleared
@@ -899,7 +899,7 @@ func TestPublishSyncRecordFailureStaysIncompleteAndWaitsForPRLock(t *testing.T) 
 		t.Fatalf("Publish(retry after sync-record write) = %+v, %v", pubRetry, err)
 	}
 	recAfter, err := readPRRecord(prPath)
-	if err != nil || recAfter.SyncedHead != pushedSHA || recAfter.CleanMergeHead != pushedSHA || !recAfter.DraftSynced {
+	if err != nil || recAfter.SyncedHead != pushedSHA || recAfter.CleanMergeHead != pushedSHA {
 		t.Fatalf("prRecord after post-sync retry = %+v, %v; want CleanMergeHead=%s preserved", recAfter, err, pushedSHA)
 	}
 	if _, err := Publish(context.Background(), ac, syncTask, cfg, dirs); !errors.Is(err, ErrAlreadyPublished) {
@@ -909,7 +909,7 @@ func TestPublishSyncRecordFailureStaysIncompleteAndWaitsForPRLock(t *testing.T) 
 
 func TestPublishRetriesPendingProblemsWithoutPushingTwice(t *testing.T) {
 	t.Parallel()
-	f := &fakeGitHub{t: t}
+	f := &fakeGitHub{t: t, failOn: "/issues/7/labels"}
 	ac, cfg, dirs := appOn(t, f)
 	issued := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	pushedSHA := strings.Repeat("c", 40)
@@ -936,42 +936,25 @@ func TestPublishRetriesPendingProblemsWithoutPushingTwice(t *testing.T) {
 		Branch:   "agy/KW-1",
 		Commit:   pushedSHA,
 		Draft:    true,
-		Labeled:  true,
-		Problems: []string{"record published head: prior failure"},
+		Problems: []string{"label: prior failure"},
 		Issued:   issued,
 	}
 	if err := writeJSON(dirs.record(newTk.ID), seed); err != nil {
 		t.Fatal(err)
 	}
-	prPath := dirs.pr(cfg.Name, 7)
-	if err := os.MkdirAll(filepath.Dir(prPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(prPath, []byte("{corrupt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	pub1, err := Publish(context.Background(), ac, newTk, cfg, dirs)
-	if err == nil || !strings.Contains(err.Error(), "record published head:") || len(pub1.Problems) == 0 {
-		t.Fatalf("Publish(corrupt pr record) = %+v, %v; want error and saved Problems", pub1, err)
-	}
-	if len(f.calls) != 0 {
-		t.Fatalf("calls on watermark failure = %v; want none", f.calls)
+	if err == nil || len(pub1.Problems) == 0 || pub1.Labeled {
+		t.Fatalf("Publish(failing label) = %+v, %v; want error and saved Problems", pub1, err)
 	}
 
-	if err := writePRRecord(prPath, prRecord{HeadSHA: pushedSHA}); err != nil {
-		t.Fatal(err)
-	}
+	f.failOn = ""
 	pub2, err := Publish(context.Background(), ac, newTk, cfg, dirs)
-	if err != nil || len(pub2.Problems) != 0 || pub2.Commit != pushedSHA || pub2.PR != 7 {
+	if err != nil || len(pub2.Problems) != 0 || pub2.Commit != pushedSHA || pub2.PR != 7 || !pub2.Labeled {
 		t.Fatalf("Publish(retry pending Problems) = %+v, %v; want cleared Problems without re-push", pub2, err)
 	}
-	if len(f.calls) != 0 {
-		t.Fatalf("calls on retry = %v; must not push, open, or label again", f.calls)
-	}
-	rec, err := readPRRecord(prPath)
-	if err != nil || rec.PublishedHead != pushedSHA {
-		t.Fatalf("prRecord after retry = %+v, %v; want PublishedHead=%s", rec, err, pushedSHA)
+	if w := f.writes(); len(w) != 2 || w[0] != "POST /repos/o/r/issues/7/labels" || w[1] != "POST /repos/o/r/issues/7/labels" {
+		t.Fatalf("writes = %v; must only retry labeling without pushing or opening again", w)
 	}
 	if _, err := Publish(context.Background(), ac, newTk, cfg, dirs); !errors.Is(err, ErrAlreadyPublished) {
 		t.Fatalf("third Publish() = %v, want ErrAlreadyPublished", err)

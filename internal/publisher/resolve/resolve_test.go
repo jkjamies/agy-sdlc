@@ -150,26 +150,24 @@ func TestBehindBaseSyncsOnlyAtLifecycleGates(t *testing.T) {
 		t.Fatalf("Gate B while UNKNOWN = %+v", d)
 	}
 
-	// Gate A: a behind draft waits for CodeRabbit first, syncs once right before
-	// promotion, and skips re-asking CodeRabbit when CleanMerge is true.
+	// Gate A: a behind draft runs base sync while still Draft without asking
+	// CodeRabbit, then marks Ready (Step 1) once DraftSynced is set.
 	draft := draftPR(reviewed)
-	draft.BaseRef, draft.BaseSHA, draft.Behind, draft.Mergeable = "main", baseCommit, true, "MERGEABLE"
+	draft.BaseRef, draft.BaseSHA, draft.Behind, draft.Mergeable = "main", "", false, "MERGEABLE"
+	draft.MergeState = "BEHIND"
 	dp := draftPolicy(6)
-	if d := Decide(draft, dp); d.Act || d.Promote {
-		t.Fatalf("Gate A before CodeRabbit review = %+v; must wait for review first", d)
-	}
-	draft.Comments = []Comment{byCodeRabbit(fixture(t, "summary-limited.md"), 3)}
-	draft.BaseSHA, draft.Behind, draft.MergeState = "", false, "BEHIND"
-	if d := Decide(draft, dp); d.Act || d.Promote || !strings.Contains(d.Reason, "waiting for GitHub") {
+	dp.AskReview, dp.AskMarker = true, "<!-- agy-sdlc:review-asked "+reviewed+" -->"
+	dp.AskVerify, dp.VerifyMarker, dp.Risk = true, "<!-- agy-sdlc:verify-asked "+reviewed+" -->", "high"
+	if d := Decide(draft, dp); d.Act || d.MarkReady || d.Ask || d.AskVerify || !strings.Contains(d.Reason, "waiting for GitHub") {
 		t.Fatalf("Gate A while BaseSHA is missing = %+v; want wait instead of premature promotion", d)
 	}
 	draft.BaseSHA, draft.Behind, draft.MergeState, draft.Mergeable = baseCommit, true, "DRAFT", "UNKNOWN"
-	if d := Decide(draft, dp); d.Act || d.Promote || !strings.Contains(d.Reason, "waiting for GitHub") {
+	if d := Decide(draft, dp); d.Act || d.MarkReady || d.Ask || d.AskVerify || !strings.Contains(d.Reason, "waiting for GitHub") {
 		t.Fatalf("Gate A while Mergeable is UNKNOWN = %+v; want wait instead of premature promotion", d)
 	}
 	draft.Mergeable = "MERGEABLE"
-	if d := Decide(draft, dp); !d.Act || !d.DraftSync || !d.PriorReviewed || d.Unlabel || d.BaseSHA != baseCommit || d.Promote || d.Reason != "behind main at 2222222 before going ready" {
-		t.Fatalf("Gate A before promotion = %+v", d)
+	if d := Decide(draft, dp); !d.Act || !d.DraftSync || d.Unlabel || d.BaseSHA != baseCommit || d.MarkReady || d.Ask || d.AskVerify || d.Reason != "behind main at 2222222 before going ready" {
+		t.Fatalf("Gate A before going ready = %+v", d)
 	}
 	// When the owner's review lifts CapLabel on a behind draft, Gate A sets Unlabel=true.
 	labeledDraft := draft
@@ -178,40 +176,32 @@ func TestBehindBaseSyncsOnlyAtLifecycleGates(t *testing.T) {
 	labeledDraft.Reviews = []Review{{Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(5)}}
 	labeledPolicy := dp
 	labeledPolicy.Owner, labeledPolicy.CapLabel = "jkjamies", "needs-human"
-	if d := Decide(labeledDraft, labeledPolicy); !d.Act || !d.DraftSync || !d.PriorReviewed || !d.Unlabel || d.BaseSHA != baseCommit {
+	if d := Decide(labeledDraft, labeledPolicy); !d.Act || !d.DraftSync || !d.Unlabel || d.BaseSHA != baseCommit {
 		t.Fatalf("Gate A after owner review lifts cap label = %+v; want Unlabel=true", d)
 	}
-	// When Grace expires on an unreviewed draft behind main, Gate A still syncs
-	// once, with DraftSync=true and PriorReviewed=false so CleanMerge is not set.
-	unrevDraft := draftPR(limited)
-	unrevDraft.BaseRef, unrevDraft.BaseSHA, unrevDraft.Behind, unrevDraft.Mergeable = "main", baseCommit, true, "MERGEABLE"
-	unrevPolicy := draftPolicy(45)
-	if d := Decide(unrevDraft, unrevPolicy); !d.Act || !d.DraftSync || d.PriorReviewed || d.BaseSHA != baseCommit {
-		t.Fatalf("Gate A after Grace timeout without review = %+v; want DraftSync=true PriorReviewed=false", d)
-	}
-	// Once DraftSynced is set, another commit on main does not hold promotion back, even while Mergeable is UNKNOWN.
+	// Once DraftSynced is set, another commit on main does not hold Step 1 MarkReady back, even while Mergeable is UNKNOWN.
 	syncedDraft := dp
 	syncedDraft.DraftSynced = true
 	draft.BaseSHA, draft.Mergeable = nextBase, "UNKNOWN"
-	if d := Decide(draft, syncedDraft); !d.Promote || d.Act {
+	if d := Decide(draft, syncedDraft); !d.MarkReady || d.Act || d.Ask || d.AskVerify {
 		t.Fatalf("Gate A after DraftSynced = %+v", d)
 	}
 	draft.Mergeable = "MERGEABLE"
-	// A clean 2-parent merge waits for running checks, then promotes without
+	// CleanMerge on a Ready PR waits for running checks, then hands off without
 	// asking CodeRabbit to re-review the unchanged feature diff.
-	cleanDraft := draftPR(limited)
-	cleanDraft.BaseRef, cleanDraft.BaseSHA, cleanDraft.Mergeable = "main", baseCommit, "MERGEABLE"
-	cleanDraft.Checks = []Check{{Name: "ci", State: CheckRunning}}
+	cleanReady := readyPR(limited)
+	cleanReady.BaseRef, cleanReady.BaseSHA, cleanReady.Mergeable = "main", baseCommit, "MERGEABLE"
+	cleanReady.Checks = []Check{{Name: "ci", State: CheckRunning}}
 	cp := draftPolicy(5)
 	cp.AskReview, cp.AskMarker, cp.CheckGrace = true, "<!-- agy-sdlc:review-asked "+limited+" -->", 30*time.Minute
-	cp.AskVerify, cp.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+limited+" -->"
-	cp.DraftSynced, cp.CleanMerge = true, true
-	if d := Decide(cleanDraft, cp); d.Ask || d.AskVerify || d.Promote || !strings.Contains(d.Reason, "waiting for its checks") {
-		t.Fatalf("CleanMerge draft with running checks = %+v", d)
+	cp.AskVerify, cp.VerifyMarker, cp.Risk = true, "<!-- agy-sdlc:verify-asked "+limited+" -->", "high"
+	cp.CleanMerge = true
+	if d := Decide(cleanReady, cp); d.Ask || d.AskVerify || d.HandOffReview || !strings.Contains(d.Reason, "waiting for its checks") {
+		t.Fatalf("CleanMerge ready with running checks = %+v", d)
 	}
-	cleanDraft.Checks = []Check{{Name: "ci", State: CheckDone}}
-	if d := Decide(cleanDraft, cp); !d.Promote || d.Ask || d.AskVerify || !strings.Contains(d.Note, "Synced cleanly with main") {
-		t.Fatalf("CleanMerge draft with green checks = %+v", d)
+	cleanReady.Checks = []Check{{Name: "ci", State: CheckDone}}
+	if d := Decide(cleanReady, cp); !d.HandOffReview || d.Ask || d.AskVerify || !strings.Contains(d.Note, "Synced cleanly with main") {
+		t.Fatalf("CleanMerge ready with green checks = %+v", d)
 	}
 	// ForceSync on a behind draft syncs immediately.
 	forceDraft := dp
@@ -648,11 +638,28 @@ func draftPR(head string) PR {
 	return pr
 }
 
-// draftPolicy waits for CodeRabbit from minute 0, as of minute nowMin.
+// readyPR is a ready-for-review pull request with nothing to fix, at head.
+func readyPR(head string) PR {
+	pr := draftPR(head)
+	pr.IsDraft = false
+	return pr
+}
+
+// draftPolicy holds standard review and check grace settings from minute 0, as of minute nowMin.
 func draftPolicy(nowMin int) Policy {
 	p := policy
 	p.ReviewBot, p.HeadSeen, p.Grace, p.Settle, p.Now = CodeRabbit, at(0), 30*time.Minute, 2*time.Minute, at(nowMin)
 	p.ReadyMarker = "<!-- agy-sdlc:ready -->"
+	p.ReadyMarkerPrefix = "<!-- agy-sdlc:ready "
+	return p
+}
+
+// readyWaitPolicy is draftPolicy configured to wait for CodeRabbit on a Ready head
+// that has already been asked at minute 0.
+func readyWaitPolicy(nowMin int, head string) Policy {
+	p := draftPolicy(nowMin)
+	p.AskReview, p.AskMarker, p.AskedAt = true, "<!-- agy-sdlc:review-asked "+head+" -->", at(0)
+	p.ReadyMarker = "<!-- agy-sdlc:ready " + head + " -->"
 	return p
 }
 
@@ -684,7 +691,7 @@ func recentReview(head string, marks ...string) string {
 		"059e0a04e291ccd8917489a6fc3ef9ec6c647a0e and " + head + ".\n<!-- recent_review_end -->\n"
 }
 
-func TestADraftGoesReadyOnlyOnceCodeRabbitReviewedItsHead(t *testing.T) {
+func TestAReadyPRHandsOffOnlyOnceCodeRabbitReviewedItsHead(t *testing.T) {
 	t.Parallel()
 	limitedSummary := fixture(t, "summary-limited.md")
 	for name, c := range map[string]struct {
@@ -692,10 +699,10 @@ func TestADraftGoesReadyOnlyOnceCodeRabbitReviewedItsHead(t *testing.T) {
 		comments []Comment
 		reviews  []Review
 		now      int
-		promote  bool
+		handOff  bool
 	}{
 		"nothing from CodeRabbit yet": {head: reviewed, now: 5},
-		"its summary of this head":    {head: reviewed, comments: []Comment{byCodeRabbit(limitedSummary, 3)}, now: 6, promote: true},
+		"its summary of this head":    {head: reviewed, comments: []Comment{byCodeRabbit(limitedSummary, 3)}, now: 6, handOff: true},
 		// The rate-limit block names the head it would have reviewed; only
 		// the recent-review section is evidence of a review.
 		"rate-limited on this head": {head: limited, comments: []Comment{byCodeRabbit(limitedSummary, 3)}, now: 6},
@@ -709,21 +716,31 @@ func TestADraftGoesReadyOnlyOnceCodeRabbitReviewedItsHead(t *testing.T) {
 			comments: []Comment{byCodeRabbit(summaryHead+"between "+reviewed+" and "+limited+"\n"+recentReview(reviewed)[len(summaryHead):], 3)}, now: 6},
 		"a summary of this head, just edited": {head: reviewed, comments: []Comment{byCodeRabbit(limitedSummary, 5)}, now: 6},
 		"a paid plan's review of this head": {head: limited,
-			reviews: []Review{{Author: "coderabbitai", AuthorType: "Bot", State: "COMMENTED", SubmittedAt: at(4), Commit: limited}}, now: 5, promote: true},
+			reviews: []Review{{Author: "coderabbitai", AuthorType: "Bot", State: "COMMENTED", SubmittedAt: at(4), Commit: limited}}, now: 5, handOff: true},
 		"a paid plan's review of an older commit": {head: limited,
 			reviews: []Review{{Author: "coderabbitai", AuthorType: "Bot", State: "COMMENTED", SubmittedAt: at(4), Commit: reviewed}}, now: 5},
 		"a review of the head by a user who isn't the bot": {head: limited,
 			reviews: []Review{{Author: "coderabbitai", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(4), Commit: limited}}, now: 5},
 	} {
-		pr := draftPR(c.head)
+		pr := readyPR(c.head)
 		pr.Comments, pr.Reviews = c.comments, c.reviews
-		d := Decide(pr, draftPolicy(c.now))
-		if d.Promote != c.promote || d.Act || d.Cap {
-			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		d := Decide(pr, readyWaitPolicy(c.now, c.head))
+		if d.HandOffReview != c.handOff || d.Act || d.Cap {
+			t.Errorf("%s: Decide() = %+v, want HandOffReview %v", name, d, c.handOff)
 		}
-		if d.Promote && !strings.Contains(d.Note, "reviewed "+c.head[:7]) {
+		if d.HandOffReview && !strings.Contains(d.Note, "reviewed "+c.head[:7]) {
 			t.Errorf("%s: the note must say which head CodeRabbit reviewed: %q", name, d.Note)
 		}
+	}
+
+	// Already-reviewed Ready head (e.g. target repo left draft auto-review enabled)
+	// skips posting @coderabbitai review and hands off directly once settled.
+	already := readyPR(reviewed)
+	already.Comments = []Comment{byCodeRabbit(limitedSummary, 3)}
+	pNoAsk := readyWaitPolicy(6, reviewed)
+	pNoAsk.AskedAt = time.Time{}
+	if d := Decide(already, pNoAsk); !d.HandOffReview || d.Ask || d.AskVerify {
+		t.Fatalf("already-reviewed Ready head: Decide() = %+v; want HandOffReview without Ask", d)
 	}
 }
 
@@ -739,62 +756,72 @@ func TestOnlyCodeRabbitsOwnSummaryCounts(t *testing.T) {
 		"a later reply made to look like it": {byCodeRabbit(limitedSummary, 1),
 			{DatabaseID: 100, Author: "coderabbitai", AuthorType: "Bot", Body: recentReview(limited), CreatedAt: at(2), UpdatedAt: at(2)}},
 	} {
-		pr := draftPR(limited)
+		pr := readyPR(limited)
 		pr.Comments = comments
-		if d := Decide(pr, draftPolicy(10)); d.Promote {
+		if d := Decide(pr, readyWaitPolicy(10, limited)); d.HandOffReview {
 			t.Errorf("%s: Decide() = %+v; only CodeRabbit's own summary counts", name, d)
 		}
 	}
 }
 
-func TestADraftGoesReadyWhenNoReviewIsComing(t *testing.T) {
+func TestAReadyPRHandsOffWhenNoReviewIsComing(t *testing.T) {
 	t.Parallel()
 	skipped, limitedSummary := fixture(t, "summary-skipped.md"), fixture(t, "summary-limited.md")
 	for name, c := range map[string]struct {
 		comments []Comment
 		now      int
-		promote  bool
+		off      bool
+		handOff  bool
 		want     string
 	}{
-		"skipped":                       {[]Comment{byCodeRabbit(skipped, 1)}, 2, true, "skipped"},
-		"rate-limited, within the wait": {[]Comment{byCodeRabbit(limitedSummary, 1)}, 29, false, ""},
-		"rate-limited, past the wait":   {[]Comment{byCodeRabbit(limitedSummary, 1)}, 30, true, "rate-limited"},
-		"nothing, within the wait":      {nil, 29, false, ""},
-		"nothing, past the wait":        {nil, 30, true, "hasn't reviewed"},
+		"coderabbit_off hands off immediately":   {nil, 2, true, true, "CodeRabbit review is off"},
+		"stale draft skip waits while AskReview": {[]Comment{byCodeRabbit(skipped, 1)}, 10, false, false, ""},
+		"stale draft skip hands off past Grace":  {[]Comment{byCodeRabbit(skipped, 1)}, 30, false, true, "hasn't reviewed"},
+		"rate-limited, within the wait":          {[]Comment{byCodeRabbit(limitedSummary, 1)}, 29, false, false, ""},
+		"rate-limited, past the wait":            {[]Comment{byCodeRabbit(limitedSummary, 1)}, 30, false, true, "rate-limited"},
+		"nothing, within the wait":               {nil, 29, false, false, ""},
+		"nothing, past the wait":                 {nil, 30, false, true, "hasn't reviewed"},
 	} {
-		pr := draftPR(limited)
+		pr := readyPR(limited)
 		pr.Comments = c.comments
-		d := Decide(pr, draftPolicy(c.now))
-		if d.Promote != c.promote {
-			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		p := readyWaitPolicy(c.now, limited)
+		if c.off {
+			p.AskReview, p.AskedAt = false, time.Time{}
+		}
+		d := Decide(pr, p)
+		if d.HandOffReview != c.handOff {
+			t.Errorf("%s: Decide() = %+v, want HandOffReview %v", name, d, c.handOff)
 			continue
 		}
-		if c.promote && (!strings.Contains(d.Note, c.want) || !strings.Contains(d.Note, "CLI review")) {
-			t.Errorf("%s: the note %q must say why, and that the CLI review was clean", name, d.Note)
+		if c.handOff && !strings.Contains(d.Note, c.want) {
+			t.Errorf("%s: the note %q must contain %q", name, d.Note, c.want)
 		}
-		if !c.promote && !strings.Contains(d.Reason, "waiting") {
+		if !c.handOff && !strings.Contains(d.Reason, "waiting") {
 			t.Errorf("%s: Decide() = %+v; it must say it is waiting", name, d)
 		}
 	}
 }
 
-func TestTheWaitCountsFromWhenTheHeadWasSeen(t *testing.T) {
+func TestTheWaitCountsFromHeadSeenAndReadyAt(t *testing.T) {
 	t.Parallel()
-	pr := draftPR(limited)
+	pr := readyPR(limited)
 	for name, c := range map[string]struct {
 		seen    time.Time
+		readyAt time.Time
 		now     int
-		promote bool
+		handOff bool
 	}{
-		"seen 29 minutes ago":  {at(0), 29, false},
-		"seen 30 minutes ago":  {at(0), 30, true},
-		"never seen":           {time.Time{}, 59, false},
-		"seen after it is now": {at(40), 35, false},
+		"seen 29 minutes ago":                      {at(0), time.Time{}, 29, false},
+		"seen 30 minutes ago":                      {at(0), time.Time{}, 30, true},
+		"never seen":                               {time.Time{}, time.Time{}, 59, false},
+		"seen after it is now":                     {at(40), time.Time{}, 35, false},
+		"ready after head seen waits from ReadyAt": {at(0), at(25), 54, false},
+		"ready after head seen expires at +30m":    {at(0), at(25), 55, true},
 	} {
-		p := draftPolicy(c.now)
-		p.HeadSeen = c.seen
-		if d := Decide(pr, p); d.Promote != c.promote {
-			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		p := readyWaitPolicy(c.now, limited)
+		p.HeadSeen, p.ReadyAt = c.seen, c.readyAt
+		if d := Decide(pr, p); d.HandOffReview != c.handOff {
+			t.Errorf("%s: Decide() = %+v, want HandOffReview %v", name, d, c.handOff)
 		}
 	}
 }
@@ -804,7 +831,7 @@ func TestADraftWithCodeRabbitsThreadsGetsAFixRound(t *testing.T) {
 	pr := draftPR(reviewed)
 	pr.Comments = []Comment{byCodeRabbit(fixture(t, "summary-limited.md"), 1)}
 	pr.Threads = []Thread{thread(comment(1, "coderabbitai", "null check"))}
-	if d := Decide(pr, draftPolicy(10)); !d.Act || d.Promote {
+	if d := Decide(pr, draftPolicy(10)); !d.Act || d.MarkReady {
 		t.Fatalf("Decide() = %+v; threads to fix come before going ready", d)
 	}
 }
@@ -819,7 +846,7 @@ func TestAHandedOffDraftIsNotPromotedByTheResolver(t *testing.T) {
 	tooMany := draftPR(reviewed)
 	tooMany.ThreadsTruncated = true
 	for name, pr := range map[string]PR{"at the cap": atCap, "with too many threads": tooMany} {
-		if d := Decide(pr, draftPolicy(40)); !d.Cap || d.Promote || d.Act {
+		if d := Decide(pr, draftPolicy(40)); !d.Cap || d.MarkReady || d.Act {
 			t.Errorf("%s: Decide() = %+v", name, d)
 		}
 	}
@@ -836,44 +863,54 @@ func TestADraftThatWasReadyStaysADraft(t *testing.T) {
 	} {
 		pr := draftPR(reviewed)
 		pr.WasReady, pr.Comments = true, comments
-		if d := Decide(pr, draftPolicy(90)); d.Promote {
+		p := draftPolicy(90)
+		p.AskReview, p.AskVerify, p.Risk = true, true, "high"
+		if d := Decide(pr, p); d.MarkReady || d.Ask || d.AskVerify {
 			t.Errorf("%s: Decide() = %+v", name, d)
 		}
 	}
 }
 
-func TestAReadyPullRequestIsNeverPromotedAgain(t *testing.T) {
-	t.Parallel()
-	pr := draftPR(reviewed)
-	pr.IsDraft = false
-	pr.Comments = []Comment{byCodeRabbit(fixture(t, "summary-limited.md"), 1)}
-	if d := Decide(pr, draftPolicy(10)); d.Promote {
-		t.Fatalf("Decide() = %+v", d)
-	}
-}
-
-func TestTheReadyNoteGoesOutOncePerHead(t *testing.T) {
+func TestAReadyPullRequestHandsOffAtMostOnce(t *testing.T) {
 	t.Parallel()
 	note := func(author, head string) Comment {
 		return Comment{Author: author, AuthorType: "User", Body: "<!-- agy-sdlc:ready " + head + " -->\n" + agentMark + "\nReady for review.", CreatedAt: at(2)}
 	}
 	for name, c := range map[string]struct {
-		comments []Comment
-		noted    bool
+		comments  []Comment
+		handedOff bool
+		want      bool
 	}{
-		"no note yet":                       {nil, false},
-		"the agent's note on this head":     {[]Comment{note("jkjamies", reviewed)}, true},
-		"the agent's note on an older head": {[]Comment{note("jkjamies", limited)}, false},
-		"someone else's copy of it":         {[]Comment{note("someone", reviewed)}, false},
+		"no note and not recorded":              {nil, false, true},
+		"recorded ReadyHandedOff":               {nil, true, false},
+		"the agent's note on this head":         {[]Comment{note("jkjamies", reviewed)}, false, false},
+		"the agent's note on an older head":     {[]Comment{note("jkjamies", limited)}, false, false},
+		"someone else's copy of the ready note": {[]Comment{note("someone", reviewed)}, false, true},
 	} {
-		pr := draftPR(reviewed)
-		pr.Comments = append([]Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1)}, c.comments...)
-		p := draftPolicy(5)
-		p.ReadyMarker = "<!-- agy-sdlc:ready " + reviewed + " -->"
+		pr := readyPR(reviewed)
+		pr.Comments = append([]Comment{byCodeRabbit(recentReview(reviewed), 1)}, c.comments...)
+		p := readyWaitPolicy(10, reviewed)
+		p.ReadyHandedOff = c.handedOff
 		d := Decide(pr, p)
-		if !d.Promote || d.Noted != c.noted {
-			t.Errorf("%s: Decide() = %+v, want Noted %v", name, d, c.noted)
+		if d.HandOffReview != c.want {
+			t.Errorf("%s: Decide() = %+v, want HandOffReview %v", name, d, c.want)
 		}
+	}
+
+	// Post-Step-2 Ready fix round: after ReadyHandedOff is true, a new unreviewed
+	// Ready head still posts @coderabbitai review once (unless coderabbit_off),
+	// without re-running Step 2 or @coderabbitai verify.
+	prPost := readyPR(limited)
+	pPost := draftPolicy(10)
+	pPost.AskReview, pPost.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
+	pPost.AskVerify, pPost.VerifyMarker, pPost.Risk = true, "<!-- agy-sdlc:verify-asked "+limited+" -->", "high"
+	pPost.ReadyHandedOff = true
+	if d := Decide(prPost, pPost); !d.Ask || d.AskVerify || d.HandOffReview {
+		t.Fatalf("post-handoff unreviewed Ready head: Decide() = %+v; want Ask alone", d)
+	}
+	pPost.AskedAt = at(10)
+	if d := Decide(prPost, pPost); d.Ask || d.AskVerify || d.HandOffReview {
+		t.Fatalf("post-handoff after ask: Decide() = %+v; want quiet", d)
 	}
 }
 
@@ -883,13 +920,13 @@ func askedFor(head string, minute int) Comment {
 		Body: "@coderabbitai review\n\n<!-- agy-sdlc:review-asked " + head + " -->\n" + agentMark + "\n"}
 }
 
-func TestADraftAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
+func TestAReadyPRAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
 	t.Parallel()
 	skipped := fixture(t, "summary-skipped.md")
 	for name, c := range map[string]struct {
 		comments     []Comment
 		now          int
-		ask, promote bool
+		ask, handOff bool
 		note         string
 	}{
 		"not asked, skipped":            {comments: []Comment{byCodeRabbit(skipped, 1)}, now: 2, ask: true},
@@ -897,84 +934,56 @@ func TestADraftAsksCodeRabbitToReviewEachHeadOnce(t *testing.T) {
 		"asked about an older head":     {comments: []Comment{askedFor(reviewed, 2)}, now: 3, ask: true},
 		"someone else's copy of an ask": {comments: []Comment{{Author: "someone", Body: askedFor(limited, 2).Body, CreatedAt: at(2)}}, now: 3, ask: true},
 		"asked, the skip from before":   {comments: []Comment{byCodeRabbit(skipped, 1), askedFor(limited, 2)}, now: 20},
-		"asked, nothing in 30 minutes":  {comments: []Comment{byCodeRabbit(skipped, 1), askedFor(limited, 2)}, now: 32, promote: true, note: "within 30 minutes of being asked"},
+		"asked, nothing in 30 minutes":  {comments: []Comment{byCodeRabbit(skipped, 1), askedFor(limited, 2)}, now: 32, handOff: true, note: "within 30 minutes of being asked"},
 		// Asked long after the head was first seen: the wait counts from the ask.
 		"asked late": {comments: []Comment{askedFor(limited, 40)}, now: 60},
 		// CodeRabbit edits its one summary in place: the skip becomes a review.
 		"reviewed after being asked": {comments: []Comment{askedFor(limited, 2), byCodeRabbit(recentReview(limited), 5)},
-			now: 10, promote: true, note: "reviewed 8aeadfb"},
+			now: 10, handOff: true, note: "reviewed 8aeadfb"},
 	} {
-		pr := draftPR(limited)
+		pr := readyPR(limited)
 		pr.Comments = c.comments
 		p := draftPolicy(c.now)
 		p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
 		d := Decide(pr, p)
-		if d.Ask != c.ask || d.Promote != c.promote || d.Act || d.Cap {
-			t.Errorf("%s: Decide() = %+v, want Ask %v, Promote %v", name, d, c.ask, c.promote)
+		if d.Ask != c.ask || d.HandOffReview != c.handOff || d.Act || d.Cap {
+			t.Errorf("%s: Decide() = %+v, want Ask %v, HandOffReview %v", name, d, c.ask, c.handOff)
 		}
-		if c.promote && !strings.Contains(d.Note, c.note) {
+		if c.handOff && !strings.Contains(d.Note, c.note) {
 			t.Errorf("%s: note %q lacks %q", name, d.Note, c.note)
 		}
 	}
 }
 
-// heldPolicy is draftPolicy for a draft that holds a change no CodeRabbit
-// review covers, asking CodeRabbit about each head.
+// heldPolicy is draftPolicy for a draft that holds a change waiting on owner review.
 func heldPolicy(nowMin int, head string) Policy {
 	p := draftPolicy(nowMin)
 	p.AskReview, p.AskMarker, p.Held = true, "<!-- agy-sdlc:review-asked "+head+" -->", true
+	p.AskVerify, p.VerifyMarker, p.Risk = true, "<!-- agy-sdlc:verify-asked "+head+" -->", "high"
 	return p
 }
 
-func TestAHeldDraftIsAskedAboutButNeverReadied(t *testing.T) {
+func TestAHeldDraftNeverAsksCodeRabbitOrMarksReady(t *testing.T) {
 	t.Parallel()
-	// Nothing left to fix, and CodeRabbit reviewed the head long ago: a
-	// draft that wasn't held would go ready now.
+	// Unlabeled held draft stays a draft with zero CodeRabbit asks.
 	pr := draftPR(reviewed)
-	pr.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
-	if d := Decide(pr, heldPolicy(40, reviewed)); !d.Ask || d.Promote {
-		t.Fatalf("not asked yet: Decide() = %+v; want CodeRabbit asked, and no promotion", d)
+	if d := Decide(pr, heldPolicy(40, reviewed)); d.Ask || d.AskVerify || d.MarkReady || d.Act || d.Cap || !strings.Contains(d.Reason, "until the owner makes it ready") {
+		t.Fatalf("unlabeled held draft: Decide() = %+v; want held with zero asks", d)
 	}
-	pr.Comments = append(pr.Comments, askedFor(reviewed, 2))
-	if d := Decide(pr, heldPolicy(40, reviewed)); d.Ask || d.Promote || d.Act || d.Cap || !strings.Contains(d.Reason, "until the owner makes it ready") {
-		t.Fatalf("asked: Decide() = %+v; want it held for the owner", d)
-	}
-	off := heldPolicy(40, reviewed)
-	off.AskReview = false
-	pr.Comments = nil
-	if d := Decide(pr, off); d.Ask || d.Promote {
-		t.Fatalf("with CodeRabbit off: Decide() = %+v; nothing asks it, and nothing readies the draft", d)
-	}
-}
-
-func TestAHeldDraftWaitingForTheOwnerIsStillAskedAbout(t *testing.T) {
-	t.Parallel()
-	pr := draftPR(reviewed)
+	// Labeled held draft waits for a person with zero CodeRabbit asks.
 	pr.Labels, pr.CapLabeledAt = []string{"needs-human"}, at(1)
-	if d := Decide(pr, heldPolicy(40, reviewed)); !d.Ask || d.Act || d.Promote {
-		t.Fatalf("Decide() = %+v; a held draft gets CodeRabbit's review while it waits for the owner", d)
+	if d := Decide(pr, heldPolicy(40, reviewed)); d.Ask || d.AskVerify || d.MarkReady || d.Act || d.Reason != "the pull request is waiting for a person" {
+		t.Fatalf("labeled held draft: Decide() = %+v; want waiting with zero asks", d)
 	}
-	pr.Comments = []Comment{askedFor(reviewed, 2)}
-	if d := Decide(pr, heldPolicy(40, reviewed)); d.Ask || d.Promote || d.Act || d.Reason != "the pull request is waiting for a person" {
-		t.Fatalf("Decide() = %+v; once asked, it waits for the owner", d)
-	}
-	// One that waits for a person but isn't held, or isn't a draft, just waits.
-	pr.Comments = nil
-	unheld := heldPolicy(40, reviewed)
-	unheld.Held = false
+	// Ready PR labeled needs-human also waits with zero asks.
 	ready := pr
 	ready.IsDraft = false
-	for name, c := range map[string]struct {
-		pr PR
-		p  Policy
-	}{"not held": {pr, unheld}, "not a draft": {ready, heldPolicy(40, reviewed)}} {
-		if d := Decide(c.pr, c.p); d.Ask || d.AskVerify || d.Reason != "the pull request is waiting for a person" {
-			t.Errorf("%s: Decide() = %+v", name, d)
-		}
+	if d := Decide(ready, heldPolicy(40, reviewed)); d.Ask || d.AskVerify || d.HandOffReview || d.Reason != "the pull request is waiting for a person" {
+		t.Fatalf("labeled ready PR: Decide() = %+v; want waiting with zero asks", d)
 	}
 }
 
-func TestDraftVerifyAskAndNonBlockingPromotion(t *testing.T) {
+func TestReadyVerifyAskRiskGatingAndNonBlockingHandOff(t *testing.T) {
 	t.Parallel()
 	verifyComment := func(head string, minute int) Comment {
 		return Comment{
@@ -987,130 +996,107 @@ func TestDraftVerifyAskAndNonBlockingPromotion(t *testing.T) {
 		}
 	}
 
-	// 1. Normal draft with both AskReview and AskVerify fires both together,
-	// and someone else's copy of VerifyMarker does not suppress it.
-	pr := draftPR(limited)
-	pr.Comments = []Comment{{Author: "someone", AuthorType: "User", Body: verifyComment(limited, 2).Body, CreatedAt: at(2), UpdatedAt: at(2)}}
-	p := draftPolicy(2)
-	p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
-	p.AskVerify, p.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+limited+" -->"
-	if d := Decide(pr, p); !d.Ask || !d.AskVerify || d.Promote || d.Act {
-		t.Fatalf("normal draft both due: Decide() = %+v; want Ask and AskVerify", d)
+	// 1. Medium/high risk Ready PR with both AskReview and AskVerify fires both
+	// together, and someone else's copy of VerifyMarker does not suppress it.
+	for _, risk := range []string{"medium", "high"} {
+		pr := readyPR(limited)
+		pr.Comments = []Comment{{Author: "someone", AuthorType: "User", Body: verifyComment(limited, 2).Body, CreatedAt: at(2), UpdatedAt: at(2)}}
+		p := draftPolicy(2)
+		p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
+		p.AskVerify, p.VerifyMarker, p.Risk = true, "<!-- agy-sdlc:verify-asked "+limited+" -->", risk
+		if d := Decide(pr, p); !d.Ask || !d.AskVerify || d.HandOffReview || d.Act {
+			t.Fatalf("risk=%q Ready PR both due: Decide() = %+v; want Ask and AskVerify", risk, d)
+		}
 	}
 
-	// 2. When review is already asked (e.g. mid-pass partial retry), only AskVerify fires.
-	pMid := p
-	pMid.AskedAt = at(2)
-	if d := Decide(pr, pMid); d.Ask || !d.AskVerify || d.Promote {
+	// 2. Low-risk and untriaged (empty risk, e.g. adopted) Ready PRs skip Verify
+	// while still posting @coderabbitai review.
+	for _, risk := range []string{"", "low"} {
+		pr := readyPR(limited)
+		p := draftPolicy(2)
+		p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+limited+" -->"
+		p.AskVerify, p.VerifyMarker, p.Risk = true, "<!-- agy-sdlc:verify-asked "+limited+" -->", risk
+		if d := Decide(pr, p); !d.Ask || d.AskVerify || d.HandOffReview {
+			t.Fatalf("risk=%q Ready PR: Decide() = %+v; want Ask alone without AskVerify", risk, d)
+		}
+	}
+
+	// 3. When review is already asked (e.g. mid-pass partial retry), only AskVerify fires.
+	pr := readyPR(limited)
+	pMid := draftPolicy(2)
+	pMid.AskReview, pMid.AskMarker, pMid.AskedAt = true, "<!-- agy-sdlc:review-asked "+limited+" -->", at(2)
+	pMid.AskVerify, pMid.VerifyMarker, pMid.Risk = true, "<!-- agy-sdlc:verify-asked "+limited+" -->", "medium"
+	if d := Decide(pr, pMid); d.Ask || !d.AskVerify || d.HandOffReview {
 		t.Fatalf("mid-pass verify retry: Decide() = %+v; want AskVerify alone", d)
 	}
 
-	// 3. When CodeRabbit already reviewed the head, AskVerify fires once without
-	// asking review, then promotion proceeds immediately without waiting for Verify
-	// even if coderabbitai[bot] still has a running/failed verify check run.
-	revPR := draftPR(reviewed)
+	// 4. When CodeRabbit already reviewed the head (e.g. draft auto-review enabled),
+	// AskVerify fires once without asking review, then Step 2 hands off immediately
+	// without waiting for Verify even if coderabbitai[bot] has a running check run.
+	revPR := readyPR(reviewed)
 	revPR.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
 	revPR.Checks = []Check{{Name: "CodeRabbit Verify", By: "coderabbitai", State: CheckRunning}}
 	rp := draftPolicy(10)
 	rp.AskReview, rp.AskMarker = true, "<!-- agy-sdlc:review-asked "+reviewed+" -->"
-	rp.AskVerify, rp.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+reviewed+" -->"
-	if d := Decide(revPR, rp); d.Ask || !d.AskVerify || d.Promote {
-		t.Fatalf("already-reviewed draft before verify ask: Decide() = %+v; want AskVerify alone", d)
+	rp.AskVerify, rp.VerifyMarker, rp.Risk = true, "<!-- agy-sdlc:verify-asked "+reviewed+" -->", "high"
+	if d := Decide(revPR, rp); d.Ask || !d.AskVerify || d.HandOffReview {
+		t.Fatalf("already-reviewed Ready PR before verify ask: Decide() = %+v; want AskVerify alone", d)
 	}
-	// Agent's verify comment on PR marks verify asked and does not trigger owner activity.
 	revPR.Comments = append(revPR.Comments, verifyComment(reviewed, 5))
 	d := Decide(revPR, rp)
-	if d.Ask || d.AskVerify || !d.Promote || !d.OwnerReviewAt.IsZero() || !d.OwnerActivityAt.IsZero() {
-		t.Fatalf("after verify comment on reviewed draft: Decide() = %+v; want Promote without owner activity", d)
+	if d.Ask || d.AskVerify || !d.HandOffReview || !d.OwnerReviewAt.IsZero() || !d.OwnerActivityAt.IsZero() {
+		t.Fatalf("after verify comment on reviewed Ready PR: Decide() = %+v; want HandOffReview without owner activity", d)
 	}
 	// VerifyAskedAt in Policy also prevents re-asking even without the comment.
 	revPR.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
 	rp.VerifyAskedAt = at(5)
-	if d := Decide(revPR, rp); d.Ask || d.AskVerify || !d.Promote {
-		t.Fatalf("with persisted VerifyAskedAt: Decide() = %+v; want Promote", d)
+	if d := Decide(revPR, rp); d.Ask || d.AskVerify || !d.HandOffReview {
+		t.Fatalf("with persisted VerifyAskedAt: Decide() = %+v; want HandOffReview", d)
 	}
 
-	// 4. Held draft with coderabbit_off (AskReview=false) + AskVerify=true fires
-	// AskVerify once while labeled and unlabeled, and never promotes; CleanMerge
-	// on a held draft skips asking.
-	heldPR := draftPR(reviewed)
-	heldPR.Labels, heldPR.CapLabeledAt = []string{"needs-human"}, at(1)
-	hp := heldPolicy(10, reviewed)
-	hp.AskReview = false
-	hp.AskVerify, hp.VerifyMarker = true, "<!-- agy-sdlc:verify-asked "+reviewed+" -->"
-	if d := Decide(heldPR, hp); d.Ask || !d.AskVerify || d.Promote || d.Act {
-		t.Fatalf("labeled held draft (review off, verify on): Decide() = %+v; want AskVerify", d)
+	// 5. coderabbit_off (AskReview=false) + AskVerify=true on high-risk Ready PR
+	// posts Verify once and immediately hands off without waiting on CodeRabbit.
+	offPR := readyPR(reviewed)
+	op := draftPolicy(5)
+	op.AskReview = false
+	op.AskVerify, op.VerifyMarker, op.Risk = true, "<!-- agy-sdlc:verify-asked "+reviewed+" -->", "high"
+	if d := Decide(offPR, op); d.Ask || !d.AskVerify || d.HandOffReview {
+		t.Fatalf("Ready PR (review off, verify on, high risk): Decide() = %+v; want AskVerify alone", d)
 	}
-	hpClean := hp
-	hpClean.CleanMerge = true
-	if d := Decide(heldPR, hpClean); d.Ask || d.AskVerify || d.Promote {
-		t.Fatalf("CleanMerge held draft: Decide() = %+v; want skip", d)
-	}
-	heldPR.Comments = []Comment{verifyComment(reviewed, 2)}
-	if d := Decide(heldPR, hp); d.Ask || d.AskVerify || d.Promote || d.Reason != "the pull request is waiting for a person" || !d.OwnerActivityAt.IsZero() {
-		t.Fatalf("labeled held draft after verify ask: Decide() = %+v; want waiting without owner activity", d)
-	}
-	heldPR.Labels = nil
-	heldPR.Comments = nil
-	if d := Decide(heldPR, hp); d.Ask || !d.AskVerify || d.Promote {
-		t.Fatalf("unlabeled held draft (review off, verify on): Decide() = %+v; want AskVerify", d)
-	}
-	hp.VerifyAskedAt = at(2)
-	if d := Decide(heldPR, hp); d.Ask || d.AskVerify || d.Promote || !strings.Contains(d.Reason, "until the owner makes it ready") {
-		t.Fatalf("unlabeled held draft after VerifyAskedAt: Decide() = %+v; want held", d)
+	op.VerifyAskedAt = at(5)
+	if d := Decide(offPR, op); d.Ask || d.AskVerify || !d.HandOffReview {
+		t.Fatalf("Ready PR (review off, verify asked): Decide() = %+v; want HandOffReview", d)
 	}
 
-	// 5. Post-ready PR, WasReady draft, and non-held handoff never trigger AskVerify.
-	nonHeld := draftPR(reviewed)
-	nonHeld.Labels, nonHeld.CapLabeledAt = []string{"needs-human"}, at(1)
-	nhp := hp
-	nhp.Held = false
-	nhp.VerifyAskedAt = time.Time{}
-	if d := Decide(nonHeld, nhp); d.Ask || d.AskVerify || d.Reason != "the pull request is waiting for a person" {
-		t.Fatalf("non-held handoff: Decide() = %+v", d)
-	}
-	wasReady := draftPR(reviewed)
-	wasReady.WasReady = true
-	if d := Decide(wasReady, nhp); d.Ask || d.AskVerify || d.Promote {
-		t.Fatalf("WasReady draft: Decide() = %+v", d)
-	}
-	readyPR := draftPR(reviewed)
-	readyPR.IsDraft = false
-	if d := Decide(readyPR, nhp); d.Ask || d.AskVerify || d.Promote {
-		t.Fatalf("ready PR: Decide() = %+v", d)
-	}
-
-	// 6. Once-per-PR verify cap: a prior agent verify-asked comment for an earlier
-	// head suppresses AskVerify via VerifyMarkerPrefix, while a spoofed third-party
-	// comment does not; and a follow-up fix round commit (Agy-Round:) never triggers AskVerify.
+	// 6. First Ready head after Draft CI-fix (Agy-Round:) or Gate A sync (Agy-Sync:)
+	// still triggers one-time Verify before Step 2 handoff; subsequent Ready heads
+	// are suppressed by VerifyMarkerPrefix, VerifyAskedAt, or ReadyHandedOff.
 	head2 := strings.Repeat("d", 40)
-	prHead2 := draftPR(head2)
-	prHead2.Comments = []Comment{
-		{Author: "someone", AuthorType: "User", Body: verifyComment(limited, 2).Body, CreatedAt: at(2), UpdatedAt: at(2)},
-	}
+	prDraftFixed := readyPR(head2)
+	prDraftFixed.Commits = []Commit{{SHA: head2, Message: "chore: address review\n\nAgy-Round: 1\n", AuthoredAt: at(4)}}
 	p2 := draftPolicy(5)
 	p2.AskReview, p2.AskMarker = true, "<!-- agy-sdlc:review-asked "+head2+" -->"
-	p2.AskVerify, p2.VerifyMarker, p2.VerifyMarkerPrefix = true, "<!-- agy-sdlc:verify-asked "+head2+" -->", "<!-- agy-sdlc:verify-asked "
-	if d := Decide(prHead2, p2); !d.Ask || !d.AskVerify {
+	p2.AskVerify, p2.VerifyMarker, p2.VerifyMarkerPrefix, p2.Risk = true, "<!-- agy-sdlc:verify-asked "+head2+" -->", "<!-- agy-sdlc:verify-asked ", "high"
+	if d := Decide(prDraftFixed, p2); !d.Ask || !d.AskVerify {
+		t.Fatalf("first Ready head after Draft CI-fix must still trigger Verify: Decide() = %+v", d)
+	}
+	// Spoofed third-party verify marker on an earlier head does not suppress Verify.
+	prDraftFixed.Comments = []Comment{{Author: "someone", AuthorType: "User", Body: verifyComment(limited, 2).Body, CreatedAt: at(2), UpdatedAt: at(2)}}
+	if d := Decide(prDraftFixed, p2); !d.Ask || !d.AskVerify {
 		t.Fatalf("spoofed prior-head verify marker must not suppress AskVerify: Decide() = %+v", d)
 	}
-	prHead2.Comments = append(prHead2.Comments, verifyComment(limited, 3))
-	if d := Decide(prHead2, p2); !d.Ask || d.AskVerify {
+	// Prior agent verify marker across heads suppresses Verify.
+	prDraftFixed.Comments = append(prDraftFixed.Comments, verifyComment(limited, 3))
+	if d := Decide(prDraftFixed, p2); !d.Ask || d.AskVerify {
 		t.Fatalf("prior agent verify marker across heads must suppress AskVerify: Decide() = %+v", d)
-	}
-	// Follow-up agent fix round commit (Agy-Round:) skips AskVerify even with no prior marker.
-	prFixHead := draftPR(head2)
-	prFixHead.Commits = []Commit{{SHA: head2, Message: "chore: address review\n\nAgy-Round: 1\n", AuthoredAt: at(4)}}
-	if d := Decide(prFixHead, p2); !d.Ask || d.AskVerify {
-		t.Fatalf("fix round commit must not trigger AskVerify: Decide() = %+v", d)
 	}
 }
 
-func TestWithoutCodeRabbitADraftGoesReadyAtOnce(t *testing.T) {
+func TestWithoutCodeRabbitAReadyPRHandsOffAtOnce(t *testing.T) {
 	t.Parallel()
 	p := draftPolicy(1)
-	p.ReviewBot = ""
-	if d := Decide(draftPR(reviewed), p); !d.Promote || !strings.Contains(d.Note, "Nothing is left to do") {
+	p.ReviewBot, p.AskReview, p.AskVerify, p.Risk = "", true, true, "high"
+	if d := Decide(readyPR(reviewed), p); !d.HandOffReview || d.Ask || d.AskVerify || !strings.Contains(d.Note, "Nothing is left to do") {
 		t.Fatalf("Decide() = %+v", d)
 	}
 }
@@ -1141,9 +1127,9 @@ func TestOnlyTheOwnersMarkedCommentsAreTheAgents(t *testing.T) {
 	if d := Decide(capped, policy); !d.Cap {
 		t.Fatalf("Decide() = %+v; the owner's copy of a handoff doesn't stop one", d)
 	}
-	draft := draftPR(reviewed)
-	draft.Comments = []Comment{byCodeRabbit(fixture(t, "summary-skipped.md"), 1), unmarked(3, "<!-- agy-sdlc:ready -->")}
-	if d := Decide(draft, draftPolicy(5)); !d.Promote || d.Noted {
+	ready := readyPR(reviewed)
+	ready.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1), unmarked(3, "<!-- agy-sdlc:ready "+reviewed+" -->")}
+	if d := Decide(ready, readyWaitPolicy(5, reviewed)); !d.HandOffReview {
 		t.Fatalf("Decide() = %+v; the owner's copy of the ready note isn't the agent's", d)
 	}
 }
@@ -1202,7 +1188,7 @@ func TestTheReviewedHeadIsReadOnlyInItsSection(t *testing.T) {
 	for name, c := range map[string]struct {
 		head, body string
 		now        int
-		promote    bool
+		handOff    bool
 	}{
 		"named after the section ends": {limited, summaryHead + "<!-- recent_review_start -->\nno range here\n<!-- recent_review_end -->\n" +
 			"between " + reviewed + " and " + limited + "\n", 10, false},
@@ -1210,10 +1196,10 @@ func TestTheReviewedHeadIsReadOnlyInItsSection(t *testing.T) {
 		"no head, no section":       {"", summaryHead + "Walkthrough", 10, false},
 		"settled to the minute":     {limited, recentReview(limited), 3, true},
 	} {
-		pr := draftPR(c.head)
+		pr := readyPR(c.head)
 		pr.Comments = []Comment{byCodeRabbit(c.body, 1)}
-		if d := Decide(pr, draftPolicy(c.now)); d.Promote != c.promote {
-			t.Errorf("%s: Decide() = %+v, want Promote %v", name, d, c.promote)
+		if d := Decide(pr, readyWaitPolicy(c.now, c.head)); d.HandOffReview != c.handOff {
+			t.Errorf("%s: Decide() = %+v, want HandOffReview %v", name, d, c.handOff)
 		}
 	}
 }
@@ -1431,14 +1417,13 @@ func TestEmptyThreadUnfinishedAndWaitCases(t *testing.T) {
 	behindDraft.BaseRef = "main"
 	behindDraft.Behind = true
 	behindDraft.BaseSHA = ""
-	behindDraft.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
 	pWait := draftPolicy(10)
-	if d := Decide(behindDraft, pWait); d.Act || d.Promote || d.Reason != "waiting for GitHub to check whether it merges cleanly" {
+	if d := Decide(behindDraft, pWait); d.Act || d.MarkReady || d.Reason != "waiting for GitHub to check whether it merges cleanly" {
 		t.Fatalf("behind draft without BaseSHA Decide() = %+v", d)
 	}
 	behindDraft.BaseSHA = baseCommit
 	behindDraft.Mergeable = "UNKNOWN"
-	if d := Decide(behindDraft, pWait); d.Act || d.Promote || d.Reason != "waiting for GitHub to check whether it merges cleanly" {
+	if d := Decide(behindDraft, pWait); d.Act || d.MarkReady || d.Reason != "waiting for GitHub to check whether it merges cleanly" {
 		t.Fatalf("behind draft with UNKNOWN mergeable Decide() = %+v", d)
 	}
 
@@ -1615,7 +1600,7 @@ func TestTopLevelOwnerCommentsStartRoundLiftNeedsHumanAndDeduplicate(t *testing.
 	withReply := pr
 	withReply.Labels = nil
 	withReply.Comments = append(append([]Comment{}, pr.Comments...), agentSays(26, commentMark(25)+"\nFixed in abc."))
-	if d2 := Decide(withReply, p); d2.Act || d2.Promote {
+	if d2 := Decide(withReply, p); d2.Act || d2.MarkReady {
 		t.Fatalf("Decide() after marker reply on held draft = %+v; want held draft waiting", d2)
 	}
 
@@ -1624,7 +1609,7 @@ func TestTopLevelOwnerCommentsStartRoundLiftNeedsHumanAndDeduplicate(t *testing.
 	watermarked.OwnerCommentID = 25
 	prUnlabeled := pr
 	prUnlabeled.Labels = nil
-	if d3 := Decide(prUnlabeled, watermarked); d3.Act || d3.Promote {
+	if d3 := Decide(prUnlabeled, watermarked); d3.Act || d3.MarkReady {
 		t.Fatalf("Decide() with OwnerCommentID=25 = %+v; want held draft waiting", d3)
 	}
 
@@ -1710,7 +1695,7 @@ func TestTopLevelOwnerCommentsStartRoundLiftNeedsHumanAndDeduplicate(t *testing.
 	outOfOrderPolicy.AnsweredCommentIDs = []int64{25}
 	prOutOfOrder := pr
 	prOutOfOrder.Labels = nil
-	if dOOO := Decide(prOutOfOrder, outOfOrderPolicy); dOOO.Act || dOOO.Promote {
+	if dOOO := Decide(prOutOfOrder, outOfOrderPolicy); dOOO.Act || dOOO.MarkReady {
 		t.Fatalf("Decide() with AnsweredCommentIDs=[25] = %+v; want held draft waiting", dOOO)
 	}
 

@@ -426,32 +426,29 @@ func TestALabelThatFailedIsPutOnByTheNextPass(t *testing.T) {
 	}
 }
 
-func TestWithoutDraftsANewPullRequestAsksForReviewAtOnce(t *testing.T) {
+func TestWithoutDraftsANewPullRequestOpensReadyWithoutAskingHumanReviewers(t *testing.T) {
 	t.Parallel()
 	f := &fakeGitHub{t: t, noDrafts: true}
 	p, err := publishPushed(t, f, Published{})
-	if err != nil || p.PR != 7 || p.Draft || !p.ReviewRequested {
+	if err != nil || p.PR != 7 || p.Draft || !p.Labeled || p.ReviewRequested {
 		t.Fatalf("Publish() = %+v, %v", p, err)
 	}
-	want := "POST /repos/o/r/pulls|POST /repos/o/r/pulls|POST /repos/o/r/issues/7/labels|POST /repos/o/r/pulls/7/requested_reviewers"
+	want := "POST /repos/o/r/pulls|POST /repos/o/r/pulls|POST /repos/o/r/issues/7/labels"
 	if got := strings.Join(f.writes(), "|"); got != want {
 		t.Fatalf("writes = %v, want %v", got, want)
 	}
-	if asked := f.body("POST /repos/o/r/pulls/7/requested_reviewers"); !strings.Contains(asked, `"reviewers":["teammate"]`) {
-		t.Fatalf("asked %s; the repository's reviewers review it", asked)
-	}
 }
 
-func TestARetryAsksForReviewOfAPullRequestOpenedReady(t *testing.T) {
+func TestARetryLabelsAPullRequestOpenedReady(t *testing.T) {
 	t.Parallel()
 	// Opened ready, as where a repository can't have drafts, and the
-	// publisher stopped before labelling it and asking for review.
+	// publisher stopped before labelling it.
 	f := &fakeGitHub{t: t}
 	p, err := publishPushed(t, f, Published{PR: 7, URL: "https://github.com/o/r/pull/7"})
-	if err != nil || !p.Labeled || !p.ReviewRequested {
+	if err != nil || !p.Labeled || p.ReviewRequested {
 		t.Fatalf("Publish() = %+v, %v", p, err)
 	}
-	want := "POST /repos/o/r/issues/7/labels|POST /repos/o/r/pulls/7/requested_reviewers"
+	want := "POST /repos/o/r/issues/7/labels"
 	if got := strings.Join(f.writes(), "|"); got != want {
 		t.Fatalf("writes = %v, want %v: it does only what it missed", got, want)
 	}
@@ -570,23 +567,100 @@ func TestAPlannedRoundSaysWhenItWasIssued(t *testing.T) {
 	}
 }
 
-func TestADraftCodeRabbitReviewedGoesReady(t *testing.T) {
-	t.Parallel()
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary())}
-	plan, _ := planOn(t, f)
-	p, err := plan()
-	if err != nil || !p.Promoted || p.Task != nil || p.HandedOff {
-		t.Fatalf("PlanRound() = %+v, %v", p, err)
+func readyOnGitHub(comments ...map[string]any) map[string]any {
+	pr := draftOnGitHub(comments...)
+	pr["isDraft"] = false
+	return pr
+}
+
+func readyNoteComment(head string) map[string]any {
+	return map[string]any{
+		"databaseId": 55,
+		"author":     map[string]any{"login": "jkjamies", "__typename": "User"},
+		"body":       publish.ReadyNote(head, "CodeRabbit reviewed it."),
+		"createdAt":  "2026-10-13T12:04:00Z",
+		"updatedAt":  "2026-10-13T12:04:00Z",
 	}
-	want := "POST /repos/o/r/pulls/7/requested_reviewers|POST /repos/o/r/issues/7/comments|POST /graphql ready"
+}
+
+func TestDraftToReadyTwoStepHandoff(t *testing.T) {
+	t.Parallel()
+	// Draft CI-fix round spends zero CodeRabbit asks while Draft.
+	failedCI := checkRun("ci", "COMPLETED", "FAILURE", "github-actions")
+	failedCI["title"], failedCI["summary"] = "build failed", "exit status 1"
+	fCI := &fakeGitHub{t: t, pr: draftOnGitHub(), checks: []any{failedCI}}
+	acCI, cfgCI, dirsCI := appOn(t, fCI)
+	cfgCI.CodeRabbitVerify = true
+	pCI, err := PlanRoundWith(context.Background(), acCI, cfgCI, dirsCI, 7, RoundOptions{Risk: "high"})
+	if err != nil || pCI.Task == nil || pCI.Asked || pCI.MarkedReady || pCI.Promoted || len(fCI.writes()) != 0 {
+		t.Fatalf("Draft CI-fix PlanRoundWith = %+v, %v, writes=%v; want fix task with zero CodeRabbit asks", pCI, err, fCI.writes())
+	}
+
+	// Step 1: once Draft checks settle, MarkReady runs without asking CodeRabbit
+	// or requesting human reviewers yet, and records ReadyAt.
+	pr := draftOnGitHub()
+	f := &fakeGitHub{t: t, pr: pr}
+	plan, dirs := planOn(t, f)
+	p1, err := plan()
+	if err != nil || !p1.MarkedReady || p1.Promoted || p1.Asked || p1.Task != nil || p1.HandedOff {
+		t.Fatalf("Step 1 PlanRound() = %+v, %v", p1, err)
+	}
+	if got := strings.Join(f.writes(), "|"); got != "POST /graphql ready" {
+		t.Fatalf("Step 1 writes = %v, want POST /graphql ready alone", got)
+	}
+	rec, err := readPRRecord(dirs.pr("kw", 7))
+	if err != nil || rec.ReadyAt.IsZero() || rec.ReadyHandedOff {
+		t.Fatalf("prRecord after Step 1 = %+v, %v; want ReadyAt set and ReadyHandedOff false", rec, err)
+	}
+
+	// Ready pass 1 (unreviewed): posts @coderabbitai review once.
+	pr["isDraft"] = false
+	pAsk, err := plan()
+	if err != nil || !pAsk.Asked || pAsk.MarkedReady || pAsk.Promoted {
+		t.Fatalf("Ready ask PlanRound() = %+v, %v", pAsk, err)
+	}
+	if bodies := f.commentBodies(); len(bodies) != 1 || !strings.HasPrefix(bodies[0], "@coderabbitai review\n") {
+		t.Fatalf("Ready ask comments = %q", bodies)
+	}
+
+	// Ready pass 2 (CodeRabbit reviewed): Step 2 requests reviewers, posts ReadyNote,
+	// and persists ReadyHandedOff.
+	pr["comments"] = map[string]any{"nodes": []any{reviewedSummary()}}
+	p2, err := plan()
+	if err != nil || !p2.Promoted || p2.MarkedReady || p2.Asked || p2.Task != nil || p2.HandedOff {
+		t.Fatalf("Step 2 PlanRound() = %+v, %v", p2, err)
+	}
+	want := "POST /graphql ready|POST /repos/o/r/issues/7/comments|POST /repos/o/r/pulls/7/requested_reviewers|POST /repos/o/r/issues/7/comments"
 	if got := strings.Join(f.writes(), "|"); got != want {
-		t.Fatalf("writes = %v, want %v: the reviewers are asked, and told why, before the draft goes ready, last", got, want)
+		t.Fatalf("writes = %v, want %v", got, want)
 	}
 	if asked := f.body("POST /repos/o/r/pulls/7/requested_reviewers"); !strings.Contains(asked, `"reviewers":["teammate"]`) {
 		t.Fatalf("asked %s", asked)
 	}
-	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.ReadyMarker(sha)) || !strings.Contains(notes[0], "reviewed 0123456") {
+	notes := f.commentBodies()
+	if len(notes) != 2 || !strings.HasPrefix(notes[1], publish.ReadyMarker(sha)) || !strings.Contains(notes[1], "reviewed 0123456") {
 		t.Fatalf("notes = %q", notes)
+	}
+	rec, err = readPRRecord(dirs.pr("kw", 7))
+	if err != nil || !rec.ReadyHandedOff {
+		t.Fatalf("prRecord after Step 2 = %+v, %v; want ReadyHandedOff true", rec, err)
+	}
+	// Subsequent Ready pass after Step 2 stays quiet.
+	if pQuiet, err := plan(); err != nil || pQuiet.Promoted || pQuiet.Asked || pQuiet.MarkedReady || pQuiet.Task != nil {
+		t.Fatalf("post-Step-2 PlanRound() = %+v, %v; want quiet", pQuiet, err)
+	}
+
+	// Already-reviewed Ready head (target repo left draft auto-review enabled)
+	// skips posting @coderabbitai review and completes Step 2 directly.
+	fAlready := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary())}
+	planAlready, _ := planOn(t, fAlready)
+	pAlready, err := planAlready()
+	if err != nil || !pAlready.Promoted || pAlready.Asked {
+		t.Fatalf("already-reviewed Ready head = %+v, %v; want Promoted without Ask", pAlready, err)
+	}
+	wantAlready := "POST /repos/o/r/pulls/7/requested_reviewers|POST /repos/o/r/issues/7/comments"
+	if got := strings.Join(fAlready.writes(), "|"); got != wantAlready {
+		t.Fatalf("already-reviewed writes = %v, want %v", got, wantAlready)
 	}
 }
 
@@ -599,25 +673,25 @@ func checkRun(name, status, conclusion, by string) map[string]any {
 func TestADraftWaitsForItsChecksToFinish(t *testing.T) {
 	t.Parallel()
 	running := checkRun("e2e", "IN_PROGRESS", "", "github-actions")
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), checks: []any{checkRun("test", "COMPLETED", "SUCCESS", "github-actions"), running}}
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(), checks: []any{checkRun("test", "COMPLETED", "SUCCESS", "github-actions"), running}}
 	ac, cfg, dirs := appOn(t, f)
 	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
-	if err != nil || p.Promoted || !strings.Contains(p.Reason, "waiting for its checks on 0123456 to finish: e2e") || len(f.writes()) != 0 {
-		t.Fatalf("PlanRound() = %+v, %v, writes %v; CodeRabbit is done, and e2e still runs", p, err, f.writes())
+	if err != nil || p.MarkedReady || p.Asked || !strings.Contains(p.Reason, "waiting for its checks on 0123456 to finish: e2e") || len(f.writes()) != 0 {
+		t.Fatalf("PlanRound() = %+v, %v, writes %v; e2e still runs on draft", p, err, f.writes())
 	}
 	// A check the repo config ignores holds nothing back, nor does
-	// CodeRabbit's own, whose review the draft waits for in its own way.
+	// CodeRabbit's own check.
 	f.checks = []any{running, map[string]any{"__typename": "StatusContext", "context": "CodeRabbit", "state": "PENDING",
 		"creator": map[string]any{"login": "coderabbitai"}}}
 	cfg.IgnoreChecks = []string{"E2E"}
-	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || !p.Promoted {
+	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || !p.MarkedReady || p.Asked {
 		t.Fatalf("PlanRound() = %+v, %v; an ignored check and CodeRabbit's own hold nothing back", p, err)
 	}
 }
 
-func TestADraftGoesReadyWithItsChecksStillRunningAfterItsWait(t *testing.T) {
+func TestAReadyPRHandsOffWithItsChecksStillRunningAfterItsWait(t *testing.T) {
 	t.Parallel()
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), checks: []any{checkRun("e2e", "QUEUED", "", "github-actions")}}
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary()), checks: []any{checkRun("e2e", "QUEUED", "", "github-actions")}}
 	plan, dirs := planOn(t, f)
 	if err := os.MkdirAll(filepath.Dir(dirs.pr("kw", 7)), 0o700); err != nil {
 		t.Fatal(err)
@@ -638,15 +712,15 @@ func TestADraftWhoseChecksCantBeReadIsDecidedWithoutThem(t *testing.T) {
 	t.Parallel()
 	// The App lacks the permissions for them, as one made before they were
 	// read does.
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), checks: []any{checkRun("e2e", "IN_PROGRESS", "", "github-actions")}, checksRefused: true}
+	f := &fakeGitHub{t: t, pr: draftOnGitHub(), checks: []any{checkRun("e2e", "IN_PROGRESS", "", "github-actions")}, checksRefused: true}
 	plan, _ := planOn(t, f)
-	if p, err := plan(); err != nil || !p.Promoted {
+	if p, err := plan(); err != nil || !p.MarkedReady {
 		t.Fatalf("PlanRound() = %+v, %v", p, err)
 	}
 	// Any other failure to read them fails the pass, which tries again.
-	f = &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), failOn: " checks"}
+	f = &fakeGitHub{t: t, pr: draftOnGitHub(), failOn: " checks"}
 	plan, _ = planOn(t, f)
-	if p, err := plan(); err == nil || p.Promoted || len(f.writes()) != 0 {
+	if p, err := plan(); err == nil || p.MarkedReady || len(f.writes()) != 0 {
 		t.Fatalf("PlanRound() = %+v, %v, writes %v", p, err, f.writes())
 	}
 }
@@ -718,10 +792,10 @@ func TestBehindBaseSyncGatesAndWatermarks(t *testing.T) {
 	nextBase := strings.Repeat("b", 40)
 	mergedHead := strings.Repeat("c", 40)
 
-	// Unapproved ready PRs stay quiet when behind main, even on strict repos.
+	// Unapproved ready PRs (already reviewed and handed off) stay quiet when behind main, even on strict repos.
 	behindReady := func() map[string]any {
-		pr := draftOnGitHub()
-		pr["isDraft"], pr["mergeable"], pr["mergeStateStatus"] = false, "MERGEABLE", "BEHIND"
+		pr := readyOnGitHub(reviewedSummary(), readyNoteComment(sha))
+		pr["mergeable"], pr["mergeStateStatus"] = "MERGEABLE", "BEHIND"
 		setBaseSHA(pr, baseSHA)
 		return pr
 	}
@@ -744,96 +818,65 @@ func TestBehindBaseSyncGatesAndWatermarks(t *testing.T) {
 		t.Fatalf("PlanRoundWith(Sync: true) = %+v, %v", pSync, err)
 	}
 
-	// Gate A: a reviewed draft behind main runs one base sync before promotion;
-	// once CleanMergeHead is recorded, it promotes without asking CodeRabbit
-	// again or chasing another commit on main.
-	draft := draftOnGitHub(reviewedSummary())
+	// Gate A: a behind draft runs one base sync while still Draft (zero CodeRabbit
+	// asks); once DraftSynced is recorded, Step 1 marks it Ready without chasing
+	// another commit on main, and Ready then posts @coderabbitai review.
+	draft := draftOnGitHub()
 	draft["mergeable"], draft["mergeStateStatus"] = "MERGEABLE", "DRAFT"
 	setBaseSHA(draft, baseSHA)
 	fDraft := &fakeGitHub{t: t, pr: draft, behindBy: 2}
 	planDraft, dirsDraft := planOn(t, fDraft)
 	pGateA, err := planDraft()
-	if err != nil || pGateA.Task == nil || pGateA.Task.PR.BaseSHA != baseSHA || pGateA.Promoted {
+	if err != nil || pGateA.Task == nil || pGateA.Task.PR.BaseSHA != baseSHA || pGateA.MarkedReady || pGateA.Asked {
 		t.Fatalf("Gate A PlanRound() = %+v, %v", pGateA, err)
 	}
 	if err := finishSyncRecord(dirsDraft.pr("kw", 7), *pGateA.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
 		t.Fatal(err)
 	}
+	if rec, _ := readPRRecord(dirsDraft.pr("kw", 7)); !rec.DraftSynced || rec.CleanMergeHead != "" {
+		t.Fatalf("Gate A draft sync record = %+v; want DraftSynced=true and empty CleanMergeHead", rec)
+	}
 	draft["headRefOid"] = mergedHead
 	setBaseSHA(draft, nextBase)
-	pPromote, err := planDraft()
-	if err != nil || !pPromote.Promoted || pPromote.Asked || pPromote.Task != nil {
-		t.Fatalf("Gate A promotion after clean merge = %+v, %v", pPromote, err)
+	pMarkReady, err := planDraft()
+	if err != nil || !pMarkReady.MarkedReady || pMarkReady.Asked || pMarkReady.Task != nil {
+		t.Fatalf("Step 1 after Gate A draft sync = %+v, %v", pMarkReady, err)
+	}
+	draft["isDraft"] = false
+	pAskReady, err := planDraft()
+	if err != nil || !pAskReady.Asked || pAskReady.Promoted {
+		t.Fatalf("Ready pass after Gate A draft sync = %+v, %v; want Ask", pAskReady, err)
 	}
 
-	// Unverified worker CleanMerge claims or non-Gate-A draft syncs never set
-	// CleanMergeHead, so an unreviewed draft still asks/waits for CodeRabbit.
-	unverifiedDraft := draftOnGitHub(reviewedSummary())
-	unverifiedDraft["mergeable"], unverifiedDraft["mergeStateStatus"] = "MERGEABLE", "DRAFT"
-	setBaseSHA(unverifiedDraft, baseSHA)
-	fUnverified := &fakeGitHub{t: t, pr: unverifiedDraft, behindBy: 1}
-	planUnverified, dirsUnverified := planOn(t, fUnverified)
-	pUnverified, err := planUnverified()
-	if err != nil || pUnverified.Task == nil {
-		t.Fatalf("Gate A unverified PlanRound() = %+v, %v", pUnverified, err)
+	// Ready clean-merge fast path: after CodeRabbit reviews a Ready head (recorded
+	// in CountedHeads), a verified clean pure sync sets CleanMergeHead so Ready
+	// skips re-asking CodeRabbit; an unverified CleanMerge claim does not.
+	readySync := readyOnGitHub(reviewedSummary())
+	readySync["mergeable"], readySync["mergeStateStatus"] = "MERGEABLE", "BEHIND"
+	setBaseSHA(readySync, baseSHA)
+	fReadySync := &fakeGitHub{t: t, pr: readySync, behindBy: 1}
+	acRS, cfgRS, dirsRS := appOn(t, fReadySync)
+	pRS, err := PlanRoundWith(context.Background(), acRS, cfgRS, dirsRS, 7, RoundOptions{Sync: true})
+	if err != nil || pRS.Task == nil {
+		t.Fatalf("Ready --sync PlanRoundWith = %+v, %v", pRS, err)
 	}
-	if err := finishSyncRecord(dirsUnverified.pr("kw", 7), *pUnverified.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, false); err != nil {
+	if err := finishSyncRecord(dirsRS.pr("kw", 7), *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, false); err != nil {
 		t.Fatal(err)
 	}
-	if rec, _ := readPRRecord(dirsUnverified.pr("kw", 7)); rec.CleanMergeHead != "" {
+	if rec, _ := readPRRecord(dirsRS.pr("kw", 7)); rec.CleanMergeHead != "" {
 		t.Fatalf("unverified CleanMerge set CleanMergeHead = %q", rec.CleanMergeHead)
 	}
-
-	// Gate A after Grace expired without a completed CodeRabbit review sets
-	// DraftSynced without setting CleanMergeHead, so the synced head asks CodeRabbit.
-	timedOutDraft := draftOnGitHub(askComment())
-	timedOutDraft["mergeable"], timedOutDraft["mergeStateStatus"] = "MERGEABLE", "DRAFT"
-	setBaseSHA(timedOutDraft, baseSHA)
-	fTimedOut := &fakeGitHub{t: t, pr: timedOutDraft, behindBy: 1}
-	planTimedOut, dirsTimedOut := planOn(t, fTimedOut)
-	prTimedOutPath := dirsTimedOut.pr("kw", 7)
-	if err := os.MkdirAll(filepath.Dir(prTimedOutPath), 0o700); err != nil {
+	if err := finishSyncRecord(dirsRS.pr("kw", 7), *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePRRecord(prTimedOutPath, prRecord{HeadSHA: sha, At: time.Now().Add(-reviewGrace - time.Minute)}); err != nil {
-		t.Fatal(err)
+	if rec, _ := readPRRecord(dirsRS.pr("kw", 7)); rec.CleanMergeHead != mergedHead {
+		t.Fatalf("verified Ready CleanMerge record = %+v; want CleanMergeHead=%s", rec, mergedHead)
 	}
-	pTimedOut, err := planTimedOut()
-	if err != nil || pTimedOut.Task == nil {
-		t.Fatalf("Gate A timed-out unreviewed draft PlanRound() = %+v, %v", pTimedOut, err)
-	}
-	if err := finishSyncRecord(prTimedOutPath, *pTimedOut.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
-		t.Fatal(err)
-	}
-	if rec, _ := readPRRecord(prTimedOutPath); !rec.DraftSynced || rec.CleanMergeHead != "" {
-		t.Fatalf("timed-out unreviewed Gate A sync record = %+v; want DraftSynced=true and empty CleanMergeHead", rec)
-	}
-	timedOutDraft["headRefOid"] = mergedHead
-	setBaseSHA(timedOutDraft, nextBase)
-	if pAfterTimeout, err := planTimedOut(); err != nil || !pAfterTimeout.Asked || pAfterTimeout.Promoted {
-		t.Fatalf("synced head after unreviewed Gate A = %+v, %v; want Ask rather than promote", pAfterTimeout, err)
-	}
-
-	earlyDraft := draftOnGitHub(skipSummary())
-	earlyDraft["mergeable"], earlyDraft["mergeStateStatus"] = "MERGEABLE", "DRAFT"
-	setBaseSHA(earlyDraft, baseSHA)
-	fEarly := &fakeGitHub{t: t, pr: earlyDraft, behindBy: 1}
-	acEarly, cfgEarly, dirsEarly := appOn(t, fEarly)
-	pEarly, err := PlanRoundWith(context.Background(), acEarly, cfgEarly, dirsEarly, 7, RoundOptions{Sync: true})
-	if err != nil || pEarly.Task == nil {
-		t.Fatalf("early draft --sync PlanRoundWith = %+v, %v", pEarly, err)
-	}
-	if err := finishSyncRecord(dirsEarly.pr("kw", 7), *pEarly.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
-		t.Fatal(err)
-	}
-	if rec, _ := readPRRecord(dirsEarly.pr("kw", 7)); rec.CleanMergeHead != "" {
-		t.Fatalf("non-Gate-A draft sync set CleanMergeHead = %q", rec.CleanMergeHead)
-	}
-	earlyDraft["headRefOid"] = mergedHead
-	setBaseSHA(earlyDraft, nextBase)
-	pAfterEarly, err := PlanRound(context.Background(), acEarly, cfgEarly, dirsEarly, 7)
-	if err != nil || !pAfterEarly.Asked || pAfterEarly.Promoted {
-		t.Fatalf("unreviewed draft after --sync = %+v, %v; want Ask rather than promote", pAfterEarly, err)
+	readySync["headRefOid"] = mergedHead
+	setBaseSHA(readySync, nextBase)
+	pCleanHandOff, err := PlanRound(context.Background(), acRS, cfgRS, dirsRS, 7)
+	if err != nil || !pCleanHandOff.Promoted || pCleanHandOff.Asked {
+		t.Fatalf("Ready pass after verified CleanMerge = %+v, %v; want Promoted without Ask", pCleanHandOff, err)
 	}
 
 	// Gate C + /sync watermarks: an approved ready PR syncs once per approval,
@@ -1127,27 +1170,27 @@ func TestAConflictingPullRequestSettlesOrHandsOffWithoutBase(t *testing.T) {
 	}
 }
 
-func TestADraftWithNobodyToAskGoesReady(t *testing.T) {
+func TestAReadyPRWithNobodyToAskHandsOff(t *testing.T) {
 	t.Parallel()
 	// The owner is the only reviewer named, and GitHub won't ask them to
 	// review a pull request in their own name.
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary())}
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary())}
 	ac, cfg, dirs := appOn(t, f)
 	cfg.Reviewers = []string{"JKJamies"}
 	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
 	if err != nil || !p.Promoted {
 		t.Fatalf("PlanRound() = %+v, %v", p, err)
 	}
-	want := "POST /repos/o/r/issues/7/comments|POST /graphql ready"
+	want := "POST /repos/o/r/issues/7/comments"
 	if got := strings.Join(f.writes(), "|"); got != want {
 		t.Fatalf("writes = %v, want %v", got, want)
 	}
 }
 
-func TestADraftAsksCodeRabbitToReviewItsHeadOnce(t *testing.T) {
+func TestAReadyPRAsksCodeRabbitToReviewItsHeadOnce(t *testing.T) {
 	t.Parallel()
-	// CodeRabbit skipped it, as it does pull requests opened by bots.
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary())}
+	// CodeRabbit skipped it while Draft; once Ready it is asked once.
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(skipSummary())}
 	plan, _ := planOn(t, f)
 	p, err := plan()
 	if err != nil || !p.Asked || p.Promoted {
@@ -1166,14 +1209,14 @@ func TestADraftAsksCodeRabbitToReviewItsHeadOnce(t *testing.T) {
 	}
 }
 
-func TestDraftVerifyPostsSeparatelyRetriesMidPassAndPersistsVerifyAskedAt(t *testing.T) {
+func TestReadyVerifyPostsSeparatelyRetriesMidPassRiskGatingAndPersistsVerifyAskedAt(t *testing.T) {
 	t.Parallel()
-	// 1. Both review and verify enabled; mid-pass failure on verify persists
-	// AskedAt and retries only verify on the next pass without double-posting review.
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), failBody: "@coderabbitai verify"}
+	// 1. Medium/high risk Ready PR with both review and verify enabled; mid-pass
+	// failure on verify persists AskedAt and retries only verify on the next pass.
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(skipSummary()), failBody: "@coderabbitai verify"}
 	ac, cfg, dirs := appOn(t, f)
 	cfg.CodeRabbitVerify = true
-	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
+	p, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Risk: "high"})
 	if err == nil || !errors.Is(err, ErrActing) || !p.Asked || !p.Decision.Ask || !p.Decision.AskVerify {
 		t.Fatalf("first pass with verify failure = %+v, %v; want partial Asked=true and ErrActing", p, err)
 	}
@@ -1186,7 +1229,7 @@ func TestDraftVerifyPostsSeparatelyRetriesMidPassAndPersistsVerifyAskedAt(t *tes
 	}
 	// Retry after transient failure posts only @coderabbitai verify.
 	f.failBody = ""
-	p, err = PlanRound(context.Background(), ac, cfg, dirs, 7)
+	p, err = PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Risk: "high"})
 	if err != nil || !p.Asked || p.Decision.Ask || !p.Decision.AskVerify {
 		t.Fatalf("retry pass = %+v, %v; want AskVerify alone", p, err)
 	}
@@ -1201,15 +1244,15 @@ func TestDraftVerifyPostsSeparatelyRetriesMidPassAndPersistsVerifyAskedAt(t *tes
 	// Subsequent pass posts nothing more (even if comments scroll away).
 	f.forget = true
 	f.pr["comments"] = map[string]any{"nodes": []any{skipSummary()}}
-	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || p.Asked || p.Promoted {
+	if p, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Risk: "high"}); err != nil || p.Asked || p.Promoted {
 		t.Fatalf("after both persisted: %+v, %v", p, err)
 	}
-	// A new head commit (e.g. from a follow-up fix round) asks for review again
-	// when needed, but preserves VerifyAskedAt and never re-posts @coderabbitai verify.
+	// A new head commit asks for review again when needed, but preserves
+	// VerifyAskedAt and never re-posts @coderabbitai verify.
 	nextHead := strings.Repeat("c", 40)
 	f.pr["headRefOid"] = nextHead
 	f.forget = false
-	if p, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil || !p.Asked || !p.Decision.Ask || p.Decision.AskVerify {
+	if p, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Risk: "high"}); err != nil || !p.Asked || !p.Decision.Ask || p.Decision.AskVerify {
 		t.Fatalf("new head pass = %+v, %v; want Ask alone without re-posting AskVerify", p, err)
 	}
 	rec, err = readPRRecord(dirs.pr("kw", 7))
@@ -1217,51 +1260,75 @@ func TestDraftVerifyPostsSeparatelyRetriesMidPassAndPersistsVerifyAskedAt(t *tes
 		t.Fatalf("after new head: rec = %+v, %v; want VerifyAskedAt preserved", rec, err)
 	}
 
-	// 2. Held draft with coderabbit_off + coderabbit_verify posts only @coderabbitai verify once.
-	fHeld := &fakeGitHub{t: t, pr: draftOnGitHub()}
-	acHeld, cfgHeld, dirsHeld := appOn(t, fHeld)
-	cfgHeld.CodeRabbitOff, cfgHeld.CodeRabbitVerify = true, true
-	if err := setUnreviewed(dirsHeld.pr("kw", 7)); err != nil {
-		t.Fatal(err)
-	}
-	if p, err := PlanRound(context.Background(), acHeld, cfgHeld, dirsHeld, 7); err != nil || !p.Asked || p.Promoted || p.Decision.Ask || !p.Decision.AskVerify {
-		t.Fatalf("held draft (review off, verify on) = %+v, %v", p, err)
-	}
-	if bodies := fHeld.commentBodies(); len(bodies) != 1 || !strings.HasPrefix(bodies[0], "@coderabbitai verify\n") {
-		t.Fatalf("held draft comments = %q; want only verify", bodies)
-	}
-	if p, err := PlanRound(context.Background(), acHeld, cfgHeld, dirsHeld, 7); err != nil || p.Asked || p.Promoted {
-		t.Fatalf("held draft second pass = %+v, %v", p, err)
+	// 2. Low-risk and untriaged Ready PRs skip @coderabbitai verify even when
+	// coderabbit_verify is enabled.
+	for _, risk := range []string{"low", ""} {
+		fSkip := &fakeGitHub{t: t, pr: readyOnGitHub()}
+		acSkip, cfgSkip, dirsSkip := appOn(t, fSkip)
+		cfgSkip.CodeRabbitVerify = true
+		pSkip, err := PlanRoundWith(context.Background(), acSkip, cfgSkip, dirsSkip, 7, RoundOptions{Risk: risk})
+		if err != nil || !pSkip.Asked || !pSkip.Decision.Ask || pSkip.Decision.AskVerify {
+			t.Fatalf("risk=%q PlanRoundWith = %+v, %v; want Ask alone without AskVerify", risk, pSkip, err)
+		}
+		if bodies := fSkip.commentBodies(); len(bodies) != 1 || !strings.HasPrefix(bodies[0], "@coderabbitai review\n") {
+			t.Fatalf("risk=%q comments = %q; want review alone", risk, bodies)
+		}
 	}
 
-	// 3. Without coderabbitai[bot] in review_bots, CodeRabbitVerify posts nothing.
-	fNoBot := &fakeGitHub{t: t, pr: draftOnGitHub()}
+	// 3. Ready PR with coderabbit_off + coderabbit_verify on medium risk posts
+	// @coderabbitai verify once and hands off immediately without waiting on CodeRabbit.
+	fOff := &fakeGitHub{t: t, pr: readyOnGitHub()}
+	acOff, cfgOff, dirsOff := appOn(t, fOff)
+	cfgOff.CodeRabbitOff, cfgOff.CodeRabbitVerify = true, true
+	if p, err := PlanRoundWith(context.Background(), acOff, cfgOff, dirsOff, 7, RoundOptions{Risk: "medium"}); err != nil || !p.Asked || p.Promoted || p.Decision.Ask || !p.Decision.AskVerify {
+		t.Fatalf("Ready (review off, verify on, medium) = %+v, %v", p, err)
+	}
+	if bodies := fOff.commentBodies(); len(bodies) != 1 || !strings.HasPrefix(bodies[0], "@coderabbitai verify\n") {
+		t.Fatalf("Ready (review off, verify on) comments = %q; want only verify", bodies)
+	}
+	if p, err := PlanRoundWith(context.Background(), acOff, cfgOff, dirsOff, 7, RoundOptions{Risk: "medium"}); err != nil || p.Asked || !p.Promoted {
+		t.Fatalf("Ready (review off, verify on) second pass = %+v, %v; want immediate Step 2 handoff", p, err)
+	}
+
+	// 4. Without coderabbitai[bot] in review_bots, Ready hands off immediately without asking.
+	fNoBot := &fakeGitHub{t: t, pr: readyOnGitHub()}
 	acNoBot, cfgNoBot, dirsNoBot := appOn(t, fNoBot, "other-bot[bot]")
 	cfgNoBot.CodeRabbitVerify = true
-	if p, err := PlanRound(context.Background(), acNoBot, cfgNoBot, dirsNoBot, 7); err != nil || p.Asked || !p.Promoted {
-		t.Fatalf("without coderabbitai[bot] = %+v, %v; want immediate promotion without verify", p, err)
+	if p, err := PlanRoundWith(context.Background(), acNoBot, cfgNoBot, dirsNoBot, 7, RoundOptions{Risk: "high"}); err != nil || p.Asked || !p.Promoted {
+		t.Fatalf("without coderabbitai[bot] = %+v, %v; want immediate Step 2 handoff without asks", p, err)
 	}
 }
 
-func TestADraftThatFailedToGoReadyIsNotNotedTwice(t *testing.T) {
+func TestAStep2HandOffFailureRetriesCleanlyWithoutDuplicateNotes(t *testing.T) {
 	t.Parallel()
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(reviewedSummary()), failOn: " ready"}
-	plan, _ := planOn(t, f)
-	if _, err := plan(); err == nil {
-		t.Fatal("a draft that didn't go ready must be reported")
+	// Failure while requesting reviewers posts no note; retry completes Step 2 once.
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary()), failOn: "/requested_reviewers"}
+	plan, dirs := planOn(t, f)
+	if _, err := plan(); !errors.Is(err, ErrActing) {
+		t.Fatal("a failed reviewer request must be reported as ErrActing")
+	}
+	if notes := f.commentBodies(); len(notes) != 0 {
+		t.Fatalf("notes after failed RequestReview = %q; want none", notes)
 	}
 	f.failOn = ""
 	if p, err := plan(); err != nil || !p.Promoted {
-		t.Fatalf("PlanRound() = %+v, %v", p, err)
+		t.Fatalf("PlanRound() retry = %+v, %v", p, err)
 	}
 	if notes := f.commentBodies(); len(notes) != 1 {
-		t.Fatalf("notes = %q; the retry must find the note the first try posted", notes)
+		t.Fatalf("notes = %q; want exactly one ready note", notes)
+	}
+	// Even if ReadyHandedOff is cleared on disk, ReadyMarkerPrefix in comments prevents repeating Step 2.
+	if err := writePRRecord(dirs.pr("kw", 7), prRecord{HeadSHA: sha, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := plan(); err != nil || p.Promoted {
+		t.Fatalf("after ReadyHandedOff cleared on disk, PlanRound() = %+v, %v; ReadyMarkerPrefix must suppress duplicate handoff", p, err)
 	}
 }
 
-func TestADraftWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
+func TestAReadyPRWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
 	t.Parallel()
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(askComment())}
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(askComment())}
 	plan, dirs := planOn(t, f)
 	before := time.Now()
 	p, err := plan()
@@ -1269,7 +1336,7 @@ func TestADraftWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
 		t.Fatalf("PlanRound() = %+v, %v", p, err)
 	}
 	if w := f.writes(); len(w) != 0 {
-		t.Fatalf("writes = %v; a waiting draft is left alone", w)
+		t.Fatalf("writes = %v; a waiting ready PR is left alone", w)
 	}
 	rec, err := headSeen(dirs.pr("kw", 7), sha, time.Now())
 	if err != nil || rec.At.Before(before) || rec.At.After(time.Now()) {
@@ -1283,9 +1350,9 @@ func TestADraftWaitsForCodeRabbitFromWhenItsHeadWasFirstSeen(t *testing.T) {
 	}
 }
 
-func TestADraftSeenLongAgoGoesReadyWithoutCodeRabbit(t *testing.T) {
+func TestAReadyPRSeenLongAgoHandsOffWithoutCodeRabbit(t *testing.T) {
 	t.Parallel()
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(askComment())}
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(askComment())}
 	plan, dirs := planOn(t, f)
 	long := time.Now().Add(-reviewGrace - time.Minute)
 	if err := os.MkdirAll(filepath.Dir(dirs.pr("kw", 7)), 0o700); err != nil {
@@ -1305,7 +1372,7 @@ func TestADraftSeenLongAgoGoesReadyWithoutCodeRabbit(t *testing.T) {
 
 func TestAFreshSummaryIsGivenTimeForItsThreads(t *testing.T) {
 	t.Parallel()
-	pr := draftOnGitHub(reviewedSummary())
+	pr := readyOnGitHub(reviewedSummary())
 	summary := pr["comments"].(map[string]any)["nodes"].([]any)[0].(map[string]any)
 	summary["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
 	f := &fakeGitHub{t: t, pr: pr}
@@ -1359,7 +1426,7 @@ func TestTheOrchestratorsHandoffReadiesTheDraft(t *testing.T) {
 func TestAskingIsRecordedSoAHeadIsAskedAboutOnce(t *testing.T) {
 	t.Parallel()
 	// The request scrolls out of the comments the resolver reads.
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), forget: true}
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(skipSummary()), forget: true}
 	plan, dirs := planOn(t, f)
 	if p, err := plan(); err != nil || !p.Asked {
 		t.Fatalf("PlanRound() = %+v, %v", p, err)
@@ -1430,8 +1497,8 @@ func TestAPendingHandoffIsFinishedOnlyWhileItStillApplies(t *testing.T) {
 
 func TestEveryWriteCountsAsActing(t *testing.T) {
 	t.Parallel()
-	// Asking CodeRabbit.
-	f := &fakeGitHub{t: t, pr: draftOnGitHub(skipSummary()), failOn: "POST /repos/o/r/issues/7/comments"}
+	// Asking CodeRabbit on Ready.
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(skipSummary()), failOn: "POST /repos/o/r/issues/7/comments"}
 	plan, _ := planOn(t, f)
 	if _, err := plan(); !errors.Is(err, ErrActing) {
 		t.Fatalf("PlanRound() error = %v; a failed request counts as acting", err)
@@ -1521,15 +1588,15 @@ func draftAtTheCap() map[string]any {
 	return pr
 }
 
-func TestPromotingWritesNothingUntilTheNoteIsChecked(t *testing.T) {
+func TestHandOffReviewWritesNothingUntilTheNoteIsChecked(t *testing.T) {
 	t.Parallel()
 	f := &fakeGitHub{t: t}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	w := githubapp.Client{Auth: "token x", API: srv.URL}
-	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
+	pr := resolve.PR{Number: 7, ID: "PR_kw", HeadSHA: sha}
 	leak := "ghp_" + strings.Repeat("a1B2", 9)
-	if err := promote(context.Background(), w, "o", "r", pr, []string{"teammate"}, resolve.Decision{Promote: true, Note: leak}); err == nil {
+	if err := handOffReview(context.Background(), w, "o", "r", pr, []string{"teammate"}, resolve.Decision{HandOffReview: true, Note: leak}); err == nil {
 		t.Fatal("a note that looks like it holds a credential must be refused")
 	}
 	if len(f.calls) != 0 {
@@ -1537,27 +1604,30 @@ func TestPromotingWritesNothingUntilTheNoteIsChecked(t *testing.T) {
 	}
 }
 
-func TestAPromotionRetriedPostsItsNoteOnce(t *testing.T) {
+func TestHandOffReviewRequestsReviewersBeforePostingNote(t *testing.T) {
 	t.Parallel()
-	f := &fakeGitHub{t: t, failOn: " ready"}
+	f := &fakeGitHub{t: t, failOn: "/requested_reviewers"}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	w := githubapp.Client{Auth: "token x", API: srv.URL}
-	pr := resolve.PR{Number: 7, ID: "PR_kw", IsDraft: true, HeadSHA: sha}
-	d := resolve.Decision{Promote: true, Note: "CodeRabbit skipped reviewing this pull request."}
-	if err := promote(context.Background(), w, "o", "r", pr, []string{"teammate"}, d); err == nil {
-		t.Fatal("a draft that didn't go ready must be reported")
+	pr := resolve.PR{Number: 7, ID: "PR_kw", HeadSHA: sha}
+	d := resolve.Decision{HandOffReview: true, Note: "CodeRabbit reviewed " + sha[:7] + "."}
+	if err := handOffReview(context.Background(), w, "o", "r", pr, []string{"teammate"}, d); err == nil {
+		t.Fatal("a failed reviewer request must be reported")
 	}
-	// The next try finds the note (Decide sets Noted) and doesn't post it again.
-	f.failOn, d.Noted = "", true
-	if err := promote(context.Background(), w, "o", "r", pr, []string{"teammate"}, d); err != nil {
+	if notes := f.commentBodies(); len(notes) != 0 {
+		t.Fatalf("notes = %q; failed RequestReview must post no note", notes)
+	}
+	f.failOn = ""
+	if err := handOffReview(context.Background(), w, "o", "r", pr, []string{"teammate"}, d); err != nil {
 		t.Fatal(err)
 	}
 	if notes := f.commentBodies(); len(notes) != 1 {
-		t.Fatalf("notes = %q; one promotion posts one note", notes)
+		t.Fatalf("notes = %q; one handoff posts one note", notes)
 	}
-	if w := f.writes(); w[len(w)-1] != "POST /graphql ready" {
-		t.Fatalf("writes = %v; going ready comes last", w)
+	want := "POST /repos/o/r/pulls/7/requested_reviewers|POST /repos/o/r/pulls/7/requested_reviewers|POST /repos/o/r/issues/7/comments"
+	if got := strings.Join(f.writes(), "|"); got != want {
+		t.Fatalf("writes = %v, want %v", got, want)
 	}
 }
 
@@ -1900,25 +1970,6 @@ func TestResolveTaskBoundsCheckTextWithinQueueBudget(t *testing.T) {
 		t.Fatalf("fitCheckText when share <= 0 set Text = %q", nearCap.PR.Checks[0].Text)
 	}
 
-	withPrior := resolveTaskWithPrior(ac, cfg, pr, resolve.Decision{
-		Seq:     1,
-		BaseSHA: strings.Repeat("b", 40),
-		Checks:  []resolve.Check{{Name: "c", State: resolve.CheckFailed, Summary: "s"}},
-	}, true)
-	priorBase, err := encodedQueueItemSize(withPrior)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withPrior.Ticket.Body = strings.Repeat("B", queue.MaxItem-priorBase-512)
-	fitCheckText(&withPrior, []resolve.Check{{Name: "c", Text: strings.Repeat("D", 1024)}})
-	priorFit, err := encodedQueueItemSize(withPrior)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !withPrior.PR.PriorReviewed || withPrior.PR.Checks[0].Text == "" || priorFit > queue.MaxItem {
-		t.Fatalf("resolveTaskWithPrior(true) size = %d (MaxItem %d), prior = %v, text = %q", priorFit, queue.MaxItem, withPrior.PR.PriorReviewed, withPrior.PR.Checks[0].Text)
-	}
-
 	// fitJSONStringTail preserves trailing failure lines when trimming multi-line CI logs.
 	multiLineLog := strings.Repeat("build noise line\n", 50) + "FAIL: TestImportant\nexit status 1"
 	gotTail := fitJSONStringTail(multiLineLog, 44, 1000)
@@ -1992,178 +2043,171 @@ func TestPlanRoundHydratesFailedActionsJobLogsAndFallsBackOnDenied(t *testing.T)
 	}
 }
 
-func TestPlanRoundSyncPriorReviewed(t *testing.T) {
+func TestAdoptDraftAndReadyPullRequestsAndCleanMergeCoverage(t *testing.T) {
 	t.Parallel()
-	baseSHA := strings.Repeat("b", 40)
-	otherSHA := strings.Repeat("c", 40)
-	prBody := func(adopted, withReview, withTrailer bool) map[string]any {
-		comments := []any{}
-		if withReview {
-			comments = append(comments, reviewedSummary())
-		}
-		commits := []any{map[string]any{"commit": map[string]any{"oid": sha, "message": "feature work", "authoredDate": "2026-10-13T12:00:00Z"}}}
-		if withTrailer {
-			commits = []any{map[string]any{"commit": map[string]any{"oid": sha, "message": "sync main\n\nAgy-Sync: 1", "authoredDate": "2026-10-13T12:00:00Z"}}}
-		}
-		headRef := "agy/KW-1"
-		body := publish.AgentMarker + "\nThe change."
-		if adopted {
-			headRef = "feat/adopted"
-			body = "Owner PR without agent marker."
-		}
-		return map[string]any{
-			"id": "PR_kw", "isDraft": false, "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Feat",
-			"state": "OPEN", "headRefName": headRef, "headRefOid": sha, "baseRefName": "main", "baseRefOid": strings.Repeat("f", 40),
-			"baseRef":   map[string]any{"target": map[string]any{"oid": baseSHA}},
-			"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY",
-			"author":        map[string]any{"login": "jkjamies", "__typename": "User"},
-			"body":          body,
-			"labels":        map[string]any{"nodes": []any{}},
-			"timelineItems": map[string]any{"nodes": []any{}},
-			"readied":       map[string]any{"nodes": []any{}},
-			"reviews":       map[string]any{"nodes": []any{}},
-			"commits":       map[string]any{"nodes": commits},
-			"comments":      map[string]any{"nodes": comments},
-			"reviewThreads": map[string]any{"totalCount": 0, "nodes": []any{}},
-		}
+	// 1. Adopting an external already-Ready PR marks ReadyHandedOff=true so Step 2
+	// skips re-pinging reviewers / posting ReadyNote, while still posting
+	// @coderabbitai review on unreviewed heads and skipping Verify (Risk == "").
+	readyExt := readyOnGitHub()
+	readyExt["headRefName"] = "feat/already-ready"
+	readyExt["body"] = "Owner ready PR."
+	fReady := &fakeGitHub{t: t, pr: readyExt}
+	acR, cfgR, dirsR := appOn(t, fReady)
+	cfgR.CodeRabbitVerify = true
+	if _, err := Adopt(t.Context(), acR, cfgR, dirsR, 7, false); err != nil {
+		t.Fatalf("Adopt(external Ready) = %v", err)
+	}
+	recR, err := readPRRecord(dirsR.pr("kw", 7))
+	if err != nil || !recR.ReadyHandedOff {
+		t.Fatalf("adopted external Ready prRecord = %+v, %v; want ReadyHandedOff=true", recR, err)
+	}
+	pR1, err := PlanRound(t.Context(), acR, cfgR, dirsR, 7)
+	if err != nil || !pR1.Asked || !pR1.Decision.Ask || pR1.Decision.AskVerify || pR1.Promoted {
+		t.Fatalf("adopted Ready pass 1 = %+v, %v; want Ask alone without Verify or Promoted", pR1, err)
+	}
+	readyExt["comments"] = map[string]any{"nodes": []any{reviewedSummary()}}
+	pR2, err := PlanRound(t.Context(), acR, cfgR, dirsR, 7)
+	if err != nil || pR2.Promoted || pR2.Asked {
+		t.Fatalf("adopted Ready pass 2 after review = %+v, %v; want quiet without re-requesting reviewers", pR2, err)
 	}
 
-	cases := []struct {
-		name           string
-		adopted        bool
-		publishedHead  string
-		cleanMergeHead string
-		syncedHead     string
-		unreviewed     bool
-		withReview     bool
-		withTrailer    bool
-		wantPrior      bool
-	}{
-		{name: "adopted without prior review", adopted: true, wantPrior: false},
-		{name: "adopted with CodeRabbit summary review", adopted: true, withReview: true, wantPrior: true},
-		{name: "adopted with prior agent trailer only", adopted: true, withTrailer: true, wantPrior: false},
-		{name: "agent opened with matching published head", adopted: false, publishedHead: sha, wantPrior: true},
-		{name: "agent opened with matching clean merge head", adopted: false, cleanMergeHead: sha, wantPrior: true},
-		{name: "agent opened with matching synced head without review", adopted: false, syncedHead: sha, wantPrior: false},
-		{name: "manual push on agent branch without prior review", adopted: false, publishedHead: otherSHA, withTrailer: true, wantPrior: false},
-		{name: "manual push on agent branch with CodeRabbit summary review", adopted: false, publishedHead: otherSHA, withReview: true, wantPrior: true},
-		{name: "agent branch without published head or review", adopted: false, wantPrior: false},
-		{name: "agent held unreviewed without GitHub review", adopted: false, publishedHead: sha, unreviewed: true, wantPrior: false},
-		{name: "agent held unreviewed with CodeRabbit summary review", adopted: false, publishedHead: sha, unreviewed: true, withReview: true, wantPrior: true},
+	// 2. Adopting an external Draft PR leaves ReadyHandedOff=false and runs the
+	// full Draft -> Step 1 -> Ready review -> Step 2 handoff flow (skipping Verify).
+	draftExt := draftOnGitHub()
+	draftExt["headRefName"] = "feat/adopted-draft"
+	draftExt["body"] = "Owner draft PR."
+	fDraft := &fakeGitHub{t: t, pr: draftExt}
+	acD, cfgD, dirsD := appOn(t, fDraft)
+	cfgD.CodeRabbitVerify = true
+	if _, err := Adopt(t.Context(), acD, cfgD, dirsD, 7, false); err != nil {
+		t.Fatalf("Adopt(external Draft) = %v", err)
 	}
-	for _, tc := range cases {
+	recD, err := readPRRecord(dirsD.pr("kw", 7))
+	if err != nil || recD.ReadyHandedOff {
+		t.Fatalf("adopted external Draft prRecord = %+v, %v; want ReadyHandedOff=false", recD, err)
+	}
+	pD1, err := PlanRound(t.Context(), acD, cfgD, dirsD, 7)
+	if err != nil || !pD1.MarkedReady || pD1.Asked || pD1.Promoted {
+		t.Fatalf("adopted Draft Step 1 = %+v, %v; want MarkedReady", pD1, err)
+	}
+	draftExt["isDraft"] = false
+	pD2, err := PlanRound(t.Context(), acD, cfgD, dirsD, 7)
+	if err != nil || !pD2.Asked || !pD2.Decision.Ask || pD2.Decision.AskVerify || pD2.Promoted {
+		t.Fatalf("adopted Draft Ready ask = %+v, %v; want Ask alone without Verify", pD2, err)
+	}
+	draftExt["comments"] = map[string]any{"nodes": []any{reviewedSummary()}}
+	pD3, err := PlanRound(t.Context(), acD, cfgD, dirsD, 7)
+	if err != nil || !pD3.Promoted {
+		t.Fatalf("adopted Draft Step 2 = %+v, %v; want Promoted", pD3, err)
+	}
+
+	// 3. finishSyncRecord records CleanMergeHead only for non-draft verified clean
+	// pure syncs whose prior head already had CodeRabbit review coverage.
+	baseSHA := strings.Repeat("b", 40)
+	otherSHA := strings.Repeat("c", 40)
+	for _, tc := range []struct {
+		name               string
+		seed               prRecord
+		cleanMerge         bool
+		verifiedCleanMerge bool
+		wantClean          bool
+		wantDraftSynced    bool
+	}{
+		{name: "unreviewed prior Ready head", seed: prRecord{HeadSHA: otherSHA, ReadyAt: time.Now()}, cleanMerge: true, verifiedCleanMerge: true, wantClean: false},
+		{name: "Gate A draft sync never sets CleanMergeHead", seed: prRecord{HeadSHA: otherSHA, PlannedSyncTask: "kw-pr7-r1", PlannedDraftSync: true, PlannedSyncDraft: true, CountedHeads: []string{otherSHA}}, cleanMerge: true, verifiedCleanMerge: true, wantClean: false, wantDraftSynced: true},
+		{name: "explicit --sync on auto-reviewed draft never sets CleanMergeHead or Gate A", seed: prRecord{HeadSHA: otherSHA, PlannedSyncTask: "kw-pr7-r1", PlannedDraftSync: false, PlannedSyncDraft: true, CountedHeads: []string{otherSHA}}, cleanMerge: true, verifiedCleanMerge: true, wantClean: false, wantDraftSynced: false},
+		{name: "Ready clean merge after manual Ready without ReadyAt preserves coverage", seed: prRecord{HeadSHA: otherSHA, DraftSynced: true, PlannedSyncTask: "kw-pr7-r1", PlannedSyncDraft: false, ReviewedHead: otherSHA}, cleanMerge: true, verifiedCleanMerge: true, wantClean: true, wantDraftSynced: true},
+		{name: "Ready clean merge after CountedHeads review", seed: prRecord{HeadSHA: otherSHA, ReadyAt: time.Now(), CountedHeads: []string{otherSHA}}, cleanMerge: true, verifiedCleanMerge: true, wantClean: true},
+		{name: "Ready clean merge chained from CleanMergeHead", seed: prRecord{HeadSHA: otherSHA, ReadyAt: time.Now(), CleanMergeHead: otherSHA}, cleanMerge: true, verifiedCleanMerge: true, wantClean: true},
+		{name: "spoofed clean merge without publisher verification", seed: prRecord{HeadSHA: otherSHA, ReadyAt: time.Now(), CountedHeads: []string{otherSHA}}, cleanMerge: true, verifiedCleanMerge: false, wantClean: false},
+		{name: "non-clean merge with agent edits", seed: prRecord{HeadSHA: otherSHA, ReadyAt: time.Now(), CountedHeads: []string{otherSHA}}, cleanMerge: false, verifiedCleanMerge: false, wantClean: false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeGitHub{t: t, pr: prBody(tc.adopted, tc.withReview, tc.withTrailer), behindBy: 1}
-			ac, cfg, dirs := appOn(t, f)
-			rec := prRecord{
-				HeadSHA:        sha,
-				At:             time.Now(),
-				PublishedHead:  tc.publishedHead,
-				CleanMergeHead: tc.cleanMergeHead,
-				SyncedHead:     tc.syncedHead,
-				Adopted:        tc.adopted,
-				Unreviewed:     tc.unreviewed,
-			}
-			if tc.adopted {
-				rec.Branch = "feat/adopted"
-			}
-			if err := writePRRecord(dirs.pr(cfg.Name, 7), rec); err != nil {
+			dirs := dirsFor(t)
+			prPath := dirs.pr("kw", 7)
+			if err := writePRRecord(prPath, tc.seed); err != nil {
 				t.Fatal(err)
 			}
-			plan, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Sync: true})
-			if err != nil || plan.Task == nil || plan.Task.PR == nil || plan.Task.PR.BaseSHA != baseSHA {
-				t.Fatalf("PlanRoundWith = %+v, %v", plan, err)
+			tk := task.Task{
+				ID: "kw-pr7-r1",
+				PR: &task.PullRequest{Number: 7, HeadSHA: otherSHA, BaseSHA: baseSHA, Round: 1},
 			}
-			if plan.Task.PR.PriorReviewed != tc.wantPrior {
-				t.Fatalf("PR.PriorReviewed = %v, want %v", plan.Task.PR.PriorReviewed, tc.wantPrior)
+			res := task.Result{MergeParent: baseSHA, CleanMerge: tc.cleanMerge}
+			if err := finishSyncRecord(prPath, tk, res, sha, tc.verifiedCleanMerge); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := readPRRecord(prPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantHead := ""
+			if tc.wantClean {
+				wantHead = sha
+			}
+			if rec.CleanMergeHead != wantHead || rec.SyncedHead != sha || rec.DraftSynced != tc.wantDraftSynced {
+				t.Fatalf("prRecord = CleanMergeHead:%q SyncedHead:%q DraftSynced:%v, want CleanMergeHead:%q SyncedHead:%q DraftSynced:%v",
+					rec.CleanMergeHead, rec.SyncedHead, rec.DraftSynced, wantHead, sha, tc.wantDraftSynced)
 			}
 		})
 	}
 
-	t.Run("setPublishedHead updates watermark for PlanRoundWith", func(t *testing.T) {
-		f := &fakeGitHub{t: t, pr: prBody(false, false, false), behindBy: 1}
-		ac, cfg, dirs := appOn(t, f)
-		prPath := dirs.pr(cfg.Name, 7)
-		if err := setPublishedHead(prPath, sha); err != nil {
-			t.Fatal(err)
+	// 4. End-to-end: explicit --sync on an auto-reviewed Draft records
+	// PlannedSyncDraft=true and never grants CleanMergeHead (even on retry).
+	draftAuto := draftOnGitHub(reviewedSummary())
+	draftAuto["mergeable"], draftAuto["mergeStateStatus"] = "MERGEABLE", "DRAFT"
+	setBaseSHA(draftAuto, baseSHA)
+	fDraftAuto := &fakeGitHub{t: t, pr: draftAuto, behindBy: 1}
+	acDA, cfgDA, dirsDA := appOn(t, fDraftAuto)
+	pDA, err := PlanRoundWith(t.Context(), acDA, cfgDA, dirsDA, 7, RoundOptions{Sync: true})
+	if err != nil || pDA.Task == nil {
+		t.Fatalf("PlanRoundWith(auto-reviewed draft --sync) = %+v, %v", pDA, err)
+	}
+	if recDA, _ := readPRRecord(dirsDA.pr("kw", 7)); !recDA.PlannedSyncDraft || recDA.PlannedDraftSync || recDA.ReviewedHead != "" {
+		t.Fatalf("draft --sync prRecord = %+v; want PlannedSyncDraft=true, PlannedDraftSync=false, ReviewedHead empty", recDA)
+	}
+	for pass := range 2 {
+		if err := finishSyncRecord(dirsDA.pr("kw", 7), *pDA.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, otherSHA, true); err != nil {
+			t.Fatalf("finishSyncRecord pass %d: %v", pass, err)
 		}
-		plan, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Sync: true})
-		if err != nil || plan.Task == nil || plan.Task.PR == nil || !plan.Task.PR.PriorReviewed {
-			t.Fatalf("PlanRoundWith after setPublishedHead = %+v, %v", plan, err)
+		if recDA, _ := readPRRecord(dirsDA.pr("kw", 7)); recDA.CleanMergeHead != "" || recDA.DraftSynced || !recDA.SyncedDraft {
+			t.Fatalf("after draft --sync pass %d prRecord = %+v; want no CleanMergeHead, DraftSynced=false, SyncedDraft=true", pass, recDA)
 		}
-	})
+	}
 
-	t.Run("finishSyncRecord requires prior coverage for clean merge PublishedHead", func(t *testing.T) {
-		for _, tc := range []struct {
-			name               string
-			cleanMerge         bool
-			verifiedCleanMerge bool
-			priorReviewed      bool
-			wantPublished      bool
-		}{
-			{name: "unreviewed clean merge does not mark PublishedHead", cleanMerge: true, verifiedCleanMerge: true, priorReviewed: false, wantPublished: false},
-			{name: "reviewed clean merge records PublishedHead", cleanMerge: true, verifiedCleanMerge: true, priorReviewed: true, wantPublished: true},
-			{name: "spoofed clean merge without publisher verification does not mark PublishedHead", cleanMerge: true, verifiedCleanMerge: false, priorReviewed: true, wantPublished: false},
-			{name: "unreviewed non-clean merge records PublishedHead after CLI review", cleanMerge: false, verifiedCleanMerge: false, priorReviewed: false, wantPublished: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				nextBaseSHA := strings.Repeat("d", 40)
-				pr := prBody(false, false, false)
-				setBaseSHA(pr, nextBaseSHA)
-				f := &fakeGitHub{t: t, pr: pr, behindBy: 1}
-				ac, cfg, dirs := appOn(t, f)
-				prPath := dirs.pr(cfg.Name, 7)
-				if err := writePRRecord(prPath, prRecord{HeadSHA: otherSHA, At: time.Now()}); err != nil {
-					t.Fatal(err)
-				}
-				tk := task.Task{
-					ID: "kw-pr7-r1",
-					PR: &task.PullRequest{Number: 7, HeadSHA: otherSHA, BaseSHA: baseSHA, Round: 1, PriorReviewed: tc.priorReviewed},
-				}
-				res := task.Result{MergeParent: baseSHA, CleanMerge: tc.cleanMerge}
-				if err := finishSyncRecord(prPath, tk, res, sha, tc.verifiedCleanMerge); err != nil {
-					t.Fatal(err)
-				}
-				rec, err := readPRRecord(prPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				wantHead := ""
-				if tc.wantPublished {
-					wantHead = sha
-				}
-				if rec.PublishedHead != wantHead || rec.SyncedHead != sha {
-					t.Fatalf("prRecord = PublishedHead:%q SyncedHead:%q, want PublishedHead:%q SyncedHead:%q", rec.PublishedHead, rec.SyncedHead, wantHead, sha)
-				}
-				plan, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Sync: true})
-				if err != nil || plan.Task == nil || plan.Task.PR == nil {
-					t.Fatalf("PlanRoundWith = %+v, %v", plan, err)
-				}
-				if plan.Task.PR.PriorReviewed != tc.wantPublished {
-					t.Fatalf("PR.PriorReviewed = %v, want %v", plan.Task.PR.PriorReviewed, tc.wantPublished)
-				}
-			})
-		}
+	// 5. End-to-end: Ready pure sync preserves CleanMergeHead via ReviewedHead
+	// even when RoundOptions.Seen.Heads suppresses CountedHeads telemetry.
+	readySeen := readyOnGitHub(reviewedSummary())
+	readySeen["mergeable"], readySeen["mergeStateStatus"] = "MERGEABLE", "BEHIND"
+	setBaseSHA(readySeen, baseSHA)
+	fReadySeen := &fakeGitHub{t: t, pr: readySeen, behindBy: 1}
+	acRS, cfgRS, dirsRS := appOn(t, fReadySeen)
+	pRS, err := PlanRoundWith(t.Context(), acRS, cfgRS, dirsRS, 7, RoundOptions{
+		Sync: true,
+		Seen: PRReviewSeen{Heads: []string{sha}},
 	})
+	if err != nil || pRS.Task == nil || pRS.ReviewTelemetry.Delta.PRReviews != 0 {
+		t.Fatalf("PlanRoundWith(Seen.Heads Ready --sync) = %+v, %v; want task and PRReviews=0", pRS, err)
+	}
+	if recRS, _ := readPRRecord(dirsRS.pr("kw", 7)); len(recRS.CountedHeads) != 0 || recRS.ReviewedHead != sha || recRS.PlannedSyncDraft {
+		t.Fatalf("prRecord after Seen.Heads Ready --sync = %+v; want CountedHeads empty, ReviewedHead=%s, PlannedSyncDraft=false", recRS, sha)
+	}
+	if err := finishSyncRecord(dirsRS.pr("kw", 7), *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, otherSHA, true); err != nil {
+		t.Fatal(err)
+	}
+	if recRS, _ := readPRRecord(dirsRS.pr("kw", 7)); recRS.CleanMergeHead != otherSHA {
+		t.Fatalf("prRecord after finishSyncRecord = %+v; want CleanMergeHead=%s", recRS, otherSHA)
+	}
 
-	t.Run("unsettled CodeRabbit summary does not grant PriorReviewed", func(t *testing.T) {
-		pr := prBody(true, false, false)
-		sum := reviewedSummary()
-		sum["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
-		pr["comments"] = map[string]any{"nodes": []any{sum}}
-		f := &fakeGitHub{t: t, pr: pr, behindBy: 1}
-		ac, cfg, dirs := appOn(t, f)
-		if err := writePRRecord(dirs.pr(cfg.Name, 7), prRecord{HeadSHA: sha, At: time.Now(), Adopted: true, Branch: "feat/adopted"}); err != nil {
-			t.Fatal(err)
-		}
-		plan, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Sync: true})
-		if err != nil || plan.Task == nil || plan.Task.PR == nil {
-			t.Fatalf("PlanRoundWith = %+v, %v", plan, err)
-		}
-		if plan.Task.PR.PriorReviewed {
-			t.Fatalf("PR.PriorReviewed = true before settle elapsed, want false")
-		}
-	})
+	// 6. Step 1 persists ReadyAt before mutating GitHub so a MarkReady response
+	// drop or post-mutation crash preserves the Ready transition timestamp.
+	fFailReady := &fakeGitHub{t: t, pr: draftOnGitHub(), failBody: "markPullRequestReadyForReview"}
+	acFR, cfgFR, dirsFR := appOn(t, fFailReady)
+	if _, err := PlanRound(t.Context(), acFR, cfgFR, dirsFR, 7); !errors.Is(err, ErrActing) {
+		t.Fatalf("PlanRound(failed MarkReady) err = %v, want ErrActing", err)
+	}
+	if recFR, _ := readPRRecord(dirsFR.pr("kw", 7)); recFR.ReadyAt.IsZero() {
+		t.Fatalf("prRecord after failed MarkReady = %+v; want ReadyAt checkpoint persisted before mutation", recFR)
+	}
 }
 
 func TestPublishRefusesResolveWhenPRMergedOrClosed(t *testing.T) {
@@ -2534,11 +2578,10 @@ func TestPlanRoundPRTelemetrySurvivesConflictAndFailure(t *testing.T) {
 		t.Fatalf("second PlanRound ReviewTelemetry = %+v, want empty Delta with full Telemetry snapshot", plan2.ReviewTelemetry)
 	}
 
-	// Failing promote (ErrActing) must not mark CountedHeads/CountedThreads on disk.
-	prDraft := draftOnGitHub()
-	prDraft["comments"] = map[string]any{"nodes": []any{reviewedSummary()}}
-	prDraft["reviews"] = pr["reviews"]
-	prDraft["reviewThreads"] = map[string]any{"totalCount": 1, "nodes": []any{
+	// Failing Step 2 handoff (ErrActing) must not mark CountedHeads/CountedThreads on disk.
+	prReady := readyOnGitHub(reviewedSummary())
+	prReady["reviews"] = pr["reviews"]
+	prReady["reviewThreads"] = map[string]any{"totalCount": 1, "nodes": []any{
 		map[string]any{
 			"id": "PRRT_cr_fail", "isResolved": true, "path": "b.go", "line": 2,
 			"first": map[string]any{"nodes": []any{map[string]any{
@@ -2551,7 +2594,7 @@ func TestPlanRoundPRTelemetrySurvivesConflictAndFailure(t *testing.T) {
 			}}},
 		},
 	}}
-	f2 := &fakeGitHub{t: t, pr: prDraft, failOn: "ready"}
+	f2 := &fakeGitHub{t: t, pr: prReady, failOn: "/requested_reviewers"}
 	ac2, cfg2, dirs2 := appOn(t, f2)
 	if _, err := PlanRound(context.Background(), ac2, cfg2, dirs2, 7); !errors.Is(err, ErrActing) {
 		t.Fatalf("failing promote PlanRound err = %v, want ErrActing", err)
