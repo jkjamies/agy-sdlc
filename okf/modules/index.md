@@ -7,7 +7,7 @@ The Go packages under `internal/`, and the CLI that wires them together.
 * [run package](/modules/run.md) - The coordinator behind agy-worker run, wiring workspace setup, agent turns, peer validator verification, live progress, and verified patch packaging behind Execute.
 * [workspace](/modules/workspace.md) - Checkout setup, checkpoint loading and seed application, 3-way merge preparation, repo setup execution, and bounded read-only diff and log staging for worker runs.
 * [turn](/modules/turn.md) - Agent prompt assembly, headless agy turn execution, in-round continuation and soft-denial recovery, and per-conversation token-delta tracking.
-* [validator](/modules/validator.md) - Post-turn verification in explicit order covering protected and review-held os.Root snapshots, conflict-marker and repository checks, symlink and credential guards, and CodeRabbit CLI review triage with circuit breaking.
+* [validator](/modules/validator.md) - Post-turn verification in explicit order covering protected and review-held os.Root snapshots, conflict-marker and repository checks, symlink and credential guards, and risk-tiered single-pass CodeRabbit CLI review triage.
 * [layout](/modules/layout.md) - Separate work and state directory roots for tasks, covering path containment checks without symlink or case evasion and per-task output layout.
 * [agy](/modules/agy.md) - Running Antigravity's CLI headless and deciding whether a run can be trusted, covering the envelope, the report schemas and denied tools.
 * [coderabbit](/modules/coderabbit.md) - Running the CodeRabbit CLI in agent mode and reading its NDJSON stream, covering when a review counts as complete and which findings block.

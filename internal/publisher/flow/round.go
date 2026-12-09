@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,8 +57,11 @@ type Plan struct {
 	// request: repository reviewers were requested and the ready note posted.
 	Promoted bool
 	// Asked means CodeRabbit was asked to review or verify a ready head.
-	Asked  bool
-	Reason string
+	Asked bool
+	// Unlabeled means the cap label (needs-human) was removed on GitHub
+	// because the owner reviewed or commented to resume the pull request.
+	Unlabeled bool
+	Reason    string
 	// ReviewTelemetry reports newly observed CodeRabbit PR review heads and
 	// bot thread severities seen while reading the pull request.
 	ReviewTelemetry PRReviewObservation
@@ -146,6 +150,10 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	}
 	p.ReviewTelemetry = obs
 	if strings.EqualFold(pr.State, "OPEN") {
+		rec, err = observeDraftTransition(recPath, rec, pr.IsDraft, now)
+		if err != nil {
+			return p, err
+		}
 		rec, err = updateConflictSeen(recPath, rec, pr, baseMerged, now)
 		if err != nil {
 			return p, err
@@ -250,7 +258,7 @@ func buildResolvePolicy(ac app.Config, cfg repoconfig.Config, pr resolve.PR, rec
 		Grace: reviewGrace, Settle: reviewSettle, Now: now,
 		AskMarker: publish.AskMarker(pr.HeadSHA), AskedAt: rec.AskedAt,
 		VerifyMarker: publish.VerifyMarker(pr.HeadSHA), VerifyMarkerPrefix: publish.VerifyMarkerPrefix, VerifyAskedAt: rec.VerifyAskedAt,
-		Risk:         opts.Risk,
+		Risk:         cmp.Or(opts.Risk, rec.Risk),
 		IgnoreChecks: cfg.IgnoreChecks, CheckGrace: checkGrace, AnsweredChecks: rec.Answered, RequiresCurrent: requiresCurrent,
 		ConflictFirstSeen: rec.ConflictFirstSeen, ConflictBaseSeen: rec.ConflictBaseSeen,
 		SyncedBase: syncedBase, DraftSynced: rec.DraftSynced, RoundSeq: completedSeq,
@@ -273,7 +281,7 @@ func buildResolvePolicy(ac app.Config, cfg repoconfig.Config, pr resolve.PR, rec
 }
 
 func decisionActs(d resolve.Decision) bool {
-	return d.Act || d.Cap || d.MarkReady || d.HandOffReview || d.Ask || d.AskVerify
+	return d.Act || d.Cap || d.MarkReady || d.HandOffReview || d.Ask || d.AskVerify || d.Unlabel
 }
 
 // ObservePR reads pull request #number in cfg's repository and returns any newly

@@ -773,3 +773,62 @@ func TestWorkflowCombinedFoundPlanningPassAndEditRestartStop(t *testing.T) {
 		t.Errorf("restarted found stop plan = %+v, want todo", got)
 	}
 }
+
+func TestStoppedAtWorkerReviewAndPrunedSameTreeCaption(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		reason string
+	}{
+		{"unaddressed_same_tree", "the agent left CodeRabbit findings unaddressed without changing the working tree"},
+		{"nopr_bypassed_blocking", "every check passed, but bypassed blocking CodeRabbit findings require manual review"},
+		{"failed_review_tree_moved", "the working tree changed after the checks, while the CodeRabbit review was trying to run, so nothing covers the change"},
+		{"reverted_post_review", "the agent reverted its post-review changes back to the pre-review tree"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := record("KW-REV", store.Waiting, "Fix", tc.reason)
+			rec.Runs = []store.Run{{TaskID: "KW-REV", Stage: "run", Outcome: string(task.NeedsHuman), Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 1}}}
+			wf := BuildWorkflow(Row{Record: rec}, nil)
+			if got := stageByID(t, wf, "review"); got.State != StageNeed {
+				t.Errorf("review stage = %+v; want StageNeed", got)
+			}
+			if got := stageByID(t, wf, "checks"); got.State != StageDone {
+				t.Errorf("checks stage = %+v; want StageDone", got)
+			}
+		})
+	}
+
+	// Pruned same-tree triage (ReviewFixed=true, Accepted=0) keeps caption "clean" while retaining review-fix cycle 1/1.
+	triageRec := record("KW-TRI", store.Published, "Clean triage", "ready for review")
+	triageRec.PR = 7
+	triageRec.Runs = []store.Run{{
+		TaskID:      "KW-TRI",
+		Stage:       "run",
+		Outcome:     string(task.ReadyForPR),
+		Rounds:      2,
+		ReviewFixed: true,
+		ReviewStats: task.ReviewStats{CLIReviews: 1, Rejected: 1},
+	}}
+	wfTriage := BuildWorkflow(Row{Record: triageRec}, nil)
+	if got := stageByID(t, wfTriage, "review"); got.State != StageDone || got.Caption != "clean" {
+		t.Errorf("pruned same-tree triage review = %+v; want done (clean)", got)
+	}
+	if got := cycleByID(t, wfTriage, "review-fix"); got.State != CycleUsed || got.Count != 1 {
+		t.Errorf("pruned same-tree review-fix cycle = %+v; want used count=1", got)
+	}
+
+	// Pruned fixed run (ReviewFixed=true, Accepted>0) keeps caption "fixed".
+	fixedRec := triageRec
+	fixedRec.Runs = []store.Run{{
+		TaskID:      "KW-TRI",
+		Stage:       "run",
+		Outcome:     string(task.ReadyForPR),
+		Rounds:      2,
+		ReviewFixed: true,
+		ReviewStats: task.ReviewStats{CLIReviews: 1, Accepted: 1},
+	}}
+	wfFixed := BuildWorkflow(Row{Record: fixedRec}, nil)
+	if got := stageByID(t, wfFixed, "review"); got.State != StageDone || got.Caption != "fixed" {
+		t.Errorf("pruned fixed review = %+v; want done (fixed)", got)
+	}
+}

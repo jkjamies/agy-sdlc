@@ -2658,3 +2658,79 @@ func TestSaveResolvePublishedWaitsForMarker(t *testing.T) {
 		t.Fatalf("CountedDispositions after marker save = %v, want PRRT_1:1", seenAfter)
 	}
 }
+
+func TestNormalizeReviewSkippedReasonAndStandaloneRiskFallback(t *testing.T) {
+	t.Parallel()
+	highNew := task.Task{Kind: task.KindNew, Risk: task.RiskHigh}
+	lowNew := task.Task{Kind: task.KindNew, Risk: task.RiskLow}
+	lowNoPR := task.Task{Kind: task.KindNew, Risk: task.RiskLow, NoPR: true}
+	resolveTk := task.Task{Kind: task.KindResolve}
+
+	if got := normalizeReviewSkippedReason(lowNew, task.ReviewSkippedLowRisk); got != task.ReviewSkippedLowRisk {
+		t.Fatalf("normalize(low new, low_risk) = %q, want %q", got, task.ReviewSkippedLowRisk)
+	}
+	if got := normalizeReviewSkippedReason(highNew, task.ReviewSkippedLowRisk); got != "" {
+		t.Fatalf("normalize(high new, spoofed low_risk) = %q, want empty", got)
+	}
+	if got := normalizeReviewSkippedReason(lowNoPR, task.ReviewSkippedLowRisk); got != "" {
+		t.Fatalf("normalize(low NoPR, low_risk) = %q, want empty", got)
+	}
+	if got := normalizeReviewSkippedReason(highNew, "arbitrary"); got != "" {
+		t.Fatalf("normalize(high new, arbitrary) = %q, want empty", got)
+	}
+	if got := normalizeReviewSkippedReason(resolveTk, task.ReviewSkippedResolve); got != task.ReviewSkippedResolve {
+		t.Fatalf("normalize(resolve, resolve) = %q, want %q", got, task.ReviewSkippedResolve)
+	}
+	if got := normalizeReviewSkippedReason(lowNew, task.ReviewSkippedResolve); got != "" {
+		t.Fatalf("normalize(new, resolve) = %q, want empty", got)
+	}
+
+	// Persisted prRecord.Risk enables Ready @coderabbitai verify when standalone PlanRound omits RoundOptions.Risk.
+	f := &fakeGitHub{t: t, pr: readyOnGitHub()}
+	ac, cfg, dirs := appOn(t, f)
+	cfg.CodeRabbitVerify = true
+	if err := setPRRisk(dirs.pr("kw", 7), task.RiskHigh); err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
+	if err != nil || !p.Asked || !p.Decision.AskVerify {
+		t.Fatalf("standalone PlanRound with persisted high risk = %+v, %v; want AskVerify=true", p, err)
+	}
+
+	// Manual Draft -> Ready transition after an older draft establishes a fresh ReadyAt baseline
+	// (including when a PR returned to Draft before handoff with an earlier ReadyAt) so
+	// ready_for_review CI checks do not immediately expire CheckGrace.
+	fMan := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary()), checks: []any{checkRun("ready-ci", "IN_PROGRESS", "", "github-actions")}}
+	acMan, cfgMan, dirsMan := appOn(t, fMan)
+	staleReady := time.Now().Add(-checkGrace - 5*time.Minute)
+	oldDraft := prRecord{HeadSHA: sha, At: time.Now().Add(-checkGrace - 10*time.Minute), ReadyAt: staleReady, SeenDraft: true}
+	if err := writePRRecord(dirsMan.pr("kw", 7), oldDraft); err != nil {
+		t.Fatal(err)
+	}
+	pMan, err := PlanRound(context.Background(), acMan, cfgMan, dirsMan, 7)
+	if err != nil || pMan.Promoted {
+		t.Fatalf("manual Ready with fresh ready-ci check = %+v, %v; want wait rather than immediate CheckGrace expiry", pMan, err)
+	}
+	recMan, err := readPRRecord(dirsMan.pr("kw", 7))
+	if err != nil || !recMan.ReadyAt.After(staleReady) || recMan.SeenDraft {
+		t.Fatalf("prRecord after manual Ready = %+v, %v; want ReadyAt refreshed after %v and SeenDraft cleared", recMan, err, staleReady)
+	}
+
+	// Bare owner review lifting needs-human on a Ready PR removes the label even without a fix task.
+	prHeld := readyOnGitHub(reviewedSummary())
+	prHeld["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "needs-human"}}}
+	prHeld["timelineItems"] = map[string]any{"nodes": []any{map[string]any{
+		"createdAt": time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
+		"label":     map[string]any{"name": "needs-human"},
+	}}}
+	prHeld["reviews"] = map[string]any{"nodes": []any{
+		map[string]any{"author": map[string]any{"login": "jkjamies", "__typename": "User"}, "state": "COMMENTED", "submittedAt": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), "body": "releasing hold", "comments": map[string]any{"totalCount": 0, "nodes": []any{}}},
+	}}
+	fHeld := &fakeGitHub{t: t, pr: prHeld}
+	acHeld, cfgHeld, dirsHeld := appOn(t, fHeld)
+	cfgHeld.CodeRabbitOff = true
+	pHeld, err := PlanRound(context.Background(), acHeld, cfgHeld, dirsHeld, 7)
+	if err != nil || !pHeld.Promoted || !pHeld.Unlabeled {
+		t.Fatalf("PlanRound on held Ready PR after bare owner review = %+v, %v; want Promoted=true Unlabeled=true", pHeld, err)
+	}
+}

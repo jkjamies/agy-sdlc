@@ -162,7 +162,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` | Repos, **CodeRabbit review** switch |
 | CodeRabbit CLI deep review (`--deep`) on the local CLI review | `repo coderabbit-deep NAME on` or `off`, or `--coderabbit-deep=false` on `repo set` (requires CodeRabbit review on) | Repos, **Its settings**, **Deep review** switch |
-| CodeRabbit Verify (PR-comment-only: posts `@coderabbitai verify` once per PR; CodeRabbit-side Verify setup is manual per project) | `repo coderabbit-verify NAME on` or `off`, or `--coderabbit-verify=true` on `repo set` | Repos, **CodeRabbit Verify** switch |
+| CodeRabbit Verify (PR-comment-only: posts `@coderabbitai verify` once per PR on Ready for `medium`/`high`-risk tickets; CodeRabbit-side Verify setup is manual per project) | `repo coderabbit-verify NAME on` or `off`, or `--coderabbit-verify=true` on `repo set` | Repos, **CodeRabbit Verify** switch |
 | how each ticket's model is chosen: the default, the plan model, the hydrator model and the rules | `model set --default M --plan P --hydrator H --rule "feature high = M"` | Agent models, **Save** |
 | ticket context hydrator attachment limits, MCP token ceiling and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N] [--max-tokens N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |
 | scheduled prompts (`once`, `daily` or `weekly`, with pull request or branch-only delivery) | `schedule set --repo R --title T --prompt P`, `schedule on\|off ID`, `schedule run ID`, `schedule remove ID` | Scheduled prompts |
@@ -242,7 +242,8 @@ The same steps, with what a managed machine changes, in order:
    in it, so a managed machine's organization identity doesn't go into its history.
 10. **A collaborator's review,** which needs a second person:
     - add one collaborator to the repo config's `reviewers`, and check that
-      they are asked once a draft goes ready;
+      they are asked in Step 2 once the ready pull request's CodeRabbit review
+      and checks settle;
     - have them leave a review comment, and check that nothing starts;
     - react 👍 to it, and check that the next pass plans a fix round and
       answers in their thread ([resolve](/workflows/resolve.md)).

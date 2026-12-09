@@ -23,6 +23,7 @@ import (
 type prRecord struct {
 	HeadSHA        string    `json:"head_sha"`
 	At             time.Time `json:"at"`
+	SeenDraft      bool      `json:"seen_draft,omitempty"`
 	ReadyAt        time.Time `json:"ready_at,omitzero"`
 	ReadyHandedOff bool      `json:"ready_handed_off,omitempty"`
 	AskedAt        time.Time `json:"asked_at,omitzero"`
@@ -31,6 +32,10 @@ type prRecord struct {
 	// Unreviewed is set once the publisher has pushed a change no
 	// CodeRabbit review covers, for good: the pull request holds it.
 	Unreviewed bool `json:"unreviewed,omitempty"`
+	// Risk is the ticket's normalized triage risk ("low", "medium", "high")
+	// recorded when a new pull request is opened so standalone resolve runs
+	// can apply risk-gated Ready verify even when RoundOptions.Risk is empty.
+	Risk string `json:"risk,omitempty"`
 	// Answered are the checks, by name, the agent answered on HeadSHA, so
 	// none is taken up again on it, though the comment that answered them
 	// is no longer among the recent ones.
@@ -322,14 +327,53 @@ func setVerifyAsked(path string, now time.Time) error {
 	return writePRRecord(path, r)
 }
 
+// setPRRisk persists the ticket's triage risk on the pull request record.
+func setPRRisk(path, risk string) error {
+	if risk == "" {
+		return nil
+	}
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
+	}
+	if r.Risk == risk {
+		return nil
+	}
+	r.Risk = risk
+	return writePRRecord(path, r)
+}
+
 // setReadyAt records when Step 1 marked the draft pull request ready for review.
 func setReadyAt(path string, now time.Time) error {
 	r, err := readPRRecord(path)
 	if err != nil {
 		return err
 	}
+	r.SeenDraft = false
 	r.ReadyAt = now
 	return writePRRecord(path, r)
+}
+
+// observeDraftTransition tracks whether an open pull request was seen as a
+// draft so a subsequent manual Draft -> Ready transition establishes a fresh
+// ReadyAt baseline for ready-phase check and review grace windows without
+// resetting the baseline for pull requests that were never observed as drafts.
+func observeDraftTransition(path string, r prRecord, isDraft bool, now time.Time) (prRecord, error) {
+	if isDraft {
+		if r.SeenDraft {
+			return r, nil
+		}
+		r.SeenDraft = true
+		return r, writePRRecord(path, r)
+	}
+	if !r.SeenDraft {
+		return r, nil
+	}
+	r.SeenDraft = false
+	if !r.ReadyHandedOff {
+		r.ReadyAt = now
+	}
+	return r, writePRRecord(path, r)
 }
 
 // setReadyHandedOff records that Step 2 reviewer handoff has completed.

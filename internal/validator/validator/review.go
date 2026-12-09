@@ -27,6 +27,21 @@ import (
 
 func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch []byte, files []string, treeSHA string) Outcome {
 	if v.reviewsUsed >= 1 {
+		if len(v.reviewedPatch) > 0 && bytes.Equal(patch, v.reviewedPatch) {
+			v.fixedFindings = nil
+			if v.pendingSettled(v.reviewedFindings) {
+				return v.finishVerified(ctx, round, patch, files, true)
+			}
+			round.Verdict = "findings left unaddressed"
+			return Outcome{
+				Kind:        KindNeedsHuman,
+				TaskOutcome: task.NeedsHuman,
+				WithPatch:   true,
+				Patch:       patch,
+				Files:       files,
+				Reason:      "the agent reverted its post-review changes back to the pre-review tree",
+			}
+		}
 		v.postFixChecksPassed = true
 		return v.finishVerified(ctx, round, patch, files, false)
 	}
@@ -104,6 +119,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	}
 	numbered := NumberFindings(toFix)
 	v.verifiedPatch, v.verifiedFiles, v.pendingFindings = patch, files, numbered
+	v.reviewedPatch, v.reviewedFindings = patch, numbered
 	return Outcome{
 		Kind:        KindRetry,
 		Feedback:    v.feedback().ReviewWithDiff(numbered, reviewDiff),
@@ -254,6 +270,22 @@ func (v *Validator) applyFindingVerdicts(reports []agy.ThreadReport) {
 			}
 			v.recordBypass(nf.Finding, task.BypassNeedsPerson, note)
 		}
+	}
+}
+
+func (v *Validator) escalateUnansweredFindings(pending []NumberedFinding) {
+	for _, nf := range pending {
+		if nf.Finding.IsQuestion() {
+			continue
+		}
+		fp := nf.Finding.Fingerprint()
+		if v.fixedFindings[fp] || v.declinedFindings[fp] != "" {
+			continue
+		}
+		if _, bypassed := v.bypassedFindings[bypassFingerprintID(fp)]; bypassed {
+			continue
+		}
+		v.recordBypass(nf.Finding, task.BypassNeedsPerson, "the agent did not report a valid verdict for this finding")
 	}
 }
 

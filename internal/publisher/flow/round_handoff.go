@@ -85,6 +85,11 @@ func (rr *roundRunner) reconcilePendingHandoff(ctx context.Context, p Plan, pr r
 }
 
 func (rr *roundRunner) executeDecision(ctx context.Context, p Plan, pr resolve.PR, rec prRecord, policy resolve.Policy, d resolve.Decision, opts RoundOptions) (Plan, error) {
+	if d.Unlabel && !d.Act && !d.Cap {
+		if err := rr.unlabelPR(ctx, &p); err != nil {
+			return p, err
+		}
+	}
 	switch {
 	case d.Ask || d.AskVerify:
 		return rr.postCodeRabbitAsks(ctx, p, pr, d)
@@ -94,9 +99,23 @@ func (rr *roundRunner) executeDecision(ctx context.Context, p Plan, pr resolve.P
 		return rr.promotePRReview(ctx, p, pr, d)
 	case d.Cap:
 		return rr.handOff(ctx, p, capHandoffWhy(d, rr.owner, rr.repo, rr.number), rec.Unreviewed)
-	default:
+	case d.Act:
 		return rr.planResolveTask(ctx, p, pr, rec, policy, d, opts)
+	default:
+		return rr.complete(p)
 	}
+}
+
+func (rr *roundRunner) unlabelPR(ctx context.Context, p *Plan) error {
+	w, err := rr.writer(ctx)
+	if err != nil {
+		return acting(err)
+	}
+	if err := publish.Unlabel(ctx, w, rr.owner, rr.repo, rr.number, rr.ac.CapLabel); err != nil {
+		return acting(fmt.Errorf("take the %s label off: %w", rr.ac.CapLabel, err))
+	}
+	p.Unlabeled = true
+	return nil
 }
 
 func (rr *roundRunner) postCodeRabbitAsks(ctx context.Context, p Plan, pr resolve.PR, d resolve.Decision) (Plan, error) {
@@ -206,12 +225,8 @@ func (rr *roundRunner) planResolveTask(ctx context.Context, p Plan, pr resolve.P
 		return rr.handOff(ctx, p, fmt.Sprintf("Fix round %d failed %d times on %s. The last failure: %s", t.PR.Round, a.Failures, pr.HeadSHA, a.Reason), rec.Unreviewed)
 	}
 	if d.Unlabel {
-		w, err := rr.writer(ctx)
-		if err != nil {
-			return p, acting(err)
-		}
-		if err := publish.Unlabel(ctx, w, rr.owner, rr.repo, rr.number, rr.ac.CapLabel); err != nil {
-			return p, acting(fmt.Errorf("take the %s label off: %w", rr.ac.CapLabel, err))
+		if err := rr.unlabelPR(ctx, &p); err != nil {
+			return p, err
 		}
 	}
 	headReviewed := !pr.IsDraft && resolve.HeadReviewed(pr, policy.ReviewBot, rr.now, reviewSettle)

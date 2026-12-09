@@ -1,7 +1,7 @@
 ---
 type: Package
 title: validator
-description: Post-turn verification in explicit order covering protected and review-held os.Root snapshots, conflict-marker and repository checks, symlink and credential guards, and CodeRabbit CLI review triage with circuit breaking.
+description: Post-turn verification in explicit order covering protected and review-held os.Root snapshots, conflict-marker and repository checks, symlink and credential guards, and risk-tiered single-pass CodeRabbit CLI review triage.
 tags: [validator, verification, checks, coderabbit, security]
 resource: internal/validator/validator
 sensitivity: internal

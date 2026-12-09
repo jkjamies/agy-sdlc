@@ -197,6 +197,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	case !res.Outcome.Publishable():
 		return p, fmt.Errorf("%s is %s, not ready for a pull request: %s", t.ID, res.Outcome, res.Reason)
 	}
+	res.ReviewSkippedReason = normalizeReviewSkippedReason(t, res.ReviewSkippedReason)
 	holds, err := preparePublishHolds(t, cfg, &res, &p)
 	if err != nil {
 		return p, err
@@ -353,9 +354,24 @@ func preparePublishHolds(t task.Task, cfg repoconfig.Config, res *task.Result, p
 	return publishHolds{unreviewed: unreviewed, bypassed: bypassed, protectedHeld: protectedHeld, answerOnly: answerOnly}, nil
 }
 
+func normalizeReviewSkippedReason(t task.Task, reason string) string {
+	switch reason {
+	case task.ReviewSkippedLowRisk:
+		if t.Kind == task.KindNew && !t.NoPR && t.Risk == task.RiskLow {
+			return reason
+		}
+	case task.ReviewSkippedResolve:
+		if t.Kind == task.KindResolve {
+			return reason
+		}
+	}
+	return ""
+}
+
 func prepareNewPRText(ac app.Config, cfg repoconfig.Config, t task.Task, res task.Result, out string, unreviewed bool) (newPRText, error) {
 	var txt newPRText
 	if t.Kind == task.KindNew && !t.NoPR {
+		res.ReviewSkippedReason = normalizeReviewSkippedReason(t, res.ReviewSkippedReason)
 		if !unreviewed && res.ReviewSkippedReason == "" {
 			var err error
 			if txt.findings, err = reviewFindings(out, res); err != nil {
@@ -434,6 +450,19 @@ func (r *publishRun) publishNewPR(ctx context.Context, res task.Result, holds pu
 		p.PR, p.URL, p.Draft = opened.Number, opened.URL, opened.Draft
 		if err := writeJSON(r.marker, p); err != nil {
 			return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
+		}
+	}
+	if r.t.Risk != "" {
+		releasePR, err := lock.AcquireWait(ctx, r.dirs.locks(), fmt.Sprintf("pr-%s-%d", r.cfg.Name, p.PR))
+		if err != nil {
+			p.Problems = append(p.Problems, "lock pull request for risk: "+err.Error())
+			return p, saveProblems(r.marker, p)
+		}
+		err = setPRRisk(r.dirs.pr(r.cfg.Name, p.PR), r.t.Risk)
+		releasePR()
+		if err != nil {
+			p.Problems = append(p.Problems, "record ticket risk: "+err.Error())
+			return p, saveProblems(r.marker, p)
 		}
 	}
 	if !p.Labeled {

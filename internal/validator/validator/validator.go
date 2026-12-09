@@ -110,6 +110,8 @@ type Validator struct {
 	reviewSeconds       float64
 	verifiedPatch       []byte
 	verifiedFiles       []string
+	reviewedPatch       []byte
+	reviewedFindings    []NumberedFinding
 	lastVerifiedPatch   []byte
 	lastVerifiedFiles   []string
 	pendingFindings     []NumberedFinding
@@ -356,6 +358,7 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 			round.Verdict = "findings left unaddressed"
 			return Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Reason: "the agent left CodeRabbit findings unaddressed without changing the working tree"}
 		}
+		v.escalateUnansweredFindings(pending)
 	}
 	if len(changed) == 0 && !v.isMergeSync() {
 		round.Verdict = "no change"

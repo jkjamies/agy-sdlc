@@ -408,18 +408,20 @@ From the App config ([app](/modules/app.md)):
 - `owner`, whom the agent acts as, whose threads count and whose review
   restarts the count;
 - `review_bots`, such as `coderabbitai[bot]`, whose threads count, and
-  CodeRabbit among them the reviewer a draft waits for;
+  CodeRabbit among them the reviewer a ready pull request waits for before
+  Step 2 reviewer handoff;
 - `max_rounds`, 5 by default and between 1 and 15;
 - `cap_label`, `needs-human` by default.
 
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
-who are asked when a draft goes ready; `coderabbit_off`, with which the
-agent never asks CodeRabbit for a review; `coderabbit_verify`, which is
+who are asked in Step 2 once a ready pull request's CodeRabbit review and
+checks settle; `coderabbit_off`, with which the agent neither runs local CLI
+review nor asks or waits for CodeRabbit on Ready; `coderabbit_verify`, which is
 PR-comment-only (the resolver asks `@coderabbitai verify` at most once per pull
-request, initial draft head only, without blocking promotion, while
-CodeRabbit-side Verify setup remains manual per project); and
-`ignore_checks`, the head's
-checks that count for nothing: a draft doesn't wait for them, and they
+request on Ready prior to Step 2 handoff when triage risk is `medium` or
+`high`, without blocking reviewer handoff, while CodeRabbit-side Verify setup
+remains manual per project); and `ignore_checks`, the head's checks that count
+for nothing: neither drafts nor ready pull requests wait for them, and they
 start no round.
 
 Only a thread that a bot such as CodeRabbit started is resolved, by the

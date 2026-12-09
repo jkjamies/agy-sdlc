@@ -569,7 +569,8 @@ func (e *env) useCodeRabbitDeep(repo string, on bool) (string, error) {
 }
 
 // useCodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's
-// draft pull requests, as repo coderabbit-verify and the page's switch do.
+// ready pull requests on medium/high-risk tickets, as repo coderabbit-verify
+// and the page's switch do.
 func (e *env) useCodeRabbitVerify(repo string, on bool) (string, error) {
 	if !repoconfig.ValidName(repo) {
 		return "", fmt.Errorf("%q can't name a repo", repo)

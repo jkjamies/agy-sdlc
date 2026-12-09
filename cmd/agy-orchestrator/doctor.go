@@ -261,7 +261,7 @@ func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
 			cfg, rerr := resolve(repo)
 			if rerr != nil {
 				anyOn = true
-				continue
+				break
 			}
 			if !cfg.CodeRabbitOff {
 				anyOn = true
