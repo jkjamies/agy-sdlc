@@ -294,7 +294,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 | no symlink in the change (excluding symlinks already unchanged in `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed the offending symlink paths (`feedback.md`, `symlink_report.md`, `symlink_feedback.md`) back into the conversation; past `max_check_fixes`, `needs_human`, with `change.patch` written for inspection |
 | the change adds no credential (diffed against the committed base blobs of the file and any moved/modified paths in the diff, and against both `head_sha` and `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed only `path (rule)` findings (`feedback.md`, `secret_report.md`, `secret_feedback.md`, never matched text) back into the conversation so synthetic fixtures or accidental tokens are removed before review; past `max_check_fixes`, `needs_human`, and no patch is written |
 | the repo config has the review on, as it does unless `coderabbit_off` is set, and the task requires a local CLI review (`new` tasks with `no_pr: true` or `risk` other than `low`, where `low`-risk `new` PR tasks finish `ready_for_pr` with `review_skipped_reason: "low_risk"`, `resolve` PR fix rounds finish `ready_for_pr` with `review_skipped_reason: "resolve"`, and an untouched clean 3-way base merge matching `CleanTreeSHA` finishes `ready_for_pr` with `clean_merge: true` without spending a CLI review) | `unreviewed` when `coderabbit_off` is set (or `.coderabbit.yaml`/`.yml` was modified), with the patch the checks passed: no review runs, and nothing goes to CodeRabbit |
-| CodeRabbit's single-pass CLI review ran and completed in full (`--deep --fresh --agent` by default, or `--fresh --agent` when `coderabbit_deep_off` is set) | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
+| CodeRabbit's single-pass CLI review ran and completed in full (`--deep --fresh --agent` by default, or `--fresh --agent` when `coderabbit_deep_off` is set) | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. Rate-limit refusals and recoverable transient `connection` errors are waited out and retried first, as below |
 | fewer than `1` non-dismissed blocking defect (`IsQuestion()` `Question:` probes stay advisory in the log, except `critical`/unknown severity) and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking defects with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round | when `>= 1` non-dismissed blocking defect remains, **only** those blocking findings (no piggybacked `minor`s) go back to the agent; when `0` blocking defects remain and `minor_threshold > 0` with `>= minor_threshold` non-dismissed `minor`s, those `minor`s go back instead—alongside a staged read-only (`0400`), `secretscan`-scrubbed, `-M -C` `DIFF-MANIFEST` from `base_sha` to the staged `treeSHA` inside the task's `/tmp/agy-diff-*` directory (`F1`, `F2`… in `review_feedback.md`) for **at most 1 post-review fix turn** (with up to `max_check_fixes` check-repair retries); once post-fix checks and guards pass (`reviews_used >= 1`), the run finishes `ready_for_pr` directly without spending a second local CLI confirmation review (letting CodeRabbit's PR review confirm the fixes) |
 
    **Risk-tiered single-pass local CLI review, staged `base_sha` diff triage, and blocking-only fix turns.**
@@ -369,6 +369,18 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    make the retry repeat all the agent's work when a short wait suffices.
    Every attempt goes in the review's log.
    A refusal that outlasts the waits leaves the change `unreviewed`.
+
+   **Recoverable transient connection errors are retried with bounded backoff.**
+   When the CLI drops mid-stream with a recoverable `connection` error
+   (`TransientError()` — no `complete` event, no stream scan error, and no
+   non-recoverable or other structured error events), the worker retries up to
+   3 times with `15s`, `45s`, `90s` backoff (tracked independently of
+   rate-limit waits) as long as the wait keeps the run within `max_duration`,
+   reporting live wait status in `progress.json` and preserving every attempt
+   in `review-<N>.ndjson`. Permanent errors, exhausted retries, and
+   budget-clipped waits stay fail-closed (`unreviewed`, without counting
+   exhausted transient failures in `reviews_used`), and context cancellation
+   during backoff aborts the run promptly.
 
    Before the review the worker snapshots per-file content digests (`preDigests`)
    and packages the patch. After the review it checks those digests again,

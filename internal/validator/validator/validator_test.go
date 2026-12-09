@@ -1633,3 +1633,219 @@ func TestPostReviewRevertBackToReviewedPatchStopsNeedsHuman(t *testing.T) {
 		t.Fatalf("Round 3 after revert = %+v (verdict=%q); want NeedsHuman", out3, r3.Verdict)
 	}
 }
+
+func TestReviewRetriesRecoverableTransientConnectionErrors(t *testing.T) {
+	t.Parallel()
+	connErr := `{"type":"error","errorType":"connection","message":"Connection failed: WebSocket closed","recoverable":true,"details":{"cause":{"name":"TRPCWebSocketClosedError"},"name":"TRPCClientError"}}`
+	rateErr := `{"type":"error","errorType":"rate_limit","message":"Rate limit exceeded","recoverable":true,"metadata":{"waitTime":"8 seconds"}}`
+	permErr := `{"type":"error","errorType":"connection","message":"Connection refused","recoverable":false}`
+	cleanRaw := `{"type":"complete","status":"review_completed","findings":0}` + "\n"
+
+	t.Run("retries transient connection error then finishes clean", func(t *testing.T) {
+		ctx := context.Background()
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "hello\n")
+		rev := &fakeReviewer{
+			results: []coderabbit.Result{
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(cleanRaw)),
+			},
+		}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		logDir := t.TempDir()
+		v.OpenLog = func(name string) (*os.File, error) {
+			return os.Create(filepath.Join(logDir, name))
+		}
+		var slept []time.Duration
+		v.Sleep = func(_ context.Context, d time.Duration) error {
+			slept = append(slept, d)
+			return nil
+		}
+		var waitStatuses []string
+		v.OnProgress = func(_ bool, fn func(*task.Progress)) {
+			if fn == nil {
+				return
+			}
+			var p task.Progress
+			fn(&p)
+			if p.RateLimitWait != "" {
+				waitStatuses = append(waitStatuses, p.RateLimitWait)
+			}
+		}
+
+		rd := task.Round{N: 1}
+		out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR || v.ReviewsUsed() != 1 || rev.calls != 2 {
+			t.Fatalf("VerifyRound = %+v, reviews=%d, calls=%d", out, v.ReviewsUsed(), rev.calls)
+		}
+		if wantSleep := []time.Duration{15 * time.Second}; !slices.Equal(slept, wantSleep) {
+			t.Fatalf("slept = %v, want %v", slept, wantSleep)
+		}
+		if wantStatus := []string{"connection error; retrying in 15s (1/3)"}; !slices.Equal(waitStatuses, wantStatus) {
+			t.Fatalf("waitStatuses = %v, want %v", waitStatuses, wantStatus)
+		}
+		rawLog, err := os.ReadFile(filepath.Join(logDir, "review-1.ndjson"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+		if len(lines) != 2 || !strings.Contains(lines[0], "TRPCWebSocketClosedError") || !strings.Contains(lines[1], "review_completed") {
+			t.Fatalf("review-1.ndjson = %q; want both attempts preserved on separate lines", string(rawLog))
+		}
+	})
+
+	t.Run("exhausted retries fall back to unreviewed without counting review", func(t *testing.T) {
+		ctx := context.Background()
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "hello\n")
+		rev := &fakeReviewer{
+			results: []coderabbit.Result{
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(cleanRaw)),
+			},
+		}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		var slept []time.Duration
+		v.Sleep = func(_ context.Context, d time.Duration) error {
+			slept = append(slept, d)
+			return nil
+		}
+		var waitStatuses []string
+		v.OnProgress = func(_ bool, fn func(*task.Progress)) {
+			if fn == nil {
+				return
+			}
+			var p task.Progress
+			fn(&p)
+			if p.RateLimitWait != "" {
+				waitStatuses = append(waitStatuses, p.RateLimitWait)
+			}
+		}
+
+		rd := task.Round{N: 1}
+		out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || out.TaskOutcome != task.Unreviewed || !out.WithPatch || rd.Verdict != "review incomplete" {
+			t.Fatalf("exhausted VerifyRound = %+v, rd=%+v; want Unreviewed", out, rd)
+		}
+		if v.ReviewsUsed() != 0 || rev.calls != 4 {
+			t.Fatalf("reviews=%d, calls=%d; want 0 reviews used after 4 attempts", v.ReviewsUsed(), rev.calls)
+		}
+		if wantSleep := []time.Duration{15 * time.Second, 45 * time.Second, 90 * time.Second}; !slices.Equal(slept, wantSleep) {
+			t.Fatalf("slept = %v, want %v", slept, wantSleep)
+		}
+		wantStatuses := []string{
+			"connection error; retrying in 15s (1/3)",
+			"connection error; retrying in 45s (2/3)",
+			"connection error; retrying in 1m30s (3/3)",
+		}
+		if !slices.Equal(waitStatuses, wantStatuses) {
+			t.Fatalf("waitStatuses = %v, want %v", waitStatuses, wantStatuses)
+		}
+	})
+
+	t.Run("insufficient remaining max_duration stops unreviewed without sleeping", func(t *testing.T) {
+		ctx := context.Background()
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "hello\n")
+		rev := &fakeReviewer{
+			results: []coderabbit.Result{
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(cleanRaw)),
+			},
+		}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		v.Task.Budget.MaxDuration = task.Duration(10 * time.Minute)
+		now := v.StartedAt.Add(9*time.Minute + 50*time.Second)
+		v.Now = func() time.Time { return now }
+		slept := false
+		v.Sleep = func(context.Context, time.Duration) error {
+			slept = true
+			return nil
+		}
+
+		rd := task.Round{N: 1}
+		out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || out.TaskOutcome != task.Unreviewed || slept || v.ReviewsUsed() != 0 || rev.calls != 1 {
+			t.Fatalf("budget-clipped VerifyRound = %+v, slept=%v, reviews=%d, calls=%d", out, slept, v.ReviewsUsed(), rev.calls)
+		}
+	})
+
+	t.Run("non-recoverable error does not retry", func(t *testing.T) {
+		ctx := context.Background()
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "hello\n")
+		rev := &fakeReviewer{
+			results: []coderabbit.Result{
+				coderabbit.Parse([]byte(permErr)),
+				coderabbit.Parse([]byte(cleanRaw)),
+			},
+		}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		slept := false
+		v.Sleep = func(context.Context, time.Duration) error {
+			slept = true
+			return nil
+		}
+
+		rd := task.Round{N: 1}
+		out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || out.TaskOutcome != task.Unreviewed || slept || v.ReviewsUsed() != 1 || rev.calls != 1 {
+			t.Fatalf("permanent-error VerifyRound = %+v, slept=%v, reviews=%d, calls=%d", out, slept, v.ReviewsUsed(), rev.calls)
+		}
+	})
+
+	t.Run("context cancellation during backoff aborts promptly", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "hello\n")
+		rev := &fakeReviewer{
+			results: []coderabbit.Result{
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(cleanRaw)),
+			},
+		}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		v.Sleep = func(context.Context, time.Duration) error {
+			cancel()
+			return cctx.Err()
+		}
+
+		rd := task.Round{N: 1}
+		out := v.VerifyRound(cctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindFailed || out.TaskOutcome != task.Failed || !out.Canceled || v.ReviewsUsed() != 0 || rev.calls != 1 {
+			t.Fatalf("canceled backoff VerifyRound = %+v, reviews=%d, calls=%d", out, v.ReviewsUsed(), rev.calls)
+		}
+	})
+
+	t.Run("transient and rate-limit waits are tracked independently", func(t *testing.T) {
+		ctx := context.Background()
+		dir, repo, baseSHA := newTestRepo(t)
+		writeFile(t, dir, "site.txt", "hello\n")
+		rev := &fakeReviewer{
+			results: []coderabbit.Result{
+				coderabbit.Parse([]byte(connErr)),
+				coderabbit.Parse([]byte(rateErr)),
+				coderabbit.Parse([]byte(cleanRaw)),
+			},
+		}
+		v := newValidatorFor(t, dir, repo, baseSHA, rev)
+		var slept []time.Duration
+		v.Sleep = func(_ context.Context, d time.Duration) error {
+			slept = append(slept, d)
+			return nil
+		}
+
+		rd := task.Round{N: 1}
+		out := v.VerifyRound(ctx, &rd, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR || v.ReviewsUsed() != 1 || rev.calls != 3 {
+			t.Fatalf("mixed retry VerifyRound = %+v, reviews=%d, calls=%d", out, v.ReviewsUsed(), rev.calls)
+		}
+		if wantSleep := []time.Duration{15 * time.Second, 18 * time.Second}; !slices.Equal(slept, wantSleep) {
+			t.Fatalf("slept = %v, want %v", slept, wantSleep)
+		}
+	})
+}

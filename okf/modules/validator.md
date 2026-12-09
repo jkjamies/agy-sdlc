@@ -57,7 +57,13 @@ validator verification through typed values.
    with `ReviewSkippedReason: "low_risk"`, both finishing `task.ReadyForPR`.
    Medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks) run at most
    1 fresh [coderabbit](/modules/coderabbit.md) CLI pass (`Deep: !Config.CodeRabbitDeepOff`, retrying
-   rate limits via `Sleep` and verifying `preDigests` vs `postDigests` so
+   rate limits and recoverable transient `connection` errors (`TransientError`,
+   up to 3 retries with `15s`, `45s`, `90s` backoff tracked independently of
+   rate-limit waits, bounded by remaining `max_duration`, updating
+   `Progress.RateLimitWait`, preserving every attempt in `res.Raw` and
+   `review-<N>.ndjson`, excluding exhausted transient failures from
+   `reviewsUsed`, and returning `Canceled: true` if context cancels during
+   backoff) via `Sleep` and verifying `preDigests` vs `postDigests` so
    intra-review tree mutation stops as `KindNeedsHuman`), scrub retained
    `logs/review-<N>.ndjson` output without altering in-memory parsing or
    rate-limit handling, skip speculative `Question:` verification probes

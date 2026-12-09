@@ -72,6 +72,17 @@ its `metadata` or at the top level. Text on stderr doesn't. A refused
 review is still incomplete; the [run](/workflows/run.md) decides whether
 to wait and try again.
 
+`TransientError()` reports whether the CLI stopped on a recoverable transient
+connection error rather than a permanent failure, rate limit, or completed
+review: `Complete == nil`, `ScanErr == nil`, at least one JSON error event
+with `errorType` `connection` and `recoverable: true`, and no non-`"stderr: "`
+error event of any other type or with `recoverable: false` (tolerating
+trailing `"stderr: "` lines appended by `ReviewWith` alongside a qualifying
+event, while rejecting stderr-only results). Like `RateLimited()`, a
+transient connection failure stays incomplete under `Incomplete()`;
+[validator](/modules/validator.md) and [run](/workflows/run.md) decide
+whether to wait and retry.
+
 ## When a review counts
 
 `Incomplete()` fails closed, so a review counts only when none of these hold:

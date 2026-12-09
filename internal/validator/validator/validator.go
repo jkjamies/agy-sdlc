@@ -71,6 +71,12 @@ const (
 	reviewWaitMargin    = 10 * time.Second
 )
 
+var transientReviewBackoff = []time.Duration{
+	15 * time.Second,
+	45 * time.Second,
+	90 * time.Second,
+}
+
 // Validator runs post-turn verification gates and maintains review-loop state
 // across rounds of one task.
 type Validator struct {

@@ -321,6 +321,37 @@ func rateLimitedFromErrors(errs []string) (time.Duration, bool) {
 	return 0, false
 }
 
+// TransientError reports whether the CLI stopped on a recoverable transient
+// connection error rather than a permanent failure, rate limit, or completed
+// review. Only JSON error events with errorType "connection" and recoverable
+// true qualify; any other structured error event disqualifies the result, while
+// trailing "stderr: " lines appended by ReviewWith alongside a qualifying event
+// are tolerated.
+func (r Result) TransientError() bool {
+	if r.Complete != nil || r.ScanErr != nil {
+		return false
+	}
+	return transientErrorFromErrors(r.Errors)
+}
+
+func transientErrorFromErrors(errs []string) bool {
+	found := false
+	for _, raw := range errs {
+		if strings.HasPrefix(raw, "stderr: ") {
+			continue
+		}
+		var e struct {
+			ErrorType   string `json:"errorType"`
+			Recoverable bool   `json:"recoverable"`
+		}
+		if json.Unmarshal([]byte(raw), &e) != nil || e.ErrorType != "connection" || !e.Recoverable {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 var waitPart = regexp.MustCompile(`(\d+)\s*(hour|minute|second)s?\b`)
 
 // parseWait reads a wait as the CLI writes it, such as "8 seconds", "14

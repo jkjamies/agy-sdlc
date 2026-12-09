@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -161,6 +162,126 @@ func TestARateLimitSaysHowLongToWait(t *testing.T) {
 	}
 	if got := truncate("abcdef", 3); got != "abc…" {
 		t.Errorf("truncate() = %q, want abc…", got)
+	}
+}
+
+func TestTransientErrorDetectsRecoverableConnectionFailures(t *testing.T) {
+	t.Parallel()
+	live := `{"type":"error","errorType":"connection","message":"Connection failed: WebSocket closed","recoverable":true,"details":{"cause":{"name":"TRPCWebSocketClosedError"},"name":"TRPCClientError"}}`
+	rateLimit := `{"type":"error","errorType":"rate_limit","message":"Rate limit exceeded","recoverable":true,"metadata":{"waitTime":"8 seconds"}}`
+	nonRecoverable := `{"type":"error","errorType":"connection","message":"Connection refused","recoverable":false}`
+	authErr := `{"type":"error","errorType":"auth","message":"Not signed in","recoverable":false}`
+	authRecoverable := `{"type":"error","errorType":"auth","message":"Token expired","recoverable":true}`
+	completeLine := `{"type":"complete","status":"review_completed","findings":0}`
+
+	cases := []struct {
+		name string
+		res  Result
+		want bool
+	}{
+		{
+			name: "live recoverable websocket disconnect",
+			res:  Parse([]byte(live)),
+			want: true,
+		},
+		{
+			name: "recoverable connection with trailing stderr",
+			res: func() Result {
+				r := Parse([]byte(live))
+				r.Errors = append(r.Errors, "stderr: WebSocket closed unexpectedly")
+				return r
+			}(),
+			want: true,
+		},
+		{
+			name: "multiple recoverable connection events",
+			res:  Parse([]byte(live + "\n" + live)),
+			want: true,
+		},
+		{
+			name: "non-recoverable connection error",
+			res:  Parse([]byte(nonRecoverable)),
+			want: false,
+		},
+		{
+			name: "permanent auth error",
+			res:  Parse([]byte(authErr)),
+			want: false,
+		},
+		{
+			name: "recoverable non-connection error",
+			res:  Parse([]byte(authRecoverable)),
+			want: false,
+		},
+		{
+			name: "rate limit error",
+			res:  Parse([]byte(rateLimit)),
+			want: false,
+		},
+		{
+			name: "mixed recoverable and non-recoverable connection",
+			res:  Parse([]byte(live + "\n" + nonRecoverable)),
+			want: false,
+		},
+		{
+			name: "mixed recoverable connection and auth error",
+			res:  Parse([]byte(live + "\n" + authErr)),
+			want: false,
+		},
+		{
+			name: "mixed auth error then recoverable connection",
+			res:  Parse([]byte(authErr + "\n" + live)),
+			want: false,
+		},
+		{
+			name: "mixed recoverable connection and rate limit",
+			res:  Parse([]byte(live + "\n" + rateLimit)),
+			want: false,
+		},
+		{
+			name: "already completed review",
+			res:  Parse([]byte(live + "\n" + completeLine)),
+			want: false,
+		},
+		{
+			name: "stream scan error",
+			res: func() Result {
+				r := Parse([]byte(live))
+				r.ScanErr = errors.New("stream truncated")
+				return r
+			}(),
+			want: false,
+		},
+		{
+			name: "stderr only",
+			res:  Result{Errors: []string{"stderr: Connection failed: WebSocket closed"}},
+			want: false,
+		},
+		{
+			name: "non-json non-stderr error",
+			res:  Result{Errors: []string{"Connection failed: WebSocket closed"}},
+			want: false,
+		},
+		{
+			name: "empty result",
+			res:  Result{},
+			want: false,
+		},
+		{
+			name: "clean review",
+			res:  Parse([]byte(completeLine)),
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.res.TransientError(); got != tc.want {
+				t.Fatalf("TransientError() = %v, want %v", got, tc.want)
+			}
+			if tc.want && tc.res.Incomplete() == "" {
+				t.Fatal("transient error result must remain incomplete")
+			}
+		})
 	}
 }
 
