@@ -577,15 +577,15 @@ func TestPullRequestMilestonesCommentOnTicketsOnce(t *testing.T) {
 
 	// 7. Fallback lead text when PRURL is missing or not a valid pull request URL, and FIFO note preservation.
 	recNoURL := store.Record{ID: "KW-12", Source: "jira", PR: 7, Ticket: tickets.Ticket{Source: "jira", Key: "KW-12"}}
-	ep2.o.notePROpened(&recNoURL, false)
+	notePROpened(&recNoURL, false)
 	if len(recNoURL.Notes) != 0 {
 		t.Fatalf("notePROpened without valid PRURL queued %v", recNoURL.Notes)
 	}
-	ep2.o.notePRReady(&recNoURL, "ready for review: clean")
+	notePRReady(&recNoURL, "ready for review: clean")
 	if len(recNoURL.Notes) != 1 || !strings.Contains(recNoURL.Notes[0], "The agent marked the pull request ready for review.") {
 		t.Fatalf("notePRReady fallback = %v", recNoURL.Notes)
 	}
-	ep2.o.notePRHandoff(&recNoURL, "stopped")
+	notePRHandoff(&recNoURL, "stopped")
 	if len(recNoURL.Notes) != 2 || !strings.Contains(recNoURL.Notes[1], "The agent paused on the pull request and needs a person.") {
 		t.Fatalf("notePRHandoff queued = %v", recNoURL.Notes)
 	}
@@ -676,11 +676,11 @@ func TestPullRequestMilestonesCommentOnTicketsOnce(t *testing.T) {
 	// 10. Multi-item note queue deduplicates repeats, enforces maxPendingNotes, and advances past a 5-try failure.
 	ed := newEnv(t)
 	recQ := store.Record{ID: "KW-12", Source: "jira", PR: 7, PRURL: "https://github.com/o/r/pull/7", Ticket: tickets.Ticket{Source: "jira", Key: "KW-12"}}
-	ed.o.notePROpened(&recQ, true)
-	ed.o.notePROpened(&recQ, true) // duplicate of head ignored
-	ed.o.notePRReady(&recQ, "ready for review: clean")
-	ed.o.notePRReady(&recQ, "ready for review: clean") // duplicate in queue ignored
-	ed.o.notePRHandoff(&recQ, "needs decision")
+	notePROpened(&recQ, true)
+	notePROpened(&recQ, true) // duplicate of head ignored
+	notePRReady(&recQ, "ready for review: clean")
+	notePRReady(&recQ, "ready for review: clean") // duplicate in queue ignored
+	notePRHandoff(&recQ, "needs decision")
 	if len(recQ.Notes) != 3 {
 		t.Fatalf("Notes len = %d, want 3: %v", len(recQ.Notes), recQ.Notes)
 	}
@@ -700,9 +700,9 @@ func TestPullRequestMilestonesCommentOnTicketsOnce(t *testing.T) {
 	// Slow Jira recovery defers follow-up notes to the next pass without incrementing NoteAttempts.
 	synctest.Test(t, func(t *testing.T) {
 		ed.o.noteDrain = 5 * time.Millisecond
-		ed.o.notePROpened(&recQ, true)
-		ed.o.notePRReady(&recQ, "ready for review: clean")
-		ed.o.notePRHandoff(&recQ, "needs decision")
+		notePROpened(&recQ, true)
+		notePRReady(&recQ, "ready for review: clean")
+		notePRHandoff(&recQ, "needs decision")
 		callN := 0
 		ed.src.commentHook = func(c context.Context) error {
 			callN++
@@ -730,7 +730,7 @@ func TestPullRequestMilestonesCommentOnTicketsOnce(t *testing.T) {
 		}
 	})
 	for i := range maxPendingNotes + 2 {
-		ed.o.queueNote(&recQ, fmt.Sprintf("The agent stopped: %d.", i), "")
+		queueNote(&recQ, fmt.Sprintf("The agent stopped: %d.", i), "")
 	}
 	if len(recQ.Notes) != maxPendingNotes {
 		t.Fatalf("maxPendingNotes cap = %d, want %d", len(recQ.Notes), maxPendingNotes)
@@ -817,8 +817,8 @@ func TestPostPreservesNonDeadlineErrorWhenDrainDeadlineElapses(t *testing.T) {
 		e := newEnv(t)
 		e.o.noteDrain = 5 * time.Millisecond
 		rec := store.Record{ID: "KW-12", Source: "jira", PR: 7, PRURL: "https://github.com/o/r/pull/7", Ticket: tickets.Ticket{Source: "jira", Key: "KW-12"}}
-		e.o.notePROpened(&rec, true)
-		e.o.notePRReady(&rec, "ready for review: clean")
+		notePROpened(&rec, true)
+		notePRReady(&rec, "ready for review: clean")
 		callN := 0
 		e.src.commentHook = func(c context.Context) error {
 			callN++

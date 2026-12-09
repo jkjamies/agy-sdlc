@@ -36,26 +36,7 @@ func (o *Orchestrator) collect(ctx context.Context) error {
 	for i, r := range results {
 		rec := waiting(recs, r.TaskID)
 		if rec == nil {
-			if s := settledFixing(recs, r.TaskID); s != nil {
-				if s.Applied != names[i] {
-					o.count(s, r)
-					s.Applied = names[i]
-					if err := o.Table.Put(*s); err != nil {
-						errs = append(errs, err)
-						continue
-					}
-				}
-				if err := o.Queue.Ack(names[i]); err != nil {
-					errs = append(errs, err)
-				}
-				continue
-			}
-			if listErr != nil {
-				// The table list was incomplete, so an unmatched report may
-				// belong to a record that failed to read; leave it queued.
-				continue
-			}
-			if err := o.Queue.Ack(names[i]); err != nil {
+			if err := o.collectUnmatched(recs, r, names[i], listErr); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -89,6 +70,25 @@ func (o *Orchestrator) collect(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (o *Orchestrator) collectUnmatched(recs []store.Record, r queue.Done, name string, listErr error) error {
+	if s := settledFixing(recs, r.TaskID); s != nil {
+		if s.Applied != name {
+			o.count(s, r)
+			s.Applied = name
+			if err := o.Table.Put(*s); err != nil {
+				return err
+			}
+		}
+		return o.Queue.Ack(name)
+	}
+	if listErr != nil {
+		// The table list was incomplete, so an unmatched report may
+		// belong to a record that failed to read; leave it queued.
+		return nil
+	}
+	return o.Queue.Ack(name)
 }
 
 // waiting finds the record waiting for task id's result, if any.
@@ -146,114 +146,165 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 	reason := publish.Scrub(r.Reason)
 	switch r.Outcome {
 	case task.ReadyForPR, task.Unreviewed:
-		// An unreviewed change goes up too, as a draft for the owner: its
-		// checks passed, and only the review didn't happen.
-		rec.Failures, rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = 0, false, false, false
-		rec.RetryAfter = time.Time{}
-		rec.Task.Resume = false
-		rec.Move(store.Verified, "the worker verified the change: "+reason, now)
+		applyVerified(rec, reason, now)
+		return nil
 	case task.NeedsHuman:
-		rec.RetryAfter = time.Time{}
-		if fix {
-			// Publishing a fix round that needs a person hands the pull
-			// request to the owner, with the agent's notes.
-			rec.KeepPlan, rec.UnverifiedCheckpoint = false, false
-			rec.Move(store.Verified, "the fix round needs a person: "+reason, now)
-			return nil
-		}
-		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
-		rec.Task.Resume = false
-		o.queueNote(rec, "The agent needs a person to take this ticket further.", reason)
-		rec.Move(store.Waiting, "the change needs a person: "+reason, now)
+		applyNeedsHuman(rec, fix, reason, now)
+		return nil
 	case task.Failed:
-		if fix {
-			return o.failFix(rec, "the fix round failed: "+reason)
-		}
-		if rec.Attempts < o.maxAttempts() {
-			scope := checkpointTask(*rec)
-			canAutoResume := o.HasPatch != nil && o.HasPatch(scope) == nil && sameTaskScope(rec.Task, scope)
-			var res task.Result
-			var haveRes bool
-			if o.Results != nil && !r.KeepOutputs {
-				if got, err := o.Results(r.TaskID); err == nil && got.TaskID == r.TaskID {
-					res, haveRes = got, true
-				}
-			}
-			freshCheckpoint := haveRes && res.Patch != ""
-			if freshCheckpoint && !rec.Task.Issued.IsZero() {
-				if res.FinishedAt.Before(rec.Task.Issued) || (!res.StartedAt.IsZero() && res.StartedAt.Before(rec.Task.Issued)) {
-					freshCheckpoint = false
-				}
-			}
-			if !rec.Task.Resume && !freshCheckpoint {
-				canAutoResume = false
-			}
-			savedPatchFailed := strings.Contains(r.Reason, "saved patch")
-			applySeedFailed := rec.Task.Resume && ((r.KeepOutputs && savedPatchFailed) || (haveRes && (res.KeptCheckpoint || (len(res.Rounds) == 0 && savedPatchFailed))))
-			infraFail := task.IsPreCheckInfraFailure(r.Reason, res, haveRes)
-			unverifiedSecondFail := !r.KeepOutputs && !infraFail && rec.Task.Resume && rec.UnverifiedCheckpoint && !(haveRes && res.PatchVerified)
-			if applySeedFailed || unverifiedSecondFail {
-				rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
-				rec.RetryAfter = time.Time{}
-				rec.Task.Resume = false
-				lead := "The agent paused to preserve the saved checkpoint instead of restarting from scratch."
-				if applySeedFailed {
-					lead = "The agent could not apply the saved checkpoint and paused to preserve it."
-				}
-				o.queueNote(rec, lead, reason)
-				rec.Move(store.Waiting, "paused with saved checkpoint preserved: "+reason, now)
-				return nil
-			}
-			wasResuming := rec.Task.Resume
-			if canAutoResume {
-				rec.Task.Resume = true
-				if !r.KeepOutputs && (!infraFail || !wasResuming) {
-					rec.UnverifiedCheckpoint = !(haveRes && res.PatchVerified)
-				}
-			} else {
-				rec.Task.Resume = false
-				rec.UnverifiedCheckpoint = false
-			}
-			if delay := o.retryDelay(rec.Attempts); delay > 0 {
-				rec.KeepPlan = false
-				if !rec.Task.Resume {
-					rec.UnverifiedCheckpoint = false
-				}
-				rec.RetryAfter = now.Add(delay)
-				rec.Move(store.Queued, fmt.Sprintf("attempt %d failed (%s); waiting %s before retry", rec.Attempts, reason, delay), now)
-				return nil
-			}
-			return o.dispatch(rec, store.Queued, fmt.Sprintf("attempt %d failed (%s); trying again", rec.Attempts, reason))
-		}
-		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
-		rec.RetryAfter = time.Time{}
-		rec.Task.Resume = false
-		o.queueNote(rec, fmt.Sprintf("The agent failed %d times and stopped.", rec.Attempts), reason)
-		rec.Move(store.Waiting, fmt.Sprintf("failed %d times: %s", rec.Attempts, reason), now)
+		return o.applyFailed(rec, r, fix, reason, now)
 	case task.Cancelled:
-		rec.RetryAfter = time.Time{}
-		// The owner's word, not a failure: nothing counts against it.
-		if fix {
-			// A fix round would be planned again on the next pass, so the
-			// pull request goes to the owner, whose review starts it again.
-			round := 0
-			if rec.Task.PR != nil {
-				round = rec.Task.PR.Round
-			}
-			rec.KeepPlan, rec.UnverifiedCheckpoint = false, false
-			rec.HandOff = fmt.Sprintf("The owner paused fix round %d.", round)
-			rec.PostAttempts = 0
-			rec.Move(store.Waiting, rec.HandOff, now)
-			return nil
-		}
-		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
-		rec.Task.Resume = false
-		// Its reason says when: before it ran, or while it ran.
-		rec.Move(store.Waiting, reason, now)
+		applyCancelled(rec, fix, reason, now)
+		return nil
 	default:
 		return fmt.Errorf("unknown outcome %q", r.Outcome)
 	}
-	return nil
+}
+
+func applyVerified(rec *store.Record, reason string, now time.Time) {
+	// An unreviewed change goes up too, as a draft for the owner: its
+	// checks passed, and only the review didn't happen.
+	rec.Failures, rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = 0, false, false, false
+	rec.RetryAfter = time.Time{}
+	rec.Task.Resume = false
+	rec.Move(store.Verified, "the worker verified the change: "+reason, now)
+}
+
+func applyNeedsHuman(rec *store.Record, fix bool, reason string, now time.Time) {
+	rec.RetryAfter = time.Time{}
+	if fix {
+		// Publishing a fix round that needs a person hands the pull
+		// request to the owner, with the agent's notes.
+		rec.KeepPlan, rec.UnverifiedCheckpoint = false, false
+		rec.Move(store.Verified, "the fix round needs a person: "+reason, now)
+		return
+	}
+	rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+	rec.Task.Resume = false
+	queueNote(rec, "The agent needs a person to take this ticket further.", reason)
+	rec.Move(store.Waiting, "the change needs a person: "+reason, now)
+}
+
+func applyCancelled(rec *store.Record, fix bool, reason string, now time.Time) {
+	rec.RetryAfter = time.Time{}
+	// The owner's word, not a failure: nothing counts against it.
+	if fix {
+		// A fix round would be planned again on the next pass, so the
+		// pull request goes to the owner, whose review starts it again.
+		round := 0
+		if rec.Task.PR != nil {
+			round = rec.Task.PR.Round
+		}
+		rec.KeepPlan, rec.UnverifiedCheckpoint = false, false
+		rec.HandOff = fmt.Sprintf("The owner paused fix round %d.", round)
+		rec.PostAttempts = 0
+		rec.Move(store.Waiting, rec.HandOff, now)
+		return
+	}
+	rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+	rec.Task.Resume = false
+	// Its reason says when: before it ran, or while it ran.
+	rec.Move(store.Waiting, reason, now)
+}
+
+type failedAttemptResumeInput struct {
+	wasResuming          bool
+	unverifiedCheckpoint bool
+	keepOutputs          bool
+	hasPatchInScope      bool
+	reason               string
+	issued               time.Time
+	res                  task.Result
+	haveRes              bool
+}
+
+type failedAttemptDecision struct {
+	pausePreserve        bool
+	pauseLead            string
+	resumeNext           bool
+	unverifiedCheckpoint bool
+}
+
+func decideFailedAttemptResume(in failedAttemptResumeInput) failedAttemptDecision {
+	canAutoResume := in.hasPatchInScope
+	freshCheckpoint := in.haveRes && in.res.Patch != ""
+	if freshCheckpoint && !in.issued.IsZero() {
+		if in.res.FinishedAt.Before(in.issued) || (!in.res.StartedAt.IsZero() && in.res.StartedAt.Before(in.issued)) {
+			freshCheckpoint = false
+		}
+	}
+	if !in.wasResuming && !freshCheckpoint {
+		canAutoResume = false
+	}
+	savedPatchFailed := strings.Contains(in.reason, "saved patch")
+	applySeedFailed := in.wasResuming && ((in.keepOutputs && savedPatchFailed) || (in.haveRes && (in.res.KeptCheckpoint || (len(in.res.Rounds) == 0 && savedPatchFailed))))
+	infraFail := task.IsPreCheckInfraFailure(in.reason, in.res, in.haveRes)
+	unverifiedSecondFail := !in.keepOutputs && !infraFail && in.wasResuming && in.unverifiedCheckpoint && !(in.haveRes && in.res.PatchVerified)
+	if applySeedFailed || unverifiedSecondFail {
+		lead := "The agent paused to preserve the saved checkpoint instead of restarting from scratch."
+		if applySeedFailed {
+			lead = "The agent could not apply the saved checkpoint and paused to preserve it."
+		}
+		return failedAttemptDecision{pausePreserve: true, pauseLead: lead}
+	}
+	if !canAutoResume {
+		return failedAttemptDecision{}
+	}
+	unverified := in.unverifiedCheckpoint
+	if !in.keepOutputs && (!infraFail || !in.wasResuming) {
+		unverified = !(in.haveRes && in.res.PatchVerified)
+	}
+	return failedAttemptDecision{resumeNext: true, unverifiedCheckpoint: unverified}
+}
+
+func (o *Orchestrator) applyFailed(rec *store.Record, r queue.Done, fix bool, reason string, now time.Time) error {
+	if fix {
+		return o.failFix(rec, "the fix round failed: "+reason)
+	}
+	if rec.Attempts >= o.maxAttempts() {
+		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+		rec.RetryAfter = time.Time{}
+		rec.Task.Resume = false
+		queueNote(rec, fmt.Sprintf("The agent failed %d times and stopped.", rec.Attempts), reason)
+		rec.Move(store.Waiting, fmt.Sprintf("failed %d times: %s", rec.Attempts, reason), now)
+		return nil
+	}
+	scope := checkpointTask(*rec)
+	hasPatchInScope := o.HasPatch != nil && o.HasPatch(scope) == nil && sameTaskScope(rec.Task, scope)
+	var res task.Result
+	var haveRes bool
+	if o.Results != nil && !r.KeepOutputs {
+		if got, err := o.Results(r.TaskID); err == nil && got.TaskID == r.TaskID {
+			res, haveRes = got, true
+		}
+	}
+	dec := decideFailedAttemptResume(failedAttemptResumeInput{
+		wasResuming:          rec.Task.Resume,
+		unverifiedCheckpoint: rec.UnverifiedCheckpoint,
+		keepOutputs:          r.KeepOutputs,
+		hasPatchInScope:      hasPatchInScope,
+		reason:               r.Reason,
+		issued:               rec.Task.Issued,
+		res:                  res,
+		haveRes:              haveRes,
+	})
+	if dec.pausePreserve {
+		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+		rec.RetryAfter = time.Time{}
+		rec.Task.Resume = false
+		queueNote(rec, dec.pauseLead, reason)
+		rec.Move(store.Waiting, "paused with saved checkpoint preserved: "+reason, now)
+		return nil
+	}
+	rec.Task.Resume = dec.resumeNext
+	rec.UnverifiedCheckpoint = dec.unverifiedCheckpoint
+	if delay := o.retryDelay(rec.Attempts); delay > 0 {
+		rec.KeepPlan = false
+		rec.RetryAfter = now.Add(delay)
+		rec.Move(store.Queued, fmt.Sprintf("attempt %d failed (%s); waiting %s before retry", rec.Attempts, reason, delay), now)
+		return nil
+	}
+	return o.dispatch(rec, store.Queued, fmt.Sprintf("attempt %d failed (%s); trying again", rec.Attempts, reason))
 }
 
 // count adds what a finished run used to its record, as its result, archived
@@ -262,60 +313,22 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 // CountedAt and clockSkew, and scrubbed before it is kept.
 func (o *Orchestrator) count(rec *store.Record, r queue.Done) {
 	now := o.Now()
-	b := rec.Task.Budget
-	issued := rec.Task.Issued
-	if !r.KeepOutputs && o.Results != nil {
-		res, err := o.Results(r.TaskID)
-		matched, verified := resultMatchesAttempt(rec, res, issued)
-		if err == nil && res.TaskID == r.TaskID && matched && canCountAt(rec, r.TaskID, issued, res.FinishedAt, now, verified) {
-			run := o.runFromResult(rec, res, b)
-			o.applyRun(rec, run, true)
-			return
-		}
+	if !r.KeepOutputs && o.tryCountResults(rec, r.TaskID, now) {
+		return
 	}
-	if r.KeepOutputs && o.LatestAttemptResult != nil && !issued.IsZero() {
-		res, ok, err := o.LatestAttemptResult(r.TaskID, issued)
-		matched, verified := resultMatchesAttempt(rec, res, issued)
-		if err == nil && ok && res.TaskID == r.TaskID && matched && canCountAt(rec, r.TaskID, issued, res.FinishedAt, now, verified) {
-			run := o.runFromResult(rec, res, b)
-			o.applyRun(rec, run, true)
-			return
-		}
+	if r.KeepOutputs && o.tryCountLatestAttempt(rec, r.TaskID, now) {
+		return
 	}
 	if r.Telemetry != nil {
-		if run, ok := o.runFromTelemetry(rec, r, now); ok {
-			o.applyRun(rec, run, true)
+		if run, ok := runFromTelemetry(rec, r, now); ok {
+			applyRun(rec, run, true)
 			return
 		}
 	}
-	if o.Progress != nil {
-		if prog, ok, err := o.Progress(r.TaskID); err == nil && ok {
-			if run, ok := o.runFromProgress(rec, prog, now, false, string(r.Outcome)); ok {
-				if !r.Finished.IsZero() && !r.Finished.After(now.Add(clockSkew)) && (issued.IsZero() || !r.Finished.Before(issued)) {
-					run.FinishedAt = r.Finished
-				}
-				verified := !issued.IsZero() && !prog.Issued.IsZero() && prog.Issued.Equal(issued)
-				if canCountAt(rec, r.TaskID, issued, run.FinishedAt, now, verified) {
-					o.applyRun(rec, run, true)
-					return
-				}
-			}
-		}
+	if o.tryCountProgress(rec, r.TaskID, string(r.Outcome), r.Finished, now) {
+		return
 	}
-	if prev, ok := findRunByIssued(rec.Runs, r.TaskID, issued); ok && prev.InProgress {
-		prev.InProgress = false
-		if r.Outcome != "" {
-			prev.Outcome = cut(publish.Scrub(string(r.Outcome)), 40)
-		}
-		finished := r.Finished
-		if finished.IsZero() || finished.After(now.Add(clockSkew)) || (!issued.IsZero() && finished.Before(issued)) {
-			finished = now
-		}
-		if finished.After(prev.FinishedAt) {
-			prev.FinishedAt = finished
-		}
-		o.applyRun(rec, prev, true)
-	}
+	finalizeInProgressRun(rec, r.TaskID, string(r.Outcome), r.Finished, now)
 }
 
 func (o *Orchestrator) checkpointProgress(rec *store.Record) {
@@ -326,57 +339,105 @@ func (o *Orchestrator) checkpointProgress(rec *store.Record) {
 	if err != nil || !ok {
 		return
 	}
-	run, ok := o.runFromProgress(rec, prog, o.Now(), true, "")
+	run, ok := runFromProgress(rec, prog, o.Now(), true, "")
 	if !ok {
 		return
 	}
-	o.applyRun(rec, run, false)
+	applyRun(rec, run, false)
 }
 
 func (o *Orchestrator) finalizeLostProgress(rec *store.Record) {
 	now := o.Now()
 	taskID := rec.Task.ID
-	issued := rec.Task.Issued
-	if taskID != "" && o.Results != nil {
-		res, err := o.Results(taskID)
-		matched, verified := resultMatchesAttempt(rec, res, issued)
-		if err == nil && res.TaskID == taskID && matched && canCountAt(rec, taskID, issued, res.FinishedAt, now, verified) {
-			run := o.runFromResult(rec, res, rec.Task.Budget)
-			o.applyRun(rec, run, true)
-			return
-		}
+	if o.tryCountResults(rec, taskID, now) {
+		return
 	}
-	if taskID != "" && o.LatestAttemptResult != nil && !issued.IsZero() {
-		res, ok, err := o.LatestAttemptResult(taskID, issued)
-		matched, verified := resultMatchesAttempt(rec, res, issued)
-		if err == nil && ok && res.TaskID == taskID && matched && canCountAt(rec, taskID, issued, res.FinishedAt, now, verified) {
-			run := o.runFromResult(rec, res, rec.Task.Budget)
-			o.applyRun(rec, run, true)
-			return
-		}
+	if o.tryCountLatestAttempt(rec, taskID, now) {
+		return
 	}
-	if o.Progress != nil && taskID != "" {
-		if prog, ok, err := o.Progress(taskID); err == nil && ok {
-			if run, ok := o.runFromProgress(rec, prog, now, false, string(task.Failed)); ok {
-				verified := !issued.IsZero() && !prog.Issued.IsZero() && prog.Issued.Equal(issued)
-				if canCountAt(rec, taskID, issued, run.FinishedAt, now, verified) {
-					o.applyRun(rec, run, true)
-					return
-				}
-			}
-		}
+	if o.tryCountProgress(rec, taskID, string(task.Failed), time.Time{}, now) {
+		return
 	}
-	if prev, ok := findRunByIssued(rec.Runs, taskID, issued); ok && prev.InProgress {
-		prev.InProgress = false
-		prev.Outcome = string(task.Failed)
-		if now.After(prev.FinishedAt) {
-			prev.FinishedAt = now
-		}
-		o.applyRun(rec, prev, true)
-	}
+	finalizeInProgressRun(rec, taskID, string(task.Failed), now, now)
 }
 
-func (o *Orchestrator) applyRun(rec *store.Record, run store.Run, finalize bool) {
+func tryCountResult(rec *store.Record, taskID string, res task.Result, now time.Time) bool {
+	issued := rec.Task.Issued
+	matched, verified := resultMatchesAttempt(rec, res, issued)
+	if res.TaskID != taskID || !matched || !canCountAt(rec, taskID, issued, res.FinishedAt, now, verified) {
+		return false
+	}
+	applyRun(rec, runFromResult(rec, res, rec.Task.Budget), true)
+	return true
+}
+
+func (o *Orchestrator) tryCountResults(rec *store.Record, taskID string, now time.Time) bool {
+	if taskID == "" || o.Results == nil {
+		return false
+	}
+	res, err := o.Results(taskID)
+	if err != nil {
+		return false
+	}
+	return tryCountResult(rec, taskID, res, now)
+}
+
+func (o *Orchestrator) tryCountLatestAttempt(rec *store.Record, taskID string, now time.Time) bool {
+	issued := rec.Task.Issued
+	if taskID == "" || o.LatestAttemptResult == nil || issued.IsZero() {
+		return false
+	}
+	res, ok, err := o.LatestAttemptResult(taskID, issued)
+	if err != nil || !ok {
+		return false
+	}
+	return tryCountResult(rec, taskID, res, now)
+}
+
+func (o *Orchestrator) tryCountProgress(rec *store.Record, taskID, outcome string, overrideFinished, now time.Time) bool {
+	if taskID == "" || o.Progress == nil {
+		return false
+	}
+	prog, ok, err := o.Progress(taskID)
+	if err != nil || !ok {
+		return false
+	}
+	run, ok := runFromProgress(rec, prog, now, false, outcome)
+	if !ok {
+		return false
+	}
+	issued := rec.Task.Issued
+	if !overrideFinished.IsZero() && !overrideFinished.After(now.Add(clockSkew)) && (issued.IsZero() || !overrideFinished.Before(issued)) {
+		run.FinishedAt = overrideFinished
+	}
+	verified := !issued.IsZero() && !prog.Issued.IsZero() && prog.Issued.Equal(issued)
+	if !canCountAt(rec, taskID, issued, run.FinishedAt, now, verified) {
+		return false
+	}
+	applyRun(rec, run, true)
+	return true
+}
+
+func finalizeInProgressRun(rec *store.Record, taskID, outcome string, finished, now time.Time) {
+	issued := rec.Task.Issued
+	prev, ok := findRunByIssued(rec.Runs, taskID, issued)
+	if !ok || !prev.InProgress {
+		return
+	}
+	prev.InProgress = false
+	if outcome != "" {
+		prev.Outcome = cut(publish.Scrub(outcome), maxShortFieldRunes)
+	}
+	if finished.IsZero() || finished.After(now.Add(clockSkew)) || (!issued.IsZero() && finished.Before(issued)) {
+		finished = now
+	}
+	if finished.After(prev.FinishedAt) {
+		prev.FinishedAt = finished
+	}
+	applyRun(rec, prev, true)
+}
+
+func applyRun(rec *store.Record, run store.Run, finalize bool) {
 	if run.TaskID == "" || run.Issued.IsZero() {
 		return
 	}
@@ -535,7 +596,7 @@ func (o *Orchestrator) failFix(rec *store.Record, why string) error {
 		rec.HandOff = fmt.Sprintf("%s %d failed %d times. The last failure: %s", label, round, rec.FixFailures, why)
 		rec.PostAttempts = 0
 		rec.RetryAfter = time.Time{}
-		o.notePRHandoff(rec, rec.HandOff)
+		notePRHandoff(rec, rec.HandOff)
 		rec.Move(store.Waiting, rec.HandOff, now)
 		return nil
 	}

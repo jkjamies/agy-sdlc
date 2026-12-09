@@ -14,6 +14,52 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
+func ticketEdited(a, b tickets.Ticket) bool {
+	return a.Title != b.Title || a.Body != b.Body || !sameRepos(a, b)
+}
+
+type ticketEditPolicy struct {
+	updateTicketAlways bool
+	clearTriage        bool
+	clearApproval      bool
+	clearResume        bool
+	noteContext        string
+	reasonContext      string
+}
+
+func invalidateEditedTicket(rec *store.Record, tk tickets.Ticket, pol ticketEditPolicy, now time.Time) {
+	if tk.Repo != rec.Ticket.Repo {
+		rec.Discussion = nil
+		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
+	}
+	if pol.updateTicketAlways {
+		rec.Ticket = tk
+	}
+	if pol.clearTriage {
+		rec.Kind, rec.Risk = "", ""
+	}
+	rec.Plan, rec.Questions = "", nil
+	rec.PlanBaseSHA, rec.PlanTargets = "", nil
+	rec.Failures = 0
+	if pol.clearApproval {
+		rec.AskedAt, rec.AskedLocalAt = time.Time{}, time.Time{}
+		rec.ApprovedLocally = false
+	}
+	if pol.clearResume {
+		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint, rec.Task = false, false, false, task.Task{}
+	}
+	rec.Replans++
+	if rec.Replans > maxReplans {
+		if !pol.updateTicketAlways {
+			rec.Ticket = tk
+		}
+		queueNote(rec, fmt.Sprintf("The agent stopped: this ticket changed %d times %s. The owner can start it again with retry.", maxReplans, pol.noteContext), "")
+		rec.Move(store.Waiting, fmt.Sprintf("the ticket changed %d times %s", maxReplans, pol.reasonContext), now)
+		return
+	}
+	rec.Move(store.Found, fmt.Sprintf("the ticket changed %s; triage and planning again", pol.reasonContext), now)
+}
+
 // resumePlanned checks that a continued or plan-keeping retried record's
 // ticket still qualifies and hasn't changed since its earlier run before
 // handing the work to the worker. An edit sends the record back through triage
@@ -31,29 +77,17 @@ func (o *Orchestrator) resumePlanned(ctx context.Context, rec *store.Record, sou
 			rec.Move(store.Closed, "the ticket no longer qualifies", now)
 			return nil
 		}
-		edited := t.Title != rec.Ticket.Title || t.Body != rec.Ticket.Body || !sameRepos(t, rec.Ticket)
-		if edited {
-			if t.Repo != rec.Ticket.Repo {
-				rec.Discussion = nil
-				rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
-			}
+		if ticketEdited(t, rec.Ticket) {
 			what := "continuing"
 			if !rec.Resume {
 				what = "retrying"
 			}
-			rec.Plan, rec.Questions = "", nil
-			rec.PlanBaseSHA, rec.PlanTargets = "", nil
-			rec.AskedAt, rec.AskedLocalAt = time.Time{}, time.Time{}
-			rec.Failures, rec.ApprovedLocally = 0, false
-			rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint, rec.Task = false, false, false, task.Task{}
-			rec.Replans++
-			if rec.Replans > maxReplans {
-				rec.Ticket = t
-				o.queueNote(rec, fmt.Sprintf("The agent stopped: this ticket changed %d times before %s. The owner can start it again with retry.", maxReplans, what), "")
-				rec.Move(store.Waiting, fmt.Sprintf("the ticket changed %d times before %s", maxReplans, what), now)
-				return nil
-			}
-			rec.Move(store.Found, fmt.Sprintf("the ticket changed before %s; triage and planning again", what), now)
+			invalidateEditedTicket(rec, t, ticketEditPolicy{
+				clearApproval: true,
+				clearResume:   true,
+				noteContext:   "before " + what,
+				reasonContext: "before " + what,
+			}, now)
 			return nil
 		}
 		rec.Failures = 0
@@ -64,14 +98,14 @@ func (o *Orchestrator) resumePlanned(ctx context.Context, rec *store.Record, sou
 		if !sameTaskScope(rec.Task, scope) {
 			why := fmt.Sprintf("%s's saved patch is from an earlier repository or ticket scope; use retry to start over", rec.ID)
 			rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint, rec.Task = false, false, false, task.Task{}
-			o.queueNote(rec, "The agent stopped: no saved patch is available to continue from.", why)
+			queueNote(rec, "The agent stopped: no saved patch is available to continue from.", why)
 			rec.Move(store.Waiting, why, o.Now())
 			return nil
 		}
 		if o.HasPatch != nil {
 			if err := o.HasPatch(scope); err != nil {
 				rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
-				o.queueNote(rec, "The agent stopped: no saved patch is available to continue from.", err.Error())
+				queueNote(rec, "The agent stopped: no saved patch is available to continue from.", err.Error())
 				rec.Move(store.Waiting, err.Error(), o.Now())
 				return nil
 			}
@@ -99,28 +133,17 @@ func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources 
 		rec.Move(store.Closed, "the ticket no longer qualifies", now)
 		return nil
 	}
-	if t.Title != rec.Ticket.Title || t.Body != rec.Ticket.Body || !sameRepos(t, rec.Ticket) {
+	if ticketEdited(t, rec.Ticket) {
 		// Whatever was approved, it wasn't this: another ticket, or the same
 		// one in another repo. Superseded open questions are cleared without
 		// appending a synthetic reply, while genuine prior Q&A rounds remain
 		// unless the repository changed.
-		if t.Repo != rec.Ticket.Repo {
-			rec.Discussion = nil
-			rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
-		}
-		rec.Plan, rec.Questions = "", nil
-		rec.PlanBaseSHA, rec.PlanTargets = "", nil
-		rec.AskedAt, rec.AskedLocalAt = time.Time{}, time.Time{}
-		rec.Failures, rec.ApprovedLocally = 0, false
-		rec.Resume, rec.Task = false, task.Task{}
-		rec.Replans++
-		if rec.Replans > maxReplans {
-			rec.Ticket = t
-			o.queueNote(rec, fmt.Sprintf("The agent stopped: this ticket changed %d times while waiting for approval. The owner can start it again with retry.", maxReplans), "")
-			rec.Move(store.Waiting, fmt.Sprintf("the ticket changed %d times while it waited for approval", maxReplans), now)
-			return nil
-		}
-		rec.Move(store.Found, "the ticket changed while it waited for approval; triage and planning again", now)
+		invalidateEditedTicket(rec, t, ticketEditPolicy{
+			clearApproval: true,
+			clearResume:   true,
+			noteContext:   "while waiting for approval",
+			reasonContext: "while it waited for approval",
+		}, now)
 		return nil
 	}
 	if !rec.HasAsked() {
@@ -144,22 +167,26 @@ func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources 
 	if reply == "" {
 		return nil
 	}
+	applyApprovalReply(rec, reply, now)
+	return nil
+}
+
+func applyApprovalReply(rec *store.Record, reply string, now time.Time) {
 	hadQuestions := len(rec.Questions) > 0
 	rec.Discussion = appendDiscussion(rec.Discussion, rec.Questions, reply)
 	rec.Plan, rec.Questions, rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = "", nil, time.Time{}, time.Time{}, false
 	rec.PlanBaseSHA, rec.PlanTargets = "", nil
 	rec.Replans++
 	if rec.Replans > maxReplans {
-		o.queueNote(rec, fmt.Sprintf("The agent stopped: this ticket was replanned %d times while waiting for approval. The owner can start it again with retry.", maxReplans), "")
+		queueNote(rec, fmt.Sprintf("The agent stopped: this ticket was replanned %d times while waiting for approval. The owner can start it again with retry.", maxReplans), "")
 		rec.Move(store.Waiting, fmt.Sprintf("replanned %d times while it waited for approval", maxReplans), now)
-		return nil
+		return
 	}
 	why := "the owner asked to replan; planning again"
 	if hadQuestions {
 		why = "the owner answered the open questions; planning again"
 	}
 	rec.Move(store.Triaged, why, now)
-	return nil
 }
 
 // Approval requests. Each says how to approve, since only an exact,
@@ -240,14 +267,18 @@ func (o *Orchestrator) ticketResponse(ctx context.Context, rec *store.Record, so
 	if err != nil {
 		return false, "", err
 	}
+	approved, reply = evaluateTicketRemarks(remarks, rec.AskedAt, len(rec.Questions) > 0)
+	return approved, reply, nil
+}
+
+func evaluateTicketRemarks(remarks []tickets.Remark, askedAt time.Time, hasQuestions bool) (approved bool, reply string) {
 	var replies []string
-	hasQuestions := len(rec.Questions) > 0
 	for _, r := range remarks {
-		if !r.ByOwner || !r.Created.After(rec.AskedAt) {
+		if !r.ByOwner || !r.Created.After(askedAt) {
 			continue
 		}
 		if isApproval(r.Body) {
-			return true, "", nil
+			return true, ""
 		}
 		if fb, ok := replanFeedback(r.Body); ok {
 			replies = append(replies, fb)
@@ -260,7 +291,7 @@ func (o *Orchestrator) ticketResponse(ctx context.Context, rec *store.Record, so
 			replies = append(replies, text)
 		}
 	}
-	return false, strings.Join(replies, "\n\n"), nil
+	return false, strings.Join(replies, "\n\n")
 }
 
 // isApproval reports whether a comment says /approve and nothing else.
@@ -438,37 +469,28 @@ func (o *Orchestrator) revisit(ctx context.Context, rec *store.Record, sources [
 		return nil
 	}
 	if rec.Ticket.Repo == "" && t.Repo != "" {
-		now := o.Now()
-		repos := effectiveRepos(t)
-		if rec.ID != RecordID(t) {
-			own := ""
-			for _, repo := range repos {
-				if RecordIDForRepo(t, repo) == rec.ID {
-					own = repo
-					break
-				}
-			}
-			if own == "" {
-				rec.Move(store.Closed, "the ticket no longer qualifies", now)
-				return nil
-			}
-			t.Repo = own
-			t.Repos = []string{own}
-			rec.Ticket = t
-			rec.Move(store.Found, "the ticket now names its repo, "+t.Repo, now)
-			return nil
-		}
-		own := o.pickPrimaryRepo(t, repos)
+		return o.revisitNamedRepo(rec, t, o.Now())
+	}
+	if rec.Ticket.Repo == "" && (t.Title != rec.Ticket.Title || t.Body != rec.Ticket.Body) && rec.Replans < maxReplans {
+		rec.Replans++
+		rec.Ticket = t
+		rec.Move(store.Found, "the ticket changed while waiting for its repo; routing again", o.Now())
+	}
+	return nil
+}
+
+func (o *Orchestrator) revisitNamedRepo(rec *store.Record, t tickets.Ticket, now time.Time) error {
+	repos := effectiveRepos(t)
+	if rec.ID != RecordID(t) {
+		own := ""
 		for _, repo := range repos {
-			if repo == own {
-				continue
-			}
-			if err := o.spawnRepoRecord(*rec, t, repo, now); err != nil {
-				return err
+			if RecordIDForRepo(t, repo) == rec.ID {
+				own = repo
+				break
 			}
 		}
 		if own == "" {
-			rec.Move(store.Closed, "every repo the ticket names has a record of its own", now)
+			rec.Move(store.Closed, "the ticket no longer qualifies", now)
 			return nil
 		}
 		t.Repo = own
@@ -477,10 +499,22 @@ func (o *Orchestrator) revisit(ctx context.Context, rec *store.Record, sources [
 		rec.Move(store.Found, "the ticket now names its repo, "+t.Repo, now)
 		return nil
 	}
-	if rec.Ticket.Repo == "" && (t.Title != rec.Ticket.Title || t.Body != rec.Ticket.Body) && rec.Replans < maxReplans {
-		rec.Replans++
-		rec.Ticket = t
-		rec.Move(store.Found, "the ticket changed while waiting for its repo; routing again", o.Now())
+	own := o.pickPrimaryRepo(t, repos)
+	for _, repo := range repos {
+		if repo == own {
+			continue
+		}
+		if err := o.spawnRepoRecord(*rec, t, repo, now); err != nil {
+			return err
+		}
 	}
+	if own == "" {
+		rec.Move(store.Closed, "every repo the ticket names has a record of its own", now)
+		return nil
+	}
+	t.Repo = own
+	t.Repos = []string{own}
+	rec.Ticket = t
+	rec.Move(store.Found, "the ticket now names its repo, "+t.Repo, now)
 	return nil
 }

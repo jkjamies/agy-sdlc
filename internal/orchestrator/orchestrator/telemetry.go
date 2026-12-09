@@ -15,7 +15,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
-func (o *Orchestrator) runFromResult(rec *store.Record, res task.Result, b task.Budget) store.Run {
+func runFromResult(rec *store.Record, res task.Result, b task.Budget) store.Run {
 	run := runOf(res, b)
 	if run.Issued.IsZero() {
 		run.Issued = rec.Task.Issued
@@ -28,7 +28,19 @@ func (o *Orchestrator) runFromResult(rec *store.Record, res task.Result, b task.
 	return run
 }
 
-func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now time.Time) (store.Run, bool) {
+func resolveRunModelAndMode(rawModel task.Model, rawMode string, t task.Task) (task.Model, string) {
+	model := scrubModel(rawModel)
+	if model.ID == "" && t.Budget.Model != "" {
+		model.ID = cut(publish.Scrub(t.Budget.Model), maxModelNameRunes)
+	}
+	mode := cut(publish.Scrub(rawMode), maxShortFieldRunes)
+	if mode == "" {
+		mode = cut(publish.Scrub(t.PassMode()), maxShortFieldRunes)
+	}
+	return model, mode
+}
+
+func runFromTelemetry(rec *store.Record, r queue.Done, now time.Time) (store.Run, bool) {
 	tel := r.Telemetry
 	if tel == nil {
 		return store.Run{}, false
@@ -67,14 +79,7 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 	if runIssued.IsZero() {
 		runIssued = issued
 	}
-	mode := cut(publish.Scrub(tel.Mode), maxShortFieldRunes)
-	if mode == "" {
-		mode = cut(publish.Scrub(rec.Task.PassMode()), maxShortFieldRunes)
-	}
-	model := scrubModel(tel.Model)
-	if model.ID == "" && rec.Task.Budget.Model != "" {
-		model.ID = cut(publish.Scrub(rec.Task.Budget.Model), maxModelNameRunes)
-	}
+	model, mode := resolveRunModelAndMode(tel.Model, tel.Mode, rec.Task)
 	return store.Run{
 		TaskID:        r.TaskID,
 		Issued:        runIssued,
@@ -95,81 +100,115 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 	}, true
 }
 
-func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, now time.Time, inProgress bool, finalOutcome string) (store.Run, bool) {
+func progressMatchesAttempt(rec *store.Record, prog flow.Progress, now time.Time) bool {
 	taskID := rec.Task.ID
 	if taskID == "" {
-		return store.Run{}, false
+		return false
 	}
 	if prog.TaskID != "" && !strings.EqualFold(prog.TaskID, taskID) {
-		return store.Run{}, false
+		return false
 	}
 	issued := rec.Task.Issued
 	if !issued.IsZero() && !prog.Issued.IsZero() && !prog.Issued.Equal(issued) {
-		return store.Run{}, false
+		return false
 	}
 	if !issued.IsZero() && prog.Issued.IsZero() {
 		if (!prog.StartedAt.IsZero() && prog.StartedAt.Before(issued)) || (!prog.UpdatedAt.IsZero() && prog.UpdatedAt.Before(issued)) {
-			return store.Run{}, false
+			return false
 		}
 	}
-	if !prog.UpdatedAt.IsZero() && prog.UpdatedAt.After(now.Add(clockSkew)) {
-		return store.Run{}, false
-	}
-	b := rec.Task.Budget
-	spend := 2 * b.Tokens()
-	var (
-		u         task.Usage
-		rounds    int
-		agentSec  float64
-		checkSec  float64
-		reviewSec float64
-	)
+	return prog.UpdatedAt.IsZero() || !prog.UpdatedAt.After(now.Add(clockSkew))
+}
+
+type progressMetrics struct {
+	usage     task.Usage
+	rounds    int
+	agentSec  float64
+	checkSec  float64
+	reviewSec float64
+}
+
+func extractProgressMetrics(prog flow.Progress, b task.Budget, inProgress bool) (progressMetrics, bool) {
 	postAgent := prog.Stage == string(task.StageChecks) || prog.Stage == string(task.StageReview)
 	if inProgress {
 		if prog.Stage == string(task.StageCloning) || prog.Stage == string(task.StageSetup) {
-			return store.Run{}, false
+			return progressMetrics{}, false
 		}
 		if !postAgent && len(prog.Rounds) == 0 {
-			return store.Run{}, false
+			return progressMetrics{}, false
 		}
 	}
+	spend := 2 * b.Tokens()
 	if postAgent {
-		u = clampBudgetUsage(prog.Usage, spend)
-		rounds = min(max(max(prog.Round, len(prog.Rounds)), 0), b.MaxRounds())
-		agentSec = seconds(prog.AgentSeconds)
-		checkSec = seconds(prog.CheckSeconds)
-		reviewSec = seconds(prog.ReviewSeconds)
-		if len(prog.Rounds) > 0 && (u == (task.Usage{}) || agentSec == 0 || checkSec == 0 || reviewSec == 0) {
+		m := progressMetrics{
+			usage:     clampBudgetUsage(prog.Usage, spend),
+			rounds:    min(max(max(prog.Round, len(prog.Rounds)), 0), b.MaxRounds()),
+			agentSec:  seconds(prog.AgentSeconds),
+			checkSec:  seconds(prog.CheckSeconds),
+			reviewSec: seconds(prog.ReviewSeconds),
+		}
+		if len(prog.Rounds) > 0 && (m.usage == (task.Usage{}) || m.agentSec == 0 || m.checkSec == 0 || m.reviewSec == 0) {
 			ru, _, ra, rc, rr := sumProgressRounds(prog.Rounds, b)
-			if u == (task.Usage{}) {
-				u = ru
+			if m.usage == (task.Usage{}) {
+				m.usage = ru
 			}
-			if agentSec == 0 {
-				agentSec = ra
+			if m.agentSec == 0 {
+				m.agentSec = ra
 			}
-			if checkSec == 0 {
-				checkSec = rc
+			if m.checkSec == 0 {
+				m.checkSec = rc
 			}
-			if reviewSec == 0 {
-				reviewSec = rr
+			if m.reviewSec == 0 {
+				m.reviewSec = rr
 			}
 		}
-	} else if len(prog.Rounds) > 0 {
-		u, rounds, agentSec, checkSec, reviewSec = sumProgressRounds(prog.Rounds, b)
-	} else {
-		u = clampBudgetUsage(prog.Usage, spend)
-		rounds = min(max(prog.Round, 0), b.MaxRounds())
-		agentSec = seconds(prog.AgentSeconds)
-		checkSec = seconds(prog.CheckSeconds)
-		reviewSec = seconds(prog.ReviewSeconds)
-		if rounds == 0 && (u != (task.Usage{}) || prog.ReviewsUsed > 0 || prog.ReviewStats.HasActivity()) {
-			rounds = 1
+		return m, true
+	}
+	if len(prog.Rounds) > 0 {
+		u, rounds, agentSec, checkSec, reviewSec := sumProgressRounds(prog.Rounds, b)
+		return progressMetrics{usage: u, rounds: rounds, agentSec: agentSec, checkSec: checkSec, reviewSec: reviewSec}, true
+	}
+	m := progressMetrics{
+		usage:     clampBudgetUsage(prog.Usage, spend),
+		rounds:    min(max(prog.Round, 0), b.MaxRounds()),
+		agentSec:  seconds(prog.AgentSeconds),
+		checkSec:  seconds(prog.CheckSeconds),
+		reviewSec: seconds(prog.ReviewSeconds),
+	}
+	if m.rounds == 0 && (m.usage != (task.Usage{}) || prog.ReviewsUsed > 0 || prog.ReviewStats.HasActivity()) {
+		m.rounds = 1
+	}
+	return m, true
+}
+
+func progressOutcome(prog flow.Progress, inProgress bool, finalOutcome string) string {
+	if inProgress {
+		stageLabel := cut(publish.Scrub(prog.Stage), maxStageLabelRunes)
+		if stageLabel == "" {
+			stageLabel = string(task.StageAgent)
 		}
+		return "running (" + stageLabel + ")"
+	}
+	outcome := cut(publish.Scrub(finalOutcome), maxShortFieldRunes)
+	if outcome == "" {
+		return string(task.Failed)
+	}
+	return outcome
+}
+
+func runFromProgress(rec *store.Record, prog flow.Progress, now time.Time, inProgress bool, finalOutcome string) (store.Run, bool) {
+	if !progressMatchesAttempt(rec, prog, now) {
+		return store.Run{}, false
+	}
+	b := rec.Task.Budget
+	m, ok := extractProgressMetrics(prog, b, inProgress)
+	if !ok {
+		return store.Run{}, false
 	}
 	reviews := min(max(prog.ReviewsUsed, 0), maxCLIReviewsPerRun)
 	rs := clampRunReviewStats(prog.ReviewStats, reviews)
-	reviewFixed := progressHasReviewFix(prog.Rounds, b, rounds)
-	if !inProgress && rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
+	reviewFixed := progressHasReviewFix(prog.Rounds, b, m.rounds)
+	if !inProgress && m.rounds == 0 && m.usage == (task.Usage{}) && !rs.HasActivity() && m.agentSec == 0 && m.checkSec == 0 && m.reviewSec == 0 {
 		return store.Run{}, false
 	}
 	at := prog.UpdatedAt
@@ -178,43 +217,26 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 	}
 	runIssued := prog.Issued
 	if runIssued.IsZero() {
-		runIssued = issued
+		runIssued = rec.Task.Issued
 	}
-	model := scrubModel(prog.Model)
-	if model.ID == "" && rec.Task.Budget.Model != "" {
-		model.ID = cut(publish.Scrub(rec.Task.Budget.Model), maxModelNameRunes)
-	}
-	mode := cut(publish.Scrub(prog.Mode), maxShortFieldRunes)
-	if mode == "" {
-		mode = cut(publish.Scrub(rec.Task.PassMode()), maxShortFieldRunes)
-	}
-	outcome := cut(publish.Scrub(finalOutcome), maxShortFieldRunes)
-	if inProgress {
-		stageLabel := cut(publish.Scrub(prog.Stage), maxStageLabelRunes)
-		if stageLabel == "" {
-			stageLabel = string(task.StageAgent)
-		}
-		outcome = "running (" + stageLabel + ")"
-	} else if outcome == "" {
-		outcome = string(task.Failed)
-	}
+	model, mode := resolveRunModelAndMode(prog.Model, prog.Mode, rec.Task)
 	return store.Run{
-		TaskID:        taskID,
+		TaskID:        rec.Task.ID,
 		Issued:        runIssued,
 		FinishedAt:    at,
 		InProgress:    inProgress,
-		Outcome:       outcome,
+		Outcome:       progressOutcome(prog, inProgress, finalOutcome),
 		Model:         model,
-		Rounds:        rounds,
-		Usage:         u,
+		Rounds:        m.rounds,
+		Usage:         m.usage,
 		ReviewStats:   rs,
 		ReviewFixed:   reviewFixed,
 		Stage:         workerStage(*rec),
 		Mode:          mode,
 		Why:           cut(publish.Scrub(rec.ModelWhy), maxStageWhy),
-		AgentSeconds:  agentSec,
-		CheckSeconds:  checkSec,
-		ReviewSeconds: reviewSec,
+		AgentSeconds:  m.agentSec,
+		CheckSeconds:  m.checkSec,
+		ReviewSeconds: m.reviewSec,
 	}, true
 }
 
@@ -302,7 +324,7 @@ const (
 	maxStageWhy        = 200
 )
 
-func (o *Orchestrator) recordStageRun(rec *store.Record, stage, outcome string, sr *StageRun, now time.Time) {
+func recordStageRun(rec *store.Record, stage, outcome string, sr *StageRun, now time.Time) {
 	if sr == nil {
 		return
 	}

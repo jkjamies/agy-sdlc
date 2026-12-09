@@ -20,6 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/resolve"
 )
 
 // Pause stops the task a record has queued or running, or an in-flight or
@@ -36,45 +37,60 @@ func (o *Orchestrator) Pause(id string) (string, error) {
 		return "", fmt.Errorf("no record %s", id)
 	}
 	if rec.State == store.Found || rec.State == store.Triaged {
-		active := o.Pool != nil && o.Pool.Cancel(rec.ID)
-		rec.Failures = 0
-		rec.RetryAfter = time.Time{}
-		rec.Move(store.Waiting, "paused by the owner", o.Now())
-		if err := o.Table.Put(rec); err != nil {
-			return "", err
-		}
-		if active {
-			return id + " was paused and waits for you until you retry.", nil
-		}
-		return id + " was paused and moved to waiting; it waits for you until you retry.", nil
+		return o.pauseModelStage(rec, id)
 	}
 	if rec.State == store.Queued && !rec.RetryAfter.IsZero() {
-		active := false
-		if o.Queue != nil && rec.Task.ID != "" {
-			pending, qerr := o.Queue.Pending(rec.Task.ID)
-			if qerr != nil {
-				return "", qerr
-			}
-			active = pending
-			if !active {
-				finished, qerr := o.Queue.Finished(rec.Task.ID)
-				if qerr != nil {
-					return "", qerr
-				}
-				active = finished
-			}
-		}
-		if !active {
-			rec.RetryAfter = time.Time{}
-			rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
-			rec.Task.Resume = false
-			rec.Move(store.Waiting, "the owner paused it before its next retry", o.Now())
-			if err := o.Table.Put(rec); err != nil {
-				return "", err
-			}
-			return id + "'s scheduled retry was paused; it waits for you until you retry.", nil
+		if msg, handled, err := o.pauseRetryCooldown(rec, id); handled || err != nil {
+			return msg, err
 		}
 	}
+	return o.pauseActiveTask(rec, id)
+}
+
+func (o *Orchestrator) pauseModelStage(rec store.Record, id string) (string, error) {
+	active := o.Pool != nil && o.Pool.Cancel(rec.ID)
+	rec.Failures = 0
+	rec.RetryAfter = time.Time{}
+	rec.Move(store.Waiting, "paused by the owner", o.Now())
+	if err := o.Table.Put(rec); err != nil {
+		return "", err
+	}
+	if active {
+		return id + " was paused and waits for you until you retry.", nil
+	}
+	return id + " was paused and moved to waiting; it waits for you until you retry.", nil
+}
+
+func (o *Orchestrator) pauseRetryCooldown(rec store.Record, id string) (string, bool, error) {
+	active := false
+	if o.Queue != nil && rec.Task.ID != "" {
+		pending, err := o.Queue.Pending(rec.Task.ID)
+		if err != nil {
+			return "", false, err
+		}
+		active = pending
+		if !active {
+			finished, err := o.Queue.Finished(rec.Task.ID)
+			if err != nil {
+				return "", false, err
+			}
+			active = finished
+		}
+	}
+	if active {
+		return "", false, nil
+	}
+	rec.RetryAfter = time.Time{}
+	rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+	rec.Task.Resume = false
+	rec.Move(store.Waiting, "the owner paused it before its next retry", o.Now())
+	if err := o.Table.Put(rec); err != nil {
+		return "", false, err
+	}
+	return id + "'s scheduled retry was paused; it waits for you until you retry.", true, nil
+}
+
+func (o *Orchestrator) pauseActiveTask(rec store.Record, id string) (string, error) {
 	if waiting([]store.Record{rec}, rec.Task.ID) == nil {
 		return "", fmt.Errorf("%s has no task queued or running: it is %s", id, rec.State)
 	}
@@ -158,6 +174,104 @@ func (o *Orchestrator) matchRepo(owner, repo string) (repoconfig.Config, string,
 	return repoconfig.Config{}, "", "", fmt.Errorf("no repo for %s/%s; install the App on it first", owner, repo)
 }
 
+type adoptTarget struct {
+	cfg      repoconfig.Config
+	owner    string
+	repo     string
+	number   int
+	existing *store.Record
+}
+
+func (o *Orchestrator) resolveAdoptTarget(target string, recs []store.Record) (adoptTarget, error) {
+	var tgt adoptTarget
+	if prOwner, prRepo, prNum, ok := parsePRRef(target); ok {
+		cfg, owner, repo, err := o.matchRepo(prOwner, prRepo)
+		if err != nil {
+			return adoptTarget{}, err
+		}
+		tgt = adoptTarget{cfg: cfg, owner: owner, repo: repo, number: prNum}
+	} else if store.ValidID(target) {
+		rec, found, err := o.Table.Get(target)
+		if err != nil {
+			return adoptTarget{}, err
+		}
+		if !found {
+			return adoptTarget{}, fmt.Errorf("no record %s", target)
+		}
+		if rec.State != store.Dropped {
+			if rec.PR > 0 && !rec.State.Final() {
+				return adoptTarget{}, fmt.Errorf("%s already tracks pull request #%d (%s)", rec.ID, rec.PR, rec.State)
+			}
+			return adoptTarget{}, fmt.Errorf("%s is %s; only a dropped record can be re-adopted by ID", rec.ID, rec.State)
+		}
+		if rec.PR < 1 || rec.Ticket.Repo == "" {
+			return adoptTarget{}, fmt.Errorf("%s has no pull request to adopt", rec.ID)
+		}
+		cfg := repoconfig.Config{Name: rec.Ticket.Repo}
+		if o.Repos != nil {
+			cfg, err = o.Repos(rec.Ticket.Repo)
+			if err != nil {
+				return adoptTarget{}, err
+			}
+		}
+		owner, repo, _ := app.GitHubRepo(cfg.CloneURL)
+		tgt = adoptTarget{cfg: cfg, owner: owner, repo: repo, number: rec.PR, existing: &rec}
+	} else {
+		return adoptTarget{}, fmt.Errorf("%q isn't a pull request: give OWNER/REPO#N or https://github.com/OWNER/REPO/pull/N", target)
+	}
+	for i := range recs {
+		r := &recs[i]
+		if r.Ticket.Repo != tgt.cfg.Name || r.PR != tgt.number {
+			continue
+		}
+		if r.State != store.Dropped && !r.State.Final() {
+			return adoptTarget{}, fmt.Errorf("pull request %s/%s#%d is already tracked by %s (%s)", tgt.owner, tgt.repo, tgt.number, r.ID, r.State)
+		}
+		if r.State == store.Dropped && tgt.existing == nil {
+			tgt.existing = r
+		}
+	}
+	return tgt, nil
+}
+
+func buildAdoptedRecord(tgt adoptTarget, pr resolve.PR, now time.Time) store.Record {
+	if tgt.existing != nil {
+		rec := *tgt.existing
+		rec.PRURL = cmp.Or(pr.URL, rec.PRURL)
+		if rec.Ticket.Source == task.SourceGitHubPR {
+			rec.Ticket.Title = cmp.Or(pr.Title, rec.Ticket.Title)
+			rec.Ticket.Body = pr.Body
+			rec.Ticket.Updated = now
+		}
+		rec.Notes, rec.NoteAttempts = nil, 0
+		rec.HandOff, rec.PostAttempts = "", 0
+		rec.Failures, rec.ReadFailingSince, rec.RetryAfter = 0, time.Time{}, time.Time{}
+		rec.Move(store.Published, "re-adopted by the owner", now)
+		return rec
+	}
+	key := fmt.Sprintf("%s/%s#%d", tgt.owner, tgt.repo, tgt.number)
+	urlStr := cmp.Or(pr.URL, fmt.Sprintf("https://github.com/%s/%s/pull/%d", tgt.owner, tgt.repo, tgt.number))
+	tk := tickets.Ticket{
+		Source:  task.SourceGitHubPR,
+		Key:     key,
+		Title:   cmp.Or(pr.Title, fmt.Sprintf("PR #%d", tgt.number)),
+		Body:    pr.Body,
+		Repo:    tgt.cfg.Name,
+		Updated: now,
+	}
+	rec := store.Record{
+		ID:      RecordID(tk),
+		Source:  task.SourceGitHubPR + ":" + tgt.cfg.Name,
+		PR:      tgt.number,
+		PRURL:   urlStr,
+		Linked:  true,
+		Ticket:  tk,
+		Created: now,
+	}
+	rec.Move(store.Published, "adopted by the owner", now)
+	return rec
+}
+
 // Adopt hands an open pull request on GitHub to the orchestrator, or
 // reconnects a dropped record, by OWNER/REPO#N, its pull request URL, or a
 // dropped record's ID.
@@ -170,104 +284,18 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 	if err != nil && len(recs) == 0 {
 		return "", err
 	}
-	var (
-		cfg      repoconfig.Config
-		owner    string
-		repo     string
-		number   int
-		existing *store.Record
-	)
-	if prOwner, prRepo, prNum, ok := parsePRRef(target); ok {
-		cfg, owner, repo, err = o.matchRepo(prOwner, prRepo)
-		if err != nil {
-			return "", err
-		}
-		number = prNum
-	} else if store.ValidID(target) {
-		rec, found, err := o.Table.Get(target)
-		if err != nil {
-			return "", err
-		}
-		if !found {
-			return "", fmt.Errorf("no record %s", target)
-		}
-		if rec.State != store.Dropped {
-			if rec.PR > 0 && !rec.State.Final() {
-				return "", fmt.Errorf("%s already tracks pull request #%d (%s)", rec.ID, rec.PR, rec.State)
-			}
-			return "", fmt.Errorf("%s is %s; only a dropped record can be re-adopted by ID", rec.ID, rec.State)
-		}
-		if rec.PR < 1 || rec.Ticket.Repo == "" {
-			return "", fmt.Errorf("%s has no pull request to adopt", rec.ID)
-		}
-		cfg = repoconfig.Config{Name: rec.Ticket.Repo}
-		if o.Repos != nil {
-			cfg, err = o.Repos(rec.Ticket.Repo)
-			if err != nil {
-				return "", err
-			}
-		}
-		owner, repo, _ = app.GitHubRepo(cfg.CloneURL)
-		number = rec.PR
-		existing = &rec
-	} else {
-		return "", fmt.Errorf("%q isn't a pull request: give OWNER/REPO#N or https://github.com/OWNER/REPO/pull/N", target)
+	tgt, err := o.resolveAdoptTarget(target, recs)
+	if err != nil {
+		return "", err
 	}
-	for i := range recs {
-		r := &recs[i]
-		if r.Ticket.Repo != cfg.Name || r.PR != number {
-			continue
-		}
-		if r.State != store.Dropped && !r.State.Final() {
-			return "", fmt.Errorf("pull request %s/%s#%d is already tracked by %s (%s)", owner, repo, number, r.ID, r.State)
-		}
-		if r.State == store.Dropped && existing == nil {
-			existing = r
-		}
-	}
-
-	agentOpened := existing != nil && existing.Ticket.Source != task.SourceGitHubPR
-	pr, err := o.GitHub.Adopt(ctx, cfg.Name, number, agentOpened)
+	agentOpened := tgt.existing != nil && tgt.existing.Ticket.Source != task.SourceGitHubPR
+	pr, err := o.GitHub.Adopt(ctx, tgt.cfg.Name, tgt.number, agentOpened)
 	if err != nil {
 		return "", err
 	}
 	now := o.Now()
-	var rec store.Record
-	if existing != nil {
-		rec = *existing
-		rec.PRURL = cmp.Or(pr.URL, rec.PRURL)
-		if rec.Ticket.Source == task.SourceGitHubPR {
-			rec.Ticket.Title = cmp.Or(pr.Title, rec.Ticket.Title)
-			rec.Ticket.Body = pr.Body
-			rec.Ticket.Updated = now
-		}
-		rec.Notes, rec.NoteAttempts = nil, 0
-		rec.HandOff, rec.PostAttempts = "", 0
-		rec.Failures, rec.ReadFailingSince, rec.RetryAfter = 0, time.Time{}, time.Time{}
-		rec.Move(store.Published, "re-adopted by the owner", now)
-	} else {
-		key := fmt.Sprintf("%s/%s#%d", owner, repo, number)
-		urlStr := cmp.Or(pr.URL, fmt.Sprintf("https://github.com/%s/%s/pull/%d", owner, repo, number))
-		tk := tickets.Ticket{
-			Source:  task.SourceGitHubPR,
-			Key:     key,
-			Title:   cmp.Or(pr.Title, fmt.Sprintf("PR #%d", number)),
-			Body:    pr.Body,
-			Repo:    cfg.Name,
-			Updated: now,
-		}
-		rec = store.Record{
-			ID:      RecordID(tk),
-			Source:  task.SourceGitHubPR + ":" + cfg.Name,
-			PR:      number,
-			PRURL:   urlStr,
-			Linked:  true,
-			Ticket:  tk,
-			Created: now,
-		}
-		rec.Move(store.Published, "adopted by the owner", now)
-	}
-	if obs, oerr := o.GitHub.ObservePR(ctx, cfg.Name, number); oerr == nil {
+	rec := buildAdoptedRecord(tgt, pr, now)
+	if obs, oerr := o.GitHub.ObservePR(ctx, tgt.cfg.Name, tgt.number); oerr == nil {
 		applyObservedPRTelemetry(&rec, obs, now)
 	}
 	if err := o.Table.Put(rec); err != nil {
@@ -279,7 +307,7 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 		_ = o.Table.Put(rec)
 	}
 	label := cmp.Or(rec.Ticket.Key, rec.ID)
-	if existing != nil {
+	if tgt.existing != nil {
 		return fmt.Sprintf("Re-adopted %s (pull request #%d).", label, rec.PR), nil
 	}
 	return fmt.Sprintf("Adopted %s as %s.", label, rec.ID), nil
@@ -439,6 +467,54 @@ type dropUnlabelResult struct {
 	repoRemoved      bool
 }
 
+func (o *Orchestrator) persistCancelFailure(rec store.Record, unlabelKind string, suppressRepickup bool, cause error) error {
+	rec.Notes, rec.NoteAttempts = nil, 0
+	rec.HandOff, rec.PostAttempts = "", 0
+	rec.CancelPending = true
+	rec.UnlabelPending = unlabelKind
+	rec.RetryAfter = time.Time{}
+	rec.ApprovedLocally = false
+	rec.SuppressRepickup = suppressRepickup
+	if putErr := o.Table.Put(rec); putErr != nil {
+		return errors.Join(cause, putErr)
+	}
+	return cause
+}
+
+func formatCancelMessage(rec store.Record, unlabeled dropUnlabelResult) string {
+	if !hasTicket(rec) {
+		return fmt.Sprintf("Cancelled %s.", rec.ID)
+	}
+	if unlabeled.suppressRepickup {
+		heldLabel := unlabeled.label
+		if heldLabel == "" {
+			heldLabel = "the trigger label"
+		}
+		repoLabel := "its repo label"
+		if rec.Ticket.Repo != "" {
+			repoLabel = "repo:" + rec.Ticket.Repo
+		}
+		prefix := fmt.Sprintf("Cancelled %s.", rec.ID)
+		if unlabeled.repoRemoved && rec.Ticket.Repo != "" {
+			prefix = fmt.Sprintf("Cancelled %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key)
+		}
+		return fmt.Sprintf("%s Left %s on %s for active sibling work; this repository stays suppressed until %s is re-added or a healthy scan no longer finds the ticket (after which it can qualify and reopen without a repo label).", prefix, heldLabel, rec.Ticket.Key, repoLabel)
+	}
+	if unlabeled.sibling {
+		if unlabeled.repoRemoved {
+			return fmt.Sprintf("Cancelled %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key)
+		}
+		if rec.Ticket.Repo != "" {
+			return fmt.Sprintf("Cancelled %s (repo:%s was already absent from %s).", rec.ID, rec.Ticket.Repo, rec.Ticket.Key)
+		}
+		return fmt.Sprintf("Cancelled %s (repo label was already absent from %s).", rec.ID, rec.Ticket.Key)
+	}
+	if unlabeled.label != "" {
+		return fmt.Sprintf("Cancelled %s and removed %s from %s.", rec.ID, unlabeled.label, rec.Ticket.Key)
+	}
+	return fmt.Sprintf("Cancelled %s and removed the trigger label from %s.", rec.ID, rec.Ticket.Key)
+}
+
 func (o *Orchestrator) cancelPrePR(ctx context.Context, rec store.Record) (string, error) {
 	var (
 		src          tickets.Source
@@ -474,69 +550,19 @@ func (o *Orchestrator) cancelPrePR(ctx context.Context, rec store.Record) (strin
 	cancelPending, err := o.cancelQueueForDrop(rec, true)
 	if err != nil {
 		o.cancelModel(rec.ID)
-		rec.Notes, rec.NoteAttempts = nil, 0
-		rec.HandOff, rec.PostAttempts = "", 0
-		rec.CancelPending = true
-		rec.UnlabelPending = unlabelKind
-		rec.RetryAfter = time.Time{}
-		rec.ApprovedLocally = false
-		rec.SuppressRepickup = unlabeled.suppressRepickup
-		if putErr := o.Table.Put(rec); putErr != nil {
-			return "", errors.Join(err, putErr)
-		}
-		return "", err
+		return "", o.persistCancelFailure(rec, unlabelKind, unlabeled.suppressRepickup, err)
 	}
 	o.cancelModel(rec.ID)
 	if !cancelPending && o.ClearState != nil {
 		if err := o.ClearState(rec); err != nil {
-			rec.Notes, rec.NoteAttempts = nil, 0
-			rec.HandOff, rec.PostAttempts = "", 0
-			rec.CancelPending = true
-			rec.UnlabelPending = unlabelKind
-			rec.RetryAfter = time.Time{}
-			rec.ApprovedLocally = false
-			rec.SuppressRepickup = unlabeled.suppressRepickup
-			if putErr := o.Table.Put(rec); putErr != nil {
-				return "", errors.Join(err, putErr)
-			}
-			return "", err
+			return "", o.persistCancelFailure(rec, unlabelKind, unlabeled.suppressRepickup, err)
 		}
 	}
 	o.closePrePRCancel(&rec, cancelPending, unlabeled.suppressRepickup)
 	if err := o.Table.Put(rec); err != nil {
 		return "", err
 	}
-	if !hasTicket(rec) {
-		return fmt.Sprintf("Cancelled %s.", rec.ID), nil
-	}
-	if unlabeled.suppressRepickup {
-		heldLabel := unlabeled.label
-		if heldLabel == "" {
-			heldLabel = "the trigger label"
-		}
-		repoLabel := "its repo label"
-		if rec.Ticket.Repo != "" {
-			repoLabel = "repo:" + rec.Ticket.Repo
-		}
-		prefix := fmt.Sprintf("Cancelled %s.", rec.ID)
-		if unlabeled.repoRemoved && rec.Ticket.Repo != "" {
-			prefix = fmt.Sprintf("Cancelled %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key)
-		}
-		return fmt.Sprintf("%s Left %s on %s for active sibling work; this repository stays suppressed until %s is re-added or a healthy scan no longer finds the ticket (after which it can qualify and reopen without a repo label).", prefix, heldLabel, rec.Ticket.Key, repoLabel), nil
-	}
-	if unlabeled.sibling {
-		if unlabeled.repoRemoved {
-			return fmt.Sprintf("Cancelled %s and removed repo:%s from %s.", rec.ID, rec.Ticket.Repo, rec.Ticket.Key), nil
-		}
-		if rec.Ticket.Repo != "" {
-			return fmt.Sprintf("Cancelled %s (repo:%s was already absent from %s).", rec.ID, rec.Ticket.Repo, rec.Ticket.Key), nil
-		}
-		return fmt.Sprintf("Cancelled %s (repo label was already absent from %s).", rec.ID, rec.Ticket.Key), nil
-	}
-	if unlabeled.label != "" {
-		return fmt.Sprintf("Cancelled %s and removed %s from %s.", rec.ID, unlabeled.label, rec.Ticket.Key), nil
-	}
-	return fmt.Sprintf("Cancelled %s and removed the trigger label from %s.", rec.ID, rec.Ticket.Key), nil
+	return formatCancelMessage(rec, unlabeled), nil
 }
 
 func (o *Orchestrator) closePrePRCancel(rec *store.Record, cancelPending, suppressRepickup bool) {
@@ -585,22 +611,6 @@ func (o *Orchestrator) cancelQueueForDrop(rec store.Record, checkFinished bool) 
 		return false, err
 	}
 	return finished, nil
-}
-
-func (o *Orchestrator) triggerLabel() string {
-	if strings.TrimSpace(o.Label) != "" {
-		return strings.TrimSpace(o.Label)
-	}
-	return "AGY"
-}
-
-func (o *Orchestrator) sourceTriggerLabel(src tickets.Source) string {
-	if labeler, ok := src.(tickets.Labeler); ok {
-		if label := strings.TrimSpace(labeler.TriggerLabel()); label != "" {
-			return label
-		}
-	}
-	return o.triggerLabel()
 }
 
 func (o *Orchestrator) prepareDropUnlabel(ctx context.Context, rec store.Record) (tickets.Source, string, string, error) {

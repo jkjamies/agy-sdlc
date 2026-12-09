@@ -24,40 +24,55 @@ func (o *Orchestrator) postTeams(ctx context.Context, rec *store.Record) error {
 	if o.Teams == nil || rec.TeamsSent >= len(rec.History) {
 		return nil
 	}
-	poster := o.Teams
-	if p, ok := o.Teams.(teamsProvider); ok {
-		var err error
-		poster, err = p.Poster()
-		if err != nil {
-			return o.teamsFailed(rec, err)
-		}
-		if poster == nil {
-			return nil
-		}
+	poster, err := o.resolveTeamsPoster(rec)
+	if err != nil || poster == nil {
+		return err
 	}
 	key := cmp.Or(rec.Ticket.Key, rec.ID)
 	if !rec.HasTeamsThread() {
-		state, reason := string(rec.State), rec.Reason
-		if rec.TeamsSent == 0 && rec.State == store.Triaged && rec.Reason == "triage: no triage model is configured" && len(rec.History) > 0 {
-			state, reason = string(store.Found), rec.History[0].Why
-		}
-		err := poster.PostThread(ctx, notify.TeamsThread{
-			Key:       key,
-			Title:     rec.Ticket.Title,
-			Repo:      rec.Ticket.Repo,
-			State:     state,
-			Reason:    reason,
-			TicketURL: rec.Ticket.URL,
-			PR:        rec.PR,
-			PRURL:     rec.PRURL,
-		})
-		if err != nil {
-			return o.teamsFailed(rec, err)
-		}
-		rec.TeamsSent, rec.TeamsAttempts = len(rec.History), 0
-		rec.TeamsThreadPosted, rec.TeamsThreadFailed = true, false
-		return nil
+		return o.postTeamsThread(ctx, poster, rec, key)
 	}
+	return o.postTeamsReplies(ctx, poster, rec, key)
+}
+
+func (o *Orchestrator) resolveTeamsPoster(rec *store.Record) (TeamsPoster, error) {
+	if p, ok := o.Teams.(teamsProvider); ok {
+		poster, err := p.Poster()
+		if err != nil {
+			return nil, o.teamsFailed(rec, err)
+		}
+		return poster, nil
+	}
+	return o.Teams, nil
+}
+
+func teamsThreadPayload(rec store.Record, key string) notify.TeamsThread {
+	state, reason := string(rec.State), rec.Reason
+	if rec.TeamsSent == 0 && rec.State == store.Triaged && rec.Reason == "triage: no triage model is configured" && len(rec.History) > 0 {
+		state, reason = string(store.Found), rec.History[0].Why
+	}
+	return notify.TeamsThread{
+		Key:       key,
+		Title:     rec.Ticket.Title,
+		Repo:      rec.Ticket.Repo,
+		State:     state,
+		Reason:    reason,
+		TicketURL: rec.Ticket.URL,
+		PR:        rec.PR,
+		PRURL:     rec.PRURL,
+	}
+}
+
+func (o *Orchestrator) postTeamsThread(ctx context.Context, poster TeamsPoster, rec *store.Record, key string) error {
+	if err := poster.PostThread(ctx, teamsThreadPayload(*rec, key)); err != nil {
+		return o.teamsFailed(rec, err)
+	}
+	rec.TeamsSent, rec.TeamsAttempts = len(rec.History), 0
+	rec.TeamsThreadPosted, rec.TeamsThreadFailed = true, false
+	return nil
+}
+
+func (o *Orchestrator) postTeamsReplies(ctx context.Context, poster TeamsPoster, rec *store.Record, key string) error {
 	for rec.TeamsSent < len(rec.History) {
 		i := rec.TeamsSent
 		if skipTeamsEvent(rec, i) {
@@ -148,45 +163,56 @@ func (o *Orchestrator) drainBudget() time.Duration {
 // a message that can't be posted never holds the work back.
 func (o *Orchestrator) post(ctx context.Context, rec *store.Record, sources []tickets.Source, skipNote, skipHandOff bool) (noteErr, handOffErr error) {
 	if !skipNote && len(rec.Notes) > 0 {
-		drainCtx, cancel := context.WithTimeout(ctx, o.drainBudget())
-		defer cancel()
-		sent := 0
-		for len(rec.Notes) > 0 {
-			if sent > 0 && drainCtx.Err() != nil {
-				break
-			}
-			if noteErr = o.comment(drainCtx, rec, sources, rec.Notes[0]); noteErr == nil {
-				sent++
-				popPendingNote(rec)
-				continue
-			}
-			if sent > 0 && drainCtx.Err() != nil && ctx.Err() == nil && (errors.Is(noteErr, context.DeadlineExceeded) || errors.Is(noteErr, context.Canceled)) {
-				noteErr = nil
-				break
-			}
-			rec.NoteAttempts++
-			if rec.NoteAttempts >= postAttempts {
-				rec.Remark(fmt.Sprintf("gave up posting a message after %d tries: %v", postAttempts, noteErr), o.Now())
-				popPendingNote(rec)
-			}
-			break
-		}
+		noteErr = o.drainNotes(ctx, rec, sources)
 	}
 	if rec.HandOff != "" && rec.PR == 0 {
 		rec.HandOff, rec.PostAttempts = "", 0
 	}
 	if !skipHandOff && rec.HandOff != "" {
-		if handOffErr = o.GitHub.HandOff(ctx, rec.Ticket.Repo, rec.PR, rec.HandOff); handOffErr == nil {
-			rec.HandOff, rec.PostAttempts = "", 0
-		} else {
-			rec.PostAttempts++
-			if rec.PostAttempts >= postAttempts {
-				rec.HandOff, rec.PostAttempts = "", 0
-				rec.Remark(fmt.Sprintf("gave up posting a message after %d tries: %v", postAttempts, handOffErr), o.Now())
-			}
-		}
+		handOffErr = o.deliverHandOff(ctx, rec)
 	}
 	return noteErr, handOffErr
+}
+
+func (o *Orchestrator) drainNotes(ctx context.Context, rec *store.Record, sources []tickets.Source) error {
+	drainCtx, cancel := context.WithTimeout(ctx, o.drainBudget())
+	defer cancel()
+	sent := 0
+	for len(rec.Notes) > 0 {
+		if sent > 0 && drainCtx.Err() != nil {
+			return nil
+		}
+		err := comment(drainCtx, rec, sources, rec.Notes[0])
+		if err == nil {
+			sent++
+			popPendingNote(rec)
+			continue
+		}
+		if sent > 0 && drainCtx.Err() != nil && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			return nil
+		}
+		rec.NoteAttempts++
+		if rec.NoteAttempts >= postAttempts {
+			rec.Remark(fmt.Sprintf("gave up posting a message after %d tries: %v", postAttempts, err), o.Now())
+			popPendingNote(rec)
+		}
+		return err
+	}
+	return nil
+}
+
+func (o *Orchestrator) deliverHandOff(ctx context.Context, rec *store.Record) error {
+	err := o.GitHub.HandOff(ctx, rec.Ticket.Repo, rec.PR, rec.HandOff)
+	if err == nil {
+		rec.HandOff, rec.PostAttempts = "", 0
+		return nil
+	}
+	rec.PostAttempts++
+	if rec.PostAttempts >= postAttempts {
+		rec.HandOff, rec.PostAttempts = "", 0
+		rec.Remark(fmt.Sprintf("gave up posting a message after %d tries: %v", postAttempts, err), o.Now())
+	}
+	return err
 }
 
 func popPendingNote(rec *store.Record) {
@@ -240,15 +266,15 @@ const (
 // queueNote saves a comment for the ticket, to post on this or a later pass.
 // When an earlier note is still waiting to post, the new note queues behind it
 // in order without resetting the head note's retry count.
-func (o *Orchestrator) queueNote(rec *store.Record, lead, reason string) {
-	o.enqueueNote(rec, lead, reason, maxPendingNotes)
+func queueNote(rec *store.Record, lead, reason string) {
+	enqueueNote(rec, lead, reason, maxPendingNotes)
 }
 
-func (o *Orchestrator) queueClosingNote(rec *store.Record, lead string) {
-	o.enqueueNote(rec, lead, "", maxClosingNotes)
+func queueClosingNote(rec *store.Record, lead string) {
+	enqueueNote(rec, lead, "", maxClosingNotes)
 }
 
-func (o *Orchestrator) enqueueNote(rec *store.Record, lead, reason string, limit int) {
+func enqueueNote(rec *store.Record, lead, reason string, limit int) {
 	if !hasTicket(*rec) {
 		return
 	}
@@ -265,7 +291,7 @@ func (o *Orchestrator) enqueueNote(rec *store.Record, lead, reason string, limit
 	}
 }
 
-func (o *Orchestrator) notePROpened(rec *store.Record, draft bool) {
+func notePROpened(rec *store.Record, draft bool) {
 	if rec.Ticket.Source == task.SourceGitHub || !publish.IsPullURL(rec.PRURL) {
 		return
 	}
@@ -273,43 +299,43 @@ func (o *Orchestrator) notePROpened(rec *store.Record, draft bool) {
 	if draft {
 		lead = "The agent opened " + rec.PRURL + " as a draft while checks and review run."
 	}
-	o.queueNote(rec, lead, "")
+	queueNote(rec, lead, "")
 }
 
-func (o *Orchestrator) notePRReady(rec *store.Record, reason string) {
+func notePRReady(rec *store.Record, reason string) {
 	lead := "The agent marked the pull request ready for review."
 	if publish.IsPullURL(rec.PRURL) {
 		lead = "The agent marked " + rec.PRURL + " ready for review."
 	}
-	o.queueNote(rec, lead, strings.TrimPrefix(reason, "ready for review: "))
+	queueNote(rec, lead, strings.TrimPrefix(reason, "ready for review: "))
 }
 
-func (o *Orchestrator) notePRHandoff(rec *store.Record, reason string) {
+func notePRHandoff(rec *store.Record, reason string) {
 	lead := "The agent paused on the pull request and needs a person."
 	if publish.IsPullURL(rec.PRURL) {
 		lead = "The agent paused on " + rec.PRURL + " and needs a person."
 	}
-	o.queueNote(rec, lead, reason)
+	queueNote(rec, lead, reason)
 }
 
-func (o *Orchestrator) notePRMerged(rec *store.Record) {
+func notePRMerged(rec *store.Record) {
 	lead := "The agent's pull request merged."
 	if publish.IsPullURL(rec.PRURL) {
 		lead = "The agent's pull request " + rec.PRURL + " merged."
 	}
-	o.queueClosingNote(rec, lead)
+	queueClosingNote(rec, lead)
 }
 
-func (o *Orchestrator) notePRClosed(rec *store.Record) {
+func notePRClosed(rec *store.Record) {
 	lead := "The agent's pull request closed without merging."
 	if publish.IsPullURL(rec.PRURL) {
 		lead = "The agent's pull request " + rec.PRURL + " closed without merging."
 	}
-	o.queueClosingNote(rec, lead)
+	queueClosingNote(rec, lead)
 }
 
 // comment posts text on the ticket, defused and scanned.
-func (o *Orchestrator) comment(ctx context.Context, rec *store.Record, sources []tickets.Source, text string) error {
+func comment(ctx context.Context, rec *store.Record, sources []tickets.Source, text string) error {
 	src, err := find(sources, rec.Source)
 	if err != nil {
 		return err
