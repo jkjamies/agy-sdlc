@@ -76,8 +76,11 @@ or `internal/orchestrator/store`), so that the `agy-worker` commands and the
   run-wide `Usage`, active-round `RoundTokens`/`RoundUsage`, optional clamped
   single-step `LastStepUsage`, scrubbed and bounded `Addressing`
   (`scrubProgressAddressing` applying `secretscan.Found` before and after
-  `task.ClipProgressLine` normalization prior to truncation, bounded by
-  `task.MaxProgressAddressing`), cumulative
+  `task.ClipProgressLine` normalization on single-line fields and before and
+  after unclipped `task.ClipProgressDetail` / `task.ClipProgressLine`
+  normalization on multiline `Detail`, bounded by `task.MaxProgressAddressing`,
+  `task.MaxProgressDetailRunes` per item, and
+  `task.MaxProgressDetailTotalRunes` across all items), cumulative
   `AgentSeconds`/`CheckSeconds`/`ReviewSeconds`, and per-round
   `RoundSummary.Usage`, and `Dirs.PlanProgress(recordID)`
   reads `<state>/plans/<record-id>.progress.json` together with its step log tail;

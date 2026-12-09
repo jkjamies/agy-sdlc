@@ -14,12 +14,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
@@ -438,6 +440,142 @@ func TestCodeRabbitReviewTablesRenderInBothPalettesInBrowser(t *testing.T) {
 		}
 		if got.Dark.Bg == got.Light.Bg || got.Dark.Fg == got.Light.Fg || got.Dark.Cols != 11 || got.Dark.Rows < 1 || got.Dark.W <= 200 || got.Light.W <= 200 {
 			t.Fatalf("%s unexpected cr table probe: %+v", path, got)
+		}
+	}
+}
+
+func TestAddressingDetailsPersistAcrossLiveRefreshAndKeepWhereHandlesIntactInBrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	rec := record("KW-70", store.Fixing, "Expandable addressing browser check", "resolving PR feedback")
+	rec.PR = 70
+	f.recs = []store.Record{rec}
+	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-70-r1", Since: now.Add(-2 * time.Minute), Seen: now}}}
+	var liveStep atomic.Int32
+	liveStep.Store(3)
+	f.page.Progress = func(taskID string) (RunProgress, bool, error) {
+		step := int(liveStep.Load())
+		return RunProgress{
+			TaskID:         "KW-70-r1",
+			Repo:           "agy-sdlc",
+			SourceDir:      "out",
+			StartedAt:      now.Add(-2 * time.Minute),
+			UpdatedAt:      now.Add(-10 * time.Second),
+			MaxDuration:    time.Hour,
+			Round:          1,
+			MaxRounds:      5,
+			Stage:          "agent",
+			AgentReason:    "resolving PR feedback",
+			StepIndex:      &step,
+			StepTool:       "edit_file",
+			StepBreadcrumb: fmt.Sprintf("step %d edit_file main.go", step),
+			Addressing: []task.ProgressItem{
+				{
+					Kind:    "comment",
+					Where:   "jkjamies",
+					Summary: "Please address these items:…",
+					Detail:  "Please address these items:\n1. Fix wrapping\n2. Add dropdown",
+				},
+				{
+					Kind:    "thread",
+					Where:   "internal/orchestrator/page/templates/layout.html:65",
+					Summary: "Short single-line note",
+				},
+			},
+		}, true, nil
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+
+	probe := `(async () => {
+		const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+		const until = async (pred, limit) => {
+			for (let i = 0; i < limit; i++) {
+				if (pred()) return true;
+				await wait(250);
+			}
+			return false;
+		};
+		await until(() => document.documentElement.classList.contains('js'), 40);
+		const dets = () => Array.from(document.querySelectorAll('#live-addressing details.addr-detail'));
+		const firstDet = () => dets()[0] || null;
+		const detailsCount = dets().length;
+		const key = firstDet()?.dataset.disclosure || '';
+		const initialOpen = Boolean(firstDet() && firstDet().open);
+		const handleCell = document.querySelector('#live-addressing tbody tr:first-child td.mono');
+		const handleRange = document.createRange();
+		if (handleCell && handleCell.firstChild) {
+			handleRange.selectNodeContents(handleCell.firstChild);
+		}
+		const handleLines = handleRange.getClientRects().length;
+		const pathCell = document.querySelector('#live-addressing tbody tr:nth-child(2) td.mono');
+		const pathWidth = pathCell ? pathCell.getBoundingClientRect().width : 0;
+		firstDet()?.querySelector('summary')?.click();
+		const openedAfterClick = Boolean(firstDet() && firstDet().open);
+		const pre = firstDet()?.querySelector('pre');
+		const preHeight = pre ? pre.getBoundingClientRect().height : 0;
+		const refreshed = await until(() => document.getElementById('content')?.textContent.includes('step 9 edit_file'), 40);
+		const afterDet = document.querySelector('#live-addressing details[data-disclosure="' + key + '"]');
+		const stayedOpen = Boolean(afterDet && afterDet.open);
+		const preText = afterDet?.querySelector('pre')?.textContent || '';
+		const out = document.createElement('pre');
+		out.id = 'probe-addr';
+		out.textContent = JSON.stringify({detailsCount, key, initialOpen, handleLines, pathWidth, openedAfterClick, preHeight, refreshed, stayedOpen, preText});
+		document.body.appendChild(out);
+	})()`
+
+	var injected atomic.Bool
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && (r.URL.Path == "/"+testKey+"/record/KW-70" || r.URL.Path == "/"+testKey+"/record/KW-70/left") {
+			if injected.CompareAndSwap(false, true) {
+				recW := httptest.NewRecorder()
+				f.page.ServeHTTP(recW, r)
+				for k, v := range recW.Header() {
+					if k != "Content-Security-Policy" && k != "Content-Length" {
+						w.Header()[k] = v
+					}
+				}
+				w.WriteHeader(recW.Code)
+				_, _ = w.Write([]byte(strings.Replace(recW.Body.String(), "</body>", "<script>"+probe+"</script></body>", 1)))
+				return
+			}
+			liveStep.Store(9)
+		}
+		f.page.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	keyRE := regexp.MustCompile(`^addr-[0-9a-f]{16}$`)
+	for _, sub := range []string{"record/KW-70", "record/KW-70/left"} {
+		injected.Store(false)
+		liveStep.Store(3)
+		dom := dumpDOMBudget(t, browser, "http://"+f.page.Addr+"/"+testKey+"/"+sub, 15000)
+		m := regexp.MustCompile(`(?s)<pre id="probe-addr">(.*?)</pre>`).FindStringSubmatch(dom)
+		if m == nil {
+			t.Fatalf("%s missing addr probe:\n%.1000s", sub, dom)
+		}
+		var got struct {
+			DetailsCount     int     `json:"detailsCount"`
+			Key              string  `json:"key"`
+			InitialOpen      bool    `json:"initialOpen"`
+			HandleLines      int     `json:"handleLines"`
+			PathWidth        float64 `json:"pathWidth"`
+			OpenedAfterClick bool    `json:"openedAfterClick"`
+			PreHeight        float64 `json:"preHeight"`
+			Refreshed        bool    `json:"refreshed"`
+			StayedOpen       bool    `json:"stayedOpen"`
+			PreText          string  `json:"preText"`
+		}
+		if err := json.Unmarshal([]byte(m[1]), &got); err != nil {
+			t.Fatalf("%s unmarshal addr probe %q: %v", sub, m[1], err)
+		}
+		if got.DetailsCount != 1 || !keyRE.MatchString(got.Key) || got.InitialOpen || got.HandleLines != 1 || got.PathWidth <= 50 || !got.OpenedAfterClick || got.PreHeight <= 10 || !got.Refreshed || !got.StayedOpen || !strings.Contains(got.PreText, "1. Fix wrapping") || !strings.Contains(got.PreText, "2. Add dropdown") {
+			t.Fatalf("%s unexpected addressing browser probe: %+v", sub, got)
 		}
 	}
 }

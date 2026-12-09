@@ -29,6 +29,7 @@
 package page
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -582,14 +583,16 @@ func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
 	if !ok {
 		return
 	}
+	var addressing []addressingRow
 	if row.LiveRun != nil {
 		overlayLiveRun(&row, *row.LiveRun)
+		addressing = buildAddressingRows(cmp.Or(row.LiveRun.TaskID, row.ID), row.LiveRun.Addressing)
 	}
 	history := slices.Clone(row.History)
 	slices.Reverse(history) // the newest first
 	liveRefresh := row.live()
 	p.render(w, http.StatusOK, "record", map[string]any{
-		"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Said": said(r), "Setup": p.Setup != nil, "LiveRefresh": liveRefresh,
+		"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Addressing": addressing, "Said": said(r), "Setup": p.Setup != nil, "LiveRefresh": liveRefresh,
 	})
 }
 

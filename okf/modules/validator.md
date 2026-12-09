@@ -102,6 +102,11 @@ validator verification through typed values.
    `KindRetry`, `KindNeedsHuman`, or `KindFailed`, with `Outcome.FixItems`
    (`[]task.ProgressItem` built from the active blocking findings—or minor
    findings on minor-only passes—via
-   `ScrubFindingText`—scanning both raw text and an unclipped copy normalized to
-   strip invalid UTF-8, control, and format runes—before single-line `160`-rune
-   clipping and capped at `50`) populated on CodeRabbit review-fix retries.
+   `ScrubFindingText`—scanning raw text as well as unclipped single-line and
+   multiline copies normalized to strip invalid UTF-8, control, and format
+   runes—before single-line `160`-rune `Summary` clipping, capped at `50` items,
+   and populating optional bounded multiline `Detail` from `Comment` plus
+   distinct `CodegenInstructions`—or clipped `Title`—only when it adds more than
+   `Summary`, enforcing `task.MaxProgressDetailRunes` per item and
+   `task.MaxProgressDetailTotalRunes` across all items) populated on CodeRabbit
+   review-fix retries.

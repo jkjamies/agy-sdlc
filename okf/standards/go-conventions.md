@@ -67,6 +67,35 @@ standard and the guide differ, this standard wins, and says why:
 *Why:* the owner chose a published guide, which settles style without
 debate, and which an agent writes to as readily as a person.
 
+## Structure, file size, and data models
+
+- **File size guideline (soft rule):** aim for roughly **500 lines** per
+  cohesive non-test Go file; up to **~750 lines** is fine when the code forms a
+  single cohesive unit. Above **~750 lines**, consider decomposing when
+  meaningfully growing or touching that area by extracting cohesive sibling
+  files by responsibility instead of inflating a monolith. Apply this to new
+  code and files being actively expanded; avoid unrelated drive-by splits of
+  untouched legacy files during a focused fix.
+- **Decomposition by responsibility:** split packages into cohesive sibling
+  files (for example types/models, core orchestration, I/O or external adapters,
+  formatting/rendering, and validation/helpers), or extract a dedicated
+  subpackage when a distinct domain or layer boundary emerges while respecting
+  [architecture tests](/tooling/architecture-tests.md)
+  (`internal/check/archcheck`).
+- **Data models separated from heavy logic:** keep domain types, DTOs, and
+  schema structs separated from orchestration and I/O—in dedicated files (such
+  as `types.go`, `models.go`, or domain-named files like `progress.go`) within
+  their package, or in a focused cross-layer package (like
+  [task](/modules/task.md)) when shared across layers. Follow Go's
+  package-first idioms and avoid artificial one-struct micro-packages or
+  class-per-file fragmentation that invites circular imports.
+- **Architecture and coding hygiene:** keep functions focused with shallow
+  nesting and early returns; separate pure logic from side-effectful I/O so
+  business rules stay directly unit-testable; prefer explicit dependency
+  injection over package-level mutable globals; define small interfaces at the
+  consumer rather than upfront on producers; and keep helper or tool packages
+  small and single-purpose.
+
 ## The gate
 
 ```sh

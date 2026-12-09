@@ -175,9 +175,12 @@ func TestWhatATicketSaysStaysText(t *testing.T) {
 				Severity: `<script>sev</script>`,
 				Where:    `evil.go<img src=x onerror=alert(1)>`,
 				Summary:  `<script>alert(3)</script>` + "\u202e" + `bad`,
+				Detail:   `<script>alert(5)</script>` + "\n" + `<img src=x onerror=alert(6)>` + "\u202e" + `detail`,
 			}},
 		}, true, nil
 	}
+	addrDiscRE := regexp.MustCompile(`data-disclosure="(addr-[^"]+)"`)
+	safeAddrKeyRE := regexp.MustCompile(`^addr-[0-9a-f]{16}(?:-[0-9]+)?$`)
 	for _, path := range []string{"/" + testKey + "/", "/" + testKey + "/record/KW-1", "/" + testKey + "/record/KW-2", "/" + testKey + "/record/KW-2/left"} {
 		body := f.get(t, path).Body.String()
 		for _, bad := range []string{"<script>", "<img", "<b>", "javascript:", "\u202e", "user:pass", `onclick="alert(9)`} {
@@ -185,8 +188,17 @@ func TestWhatATicketSaysStaysText(t *testing.T) {
 				t.Errorf("%s has %q, from what a ticket said:\n%s", path, bad, body)
 			}
 		}
-		if strings.HasPrefix(path, "/"+testKey+"/record/KW-2") && (!strings.Contains(body, `id="live-addressing"`) || !strings.Contains(body, "&lt;script&gt;alert(3)&lt;/script&gt;bad")) {
-			t.Errorf("%s did not render escaped Addressing item:\n%s", path, body)
+		if strings.HasPrefix(path, "/"+testKey+"/record/KW-2") {
+			if !strings.Contains(body, `id="live-addressing"`) || !strings.Contains(body, "&lt;script&gt;alert(3)&lt;/script&gt;bad") {
+				t.Errorf("%s did not render escaped Addressing item:\n%s", path, body)
+			}
+			if !strings.Contains(body, "<pre>&lt;script&gt;alert(5)&lt;/script&gt;\n&lt;img src=x onerror=alert(6)&gt;detail</pre>") {
+				t.Errorf("%s did not render escaped Addressing detail:\n%s", path, body)
+			}
+			m := addrDiscRE.FindStringSubmatch(body)
+			if m == nil || !safeAddrKeyRE.MatchString(m[1]) {
+				t.Errorf("%s had missing or unsafe addr disclosure attribute: %v", path, m)
+			}
 		}
 	}
 	if !strings.Contains(f.get(t, "/"+testKey+"/").Body.String(), "&lt;script&gt;alert(1)&lt;/script&gt; fine") {

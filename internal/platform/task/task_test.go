@@ -693,7 +693,7 @@ func TestProgressAddressingSerializationAndClipping(t *testing.T) {
 		Stage:  StageAgent,
 		Addressing: []ProgressItem{
 			{Kind: "blocking", Severity: "major", Where: "main.go:12", Summary: "Fix nil dereference"},
-			{Kind: "thread", Where: "ui.go:4", Summary: "alice: rename variable"},
+			{Kind: "thread", Where: "ui.go:4", Summary: "alice: rename variable…", Detail: "alice: rename variable\n\nbob: also update tests"},
 		},
 	}
 	raw, err := json.Marshal(prog)
@@ -703,6 +703,12 @@ func TestProgressAddressingSerializationAndClipping(t *testing.T) {
 	if !strings.Contains(string(raw), `"addressing":[`) {
 		t.Fatalf("populated Addressing missing from JSON: %s", raw)
 	}
+	if strings.Contains(string(raw), `"Fix nil dereference","detail"`) {
+		t.Fatalf("empty Detail serialized in JSON: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"detail":"alice: rename variable\n\nbob: also update tests"`) {
+		t.Fatalf("populated Detail missing from JSON: %s", raw)
+	}
 	var decoded Progress
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
@@ -711,8 +717,20 @@ func TestProgressAddressingSerializationAndClipping(t *testing.T) {
 		t.Fatalf("Addressing round-trip = %+v, want %+v", decoded.Addressing, prog.Addressing)
 	}
 
-	if got := ClipProgressFirstLine("  \n\tfirst\u202e\x1b line\r\nsecond line  ", MaxProgressItemRunes); got != "first line" {
-		t.Fatalf("ClipProgressFirstLine = %q, want %q", got, "first line")
+	if got := ClipProgressFirstLine("  \n\tfirst\u202e\x1b line\r\nsecond line  ", MaxProgressItemRunes); got != "first line…" {
+		t.Fatalf("ClipProgressFirstLine(multiline) = %q, want %q", got, "first line…")
+	}
+	if got := ClipProgressFirstLine("  \n\tfirst\u202e\x1b line\r\n   \n\u202e\x1b", MaxProgressItemRunes); got != "first line" {
+		t.Fatalf("ClipProgressFirstLine(trailing blank) = %q, want %q", got, "first line")
+	}
+	if got := ClipProgressFirstLine("abcd\nefgh", 4); got != "abc…" {
+		t.Fatalf("ClipProgressFirstLine(exact cap multiline) = %q, want %q", got, "abc…")
+	}
+	if got := ClipProgressFirstLine("abc…\nefgh", 4); got != "abc…" {
+		t.Fatalf("ClipProgressFirstLine(existing ellipsis) = %q, want %q", got, "abc…")
+	}
+	if got := ClipProgressFirstLine("abcd\nefgh", 1); got != "…" {
+		t.Fatalf("ClipProgressFirstLine(1 multiline) = %q, want ellipsis", got)
 	}
 	if got := ClipProgressFirstLine("   \n   ", MaxProgressItemRunes); got != "" {
 		t.Fatalf("ClipProgressFirstLine(blank) = %q, want empty", got)
@@ -728,8 +746,29 @@ func TestProgressAddressingSerializationAndClipping(t *testing.T) {
 	if utf8.RuneCountInString(clipped) != MaxProgressItemRunes || !strings.HasSuffix(clipped, "…") {
 		t.Fatalf("ClipProgressLine rune count = %d, clipped = %q", utf8.RuneCountInString(clipped), clipped)
 	}
-	if MaxProgressAddressing != 50 || MaxProgressItemRunes != 160 {
-		t.Fatalf("bounds = (%d, %d), want (50, 160)", MaxProgressAddressing, MaxProgressItemRunes)
+
+	if got := ClipProgressDetail("  \n\t\r\n  - item 1\u202e\x1b  \r\n\t- item 2\r- item 3\xff  \n\n  ", MaxProgressDetailRunes); got != "  - item 1\n\t- item 2\n- item 3" {
+		t.Fatalf("ClipProgressDetail(multiline) = %q", got)
+	}
+	if got := ClipProgressDetail("   single line   ", MaxProgressDetailRunes); got != "single line" {
+		t.Fatalf("ClipProgressDetail(single) = %q, want %q", got, "single line")
+	}
+	if got := ClipProgressDetail("  \n\t\u202e\x1b\n  ", MaxProgressDetailRunes); got != "" {
+		t.Fatalf("ClipProgressDetail(blank) = %q, want empty", got)
+	}
+	if got := ClipProgressDetail("abc", 0); got != "" {
+		t.Fatalf("ClipProgressDetail(0) = %q, want empty", got)
+	}
+	if got := ClipProgressDetail("abcdef", 1); got != "…" {
+		t.Fatalf("ClipProgressDetail(1) = %q, want ellipsis", got)
+	}
+	longDetail := strings.Repeat("é", MaxProgressDetailRunes+50)
+	clippedDetail := ClipProgressDetail(longDetail, MaxProgressDetailRunes)
+	if utf8.RuneCountInString(clippedDetail) != MaxProgressDetailRunes || !strings.HasSuffix(clippedDetail, "…") {
+		t.Fatalf("ClipProgressDetail rune count = %d, clipped = %q", utf8.RuneCountInString(clippedDetail), clippedDetail)
+	}
+	if MaxProgressAddressing != 50 || MaxProgressItemRunes != 160 || MaxProgressDetailRunes != 4096 || MaxProgressDetailTotalRunes != 64*1024 {
+		t.Fatalf("bounds = (%d, %d, %d, %d), want (50, 160, 4096, 65536)", MaxProgressAddressing, MaxProgressItemRunes, MaxProgressDetailRunes, MaxProgressDetailTotalRunes)
 	}
 }
 

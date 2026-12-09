@@ -43,7 +43,7 @@
 </form>
 {{if .Model}}<form class="inline" method="post" action="/{{$.Key}}/model"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="model" value=""><button>Let the rules choose</button></form>{{end}}{{end}}
 </section>
-{{with .LiveRun}}{{if .Addressing}}{{template "addressing" .Addressing}}{{end}}{{end}}
+{{with $.Addressing}}{{template "addressing" .}}{{end}}
 {{if .Runs}}<section class="panel" aria-label="Runs">
 <h2>Runs</h2>
 <div class="tablebox"><table class="runs">

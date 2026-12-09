@@ -433,6 +433,7 @@ func scrubProgressAddressing(items []task.ProgressItem) []task.ProgressItem {
 		return nil
 	}
 	out := make([]task.ProgressItem, 0, min(len(items), task.MaxProgressAddressing))
+	detailBudget := task.MaxProgressDetailTotalRunes
 	for _, it := range items {
 		if len(out) == task.MaxProgressAddressing {
 			break
@@ -442,6 +443,7 @@ func scrubProgressAddressing(items []task.ProgressItem) []task.ProgressItem {
 			Severity: leftAddressingField(it.Severity, 20, true),
 			Where:    leftAddressingField(it.Where, task.MaxProgressItemRunes, false),
 			Summary:  leftAddressingField(it.Summary, task.MaxProgressItemRunes, false),
+			Detail:   leftAddressingDetail(it.Detail, &detailBudget),
 		})
 	}
 	return out
@@ -460,6 +462,37 @@ func leftAddressingField(s string, n int, lower bool) string {
 		return leftWithheld
 	}
 	return task.ClipProgressLine(norm, n)
+}
+
+func leftAddressingDetail(s string, budget *int) string {
+	if s == "" || budget == nil || *budget <= 0 {
+		return ""
+	}
+	if len(secretscan.Found(s)) > 0 {
+		return consumeWithheldDetail(budget)
+	}
+	clean := strings.ToValidUTF8(s, "")
+	n := utf8.RuneCountInString(clean)
+	norm := task.ClipProgressDetail(clean, n)
+	if norm == "" {
+		return ""
+	}
+	if len(secretscan.Found(norm)) > 0 || len(secretscan.Found(task.ClipProgressLine(clean, n))) > 0 {
+		return consumeWithheldDetail(budget)
+	}
+	limit := min(task.MaxProgressDetailRunes, *budget)
+	clipped := task.ClipProgressDetail(norm, limit)
+	*budget -= utf8.RuneCountInString(clipped)
+	return clipped
+}
+
+func consumeWithheldDetail(budget *int) string {
+	n := utf8.RuneCountInString(leftWithheld)
+	if *budget < n {
+		return ""
+	}
+	*budget -= n
+	return leftWithheld
 }
 
 func scrubModel(m task.Model) task.Model {

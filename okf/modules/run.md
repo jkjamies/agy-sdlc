@@ -418,7 +418,11 @@ lives in [layout](/modules/layout.md).
   numbers and completed `Rounds` summaries, active step/check/review state,
   bounded `Addressing` items (`r.activeAddressing`—seeded on `task.KindResolve`
   startup from `t.PR` threads, comments, and failing checks via
-  `validator.ScrubFindingText` before clipping, carried across `beginRoundProgress`
+  `validator.ScrubFindingText` before clipping, populating bounded multiline
+  `Detail` for multi-line or clipped comments, multi-ask threads formatted as
+  `author: body`, and failing check summaries/text only when content exceeds
+  `Summary` within `task.MaxProgressDetailRunes` per item and
+  `task.MaxProgressDetailTotalRunes` overall, carried across `beginRoundProgress`
   through `agent` and `checks`, updated from `Outcome.FixItems` on review-fix
   retries, and cleared on `StageReview` or non-review-fix retries),
   rate-limit waits, live intra-turn token usage, and budget ceilings, and finishes
