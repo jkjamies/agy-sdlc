@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -207,21 +205,6 @@ func safeLogName(name string) string {
 	return base
 }
 
-func openRootRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("%s is not a regular file", name)
-	}
-	f, err := openVerifiedRegular(root, name, info)
-	if err != nil {
-		return nil, nil, err
-	}
-	return f, info, nil
-}
-
 func readBoundedRootRegular(root *os.Root, name string, limit int64) ([]byte, bool, bool, error) {
 	f, _, err := openRootRegular(root, name)
 	if err != nil {
@@ -336,56 +319,6 @@ func scanStreamSecrets(f *os.File, maxScan int64) ([]string, int64, error) {
 	}
 	sort.Strings(rules)
 	return rules, total, nil
-}
-
-func readRootRegular(root *os.Root, name string, limit int64, tail bool) ([]byte, bool, error) {
-	f, info, err := openRootRegular(root, name)
-	if err != nil {
-		return nil, false, err
-	}
-	defer f.Close()
-	size := info.Size()
-	if got, serr := f.Stat(); serr == nil {
-		size = got.Size()
-	}
-	cut := size > limit
-	if cut && !tail {
-		return nil, true, nil
-	}
-	if cut && tail {
-		if _, err := f.Seek(size-limit, io.SeekStart); err != nil {
-			return nil, false, err
-		}
-	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, false, err
-	}
-	if int64(len(b)) > limit {
-		return b[:limit], true, nil
-	}
-	return b, cut, nil
-}
-
-func openVerifiedRegular(root *os.Root, name string, info fs.FileInfo) (*os.File, error) {
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	got, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if !got.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", name)
-	}
-	if !os.SameFile(info, got) {
-		_ = f.Close()
-		return nil, errors.New(name + " changed while it was read")
-	}
-	return f, nil
 }
 
 func slashBase(s string) string {
