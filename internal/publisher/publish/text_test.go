@@ -370,11 +370,11 @@ func TestTheBodyNamesTheModelTheRoundsRanOn(t *testing.T) {
 func TestTheBodySaysHowItGoesReady(t *testing.T) {
 	t.Parallel()
 	tk, res := sample()
-	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.Contains(body, "It is a draft until CodeRabbit has reviewed its newest commit") {
+	if body := Body(tk, res, nil, []string{"major"}, 3, true); !strings.Contains(body, "It stays a draft until its checks settle and any pre-ready base sync is clean") {
 		t.Errorf("a draft's body = %q", body)
 	}
 	ready := Body(tk, res, nil, []string{"major"}, 3, false)
-	if strings.Contains(ready, "draft until") || !strings.Contains(ready, "asks the repository's reviewers for a review as it opens") {
+	if strings.Contains(ready, "draft until") || !strings.Contains(ready, "opens ready for review, asks CodeRabbit to review it when enabled") {
 		t.Errorf("a ready pull request's body = %q", ready)
 	}
 }
@@ -397,7 +397,7 @@ func TestAnUnreviewedBodySaysNoReviewCoversIt(t *testing.T) {
 		}
 		// It claims no review, lists no findings, and quotes the worker's
 		// reason inertly.
-		for _, bad := range []string{"found nothing at", "from a review that didn't finish", "It is a draft until CodeRabbit", "After 3 rounds"} {
+		for _, bad := range []string{"found nothing at", "from a review that didn't finish", "It stays a draft until its checks settle", "After 3 rounds"} {
 			if strings.Contains(body, bad) {
 				t.Errorf("draft %v: body holds %q:\n%s", draft, bad, body)
 			}
@@ -1267,7 +1267,7 @@ func TestFindingAndQuestionListsFormatMultiLineAndFooterSeparatesMetadata(t *tes
 	tk, res := sample()
 	res.Model = &task.Model{ID: "gemini-4-hydrogen-high"}
 	body := Body(tk, res, nil, []string{"critical", "major"}, 5, true)
-	wantFooter := "\n---\nOpened by agy-sdlc for task ` KW-LOCAL-1 `, after 2 agent rounds on ` gemini-4-hydrogen-high ` and 2 CodeRabbit CLI reviews (301000 tokens).\n\nIt is a draft until CodeRabbit has reviewed its newest commit"
+	wantFooter := "\n---\nOpened by agy-sdlc for task ` KW-LOCAL-1 `, after 2 agent rounds on ` gemini-4-hydrogen-high ` and 2 CodeRabbit CLI reviews (301000 tokens).\n\nIt stays a draft until its checks settle and any pre-ready base sync is clean"
 	if !strings.Contains(body, wantFooter) {
 		t.Fatalf("Body footer did not separate telemetry from status:\n%s", body)
 	}

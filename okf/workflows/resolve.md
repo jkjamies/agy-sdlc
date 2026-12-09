@@ -92,10 +92,9 @@ opened among them.
 **When it waits:** while the cap label is on and the owner hasn't reviewed (or
 posted an unedited top-level conversation comment other than `/sync` or a
 single-line `@coderabbitai` command)
-since it was added, nothing runs. "Run nothing more on it" means exactly that.
-A held draft, below, is still asked about, once for each head, so
-CodeRabbit's review and/or verify run is there when the owner looks; its
-threads wait for them like any others.
+since it was added, nothing runs. "Run nothing more on it" means exactly that:
+no fix round runs and no `@coderabbitai review` or `@coderabbitai verify`
+comment is posted while waiting for a person (including on held drafts).
 
 **A held draft stays one.** A pull request the publisher pushed a change to
 that no CodeRabbit review covers, that carries bypassed blocking local CLI
@@ -106,101 +105,128 @@ ready, whatever CodeRabbit says or however long it waits, and no handoff
 readies it: the owner does, once they have looked. Fix rounds still run on
 it after their review or top-level conversation comment, as on any other.
 
-**A draft goes ready once CodeRabbit has had its say.** A new pull request
-opens as a draft ([publish](/workflows/publish.md)), and nobody is asked to
-review it until then:
-- **Threads to fix:** the owner's and CodeRabbit's threads on the draft
-  start fix rounds, as below. Each round ran the CodeRabbit CLI clean before
-  it was pushed.
-- **Reviewed:** CodeRabbit reviewed the head, and nothing is left to fix.
-  That takes positive evidence about that very commit:
-  - a review of it, which paid plans post;
-  - or the head as the newest commit of the recent-review section in the
-    summary comment CodeRabbit edits in place, once that summary has stood
-    for 2 minutes, so the threads of the review it describes have landed.
+**Two-step Draft → Ready lifecycle with Ready-phase CodeRabbit review and
+reviewer handoff.** A new pull request opens as a draft
+([publish](/workflows/publish.md)). While it is a draft, `agy-sdlc` spends zero
+CodeRabbit PR usage—never posting `@coderabbitai review` or `@coderabbitai
+verify` and never waiting on CodeRabbit review:
+- **Draft phase (Step 1 — Mark Ready without requesting configured `reviewers`):**
+  - **Threads and failing checks:** unresolved threads, failing counted checks,
+    and unedited top-level owner comments start fix rounds while still Draft.
+  - **Running checks:** a draft waits up to `CheckGrace` (1 hour from
+    `HeadSeen`) for counted running checks (`PR.Checks`, excluding
+    `ignore_checks` and CodeRabbit's own check runs/statuses).
+  - **Gate A base sync:** once Draft checks settle, if behind `base_ref` and
+    `draft_synced` is false, it runs one base-sync round while still Draft
+    (spending no CodeRabbit review).
+  - **Made a draft again or held:** a draft that has been ready before
+    (`WasReady`) or is `Held` stays a draft until the owner marks it ready.
+  - **Step 1 (`MarkReady`):** once checks settle (or `CheckGrace` expires, naming
+    still-running checks in the reason), Gate A is clean/done, and
+    the draft is neither `Held` nor `WasReady`, `agy-sdlc` records `ready_at`
+    in `prs/<repo>-<N>.json` and transitions the pull request from Draft to
+    **Ready for Review** (`publish.MarkReady`) *without* requesting the repo's
+    configured `reviewers`, posting a ready note, or sending the owner ready
+    notification yet. (This deferral applies to `agy-sdlc`'s own reviewer
+    requests and notifications; if the target repository's base branch defines
+    `CODEOWNERS`, GitHub itself automatically requests reviews from matching
+    code owners when a draft becomes Ready for Review.)
+- **Ready phase (CodeRabbit Review + risk-gated Verify):** once a pull request
+  is Ready (including newly promoted PRs, no-draft repos, and `adopt`ed Ready
+  PRs):
+  - **Review (`@coderabbitai review`):** unless `coderabbit_off` is set,
+    `coderabbitai[bot]` is absent from `review_bots`, the head already has
+    positive CodeRabbit review evidence (for example, if a target repository
+    left CodeRabbit draft auto-reviews on), or the head is a verified clean
+    3-way merge of an already-reviewed Ready head (`clean_merge_head`), the
+    agent posts `@coderabbitai review` once per unreviewed Ready head (in the
+    owner's name, tagged with `AskMarker` and `AgentMarker`, persisting
+    `asked_at` in `prs/<repo>-<N>.json`) and waits for positive review evidence:
+    - a review of that exact commit, which paid plans post;
+    - or that exact commit as the newest commit in the recent-review section of
+      CodeRabbit's summary comment once the summary has stood for 2 minutes
+      (`Settle`), so its review threads have landed.
 
-  A summary that doesn't name the head, as while a review is in progress or
-  after one failed, is no review. Nor is the commit range in its
-  rate-limit notice, which names the commits it would have reviewed.
-- **Asked:** by default CodeRabbit doesn't review a draft unless asked. So,
-  unless the repo config sets `coderabbit_off`, for each head of the agent's
-  draft the agent asks once, in the owner's
-  name, with the fixed comment `@coderabbitai review`, tagged with the head
-  (`AskMarker`) and `AgentMarker`, and waits for that review. Independently,
-  when `coderabbit_verify` is enabled for the repo (opt-in, default off) and
-  `coderabbitai[bot]` is in `review_bots`, the same draft-head ask path also
-  posts the fixed comment `@coderabbitai verify` (tagged with `VerifyMarker`
-  and `AgentMarker`) at most **once per pull request** (initial draft head
-  only, skipping follow-up `Agy-Round:` / `Agy-Sync:` heads)—on both normal
-  drafts and held drafts (including `coderabbit_off: true` +
-  `coderabbit_verify: true`), as
-  its own separate comment whenever both review and verify are due—and persists
-  `verify_asked_at` across head changes in `prs/<repo>-<N>.json` (also
-  recognizing any prior owner + `AgentMarker` `<!-- agy-sdlc:verify-asked `
-  comment across heads) so follow-up PR fix rounds never automatically
-  re-trigger `@coderabbitai verify` (developers can comment `@coderabbitai
-  verify` manually when warranted). `coderabbit_verify` is strictly PR-comment-only
-  (the worker never invokes `coderabbit verify` locally), and CodeRabbit-side
-  Verify configuration (environment, user journeys, and keeping auto-verify
-  manual/on-demand) is managed manually per project. Draft → Ready promotion never waits for or
-  parses the Verify run, and `coderabbitai[bot]` check runs and statuses remain
-  excluded from counted checks. It records both requests in its own state too,
-  so they hold once comments are no longer among the recent
-  ones. A skip from before it asked is no review. CodeRabbit doesn't act on the
-  request when the App's bot makes it, which is why the agent acts as the
-  owner; if it doesn't, the draft goes ready when the wait runs out. When a
-  draft's new head came from a clean 3-way base sync (`clean_merge`: zero
-  conflict resolutions and zero harmonization edits beyond the 3-way merge of a
-  head already covered before the sync), it goes ready once its checks settle
-  without re-asking `@coderabbitai review` or `@coderabbitai verify`. Only
-  drafts are asked about: once a pull request is ready (or on post-ready fix
-  rounds, `WasReady` non-held drafts, or non-held handoffs), neither command
-  fires automatically.
-- **No review in time:** rate-limited, skipped, or nothing about the head,
-  for 30 minutes from the later of when the resolver first saw the head and
-  when it asked. The first time is its own, since no date on a commit says
-  when it was pushed. It goes ready.
-- **Its checks:** once nothing else holds it back, a draft waits for the
-  head's checks that are still running: its check runs, such as GitHub
-  Actions jobs, and its commit statuses, read with the pull request in a
-  query of their own. A check the repo config's `ignore_checks` names
-  doesn't count, nor does CodeRabbit's own status, whose review it waits
-  for as above. An hour from when the resolver first saw the head, it goes
-  ready with some still running, and its note names them. A check that
-  failed starts a fix round instead, as below. Reading checks takes the App's Checks and
-  Commit statuses permissions, read-only. Without them, or with more than
-  100 checks, a draft is decided as before, without its checks, and
-  `doctor` says which installations lack them.
-- **Made a draft again:** a pull request that has been ready before is a
-  draft by someone's choice. The resolver doesn't make it ready again,
-  though fix rounds still run on it.
-- **Going ready:**
-  1. checks the note that says why for credentials, before writing anything;
-  2. asks the repo config's `reviewers`, if it names any. GitHub won't ask
-     the owner to review a pull request in their own name, so the owner
-     hears through a notification ([orchestrate](/workflows/orchestrate.md));
-  3. posts the note, tagged with the head;
-  4. marks it ready, last.
+    A summary that doesn't name the head, a rate-limit notice, or a stale
+    pre-ask draft skip summary is no review. Target repositories are expected to
+    configure CodeRabbit-side `auto_review` and Verify settings manually (with
+    draft auto-reviews typically off): whenever `auto_review` (or a repository
+    that left draft auto-reviews enabled) has already left positive review
+    evidence on that head, `agy-sdlc` recognizes existing coverage and skips
+    posting `@coderabbitai review` (and CodeRabbit deduplicates redundant
+    requests for an already-reviewed head), while manual `@coderabbitai review`
+    comments still trigger reviews on later unreviewed heads regardless of
+    automatic-review settings. After Step 2 handoff has
+    already completed (`ready_handed_off`), any later Ready fix round that
+    pushes a new unreviewed non-clean-merge commit still posts `@coderabbitai
+    review` once unless `coderabbit_off` is set.
+  - **Verify (`@coderabbitai verify`):** independently, when `coderabbit_verify`
+    is enabled for the repo (opt-in, default off), `coderabbitai[bot]` is in
+    `review_bots`, **and** the ticket's normalized triage risk (threaded from
+    `store.Record.Risk` via `RoundOptions.Risk`) is **`medium` or `high`**
+    (skipping `low`-risk tickets and untriaged / `adopt`ed PRs with risk `""`),
+    the Ready ask path posts `@coderabbitai verify` (tagged with `VerifyMarker`
+    and `AgentMarker`) at most **once per pull request** prior to Step 2
+    handoff (including when the first Ready head carries an `Agy-Round:` or
+    `Agy-Sync:` trailer from a Draft CI-fix or Gate A draft sync), as its own
+    separate comment whenever both review and verify are due. It persists
+    `verify_asked_at` across head changes in `prs/<repo>-<N>.json` (and
+    recognizes any prior owner + `AgentMarker` `<!-- agy-sdlc:verify-asked `
+    comment across heads and `ready_handed_off`) so follow-up Ready fix/sync
+    rounds never automatically re-trigger `@coderabbitai verify` (developers can
+    comment `@coderabbitai verify` manually when warranted). `coderabbit_verify`
+    is strictly PR-comment-only (the worker never invokes `coderabbit verify`
+    locally), CodeRabbit-side Verify setup remains manual per project, and
+    Verify never blocks Step 2 reviewer handoff (`coderabbitai[bot]` check runs
+    and statuses remain excluded from counted checks).
+  - **No review in time / `coderabbit_off`:** when `coderabbit_off` is set (or
+    `coderabbitai[bot]` is absent from `review_bots`), Step 2 does not wait on
+    CodeRabbit review. Otherwise, if no review of the Ready head arrives within
+    30 minutes (`Grace`) from `max(HeadSeen, ReadyAt, askedAt)`, Step 2 proceeds
+    and notes why.
+  - **Checks on Ready:** before Step 2 handoff, any still-running counted checks
+    wait up to `CheckGrace` (1 hour) from `max(HeadSeen, ReadyAt)`, after which
+    Step 2 proceeds and its note names them. Without the App's Checks and Commit
+    statuses read-only permissions, or with more than 100 checks, checks are
+    skipped and `doctor` says which installations lack them.
+- **Step 2 (Post-review human reviewer handoff — `HandOffReview`):** once a
+  Ready pull request has not yet been handed off (`!ready_handed_off` and no
+  prior agent comment matching `ReadyMarkerPrefix`, `<!-- agy-sdlc:ready `), has
+  0 pending threads/checks/comments, has CodeRabbit review coverage (or `Grace`
+  elapsed, `clean_merge`, or `coderabbit_off`), and its checks have settled:
+  1. checks the ready note for credentials before writing anything;
+  2. requests the repo config's `reviewers`, if it names any (idempotently,
+     excluding the owner);
+  3. posts the ready note tagged with `ReadyMarker(head)` (`AgentMarker`);
+  4. records `ready_handed_off: true` in `prs/<repo>-<N>.json` and triggers the
+     owner ready notification and ticket ready note
+     ([orchestrate](/workflows/orchestrate.md)).
 
-  A failure leaves a draft to try again. Asking twice is harmless, and a
-  retry finds the note it already posted, so each head gets one. Acting on
-  the review, by asking, promoting, handing off or unlabeling, that keeps
-  failing goes to a person, as publishing does; a read that fails is simply
-  tried again ([orchestrate](/workflows/orchestrate.md)).
+  Requesting reviewers before posting `ReadyNote` ensures a retry after a
+  partial failure never posts duplicate notes, and `ReadyMarkerPrefix` keeps
+  Step 2 at most once per pull request even if local state is lost. External
+  already-Ready pull requests adopted via `flow.Adopt` are marked
+  `ready_handed_off: true` on adoption so existing reviewers are not re-pinged
+  (while still posting `@coderabbitai review` on unreviewed heads and running
+  fix rounds), whereas adopted Draft pull requests run the full Draft → Step 1 →
+  Ready → Step 2 flow. Acting on the review (asking, marking ready, handing off
+  to reviewers, escalating, or unlabeling) that keeps failing goes to a person;
+  a read failure is simply tried again.
 - **Handed off,** at the cap or for any reason below, a draft the agent
   opened goes ready with the handoff, which says why, unless it is held.
   One that can't be readied doesn't hold the handoff back: the comment says
   so.
 
 CodeRabbit is `coderabbitai[bot]` in the App config's `review_bots`, wherever
-it is listed. Without it, nobody is asked, and a draft goes ready once
-nothing is left to fix.
+it is listed. Without it, nobody is asked, and a ready pull request hands off
+once checks settle and nothing is left to fix.
 Only its bot's own comments count, and its summary is its first comment
 that starts with the summary marker, so a later reply can't stand in for it.
 
 On the Free plan, CodeRabbit's GitHub app writes only a summary for private
 repositories, with no threads. So the review that can find something to fix
-is the CLI's, before every push; threads on GitHub come with a paid plan.
+is the CLI's on medium/high-risk changes before push; threads on GitHub come
+with a paid plan.
 
 **Which threads count.** The thread is unresolved, the agent doesn't have
 the last word, and the thread is one of these:
@@ -315,10 +341,11 @@ semantic harmonization flow ([run](/workflows/run.md),
 - **Behind its base (no git conflict):** stays completely quiet while idle
   waiting for review, and syncs only at three discrete lifecycle gates (or on
   an explicit owner trigger):
-  - **Before Draft → Ready promotion (Gate A):** once a draft's review and
-    checks are done and it is ready to promote, if behind `base_ref` and not
+  - **Before Draft → Ready promotion (Gate A):** once a draft's checks settle
+    and it is ready for Step 1 (`MarkReady`), if behind `base_ref` and not
     yet synced as a draft (`draft_synced`), it runs one base-sync and
-    harmonization pass against `BaseSHA` before marking ready for review.
+    harmonization pass against `BaseSHA` while still Draft (spending no
+    CodeRabbit review) before marking ready for review.
   - **Piggybacked onto an active fix round (Gate B):** whenever pending review
     threads or failing checks already start a fix round and the pull request is
     behind `base_ref`, `BaseSHA` joins that same round so merging `base_ref`

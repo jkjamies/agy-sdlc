@@ -868,7 +868,7 @@ func TestTheReadyNoteIsDefused(t *testing.T) {
 		t.Fatalf("ReadyNote() = %q", note)
 	}
 	// The marker names the head, and only ever as a full SHA.
-	if ReadyMarker(head) != "<!-- agy-sdlc:ready "+head+" -->" || ReadyMarker("x --> @evil") != "<!-- agy-sdlc:ready unknown -->" {
+	if ReadyMarker(head) != "<!-- agy-sdlc:ready "+head+" -->" || !strings.HasPrefix(ReadyMarker(head), ReadyMarkerPrefix) || ReadyMarker("x --> @evil") != "<!-- agy-sdlc:ready unknown -->" {
 		t.Fatalf("ReadyMarker() = %q, %q", ReadyMarker(head), ReadyMarker("x --> @evil"))
 	}
 }

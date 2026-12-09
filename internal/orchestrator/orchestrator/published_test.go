@@ -448,12 +448,47 @@ func TestBaseSyncDispatchesAndCountsFailuresPerHeadAndBase(t *testing.T) {
 func TestADraftGoingReadyIsRecorded(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	told := e.told()
 	toPublished(t, e)
-	e.gh.plans = []flow.Plan{{Promoted: true, Reason: "ready for review: CodeRabbit reviewed abc1234, and nothing is left to do"}}
+	rec := e.record(t)
+	rec.Risk = "High"
+	if err := e.table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	beforeComments := len(e.src.comments)
+	e.gh.plans = []flow.Plan{
+		{MarkedReady: true, Reason: "checks settled on abc1234; marking ready for review"},
+		{Promoted: true, Reason: "ready for review: CodeRabbit reviewed abc1234, and nothing is left to do"},
+	}
+	// Step 1: marking ready is recorded quietly without notifying or noting the ticket.
 	e.tick(t)
 	r := e.want(t, store.Published)
-	if last := r.History[len(r.History)-1]; !strings.Contains(last.Why, "ready for review") {
-		t.Fatalf("history ends with %+v; going ready must be recorded", last)
+	afterStep1History := len(r.History)
+	if last := r.History[afterStep1History-1]; !strings.Contains(last.Why, "marking ready for review") {
+		t.Fatalf("history after Step 1 ends with %+v; marking ready must be recorded", last)
+	}
+	if len(*told) != 0 || len(e.src.comments) != beforeComments {
+		t.Fatalf("after Step 1 told=%q comments=%q (before=%d); want neither notification nor new ticket note", *told, e.src.comments, beforeComments)
+	}
+	if len(e.gh.planRisks) != 1 || e.gh.planRisks[0] != "high" {
+		t.Fatalf("planRisks = %q, want [high]", e.gh.planRisks)
+	}
+	// Step 2: reviewer handoff records history, notes the ticket, and notifies the owner.
+	e.tick(t)
+	r = e.want(t, store.Published)
+	wantStep2Reason := "ready for review: CodeRabbit reviewed abc1234, and nothing is left to do"
+	if len(r.History) != afterStep1History+1 || r.History[len(r.History)-1].Why != wantStep2Reason {
+		t.Fatalf("history after Step 2 len=%d (after Step 1=%d) last=%+v; want new entry with %q", len(r.History), afterStep1History, r.History[len(r.History)-1], wantStep2Reason)
+	}
+	if len(*told) != 1 || len(e.src.comments) != beforeComments+1 || !strings.Contains(e.src.comments[len(e.src.comments)-1], "ready for review") {
+		t.Fatalf("after Step 2 told=%q comments=%q (before=%d); want one notification and one ready ticket note", *told, e.src.comments, beforeComments)
+	}
+	// Untriaged records pass "" for risk.
+	e2 := newEnv(t)
+	toPublished(t, e2)
+	e2.tick(t)
+	if len(e2.gh.planRisks) != 1 || e2.gh.planRisks[0] != "" {
+		t.Fatalf("untriaged planRisks = %q, want [\"\"]", e2.gh.planRisks)
 	}
 }
 

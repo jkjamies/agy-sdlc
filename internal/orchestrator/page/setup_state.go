@@ -45,7 +45,7 @@ type Setup struct {
 	// local CLI review.
 	CodeRabbitDeep func(repo string, on bool) (string, error)
 	// CodeRabbitVerify turns PR-comment CodeRabbit Verify (@coderabbitai verify
-	// posted once per pull request) on or off for repo.
+	// posted once per medium/high-risk Ready pull request) on or off for repo.
 	CodeRabbitVerify func(repo string, on bool) (string, error)
 	// Star stars or unstars a repo, which keeps it at the top and in sight.
 	Star func(repo string, on bool) (string, error)
@@ -281,7 +281,7 @@ type RepoState struct {
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	CodeRabbitOff        bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
 	CodeRabbitDeepOff    bool     // local CLI review omits --deep (standard diff-focused CLI review)
-	CodeRabbitVerify     bool     // posts @coderabbitai verify once per pull request
+	CodeRabbitVerify     bool     // posts @coderabbitai verify once per medium/high-risk Ready pull request
 	CustomBase           bool     // its base branch was explicitly saved by the owner
 	Configured           bool     // it has owner settings beyond what RepoState's own fields list
 	Starred              bool     // the owner keeps it at the top

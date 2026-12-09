@@ -84,6 +84,22 @@ updates this file.
 
 ## In review
 
+- **Ready-for-Review CodeRabbit PR review, risk-gated Verify, and two-step reviewer handoff (`#139`):**
+  moving all CodeRabbit PR comments (`@coderabbitai review` and risk-gated
+  `@coderabbitai verify` for `medium`/`high` risk tickets) from Draft to Ready
+  for Review so Draft CI failures, Gate A draft base syncs, and held drafts
+  spend zero CodeRabbit PR usage; splitting promotion into Step 1
+  (`Decision.MarkReady` → `publish.MarkReady` + `ready_at` without pinging
+  reviewers) and Step 2 (`Decision.HandOffReview` → `publish.RequestReview`,
+  `ReadyNote` with `ReadyMarkerPrefix`, `ready_handed_off`, and owner
+  notification once CodeRabbit review and checks settle on Ready); deferring
+  no-draft repo `RequestReview` out of `flow.Publish` into Step 2; threading
+  `taskRisk(rec.Risk)` through `GitHub.PlanRound` and `flow.RoundOptions.Risk`;
+  marking external already-Ready adopted PRs as `ready_handed_off` in
+  `flow.Adopt`; removing obsolete Draft-review `PriorReviewed` /
+  `PlannedPriorReviewed` / `PublishedHead` plumbing while retaining
+  `CleanMergeHead` for verified clean pure syncs of already-reviewed Ready
+  heads; and updating copy, tests, and `okf/` docs.
 - **Risk-tiered single-pass local CLI review and skip on resolve rounds (`#138`):**
   threading triage `Risk` onto `task.Task`, skipping local CodeRabbit CLI review
   cleanly as `ready_for_pr` on low-risk `KindNew` PR tasks (`review_skipped_reason:

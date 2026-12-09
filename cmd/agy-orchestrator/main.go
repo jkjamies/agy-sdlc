@@ -898,12 +898,12 @@ func (g githubFlows) PublishedPR(ctx context.Context, t task.Task) (int, string,
 	return flow.PublishedPR(ctx, g.currentApp(), t, cfg, g.dirs)
 }
 
-func (g githubFlows) PlanRound(ctx context.Context, repo string, number int) (flow.Plan, error) {
+func (g githubFlows) PlanRound(ctx context.Context, repo string, number int, risk string) (flow.Plan, error) {
 	cfg, err := g.repos(repo)
 	if err != nil {
 		return flow.Plan{}, err
 	}
-	return flow.PlanRound(ctx, g.currentApp(), cfg, g.dirs, number)
+	return flow.PlanRoundWith(ctx, g.currentApp(), cfg, g.dirs, number, flow.RoundOptions{Risk: risk})
 }
 
 func (g githubFlows) ObservePR(ctx context.Context, repo string, number int) (flow.PRReviewObservation, error) {

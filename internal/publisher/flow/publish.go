@@ -82,9 +82,9 @@ type Published struct {
 	Files      []string `json:"files,omitempty"`
 	HeldFiles  []string `json:"held_files,omitempty"`
 	CleanMerge bool     `json:"clean_merge,omitempty"`
-	// Draft says the new pull request opened as a draft, which asks for
-	// review when it goes ready. One that opened ready, where the repository
-	// can't have drafts, asks as it opens, and ReviewRequested says it has.
+	// Draft says the new pull request opened as a draft. Human reviewers are
+	// requested later by Step 2 once CodeRabbit review and checks settle on
+	// Ready; ReviewRequested is retained for legacy published records.
 	Draft           bool     `json:"draft,omitempty"`
 	Labeled         bool     `json:"labeled,omitempty"` // the agent-authored label is on
 	ReviewRequested bool     `json:"review_requested,omitempty"`
@@ -385,12 +385,6 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			}
 			p.Labeled = true
 		}
-		if p.Commit != "" && !unreviewed && !bypassed && !protectedHeld {
-			if err := setPublishedHead(dirs.pr(cfg.Name, p.PR), p.Commit); err != nil {
-				p.Problems = append(p.Problems, "record published head: "+err.Error())
-				return p, saveProblems(marker, p)
-			}
-		}
 		switch {
 		case unreviewed && !p.HandedOff:
 			// No review covers it, so it goes to the owner, and asks no one
@@ -446,12 +440,6 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 				p.Draft = true
 			}
 			p.HandedOff = true
-		case !unreviewed && !bypassed && !protectedHeld && !p.Draft && !p.ReviewRequested:
-			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, cfg.ReviewersBut(ac.Owner)); err != nil {
-				p.Problems = append(p.Problems, err.Error())
-				return p, saveProblems(marker, p)
-			}
-			p.ReviewRequested = true
 		}
 	} else {
 		p.PR = t.PR.Number
@@ -470,12 +458,6 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			if err := finishRoundRecord(prPath, t.PR.Round); err != nil {
 				p.Problems = append(p.Problems, "record round: "+err.Error())
 				return p, saveProblems(marker, p)
-			}
-			if !unreviewed && !bypassed && !protectedHeld {
-				if err := setPublishedHead(prPath, p.Commit); err != nil {
-					p.Problems = append(p.Problems, "record published head: "+err.Error())
-					return p, saveProblems(marker, p)
-				}
 			}
 		}
 		held, err := dirs.held(cfg.Name, p.PR)
@@ -1245,9 +1227,9 @@ func readPublished(path string) (Published, error) {
 }
 
 // done reports whether every step of publishing t has happened: a handoff
-// without a push, or a push followed by an open, labeled pull request that
-// is a draft or has asked for review, or, unreviewed, has gone to the owner,
-// or every thread of a fix round answered, with or without a push.
+// without a push, or a push followed by an open, labeled pull request (and
+// handed off to the owner when unreviewed or held), or every thread of a fix
+// round answered, with or without a push.
 func (p Published) done(t task.Task) bool {
 	switch {
 	case t.Kind == task.KindResolve && p.Answered:
@@ -1259,7 +1241,7 @@ func (p Published) done(t task.Task) bool {
 	case t.Kind == task.KindNew && (p.Unreviewed != "" || p.Bypassed != "" || p.Protected != ""):
 		return p.PR != 0 && p.Labeled && p.HandedOff
 	case t.Kind == task.KindNew:
-		return p.PR != 0 && p.Labeled && (p.Draft || p.ReviewRequested)
+		return p.PR != 0 && p.Labeled
 	default:
 		return p.Answered
 	}
