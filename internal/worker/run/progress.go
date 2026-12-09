@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
@@ -98,7 +99,8 @@ func buildResolveAddressing(pr *task.PullRequest) []task.ProgressItem {
 		return nil
 	}
 	var items []task.ProgressItem
-	add := func(kind, where, summary string) bool {
+	detailBudget := task.MaxProgressDetailTotalRunes
+	add := func(kind, where, summary, detail string) bool {
 		if len(items) >= task.MaxProgressAddressing {
 			return false
 		}
@@ -106,6 +108,7 @@ func buildResolveAddressing(pr *task.PullRequest) []task.ProgressItem {
 			Kind:    kind,
 			Where:   task.ClipProgressLine(where, task.MaxProgressItemRunes),
 			Summary: summary,
+			Detail:  detail,
 		})
 		return true
 	}
@@ -116,20 +119,9 @@ func buildResolveAddressing(pr *task.PullRequest) []task.ProgressItem {
 		} else if where == "" {
 			where = validator.ScrubFindingText(strings.TrimSpace(th.ID))
 		}
-		var summary string
-		if ask, ok := firstNonEmptyAsk(th.Asks); ok {
-			author := task.ClipProgressLine(validator.ScrubFindingText(ask.Author), task.MaxProgressItemRunes)
-			body := task.ClipProgressFirstLine(validator.ScrubFindingText(ask.Body), task.MaxProgressItemRunes)
-			switch {
-			case author != "" && body != "":
-				summary = author + ": " + body
-			case body != "":
-				summary = body
-			default:
-				summary = author
-			}
-		}
-		if !add("thread", where, task.ClipProgressLine(summary, task.MaxProgressItemRunes)) {
+		summary, rawDetail := formatThreadAddressing(th.Asks)
+		detail := clipResolveDetail(rawDetail, summary, &detailBudget)
+		if !add("thread", where, summary, detail) {
 			return items
 		}
 	}
@@ -138,8 +130,10 @@ func buildResolveAddressing(pr *task.PullRequest) []task.ProgressItem {
 		if where == "" {
 			where = validator.ScrubFindingText(strings.TrimSpace(c.ID))
 		}
-		summary := task.ClipProgressFirstLine(validator.ScrubFindingText(c.Body), task.MaxProgressItemRunes)
-		if !add("comment", where, summary) {
+		body := validator.ScrubFindingText(c.Body)
+		summary := task.ClipProgressFirstLine(body, task.MaxProgressItemRunes)
+		detail := clipResolveDetail(body, summary, &detailBudget)
+		if !add("comment", where, summary, detail) {
 			return items
 		}
 	}
@@ -148,25 +142,118 @@ func buildResolveAddressing(pr *task.PullRequest) []task.ProgressItem {
 		if where == "" {
 			where = validator.ScrubFindingText(strings.TrimSpace(c.ID))
 		}
-		rawSummary := strings.TrimSpace(c.Summary)
-		if rawSummary == "" {
-			rawSummary = strings.TrimSpace(c.Text)
-		}
-		summary := task.ClipProgressFirstLine(validator.ScrubFindingText(rawSummary), task.MaxProgressItemRunes)
-		if !add("check", where, summary) {
+		rawDetail := formatCheckAddressing(c)
+		summary := task.ClipProgressFirstLine(rawDetail, task.MaxProgressItemRunes)
+		detail := clipResolveDetail(rawDetail, summary, &detailBudget)
+		if !add("check", where, summary, detail) {
 			return items
 		}
 	}
 	return items
 }
 
-func firstNonEmptyAsk(asks []task.Ask) (task.Ask, bool) {
-	for _, a := range asks {
-		if strings.TrimSpace(a.Body) != "" || strings.TrimSpace(a.Author) != "" {
-			return a, true
+func formatThreadAddressing(asks []task.Ask) (summary, detail string) {
+	nonEmpty := nonEmptyAsks(asks)
+	if len(nonEmpty) == 0 {
+		return "", ""
+	}
+	first := nonEmpty[0]
+	author0 := task.ClipProgressLine(validator.ScrubFindingText(first.Author), task.MaxProgressItemRunes)
+	body0 := task.ClipProgressFirstLine(validator.ScrubFindingText(first.Body), task.MaxProgressItemRunes)
+	switch {
+	case author0 != "" && body0 != "":
+		summary = author0 + ": " + body0
+	case body0 != "":
+		summary = body0
+	default:
+		summary = author0
+	}
+	summary = task.ClipProgressLine(summary, task.MaxProgressItemRunes)
+	if len(nonEmpty) > 1 && summary != "" {
+		summary = appendEllipsis(summary, task.MaxProgressItemRunes)
+	}
+	parts := make([]string, 0, len(nonEmpty))
+	for _, a := range nonEmpty {
+		author := task.ClipProgressLine(validator.ScrubFindingText(a.Author), task.MaxProgressItemRunes)
+		body := task.ClipProgressDetail(validator.ScrubFindingText(a.Body), task.MaxProgressDetailRunes)
+		switch {
+		case author != "" && body != "":
+			parts = append(parts, author+": "+body)
+		case body != "":
+			parts = append(parts, body)
+		case author != "":
+			parts = append(parts, author)
 		}
 	}
-	return task.Ask{}, false
+	if len(parts) == 0 {
+		return summary, ""
+	}
+	joined := strings.Join(parts, "\n\n")
+	if len(parts) > 1 {
+		joined = validator.ScrubFindingText(joined)
+	}
+	return summary, joined
+}
+
+func nonEmptyAsks(asks []task.Ask) []task.Ask {
+	var out []task.Ask
+	for _, a := range asks {
+		if strings.TrimSpace(a.Body) != "" || strings.TrimSpace(a.Author) != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func formatCheckAddressing(c task.Check) string {
+	scrubSummary := validator.ScrubFindingText(strings.TrimSpace(c.Summary))
+	scrubText := validator.ScrubFindingText(strings.TrimSpace(c.Text))
+	switch {
+	case scrubSummary != "" && scrubText != "" && scrubText != scrubSummary && !(scrubSummary == "[credential withheld]" && scrubText == "[credential withheld]"):
+		return validator.ScrubFindingText(scrubSummary + "\n\n" + scrubText)
+	case scrubSummary != "":
+		return scrubSummary
+	default:
+		return scrubText
+	}
+}
+
+func appendEllipsis(s string, maxRunes int) string {
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	if strings.HasSuffix(s, "…") {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	if len(runes) >= maxRunes {
+		return string(runes[:maxRunes-1]) + "…"
+	}
+	return s + "…"
+}
+
+func clipResolveDetail(raw, summary string, budget *int) string {
+	if raw == "" || raw == "[credential withheld]" || budget == nil || *budget <= 0 {
+		return ""
+	}
+	norm := task.ClipProgressDetail(raw, task.MaxProgressDetailRunes)
+	if norm == "" {
+		return ""
+	}
+	hasMore := strings.Contains(norm, "\n") || task.ClipProgressLine(norm, utf8.RuneCountInString(norm)) != summary
+	if !hasMore {
+		return ""
+	}
+	limit := min(task.MaxProgressDetailRunes, *budget)
+	if !strings.Contains(norm, "\n") && utf8.RuneCountInString(norm) > task.MaxProgressItemRunes && limit <= task.MaxProgressItemRunes && strings.HasPrefix(norm, strings.TrimSuffix(summary, "…")) {
+		return ""
+	}
+	clipped := task.ClipProgressDetail(norm, limit)
+	*budget -= utf8.RuneCountInString(clipped)
+	return clipped
 }
 
 func (r *runner) onTurnRecorded(delta agy.Usage, hasDelta bool, conv string) {

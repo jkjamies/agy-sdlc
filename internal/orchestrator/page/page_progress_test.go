@@ -3,6 +3,7 @@ package page
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -834,5 +835,77 @@ func TestDisplayStateAndClassTransitions(t *testing.T) {
 		if got := tc.row.DisplayStateClass(); got != tc.wantClass {
 			t.Errorf("%s: DisplayStateClass() = %q, want %q", tc.name, got, tc.wantClass)
 		}
+	}
+}
+
+func TestAddressingDetailsRenderOnlyWhenPresentWithDeterministicKeys(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	rec := record("KW-40", store.Fixing, "Expandable addressing rows", "fixing PR feedback")
+	rec.PR = 40
+	f.recs = []store.Record{rec}
+	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-40-r1", Since: now.Add(-time.Minute), Seen: now}}}
+	f.page.Progress = func(taskID string) (RunProgress, bool, error) {
+		if taskID != "KW-40-r1" && taskID != "kw-40-r1" {
+			return RunProgress{}, false, nil
+		}
+		return RunProgress{
+			TaskID:    "KW-40-r1",
+			Stage:     "agent",
+			StartedAt: now.Add(-time.Minute),
+			UpdatedAt: now,
+			Addressing: []task.ProgressItem{
+				{Kind: "comment", Where: "jkjamies", Summary: "Short single-line note"},
+				{Kind: "comment", Where: "jkjamies", Summary: "Blank detail note", Detail: "   \n\t  "},
+				{Kind: "comment", Where: "jkjamies", Summary: "Please address:…", Detail: "Please address:\n1. First item\n2. Second item"},
+				{Kind: "comment", Where: "jkjamies", Summary: "Please address:…", Detail: "Please address:\n1. Duplicate key check"},
+				{Kind: "blocking", Severity: "major", Where: "pkg/a.go:9", Detail: "Detail without summary"},
+			},
+		}, true, nil
+	}
+
+	discRE := regexp.MustCompile(`data-disclosure="(addr-[^"]+)"`)
+	keyFormatRE := regexp.MustCompile(`^addr-[0-9a-f]{16}(?:-[0-9]+)?$`)
+
+	recBody := f.get(t, "/"+testKey+"/record/KW-40").Body.String()
+	leftBody := f.get(t, "/"+testKey+"/record/KW-40/left").Body.String()
+
+	var recKeys, leftKeys []string
+	for label, body := range map[string]string{"record": recBody, "left": leftBody} {
+		if got := strings.Count(body, `<details class="addr-detail"`); got != 3 {
+			t.Fatalf("%s addr-detail count = %d, want 3:\n%s", label, got, body)
+		}
+		for _, want := range []string{
+			"<td>Short single-line note</td>",
+			"<td>Blank detail note</td>",
+			"<summary>Please address:…</summary><pre>Please address:\n1. First item\n2. Second item</pre></details>",
+			"<summary>Details</summary><pre>Detail without summary</pre></details>",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s missing %q:\n%s", label, want, body)
+			}
+		}
+		matches := discRE.FindAllStringSubmatch(body, -1)
+		if len(matches) != 3 {
+			t.Fatalf("%s disclosure matches = %v, want 3", label, matches)
+		}
+		keys := make([]string, 0, len(matches))
+		for _, m := range matches {
+			if !keyFormatRE.MatchString(m[1]) {
+				t.Errorf("%s disclosure key %q failed format check", label, m[1])
+			}
+			keys = append(keys, m[1])
+		}
+		if keys[0] == keys[1] || keys[1] != keys[0]+"-2" {
+			t.Errorf("%s duplicate items disclosure keys = %v, want distinct -2 suffix", label, keys)
+		}
+		if label == "record" {
+			recKeys = keys
+		} else {
+			leftKeys = keys
+		}
+	}
+	if strings.Join(recKeys, ",") != strings.Join(leftKeys, ",") {
+		t.Errorf("disclosure keys diverged between record (%v) and left (%v)", recKeys, leftKeys)
 	}
 }

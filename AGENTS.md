@@ -126,5 +126,12 @@ parser can of it, and each finding names the guide's section; review holds
 the rest. Where the module differs, as its flags' hyphens do,
 [Go conventions](okf/standards/go-conventions.md) says so and why.
 
+**Structure and file size:** aim for ~500 lines per cohesive non-test Go file
+(up to ~750 lines is fine when cohesive; above ~750 lines, consider extracting
+cohesive sibling files by responsibility when actively growing that area, and
+keep data models separated from heavy orchestration and I/O—without unrelated
+drive-by splits of untouched files). See **Structure, file size, and data
+models** in [Go conventions](okf/standards/go-conventions.md).
+
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `ci:`, `docs:`)
 with a body that explains why. Match the surrounding history.

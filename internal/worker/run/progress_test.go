@@ -638,7 +638,7 @@ func TestProgressAddressingLifecycleThroughFixAndCheckRounds(t *testing.T) {
 		if len(duringAgent[0].Addressing) != 0 || len(duringCheck[0].Addressing) != 0 || len(duringReview[0].Addressing) != 0 {
 			t.Fatalf("round 1 had unexpected Addressing: a=%+v c=%+v r=%+v", duringAgent[0].Addressing, duringCheck[0].Addressing, duringReview[0].Addressing)
 		}
-		want := task.ProgressItem{Kind: "blocking", Severity: "major", Where: "site.txt", Summary: "Wrong"}
+		want := task.ProgressItem{Kind: "blocking", Severity: "major", Where: "site.txt", Summary: "Wrong", Detail: "Say hello properly."}
 		for name, snap := range map[string]task.Progress{"round 2 agent": duringAgent[1], "round 2 check": duringCheck[1]} {
 			if len(snap.Addressing) != 1 || snap.Addressing[0] != want {
 				t.Fatalf("%s Addressing = %+v; want %+v", name, snap.Addressing, want)
@@ -763,20 +763,20 @@ func TestProgressResolveAddressingInitScrubAndCaps(t *testing.T) {
 	if len(r1.Addressing) != task.MaxProgressAddressing {
 		t.Fatalf("round 1 Addressing count = %d; want %d", len(r1.Addressing), task.MaxProgressAddressing)
 	}
-	if r1.Addressing[0] != (task.ProgressItem{Kind: "thread", Where: "internal/foo.go:42", Summary: "owner: First line of thread."}) {
+	if r1.Addressing[0] != (task.ProgressItem{Kind: "thread", Where: "internal/foo.go:42", Summary: "owner: First line of thread.…", Detail: "owner: First line of thread.\nSecond line ignored.\n" + longPad}) {
 		t.Fatalf("thread[0] = %+v", r1.Addressing[0])
 	}
-	if r1.Addressing[1].Kind != "thread" || r1.Addressing[1].Where != "secret.go:9" || !strings.Contains(r1.Addressing[1].Summary, "[credential withheld]") || strings.Contains(r1.Addressing[1].Summary, tok[:12]) {
+	if r1.Addressing[1].Kind != "thread" || r1.Addressing[1].Where != "secret.go:9" || !strings.Contains(r1.Addressing[1].Summary, "[credential withheld]") || strings.Contains(r1.Addressing[1].Summary, tok[:12]) || r1.Addressing[1].Detail != "" {
 		t.Fatalf("thread[1] secret scrub before truncation failed: %+v", r1.Addressing[1])
 	}
-	if r1.Addressing[2] != (task.ProgressItem{Kind: "comment", Where: "owner", Summary: "Top-level owner note"}) {
+	if r1.Addressing[2] != (task.ProgressItem{Kind: "comment", Where: "owner", Summary: "Top-level owner note…", Detail: "Top-level owner note\nMore details"}) {
 		t.Fatalf("comment[0] = %+v", r1.Addressing[2])
 	}
-	if r1.Addressing[3] != (task.ProgressItem{Kind: "check", Where: "ci/build-00", Summary: "check summary 00"}) {
+	if r1.Addressing[3] != (task.ProgressItem{Kind: "check", Where: "ci/build-00", Summary: "check summary 00…", Detail: "check summary 00\nsecond line"}) {
 		t.Fatalf("check[0] = %+v", r1.Addressing[3])
 	}
 	for i, it := range r1.Addressing {
-		if utf8.RuneCountInString(it.Where) > task.MaxProgressItemRunes || utf8.RuneCountInString(it.Summary) > task.MaxProgressItemRunes {
+		if utf8.RuneCountInString(it.Where) > task.MaxProgressItemRunes || utf8.RuneCountInString(it.Summary) > task.MaxProgressItemRunes || utf8.RuneCountInString(it.Detail) > task.MaxProgressDetailRunes {
 			t.Fatalf("item %d exceeded rune cap: %+v", i, it)
 		}
 	}
@@ -815,11 +815,11 @@ func TestBuildResolveAddressingScrubsSplitCredentials(t *testing.T) {
 	})
 	want := []task.ProgressItem{
 		{Kind: "thread", Where: "[credential withheld]", Summary: "[credential withheld]: [credential withheld]"},
-		{Kind: "thread", Where: "[credential withheld]", Summary: "reviewer: first line"},
+		{Kind: "thread", Where: "[credential withheld]", Summary: "reviewer: first line…", Detail: "reviewer: first line\nsecond line"},
 		{Kind: "comment", Where: "[credential withheld]", Summary: "[credential withheld]"},
-		{Kind: "comment", Where: "[credential withheld]", Summary: "plain body"},
+		{Kind: "comment", Where: "[credential withheld]", Summary: "plain body…", Detail: "plain body\nmore"},
 		{Kind: "check", Where: "[credential withheld]", Summary: "[credential withheld]"},
-		{Kind: "check", Where: "[credential withheld]", Summary: "failing step"},
+		{Kind: "check", Where: "[credential withheld]", Summary: "failing step…", Detail: "failing step\nstack trace"},
 	}
 	if len(items) != len(want) {
 		t.Fatalf("len(buildResolveAddressing) = %d, want %d: %+v", len(items), len(want), items)
@@ -828,5 +828,116 @@ func TestBuildResolveAddressingScrubsSplitCredentials(t *testing.T) {
 		if items[i] != want[i] {
 			t.Fatalf("items[%d] = %+v, want %+v", i, items[i], want[i])
 		}
+	}
+}
+
+func TestBuildResolveAddressingDetailPopulationAndAggregateCap(t *testing.T) {
+	t.Parallel()
+	longSingle := strings.Repeat("x", task.MaxProgressItemRunes+30)
+	items := buildResolveAddressing(&task.PullRequest{
+		Threads: []task.Thread{
+			{
+				ID:   "T1",
+				Path: "pkg/short.go",
+				Line: 5,
+				Asks: []task.Ask{{Author: "alice", Body: "Short single-line ask"}},
+			},
+			{
+				ID:   "T2",
+				Path: "pkg/multi.go",
+				Line: 8,
+				Asks: []task.Ask{
+					{Author: "alice", Body: "First ask"},
+					{Author: "bob", Body: "Second ask\nwith details"},
+				},
+			},
+		},
+		Comments: []task.PRComment{
+			{ID: "C1", Author: "jkjamies", Body: "Short comment"},
+			{ID: "C2", Author: "jkjamies", Body: longSingle},
+			{ID: "C3", Author: "jkjamies", Body: "Please address:\n1. Item one\n2. Item two"},
+		},
+		Checks: []task.Check{
+			{ID: "K1", Name: "go / static", Summary: "Short failure"},
+			{ID: "K2", Name: "go / test", Summary: "Unit test failed", Text: "--- FAIL: TestBar\nexpected 1, got 2"},
+		},
+	})
+	want := []task.ProgressItem{
+		{Kind: "thread", Where: "pkg/short.go:5", Summary: "alice: Short single-line ask"},
+		{Kind: "thread", Where: "pkg/multi.go:8", Summary: "alice: First ask…", Detail: "alice: First ask\n\nbob: Second ask\nwith details"},
+		{Kind: "comment", Where: "jkjamies", Summary: "Short comment"},
+		{Kind: "comment", Where: "jkjamies", Summary: strings.Repeat("x", task.MaxProgressItemRunes-1) + "…", Detail: longSingle},
+		{Kind: "comment", Where: "jkjamies", Summary: "Please address:…", Detail: "Please address:\n1. Item one\n2. Item two"},
+		{Kind: "check", Where: "go / static", Summary: "Short failure"},
+		{Kind: "check", Where: "go / test", Summary: "Unit test failed…", Detail: "Unit test failed\n\n--- FAIL: TestBar\nexpected 1, got 2"},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("len(items) = %d, want %d: %+v", len(items), len(want), items)
+	}
+	for i := range want {
+		if items[i] != want[i] {
+			t.Fatalf("items[%d] = %+v, want %+v", i, items[i], want[i])
+		}
+	}
+
+	// Enforce aggregate Detail rune budget across many large comments.
+	bigComments := make([]task.PRComment, 25)
+	bigBody := "intro\n" + strings.Repeat("b", task.MaxProgressDetailRunes+100)
+	for i := range bigComments {
+		bigComments[i] = task.PRComment{ID: fmt.Sprintf("C%d", i), Author: "owner", Body: bigBody}
+	}
+	bigItems := buildResolveAddressing(&task.PullRequest{Comments: bigComments})
+	totalRunes := 0
+	for i, it := range bigItems {
+		n := utf8.RuneCountInString(it.Detail)
+		if n > task.MaxProgressDetailRunes {
+			t.Fatalf("bigItems[%d] Detail runes = %d, want <= %d", i, n, task.MaxProgressDetailRunes)
+		}
+		totalRunes += n
+	}
+	if totalRunes != task.MaxProgressDetailTotalRunes {
+		t.Fatalf("total Detail runes = %d, want %d", totalRunes, task.MaxProgressDetailTotalRunes)
+	}
+	if bigItems[len(bigItems)-1].Detail != "" {
+		t.Fatalf("overflow comment Detail = %q, want empty once aggregate cap spent", bigItems[len(bigItems)-1].Detail)
+	}
+
+	// Thread asks edge cases: empty asks, body-only, author-only, and tight remaining budget.
+	edgeItems := buildResolveAddressing(&task.PullRequest{
+		Threads: []task.Thread{
+			{ID: "T-empty", Path: "pkg/empty.go"},
+			{ID: "T-body", Path: "pkg/body.go", Asks: []task.Ask{{Body: "Body only\nline 2"}}},
+			{ID: "T-author", Path: "pkg/author.go", Asks: []task.Ask{{Author: "alice"}, {Author: "bob"}}},
+		},
+	})
+	wantEdge := []task.ProgressItem{
+		{Kind: "thread", Where: "pkg/empty.go"},
+		{Kind: "thread", Where: "pkg/body.go", Summary: "Body only…", Detail: "Body only\nline 2"},
+		{Kind: "thread", Where: "pkg/author.go", Summary: "alice…", Detail: "alice\n\nbob"},
+	}
+	if len(edgeItems) != len(wantEdge) {
+		t.Fatalf("len(edgeItems) = %d, want %d: %+v", len(edgeItems), len(wantEdge), edgeItems)
+	}
+	for i := range wantEdge {
+		if edgeItems[i] != wantEdge[i] {
+			t.Fatalf("edgeItems[%d] = %+v, want %+v", i, edgeItems[i], wantEdge[i])
+		}
+	}
+
+	if got := appendEllipsis("", 10); got != "" {
+		t.Fatalf("appendEllipsis empty = %q, want empty", got)
+	}
+	if got := appendEllipsis("abc", 1); got != "…" {
+		t.Fatalf("appendEllipsis maxRunes=1 = %q, want …", got)
+	}
+	if got := appendEllipsis("abc…", 10); got != "abc…" {
+		t.Fatalf("appendEllipsis already ellipsized = %q, want abc…", got)
+	}
+	if got := appendEllipsis("abcd", 4); got != "abc…" {
+		t.Fatalf("appendEllipsis exact cap = %q, want abc…", got)
+	}
+	tightBudget := task.MaxProgressItemRunes
+	if got := clipResolveDetail(longSingle, strings.Repeat("x", task.MaxProgressItemRunes-1)+"…", &tightBudget); got != "" {
+		t.Fatalf("clipResolveDetail tight budget single-line = %q, want empty", got)
 	}
 }

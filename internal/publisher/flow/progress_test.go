@@ -392,7 +392,9 @@ func TestDirsProgressScrubsAndBoundsAddressing(t *testing.T) {
 	d := dirsFor(t)
 	tok := "gh" + "p_" + strings.Repeat("a1B2", 9)
 	splitTok := "gh" + "p_\u202e" + strings.Repeat("a1B2", 9)
+	splitMultilineKey := "MHcC" + "AQEEI\u202e" + "AAAA\nBBBBCCCCDDDDEEEEFFFF"
 	pad := strings.Repeat("x", 220)
+	longDetailPad := strings.Repeat("d", task.MaxProgressDetailRunes+200)
 	items := make([]task.ProgressItem, 0, task.MaxProgressAddressing+10)
 	items = append(items,
 		task.ProgressItem{
@@ -400,18 +402,21 @@ func TestDirsProgressScrubsAndBoundsAddressing(t *testing.T) {
 			Severity: " Major ",
 			Where:    "pkg/a.go:10\nextra",
 			Summary:  pad + tok + " secret",
+			Detail:   longDetailPad + "\n" + tok,
 		},
 		task.ProgressItem{
 			Kind:     "kind-" + tok,
 			Severity: "sev-" + tok,
 			Where:    pad + "tail",
 			Summary:  "first line\nsecond line",
+			Detail:   "\n  - line 1\u202e\x1b\r\n\t- line 2\n\n",
 		},
 		task.ProgressItem{
 			Kind:     "thread",
 			Severity: splitTok,
 			Where:    pad + splitTok,
 			Summary:  "token " + splitTok,
+			Detail:   "notes\n" + splitMultilineKey,
 		},
 	)
 	for i := range task.MaxProgressAddressing + 8 {
@@ -419,6 +424,7 @@ func TestDirsProgressScrubsAndBoundsAddressing(t *testing.T) {
 			Kind:    "check",
 			Where:   fmt.Sprintf("ci/job-%02d", i),
 			Summary: fmt.Sprintf("summary %02d", i),
+			Detail:  longDetailPad,
 		})
 	}
 	b, err := json.Marshal(task.Progress{TaskID: "KW-57", Stage: task.StageAgent, Addressing: items})
@@ -435,20 +441,29 @@ func TestDirsProgressScrubsAndBoundsAddressing(t *testing.T) {
 		t.Fatalf("len(Addressing) = %d; want %d", len(got.Addressing), task.MaxProgressAddressing)
 	}
 	first := got.Addressing[0]
-	if first.Kind != "blocking" || first.Severity != "major" || first.Where != "pkg/a.go:10 extra" || first.Summary != leftWithheld {
+	if first.Kind != "blocking" || first.Severity != "major" || first.Where != "pkg/a.go:10 extra" || first.Summary != leftWithheld || first.Detail != leftWithheld {
 		t.Fatalf("Addressing[0] = %+v", first)
 	}
 	second := got.Addressing[1]
-	if second.Kind != leftWithheld || second.Severity != leftWithheld || utf8.RuneCountInString(second.Where) > task.MaxProgressItemRunes || second.Summary != "first line second line" {
+	if second.Kind != leftWithheld || second.Severity != leftWithheld || utf8.RuneCountInString(second.Where) > task.MaxProgressItemRunes || second.Summary != "first line second line" || second.Detail != "  - line 1\n\t- line 2" {
 		t.Fatalf("Addressing[1] = %+v", second)
 	}
 	third := got.Addressing[2]
-	if third.Kind != "thread" || third.Severity != leftWithheld || third.Where != leftWithheld || third.Summary != leftWithheld {
+	if third.Kind != "thread" || third.Severity != leftWithheld || third.Where != leftWithheld || third.Summary != leftWithheld || third.Detail != leftWithheld {
 		t.Fatalf("Addressing[2] = %+v, want split credential withheld across fields", third)
 	}
+	totalDetailRunes := 0
 	for i, it := range got.Addressing {
-		if utf8.RuneCountInString(it.Where) > task.MaxProgressItemRunes || utf8.RuneCountInString(it.Summary) > task.MaxProgressItemRunes {
+		dn := utf8.RuneCountInString(it.Detail)
+		if utf8.RuneCountInString(it.Where) > task.MaxProgressItemRunes || utf8.RuneCountInString(it.Summary) > task.MaxProgressItemRunes || dn > task.MaxProgressDetailRunes {
 			t.Fatalf("item %d exceeded rune cap: %+v", i, it)
 		}
+		totalDetailRunes += dn
+	}
+	if totalDetailRunes > task.MaxProgressDetailTotalRunes {
+		t.Fatalf("total Detail runes = %d; want <= %d", totalDetailRunes, task.MaxProgressDetailTotalRunes)
+	}
+	if got.Addressing[len(got.Addressing)-1].Detail != "" {
+		t.Fatalf("final item Detail = %q; want empty once aggregate cap spent", got.Addressing[len(got.Addressing)-1].Detail)
 	}
 }

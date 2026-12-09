@@ -60,7 +60,7 @@
 {{range .ReviewFindings}}<tr><td>{{short 20 .Severity}}</td><td class="mono">{{short 160 .File}}{{if .Line}}:{{.Line}}{{end}}</td><td>{{plain .Title}}</td></tr>
 {{end}}</tbody></table></div>
 </section>{{end}}
-{{if .Addressing}}{{template "addressing" .Addressing}}{{end}}
+{{if .AddressingRows}}{{template "addressing" .AddressingRows}}{{end}}
 {{if or .ActiveTail .ActiveLog}}<section class="panel" aria-label="Active log">
 <h2>Active log{{with .ActiveLog}} ({{plain .}}){{end}}</h2>
 {{with .ActiveLogAt}}<p class="muted">Its log is at <span class="mono">{{plain .}}</span>.</p>{{end}}

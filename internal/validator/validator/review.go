@@ -117,12 +117,13 @@ func buildFixItems(blocking, minors []coderabbit.Finding) []task.ProgressItem {
 		return nil
 	}
 	items := make([]task.ProgressItem, 0, min(len(blocking)+len(minors), task.MaxProgressAddressing))
+	detailBudget := task.MaxProgressDetailTotalRunes
 	appendKind := func(kind string, findings []coderabbit.Finding) bool {
 		for _, f := range findings {
 			if len(items) >= task.MaxProgressAddressing {
 				return false
 			}
-			items = append(items, progressItemFromFinding(kind, f))
+			items = append(items, progressItemFromFindingWithBudget(kind, f, &detailBudget))
 		}
 		return true
 	}
@@ -133,25 +134,82 @@ func buildFixItems(blocking, minors []coderabbit.Finding) []task.ProgressItem {
 }
 
 func progressItemFromFinding(kind string, f coderabbit.Finding) task.ProgressItem {
+	budget := task.MaxProgressDetailRunes
+	return progressItemFromFindingWithBudget(kind, f, &budget)
+}
+
+func progressItemFromFindingWithBudget(kind string, f coderabbit.Finding, detailBudget *int) task.ProgressItem {
 	rawFile := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(f.FileName), "\\", "/"), "./")
 	file := ScrubFindingText(rawFile)
 	where := file
 	if where != "" && where != "[credential withheld]" && f.StartLine > 0 {
 		where = fmt.Sprintf("%s:%d", where, f.StartLine)
 	}
-	rawSummary := strings.TrimSpace(f.Title)
+	title := ScrubFindingText(strings.TrimSpace(f.Title))
+	comment := ScrubFindingText(strings.TrimSpace(f.Comment))
+	hint := ScrubFindingText(strings.TrimSpace(f.CodegenInstructions))
+	rawSummary := title
 	if rawSummary == "" {
-		rawSummary = strings.TrimSpace(f.Comment)
+		rawSummary = comment
 	}
 	if rawSummary == "" {
-		rawSummary = strings.TrimSpace(f.CodegenInstructions)
+		rawSummary = hint
 	}
+	summary := task.ClipProgressFirstLine(rawSummary, task.MaxProgressItemRunes)
+	rawDetail := findingRawDetail(title, comment, hint, summary)
+	detail := clipAddressingDetail(rawDetail, summary, detailBudget)
 	return task.ProgressItem{
 		Kind:     kind,
 		Severity: task.ClipProgressLine(ScrubFindingText(FindingSeverity(f)), 32),
 		Where:    task.ClipProgressLine(where, task.MaxProgressItemRunes),
-		Summary:  task.ClipProgressFirstLine(ScrubFindingText(rawSummary), task.MaxProgressItemRunes),
+		Summary:  summary,
+		Detail:   detail,
 	}
+}
+
+func findingRawDetail(title, comment, hint, summary string) string {
+	var body string
+	switch {
+	case comment != "" && hint != "" && hint != comment && !(comment == "[credential withheld]" && hint == "[credential withheld]"):
+		body = ScrubFindingText(comment + "\n\nSuggested fix:\n" + hint)
+	case comment != "":
+		body = comment
+	case hint != "":
+		body = hint
+	default:
+		return title
+	}
+	if title != "" && title != "[credential withheld]" && title != body {
+		normTitle := task.ClipProgressDetail(title, task.MaxProgressDetailRunes)
+		if strings.Contains(normTitle, "\n") || task.ClipProgressLine(normTitle, utf8.RuneCountInString(normTitle)) != summary {
+			if body != "[credential withheld]" {
+				return ScrubFindingText(title + "\n\n" + body)
+			}
+			return title
+		}
+	}
+	return body
+}
+
+func clipAddressingDetail(raw, summary string, budget *int) string {
+	if raw == "" || raw == "[credential withheld]" || budget == nil || *budget <= 0 {
+		return ""
+	}
+	norm := task.ClipProgressDetail(raw, task.MaxProgressDetailRunes)
+	if norm == "" {
+		return ""
+	}
+	hasMore := strings.Contains(norm, "\n") || task.ClipProgressLine(norm, utf8.RuneCountInString(norm)) != summary
+	if !hasMore {
+		return ""
+	}
+	limit := min(task.MaxProgressDetailRunes, *budget)
+	if !strings.Contains(norm, "\n") && utf8.RuneCountInString(norm) > task.MaxProgressItemRunes && limit <= task.MaxProgressItemRunes && strings.HasPrefix(norm, strings.TrimSuffix(summary, "…")) {
+		return ""
+	}
+	clipped := task.ClipProgressDetail(norm, limit)
+	*budget -= utf8.RuneCountInString(clipped)
+	return clipped
 }
 
 func reviewVerdict(blocking, minors int) string {
@@ -445,9 +503,9 @@ func FindingSeverity(f coderabbit.Finding) string {
 }
 
 // ScrubFindingText withholds finding text if it matches any credential rule,
-// scanning both the raw text and an unclipped normalized copy with invalid
-// UTF-8, control, and format runes removed so hidden characters cannot split a
-// secret before clipping.
+// scanning the raw text as well as unclipped single-line and multiline
+// normalized copies with invalid UTF-8, control, and format runes removed so
+// hidden characters cannot split a secret before clipping.
 func ScrubFindingText(s string) string {
 	if s == "" {
 		return ""
@@ -456,8 +514,11 @@ func ScrubFindingText(s string) string {
 		return "[credential withheld]"
 	}
 	clean := strings.ToValidUTF8(s, "")
-	norm := task.ClipProgressLine(clean, utf8.RuneCountInString(clean))
-	if len(secretscan.Found(norm)) > 0 {
+	n := utf8.RuneCountInString(clean)
+	if len(secretscan.Found(task.ClipProgressLine(clean, n))) > 0 {
+		return "[credential withheld]"
+	}
+	if len(secretscan.Found(task.ClipProgressDetail(clean, n))) > 0 {
 		return "[credential withheld]"
 	}
 	return s

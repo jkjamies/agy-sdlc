@@ -1052,7 +1052,7 @@ func TestRunReviewGateFixItemsScrubsBoundsAndClearsAddressingOnReviewStart(t *te
 	if outM.FixItems[0] != (task.ProgressItem{Kind: "minor", Severity: "minor", Where: "[credential withheld]", Summary: "[credential withheld]"}) {
 		t.Fatalf("minor FixItems[0] = %+v", outM.FixItems[0])
 	}
-	if utf8.RuneCountInString(outM.FixItems[1].Where) != task.MaxProgressItemRunes || outM.FixItems[1].Summary != "use helper" {
+	if utf8.RuneCountInString(outM.FixItems[1].Where) != task.MaxProgressItemRunes || outM.FixItems[1].Summary != "use helper…" || outM.FixItems[1].Detail != "use helper\nmore detail" {
 		t.Fatalf("minor FixItems[1] = %+v", outM.FixItems[1])
 	}
 }
@@ -1114,10 +1114,79 @@ func TestScrubFindingTextAndProgressItemSplitCredentials(t *testing.T) {
 		Kind:     "minor",
 		Severity: "minor",
 		Where:    "pkg/ok.go:9",
-		Summary:  "first line",
+		Summary:  "first line…",
+		Detail:   "first line\nsecond line",
 	}
 	if gotOrdinary != wantOrdinary {
 		t.Fatalf("progressItemFromFinding(ordinary) = %+v, want %+v", gotOrdinary, wantOrdinary)
+	}
+
+	// Multiline base64 private-key body split across lines with format runes is withheld.
+	splitMultilineKey := "MHcC" + "AQEEI\u202e" + "AAAA\nBBBBCCCCDDDDEEEEFFFF"
+	if got := ScrubFindingText("prefix\n" + splitMultilineKey); got != "[credential withheld]" {
+		t.Fatalf("ScrubFindingText(splitMultilineKey) = %q, want [credential withheld]", got)
+	}
+
+	// Short single-line title-only finding omits Detail; comment + distinct suggestion populates Detail.
+	shortOnly := progressItemFromFinding("blocking", coderabbit.Finding{
+		Severity:  "major",
+		FileName:  "pkg/a.go",
+		StartLine: 4,
+		Title:     "Fix nil dereference",
+	})
+	if shortOnly.Summary != "Fix nil dereference" || shortOnly.Detail != "" {
+		t.Fatalf("short title-only finding = %+v, want empty Detail", shortOnly)
+	}
+	withCommentAndHint := progressItemFromFinding("blocking", coderabbit.Finding{
+		Severity:            "major",
+		FileName:            "pkg/a.go",
+		StartLine:           10,
+		Title:               "Fix nil dereference",
+		Comment:             "Check req.User before reading its fields.",
+		CodegenInstructions: "if req.User == nil {\n\treturn ErrNoUser\n}",
+	})
+	wantDetail := "Check req.User before reading its fields.\n\nSuggested fix:\nif req.User == nil {\n\treturn ErrNoUser\n}"
+	if withCommentAndHint.Summary != "Fix nil dereference" || withCommentAndHint.Detail != wantDetail {
+		t.Fatalf("comment+hint finding = %+v, want detail %q", withCommentAndHint, wantDetail)
+	}
+	dupHint := progressItemFromFinding("minor", coderabbit.Finding{
+		Severity:            "minor",
+		FileName:            "pkg/a.go",
+		StartLine:           12,
+		Title:               "Use helper",
+		Comment:             "Use helper",
+		CodegenInstructions: "Use helper",
+	})
+	if dupHint.Detail != "" {
+		t.Fatalf("duplicate title/comment/hint = %+v, want empty Detail", dupHint)
+	}
+
+	// Aggregate detail rune budget across buildFixItems is strictly enforced.
+	bigBlock := make([]coderabbit.Finding, 25)
+	bigText := strings.Repeat("a", task.MaxProgressDetailRunes+200)
+	for i := range bigBlock {
+		bigBlock[i] = coderabbit.Finding{
+			Severity:  "major",
+			FileName:  fmt.Sprintf("pkg/f%d.go", i),
+			StartLine: i + 1,
+			Title:     fmt.Sprintf("Finding %d", i),
+			Comment:   bigText,
+		}
+	}
+	gotBig := buildFixItems(bigBlock, nil)
+	totalDetailRunes := 0
+	for i, it := range gotBig {
+		n := utf8.RuneCountInString(it.Detail)
+		if n > task.MaxProgressDetailRunes {
+			t.Fatalf("item %d Detail rune count = %d, want <= %d", i, n, task.MaxProgressDetailRunes)
+		}
+		totalDetailRunes += n
+	}
+	if totalDetailRunes != task.MaxProgressDetailTotalRunes {
+		t.Fatalf("total Detail runes = %d, want %d", totalDetailRunes, task.MaxProgressDetailTotalRunes)
+	}
+	if gotBig[len(gotBig)-1].Detail != "" {
+		t.Fatalf("overflow item Detail = %q, want empty once aggregate cap spent", gotBig[len(gotBig)-1].Detail)
 	}
 }
 

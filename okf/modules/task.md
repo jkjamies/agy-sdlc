@@ -207,6 +207,9 @@ saved-patch application error, so automatic retry preserves `Task.Resume` and
 
 ## Live progress
 
+Live progress types, stage constants, and clipping helpers live in
+`internal/platform/task/progress.go`:
+
 - **`Progress`:** the atomic live snapshot written under `<out>/progress.json`
   while [run](/modules/run.md) executes (`issued`, `resume`, `mode` from
   `Task.PassMode()`, resolved `model`, `stage` across `cloning`, `setup`,
@@ -217,10 +220,16 @@ saved-patch application error, so automatic retry preserves `Task.Resume` and
   `review_attempt`/`review_findings`/`review_counts`/`rate_limit_wait`,
   bounded `addressing` items (`[]ProgressItem` capped at
   `MaxProgressAddressing = 50` entries carrying `kind`, optional `severity`,
-  single-line `where`, and single-line `summary` capped at
+  single-line `where`, single-line `summary` capped at
   `MaxProgressItemRunes = 160` via `ClipProgressLine` /
-  `ClipProgressFirstLine`, kept separate from `review_findings` so live-review
-  heuristics stay intact),
+  `ClipProgressFirstLine`—appending `…` within the cap when additional non-empty
+  lines follow—and optional multiline `detail` capped at
+  `MaxProgressDetailRunes = 4096` per item and
+  `MaxProgressDetailTotalRunes = 64 * 1024` across all items via
+  `ClipProgressDetail`, normalizing `\r\n`/`\r`, stripping invalid UTF-8,
+  control characters except `\n`/`\t`, and `unicode.Cf` format/bidi runes, and
+  trimming outer blank lines; kept separate from `review_findings` so
+  live-review heuristics stay intact),
   completed `rounds` summaries from `SummarizeRounds(res.Rounds)`, and budget
   and telemetry fields `started_at`, `updated_at`, `stage_started_at`, `max_duration`,
   `reviews_used`, cumulative `review_stats`, `check_fixes`/`max_check_fixes`,

@@ -29,7 +29,8 @@ or HTTP output: `page.go` handles routing, security guards, and core views,
 `row.go` builds `Row` view models and live progress overlays, `format.go` holds
 template and formatting helpers, `setup.go` and `setup_state.go` separate setup
 HTTP handlers from state/form projections, `left.go`/`left_format.go` render
-run outputs, and `workflow.go`/`workflow_worker.go`/`workflow_cycles.go` build
+run outputs, `addressing.go` builds `#live-addressing` row views with
+deterministic hashed disclosure keys, and `workflow.go`/`workflow_worker.go`/`workflow_cycles.go` build
 the workflow diagram. HTML templates live in `templates/*.html` (`layout.html`,
 `board.html`, `record.html`, `left.html`, `workflow.html`, `usage.html`,
 `setup.html`, `hydrator_mcp.html`, `setup_subpages.html`) and are parsed from
@@ -285,9 +286,14 @@ alongside `page.ts`/`page.js`.
   combining completed rounds and the active round, **Current round checks**,
   **Streamed CodeRabbit findings** seen so far (`#live-review`), **Addressing in
   this round** (`#live-addressing`, rendered right above `Active log` whenever
-  `Live.Addressing` is non-empty with `Kind / Severity`, `Where`, and `Item`
-  escaped via `{{short}}`/`{{plain}}` and `.state fail`/`.warn` badges driven by
-  exact literal kinds without disturbing `#live-review`), and the scrubbed tail of the
+  `Live.Addressing` is non-empty with `Kind / Severity`, `Where` styled with
+  `min-width: 9rem` and `overflow-wrap: break-word` so short handles do not
+  break mid-word while long paths wrap cleanly, and `Item` escaped via
+  `{{short}}`/`{{plain}}` with `.state fail`/`.warn` badges driven by exact
+  literal kinds—rendering plain text for short single-line items and an
+  expandable `<details class="addr-detail" data-disclosure="addr-<hex>">`
+  with scrollable `<pre>` body persisted across live refreshes whenever `Detail`
+  is present—without disturbing `#live-review`), and the scrubbed tail of the
   active step/check/review log. While only a planning pass
   (`<state>/plans/<record-id>.progress.json`) is in flight, `#active-pass`
   instead shows `Active <stage> pass`, the planning stage as its mode, the live

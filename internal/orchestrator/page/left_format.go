@@ -37,14 +37,15 @@ type roundRow struct {
 
 type liveView struct {
 	RunProgress
-	Elapsed     string
-	SourceLabel string
-	HasStep     bool
-	StepNum     int
-	LastStep    string
-	Gauges      []gaugeView
-	RoundRows   []roundRow
-	QueueNote   string
+	Elapsed        string
+	SourceLabel    string
+	HasStep        bool
+	StepNum        int
+	LastStep       string
+	Gauges         []gaugeView
+	RoundRows      []roundRow
+	AddressingRows []addressingRow
+	QueueNote      string
 }
 
 type planView struct {
@@ -365,9 +366,10 @@ func roundDuration(rs RoundSummary) time.Duration {
 
 func buildLiveView(nowTime time.Time, prog RunProgress, running bool, waiting int) liveView {
 	lv := liveView{
-		RunProgress: prog,
-		Gauges:      buildGauges(nowTime, prog),
-		RoundRows:   buildRoundRows(nowTime, prog.Rounds, &prog),
+		RunProgress:    prog,
+		Gauges:         buildGauges(nowTime, prog),
+		RoundRows:      buildRoundRows(nowTime, prog.Rounds, &prog),
+		AddressingRows: buildAddressingRows(prog.TaskID, prog.Addressing),
 	}
 	if !prog.StartedAt.IsZero() {
 		elapsed := nowTime.Sub(prog.StartedAt)
