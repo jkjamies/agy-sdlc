@@ -3,6 +3,7 @@ package validator
 import (
 	"crypto/rand"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -28,6 +29,8 @@ var (
 	secretFeedbackText string
 	//go:embed prompts/review_feedback.md
 	reviewFeedbackTemplate string
+	//go:embed prompts/review_diff_manifest.md
+	reviewDiffManifestTemplate string
 	//go:embed prompts/conflict_report.md
 	conflictReportTemplate string
 	//go:embed prompts/markerless_conflict_report.md
@@ -107,9 +110,27 @@ func (f Feedback) Secret(found []string) string {
 // Review formats the retry prompt after CodeRabbit reported actionable
 // blocking or clustered minor findings.
 func (f Feedback) Review(findings []NumberedFinding) string {
+	return f.ReviewWithDiff(findings, nil)
+}
+
+// ReviewWithDiff formats the retry prompt after CodeRabbit reported actionable
+// blocking or clustered minor findings, optionally appending a read-only
+// DIFF-MANIFEST for verifying diff origin against base_sha.
+func (f Feedback) ReviewWithDiff(findings []NumberedFinding, diff *gitx.ReviewDiff) string {
 	report := Clip(FormatNumberedFindings(findings), maxReport)
 	fence, body := f.Fenced("REPORT", report)
-	return fmt.Sprintf(reviewFeedbackTemplate, fence, fence) + body
+	out := fmt.Sprintf(reviewFeedbackTemplate, fence, fence) + body
+	if diff == nil || len(diff.Chunks) == 0 {
+		return out
+	}
+	var manifest strings.Builder
+	fmt.Fprintf(&manifest, "Task diff (%s..%s, rename/copy-aware):\n", shortSHA(diff.BaseSHA), shortSHA(diff.TreeSHA))
+	gitx.WriteChunkManifest(&manifest, diff.Dir, diff.Chunks)
+	if diff.IndexFile != "" {
+		fmt.Fprintf(&manifest, "Hunk-header, rename/copy, & file index across chunks:\n- %s\n", filepath.Join(diff.Dir, diff.IndexFile))
+	}
+	mf, mBody := f.Fenced("DIFF-MANIFEST", strings.TrimRight(manifest.String(), "\n"))
+	return out + "\n" + fmt.Sprintf(reviewDiffManifestTemplate, mf, mf) + mBody
 }
 
 // NumberFindings assigns sequential round IDs (F1, F2, ...) to findings.

@@ -209,8 +209,8 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 		t.Fatalf("minor cluster prompt = %q", a2.prompts[1])
 	}
 
-	// 3. Explicit minor_threshold=0 skips minor-only clusters, explicit minor_threshold=2 still triggers on 2,
-	//    and blocking rounds still piggyback active minors even with minor_threshold=0.
+	// 3. Explicit minor_threshold=0 skips minor-only clusters, explicit minor_threshold=2 triggers on 2,
+	//    and blocking rounds send ONLY blocking findings without piggybacking active minors while staging DIFF-MANIFEST.
 	tkZero := newTask()
 	tkZero.Budget.MaxCheckFixes = nil
 	tkZero.Budget.MinorThreshold = ptr(0)
@@ -230,14 +230,55 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 	if resTwo.Outcome != task.ReadyForPR || len(resTwo.Rounds) != 2 || resTwo.ReviewsUsed != 1 {
 		t.Fatalf("explicit minor_threshold=2 on two minors = %+v", resTwo)
 	}
-	a4 := &fakeAgent{t: t, steps: []step{
+	var stagedChunkPath string
+	var a4 *fakeAgent
+	a4 = &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "v1\n"), outcome: "done"},
-		{edit: write("site.txt", "v2\n"), outcome: "done"},
+		{
+			edit: func(t *testing.T, dir string) {
+				stagedChunkPath = extractStagedReviewDiffPath(t, a4.prompts[1])
+				info, err := os.Stat(stagedChunkPath)
+				if err != nil {
+					t.Fatalf("staged review diff missing during fix turn: %v", err)
+				}
+				if info.Mode().Perm() != 0o400 {
+					t.Fatalf("staged review diff mode = %04o, want 0400", info.Mode().Perm())
+				}
+				raw, err := os.ReadFile(stagedChunkPath)
+				if err != nil || !strings.Contains(string(raw), "+v1") {
+					t.Fatalf("staged review diff content = %q, %v", raw, err)
+				}
+				write("site.txt", "v2\n")(t, dir)
+			},
+			outcome:  "done",
+			findings: `[{"id":"F1","verdict":"fixed","note":"fixed crash"}]`,
+		},
 	}}
-	res4, _ := executeTask(context.Background(), t, tkZero, a4, &fakeReviewer{results: []string{majorAndMinor}}, checkScript{})
-	if res4.Outcome != task.ReadyForPR || !strings.Contains(a4.prompts[1], "F2. [minor] site.txt:30 — Nit two") {
-		t.Fatalf("minor piggybacking with minor_threshold=0 = %+v, prompt=%q", res4, a4.prompts[1])
+	res4, _ := executeTask(context.Background(), t, tkDefault, a4, &fakeReviewer{results: []string{majorAndMinor}}, checkScript{})
+	if res4.Outcome != task.ReadyForPR || !strings.Contains(a4.prompts[1], "F1. [major] site.txt:1 — Bug") || strings.Contains(a4.prompts[1], "Nit two") || strings.Contains(a4.prompts[1], "F2.") {
+		t.Fatalf("blocking-only fix prompt = %+v, prompt=%q", res4, a4.prompts[1])
 	}
+	if stagedChunkPath == "" {
+		t.Fatal("expected staged review diff path to be captured during fix turn")
+	}
+	if _, err := os.Stat(filepath.Dir(stagedChunkPath)); !os.IsNotExist(err) {
+		t.Fatalf("staged DiffDir %q was not cleaned up on run exit: %v", filepath.Dir(stagedChunkPath), err)
+	}
+}
+
+func extractStagedReviewDiffPath(t *testing.T, prompt string) string {
+	t.Helper()
+	for _, line := range strings.Split(prompt, "\n") {
+		if !strings.HasPrefix(line, "- ") || !strings.Contains(line, "review-001.diff") {
+			continue
+		}
+		rest := strings.TrimPrefix(line, "- ")
+		if idx := strings.Index(rest, " ("); idx > 0 {
+			return rest[:idx]
+		}
+	}
+	t.Fatalf("no staged review-001.diff entry found in prompt:\n%s", prompt)
+	return ""
 }
 
 func TestAdversarialInvalidVerdictSettlesUnchangedTreeWithoutExtraReview(t *testing.T) {
@@ -486,7 +527,7 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 				{
 					outcome:  "done",
 					edit:     write("site.txt", "step2\n"),
-					findings: `[{"id":"F1","verdict":"fixed","note":"fixed bug"},{"id":"F2","verdict":"needs_person","note":"needs product decision"},{"id":"F3","verdict":"fixed","note":"tweaked minor"}]`,
+					findings: `[{"id":"F1","verdict":"fixed","note":"fixed bug"},{"id":"F2","verdict":"needs_person","note":"needs product decision"}]`,
 				},
 			},
 		}
@@ -502,12 +543,16 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 		if res.Outcome != task.ReadyForPR || !res.HasBypassedBlocking() {
 			t.Fatalf("Outcome = %s (%s), bypassed=%v", res.Outcome, res.Reason, res.BypassedFindings)
 		}
+		if strings.Contains(agent.prompts[1], "Minor detail") {
+			t.Fatalf("blocking fix turn unexpectedly included minor finding:\n%s", agent.prompts[1])
+		}
 		want := &task.ReviewStats{
 			CLIReviews: 1,
 			Critical:   1,
 			Major:      1,
 			Minor:      1,
-			Accepted:   2,
+			Accepted:   1,
+			Rejected:   1,
 			Escalated:  1,
 		}
 		if res.ReviewStats == nil || *res.ReviewStats != *want {
@@ -549,7 +594,7 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 		}
 	})
 
-	t.Run("piggybacked minor left unfixed counts rejected after checks pass", func(t *testing.T) {
+	t.Run("unpiggybacked minor alongside blocking finding counts rejected after checks pass", func(t *testing.T) {
 		tk := newTask()
 		tk.Budget.MinorThreshold = ptr(2)
 		agent := &fakeAgent{
@@ -569,6 +614,9 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 		res, _ := executeTask(context.Background(), t, tk, agent, rev, checkScript{})
 		if res.Outcome != task.ReadyForPR {
 			t.Fatalf("Outcome = %s (%s), want ready_for_pr", res.Outcome, res.Reason)
+		}
+		if strings.Contains(agent.prompts[1], "Optional polish") {
+			t.Fatalf("blocking fix turn unexpectedly included minor finding:\n%s", agent.prompts[1])
 		}
 		want := &task.ReviewStats{
 			CLIReviews: 1,
@@ -592,4 +640,45 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 			t.Fatalf("ReviewStats = %+v, want %+v", res.ReviewStats, want)
 		}
 	})
+}
+
+func TestReviewContextResetIncludesSingleDiffManifestWithoutDuplication(t *testing.T) {
+	t.Parallel()
+	resetTokens := int64(25000)
+	tk := newTask()
+	tk.Budget.ResetContextTokens = &resetTokens
+	var stagedChunkPath string
+	var agent *fakeAgent
+	agent = &fakeAgent{t: t, steps: []step{
+		{edit: write("site.txt", "round1\n"), outcome: "done", contextTokens: 30000, convID: "conv-1"},
+		{
+			edit: func(t *testing.T, dir string) {
+				stagedChunkPath = extractStagedReviewDiffPath(t, agent.prompts[1])
+				info, err := os.Stat(stagedChunkPath)
+				if err != nil || info.Mode().Perm() != 0o400 {
+					t.Fatalf("staged review diff stat = %v, %v; want 0400", info, err)
+				}
+				write("site.txt", "round2\n")(t, dir)
+			},
+			outcome:  "done",
+			findings: `[{"id":"F1","verdict":"fixed","note":"fixed greeting"}]`,
+			convID:   "conv-2",
+		},
+	}}
+	res, _ := executeTask(context.Background(), t, tk, agent, &fakeReviewer{results: []string{blocking}}, checkScript{})
+	if res.Outcome != task.ReadyForPR || len(res.Rounds) != 2 || !res.Rounds[1].ContextReset {
+		t.Fatalf("context-reset review result = %+v", res)
+	}
+	if agent.convs[1] != "" {
+		t.Fatalf("round 2 conv = %q, want empty fresh conversation on context reset", agent.convs[1])
+	}
+	if got := strings.Count(agent.prompts[1], "\n<<<DIFF-MANIFEST-"); got != 1 {
+		t.Fatalf("context-reset review prompt has %d DIFF-MANIFEST fences, want 1:\n%s", got, agent.prompts[1])
+	}
+	if !strings.Contains(agent.prompts[1], "<<<CHANGED-FILES-") || !strings.Contains(agent.prompts[1], "starts in a fresh conversation") {
+		t.Fatalf("context-reset review prompt missing FixResetBrief sections:\n%s", agent.prompts[1])
+	}
+	if _, err := os.Stat(filepath.Dir(stagedChunkPath)); !os.IsNotExist(err) {
+		t.Fatalf("staged DiffDir %q was not cleaned up after context-reset run: %v", filepath.Dir(stagedChunkPath), err)
+	}
 }

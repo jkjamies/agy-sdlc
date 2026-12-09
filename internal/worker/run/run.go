@@ -64,8 +64,9 @@ type Deps struct {
 	// prompts omit mkdir, mv, and rm shell tree commands alongside SlotSettingsForMode.
 	UnsandboxedAgent bool
 	// DiffDir is an optional task-scoped read-only directory where PrepareMerge
-	// writes pre-chunked unified diffs on base-sync tasks; when empty, Execute
-	// creates and removes a temporary directory automatically.
+	// writes pre-chunked merge diffs and StageReviewDiff writes review-triage
+	// diffs; when empty, Execute creates and removes a temporary directory
+	// automatically.
 	DiffDir string
 	// LogDir is an optional task-scoped read-only directory where failed local
 	// setup/check logs and full CI check outputs are staged; when empty,
@@ -223,6 +224,7 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		Reviewer:          d.Reviewer,
 		Exec:              r.ws.Exec,
 		StageLocalLog:     r.ws.StageLocalLog,
+		StageReviewDiff:   r.ws.StageReviewDiff,
 		OpenLog:           r.ws.OpenLog,
 		Now:               d.Now,
 		Sleep:             r.sleep,
@@ -355,13 +357,11 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	if err := r.ws.RunSetup(ctx); err != nil {
 		return r.finish(task.Failed, err.Error())
 	}
-	if r.ws.IsMergeSync() || (r.t.Resume && r.ws.Seed.BaseSHA != "" && r.ws.Seed.BaseSHA != r.res.BaseSHA) {
-		cleanupDiff, err := r.ws.EnsureDiffDir(r.d.DiffDir)
-		if err != nil {
-			return r.finish(task.Failed, "create diff directory: "+err.Error())
-		}
-		defer cleanupDiff()
+	cleanupDiff, err := r.ws.EnsureDiffDir(r.d.DiffDir)
+	if err != nil {
+		return r.finish(task.Failed, "create diff directory: "+err.Error())
 	}
+	defer cleanupDiff()
 	if r.ws.IsMergeSync() {
 		prep, err := r.ws.PrepareMerge(ctx)
 		if err != nil {

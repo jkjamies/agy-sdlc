@@ -88,7 +88,7 @@ to wait and try again.
 An incomplete review isn't fed back to the agent as something to fix: it says
 nothing about the change.
 
-## Which findings block, piggyback or match across rounds
+## Which findings block, cluster or match across rounds
 
 `Finding.NormalizedSeverity()`, `Finding.IsCritical()`,
 `Finding.IsUnknownSeverity()`, `Finding.IsBlocking(blocks)`,

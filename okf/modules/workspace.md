@@ -34,11 +34,14 @@ verification ([validator](/modules/validator.md)).
   beyond `MaxArchivedPasses` (`10`).
   `WriteAtomic` and `WriteTempPatch` write `0600` files atomically via temp file
   and rename.
-- **Clone and 3-way merge preparation.** `Workspace.Clone`,
+- **Clone, 3-way merge, and review-diff staging.** `Workspace.Clone`,
   `Workspace.PrepareMerge`, and `DefaultPrepareMerge` / `DefaultPrepareSeedMerge`
   run shallow clones and base-sync 3-way merges via [gitx](/modules/gitx.md)
   under `CloneTimeout`, staging pre-chunked Change B and Change A diffs into
-  `DiffDir`.
+  `DiffDir`. `Workspace.StageReviewDiff` delegates to `Repo.WriteReviewDiff`
+  when `DiffDir` is set to stage scrubbed `0400` rename/copy-aware (`-M -C`)
+  `review-*` diff chunks from `baseSHA` to `treeSHA` into `DiffDir` for
+  CodeRabbit review triage.
 - **Zero-token planner target drift resolution.** `Workspace.ResolvePlanTargets`
   checks valid `Task.PlanTargets` against `Workspace.BaseSHA` via a single
   batched `Repo.TargetBlobs` (`--literal-pathspecs ls-tree -z --full-tree`)
