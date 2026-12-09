@@ -61,8 +61,6 @@ type Progress struct {
 	MaxRounds      int
 	ReviewsUsed    int
 	MaxReviews     int
-	VerifiesUsed   int
-	MaxVerifies    int
 	ReviewStats    task.ReviewStats
 	CheckFixes     int
 	MaxCheckFixes  int
@@ -75,7 +73,6 @@ type Progress struct {
 	AgentSeconds   float64
 	CheckSeconds   float64
 	ReviewSeconds  float64
-	VerifySeconds  float64
 	Stage          string
 	ConversationID string
 	AgentReason    string
@@ -91,9 +88,6 @@ type Progress struct {
 	ReviewAttempt  int
 	ReviewCounts   map[string]int
 	ReviewFindings []LeftFinding
-	VerifyAttempt  int
-	VerifyPhase    string
-	VerifyMessage  string
 	Addressing     []task.ProgressItem
 	RateLimitWait  string
 	ActiveLog      string
@@ -271,8 +265,6 @@ func readProgressFromRoot(root *os.Root, taskID, dirPath, sourceDir string) (Pro
 		MaxRounds:      raw.MaxRounds,
 		ReviewsUsed:    raw.ReviewsUsed,
 		MaxReviews:     raw.MaxReviews,
-		VerifiesUsed:   max(raw.VerifiesUsed, 0),
-		MaxVerifies:    max(raw.MaxVerifies, 0),
 		ReviewStats:    clampReviewStats(raw.ReviewStats),
 		CheckFixes:     raw.CheckFixes,
 		MaxCheckFixes:  raw.MaxCheckFixes,
@@ -284,7 +276,6 @@ func readProgressFromRoot(root *os.Root, taskID, dirPath, sourceDir string) (Pro
 		AgentSeconds:   clampSeconds(raw.AgentSeconds),
 		CheckSeconds:   clampSeconds(raw.CheckSeconds),
 		ReviewSeconds:  clampSeconds(raw.ReviewSeconds),
-		VerifySeconds:  clampSeconds(raw.VerifySeconds),
 		Stage:          leftText(raw.Stage, 32),
 		ConversationID: leftText(raw.ConversationID, 64),
 		AgentReason:    leftText(raw.AgentReason, maxLeftText),
@@ -300,9 +291,6 @@ func readProgressFromRoot(root *os.Root, taskID, dirPath, sourceDir string) (Pro
 		ReviewAttempt:  raw.ReviewAttempt,
 		ReviewCounts:   scrubCounts(raw.ReviewCounts),
 		ReviewFindings: scrubProgressFindings(raw.ReviewFindings),
-		VerifyAttempt:  max(raw.VerifyAttempt, 0),
-		VerifyPhase:    leftText(raw.VerifyPhase, 40),
-		VerifyMessage:  leftText(raw.VerifyMessage, 256),
 		Addressing:     scrubProgressAddressing(raw.Addressing),
 		RateLimitWait:  leftText(raw.RateLimitWait, 120),
 		Rounds:         summarizeRounds(raw.Rounds),

@@ -43,14 +43,14 @@ func describeUsage(s usage.Summary) string {
 	table := func(title string, lines []usage.Line) {
 		fmt.Fprintf(&b, "%s\n", title)
 		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
-		fmt.Fprintln(w, "\truns\trounds\tinput\toutput\tthinking\tcache reads\treviews\tverifies\tagent\tchecks\treviewing\tverifying\t")
+		fmt.Fprintln(w, "\truns\trounds\tinput\toutput\tthinking\tcache reads\treviews\tagent\tchecks\treviewing\t")
 		for _, l := range lines {
 			key := l.Key
 			if key == "" {
 				key = "every run"
 			}
-			fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t\n", printable(key), l.Runs, l.Rounds, count(l.Usage.Input), count(l.Usage.Output),
-				count(l.Usage.Thinking), count(l.Usage.CacheRead), l.ReviewStats.CLIReviews, l.VerifyRuns, took(l.AgentSeconds), took(l.CheckSeconds), took(l.ReviewSeconds), took(l.VerifySeconds))
+			fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t\n", printable(key), l.Runs, l.Rounds, count(l.Usage.Input), count(l.Usage.Output),
+				count(l.Usage.Thinking), count(l.Usage.CacheRead), l.ReviewStats.CLIReviews, took(l.AgentSeconds), took(l.CheckSeconds), took(l.ReviewSeconds))
 		}
 		_ = w.Flush()
 		b.WriteString("\n")

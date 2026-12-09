@@ -83,7 +83,6 @@ type Validator struct {
 	StartedAt         time.Time
 	Baseline          *Baseline
 	Reviewer          Reviewer
-	Verifier          Verifier
 	HasMergePrep      bool
 	MergePrep         gitx.MergePrep
 	MergeHeadSHA      string
@@ -104,35 +103,26 @@ type Validator struct {
 	Fence             func(label string) string
 	OnProgress        func(force bool, fn func(*task.Progress))
 	OnReviewEvent     func(ev coderabbit.Event)
-	OnVerifyEvent     func(ev coderabbit.VerifyEvent)
 
-	checkFixes         int
-	reviewsUsed        int
-	verifiesUsed       int
-	checkSeconds       float64
-	reviewSeconds      float64
-	verifySeconds      float64
-	verifyFixActive    bool
-	verifySummary      *task.VerifySummary
-	verifyPatchDigest  string
-	pendingVerifyBugs  []NumberedVerifyBug
-	verifyBaseOutcome  Outcome
-	declinedVerifyBugs map[string]string
-	verifiedPatch      []byte
-	verifiedFiles      []string
-	lastVerifiedPatch  []byte
-	lastVerifiedFiles  []string
-	pendingFindings    []NumberedFinding
-	seenFindings       map[string]int
-	declinedFindings   map[string]string
-	bypassedFindings   map[string]task.BypassedFinding
-	bypassedOrder      []string
-	reviewedFiles      map[string]string
-	reviewedCapped     bool
-	openFindings       map[string]bool
-	findingSeverities  map[string]string
-	actedFindings      map[string]bool
-	lastFindings       map[string]bool
+	checkFixes        int
+	reviewsUsed       int
+	checkSeconds      float64
+	reviewSeconds     float64
+	verifiedPatch     []byte
+	verifiedFiles     []string
+	lastVerifiedPatch []byte
+	lastVerifiedFiles []string
+	pendingFindings   []NumberedFinding
+	seenFindings      map[string]int
+	declinedFindings  map[string]string
+	bypassedFindings  map[string]task.BypassedFinding
+	bypassedOrder     []string
+	reviewedFiles     map[string]string
+	reviewedCapped    bool
+	openFindings      map[string]bool
+	findingSeverities map[string]string
+	actedFindings     map[string]bool
+	lastFindings      map[string]bool
 }
 
 // CheckFixes returns the count of consecutive pre-review check/conflict/
@@ -330,9 +320,6 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 				AgentReason: "resolving merge conflicts",
 			}
 		}
-	}
-	if out, handled := v.handlePendingVerifyBugs(ctx, round, in); handled {
-		return out
 	}
 	if len(v.pendingFindings) > 0 {
 		v.applyFindingVerdicts(in.Report.Findings)
@@ -544,7 +531,7 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 
 	if v.Config.CodeRabbitOff {
 		round.Verdict = "passed its checks, with CodeRabbit off"
-		return v.runVerifyGate(ctx, round, unreviewed("every check passed; the repo config turns the CodeRabbit review off", patch, files))
+		return unreviewed("every check passed; the repo config turns the CodeRabbit review off", patch, files)
 	}
 	heldBeforeReview, herr := v.Baseline.HeldFiles(ctx, files)
 	if herr != nil {
@@ -579,7 +566,7 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 			}
 		}
 		round.Verdict = "modified review configuration"
-		return v.runVerifyGate(ctx, round, unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files))
+		return unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files)
 	}
 
 	return v.runReviewGate(ctx, round, patch, files)

@@ -23,7 +23,7 @@ const (
 	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--refresh]"
 	repoSyncUsage             = "usage: agy-orchestrator repo sync [--refresh]"
 	repoInferUsage            = "usage: agy-orchestrator repo infer NAME"
-	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--max-reviews N] [--max-verifies N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
+	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
 	repoIssuesUsage           = "usage: agy-orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage       = "usage: agy-orchestrator repo coderabbit NAME on|off"
 	repoCodeRabbitDeepUsage   = "usage: agy-orchestrator repo coderabbit-deep NAME on|off"
@@ -165,11 +165,10 @@ func repoSetCmd(args []string) (int, error) {
 	sandbox := fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets")
 	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
 	coderabbitDeep := fs.Bool("coderabbit-deep", true, "run Checkout Review #1 with --deep (full PR review policy); false runs a standard diff-focused CLI review")
-	coderabbitVerify := fs.Bool("coderabbit-verify", false, "run local CodeRabbit CLI Verify on new tasks (up to max_verifies runs) and post @coderabbitai verify once per PR")
+	coderabbitVerify := fs.Bool("coderabbit-verify", false, "post @coderabbitai verify once per draft pull request (CodeRabbit-side Verify setup is configured manually per project)")
 	model := fs.String("model", "", "the agy model for it")
 	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes))
 	maxReviews := fs.Int("max-reviews", repoconfig.DefaultMaxReviews, fmt.Sprintf("CodeRabbit CLI review cycles per run (%d..%d; default %d)", repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews, repoconfig.DefaultMaxReviews))
-	maxVerifies := fs.Int("max-verifies", repoconfig.DefaultMaxVerifies, fmt.Sprintf("local CodeRabbit CLI Verify runs per new task (%d..%d, 0 disables local CLI Verify; default %d)", repoconfig.MinBudgetVerifies, repoconfig.MaxBudgetVerifies, repoconfig.DefaultMaxVerifies))
 	minorThreshold := fs.Int("minor-threshold", repoconfig.DefaultMinorThreshold, fmt.Sprintf("minor findings that start a local fix round when no blocking finding remains (%d..%d, 0 disables; default %d)", repoconfig.MinMinorThreshold, repoconfig.MaxMinorThreshold, repoconfig.DefaultMinorThreshold))
 	maxTokens := fs.Int64("max-tokens", repoconfig.DefaultMaxTokens, fmt.Sprintf("input + output token cap per run (%d..%d; default %d)", repoconfig.MinBudgetTokens, repoconfig.MaxBudgetTokens, repoconfig.DefaultMaxTokens))
 	maxDuration := fs.Duration("max-duration", time.Duration(repoconfig.DefaultMaxDuration), "wall-clock cap per run, such as 3h (10m..12h; default 3h)")
@@ -198,7 +197,7 @@ func repoSetCmd(args []string) (int, error) {
 			if fl.Name == "coderabbit-deep" {
 				deepSet = true
 			}
-		case "max-check-fixes", "max-reviews", "max-verifies", "minor-threshold", "max-tokens", "max-duration", "spend-tokens", "spend-reviews":
+		case "max-check-fixes", "max-reviews", "minor-threshold", "max-tokens", "max-duration", "spend-tokens", "spend-reviews":
 			changed++
 		}
 		if flagErr != nil {
@@ -212,10 +211,6 @@ func repoSetCmd(args []string) (int, error) {
 		case "max-reviews":
 			if *maxReviews < repoconfig.MinBudgetReviews || *maxReviews > repoconfig.MaxBudgetReviews {
 				flagErr = fmt.Errorf("--max-reviews %d isn't between %d and %d", *maxReviews, repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews)
-			}
-		case "max-verifies":
-			if *maxVerifies < repoconfig.MinBudgetVerifies || *maxVerifies > repoconfig.MaxBudgetVerifies {
-				flagErr = fmt.Errorf("--max-verifies %d isn't between %d and %d", *maxVerifies, repoconfig.MinBudgetVerifies, repoconfig.MaxBudgetVerifies)
 			}
 		case "minor-threshold":
 			if *minorThreshold < repoconfig.MinMinorThreshold || *minorThreshold > repoconfig.MaxMinorThreshold {
@@ -280,9 +275,6 @@ func repoSetCmd(args []string) (int, error) {
 				g.Budget.MaxCheckFixes = &v
 			case "max-reviews":
 				g.Budget.MaxReviews = *maxReviews
-			case "max-verifies":
-				v := *maxVerifies
-				g.Budget.MaxVerifies = &v
 			case "minor-threshold":
 				v := *minorThreshold
 				g.Budget.MinorThreshold = &v
@@ -623,9 +615,9 @@ func (e *env) useCodeRabbitVerify(repo string, on bool) (string, error) {
 		return "", err
 	}
 	if on {
-		return repo + " runs local CodeRabbit CLI Verify on new tasks (up to 2 runs) and posts @coderabbitai verify once per pull request from the next run.", nil
+		return repo + " posts @coderabbitai verify once per pull request from the next run (CodeRabbit-side Verify setup is configured manually per project).", nil
 	}
-	return repo + " skips CodeRabbit Verify from the next run.", nil
+	return repo + " no longer posts @coderabbitai verify on pull requests from the next run.", nil
 }
 
 // repoEntry is a repository in the orchestrator config, with its resolved

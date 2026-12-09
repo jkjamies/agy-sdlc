@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
@@ -36,9 +35,6 @@ type Checkpoint struct {
 	ReviewedFiles       map[string]string
 	OpenFindings        []string
 	BypassedFindings    []task.BypassedFinding
-	VerifiesUsed        int
-	VerifySummary       *task.VerifySummary
-	VerifyPatchDigest   string
 	MarkerlessConflicts map[string]gitx.MarkerlessConflict
 	ConflictSeparators  map[string][]gitx.ConflictSeparator
 }
@@ -127,90 +123,9 @@ func LoadCheckpoint(outDir string, t task.Task, cfg repoconfig.Config) (Checkpoi
 		ReviewedFiles:       reviewed,
 		OpenFindings:        openFPs,
 		BypassedFindings:    slices.Clone(prev.BypassedFindings),
-		VerifiesUsed:        max(prev.VerifiesUsed, 0),
-		VerifySummary:       sanitizeVerifySummary(prev.VerifySummary),
-		VerifyPatchDigest:   sanitizeVerifyDigest(prev.VerifyPatchDigest),
 		MarkerlessConflicts: markerless,
 		ConflictSeparators:  separators,
 	}, nil
-}
-
-func sanitizeVerifyDigest(raw string) string {
-	s := strings.TrimSpace(raw)
-	if len(s) != 64 {
-		return ""
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return ""
-		}
-	}
-	return s
-}
-
-func sanitizeVerifySummary(in *task.VerifySummary) *task.VerifySummary {
-	if in == nil || strings.TrimSpace(in.Status) == "" {
-		return nil
-	}
-	scrubField := func(s string, maxRunes int) string {
-		if len(secretscan.Found(s)) > 0 {
-			return "[credential withheld]"
-		}
-		clean := strings.ToValidUTF8(s, "")
-		norm := task.ClipProgressLine(clean, utf8.RuneCountInString(clean))
-		if len(secretscan.Found(norm)) > 0 {
-			return "[credential withheld]"
-		}
-		return task.ClipProgressLine(norm, maxRunes)
-	}
-	out := &task.VerifySummary{
-		Status:           scrubField(strings.ToLower(in.Status), 32),
-		RunID:            scrubField(in.RunID, 128),
-		ReportURL:        coderabbit.ValidateVerifyURL(in.ReportURL),
-		Summary:          scrubField(in.Summary, 400),
-		Reason:           scrubField(in.Reason, 400),
-		Log:              scrubField(in.Log, 128),
-		ScenariosTotal:   max(in.ScenariosTotal, 0),
-		ScenariosPassed:  max(in.ScenariosPassed, 0),
-		ScenariosFailed:  max(in.ScenariosFailed, 0),
-		ScenariosBlocked: max(in.ScenariosBlocked, 0),
-	}
-	for _, b := range in.Bugs {
-		if len(out.Bugs) >= 20 {
-			break
-		}
-		out.Bugs = append(out.Bugs, task.VerifyBugSummary{
-			Scenario: scrubField(b.Scenario, 120),
-			Severity: scrubField(b.Severity, 32),
-			Title:    scrubField(b.Title, 240),
-			Detail:   scrubField(b.Detail, 400),
-			Note:     scrubField(b.Note, 300),
-		})
-	}
-	for _, b := range in.DeclinedBugs {
-		if len(out.DeclinedBugs) >= 20 {
-			break
-		}
-		out.DeclinedBugs = append(out.DeclinedBugs, task.VerifyBugSummary{
-			Scenario: scrubField(b.Scenario, 120),
-			Severity: scrubField(b.Severity, 32),
-			Title:    scrubField(b.Title, 240),
-			Detail:   scrubField(b.Detail, 400),
-			Note:     scrubField(b.Note, 300),
-		})
-	}
-	for _, bl := range in.Blockers {
-		if len(out.Blockers) >= 20 {
-			break
-		}
-		out.Blockers = append(out.Blockers, task.VerifyBlockerSummary{
-			Scenario: scrubField(bl.Scenario, 120),
-			Title:    scrubField(bl.Title, 240),
-			Reason:   scrubField(bl.Reason, 400),
-		})
-	}
-	return out
 }
 
 // ApplySeed verifies and applies Seed.Patch onto the checkout, performing a
@@ -1444,23 +1359,6 @@ func checkpointReport(root *os.Root, prev task.Result, t task.Task, cfg repoconf
 					return note.Source, withCheckpointVerification(note.Report, prev.PatchVerified), seedLog
 				}
 			}
-		}
-	}
-	if prev.HasUnresolvedVerifyBugs() {
-		if sanitized := sanitizeVerifySummary(prev.VerifySummary); sanitized != nil && len(sanitized.Bugs) > 0 {
-			var vb strings.Builder
-			vb.WriteString("CodeRabbit Verify reported unresolved runtime bugs on the saved patch:\n")
-			for i, bug := range sanitized.Bugs {
-				fmt.Fprintf(&vb, "V%d. %s", i+1, bug.Title)
-				if bug.Scenario != "" {
-					fmt.Fprintf(&vb, " (scenario: %s)", bug.Scenario)
-				}
-				vb.WriteByte('\n')
-				if bug.Detail != "" {
-					fmt.Fprintf(&vb, "   %s\n", bug.Detail)
-				}
-			}
-			return "CodeRabbit Verify", withCheckpointVerification(vb.String(), prev.PatchVerified), nil
 		}
 	}
 	rep := strings.TrimSpace(prev.Reason)

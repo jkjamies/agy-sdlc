@@ -44,8 +44,8 @@ type Setup struct {
 	// CodeRabbitDeep turns CodeRabbit CLI --deep on or off for repo's
 	// Checkout Review #1.
 	CodeRabbitDeep func(repo string, on bool) (string, error)
-	// CodeRabbitVerify turns CodeRabbit Verify (local CLI Verify on new tasks
-	// plus once-per-PR @coderabbitai verify) on or off for repo.
+	// CodeRabbitVerify turns PR-comment CodeRabbit Verify (@coderabbitai verify
+	// posted once per pull request) on or off for repo.
 	CodeRabbitVerify func(repo string, on bool) (string, error)
 	// Star stars or unstars a repo, which keeps it at the top and in sight.
 	Star func(repo string, on bool) (string, error)
@@ -270,7 +270,6 @@ type RepoState struct {
 	Limits               string   // active check-fix, review and minor-threshold summary
 	MaxCheckFixes        string   // configured max_check_fixes override (empty when default)
 	MaxReviews           string   // configured budget.max_reviews override (empty when default)
-	MaxVerifies          string   // configured budget.max_verifies override (empty when default)
 	MinorThreshold       string   // configured budget.minor_threshold override (empty when default)
 	MaxTokens            string   // configured budget.max_tokens override (empty when default)
 	MaxDuration          string   // configured budget.max_duration override (empty when default)
@@ -283,7 +282,7 @@ type RepoState struct {
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	CodeRabbitOff        bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
 	CodeRabbitDeepOff    bool     // Checkout Review #1 omits --deep (standard diff-focused CLI review)
-	CodeRabbitVerify     bool     // runs local CLI Verify on new tasks and posts @coderabbitai verify once per PR
+	CodeRabbitVerify     bool     // posts @coderabbitai verify once per pull request
 	CustomBase           bool     // its base branch was explicitly saved by the owner
 	Configured           bool     // it has owner settings beyond what RepoState's own fields list
 	Starred              bool     // the owner keeps it at the top
@@ -477,10 +476,10 @@ func (s SetupState) ListedRepos(view, q string) []RepoState {
 
 // RepoForm is what the owner enters to update a repository's settings.
 type RepoForm struct {
-	Repo, Base, Model                                      string
-	MaxCheckFixes, MaxReviews, MaxVerifies, MinorThreshold string
-	MaxTokens, MaxDuration                                 string
-	SpendTokens, SpendReviews                              string
+	Repo, Base, Model                         string
+	MaxCheckFixes, MaxReviews, MinorThreshold string
+	MaxTokens, MaxDuration                    string
+	SpendTokens, SpendReviews                 string
 }
 
 // AgentModelState is how the model agy runs each ticket on is chosen, from
