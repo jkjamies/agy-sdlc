@@ -306,6 +306,16 @@ func (w *Workspace) EnsureDiffDir(preset string) (func(), error) {
 	return w.ensureScopedDir(preset, &w.DiffDir, MakeDiffDir)
 }
 
+// StageReviewDiff writes a scrubbed, rename/copy-aware (-M -C) unified diff
+// from baseSHA to treeSHA into w.DiffDir with mode 0400 for CodeRabbit review
+// triage. It returns an empty ReviewDiff when w.DiffDir is unset.
+func (w *Workspace) StageReviewDiff(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error) {
+	if w.DiffDir == "" || baseSHA == "" || treeSHA == "" {
+		return gitx.ReviewDiff{}, nil
+	}
+	return w.Repo.WriteReviewDiff(ctx, baseSHA, treeSHA, w.DiffDir)
+}
+
 // EnsureLogDir binds LogDir to preset or creates a temporary read-only log
 // directory, adding it to ReadOnlyDirs and returning its cleanup function.
 func (w *Workspace) EnsureLogDir(preset string) (func(), error) {

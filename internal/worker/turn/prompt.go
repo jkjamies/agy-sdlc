@@ -626,27 +626,7 @@ func (p Prompts) formatSyncParts(prep gitx.MergePrep, diffDir string) (conflictS
 
 // WriteChunkManifest appends the formatted read-only diff chunk list to b.
 func WriteChunkManifest(b *strings.Builder, diffDir string, chunks []gitx.DiffChunk) {
-	if len(chunks) == 0 {
-		b.WriteString("- (none)\n")
-		return
-	}
-	for _, ch := range chunks {
-		files := "(no diff)"
-		if len(ch.Files) > 0 {
-			shown := ch.Files
-			suffix := ""
-			if len(shown) > 8 {
-				suffix = fmt.Sprintf(", ... (+%d more)", len(shown)-8)
-				shown = shown[:8]
-			}
-			escaped := make([]string, len(shown))
-			for i, f := range shown {
-				escaped[i] = gitx.EscapePath(f)
-			}
-			files = strings.Join(escaped, ", ") + suffix
-		}
-		fmt.Fprintf(b, "- %s (%d B): %s\n", filepath.Join(diffDir, ch.Name), ch.Bytes, files)
-	}
+	gitx.WriteChunkManifest(b, diffDir, chunks)
 }
 
 func instructions(b *strings.Builder, files []string) {

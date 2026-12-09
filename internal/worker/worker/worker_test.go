@@ -1044,6 +1044,11 @@ func TestExecuteStagesReadOnlyDiffDirOnBaseSyncAndResume(t *testing.T) {
 func TestExecuteStagesReadOnlyLogDirForAllTasks(t *testing.T) {
 	t.Parallel()
 	w := newWorker(t, nil)
+	diffDir, err := run.MakeDiffDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(diffDir)
 	logDir, err := run.MakeLogDir()
 	if err != nil {
 		t.Fatal(err)
@@ -1055,10 +1060,11 @@ func TestExecuteStagesReadOnlyLogDirForAllTasks(t *testing.T) {
 	tk.RepoConfig = tk.RepoConfig.WithDefaults()
 	tk.RepoConfig.CloneURL = filepath.Join(t.TempDir(), "missing-repo.git")
 
-	runner, err := w.agentWithDirs(tk, tk.RepoConfig, 1, MaxConcurrency, []string{logDir})
+	runner, err := w.agentWithDirs(tk, tk.RepoConfig, 1, MaxConcurrency, []string{diffDir, logDir})
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertReadOnlyDirSettings(t, runner.Settings, diffDir)
 	assertReadOnlyDirSettings(t, runner.Settings, logDir)
 
 	res, err := w.Execute(context.Background(), tk, tk.RepoConfig)

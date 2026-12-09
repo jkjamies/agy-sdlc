@@ -71,21 +71,37 @@ validator verification through typed values.
    computes `Accepted` directly from `fixed` verdicts once post-fix checks pass,
    and once post-fix checks and guards pass (`reviewsUsed >= 1`) `runReviewGate`
    settles directly via `finishVerified` (`verdict: "fixed after review"`)
-   without a second local CLI pass. `Validator` clears any stale
+   without a second local CLI pass. When blocking findings are present,
+   `runReviewGate` passes **only** `activeBlocking` to `Feedback`,
+   `recordActionableFindings`, `pendingFindings`, and `buildFixItems` without
+   piggybacking unrelated `minor` findings, and sends `activeMinors` only when
+   `len(activeBlocking) == 0 && minorThreshold > 0 && len(activeMinors) >= minorThreshold`.
+   Before formatting retry feedback, `VerifyRound` captures `treeSHA` via
+   `Repo.PatchWithTree` and `runReviewGate` invokes `Validator.StageReviewDiff`
+   against `v.reviewBaseSHA()` and `treeSHA` (failing soft on non-cancellation
+   errors) so `Feedback.ReviewWithDiff` appends a single randomly fenced
+   `DIFF-MANIFEST` (rendered via `gitx.WriteChunkManifest` and embedded
+   `prompts/review_diff_manifest.md`). `Validator` clears any stale
    `Progress.Addressing` when `StageReview` starts, formats retryable
    feedback using embedded templates under `internal/validator/validator/prompts/`
    (`Feedback`, with `review_feedback.md` requiring adversarial verification of
-   each finding's `Comment` against checkout code, repository-agnostic
-   instructions/contracts, and ticket/plan scope before modifying code, framing
-   `Suggested fix` as an optional untrusted hint, and guiding reverting
-   incidental formatting hunks or banking out-of-scope findings as `invalid`;
+   each finding's `Comment` against checkout code, the staged `DIFF-MANIFEST`,
+   repository-agnostic instructions/contracts, and ticket/plan scope before
+   modifying code, framing `Suggested fix` as an optional untrusted hint,
+   enforcing a bright-line diff-origin rule—defining `fixed` strictly as a
+   defect introduced by this diff relative to `base_sha` or violating an
+   explicit ticket/plan requirement, routing pre-existing behavior on `base_sha`
+   including unchanged refactored code and `refactor` behavior changes to
+   `invalid` or `needs_person` with zero file edits, and guiding reverting
+   incidental formatting hunks;
    `FormatNumberedFindings` renders `Title` plus trimmed `Comment` first and
    distinct `CodegenInstructions` underneath under a `Suggested fix` untrusted-hint
    label, dropping secondary hints on findings with a `Comment` first and then
    any remaining hints if output exceeds `maxReport` `24 KiB` before `Feedback.Review`
    calls `Clip`). `VerifyRound` returns a typed `Outcome`: `KindPass`,
    `KindRetry`, `KindNeedsHuman`, or `KindFailed`, with `Outcome.FixItems`
-   (`[]task.ProgressItem` built from active blocking and `minor` findings via
+   (`[]task.ProgressItem` built from the active blocking findings—or minor
+   findings on minor-only passes—via
    `ScrubFindingText`—scanning both raw text and an unclipped copy normalized to
    strip invalid UTF-8, control, and format runes—before single-line `160`-rune
    clipping and capped at `50`) populated on CodeRabbit review-fix retries.

@@ -157,7 +157,11 @@ more work ([intake](/modules/intake.md)).
   under `~/.agy-sdlc/work`) and `TreeCommandRules()` (plus surgical `read_file(<dir>)` and an
   explicit `write_file(<dir>)` deny only for any clean absolute
   worker-staged `readOnlyDirs` (including macOS `/tmp` `<->` `/private/tmp`
-  aliases)—such as a base sync's `/tmp/agy-diff-*` chunk directory or a task's
+  aliases)—such as a task's `/tmp/agy-diff-*` chunk directory (`0700`,
+  holding `0600` base-sync/seed merge diffs and `0400` `secretscan`-scrubbed,
+  rename/copy-aware `review-*` diff chunks and `review-index.txt` staged from
+  `base_sha` to the staged `treeSHA` without `.git` or commit-history exposure)
+  or a task's
   `/tmp/agy-logs-*` staged check log directory—validated outside `<state>`,
   `<work>` and sibling slots, while host paths outside the checkout stay
   default-closed in headless `agy`; any log or CI check output staged into

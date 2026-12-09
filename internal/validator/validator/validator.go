@@ -96,6 +96,7 @@ type Validator struct {
 	OnSeedInvalidated func()
 	Exec              func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
 	StageLocalLog     func(logName string) (tail, stagedPath string)
+	StageReviewDiff   func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
 	OpenLog           func(name string) (*os.File, error)
 	Now               func() time.Time
 	Sleep             func(ctx context.Context, d time.Duration) error
@@ -522,7 +523,7 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		}
 	}
 
-	patch, files, err := v.Repo.Patch(ctx, v.BaseSHA)
+	patch, files, treeSHA, err := v.Repo.PatchWithTree(ctx, v.BaseSHA)
 	if err != nil {
 		round.Verdict = "could not package the change"
 		return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, FailCheckpoint: true, Reason: "package the change: " + err.Error()}
@@ -603,7 +604,7 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		}
 	}
 
-	return v.runReviewGate(ctx, round, patch, files)
+	return v.runReviewGate(ctx, round, patch, files, treeSHA)
 }
 
 func (v *Validator) refreshMergeSetup(ctx context.Context, round *task.Round) *Outcome {

@@ -12,20 +12,20 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch []byte, files []string) Outcome {
+func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch []byte, files []string, treeSHA string) Outcome {
 	if v.reviewsUsed >= 1 {
 		v.postFixChecksPassed = true
 		return v.finishVerified(ctx, round, patch, files, false)
@@ -79,21 +79,36 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	if !shouldFix {
 		return v.finishVerified(ctx, round, patch, files, false)
 	}
-	combined := append(slices.Clone(activeBlocking), activeMinors...)
-	v.recordActionableFindings(combined)
-	round.Verdict = reviewVerdict(len(activeBlocking), len(activeMinors))
-	v.checkFixes = 0
+	var toFix, fixBlocking, fixMinors []coderabbit.Finding
 	agentReason := fmt.Sprintf("fixing %d minor finding(s)", len(activeMinors))
 	if len(activeBlocking) > 0 {
+		toFix = activeBlocking
+		fixBlocking = activeBlocking
 		agentReason = fmt.Sprintf("fixing %d blocking finding(s)", len(activeBlocking))
+	} else {
+		toFix = activeMinors
+		fixMinors = activeMinors
 	}
-	numbered := NumberFindings(combined)
+	v.recordActionableFindings(toFix)
+	round.Verdict = reviewVerdict(len(fixBlocking), len(fixMinors))
+	v.checkFixes = 0
+	var reviewDiff *gitx.ReviewDiff
+	if v.StageReviewDiff != nil && treeSHA != "" {
+		stagedDiff, serr := v.StageReviewDiff(ctx, v.reviewBaseSHA(), treeSHA)
+		if ctx.Err() != nil {
+			return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
+		}
+		if serr == nil && len(stagedDiff.Chunks) > 0 {
+			reviewDiff = &stagedDiff
+		}
+	}
+	numbered := NumberFindings(toFix)
 	v.verifiedPatch, v.verifiedFiles, v.pendingFindings = patch, files, numbered
 	return Outcome{
 		Kind:        KindRetry,
-		Feedback:    v.feedback().Review(numbered),
+		Feedback:    v.feedback().ReviewWithDiff(numbered, reviewDiff),
 		AgentReason: agentReason,
-		FixItems:    buildFixItems(activeBlocking, activeMinors),
+		FixItems:    buildFixItems(fixBlocking, fixMinors),
 	}
 }
 
@@ -140,14 +155,10 @@ func progressItemFromFinding(kind string, f coderabbit.Finding) task.ProgressIte
 }
 
 func reviewVerdict(blocking, minors int) string {
-	switch {
-	case blocking > 0 && minors > 0:
-		return fmt.Sprintf("%d blocking, %d minor findings", blocking, minors)
-	case blocking > 0:
+	if blocking > 0 {
 		return fmt.Sprintf("%d blocking findings", blocking)
-	default:
-		return fmt.Sprintf("%d minor findings", minors)
 	}
+	return fmt.Sprintf("%d minor findings", minors)
 }
 
 func (v *Validator) applyFindingVerdicts(reports []agy.ThreadReport) {

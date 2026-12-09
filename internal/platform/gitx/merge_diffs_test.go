@@ -298,7 +298,7 @@ func TestDiffChunkingMinifiedLinesHeaderBoundsAndIndexTruncation(t *testing.T) {
 	file1 := fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n+clean\n", tokPath, tokPath, tokPath, tokPath)
 	file2 := "diff --git a/second.txt b/second.txt\n--- a/second.txt\n+++ b/second.txt\n@@ -1 +1 @@\n+" + strings.Repeat("b", 22*1024) + "\n"
 	file3 := "diff --git a/third.txt b/third.txt\n--- a/third.txt\n+++ b/third.txt\n@@ -1 +1 @@\n+" + strings.Repeat("c", 22*1024) + "\n"
-	chunks, idxText, err := writeChunkedDiff(diffDir, "change-a", "111", "222", []byte(file1+file2+file3))
+	chunks, idxText, err := writeChunkedDiff(diffDir, "change-a", "111", "222", []byte(file1+file2+file3), 0o600)
 	if err != nil || len(chunks) != 2 {
 		t.Fatalf("writeChunkedDiff(withheld + two 22KiB files) chunks=%d err=%v; want 2 chunks", len(chunks), err)
 	}
@@ -399,5 +399,236 @@ func TestWriteMergeDiffsAndPrepareMergeErrorPaths(t *testing.T) {
 	}
 	if err := os.RemoveAll(syncDir); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWriteReviewDiffRenamesCopiesPermissionsScrubbingAndRegeneration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r, _ := newRepo(t)
+
+	origBody := strings.Join([]string{
+		"package demo",
+		"",
+		"func Alpha(x int) int {",
+		"\tif x < 0 {",
+		"\t\treturn -x",
+		"\t}",
+		"\treturn x * 2",
+		"}",
+		"",
+	}, "\n")
+	splitBody := strings.Join([]string{
+		"package demo",
+		"",
+		"func Beta(a, b int) int {",
+		"\tsum := a + b",
+		"\tfor i := range 5 {",
+		"\t\tsum += i",
+		"\t}",
+		"\treturn sum",
+		"}",
+		"",
+	}, "\n")
+	writeFile(t, filepath.Join(r.WorkTree, "orig.go"), origBody)
+	writeFile(t, filepath.Join(r.WorkTree, "split_src.go"), splitBody)
+	baseSHA := commit(t, r, "keep.go", "package demo\n")
+
+	// 100% pure rename (orig.go -> renamed.go), modified source + copy (split_src.go -> split_copy.go),
+	// untracked new file, credential-bearing file, and large file forcing multi-chunk + review-index.txt.
+	if err := os.Remove(filepath.Join(r.WorkTree, "orig.go")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(r.WorkTree, "renamed.go"), origBody)
+	writeFile(t, filepath.Join(r.WorkTree, "split_src.go"), splitBody+"\n// modified\n")
+	writeFile(t, filepath.Join(r.WorkTree, "split_copy.go"), splitBody)
+	writeFile(t, filepath.Join(r.WorkTree, "brand_new.go"), "package demo\nfunc Fresh() {}\n")
+	synTok := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("c3D4", 9)
+	writeFile(t, filepath.Join(r.WorkTree, "secret_fixture.go"), "package demo\nconst tok = \""+synTok+"\"\n")
+	var big strings.Builder
+	for i := range 1200 {
+		fmt.Fprintf(&big, "line-%04d: %s\n", i, strings.Repeat("z", 36))
+	}
+	writeFile(t, filepath.Join(r.WorkTree, "large.txt"), big.String())
+
+	_, _, treeSHA, err := r.PatchWithTree(ctx, baseSHA)
+	if err != nil {
+		t.Fatalf("PatchWithTree() = %v", err)
+	}
+
+	diffDir := filepath.Join(t.TempDir(), "diffs")
+	if err := os.MkdirAll(diffDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keepMerge := filepath.Join(diffDir, "change-a-001.diff")
+	staleReview := filepath.Join(diffDir, "review-999.diff")
+	if err := os.WriteFile(keepMerge, []byte("merge diff\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleReview, []byte("stale\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	rd, err := r.WriteReviewDiff(ctx, baseSHA, treeSHA, diffDir)
+	if err != nil {
+		t.Fatalf("WriteReviewDiff() = %v", err)
+	}
+	if rd.Dir != diffDir || rd.BaseSHA != baseSHA || rd.TreeSHA != treeSHA || len(rd.Chunks) < 2 || rd.IndexFile != "review-index.txt" {
+		t.Fatalf("WriteReviewDiff() = %+v; want multi-chunk diff with review-index.txt", rd)
+	}
+	if _, err := os.Stat(staleReview); !os.IsNotExist(err) {
+		t.Fatalf("stale review-999.diff was not removed: %v", err)
+	}
+	if _, err := os.Stat(keepMerge); err != nil {
+		t.Fatalf("change-a-001.diff should be preserved: %v", err)
+	}
+
+	var allChunks strings.Builder
+	var allFiles []string
+	for _, ch := range rd.Chunks {
+		p := filepath.Join(diffDir, ch.Name)
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o400 {
+			t.Fatalf("%s mode = %04o, want 0400", ch.Name, info.Mode().Perm())
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), synTok) {
+			t.Fatalf("%s leaked synthetic token", ch.Name)
+		}
+		allChunks.Write(raw)
+		allFiles = append(allFiles, ch.Files...)
+	}
+	for _, wantFile := range []string{"renamed.go", "split_copy.go", "brand_new.go", "large.txt"} {
+		if !slices.Contains(allFiles, wantFile) {
+			t.Fatalf("staged chunks missing %q in files %v", wantFile, allFiles)
+		}
+	}
+	combined := allChunks.String()
+	for _, want := range []string{
+		"rename from orig.go",
+		"rename to renamed.go",
+		"copy from split_src.go",
+		"copy to split_copy.go",
+		"withheld: matched credential rule (GitHub token)",
+	} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("staged review diff missing %q", want)
+		}
+	}
+
+	idxPath := filepath.Join(diffDir, rd.IndexFile)
+	idxInfo, err := os.Stat(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idxInfo.Mode().Perm() != 0o400 {
+		t.Fatalf("review-index.txt mode = %04o, want 0400", idxInfo.Mode().Perm())
+	}
+	idxBytes, err := os.ReadFile(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxStr := string(idxBytes)
+	if strings.Contains(idxStr, synTok) || !strings.Contains(idxStr, "rename from orig.go -> renamed.go") || !strings.Contains(idxStr, "copy from split_src.go -> split_copy.go") {
+		t.Fatalf("review-index.txt mismatch:\n%s", idxStr)
+	}
+
+	// Regenerating over existing 0400 review-* files succeeds without EACCES.
+	if _, err := r.WriteReviewDiff(ctx, baseSHA, treeSHA, diffDir); err != nil {
+		t.Fatalf("second WriteReviewDiff() over 0400 files = %v", err)
+	}
+	// Removing the 0700 diffDir containing 0400 files succeeds cleanly.
+	if err := os.RemoveAll(diffDir); err != nil {
+		t.Fatalf("os.RemoveAll(diffDir with 0400 files) = %v", err)
+	}
+
+	// Pure quoted rename/copy parsing, chunk manifest formatting, and index capping.
+	fdRen := buildFileDiff([]byte("diff --git \"a/old dir/a.go\" \"b/new dir/b.go\"\nsimilarity index 100%\nrename from \"old dir/a.go\"\nrename to \"new dir/b.go\"\n"))
+	if fdRen.path != "new dir/b.go" {
+		t.Fatalf("buildFileDiff(pure quoted rename) path = %q, want new dir/b.go", fdRen.path)
+	}
+	fdCopy := buildFileDiff([]byte("diff --git \"a/src.go\" \"b/dst copy.go\"\nsimilarity index 100%\ncopy from \"src.go\"\ncopy to \"dst copy.go\"\n"))
+	if fdCopy.path != "dst copy.go" {
+		t.Fatalf("buildFileDiff(pure quoted copy) path = %q, want dst copy.go", fdCopy.path)
+	}
+	// Pure unquoted rename/copy with leading and trailing spaces preserves exact path across chunk metadata, index, and manifest.
+	spaceDiff := strings.Join([]string{
+		"diff --git a/old.go b/ new.go",
+		"similarity index 100%",
+		"rename from old.go",
+		"rename to  new.go",
+		"diff --git a/ src.go b/trailing.go ",
+		"similarity index 100%",
+		"copy from  src.go",
+		"copy to trailing.go ",
+		"",
+	}, "\n")
+	spaceDir := t.TempDir()
+	spaceChunks, spaceIdx, err := writeChunkedDiff(spaceDir, "review", baseSHA, treeSHA, []byte(spaceDiff), 0o400)
+	if err != nil {
+		t.Fatalf("writeChunkedDiff(space rename/copy) = %v", err)
+	}
+	if len(spaceChunks) != 1 || !slices.Equal(spaceChunks[0].Files, []string{" new.go", "trailing.go "}) {
+		t.Fatalf("space rename/copy chunks = %+v; want [\" new.go\", \"trailing.go \"]", spaceChunks)
+	}
+	if !strings.Contains(spaceIdx, "rename from old.go ->  new.go\n") || !strings.Contains(spaceIdx, "copy from  src.go -> trailing.go \n") {
+		t.Fatalf("space rename/copy index mismatch:\n%s", spaceIdx)
+	}
+	var mSpace strings.Builder
+	WriteChunkManifest(&mSpace, spaceDir, spaceChunks)
+	if !strings.Contains(mSpace.String(), ":  new.go, trailing.go \n") {
+		t.Fatalf("space rename/copy manifest = %q", mSpace.String())
+	}
+
+	var manyOrig strings.Builder
+	for i := range 22 {
+		fmt.Fprintf(&manyOrig, "rename from old/%02d_%s.go\nrename to new/%02d_😀%s.go\n", i, strings.Repeat("a", 45), i, strings.Repeat("b", 45))
+	}
+	var origIdx strings.Builder
+	writeChunkIndex(&origIdx, "review-001.diff", manyOrig.Len(), []string{"new.go"}, []byte(manyOrig.String()))
+	if !strings.Contains(origIdx.String(), "... (more renames/copies)") || !strings.Contains(origIdx.String(), "...") {
+		t.Fatalf("writeChunkIndex(>20 renames + long UTF-8) = %q", origIdx.String())
+	}
+
+	var mEmpty strings.Builder
+	WriteChunkManifest(&mEmpty, "/tmp/diffs", nil)
+	if mEmpty.String() != "- (none)\n" {
+		t.Fatalf("WriteChunkManifest(nil) = %q", mEmpty.String())
+	}
+	var mFull strings.Builder
+	WriteChunkManifest(&mFull, "/tmp/diffs", []DiffChunk{
+		{Name: "review-001.diff", Bytes: 12},
+		{Name: "review-002.diff", Bytes: 99, Files: []string{"a\nb.go", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"}},
+	})
+	if !strings.Contains(mFull.String(), "(no diff)") || !strings.Contains(mFull.String(), `a\nb.go`) || !strings.Contains(mFull.String(), ", ... (+1 more)") {
+		t.Fatalf("WriteChunkManifest(full) = %q", mFull.String())
+	}
+
+	// Error paths: missing args, invalid SHA, blocked MkdirAll, blocked chunk/index file.
+	if _, err := r.WriteReviewDiff(ctx, "", treeSHA, t.TempDir()); err == nil {
+		t.Fatal("WriteReviewDiff(empty baseSHA) succeeded, want error")
+	}
+	if _, err := r.WriteReviewDiff(ctx, baseSHA, "not-a-sha", t.TempDir()); err == nil {
+		t.Fatal("WriteReviewDiff(invalid treeSHA) succeeded, want error")
+	}
+	blocker := filepath.Join(t.TempDir(), "file")
+	writeFile(t, blocker, "x\n")
+	if _, err := r.WriteReviewDiff(ctx, baseSHA, treeSHA, filepath.Join(blocker, "sub")); err == nil {
+		t.Fatal("WriteReviewDiff(diffDir under file) succeeded, want error")
+	}
+	for _, blockedName := range []string{"review-001.diff", "review-index.txt"} {
+		bDir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(bDir, blockedName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.WriteReviewDiff(ctx, baseSHA, treeSHA, bDir); err == nil {
+			t.Fatalf("WriteReviewDiff(blocked %s) succeeded, want error", blockedName)
+		}
 	}
 }

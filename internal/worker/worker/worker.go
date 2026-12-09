@@ -159,15 +159,12 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 		return task.Result{}, fmt.Errorf("slot directory %s is not a directory", slotWork)
 	}
 	readOnlyDirs := slices.Clone(w.ReadOnlyDirs)
-	var diffDir string
-	if (t.PR != nil && t.PR.BaseSHA != "") || t.Resume {
-		diffDir, err = run.MakeDiffDir()
-		if err != nil {
-			return task.Result{}, err
-		}
-		defer os.RemoveAll(diffDir)
-		readOnlyDirs = append(readOnlyDirs, diffDir)
+	diffDir, err := run.MakeDiffDir()
+	if err != nil {
+		return task.Result{}, err
 	}
+	defer os.RemoveAll(diffDir)
+	readOnlyDirs = append(readOnlyDirs, diffDir)
 	logDir, err := run.MakeLogDir()
 	if err != nil {
 		return task.Result{}, err
