@@ -12,128 +12,341 @@ verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:antigra
 
 # How work flows
 
-Two parts share the work. The **orchestrator** finds tickets, holds the
-owner's GitHub login and does everything on GitHub in their name. The
-**worker** runs the agent, the repo's checks and the CodeRabbit CLI, and
-holds no GitHub token. Tasks reach the worker through a queue and come back
-as reports, with the files publishing reads. Neither trusts what the other
-wrote ([orchestrate](/workflows/orchestrate.md)).
+Two halves share the work across an explicit trust boundary. The
+**orchestrator** finds tickets and scheduled prompts, holds the owner's GitHub
+login, Jira token, and Teams webhook, runs read-only planning and context
+hydration, and performs every GitHub mutation in the owner's name. The
+**worker** runs `agy`, the target repo's setup and checks, and risk-tiered
+local CodeRabbit CLI review inside bounded parallel slots (`slot-1`..`slot-8`),
+holding no GitHub, Jira, or MCP credentials. Tasks cross to the worker through
+a queue and return as reports plus packaged artifacts; neither side trusts what
+the other wrote ([orchestrate](/workflows/orchestrate.md)).
 
 Where they run depends on the machine:
-- **Two users:** two processes. The worker runs as a user that can't read
-  the owner's login, and the orchestrator runs no agent code.
+- **Two users:** two processes. `agy-worker serve --connect` runs as
+  `agent-runner` (which cannot read the owner's GitHub login) over a Unix
+  domain socket, and `agy-orchestrator serve --worker-socket` runs no agent
+  code.
 - **A single-user Mac:** one program. `agy-orchestrator serve --shared-user`
-  runs the worker's loop in its own process, as the owner
-  ([worker](/modules/worker.md)).
+  (or `start --shared-user` under `launchd`) runs the worker's slot loop in its
+  own process, wires headless `planner.Agy` for read-only planning and
+  shared-checkout hydration, and optionally confines repo checks with macOS
+  Seatbelt (`sandbox_checks`, [worker](/modules/worker.md)).
+
+## End-to-end architecture and trust zones
+
+```mermaid
+flowchart TB
+    subgraph Triggers["Untrusted Triggers & Inputs"]
+        GH["GitHub Issues<br/>(assigned to owner + AGY)"]
+        JIRA["Jira Cloud<br/>(scoped or unscoped token)"]
+        SCHED["Scheduled Prompts<br/>(once / daily / weekly)"]
+        PRIN["GitHub PR Events<br/>(threads, CI checks, owner comments, /sync)"]
+        WH["Signed Webhooks<br/>(HMAC-SHA256 hint only)"]
+    end
+
+    subgraph OrchZone["Orchestrator Trust Zone (holds GitHub App/PAT login, Jira token, Teams webhook)"]
+        TICK["Orchestrator.Tick<br/>(collect → intake → step → notes → prune)"]
+        POOL["Async ModelPool (1..8)<br/>Route → Unified Hydrate (L1 Native + L2 MCP)<br/>→ Triage / GrillPlan / Discussion"]
+        STORE[("Task Table & Context Cache<br/>~/.agy-sdlc/orchestrator/<br/>store + prs/ + context/")]
+        PUB["Publisher & Resolver<br/>re-verify patch, 2-parent merge,<br/>Draft→Ready→Step 2 handoff"]
+        PAGE["Loopback Web UI (page)<br/>32B ephemeral URL key, CSP SHA-256"]
+        NOTIF["Notifications<br/>macOS + Teams Adaptive Cards"]
+    end
+
+    subgraph Boundary["Trust Boundary"]
+        Q[("Directory Queue or<br/>Group-ACL Unix Socket<br/>/v1/{claim,finish,attachment,cancelled}")]
+    end
+
+    subgraph WorkerZone["Worker Execution Zone (agent-runner: no GitHub/Jira/MCP creds; --shared-user: owner OS user)"]
+        SLOTS["Parallel Worker Slots (slot-1..slot-8, default 3)<br/>locked per slot, checkout in <work>/slot-<N>/<task>"]
+        AGY["Headless agy (--sandbox)<br/>SlotSettings + TreeCommandRules<br/>mcp(*) denied, sibling slots denied"]
+        VAL["Validator & Repo Checks<br/>HEAD + 2-tier path + symlink + secretscan<br/>optional Seatbelt + 0/1-pass CLI review"]
+        COPIES[("Hardened Bare Repo Copies<br/>~/.agy-sdlc/state/copies/<br/>remote ls-remote verified")]
+        TMP["Staged Read-Only Inputs (0400)<br/>/tmp/agy-{ctx,diff,logs}-*"]
+    end
+
+    GH & JIRA & SCHED & PRIN --> TICK
+    WH -. "wake pass" .-> TICK
+    TICK <--> STORE
+    TICK <--> POOL
+    PAGE <--> STORE
+    TICK -->|"task + bounded context"| Q
+    Q -->|"claim + stream attachments"| SLOTS
+    COPIES --> SLOTS
+    TMP --> AGY
+    SLOTS --> AGY --> VAL
+    VAL -->|"report + result.json + change.patch"| Q
+    Q -->|"collect report"| TICK
+    TICK --> PUB
+    PUB -->|"push / PR / replies (defused + scanned)"| PRIN
+    TICK --> NOTIF
+```
+
+## Orchestrator record state machine
+
+Every ticket, scheduled prompt, or adopted pull request owns one record in the
+task table ([store](/modules/store.md)). Transitions are durable and append to
+the record's audit history:
+
+```mermaid
+stateDiagram-v2
+    [*] --> found: Ticket picked up / Schedule due
+    [*] --> published: adopt OWNER/REPO#N
+
+    found --> triaged: Triage workable (via ModelPool)
+    found --> declined: Triage unworkable
+    found --> queued: Scheduled prompt or no planner
+    found --> waiting: Unrouted / ambiguous repo / infra error
+
+    triaged --> planned: Plan ready (or TriageAndPlan)
+    triaged --> waiting: Plan failed / max replans
+
+    planned --> approval: Needs owner approval (immediate ask)
+    planned --> queued: Auto-approved kind/risk or no approval
+
+    approval --> triaged: Owner Q&A reply or /replan (Discussion)
+    approval --> found: Ticket title/body edited
+    approval --> queued: Owner /approve (ticket, CLI, or page)
+
+    queued --> verified: Worker ready_for_pr or unreviewed
+    queued --> queued: Transient failure (RetryBackoff, up to max_attempts)
+    queued --> waiting: needs_human / cancelled / paused / exhausted retries
+
+    verified --> published: PR opened (Draft or held Draft)
+    verified --> merged: Branch-only schedule (no_pr) pushed
+    verified --> waiting: Publish failed after cap
+
+    published --> fixing: Resolve planned fix round or base sync
+    published --> waiting: Handoff (needs-human) / spend or round cap / unreadable PR
+    published --> dropped: Owner drop (PR disconnected)
+    published --> merged: PR merged on GitHub
+    published --> closed: PR closed on GitHub
+
+    fixing --> published: Fix pushed & replies posted (or transient retry)
+    fixing --> waiting: Fix needs_human / cancelled / cap
+
+    waiting --> found: Retry --reset / unrouted ticket edited
+    waiting --> planned: Retry (KeepPlan) / Continue (saved patch)
+    waiting --> published: Owner review or unedited PR comment lifts needs-human
+    waiting --> closed: Pre-PR cancel (unlabel + ClearState)
+
+    dropped --> published: Owner adopt (reconnect)
+    declined --> found: Owner retry
+
+    merged --> [*]
+    closed --> [*]
+```
+
+## A pull request's life (two-step promotion and fix rounds)
+
+```mermaid
+flowchart LR
+    subgraph Draft["Phase 1: Draft PR (zero CodeRabbit PR comments)"]
+        OPEN["Open Draft PR<br/>banner + agent-authored + bot commit author"]
+        HELD{"Held Draft?<br/>unreviewed OR bypassed<br/>blocking CLI OR review-held path"}
+        HOLD["Label needs-human<br/>assign owner + handoff comment<br/>stays Draft until owner acts"]
+        DCI["Wait for counted CI checks (1h grace)<br/>+ Gate A base sync if behind<br/>(failing CI starts fix round)"]
+        OPEN --> HELD
+        HELD -->|yes| HOLD
+        HELD -->|no| DCI
+    end
+
+    subgraph Step1["Step 1: MarkReady"]
+        MR["Checkpoint ReadyAt<br/>GraphQL markPullRequestReadyForReview<br/>(no reviewers pinged yet)"]
+    end
+
+    subgraph Ready["Phase 2: Ready for Review"]
+        CR["Ask @coderabbitai review (unless coderabbit_off or clean merge)<br/>Ask @coderabbitai verify once/PR if coderabbit_verify + medium/high risk"]
+        RWAIT["Wait for Ready CI checks (1h grace)<br/>+ CodeRabbit review (30m grace + 2m settle)"]
+        CR --> RWAIT
+    end
+
+    subgraph Step2["Step 2: HandOffReview"]
+        HO["Request configured reviewers<br/>Post ReadyNote (ReadyMarker)<br/>Notify owner (macOS + Teams)"]
+    end
+
+    subgraph Loop["Phase 3: Post-Handoff Fix Rounds & Base Syncs"]
+        FIX["Review threads (owner / CodeRabbit / backed teammate)<br/>Failing CI checks (with Actions log tail)<br/>Unedited top-level owner comments<br/>Conflicts (10m settle / 30m cap) & Gate B/C or /sync"]
+        HAND["Handoff (needs-human)<br/>at max_rounds (5), spend cap, needs_person,<br/>3 failed attempts, truncated threads/comments"]
+        END["Merged or Closed<br/>(or dropped via drop)"]
+    end
+
+    DCI --> MR --> CR
+    RWAIT -->|"clean & settled"| HO --> FIX
+    RWAIT -->|"findings / CI failure"| FIX
+    FIX -->|"new head"| CR
+    FIX --> HAND
+    HAND -->|"owner review or unedited comment"| FIX
+    FIX --> END
+```
+
+1. **Draft phase (zero CodeRabbit PR usage).** Publishing opens the pull request
+   as a draft—or ready without pinging human reviewers where the repository
+   cannot open drafts ([publish](/workflows/publish.md)). It acts in the owner's
+   name through the App or a fine-grained PAT (`auth_mode: "token"`,
+   [app](/modules/app.md)), marked by a banner, the `agent-authored` label, and
+   (in `app` mode) the bot as commit author.
+   - **Held drafts** (when the change is `unreviewed`, has bypassed blocking CLI
+     findings, or edits a review-held path) are labeled `needs-human`, assigned
+     to the owner immediately, and stay Draft until the owner intervenes.
+   - **Normal drafts** spend zero CodeRabbit PR comments: they wait for counted
+     CI checks (up to `checkGrace = 1h`, turning failures into fix rounds) and
+     run Gate A base sync if behind a branch requiring currency.
+2. **Step 1 (`MarkReady`) and Ready phase.** Once Draft checks and Gate A sync
+   settle, Step 1 checkpoints `ReadyAt` and marks the pull request Ready for
+   Review without requesting human reviewers or notifying the owner. On Ready,
+   the resolver posts `@coderabbitai review` for each unreviewed non-clean-merge
+   head (unless `coderabbit_off`) and—once per pull request when
+   `coderabbit_verify` is enabled and triage risk is `medium` or `high`—posts
+   `@coderabbitai verify`.
+3. **Step 2 (`HandOffReview`).** Once Ready CI checks and CodeRabbit review
+   (or `reviewGrace = 30m` + `reviewSettle = 2m` timeout, or a verified clean
+   3-way merge of an already-reviewed Ready head) settle with nothing left to
+   fix, Step 2 requests the repository's configured `reviewers`, posts
+   `ReadyNote` (`ReadyMarker`), queues a ticket ready-for-review note, and
+   notifies the owner on macOS and Teams.
+4. **Fix rounds.** Unresolved threads from the owner or CodeRabbit (or a
+   teammate's backed by the owner or CodeRabbit), failing counted CI checks
+   (with bounded Actions job-log tails), unedited top-level owner conversation
+   comments (`P1`…), and base-branch conflicts or sync requests (`/sync`,
+   Gate B, Gate C) become a `KindResolve` task through the queue. Worker resolve
+   runs skip local CodeRabbit CLI review cleanly (`review_skipped_reason:
+   "resolve"`), run the repo's checks, give each item a verdict (`fixed`,
+   `invalid`, or `needs_person`), and publish a push (or verified 2-parent merge
+   with `Agy-Sync:` / `Agy-Round:` trailers) plus per-thread replies and a
+   consolidated `RoundReply` ([resolve](/workflows/resolve.md)).
+5. **Handoff.** The pull request goes to the owner (`needs-human`, assigned,
+   comment explaining why, macOS + Teams notification) when:
+   - `max_rounds` (`5` by default) is reached since the owner's last review, or
+     the ticket hits its spend cap;
+   - a round or item needs the owner's decision (`needs_person` or `needs_human`);
+   - a fix round fails 3 times on one head;
+   - the pull request has more threads or comments than the resolver reads
+     (truncated fail-closed guard);
+   - or the orchestrator fails 10 times in a row to publish or act on it, or
+     cannot read it for a day ([orchestrate](/workflows/orchestrate.md)).
+
+   The owner's next GitHub review **or** an unedited top-level owner PR
+   conversation comment lifts `needs-human`, resets round/failure counters, and
+   starts rounds again.
+6. **The end (or disconnect).** Once merged or closed on GitHub (or pushed for a
+   branch-only `no_pr` schedule), the record ends and the ticket never starts
+   again. An owner can also `cancel` a pre-PR ticket (unlabeling `AGY` /
+   `repo:<name>`, clearing local state, and closing the record) or `drop` an
+   open PR into `dropped` to pause automation and reconnect later with `adopt`.
+
+## Worker verification and risk-tiered review pipeline
+
+Inside each isolated worker slot, `Validator.VerifyRound` enforces a strict,
+deterministic order after every `agy` turn ([run](/workflows/run.md)):
 
 ```mermaid
 flowchart TD
-    TK["ticket, assigned to the owner and labeled AGY"] --> ORCH["orchestrator: triage, plan,<br/>the owner's approval when needed"]
-    ORCH -->|task| Q[(queue)]
-    Q --> RUN["worker: run<br/>clone, agy edits, checks, CodeRabbit CLI"]
-    RUN -->|a new task that needs a person, or failed 3 times| NOTE[a note on the ticket]
-    RUN -->|ready_for_pr| PUB["orchestrator: publish<br/>re-verify, push in the owner's name"]
-    RUN -->|unreviewed| PUB
-    PUB --> PR["pull request on agy/KEY,<br/>a draft until CodeRabbit has had its say"]
-    PUB -->|unreviewed| HELD["a draft held for the owner,<br/>needs-human, assigned to them"]
-    PR --> RES["orchestrator: resolve, every pass<br/>ask CodeRabbit, make ready, plan a round"]
-    RES -->|threads to fix| Q
-    RES -->|a cap, a thread for the owner or repeated failure| HO["handoff: needs-human,<br/>assigned to the owner"]
+    START["Checkout into <work>/slot-<N>/<task><br/>(via verified bare Copy; optional seed patch / 3-way merge)"]
+    ESC["Check committed escaping symlinks<br/>+ stage PlanTargets drift + 0400 context dir"]
+    TURN["Headless agy turn (SlotSettings + TreeCommandRules)<br/>soft-denial 1× recovery + context-reset check"]
+    PRE["Pre-check guards<br/>HEAD unmoved · no hard-protected edits · no conflict markers"]
+    CHK["Target repo Checks (optional Seatbelt)<br/>+ post-merge Setup refresh if tree changed"]
+    POST["Post-check guards<br/>HEAD · hard-protected + review-held os.Root check ·<br/>conflicts · added symlinks · secretscan"]
+    FIXLOOP{"Failed checks,<br/>symlinks, or secrets?"}
+    CLEAN{"Clean 3-way<br/>merge unchanged?"}
+    OFF{"coderabbit_off?"}
+    NOPR{"no_pr AND<br/>review-held edit?"}
+    ALW{"Edited .coderabbit.yaml<br/>(AlwaysHeld)?"}
+    SKIP{"KindResolve OR<br/>(KindNew + low risk)?"}
+    CLI["1 Fresh Local CodeRabbit CLI Pass (--deep --fresh)<br/>3× transient connection backoff (15s/45s/90s) + rate-limit waits<br/>pre/post tree digest tampering guard"]
+    FIND{"Blocking findings<br/>(excl. Question:)?"}
+    RFIX["At most 1 post-review fix turn<br/>(staged 0400 review-NNN.diff + bright-line scope rule)<br/>re-run checks & guards"]
+    READY["Outcome: ready_for_pr<br/>(with optional BypassedFindings / HeldFiles)"]
+    UNREV["Outcome: unreviewed<br/>(opens as held Draft PR)"]
+    HUMAN["Outcome: needs_human<br/>(no patch if secrets leaked)"]
+
+    START --> ESC --> TURN --> PRE --> CHK --> POST --> FIXLOOP
+    FIXLOOP -->|"yes & checkFixes < max_check_fixes (5)"| TURN
+    FIXLOOP -->|"exhausted"| HUMAN
+    FIXLOOP -->|"pass"| CLEAN
+    CLEAN -->|yes| READY
+    CLEAN -->|no| NOPR
+    NOPR -->|yes| HUMAN
+    NOPR -->|no| OFF
+    OFF -->|yes| UNREV
+    OFF -->|no| ALW
+    ALW -->|yes| UNREV
+    ALW -->|no| SKIP
+    SKIP -->|"yes (resolve / low_risk)"| READY
+    SKIP -->|no| CLI --> FIND
+    FIND -->|"clean / questions only"| READY
+    FIND -->|"yes (1st time)"| RFIX --> PRE
+    FIND -->|"unanswered / reverted"| HUMAN
 ```
-
-## A pull request's life
-
-1. **A draft.** Publishing opens the pull request as a draft, or ready where
-   the repository can't have drafts ([publish](/workflows/publish.md)). It
-   is in the owner's name, through the App (or a fine-grained personal access
-   token in `auth_mode: "token"`, [app](/modules/app.md)), and marked as the
-   agent's work by a banner, the `agent-authored` label and, in `app` mode, the
-   bot as the commits' author. CodeRabbit doesn't review a draft unless asked,
-   so the orchestrator asks it once per head, with `@coderabbitai review`.
-2. **Ready for review.** Once CodeRabbit has reviewed the head and nothing
-   is left to fix, or 30 minutes pass without a review, the draft goes ready
-   and the repository's reviewers are asked. The owner, its author in
-   GitHub's eyes, hears through a notification on their Mac. A change that
-   went up unreviewed, with CodeRabbit off for its repo or a review that
-   failed, is different: it is handed to the owner at once and stays a
-   draft until they make it ready ([publish](/workflows/publish.md)).
-3. **Fix rounds.** Unresolved threads from the owner or CodeRabbit become a
-   fix round, and so do a teammate's once the owner or CodeRabbit backs
-   them. A round is a resolve task, through the queue, which the worker runs
-   on the pull request's branch with the same checks. The agent gives each
-   thread a verdict. Publishing pushes the fix and answers every thread: the
-   fix and its commit, the reason a thread was mistaken, or the question
-   for the owner ([resolve](/workflows/resolve.md)).
-4. **A handoff.** The pull request goes to the owner, labeled `needs-human`,
-   assigned to them, and with a comment that says why, and the owner is
-   notified. That happens:
-   - at `max_rounds` (`5` by default) since the owner's last review, or at the ticket's spend
-     cap;
-   - when a round needs a person, or a thread needs the owner's decision;
-   - when a round fails 3 times on one head;
-   - when the pull request has more threads than the resolver reads;
-   - or when the orchestrator's own steps on it keep failing: publishing,
-     or acting on its review, 10 times in a row, or reading it for a day
-     ([orchestrate](/workflows/orchestrate.md)).
-
-   The owner's next review starts rounds again.
-5. **The end.** Once the pull request is merged or closed, its record ends,
-   and the ticket never starts again.
 
 ## The files and records
 
-| File | Written by | Read by | Holds |
+| File / Directory | Written by | Read by | Holds |
 |---|---|---|---|
-| the task | the orchestrator, into the queue, or `resolve` into a task file; or a person | the worker | the [task](/modules/task.md): repo, base branch, ticket text, plan, budget, when this run of it was issued, and for a fix round the pull request and its threads |
-| the report | the worker, into the queue | the orchestrator | the task, the outcome and the reason, which move only the record waiting for them |
-| `result.json` | the worker | the orchestrator, publishing and resolve | the outcome, the reason, every round's checks and review, the tokens and reviews used, and for a fix round which threads were fixed |
-| `change.patch` | the worker | publishing | the binary diff of the verified change against its parent commit |
-| the task table | the orchestrator | the orchestrator | a [record](/modules/store.md) per ticket: its state and history, its pull request, its spend, and the messages waiting to be posted |
-| the publish record | publishing | publishing | which run it publishes, by when its task was issued, what was pushed and opened, and which steps failed, so a retry redoes only those |
-| `prs/<repo>-<N>.json` | resolve | resolve | when it first saw the pull request's head, when it asked CodeRabbit about it, and a handoff it hasn't finished |
-| `<task>.attempts.json` | resolve | resolve | how often a fix round has failed on one commit |
+| queued task | orchestrator (or `resolve` / hand-written) | worker | [task](/modules/task.md): repo, resolved `repo_config`, base branch, risk, ticket text, plan, `plan_targets`, approved defaults, bounded `context`, budget, issued time, and for a fix round the PR, threads, checks, owner comments, and `base_sha` |
+| queue report (`done/`) | worker | orchestrator | task metadata, outcome, reason, and bounded `DoneTelemetry`; moves only the record waiting for that task |
+| `result.json` | worker | orchestrator, publish, resolve | outcome, reason, `review_skipped_reason`, every round's checks and review stats, fixed/declined/bypassed findings, `protected_files`, tokens, and per-item verdicts |
+| `change.patch` | worker | publish | binary diff of the verified change against its parent commit (withheld on credential findings) |
+| `progress.json` & `attempts/` | worker | page, `show` | live stage, step breadcrumbs, addressing items, round/token counters, and archived prior pass outputs (up to 10) |
+| task table (`table/`) | orchestrator | orchestrator, page, usage | one [record](/modules/store.md) per ticket, schedule, or adopted PR: state, history, PR, plan/questions/discussion, spend, usage, and pending notes |
+| publish record (`published/`) | publish | publish | run identity (`issued`), what was pushed/opened/replied, held paths, and partial failures so retries redo only incomplete steps |
+| `prs/<repo>-<N>.json` | flow / resolve | flow / resolve | `SeenDraft`, `ReadyAt`, `ReadyHandedOff`, `Risk`, `VerifyAskedAt`, `Unreviewed`, `Adopted`/`Branch`, conflict/sync tracking (`CleanMergeHead`, `DraftSynced`, `ApprovedSyncAt`), `OwnerCommentID`, `AnsweredCommentIDs`, `RoundSeq`, and deduplicated PR review telemetry |
+| `<task>.attempts.json` | resolve | resolve | consecutive fix-round failure count on one head commit |
+| `context/<lower(id)>/` | hydrator | planner, orchestrator, worker socket | canonical hydrated `bundle.json`, downloaded attachments, and fenced `.md` overflow files |
+| `hydrator-mcp.json` | orchestrator (`hydrator mcp sync`) | orchestrator, page | `0600` catalog of active allowlisted/read-only MCP tools with connection details stripped |
+| `requests/` & `page.url` | CLI / `serve` | `serve` / `page` | live CLI action requests (`approve`, `retry`, `pause`, `cancel`, `drop`, `adopt`, `model pick`) and the mode-`600` loopback page URL with ephemeral 32-byte key |
 
 Where they live:
-- **The worker's checkouts** are under the **work root**,
-  `~/.agy-sdlc/work/<task>`, the only place `agy` may write.
-- **Its git directories and outputs** are under the **state root**,
-  `~/.agy-sdlc/state`, out of the agent's reach ([run](/workflows/run.md)).
-  So is the copy of each repo it keeps between runs, in `copies/`, which a
-  run fetches into and clones from ([gitx](/modules/gitx.md)).
-- **The queue** is `~/.agy-sdlc/queue`. When the worker runs as its own
-  user, the queue stays the orchestrator's: the worker claims tasks and
-  hands in reports, with the outputs publishing reads, through a Unix socket
-  the orchestrator serves ([queue](/modules/queue.md)).
-- **Everything else** is in the orchestrator's own state,
-  `~/.agy-sdlc/orchestrator`: the table, the publish records, the planned
-  rounds, `prs/` and the locks.
+- **Work root (`~/.agy-sdlc/work/`):** isolated slot checkouts at
+  `~/.agy-sdlc/work/slot-<slot>/<lower(task)>`, the only checkout directory
+  `agy` may write in that slot (`SlotSettings` denies sibling slots).
+- **State root (`~/.agy-sdlc/state/`):** out of `agy`'s reach via `SlotSettings`
+  (`write_file(<state>)` and `read_file(<state>/plans)` denied; note that when
+  `sandbox_checks` is off, repo check processes run without Seatbelt and in
+  `--shared-user` mode share the owner's OS file access, which is why the
+  publisher keeps its own state and re-verifies outputs)
+  ([run](/workflows/run.md)): per-task `<task>/{git,out,out.stage,attempts,last-result.json}`,
+  hardened bare repo copies in `copies/`, read-only planning checkouts and logs
+  in `plans/`, per-slot JSON schemas in `schemas/slot-<slot>-*.json`, and
+  worker locks in `locks/`.
+- **Staged read-only temp dirs (`/tmp/agy-{ctx,diff,logs}-*`):** task-scoped
+  `0700` directories with `0400` SHA-256-verified context attachments, rename/copy-aware
+  review diffs, and scrubbed check logs, removed on task exit.
+- **Queue (`~/.agy-sdlc/queue/`):** `pending/`, `claimed/`, `done/`, `cancel/`,
+  and `rejected/` (plus `paused` marker). When the worker runs as its own user,
+  the queue stays private to the orchestrator and the worker reaches it through
+  a group-restricted Unix socket (`POST /v1/{requeue,claim,finish,cancelled,attachment}`,
+  [queue](/modules/queue.md)).
+- **Orchestrator state (`~/.agy-sdlc/orchestrator/`):** `table/`, `published/`,
+  `tasks/`, `prs/`, `context/`, `requests/`, `locks/`, `hydrator-mcp.json`, and
+  `page.url`.
 
 ## Trust boundaries
 
 | Process | Runs agent-written code | Holds | Trusts |
 |---|---|---|---|
-| the worker: `agy-worker serve`, or `run` by hand, or with `--shared-user` the orchestrator's own process | yes: the agent itself, the repo's setup and checks | its own sign-ins, to agy and CodeRabbit, any MCP keys it is given, and the SSH agent, for the clone alone ([Machine setup](/tooling/machine-setup.md)). No GitHub token: it refuses to start as a user that can read the owner's login, unless `--shared-user` says this is a single-user machine | nothing the agent says; it reads the working tree |
-| the orchestrator: `agy-orchestrator serve`, or `publish` and `resolve` by hand | only with `serve --shared-user`, which runs the worker's loop in its process | the owner's GitHub login: in `app` mode an 8-hour token it renews, which can do what the owner, the App's permissions and its installations all allow, or in `token` mode a fine-grained personal access token scoped to its chosen repositories and permissions ([githubauth](/modules/githubauth.md), [app](/modules/app.md)) | nothing in the worker's reports and outputs: publishing re-checks the parent commit, the patch and every text it posts, and resolve counts only threads the owner or CodeRabbit started or backed |
+| **Worker** (`agy-worker serve`, `run` by hand, or `--shared-user` inside `agy-orchestrator serve`) | yes: `agy`, target repo setup and checks (optionally under macOS Seatbelt) | its own sign-ins to `agy` and CodeRabbit, plus SSH agent for clones/fetches alone ([Machine setup](/tooling/machine-setup.md)). Holds **no** GitHub, Jira, or MCP credentials in two-user `agent-runner` mode (`mcp(*)` denied; refuses to start as a user that can read the owner's GitHub login without `--shared-user`). In `--shared-user` mode on a single-user Mac, agent-written checks run as the owner and can read the owner's GitHub login unless narrowed by Seatbelt `sandbox_checks` | nothing `agy` reports and nothing inside `copies/`; reads the working tree directly and verifies remote commits via `ls-remote` |
+| **Orchestrator** (`agy-orchestrator serve`, or `publish` / `resolve` by hand) | only with `serve --shared-user` (worker slots); read-only `planner.Agy` and opt-in Layer 2 `hydrator` run with `write_file(*)` and `command(*)` denied and post-run `checkReadOnly` | the owner's GitHub login (`app` mode 8-hour renewing token or `token` mode fine-grained PAT), Jira API token, Teams webhook URL, and local MCP discovery metadata | nothing in webhooks, tickets, worker reports, or worker outputs: publishing independently re-verifies parent commits, 2-parent merges, symlinks, protected/held paths, and credentials, and resolve trusts only owner/CodeRabbit/backed threads and unedited owner comments |
 
-*Why the split:* the worker executes code the agent wrote, as its own user
-and with network access, and a process it starts can outlive it. On the same
-user as the owner's login, that code could read the login. So the worker
-belongs to a user that can't, and the orchestrator, which needs the login,
-runs no agent code ([Security](/standards/security.md)). A single-user
-machine has no such user: whichever process starts the checks, they run as
-the owner and can read the login. There the orchestrator runs the tasks
-itself, which `serve --shared-user` acknowledges, and the separate worker
-stays for a second user.
+*Why the split:* the worker executes code the agent wrote, with network access,
+and a process a check spawns can outlive it. Running as the same OS user as the
+owner's GitHub login exposes that login unless separated by a second user
+(`agent-runner`) over the Unix socket—or narrowed on a single-user Mac with
+`--shared-user` + `sandbox_checks` ([Security](/standards/security.md)).
 
 ## By hand
 
-Each step also runs as a command of its own, joined by the same files:
+Each worker stage also runs as a standalone command over the same contracts:
 
 ```sh
-agy-worker run --task FILE                # as the worker's user
-agy-worker publish --task FILE            # needs the owner's GitHub login
-agy-worker resolve --repo NAME --pr N     # plans a round into <state>/tasks/
+agy-worker run --shared-user --task FILE       # or without --shared-user as agent-runner
+agy-worker publish --task FILE                 # needs the owner's GitHub login
+agy-worker resolve --repo NAME --pr N [--sync] # plans a round into <state>/tasks/
 ```
 
-They exit `0` when done: ready for a pull request, published, or nothing to
-do. They exit `2` when a person is needed, and `1` when they failed.
+Exit codes: `0` when done (`ready_for_pr`, published, planned, or nothing to
+do), `2` when a person is needed (`needs_human` or handoff), `3` when
+`agy-worker run` ends `unreviewed` (checks passed without CodeRabbit coverage),
+and `1` on error.

@@ -8,7 +8,7 @@ sensitivity: internal
 bundle: agy-sdlc
 status: stable
 generated: { by: human:jkjamies, at: 2026-10-15T20:51:00Z }
-verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }]
+verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }, { by: agent:antigravity, at: 2026-12-09T22:03:00Z }]
 ---
 
 # Releases
@@ -34,13 +34,13 @@ git push origin v0.1.0
 2. **runs the gate** on the tagged commit: `AGY_BROWSER_TESTS=1 make ci` and
    `git diff --exit-code` ([CI](/tooling/ci-gates.md));
 3. **builds both binaries** for Apple silicon and Intel Macs, with cgo off,
-   `-trimpath`, symbols stripped, and the tag stamped in as their version,
-   so `version` names it ([CLI](/modules/cli.md));
+   `-trimpath`, `-ldflags "-s -w -X main.version=${TAG}"` (symbols stripped,
+   tag stamped in as their version so `version` names it, [CLI](/modules/cli.md));
 4. **packs each Mac's pair** as `agy-sdlc_<tag>_darwin_<arch>.tar.gz`, with
    `arch` `arm64` or `amd64`, copies `scripts/install.sh`, and writes
    `SHA256SUMS` for them all;
-5. **creates the release** on this repository with `gh`, attaching the
-   tarballs, `SHA256SUMS` and `scripts/install.sh`.
+5. **creates the release** on this repository with `gh` (`--generate-notes`),
+   attaching the tarballs, `SHA256SUMS` and `scripts/install.sh`.
 
 ## How it is locked down
 
@@ -65,11 +65,13 @@ sh install.sh v0.1.0     # that release
 It:
 - **downloads with `gh`,** as the person running it, from
   `AGY_SDLC_REPO`, `jkjamies/agy-sdlc` by default;
-- **takes this Mac's build:** `uname -m` of `arm64` or `x86_64`, and only
-  on macOS;
+- **takes this Mac's build:** `uname -m` of `arm64`/`aarch64` or `x86_64`/`amd64`,
+  and only on macOS;
 - **holds the version** to a release's characters before it names a file;
 - **checks the tarball** against its one line in `SHA256SUMS` before
-  unpacking, and refuses a mismatch, a missing line or a repeated one;
+  unpacking in a mode-`700` temp dir (cleaned via `EXIT`/`HUP`/`INT`/`TERM`
+  traps), verifying each unpacked binary is a regular file and not a symlink,
+  and refusing a mismatch, a missing line or a repeated one;
 - **installs both binaries,** mode 755, into `AGY_SDLC_BIN`,
   `~/.local/bin` by default, each through a rename, so an orchestrator
   running then keeps the binary it started with;

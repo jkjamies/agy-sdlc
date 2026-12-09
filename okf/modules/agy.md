@@ -20,8 +20,15 @@ and `RunTurn`):
 
 ```sh
 agy -p <prompt> --output-format stream-json --json-schema <schema> --print-timeout 0s
-    [--model <model>] [--sandbox] [--settings <json>] [--conversation <id>]
+    [--model <model>] [--settings <json>] [--sandbox] [--conversation <id>]
 ```
+
+The package is decomposed across six cohesive files: `agy.go` (runner,
+envelopes, `Problem`, startup retry), `stream.go` (`Parse`, `streamState`,
+bounded `lineBuffer`, step usage accumulator, breadcrumbs), `denials.go`
+(`Denials`, `deniedStepTracker`), `model.go` (`Resolve`, `Models`), `schema.go`
+(`ReportSchema`, `ResolveSchema`), and `settings.go` (`ReadOnlySettings*`,
+`HydratorSettings*`, `TreeCommandRules`, `SlotSettings*`).
 
 The model, the sandbox, the inline `--settings` JSON (`Runner.Settings`) and
 the conversation are passed only when they are
@@ -41,7 +48,9 @@ pre-turn startup failures (where the context is active, `Stalled == 0`,
 `TimedOut == 0`, `len(Denied) == 0`, no `step_update` or `text_delta` arrived, `NumTurns == 0`,
 reported token usage is zero, and `Envelope.Error` or `Stderr` indicates a
 transient startup or upstream service/transport failure rather than a permanent
-CLI, schema, model, or auth error) up to 3 times with backoff `5s`, `15s`, `45s`
+CLI, schema, model, or auth error—evaluating `permanentStartupErrors` before
+`transientStartupErrors` so overlapping messages never retry, and only when
+`ExitCode != 0 || Envelope.Status == "ERROR"`) up to 3 times with backoff `5s`, `15s`, `45s`
 via `Runner.Sleep` (clamped against any remaining `MaxDuration` ceiling),
 resets per-attempt retained `Stdout`/`Stderr`, and writes scrubbed retry
 breadcrumbs when an optional step writer is supplied.
@@ -149,10 +158,11 @@ saying it is fetching them, is skipped, and a list of none is an error.
 
 *Why so many checks:* headless `agy` soft-denies a tool it lacks permission
 for. The run exits `0`, stderr says the tool was auto-denied, and a denied
-command can end the turn with no output at all. `Denials` (and `streamState`'s incremental stderr framing, surviving the `1 MiB`
-`maxRetainedStderr` cap up to `64` deduplicated, `240`-rune,
-[secretscan](/modules/secretscan.md)-scrubbed entries across chunk-split lines)
-reads those stderr lines (`required the "X" permission`) into `Run.Denied` so
+command can end the turn with no output at all. `Denials` reads raw stderr lines containing `"denied"` (extracting `X` when
+`required the "X" permission` matches, or trimming the line verbatim), while
+`streamState`'s incremental stderr framing (surviving the `1 MiB`
+`maxRetainedStderr` cap) deduplicates, caps at `64`, bounds to `240` runes, and
+scrubs entries via [secretscan](/modules/secretscan.md) into `Run.Denied` so
 the worker can name the cause, and `Parse` preserves pre-extracted stream
 denials rather than overwriting them from capped `Run.Stderr`. When
 `len(Run.Denied) > 0`, `streamState` (surviving the 1 MiB `maxRetainedStdout`
@@ -207,10 +217,13 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   `execute_url(*)`, `download_url(*)`, secret-shaped globs (`.env*`, `**/.env*`,
   `*.pem`, `**/*.pem`, `*.key`, `**/*.key`), `<work>`, `<own>`, and `<state>`
   wholesale whenever no checkout sits inside `<state>` (including when
-  `Checkout` contains `<state>`, where `Deny > Allow` closes `<state>` and
-  `<state>/plans`), or non-checkout subdirectories and siblings under `<state>`
-  (including sibling `plan-*` directories and `plan-*/git`) when `Checkout`
-  sits beneath `<state>`.
+  `Checkout` contains `<state>`, where `read_file(<state>)` transitively covers
+  `<state>/plans` under `Deny > Allow`), or non-checkout subdirectories and siblings under `<state>`
+  (denying `copies`, `locks`, `schemas`, `logs`, `table`, `queue`, `context`,
+  walking every directory level from `<state>` to `Checkout` to deny siblings,
+  and explicitly denying `<state>/plans/<plan-dir>/git` even before it exists)
+  when `Checkout` sits beneath `<state>` (rejecting checkouts overlapping
+  `<work>`/`<own>` or equal to `<state>`/`<state>/plans`).
 - **`SlotSettings(workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)`**
   and **`SlotSettingsForMode(sandbox, ...)`**
   return inline `--settings` JSON for worker slot `1..maxSlots`
@@ -222,15 +235,18 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   `~/.agy-sdlc/work`),
   `TreeCommandRules()` when `sandbox` is `true` (omitted under `--sandbox=false`
   when `exebox` Seatbelt is inactive; six anchored `command(regex:...)` rules permitting
-  standalone repo-relative read-only navigation/search—`ls [-1|-a|-l|-F|-R]`,
-  `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]`, and
-  `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...` (accepting
+  standalone repo-relative read-only navigation/search—`ls` (optional combined/repeated
+  `-[1alFR]+` flag groups, optional repo-relative paths including `.`),
+  `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]` (allowing `.`), and
+  `grep` (one or more `-[rnliEFwc]+` flag groups, optional `--`, `'pattern'`,
+  and repo-relative paths including `.`; accepting
   unquoted safe tokens, single-quoted `'...'` patterns excluding `'`, and safe
   double-quoted `"..."` patterns excluding `"`, `$`, `` ` ``, `\`, and `!`,
   limited to printable ASCII—forbidding non-ASCII, control characters and
   newlines—and forbidding leading `-` on quoted patterns unless `--` precedes
   the pattern so shell quote stripping cannot smuggle `grep` options)—and tree edits
-  `mkdir [-p]`, `mv [-f]`, and `rm -f|-rf|-fr`—requiring `-f` on `rm` and at
+  `mkdir [-p]`, `mv [-f] <src>... <dst>` (requiring `>= 2` path operands), and
+  `rm -f|-rf|-fr` (all three forbidding `.`)—requiring `-f` on `rm` and at
   least one path operand on `grep` so headless `run_command` never hangs on an
   interactive prompt or stdin, and excluding `-L`, `-H`, and `grep -R` symlink
   dereferencing—with no leading `-`/`/`/`~`, no `..` or case-insensitive `.git`

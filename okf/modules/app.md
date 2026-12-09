@@ -14,7 +14,10 @@ verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor,
 # app
 
 `internal/platform/app` loads the App config and acts as the owner, through the App or
-a personal access token.
+a personal access token, organized across four files: `app.go` (config parsing
+and credential-path guards), `session.go` (GitHub session, repo discovery, and
+toolchain inspection), `repocache.go` (token-mode repo cache), and `override.go`
+(`RepoOverride` resolution).
 
 ```json
 {
@@ -40,8 +43,8 @@ owner's login or personal access token has a file of its own
   the enterprise's short code, as `octocat_acme` does. Their threads count,
   and their new review restarts the round count.
 - **`review_bots`:** bots whose review threads count. CodeRabbit,
-  `coderabbitai[bot]`, wherever it is listed, is also the reviewer a draft
-  waits for ([resolve](/workflows/resolve.md)).
+  `coderabbitai[bot]`, wherever it is listed, is also the reviewer a ready pull
+  request waits for before Step 2 reviewer handoff ([resolve](/workflows/resolve.md)).
 - **`commit_author`:** whom the agent's commits name as their author:
   - `bot`, the default in `app` mode: the App's bot, with the owner as
     committer;
@@ -66,8 +69,10 @@ owner's login or personal access token has a file of its own
   checked before it is written.
 - **`Load(path)`:**
   - requires `owner` (which must be a login, [ghname](/modules/ghname.md), and
-    pass `secretscan.Found`), and requires `client_id` in `app` mode (optional
-    in `token` mode);
+    pass `secretscan.Found`), and requires `client_id` in `app` mode (rejecting
+    whitespace, quotes, slashes, fine-grained PAT prefixes, and
+    `secretscan.Found` matches so a pasted token cannot be saved as `client_id`;
+    optional in `token` mode);
   - defaults `auth_mode` to `app`, `max_rounds` (`DefaultMaxRounds`) to 5,
     `cap_label` to `needs-human`, and `commit_author` to `bot` in `app` mode or
     `owner` in `token` mode;
@@ -75,8 +80,9 @@ owner's login or personal access token has a file of its own
   - refuses a `web` or `api` that isn't https, so codes and tokens never
     cross a network in the clear. Plain http is allowed only on the
     loopback, as for tests.
-- **`LoginApp(path)`:** reads only what logging in needs: the auth mode, the
-  client ID (required in `app` mode), where GitHub is and the login file, with
+- **`LoginApp(path)`:** returns `(githubauth.App, loginFile, error)` reading
+  what logging in needs: the client ID (required whenever `auth_mode != "token"`),
+  where GitHub is, and the login file, with
   the same check on the addresses. So `agy-orchestrator login` works before
   the rest of the config is set. An `app`-mode config with no client ID
   returns `ErrNoClientID` with the rest, so `login --token` still recognizes
@@ -107,20 +113,24 @@ owner's login or personal access token has a file of its own
   `InspectRepo(ctx, owner, repo, ref)`, `ResolveInstalled`, `ResolveRepo`,
   `ResolveRepoFrom(ctx, nameOrFullName, orchPath)` and `ResolveRepoWith`:**
   discover the repositories the App is installed on that the owner can reach
-  (in `token` mode, every repository the token reaches, through `/user/repos`,
-  every page, listed once and cached in `RepoCache` at `Config.RepoCachePath()`,
-  `token-repos.json` beside `github-user.json` or `token-repos-<hash>.json` for
-  a custom login file, keyed by owner, API and a SHA-256 digest of the token;
-  `Session.RefreshRepos` drops it),
+  (capped at `maxPages = 10` per installation list / repo list in `app` mode,
+  erroring on truncation; in `token` mode, every page of `/user/repos`, cached
+  in `RepoCache` at `Config.RepoCachePath()`, `token-repos.json` beside
+  `github-user.json` or `token-repos-<12hex>.json` for a custom login file,
+  keyed by owner, API and a domain-separated SHA-256 digest of the token,
+  loaded with `os.Lstat` regular-file and `0o077` permission checks and written
+  atomically `0600`; `Session.RefreshRepos` drops it),
   read a repository's `ssh_url` and `default_branch`, inspect its root
-  toolchain files (`package.json` and lockfiles, `go.mod`, `gradlew`,
-  `Package.swift`) to infer `setup` and `checks`
-  ([repoconfig](/modules/repoconfig.md)), and resolve a short config name or
-  `OWNER/REPO` into a full `repoconfig.Config`, overlaying the owner's per-repo
-  `RepoOverride` settings (`Budget`, including `ResetContextTokens`, and `Spend`
-  merged field-by-field so partial
-  overrides preserve unset defaults) from `orchestrator.json` when given and
-  refusing an empty branch that has no setup or checks configured.
+  toolchain files (`package.json` capped at `2 * maxPackage` = `2 MiB` base64,
+  lockfiles, `go.mod`, `gradlew`, `Package.swift`, returning `ErrEmptyRepo` on
+  empty repos unless override provides `setup`/`checks`) to infer `setup` and
+  `checks` ([repoconfig](/modules/repoconfig.md)), and resolve a short config
+  name or `OWNER/REPO` into a full `repoconfig.Config` (rejecting unknown
+  fields, trailing JSON, duplicate `github[].repo`, archived repos, and
+  ambiguous short names across unarchived installed repos), overlaying the
+  owner's per-repo `RepoOverride` settings (`Budget`, including
+  `ResetContextTokens`, and `Spend` merged field-by-field so partial overrides
+  preserve unset defaults) from `orchestrator.json` when given.
 - **`GitHubRepo(cloneURL)`:** reads the owner and name from a github.com
   clone URL in SSH, `ssh://` or HTTPS form.
 - **`ReadableSecret(appPath, also...)`:** returns a GitHub credential of the

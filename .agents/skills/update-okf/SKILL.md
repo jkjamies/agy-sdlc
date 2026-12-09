@@ -49,7 +49,7 @@ Map the resulting paths to concepts:
 
 | Changed path | Owning concept |
 |---|---|
-| `internal/{platform,planner,worker,validator,publisher,orchestrator}/<pkg>/**` | `okf/modules/<pkg>.md` (the leaf package `<pkg>` names the module concept, plus `okf/modules/index.md` if added/removed or description changed; exception: `internal/orchestrator/orchestrator/**` maps to `okf/workflows/orchestrate.md`) |
+| `internal/{platform,hydrator,planner,worker,validator,publisher,orchestrator}/<pkg>/**` | `okf/modules/<pkg>.md` (the leaf package `<pkg>` names the module concept, plus `okf/modules/index.md` if added/removed or description changed; exception: `internal/orchestrator/orchestrator/**` maps to `okf/workflows/orchestrate.md`) |
 | `internal/orchestrator/**`, `internal/planner/**`, `internal/worker/**`, `internal/validator/**`, `internal/publisher/**` | `okf/workflows/{orchestrate,run,publish,resolve}.md` in addition to the leaf module concept above when end-to-end workflow behavior, outcomes, budgets, or handoff rules change |
 | `cmd/agy-orchestrator/**`, `cmd/agy-worker/**` | `okf/tooling/operations.md` (Commands tables must match CLI subcommands) + `okf/modules/cli.md` |
 | `internal/platform/repoconfig/**`, `internal/platform/task/**` | `okf/modules/repoconfig.md`, `okf/modules/task.md` |

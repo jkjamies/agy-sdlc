@@ -20,10 +20,12 @@ One read-only command at the repository root runs the full local gate:
 | Target | What it runs |
 |---|---|
 | `make ci` | Runs fast static, cross-build, and OKF checks (`fmt-check`, `tidy-check`, `vet-darwin`, `vet-linux`, `build-darwin-arm64`, `build-darwin-amd64`, `build-linux-amd64`, `docs-check`) in parallel via `-j$(CI_JOBS)` (default `4`), followed by `cover` and `race` sequentially so each `go test` suite runs uncontended across local cores without starving headless Chrome |
-| `make fmt-check` | `gofmt -s -l .` (must print nothing; `make fmt` rewrites by hand) |
-| `make tidy-check` | `go mod tidy -diff` and `go mod verify` without modifying `go.mod`/`go.sum` |
+| `make fmt-check` / `fmt` | `gofmt -s -l .` (must print nothing; `make fmt` rewrites in place) |
+| `make tidy-check` / `tidy` | `go mod tidy -diff` and `go mod verify` without modifying `go.mod`/`go.sum` (`make tidy` rewrites) |
 | `make vet` | `GOOS=darwin go vet ./...` (`vet-darwin`) and `GOOS=linux go vet ./...` (`vet-linux`) in parallel |
-| `make cover` | `go test` with a unique `mktemp` `-coverprofile` (including the [architecture](/tooling/architecture-tests.md) and [lint](/tooling/lint-rules.md) tests and the page in Chrome) and `go run ./tools/covercheck <profile> coverage.json` |
+| `make arch` | `go test ./internal/check/archcheck/... ./internal/check/lintcheck/...` (import-layer and Google Go Style AST rules) |
+| `make test` | `go test ./...` without coverage profile generation |
+| `make cover` / `cover-update` | `go test` with a unique `mktemp` `-coverprofile` (including the [architecture](/tooling/architecture-tests.md) and [lint](/tooling/lint-rules.md) tests and the page in Chrome) and `go run ./tools/covercheck <profile> coverage.json` (`cover-update` ratchets floors up) |
 | `make race` | `AGY_BROWSER_TESTS=0 go test -race` across all module packages excluding `./internal/check/...` (pure static AST/import checks already run in `make cover` and `make arch`) |
 | `make build` | `go build ./...` in parallel for `darwin/arm64` (`build-darwin-arm64`), `darwin/amd64` (`build-darwin-amd64`), and `linux/amd64` (`build-linux-amd64`) |
 | `make docs-check` | `go -C scripts/okf test ./...` and `go -C scripts/okf run .` ([OKF conformance](/tooling/okf-conformance.md)) |
@@ -38,7 +40,7 @@ thin `go (make ci)` aggregator job, side by side with `okf (validate bundle)`:
 
 | Job | What it runs |
 |---|---|
-| `static` (`go / static`) | `make fmt-check tidy-check`, parallel `vet-darwin`, `vet-linux`, `arch`, and cross-OS `build-*` targets, followed by `git diff --exit-code` |
+| `static` (`go / static`) | `make fmt-check tidy-check`, parallel (`-j2`) `vet-darwin`, `vet-linux`, `arch`, and cross-OS `build-*` targets, followed by `git diff --exit-code` |
 | `cover` (`go / cover`) | `AGY_BROWSER_TESTS=1 make cover`, followed by `git diff --exit-code` |
 | `race` (`go / race`) | `make race`, followed by `git diff --exit-code` |
 | `go` (`go (make ci)`) | `needs: [static, cover, race]` (`if: always()`), verifies all three Go jobs succeeded and preserves the required `go (make ci)` check name |
@@ -53,7 +55,9 @@ test` must run outside the terminal sandbox (`BypassSandbox: true`).
 
 ## The page in a browser
 
-`TestEveryFormOfThePageWorksInABrowser` serves the [page](/modules/page.md)
+The headless Chrome browser suite (`internal/orchestrator/page/browser*_test.go`,
+including `TestEveryFormOfThePageWorksInABrowser`, board, setup, and workflow
+tests; Chrome discovery also honors `AGY_CHROME`) serves the [page](/modules/page.md)
 on a loopback port and has headless Chrome submit each of its forms from
 the page itself, its HTML and headers as they are, but the script policy,
 with one line added that submits the form as a click does. Each must be

@@ -1,7 +1,7 @@
 ---
 type: Workflow
 title: run
-description: The worker loop, from checkout to verified patch, with every check the change passes, the outcomes, the budget and the layout on disk.
+description: The worker loop, from slot checkout, checkpoint resume, and 3-way base merges to verified patch, covering two-tier path guards, risk-tiered 0/1-pass CLI review, budgets, and disk layout.
 tags: [worker, loop, agy, coderabbit, verification]
 resource: internal/worker/run
 sensitivity: internal
@@ -15,7 +15,9 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 
 ```sh
 agy-worker run --task FILE [--work ~/.agy-sdlc/work]
-               [--state ~/.agy-sdlc/state] [--sandbox=true] [--app FILE] [--shared-user]
+               [--state ~/.agy-sdlc/state] [--outputs DIR]
+               [--sandbox=true] [--keep-checkout] [--app FILE]
+               [--owner-login LOGIN] [--shared-user]
 ```
 
 `run` makes one change and verifies it. `agy-worker serve` runs tasks from
@@ -81,6 +83,23 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 
 ## The loop
 
+```mermaid
+flowchart TD
+    CO["1. Checkout via verified bare Copy<br/>+ committed escaping-symlink guard<br/>+ PlanTargets drift & 0400 context staging"]
+    SU["2. Setup (optional Seatbelt)<br/>+ os.Root path snapshots<br/>+ optional Resume seed / 3-way merge prep"]
+    AG["3. Headless agy Turn (maxTurns = (CheckFixes+1)*2 + 1)<br/>streaming NDJSON · 3× continuation · 1× soft-denial recovery · context reset"]
+    PG["4. Pre-check Guards<br/>envelope · HEAD · hard-protected paths · blocked · conflict markers"]
+    CK["5. Repo Checks (optional Seatbelt)<br/>+ post-merge Setup refresh if tree changed<br/>+ post-check HEAD / conflicts / protected / symlinks / secretscan"]
+    VR["6. VerifyRound Decision Precedence<br/>Clean 3-way merge → CodeRabbitOff → NoPR+Held → AlwaysHeld → Resolve → LowRisk → 1-pass CLI review"]
+    RF["Optional 1 Post-Review Fix Turn<br/>(staged 0400 review-NNN.diff, blocking-only or minor cluster)<br/>unanswered findings auto-escalate; revert stops needs_human"]
+    OUT["7. Write out/ (atomic out.stage → out/ swap on Resume) + attempts/ archive"]
+
+    CO --> SU --> AG --> PG --> CK --> VR
+    PG & CK -->|"repairable failure & checkFixes < max_check_fixes"| AG
+    VR -->|"1st actionable findings"| RF --> AG
+    VR -->|"ready_for_pr / unreviewed / needs_human"| OUT
+```
+
 1. **Checkout.** A shallow clone of one branch: the task's `base_ref`, or for
    a resolve task its pull request's branch. The git directory lives at
    `<state>/<task>/git`, outside anything the agent can write
@@ -108,6 +127,18 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
      never a commit, so each run starts from the branch's tip as it stands
      when the run begins, however long the task waited, and a retry starts
      from the newest tip again.
+   - **Committed escaping-symlink guard & `PlanTargets` drift:** immediately
+     after checkout (and after `PrepareMerge` / `PrepareSeedMerge`), the worker
+     runs `EscapingSymlinksFold` and stops `needs_human` before `Setup` or `agy`
+     if any committed symlink resolves outside the checkout; `TreeSymlinksFold`
+     records symlink aliases (probing `CheckoutCaseInsensitive`) so symlinked
+     edits to protected or review-held paths cannot evade guards. On `KindNew`,
+     when `PlanBaseSHA` and `PlanTargets` are set, the worker classifies each
+     target (`unchanged`, `modified`, `deleted`, `created_upstream`,
+     `planned_new`) and fences drift hints in `PLAN-TARGETS`. Hydrated
+     attachments (via local fetcher or `--worker-socket`) are verified against
+     their SHA-256 digest and `MaxAllowedFileBytes` and staged `0400` in
+     `/tmp/agy-ctx-*`.
    - **The agent never checks out or branches.** It has no git permission,
      and the brief tells it not to commit, push, branch or run any git
      command that changes anything. The publisher makes the
@@ -160,19 +191,28 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    only matching rule names.
 3. **The brief.** Static prompt instructions (`rules.md`, `read_scope.md`,
    `read_scope_readonly.md`, `command_scope.md`, `command_scope_none.md`,
-   `brief_footer.md`, `approved_defaults.md`, `thread_rules.md`, `sync_brief.md`, `sync_rules_only.md`,
-   `sync_no_conflicts.md`, `sync_conflicts.md`, `sync_manifest.md`,
-   `sync_manifest_index.md`, `sync_reminder.md`, `feedback.md`,
-   `conflict_report.md`, `markerless_conflict_report.md`, `symlink_report.md`,
-   `symlink_feedback.md`, `secret_report.md`, `secret_feedback.md`,
-   `review_feedback.md`, `continuation.md`, `denial_recovery.md`,
-   `fix_reset.md`, `resume_brief.md`, `resume_sync.md`, `resume_staged_log.md`,
-   `check_staged_log.md`, `comments_section.md`, `protected_scope_hard.md`,
-   `protected_scope_held.md`, `protected_scope_none.md`, `thread_reminder.md`)
+   `command_scope_unsandboxed.md`, `command_scope_unsandboxed_none.md`,
+   `brief_footer.md`, `approved_defaults.md`, `plan_targets.md`,
+   `plan_targets_unsandboxed.md`, `plan_targets_header_same.md`,
+   `plan_targets_header_drifted.md`, `plan_targets_header_unchanged.md`,
+   `plan_targets_header_drifted_no_sha.md`, `thread_rules.md`, `sync_brief.md`,
+   `sync_rules_only.md`, `sync_no_conflicts.md`, `sync_conflicts.md`,
+   `sync_manifest.md`, `sync_manifest_index.md`, `sync_reminder.md`,
+   `feedback.md`, `conflict_report.md`, `markerless_conflict_report.md`,
+   `symlink_report.md`, `symlink_feedback.md`, `secret_report.md`,
+   `secret_feedback.md`, `review_feedback.md`, `review_diff_manifest.md`,
+   `continuation.md`, `denial_recovery.md`, `fix_reset.md`, `resume_brief.md`,
+   `resume_sync.md`, `resume_staged_log.md`, `check_staged_log.md`,
+   `comments_section.md`, `comment_item_header.md`, `comment_staged_log.md`,
+   `protected_scope_hard.md`, `protected_scope_held.md`,
+   `protected_scope_none.md`, `thread_reminder.md`)
    are embedded from `internal/worker/turn/prompts/` (brief, resume, resolve,
    continuation, and denial-recovery templates) and `internal/validator/validator/prompts/`
    (check, conflict, symlink, secret, and CodeRabbit review feedback templates)
-   with `//go:embed`. A new task gets the ticket, fenced, and the orchestrator's
+   with `//go:embed`. A new task gets the ticket, fenced, approved open
+   questions/defaults (`APPROVED-DEFAULTS`, capped at `8 KiB`) when present,
+   bounded hydrated context (`ManifestOnlyContext: true` on `ResolveBrief` and
+   `FixResetBrief`), `PLAN-TARGETS` drift hints, and the orchestrator's
    plan and prior ticket discussion rounds (`discussion`) when it has them, each
    in a fence of its own (`PLAN` labelled as a suggestion the ticket and the
    repo's instructions outrank, and `DISCUSSION` bounded to 12 KiB). When
@@ -267,17 +307,22 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
      `out/logs/agent-<N>-cont-<K>.steps.log` (while appending to
      `out/logs/agent-<N>.steps.log`)—asking the agent to inspect its working
      tree, finish any remaining work and emit the JSON report.
-   - **One bounded soft-denial recovery:** if `agy` exits `0` without structured
-     output because headless mode auto-denied an out-of-scope tool (`read_file`,
-     `command`, `mcp`, `write_file`), and reported a `conversation_id` without
-     stalling or hitting `max_duration`, the worker charges any reported tokens,
-     verifies `HEAD`, protected paths and remaining `max_tokens` / `max_duration`,
-     and runs at most one `--conversation` recovery turn (`denial_recovery.md`,
-     logging to `out/logs/agent-<N>-denial.steps.log` and appending to
-     `out/logs/agent-<N>.steps.log`) naming the denied permission(s) and any
+   - **One bounded soft-denial recovery:** if `agy` exits `0` with
+     `Envelope.Status == "SUCCESS"` and `Envelope.Usage != nil` but without
+     structured output because headless mode auto-denied an out-of-scope tool
+     (`read_file`, `command`, `mcp`, `write_file`), and reported a
+     `conversation_id` without stalling or hitting `max_duration`, the worker
+     charges any reported tokens, verifies `HEAD`, protected paths and remaining
+     `max_tokens` / `max_duration`, and runs at most one `--conversation`
+     recovery turn (`denial_recovery.md`, re-including the full original round
+     prompt in case headless `agy` rolled back uncommitted edits, and writing
+     `prompt-<N>-denial.txt`, `agent-<N>-denial.json`,
+     `agent-<N>-denial.stderr.log`, and `agent-<N>-denial.steps.log` while
+     appending to `agent-<N>.steps.log`) naming the denied permission(s) and any
      optional `secretscan`-scrubbed offending command/tool call details strictly
      inside the randomized `DENIALS` fence alongside allowed boundaries so the
      round does not discard existing edits.
+   - **Hard outer turn cap:** `Execute` enforces `maxTurns = Budget.MaxRounds() + 1 = (CheckFixes + 1) * 2 + 1` (`13` at default `max_check_fixes = 5`), and `shouldResetContext` triggers a fresh `FixResetBrief` conversation only when `round.ContextTokens >= threshold` and the agent's report outcome is `"done"` or `"blocked"`.
 
    After the turn (and any continuation or denial recovery), each round checks:
 
@@ -290,7 +335,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 | no unresolved conflict markers or markerless conflicts remain (on a base sync, 3-way seed merge, or direct seed fallback with saved markers or restored markerless conflicts) | up to `max_check_fixes` consecutive repair turns feed the remaining conflict-marker or markerless/binary conflict paths back into the conversation; past `max_check_fixes`, `needs_human` |
 | something changed | `sameTree` CLI review-fix rounds whose remaining non-dismissed findings satisfy the clean condition (`0` blocking and `< minor_threshold` `minor`s, or `0` blocking when `minor_threshold == 0`) are checked **before** `len(run.Denied) > 0` so a harmless mid-turn soft denial on a settled `SUCCESS` turn still finishes `ready_for_pr` on the prior round's verified patch without re-running checks or spending another review; unsettled `sameTree` rounds with soft denials fail (`failed`) while preserving `verifiedPatch` rather than discarding it; non-review `new` rounds with denied tools fail (`failed`, saving any safe checkpoint); else for a `new` task on a non-review round, `needs_human`; a non-sync resolve fix round that changed nothing has answered its threads, and is `ready_for_pr` without a patch; a base sync (`pr.base_sha != ""`) always runs every repo check even when `agy` made `0` extra edits beyond the 3-way merge |
 | each repo check passes, in order | up to `max_check_fixes` consecutive repair turns feed the end of the failing check's log (`feedback.md`, plus a read-only staged path under `/tmp/agy-logs-*` when over `8 KiB`, bounded to `8 MiB`, credential-withheld and randomly fenced) back into the conversation; past `max_check_fixes`, `needs_human` |
-| still no protected path changed, now that the checks ran agent code | `needs_human` |
+| still no protected path changed, HEAD unmoved, and no unresolved conflict markers, now that the checks ran agent code (plus post-merge `Setup` refresh before checks whenever a 3-way merge tree changed since `MergeSetupTree`) | `needs_human` (or conflict repair turns within `max_check_fixes`) |
 | no symlink in the change (excluding symlinks already unchanged in `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed the offending symlink paths (`feedback.md`, `symlink_report.md`, `symlink_feedback.md`) back into the conversation; past `max_check_fixes`, `needs_human`, with `change.patch` written for inspection |
 | the change adds no credential (diffed against the committed base blobs of the file and any moved/modified paths in the diff, and against both `head_sha` and `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed only `path (rule)` findings (`feedback.md`, `secret_report.md`, `secret_feedback.md`, never matched text) back into the conversation so synthetic fixtures or accidental tokens are removed before review; past `max_check_fixes`, `needs_human`, and no patch is written |
 | the repo config has the review on, as it does unless `coderabbit_off` is set, and the task requires a local CLI review (`new` tasks with `no_pr: true` or `risk` other than `low`, where `low`-risk `new` PR tasks finish `ready_for_pr` with `review_skipped_reason: "low_risk"`, `resolve` PR fix rounds finish `ready_for_pr` with `review_skipped_reason: "resolve"`, and an untouched clean 3-way base merge matching `CleanTreeSHA` finishes `ready_for_pr` with `clean_merge: true` without spending a CLI review) | `unreviewed` when `coderabbit_off` is set (or `.coderabbit.yaml`/`.yml` was modified), with the patch the checks passed: no review runs, and nothing goes to CodeRabbit |
@@ -298,13 +343,27 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 | fewer than `1` non-dismissed blocking defect (`IsQuestion()` `Question:` probes stay advisory in the log, except `critical`/unknown severity) and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking defects with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round | when `>= 1` non-dismissed blocking defect remains, **only** those blocking findings (no piggybacked `minor`s) go back to the agent; when `0` blocking defects remain and `minor_threshold > 0` with `>= minor_threshold` non-dismissed `minor`s, those `minor`s go back instead—alongside a staged read-only (`0400`), `secretscan`-scrubbed, `-M -C` `DIFF-MANIFEST` from `base_sha` to the staged `treeSHA` inside the task's `/tmp/agy-diff-*` directory (`F1`, `F2`… in `review_feedback.md`) for **at most 1 post-review fix turn** (with up to `max_check_fixes` check-repair retries); once post-fix checks and guards pass (`reviews_used >= 1`), the run finishes `ready_for_pr` directly without spending a second local CLI confirmation review (letting CodeRabbit's PR review confirm the fixes) |
 
    **Risk-tiered single-pass local CLI review, staged `base_sha` diff triage, and blocking-only fix turns.**
-   Local CodeRabbit CLI reviews are bounded to **0 or 1 pass per run**:
-   - `resolve` pull-request fix rounds skip local CLI review (`review_skipped_reason: "resolve"`), because pushing the fix commit triggers CodeRabbit's PR review directly.
-   - `new` pull-request tasks (`!no_pr`) triaged as `risk: "low"` skip local CLI review (`review_skipped_reason: "low_risk"`) and finish `ready_for_pr` rather than `unreviewed` (after enforcing `coderabbit_off` -> `unreviewed`, `no_pr` held-path holds, and `AlwaysHeld` `.coderabbit.yaml`/`.yml` -> `unreviewed` precedence ahead of the skip).
-   - `new` tasks triaged as `medium`, `high`, or untriaged (`""`), and all branch-only `no_pr: true` tasks (unless `coderabbit_off`), run at most **1** fresh local CLI pass:
-     `coderabbit review --deep --fresh --agent --base-commit <baseSHA> --include-untracked`
-     by default (omitting `--deep` while keeping `--fresh` when the repo config
-     sets `coderabbit_deep_off`) ([coderabbit](/modules/coderabbit.md)).
+   `VerifyRound` evaluates review eligibility in strict precedence order:
+   1. **Clean 3-way merge shortcut (PR base syncs only, `pr.base_sha != ""`):**
+      an untouched clean 3-way merge (`CleanTreeSHA != ""`, zero conflicts, zero
+      bypassed blocking findings, and `treeSHA == preCheckTreeSHA && treeSHA ==
+      CleanTreeSHA`) finishes `ready_for_pr` (`clean_merge: true`) before any
+      review or hold check. (`no_pr` tasks are `KindNew` with `pr == nil` and
+      never enter this shortcut.)
+   2. **`coderabbit_off`:** returns `unreviewed` (for both `KindNew` and
+      `KindResolve`; `finishWithPatch` still downgrades any publishable `no_pr`
+      task that modified review-held paths to `needs_human`).
+   3. **`no_pr` with modified review-held paths:** finishes `needs_human`
+      (branch-only schedules cannot hold a draft PR for manual review).
+   4. **`AlwaysHeld` (`.coderabbit.yaml`/`.yml` edited):** finishes `unreviewed` on PR tasks (or `needs_human` on `no_pr`), because the CLI reads its config from the working tree.
+   5. **`KindResolve` PR fix rounds:** skip local CLI review cleanly as `ready_for_pr` (`review_skipped_reason: "resolve"`), letting CodeRabbit's PR review cover the fix commit.
+   6. **`KindNew` PR tasks (`!no_pr`) triaged `risk: "low"`:** skip local CLI review cleanly as `ready_for_pr` (`review_skipped_reason: "low_risk"`).
+   7. **All other tasks (`medium`, `high`, untriaged `""`, and `no_pr`):** run at most **1** fresh local CLI pass:
+      `coderabbit review --deep --fresh --agent --base-commit <baseSHA> --include-untracked`
+      by default (omitting `--deep` while keeping `--fresh` when the repo config
+      sets `coderabbit_deep_off`; live NDJSON output is streamed through
+      `reviewStreamWriter`, which scrubs credentials and multi-line PEM blocks
+      before writing `review-<N>.ndjson`) ([coderabbit](/modules/coderabbit.md)).
    A post-review fix turn starts when at least `1` non-dismissed
    finding matches `blocking_severities` (`critical` and `major` by default) or
    when `0` blocking findings remain, `minor_threshold > 0` (`3` by default), and
@@ -358,8 +417,14 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
      draft, and hands it off to the owner ([Code review](/tooling/code-review.md)).
    Once the post-review fix turn's repository checks, protected-path, symlink,
    and credential guards pass (with up to `max_check_fixes` check-repair retries),
-   the worker finishes `ready_for_pr` directly (`verdict: "fixed after review"`)
-   without spending a second local CLI review.
+   any pending non-question finding omitted, given an unknown verdict, or given
+   an empty-note `invalid` verdict on a changed tree (`!sameTree`) fails closed
+   and auto-escalates to `BypassNeedsPerson` (`escalateUnansweredFindings`). If
+   the post-review turn edited and then reverted the tree back to the exact
+   pre-review `reviewedPatch` without settling all findings, `fixedFindings` is
+   cleared and the run stops as `needs_human`. Otherwise, once checks and guards
+   pass (`reviews_used >= 1`), the worker finishes `ready_for_pr` directly
+   (`verdict: "fixed after review"`) without spending a second local CLI review.
 
    **A refused review is waited out.** When the account has used its
    reviews for now, the CLI refuses one, marks the refusal recoverable and
@@ -455,10 +520,11 @@ verdict.
 
 | Outcome | Exit | Meaning |
 |---|---|---|
-| `ready_for_pr` | `0` | every check passed and the review was clean |
-| `unreviewed` | `3` | every check passed, but no CodeRabbit review covers the change: the repo config turns it off, or it failed to run or to finish. It goes up as a draft for the owner |
-| `needs_human` | `2` | the agent couldn't get there within budget, touched something it mustn't, or said the work can't be done as written |
+| `ready_for_pr` | `0` | every check and guard passed—covering clean 1-pass CLI review, post-review fix (`fixed after review`), risk-tiered `low_risk` or `resolve` CLI skip, verified clean 3-way merge, or `clean with bypassed findings` (which publishes as a held draft) |
+| `unreviewed` | `3` | every check passed, but no CodeRabbit review covers the change (`coderabbit_off`, `.coderabbit.yaml`/`.yml` edited, or CLI review failed/incomplete). Goes up as a held draft PR for the owner (or commits directly on `no_pr`) |
+| `needs_human` | `2` | the agent couldn't get there within budget, touched a hard-protected path (or review-held path on `no_pr`), hit an escaping symlink or uncleaned credential, reverted post-review changes, or reported the task blocked |
 | `failed` | `1` | a tool or the worker failed, independent of the change |
+| `cancelled` | — | emitted by `worker.Serve` when the owner pauses or cancels a queued/running task |
 
 ## Budget
 
@@ -516,10 +582,16 @@ verdict.
 ~/.agy-sdlc/state/<task>/git/              its git directory; removed when the run ends
 ~/.agy-sdlc/state/<task>/out/progress.json live progress snapshot while a standard run executes (or out.stage/progress.json during Resume); removed once result.json is written
 ~/.agy-sdlc/state/<task>/out/result.json   the result
-~/.agy-sdlc/state/<task>/out/change.patch  the patch, when there is one
-~/.agy-sdlc/state/<task>/out/logs/         prompts, agy output and live step logs (agent-<N>.steps.log, agent-<N>-cont-<K>.steps.log), setup, checks, streamed review-<N>.ndjson reviews
+~/.agy-sdlc/state/<task>/out/change.patch  the patch, when there is one (withheld on credential findings)
+~/.agy-sdlc/state/<task>/out/logs/         prompts, agy output and live step logs (agent-<N>.steps.log, agent-<N>-cont-<K>.steps.log, agent-<N>-denial.steps.log), setup, checks, streamed review-<N>.ndjson reviews
+~/.agy-sdlc/state/<task>/out.stage/        atomic staging dir during Resume (swapped via out.prev/ on finish)
+~/.agy-sdlc/state/<task>/last-result.json  failed resumed attempt result when an existing verified out/ checkpoint is preserved
+~/.agy-sdlc/state/<task>/attempts/<0001>/  archived prior pass results and logs (capped at 10)
+~/.agy-sdlc/state/copies/                  hardened bare repo mirrors cached between runs
+~/.agy-sdlc/state/plans/                   read-only planning checkouts, logs, and plan progress snapshots
 ~/.agy-sdlc/state/schemas/                 slot-private report schemas (slot-<slot>-*.json) passed to agy
 ~/.agy-sdlc/state/locks/                   lock files (task-<id>, agent-1..agent-<N>, copy-<name>, worker)
+/tmp/agy-{ctx,diff,logs}-*/                task-scoped 0700 dirs with 0400 SHA-256 context attachments, review/merge diffs, and scrubbed check logs (removed on exit)
 ```
 
 Task directories are lowercased. The work root and the state root must be

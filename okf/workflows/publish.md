@@ -1,7 +1,7 @@
 ---
 type: Workflow
 title: publish
-description: How a result reaches GitHub in the owner's name, re-verified, pushed without overwriting, opened as a draft marked as the agent's or answered thread by thread, and resumed after a failure.
+description: How a result reaches GitHub in the owner's name, independently re-verified (including 2-parent merges, two-tier protected/review-held paths, symlinks, and credentials), pushed with a lease, opened as a draft or branch-only commit, answered thread by thread, and resumed safely after failures.
 tags: [publisher, github, pull-requests, push]
 resource: internal/publisher/flow
 sensitivity: internal
@@ -14,7 +14,9 @@ verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor,
 # publish
 
 ```sh
-agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json] [--state ...]
+agy-worker publish --task FILE [--app ~/.agy-sdlc/github-app.json]
+                   [--state DIR] [--outputs DIR] [--work DIR]
+                   [--owner-login LOGIN]
 ```
 
 `publish` puts a task's result on GitHub in the owner's name, with their
@@ -28,7 +30,22 @@ rewritten the output after `run` ended.
 
 ## What it does
 
-1. **Takes the task's lock** and reads its own record of the task
+```mermaid
+flowchart TD
+    LOCK["1. Lock ordering<br/>resolve: pr-<repo>-<N> THEN task-<id><br/>new: task-<id> (then pr-<repo>-<N> to persist Risk)"]
+    READ["2. Validate result.json & owner GitHub login<br/>(resolve: check PR still open → ErrPRNotOpen)"]
+    REVER["3. Independent Re-Verification (publish.Push)<br/>fresh clone + optional 2-parent shallow deepening & 3-way merge<br/>symlink alias expansion (depth 8 / 256) · 2-tier protected/held check · secretscan"]
+    PRE["4. BeforePush Guard<br/>adopt identical already-pushed tip · if resolve edits review-held paths:<br/>persist Unreviewed & EnsureDraftState (rollback on ErrBranchMoved/ErrPushRejected)"]
+    PUSH["5. Lease-Protected Push<br/>agy/<KEY>, agy/sched-<id> (no_pr), or PR branch<br/>(Agy-Round: / Agy-Sync: / Refs: / Agy-Task: trailers)"]
+    DELIVER["6. Deliver on GitHub<br/>no_pr → done · new → Draft PR + agent-authored + held draft if unreviewed/bypassed/held<br/>resolve → per-thread replies + 1 consolidated RoundReply or RoundHandoff (<= 60 KiB)"]
+
+    LOCK --> READ --> REVER --> PRE --> PUSH --> DELIVER
+```
+
+1. **Takes locks in deadlock-free order** (`pr-<repo>-<N>` first via
+   `lock.AcquireWait` then `task-<id>` for `KindResolve`; `task-<id>` for
+   `KindNew`, acquiring `pr-<repo>-<N>` after opening the PR to persist
+   `prRecord.Risk`) and reads its own publish record
    ([the record](#the-record)).
 2. **Reads `result.json`,** which must be for this task. It then takes the
    owner's login, renewed if it's due, and refuses one that isn't the
@@ -86,11 +103,18 @@ rewritten the output after `run` ended.
      is scanned for credentials.
    - **The push itself** is [Push](/modules/publish.md):
      - a fresh clone of the parent (plus `merge_parent` with progressive
-       deepening until a complete merge base is reached on a base sync), with
-       the patch applied to the index
-     - protected paths re-checked (against their independent 3-way merge of
-       `parent` and `merge_parent` on a base sync, refusing any 3-way protected
-       conflict or agent modification), and submodules and added or modified
+       shallow deepening `--depth 64` → `--deepen=256` → `--deepen=1024` →
+       `--unshallow` until `hasCompleteMergeBase` succeeds on a base sync),
+       with the patch applied to the index
+     - protected and review-held paths re-checked (expanding committed and
+       index symlink aliases up to depth `8` / `256` aliases, failing closed
+       on overflow; on a base sync, running an independent `git merge
+       --no-commit --no-ff` of `parent` and `merge_parent` to compute
+       `expectedProtected`, `expectedHeld`, and `cleanMergeTree`, refusing
+       any hard-protected 3-way conflict or agent edit, recording review-held
+       edits in `Pushed.Held`, and setting `CleanMerge = cleanMergeTree != ""
+       && finalTree == cleanMergeTree`; on `no_pr` branch-only tasks, merging
+       `Held` into hard-protected paths), and submodules and added or modified
        symlinks refused (allowing, on a base sync, only a symlink already
        unchanged at `parent` or `merge_parent` or a submodule deletion already
        present in `merge_parent`)
@@ -168,11 +192,14 @@ rewritten the output after `run` ended.
      fixed when nothing was pushed, needs a person.
    - **Unreviewed, bypassed blocking CLI findings, or modified review-held paths:** for a fix no CodeRabbit review
      covers, one with bypassed blocking local CLI findings, or one that modified
-     review-held paths, `pushWithGuards` (`Change.BeforePush`) records the pull
-     request as held and—when the round modifies review-held files—converts an
-     already-ready pull request back to a draft (`EnsureDraftState`, refusing to
-     push if draft conversion fails or drafts are unsupported) before updating
-     the branch, then answers its threads and comments and hands the pull request
+     review-held paths, `pushWithGuards` checks `remoteTip` first (adopting an
+     identical already-pushed commit after a crash), then runs `Change.BeforePush`
+     to persist `Unreviewed` in `prs/<repo>-<N>.json` and—when the round
+     modifies review-held files—convert an already-ready pull request back to a
+     draft (`EnsureDraftState`, refusing to push if draft conversion fails or
+     drafts are unsupported; rolling back `Unreviewed` if `EnsureDraftState`,
+     `ErrBranchMoved`, or `ErrPushRejected` aborts a newly held push), then
+     answers its threads and comments and hands the pull request
      to the owner (`Escalate` / `EscalateDraft`, keeping a draft one) with the
      worker's reason, bypassed summary, or modified review-held file list.
    - **Failing checks and top-level owner comments (one consolidated top-level
@@ -227,12 +254,24 @@ badge beside their name. So the work carries marks of its own:
   repository's push rules call for the owner, with the bot as co-author.
 - **A visible tag,** "🤖 **agy-sdlc agent:**", opening every comment the
   agent posts on a pull request: its replies, ready notes and handoffs. Only
-  its request for CodeRabbit's review goes without it, as the bare command
-  CodeRabbit reads.
-- **A hidden marker** in the description and in every comment, which is how
-  the resolver tells the agent's words from the owner's
-  ([resolve](/workflows/resolve.md)). The tag is for people; the resolver
-  goes by the marker alone.
+  its bare CodeRabbit commands (`@coderabbitai review` via `AskCodeRabbit` and
+  `@coderabbitai verify` via `AskCodeRabbitVerify`) go without it so CodeRabbit
+  parses them cleanly.
+- **Hidden HTML markers** placed on header lines **above** `AgentMarker`
+  (`<!-- agy-sdlc:agent -->`), while untrusted text runs `neutralizeHTMLComment`
+  (`<!--` → `<!\u200b--`) so third parties cannot forge markers:
+  - `<!-- agy-sdlc:agent -->` (`AgentMarker`): identifies agent-authored PR
+    bodies and comments when paired with the owner's author login.
+  - `<!-- agy-sdlc:handoff -->` (`HandoffMarker`): deduplicates handoff
+    comments.
+  - `<!-- agy-sdlc:review-asked <sha> -->` (`AskMarker`) and
+    `<!-- agy-sdlc:verify-asked <sha> -->` (`VerifyMarker`): deduplicates
+    Ready-phase CodeRabbit review and once-per-PR verify asks.
+  - `<!-- agy-sdlc:ready <sha> -->` (`ReadyMarker`): ensures Step 2
+    `HandOffReview` posts at most once per pull request.
+  - `<!-- agy-sdlc:check-<16hex> <sha> -->` (`CheckMarker`) and
+    `<!-- agy-sdlc:comment-<id> -->` (`CommentMarker`): makes failing-check
+    and top-level owner-comment replies idempotent across retries and polls.
 
 *Why the owner's name and not the App's:* CodeRabbit skips a pull request a
 bot opens, and doesn't act on the App's bot asking it to review one. And
@@ -252,8 +291,8 @@ their own actions, so the owner hears through a macOS notification
 | Banner | the hidden marker, then that the agent wrote it in its owner's name |
 | First line | `Closes owner/repo#N` for a GitHub issue, a link for any other ticket with a plain https URL, or else the key |
 | What the agent says it did | its summary, in a code block |
-| How the worker verified it | the last round's checks, then the local CodeRabbit CLI review outcome: skipped for a low-risk `new` PR (`review_skipped_reason: "low_risk"`) or a `resolve` PR fix round (`review_skipped_reason: "resolve"`), clean, addressed CLI findings awaiting CodeRabbit PR review confirmation alongside any declined or non-blocking findings, any bypassed `needs_person` CLI findings summarized for manual review, or, when `unreviewed`, that no review covers it and the worker's reason |
-| Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers after CodeRabbit review settles (including on repositories that cannot open drafts), or, when held (unreviewed or with bypassed blocking CLI findings), that it waits for its owner, and how review rounds work |
+| How the worker verified it | the last round's checks, then the local CodeRabbit CLI review outcome: skipped for a low-risk `new` PR (`review_skipped_reason: "low_risk"`) or a `resolve` PR fix round (`review_skipped_reason: "resolve"`), clean, addressed CLI findings awaiting CodeRabbit PR review confirmation alongside any declined or non-blocking findings, `<details><summary>Verification questions</summary>` for speculative `Question:` probes (when reviewed), any bypassed `needs_person` CLI findings summarized for manual review, a `**Review-held files need manual review.**` warning when review-held paths changed, or, when `unreviewed`, that no review covers it and the worker's reason |
+| Footer | the task ID, its rounds and the model they ran on, reviews and tokens, when it goes ready and asks the repository's reviewers after CodeRabbit review settles (including on repositories that cannot open drafts), or, when held (unreviewed, bypassed blocking CLI findings, or modified review-held files), that it waits for its owner, and how review rounds work (including unedited top-level owner comments lifting `needs-human`) |
 
 All quoted text is defused ([publish package](/modules/publish.md)).
 
@@ -261,9 +300,12 @@ All quoted text is defused ([publish package](/modules/publish.md)).
 
 The publisher records each step as it happens, in its own state at
 `<state>/published/<task>.json`: the run it publishes, by when its task
-was issued, the push, the pull request and whether it
-opened as a draft, its label, the threads
-answered, the handoff, why no review covers a change that went up unreviewed or any bypassed blocking CLI findings holding it, and what failed in the last attempt. The record lives apart from the worker's outputs, which agent code
+was issued, the push (`CleanMerge`, `HeldFiles`), the pull request and whether
+it opened as a draft, its label, the threads, checks, and top-level owner
+comments answered (`Answered`, `ChecksAnswered`, `CommentsAnswered`,
+`Resolved`), `ReviewStats` and `ReviewDispositions`, the handoff, why the PR is
+held (`Unreviewed`, `Bypassed`, or `Protected` review-held paths), and what
+failed in the last attempt. The record lives apart from the worker's outputs, which agent code
 could rewrite. It decides what is pushed, opened and replied, so it is
 checked on every read as well. A record that doesn't parse is refused whole.
 A commit that isn't a full SHA is refused, and
@@ -272,11 +314,13 @@ URL, or a thread. With `--outputs`, the worker's state root can be a
 different one, which in production belongs to another user.
 
 A record is done only when every step for its task is:
-- a new task's pull request is open and labeled, and, when unreviewed or
-  holding bypassed blocking CLI findings, handed to the owner (or, for a
+- a new task's pull request is open and labeled, and, when unreviewed,
+  holding bypassed blocking CLI findings, or modifying review-held files
+  (`Protected != ""`), handed to the owner (or, for a
   `no_pr` task, its commit is pushed to `schedule_branch`);
-- every one of a resolve task's threads is answered, each fixed bot thread
-  resolved, and any handoff made, with or without a push;
+- every one of a resolve task's threads, failing checks, and top-level owner
+  comments is answered (`Answered`, `ChecksAnswered`, `CommentsAnswered`),
+  each fixed bot thread resolved, and any handoff made, with or without a push;
 - or a resolve task that needed a person was handed off.
 
 Until then, the next `publish` redoes only the missing steps. Once a record

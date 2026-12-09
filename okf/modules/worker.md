@@ -43,7 +43,12 @@ is a package of its own because no package may import a command
   `<work>/slot-<slot>/<lower(task.ID)>` without trailing slashes, granting
   `TreeCommandRules()` only when `w.Sandbox` is true and setting
   `run.Deps.UnsandboxedAgent = !w.Sandbox` otherwise, and including
-  any `Worker.ReadOnlyDirs`, any staged `/tmp/agy-ctx-*` attachment directory (`0700` dir, `0400` SHA-256-verified files fetched via `AttachmentQueue` or `Worker.AttachmentFetcher`) forwarded to `run.Deps.ContextDir`, the log staging directory forwarded to
+  any `Worker.ReadOnlyDirs`, any staged `/tmp/agy-ctx-*` attachment directory
+  (`0700` dir, `0400` SHA-256-verified files fetched via `AttachmentQueue` or
+  `Worker.AttachmentFetcher`; if neither is configured when attachments are
+  present, `stageContextDir` degrades softly by appending a warning to
+  `t.Context.Warnings` rather than failing the task) forwarded to
+  `run.Deps.ContextDir`, the log staging directory forwarded to
   `run.Deps.LogDir`, and the diff staging directory forwarded to
   `run.Deps.DiffDir` and `run.Deps.ReadOnlyDirs`) on `agy.Runner`
   ([agy](/modules/agy.md)),
@@ -118,8 +123,12 @@ is a package of its own because no package may import a command
   its agent and checks with it, and is reported `cancelled`, with the
   outputs it left (or `KeepOutputs` when a resumed task wrote no replacement
   outputs), not as the failure stopping it looks like.
-- **The report** carries the outcome, the reason and `KeepOutputs` when a
-  resumed task leaves no replacement outputs, and through the socket
+- **The report** carries the outcome, the reason, `KeepOutputs` when a
+  resumed task leaves no replacement outputs, bounded `Done.Telemetry`
+  (constructed by `telemetryFromResult` with `Issued`, `Mode`, `Model`,
+  `Rounds`, `Tokens`, `Usage`, `Reviews`, `ReviewFixed`, `ReviewStats`,
+  `AgentSeconds`, `CheckSeconds`, `ReviewSeconds`, and `FinishedAt` so remote
+  and rolled-back workers still deliver spend telemetry), and through the socket
   the files publishing reads ([queue](/modules/queue.md)). `Reported` hears
   of each report the queue took: `agy-worker serve` prints it, and the
   orchestrator logs it and starts a pass sooner to collect it.

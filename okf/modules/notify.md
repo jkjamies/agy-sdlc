@@ -1,7 +1,7 @@
 ---
 type: Package
 title: notify
-description: Telling the owner on their Mac when the agent's work needs them, with a notification that opens the pull request when clicked, and no text from a ticket reaching a notifier's options.
+description: Telling the owner via macOS notifications (terminal-notifier/osascript) and Microsoft Teams Workflows Adaptive Card threads, with credential redaction and untrusted text kept out of notifier options.
 tags: [notifications, macos, teams, owner]
 resource: internal/orchestrator/notify
 sensitivity: internal
@@ -88,16 +88,25 @@ Either way it waits in Notification Center
 `Teams` posts to a Microsoft Teams Workflows incoming webhook URL stored in
 `~/.agy-sdlc/secrets/teams-webhook` (mode `0600`) and referenced by
 `teams.webhook_file` in `orchestrator.json`:
-- `PostThread(ctx, thread)` sends an Adaptive Card (`attachments` non-null)
-  with the ticket key (and title, when there is one) in the card's header,
-  and the key in its fact set, so the channel workflow opens one top-level
-  thread when a ticket is picked up.
+- `PostThread(ctx, thread)` sends an Adaptive Card v1.4 (`attachments` non-null)
+  with the ticket key (and title, when there is one) in the card header, a
+  `FactSet` (Ticket, Repo, State, PR), and `Action.OpenUrl` buttons for
+  validated `TicketURL`/`PRURL` (`cleanLink` + `secretscan.Found`), opening one
+  top-level thread when a ticket is picked up.
 - `PostReply(ctx, reply)` sends a plain payload (`attachments` omitted,
-  `ticket_key` and `message` set) so the channel workflow finds the parent
+  `ticket_key` and HTML-escaped `message` formatting `<b>state</b> — reason ·
+  <a href="...">PR #N</a>`) so the channel workflow finds the parent
   thread whose `attachments` contain `ticket_key` and posts a reply on each
   subsequent history event (skipping no-op triage/plan steps when no model is
   configured, intermediate approval transitions before the prompt is posted,
   and Teams retry-exhaustion remarks).
-- `CheckTeamsURL` requires `https://` with a host and a path, no user or
-  password, and no fragment, refuses redirects, and never echoes the webhook
-  URL or query string in errors or on the setup page.
+- `Teams.Test(ctx)` posts a setup-verification Adaptive Card
+  (`"agy-sdlc · A test from setup"`) used by `teams test` and Setup.
+- **Safety and redaction:** `safeText` strips control/bidi characters, clips
+  fields (`80`/`240` chars), and replaces credential matches with
+  `[redacted: <rules>]`; a final whole-payload `secretscan.Found` check refuses
+  to POST if any secret survives; `defaultTimeout` is `10s` (configurable via
+  `Teams.Timeout`); `CheckTeamsURL` requires `https://` with a host and a path,
+  no user or password, and no fragment, refuses redirects, and `scrubURL`
+  replaces the webhook URL with `<webhook>` on transport errors so secrets
+  never leak into logs or the Setup page.
