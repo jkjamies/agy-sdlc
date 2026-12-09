@@ -288,7 +288,7 @@ func (r *runner) prepareDirs(p layout.Paths) (task.Result, bool, error) {
 		}
 		r.ws.Seed = seed
 		r.val.SeedPatch, r.val.SeedPatchVerified = seed.Patch, seed.PatchVerified
-		r.val.RestoreCheckpoint(seed.ReviewedFiles, seed.OpenFindings, seed.BypassedFindings)
+		r.val.RestoreCheckpoint(seed.BypassedFindings)
 		r.syncReviewResult()
 		stageOut, err := workspace.PrepareResumeDirs(p)
 		if err != nil {
@@ -379,10 +379,6 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		r.ws.MergePrep, r.ws.HasMergePrep = prep, true
 		r.ws.MergeHeadSHA, r.ws.MergeBaseSHA = r.res.BaseSHA, r.t.PR.BaseSHA
 		r.syncWorkspaceState()
-		if err := r.val.SeedMergeReviewedFiles(ctx); err != nil {
-			return r.finish(task.Failed, "snapshot merged files: "+err.Error())
-		}
-		r.syncReviewResult()
 	}
 	if err := r.base.Capture(ctx); err != nil {
 		return r.finish(task.Failed, err.Error())
@@ -498,6 +494,7 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	})
 	r.syncReviewResult()
 	r.res.CleanMerge = valOut.CleanMerge
+	r.res.ReviewSkippedReason = valOut.ReviewSkippedReason
 	if valOut.Canceled {
 		return "", false, nil
 	}
@@ -600,9 +597,9 @@ func (r *runner) syncWorkspaceState() {
 
 func (r *runner) syncReviewResult() {
 	r.res.ReviewsUsed = r.val.ReviewsUsed()
-	r.res.ReviewedFiles = r.val.ReviewedFiles()
-	r.res.OpenFindings = r.val.OpenFindings()
 	r.res.BypassedFindings = r.val.BypassedFindings()
+	r.res.FixedFindings = r.val.FixedFindings()
+	r.res.DeclinedFindings = r.val.DeclinedFindings()
 }
 
 func (r *runner) treeIntact(ctx context.Context) bool {

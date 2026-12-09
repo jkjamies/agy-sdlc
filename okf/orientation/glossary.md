@@ -17,7 +17,7 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 | **Task** | One unit of work for the worker, as a JSON file: the repo, the base branch, the ticket's text and a budget ([task](/modules/task.md)) |
 | **New task** | A task that starts from the base branch and ends in a new pull request |
 | **Resolve task** | A task that fixes review threads on an existing agent pull request, from its current head |
-| **Round** | One `agy` run inside a task, and the checks and review after it. Consecutive check-fix turns (up to `max_check_fixes`, 5 by default, reset on each review-fix cycle) are decoupled from CodeRabbit CLI review cycles (up to `max_reviews`, 5 by default) |
+| **Round** | One `agy` run inside a task, and the checks and review after it. Consecutive check-fix turns (up to `max_check_fixes`, 5 by default, reset on the optional post-review fix turn) are decoupled from the risk-tiered `0`-or-`1` local CodeRabbit CLI review pass |
 | **Fix round** | One resolve task's worth of work on a pull request, ending in one commit with an `Agy-Round` trailer. Capped per pull request |
 | **Brief** | The first prompt of a task. It points the agent at the repo's instruction files and states the rules of the run |
 | **Fence** | A random marker around untrusted text in a prompt, which the text can't predict and so can't close |

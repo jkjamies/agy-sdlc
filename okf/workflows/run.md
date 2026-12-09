@@ -240,9 +240,9 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    decoupling consecutive local
    check, symlink and credential repair turns (`max_check_fixes`, `5` by default,
    `0` to `10`, reset to `0` whenever all repository checks, symlink and
-   credential gates pass and a CodeRabbit CLI review starts a new review-fix
-   cycle) from CodeRabbit CLI review-and-fix cycles (`max_reviews`,
-   `10` by default, `1` to `15`). Each round streams compact, scrubbed step breadcrumbs live to
+   credential gates pass and a single-pass CodeRabbit CLI review triggers a
+   post-review fix cycle) from the risk-tiered `0`-or-`1` local CodeRabbit CLI
+   review pass. Each round streams compact, scrubbed step breadcrumbs live to
    `out/logs/agent-<N>.steps.log` (`agent_log` on the round) as `agy` emits
    `--output-format stream-json` events, bounded by the sliding inactivity
    timeout `agent_timeout` and the remaining wall-clock budget `max_duration`.
@@ -293,44 +293,24 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 | still no protected path changed, now that the checks ran agent code | `needs_human` |
 | no symlink in the change (excluding symlinks already unchanged in `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed the offending symlink paths (`feedback.md`, `symlink_report.md`, `symlink_feedback.md`) back into the conversation; past `max_check_fixes`, `needs_human`, with `change.patch` written for inspection |
 | the change adds no credential (diffed against the committed base blobs of the file and any moved/modified paths in the diff, and against both `head_sha` and `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed only `path (rule)` findings (`feedback.md`, `secret_report.md`, `secret_feedback.md`, never matched text) back into the conversation so synthetic fixtures or accidental tokens are removed before review; past `max_check_fixes`, `needs_human`, and no patch is written |
-| the repo config has the review on, as it does unless `coderabbit_off` is set (and on a base sync the tree is not an untouched clean 3-way merge matching `CleanTreeSHA` both before and after checks, which finishes `ready_for_pr` with `clean_merge: true` without spending a CLI review) | `unreviewed`, with the patch the checks passed: no review runs, and nothing goes to CodeRabbit |
-| CodeRabbit's CLI review ran and completed in full (`--deep --fresh --agent` on Checkout Review #1 by default, or `--fresh --agent` when `coderabbit_deep_off` is set; `--agent` reusing the local checkpoint on follow-ups; against `--base-commit <pr.base_sha>` when a base sync resolved conflicts or harmonized code) | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
-| fewer than `1` non-dismissed blocking defect (`IsQuestion()` `Question:` probes stay advisory in the log, except `critical`/unknown severity) and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking defects with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round | only when `>= 1` non-dismissed blocking defect remains, or `minor_threshold > 0` with `>= minor_threshold` non-dismissed in-scope `minor`s: all non-dismissed in-scope blocking and `minor` findings (`F1`, `F2`… in `review_feedback.md`) go back to the agent as the next round's prompt, resetting consecutive check fixes to `0` |
+| the repo config has the review on, as it does unless `coderabbit_off` is set, and the task requires a local CLI review (`new` tasks with `no_pr: true` or `risk` other than `low`, where `low`-risk `new` PR tasks finish `ready_for_pr` with `review_skipped_reason: "low_risk"`, `resolve` PR fix rounds finish `ready_for_pr` with `review_skipped_reason: "resolve"`, and an untouched clean 3-way base merge matching `CleanTreeSHA` finishes `ready_for_pr` with `clean_merge: true` without spending a CLI review) | `unreviewed` when `coderabbit_off` is set (or `.coderabbit.yaml`/`.yml` was modified), with the patch the checks passed: no review runs, and nothing goes to CodeRabbit |
+| CodeRabbit's single-pass CLI review ran and completed in full (`--deep --fresh --agent` by default, or `--fresh --agent` when `coderabbit_deep_off` is set) | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
+| fewer than `1` non-dismissed blocking defect (`IsQuestion()` `Question:` probes stay advisory in the log, except `critical`/unknown severity) and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking defects with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round | only when `>= 1` non-dismissed blocking defect remains, or `minor_threshold > 0` with `>= minor_threshold` non-dismissed in-scope `minor`s: all non-dismissed in-scope blocking and `minor` findings (`F1`, `F2`… in `review_feedback.md`) go back to the agent for **at most 1 post-review fix turn** (with up to `max_check_fixes` check-repair retries); once post-fix checks and guards pass (`reviews_used >= 1`), the run finishes `ready_for_pr` directly without spending a second local CLI confirmation review (letting CodeRabbit's PR review confirm the fixes) |
 
-   **Checkpoint reuse, touched-file scoping, adversarial CLI triage, `minor` piggybacking and circuit breaker.**
-   Checkout Review #1 in a worker checkout (`reviews_used == 0`) runs
-   `coderabbit review --deep --fresh --agent --base-commit <baseSHA> --include-untracked`
-   by default (omitting `--deep` while keeping `--fresh` when the repo config
-   sets `coderabbit_deep_off`);
-   follow-up passes in the same checkout (`reviews_used >= 1`) run incrementally
-   without `--deep` or `--fresh`
-   (`coderabbit review --agent --base-commit <baseSHA> --include-untracked`)
-   ([coderabbit](/modules/coderabbit.md)).
-   After each completed CLI pass, the worker snapshots per-file content digests
-   for every file in the diff using exact Git paths off disk keyed by
-   `NormalizedPath` (persisted in `result.json` as `reviewed_files`, bounded to
-   `512` entries so `result.json` stays within the `1 MiB` checkpoint limit—
-   clearing and keeping the map empty for the rest of the run if exceeded so
-   no finding is filtered—alongside `open_findings` and `bypassed_findings` for
-   `task.Resume`—discarding
-   restored `reviewed_files` coverage whenever `open_findings` is missing and
-   cannot be verified from a complete, untruncated review log—and seeded right
-   after `PrepareMerge` only for PR diff paths untouched by the base merge
-   itself and free of pending review threads—excluding unresolved
-   `MergePrep.Conflicts`, any path modified relative to `head_sha` by the
-   3-way merge, and any `pr.threads` path—when `pr.prior_reviewed` establishes
-   prior review coverage, leaving merged code, pending-thread files, and
-   unreviewed heads unseeded): on Rounds 2+, resumed runs past Round 1, and
-   prior-reviewed base-sync PR rounds, brand-new non-`critical` findings on
-   files unchanged since a prior reviewed pass are deterministically filtered
-   (`Review.Filtered`), while `critical`, unknown-severity, repo-wide,
-   changed-file and previously open findings still apply.
-   A local review-fix round starts when at least `1` non-dismissed in-scope
+   **Risk-tiered single-pass local CLI review, adversarial CLI triage, and `minor` piggybacking.**
+   Local CodeRabbit CLI reviews are bounded to **0 or 1 pass per run**:
+   - `resolve` pull-request fix rounds skip local CLI review (`review_skipped_reason: "resolve"`), because pushing the fix commit triggers CodeRabbit's PR review directly.
+   - `new` pull-request tasks (`!no_pr`) triaged as `risk: "low"` skip local CLI review (`review_skipped_reason: "low_risk"`) and finish `ready_for_pr` rather than `unreviewed` (after enforcing `coderabbit_off` -> `unreviewed`, `no_pr` held-path holds, and `AlwaysHeld` `.coderabbit.yaml`/`.yml` -> `unreviewed` precedence ahead of the skip).
+   - `new` tasks triaged as `medium`, `high`, or untriaged (`""`), and all branch-only `no_pr: true` tasks (unless `coderabbit_off`), run at most **1** fresh local CLI pass:
+     `coderabbit review --deep --fresh --agent --base-commit <baseSHA> --include-untracked`
+     by default (omitting `--deep` while keeping `--fresh` when the repo config
+     sets `coderabbit_deep_off`) ([coderabbit](/modules/coderabbit.md)).
+   A post-review fix turn starts when at least `1` non-dismissed
    finding matches `blocking_severities` (`critical` and `major` by default) or
    when `0` blocking findings remain, `minor_threshold > 0` (`3` by default), and
-   non-dismissed in-scope `minor` findings are `>= minor_threshold` (at the
-   default threshold of `3`, `1–2` stragglers with `0` blocking finish cleanly). Whenever a round starts, all
-   non-dismissed in-scope blocking and `minor` findings piggyback into
+   non-dismissed `minor` findings are `>= minor_threshold` (at the
+   default threshold of `3`, `1–2` stragglers with `0` blocking finish cleanly). Whenever that fix turn starts, all
+   non-dismissed blocking and `minor` findings piggyback into
    `review_feedback.md` as untrusted review data (`F1`, `F2`…, rendered
    `Comment`-first with distinct `CodegenInstructions` underneath under a
    `Suggested fix` optional untrusted-hint label and two-stage `24 KiB` hint
@@ -341,44 +321,44 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    formatting or banking out-of-scope items as `invalid`) before returning a
    per-finding verdict (`fixed`, `invalid` or `needs_person`) with a cited `note`
    in `Report.Findings`:
+   - `fixed` records the finding's `FingerprintID` in `Result.FixedFindings`
+     (and counts toward `ReviewStats.Accepted` once post-fix checks and guards
+     pass);
    - `invalid` (explicitly covering mistaken findings, code or repository
      instruction/contract contradictions, out-of-scope pre-existing code or
      behavior outside the approved ticket and plan, and speculative or far-fetched edge cases that
      violate no security boundary, data-integrity invariant or repository
      contract—with zero file edits and a cited scope/plausibility rationale in
-     `note`, settling immediately without re-running checks or another review)
-     records the finding's normalized fingerprint (`file`, 25-line band,
-     normalized title or summary) as declined for the rest of the run so
-     subsequent passes do not re-trigger on it; any file edit made in the turn
-     still runs through every check and the next `--deep` CLI pass;
+     `note`, settling immediately without re-running checks)
+     records the finding's `FingerprintID` in `Result.DeclinedFindings`;
    - `needs_person` (with rationale, including approved ticket or plan conflicts
-     and other owner decisions) or a finding whose fingerprint recurs more
-     than `3` times across review passes despite `fixed` attempts bypasses only
-     that finding (refreshing its occurrence count and any severity or blocking
-     increase on later passes while preserving any prior `Blocking` status) while
-     continuing until all remaining findings are clean. Any
-     bypassed finding is recorded in `Result.BypassedFindings`: when a bypassed
-     finding is blocking (`critical`/`major`), a `no_pr` task finishes as
+     and other owner decisions) bypasses that finding in `Result.BypassedFindings`:
+     when any bypassed finding is blocking (`critical`/`major`), a `no_pr` task finishes as
      `needs_human` with the patch, and a pull request task finishes `ready_for_pr`
      with `Result.BypassedFindings` so [publish](/workflows/publish.md) includes
      a defused summary in the pull request body, holds the pull request as a
      draft, and hands it off to the owner ([Code review](/tooling/code-review.md)).
+   Once the post-review fix turn's repository checks, protected-path, symlink,
+   and credential guards pass (with up to `max_check_fixes` check-repair retries),
+   the worker finishes `ready_for_pr` directly (`verdict: "fixed after review"`)
+   without spending a second local CLI review.
 
    **A refused review is waited out.** When the account has used its
    reviews for now, the CLI refuses one, marks the refusal recoverable and
    says how long to wait. The worker waits that long plus 10 seconds, since
    its waits are rounded, and tries again, up to 3 times, as long as the
-   wait keeps the run within `max_duration`. A refusal spends no review,
-   so it isn't counted against `max_reviews`. *Why:* failing the run would
+   wait keeps the run within `max_duration`. *Why:* failing the run would
    make the retry repeat all the agent's work when a short wait suffices.
    Every attempt goes in the review's log.
    A refusal that outlasts the waits leaves the change `unreviewed`.
 
-   Before the review the worker packages the patch. After a clean review it
-   packages it again and checks protected paths once more. If anything
-   changed, the outcome is `needs_human`: a process a check left running
-   altered the tree, and the review no longer covers it. Otherwise the outcome
-   is `ready_for_pr`, with the exact patch the review saw. A review that
+   Before the review the worker snapshots per-file content digests (`preDigests`)
+   and packages the patch. After the review it checks those digests again,
+   packages the patch, and checks protected paths once more. If anything
+   changed during the review, the outcome is `needs_human`: a process a check
+   left running altered the tree, and the review no longer covers it. Otherwise
+   the outcome is `ready_for_pr`, with the exact patch the review saw (or, on
+   actionable findings, the single post-review fix turn starts). A review that
    failed is checked the same way: a tree that moved while it tried means
    the checks don't cover what would go up either.
 
@@ -390,8 +370,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    a note; a Mac without the CLI, or a company that doesn't use CodeRabbit,
    could open no pull request at all. A stop that protects something still
    stops: an uncleaned credential or symlink past `max_check_fixes`, a protected
-   path or a moved HEAD, and a review that ran and still blocks once the rounds
-   or reviews run out.
+   path or a moved HEAD, or checks that still fail past `max_check_fixes`.
 
 5. **Out of budget.** The outcome is `needs_human`, with the patch for a
    person to inspect (unless a credential finding remains), when:
@@ -404,9 +383,7 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    - the run has taken `max_duration` before an `agy` turn starts, during an
      `agy` turn, or before a fix round would start. Once an `agy` turn finishes
      within `max_duration`, that round's checks and review still run to
-     completion;
-   - a round passes its checks once the task's `max_reviews` are spent (or the
-     `max_reviews`-th review still has unaddressed findings).
+     completion.
 
 Fix-round prompts quote the failure in a fresh fence, at most 24 KB of it.
 For a resolve task they also ask for every thread's and check's verdict

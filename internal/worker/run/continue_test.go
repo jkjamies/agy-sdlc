@@ -89,8 +89,8 @@ func TestContinuePreservesSeedPatchAndBlockingReviewAcrossFailedRetry(t *testing
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	firstTask := newTask()
 	firstTask.Budget.MaxCheckFixes = ptr(0)
-	firstTask.Budget.MaxReviews = 1
-	firstAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "almost\n"), outcome: "done"}}}
+	firstTask.Budget.MaxTokens = 10_000
+	firstAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "almost\n"), outcome: "done", tokens: 10_000}}}
 	res1, err := Execute(context.Background(), firstTask, config(), ly, newDeps(t, firstAgent, &fakeReviewer{results: []string{blocking}}, checkScript{}))
 	if err != nil || res1.Outcome != task.NeedsHuman || res1.Patch != "change.patch" {
 		t.Fatalf("first run = %+v, %v", res1, err)
@@ -142,9 +142,9 @@ func TestContinueRejectsMissingIncompatibleProtectedAndSymlinkCheckpoints(t *tes
 	layout2 := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	first := newTask()
 	first.Budget.MaxCheckFixes = ptr(0)
-	first.Budget.MaxReviews = 1
+	first.Budget.MaxTokens = 10_000
 	res1, err := Execute(context.Background(), first, config(), layout2,
-		newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "v1\n"), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}))
+		newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "v1\n"), outcome: "done", tokens: 10_000}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}))
 	if err != nil || res1.Patch != "change.patch" {
 		t.Fatalf("seed run = %+v, %v", res1, err)
 	}
@@ -316,9 +316,9 @@ func TestContinueRejectsOutOfScopeCheckpointAndPreservesDurableCheckpointUntilCo
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	first := newTask()
 	first.Budget.MaxCheckFixes = ptr(0)
-	first.Budget.MaxReviews = 1
+	first.Budget.MaxTokens = 10_000
 	res1, err := Execute(context.Background(), first, config(), ly,
-		newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "checkpoint v1\n"), outcome: "done"}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}))
+		newDeps(t, &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "checkpoint v1\n"), outcome: "done", tokens: 10_000}}}, &fakeReviewer{results: []string{blocking}}, checkScript{}))
 	if err != nil || res1.Patch != "change.patch" || res1.Repo != first.Repo {
 		t.Fatalf("seed run = %+v, %v", res1, err)
 	}

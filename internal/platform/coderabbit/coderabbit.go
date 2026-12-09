@@ -8,6 +8,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -436,6 +438,13 @@ func (f Finding) Fingerprint() string {
 		summary = strings.TrimSpace(f.CodegenInstructions)
 	}
 	return fmt.Sprintf("%s#%d#%s", file, band, normalizeText(summary))
+}
+
+// FingerprintID returns the hex-encoded SHA-256 digest of f.Fingerprint()
+// prefixed with "sha256:".
+func (f Finding) FingerprintID() string {
+	sum := sha256.Sum256([]byte(f.Fingerprint()))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func normalizeText(s string) string {

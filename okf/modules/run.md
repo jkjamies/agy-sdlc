@@ -267,13 +267,9 @@ lives in [layout](/modules/layout.md).
   regular non-empty `change.patch` as named by `prev.Patch` (up to 16 MiB), and
   the last round's failing check tail (12 KiB inline plus up to `maxStagedLog`
   `8 MiB` via `readBoundedRootRegular` for staging and `logs/seed-check.log`
-  preservation), blocking CodeRabbit findings, `prev.ReviewedFiles` per-file
-  content digests, unresolved finding fingerprints (`prev.OpenFindings`, falling
-  back via `checkpointOpenFindings` to blocking and minor findings from the last
-  completed review log), prior bypassed findings (`prev.BypassedFindings`,
-  restored by `restoreReviewCheckpoint` into `r.bypassedFindings`,
-  `r.seenFindings`, and `r.res.BypassedFindings` with `Occurrences` and
-  owner-decision dispositions intact),
+  preservation), blocking CodeRabbit findings, prior bypassed findings
+  (`prev.BypassedFindings`, restored by `RestoreCheckpoint` with valid
+  `FingerprintID` entries and owner-decision dispositions intact),
   `prev.MarkerlessConflicts` (validated relative paths with `prep_entry` or
   `head_oid` snapshots, failing closed when exceeding 512 entries),
   `prev.ConflictSeparators` (validated relative paths with per-width
@@ -382,16 +378,7 @@ lives in [layout](/modules/layout.md).
   as a held `needs-human` draft pull request). On a base sync
   (`pr.base_sha != ""`), `PrepareMerge` (with `Repo.HeldFn`) first refuses any
   3-way conflict on a hard-protected path (including moved-aside `~` file/directory collisions) with
-  `needs_human` before `agy` starts, seeds `reviewedFiles` right after
-  `PrepareMerge` (`seedMergeReviewedFiles`, reading exact Git paths via
-  `snapshotReviewedTargets` and keying non-colliding entries by `NormalizedPath`)
-  when `pr.prior_reviewed` is set with current working-tree content
-  digests (`<perm>:<sha256>`, `"missing"`, or `"mode:..."`) for diff paths
-  against `base_sha` excluding both unresolved `MergePrep.Conflicts` and any
-  paths modified relative to `head_sha` during the base merge
-  (`repo.Changed(ctx, head_sha)`) so prior-reviewed PR content untouched by the
-  sync is treated as already reviewed while newly merged code and unreviewed PRs
-  stay unseeded, runs
+  `needs_human` before `agy` starts, runs
   post-merge `cfg.Setup` whenever the merge was conflict-free or once conflicts
   are resolved (`refreshMergeSetup`, clearing `mergeSetupTree` before executing
   `Setup` so a failed setup followed by a revert re-runs cleanly), and `inspect`
@@ -453,56 +440,44 @@ lives in [layout](/modules/layout.md).
   `keepCheckpoint`), `workspace.ArchivePass` snapshots `result.json` and
   regular `logs/*` into `<state>/<task>/attempts/<seq>/` (capped at `10`
   archived passes).
-- **Decoupled check-fix turns, minor piggybacking, adversarial verdicts and the
-  `>3` circuit breaker.** Consecutive check, symlink (`symlinks`) and local
+- **Decoupled check-fix turns, risk-tiered single-pass review, minor piggybacking,
+  and adversarial verdicts.** Consecutive check, symlink (`symlinks`) and local
   added-credential (`r.secrets`) repairs are bounded by `budget.CheckFixes()`
   (default 5)—halting with `stopWithPatch(task.NeedsHuman, ...)` on persistent
   symlinks and `stop(task.NeedsHuman, ...)` (without writing `change.patch`) on
   persistent credential findings once `r.checkFixes >= budget.CheckFixes()`—and
-  reset to `0` whenever all local gates pass and a CodeRabbit CLI review starts a
-  new review-fix cycle, while CodeRabbit
-  CLI reviews iterate up to `budget.Reviews()` (default 5) via
-  `Reviewer.ReviewWith`, passing `Deep: !cfg.CodeRabbitDeepOff && reviewsUsed == 0`
-  and `Fresh: reviewsUsed == 0` so Checkout Review #1 runs `--deep --fresh
-  --agent` by default (or `--fresh --agent` when `coderabbit_deep_off` is set)
-  and in-checkout follow-up passes omit both flags (`--agent`) to reuse
-  CodeRabbit's local checkpoint. On Rounds 2+ (including
-  `task.Resume` after a completed prior review and base-sync runs seeded by
-  `seedMergeReviewedFiles`), `classifyReview` ignores speculative `Question:`
-  probes (`f.IsQuestion()`, which stay in the review log for `publish.Body`) and
-  keeps `critical`,
-  unknown-severity, repo-wide (no valid cleaned path), previously open
-  (`openFindings`), and changed-file findings while filtering brand-new
-  non-`critical` findings on unchanged files (`<perm>:<sha256>`, `"missing"`, or
-  `"mode:..."`) into `task.Review.Filtered`. Before invoking `r.review`,
-  `preReviewDigests` snapshots every current diff and previously reviewed file
-  digest; after a completed review, both blocking and clean paths verify via
-  `settled` and `maps.Equal` that the working tree did not change during the
-  review before calling `recordReviewedFiles` to persist `Result.ReviewedFiles`
-  alongside `Result.OpenFindings` for checkpoint continuation. A local
-  review-fix round starts when at least one non-dismissed
-  blocking finding remains, or when zero blocking findings remain and
-  non-dismissed in-scope `minor` findings are at least `budget.Minors()`
-  (default 3, with `0` disabling minor-only rounds); whenever a round starts, all
-  non-dismissed in-scope blocking and `minor` findings piggyback into
-  `reviewFeedback`, and any file edit runs through `Checks` and another CLI
-  review before finishing. Findings marked `invalid` (settling immediately
-  without checks or another review when no files changed and the clean condition
-  holds) or `needs_person` are removed from `openFindings` and recorded by
-  fingerprint for the rest of the run, and any
-  finding whose fingerprint recurs more than 3 times across review iterations is
-  automatically bypassed (`repeated`), refreshing stored occurrences and any
-  severity or blocking increase on later passes while preserving any previously
-  `true` `Blocking` status; if a review-fix turn makes no
-  tree edits beyond the prior round's already-verified patch (`sameTree`) and
-  remaining non-dismissed findings satisfy the clean condition (`0` blocking and
-  `< minor_threshold` minors), `round()` checks `pendingSettled` **before**
+  reset to `0` whenever all local gates pass and the single CodeRabbit CLI
+  review triggers a post-review fix turn. Local CodeRabbit CLI reviews are
+  skipped on `KindResolve` PR fix rounds (`ReviewSkippedReason: "resolve"`) and
+  low-risk `KindNew` PR tasks (`ReviewSkippedReason: "low_risk"`, after checking
+  `CodeRabbitOff`, `NoPR` held paths, and `AlwaysHeld` `.coderabbit.yaml`/`.yml`
+  precedence); medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks)
+  run at most 1 fresh CLI pass via `Reviewer.ReviewWith`, passing
+  `Deep: !cfg.CodeRabbitDeepOff` and `Fresh: true`. `classifyReview` ignores
+  speculative `Question:` probes (`f.IsQuestion()`, which stay in the review log
+  for `publish.Body`). Before invoking `review`, `preReviewDigests` snapshots
+  every changed file's digest; after the completed review, both blocking and
+  clean paths verify via `settled` and `maps.Equal` that the working tree did
+  not change during the review. A single post-review fix turn starts when at
+  least one non-dismissed blocking finding remains, or when zero blocking
+  findings remain and non-dismissed `minor` findings are at least
+  `budget.Minors()` (default 3, with `0` disabling minor-only turns); whenever
+  it starts, all non-dismissed blocking and `minor` findings piggyback into
+  `reviewFeedback`. Findings marked `fixed` record `Result.FixedFindings` and
+  count toward `ReviewStats.Accepted` once post-fix checks pass; findings marked
+  `invalid` record `Result.DeclinedFindings` (settling immediately without
+  checks when no files changed and the clean condition holds); and findings
+  marked `needs_person` record `Result.BypassedFindings` (`BypassNeedsPerson`,
+  finishing as `needs_human` with patch when `t.NoPR` is set and a blocking
+  finding was bypassed). Once post-fix checks and guards pass (`reviewsUsed >= 1`),
+  the run finishes `ready_for_pr` directly without a second local CLI review;
+  if a review-fix turn makes no tree edits beyond the prior round's
+  already-verified patch (`sameTree`) and remaining non-dismissed findings
+  satisfy the clean condition, `round()` checks `pendingSettled` **before**
   `len(run.Denied) > 0` so a harmless mid-turn soft denial on a clean `SUCCESS`
   turn finishes immediately with that verified patch without re-running `Checks`
-  or burning another review (while an unsettled `sameTree` turn with denied
-  tools fails cleanly while preserving `verifiedPatch` rather than discarding
-  it). Bypassed findings are recorded in `Result.BypassedFindings` (finishing as `needs_human` with
-  patch when `t.NoPR` is set and a blocking finding was bypassed).
+  (while an unsettled `sameTree` turn with denied tools fails cleanly while
+  preserving `verifiedPatch`).
 - **Thread, check, and top-level comment outcomes.** For a resolve task, each
   review thread's, failing check's, and top-level owner pull-request comment's
   latest answer from the agent, keyed by its `T`, `C`, or `P` ID (`Result.Threads`,

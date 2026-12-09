@@ -150,9 +150,6 @@ func fillRepoOverrideState(r *page.RepoState, g githubRepo) {
 	if g.Budget.MaxCheckFixes != nil {
 		r.MaxCheckFixes = strconv.Itoa(*g.Budget.MaxCheckFixes)
 	}
-	if g.Budget.MaxReviews != 0 {
-		r.MaxReviews = strconv.Itoa(g.Budget.MaxReviews)
-	}
 	if g.Budget.MinorThreshold != nil {
 		r.MinorThreshold = strconv.Itoa(*g.Budget.MinorThreshold)
 	}
@@ -181,15 +178,6 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 			return fmt.Errorf("check-fix turns must be between %d and %d", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes)
 		}
 		b.MaxCheckFixes = &n
-	}
-	if v := strings.TrimSpace(f.MaxReviews); v == "" {
-		b.MaxReviews = 0
-	} else {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < repoconfig.MinBudgetReviews || n > repoconfig.MaxBudgetReviews {
-			return fmt.Errorf("CodeRabbit reviews per run must be between %d and %d", repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews)
-		}
-		b.MaxReviews = n
 	}
 	if v := strings.TrimSpace(f.MinorThreshold); v == "" {
 		b.MinorThreshold = nil

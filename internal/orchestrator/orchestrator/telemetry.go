@@ -55,8 +55,8 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 	spend := 2 * b.Tokens()
 	u := clampBudgetUsage(tel.Usage, spend)
 	rounds := min(max(tel.Rounds, 0), b.MaxRounds())
-	reviews := min(max(tel.Reviews, 0), b.Reviews())
-	rs := clampRunReviewStats(tel.ReviewStats, reviews, b)
+	reviews := min(max(tel.Reviews, 0), maxCLIReviewsPerRun)
+	rs := clampRunReviewStats(tel.ReviewStats, reviews)
 	agentSec := seconds(tel.AgentSeconds)
 	checkSec := seconds(tel.CheckSeconds)
 	reviewSec := seconds(tel.ReviewSeconds)
@@ -85,6 +85,7 @@ func (o *Orchestrator) runFromTelemetry(rec *store.Record, r queue.Done, now tim
 		Rounds:        rounds,
 		Usage:         u,
 		ReviewStats:   rs,
+		ReviewFixed:   tel.ReviewFixed && reviews > 0 && rounds > 1,
 		Stage:         workerStage(*rec),
 		Mode:          mode,
 		Why:           cut(publish.Scrub(rec.ModelWhy), maxStageWhy),
@@ -165,8 +166,9 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 			rounds = 1
 		}
 	}
-	reviews := min(max(prog.ReviewsUsed, 0), b.Reviews())
-	rs := clampRunReviewStats(prog.ReviewStats, reviews, b)
+	reviews := min(max(prog.ReviewsUsed, 0), maxCLIReviewsPerRun)
+	rs := clampRunReviewStats(prog.ReviewStats, reviews)
+	reviewFixed := progressHasReviewFix(prog.Rounds, b, rounds)
 	if !inProgress && rounds == 0 && u == (task.Usage{}) && !rs.HasActivity() && agentSec == 0 && checkSec == 0 && reviewSec == 0 {
 		return store.Run{}, false
 	}
@@ -206,6 +208,7 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 		Rounds:        rounds,
 		Usage:         u,
 		ReviewStats:   rs,
+		ReviewFixed:   reviewFixed,
 		Stage:         workerStage(*rec),
 		Mode:          mode,
 		Why:           cut(publish.Scrub(rec.ModelWhy), maxStageWhy),
@@ -213,6 +216,19 @@ func (o *Orchestrator) runFromProgress(rec *store.Record, prog flow.Progress, no
 		CheckSeconds:  checkSec,
 		ReviewSeconds: reviewSec,
 	}, true
+}
+
+func progressHasReviewFix(rounds []flow.RoundSummary, b task.Budget, totalRounds int) bool {
+	kept := rounds[:min(len(rounds), b.MaxRounds())]
+	for i, rd := range kept {
+		if rd.Review == nil || rd.Review.Clean || rd.Review.Incomplete != "" {
+			continue
+		}
+		if i+1 < len(kept) || totalRounds > rd.N {
+			return true
+		}
+	}
+	return false
 }
 
 func sumProgressRounds(rounds []flow.RoundSummary, b task.Budget) (u task.Usage, count int, agentSec, checkSec, reviewSec float64) {
@@ -250,8 +266,8 @@ func clampBudgetUsage(u task.Usage, spend int64) task.Usage {
 	}
 }
 
-func clampRunReviewStats(rs task.ReviewStats, reviews int, b task.Budget) task.ReviewStats {
-	capFindings := max(b.Reviews(), 1) * maxReviewFindingsPerRun
+func clampRunReviewStats(rs task.ReviewStats, reviews int) task.ReviewStats {
+	capFindings := maxReviewFindingsPerRun
 	return task.ReviewStats{
 		CLIReviews: reviews,
 		Critical:   min(max(rs.Critical, 0), capFindings),
@@ -325,7 +341,10 @@ func seconds(s float64) float64 {
 	return min(s, maxRunSeconds)
 }
 
-const maxReviewFindingsPerRun = 1000
+const (
+	maxCLIReviewsPerRun     = 1
+	maxReviewFindingsPerRun = 1000
+)
 
 func runOf(res task.Result, b task.Budget) store.Run {
 	spend := 2 * b.Tokens()
@@ -339,22 +358,25 @@ func runOf(res task.Result, b task.Budget) store.Run {
 		u.CacheRead += ru.CacheRead
 	}
 	u = clampBudgetUsage(u, spend)
-	reviews := min(max(res.ReviewsUsed, 0), b.Reviews())
+	reviews := min(max(res.ReviewsUsed, 0), maxCLIReviewsPerRun)
 	var rawRS task.ReviewStats
 	if res.ReviewStats != nil {
 		rawRS = *res.ReviewStats
 	}
 	run := store.Run{TaskID: res.TaskID, Issued: res.Issued, FinishedAt: res.FinishedAt, Outcome: cut(publish.Scrub(string(res.Outcome)), maxShortFieldRunes), Mode: cut(publish.Scrub(res.Mode), maxShortFieldRunes), Rounds: len(rounds),
-		Usage: u, ReviewStats: clampRunReviewStats(rawRS, reviews, b)}
+		Usage: u, ReviewStats: clampRunReviewStats(rawRS, reviews)}
 	// How long each part ran, by the result's word, each bounded so a
 	// result can't claim more than a day of it.
-	for _, r := range rounds {
+	for i, r := range rounds {
 		run.AgentSeconds += seconds(r.AgentSeconds)
 		for _, c := range r.Checks {
 			run.CheckSeconds += seconds(c.Seconds)
 		}
 		if r.Review != nil {
 			run.ReviewSeconds += seconds(r.Review.Seconds)
+			if i+1 < len(rounds) && !r.Review.Clean && r.Review.Incomplete == "" {
+				run.ReviewFixed = true
+			}
 		}
 	}
 	run.AgentSeconds, run.CheckSeconds, run.ReviewSeconds = seconds(run.AgentSeconds), seconds(run.CheckSeconds), seconds(run.ReviewSeconds)

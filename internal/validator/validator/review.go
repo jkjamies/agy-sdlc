@@ -26,19 +26,12 @@ import (
 )
 
 func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch []byte, files []string) Outcome {
-	if spent := v.Task.Budget.Reviews(); v.reviewsUsed >= spent {
-		round.Verdict = "review budget spent"
-		return Outcome{
-			Kind:        KindNeedsHuman,
-			TaskOutcome: task.NeedsHuman,
-			Reason:      fmt.Sprintf("the change passed its checks, but the task's budget of CodeRabbit reviews, %d, is spent", spent),
-			WithPatch:   true,
-			Patch:       patch,
-			Files:       files,
-		}
+	if v.reviewsUsed >= 1 {
+		v.postFixChecksPassed = true
+		return v.finishVerified(ctx, round, patch, files, false)
 	}
 
-	preDigests := v.preReviewDigests(ctx, files)
+	preDigests := v.preReviewDigests(files)
 
 	logName := fmt.Sprintf("review-%d.ndjson", round.N)
 	started := v.now()
@@ -68,9 +61,8 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		}
 		return unreviewed("every check passed, but the CodeRabbit review didn't finish: "+why, patch, files)
 	}
-	activeBlocking, activeMinors, filtered := v.classifyReview(review, preDigests)
+	activeBlocking, activeMinors := v.classifyReview(review)
 	summary.Blocking = len(activeBlocking)
-	summary.Filtered = filtered
 	summary.BySeverity = review.BySeverity()
 	minorThreshold := v.Task.Budget.Minors()
 	shouldFix := len(activeBlocking) > 0 || (minorThreshold > 0 && len(activeMinors) >= minorThreshold)
@@ -80,27 +72,16 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	if end := v.settled(ctx, round, patch, reviewMoved); end != nil {
 		return *end
 	}
-	if postDigests := v.preReviewDigests(ctx, files); !maps.Equal(preDigests, postDigests) {
+	if postDigests := v.preReviewDigests(files); !maps.Equal(preDigests, postDigests) {
 		round.Verdict = "tree changed during review"
 		return Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Reason: reviewMoved}
 	}
-	v.recordReviewedFiles(preDigests)
 	if !shouldFix {
-		v.setOpenFindings(nil)
 		return v.finishVerified(ctx, round, patch, files, false)
 	}
 	combined := append(slices.Clone(activeBlocking), activeMinors...)
-	v.setOpenFindings(combined)
+	v.recordActionableFindings(combined)
 	round.Verdict = reviewVerdict(len(activeBlocking), len(activeMinors))
-	if spent := v.Task.Budget.Reviews(); v.reviewsUsed >= spent {
-		return Outcome{
-			Kind:        KindNeedsHuman,
-			TaskOutcome: task.NeedsHuman,
-			WithPatch:   true,
-			Reason:      fmt.Sprintf("the change still had CodeRabbit findings after %d reviews", spent),
-		}
-	}
-	v.markActedFindings(combined)
 	v.checkFixes = 0
 	agentReason := fmt.Sprintf("fixing %d minor finding(s)", len(activeMinors))
 	if len(activeBlocking) > 0 {
@@ -185,6 +166,11 @@ func (v *Validator) applyFindingVerdicts(reports []agy.ThreadReport) {
 		note := ScrubFindingText(strings.TrimSpace(ans.Note))
 		fp := nf.Finding.Fingerprint()
 		switch ans.Verdict {
+		case task.VerdictFixed:
+			if v.fixedFindings == nil {
+				v.fixedFindings = map[string]bool{}
+			}
+			v.fixedFindings[fp] = true
 		case task.VerdictInvalid:
 			if note == "" {
 				continue
@@ -193,13 +179,11 @@ func (v *Validator) applyFindingVerdicts(reports []agy.ThreadReport) {
 				v.declinedFindings = map[string]string{}
 			}
 			v.declinedFindings[fp] = note
-			delete(v.openFindings, fp)
 		case task.VerdictNeedsPerson:
 			if note == "" {
 				note = "the agent marked this finding needs_person without a note"
 			}
-			v.recordBypass(nf.Finding, task.BypassNeedsPerson, note, v.seenFindings[bypassFingerprintID(fp)])
-			delete(v.openFindings, fp)
+			v.recordBypass(nf.Finding, task.BypassNeedsPerson, note)
 		}
 	}
 }
@@ -227,15 +211,10 @@ func (v *Validator) pendingSettled(pending []NumberedFinding) bool {
 	return remBlocking == 0 && (minorThreshold == 0 || remMinors < minorThreshold)
 }
 
-func (v *Validator) classifyReview(review coderabbit.Result, curDigests map[string]string) (blocking, minors []coderabbit.Finding, filtered int) {
-	if v.seenFindings == nil {
-		v.seenFindings = map[string]int{}
-	}
+func (v *Validator) classifyReview(review coderabbit.Result) (blocking, minors []coderabbit.Finding) {
 	if v.findingSeverities == nil {
 		v.findingSeverities = map[string]string{}
 	}
-	useTouchGate := len(v.reviewedFiles) > 0
-	seenThisPass := map[string]bool{}
 	for _, f := range review.Findings {
 		if f.IsQuestion() {
 			continue
@@ -245,25 +224,18 @@ func (v *Validator) classifyReview(review coderabbit.Result, curDigests map[stri
 		if _, declined := v.declinedFindings[fp]; declined {
 			continue
 		}
-		if _, bypassed := v.bypassedFindings[fpID]; !bypassed && useTouchGate && v.isUntouchedDrift(f, fp, curDigests) {
-			filtered++
-			continue
-		}
-		if !seenThisPass[fp] {
-			seenThisPass[fp] = true
-			v.seenFindings[fpID]++
-		}
 		if _, recorded := v.findingSeverities[fp]; !recorded {
 			v.findingSeverities[fp] = task.NormalizeSeverity(FindingSeverity(f))
 		}
-		if prev, bypassed := v.bypassedFindings[fpID]; bypassed {
-			prev.Occurrences = v.seenFindings[fpID]
-			refreshBypassSeverity(&prev, FindingSeverity(f), f.IsBlocking(v.Config.Blocking))
-			v.bypassedFindings[fpID] = prev
-			continue
-		}
-		if v.seenFindings[fpID] > 3 {
-			v.recordBypass(f, task.BypassRepeated, "", v.seenFindings[fpID])
+		if bf, bypassed := v.bypassedFindings[fpID]; bypassed {
+			if f.IsBlocking(v.Config.Blocking) {
+				bf.Blocking = true
+				bf.Severity = FindingSeverity(f)
+				v.bypassedFindings[fpID] = bf
+			} else if !bf.Blocking {
+				bf.Severity = FindingSeverity(f)
+				v.bypassedFindings[fpID] = bf
+			}
 			continue
 		}
 		if f.IsBlocking(v.Config.Blocking) {
@@ -272,19 +244,18 @@ func (v *Validator) classifyReview(review coderabbit.Result, curDigests map[stri
 			minors = append(minors, f)
 		}
 	}
-	v.lastFindings = seenThisPass
-	return blocking, minors, filtered
+	return blocking, minors
 }
 
-func (v *Validator) markActedFindings(findings []coderabbit.Finding) {
+func (v *Validator) recordActionableFindings(findings []coderabbit.Finding) {
 	if len(findings) == 0 {
 		return
 	}
-	if v.actedFindings == nil {
-		v.actedFindings = map[string]bool{}
+	if v.actionableFindings == nil {
+		v.actionableFindings = map[string]bool{}
 	}
 	for _, f := range findings {
-		v.actedFindings[f.Fingerprint()] = true
+		v.actionableFindings[f.Fingerprint()] = true
 	}
 }
 
@@ -299,10 +270,12 @@ func (v *Validator) buildReviewStats() *task.ReviewStats {
 		switch {
 		case v.declinedFindings[fp] != "":
 			stats.Rejected++
-		case bypassed || v.openFindings[fp]:
+		case bypassed:
 			stats.Escalated++
-		case v.actedFindings[fp] && !v.lastFindings[fp]:
+		case v.fixedFindings[fp] && v.postFixChecksPassed:
 			stats.Accepted++
+		case (v.fixedFindings[fp] || v.actionableFindings[fp]) && !v.postFixChecksPassed:
+			stats.Escalated++
 		default:
 			stats.Rejected++
 		}
@@ -310,76 +283,33 @@ func (v *Validator) buildReviewStats() *task.ReviewStats {
 	return &stats
 }
 
-func (v *Validator) isUntouchedDrift(f coderabbit.Finding, fp string, curDigests map[string]string) bool {
-	if f.IsCritical() || f.IsUnknownSeverity() || v.openFindings[fp] {
-		return false
+// RestoreCheckpoint restores persisted bypassed findings from a resumed
+// checkpoint.
+func (v *Validator) RestoreCheckpoint(bypassed []task.BypassedFinding) {
+	if len(bypassed) == 0 {
+		return
 	}
-	file := coderabbit.NormalizedPath(f.FileName)
-	if file == "" {
-		return false
+	if v.bypassedFindings == nil {
+		v.bypassedFindings = make(map[string]task.BypassedFinding, len(bypassed))
 	}
-	prevDigest := v.reviewedFiles[file]
-	curDigest := curDigests[file]
-	return prevDigest != "" && curDigest != "" && prevDigest == curDigest
-}
-
-// RestoreCheckpoint restores persisted reviewed-file digests, open finding
-// fingerprints, and bypassed findings from a resumed checkpoint.
-func (v *Validator) RestoreCheckpoint(reviewed map[string]string, open []string, bypassed []task.BypassedFinding) {
-	if len(reviewed) > 0 {
-		v.reviewedFiles = cloneStringMap(reviewed)
-	}
-	if len(open) > 0 {
-		v.openFindings = make(map[string]bool, len(open))
-		for _, fp := range open {
-			if fp != "" {
-				v.openFindings[fp] = true
-			}
+	for _, bf := range bypassed {
+		fpID := bf.FingerprintID
+		if !isValidFingerprintID(fpID) {
+			continue
 		}
-	}
-	if len(bypassed) > 0 {
-		if v.bypassedFindings == nil {
-			v.bypassedFindings = make(map[string]task.BypassedFinding, len(bypassed))
+		bf.Severity = ScrubFindingText(bf.Severity)
+		bf.File = ScrubFindingText(bf.File)
+		bf.Title = Clip(ScrubFindingText(bf.Title), 240)
+		bf.Reason = ScrubFindingText(bf.Reason)
+		bf.Note = Clip(ScrubFindingText(bf.Note), 400)
+		if bf.Occurrences < 1 {
+			bf.Occurrences = 1
 		}
-		if v.seenFindings == nil {
-			v.seenFindings = make(map[string]int, len(bypassed))
+		bf.FingerprintID = fpID
+		if _, exists := v.bypassedFindings[fpID]; !exists {
+			v.bypassedOrder = append(v.bypassedOrder, fpID)
 		}
-		for _, bf := range bypassed {
-			fpID := bf.FingerprintID
-			if !isValidFingerprintID(fpID) {
-				continue
-			}
-			bf.Severity = ScrubFindingText(bf.Severity)
-			bf.File = ScrubFindingText(bf.File)
-			bf.Title = Clip(ScrubFindingText(bf.Title), 240)
-			bf.Reason = ScrubFindingText(bf.Reason)
-			bf.Note = Clip(ScrubFindingText(bf.Note), 400)
-			if bf.Occurrences < 1 {
-				bf.Occurrences = 1
-			}
-			bf.FingerprintID = fpID
-			prev, exists := v.bypassedFindings[fpID]
-			if !exists {
-				v.bypassedOrder = append(v.bypassedOrder, fpID)
-			}
-			if exists {
-				refreshBypassSeverity(&prev, bf.Severity, bf.Blocking)
-				if prev.Occurrences > bf.Occurrences {
-					bf.Occurrences = prev.Occurrences
-				}
-				bf.Severity = prev.Severity
-				bf.Blocking = prev.Blocking
-			}
-			v.bypassedFindings[fpID] = bf
-			if bf.Occurrences > v.seenFindings[fpID] {
-				v.seenFindings[fpID] = bf.Occurrences
-			}
-			for openFP := range v.openFindings {
-				if bypassFingerprintID(openFP) == fpID {
-					delete(v.openFindings, openFP)
-				}
-			}
-		}
+		v.bypassedFindings[fpID] = bf
 	}
 }
 
@@ -388,140 +318,18 @@ type digestTarget struct {
 	diskPath string
 }
 
-// SeedMergeReviewedFiles snapshots content digests for previously reviewed PR
-// files untouched by a 3-way base sync merge.
-func (v *Validator) SeedMergeReviewedFiles(ctx context.Context) error {
-	if !v.isMergeSync() || v.Task.PR == nil || !v.Task.PR.PriorReviewed || v.reviewedCapped {
-		return nil
-	}
-	changed, err := v.Repo.Changed(ctx, v.reviewBaseSHA())
-	if err != nil {
-		return err
-	}
-	mergeChanged, err := v.Repo.Changed(ctx, v.BaseSHA)
-	if err != nil {
-		return err
-	}
-	excluded := make(map[string]bool, len(v.MergePrep.Conflicts)+len(mergeChanged)+len(v.Task.PR.Threads))
-	for _, p := range v.MergePrep.Conflicts {
-		if norm := coderabbit.NormalizedPath(p); norm != "" {
-			excluded[norm] = true
-		}
-	}
-	for _, p := range mergeChanged {
-		if norm := coderabbit.NormalizedPath(p); norm != "" {
-			excluded[norm] = true
-		}
-	}
-	for _, th := range v.Task.PR.Threads {
-		if norm := coderabbit.NormalizedPath(th.Path); norm != "" {
-			excluded[norm] = true
-		}
-	}
+func (v *Validator) preReviewDigests(files []string) map[string]string {
 	seenDisk := map[string]bool{}
-	seenKey := map[string]bool{}
-	newKeys := 0
 	var targets []digestTarget
-	for _, p := range changed {
-		norm := coderabbit.NormalizedPath(p)
-		if norm == "" || excluded[norm] || seenDisk[p] {
-			continue
-		}
-		seenDisk[p] = true
-		if _, exists := v.reviewedFiles[norm]; !exists && !seenKey[norm] {
-			seenKey[norm] = true
-			newKeys++
-			if len(v.reviewedFiles)+newKeys > maxReviewedFiles {
-				v.disableReviewedFiles()
-				return nil
-			}
-		}
-		targets = append(targets, digestTarget{key: norm, diskPath: p})
-	}
-	digests := snapshotReviewedTargets(v.Checkout, targets)
-	v.recordReviewedFiles(digests)
-	return nil
-}
-
-func (v *Validator) preReviewDigests(ctx context.Context, files []string) map[string]string {
-	seenDisk := map[string]bool{}
-	seenKey := map[string]bool{}
-	var targets []digestTarget
-	add := func(raw string, fallbackOnly bool) {
+	for _, raw := range files {
 		norm := coderabbit.NormalizedPath(raw)
 		if norm == "" || seenDisk[raw] {
-			return
-		}
-		if fallbackOnly && seenKey[norm] {
-			return
-		}
-		seenDisk[raw] = true
-		seenKey[norm] = true
-		targets = append(targets, digestTarget{key: norm, diskPath: raw})
-	}
-	for _, p := range files {
-		add(p, false)
-	}
-	if v.isMergeSync() {
-		if changed, err := v.Repo.Changed(ctx, v.reviewBaseSHA()); err == nil {
-			for _, p := range changed {
-				add(p, false)
-			}
-		}
-	}
-	for p, stored := range v.reviewedFiles {
-		add(decodePathDigest(p, stored), true)
-	}
-	return snapshotReviewedTargets(v.Checkout, targets)
-}
-
-func (v *Validator) recordReviewedFiles(digests map[string]string) {
-	if v.reviewedCapped {
-		v.reviewedFiles = nil
-		return
-	}
-	if len(digests) == 0 {
-		return
-	}
-	newKeys := 0
-	for p, d := range digests {
-		if p == "" || d == "" {
 			continue
 		}
-		if _, exists := v.reviewedFiles[p]; !exists {
-			newKeys++
-		}
+		seenDisk[raw] = true
+		targets = append(targets, digestTarget{key: norm, diskPath: raw})
 	}
-	if len(v.reviewedFiles)+newKeys > maxReviewedFiles {
-		v.disableReviewedFiles()
-		return
-	}
-	if v.reviewedFiles == nil {
-		v.reviewedFiles = make(map[string]string, len(digests))
-	}
-	for p, d := range digests {
-		if p != "" && d != "" {
-			v.reviewedFiles[p] = d
-		}
-	}
-}
-
-func (v *Validator) disableReviewedFiles() {
-	v.reviewedCapped = true
-	v.reviewedFiles = nil
-}
-
-func (v *Validator) setOpenFindings(findings []coderabbit.Finding) {
-	if len(findings) == 0 {
-		v.openFindings = nil
-		return
-	}
-	v.openFindings = make(map[string]bool, len(findings))
-	for _, f := range findings {
-		if fp := f.Fingerprint(); fp != "" {
-			v.openFindings[fp] = true
-		}
-	}
+	return snapshotReviewedTargets(v.Checkout, targets)
 }
 
 func snapshotReviewedTargets(checkout string, targets []digestTarget) map[string]string {
@@ -547,32 +355,13 @@ func snapshotReviewedTargets(checkout string, targets []digestTarget) map[string
 		}
 		ownerDisk[tg.key] = tg.diskPath
 		if d := snapshotFileDigest(root, tg.diskPath); d != "" {
-			out[tg.key] = encodePathDigest(tg.diskPath, d)
+			out[tg.key] = d
 		}
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
-}
-
-func encodePathDigest(diskPath, digest string) string {
-	return "path=" + hex.EncodeToString([]byte(diskPath)) + "|" + digest
-}
-
-func decodePathDigest(fallbackKey, stored string) string {
-	const prefix = "path="
-	if strings.HasPrefix(stored, prefix) {
-		rest := stored[len(prefix):]
-		if sep := strings.IndexByte(rest, '|'); sep > 0 {
-			if raw, err := hex.DecodeString(rest[:sep]); err == nil {
-				if p := string(raw); coderabbit.NormalizedPath(p) != "" {
-					return p
-				}
-			}
-		}
-	}
-	return fallbackKey
 }
 
 func snapshotFileDigest(root *os.Root, rel string) string {
@@ -598,17 +387,6 @@ func snapshotFileDigest(root *os.Root, rel string) string {
 	return fmt.Sprintf("%s:%x", info.Mode().Perm(), h.Sum(nil))
 }
 
-func cloneStringMap(m map[string]string) map[string]string {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
-
 func bypassFingerprintID(fp string) string {
 	sum := sha256.Sum256([]byte(fp))
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -628,13 +406,12 @@ func isValidFingerprintID(id string) bool {
 	return true
 }
 
-func (v *Validator) recordBypass(f coderabbit.Finding, reason, note string, occurrences int) {
+func (v *Validator) recordBypass(f coderabbit.Finding, reason, note string) {
 	if v.bypassedFindings == nil {
 		v.bypassedFindings = map[string]task.BypassedFinding{}
 	}
 	fpID := bypassFingerprintID(f.Fingerprint())
-	prev, exists := v.bypassedFindings[fpID]
-	if !exists {
+	if _, exists := v.bypassedFindings[fpID]; !exists {
 		v.bypassedOrder = append(v.bypassedOrder, fpID)
 	}
 	title := strings.TrimSpace(f.Title)
@@ -645,7 +422,7 @@ func (v *Validator) recordBypass(f coderabbit.Finding, reason, note string, occu
 	file := ScrubFindingText(strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(f.FileName), "\\", "/"), "./"))
 	sev := FindingSeverity(f)
 	blocking := f.IsBlocking(v.Config.Blocking)
-	entry := task.BypassedFinding{
+	v.bypassedFindings[fpID] = task.BypassedFinding{
 		FingerprintID: fpID,
 		Severity:      sev,
 		File:          file,
@@ -653,16 +430,10 @@ func (v *Validator) recordBypass(f coderabbit.Finding, reason, note string, occu
 		EndLine:       f.EndLine,
 		Title:         title,
 		Reason:        reason,
-		Occurrences:   occurrences,
+		Occurrences:   1,
 		Note:          Clip(ScrubFindingText(note), 400),
 		Blocking:      blocking,
 	}
-	if exists {
-		entry.Severity = prev.Severity
-		entry.Blocking = prev.Blocking
-		refreshBypassSeverity(&entry, sev, blocking)
-	}
-	v.bypassedFindings[fpID] = entry
 }
 
 // FindingSeverity returns the normalized severity label of f, defaulting to
@@ -672,33 +443,6 @@ func FindingSeverity(f coderabbit.Finding) string {
 		return sev
 	}
 	return "unknown"
-}
-
-func refreshBypassSeverity(prev *task.BypassedFinding, sev string, blocking bool) {
-	switch {
-	case blocking && !prev.Blocking:
-		prev.Severity = sev
-		prev.Blocking = true
-	case blocking == prev.Blocking && severityRank(sev) >= severityRank(prev.Severity):
-		prev.Severity = sev
-	}
-}
-
-func severityRank(sev string) int {
-	switch sev {
-	case "critical":
-		return 5
-	case "major":
-		return 4
-	case "minor":
-		return 2
-	case "trivial", "info":
-		return 1
-	case "none":
-		return 0
-	default:
-		return 3
-	}
 }
 
 // ScrubFindingText withholds finding text if it matches any credential rule,
@@ -779,6 +523,21 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 			Kind:        KindPass,
 			TaskOutcome: task.ReadyForPR,
 			Reason:      "every check passed; bypassed CodeRabbit findings need manual owner review on the draft pull request",
+			WithPatch:   true,
+			Patch:       patch,
+			Files:       files,
+		}
+	}
+	if v.postFixChecksPassed {
+		round.Verdict = "fixed after review"
+		reason := "every check passed after addressing CodeRabbit CLI findings; pending pull request review confirmation"
+		if v.Task.NoPR {
+			reason = "every check passed after addressing CodeRabbit CLI findings"
+		}
+		return Outcome{
+			Kind:        KindPass,
+			TaskOutcome: task.ReadyForPR,
+			Reason:      reason,
 			WithPatch:   true,
 			Patch:       patch,
 			Files:       files,
@@ -923,8 +682,8 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 		})
 		opts := coderabbit.ReviewOpts{
 			BaseSHA: v.reviewBaseSHA(),
-			Deep:    !v.Config.CodeRabbitDeepOff && v.reviewsUsed == 0,
-			Fresh:   v.reviewsUsed == 0,
+			Deep:    !v.Config.CodeRabbitDeepOff,
+			Fresh:   true,
 			Env:     v.Repo.Env(),
 			Stream:  sw,
 			OnEvent: func(ev coderabbit.Event) {

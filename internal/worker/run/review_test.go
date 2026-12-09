@@ -2,7 +2,6 @@ package run
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,24 +12,23 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-func TestReviewFindingsUntilTheBudgetRunsOut(t *testing.T) {
+func TestSinglePassReviewFindingsTriggerOneFixTurnThenFinishReadyForPR(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
-	tk.Budget.MaxReviews = 3
-	var steps []step
-	for i := 0; i < 3; i++ {
-		steps = append(steps, step{edit: write("site.txt", fmt.Sprintf("attempt %d\n", i)), outcome: "done"})
-	}
-	agent := &fakeAgent{t: t, steps: steps}
-	res, p := executeTask(context.Background(), t, tk, agent, &fakeReviewer{results: []string{blocking, blocking, blocking}}, checkScript{})
-	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 3 || res.ReviewsUsed != 3 {
-		t.Fatalf("result = %+v", res)
+	agent := &fakeAgent{t: t, steps: []step{
+		{edit: write("site.txt", "attempt 0\n"), outcome: "done"},
+		{edit: write("site.txt", "attempt 1\n"), outcome: "done", findings: `[{"id":"F1","verdict":"fixed","note":"fixed greeting"}]`},
+	}}
+	rev := &fakeReviewer{results: []string{blocking}}
+	res, p := executeTask(context.Background(), t, tk, agent, rev, checkScript{})
+	if res.Outcome != task.ReadyForPR || len(res.Rounds) != 2 || res.ReviewsUsed != 1 || len(rev.opts) != 1 {
+		t.Fatalf("result = %+v, calls=%d", res, len(rev.opts))
 	}
 	if !strings.Contains(agent.prompts[1], "[major] site.txt — Wrong") || !strings.Contains(agent.prompts[1], "Say hello properly.") {
 		t.Fatalf("review feedback = %q", agent.prompts[1])
 	}
 	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
-		t.Fatal("a needs_human result should still carry the patch for a person to inspect")
+		t.Fatal("a ready_for_pr result should carry the verified patch")
 	}
 }
 
@@ -194,18 +192,18 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 		t.Fatalf("two minors with default threshold 3 = %+v", res1Two)
 	}
 
-	// 2. Three minors (>= 3) trigger a local review-fix round, and follow-up review omits --fresh.
+	// 2. Three minors (>= 3) trigger one local review-fix round and finish directly after checks pass.
 	a2 := &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "v1\n"), outcome: "done"},
 		{edit: write("site.txt", "v2\n"), outcome: "done", findings: `[{"id":"F1","verdict":"fixed","note":"updated"},{"id":"F2","verdict":"fixed","note":"trimmed"},{"id":"F3","verdict":"fixed","note":"documented"}]`},
 	}}
-	rev2 := &fakeReviewer{results: []string{threeMinors, clean}}
+	rev2 := &fakeReviewer{results: []string{threeMinors}}
 	res2, _ := executeTask(context.Background(), t, tkDefault, a2, rev2, checkScript{})
-	if res2.Outcome != task.ReadyForPR || len(res2.Rounds) != 2 || res2.ReviewsUsed != 2 {
+	if res2.Outcome != task.ReadyForPR || len(res2.Rounds) != 2 || res2.ReviewsUsed != 1 {
 		t.Fatalf("three minors cluster = %+v", res2)
 	}
-	if len(rev2.opts) != 2 || !rev2.opts[0].Deep || rev2.opts[1].Deep || !rev2.opts[0].Fresh || rev2.opts[1].Fresh {
-		t.Fatalf("review Deep/Fresh flags = %+v; want [true/true false/false]", rev2.opts)
+	if len(rev2.opts) != 1 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh {
+		t.Fatalf("review Deep/Fresh flags = %+v; want [{Deep:true Fresh:true}]", rev2.opts)
 	}
 	if !strings.Contains(a2.prompts[1], "F1. [minor] site.txt:1 — Nit one") || !strings.Contains(a2.prompts[1], "F3. [minor] site.txt:60 — Nit three") {
 		t.Fatalf("minor cluster prompt = %q", a2.prompts[1])
@@ -228,15 +226,15 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 		{edit: write("site.txt", "v1\n"), outcome: "done"},
 		{edit: write("site.txt", "v2\n"), outcome: "done"},
 	}}
-	resTwo, _ := executeTask(context.Background(), t, tkTwo, aTwo, &fakeReviewer{results: []string{twoMinors, clean}}, checkScript{})
-	if resTwo.Outcome != task.ReadyForPR || len(resTwo.Rounds) != 2 || resTwo.ReviewsUsed != 2 {
+	resTwo, _ := executeTask(context.Background(), t, tkTwo, aTwo, &fakeReviewer{results: []string{twoMinors}}, checkScript{})
+	if resTwo.Outcome != task.ReadyForPR || len(resTwo.Rounds) != 2 || resTwo.ReviewsUsed != 1 {
 		t.Fatalf("explicit minor_threshold=2 on two minors = %+v", resTwo)
 	}
 	a4 := &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "v1\n"), outcome: "done"},
 		{edit: write("site.txt", "v2\n"), outcome: "done"},
 	}}
-	res4, _ := executeTask(context.Background(), t, tkZero, a4, &fakeReviewer{results: []string{majorAndMinor, clean}}, checkScript{})
+	res4, _ := executeTask(context.Background(), t, tkZero, a4, &fakeReviewer{results: []string{majorAndMinor}}, checkScript{})
 	if res4.Outcome != task.ReadyForPR || !strings.Contains(a4.prompts[1], "F2. [minor] site.txt:30 — Nit two") {
 		t.Fatalf("minor piggybacking with minor_threshold=0 = %+v, prompt=%q", res4, a4.prompts[1])
 	}
@@ -276,42 +274,24 @@ func TestAdversarialInvalidVerdictSettlesUnchangedTreeWithoutExtraReview(t *test
 		t.Fatalf("uncited invalid triage = %+v", resUncited)
 	}
 
-	// Declined fingerprint suppresses re-raised false positive when another finding edited the tree.
+	// Mixed invalid + fixed verdicts record both FixedFindings and DeclinedFindings and finish after 1 CLI review.
 	twoMajors := `{"type":"finding","severity":"major","fileName":"site.txt","startLine":1,"title":"False positive","comment":"Wrong claim."}` + "\n" +
 		`{"type":"finding","severity":"major","fileName":"site.txt","startLine":50,"title":"Real bug","comment":"Fix typo."}` + "\n" +
 		`{"type":"complete","status":"review_completed","findings":2}`
-	reRaised := `{"type":"finding","severity":"major","fileName":"site.txt","startLine":5,"title":"False positive","comment":"Wrong claim."}` + "\n" +
-		`{"type":"complete","status":"review_completed","findings":1}`
 	mixed := &fakeAgent{t: t, steps: []step{
 		{edit: write("site.txt", "v1\n"), outcome: "done"},
 		{edit: write("site.txt", "v2\n"), outcome: "done", findings: `[{"id":"F1","verdict":"invalid","note":"deliberate contract"},{"id":"F2","verdict":"fixed","note":"fixed typo"}]`},
 	}}
-	resMixed, _ := executeTask(context.Background(), t, tk, mixed, &fakeReviewer{results: []string{twoMajors, reRaised}}, checkScript{})
-	if resMixed.Outcome != task.ReadyForPR || resMixed.ReviewsUsed != 2 {
-		t.Fatalf("declined fingerprint suppression = %+v", resMixed)
+	resMixed, _ := executeTask(context.Background(), t, tk, mixed, &fakeReviewer{results: []string{twoMajors}}, checkScript{})
+	if resMixed.Outcome != task.ReadyForPR || resMixed.ReviewsUsed != 1 || len(resMixed.FixedFindings) != 1 || len(resMixed.DeclinedFindings) != 1 {
+		t.Fatalf("mixed invalid+fixed = %+v", resMixed)
 	}
 }
 
-func TestCircuitBreakerAndNeedsPersonBypassFindingsSafely(t *testing.T) {
+func TestNeedsPersonBypassFindingsSafely(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
 	tk.Budget.MaxCheckFixes = nil
-	// Same finding in 4 consecutive review iterations (>3) trips the circuit breaker on pass 4.
-	var steps []step
-	for i := range 4 {
-		steps = append(steps, step{
-			edit:     write("site.txt", fmt.Sprintf("attempt-%d\n", i+1)),
-			outcome:  "done",
-			findings: `[{"id":"F1","verdict":"fixed","note":"tried again"}]`,
-		})
-	}
-	res, _ := executeTask(context.Background(), t, tk, &fakeAgent{t: t, steps: steps}, &fakeReviewer{results: []string{blocking, blocking, blocking, blocking}}, checkScript{})
-	if res.Outcome != task.ReadyForPR || res.ReviewsUsed != 4 || !res.HasBypassedBlocking() {
-		t.Fatalf("circuit breaker = %+v", res)
-	}
-	if len(res.BypassedFindings) != 1 || res.BypassedFindings[0].Reason != task.BypassRepeated || res.BypassedFindings[0].Occurrences != 4 {
-		t.Fatalf("bypassed findings = %+v", res.BypassedFindings)
-	}
 
 	// needs_person scrubs credentials in notes and finishes ReadyForPR with BypassedFindings on PR tasks,
 	// or NeedsHuman with patch on NoPR tasks.
@@ -323,6 +303,19 @@ func TestCircuitBreakerAndNeedsPersonBypassFindingsSafely(t *testing.T) {
 	resPR, _ := executeTask(context.Background(), t, tk, &fakeAgent{t: t, steps: npSteps}, &fakeReviewer{results: []string{blocking}}, checkScript{})
 	if resPR.Outcome != task.ReadyForPR || !resPR.HasBypassedBlocking() || strings.Contains(resPR.BypassedFindings[0].Note, secret) || resPR.BypassedFindings[0].Note != "[credential withheld]" {
 		t.Fatalf("needs_person PR result = %+v", resPR)
+	}
+
+	// needs_person alongside an edit for another finding still holds the PR with BypassedFindings after post-fix checks pass.
+	twoFindings := `{"type":"finding","severity":"major","fileName":"site.txt","startLine":1,"title":"Owner policy","comment":"Decide."}` + "\n" +
+		`{"type":"finding","severity":"major","fileName":"site.txt","startLine":40,"title":"Typo","comment":"Fix greeting."}` + "\n" +
+		`{"type":"complete","status":"review_completed","findings":2}`
+	editAndBypass := []step{
+		{edit: write("site.txt", "v1\n"), outcome: "done"},
+		{edit: write("site.txt", "v2\n"), outcome: "done", findings: `[{"id":"F1","verdict":"needs_person","note":"owner policy"},{"id":"F2","verdict":"fixed","note":"fixed greeting"}]`},
+	}
+	resMix, _ := executeTask(context.Background(), t, tk, &fakeAgent{t: t, steps: editAndBypass}, &fakeReviewer{results: []string{twoFindings}}, checkScript{})
+	if resMix.Outcome != task.ReadyForPR || resMix.ReviewsUsed != 1 || !resMix.HasBypassedBlocking() || len(resMix.BypassedFindings) != 1 || resMix.BypassedFindings[0].Reason != task.BypassNeedsPerson {
+		t.Fatalf("edit + needs_person result = %+v", resMix)
 	}
 
 	tkNoPR := tk
@@ -341,88 +334,32 @@ func TestCircuitBreakerAndNeedsPersonBypassFindingsSafely(t *testing.T) {
 	}
 }
 
-func TestBypassedFindingRefreshesSeverityAndPreservesBlockingStatus(t *testing.T) {
-	t.Parallel()
-	tk := newTask()
-	tk.Budget.MaxCheckFixes = nil
-
-	// 1. A bypassed minor finding whose severity rises to major on a later review pass
-	//    updates its stored severity and becomes blocking.
-	r1 := `{"type":"finding","severity":"minor","fileName":"site.txt","startLine":1,"title":"Plan question","comment":"Check spec."}` + "\n" +
-		`{"type":"finding","severity":"major","fileName":"site.txt","startLine":40,"title":"Typo","comment":"Fix greeting."}` + "\n" +
-		`{"type":"complete","status":"review_completed","findings":2}`
-	r2Escalated := `{"type":"finding","severity":"major","fileName":"site.txt","startLine":2,"title":"Plan question","comment":"Actually blocks."}` + "\n" +
-		`{"type":"complete","status":"review_completed","findings":1}`
-	agentUp := &fakeAgent{t: t, steps: []step{
-		{edit: write("site.txt", "v1\n"), outcome: "done"},
-		{
-			edit:     write("site.txt", "v2\n"),
-			outcome:  "done",
-			findings: `[{"id":"F1","verdict":"fixed","note":"fixed greeting"},{"id":"F2","verdict":"needs_person","note":"conflicts with approved plan"}]`,
-		},
-	}}
-	resUp, _ := executeTask(context.Background(), t, tk, agentUp, &fakeReviewer{results: []string{r1, r2Escalated}}, checkScript{})
-	if resUp.Outcome != task.ReadyForPR || resUp.ReviewsUsed != 2 || !resUp.HasBypassedBlocking() {
-		t.Fatalf("escalated bypassed finding = %+v", resUp)
-	}
-	if len(resUp.BypassedFindings) != 1 || resUp.BypassedFindings[0].Severity != "major" || !resUp.BypassedFindings[0].Blocking || resUp.BypassedFindings[0].Occurrences != 2 {
-		t.Fatalf("BypassedFindings(escalated) = %+v", resUp.BypassedFindings)
-	}
-
-	// 2. A previously blocking bypassed finding keeps Blocking=true (and its blocking severity)
-	//    even if a later review reports the same fingerprint as minor.
-	r1Blocking := `{"type":"finding","severity":"major","fileName":"site.txt","startLine":1,"title":"Owner policy","comment":"Decide."}` + "\n" +
-		`{"type":"finding","severity":"major","fileName":"site.txt","startLine":40,"title":"Typo","comment":"Fix greeting."}` + "\n" +
-		`{"type":"complete","status":"review_completed","findings":2}`
-	r2Downgraded := `{"type":"finding","severity":"minor","fileName":"site.txt","startLine":2,"title":"Owner policy","comment":"Nit now."}` + "\n" +
-		`{"type":"complete","status":"review_completed","findings":1}`
-	agentDown := &fakeAgent{t: t, steps: []step{
-		{edit: write("site.txt", "v1\n"), outcome: "done"},
-		{
-			edit:     write("site.txt", "v2\n"),
-			outcome:  "done",
-			findings: `[{"id":"F1","verdict":"needs_person","note":"owner policy"},{"id":"F2","verdict":"fixed","note":"fixed greeting"}]`,
-		},
-	}}
-	resDown, _ := executeTask(context.Background(), t, tk, agentDown, &fakeReviewer{results: []string{r1Blocking, r2Downgraded}}, checkScript{})
-	if resDown.Outcome != task.ReadyForPR || !resDown.HasBypassedBlocking() {
-		t.Fatalf("downgraded bypassed finding = %+v", resDown)
-	}
-	if len(resDown.BypassedFindings) != 1 || resDown.BypassedFindings[0].Severity != "major" || !resDown.BypassedFindings[0].Blocking || resDown.BypassedFindings[0].Occurrences != 2 {
-		t.Fatalf("BypassedFindings(downgraded) = %+v", resDown.BypassedFindings)
-	}
-}
-
 func TestContinueRestoresBypassedFindings(t *testing.T) {
 	t.Parallel()
 	r1 := `{"type":"finding","severity":"major","fileName":"a.txt","startLine":1,"title":"Owner decision","comment":"Requires product call."}` + "\n" +
 		`{"type":"finding","severity":"major","fileName":"b.txt","startLine":1,"title":"Fix b","comment":"Fix b."}` + "\n" +
 		`{"type":"complete","status":"review_completed","findings":2}`
-	r2 := `{"type":"finding","severity":"major","fileName":"b.txt","startLine":1,"title":"Second issue","comment":"Fix b again."}` + "\n" +
-		`{"type":"complete","status":"review_completed","findings":1}`
 	reEmitted := `{"type":"finding","severity":"major","fileName":"a.txt","startLine":1,"title":"Owner decision","comment":"Requires product call."}` + "\n" +
 		`{"type":"complete","status":"review_completed","findings":1}`
 
 	cases := []struct {
-		name            string
-		resumedReview   string
-		wantOccurrences int
+		name          string
+		resumedReview string
 	}{
-		{name: "clean resumed pass retains disposition", resumedReview: clean, wantOccurrences: 1},
-		{name: "re-emitted bypassed finding increments occurrences", resumedReview: reEmitted, wantOccurrences: 2},
+		{name: "clean resumed pass retains disposition", resumedReview: clean},
+		{name: "re-emitted bypassed finding stays suppressed", resumedReview: reEmitted},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 			tk1 := newTask()
-			tk1.Budget.MaxReviews = 2
-			tk1.Budget.MaxCheckFixes = ptr(5)
+			tk1.Budget.MaxCheckFixes = ptr(0)
 			agent1 := &fakeAgent{t: t, steps: []step{
 				{edit: both(write("a.txt", "v1\n"), write("b.txt", "v1\n")), outcome: "done"},
 				{edit: write("b.txt", "v2\n"), outcome: "done", findings: `[{"id":"F1","verdict":"needs_person","note":"owner decision"},{"id":"F2","verdict":"fixed","note":"fixed b"}]`},
 			}}
-			rev1 := &fakeReviewer{results: []string{r1, r2}}
-			res1, err := Execute(context.Background(), tk1, config(), ly, newDeps(t, agent1, rev1, checkScript{}))
+			rev1 := &fakeReviewer{results: []string{r1}}
+			res1, err := Execute(context.Background(), tk1, config(), ly, newDeps(t, agent1, rev1, checkScript{fail: map[string][]int{"build": {2}}}))
 			if err != nil || res1.Outcome != task.NeedsHuman || res1.Patch != "change.patch" {
 				t.Fatalf("first run = %+v, %v", res1, err)
 			}
@@ -445,11 +382,11 @@ func TestContinueRestoresBypassedFindings(t *testing.T) {
 				t.Fatalf("resumed bypassed findings = %+v", res2.BypassedFindings)
 			}
 			got := res2.BypassedFindings[0]
-			if got.Reason != task.BypassNeedsPerson || !got.Blocking || got.Note != "owner decision" || got.Occurrences != tc.wantOccurrences {
-				t.Fatalf("restored bypassed finding = %+v; want needs_person blocking occ=%d", got, tc.wantOccurrences)
+			if got.Reason != task.BypassNeedsPerson || !got.Blocking || got.Note != "owner decision" || got.Occurrences != 1 {
+				t.Fatalf("restored bypassed finding = %+v; want needs_person blocking occ=1", got)
 			}
-			if rev := res2.Rounds[0].Review; rev == nil || rev.Clean || rev.Blocking != 0 || rev.Filtered != 0 {
-				t.Fatalf("resumed review = %+v; want non-clean with Blocking=0 and Filtered=0", rev)
+			if rev := res2.Rounds[0].Review; rev == nil || rev.Clean || rev.Blocking != 0 {
+				t.Fatalf("resumed review = %+v; want non-clean with Blocking=0", rev)
 			}
 		})
 	}
@@ -502,7 +439,7 @@ func TestSettledSameTreeReviewRoundWithDeniedToolFinishesReadyForPR(t *testing.T
 
 func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 	t.Parallel()
-	t.Run("fixed invalid non-blocking and deduplicated across rounds", func(t *testing.T) {
+	t.Run("fixed invalid and non-blocking computed from single-pass verdicts", func(t *testing.T) {
 		tk := newTask()
 		agent := &fakeAgent{
 			t: t,
@@ -511,7 +448,7 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 				{
 					outcome:  "done",
 					edit:     write("site.txt", "step2\n"),
-					findings: `[{"id":"F2","verdict":"invalid","note":"handled by caller"}]`,
+					findings: `[{"id":"F1","verdict":"fixed","note":"fixed crash"},{"id":"F2","verdict":"invalid","note":"handled by caller"}]`,
 				},
 			},
 		}
@@ -521,7 +458,6 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 		rev := &fakeReviewer{
 			results: []string{
 				fCrit + "\n" + fMaj + "\n" + fTriv + "\n" + `{"type":"complete","status":"review_completed","findings":3}`,
-				fMaj + "\n" + fTriv + "\n" + `{"type":"complete","status":"review_completed","findings":2}`,
 			},
 		}
 		res, _ := executeTask(context.Background(), t, tk, agent, rev, checkScript{})
@@ -529,7 +465,7 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 			t.Fatalf("Outcome = %s (%s), want ready_for_pr", res.Outcome, res.Reason)
 		}
 		want := &task.ReviewStats{
-			CLIReviews: 2,
+			CLIReviews: 1,
 			Critical:   1,
 			Major:      1,
 			Nitpick:    1,
@@ -541,9 +477,8 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 		}
 	})
 
-	t.Run("needs_person and exhausted max_reviews count as escalated", func(t *testing.T) {
+	t.Run("needs_person counts as escalated while fixed verdicts count as accepted after checks pass", func(t *testing.T) {
 		tk := newTask()
-		tk.Budget.MaxReviews = 2
 		agent := &fakeAgent{
 			t: t,
 			steps: []step{
@@ -551,45 +486,77 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 				{
 					outcome:  "done",
 					edit:     write("site.txt", "step2\n"),
-					findings: `[{"id":"F2","verdict":"needs_person","note":"needs product decision"}]`,
+					findings: `[{"id":"F1","verdict":"fixed","note":"fixed bug"},{"id":"F2","verdict":"needs_person","note":"needs product decision"},{"id":"F3","verdict":"fixed","note":"tweaked minor"}]`,
 				},
 			},
 		}
 		fCrit := `{"type":"finding","severity":"critical","fileName":"site.txt","title":"Fixed bug","codegenInstructions":"fix"}`
 		fMaj := `{"type":"finding","severity":"major","fileName":"site.txt","title":"Policy question","codegenInstructions":"ask"}`
 		fMin := `{"type":"finding","severity":"minor","fileName":"site.txt","title":"Minor detail","codegenInstructions":"tweak"}`
-		fNew := `{"type":"finding","severity":"major","fileName":"site.txt","title":"Remaining issue","codegenInstructions":"handle"}`
 		rev := &fakeReviewer{
 			results: []string{
 				fCrit + "\n" + fMaj + "\n" + fMin + "\n" + `{"type":"complete","status":"review_completed","findings":3}`,
-				fMin + "\n" + fNew + "\n" + `{"type":"complete","status":"review_completed","findings":2}`,
 			},
 		}
 		res, _ := executeWith(t, tk, agent, rev, checkScript{}, nil)
-		if res.Outcome != task.NeedsHuman {
-			t.Fatalf("Outcome = %s (%s), want needs_human", res.Outcome, res.Reason)
+		if res.Outcome != task.ReadyForPR || !res.HasBypassedBlocking() {
+			t.Fatalf("Outcome = %s (%s), bypassed=%v", res.Outcome, res.Reason, res.BypassedFindings)
 		}
 		want := &task.ReviewStats{
-			CLIReviews: 2,
+			CLIReviews: 1,
 			Critical:   1,
-			Major:      2,
+			Major:      1,
 			Minor:      1,
-			Accepted:   1,
-			Escalated:  3,
+			Accepted:   2,
+			Escalated:  1,
 		}
 		if res.ReviewStats == nil || *res.ReviewStats != *want {
 			t.Fatalf("ReviewStats = %+v, want %+v", res.ReviewStats, want)
 		}
 	})
 
-	t.Run("piggybacked minor left unfixed counts rejected on clean pass", func(t *testing.T) {
+	t.Run("post-fix check failure escalates fixed verdicts instead of counting accepted", func(t *testing.T) {
+		tk := newTask()
+		tk.Budget.MaxCheckFixes = ptr(0)
+		agent := &fakeAgent{
+			t: t,
+			steps: []step{
+				{outcome: "done", edit: write("site.txt", "step1\n")},
+				{
+					outcome:  "done",
+					edit:     write("site.txt", "step2\n"),
+					findings: `[{"id":"F1","verdict":"fixed","note":"attempted fix"}]`,
+				},
+			},
+		}
+		fMaj := `{"type":"finding","severity":"major","fileName":"site.txt","title":"Fix bug","codegenInstructions":"fix"}`
+		rev := &fakeReviewer{
+			results: []string{
+				fMaj + "\n" + `{"type":"complete","status":"review_completed","findings":1}`,
+			},
+		}
+		res, _ := executeWith(t, tk, agent, rev, checkScript{fail: map[string][]int{"build": {2}}}, nil)
+		if res.Outcome != task.NeedsHuman {
+			t.Fatalf("Outcome = %s (%s), want needs_human", res.Outcome, res.Reason)
+		}
+		want := &task.ReviewStats{
+			CLIReviews: 1,
+			Major:      1,
+			Escalated:  1,
+		}
+		if res.ReviewStats == nil || *res.ReviewStats != *want {
+			t.Fatalf("ReviewStats = %+v, want %+v", res.ReviewStats, want)
+		}
+	})
+
+	t.Run("piggybacked minor left unfixed counts rejected after checks pass", func(t *testing.T) {
 		tk := newTask()
 		tk.Budget.MinorThreshold = ptr(2)
 		agent := &fakeAgent{
 			t: t,
 			steps: []step{
 				{outcome: "done", edit: write("site.txt", "step1\n")},
-				{outcome: "done", edit: write("site.txt", "step2\n")},
+				{outcome: "done", edit: write("site.txt", "step2\n"), findings: `[{"id":"F1","verdict":"fixed","note":"fixed bug"}]`},
 			},
 		}
 		fMaj := `{"type":"finding","severity":"major","fileName":"site.txt","title":"Fix bug","codegenInstructions":"fix"}`
@@ -597,7 +564,6 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 		rev := &fakeReviewer{
 			results: []string{
 				fMaj + "\n" + fMin + "\n" + `{"type":"complete","status":"review_completed","findings":2}`,
-				fMin + "\n" + `{"type":"complete","status":"review_completed","findings":1}`,
 			},
 		}
 		res, _ := executeTask(context.Background(), t, tk, agent, rev, checkScript{})
@@ -605,7 +571,7 @@ func TestResultReviewStatsDispositionsAndDedup(t *testing.T) {
 			t.Fatalf("Outcome = %s (%s), want ready_for_pr", res.Outcome, res.Reason)
 		}
 		want := &task.ReviewStats{
-			CLIReviews: 2,
+			CLIReviews: 1,
 			Major:      1,
 			Minor:      1,
 			Accepted:   1,

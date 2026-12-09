@@ -38,7 +38,6 @@ type LeftReview struct {
 	Seconds    float64
 	Clean      bool
 	Blocking   int
-	Filtered   int
 	BySeverity map[string]int
 	Incomplete string
 	Findings   []LeftFinding
@@ -60,7 +59,6 @@ type Progress struct {
 	Round          int
 	MaxRounds      int
 	ReviewsUsed    int
-	MaxReviews     int
 	ReviewStats    task.ReviewStats
 	CheckFixes     int
 	MaxCheckFixes  int
@@ -264,7 +262,6 @@ func readProgressFromRoot(root *os.Root, taskID, dirPath, sourceDir string) (Pro
 		Round:          raw.Round,
 		MaxRounds:      raw.MaxRounds,
 		ReviewsUsed:    raw.ReviewsUsed,
-		MaxReviews:     raw.MaxReviews,
 		ReviewStats:    clampReviewStats(raw.ReviewStats),
 		CheckFixes:     raw.CheckFixes,
 		MaxCheckFixes:  raw.MaxCheckFixes,
@@ -381,7 +378,6 @@ func summarizeRounds(rounds []task.RoundSummary) []RoundSummary {
 				Seconds:    r.Review.Seconds,
 				Clean:      r.Review.Clean,
 				Blocking:   r.Review.Blocking,
-				Filtered:   r.Review.Filtered,
 				BySeverity: scrubCounts(r.Review.BySeverity),
 				Incomplete: leftText(r.Review.Incomplete, 300),
 			}

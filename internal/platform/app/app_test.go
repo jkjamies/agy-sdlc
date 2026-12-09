@@ -438,7 +438,7 @@ func TestSessionDiscoversAndResolvesInstalledRepos(t *testing.T) {
 	if err != nil || cfg.BaseBranch != "develop" || cfg.Model != "gemini-pro" || !cfg.SandboxChecks || !cfg.CodeRabbitOff || !cfg.CodeRabbitDeepOff || !cfg.CodeRabbitVerify || len(cfg.Reviewers) != 1 {
 		t.Fatalf("ResolveRepoFrom(custom-kw) = %+v, %v", cfg, err)
 	}
-	if cfg.Budget.Tokens() != 500_000 || cfg.Budget.Reviews() != 5 || cfg.Budget.CheckFixes() != 5 || cfg.Budget.Minors() != 3 || cfg.Spend.Tokens() != 2_000_000 || cfg.Spend.Reviews() != 60 {
+	if cfg.Budget.Tokens() != 500_000 || cfg.Budget.CheckFixes() != 5 || cfg.Budget.Minors() != 3 || cfg.Spend.Tokens() != 2_000_000 || cfg.Spend.Reviews() != 60 {
 		t.Fatalf("ResolveRepoFrom(custom-kw) partial budget/spend overlay = %+v / %+v", cfg.Budget, cfg.Spend)
 	}
 	cfg, err = sess.ResolveRepoFrom(ctx, "jkjamies/KodalityWasm", orchPath)

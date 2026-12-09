@@ -231,7 +231,7 @@ alongside `page.ts`/`page.js`.
   `--kind-*` tokens, tallies in `.wf-legend`, and module + executor context in
   `AriaLabel` and `title`) so `0`-token deterministic short-circuits
   (single-repo routing, `approval.skip`, `no planner`, `unreviewed` /
-  `coderabbit_off`, clean 3-way merges and no-diff resolve rounds skipping CLI
+  `coderabbit_off`, `low risk` `new` PRs, `PR fix round` `resolve` tasks, clean 3-way merges and no-diff resolve rounds skipping CLI
   review, `adopted PR`, `no worker run`, and `NoPR` schedule pushes) render in
   slate `Go (0 tok)` borders while active stages preserve their executor border
   under a status ring. It scopes run evidence and pre-worker stop detection
@@ -256,7 +256,11 @@ alongside `page.ts`/`page.js`.
   the validated `https` pull request URL), and draws four planar nested feedback
   arcs with live/historical loop badges (`replan ×N` top arc from `Approval`
   back to `Plan`, plus nested bottom arcs `check-fix k/MaxCheckFixes`,
-  `review-fix k/MaxReviews`, and `PR fix rN` returning to `Agent` in `unused`,
+  `review-fix k/1` (keeping `Review` `done` both live during the post-review
+  fix turn as `"findings"` and once finished as `"fixed"` / `"clean"` /
+  `"bypassed findings"`, and rendering `review-fix` in `unused`, `active`, or
+  settled `used` states without review-cap `warn`), and `PR fix rN` returning
+  to `Agent` in `unused`,
   `active`, `warn`, or settled `used` states, preserving zero counts from
   available `RunLeft.Rounds` trajectories before falling back to `store.Run`;
   each outer loop resets its inner loop counters—pending `Queued`/`Fixing`
@@ -273,7 +277,7 @@ alongside `page.ts`/`page.js`.
   directly below the workflow diagram and renders
   **Current progress** (stage, round, step breadcrumb, optional single-step
   `Last step` usage kept separate from round and run accumulation, check/review status),
-  live **Budget gauges** (`Time`, `Reviews`, `Check fixes`, and `Tokens (in + out)`
+  live **Budget gauges** (`Time`, `Check fixes`, and `Tokens (in + out)`
   with `<progress class="meter">` bars and an `In … · Out … · Cache … (%)`
   breakdown subline when non-zero usage is present), a **Rounds (1..N)**
   trajectory table (`Input`, `Output`, and `Cache reads` columns matching Record

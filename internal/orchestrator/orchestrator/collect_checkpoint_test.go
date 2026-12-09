@@ -337,7 +337,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 		run := got.Runs[0]
 		b := rec.Task.Budget
-		if run.Tokens() != 2*b.Tokens() || run.Usage.Input != 2*b.Tokens() || run.Usage.Output != 0 || run.Usage.CacheRead != 100*2*b.Tokens() || run.ReviewStats.CLIReviews != b.Reviews() || run.Rounds != b.MaxRounds() || run.AgentSeconds != maxRunSeconds {
+		if run.Tokens() != 2*b.Tokens() || run.Usage.Input != 2*b.Tokens() || run.Usage.Output != 0 || run.Usage.CacheRead != 100*2*b.Tokens() || run.ReviewStats.CLIReviews != maxCLIReviewsPerRun || run.Rounds != b.MaxRounds() || run.AgentSeconds != maxRunSeconds {
 			t.Fatalf("clamped progress bounds failed: %+v", run)
 		}
 		if strings.Contains(run.Model.Label, tok) {
@@ -352,7 +352,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		rec := store.Record{
 			ID:    "KW-EDGE",
 			State: store.Queued,
-			Task:  task.Task{ID: "KW-EDGE", Kind: task.KindNew, Issued: issued, Budget: task.Budget{Model: "gemini-3.8-pro", MaxTokens: 100_000, MaxReviews: 3}},
+			Task:  task.Task{ID: "KW-EDGE", Kind: task.KindNew, Issued: issued, Budget: task.Budget{Model: "gemini-3.8-pro", MaxTokens: 100_000}},
 		}
 
 		// runFromTelemetry edge rejections and fallbacks.
@@ -518,7 +518,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		recID := store.Record{
 			ID:    "KW-ID",
 			State: store.Queued,
-			Task:  task.Task{ID: "KW-ID", Kind: task.KindNew, Issued: t1, Budget: task.Budget{MaxTokens: 100_000, MaxReviews: 3}},
+			Task:  task.Task{ID: "KW-ID", Kind: task.KindNew, Issued: t1, Budget: task.Budget{MaxTokens: 100_000}},
 		}
 		e.o.Results = func(string) (task.Result, error) {
 			return task.Result{
@@ -553,7 +553,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			ID:       "KW-LEG",
 			State:    store.Queued,
 			Attempts: 2,
-			Task:     task.Task{ID: "KW-LEG", Kind: task.KindNew, Issued: t2, Budget: task.Budget{MaxTokens: 100_000, MaxReviews: 3}},
+			Task:     task.Task{ID: "KW-LEG", Kind: task.KindNew, Issued: t2, Budget: task.Budget{MaxTokens: 100_000}},
 		}
 		e.o.Results = func(string) (task.Result, error) {
 			return task.Result{TaskID: "KW-LEG", Outcome: task.Failed, TotalTokens: 500, FinishedAt: t1.Add(time.Minute)}, nil
@@ -574,7 +574,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 			ID:       "KW-LEG",
 			State:    store.Queued,
 			Attempts: 1,
-			Task:     task.Task{ID: "KW-LEG", Kind: task.KindNew, Issued: t2, Budget: task.Budget{MaxTokens: 100_000, MaxReviews: 3}},
+			Task:     task.Task{ID: "KW-LEG", Kind: task.KindNew, Issued: t2, Budget: task.Budget{MaxTokens: 100_000}},
 			Runs:     []store.Run{{TaskID: "KW-LEG", Issued: t1, FinishedAt: t1.Add(time.Minute), Usage: task.Usage{Input: 200}}},
 		}
 		e.o.Results = func(string) (task.Result, error) {
@@ -589,7 +589,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		recProgFin := store.Record{
 			ID:    "KW-PFIN",
 			State: store.Queued,
-			Task:  task.Task{ID: "KW-PFIN", Kind: task.KindNew, Issued: t2, Budget: task.Budget{MaxTokens: 100_000, MaxReviews: 3}},
+			Task:  task.Task{ID: "KW-PFIN", Kind: task.KindNew, Issued: t2, Budget: task.Budget{MaxTokens: 100_000}},
 		}
 		e.o.Results = nil
 		progAt := t2.Add(time.Minute)

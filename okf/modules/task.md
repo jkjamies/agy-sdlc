@@ -27,14 +27,20 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   "repo": "agy-sdlc",
   "repo_config": { "clone_url": "git@github.com:jkjamies/agy-sdlc.git", "base_branch": "main", "setup": [], "checks": [{ "name": "test", "command": ["go", "test", "./..."], "agent_may_run": true }] },
   "base_ref": "main",
+  "risk": "medium",
   "ticket": { "source": "manual", "key": "AGY-LOCAL-1", "url": "", "title": "...", "body": "..." },
-  "budget": { "model": "", "agent_timeout": "20m", "max_check_fixes": 5, "max_tokens": 7500000, "max_reviews": 5, "minor_threshold": 3, "max_duration": "3h" }
+  "budget": { "model": "", "agent_timeout": "20m", "max_check_fixes": 5, "max_tokens": 7500000, "minor_threshold": 3, "max_duration": "3h" }
 }
 ```
 
 - **`id`:** becomes a directory name and a lock name, so it must match
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
 - **`kind`:** `new` (the default) or `resolve`.
+- **`risk`:** optional triage risk tier (`""`, `"low"`, `"medium"`, or `"high"`,
+  validated by `Task.Validate`), threaded from the orchestrator's `Record.Risk`
+  (mapping untriaged/`"unknown"` to `""`) so the worker skips local CodeRabbit
+  CLI review on `"low"`-risk `new` PR tasks and runs at most 1 local CLI pass
+  otherwise ([run](/workflows/run.md)).
 - **`repo`:** names the target [repo config](/modules/repoconfig.md).
 - **`repo_config`:** the resolved [repo config](/modules/repoconfig.md) for the
   task, embedded by the orchestrator or resolver when queuing or planning a
@@ -57,8 +63,9 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   `gemini-4-hydrogen-high`, serve as built-in planning and hydrator defaults).
   A model's name is letters, digits, `.`, `_` and `-`, starting with a letter
   or a digit, so agy can't read it as a flag: `ValidModel` says whether one is.
-- **`budget.max_check_fixes`:** consecutive check-repair turns allowed before
-  each CodeRabbit CLI review, 0 to 10, and 5 when unset (`CheckFixes()`). It is
+- **`budget.max_check_fixes`:** consecutive check-repair turns allowed in each
+  cycle (initial implementation and the optional post-review fix turn; `MaxRounds()`
+  returns `(CheckFixes() + 1) * 2`), 0 to 10, and 5 when unset (`CheckFixes()`). It is
   a pointer so an explicit 0 disables check-fix turns rather than reading as
   "unset".
 - **`budget.max_tokens`:** the tokens the agent may use in one run of the
@@ -72,13 +79,11 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   via `ResetContext()`), and validated as `0` (disabling automatic resets) or
   25,000 to 1,000,000. It is a pointer so an explicit `0` disables resets
   rather than reading as unset.
-- **`budget.max_reviews`:** one run's CodeRabbit CLI reviews, counting any
-  that failed or came back incomplete. 1 to 15, and 5 when unset.
 - **`budget.minor_threshold`:** how many non-dismissed `minor` CodeRabbit CLI
-  findings start a local fix round when zero blocking findings remain, 0 to 10,
+  findings trigger the post-review fix turn when zero blocking findings remain, 0 to 10,
   and 3 when unset (`Minors()`). It is a pointer so an explicit 0 disables
-  minor-only local fix rounds while still piggybacking `minor` findings onto
-  blocking rounds.
+  minor-only local fix turns while still piggybacking `minor` findings onto
+  blocking review fixes.
 - **`budget.agent_timeout`:** the sliding inactivity limit on each `agy`
   turn's stdout/stderr activity, 20 minutes by default (`DefaultAgentTimeout`,
   matching `repoconfig.DefaultAgentTimeout`), and at most 2 hours.
@@ -149,7 +154,7 @@ A resolve task adds `pr`, which only resolve tasks may have:
 | `head_sha` | the full commit its threads were read at; the fix builds on it, and is pushed only while the branch is still there |
 | `base_sha` | optional full commit SHA on `base_ref` (`!= head_sha`) when the round merges and harmonizes `base_ref` into `head_ref` ([resolve](/workflows/resolve.md), [run](/workflows/run.md)) |
 | `round` | the round's sequence number over the pull request's life, used in the `Agy-Round` or `Agy-Sync` trailer |
-| `prior_reviewed` | optional boolean set by [flow](/modules/flow.md) on base-sync rounds when CodeRabbit has already reviewed `head_sha` (or the agent opened/synced `head_sha` without `unreviewed` hold), gating clean-merge `reviewed_files` seeding |
+| `prior_reviewed` | optional boolean set by [flow](/modules/flow.md) on base-sync rounds when CodeRabbit has already reviewed `head_sha` (or the agent opened/synced `head_sha` without `unreviewed` hold), tracking clean-merge review coverage across sync commits |
 | `threads` | one entry per thread: `id` (`T1`…, what the agent answers by), `node_id`, `comment_id` (the comment that started it, which replies go through), `path`, `line`, `by_bot` (a bot started it, so a fix resolves it), `by_coderabbit` (started by `coderabbitai[bot]`, so PR review dispositions count it once per thread/round), `endorsed` (how the owner or CodeRabbit backed a thread someone else started), and `asks`, the reviewers' comments, each with `author`, `role` (`owner`, `review bot`, `teammate` or `other`) and `body` |
 | `checks` | the head's checks that failed, for the round to fix or judge: `id` (`C1`…, which shares the threads' IDs' space), `name`, `summary` (title, summary and annotations, or commit status description) and optional `text` (`CheckRun.text` full detail when reported). All check text is the CI's untrusted text, like the asks |
 | `comments` | top-level pull-request conversation comments (`PRComment`) from the owner for the round to address or answer: `id` (`P1`…, sharing the `threads` and `checks` ID space), `comment_id` (positive GitHub `DatabaseID`), `author`, `body` (complete comment text), and optional `truncated` (set only when a single oversized comment had to be clipped to fit `queue.MaxItem`, so publication escalates to the owner without marking it answered). Optional `skipped_comment_id` on `pr` records the lowest `comment_id` of any standalone-oversized comment dropped while delivering later comments so `owner_comment_id` stays below it while answered higher IDs record in `answered_comment_ids`. `PullRequest.IsPureSync()` reports whether `base_sha != ""` with zero `threads`, `checks`, and `comments` |
@@ -175,15 +180,15 @@ or an empty `body`.
 | `agent_summary` | the agent's own account, which is untrusted |
 | `files_changed`, `patch`, `patch_verified` | the files in the patch, its file name in the output directory, and whether `change.patch` already passed repository checks before being written |
 | `model` | the model the rounds ran on, as agy resolved the name it was given: its `id`, `label` and `effort`; left out when agy didn't say |
-| `rounds` | per round: the conversation ID, `context_reset` (whether the round started in a fresh conversation after crossing `reset_context_tokens`), the agent's status and outcome, `agent_log` (`logs/agent-<N>.steps.log`), denied tools, changed files, each check with its log, the review summary (including `filtered` count of brand-new non-`critical` drift suppressed on unchanged files), the verdict, seconds, `context_tokens` (latest single-step active context window `input_tokens + cache_read_tokens` from `step_update`), and `tokens`: the budget's count, input plus output, and its `usage`, by kind, as agy reported it |
-| `reviews_used`, `total_tokens` | what the task cost |
-| `review_stats` | integer-only `ReviewStats` (`cli_reviews`, `pr_reviews`, `critical`, `major`, `minor`, `nitpick`, `accepted`, `rejected`, `escalated`) rolled up across [run](/workflows/run.md) CLI review cycles using normalized severities (`NormalizeSeverity`), deduplicated by `Finding.Fingerprint()` across rounds without untrusted finding text |
+| `rounds` | per round: the conversation ID, `context_reset` (whether the round started in a fresh conversation after crossing `reset_context_tokens`), the agent's status and outcome, `agent_log` (`logs/agent-<N>.steps.log`), denied tools, changed files, each check with its log, the review summary, the verdict, seconds, `context_tokens` (latest single-step active context window `input_tokens + cache_read_tokens` from `step_update`), and `tokens`: the budget's count, input plus output, and its `usage`, by kind, as agy reported it |
+| `reviews_used`, `review_skipped_reason`, `total_tokens` | what the task cost, plus optional `review_skipped_reason` (`"low_risk"` or `"resolve"`) when a `ready_for_pr` run intentionally skipped the local CodeRabbit CLI review without holding as `unreviewed` |
+| `review_stats` | integer-only `ReviewStats` (`cli_reviews`, `pr_reviews`, `critical`, `major`, `minor`, `nitpick`, `accepted`, `rejected`, `escalated`) recorded for the single local CLI review pass in [run](/workflows/run.md) using normalized severities (`NormalizeSeverity`), computing `accepted` from `fixed` verdicts once post-fix checks pass without untrusted finding text |
 | `threads` | for a resolve task, each thread's `id`, `comment_id`, `verdict` (`fixed`, `invalid` or `needs_person`, the last for one that is empty or none of these) and the agent's `note`: what it changed, why the thread is mistaken, or what a person must decide |
 | `failed_checks` | for a resolve task, the agent's answer to each failing check, by its `id`, with its `verdict` and `note`, as for a thread: `invalid` for a failure that isn't the change's doing |
 | `pr_comments` | for a resolve task, the agent's answer to each top-level owner pull-request comment (`P1`…), with `id`, `comment_id`, `verdict` (`fixed`, `invalid` or `needs_person`) and `note` |
 | `protected_files` | sorted repository-relative review-held paths (`repoconfig.Config.Held`) modified by the run (diverging from the clean 3-way merge on a base sync); `Result.HasProtectedFiles()` reports whether any review-held file changed so `no_pr` runs stop `needs_human` and pull-request runs publish as a held draft (`needs-human`) |
-| `bypassed_findings` | local CodeRabbit CLI findings bypassed during the run (`needs_person` or `repeated` after more than 3 occurrences across review iterations), with `fingerprint_id` (a SHA-256 hash of the original finding fingerprint for stable checkpoint matching), `severity`, `blocking`, `file`, `start_line`, `end_line`, `title`, `reason`, `occurrences` and `note`; `Result.HasBypassedBlocking()` reports whether any bypassed finding is blocking so [publish](/modules/publish.md) and [flow](/modules/flow.md) keep the pull request a draft and hand off for manual review |
-| `reviewed_files`, `open_findings` | per-file content digests recorded after completed CodeRabbit CLI reviews and unresolved finding fingerprints carried into the next fix/review cycle so resumed runs (`task.Resume`) skip brand-new non-`critical` drift on untouched files while still tracking unresolved findings ([run package](/modules/run.md)) |
+| `bypassed_findings` | local CodeRabbit CLI findings marked `needs_person` during the post-review fix turn (`BypassNeedsPerson`), with `fingerprint_id` (a SHA-256 hash of the original finding fingerprint for stable checkpoint matching), `severity`, `blocking`, `file`, `start_line`, `end_line`, `title`, `reason`, `occurrences` and `note`; `Result.HasBypassedBlocking()` reports whether any bypassed finding is blocking so [publish](/modules/publish.md) and [flow](/modules/flow.md) keep the pull request a draft and hand off for manual review |
+| `fixed_findings`, `declined_findings` | sorted `FingerprintID` hashes of findings from the single local CLI pass that the agent fixed (recorded once post-fix checks pass) or declined (`invalid`), so [publish](/modules/publish.md) renders addressed findings as pending PR review confirmation instead of declined |
 | `markerless_conflicts` | per-path unresolved binary or markerless conflict snapshots (`prep_entry`, `head_oid`) persisted across non-publishable checkpoints so resumed runs (`task.Resume`) keep blocking until those files change ([run package](/modules/run.md)) |
 | `conflict_separators` | per-path list of unresolved text-conflict separator baselines (one entry per distinct `marker_size`, with `max_parent_lines` and SHA-256-hashed `hunks` and `parents` `SeparatorContext` neighbor digests) persisted across non-publishable checkpoints so resumed runs (`task.Resume`) keep catching leftover conflict-introduced separator lines without storing raw source lines ([run package](/modules/run.md)) |
 | `started_at`, `finished_at` | timing |
@@ -219,7 +224,7 @@ saved-patch application error, so automatic retry preserves `Task.Resume` and
   heuristics stay intact),
   completed `rounds` summaries from `SummarizeRounds(res.Rounds)`, and budget
   and telemetry fields `started_at`, `updated_at`, `stage_started_at`, `max_duration`,
-  `reviews_used`/`max_reviews`, cumulative `review_stats`, `check_fixes`/`max_check_fixes`,
+  `reviews_used`, cumulative `review_stats`, `check_fixes`/`max_check_fixes`,
   `total_tokens`/`max_tokens`, cumulative `usage`, current-round
   `round_tokens`/`round_usage`, optional single-step `last_step_usage`, and cumulative `agent_seconds`, `check_seconds`,
   and `review_seconds`). Flushed atomically at the end of every agent turn, check

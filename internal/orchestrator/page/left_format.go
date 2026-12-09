@@ -436,20 +436,6 @@ func buildGauges(nowTime time.Time, p RunProgress) []gaugeView {
 			HasCap: p.MaxDuration > 0,
 		})
 	}
-	if p.MaxReviews > 0 || p.ReviewsUsed > 0 {
-		text := strconv.Itoa(p.ReviewsUsed)
-		if p.MaxReviews > 0 {
-			text += " / " + strconv.Itoa(p.MaxReviews)
-		}
-		out = append(out, gaugeView{
-			Label:  "Reviews",
-			Text:   text,
-			Level:  gaugeLevel(int64(p.ReviewsUsed), int64(p.MaxReviews)),
-			Value:  int64(p.ReviewsUsed),
-			Cap:    int64(p.MaxReviews),
-			HasCap: p.MaxReviews > 0,
-		})
-	}
 	if p.MaxCheckFixes > 0 || p.CheckFixes > 0 {
 		text := strconv.Itoa(p.CheckFixes)
 		if p.MaxCheckFixes > 0 {
@@ -1031,9 +1017,6 @@ func FormatRunSummary(nowTime time.Time, p RunProgress) (head, budget, tail stri
 			durText += "/" + briefDur(p.MaxDuration)
 		}
 		bparts = append(bparts, durText)
-	}
-	if p.Stage == task.StageReview && p.MaxReviews > 0 {
-		bparts = append(bparts, fmt.Sprintf("%d/%d reviews", p.ReviewsUsed, p.MaxReviews))
 	}
 	if p.Resume {
 		bparts = append(bparts, "continue")

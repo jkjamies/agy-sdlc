@@ -56,6 +56,7 @@ type DoneTelemetry struct {
 	Tokens        int64            `json:"tokens,omitempty"`
 	Usage         task.Usage       `json:"usage,omitzero"`
 	Reviews       int              `json:"reviews,omitempty"`
+	ReviewFixed   bool             `json:"review_fixed,omitempty"`
 	ReviewStats   task.ReviewStats `json:"review_stats,omitzero"`
 	AgentSeconds  float64          `json:"agent_seconds,omitempty"`
 	CheckSeconds  float64          `json:"check_seconds,omitempty"`

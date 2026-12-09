@@ -30,18 +30,19 @@ import (
 // or by code it wrote, so it is text to show as such, cut to a size, and a
 // part that looks like it holds a credential is withheld whole.
 type Left struct {
-	TaskID     string
-	Mode       string
-	StartedAt  time.Time
-	FinishedAt time.Time
-	Outcome    string
-	Reason     string
-	Summary    string
-	Steps      string // the end of the last round's agent step log, when no check failed
-	StepsAt    string // where the agent's step log is
-	Patch      string
-	PatchCut   bool   // the patch runs past what is shown, which ends at a line's end
-	PatchAt    string // where the patch is, whole, for the owner to read or apply
+	TaskID              string
+	Mode                string
+	StartedAt           time.Time
+	FinishedAt          time.Time
+	Outcome             string
+	Reason              string
+	ReviewSkippedReason string
+	Summary             string
+	Steps               string // the end of the last round's agent step log, when no check failed
+	StepsAt             string // where the agent's step log is
+	Patch               string
+	PatchCut            bool   // the patch runs past what is shown, which ends at a line's end
+	PatchAt             string // where the patch is, whole, for the owner to read or apply
 	// Missing says what the outputs don't hold that the result names, such
 	// as a log a worker of its own user didn't hand over.
 	Missing []string
@@ -277,7 +278,8 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 		return Left{}, err
 	}
 	l := Left{TaskID: id, Mode: leftText(res.Mode, maxLeftModeRunes), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), maxLeftModeRunes), Reason: leftText(res.Reason, maxLeftText),
-		Summary: leftText(res.AgentSummary, maxLeftText), Usage: res.Usage()}
+		ReviewSkippedReason: leftText(res.ReviewSkippedReason, maxLeftModeRunes),
+		Summary:             leftText(res.AgentSummary, maxLeftText), Usage: res.Usage()}
 	if len(res.Rounds) > 0 {
 		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
 		for i, rd := range res.Rounds {

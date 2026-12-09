@@ -2,9 +2,8 @@
 // explicit order: protected and review-held Baseline snapshots and integrity
 // checks, unresolved merge conflict verification, post-merge setup refresh,
 // repository checks, post-check protected/conflict/symlink/credential guards,
-// and CodeRabbit CLI review triage with touched-file digest filtering and a
-// per-finding circuit breaker. It trusts nothing in the working tree or the
-// agent's report.
+// and risk-tiered single-pass CodeRabbit CLI review triage. It trusts nothing
+// in the working tree or the agent's report.
 package validator
 
 import (
@@ -43,19 +42,20 @@ const (
 
 // Outcome is the typed result of validating one agent round.
 type Outcome struct {
-	Kind           Kind
-	TaskOutcome    task.Outcome
-	Reason         string
-	Feedback       string
-	AgentReason    string
-	FixItems       []task.ProgressItem
-	WithPatch      bool
-	FailCheckpoint bool
-	FailWithPatch  bool
-	Patch          []byte
-	Files          []string
-	CleanMerge     bool
-	Canceled       bool
+	Kind                Kind
+	TaskOutcome         task.Outcome
+	Reason              string
+	ReviewSkippedReason string
+	Feedback            string
+	AgentReason         string
+	FixItems            []task.ProgressItem
+	WithPatch           bool
+	FailCheckpoint      bool
+	FailWithPatch       bool
+	Patch               []byte
+	Files               []string
+	CleanMerge          bool
+	Canceled            bool
 }
 
 // RoundInput carries the untrusted agent report and denied-tool list from the
@@ -69,7 +69,6 @@ const (
 	defaultCheckTimeout = 10 * time.Minute
 	maxReviewWaits      = 3
 	reviewWaitMargin    = 10 * time.Second
-	maxReviewedFiles    = 512
 )
 
 // Validator runs post-turn verification gates and maintains review-loop state
@@ -104,25 +103,22 @@ type Validator struct {
 	OnProgress        func(force bool, fn func(*task.Progress))
 	OnReviewEvent     func(ev coderabbit.Event)
 
-	checkFixes        int
-	reviewsUsed       int
-	checkSeconds      float64
-	reviewSeconds     float64
-	verifiedPatch     []byte
-	verifiedFiles     []string
-	lastVerifiedPatch []byte
-	lastVerifiedFiles []string
-	pendingFindings   []NumberedFinding
-	seenFindings      map[string]int
-	declinedFindings  map[string]string
-	bypassedFindings  map[string]task.BypassedFinding
-	bypassedOrder     []string
-	reviewedFiles     map[string]string
-	reviewedCapped    bool
-	openFindings      map[string]bool
-	findingSeverities map[string]string
-	actedFindings     map[string]bool
-	lastFindings      map[string]bool
+	checkFixes          int
+	reviewsUsed         int
+	checkSeconds        float64
+	reviewSeconds       float64
+	verifiedPatch       []byte
+	verifiedFiles       []string
+	lastVerifiedPatch   []byte
+	lastVerifiedFiles   []string
+	pendingFindings     []NumberedFinding
+	actionableFindings  map[string]bool
+	fixedFindings       map[string]bool
+	declinedFindings    map[string]string
+	bypassedFindings    map[string]task.BypassedFinding
+	bypassedOrder       []string
+	findingSeverities   map[string]string
+	postFixChecksPassed bool
 }
 
 // CheckFixes returns the count of consecutive pre-review check/conflict/
@@ -152,24 +148,32 @@ func (v *Validator) SetLastVerifiedPatch(patch []byte, files []string) {
 	v.lastVerifiedPatch, v.lastVerifiedFiles = patch, files
 }
 
-// ReviewedFiles returns a copy of the per-file content digests recorded after
-// completed reviews or clean base merges.
-func (v *Validator) ReviewedFiles() map[string]string {
-	return cloneStringMap(v.reviewedFiles)
-}
-
-// OpenFindings returns the sorted fingerprints of findings still active from
-// the latest review pass.
-func (v *Validator) OpenFindings() []string {
-	if len(v.openFindings) == 0 {
+// FixedFindings returns the sorted sha256 fingerprint IDs of CodeRabbit CLI
+// findings explicitly marked fixed once post-review checks have passed.
+func (v *Validator) FixedFindings() []string {
+	if !v.postFixChecksPassed || len(v.fixedFindings) == 0 {
 		return nil
 	}
-	fps := make([]string, 0, len(v.openFindings))
-	for fp := range v.openFindings {
-		fps = append(fps, fp)
+	ids := make([]string, 0, len(v.fixedFindings))
+	for fp := range v.fixedFindings {
+		ids = append(ids, bypassFingerprintID(fp))
 	}
-	slices.Sort(fps)
-	return fps
+	slices.Sort(ids)
+	return ids
+}
+
+// DeclinedFindings returns the sorted sha256 fingerprint IDs of CodeRabbit CLI
+// findings explicitly declined as invalid by the agent.
+func (v *Validator) DeclinedFindings() []string {
+	if len(v.declinedFindings) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(v.declinedFindings))
+	for fp := range v.declinedFindings {
+		ids = append(ids, bypassFingerprintID(fp))
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // BypassedFindings returns bypassed findings in first-bypassed order.
@@ -333,6 +337,7 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		verifiedPatch, verifiedFiles := v.verifiedPatch, v.verifiedFiles
 		v.pendingFindings, v.verifiedPatch, v.verifiedFiles = nil, nil, nil
 		if sameTree {
+			v.fixedFindings = nil
 			if v.pendingSettled(pending) {
 				return v.finishVerified(ctx, round, verifiedPatch, verifiedFiles, true)
 			}
@@ -567,6 +572,35 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		}
 		round.Verdict = "modified review configuration"
 		return unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files)
+	}
+	if v.Task.Kind == task.KindResolve {
+		round.Verdict = "checks passed (PR fix round)"
+		return Outcome{
+			Kind:                KindPass,
+			TaskOutcome:         task.ReadyForPR,
+			Reason:              "every check passed; local CodeRabbit CLI review skipped on PR fix round",
+			ReviewSkippedReason: task.ReviewSkippedResolve,
+			WithPatch:           true,
+			Patch:               patch,
+			Files:               files,
+		}
+	}
+	if v.Task.Kind == task.KindNew && !v.Task.NoPR && v.Task.Risk == task.RiskLow {
+		if v.hasBypassedBlocking() {
+			out := v.finishVerified(ctx, round, patch, files, false)
+			out.ReviewSkippedReason = task.ReviewSkippedLowRisk
+			return out
+		}
+		round.Verdict = "checks passed (low risk)"
+		return Outcome{
+			Kind:                KindPass,
+			TaskOutcome:         task.ReadyForPR,
+			Reason:              "every check passed; local CodeRabbit CLI review skipped for low-risk change",
+			ReviewSkippedReason: task.ReviewSkippedLowRisk,
+			WithPatch:           true,
+			Patch:               patch,
+			Files:               files,
+		}
 	}
 
 	return v.runReviewGate(ctx, round, patch, files)

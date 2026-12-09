@@ -21,7 +21,7 @@ const sampleConfig = `{
   "protected_paths": [".github/", ".agents/", ".coderabbit.yaml", "**/CODEOWNERS", ".claude/settings.json", ".claude/hooks/"],
   "blocking_severities": ["critical", "major"],
   "model": "gemini-3.8-flash-high",
-  "budget": { "max_check_fixes": 2, "max_tokens": 2000000, "max_reviews": 3, "agent_timeout": "20m", "max_duration": "2h" }
+  "budget": { "max_check_fixes": 2, "max_tokens": 2000000, "agent_timeout": "20m", "max_duration": "2h" }
 }`
 
 func TestParseAndMethods(t *testing.T) {
@@ -42,13 +42,13 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Budget.Tokens() != 2_000_000 || c.Budget.Reviews() != 3 || c.Budget.CheckFixes() != 2 || c.Budget.Duration() != 2*time.Hour {
+	if c.Budget.Tokens() != 2_000_000 || c.Budget.CheckFixes() != 2 || c.Budget.MaxRounds() != 6 || c.Budget.Duration() != 2*time.Hour {
 		t.Fatalf("budget = %+v", c.Budget)
 	}
 	var def Budget
-	if def.Tokens() != 7_500_000 || def.ResetContext() != DefaultResetContextTokens || def.Reviews() != 5 || def.CheckFixes() != 5 || def.Minors() != 3 || def.Duration() != 3*time.Hour || def.MaxRounds() != 30 {
-		t.Fatalf("default Budget = tokens %d, resetContext %d, reviews %d, checkFixes %d, minors %d, duration %s, maxRounds %d",
-			def.Tokens(), def.ResetContext(), def.Reviews(), def.CheckFixes(), def.Minors(), def.Duration(), def.MaxRounds())
+	if def.Tokens() != 7_500_000 || def.ResetContext() != DefaultResetContextTokens || def.CheckFixes() != 5 || def.Minors() != 3 || def.Duration() != 3*time.Hour || def.MaxRounds() != 12 {
+		t.Fatalf("default Budget = tokens %d, resetContext %d, checkFixes %d, minors %d, duration %s, maxRounds %d",
+			def.Tokens(), def.ResetContext(), def.CheckFixes(), def.Minors(), def.Duration(), def.MaxRounds())
 	}
 	zero := 0
 	zero64 := int64(0)
@@ -67,7 +67,6 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 		"reset context neg":     `{"reset_context_tokens": -1}`,
 		"reset context too low": `{"reset_context_tokens": 24999}`,
 		"reset context high":    `{"reset_context_tokens": 1000001}`,
-		"reviews out of range":  `{"max_reviews": 16}`,
 		"check fixes negative":  `{"max_check_fixes": -1}`,
 		"check fixes too high":  `{"max_check_fixes": 11}`,
 		"minors negative":       `{"minor_threshold": -1}`,
@@ -93,9 +92,9 @@ func TestTheBudgetComesFromTheConfig(t *testing.T) {
 		t.Fatalf("25k reset_context_tokens floor rejected: %v", err)
 	}
 	atCeiling := base
-	atCeiling.Budget = Budget{MaxCheckFixes: &ten, MinorThreshold: &ten, MaxTokens: 75_000_000, ResetContextTokens: &maxReset, MaxReviews: 15}
+	atCeiling.Budget = Budget{MaxCheckFixes: &ten, MinorThreshold: &ten, MaxTokens: 75_000_000, ResetContextTokens: &maxReset}
 	if err := atCeiling.Validate(); err != nil {
-		t.Fatalf("75M / 15 reviews / 1M reset ceiling rejected: %v", err)
+		t.Fatalf("75M / 1M reset ceiling rejected: %v", err)
 	}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("a config without a budget takes the defaults: %v", err)

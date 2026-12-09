@@ -74,10 +74,12 @@ on, in `~/.gemini/antigravity-cli/settings.json`:
 
 ## CodeRabbit
 
-Sign in to the CLI. Checkout Review #1 runs `--deep --fresh` (with
-follow-up passes in the same checkout running incremental `--agent` reviews),
-counting against the account's quota (3 an hour on the Free plan), and a task
-can use up to `max_reviews` (`5` by default, `1..15`) of them. `coderabbit.Runner` sets `NODE_USE_SYSTEM_CA=1` by default so the CLI's
+Sign in to the CLI. Local CLI reviews are risk-tiered and bounded to 0 or 1
+fresh pass (`--deep --fresh --agent`, or `--fresh --agent` when
+`coderabbit_deep_off` is set) on medium/high-risk, untriaged, or branch-only
+`new` tasks (skipped on low-risk `new` PR tasks and `resolve` PR fix rounds),
+counting against the account's quota (3 an hour on the Free plan) and bounded
+across retries by `spend.max_reviews` (`60` by default). `coderabbit.Runner` sets `NODE_USE_SYSTEM_CA=1` by default so the CLI's
 Bun/Node runtime trusts the system's root certificate store (such as macOS's
 `System.keychain` behind an enterprise TLS proxy) without requiring an
 exported PEM bundle, and the worker sets

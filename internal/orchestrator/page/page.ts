@@ -843,7 +843,6 @@ const repoSettingFields = [
 	"base",
 	"model",
 	"max_check_fixes",
-	"max_reviews",
 	"minor_threshold",
 	"max_tokens",
 	"max_duration",

@@ -168,8 +168,7 @@ func TestLiveWorkerAndPlanningProgressOnStatusRecordAndLeft(t *testing.T) {
 				MaxDuration:    3 * time.Hour,
 				Round:          4,
 				MaxRounds:      5,
-				ReviewsUsed:    2,
-				MaxReviews:     10,
+				ReviewsUsed:    1,
 				CheckFixes:     1,
 				MaxCheckFixes:  4,
 				TotalTokens:    12000,
@@ -202,8 +201,7 @@ func TestLiveWorkerAndPlanningProgressOnStatusRecordAndLeft(t *testing.T) {
 				MaxDuration:    3 * time.Hour,
 				Round:          5,
 				MaxRounds:      6,
-				ReviewsUsed:    2,
-				MaxReviews:     10,
+				ReviewsUsed:    1,
 				TotalTokens:    92000,
 				MaxTokens:      100000,
 				Usage:          task.Usage{Input: 80000, Output: 12000},
@@ -253,7 +251,7 @@ func TestLiveWorkerAndPlanningProgressOnStatusRecordAndLeft(t *testing.T) {
 		"1m 13s · 41m/3h",
 		`fixing check &#34;vet&#34;`,
 		"round 5 · review #2",
-		"2/10 reviews · continue",
+		"10m/3h · continue",
 		"triaging · step 5 read_file",
 		`/record/KW-10/left`,
 	} {
@@ -391,12 +389,11 @@ func TestLeftProgressHelpersAndEdgeCases(t *testing.T) {
 	}
 
 	gauges := buildGauges(now, RunProgress{
-		StartedAt:   now.Add(time.Minute),
-		ReviewsUsed: 2,
-		CheckFixes:  1,
-		Usage:       task.Usage{Input: 400, Output: 100},
+		StartedAt:  now.Add(time.Minute),
+		CheckFixes: 1,
+		Usage:      task.Usage{Input: 400, Output: 100},
 	})
-	if len(gauges) != 4 || gauges[0].HasCap || gauges[1].HasCap || gauges[2].HasCap || gauges[3].HasCap {
+	if len(gauges) != 3 || gauges[0].HasCap || gauges[1].HasCap || gauges[2].HasCap {
 		t.Fatalf("uncapped gauges = %+v", gauges)
 	}
 

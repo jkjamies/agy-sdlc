@@ -32,20 +32,48 @@ func TestReviewStatsTelemetryAccountingAndDedup(t *testing.T) {
 				Escalated:  99999,
 			},
 		}
-		got := runOf(res, task.Budget{MaxReviews: 3, MaxTokens: 1000})
+		got := runOf(res, task.Budget{MaxTokens: 1000})
 		want := task.ReviewStats{
-			CLIReviews: 2,
+			CLIReviews: 1,
 			PRReviews:  0,
 			Critical:   0,
-			Major:      3000,
+			Major:      1000,
 			Minor:      3,
 			Nitpick:    1,
 			Accepted:   4,
 			Rejected:   2,
-			Escalated:  3000,
+			Escalated:  1000,
 		}
 		if got.ReviewStats != want {
 			t.Fatalf("runOf ReviewStats=%+v, want %+v", got.ReviewStats, want)
+		}
+		if got.ReviewFixed {
+			t.Fatalf("runOf without review-fix round set ReviewFixed=true")
+		}
+
+		resRevFix := task.Result{
+			TaskID:      "KW-12",
+			Outcome:     task.Failed,
+			ReviewsUsed: 1,
+			Rounds: []task.Round{
+				{N: 1, Checks: []task.CheckResult{{Name: "test", OK: true}}, Review: &task.Review{Blocking: 1}},
+				{N: 2, Verdict: "agent failed"},
+			},
+		}
+		if gotRevFix := runOf(resRevFix, task.Budget{MaxTokens: 1000}); !gotRevFix.ReviewFixed {
+			t.Fatalf("runOf with non-clean round 1 review followed by round 2 did not set ReviewFixed=true")
+		}
+		resCheckFixOnly := task.Result{
+			TaskID:      "KW-12",
+			Outcome:     task.ReadyForPR,
+			ReviewsUsed: 1,
+			Rounds: []task.Round{
+				{N: 1, Checks: []task.CheckResult{{Name: "test", OK: false}}},
+				{N: 2, Checks: []task.CheckResult{{Name: "test", OK: true}}, Review: &task.Review{Clean: true}},
+			},
+		}
+		if gotCheckOnly := runOf(resCheckFixOnly, task.Budget{MaxTokens: 1000}); gotCheckOnly.ReviewFixed {
+			t.Fatalf("runOf with check-fix followed by clean review set ReviewFixed=true")
 		}
 	})
 
@@ -337,5 +365,37 @@ func TestPlanRoundPromotionSurvivesTelemetryWriteFailure(t *testing.T) {
 	got2 := e.record(t)
 	if got2.Total.ReviewStats != (task.ReviewStats{PRReviews: 1, Minor: 1}) {
 		t.Fatalf("record Total.ReviewStats after follow-up pass = %+v, want no double-count", got2.Total.ReviewStats)
+	}
+}
+
+func TestStartThreadsTriageRiskOntoTask(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		recRisk  string
+		wantRisk string
+	}{
+		{recRisk: "low", wantRisk: task.RiskLow},
+		{recRisk: "medium", wantRisk: task.RiskMedium},
+		{recRisk: "high", wantRisk: task.RiskHigh},
+		{recRisk: "unknown", wantRisk: ""},
+		{recRisk: "", wantRisk: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.recRisk, func(t *testing.T) {
+			e := newEnv(t)
+			rec := store.Record{
+				ID:     "KW-12",
+				Source: "jira",
+				State:  store.Planned,
+				Risk:   tc.recRisk,
+				Ticket: e.ticket,
+			}
+			if err := e.o.start(ctx, &rec, "test start"); err != nil {
+				t.Fatalf("start(risk=%q): %v", tc.recRisk, err)
+			}
+			if rec.Task.Risk != tc.wantRisk {
+				t.Fatalf("rec.Task.Risk = %q, want %q", rec.Task.Risk, tc.wantRisk)
+			}
+		})
 	}
 }

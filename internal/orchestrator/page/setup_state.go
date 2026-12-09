@@ -267,9 +267,8 @@ func removeProjectKey(text, remove, sep string) string {
 type RepoState struct {
 	Name, CloneURL, Base string
 	Model                string
-	Limits               string   // active check-fix, review and minor-threshold summary
+	Limits               string   // active check-fix and minor-threshold summary
 	MaxCheckFixes        string   // configured max_check_fixes override (empty when default)
-	MaxReviews           string   // configured budget.max_reviews override (empty when default)
 	MinorThreshold       string   // configured budget.minor_threshold override (empty when default)
 	MaxTokens            string   // configured budget.max_tokens override (empty when default)
 	MaxDuration          string   // configured budget.max_duration override (empty when default)
@@ -476,10 +475,10 @@ func (s SetupState) ListedRepos(view, q string) []RepoState {
 
 // RepoForm is what the owner enters to update a repository's settings.
 type RepoForm struct {
-	Repo, Base, Model                         string
-	MaxCheckFixes, MaxReviews, MinorThreshold string
-	MaxTokens, MaxDuration                    string
-	SpendTokens, SpendReviews                 string
+	Repo, Base, Model             string
+	MaxCheckFixes, MinorThreshold string
+	MaxTokens, MaxDuration        string
+	SpendTokens, SpendReviews     string
 }
 
 // AgentModelState is how the model agy runs each ticket on is chosen, from

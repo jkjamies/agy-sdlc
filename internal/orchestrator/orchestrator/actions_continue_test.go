@@ -50,7 +50,7 @@ func TestContinueResumesFromSavedPatchPreservingPlanAndDiscussionWithoutReapprov
 	if firstQueued.Task.Resume || len(firstQueued.Task.Discussion) != 1 {
 		t.Fatalf("first task = %+v", firstQueued.Task)
 	}
-	e.uses("KW-12", 750_000, 3)
+	e.uses("KW-12", 750_000, 1)
 	e.work(t, task.NeedsHuman, "the change still failed verification after 2 fix rounds")
 	e.tick(t) // Queued -> Waiting (posts handoff note #3)
 	waiting := e.want(t, store.Waiting)

@@ -23,7 +23,7 @@ const (
 	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--refresh]"
 	repoSyncUsage             = "usage: agy-orchestrator repo sync [--refresh]"
 	repoInferUsage            = "usage: agy-orchestrator repo infer NAME"
-	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--max-reviews N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
+	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
 	repoIssuesUsage           = "usage: agy-orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage       = "usage: agy-orchestrator repo coderabbit NAME on|off"
 	repoCodeRabbitDeepUsage   = "usage: agy-orchestrator repo coderabbit-deep NAME on|off"
@@ -168,7 +168,6 @@ func repoSetCmd(args []string) (int, error) {
 	coderabbitVerify := fs.Bool("coderabbit-verify", false, "post @coderabbitai verify once per draft pull request (CodeRabbit-side Verify setup is configured manually per project)")
 	model := fs.String("model", "", "the agy model for it")
 	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes))
-	maxReviews := fs.Int("max-reviews", repoconfig.DefaultMaxReviews, fmt.Sprintf("CodeRabbit CLI review cycles per run (%d..%d; default %d)", repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews, repoconfig.DefaultMaxReviews))
 	minorThreshold := fs.Int("minor-threshold", repoconfig.DefaultMinorThreshold, fmt.Sprintf("minor findings that start a local fix round when no blocking finding remains (%d..%d, 0 disables; default %d)", repoconfig.MinMinorThreshold, repoconfig.MaxMinorThreshold, repoconfig.DefaultMinorThreshold))
 	maxTokens := fs.Int64("max-tokens", repoconfig.DefaultMaxTokens, fmt.Sprintf("input + output token cap per run (%d..%d; default %d)", repoconfig.MinBudgetTokens, repoconfig.MaxBudgetTokens, repoconfig.DefaultMaxTokens))
 	maxDuration := fs.Duration("max-duration", time.Duration(repoconfig.DefaultMaxDuration), "wall-clock cap per run, such as 3h (10m..12h; default 3h)")
@@ -197,7 +196,7 @@ func repoSetCmd(args []string) (int, error) {
 			if fl.Name == "coderabbit-deep" {
 				deepSet = true
 			}
-		case "max-check-fixes", "max-reviews", "minor-threshold", "max-tokens", "max-duration", "spend-tokens", "spend-reviews":
+		case "max-check-fixes", "minor-threshold", "max-tokens", "max-duration", "spend-tokens", "spend-reviews":
 			changed++
 		}
 		if flagErr != nil {
@@ -207,10 +206,6 @@ func repoSetCmd(args []string) (int, error) {
 		case "max-check-fixes":
 			if *maxCheckFixes < repoconfig.MinCheckFixes || *maxCheckFixes > repoconfig.MaxCheckFixes {
 				flagErr = fmt.Errorf("--max-check-fixes %d isn't between %d and %d", *maxCheckFixes, repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes)
-			}
-		case "max-reviews":
-			if *maxReviews < repoconfig.MinBudgetReviews || *maxReviews > repoconfig.MaxBudgetReviews {
-				flagErr = fmt.Errorf("--max-reviews %d isn't between %d and %d", *maxReviews, repoconfig.MinBudgetReviews, repoconfig.MaxBudgetReviews)
 			}
 		case "minor-threshold":
 			if *minorThreshold < repoconfig.MinMinorThreshold || *minorThreshold > repoconfig.MaxMinorThreshold {
@@ -273,8 +268,6 @@ func repoSetCmd(args []string) (int, error) {
 			case "max-check-fixes":
 				v := *maxCheckFixes
 				g.Budget.MaxCheckFixes = &v
-			case "max-reviews":
-				g.Budget.MaxReviews = *maxReviews
 			case "minor-threshold":
 				v := *minorThreshold
 				g.Budget.MinorThreshold = &v

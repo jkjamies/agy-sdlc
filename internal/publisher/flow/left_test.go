@@ -111,10 +111,10 @@ func TestLeftIsWhatTheLastRunLeft(t *testing.T) {
 		t.Fatalf("round 2 review = %+v", multiRev.Rounds[1].Review)
 	}
 	// A single-round result with N=0, a failed check lacking a log path, and a missing review log.
-	writeResult(t, out, task.Result{TaskID: "KW-12", Outcome: task.NeedsHuman, Rounds: []task.Round{{
+	writeResult(t, out, task.Result{TaskID: "KW-12", Outcome: task.NeedsHuman, ReviewSkippedReason: task.ReviewSkippedLowRisk, Rounds: []task.Round{{
 		N: 0, Checks: []task.CheckResult{{Name: "lint", OK: false}}, Review: &task.Review{Log: "logs/missing-single.ndjson"},
 	}}})
-	if l, err := d.Left("KW-12"); err != nil || len(l.Rounds) != 1 || l.Rounds[0].Failed != "lint" || l.Rounds[0].Tail != "" || !slices.Contains(l.Missing, "the review's log") {
+	if l, err := d.Left("KW-12"); err != nil || l.ReviewSkippedReason != task.ReviewSkippedLowRisk || len(l.Rounds) != 1 || l.Rounds[0].Failed != "lint" || l.Rounds[0].Tail != "" || !slices.Contains(l.Missing, "the review's log") {
 		t.Fatalf("single-round missing log = %+v, %v", l, err)
 	}
 	// A run that passed its checks, with no review or patch, left only

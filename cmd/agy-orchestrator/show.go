@@ -290,9 +290,6 @@ func describeProgressPassFor(rec store.Record, p flow.Progress, snap queue.Snaps
 	} else {
 		fmt.Fprintf(&b, "  elapsed:     %s\n", elapsed.Round(time.Second))
 	}
-	if p.MaxReviews > 0 {
-		fmt.Fprintf(&b, "  reviews:     %d / %d\n", p.ReviewsUsed, p.MaxReviews)
-	}
 	if p.MaxCheckFixes > 0 || p.CheckFixes > 0 {
 		fmt.Fprintf(&b, "  check_fixes: %d / %d\n", p.CheckFixes, p.MaxCheckFixes)
 	}
@@ -668,7 +665,6 @@ func pageRounds(rounds []flow.RoundSummary) []page.RoundSummary {
 				Seconds:    r.Review.Seconds,
 				Clean:      r.Review.Clean,
 				Blocking:   r.Review.Blocking,
-				Filtered:   r.Review.Filtered,
 				BySeverity: r.Review.BySeverity,
 				Incomplete: r.Review.Incomplete,
 				Findings:   pageFindings(r.Review.Findings),
@@ -711,7 +707,6 @@ func pageProgress(p flow.Progress) page.RunProgress {
 		Round:          p.Round,
 		MaxRounds:      p.MaxRounds,
 		ReviewsUsed:    p.ReviewsUsed,
-		MaxReviews:     p.MaxReviews,
 		ReviewStats:    p.ReviewStats,
 		CheckFixes:     p.CheckFixes,
 		MaxCheckFixes:  p.MaxCheckFixes,
@@ -768,7 +763,7 @@ func pagePlanProgress(p flow.PlanProgress) page.PlanProgress {
 func pageLeft(l flow.Left) page.RunLeft {
 	return page.RunLeft{
 		TaskID: l.TaskID, Mode: l.Mode, StartedAt: l.StartedAt, FinishedAt: l.FinishedAt,
-		Outcome: l.Outcome, Reason: l.Reason, Summary: l.Summary,
+		Outcome: l.Outcome, Reason: l.Reason, ReviewSkippedReason: l.ReviewSkippedReason, Summary: l.Summary,
 		Rounds: pageRounds(l.Rounds), Usage: l.Usage.Clamp(),
 		Steps: l.Steps, StepsAt: l.StepsAt,
 		Patch: l.Patch, PatchCut: l.PatchCut, PatchAt: l.PatchAt, Missing: l.Missing,

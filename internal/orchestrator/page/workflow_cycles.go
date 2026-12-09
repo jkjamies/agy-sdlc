@@ -136,50 +136,35 @@ func deriveCheckFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle 
 
 func deriveReviewFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle {
 	row := ctx.row
-	capVal := row.Task.Budget.Reviews()
-	if row.LiveRun != nil && row.LiveRun.MaxReviews > 0 {
-		capVal = row.LiveRun.MaxReviews
-	}
+	const capVal = 1
 	var count int
-	var active, warn bool
+	var active bool
 	if row.LiveRun != nil {
 		p := row.LiveRun
-		count = countRoundReviewFixes(p.Rounds, true, p.Round, false)
+		count = min(countRoundReviewFixes(p.Rounds, true, p.Round), capVal)
 		checkFixRunning := isLiveCheckFixStage(p) && !isReviewFixReason(p.AgentReason) && (p.CheckFixes > 0 || isCheckFixReason(p.AgentReason))
 		if count > 0 && !checkFixRunning {
 			active = true
 		}
 	} else if ctx.workerReached && !isPendingWorkerPass(row) {
-		warn = reviewCapExhausted(row, capVal)
 		cycleLeft := ctx.left
 		if row.Done {
 			cycleLeft = doneRunLeft(row, ctx.left)
 		}
 		if hasRoundTrajectory(cycleLeft) {
-			count = countRoundReviewFixes(cycleLeft.Rounds, false, 0, warn)
+			count = min(countRoundReviewFixes(cycleLeft.Rounds, false, 0), capVal)
 		} else if ctx.hasWorker && !row.Done {
-			count = inferRunReviewFixes(ctx.lastRun, warn)
-		}
-		if parsed := parseCountBefore(row.Reason, "reviews"); parsed > count {
-			count = parsed
-		}
-		if warn && count < capVal {
-			count = capVal
+			count = inferRunReviewFixes(ctx.lastRun)
 		}
 	}
 	state := CycleUnused
 	switch {
-	case warn:
-		state = CycleWarn
 	case active:
 		state = CycleActive
 	case count > 0:
 		state = CycleUsed
 	}
 	badge := fmt.Sprintf("review-fix %d/%d", count, capVal)
-	if state == CycleWarn {
-		badge = "! " + badge
-	}
 	return WorkflowCycle{
 		ID:        spec.id,
 		Label:     spec.label,
@@ -388,13 +373,6 @@ func checkCapExhausted(row Row, capVal int) bool {
 	return capVal >= 0 && containsAnyLower(row.Reason, "symlinks", "credential", "unresolved conflict", "failed setup")
 }
 
-func reviewCapExhausted(row Row, capVal int) bool {
-	if row.State != store.Waiting {
-		return false
-	}
-	return capVal > 0 && containsAnyLower(row.Reason, "coderabbit findings after", "budget of coderabbit reviews")
-}
-
 func countRoundCheckFixes(rounds []RoundSummary, live bool, liveRound int) int {
 	count := 0
 	for i, rs := range rounds {
@@ -415,14 +393,14 @@ func countRoundCheckFixes(rounds []RoundSummary, live bool, liveRound int) int {
 	return count
 }
 
-func countRoundReviewFixes(rounds []RoundSummary, live bool, liveRound int, warn bool) int {
+func countRoundReviewFixes(rounds []RoundSummary, live bool, liveRound int) int {
 	count := 0
 	for i, rs := range rounds {
 		if rs.Review == nil || rs.Review.Clean || rs.Review.Incomplete != "" {
 			continue
 		}
 		hasNext := i < len(rounds)-1 || (live && liveRound > rs.N)
-		if hasNext || warn {
+		if hasNext {
 			count++
 		}
 	}
@@ -444,7 +422,7 @@ func inferRunCheckFixes(run store.Run, capVal int) int {
 	}
 	// Without per-round history (for example after outputs are pruned), we
 	// cannot tell which check-fixes happened before vs. after a review-fix reset.
-	if inferRunReviewFixes(run, false) > 0 {
+	if inferRunReviewFixes(run) > 0 {
 		return 0
 	}
 	count := run.Rounds - 1
@@ -454,16 +432,12 @@ func inferRunCheckFixes(run store.Run, capVal int) int {
 	return count
 }
 
-func inferRunReviewFixes(run store.Run, warn bool) int {
-	reviews := run.ReviewStats.CLIReviews
-	if reviews <= 0 {
-		return 0
+func inferRunReviewFixes(run store.Run) int {
+	if run.ReviewFixed {
+		return 1
 	}
-	if warn {
-		return reviews
-	}
-	if reviews > 1 {
-		return reviews - 1
+	if run.ReviewStats.CLIReviews > 1 {
+		return 1
 	}
 	return 0
 }

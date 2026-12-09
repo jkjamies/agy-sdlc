@@ -328,6 +328,11 @@ printf '{"type":"complete","status":"review_completed","findings":1}\n'
 	if _, ok := parseLine([]byte(`not-json`), &Result{}); ok {
 		t.Fatal("parseLine accepted invalid JSON")
 	}
+	f := Finding{Severity: "major", FileName: "a.go", StartLine: 10, Title: "Check err"}
+	id := f.FingerprintID()
+	if !strings.HasPrefix(id, "sha256:") || len(id) != len("sha256:")+64 || id != f.FingerprintID() {
+		t.Fatalf("FingerprintID() = %q", id)
+	}
 }
 
 func TestFindingIsQuestion(t *testing.T) {

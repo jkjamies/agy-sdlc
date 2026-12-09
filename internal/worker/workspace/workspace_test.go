@@ -686,7 +686,6 @@ func TestLoadCheckpointAndMarkerlessHelpers(t *testing.T) {
 		BaseSHA:       strings.Repeat("a", 40),
 		Patch:         "change.patch",
 		PatchVerified: true,
-		ReviewedFiles: map[string]string{"a.txt": "sha256:1"},
 		Rounds:        []task.Round{{N: 1, Review: &task.Review{Log: "logs/review-1.ndjson"}}},
 	}
 	b, err := json.Marshal(prev)
@@ -697,7 +696,7 @@ func TestLoadCheckpointAndMarkerlessHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp, err := LoadCheckpoint(outDir, tk, cfg)
-	if err != nil || len(cp.OpenFindings) != 1 || len(cp.ReviewedFiles) != 1 || cp.Source != "CodeRabbit's review" {
+	if err != nil || cp.Source != "CodeRabbit's review" {
 		t.Fatalf("LoadCheckpoint = %+v, %v", cp, err)
 	}
 

@@ -31,7 +31,7 @@ func TestLiveProgressPalettesAndGentleRefreshInABrowser(t *testing.T) {
 		return RunProgress{
 			TaskID: taskID, Repo: "kodalitywasm", Resume: true, SourceDir: "out.stage",
 			StartedAt: now.Add(-41 * time.Minute), UpdatedAt: now.Add(-20 * time.Second),
-			MaxDuration: 3 * time.Hour, Round: 2, MaxRounds: 5, ReviewsUsed: 8, MaxReviews: 10,
+			MaxDuration: 3 * time.Hour, Round: 2, MaxRounds: 5, ReviewsUsed: 1,
 			CheckFixes: 2, MaxCheckFixes: 4, TotalTokens: 92000, MaxTokens: 100000, Usage: task.Usage{Input: 80000, Output: 12000},
 			Stage: "agent", AgentReason: `fixing check "vet"`, StepIndex: &step, StepTool: "edit_file",
 			StepBreadcrumb: "step 264 edit_file main.go", ActiveLog: "logs/agent-2.steps.log", ActiveTail: "[+41s] step 264\n",

@@ -28,7 +28,6 @@
   },
   "budget": {
     "max_check_fixes": 0,
-    "max_reviews": 1,
     "agent_timeout": "5m"
   }
 }
