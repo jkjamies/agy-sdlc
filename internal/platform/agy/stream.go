@@ -15,10 +15,20 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
-// maxRetainedStdout caps non-result stdout bytes kept in Run.Stdout so a
-// chatty stream cannot grow without bound. The terminal result line is always
-// kept in full.
-const maxRetainedStdout = 1 << 20
+const (
+	// maxRetainedStdout caps non-result stdout bytes kept in Run.Stdout so a
+	// chatty stream cannot grow without bound.
+	maxRetainedStdout = 1 << 20
+	// maxRetainedStderr caps retained stderr bytes kept in Run.Stderr while
+	// permission denials are still extracted incrementally from every line.
+	maxRetainedStderr = 1 << 20
+	// maxStreamLineBytes bounds one framed stdout/stderr line and retained
+	// terminal result payloads so a newline-less or giant stream cannot exhaust
+	// memory.
+	maxStreamLineBytes = 16 << 20
+	// maxStreamDenials bounds distinct permission denials retained from stderr.
+	maxStreamDenials = 64
+)
 
 const withheldBreadcrumb = "[credential withheld]"
 
@@ -122,9 +132,12 @@ func (w stderrSink) Write(p []byte) (int, error) {
 func Parse(run Run) Run {
 	streamUsage := cloneUsage(run.Envelope.Usage)
 	streamIsTurnDelta := run.UsageIsTurnDelta
+	streamDenied := slices.Clone(run.Denied)
 	streamDeniedDetails := slices.Clone(run.DeniedDetails)
+	stderrProcessed := run.stderrProcessed
 	run.Envelope = Envelope{}
 	run.UsageIsTurnDelta = false
+	run.Denied = nil
 	run.DeniedDetails = nil
 
 	parsed := parseStreamLines(run.Stdout)
@@ -152,7 +165,11 @@ func Parse(run Run) Run {
 	if len(run.Envelope.StructuredOutput) > 0 {
 		_ = json.Unmarshal(run.Envelope.StructuredOutput, &run.Report)
 	}
-	run.Denied = Denials(run.Stderr)
+	if stderrProcessed || len(streamDenied) > 0 {
+		run.Denied = streamDenied
+	} else {
+		run.Denied = Denials(run.Stderr)
+	}
 	if len(run.Denied) > 0 {
 		if len(streamDeniedDetails) > 0 {
 			run.DeniedDetails = streamDeniedDetails
@@ -279,6 +296,63 @@ func cloneUsage(u *Usage) *Usage {
 	return &cloned
 }
 
+type lineBuffer struct {
+	buf        []byte
+	discarding bool
+}
+
+func (b *lineBuffer) write(p []byte, maxBytes int, onLine func([]byte)) bool {
+	sawLine := false
+	for len(p) > 0 {
+		if b.discarding {
+			idx := bytes.IndexByte(p, '\n')
+			if idx < 0 {
+				return sawLine
+			}
+			b.discarding = false
+			sawLine = true
+			p = p[idx+1:]
+			continue
+		}
+		if idx := bytes.IndexByte(p, '\n'); idx >= 0 {
+			sawLine = true
+			chunk := p[:idx+1]
+			p = p[idx+1:]
+			if len(b.buf)+len(chunk) > maxBytes {
+				b.buf = nil
+				continue
+			}
+			if len(b.buf) == 0 {
+				onLine(chunk)
+				continue
+			}
+			b.buf = append(b.buf, chunk...)
+			line := b.buf
+			b.buf = nil
+			onLine(line)
+			continue
+		}
+		if len(b.buf)+len(p) > maxBytes {
+			b.buf = nil
+			b.discarding = true
+			return sawLine
+		}
+		b.buf = append(b.buf, p...)
+		return sawLine
+	}
+	return sawLine
+}
+
+func (b *lineBuffer) flush(onLine func([]byte)) {
+	if !b.discarding && len(b.buf) > 0 {
+		line := b.buf
+		b.buf = nil
+		onLine(line)
+	}
+	b.buf = nil
+	b.discarding = false
+}
+
 type streamState struct {
 	mu                    sync.Mutex
 	started               time.Time
@@ -287,11 +361,16 @@ type streamState struct {
 	steps                 io.Writer
 	onProgress            func(TurnProgress)
 	limit                 int
+	stderrLimit           int
+	maxLine               int
+	resultRetained        int
 	activity              chan struct{}
-	pending               []byte
+	stdoutBuf             lineBuffer
+	stderrBuf             lineBuffer
 	progress              []TurnProgress
 	retained              bytes.Buffer
 	stderr                bytes.Buffer
+	denied                []string
 	convID                string
 	resultUsage           *Usage
 	stepUsage             stepUsageAccumulator
@@ -309,10 +388,12 @@ type streamState struct {
 
 func newStreamState(started time.Time, steps io.Writer, limit int) *streamState {
 	return &streamState{
-		started:  started,
-		steps:    steps,
-		limit:    limit,
-		activity: make(chan struct{}, 1),
+		started:     started,
+		steps:       steps,
+		limit:       limit,
+		stderrLimit: maxRetainedStderr,
+		maxLine:     maxStreamLineBytes,
+		activity:    make(chan struct{}, 1),
 	}
 }
 
@@ -353,25 +434,32 @@ func (s *streamState) ping() {
 
 func (s *streamState) writeStderr(p []byte) {
 	s.mu.Lock()
-	s.stderr.Write(p)
+	if rem := s.stderrLimit - s.stderr.Len(); rem > 0 {
+		s.stderr.Write(p[:min(len(p), rem)])
+	}
+	s.stderrBuf.write(p, s.maxLine, s.handleStderrLine)
 	s.mu.Unlock()
 	s.ping()
 }
 
+func (s *streamState) handleStderrLine(raw []byte) {
+	if len(s.denied) >= maxStreamDenials {
+		return
+	}
+	d, ok := parseDenialLine(string(raw))
+	if !ok {
+		return
+	}
+	d = cleanLabel(d, maxDeniedDetailRunes)
+	if d == "" || slices.Contains(s.denied, d) {
+		return
+	}
+	s.denied = append(s.denied, d)
+}
+
 func (s *streamState) writeStdout(p []byte) {
 	s.mu.Lock()
-	s.pending = append(s.pending, p...)
-	sawLine := false
-	for {
-		idx := bytes.IndexByte(s.pending, '\n')
-		if idx < 0 {
-			break
-		}
-		line := s.pending[:idx+1]
-		s.pending = s.pending[idx+1:]
-		s.handleLine(line)
-		sawLine = true
-	}
+	sawLine := s.stdoutBuf.write(p, s.maxLine, s.handleLine)
 	pending := s.drainProgress()
 	s.mu.Unlock()
 	s.emitProgress(pending)
@@ -440,8 +528,15 @@ func (s *streamState) handleResultLine(trimmed []byte, ev streamEvent) {
 			LastStepUsage:  cloneUsage(s.stepUsage.lastStep),
 		})
 	}
-	s.retained.Write(trimmed)
-	s.retained.WriteByte('\n')
+	need := len(trimmed)
+	if s.resultRetained > 0 {
+		need++
+	}
+	if s.resultRetained+need <= s.maxLine {
+		s.retained.Write(trimmed)
+		s.retained.WriteByte('\n')
+		s.resultRetained += need
+	}
 }
 
 func (s *streamState) retain(raw []byte) {
@@ -526,10 +621,8 @@ func (s *streamState) collect() Run {
 
 func (s *streamState) collectWithSteps() (Run, bool) {
 	s.mu.Lock()
-	if len(s.pending) > 0 {
-		s.handleLine(s.pending)
-		s.pending = nil
-	}
+	s.stdoutBuf.flush(s.handleLine)
+	s.stderrBuf.flush(s.handleStderrLine)
 	pending := s.drainProgress()
 	sawStep := s.sawStep
 	var usage *Usage
@@ -540,16 +633,18 @@ func (s *streamState) collectWithSteps() (Run, bool) {
 		usage = u
 		usageIsTurnDelta = true
 	}
-	stderr := s.stderr.String()
+	denied := slices.Clone(s.denied)
 	run := Run{
 		Envelope:         Envelope{Usage: usage},
 		Stdout:           s.retained.Bytes(),
-		Stderr:           stderr,
+		Stderr:           s.stderr.String(),
 		Stalled:          s.stalled,
 		TimedOut:         s.timedOut,
-		DeniedDetails:    s.deniedSteps.details(Denials(stderr)),
+		Denied:           denied,
+		DeniedDetails:    s.deniedSteps.details(denied),
 		ContextTokens:    s.lastStepContextTokens,
 		UsageIsTurnDelta: usageIsTurnDelta,
+		stderrProcessed:  true,
 	}
 	s.mu.Unlock()
 	s.emitProgress(pending)
