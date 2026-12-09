@@ -3,13 +3,16 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
@@ -19,10 +22,21 @@ import (
 // directory for agy. Keeping chunks at or below 40 KiB and 700 lines lets
 // agy's read_file tool read any chunk in full in a single call.
 const (
-	maxDiffChunkBytes = 40 * 1024
-	maxDiffChunkLines = 700
-	isolatedDiffBytes = 32 * 1024
+	maxDiffChunkBytes  = 40 * 1024
+	maxDiffChunkLines  = 700
+	isolatedDiffBytes  = 32 * 1024
+	reviewDiffFileMode = fs.FileMode(0o400)
 )
+
+// ReviewDiff describes the scrubbed, rename/copy-aware unified diff chunks
+// staged into a read-only directory for CodeRabbit review triage.
+type ReviewDiff struct {
+	Dir       string      // directory holding the staged chunk files
+	BaseSHA   string      // base commit SHA diffed against
+	TreeSHA   string      // staged working-tree SHA diffed to
+	Chunks    []DiffChunk // review-NNN.diff chunk metadata
+	IndexFile string      // basename in Dir when multi-chunk index is written
+}
 
 type fileDiff struct {
 	path   string
@@ -42,11 +56,11 @@ func (r Repo) writeMergeDiffs(ctx context.Context, mergeBase, headSHA, baseSHA, 
 	if err != nil {
 		return nil, nil, "", err
 	}
-	bChunks, bIndex, err := writeChunkedDiff(diffDir, "change-b", mergeBase, headSHA, bRaw)
+	bChunks, bIndex, err := writeChunkedDiff(diffDir, "change-b", mergeBase, headSHA, bRaw, layout.FileMode)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	aChunks, aIndex, err := writeChunkedDiff(diffDir, "change-a", mergeBase, baseSHA, aRaw)
+	aChunks, aIndex, err := writeChunkedDiff(diffDir, "change-a", mergeBase, baseSHA, aRaw, layout.FileMode)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -66,12 +80,70 @@ func (r Repo) writeMergeDiffs(ctx context.Context, mergeBase, headSHA, baseSHA, 
 	return bChunks, aChunks, indexFile, nil
 }
 
-func writeChunkedDiff(diffDir, prefix, from, to string, raw []byte) ([]DiffChunk, string, error) {
+// WriteReviewDiff generates a scrubbed, rename/copy-aware (-M -C) unified diff
+// from baseSHA to treeSHA and stages chunked 0400 files under a review- prefix
+// in diffDir, unlinking any prior review-* files first so regeneration never
+// fails with EACCES.
+func (r Repo) WriteReviewDiff(ctx context.Context, baseSHA, treeSHA, diffDir string) (ReviewDiff, error) {
+	if baseSHA == "" || treeSHA == "" || diffDir == "" {
+		return ReviewDiff{}, errors.New("base SHA, tree SHA, and diff directory are required")
+	}
+	if err := os.MkdirAll(diffDir, layout.DirMode); err != nil {
+		return ReviewDiff{}, err
+	}
+	if err := removePrefixedFiles(diffDir, "review-"); err != nil {
+		return ReviewDiff{}, err
+	}
+	args := append(append([]string{"diff"}, diffArgs...), "-M", "-C", baseSHA, treeSHA, "--")
+	raw, err := r.git(ctx, args...)
+	if err != nil {
+		return ReviewDiff{}, err
+	}
+	chunks, idxBody, err := writeChunkedDiff(diffDir, "review", baseSHA, treeSHA, raw, reviewDiffFileMode)
+	if err != nil {
+		return ReviewDiff{}, err
+	}
+	indexFile := ""
+	if len(chunks) > 1 {
+		indexFile = "review-index.txt"
+		var idx strings.Builder
+		fmt.Fprintf(&idx, "# Review diff chunk & hunk-header index (%s..%s)\n\n", shortSHA(baseSHA), shortSHA(treeSHA))
+		idx.WriteString(idxBody)
+		if err := os.WriteFile(filepath.Join(diffDir, indexFile), []byte(idx.String()), reviewDiffFileMode); err != nil {
+			return ReviewDiff{}, err
+		}
+	}
+	return ReviewDiff{
+		Dir:       diffDir,
+		BaseSHA:   baseSHA,
+		TreeSHA:   treeSHA,
+		Chunks:    chunks,
+		IndexFile: indexFile,
+	}, nil
+}
+
+func removePrefixedFiles(dir, prefix string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeChunkedDiff(diffDir, prefix, from, to string, raw []byte, mode fs.FileMode) ([]DiffChunk, string, error) {
 	files := parseFileDiffs(raw)
 	if len(files) == 0 {
 		name := prefix + "-001.diff"
 		body := []byte(fmt.Sprintf("# (no diff between %s and %s)\n", shortSHA(from), shortSHA(to)))
-		if err := os.WriteFile(filepath.Join(diffDir, name), body, layout.FileMode); err != nil {
+		if err := os.WriteFile(filepath.Join(diffDir, name), body, mode); err != nil {
 			return nil, "", err
 		}
 		chunk := DiffChunk{Name: name, Bytes: len(body)}
@@ -99,7 +171,7 @@ func writeChunkedDiff(diffDir, prefix, from, to string, raw []byte) ([]DiffChunk
 		if found := secretscan.Found(string(body)); len(found) > 0 {
 			body = fmt.Appendf(nil, "# [diff chunk %s withheld: matched credential rule (%s)]\n", name, strings.Join(found, "; "))
 		}
-		if err := os.WriteFile(filepath.Join(diffDir, name), body, layout.FileMode); err != nil {
+		if err := os.WriteFile(filepath.Join(diffDir, name), body, mode); err != nil {
 			return err
 		}
 		chunks = append(chunks, DiffChunk{Name: name, Bytes: len(body), Files: filesCopy})
@@ -193,7 +265,15 @@ func buildFileDiff(raw []byte) fileDiff {
 		if parsedPath == "" && strings.HasPrefix(trimmed, "diff --git ") {
 			parsedPath = pathFromDiffGit(trimmed)
 		}
-		if strings.HasPrefix(trimmed, "+++ ") {
+		if strings.HasPrefix(trimmed, "rename to ") {
+			if p := unquoteGitPath(strings.TrimPrefix(trimmed, "rename to ")); p != "" {
+				parsedPath = p
+			}
+		} else if strings.HasPrefix(trimmed, "copy to ") {
+			if p := unquoteGitPath(strings.TrimPrefix(trimmed, "copy to ")); p != "" {
+				parsedPath = p
+			}
+		} else if strings.HasPrefix(trimmed, "+++ ") {
 			if p := pathFromPlusMinus(strings.TrimPrefix(trimmed, "+++ ")); p != "" {
 				parsedPath = p
 			}
@@ -219,16 +299,21 @@ func buildFileDiff(raw []byte) fileDiff {
 	return fileDiff{path: parsedPath, header: header, raw: slices.Clone(raw)}
 }
 
+func unquoteGitPath(s string) string {
+	if strings.HasPrefix(s, `"`) {
+		if unq, err := strconv.Unquote(s); err == nil {
+			return unq
+		}
+	}
+	return s
+}
+
 func pathFromPlusMinus(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "/dev/null" {
 		return ""
 	}
-	if strings.HasPrefix(s, `"`) {
-		if unq, err := strconv.Unquote(s); err == nil {
-			s = unq
-		}
-	}
+	s = unquoteGitPath(s)
 	if after, ok := strings.CutPrefix(s, "b/"); ok {
 		return after
 	}
@@ -361,24 +446,84 @@ func escapePaths(paths []string) []string {
 	return out
 }
 
+// WriteChunkManifest appends the formatted read-only diff chunk list to b.
+func WriteChunkManifest(b *strings.Builder, diffDir string, chunks []DiffChunk) {
+	if len(chunks) == 0 {
+		b.WriteString("- (none)\n")
+		return
+	}
+	for _, ch := range chunks {
+		files := "(no diff)"
+		if len(ch.Files) > 0 {
+			shown := ch.Files
+			suffix := ""
+			if len(shown) > 8 {
+				suffix = fmt.Sprintf(", ... (+%d more)", len(shown)-8)
+				shown = shown[:8]
+			}
+			escaped := make([]string, len(shown))
+			for i, f := range shown {
+				escaped[i] = EscapePath(f)
+			}
+			files = strings.Join(escaped, ", ") + suffix
+		}
+		fmt.Fprintf(b, "- %s (%d B): %s\n", filepath.Join(diffDir, ch.Name), ch.Bytes, files)
+	}
+}
+
 func writeChunkIndex(buf *strings.Builder, name string, size int, files []string, body []byte) {
 	fmt.Fprintf(buf, "- %s (%d B): %s\n", name, size, strings.Join(escapePaths(files), ", "))
+	lines := bytes.Split(body, []byte("\n"))
+	origins := 0
 	hunks := 0
-	for _, rawLine := range bytes.Split(body, []byte("\n")) {
-		line := strings.TrimSpace(string(rawLine))
-		if !strings.HasPrefix(line, "@@ ") {
-			continue
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimRight(string(lines[i]), "\r")
+		switch {
+		case strings.HasPrefix(line, "rename from "), strings.HasPrefix(line, "copy from "):
+			origins++
+			if origins > 20 {
+				if origins == 21 {
+					buf.WriteString("    ... (more renames/copies)\n")
+				}
+				continue
+			}
+			kind := "rename"
+			src := unquoteGitPath(strings.TrimPrefix(line, "rename from "))
+			if strings.HasPrefix(line, "copy from ") {
+				kind = "copy"
+				src = unquoteGitPath(strings.TrimPrefix(line, "copy from "))
+			}
+			entry := fmt.Sprintf("%s from %s", kind, EscapePath(src))
+			if i+1 < len(lines) {
+				next := strings.TrimRight(string(lines[i+1]), "\r")
+				if dst, ok := strings.CutPrefix(next, kind+" to "); ok {
+					entry += " -> " + EscapePath(unquoteGitPath(dst))
+					i++
+				}
+			}
+			fmt.Fprintf(buf, "    %s\n", clipIndexLine(entry, 120))
+		case strings.HasPrefix(line, "@@ "):
+			hunks++
+			if hunks > 20 {
+				if hunks == 21 {
+					buf.WriteString("    ... (more hunks)\n")
+				}
+				continue
+			}
+			fmt.Fprintf(buf, "    %s\n", clipIndexLine(EscapePath(strings.TrimSpace(line)), 120))
 		}
-		hunks++
-		if hunks > 20 {
-			buf.WriteString("    ... (more hunks)\n")
-			break
-		}
-		if len(line) > 120 {
-			line = line[:120] + "..."
-		}
-		fmt.Fprintf(buf, "    %s\n", line)
 	}
+}
+
+func clipIndexLine(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }
 
 func countLines(b []byte) int {

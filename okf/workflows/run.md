@@ -295,9 +295,9 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
 | the change adds no credential (diffed against the committed base blobs of the file and any moved/modified paths in the diff, and against both `head_sha` and `base_sha` on a base sync) | up to `max_check_fixes` consecutive repair turns feed only `path (rule)` findings (`feedback.md`, `secret_report.md`, `secret_feedback.md`, never matched text) back into the conversation so synthetic fixtures or accidental tokens are removed before review; past `max_check_fixes`, `needs_human`, and no patch is written |
 | the repo config has the review on, as it does unless `coderabbit_off` is set, and the task requires a local CLI review (`new` tasks with `no_pr: true` or `risk` other than `low`, where `low`-risk `new` PR tasks finish `ready_for_pr` with `review_skipped_reason: "low_risk"`, `resolve` PR fix rounds finish `ready_for_pr` with `review_skipped_reason: "resolve"`, and an untouched clean 3-way base merge matching `CleanTreeSHA` finishes `ready_for_pr` with `clean_merge: true` without spending a CLI review) | `unreviewed` when `coderabbit_off` is set (or `.coderabbit.yaml`/`.yml` was modified), with the patch the checks passed: no review runs, and nothing goes to CodeRabbit |
 | CodeRabbit's single-pass CLI review ran and completed in full (`--deep --fresh --agent` by default, or `--fresh --agent` when `coderabbit_deep_off` is set) | `unreviewed`, with the patch the checks passed. A review that failed to start, as with no CLI or one signed out, that crashed or timed out, or that didn't finish is not the agent's fault, so it isn't fed back. One the CLI refused for its rate limit is waited out first, as below |
-| fewer than `1` non-dismissed blocking defect (`IsQuestion()` `Question:` probes stay advisory in the log, except `critical`/unknown severity) and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking defects with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round | only when `>= 1` non-dismissed blocking defect remains, or `minor_threshold > 0` with `>= minor_threshold` non-dismissed in-scope `minor`s: all non-dismissed in-scope blocking and `minor` findings (`F1`, `F2`… in `review_feedback.md`) go back to the agent for **at most 1 post-review fix turn** (with up to `max_check_fixes` check-repair retries); once post-fix checks and guards pass (`reviews_used >= 1`), the run finishes `ready_for_pr` directly without spending a second local CLI confirmation review (letting CodeRabbit's PR review confirm the fixes) |
+| fewer than `1` non-dismissed blocking defect (`IsQuestion()` `Question:` probes stay advisory in the log, except `critical`/unknown severity) and, when `minor_threshold > 0`, `< minor_threshold` non-dismissed in-scope `minor`s; `0` blocking defects with `< minor_threshold` `minor`s—or any `minor`s when `minor_threshold == 0`—finish without starting another round | when `>= 1` non-dismissed blocking defect remains, **only** those blocking findings (no piggybacked `minor`s) go back to the agent; when `0` blocking defects remain and `minor_threshold > 0` with `>= minor_threshold` non-dismissed `minor`s, those `minor`s go back instead—alongside a staged read-only (`0400`), `secretscan`-scrubbed, `-M -C` `DIFF-MANIFEST` from `base_sha` to the staged `treeSHA` inside the task's `/tmp/agy-diff-*` directory (`F1`, `F2`… in `review_feedback.md`) for **at most 1 post-review fix turn** (with up to `max_check_fixes` check-repair retries); once post-fix checks and guards pass (`reviews_used >= 1`), the run finishes `ready_for_pr` directly without spending a second local CLI confirmation review (letting CodeRabbit's PR review confirm the fixes) |
 
-   **Risk-tiered single-pass local CLI review, adversarial CLI triage, and `minor` piggybacking.**
+   **Risk-tiered single-pass local CLI review, staged `base_sha` diff triage, and blocking-only fix turns.**
    Local CodeRabbit CLI reviews are bounded to **0 or 1 pass per run**:
    - `resolve` pull-request fix rounds skip local CLI review (`review_skipped_reason: "resolve"`), because pushing the fix commit triggers CodeRabbit's PR review directly.
    - `new` pull-request tasks (`!no_pr`) triaged as `risk: "low"` skip local CLI review (`review_skipped_reason: "low_risk"`) and finish `ready_for_pr` rather than `unreviewed` (after enforcing `coderabbit_off` -> `unreviewed`, `no_pr` held-path holds, and `AlwaysHeld` `.coderabbit.yaml`/`.yml` -> `unreviewed` precedence ahead of the skip).
@@ -309,30 +309,48 @@ concept is plain code in `internal/worker/run` (coordinating [workspace](/module
    finding matches `blocking_severities` (`critical` and `major` by default) or
    when `0` blocking findings remain, `minor_threshold > 0` (`3` by default), and
    non-dismissed `minor` findings are `>= minor_threshold` (at the
-   default threshold of `3`, `1–2` stragglers with `0` blocking finish cleanly). Whenever that fix turn starts, all
-   non-dismissed blocking and `minor` findings piggyback into
-   `review_feedback.md` as untrusted review data (`F1`, `F2`…, rendered
-   `Comment`-first with distinct `CodegenInstructions` underneath under a
-   `Suggested fix` optional untrusted-hint label and two-stage `24 KiB` hint
-   dropping before clipping), and the agent
-   verifies each finding's `Comment` against the code, repository instructions
-   and contracts, and approved ticket/plan scope before modifying code (treating
-   `Suggested fix` as an optional untrusted hint and reverting incidental
-   formatting or banking out-of-scope items as `invalid`) before returning a
-   per-finding verdict (`fixed`, `invalid` or `needs_person`) with a cited `note`
-   in `Report.Findings`:
-   - `fixed` records the finding's `FingerprintID` in `Result.FixedFindings`
-     (and counts toward `ReviewStats.Accepted` once post-fix checks and guards
-     pass);
-   - `invalid` (explicitly covering mistaken findings, code or repository
-     instruction/contract contradictions, out-of-scope pre-existing code or
-     behavior outside the approved ticket and plan, and speculative or far-fetched edge cases that
-     violate no security boundary, data-integrity invariant or repository
-     contract—with zero file edits and a cited scope/plausibility rationale in
-     `note`, settling immediately without re-running checks)
-     records the finding's `FingerprintID` in `Result.DeclinedFindings`;
-   - `needs_person` (with rationale, including approved ticket or plan conflicts
-     and other owner decisions) bypasses that finding in `Result.BypassedFindings`:
+   default threshold of `3`, `1–2` stragglers with `0` blocking finish cleanly).
+   When blocking findings are present, **only** `activeBlocking` findings are
+   sent to the fix turn (unrelated `minor` findings are never piggybacked onto a
+   blocking round); `activeMinors` are sent only on minor-only cluster passes
+   (`0` blocking findings and `>= minor_threshold`). Before formatting
+   `review_feedback.md`, the worker stages a scrubbed, read-only (`0400`),
+   rename/copy-aware (`-M -C`) diff from `base_sha` (or `reviewBaseSHA()` on a
+   base sync) to the staged `treeSHA` into the task's pre-registered
+   `/tmp/agy-diff-*` directory (`review-NNN.diff` plus optional
+   `review-index.txt`, cleaned on exit) and appends a single randomly fenced
+   `DIFF-MANIFEST` (embedded once in `FixResetBrief` without duplication on
+   context-reset review turns) so the agent can verify diff origin without git
+   access. Findings go into `review_feedback.md` as untrusted review data
+   (`F1`, `F2`…, rendered `Comment`-first with distinct `CodegenInstructions`
+   underneath under a `Suggested fix` optional untrusted-hint label and
+   two-stage `24 KiB` hint dropping before clipping), and the agent verifies
+   each finding's `Comment` against the checkout code, staged `DIFF-MANIFEST`,
+   repository instructions and contracts, and approved ticket/plan scope before
+   modifying code (treating `Suggested fix` as an optional untrusted hint,
+   reverting incidental formatting or banking out-of-scope items as `invalid`,
+   and treating added validation/bounds/behavior changes on `refactor` /
+   zero-behavior-change tickets as out of scope) before returning a per-finding
+   verdict (`fixed`, `invalid` or `needs_person`) with a cited `note` in
+   `Report.Findings`:
+   - `fixed` strictly covers a valid defect introduced by this task's diff
+     relative to `base_sha` or directly violating an explicit requirement of
+     the approved ticket/plan; it records the finding's `FingerprintID` in
+     `Result.FixedFindings` (and counts toward `ReviewStats.Accepted` once
+     post-fix checks and guards pass);
+   - `invalid` covers mistaken findings, code or repository
+     instruction/contract contradictions, pre-existing behavior already present
+     on `base_sha` (including code moved or split unchanged during a refactor—even
+     genuine hardening improvements or edge cases), and speculative or
+     far-fetched edge cases that violate no security boundary, data-integrity
+     invariant or repository contract—with zero file edits and a cited diff-origin,
+     scope, or plausibility rationale in `note` (settling immediately without
+     re-running checks when the tree is unchanged) and records the finding's
+     `FingerprintID` in `Result.DeclinedFindings`;
+   - `needs_person` (with zero file edits and rationale, including approved
+     ticket or plan conflicts, owner policy decisions, or serious pre-existing
+     security defects on `base_sha` worth a separate follow-up ticket) bypasses
+     that finding in `Result.BypassedFindings`:
      when any bypassed finding is blocking (`critical`/`major`), a `no_pr` task finishes as
      `needs_human` with the patch, and a pull request task finishes `ready_for_pr`
      with `Result.BypassedFindings` so [publish](/workflows/publish.md) includes
@@ -453,10 +471,10 @@ verdict.
   conversation with a compact handoff brief while `Result.TotalTokens` sums
   independently across all conversations used by the run.
 - `minor_threshold`: 3 by default, 0 to 10 (`nil` uses 3; an explicit 0 disables
-  `minor`-only local CLI rounds while still piggybacking `minor`s onto blocking
-  rounds; with `0` blocking findings, `1–2` non-dismissed `minor`s finish
-  cleanly only at the default threshold of `3`, whereas thresholds of `1` or `2`
-  start a local fix round once reached).
+  `minor`-only local CLI rounds; blocking review rounds never piggyback
+  unrelated `minor` findings; with `0` blocking findings, `1–2` non-dismissed
+  `minor`s finish cleanly at the default threshold of `3`, whereas thresholds
+  of `1` or `2` start a local fix round once reached).
 - `agent_timeout`: 20 minutes by default, at most 2 hours, applied as a sliding
   inactivity timeout on `agy`'s streamed output (`--output-format stream-json
   --print-timeout 0s`) rather than a static wall-clock cutoff, so an active turn

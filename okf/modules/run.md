@@ -33,8 +33,10 @@ lives in [layout](/modules/layout.md).
   outcome.
 - `Deps` are the effects: the agent, which runs a turn and says which model
   it runs on, the reviewer, clone, `PrepareMerge`, `PrepareSeedMerge`, `DiffDir`
-  (`MakeDiffDir`, creating a task-scoped `/tmp/agy-diff-*` read-only directory on
-  base syncs and resumed base-branch advances and removing it when the run ends),
+  (`MakeDiffDir`, unconditionally ensured and cleaned up on exit via
+  `Workspace.EnsureDiffDir`, creating a task-scoped `/tmp/agy-diff-*` read-only
+  directory for base-sync/seed merge diffs and `0400` staged review diffs wired
+  via `Workspace.StageReviewDiff` onto `Validator.StageReviewDiff`),
   `LogDir` (`MakeLogDir`, creating a
   task-scoped `/tmp/agy-logs-*` read-only directory where failed local setup/check
   logs, resumed checkpoint check logs, and full `KindResolve` check outputs and
@@ -440,8 +442,8 @@ lives in [layout](/modules/layout.md).
   `keepCheckpoint`), `workspace.ArchivePass` snapshots `result.json` and
   regular `logs/*` into `<state>/<task>/attempts/<seq>/` (capped at `10`
   archived passes).
-- **Decoupled check-fix turns, risk-tiered single-pass review, minor piggybacking,
-  and adversarial verdicts.** Consecutive check, symlink (`symlinks`) and local
+- **Decoupled check-fix turns, risk-tiered single-pass review, staged diff
+  triage, and adversarial verdicts.** Consecutive check, symlink (`symlinks`) and local
   added-credential (`r.secrets`) repairs are bounded by `budget.CheckFixes()`
   (default 5)—halting with `stopWithPatch(task.NeedsHuman, ...)` on persistent
   symlinks and `stop(task.NeedsHuman, ...)` (without writing `change.patch`) on
@@ -459,17 +461,25 @@ lives in [layout](/modules/layout.md).
   every changed file's digest; after the completed review, both blocking and
   clean paths verify via `settled` and `maps.Equal` that the working tree did
   not change during the review. A single post-review fix turn starts when at
-  least one non-dismissed blocking finding remains, or when zero blocking
+  least one non-dismissed blocking finding remains (passing **only**
+  `activeBlocking`, never piggybacking unrelated `minor`s), or when zero blocking
   findings remain and non-dismissed `minor` findings are at least
-  `budget.Minors()` (default 3, with `0` disabling minor-only turns); whenever
-  it starts, all non-dismissed blocking and `minor` findings piggyback into
-  `reviewFeedback`. Findings marked `fixed` record `Result.FixedFindings` and
-  count toward `ReviewStats.Accepted` once post-fix checks pass; findings marked
-  `invalid` record `Result.DeclinedFindings` (settling immediately without
-  checks when no files changed and the clean condition holds); and findings
-  marked `needs_person` record `Result.BypassedFindings` (`BypassNeedsPerson`,
-  finishing as `needs_human` with patch when `t.NoPR` is set and a blocking
-  finding was bypassed). A failed post-fix check, symlink, or credential gate
+  `budget.Minors()` (default 3, with `0` disabling minor-only turns). Before
+  formatting `review_feedback.md`, `Validator.StageReviewDiff` stages a scrubbed
+  `0400` `-M -C` diff from `reviewBaseSHA()` to `treeSHA` in `DiffDir` and
+  appends a single randomly fenced `DIFF-MANIFEST` (embedded once without
+  duplication in `FixResetBrief` on context-reset turns). Findings marked
+  `fixed` (strictly defects introduced by the diff relative to `base_sha` or
+  violating an explicit ticket/plan requirement) record `Result.FixedFindings`
+  and count toward `ReviewStats.Accepted` once post-fix checks pass; findings
+  marked `invalid` (including pre-existing behavior on `base_sha` or unchanged
+  refactored code, with zero edits) record `Result.DeclinedFindings` (settling
+  immediately without checks when no files changed and the clean condition
+  holds); and findings marked `needs_person` (including serious pre-existing
+  security defects worth a follow-up ticket, with zero edits) record
+  `Result.BypassedFindings` (`BypassNeedsPerson`, finishing as `needs_human`
+  with patch when `t.NoPR` is set and a blocking finding was bypassed). A failed
+  post-fix check, symlink, or credential gate
   continues the normal check-fix loop (up to `max_check_fixes`) without
   triggering a second local CLI review; once post-fix checks and guards pass
   (`reviewsUsed >= 1`), the run finishes `ready_for_pr` directly without a

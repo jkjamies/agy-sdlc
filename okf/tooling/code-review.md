@@ -61,15 +61,20 @@ background, since a review takes minutes.
     when `coderabbit_deep_off` is set). `classifyReview` ignores speculative
     `Question:` probes (`IsQuestion()`, keeping them in the review log so
     [publish](/workflows/publish.md) surfaces them under `Verification questions`
-    while `critical` and unknown-severity findings still block); `minor`
-    findings piggyback onto blocking fixes and trigger the post-review fix turn
-    when non-dismissed `minor`s reach `budget.minor_threshold` (`3` by default,
-    letting `1–2` `minor` stragglers ship straight to the pull request); and
-    `review_feedback.md` requires adversarial verification of each finding's
-    `Comment` against checkout code, repository-agnostic instructions/contracts,
-    and ticket/plan scope before modifying code (framing `Suggested fix`
-    strictly as an optional untrusted hint and guiding reverting incidental
-    formatting or banking out-of-scope items), permitting `fixed`, `invalid`,
+    while `critical` and unknown-severity findings still block); blocking
+    review-fix rounds send **only** blocking findings (never piggybacking
+    unrelated `minor`s), while `minor`-only passes trigger the post-review fix
+    turn when `0` blocking findings remain and non-dismissed `minor`s reach
+    `budget.minor_threshold` (`3` by default, letting `1–2` `minor` stragglers
+    ship straight to the pull request); and `review_feedback.md` (paired with a
+    staged read-only `0400` `-M -C` `DIFF-MANIFEST` against `base_sha`)
+    requires adversarial verification of each finding's `Comment` against
+    checkout code, diff origin relative to `base_sha`, repository-agnostic
+    instructions/contracts, and ticket/plan scope before modifying code
+    (framing `Suggested fix` strictly as an optional untrusted hint, routing
+    pre-existing behavior on `base_sha` and `refactor` behavior asks to
+    `invalid` or `needs_person` with zero edits, and guiding reverting
+    incidental formatting), permitting `fixed`, `invalid`,
     and `needs_person` verdicts in `Report.Findings`. Once the single
     post-review fix turn passes all local checks and guards (with up to
     `budget.max_check_fixes` check-repair retries), the run finishes
