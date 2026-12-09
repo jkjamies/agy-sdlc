@@ -100,6 +100,7 @@ type Run struct {
 	DeniedDetails    []string      // bounded, scrubbed tool/command details from aborted step_update events when Denied is non-empty
 	ContextTokens    int64         // latest active single-step context window (input + cache_read) from step_update
 	UsageIsTurnDelta bool          // true when Envelope.Usage came from accumulated step_update fallback
+	stderrProcessed  bool          // true when streamState already framed stderr incrementally
 }
 
 const maxErrorDetailRunes = 160

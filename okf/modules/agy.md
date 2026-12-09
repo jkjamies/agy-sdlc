@@ -71,19 +71,31 @@ accumulated `step_update`s rather than a terminal `result`. Breadcrumbs include 
 before rune truncation) or breadcrumb line that matches
 [secretscan](/modules/secretscan.md) is replaced whole with `[credential withheld]`
 before it is written. Retained `Run.Stdout` drops high-volume `text_delta`
-fragments outside `result` and caps non-result lines at 1 MiB while always
-retaining the full `result` line. Live `streamState` also tracks
+fragments outside `result` and caps non-result lines at `1 MiB`
+(`maxRetainedStdout`) while retaining terminal `result` payloads up to `16 MiB`
+(`maxStreamLineBytes`). Both stdout and stderr are framed line-by-line with a
+`16 MiB` per-line ceiling (`maxStreamLineBytes`): any line exceeding the ceiling
+drops its buffered bytes and discards until `\n` without retaining oversized
+data in RAM (and is never flushed at EOF), resuming cleanly on subsequent lines
+while still resetting the stdout sliding inactivity timer once `\n` completes the
+discarded line (and never on unterminated fragments).
+Retained `Run.Stderr` is capped at `1 MiB` (`maxRetainedStderr`), while
+`streamState` frames every stderr chunk incrementally to retain up to `64`
+(`maxStreamDenials`) deduplicated, single-line, `240`-rune-bounded,
+[secretscan](/modules/secretscan.md)-scrubbed permission denials in `Run.Denied`
+even when emitted past the `1 MiB` stderr cap. Live `streamState` also tracks
 `lastStepContextTokens` (`max(InputTokens, 0) + max(CacheReadTokens, 0)` on
 non-`"result"`, non-`text_delta` `step_update` events when positive) into
 `Run.ContextTokens` so the latest single-step active context window survives
 the 1 MiB retention cap and is never overwritten by the terminal `"result"`
 envelope's cumulative usage. `Parse` accepts both `stream-json` NDJSON
 streams (falling back to an earlier `init` or `step_update` `conversation_id`
-when `agy` exits before `result`, preserving positive `Run.ContextTokens` when
-already populated by `streamState` and otherwise extracting it from retained
-non-`"result"` `step_update` events—leaving it `0` when no `step_update` usage
-was emitted rather than falling back to cumulative `Envelope.Usage`) and
-single-object JSON envelopes.
+when `agy` exits before `result`, preserving `streamState`'s pre-extracted
+`Run.Denied` (even when empty after discarding oversized stderr lines),
+`Run.DeniedDetails`, and positive `Run.ContextTokens` and otherwise extracting
+them from retained `Stderr` and non-`"result"` `step_update` events—leaving `ContextTokens` `0` when no
+`step_update` usage was emitted rather than falling back to cumulative
+`Envelope.Usage`) and single-object JSON envelopes.
 
 `Run`'s promises have tests of their own. The test binary stands in for
 `agy`, records the arguments, environment and directory it was started
@@ -137,11 +149,15 @@ saying it is fetching them, is skipped, and a list of none is an error.
 
 *Why so many checks:* headless `agy` soft-denies a tool it lacks permission
 for. The run exits `0`, stderr says the tool was auto-denied, and a denied
-command can end the turn with no output at all. `Denials` reads those stderr
-lines (`required the "X" permission`) into `Run.Denied` so the worker can name
-the cause. When `len(Run.Denied) > 0`, `streamState` (surviving the 1 MiB
-`maxRetainedStdout` cap) and `Parse`'s fallback also populate
-`Run.DeniedDetails` with up to 4 deduplicated, single-line, 240-rune-bounded
+command can end the turn with no output at all. `Denials` (and `streamState`'s incremental stderr framing, surviving the `1 MiB`
+`maxRetainedStderr` cap up to `64` deduplicated, `240`-rune,
+[secretscan](/modules/secretscan.md)-scrubbed entries across chunk-split lines)
+reads those stderr lines (`required the "X" permission`) into `Run.Denied` so
+the worker can name the cause, and `Parse` preserves pre-extracted stream
+denials rather than overwriting them from capped `Run.Stderr`. When
+`len(Run.Denied) > 0`, `streamState` (surviving the 1 MiB `maxRetainedStdout`
+cap) and `Parse`'s fallback also populate `Run.DeniedDetails` with up to 4
+deduplicated, single-line, 240-rune-bounded
 tool/command details (`run_command` `CommandLine`/`command_line`/`Command`/`command`,
 MCP `ServerName`/`ToolName`, or file/query target metadata) from failed or
 uncompleted `step_update` tool steps (preferring steps matching `Run.Denied`,
@@ -189,9 +205,12 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   `/tmp/agy-ctx-*`, resolving symlinks and macOS `/tmp` `<->` `/private/tmp`
   aliases) while denying `write_file(*)`, `command(*)`, `read_url(*)`,
   `execute_url(*)`, `download_url(*)`, secret-shaped globs (`.env*`, `**/.env*`,
-  `*.pem`, `**/*.pem`, `*.key`, `**/*.key`), `<work>`, `<own>`, and non-checkout
-  siblings under `<state>` (including sibling `plan-*` directories and
-  `plan-*/git`).
+  `*.pem`, `**/*.pem`, `*.key`, `**/*.key`), `<work>`, `<own>`, and `<state>`
+  wholesale whenever no checkout sits inside `<state>` (including when
+  `Checkout` contains `<state>`, where `Deny > Allow` closes `<state>` and
+  `<state>/plans`), or non-checkout subdirectories and siblings under `<state>`
+  (including sibling `plan-*` directories and `plan-*/git`) when `Checkout`
+  sits beneath `<state>`.
 - **`SlotSettings(workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)`**
   and **`SlotSettingsForMode(sandbox, ...)`**
   return inline `--settings` JSON for worker slot `1..maxSlots`

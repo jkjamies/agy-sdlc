@@ -614,6 +614,34 @@ func TestHydratorSettingsWithScope(t *testing.T) {
 		t.Fatalf("outside checkout must deny stateRoot wholesale: %q", outsideParsed.Permissions.Deny)
 	}
 
+	// Checkout containing stateRoot denies stateRoot wholesale (Deny > Allow),
+	// closing access to stateRoot/plans and all other state subdirectories.
+	parentCO := filepath.Join(root, "repo-with-nested-state")
+	nestedState := filepath.Join(parentCO, ".state")
+	if err := os.MkdirAll(filepath.Join(nestedState, "plans", "plan-secret"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nestedRaw, err := HydratorSettingsWithScope(
+		[]string{"knowledge-catalog/search_entries"},
+		HydratorReadScope{Checkout: parentCO, StateRoot: nestedState},
+	)
+	if err != nil {
+		t.Fatalf("HydratorSettingsWithScope(checkout containing stateRoot) = %v", err)
+	}
+	var nestedParsed inlineSettings
+	if err := json.Unmarshal([]byte(nestedRaw), &nestedParsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(nestedParsed.Permissions.Allow, "read_file("+parentCO+")") {
+		t.Fatalf("parent checkout missing read_file allow rule: %q", nestedParsed.Permissions.Allow)
+	}
+	if !slices.Contains(nestedParsed.Permissions.Deny, "read_file("+nestedState+")") {
+		t.Fatalf("checkout containing stateRoot must deny stateRoot wholesale: %q", nestedParsed.Permissions.Deny)
+	}
+	if slices.Contains(nestedParsed.Permissions.Deny, "read_file("+filepath.Join(nestedState, "copies")+")") {
+		t.Fatalf("wholesale stateRoot deny should not expand per-subdir rules: %q", nestedParsed.Permissions.Deny)
+	}
+
 	// Sibling with parentheses in name is ignored by addDenyPath, and checkout under
 	// a hydratorStateSubdirs prefix skips denying its own ancestor directory.
 	subState := filepath.Join(root, "state-sub")
