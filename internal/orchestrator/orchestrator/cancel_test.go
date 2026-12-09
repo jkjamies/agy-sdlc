@@ -2158,3 +2158,61 @@ func TestResetRefusesUnsettledUnlabelPending(t *testing.T) {
 		t.Fatalf("settlePendingCancel(schedule) = (%v, %v, %+v)", settled, err, sched)
 	}
 }
+
+func TestAdoptAndFindRecordPartialTableListError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	otherRec := store.Record{
+		ID:     "OTHER-1",
+		State:  store.Published,
+		Source: "github-pr:kodalitywasm",
+		PR:     7,
+		Ticket: tickets.Ticket{Source: task.SourceGitHubPR, Key: "o/r#7", Repo: "kodalitywasm"},
+	}
+	if err := e.table.Put(otherRec); err != nil {
+		t.Fatal(err)
+	}
+	kwRec := store.Record{
+		ID:     "KW-12",
+		State:  store.Published,
+		Source: "jira",
+		PR:     42,
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "kodalitywasm"},
+	}
+	if err := e.table.Put(kwRec); err != nil {
+		t.Fatal(err)
+	}
+	pt := &partialListTable{Table: e.table, hideID: "KW-12", listErr: errors.New("corrupt kw-12.json")}
+	e.o.Table = pt
+
+	// Adopt must refuse to proceed on a partial Table.List() error (even when len(recs) > 0).
+	if _, err := e.o.Adopt(ctx, "o/r#42"); err == nil || !strings.Contains(err.Error(), "corrupt kw-12.json") {
+		t.Fatalf("Adopt(o/r#42) on partial List error = %v, want corrupt kw-12.json", err)
+	}
+	if len(e.gh.adoptedCalls) != 0 {
+		t.Fatalf("Adopt called GitHub despite partial Table.List error: %v", e.gh.adoptedCalls)
+	}
+	if recs, err := e.table.List(); err != nil || len(recs) != 2 {
+		t.Fatalf("table.List() = len:%d err:%v, want 2 records with no duplicate", len(recs), err)
+	}
+
+	// findRecord, Cancel, and Drop must surface the Table.List() error when missing from partial results.
+	if _, ok, err := e.o.findRecord("o/r#42"); ok || err == nil || !strings.Contains(err.Error(), "corrupt kw-12.json") {
+		t.Fatalf("findRecord(o/r#42) = (ok=%v, err=%v), want false + corrupt kw-12.json", ok, err)
+	}
+	if _, err := e.o.Cancel(ctx, "o/r#42"); err == nil || !strings.Contains(err.Error(), "corrupt kw-12.json") || strings.Contains(err.Error(), "no record") {
+		t.Fatalf("Cancel(o/r#42) = %v, want Table.List error instead of no record", err)
+	}
+	if _, err := e.o.Drop(ctx, "o/r#42"); err == nil || !strings.Contains(err.Error(), "corrupt kw-12.json") || strings.Contains(err.Error(), "no record") {
+		t.Fatalf("Drop(o/r#42) = %v, want Table.List error instead of no record", err)
+	}
+	if _, err := e.o.Cancel(ctx, "MISSING-99"); err == nil || !strings.Contains(err.Error(), "corrupt kw-12.json") || strings.Contains(err.Error(), "no record") {
+		t.Fatalf("Cancel(MISSING-99) = %v, want Table.List error instead of no record", err)
+	}
+
+	// findRecord still returns a match when present in partial results.
+	got, ok, err := e.o.findRecord("o/r#7")
+	if err != nil || !ok || got.ID != "OTHER-1" {
+		t.Fatalf("findRecord(o/r#7) = (%+v, %v, %v), want OTHER-1, true, nil", got, ok, err)
+	}
+}

@@ -179,17 +179,17 @@ func resolveStagedSeedVerdict(v SeedVerdict, f stagedFindings, matchProtected fu
 	}
 	switch {
 	case len(f.links) > 0:
-		v.Problem = "saved patch adds symlinks, which the worker refuses because they can point outside the repository: " + strings.Join(MergeStrings(nil, f.links), ", ")
+		v.Problem = "saved patch adds symlinks, which the worker refuses because they can point outside the repository: " + ScrubPaths(MergeStrings(nil, f.links))
 		v.Unverified = false
 	case len(f.submodules) > 0:
-		v.Problem = "saved patch touches submodules: " + strings.Join(MergeStrings(nil, f.submodules), ", ")
+		v.Problem = "saved patch touches submodules: " + ScrubPaths(MergeStrings(nil, f.submodules))
 		v.Unverified = false
 	default:
 		if hits := matchProtected(f.paths); len(hits) > 0 {
 			v.Problem = "saved patch touches protected paths: " + ScrubPaths(hits)
 			v.Unverified = false
 		} else if v.Problem == "" && f.blobReadFailed && len(f.unverifiedStaged) > 0 && len(f.creds) == 0 {
-			v.Problem = "saved patch files could not be verified against the base commit: " + strings.Join(MergeStrings(nil, f.unverifiedStaged), ", ")
+			v.Problem = "saved patch files could not be verified against the base commit: " + ScrubPaths(MergeStrings(nil, f.unverifiedStaged))
 			v.Unverified = true
 		}
 	}
@@ -286,17 +286,17 @@ func buildStaticSeedVerdict(f staticFindings, baseSHA string, allowBinary, seedU
 	unverified := false
 	switch {
 	case len(f.links) > 0:
-		problem = "saved patch adds symlinks, which the worker refuses because they can point outside the repository: " + strings.Join(MergeStrings(nil, f.links), ", ")
+		problem = "saved patch adds symlinks, which the worker refuses because they can point outside the repository: " + ScrubPaths(MergeStrings(nil, f.links))
 	case len(f.submodules) > 0:
-		problem = "saved patch touches submodules: " + strings.Join(MergeStrings(nil, f.submodules), ", ")
+		problem = "saved patch touches submodules: " + ScrubPaths(MergeStrings(nil, f.submodules))
 	default:
 		if hits := matchProtected(MergeStrings(nil, f.paths)); len(hits) > 0 {
 			problem = "saved patch touches protected paths: " + ScrubPaths(hits)
 		} else if !allowBinary && len(f.binary) > 0 {
-			problem = "saved patch contains binary hunks that could not be verified against the base commit: " + strings.Join(MergeStrings(nil, f.binary), ", ")
+			problem = "saved patch contains binary hunks that could not be verified against the base commit: " + ScrubPaths(MergeStrings(nil, f.binary))
 			unverified = (baseSHA == "" || seedUnreachable || blobReadFailed) && len(creds) == 0
 		} else if len(f.unverifiedCtx) > 0 && len(creds) == 0 {
-			problem = "saved patch context lines could not be verified against the base commit: " + strings.Join(MergeStrings(nil, f.unverifiedCtx), ", ")
+			problem = "saved patch context lines could not be verified against the base commit: " + ScrubPaths(MergeStrings(nil, f.unverifiedCtx))
 			unverified = true
 		}
 	}

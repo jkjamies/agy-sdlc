@@ -368,7 +368,7 @@ func (w *Workspace) VerifyAppliedSeedTree(ctx context.Context, extraPaths []stri
 		return w.recordSeedTreeProblem(recordSeedProblem, "saved patch touches protected paths: "+scrubbed, "merging saved patch onto updated base touched protected paths: "+scrubbed)
 	}
 	if links := w.findSymlinks(allPaths); len(links) > 0 {
-		suffix := " adds symlinks, which the worker refuses because they can point outside the repository: " + strings.Join(links, ", ")
+		suffix := " adds symlinks, which the worker refuses because they can point outside the repository: " + ScrubPaths(links)
 		return w.recordSeedTreeProblem(recordSeedProblem, "saved patch"+suffix, "merging saved patch onto updated base"+suffix)
 	}
 	found, err := w.SecretsAgainstSeed(ctx, allPaths, seedBaseSHA)

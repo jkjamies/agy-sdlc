@@ -494,7 +494,8 @@ func MergeStrings(a, b []string) []string {
 }
 
 // ScrubPaths formats paths for error messages, replacing any path that matches
-// a credential rule with a rule-only placeholder.
+// a credential rule with a rule-only placeholder and escaping control
+// characters and newlines.
 func ScrubPaths(paths []string) string {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
@@ -502,7 +503,7 @@ func ScrubPaths(paths []string) string {
 			out = append(out, "withheld ("+strings.Join(rules, ", ")+")")
 			continue
 		}
-		out = append(out, p)
+		out = append(out, gitx.EscapePath(p))
 	}
 	return strings.Join(out, ", ")
 }

@@ -281,7 +281,7 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 		return "", errors.New("give a pull request as OWNER/REPO#N or its GitHub URL, or a dropped record's ID")
 	}
 	recs, err := o.Table.List()
-	if err != nil && len(recs) == 0 {
+	if err != nil {
 		return "", err
 	}
 	tgt, err := o.resolveAdoptTarget(target, recs)
@@ -336,7 +336,7 @@ func (o *Orchestrator) findRecord(id string) (store.Record, bool, error) {
 			return r, true, nil
 		}
 	}
-	return store.Record{}, false, nil
+	return store.Record{}, false, err
 }
 
 // Cancel aborts a pre-PR record: it removes its trigger or repo label at the
