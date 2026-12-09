@@ -29,25 +29,28 @@ library alone, acting as the owner with the token
   (preserving any explicit positive `Timeout` on a custom `Client.HTTP` and
   defaulting zero timeouts back to 60 seconds), and responses are capped at
   16 MB.
-- `Client.Download(ctx, rawURL, maxBytes)` fetches an authenticated GitHub
-  attachment (such as `github.com/user-attachments/files/...`) up to
-  `maxBytes`, restricting requests and redirects to HTTPS (plus loopback when
-  `Client.API` is loopback), stripping `Authorization` and `Cookie` headers on
-  any cross-origin redirect, and stripping URL query strings from errors so
-  pre-signed CDN parameters never leak.
+- `Client.Download(ctx, rawURL, dst, maxBytes)` streams an authenticated GitHub
+  attachment (such as `github.com/user-attachments/files/...`) into `dst` up to
+  `maxBytes` (default `50 MiB`, `2m` default timeout, capped at 10 redirects),
+  attaching `Authorization` only for `github.com`, `api.github.com`, or
+  `Client.API`'s host, restricting requests and redirects to HTTPS (plus
+  loopback when `Client.API` is loopback), stripping `Authorization` and
+  `Cookie` headers on any cross-origin redirect, and scrubbing nested transport
+  or redirect errors so pre-signed CDN URLs never leak.
 - `Client.JobLogTail(ctx, owner, repo, jobID, maxBytes)` fetches a bounded
   trailing log from `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`
   after validating `owner`, `repo`, and positive `jobID`. It restricts
-  redirects to HTTPS GitHub (`github.com`, `*.github.com`),
-  `*.githubusercontent.com`, and `*.blob.core.windows.net` hosts (plus
-  loopback when `Client.API` itself is loopback), strips `Authorization` and
-  `Cookie` headers across cross-origin redirects, caps kept bytes at 8 MiB
-  (reading up to 4 KiB of bounded scan lookahead past the limit), scans the
-  full downloaded buffer with [secretscan](/modules/secretscan.md) before
-  slicing (replacing matches with rule-only `[credential withheld: ...]`),
-  withholds any incomplete trailing line when truncated so credentials
-  straddling the limit cannot leak as fragments, and returns a whole-line
-  UTF-8 tail of at most `maxBytes` (defaulting to 64 KiB).
+  redirects to HTTPS GitHub (`github.com`, `*.github.com`, `Client.API`'s host),
+  `githubusercontent.com` / `*.githubusercontent.com`, and
+  `*.blob.core.windows.net` hosts (plus loopback when `Client.API` itself is
+  loopback), strips `Authorization` and `Cookie` headers across cross-origin
+  redirects, caps kept bytes at 8 MiB (reading up to 4 KiB of bounded scan
+  lookahead past the limit), scans the full downloaded buffer with
+  [secretscan](/modules/secretscan.md) before slicing—withholding the **entire**
+  returned log behind rule-only `[credential withheld: ...]` if any match is
+  found—drops any incomplete trailing line when truncated (prepending
+  `[job log truncated at download limit]\n` within `maxBytes`), and returns a
+  whole-line UTF-8 tail of at most `maxBytes` (defaulting to 64 KiB).
 - `API`, `Account` (`Email()` returning GitHub's noreply address
   `<id>+<login>@users.noreply.github.com`), and `BotFor(ctx, api)` (resolving
   the App's `<slug>[bot]` account from `/user/installations` and `/users/{slug}[bot]`)

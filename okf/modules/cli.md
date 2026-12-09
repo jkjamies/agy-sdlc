@@ -1,7 +1,7 @@
 ---
 type: Package
 title: CLI
-description: The agy-worker binary, covering its commands, shared flags, the credential guard, schemas and exit codes.
+description: The agy-worker and agy-orchestrator binaries, covering commands, shared flags, the credential guard, live CLI request IPC, schemas, and exit codes.
 tags: [cli, configuration, credentials]
 resource: cmd/agy-worker
 sensitivity: internal
@@ -23,19 +23,36 @@ verified:
   ([orchestrate](/workflows/orchestrate.md)).
 
 `publish` and `resolve` are thin wrappers over [flow](/modules/flow.md),
-and `run` and `serve` over [worker](/modules/worker.md). The orchestrator,
-`cmd/agy-orchestrator`, calls the same functions: with
-`serve --shared-user`, it runs the worker's loop in its own process, its
-`repo` subcommands (`set`, `infer`, `issues`, `coderabbit`, `coderabbit-deep`,
-`coderabbit-verify`, `sync`) manage per-repo overrides in `orchestrator.json` with full Setup page
-parity ([Running it](/tooling/operations.md)), its record lifecycle commands
-split global/per-record `pause [ID]`, pre-PR `cancel ID` (unlabeling, clearing
-local outputs via `ClearReset`, and closing), and post-PR `drop ID`
-(disconnecting open pull requests for `adopt`) cleanly ([orchestrate](/workflows/orchestrate.md)), and its
-`show` command reads [flow](/modules/flow.md) outputs (`Dirs.Left` and
-`Dirs.Passes`) to display pass-scoped ascending `1..N` per-round checks,
-failed check log tails, and CodeRabbit review findings for both the latest run
-and archived past passes matching [page](/modules/page.md).
+and `run` and `serve` over [worker](/modules/worker.md).
+
+## `cmd/agy-orchestrator`
+
+`cmd/agy-orchestrator` is the control-plane binary (31 subcommands; full table
+in [Running it](/tooling/operations.md)), organized across cohesive files
+including `main.go`, `serve.go`, `start.go`, `config.go`, `configs.go`,
+`repo.go`/`repo_infer.go`/`repo_sync.go`, `setup.go`/`setup_jira.go`/`setup_repos.go`/`setup_state.go`,
+`show.go`/`show_format.go`/`show_passes.go`, `records.go`, `usage.go`,
+`hydratorcmd.go`, `teamscmd.go`, `doctor.go`, `cancel.go`, `model.go`,
+`schedule.go`, `page.go`, and `requests.go`:
+- Shared flags: `--orchestrator` (`~/.agy-sdlc/orchestrator.json`), `--app`
+  (`~/.agy-sdlc/github-app.json`), `--github-login`, `--state`
+  (`~/.agy-sdlc/orchestrator`), `--outputs` (`~/.agy-sdlc/state`), and
+  `--queue` (`~/.agy-sdlc/queue`).
+- With `serve --shared-user`, it runs the worker's slot loop in its own process
+  and wires headless `planner.Agy` + shared-checkout hydration; `serve` and
+  `start` also take `--concurrency` (`1..8`, default `3`) even **without**
+  `--shared-user` to bound async `ModelPool` calls.
+- Its `repo` subcommands (`set`, `infer`, `issues`, `coderabbit`,
+  `coderabbit-deep`, `coderabbit-verify`, `sync`), `app set`, `jira`, `teams`,
+  `schedule`, `hydrator`, `model`, `edit`, `agy-rules`, and `notify` manage
+  configuration with full Setup page parity (`cmd/agy-orchestrator/parity_test.go`).
+- Live CLI actions (`approve`, `retry`, `pause`, `cancel`, `drop`, `adopt`,
+  `model pick`) submit requests into `<state>/requests/` when `serve` holds the
+  orchestrator lock, so `serve` executes them cleanly between passes and writes
+  the answer back for the CLI to print.
+- `show` reads [flow](/modules/flow.md) outputs (`Dirs.Left` and `Dirs.Passes`)
+  to display pass-scoped ascending `1..N` per-round checks, failed check log
+  tails, and CodeRabbit review findings matching [page](/modules/page.md).
 
 ## Shared flags
 
@@ -47,7 +64,12 @@ and archived past passes matching [page](/modules/page.md).
 | `--sandbox` | `true` | run agy with `--sandbox` (`run` and `serve`) |
 | `--shared-user` | `false` | let `run` or `serve` start although its user can read the owner's GitHub login, on a single-user machine; `agy-orchestrator serve` takes it too, to run the tasks itself |
 | `--keep-checkout` | `false` | for `run` and `serve`: leave each task's checkout in place after its run, for debugging |
-| `--concurrency` | `3` | for `serve`: how many tasks to run in parallel across isolated worker slots (`1..8`); `agy-orchestrator serve` and `start` take it with `--shared-user` to override `max_concurrent` |
+| `--concurrency` | `3` | for `agy-worker serve`: parallel isolated worker slots (`1..8`); `agy-orchestrator serve` and `start` accept it with or without `--shared-user` (bounding async `ModelPool` calls, and with `--shared-user` also worker task slots) |
+| `--idle` | `30s` | for `agy-worker serve`: idle poll interval when no tasks are pending |
+| `--once` | `false` | for `agy-worker serve`: run at most one task and exit |
+| `--orchestrator` | beside `--app` | for `agy-worker resolve`: `orchestrator.json` path for per-repo overrides |
+| `--task` | none | for `run` and `publish`: path to the JSON [task](/modules/task.md) file |
+| `--repo` / `--pr` | none | for `resolve`: target repo (`NAME` or `OWNER/REPO`) and pull request number |
 | `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from, when the worker and the orchestrator run as one user |
 | `--connect` | none | for `serve`: the orchestrator's worker socket, when it runs as another user; instead of `--queue` ([queue](/modules/queue.md)). It needs `--owner-login` |
 | `--owner-login` | none | the owner's GitHub login file, when this user isn't the orchestrator's: the guard refuses to start if this user can read it |
@@ -85,7 +107,8 @@ them, with a commit built from a changed tree marked modified
 
 ## Schemas and exit codes
 
-`run` writes the [agy](/modules/agy.md) report schema for the task's kind to
-`<state>/schemas/slot-<slot>-<schema>.json` and passes its path to agy. Every
-command exits `0` when done, `2` when a person is needed, `3` when unreviewed
-and `1` when it failed.
+`worker.Worker.Execute` (used by `agy-worker run`, `agy-worker serve`, and
+`agy-orchestrator serve --shared-user`) writes the [agy](/modules/agy.md)
+report schema for the task's kind to `<state>/schemas/slot-<slot>-<schema>.json`
+and passes its path to agy. Every command exits `0` when done, `2` when a
+person is needed, `3` when `run` ends `unreviewed`, and `1` when it failed.

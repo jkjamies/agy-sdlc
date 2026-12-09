@@ -18,9 +18,11 @@ GitHub App installation and optional per-repo settings in
 `~/.agy-sdlc/orchestrator.json`, so the repo itself never changes. Each repo
 config's name must match `^[a-z0-9][a-z0-9-]{0,63}$` (`ConfigName` derives it
 from the repository's name). An unknown key is refused, so a misspelled budget
-field can't fall back to the default unnoticed. `Parse` reads and validates a
-config's JSON, and `WithDefaults` fills in the standard instruction files,
-protected paths and blocking severities when omitted. Each queued
+field can't fall back to the default unnoticed. `Parse` decodes and validates
+raw JSON strictly (without calling `WithDefaults` first, so raw JSON omitting
+`blocking_severities` fails `Parse`); `WithDefaults` fills in `instruction_files`
+and `protected_paths` only when `nil` (so an explicit `[]` stays empty) and
+`blocking_severities` when empty. Each queued
 [task](/modules/task.md) carries the resolved `repo_config`, so the worker
 needs no repo config directory on disk.
 
@@ -53,8 +55,8 @@ reviews, `coderabbit_deep_off` for omitting `--deep` on the local CLI review,
 
 | Field | Meaning |
 |---|---|
-| `clone_url` | where to clone from; it also names the GitHub owner and repo. It holds no password, nor a user over http, which can be a token: git reaches the repo with the SSH agent, and the URL appears in messages |
-| `base_branch` | the default branch (`custom_base` records when it was explicitly saved through `repo set --base` or Setup **Its settings** rather than populated as a default shell by sync, so **Set up**, `doctor` and `token`-mode routing treat it as configured) |
+| `clone_url` | where to clone from; it also names the GitHub owner and repo. `CredentialedURL` rejects `user:pass@` over any scheme (including `ssh://`) and any `user@` over `http://` or `https://`, since git reaches the repo with the SSH agent and URLs appear in messages |
+| `base_branch` | the default branch (note: `custom_base` and `starred` live on `app.RepoOverride` in `orchestrator.json`—not on `repoconfig.Config`, where `Parse` rejects them—to distinguish explicit `repo set --base` overrides and starred repos from sync shells) |
 | `env` | added to the environment of setup, the checks and the agent, such as telemetry switches |
 | `setup` | commands run once after checkout, as argv lists |
 | `checks` | optional named commands run in order after every round, each with a `timeout`; the first failure stops the rest. When no checks are inferred from root files and none are set, local checks are skipped; the CodeRabbit CLI review still runs unless `coderabbit_off` is set, and pull request checks run after publication |
@@ -69,7 +71,6 @@ reviews, `coderabbit_deep_off` for omitting `--deep` on the local CLI review,
 | `ignore_checks` | checks of the agent's pull requests, by name, in any case, that a draft doesn't wait for: one that is flaky or slow, or that isn't the change's to pass. Each is a line of at most 200 characters. `repo set NAME --ignore-check NAME`, once per check, sets them in place of those there, and `--no-ignore-checks` clears them ([resolve](/workflows/resolve.md)) |
 | `model` | the repo's own agy model, which its tickets' runs use unless the owner picked one for the ticket or a rule chose one by its triage ([orchestrate](/workflows/orchestrate.md)). A model's name, starting with a letter or a digit, so agy can't read it as a flag |
 | `sandbox_checks` | runs setup and the checks inside macOS's Seatbelt sandbox, where they can't read the owner's secrets themselves ([seatbelt](/modules/seatbelt.md)). Off unless set, since a build that needs what it denies fails under it. Where there is no Seatbelt, a run of the repo fails rather than run them bare |
-| `starred` | keeps the repo at the top of the Setup page's **Repos** panel, and in sight in the **Starred** view ([page](/modules/page.md)); in `token` mode, starring an unconfigured shell infers its `setup` and `checks`, `doctor` checks starred repositories' remotes ([doctor](/modules/doctor.md)), and Jira ticket routing includes starred repositories among active candidates ([orchestrate](/workflows/orchestrate.md)) |
 | `budget` | the [task budget](/modules/task.md) the orchestrator gives each task for this repo: `max_check_fixes` (5 by default, `DefaultCheckFixes`, and `MinCheckFixes`..`MaxCheckFixes`, 0 to 10; `MaxRounds()` returns `(CheckFixes() + 1) * 2` for the initial cycle plus the single post-review fix cycle), `minor_threshold` (3 by default, `DefaultMinorThreshold`, and `MinMinorThreshold`..`MaxMinorThreshold`, 0 to 10, where 0 disables minor-only local fix turns; blocking review rounds never piggyback unrelated minors), `max_tokens` (7,500,000 by default, `DefaultMaxTokens`, and `MinBudgetTokens`..`MaxBudgetTokens`, 10,000 to 75,000,000), `reset_context_tokens` (80,000 by default, `DefaultResetContextTokens`, via `ResetContext()`; 0 disables automatic between-round conversation resets, or `MinResetContextTokens`..`MaxResetContextTokens`, 25,000 to 1,000,000), `agent_timeout` (sliding per-turn inactivity timeout, `DefaultAgentTimeout` 20m, up to `MaxAgentTimeout` 2h) and `max_duration` (wall-clock ceiling for the run and each `agy` turn, 3 hours by default, `DefaultMaxDuration`, and `MinBudgetDuration`..`MaxBudgetDuration`, 10 minutes to 12 hours), each taking the task's default when left out. Local CLI reviews are strictly risk-tiered (`0` or `1` per run) rather than configured via a per-run budget cap. It is checked like a task's, and holds no model, which is `model`'s |
 | `spend` | what one ticket may use over its active runs since the owner's last review or reply on its pull request: `max_tokens`, 75,000,000 by default (`DefaultSpendTokens`, ten default runs) and `MinSpendTokens`..`MaxSpendTokens` (10,000 to 300,000,000, at least one run's `budget.max_tokens`), and `max_reviews`, 60 by default (`DefaultSpendReviews`) and `MinSpendReviews`..`MaxSpendReviews` (1 to 200) across retries and resumes ([orchestrate](/workflows/orchestrate.md)) |
 
@@ -113,16 +114,22 @@ was made on a case-sensitive machine.
 ## Toolchain inference and defaults
 
 When `setup` and `checks` are not overridden in `orchestrator.json`,
-`InferToolchain` derives them from the repository's root files:
-- **Node** (`package.json` plus lockfile): `npm ci`, `npm install`,
-  `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` or
-  `bun install --frozen-lockfile`, and checks from `scripts` (`lint`,
-  `typecheck`, `check`, `test`, `build`).
+`InferToolchain` supports explicit presets (`auto`, `node`, `go`, `gradle`,
+`swift`, `none`) and derives setup/checks from the repository's root files:
+- **Node** (`package.json` plus lockfile, prioritized `pnpm-lock.yaml` >
+  `yarn.lock` > `bun.lock`/`bun.lockb` > `package-lock.json` > `npm install`):
+  `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`,
+  `bun install --frozen-lockfile`, `npm ci`, or `npm install`, and checks only
+  from a fixed script allowlist (`lint`, `typecheck`, `check`, `test`, `build`)
+  so untrusted `package.json` keys never reach argv.
 - **Go** (`go.mod`): `go vet ./...` and `go test ./...`.
-- **Gradle** (`gradlew`): `./gradlew check`.
+- **Gradle** (`gradlew`): `./gradlew check` (with a `30m` timeout).
 - **Swift** (`Package.swift`): `swift build` and `swift test`.
 - **Defaults** (`WithDefaults`): `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` as
   `instruction_files`; `.github/`, `.claude/`, `.gemini/`, `.cursor/` and
   `.vscode/` as `protected_paths` (while `**/CODEOWNERS`, `.agents/`,
-  `.coderabbit.yaml`, `.coderabbit.yml` and `instruction_files` form `AllHeld`);
-  and `critical` and `major` as `blocking_severities`.
+  `.coderabbit.yaml`, `.coderabbit.yml` and `instruction_files` form `AllHeld`,
+  with `patternCoveredByProtected` subsuming held dirs under protected prefixes);
+  `critical` and `major` as `blocking_severities`; and built-in model defaults
+  `DefaultModel` (`gemini-4-hydrogen-high`), `DefaultPlanModel`
+  (`gemini-4-neon-high`), and `DefaultHydratorModel` (`gemini-4-hydrogen-high`).

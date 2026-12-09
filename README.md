@@ -1,37 +1,48 @@
 # agy-sdlc
 
-A framework that connects ticket sources (GitHub Issues and Jira) to GitHub
-repos.
+A repo-agnostic framework that connects ticket sources (GitHub Issues and
+Jira), scheduled prompts, and adopted pull requests to GitHub repositories.
 - **When it runs:** for a ticket assigned to its owner and labeled `AGY`, for a
   scheduled prompt (`once`, `daily` or `weekly`) in `orchestrator.json`, or
   when the owner adopts an open pull request on GitHub (`adopt`).
-- **What it does:** [Antigravity](https://antigravity.google) (`agy`) makes the
-  change on a Mac, and the repo's own checks and a CodeRabbit review verify it.
-  A repo can turn CodeRabbit off, and a review that fails doesn't stop the
-  work: either way the change goes up as a draft for the owner, saying no
-  review covers it.
+- **What it does:** hydrates ticket context (native comments/links/attachments
+  plus opt-in read-only MCP tools), routes and plans the work in a read-only
+  checkout (with interactive grill-me open questions and `/replan` discussion
+  before coding), runs [Antigravity](https://antigravity.google) (`agy`) inside
+  bounded parallel worker slots (`slot-1`..`slot-8`), and verifies changes with
+  the target repo's own checks plus risk-tiered local CodeRabbit CLI review
+  (0 passes on low-risk PR tasks and PR fix rounds; at most 1 fresh pass + 1
+  post-review fix turn on medium/high-risk, untriaged, or branch-only tasks).
+  Changes with `coderabbit_off`, a failed review, bypassed blocking CLI
+  findings, or edits to review-held paths open as held `needs-human` drafts for
+  the owner.
 - **What it delivers:** a pull request in the owner's name, opened through a
-  GitHub App and marked as the agent's work (or, for a branch-only schedule
-  with `pr: false`, an incremental verified commit pushed directly to
-  `agy/sched-<id>`). A pull request opens as a draft, asks
-  CodeRabbit to review it, and goes ready for review once CodeRabbit has had
-  its say. Review threads on it become fix rounds, up to a cap, and then go
-  to a person; the owner can also `drop` a pull request to pause automation on
-  it and `adopt` it again later. Each run has a budget of tokens, CodeRabbit
-  reviews and time, and each ticket a cap on the tokens and reviews of all its
-  runs. The owner hears of each step through macOS notifications and an
-  optional Microsoft Teams channel thread.
+  GitHub App (or an opt-in fine-grained personal access token in
+  `auth_mode: "token"`) and marked as the agent's work—or, for a branch-only
+  schedule (`pr: false`), a verified commit pushed directly to
+  `agy/sched-<id>`. Pull requests follow a **two-step promotion**: Draft waits
+  for CI checks and Gate A base sync with zero CodeRabbit PR usage, Step 1
+  marks it Ready for Review, Ready requests `@coderabbitai review` (and
+  risk-gated once-per-PR `@coderabbitai verify` when enabled), and Step 2
+  requests human reviewers and notifies the owner. Review threads, failing CI
+  checks, unedited top-level owner comments, and base-branch conflicts/syncs
+  drive fix rounds (with verified 2-parent base merges and checkpoint
+  continuations) up to a cap before handing off to `needs-human`. Each run has
+  check-fix, token, and wall-clock budgets, and each ticket caps cumulative
+  tokens and reviews across all its runs. The owner hears of each milestone
+  through macOS notifications and optional Microsoft Teams channel threads.
 
 Target repos stay unchanged. Everything the framework knows about a repo comes
-from the GitHub App installation and optional per-repo settings in
-`~/.agy-sdlc/orchestrator.json` on the Mac that runs it.
+from the GitHub App installation (or fine-grained PAT in `token` mode) and
+optional per-repo settings in `~/.agy-sdlc/orchestrator.json` on the Mac that
+runs it.
 
 | Part | Job | Read |
 | --- | --- | --- |
-| Worker | `agy` edits; the worker runs the checks and the review, and feeds failures back | [run](okf/workflows/run.md) |
-| Publisher | Opens the pull request in the owner's name, or pushes a fix and answers its threads | [publish](okf/workflows/publish.md) |
-| Resolver | Turns review threads into fix rounds, up to a cap, then hands off to `needs-human`; takes a draft out of draft once CodeRabbit has had its say | [resolve](okf/workflows/resolve.md) |
-| Orchestrator | Polls GitHub Issues and Jira, evaluates wake-aware scheduled prompts, adopts or drops pull requests, hands tasks to the worker, publishes, links the ticket, and runs review rounds | [orchestrate](okf/workflows/orchestrate.md) |
+| Orchestrator | Polls GitHub Issues and Jira, evaluates wake-aware scheduled prompts, runs async `ModelPool` routing/hydration/triage/grill-me planning, adopts/drops/pauses/cancels work, hands tasks to worker slots, publishes, links tickets, notifies via macOS/Teams, and drives review rounds | [orchestrate](okf/workflows/orchestrate.md) |
+| Worker | Clones through hardened bare repo copies into isolated slots, applies resume checkpoints or 3-way merges, lets `agy` edit, runs repo checks and risk-tiered local CLI review, and packages a verified patch | [run](okf/workflows/run.md) |
+| Publisher | Independently re-verifies patches, 2-parent merges, two-tier protected/review-held paths, symlinks, and credentials; opens draft pull requests, pushes `no_pr` branch commits, or pushes fixes and answers threads, CI checks, and owner comments | [publish](okf/workflows/publish.md) |
+| Resolver | Drives two-step Draft→Ready→Reviewer Handoff promotion (spending zero CodeRabbit PR usage on drafts), and turns review threads, failing CI checks, unedited top-level owner comments, and base-branch conflicts/syncs into fix rounds or `needs-human` handoffs | [resolve](okf/workflows/resolve.md) |
 
 ## Quick start
 
@@ -40,9 +51,9 @@ gh release download --repo jkjamies/agy-sdlc --pattern install.sh
 sh install.sh                                # installs both binaries into ~/.local/bin, checked against SHA256SUMS
 # or from this checkout: go build -o ~/.local/bin/ ./cmd/...
 
-agy-orchestrator init --client-id ID --owner LOGIN   # once: folders, the App config and the orchestrator's
-agy-orchestrator login                       # once: log in to GitHub as yourself, through the App
-agy-orchestrator repo issues REPO on         # take GitHub issues for a repo the App is installed on
+agy-orchestrator init --client-id ID --owner LOGIN   # once: folders, App config (or --token for fine-grained PAT) and orchestrator config
+agy-orchestrator login                       # once: log in to GitHub (device flow, or --token for PAT mode)
+agy-orchestrator repo issues REPO on         # take GitHub issues for a repo the App/PAT can access
 agy-orchestrator jira set --site https://you.atlassian.net --email YOU --project KEY
                                              # or Jira, tested first
 agy-orchestrator agy-rules --write           # the rules agy needs, in its settings
@@ -62,7 +73,7 @@ on a single-user machine. With the worker as a user of its own,
 `agent-runner`, it is a program of its own too: `agy-orchestrator serve
 --worker-socket` on one side, `agy-worker serve --connect` on the other.
 [Machine setup](okf/tooling/machine-setup.md) covers what the machine needs:
-agy's permissions, CodeRabbit, the GitHub App and the login.
+agy's permissions, CodeRabbit, the GitHub App/PAT and login, and directories.
 [Running it](okf/tooling/operations.md) is the day-to-day runbook: first-time
 setup, `serve` and `start`, what waits on you, where the files live, and what
 to do when something is wrong.
@@ -72,15 +83,17 @@ to do when something is wrong.
 The framework's knowledge, for people and agents alike, lives in the
 [`okf/`](okf/index.md) bundle, in the Open Knowledge Format v0.2.
 [`AGENTS.md`](AGENTS.md) is the entry point for coding agents. Start with
-[what this is](okf/orientation/what-this-is.md) and
+[what this is](okf/orientation/what-this-is.md),
+[how work flows](okf/orientation/how-work-flows.md), and
 [security](okf/standards/security.md). Where the build stands is in
 [`ROADMAP.md`](ROADMAP.md).
 
 ```text
-cmd/agy-orchestrator/  init, repo, app, jira, teams, model, schedule, edit, agy-rules, notify, login, logout, whoami, doctor, start, stop, page, pause, resume, serve, tick, list, usage, show, approve, retry, adopt, drop, cancel, version
+cmd/agy-orchestrator/  init, repo, app, jira, teams, schedule, edit, agy-rules, hydrator, notify, doctor, start, stop, page, pause, resume, tick, serve, list, show, usage, adopt, drop, cancel, retry, approve, model, login, logout, whoami, version
 cmd/agy-worker/        run, publish, resolve, serve, version
-internal/              the packages, one concept each in okf/modules/
-scripts/               install.sh, attached to every release
+internal/              8 layer-isolated package trees (documented in okf/modules/ and okf/tooling/)
+tools/covercheck/      per-OS ratcheting coverage floor gate (coverage.json)
+scripts/               install.sh (release installer) and scripts/okf/ (standalone OKF v0.2 validator)
 examples/tasks/        hand-written tasks
 okf/                   the knowledge bundle
 ```

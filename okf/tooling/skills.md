@@ -8,7 +8,7 @@ sensitivity: internal
 bundle: agy-sdlc
 status: stable
 generated: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
-verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }, { by: agent:antigravity, at: 2026-12-09T03:55:00Z }]
+verified: [{ by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }, { by: agent:antigravity, at: 2026-12-09T03:55:00Z }, { by: agent:antigravity, at: 2026-12-09T22:03:00Z }]
 ---
 
 # Agent skills
@@ -27,7 +27,7 @@ The two are linked in one direction only:
 - **Concepts never reference skills.** A concept must stand alone when this
   bundle is read without this repository's skills. This concept is the one
   deliberate exception, since it describes `.agents/skills/` itself.
-- **Machine-checked boundary:** `scripts/okf` (`E8.SkillDependency`) enforces
+- **Machine-checked boundary:** `scripts/okf` (`E8`) enforces
   that no file in `okf/` references `.agents/skills` outside
   `okf/tooling/skills.md`.
 

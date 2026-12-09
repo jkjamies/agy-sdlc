@@ -1,7 +1,7 @@
 ---
 type: Architecture
 title: Target architecture
-description: The ADK orchestrator, ticket sources, intake and triggers the commands are built to plug into, with Google Cloud mocked locally.
+description: The 8-layer architecture built today and how its backends cut over to Google Cloud Run, Firestore, Pub/Sub, Secret Manager, and Vertex AI.
 tags: [architecture, orchestrator, adk, design]
 sensitivity: internal
 bundle: agy-sdlc
@@ -11,82 +11,120 @@ generated: { by: human:jkjamies, at: 2026-10-15T04:55:00Z }
 
 # Target architecture
 
-This concept is written ahead of the code it describes, which is what its
-`draft` status means. In code, and described in their own concepts, are:
-- the orchestrator's state machine, the ticket sources, the task table and
-  the queue ([orchestrate](/workflows/orchestrate.md));
-- triage and planning on ADK, and the approval pause
-  ([planner](/modules/planner.md));
-- signed webhooks ([intake](/modules/intake.md)) and the worker's socket
-  ([queue](/modules/queue.md));
-- one program for a single-user Mac, the orchestrator running the worker's
-  loop itself ([worker](/modules/worker.md));
-- the budgets: each run's ([run](/workflows/run.md)), and each ticket's
-  spend cap ([orchestrate](/workflows/orchestrate.md)).
+This concept documents how the 8-layer architecture built today maps onto
+future cloud hosting and remote execution. Everything in the first section is
+already implemented in Go and enforced by [Architecture tests](/tooling/architecture-tests.md);
+the second section describes the cloud cutover that plugs behind the existing
+store, queue, and model interfaces.
 
-What follows is how they fit the design still ahead of them: cloud hosting
-and Vertex AI models at cutover.
+## Built today
 
-```text
-GitHub Issues ─┐ assigned to the owner,
-Jira          ─┤ labeled AGY
-PR reviews    ─┴─> intake ─> queue ─> ADK orchestrator ─> task ─> Mac worker (run)
-                                          │      ▲                    │
-                                          │      └─ result + patch ───┘
-                                          └─> publisher (publish, resolve) ─> pull request, ticket link
+- **8-layer `internal/` DAG:** `platform`, `hydrator`, `planner`, `worker`,
+  `validator`, `publisher`, `orchestrator`, and `check`, with strict transitive
+  import isolation verified for both `darwin` and `linux`.
+- **Orchestrator control plane:** durable state machine, GitHub Issues and Jira
+  Cloud sources (including scoped Jira API tokens via Atlassian's gateway and
+  activity-based project discovery), wake-aware scheduled prompts, PR
+  `adopt`/`drop` and pre-PR `cancel`/per-record `pause`, task table, directory
+  and Unix-socket queues, per-run and per-ticket spend budgets, macOS and
+  Microsoft Teams notifications, and the loopback Web UI ([orchestrate](/workflows/orchestrate.md)).
+- **Read-only planning and unified hydration:** headless `planner.Agy` (default
+  under `serve --shared-user`) with read-only checkouts, tracked `REPO-FILES`,
+  grill-me open questions, and interactive `/replan` ticket discussion loops;
+  ADK Go v2 agents (`planner.Agents`) over Ollama or Gemini/Vertex AI
+  (`provider: "gemini"`, supporting `GOOGLE_GENAI_USE_VERTEXAI` and
+  `GOOGLE_GENAI_USE_ENTERPRISE`, [models](/modules/models.md)); async
+  `ModelPool`; and unified post-route context hydration (Layer 1 native
+  attachments/links + Layer 2 opt-in read-only MCP, [hydrator](/modules/hydrator.md)).
+- **Hardened execution and publishing:** bounded parallel worker slots
+  (`slot-1`..`slot-8`), checkout-scoped `SlotSettings` and `TreeCommandRules`,
+  optional macOS Seatbelt `sandbox_checks`, checkpoint continuations, 2-parent
+  base syncs, two-tier hard-protected vs. review-held paths, risk-tiered
+  0-or-1-pass local CodeRabbit CLI review, GitHub App device-flow and
+  fine-grained PAT (`auth_mode: "token"`) auth, two-step Draft→Ready→Reviewer
+  Handoff, and signed GitHub/Jira webhooks ([intake](/modules/intake.md)).
+
+## 8-layer module DAG and cloud cutover
+
+```mermaid
+flowchart TB
+    subgraph Cloud["Future Cloud Run Control Plane (or Local Mac Orchestrator Today)"]
+        direction TB
+        ORCH["cmd/agy-orchestrator<br/>internal/orchestrator/{orchestrator,store,tickets,intake,notify,page,usage,doctor,launchd}"]
+        PUB["internal/publisher/{flow,publish,resolve}"]
+        PLAN["internal/planner/{planner,models}<br/>(only packages importing ADK + genai)"]
+        HYD["internal/hydrator/hydrator<br/>(Layer 1 native + Layer 2 MCP)"]
+        ORCH --> PUB
+        ORCH --> PLAN
+        ORCH --> HYD
+    end
+
+    subgraph Backends["Swappable State & Transport Interfaces"]
+        DB[("Store<br/>Local table/ → Firestore")]
+        MQ[("Queue<br/>Local queue/ or Unix socket → Pub/Sub + GCS")]
+        SEC[("Secrets<br/>0600 files → Secret Manager")]
+        LLM[("Models<br/>Ollama / Gemini API → Vertex AI")]
+    end
+
+    subgraph Mac["Engineer's Mac Worker (or Remote agy when available)"]
+        direction TB
+        WORK["cmd/agy-worker (stdlib + internal only)<br/>internal/worker/{worker,run,workspace,turn,seatbelt}"]
+        VAL["internal/validator/validator<br/>(checks + guards + 0/1-pass CLI review)"]
+        WORK --> VAL
+    end
+
+    subgraph Base["Shared Platform Foundation"]
+        PLAT["internal/platform/*<br/>(non-GitHub adapters: agy, coderabbit, ctxbundle, gitx, layout, lock, proc, queue, repoconfig, secretscan, task)"]
+        GHPLAT["internal/platform/{app,githubapp,githubauth}<br/>(restricted to publisher, orchestrator, cmd)"]
+    end
+
+    ORCH & PUB --> GHPLAT
+    ORCH & PUB & PLAN & HYD & WORK & VAL --> PLAT
+    ORCH <--> DB & MQ & SEC
+    PLAN <--> LLM
+    MQ <-->|"pull task / return result + patch"| WORK
 ```
 
-## The parts
+## Cloud hosting and local parity
 
-- **Triggers.** Locally, the orchestrator polls the ticket sources and its
-  open pull requests, so it needs no public endpoint. On Cloud Run, GitHub
-  and Jira webhooks reach an intake endpoint, which is in code
-  ([intake](/modules/intake.md)). It does three things:
-  - verifies each event: an HMAC-SHA256 of the body in GitHub's
-    `X-Hub-Signature-256` or Jira's `X-Hub-Signature`, compared in constant
-    time;
-  - dedupes events by their signed bodies, since the delivery ID is a
-    header the signature doesn't cover;
-  - starts the same pass that polling runs.
-- **Models at cutover.** Vertex AI Gemini in the company project, through the
-  same [models](/modules/models.md) interface that Ollama serves locally.
-- **Worker.** [run](/workflows/run.md), which pulls tasks from the queue
-  rather than being pushed to. On a single-user Mac, as the owner runs it,
-  the orchestrator runs it in its own process
-  ([worker](/modules/worker.md)). On a Mac with a second user, it can run
-  as that user, `agent-runner`, which holds none of the owner's
-  credentials, only its own sign-ins.
-  - **Reaching the queue** then: through a Unix socket the orchestrator
-    serves, which only the two users' group may connect to. The worker
-    touches no file of the orchestrator's: it claims tasks and hands in
-    reports, with the files publishing reads, over the socket
-    ([queue](/modules/queue.md)). The user and the group are system
-    changes ([Machine setup](/tooling/machine-setup.md)).
-- **Publisher.** [publish](/workflows/publish.md) and
-  [resolve](/workflows/resolve.md) run on the orchestrator's side, where the
-  owner's GitHub login, which renews itself, lives in Secret Manager.
+- **Triggers.** Locally, the orchestrator polls ticket sources and open pull
+  requests with no public endpoint required. On Cloud Run, GitHub and Jira
+  webhooks hit [intake](/modules/intake.md), which verifies constant-time
+  HMAC-SHA256 signatures, deduplicates signed bodies, and triggers the same
+  read-from-source pass as polling.
+- **Models at cutover.** Vertex AI Gemini in the company project runs through
+  the existing `provider: "gemini"` backend in [models](/modules/models.md)
+  (`GOOGLE_GENAI_USE_VERTEXAI=true`), without changing planner code.
+- **Worker and remote `agy`.** [run](/workflows/run.md) pulls tasks from the
+  queue rather than accepting inbound pushes. Because `agy` runs on each
+  engineer's sign-in, workers stay on engineers' Macs (pulling over Pub/Sub
+  instead of the local directory/Unix socket) until Antigravity's remote `agy`
+  execution ships as an alternate edit backend whose patch the worker still
+  verifies deterministically.
+- **MCP hydration in cloud mode.** Layer 1 deterministic native hydration
+  (GitHub/Jira APIs, attachments, HAR scrubbing) moves cleanly to Cloud Run.
+  Layer 2 opt-in MCP hydration currently discovers local `agy` standalone and
+  plugin-bundled MCP servers on the Mac; in a cloud deployment it either stays
+  disabled, delegates to a Mac/remote `agy` session with the engineer's MCP
+  grants, or binds to centrally hosted read-only MCP endpoints.
+- **Publisher and secrets.** [publish](/workflows/publish.md) and
+  [resolve](/workflows/resolve.md) run on the orchestrator side. In `app` mode
+  the owner's renewing GitHub login (or an App private key in Secret Manager to
+  post agent replies as the App bot while keeping PRs and `@coderabbitai`
+  requests in the engineer's name, since CodeRabbit ignores bots) moves from
+  mode-`600` files to Secret Manager. In `token` mode a fine-grained PAT is
+  stored in Secret Manager and rotated manually.
 
-*Why the orchestrator decides and the worker only executes:* the inner loop
-of edit, check, review and fix is deterministic code, so it behaves the same
-under any model, and the agent never holds the context or the credentials to
-act on GitHub.
-
-## Hosting, and the local mode
-
-The services target Cloud Run, with Pub/Sub as the [queue](/modules/queue.md)
-and Firestore as the [task table](/modules/store.md), behind the interfaces
-the local directories already implement. Each service picks its backends from
-environment variables, so moving between local and cloud changes
-configuration, not code.
+*Why the orchestrator decides and the worker only executes:* the inner loop of
+edit, check, guard, and review is deterministic code with zero third-party
+dependencies and zero GitHub credentials, so it behaves identically whether
+driven locally or from Cloud Run.
 
 | Cloud piece | Local stand-in |
 |---|---|
-| Cloud Run services | the same container images under Docker, or plain Go binaries |
-| Pub/Sub | the Pub/Sub emulator in a container, found through `PUBSUB_EMULATOR_HOST` |
-| Firestore | the Firestore emulator, found through `FIRESTORE_EMULATOR_HOST` |
-| Secret Manager | files or environment variables readable only by the publisher's user |
-| `GOOGLE_CLOUD_PROJECT` | any placeholder ID, which the emulators accept |
-
-GitHub, the GitHub App, CodeRabbit and the `agy` sign-in stay real in local
-mode. Jira runs against mocks and recorded fixtures until a company instance
-is connected.
+| Cloud Run services | plain Go binaries (`agy-orchestrator`, `agy-worker`) or container images |
+| Pub/Sub + Cloud Storage | local queue directory (`~/.agy-sdlc/queue`) or group-ACL Unix socket |
+| Firestore | local JSON task table (`~/.agy-sdlc/orchestrator/table/`) |
+| Secret Manager | mode-`600` secret files under `~/.agy-sdlc/secrets/` |
+| Vertex AI | headless `planner.Agy` (`--shared-user`), Ollama, or Gemini API (`models`) |
+| Emulators (`PUBSUB_EMULATOR_HOST`, `FIRESTORE_EMULATOR_HOST`) | integration test targets before cloud cutover |

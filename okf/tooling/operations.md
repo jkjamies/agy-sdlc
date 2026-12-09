@@ -155,13 +155,13 @@ Every file setup writes changes from the CLI or the page, never by hand:
 |---|---|---|
 | the App's auth mode (`app` or `token`), client ID, owner, commit author or pull-request autonomous round cap (`max_rounds`, `5` by default, `1..15`) | `app set --mode app\|token --client-id ID --owner LOGIN --commit-author bot\|owner --max-rounds N` | GitHub, **Personal access token** switch and **The App's settings** |
 | a repo's base branch, model override, per-run check-fix/CodeRabbit/token/duration limits (`max_check_fixes`, `minor_threshold`, `max_tokens`, `max_duration`), or per-ticket spend ceilings (`spend_tokens`, `spend_reviews`) | `repo set NAME --base main --model M --max-check-fixes 5 --minor-threshold 3 --max-tokens 7500000 --max-duration 3h --spend-tokens 75000000 --spend-reviews 60` | Repos, **Settings** |
-| a repo's inferred `setup` and `checks` from its current root files on GitHub | `repo infer NAME` | Repos, **Its settings**, **Infer toolchain** |
+| a repo's inferred `setup` and `checks` from its current root files on GitHub | `repo infer NAME` | Repos, **Settings**, **Infer toolchain** |
 | the repositories synced from GitHub, or a personal access token's cached repository list | `repo sync [--refresh]` | GitHub, **Save** (or on `login` and `serve` startup) |
 | a repo's clone URL, setup, checks, reviewers or sandbox | `repo set NAME --check "test=npm test"`, or `edit orchestrator` | **The config files** |
 | which of a repo's pull requests' checks a draft doesn't wait for, such as a flaky one | `repo set NAME --ignore-check "e2e"`, or `--no-ignore-checks` | **The config files** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` | Repos, **CodeRabbit review** switch |
-| CodeRabbit CLI deep review (`--deep`) on the local CLI review | `repo coderabbit-deep NAME on` or `off`, or `--coderabbit-deep=false` on `repo set` (requires CodeRabbit review on) | Repos, **Its settings**, **Deep review** switch |
+| CodeRabbit CLI deep review (`--deep`) on the local CLI review | `repo coderabbit-deep NAME on` or `off`, or `--coderabbit-deep=false` on `repo set` (requires CodeRabbit review on) | Repos, **Settings**, **Deep review** switch |
 | CodeRabbit Verify (PR-comment-only: posts `@coderabbitai verify` once per PR on Ready for `medium`/`high`-risk tickets; CodeRabbit-side Verify setup is manual per project) | `repo coderabbit-verify NAME on` or `off`, or `--coderabbit-verify=true` on `repo set` | Repos, **CodeRabbit Verify** switch |
 | how each ticket's model is chosen: the default, the plan model, the hydrator model and the rules | `model set --default M --plan P --hydrator H --rule "feature high = M"` | Agent models, **Save** |
 | ticket context hydrator attachment limits, MCP token ceiling and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N] [--max-tokens N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |
@@ -169,6 +169,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | one ticket's model | `model pick ID M`, or `auto` | the record's page, **Use it from the next run** |
 | Jira | `jira set` | Jira, **Test and save** |
 | Jira's tickets taken, or not | `jira on` or `off` | Jira, **Stop taking Jira tickets** |
+| Microsoft Teams channel notifications | `teams set\|test\|on\|off` | Teams, **Post to Teams** switch and **Test and save** |
 | how many model calls and worker tasks run in parallel (`1..8`, `3` by default, capped independently) | `edit orchestrator` (`"max_concurrent"`), `--concurrency N` on `start` / `serve` (model pool in all modes, plus worker tasks with `--shared-user`), or `agy-worker serve --concurrency N` | **The config files** (`orchestrator.json`), then **Restart** |
 | anything else in a file | `edit app` or `edit orchestrator` | **The config files** |
 | agy's rules, after a check it may run is added | `agy-rules --write` | **agy's rules**, **Add them** |
@@ -324,7 +325,9 @@ to bump to.
 orchestrator runs ([page](/modules/page.md)). It shows what needs you, what
 is working and queued, the open pull requests, what is done (collapsed by
 default with a total count and compact rows for the latest 20), and each
-record's history, and refreshes every 30 seconds. Its **Usage** sums what
+record's history, and refreshes in place every **5 seconds** while work is
+active or **10 seconds** when idle (pausing while typing, selecting text, or
+viewing a dialog; **30 seconds** `<meta>` refresh is the `<noscript>` fallback). Its **Usage** sums what
 the work used: runs, tokens, reviews and time, the last 7 and 30 days and all
 time by model, by repo and by stage, plus tracked
 ticket/record outcomes (`Done`, `Merged`, `Closed`, `Declined`, `Open PR`,
@@ -397,7 +400,7 @@ or a task running when you pause finishes. To pause a single active record into
 |---|---|---|
 | `~/.agy-sdlc/github-app.json` | the App config: client ID, owner, review bots ([app](/modules/app.md)) | no |
 | `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, per-repo switches and overrides, interval, models, approval ([repoconfig](/modules/repoconfig.md)) | no |
-| `~/.agy-sdlc/secrets/` | your GitHub login, `github-user.json`, the Jira token, and any webhook secrets, each mode 600 | no; `logout` forgets the login |
+| `~/.agy-sdlc/secrets/` | your GitHub login (`github-user.json`), Jira token, Teams webhook URL (`teams-webhook`), and any webhook secrets, each mode 600 | no; `logout` forgets the login |
 | `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, cached ticket context in `context/` and discovered MCP catalog `hydrator-mcp.json` (`0600`) ([hydrator](/modules/hydrator.md)), locks, the page's link while it runs, and in `requests/` what the CLI asks of it while it runs, each request gone once answered | no |
 | `~/.agy-sdlc/queue/` | the tasks waiting, claimed and done, and `paused` while the work is paused ([queue](/modules/queue.md)) | no |
 | `~/.agy-sdlc/state/` | the worker's state: each run's outputs in `<task>/out/` (or `out.stage/` while a resumed run is in flight), including live `progress.json` snapshots while executing and final results, patches and logs (`agent-*.steps.log`, `review-*.ndjson`); active planning `<record>.progress.json` and step logs under `plans/`; agy's report schemas; locks | no; publishing reads the outputs, and a pass clears a record's `prune_days`, 14, after it finishes ([orchestrate](/workflows/orchestrate.md)) |
@@ -428,9 +431,10 @@ A task's checkout is kept only with `--keep-checkout`, for debugging.
   lasts 6 months, and using it anywhere else spends it here. Run `login`
   again. `doctor` warns when the login ends within 14 days.
 - **A review waits for CodeRabbit:** the CLI allows 3 reviews an hour on the
-  Free plan. A run waits out a refusal for its rate limit, up to 3 times and
-  within the run's time, and a refusal spends none of its reviews
-  ([run](/workflows/run.md)).
+  Free plan. A run waits out rate-limit refusals (wait time + 10s, up to 3
+  times) and retries recoverable transient connection errors (`15s`, `45s`,
+  `90s` backoff, up to 3 times independently) within the run's time, and
+  neither spends a review ([run](/workflows/run.md)).
 - **A task keeps starting over:** a task claimed 3 times without a report is
   failed by the queue itself, so a run that keeps dying stops there, and its
   record goes on as a failure would.
@@ -569,8 +573,12 @@ macOS user.
 - **A second macOS user,** `agent-runner`, keeps the agent's code away from
   your login altogether. Its user, group and sign-ins are system changes
   you make, in [Machine setup](/tooling/machine-setup.md).
-- **Triage, planning and approval,** with `models` in the orchestrator
-  config ([planner](/modules/planner.md), [models](/modules/models.md)).
+- **Triage, planning and approval:** `serve --shared-user` runs headless
+  `planner.Agy` triage, grill-me planning, and posts approval requests
+  automatically (waiting for the owner's `/approve` unless `approval.skip`
+  applies); without `--shared-user`, add `models` in `orchestrator.json` for
+  ADK agents on Ollama or Gemini/Vertex AI ([planner](/modules/planner.md),
+  [models](/modules/models.md)).
 
 ## Commands
 
@@ -615,13 +623,13 @@ macOS user.
 | `cancel ID` | aborts a non-final, non-`dropped` pre-PR record (`PR == 0`), removing its `AGY` or `repo:<repo>` label at the ticket source, cancelling any queued/running work, clearing local outputs via `ClearReset` once settled, and closing the record (`"cancelled by the owner"`; refusing records with an open PR and pointing to `drop`): at once with the orchestrator stopped, or as a request it takes up between passes while it runs ([orchestrate](/workflows/orchestrate.md)) |
 | `version` | says which build this is: its release, commit and Go version |
 
-**`agy-worker`.** Every command takes `--work`, `--state` and
-`--app`, and `run` and `serve` take `--sandbox` too ([CLI](/modules/cli.md)):
+**`agy-worker`.** Every command takes `--work`, `--state`, `--outputs`,
+`--app`, and `--owner-login`, and `run` and `serve` take `--sandbox` too ([CLI](/modules/cli.md)):
 
 | Command | What it does |
 |---|---|
-| `run --task FILE [--shared-user] [--keep-checkout]` | runs one task: the clone, agy, the checks and the review. Exits 0 when ready, 2 when it needs a person, 1 on failure |
+| `run --task FILE [--shared-user] [--keep-checkout]` | runs one task: the clone, agy, the checks and the review. Exits `0` when ready, `2` when it needs a person, `3` when unreviewed, `1` on failure |
 | `publish --task FILE` | publishes a verified result in your name: the pull request, or a fix round's push and replies |
-| `resolve --repo NAME --pr N [--sync]` | plans a fix round or base sync from a pull request's review, or hands it off at the cap |
-| `serve [--queue DIR \| --connect SOCKET --owner-login FILE] [--shared-user] [--concurrency N] [--idle D] [--once]` | takes tasks from the orchestrator's queue, up to `--concurrency` (3 by default, 1..8) in parallel, until stopped |
+| `resolve --repo NAME --pr N [--sync] [--orchestrator FILE]` | plans a fix round or base sync from a pull request's review, or hands it off at the cap |
+| `serve [--queue DIR \| --connect SOCKET --owner-login FILE] [--shared-user] [--keep-checkout] [--concurrency N] [--idle D] [--once]` | takes tasks from the orchestrator's queue, up to `--concurrency` (3 by default, 1..8) in parallel, until stopped |
 | `version` | says which build this is |

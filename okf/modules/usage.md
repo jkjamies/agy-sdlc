@@ -20,7 +20,8 @@ task table's records ([store](/modules/store.md)), for the page's **Usage** and
 nothing itself, so both show the same sums.
 
 `Of(records, now)` gives:
-- **The last 7 and 30 days:** every run (`route`, `triage`, `plan`, `run`, `fix`)
+- **The last 7 and 30 days:** every run (`route`, `hydrate`, `triage`, `plan`,
+  `run`, `fix`)
   whose completion or live checkpoint timestamp (`FinishedAt`, falling back to
   `Issued` when `InProgress` has no checkpoint timestamp yet) falls in the window,
   so checkpointed `InProgress` worker runs appear immediately and settle in place
@@ -48,7 +49,7 @@ nothing itself, so both show the same sums.
   `Done` equals `Merged` + `Closed` + `Declined`, `OpenPR` counts `published`
   records and `dropped` records whose final transition was not from `waiting`,
   and `Active` counts all remaining non-final records (including `dropped` out
-  of `waiting`). Reports `Total`, `Done`, `Merged`, `Closed`, `Declined`,
+  of `waiting`, classified via `DroppedFromNeeds` shared with [page](/modules/page.md)). Reports `Total`, `Done`, `Merged`, `Closed`, `Declined`,
   `OpenPR`, and `Active` overall and in `ByRepo` (grouped case-insensitively
   with `"unrouted"` fallback, sorted by `Total` desc, `Done` desc, `Repo` asc).
 - **Pull requests (`Summary.PR`):** derived from records with `PR > 0` (excluding

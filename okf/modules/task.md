@@ -13,7 +13,11 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 
 # task
 
-`internal/platform/task` defines what goes into the worker and what comes out. The
+`internal/platform/task` defines what goes into the worker and what comes out,
+organized across three files: `task.go` (task/PR/ticket/`PlanTarget` contracts
+and validation), `result.go` (`Outcome`, `Result`, `Round`, `Usage`,
+`ReviewStats`, `IsPreCheckInfraFailure`, `MatchesScope`), and `progress.go`
+(live `Progress`/`PlanProgress`, stage constants, and clippers). The
 [orchestrator](/workflows/orchestrate.md) writes new tasks,
 [resolve](/workflows/resolve.md) writes fix rounds, and a person can write
 one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/examples/tasks)).
@@ -118,7 +122,8 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   scrubbed and fenced in the worker brief ([turn](/modules/turn.md)).
 - **`discussion`:** optional prior question-and-reply or `/replan` rounds on
   the ticket, preserved across planning and checkpoint continuation and fenced
-  in the brief as untrusted `DISCUSSION` context (clipped to 12 KiB).
+  in the brief as untrusted `DISCUSSION` context (`Task.Validate` leaves it
+  unbounded; [turn](/modules/turn.md) clips it to 12 KiB when building prompts).
 - **`resume`:** optional boolean, valid on `kind: "new"` tasks only. When set
   by automatic `task.Failed` retry or `Orchestrator.Continue`
   ([orchestrate](/workflows/orchestrate.md)), the
@@ -158,12 +163,13 @@ A resolve task adds `pr`, which only resolve tasks may have:
 | `checks` | the head's checks that failed, for the round to fix or judge: `id` (`C1`…, which shares the threads' IDs' space), `name`, `summary` (title, summary and annotations, or commit status description) and optional `text` (`CheckRun.text` full detail when reported). All check text is the CI's untrusted text, like the asks |
 | `comments` | top-level pull-request conversation comments (`PRComment`) from the owner for the round to address or answer: `id` (`P1`…, sharing the `threads` and `checks` ID space), `comment_id` (positive GitHub `DatabaseID`), `author`, `body` (complete comment text), and optional `truncated` (set only when a single oversized comment had to be clipped to fit `queue.MaxItem`, so publication escalates to the owner without marking it answered). Optional `skipped_comment_id` on `pr` records the lowest `comment_id` of any standalone-oversized comment dropped while delivering later comments so `owner_comment_id` stays below it while answered higher IDs record in `answered_comment_ids`. `PullRequest.IsPureSync()` reports whether `base_sha != ""` with zero `threads`, `checks`, and `comments` |
 
-Validation rejects a resolve task with none of `threads`, `checks`, `comments` or
-`base_sha`, with a short SHA (or `base_sha == head_sha`), with a thread that has
-no comment ID or nothing asked, with a check that has no name or an ID a
-thread or another check has, or with a comment (`PRComment`) that has no ID,
-a duplicate ID across `threads`/`checks`/`comments`, a non-positive `comment_id`,
-or an empty `body`.
+Validation rejects a resolve task with `number < 1`, empty `head_ref`,
+`round < 1`, negative `skipped_comment_id`, none of `threads`, `checks`,
+`comments` or `base_sha`, with a short SHA (or `base_sha == head_sha`), with a
+thread that has no comment ID or nothing asked, with a check that has no name
+or an ID a thread or another check has, or with a comment (`PRComment`) that
+has no ID, a duplicate ID across `threads`/`checks`/`comments`, a non-positive
+`comment_id`, or an empty `body`.
 
 ## The result
 
@@ -211,7 +217,8 @@ Live progress types, stage constants, and clipping helpers live in
 `internal/platform/task/progress.go`:
 
 - **`Progress`:** the atomic live snapshot written under `<out>/progress.json`
-  while [run](/modules/run.md) executes (`issued`, `resume`, `mode` from
+  while [run](/modules/run.md) executes (`task_id`, `repo`, `issued`, `resume`,
+  `mode` from
   `Task.PassMode()`, resolved `model`, `stage` across `cloning`, `setup`,
   `agent`, `checks`, `review`; `round`, `max_rounds`, `agent_reason`,
   `conversation_id`, current step `step_index`/`step_state`/`step_tool`/`step_target`/`step_breadcrumb`,
@@ -239,6 +246,7 @@ Live progress types, stage constants, and clipping helpers live in
   phase, and CodeRabbit review pass, and removed once `result.json` is written.
 - **`PlanProgress`:** the atomic live snapshot written under
   `<state>/plans/<record-id>.progress.json` while [planner](/modules/planner.md)
-  runs `routing`, `triaging`, or `planning`, recording `record_id`, `stage`,
+  runs `routing`, `hydrating` (`StageHydrating`), `triaging`, or `planning`,
+  recording `record_id`, `stage`,
   `model`, `repo`, `step_index`/`step_tool`/`step_breadcrumb`, `step_log`,
   `started_at`, and `updated_at`. Removed when the pass finishes.

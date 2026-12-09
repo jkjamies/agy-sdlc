@@ -1,7 +1,7 @@
 ---
 type: Package
 title: page
-description: The orchestrator's page on this machine, covering what it shows of the work and the queue, the owner's actions on it, setup, how it looks and works by keyboard and screen reader, how only this machine and only its link open it, and why an action waits for the pass running.
+description: The orchestrator's loopback Web UI, covering the Work board, Archive, Usage, live modular workflow diagram and run details, Setup parity, keyboard/screen-reader accessibility, and ephemeral-key security.
 tags: [page, status, actions, local, security]
 resource: internal/orchestrator/page
 sensitivity: internal
@@ -169,7 +169,7 @@ alongside `page.ts`/`page.js`.
   scoped to completed rounds, highlighting active
   rows with `tr.round-active` and `<span class="state running">running
   (<stage>)</span>` before settling to the final `Outcome` and `FinishedAt` on
-  completion): its `Stage` (`route`, `triage`, `plan`, `run`,
+  completion): its `Stage` (`route`, `hydrate`, `triage`, `plan`, `run`,
   or `fix`), when it finished or last checkpointed, the model it ran on, by agy's
   label with its ID beside it and why it got that model, its rounds, its input
   and output, with how much of the output was thinking, its cache reads (with
@@ -192,8 +192,8 @@ alongside `page.ts`/`page.js`.
   (`/record/<ID>/left`), always linked from every record page (labelled **Live
   progress**, **Live progress & last run**, **What its last run left**, or
   **Workflow & progress** depending on active/completed worker runs while still
-  scoping `LastWorkerRun()` to `TaskID != ""` so pre-worker `route`/`triage`/
-  `plan` stage turns never trigger `Page.Left("")`), and read from the worker's
+  scoping `LastWorkerRun()` to `TaskID != ""` so pre-worker `route`/`hydrate`/
+  `triage`/`plan` stage turns never trigger `Page.Left("")`), and read from the worker's
   outputs each time it is asked for ([flow](/modules/flow.md)). At the top of
   the page (inside `<main data-live="1">` when live so 5-second refreshes update
   it without reloading), a server-rendered workflow diagram (`BuildWorkflow` in
@@ -306,8 +306,8 @@ alongside `page.ts`/`page.js`.
   step, and elapsed time (with no pass number, round, budget, or tokens) above
   **Planning progress** and its step log.
   Below the active run and latest-run details, `/record/<ID>/left` renders a
-  current-attempt **Multi-pass overview** (total passes across route, triage,
-  plan, worker runs, continues, and PR fix rounds, cumulative rounds/time/tokens,
+  current-attempt **Multi-pass overview** (total passes across route, hydrate,
+  triage, plan, worker runs, continues, and PR fix rounds, cumulative rounds/time/tokens,
   and each pass's mode and outcome, scoped after the latest owner reset) and
   collapsible `<details class="pass-group" data-disclosure="pass-...">` sections
   (populated via `Page.TaskPasses` / `flow.Dirs.Passes`, preserving open/closed
@@ -357,8 +357,10 @@ alongside `page.ts`/`page.js`.
 
 The `status`, `record`, and `left` templates wrap `<meta http-equiv="refresh"
 content="30;...">` in `<noscript>` and mark `<main id="content">` with
-`data-idle-refresh="1"`, while the page script (`page.ts` / `page.js`) performs
-in-place background DOM swaps every 5 seconds when `data-live="1"` is set
+`data-idle-refresh="1"`, while the page script (`page.ts`—whose type-stripped
+output `stripTS(page.ts)` is enforced by `page_security_test.go` to match the
+embedded `//go:embed page.js` verbatim with zero retained TypeScript generics)
+performs in-place background DOM swaps every 5 seconds when `data-live="1"` is set
 (on `status`, `record`, and `/left` pages while work is running, spinning—including
 finished `Queued`/`Fixing` reports waiting in `snap.Done` (`Row.Done`) while
 unpaused—live-planning, task-queued, locally approved awaiting pickup
@@ -536,7 +538,8 @@ own but a GitHub login under way.
 | Jira | the site, email, cloud ID, and project switches, and whether a token is kept: a kept token shows as saved, with **Replace the token** opening a box for a new one, and with none kept the box is there to fill. Auto-discovered projects from the owner's Jira activity (`ListProjects`, synced on `serve` startup and whenever credentials are tested or saved, and cached in memory and in `jira-projects.json` under the state directory so `State()` makes no network calls) and manually added projects (`manual` in `jira-projects.json`) are shown as accessible on/off switches (`KEY — Name`, such as `PROJ — Example Project`), with a **Remove** button on manually added projects alone and an **Add project key** input below the switches ([tickets](/modules/tickets.md)) | **Test** asks Jira who the token is, lists active projects (`ListProjects`), and verifies any manually entered project keys (`Project`), through Atlassian's gateway for a token with scopes, which needs the cloud ID ([tickets](/modules/tickets.md)), and shows setup again with the discovered and newly tested project switches and what was typed, but the token, and a cloud ID only if it is one, so a token pasted into that box by mistake doesn't come back in the page; **Test and save** saves only what Jira takes (allowing credentials to be saved before any projects are selected), and only once the config is one `serve` takes: it writes the token to its file, mode 600, switches the config under one lock that everything in `serve` reading the two holds too, and caches the discovered and manual project lists (`jira-projects.json`). Newly auto-discovered projects from past activity default to off unless selected, whereas newly added manual projects default to on, keep a **Remove** button (`remove_project`) that deletes them from `manual` and `jira.projects`, and automatically graduate to auto-discovered (losing their **Remove** button) once activity is found for them. The site is kept as https and its host. A token left blank keeps the one saved, for the site, email and cloud ID it was saved for alone: the saved token goes nowhere else. With a cloud ID, the site is asked first, with no credential, which cloud ID is its own, and another site's is refused before the token goes anywhere; a site that can't say is trusted as the passes trust it, and the answer says so. A refusal says what to check: the cloud ID and the token's scopes, or, without a cloud ID, that a token with scopes needs one. Once Jira is set up, **Stop taking Jira tickets** turns it off, as `jira off` does, and **Take Jira tickets** on: off, it takes no new tickets, those it took go on to the end, and every setting and the token stay as saved |
 | Agent models | how a ticket's model is chosen: the default (implement) model, the plan model (`agent_model.plan`, falling back to the repo's model, the default, or built-in `gemini-4-neon-high`), the hydrator model (`agent_model.hydrator`, falling back to built-in `gemini-4-hydrogen-high`), with the built-in defaults when none is set, and the rules, one a line | **Save** sets the default, the plan model, the hydrator model and the rules, as `model set` does: each rule is a kind, a risk or both, which may name a repo, then `=` and the model, the first that fits winning, and a refused save shows setup again with what was typed, and why. **The models agy lists** asks agy what it can run, as `model list` does, on a page of its own |
 | Context hydrator | attachment file size, total size, file count, and live MCP turn token ceiling (`max_file_mb`, `max_total_mb`, `max_files`, `max_tokens`) for automatic Jira/GitHub context hydration, plus an optional `MCP: N tool(s) enabled` pill when MCP tools are enabled | **Save** saves `hydrator.limits` in `orchestrator.json` (preserving `hydrator.mcp`), taking effect on the next pass, as `hydrator set` does; **Hydrator MCP settings** opens `/<key>/setup/hydrator/mcp`, reading only cached `hydrator-mcp.json` in `State()` (no network/subprocesses), where **Sync MCP tools** (`POST /<key>/setup/hydrator/mcp/sync`) refreshes standalone/plugin server discovery, collapsed per-server `<details>` panels show read-looking tools and collapsed nested `write / unverified` disclosures with switches defaulting OFF, and **Save** (`POST /<key>/setup/hydrator/mcp`) updates `hydrator.mcp` (`HydratorMCPForm`) as `hydrator mcp set` does ([hydrator](/modules/hydrator.md)) |
-| Notifications | whether they are on | a test notification, so macOS asks its permission before a notice that matters; one that doesn't go says what to allow: terminal-notifier, or Script Editor where it isn't installed, under System Settings, Notifications |
+| Notifications | whether macOS notifications are on | an accessible on/off switch (`POST /<key>/setup/notify-on`) and a test notification, so macOS asks its permission before a notice that matters; one that doesn't go says what to allow: terminal-notifier, or Script Editor where it isn't installed, under System Settings, Notifications |
+| Teams | Microsoft Teams channel webhook status (`not set up`, `off`, or `posts to its channel`) and whether a webhook URL is saved | an accessible **Post to Teams** switch (`POST /<key>/setup/teams-on`) and **Test** / **Test and save** form (`POST /<key>/setup/teams`) that validates and tests the incoming webhook URL before saving to `~/.agy-sdlc/secrets/teams-webhook` (`0600`) without ever echoing the saved URL back ([notify](/modules/notify.md)) |
 | agy's rules | the rules agy needs that its settings lack: `mcp(*)` in `permissions.deny`, and in `permissions.allow` to write in the work root and to run the checks a repo config lets it run | **Add them**, as `agy-rules --write` does: they join `permissions.allow` and `permissions.deny`, and everything else in the file stays, with the file as it was kept beside it |
 | The config files | a link to edit each: the orchestrator config and the App config | an editor of the file's JSON, which saves an edit once what reads the file would load it, as `edit` does, with the browser's CRLF line ends saved as LF, as the CLI writes them, and shows a refused one again as typed, with why. Jira's site, email, cloud ID and token file change only through the Jira form, which tests the token with them. A file holding what looks like a credential isn't shown, and an edit holding one isn't saved: a secret goes in a file of its own, which the config names |
 | Checks | | every check `doctor` makes, with how to fix what fails |
@@ -592,7 +595,10 @@ own but a GitHub login under way.
   cookies, so there are none for another port of this machine to be sent.
 - **Actions are POSTs from the page itself:** a GET is refused, and so is a
   POST whose `Origin` is another, or whose `Sec-Fetch-Site` says it came
-  from another site. A form takes 4 KiB at most, and a record's ID must be
+  from another site. Board action forms take `4 KiB` at most (`maxForm`),
+  standard setup forms take `16 KiB` (`maxSetupForm`), and JSON/schedule/MCP
+  setup forms (`setup/edit`, `setup/schedule`, `setup/hydrator/mcp`) take
+  `256 KiB` (`maxEditForm`), and a record's ID must be
   one a record can have.
 - **Every answer** forbids frames, plugins and other origins
   (`Content-Security-Policy: default-src 'none'`, with the page's own

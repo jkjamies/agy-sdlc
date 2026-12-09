@@ -24,7 +24,7 @@ Generate a structured briefing about `agy-sdlc` or one of its parts. The `okf/` 
 |---|---|
 | Whole system | `okf/index.md` → `okf/orientation/what-this-is.md` → `okf/orientation/how-work-flows.md` → `okf/workflows/index.md` → `okf/modules/index.md` |
 | Workflow (e.g. `orchestrate`) | `okf/workflows/<name>.md` → every concept it links → its bound `resource` package under `internal/` |
-| Package (e.g. `tickets`) | `okf/modules/<name>.md` → the concepts it links → its source under `internal/<name>/` or `cmd/` |
+| Package (e.g. `tickets`) | `okf/modules/<name>.md` → the concepts it links → its source under `internal/<layer>/<name>/` or `cmd/` |
 | Standard (e.g. `security`) | `okf/standards/<name>.md` → the concepts it links → one code example proving the rule is live |
 | Tooling (e.g. `ci-gates`) | `okf/tooling/<name>.md` → its bound `resource` file or directory |
 

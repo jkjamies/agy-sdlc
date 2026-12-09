@@ -39,7 +39,11 @@ that matched only the header would let a real key hide behind a test fixture
 already in the file, and would miss a key pasted without its header. The body
 prefixes come from keys generated for the purpose, one per format.
 
-Tokens are matched anywhere, even glued to other characters, as in `x_ghs_…`.
+Tokens are matched without leading boundaries, even glued to preceding
+characters as in `x_ghs_…` (the `AWS access key` rule includes a trailing word
+boundary `\b` so 17+-character uppercase identifiers don't false-positive).
+Every scanning API (`Found`, `Added`, `AddedAll`, `Baseline.Added`) returns
+sorted, deduplicated rule names.
 
 ## API
 
@@ -64,15 +68,28 @@ logged or returned.
 
 ## Where it runs
 
-- **The worker** ([run](/workflows/run.md)):
+- **The worker and validator** ([run](/workflows/run.md), [validator](/modules/validator.md), [workspace](/modules/workspace.md)):
   - before the CodeRabbit review, comparing each changed file with its version
     at the base (or against both `head_sha` and `base_sha` via `AddedAll` on a
     2-parent base sync);
-  - on every patch it is about to write, whatever the outcome.
+  - on every patch it is about to write, whatever the outcome, and on staged
+    check logs (`64 MiB` streaming scan) and live CodeRabbit NDJSON streams.
 - **The publisher** ([publish package](/modules/publish.md)):
   - on every staged file before the commit (against both `Parent` and
     `MergeParent` via `AddedAll` on a 2-parent merge commit);
   - on every text it posts.
+- **Platform and orchestrator boundaries:**
+  - [agy](/modules/agy.md) scrubs live step breadcrumbs, `Envelope.ErrorDetail`,
+    and `Run.Denied`/`Run.DeniedDetails`;
+  - [gitx](/modules/gitx.md) withholds credential-bearing file diffs or chunks
+    in `WriteReviewDiff` and `writeMergeDiffs`;
+  - [githubapp](/modules/githubapp.md) scans downloaded GitHub Actions job logs
+    whole in `JobLogTail`;
+  - [hydrator](/modules/hydrator.md) streams downloaded attachments up to
+    `64 MiB` and scrubs MCP tool descriptions, items, and warnings;
+  - [app](/modules/app.md), [notify](/modules/notify.md), and config/schedule
+    editors reject credential-bearing `owner`, `client_id`, config edits,
+    scheduled prompts, and Teams card payloads.
 
 **Limit:** an encoded or split copy of a credential passes. Keeping the
 owner's credentials out of the agent's reach is the real defence
