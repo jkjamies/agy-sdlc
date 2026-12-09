@@ -130,7 +130,9 @@ the rest. Where the module differs, as its flags' hyphens do,
 (up to ~750 lines is fine when cohesive; above ~750 lines, consider extracting
 cohesive sibling files by responsibility when actively growing that area, and
 keep data models separated from heavy orchestration and I/O—without unrelated
-drive-by splits of untouched files). See **Structure, file size, and data
+drive-by splits of untouched files). `internal/check/lintcheck` enforces a hard
+1,000-line ceiling on non-test, non-generated Go source files
+(`TestNoSourceFileExceedsMaxLines`). See **Structure, file size, and data
 models** in [Go conventions](okf/standards/go-conventions.md).
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `ci:`, `docs:`)

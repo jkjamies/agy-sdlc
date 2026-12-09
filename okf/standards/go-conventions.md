@@ -69,13 +69,17 @@ debate, and which an agent writes to as readily as a person.
 
 ## Structure, file size, and data models
 
-- **File size guideline (soft rule):** aim for roughly **500 lines** per
+- **File size guideline & hard ceiling:** aim for roughly **500 lines** per
   cohesive non-test Go file; up to **~750 lines** is fine when the code forms a
   single cohesive unit. Above **~750 lines**, consider decomposing when
   meaningfully growing or touching that area by extracting cohesive sibling
-  files by responsibility instead of inflating a monolith. Apply this to new
-  code and files being actively expanded; avoid unrelated drive-by splits of
-  untouched legacy files during a focused fix.
+  files by responsibility instead of inflating a monolith. Apply this soft
+  target to new code and files being actively expanded without unrelated
+  drive-by splits of untouched legacy files during a focused fix. A hard upper
+  bound of **1,000 lines** per non-test Go source file is mechanically enforced
+  by `TestNoSourceFileExceedsMaxLines` in [lint rules](/tooling/lint-rules.md)
+  (`internal/check/lintcheck`); `*_test.go` files and `// Code generated ... DO NOT EDIT.`
+  files are exempt.
 - **Decomposition by responsibility:** split packages into cohesive sibling
   files (for example types/models, core orchestration, I/O or external adapters,
   formatting/rendering, and validation/helpers), or extract a dedicated
