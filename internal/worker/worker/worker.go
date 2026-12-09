@@ -192,7 +192,6 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
 	}
 	deps := run.DefaultDeps(agent, reviewer)
-	deps.Verifier = reviewer
 	deps.UnsandboxedAgent = !w.Sandbox
 	deps.ReadOnlyDirs = readOnlyDirs
 	deps.DiffDir = diffDir
@@ -762,7 +761,7 @@ func (w Worker) workClaim(ctx context.Context, q Queue, claim string, t task.Tas
 
 func telemetryFromResult(t task.Task, res task.Result) *queue.DoneTelemetry {
 	hasStats := res.ReviewStats != nil && res.ReviewStats.HasActivity()
-	if len(res.Rounds) == 0 && res.TotalTokens <= 0 && res.ReviewsUsed <= 0 && res.VerifiesUsed <= 0 && res.VerifySeconds <= 0 && !hasStats {
+	if len(res.Rounds) == 0 && res.TotalTokens <= 0 && res.ReviewsUsed <= 0 && !hasStats {
 		return nil
 	}
 	issued := res.Issued
@@ -804,11 +803,9 @@ func telemetryFromResult(t task.Task, res task.Result) *queue.DoneTelemetry {
 		Usage:         res.Usage(),
 		Reviews:       max(res.ReviewsUsed, 0),
 		ReviewStats:   stats,
-		Verifies:      max(res.VerifiesUsed, 0),
 		AgentSeconds:  cleanSeconds(agentSec),
 		CheckSeconds:  cleanSeconds(checkSec),
 		ReviewSeconds: cleanSeconds(reviewSec),
-		VerifySeconds: cleanSeconds(res.VerifySeconds),
 		FinishedAt:    res.FinishedAt,
 	}
 }

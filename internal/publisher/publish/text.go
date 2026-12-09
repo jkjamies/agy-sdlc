@@ -193,7 +193,6 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	unreviewed := res.Outcome == task.Unreviewed
 	bypassed := !unreviewed && res.HasBypassedBlocking()
 	heldPaths := !unreviewed && res.HasProtectedFiles()
-	verifyHeld := !unreviewed && res.HasUnresolvedVerifyBugs()
 	switch {
 	case unreviewed:
 		b.WriteString("**No CodeRabbit review covers this change.** The worker says why:\n\n")
@@ -235,28 +234,14 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 		b.WriteString("\n**Review-held files need manual review.** This change modifies repository files that require the owner's review:\n\n")
 		b.WriteString(fencedBlock(clipQuote(ProtectedSummary(res.ProtectedFiles))))
 	}
-	if res.VerifySummary != nil {
-		writeVerifySection(&b, res.VerifySummary)
-	}
 
 	on := ""
 	if res.Model != nil && res.Model.ID != "" {
 		on = " on " + codeSpan(res.Model.ID)
 	}
-	verifyPart := ""
-	if res.VerifiesUsed == 1 {
-		verifyPart = ", and 1 CodeRabbit CLI verify"
-	} else if res.VerifiesUsed > 1 {
-		verifyPart = fmt.Sprintf(", and %d CodeRabbit CLI verifies", res.VerifiesUsed)
-	}
-	if verifyPart != "" {
-		fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s, %d CodeRabbit CLI reviews%s (%d tokens).\n\n",
-			codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, verifyPart, res.TotalTokens)
-	} else {
-		fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens).\n\n",
-			codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, res.TotalTokens)
-	}
-	reasons := holdReasonPhrase(bypassed, verifyHeld, heldPaths)
+	fmt.Fprintf(&b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens).\n\n",
+		codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, res.TotalTokens)
+	reasons := holdReasonPhrase(bypassed, heldPaths)
 	switch {
 	case unreviewed && draft:
 		b.WriteString("With no review to cover it, it is labeled `needs-human` and stays a draft until its owner makes it ready for review. ")
@@ -365,168 +350,16 @@ func BypassedSummary(findings []task.BypassedFinding) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// VerifySummaryText formats unresolved CodeRabbit CLI Verify bugs for a pull
-// request description or handoff comment. Untrusted fields are scrubbed before
-// clipping; callers fence the result with codeBlock or Handoff.
-func VerifySummaryText(v *task.VerifySummary) string {
-	if v == nil || len(v.Bugs) == 0 {
-		return ""
-	}
-	return verifyBugList(v.Bugs)
-}
-
-func verifyBugList(bugs []task.VerifyBugSummary) string {
-	var b strings.Builder
-	for i, bug := range bugs {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		if i == maxThreadsListed {
-			fmt.Fprintf(&b, "And %d more.\n", len(bugs)-maxThreadsListed)
-			break
-		}
-		sev := strings.ToLower(strings.TrimSpace(scrub(oneLine(bug.Severity))))
-		if sev == "" {
-			sev = "bug"
-		}
-		head := fmt.Sprintf("[%s]", sev)
-		if sc := clip(scrub(oneLine(bug.Scenario)), maxReplyLine); sc != "" {
-			head += " " + sc
-		}
-		if title := clip(scrub(oneLine(bug.Title)), maxReplyLine); title != "" {
-			head += " — " + title
-		}
-		writeWrappedLines(&b, head, maxCodeBlockWidth, "", "  ")
-		if detail := clipTo(scrub(strings.TrimSpace(bug.Detail)), maxNote); detail != "" {
-			writeIndentedBlock(&b, detail, "  ", maxCodeBlockWidth)
-		}
-		if note := clipTo(scrub(strings.TrimSpace(bug.Note)), maxNote); note != "" {
-			writeIndentedBlock(&b, "Agent note: "+note, "  ", maxCodeBlockWidth)
-		}
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
-func verifyBlockerList(blockers []task.VerifyBlockerSummary) string {
-	var b strings.Builder
-	for i, bl := range blockers {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		if i == maxThreadsListed {
-			fmt.Fprintf(&b, "And %d more.\n", len(blockers)-maxThreadsListed)
-			break
-		}
-		head := clip(scrub(oneLine(bl.Title)), maxReplyLine)
-		if sc := clip(scrub(oneLine(bl.Scenario)), maxReplyLine); sc != "" {
-			if head != "" {
-				head = sc + " — " + head
-			} else {
-				head = sc
-			}
-		}
-		if head == "" {
-			head = "Sandbox blocker"
-		}
-		writeWrappedLines(&b, "- "+head, maxCodeBlockWidth, "", "  ")
-		if msg := clipTo(scrub(strings.TrimSpace(bl.Reason)), maxNote); msg != "" {
-			writeIndentedBlock(&b, msg, "  ", maxCodeBlockWidth)
-		}
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
-func holdReasonPhrase(bypassed, verifyHeld, heldPaths bool) string {
-	var parts []string
-	if bypassed {
-		parts = append(parts, "bypassed CodeRabbit CLI findings")
-	}
-	if verifyHeld {
-		parts = append(parts, "unresolved CodeRabbit Verify bugs")
-	}
-	if heldPaths {
-		parts = append(parts, "modified review-held files")
-	}
-	switch len(parts) {
-	case 0:
-		return ""
-	case 1:
-		return parts[0]
-	case 2:
-		return parts[0] + " and " + parts[1]
-	default:
-		return strings.Join(parts[:len(parts)-1], ", ") + ", and " + parts[len(parts)-1]
-	}
-}
-
-func writeVerifySection(b *strings.Builder, v *task.VerifySummary) {
-	b.WriteString("\n### CodeRabbit Verify\n\n")
-	var lead string
-	switch v.Status {
-	case task.VerifyStatusPassed:
-		lead = "Local CodeRabbit CLI Verify passed"
-	case task.VerifyStatusSkipped:
-		lead = "Local CodeRabbit CLI Verify was skipped"
-	case task.VerifyStatusBugs:
-		if len(v.Bugs) > 0 {
-			lead = "**CodeRabbit Verify bugs need manual review.** Local CodeRabbit CLI Verify finished with unresolved bugs"
-		} else {
-			lead = "Local CodeRabbit CLI Verify reported failures"
-		}
-	case task.VerifyStatusBlocked:
-		lead = "Local CodeRabbit CLI Verify was blocked by the sandbox environment"
-	case task.VerifyStatusRateLimited:
-		lead = "Local CodeRabbit CLI Verify was rate-limited"
-	case task.VerifyStatusOutOfCredits:
-		lead = "Local CodeRabbit CLI Verify could not run (quota or credits exhausted)"
-	case task.VerifyStatusUnconfigured:
-		lead = "Local CodeRabbit CLI Verify is not configured for this repository"
-	case task.VerifyStatusTimeout:
-		lead = "Local CodeRabbit CLI Verify timed out"
-	default:
-		lead = "Local CodeRabbit CLI Verify did not complete"
-	}
-	if v.ScenariosTotal > 0 {
-		counts := fmt.Sprintf("%d/%d scenarios passed", v.ScenariosPassed, v.ScenariosTotal)
-		if v.ScenariosFailed > 0 {
-			counts += fmt.Sprintf(", %d failed", v.ScenariosFailed)
-		}
-		if v.ScenariosBlocked > 0 {
-			counts += fmt.Sprintf(", %d blocked", v.ScenariosBlocked)
-		}
-		lead += " (" + counts + ")"
-	}
-	b.WriteString(lead + ".\n")
-	validURL := coderabbit.ValidateVerifyURL(v.ReportURL)
-	runID := clip(scrub(oneLine(v.RunID)), 120)
+func holdReasonPhrase(bypassed, heldPaths bool) string {
 	switch {
-	case validURL != "" && runID != "":
-		fmt.Fprintf(b, "\nVerify run %s — [View CodeRabbit Verify report](%s)\n", codeSpan(runID), validURL)
-	case validURL != "":
-		fmt.Fprintf(b, "\n[View CodeRabbit Verify report](%s)\n", validURL)
-	case runID != "":
-		fmt.Fprintf(b, "\nVerify run %s — [CodeRabbit Verify activity](%s)\n", codeSpan(runID), coderabbit.VerifyActivityURL)
-	}
-	if summary := strings.TrimSpace(v.Summary); summary != "" {
-		b.WriteString("\n")
-		b.WriteString(codeBlock(clipQuote(scrub(summary))))
-	}
-	if len(v.Bugs) > 0 {
-		b.WriteString("\nUnresolved runtime bugs:\n\n")
-		b.WriteString(codeBlock(clipQuote(VerifySummaryText(v))))
-	}
-	if len(v.DeclinedBugs) > 0 {
-		fmt.Fprintf(b, "\nThe agent declined %d Verify finding(s):\n\n<details><summary>Declined verify findings</summary>\n\n", len(v.DeclinedBugs))
-		b.WriteString(codeBlock(clipQuote(verifyBugList(v.DeclinedBugs))))
-		b.WriteString("\n</details>\n")
-	}
-	if len(v.Blockers) > 0 {
-		b.WriteString("\nSandbox blockers:\n\n")
-		b.WriteString(codeBlock(clipQuote(verifyBlockerList(v.Blockers))))
-	}
-	if reason := strings.TrimSpace(v.Reason); reason != "" {
-		b.WriteString("\nVerify note:\n\n")
-		b.WriteString(codeBlock(clipQuote(scrub(reason))))
+	case bypassed && heldPaths:
+		return "bypassed CodeRabbit CLI findings and modified review-held files"
+	case bypassed:
+		return "bypassed CodeRabbit CLI findings"
+	case heldPaths:
+		return "modified review-held files"
+	default:
+		return ""
 	}
 }
 

@@ -109,12 +109,8 @@ type Published struct {
 	// Protected summarizes review-held repository paths modified by the
 	// change: then the pull request goes to the owner, and a draft stays one
 	// until the owner reviews it.
-	Protected string `json:"protected,omitempty"`
-	// VerifyBugs summarizes unresolved CodeRabbit CLI Verify bugs left after
-	// the local verify pass: then the pull request goes to the owner and stays
-	// a draft until the owner reviews it.
-	VerifyBugs string   `json:"verify_bugs,omitempty"`
-	Problems   []string `json:"problems,omitempty"` // what failed in the last attempt
+	Protected string   `json:"protected,omitempty"`
+	Problems  []string `json:"problems,omitempty"` // what failed in the last attempt
 	// Issued names the run this publishes, by when its task was issued.
 	Issued             time.Time           `json:"issued,omitzero"`
 	ReviewStats        task.ReviewStats    `json:"review_stats,omitzero"`
@@ -286,13 +282,6 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	if protectedHeld {
 		p.Protected = oneLine(publish.ProtectedSummary(res.ProtectedFiles), maxUnreviewed)
 	}
-	verifyHeld := res.HasUnresolvedVerifyBugs()
-	if t.NoPR && verifyHeld {
-		return p, fmt.Errorf("%s has unresolved CodeRabbit Verify findings and cannot push without a pull request", t.ID)
-	}
-	if verifyHeld {
-		p.VerifyBugs = oneLine(publish.VerifySummaryText(res.VerifySummary), maxUnreviewed)
-	}
 
 	// A new pull request's body, for a draft and for one that opens ready.
 	var title, body, readyBody string
@@ -396,7 +385,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			}
 			p.Labeled = true
 		}
-		if p.Commit != "" && !unreviewed && !bypassed && !protectedHeld && !verifyHeld {
+		if p.Commit != "" && !unreviewed && !bypassed && !protectedHeld {
 			if err := setPublishedHead(dirs.pr(cfg.Name, p.PR), p.Commit); err != nil {
 				p.Problems = append(p.Problems, "record published head: "+err.Error())
 				return p, saveProblems(marker, p)
@@ -416,9 +405,6 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 				why += ", and stays a draft until they make it ready"
 			}
 			detail := why + ". The worker says: " + res.Reason
-			if verifyHeld {
-				detail += "\n\nUnresolved CodeRabbit Verify bugs:\n" + publish.VerifySummaryText(res.VerifySummary)
-			}
 			if len(res.ProtectedFiles) > 0 {
 				detail += "\n\nModified review-held files:\n" + publish.ProtectedSummary(res.ProtectedFiles)
 			}
@@ -437,11 +423,11 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 				p.Draft = true
 			}
 			p.HandedOff = true
-		case (bypassed || protectedHeld || verifyHeld) && !p.HandedOff:
+		case (bypassed || protectedHeld) && !p.HandedOff:
 			if err := setUnreviewed(dirs.pr(cfg.Name, p.PR)); err != nil {
 				return p, err
 			}
-			why, details := newPRHoldMessage(res, bypassed, verifyHeld, protectedHeld)
+			why, details := newPRHoldMessage(res, bypassed, protectedHeld)
 			if p.Draft || protectedHeld {
 				why += ", and stays a draft until they review it and make it ready"
 			}
@@ -460,7 +446,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 				p.Draft = true
 			}
 			p.HandedOff = true
-		case !unreviewed && !bypassed && !protectedHeld && !verifyHeld && !p.Draft && !p.ReviewRequested:
+		case !unreviewed && !bypassed && !protectedHeld && !p.Draft && !p.ReviewRequested:
 			if err := publish.RequestReview(ctx, client, owner, repo, p.PR, cfg.ReviewersBut(ac.Owner)); err != nil {
 				p.Problems = append(p.Problems, err.Error())
 				return p, saveProblems(marker, p)
@@ -511,42 +497,19 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	return p, saveProblems(marker, p)
 }
 
-func newPRHoldMessage(res task.Result, bypassed, verifyHeld, protectedHeld bool) (why, details string) {
-	var reasons []string
-	var sections []string
-	if bypassed {
-		reasons = append(reasons, "blocking CodeRabbit CLI findings were bypassed")
-		sections = append(sections, publish.BypassedSummary(res.BypassedFindings))
-	}
-	if verifyHeld {
-		reasons = append(reasons, "CodeRabbit Verify reported unresolved runtime bugs")
-		sec := publish.VerifySummaryText(res.VerifySummary)
-		if len(sections) > 0 {
-			sec = "Unresolved CodeRabbit Verify bugs:\n" + sec
-		}
-		sections = append(sections, sec)
-	}
-	if protectedHeld {
-		reasons = append(reasons, "review-held files were modified")
-		sec := publish.ProtectedSummary(res.ProtectedFiles)
-		if len(sections) > 0 {
-			sec = "Modified review-held files:\n" + sec
-		}
-		sections = append(sections, sec)
-	}
+func newPRHoldMessage(res task.Result, bypassed, protectedHeld bool) (why, details string) {
 	switch {
-	case bypassed && !verifyHeld && !protectedHeld:
+	case bypassed && protectedHeld:
+		why = "Blocking CodeRabbit CLI findings were bypassed and review-held files were modified, so it waits for its owner"
+		details = publish.BypassedSummary(res.BypassedFindings) + "\n\nModified review-held files:\n" + publish.ProtectedSummary(res.ProtectedFiles)
+	case bypassed:
 		why = "Blocking CodeRabbit CLI findings were bypassed for manual review, so it waits for its owner"
-	case verifyHeld && !bypassed && !protectedHeld:
-		why = "CodeRabbit Verify reported unresolved runtime bugs for manual review, so it waits for its owner"
-	case protectedHeld && !bypassed && !verifyHeld:
-		why = "This change modifies review-held files that require manual review, so it waits for its owner"
-	case len(reasons) == 2:
-		why = strings.ToUpper(reasons[0][:1]) + reasons[0][1:] + " and " + reasons[1] + ", so it waits for its owner"
+		details = publish.BypassedSummary(res.BypassedFindings)
 	default:
-		why = strings.ToUpper(reasons[0][:1]) + reasons[0][1:] + ", " + strings.Join(reasons[1:len(reasons)-1], ", ") + ", and " + reasons[len(reasons)-1] + ", so it waits for its owner"
+		why = "This change modifies review-held files that require manual review, so it waits for its owner"
+		details = publish.ProtectedSummary(res.ProtectedFiles)
 	}
-	return why, strings.Join(sections, "\n\n")
+	return why, details
 }
 
 // PublishedPR reports any open pull request number and URL already recorded or
@@ -1293,7 +1256,7 @@ func (p Published) done(t task.Task) bool {
 		return p.HandedOff
 	case t.NoPR:
 		return true
-	case t.Kind == task.KindNew && (p.Unreviewed != "" || p.Bypassed != "" || p.Protected != "" || p.VerifyBugs != ""):
+	case t.Kind == task.KindNew && (p.Unreviewed != "" || p.Bypassed != "" || p.Protected != ""):
 		return p.PR != 0 && p.Labeled && p.HandedOff
 	case t.Kind == task.KindNew:
 		return p.PR != 0 && p.Labeled && (p.Draft || p.ReviewRequested)

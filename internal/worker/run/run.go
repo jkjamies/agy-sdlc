@@ -31,9 +31,6 @@ type Agent = turn.Agent
 // commit and opts.Env passes environment overrides such as GIT_DIR.
 type Reviewer = validator.Reviewer
 
-// Verifier runs local CodeRabbit CLI Verify on the working tree.
-type Verifier = validator.Verifier
-
 // ThreadReminder follows every fix-round prompt in a resolve task, so the
 // final answer covers every thread, check, and comment rather than only the
 // round's work.
@@ -47,7 +44,6 @@ var SyncReminder = turn.SyncReminder
 type Deps struct {
 	Agent    Agent
 	Reviewer Reviewer
-	Verifier Verifier
 	Clone    func(ctx context.Context, url, branch string, repo gitx.Repo) error
 	Exec     func(ctx context.Context, dir string, env, argv []string, log io.Writer) error
 	Now      func() time.Time
@@ -225,7 +221,6 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		StartedAt:         started,
 		Baseline:          r.base,
 		Reviewer:          d.Reviewer,
-		Verifier:          d.Verifier,
 		Exec:              r.ws.Exec,
 		StageLocalLog:     r.ws.StageLocalLog,
 		OpenLog:           r.ws.OpenLog,
@@ -234,7 +229,6 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		Fence:             d.Fence,
 		OnProgress:        r.updateProgress,
 		OnReviewEvent:     r.recordReviewEvent,
-		OnVerifyEvent:     r.recordVerifyEvent,
 		OnSeedInvalidated: func() { r.ws.Seed.PatchVerified = false },
 	}
 	r.turns = &turn.Runner{
@@ -295,9 +289,6 @@ func (r *runner) prepareDirs(p layout.Paths) (task.Result, bool, error) {
 		r.ws.Seed = seed
 		r.val.SeedPatch, r.val.SeedPatchVerified = seed.Patch, seed.PatchVerified
 		r.val.RestoreCheckpoint(seed.ReviewedFiles, seed.OpenFindings, seed.BypassedFindings)
-		if r.t.Kind == task.KindNew && r.cfg.CodeRabbitVerify && r.t.Budget.Verifies() > 0 {
-			r.val.RestoreVerifyCheckpoint(seed.VerifiesUsed, seed.VerifyPatchDigest, seed.VerifySummary)
-		}
 		r.syncReviewResult()
 		stageOut, err := workspace.PrepareResumeDirs(p)
 		if err != nil {
@@ -441,9 +432,6 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	conversation := ""
 	nextContextReset := false
 	maxTurns := r.t.Budget.MaxRounds() + 1
-	if r.t.Kind == task.KindNew && r.cfg.CodeRabbitVerify && r.t.Budget.Verifies() > 1 {
-		maxTurns += (r.t.Budget.Verifies() - 1) * (r.t.Budget.CheckFixes() + 1)
-	}
 	for n := 1; n <= maxTurns; n++ {
 		if spent, budget := r.res.TotalTokens, r.t.Budget.Tokens(); n > 1 && spent >= budget {
 			return r.finishWithPatch(ctx, ending{outcome: task.NeedsHuman,
@@ -615,10 +603,6 @@ func (r *runner) syncReviewResult() {
 	r.res.ReviewedFiles = r.val.ReviewedFiles()
 	r.res.OpenFindings = r.val.OpenFindings()
 	r.res.BypassedFindings = r.val.BypassedFindings()
-	r.res.VerifiesUsed = r.val.VerifiesUsed()
-	r.res.VerifySeconds = r.val.VerifySeconds()
-	r.res.VerifySummary = r.val.VerifySummary()
-	r.res.VerifyPatchDigest = r.val.VerifyPatchDigest()
 }
 
 func (r *runner) treeIntact(ctx context.Context) bool {

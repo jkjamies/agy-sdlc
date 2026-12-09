@@ -63,11 +63,11 @@ type Config struct {
 	// stays on by default.
 	CodeRabbitDeepOff bool `json:"coderabbit_deep_off,omitempty"`
 
-	// CodeRabbitVerify turns CodeRabbit Verify on for the repo. On KindNew
-	// tasks, the worker runs local CLI Verify after checks and CLI review (up
-	// to budget.max_verifies runs, default 2; 0 skips local CLI Verify), and
-	// the resolver posts "@coderabbitai verify" once per pull request (initial
-	// draft head only) without blocking Draft -> Ready promotion. Off unless set.
+	// CodeRabbitVerify turns CodeRabbit Verify on for the repo: the resolver
+	// posts "@coderabbitai verify" once per pull request (initial draft head
+	// only) without blocking Draft -> Ready promotion. CodeRabbit-side Verify
+	// configuration (environment, user journeys, and keeping auto-verify
+	// manual/on-demand) is managed manually per project. Off unless set.
 	CodeRabbitVerify bool `json:"coderabbit_verify,omitempty"`
 
 	// Model is the repo's own agent model, which its tickets' runs use
@@ -152,7 +152,6 @@ type Budget struct {
 	MaxTokens          int64    `json:"max_tokens,omitempty"`           // DefaultMaxTokens when 0
 	ResetContextTokens *int64   `json:"reset_context_tokens,omitempty"` // nil means DefaultResetContextTokens; 0 disables automatic between-round resets
 	MaxReviews         int      `json:"max_reviews,omitempty"`          // DefaultMaxReviews when 0
-	MaxVerifies        *int     `json:"max_verifies,omitempty"`         // nil means DefaultMaxVerifies; 0 disables local CLI Verify
 	AgentTimeout       Duration `json:"agent_timeout,omitempty"`        // sliding inactivity timeout per agy turn; 20m when 0
 	MaxDuration        Duration `json:"max_duration,omitempty"`         // wall-clock ceiling for the run and each agy turn; DefaultMaxDuration when 0
 	Model              string   `json:"model,omitempty"`                // DefaultModel when empty
@@ -166,7 +165,6 @@ const (
 	DefaultMaxTokens          = 7_500_000
 	DefaultResetContextTokens = 80_000
 	DefaultMaxReviews         = 5
-	DefaultMaxVerifies        = 2
 	DefaultCheckFixes         = 5
 	DefaultMinorThreshold     = 3
 	DefaultAgentTimeout       = 20 * time.Minute
@@ -185,8 +183,6 @@ const (
 	MaxResetContextTokens = 1_000_000
 	MinBudgetReviews      = 1
 	MaxBudgetReviews      = 15
-	MinBudgetVerifies     = 0
-	MaxBudgetVerifies     = 3
 	MaxAgentTimeout       = 2 * time.Hour
 	MinBudgetDuration     = 10 * time.Minute
 	MaxBudgetDuration     = 12 * time.Hour
@@ -246,15 +242,6 @@ func (b Budget) Reviews() int {
 	return b.MaxReviews
 }
 
-// Verifies returns MaxVerifies, or DefaultMaxVerifies when it was not set. An
-// explicit 0 disables local CLI Verify while preserving once-per-PR verify.
-func (b Budget) Verifies() int {
-	if b.MaxVerifies == nil {
-		return DefaultMaxVerifies
-	}
-	return *b.MaxVerifies
-}
-
 // Duration returns MaxDuration, or DefaultMaxDuration when it is not set.
 func (b Budget) Duration() time.Duration {
 	if b.MaxDuration == 0 {
@@ -286,11 +273,6 @@ func (b Budget) Validate() error {
 	}
 	if n := b.Reviews(); n < MinBudgetReviews || n > MaxBudgetReviews {
 		errs = append(errs, fmt.Errorf("max_reviews %d must be between %d and %d", n, MinBudgetReviews, MaxBudgetReviews))
-	}
-	if b.MaxVerifies != nil {
-		if n := *b.MaxVerifies; n < MinBudgetVerifies || n > MaxBudgetVerifies {
-			errs = append(errs, fmt.Errorf("max_verifies %d must be between %d and %d", n, MinBudgetVerifies, MaxBudgetVerifies))
-		}
 	}
 	if d := time.Duration(b.AgentTimeout); d < 0 || d > MaxAgentTimeout {
 		errs = append(errs, fmt.Errorf("agent_timeout %s must be at most 2h", d))

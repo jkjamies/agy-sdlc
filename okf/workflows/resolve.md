@@ -133,13 +133,16 @@ review it until then:
   and `AgentMarker`) at most **once per pull request** (initial draft head
   only, skipping follow-up `Agy-Round:` / `Agy-Sync:` heads)—on both normal
   drafts and held drafts (including `coderabbit_off: true` +
-  `coderabbit_verify: true`, and even when `budget.max_verifies` is `0`), as
+  `coderabbit_verify: true`), as
   its own separate comment whenever both review and verify are due—and persists
   `verify_asked_at` across head changes in `prs/<repo>-<N>.json` (also
   recognizing any prior owner + `AgentMarker` `<!-- agy-sdlc:verify-asked `
   comment across heads) so follow-up PR fix rounds never automatically
   re-trigger `@coderabbitai verify` (developers can comment `@coderabbitai
-  verify` manually when warranted). Draft → Ready promotion never waits for or
+  verify` manually when warranted). `coderabbit_verify` is strictly PR-comment-only
+  (the worker never invokes `coderabbit verify` locally), and CodeRabbit-side
+  Verify configuration (environment, user journeys, and keeping auto-verify
+  manual/on-demand) is managed manually per project. Draft → Ready promotion never waits for or
   parses the Verify run, and `coderabbitai[bot]` check runs and statuses remain
   excluded from counted checks. It records both requests in its own state too,
   so they hold once comments are no longer among the recent
@@ -384,10 +387,10 @@ From the App config ([app](/modules/app.md)):
 
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked when a draft goes ready; `coderabbit_off`, with which the
-agent never asks CodeRabbit for a review; `coderabbit_verify`, with which the
-worker runs bounded local CLI Verify on `new` tasks (up to `budget.max_verifies`,
-default `2`) and the resolver asks `@coderabbitai verify` at most once per pull
-request (initial draft head only) without blocking promotion; and
+agent never asks CodeRabbit for a review; `coderabbit_verify`, which is
+PR-comment-only (the resolver asks `@coderabbitai verify` at most once per pull
+request, initial draft head only, without blocking promotion, while
+CodeRabbit-side Verify setup remains manual per project); and
 `ignore_checks`, the head's
 checks that count for nothing: a draft doesn't wait for them, and they
 start no round.

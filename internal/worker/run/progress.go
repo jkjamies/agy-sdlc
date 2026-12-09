@@ -22,10 +22,6 @@ const maxProgressFindings = 50
 func (r *runner) initProgress() {
 	now := time.Now()
 	r.progMu.Lock()
-	maxVerifies := 0
-	if r.t.Kind == task.KindNew && r.cfg.CodeRabbitVerify {
-		maxVerifies = r.t.Budget.Verifies()
-	}
 	r.prog = task.Progress{
 		TaskID:         r.t.ID,
 		Issued:         r.t.Issued,
@@ -38,7 +34,6 @@ func (r *runner) initProgress() {
 		MaxDuration:    r.t.Budget.Duration(),
 		MaxRounds:      r.t.Budget.MaxRounds(),
 		MaxReviews:     r.t.Budget.Reviews(),
-		MaxVerifies:    maxVerifies,
 		MaxCheckFixes:  r.t.Budget.CheckFixes(),
 		MaxTokens:      r.t.Budget.Tokens(),
 		Stage:          task.StageCloning,
@@ -94,9 +89,6 @@ func (r *runner) beginRoundProgress(n int, conv, logRel string) {
 		p.ReviewAttempt = 0
 		p.ReviewFindings = nil
 		p.ReviewCounts = nil
-		p.VerifyAttempt = 0
-		p.VerifyPhase = ""
-		p.VerifyMessage = ""
 		p.RateLimitWait = ""
 		p.Addressing = slices.Clone(r.activeAddressing)
 	})
@@ -229,11 +221,9 @@ func (r *runner) writeProgressLocked() {
 	r.prog.UpdatedAt = now
 	if r.val != nil {
 		r.prog.ReviewsUsed = r.val.ReviewsUsed()
-		r.prog.VerifiesUsed = r.val.VerifiesUsed()
 		r.prog.CheckFixes = r.val.CheckFixes()
 		r.prog.CheckSeconds = r.val.CheckSeconds()
 		r.prog.ReviewSeconds = r.val.ReviewSeconds()
-		r.prog.VerifySeconds = r.val.VerifySeconds()
 		if stats := r.val.ReviewStats(); stats != nil {
 			r.prog.ReviewStats = *stats
 		} else {
@@ -241,8 +231,6 @@ func (r *runner) writeProgressLocked() {
 		}
 	} else {
 		r.prog.ReviewsUsed = r.res.ReviewsUsed
-		r.prog.VerifiesUsed = r.res.VerifiesUsed
-		r.prog.VerifySeconds = r.res.VerifySeconds
 	}
 	r.prog.AgentSeconds = r.completedAgentSec + r.curRoundAgentSec
 	r.prog.TotalTokens = r.res.TotalTokens + r.intraTokens
@@ -336,32 +324,6 @@ func (r *runner) recordReviewEvent(ev coderabbit.Event) {
 		return
 	}
 	if time.Since(r.lastProgWrite) >= time.Second {
-		r.writeProgressLocked()
-	}
-}
-
-func (r *runner) recordVerifyEvent(ev coderabbit.VerifyEvent) {
-	r.progMu.Lock()
-	defer r.progMu.Unlock()
-	if r.progClosed {
-		return
-	}
-	changed := false
-	if ev.Phase != "" {
-		phase := task.ClipProgressLine(validator.ScrubFindingText(ev.Phase), 32)
-		if phase != r.prog.VerifyPhase {
-			r.prog.VerifyPhase = phase
-			changed = true
-		}
-	}
-	if ev.Message != "" {
-		msg := task.ClipProgressFirstLine(validator.ScrubFindingText(ev.Message), 160)
-		if msg != r.prog.VerifyMessage {
-			r.prog.VerifyMessage = msg
-			changed = true
-		}
-	}
-	if changed || time.Since(r.lastProgWrite) >= time.Second {
 		r.writeProgressLocked()
 	}
 }

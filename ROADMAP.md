@@ -80,20 +80,20 @@ updates this file.
 | Checkpoint continuations, 2-parent base syncs, async `ModelPool`, live round and token telemetry, modular workflow diagram, `/archive`, and pre-PR `drop` | Per-turn token deltas and `Continue` from saved patch (`c2f4157`), decoupled check fixes, local credential/symlink repair turns, and converged multi-round CLI reviews (`ac27573`, `25bb7d9`, `70973df`, `8e8fb9d`), verified 2-parent PR and seed merges (`9aadc9a`, `21db3e5`), staged check logs (`7a30f06`), async `ModelPool` (`ba350bf`), live worker/CLI/PR telemetry and `/archive` (`80109a7`..`27fd2f2`), modular workflow diagram (`e749480`, `f0b427d`), and pre-PR `drop` removing trigger/repo labels (`5f1fa70`) | `5f1fa70` |
 | Layer 2a: MCP & plugin tool discovery, `HydratorSettings`, CLI, Setup UI toggles, and built-in model defaults | Orchestrator-side discovery of active standalone (`agy mcp list` / `mcp_config.json`) and enabled plugin-bundled (`agy plugin list` / `plugins/<plugin>/mcp_config.json` as `<plugin>_<server>`) MCP servers intersected with bounded `~/.gemini/antigravity/mcp/<server>/<tool>.json` caches (`0600` `hydrator-mcp.json`), discarding server connection configs/commands/URLs/headers/secrets, conservative read-only vs `write / unverified` classification, strict exact-tool `agy.HydratorSettings`, `ctxbundle.Config` `hydrator.mcp` allowlists, `hydrator mcp sync\|status\|set`, `/<Key>/setup/hydrator/mcp`, and split built-in model defaults (`gemini-4-hydrogen-high` / `gemini-4-neon-high` + `agent_model.hydrator`) | `5ace813` |
 | CodeRabbit CLI review churn reduction and 5-round defaults (`#62`) | Separating speculative `Question:` findings (`IsQuestion()`) from blocking fix loops into defused `Verification questions` PR sections, scoping `--deep --fresh` to Checkout Review #1 with incremental follow-ups, lowering `DefaultMaxReviews` and `DefaultMaxRounds` from `10` to `5`, and updating `.coderabbit.yaml`, `AGENTS.md`, and `okf/` docs | `a9d82ac` |
+| Bounded local CodeRabbit CLI Verify and once-per-PR `@coderabbitai verify` (`#120`) | Added pre-push local `coderabbit verify --agent` execution and tightened PR `@coderabbitai verify` to once per pull request (superseded locally by `#136`, preserving once-per-PR PR comments) | `3940a4b` |
 
 ## In review
 
-- **Bounded local CodeRabbit CLI Verify and once-per-PR `@coderabbitai verify` (`#120`):**
-  upgrading per-repo `coderabbit_verify` from every-draft-head PR comments to a
-  tightly bounded pre-push local `coderabbit verify --agent` pass on `KindNew`
-  tasks (`budget.max_verifies`, default `2`, range `0..3`, up to `max_verifies - 1`
-  local fix rounds with adversarial `fixed`/`invalid`/`needs_person` triage, live
-  `verify-<N>.ndjson` streaming, soft-degrade on blockers/quota/timeout/incomplete,
-  checkpoint patch-digest reuse on `Continue`, and `needs-human` draft hold on
-  unresolved final Verify bugs) paired with once-per-PR `@coderabbitai verify`
-  (persisting `VerifyAskedAt` across heads, recognizing owner + `AgentMarker`
-  `VerifyMarkerPrefix`, and skipping `KindResolve` fix rounds), plus `doctor`,
-  `usage`, `show`, `repo set --max-verifies`, and Setup/Record/Left UI parity.
+- **PR-comment-only `coderabbit_verify` (remove local CodeRabbit CLI Verify loop, `#136`):**
+  removing pre-push local `coderabbit verify --agent` execution, its local fix
+  loop, `budget.max_verifies` / `--max-verifies`, `doctor` CLI verify probes,
+  and local verify telemetry/UI (`StageVerify`, `VerifySummary`, `VerifyRuns`,
+  `VerifySeconds`) so worker runs never invoke `coderabbit verify` locally while
+  preserving per-repo `coderabbit_verify` (`repo coderabbit-verify`,
+  `repo set --coderabbit-verify`, Setup **CodeRabbit Verify** switch) and
+  once-per-PR `@coderabbitai verify` comment state (`VerifyMarker`,
+  `VerifyMarkerPrefix`, `VerifyAskedAt`), with CodeRabbit-side Verify
+  configuration kept manual per project.
 - **Unified post-route black-box context hydrator (`#123`):**
   collapsing Layer 1 native hydration and Layer 2 opt-in read-only MCP hydration
   into a single post-route black-box (`Hydrator.HydrateAll`, `planner.Agy.Hydrate`
