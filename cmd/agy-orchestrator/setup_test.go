@@ -17,6 +17,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
 )
 
@@ -458,5 +459,51 @@ func TestADeviceLoginIsntSavedOnceTokenModeIsOn(t *testing.T) {
 	}
 	if _, err := os.Stat(ac.Login); !os.IsNotExist(err) {
 		t.Fatalf("a device login finishing in token mode was saved: %v", err)
+	}
+}
+
+func TestParseAppFormMapsEachFormAndRejectsInvalidInput(t *testing.T) {
+	s, mode, err := parseAppForm(page.AppForm{Form: page.FormMode, AuthMode: " app ", ClientID: " Iv1.abc "})
+	if err != nil || mode != app.AuthApp || s.AuthMode == nil || *s.AuthMode != app.AuthApp || s.ClientID == nil || *s.ClientID != "Iv1.abc" {
+		t.Fatalf("parseAppForm(mode) = %+v, %q, %v", s, mode, err)
+	}
+	s, mode, err = parseAppForm(page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: " octocat "})
+	if err != nil || mode != app.AuthToken || s.Owner == nil || *s.Owner != "octocat" {
+		t.Fatalf("parseAppForm(token) = %+v, %q, %v", s, mode, err)
+	}
+	s, _, err = parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "bot", MaxRounds: ""})
+	if err != nil || !s.ClearMaxRounds || s.MaxRounds != nil {
+		t.Fatalf("parseAppForm(app clear rounds) = %+v, %v", s, err)
+	}
+	s, _, err = parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "owner", MaxRounds: "5"})
+	if err != nil || s.ClearMaxRounds || s.MaxRounds == nil || *s.MaxRounds != 5 {
+		t.Fatalf("parseAppForm(app rounds=5) = %+v, %v", s, err)
+	}
+	if _, _, err := parseAppForm(page.AppForm{Form: page.FormApp, MaxRounds: "99"}); err == nil {
+		t.Fatal("parseAppForm(invalid rounds) succeeded; want error")
+	}
+	if _, _, err := parseAppForm(page.AppForm{Form: "bogus"}); err == nil {
+		t.Fatal("parseAppForm(unknown form) succeeded; want error")
+	}
+}
+
+func TestMCPServerAttentionClassifiesServerStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		srv       ctxbundle.MCPServer
+		wantNeed  bool
+		wantLabel string
+	}{
+		{name: "cached connected", srv: ctxbundle.MCPServer{Cached: true, Status: ctxbundle.MCPStatusConnected}, wantNeed: false, wantLabel: ""},
+		{name: "uncached connected", srv: ctxbundle.MCPServer{Cached: false, Status: ctxbundle.MCPStatusConnected}, wantNeed: true, wantLabel: "No available tools"},
+		{name: "sign in required", srv: ctxbundle.MCPServer{Cached: true, Status: "sign-in required"}, wantNeed: true, wantLabel: "sign-in required / uncached"},
+		{name: "disconnected", srv: ctxbundle.MCPServer{Cached: true, Status: ctxbundle.MCPStatusDisconnected}, wantNeed: true, wantLabel: ctxbundle.MCPStatusDisconnected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotNeed, gotLabel := mcpServerAttention(tc.srv)
+			if gotNeed != tc.wantNeed || gotLabel != tc.wantLabel {
+				t.Errorf("mcpServerAttention(%+v) = (%v, %q), want (%v, %q)", tc.srv, gotNeed, gotLabel, tc.wantNeed, tc.wantLabel)
+			}
+		})
 	}
 }

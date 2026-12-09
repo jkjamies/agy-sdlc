@@ -5,27 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
-	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
-	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
-	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
-	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 // setup is serve's side of the setup page: it reads and writes the
@@ -60,63 +52,12 @@ type setup struct {
 // to answer.
 const setupWait = doctorPageWait + 30*time.Second
 
-// agyState is how agy's settings stand with the rules it needs.
-func (s *setup) agyState(entries []repoEntry) page.AgyState {
-	st := page.AgyState{Settings: s.settings}
-	w, err := resolved(s.work)
-	if err != nil {
-		w = s.work
-	}
-	rules := agyRulesFor(s.e, w, entries)
-	have, deny, err := agyPerms(s.settings)
-	if errors.Is(err, os.ErrNotExist) {
-		st.Problem = s.settings + " isn't there: sign in to agy, which makes it"
-		return st
-	}
-	if err != nil {
-		st.Problem = err.Error()
-		return st
-	}
-	for _, r := range rules {
-		if !slices.Contains(have, r) {
-			st.Missing = append(st.Missing, r)
-		}
-	}
-	if !slices.Contains(deny, doctor.MCPDenyRule) {
-		st.Missing = append(st.Missing, "deny: "+doctor.MCPDenyRule)
-	}
-	return st
-}
-
 // App changes the App config, as app set does, and in token mode verifies
 // and saves a personal access token when given.
 func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
-	mode, id, owner, author := strings.TrimSpace(f.AuthMode), strings.TrimSpace(f.ClientID), strings.TrimSpace(f.Owner), strings.TrimSpace(f.CommitAuthor)
-	var settings appSettings
-	switch f.Form {
-	case page.FormMode:
-		settings = appSettings{AuthMode: &mode}
-		if mode == app.AuthApp && id != "" {
-			settings.ClientID = &id
-		}
-	case page.FormToken:
-		settings = appSettings{AuthMode: &mode, Owner: &owner}
-	case page.FormApp:
-		settings = appSettings{ClientID: &id, Owner: &owner, CommitAuthor: &author}
-		if mode != "" {
-			settings.AuthMode = &mode
-		}
-		if rounds := strings.TrimSpace(f.MaxRounds); rounds == "" {
-			settings.ClearMaxRounds = true
-		} else {
-			n, err := strconv.Atoi(rounds)
-			if err != nil || n < app.MinMaxRounds || n > app.MaxMaxRounds {
-				return "", fmt.Errorf("autonomous PR fix rounds must be between %d and %d", app.MinMaxRounds, app.MaxMaxRounds)
-			}
-			settings.MaxRounds = &n
-		}
-	default:
-		return "", fmt.Errorf("unknown GitHub form %q", f.Form)
+	settings, mode, err := parseAppForm(f)
+	if err != nil {
+		return "", err
 	}
 	token := strings.TrimSpace(f.Token)
 	if f.Form == page.FormToken && token == "" && !s.hasToken() {
@@ -136,45 +77,9 @@ func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
 	var restoreLogin func() error
 	if token != "" {
 		settings.Before = func(ac app.Config) error {
-			ask, cancel := context.WithTimeout(ctx, loginWait)
-			defer cancel()
-			t, err := verifyOwnerToken(ask, ac.GitHubApp(), ac.Owner, token)
-			if err != nil {
-				return err
-			}
-			path := s.e.loginFile(ac.LoginPath())
-			cachePath := app.RepoCachePathFor(path)
-			src := githubauth.Source{App: ac.GitHubApp(), Store: githubauth.Store{Path: path}}
-			release, err := src.Lock(ask)
-			if err != nil {
-				return fmt.Errorf("verified the token, but couldn't save the login: %w", err)
-			}
-			prev, readErr := snapshotLogin(path)
-			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-				release()
-				return fmt.Errorf("couldn't read the previous login: %w", readErr)
-			}
-			prevCache, cacheReadErr := snapshotLogin(cachePath)
-			if cacheReadErr != nil && !errors.Is(cacheReadErr, os.ErrNotExist) {
-				release()
-				return fmt.Errorf("couldn't read the cached repositories: %w", cacheReadErr)
-			}
-			if err := saveTokenLocked(src.Store, path, t); err != nil {
-				if rerr := errors.Join(restoreLoginBytes(path, prev, readErr), restoreLoginBytes(cachePath, prevCache, cacheReadErr)); rerr != nil {
-					release()
-					return fmt.Errorf("couldn't restore the previous login (%v): %w", rerr, err)
-				}
-				release()
-				return err
-			}
-			releaseLogin = release
-			restoreLogin = func() error {
-				return errors.Join(
-					restoreLoginBytes(path, prev, readErr),
-					restoreLoginBytes(cachePath, prevCache, cacheReadErr),
-				)
-			}
-			return nil
+			var serr error
+			releaseLogin, restoreLogin, serr = s.stageTokenLogin(ctx, ac, token)
+			return serr
 		}
 	}
 	defer func() {
@@ -198,17 +103,93 @@ func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
 	locked = false
 	s.saving.Unlock()
 	if token != "" {
-		syncCtx, cancel := context.WithTimeout(ctx, doctorPageWait)
-		defer cancel()
-		if serr := s.e.syncRepos(syncCtx); serr != nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
-			if ctx.Err() == nil {
-				logLine(os.Stderr, "repo sync: %v", serr)
-			}
-			return fmt.Sprintf("Verified the personal access token and saved the GitHub settings, though repository discovery didn't finish (%v); run agy-orchestrator repo sync to finish.", serr), nil
-		}
-		return "Verified the personal access token and saved the GitHub settings.", nil
+		return s.syncReposAfterTokenSave(ctx), nil
 	}
 	return said, nil
+}
+
+func parseAppForm(f page.AppForm) (appSettings, string, error) {
+	mode, id, owner, author := strings.TrimSpace(f.AuthMode), strings.TrimSpace(f.ClientID), strings.TrimSpace(f.Owner), strings.TrimSpace(f.CommitAuthor)
+	var settings appSettings
+	switch f.Form {
+	case page.FormMode:
+		settings = appSettings{AuthMode: &mode}
+		if mode == app.AuthApp && id != "" {
+			settings.ClientID = &id
+		}
+	case page.FormToken:
+		settings = appSettings{AuthMode: &mode, Owner: &owner}
+	case page.FormApp:
+		settings = appSettings{ClientID: &id, Owner: &owner, CommitAuthor: &author}
+		if mode != "" {
+			settings.AuthMode = &mode
+		}
+		if rounds := strings.TrimSpace(f.MaxRounds); rounds == "" {
+			settings.ClearMaxRounds = true
+		} else {
+			n, err := strconv.Atoi(rounds)
+			if err != nil || n < app.MinMaxRounds || n > app.MaxMaxRounds {
+				return appSettings{}, "", fmt.Errorf("autonomous PR fix rounds must be between %d and %d", app.MinMaxRounds, app.MaxMaxRounds)
+			}
+			settings.MaxRounds = &n
+		}
+	default:
+		return appSettings{}, "", fmt.Errorf("unknown GitHub form %q", f.Form)
+	}
+	return settings, mode, nil
+}
+
+func (s *setup) stageTokenLogin(ctx context.Context, ac app.Config, token string) (func(), func() error, error) {
+	ask, cancel := context.WithTimeout(ctx, loginWait)
+	defer cancel()
+	t, err := verifyOwnerToken(ask, ac.GitHubApp(), ac.Owner, token)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := s.e.loginFile(ac.LoginPath())
+	cachePath := app.RepoCachePathFor(path)
+	src := githubauth.Source{App: ac.GitHubApp(), Store: githubauth.Store{Path: path}}
+	release, err := src.Lock(ask)
+	if err != nil {
+		return nil, nil, fmt.Errorf("verified the token, but couldn't save the login: %w", err)
+	}
+	prev, readErr := snapshotLogin(path)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		release()
+		return nil, nil, fmt.Errorf("couldn't read the previous login: %w", readErr)
+	}
+	prevCache, cacheReadErr := snapshotLogin(cachePath)
+	if cacheReadErr != nil && !errors.Is(cacheReadErr, os.ErrNotExist) {
+		release()
+		return nil, nil, fmt.Errorf("couldn't read the cached repositories: %w", cacheReadErr)
+	}
+	restore := func() error {
+		return errors.Join(
+			restoreLoginBytes(path, prev, readErr),
+			restoreLoginBytes(cachePath, prevCache, cacheReadErr),
+		)
+	}
+	if err := saveTokenLocked(src.Store, path, t); err != nil {
+		if rerr := restore(); rerr != nil {
+			release()
+			return nil, nil, fmt.Errorf("couldn't restore the previous login (%v): %w", rerr, err)
+		}
+		release()
+		return nil, nil, err
+	}
+	return release, restore, nil
+}
+
+func (s *setup) syncReposAfterTokenSave(ctx context.Context) string {
+	syncCtx, cancel := context.WithTimeout(ctx, doctorPageWait)
+	defer cancel()
+	if serr := s.e.syncRepos(syncCtx); serr != nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
+		if ctx.Err() == nil {
+			logLine(os.Stderr, "repo sync: %v", serr)
+		}
+		return fmt.Sprintf("Verified the personal access token and saved the GitHub settings, though repository discovery didn't finish (%v); run agy-orchestrator repo sync to finish.", serr)
+	}
+	return "Verified the personal access token and saved the GitHub settings."
 }
 
 // File is a config file to edit on the page, as edit opens it.
@@ -267,140 +248,6 @@ func (s *setup) page() *page.Setup {
 		p.Restart = s.Restart
 	}
 	return p
-}
-
-// State is how setup stands.
-func (s *setup) State() page.SetupState {
-	var st page.SetupState
-	s.mu.Lock()
-	st.Notify = s.notifier != nil
-	s.mu.Unlock()
-	st.Restart = s.restart != nil
-	if ac, err := s.e.appConfig(); err != nil {
-		st.GitHub.Problem = err.Error()
-	} else {
-		st.GitHub.AuthMode, st.GitHub.Owner, st.GitHub.ClientID, st.GitHub.CommitAuthor, st.GitHub.MaxRounds = ac.AuthMode, ac.Owner, ac.ClientID, ac.CommitAuthor, ac.MaxRounds
-		t, err := githubauth.Store{Path: ac.Login}.Load()
-		switch {
-		case errors.Is(err, githubauth.ErrLoginNeeded):
-		case err != nil:
-			st.GitHub.Problem = err.Error()
-		case ac.IsTokenAuth() && !githubauth.IsFineGrainedToken(t.Access):
-			st.GitHub.Problem = "The saved login isn't a fine-grained personal access token, which token mode needs: save one below."
-		case !ac.IsTokenAuth() && githubauth.IsFineGrainedToken(t.Access):
-			st.GitHub.Problem = "The saved login is a personal access token, and App mode needs a login through the App: log in again."
-		default:
-			st.GitHub.Login, st.GitHub.Renews, st.GitHub.Lasts = t.Login, t.AccessExpires, t.RefreshExpires
-			st.GitHub.NotOwner = !strings.EqualFold(t.Login, ac.Owner)
-		}
-	}
-	edits.Lock()
-	c, err := loadConfig(s.e.orchPath)
-	var hasJiraToken bool
-	if j := c.Jira; j != nil {
-		_, terr := readSecret(app.ExpandHome(j.TokenFile))
-		hasJiraToken = terr == nil
-	} else if err == nil {
-		s.e.clearSavedJiraProjects()
-	}
-	edits.Unlock()
-	if err != nil {
-		st.Problem = err.Error()
-	}
-	if c.Notify != nil {
-		st.Notify = *c.Notify
-	}
-	st.Agent.Builtin = task.DefaultModel
-	st.Agent.BuiltinPlan = task.DefaultPlanModel
-	st.Agent.BuiltinHydrator = task.DefaultHydratorModel
-	if m := c.AgentModel; m != nil {
-		lines := make([]string, 0, len(m.Rules))
-		for _, r := range m.Rules {
-			lines = append(lines, r.String())
-		}
-		st.Agent.Default, st.Agent.Plan, st.Agent.Hydrator, st.Agent.Rules = m.Default, m.Plan, m.Hydrator, strings.Join(lines, "\n")
-	}
-	mcpCat, mcpSynced, mcpErr := s.e.loadHydratorMCPCatalog()
-	st.Hydrator = hydratorPageState(c.hydratorConfig(), mcpCat, mcpSynced, mcpErr)
-	if j := c.Jira; j != nil {
-		discovered, manual := s.e.loadJiraProjects(j.BaseURL)
-		var previewID string
-		if preview, ok := s.e.takeJiraPreview(); ok {
-			discovered = preview.Projects
-			manual = preview.Manual
-			previewID = preview.ID
-		}
-		st.Jira = page.JiraState{
-			Site:       j.BaseURL,
-			Email:      j.Email,
-			Projects:   projectLines(j.Projects),
-			Discovered: discovered,
-			Manual:     manual,
-			PreviewID:  previewID,
-			HasToken:   hasJiraToken,
-			CloudID:    j.CloudID,
-			Off:        j.Off,
-		}
-	} else if preview, ok := s.e.takeJiraPreview(); ok {
-		st.Jira.Discovered = preview.Projects
-		st.Jira.Manual = preview.Manual
-		st.Jira.PreviewID = preview.ID
-	}
-	if t := c.Teams; t != nil {
-		_, werr := readSecret(app.ExpandHome(t.WebhookFile))
-		st.Teams = page.TeamsState{HasWebhook: werr == nil, Off: t.Off}
-	}
-	st.ScheduleDraft = page.ScheduleForm{Cadence: orchestrator.CadenceDaily, At: orchestrator.DefaultScheduleAt, PR: true}
-	for _, sc := range c.Schedules {
-		st.Schedules = append(st.Schedules, page.ScheduleState{
-			ID:      sc.ID,
-			Repo:    sc.Repo,
-			Title:   sc.Title,
-			Prompt:  sc.Prompt,
-			Cadence: sc.Cadence,
-			Day:     sc.Day,
-			At:      sc.At,
-			When:    sc.When(),
-			PR:      sc.PR,
-			Branch:  orchestrator.ScheduleBranchFor(sc.ID),
-			Off:     sc.Off,
-		})
-	}
-	entries := s.e.localRepos()
-	st.Agy = s.agyState(entries)
-	for _, en := range entries {
-		name := en.Name
-		i := slices.IndexFunc(c.GitHub, func(g githubRepo) bool { return g.Repo == name })
-		var r page.RepoState
-		r.Name = name
-		if i >= 0 {
-			g := c.GitHub[i]
-			r.Tickets = !g.Off
-			r.Starred = g.Starred
-			r.CustomBase = g.CustomBase
-			r.Configured = g.HasBaseSettings()
-			fillRepoOverrideState(&r, g)
-		}
-		cfg := en.Cfg
-		r.CloneURL, r.Base, r.Model, r.Reviewers, r.Sandboxed, r.CodeRabbitOff, r.CodeRabbitDeepOff, r.CodeRabbitVerify = cfg.CloneURL, cfg.BaseBranch, cfg.Model, cfg.Reviewers, cfg.SandboxChecks, cfg.CodeRabbitOff, cfg.CodeRabbitDeepOff, cfg.CodeRabbitVerify
-		r.IgnoreChecks = cfg.IgnoreChecks
-		for _, ch := range cfg.Checks {
-			r.Checks = append(r.Checks, ch.Name+": "+strings.Join(ch.Command, " "))
-		}
-		if en.Err == nil {
-			r.Limits = fmt.Sprintf("%d check fixes · minor ≥ %d", cfg.Budget.CheckFixes(), cfg.Budget.Minors())
-		} else {
-			r.Problem = en.Err.Error()
-			if i >= 0 {
-				r.CodeRabbitOff = c.GitHub[i].CodeRabbitOff
-				r.CodeRabbitDeepOff = c.GitHub[i].CodeRabbitDeepOff
-				r.CodeRabbitVerify = c.GitHub[i].CodeRabbitVerify
-				r.Sandboxed = c.GitHub[i].SandboxChecks
-			}
-		}
-		st.Repos = append(st.Repos, r)
-	}
-	return st
 }
 
 // loginWait bounds asking GitHub for a login code.
@@ -533,119 +380,6 @@ func (s *setup) Login() page.LoginState {
 		return page.LoginState{Status: "none"}
 	}
 	return s.login
-}
-
-// editMutex is a sync.Mutex with an optional hook called right before Lock
-// blocks, so tests can deterministically observe contenders arriving at edits.
-type editMutex struct {
-	mu     sync.Mutex
-	onLock atomic.Pointer[func()]
-}
-
-func (m *editMutex) Lock() {
-	if fn := m.onLock.Load(); fn != nil {
-		(*fn)()
-	}
-	m.mu.Lock()
-}
-
-func (m *editMutex) Unlock() {
-	m.mu.Unlock()
-}
-
-// edits keeps the page's changes to the orchestrator config one at a time:
-// two tabs saving at once would otherwise each write over the other's.
-// Whatever in this process reads Jira's config and its token holds it too:
-// a save writes the token before it switches the config, and a read
-// between the two would pair the old site with the new token.
-var edits editMutex
-
-// editConfig changes the orchestrator config through change, on its JSON
-// as it is, so every other key keeps its value, and writes it in place: a
-// link to it stays a link. With no config yet, the change makes the first. A result serve wouldn't take is refused, and
-// the file left as it was. before runs once the result is known good and
-// before it is written, and its failure stops the write too.
-func (e *env) editConfig(change func(map[string]json.RawMessage) error, before func() error) error {
-	edits.Lock()
-	defer edits.Unlock()
-	return e.editConfigLocked(change, before)
-}
-
-func (e *env) editConfigLocked(change func(map[string]json.RawMessage) error, before func() error) error {
-	path := e.orchPath
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	if dir := strings.TrimSpace(e.stateRoot); dir != "" {
-		locksDir := filepath.Join(dir, layout.LocksDir)
-		if info, serr := os.Stat(locksDir); serr == nil && info.IsDir() {
-			release, lerr := lock.AcquireWait(context.Background(), locksDir, "orchestrator-config")
-			if lerr != nil {
-				return lerr
-			}
-			defer release()
-		}
-	}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		// No config yet: the change makes the first.
-		b, err = []byte("{}"), nil
-	}
-	if err != nil {
-		return err
-	}
-	o, err := parseObject(b)
-	if err != nil {
-		return fmt.Errorf("%s: %w", e.orchPath, err)
-	}
-	m := maps.Clone(o.vals)
-	if err := change(m); err != nil {
-		return err
-	}
-	// Each key keeps its place, and a new one goes at the end.
-	for _, k := range slices.Clone(o.keys) {
-		if _, ok := m[k]; !ok {
-			o.Delete(k)
-		}
-	}
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		if _, ok := o.vals[k]; !ok {
-			o.keys = append(o.keys, k)
-		}
-		o.vals[k] = m[k]
-	}
-	out, err := o.JSON()
-	if err != nil {
-		return err
-	}
-	if found := secretscan.Found(string(out)); len(found) > 0 {
-		return fmt.Errorf("it holds what looks like a credential (%s): keep it in a file of its own, which the config names", strings.Join(found, ", "))
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), layout.TempFilePattern)
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	_, werr := f.Write(out)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Chmod(tmp, layout.FileMode)
-	}
-	if werr != nil {
-		return werr
-	}
-	if _, err := loadConfig(tmp); err != nil {
-		return fmt.Errorf("serve wouldn't take it: %s", strings.ReplaceAll(err.Error(), tmp, e.orchPath))
-	}
-	if before != nil {
-		if err := before(); err != nil {
-			return err
-		}
-	}
-	return os.Rename(tmp, path)
 }
 
 // installedWait bounds asking GitHub for the App's repositories.
@@ -785,119 +519,6 @@ func (s *setup) HydratorMCPSync(ctx context.Context) (string, error) {
 	}
 	return fmt.Sprintf("Synced %d tools across %d servers (%d standalone, %d plugin, %d stale cache dirs ignored).",
 		cat.ToolCount(), len(cat.Servers), cat.StandaloneCount(), cat.PluginCount(), cat.StaleCacheDirs), nil
-}
-
-func hydratorPageState(hc ctxbundle.Config, cat ctxbundle.MCPCatalog, synced bool, catErr error) page.HydratorState {
-	st := page.HydratorState{
-		DefaultFileMB:  int(ctxbundle.DefaultMaxFileBytes >> 20),
-		DefaultTotalMB: int(ctxbundle.DefaultMaxTotalBytes >> 20),
-		DefaultFiles:   ctxbundle.DefaultMaxFiles,
-		DefaultTokens:  ctxbundle.DefaultMaxTokens,
-		MCP: page.HydratorMCPState{
-			Synced:          synced,
-			SyncedAt:        cat.SyncedAt,
-			EnabledCount:    hc.MCP.Count(),
-			TotalTools:      cat.ToolCount(),
-			StandaloneCount: cat.StandaloneCount(),
-			PluginCount:     cat.PluginCount(),
-			StaleCacheDirs:  cat.StaleCacheDirs,
-			Warnings:        slices.Clone(cat.Warnings),
-		},
-	}
-	if catErr != nil {
-		st.MCP.Problem = catErr.Error()
-	}
-	inCatalog := map[string]bool{}
-	for si, srv := range cat.Servers {
-		pSrv := page.HydratorMCPServer{
-			Name:       srv.Name,
-			Source:     srv.Source,
-			Plugin:     srv.Plugin,
-			Transport:  srv.Transport,
-			Status:     srv.Status,
-			Badge:      mcpServerBadge(srv),
-			Cached:     srv.Cached,
-			TotalCount: len(srv.Tools),
-		}
-		if !srv.Cached || srv.Status == "sign-in required" || srv.Status == "uncached" || srv.Status == "error" || srv.Status == ctxbundle.MCPStatusDisconnected {
-			pSrv.NeedsAttention = true
-			switch srv.Status {
-			case "sign-in required", "uncached", "":
-				pSrv.AttentionLabel = "sign-in required / uncached"
-			case ctxbundle.MCPStatusEnabled, ctxbundle.MCPStatusConnected:
-				pSrv.AttentionLabel = "No available tools"
-			default:
-				pSrv.AttentionLabel = srv.Status
-			}
-		}
-		for ti, tl := range srv.Tools {
-			spec := srv.Name + "/" + tl.Name
-			inCatalog[spec] = true
-			enabled := hc.MCP.HasTool(srv.Name, tl.Name)
-			if enabled {
-				pSrv.EnabledCount++
-			}
-			pTool := page.HydratorMCPTool{
-				ID:           fmt.Sprintf("mcp-tool-%d-%d", si, ti),
-				Spec:         spec,
-				Name:         tl.Name,
-				Description:  tl.Description,
-				ReadOnlyHint: tl.ReadOnlyHint,
-				Enabled:      enabled,
-			}
-			if tl.ReadOnlyHint {
-				pSrv.ReadTools = append(pSrv.ReadTools, pTool)
-			} else {
-				if enabled {
-					pSrv.WriteEnabledCount++
-				}
-				pSrv.WriteTools = append(pSrv.WriteTools, pTool)
-			}
-		}
-		st.MCP.Servers = append(st.MCP.Servers, pSrv)
-	}
-	for ui, spec := range hc.MCP.EnabledTools() {
-		if inCatalog[spec] {
-			continue
-		}
-		srvName, _, _ := ctxbundle.ParseMCPTool(spec)
-		st.MCP.UnlistedEnabled = append(st.MCP.UnlistedEnabled, page.HydratorMCPTool{
-			ID:      fmt.Sprintf("mcp-unlisted-%d", ui),
-			Spec:    spec,
-			Server:  srvName,
-			Name:    spec,
-			Enabled: true,
-		})
-	}
-	if hc.Limits.MaxFileMB > 0 {
-		st.MaxFileMB = strconv.Itoa(hc.Limits.MaxFileMB)
-	}
-	if hc.Limits.MaxTotalMB > 0 {
-		st.MaxTotalMB = strconv.Itoa(hc.Limits.MaxTotalMB)
-	}
-	if hc.Limits.MaxFiles > 0 {
-		st.MaxFiles = strconv.Itoa(hc.Limits.MaxFiles)
-	}
-	if hc.Limits.MaxTokens > 0 {
-		st.MaxTokens = strconv.FormatInt(hc.Limits.MaxTokens, 10)
-	}
-	return st
-}
-
-func mcpServerBadge(srv ctxbundle.MCPServer) string {
-	if srv.Source == ctxbundle.MCPSourcePlugin && srv.Plugin != "" {
-		return "plugin: " + srv.Plugin
-	}
-	switch {
-	case srv.Transport != "" && srv.Status != "" && srv.Cached:
-		return srv.Transport + " · " + srv.Status
-	case srv.Transport != "":
-		return srv.Transport
-	case srv.Status != "" && srv.Cached:
-		return srv.Status
-	default:
-		return ctxbundle.MCPSourceStandalone
-	}
 }
 
 func parseOptionalLimit(label, raw string) (int, error) {

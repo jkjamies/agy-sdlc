@@ -1361,3 +1361,64 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 		t.Fatal("s.App(MaxRounds=16) succeeded; want error")
 	}
 }
+
+func TestPlanSyncItemsDeduplicatesFiltersAndNamesCollidingRepos(t *testing.T) {
+	secretBranch := "gh" + "p_" + strings.Repeat("a", 36)
+	installed := []app.InstalledRepo{
+		{FullName: "org-b/Service", CloneURL: "git@github.com:org-b/Service.git", DefaultBranch: "main"},
+		{FullName: "org-a/Service", CloneURL: "git@github.com:org-a/Service.git", DefaultBranch: "main"},
+		{FullName: "org-a/Archived", CloneURL: "git@github.com:org-a/Archived.git", DefaultBranch: "main", Archived: true},
+		{FullName: "org-a/NoBranch", CloneURL: "git@github.com:org-a/NoBranch.git"},
+		{FullName: "org-a/Done", CloneURL: "git@github.com:org-a/Done.git", DefaultBranch: "main"},
+		{FullName: "org-a/Poisoned", CloneURL: "git@github.com:org-a/Poisoned.git", DefaultBranch: secretBranch},
+		{FullName: "org-a/Unique", CloneURL: "git@github.com:org-a/Unique.git", DefaultBranch: "main"},
+	}
+	existing := []githubRepo{
+		{Repo: "done", CloneURL: "git@github.com:org-a/Done.git", BaseBranch: "main"},
+	}
+	items := planSyncItems(installed, existing, true)
+	var names []string
+	for _, it := range items {
+		names = append(names, it.name)
+	}
+	want := []string{"org-a-service", "unique", "org-b-service"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("planSyncItems(tokenAuth=true) names = %v, want %v", names, want)
+	}
+	// App mode allows empty default branch because ResolveInstalled fetches it.
+	appItems := planSyncItems([]app.InstalledRepo{
+		{FullName: "org-a/NoBranch", CloneURL: "git@github.com:org-a/NoBranch.git"},
+	}, nil, false)
+	if len(appItems) != 1 || appItems[0].name != "nobranch" {
+		t.Fatalf("planSyncItems(tokenAuth=false) = %+v, want [nobranch]", appItems)
+	}
+}
+
+func TestApplySyncedRepoAndFormatInferSummary(t *testing.T) {
+	cfg := repoconfig.Config{CloneURL: "git@github.com:jkjamies/Demo.git", BaseBranch: "main"}
+	list, changed := applySyncedRepo(nil, "demo", cfg)
+	if !changed || len(list) != 1 || !list[0].Off || list[0].BaseBranch != "main" {
+		t.Fatalf("applySyncedRepo(new) = %+v, %v", list, changed)
+	}
+	// Already-complete entry is left unchanged.
+	list, changed = applySyncedRepo(list, "demo", repoconfig.Config{CloneURL: "git@github.com:jkjamies/Demo.git", BaseBranch: "dev"})
+	if changed || list[0].BaseBranch != "main" {
+		t.Fatalf("applySyncedRepo(complete) = %+v, %v", list, changed)
+	}
+	// Incomplete entry gets its shell filled.
+	partial := []githubRepo{{Repo: "demo", Starred: true}}
+	partial, changed = applySyncedRepo(partial, "demo", cfg)
+	if !changed || !partial[0].Starred || partial[0].CloneURL != cfg.CloneURL {
+		t.Fatalf("applySyncedRepo(partial) = %+v, %v", partial, changed)
+	}
+
+	if got := formatInferSummary("demo", repoconfig.Config{Checks: []repoconfig.Check{{Name: "test"}, {Name: "lint"}}}); got != "Inferred demo's toolchain (test, lint)." {
+		t.Errorf("formatInferSummary(checks) = %q", got)
+	}
+	if got := formatInferSummary("demo", repoconfig.Config{Setup: []repoconfig.Command{{"npm", "ci"}}}); got != "Inferred demo's setup; no checks found at its root." {
+		t.Errorf("formatInferSummary(setup) = %q", got)
+	}
+	if got := formatInferSummary("demo", repoconfig.Config{}); got != "Inferred demo's toolchain: no checks found at its root." {
+		t.Errorf("formatInferSummary(empty) = %q", got)
+	}
+}
