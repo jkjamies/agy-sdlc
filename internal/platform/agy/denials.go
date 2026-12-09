@@ -152,17 +152,22 @@ func toolMatchesDenied(tool string, denied []string) bool {
 
 var deniedPermission = regexp.MustCompile(`required the "([^"]+)" permission`)
 
+func parseDenialLine(line string) (string, bool) {
+	if !strings.Contains(line, "denied") {
+		return "", false
+	}
+	if m := deniedPermission.FindStringSubmatch(line); m != nil {
+		return m[1], true
+	}
+	return strings.TrimSpace(line), true
+}
+
 // Denials lists what agy auto-denied, as reported on stderr.
 func Denials(stderr string) []string {
 	var out []string
 	for _, line := range strings.Split(stderr, "\n") {
-		if !strings.Contains(line, "denied") {
-			continue
-		}
-		if m := deniedPermission.FindStringSubmatch(line); m != nil {
-			out = append(out, m[1])
-		} else {
-			out = append(out, strings.TrimSpace(line))
+		if d, ok := parseDenialLine(line); ok {
+			out = append(out, d)
 		}
 	}
 	return out

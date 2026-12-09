@@ -251,7 +251,7 @@ func buildHydratorDeny(scope HydratorReadScope, checkouts, works, owns, states, 
 		addDenyPath(o)
 	}
 	for _, st := range states {
-		if !overlapsAny(st, checkouts) {
+		if !slices.ContainsFunc(checkouts, func(co string) bool { return hasPathPrefix(co, st) }) {
 			addDenyPath(st)
 			continue
 		}

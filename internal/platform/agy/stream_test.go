@@ -359,3 +359,124 @@ func TestContextTokensExtractionAndRetentionCap(t *testing.T) {
 		t.Fatalf("Parse(singleObj).ContextTokens = %d, want 0", got.ContextTokens)
 	}
 }
+
+func TestStreamStateBoundsOversizedLinesAndResultRetention(t *testing.T) {
+	state := newStreamState(time.Now(), nil, maxRetainedStdout)
+	state.maxLine = 160
+
+	initLine := `{"event":"init","conversation_id":"c-ok"}` + "\n"
+	step1 := `{"event":"step_update","step_index":1,"state":"DONE","usage":{"input_tokens":10,"cache_read_tokens":20,"total_tokens":30}}` + "\n"
+	step2 := `{"event":"step_update","step_index":2,"state":"DONE","usage":{"input_tokens":40,"cache_read_tokens":60,"total_tokens":100}}` + "\n"
+	res1 := `{"event":"result","conversation_id":"c-ok","status":"SUCCESS","structured_output":{"outcome":"done","summary":"ok"},"usage":{"total_tokens":10}}` + "\n"
+	res2 := `{"event":"result","conversation_id":"c-second","status":"ERROR"}` + "\n"
+
+	// 1. Oversized single-chunk line with newline is discarded and trailing valid line parses.
+	state.writeStdout([]byte(strings.Repeat("a", 180) + "\n" + initLine))
+
+	// 2. Chunk-split valid line reassembles cleanly across writes.
+	state.writeStdout([]byte(step1[:50]))
+	state.writeStdout([]byte(step1[50:]))
+
+	// 3. Multi-chunk line exceeding maxLine on its terminating chunk discards cleanly
+	// and resumes parsing the valid line following the newline in the same chunk.
+	state.writeStdout([]byte(strings.Repeat("b", 100)))
+	state.writeStdout([]byte(strings.Repeat("c", 80) + "\n" + step2))
+
+	// 4. Multi-chunk newline-less oversized line enters discard state without retaining
+	// buffered bytes, ignores subsequent newline-less chunks, and resumes after newline.
+	state.writeStdout([]byte(strings.Repeat("d", 100)))
+	state.writeStdout([]byte(strings.Repeat("e", 100)))
+	if len(state.stdoutBuf.buf) != 0 || !state.stdoutBuf.discarding {
+		t.Fatalf("oversized write did not drop buffer into discard mode: len=%d discarding=%v", len(state.stdoutBuf.buf), state.stdoutBuf.discarding)
+	}
+	state.writeStdout([]byte("still-discarded-no-newline"))
+	if len(state.stdoutBuf.buf) != 0 || !state.stdoutBuf.discarding {
+		t.Fatalf("continuation while discarding retained bytes: len=%d discarding=%v", len(state.stdoutBuf.buf), state.stdoutBuf.discarding)
+	}
+	state.writeStdout([]byte("end-discard\n" + res1))
+
+	// 5. Additional terminal result lines past maxLine are not appended to retained stdout.
+	state.writeStdout([]byte(res2))
+
+	// 6. EOF mid-discard must not flush partial discarded bytes.
+	state.writeStdout([]byte(strings.Repeat("z", 200)))
+	collected := state.collect()
+	stdout := string(collected.Stdout)
+	for _, bad := range []string{"aaaa", "bbbb", "dddd", "still-discarded", "zzzz", "c-second"} {
+		if strings.Contains(stdout, bad) {
+			t.Fatalf("retained stdout leaked discarded or capped payload %q:\n%s", bad, stdout)
+		}
+	}
+	if collected.ContextTokens != 100 {
+		t.Fatalf("collected.ContextTokens = %d, want 100", collected.ContextTokens)
+	}
+
+	parsed := Parse(collected)
+	if parsed.Problem() != "" || parsed.Envelope.ConversationID != "c-ok" || parsed.Report.Summary != "ok" || parsed.Envelope.Usage.TotalTokens != 10 {
+		t.Fatalf("Parse(collected) = %+v, problem=%q", parsed, parsed.Problem())
+	}
+
+	// 7. An unterminated result at EOF with exactly maxLine bytes of trimmed JSON
+	// is accepted by lineBuffer and retained for Parse.
+	exactRes := `{"event":"result","conversation_id":"c-exact","status":"SUCCESS","structured_output":{"outcome":"done","summary":"exact"},"usage":{"total_tokens":7}}`
+	exact := newStreamState(time.Now(), nil, maxRetainedStdout)
+	exact.maxLine = len(exactRes)
+	exact.writeStdout([]byte(exactRes))
+	exactParsed := Parse(exact.collect())
+	if exactParsed.Problem() != "" || exactParsed.Envelope.ConversationID != "c-exact" || exactParsed.Report.Summary != "exact" || exactParsed.Envelope.Usage.TotalTokens != 7 {
+		t.Fatalf("Parse(exact-limit EOF result) = %+v, problem=%q", exactParsed, exactParsed.Problem())
+	}
+}
+
+func TestStreamStateOversizedStdoutResetsActivityOnCompletedLines(t *testing.T) {
+	state := newStreamState(time.Now(), nil, maxRetainedStdout)
+	state.maxLine = 64
+
+	hasActivity := func() bool {
+		select {
+		case <-state.activity:
+			return true
+		default:
+			return false
+		}
+	}
+
+	// Single-chunk oversized line completing with newline resets activity while discarding payload.
+	state.writeStdout([]byte(strings.Repeat("a", 80) + "\n"))
+	if !hasActivity() {
+		t.Fatal("single-chunk completed oversized stdout line did not signal activity")
+	}
+
+	// Multi-chunk line exceeding maxLine on its terminating chunk resets activity only on completion.
+	state.writeStdout([]byte(strings.Repeat("b", 40)))
+	if hasActivity() {
+		t.Fatal("unterminated stdout chunk signaled activity before newline")
+	}
+	state.writeStdout([]byte(strings.Repeat("c", 40) + "\n"))
+	if !hasActivity() {
+		t.Fatal("multi-chunk completed oversized stdout line did not signal activity")
+	}
+
+	// Unterminated oversized chunks entering and continuing discard mode do not signal activity,
+	// while the terminating newline exiting discard mode does.
+	state.writeStdout([]byte(strings.Repeat("d", 40)))
+	if hasActivity() {
+		t.Fatal("partial prefix chunk signaled activity")
+	}
+	state.writeStdout([]byte(strings.Repeat("e", 40)))
+	if hasActivity() {
+		t.Fatal("unterminated chunk entering discard mode signaled activity")
+	}
+	state.writeStdout([]byte("still-discarded"))
+	if hasActivity() {
+		t.Fatal("unterminated chunk continuing discard mode signaled activity")
+	}
+	state.writeStdout([]byte("end-discard\n"))
+	if !hasActivity() {
+		t.Fatal("terminating newline exiting discard mode did not signal activity")
+	}
+
+	if got := state.collect(); len(got.Stdout) != 0 {
+		t.Fatalf("oversized discarded lines leaked retained stdout: %q", string(got.Stdout))
+	}
+}
