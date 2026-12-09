@@ -1,0 +1,648 @@
+package agy
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestReadOnlyAndSlotSettingsIsolatePermissions(t *testing.T) {
+	var ro inlineSettings
+	if err := json.Unmarshal([]byte(ReadOnlySettings()), &ro); err != nil {
+		t.Fatal(err)
+	}
+	if len(ro.Permissions.Allow) != 0 {
+		t.Fatalf("ReadOnlySettings allow = %q, want empty", ro.Permissions.Allow)
+	}
+	wantRO := []string{"write_file(*)", "command(*)", "mcp(*)"}
+	if !slices.Equal(ro.Permissions.Deny, wantRO) {
+		t.Fatalf("ReadOnlySettings deny = %q, want %q", ro.Permissions.Deny, wantRO)
+	}
+
+	raw, err := SlotSettings("/var/agy/work/", "/var/agy/state/", "PROJ-123", 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slot inlineSettings
+	if err := json.Unmarshal([]byte(raw), &slot); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"write_file(/var/agy/work/slot-2/proj-123)"}, TreeCommandRules()...)
+	if !slices.Equal(slot.Permissions.Allow, want) {
+		t.Fatalf("SlotSettings allow = %q, want %q", slot.Permissions.Allow, want)
+	}
+	wantDeny := []string{
+		"mcp(*)",
+		"write_file(/var/agy/work/slot-1)",
+		"read_file(/var/agy/work/slot-1)",
+		"write_file(/var/agy/work/slot-3)",
+		"read_file(/var/agy/work/slot-3)",
+		"read_file(/var/agy/state/plans)",
+		"write_file(/var/agy/state)",
+	}
+	if !slices.Equal(slot.Permissions.Deny, wantDeny) {
+		t.Fatalf("SlotSettings deny = %q, want %q", slot.Permissions.Deny, wantDeny)
+	}
+	if slices.Contains(slot.Permissions.Deny, "read_file(/var/agy/work/slot-2)") || slices.Contains(slot.Permissions.Deny, "write_file(/var/agy/work/slot-2)") {
+		t.Fatalf("SlotSettings denied own slot: %q", slot.Permissions.Deny)
+	}
+
+	rawEmptyTask, err := SlotSettings("/var/agy/work/", "/var/agy/state/", "", 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(rawEmptyTask), &slot); err != nil {
+		t.Fatal(err)
+	}
+	wantEmptyTask := append([]string{"write_file(/var/agy/work/slot-2)"}, TreeCommandRules()...)
+	if !slices.Equal(slot.Permissions.Allow, wantEmptyTask) {
+		t.Fatalf("SlotSettings(empty taskID) allow = %q, want %q", slot.Permissions.Allow, wantEmptyTask)
+	}
+
+	for _, tc := range []struct {
+		work, state, taskID string
+		slot, maxSlots      int
+		extra               []string
+	}{
+		{"relative/work", "/var/agy/state", "KW-1", 1, 3, nil},
+		{"/", "/var/agy/state", "KW-1", 1, 3, nil},
+		{"/var/agy/work(bad)", "/var/agy/state", "KW-1", 1, 3, nil},
+		{"/var/agy/work", "relative/state", "KW-1", 1, 3, nil},
+		{"/var/agy/work", "/", "KW-1", 1, 3, nil},
+		{"/var/agy/work", "/var/agy/state(bad)", "KW-1", 1, 3, nil},
+		{"/var/agy/work", "/var/agy/state", "../escape", 1, 3, nil},
+		{"/var/agy/work", "/var/agy/state", "sub/id", 1, 3, nil},
+		{"/var/agy/work", "/var/agy/state", "bad(id)", 1, 3, nil},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 0, 3, nil},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 4, 3, nil},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 1, 0, nil},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{""}},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{"relative/staged"}},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{"/"}},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{"/var/agy/staged(bad)"}},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{"/var/agy/state/plans"}},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{"/var/agy"}},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{"/var/agy/work"}},
+		{"/var/agy/work", "/var/agy/state", "KW-1", 2, 3, []string{"/var/agy/work/slot-1/diffs"}},
+	} {
+		if got, err := SlotSettings(tc.work, tc.state, tc.taskID, tc.slot, tc.maxSlots, tc.extra...); err == nil {
+			t.Errorf("SlotSettings(%q, %q, %q, %d, %d, %q) = %q, nil; want error", tc.work, tc.state, tc.taskID, tc.slot, tc.maxSlots, tc.extra, got)
+		}
+	}
+
+	withStaged, err := SlotSettings("/var/agy/work/", "/var/agy/state/", "KW-1", 2, 3, "/var/agy/staged/t1/", "/var/agy/staged/t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(withStaged), &slot); err != nil {
+		t.Fatal(err)
+	}
+	wantAllow := append([]string{"write_file(/var/agy/work/slot-2/kw-1)"}, TreeCommandRules()...)
+	wantAllow = append(wantAllow, "read_file(/var/agy/staged/t1)")
+	if !slices.Equal(slot.Permissions.Allow, wantAllow) {
+		t.Fatalf("SlotSettings(staged) allow = %q, want %q", slot.Permissions.Allow, wantAllow)
+	}
+	if !slices.Contains(slot.Permissions.Deny, "write_file(/var/agy/staged/t1)") {
+		t.Fatalf("SlotSettings(staged) deny = %q, missing write_file deny on staged dir", slot.Permissions.Deny)
+	}
+
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "work")
+	stateDir := filepath.Join(tmp, "state")
+	realStaged := filepath.Join(tmp, "real-staged")
+	if err := os.MkdirAll(filepath.Join(stateDir, "plans"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realStaged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resolvedRealStaged, err := filepath.EvalSymlinks(realStaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkStaged := filepath.Join(tmp, "link-staged")
+	if err := os.Symlink(realStaged, linkStaged); err != nil {
+		t.Fatal(err)
+	}
+	withLink, err := SlotSettings(workDir, stateDir, "KW-1", 2, 3, linkStaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(withLink), &slot); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"read_file(" + linkStaged + ")", "read_file(" + resolvedRealStaged + ")"} {
+		if !slices.Contains(slot.Permissions.Allow, want) {
+			t.Fatalf("SlotSettings(symlink) allow = %q, missing %q", slot.Permissions.Allow, want)
+		}
+	}
+	for _, want := range []string{"write_file(" + linkStaged + ")", "write_file(" + resolvedRealStaged + ")"} {
+		if !slices.Contains(slot.Permissions.Deny, want) {
+			t.Fatalf("SlotSettings(symlink) deny = %q, missing %q", slot.Permissions.Deny, want)
+		}
+	}
+	evilStateLink := filepath.Join(tmp, "evil-state")
+	if err := os.Symlink(filepath.Join(stateDir, "plans"), evilStateLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SlotSettings(workDir, stateDir, "KW-1", 2, 3, evilStateLink); err == nil {
+		t.Fatal("SlotSettings accepted read-only symlink pointing into state root")
+	}
+
+	// Both /tmp and /private/tmp aliases are permitted for read_file and denied
+	// for write_file regardless of which spelling was passed, and overlap checks
+	// reject staged dirs matching an alias of the state or work root.
+	for _, dir := range []string{"/tmp/agy-staged-logs", "/private/tmp/agy-staged-logs"} {
+		withAlias, err := SlotSettings("/var/agy/work", "/var/agy/state", "KW-1", 2, 3, dir)
+		if err != nil {
+			t.Fatalf("SlotSettings(%q) = %v", dir, err)
+		}
+		if err := json.Unmarshal([]byte(withAlias), &slot); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"read_file(/tmp/agy-staged-logs)", "read_file(/private/tmp/agy-staged-logs)"} {
+			if !slices.Contains(slot.Permissions.Allow, want) {
+				t.Fatalf("SlotSettings(%q) allow = %q, missing %q", dir, slot.Permissions.Allow, want)
+			}
+		}
+		for _, want := range []string{"write_file(/tmp/agy-staged-logs)", "write_file(/private/tmp/agy-staged-logs)"} {
+			if !slices.Contains(slot.Permissions.Deny, want) {
+				t.Fatalf("SlotSettings(%q) deny = %q, missing %q", dir, slot.Permissions.Deny, want)
+			}
+		}
+	}
+	if _, err := SlotSettings("/var/agy/work", "/tmp/agy-state", "KW-1", 2, 3, "/private/tmp/agy-state/plans"); err == nil {
+		t.Fatal("SlotSettings accepted /private/tmp alias overlapping /tmp state root")
+	}
+	unsandboxedRaw, err := SlotSettingsForMode(false, "/var/agy/work", "/var/agy/state", "KW-1", 1, 2)
+	if err != nil {
+		t.Fatalf("SlotSettingsForMode(false) error: %v", err)
+	}
+	var unsandboxed struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(unsandboxedRaw), &unsandboxed); err != nil {
+		t.Fatalf("unmarshal unsandboxed settings: %v", err)
+	}
+	if !slices.Equal(unsandboxed.Permissions.Allow, []string{"write_file(/var/agy/work/slot-1/kw-1)"}) {
+		t.Fatalf("SlotSettingsForMode(false) allow = %v; want write_file only without TreeCommandRules", unsandboxed.Permissions.Allow)
+	}
+}
+
+func TestTreeCommandRulesConfinePathsAndShell(t *testing.T) {
+	rules := TreeCommandRules()
+	if len(rules) != 6 {
+		t.Fatalf("len(TreeCommandRules()) = %d, want 6", len(rules))
+	}
+	var compiled []*regexp.Regexp
+	for _, rule := range rules {
+		expr, ok := strings.CutPrefix(strings.TrimSuffix(rule, ")"), "command(regex:")
+		if !ok {
+			t.Fatalf("unexpected rule format %q", rule)
+		}
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			t.Fatalf("compile %q: %v", rule, err)
+		}
+		compiled = append(compiled, re)
+	}
+	matchesAny := func(cmd string) bool {
+		for _, re := range compiled {
+			if re.MatchString(cmd) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, allowed := range []string{
+		"ls",
+		"ls .",
+		"ls -la",
+		"ls -1 -a cmd/agy-orchestrator internal/page/",
+		"ls -R internal",
+		"find .",
+		"find cmd/agy-orchestrator -type f",
+		"find internal -maxdepth 2 -type d",
+		"find cmd internal -mindepth 1 -maxdepth 2 -type f",
+		"find . -name schedule_test.go",
+		"grep -rn internal/app .",
+		"grep -rn github.com/jkjamies/agy-sdlc/internal/page cmd internal",
+		"grep -rl -F shared-user internal/",
+		"grep -n secrets internal/run/run.go",
+		"grep -rn -F 'Triage(' internal/",
+		"grep -rn -E '^func Test' internal/",
+		"grep -rnE 'foo|bar' internal/",
+		`grep -n "Results:" cmd/agy-orchestrator/main.go`,
+		"grep -n '+1' internal/platform/task/task.go",
+		"grep -rn 'Usage()' internal/",
+		"grep -rn -F -- '-flag' internal/",
+		`grep -rn -F -- "-flag" internal/`,
+		"grep -rn -- token internal/",
+		"grep -rn 'a $HOME `id` \\ !' internal/",
+		"mkdir internal/worker",
+		"mkdir -p internal/platform internal/worker internal/orchestrator internal/check",
+		"mv internal/agy internal/worker/agy",
+		"mv -f internal/agy internal/gitx internal/worker/",
+		"mv .coderabbit.yaml .coderabbit.yml",
+		"rm -f old.go",
+		"rm -f internal/old/a.go internal/old/b.go",
+		"rm -rf internal/old/",
+		"rm -fr .agents/skills/old",
+	} {
+		if !matchesAny(allowed) {
+			t.Errorf("TreeCommandRules rejected allowed command %q", allowed)
+		}
+	}
+
+	for _, blocked := range []string{
+		"ls /etc",
+		"ls ..",
+		"ls ../slot-1",
+		"ls -L internal",
+		"ls *.go",
+		"find /etc -type f",
+		"find .. -type f",
+		"find -L .",
+		"find . -delete",
+		"find . -exec sh -c id ;",
+		"find . -name *.go",
+		"grep -rn foo",
+		"grep -f /etc/passwd .",
+		"grep -R foo .",
+		"grep -L foo .",
+		"grep -H foo .",
+		"grep -d recurse foo .",
+		"grep -D read foo .",
+		"grep --file=/etc/passwd foo .",
+		"grep --exclude-from=/etc/passwd foo .",
+		"grep -rn -flag .",
+		"grep -rn '-R' .",
+		"grep -rn '-f' .",
+		"grep -rn '--file=/etc/passwd' .",
+		`grep -rn "-R" .`,
+		`grep -rn "--file=/etc/passwd" .`,
+		"grep -rn -- -flag .",
+		"grep -rn '' internal/",
+		"grep -rn -- '' internal/",
+		`grep -rn "" internal/`,
+		`grep -rn -- "" internal/`,
+		"grep -rn 'foo'; id",
+		"grep -rn 'foo' internal/; id",
+		"grep -rn 'foo'\\''bar' internal/",
+		`grep -rn "$(id)" internal/`,
+		"grep -rn \"`id`\" internal/",
+		`grep -rn "$HOME" internal/`,
+		`grep -rn "foo\bar" internal/`,
+		`grep -rn "foo!" internal/`,
+		"grep -rn 'foo\nbar' internal/",
+		"grep -rn 'foo\rbar' internal/",
+		"grep -rn 'foo\x00bar' internal/",
+		"grep -rn 'foo\tbar' internal/",
+		"grep -rn \"foo\nbar\" internal/",
+		"grep -rn \"foo\x7fbar\" internal/",
+		"grep -rn foo /etc/passwd",
+		"grep -rn foo .git",
+		"grep -rn -F 'Triage(' .git",
+		"grep -rn -F 'Triage(' .GIT/config",
+		"grep -rn -F 'Triage(' ../secret",
+		"grep -rn -F 'Triage(' /etc/passwd",
+		"grep -rn -F 'Triage(' ~/secret",
+		"grep -rn -F 'Triage(' internal/*.go",
+		"grep -rn -F 'Triage(' 'internal/'",
+		"grep -rn -F -- '-flag' /etc/passwd",
+		"grep -rn -F 'Triage('",
+		"rm old.go",
+		"rm -r internal/old",
+		"rm -rf /",
+		"rm -rf .",
+		"rm -rf ..",
+		"rm -rf ./internal",
+		"rm -rf ../slot-1",
+		"rm -rf internal/../etc",
+		"mv /etc/passwd local",
+		"mv local /tmp/out",
+		"mv internal/agy",
+		"mv --target-directory=/tmp a b",
+		"rm --no-preserve-root a",
+		"rm -rf internal/*",
+		"mkdir -p a && git push",
+		"mv a b; sh -c id",
+		"rm -f a | sh",
+		"rm -f $(id)",
+		"rm -f `id`",
+		"rm -f 'a b'",
+		`rm -f "a b"`,
+		"rm a",
+		"git mv a b",
+		"git status",
+	} {
+		if matchesAny(blocked) {
+			t.Errorf("TreeCommandRules matched unsafe command %q", blocked)
+		}
+	}
+}
+
+func TestTreeCommandRulesRejectGitSegmentAndAllowGitMetadataFiles(t *testing.T) {
+	var res []*regexp.Regexp
+	for _, r := range TreeCommandRules() {
+		expr := strings.TrimSuffix(strings.TrimPrefix(r, "command(regex:"), ")")
+		res = append(res, regexp.MustCompile(expr))
+	}
+	matchesAny := func(cmd string) bool {
+		return slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(cmd) })
+	}
+	for _, allow := range []string{
+		"mkdir -p .agents/skills/new-skill",
+		"mv .gitignore .gitignore.bak",
+		"rm -f .gitattributes .gitkeep .gitmodules",
+		"mkdir -p .github/workflows",
+		"mv foo..bar.txt .g/x",
+		"rm -rf .gi/sub",
+	} {
+		if !matchesAny(allow) {
+			t.Errorf("TreeCommandRules rejected allowed command %q", allow)
+		}
+	}
+	for _, deny := range []string{
+		"rm -rf .git",
+		"mv .git .git_bak",
+		"mv .GIT .git_bak",
+		"mkdir -p .git/hooks",
+		"mkdir -p sub/.git/hooks",
+		"rm -rf .git.",
+		"mkdir -p a/../b",
+		"mkdir -p a/.",
+		"mkdir a\nrm -rf /",
+		"mkdir a\rrm -rf /",
+	} {
+		if matchesAny(deny) {
+			t.Errorf("TreeCommandRules matched disallowed command %q", deny)
+		}
+	}
+}
+
+func TestReadOnlySettingsWithDirs(t *testing.T) {
+	t.Parallel()
+	plain, err := ReadOnlySettingsWithDirs("/tmp/state", "/tmp/work")
+	if err != nil {
+		t.Fatalf("ReadOnlySettingsWithDirs(no dirs) = %v", err)
+	}
+	if plain != ReadOnlySettings() {
+		t.Fatalf("ReadOnlySettingsWithDirs(no dirs) = %s, want %s", plain, ReadOnlySettings())
+	}
+
+	got, err := ReadOnlySettingsWithDirs("/var/state", "/var/work", "/tmp/agy-ctx-123")
+	if err != nil {
+		t.Fatalf("ReadOnlySettingsWithDirs(/tmp/agy-ctx-123) = %v", err)
+	}
+	var parsed inlineSettings
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "read_file(/tmp/agy-ctx-123)") || !slices.Contains(parsed.Permissions.Allow, "read_file(/private/tmp/agy-ctx-123)") {
+		t.Fatalf("missing read_file allow rules: %+v", parsed.Permissions.Allow)
+	}
+	for _, wantDeny := range []string{"write_file(*)", "command(*)", "mcp(*)", "write_file(/tmp/agy-ctx-123)", "write_file(/private/tmp/agy-ctx-123)"} {
+		if !slices.Contains(parsed.Permissions.Deny, wantDeny) {
+			t.Fatalf("missing deny rule %q in %+v", wantDeny, parsed.Permissions.Deny)
+		}
+	}
+
+	if _, err := ReadOnlySettingsWithDirs("/tmp/state", "/tmp/work", "/tmp/state/context"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed dir inside state root")
+	}
+	if _, err := ReadOnlySettingsWithDirs("/tmp/state", "/tmp/work", "/tmp/work/slot-1"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed dir inside work root")
+	}
+	if _, err := ReadOnlySettingsWithDirs("relative/state", "/tmp/work", "/tmp/agy-ctx-123"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed relative state root")
+	}
+	if _, err := ReadOnlySettingsWithDirs("/tmp/state", "relative/work", "/tmp/agy-ctx-123"); err == nil {
+		t.Fatal("ReadOnlySettingsWithDirs allowed relative work root")
+	}
+}
+
+func TestHydratorSettingsScopesExactMCPTools(t *testing.T) {
+	t.Parallel()
+	raw, err := HydratorSettings([]string{
+		"coderabbit_coderabbit/get_architecture_capabilities",
+		"google-developer-knowledge/search_documents",
+		"google-developer-knowledge/search_documents",
+		"google-developer-knowledge/get_documents",
+	})
+	if err != nil {
+		t.Fatalf("HydratorSettings(valid) = %v", err)
+	}
+	var parsed inlineSettings
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.ToolPermission != "request-review" {
+		t.Fatalf("HydratorSettings toolPermission = %q, want request-review", parsed.ToolPermission)
+	}
+	wantAllow := []string{
+		"mcp(coderabbit_coderabbit/get_architecture_capabilities)",
+		"mcp(google-developer-knowledge/get_documents)",
+		"mcp(google-developer-knowledge/search_documents)",
+	}
+	if !slices.Equal(parsed.Permissions.Allow, wantAllow) {
+		t.Fatalf("HydratorSettings allow = %q, want %q", parsed.Permissions.Allow, wantAllow)
+	}
+	wantDeny := []string{
+		"write_file(*)",
+		"command(*)",
+		"read_file(*)",
+		"read_url(*)",
+		"execute_url(*)",
+		"download_url(*)",
+	}
+	if !slices.Equal(parsed.Permissions.Deny, wantDeny) {
+		t.Fatalf("HydratorSettings deny = %q, want %q", parsed.Permissions.Deny, wantDeny)
+	}
+	if slices.Contains(parsed.Permissions.Deny, "mcp(*)") {
+		t.Fatalf("HydratorSettings must not include mcp(*) in deny: %q", parsed.Permissions.Deny)
+	}
+
+	for _, bad := range [][]string{
+		nil,
+		{},
+		{"*"},
+		{"google-developer-knowledge/*"},
+		{"*/search_documents"},
+		{"google-developer-knowledge"},
+		{"a/b/c"},
+		{"../evil/tool"},
+		{"srv/tool(x)"},
+		{" srv/tool"},
+	} {
+		if got, err := HydratorSettings(bad); err == nil {
+			t.Errorf("HydratorSettings(%q) = %q, nil; want error", bad, got)
+		}
+	}
+}
+
+func TestHydratorSettingsWithScope(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	stateRoot := filepath.Join(root, "state")
+	workRoot := filepath.Join(root, "work")
+	ownRoot := filepath.Join(root, "own")
+	planDir := filepath.Join(stateRoot, "plans", "plan-123")
+	checkout := filepath.Join(planDir, "work", "repo")
+	staged := filepath.Join(root, "agy-ctx-abc")
+	for _, d := range []string{
+		checkout,
+		filepath.Join(planDir, "git"),
+		filepath.Join(stateRoot, "copies"),
+		filepath.Join(stateRoot, "locks"),
+		filepath.Join(stateRoot, "plans", "plan-other"),
+		workRoot,
+		ownRoot,
+		staged,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := HydratorSettingsWithScope(
+		[]string{"knowledge-catalog/search_entries"},
+		HydratorReadScope{
+			Checkout:     checkout,
+			ReadOnlyDirs: []string{staged},
+			StateRoot:    stateRoot,
+			WorkRoot:     workRoot,
+			OwnRoot:      ownRoot,
+		},
+	)
+	if err != nil {
+		t.Fatalf("HydratorSettingsWithScope = %v", err)
+	}
+	var parsed inlineSettings
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "mcp(knowledge-catalog/search_entries)") {
+		t.Fatalf("missing MCP allow rule: %q", parsed.Permissions.Allow)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "read_file("+checkout+")") {
+		t.Fatalf("missing checkout read_file allow rule: %q", parsed.Permissions.Allow)
+	}
+	if !slices.Contains(parsed.Permissions.Allow, "read_file("+staged+")") {
+		t.Fatalf("missing staged dir read_file allow rule: %q", parsed.Permissions.Allow)
+	}
+	if slices.Contains(parsed.Permissions.Deny, "read_file(*)") {
+		t.Fatalf("scoped hydrator settings must not deny read_file(*): %q", parsed.Permissions.Deny)
+	}
+	for _, mustDeny := range []string{
+		"write_file(*)",
+		"command(*)",
+		"read_url(*)",
+		"execute_url(*)",
+		"download_url(*)",
+		"read_file(.env*)",
+		"read_file(**/.env*)",
+		"read_file(*.pem)",
+		"read_file(**/*.pem)",
+		"read_file(*.key)",
+		"read_file(**/*.key)",
+		"read_file(" + workRoot + ")",
+		"read_file(" + ownRoot + ")",
+		"read_file(" + filepath.Join(stateRoot, "copies") + ")",
+		"read_file(" + filepath.Join(stateRoot, "locks") + ")",
+		"read_file(" + filepath.Join(stateRoot, "plans", "plan-other") + ")",
+		"read_file(" + filepath.Join(planDir, "git") + ")",
+	} {
+		if !slices.Contains(parsed.Permissions.Deny, mustDeny) {
+			t.Errorf("scoped hydrator settings missing deny %q in %q", mustDeny, parsed.Permissions.Deny)
+		}
+	}
+	for _, mustNotDeny := range []string{
+		"read_file(" + stateRoot + ")",
+		"read_file(" + filepath.Join(stateRoot, "plans") + ")",
+		"read_file(" + planDir + ")",
+	} {
+		if slices.Contains(parsed.Permissions.Deny, mustNotDeny) {
+			t.Errorf("scoped hydrator settings must not wholesale-deny checkout ancestor %q: %q", mustNotDeny, parsed.Permissions.Deny)
+		}
+	}
+	if _, err := HydratorSettingsWithScope([]string{"knowledge-catalog/search_entries"}, HydratorReadScope{Checkout: "relative/path"}); err == nil {
+		t.Fatal("HydratorSettingsWithScope(relative checkout) = nil, want error")
+	}
+	for _, badScope := range []HydratorReadScope{
+		{Checkout: checkout, StateRoot: "relative/state"},
+		{Checkout: checkout, WorkRoot: "relative/work"},
+		{Checkout: checkout, OwnRoot: "relative/own"},
+		{Checkout: filepath.Join(workRoot, "slot-1"), WorkRoot: workRoot},
+		{Checkout: filepath.Join(ownRoot, "sub"), OwnRoot: ownRoot},
+		{Checkout: stateRoot, StateRoot: stateRoot},
+		{Checkout: filepath.Join(stateRoot, "plans"), StateRoot: stateRoot},
+		{Checkout: checkout, StateRoot: stateRoot, ReadOnlyDirs: []string{"relative/staged"}},
+	} {
+		if _, err := HydratorSettingsWithScope([]string{"knowledge-catalog/search_entries"}, badScope); err == nil {
+			t.Errorf("HydratorSettingsWithScope(%+v) = nil, want error", badScope)
+		}
+	}
+
+	// Checkout outside stateRoot denies stateRoot wholesale; duplicate ReadOnlyDirs deduplicate.
+	outsideCO := filepath.Join(root, "outside-checkout")
+	if err := os.MkdirAll(outsideCO, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideRaw, err := HydratorSettingsWithScope(
+		[]string{"knowledge-catalog/search_entries"},
+		HydratorReadScope{
+			Checkout:     outsideCO,
+			ReadOnlyDirs: []string{staged, staged},
+			StateRoot:    stateRoot,
+		},
+	)
+	if err != nil {
+		t.Fatalf("HydratorSettingsWithScope(outside checkout) = %v", err)
+	}
+	var outsideParsed inlineSettings
+	if err := json.Unmarshal([]byte(outsideRaw), &outsideParsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(outsideParsed.Permissions.Deny, "read_file("+stateRoot+")") {
+		t.Fatalf("outside checkout must deny stateRoot wholesale: %q", outsideParsed.Permissions.Deny)
+	}
+
+	// Sibling with parentheses in name is ignored by addDenyPath, and checkout under
+	// a hydratorStateSubdirs prefix skips denying its own ancestor directory.
+	subState := filepath.Join(root, "state-sub")
+	subCO := filepath.Join(subState, "context", "nested")
+	for _, d := range []string{subCO, filepath.Join(subState, "bad(dir)")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	subRaw, err := HydratorSettingsWithScope(
+		[]string{"knowledge-catalog/search_entries"},
+		HydratorReadScope{Checkout: subCO, StateRoot: subState},
+	)
+	if err != nil {
+		t.Fatalf("HydratorSettingsWithScope(subdir checkout) = %v", err)
+	}
+	var subParsed inlineSettings
+	if err := json.Unmarshal([]byte(subRaw), &subParsed); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(subParsed.Permissions.Deny, "read_file("+filepath.Join(subState, "context")+")") {
+		t.Fatalf("subdir checkout must not deny its own ancestor: %q", subParsed.Permissions.Deny)
+	}
+
+	// Direct guard check on denyStateSiblings when checkout equals or sits outside stateRoot.
+	var called int
+	denyStateSiblings(stateRoot, stateRoot, func(string) { called++ })
+	denyStateSiblings(stateRoot, outsideCO, func(string) { called++ })
+	if called != 0 {
+		t.Fatalf("denyStateSiblings called %d times for non-descendant paths, want 0", called)
+	}
+}
