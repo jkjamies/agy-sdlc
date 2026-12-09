@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1188,5 +1190,147 @@ func TestShowPrintsPerRoundChecksAndReviewHistoryInAscendingOrder(t *testing.T) 
 		if !strings.Contains(gotMP, want) {
 			t.Errorf("describeMultiPass missing %q:\n%s", want, gotMP)
 		}
+	}
+}
+
+func TestBuildMultiPassSummaryAggregatesPassesAndSkipsDuplicateLive(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	rec := store.Record{ID: "KW-90", State: store.Queued, Task: task.Task{ID: "KW-90", Resume: true}}
+
+	if _, ok := buildMultiPassSummary(rec, []store.Run{{TaskID: "KW-90"}}, nil, nil, now); ok {
+		t.Fatal("buildMultiPassSummary(single pass without archives) = true, want false")
+	}
+
+	p1Start := now.Add(-15 * time.Minute)
+	p1End := now.Add(-10 * time.Minute)
+	runs := []store.Run{
+		{Stage: "plan", Outcome: "planned", Rounds: 1, AgentSeconds: 10, Usage: task.Usage{Input: 50, Output: 10}},
+		{TaskID: "KW-90", Mode: "implementing", FinishedAt: p1End, Outcome: "failed", Rounds: 1, Usage: task.Usage{Input: 100, Output: 20}},
+		{TaskID: "KW-90", FinishedAt: now.Add(-5 * time.Minute), Outcome: "failed", Rounds: 2, AgentSeconds: 30, Usage: task.Usage{Input: 200, Output: 40}},
+	}
+	passes := []flow.PassLeft{
+		{Seq: 1, Left: flow.Left{TaskID: "KW-90", StartedAt: p1Start, FinishedAt: p1End, Outcome: "failed", Rounds: []flow.RoundSummary{{N: 1}}}},
+	}
+	dupLive := &flow.Progress{TaskID: "KW-90", StartedAt: p1Start, Round: 1, Usage: task.Usage{Input: 999}}
+	sum, ok := buildMultiPassSummary(rec, runs, passes, dupLive, now)
+	if !ok {
+		t.Fatal("buildMultiPassSummary = false, want true")
+	}
+	if sum.totalPasses != 3 || sum.totalRounds != 4 {
+		t.Fatalf("totals = %d passes, %d rounds; want 3, 4", sum.totalPasses, sum.totalRounds)
+	}
+	if sum.totalUsage != (task.Usage{Input: 350, Output: 70}) {
+		t.Fatalf("totalUsage = %+v, want {Input:350 Output:70}", sum.totalUsage)
+	}
+	if len(sum.rows) != 3 || sum.rows[0].label != "plan" || sum.rows[1].mode != "implementing" || sum.rows[2].mode != "continue" {
+		t.Fatalf("rows = %+v", sum.rows)
+	}
+}
+
+func TestMatchShowLeftSeparatesUncollectedAndPreservedOutputs(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	run := store.Run{TaskID: "KW-91", FinishedAt: now.Add(-10 * time.Minute)}
+	arch := []flow.PassLeft{{Seq: 1, Left: flow.Left{TaskID: "KW-91", FinishedAt: run.FinishedAt, Reason: "archived"}}}
+
+	// Exact match pairs run with l and leaves separateOut nil.
+	runLeft, sep := matchShowLeft(run, flow.Left{TaskID: "KW-91", FinishedAt: run.FinishedAt, Reason: "same"}, arch)
+	if runLeft == nil || runLeft.Reason != "same" || sep != nil {
+		t.Fatalf("exact match = (%+v, %+v)", runLeft, sep)
+	}
+
+	// Newer uncollected output renders separately alongside the archived run output.
+	runLeft, sep = matchShowLeft(run, flow.Left{TaskID: "KW-91", FinishedAt: now, Reason: "newer"}, arch)
+	if runLeft == nil || runLeft.Reason != "archived" || sep == nil || sep.Reason != "newer" {
+		t.Fatalf("newer output = (%+v, %+v)", runLeft, sep)
+	}
+
+	// Older output when archive matches the run is omitted from separateOut.
+	runLeft, sep = matchShowLeft(run, flow.Left{TaskID: "KW-91", FinishedAt: now.Add(-20 * time.Minute), Reason: "older"}, arch)
+	if runLeft == nil || runLeft.Reason != "archived" || sep != nil {
+		t.Fatalf("older output with archive = (%+v, %+v)", runLeft, sep)
+	}
+
+	// Unmatched output without archive renders as separateOut only.
+	runLeft, sep = matchShowLeft(run, flow.Left{TaskID: "KW-91", FinishedAt: now.Add(-20 * time.Minute), Reason: "preserved"}, nil)
+	if runLeft != nil || sep == nil || sep.Reason != "preserved" {
+		t.Fatalf("unmatched preserved output = (%+v, %+v)", runLeft, sep)
+	}
+}
+
+func TestPlanDisplayStageAndListDisplayState(t *testing.T) {
+	cases := []struct {
+		name  string
+		state store.State
+		stage string
+		want  string
+	}{
+		{"found hydrate", store.Found, store.StageHydrate, task.StageHydrating},
+		{"found hydrating", store.Found, " Hydrating ", task.StageHydrating},
+		{"found plan", store.Found, store.StagePlan, task.StagePlanning},
+		{"found planning", store.Found, task.StagePlanning, task.StagePlanning},
+		{"found default triage", store.Found, "triage", task.StageTriaging},
+		{"triaged hydrate", store.Triaged, store.StageHydrate, task.StageHydrating},
+		{"triaged default plan", store.Triaged, "", task.StagePlanning},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := planDisplayStage(tc.state, tc.stage); got != tc.want {
+				t.Errorf("planDisplayStage(%q, %q) = %q, want %q", tc.state, tc.stage, got, tc.want)
+			}
+		})
+	}
+
+	e, _, _, _ := pageEnv(t)
+	dirs, err := e.dirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	plansDir := filepath.Join(dirs.Outputs.State, "plans")
+	if err := os.MkdirAll(plansDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(task.PlanProgress{RecordID: "KW-92", Stage: store.StageHydrate, StartedAt: now, UpdatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plansDir, "kw-92.progress.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := store.Record{ID: "KW-92", State: store.Triaged}
+	if got := listDisplayState(dirs, queue.Snapshot{}, nil, rec, now); got != task.StageHydrating {
+		t.Errorf("listDisplayState(active) = %q, want %q", got, task.StageHydrating)
+	}
+	if got := listDisplayState(dirs, queue.Snapshot{Paused: true}, nil, rec, now); got != string(store.Triaged) {
+		t.Errorf("listDisplayState(paused) = %q, want %q", got, store.Triaged)
+	}
+}
+
+func TestRenderShowPreservesErrorPrecedenceAndFallbacks(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	rec := store.Record{ID: "KW-93", State: store.Queued}
+
+	var buf bytes.Buffer
+	err := renderShow(&buf, &showInput{rec: rec, now: now, progErr: errors.New("bad progress")})
+	if err == nil || !strings.Contains(err.Error(), "KW-93's live progress can't be read: bad progress") {
+		t.Fatalf("renderShow(progErr) = %v", err)
+	}
+
+	buf.Reset()
+	err = renderShow(&buf, &showInput{rec: rec, now: now, planErr: errors.New("bad plan")})
+	if err == nil || !strings.Contains(err.Error(), "KW-93's live planning progress can't be read: bad plan") {
+		t.Fatalf("renderShow(planErr) = %v", err)
+	}
+
+	buf.Reset()
+	err = renderShow(&buf, &showInput{
+		rec:     rec,
+		now:     now,
+		hasRun:  true,
+		leftErr: errors.New("missing result"),
+		progErr: errors.New("ignored when hasRun"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "what KW-93's last run left can't be read: missing result") {
+		t.Fatalf("renderShow(hasRun + leftErr + progErr) = %v", err)
 	}
 }
