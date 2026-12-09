@@ -35,16 +35,16 @@ is a package of its own because no package may import a command
   under `<work>/slot-<slot>/<task-id>` (verifying `<work>/slot-<slot>` is a
   real directory, while keeping `<state>/<task-id>` under the per-task
   `task-<id>` lock), writes a slot-private report schema
-  `<state>/schemas/slot-<slot>-<schema>.json`, stages a task-scoped read-only
-  `/tmp/agy-diff-*` directory via `run.MakeDiffDir` when `pr.base_sha` is
-  set or `t.Resume` is true and a task-scoped read-only `/tmp/agy-logs-*` directory via
+  `<state>/schemas/slot-<slot>-<schema>.json`, unconditionally stages a
+  task-scoped read-only `/tmp/agy-diff-*` directory via `run.MakeDiffDir` and a
+  task-scoped read-only `/tmp/agy-logs-*` directory via
   `run.MakeLogDir` on every task (removing both on exit), passes session-scoped
   `agy.SlotSettingsForMode(w.Sandbox, ...)` (`--settings`, scoping `write_file` to
   `<work>/slot-<slot>/<lower(task.ID)>` without trailing slashes, granting
   `TreeCommandRules()` only when `w.Sandbox` is true and setting
   `run.Deps.UnsandboxedAgent = !w.Sandbox` otherwise, and including
   any `Worker.ReadOnlyDirs`, any staged `/tmp/agy-ctx-*` attachment directory (`0700` dir, `0400` SHA-256-verified files fetched via `AttachmentQueue` or `Worker.AttachmentFetcher`) forwarded to `run.Deps.ContextDir`, the log staging directory forwarded to
-  `run.Deps.LogDir`, and any base-sync or resume diff directory forwarded to
+  `run.Deps.LogDir`, and the diff staging directory forwarded to
   `run.Deps.DiffDir` and `run.Deps.ReadOnlyDirs`) on `agy.Runner`
   ([agy](/modules/agy.md)),
   and picks the model: the task's budget's, which the orchestrator chose for

@@ -297,6 +297,9 @@ func TestPromptsBriefResumeResolveAndSyncFormatting(t *testing.T) {
 	if got := Clip("abc😀def", 5); !strings.HasPrefix(got, "abc\n…(truncated)") {
 		t.Fatalf("Clip() = %q", got)
 	}
+	if got := clipSingleLine("abc😀def", 5); got != "abc" {
+		t.Fatalf("clipSingleLine() = %q", got)
+	}
 	if got := shortSHA("abcd"); got != "abcd" {
 		t.Fatalf("shortSHA = %q", got)
 	}
@@ -997,6 +1000,7 @@ func TestFixResetBriefFormattingFencingScrubbingAndSingleFollowUp(t *testing.T) 
 	for _, want := range []string{
 		"BASE BRIEF",
 		"starts in a fresh conversation",
+		"DIFF-MANIFEST",
 		"<<<ROUND-HISTORY-fixed\n",
 		"Round 2: verdict=check vet failed",
 		"Round 3: verdict=(none)",
@@ -1014,6 +1018,18 @@ func TestFixResetBriefFormattingFencingScrubbingAndSingleFollowUp(t *testing.T) 
 		if !strings.Contains(out, want) {
 			t.Errorf("FixResetBrief missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "<<<DIFF-MANIFEST-") {
+		t.Fatalf("FixResetBrief emitted unexpected DIFF-MANIFEST on non-review reset:\n%s", out)
+	}
+	reviewFB := "Review feedback\n<<<DIFF-MANIFEST-fixed\n- /tmp/agy-diff-1/review-001.diff (42 B): site.txt\nDIFF-MANIFEST-fixed>>>\n"
+	reviewReset := p.FixResetBrief(FixResetInput{
+		BaseBrief:    "BASE BRIEF",
+		FilesChanged: []string{"site.txt"},
+		Feedback:     reviewFB,
+	})
+	if strings.Count(reviewReset, "<<<DIFF-MANIFEST-") != 1 {
+		t.Fatalf("FixResetBrief duplicated or dropped DIFF-MANIFEST (count=%d):\n%s", strings.Count(reviewReset, "<<<DIFF-MANIFEST-"), reviewReset)
 	}
 	for _, forbid := range []string{"oldest round dropped", synTok, "pkg/file-200.go"} {
 		if strings.Contains(out, forbid) {
@@ -1644,5 +1660,24 @@ func TestBriefAndResolveBriefIncludeHydratedContext(t *testing.T) {
 	rbManifest := fixed.ResolveBrief(rt, newTestConfig(), "/work", nil, nil)
 	if strings.Contains(rbManifest, "INLINE_CONTRACT_BODY") || !strings.Contains(rbManifest, "staged read-only at /tmp/agy-ctx-test/01-c1.md") {
 		t.Fatalf("ResolveBrief should render manifest-only staged path:\n%s", rbManifest)
+	}
+}
+
+func TestRunnerDefaultSleepAndHelpers(t *testing.T) {
+	t.Parallel()
+	var r Runner
+	if r.now().IsZero() {
+		t.Fatal("default now() returned zero time")
+	}
+	if r.prompts().Fence != nil {
+		t.Fatal("default prompts() should return zero Prompts")
+	}
+	if err := r.sleep(context.Background(), time.Nanosecond); err != nil {
+		t.Fatalf("default sleep(1ns) = %v, want nil", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.sleep(ctx, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatalf("default sleep(canceled) = %v, want context.Canceled", err)
 	}
 }

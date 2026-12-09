@@ -82,8 +82,8 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`budget.minor_threshold`:** how many non-dismissed `minor` CodeRabbit CLI
   findings trigger the post-review fix turn when zero blocking findings remain, 0 to 10,
   and 3 when unset (`Minors()`). It is a pointer so an explicit 0 disables
-  minor-only local fix turns while still piggybacking `minor` findings onto
-  blocking review fixes.
+  minor-only local fix turns; blocking review rounds never piggyback unrelated
+  `minor` findings.
 - **`budget.agent_timeout`:** the sliding inactivity limit on each `agy`
   turn's stdout/stderr activity, 20 minutes by default (`DefaultAgentTimeout`,
   matching `repoconfig.DefaultAgentTimeout`), and at most 2 hours.

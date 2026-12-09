@@ -314,6 +314,54 @@ func TestCloneSetupSandboxScopedDirsAndCheckpointDirSwap(t *testing.T) {
 		t.Fatalf("auto LogDir not removed: %v", err)
 	}
 
+	// StageReviewDiff with empty DiffDir returns zero ReviewDiff; with auto DiffDir writes 0400 chunk and cleans up.
+	emptyWS := &Workspace{}
+	if rd, err := emptyWS.StageReviewDiff(context.Background(), "aaa", "bbb"); err != nil || len(rd.Chunks) != 0 {
+		t.Fatalf("StageReviewDiff(empty DiffDir) = %+v, %v", rd, err)
+	}
+	revRoot := t.TempDir()
+	revRepo := gitx.Repo{GitDir: filepath.Join(revRoot, "git"), WorkTree: filepath.Join(revRoot, "wt")}
+	if err := os.MkdirAll(revRepo.WorkTree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, revRepo, "2026-10-13T00:00:00Z", "init", "-q", "-b", "main")
+	writeFile(t, revRepo.WorkTree, "a.go", "package a\n")
+	runTestGit(t, revRepo, "2026-10-13T00:00:00Z", "add", "-A")
+	runTestGit(t, revRepo, "2026-10-13T00:00:00Z", "commit", "-q", "-m", "base")
+	revBase := runTestGit(t, revRepo, "2026-10-13T00:00:00Z", "rev-parse", "HEAD")
+	writeFile(t, revRepo.WorkTree, "a.go", "package a\nfunc Changed() {}\n")
+	writeFile(t, revRepo.WorkTree, "untracked.go", "package a\nfunc Added() {}\n")
+	_, _, revTree, err := revRepo.PatchWithTree(context.Background(), revBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wRev := &Workspace{Repo: revRepo}
+	cleanDiff, err := wRev.EnsureDiffDir("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdDiff := wRev.DiffDir
+	if diffInfo, err := os.Stat(createdDiff); err != nil || diffInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("auto DiffDir stat = %v, %v; want 0700", diffInfo, err)
+	}
+	rd, err := wRev.StageReviewDiff(context.Background(), revBase, revTree)
+	if err != nil || rd.Dir != createdDiff || len(rd.Chunks) != 1 {
+		t.Fatalf("StageReviewDiff = %+v, %v", rd, err)
+	}
+	chunkPath := filepath.Join(createdDiff, rd.Chunks[0].Name)
+	chunkInfo, err := os.Stat(chunkPath)
+	if err != nil || chunkInfo.Mode().Perm() != 0o400 {
+		t.Fatalf("staged review chunk stat = %v, %v; want 0400", chunkInfo, err)
+	}
+	chunkBody, err := os.ReadFile(chunkPath)
+	if err != nil || !strings.Contains(string(chunkBody), "untracked.go") || !strings.Contains(string(chunkBody), "+func Changed()") {
+		t.Fatalf("staged review chunk body = %q, %v", chunkBody, err)
+	}
+	cleanDiff()
+	if _, err := os.Stat(createdDiff); !os.IsNotExist(err) {
+		t.Fatalf("auto DiffDir with 0400 files not removed: %v", err)
+	}
+
 	// RunSetup and InstructionFiles
 	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
 	p := ly.For("t-1")

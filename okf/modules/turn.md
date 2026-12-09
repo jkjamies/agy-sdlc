@@ -28,9 +28,12 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   brief with randomly fenced, credential-scrubbed rolling history of up to 3
   prior rounds clipped to 2 KiB, up to 200 escaped changed file paths, prior
   `KindResolve` thread verdicts/notes clipped to 4 KiB, and failing
-  check/review feedback without duplicating `FollowUp` trailers), sync sections
+  check/review feedback—pointing reset review turns at any staged read-only
+  `DIFF-MANIFEST` embedded once in the review feedback without duplicating it
+  or duplicating `FollowUp` trailers), sync sections
   (`FormatSyncSection`, `FormatResumeSyncSection`),
-  `CheckList`, `PRCommentList`, `WriteChunkManifest`, `ThreadReminder`,
+  `CheckList`, `PRCommentList`, `WriteChunkManifest` (delegating to
+  `gitx.WriteChunkManifest`), `ThreadReminder`,
   `SyncReminder`, `ContinuationText`, `DenialRecovery`, and idempotent
   `FollowUp`, wrapping all untrusted
   ticket, plan, planner target hints (`PLAN-TARGETS` in Round 1 `Brief` only via
