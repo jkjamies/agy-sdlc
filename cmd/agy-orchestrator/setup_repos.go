@@ -256,13 +256,7 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 		return "", err
 	}
 	var saved githubRepo
-	err = s.e.editConfig(func(m map[string]json.RawMessage) error {
-		var list []githubRepo
-		if raw, ok := m["github"]; ok && string(raw) != "null" {
-			if err := json.Unmarshal(raw, &list); err != nil {
-				return fmt.Errorf("github: %w", err)
-			}
-		}
+	err = s.e.editGitHubRepos(func(list []githubRepo) ([]githubRepo, bool, error) {
 		i := slices.IndexFunc(list, func(g githubRepo) bool { return g.Repo == repo })
 		cur := githubRepo{Repo: repo, Off: true}
 		if i >= 0 {
@@ -272,10 +266,10 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 		cur.BaseBranch = base
 		cur.Model = model
 		if err := applyRepoLimits(f, &cur.Budget, &cur.Spend); err != nil {
-			return err
+			return nil, false, err
 		}
 		if err := cur.Validate(); err != nil {
-			return err
+			return nil, false, err
 		}
 		cur.FillShell(cfg)
 		saved = cur
@@ -284,10 +278,8 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 		} else {
 			list = append(list, cur)
 		}
-		b, err := json.Marshal(list)
-		m["github"] = b
-		return err
-	}, nil)
+		return list, true, nil
+	})
 	if err != nil {
 		return "", err
 	}
