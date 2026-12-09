@@ -114,11 +114,15 @@ rewritten the output after `run` ended.
    request from the branch already exists, opened by an attempt that crashed
    before recording it, that one is adopted instead. Then it is labeled
    `agent-authored`, as a step of its own. It asks nobody to review it yet:
-   it stays a draft until CodeRabbit has had its say, and then
-   [resolve](/workflows/resolve.md) makes it ready and asks the repository's
-   reviewers. A repository that can't have drafts, as private ones on some
-   plans can't, refuses one with a 422. Then the pull request opens ready,
-   its footer says so, and it asks the reviewers at once.
+   it stays a draft until its checks settle and any Gate A base sync finishes,
+   then [resolve](/workflows/resolve.md) marks it ready (Step 1), posts
+   `@coderabbitai review` (and risk-gated `@coderabbitai verify` when enabled)
+   on Ready, and requests the repository's reviewers once CodeRabbit review and
+   checks settle (Step 2). A repository that can't have drafts, as private ones
+   on some plans can't, refuses one with a 422. Then the pull request opens
+   ready, its footer says so, and [resolve](/workflows/resolve.md) handles
+   Ready-phase CodeRabbit review and Step 2 reviewer requests once review and
+   checks settle.
 
    **An unreviewed change, one with bypassed blocking CLI findings, or one that
    modified review-held paths goes to the owner.** An unreviewed change has no CodeRabbit review covering it

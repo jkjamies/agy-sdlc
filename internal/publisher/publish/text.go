@@ -319,10 +319,11 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	case reasons != "":
 		fmt.Fprintf(&b, "This repository can't have drafts, and with %s to review, it is labeled `needs-human` for its owner and asks no one else for a review. ", reasons)
 	case draft:
-		b.WriteString("It is a draft until CodeRabbit has reviewed its newest commit, or hasn't in time, " +
-			"with nothing left to fix; then it goes ready for review and asks the repository's reviewers for one. ")
+		b.WriteString("It stays a draft until its checks settle and any pre-ready base sync is clean; " +
+			"then it goes ready for review, asks CodeRabbit to review it when enabled, and requests the repository's reviewers once that review settles. ")
 	default:
-		b.WriteString("This repository can't have drafts, so it asks the repository's reviewers for a review as it opens. ")
+		b.WriteString("This repository can't have drafts, so it opens ready for review, asks CodeRabbit to review it when enabled, " +
+			"and requests the repository's reviewers once that review and its checks settle. ")
 	}
 	if unreviewed || reasons != "" {
 		b.WriteString("Once the owner submits a new review or posts a new unedited top-level comment (editing an existing comment does not qualify) other than a sync or single-line CodeRabbit command, `needs-human` comes off, and unresolved review threads from the owner or CodeRabbit, or that qualifying top-level comment from the owner, start a fix round on this branch.\n")
@@ -527,7 +528,12 @@ func headMarker(kind, head string) string {
 	return "<!-- agy-sdlc:" + kind + " " + head + " -->"
 }
 
-// ReadyMarker tags the comment that says why a draft went ready at head.
+// ReadyMarkerPrefix matches any agent ready-handoff note across heads so
+// reviewer handoff runs at most once per pull request.
+const ReadyMarkerPrefix = "<!-- agy-sdlc:ready "
+
+// ReadyMarker tags the comment that says why a ready pull request was handed
+// off to reviewers at head.
 func ReadyMarker(head string) string { return headMarker("ready", head) }
 
 // AskMarker tags the comment that asked CodeRabbit to review head.
@@ -540,20 +546,20 @@ const VerifyMarkerPrefix = "<!-- agy-sdlc:verify-asked "
 // VerifyMarker tags the comment that asked CodeRabbit to verify head.
 func VerifyMarker(head string) string { return headMarker("verify-asked", head) }
 
-// AskCodeRabbit asks CodeRabbit to review a draft at head: it doesn't
-// review a draft on its own. It is fixed text with nothing quoted in it.
+// AskCodeRabbit asks CodeRabbit to review a ready pull request at head. It is
+// fixed text with nothing quoted in it.
 func AskCodeRabbit(head string) string {
 	return "@coderabbitai review\n\n" + AskMarker(head) + "\n" + AgentMarker + "\n"
 }
 
-// AskCodeRabbitVerify asks CodeRabbit to verify a draft at head. It is fixed
-// text with nothing quoted in it.
+// AskCodeRabbitVerify asks CodeRabbit to verify a ready pull request at head.
+// It is fixed text with nothing quoted in it.
 func AskCodeRabbitVerify(head string) string {
 	return "@coderabbitai verify\n\n" + VerifyMarker(head) + "\n" + AgentMarker + "\n"
 }
 
-// ReadyNote says why a draft is ready for review at head now. note is the
-// resolver's own text, defused all the same.
+// ReadyNote says why a ready pull request is handed off to reviewers at head
+// now. note is the resolver's own text, defused all the same.
 func ReadyNote(head, note string) string {
 	return ReadyMarker(head) + "\n" + AgentMarker + "\n" + Tag + " " + defuse(oneLine("Ready for review. "+note)) + "\n"
 }

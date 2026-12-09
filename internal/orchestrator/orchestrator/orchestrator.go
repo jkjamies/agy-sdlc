@@ -62,7 +62,7 @@ type Queue interface {
 // GitHub is what the orchestrator does on GitHub, in the owner's name.
 type GitHub interface {
 	Publish(ctx context.Context, t task.Task) (flow.Published, error)
-	PlanRound(ctx context.Context, repo string, number int) (flow.Plan, error)
+	PlanRound(ctx context.Context, repo string, number int, risk string) (flow.Plan, error)
 	ObservePR(ctx context.Context, repo string, number int) (flow.PRReviewObservation, error)
 	State(ctx context.Context, repo string, number int) (flow.PRState, error)
 	HandOff(ctx context.Context, repo string, number int, why string) error

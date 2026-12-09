@@ -100,37 +100,60 @@ func TestChecksAreReadOfTheHeadAloneAndWhole(t *testing.T) {
 	}
 }
 
-func TestADraftWaitsForItsChecksAWhile(t *testing.T) {
+func TestADraftAndReadyPRWaitForTheirChecksAWhile(t *testing.T) {
 	t.Parallel()
-	pr := draftPR(reviewed)
-	pr.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
-	pr.Checks = []Check{{Name: "test", State: CheckDone}, {Name: "e2e", State: CheckRunning}}
+	// Draft phase waits for checks before Step 1 MarkReady (never asking CodeRabbit).
+	draft := draftPR(reviewed)
+	draft.Checks = []Check{{Name: "test", State: CheckDone}, {Name: "e2e", State: CheckRunning}}
 	policyAt := func(minute int) Policy {
 		p := draftPolicy(minute)
+		p.AskReview, p.AskMarker = true, "<!-- agy-sdlc:review-asked "+reviewed+" -->"
 		p.CheckGrace = time.Hour
 		return p
 	}
-	if d := Decide(pr, policyAt(10)); d.Promote || d.Reason != "waiting for its checks on 76726c5 to finish: e2e" {
-		t.Fatalf("Decide() = %+v; CodeRabbit is done, and e2e still runs", d)
+	if d := Decide(draft, policyAt(10)); d.MarkReady || d.Ask || d.Reason != "waiting for its checks on 76726c5 to finish: e2e" {
+		t.Fatalf("Decide(draft, 10m) = %+v; e2e still runs", d)
 	}
-	// Past its wait, from when the head was first seen, it goes ready, and
-	// says so.
-	if d := Decide(pr, policyAt(61)); !d.Promote || !strings.HasSuffix(d.Note, " Checks still running after 60 minutes: e2e.") {
-		t.Fatalf("Decide() = %+v", d)
+	if d := Decide(draft, policyAt(61)); !d.MarkReady || d.Ask || d.Reason != "check wait expired after 60 minutes on 76726c5 (still running: e2e); marking ready for review" {
+		t.Fatalf("Decide(draft, 61m) = %+v; want MarkReady with expired check wait reason", d)
 	}
-	// With no review bot, it waits for its checks all the same.
+	// A check the repo config ignores, by its name in any case, holds nothing
+	// back; nor does the review bot's own.
+	draft.Checks = []Check{{Name: " E2E ", State: CheckRunning}, {Name: "CodeRabbit", State: CheckRunning, By: "coderabbitai[bot]"}}
+	pIgn := policyAt(10)
+	pIgn.IgnoreChecks = []string{"e2e"}
+	if d := Decide(draft, pIgn); !d.MarkReady || d.Ask || d.Reason != "checks settled on 76726c5; marking ready for review" {
+		t.Fatalf("Decide(draft ignored check) = %+v", d)
+	}
+
+	// Ready phase waits for checks from max(HeadSeen, ReadyAt) before Step 2 HandOffReview.
+	ready := readyPR(reviewed)
+	ready.Comments = []Comment{byCodeRabbit(recentReview(reviewed), 1)}
+	ready.Checks = []Check{{Name: "test", State: CheckDone}, {Name: "e2e", State: CheckRunning}}
+	if d := Decide(ready, policyAt(10)); d.HandOffReview || d.Reason != "waiting for its checks on 76726c5 to finish: e2e" {
+		t.Fatalf("Decide(ready, 10m) = %+v; CodeRabbit is done, and e2e still runs", d)
+	}
+	// Past its wait, from when the head was first seen, it hands off, and says so.
+	if d := Decide(ready, policyAt(61)); !d.HandOffReview || !strings.HasSuffix(d.Note, " Checks still running after 60 minutes: e2e.") {
+		t.Fatalf("Decide(ready, 61m) = %+v", d)
+	}
+	// When ReadyAt is later than HeadSeen, CheckGrace counts from ReadyAt.
+	pReadyLater := policyAt(61)
+	pReadyLater.ReadyAt = at(50)
+	if d := Decide(ready, pReadyLater); d.HandOffReview || d.Reason != "waiting for its checks on 76726c5 to finish: e2e" {
+		t.Fatalf("Decide(ready, ReadyAt=50m, Now=61m) = %+v; want wait from ReadyAt", d)
+	}
+	// With no review bot, Ready waits for its checks all the same.
 	p := policyAt(10)
-	p.ReviewBot = ""
-	if d := Decide(pr, p); d.Promote {
-		t.Fatalf("Decide() = %+v, with no review bot", d)
+	p.ReviewBot, p.AskReview = "", false
+	if d := Decide(ready, p); d.HandOffReview {
+		t.Fatalf("Decide(ready, no review bot) = %+v", d)
 	}
-	// A check the repo config ignores, by its name in any case, holds
-	// nothing back; nor does the review bot's own.
-	pr.Checks = []Check{{Name: " E2E ", State: CheckRunning}, {Name: "CodeRabbit", State: CheckRunning, By: "coderabbitai[bot]"}}
+	ready.Checks = []Check{{Name: " E2E ", State: CheckRunning}, {Name: "CodeRabbit", State: CheckRunning, By: "coderabbitai[bot]"}}
 	p = policyAt(10)
 	p.IgnoreChecks = []string{"e2e"}
-	if d := Decide(pr, p); !d.Promote || strings.Contains(d.Note, "hadn't finished") {
-		t.Fatalf("Decide() = %+v", d)
+	if d := Decide(ready, p); !d.HandOffReview || strings.Contains(d.Note, "Checks still running") {
+		t.Fatalf("Decide(ready, ignored check) = %+v", d)
 	}
 }
 

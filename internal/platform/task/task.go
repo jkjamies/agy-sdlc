@@ -102,13 +102,9 @@ type PullRequest struct {
 	// BaseSHA is the base branch's commit when the round merges BaseRef into
 	// HeadRef and checks semantic compatibility; empty when the round only
 	// builds on HeadSHA.
-	BaseSHA string `json:"base_sha,omitempty"`
-	Round   int    `json:"round"` // the resolver round, from 1
-	// PriorReviewed reports whether HeadSHA already had CodeRabbit review
-	// coverage before this round, used by flow to record clean-merge coverage
-	// on base-sync rounds.
-	PriorReviewed bool     `json:"prior_reviewed,omitempty"`
-	Threads       []Thread `json:"threads"`
+	BaseSHA string   `json:"base_sha,omitempty"`
+	Round   int      `json:"round"` // the resolver round, from 1
+	Threads []Thread `json:"threads"`
 	// Checks are the head's checks that failed, which the round fixes or
 	// judges not the change's doing, as it does threads.
 	Checks []Check `json:"checks,omitempty"`

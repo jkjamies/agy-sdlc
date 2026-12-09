@@ -54,16 +54,18 @@ comment, or code planted by an earlier round, could aim to
   settings its description, into the merge or squash commit on the default
   branch ([publish](/modules/publish.md)).
 - The only commands the agent gives a bot are its own fixed `@coderabbitai
-  review` (at most once per draft head) and, when `coderabbit_verify` is
-  enabled for the repo, `@coderabbitai verify` (at most once per pull request,
-  initial draft head only, with cross-head `<!-- agy-sdlc:verify-asked `
-  detection strictly gated to owner + `AgentMarker` comments so third parties
-  cannot spoof suppression), each posted as a separate comment carrying its
-  head marker and `AgentMarker` ([resolve](/workflows/resolve.md)). Nothing
-  untrusted reaches either comment, and both are validated with
-  `publish.CheckOutgoing` before posting. Worker runs never invoke
+  review` (at most once per unreviewed Ready head unless `coderabbit_off`) and,
+  when `coderabbit_verify` is enabled for the repo and triage risk is `medium`
+  or `high`, `@coderabbitai verify` (at most once per pull request on Ready
+  prior to Step 2 reviewer handoff, with cross-head
+  `<!-- agy-sdlc:verify-asked ` detection strictly gated to owner +
+  `AgentMarker` comments so third parties cannot spoof suppression), each
+  posted as a separate comment carrying its head marker and `AgentMarker`
+  ([resolve](/workflows/resolve.md)). Draft pull requests never receive either
+  command. Nothing untrusted reaches either comment, and both are validated
+  with `publish.CheckOutgoing` before posting. Worker runs never invoke
   `coderabbit verify` locally; `coderabbit_verify` is strictly PR-comment-only,
-  and CodeRabbit-side Verify setup remains manual per project.
+  and CodeRabbit-side Verify and `auto_review` setup remains manual per project.
 
 ### Model answers are untrusted too
 

@@ -265,8 +265,8 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			}
 			rec.RetryAfter = time.Time{}
 		}
-		plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR)
-		acted := plan.Task != nil || plan.HandedOff || plan.Promoted || plan.Asked
+		plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR, taskRisk(rec.Risk))
+		acted := plan.Task != nil || plan.HandedOff || plan.Promoted || plan.MarkedReady || plan.Asked
 		if err != nil && !acted {
 			err = fmt.Errorf("plan a fix round: %w", err)
 			if !errors.Is(err, flow.ErrActing) {
@@ -319,12 +319,15 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			o.notePRHandoff(rec, plan.Reason)
 			rec.Move(store.Waiting, plan.Reason, now)
 		case plan.Promoted:
-			// The draft is ready for review, and its reviewers are asked.
+			// Step 2 completed: reviewers are requested and the ready note is posted.
 			o.notePRReady(rec, plan.Reason)
 			rec.Move(rec.State, plan.Reason, now)
 			return errors.Join(linkErr, planErr, o.notify(ctx, *rec, "is ready for review", strings.TrimPrefix(plan.Reason, "ready for review: ")))
+		case plan.MarkedReady:
+			// Step 1 completed: draft is ready for review, awaiting CodeRabbit before reviewer handoff.
+			rec.Move(rec.State, plan.Reason, now)
 		case plan.Asked:
-			// CodeRabbit was asked to review the draft.
+			// CodeRabbit was asked to review or verify the ready pull request.
 			rec.Move(rec.State, plan.Reason, now)
 		}
 		return errors.Join(linkErr, planErr)

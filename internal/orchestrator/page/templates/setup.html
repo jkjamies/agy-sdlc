@@ -101,7 +101,7 @@
 <div class="repo-cr-cards">
 <div class="repo-switch-card repo-cr-review-card">
 <p class="repo-card-title">CLI &amp; PR Review</p>
-<p class="muted repo-cr-review-hint">{{if .CodeRabbitOff}}Off: verified changes open as drafts for you.{{else}}Local CLI gate before push + draft PR review.{{end}}</p>
+<p class="muted repo-cr-review-hint">{{if .CodeRabbitOff}}Off: verified changes open as drafts for you.{{else}}Local CLI review before push (skipped on low-risk and resolve tasks) + Ready PR review.{{end}}</p>
 <form class="inline repo-coderabbit-form" method="post" action="/{{$.Key}}/setup/coderabbit"><input type="hidden" name="repo" value="{{.Name}}">{{if ne $view "setup"}}<input type="hidden" name="repos" value="{{$view}}">{{end}}{{if $q}}<input type="hidden" name="q" value="{{$q}}">{{end}}<input type="hidden" name="on" value="{{if .CodeRabbitOff}}1{{else}}0{{end}}"><button class="switch{{if not .CodeRabbitOff}} on{{end}}" role="switch" aria-checked="{{if .CodeRabbitOff}}false{{else}}true{{end}}"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>Review</span><span class="vh"> {{if .CodeRabbitOff}}Turn CodeRabbit review on{{else}}Turn CodeRabbit review off{{end}}</span></button></form>
 </div>
 <div class="repo-switch-card repo-deep-card{{if .CodeRabbitOff}} is-disabled{{end}}">
@@ -111,7 +111,7 @@
 </div>
 <div class="repo-switch-card repo-cr-verify-card">
 <p class="repo-card-title">CodeRabbit Verify</p>
-<p class="muted repo-cr-verify-hint">Posts <span class="mono">@coderabbitai verify</span> once per draft PR (CodeRabbit-side Verify setup is configured manually per project).</p>
+<p class="muted repo-cr-verify-hint">Posts <span class="mono">@coderabbitai verify</span> once per medium/high-risk Ready PR (CodeRabbit-side Verify setup is configured manually per project).</p>
 <form class="inline repo-coderabbit-verify-form" method="post" action="/{{$.Key}}/setup/coderabbit-verify"><input type="hidden" name="repo" value="{{.Name}}">{{if ne $view "setup"}}<input type="hidden" name="repos" value="{{$view}}">{{end}}{{if $q}}<input type="hidden" name="q" value="{{$q}}">{{end}}<input type="hidden" name="on" value="{{if .CodeRabbitVerify}}0{{else}}1{{end}}"><button class="switch{{if .CodeRabbitVerify}} on{{end}}" role="switch" aria-checked="{{if .CodeRabbitVerify}}true{{else}}false{{end}}"><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>Verify</span><span class="vh"> {{if .CodeRabbitVerify}}Turn CodeRabbit verify off{{else}}Turn CodeRabbit verify on{{end}}</span></button></form>
 </div>
 </div>

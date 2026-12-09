@@ -178,19 +178,23 @@ type Policy struct {
 	// HandoffMarker tags the agent's handoff comments, so one isn't posted
 	// twice.
 	HandoffMarker string
-	// ReadyMarker tags the agent's note saying why this head went ready, so a
-	// promotion retried after the note went out doesn't post it again.
-	ReadyMarker string
-	// AskReview says the agent asks the review bot to review each head of a
-	// draft, since CodeRabbit doesn't review a draft on its own.
-	// AskMarker tags that request for this head, so it is made once, and
-	// AskedAt is when the publisher recorded making it, by its own clock,
-	// which holds even once the comment is no longer among the recent ones.
+	// ReadyMarker tags the agent's note saying why this head was handed off
+	// to reviewers, and ReadyMarkerPrefix matches any prior ready-handoff
+	// note across heads so reviewer handoff runs at most once per pull
+	// request.
+	ReadyMarker       string
+	ReadyMarkerPrefix string
+	// AskReview says the agent asks the review bot to review each unreviewed
+	// head of a ready pull request. AskMarker tags that request for this head,
+	// so it is made once, and AskedAt is when the publisher recorded making it,
+	// by its own clock, which holds even once the comment is no longer among
+	// the recent ones.
 	AskReview bool
 	AskMarker string
 	AskedAt   time.Time
-	// AskVerify says the agent asks the review bot to verify a draft once per
-	// pull request (initial draft head only). VerifyMarker tags that request
+	// AskVerify says the agent asks the review bot to verify a ready pull
+	// request once per pull request when Risk is "medium" or "high" and
+	// reviewer handoff has not yet completed. VerifyMarker tags that request
 	// for this head, VerifyMarkerPrefix matches any prior agent verify-asked
 	// comment across heads, and VerifyAskedAt is when the publisher recorded
 	// making it, so follow-up fix rounds never automatically re-trigger verify.
@@ -198,19 +202,25 @@ type Policy struct {
 	VerifyMarker       string
 	VerifyMarkerPrefix string
 	VerifyAskedAt      time.Time
+	// Risk is the ticket's normalized triage risk ("low", "medium", "high",
+	// or "" for untriaged or adopted pull requests), used to gate
+	// @coderabbitai verify to medium/high risk ready pull requests.
+	Risk string
 	// Held says the pull request holds a change waiting on owner review (such
 	// as an unreviewed change, bypassed CLI findings, or modified review-held
-	// paths). Then it stays a draft until the owner makes it ready, and while
-	// it waits for them, the review bot is asked to review each head.
+	// paths). Then it stays a draft until the owner makes it ready, without
+	// asking CodeRabbit while it is a draft.
 	Held bool
-	// ReviewBot is the code reviewer a draft waits for: CodeRabbit, when it
-	// is among the review bots (see ReviewBotFrom). Without one, a draft
-	// goes ready as soon as nothing is left to fix.
+	// ReviewBot is the code reviewer a ready pull request waits for:
+	// CodeRabbit, when it is among the review bots (see ReviewBotFrom).
+	// Without one, a ready pull request hands off to reviewers as soon as
+	// checks settle and nothing is left to fix.
 	ReviewBot string
 	// IgnoreChecks are checks, by name, that count for nothing, such as
 	// flaky or unrelated ones, from the repo config. CheckGrace is how long
-	// a draft waits from HeadSeen for its other checks to finish, after
-	// which it goes ready with them still running, and says so.
+	// a draft waits from HeadSeen before going ready, or a ready pull request
+	// waits from max(HeadSeen, ReadyAt) before handing off to reviewers, after
+	// which it proceeds with checks still running.
 	IgnoreChecks []string
 	CheckGrace   time.Duration
 	// RequiresCurrent says the base requires a branch to be current with it
@@ -233,8 +243,9 @@ type Policy struct {
 	// promotion, so a busy BaseRef cannot keep holding promotion back.
 	DraftSynced bool
 	// CleanMerge says the current HeadSHA is a clean 2-parent merge commit
-	// with zero extra edits, so a draft promotes once its checks finish
-	// without asking CodeRabbit to re-review the unchanged feature diff.
+	// with zero extra edits whose prior ready head already had CodeRabbit
+	// review coverage, so a ready pull request skips asking CodeRabbit to
+	// re-review the unchanged feature diff.
 	CleanMerge bool
 	// ApprovedSyncAt is the approval timestamp Gate C last synced for, so a
 	// repository that doesn't require strict current branches syncs at most
@@ -270,19 +281,24 @@ type Policy struct {
 	AnsweredCommentIDs []int64
 	OwnerReviewAt      time.Time
 	CommentMarker      func(id int64) string
-	// HeadSeen is when the resolver first saw the pull request's head, and
-	// Grace how long a draft waits from then for the review bot's review of
-	// it, as of Now. Settle is how long a summary that names the head must
-	// stand before it counts, so the threads of the review it describes,
-	// which the review bot posts around the same time, have landed.
-	HeadSeen time.Time
-	Grace    time.Duration
-	Settle   time.Duration
-	Now      time.Time
+	// HeadSeen is when the resolver first saw the pull request's head,
+	// ReadyAt is when Step 1 marked a draft ready for review, and
+	// ReadyHandedOff reports that Step 2 reviewer handoff has already
+	// completed. Grace is how long a ready pull request waits from
+	// max(HeadSeen, ReadyAt, askedAt) for the review bot's review of it, as
+	// of Now. Settle is how long a summary that names the head must stand
+	// before it counts, so the threads of the review it describes, which
+	// the review bot posts around the same time, have landed.
+	HeadSeen       time.Time
+	ReadyAt        time.Time
+	ReadyHandedOff bool
+	Grace          time.Duration
+	Settle         time.Duration
+	Now            time.Time
 }
 
-// CodeRabbit is the review bot a draft waits for. The summary markers
-// reviewOf reads are its own, so no other bot can stand in for it.
+// CodeRabbit is the review bot a ready pull request waits for. The summary
+// markers reviewOf reads are its own, so no other bot can stand in for it.
 const CodeRabbit = "coderabbitai"
 
 // ReviewBotFrom picks CodeRabbit out of the configured review bots,
@@ -301,23 +317,23 @@ type Decision struct {
 	Act     bool // start a fix or base-sync round
 	Cap     bool // hand the pull request to a person and stop
 	Unlabel bool // the owner reviewed since the cap label went on: take it off
-	// Promote takes a draft out of draft and asks the owner to review it,
-	// saying why in Note, unless Noted: an earlier try posted the note.
-	Promote bool
-	Note    string
-	Noted   bool
-	// Ask asks the review bot to review the draft's head, once.
-	// AskVerify asks the review bot to verify the draft's head, once.
+	// MarkReady transitions a draft pull request to ready for review (Step 1)
+	// without requesting human reviewers or posting a ready note yet.
+	MarkReady bool
+	// HandOffReview completes Step 2 on a ready pull request: requesting repo
+	// reviewers and posting Note once CodeRabbit review and checks settle.
+	HandOffReview bool
+	Note          string
+	// Ask asks the review bot to review the ready pull request's head, once.
+	// AskVerify asks the review bot to verify the ready pull request's head,
+	// once per pull request.
 	Ask       bool
 	AskVerify bool
 	// BaseSHA is the base commit to merge and harmonize into the head when
 	// Act is true, or "" when the round fixes threads or checks alone.
 	BaseSHA string
 	// DraftSync marks a Gate A pre-promotion base sync on a draft pull request.
-	// PriorReviewed reports whether that prior draft head already had a completed
-	// CodeRabbit review, which governs the clean-merge review fast path.
-	DraftSync     bool
-	PriorReviewed bool
+	DraftSync bool
 	// SyncCommentID is the owner /sync comment ID that triggered this round,
 	// if any.
 	SyncCommentID int64
@@ -364,13 +380,6 @@ func decide(pr PR, p Policy) Decision {
 	ownerAt := lastOwnerReview(pr, p)
 	labeled := hasLabel(pr.Labels, p.CapLabel)
 	if labeled && !liveOwnerAt.After(pr.CapLabeledAt) {
-		// A held draft gets CodeRabbit's review and/or verify on GitHub for
-		// the owner to read, though its threads wait for them like any others.
-		if p.Held && pr.IsDraft {
-			if d, ok := ask(pr, p, true); ok {
-				return d
-			}
-		}
 		return Decision{Reason: "the pull request is waiting for a person"}
 	}
 	if pr.ThreadsTruncated {
@@ -432,7 +441,7 @@ func decide(pr PR, p Policy) Decision {
 			if (p.ForceSync || syncID != 0) && isBehind(pr) && canSyncBase(pr, p) {
 				return Decision{Act: true, Unlabel: labeled, BaseSHA: pr.BaseSHA, SyncCommentID: syncID, Seq: baseSeq + 1, Reason: "syncing with " + pr.BaseRef + " at " + short(pr.BaseSHA)}
 			}
-			return promoteOrWait(pr, p, baseSeq, labeled)
+			return decideDraft(pr, p, baseSeq, labeled)
 		}
 		if isBehind(pr) && canSyncBase(pr, p) {
 			if p.ForceSync || syncID != 0 {
@@ -444,7 +453,7 @@ func decide(pr PR, p Policy) Decision {
 				return Decision{Act: true, Unlabel: labeled, BaseSHA: pr.BaseSHA, ApprovedAt: approvedAt, Seq: baseSeq + 1, Reason: "behind " + pr.BaseRef + " at " + short(pr.BaseSHA) + ", ready to land"}
 			}
 		}
-		return Decision{Reason: "no unanswered threads from the reviewers that count"}
+		return decideReady(pr, p)
 	}
 	if rounds >= p.MaxRounds {
 		return handOff(pr, p, ownerAt, threads, failing, comments,
@@ -964,74 +973,102 @@ func reviewedHead(body string) string {
 	return m[2]
 }
 
-// The CLI review was clean before the pull request was opened, and before
-// every fix round was pushed; the notes say so when it was the only review.
-const cliClean = "The CodeRabbit CLI review before this was pushed was clean."
-
-// promoteOrWait decides about a draft with nothing left to fix: ready for
-// review once the review bot's review of its head is in, or once it is
-// clear that none is coming; otherwise wait for it.
-func promoteOrWait(pr PR, p Policy, baseSeq int, labeled bool) Decision {
+// decideDraft decides about a draft with nothing left to fix: stay draft if
+// held or previously ready, wait for counted checks, run Gate A base sync if
+// behind, and then mark the pull request ready for review (Step 1) without
+// asking CodeRabbit or requesting human reviewers yet.
+func decideDraft(pr PR, p Policy, baseSeq int, labeled bool) Decision {
 	head := short(pr.HeadSHA)
 	if pr.WasReady {
 		return Decision{Reason: "a draft again since it was ready, which is the owner's to undo"}
 	}
 	if p.Held {
-		if d, ok := ask(pr, p, true); ok {
-			return d
-		}
 		return Decision{Reason: "it holds a change waiting on owner review, so it stays a draft until the owner makes it ready"}
 	}
-	ready := func(reason, note string, reviewed bool) Decision {
-		// The checks that are still running hold it back first, for a
-		// while: a reviewer asked now could find them failing.
+	running := checksIn(pr, p, CheckRunning)
+	if len(running) > 0 {
+		if p.HeadSeen.IsZero() || p.Now.Sub(p.HeadSeen) < p.CheckGrace {
+			return Decision{Reason: "waiting for its checks on " + head + " to finish: " + checkNames(running)}
+		}
+	}
+	if isBehind(pr) && !p.DraftSynced {
+		if pr.BaseSHA == "" {
+			return Decision{Reason: "waiting for GitHub to check whether it merges cleanly"}
+		}
+		if pr.BaseSHA != pr.HeadSHA && pr.BaseSHA != p.SyncedBase {
+			if strings.EqualFold(pr.Mergeable, "UNKNOWN") {
+				return Decision{Reason: "waiting for GitHub to check whether it merges cleanly"}
+			}
+			return Decision{Act: true, Unlabel: labeled, BaseSHA: pr.BaseSHA, DraftSync: true, Seq: baseSeq + 1, Reason: "behind " + pr.BaseRef + " at " + short(pr.BaseSHA) + " before going ready"}
+		}
+	}
+	if len(running) > 0 {
+		return Decision{
+			MarkReady: true,
+			Reason:    fmt.Sprintf("check wait expired after %d minutes on %s (still running: %s); marking ready for review", int(p.CheckGrace.Minutes()), head, checkNames(running)),
+		}
+	}
+	return Decision{MarkReady: true, Reason: "checks settled on " + head + "; marking ready for review"}
+}
+
+// decideReady decides about a ready pull request with nothing left to fix:
+// ask CodeRabbit to review each unreviewed non-clean-merge head (and verify
+// once per pull request on medium/high risk before Step 2 handoff), wait for
+// CodeRabbit review and checks to settle, and then trigger Step 2 reviewer
+// handoff once.
+func decideReady(pr PR, p Policy) Decision {
+	head := short(pr.HeadSHA)
+	handedOff := readyHandedOff(pr, p)
+	state, at := reviewPending, time.Time{}
+	if p.ReviewBot != "" {
+		state, at = reviewOf(pr, p.ReviewBot)
+	}
+	if d, ok := ask(pr, p, state != reviewDone, handedOff); ok {
+		return d
+	}
+	if handedOff {
+		return Decision{Reason: "no unanswered threads from the reviewers that count"}
+	}
+	finish := func(reason, note string) Decision {
+		checkSince := p.HeadSeen
+		if p.ReadyAt.After(checkSince) {
+			checkSince = p.ReadyAt
+		}
 		if running := checksIn(pr, p, CheckRunning); len(running) > 0 {
-			if p.HeadSeen.IsZero() || p.Now.Sub(p.HeadSeen) < p.CheckGrace {
+			if p.HeadSeen.IsZero() || p.Now.Sub(checkSince) < p.CheckGrace {
 				return Decision{Reason: "waiting for its checks on " + head + " to finish: " + checkNames(running)}
 			}
 			note += fmt.Sprintf(" Checks still running after %d minutes: %s.", int(p.CheckGrace.Minutes()), checkNames(running))
 		}
-		if isBehind(pr) && !p.DraftSynced {
-			if pr.BaseSHA == "" {
-				return Decision{Reason: "waiting for GitHub to check whether it merges cleanly"}
-			}
-			if pr.BaseSHA != pr.HeadSHA && pr.BaseSHA != p.SyncedBase {
-				if strings.EqualFold(pr.Mergeable, "UNKNOWN") {
-					return Decision{Reason: "waiting for GitHub to check whether it merges cleanly"}
-				}
-				return Decision{Act: true, Unlabel: labeled, BaseSHA: pr.BaseSHA, DraftSync: true, PriorReviewed: reviewed, Seq: baseSeq + 1, Reason: "behind " + pr.BaseRef + " at " + short(pr.BaseSHA) + " before going ready"}
-			}
-		}
-		_, noted := postedAt(pr, p, p.ReadyMarker)
-		return Decision{Promote: true, Reason: reason, Note: note, Noted: noted}
+		return Decision{HandOffReview: true, Reason: reason, Note: note}
 	}
 	if p.CleanMerge {
-		return ready("synced with "+pr.BaseRef+", and nothing is left to do",
-			"Synced cleanly with "+pr.BaseRef+", and nothing is left to do. "+cliClean, true)
+		return finish("synced with "+pr.BaseRef+", and nothing is left to do",
+			"Synced cleanly with "+pr.BaseRef+", and nothing is left to do.")
 	}
 	if p.ReviewBot == "" {
-		return ready("no review bot to wait for", "Nothing is left to do. "+cliClean, false)
+		return finish("no review bot to wait for", "Nothing is left to do.")
 	}
-	state, at := reviewOf(pr, p.ReviewBot)
-	if d, ok := ask(pr, p, state != reviewDone); ok {
-		return d
+	if !p.AskReview {
+		return finish("CodeRabbit review is off, and nothing is left to do",
+			"CodeRabbit review is off, and nothing is left to do.")
 	}
 	askedAt, asked := whenAsked(pr, p)
 	switch {
 	case state == reviewDone && !at.IsZero() && p.Now.Sub(at) < p.Settle:
 		return Decision{Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
 	case state == reviewDone:
-		return ready("CodeRabbit reviewed "+head+", and nothing is left to do",
-			"CodeRabbit reviewed "+head+", and nothing is left to do. "+cliClean, true)
-	case state == reviewSkipped && !p.AskReview:
-		return ready("CodeRabbit skipped its review",
-			"CodeRabbit skipped reviewing this pull request, and its summary says why. "+cliClean, false)
+		return finish("CodeRabbit reviewed "+head+", and nothing is left to do",
+			"CodeRabbit reviewed "+head+", and nothing is left to do.")
 	}
 	// No review of the head yet, one rate-limited for now, or a skip from
 	// before it was asked: wait for it, from when this head was first seen,
-	// which no commit date can move, or from when CodeRabbit was asked, if
-	// that was later.
+	// from when the pull request became ready, or from when CodeRabbit was
+	// asked, whichever is latest.
 	since := p.HeadSeen
+	if p.ReadyAt.After(since) {
+		since = p.ReadyAt
+	}
 	if asked && askedAt.After(since) {
 		since = askedAt
 	}
@@ -1043,14 +1080,33 @@ func promoteOrWait(pr PR, p Policy, baseSeq int, labeled bool) Decision {
 		return Decision{Reason: reason}
 	}
 	wait := fmt.Sprintf("%d minutes", int(p.Grace.Minutes()))
-	note := fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s. %s", head, wait, cliClean)
-	switch {
-	case state == reviewLimited:
-		note = fmt.Sprintf("CodeRabbit's review of %s was rate-limited, and none came within %s. %s", head, wait, cliClean)
-	case p.AskReview:
-		note = fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s of being asked. %s", head, wait, cliClean)
+	note := fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s of being asked.", head, wait)
+	if state == reviewLimited {
+		note = fmt.Sprintf("CodeRabbit's review of %s was rate-limited, and none came within %s.", head, wait)
 	}
-	return ready("no review from CodeRabbit of "+head, note, false)
+	return finish("no review from CodeRabbit of "+head, note)
+}
+
+func readyHandedOff(pr PR, p Policy) bool {
+	if p.ReadyHandedOff {
+		return true
+	}
+	if p.ReadyMarkerPrefix != "" {
+		if _, ok := postedAt(pr, p, p.ReadyMarkerPrefix); ok {
+			return true
+		}
+	}
+	if p.ReadyMarker != "" {
+		if _, ok := postedAt(pr, p, p.ReadyMarker); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func verifyRisk(risk string) bool {
+	r := strings.ToLower(strings.TrimSpace(risk))
+	return r == "medium" || r == "high"
 }
 
 // whenAsked reports whether the review bot was asked to review the pull
@@ -1076,17 +1132,18 @@ func whenVerifyAsked(pr PR, p Policy) (time.Time, bool) {
 	return postedAt(pr, p, p.VerifyMarker)
 }
 
-// ask is the decision to ask the review bot to review and/or verify a draft's
-// head, when enabled and not already asked. Automatic PR verify runs at most
-// once per pull request and skips follow-up agent fix/sync commits.
-func ask(pr PR, p Policy, wantReview bool) (Decision, bool) {
-	if p.CleanMerge {
+// ask is the decision to ask the review bot to review and/or verify a ready
+// pull request's head, when enabled and not already asked. Automatic PR verify
+// runs at most once per pull request on medium/high risk tickets prior to Step
+// 2 reviewer handoff.
+func ask(pr PR, p Policy, wantReview, handedOff bool) (Decision, bool) {
+	if p.CleanMerge || p.ReviewBot == "" {
 		return Decision{}, false
 	}
 	_, asked := whenAsked(pr, p)
 	_, verifyAsked := whenVerifyAsked(pr, p)
 	needReview := wantReview && p.AskReview && !asked
-	needVerify := p.AskVerify && !verifyAsked && !HeadByAgent(pr)
+	needVerify := !handedOff && p.AskVerify && verifyRisk(p.Risk) && !verifyAsked
 	if !needReview && !needVerify {
 		return Decision{}, false
 	}

@@ -752,7 +752,7 @@ const syncCoderabbitUi = (li: HTMLLIElement): void => {
 	if (reviewHint) {
 		reviewHint.textContent = reviewOff
 			? "Off: verified changes open as drafts for you."
-			: "Local CLI gate before push + draft PR review.";
+			: "Local CLI review before push (skipped on low-risk and resolve tasks) + Ready PR review.";
 	}
 	const deepCard = li.querySelector(".repo-deep-card");
 	if (deepCard) {

@@ -127,7 +127,7 @@ func (s *setup) CodeRabbitDeep(repo string, on bool) (string, error) {
 }
 
 // CodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's
-// draft pull requests, as repo coderabbit-verify does.
+// medium/high-risk ready pull requests, as repo coderabbit-verify does.
 func (s *setup) CodeRabbitVerify(repo string, on bool) (string, error) {
 	return s.e.useCodeRabbitVerify(repo, on)
 }
