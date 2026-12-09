@@ -320,7 +320,7 @@ func answered(c Check, pr PR, p Policy) bool {
 	if p.CheckMarker == nil {
 		return false
 	}
-	_, ok := postedAt(pr, p, p.CheckMarker(c.Name))
+	_, ok := postedAt(pr, p, p.CheckMarker(c.Name), false)
 	return ok
 }
 

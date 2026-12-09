@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
@@ -154,13 +153,38 @@ func roundReviewReport(root *os.Root, rev *task.Review, note string, prev task.R
 	if parsed.Incomplete() != "" {
 		return "", "", false, false
 	}
-	blocking := parsed.Blocking(cfg.Blocking)
-	minors := parsed.Minor()
+	skipIDs := make(map[string]bool, len(prev.BypassedFindings)+len(prev.DeclinedFindings))
+	for _, bf := range prev.BypassedFindings {
+		if bf.FingerprintID != "" {
+			skipIDs[bf.FingerprintID] = true
+		}
+	}
+	for _, fpID := range prev.DeclinedFindings {
+		if fpID != "" {
+			skipIDs[fpID] = true
+		}
+	}
+	var blocking, minors []coderabbit.Finding
+	for _, f := range parsed.Findings {
+		if f.IsQuestion() || skipIDs[f.FingerprintID()] {
+			continue
+		}
+		if f.IsBlocking(cfg.Blocking) {
+			blocking = append(blocking, f)
+		} else if f.IsMinor() {
+			minors = append(minors, f)
+		}
+	}
 	minorThreshold := t.Budget.Minors()
-	if len(blocking) == 0 && (minorThreshold <= 0 || len(minors) < minorThreshold) {
+	var toFix []coderabbit.Finding
+	if len(blocking) > 0 {
+		toFix = blocking
+	} else if minorThreshold > 0 && len(minors) >= minorThreshold {
+		toFix = minors
+	} else {
 		return "", "", true, false
 	}
-	findings := formatCheckpointFindings(append(slices.Clone(blocking), minors...))
+	findings := formatCheckpointFindings(toFix)
 	if note != "" {
 		findings = strings.TrimSpace(note) + "\n\n" + findings
 	}

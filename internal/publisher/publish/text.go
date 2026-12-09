@@ -213,10 +213,10 @@ func writeCheckAnswersWith(b *strings.Builder, head, commit string, answers []Ch
 		case task.VerdictInvalid:
 			what = "not this change's doing, the agent judged, so it changed nothing for it"
 		}
-		fmt.Fprintf(b, "- %s: %s", codeSpan(clip(scrub(oneLine(a.Name)), maxCheckName)), what)
+		fmt.Fprintf(b, "- %s: %s", codeSpan(clip(neutralizeHTMLComment(scrub(oneLine(a.Name))), maxCheckName)), what)
 		if noteLimit > 0 {
 			if n := oneLine(a.Note); n != "" {
-				n = strings.ReplaceAll(n, "<!--", "<!\u200b--")
+				n = neutralizeHTMLComment(n)
 				fmt.Fprintf(b, ". %s", codeSpan(clip(scrub(n), noteLimit)))
 			}
 		}
@@ -256,7 +256,7 @@ func writeCommentAnswersWith(b *strings.Builder, commit string, answers []Commen
 		fmt.Fprintf(b, "- %s: %s", ref, what)
 		if noteLimit > 0 {
 			if n := oneLine(a.Note); n != "" {
-				n = strings.ReplaceAll(n, "<!--", "<!\u200b--")
+				n = neutralizeHTMLComment(n)
 				fmt.Fprintf(b, ". %s", codeSpan(clip(scrub(n), noteLimit)))
 			}
 		}
@@ -278,6 +278,12 @@ type Open struct {
 // withheld replaces untrusted text that looks like it holds a credential.
 const withheld = "(withheld: it looked like it held a credential)"
 
+// neutralizeHTMLComment breaks HTML comment openers inside untrusted text so
+// untrusted text embedded in an agent comment cannot forge hidden markers.
+func neutralizeHTMLComment(s string) string {
+	return strings.ReplaceAll(s, "<!--", "<!\u200b--")
+}
+
 // Handoff is the comment that hands a pull request to a person: why the
 // agent stopped, and its notes on the threads it left to the owner: those
 // that need the owner's decision, or every thread of a round that needs a
@@ -286,7 +292,7 @@ const withheld = "(withheld: it looked like it held a credential)"
 func Handoff(reason string, open []Open) string {
 	var b strings.Builder
 	b.WriteString(HandoffMarker + "\n" + AgentMarker + "\n" + Tag + " The agent stopped working on this pull request and assigned it to its owner.\n\n")
-	b.WriteString(codeBlock(clipQuote(scrub(reason))))
+	b.WriteString(codeBlock(clipQuote(neutralizeHTMLComment(scrub(reason)))))
 	if len(open) > 0 {
 		b.WriteString("\nIt left these threads to the owner. Its notes:\n")
 		writeOpenItems(&b, open)
@@ -354,7 +360,7 @@ func renderRoundHandoff(reason, head, commit string, checks, resolvedChecks []Ch
 	b.WriteString(HandoffMarker + "\n")
 	writeRoundMarkers(&b, head, checks, comments)
 	b.WriteString(AgentMarker + "\n" + Tag + " The agent stopped working on this pull request and assigned it to its owner.\n\n")
-	b.WriteString(codeBlock(clipTo(strings.ReplaceAll(scrub(reason), "<!--", "<!\u200b--"), lim.reason)))
+	b.WriteString(codeBlock(clipTo(neutralizeHTMLComment(scrub(reason)), lim.reason)))
 	if len(resolvedChecks) > 0 {
 		b.WriteString("\n")
 		writeCheckAnswersWith(&b, head, commit, resolvedChecks, false, lim.reply)
@@ -385,9 +391,9 @@ func writeRoundOpenItems(b *strings.Builder, open []Open, noteLimit, maxThreads 
 			}
 			threadsShown++
 		}
-		fmt.Fprintf(b, "\n%s at %s\n", o.URL, codeSpan(clip(scrub(o.Location), 300)))
+		fmt.Fprintf(b, "\n%s at %s\n", o.URL, codeSpan(clip(neutralizeHTMLComment(scrub(o.Location)), 300)))
 		if noteLimit > 0 {
-			note := strings.ReplaceAll(scrub(o.Note), "<!--", "<!\u200b--")
+			note := neutralizeHTMLComment(scrub(o.Note))
 			b.WriteString("\n" + codeBlock(clipTo(note, noteLimit)))
 		}
 	}
@@ -402,8 +408,8 @@ func writeOpenItems(b *strings.Builder, open []Open) {
 			fmt.Fprintf(b, "\nAnd %d more.\n", len(open)-maxThreadsListed)
 			break
 		}
-		fmt.Fprintf(b, "\n%s at %s\n\n", o.URL, codeSpan(clip(scrub(o.Location), 300)))
-		note := strings.ReplaceAll(scrub(o.Note), "<!--", "<!\u200b--")
+		fmt.Fprintf(b, "\n%s at %s\n\n", o.URL, codeSpan(clip(neutralizeHTMLComment(scrub(o.Location)), 300)))
+		note := neutralizeHTMLComment(scrub(o.Note))
 		b.WriteString(codeBlock(clipTo(note, maxNote)))
 	}
 }

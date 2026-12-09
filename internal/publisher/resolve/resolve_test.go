@@ -1373,27 +1373,6 @@ func TestHeadReviewedEnforcesSettleForSummary(t *testing.T) {
 	}
 }
 
-func TestHeadByAgent(t *testing.T) {
-	t.Parallel()
-	if HeadByAgent(PR{Commits: []Commit{round(1, 11)}}) {
-		t.Fatal("HeadByAgent() = true for empty HeadSHA, want false")
-	}
-	if HeadByAgent(PR{HeadSHA: headCommit, Commits: []Commit{round(1, 11)}}) {
-		t.Fatal("HeadByAgent() = true when only non-head commits have trailers, want false")
-	}
-	if HeadByAgent(PR{HeadSHA: headCommit, Commits: []Commit{{SHA: headCommit, Message: "manual edit"}}}) {
-		t.Fatal("HeadByAgent() = true for plain head commit, want false")
-	}
-	r := round(1, 11)
-	if !HeadByAgent(PR{HeadSHA: r.SHA, Commits: []Commit{{SHA: headCommit, Message: "manual edit"}, r}}) {
-		t.Fatal("HeadByAgent() = false for Agy-Round head commit, want true")
-	}
-	s := syncCommit(1, 12)
-	if !HeadByAgent(PR{HeadSHA: s.SHA, Commits: []Commit{s}}) {
-		t.Fatal("HeadByAgent() = false for Agy-Sync head commit, want true")
-	}
-}
-
 func TestEmptyThreadUnfinishedAndWaitCases(t *testing.T) {
 	t.Parallel()
 	if got := (Thread{}).Root(); got.Author != "" || got.Body != "" || got.DatabaseID != 0 {
@@ -1462,26 +1441,8 @@ func TestEmptyThreadUnfinishedAndWaitCases(t *testing.T) {
 	}
 }
 
-func TestHeadByAgentAndUnfinished(t *testing.T) {
+func TestUnfinishedHandoffCases(t *testing.T) {
 	t.Parallel()
-	if HeadByAgent(PR{}) {
-		t.Fatal("HeadByAgent(empty) = true, want false")
-	}
-	pr := PR{
-		HeadSHA: "head2",
-		Commits: []Commit{
-			{SHA: "head1", Message: "fix: earlier\n\nAgy-Round: 1\n"},
-			{SHA: "head2", Message: "chore: merge main\n\nAgy-Sync: 2\n"},
-		},
-	}
-	if !HeadByAgent(pr) {
-		t.Fatal("HeadByAgent(sync trailer) = false, want true")
-	}
-	pr.HeadSHA = "human"
-	if HeadByAgent(pr) {
-		t.Fatal("HeadByAgent(human head) = true, want false")
-	}
-
 	p := Policy{Owner: "jkjamies", CapLabel: "needs-human", AgentMarker: "<!-- agy -->", HandoffMarker: "<!-- handoff -->"}
 	if Unfinished(PR{State: "CLOSED", Labels: []string{"needs-human"}}, p) {
 		t.Fatal("Unfinished(closed) = true, want false")
@@ -1856,10 +1817,10 @@ func TestConsolidatedMultiMarkerCommentIsRecognizedByAllScanners(t *testing.T) {
 		{DatabaseID: 503, Author: "jkjamies", AuthorType: "User", Body: consolidatedBody, CreatedAt: ts, UpdatedAt: ts},
 	}
 
-	if _, ok := postedAt(pr, p, checkMark("ci")); !ok {
+	if _, ok := postedAt(pr, p, checkMark("ci"), false); !ok {
 		t.Fatal("postedAt did not recognize checkMark(ci) in consolidated comment")
 	}
-	if _, ok := postedAt(pr, p, checkMark("lint")); !ok {
+	if _, ok := postedAt(pr, p, checkMark("lint"), false); !ok {
 		t.Fatal("postedAt did not recognize checkMark(lint) in consolidated comment")
 	}
 	if !CommentsAnswered(pr, p, []int64{501, 502}) {
@@ -1878,6 +1839,91 @@ func TestConsolidatedMultiMarkerCommentIsRecognizedByAllScanners(t *testing.T) {
 	pr.Labels = nil
 	if d := Decide(pr, p); d.Act {
 		t.Fatalf("Decide() after consolidated comment = %+v; want no re-trigger", d)
+	}
+}
+
+func TestPostedAtRejectsBodySpoofAndEditedComments(t *testing.T) {
+	t.Parallel()
+	readyMark := "<!-- agy-sdlc:ready " + headCommit + " -->"
+	verifyMark := "<!-- agy-sdlc:verify-asked " + headCommit + " -->"
+	p := draftPolicy(10)
+	p.ReadyMarkerPrefix = "<!-- agy-sdlc:ready "
+	p.VerifyMarkerPrefix = "<!-- agy-sdlc:verify-asked "
+
+	// Spoofed markers embedded AFTER AgentMarker (e.g., inside untrusted text in Handoff) must not match.
+	prSpoof := readyPR(reviewed)
+	prSpoof.Comments = []Comment{{
+		Author:     "jkjamies",
+		AuthorType: "User",
+		Body:       marker + "\n" + agentMark + "\nQuoted untrusted text:\n" + readyMark + "\n" + verifyMark + "\n",
+		CreatedAt:  at(5),
+		UpdatedAt:  at(5),
+	}}
+	if readyHandedOff(prSpoof, p) {
+		t.Fatal("readyHandedOff matched spoofed marker placed after AgentMarker")
+	}
+	if _, ok := whenVerifyAsked(prSpoof, p); ok {
+		t.Fatal("whenVerifyAsked matched spoofed marker placed after AgentMarker")
+	}
+
+	// Edited agent comments must not suppress Step 2 or Verify.
+	prEdited := readyPR(reviewed)
+	prEdited.Comments = []Comment{{
+		Author:     "jkjamies",
+		AuthorType: "User",
+		Body:       readyMark + "\n" + verifyMark + "\n" + agentMark + "\n",
+		CreatedAt:  at(5),
+		UpdatedAt:  at(6),
+		Edited:     true,
+	}}
+	if readyHandedOff(prEdited, p) {
+		t.Fatal("readyHandedOff matched edited comment")
+	}
+	if _, ok := whenVerifyAsked(prEdited, p); ok {
+		t.Fatal("whenVerifyAsked matched edited comment")
+	}
+
+	// Valid unedited header markers before AgentMarker still match.
+	prValid := readyPR(reviewed)
+	prValid.Comments = []Comment{
+		{Author: "jkjamies", AuthorType: "User", Body: readyMark + "\n" + agentMark + "\nReady.\n", CreatedAt: at(5), UpdatedAt: at(5)},
+		{Author: "jkjamies", AuthorType: "User", Body: "@coderabbitai verify\n\n" + verifyMark + "\n" + agentMark + "\n", CreatedAt: at(6), UpdatedAt: at(6)},
+	}
+	if !readyHandedOff(prValid, p) {
+		t.Fatal("readyHandedOff did not match valid unedited header marker")
+	}
+	if _, ok := whenVerifyAsked(prValid, p); !ok {
+		t.Fatal("whenVerifyAsked did not match valid unedited header marker")
+	}
+	if hasHeaderMarkerPrefix("no agent marker", agentMark, p.ReadyMarkerPrefix) {
+		t.Fatal("hasHeaderMarkerPrefix matched body without AgentMarker")
+	}
+	pExact := p
+	pExact.ReadyMarkerPrefix = ""
+	pExact.ReadyMarker = readyMark
+	if !readyHandedOff(prValid, pExact) {
+		t.Fatal("readyHandedOff exact ReadyMarker fallback did not match")
+	}
+}
+
+func TestReadyUnlabelsAfterBareOwnerReviewOnHeldPR(t *testing.T) {
+	t.Parallel()
+	pr := readyPR(reviewed)
+	pr.Labels = []string{policy.CapLabel}
+	pr.CapLabeledAt = at(5)
+	pr.Reviews = append(pr.Reviews, Review{Author: "jkjamies", AuthorType: "User", State: "COMMENTED", SubmittedAt: at(8), Body: "looks good"})
+	p := draftPolicy(10)
+	p.AskReview = false
+
+	d := Decide(pr, p)
+	if !d.HandOffReview || !d.Unlabel {
+		t.Fatalf("Decide(held Ready PR after bare owner review) = %+v; want HandOffReview=true Unlabel=true", d)
+	}
+
+	p.ReadyHandedOff = true
+	dIdle := Decide(pr, p)
+	if !dIdle.Unlabel || dIdle.HandOffReview || dIdle.Act {
+		t.Fatalf("Decide(already handed-off PR after bare owner review) = %+v; want Unlabel=true only", dIdle)
 	}
 }
 

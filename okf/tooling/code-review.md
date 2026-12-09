@@ -39,7 +39,7 @@ background, since a review takes minutes.
   finding against the current code and the contracts in this bundle.
 - **Single-pass local branch reviews:** run **one** `--deep --fresh` CLI pass
   once the local gate is green, triage and apply minimal targeted fixes for
-  valid confirmed in-scope findings, re-run `/verify full`
+  valid confirmed in-scope findings, re-run the full local gate
   (`AGY_BROWSER_TESTS=1 make ci` and `make docs-check-diff`) plus the
   credential scan, and present the diff and triage summary without looping
   additional local CLI reviews—letting CodeRabbit's Ready pull-request review
@@ -144,6 +144,7 @@ which follow [resolve](/workflows/resolve.md).
 
 The owner merges. An agent merges a pull request only with the owner's
 go-ahead for that pull request, never on standing permission, and then only
-on a complete CLI review with no critical or major findings and green CI.
+on a complete review (local CLI review plus Ready pull-request confirmation of
+any post-CLI fixes) with no unresolved critical or major findings and green CI.
 The merge is pinned to the reviewed commit with `--match-head-commit`, so
 nothing pushed after the review can ride along.

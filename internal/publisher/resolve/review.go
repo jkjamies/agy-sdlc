@@ -239,24 +239,6 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-// HeadByAgent reports whether pr's current HeadSHA carries an agent fix or sync trailer.
-func HeadByAgent(pr PR) bool {
-	if pr.HeadSHA == "" {
-		return false
-	}
-	for _, c := range pr.Commits {
-		if c.SHA != pr.HeadSHA {
-			continue
-		}
-		hasRound, _ := trailerSeq(c.Message, RoundTrailer)
-		hasSync, _ := trailerSeq(c.Message, SyncTrailer)
-		if hasRound || hasSync {
-			return true
-		}
-	}
-	return false
-}
-
 // reviewedHead is the newest commit the summary's recent-review section
 // says was reviewed, or "".
 func reviewedHead(body string) string {

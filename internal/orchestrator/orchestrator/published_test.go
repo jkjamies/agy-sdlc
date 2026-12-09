@@ -13,6 +13,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/resolve"
 )
 
 func TestReviewRoundsRunUntilMerge(t *testing.T) {
@@ -695,4 +696,66 @@ func TestCooldownRedispatchDoesNotRepushWhenReportIsWaiting(t *testing.T) {
 	if mustPending(t, e.q, rec.Task.ID) {
 		t.Fatal("unexpected pending task after collecting waiting report")
 	}
+}
+
+func TestHeldDraftManuallyReadiedTransitionsOutOfWaiting(t *testing.T) {
+	t.Parallel()
+	t.Run("asked_and_promoted_move_waiting_to_published", func(t *testing.T) {
+		e := newEnv(t)
+		toPublished(t, e)
+		// Simulate a held draft sitting in Waiting.
+		now := e.o.Now()
+		rec := e.record(t)
+		rec.Move(store.Waiting, "held draft", now)
+		if err := e.table.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+
+		e.gh.plans = []flow.Plan{{
+			Asked:    true,
+			Reason:   "asking CodeRabbit to review 0123456",
+			Decision: resolve.Decision{Ask: true, Unlabel: true, OwnerActivityAt: now},
+		}}
+		e.tick(t)
+		got := e.want(t, store.Published)
+		if got.Tokens != 0 || got.Reviews != 0 {
+			t.Fatalf("spend after unlabel = (%d, %d); want (0, 0)", got.Tokens, got.Reviews)
+		}
+
+		// Also verify direct Waiting -> Promoted transitions to Published.
+		got.Move(store.Waiting, "held draft", now)
+		if err := e.table.Put(got); err != nil {
+			t.Fatal(err)
+		}
+		e.gh.plans = []flow.Plan{{
+			Promoted: true,
+			Reason:   "ready for review: CodeRabbit reviewed 0123456",
+			Decision: resolve.Decision{HandOffReview: true},
+		}}
+		e.tick(t)
+		e.want(t, store.Published)
+	})
+
+	t.Run("bare_unlabel_moves_waiting_to_published", func(t *testing.T) {
+		e := newEnv(t)
+		toPublished(t, e)
+		now := e.o.Now()
+		rec := e.record(t)
+		rec.Move(store.Waiting, "handed off", now)
+		rec.FixFailures = 2
+		rec.Tokens = 500
+		if err := e.table.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+		e.gh.plans = []flow.Plan{{
+			Unlabeled: true,
+			Reason:    "no unanswered threads from the reviewers that count",
+			Decision:  resolve.Decision{Unlabel: true, OwnerActivityAt: now},
+		}}
+		e.tick(t)
+		got := e.want(t, store.Published)
+		if got.FixFailures != 0 || got.Tokens != 0 {
+			t.Fatalf("after bare unlabel: fixFailures=%d tokens=%d; want 0, 0", got.FixFailures, got.Tokens)
+		}
+	})
 }

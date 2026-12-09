@@ -595,8 +595,9 @@ func (p PullRequest) validate() []error {
 type Outcome string
 
 const (
-	// ReadyForPR means the change passed every check and a clean CodeRabbit
-	// review.
+	// ReadyForPR means the change passed every check and local CodeRabbit
+	// review policy (clean single pass, single-pass fix pending PR review
+	// confirmation, or intentionally skipped for low-risk or resolve tasks).
 	ReadyForPR Outcome = "ready_for_pr"
 	// Unreviewed means the change passed every check, but no CodeRabbit
 	// review covers it: the repo config turns the review off, or the review

@@ -151,6 +151,20 @@ func hasHeaderMarker(body, agentMarker, marker string) bool {
 	return false
 }
 
+func hasHeaderMarkerPrefix(body, agentMarker, prefix string) bool {
+	header, _, ok := strings.Cut(body, agentMarker)
+	if !ok {
+		return false
+	}
+	for _, line := range strings.Split(header, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, prefix) && strings.HasSuffix(trimmed, " -->") {
+			return true
+		}
+	}
+	return false
+}
+
 // pendingAsks returns what askers asked that the agent hasn't answered.
 // Before the agent's first reply that is each of their comments; after a
 // reply, only follow-ups from people count. Other comments are skipped.

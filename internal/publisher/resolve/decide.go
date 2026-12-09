@@ -129,7 +129,7 @@ func decideIdle(pr PR, p Policy, baseSeq int, syncID int64, labeled bool) Decisi
 			return Decision{Act: true, Unlabel: labeled, BaseSHA: pr.BaseSHA, ApprovedAt: approvedAt, Seq: baseSeq + 1, Reason: "behind " + pr.BaseRef + " at " + short(pr.BaseSHA) + ", ready to land"}
 		}
 	}
-	return decideReady(pr, p)
+	return decideReady(pr, p, labeled)
 }
 
 func roundDetail(threads []Thread, failing []Check, comments []Comment) string {
@@ -264,10 +264,11 @@ func decideDraft(pr PR, p Policy, baseSeq int, labeled bool) Decision {
 	if len(running) > 0 {
 		return Decision{
 			MarkReady: true,
+			Unlabel:   labeled,
 			Reason:    fmt.Sprintf("check wait expired after %d minutes on %s (still running: %s); marking ready for review", int(p.CheckGrace.Minutes()), head, checkNames(running)),
 		}
 	}
-	return Decision{MarkReady: true, Reason: "checks settled on " + head + "; marking ready for review"}
+	return Decision{MarkReady: true, Unlabel: labeled, Reason: "checks settled on " + head + "; marking ready for review"}
 }
 
 // decideReady decides about a ready pull request with nothing left to fix:
@@ -275,7 +276,7 @@ func decideDraft(pr PR, p Policy, baseSeq int, labeled bool) Decision {
 // once per pull request on medium/high risk before Step 2 handoff), wait for
 // CodeRabbit review and checks to settle, and then trigger Step 2 reviewer
 // handoff once.
-func decideReady(pr PR, p Policy) Decision {
+func decideReady(pr PR, p Policy, labeled bool) Decision {
 	head := short(pr.HeadSHA)
 	handedOff := readyHandedOff(pr, p)
 	state, at := reviewPending, time.Time{}
@@ -283,10 +284,11 @@ func decideReady(pr PR, p Policy) Decision {
 		state, at = reviewOf(pr, p.ReviewBot)
 	}
 	if d, ok := ask(pr, p, state != reviewDone, handedOff); ok {
+		d.Unlabel = labeled
 		return d
 	}
 	if handedOff {
-		return Decision{Reason: "no unanswered threads from the reviewers that count"}
+		return Decision{Unlabel: labeled, Reason: "no unanswered threads from the reviewers that count"}
 	}
 	finish := func(reason, note string) Decision {
 		checkSince := p.HeadSeen
@@ -295,11 +297,11 @@ func decideReady(pr PR, p Policy) Decision {
 		}
 		if running := checksIn(pr, p, CheckRunning); len(running) > 0 {
 			if p.HeadSeen.IsZero() || p.Now.Sub(checkSince) < p.CheckGrace {
-				return Decision{Reason: "waiting for its checks on " + head + " to finish: " + checkNames(running)}
+				return Decision{Unlabel: labeled, Reason: "waiting for its checks on " + head + " to finish: " + checkNames(running)}
 			}
 			note += fmt.Sprintf(" Checks still running after %d minutes: %s.", int(p.CheckGrace.Minutes()), checkNames(running))
 		}
-		return Decision{HandOffReview: true, Reason: reason, Note: note}
+		return Decision{HandOffReview: true, Unlabel: labeled, Reason: reason, Note: note}
 	}
 	if p.CleanMerge {
 		return finish("synced with "+pr.BaseRef+", and nothing is left to do",
@@ -315,7 +317,7 @@ func decideReady(pr PR, p Policy) Decision {
 	askedAt, asked := whenAsked(pr, p)
 	switch {
 	case state == reviewDone && !at.IsZero() && p.Now.Sub(at) < p.Settle:
-		return Decision{Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
+		return Decision{Unlabel: labeled, Reason: "CodeRabbit just reviewed " + head + "; waiting for its threads to land"}
 	case state == reviewDone:
 		return finish("CodeRabbit reviewed "+head+", and nothing is left to do",
 			"CodeRabbit reviewed "+head+", and nothing is left to do.")
@@ -336,7 +338,7 @@ func decideReady(pr PR, p Policy) Decision {
 		if state == reviewLimited {
 			reason += ", rate-limited for now"
 		}
-		return Decision{Reason: reason}
+		return Decision{Unlabel: labeled, Reason: reason}
 	}
 	wait := fmt.Sprintf("%d minutes", int(p.Grace.Minutes()))
 	note := fmt.Sprintf("CodeRabbit hasn't reviewed %s within %s of being asked.", head, wait)
@@ -351,12 +353,12 @@ func readyHandedOff(pr PR, p Policy) bool {
 		return true
 	}
 	if p.ReadyMarkerPrefix != "" {
-		if _, ok := postedAt(pr, p, p.ReadyMarkerPrefix); ok {
+		if _, ok := postedAt(pr, p, p.ReadyMarkerPrefix, true); ok {
 			return true
 		}
 	}
 	if p.ReadyMarker != "" {
-		if _, ok := postedAt(pr, p, p.ReadyMarker); ok {
+		if _, ok := postedAt(pr, p, p.ReadyMarker, false); ok {
 			return true
 		}
 	}
@@ -375,7 +377,7 @@ func whenAsked(pr PR, p Policy) (time.Time, bool) {
 	if !p.AskedAt.IsZero() {
 		return p.AskedAt, true
 	}
-	return postedAt(pr, p, p.AskMarker)
+	return postedAt(pr, p, p.AskMarker, false)
 }
 
 // whenVerifyAsked reports whether the review bot was already asked to verify
@@ -386,9 +388,9 @@ func whenVerifyAsked(pr PR, p Policy) (time.Time, bool) {
 		return p.VerifyAskedAt, true
 	}
 	if p.VerifyMarkerPrefix != "" {
-		return postedAt(pr, p, p.VerifyMarkerPrefix)
+		return postedAt(pr, p, p.VerifyMarkerPrefix, true)
 	}
-	return postedAt(pr, p, p.VerifyMarker)
+	return postedAt(pr, p, p.VerifyMarker, false)
 }
 
 // ask is the decision to ask the review bot to review and/or verify a ready
@@ -417,13 +419,26 @@ func ask(pr PR, p Policy, wantReview, handedOff bool) (Decision, bool) {
 	}
 }
 
-// postedAt reports whether the agent commented with marker on the pull
-// request, and when it first did.
-func postedAt(pr PR, p Policy, marker string) (time.Time, bool) {
+// postedAt reports whether an unedited agent comment carried marker on its own
+// header line before AgentMarker, and when it first did.
+func postedAt(pr PR, p Policy, marker string, prefix bool) (time.Time, bool) {
+	if marker == "" || p.AgentMarker == "" {
+		return time.Time{}, false
+	}
 	var first time.Time
 	found := false
 	for _, c := range pr.Comments {
-		if marker != "" && byAgent(c, p) && strings.Contains(c.Body, marker) && (!found || c.CreatedAt.Before(first)) {
+		unedited := !c.Edited && (c.CreatedAt.IsZero() || c.UpdatedAt.IsZero() || c.UpdatedAt.Equal(c.CreatedAt))
+		if !unedited || !byAgent(c, p) {
+			continue
+		}
+		matched := false
+		if prefix {
+			matched = hasHeaderMarkerPrefix(c.Body, p.AgentMarker, marker)
+		} else {
+			matched = hasHeaderMarker(c.Body, p.AgentMarker, marker)
+		}
+		if matched && (!found || c.CreatedAt.Before(first)) {
 			first, found = c.CreatedAt, true
 		}
 	}

@@ -1530,3 +1530,106 @@ func TestClassifyReviewSkipsRestoredBypassesUnchanged(t *testing.T) {
 		t.Errorf("stayedMinor bypass = %+v; want Blocking=false Severity=info", got)
 	}
 }
+
+func TestPostReviewUnansweredFindingEscalatesToBypassNeedsPerson(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	writeFile(t, dir, "site.txt", "changed\n")
+
+	f1 := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 1, Title: "Fix first bug"}
+	f2 := coderabbit.Finding{Severity: "critical", FileName: "site.txt", StartLine: 2, Title: "Omitted security bug"}
+	f3 := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 3, Title: "Empty-note invalid bug"}
+	rev := &fakeReviewer{
+		results: []coderabbit.Result{{
+			Complete: &coderabbit.Complete{Status: "review_completed", Findings: 3},
+			Findings: []coderabbit.Finding{f1, f2, f3},
+			Raw:      []byte(`{"type":"complete"}` + "\n"),
+		}},
+	}
+	v := newValidatorFor(t, dir, repo, baseSHA, rev)
+	v.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
+
+	r1 := task.Round{N: 1}
+	out1 := v.VerifyRound(ctx, &r1, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if out1.Kind != KindRetry {
+		t.Fatalf("Round 1 = %+v; want KindRetry", out1)
+	}
+
+	// Round 2 edits the tree, marks F1 fixed, omits F2, and returns invalid with empty note for F3.
+	writeFile(t, dir, "site.txt", "changed and fixed f1\n")
+	r2 := task.Round{N: 2}
+	out2 := v.VerifyRound(ctx, &r2, RoundInput{
+		Report: agy.Report{
+			Outcome: "done",
+			Findings: []agy.ThreadReport{
+				{ID: "F1", Verdict: task.VerdictFixed, Note: "fixed f1"},
+				{ID: "F3", Verdict: task.VerdictInvalid, Note: "   "},
+			},
+		},
+	})
+	if out2.Kind != KindPass || out2.TaskOutcome != task.ReadyForPR || r2.Verdict != "clean with bypassed findings" {
+		t.Fatalf("Round 2 = %+v (verdict=%q); want ReadyForPR with bypassed findings", out2, r2.Verdict)
+	}
+	byID := map[string]task.BypassedFinding{}
+	for _, bf := range v.BypassedFindings() {
+		byID[bf.FingerprintID] = bf
+	}
+	for _, want := range []coderabbit.Finding{f2, f3} {
+		bf, ok := byID[want.FingerprintID()]
+		if !ok || !bf.Blocking || bf.Reason != task.BypassNeedsPerson {
+			t.Errorf("unanswered finding %q bypass = (%+v, %v); want blocking BypassNeedsPerson", want.Title, bf, ok)
+		}
+	}
+	stats := v.ReviewStats()
+	if stats == nil || stats.Accepted != 1 || stats.Escalated != 2 || stats.Rejected != 0 {
+		t.Fatalf("ReviewStats = %+v; want Accepted=1 Escalated=2 Rejected=0", stats)
+	}
+}
+
+func TestPostReviewRevertBackToReviewedPatchStopsNeedsHuman(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, repo, baseSHA := newTestRepo(t)
+	writeFile(t, dir, "site.txt", "round1\n")
+
+	f1 := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 1, Title: "Must fix"}
+	rev := &fakeReviewer{
+		results: []coderabbit.Result{{
+			Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+			Findings: []coderabbit.Finding{f1},
+			Raw:      []byte(`{"type":"complete"}` + "\n"),
+		}},
+	}
+	v := newValidatorFor(t, dir, repo, baseSHA, rev)
+	v.Config.Checks = []repoconfig.Check{{Name: "test", Command: []string{"go", "test"}}}
+	checkCalls := 0
+	v.Exec = func(context.Context, []string, time.Duration, string) error {
+		checkCalls++
+		if checkCalls == 2 {
+			return os.ErrInvalid
+		}
+		return nil
+	}
+
+	r1 := task.Round{N: 1}
+	if out := v.VerifyRound(ctx, &r1, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindRetry {
+		t.Fatalf("Round 1 = %+v; want KindRetry", out)
+	}
+
+	// Round 2 edits the tree and fails check #2, triggering a check-fix round.
+	writeFile(t, dir, "site.txt", "round2-broken\n")
+	r2 := task.Round{N: 2}
+	in2 := RoundInput{Report: agy.Report{Outcome: "done", Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "fixed"}}}}
+	if out := v.VerifyRound(ctx, &r2, in2); out.Kind != KindRetry {
+		t.Fatalf("Round 2 = %+v; want KindRetry on failing check", out)
+	}
+
+	// Round 3 reverts back to the exact Round 1 patch so checks pass without fixing F1.
+	writeFile(t, dir, "site.txt", "round1\n")
+	r3 := task.Round{N: 3}
+	out3 := v.VerifyRound(ctx, &r3, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if out3.Kind != KindNeedsHuman || out3.TaskOutcome != task.NeedsHuman || r3.Verdict != "findings left unaddressed" {
+		t.Fatalf("Round 3 after revert = %+v (verdict=%q); want NeedsHuman", out3, r3.Verdict)
+	}
+}

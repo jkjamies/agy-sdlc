@@ -266,7 +266,7 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 			rec.RetryAfter = time.Time{}
 		}
 		plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR, taskRisk(rec.Risk))
-		acted := plan.Task != nil || plan.HandedOff || plan.Promoted || plan.MarkedReady || plan.Asked
+		acted := plan.Task != nil || plan.HandedOff || plan.Promoted || plan.MarkedReady || plan.Asked || plan.Unlabeled
 		if err != nil && !acted {
 			err = fmt.Errorf("plan a fix round: %w", err)
 			if !errors.Is(err, flow.ErrActing) {
@@ -291,20 +291,23 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		if rec.State == store.Published {
 			applyOwnerActivity(rec, plan.Decision.OwnerActivityAt)
 		}
+		if plan.Decision.Unlabel {
+			// The owner reviewed since the cap label went on, after a
+			// handoff such as the spend cap's: the spend starts again.
+			// Taking the label off alone doesn't.
+			if rec.State == store.Waiting {
+				rec.FixFailures = 0
+			}
+			rec.Tokens, rec.Reviews = 0, 0
+			if at := plan.Decision.OwnerActivityAt; at.After(rec.OwnerActivityAt) {
+				rec.OwnerActivityAt = at
+			}
+		}
 		switch {
 		case plan.Task != nil:
 			if rec.State == store.Waiting {
 				// The owner's review restarted it: earlier failures don't count.
 				rec.FixFailures = 0
-			}
-			if plan.Decision.Unlabel {
-				// The owner reviewed since the cap label went on, after a
-				// handoff such as the spend cap's: the spend starts again.
-				// Taking the label off alone doesn't.
-				rec.Tokens, rec.Reviews = 0, 0
-				if at := plan.Decision.OwnerActivityAt; at.After(rec.OwnerActivityAt) {
-					rec.OwnerActivityAt = at
-				}
 			}
 			rec.Task, rec.Attempts = *plan.Task, 0
 			if rec.Task.Context == nil && (rec.Task.PR == nil || !rec.Task.PR.IsPureSync()) {
@@ -321,14 +324,17 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		case plan.Promoted:
 			// Step 2 completed: reviewers are requested and the ready note is posted.
 			o.notePRReady(rec, plan.Reason)
-			rec.Move(rec.State, plan.Reason, now)
+			rec.Move(store.Published, plan.Reason, now)
 			return errors.Join(linkErr, planErr, o.notify(ctx, *rec, "is ready for review", strings.TrimPrefix(plan.Reason, "ready for review: ")))
 		case plan.MarkedReady:
 			// Step 1 completed: draft is ready for review, awaiting CodeRabbit before reviewer handoff.
-			rec.Move(rec.State, plan.Reason, now)
+			rec.Move(store.Published, plan.Reason, now)
 		case plan.Asked:
 			// CodeRabbit was asked to review or verify the ready pull request.
-			rec.Move(rec.State, plan.Reason, now)
+			rec.Move(store.Published, plan.Reason, now)
+		case plan.Unlabeled:
+			// The owner lifted the cap label with a bare review or comment.
+			rec.Move(store.Published, plan.Reason, now)
 		}
 		return errors.Join(linkErr, planErr)
 

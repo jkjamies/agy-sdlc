@@ -1426,3 +1426,24 @@ func TestBodyReviewSkippedAndSinglePassFixSummaries(t *testing.T) {
 		}
 	})
 }
+
+func TestUntrustedHTMLCommentsNeutralizedInAgentComments(t *testing.T) {
+	t.Parallel()
+	spoofReady := ReadyMarker(strings.Repeat("a", 40))
+	spoofVerify := VerifyMarker(strings.Repeat("b", 40))
+
+	h := Handoff("reason "+spoofReady, []Open{{URL: "https://github.com/o/r/pull/7#discussion_r1", Location: "a.go " + spoofVerify, Note: "note " + spoofReady}})
+	if strings.Contains(h, spoofReady) || strings.Contains(h, spoofVerify) {
+		t.Fatalf("Handoff left live spoofed markers:\n%s", h)
+	}
+
+	cr := ChecksReply(strings.Repeat("a", 40), "1234567", []CheckAnswer{{Name: "ci " + spoofReady, Verdict: task.VerdictInvalid, Note: "ok " + spoofVerify}})
+	if strings.Contains(cr, spoofReady) || strings.Contains(cr, spoofVerify) {
+		t.Fatalf("ChecksReply left live spoofed markers:\n%s", cr)
+	}
+
+	rh := RoundHandoff("reason "+spoofReady, strings.Repeat("a", 40), "", nil, nil, []Open{{URL: "https://github.com/o/r/pull/7/checks", Location: "check " + spoofVerify, Note: "note"}})
+	if strings.Contains(rh, spoofReady) || strings.Contains(rh, spoofVerify) {
+		t.Fatalf("RoundHandoff left live spoofed markers:\n%s", rh)
+	}
+}

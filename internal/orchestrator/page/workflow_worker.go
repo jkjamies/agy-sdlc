@@ -402,7 +402,7 @@ func doneReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunLeft
 		if containsAnyLower(lastVerdict, "fixed after review") || containsAnyLower(left.Reason, "addressing coderabbit cli findings") {
 			return "fixed"
 		}
-	} else if containsAnyLower(row.Reason, "addressing coderabbit cli findings") || (hasWorker && lastRun.ReviewFixed) {
+	} else if containsAnyLower(row.Reason, "addressing coderabbit cli findings") || (hasWorker && lastRun.ReviewFixed && lastRun.ReviewStats.Accepted > 0) {
 		return "fixed"
 	}
 	return "clean"
@@ -536,12 +536,15 @@ func stoppedAtWorkerChecks(row Row, left *RunLeft) bool {
 }
 
 func stoppedAtWorkerReview(row Row, left *RunLeft) bool {
-	if containsAnyLower(row.Reason, "tree changed during review", "tree changed while coderabbit", "findings left unaddressed") {
+	if containsAnyLower(row.Reason, "tree changed during review", "tree changed while coderabbit", "while the coderabbit", "findings left unaddressed", "coderabbit findings unaddressed", "bypassed blocking coderabbit findings", "reverted its post-review changes") {
 		return true
 	}
 	if left != nil && len(left.Rounds) > 0 {
 		last := left.Rounds[len(left.Rounds)-1]
 		if last.Review != nil && !last.Review.Clean && last.Review.Incomplete == "" {
+			return true
+		}
+		if containsAnyLower(last.Verdict, "findings left unaddressed", "tree changed during review", "bypassed blocking findings") {
 			return true
 		}
 	}

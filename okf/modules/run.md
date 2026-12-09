@@ -186,7 +186,8 @@ lives in [layout](/modules/layout.md).
   cite its read-only file path after the fenced report), paths still carrying 3-way conflict markers or
   unresolved markerless conflicts, offending symlink paths, `path (rule)` credential
   findings (never matched text, instructing removal or runtime-constructed
-  synthetic test fixtures), or the actionable non-dismissed blocking and `minor`
+  synthetic test fixtures), or the actionable non-dismissed blocking (or, when
+  zero blocking findings remain and `minor_threshold > 0`, clustered `minor`)
   CodeRabbit CLI findings (`F1`…, at most 24 KB, formatted by
   `FormatNumberedFindings` with `Title`, `Comment` first as primary critique,
   and distinct `CodegenInstructions` underneath under a `Suggested fix`
@@ -393,11 +394,11 @@ lives in [layout](/modules/layout.md).
   extra edits, checks symlinks and `secretscan.AddedAll` against both `head_sha`
   and `base_sha`, records `Result.MergeParent = pr.base_sha` (allowing a `0`-byte
   patch when the working tree equals `head_sha`), sets `Result.CleanMerge = true`
-  without running the CodeRabbit CLI only when both the pre-check tree hash
+  without running the CodeRabbit CLI when both the pre-check tree hash
   (`TreeSHA`) and post-check tree hash (`PatchWithTree`) equal
-  `MergePrep.CleanTreeSHA`, and passes `--base-commit <pr.base_sha>` via
-  `Reviewer.ReviewWith` when conflicts were resolved or harmonization edits were
-  made.
+  `MergePrep.CleanTreeSHA`, and skips local CodeRabbit CLI review on all
+  `resolve` tasks (`review_skipped_reason: "resolve"`) so the pushed merge
+  commit goes straight to CodeRabbit's pull request review.
 - **Patches.** `gitx.Patch` stages the tree into the worker's own index and
   diffs it in binary against the base. For a ready result, the patch packaged
   before the review is the one written, after an identical patch is packaged

@@ -592,3 +592,57 @@ func TestCheckpointReportHelpers(t *testing.T) {
 		t.Fatalf("fallbackCheckpointReport(verified) = (%q, %q)", src, rep)
 	}
 }
+
+func TestRoundReviewReportFiltersQuestionsBypassedDeclinedAndMinors(t *testing.T) {
+	t.Parallel()
+	outDir := t.TempDir()
+	logsDir := filepath.Join(outDir, layout.LogsDir)
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fBlock := coderabbit.Finding{Severity: "major", FileName: "a.go", StartLine: 10, Title: "Real bug", Comment: "Fix this."}
+	fBypass := coderabbit.Finding{Severity: "major", FileName: "b.go", StartLine: 20, Title: "Bypassed bug", Comment: "Owner choice."}
+	fDecline := coderabbit.Finding{Severity: "major", FileName: "c.go", StartLine: 30, Title: "Declined bug", Comment: "False positive."}
+	fQuestion := coderabbit.Finding{Severity: "major", FileName: "d.go", StartLine: 40, Title: "Question: verify caller", Comment: "Please confirm."}
+	fMinor := coderabbit.Finding{Severity: "minor", FileName: "e.go", StartLine: 50, Title: "Minor polish", Comment: "Style nit."}
+	var lines []string
+	for _, f := range []coderabbit.Finding{fBlock, fBypass, fDecline, fQuestion, fMinor} {
+		b, err := json.Marshal(struct {
+			Type string `json:"type"`
+			coderabbit.Finding
+		}{Type: "finding", Finding: f})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(b))
+	}
+	lines = append(lines, `{"type":"complete","status":"review_completed","findings":5}`)
+	if err := os.WriteFile(filepath.Join(logsDir, "r1.ndjson"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	minorThresh := 1
+	tk := task.Task{Budget: task.Budget{MinorThreshold: &minorThresh}}
+	cfg := repoconfig.Config{BlockingSeverities: []string{"critical", "major"}}
+	prev := task.Result{
+		PatchVerified:    true,
+		BypassedFindings: []task.BypassedFinding{{FingerprintID: fBypass.FingerprintID(), Blocking: true}},
+		DeclinedFindings: []string{fDecline.FingerprintID()},
+	}
+	src, rep, superseded, ok := roundReviewReport(root, &task.Review{Log: "logs/r1.ndjson"}, "", prev, tk, cfg)
+	if !ok || superseded || src != "CodeRabbit's review" {
+		t.Fatalf("roundReviewReport = (%q, %q, superseded=%v, ok=%v); want active review report", src, rep, superseded, ok)
+	}
+	if !strings.Contains(rep, "Real bug") {
+		t.Fatalf("report missing active blocking finding:\n%s", rep)
+	}
+	for _, hidden := range []string{"Bypassed bug", "Declined bug", "Question: verify caller", "Minor polish"} {
+		if strings.Contains(rep, hidden) {
+			t.Errorf("report leaked filtered finding %q:\n%s", hidden, rep)
+		}
+	}
+}
