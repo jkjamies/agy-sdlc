@@ -42,7 +42,7 @@ const (
 	MaxCheckpointTail            = 12 * 1024
 	MaxCheckpointReview          = 8 << 20
 	MaxSeedNote                  = 64 * 1024
-	MaxReviewedFiles             = 512
+	MaxCheckpointEntries         = 512
 	MaxConflictSeparatorContexts = 512
 	MaxConflictSeparatorWidths   = 16
 	AttemptsDir                  = "attempts"

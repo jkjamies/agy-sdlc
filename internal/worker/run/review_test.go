@@ -202,8 +202,8 @@ func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 	if res2.Outcome != task.ReadyForPR || len(res2.Rounds) != 2 || res2.ReviewsUsed != 1 {
 		t.Fatalf("three minors cluster = %+v", res2)
 	}
-	if len(rev2.opts) != 1 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh {
-		t.Fatalf("review Deep/Fresh flags = %+v; want [{Deep:true Fresh:true}]", rev2.opts)
+	if len(rev2.opts) != 1 || !rev2.opts[0].Deep {
+		t.Fatalf("review Deep flags = %+v; want [{Deep:true}]", rev2.opts)
 	}
 	if !strings.Contains(a2.prompts[1], "F1. [minor] site.txt:1 — Nit one") || !strings.Contains(a2.prompts[1], "F3. [minor] site.txt:60 — Nit three") {
 		t.Fatalf("minor cluster prompt = %q", a2.prompts[1])
@@ -382,8 +382,8 @@ func TestContinueRestoresBypassedFindings(t *testing.T) {
 				t.Fatalf("resumed bypassed findings = %+v", res2.BypassedFindings)
 			}
 			got := res2.BypassedFindings[0]
-			if got.Reason != task.BypassNeedsPerson || !got.Blocking || got.Note != "owner decision" || got.Occurrences != 1 {
-				t.Fatalf("restored bypassed finding = %+v; want needs_person blocking occ=1", got)
+			if got.Reason != task.BypassNeedsPerson || !got.Blocking || got.Note != "owner decision" {
+				t.Fatalf("restored bypassed finding = %+v; want needs_person blocking", got)
 			}
 			if rev := res2.Rounds[0].Review; rev == nil || rev.Clean || rev.Blocking != 0 {
 				t.Fatalf("resumed review = %+v; want non-clean with Blocking=0", rev)

@@ -436,9 +436,6 @@ func inferRunReviewFixes(run store.Run) int {
 	if run.ReviewFixed {
 		return 1
 	}
-	if run.ReviewStats.CLIReviews > 1 {
-		return 1
-	}
 	return 0
 }
 

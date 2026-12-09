@@ -1371,6 +1371,26 @@ func TestBodyReviewSkippedAndSinglePassFixSummaries(t *testing.T) {
 		}
 	})
 
+	t.Run("partial fixed dispositions do not mark unrecorded blocking findings as addressed", func(t *testing.T) {
+		tk, res := sample()
+		res.Outcome = task.ReadyForPR
+		res.ReviewsUsed = 1
+		res.Rounds = []task.Round{
+			{N: 1, Review: &task.Review{Clean: false, Blocking: 2}},
+			{N: 2, Verdict: "fixed after review"},
+		}
+		fixed := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 18, Title: "Handled bug"}
+		unrecorded := coderabbit.Finding{Severity: "major", FileName: "internal/run/run.go", StartLine: 42, Title: "Unrecorded bug"}
+		res.FixedFindings = []string{fixed.FingerprintID()}
+		body := Body(tk, res, []coderabbit.Finding{fixed, unrecorded}, []string{"critical", "major"}, 10, true)
+		if !strings.Contains(body, "reported 1 issue(s) that the agent addressed") || !strings.Contains(body, "Handled bug") {
+			t.Errorf("expected 1 addressed finding in body:\n%s", body)
+		}
+		if !strings.Contains(body, "<details><summary>Declined findings</summary>") || !strings.Contains(body, "Unrecorded bug") {
+			t.Errorf("expected unrecorded blocking finding outside addressed list:\n%s", body)
+		}
+	})
+
 	t.Run("non-blocking bypassed findings stay visible", func(t *testing.T) {
 		tk, res := sample()
 		res.Outcome = task.ReadyForPR

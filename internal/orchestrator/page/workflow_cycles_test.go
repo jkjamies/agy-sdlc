@@ -309,22 +309,6 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 		t.Errorf("failed review-fix without RunLeft check-fix = %+v, want unused 0", c)
 	}
 
-	// Historical persisted waiting record with review-budget stop reason and pruned RunLeft still stops at Review.
-	histRevBudget := record("KW-31h", store.Waiting, "Legacy review stop", "coderabbit findings after 3 reviews")
-	histRevBudget.Task = task.Task{ID: "KW-31h", Kind: task.KindNew}
-	histRevBudget.Runs = []store.Run{{
-		TaskID: "KW-31h", Stage: "run", Outcome: string(task.NeedsHuman), Rounds: 3,
-		ReviewStats: task.ReviewStats{CLIReviews: 3}, FinishedAt: now,
-	}}
-	histRevBudget.History = []store.Event{{To: store.Queued}, {From: store.Queued, To: store.Waiting}}
-	wfHistRevBudget := BuildWorkflow(Row{Record: histRevBudget}, nil)
-	if got := stageByID(t, wfHistRevBudget, "agent"); got.State != StageDone {
-		t.Errorf("historical review-budget stop agent = %+v, want done", got)
-	}
-	if got := stageByID(t, wfHistRevBudget, "review"); got.State != StageNeed {
-		t.Errorf("historical review-budget stop review = %+v, want need", got)
-	}
-
 	// Skipped local CLI review on low-risk KindNew and KindResolve renders review StageSkipped with clear captions.
 	lowRiskPub := record("KW-31l", store.Published, "Low risk PR", "pull request opened")
 	lowRiskPub.PR, lowRiskPub.PRURL = 411, "https://github.com/o/r/pull/411"
@@ -435,8 +419,8 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	merged.PR, merged.PRURL = 77, "https://github.com/o/r/pull/77"
 	merged.Task = task.Task{ID: "kodalitywasm-pr77-r1"}
 	merged.Runs = []store.Run{
-		{TaskID: "KW-35", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 4, ReviewStats: task.ReviewStats{CLIReviews: 2}, FinishedAt: now.Add(-2 * time.Hour)},
-		{TaskID: "kodalitywasm-pr77-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 3, ReviewStats: task.ReviewStats{CLIReviews: 2}, FinishedAt: now.Add(-time.Hour)},
+		{TaskID: "KW-35", Stage: "run", Outcome: string(task.ReadyForPR), Rounds: 4, ReviewFixed: true, ReviewStats: task.ReviewStats{CLIReviews: 1}, FinishedAt: now.Add(-2 * time.Hour)},
+		{TaskID: "kodalitywasm-pr77-r1", Stage: "fix", Outcome: string(task.ReadyForPR), Rounds: 3, ReviewFixed: true, ReviewStats: task.ReviewStats{CLIReviews: 1}, FinishedAt: now.Add(-time.Hour)},
 	}
 	merged.History = []store.Event{
 		{To: store.Approval},
@@ -477,7 +461,7 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 		t.Errorf("merged pr-fix = %+v", c)
 	}
 	// Fallback when left == nil infers from lastRun: once a review-fix reset occurred
-	// (CLIReviews >= 2), check-fix stays 0 without per-round data rather than guessing
+	// (ReviewFixed == true), check-fix stays 0 without per-round data rather than guessing
 	// across cycles; single-review-cycle runs still infer (Rounds-1).
 	wfMergedInferred := BuildWorkflow(Row{Record: merged}, nil)
 	if c := cycleByID(t, wfMergedInferred, "check-fix"); c.State != CycleUnused || c.Badge != "check-fix 0/5" {
@@ -579,7 +563,7 @@ func TestWorkflowExhaustedCapsPRFixesAndTerminalStates(t *testing.T) {
 	}
 
 	// Edge cases in parsing & infer helpers.
-	if n := inferRunCheckFixes(store.Run{Rounds: 2, ReviewStats: task.ReviewStats{CLIReviews: 5}}, 5); n != 0 {
+	if n := inferRunCheckFixes(store.Run{Rounds: 2, ReviewFixed: true, ReviewStats: task.ReviewStats{CLIReviews: 1}}, 5); n != 0 {
 		t.Errorf("inferRunCheckFixes across review-fix = %d, want 0", n)
 	}
 	if n := inferRunCheckFixes(store.Run{Rounds: 9, ReviewStats: task.ReviewStats{CLIReviews: 1}}, 5); n != 5 {
@@ -1048,7 +1032,7 @@ func TestWorkflowReviewRegressionsAndRetryCaption(t *testing.T) {
 	}
 
 	pubReviewFail := pubAgentFail
-	pubReviewFail.Reason = "the fix round failed: coderabbit findings after 3 reviews; waiting 30s before planning the round again"
+	pubReviewFail.Reason = "the fix round failed: tree changed during review; waiting 30s before planning the round again"
 	wfPubRevFail := BuildWorkflow(Row{Record: pubReviewFail}, &RunLeft{
 		TaskID:  "kodalitywasm-pr53-r1",
 		Outcome: string(task.Failed),

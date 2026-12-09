@@ -540,7 +540,7 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	for _, want := range []string{
 		`<span class="tag repo-coderabbit-tag ok">CodeRabbit: Deep</span>`,
 		"CLI &amp; PR Review", "Local CLI gate before push + draft PR review.", "Turn CodeRabbit review off",
-		"Deep Review", "Full PR policy on Round 1 (turn off for noisy legacy repos).", "Turn CodeRabbit CLI deep review off",
+		"Deep Review", "Full PR policy on local CLI review (turn off for noisy legacy repos).", "Turn CodeRabbit CLI deep review off",
 		"CodeRabbit Verify", "Turn CodeRabbit verify on", "once per draft PR",
 		`action="/` + testKey + `/setup/coderabbit"`, `action="/` + testKey + `/setup/coderabbit-deep"`, `action="/` + testKey + `/setup/coderabbit-verify"`,
 		`data-coderabbit-deep-off="0"`, `data-coderabbit-verify="0"`, `name="repos" value="all"`, `data-repo-view="all" aria-current="true"`, `placeholder="3"`, `empty uses <span class="mono">3</span>`,
@@ -573,7 +573,7 @@ func TestARepoTurnsCodeRabbitOffAndOn(t *testing.T) {
 	for _, want := range []string{
 		`data-coderabbit-deep-off="1"`,
 		`<span class="tag repo-coderabbit-tag warn">CodeRabbit: Standard</span>`,
-		"Off: Round 1 runs standard diff-focused CLI review.",
+		"Off: local CLI review runs standard diff-focused review.",
 		"Turn CodeRabbit CLI deep review on",
 	} {
 		if !strings.Contains(body, want) {

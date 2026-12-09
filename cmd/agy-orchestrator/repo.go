@@ -164,7 +164,7 @@ func repoSetCmd(args []string) (int, error) {
 	noIgnore := fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks")
 	sandbox := fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets")
 	coderabbit := fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you")
-	coderabbitDeep := fs.Bool("coderabbit-deep", true, "run Checkout Review #1 with --deep (full PR review policy); false runs a standard diff-focused CLI review")
+	coderabbitDeep := fs.Bool("coderabbit-deep", true, "run the local CLI review with --deep (full PR review policy); false runs a standard diff-focused CLI review")
 	coderabbitVerify := fs.Bool("coderabbit-verify", false, "post @coderabbitai verify once per draft pull request (CodeRabbit-side Verify setup is configured manually per project)")
 	model := fs.String("model", "", "the agy model for it")
 	maxCheckFixes := fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes))
@@ -514,7 +514,7 @@ func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
 }
 
 // useCodeRabbitDeep turns CodeRabbit CLI --deep on or off for a repo's
-// Checkout Review #1, as repo coderabbit-deep and the page's switch do. It
+// local CLI review, as repo coderabbit-deep and the page's switch do. It
 // refuses changes while CodeRabbit CLI review is off for the repo.
 func (e *env) useCodeRabbitDeep(repo string, on bool) (string, error) {
 	if !repoconfig.ValidName(repo) {
@@ -563,9 +563,9 @@ func (e *env) useCodeRabbitDeep(repo string, on bool) (string, error) {
 		return "", err
 	}
 	if on {
-		return repo + "'s Checkout Review #1 runs with --deep from the next run.", nil
+		return repo + "'s local CLI review runs with --deep from the next run.", nil
 	}
-	return repo + "'s Checkout Review #1 runs standard diff-focused CLI review (--deep off) from the next run.", nil
+	return repo + "'s local CLI review runs standard diff-focused CLI review (--deep off) from the next run.", nil
 }
 
 // useCodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's

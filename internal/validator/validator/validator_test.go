@@ -714,7 +714,7 @@ func TestRestoreCheckpointPreservesBypassIdentityAndScrubsReviewLog(t *testing.T
 		t.Fatalf("re-emitted bypassed findings were not suppressed: blocking=%d minors=%d", len(blocking), len(minors))
 	}
 	got := v2.BypassedFindings()
-	if len(got) != 2 || got[0].Occurrences != 1 || got[1].Occurrences != 1 {
+	if len(got) != 2 {
 		t.Fatalf("restored bypassed = %+v; want 2 entries", got)
 	}
 
@@ -722,8 +722,8 @@ func TestRestoreCheckpointPreservesBypassIdentityAndScrubsReviewLog(t *testing.T
 	vInvalid := &Validator{Config: repoconfig.Config{Name: "demo", BlockingSeverities: []string{"critical", "major"}}}
 	fInvalid := coderabbit.Finding{Severity: "major", FileName: "invalid.go", StartLine: 5, Title: "Missing fingerprint"}
 	vInvalid.RestoreCheckpoint([]task.BypassedFinding{
-		{Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassNeedsPerson, Occurrences: 1, Blocking: true},
-		{FingerprintID: "sha256:" + strings.Repeat("z", 64), Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassNeedsPerson, Occurrences: 1, Blocking: true},
+		{Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassNeedsPerson, Blocking: true},
+		{FingerprintID: "sha256:" + strings.Repeat("z", 64), Severity: "major", File: "invalid.go", StartLine: 5, Title: "Missing fingerprint", Reason: task.BypassNeedsPerson, Blocking: true},
 	})
 	if len(vInvalid.BypassedFindings()) != 0 {
 		t.Fatalf("invalid FingerprintID entries should be skipped: %+v", vInvalid.BypassedFindings())
@@ -1153,7 +1153,7 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 	v1.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
 	rd1 := task.Round{N: 1}
 	out1 := v1.VerifyRound(ctx, &rd1, RoundInput{Report: agy.Report{Outcome: "done"}})
-	if out1.Kind != KindPass || out1.TaskOutcome != task.ReadyForPR || v1.ReviewsUsed() != 1 || len(rev1.opts) != 1 || !rev1.opts[0].Deep || !rev1.opts[0].Fresh {
+	if out1.Kind != KindPass || out1.TaskOutcome != task.ReadyForPR || v1.ReviewsUsed() != 1 || len(rev1.opts) != 1 || !rev1.opts[0].Deep {
 		t.Fatalf("major Question pass = (%+v, reviews=%d, opts=%+v)", out1, v1.ReviewsUsed(), rev1.opts)
 	}
 	if stats := v1.ReviewStats(); stats == nil || stats.CLIReviews != 1 || stats.Escalated != 0 || stats.Rejected != 0 {
@@ -1190,8 +1190,8 @@ func TestQuestionFindingsAndRoundScopedDeep(t *testing.T) {
 	if out := v2.VerifyRound(ctx, &rdB, RoundInput{Report: agy.Report{Outcome: "done", Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "enforced auth check"}}}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
 		t.Fatalf("follow-up after critical Question = %+v", out)
 	}
-	if len(rev2.opts) != 1 || !rev2.opts[0].Deep || !rev2.opts[0].Fresh {
-		t.Fatalf("single-pass opts = %+v; want [{Deep:true Fresh:true}]", rev2.opts)
+	if len(rev2.opts) != 1 || !rev2.opts[0].Deep {
+		t.Fatalf("single-pass opts = %+v; want [{Deep:true}]", rev2.opts)
 	}
 }
 
@@ -1229,39 +1229,30 @@ func TestCodeRabbitDeepOffOmitsDeepWhileKeepingFreshSinglePass(t *testing.T) {
 	if out := v.VerifyRound(ctx, &rd2, RoundInput{Report: agy.Report{Outcome: "done", Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "checked error"}}}}); out.Kind != KindPass || out.TaskOutcome != task.ReadyForPR {
 		t.Fatalf("round 2 with CodeRabbitDeepOff = %+v; want ReadyForPR", out)
 	}
-	if len(rev.opts) != 1 || rev.opts[0].Deep || !rev.opts[0].Fresh {
-		t.Fatalf("CodeRabbitDeepOff opts = %+v; want [{Deep:false Fresh:true}]", rev.opts)
+	if len(rev.opts) != 1 || rev.opts[0].Deep {
+		t.Fatalf("CodeRabbitDeepOff opts = %+v; want [{Deep:false}]", rev.opts)
 	}
 }
 
-func TestClassifyReviewRefreshesRestoredBypassSeverityAndBlocking(t *testing.T) {
+func TestClassifyReviewSkipsRestoredBypassesUnchanged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir, repo, baseSHA := newTestRepo(t)
 	writeFile(t, dir, "site.txt", "changed\n")
 
-	upgraded := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 1, Title: "Escalated finding"}
-	keptBlocking := coderabbit.Finding{Severity: "minor", FileName: "site.txt", StartLine: 2, Title: "Already blocking"}
+	keptBlocking := coderabbit.Finding{Severity: "major", FileName: "site.txt", StartLine: 2, Title: "Already blocking"}
 	stayedMinor := coderabbit.Finding{Severity: "minor", FileName: "site.txt", StartLine: 3, Title: "Still minor"}
 
 	rev := &fakeReviewer{
 		results: []coderabbit.Result{{
-			Complete: &coderabbit.Complete{Status: "review_completed", Findings: 3},
-			Findings: []coderabbit.Finding{upgraded, keptBlocking, stayedMinor},
+			Complete: &coderabbit.Complete{Status: "review_completed", Findings: 2},
+			Findings: []coderabbit.Finding{keptBlocking, stayedMinor},
 			Raw:      []byte(`{"type":"complete"}` + "\n"),
 		}},
 	}
 	v := newValidatorFor(t, dir, repo, baseSHA, rev)
 	v.Exec = func(context.Context, []string, time.Duration, string) error { return nil }
 	v.RestoreCheckpoint([]task.BypassedFinding{
-		{
-			FingerprintID: upgraded.FingerprintID(),
-			Severity:      "minor",
-			File:          "site.txt",
-			Title:         "Escalated finding",
-			Reason:        task.BypassNeedsPerson,
-			Blocking:      false,
-		},
 		{
 			FingerprintID: keptBlocking.FingerprintID(),
 			Severity:      "critical",
@@ -1289,13 +1280,10 @@ func TestClassifyReviewRefreshesRestoredBypassSeverityAndBlocking(t *testing.T) 
 	for _, bf := range v.BypassedFindings() {
 		byID[bf.FingerprintID] = bf
 	}
-	if got := byID[upgraded.FingerprintID()]; !got.Blocking || got.Severity != "major" {
-		t.Errorf("upgraded bypass = %+v; want Blocking=true Severity=major", got)
-	}
 	if got := byID[keptBlocking.FingerprintID()]; !got.Blocking || got.Severity != "critical" {
 		t.Errorf("keptBlocking bypass = %+v; want Blocking=true Severity=critical", got)
 	}
-	if got := byID[stayedMinor.FingerprintID()]; got.Blocking || got.Severity != "minor" {
-		t.Errorf("stayedMinor bypass = %+v; want Blocking=false Severity=minor", got)
+	if got := byID[stayedMinor.FingerprintID()]; got.Blocking || got.Severity != "info" {
+		t.Errorf("stayedMinor bypass = %+v; want Blocking=false Severity=info", got)
 	}
 }

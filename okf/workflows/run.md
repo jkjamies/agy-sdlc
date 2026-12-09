@@ -452,13 +452,6 @@ verdict.
   verification requests a retry, the next fix round starts a fresh `agy`
   conversation with a compact handoff brief while `Result.TotalTokens` sums
   independently across all conversations used by the run.
-- `max_reviews`: 5 by default, 1 to 15. Each round whose checks pass spends
-  one CodeRabbit CLI review (`--deep --fresh --agent` on Checkout Review #1 by
-  default, or `--fresh --agent` when `coderabbit_deep_off` is set;
-  incremental `--agent` reusing the local checkpoint on follow-ups in the same
-  checkout), which counts against the account's quota. Rounds that fail a
-  check, symlink or credential gate (or settle without file edits after
-  `invalid` triage) spend none.
 - `minor_threshold`: 3 by default, 0 to 10 (`nil` uses 3; an explicit 0 disables
   `minor`-only local CLI rounds while still piggybacking `minor`s onto blocking
   rounds; with `0` blocking findings, `1–2` non-dismissed `minor`s finish

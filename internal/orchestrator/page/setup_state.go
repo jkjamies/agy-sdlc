@@ -42,7 +42,7 @@ type Setup struct {
 	// off, when they go up unreviewed, as drafts for the owner.
 	CodeRabbit func(repo string, on bool) (string, error)
 	// CodeRabbitDeep turns CodeRabbit CLI --deep on or off for repo's
-	// Checkout Review #1.
+	// local CLI review.
 	CodeRabbitDeep func(repo string, on bool) (string, error)
 	// CodeRabbitVerify turns PR-comment CodeRabbit Verify (@coderabbitai verify
 	// posted once per pull request) on or off for repo.
@@ -280,7 +280,7 @@ type RepoState struct {
 	Tickets              bool     // its GitHub issues are tickets, new ones too
 	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
 	CodeRabbitOff        bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
-	CodeRabbitDeepOff    bool     // Checkout Review #1 omits --deep (standard diff-focused CLI review)
+	CodeRabbitDeepOff    bool     // local CLI review omits --deep (standard diff-focused CLI review)
 	CodeRabbitVerify     bool     // posts @coderabbitai verify once per pull request
 	CustomBase           bool     // its base branch was explicitly saved by the owner
 	Configured           bool     // it has owner settings beyond what RepoState's own fields list

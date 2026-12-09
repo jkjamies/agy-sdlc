@@ -197,7 +197,7 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 			}
 		}
 	}
-	postReviewFixed := hasPostReviewFixRound(res)
+	postReviewFixed := len(fixedSet) == 0 && len(declinedSet) == 0 && hasPostReviewFixRound(res)
 	var questions, fixed, declined, smaller []coderabbit.Finding
 	for _, f := range nonBlocking {
 		if f.IsQuestion() {

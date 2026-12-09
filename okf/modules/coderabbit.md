@@ -15,17 +15,17 @@ verified: { by: human:jkjamies, at: 2026-11-11T17:58:00Z }
 
 `internal/platform/coderabbit` runs a review of the working tree against the
 base commit, including untracked files. `Runner.ReviewWith` accepts `ReviewOpts`
-(`BaseSHA`, `Deep`, `Fresh`, `Env`, `Stream`, `OnEvent`): worker runs execute
-at most one fresh single pass (`Deep: !cfg.CodeRabbitDeepOff, Fresh: true`),
-passing `--deep` (unless opted out via `coderabbit_deep_off`) and `--fresh`
-without stale local checkpoint reuse:
+(`BaseSHA`, `Deep`, `Env`, `Stream`, `OnEvent`): worker runs execute
+at most one fresh single pass (`Deep: !cfg.CodeRabbitDeepOff`), always passing
+`--fresh` (without stale local checkpoint reuse) and passing `--deep` unless
+opted out via `coderabbit_deep_off`:
 
 ```sh
-coderabbit review [--deep] [--fresh] --agent --base-commit <sha> --include-untracked
+coderabbit review [--deep] --fresh --agent --base-commit <sha> --include-untracked
 ```
 
-(`--deep` precedes `--fresh` when set, or `--agent` directly otherwise, so
-`--deep [focus]` never consumes a positional argument.)
+(`--deep` precedes `--fresh` when set so `--deep [focus]` never consumes a
+positional argument.)
 
 `Runner` defaults `NODE_USE_SYSTEM_CA=1` before the scrubbed environment and
 caller overrides so the CLI's Bun/Node runtime trusts the system's root

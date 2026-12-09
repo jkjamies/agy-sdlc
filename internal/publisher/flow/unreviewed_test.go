@@ -440,7 +440,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 		Patch:          "change.patch",
 		ProtectedFiles: []string{"CODEOWNERS"},
 		BypassedFindings: []task.BypassedFinding{{
-			Severity: "major", Blocking: true, File: "site.go", StartLine: 4, Title: "Issue", Reason: "needs_person", Occurrences: 1, Note: "owner choice",
+			Severity: "major", Blocking: true, File: "site.go", StartLine: 4, Title: "Issue", Reason: "needs_person", Note: "owner choice",
 		}},
 	})
 	pBoth, err := Publish(context.Background(), ac, bothTk, cfg, dirs)
@@ -563,7 +563,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 		Ticket:  task.Ticket{Source: "jira", Key: "KW-2", Title: "Greet"},
 		PR:      &task.PullRequest{Number: 7, HeadRef: "agy/KW-2", HeadSHA: sha, BaseSHA: baseSHA, Round: 4},
 	}
-	bypassItem := task.BypassedFinding{Severity: "major", Blocking: true, File: "site.go", StartLine: 4, Title: "Issue", Reason: "needs_person", Occurrences: 1, Note: "owner"}
+	bypassItem := task.BypassedFinding{Severity: "major", Blocking: true, File: "site.go", StartLine: 4, Title: "Issue", Reason: "needs_person", Note: "owner"}
 	for i, tc := range []task.Result{
 		{Outcome: task.ReadyForPR, BaseSHA: sha, MergeParent: baseSHA, ProtectedFiles: []string{"AGENTS.md"}},
 		{Outcome: task.ReadyForPR, BaseSHA: sha, MergeParent: baseSHA, ProtectedFiles: []string{"AGENTS.md"}, BypassedFindings: []task.BypassedFinding{bypassItem}},

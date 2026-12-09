@@ -536,7 +536,7 @@ func stoppedAtWorkerChecks(row Row, left *RunLeft) bool {
 }
 
 func stoppedAtWorkerReview(row Row, left *RunLeft) bool {
-	if containsAnyLower(row.Reason, "tree changed during review", "tree changed while coderabbit", "findings left unaddressed", "coderabbit findings after", "blocking findings after", "minor findings after", "review limit", "review budget") {
+	if containsAnyLower(row.Reason, "tree changed during review", "tree changed while coderabbit", "findings left unaddressed") {
 		return true
 	}
 	if left != nil && len(left.Rounds) > 0 {

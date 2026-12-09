@@ -1388,3 +1388,29 @@ func TestStageContextDirAndRemoteAttachmentStaging(t *testing.T) {
 		t.Fatal("stageContextDir succeeded when fetcher wrote no file")
 	}
 }
+
+func TestTelemetryFromResultSetsReviewFixed(t *testing.T) {
+	t.Parallel()
+	tk := task.Task{ID: "KW-91", Kind: task.KindNew}
+	fixed := telemetryFromResult(tk, task.Result{
+		TaskID:      tk.ID,
+		ReviewsUsed: 1,
+		Rounds: []task.Round{
+			{N: 1, Review: &task.Review{Clean: false, Blocking: 1, Seconds: 12}},
+			{N: 2, Verdict: "fixed after review"},
+		},
+	})
+	if fixed == nil || !fixed.ReviewFixed || fixed.Reviews != 1 {
+		t.Fatalf("telemetryFromResult(review-fix) = %+v; want ReviewFixed=true Reviews=1", fixed)
+	}
+	clean := telemetryFromResult(tk, task.Result{
+		TaskID:      tk.ID,
+		ReviewsUsed: 1,
+		Rounds: []task.Round{
+			{N: 1, Review: &task.Review{Clean: true, Seconds: 8}},
+		},
+	})
+	if clean == nil || clean.ReviewFixed {
+		t.Fatalf("telemetryFromResult(clean) = %+v; want ReviewFixed=false", clean)
+	}
+}

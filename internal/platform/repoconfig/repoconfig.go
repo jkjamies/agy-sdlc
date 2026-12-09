@@ -56,11 +56,10 @@ type Config struct {
 	// a review that fails to run or to finish leaves a draft for the owner.
 	CodeRabbitOff bool `json:"coderabbit_off,omitempty"`
 
-	// CodeRabbitDeepOff omits --deep on Checkout Review #1 so it runs a
+	// CodeRabbitDeepOff omits --deep on the local CLI review so it runs a
 	// standard diff-focused CLI review instead of CodeRabbit's full
-	// pull-request review policy (while still passing --fresh on Round 1
-	// and keeping follow-up rounds incremental). Off unless set, so --deep
-	// stays on by default.
+	// pull-request review policy (while still passing --fresh). Off unless set,
+	// so --deep stays on by default.
 	CodeRabbitDeepOff bool `json:"coderabbit_deep_off,omitempty"`
 
 	// CodeRabbitVerify turns CodeRabbit Verify on for the repo: the resolver

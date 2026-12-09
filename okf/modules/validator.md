@@ -56,7 +56,7 @@ validator verification through typed values.
    low-risk `KindNew` PR tasks (`!NoPR && Risk == "low"`) skip local CLI review
    with `ReviewSkippedReason: "low_risk"`, both finishing `task.ReadyForPR`.
    Medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks) run at most
-   1 fresh [coderabbit](/modules/coderabbit.md) CLI pass (`Deep: !Config.CodeRabbitDeepOff, Fresh: true`, retrying
+   1 fresh [coderabbit](/modules/coderabbit.md) CLI pass (`Deep: !Config.CodeRabbitDeepOff`, retrying
    rate limits via `Sleep` and verifying `preDigests` vs `postDigests` so
    intra-review tree mutation stops as `KindNeedsHuman`), scrub retained
    `logs/review-<N>.ndjson` output without altering in-memory parsing or

@@ -453,7 +453,7 @@ lives in [layout](/modules/layout.md).
   `CodeRabbitOff`, `NoPR` held paths, and `AlwaysHeld` `.coderabbit.yaml`/`.yml`
   precedence); medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks)
   run at most 1 fresh CLI pass via `Reviewer.ReviewWith`, passing
-  `Deep: !cfg.CodeRabbitDeepOff` and `Fresh: true`. `classifyReview` ignores
+  `Deep: !cfg.CodeRabbitDeepOff`. `classifyReview` ignores
   speculative `Question:` probes (`f.IsQuestion()`, which stay in the review log
   for `publish.Body`). Before invoking `review`, `preReviewDigests` snapshots
   every changed file's digest; after the completed review, both blocking and
@@ -469,8 +469,11 @@ lives in [layout](/modules/layout.md).
   checks when no files changed and the clean condition holds); and findings
   marked `needs_person` record `Result.BypassedFindings` (`BypassNeedsPerson`,
   finishing as `needs_human` with patch when `t.NoPR` is set and a blocking
-  finding was bypassed). Once post-fix checks and guards pass (`reviewsUsed >= 1`),
-  the run finishes `ready_for_pr` directly without a second local CLI review;
+  finding was bypassed). A failed post-fix check, symlink, or credential gate
+  continues the normal check-fix loop (up to `max_check_fixes`) without
+  triggering a second local CLI review; once post-fix checks and guards pass
+  (`reviewsUsed >= 1`), the run finishes `ready_for_pr` directly without a
+  second local CLI review;
   if a review-fix turn makes no tree edits beyond the prior round's
   already-verified patch (`sameTree`) and remaining non-dismissed findings
   satisfy the clean condition, `round()` checks `pendingSettled` **before**

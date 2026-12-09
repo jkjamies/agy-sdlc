@@ -106,7 +106,7 @@
 </div>
 <div class="repo-switch-card repo-deep-card{{if .CodeRabbitOff}} is-disabled{{end}}">
 <p class="repo-card-title">Deep Review (<span class="mono">--deep</span>)</p>
-<p class="muted repo-deep-hint">{{if .CodeRabbitOff}}Enable Review on this repo to configure <span class="mono">--deep</span>.{{else if .CodeRabbitDeepOff}}Off: Round 1 runs standard diff-focused CLI review.{{else}}Full PR policy on Round 1 (turn off for noisy legacy repos).{{end}}</p>
+<p class="muted repo-deep-hint">{{if .CodeRabbitOff}}Enable Review on this repo to configure <span class="mono">--deep</span>.{{else if .CodeRabbitDeepOff}}Off: local CLI review runs standard diff-focused review.{{else}}Full PR policy on local CLI review (turn off for noisy legacy repos).{{end}}</p>
 <form class="inline repo-coderabbit-deep-form" method="post" action="/{{$.Key}}/setup/coderabbit-deep"><input type="hidden" name="repo" value="{{.Name}}">{{if ne $view "setup"}}<input type="hidden" name="repos" value="{{$view}}">{{end}}{{if $q}}<input type="hidden" name="q" value="{{$q}}">{{end}}<input type="hidden" name="on" value="{{if .CodeRabbitDeepOff}}1{{else}}0{{end}}"><button class="switch{{if not .CodeRabbitDeepOff}} on{{end}}" role="switch" aria-checked="{{if .CodeRabbitDeepOff}}false{{else}}true{{end}}"{{if .CodeRabbitOff}} disabled{{end}}><span class="track" aria-hidden="true"><span class="thumb"></span></span><span>Deep</span><span class="vh"> {{if .CodeRabbitDeepOff}}Turn CodeRabbit CLI deep review on{{else}}Turn CodeRabbit CLI deep review off{{end}}</span></button></form>
 </div>
 <div class="repo-switch-card repo-cr-verify-card">

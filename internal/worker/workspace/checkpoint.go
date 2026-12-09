@@ -856,7 +856,7 @@ func stagedPaths(staged []gitx.PatchFile) []string {
 
 // SanitizeMarkerlessConflicts validates and converts serialized markerless
 // conflict entries from a checkpoint result, rejecting maps over
-// MaxReviewedFiles.
+// MaxCheckpointEntries.
 func SanitizeMarkerlessConflicts(raw map[string]task.MarkerlessConflict) (map[string]gitx.MarkerlessConflict, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -871,8 +871,8 @@ func SanitizeMarkerlessConflicts(raw map[string]task.MarkerlessConflict) (map[st
 	if len(out) == 0 {
 		return nil, nil
 	}
-	if len(out) > MaxReviewedFiles {
-		return nil, fmt.Errorf("markerless conflict metadata has %d entries, exceeding limit %d", len(out), MaxReviewedFiles)
+	if len(out) > MaxCheckpointEntries {
+		return nil, fmt.Errorf("markerless conflict metadata has %d entries, exceeding limit %d", len(out), MaxCheckpointEntries)
 	}
 	return out, nil
 }
@@ -932,14 +932,14 @@ func MarkerlessPaths(src map[string]gitx.MarkerlessConflict) []string {
 
 // SanitizeConflictSeparators validates and converts serialized conflict
 // separator baselines from a checkpoint result, rejecting maps over
-// MaxReviewedFiles or entries with invalid bounds, duplicate marker widths, or
+// MaxCheckpointEntries or entries with invalid bounds, duplicate marker widths, or
 // malformed digests.
 func SanitizeConflictSeparators(raw map[string][]task.ConflictSeparator) (map[string][]gitx.ConflictSeparator, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	if len(raw) > MaxReviewedFiles {
-		return nil, fmt.Errorf("conflict separator metadata has %d entries, exceeding limit %d", len(raw), MaxReviewedFiles)
+	if len(raw) > MaxCheckpointEntries {
+		return nil, fmt.Errorf("conflict separator metadata has %d entries, exceeding limit %d", len(raw), MaxCheckpointEntries)
 	}
 	out := make(map[string][]gitx.ConflictSeparator, len(raw))
 	for p, list := range raw {

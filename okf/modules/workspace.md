@@ -52,7 +52,7 @@ verification ([validator](/modules/validator.md)).
   through `os.OpenRoot` with `O_NONBLOCK` regular-file verification to read
   `result.json`, `change.patch`, prior `BypassedFindings`,
   `MarkerlessConflicts`, `ConflictSeparators` (per-path per-width slices
-  validated by `SanitizeConflictSeparators` against `MaxReviewedFiles`,
+  validated by `SanitizeConflictSeparators` against `MaxCheckpointEntries`,
   `MaxConflictSeparatorWidths` (`16`), unique normalized marker widths, and
   `MaxConflictSeparatorContexts` (`512`) SHA-256-hashed neighbor contexts, with
   `ToTaskConflictSeparators` converting all widths and contexts intact without

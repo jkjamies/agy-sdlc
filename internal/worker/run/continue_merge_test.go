@@ -820,8 +820,8 @@ func TestContinueCarriesMarkerlessConflictWhenBaseAdvancesUnrelatedAndClearsWhen
 
 func TestMarkerlessOverflowStopsWithKeptCheckpoint(t *testing.T) {
 	t.Parallel()
-	overflow := make(map[string]task.MarkerlessConflict, workspace.MaxReviewedFiles+1)
-	for i := range workspace.MaxReviewedFiles + 1 {
+	overflow := make(map[string]task.MarkerlessConflict, workspace.MaxCheckpointEntries+1)
+	for i := range workspace.MaxCheckpointEntries + 1 {
 		overflow[fmt.Sprintf("f-%04d.bin", i)] = task.MarkerlessConflict{PrepEntry: "100644:aaa"}
 	}
 	tk := newTask()
@@ -1136,8 +1136,8 @@ func TestContinueCarriesConflictSeparatorsWhenBaseAdvances(t *testing.T) {
 
 func TestConflictSeparatorsOverflowStopsWithKeptCheckpoint(t *testing.T) {
 	t.Parallel()
-	overflow := make(map[string][]task.ConflictSeparator, workspace.MaxReviewedFiles+1)
-	for i := range workspace.MaxReviewedFiles + 1 {
+	overflow := make(map[string][]task.ConflictSeparator, workspace.MaxCheckpointEntries+1)
+	for i := range workspace.MaxCheckpointEntries + 1 {
 		overflow[fmt.Sprintf("f-%04d.md", i)] = []task.ConflictSeparator{{MarkerSize: 7}}
 	}
 	tk := newTask()
@@ -1295,8 +1295,8 @@ func TestFinishCheckpointResultSizeLimitPreservesPreviousCheckpoint(t *testing.T
 		t.Fatalf("encodeResultJSON(over context limit) = %v; want metadata invalid error", err)
 	}
 
-	overML := make(map[string]task.MarkerlessConflict, workspace.MaxReviewedFiles+1)
-	for i := range workspace.MaxReviewedFiles + 1 {
+	overML := make(map[string]task.MarkerlessConflict, workspace.MaxCheckpointEntries+1)
+	for i := range workspace.MaxCheckpointEntries + 1 {
 		overML[fmt.Sprintf("b-%04d.bin", i)] = task.MarkerlessConflict{PrepEntry: "100644:aaa"}
 	}
 	overMLRes := task.Result{

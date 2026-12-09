@@ -238,23 +238,13 @@ printf '{"type":"complete","status":"review_completed","findings":0}\n'
 		want []string
 	}{
 		{
-			name: "deep_and_fresh",
-			opts: ReviewOpts{BaseSHA: "base222", Deep: true, Fresh: true, Env: []string{"GIT_DIR=/fake/git2"}},
+			name: "deep",
+			opts: ReviewOpts{BaseSHA: "base222", Deep: true, Env: []string{"GIT_DIR=/fake/git2"}},
 			want: []string{"review", "--deep", "--fresh", "--agent", "--base-commit", "base222", "--include-untracked"},
 		},
 		{
-			name: "deep_only",
-			opts: ReviewOpts{BaseSHA: "base222", Deep: true, Fresh: false, Env: []string{"GIT_DIR=/fake/git2"}},
-			want: []string{"review", "--deep", "--agent", "--base-commit", "base222", "--include-untracked"},
-		},
-		{
-			name: "incremental_only",
-			opts: ReviewOpts{BaseSHA: "base222", Deep: false, Fresh: false, Env: []string{"GIT_DIR=/fake/git2"}},
-			want: []string{"review", "--agent", "--base-commit", "base222", "--include-untracked"},
-		},
-		{
-			name: "fresh_only",
-			opts: ReviewOpts{BaseSHA: "base222", Deep: false, Fresh: true, Env: []string{"GIT_DIR=/fake/git2"}},
+			name: "standard",
+			opts: ReviewOpts{BaseSHA: "base222", Deep: false, Env: []string{"GIT_DIR=/fake/git2"}},
 			want: []string{"review", "--fresh", "--agent", "--base-commit", "base222", "--include-untracked"},
 		},
 	} {
@@ -295,7 +285,6 @@ printf '{"type":"complete","status":"review_completed","findings":1}\n'
 	runner := Runner{Bin: bin, Timeout: 30 * time.Second}
 	res, err := runner.ReviewWith(context.Background(), dir, ReviewOpts{
 		BaseSHA: "base123",
-		Fresh:   true,
 		Stream:  bw,
 		OnEvent: func(ev Event) {
 			events = append(events, ev)

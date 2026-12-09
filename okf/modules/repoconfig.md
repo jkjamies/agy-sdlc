@@ -46,7 +46,7 @@ button re-inspect a repository's root files on GitHub and replace its `setup`
 and `checks` in `orchestrator.json` whenever its toolchain changes (refusing if
 `setup` or `checks` were edited concurrently while inspection ran). Per-repo entries in `github` hold
 on/off switches (`off` for GitHub issues, `coderabbit_off` for CodeRabbit CLI
-reviews, `coderabbit_deep_off` for omitting `--deep` on Checkout Review #1,
+reviews, `coderabbit_deep_off` for omitting `--deep` on the local CLI review,
 `coderabbit_verify` for PR-side CodeRabbit Verify, `sandbox_checks` for Seatbelt) and optional overrides (`repo set`,
 `repo infer`, `repo issues`, `repo coderabbit`, `repo coderabbit-deep`, `repo coderabbit-verify`, `repo sync`, and the Setup page;
 [Running it](/tooling/operations.md)).

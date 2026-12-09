@@ -161,7 +161,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | which of a repo's pull requests' checks a draft doesn't wait for, such as a flaky one | `repo set NAME --ignore-check "e2e"`, or `--no-ignore-checks` | **The config files** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
 | the CodeRabbit CLI review of a repo's changes | `repo coderabbit NAME on` or `off`, or `--coderabbit=false` on `repo set` | Repos, **CodeRabbit review** switch |
-| CodeRabbit CLI deep review (`--deep`) on Checkout Review #1 | `repo coderabbit-deep NAME on` or `off`, or `--coderabbit-deep=false` on `repo set` (requires CodeRabbit review on) | Repos, **Its settings**, **Deep review** switch |
+| CodeRabbit CLI deep review (`--deep`) on the local CLI review | `repo coderabbit-deep NAME on` or `off`, or `--coderabbit-deep=false` on `repo set` (requires CodeRabbit review on) | Repos, **Its settings**, **Deep review** switch |
 | CodeRabbit Verify (PR-comment-only: posts `@coderabbitai verify` once per PR; CodeRabbit-side Verify setup is manual per project) | `repo coderabbit-verify NAME on` or `off`, or `--coderabbit-verify=true` on `repo set` | Repos, **CodeRabbit Verify** switch |
 | how each ticket's model is chosen: the default, the plan model, the hydrator model and the rules | `model set --default M --plan P --hydrator H --rule "feature high = M"` | Agent models, **Save** |
 | ticket context hydrator attachment limits, MCP token ceiling and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N] [--max-tokens N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |

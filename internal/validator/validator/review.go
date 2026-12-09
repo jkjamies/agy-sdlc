@@ -227,15 +227,7 @@ func (v *Validator) classifyReview(review coderabbit.Result) (blocking, minors [
 		if _, recorded := v.findingSeverities[fp]; !recorded {
 			v.findingSeverities[fp] = task.NormalizeSeverity(FindingSeverity(f))
 		}
-		if bf, bypassed := v.bypassedFindings[fpID]; bypassed {
-			if f.IsBlocking(v.Config.Blocking) {
-				bf.Blocking = true
-				bf.Severity = FindingSeverity(f)
-				v.bypassedFindings[fpID] = bf
-			} else if !bf.Blocking {
-				bf.Severity = FindingSeverity(f)
-				v.bypassedFindings[fpID] = bf
-			}
+		if _, bypassed := v.bypassedFindings[fpID]; bypassed {
 			continue
 		}
 		if f.IsBlocking(v.Config.Blocking) {
@@ -302,9 +294,6 @@ func (v *Validator) RestoreCheckpoint(bypassed []task.BypassedFinding) {
 		bf.Title = Clip(ScrubFindingText(bf.Title), 240)
 		bf.Reason = ScrubFindingText(bf.Reason)
 		bf.Note = Clip(ScrubFindingText(bf.Note), 400)
-		if bf.Occurrences < 1 {
-			bf.Occurrences = 1
-		}
 		bf.FingerprintID = fpID
 		if _, exists := v.bypassedFindings[fpID]; !exists {
 			v.bypassedOrder = append(v.bypassedOrder, fpID)
@@ -430,7 +419,6 @@ func (v *Validator) recordBypass(f coderabbit.Finding, reason, note string) {
 		EndLine:       f.EndLine,
 		Title:         title,
 		Reason:        reason,
-		Occurrences:   1,
 		Note:          Clip(ScrubFindingText(note), 400),
 		Blocking:      blocking,
 	}
@@ -683,7 +671,6 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 		opts := coderabbit.ReviewOpts{
 			BaseSHA: v.reviewBaseSHA(),
 			Deep:    !v.Config.CodeRabbitDeepOff,
-			Fresh:   true,
 			Env:     v.Repo.Env(),
 			Stream:  sw,
 			OnEvent: func(ev coderabbit.Event) {

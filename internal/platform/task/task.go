@@ -768,7 +768,6 @@ type BypassedFinding struct {
 	EndLine       int    `json:"end_line,omitempty"`
 	Title         string `json:"title,omitempty"`
 	Reason        string `json:"reason"`
-	Occurrences   int    `json:"occurrences,omitempty"`
 	Note          string `json:"note,omitempty"`
 	Blocking      bool   `json:"blocking,omitempty"`
 }

@@ -134,7 +134,7 @@ const betaCrDeepForm = document.querySelector('[data-repo="beta-api"] form.repo-
 betaCrDeepForm.querySelector("button.switch").click();
 await until(() => !betaCrDeepForm.dataset.busy && document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-deep-form button.switch')?.getAttribute("aria-checked") === "false", "beta-api coderabbit deep off");
 document.body.dataset.probeBetaDeepOptOutTag = document.querySelector('[data-repo="beta-api"] .repo-coderabbit-tag')?.textContent ?? "";
-document.body.dataset.probeBetaDeepOptOutHint = document.querySelector('[data-repo="beta-api"] .repo-deep-hint')?.textContent?.includes("standard diff-focused CLI review") ? "yes" : "no";
+document.body.dataset.probeBetaDeepOptOutHint = document.querySelector('[data-repo="beta-api"] .repo-deep-hint')?.textContent?.includes("standard diff-focused review") ? "yes" : "no";
 const betaCrForm = document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-form');
 betaCrForm.querySelector("button.switch").click();
 await until(() => !betaCrForm.dataset.busy && document.querySelector('[data-repo="beta-api"] form.repo-coderabbit-form button.switch')?.getAttribute("aria-checked") === "false", "beta-api coderabbit");
