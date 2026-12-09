@@ -163,6 +163,30 @@ func TestARefusalIsWaitedOutOnlyAFewTimes(t *testing.T) {
 	}
 }
 
+// connErr is the CLI's answer when the WebSocket drops mid-stream and the CLI
+// marks the connection failure recoverable.
+const connErr = `{"type":"error","errorType":"connection","message":"Connection failed: WebSocket closed","recoverable":true,"details":{"cause":{"name":"TRPCWebSocketClosedError"},"name":"TRPCClientError"}}`
+
+func TestATransientConnectionErrorIsRetried(t *testing.T) {
+	t.Parallel()
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello\n"), outcome: "done"}}}
+	reviewer := &fakeReviewer{results: []string{connErr, clean}}
+	var slept []time.Duration
+	res, p := executeWith(t, newTask(), agent, reviewer, checkScript{}, func(d *Deps) {
+		d.Sleep = func(_ context.Context, w time.Duration) error { slept = append(slept, w); return nil }
+	})
+	if res.Outcome != task.ReadyForPR || res.ReviewsUsed != 1 || len(res.Rounds) != 1 {
+		t.Fatalf("result = %+v; a transient connection error is retried and succeeds", res)
+	}
+	if len(slept) != 1 || slept[0] != 15*time.Second {
+		t.Fatalf("slept %v", slept)
+	}
+	log, err := os.ReadFile(filepath.Join(p.Out, "logs", "review-1.ndjson"))
+	if err != nil || len(strings.Split(strings.TrimSpace(string(log)), "\n")) != 2 || !strings.Contains(string(log), "TRPCWebSocketClosedError") {
+		t.Fatalf("log = %q, %v; it keeps every attempt, one event a line", log, err)
+	}
+}
+
 func TestMinorPiggybackingAndMinorThreshold(t *testing.T) {
 	t.Parallel()
 	oneMinor := `{"type":"finding","severity":"minor","fileName":"site.txt","startLine":1,"title":"Nit one","comment":"Use greeting."}` + "\n" +

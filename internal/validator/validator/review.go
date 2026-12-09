@@ -51,14 +51,18 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	logName := fmt.Sprintf("review-%d.ndjson", round.N)
 	started := v.now()
 	review, err := v.review(ctx, logName)
-	if _, refused := review.RateLimited(); !refused {
-		v.reviewsUsed++
-	}
 	took := max(v.now().Sub(started).Seconds(), 0)
 	v.reviewSeconds += took
 	summary := &task.Review{Log: layout.LogsDir + "/" + logName, Seconds: took}
 	round.Review = summary
 	defer func() { v.updateProgress(true, nil) }()
+
+	if err != nil && ctx.Err() != nil {
+		return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
+	}
+	if _, refused := review.RateLimited(); !refused && !review.TransientError() {
+		v.reviewsUsed++
+	}
 
 	moved := "the working tree changed after the checks, while the CodeRabbit review was trying to run, so nothing covers the change"
 	if err != nil {
@@ -755,7 +759,9 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 		}
 	}
 	var raw []byte
-	for waits := 0; ; waits++ {
+	rateWaits := 0
+	transientWaits := 0
+	for {
 		if len(raw) > 0 && !bytes.HasSuffix(raw, []byte("\n")) {
 			raw = append(raw, '\n')
 			if fileWriter != nil {
@@ -792,16 +798,34 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 		}
 		raw = append(raw, res.Raw...)
 		res.Raw = raw
-		wait, refused := res.RateLimited()
-		if err != nil || !refused || waits == maxReviewWaits {
+		if err != nil {
 			return res, err
 		}
-		wait += reviewWaitMargin
+		var wait time.Duration
+		var status string
+		switch rateWait, refused := res.RateLimited(); {
+		case refused:
+			if rateWaits >= maxReviewWaits {
+				return res, nil
+			}
+			wait = rateWait + reviewWaitMargin
+			rateWaits++
+			status = fmt.Sprintf("rate-limited; waiting %s (%d/%d)", wait.Round(time.Second), rateWaits, maxReviewWaits)
+		case res.TransientError():
+			if transientWaits >= len(transientReviewBackoff) {
+				return res, nil
+			}
+			wait = transientReviewBackoff[transientWaits]
+			transientWaits++
+			status = fmt.Sprintf("connection error; retrying in %s (%d/%d)", wait.Round(time.Second), transientWaits, len(transientReviewBackoff))
+		default:
+			return res, nil
+		}
 		if v.now().Sub(v.StartedAt)+wait > v.Task.Budget.Duration() {
 			return res, nil
 		}
 		v.updateProgress(true, func(p *task.Progress) {
-			p.RateLimitWait = fmt.Sprintf("rate-limited; waiting %s (%d/%d)", wait.Round(time.Second), waits+1, maxReviewWaits)
+			p.RateLimitWait = status
 		})
 		if err := v.sleep(ctx, wait); err != nil {
 			return res, err
