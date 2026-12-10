@@ -78,6 +78,12 @@ A rule's file is the guide's section: `naming`, `commentary`, `imports`,
   parse a command line of its own. It finds `os/exec` under any name a file
   imports it as. When it came in, it found three: the editor `edit` opens,
   and `launchctl` and `osascript` in `start`.
+- **File size ceiling:** `TestNoSourceFileExceedsMaxLines` enforces a hard
+  upper bound of **1,000 lines** on every non-test Go source file in the
+  repository (`sources(t)`), forcing decomposition into cohesive sibling files
+  by responsibility before monoliths can regrow ([Go conventions](/standards/go-conventions.md)).
+  `*_test.go` files and files carrying a standard `// Code generated ... DO NOT EDIT.`
+  header (`ast.IsGenerated`) are exempt.
 - **Stricter than the guide,** where its reason reaches further:
   - no name hides a builtin either, `min`, `real` or `copy`, for the reason
     the guide gives for an import, and in no scope, where the guide allows a
