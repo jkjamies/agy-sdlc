@@ -19,8 +19,10 @@ actions, so without it the owner would hear nothing of the agent's work.
 The [orchestrator](/workflows/orchestrate.md) says when.
 
 `Mac.Notify(ctx, notice)` takes a `Notice`: a subtitle, a message, a link
-to open on a click, and a group, so that a later notice about the same
-ticket replaces this one. It tries two notifiers in turn.
+to open on a click, and a group (`<record>` for needs-you/approval/ready-for-review
+notices, or `<record>.review` for human PR review progress pings so review updates
+never overwrite an unread `needs you` alert), so that a later notice in the same
+group replaces the earlier one. It tries two notifiers in turn.
 
 ## terminal-notifier, when installed
 
@@ -97,7 +99,9 @@ Either way it waits in Notification Center
   `ticket_key` and HTML-escaped `message` formatting `<b>state</b> — reason ·
   <a href="...">PR #N</a>`) so the channel workflow finds the parent
   thread whose `attachments` contain `ticket_key` and posts a reply on each
-  subsequent history event (skipping no-op triage/plan steps when no model is
+  subsequent history event—including `human review:` `Remark` events when a
+  pull request becomes ready to merge, receives `changes_requested`, or gets
+  new human review feedback (skipping no-op triage/plan steps when no model is
   configured, intermediate approval transitions before the prompt is posted,
   and Teams retry-exhaustion remarks).
 - `Teams.Test(ctx)` posts a setup-verification Adaptive Card

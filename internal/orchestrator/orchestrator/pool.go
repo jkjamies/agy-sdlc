@@ -491,6 +491,7 @@ func cloneRecord(rec store.Record) store.Record {
 	cp.Runs = slices.Clone(rec.Runs)
 	cp.TotalByModel = maps.Clone(rec.TotalByModel)
 	cp.TotalByStage = maps.Clone(rec.TotalByStage)
+	cp.PRReview = store.ClonePRReview(rec.PRReview)
 	cp.History = slices.Clone(rec.History)
 	return cp
 }

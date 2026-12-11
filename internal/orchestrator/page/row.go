@@ -1,6 +1,7 @@
 package page
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -84,12 +85,54 @@ func (r Row) DisplayState() string {
 			}
 			return task.StagePlanning
 		}
+	case store.Published:
+		if r.PRReview != nil && r.PRReview.Status != "" {
+			return humanReviewDisplayState(r.PRReview)
+		}
 	}
 	return string(r.State)
 }
 
+func humanReviewDisplayState(pr *store.PRReview) string {
+	switch pr.Status {
+	case store.ReviewStatusDraft:
+		return "draft"
+	case store.ReviewStatusWaitingForReview:
+		return "waiting for review"
+	case store.ReviewStatusChangesRequested:
+		return "changes requested"
+	case store.ReviewStatusUnbackedThreads:
+		if pr.UnbackedThreads == 1 {
+			return "1 unbacked thread"
+		}
+		return fmt.Sprintf("%d unbacked threads", pr.UnbackedThreads)
+	case store.ReviewStatusNewComment:
+		return "new comment"
+	case store.ReviewStatusReadyToMerge:
+		return "ready to merge"
+	default:
+		return string(store.Published)
+	}
+}
+
 // DisplayStateClass returns the CSS class token matching DisplayState.
 func (r Row) DisplayStateClass() string {
+	if r.State == store.Published && r.PRReview != nil && r.PRReview.Status != "" {
+		switch r.PRReview.Status {
+		case store.ReviewStatusDraft:
+			return "draft"
+		case store.ReviewStatusWaitingForReview:
+			return "waiting-review"
+		case store.ReviewStatusChangesRequested:
+			return "changes-requested"
+		case store.ReviewStatusUnbackedThreads:
+			return "unbacked-threads"
+		case store.ReviewStatusNewComment:
+			return "new-comment"
+		case store.ReviewStatusReadyToMerge:
+			return "ready-to-merge"
+		}
+	}
 	switch r.DisplayState() {
 	case "running", task.StageHydrating, task.StageTriaging, task.StagePlanning:
 		return "running"

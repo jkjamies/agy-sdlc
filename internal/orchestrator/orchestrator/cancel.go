@@ -427,6 +427,7 @@ func buildAdoptedRecord(tgt adoptTarget, pr resolve.PR, now time.Time) store.Rec
 		rec.Notes, rec.NoteAttempts = nil, 0
 		rec.HandOff, rec.PostAttempts = "", 0
 		rec.Failures, rec.ReadFailingSince, rec.RetryAfter = 0, time.Time{}, time.Time{}
+		rec.PRReview = nil
 		rec.Move(store.Published, "re-adopted by the owner", now)
 		return rec
 	}
@@ -666,6 +667,7 @@ func (o *Orchestrator) dropPR(ctx context.Context, rec store.Record) (string, er
 	rec.CancelPending = false
 	rec.UnlabelPending = ""
 	rec.RetryAfter = time.Time{}
+	rec.PRReview = nil
 	rec.Move(store.Dropped, "dropped by the owner", o.Now())
 	if err := o.Table.Put(rec); err != nil {
 		return "", err

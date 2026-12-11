@@ -836,6 +836,66 @@ func TestDisplayStateAndClassTransitions(t *testing.T) {
 			wantState: "merged",
 			wantClass: "merged",
 		},
+		{
+			name:      "published without PRReview stays published",
+			row:       Row{Record: store.Record{State: store.Published}},
+			wantState: "published",
+			wantClass: "published",
+		},
+		{
+			name:      "published draft displays draft",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: store.ReviewStatusDraft}}},
+			wantState: "draft",
+			wantClass: "draft",
+		},
+		{
+			name:      "published waiting_for_review displays waiting for review",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: store.ReviewStatusWaitingForReview}}},
+			wantState: "waiting for review",
+			wantClass: "waiting-review",
+		},
+		{
+			name:      "published changes_requested displays changes requested",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: store.ReviewStatusChangesRequested}}},
+			wantState: "changes requested",
+			wantClass: "changes-requested",
+		},
+		{
+			name:      "published 1 unbacked thread singular",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: store.ReviewStatusUnbackedThreads, UnbackedThreads: 1}}},
+			wantState: "1 unbacked thread",
+			wantClass: "unbacked-threads",
+		},
+		{
+			name:      "published multiple unbacked threads plural",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: store.ReviewStatusUnbackedThreads, UnbackedThreads: 3}}},
+			wantState: "3 unbacked threads",
+			wantClass: "unbacked-threads",
+		},
+		{
+			name:      "published new_comment displays new comment",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: store.ReviewStatusNewComment}}},
+			wantState: "new comment",
+			wantClass: "new-comment",
+		},
+		{
+			name:      "published ready_to_merge displays ready to merge",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: store.ReviewStatusReadyToMerge}}},
+			wantState: "ready to merge",
+			wantClass: "ready-to-merge",
+		},
+		{
+			name:      "published unknown PRReview status falls back to published",
+			row:       Row{Record: store.Record{State: store.Published, PRReview: &store.PRReview{Status: "unknown"}}},
+			wantState: "published",
+			wantClass: "published",
+		},
+		{
+			name:      "waiting keeps waiting even when PRReview exists",
+			row:       Row{Record: store.Record{State: store.Waiting, PRReview: &store.PRReview{Status: store.ReviewStatusReadyToMerge}}},
+			wantState: "waiting",
+			wantClass: "waiting",
+		},
 	} {
 		if got := tc.row.DisplayState(); got != tc.wantState {
 			t.Errorf("%s: DisplayState() = %q, want %q", tc.name, got, tc.wantState)

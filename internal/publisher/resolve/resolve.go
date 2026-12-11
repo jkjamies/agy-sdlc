@@ -95,11 +95,13 @@ type Review struct {
 }
 
 // Commit is one commit on the pull request. AuthoredAt survives a rebase,
-// unlike the commit date, so "Update branch" doesn't make old rounds new.
+// unlike the commit date, so "Update branch" doesn't make old rounds new;
+// CommittedAt records when the commit was committed/pushed on the branch.
 type Commit struct {
-	SHA        string
-	Message    string
-	AuthoredAt time.Time
+	SHA         string
+	Message     string
+	AuthoredAt  time.Time
+	CommittedAt time.Time
 }
 
 // Thread is one review thread. Comments are oldest first: the comment that
@@ -133,8 +135,9 @@ type Comment struct {
 
 // Reaction is someone's reaction to a comment, such as THUMBS_UP or HEART.
 type Reaction struct {
-	Content string
-	User    string
+	Content   string
+	User      string
+	CreatedAt time.Time
 }
 
 // Policy says whose feedback counts and when to stop.

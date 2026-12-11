@@ -31,10 +31,10 @@ base-sync watermarks, which come in the `Policy`.
 | labels | first 50 | whether the cap label is on |
 | label events | last 50 | when the cap label was last added |
 | reviews | last 100 | the owner's latest review |
-| commits, with author dates | last 100 | the rounds |
-| comments on the pull request | `first: 100` paginated up to 20 pages (2,000 comments) with 64-bit `fullDatabaseId`, `totalCount`, and `lastEditedAt` | earlier handoffs, `/sync` requests, and top-level owner conversation comments. More than 2,000 fetches the trailing `last: 100` window (`CommentsTailFromID`) and marks `CommentsTruncated` |
+| commits, with author and commit dates | last 100 | the rounds (`authoredDate`) and non-`Agy-Sync:` owner pushes (`committedDate`) |
+| comments on the pull request | `first: 100` paginated up to 20 pages (2,000 comments) with 64-bit `fullDatabaseId`, `totalCount`, `lastEditedAt`, and first 20 `reactions` (`createdAt`, `user.login`) | earlier handoffs, `/sync` requests, top-level owner conversation comments, and owner reaction timestamps. More than 2,000 fetches the trailing `last: 100` window (`CommentsTailFromID`) and marks `CommentsTruncated` |
 | review threads | first 100, with `totalCount` | the work. More than 100 marks the pull request truncated (`ThreadsTruncated`) |
-| comments per thread | the first, and the last 30 (with `lastEditedAt`) | who started it, and who has the last word |
+| comments per thread | the first (with up to 20 `reactions` carrying `createdAt` and `user.login`), and the last 30 (with `lastEditedAt`) | who started it, owner endorsements, and who has the last word |
 
 `FetchChecks(ctx, api, owner, repo, number, head)` reads the head's checks
 in a query of its own: the first 100 of its `statusCheckRollup`, of the
@@ -281,3 +281,21 @@ zeroed, from `testdata/`.
   `AskMarker`, `CheckMarker`, and `CommentMarker` headers before `AgentMarker`
   so [flow](/modules/flow.md) and [publish](/workflows/publish.md) remain
   idempotent across crashes and retries.
+- **`EvaluateHumanReview(pr, policy, decision)`** (`human_review.go`) computes
+  structured `HumanReview` progress (`Status`: `draft`, `changes_requested`,
+  `ready_to_merge`, `unbacked_threads`, `new_comment`, or `waiting_for_review`;
+  `UnbackedThreads`/`UnbackedThreadIDs`, `Approved`/`ReadyToMerge`/`ApprovedAt`,
+  `ChangesRequestedAt`, `LatestFeedbackAt`/`LatestCommentID`, and
+  `OwnerActivityAt`) without retaining raw untrusted comment bodies: it filters
+  strictly to non-owner `AuthorType == "User"` accounts excluding bots and
+  `Policy.Reviewers` (applied to `approvalTime` as well so configured review
+  bots on `User` accounts cannot satisfy approval evidence while preserving
+  `ReviewDecision` vetoes and approvals), ignores empty-body `COMMENTED`
+  inline-reply wrappers, collects new human replies after agent replies or
+  endorsements (and in non-human threads) for feedback tracking without
+  counting those threads as unbacked, tracks owner activity across reviews,
+  comments, top-level/thread-root `Reaction.CreatedAt`, and non-`Agy-Sync:`
+  `Commit.CommittedAt` pushes, and requires non-Draft, `approvalTime`,
+  non-`CONFLICTING`/`UNKNOWN` mergeability, `!Decision.Act && !Decision.Cap`,
+  and zero running/failing counted checks for `ReadyToMerge` (degrading cleanly
+  when `PR.Checks` is empty).

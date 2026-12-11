@@ -241,6 +241,7 @@ func applyResolvePublishConflict(rec *store.Record, err error, now time.Time) bo
 func applyPublishOutcome(rec *store.Record, p flow.Published, now time.Time) bool {
 	rec.Failures = 0
 	if rec.NoPR {
+		rec.PRReview = nil
 		short := p.Commit
 		if len(short) > 7 {
 			short = short[:7]
@@ -272,6 +273,9 @@ func applyPublishOutcome(rec *store.Record, p flow.Published, now time.Time) boo
 			}
 			notePRHandoff(rec, handoffDetail(p, false, fallback))
 		}
+		if rec.Task.Kind == task.KindNew {
+			rec.PRReview = initialPublishedPRReview(p.Draft)
+		}
 		rec.Move(store.Waiting, why, now)
 		// An unreviewed change's pull request is new, so it is linked at
 		// once, as any is; a fix round's was linked when it opened.
@@ -284,6 +288,7 @@ func applyPublishOutcome(rec *store.Record, p flow.Published, now time.Time) boo
 	}
 	if rec.Task.Kind == task.KindNew {
 		notePROpened(rec, p.Draft)
+		rec.PRReview = initialPublishedPRReview(p.Draft)
 	}
 	rec.Move(store.Published, why, now)
 	return true
@@ -342,16 +347,20 @@ func (o *Orchestrator) stepPublishedOrWaiting(ctx context.Context, rec *store.Re
 		planErr = fmt.Errorf("plan a fix round: %w", err)
 	}
 	effect := applyPlanRound(rec, plan, now)
+	var notifyErr error
+	if effect.notifyReady {
+		notifyErr = errors.Join(notifyErr, o.notify(ctx, *rec, "is ready for review", effect.readyMsg))
+	}
+	if effect.notifyReview {
+		notifyErr = errors.Join(notifyErr, o.notifyReview(ctx, *rec, effect.reviewWhat, effect.reviewMsg))
+	}
 	if effect.dispatchWhy != "" {
 		if rec.Task.Context == nil && (rec.Task.PR == nil || !rec.Task.PR.IsPureSync()) {
 			rec.Task.Context = o.loadContext(rec.ID)
 		}
-		return errors.Join(linkErr, planErr, o.dispatch(ctx, rec, store.Fixing, effect.dispatchWhy))
+		return errors.Join(linkErr, planErr, notifyErr, o.dispatch(ctx, rec, store.Fixing, effect.dispatchWhy))
 	}
-	if effect.notifyReady {
-		return errors.Join(linkErr, planErr, o.notify(ctx, *rec, "is ready for review", effect.readyMsg))
-	}
-	return errors.Join(linkErr, planErr)
+	return errors.Join(linkErr, planErr, notifyErr)
 }
 
 func (o *Orchestrator) planRoundFailed(rec *store.Record, err error) error {
@@ -371,9 +380,12 @@ func (o *Orchestrator) planRoundFailed(rec *store.Record, err error) error {
 }
 
 type planRoundEffect struct {
-	dispatchWhy string
-	readyMsg    string
-	notifyReady bool
+	dispatchWhy  string
+	readyMsg     string
+	notifyReady  bool
+	reviewWhat   string
+	reviewMsg    string
+	notifyReview bool
 }
 
 func applyPlanRound(rec *store.Record, plan flow.Plan, now time.Time) planRoundEffect {
@@ -394,6 +406,8 @@ func applyPlanRound(rec *store.Record, plan flow.Plan, now time.Time) planRoundE
 			rec.OwnerActivityAt = at
 		}
 	}
+	what, msg, notifyRev := applyHumanReview(rec, plan, now)
+	eff := planRoundEffect{reviewWhat: what, reviewMsg: msg, notifyReview: notifyRev}
 	switch {
 	case plan.Task != nil:
 		if rec.State == store.Waiting {
@@ -405,7 +419,7 @@ func applyPlanRound(rec *store.Record, plan flow.Plan, now time.Time) planRoundE
 		if plan.Task.PR != nil && plan.Task.PR.IsPureSync() {
 			kind = "base sync"
 		}
-		return planRoundEffect{dispatchWhy: fmt.Sprintf("%s %d: %s", kind, plan.Task.PR.Round, plan.Reason)}
+		eff.dispatchWhy = fmt.Sprintf("%s %d: %s", kind, plan.Task.PR.Round, plan.Reason)
 	case plan.HandedOff && rec.State != store.Waiting:
 		notePRHandoff(rec, plan.Reason)
 		rec.Move(store.Waiting, plan.Reason, now)
@@ -413,7 +427,8 @@ func applyPlanRound(rec *store.Record, plan flow.Plan, now time.Time) planRoundE
 		// Step 2 completed: reviewers are requested and the ready note is posted.
 		notePRReady(rec, plan.Reason)
 		rec.Move(store.Published, plan.Reason, now)
-		return planRoundEffect{readyMsg: strings.TrimPrefix(plan.Reason, "ready for review: "), notifyReady: true}
+		eff.readyMsg = strings.TrimPrefix(plan.Reason, "ready for review: ")
+		eff.notifyReady = true
 	case plan.MarkedReady:
 		// Step 1 completed: draft is ready for review, awaiting CodeRabbit before reviewer handoff.
 		rec.Move(store.Published, plan.Reason, now)
@@ -424,7 +439,7 @@ func applyPlanRound(rec *store.Record, plan flow.Plan, now time.Time) planRoundE
 		// The owner lifted the cap label with a bare review or comment.
 		rec.Move(store.Published, plan.Reason, now)
 	}
-	return planRoundEffect{}
+	return eff
 }
 
 func (o *Orchestrator) settlePendingCancel(rec *store.Record) (bool, error) {

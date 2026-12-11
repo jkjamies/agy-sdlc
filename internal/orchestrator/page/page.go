@@ -436,9 +436,17 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The newest first: what changed last is what the owner looks for.
-	for _, rows := range [][]Row{needs, working, open, done} {
+	for _, rows := range [][]Row{needs, working, done} {
 		sort.SliceStable(rows, func(i, j int) bool { return rows[i].Updated.After(rows[j].Updated) })
 	}
+	// Open pull requests sort actionable review states to the top, then newest first.
+	sort.SliceStable(open, func(i, j int) bool {
+		ri, rj := openPRRank(open[i]), openPRRank(open[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return open[i].Updated.After(open[j].Updated)
+	})
 	doneRecentTotal := len(done)
 	if len(done) > maxDone {
 		done = done[:maxDone]
@@ -454,6 +462,31 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 		"Key": p.Key, "Now": now, "Passes": passes, "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
 		"Untaken": untaken, "Needs": needs, "Working": working, "Open": open, "Done": done, "DoneRecentTotal": doneRecentTotal, "DoneTotal": doneTotal, "LiveRefresh": liveRefresh,
 	})
+}
+
+func openPRRank(r Row) int {
+	if r.State == store.Dropped {
+		return 6
+	}
+	if r.PRReview == nil {
+		return 4
+	}
+	switch r.PRReview.Status {
+	case store.ReviewStatusReadyToMerge:
+		return 0
+	case store.ReviewStatusChangesRequested:
+		return 1
+	case store.ReviewStatusUnbackedThreads:
+		return 2
+	case store.ReviewStatusNewComment:
+		return 3
+	case store.ReviewStatusWaitingForReview:
+		return 4
+	case store.ReviewStatusDraft:
+		return 5
+	default:
+		return 4
+	}
 }
 
 func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
