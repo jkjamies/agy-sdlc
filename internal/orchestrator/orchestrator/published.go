@@ -103,7 +103,7 @@ func (o *Orchestrator) stepQueuedOrFixing(ctx context.Context, rec *store.Record
 	if closed {
 		return linkErr
 	}
-	if handled, err := o.stepRetryCooldown(rec, now); handled {
+	if handled, err := o.stepRetryCooldown(ctx, rec, now); handled {
 		return err
 	}
 	// The worker's result arrives through collect. A task that is neither
@@ -120,7 +120,7 @@ func (o *Orchestrator) stepQueuedOrFixing(ctx context.Context, rec *store.Record
 	if finished, err := o.Queue.Finished(rec.Task.ID); err != nil || finished {
 		return errors.Join(linkErr, err)
 	}
-	return errors.Join(linkErr, o.handleLostTask(rec, now))
+	return errors.Join(linkErr, o.handleLostTask(ctx, rec, now))
 }
 
 func (o *Orchestrator) checkFixingPRClosed(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) (bool, error) {
@@ -138,7 +138,7 @@ func (o *Orchestrator) checkFixingPRClosed(ctx context.Context, rec *store.Recor
 	return false, linkErr
 }
 
-func (o *Orchestrator) stepRetryCooldown(rec *store.Record, now time.Time) (bool, error) {
+func (o *Orchestrator) stepRetryCooldown(ctx context.Context, rec *store.Record, now time.Time) (bool, error) {
 	if rec.State != store.Queued || rec.RetryAfter.IsZero() {
 		return false, nil
 	}
@@ -152,10 +152,10 @@ func (o *Orchestrator) stepRetryCooldown(rec *store.Record, now time.Time) (bool
 	if finished, err := o.Queue.Finished(rec.Task.ID); err != nil || finished {
 		return true, err
 	}
-	return true, o.dispatch(rec, store.Queued, "retry cooldown elapsed; queued again")
+	return true, o.dispatch(ctx, rec, store.Queued, "retry cooldown elapsed; queued again")
 }
 
-func (o *Orchestrator) handleLostTask(rec *store.Record, now time.Time) error {
+func (o *Orchestrator) handleLostTask(ctx context.Context, rec *store.Record, now time.Time) error {
 	o.finalizeLostProgress(rec)
 	if rec.State == store.Fixing {
 		return o.failFix(rec, "the fix round left the queue without a result")
@@ -172,7 +172,7 @@ func (o *Orchestrator) handleLostTask(rec *store.Record, now time.Time) error {
 		rec.Move(store.Queued, fmt.Sprintf("the task left the queue without a result; waiting %s before retry", delay), now)
 		return nil
 	}
-	return o.dispatch(rec, store.Queued, "the task left the queue without a result; queued again")
+	return o.dispatch(ctx, rec, store.Queued, "the task left the queue without a result; queued again")
 }
 
 func (o *Orchestrator) stepVerified(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) error {
@@ -346,7 +346,7 @@ func (o *Orchestrator) stepPublishedOrWaiting(ctx context.Context, rec *store.Re
 		if rec.Task.Context == nil && (rec.Task.PR == nil || !rec.Task.PR.IsPureSync()) {
 			rec.Task.Context = o.loadContext(rec.ID)
 		}
-		return errors.Join(linkErr, planErr, o.dispatch(rec, store.Fixing, effect.dispatchWhy))
+		return errors.Join(linkErr, planErr, o.dispatch(ctx, rec, store.Fixing, effect.dispatchWhy))
 	}
 	if effect.notifyReady {
 		return errors.Join(linkErr, planErr, o.notify(ctx, *rec, "is ready for review", effect.readyMsg))
@@ -619,7 +619,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 	var schedBranch string
 	if rec.NoPR {
 		schedBranch = ScheduleBranchFor(ScheduleID(*rec))
-		exists, err := o.branchExists(ctx, cfg.CloneURL, schedBranch)
+		exists, err := o.branchExistsFor(ctx, cmp.Or(rec.Account, cfg.Account), cfg, schedBranch)
 		if err != nil {
 			return fmt.Errorf("check branch %s: %w", schedBranch, err)
 		}
@@ -657,7 +657,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 	}
 	rec.Attempts = 0
 	again := slices.ContainsFunc(rec.History, func(e store.Event) bool { return e.To == store.Queued })
-	if err := o.dispatch(rec, store.Queued, why); err != nil {
+	if err := o.dispatch(ctx, rec, store.Queued, why); err != nil {
 		return err
 	}
 	if rec.State == store.Queued {
@@ -688,7 +688,7 @@ func cleanTaskQuestions(questions []string) []string {
 }
 
 // dispatch queues the record's task, unless it is already queued.
-func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) error {
+func (o *Orchestrator) dispatch(ctx context.Context, rec *store.Record, to store.State, why string) error {
 	pending, err := o.Queue.Pending(rec.Task.ID)
 	if err != nil {
 		return err
@@ -725,13 +725,34 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 			}
 		}
 		full := cfg.WithDefaults()
+		full.Account = cmp.Or(rec.Account, full.Account)
 		if err := full.Validate(); err != nil {
 			return fmt.Errorf("repo config %s: %w", cfg.Name, err)
 		}
 		rec.Task.RepoConfig = full
 		rec.Task.Budget.Model, rec.ModelWhy = m.choose(*rec, cfg)
 		rec.Task.Issued = o.Now()
+		rec.Task.BaseSHA = ""
+		rec.Task.MirrorKey = ""
+		rec.Task.SeedBaseSHA = ""
+		if rec.Task.Resume && o.Results != nil {
+			if prev, rerr := o.Results(rec.Task.ID); rerr == nil && isHexSHA40(prev.BaseSHA) {
+				rec.Task.SeedBaseSHA = prev.BaseSHA
+			}
+		}
+		if o.PrepareMirror != nil {
+			if err := o.PrepareMirror(ctx, cmp.Or(rec.Account, full.Account), full, &rec.Task); err != nil {
+				return fmt.Errorf("prepare mirror: %w", err)
+			}
+		}
 		fitTaskContext(&rec.Task)
+		if rec.Task.Kind == task.KindResolve {
+			if !flow.FitResolveTask(&rec.Task) {
+				return fmt.Errorf("resolve task %s exceeds queue item cap (%d bytes)", rec.Task.ID, queue.MaxItem)
+			}
+		} else if !taskContextFits(rec.Task) {
+			return fmt.Errorf("task %s exceeds queue item cap (%d bytes)", rec.Task.ID, queue.MaxItem)
+		}
 		if err := o.Queue.Push(rec.Task); err != nil {
 			return err
 		}
@@ -744,6 +765,19 @@ func (o *Orchestrator) dispatch(rec *store.Record, to store.State, why string) e
 	}
 	rec.Move(to, why, o.Now())
 	return nil
+}
+
+func isHexSHA40(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func fitTaskContext(t *task.Task) {
@@ -775,7 +809,7 @@ func fitTaskContext(t *task.Task) {
 }
 
 func taskContextFits(t task.Task) bool {
-	item := queue.Item{Task: t, Enqueued: t.Issued}
+	item := queue.Item{Task: t, Enqueued: t.Issued, Claims: 3}
 	b, err := queue.EncodeItem(item)
 	if err != nil || len(b) > queue.MaxItem {
 		return false

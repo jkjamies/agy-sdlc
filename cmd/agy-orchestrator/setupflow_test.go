@@ -66,7 +66,7 @@ func TestSetupFromNothingThroughTheCLIWritesEveryFileServeReads(t *testing.T) {
 	sameJSON(t, appPath, `{"review_bots": ["coderabbitai[bot]"]}`)
 	sameJSON(t, acctPath, `{"id": "jkjamies-app", "client_id": "Iv23liTEST", "owner": "jkjamies", "api": "`+srv.URL+`", "web": "`+srv.URL+`"}`)
 	sameJSON(t, filepath.Join(root, "orchestrator.json"),
-		`{"github": [{"repo": "kodalitywasm", "account": "jkjamies-app", "full_name": "jkjamies/KodalityWasm", "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "trunk", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "test", "command": ["npm", "run", "test"]}, {"name": "build", "command": ["npm", "run", "build"]}]}]}`)
+		`{"github": [{"repo": "kodalitywasm", "account": "jkjamies-app", "full_name": "jkjamies/KodalityWasm", "clone_url": "https://github.com/jkjamies/KodalityWasm.git", "base_branch": "trunk", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "test", "command": ["npm", "run", "test"]}, {"name": "build", "command": ["npm", "run", "build"]}]}]}`)
 
 	// serve takes every one, as written, and resolves the repository from the App installation.
 	if reg, err := app.LoadRegistry(appPath); err != nil || len(reg.Order) != 1 {
@@ -83,7 +83,7 @@ func TestSetupFromNothingThroughTheCLIWritesEveryFileServeReads(t *testing.T) {
 		Name:       "kodalitywasm",
 		Account:    "jkjamies-app",
 		FullName:   "jkjamies/KodalityWasm",
-		CloneURL:   "git@github.com:jkjamies/KodalityWasm.git",
+		CloneURL:   "https://github.com/jkjamies/KodalityWasm.git",
 		BaseBranch: "trunk",
 		Setup:      []repoconfig.Command{{"npm", "ci"}},
 		Checks: []repoconfig.Check{

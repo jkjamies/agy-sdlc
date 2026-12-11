@@ -44,6 +44,83 @@ func TestGitHubRepo(t *testing.T) {
 	}
 }
 
+func TestGitHubRepoForAndHTTPSCloneURL(t *testing.T) {
+	if got := HTTPSCloneURL("", "acme", "svc"); got != "https://github.com/acme/svc.git" {
+		t.Fatalf("HTTPSCloneURL default = %q", got)
+	}
+	if got := HTTPSCloneURL("https://ghe.example.com/", "acme", "svc"); got != "https://ghe.example.com/acme/svc.git" {
+		t.Fatalf("HTTPSCloneURL custom = %q", got)
+	}
+	owner, repo, err := GitHubRepoFor("acme/svc", "git@work-alias:acme/svc.git", "")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(FullName) = (%q, %q, %v)", owner, repo, err)
+	}
+	owner, repo, err = GitHubRepoFor("", "https://ghe.example.com/acme/svc.git", "https://ghe.example.com")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(custom https) = (%q, %q, %v)", owner, repo, err)
+	}
+	owner, repo, err = GitHubRepoFor("", "https://ghe.example.com:443/acme/svc.git", "https://ghe.example.com")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(default https port) = (%q, %q, %v)", owner, repo, err)
+	}
+	owner, repo, err = GitHubRepoFor("", "https://ghe.example.com/acme/svc.git", "https://ghe.example.com:443")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(web with default https port) = (%q, %q, %v)", owner, repo, err)
+	}
+	owner, repo, err = GitHubRepoFor("", "https://github.com:443/acme/svc.git", "")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(github.com default port) = (%q, %q, %v)", owner, repo, err)
+	}
+	owner, repo, err = GitHubRepoFor("", "http://127.0.0.1:80/acme/svc.git", "http://127.0.0.1")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(loopback default http port) = (%q, %q, %v)", owner, repo, err)
+	}
+	if _, _, err := GitHubRepoFor("", "https://ghe.example.com:8443/acme/svc.git", "https://ghe.example.com"); err == nil {
+		t.Fatal("expected nondefault port mismatch error")
+	}
+	if _, _, err := GitHubRepoFor("", "https://github.com:8443/acme/svc.git", ""); err == nil {
+		t.Fatal("expected github.com nondefault port mismatch error")
+	}
+	if _, _, err := GitHubRepoFor("", "http://ghe.example.com/acme/svc.git", "https://ghe.example.com"); err == nil {
+		t.Fatal("expected non-loopback http mismatch error")
+	}
+	owner, repo, err = GitHubRepoFor("", "git@ghe.example.com:acme/svc.git", "https://ghe.example.com")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(custom ssh) = (%q, %q, %v)", owner, repo, err)
+	}
+	owner, repo, err = GitHubRepoFor("", "ssh://git@ghe.example.com/acme/svc.git", "https://ghe.example.com")
+	if err != nil || owner != "acme" || repo != "svc" {
+		t.Fatalf("GitHubRepoFor(custom ssh://) = (%q, %q, %v)", owner, repo, err)
+	}
+	if _, _, err := GitHubRepoFor("bad/name/extra", "", ""); err == nil {
+		t.Fatal("expected invalid full_name error")
+	}
+	if _, _, err := GitHubRepoFor("", "https://other.example.com/acme/svc.git", "https://ghe.example.com"); err == nil {
+		t.Fatal("expected mismatched host error")
+	}
+	// Conflicting full_name and clone_url must be rejected.
+	for _, tc := range []struct {
+		fullName string
+		cloneURL string
+		web      string
+	}{
+		{"acme/old", "https://github.com/acme/new.git", ""},
+		{"acme/old", "git@github.com:acme/new.git", ""},
+		{"acme/old", "https://ghe.example.com/acme/new.git", "https://ghe.example.com"},
+		{"acme/old", "https://ghe.example.com/acme/new.git", ""},
+		{"acme/old", "git@work-alias:acme/new.git", ""},
+		{"acme/old", "ssh://git@ghe.example.com/acme/new.git", ""},
+	} {
+		if _, _, err := GitHubRepoFor(tc.fullName, tc.cloneURL, tc.web); err == nil {
+			t.Errorf("GitHubRepoFor(%q, %q, %q) succeeded; want mismatch error", tc.fullName, tc.cloneURL, tc.web)
+		}
+	}
+	// Non-remote local clone paths do not conflict with full_name.
+	if o, r, err := GitHubRepoFor("acme/svc", "/tmp/local/bare.git", ""); err != nil || o != "acme" || r != "svc" {
+		t.Fatalf("GitHubRepoFor(local path) = (%q, %q, %v), want acme/svc", o, r, err)
+	}
+}
+
 func writeConfig(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "github-app.json")
@@ -568,7 +645,7 @@ func TestATokenSessionListsTheTokensReposAndHasNoBot(t *testing.T) {
 	if err != nil || len(repos) != 2 {
 		t.Fatalf("InstalledRepos() = %+v, %v", repos, err)
 	}
-	want := InstalledRepo{FullName: "jkjamies/alpha", CloneURL: "git@github.com:jkjamies/alpha.git", DefaultBranch: "main", Archived: true}
+	want := InstalledRepo{FullName: "jkjamies/alpha", CloneURL: "https://github.com/jkjamies/alpha.git", DefaultBranch: "main", Archived: true}
 	if repos[0].FullName != "acme-org/zeta" || !repos[0].Private || repos[0].DefaultBranch != "master" || repos[1] != want {
 		t.Fatalf("InstalledRepos() = %+v; want sorted by full name with each field read", repos)
 	}
@@ -948,5 +1025,26 @@ func TestSecretGuardsHelpersAndOverrideEdgeCases(t *testing.T) {
 	}
 	if _, ok, err := ResolveOverride("org/other", []RepoOverride{fullOv}); err != nil || ok {
 		t.Fatalf("ResolveOverride(other fullName) = %v, %v; want false, nil", ok, err)
+	}
+	// Conflicting full_name and clone_url fail Validate and ResolveOverride.
+	conflictOv := RepoOverride{
+		Repo:       "demo",
+		Account:    "alice-app",
+		FullName:   "org/old",
+		CloneURL:   "https://github.com/org/new.git",
+		BaseBranch: "main",
+	}
+	if err := conflictOv.Validate(); err == nil {
+		t.Fatal("RepoOverride.Validate() accepted conflicting full_name and clone_url")
+	}
+	if _, _, err := ResolveOverride("demo", []RepoOverride{conflictOv}); err == nil {
+		t.Fatal("ResolveOverride accepted conflicting full_name and clone_url")
+	}
+	// Changing pending clone_url on a shell without explicit checks/setup must not short-circuit ResolveOverride.
+	pendingNew := fullOv
+	pendingNew.FullName = ""
+	pendingNew.CloneURL = "https://github.com/org/new.git"
+	if _, ok, err := ResolveOverride("demo", []RepoOverride{fullOv}, pendingNew); err != nil || ok {
+		t.Fatalf("ResolveOverride(changed clone_url) = (%v, %v), want (false, nil)", ok, err)
 	}
 }

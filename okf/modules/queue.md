@@ -14,8 +14,8 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 # queue
 
 `internal/platform/queue` carries tasks from the [orchestrator](/workflows/orchestrate.md)
-to the worker, and outcomes back (split across `queue.go`, `pause.go`, and
-`remote.go`). The local queue is a directory with four active subdirectories
+to the worker, and outcomes back (split across `queue.go`, `pause.go`,
+`remote.go`, and `remote_client.go`). The local queue is a directory with four active subdirectories
 (plus `rejected/` for invalid items and a `paused` marker file):
 
 | Directory | Holds | Who writes it |
@@ -105,6 +105,7 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
 | `POST /v1/finish/<claim>` | hands in a report on a claim, with the files publishing reads |
 | `POST /v1/cancelled/<claim>` | says whether the owner cancelled the task the claim holds |
 | `POST /v1/attachment/<claim>/<name>` | streams a validated read-only hydrated attachment for the live claim from `<ContextRoot>/<lower(record-id)>/attachments/<name>` |
+| `POST /v1/mirror/<claim>` | streams a read-only `git bundle` of the claimed task's pinned commits (built via `Server.PrepareMirror`) with reachable shallow boundary SHAs in `X-Agy-Shallow` (`ShallowHeader`), so two-user `agent-runner` stays token-free, SSH-free, and shallow |
 
 - **The socket:** mode 660 in a group just for the two users, in a
   directory `ListenUnix` makes for it: owned by the orchestrator's user, mode
@@ -169,6 +170,16 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
   `O_RDONLY|O_NONBLOCK` verifying `os.SameFile`, and streams exact `io.CopyN`
   bytes to the claiming worker via `Remote.FetchAttachment` (which defaults to
   `50 MiB` max and writes atomically `0600`).
+  When `Server.PrepareMirror` is set (keeping `queue` free of `os/exec` via an
+  injected callback), `POST /v1/mirror/<claim>` verifies the live claim has a
+  non-empty `Task.MirrorKey`, bounds copy-lock waiting and temporary
+  `git bundle` creation under its own preparation context (`3m`) separately
+  from response transfer before resetting a fresh finite write deadline (`2m`)
+  via `http.ResponseController`, builds a bundle of only that task's pinned
+  commits (`BaseSHA`, optional `SeedBaseSHA`, `PR.HeadSHA`, optional
+  `PR.BaseSHA`), sends reachable shallow boundary SHAs in `X-Agy-Shallow`, and
+  streams the bundle (capped at `512 MiB`) to `Remote.FetchMirror` before
+  deleting the temporary file.
   Once `Queue.Finish` accepts a non-`keep_outputs` report with a non-empty
   `result.json`, the server atomically archives that `result.json` (the last
   entry, matching `keep`) and any `logs/*` files under

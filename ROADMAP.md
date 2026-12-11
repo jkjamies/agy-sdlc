@@ -98,6 +98,7 @@ updates this file.
 
 ## In review
 
+- **Orchestrator-side HTTPS mirror fetch and offline worker clones (Step 2 of 3):** host-scoped HTTPS bare mirror fetch/deepen/reach (`http.<origin>/.extraheader`, `http.followRedirects=false`, `refs/agy/commits/<sha>` pinning, error scrubbing) in `gitx`, host-scoped `publish.Push` supporting custom `web` hosts, credential-free HTTPS `clone_url` for newly synced repos (leaving existing `git@...` overrides untouched and bumping `RepoCache` v2), `FullName`/custom-host `app.GitHubRepoFor`, orchestrator pre-fetch/SHA pinning before planning and worker dispatch (including `base_sync` and `Resume` `SeedBaseSHA`), two-user `POST /v1/mirror/<claim>` streaming shallow `git bundle`s with `X-Agy-Shallow`, offline token-free/SSH-free worker clones and merges, origin- and repo-scoped PR checkpoints and resolve round task IDs, and HTTPS-aware `doctor` reachability.
 - **Multi-account GitHub auth and deterministic repo binding (Step 1 of 3):** global defaults in `github-app.json` + per-account configs under `accounts/<id>.json` (mixing GitHub Apps and fine-grained PATs with distinct owner/EMU handles), per-account login files and `token-repos-<id>.json` caches covered by `SecretPaths`/`ReadableSecret`, `account list|add|set|remove` and `--account` CLI flags, multi-account `repo sync` with collision flagging (`ambiguous: true`, `off: true`), deterministic pinned `Account` on `store.Record` and `flow` PR records, per-account intake/hydration/flow/doctor with graceful per-account degradation and fail-closed unbound guards.
 
 ## Next

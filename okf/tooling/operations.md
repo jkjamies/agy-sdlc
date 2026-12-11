@@ -32,8 +32,10 @@ absolute paths it was given, so the job it installs finds them too.
 - **the CodeRabbit CLI,** installed and signed in, unless every repo turns
   CodeRabbit off: a review that can't run leaves each change a draft for
   you, and `doctor` fails to say so;
-- **git access** to each target repo, over SSH, and each repo's toolchain,
-  such as Go 1.27.4+ for `agy-sdlc`;
+- **git access** to each target repo—automatic over HTTPS using each repo's
+  bound GitHub account token for newly synced repos (zero SSH keys needed), or
+  over SSH when explicitly overridden via `repo set NAME --clone-url
+  git@...`—and each repo's toolchain, such as Go 1.27.4+ for `agy-sdlc`;
 - **the GitHub App,** installed on the target repos, with **Enable Device
   Flow** ticked;
 - **terminal-notifier,** optional, `brew install terminal-notifier`, so a

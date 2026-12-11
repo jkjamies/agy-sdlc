@@ -384,13 +384,30 @@ with `agy-orchestrator adopt OWNER/REPO#N|URL|ID`, the owner hands an open
 pull request on GitHub to the orchestrator, or reconnects a `dropped`
 record:
 - **Repository:** `<owner>/<repo>` must match a configured or installed
-  repository's `clone_url`, without regard to case; otherwise adoption refuses
+  repository's `full_name` or `clone_url` (against `github.com` or the bound
+  account's `web` host), without regard to case; otherwise adoption refuses
   and says to check that the GitHub App is installed on `<owner>/<repo>`.
+  A full pull request URL (`https://.../OWNER/REPO/pull/N`) also pins the
+  requested canonical origin (`scheme://host[:port]`) and only matches a
+  configured repository whose bound account `web` origin (or clone URL origin
+  when `AccountWeb` is unset) agrees; hostless `OWNER/REPO#N` matches by
+  `<owner>/<repo>` without restricting the host and then uses the matched
+  repository's origin.
 - **No duplicate record:** if an active (non-`dropped`, non-final) record
-  already tracks that repo and pull request number, adoption refuses and
-  names it. If a `dropped` record already tracks that pull request,
-  whether it came from Jira, a GitHub issue or an earlier adoption,
-  adopting reconnects that record instead of making a second one.
+  already tracks that repo alias, pull request number, repository identity
+  (`OWNER/REPO`), and origin, adoption refuses and names it. If a `dropped`
+  record already tracks that same pull request—matching repo alias, pull
+  request number, stored `PRURL` / key repository identity, and origin
+  (enforced strictly for PR URLs and whenever the candidate record pins a
+  `PRURL` or `Account`, while still allowing unpinned legacy records on
+  hostless `OWNER/REPO#N`)—whether it came from Jira, a GitHub issue, or an
+  earlier adoption, adopting reconnects that record instead of making a second
+  one. Re-adopting a `dropped` record by record ID also checks that its stored
+  `PRURL` / key repository identity and pinned origin match the repo alias's
+  current binding, refusing when the alias was rebound to another repository or
+  origin. Records from another origin or a different repository formerly bound
+  to the same alias are never reused; a new adoption whose default record ID
+  collides with another origin's record allocates an origin-qualified ID.
 - **Pull request gates:** the pull request is read from GitHub as the
   owner ([resolve](/workflows/resolve.md)). It must be open, not from a
   fork, and either opened by the owner's account (`User`) or reconnecting a
@@ -398,14 +415,16 @@ record:
   label (`needs-human`); and its head branch must be a valid git branch name
   that is not `main`, `master`, the pull request's base branch, or the repo
   config's `base_branch`.
-- **Takeover:** `flow.Adopt` records the pull request in `prs/<repo>-<N>.json`
-  with `Adopted: true` and `Branch` set to its head branch, puts the
-  `agent-authored` label on the pull request, and posts a takeover comment
-  tagged with the agent's marker ([flow](/modules/flow.md),
-  [publish package](/modules/publish.md)). A newly adopted pull request
-  gets a `published` record with source `github-pr:<repo>` and key
-  `<owner>/<repo>#<N>`; a reconnected `dropped` record moves back to
-  `published`, keeping its ID, ticket, runs and Teams thread.
+- **Takeover:** `flow.Adopt` records the pull request in its identity-scoped
+  checkpoint (`prs/<repo>-<hash>-<N>.json`, or matching legacy
+  `prs/<repo>-<N>.json`) with `Adopted: true`, `Origin`, `FullName`, and
+  `Branch` set to its head branch, puts the `agent-authored` label on the
+  pull request, and posts a takeover comment tagged with the agent's marker
+  ([flow](/modules/flow.md), [publish package](/modules/publish.md)). A newly
+  adopted pull request gets a `published` record with source
+  `github-pr:<repo>` and key `<owner>/<repo>#<N>`; a reconnected `dropped`
+  record moves back to `published`, keeping its ID, ticket, runs and Teams
+  thread.
 
 **Pausing a record (`pause ID`).** From a row's **Pause** button (`ActionPauseRecord`)
 or `agy-orchestrator pause ID`, the owner stops active work on a `found`,
@@ -421,7 +440,9 @@ preserved for **Continue** / **Retry** / **Start over**, or handing a paused
 fix round to the owner with `"The owner paused fix round N."`). Records without
 active model or worker work are refused. `cancel`, `drop`, and `pause` resolve
 targets by record ID, case-insensitive ticket key, `OWNER/REPO#N`, or GitHub PR
-URL.
+URL (where a PR URL requires a matching PR identity and origin—preferring the
+stored `PRURL` over alias fallback and never resolving to an issue-only record
+with `PR == 0`).
 
 **Cancelling a pre-PR ticket (`cancel ID`).** From a pre-PR row's **Cancel**
 button (`ActionCancel`, `Row.Can("cancel")`) or `agy-orchestrator cancel ID`,

@@ -290,7 +290,7 @@ func githubSourceWithClient(c config, ac app.Config, repos func(string) (repocon
 	if err != nil {
 		return nil, err
 	}
-	owner, repo, err := app.GitHubRepo(rc.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(rc.FullName, rc.CloneURL, ac.Web)
 	if err != nil {
 		return nil, err
 	}

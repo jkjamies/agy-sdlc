@@ -89,9 +89,14 @@ commit on GitHub:
      was made, as when the network or a rule refused the push: the push's
      own error, for a later attempt.
 
-The token, the owner's, reaches git only as an `http.extraheader` for
-github.com, set through `GIT_CONFIG_COUNT` environment variables: never in
-arguments, which other users can list, nor on disk. Git's error output is
+The token, the owner's, reaches git only as a host-scoped
+`http.<origin>/.extraheader` derived from `Change.Remote`'s origin (defaulting
+to `https://github.com`, or the bound account's `web` origin such as a GHE host
+passed by [flow](/modules/flow.md)), set through `GIT_CONFIG_COUNT=1`
+environment variables with `GIT_ALLOW_PROTOCOL=https` (loopback `http` in
+tests), `-c http.followRedirects=false`, `-c core.askPass=`, and
+`-c credential.helper=`: never in arguments, which other users can list, nor on
+disk, and never following HTTP redirects off-origin. Git's error output is
 masked before it's returned.
 
 ## The other calls

@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,12 @@ import (
 type prRecord struct {
 	// Account pins the bound GitHub account ID (accounts/<id>.json) that opened
 	// or adopted this pull request.
-	Account        string    `json:"account,omitempty"`
+	Account string `json:"account,omitempty"`
+	// Origin and FullName record the canonical web origin and OWNER/REPO
+	// identity this checkpoint belongs to so legacy checkpoints are never
+	// shared across origins or rebound repositories.
+	Origin         string    `json:"origin,omitempty"`
+	FullName       string    `json:"full_name,omitempty"`
 	HeadSHA        string    `json:"head_sha"`
 	At             time.Time `json:"at"`
 	SeenDraft      bool      `json:"seen_draft,omitempty"`
@@ -330,10 +336,68 @@ func setVerifyAsked(path string, now time.Time) error {
 	return writePRRecord(path, r)
 }
 
+func normalizeWebOrigin(web string) string { return task.NormalizePROrigin(web) }
+
+func prFullName(owner, repo string) string { return task.PRFullName(owner, repo) }
+
+func prScopeHash(origin, owner, repo string) string { return task.PRScopeHash(origin, owner, repo) }
+
+func isLowerHex(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func parsePRURLIdentity(raw string) (origin, owner, repo string, ok bool) {
+	return task.ParsePRURLIdentity(raw)
+}
+
+func legacyMatchesPRIdentity(path, origin, fullName string) bool {
+	rec, err := readPRRecord(path)
+	if err != nil {
+		return origin == "https://github.com"
+	}
+	if rec.Origin != "" || rec.FullName != "" {
+		originOK := (rec.Origin == "" && origin == "https://github.com") || (rec.Origin != "" && normalizeWebOrigin(rec.Origin) == origin)
+		repoOK := rec.FullName == "" || strings.EqualFold(rec.FullName, fullName)
+		return originOK && repoOK
+	}
+	return origin == "https://github.com"
+}
+
+func (d Dirs) prScoped(repoName, origin, owner, repo string, number int) string {
+	return filepath.Join(d.Own, "prs", fmt.Sprintf("%s-%s-%d.json", strings.ToLower(repoName), prScopeHash(origin, owner, repo), number))
+}
+
+func (d Dirs) prPath(repoName string, number int, web, owner, repo string) string {
+	origin := normalizeWebOrigin(web)
+	fullName := prFullName(owner, repo)
+	if fullName == "" {
+		return d.pr(repoName, number)
+	}
+	scoped := d.prScoped(repoName, origin, owner, repo, number)
+	if _, err := os.Lstat(scoped); err == nil {
+		return scoped
+	}
+	legacy := d.pr(repoName, number)
+	if _, err := os.Lstat(legacy); err == nil && legacyMatchesPRIdentity(legacy, origin, fullName) {
+		return legacy
+	}
+	return scoped
+}
+
 // setPRMeta persists the ticket's triage risk and pinned GitHub account ID on
 // the pull request record.
 func setPRMeta(path, risk, account string) error {
-	if risk == "" && account == "" {
+	return setPRMetaFor(path, risk, account, "", "")
+}
+
+func setPRMetaFor(path, risk, account, origin, fullName string) error {
+	if risk == "" && account == "" && origin == "" && fullName == "" {
 		return nil
 	}
 	r, err := readPRRecord(path)
@@ -350,6 +414,14 @@ func setPRMeta(path, risk, account string) error {
 	}
 	if account != "" && r.Account == "" {
 		r.Account = account
+		changed = true
+	}
+	if origin != "" && r.Origin == "" {
+		r.Origin = origin
+		changed = true
+	}
+	if fullName != "" && r.FullName == "" {
+		r.FullName = fullName
 		changed = true
 	}
 	if !changed {
@@ -372,13 +444,58 @@ func checkPRAccount(path, account string) error {
 	return nil
 }
 
-// PRAccount returns the GitHub account ID pinned on prs/<repo>-<number>.json,
+// PRAccountFor returns the GitHub account ID pinned on the pull request's
+// identity-scoped checkpoint (or matching legacy prs/<repo>-<number>.json),
 // or "" if none is recorded yet.
+func (d Dirs) PRAccountFor(repoName string, number int, web, owner, repo string) (string, error) {
+	if repoName == "" || number < 1 {
+		return "", nil
+	}
+	r, err := readPRRecord(d.prPath(repoName, number, web, owner, repo))
+	return r.Account, err
+}
+
+// PRAccount returns the GitHub account ID pinned on prs/<repo>-<number>.json,
+// or on the sole scoped checkpoint for that repository and pull request number
+// when no legacy file exists, or "" if none is recorded yet (or multiple scoped
+// checkpoints exist).
 func (d Dirs) PRAccount(repo string, number int) (string, error) {
 	if repo == "" || number < 1 {
 		return "", nil
 	}
-	r, err := readPRRecord(d.pr(repo, number))
+	legacy := d.pr(repo, number)
+	if _, err := os.Lstat(legacy); err == nil {
+		r, err := readPRRecord(legacy)
+		return r.Account, err
+	}
+	entries, err := os.ReadDir(filepath.Join(d.Own, "prs"))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	prefix := strings.ToLower(repo) + "-"
+	suffix := fmt.Sprintf("-%d.json", number)
+	match := ""
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		mid := strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
+		if len(mid) != 12 || !isLowerHex(mid) {
+			continue
+		}
+		if match != "" {
+			return "", nil
+		}
+		match = filepath.Join(d.Own, "prs", name)
+	}
+	if match == "" {
+		return "", nil
+	}
+	r, err := readPRRecord(match)
 	return r.Account, err
 }
 
@@ -466,7 +583,15 @@ func clearUnreviewed(path string) error {
 // held reports whether a pull request holds a change no CodeRabbit review
 // covers, which keeps a draft one for the owner.
 func (d Dirs) held(repo string, number int) (bool, error) {
-	r, err := readPRRecord(d.pr(repo, number))
+	return heldAt(d.pr(repo, number))
+}
+
+func (d Dirs) heldFor(repoName string, number int, web, owner, repo string) (bool, error) {
+	return heldAt(d.prPath(repoName, number, web, owner, repo))
+}
+
+func heldAt(path string) (bool, error) {
+	r, err := readPRRecord(path)
 	return r.Unreviewed, err
 }
 
@@ -605,6 +730,10 @@ func computePRReviewObservation(tel resolve.ReviewTelemetry, rec prRecord, prior
 }
 
 func recordObservedPRTelemetry(recPath string, obs PRReviewObservation) error {
+	return recordObservedPRTelemetryFor(recPath, obs, "", "")
+}
+
+func recordObservedPRTelemetryFor(recPath string, obs PRReviewObservation, origin, fullName string) error {
 	if recPath == "" || (len(obs.Seen.Heads) == 0 && len(obs.Seen.Threads) == 0) {
 		return nil
 	}
@@ -628,6 +757,8 @@ func recordObservedPRTelemetry(recPath string, obs PRReviewObservation) error {
 	if !changed {
 		return nil
 	}
+	rec.Origin = cmp.Or(rec.Origin, origin)
+	rec.FullName = cmp.Or(rec.FullName, fullName)
 	return writePRRecord(recPath, rec)
 }
 

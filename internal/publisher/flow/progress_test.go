@@ -204,6 +204,16 @@ func TestDirsProgressBranchesAndActiveTaskID(t *testing.T) {
 	if got := ActiveTaskID(recPR, queue.Snapshot{}); got != "demo-pr22-r1" {
 		t.Fatalf("ActiveTaskID(Fixing repo-pr fallback) = %q", got)
 	}
+	gheRound := task.RoundTaskID("demo", "https://ghe.example.com", "acme", "svc", 22, 3)
+	ghRound := task.RoundTaskID("demo", "https://github.com", "acme", "svc", 22, 4)
+	scopedSnap := queue.Snapshot{Pending: []queue.Entry{{TaskID: gheRound}, {TaskID: ghRound}}}
+	recGHE := ActiveRecord{RecordID: "KW-4", State: "fixing", PR: 22, Repo: "demo", PRURL: "https://ghe.example.com/acme/svc/pull/22"}
+	if got := ActiveTaskID(recGHE, scopedSnap); got != gheRound {
+		t.Fatalf("ActiveTaskID(Fixing scoped GHE) = %q, want %q", got, gheRound)
+	}
+	if got := ActiveTaskID(recGHE, queue.Snapshot{}); got != task.RoundTaskID("demo", "https://ghe.example.com", "acme", "svc", 22, 1) {
+		t.Fatalf("ActiveTaskID(Fixing scoped GHE fallback) = %q", got)
+	}
 	recBadRepo := ActiveRecord{RecordID: "KW-4", State: "fixing", PR: 22, Repo: "BadRepo"}
 	if got := ActiveTaskID(recBadRepo, snap); got != "" {
 		t.Fatalf("ActiveTaskID(Fixing invalid repo) = %q", got)

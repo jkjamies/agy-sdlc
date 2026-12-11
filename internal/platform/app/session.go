@@ -13,6 +13,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
 
 // Session is the owner acting through the App, with their login. Unlike an
@@ -90,6 +91,21 @@ func (s Session) Bot(ctx context.Context, client githubapp.Client) (githubapp.Ac
 // "owner".
 func (s Session) CommitAuthor() string { return s.cfg.CommitAuthor }
 
+func (s Session) httpsCloneURL(fullName, apiCloneURL string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.cfg.Web)), "https://") {
+		if owner, repo, ok := strings.Cut(fullName, "/"); ok && owner != "" && repo != "" {
+			return HTTPSCloneURL(s.cfg.Web, owner, repo)
+		}
+	}
+	if u := strings.TrimSpace(apiCloneURL); u != "" && !repoconfig.CredentialedURL(u) && strings.HasPrefix(strings.ToLower(u), "https://") {
+		return u
+	}
+	if owner, repo, ok := strings.Cut(fullName, "/"); ok && owner != "" && repo != "" {
+		return HTTPSCloneURL(s.cfg.Web, owner, repo)
+	}
+	return ""
+}
+
 // InstalledRepo is a repository the App is installed on that the owner can
 // reach.
 type InstalledRepo struct {
@@ -132,6 +148,7 @@ func (s Session) InstalledRepos(ctx context.Context) ([]InstalledRepo, error) {
 		for n := 1; ; n++ {
 			var repos []struct {
 				FullName      string `json:"full_name"`
+				CloneURL      string `json:"clone_url"`
 				SSHURL        string `json:"ssh_url"`
 				DefaultBranch string `json:"default_branch"`
 				Private       bool   `json:"private"`
@@ -144,7 +161,7 @@ func (s Session) InstalledRepos(ctx context.Context) ([]InstalledRepo, error) {
 			for _, r := range repos {
 				out = append(out, InstalledRepo{
 					FullName:      r.FullName,
-					CloneURL:      r.SSHURL,
+					CloneURL:      s.httpsCloneURL(r.FullName, r.CloneURL),
 					DefaultBranch: r.DefaultBranch,
 					Private:       r.Private,
 					Archived:      r.Archived,
@@ -181,6 +198,7 @@ func (s Session) InstalledRepos(ctx context.Context) ([]InstalledRepo, error) {
 			var repos struct {
 				Repositories []struct {
 					FullName      string `json:"full_name"`
+					CloneURL      string `json:"clone_url"`
 					SSHURL        string `json:"ssh_url"`
 					DefaultBranch string `json:"default_branch"`
 					Private       bool   `json:"private"`
@@ -194,7 +212,7 @@ func (s Session) InstalledRepos(ctx context.Context) ([]InstalledRepo, error) {
 			for _, r := range repos.Repositories {
 				out = append(out, InstalledRepo{
 					FullName:      r.FullName,
-					CloneURL:      r.SSHURL,
+					CloneURL:      s.httpsCloneURL(r.FullName, r.CloneURL),
 					DefaultBranch: r.DefaultBranch,
 					Private:       r.Private,
 					Archived:      r.Archived,
@@ -220,6 +238,7 @@ func (s Session) RepoInfo(ctx context.Context, owner, repo string) (InstalledRep
 	at := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 	var info struct {
 		FullName      string `json:"full_name"`
+		CloneURL      string `json:"clone_url"`
 		SSHURL        string `json:"ssh_url"`
 		DefaultBranch string `json:"default_branch"`
 		Private       bool   `json:"private"`
@@ -230,7 +249,7 @@ func (s Session) RepoInfo(ctx context.Context, owner, repo string) (InstalledRep
 	}
 	return InstalledRepo{
 		FullName:      info.FullName,
-		CloneURL:      info.SSHURL,
+		CloneURL:      s.httpsCloneURL(info.FullName, info.CloneURL),
 		DefaultBranch: info.DefaultBranch,
 		Private:       info.Private,
 		Archived:      info.Archived,

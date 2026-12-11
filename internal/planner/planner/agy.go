@@ -132,6 +132,7 @@ type HydrateRequest struct {
 	Checkout  string
 	BaseSHA   string
 	CloneURL  string
+	FullName  string
 	RepoFiles []string
 }
 
@@ -157,6 +158,10 @@ type Agy struct {
 	// was chosen. When non-nil and returning a non-empty model, it takes
 	// precedence over Model.
 	ModelWhy func(in Input, cfg repoconfig.Config) (model, why string, err error)
+	// CloneConfig checks out cfg's base branch into repo. When non-nil, it
+	// takes precedence over Clone so the orchestrator can pre-fetch HTTPS
+	// mirrors using the repo's bound account token and clone offline.
+	CloneConfig func(ctx context.Context, cfg repoconfig.Config, repo gitx.Repo) error
 	// Clone checks out branch of url into repo. When nil, a gitx.Copies
 	// rooted at Layout.State updates its cached bare copy from the remote
 	// and clones at depth 1.
@@ -246,7 +251,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 	for _, cfg := range repos {
 		dir := filepath.Join(workDir, cfg.Name)
 		r := gitx.Repo{WorkTree: dir, GitDir: filepath.Join(stateDir, "git-"+cfg.Name)}
-		if err := a.cloneRepo(ctx, cfg.CloneURL, cfg.BaseBranch, r); err != nil {
+		if err := a.cloneRepo(ctx, cfg, r); err != nil {
 			return nil, nil, fmt.Errorf("checkout %s (%s): %w", cfg.Name, cfg.BaseBranch, err)
 		}
 		sha, err := r.HeadSHA(ctx)
@@ -451,7 +456,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 
 	checkout := filepath.Join(workDir, "repo")
 	repo := gitx.Repo{WorkTree: checkout, GitDir: filepath.Join(stateDir, "git")}
-	if err := a.cloneRepo(ctx, cfg.CloneURL, cfg.BaseBranch, repo); err != nil {
+	if err := a.cloneRepo(ctx, cfg, repo); err != nil {
 		return "", nil, fmt.Errorf("checkout %s (%s): %w", cfg.Name, cfg.BaseBranch, err)
 	}
 	baseSHA, err := repo.HeadSHA(ctx)
@@ -486,6 +491,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 			Checkout:  checkout,
 			BaseSHA:   baseSHA,
 			CloneURL:  cfg.CloneURL,
+			FullName:  cfg.FullName,
 			RepoFiles: in.repoFiles,
 		}
 		updated, hRun, hOut, herr := a.Hydrate(ctx, req)
@@ -567,15 +573,18 @@ func (a *Agy) chooseModel(in Input, cfg repoconfig.Config) (string, string, erro
 	return model, why, nil
 }
 
-func (a *Agy) cloneRepo(ctx context.Context, url, branch string, repo gitx.Repo) error {
+func (a *Agy) cloneRepo(ctx context.Context, cfg repoconfig.Config, repo gitx.Repo) error {
+	if a.CloneConfig != nil {
+		return a.CloneConfig(ctx, cfg, repo)
+	}
 	if a.Clone != nil {
-		return a.Clone(ctx, url, branch, repo)
+		return a.Clone(ctx, cfg.CloneURL, cfg.BaseBranch, repo)
 	}
 	copies := gitx.Copies{
 		Dir:   filepath.Join(a.Layout.State, "copies"),
 		Locks: filepath.Join(a.Layout.State, layout.LocksDir),
 	}
-	return copies.Clone(ctx, url, branch, repo)
+	return copies.Clone(ctx, cfg.CloneURL, cfg.BaseBranch, repo)
 }
 
 func (a *Agy) stageInputContext(in *Input) (func(), string, error) {

@@ -120,12 +120,7 @@ func findWorkerOverride(overrides []app.RepoOverride, name, cloneURL string) (ap
 }
 
 func overrideOwnerRepo(ov app.RepoOverride) (string, string, bool) {
-	if ov.FullName != "" {
-		if o, r, ok := strings.Cut(ov.FullName, "/"); ok && o != "" && r != "" {
-			return o, r, true
-		}
-	}
-	if o, r, err := app.GitHubRepo(ov.CloneURL); err == nil {
+	if o, r, err := app.GitHubRepoFor(ov.FullName, ov.CloneURL, ""); err == nil {
 		return o, r, true
 	}
 	return "", "", false

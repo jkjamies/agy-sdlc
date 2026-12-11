@@ -178,12 +178,12 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 			}
 			if r.Header.Get("Authorization") == "Bearer github_pat_second" {
 				json.NewEncoder(w).Encode([]map[string]any{
-					{"full_name": "jkjamies/Second", "ssh_url": "git@github.com:jkjamies/Second.git", "default_branch": "main", "private": true},
+					{"full_name": "jkjamies/Second", "clone_url": "https://github.com/jkjamies/Second.git", "ssh_url": "git@github.com:jkjamies/Second.git", "default_branch": "main", "private": true},
 				})
 				return
 			}
 			json.NewEncoder(w).Encode([]map[string]any{
-				{"full_name": "jkjamies/Other", "ssh_url": "git@github.com:jkjamies/Other.git", "default_branch": "main", "private": true},
+				{"full_name": "jkjamies/Other", "clone_url": "https://github.com/jkjamies/Other.git", "ssh_url": "git@github.com:jkjamies/Other.git", "default_branch": "main", "private": true},
 			})
 		default:
 			http.NotFound(w, r)
@@ -232,7 +232,7 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	repos, err := app.NewSession(tokCfg).InstalledRepos(t.Context())
-	if err != nil || len(repos) != 1 || repos[0].FullName != "jkjamies/Other" || repos[0].CloneURL != "git@github.com:jkjamies/Other.git" {
+	if err != nil || len(repos) != 1 || repos[0].FullName != "jkjamies/Other" || repos[0].CloneURL != "https://github.com/jkjamies/Other.git" {
 		t.Fatalf("InstalledRepos(token) = %+v, %v", repos, err)
 	}
 	cached := tokCfg.RepoCachePath()

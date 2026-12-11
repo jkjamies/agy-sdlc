@@ -409,10 +409,10 @@ func FormatPlanLine(nowTime time.Time, p PlanProgress) string {
 // ActiveTaskID resolves the active task ID for a Queued or Fixing record from
 // the record and current queue snapshot.
 func ActiveTaskID(recID string, taskID string, pr int, repo string, isFixing bool, snapPending, snapClaimed []string) string {
-	return activeTaskIDWithDone(recID, taskID, pr, repo, isFixing, snapPending, snapClaimed, nil)
+	return activeTaskIDWithDone(recID, taskID, pr, repo, "", isFixing, snapPending, snapClaimed, nil)
 }
 
-func activeTaskIDWithDone(recID string, taskID string, pr int, repo string, isFixing bool, snapPending, snapClaimed, snapDone []string) string {
+func activeTaskIDWithDone(recID string, taskID string, pr int, repo, prURL string, isFixing bool, snapPending, snapClaimed, snapDone []string) string {
 	if !isFixing {
 		if taskID != "" {
 			return taskID
@@ -430,7 +430,7 @@ func activeTaskIDWithDone(recID string, taskID string, pr int, repo string, isFi
 			if recID != "" && strings.HasPrefix(entry, strings.ToLower(recID)+"-r") {
 				return recID + entry[len(strings.ToLower(recID)):]
 			}
-			if pr > 0 && repo != "" && strings.HasPrefix(entry, fmt.Sprintf("%s-pr%d-r", strings.ToLower(repo), pr)) {
+			if pr > 0 && repo != "" && task.MatchesRoundTaskID(entry, repo, pr, prURL) {
 				return entry
 			}
 		}
@@ -439,7 +439,7 @@ func activeTaskIDWithDone(recID string, taskID string, pr int, repo string, isFi
 		return taskID
 	}
 	if pr > 0 && repo != "" {
-		return fmt.Sprintf("%s-pr%d-r1", strings.ToLower(repo), pr)
+		return task.DefaultRoundTaskID(repo, pr, prURL)
 	}
 	return ""
 }

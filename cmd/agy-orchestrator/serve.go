@@ -537,9 +537,15 @@ func (e *env) serveWorker(path, group string) (func(), error) {
 		return nil, fmt.Errorf("--worker-socket: %w", err)
 	}
 	q := queue.Dir{Root: e.queueDir, Lock: e.queueLock}
-	srv := (&queue.Server{Queue: q, Outputs: dirs.Outputs.State, ContextRoot: filepath.Join(dirs.Own, "context"), Logf: func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printable(fmt.Sprintf(format, args...)))
-	}}).HTTPServer()
+	srv := (&queue.Server{
+		Queue:         q,
+		Outputs:       dirs.Outputs.State,
+		ContextRoot:   filepath.Join(dirs.Own, "context"),
+		PrepareMirror: e.prepareSocketMirror(dirs.Outputs.State),
+		Logf: func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", time.Now().Format(time.RFC3339), printable(fmt.Sprintf(format, args...)))
+		},
+	}).HTTPServer()
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fmt.Fprintf(os.Stderr, "worker socket: %v\n", err)
@@ -641,6 +647,7 @@ func (e *env) triageAgy(w worker.Worker, repos func(string) (repoconfig.Config, 
 		Repos:        repos,
 		Model:        e.planModel,
 		ModelWhy:     e.planModelChoice,
+		CloneConfig:  e.cloneForPlanner(w.Layout.State),
 		StageContext: hydrator.Store{Root: filepath.Join(root, "context")}.Stage,
 	}
 }

@@ -14,10 +14,14 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 # task
 
 `internal/platform/task` defines what goes into the worker and what comes out,
-organized across three files: `task.go` (task/PR/ticket/`PlanTarget` contracts
+organized across four files: `task.go` (task/PR/ticket/`PlanTarget` contracts
 and validation), `result.go` (`Outcome`, `Result`, `Round`, `Usage`,
-`ReviewStats`, `IsPreCheckInfraFailure`, `MatchesScope`), and `progress.go`
-(live `Progress`/`PlanProgress`, stage constants, and clippers). The
+`ReviewStats`, `IsPreCheckInfraFailure`, `MatchesScope`), `progress.go`
+(live `Progress`/`PlanProgress`, stage constants, and clippers), and
+`pr_scope.go` (PR identity hashing and scoped resolve round task IDs
+`<repo>-<hash>-pr<N>-r<seq>` via `PRScopeHash`, `ParsePRURLIdentity`,
+`RoundTaskPrefix`, `RoundTaskID`, `DefaultRoundTaskID`, and
+`MatchesRoundTaskID`). The
 [orchestrator](/workflows/orchestrate.md) writes new tasks,
 [resolve](/workflows/resolve.md) writes fix rounds, and a person can write
 one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/examples/tasks)).

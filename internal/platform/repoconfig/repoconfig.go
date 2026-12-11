@@ -535,7 +535,7 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("clone_url is required"))
 	} else if CredentialedURL(c.CloneURL) {
 		// Not quoted, since a token would be.
-		errs = append(errs, errors.New("clone_url must hold no password or token: git reaches the repo with the SSH agent"))
+		errs = append(errs, errors.New("clone_url must hold no password or token: git authenticates with the bound GitHub account token or SSH agent"))
 	}
 	if c.BaseBranch == "" {
 		errs = append(errs, errors.New("base_branch is required"))

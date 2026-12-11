@@ -106,6 +106,36 @@ func TestFitPRCommentsPureHelpers(t *testing.T) {
 			t.Fatalf("Comments[0].Body is empty, want bounded prefix")
 		}
 	})
+
+	t.Run("FitResolveTask", func(t *testing.T) {
+		tk := sampleCommentTask(task.PRComment{ID: "P1", CommentID: 500, Author: "owner", Body: "ok"})
+		if !FitResolveTask(&tk) {
+			t.Fatal("FitResolveTask(small) = false, want true")
+		}
+		nilPR := task.Task{ID: "kw-pr7-r1", Kind: task.KindResolve, Ticket: task.Ticket{Body: strings.Repeat("b", queue.MaxItem)}}
+		if FitResolveTask(&nilPR) {
+			t.Fatal("FitResolveTask(nil PR oversized) = true, want false")
+		}
+
+		// A resolve round packed to queue.MaxItem with check text + body still fits
+		// after dispatch adds MirrorKey and SeedBaseSHA.
+		tight := sampleCommentTask()
+		tight.Ticket.Body = strings.Repeat("b", maxContextBody+1024)
+		tight.PR.Checks = []task.Check{{ID: "C1", Name: "ci", Text: strings.Repeat("c", maxCheckText)}}
+		tight.Ticket.Body = strings.Repeat("b", queue.MaxItem)
+		tight.MirrorKey = "kw-0123456789ab"
+		tight.SeedBaseSHA = strings.Repeat("d", 40)
+		if !FitResolveTask(&tight) || !fitsQueueItem(tight) {
+			t.Fatalf("FitResolveTask(oversized body+check) failed to fit within queue.MaxItem")
+		}
+
+		// An unshrinkable oversized thread ask cannot fit and returns false.
+		unshrinkable := sampleCommentTask()
+		unshrinkable.PR.Threads = []task.Thread{{ID: "T1", Asks: []task.Ask{{Body: strings.Repeat("u", queue.MaxItem+1024)}}}}
+		if FitResolveTask(&unshrinkable) {
+			t.Fatal("FitResolveTask(unshrinkable) = true, want false")
+		}
+	})
 }
 
 func TestApplyThreadDispositions(t *testing.T) {

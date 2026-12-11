@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,7 +48,19 @@ const (
 	// maxConns bounds the connections open on the socket at once: two per
 	// worker slot across up to eight concurrent slots.
 	maxConns = 16
+	// maxMirrorBundleBytes bounds one streamed git bundle over the worker socket.
+	maxMirrorBundleBytes = 512 << 20
+	// defaultMirrorPrepTimeout bounds copy-lock waiting and bundle creation on
+	// POST /v1/mirror/<claim> separately from response transfer.
+	defaultMirrorPrepTimeout = 3 * time.Minute
+	// defaultMirrorWriteTimeout bounds streaming the prepared git bundle after
+	// preparation completes so slow readers still hit a finite deadline.
+	defaultMirrorWriteTimeout = 2 * time.Minute
 )
+
+// ShallowHeader carries comma-separated shallow boundary commit SHAs alongside
+// a streamed git bundle from POST /v1/mirror/<claim>.
+const ShallowHeader = "X-Agy-Shallow"
 
 // fileName is what a file a report brings may be called: a plain lowercase
 // name in the task's output directory, or in its logs directory. Lowercase,
@@ -83,11 +94,31 @@ type Server struct {
 	// ContextRoot is the orchestrator's canonical context cache root
 	// (<state>/context), used to stream staged attachments to claimed tasks.
 	ContextRoot string
+	// PrepareMirror writes a git bundle for a claimed mirrored task to dstPath
+	// and returns any reachable shallow boundary SHAs to send in ShallowHeader.
+	PrepareMirror func(ctx context.Context, t task.Task, dstPath string) ([]string, error)
 	// Logf records what the server refuses, as an audit trail. Nil logs
 	// nothing.
 	Logf func(format string, args ...any)
 
+	mirrorPrepTimeout  time.Duration // zero uses defaultMirrorPrepTimeout
+	mirrorWriteTimeout time.Duration // zero uses defaultMirrorWriteTimeout
+
 	finishing sync.Mutex // one finish at a time
+}
+
+func (s *Server) prepMirrorTimeout() time.Duration {
+	if s.mirrorPrepTimeout > 0 {
+		return s.mirrorPrepTimeout
+	}
+	return defaultMirrorPrepTimeout
+}
+
+func (s *Server) writeMirrorTimeout() time.Duration {
+	if s.mirrorWriteTimeout > 0 {
+		return s.mirrorWriteTimeout
+	}
+	return defaultMirrorWriteTimeout
 }
 
 func (s *Server) refuse(w http.ResponseWriter, r *http.Request, code int, why string) {
@@ -126,6 +157,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.finish(w, r, strings.TrimPrefix(r.URL.Path, "/v1/finish/"))
 	case strings.HasPrefix(r.URL.Path, "/v1/attachment/"):
 		s.attachment(w, r, strings.TrimPrefix(r.URL.Path, "/v1/attachment/"))
+	case strings.HasPrefix(r.URL.Path, "/v1/mirror/"):
+		s.mirror(w, r, strings.TrimPrefix(r.URL.Path, "/v1/mirror/"))
 	case strings.HasPrefix(r.URL.Path, "/v1/cancelled/"):
 		cancelled, err := s.Queue.Cancelled(strings.TrimPrefix(r.URL.Path, "/v1/cancelled/"))
 		if err != nil {
@@ -281,6 +314,66 @@ func (s *Server) attachment(w http.ResponseWriter, r *http.Request, rest string)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(got.Size(), 10))
 	_, _ = io.CopyN(w, f, got.Size())
+}
+
+func (s *Server) mirror(w http.ResponseWriter, r *http.Request, claim string) {
+	if !namePattern.MatchString(claim) {
+		s.refuse(w, r, http.StatusBadRequest, "invalid mirror request")
+		return
+	}
+	it, claimed, err := s.Queue.claimedItem(claim)
+	if err != nil {
+		s.refuse(w, r, http.StatusInternalServerError, "can't read the claim")
+		return
+	}
+	if !claimed {
+		s.refuse(w, r, http.StatusConflict, "not claimed")
+		return
+	}
+	if it.Task.MirrorKey == "" {
+		s.refuse(w, r, http.StatusNotFound, "task has no mirror")
+		return
+	}
+	if s.PrepareMirror == nil {
+		s.refuse(w, r, http.StatusNotFound, "mirror unavailable")
+		return
+	}
+	tmpDir, err := os.MkdirTemp("", "agy-mirror-*")
+	if err != nil {
+		s.refuse(w, r, http.StatusInternalServerError, "mirror staging failed")
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+	bundlePath := filepath.Join(tmpDir, "task.bundle")
+	prepTimeout := s.prepMirrorTimeout()
+	writeTimeout := s.writeMirrorTimeout()
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(prepTimeout + writeTimeout))
+	prepCtx, cancel := context.WithTimeout(r.Context(), prepTimeout)
+	shallowSHAs, err := s.PrepareMirror(prepCtx, it.Task, bundlePath)
+	cancel()
+	_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+	if err != nil {
+		s.refuse(w, r, http.StatusInternalServerError, "mirror bundle failed")
+		return
+	}
+	f, err := os.Open(bundlePath)
+	if err != nil {
+		s.refuse(w, r, http.StatusInternalServerError, "mirror bundle unavailable")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxMirrorBundleBytes {
+		s.refuse(w, r, http.StatusInternalServerError, "mirror bundle invalid")
+		return
+	}
+	if len(shallowSHAs) > 0 {
+		w.Header().Set(ShallowHeader, strings.Join(shallowSHAs, ","))
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	_, _ = io.CopyN(w, f, info.Size())
 }
 
 func regular(path string) bool {
@@ -624,341 +717,4 @@ func (c *slotConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(c.free)
 	return err
-}
-
-// StatusError is the orchestrator's answer when it isn't OK. Asking again
-// doesn't change a 4xx answer, unlike a lost connection.
-type StatusError struct {
-	Code int
-	Msg  string
-}
-
-func (e *StatusError) Error() string { return fmt.Sprintf("the orchestrator: %d: %s", e.Code, e.Msg) }
-
-// Refused reports whether the orchestrator turned the request down, rather
-// than failing to answer it.
-func (e *StatusError) Refused() bool { return e.Code >= 400 && e.Code < 500 }
-
-// Refused reports whether err is the queue turning a request down: the
-// orchestrator's answer over its socket, or a report on an item the
-// directory no longer has claimed.
-func Refused(err error) bool {
-	var se *StatusError
-	return errors.Is(err, ErrNotClaimed) || (errors.As(err, &se) && se.Refused())
-}
-
-// Remote is the queue at the other end of the orchestrator's socket.
-type Remote struct {
-	Socket string
-	HTTP   *http.Client // nil builds one for the socket
-	// Lock, when set, serializes Finish calls across goroutines sharing this
-	// Remote so concurrent worker slots hand in reports one at a time.
-	Lock *sync.Mutex
-}
-
-func (q Remote) client() *http.Client {
-	if q.HTTP != nil {
-		return q.HTTP
-	}
-	// One connection per request, closed after it: the socket serves only
-	// a few at once, and an idle one would hold a slot.
-	return &http.Client{
-		Timeout: 5 * time.Minute,
-		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", q.Socket)
-		}},
-	}
-}
-
-// call posts body to path and decodes the answer into out. ok is false
-// when there was nothing to answer with.
-func (q Remote) call(path string, body, out any) (ok bool, err error) {
-	var r io.Reader = http.NoBody
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return false, err
-		}
-		r = bytes.NewReader(b)
-	}
-	resp, err := q.client().Post("http://orchestrator"+path, "application/json", r)
-	if err != nil {
-		return false, fmt.Errorf("the orchestrator's socket: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent {
-		return false, nil
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxItem+4096))
-	if err != nil {
-		return false, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(string(b))
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return false, &StatusError{Code: resp.StatusCode, Msg: msg}
-	}
-	return true, json.Unmarshal(b, out)
-}
-
-func (q Remote) Requeue() (int, error) {
-	var resp struct {
-		Requeued int `json:"requeued"`
-	}
-	_, err := q.call("/v1/requeue", nil, &resp)
-	return resp.Requeued, err
-}
-
-// Cancelled reports whether the owner cancelled the task claim holds, for
-// the worker to stop it.
-func (q Remote) Cancelled(claim string) (bool, error) {
-	if !namePattern.MatchString(claim) {
-		return false, fmt.Errorf("%q is not a claim", claim)
-	}
-	var resp struct {
-		Cancelled bool `json:"cancelled"`
-	}
-	_, err := q.call("/v1/cancelled/"+claim, nil, &resp)
-	return resp.Cancelled, err
-}
-
-func (q Remote) Claim() (Item, string, bool, error) {
-	var resp claimResponse
-	ok, err := q.call("/v1/claim", nil, &resp)
-	if err != nil || !ok {
-		return Item{}, "", false, err
-	}
-	if !namePattern.MatchString(resp.Claim) {
-		return Item{}, "", false, fmt.Errorf("the orchestrator answered with a claim %.40q", resp.Claim)
-	}
-	return resp.Item, resp.Claim, true, nil
-}
-
-// FetchAttachment streams attachment name for a live claim from the
-// orchestrator socket to dstPath without exceeding maxBytes.
-func (q Remote) FetchAttachment(claim, name, dstPath string, maxBytes int64) error {
-	if !namePattern.MatchString(claim) {
-		return fmt.Errorf("%q is not a claim", claim)
-	}
-	if !ctxbundle.ValidAttachmentName(name) {
-		return fmt.Errorf("%q is not a valid attachment name", name)
-	}
-	if maxBytes <= 0 {
-		maxBytes = ctxbundle.DefaultMaxFileBytes
-	}
-	resp, err := q.client().Post("http://orchestrator/v1/attachment/"+claim+"/"+name, "application/octet-stream", http.NoBody)
-	if err != nil {
-		return fmt.Errorf("the orchestrator's socket: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		msg := strings.TrimSpace(string(b))
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return &StatusError{Code: resp.StatusCode, Msg: msg}
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".att-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	n, cerr := io.Copy(tmp, io.LimitReader(resp.Body, maxBytes+1))
-	closeErr := tmp.Close()
-	if cerr != nil {
-		_ = os.Remove(tmpName)
-		return cerr
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmpName)
-		return closeErr
-	}
-	if n > maxBytes {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("attachment %s exceeds %d bytes", name, maxBytes)
-	}
-	if err := os.Chmod(tmpName, layout.FileMode); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
-}
-
-// finishBusyWait bounds how long Finish waits when the orchestrator's socket
-// answers 503 because another worker slot's report is being taken right now.
-const finishBusyWait = 30 * time.Second
-
-// Finish hands in a report with the files publishing and the page read from
-// out: the result, the patch it names, the latest review log, and the
-// end of the last round's failing check's log. If they can't be read, the
-// report goes without them, as a failure, so the claim still closes and the
-// orchestrator's limits apply.
-func (q Remote) Finish(claim string, done Done, out string) error {
-	if q.Lock != nil {
-		q.Lock.Lock()
-		defer q.Lock.Unlock()
-	}
-	files, err := reportFiles(out)
-	if err != nil {
-		done = Done{
-			TaskID:      done.TaskID,
-			Outcome:     task.Failed,
-			Reason:      "the worker couldn't hand over its outputs: " + err.Error(),
-			Finished:    done.Finished,
-			KeepOutputs: done.KeepOutputs,
-			Telemetry:   done.Telemetry,
-		}
-		files = nil
-	}
-	req := finishRequest{Done: done, Files: files}
-	wait := 10 * time.Millisecond
-	deadline := time.Now().Add(finishBusyWait)
-	for {
-		_, err = q.call("/v1/finish/"+claim, req, &struct {
-			OK bool `json:"ok"`
-		}{})
-		var se *StatusError
-		if !errors.As(err, &se) || se.Code != http.StatusServiceUnavailable || !time.Now().Before(deadline) {
-			return err
-		}
-		time.Sleep(wait)
-		if wait < 100*time.Millisecond {
-			wait *= 2
-		}
-	}
-}
-
-// reportFiles reads the files a report brings from a task's output
-// directory, as regular files and from within the directory. That is
-// hygiene, not a boundary: the worker's user owns the directory and could
-// write anything there, which is why the orchestrator trusts none of it.
-func reportFiles(out string) ([]File, error) {
-	if out == "" {
-		return nil, nil // a task too malformed to have outputs
-	}
-	root, err := os.OpenRoot(out)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil // the task failed before it wrote anything
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	result, err := readPlain(root, layout.ResultFile, maxResultFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	files := []File{{Name: layout.ResultFile, Data: result}}
-	var res task.Result
-	if err := json.Unmarshal(result, &res); err != nil {
-		return files, nil // the orchestrator decides what an unreadable result means
-	}
-	if res.Patch != "" {
-		name := filepath.Base(res.Patch)
-		if b, err := readPlain(root, name, maxPatchFile); err == nil {
-			files = append(files, File{Name: name, Data: b})
-		}
-	}
-	for i := len(res.Rounds) - 1; i >= 0; i-- {
-		if r := res.Rounds[i].Review; r != nil && r.Log != "" {
-			name := layout.LogsDir + "/" + filepath.Base(r.Log)
-			if b, err := readPlain(root, name, maxLogFile); err == nil {
-				files = append(files, File{Name: name, Data: b})
-			}
-			break
-		}
-	}
-	n := len(res.Rounds)
-	if n > 0 {
-		last := res.Rounds[n-1]
-		checkFailed := false
-		for _, c := range last.Checks {
-			if c.OK {
-				continue
-			}
-			checkFailed = true
-			// Only a name a report may use: one the server refuses would
-			// cost the whole report.
-			if name := layout.LogsDir + "/" + filepath.Base(c.Log); fileName.MatchString(name) && strings.HasPrefix(name, layout.LogsDir+"/round-") {
-				if b, err := readTail(root, name, maxTailFile); err == nil {
-					files = append(files, File{Name: name, Data: b})
-				}
-			}
-			break
-		}
-		if !res.Outcome.Publishable() && !checkFailed && last.AgentLog != "" {
-			if name := layout.LogsDir + "/" + filepath.Base(last.AgentLog); fileName.MatchString(name) && strings.HasPrefix(name, layout.LogsDir+"/agent-") && strings.HasSuffix(name, ".steps.log") {
-				if b, err := readTail(root, name, maxTailFile); err == nil {
-					files = append(files, File{Name: name, Data: b})
-				}
-			}
-		}
-	}
-	return files, nil
-}
-
-// readTail reads the end of a regular file, not a link, at most limit bytes
-// of it.
-func readTail(root *os.Root, name string, limit int64) ([]byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", name)
-	}
-	f, err := root.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if got, err := f.Stat(); err != nil || !os.SameFile(info, got) {
-		return nil, fmt.Errorf("%s changed while it was read", name)
-	}
-	if info.Size() > limit {
-		if _, err := f.Seek(info.Size()-limit, io.SeekStart); err != nil {
-			return nil, err
-		}
-	}
-	return io.ReadAll(io.LimitReader(f, limit))
-}
-
-// readPlain reads a regular file, not a link, of at most limit bytes, and
-// checks that what it read is the file it looked at.
-func readPlain(root *os.Root, name string, limit int64) ([]byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, fmt.Errorf("%s is not a regular file under %d bytes", name, limit)
-	}
-	f, err := root.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	got, err := f.Stat()
-	if err != nil || !os.SameFile(info, got) {
-		return nil, fmt.Errorf("%s changed while it was read", name)
-	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("%s grew past %d bytes", name, limit)
-	}
-	return b, nil
 }

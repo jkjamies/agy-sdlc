@@ -275,6 +275,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Sources:             sourcesFn,
 		Repos:               repos,
 		RepoList:            e.repoConfigs,
+		AccountWeb:          e.accountWeb,
 		RouteRepos:          e.routeRepoConfigs,
 		Results:             dirs.Result,
 		Progress:            dirs.Progress,
@@ -298,6 +299,8 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		AgentModel:      e.agentModel,
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
+		BranchExistsFor: e.branchExistsFor,
+		PrepareMirror:   e.prepareMirror(dirs.Outputs.State),
 		Hydrate:         fallbackHyd.fallbackFunc(),
 		LoadContext:     loadCachedContext(ctxStore),
 	}
@@ -312,14 +315,7 @@ func (e *env) githubAPIForRepo(ctx context.Context, owner, repo string) (tickets
 	var match *githubRepo
 	for i := range overrides {
 		g := overrides[i]
-		if g.FullName != "" {
-			o, r, ok := strings.Cut(g.FullName, "/")
-			if ok && strings.EqualFold(o, owner) && strings.EqualFold(r, repo) {
-				match = &g
-				break
-			}
-		}
-		if o, r, err := app.GitHubRepo(g.CloneURL); err == nil && strings.EqualFold(o, owner) && strings.EqualFold(r, repo) {
+		if o, r, err := app.GitHubRepoFor(g.FullName, g.CloneURL, ""); err == nil && strings.EqualFold(o, owner) && strings.EqualFold(r, repo) {
 			match = &g
 			break
 		}
@@ -460,8 +456,9 @@ func pruneTarget(rec store.Record) flow.PruneTarget {
 		RecordID: rec.ID,
 		TaskID:   rec.Task.ID,
 		RunIDs:   runIDs,
-		Repo:     rec.Task.Repo,
+		Repo:     cmp.Or(rec.Task.Repo, rec.Ticket.Repo),
 		PR:       rec.PR,
+		PRURL:    rec.PRURL,
 	}
 }
 
@@ -472,6 +469,7 @@ func activeRecord(rec store.Record) flow.ActiveRecord {
 		TaskID:   rec.Task.ID,
 		Repo:     rec.Ticket.Repo,
 		PR:       rec.PR,
+		PRURL:    rec.PRURL,
 	}
 }
 

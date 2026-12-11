@@ -21,6 +21,7 @@ type PruneTarget struct {
 	RunIDs   []string
 	Repo     string
 	PR       int
+	PRURL    string
 }
 
 // Prune clears what a finished record's tasks left, and says what it
@@ -46,15 +47,35 @@ func (d Dirs) Prune(target PruneTarget) ([]string, error) {
 		add(id)
 	}
 	// Every fix round of its pull request, by the names its rounds leave,
-	// the ones its kept runs no longer name too.
+	// the ones its kept runs no longer name too. When PRURL identifies a
+	// specific origin/repository, prune only that PR identity's scoped rounds
+	// (plus legacy unscoped rounds only when the legacy checkpoint matches).
 	if target.PR > 0 && repoconfig.ValidName(target.Repo) {
-		prefix := strings.ToLower(fmt.Sprintf("%s-pr%d-r", target.Repo, target.PR))
+		var prefixes []string
+		addUnscoped := func() {
+			legacy := task.LegacyRoundTaskPrefix(target.Repo, target.PR)
+			prefixes = append(prefixes, legacy)
+			if bounded := task.RoundTaskPrefix(target.Repo, "", "", "", target.PR); bounded != legacy {
+				prefixes = append(prefixes, bounded)
+			}
+		}
+		if origin, owner, repo, ok := parsePRURLIdentity(target.PRURL); ok {
+			prefixes = append(prefixes, task.RoundTaskPrefix(target.Repo, origin, owner, repo, target.PR))
+			if legacyMatchesPRIdentity(d.pr(target.Repo, target.PR), origin, prFullName(owner, repo)) {
+				addUnscoped()
+			}
+		} else {
+			addUnscoped()
+		}
 		for _, dir := range []string{d.Outputs.State, d.tasks(), filepath.Join(d.Own, "published")} {
 			entries, _ := os.ReadDir(dir)
 			for _, e := range entries {
 				name := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".attempts.json"), ".json")
-				if seq, ok := strings.CutPrefix(name, prefix); ok && seq != "" && strings.Trim(seq, "0123456789") == "" {
-					add(name)
+				for _, prefix := range prefixes {
+					if seq, ok := strings.CutPrefix(name, prefix); ok && seq != "" && strings.Trim(seq, "0123456789") == "" {
+						add(name)
+						break
+					}
 				}
 			}
 		}
@@ -64,7 +85,14 @@ func (d Dirs) Prune(target PruneTarget) ([]string, error) {
 		paths = append(paths, d.Outputs.For(id).State, filepath.Join(d.tasks(), id+".json"), filepath.Join(d.tasks(), id+".attempts.json"), d.record(id))
 	}
 	if target.PR > 0 && repoconfig.ValidName(target.Repo) {
-		paths = append(paths, d.pr(target.Repo, target.PR))
+		if origin, owner, repo, ok := parsePRURLIdentity(target.PRURL); ok {
+			paths = append(paths, d.prScoped(target.Repo, origin, owner, repo, target.PR))
+			if legacy := d.pr(target.Repo, target.PR); legacyMatchesPRIdentity(legacy, origin, prFullName(owner, repo)) {
+				paths = append(paths, legacy)
+			}
+		} else {
+			paths = append(paths, d.pr(target.Repo, target.PR))
+		}
 	}
 	slices.Sort(paths)
 	var cleared []string

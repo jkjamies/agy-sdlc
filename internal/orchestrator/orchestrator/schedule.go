@@ -419,6 +419,13 @@ func newScheduleRecord(s Schedule, slot string, now time.Time, why string) store
 	return rec
 }
 
+func (o *Orchestrator) branchExistsFor(ctx context.Context, account string, cfg repoconfig.Config, branch string) (bool, error) {
+	if o.BranchExistsFor != nil {
+		return o.BranchExistsFor(ctx, account, cfg, branch)
+	}
+	return o.branchExists(ctx, cfg.CloneURL, branch)
+}
+
 func (o *Orchestrator) branchExists(ctx context.Context, cloneURL, branch string) (bool, error) {
 	if o.BranchExists != nil {
 		return o.BranchExists(ctx, cloneURL, branch)

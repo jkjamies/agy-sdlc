@@ -51,7 +51,7 @@ func (o *Orchestrator) collect(ctx context.Context) error {
 			continue
 		}
 		before := *rec
-		if err := o.apply(rec, r); err != nil {
+		if err := o.apply(ctx, rec, r); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", rec.ID, err))
 			continue
 		}
@@ -139,7 +139,7 @@ func leftFixing(rec store.Record) bool {
 
 // apply moves a record on from the worker's result. It only changes the
 // record: messages it needs are saved with it and posted later.
-func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
+func (o *Orchestrator) apply(ctx context.Context, rec *store.Record, r queue.Done) error {
 	o.count(rec, r)
 	now := o.Now()
 	fix := rec.Task.Kind == task.KindResolve
@@ -152,7 +152,7 @@ func (o *Orchestrator) apply(rec *store.Record, r queue.Done) error {
 		applyNeedsHuman(rec, fix, reason, now)
 		return nil
 	case task.Failed:
-		return o.applyFailed(rec, r, fix, reason, now)
+		return o.applyFailed(ctx, rec, r, fix, reason, now)
 	case task.Cancelled:
 		applyCancelled(rec, fix, reason, now)
 		return nil
@@ -257,7 +257,7 @@ func decideFailedAttemptResume(in failedAttemptResumeInput) failedAttemptDecisio
 	return failedAttemptDecision{resumeNext: true, unverifiedCheckpoint: unverified}
 }
 
-func (o *Orchestrator) applyFailed(rec *store.Record, r queue.Done, fix bool, reason string, now time.Time) error {
+func (o *Orchestrator) applyFailed(ctx context.Context, rec *store.Record, r queue.Done, fix bool, reason string, now time.Time) error {
 	if fix {
 		return o.failFix(rec, "the fix round failed: "+reason)
 	}
@@ -304,7 +304,7 @@ func (o *Orchestrator) applyFailed(rec *store.Record, r queue.Done, fix bool, re
 		rec.Move(store.Queued, fmt.Sprintf("attempt %d failed (%s); waiting %s before retry", rec.Attempts, reason, delay), now)
 		return nil
 	}
-	return o.dispatch(rec, store.Queued, fmt.Sprintf("attempt %d failed (%s); trying again", rec.Attempts, reason))
+	return o.dispatch(ctx, rec, store.Queued, fmt.Sprintf("attempt %d failed (%s); trying again", rec.Attempts, reason))
 }
 
 // count adds what a finished run used to its record, as its result, archived

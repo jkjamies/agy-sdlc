@@ -187,9 +187,13 @@ func findGitHubAPIFor(sources []tickets.Source, owner, repo string) tickets.API 
 const maxCheckoutBlobBytes = 64 << 10
 
 func checkoutBlobLookup(checkout, baseSHA, cloneURL string, fallback func(context.Context, string, string, string, string) ([]byte, bool)) func(context.Context, string, string, string, string) ([]byte, bool) {
+	return checkoutBlobLookupFor(checkout, baseSHA, "", cloneURL, fallback)
+}
+
+func checkoutBlobLookupFor(checkout, baseSHA, fullName, cloneURL string, fallback func(context.Context, string, string, string, string) ([]byte, bool)) func(context.Context, string, string, string, string) ([]byte, bool) {
 	coDir := strings.TrimSpace(checkout)
 	sha := strings.ToLower(strings.TrimSpace(baseSHA))
-	coOwner, coRepo, err := app.GitHubRepo(cloneURL)
+	coOwner, coRepo, err := app.GitHubRepoFor(fullName, cloneURL, "")
 	if coDir == "" || sha == "" || err != nil {
 		return fallback
 	}
@@ -278,7 +282,7 @@ func localBlobLookup(reposFn func() ([]repoconfig.Config, error), stateDir strin
 			return nil, false
 		}
 		for _, cfg := range cfgs {
-			o, r, err := app.GitHubRepo(cfg.CloneURL)
+			o, r, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, "")
 			if err == nil && strings.EqualFold(o, owner) && strings.EqualFold(r, repo) {
 				return copies.Blob(ctx, cfg.CloneURL, rev, filePath)
 			}
@@ -384,12 +388,12 @@ func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
 	}
 }
 
-func (u *unifiedHydrator) hydrate(ctx context.Context, sourceName string, in hydrator.AllInput, baseSHA, cloneURL string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
+func (u *unifiedHydrator) hydrate(ctx context.Context, sourceName string, in hydrator.AllInput, baseSHA, fullName, cloneURL string) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 	var sources []tickets.Source
 	if u.sourcesFn != nil {
 		sources, _ = u.sourcesFn(ctx)
 	}
-	blobLookup := checkoutBlobLookup(in.Checkout, baseSHA, cloneURL, u.localBlob)
+	blobLookup := checkoutBlobLookupFor(in.Checkout, baseSHA, fullName, cloneURL, u.localBlob)
 	src := findHydrateTicketSource(sources, sourceName, in.Ticket.Source, in.Ticket.Repo, in.Ticket.Key)
 	if src != nil {
 		if js, ok := src.(ticketJiraReader); ok && in.Ticket.Source == task.SourceJira {
@@ -459,7 +463,7 @@ func (u *unifiedHydrator) fallbackFunc() func(context.Context, store.Record, pla
 			},
 			Scope:      hydrator.MCPScope(scope),
 			Discussion: slices.Clone(rec.Discussion),
-		}, "", "")
+		}, "", "", "")
 	}
 }
 
@@ -479,7 +483,7 @@ func (u *unifiedHydrator) checkoutFunc() func(context.Context, planner.HydrateRe
 			Checkout:   req.Checkout,
 			RepoFiles:  req.RepoFiles,
 			Discussion: slices.Clone(req.Input.Discussion),
-		}, req.BaseSHA, req.CloneURL)
+		}, req.BaseSHA, req.FullName, req.CloneURL)
 	}
 }
 

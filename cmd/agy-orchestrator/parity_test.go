@@ -126,7 +126,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		`{"id": "jkjamies-app", "client_id": "Iv23liTEST", "owner": "jkjamies", "api": "`+github.URL+`", "web": "`+github.URL+`", "commit_author": "owner"}`)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json"),
 		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": ["KW"], "off": true},
-		  "github": [{"repo": "kodalitywasm", "account": "jkjamies-app", "full_name": "jkjamies/KodalityWasm", "off": true, "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "coderabbit_deep_off": true, "coderabbit_verify": true, "model": "gemini-4-argon", "custom_base": true}],
+		  "github": [{"repo": "kodalitywasm", "account": "jkjamies-app", "full_name": "jkjamies/KodalityWasm", "off": true, "clone_url": "https://github.com/jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "coderabbit_deep_off": true, "coderabbit_verify": true, "model": "gemini-4-argon", "custom_base": true}],
 		  "agent_model": {"default": "gemini-3.8-flash-medium", "hydrator": "gemini-4-hydrogen-high", "rules": [{"kind": "feature", "risk": "high", "model": "gemini-4-argon"}, {"kind": "docs", "repo": "kodalitywasm", "model": "gemini-3.8-flash-low"}]}}`)
 	work, err := filepath.EvalSymlinks(filepath.Join(cliHome, ".agy-sdlc", "work"))
 	if err != nil {

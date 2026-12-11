@@ -340,7 +340,7 @@ func appOn(t *testing.T, f *fakeGitHub, bots ...string) (app.Config, repoconfig.
 		bots = []string{"coderabbitai[bot]"}
 	}
 	ac := app.Config{ClientID: "Iv1.test", Login: login, Owner: "jkjamies", ReviewBots: bots, MaxRounds: 3,
-		CapLabel: "needs-human", CommitAuthor: "bot", API: srv.URL, Web: srv.URL}
+		CapLabel: "needs-human", CommitAuthor: "bot", API: srv.URL}
 	cfg := repoconfig.Config{Name: "kw", CloneURL: "https://github.com/o/r.git", BaseBranch: "main", Checks: []repoconfig.Check{{Name: "test", Command: []string{"true"}}}, Reviewers: []string{"teammate"}}
 	return ac, cfg, dirsFor(t)
 }
@@ -608,7 +608,7 @@ func TestDraftToReadyTwoStepHandoff(t *testing.T) {
 	if got := strings.Join(f.writes(), "|"); got != "POST /graphql ready" {
 		t.Fatalf("Step 1 writes = %v, want POST /graphql ready alone", got)
 	}
-	rec, err := readPRRecord(dirs.pr("kw", 7))
+	rec, err := readPRRecord(dirs.prPath("kw", 7, "", "o", "r"))
 	if err != nil || rec.ReadyAt.IsZero() || rec.ReadyHandedOff {
 		t.Fatalf("prRecord after Step 1 = %+v, %v; want ReadyAt set and ReadyHandedOff false", rec, err)
 	}
@@ -641,7 +641,7 @@ func TestDraftToReadyTwoStepHandoff(t *testing.T) {
 	if len(notes) != 2 || !strings.HasPrefix(notes[1], publish.ReadyMarker(sha)) || !strings.Contains(notes[1], "reviewed 0123456") {
 		t.Fatalf("notes = %q", notes)
 	}
-	rec, err = readPRRecord(dirs.pr("kw", 7))
+	rec, err = readPRRecord(dirs.prPath("kw", 7, "", "o", "r"))
 	if err != nil || !rec.ReadyHandedOff {
 		t.Fatalf("prRecord after Step 2 = %+v, %v; want ReadyHandedOff true", rec, err)
 	}
@@ -744,7 +744,7 @@ func TestAFailingCheckIsTakenUpOncePerHead(t *testing.T) {
 		t.Fatalf("the task's checks = %+v", c)
 	}
 	// Once answered on this head, by the publisher's record, it isn't again.
-	if err := setAnswered(dirs.pr("kw", 7), sha, []string{"e2e"}); err != nil {
+	if err := setAnswered(dirs.prPath("kw", 7, "", "o", "r"), sha, []string{"e2e"}); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := plan(); err != nil || p.Task != nil {
@@ -830,10 +830,11 @@ func TestBehindBaseSyncGatesAndWatermarks(t *testing.T) {
 	if err != nil || pGateA.Task == nil || pGateA.Task.PR.BaseSHA != baseSHA || pGateA.MarkedReady || pGateA.Asked {
 		t.Fatalf("Gate A PlanRound() = %+v, %v", pGateA, err)
 	}
-	if err := finishSyncRecord(dirsDraft.pr("kw", 7), *pGateA.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
+	draftPR := dirsDraft.prPath("kw", 7, "", "o", "r")
+	if err := finishSyncRecord(draftPR, *pGateA.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
 		t.Fatal(err)
 	}
-	if rec, _ := readPRRecord(dirsDraft.pr("kw", 7)); !rec.DraftSynced || rec.CleanMergeHead != "" {
+	if rec, _ := readPRRecord(draftPR); !rec.DraftSynced || rec.CleanMergeHead != "" {
 		t.Fatalf("Gate A draft sync record = %+v; want DraftSynced=true and empty CleanMergeHead", rec)
 	}
 	draft["headRefOid"] = mergedHead
@@ -860,16 +861,17 @@ func TestBehindBaseSyncGatesAndWatermarks(t *testing.T) {
 	if err != nil || pRS.Task == nil {
 		t.Fatalf("Ready --sync PlanRoundWith = %+v, %v", pRS, err)
 	}
-	if err := finishSyncRecord(dirsRS.pr("kw", 7), *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, false); err != nil {
+	rsPR := dirsRS.prPath("kw", 7, acRS.Web, "o", "r")
+	if err := finishSyncRecord(rsPR, *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, false); err != nil {
 		t.Fatal(err)
 	}
-	if rec, _ := readPRRecord(dirsRS.pr("kw", 7)); rec.CleanMergeHead != "" {
+	if rec, _ := readPRRecord(rsPR); rec.CleanMergeHead != "" {
 		t.Fatalf("unverified CleanMerge set CleanMergeHead = %q", rec.CleanMergeHead)
 	}
-	if err := finishSyncRecord(dirsRS.pr("kw", 7), *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
+	if err := finishSyncRecord(rsPR, *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
 		t.Fatal(err)
 	}
-	if rec, _ := readPRRecord(dirsRS.pr("kw", 7)); rec.CleanMergeHead != mergedHead {
+	if rec, _ := readPRRecord(rsPR); rec.CleanMergeHead != mergedHead {
 		t.Fatalf("verified Ready CleanMerge record = %+v; want CleanMergeHead=%s", rec, mergedHead)
 	}
 	readySync["headRefOid"] = mergedHead
@@ -893,7 +895,8 @@ func TestBehindBaseSyncGatesAndWatermarks(t *testing.T) {
 	if err != nil || pGateC.Task == nil || pGateC.Task.PR.BaseSHA != baseSHA {
 		t.Fatalf("Gate C PlanRound() = %+v, %v", pGateC, err)
 	}
-	if err := finishSyncRecord(dirsGateC.pr("kw", 7), *pGateC.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
+	gateCPR := dirsGateC.prPath("kw", 7, "", "o", "r")
+	if err := finishSyncRecord(gateCPR, *pGateC.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, mergedHead, true); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate the Gate C merge commit landing at 12:25:00Z, after an owner /sync
@@ -916,7 +919,7 @@ func TestBehindBaseSyncGatesAndWatermarks(t *testing.T) {
 	}
 	thirdHead := strings.Repeat("d", 40)
 	thirdBase := strings.Repeat("e", 40)
-	if err := finishSyncRecord(dirsGateC.pr("kw", 7), *pSlash.Task, task.Result{MergeParent: nextBase}, thirdHead, false); err != nil {
+	if err := finishSyncRecord(gateCPR, *pSlash.Task, task.Result{MergeParent: nextBase}, thirdHead, false); err != nil {
 		t.Fatal(err)
 	}
 	approved["headRefOid"] = thirdHead
@@ -1021,25 +1024,27 @@ func TestBehindBaseSyncGatesAndWatermarks(t *testing.T) {
 	if err := writePRRecord(dirsSc.pr("kw", 7), prRecord{HeadSHA: strings.Repeat("0", 40), At: time.Now().Add(-time.Hour), RoundSeq: 100}); err != nil {
 		t.Fatal(err)
 	}
+	want101 := task.RoundTaskID("kw", acSc.Web, "o", "r", 7, 101)
 	p101, err := PlanRoundWith(context.Background(), acSc, cfgSc, dirsSc, 7, RoundOptions{Sync: true})
-	if err != nil || p101.Task == nil || p101.Task.ID != "kw-pr7-r101" || p101.Task.PR.Round != 101 {
-		t.Fatalf("PlanRoundWith past 100 commits = %+v, %v; want kw-pr7-r101", p101, err)
+	if err != nil || p101.Task == nil || p101.Task.ID != want101 || p101.Task.PR.Round != 101 {
+		t.Fatalf("PlanRoundWith past 100 commits = %+v, %v; want %s", p101, err, want101)
 	}
 	writeResult(t, dirsSc.out(p101.Task.ID), task.Result{
 		TaskID: p101.Task.ID, Outcome: task.Failed, Reason: "transient failure",
 		FinishedAt: time.Now().Add(time.Minute),
 	})
 	p101Retry, err := PlanRoundWith(context.Background(), acSc, cfgSc, dirsSc, 7, RoundOptions{Sync: true})
-	if err != nil || p101Retry.Task == nil || p101Retry.Task.ID != "kw-pr7-r101" {
-		t.Fatalf("PlanRoundWith retry on same head = %+v, %v; want kw-pr7-r101", p101Retry, err)
+	if err != nil || p101Retry.Task == nil || p101Retry.Task.ID != want101 {
+		t.Fatalf("PlanRoundWith retry on same head = %+v, %v; want %s", p101Retry, err, want101)
 	}
 	if err := finishRoundRecord(dirsSc.pr("kw", 7), p101Retry.Task.PR.Round); err != nil {
 		t.Fatal(err)
 	}
 	scrolled["headRefOid"] = mergedHead
+	want102 := task.RoundTaskID("kw", acSc.Web, "o", "r", 7, 102)
 	p102, err := PlanRoundWith(context.Background(), acSc, cfgSc, dirsSc, 7, RoundOptions{Sync: true})
-	if err != nil || p102.Task == nil || p102.Task.ID != "kw-pr7-r102" || p102.Task.PR.Round != 102 {
-		t.Fatalf("PlanRoundWith next head = %+v, %v; want kw-pr7-r102", p102, err)
+	if err != nil || p102.Task == nil || p102.Task.ID != want102 || p102.Task.PR.Round != 102 {
+		t.Fatalf("PlanRoundWith next head = %+v, %v; want %s", p102, err, want102)
 	}
 }
 
@@ -1081,7 +1086,8 @@ func TestAConflictingPullRequestSettlesOrHandsOffWithoutBase(t *testing.T) {
 	if pWait2, err := plan2(); err != nil || pWait2.Task != nil {
 		t.Fatalf("second conflict sight on newer base = %+v, %v", pWait2, err)
 	}
-	rec, err := readPRRecord(dirs2.pr("kw", 7))
+	pr2Path := dirs2.prPath("kw", 7, ac2.Web, "o", "r")
+	rec, err := readPRRecord(pr2Path)
 	if err != nil || rec.ConflictBaseSHA != base2 {
 		t.Fatalf("conflict record = %+v, %v", rec, err)
 	}
@@ -1089,14 +1095,14 @@ func TestAConflictingPullRequestSettlesOrHandsOffWithoutBase(t *testing.T) {
 	baseSeen := time.Now().Add(-11 * time.Minute).Truncate(time.Second)
 	rec.ConflictFirstSeen = firstSeen
 	rec.ConflictBaseSeen = baseSeen
-	if err := writePRRecord(dirs2.pr("kw", 7), rec); err != nil {
+	if err := writePRRecord(pr2Path, rec); err != nil {
 		t.Fatal(err)
 	}
 	pr2["mergeable"] = "UNKNOWN"
 	if pUnk, err := plan2(); err != nil || pUnk.Task != nil || pUnk.HandedOff {
 		t.Fatalf("transient UNKNOWN poll = %+v, %v", pUnk, err)
 	}
-	if recUnk, err := readPRRecord(dirs2.pr("kw", 7)); err != nil || !recUnk.ConflictFirstSeen.Equal(firstSeen) || !recUnk.ConflictBaseSeen.Equal(baseSeen) {
+	if recUnk, err := readPRRecord(pr2Path); err != nil || !recUnk.ConflictFirstSeen.Equal(firstSeen) || !recUnk.ConflictBaseSeen.Equal(baseSeen) {
 		t.Fatalf("transient UNKNOWN wiped conflict timestamps: %+v, %v", recUnk, err)
 	}
 	pr2["mergeable"] = "CONFLICTING"
@@ -1108,17 +1114,17 @@ func TestAConflictingPullRequestSettlesOrHandsOffWithoutBase(t *testing.T) {
 	if _, err := plan2(); err != nil {
 		t.Fatal(err)
 	}
-	if rec, _ := readPRRecord(dirs2.pr("kw", 7)); rec.ConflictHead != "" {
+	if rec, _ := readPRRecord(pr2Path); rec.ConflictHead != "" {
 		t.Fatalf("conflict state not cleared once mergeable: %+v", rec)
 	}
 
 	// Recording the pushed merge commit as SyncedHead guards that commit against
 	// stale CONFLICTING polls (even when compare is forbidden), while publish.Behind
 	// also guards unrecorded manual merges whose head already contains BaseSHA.
-	if err := finishSyncRecord(dirs2.pr("kw", 7), *pSettled.Task, task.Result{MergeParent: base2}, mergedHead, false); err != nil {
+	if err := finishSyncRecord(pr2Path, *pSettled.Task, task.Result{MergeParent: base2}, mergedHead, false); err != nil {
 		t.Fatal(err)
 	}
-	if recSynced, err := readPRRecord(dirs2.pr("kw", 7)); err != nil || recSynced.SyncedHead != mergedHead || recSynced.SyncedBase != base2 {
+	if recSynced, err := readPRRecord(pr2Path); err != nil || recSynced.SyncedHead != mergedHead || recSynced.SyncedBase != base2 {
 		t.Fatalf("finishSyncRecord() = %+v, %v; want SyncedHead=%s SyncedBase=%s", recSynced, err, mergedHead, base2)
 	}
 	f2.compareStatus = http.StatusForbidden
@@ -1130,20 +1136,20 @@ func TestAConflictingPullRequestSettlesOrHandsOffWithoutBase(t *testing.T) {
 	// contains base2 (behindBy == 0) while GitHub still reports CONFLICTING.
 	f2.compareStatus, f2.behindBy = 0, 0
 	pr2["headRefOid"] = manualHead
-	recManual, err := readPRRecord(dirs2.pr("kw", 7))
+	recManual, err := readPRRecord(pr2Path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	recManual.ConflictHead, recManual.ConflictFirstSeen = manualHead, firstSeen
 	recManual.ConflictBaseSHA, recManual.ConflictBaseSeen = base2, baseSeen
-	if err := writePRRecord(dirs2.pr("kw", 7), recManual); err != nil {
+	if err := writePRRecord(pr2Path, recManual); err != nil {
 		t.Fatal(err)
 	}
 	pManual, err := PlanRoundWith(context.Background(), ac2, cfg2, dirs2, 7, RoundOptions{Sync: true})
 	if err != nil || pManual.Task != nil || !strings.Contains(pManual.Reason, "already synced") {
 		t.Fatalf("manual merge head already containing base2 = %+v, %v; want already synced", pManual, err)
 	}
-	if recCleared, err := readPRRecord(dirs2.pr("kw", 7)); err != nil || recCleared.ConflictHead != "" {
+	if recCleared, err := readPRRecord(pr2Path); err != nil || recCleared.ConflictHead != "" {
 		t.Fatalf("already-merged CONFLICTING poll did not clear ConflictHead: %+v, %v", recCleared, err)
 	}
 	// Transient compare 502 errors surface rather than misclassifying, while 404
@@ -1220,7 +1226,7 @@ func TestReadyVerifyPostsSeparatelyRetriesMidPassRiskGatingAndPersistsVerifyAske
 	if err == nil || !errors.Is(err, ErrActing) || !p.Asked || !p.Decision.Ask || !p.Decision.AskVerify {
 		t.Fatalf("first pass with verify failure = %+v, %v; want partial Asked=true and ErrActing", p, err)
 	}
-	rec, err := readPRRecord(dirs.pr("kw", 7))
+	rec, err := readPRRecord(dirs.prPath("kw", 7, "", "o", "r"))
 	if err != nil || rec.AskedAt.IsZero() || !rec.VerifyAskedAt.IsZero() {
 		t.Fatalf("after mid-pass failure: rec = %+v, %v; want AskedAt set and VerifyAskedAt zero", rec, err)
 	}
@@ -1233,7 +1239,7 @@ func TestReadyVerifyPostsSeparatelyRetriesMidPassRiskGatingAndPersistsVerifyAske
 	if err != nil || !p.Asked || p.Decision.Ask || !p.Decision.AskVerify {
 		t.Fatalf("retry pass = %+v, %v; want AskVerify alone", p, err)
 	}
-	rec, err = readPRRecord(dirs.pr("kw", 7))
+	rec, err = readPRRecord(dirs.prPath("kw", 7, "", "o", "r"))
 	if err != nil || rec.VerifyAskedAt.IsZero() {
 		t.Fatalf("after retry: rec = %+v, %v; want VerifyAskedAt set", rec, err)
 	}
@@ -1255,7 +1261,7 @@ func TestReadyVerifyPostsSeparatelyRetriesMidPassRiskGatingAndPersistsVerifyAske
 	if p, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Risk: "high"}); err != nil || !p.Asked || !p.Decision.Ask || p.Decision.AskVerify {
 		t.Fatalf("new head pass = %+v, %v; want Ask alone without re-posting AskVerify", p, err)
 	}
-	rec, err = readPRRecord(dirs.pr("kw", 7))
+	rec, err = readPRRecord(dirs.prPath("kw", 7, "", "o", "r"))
 	if err != nil || rec.VerifyAskedAt.IsZero() {
 		t.Fatalf("after new head: rec = %+v, %v; want VerifyAskedAt preserved", rec, err)
 	}
@@ -1390,7 +1396,7 @@ func TestAHandoffCutShortIsFinished(t *testing.T) {
 	if _, err := plan(); !errors.Is(err, ErrActing) {
 		t.Fatalf("PlanRound() error = %v; a failed handoff counts as acting", err)
 	}
-	if why, _ := pendingHandoff(dirs.pr("kw", 7)); !strings.Contains(why, "fix rounds") {
+	if why, _ := pendingHandoff(dirs.prPath("kw", 7, "", "o", "r")); !strings.Contains(why, "fix rounds") {
 		t.Fatalf("pending handoff = %q", why)
 	}
 	// Labeled now, the next pass finishes it rather than wait for a person.
@@ -1402,7 +1408,7 @@ func TestAHandoffCutShortIsFinished(t *testing.T) {
 	if notes := f.commentBodies(); len(notes) != 1 || !strings.HasPrefix(notes[0], publish.HandoffMarker) || !strings.Contains(notes[0], "rounds since") {
 		t.Fatalf("comments = %q", notes)
 	}
-	if why, _ := pendingHandoff(dirs.pr("kw", 7)); why != "" {
+	if why, _ := pendingHandoff(dirs.prPath("kw", 7, "", "o", "r")); why != "" {
 		t.Fatalf("pending handoff = %q after it finished", why)
 	}
 }
@@ -1431,7 +1437,7 @@ func TestAskingIsRecordedSoAHeadIsAskedAboutOnce(t *testing.T) {
 	if p, err := plan(); err != nil || !p.Asked {
 		t.Fatalf("PlanRound() = %+v, %v", p, err)
 	}
-	if rec, _ := readPRRecord(dirs.pr("kw", 7)); rec.AskedAt.IsZero() {
+	if rec, _ := readPRRecord(dirs.prPath("kw", 7, "", "o", "r")); rec.AskedAt.IsZero() {
 		t.Fatalf("record = %+v; the request is recorded", rec)
 	}
 	if p, err := plan(); err != nil || p.Asked {
@@ -2057,7 +2063,7 @@ func TestAdoptDraftAndReadyPullRequestsAndCleanMergeCoverage(t *testing.T) {
 	if _, err := Adopt(t.Context(), acR, cfgR, dirsR, 7, false); err != nil {
 		t.Fatalf("Adopt(external Ready) = %v", err)
 	}
-	recR, err := readPRRecord(dirsR.pr("kw", 7))
+	recR, err := readPRRecord(dirsR.prPath("kw", 7, acR.Web, "o", "r"))
 	if err != nil || !recR.ReadyHandedOff {
 		t.Fatalf("adopted external Ready prRecord = %+v, %v; want ReadyHandedOff=true", recR, err)
 	}
@@ -2082,7 +2088,7 @@ func TestAdoptDraftAndReadyPullRequestsAndCleanMergeCoverage(t *testing.T) {
 	if _, err := Adopt(t.Context(), acD, cfgD, dirsD, 7, false); err != nil {
 		t.Fatalf("Adopt(external Draft) = %v", err)
 	}
-	recD, err := readPRRecord(dirsD.pr("kw", 7))
+	recD, err := readPRRecord(dirsD.prPath("kw", 7, acD.Web, "o", "r"))
 	if err != nil || recD.ReadyHandedOff {
 		t.Fatalf("adopted external Draft prRecord = %+v, %v; want ReadyHandedOff=false", recD, err)
 	}
@@ -2162,14 +2168,15 @@ func TestAdoptDraftAndReadyPullRequestsAndCleanMergeCoverage(t *testing.T) {
 	if err != nil || pDA.Task == nil {
 		t.Fatalf("PlanRoundWith(auto-reviewed draft --sync) = %+v, %v", pDA, err)
 	}
-	if recDA, _ := readPRRecord(dirsDA.pr("kw", 7)); !recDA.PlannedSyncDraft || recDA.PlannedDraftSync || recDA.ReviewedHead != "" {
+	daPR := dirsDA.prPath("kw", 7, acDA.Web, "o", "r")
+	if recDA, _ := readPRRecord(daPR); !recDA.PlannedSyncDraft || recDA.PlannedDraftSync || recDA.ReviewedHead != "" {
 		t.Fatalf("draft --sync prRecord = %+v; want PlannedSyncDraft=true, PlannedDraftSync=false, ReviewedHead empty", recDA)
 	}
 	for pass := range 2 {
-		if err := finishSyncRecord(dirsDA.pr("kw", 7), *pDA.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, otherSHA, true); err != nil {
+		if err := finishSyncRecord(daPR, *pDA.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, otherSHA, true); err != nil {
 			t.Fatalf("finishSyncRecord pass %d: %v", pass, err)
 		}
-		if recDA, _ := readPRRecord(dirsDA.pr("kw", 7)); recDA.CleanMergeHead != "" || recDA.DraftSynced || !recDA.SyncedDraft {
+		if recDA, _ := readPRRecord(daPR); recDA.CleanMergeHead != "" || recDA.DraftSynced || !recDA.SyncedDraft {
 			t.Fatalf("after draft --sync pass %d prRecord = %+v; want no CleanMergeHead, DraftSynced=false, SyncedDraft=true", pass, recDA)
 		}
 	}
@@ -2188,13 +2195,14 @@ func TestAdoptDraftAndReadyPullRequestsAndCleanMergeCoverage(t *testing.T) {
 	if err != nil || pRS.Task == nil || pRS.ReviewTelemetry.Delta.PRReviews != 0 {
 		t.Fatalf("PlanRoundWith(Seen.Heads Ready --sync) = %+v, %v; want task and PRReviews=0", pRS, err)
 	}
-	if recRS, _ := readPRRecord(dirsRS.pr("kw", 7)); len(recRS.CountedHeads) != 0 || recRS.ReviewedHead != sha || recRS.PlannedSyncDraft {
+	rsPR := dirsRS.prPath("kw", 7, acRS.Web, "o", "r")
+	if recRS, _ := readPRRecord(rsPR); len(recRS.CountedHeads) != 0 || recRS.ReviewedHead != sha || recRS.PlannedSyncDraft {
 		t.Fatalf("prRecord after Seen.Heads Ready --sync = %+v; want CountedHeads empty, ReviewedHead=%s, PlannedSyncDraft=false", recRS, sha)
 	}
-	if err := finishSyncRecord(dirsRS.pr("kw", 7), *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, otherSHA, true); err != nil {
+	if err := finishSyncRecord(rsPR, *pRS.Task, task.Result{MergeParent: baseSHA, CleanMerge: true}, otherSHA, true); err != nil {
 		t.Fatal(err)
 	}
-	if recRS, _ := readPRRecord(dirsRS.pr("kw", 7)); recRS.CleanMergeHead != otherSHA {
+	if recRS, _ := readPRRecord(rsPR); recRS.CleanMergeHead != otherSHA {
 		t.Fatalf("prRecord after finishSyncRecord = %+v; want CleanMergeHead=%s", recRS, otherSHA)
 	}
 
@@ -2205,7 +2213,7 @@ func TestAdoptDraftAndReadyPullRequestsAndCleanMergeCoverage(t *testing.T) {
 	if _, err := PlanRound(t.Context(), acFR, cfgFR, dirsFR, 7); !errors.Is(err, ErrActing) {
 		t.Fatalf("PlanRound(failed MarkReady) err = %v, want ErrActing", err)
 	}
-	if recFR, _ := readPRRecord(dirsFR.pr("kw", 7)); recFR.ReadyAt.IsZero() {
+	if recFR, _ := readPRRecord(dirsFR.prPath("kw", 7, acFR.Web, "o", "r")); recFR.ReadyAt.IsZero() {
 		t.Fatalf("prRecord after failed MarkReady = %+v; want ReadyAt checkpoint persisted before mutation", recFR)
 	}
 }
@@ -2499,7 +2507,7 @@ func TestPublishRecordsReviewDispositionsAndDedup(t *testing.T) {
 	if pubNH.ReviewStats != (task.ReviewStats{Escalated: 2}) {
 		t.Fatalf("NeedsHuman ReviewStats = %+v, want Escalated=2", pubNH.ReviewStats)
 	}
-	countedDisps, err := readCountedDispositions(dirs.pr(cfg.Name, 7))
+	countedDisps, err := readCountedDispositions(dirs.prPath(cfg.Name, 7, ac.Web, "o", "r"))
 	if err != nil {
 		t.Fatalf("readCountedDispositions() error = %v", err)
 	}
@@ -2563,7 +2571,7 @@ func TestPlanRoundPRTelemetrySurvivesConflictAndFailure(t *testing.T) {
 	if plan1.ReviewTelemetry.Delta != want {
 		t.Fatalf("conflict PlanRound Delta = %+v, want %+v", plan1.ReviewTelemetry.Delta, want)
 	}
-	rec, err := readPRRecord(dirs.pr(cfg.Name, 7))
+	rec, err := readPRRecord(dirs.prPath(cfg.Name, 7, ac.Web, "o", "r"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2599,7 +2607,7 @@ func TestPlanRoundPRTelemetrySurvivesConflictAndFailure(t *testing.T) {
 	if _, err := PlanRound(context.Background(), ac2, cfg2, dirs2, 7); !errors.Is(err, ErrActing) {
 		t.Fatalf("failing promote PlanRound err = %v, want ErrActing", err)
 	}
-	rec2, err := readPRRecord(dirs2.pr(cfg2.Name, 7))
+	rec2, err := readPRRecord(dirs2.prPath(cfg2.Name, 7, ac2.Web, "o", "r"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2755,5 +2763,204 @@ func TestPRRecordPinsAccountAndRefusesMismatch(t *testing.T) {
 	}
 	if _, err := Adopt(context.Background(), other, cfg, dirs, 7, true); err == nil || !strings.Contains(err.Error(), "pinned to account alice-app") {
 		t.Fatalf("Adopt(wrong account) = %v; want pinned-account refusal", err)
+	}
+}
+
+func TestPRRecordScopedByOriginAndRepoIdentity(t *testing.T) {
+	t.Parallel()
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary())}
+	acBase, _, dirs := appOn(t, f)
+
+	// 1. Adopting PR #7 under alias "demo" on an enterprise host writes an origin-scoped checkpoint.
+	acGHE := acBase
+	acGHE.AccountID = "work-ghe"
+	acGHE.Web = "https://ghe.example.com"
+	cfgGHE := repoconfig.Config{
+		Name:       "demo",
+		Account:    "work-ghe",
+		FullName:   "acme/svc",
+		CloneURL:   "https://ghe.example.com/acme/svc.git",
+		BaseBranch: "main",
+	}
+	if _, err := Adopt(context.Background(), acGHE, cfgGHE, dirs, 7, false); err != nil {
+		t.Fatalf("Adopt(work-ghe) = %v", err)
+	}
+	if got, err := dirs.PRAccount("demo", 7); err != nil || got != "work-ghe" {
+		t.Fatalf("PRAccount(sole scoped demo#7) = (%q, %v), want work-ghe", got, err)
+	}
+
+	// 2. Rebinding alias "demo" to personal (github.com) and adopting PR #7 succeeds on its own checkpoint.
+	acGH := acBase
+	acGH.AccountID = "personal"
+	acGH.Web = ""
+	cfgGH := repoconfig.Config{
+		Name:       "demo",
+		Account:    "personal",
+		FullName:   "acme/svc",
+		CloneURL:   "https://github.com/acme/svc.git",
+		BaseBranch: "main",
+	}
+	if _, err := Adopt(context.Background(), acGH, cfgGH, dirs, 7, false); err != nil {
+		t.Fatalf("Adopt(personal after rebind) = %v", err)
+	}
+	if got, err := dirs.PRAccountFor("demo", 7, acGHE.Web, "acme", "svc"); err != nil || got != "work-ghe" {
+		t.Fatalf("PRAccountFor(ghe) = (%q, %v), want work-ghe", got, err)
+	}
+	if got, err := dirs.PRAccountFor("demo", 7, acGH.Web, "acme", "svc"); err != nil || got != "personal" {
+		t.Fatalf("PRAccountFor(github.com) = (%q, %v), want personal", got, err)
+	}
+	// Ambiguous unscoped PRAccount must not guess between two origins.
+	if got, err := dirs.PRAccount("demo", 7); err != nil || got != "" {
+		t.Fatalf("PRAccount(ambiguous demo#7) = (%q, %v), want empty", got, err)
+	}
+
+	// 3. Moving "demo" from acme/svc to acme/other on the same enterprise host gets a distinct checkpoint.
+	cfgGHEOther := cfgGHE
+	cfgGHEOther.FullName = "acme/other"
+	cfgGHEOther.CloneURL = "https://ghe.example.com/acme/other.git"
+	acGHE2 := acGHE
+	acGHE2.AccountID = "work-ghe-2"
+	if _, err := Adopt(context.Background(), acGHE2, cfgGHEOther, dirs, 7, false); err != nil {
+		t.Fatalf("Adopt(same host, acme/other) = %v", err)
+	}
+	if got, err := dirs.PRAccountFor("demo", 7, acGHE2.Web, "acme", "other"); err != nil || got != "work-ghe-2" {
+		t.Fatalf("PRAccountFor(ghe acme/other) = (%q, %v), want work-ghe-2", got, err)
+	}
+	if got, err := dirs.PRAccountFor("demo", 7, acGHE.Web, "acme", "svc"); err != nil || got != "work-ghe" {
+		t.Fatalf("PRAccountFor(ghe acme/svc) after acme/other adopt = (%q, %v), want work-ghe", got, err)
+	}
+
+	// 4. A legacy prs/<repo>-<N>.json without Origin/FullName is preserved for github.com
+	//    but never shared with an enterprise origin.
+	legacyDirs := dirsFor(t)
+	if err := writePRRecord(legacyDirs.pr("demo", 9), prRecord{Account: "personal", HeadSHA: sha, Adopted: true, OwnerCommentID: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Adopt(context.Background(), acGHE, cfgGHE, legacyDirs, 9, false); err != nil {
+		t.Fatalf("Adopt(work-ghe with legacy github.com checkpoint) = %v", err)
+	}
+	if got, err := legacyDirs.PRAccountFor("demo", 9, acGHE.Web, "acme", "svc"); err != nil || got != "work-ghe" {
+		t.Fatalf("PRAccountFor(ghe #9) = (%q, %v), want work-ghe", got, err)
+	}
+	// On github.com, the legacy checkpoint still pins personal and refuses another account.
+	acOtherGH := acGH
+	acOtherGH.AccountID = "other-gh"
+	if _, err := Adopt(context.Background(), acOtherGH, cfgGH, legacyDirs, 9, false); err == nil || !strings.Contains(err.Error(), "pinned to account personal") {
+		t.Fatalf("Adopt(wrong github.com account against legacy checkpoint) = %v; want pinned-account refusal", err)
+	}
+	if _, err := Adopt(context.Background(), acGH, cfgGH, legacyDirs, 9, true); err != nil {
+		t.Fatalf("Adopt(matching personal against legacy checkpoint) = %v", err)
+	}
+	legacyRec, err := readPRRecord(legacyDirs.pr("demo", 9))
+	if err != nil || legacyRec.OwnerCommentID != 42 || legacyRec.Origin != "https://github.com" || legacyRec.FullName != "acme/svc" {
+		t.Fatalf("legacy checkpoint after github.com adopt = (%+v, %v)", legacyRec, err)
+	}
+}
+
+func TestRoundArtifactsScopedByPRIdentity(t *testing.T) {
+	t.Parallel()
+	newPR := func(urlStr string) map[string]any {
+		pr := draftOnGitHub()
+		pr["url"] = urlStr
+		pr["reviewThreads"] = map[string]any{"totalCount": 1, "nodes": []any{map[string]any{
+			"id": "PRRT_1", "isResolved": false, "path": "a.go", "line": 1,
+			"first": map[string]any{"nodes": []any{map[string]any{
+				"databaseId": 41, "author": map[string]any{"login": "jkjamies", "__typename": "User"},
+				"body": "fix it", "createdAt": "2026-10-13T12:01:00Z", "reactions": map[string]any{"nodes": []any{}},
+			}}},
+			"last": map[string]any{"nodes": []any{}},
+		}}}
+		return pr
+	}
+	f := &fakeGitHub{t: t, pr: newPR("https://ghe.example.com/acme/old/pull/7")}
+	acBase, _, dirs := appOn(t, f)
+
+	// 1. Fail round 1 twice on enterprise acme/old#7 under alias "demo".
+	acOld := acBase
+	acOld.AccountID = "work-ghe"
+	acOld.Web = "https://ghe.example.com"
+	cfgOld := repoconfig.Config{
+		Name: "demo", Account: "work-ghe", FullName: "acme/old",
+		CloneURL: "https://ghe.example.com/acme/old.git", BaseBranch: "main",
+	}
+	var oldTaskID string
+	for i := range 2 {
+		p, err := PlanRound(context.Background(), acOld, cfgOld, dirs, 7)
+		if err != nil || p.Task == nil || p.HandedOff {
+			t.Fatalf("acme/old pass %d = (%+v, %v), want planned task", i+1, p, err)
+		}
+		if i == 0 {
+			oldTaskID = p.Task.ID
+		} else if p.Task.ID != oldTaskID {
+			t.Fatalf("acme/old retry changed task ID: %q vs %q", p.Task.ID, oldTaskID)
+		}
+		writeResult(t, dirs.out(p.Task.ID), task.Result{
+			TaskID: p.Task.ID, Outcome: task.Failed, Reason: "old repo failure",
+			FinishedAt: time.Now().Add(time.Duration(i+1) * time.Minute),
+		})
+	}
+	// Third plan sees 2 prior failures, still plans round 1; after 3rd failure, acme/old hands off.
+	pOld3, err := PlanRound(context.Background(), acOld, cfgOld, dirs, 7)
+	if err != nil || pOld3.Task == nil || pOld3.Task.ID != oldTaskID || pOld3.HandedOff {
+		t.Fatalf("acme/old pass 3 = (%+v, %v), want retry %s", pOld3, err, oldTaskID)
+	}
+
+	// 2. Rebind alias "demo" to acme/new on the same host sharing the exact same HeadSHA.
+	//    Its round 1 must use a distinct task ID and must NOT inherit acme/old's 2 failures.
+	f.pr = newPR("https://ghe.example.com/acme/new/pull/7")
+	cfgNew := repoconfig.Config{
+		Name: "demo", Account: "work-ghe", FullName: "acme/new",
+		CloneURL: "https://ghe.example.com/acme/new.git", BaseBranch: "main",
+	}
+	pNew1, err := PlanRound(context.Background(), acOld, cfgNew, dirs, 7)
+	if err != nil || pNew1.Task == nil || pNew1.HandedOff {
+		t.Fatalf("acme/new pass 1 = (%+v, %v), want planned task", pNew1, err)
+	}
+	if pNew1.Task.ID == oldTaskID {
+		t.Fatalf("acme/new reused acme/old task ID %q", oldTaskID)
+	}
+	// One failure on acme/new must NOT trigger the 3-failure handoff.
+	writeResult(t, dirs.out(pNew1.Task.ID), task.Result{
+		TaskID: pNew1.Task.ID, Outcome: task.Failed, Reason: "new repo failure 1",
+		FinishedAt: time.Now().Add(4 * time.Minute),
+	})
+	pNew2, err := PlanRound(context.Background(), acOld, cfgNew, dirs, 7)
+	if err != nil || pNew2.Task == nil || pNew2.Task.ID != pNew1.Task.ID || pNew2.HandedOff {
+		t.Fatalf("acme/new pass 2 after 1 failure = (%+v, %v), want retry %s without handoff", pNew2, err, pNew1.Task.ID)
+	}
+	// Two more failures within acme/new (total 3) do hand off acme/new.
+	for i := range 2 {
+		writeResult(t, dirs.out(pNew1.Task.ID), task.Result{
+			TaskID: pNew1.Task.ID, Outcome: task.Failed, Reason: "new repo failure",
+			FinishedAt: time.Now().Add(time.Duration(5+i) * time.Minute),
+		})
+		if i == 0 {
+			pRetry, err := PlanRound(context.Background(), acOld, cfgNew, dirs, 7)
+			if err != nil || pRetry.Task == nil || pRetry.Task.ID != pNew1.Task.ID || pRetry.HandedOff {
+				t.Fatalf("acme/new pass 3 = (%+v, %v), want retry %s", pRetry, err, pNew1.Task.ID)
+			}
+		}
+	}
+	pNewHandoff, err := PlanRound(context.Background(), acOld, cfgNew, dirs, 7)
+	if err != nil || !pNewHandoff.HandedOff || !strings.Contains(pNewHandoff.Reason, "Fix round 1 failed 3 times") {
+		t.Fatalf("acme/new pass 4 after 3 failures = (%+v, %v), want handoff", pNewHandoff, err)
+	}
+
+	// 3. Rebinding alias "demo" to acme/old on github.com (different origin, same OWNER/REPO and HeadSHA)
+	//    gets its own scoped round ID and does not inherit enterprise acme/old's attempts.
+	f.pr = newPR("https://github.com/acme/old/pull/7")
+	acGH := acBase
+	acGH.AccountID = "personal"
+	acGH.Web = ""
+	cfgGH := repoconfig.Config{
+		Name: "demo", Account: "personal", FullName: "acme/old",
+		CloneURL: "https://github.com/acme/old.git", BaseBranch: "main",
+	}
+	pGH, err := PlanRound(context.Background(), acGH, cfgGH, dirs, 7)
+	if err != nil || pGH.Task == nil || pGH.HandedOff {
+		t.Fatalf("github.com acme/old pass 1 = (%+v, %v), want planned task", pGH, err)
+	}
+	if pGH.Task.ID == oldTaskID || pGH.Task.ID == pNew1.Task.ID {
+		t.Fatalf("github.com acme/old task ID %q collided with enterprise IDs (%q, %q)", pGH.Task.ID, oldTaskID, pNew1.Task.ID)
 	}
 }

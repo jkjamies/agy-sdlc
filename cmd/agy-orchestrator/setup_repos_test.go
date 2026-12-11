@@ -153,7 +153,7 @@ func TestTicketsStopForAMissingConfigAndStartForGitHubAlone(t *testing.T) {
 	if err := os.WriteFile(e.orchPath, []byte(`{"github": [{"repo": "demo", "account": "jkjamies-app", "off": true, "clone_url": "`+filepath.Join(t.TempDir(), "missing.git")+`", "base_branch": "main", "checks": [{"name": "t", "command": ["true"]}]}], "jira": {"base_url": "https://x.atlassian.net", "email": "e", "token_file": "t", "projects": ["KW"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Tickets("demo", true); err == nil || !strings.Contains(err.Error(), "not a github.com repo") {
+	if _, err := s.Tickets("demo", true); err == nil || !strings.Contains(err.Error(), "not a supported GitHub repo") {
 		t.Fatalf("taking a non-GitHub repo's issues = %v", err)
 	}
 	for _, bad := range []string{"../x", "", "A"} {

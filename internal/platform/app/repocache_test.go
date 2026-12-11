@@ -27,6 +27,17 @@ func TestARepoCacheKeepsOnlyWhatItCanTrust(t *testing.T) {
 	if got, ok := c.Load("JKJamies", "https://api.github.com", "github_pat_a"); !ok || len(got) != 1 || got[0] != repos[0] {
 		t.Fatalf("Load() = %+v, %v; want what was saved, whatever the login's case", got, ok)
 	}
+	// Legacy v1 cache entries without version: 2 must miss so SSH clone URLs refresh to HTTPS.
+	legacy := `{"owner":"jkjamies","api":"https://api.github.com","token_key":"` + tokenDigest("github_pat_a") + `","repos":[{"full_name":"o/r","clone_url":"git@github.com:o/r.git","default_branch":"main"}]}`
+	if err := os.WriteFile(c.Path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Load("jkjamies", "https://api.github.com", "github_pat_a"); ok {
+		t.Fatal("legacy v1 repo cache should be invalidated")
+	}
+	if err := c.Save("jkjamies", "https://api.github.com", "github_pat_a", repos); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := c.Load("jkjamies", "https://api.github.com", "github_pat_b"); ok {
 		t.Fatal("another token read the previous token's cached repositories")
 	}

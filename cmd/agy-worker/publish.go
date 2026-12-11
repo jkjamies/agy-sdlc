@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -95,7 +96,21 @@ func resolveWorkerAccount(reg app.Registry, overrides []app.RepoOverride, flagAc
 			prRepo = repoName
 		}
 		if prRepo != "" {
-			pinned, err := dirs.PRAccount(prRepo, t.PR.Number)
+			var pinned string
+			var err error
+			if hasOv && ov.Account != "" {
+				if ac, rerr := reg.ResolveAccount(ov.Account); rerr == nil {
+					if o, r, gerr := app.GitHubRepoFor(ov.FullName, cmp.Or(cloneURL, ov.CloneURL), ac.Web); gerr == nil {
+						pinned, err = dirs.PRAccountFor(prRepo, t.PR.Number, ac.Web, o, r)
+					} else {
+						pinned, err = dirs.PRAccount(prRepo, t.PR.Number)
+					}
+				} else {
+					pinned, err = dirs.PRAccount(prRepo, t.PR.Number)
+				}
+			} else {
+				pinned, err = dirs.PRAccount(prRepo, t.PR.Number)
+			}
 			if err != nil {
 				return "", err
 			}

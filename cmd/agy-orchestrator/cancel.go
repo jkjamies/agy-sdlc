@@ -77,11 +77,12 @@ func cancelCmd(args []string) (int, error) {
 	defer release()
 	repos := e.loadRepo
 	o := &orchestrator.Orchestrator{
-		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
-		Queue:    queue.Dir{Root: e.queueDir},
-		Repos:    repos,
-		RepoList: e.repoConfigs,
-		Label:    "AGY",
+		Table:      store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
+		Queue:      queue.Dir{Root: e.queueDir},
+		Repos:      repos,
+		RepoList:   e.repoConfigs,
+		AccountWeb: e.accountWeb,
+		Label:      "AGY",
 		ClearState: func(rec store.Record) error {
 			return dirs.ClearReset(pruneTarget(rec))
 		},
@@ -141,12 +142,13 @@ func adoptCmd(args []string) (int, error) {
 	}
 	repos := e.loadRepo
 	o := &orchestrator.Orchestrator{
-		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
-		Queue:    queue.Dir{Root: e.queueDir},
-		GitHub:   githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs},
-		Repos:    repos,
-		RepoList: e.repoConfigs,
-		Now:      time.Now,
+		Table:      store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
+		Queue:      queue.Dir{Root: e.queueDir},
+		GitHub:     githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs},
+		Repos:      repos,
+		RepoList:   e.repoConfigs,
+		AccountWeb: e.accountWeb,
+		Now:        time.Now,
 	}
 	if c, err := loadConfig(e.orchPath); err == nil {
 		o.Teams = teamsPoster(e.orchPath, c, e.jiraHTTP)
@@ -188,11 +190,12 @@ func dropCmd(args []string) (int, error) {
 	defer release()
 	repos := e.loadRepo
 	o := &orchestrator.Orchestrator{
-		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
-		Queue:    queue.Dir{Root: e.queueDir},
-		Repos:    repos,
-		RepoList: e.repoConfigs,
-		Now:      time.Now,
+		Table:      store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
+		Queue:      queue.Dir{Root: e.queueDir},
+		Repos:      repos,
+		RepoList:   e.repoConfigs,
+		AccountWeb: e.accountWeb,
+		Now:        time.Now,
 	}
 	if reg, err := e.registry(); err == nil {
 		o.GitHub = githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs}

@@ -56,7 +56,18 @@ is a package of its own because no package may import a command
   it, else the repo config's, else `task.DefaultModel`, `gemini-4-hydrogen-high`.
   It clones through the copy of the repo kept in `<state>/copies/`, waiting on
   `copy-<name>` so concurrent slots serialize around the bare-mirror fetch
-  ([gitx](/modules/gitx.md)). For a repo that sets `sandbox_checks`, it builds
+  ([gitx](/modules/gitx.md)). When the queued task carries a pinned HTTPS
+  `MirrorKey` (`mirror.go`), `configureMirrorDeps` keeps the worker 100%
+  token-free and SSH-free: in `--shared-user` mode it wires `Clone`,
+  `PrepareMerge`, `PrepareSeedMerge`, and `EnsureCommit` strictly offline
+  against `<state>/copies/<mirror_key>.git` over `file://`; in two-user
+  `--connect` mode (`MirrorQueue.FetchMirror`) it streams the claimed task's
+  git bundle and `X-Agy-Shallow` boundary SHAs from `POST /v1/mirror/<claim>`
+  ([queue](/modules/queue.md)), unpacks it into a scratch bare directory under
+  `<state>/tmp/` via `gitx.UnpackBundle`, and runs all clones and merges
+  offline from that directory (verifying `HEAD == BaseSHA` or `PR.HeadSHA`).
+  Tasks without `MirrorKey` (explicit `git@...`/`ssh://...` overrides or
+  standalone `agy-worker run`) continue to use `Copies.Clone`. For a repo that sets `sandbox_checks`, it builds
   the Seatbelt sandbox for that slot (`sandboxForSlot`), denying `Secrets`,
   what `MoreSecrets` names as the task starts, `<state>/plans`, every sibling
   `<work>/slot-<j>` (`j != slot`), and the home folder's secrets while keeping

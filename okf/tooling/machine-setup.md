@@ -133,14 +133,22 @@ sequenceDiagram
 
 ## Git and toolchains
 
-The worker clones target repos over SSH, using the SSH agent for the clone
-alone. It keeps a shallow copy of each repo under the state root, in
-`copies/`, so a run fetches only what changed since the last one
-([gitx](/modules/gitx.md)). It fetches through a copy over https, SSH or a
-local path alone. A copy takes about the space of one checkout's git
-directory, and grows a little with each fetch. Deleting `copies/`, or
-one copy in it, is safe: the next run clones afresh. Each target repo's
-toolchain must be installed, such as Go 1.27.4+ for `agy-sdlc`.
+Newly synced repositories default to credential-free HTTPS URLs
+(`https://<host>/<OWNER>/<REPO>.git`), requiring **no GitHub SSH keys or
+`~/.ssh/config` aliases** across multiple GitHub handles: the orchestrator
+fetches and deepens each repository's bare mirror under `<state>/copies/` over
+HTTPS using the repo's bound GitHub account token, while `agy-worker` clones
+and merges strictly offline from `file://` (in `--shared-user` mode) or a
+claimed `git bundle` streamed from `POST /v1/mirror/<claim>` (in two-user
+`--worker-socket` mode) without tokens or `SSH_AUTH_SOCK`
+([gitx](/modules/gitx.md), [queue](/modules/queue.md)). Repositories explicitly
+configured with an SSH `clone_url` (`git@...` or `ssh://...`)—including
+existing pre-Step-2 entries left untouched by `repo sync`—and standalone
+`agy-worker run` continue to clone over SSH via the SSH agent. A copy takes
+about the space of one checkout's git directory, and grows a little with each
+fetch. Deleting `copies/`, or one copy in it, is safe: the next run clones
+afresh. Each target repo's toolchain must be installed, such as Go 1.27.4+ for
+`agy-sdlc`.
 
 ## The GitHub App and the login
 

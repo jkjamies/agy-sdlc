@@ -111,7 +111,7 @@ func PlanRound(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs D
 
 // PlanRoundWith is PlanRound with explicit options such as --sync.
 func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs, number int, opts RoundOptions) (Plan, error) {
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -124,7 +124,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	}
 	defer release()
 
-	recPath := dirs.pr(cfg.Name, number)
+	recPath := dirs.prPath(cfg.Name, number, ac.Web, owner, repo)
 	if err := checkPRAccount(recPath, ac.AccountID); err != nil {
 		return p, err
 	}
@@ -148,8 +148,22 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	if err != nil {
 		return p, err
 	}
+	origin := normalizeWebOrigin(ac.Web)
+	fullName := prFullName(owner, repo)
+	metaChanged := false
 	if rec.Account == "" && ac.AccountID != "" {
 		rec.Account = ac.AccountID
+		metaChanged = true
+	}
+	if rec.Origin == "" && origin != "" {
+		rec.Origin = origin
+		metaChanged = true
+	}
+	if rec.FullName == "" && fullName != "" {
+		rec.FullName = fullName
+		metaChanged = true
+	}
+	if metaChanged {
 		if err := writePRRecord(recPath, rec); err != nil {
 			return p, err
 		}
@@ -307,7 +321,7 @@ func ObservePRWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	if number < 1 {
 		return PRReviewObservation{}, fmt.Errorf("pull request number %d must be at least 1", number)
 	}
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
 	if err != nil {
 		return PRReviewObservation{}, err
 	}
@@ -324,12 +338,12 @@ func ObservePRWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	if err != nil {
 		return PRReviewObservation{}, err
 	}
-	recPath := dirs.pr(cfg.Name, number)
+	recPath := dirs.prPath(cfg.Name, number, ac.Web, owner, repo)
 	obs, err := observePRReviewTelemetry(recPath, pr, ac.ReviewBots, prior)
 	if err != nil {
 		return PRReviewObservation{}, err
 	}
-	if err := recordObservedPRTelemetry(recPath, obs); err != nil {
+	if err := recordObservedPRTelemetryFor(recPath, obs, normalizeWebOrigin(ac.Web), prFullName(owner, repo)); err != nil {
 		return PRReviewObservation{}, err
 	}
 	return obs, nil
@@ -344,7 +358,7 @@ func Adopt(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs,
 	if number < 1 {
 		return resolve.PR{}, fmt.Errorf("pull request number %d must be at least 1", number)
 	}
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
 	if err != nil {
 		return resolve.PR{}, err
 	}
@@ -354,7 +368,7 @@ func Adopt(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs,
 	}
 	defer release()
 
-	recPath := dirs.pr(cfg.Name, number)
+	recPath := dirs.prPath(cfg.Name, number, ac.Web, owner, repo)
 	if err := checkPRAccount(recPath, ac.AccountID); err != nil {
 		return resolve.PR{}, err
 	}
@@ -387,6 +401,8 @@ func Adopt(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs,
 	if ac.AccountID != "" {
 		rec.Account = ac.AccountID
 	}
+	rec.Origin = cmp.Or(rec.Origin, normalizeWebOrigin(ac.Web))
+	rec.FullName = cmp.Or(rec.FullName, prFullName(owner, repo))
 	rec.Adopted, rec.Branch = true, pr.HeadRef
 	if err := writePRRecord(recPath, rec); err != nil {
 		return resolve.PR{}, err
@@ -429,7 +445,7 @@ func Disconnect(ctx context.Context, ac app.Config, cfg repoconfig.Config, numbe
 	if number < 1 {
 		return fmt.Errorf("pull request number %d must be at least 1", number)
 	}
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
 	if err != nil {
 		return err
 	}

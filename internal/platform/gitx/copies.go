@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -41,6 +42,33 @@ type Copies struct {
 	// between, in tests, writes to the copy at dir once a step is done, as
 	// a process that outlived its check could; nil does nothing.
 	between func(step, dir string)
+
+	// httpsRemoteHeadTimeout and httpsFetchTimeout, in tests, override the
+	// default HTTPS deadlines; zero uses the package defaults.
+	httpsRemoteHeadTimeout time.Duration
+	httpsFetchTimeout      time.Duration
+}
+
+// CopyName names url's bare copy directory (without the ".git" suffix): a
+// readable repository slug plus a short hash of the full URL.
+func CopyName(url string) string { return copyName(url) }
+
+// ensureDir creates c.Dir if needed and verifies it is a real directory, not a
+// symlink.
+func (c Copies) ensureDir() error {
+	if err := os.MkdirAll(c.Dir, layout.DirMode); err != nil {
+		return err
+	}
+	// A link here would send every copy, and what is written to it,
+	// elsewhere.
+	info, err := os.Lstat(c.Dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory; the copies won't use a link", c.Dir)
+	}
+	return nil
 }
 
 // Clone clones one branch of url into r at depth 1, as the package's Clone
@@ -55,15 +83,8 @@ func (c Copies) Clone(ctx context.Context, url, branch string, r Repo) error {
 		return fmt.Errorf("the copies fetch over https, ssh or a local path, and %s is over %q", url, p)
 	}
 	name := copyName(url)
-	if err := os.MkdirAll(c.Dir, layout.DirMode); err != nil {
+	if err := c.ensureDir(); err != nil {
 		return err
-	}
-	// A link here would send every copy, and what is written to it,
-	// elsewhere.
-	if info, err := os.Lstat(c.Dir); err != nil {
-		return err
-	} else if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory; the copies won't use a link", c.Dir)
 	}
 	// One run at a time uses a copy; concurrent clones wait their turn.
 	release, err := lock.AcquireWait(ctx, c.Locks, "copy-"+name)
@@ -248,6 +269,12 @@ func prepare(ctx context.Context, dir string) error {
 			return err
 		}
 	}
+	return hardenCopy(dir)
+}
+
+// hardenCopy rewrites dir's config afresh and removes alternates and grafts
+// that could redirect object resolution or rewrite history.
+func hardenCopy(dir string) error {
 	// A check could have planted a config naming a program for git to
 	// run, alternates sending it to objects elsewhere, or grafts that
 	// rewrite history. Removing the file first, so a link in its place is
@@ -356,7 +383,7 @@ func isCopy(dir string) (bool, error) {
 	} else if err != nil || !head.Mode().IsRegular() {
 		return false, err
 	}
-	for _, d := range []string{"objects", "objects/info", "objects/pack", "refs", "refs/heads", "info"} {
+	for _, d := range []string{"objects", "objects/info", "objects/pack", "refs", "refs/heads", "refs/agy", "refs/agy/commits", "info"} {
 		info, err := os.Lstat(filepath.Join(dir, d))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

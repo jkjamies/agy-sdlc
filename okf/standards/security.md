@@ -281,20 +281,36 @@ worker's git runs outside the sandbox. So:
   and password are hidden in every git error
   ([repoconfig](/modules/repoconfig.md)).
 
-The copy of each repo the worker keeps between runs, to fetch only what
-changed, is under the state root too. The checks run as the worker's own
-user, so they could have written it, and nothing in it is trusted:
-- the commit a run gets is the one the remote names, asked by `ls-remote`
-  naming no repository, so the copy has no say in it;
-- the copy's config is written afresh before each fetch, and its alternates
-  and grafts are removed;
-- the fetch's command line and environment override each setting known to
-  have it run a program, and allow the URL's own protocol alone;
-- the fetch must bring the commit the remote named;
-- each run still clones into a git directory of its own, through git's
-  transport, which checks every object against its name;
-- the clone must hold exactly that commit;
-- a copy that fails any of it is made again from scratch.
+The copy of each repo kept between runs (`<state>/copies/`), to fetch only what
+changed, is under the state root too:
+- **Orchestrator-side HTTPS mirrors (default for newly synced repos):** the
+  orchestrator fetches and deepens `copies/` over HTTPS using each repository's
+  bound GitHub account token (`GIT_CONFIG_COUNT=1` with host-scoped
+  `http.<origin>/.extraheader`, `GIT_ALLOW_PROTOCOL=https`,
+  `-c http.followRedirects=false`, `-c core.askPass=`, `-c credential.helper=`,
+  zero `SSH_AUTH_SOCK`, and error scrubbing) and pins required SHAs under
+  `refs/agy/commits/<sha>`, recording only secret-free `BaseSHA`, `SeedBaseSHA`,
+  and `MirrorKey` on `task.Task`. `agy-worker` stays 100% token-free and
+  SSH-free: in `--shared-user` mode it hardens the mirror config (stripping
+  alternates/grafts), clones and prepares merges strictly offline over `file://`
+  with `GIT_ALLOW_PROTOCOL=file`, and verifies `HEAD == pinnedSHA`; in two-user
+  `--worker-socket` mode it streams a per-claim `git bundle` plus minimal
+  reachable `X-Agy-Shallow` boundary SHAs from `POST /v1/mirror/<claim>`
+  ([queue](/modules/queue.md)) without ever receiving full history or tokens.
+- **Explicit SSH overrides and standalone `agy-worker run`:** when a task has
+  no `MirrorKey` (e.g. an explicit `git@...`/`ssh://...` `clone_url`), the
+  worker falls back to `Copies.Clone` where nothing in the copy is trusted:
+  - the commit a run gets is the one the remote names, asked by `ls-remote`
+    naming no repository, so the copy has no say in it;
+  - the copy's config is written afresh before each fetch, and its alternates
+    and grafts are removed;
+  - the fetch's command line and environment override each setting known to
+    have it run a program, and allow the URL's own protocol alone;
+  - the fetch must bring the commit the remote named;
+  - each run still clones into a git directory of its own, through git's
+    transport, which checks every object against its name;
+  - the clone must hold exactly that commit;
+  - a copy that fails any of it is made again from scratch.
 
 ### The page opens for this machine, and its link, alone
 

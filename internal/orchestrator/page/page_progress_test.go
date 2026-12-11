@@ -512,6 +512,14 @@ func TestLeftProgressHelpersAndEdgeCases(t *testing.T) {
 	if got := ActiveTaskID("KW-2", "", 7, "Demo", true, nil, nil); got != "demo-pr7-r1" {
 		t.Fatalf("ActiveTaskID(fixing pr fallback) = %q", got)
 	}
+	gheRound := task.RoundTaskID("demo", "https://ghe.example.com", "acme", "svc", 7, 3)
+	ghRound := task.RoundTaskID("demo", "https://github.com", "acme", "svc", 7, 2)
+	if got := activeTaskIDWithDone("KW-2", "", 7, "demo", "https://ghe.example.com/acme/svc/pull/7", true, []string{ghRound, gheRound}, nil, nil); got != gheRound {
+		t.Fatalf("activeTaskIDWithDone(scoped GHE) = %q, want %q", got, gheRound)
+	}
+	if got := activeTaskIDWithDone("KW-2", "", 7, "demo", "https://ghe.example.com/acme/svc/pull/7", true, []string{ghRound}, nil, nil); got != task.RoundTaskID("demo", "https://ghe.example.com", "acme", "svc", 7, 1) {
+		t.Fatalf("activeTaskIDWithDone(scoped GHE fallback) = %q", got)
+	}
 	if got := ActiveTaskID("KW-2", "", 0, "", true, nil, nil); got != "" {
 		t.Fatalf("ActiveTaskID(fixing empty) = %q", got)
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
 func TestPruneClearsAFinishedRecordsFilesAndNothingElse(t *testing.T) {
@@ -88,6 +89,174 @@ func TestPruneClearsAFinishedRecordsFilesAndNothingElse(t *testing.T) {
 	if again, err := d.Prune(rec); err != nil || len(again) != 0 {
 		t.Errorf("Prune() again = %v, %v", again, err)
 	}
+}
+
+func TestPruneScopedPRCheckpointsByOrigin(t *testing.T) {
+	t.Parallel()
+	d := Dirs{Outputs: layout.Layout{Work: t.TempDir(), State: t.TempDir()}, Own: t.TempDir()}
+	ghePath := d.prScoped("demo", "https://ghe.example.com", "acme", "svc", 7)
+	ghPath := d.prScoped("demo", "https://github.com", "acme", "svc", 7)
+	legacyPath := d.pr("demo", 7)
+	for _, p := range []string{ghePath, ghPath, legacyPath} {
+		if err := writePRRecord(p, prRecord{HeadSHA: "abc"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeArtifact := func(id string) []string {
+		t.Helper()
+		paths := []string{
+			filepath.Join(d.Outputs.State, id, "out", "result.json"),
+			filepath.Join(d.Own, "tasks", id+".json"),
+			filepath.Join(d.Own, "tasks", id+".attempts.json"),
+			filepath.Join(d.Own, "published", id+".json"),
+		}
+		for _, p := range paths {
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return paths
+	}
+	gheRoundID := task.RoundTaskID("demo", "https://ghe.example.com", "acme", "svc", 7, 1)
+	ghRoundID := task.RoundTaskID("demo", "https://github.com", "acme", "svc", 7, 1)
+	legacyRoundID := "demo-pr7-r1"
+	gheArtifacts := writeArtifact(gheRoundID)
+	ghArtifacts := writeArtifact(ghRoundID)
+	legacyArtifacts := writeArtifact(legacyRoundID)
+
+	// Pruning the enterprise PR removes only the enterprise scoped checkpoint and round artifacts,
+	// leaving github.com scoped and legacy artifacts intact.
+	cleared, err := d.Prune(PruneTarget{
+		RecordID: "ent-demo-7",
+		Repo:     "demo",
+		PR:       7,
+		PRURL:    "https://ghe.example.com/acme/svc/pull/7",
+	})
+	if err != nil {
+		t.Fatalf("Prune(ghe) = %v", err)
+	}
+	for _, gone := range append([]string{ghePath}, gheArtifacts...) {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Fatalf("enterprise artifact %s still exists after Prune (cleared=%v)", gone, cleared)
+		}
+	}
+	for _, keep := range append(append([]string{ghPath, legacyPath}, ghArtifacts...), legacyArtifacts...) {
+		if _, err := os.Lstat(keep); err != nil {
+			t.Fatalf("unrelated artifact %s removed by enterprise Prune: %v", keep, err)
+		}
+	}
+	// Pruning the github.com PR removes both the github.com scoped checkpoint/rounds and matching legacy ones.
+	ghTarget := PruneTarget{
+		RecordID: "gh-demo-7",
+		Repo:     "demo",
+		PR:       7,
+		PRURL:    "https://github.com/acme/svc/pull/7",
+	}
+	if _, err := d.Prune(ghTarget); err != nil {
+		t.Fatalf("Prune(github.com) = %v", err)
+	}
+	for _, gone := range append(append([]string{ghPath, legacyPath}, ghArtifacts...), legacyArtifacts...) {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Fatalf("artifact %s still exists after github.com Prune", gone)
+		}
+	}
+}
+
+func TestPruneLongAliasesPreserveDistinctLegacyAndScopedRounds(t *testing.T) {
+	t.Parallel()
+	writeArtifact := func(t *testing.T, d Dirs, id string) []string {
+		t.Helper()
+		paths := []string{
+			filepath.Join(d.Outputs.State, id, "out", "result.json"),
+			filepath.Join(d.Own, "tasks", id+".json"),
+			filepath.Join(d.Own, "tasks", id+".attempts.json"),
+			filepath.Join(d.Own, "published", id+".json"),
+		}
+		for _, p := range paths {
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return paths
+	}
+
+	alias53 := strings.Repeat("a", 53)
+	alias52 := strings.Repeat("a", 52)
+	for _, tc := range []struct {
+		name  string
+		prURL string
+	}{
+		{name: "github PRURL", prURL: "https://github.com/acme/svc/pull/7"},
+		{name: "empty PRURL fallback", prURL: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := Dirs{Outputs: layout.Layout{Work: t.TempDir(), State: t.TempDir()}, Own: t.TempDir()}
+			ownLegacy := writeArtifact(t, d, alias53+"-pr7-r1")
+			ownBounded := writeArtifact(t, d, task.RoundTaskID(alias53, "", "", "", 7, 2))
+			otherLegacy := writeArtifact(t, d, alias52+"-pr7-r1")
+			var ownScoped []string
+			if tc.prURL != "" {
+				ownScoped = writeArtifact(t, d, task.RoundTaskID(alias53, "https://github.com", "acme", "svc", 7, 3))
+			}
+
+			target := PruneTarget{
+				RecordID: "LONG-7",
+				Repo:     alias53,
+				PR:       7,
+				PRURL:    tc.prURL,
+			}
+			if _, err := d.Prune(target); err != nil {
+				t.Fatalf("Prune() = %v", err)
+			}
+			for _, gone := range append(append(ownLegacy, ownBounded...), ownScoped...) {
+				if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+					t.Errorf("target artifact %s still exists after Prune", gone)
+				}
+			}
+			for _, keep := range otherLegacy {
+				if _, err := os.Lstat(keep); err != nil {
+					t.Errorf("distinct 52-char alias artifact %s was removed by Prune: %v", keep, err)
+				}
+			}
+		})
+	}
+
+	t.Run("distinct 40-char aliases sharing 39-char prefix", func(t *testing.T) {
+		t.Parallel()
+		d := Dirs{Outputs: layout.Layout{Work: t.TempDir(), State: t.TempDir()}, Own: t.TempDir()}
+		aliasX := strings.Repeat("a", 39) + "x"
+		aliasY := strings.Repeat("a", 39) + "y"
+		prURL := "https://ghe.example.com/acme/svc/pull/7"
+		xArtifacts := writeArtifact(t, d, task.RoundTaskID(aliasX, "https://ghe.example.com", "acme", "svc", 7, 1))
+		yArtifacts := writeArtifact(t, d, task.RoundTaskID(aliasY, "https://ghe.example.com", "acme", "svc", 7, 1))
+
+		target := PruneTarget{
+			RecordID: "LONG-X-7",
+			Repo:     aliasX,
+			PR:       7,
+			PRURL:    prURL,
+		}
+		if _, err := d.Prune(target); err != nil {
+			t.Fatalf("Prune(aliasX) = %v", err)
+		}
+		for _, gone := range xArtifacts {
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Errorf("aliasX artifact %s still exists after Prune", gone)
+			}
+		}
+		for _, keep := range yArtifacts {
+			if _, err := os.Lstat(keep); err != nil {
+				t.Errorf("aliasY artifact %s was removed by Prune(aliasX): %v", keep, err)
+			}
+		}
+	})
 }
 
 func TestPruneIgnoresSymlinkedPlansDir(t *testing.T) {

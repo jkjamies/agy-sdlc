@@ -250,7 +250,12 @@ func (w *Workspace) EnsureSeedCommit(ctx context.Context, baseRef, seedBaseSHA, 
 	errSlow := fmt.Errorf("fetching the saved patch's base commit took longer than %s", timeout)
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errSlow)
 	defer cancel()
-	err := w.Repo.EnsureCommit(ctx, w.Config.CloneURL, baseRef, seedBaseSHA, currentBaseSHA)
+	var err error
+	if w.FetchSeedFn != nil {
+		err = w.FetchSeedFn(ctx, w.Config.CloneURL, baseRef, seedBaseSHA, currentBaseSHA)
+	} else {
+		err = w.Repo.EnsureCommit(ctx, w.Config.CloneURL, baseRef, seedBaseSHA, currentBaseSHA)
+	}
 	if err != nil && errors.Is(context.Cause(ctx), errSlow) {
 		return fmt.Errorf("%w: %v", errSlow, err)
 	}

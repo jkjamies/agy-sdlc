@@ -40,6 +40,15 @@ type Task struct {
 	Kind    Kind   `json:"kind"`
 	Repo    string `json:"repo"`     // key into the framework's repo config
 	BaseRef string `json:"base_ref"` // the branch the work starts from (a branch name, not a commit)
+	// BaseSHA pins the base branch commit for a KindNew task when cloned
+	// offline from an orchestrator-fetched HTTPS mirror.
+	BaseSHA string `json:"base_sha,omitempty"`
+	// SeedBaseSHA pins the saved checkpoint's original base commit when Resume
+	// is true so the orchestrator can pre-fetch and bundle its merge-base.
+	SeedBaseSHA string `json:"seed_base_sha,omitempty"`
+	// MirrorKey names the orchestrator's local bare mirror under copies/ when
+	// the worker clones and merges strictly offline without network or SSH.
+	MirrorKey string `json:"mirror_key,omitempty"`
 	// Risk is the ticket's triage risk tier ("", "low", "medium", or "high"),
 	// used to skip the local CodeRabbit CLI review on low-risk new-change PRs
 	// and run a single local CLI review pass otherwise.
@@ -380,6 +389,7 @@ var (
 	idPattern          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	shaPattern         = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	schedBranchPattern = regexp.MustCompile(`^agy/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	mirrorKeyPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,40}-[0-9a-f]{12}$`)
 )
 
 // Load reads a task file and fills in defaults.
@@ -453,6 +463,25 @@ func (t Task) Validate() error {
 	}
 	if t.BaseRef == "" {
 		errs = append(errs, errors.New("base_ref is required"))
+	}
+	if t.BaseSHA != "" && !shaPattern.MatchString(t.BaseSHA) {
+		errs = append(errs, fmt.Errorf("base_sha %q must be a full commit SHA", t.BaseSHA))
+	}
+	if t.SeedBaseSHA != "" {
+		if !shaPattern.MatchString(t.SeedBaseSHA) {
+			errs = append(errs, fmt.Errorf("seed_base_sha %q must be a full commit SHA", t.SeedBaseSHA))
+		}
+		if !t.Resume {
+			errs = append(errs, errors.New("seed_base_sha is only used with resume"))
+		}
+	}
+	if t.MirrorKey != "" {
+		if !mirrorKeyPattern.MatchString(t.MirrorKey) {
+			errs = append(errs, fmt.Errorf("mirror_key %q is not a valid mirror key", t.MirrorKey))
+		}
+		if t.Kind == KindNew && t.BaseSHA == "" {
+			errs = append(errs, errors.New("a mirrored new task needs base_sha"))
+		}
 	}
 	if t.Ticket.Title == "" && t.Ticket.Body == "" {
 		errs = append(errs, errors.New("ticket needs a title or a body"))
