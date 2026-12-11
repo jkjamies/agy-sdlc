@@ -512,14 +512,14 @@ func TestAddressingDetailsPersistAcrossLiveRefreshAndKeepWhereHandlesIntactInBro
 		const detailsCount = dets().length;
 		const key = firstDet()?.dataset.disclosure || '';
 		const initialOpen = Boolean(firstDet() && firstDet().open);
-		const handleCell = document.querySelector('#live-addressing tbody tr:first-child td.mono');
+		const handleEl = document.querySelector('#live-addressing .addr-item:first-child .addr-where');
 		const handleRange = document.createRange();
-		if (handleCell && handleCell.firstChild) {
-			handleRange.selectNodeContents(handleCell.firstChild);
+		if (handleEl && handleEl.firstChild) {
+			handleRange.selectNodeContents(handleEl.firstChild);
 		}
 		const handleLines = handleRange.getClientRects().length;
-		const pathCell = document.querySelector('#live-addressing tbody tr:nth-child(2) td.mono');
-		const pathWidth = pathCell ? pathCell.getBoundingClientRect().width : 0;
+		const pathEl = document.querySelector('#live-addressing .addr-item:nth-child(2) .addr-where');
+		const pathWidth = pathEl ? pathEl.getBoundingClientRect().width : 0;
 		firstDet()?.querySelector('summary')?.click();
 		const openedAfterClick = Boolean(firstDet() && firstDet().open);
 		const pre = firstDet()?.querySelector('pre');
@@ -582,6 +582,197 @@ func TestAddressingDetailsPersistAcrossLiveRefreshAndKeepWhereHandlesIntactInBro
 		}
 		if got.DetailsCount != 1 || !keyRE.MatchString(got.Key) || got.InitialOpen || got.HandleLines != 1 || got.PathWidth <= 50 || !got.OpenedAfterClick || got.PreHeight <= 10 || !got.Refreshed || !got.StayedOpen || !strings.Contains(got.PreText, "1. Fix wrapping") || !strings.Contains(got.PreText, "2. Add dropdown") {
 			t.Fatalf("%s unexpected addressing browser probe: %+v", sub, got)
+		}
+	}
+}
+
+func TestAddressingLayoutFitsSplitColumnWithoutOverflowInBrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	rec := record("KW-71", store.Fixing, "Narrow split addressing layout", "resolving PR feedback")
+	rec.PR = 71
+	for i := 1; i <= 20; i++ {
+		rec.History = append(rec.History, store.Event{
+			At:   now.Add(-time.Duration(i) * time.Minute),
+			From: store.Queued,
+			To:   store.Fixing,
+			Why:  fmt.Sprintf("fix round %d after review comments on narrow column layout", i),
+		})
+	}
+	f.recs = []store.Record{rec}
+	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-71-r1", Since: now.Add(-2 * time.Minute), Seen: now}}}
+	step := 5
+	f.page.Progress = func(taskID string) (RunProgress, bool, error) {
+		return RunProgress{
+			TaskID:         "KW-71-r1",
+			Repo:           "agy-sdlc",
+			SourceDir:      "out",
+			StartedAt:      now.Add(-2 * time.Minute),
+			UpdatedAt:      now.Add(-10 * time.Second),
+			MaxDuration:    time.Hour,
+			Round:          1,
+			MaxRounds:      5,
+			Stage:          "agent",
+			AgentReason:    "resolving PR feedback",
+			StepIndex:      &step,
+			StepTool:       "edit_file",
+			StepBreadcrumb: "step 5 edit_file layout.html",
+			Addressing: []task.ProgressItem{
+				{
+					Kind:    "comment",
+					Where:   "jkjamies",
+					Summary: "Short handle stays on one line",
+				},
+				{
+					Kind:     "blocking",
+					Severity: "major",
+					Where:    "internal/orchestrator/orchestrator/published.go:714",
+					Summary:  "Ensure the long file path wraps cleanly in the header while the full-width summary stays visible inside the narrow split column without horizontal scrolling.",
+				},
+				{
+					Kind:     "check",
+					Severity: "error",
+					Where:    "internal/orchestrator/page/templates/very/deep/nested/subpackage/component_handler.go:1284",
+					Summary:  "Expandable detail with a very long Go file path",
+					Detail:   "line 1: full check output\nline 2: stays inside the disclosure",
+				},
+			},
+		}, true, nil
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+
+	probe := `(() => {
+		const snap = (theme) => {
+			document.documentElement.dataset.theme = theme;
+			const panel = document.getElementById('live-addressing');
+			const list = panel ? panel.querySelector('.addr-list') : null;
+			const hist = document.querySelector('section[aria-label="History"]');
+			const splitLeft = document.querySelector('.split > div');
+			if (!panel || !list || !hist || !splitLeft) {
+				return null;
+			}
+			const panelRect = panel.getBoundingClientRect();
+			const histRect = hist.getBoundingClientRect();
+			const leftRect = splitLeft.getBoundingClientRect();
+			const handleEl = list.querySelector('.addr-item:first-child .addr-where');
+			const handleRange = document.createRange();
+			if (handleEl && handleEl.firstChild) {
+				handleRange.selectNodeContents(handleEl.firstChild);
+			}
+			const items = Array.from(list.querySelectorAll('.addr-item')).map((item) => {
+				const head = item.querySelector('.addr-head');
+				const where = item.querySelector('.addr-where');
+				const body = item.querySelector('.addr-body');
+				const det = item.querySelector('details.addr-detail');
+				const itemRect = item.getBoundingClientRect();
+				const headRect = head ? head.getBoundingClientRect() : null;
+				const whereRect = where ? where.getBoundingClientRect() : null;
+				const bodyRect = body ? body.getBoundingClientRect() : null;
+				const detRect = det ? det.getBoundingClientRect() : null;
+				const overflow = item.scrollWidth > item.clientWidth ||
+					(head ? head.scrollWidth > head.clientWidth : false) ||
+					(where ? where.scrollWidth > where.clientWidth : false) ||
+					(body ? body.scrollWidth > body.clientWidth : false);
+				return {
+					overflow,
+					height: itemRect.height,
+					whereVisible: Boolean(whereRect && whereRect.left >= panelRect.left && whereRect.right <= panelRect.right && whereRect.width > 40),
+					bodyVisible: Boolean(bodyRect && headRect && bodyRect.left >= panelRect.left && bodyRect.right <= panelRect.right && bodyRect.width >= panelRect.width * 0.7 && bodyRect.top >= headRect.bottom),
+					detVisible: detRect ? (detRect.left >= panelRect.left && detRect.right <= panelRect.right && detRect.width >= panelRect.width * 0.7) : true,
+				};
+			});
+			const firstItem = list.querySelector('.addr-item');
+			const cs = firstItem ? getComputedStyle(firstItem) : getComputedStyle(document.body);
+			return {
+				bg: cs.backgroundColor,
+				fg: cs.color,
+				docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+				panelOverflow: panel.scrollWidth > panel.clientWidth,
+				listOverflow: list.scrollWidth > list.clientWidth,
+				leftRight: leftRect.right,
+				panelRight: panelRect.right,
+				histLeft: histRect.left,
+				handleLines: handleRange.getClientRects().length,
+				items,
+			};
+		};
+		const out = document.createElement('pre');
+		out.id = 'probe-split-addr';
+		out.textContent = JSON.stringify({dark: snap('dark'), light: snap('light')});
+		document.body.appendChild(out);
+	})()`
+
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/"+testKey+"/record/KW-71" {
+			recW := httptest.NewRecorder()
+			f.page.ServeHTTP(recW, r)
+			for k, v := range recW.Header() {
+				if k != "Content-Security-Policy" && k != "Content-Length" {
+					w.Header()[k] = v
+				}
+			}
+			w.WriteHeader(recW.Code)
+			_, _ = w.Write([]byte(strings.Replace(recW.Body.String(), "</body>", "<script>"+probe+"</script></body>", 1)))
+			return
+		}
+		f.page.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	dom := dumpDOM(t, browser, "http://"+f.page.Addr+"/"+testKey+"/record/KW-71")
+	m := regexp.MustCompile(`(?s)<pre id="probe-split-addr">(.*?)</pre>`).FindStringSubmatch(dom)
+	if m == nil {
+		t.Fatalf("missing split addr probe:\n%.800s", dom)
+	}
+	type itemSnap struct {
+		Overflow     bool    `json:"overflow"`
+		Height       float64 `json:"height"`
+		WhereVisible bool    `json:"whereVisible"`
+		BodyVisible  bool    `json:"bodyVisible"`
+		DetVisible   bool    `json:"detVisible"`
+	}
+	type themeSnap struct {
+		Bg            string     `json:"bg"`
+		Fg            string     `json:"fg"`
+		DocOverflow   bool       `json:"docOverflow"`
+		PanelOverflow bool       `json:"panelOverflow"`
+		ListOverflow  bool       `json:"listOverflow"`
+		LeftRight     float64    `json:"leftRight"`
+		PanelRight    float64    `json:"panelRight"`
+		HistLeft      float64    `json:"histLeft"`
+		HandleLines   int        `json:"handleLines"`
+		Items         []itemSnap `json:"items"`
+	}
+	var got struct {
+		Dark  *themeSnap `json:"dark"`
+		Light *themeSnap `json:"light"`
+	}
+	if err := json.Unmarshal([]byte(m[1]), &got); err != nil {
+		t.Fatalf("unmarshal split addr probe %q: %v", m[1], err)
+	}
+	if got.Dark == nil || got.Light == nil || got.Dark.Bg == got.Light.Bg || got.Dark.Fg == got.Light.Fg {
+		t.Fatalf("expected distinct dark/light addressing palettes: %+v", got)
+	}
+	for name, snap := range map[string]*themeSnap{"dark": got.Dark, "light": got.Light} {
+		if snap.DocOverflow || snap.PanelOverflow || snap.ListOverflow {
+			t.Errorf("%s horizontal overflow detected: %+v", name, snap)
+		}
+		if snap.LeftRight > snap.HistLeft || snap.PanelRight > snap.HistLeft {
+			t.Errorf("%s addressing panel overflowed into History: %+v", name, snap)
+		}
+		if snap.HandleLines != 1 || len(snap.Items) != 3 {
+			t.Errorf("%s unexpected handleLines/items count: %+v", name, snap)
+		}
+		for i, item := range snap.Items {
+			if item.Overflow || !item.WhereVisible || !item.BodyVisible || !item.DetVisible || item.Height <= 30 || item.Height >= 220 {
+				t.Errorf("%s item %d layout broken: %+v", name, i, item)
+			}
 		}
 	}
 }

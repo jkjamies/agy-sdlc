@@ -944,8 +944,10 @@ func TestAddressingDetailsRenderOnlyWhenPresentWithDeterministicKeys(t *testing.
 			t.Fatalf("%s addr-detail count = %d, want 3:\n%s", label, got, body)
 		}
 		for _, want := range []string{
-			"<td>Short single-line note</td>",
-			"<td>Blank detail note</td>",
+			`<ul class="addr-list">`,
+			`<li class="addr-item"><div class="addr-head"><span class="state fail">blocking</span><span class="muted addr-sev">major</span><span class="mono addr-where">pkg/a.go:9</span></div><div class="addr-body"><details class="addr-detail"`,
+			`<div class="addr-body">Short single-line note</div>`,
+			`<div class="addr-body">Blank detail note</div>`,
 			"<summary>Please address:…</summary><pre>Please address:\n1. First item\n2. Second item</pre></details>",
 			"<summary>Details</summary><pre>Detail without summary</pre></details>",
 		} {
