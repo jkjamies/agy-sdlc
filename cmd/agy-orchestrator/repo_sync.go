@@ -32,6 +32,7 @@ type ambiguousRepo struct {
 type syncReport struct {
 	Ambiguous []ambiguousRepo
 	Deferred  int
+	Skipped   bool
 }
 
 type discoveredRepo struct {
@@ -60,7 +61,7 @@ func (e *env) syncRepos(ctx context.Context) error {
 
 func (e *env) syncReposFor(ctx context.Context, accountFilter string) (syncReport, error) {
 	if _, err := os.Stat(e.orchPath); err != nil {
-		return syncReport{}, nil
+		return syncReport{Skipped: true}, nil
 	}
 	reg, err := e.registry()
 	if err != nil {

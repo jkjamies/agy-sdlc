@@ -1,3 +1,19 @@
+/* GitHub accounts */
+.account-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.65rem 1rem;margin:0 0 .85rem}
+.account-toolbar>p{margin:0;flex:1 1 18rem}
+.accounts{display:grid;gap:.85rem;margin:0 0 .85rem;padding:0;list-style:none}
+.account-card{padding:.9rem 1rem;border:1px solid var(--line);border-radius:var(--r-sm);background:color-mix(in srgb,var(--raised) 40%,var(--surface))}
+.account-head{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.5rem 1rem}
+.account-id{min-width:0}
+.account-id>.title{margin:0}
+.account-meta{margin:.5rem 0 0;font-size:13px}
+.account-acts{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin-top:.65rem}
+.account-disclosures{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.5rem .85rem;margin-top:.55rem}
+.account-disclosures>details.more{margin-top:0}
+.account-disclosures>details.more[open]{flex:1 0 100%}
+label.check-opt{display:inline-flex;align-items:center;gap:.5rem;font-size:13px;font-weight:500;cursor:pointer}
+label.check-opt input[type="checkbox"]{width:auto;margin:0;accent-color:var(--brand)}
+
 /* Repos and schedules */
 .repo .async-problem{margin:.55rem 0 0}
 .repos{margin:0;padding:0;list-style:none}
@@ -17,7 +33,15 @@
 .repo-views a[aria-current="true"]{background:var(--raised);color:var(--brand-ink);box-shadow:0 0 0 1px color-mix(in srgb,var(--brand-ink) 45%,var(--line))}
 .repo-views a[aria-current="true"] svg.i{fill:currentColor}
 .pill-num{font:600 11px/1 var(--mono);opacity:.82}
-.repo-search{display:flex;flex:1 1 15rem;max-width:25rem;gap:.45rem;align-items:center;margin:0}
+.repo-search{display:flex;flex-wrap:wrap;flex:1 1 20rem;max-width:40rem;gap:.45rem;align-items:center;justify-content:flex-end;margin:0}
+.repo-account-select{max-width:16rem;padding:.48rem .7rem;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);color:var(--fg);font:13px/1.35 var(--sans);transition:border-color .15s,box-shadow .15s}
+.repo-account-select:hover{border-color:color-mix(in srgb,var(--fg) 25%,var(--line))}
+.repo-account-select:focus{outline:none;border-color:var(--brand-ink);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-ink) 25%,transparent)}
+.repo-bind-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem .85rem;margin-top:.55rem;padding:.55rem .75rem;border:1px solid color-mix(in srgb,var(--need) 45%,var(--line));border-radius:var(--r-sm);background:color-mix(in srgb,var(--need) 8%,transparent)}
+.repo-bind-banner>p{margin:0;flex:1 1 16rem;font-size:12.5px}
+.repo-bind-form{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.45rem}
+.repo-bind-form select{padding:.36rem .6rem;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);color:var(--fg);font:13px/1.3 var(--sans)}
+.repo-bind-form select:focus{outline:none;border-color:var(--brand-ink);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-ink) 25%,transparent)}
 .repo-search-box{position:relative;flex:1;min-width:0}
 .repo-search-box svg.i{position:absolute;left:.68rem;top:50%;transform:translateY(-50%);width:14px;height:14px;color:var(--faint);pointer-events:none}
 .repo-search-box input{width:100%;padding:.48rem .75rem .48rem 2rem;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg);color:var(--fg);font:13.5px/1.35 var(--sans);transition:border-color .15s,box-shadow .15s}

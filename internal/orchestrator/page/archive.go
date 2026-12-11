@@ -48,7 +48,7 @@ func (p *Page) archive(w http.ResponseWriter, r *http.Request) {
 		problems = append(problems, "Some records can't be read: "+err.Error())
 	}
 	now := p.now()
-	v := buildArchiveView(p.Key, now, recs, r.URL.Query())
+	v := buildArchiveView(p.Key, now, recs, r.URL.Query(), p.identityMap())
 	p.render(w, http.StatusOK, "archive", map[string]any{
 		"Key":           p.Key,
 		"Now":           now,
@@ -103,7 +103,7 @@ func parseArchiveParams(q url.Values, count30d, doneTotal int) archiveParams {
 	}
 }
 
-func buildArchiveView(key string, now time.Time, recs []store.Record, q url.Values) archiveView {
+func buildArchiveView(key string, now time.Time, recs []store.Record, q url.Values, idm IdentityMap) archiveView {
 	cutoff7d := now.AddDate(0, 0, -7)
 	cutoff30d := now.AddDate(0, 0, -30)
 	var finished []Row
@@ -118,7 +118,8 @@ func buildArchiveView(key string, now time.Time, recs []store.Record, q url.Valu
 		if !rec.Updated.Before(cutoff30d) {
 			count30d++
 		}
-		finished = append(finished, Row{Record: rec, Key: key, Now: now})
+		acctID, acctOwner, fullName := idm.ResolveRecord(rec)
+		finished = append(finished, Row{Record: rec, AccountID: acctID, AccountOwner: acctOwner, RepoFullName: fullName, Key: key, Now: now})
 	}
 	sort.SliceStable(finished, func(i, j int) bool { return finished[i].Updated.After(finished[j].Updated) })
 	doneTotal := len(finished)

@@ -15,6 +15,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
@@ -227,8 +228,145 @@ func applyRepoLimits(f page.RepoForm, b *repoconfig.Budget, sp *repoconfig.Spend
 	return nil
 }
 
-// Repo saves a repository's base branch, model, iteration and spend overrides
-// from the setup page.
+func normalizedAccountWeb(web string) string {
+	web = strings.TrimSpace(web)
+	if web == "" {
+		return "https://github.com"
+	}
+	return web
+}
+
+// cloneOriginDiffers reports whether cloneURL points to a different GitHub
+// server than web, checking HTTPS origins (scheme, host, port) and SSH clone
+// URL hostnames while preserving same-origin SSH overrides and local paths.
+func cloneOriginDiffers(cloneURL, web string) bool {
+	cloneURL = strings.TrimSpace(cloneURL)
+	if cloneURL == "" {
+		return false
+	}
+	web = normalizedAccountWeb(web)
+	if cloneOrig, err := gitx.HTTPSOrigin(cloneURL); err == nil {
+		webOrig, werr := gitx.HTTPSOrigin(web)
+		if werr != nil {
+			return false
+		}
+		return cloneOrig != webOrig
+	}
+	if cloneHost, ok := cloneURLHostname(cloneURL); ok {
+		if webHost, ok2 := cloneURLHostname(web); ok2 {
+			return cloneHost != webHost
+		}
+	}
+	return false
+}
+
+func applyRepoAccountBinding(e *env, g *githubRepo, accountID string) (originChanged bool, web string, err error) {
+	if !app.ValidAccountID(accountID) {
+		return false, "", errInvalidAccountID
+	}
+	reg, err := e.registry()
+	if err != nil {
+		return false, "", err
+	}
+	ac, err := reg.ResolveAccount(accountID)
+	if err != nil {
+		return false, "", err
+	}
+	prevWeb := ""
+	if g.Account != "" {
+		prevWeb, _ = e.accountWeb(g.Account)
+	}
+	web = normalizedAccountWeb(ac.Web)
+	originChanged = cloneOriginDiffers(g.CloneURL, web)
+	g.Account = accountID
+	g.Ambiguous = false
+	if originChanged {
+		if g.FullName == "" {
+			if o, r, gerr := app.GitHubRepoFor("", g.CloneURL, prevWeb); gerr == nil {
+				g.FullName = o + "/" + r
+			}
+		}
+		g.CloneURL = ""
+		if !g.CustomBase {
+			g.BaseBranch = ""
+		}
+	}
+	return originChanged, web, nil
+}
+
+// RepoAccount binds or reassigns repo to accountID, clearing ambiguous state
+// and refreshing clone metadata when the account's GitHub origin changes.
+func (s *setup) RepoAccount(ctx context.Context, repo, accountID string) (string, error) {
+	repo = strings.TrimSpace(repo)
+	if !repoconfig.ValidName(repo) {
+		return "", fmt.Errorf("%q can't name a repo", repo)
+	}
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return "", errors.New("choose a GitHub account to bind")
+	}
+	g, _ := s.e.findGitHubRepo(repo)
+	originChanged, web, err := applyRepoAccountBinding(s.e, &g, accountID)
+	if err != nil {
+		return "", err
+	}
+	if err := g.Validate(); err != nil {
+		return "", err
+	}
+	bindCtx, cancel := context.WithTimeout(ctx, installedWait)
+	defer cancel()
+	cfg, err := s.e.loadRepoWith(bindCtx, repo, g, true)
+	if err != nil {
+		if originChanged {
+			return "", fmt.Errorf("cannot resolve clone URL for %s under account %s: %w", repo, accountID, err)
+		}
+		return "", err
+	}
+	if originChanged && (cfg.CloneURL == "" || cloneOriginDiffers(cfg.CloneURL, web)) {
+		return "", fmt.Errorf("cannot establish a clone URL for %s matching account %s", repo, accountID)
+	}
+	if cfg.FullName == "" && cfg.CloneURL != "" {
+		if o, r, gerr := app.GitHubRepoFor("", cfg.CloneURL, web); gerr == nil {
+			cfg.FullName = o + "/" + r
+		}
+	}
+	var saved githubRepo
+	err = s.e.editGitHubRepos(func(list []githubRepo) ([]githubRepo, bool, error) {
+		i := slices.IndexFunc(list, func(g githubRepo) bool { return g.Repo == repo })
+		cur := githubRepo{Repo: repo, Off: true}
+		if i >= 0 {
+			cur = list[i]
+		}
+		curOriginChanged, curWeb, berr := applyRepoAccountBinding(s.e, &cur, accountID)
+		if berr != nil {
+			return nil, false, berr
+		}
+		if (cfg.CloneURL != "" && cloneOriginDiffers(cfg.CloneURL, curWeb)) || (curOriginChanged && cfg.CloneURL == "") {
+			return nil, false, fmt.Errorf("cannot establish a clone URL for %s matching account %s", repo, accountID)
+		}
+		if err := cur.Validate(); err != nil {
+			return nil, false, err
+		}
+		cur.FillShell(cfg)
+		saved = cur
+		if i >= 0 {
+			list[i] = cur
+		} else {
+			list = append(list, cur)
+		}
+		return list, true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(saved.Setup) == 0 && len(saved.Checks) == 0 && saved.Complete() {
+		_, _ = s.e.inferChecks(bindCtx, saved.ApplyTo(repoconfig.Config{Name: repo}).WithDefaults(), saved, true)
+	}
+	return fmt.Sprintf("Bound %s to account %s.", repo, accountID), nil
+}
+
+// Repo saves a repository's account binding, base branch, model, iteration, and
+// spend overrides from the setup page.
 func (s *setup) Repo(f page.RepoForm) (string, error) {
 	repo := strings.TrimSpace(f.Repo)
 	if !repoconfig.ValidName(repo) {
@@ -239,11 +377,31 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 		return "", errors.New("base branch is required")
 	}
 	model := strings.TrimSpace(f.Model)
+	account := strings.TrimSpace(f.Account)
 	g, has := s.e.findGitHubRepo(repo)
-	if has && g.Ambiguous {
-		return "", fmt.Errorf("repo %s is visible to multiple GitHub accounts; bind one with agy-orchestrator repo set %s --account ID", repo, repo)
-	}
-	if !has && g.Account == "" {
+	originChanged := false
+	web := ""
+	if account != "" {
+		if account != g.Account || g.Ambiguous {
+			var berr error
+			originChanged, web, berr = applyRepoAccountBinding(s.e, &g, account)
+			if berr != nil {
+				return "", berr
+			}
+		} else {
+			reg, rerr := s.e.registry()
+			if rerr != nil {
+				return "", rerr
+			}
+			if _, rerr := reg.ResolveAccount(account); rerr != nil {
+				return "", rerr
+			}
+		}
+	} else if has && g.Ambiguous {
+		return "", fmt.Errorf("repo %s is visible to multiple GitHub accounts; choose an account to bind it", repo)
+	} else if f.AccountSet && has && g.Account != "" {
+		return "", fmt.Errorf("choose a GitHub account for %s: an existing account binding cannot be cleared from settings", repo)
+	} else if !has && g.Account == "" {
 		if reg, rerr := s.e.registry(); rerr == nil {
 			if sole, derr := reg.DefaultAccountID(); derr == nil {
 				g.Account = sole
@@ -263,7 +421,22 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 	defer cancel()
 	cfg, err := s.e.loadRepoWith(ctx, repo, g, true)
 	if err != nil {
+		if originChanged {
+			return "", fmt.Errorf("cannot resolve clone URL for %s under account %s: %w", repo, account, err)
+		}
 		return "", err
+	}
+	if originChanged && (cfg.CloneURL == "" || cloneOriginDiffers(cfg.CloneURL, web)) {
+		return "", fmt.Errorf("cannot establish a clone URL for %s matching account %s", repo, account)
+	}
+	if cfg.FullName == "" && cfg.CloneURL != "" {
+		resWeb := web
+		if resWeb == "" && g.Account != "" {
+			resWeb, _ = s.e.accountWeb(g.Account)
+		}
+		if o, r, gerr := app.GitHubRepoFor("", cfg.CloneURL, resWeb); gerr == nil {
+			cfg.FullName = o + "/" + r
+		}
 	}
 	var saved githubRepo
 	err = s.e.editGitHubRepos(func(list []githubRepo) ([]githubRepo, bool, error) {
@@ -271,6 +444,24 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 		cur := githubRepo{Repo: repo, Off: true}
 		if i >= 0 {
 			cur = list[i]
+		}
+		if account != "" {
+			if account != cur.Account || cur.Ambiguous {
+				curOriginChanged, curWeb, berr := applyRepoAccountBinding(s.e, &cur, account)
+				if berr != nil {
+					return nil, false, berr
+				}
+				if (cfg.CloneURL != "" && cloneOriginDiffers(cfg.CloneURL, curWeb)) || (curOriginChanged && cfg.CloneURL == "") {
+					return nil, false, fmt.Errorf("cannot establish a clone URL for %s matching account %s", repo, account)
+				}
+			}
+		} else if cur.Ambiguous {
+			return nil, false, fmt.Errorf("repo %s is visible to multiple GitHub accounts; choose an account to bind it", repo)
+		} else if f.AccountSet && cur.Account != "" {
+			return nil, false, fmt.Errorf("choose a GitHub account for %s: an existing account binding cannot be cleared from settings", repo)
+		} else if cur.Account == "" && g.Account != "" {
+			cur.Account = g.Account
+			cur.Ambiguous = false
 		}
 		cur.CustomBase = true
 		cur.BaseBranch = base

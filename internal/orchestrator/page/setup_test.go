@@ -11,54 +11,170 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 )
 
 type setupFake struct {
-	stars        []string
-	inferred     []string
-	state        SetupState
-	login        LoginState
-	started      int
-	jira         []JiraForm
-	jiraPreview  map[string][2][]tickets.JiraProject
-	saved        []bool
-	tickets      []string
-	reviews      []string // repo+ or repo-, CodeRabbit review turned on or off
-	deeps        []string // repo+ or repo-, CodeRabbit deep review turned on or off
-	verifies     []string // repo+ or repo-, CodeRabbit verify turned on or off
-	repos        []RepoForm
-	agents       []AgentModelForm
-	hydrators    []HydratorForm
-	hydratorMCP  []HydratorMCPForm
-	hydratorSync int
-	listed       []AgyModel
-	notified     int
-	apps         []AppForm
-	file         FileView
-	edits        []string
-	agy          int
-	jiraOn       []bool
-	teams        []string
-	teamsSaved   []bool
-	teamsOn      []bool
-	notifyOn     []bool
-	schedules    []ScheduleForm
-	scheduleOn   []string
-	scheduleRuns []string
-	scheduleRem  []string
-	doctors      int
-	checks       []Check
-	restarts     int
-	stops        int
-	err          error
+	stars          []string
+	inferred       []string
+	state          SetupState
+	login          LoginState
+	started        []string
+	jira           []JiraForm
+	jiraPreview    map[string][2][]tickets.JiraProject
+	saved          []bool
+	tickets        []string
+	reviews        []string // repo+ or repo-, CodeRabbit review turned on or off
+	deeps          []string // repo+ or repo-, CodeRabbit deep review turned on or off
+	verifies       []string // repo+ or repo-, CodeRabbit verify turned on or off
+	repos          []RepoForm
+	repoBindings   []string
+	agents         []AgentModelForm
+	hydrators      []HydratorForm
+	hydratorMCP    []HydratorMCPForm
+	hydratorSync   int
+	listed         []AgyModel
+	notified       int
+	accountAdds    []AccountForm
+	accountEdits   []AccountForm
+	accountTokens  []string
+	accountLogouts []string
+	accountRefresh []string
+	accountsSync   int
+	accountRemoves []string
+	defaults       []DefaultsForm
+	file           FileView
+	edits          []string
+	agy            int
+	jiraOn         []bool
+	teams          []string
+	teamsSaved     []bool
+	teamsOn        []bool
+	notifyOn       []bool
+	schedules      []ScheduleForm
+	scheduleOn     []string
+	scheduleRuns   []string
+	scheduleRem    []string
+	doctors        int
+	checks         []Check
+	restarts       int
+	stops          int
+	err            error
 }
 
 func (f *fixture) withSetup(s *setupFake, restart bool) {
 	f.page.Setup = &Setup{
-		State:      func() SetupState { return s.state },
-		StartLogin: func(context.Context) error { s.started++; return s.err },
-		Login:      func() LoginState { return s.login },
+		State: func() SetupState { return s.state },
+		StartLogin: func(_ context.Context, accountID string) error {
+			s.started = append(s.started, accountID)
+			return s.err
+		},
+		Login: func(accountID string) LoginState {
+			l := s.login
+			if l.AccountID == "" {
+				l.AccountID = accountID
+			}
+			return l
+		},
+		AccountAdd: func(_ context.Context, f AccountForm) (string, error) {
+			s.accountAdds = append(s.accountAdds, f)
+			if s.err != nil {
+				return "", s.err
+			}
+			id := f.ID
+			if id == "" {
+				id = strings.ToLower(f.Owner) + "-" + f.AuthMode
+			}
+			s.state.Accounts = append(s.state.Accounts, GitHubAccountState{
+				ID: id, AuthMode: f.AuthMode, Owner: f.Owner, ClientID: f.ClientID, CommitAuthor: f.CommitAuthor, API: f.API, Web: f.Web,
+			})
+			return "Saved account " + id + ".", nil
+		},
+		AccountEdit: func(_ context.Context, f AccountForm) (string, error) {
+			s.accountEdits = append(s.accountEdits, f)
+			if s.err != nil {
+				return "", s.err
+			}
+			for i := range s.state.Accounts {
+				if s.state.Accounts[i].ID == f.ID {
+					s.state.Accounts[i].AuthMode = f.AuthMode
+					s.state.Accounts[i].Owner = f.Owner
+					s.state.Accounts[i].ClientID = f.ClientID
+					s.state.Accounts[i].CommitAuthor = f.CommitAuthor
+					s.state.Accounts[i].API = f.API
+					s.state.Accounts[i].Web = f.Web
+					s.state.Accounts[i].MaxRounds = f.MaxRounds
+					s.state.Accounts[i].CapLabel = f.CapLabel
+					s.state.Accounts[i].ReviewBots = f.ReviewBots
+				}
+			}
+			return "Saved account " + f.ID + ".", nil
+		},
+		AccountToken: func(_ context.Context, accountID, token string) (string, error) {
+			s.accountTokens = append(s.accountTokens, accountID+":"+token)
+			if s.err != nil {
+				return "", s.err
+			}
+			for i := range s.state.Accounts {
+				if s.state.Accounts[i].ID == accountID {
+					s.state.Accounts[i].Login = s.state.Accounts[i].Owner
+					s.state.Accounts[i].Expired = false
+				}
+			}
+			return "Verified token for " + accountID + ".", nil
+		},
+		AccountLogout: func(accountID string) (string, error) {
+			s.accountLogouts = append(s.accountLogouts, accountID)
+			if s.err != nil {
+				return "", s.err
+			}
+			for i := range s.state.Accounts {
+				if s.state.Accounts[i].ID == accountID {
+					s.state.Accounts[i].Login = ""
+				}
+			}
+			return "Logged out " + accountID + ".", nil
+		},
+		AccountRefresh: func(_ context.Context, accountID string) (string, error) {
+			s.accountRefresh = append(s.accountRefresh, accountID)
+			return "Refreshed " + accountID + ".", s.err
+		},
+		AccountsSyncAll: func(context.Context) (string, error) {
+			s.accountsSync++
+			return "Synced all accounts.", s.err
+		},
+		AccountRemove: func(accountID string, force, deleteSecrets bool) (string, error) {
+			flag := ""
+			if force {
+				flag += "+force"
+			}
+			if deleteSecrets {
+				flag += "+secrets"
+			}
+			s.accountRemoves = append(s.accountRemoves, accountID+flag)
+			if s.err != nil {
+				return "", s.err
+			}
+			kept := s.state.Accounts[:0]
+			for _, a := range s.state.Accounts {
+				if a.ID != accountID {
+					kept = append(kept, a)
+				}
+			}
+			s.state.Accounts = kept
+			return "Removed account " + accountID + ".", nil
+		},
+		Defaults: func(f DefaultsForm) (string, error) {
+			s.defaults = append(s.defaults, f)
+			if s.err != nil {
+				return "", s.err
+			}
+			s.state.Defaults.MaxRounds = f.MaxRounds
+			s.state.Defaults.CapLabel = f.CapLabel
+			s.state.Defaults.ReviewBots = f.ReviewBots
+			return "Saved GitHub defaults.", nil
+		},
 		Jira: func(_ context.Context, j JiraForm, save bool) (string, error) {
 			s.jira, s.saved = append(s.jira, j), append(s.saved, save)
 			return "Jira answers as Ada.", s.err
@@ -122,7 +238,50 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 		},
 		Repo: func(f RepoForm) (string, error) {
 			s.repos = append(s.repos, f)
-			return "Saved repo.", s.err
+			if s.err != nil {
+				return "", s.err
+			}
+			for i := range s.state.Repos {
+				if s.state.Repos[i].Name != f.Repo {
+					continue
+				}
+				if f.AccountSet && f.Account == "" && s.state.Repos[i].Account != "" {
+					return "", errors.New("choose a GitHub account for " + f.Repo + ": an existing account binding cannot be cleared from settings")
+				}
+				if f.Account != "" {
+					owner := ""
+					for _, a := range s.state.Accounts {
+						if a.ID == f.Account {
+							owner = a.Owner
+						}
+					}
+					s.state.Repos[i].Account = f.Account
+					s.state.Repos[i].AccountOwner = owner
+					s.state.Repos[i].Ambiguous = false
+				}
+			}
+			return "Saved repo.", nil
+		},
+		RepoAccount: func(_ context.Context, repo, accountID string) (string, error) {
+			s.repoBindings = append(s.repoBindings, repo+"="+accountID)
+			if s.err != nil {
+				return "", s.err
+			}
+			owner := ""
+			for _, a := range s.state.Accounts {
+				if a.ID == accountID {
+					owner = a.Owner
+				}
+			}
+			for i := range s.state.Repos {
+				if s.state.Repos[i].Name == repo {
+					s.state.Repos[i].Account = accountID
+					s.state.Repos[i].AccountOwner = owner
+					s.state.Repos[i].Ambiguous = false
+					s.state.Repos[i].Problem = ""
+				}
+			}
+			return "Bound " + repo + " to " + accountID + ".", nil
 		},
 		Infer: func(_ context.Context, repo string) (string, error) {
 			s.inferred = append(s.inferred, repo)
@@ -145,10 +304,6 @@ func (f *fixture) withSetup(s *setupFake, restart bool) {
 			return "Synced MCP tools.", s.err
 		},
 		AgyModels: func(context.Context) ([]AgyModel, error) { return s.listed, s.err },
-		App: func(_ context.Context, f AppForm) (string, error) {
-			s.apps = append(s.apps, f)
-			return "Saved the App config.", s.err
-		},
 		File: func(kind, name string) (FileView, error) {
 			v := s.file
 			v.Kind, v.Name = kind, name
@@ -195,7 +350,10 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	s := &setupFake{state: SetupState{
-		GitHub: GitHubState{Login: "someone-else", Owner: "jkjamies", NotOwner: true, Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
+		Accounts: []GitHubAccountState{
+			{ID: "jkjamies-app", AuthMode: "app", Login: "someone-else", Owner: "jkjamies", NotOwner: true, BoundRepos: 1, Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
+		},
+		Defaults: GitHubDefaultsState{MaxRounds: "5", CapLabel: "needs-human", ReviewBots: "coderabbitai[bot]"},
 		Jira: JiraState{
 			Site:       "https://acme.atlassian.net",
 			Email:      "me@acme.com",
@@ -203,7 +361,7 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 			Discovered: []tickets.JiraProject{{Key: "PROJ", Name: "Example Project"}, {Key: "KW", Name: "KodalityWasm"}},
 			HasToken:   true,
 		},
-		Repos: []RepoState{{Name: "kodalitywasm", CloneURL: "git@github.com:jkjamies/KodalityWasm.git", Base: "main",
+		Repos: []RepoState{{Name: "kodalitywasm", Account: "jkjamies-app", AccountOwner: "jkjamies", FullName: "jkjamies/KodalityWasm", CloneURL: "https://github.com/jkjamies/KodalityWasm.git", Base: "main",
 			Checks: []string{"test: npm test"}, Reviewers: []string{"<b>someone</b>"},
 			IgnoreChecks: []string{"e2e", "<i>flaky</i>"}, Tickets: true}},
 		Notify: true, Restart: true,
@@ -211,7 +369,9 @@ func TestTheSetupPageShowsHowSetupStands(t *testing.T) {
 	f.withSetup(s, true)
 	body := f.get(t, "/"+testKey+"/setup").Body.String()
 	for _, want := range []string{
-		"Logged in as <b>someone-else</b>", "names jkjamies as the owner",
+		"Signed in as <b>someone-else</b>", "expected owner jkjamies",
+		"jkjamies-app", "jkjamies/KodalityWasm", "jkjamies-app · @jkjamies",
+		`id="repo-account-filter" name="account"`,
 		`value="https://acme.atlassian.net"`, `value="me@acme.com"`,
 		`id="jira-project-PROJ" name="projects" type="checkbox" role="switch" value="PROJ"`, "— Example Project",
 		`id="jira-project-KW" name="projects" type="checkbox" role="switch" value="KW" checked`, "— KodalityWasm",
@@ -253,11 +413,11 @@ func TestALoginShowsItsCodeAndFollowsItself(t *testing.T) {
 	f := newFixture()
 	s := &setupFake{}
 	f.withSetup(s, false)
-	w := f.post(t, "/"+testKey+"/setup/login", nil, nil)
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/"+testKey+"/setup/login" || s.started != 1 {
-		t.Fatalf("POST login = %d, %q, started %d", w.Code, w.Header().Get("Location"), s.started)
+	w := f.post(t, "/"+testKey+"/setup/login", url.Values{"account": {"jkjamies-app"}}, nil)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/"+testKey+"/setup/login?account=jkjamies-app" || len(s.started) != 1 || s.started[0] != "jkjamies-app" {
+		t.Fatalf("POST login = %d, %q, started %v", w.Code, w.Header().Get("Location"), s.started)
 	}
-	s.login = LoginState{Status: "waiting", Code: "WDJB-MJHT", URL: "https://github.com/login/device", Expires: now.Add(15 * time.Minute)}
+	s.login = LoginState{AccountID: "jkjamies-app", Owner: "jkjamies", Status: "waiting", Code: "WDJB-MJHT", URL: "https://github.com/login/device", Expires: now.Add(15 * time.Minute)}
 	body := f.get(t, "/"+testKey+"/setup/login").Body.String()
 	for _, want := range []string{"WDJB-MJHT", `href="https://github.com/login/device" rel="noreferrer noopener"`, `<meta http-equiv="refresh" content="3">`, "Enter only a code this page shows you"} {
 		if !strings.Contains(body, want) {
@@ -431,61 +591,99 @@ func TestARefusedSetupActionShowsOnSetupItself(t *testing.T) {
 	}
 }
 
-func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
+func TestTheAccountsPanelDefaultsEditorAndAgysRules(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
 	s := &setupFake{
-		state: SetupState{GitHub: GitHubState{Owner: "jkjamies", ClientID: "Iv23li<x>", CommitAuthor: "owner", MaxRounds: 12},
-			Repos: []RepoState{{Name: "kodalitywasm", Limits: "5 check fixes · minor ≥ 2", MaxCheckFixes: "4", MinorThreshold: "3", MaxTokens: "9000000", MaxDuration: "4h0m0s", SpendTokens: "90000000", SpendReviews: "70"}},
-			Agy:   AgyState{Settings: "/h/.gemini/antigravity-cli/settings.json", Missing: []string{"write_file(/h/.agy-sdlc/work/)"}}},
+		state: SetupState{
+			Accounts: []GitHubAccountState{
+				{ID: "jkjamies-app", AuthMode: "app", Owner: "jkjamies", ClientID: "Iv23li<x>", CommitAuthor: "owner", MaxRounds: "12", BoundRepos: 1},
+				{ID: "work-pat", AuthMode: "token", Owner: "jkjamies_corp", BoundRepos: 0},
+			},
+			Defaults: GitHubDefaultsState{MaxRounds: "6", CapLabel: "needs-human", ReviewBots: "coderabbitai[bot]"},
+			Repos: []RepoState{
+				{Name: "kodalitywasm", Account: "jkjamies-app", AccountOwner: "jkjamies", FullName: "jkjamies/KodalityWasm", Limits: "5 check fixes · minor ≥ 2", MaxCheckFixes: "4", MinorThreshold: "3", MaxTokens: "9000000", MaxDuration: "4h0m0s", SpendTokens: "90000000", SpendReviews: "70"},
+				{Name: "shared-lib", FullName: "org/shared-lib", Ambiguous: true},
+			},
+			Agy: AgyState{Settings: "/h/.gemini/antigravity-cli/settings.json", Missing: []string{"write_file(/h/.agy-sdlc/work/)"}},
+		},
 		file: FileView{Title: "The orchestrator config", Path: "/h/.agy-sdlc/orchestrator.json", Content: `{"github": "</textarea><script>x</script>"}`},
 	}
 	f.withSetup(s, false)
 	key := "/" + testKey + "/"
 	body := f.get(t, key+"setup").Body.String()
-	for _, want := range []string{`value="Iv23li&lt;x&gt;"`, `<option value="owner" selected>`, `id="app-rounds" name="max_rounds" type="number" min="1" max="15" value="12"`,
+	for _, want := range []string{
+		`value="Iv23li&lt;x&gt;"`, `<option value="owner" selected>`,
+		`id="acct-edit-jkjamies-app-rounds" name="max_rounds" type="number" min="1" max="15" value="12"`,
+		`id="acct-pat-work-pat" name="token" type="password"`,
+		`id="defaults-rounds" name="max_rounds" type="number" min="1" max="15" value="6"`,
+		"Multiple accounts · pick one", `action="/` + testKey + `/setup/repo-account"`,
 		"5 check fixes · minor ≥ 2", `id="repo-check-fixes-kodalitywasm" name="max_check_fixes" type="number" min="0" max="10" value="4"`,
 		`id="repo-minor-threshold-kodalitywasm" name="minor_threshold" type="number" min="0" max="10" value="3"`,
 		`id="repo-spend-reviews-kodalitywasm" name="spend_reviews" type="number" min="1" max="200" value="70"`,
 		"write_file(/h/.agy-sdlc/work/)",
-		`action="/` + testKey + `/setup/agy"`, `href="/` + testKey + `/setup/edit?kind=orchestrator"`, `href="/` + testKey + `/setup/edit?kind=app"`} {
+		`action="/` + testKey + `/setup/agy"`, `href="/` + testKey + `/setup/edit?kind=orchestrator"`,
+		`href="/` + testKey + `/setup/edit?kind=app"`, `href="/` + testKey + `/setup/edit?kind=account&amp;name=jkjamies-app"`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup lacks %s", want)
 		}
 	}
-	// The App form posts what was typed.
-	form := url.Values{"form": {FormApp}, "auth_mode": {"app"}, "client_id": {"Iv23liNEW"}, "owner": {"octocat"}, "commit_author": {"bot"}, "max_rounds": {"14"}}
-	if w := f.post(t, key+"setup/app", form, nil); w.Code != http.StatusSeeOther || len(s.apps) != 1 || s.apps[0] != (AppForm{Form: FormApp, AuthMode: "app", ClientID: "Iv23liNEW", Owner: "octocat", CommitAuthor: "bot", MaxRounds: "14"}) {
-		t.Errorf("POST app = %d, %+v", w.Code, s.apps)
+	// Bound repos omit the Unbound option; unbound/ambiguous repos keep it.
+	if strings.Contains(body, `id="repo-account-kodalitywasm" name="account" form="repo-settings-kodalitywasm" aria-describedby="repo-account-hint-kodalitywasm"><option value=""`) {
+		t.Error("bound repo kodalitywasm unexpectedly renders an Unbound option")
 	}
-	// Switching to personal access token mode shows the token field and never echoes a token back.
-	s.state.GitHub.AuthMode = "token"
-	tokBody := f.get(t, key+"setup").Body.String()
-	for _, want := range []string{"Personal access token mode", `id="app-token" name="token" type="password"`, `href="https://github.com/settings/personal-access-tokens/new?name=agy-sdlc&amp;description=agy-sdlc+orchestrator&amp;expires_in=90&amp;contents=write&amp;issues=write&amp;pull_requests=write&amp;statuses=read&amp;metadata=read"`} {
-		if !strings.Contains(tokBody, want) {
-			t.Errorf("setup in token mode lacks %q:\n%s", want, tokBody)
-		}
+	if !strings.Contains(body, `id="repo-account-shared-lib" name="account" form="repo-settings-shared-lib" aria-describedby="repo-account-hint-shared-lib"><option value="" selected>Unbound</option>`) {
+		t.Error("unbound repo shared-lib lacks selected Unbound option")
 	}
-	// A refused mode switch from token mode to app mode keeps the persisted
-	// token mode on the 409 page (with #mode-client-id still available), while a
-	// refused App settings submission renders The App's settings open with what
-	// was typed.
-	s.state.GitHub.ClientID = ""
-	s.err = errors.New("client_id and owner are required")
-	switchResp := f.post(t, key+"setup/app", url.Values{"form": {FormMode}, "auth_mode": {"app"}, "client_id": {"bad id"}, "token": {"github_pat_secret"}}, nil)
-	switchBody := switchResp.Body.String()
-	if switchResp.Code != http.StatusConflict || !strings.Contains(switchBody, "Personal access token mode") || !strings.Contains(switchBody, `id="mode-client-id"`) || strings.Contains(switchBody, "github_pat_secret") {
-		t.Errorf("refused mode switch from token mode = %d:\n%s", switchResp.Code, switchBody)
+	// Explicitly submitting an empty account for an already-bound repo fails rather than reporting success while keeping the old binding.
+	if w := f.post(t, key+"setup/repo", url.Values{"repo": {"kodalitywasm"}, "account": {""}, "base": {"main"}}, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "cannot be cleared") || s.state.Repos[0].Account != "jkjamies-app" {
+		t.Errorf("POST setup/repo with empty account on bound repo = %d, account=%q:\n%s", w.Code, s.state.Repos[0].Account, w.Body.String())
 	}
-	s.state.GitHub.AuthMode = "app"
-	appResp := f.post(t, key+"setup/app", url.Values{"form": {FormApp}, "auth_mode": {"app"}, "owner": {"typed-owner"}, "token": {"github_pat_secret"}}, nil)
-	appBody := appResp.Body.String()
-	if appResp.Code != http.StatusConflict || !strings.Contains(appBody, `<details class="more" open><summary>The App's settings</summary>`) || !strings.Contains(appBody, `id="app-client" name="client_id"`) || !strings.Contains(appBody, `value="typed-owner"`) || strings.Contains(appBody, "github_pat_secret") {
-		t.Errorf("refused App settings form = %d:\n%s", appResp.Code, appBody)
+	// Multi-account actions post their payloads and redirect back cleanly.
+	addForm := url.Values{"id": {"oss-app"}, "auth_mode": {"app"}, "client_id": {"Iv23liOSS"}, "owner": {"octocat"}, "commit_author": {"bot"}}
+	if w := f.post(t, key+"setup/account-add", addForm, nil); w.Code != http.StatusSeeOther || len(s.accountAdds) != 1 || s.accountAdds[0].ID != "oss-app" {
+		t.Errorf("POST account-add = %d, %+v", w.Code, s.accountAdds)
+	}
+	editForm := url.Values{"id": {"jkjamies-app"}, "auth_mode": {"app"}, "client_id": {"Iv23liNEW"}, "owner": {"octocat"}, "commit_author": {"bot"}, "max_rounds": {"14"}}
+	if w := f.post(t, key+"setup/account-edit", editForm, nil); w.Code != http.StatusSeeOther || len(s.accountEdits) != 1 || s.accountEdits[0].MaxRounds != "14" {
+		t.Errorf("POST account-edit = %d, %+v", w.Code, s.accountEdits)
+	}
+	fakePAT := "github_" + "pat_11AAAAAAA0aaaaaaaaaaaaaaaa"
+	if w := f.post(t, key+"setup/account-token", url.Values{"id": {"work-pat"}, "token": {fakePAT}}, nil); w.Code != http.StatusSeeOther || len(s.accountTokens) != 1 {
+		t.Errorf("POST account-token = %d, %v", w.Code, s.accountTokens)
+	}
+	if w := f.post(t, key+"setup/account-refresh", url.Values{"id": {"work-pat"}}, nil); w.Code != http.StatusSeeOther || len(s.accountRefresh) != 1 || s.accountRefresh[0] != "work-pat" {
+		t.Errorf("POST account-refresh = %d, %v", w.Code, s.accountRefresh)
+	}
+	if w := f.post(t, key+"setup/accounts-sync", nil, nil); w.Code != http.StatusSeeOther || s.accountsSync != 1 {
+		t.Errorf("POST accounts-sync = %d, %d", w.Code, s.accountsSync)
+	}
+	if w := f.post(t, key+"setup/account-logout", url.Values{"id": {"work-pat"}}, nil); w.Code != http.StatusSeeOther || len(s.accountLogouts) != 1 || s.accountLogouts[0] != "work-pat" {
+		t.Errorf("POST account-logout = %d, %v", w.Code, s.accountLogouts)
+	}
+	if w := f.post(t, key+"setup/account-remove", url.Values{"id": {"oss-app"}, "force": {"1"}, "delete_secrets": {"1"}}, nil); w.Code != http.StatusSeeOther || len(s.accountRemoves) != 1 || s.accountRemoves[0] != "oss-app+force+secrets" {
+		t.Errorf("POST account-remove = %d, %v", w.Code, s.accountRemoves)
+	}
+	if w := f.post(t, key+"setup/defaults", url.Values{"max_rounds": {"8"}, "cap_label": {"needs-review"}, "review_bots": {"coderabbitai[bot], bot2"}}, nil); w.Code != http.StatusSeeOther || len(s.defaults) != 1 || s.defaults[0].MaxRounds != "8" {
+		t.Errorf("POST defaults = %d, %+v", w.Code, s.defaults)
+	}
+	if w := f.post(t, key+"setup/repo-account", url.Values{"repo": {"shared-lib"}, "account": {"work-pat"}, "account_filter": {AccountFilterNeeds}}, nil); w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Location"), "account="+AccountFilterNeeds) || len(s.repoBindings) != 1 || s.repoBindings[0] != "shared-lib=work-pat" {
+		t.Errorf("POST repo-account = %d, loc=%q, bindings=%v", w.Code, w.Header().Get("Location"), s.repoBindings)
+	}
+	// Refused account add/edit keeps safe typed fields and never echoes a token.
+	s.err = errors.New("client ID is required for GitHub App mode")
+	addResp := f.post(t, key+"setup/account-add", url.Values{"id": {"bad-add"}, "auth_mode": {"app"}, "owner": {"typed-owner"}, "token": {fakePAT}}, nil)
+	addBody := addResp.Body.String()
+	if addResp.Code != http.StatusConflict || !strings.Contains(addBody, `value="typed-owner"`) || strings.Contains(addBody, fakePAT) {
+		t.Errorf("refused account-add = %d:\n%s", addResp.Code, addBody)
+	}
+	editResp := f.post(t, key+"setup/account-edit", url.Values{"id": {"jkjamies-app"}, "auth_mode": {"app"}, "owner": {"typed-edit"}, "client_id": {fakePAT}}, nil)
+	editBody := editResp.Body.String()
+	if editResp.Code != http.StatusConflict || !strings.Contains(editBody, `value="typed-edit"`) || strings.Contains(editBody, fakePAT) {
+		t.Errorf("refused account-edit = %d:\n%s", editResp.Code, editBody)
 	}
 	s.err = nil
-	s.state.GitHub.ClientID = "Iv23li<x>"
-	s.state.GitHub.AuthMode = ""
 	// The editor shows the file as text, never as markup.
 	edit := f.get(t, key+"setup/edit?kind=orchestrator")
 	shown := edit.Body.String()
@@ -512,7 +710,7 @@ func TestTheAppFormTheEditorAndAgysRules(t *testing.T) {
 	if w := f.post(t, key+"setup/edit", big, nil); w.Code != http.StatusSeeOther {
 		t.Errorf("a 100 KiB edit = %d", w.Code)
 	}
-	for _, path := range []string{"app", "edit", "agy"} {
+	for _, path := range []string{"account-add", "account-edit", "account-token", "account-logout", "account-refresh", "accounts-sync", "account-remove", "defaults", "repo-account", "edit", "agy"} {
 		if w := f.get(t, key+"setup/"+path); path != "edit" && w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("GET setup/%s = %d", path, w.Code)
 		}
@@ -737,30 +935,25 @@ func TestSetupSetsHowModelsAreChosenAndListsAgys(t *testing.T) {
 	}
 }
 
-func TestARefusedGitHubFormShowsWhatItPostedButTheToken(t *testing.T) {
+func TestARefusedAccountFormDropsTokensAndSecrets(t *testing.T) {
 	t.Parallel()
-	saved := GitHubState{AuthMode: "app", ClientID: "Iv23saved", Owner: "saved", CommitAuthor: "bot"}
+	secretA := "github_" + "pat_11AAAAAAA0aaaaaaaaaaaaaaaa"
+	secretB := "github_" + "pat_11BBBBBBB0bbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
 		name string
-		form AppForm
-		want GitHubState
+		form AccountForm
+		want AccountForm
 	}{
-		{"the mode switch keeps the saved mode and owner", AppForm{Form: FormMode, AuthMode: "token", Owner: "typed", CommitAuthor: "owner"},
-			GitHubState{AuthMode: "app", ClientID: "Iv23saved", Owner: "saved", CommitAuthor: "bot"}},
-		{"the token form shows the owner it was given", AppForm{Form: FormToken, AuthMode: "token", Owner: "typed", ClientID: "Iv23typed", Token: "github_pat_secret"},
-			GitHubState{AuthMode: "token", ClientID: "Iv23saved", Owner: "typed", CommitAuthor: "bot"}},
-		{"the App's settings show each field", AppForm{Form: FormApp, AuthMode: "app", ClientID: "Iv23typed", Owner: "typed", CommitAuthor: "owner"},
-			GitHubState{AuthMode: "app", ClientID: "Iv23typed", Owner: "typed", CommitAuthor: "owner"}},
-		{"a token pasted into the App's fields isn't shown", AppForm{Form: FormApp, AuthMode: "app", ClientID: "github_pat_11AAAAAAA0aaaaaaaaaaaaaaaa", Owner: "github_pat_11BBBBBBB0bbbbbbbbbbbbbbbb", CommitAuthor: "bot"},
-			GitHubState{AuthMode: "app", ClientID: "Iv23saved", Owner: "saved", CommitAuthor: "bot"}},
-		{"an unknown mode or author is left as saved", AppForm{Form: FormApp, AuthMode: "oauth", ClientID: "Iv23typed", Owner: "typed", CommitAuthor: "someone"},
-			GitHubState{AuthMode: "app", ClientID: "Iv23typed", Owner: "typed", CommitAuthor: "bot"}},
+		{"safe fields are kept and token is always dropped", AccountForm{ID: "work-pat", AuthMode: "token", Owner: "typed", ClientID: "Iv23typed", CommitAuthor: "owner", ReviewBotsMode: "none", Token: secretA},
+			AccountForm{ID: "work-pat", AuthMode: "token", Owner: "typed", ClientID: "Iv23typed", CommitAuthor: "owner", ReviewBotsMode: "none"}},
+		{"a token pasted into client_id or owner is dropped", AccountForm{ID: "app-1", AuthMode: "app", ClientID: secretA, Owner: secretB, CommitAuthor: "bot", ReviewBotsMode: "bogus"},
+			AccountForm{ID: "app-1", AuthMode: "app", CommitAuthor: "bot"}},
+		{"an unknown mode or author is dropped", AccountForm{ID: "app-1", AuthMode: "oauth", ClientID: "Iv23typed", Owner: "typed", CommitAuthor: "someone"},
+			AccountForm{ID: "app-1", ClientID: "Iv23typed", Owner: "typed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := saved
-			tc.form.applyTo(&st)
-			if st != tc.want {
-				t.Errorf("applyTo() = %+v, want %+v", st, tc.want)
+			if got := tc.form.sanitized(); got != tc.want {
+				t.Errorf("sanitized() = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
@@ -771,8 +964,11 @@ func TestSetupBackPathAndJiraProjectionHelpers(t *testing.T) {
 	if got := setupBackPath(url.Values{}); got != "setup" {
 		t.Errorf("setupBackPath(empty) = %q", got)
 	}
-	if got := setupBackPath(url.Values{"repos": {"starred"}, "q": {"  web  "}}); got != "setup?q=web&repos=starred" {
-		t.Errorf("setupBackPath(starred+q) = %q", got)
+	if got := setupBackPath(url.Values{"repos": {"starred"}, "account_filter": {"work-pat"}, "q": {"  web  "}}); got != "setup?account=work-pat&q=web&repos=starred" {
+		t.Errorf("setupBackPath(starred+account+q) = %q", got)
+	}
+	if got := setupBackPath(url.Values{"account": {"target-only"}, "account_filter": {AccountFilterNeeds}}); got != "setup?account="+AccountFilterNeeds {
+		t.Errorf("setupBackPath(account_filter precedence) = %q", got)
 	}
 	longQ := strings.Repeat("a", maxQuery+10)
 	if got := setupBackPath(url.Values{"repos": {"all"}, "q": {longQ}}); got != "setup?repos=all" {
@@ -811,5 +1007,321 @@ func TestSetupBackPathAndJiraProjectionHelpers(t *testing.T) {
 	projectJiraSetupState(&jira, nil, rmForm, false, nil)
 	if jira.Projects != "ENG" || jira.AddProjects != "SEC" || !jira.Preview {
 		t.Errorf("projectJiraSetupState(remove preview) = %+v", jira)
+	}
+}
+
+func TestAccountFilterDropdownAndWorkRecordIdentityBadges(t *testing.T) {
+	t.Parallel()
+	st := SetupState{
+		Accounts: []GitHubAccountState{
+			{ID: "personal-app", AuthMode: "app", Owner: "octocat", Login: "octocat"},
+			{ID: "work-pat", AuthMode: "token", Owner: "work_emu", Login: "work_emu", Expired: true},
+			{ID: "bad-acct", AuthMode: "token", Owner: "bob", WrongTokenType: true},
+		},
+		Repos: []RepoState{
+			{Name: "alpha", Account: "personal-app", AccountOwner: "octocat", FullName: "octocat/alpha", Tickets: true},
+			{Name: "beta", Account: "work-pat", AccountOwner: "work_emu", FullName: "corp/beta", Starred: true},
+			{Name: "gamma", Account: "work-pat", AccountOwner: "work_emu", FullName: "corp/gamma"},
+			{Name: "shared", FullName: "org/shared", Ambiguous: true},
+			{Name: "unbound", FullName: "org/unbound"},
+		},
+	}
+	if st.Accounts[0].ModeLabel() != "App" || st.Accounts[0].StatusLabel() != "signed in" || st.Accounts[0].StatusClass() != "ok" {
+		t.Errorf("account[0] labels = %q %q %q", st.Accounts[0].ModeLabel(), st.Accounts[0].StatusLabel(), st.Accounts[0].StatusClass())
+	}
+	if st.Accounts[1].ModeLabel() != "PAT" || st.Accounts[1].StatusLabel() != "expired" || st.Accounts[1].StatusClass() != "warn" {
+		t.Errorf("account[1] labels = %q %q %q", st.Accounts[1].ModeLabel(), st.Accounts[1].StatusLabel(), st.Accounts[1].StatusClass())
+	}
+	if st.Accounts[2].StatusLabel() != "wrong token type" || st.Accounts[2].StatusClass() != "fail" {
+		t.Errorf("account[2] labels = %q %q", st.Accounts[2].StatusLabel(), st.Accounts[2].StatusClass())
+	}
+	if st.AccountRepos("work-pat") != 2 || st.NeedsAccountRepos() != 2 || st.SetUpReposFor("work-pat") != 1 || st.StarredReposFor("work-pat") != 1 || st.TotalReposFor("work-pat") != 2 {
+		t.Errorf("account counts unexpected: work=%d needs=%d setupWork=%d starWork=%d totalWork=%d",
+			st.AccountRepos("work-pat"), st.NeedsAccountRepos(), st.SetUpReposFor("work-pat"), st.StarredReposFor("work-pat"), st.TotalReposFor("work-pat"))
+	}
+	if got := st.ListedRepos("setup", AccountFilterNeeds, ""); len(got) != 2 {
+		t.Errorf("ListedRepos(setup, needs-account) = %+v, want 2 unbound/ambiguous repos", got)
+	}
+	if got := st.ListedRepos("all", "work-pat", ""); len(got) != 2 {
+		t.Errorf("ListedRepos(all, work-pat) = %+v, want 2 work-pat repos", got)
+	}
+
+	f := newFixture()
+	f.page.Identity = func() IdentityMap {
+		return IdentityMap{
+			AccountOwners: map[string]string{"work-pat": "work_emu"},
+			RepoAccounts:  map[string]string{"kodalitywasm": "work-pat"},
+			RepoFullNames: map[string]string{"kodalitywasm": "corp/kodalitywasm"},
+		}
+	}
+	rec := record("KW-9", "published", "Multi-account identity", "pull request opened")
+	rec.Account = "work-pat"
+	doneRec := record("KW-10", "merged", "Merged change", "merged")
+	doneRec.Account = "work-pat"
+	f.recs = append(f.recs, rec, doneRec)
+	workBody := f.get(t, "/"+testKey+"/").Body.String()
+	for _, want := range []string{"corp/kodalitywasm", "@work_emu"} {
+		if !strings.Contains(workBody, want) {
+			t.Errorf("work page lacks identity badge %q", want)
+		}
+	}
+	recBody := f.get(t, "/"+testKey+"/record/KW-9").Body.String()
+	for _, want := range []string{"corp/kodalitywasm", "@work_emu", "(work-pat)"} {
+		if !strings.Contains(recBody, want) {
+			t.Errorf("record page lacks identity %q", want)
+		}
+	}
+	archBody := f.get(t, "/"+testKey+"/archive").Body.String()
+	if !strings.Contains(archBody, "corp/kodalitywasm") || !strings.Contains(archBody, "@work_emu") {
+		t.Error("archive page lacks identity badge")
+	}
+}
+
+func TestMultiAccountSetupActionsErrorPathsAndNilGuards(t *testing.T) {
+	t.Parallel()
+	// Account filter normalization keeps exact IDs ("all", "needs-account") separate from control tokens.
+	if got := repoAccountFilter("all"); got != "all" {
+		t.Errorf("repoAccountFilter(all) = %q, want exact account id all", got)
+	}
+	if got := repoAccountFilter("needs-account"); got != "needs-account" {
+		t.Errorf("repoAccountFilter(needs-account) = %q, want exact account id needs-account", got)
+	}
+	if got := repoAccountFilter(strings.Repeat("a", maxAccountFilter+1)); got != "" {
+		t.Errorf("repoAccountFilter(overlong) = %q", got)
+	}
+	if got := repoAccountFilter("BAD_ID"); got != "" {
+		t.Errorf("repoAccountFilter(invalid) = %q", got)
+	}
+	if got := repoAccountFilter(AccountFilterNeeds); got != AccountFilterNeeds {
+		t.Errorf("repoAccountFilter(AccountFilterNeeds) = %q", got)
+	}
+	if got := repoFilterURL(testKey, "all", "all", ""); !strings.Contains(got, "account=all") {
+		t.Errorf("repoFilterURL(account=all) = %q; want preserved account=all", got)
+	}
+	reservedState := SetupState{
+		Accounts: []GitHubAccountState{
+			{ID: "all", Owner: "all_owner", ReviewBotsMode: "none", HasRepoCache: true},
+			{ID: "needs-account", Owner: "needs_owner", ReviewBotsMode: "custom", ReviewBots: "bot1[bot]"},
+		},
+		Repos: []RepoState{
+			{Name: "repo-all", Account: "all", Tickets: true},
+			{Name: "repo-needs-id", Account: "needs-account", Tickets: true},
+			{Name: "repo-unbound"},
+		},
+	}
+	if got := reservedState.ListedRepos("all", "all", ""); len(got) != 1 || got[0].Name != "repo-all" {
+		t.Errorf("ListedRepos(all, account=all) = %+v; want only repo-all", got)
+	}
+	if got := reservedState.ListedRepos("all", "needs-account", ""); len(got) != 1 || got[0].Name != "repo-needs-id" {
+		t.Errorf("ListedRepos(all, account=needs-account) = %+v; want only repo-needs-id", got)
+	}
+	if got := reservedState.ListedRepos("setup", AccountFilterNeeds, ""); len(got) != 1 || got[0].Name != "repo-unbound" {
+		t.Errorf("ListedRepos(setup, AccountFilterNeeds) = %+v; want only repo-unbound", got)
+	}
+	if got := reservedState.EditDraftFor(reservedState.Accounts[0]); got.ReviewBotsMode != "none" {
+		t.Errorf("EditDraftFor(none review_bots) = %+v; want ReviewBotsMode=none", got)
+	}
+	if got := (SetupState{}).EditDraftFor(GitHubAccountState{ID: "acct-custom", ReviewBots: "bot1[bot]"}); got.ReviewBotsMode != "custom" {
+		t.Errorf("EditDraftFor(legacy ReviewBots) = %+v; want ReviewBotsMode=custom", got)
+	}
+	// IdentityMap.ResolveRecord prefers the record's persisted Task.RepoConfig or PRURL over retargeted RepoFullNames.
+	retargeted := IdentityMap{
+		AccountOwners: map[string]string{"work-pat": "work_emu"},
+		RepoAccounts:  map[string]string{"svc": "work-pat"},
+		RepoFullNames: map[string]string{"svc": "org-b/svc"},
+	}
+	recFull := record("KW-21", "published", "Persisted full_name", "opened")
+	recFull.Ticket.Repo = "svc"
+	recFull.Task.RepoConfig.FullName = "org-a/svc"
+	recFull.Task.RepoConfig.Account = "work-pat"
+	if acct, owner, full := retargeted.ResolveRecord(recFull); acct != "work-pat" || owner != "work_emu" || full != "org-a/svc" {
+		t.Errorf("ResolveRecord(Task.RepoConfig.FullName) = %q %q %q", acct, owner, full)
+	}
+	recPR := record("KW-22", "merged", "Persisted PRURL", "merged")
+	recPR.Ticket.Repo = "svc"
+	recPR.PRURL = "https://github.com/org-a/svc/pull/12"
+	if _, _, full := retargeted.ResolveRecord(recPR); full != "org-a/svc" {
+		t.Errorf("ResolveRecord(PRURL) = %q; want org-a/svc", full)
+	}
+	recClone := record("KW-23", "published", "Persisted CloneURL", "opened")
+	recClone.Ticket.Repo = "svc"
+	recClone.Task.RepoConfig.CloneURL = "deploy@ghe.example.com:org-a/svc.git"
+	if _, _, full := retargeted.ResolveRecord(recClone); full != "org-a/svc" {
+		t.Errorf("ResolveRecord(CloneURL SCP) = %q; want org-a/svc", full)
+	}
+	recHTTPClone := record("KW-24", "published", "Persisted HTTPS CloneURL", "opened")
+	recHTTPClone.Ticket.Repo = "svc"
+	recHTTPClone.Task.RepoConfig.CloneURL = "https://github.com/org-a/svc.git"
+	if _, _, full := retargeted.ResolveRecord(recHTTPClone); full != "org-a/svc" {
+		t.Errorf("ResolveRecord(CloneURL HTTPS) = %q; want org-a/svc", full)
+	}
+	recFallback := record("KW-25", "found", "No task yet", "found")
+	recFallback.Ticket.Repo = "svc"
+	if _, _, full := retargeted.ResolveRecord(recFallback); full != "org-b/svc" {
+		t.Errorf("ResolveRecord(fallback) = %q; want org-b/svc", full)
+	}
+	// HasRepoCache keeps Log out rendered for retry cleanup even when Login is empty.
+	cacheFixture := newFixture()
+	cacheFixture.withSetup(&setupFake{state: reservedState}, false)
+	cacheBody := cacheFixture.get(t, "/"+testKey+"/setup").Body.String()
+	if !strings.Contains(cacheBody, `action="/`+testKey+`/setup/account-logout"><input type="hidden" name="id" value="all">`) {
+		t.Error("account with HasRepoCache=true and empty Login lacks Log out retry button")
+	}
+	if !strings.Contains(cacheBody, `id="acct-edit-all-bots-mode" name="review_bots_mode"`) || !strings.Contains(cacheBody, `<option value="none" selected>No bots</option>`) {
+		t.Error("account with ReviewBotsMode=none lacks selected No bots option")
+	}
+	st := SetupState{
+		Accounts: []GitHubAccountState{
+			{ID: "acct-1", Owner: "octocat"},
+		},
+		EditAccountID:    "acct-1",
+		EditAccountDraft: AccountForm{ID: "acct-1", Owner: "draft-owner"},
+	}
+	if !st.HasAccount("acct-1") || st.HasAccount("missing") {
+		t.Errorf("HasAccount unexpected for st=%+v", st.Accounts)
+	}
+	if got := st.EditDraftFor(st.Accounts[0]); got.Owner != "draft-owner" || !got.NonEmpty() {
+		t.Errorf("EditDraftFor(draft) = %+v", got)
+	}
+	if got := (SetupState{}).EditDraftFor(GitHubAccountState{ID: "acct-1", Owner: "saved"}); got.Owner != "saved" {
+		t.Errorf("EditDraftFor(saved) = %+v", got)
+	}
+	for _, tc := range []struct {
+		acct      GitHubAccountState
+		wantLabel string
+		wantClass string
+	}{
+		{GitHubAccountState{HealthLabel: "custom", HealthClass: "ok"}, "custom", "ok"},
+		{GitHubAccountState{NotOwner: true}, "not the owner", "fail"},
+		{GitHubAccountState{Problem: "corrupt json"}, "unreadable login", "fail"},
+		{GitHubAccountState{}, "login needed", "warn"},
+	} {
+		if got := tc.acct.StatusLabel(); got != tc.wantLabel {
+			t.Errorf("StatusLabel(%+v) = %q, want %q", tc.acct, got, tc.wantLabel)
+		}
+		if got := tc.acct.StatusClass(); got != tc.wantClass {
+			t.Errorf("StatusClass(%+v) = %q, want %q", tc.acct, got, tc.wantClass)
+		}
+	}
+	idMap := IdentityMap{
+		AccountOwners: map[string]string{"work-pat": "work_emu"},
+		RepoAccounts:  map[string]string{"svc": "work-pat"},
+		RepoFullNames: map[string]string{"svc": "corp/svc"},
+	}
+	if acct, owner, full := idMap.Resolve("", "svc"); acct != "work-pat" || owner != "work_emu" || full != "corp/svc" {
+		t.Errorf("IdentityMap.Resolve(fallback) = %q %q %q", acct, owner, full)
+	}
+
+	// Refused defaults save keeps safe fields and drops credential-shaped input; formAccountID falls back to account.
+	f := newFixture()
+	s := &setupFake{err: errors.New("max_rounds out of range")}
+	f.withSetup(s, false)
+	key := "/" + testKey + "/"
+	synSecret := "github_" + "pat_11CCCCCCC0cccccccccccccccc"
+	wDef := f.post(t, key+"setup/defaults", url.Values{"max_rounds": {"99"}, "cap_label": {"custom-cap"}, "review_bots": {synSecret}}, nil)
+	if wDef.Code != http.StatusConflict || !strings.Contains(wDef.Body.String(), `value="custom-cap"`) || strings.Contains(wDef.Body.String(), synSecret) {
+		t.Fatalf("refused POST setup/defaults = %d:\n%s", wDef.Code, wDef.Body.String())
+	}
+	s.err = nil
+	if w := f.post(t, key+"setup/account-logout", url.Values{"account": {"work-pat"}}, nil); w.Code != http.StatusSeeOther || len(s.accountLogouts) != 1 || s.accountLogouts[0] != "work-pat" {
+		t.Fatalf("POST account-logout with account param = %d, %v", w.Code, s.accountLogouts)
+	}
+
+	// Nil callbacks return 404 Not Found.
+	f.page.Setup.AccountAdd = nil
+	f.page.Setup.AccountEdit = nil
+	f.page.Setup.AccountToken = nil
+	f.page.Setup.AccountLogout = nil
+	f.page.Setup.AccountRefresh = nil
+	f.page.Setup.AccountsSyncAll = nil
+	f.page.Setup.AccountRemove = nil
+	f.page.Setup.Defaults = nil
+	f.page.Setup.RepoAccount = nil
+	for _, ep := range []string{"account-add", "account-edit", "account-token", "account-logout", "account-refresh", "accounts-sync", "account-remove", "defaults", "repo-account"} {
+		if w := f.post(t, key+"setup/"+ep, nil, nil); w.Code != http.StatusNotFound {
+			t.Errorf("POST setup/%s with nil handler = %d; want 404", ep, w.Code)
+		}
+	}
+}
+
+func TestResolveRecordAndRepoFullNameHelpers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{in: "org-a/svc", want: true},
+		{in: "org.1/svc_2-3", want: true},
+		{in: "", want: false},
+		{in: "no-slash", want: false},
+		{in: "/svc", want: false},
+		{in: "./svc", want: false},
+		{in: "../svc", want: false},
+		{in: "org-a/bad!repo", want: false},
+		{in: "org-a/b/c", want: false},
+	} {
+		if got := validRepoFullName(tc.in); got != tc.want {
+			t.Errorf("validRepoFullName(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{in: "https://github.com/org-a/svc/pull/12", want: "org-a/svc"},
+		{in: "http://ghe.example.com/org-a/svc/pull/99/files", want: "org-a/svc"},
+		{in: "", want: ""},
+		{in: "ftp://github.com/org-a/svc/pull/12", want: ""},
+		{in: "https:///org-a/svc/pull/12", want: ""},
+		{in: "https://github.com/org-a/svc/issues/12", want: ""},
+		{in: "https://github.com/org-a/svc", want: ""},
+		{in: "https://github.com/org-a/svc/pull/abc", want: ""},
+		{in: "https://github.com/../svc/pull/12", want: ""},
+		{in: "https://github.com/org-a/bad!repo/pull/12", want: ""},
+	} {
+		if got := fullNameFromPRURL(tc.in); got != tc.want {
+			t.Errorf("fullNameFromPRURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: ""},
+		{in: "/tmp/org/repo.git", want: ""},
+		{in: "./repo.git", want: ""},
+		{in: "../repo.git", want: ""},
+		{in: "https://github.com/org-a/svc.git", want: "org-a/svc"},
+		{in: "ssh://git@ghe.example.com:2222/org-a/svc.git", want: "org-a/svc"},
+		{in: "git+ssh://git@ghe.example.com/org-a/svc", want: "org-a/svc"},
+		{in: "https:///org-a/svc.git", want: ""},
+		{in: "https://[::1", want: ""},
+		{in: "file:///tmp/org-a/svc.git", want: ""},
+		{in: "ftp://example.com/org-a/svc.git", want: ""},
+		{in: "deploy@ghe.example.com:org-a/svc.git", want: "org-a/svc"},
+		{in: "ghe.example.com:org-a/svc.git", want: "org-a/svc"},
+		{in: "git@[::1]:org-a/svc.git", want: "org-a/svc"},
+		{in: "git@[]:org-a/svc.git", want: ""},
+		{in: "git@[::1/org-a/svc.git", want: ""},
+		{in: "not-a-remote", want: ""},
+		{in: "ext::sh -c echo", want: ""},
+		{in: "a/b:org-a/svc.git", want: ""},
+		{in: "https://github.com/only-one.git", want: ""},
+		{in: "https://github.com/a/b/c.git", want: ""},
+	} {
+		if got := fullNameFromCloneURL(tc.in); got != tc.want {
+			t.Errorf("fullNameFromCloneURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	f := newFixture()
+	f.page.Records = func() ([]store.Record, error) {
+		return nil, errors.New("corrupt record")
+	}
+	w := f.get(t, "/"+testKey+"/archive")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Some records can&#39;t be read: corrupt record") {
+		t.Errorf("GET /archive with Records error = %d:\n%s", w.Code, w.Body.String())
 	}
 }

@@ -14,9 +14,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
-	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
-	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
@@ -37,276 +35,19 @@ type setup struct {
 	job         string
 	runSchedule func(ctx context.Context, id string) (string, error)
 
-	// saving is held across each write of the login file from the page,
-	// and before mu, so a rollback or a stale device login can't overwrite
-	// a newer save.
-	saving sync.Mutex
-	mu     sync.Mutex
-	login  page.LoginState
-	cancel context.CancelFunc // the login in progress
-	logins int                // how many were started, so a replaced one can't report
-	closed bool               // serve has stopped, so no login starts
+	// saving is held across each write of a login file from the page, and
+	// before mu, so a rollback or a stale device login can't overwrite a newer
+	// save.
+	saving    sync.Mutex
+	mu        sync.Mutex
+	logins    map[string]*accountLogin
+	lastLogin string
+	closed    bool // serve has stopped, so no login starts
 }
 
 // setupWait bounds the slowest setup action, every doctor check, with room
 // to answer.
 const setupWait = doctorPageWait + 30*time.Second
-
-// singleAccount returns the sole configured GitHub account for single-account
-// Setup page compatibility, failing closed when zero or multiple accounts exist.
-func (s *setup) singleAccount() (string, app.Config, error) {
-	reg, err := s.e.registry()
-	if err != nil {
-		return "", app.Config{}, err
-	}
-	id, err := reg.DefaultAccountID()
-	if err != nil {
-		if errors.Is(err, app.ErrAccountRequired) {
-			return "", app.Config{}, fmt.Errorf("%w: %d GitHub accounts are configured; use agy-orchestrator account to manage them", app.ErrAccountRequired, len(reg.Order))
-		}
-		return "", app.Config{}, err
-	}
-	ac, err := reg.ResolveAccount(id)
-	if err != nil {
-		return "", app.Config{}, err
-	}
-	return id, s.e.applySingleLoginOverride(ac, len(reg.Order)), nil
-}
-
-// App changes the sole GitHub account config (and global max_rounds default on
-// FormApp), and in token mode verifies and saves a personal access token when
-// given. When 2+ accounts exist, it fails closed in favor of the CLI until
-// multi-account Setup UI lands.
-func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
-	ids, err := listAccountFiles(app.AccountsDir(s.e.appPath))
-	if err != nil {
-		return "", err
-	}
-	if len(ids) > 1 {
-		return "", fmt.Errorf("%w: %d GitHub accounts are configured; use agy-orchestrator account to manage them", app.ErrAccountRequired, len(ids))
-	}
-	var acctMaxRounds int
-	if len(ids) == 1 {
-		if cur, aerr := app.LoadAccount(app.AccountPath(s.e.appPath, ids[0])); aerr == nil {
-			acctMaxRounds = cur.MaxRounds
-		}
-	}
-	defs, _ := app.LoadDefaults(s.e.appPath)
-	settings, defSettings, mode, err := parseAppForm(f, acctMaxRounds, defs.MaxRounds)
-	if err != nil {
-		return "", err
-	}
-	var id string
-	if len(ids) == 1 {
-		id = ids[0]
-	} else {
-		if settings.Owner == nil || strings.TrimSpace(*settings.Owner) == "" {
-			if mode == app.AuthToken {
-				return "", errors.New("set --owner to create a token account, or run agy-orchestrator account add --mode token --owner LOGIN")
-			}
-			return "", errors.New("set --client-id and --owner to create an account, or run agy-orchestrator account add")
-		}
-		effectiveMode := mode
-		if effectiveMode == "" {
-			effectiveMode = app.AuthApp
-		}
-		id = app.SuggestAccountID(*settings.Owner, effectiveMode)
-		settings.Create = true
-	}
-	if err := validateAccountSettings(settings); err != nil {
-		return "", err
-	}
-	token := strings.TrimSpace(f.Token)
-	if f.Form == page.FormToken && token == "" && !s.hasToken() {
-		return "", errors.New("give a personal access token: none is saved yet")
-	}
-	s.saving.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			s.saving.Unlock()
-		}
-	}()
-	if f.Form == page.FormMode || mode == app.AuthToken || token != "" {
-		s.dropLogin()
-	}
-	appTarget := s.e.appPath
-	if resolved, rerr := filepath.EvalSymlinks(appTarget); rerr == nil {
-		appTarget = resolved
-	}
-	var prevApp []byte
-	var prevAppErr error
-	appChanged := false
-	if settings.Create || !defSettings.empty() {
-		prevApp, prevAppErr = snapshotLogin(appTarget)
-		if prevAppErr != nil && !errors.Is(prevAppErr, os.ErrNotExist) {
-			return "", fmt.Errorf("couldn't read the GitHub defaults: %w", prevAppErr)
-		}
-	}
-	restoreApp := func() error {
-		if !appChanged {
-			return nil
-		}
-		edits.Lock()
-		defer edits.Unlock()
-		return restoreLoginBytes(appTarget, prevApp, prevAppErr)
-	}
-	if settings.Create {
-		if err := s.e.ensureDefaultsFile(); err != nil {
-			return "", err
-		}
-		if errors.Is(prevAppErr, os.ErrNotExist) {
-			appChanged = true
-		}
-	}
-	if !defSettings.empty() {
-		if _, derr := s.e.setDefaults(defSettings); derr != nil {
-			_ = restoreApp()
-			return "", derr
-		}
-		appChanged = true
-	}
-	var releaseLogin func()
-	var restoreLogin func() error
-	if token != "" {
-		settings.Before = func(ac app.Config) error {
-			var serr error
-			releaseLogin, restoreLogin, serr = s.stageTokenLogin(ctx, ac, token)
-			return serr
-		}
-	}
-	defer func() {
-		if releaseLogin != nil {
-			releaseLogin()
-		}
-	}()
-	said, err := s.e.setAccount(id, settings)
-	if err != nil {
-		var rollErrs []error
-		if restoreLogin != nil {
-			if rerr := restoreLogin(); rerr != nil {
-				rollErrs = append(rollErrs, fmt.Errorf("the new token stayed saved though the settings didn't, and the previous login couldn't be put back (%v), so save the token again or run agy-orchestrator login --token", rerr))
-			}
-		}
-		if rerr := restoreApp(); rerr != nil {
-			rollErrs = append(rollErrs, fmt.Errorf("couldn't restore the previous GitHub defaults (%v)", rerr))
-		}
-		if len(rollErrs) > 0 {
-			return "", fmt.Errorf("%w: %w", errors.Join(rollErrs...), err)
-		}
-		return "", err
-	}
-	if releaseLogin != nil {
-		releaseLogin()
-		releaseLogin = nil
-	}
-	locked = false
-	s.saving.Unlock()
-	if token != "" {
-		return s.syncReposAfterTokenSave(ctx, id), nil
-	}
-	return said, nil
-}
-
-func parseAppForm(f page.AppForm, acctMaxRounds, globalMaxRounds int) (accountSettings, defaultsSettings, string, error) {
-	mode, id, owner, author := strings.TrimSpace(f.AuthMode), strings.TrimSpace(f.ClientID), strings.TrimSpace(f.Owner), strings.TrimSpace(f.CommitAuthor)
-	var settings accountSettings
-	var defSettings defaultsSettings
-	switch f.Form {
-	case page.FormMode:
-		settings = accountSettings{AuthMode: &mode}
-		if mode == app.AuthApp && id != "" {
-			settings.ClientID = &id
-		}
-	case page.FormToken:
-		settings = accountSettings{AuthMode: &mode, Owner: &owner}
-	case page.FormApp:
-		settings = accountSettings{ClientID: &id, Owner: &owner, CommitAuthor: &author}
-		if mode != "" {
-			settings.AuthMode = &mode
-		}
-		if rounds := strings.TrimSpace(f.MaxRounds); rounds == "" {
-			if acctMaxRounds != 0 {
-				settings.ClearMaxRounds = true
-			} else if globalMaxRounds != 0 {
-				defSettings.ClearMaxRounds = true
-			}
-		} else {
-			n, err := strconv.Atoi(rounds)
-			if err != nil || n < app.MinMaxRounds || n > app.MaxMaxRounds {
-				return accountSettings{}, defaultsSettings{}, "", fmt.Errorf("autonomous PR fix rounds must be between %d and %d", app.MinMaxRounds, app.MaxMaxRounds)
-			}
-			if acctMaxRounds != 0 {
-				settings.MaxRounds = &n
-			} else {
-				effectiveGlobal := globalMaxRounds
-				if effectiveGlobal == 0 {
-					effectiveGlobal = app.DefaultMaxRounds
-				}
-				if n != effectiveGlobal {
-					defSettings.MaxRounds = &n
-				}
-			}
-		}
-	default:
-		return accountSettings{}, defaultsSettings{}, "", fmt.Errorf("unknown GitHub form %q", f.Form)
-	}
-	return settings, defSettings, mode, nil
-}
-
-func (s *setup) stageTokenLogin(ctx context.Context, ac app.Config, token string) (func(), func() error, error) {
-	ask, cancel := context.WithTimeout(ctx, loginWait)
-	defer cancel()
-	t, err := verifyOwnerToken(ask, ac.GitHubApp(), ac.Owner, token)
-	if err != nil {
-		return nil, nil, err
-	}
-	ac = s.e.applySingleLoginOverride(ac, 1)
-	path := ac.LoginPath()
-	cachePath := app.RepoCachePathFor(path)
-	src := githubauth.Source{App: ac.GitHubApp(), Store: githubauth.Store{Path: path}}
-	release, err := src.Lock(ask)
-	if err != nil {
-		return nil, nil, fmt.Errorf("verified the token, but couldn't save the login: %w", err)
-	}
-	prev, readErr := snapshotLogin(path)
-	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-		release()
-		return nil, nil, fmt.Errorf("couldn't read the previous login: %w", readErr)
-	}
-	prevCache, cacheReadErr := snapshotLogin(cachePath)
-	if cacheReadErr != nil && !errors.Is(cacheReadErr, os.ErrNotExist) {
-		release()
-		return nil, nil, fmt.Errorf("couldn't read the cached repositories: %w", cacheReadErr)
-	}
-	restore := func() error {
-		return errors.Join(
-			restoreLoginBytes(path, prev, readErr),
-			restoreLoginBytes(cachePath, prevCache, cacheReadErr),
-		)
-	}
-	if err := saveTokenLocked(src.Store, path, t); err != nil {
-		if rerr := restore(); rerr != nil {
-			release()
-			return nil, nil, fmt.Errorf("couldn't restore the previous login (%v): %w", rerr, err)
-		}
-		release()
-		return nil, nil, err
-	}
-	return release, restore, nil
-}
-
-func (s *setup) syncReposAfterTokenSave(ctx context.Context, accountID string) string {
-	syncCtx, cancel := context.WithTimeout(ctx, doctorPageWait)
-	defer cancel()
-	if _, serr := s.e.syncReposFor(syncCtx, accountID); serr != nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
-		if ctx.Err() == nil {
-			logLine(os.Stderr, "repo sync: %v", serr)
-		}
-		return fmt.Sprintf("Verified the personal access token and saved the GitHub settings, though repository discovery didn't finish (%v); run agy-orchestrator repo sync to finish.", serr)
-	}
-	return "Verified the personal access token and saved the GitHub settings."
-}
 
 // File is a config file to edit on the page, as edit opens it.
 func (s *setup) File(kind, name string) (page.FileView, error) {
@@ -354,12 +95,20 @@ func (s *setup) AgyRules() (string, error) {
 
 // page is what the setup page calls.
 func (s *setup) page() *page.Setup {
-	p := &page.Setup{State: s.State, StartLogin: s.StartLogin, Login: s.Login, Jira: s.Jira, JiraPreview: s.JiraPreview, JiraOn: s.JiraOn,
-		Teams: s.Teams, TeamsOn: s.TeamsOn, Tickets: s.Tickets, CodeRabbit: s.CodeRabbit, CodeRabbitDeep: s.CodeRabbitDeep, CodeRabbitVerify: s.CodeRabbitVerify, Star: s.Star, Repo: s.Repo, Infer: s.Infer,
+	p := &page.Setup{
+		State: s.State, StartLogin: s.StartLogin, Login: s.Login,
+		AccountAdd: s.AccountAdd, AccountEdit: s.AccountEdit, AccountToken: s.AccountToken,
+		AccountLogout: s.AccountLogout, AccountRefresh: s.AccountRefresh, AccountsSyncAll: s.AccountsSyncAll,
+		AccountRemove: s.AccountRemove, Defaults: s.Defaults,
+		Jira: s.Jira, JiraPreview: s.JiraPreview, JiraOn: s.JiraOn,
+		Teams: s.Teams, TeamsOn: s.TeamsOn,
+		Tickets: s.Tickets, CodeRabbit: s.CodeRabbit, CodeRabbitDeep: s.CodeRabbitDeep, CodeRabbitVerify: s.CodeRabbitVerify,
+		Star: s.Star, Repo: s.Repo, RepoAccount: s.RepoAccount, Infer: s.Infer,
 		AgentModel: s.AgentModel, Hydrator: s.Hydrator, HydratorMCP: s.HydratorMCP, HydratorMCPSync: s.HydratorMCPSync, AgyModels: s.AgyModels,
 		ScheduleSet: s.ScheduleSet, ScheduleOn: s.ScheduleOn, ScheduleRemove: s.ScheduleRemove, ScheduleRun: s.ScheduleRun,
-		App: s.App, File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
-		Notify: s.Notify, NotifyOn: s.NotifyOn, Doctor: s.Doctor, Stop: s.Stop, Wait: setupWait}
+		File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
+		Notify: s.Notify, NotifyOn: s.NotifyOn, Doctor: s.Doctor, Stop: s.Stop, Wait: setupWait,
+	}
 	if s.restart != nil {
 		p.Restart = s.Restart
 	}
@@ -376,127 +125,17 @@ func (s *setup) stopping() bool {
 	return s.closed
 }
 
-// Close ends a login in progress, and refuses any later one, as serve does
+// Close ends every login in progress, and refuses any later one, as serve does
 // when it stops: the device flow has no one left to save its answer for.
 func (s *setup) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
-	if s.cancel != nil {
-		s.cancel()
-	}
-}
-
-// StartLogin starts a GitHub login through the device flow, as login does,
-// in place of one already started. Once the owner enters the code on
-// GitHub, the login is saved where login saves it, under the renewal lock,
-// if it is the owner's: anyone else's would stop the orchestrator, which
-// acts only as the owner, and is refused with the owner's kept.
-func (s *setup) StartLogin(ctx context.Context) error {
-	// Nor is GitHub asked for a code once serve has stopped; the check
-	// under the lock, below, holds against a Close in between.
-	if s.stopping() {
-		return errStopping
-	}
-	id, ac, err := s.singleAccount()
-	if err != nil {
-		return err
-	}
-	acctPath := app.AccountPath(s.e.appPath, id)
-	a, configured, err := app.LoginAppFor(acctPath)
-	if err != nil {
-		return err
-	}
-	ask, cancel := context.WithTimeout(ctx, loginWait)
-	code, err := a.Start(ask)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("GitHub didn't start a login: %w", err)
-	}
-	// The login outlives the request that started it, until Close.
-	flow, stopFlow := context.WithCancel(context.WithoutCancel(ctx))
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		stopFlow()
-		return errStopping
-	}
-	if s.cancel != nil {
-		s.cancel()
-	}
-	s.logins++
-	n := s.logins
-	s.cancel = stopFlow
-	s.login = page.LoginState{Status: "waiting", Code: code.UserCode, URL: code.VerificationURI, Expires: code.Expires}
-	s.mu.Unlock()
-	go func() {
-		defer stopFlow()
-		t, err := a.Wait(flow, code)
-		if err == nil && !strings.EqualFold(t.Login, ac.Owner) {
-			err = fmt.Errorf("that was %s's login, and the orchestrator acts only as the App config's owner, %s, so it wasn't saved; the login there is as it was", t.Login, ac.Owner)
+	for _, entry := range s.logins {
+		if entry != nil && entry.cancel != nil {
+			entry.cancel()
 		}
-		s.saving.Lock()
-		s.mu.Lock()
-		stale := s.logins != n
-		s.mu.Unlock()
-		if err == nil && !stale {
-			err = s.e.saveDeviceLogin(flow, acctPath, a, s.e.loginFile(configured, 1), t)
-		}
-		s.saving.Unlock()
-		s.mu.Lock()
-		if s.logins != n {
-			s.mu.Unlock()
-			return // a newer login took its place
-		}
-		if err != nil {
-			s.login = page.LoginState{Status: "failed", Problem: "The login didn't finish: " + err.Error()}
-			s.mu.Unlock()
-			return
-		}
-		s.login = page.LoginState{Status: "done", Login: t.Login}
-		s.mu.Unlock()
-		syncCtx, cancel := context.WithTimeout(flow, syncWait)
-		defer cancel()
-		if _, serr := s.e.syncReposFor(syncCtx, id); serr != nil && flow.Err() == nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
-			logLine(os.Stderr, "repo sync: %v", serr)
-		}
-	}()
-	return nil
-}
-
-// hasToken reports whether a personal access token is saved as the sole account's login.
-func (s *setup) hasToken() bool {
-	_, ac, err := s.singleAccount()
-	if err != nil {
-		return false
 	}
-	t, err := githubauth.Store{Path: ac.LoginPath()}.Load()
-	return err == nil && githubauth.IsFineGrainedToken(t.Access)
-}
-
-// dropLogin stops a device login in progress, so it saves nothing.
-func (s *setup) dropLogin() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.login.Status != "waiting" {
-		return
-	}
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
-	}
-	s.logins++
-	s.login = page.LoginState{}
-}
-
-// Login is how the login started last stands.
-func (s *setup) Login() page.LoginState {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.login.Status == "" {
-		return page.LoginState{Status: "none"}
-	}
-	return s.login
 }
 
 // installedWait bounds asking GitHub for the App's repositories.

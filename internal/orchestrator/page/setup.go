@@ -16,7 +16,29 @@ const (
 )
 
 // maxQuery bounds the repo search, which the page's link carries.
-const maxQuery = 100
+// maxAccountFilter bounds the repo account filter query parameter.
+const (
+	maxQuery         = 100
+	maxAccountFilter = 64
+)
+
+// repoAccountFilter normalizes the repo account filter query parameter to "",
+// AccountFilterNeeds, or a bounded account ID string.
+func repoAccountFilter(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxAccountFilter {
+		return ""
+	}
+	if s == AccountFilterNeeds {
+		return AccountFilterNeeds
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+			return ""
+		}
+	}
+	return s
+}
 
 // repoView normalizes the repo filter parameter to "setup", "starred", or
 // "all".
@@ -49,6 +71,9 @@ func setupBackPath(f url.Values) string {
 	if rv := repoView(f.Get("repos")); rv != "setup" {
 		keep.Set("repos", rv)
 	}
+	if af := repoAccountFilter(f.Get("account_filter")); af != "" {
+		keep.Set("account", af)
+	}
 	if q := strings.TrimSpace(f.Get("q")); q != "" && len(q) <= maxQuery {
 		keep.Set("q", q)
 	}
@@ -69,9 +94,11 @@ func (p *Page) setupRoute(w http.ResponseWriter, r *http.Request, rest string) b
 	post := r.Method == http.MethodPost
 	switch {
 	case rest == "setup" && get:
-		p.renderSetup(w, http.StatusOK, s.State(), said(r), false, repoView(r.URL.Query().Get("repos")), repoQuery(r))
+		q := r.URL.Query()
+		p.renderSetup(w, http.StatusOK, s.State(), said(r), false, repoView(q.Get("repos")), repoAccountFilter(q.Get("account")), repoQuery(r))
 	case rest == "setup/login" && get:
-		p.render(w, http.StatusOK, "login", map[string]any{"Key": p.Key, "Now": p.now(), "L": s.Login()})
+		acct := strings.TrimSpace(r.URL.Query().Get("account"))
+		p.render(w, http.StatusOK, "login", map[string]any{"Key": p.Key, "Now": p.now(), "L": s.Login(acct)})
 	case rest == "setup/edit" && get:
 		p.setupEditGet(w, r)
 	case rest == "setup/models" && get:
@@ -94,7 +121,7 @@ func (p *Page) setupEditGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f, err := p.Setup.File(q.Get("kind"), q.Get("name"))
 	if err != nil {
-		p.renderSetup(w, http.StatusConflict, p.Setup.State(), err.Error(), true, "setup", "")
+		p.renderSetup(w, http.StatusConflict, p.Setup.State(), err.Error(), true, "setup", "", "")
 		return
 	}
 	p.render(w, http.StatusOK, "edit", map[string]any{"Key": p.Key, "F": f})
@@ -129,7 +156,7 @@ func (p *Page) setupScheduleGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // setupActions are the setup page's actions, each a POST.
-var setupActions = []string{"login", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "coderabbit-deep", "coderabbit-verify", "star", "repo", "infer", "agent-model", "hydrator", "hydrator/mcp", "hydrator/mcp/sync", "schedule", "schedule-on", ActionScheduleRun, "schedule-remove", "app", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
+var setupActions = []string{"login", "account-add", "account-edit", "account-token", "account-logout", "account-refresh", "accounts-sync", "account-remove", "defaults", "jira", "jira-on", "teams", "teams-on", "tickets", "coderabbit", "coderabbit-deep", "coderabbit-verify", "star", "repo", "repo-account", "infer", "agent-model", "hydrator", "hydrator/mcp", "hydrator/mcp/sync", "schedule", "schedule-on", ActionScheduleRun, "schedule-remove", "edit", "agy", "notify", "notify-on", "doctor", "restart", "stop"}
 
 // longer gives an answer that asks the network, which can be slow just
 // when setup is needed, the time Setup.Wait allows, past the server's own
@@ -148,15 +175,16 @@ func (p *Page) parseSetupForm(w http.ResponseWriter, r *http.Request, action str
 	return p.parseActionForm(w, r, limit)
 }
 
-func (p *Page) renderSetup(w http.ResponseWriter, code int, st SetupState, msg string, bad bool, rv, q string) {
+func (p *Page) renderSetup(w http.ResponseWriter, code int, st SetupState, msg string, bad bool, rv, af, q string) {
 	p.render(w, code, "setup", map[string]any{
-		"Key":      p.Key,
-		"Now":      p.now(),
-		"S":        st,
-		"Said":     msg,
-		"Bad":      bad,
-		"RepoView": rv,
-		"Query":    q,
+		"Key":           p.Key,
+		"Now":           p.now(),
+		"S":             st,
+		"Said":          msg,
+		"Bad":           bad,
+		"RepoView":      rv,
+		"AccountFilter": af,
+		"Query":         q,
 	})
 }
 
@@ -164,7 +192,7 @@ func (p *Page) finishSetupAction(w http.ResponseWriter, r *http.Request, f url.V
 	if err != nil {
 		// A refusal shows on setup itself, where the action was, as an
 		// answer does.
-		p.renderSetup(w, http.StatusConflict, p.Setup.State(), err.Error(), true, repoView(f.Get("repos")), clampRepoQuery(f.Get("q")))
+		p.renderSetup(w, http.StatusConflict, p.Setup.State(), err.Error(), true, repoView(f.Get("repos")), repoAccountFilter(f.Get("account_filter")), clampRepoQuery(f.Get("q")))
 		return
 	}
 	p.done(w, r, setupBackPath(f), msg)
@@ -193,6 +221,22 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 	switch action {
 	case "login":
 		p.setupLoginAction(w, r, f)
+	case "account-add":
+		p.setupAccountAddAction(w, r, f)
+	case "account-edit":
+		p.setupAccountEditAction(w, r, f)
+	case "account-token":
+		p.setupAccountTokenAction(w, r, f)
+	case "account-logout":
+		p.setupAccountLogoutAction(w, r, f)
+	case "account-refresh":
+		p.setupAccountRefreshAction(w, r, f)
+	case "accounts-sync":
+		p.setupAccountsSyncAction(w, r, f)
+	case "account-remove":
+		p.setupAccountRemoveAction(w, r, f)
+	case "defaults":
+		p.setupDefaultsAction(w, r, f)
 	case "jira":
 		p.setupJiraAction(w, r, f)
 	case "jira-on":
@@ -215,6 +259,8 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 		p.handleRepoToggle(w, r, f, false, s.Star)
 	case "repo":
 		p.setupRepoAction(w, r, f)
+	case "repo-account":
+		p.setupRepoAccountAction(w, r, f)
 	case "infer":
 		p.setupInferAction(w, r, f)
 	case "agent-model":
@@ -239,8 +285,6 @@ func (p *Page) setupAction(w http.ResponseWriter, r *http.Request, action string
 	case "schedule-remove":
 		msg, err := s.ScheduleRemove(strings.TrimSpace(f.Get("id")))
 		p.finishSetupAction(w, r, f, msg, err)
-	case "app":
-		p.setupAppAction(w, r, f)
 	case "edit":
 		p.setupEditAction(w, r, f)
 	case "agy":

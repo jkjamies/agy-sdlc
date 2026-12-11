@@ -445,7 +445,7 @@ func TestSyncEagerlyInfersInAppModeAndDefersInTokenMode(t *testing.T) {
 	if ge, ok := eApp.findGitHubRepo("eager"); !ok || len(ge.Checks) == 0 || !ge.IsSetUp() {
 		t.Fatalf("app-mode syncRepos(eager) = %+v, %v; want inferred checks and IsSetUp() == true", ge, ok)
 	}
-	if !slices.ContainsFunc(sApp.State().ListedRepos("setup", ""), func(r page.RepoState) bool { return r.Name == "eager" }) {
+	if !slices.ContainsFunc(sApp.State().ListedRepos("setup", "", ""), func(r page.RepoState) bool { return r.Name == "eager" }) {
 		t.Fatalf("app-mode State() didn't list eager in Set up view: %+v", sApp.State().Repos)
 	}
 
@@ -1341,14 +1341,14 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 	if code, err := appCmd(append([]string{"set", "--max-rounds", "16"}, cliFlags(e)...)); code == 0 || err == nil {
 		t.Fatalf("app set --max-rounds 16 = %d, %v; want error", code, err)
 	}
-	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "14"}); err != nil {
-		t.Fatalf("s.App(MaxRounds=14) = %v", err)
+	if _, err := s.Defaults(page.DefaultsForm{MaxRounds: "14", ReviewBots: "coderabbitai[bot]"}); err != nil {
+		t.Fatalf("s.Defaults(MaxRounds=14) = %v", err)
 	}
-	if s.State().GitHub.MaxRounds != 14 {
-		t.Fatalf("State().GitHub.MaxRounds = %d, want 14", s.State().GitHub.MaxRounds)
+	if s.State().Defaults.MaxRounds != "14" {
+		t.Fatalf("State().Defaults.MaxRounds = %q, want 14", s.State().Defaults.MaxRounds)
 	}
-	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: ""}); err != nil {
-		t.Fatalf("s.App(clear MaxRounds) = %v", err)
+	if _, err := s.Defaults(page.DefaultsForm{MaxRounds: "", ReviewBots: "coderabbitai[bot]"}); err != nil {
+		t.Fatalf("s.Defaults(clear MaxRounds) = %v", err)
 	}
 	if b, err := os.ReadFile(e.appPath); err != nil || strings.Contains(string(b), "max_rounds") {
 		t.Fatalf("GitHub defaults after clearing MaxRounds = %s, %v", b, err)
@@ -1356,8 +1356,8 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 	if ac := soleAccount(t, e); ac.MaxRounds != app.DefaultMaxRounds {
 		t.Fatalf("soleAccount after clearing MaxRounds = %+v", ac)
 	}
-	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "16"}); err == nil {
-		t.Fatal("s.App(MaxRounds=16) succeeded; want error")
+	if _, err := s.Defaults(page.DefaultsForm{MaxRounds: "16"}); err == nil {
+		t.Fatal("s.Defaults(MaxRounds=16) succeeded; want error")
 	}
 }
 

@@ -762,7 +762,7 @@ func TestArchiveHelpersFilterPaginateAndBuildPaths(t *testing.T) {
 		t.Errorf("archiveMatchesQuery unexpected results for %+v", rRecent)
 	}
 
-	v := buildArchiveView(testKey, now, []store.Record{rOld, rActive, rRecent}, url.Values{"window": {"7d"}, "q": {"#42"}})
+	v := buildArchiveView(testKey, now, []store.Record{rOld, rActive, rRecent}, url.Values{"window": {"7d"}, "q": {"#42"}}, IdentityMap{})
 	if v.DoneTotal != 2 || v.Count7d != 1 || v.Count30d != 1 || v.MatchingTotal != 1 || len(v.Rows) != 1 || v.Rows[0].ID != "KW-10" {
 		t.Errorf("buildArchiveView(7d, #42) = %+v", v)
 	}

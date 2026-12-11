@@ -100,9 +100,20 @@ func everyPage(t *testing.T) map[string]string {
 	declined := record("KW-8", store.Declined, "Declined", "not workable")
 	f.recs = []store.Record{asked, found, stuck, running, published, declined}
 	f.snap = queue.Snapshot{Claimed: []queue.Entry{{TaskID: "kw-5", Since: now}}, Done: []queue.Entry{{TaskID: "kw-7", Since: now}}}
+	f.page.Identity = func() IdentityMap {
+		return IdentityMap{
+			AccountOwners: map[string]string{"jkjamies-app": "jkjamies", "corp-pat": "jkjamies_corp"},
+			RepoAccounts:  map[string]string{"kodalitywasm": "jkjamies-app"},
+			RepoFullNames: map[string]string{"kodalitywasm": "jkjamies/KodalityWasm"},
+		}
+	}
 	s := &setupFake{
 		state: SetupState{
-			GitHub: GitHubState{Login: "jkjamies", Owner: "jkjamies", Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
+			Accounts: []GitHubAccountState{
+				{ID: "jkjamies-app", AuthMode: "app", Login: "jkjamies", Owner: "jkjamies", ClientID: "Iv23liTEST", CommitAuthor: "bot", BoundRepos: 1, Renews: now.Add(time.Hour), Lasts: now.Add(30 * 24 * time.Hour)},
+				{ID: "corp-pat", AuthMode: "token", Owner: "jkjamies_corp", BoundRepos: 0},
+			},
+			Defaults: GitHubDefaultsState{MaxRounds: "5", CapLabel: "needs-human", ReviewBots: "coderabbitai[bot]"},
 			Jira: JiraState{
 				Site:       "https://acme.atlassian.net",
 				Email:      "me@acme.com",
@@ -110,8 +121,11 @@ func everyPage(t *testing.T) map[string]string {
 				Discovered: []tickets.JiraProject{{Key: "PROJ", Name: "Example Project"}, {Key: "KW", Name: "KodalityWasm"}},
 				HasToken:   true,
 			},
-			Repos: []RepoState{{Name: "kodalitywasm", CloneURL: "git@github.com:jkjamies/KodalityWasm.git", Base: "main",
-				Checks: []string{"test: npm test"}, Tickets: true, Sandboxed: true, Problem: "a <b>problem</b>"}},
+			Repos: []RepoState{
+				{Name: "kodalitywasm", Account: "jkjamies-app", AccountOwner: "jkjamies", FullName: "jkjamies/KodalityWasm", CloneURL: "https://github.com/jkjamies/KodalityWasm.git", Base: "main",
+					Checks: []string{"test: npm test"}, Tickets: true, Sandboxed: true, Problem: "a <b>problem</b>"},
+				{Name: "shared-repo", FullName: "org/shared-repo", Ambiguous: true},
+			},
 			Schedules: []ScheduleState{{ID: "kt-to-go", Repo: "kodalitywasm", Title: "Migrate next Kotlin package to Go", Prompt: "Port next", Cadence: "daily", At: "09:00", When: "daily at 09:00", PR: true}},
 			Hydrator: HydratorState{
 				DefaultFileMB: 50, DefaultTotalMB: 200, DefaultFiles: 25,
@@ -152,13 +166,15 @@ func everyPage(t *testing.T) map[string]string {
 		"edit":         f.get(t, key+"setup/edit?kind=orchestrator").Body.String(),
 		"schedule":     f.get(t, key+"setup/schedule").Body.String(),
 	}
-	s.state.GitHub.AuthMode = "token"
-	pages["setup token"] = f.get(t, key+"setup").Body.String()
-	s.state.GitHub.AuthMode = "app"
-	for _, l := range []LoginState{{Status: "waiting", Code: "WDJB-MJHT", URL: "https://github.com/login/device", Expires: now}, {Status: "done", Login: "jkjamies"},
-		{Status: "failed", Problem: "expired"}, {}} {
+	pages["setup needs-account"] = f.get(t, key+"setup?account="+AccountFilterNeeds).Body.String()
+	for _, l := range []LoginState{
+		{AccountID: "jkjamies-app", Owner: "jkjamies", Status: "waiting", Code: "WDJB-MJHT", URL: "https://github.com/login/device", Expires: now},
+		{AccountID: "jkjamies-app", Owner: "jkjamies", Status: "done", Login: "jkjamies"},
+		{AccountID: "jkjamies-app", Owner: "jkjamies", Status: "failed", Problem: "expired"},
+		{AccountID: "jkjamies-app", Owner: "jkjamies"},
+	} {
 		s.login = l
-		pages["login "+l.Status] = f.get(t, key+"setup/login").Body.String()
+		pages["login "+l.Status] = f.get(t, key+"setup/login?account=jkjamies-app").Body.String()
 	}
 	pages["restart"] = f.post(t, key+"setup/restart", nil, nil).Body.String()
 	pages["stop"] = f.post(t, key+"setup/stop", nil, nil).Body.String()

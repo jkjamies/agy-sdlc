@@ -189,16 +189,19 @@ func TestMultiAccountAuthRequiresAccountFlag(t *testing.T) {
 		t.Fatalf("logout --account alice-app = %d, %v", code, err)
 	}
 
-	// Setup page fails closed on 2+ accounts until Step 3 UI lands.
+	// Setup page exposes every configured account and requires an account ID for StartLogin when 2+ exist.
 	s := &setup{e: e}
-	if st := s.State().GitHub; !strings.Contains(st.Problem, "2 GitHub accounts") {
-		t.Fatalf("Setup State with 2 accounts = %+v; want multi-account message", st)
+	if st := s.State(); len(st.Accounts) != 2 || st.AccountsProblem != "" {
+		t.Fatalf("Setup State with 2 accounts = %+v, problem=%q; want 2 accounts", st.Accounts, st.AccountsProblem)
 	}
-	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormMode, AuthMode: app.AuthToken}); !errors.Is(err, app.ErrAccountRequired) {
-		t.Fatalf("s.App with 2 accounts = %v; want ErrAccountRequired", err)
+	if err := s.StartLogin(t.Context(), ""); !errors.Is(err, app.ErrAccountRequired) {
+		t.Fatalf("s.StartLogin with empty account and 2 accounts = %v; want ErrAccountRequired", err)
 	}
-	if err := s.StartLogin(t.Context()); !errors.Is(err, app.ErrAccountRequired) {
-		t.Fatalf("s.StartLogin with 2 accounts = %v; want ErrAccountRequired", err)
+	if _, err := s.AccountEdit(t.Context(), page.AccountForm{ID: "bob-app", AuthMode: app.AuthToken, Owner: "bob"}); err != nil {
+		t.Fatalf("s.AccountEdit(bob-app -> token) = %v", err)
+	}
+	if err := s.StartLogin(t.Context(), "bob-app"); err == nil || !strings.Contains(err.Error(), "token mode") {
+		t.Fatalf("s.StartLogin on token-mode account = %v; want token mode refusal", err)
 	}
 }
 

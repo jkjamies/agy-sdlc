@@ -78,7 +78,7 @@ func loginCmd(args []string) (int, error) {
 		if err != nil {
 			return 1, fmt.Errorf("the token: %w", err)
 		}
-		t, err := saveToken(ctx, acctPath, a, acct.Owner, path, raw)
+		t, err := e.saveToken(ctx, acctPath, a, acct.Owner, path, raw)
 		if err != nil {
 			return 1, err
 		}
@@ -161,9 +161,34 @@ func (e *env) saveDeviceLogin(ctx context.Context, acctPath string, a githubauth
 
 // saveToken checks a personal access token with GitHub and, when it is the
 // owner's, saves it as the login at path under the renewal lock, first
+// re-reading acctPath so a concurrent switch to app mode, another owner,
+// another API origin, or a different login path isn't overwritten.
+func (e *env) saveToken(ctx context.Context, acctPath string, a githubauth.App, owner, path, raw string) (githubauth.Tokens, error) {
+	return saveTokenWith(ctx, acctPath, a, owner, path, raw, func(cur app.Account) error {
+		if curApp := cur.GitHubApp(); normalizedAPIOrigin(curApp.API) != normalizedAPIOrigin(a.API) {
+			return errors.New("the account's API URL changed while verifying the token, so it wasn't saved; try again")
+		}
+		ids, listErr := listAccountFiles(app.AccountsDir(e.appPath))
+		if listErr != nil {
+			return fmt.Errorf("verified the token, but couldn't verify configured accounts: %w", listErr)
+		}
+		wantPath := e.loginFile(cur.LoginPath(), len(ids))
+		if filepath.Clean(wantPath) != filepath.Clean(path) {
+			return errors.New("the account's login path changed while verifying the token, so it wasn't saved; try again")
+		}
+		return nil
+	})
+}
+
+// saveToken checks a personal access token with GitHub and, when it is the
+// owner's, saves it as the login at path under the renewal lock, first
 // re-reading acctPath so a concurrent switch to app mode or another owner isn't
 // overwritten.
 func saveToken(ctx context.Context, acctPath string, a githubauth.App, owner, path, raw string) (githubauth.Tokens, error) {
+	return saveTokenWith(ctx, acctPath, a, owner, path, raw, nil)
+}
+
+func saveTokenWith(ctx context.Context, acctPath string, a githubauth.App, owner, path, raw string, checkDest func(app.Account) error) (githubauth.Tokens, error) {
 	t, err := verifyOwnerToken(ctx, a, owner, raw)
 	if err != nil {
 		return githubauth.Tokens{}, err
@@ -186,6 +211,11 @@ func saveToken(ctx context.Context, acctPath string, a githubauth.App, owner, pa
 	}
 	if !strings.EqualFold(t.Login, cur.Owner) {
 		return githubauth.Tokens{}, fmt.Errorf("that token belongs to %s, and account %s acts only as its owner, %s", t.Login, cur.ID, cur.Owner)
+	}
+	if checkDest != nil {
+		if err := checkDest(cur); err != nil {
+			return githubauth.Tokens{}, err
+		}
 	}
 	prev, readErr := snapshotLogin(path)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
@@ -263,51 +293,63 @@ func logoutCmd(args []string) (int, error) {
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
+	said, err := e.logoutAccount(*accountFlag)
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(said)
+	return 0, nil
+}
+
+func (e *env) logoutAccount(accountFlag string) (string, error) {
 	var acctPath string
 	configured := ""
 	if e.loginPath == "" {
-		_, ap, err := e.resolveTargetAccount(*accountFlag)
+		_, ap, err := e.resolveTargetAccount(accountFlag)
 		if err != nil {
-			return 1, err
+			return "", err
 		}
 		acctPath = ap
 		if configured, err = app.LoginFileFor(acctPath); err != nil {
-			return 1, fmt.Errorf("can't find the login to forget, so name it with --github-login: %w", err)
+			return "", fmt.Errorf("can't find the login to forget, so name it with --github-login: %w", err)
 		}
-	} else if *accountFlag != "" {
-		if !app.ValidAccountID(*accountFlag) {
-			return 1, fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", *accountFlag)
+	} else if accountFlag != "" {
+		if !app.ValidAccountID(accountFlag) {
+			return "", errInvalidAccountID
 		}
 		ids, listErr := listAccountFiles(app.AccountsDir(e.appPath))
 		if listErr != nil {
-			return 1, listErr
+			return "", listErr
 		}
 		if len(ids) > 1 {
-			return 1, fmt.Errorf("--github-login applies only when one account is configured (%d accounts exist); omit --github-login with --account", len(ids))
+			return "", fmt.Errorf("--github-login applies only when one account is configured (%d accounts exist); omit --github-login with --account", len(ids))
 		}
-		acctPath = app.AccountPath(e.appPath, *accountFlag)
+		acctPath = app.AccountPath(e.appPath, accountFlag)
 	}
-	path := e.loginFile(configured, 1)
+	return e.forgetLogin(e.loginFile(configured, 1), acctPath)
+}
+
+func (e *env) forgetLogin(path, acctPath string) (string, error) {
 	loginStore := githubauth.Store{Path: path}
 	lockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	release, lockErr := (githubauth.Source{Store: loginStore}).Lock(lockCtx)
 	cancel()
 	if lockErr != nil {
-		return 1, fmt.Errorf("couldn't lock the login while a renewal is running; try logout again in a moment: %w", lockErr)
+		return "", fmt.Errorf("couldn't lock the login while a renewal is running; try logout again in a moment: %w", lockErr)
 	}
 	defer release()
 	if err := loginStore.Remove(); err != nil {
-		return 1, err
+		return "", err
 	}
-	_ = (app.RepoCache{Path: app.RepoCachePathFor(path)}).Clear()
+	if err := (app.RepoCache{Path: app.RepoCachePathFor(path)}).Clear(); err != nil {
+		return "", fmt.Errorf("removed the saved login, but couldn't remove the cached repositories; log out again to retry cleanup: %w", err)
+	}
 	if acctPath != "" {
 		if acct, err := app.LoadAccount(acctPath); err == nil && acct.IsTokenAuth() {
-			fmt.Println("Logged out here. The personal access token stays active on GitHub until you revoke it: https://github.com/settings/personal-access-tokens")
-			return 0, nil
+			return "Logged out here. The personal access token stays active on GitHub until you revoke it: https://github.com/settings/personal-access-tokens", nil
 		}
 	}
-	fmt.Println("Logged out here. The App stays authorized on GitHub until you revoke it: https://github.com/settings/apps/authorizations")
-	return 0, nil
+	return "Logged out here. The App stays authorized on GitHub until you revoke it: https://github.com/settings/apps/authorizations", nil
 }
 
 // whoamiCmd says whose the GitHub login is for one account, renewing it first

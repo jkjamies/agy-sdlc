@@ -49,6 +49,9 @@ func TestLiveRepoSearchViewPillsAndSmoothStarInABrowser(t *testing.T) {
 	}
 	f.page.Setup.NotifyOn = func(on bool) (string, error) {
 		s.notifyOn = append(s.notifyOn, on)
+		if len(s.notifyOn) == 2 {
+			return "", fmt.Errorf("refused notifications switch")
+		}
 		s.state.Notify = on
 		return "Done.", s.err
 	}
@@ -60,10 +63,6 @@ func TestLiveRepoSearchViewPillsAndSmoothStarInABrowser(t *testing.T) {
 			}
 		}
 		return "Inferred " + repo + "'s toolchain (vet, test).", s.err
-	}
-	f.page.Setup.App = func(_ context.Context, form AppForm) (string, error) {
-		s.apps = append(s.apps, form)
-		return "", fmt.Errorf("refused mode switch")
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -204,11 +203,11 @@ document.body.dataset.probeInferTab = document.getElementById("repo-tab-limits-b
 document.body.dataset.probeInferBase = document.getElementById("repo-base-beta-api")?.value ?? "";
 document.body.dataset.probeInferMinorThreshold = document.getElementById("repo-minor-threshold-beta-api")?.value ?? "";
 document.body.dataset.probeInferMaxTokens = document.getElementById("repo-max-tokens-beta-api")?.value ?? "";
-// 6. A refused GitHub mode switch (409) reverts the switch and keeps the active panel
-const ghSwitch = document.querySelector('section[aria-label="GitHub"] button.switch');
-const ghForm = ghSwitch.closest("form");
-ghSwitch.click();
-await until(() => !ghForm.dataset.busy, "refused github mode switch");
+// 6. A refused Notifications switch (409) reverts the switch and keeps the active panel
+const notifySwitch = document.querySelector('section[aria-label="Notifications"] button.switch');
+const notifyForm = notifySwitch.closest("form");
+notifySwitch.click();
+await until(() => !notifyForm.dataset.busy, "refused notifications switch");
 const visible = Array.from(document.querySelectorAll("li.repo-item:not([hidden])")).map((el) => el.dataset.repo);
 document.body.dataset.probeAlive = window.__pageAlive ?? "reloaded";
 document.body.dataset.probeVisible = visible.join(",");
@@ -228,11 +227,11 @@ document.body.dataset.probeNotify = document.querySelector('section[aria-label="
 document.body.dataset.probeJiraEmail = document.getElementById("jira-email")?.value ?? "";
 document.body.dataset.probeTeamsWebhook = document.getElementById("teams-webhook")?.value ?? "";
 document.body.dataset.probeTeamsOpen = String(document.querySelector('section[aria-label="Teams"] details.more')?.open ?? false);
-document.body.dataset.probeGhChecked = document.querySelector('section[aria-label="GitHub"] button.switch')?.getAttribute("aria-checked") ?? "";
-document.body.dataset.probeGhOn = document.querySelector('section[aria-label="GitHub"] button.switch')?.classList.contains("on") ? "yes" : "no";
-document.body.dataset.probeGhProblem = document.querySelector("main > p.banner.problem")?.textContent ?? "";
-document.body.dataset.probeGhAlertRole = document.querySelector("main > p.banner.problem")?.getAttribute("role") ?? "";
-document.body.dataset.probeGhLocalProblem = document.querySelector('section[aria-label="GitHub"] p.async-problem')?.textContent ?? "";
+document.body.dataset.probeRefusedChecked = document.querySelector('section[aria-label="Notifications"] button.switch')?.getAttribute("aria-checked") ?? "";
+document.body.dataset.probeRefusedOn = document.querySelector('section[aria-label="Notifications"] button.switch')?.classList.contains("on") ? "yes" : "no";
+document.body.dataset.probeRefusedProblem = document.querySelector("main > p.banner.problem")?.textContent ?? "";
+document.body.dataset.probeRefusedAlertRole = document.querySelector("main > p.banner.problem")?.getAttribute("role") ?? "";
+document.body.dataset.probeRefusedLocalProblem = document.querySelector('section[aria-label="Notifications"] p.async-problem')?.textContent ?? "";
 `
 			for k, v := range rec.Header() {
 				if k == "Content-Length" {
@@ -324,11 +323,11 @@ document.body.dataset.probeGhLocalProblem = document.querySelector('section[aria
 		`data-probe-jira-email="unsaved@acme.com"`,
 		`data-probe-teams-webhook="https://example.powerplatform.com/unsaved"`,
 		`data-probe-teams-open="true"`,
-		`data-probe-gh-checked="false"`,
-		`data-probe-gh-on="no"`,
-		`data-probe-gh-problem="refused mode switch"`,
-		`data-probe-gh-alert-role="alert"`,
-		`data-probe-gh-local-problem="refused mode switch"`,
+		`data-probe-refused-checked="true"`,
+		`data-probe-refused-on="yes"`,
+		`data-probe-refused-problem="refused notifications switch"`,
+		`data-probe-refused-alert-role="alert"`,
+		`data-probe-refused-local-problem="refused notifications switch"`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("live search + smooth toggles + infer probe lacks %s\n%.1200s", want, out)
@@ -337,7 +336,7 @@ document.body.dataset.probeGhLocalProblem = document.querySelector('section[aria
 	if !slices.Equal(stars, []string{"beta-api+", "gamma-api-"}) || !slices.Equal(tix, []string{"beta-api+"}) || !slices.Equal(revs, []string{"beta-api-", "gamma-api-", "gamma-api+"}) || !slices.Equal(deeps, []string{"beta-api-", "gamma-api-"}) || !slices.Equal(vers, []string{"beta-api+"}) {
 		t.Errorf("repo switch calls = stars=%v tix=%v revs=%v deeps=%v vers=%v", stars, tix, revs, deeps, vers)
 	}
-	if !slices.Equal(inf, []string{"beta-api"}) || !slices.Equal(scheds, []string{"kt-to-go-"}) || !slices.Equal(notif, []bool{true}) || !slices.Equal(jiraOn, []bool{false}) || !slices.Equal(teamsOn, []bool{false}) {
+	if !slices.Equal(inf, []string{"beta-api"}) || !slices.Equal(scheds, []string{"kt-to-go-"}) || !slices.Equal(notif, []bool{true, false}) || !slices.Equal(jiraOn, []bool{false}) || !slices.Equal(teamsOn, []bool{false}) {
 		t.Errorf("setup action calls = inf=%v scheds=%v notif=%v jiraOn=%v teamsOn=%v", inf, scheds, notif, jiraOn, teamsOn)
 	}
 }
@@ -412,6 +411,7 @@ document.querySelector('button[form="repo-settings-beta-api"]').click();
 	mu.Unlock()
 	want := RepoForm{
 		Repo:           "beta-api",
+		AccountSet:     true,
 		Base:           "develop",
 		Model:          "gemini-4-argon",
 		MaxCheckFixes:  "4",
@@ -431,5 +431,193 @@ document.querySelector('button[form="repo-settings-beta-api"]').click();
 		if !strings.Contains(out, sub) {
 			t.Errorf("reloaded setup page after Save settings lacks %q:\n%.1200s", sub, out)
 		}
+	}
+}
+
+func TestMultiAccountManagementRepoDropdownAndAmbiguousBindInBrowser(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	s := &setupFake{state: SetupState{
+		Accounts: []GitHubAccountState{
+			{ID: "personal-app", AuthMode: "app", Login: "octocat", Owner: "octocat", ClientID: "Iv23liPERS", CommitAuthor: "bot", BoundRepos: 1},
+			{ID: "extra-pat", AuthMode: "token", Owner: "extra_user", BoundRepos: 0},
+		},
+		Defaults: GitHubDefaultsState{MaxRounds: "5", CapLabel: "needs-human", ReviewBots: "coderabbitai[bot]"},
+		Repos: []RepoState{
+			{Name: "personal-repo", Account: "personal-app", AccountOwner: "octocat", FullName: "octocat/personal-repo", Base: "main", Tickets: true},
+			{Name: "work-repo", Account: "work-pat", AccountOwner: "work_emu", FullName: "corp/work-repo", Base: "main", Tickets: true},
+			{Name: "shared-lib", FullName: "org/shared-lib", Base: "main", Ambiguous: true},
+		},
+	}}
+	f.withSetup(s, false)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.page.Addr = ln.Addr().String()
+	var mu sync.Mutex
+	var starAccountFilter string
+	probes := map[string]string{
+		"add": `
+document.querySelector('details[data-disclosure="acct-add"]').open = true;
+document.getElementById("acct-add-mode").value = "token";
+document.getElementById("acct-add-owner").value = "work_emu";
+document.getElementById("acct-add-id").value = "work-pat";
+document.querySelector('form[action$="/setup/account-add"] button.primary').click();
+`,
+		"edit": `
+document.querySelector('details[data-disclosure="acct-edit-personal-app"]').open = true;
+document.getElementById("acct-edit-personal-app-rounds").value = "9";
+document.querySelector('details[data-disclosure="acct-edit-personal-app"] button.primary').click();
+`,
+		"filter": `
+const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+const until = async (pred, label) => {
+	for (let i = 0; i < 200; i++) {
+		if (pred()) {
+			return;
+		}
+		await wait(15);
+	}
+	document.body.dataset.probeTimeout = label;
+};
+await until(() => document.documentElement.classList.contains("js"), "js init");
+const sel = document.getElementById("repo-account-filter");
+sel.value = "work-pat";
+sel.dispatchEvent(new Event("change", { bubbles: true }));
+await until(() => document.querySelectorAll("li.repo-item:not([hidden])").length === 1, "filter work-pat");
+document.body.dataset.probeWorkVisible = Array.from(document.querySelectorAll("li.repo-item:not([hidden])")).map((el) => el.dataset.repo).join(",");
+document.body.dataset.probeWorkAccount = new URLSearchParams(location.search).get("account") ?? "";
+const starForm = document.querySelector('[data-repo="work-repo"] form.repo-star-form');
+starForm.querySelector("button.star").click();
+await until(() => !starForm.dataset.busy && document.querySelector('[data-repo="work-repo"]')?.dataset.starred === "1", "star work-repo");
+document.body.dataset.probeAfterStarAccount = new URLSearchParams(location.search).get("account") ?? "";
+sel.value = "_needs-account";
+sel.dispatchEvent(new Event("change", { bubbles: true }));
+await until(() => document.querySelectorAll("li.repo-item:not([hidden])").length === 1 && document.querySelector('li.repo-item:not([hidden])')?.dataset.repo === "shared-lib", "filter needs-account");
+document.body.dataset.probeNeedsVisible = Array.from(document.querySelectorAll("li.repo-item:not([hidden])")).map((el) => el.dataset.repo).join(",");
+`,
+		"infer": `
+const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+const until = async (pred, label) => {
+	for (let i = 0; i < 200; i++) {
+		if (pred()) {
+			return;
+		}
+		await wait(15);
+	}
+	document.body.dataset.probeTimeout = label;
+};
+await until(() => document.documentElement.classList.contains("js"), "js init");
+const details = document.querySelector('[data-repo="shared-lib"] details.repo-settings');
+details.open = true;
+document.getElementById("repo-account-shared-lib").value = "work-pat";
+document.querySelector('button[form="repo-infer-shared-lib"]').click();
+await until(() => Boolean(document.querySelector("main > p.banner")?.textContent?.includes("Inferred shared-lib")), "infer shared-lib");
+document.body.dataset.probeInferSettingsAccount = document.getElementById("repo-account-shared-lib")?.value ?? "";
+document.body.dataset.probeInferBannerAccount = document.getElementById("repo-bind-shared-lib")?.value ?? "";
+`,
+		"bind": `
+const sel = document.getElementById("repo-account-filter");
+sel.value = "_needs-account";
+sel.dispatchEvent(new Event("change", { bubbles: true }));
+document.getElementById("repo-bind-shared-lib").value = "work-pat";
+document.querySelector('[data-repo="shared-lib"] form.repo-bind-form button.primary').click();
+`,
+		"remove": `
+document.querySelector('details[data-disclosure="acct-rm-extra-pat"]').open = true;
+document.getElementById("acct-rm-force-extra-pat").checked = true;
+document.getElementById("acct-rm-secrets-extra-pat").checked = true;
+document.querySelector('details[data-disclosure="acct-rm-extra-pat"] button.danger').click();
+`,
+	}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if probe := r.URL.Query().Get("probe"); probe != "" && r.Method == http.MethodGet {
+			probeJS := probes[probe]
+			rec := httptest.NewRecorder()
+			mu.Lock()
+			f.page.ServeHTTP(rec, r)
+			mu.Unlock()
+			for k, v := range rec.Header() {
+				if k == "Content-Length" {
+					continue
+				}
+				if k == "Content-Security-Policy" && len(v) > 0 {
+					w.Header().Set(k, strings.Replace(v[0], "script-src "+scriptHash, "script-src "+scriptHash+" "+cspHash(probeJS), 1))
+					continue
+				}
+				w.Header()[k] = v
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), "</body>", `<script type="module">`+probeJS+`</script></body>`, 1)))
+			return
+		}
+		mu.Lock()
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/setup/star") {
+			_ = r.ParseForm()
+			starAccountFilter = r.PostForm.Get("account_filter")
+		}
+		f.page.ServeHTTP(w, r)
+		mu.Unlock()
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	base := "http://" + f.page.Addr + "/" + testKey + "/setup"
+	addOut := dumpDOM(t, browser, base+"?probe=add")
+	if !strings.Contains(addOut, `data-account-id="work-pat"`) {
+		t.Errorf("after Add account, reloaded page lacks work-pat card:\n%.1200s", addOut)
+	}
+	editOut := dumpDOM(t, browser, base+"?probe=edit")
+	if !strings.Contains(editOut, `id="acct-edit-personal-app-rounds" name="max_rounds" type="number" min="1" max="15" value="9"`) {
+		t.Errorf("after Edit account, reloaded page lacks updated max_rounds:\n%.1200s", editOut)
+	}
+	filterOut := dumpDOM(t, browser, base+"?probe=filter")
+	if strings.Contains(filterOut, `data-probe-timeout=`) {
+		t.Errorf("account dropdown filter probe timed out:\n%.1200s", filterOut)
+	}
+	for _, want := range []string{
+		`data-probe-work-visible="work-repo"`,
+		`data-probe-work-account="work-pat"`,
+		`data-probe-after-star-account="work-pat"`,
+		`data-probe-needs-visible="shared-lib"`,
+	} {
+		if !strings.Contains(filterOut, want) {
+			t.Errorf("account dropdown filter probe lacks %s:\n%.1200s", want, filterOut)
+		}
+	}
+	inferOut := dumpDOM(t, browser, base+"?account="+AccountFilterNeeds+"&probe=infer")
+	if strings.Contains(inferOut, `data-probe-timeout=`) {
+		t.Errorf("infer account preservation probe timed out:\n%.1200s", inferOut)
+	}
+	for _, want := range []string{
+		`data-probe-infer-settings-account="work-pat"`,
+		`data-probe-infer-banner-account=""`,
+	} {
+		if !strings.Contains(inferOut, want) {
+			t.Errorf("infer account preservation probe lacks %s:\n%.1200s", want, inferOut)
+		}
+	}
+	bindOut := dumpDOM(t, browser, base+"?account="+AccountFilterNeeds+"&probe=bind")
+	if !strings.Contains(bindOut, "Bound shared-lib to work-pat.") || !strings.Contains(bindOut, "No repositories currently need an account.") {
+		t.Errorf("after quick-bind, reloaded page lacks confirmation or preserved needs-account empty state:\n%.1200s", bindOut)
+	}
+	removeOut := dumpDOM(t, browser, base+"?probe=remove")
+	if strings.Contains(removeOut, `data-account-id="extra-pat"`) {
+		t.Errorf("after Remove account, extra-pat card still rendered:\n%.1200s", removeOut)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if starAccountFilter != "work-pat" {
+		t.Errorf("star POST account_filter = %q, want work-pat", starAccountFilter)
+	}
+	if len(s.accountAdds) != 1 || s.accountAdds[0].ID != "work-pat" || len(s.accountEdits) != 1 || s.accountEdits[0].MaxRounds != "9" {
+		t.Errorf("account add/edit calls = adds=%+v edits=%+v", s.accountAdds, s.accountEdits)
+	}
+	if !slices.Equal(s.repoBindings, []string{"shared-lib=work-pat"}) {
+		t.Errorf("repoBindings = %v, want [shared-lib=work-pat]", s.repoBindings)
+	}
+	if !slices.Equal(s.accountRemoves, []string{"extra-pat+force+secrets"}) {
+		t.Errorf("accountRemoves = %v, want [extra-pat+force+secrets]", s.accountRemoves)
 	}
 }

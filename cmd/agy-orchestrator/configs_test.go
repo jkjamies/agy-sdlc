@@ -402,23 +402,23 @@ func TestThePagesEditorKeepsCredentialsOutOfConfigs(t *testing.T) {
 	if _, err := s.SaveFile("orchestrator", "", `{"every": "1s"}`); err == nil {
 		t.Error("an edit serve wouldn't take was saved")
 	}
-	if said, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "13"}); err != nil || !strings.Contains(said, "Saved") {
-		t.Errorf("the App form = %q, %v", said, err)
+	if said, err := s.AccountEdit(context.Background(), page.AccountForm{ID: "jkjamies-app", AuthMode: "app", ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "13"}); err != nil || !strings.Contains(said, "Saved") {
+		t.Errorf("the account edit form = %q, %v", said, err)
 	}
-	if _, err := s.App(context.Background(), page.AppForm{ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot"}); err == nil || !strings.Contains(err.Error(), "unknown GitHub form") {
-		t.Errorf("an unknown GitHub form = %v; want a refusal", err)
+	if _, err := s.AccountEdit(context.Background(), page.AccountForm{ID: "jkjamies-app", ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot"}); err == nil || !strings.Contains(err.Error(), "auth mode") {
+		t.Errorf("an unknown auth mode = %v; want a refusal", err)
 	}
-	if st := s.State(); st.GitHub.MaxRounds != 13 {
-		t.Errorf("State().GitHub.MaxRounds = %d, want 13", st.GitHub.MaxRounds)
+	if st := s.State(); len(st.Accounts) != 1 || st.Accounts[0].MaxRounds != "13" {
+		t.Errorf("State().Accounts = %+v, want MaxRounds=13", st.Accounts)
 	}
-	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "99"}); err == nil {
-		t.Error("App(MaxRounds=99) succeeded")
+	if _, err := s.AccountEdit(context.Background(), page.AccountForm{ID: "jkjamies-app", AuthMode: "app", ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "99"}); err == nil {
+		t.Error("AccountEdit(MaxRounds=99) succeeded")
 	}
-	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: ""}); err != nil {
-		t.Errorf("App(MaxRounds=empty) = %v", err)
+	if _, err := s.AccountEdit(context.Background(), page.AccountForm{ID: "jkjamies-app", AuthMode: "app", ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: ""}); err != nil {
+		t.Errorf("AccountEdit(MaxRounds=empty) = %v", err)
 	}
-	if st := s.State(); st.GitHub.MaxRounds != 5 {
-		t.Errorf("State().GitHub.MaxRounds after clear = %d, want 5", st.GitHub.MaxRounds)
+	if st := s.State(); len(st.Accounts) != 1 || st.Accounts[0].MaxRounds != "" {
+		t.Errorf("State().Accounts after clear = %+v, want empty per-account override", st.Accounts)
 	}
 	if said, err := s.Repo(page.RepoForm{Repo: "demo", Base: "main", MaxCheckFixes: "4", MinorThreshold: "3", MaxTokens: "8000000", MaxDuration: "4h", SpendTokens: "80000000", SpendReviews: "70"}); err != nil || !strings.Contains(said, "Saved") {
 		t.Fatalf("s.Repo(limits) = %q, %v", said, err)
