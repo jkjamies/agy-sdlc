@@ -32,11 +32,11 @@ const query = `query($owner:String!,$repo:String!,$number:Int!){
       timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}
       readied: timelineItems(first:1,itemTypes:[READY_FOR_REVIEW_EVENT,CONVERT_TO_DRAFT_EVENT]){nodes{__typename}}
       reviews(last:100){nodes{author{login __typename} state submittedAt commit{oid} body comments(first:20){totalCount nodes{body}}}}
-      commits(last:100){nodes{commit{oid message authoredDate}}}
-      comments(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{fullDatabaseId author{login __typename} body createdAt updatedAt lastEditedAt}}
+      commits(last:100){nodes{commit{oid message authoredDate committedDate}}}
+      comments(first:100){totalCount pageInfo{hasNextPage endCursor} nodes{fullDatabaseId author{login __typename} body createdAt updatedAt lastEditedAt reactions(first:20){nodes{content createdAt user{login}}}}}
       reviewThreads(first:100){totalCount nodes{
         id isResolved path line originalLine
-        first: comments(first:1){nodes{...c reactions(first:20){nodes{content user{login}}}}}
+        first: comments(first:1){nodes{...c reactions(first:20){nodes{content createdAt user{login}}}}}
         recent: comments(last:30){nodes{...c}}
       }}
     }
@@ -47,7 +47,7 @@ fragment c on PullRequestReviewComment { fullDatabaseId author{login __typename}
 const commentsPageQuery = `query($owner:String!,$repo:String!,$number:Int!,$cursor:String!){
   repository(owner:$owner,name:$repo){
     pullRequest(number:$number){
-      comments(first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{fullDatabaseId author{login __typename} body createdAt updatedAt lastEditedAt}}
+      comments(first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{fullDatabaseId author{login __typename} body createdAt updatedAt lastEditedAt reactions(first:20){nodes{content createdAt user{login}}}}}
     }
   }
 }`
@@ -55,7 +55,7 @@ const commentsPageQuery = `query($owner:String!,$repo:String!,$number:Int!,$curs
 const commentsTailQuery = `query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){
     pullRequest(number:$number){
-      comments(last:100){totalCount nodes{fullDatabaseId author{login __typename} body createdAt updatedAt lastEditedAt}}
+      comments(last:100){totalCount nodes{fullDatabaseId author{login __typename} body createdAt updatedAt lastEditedAt reactions(first:20){nodes{content createdAt user{login}}}}}
     }
   }
 }`
@@ -86,8 +86,9 @@ type gqlComment struct {
 	LastEditedAt   *time.Time      `json:"lastEditedAt"`
 	Reactions      struct {
 		Nodes []struct {
-			Content string `json:"content"`
-			User    struct {
+			Content   string    `json:"content"`
+			CreatedAt time.Time `json:"createdAt"`
+			User      struct {
 				Login string `json:"login"`
 			} `json:"user"`
 		} `json:"nodes"`
@@ -121,7 +122,7 @@ func (c gqlComment) comment() Comment {
 		Edited:     c.LastEditedAt != nil,
 	}
 	for _, r := range c.Reactions.Nodes {
-		out.Reactions = append(out.Reactions, Reaction{Content: r.Content, User: r.User.Login})
+		out.Reactions = append(out.Reactions, Reaction{Content: r.Content, User: r.User.Login, CreatedAt: r.CreatedAt})
 	}
 	return out
 }
@@ -233,9 +234,10 @@ type gqlPullRequest struct {
 	Commits struct {
 		Nodes []struct {
 			Commit struct {
-				OID          string    `json:"oid"`
-				Message      string    `json:"message"`
-				AuthoredDate time.Time `json:"authoredDate"`
+				OID           string    `json:"oid"`
+				Message       string    `json:"message"`
+				AuthoredDate  time.Time `json:"authoredDate"`
+				CommittedDate time.Time `json:"committedDate"`
 			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"commits"`
@@ -287,7 +289,12 @@ func (g *gqlPullRequest) toPR(capLabel string, allComments []Comment, truncated 
 		pr.Reviews = append(pr.Reviews, r.review())
 	}
 	for _, c := range g.Commits.Nodes {
-		pr.Commits = append(pr.Commits, Commit{SHA: c.Commit.OID, Message: c.Commit.Message, AuthoredAt: c.Commit.AuthoredDate})
+		pr.Commits = append(pr.Commits, Commit{
+			SHA:         c.Commit.OID,
+			Message:     c.Commit.Message,
+			AuthoredAt:  c.Commit.AuthoredDate,
+			CommittedAt: c.Commit.CommittedDate,
+		})
 	}
 	for _, t := range g.ReviewThreads.Nodes {
 		pr.Threads = append(pr.Threads, t.thread())

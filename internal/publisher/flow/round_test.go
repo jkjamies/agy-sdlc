@@ -2766,6 +2766,33 @@ func TestPRRecordPinsAccountAndRefusesMismatch(t *testing.T) {
 	}
 }
 
+func TestPlanRoundPopulatesHumanReviewSnapshot(t *testing.T) {
+	t.Parallel()
+	pr := readyOnGitHub(reviewedSummary())
+	pr["reviewDecision"] = "APPROVED"
+	pr["mergeable"] = "MERGEABLE"
+	pr["reviews"] = map[string]any{"nodes": []any{
+		map[string]any{
+			"author":      map[string]any{"login": "alice", "__typename": "User"},
+			"state":       "APPROVED",
+			"submittedAt": time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339),
+			"commit":      map[string]any{"oid": sha},
+			"body":        "LGTM",
+			"comments":    map[string]any{"totalCount": 0, "nodes": []any{}},
+		},
+	}}
+	f := &fakeGitHub{t: t, pr: pr}
+	ac, cfg, dirs := appOn(t, f)
+	cfg.CodeRabbitOff = true
+	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
+	if err != nil {
+		t.Fatalf("PlanRound() = %v", err)
+	}
+	if p.HumanReview.Status != resolve.ReviewStatusReadyToMerge || !p.HumanReview.Approved || !p.HumanReview.ReadyToMerge {
+		t.Fatalf("Plan.HumanReview = %+v, want ready_to_merge", p.HumanReview)
+	}
+}
+
 func TestPRRecordScopedByOriginAndRepoIdentity(t *testing.T) {
 	t.Parallel()
 	f := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary())}

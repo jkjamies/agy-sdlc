@@ -329,6 +329,19 @@ orchestrator shows a notification ([notify](/modules/notify.md)) when:
   that broke would otherwise make every pull request unreviewed, unseen;
 - a record comes to `approval`: "KW-12 waits for your approval";
 - a draft goes ready for review: "KW-12 is ready for review", and why;
+- human PR review progress changes on a seeded open pull request (coalesced to
+  at most one alert per pass under macOS group `<id>.review`, paired with a
+  `Remark` in `History` that triggers a Teams thread reply when Teams is
+  enabled, filtering strictly to non-owner human `User` accounts):
+  `"is ready to merge"` (resetting `NotifiedReady` whenever `ReadyToMerge`
+  becomes false—such as during a check rerun—so recovery re-notifies while
+  repeated ready observations stay silent), `"has changes requested"`, or `"has new review feedback"`
+  (new `COMMENTED` review body, unbacked inline thread, follow-up thread reply
+  after an agent reply or endorsement, or top-level comment when newer than the
+  owner's last activity). Pre-existing and newly adopted or
+  re-adopted pull requests (`PRReview == nil` / `!Seeded`, cleared on `Drop`)
+  seed silently on first `PlanRound` observation without firing a burst of old
+  alerts, whereas newly published pull requests start `Seeded: true`;
 - tasks have waited 5 minutes in the queue with none running and no pause:
   "Nothing is taking tasks", and what to do, by what was meant to take
   them ([page](/modules/page.md)). It goes out once a stretch, which a task
@@ -337,8 +350,9 @@ orchestrator shows a notification ([notify](/modules/notify.md)) when:
 
 A record's notice goes out once, as the record changes, named by the
 ticket's key. With terminal-notifier installed, a click opens the pull
-request, or the ticket before there is one, and a later notice about the
-same ticket replaces the earlier one. One that can't be shown is reported
+request, or the ticket before there is one, and a later notice in the same
+group (`<id>` for record state notices, `<id>.review` for human PR review
+progress pings) replaces the earlier one in that group. One that can't be shown is reported
 with the pass's errors and holds nothing back. They are on by default on
 macOS, and `"notify": false` in the config turns them off. Elsewhere there
 are none.

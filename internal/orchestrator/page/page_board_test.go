@@ -397,3 +397,88 @@ func TestArchiveRouteWindowFiltersSearchAndPagination(t *testing.T) {
 		t.Errorf("HEAD /archive = %d, want 200", hw.Code)
 	}
 }
+
+func TestOpenPullRequestsSortByActionabilityAndRenderReviewPills(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+
+	mkOpen := func(id string, pr int, status string, unbacked int, updated time.Time) store.Record {
+		rec := record(id, store.Published, "Title "+id, "open")
+		rec.PR, rec.PRURL = pr, fmt.Sprintf("https://github.com/o/r/pull/%d", pr)
+		rec.Updated = updated
+		if status != "" {
+			rec.PRReview = &store.PRReview{Status: status, UnbackedThreads: unbacked, Seeded: true}
+		}
+		return rec
+	}
+
+	droppedPR := record("KW-DROP", store.Dropped, "Dropped PR", "dropped")
+	droppedPR.PR, droppedPR.PRURL = 10, "https://github.com/o/r/pull/10"
+	droppedPR.Updated = now // newest timestamp, but dropped ranks lowest in Open pull requests
+
+	waitingNeeds := record("KW-WAIT", store.Waiting, "Waiting agent", "needs owner")
+	waitingNeeds.PR, waitingNeeds.PRURL = 11, "https://github.com/o/r/pull/11"
+	waitingNeeds.PRReview = &store.PRReview{Status: store.ReviewStatusReadyToMerge, Seeded: true}
+
+	f.recs = []store.Record{
+		droppedPR,
+		waitingNeeds,
+		mkOpen("KW-DRAFT", 1, store.ReviewStatusDraft, 0, now.Add(-time.Minute)),
+		mkOpen("KW-NILREV", 8, "", 0, now.Add(-15*time.Minute)),
+		mkOpen("KW-UNKREV", 9, "other", 0, now.Add(-12*time.Minute)),
+		mkOpen("KW-WAITREV", 2, store.ReviewStatusWaitingForReview, 0, now.Add(-2*time.Minute)),
+		mkOpen("KW-COMMENT", 3, store.ReviewStatusNewComment, 0, now.Add(-3*time.Minute)),
+		mkOpen("KW-THREADS", 4, store.ReviewStatusUnbackedThreads, 2, now.Add(-4*time.Minute)),
+		mkOpen("KW-CHANGES", 5, store.ReviewStatusChangesRequested, 0, now.Add(-5*time.Minute)),
+		mkOpen("KW-READY-OLD", 6, store.ReviewStatusReadyToMerge, 0, now.Add(-10*time.Minute)),
+		mkOpen("KW-READY-NEW", 7, store.ReviewStatusReadyToMerge, 0, now.Add(-6*time.Minute)),
+	}
+
+	body := f.get(t, "/"+testKey+"/").Body.String()
+	_, afterNeeds, ok := strings.Cut(body, "<h2>Needs you</h2>")
+	if !ok {
+		t.Fatalf("missing Needs you section:\n%s", body)
+	}
+	needsSec, afterOpen, ok := strings.Cut(afterNeeds, "<h2>Open pull requests</h2>")
+	if !ok {
+		t.Fatalf("missing Open pull requests section:\n%s", body)
+	}
+	openSec, _, _ := strings.Cut(afterOpen, "<h2>")
+
+	// Needs you keeps waiting records with waiting pill, never human-review pills.
+	if !strings.Contains(needsSec, "KW-WAIT") || !strings.Contains(needsSec, `<span class="state waiting">waiting</span>`) {
+		t.Errorf("Needs you should keep KW-WAIT as waiting:\n%s", needsSec)
+	}
+	if strings.Contains(needsSec, "ready to merge") {
+		t.Errorf("Needs you leaked human-review pill:\n%s", needsSec)
+	}
+
+	// Open pull requests renders pills and orders by actionability, then Updated descending.
+	for _, want := range []string{
+		`<span class="state ready-to-merge">ready to merge</span>`,
+		`<span class="state changes-requested">changes requested</span>`,
+		`<span class="state unbacked-threads">2 unbacked threads</span>`,
+		`<span class="state new-comment">new comment</span>`,
+		`<span class="state waiting-review">waiting for review</span>`,
+		`<span class="state draft">draft</span>`,
+		`<span class="state published">published</span>`,
+		`<span class="state dropped">dropped</span>`,
+	} {
+		if !strings.Contains(openSec, want) {
+			t.Errorf("Open pull requests missing pill %q:\n%s", want, openSec)
+		}
+	}
+
+	order := []string{"KW-READY-NEW", "KW-READY-OLD", "KW-CHANGES", "KW-THREADS", "KW-COMMENT", "KW-WAITREV", "KW-UNKREV", "KW-NILREV", "KW-DRAFT", "KW-DROP"}
+	prevIdx := -1
+	for _, id := range order {
+		idx := strings.Index(openSec, id)
+		if idx < 0 {
+			t.Fatalf("Open pull requests missing %s:\n%s", id, openSec)
+		}
+		if idx <= prevIdx {
+			t.Fatalf("Open pull requests out of order at %s (idx=%d <= prev=%d):\n%s", id, idx, prevIdx, openSec)
+		}
+		prevIdx = idx
+	}
+}

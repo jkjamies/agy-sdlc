@@ -134,6 +134,16 @@ func (o *Orchestrator) tell(ctx context.Context, before, after store.Record) err
 // key. A click opens the pull request, or the ticket before there is one,
 // and a later notice about the record replaces this one.
 func (o *Orchestrator) notify(ctx context.Context, rec store.Record, what, message string) error {
+	return o.notifyGroup(ctx, rec, what, message, rec.ID)
+}
+
+// notifyReview sends a human PR review progress notification under a separate
+// macOS group so review pings do not overwrite unread "needs you" notices.
+func (o *Orchestrator) notifyReview(ctx context.Context, rec store.Record, what, message string) error {
+	return o.notifyGroup(ctx, rec, what, message, rec.ID+".review")
+}
+
+func (o *Orchestrator) notifyGroup(ctx context.Context, rec store.Record, what, message, group string) error {
 	if o.Notify == nil {
 		return nil
 	}
@@ -145,7 +155,7 @@ func (o *Orchestrator) notify(ctx context.Context, rec store.Record, what, messa
 	if link == "" {
 		link = rec.Ticket.URL
 	}
-	return o.Notify(ctx, notify.Notice{Subtitle: name + " " + what, Message: message, Link: link, Group: rec.ID})
+	return o.Notify(ctx, notify.Notice{Subtitle: name + " " + what, Message: message, Link: link, Group: group})
 }
 
 const defaultNoteDrainBudget = 15 * time.Second

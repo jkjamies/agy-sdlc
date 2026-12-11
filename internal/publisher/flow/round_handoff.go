@@ -72,6 +72,7 @@ func (rr *roundRunner) reconcilePendingHandoff(ctx context.Context, p Plan, pr r
 		return p, false, nil
 	}
 	if resolve.Unfinished(pr, policy) {
+		p.HumanReview = resolve.EvaluateHumanReview(pr, policy, resolve.Decision{Cap: true})
 		p, err = rr.handOff(ctx, p, pending, held)
 		return p, true, err
 	}

@@ -737,3 +737,44 @@ func TestValidIDAndDirEdgeCases(t *testing.T) {
 		t.Fatal("List(file root) succeeded, want error")
 	}
 }
+
+func TestPRReviewCloneEqualAndThreadDedup(t *testing.T) {
+	t.Parallel()
+	if !EqualPRReview(nil, nil) || EqualPRReview(nil, &PRReview{}) || ClonePRReview(nil) != nil {
+		t.Fatal("nil PRReview helpers did not behave cleanly")
+	}
+	orig := &PRReview{
+		Status:                     ReviewStatusReadyToMerge,
+		UnbackedThreads:            1,
+		Approved:                   true,
+		ReadyToMerge:               true,
+		Seeded:                     true,
+		NotifiedReady:              true,
+		NotifiedApprovedAt:         at(10),
+		NotifiedChangesRequestedAt: at(5),
+		NotifiedFeedbackAt:         at(8),
+		NotifiedCommentID:          42,
+		NotifiedThreadIDs:          []string{"T1"},
+	}
+	cp := ClonePRReview(orig)
+	if !EqualPRReview(orig, cp) {
+		t.Fatalf("EqualPRReview(orig, cp) = false")
+	}
+	cp.NotifiedThreadIDs[0] = "T2"
+	if EqualPRReview(orig, cp) {
+		t.Fatal("mutating cloned NotifiedThreadIDs aliased original")
+	}
+	merged := MergePRReviewThreadIDs([]string{"T1", "T2"}, []string{"T2", "", "T3"})
+	if !slices.Equal(merged, []string{"T1", "T2", "T3"}) {
+		t.Fatalf("MergePRReviewThreadIDs = %v", merged)
+	}
+	d := Dir{Root: t.TempDir()}
+	rec := Record{ID: "KW-PRR", State: Published, PR: 7, PRReview: orig}
+	if err := d.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := d.Get("KW-PRR")
+	if err != nil || !ok || !EqualPRReview(got.PRReview, orig) {
+		t.Fatalf("round-trip PRReview = %+v, %v, %v", got.PRReview, ok, err)
+	}
+}

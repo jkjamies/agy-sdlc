@@ -201,7 +201,7 @@ func approvalTime(pr PR, p Policy) (time.Time, bool) {
 	}
 	byUser := map[string]verdict{}
 	for _, r := range pr.Reviews {
-		if r.AuthorType == "Bot" || agentReview(r, p) {
+		if !humanReviewer(r.Author, r.AuthorType, p) || agentReview(r, p) {
 			continue
 		}
 		key := strings.ToLower(strings.TrimSpace(r.Author))

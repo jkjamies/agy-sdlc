@@ -573,7 +573,7 @@ func TestFetch(t *testing.T) {
 	  "readied":{"nodes":[{"__typename":"ReadyForReviewEvent"}]},
 	  "reviews":{"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"state":"COMMENTED","submittedAt":"2026-10-13T12:04:00Z","commit":{"oid":"abc"},
 	                       "body":"","comments":{"totalCount":2,"nodes":[{"body":"x"},{"body":"y"}]}}]},
-	  "commits":{"nodes":[{"commit":{"oid":"abc","message":"m","authoredDate":"2026-10-13T12:00:00Z"}}]},
+	  "commits":{"nodes":[{"commit":{"oid":"abc","message":"m","authoredDate":"2026-10-13T12:00:00Z","committedDate":"2026-10-13T12:01:00Z"}}]},
 	  "comments":{"nodes":[{"databaseId":5,"author":{"login":"coderabbitai","__typename":"Bot"},"body":"hi","createdAt":"2026-10-13T12:03:00Z","updatedAt":"2026-10-13T12:06:00Z"}]},
 	  "reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","isResolved":false,"path":"a.ts","line":null,"originalLine":9,
 	    "first":{"nodes":[{"databaseId":1,"author":{"login":"jkjamies"},"body":"a","createdAt":"2026-10-13T12:01:00Z"}]},
@@ -583,7 +583,7 @@ func TestFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !pr.CapLabeledAt.Equal(at(5)) || pr.ThreadsTruncated || len(pr.Comments) != 1 || !pr.Commits[0].AuthoredAt.Equal(at(0)) || pr.MergeState != "BEHIND" || pr.Mergeable != "MERGEABLE" || pr.BaseSHA != "def" || pr.ReviewDecision != "APPROVED" {
+	if !pr.CapLabeledAt.Equal(at(5)) || pr.ThreadsTruncated || len(pr.Comments) != 1 || !pr.Commits[0].AuthoredAt.Equal(at(0)) || !pr.Commits[0].CommittedAt.Equal(at(1)) || pr.MergeState != "BEHIND" || pr.Mergeable != "MERGEABLE" || pr.BaseSHA != "def" || pr.ReviewDecision != "APPROVED" {
 		t.Fatalf("Fetch() = %+v", pr)
 	}
 	// What a draft's decision reads: its ID and state, whether it was ready
@@ -1248,10 +1248,10 @@ func TestATeammatesCommentWaitsForTheOwnerOrCodeRabbit(t *testing.T) {
 		how  string // "" when the thread starts nothing
 	}{
 		{"alone", thread(ask), ""},
-		{"the owner's 👍", withReactions(thread(ask), Reaction{"THUMBS_UP", "jkjamies"}), "the owner reacted 👍 to it"},
-		{"the owner's ❤️", withReactions(thread(ask), Reaction{"HEART", "JKJamies"}), "the owner reacted ❤️ to it"},
-		{"the owner's 😄", withReactions(thread(ask), Reaction{"LAUGH", "jkjamies"}), ""},
-		{"someone else's 👍", withReactions(thread(ask), Reaction{"THUMBS_UP", "intern"}), ""},
+		{"the owner's 👍", withReactions(thread(ask), Reaction{Content: "THUMBS_UP", User: "jkjamies"}), "the owner reacted 👍 to it"},
+		{"the owner's ❤️", withReactions(thread(ask), Reaction{Content: "HEART", User: "JKJamies"}), "the owner reacted ❤️ to it"},
+		{"the owner's 😄", withReactions(thread(ask), Reaction{Content: "LAUGH", User: "jkjamies"}), ""},
+		{"someone else's 👍", withReactions(thread(ask), Reaction{Content: "THUMBS_UP", User: "intern"}), ""},
 		{"the owner's reply", thread(ask, asUser(comment(3, "jkjamies", "yes, do that"))), "the owner replied in this thread"},
 		{"the agent's reply", thread(ask, agentSays(3, "Fixed in abc.")), ""},
 		{"CodeRabbit's reply", thread(ask, comment(3, "coderabbitai", "Agreed.")), "CodeRabbit replied in this thread"},
@@ -1287,7 +1287,7 @@ func TestCodeRabbitBacksOnlyATeammatesThread(t *testing.T) {
 		t.Fatalf("Decide() = %+v", d)
 	}
 	// The owner can back anyone's.
-	pr.Threads = []Thread{withReactions(thread(ask), Reaction{"THUMBS_UP", "jkjamies"})}
+	pr.Threads = []Thread{withReactions(thread(ask), Reaction{Content: "THUMBS_UP", User: "jkjamies"})}
 	if d := Decide(pr, teammatePolicy()); !d.Act {
 		t.Fatalf("Decide() = %+v", d)
 	}
@@ -1295,16 +1295,20 @@ func TestCodeRabbitBacksOnlyATeammatesThread(t *testing.T) {
 
 func TestReactionsAreReadForTheFirstComment(t *testing.T) {
 	t.Parallel()
-	if !strings.Contains(query, "first: comments(first:1){nodes{...c reactions(first:20){nodes{content user{login}}}}}") {
+	if !strings.Contains(query, "first: comments(first:1){nodes{...c reactions(first:20){nodes{content createdAt user{login}}}}}") {
 		t.Fatal("the query doesn't read the first comment's reactions")
+	}
+	if !strings.Contains(query, "reactions(first:20){nodes{content createdAt user{login}}}") || !strings.Contains(commentsPageQuery, "reactions(first:20){nodes{content createdAt user{login}}}") || !strings.Contains(commentsTailQuery, "reactions(first:20){nodes{content createdAt user{login}}}") {
+		t.Fatal("comment queries don't read reactions with createdAt")
 	}
 	var c gqlComment
 	raw := `{"databaseId":1,"author":{"login":"intern","__typename":"User"},"body":"x",` +
-		`"reactions":{"nodes":[{"content":"THUMBS_UP","user":{"login":"jkjamies"}}]}}`
+		`"reactions":{"nodes":[{"content":"THUMBS_UP","createdAt":"2026-10-13T12:08:00Z","user":{"login":"jkjamies"}}]}}`
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.comment().Reactions; len(got) != 1 || got[0] != (Reaction{"THUMBS_UP", "jkjamies"}) {
+	got := c.comment().Reactions
+	if len(got) != 1 || got[0].Content != "THUMBS_UP" || got[0].User != "jkjamies" || !got[0].CreatedAt.Equal(at(8)) {
 		t.Fatalf("reactions = %+v", got)
 	}
 }

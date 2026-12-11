@@ -312,6 +312,7 @@ func changed(a, b store.Record) bool {
 		!slices.Equal(a.PRReviewHeadSHAs, b.PRReviewHeadSHAs) ||
 		!slices.Equal(a.PRReviewThreadIDs, b.PRReviewThreadIDs) ||
 		!slices.Equal(a.PRReviewDispositions, b.PRReviewDispositions) ||
+		!store.EqualPRReview(a.PRReview, b.PRReview) ||
 		!a.OwnerActivityAt.Equal(b.OwnerActivityAt) || !a.ReadFailingSince.Equal(b.ReadFailingSince) || a.CancelPending != b.CancelPending ||
 		a.UnlabelPending != b.UnlabelPending || a.SuppressRepickup != b.SuppressRepickup || !a.RetryAfter.Equal(b.RetryAfter)
 }

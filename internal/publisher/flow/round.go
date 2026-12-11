@@ -65,6 +65,9 @@ type Plan struct {
 	// ReviewTelemetry reports newly observed CodeRabbit PR review heads and
 	// bot thread severities seen while reading the pull request.
 	ReviewTelemetry PRReviewObservation
+	// HumanReview summarizes human reviewer progress and approval readiness
+	// on the pull request using structured facts only.
+	HumanReview resolve.HumanReview
 }
 
 // RoundOptions adjusts how PlanRoundWith evaluates a pull request.
@@ -204,6 +207,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		d.Seq = rec.RoundSeq
 	}
 	p.Decision, p.Reason = d, d.Reason
+	p.HumanReview = resolve.EvaluateHumanReview(pr, policy, d)
 	if !decisionActs(d) {
 		return rr.complete(p)
 	}

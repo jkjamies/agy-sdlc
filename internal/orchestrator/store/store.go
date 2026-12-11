@@ -173,6 +173,9 @@ type Record struct {
 	PRReviewHeadSHAs     []string        `json:"pr_review_head_shas,omitempty"`
 	PRReviewThreadIDs    []string        `json:"pr_review_thread_ids,omitempty"`
 	PRReviewDispositions []string        `json:"pr_review_dispositions,omitempty"`
+	// PRReview tracks the latest structured human-review status and alert
+	// watermarks for an open pull request without storing raw comment bodies.
+	PRReview *PRReview `json:"pr_review,omitempty"`
 	// Pruned says the files its tasks left were cleared, some days after it
 	// finished. The record itself stays, so the ticket never starts again.
 	Pruned bool `json:"pruned,omitempty"`
@@ -267,6 +270,65 @@ const (
 type PRReviewEvent struct {
 	At    time.Time        `json:"at"`
 	Stats task.ReviewStats `json:"stats"`
+}
+
+// Human-review statuses persisted on PRReview.Status.
+const (
+	ReviewStatusDraft            = "draft"
+	ReviewStatusWaitingForReview = "waiting_for_review"
+	ReviewStatusChangesRequested = "changes_requested"
+	ReviewStatusUnbackedThreads  = "unbacked_threads"
+	ReviewStatusNewComment       = "new_comment"
+	ReviewStatusReadyToMerge     = "ready_to_merge"
+)
+
+// PRReview persists structured human-review status and notification watermarks
+// for an open pull request without storing untrusted comment text.
+type PRReview struct {
+	Status                     string    `json:"status,omitempty"`
+	UnbackedThreads            int       `json:"unbacked_threads,omitempty"`
+	Approved                   bool      `json:"approved,omitempty"`
+	ReadyToMerge               bool      `json:"ready_to_merge,omitempty"`
+	Seeded                     bool      `json:"seeded,omitempty"`
+	NotifiedReady              bool      `json:"notified_ready,omitempty"`
+	NotifiedApprovedAt         time.Time `json:"notified_approved_at,omitzero"`
+	NotifiedChangesRequestedAt time.Time `json:"notified_changes_requested_at,omitzero"`
+	NotifiedFeedbackAt         time.Time `json:"notified_feedback_at,omitzero"`
+	NotifiedCommentID          int64     `json:"notified_comment_id,omitempty"`
+	NotifiedThreadIDs          []string  `json:"notified_thread_ids,omitempty"`
+}
+
+// ClonePRReview returns a deep copy of p, or nil when p is nil.
+func ClonePRReview(p *PRReview) *PRReview {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.NotifiedThreadIDs = slices.Clone(p.NotifiedThreadIDs)
+	return &cp
+}
+
+// EqualPRReview reports whether a and b hold identical human-review snapshots and watermarks.
+func EqualPRReview(a, b *PRReview) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Status == b.Status &&
+		a.UnbackedThreads == b.UnbackedThreads &&
+		a.Approved == b.Approved &&
+		a.ReadyToMerge == b.ReadyToMerge &&
+		a.Seeded == b.Seeded &&
+		a.NotifiedReady == b.NotifiedReady &&
+		a.NotifiedApprovedAt.Equal(b.NotifiedApprovedAt) &&
+		a.NotifiedChangesRequestedAt.Equal(b.NotifiedChangesRequestedAt) &&
+		a.NotifiedFeedbackAt.Equal(b.NotifiedFeedbackAt) &&
+		a.NotifiedCommentID == b.NotifiedCommentID &&
+		slices.Equal(a.NotifiedThreadIDs, b.NotifiedThreadIDs)
+}
+
+// MergePRReviewThreadIDs appends new non-empty thread IDs into existing, bounded to maxPRReviewDedup.
+func MergePRReviewThreadIDs(existing, added []string) []string {
+	return appendUniqueCapped(existing, added, maxPRReviewDedup)
 }
 
 // Run stages recorded on Run.Stage.

@@ -133,6 +133,11 @@ details.errors ul{margin:.5rem 0 0;padding-left:1.25rem;color:var(--muted)}
 .state.approval,.state.waiting,.state.dropped,.state.warn,.glyph.approval,.glyph.waiting,.glyph.dropped{--c:var(--need)}
 .state.found,.state.triaged,.state.planned,.state.queued,.state.fixing,.state.verified,.glyph.found,.glyph.triaged,.glyph.planned,.glyph.queued,.glyph.fixing,.glyph.verified{--c:var(--work)}
 .state.published,.glyph.published{--c:var(--brand-ink)}
+.state.waiting-review,.glyph.waiting-review{--c:var(--brand-ink)}
+.state.ready-to-merge,.glyph.ready-to-merge{--c:var(--done)}
+.state.changes-requested,.glyph.changes-requested{--c:var(--fail)}
+.state.unbacked-threads,.state.new-comment,.glyph.unbacked-threads,.glyph.new-comment{--c:var(--need)}
+.state.draft,.glyph.draft{--c:var(--muted)}
 .state.merged,.state.ok,.glyph.merged{--c:var(--done)}
 .state.fail{--c:var(--fail)}
 .state.running,.glyph.running{--c:var(--work)}

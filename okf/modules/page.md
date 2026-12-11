@@ -71,15 +71,25 @@ alongside `page.ts`/`page.js`.
   (`Dirs.PlanProgress`) progress exists, the row replaces the static handoff
   reason with the compact live summary (round, phase, step/check/review detail,
   and elapsed/ceiling indicator) and exposes a **Live** link to `/record/<ID>/left`.
-- **Open pull requests,** each linked, with a neutral **Drop** button (`unlink`
-  icon) on each open pull request's row (`published`, `waiting`, `fixing`, or
-  `verified` with `PR > 0`), and an **Adopt** button on any `dropped` pull
-  request to reconnect it. Active pre-PR rows (`found`, `triaged`, `queued`)
-  offer **Pause** (`.warn`, `pause` icon) and **Cancel** (`.danger`, `x` icon),
-  `fixing` rows offer **Pause** (`.warn`) and **Drop** (neutral, `unlink` icon),
-  and `waiting`/`declined` pre-PR rows style **Start over** with `.warn` and
-  the `retry` icon beside red **Cancel** so no row shows adjacent red `.danger`
-  buttons.
+- **Open pull requests,** each linked, displaying live ball-in-court
+  human-review status pills from `Record.PRReview` via `Row.DisplayState()` and
+  `Row.DisplayStateClass()` (`ready to merge` / `ready-to-merge` using `--done`,
+  `changes requested` / `changes-requested` using `--fail`,
+  `N unbacked thread(s)` / `unbacked-threads` and `new comment` / `new-comment`
+  using `--need`, `waiting for review` / `waiting-review` using `--brand-ink`,
+  `draft` / `draft` using `--muted`, falling back to `published` when `PRReview`
+  is absent, and keeping `waiting` rows under **Needs you** unchanged) and
+  sorting rows by actionability (`ready_to_merge`, `changes_requested`,
+  `unbacked_threads`, `new_comment`, `waiting_for_review`, `draft`, `dropped`)
+  then `Updated` descending in `Page.status`, with a neutral **Drop** button
+  (`unlink` icon) on each open pull request's row (`published`, `waiting`,
+  `fixing`, or `verified` with `PR > 0`), and an **Adopt** button on any
+  `dropped` pull request to reconnect it. Active pre-PR rows (`found`,
+  `triaged`, `queued`) offer **Pause** (`.warn`, `pause` icon) and **Cancel**
+  (`.danger`, `x` icon), `fixing` rows offer **Pause** (`.warn`) and **Drop**
+  (neutral, `unlink` icon), and `waiting`/`declined` pre-PR rows style **Start
+  over** with `.warn` and the `retry` icon beside red **Cancel** so no row shows
+  adjacent red `.danger` buttons.
 - **Workflow diagram:** `/<key>/record/<id>/left` resets its current-attempt history and run slices across both owner `reset`/`retry` events and `closed -> found` re-pickup transitions (`isResetEvent`), highlights both `Triage` and `Plan` (and the `planner` module) as `active` when `row.State == store.Found` with live `LivePlan` in `plan`/`planning` during a combined pass, and detects `Approval -> Found` edit restarts in `stoppedAtPreStage` so stopping in `found` after an edit attributes the stop to `triage` rather than an earlier `plan` run.
 - **Adopt a pull request:** a form for handing an open pull request on
   GitHub to the orchestrator by its URL or `OWNER/REPO#N`, or reconnecting

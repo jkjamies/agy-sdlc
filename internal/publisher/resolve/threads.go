@@ -190,30 +190,36 @@ func pendingAsks(t Thread, p Policy, askers []string) []Comment {
 // 👍 or ❤️, or replies in its thread; or, when a teammate started it, once
 // the review bot replies in it.
 func endorsement(t Thread, p Policy) string {
+	how, _ := endorsementDetail(t, p)
+	return how
+}
+
+func endorsementDetail(t Thread, p Policy) (string, int) {
 	if len(t.Comments) == 0 {
-		return ""
+		return "", -1
 	}
 	root := t.Root()
 	for _, r := range root.Reactions {
 		if sameLogin(r.User, p.Owner) {
 			switch r.Content {
 			case "THUMBS_UP":
-				return "the owner reacted 👍 to it"
+				return "the owner reacted 👍 to it", 0
 			case "HEART":
-				return "the owner reacted ❤️ to it"
+				return "the owner reacted ❤️ to it", 0
 			}
 		}
 	}
 	teammate := counts(root.Author, p.Teammates)
-	for _, c := range t.Comments[1:] {
+	for i := 1; i < len(t.Comments); i++ {
+		c := t.Comments[i]
 		switch {
 		case c.AuthorType == "User" && sameLogin(c.Author, p.Owner) && !byAgent(c, p):
-			return "the owner replied in this thread"
+			return "the owner replied in this thread", i
 		case teammate && p.ReviewBot != "" && byBot(c, p.ReviewBot):
-			return "CodeRabbit replied in this thread"
+			return "CodeRabbit replied in this thread", i
 		}
 	}
-	return ""
+	return "", -1
 }
 
 // liveOwnerReview is when the owner last submitted a review or posted a
