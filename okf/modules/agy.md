@@ -256,7 +256,7 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   standalone repo-relative read-only navigation/search—`ls` (optional combined/repeated
   `-[1alFR]+` flag groups, optional repo-relative paths including `.`),
   `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]` (allowing `.`), and
-  `grep` (one or more `-[rnliEFwc]+` flag groups, optional `--`, `'pattern'`,
+  `grep` (one or more flag groups matching `-[rnliEFwc]+`, `-[rnliEFwc]+[ABC] ?[0-9]+`, or standalone `-[ABC] ?[0-9]+` numeric context-line flags, optional `--`, `'pattern'`,
   and repo-relative paths including `.`; accepting
   unquoted safe tokens, single-quoted `'...'` patterns excluding `'`, and safe
   double-quoted `"..."` patterns excluding `"`, `$`, `` ` ``, `\`, and `!`,
@@ -276,7 +276,12 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   directory passed in `readOnlyDirs` (resolving symlinks and macOS `/tmp`
   `<->` `/private/tmp` aliases regardless of which spelling was passed,
   refusing paths overlapping `<stateRoot>`, `<workRoot>`, or
-  any slot, and adding `write_file(<dir>)` to `deny`), and denies `mcp(*)`,
+  any slot, and adding `write_file(<dir>)` to `deny`), plus (when `sandbox` is
+  `true`) deduplicated `regexp.QuoteMeta`-escaped
+  `command(regex:^ls( -[1alFR]+)*( <quoted>(/(<relPathExpr>)?)?)+$)` allow rules
+  for each validated shell-safe directory (`[A-Za-z0-9_./:@+-]`, no `.git`
+  segment; omitted when `sandbox` is `false` and never added to
+  `ReadOnlySettingsWithDirs` or `HydratorSettingsWithScope`), and denies `mcp(*)`,
   `write_file(<workRoot>/slot-<j>)` and
   `read_file(<workRoot>/slot-<j>)` for every sibling slot `j != slot`
   (`1..maxSlots`), plus `read_file(<stateRoot>/plans)` and

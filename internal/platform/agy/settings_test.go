@@ -102,7 +102,7 @@ func TestReadOnlyAndSlotSettingsIsolatePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantAllow := append([]string{"write_file(/var/agy/work/slot-2/kw-1)"}, TreeCommandRules()...)
-	wantAllow = append(wantAllow, "read_file(/var/agy/staged/t1)")
+	wantAllow = append(wantAllow, "read_file(/var/agy/staged/t1)", readOnlyDirLSRule("/var/agy/staged/t1"))
 	if !slices.Equal(slot.Permissions.Allow, wantAllow) {
 		t.Fatalf("SlotSettings(staged) allow = %q, want %q", slot.Permissions.Allow, wantAllow)
 	}
@@ -135,7 +135,12 @@ func TestReadOnlyAndSlotSettingsIsolatePermissions(t *testing.T) {
 	if err := json.Unmarshal([]byte(withLink), &slot); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"read_file(" + linkStaged + ")", "read_file(" + resolvedRealStaged + ")"} {
+	for _, want := range []string{
+		"read_file(" + linkStaged + ")",
+		"read_file(" + resolvedRealStaged + ")",
+		readOnlyDirLSRule(linkStaged),
+		readOnlyDirLSRule(resolvedRealStaged),
+	} {
 		if !slices.Contains(slot.Permissions.Allow, want) {
 			t.Fatalf("SlotSettings(symlink) allow = %q, missing %q", slot.Permissions.Allow, want)
 		}
@@ -164,7 +169,12 @@ func TestReadOnlyAndSlotSettingsIsolatePermissions(t *testing.T) {
 		if err := json.Unmarshal([]byte(withAlias), &slot); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"read_file(/tmp/agy-staged-logs)", "read_file(/private/tmp/agy-staged-logs)"} {
+		for _, want := range []string{
+			"read_file(/tmp/agy-staged-logs)",
+			"read_file(/private/tmp/agy-staged-logs)",
+			readOnlyDirLSRule("/tmp/agy-staged-logs"),
+			readOnlyDirLSRule("/private/tmp/agy-staged-logs"),
+		} {
 			if !slices.Contains(slot.Permissions.Allow, want) {
 				t.Fatalf("SlotSettings(%q) allow = %q, missing %q", dir, slot.Permissions.Allow, want)
 			}
@@ -192,6 +202,21 @@ func TestReadOnlyAndSlotSettingsIsolatePermissions(t *testing.T) {
 	}
 	if !slices.Equal(unsandboxed.Permissions.Allow, []string{"write_file(/var/agy/work/slot-1/kw-1)"}) {
 		t.Fatalf("SlotSettingsForMode(false) allow = %v; want write_file only without TreeCommandRules", unsandboxed.Permissions.Allow)
+	}
+	unsandboxedStagedRaw, err := SlotSettingsForMode(false, "/var/agy/work", "/var/agy/state", "KW-1", 1, 2, "/tmp/agy-staged-logs")
+	if err != nil {
+		t.Fatalf("SlotSettingsForMode(false, staged) error: %v", err)
+	}
+	if err := json.Unmarshal([]byte(unsandboxedStagedRaw), &unsandboxed); err != nil {
+		t.Fatalf("unmarshal unsandboxed staged settings: %v", err)
+	}
+	wantUnsandboxedStaged := []string{
+		"write_file(/var/agy/work/slot-1/kw-1)",
+		"read_file(/tmp/agy-staged-logs)",
+		"read_file(/private/tmp/agy-staged-logs)",
+	}
+	if !slices.Equal(unsandboxed.Permissions.Allow, wantUnsandboxedStaged) {
+		t.Fatalf("SlotSettingsForMode(false, staged) allow = %v; want %v without command rules", unsandboxed.Permissions.Allow, wantUnsandboxedStaged)
 	}
 }
 
@@ -246,6 +271,17 @@ func TestTreeCommandRulesConfinePathsAndShell(t *testing.T) {
 		`grep -rn -F -- "-flag" internal/`,
 		"grep -rn -- token internal/",
 		"grep -rn 'a $HOME `id` \\ !' internal/",
+		`grep -rn -C 5 "off-scope" internal/hydrator`,
+		"grep -n -A 15 'type jiraConfig struct' cmd/agy-orchestrator/config.go",
+		"grep -rn -A 35 PrepareResolveChecks internal/worker/workspace/",
+		"grep -n -C 15 'func (d Dir) reject' internal/platform/queue/queue.go",
+		"grep -C 5 foo internal/",
+		"grep -A5 foo internal/",
+		"grep -B 2 -A 10 -n 'foo' internal/",
+		"grep -rnA5 foo internal/",
+		"grep -nC 3 foo internal/",
+		"grep -rn -B0 'foo' internal/",
+		"grep -rn -C 5 -- '-flag' internal/",
 		"mkdir internal/worker",
 		"mkdir -p internal/platform internal/worker internal/orchestrator internal/check",
 		"mv internal/agy internal/worker/agy",
@@ -318,6 +354,25 @@ func TestTreeCommandRulesConfinePathsAndShell(t *testing.T) {
 		"grep -rn -F 'Triage(' 'internal/'",
 		"grep -rn -F -- '-flag' /etc/passwd",
 		"grep -rn -F 'Triage('",
+		"grep -A foo internal/",
+		"grep -B -5 foo internal/",
+		"grep -C +5 foo internal/",
+		"grep -A 5a foo internal/",
+		"grep -A5r foo internal/",
+		"grep -A '5' foo internal/",
+		"grep -A  5 foo internal/",
+		"grep -A 5 internal/",
+		"grep -rn -C 5 foo",
+		"grep -rn -C 5 foo /etc/passwd",
+		"grep -rn -C 5 foo ../secret",
+		"grep -rn -C 5 foo .git",
+		"grep -rn -C 5 '-f' internal/",
+		"grep -rn -C 5 'foo' internal/; id",
+		"grep -rn -A 5 -L foo internal/",
+		"grep -rn -A 5 -H foo internal/",
+		"grep -rn -A 5 -R foo internal/",
+		"grep -rn -A 5 -f /etc/passwd internal/",
+		"grep -rn -B foo internal/",
 		"rm old.go",
 		"rm -r internal/old",
 		"rm -rf /",
@@ -388,6 +443,196 @@ func TestTreeCommandRulesRejectGitSegmentAndAllowGitMetadataFiles(t *testing.T) 
 	}
 }
 
+func TestSlotSettingsStagedDirLSRules(t *testing.T) {
+	t.Parallel()
+	raw, err := SlotSettings("/var/agy/work", "/var/agy/state", "KW-1", 1, 2,
+		"/tmp/agy-logs-3347549933",
+		"/private/tmp/agy-logs-3347549933/",
+		"/var/agy/staged/v1.2+build",
+	)
+	if err != nil {
+		t.Fatalf("SlotSettings = %v", err)
+	}
+	var parsed inlineSettings
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	var compiled []*regexp.Regexp
+	for _, rule := range parsed.Permissions.Allow {
+		if !strings.HasPrefix(rule, "command(regex:") {
+			continue
+		}
+		expr := strings.TrimSuffix(strings.TrimPrefix(rule, "command(regex:"), ")")
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			t.Fatalf("compile %q: %v", rule, err)
+		}
+		compiled = append(compiled, re)
+	}
+	// 6 TreeCommandRules + 3 unique staged dirs (/tmp/..., /private/tmp/..., /var/agy/staged/v1.2+build).
+	if len(compiled) != 9 {
+		t.Fatalf("command allow rule count = %d, want 9: %q", len(compiled), parsed.Permissions.Allow)
+	}
+	matchesAny := func(cmd string) bool {
+		return slices.ContainsFunc(compiled, func(re *regexp.Regexp) bool { return re.MatchString(cmd) })
+	}
+
+	for _, allowed := range []string{
+		"ls /tmp/agy-logs-3347549933",
+		"ls -la /tmp/agy-logs-3347549933",
+		"ls -la /private/tmp/agy-logs-3347549933",
+		"ls -1 -a -F /private/tmp/agy-logs-3347549933/",
+		"ls -R /private/tmp/agy-logs-3347549933/sub/dir",
+		"ls -la /tmp/agy-logs-3347549933/sub/dir/",
+		"ls /tmp/agy-logs-3347549933/a.log /tmp/agy-logs-3347549933/b.log",
+		"ls -la /var/agy/staged/v1.2+build",
+		"ls /var/agy/staged/v1.2+build/check.log",
+	} {
+		if !matchesAny(allowed) {
+			t.Errorf("SlotSettings command rules rejected allowed staged-dir ls %q", allowed)
+		}
+	}
+
+	for _, blocked := range []string{
+		"ls /tmp/agy-logs-3347549933-evil",
+		"ls /private/tmp/agy-logs-33475499332",
+		"ls /tmp/agy-logs-3347549933.bak",
+		"ls /var/agy/staged/v1X2+build",
+		"ls /var/agy/staged/v1.22build",
+		"ls /private/tmp/agy-logs-3347549933/..",
+		"ls /private/tmp/agy-logs-3347549933/../etc",
+		"ls /private/tmp/agy-logs-3347549933/sub/../../etc",
+		"ls /private/tmp/agy-logs-3347549933/.",
+		"ls /private/tmp/agy-logs-3347549933//sub",
+		"ls /private/tmp/agy-logs-3347549933/.git",
+		"ls /private/tmp/agy-logs-3347549933/sub/.GIT/config",
+		"ls /private/tmp/agy-logs-3347549933/.git.",
+		"ls -L /private/tmp/agy-logs-3347549933",
+		"ls -H /private/tmp/agy-logs-3347549933",
+		"ls -laL /private/tmp/agy-logs-3347549933",
+		"ls /private/tmp/agy-logs-3347549933/*",
+		"ls /private/tmp/agy-logs-3347549933/*.log",
+		"ls '/private/tmp/agy-logs-3347549933'",
+		`ls "/private/tmp/agy-logs-3347549933"`,
+		"ls /etc",
+		"ls /tmp",
+		"ls /private/tmp",
+		"ls /tmp/other-dir",
+		"ls /private/tmp/agy-logs-3347549933 /etc",
+		"ls /private/tmp/agy-logs-3347549933; id",
+		"ls /private/tmp/agy-logs-3347549933 && id",
+		"ls /private/tmp/agy-logs-3347549933 | cat",
+		"ls /private/tmp/agy-logs-3347549933/$(id)",
+		"ls /private/tmp/agy-logs-3347549933\nid",
+	} {
+		if matchesAny(blocked) {
+			t.Errorf("SlotSettings command rules matched unsafe staged-dir ls %q", blocked)
+		}
+	}
+
+	// Symlink staged dir grants ls rules for both the symlink and its resolved path.
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "work")
+	stateDir := filepath.Join(tmp, "state")
+	realDir := filepath.Join(tmp, "real-logs")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resolvedReal, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(tmp, "link-logs")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	linkRaw, err := SlotSettings(workDir, stateDir, "KW-1", 1, 2, linkDir)
+	if err != nil {
+		t.Fatalf("SlotSettings(symlink) = %v", err)
+	}
+	var linkParsed inlineSettings
+	if err := json.Unmarshal([]byte(linkRaw), &linkParsed); err != nil {
+		t.Fatal(err)
+	}
+	var linkCompiled []*regexp.Regexp
+	for _, rule := range linkParsed.Permissions.Allow {
+		if !strings.HasPrefix(rule, "command(regex:") {
+			continue
+		}
+		expr := strings.TrimSuffix(strings.TrimPrefix(rule, "command(regex:"), ")")
+		linkCompiled = append(linkCompiled, regexp.MustCompile(expr))
+	}
+	for _, allowed := range []string{
+		"ls -la " + linkDir,
+		"ls -la " + linkDir + "/sub/out.log",
+		"ls -la " + resolvedReal,
+		"ls -la " + resolvedReal + "/sub/out.log",
+	} {
+		if !slices.ContainsFunc(linkCompiled, func(re *regexp.Regexp) bool { return re.MatchString(allowed) }) {
+			t.Errorf("SlotSettings(symlink) command rules rejected %q", allowed)
+		}
+	}
+
+	// Shell-unsafe or .git-containing staged dirs still receive read_file/write_file
+	// rules without emitting shell ls rules.
+	unsafeDirs := []string{
+		"/var/agy/staged/dir with space",
+		"/var/agy/staged/a$b",
+		"/var/agy/staged/a;id",
+		"/var/agy/staged/.git",
+		"/var/agy/staged/sub/.GIT.bak",
+	}
+	unsafeRaw, err := SlotSettings("/var/agy/work", "/var/agy/state", "KW-1", 1, 2, unsafeDirs...)
+	if err != nil {
+		t.Fatalf("SlotSettings(unsafeDirs) = %v", err)
+	}
+	var unsafeParsed inlineSettings
+	if err := json.Unmarshal([]byte(unsafeRaw), &unsafeParsed); err != nil {
+		t.Fatal(err)
+	}
+	var cmdCount int
+	for _, rule := range unsafeParsed.Permissions.Allow {
+		if strings.HasPrefix(rule, "command(") {
+			cmdCount++
+		}
+	}
+	if cmdCount != len(TreeCommandRules()) {
+		t.Fatalf("unsafe staged dirs emitted extra command rules: got %d, want %d (%q)", cmdCount, len(TreeCommandRules()), unsafeParsed.Permissions.Allow)
+	}
+	for _, dir := range unsafeDirs {
+		if !slices.Contains(unsafeParsed.Permissions.Allow, "read_file("+dir+")") {
+			t.Errorf("unsafe staged dir %q missing read_file allow", dir)
+		}
+		if !slices.Contains(unsafeParsed.Permissions.Deny, "write_file("+dir+")") {
+			t.Errorf("unsafe staged dir %q missing write_file deny", dir)
+		}
+	}
+
+	// Direct checks on safeReadOnlyLSDir covering boundary and invalid inputs.
+	for _, tc := range []struct {
+		dir  string
+		want bool
+	}{
+		{"", false},
+		{"/", false},
+		{"relative/dir", false},
+		{"/tmp/a//b", false},
+		{"/tmp/.", false},
+		{"/tmp/..", false},
+		{"/tmp/.git", false},
+		{"/tmp/.GIT.bak", false},
+		{"/tmp/a b", false},
+		{"/tmp/a$b", false},
+		{"/tmp/agy-logs-1", true},
+		{"/var/agy/staged/v1.2+build:0@x_y", true},
+		{"/var/agy/staged/.gitignore-dir", true},
+	} {
+		if got := safeReadOnlyLSDir(tc.dir); got != tc.want {
+			t.Errorf("safeReadOnlyLSDir(%q) = %v, want %v", tc.dir, got, tc.want)
+		}
+	}
+}
+
 func TestReadOnlySettingsWithDirs(t *testing.T) {
 	t.Parallel()
 	plain, err := ReadOnlySettingsWithDirs("/tmp/state", "/tmp/work")
@@ -408,6 +653,11 @@ func TestReadOnlySettingsWithDirs(t *testing.T) {
 	}
 	if !slices.Contains(parsed.Permissions.Allow, "read_file(/tmp/agy-ctx-123)") || !slices.Contains(parsed.Permissions.Allow, "read_file(/private/tmp/agy-ctx-123)") {
 		t.Fatalf("missing read_file allow rules: %+v", parsed.Permissions.Allow)
+	}
+	for _, rule := range parsed.Permissions.Allow {
+		if strings.HasPrefix(rule, "command(") {
+			t.Fatalf("ReadOnlySettingsWithDirs must not emit command allow rules: %+v", parsed.Permissions.Allow)
+		}
 	}
 	for _, wantDeny := range []string{"write_file(*)", "command(*)", "mcp(*)", "write_file(/tmp/agy-ctx-123)", "write_file(/private/tmp/agy-ctx-123)"} {
 		if !slices.Contains(parsed.Permissions.Deny, wantDeny) {
@@ -536,6 +786,11 @@ func TestHydratorSettingsWithScope(t *testing.T) {
 	}
 	if !slices.Contains(parsed.Permissions.Allow, "read_file("+staged+")") {
 		t.Fatalf("missing staged dir read_file allow rule: %q", parsed.Permissions.Allow)
+	}
+	for _, rule := range parsed.Permissions.Allow {
+		if strings.HasPrefix(rule, "command(") {
+			t.Fatalf("HydratorSettingsWithScope must not emit command allow rules: %q", parsed.Permissions.Allow)
+		}
 	}
 	if slices.Contains(parsed.Permissions.Deny, "read_file(*)") {
 		t.Fatalf("scoped hydrator settings must not deny read_file(*): %q", parsed.Permissions.Deny)

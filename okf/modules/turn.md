@@ -56,8 +56,10 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   and naming any worker-staged `/tmp/agy-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
   input) and scoping checkout read, write, protected-path, and command rules
-  (advertising safe quoted `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...`
-  syntax in sandboxed `command_scope.md` and `command_scope_none.md` while keeping
+  (advertising safe quoted `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [-A N] [-B N] [-C N] [--] 'pattern' <path>...`
+  syntax and standalone `ls` on listed worker-staged read-only directories whose
+  paths use only ASCII `[A-Za-z0-9_./:@+-]` without `.git` or `.git.*` segments
+  in sandboxed `command_scope.md` and `command_scope_none.md` while keeping
   unsandboxed templates free of `TreeCommandRules` commands when `UnsandboxedAgent` is set) alongside
   search-first, parallel-batched, targeted-range read-discipline guidance in
   `prompts/rules.md` (included in `Brief`, `ResumeBrief`, `ResolveBrief`, and

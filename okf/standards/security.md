@@ -141,7 +141,7 @@ more work ([intake](/modules/intake.md)).
   marks `agent_may_run` (matched literally in `settings.json`) plus, when
   `--sandbox` is active, the worker slot's built-in `TreeCommandRules`
   (`ls [-1|-a|-l|-F|-R]`, `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]`,
-  `grep` (`-[rnliEFwc]+` one or more flag groups, `[--] 'pattern' <path>...`—also allowing
+  `grep` (one or more `-[rnliEFwc]+` and/or numeric `-[ABC] ?[0-9]+` context-line flag groups, `[--] 'pattern' <path>...`—also allowing
   unquoted safe tokens and safe double-quoted `"pattern"` without `$`, `` ` ``,
   `\`, or `!`, limited to printable ASCII (forbidding non-ASCII, control
   characters and newlines), and forbidding leading `-` inside quoted patterns
@@ -174,8 +174,14 @@ more work ([intake](/modules/intake.md)).
   session-scoped `SlotSettings` (`--settings`) that explicitly allow
   `write_file(<work>/slot-<slot>/<task-id>)` (without trailing slashes, so
   `agy`'s `exebox` Seatbelt sandbox mounts the active checkout read-write even
-  under `~/.agy-sdlc/work`) and `TreeCommandRules()` (plus surgical `read_file(<dir>)` and an
-  explicit `write_file(<dir>)` deny only for any clean absolute
+  under `~/.agy-sdlc/work`) and `TreeCommandRules()` (plus surgical `read_file(<dir>)`, an
+  explicit `write_file(<dir>)` deny, and—when `--sandbox` is active and the
+  directory uses only safe unquoted shell characters `[A-Za-z0-9_./:@+-]`
+  without a `.git` segment—a deduplicated `regexp.QuoteMeta`-escaped `ls`
+  command allow rule covering that directory and clean relative subpaths beneath
+  it without `..`, `.git`, globs, `-L`/`-H`, or shell metacharacters, omitted
+  under `--sandbox=false` and never added to `ReadOnlySettingsWithDirs` or
+  `HydratorSettingsWithScope`, only for any clean absolute
   worker-staged `readOnlyDirs` (including macOS `/tmp` `<->` `/private/tmp`
   aliases)—such as a task's `/tmp/agy-diff-*` chunk directory (`0700`,
   holding `0600` base-sync/seed merge diffs and `0400` `secretscan`-scrubbed,
