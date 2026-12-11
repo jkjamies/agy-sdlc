@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -210,5 +211,182 @@ func TestStreamStderrCapChunkSplitAndIncrementalDenials(t *testing.T) {
 	// Parse preserves pre-extracted stream denials even when Stderr is empty.
 	if pre := Parse(Run{Denied: []string{"write_file"}}); !slices.Equal(pre.Denied, []string{"write_file"}) {
 		t.Fatalf("Parse(pre-extracted Denied) = %q, want [write_file]", pre.Denied)
+	}
+}
+
+func TestParseDeniedActionsAndNoOutputStderr(t *testing.T) {
+	tok := "gh" + "p_" + strings.Repeat("e5F6", 9)
+
+	// 1. Mixed string, object, null, duplicate, and credential-bearing denied_actions entries.
+	raw := []json.RawMessage{
+		json.RawMessage(`null`),
+		json.RawMessage(`"command"`),
+		json.RawMessage(`"tool required the \"write_file\" permission"`),
+		json.RawMessage(`{"permission":"command","tool_name":"run_command","command_line":"grep -rn foo ."}`),
+		json.RawMessage(`{"tool":"call_mcp_tool","tool_args":{"ServerName":"atlassian","ToolName":"getJiraIssue"}}`),
+		json.RawMessage(`{"action":"read_file","path":"/outside/secret.txt"}`),
+		json.RawMessage(`{"name":"custom_tool","detail":"token ` + tok + `"}`),
+		json.RawMessage(`{"kind":"unrecognized_shape"}`),
+	}
+	names, details := parseDeniedActions(raw)
+	wantNames := []string{
+		"command",
+		"write_file",
+		"call_mcp_tool",
+		"read_file",
+		"custom_tool",
+		`{"kind":"unrecognized_shape"}`,
+	}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("parseDeniedActions names = %q, want %q", names, wantNames)
+	}
+	wantDetails := []string{
+		"run_command: grep -rn foo .",
+		"call_mcp_tool: atlassian/getJiraIssue",
+		"read_file: /outside/secret.txt",
+		withheldBreadcrumb,
+	}
+	if !slices.Equal(details, wantDetails) {
+		t.Fatalf("parseDeniedActions details = %q, want %q", details, wantDetails)
+	}
+	if strings.Contains(strings.Join(append(names, details...), "\n"), "gh"+"p_") {
+		t.Fatal("parseDeniedActions leaked synthetic credential")
+	}
+
+	// 1b. Additional denied_actions fallback shapes: denied string line, non-object JSON,
+	// target-only detail without tool/permission, and distinct tool name without target.
+	extraRaw := []json.RawMessage{
+		json.RawMessage(`"tool required the \"edit_file\" permission and was denied"`),
+		json.RawMessage(`123`),
+		json.RawMessage(`{"message":"blocked by policy","command_line":"ls -la"}`),
+		json.RawMessage(`{"permission":"mcp","tool_name":"call_mcp_tool"}`),
+	}
+	extraNames, extraDetails := parseDeniedActions(extraRaw)
+	wantExtraNames := []string{"edit_file", "123", "blocked by policy", "mcp"}
+	if !slices.Equal(extraNames, wantExtraNames) {
+		t.Fatalf("extra parseDeniedActions names = %q, want %q", extraNames, wantExtraNames)
+	}
+	wantExtraDetails := []string{"ls -la", "call_mcp_tool"}
+	if !slices.Equal(extraDetails, wantExtraDetails) {
+		t.Fatalf("extra parseDeniedActions details = %q, want %q", extraDetails, wantExtraDetails)
+	}
+
+	// 2. Bounded to maxStreamDenials across both parseDeniedActions, Parse, and streamState,
+	// and merges without duplicating stderr denials.
+	many := make([]json.RawMessage, 0, maxStreamDenials+4)
+	stderrLines := make([]string, 0, maxStreamDenials)
+	for i := range maxStreamDenials + 4 {
+		many = append(many, json.RawMessage(fmt.Sprintf(`"perm-%d"`, i)))
+		if i < maxStreamDenials {
+			stderrLines = append(stderrLines, fmt.Sprintf("stderr-%d was denied", i))
+		}
+	}
+	boundedNames, _ := parseDeniedActions(many)
+	if len(boundedNames) != maxStreamDenials {
+		t.Fatalf("bounded names len = %d, want %d", len(boundedNames), maxStreamDenials)
+	}
+	boundedParse := Parse(Run{
+		Stderr: strings.Join(stderrLines, "\n"),
+		Stdout: []byte(`{"event":"result","result":{"conversation_id":"c-cap-parse","status":"SUCCESS","response":"","denied_actions":["extra-action"],"structured_output":{"outcome":"done"},"usage":{"total_tokens":10}}}` + "\n"),
+	})
+	if len(boundedParse.Denied) != maxStreamDenials || slices.Contains(boundedParse.Denied, "extra-action") {
+		t.Fatalf("bounded Parse Denied = len %d (contains extra=%v), want %d", len(boundedParse.Denied), slices.Contains(boundedParse.Denied, "extra-action"), maxStreamDenials)
+	}
+	manyJSON, err := json.Marshal(many[:maxStreamDenials])
+	if err != nil {
+		t.Fatal(err)
+	}
+	capState := newStreamState(time.Now(), nil, maxRetainedStdout)
+	capState.writeStdout([]byte(`{"event":"result","result":{"conversation_id":"c-cap-1","status":"SUCCESS","denied_actions":` + string(manyJSON) + `,"usage":{"total_tokens":10}}}` + "\n"))
+	capState.writeStdout([]byte(`{"event":"result","result":{"conversation_id":"c-cap-2","status":"SUCCESS","denied_actions":["overflow-action"],"usage":{"total_tokens":10}}}` + "\n"))
+	capState.collect()
+	if len(capState.actionDenied) != maxStreamDenials || slices.Contains(capState.actionDenied, "overflow-action") {
+		t.Fatalf("capState.actionDenied = len %d (contains overflow=%v), want %d", len(capState.actionDenied), slices.Contains(capState.actionDenied, "overflow-action"), maxStreamDenials)
+	}
+
+	mergedStream := strings.Join([]string{
+		`{"event":"step_update","step_index":0,"state":"ERROR","tool_name":"run_command","tool_args":{"CommandLine":"grep -n a b"}}`,
+		`{"event":"result","result":{"conversation_id":"c-merge","status":"SUCCESS","response":"","denied_actions":["command","mcp"],"structured_output":{"outcome":"done"},"usage":{"total_tokens":10}}}`,
+	}, "\n") + "\n"
+	merged := Parse(Run{Stdout: []byte(mergedStream), Stderr: `tool required the "command" permission and was denied`})
+	if !slices.Equal(merged.Denied, []string{"command", "mcp"}) {
+		t.Fatalf("merged Denied = %q, want [command mcp]", merged.Denied)
+	}
+	if !slices.Equal(merged.DeniedDetails, []string{"run_command: grep -n a b"}) {
+		t.Fatalf("merged DeniedDetails = %q, want step_update detail", merged.DeniedDetails)
+	}
+
+	// 3. streamState preserves DeniedDetails via actionDenied past maxRetainedStdout even when stderr is empty.
+	state := newStreamState(time.Now(), nil, 128)
+	state.writeStdout([]byte(`{"event":"init","conversation_id":"c-cap-actions"}` + "\n"))
+	state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":0,"state":"DONE","path":"` + strings.Repeat("x/", 70) + `a.go"}}` + "\n"))
+	state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","tool_info":{"name":"run_command","parameters":{"CommandLine":"grep -rn Cap( ."}}}}` + "\n"))
+	state.writeStdout([]byte(`{"event":"result","result":{"conversation_id":"c-cap-actions","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done"},"usage":{"total_tokens":50}}}` + "\n"))
+	capped := Parse(state.collect())
+	if capped.Envelope.HasStructuredOutput() || !slices.Equal(capped.Denied, []string{"command"}) || !slices.Equal(capped.DeniedDetails, []string{"run_command: grep -rn Cap( ."}) {
+		t.Fatalf("capped actionDenied Parse = %+v", capped)
+	}
+
+	// 4. isFinishStep covers tool_calls and step_type while rejecting result/text_delta/error.
+	if !isFinishStep(streamEvent{Event: "step_update", ToolCalls: []streamCall{{Name: "finish"}}, State: "DONE"}) {
+		t.Fatal("isFinishStep(tool_calls finish) = false, want true")
+	}
+	if !isFinishStep(streamEvent{Event: "step_update", StepType: "finish"}) {
+		t.Fatal("isFinishStep(step_type finish) = false, want true")
+	}
+	if isFinishStep(streamEvent{Event: "result", ToolName: "finish"}) {
+		t.Fatal("isFinishStep(result) = true, want false")
+	}
+	if isFinishStep(streamEvent{Event: "step_update", StepType: "text_delta", ToolName: "finish"}) {
+		t.Fatal("isFinishStep(text_delta) = true, want false")
+	}
+
+	// 5. hasNonNullRaw detects non-null denied_actions even when no permission label is extracted.
+	if !hasNonNullRaw([]json.RawMessage{json.RawMessage(`null`), json.RawMessage(`""`)}) {
+		t.Fatal("hasNonNullRaw([null, \"\"]) = false, want true")
+	}
+	if hasNonNullRaw([]json.RawMessage{json.RawMessage(`null`), json.RawMessage(" ")}) {
+		t.Fatal("hasNonNullRaw([null, space]) = true, want false")
+	}
+	emptyLabelAction := `{"event":"result","result":{"conversation_id":"c-empty-label","status":"SUCCESS","response":"","denied_actions":[""],"structured_output":{"outcome":"done","summary":"stale"},"usage":{"total_tokens":30}}}`
+	gotEmptyLabel := Parse(Run{Stdout: []byte(emptyLabelAction)})
+	if len(gotEmptyLabel.Denied) != 0 || gotEmptyLabel.Envelope.HasStructuredOutput() || gotEmptyLabel.Problem() != "agy returned no structured output" {
+		t.Fatalf("empty-label denied_actions Parse = %+v, problem=%q", gotEmptyLabel, gotEmptyLabel.Problem())
+	}
+}
+
+func TestFinishTrackerTransitions(t *testing.T) {
+	idx := 2
+	var tracker finishTracker
+	tracker.observe(streamEvent{Event: "step_update", StepIndex: &idx, ToolName: "finish", State: "ACTIVE"})
+	if !tracker.sawFinish {
+		t.Fatal("sawFinish after ACTIVE = false, want true")
+	}
+	// result and text_delta events never clear or overwrite the tracked step.
+	tracker.observe(streamEvent{Event: "result", StepIndex: &idx, State: "ERROR"})
+	tracker.observe(streamEvent{Event: "step_update", StepIndex: &idx, StepType: "text_delta", State: "ERROR"})
+	if !tracker.sawFinish {
+		t.Fatal("sawFinish changed after result/text_delta, want true")
+	}
+	// Empty-state continuation on the same index preserves sawFinish.
+	tracker.observe(streamEvent{Event: "step_update", StepIndex: &idx})
+	if !tracker.sawFinish {
+		t.Fatal("sawFinish cleared on empty-state update, want true")
+	}
+	// Terminal failure on the same step index without repeating tool_name clears sawFinish.
+	tracker.observe(streamEvent{Event: "step_update", StepIndex: &idx, State: "ERROR"})
+	if tracker.sawFinish {
+		t.Fatal("sawFinish after same-index ERROR = true, want false")
+	}
+	// Unindexed DONE finish sets sawFinish and detaches prior step index.
+	tracker.observe(streamEvent{Event: "step_update", ToolName: "finish", State: "DONE"})
+	if !tracker.sawFinish || tracker.hasIndex {
+		t.Fatalf("unindexed DONE tracker = %+v, want sawFinish=true hasIndex=false", tracker)
+	}
+	// Reused step index with a distinct tool detaches without clearing sawFinish.
+	tracker.observe(streamEvent{Event: "step_update", StepIndex: &idx, ToolName: "finish", State: "ACTIVE"})
+	tracker.observe(streamEvent{Event: "step_update", StepIndex: &idx, ToolName: "read_file", State: "ERROR"})
+	if !tracker.sawFinish || tracker.hasIndex {
+		t.Fatalf("reused index tracker = %+v, want sawFinish=true hasIndex=false", tracker)
 	}
 }

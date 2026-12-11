@@ -26,9 +26,12 @@ type step struct {
 	edit          func(t *testing.T, dir string)
 	outcome       string // "done", "blocked", or "" for a run with no structured output
 	summary       string // overrides "round N" when non-empty
+	response      string // overrides default non-empty response when outcome != ""; "-" leaves response empty
 	status        string // overrides envelope "SUCCESS" when non-empty
 	findings      string // a JSON array of finding verdicts, for CodeRabbit CLI rounds
 	threads       string // a JSON array of thread answers, for resolve tasks
+	deniedActions string // raw JSON array for envelope denied_actions when non-empty
+	stream        string // explicit stream-json stdout overriding single-object envelope generation
 	stderr        string
 	tokens        int64         // what agy reports the turn used; 100 if 0
 	contextTokens int64         // active single-step context window reported by agy.Runner
@@ -124,20 +127,39 @@ func (a *fakeAgent) RunTurn(_ context.Context, dir, prompt, conv string, maxDur 
 	if s.status != "" {
 		status = s.status
 	}
-	out := fmt.Sprintf(`{%s%s"status":%q,"structured_output":null%s}`, convField, turnsField, status, usage)
-	if s.outcome != "" {
-		extra := ""
-		if s.findings != "" {
-			extra += `,"findings":` + s.findings
+	responseField := ""
+	switch {
+	case s.response == "-":
+	case s.response != "":
+		responseField = fmt.Sprintf(`,"response":%q`, s.response)
+	case s.outcome != "":
+		resp := s.summary
+		if resp == "" {
+			resp = fmt.Sprintf("round %d", n+1)
 		}
-		if s.threads != "" {
-			extra += `,"threads":` + s.threads
+		responseField = fmt.Sprintf(`,"response":%q`, resp)
+	}
+	deniedField := ""
+	if s.deniedActions != "" {
+		deniedField = fmt.Sprintf(`,"denied_actions":%s`, s.deniedActions)
+	}
+	out := s.stream
+	if out == "" {
+		out = fmt.Sprintf(`{%s%s"status":%q%s,"structured_output":null%s%s}`, convField, turnsField, status, responseField, deniedField, usage)
+		if s.outcome != "" {
+			extra := ""
+			if s.findings != "" {
+				extra += `,"findings":` + s.findings
+			}
+			if s.threads != "" {
+				extra += `,"threads":` + s.threads
+			}
+			summary := s.summary
+			if summary == "" {
+				summary = fmt.Sprintf("round %d", n+1)
+			}
+			out = fmt.Sprintf(`{%s%s"status":%q%s,"structured_output":{"outcome":%q,"summary":%q,"files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s}%s%s}`, convField, turnsField, status, responseField, s.outcome, summary, extra, deniedField, usage)
 		}
-		summary := s.summary
-		if summary == "" {
-			summary = fmt.Sprintf("round %d", n+1)
-		}
-		out = fmt.Sprintf(`{%s%s"status":%q,"structured_output":{"outcome":%q,"summary":%q,"files_changed":[],"checks_run":[],"open_questions":["which feed?"]%s}%s}`, convField, turnsField, status, s.outcome, summary, extra, usage)
 	}
 	return agy.Parse(agy.Run{
 		Stdout:        []byte(out),

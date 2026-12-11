@@ -80,7 +80,10 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `agent-<N>.steps.log` when `round.ContextReset` is set, handles up to `MaxContinuations` (`3`) transient-failure
   continuations with exponential backoff (`5s`, `15s`, `45s`, stopping early on
   consecutive stalls) and one soft-denial recovery turn per round when `agy`
-  exits without structured output after an auto-denied tool call—re-including
+  exits without structured output (`!res.Envelope.HasStructuredOutput()`, including
+  resumed turns where `agy.Parse` cleared stale replayed `structured_output`
+  after an auto-denied tool aborted the turn with empty `response` and no
+  `finish` step) after an auto-denied tool call—re-including
   the aborted round's full prompt alongside randomly-fenced `DENIALS` (carrying
   both clean denied permission names and any optional `secretscan`-scrubbed,
   single-line `agy.Run.DeniedDetails` offending command/tool call entries

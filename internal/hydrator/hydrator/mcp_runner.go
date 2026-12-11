@@ -557,7 +557,7 @@ func mcpRunProblem(run agy.Run) string {
 		return fmt.Sprintf("agy exited %d%s%s", run.ExitCode, mcpErrorDetailSuffix(run), mcpDeniedSuffix(run.Denied))
 	case run.Envelope.Status != "SUCCESS":
 		return fmt.Sprintf("agy status %q%s%s", run.Envelope.Status, mcpErrorDetailSuffix(run), mcpDeniedSuffix(run.Denied))
-	case len(run.Envelope.StructuredOutput) == 0 || string(bytes.TrimSpace(run.Envelope.StructuredOutput)) == "null":
+	case !run.Envelope.HasStructuredOutput():
 		return fmt.Sprintf("agy returned no structured output%s", mcpDeniedSuffix(run.Denied))
 	}
 	return ""

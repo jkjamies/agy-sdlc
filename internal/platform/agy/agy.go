@@ -39,16 +39,24 @@ type Runner struct {
 
 // Envelope is the final JSON summary agy emits for a turn.
 type Envelope struct {
-	ConversationID   string          `json:"conversation_id"`
-	Status           string          `json:"status"`
-	Response         string          `json:"response"`
-	Error            json.RawMessage `json:"error"`
-	DurationSeconds  float64         `json:"duration_seconds"`
-	NumTurns         int             `json:"num_turns"`
-	StructuredOutput json.RawMessage `json:"structured_output"`
+	ConversationID   string            `json:"conversation_id"`
+	Status           string            `json:"status"`
+	Response         string            `json:"response"`
+	Error            json.RawMessage   `json:"error"`
+	DurationSeconds  float64           `json:"duration_seconds"`
+	NumTurns         int               `json:"num_turns"`
+	DeniedActions    []json.RawMessage `json:"denied_actions,omitempty"`
+	StructuredOutput json.RawMessage   `json:"structured_output"`
 	// Usage is nil when agy reported none. The task's token budget needs it,
 	// so a run without it isn't trusted.
 	Usage *Usage `json:"usage"`
+}
+
+// HasStructuredOutput reports whether StructuredOutput carries a non-empty,
+// non-null JSON payload.
+func (e Envelope) HasStructuredOutput() bool {
+	trimmed := bytes.TrimSpace(e.StructuredOutput)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 // Usage is what a run used, as agy reports it. TotalTokens is input plus
@@ -96,11 +104,13 @@ type Run struct {
 	ExitCode         int
 	Stalled          time.Duration // non-zero when killed after this much inactivity
 	TimedOut         time.Duration // non-zero when killed at this wall-clock ceiling
-	Denied           []string      // permissions agy auto-denied, from stderr
-	DeniedDetails    []string      // bounded, scrubbed tool/command details from aborted step_update events when Denied is non-empty
+	Denied           []string      // permissions agy auto-denied, from stderr and denied_actions
+	DeniedDetails    []string      // bounded, scrubbed tool/command details from aborted step_update events or denied_actions when Denied is non-empty
 	ContextTokens    int64         // latest active single-step context window (input + cache_read) from step_update
 	UsageIsTurnDelta bool          // true when Envelope.Usage came from accumulated step_update fallback
 	stderrProcessed  bool          // true when streamState already framed stderr incrementally
+	sawFinish        bool          // true when stream-json's final finish step ended without error, cancel, or denial
+	noOutputStderr   bool          // true when stderr included a "no output produced" line
 }
 
 const maxErrorDetailRunes = 160
@@ -154,7 +164,7 @@ func (r Run) Problem() string {
 		// Without it a fix round would start a fresh conversation that never
 		// saw the brief's rules.
 		return "agy returned no conversation id"
-	case len(r.Envelope.StructuredOutput) == 0 || string(r.Envelope.StructuredOutput) == "null":
+	case !r.Envelope.HasStructuredOutput():
 		return "agy returned no structured output"
 	case r.Report.Outcome != "done" && r.Report.Outcome != "blocked":
 		return fmt.Sprintf("agy report has outcome %q", r.Report.Outcome)

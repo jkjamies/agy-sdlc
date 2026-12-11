@@ -693,3 +693,68 @@ func TestResolveOnlyUsesAcceptedSuccessThreadVerdicts(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveResumedStaleStructuredOutputRecoversAndRejectsUnrecovered(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recovers stale thread report on resumed denial and applies fresh verdicts", func(t *testing.T) {
+		tk := newResolveTask(t)
+		agent := &fakeAgent{t: t, steps: []step{
+			{
+				edit:          write("site.txt", "partial\n"),
+				outcome:       "done",
+				response:      "-",
+				convID:        "conv-res-stale",
+				deniedActions: `["command"]`,
+				threads:       `[{"id":"T1","verdict":"invalid","note":"stale"},{"id":"T2","verdict":"invalid","note":"stale"}]`,
+			},
+			{
+				edit:    write("site.txt", "hello\n"),
+				outcome: "done",
+				convID:  "conv-res-stale",
+				threads: `[{"id":"T1","verdict":"fixed","note":"fresh T1"},{"id":"T2","verdict":"fixed","note":"fresh T2"}]`,
+			},
+		}}
+		res, _ := executeTask(context.Background(), t, tk, agent, &fakeReviewer{results: []string{clean}}, checkScript{})
+		if res.Outcome != task.ReadyForPR || len(agent.prompts) != 2 || len(res.Threads) != 2 {
+			t.Fatalf("result = %+v, prompts=%d", res, len(agent.prompts))
+		}
+		if res.Threads[0].Verdict != task.VerdictFixed || res.Threads[0].Note != "fresh T1" || res.Threads[1].Note != "fresh T2" {
+			t.Fatalf("threads = %+v; want fresh verdicts after recovery", res.Threads)
+		}
+	})
+
+	t.Run("unrecovered stale abort fails rather than trusting stale threads", func(t *testing.T) {
+		tk := newResolveTask(t)
+		agent := &fakeAgent{t: t, steps: []step{
+			{
+				edit:          write("site.txt", "partial-1\n"),
+				outcome:       "done",
+				response:      "-",
+				convID:        "conv-res-fail",
+				deniedActions: `["command"]`,
+				threads:       `[{"id":"T1","verdict":"fixed","note":"stale 1"},{"id":"T2","verdict":"fixed","note":"stale 2"}]`,
+			},
+			{
+				edit:          write("site.txt", "partial-2\n"),
+				outcome:       "done",
+				response:      "-",
+				convID:        "conv-res-fail",
+				deniedActions: `["command"]`,
+				threads:       `[{"id":"T1","verdict":"fixed","note":"stale 1"},{"id":"T2","verdict":"fixed","note":"stale 2"}]`,
+			},
+		}}
+		res, _ := executeTask(context.Background(), t, tk, agent, &fakeReviewer{}, checkScript{})
+		if res.Outcome != task.Failed || !strings.Contains(res.Reason, "no structured output") || !strings.Contains(res.Reason, "agy denied command") {
+			t.Fatalf("unrecovered resolve abort = %+v; want Failed citing no structured output and denied command", res)
+		}
+		if len(res.Threads) != 2 {
+			t.Fatalf("unrecovered resolve abort threads = %+v, want 2 unanswered outcomes", res.Threads)
+		}
+		for _, th := range res.Threads {
+			if th.Verdict != task.VerdictNeedsPerson || th.Note != "the agent did not answer this thread" {
+				t.Fatalf("unrecovered resolve abort leaked stale thread verdict = %+v", res.Threads)
+			}
+		}
+	})
+}
