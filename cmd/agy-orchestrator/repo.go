@@ -362,23 +362,51 @@ func httpsOriginDiffers(cloneURL, web string) bool {
 
 func cloneURLHostname(raw string) (string, bool) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, "../") {
 		return "", false
 	}
-	if rest, ok := strings.CutPrefix(raw, "git@"); ok {
-		host, _, ok := strings.Cut(rest, ":")
-		return strings.ToLower(host), ok && host != ""
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return "", false
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "https", "http", "ssh", "git+ssh", "ssh+git":
+			return strings.ToLower(u.Hostname()), true
+		default:
+			return "", false
+		}
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" {
+	// SCP-style SSH remote: [user@]host:path or [user@][ipv6]:path, with no
+	// slash before the path-separating colon and not a remote helper (<name>::).
+	rest := raw
+	if at := strings.IndexByte(raw, '@'); at >= 0 {
+		prefix := raw[:at]
+		if !strings.ContainsAny(prefix, "/:") {
+			if at == 0 {
+				return "", false
+			}
+			rest = raw[at+1:]
+		}
+	}
+	var host, path string
+	if strings.HasPrefix(rest, "[") {
+		closeIdx := strings.Index(rest, "]:")
+		if closeIdx <= 1 {
+			return "", false
+		}
+		host, path = rest[1:closeIdx], rest[closeIdx+2:]
+	} else {
+		colon := strings.IndexByte(rest, ':')
+		if colon <= 0 || strings.Contains(rest[:colon], "/") || strings.HasPrefix(rest[colon:], "::") {
+			return "", false
+		}
+		host, path = rest[:colon], rest[colon+1:]
+	}
+	if host == "" || path == "" || strings.ContainsAny(host, "/\\ \t\r\n") {
 		return "", false
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "https", "http", "ssh":
-		return strings.ToLower(u.Hostname()), true
-	default:
-		return "", false
-	}
+	return strings.ToLower(host), true
 }
 
 func sameCloneRepo(oldFullName, oldURL, newURL, web string) bool {

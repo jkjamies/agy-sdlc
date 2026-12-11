@@ -177,7 +177,7 @@ func (e *env) registry() (app.Registry, error) {
 func (e *env) resolveTargetAccount(accountID string) (string, string, error) {
 	if accountID != "" {
 		if !app.ValidAccountID(accountID) {
-			return "", "", fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", accountID)
+			return "", "", errInvalidAccountID
 		}
 		return accountID, app.AccountPath(e.appPath, accountID), nil
 	}

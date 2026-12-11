@@ -230,22 +230,23 @@ func TestReposAreSearchedFilteredAndStarredSmoothly(t *testing.T) {
 		return out
 	}
 	for _, tc := range []struct {
-		view string
-		q    string
-		want []string
+		view    string
+		account string
+		q       string
+		want    []string
 	}{
-		{"", "", []string{"gamma-api", "alpha"}},
-		{"setup", "", []string{"gamma-api", "alpha"}},
-		{"starred", "", []string{"gamma-api"}},
-		{"all", "", []string{"gamma-api", "alpha", "beta-api"}},
-		{"setup", "API", []string{"gamma-api"}},
-		{"starred", "alpha", nil},
-		{"all", "api", []string{"gamma-api", "beta-api"}},
-		{"all", "org/alpha", []string{"alpha"}},
-		{"setup", "nothing", nil},
+		{"", "", "", []string{"gamma-api", "alpha"}},
+		{"setup", "", "", []string{"gamma-api", "alpha"}},
+		{"starred", "", "", []string{"gamma-api"}},
+		{"all", "", "", []string{"gamma-api", "alpha", "beta-api"}},
+		{"setup", "", "API", []string{"gamma-api"}},
+		{"starred", "", "alpha", nil},
+		{"all", "", "api", []string{"gamma-api", "beta-api"}},
+		{"all", "", "org/alpha", []string{"alpha"}},
+		{"setup", "", "nothing", nil},
 	} {
-		if got := names(st.ListedRepos(tc.view, tc.q)); !slices.Equal(got, tc.want) {
-			t.Errorf("ListedRepos(%q, %q) = %v, want %v", tc.view, tc.q, got, tc.want)
+		if got := names(st.ListedRepos(tc.view, tc.account, tc.q)); !slices.Equal(got, tc.want) {
+			t.Errorf("ListedRepos(%q, %q, %q) = %v, want %v", tc.view, tc.account, tc.q, got, tc.want)
 		}
 	}
 	if n := st.HiddenRepos(); n != 1 {

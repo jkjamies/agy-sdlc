@@ -220,8 +220,8 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 		t.Fatal("CLI login in token mode didn't sync repositories into orchestrator.json")
 	}
 	s := &setup{e: e, work: filepath.Join(home, ".agy-sdlc", "work")}
-	if said, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_good"}); err != nil || !strings.Contains(said, "Verified") {
-		t.Fatalf("s.App(token) = %q, %v", said, err)
+	if said, err := s.AccountToken(t.Context(), "jkjamies-token", "github_pat_good"); err != nil || !strings.Contains(said, "Verified") {
+		t.Fatalf("s.AccountToken = %q, %v", said, err)
 	}
 	reg, err := app.LoadRegistry(appPath)
 	if err != nil {
@@ -240,17 +240,17 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 		t.Fatalf("the token's repositories weren't cached: %v", err)
 	}
 	callsBeforeSecond := userReposCalls
-	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_second"}); err != nil {
+	if _, err := s.AccountToken(t.Context(), "jkjamies-token", "github_pat_second"); err != nil {
 		t.Fatal(err)
 	}
 	if userReposCalls <= callsBeforeSecond {
-		t.Fatalf("s.App(new token) didn't drop the old cache and re-sync: calls = %d", userReposCalls)
+		t.Fatalf("s.AccountToken(new token) didn't drop the old cache and re-sync: calls = %d", userReposCalls)
 	}
 	if _, ok := e.findGitHubRepo("second"); !ok {
-		t.Fatal("s.App(new token) didn't sync the new token's repositories into orchestrator.json")
+		t.Fatal("s.AccountToken(new token) didn't sync the new token's repositories into orchestrator.json")
 	}
-	if said, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_unsynced"}); err != nil || !strings.Contains(said, "repo sync") {
-		t.Fatalf("s.App(token with failing repo sync) = %q, %v; want retry notice", said, err)
+	if said, err := s.AccountToken(t.Context(), "jkjamies-token", "github_pat_unsynced"); err != nil || !strings.Contains(said, "repo sync") {
+		t.Fatalf("s.AccountToken(token with failing repo sync) = %q, %v; want retry notice", said, err)
 	}
 	// Put a cached listing back so CLI login with a failing sync proves the old
 	// token's cache was dropped even when syncRepos fails.
@@ -299,15 +299,15 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 	if err := os.WriteFile(tokCfg.LoginPath(), []byte(`{"login":"jkjamies","id":69278911,"access_token":"ghu_from_the_app"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st := s.State().GitHub; st.Login != "" || !strings.Contains(st.Problem, "fine-grained") {
-		t.Fatalf("State() in token mode with an App login = login %q, problem %q; want no login and why", st.Login, st.Problem)
+	if st := s.State().Accounts[0]; st.Login != "" || !st.WrongTokenType || !strings.Contains(st.Problem, "fine-grained") {
+		t.Fatalf("State() in token mode with an App login = %+v; want no login and why", st)
 	}
 	if code, err := whoamiCmd([]string{"--app", appPath}); code != 1 || err == nil || !strings.Contains(err.Error(), "fine-grained") {
 		t.Fatalf("whoami in token mode with App login = %d, %v; want refusal", code, err)
 	}
 
-	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormMode, AuthMode: "app", ClientID: "Iv23liSwitched"}); err != nil {
-		t.Fatalf("s.App(switch to app with a client ID) = %v", err)
+	if _, err := s.AccountEdit(t.Context(), page.AccountForm{ID: "jkjamies-token", AuthMode: "app", ClientID: "Iv23liSwitched", Owner: "jkjamies", API: srv.URL, Web: srv.URL}); err != nil {
+		t.Fatalf("s.AccountEdit(switch to app with a client ID) = %v", err)
 	}
 	regSwitched, err := app.LoadRegistry(appPath)
 	if err != nil {
@@ -355,8 +355,8 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(badHome, ".agy-sdlc", "github-app.json")); !os.IsNotExist(err) {
 		t.Fatalf("init wrote github-app.json with a PAT in client_id: %v", err)
 	}
-	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: secret, Token: "github_pat_good"}); err == nil || strings.Contains(err.Error(), secret) {
-		t.Fatalf("s.App with PAT in Owner = %v; must reject without echoing", err)
+	if _, err := s.AccountEdit(t.Context(), page.AccountForm{ID: "jkjamies-token", AuthMode: "token", Owner: secret}); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("s.AccountEdit with PAT in Owner = %v; must reject without echoing", err)
 	}
 
 	// Non-regular login path aborts before replacing or losing anything.
@@ -431,12 +431,12 @@ func TestSetupAppRefusesBrokenConfigBeforeSendingOrSavingToken(t *testing.T) {
 		}
 		_, e := newFlags("setup")
 		s := &setup{e: e, work: filepath.Join(home, ".agy-sdlc", "work")}
-		_, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_good"})
+		_, err := s.AccountToken(t.Context(), "jkjamies-token", "github_pat_good")
 		if err == nil {
-			t.Fatalf("%s: s.App succeeded", name)
+			t.Fatalf("%s: s.AccountToken succeeded", name)
 		}
 		if strings.Contains(err.Error(), "ask GitHub") {
-			t.Fatalf("%s: s.App tried to verify token against GitHub despite broken config: %v", name, err)
+			t.Fatalf("%s: s.AccountToken tried to verify token against GitHub despite broken config: %v", name, err)
 		}
 		if asked != 0 {
 			t.Fatalf("%s: token was sent %d times despite broken config", name, asked)
@@ -529,8 +529,11 @@ func TestAFailedGitHubSaveKeepsThePreviousLogin(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(acctsDir, 0o700) })
 	_, e := newFlags("setup")
 	s := &setup{e: e, work: filepath.Join(dir, "work")}
-	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_new"}); err == nil {
-		t.Fatal("s.App succeeded though the config couldn't be written")
+	if _, err := s.AccountAdd(t.Context(), page.AccountForm{ID: "jkjamies-pat2", AuthMode: "token", Owner: "jkjamies", API: srv.URL, Web: srv.URL, Token: "github_pat_new"}); err == nil {
+		t.Fatal("s.AccountAdd succeeded though the accounts folder couldn't be written")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets", "github-user-jkjamies-pat2.json")); !os.IsNotExist(err) {
+		t.Fatalf("login for failed AccountAdd wasn't rolled back: %v", err)
 	}
 	if got, err := os.ReadFile(cfg.LoginPath()); err != nil || string(got) != old {
 		t.Fatalf("login after a failed save = %q, %v; want the previous one kept", got, err)
@@ -542,9 +545,9 @@ func TestTheFirstSwitchToTokenModeAsksOnlyForTheOwner(t *testing.T) {
 	t.Setenv("HOME", home)
 	_, e := newFlags("setup")
 	s := &setup{e: e, work: filepath.Join(home, ".agy-sdlc", "work")}
-	_, err := s.App(t.Context(), page.AppForm{Form: page.FormMode, AuthMode: "token"})
-	if err == nil || !strings.Contains(err.Error(), "--owner") || strings.Contains(err.Error(), "--client-id") {
-		t.Fatalf("s.App(first switch to token mode) = %v; want only the owner asked for", err)
+	_, err := s.AccountAdd(t.Context(), page.AccountForm{AuthMode: "token"})
+	if err == nil || !strings.Contains(err.Error(), "owner") || strings.Contains(err.Error(), "client") {
+		t.Fatalf("s.AccountAdd(token without owner) = %v; want only the owner asked for", err)
 	}
 }
 
@@ -627,11 +630,11 @@ func TestAFailedRepoCacheClearRestoresThePreviousLogin(t *testing.T) {
 	}
 	_, e := newFlags("setup")
 	s := &setup{e: e, work: filepath.Join(home, ".agy-sdlc", "work")}
-	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_new"}); err == nil {
-		t.Fatal("s.App succeeded when cache clear failed")
+	if _, err := s.AccountToken(t.Context(), "jkjamies-token", "github_pat_new"); err == nil {
+		t.Fatal("s.AccountToken succeeded when cache clear failed")
 	}
 	if got, err := os.ReadFile(cfg.LoginPath()); err != nil || string(got) != old {
-		t.Fatalf("login after s.App cache clear failure = %q, %v; want previous login restored", got, err)
+		t.Fatalf("login after s.AccountToken cache clear failure = %q, %v; want previous login restored", got, err)
 	}
 }
 

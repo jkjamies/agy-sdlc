@@ -19,6 +19,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
@@ -408,7 +409,8 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			}
 			return out, nil
 		},
-		Setup: setup,
+		Setup:    setup,
+		Identity: e.pageIdentityMap,
 	}
 	if o.Pool != nil {
 		p.ModelWaiting = o.Pool.Waiting
@@ -444,6 +446,43 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 
 // pageURL is the page's link: its address, and the key that opens it.
 func pageURL(addr, key string) string { return "http://" + addr + "/" + key + "/" }
+
+func (e *env) pageIdentityMap() page.IdentityMap {
+	m := page.IdentityMap{
+		AccountOwners: map[string]string{},
+		RepoAccounts:  map[string]string{},
+		RepoFullNames: map[string]string{},
+	}
+	webs := map[string]string{}
+	if reg, err := e.registry(); err == nil {
+		for _, id := range reg.Order {
+			if ac, rerr := reg.ResolveAccount(id); rerr == nil {
+				m.AccountOwners[id] = ac.Owner
+				webs[id] = ac.Web
+			}
+		}
+	}
+	edits.Lock()
+	c, cerr := loadConfig(e.orchPath)
+	edits.Unlock()
+	if cerr == nil {
+		for _, g := range c.GitHub {
+			if g.Account != "" && !g.Ambiguous {
+				m.RepoAccounts[g.Repo] = g.Account
+			}
+			full := g.FullName
+			if full == "" && g.CloneURL != "" {
+				if o, r, gerr := app.GitHubRepoFor("", g.CloneURL, webs[g.Account]); gerr == nil {
+					full = o + "/" + r
+				}
+			}
+			if full != "" {
+				m.RepoFullNames[g.Repo] = full
+			}
+		}
+	}
+	return m
+}
 
 func hydrationEnabled(o *orchestrator.Orchestrator) bool {
 	if o == nil {

@@ -155,11 +155,11 @@ Every file setup writes changes from the CLI or the page, never by hand:
 
 | To change | From the CLI | On the page's Setup |
 |---|---|---|
-| shared GitHub defaults (`review_bots`, `max_rounds`, `cap_label`) | `app set --max-rounds N --cap-label LABEL --review-bot BOT` | GitHub, **The App's settings** (single-account) |
-| GitHub accounts (add, list, update auth mode / client ID / owner / commit author / per-account overrides, or remove) | `account list`, `account add [ID] --owner LOGIN ...`, `account set ID ...`, `account remove ID [--force] [--delete-secrets]` | GitHub, **Personal access token** switch and **The App's settings** (single-account; use CLI for 2+ accounts) |
-| a repo's bound account, base branch, model override, per-run check-fix/CodeRabbit/token/duration limits (`max_check_fixes`, `minor_threshold`, `max_tokens`, `max_duration`), or per-ticket spend ceilings (`spend_tokens`, `spend_reviews`) | `repo set NAME --account ID --base main --model M --max-check-fixes 5 --minor-threshold 3 --max-tokens 7500000 --max-duration 3h --spend-tokens 75000000 --spend-reviews 60` | Repos, **Settings** |
+| shared GitHub defaults (`review_bots`, `max_rounds`, `cap_label`) | `app set --max-rounds N --cap-label LABEL --review-bot BOT` | **Global PR defaults**, **Save defaults** |
+| GitHub accounts (add, list, sign in / save PAT, log out, update auth mode / client ID / owner / commit author / `api` / `web` / per-account overrides, or remove) | `account list`, `account add [ID] --owner LOGIN ...`, `account set ID ...`, `login --account ID [--token]`, `logout --account ID`, `account remove ID [--force] [--delete-secrets]` | **GitHub accounts** (**Add account**, **Sign in** / **Sign in with PAT**, **Edit**, **Log out**, **Remove**) |
+| a repo's bound account, base branch, model override, per-run check-fix/CodeRabbit/token/duration limits (`max_check_fixes`, `minor_threshold`, `max_tokens`, `max_duration`), or per-ticket spend ceilings (`spend_tokens`, `spend_reviews`) | `repo set NAME --account ID --base main --model M --max-check-fixes 5 --minor-threshold 3 --max-tokens 7500000 --max-duration 3h --spend-tokens 75000000 --spend-reviews 60` | Repos, inline **Bind account** (for unbound/ambiguous repos) or **Settings** (**GitHub account** selector) |
 | a repo's inferred `setup` and `checks` from its current root files on GitHub | `repo infer NAME` | Repos, **Settings**, **Infer toolchain** |
-| the repositories synced from GitHub, or a personal access token's cached repository list | `repo sync [--account ID] [--refresh]` | GitHub, **Save** (or on `login` and `serve` startup) |
+| the repositories synced from GitHub, or a personal access token's cached repository list | `repo sync [--account ID] [--refresh]` | **GitHub accounts**, per-account **Refresh repos** or panel-level **Sync all repos** (and on `login` / `serve` startup) |
 | a repo's clone URL, setup, checks, reviewers or sandbox | `repo set NAME --check "test=npm test"`, or `edit orchestrator` | **The config files** |
 | which of a repo's pull requests' checks a draft doesn't wait for, such as a flaky one | `repo set NAME --ignore-check "e2e"`, or `--no-ignore-checks` | **The config files** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
@@ -206,10 +206,11 @@ The same steps, with what a managed machine changes, in order:
    [Machine setup](/tooling/machine-setup.md) describes, and installed on
    the target repos alone. Its client ID goes to `init`.
    - Where the organization's push rules accept only commits its people
-     author, `account set ID --commit-author owner`, or choose it in the page's
-     **The App's settings** (when a single account is configured).
+     author, `account set ID --commit-author owner`, or choose it under
+     **GitHub accounts → Edit** on the Setup page.
    - Where GitHub isn't at `github.com`, set `web` and `api` with
-     `edit account ID` ([app](/modules/app.md)).
+     `account set ID --api URL --web URL`, `edit account ID`, or **GitHub
+     accounts → Edit** ([app](/modules/app.md)).
 5. **The target repos' settings.** Repositories are discovered from the
    organization's GitHub App installation, and any per-repo switches or
    overrides live in `~/.agy-sdlc/orchestrator.json`, outside any checkout:

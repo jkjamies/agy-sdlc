@@ -96,6 +96,26 @@ func httpsURL(s string) string {
 	return u.String()
 }
 
+// repoFilterURL builds a setup URL targeting the Repos section while keeping
+// the selected view, account filter, and search query.
+func repoFilterURL(key, view, account, q string) string {
+	v := url.Values{}
+	if view != "" && view != "setup" {
+		v.Set("repos", view)
+	}
+	if account != "" {
+		v.Set("account", account)
+	}
+	if q != "" {
+		v.Set("q", q)
+	}
+	base := "/" + key + "/setup"
+	if enc := v.Encode(); enc != "" {
+		return base + "?" + enc + "#repos"
+	}
+	return base + "#repos"
+}
+
 // RetryCooldown formats how long remains until after at now, or returns ""
 // when after is zero or not in the future.
 func RetryCooldown(now, after time.Time) string {

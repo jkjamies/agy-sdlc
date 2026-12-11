@@ -209,12 +209,14 @@ or resume the orchestrator globally there.
   path, it answers to its own address alone, and its actions are POSTs from
   the page itself ([Security](/standards/security.md)).
 - **It keeps no state:** it reads the task table and the queue.
-- **Setup is on it too:** the GitHub login through the device flow, Jira
-  with a test before anything is saved, which repos' issues are tickets,
-  the App's repositories, a test notification and every `doctor` check.
-  What it saves takes effect on the next pass. A setting changed by hand
-  waits for the orchestrator to start again, which the page does itself
-  under launchd.
+- **Setup is on it too:** multi-account GitHub connections (per-account App
+  device flows and fine-grained PAT sign-in, refresh, sync-all, edit, logout,
+  and remove), shared `github-app.json` defaults, Jira with a test before
+  anything is saved, categorized account filtering and quick-binding for
+  repositories, which repos' issues are tickets, a test notification, and every
+  `doctor` check. What it saves takes effect on the next pass. A setting
+  changed by hand waits for the orchestrator to start again, which the page
+  does itself under launchd.
 
 **The ticket sources are read from the config on every pass,** with Jira's
 token file, so a change to them, the page's or by hand, holds from the

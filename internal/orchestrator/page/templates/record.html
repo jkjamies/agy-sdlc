@@ -13,7 +13,7 @@
 <p class="crumb"><a href="/{{.Key}}/">{{icon "back"}}All work</a></p>
 {{with .Said}}<p class="banner">{{plain .}}</p>{{end}}
 {{with .Row}}<h1><span class="key">{{plain (or .Ticket.Key .ID)}}</span>{{plain .Ticket.Title}}</h1>
-<p class="status lede"><span class="glyph {{.DisplayStateClass}}{{if .Spinning}} spinning{{end}}" aria-hidden="true">{{icon (glyph .State)}}</span><span class="state {{.DisplayStateClass}}">{{.DisplayState}}</span>{{if .Running}}<span class="muted">its task is running</span>{{else if .Spinning}}<span class="muted">in progress</span>{{else if .Waiting}}<span class="muted">its task is waiting, {{.Waiting}} in line</span>{{else if .RetryIn}}<span class="muted">retrying in {{.RetryIn}}</span>{{else if .ModelWaiting}}<span class="muted">waiting for model</span>{{end}}{{if .LiveText}}<span class="live-pill">{{plain .LiveText}}{{with .LiveBudget}} <span class="num">({{plain .}})</span>{{end}}{{with .LiveDetail}} — {{plain .}}{{end}}</span>{{end}}</p>{{end}}
+<p class="status lede"><span class="glyph {{.DisplayStateClass}}{{if .Spinning}} spinning{{end}}" aria-hidden="true">{{icon (glyph .State)}}</span><span class="state {{.DisplayStateClass}}">{{.DisplayState}}</span>{{if .RepoFullName}}<span class="id-badge mono">{{plain .RepoFullName}}</span>{{end}}{{if .AccountOwner}}<span class="id-badge">@{{plain .AccountOwner}}</span>{{else if .AccountID}}<span class="id-badge mono">{{plain .AccountID}}</span>{{end}}{{if .Running}}<span class="muted">its task is running</span>{{else if .Spinning}}<span class="muted">in progress</span>{{else if .Waiting}}<span class="muted">its task is waiting, {{.Waiting}} in line</span>{{else if .RetryIn}}<span class="muted">retrying in {{.RetryIn}}</span>{{else if .ModelWaiting}}<span class="muted">waiting for model</span>{{end}}{{if .LiveText}}<span class="live-pill">{{plain .LiveText}}{{with .LiveBudget}} <span class="num">({{plain .}})</span>{{end}}{{with .LiveDetail}} — {{plain .}}{{end}}</span>{{end}}</p>{{end}}
 <div class="split">
 <div>
 {{with .Row}}<section class="panel" aria-label="The record">
@@ -21,7 +21,7 @@
 {{if .LiveText}}<dt>Live progress</dt><dd><span class="live-summary">{{plain .LiveText}}</span>{{with .LiveBudget}} <span class="live-budget num">({{plain .}})</span>{{end}}{{with .LiveDetail}} — {{plain .}}{{end}}</dd>{{end}}
 <dt>Why it's here</dt><dd>{{plain .Reason}}</dd>
 {{if eq .Ticket.Source "schedule"}}<dt>Scheduled run</dt><dd class="mono">{{plain .Ticket.Key}}</dd>{{else if ne .Ticket.Source "github-pr"}}<dt>Ticket</dt><dd>{{with https .Ticket.URL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">{{.}}<span class="vh">, opens in a new tab</span></a>{{else}}{{plain .Ticket.Key}}{{end}}</dd>{{end}}
-<dt>Repo</dt><dd>{{.Ticket.Repo}}</dd>
+<dt>Repo</dt><dd>{{if .RepoFullName}}<span class="mono">{{plain .RepoFullName}}</span>{{else}}{{plain .Ticket.Repo}}{{end}}{{if .AccountOwner}} <span class="id-badge">@{{plain .AccountOwner}}</span>{{if .AccountID}} <span class="muted mono">({{plain .AccountID}})</span>{{end}}{{else if .AccountID}} <span class="id-badge mono">{{plain .AccountID}}</span>{{end}}</dd>
 {{if .PR}}<dt>Pull request</dt><dd>{{with https .PRURL}}<a href="{{.}}" rel="noreferrer noopener" target="_blank">#{{$.Row.PR}}<span class="vh">, opens on GitHub</span></a>{{else}}#{{.PR}}{{end}}</dd>{{end}}
 {{if .Kind}}<dt>Kind and risk</dt><dd>{{.Kind}}, {{.Risk}}</dd>{{end}}
 <dt>Model</dt><dd>{{if .Model}}<span class="mono">{{plain .Model}}</span>, picked for this ticket{{else}}chosen for each run by the rules{{end}}</dd>

@@ -365,27 +365,44 @@ const syncReposPanel = (): void => {
 		return;
 	}
 	const view: RepoView = normalizeRepoView(panel.dataset.repoActiveView ?? "setup");
+	const acctSelect = document.getElementById("repo-account-filter");
+	const account = acctSelect instanceof HTMLSelectElement ? acctSelect.value.trim() : (panel.dataset.repoActiveAccount ?? "");
+	panel.dataset.repoActiveAccount = account;
 	const input = document.getElementById("repo-q");
 	const rawQuery = input instanceof HTMLInputElement ? input.value.trim() : "";
 	const q = rawQuery.toLowerCase();
 	const items = Array.from(list.querySelectorAll<HTMLLIElement>("li.repo-item"));
 
+	let allTotal = 0;
 	let setupTotal = 0;
 	let starredTotal = 0;
 	let shown = 0;
 
 	items.forEach((li) => {
 		const isStarred = li.dataset.starred === "1";
+		const isNeedsAccount = li.dataset.needsAccount === "1" || li.dataset.ambiguous === "1" || (li.dataset.account ?? "") === "";
 		const isSetUp = isStarred || li.dataset.tickets === "1" || li.dataset.coderabbitOff === "1" || li.dataset.coderabbitDeepOff === "1" || li.dataset.coderabbitVerify === "1" || li.dataset.baseSetup === "1";
-		if (isStarred) {
-			starredTotal++;
+		const inAccount = account === ""
+			? true
+			: account === "_needs-account"
+				? isNeedsAccount
+				: (li.dataset.account ?? "") === account;
+		if (inAccount) {
+			allTotal++;
+			if (isStarred) {
+				starredTotal++;
+			}
+			if (isSetUp || (account === "_needs-account" && isNeedsAccount)) {
+				setupTotal++;
+			}
 		}
-		if (isSetUp) {
-			setupTotal++;
-		}
-		const inView = view === "all" ? true : view === "starred" ? isStarred : (isSetUp || li.dataset.keepVisible === "1");
+		const inView = view === "all"
+			? true
+			: view === "starred"
+				? isStarred
+				: (isSetUp || (account === "_needs-account" && isNeedsAccount) || li.dataset.keepVisible === "1");
 		const hay = li.dataset.search ?? "";
-		const visible = inView && (q === "" || hay.includes(q));
+		const visible = inAccount && inView && (q === "" || hay.includes(q));
 		li.hidden = !visible;
 		if (visible) {
 			shown++;
@@ -402,7 +419,7 @@ const syncReposPanel = (): void => {
 	}
 	const allPill = panel.querySelector<HTMLSpanElement>('[data-repo-view="all"] .pill-num');
 	if (allPill) {
-		allPill.textContent = String(items.length);
+		allPill.textContent = String(allTotal);
 	}
 	panel.querySelectorAll<HTMLAnchorElement>("a[data-repo-view]").forEach((a) => {
 		if (a.dataset.repoView === view) {
@@ -411,6 +428,11 @@ const syncReposPanel = (): void => {
 			a.removeAttribute("aria-current");
 		}
 		const u = new URL(a.href, location.origin);
+		if (account !== "") {
+			u.searchParams.set("account", account);
+		} else {
+			u.searchParams.delete("account");
+		}
 		if (rawQuery !== "") {
 			u.searchParams.set("q", rawQuery);
 		} else {
@@ -431,9 +453,13 @@ const syncReposPanel = (): void => {
 	if (empty && emptyText) {
 		empty.hidden = shown > 0;
 		if (shown === 0) {
+			const kind = view === "starred" ? "starred " : view === "setup" ? "set-up " : "";
 			if (rawQuery !== "") {
-				const kind = view === "starred" ? "starred " : view === "setup" ? "set-up " : "";
 				emptyText.textContent = "No " + kind + 'repo matches "' + rawQuery + '".';
+			} else if (account === "_needs-account") {
+				emptyText.textContent = "No repositories currently need an account.";
+			} else if (account !== "") {
+				emptyText.textContent = "No " + kind + 'repos for "' + account + '"' + (view === "setup" ? " yet: switch to All to pick some." : ".");
 			} else if (view === "starred") {
 				emptyText.textContent = "No starred repos yet: star one to keep it at the top.";
 			} else {
@@ -444,7 +470,7 @@ const syncReposPanel = (): void => {
 
 	const clearLink = panel.querySelector<HTMLAnchorElement>(".repo-clear");
 	if (clearLink) {
-		clearLink.hidden = rawQuery === "";
+		clearLink.hidden = rawQuery === "" && account === "";
 		const cu = new URL(location.pathname, location.origin);
 		if (view !== "setup") {
 			cu.searchParams.set("repos", view);
@@ -456,6 +482,7 @@ const syncReposPanel = (): void => {
 	panel.querySelectorAll<HTMLFormElement>("form").forEach((form) => {
 		setHiddenField({ form, name: "repos", val: reposParam });
 		if (!form.classList.contains("repo-search")) {
+			setHiddenField({ form, name: "account_filter", val: account });
 			setHiddenField({ form, name: "q", val: rawQuery });
 		}
 	});
@@ -465,6 +492,11 @@ const syncReposPanel = (): void => {
 		cur.searchParams.set("repos", reposParam);
 	} else {
 		cur.searchParams.delete("repos");
+	}
+	if (account !== "") {
+		cur.searchParams.set("account", account);
+	} else {
+		cur.searchParams.delete("account");
 	}
 	if (rawQuery !== "") {
 		cur.searchParams.set("q", rawQuery);
@@ -840,6 +872,7 @@ const applyCoderabbitVerifyDom = (st: RepoSwitchToggle): void => {
 };
 
 const repoSettingFields = [
+	"account",
 	"base",
 	"model",
 	"max_check_fixes",
@@ -930,6 +963,14 @@ document.addEventListener("input", (ev: Event) => {
 			clearKeepVisible();
 			syncReposPanel();
 		}, repoSearchDebounceMs);
+	}
+});
+
+document.addEventListener("change", (ev: Event) => {
+	const target = ev.target;
+	if (target instanceof HTMLSelectElement && target.id === "repo-account-filter") {
+		clearKeepVisible();
+		flushRepoSearch();
 	}
 });
 
@@ -1299,8 +1340,8 @@ document.addEventListener("submit", (ev: SubmitEvent) => {
 					const curKeep = li.dataset.keepVisible ?? "";
 					const curFields = new Map();
 					for (const name of repoSettingFields) {
-						const field = li.querySelector<HTMLInputElement>('input[name="' + name + '"]');
-						if (field) {
+						const field = li.querySelector<HTMLElement>('[form^="repo-settings-"][name="' + name + '"]');
+						if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) {
 							curFields.set(name, field.value);
 						}
 					}
@@ -1334,8 +1375,8 @@ document.addEventListener("submit", (ev: SubmitEvent) => {
 						syncRepoSourcesUi(nextLi);
 					}
 					curFields.forEach((val, name) => {
-						const dst = nextLi.querySelector<HTMLInputElement>('input[name="' + String(name) + '"]');
-						if (dst && typeof val === "string") {
+						const dst = nextLi.querySelector<HTMLElement>('[form^="repo-settings-"][name="' + String(name) + '"]');
+						if ((dst instanceof HTMLInputElement || dst instanceof HTMLSelectElement) && typeof val === "string") {
 							dst.value = val;
 						}
 					});
@@ -1569,12 +1610,20 @@ document.addEventListener("click", (ev: MouseEvent) => {
 	const clearLink = target.closest("a.repo-clear");
 	if (clearLink instanceof HTMLAnchorElement) {
 		const input = document.getElementById("repo-q");
-		if (input instanceof HTMLInputElement) {
+		const acctSelect = document.getElementById("repo-account-filter");
+		if (input instanceof HTMLInputElement || acctSelect instanceof HTMLSelectElement) {
 			ev.preventDefault();
-			input.value = "";
+			if (input instanceof HTMLInputElement) {
+				input.value = "";
+			}
+			if (acctSelect instanceof HTMLSelectElement) {
+				acctSelect.value = "";
+			}
 			clearKeepVisible();
 			flushRepoSearch();
-			input.focus();
+			if (input instanceof HTMLInputElement) {
+				input.focus();
+			}
 			return;
 		}
 	}

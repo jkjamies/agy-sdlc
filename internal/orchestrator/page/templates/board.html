@@ -91,7 +91,7 @@
 <span class="glyph {{.State}}" aria-hidden="true">{{icon (glyph .State)}}</span>
 <div>
 <p class="title"><a class="record-link" href="/{{.Key}}/record/{{.ID}}"><span class="key">{{plain (or .Ticket.Key .ID)}}</span>{{with short 90 .Ticket.Title}} <span class="title-text">{{.}}</span>{{end}}</a></p>
-<p class="sub">{{.Ticket.Repo}}{{if eq .State "declined"}}{{with .Reason}} · {{short 220 .}}{{end}}{{end}}</p>
+<p class="sub">{{template "rowIdentity" .}}{{if eq .State "declined"}}{{with .Reason}} · {{short 220 .}}{{end}}{{end}}</p>
 </div>
 <div class="side">
 <p class="status"><span class="state {{.State}}">{{.State}}</span></p>
@@ -108,7 +108,7 @@
 <span class="glyph {{.State}}" aria-hidden="true">{{icon (glyph .State)}}</span>
 <div>
 <p class="title"><a class="record-link" href="/{{.Key}}/record/{{.ID}}"><span class="key">{{plain (or .Ticket.Key .ID)}}</span>{{with short 90 .Ticket.Title}} <span class="title-text">{{.}}</span>{{end}}</a></p>
-<p class="sub">{{.Ticket.Repo}}{{if eq .State "declined"}}{{with .Reason}} · {{short 220 .}}{{end}}{{end}}</p>
+<p class="sub">{{template "rowIdentity" .}}{{if eq .State "declined"}}{{with .Reason}} · {{short 220 .}}{{end}}{{end}}</p>
 </div>
 <div class="side">
 <p class="status"><span class="state {{.State}}">{{.State}}</span></p>
@@ -185,7 +185,7 @@
 <span class="glyph {{.DisplayStateClass}}{{if .Spinning}} spinning{{end}}" aria-hidden="true">{{icon (glyph .State)}}</span>
 <div>
 <p class="title"><a class="record-link" href="/{{.Key}}/record/{{.ID}}"><span class="key">{{plain (or .Ticket.Key .ID)}}</span>{{with short 90 .Ticket.Title}} <span class="title-text">{{.}}</span>{{end}}</a></p>
-<p class="sub">{{.Ticket.Repo}}{{if .LiveText}} · <span class="live-summary">{{plain .LiveText}}</span>{{with .LiveBudget}} <span class="live-budget num">({{plain .}})</span>{{end}}{{with .LiveDetail}} — <span class="live-detail">{{plain .}}</span>{{end}}{{else}}{{with .Reason}} · {{short 220 .}}{{end}}{{end}}</p>
+<p class="sub">{{template "rowIdentity" .}}{{if .LiveText}} · <span class="live-summary">{{plain .LiveText}}</span>{{with .LiveBudget}} <span class="live-budget num">({{plain .}})</span>{{end}}{{with .LiveDetail}} — <span class="live-detail">{{plain .}}</span>{{end}}{{else}}{{with .Reason}} · {{short 220 .}}{{end}}{{end}}</p>
 </div>
 <div class="side">
 <p class="status"><span class="state {{.DisplayStateClass}}">{{.DisplayState}}</span>{{if .Running}}{{if ne .DisplayState "running"}}<span class="muted">running</span>{{end}}{{else if .Spinning}}<span class="muted">in progress</span>{{else if .Waiting}}<span class="muted">waiting, {{.Waiting}} in line</span>{{else if .RetryIn}}<span class="muted">retrying in {{.RetryIn}}</span>{{else if .ModelWaiting}}<span class="muted">waiting for model</span>{{end}}</p>
@@ -198,5 +198,7 @@
 {{define "links"}}{{if .LiveActive}}<a class="btn quiet" href="/{{.Key}}/record/{{.ID}}/left">{{icon "pulse"}}Live</a>{{end}}{{if .HasPlan}}<a class="btn" href="/{{.Key}}/record/{{.ID}}#plan">View plan</a>{{end}}{{with https .PRURL}}<a class="btn" href="{{.}}" rel="noreferrer noopener" target="_blank">{{icon "pr"}}Pull request{{with $.PR}} #{{.}}{{end}}<span class="vh">, opens on GitHub</span></a>{{end}}{{with https .Ticket.URL}}<a class="btn quiet" href="{{.}}" rel="noreferrer noopener" target="_blank">{{icon "out"}}Ticket<span class="vh">, opens in a new tab</span></a>{{end}}{{end}}
 
 {{define "actions"}}{{if .Can "approve"}}<form class="inline" method="post" action="/{{.Key}}/approve"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="asked" value="{{.ApprovalStamp}}"><button class="primary">{{icon "check"}}Approve the plan</button></form>{{end}}{{if .Can "continue"}}<form class="inline" method="post" action="/{{.Key}}/record/{{.ID}}/continue"><input type="hidden" name="id" value="{{.ID}}"><button class="primary">{{icon "play"}}Continue</button></form>{{end}}{{if .Can "retry"}}<form class="inline" method="post" action="/{{.Key}}/retry"><input type="hidden" name="id" value="{{.ID}}"><button>{{icon "retry"}}Retry</button></form>{{end}}{{if .Can "reset"}}<form class="inline" method="post" action="/{{.Key}}/reset"><input type="hidden" name="id" value="{{.ID}}"><button class="warn">{{icon "retry"}}Start over</button></form>{{end}}{{if .Can "pause-record"}}<form class="inline" method="post" action="/{{.Key}}/pause-record"><input type="hidden" name="id" value="{{.ID}}"><button class="warn">{{icon "pause"}}Pause</button></form>{{end}}{{if .Can "cancel"}}<form class="inline" method="post" action="/{{.Key}}/cancel"><input type="hidden" name="id" value="{{.ID}}"><button class="danger">{{icon "x"}}Cancel</button></form>{{end}}{{if .Can "drop"}}<form class="inline" method="post" action="/{{.Key}}/drop"><input type="hidden" name="id" value="{{.ID}}"><button>{{icon "unlink"}}Drop</button></form>{{end}}{{if .Can "adopt"}}<form class="inline" method="post" action="/{{.Key}}/adopt"><input type="hidden" name="id" value="{{.ID}}"><button class="primary">{{icon "pr"}}Adopt</button></form>{{end}}{{end}}
+
+{{define "rowIdentity"}}{{if .RepoFullName}}<span class="id-repo mono">{{plain .RepoFullName}}</span>{{else}}{{plain .Ticket.Repo}}{{end}}{{if .AccountOwner}} <span class="id-badge">@{{plain .AccountOwner}}</span>{{else if .AccountID}} <span class="id-badge mono">{{plain .AccountID}}</span>{{end}}{{end}}
 
 {{define "model"}}{{if .Label}}{{short 60 .Label}}{{with .ID}}<br><span class="mono muted">{{short 100 .}}</span>{{end}}{{else if .ID}}<span class="mono">{{short 60 .ID}}</span>{{else}}<span class="muted">not named</span>{{end}}{{end}}

@@ -11,17 +11,17 @@
 </div></header>
 <main id="content" class="wrap narrow">
 <p class="crumb"><a href="/{{.Key}}/setup">{{icon "back"}}Setup</a></p>
-<h1>Log in to GitHub</h1>
-{{with .L}}{{if eq .Status "waiting"}}<ol class="steps-big">
+<h1>Log in to GitHub{{with .L.AccountID}} · <span class="mono">{{plain .}}</span>{{end}}</h1>
+{{with .L}}{{if .Owner}}<p class="lede">Account <span class="mono">{{plain .AccountID}}</span> (@{{plain .Owner}}).</p>{{end}}{{if eq .Status "waiting"}}<ol class="steps-big">
 <li><span>Open <a href="{{https .URL}}" rel="noreferrer noopener" target="_blank">{{plain .URL}}<span class="vh">, opens in a new tab</span></a></span></li>
 <li><span>Enter <b class="code">{{plain .Code}}</b></span></li>
 </ol>
 <p class="banner held">Enter only a code this page shows you: whoever gets you to enter theirs gets your access. The code lasts until {{when .Expires}}; this page follows the login as it goes.</p>
-{{else if eq .Status "done"}}<p class="banner">Logged in as <b>{{plain .Login}}</b>. The orchestrator acts as you from its next pass.</p>
+{{else if eq .Status "done"}}<p class="banner">Logged in as <b>{{plain .Login}}</b>{{with .AccountID}} for account <span class="mono">{{plain .}}</span>{{end}}. The orchestrator acts as you from its next pass.</p>
 {{else if eq .Status "failed"}}<p class="problem">{{plain .Problem}}</p>
-<form class="inline" method="post" action="/{{$.Key}}/setup/login"><button class="primary">{{icon "retry"}}Start again</button></form>
+<form class="inline" method="post" action="/{{$.Key}}/setup/login">{{if .AccountID}}<input type="hidden" name="account" value="{{.AccountID}}">{{end}}<button class="primary">{{icon "retry"}}Start again</button></form>
 {{else}}<p class="lede">No login is under way.</p>
-<form class="inline" method="post" action="/{{$.Key}}/setup/login"><button class="primary">{{icon "github"}}Log in to GitHub</button></form>{{end}}{{end}}
+<form class="inline" method="post" action="/{{$.Key}}/setup/login">{{if .AccountID}}<input type="hidden" name="account" value="{{.AccountID}}">{{end}}<button class="primary">{{icon "github"}}Log in to GitHub</button></form>{{end}}{{end}}
 </main>
 </body>
 </html>

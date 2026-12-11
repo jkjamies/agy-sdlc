@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
 )
 
 // homeFiles are what a Jira setup leaves in a home, each file's JSON read
@@ -163,7 +167,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		}
 	}
 	must(s.Jira(ctx, page.JiraForm{Site: jira.URL, Email: "me@acme.com", Token: "good-token", Projects: "KW"}, true))
-	must(s.App(ctx, page.AppForm{Form: page.FormApp, ClientID: "Iv23liTEST", Owner: "jkjamies", CommitAuthor: "owner"}))
+	must(s.AccountEdit(ctx, page.AccountForm{ID: "jkjamies-app", AuthMode: "app", ClientID: "Iv23liTEST", Owner: "jkjamies", CommitAuthor: "owner", API: github.URL, Web: github.URL}))
 	if st := s.State(); len(st.Agy.Missing) == 0 || st.Agy.Problem != "" {
 		t.Errorf("before its rules, agy's state = %+v", st.Agy)
 	}
@@ -224,5 +228,174 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	}))
 	if !reflect.DeepEqual(homeFiles(t, pageHome), homeFiles(t, cliHome)) {
 		t.Errorf("hydrator config differed between page and CLI")
+	}
+}
+
+func multiHomeFiles(t *testing.T, home string, accountIDs []string) map[string]any {
+	t.Helper()
+	out := map[string]any{}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rels := []string{".agy-sdlc/github-app.json", ".agy-sdlc/orchestrator.json"}
+	for _, id := range accountIDs {
+		rels = append(rels, ".agy-sdlc/accounts/"+id+".json")
+	}
+	for _, rel := range rels {
+		b, err := os.ReadFile(filepath.Join(home, rel))
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		var v any
+		if err := json.Unmarshal([]byte(strings.ReplaceAll(strings.ReplaceAll(string(b), realHome, "HOME"), home, "HOME")), &v); err != nil {
+			t.Fatalf("%s isn't JSON: %v", rel, err)
+		}
+		out[rel] = v
+	}
+	return out
+}
+
+func fakeMultiAccountServer(t *testing.T, tokAlice, tokBob string) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch {
+		case r.URL.Path == "/user":
+			if auth == "Bearer "+tokAlice {
+				_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice", "id": 10})
+				return
+			}
+			if auth == "Bearer "+tokBob {
+				_ = json.NewEncoder(w).Encode(map[string]any{"login": "bob_emu", "id": 20})
+				return
+			}
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		case r.URL.Path == "/user/installations" && auth == "Bearer "+tokAlice:
+			_ = json.NewEncoder(w).Encode(map[string]any{"installations": []any{map[string]any{
+				"id":          1,
+				"account":     map[string]any{"login": "org-a"},
+				"permissions": map[string]string{"actions": "read", "checks": "read", "statuses": "read"},
+			}}})
+		case r.URL.Path == "/user/installations/1/repositories" && auth == "Bearer "+tokAlice:
+			_ = json.NewEncoder(w).Encode(map[string]any{"repositories": []any{
+				map[string]any{"full_name": "org-a/only-a", "clone_url": srv.URL + "/org-a/only-a.git", "ssh_url": "git@github.com:org-a/only-a.git", "default_branch": "main"},
+				map[string]any{"full_name": "org-shared/shared", "clone_url": srv.URL + "/org-shared/shared.git", "ssh_url": "git@github.com:org-shared/shared.git", "default_branch": "main"},
+			}})
+		case r.URL.Path == "/user/repos" && auth == "Bearer "+tokBob:
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{"full_name": "org-b/only-b", "clone_url": srv.URL + "/org-b/only-b.git", "ssh_url": "git@github.com:org-b/only-b.git", "default_branch": "main"},
+				map[string]any{"full_name": "org-shared/shared", "clone_url": srv.URL + "/org-shared/shared.git", "ssh_url": "git@github.com:org-shared/shared.git", "default_branch": "main"},
+			})
+		case strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/contents"):
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"name": "go.mod", "type": "file"}})
+		case strings.HasPrefix(r.URL.Path, "/repos/"):
+			full := strings.TrimPrefix(r.URL.Path, "/repos/")
+			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": full, "clone_url": srv.URL + "/" + full + ".git", "default_branch": "main"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func saveAccountLogin(t *testing.T, e *env, accountID, login, token string) {
+	t.Helper()
+	reg, err := e.registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, err := reg.ResolveAccount(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toks := githubauth.Tokens{
+		Login:          login,
+		ID:             10,
+		Access:         token,
+		Refresh:        "ghr" + "_parity",
+		AccessExpires:  time.Now().Add(time.Hour),
+		RefreshExpires: time.Now().Add(30 * 24 * time.Hour),
+	}
+	if err := (githubauth.Store{Path: ac.LoginPath()}).Save(toks); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMultiAccountOperationsHaveFullCLIAndSetupPageParity(t *testing.T) {
+	tokAlice := synthAppTok("aliceparity01")
+	tokBob := synthPAT("bobparity0123456")
+	srv := fakeMultiAccountServer(t, tokAlice, tokBob)
+
+	setupBase := func(t *testing.T) string {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		if code, err := initCmd([]string{"--client-id", "Iv23liALICE", "--owner", "alice"}); code != 0 || err != nil {
+			t.Fatalf("init = %d, %v", code, err)
+		}
+		if code, err := accountCmd([]string{"set", "alice-app", "--api", srv.URL, "--web", srv.URL}); code != 0 || err != nil {
+			t.Fatalf("account set alice-app = %d, %v", code, err)
+		}
+		_, e := newFlags("setup")
+		saveAccountLogin(t, e, "alice-app", "alice", tokAlice)
+		return home
+	}
+
+	run := func(cmd func([]string) (int, error), args ...string) {
+		t.Helper()
+		if code, err := cmd(args); code != 0 || err != nil {
+			t.Fatalf("%q = %d, %v", args, code, err)
+		}
+	}
+
+	// CLI path.
+	cliHome := setupBase(t)
+	run(accountCmd, "add", "bob-pat", "--mode", "token", "--owner", "bob_emu", "--api", srv.URL, "--web", srv.URL)
+	run(accountCmd, "set", "alice-app", "--commit-author", "owner", "--max-rounds", "9", "--cap-label", "alice-cap", "--review-bot", "coderabbitai[bot]")
+	run(appCmd, "set", "--max-rounds", "7", "--cap-label", "team-human", "--review-bot", "coderabbitai[bot]", "--review-bot", "reviewbot[bot]")
+	fakeStdin(t, tokBob+"\n")
+	run(loginCmd, "--account", "bob-pat", "--token")
+	run(repoCmd, "sync", "--account", "bob-pat", "--refresh")
+	run(repoCmd, "sync", "--refresh")
+	run(repoCmd, "set", "shared", "--account", "bob-pat")
+	run(logoutCmd, "--account", "bob-pat")
+	run(accountCmd, "add", "extra-pat", "--mode", "token", "--owner", "extra_user", "--api", srv.URL, "--web", srv.URL)
+	run(accountCmd, "remove", "extra-pat", "--force", "--delete-secrets")
+	cliSnap := multiHomeFiles(t, cliHome, []string{"alice-app", "bob-pat"})
+
+	// Setup page path.
+	pageHome := setupBase(t)
+	_, e := newFlags("serve")
+	s := &setup{e: e, work: filepath.Join(pageHome, ".agy-sdlc", "work")}
+	ctx := context.Background()
+	must := func(said string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v (%s)", err, said)
+		}
+	}
+	must(s.AccountAdd(ctx, page.AccountForm{ID: "bob-pat", AuthMode: "token", Owner: "bob_emu", API: srv.URL, Web: srv.URL}))
+	must(s.AccountEdit(ctx, page.AccountForm{ID: "alice-app", AuthMode: "app", ClientID: "Iv23liALICE", Owner: "alice", CommitAuthor: "owner", API: srv.URL, Web: srv.URL, MaxRounds: "9", CapLabel: "alice-cap", ReviewBots: "coderabbitai[bot]"}))
+	must(s.Defaults(page.DefaultsForm{MaxRounds: "7", CapLabel: "team-human", ReviewBots: "coderabbitai[bot], reviewbot[bot]"}))
+	must(s.AccountToken(ctx, "bob-pat", tokBob))
+	must(s.AccountRefresh(ctx, "bob-pat"))
+	must(s.AccountsSyncAll(ctx))
+	must(s.RepoAccount(ctx, "shared", "bob-pat"))
+	must(s.AccountLogout("bob-pat"))
+	must(s.AccountAdd(ctx, page.AccountForm{ID: "extra-pat", AuthMode: "token", Owner: "extra_user", API: srv.URL, Web: srv.URL}))
+	must(s.AccountRemove("extra-pat", true, true))
+	pageSnap := multiHomeFiles(t, pageHome, []string{"alice-app", "bob-pat"})
+
+	if !reflect.DeepEqual(pageSnap, cliSnap) {
+		t.Errorf("multi-account Setup page wrote\n%#v\nwhere CLI wrote\n%#v", pageSnap, cliSnap)
+	}
+	if _, err := os.Stat(filepath.Join(pageHome, ".agy-sdlc", "accounts", "extra-pat.json")); !os.IsNotExist(err) {
+		t.Errorf("extra-pat.json still exists after Setup AccountRemove: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pageHome, ".agy-sdlc", "secrets", "github-user-bob-pat.json")); !os.IsNotExist(err) {
+		t.Errorf("bob-pat login still exists after Setup AccountLogout: %v", err)
 	}
 }

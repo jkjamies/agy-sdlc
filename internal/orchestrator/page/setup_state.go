@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
-	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
 // Setup is what the setup page shows and does, which serve supplies. Every
@@ -20,11 +19,33 @@ type Setup struct {
 	Wait time.Duration
 	// State is how setup stands, from files alone: no network.
 	State func() SetupState
-	// StartLogin starts a GitHub login through the device flow, in place of
-	// one already started.
-	StartLogin func(ctx context.Context) error
-	// Login is how the login started last stands.
-	Login func() LoginState
+	// StartLogin starts a GitHub device-flow login for accountID, in place of
+	// one already started for that account.
+	StartLogin func(ctx context.Context, accountID string) error
+	// Login is how the device-flow login started last for accountID stands.
+	Login func(accountID string) LoginState
+	// AccountAdd adds a new GitHub account under accounts/<id>.json and, when
+	// a fine-grained PAT is supplied in token mode, verifies and saves it.
+	AccountAdd func(ctx context.Context, f AccountForm) (string, error)
+	// AccountEdit updates an existing GitHub account's settings.
+	AccountEdit func(ctx context.Context, f AccountForm) (string, error)
+	// AccountToken verifies and saves a fine-grained PAT for an existing
+	// token-mode GitHub account.
+	AccountToken func(ctx context.Context, accountID, token string) (string, error)
+	// AccountLogout forgets a GitHub account's saved login and token repo cache.
+	AccountLogout func(accountID string) (string, error)
+	// AccountRefresh refreshes a single GitHub account's repository list.
+	AccountRefresh func(ctx context.Context, accountID string) (string, error)
+	// AccountsSyncAll refreshes and syncs repositories across all configured
+	// GitHub accounts, flagging cross-account collisions.
+	AccountsSyncAll func(ctx context.Context) (string, error)
+	// AccountRemove removes a GitHub account config, optionally force-unbinding
+	// repos / ignoring active records and deleting saved login/cache files.
+	AccountRemove func(accountID string, force, deleteSecrets bool) (string, error)
+	// Defaults updates shared GitHub PR defaults in github-app.json.
+	Defaults func(f DefaultsForm) (string, error)
+	// RepoAccount binds a repository to one GitHub account deterministically.
+	RepoAccount func(ctx context.Context, repo, accountID string) (string, error)
 	// Jira tests the details on Jira, and saves them when save is set.
 	Jira func(ctx context.Context, f JiraForm, save bool) (string, error)
 	// JiraPreview reads the unsaved Jira project preview bound to id and site,
@@ -72,9 +93,7 @@ type Setup struct {
 	ScheduleRun func(ctx context.Context, id string) (string, error)
 	// AgyModels lists the models agy can run, asking agy's service.
 	AgyModels func(ctx context.Context) ([]AgyModel, error)
-	// App changes the App config's client ID, owner, commit author and max rounds.
-	App func(ctx context.Context, f AppForm) (string, error)
-	// File is a config file to edit: app or orchestrator.
+	// File is a config file to edit: app, account or orchestrator.
 	File func(kind, name string) (FileView, error)
 	// SaveFile saves an edit of one, once what reads it would load it.
 	SaveFile func(kind, name, content string) (string, error)
@@ -96,18 +115,62 @@ type Setup struct {
 
 // SetupState is how setup stands.
 type SetupState struct {
-	GitHub        GitHubState
-	Jira          JiraState
-	Teams         TeamsState
-	Repos         []RepoState
-	Agent         AgentModelState
-	Hydrator      HydratorState
-	Schedules     []ScheduleState
-	ScheduleDraft ScheduleForm
-	Agy           AgyState
-	Problem       string // what keeps the configs from being read, if anything
-	Notify        bool   // notifications are on
-	Restart       bool   // the page can restart the orchestrator
+	Accounts         []GitHubAccountState
+	AccountsProblem  string // what keeps the accounts from being read, if anything
+	Defaults         GitHubDefaultsState
+	AccountDraft     AccountForm // preserved add-account fields on refusal, never Token
+	EditAccountID    string      // account ID whose edit drawer stays open on refusal
+	EditAccountDraft AccountForm // preserved edit-account fields on refusal, never Token
+	Jira             JiraState
+	Teams            TeamsState
+	Repos            []RepoState
+	Agent            AgentModelState
+	Hydrator         HydratorState
+	Schedules        []ScheduleState
+	ScheduleDraft    ScheduleForm
+	Agy              AgyState
+	Problem          string // what keeps the configs from being read, if anything
+	Notify           bool   // notifications are on
+	Restart          bool   // the page can restart the orchestrator
+}
+
+// HasAccount reports whether id matches a configured GitHub account in s.
+func (s SetupState) HasAccount(id string) bool {
+	for _, a := range s.Accounts {
+		if a.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// EditDraftFor returns the preserved edit draft when account id just failed
+// validation, or a form populated from a's saved settings.
+func (s SetupState) EditDraftFor(a GitHubAccountState) AccountForm {
+	if s.EditAccountID == a.ID && a.ID != "" {
+		return s.EditAccountDraft
+	}
+	mode := a.ReviewBotsMode
+	if mode == "" {
+		if a.ReviewBots != "" {
+			mode = "custom"
+		} else {
+			mode = "inherit"
+		}
+	}
+	return AccountForm{
+		ID:             a.ID,
+		AuthMode:       a.AuthMode,
+		ClientID:       a.ClientID,
+		Owner:          a.Owner,
+		CommitAuthor:   a.CommitAuthor,
+		API:            a.API,
+		Web:            a.Web,
+		ReviewBotsMode: mode,
+		ReviewBots:     a.ReviewBots,
+		MaxRounds:      a.MaxRounds,
+		CapLabel:       a.CapLabel,
+	}
 }
 
 // ScheduleState is one scheduled prompt in the orchestrator config.
@@ -143,18 +206,93 @@ type TeamsState struct {
 	Off        bool // posts nothing, while keeping its webhook URL
 }
 
-// GitHubState is the owner's login, and the App config.
-type GitHubState struct {
-	AuthMode     string // app or token, from the App config
-	Login        string // whose it is; empty when there is none
-	Owner        string // whom the App config names as the owner
-	ClientID     string // the App's, from the App config
-	CommitAuthor string // bot or owner, from the App config
-	MaxRounds    int    // autonomous PR fix rounds since the owner's last review
-	NotOwner     bool   // the login is someone else's, without regard to case
-	Renews       time.Time
-	Lasts        time.Time
-	Problem      string
+// AccountFilterNeeds is the special Repo account dropdown value matching every
+// unbound or ambiguous repository. Its leading underscore keeps it distinct
+// from every valid account ID (^[a-z0-9][a-z0-9-]{0,31}$).
+const AccountFilterNeeds = "_needs-account"
+
+// GitHubAccountState is one configured GitHub account and its local login status.
+type GitHubAccountState struct {
+	ID             string
+	AuthMode       string // app or token
+	Owner          string // configured GitHub login (without @)
+	ClientID       string // the App's client ID (app mode)
+	CommitAuthor   string // bot or owner
+	API            string // optional custom API URL
+	Web            string // optional custom Web URL
+	ReviewBotsMode string // inherit, none, or custom
+	ReviewBots     string // optional per-account review_bots override
+	MaxRounds      string // optional per-account max_rounds override
+	CapLabel       string // optional per-account cap_label override
+	Login          string // whose login is saved; empty when not signed in
+	Health         string // signed-in, login-needed, expired, mismatch, wrong-token, or problem
+	HealthLabel    string // pill text shown on the account card
+	HealthClass    string // ok, warn, or fail
+	NotOwner       bool   // the login is someone else's, without regard to case
+	Expired        bool   // the saved login or token has expired
+	WrongTokenType bool   // the saved login does not match AuthMode
+	HasRepoCache   bool   // a token repo cache file exists on disk
+	Renews         time.Time
+	Lasts          time.Time
+	BoundRepos     int
+	Problem        string
+}
+
+// ModeLabel returns the compact auth mode pill label ("App" or "PAT").
+func (a GitHubAccountState) ModeLabel() string {
+	if a.AuthMode == "token" {
+		return "PAT"
+	}
+	return "App"
+}
+
+// StatusLabel returns the human-readable health pill text for a.
+func (a GitHubAccountState) StatusLabel() string {
+	if a.HealthLabel != "" {
+		return a.HealthLabel
+	}
+	switch {
+	case a.NotOwner:
+		return "not the owner"
+	case a.WrongTokenType || a.Health == "wrong-token":
+		return "wrong token type"
+	case a.Expired || a.Health == "expired":
+		return "expired"
+	case a.Problem != "":
+		return "unreadable login"
+	case a.Login != "":
+		return "signed in"
+	default:
+		return "login needed"
+	}
+}
+
+// StatusClass returns the CSS tone class ("ok", "warn", or "fail") for a's
+// health pill.
+func (a GitHubAccountState) StatusClass() string {
+	if a.HealthClass != "" {
+		return a.HealthClass
+	}
+	switch {
+	case a.NotOwner || a.WrongTokenType || a.Health == "wrong-token" || a.Problem != "":
+		return "fail"
+	case a.Expired || a.Health == "expired":
+		return "warn"
+	case a.Login != "":
+		return "ok"
+	default:
+		return "warn"
+	}
+}
+
+// GitHubDefaultsState holds the shared PR defaults from github-app.json.
+type GitHubDefaultsState struct {
+	ReviewBots       string // comma-separated bot logins
+	MaxRounds        string // configured max_rounds (empty when default)
+	CapLabel         string // configured cap_label (empty when default)
+	DefaultMaxRounds int    // built-in default (5)
+	DefaultCapLabel  string // built-in default ("needs-human")
+	Problem          string
 }
 
 // JiraProjectOption is a Jira project shown on the Setup page, with whether
@@ -266,6 +404,10 @@ func removeProjectKey(text, remove, sep string) string {
 // RepoState is one repo config.
 type RepoState struct {
 	Name, CloneURL, Base string
+	Account              string // bound GitHub account ID; empty when unbound or ambiguous
+	AccountOwner         string // bound GitHub account's owner login (without @)
+	FullName             string // OWNER/REPO when known
+	Ambiguous            bool   // visible to 2+ accounts, awaiting explicit binding
 	Model                string
 	Limits               string   // active check-fix and minor-threshold summary
 	MaxCheckFixes        string   // configured max_check_fixes override (empty when default)
@@ -288,12 +430,17 @@ type RepoState struct {
 	Problem              string
 }
 
+// NeedsAccount reports whether r has no deterministic GitHub account binding.
+func (r RepoState) NeedsAccount() bool {
+	return r.Ambiguous || r.Account == ""
+}
+
 // BaseSetUp reports whether the repository has checks, settings or a problem
 // independent of its Starred, Tickets, CodeRabbitOff, CodeRabbitDeepOff and
 // CodeRabbitVerify switches.
 func (r RepoState) BaseSetUp() bool {
 	return r.Configured || r.CustomBase || len(r.Checks) > 0 || r.Model != "" || len(r.Reviewers) > 0 ||
-		len(r.IgnoreChecks) > 0 || r.Sandboxed || r.Problem != ""
+		len(r.IgnoreChecks) > 0 || r.Sandboxed || r.Problem != "" || r.Ambiguous
 }
 
 // OtherSetUp reports whether the repository is set up aside from being
@@ -311,10 +458,10 @@ func (r RepoState) SetUp() bool {
 	return r.Starred || r.OtherSetUp()
 }
 
-// SearchText returns the lower-cased repo name and clone URL for client-side
-// and server-side substring matching.
+// SearchText returns the lower-cased repo metadata for client-side and
+// server-side substring matching.
 func (r RepoState) SearchText() string {
-	return strings.ToLower(r.Name + " " + r.CloneURL)
+	return strings.ToLower(r.Name + " " + r.FullName + " " + r.CloneURL + " " + r.Account + " " + r.AccountOwner)
 }
 
 // SourcesLabel returns the at-a-glance ticket intake pill text for r given
@@ -389,9 +536,26 @@ func (r RepoState) CodeRabbitClass() string {
 	return "ok"
 }
 
-// Matches reports whether r belongs in view ("setup", "starred", or "all")
-// and matches q by name or clone URL.
-func (r RepoState) Matches(view, q string) bool {
+// MatchesAccount reports whether r matches the selected account dropdown value
+// ("" for all accounts, AccountFilterNeeds for unbound/ambiguous repos, or an
+// account ID).
+func (r RepoState) MatchesAccount(account string) bool {
+	switch strings.TrimSpace(account) {
+	case "":
+		return true
+	case AccountFilterNeeds:
+		return r.NeedsAccount()
+	default:
+		return r.Account == strings.TrimSpace(account)
+	}
+}
+
+// Matches reports whether r belongs in view ("setup", "starred", or "all"),
+// matches account, and matches q by name, OWNER/REPO, clone URL, or account.
+func (r RepoState) Matches(view, account, q string) bool {
+	if !r.MatchesAccount(account) {
+		return false
+	}
 	switch view {
 	case "starred":
 		if !r.Starred {
@@ -399,19 +563,19 @@ func (r RepoState) Matches(view, q string) bool {
 		}
 	case "all":
 	default:
-		if !r.SetUp() {
+		if !r.SetUp() && strings.TrimSpace(account) != AccountFilterNeeds {
 			return false
 		}
 	}
 	q = strings.ToLower(strings.TrimSpace(q))
-	if q != "" && !strings.Contains(strings.ToLower(r.Name), q) && !strings.Contains(strings.ToLower(r.CloneURL), q) {
+	if q != "" && !strings.Contains(r.SearchText(), q) {
 		return false
 	}
 	return true
 }
 
 // RepoItem wraps a RepoState with its canonical config index and initial
-// visibility in the active view and search query.
+// visibility in the active view, account filter, and search query.
 type RepoItem struct {
 	RepoState
 	Order int
@@ -425,9 +589,16 @@ func (s SetupState) HiddenRepos() int {
 
 // SetUpRepos counts the repositories that are set up.
 func (s SetupState) SetUpRepos() int {
+	return s.SetUpReposFor("")
+}
+
+// SetUpReposFor counts the repositories matching account that are set up
+// (or all unbound repos when account is AccountFilterNeeds).
+func (s SetupState) SetUpReposFor(account string) int {
 	n := 0
+	needsFilter := strings.TrimSpace(account) == AccountFilterNeeds
 	for _, r := range s.Repos {
-		if r.SetUp() {
+		if r.MatchesAccount(account) && (r.SetUp() || needsFilter) {
 			n++
 		}
 	}
@@ -436,9 +607,47 @@ func (s SetupState) SetUpRepos() int {
 
 // StarredRepos counts the repositories the owner has starred.
 func (s SetupState) StarredRepos() int {
+	return s.StarredReposFor("")
+}
+
+// StarredReposFor counts the starred repositories matching account.
+func (s SetupState) StarredReposFor(account string) int {
 	n := 0
 	for _, r := range s.Repos {
-		if r.Starred {
+		if r.MatchesAccount(account) && r.Starred {
+			n++
+		}
+	}
+	return n
+}
+
+// AccountRepos counts the repositories bound to accountID.
+func (s SetupState) AccountRepos(accountID string) int {
+	n := 0
+	for _, r := range s.Repos {
+		if r.Account == accountID {
+			n++
+		}
+	}
+	return n
+}
+
+// TotalReposFor counts the repositories matching account.
+func (s SetupState) TotalReposFor(account string) int {
+	n := 0
+	for _, r := range s.Repos {
+		if r.MatchesAccount(account) {
+			n++
+		}
+	}
+	return n
+}
+
+// NeedsAccountRepos counts the repositories that are unbound or ambiguous.
+func (s SetupState) NeedsAccountRepos() int {
+	n := 0
+	for _, r := range s.Repos {
+		if r.NeedsAccount() {
 			n++
 		}
 	}
@@ -447,11 +656,11 @@ func (s SetupState) StarredRepos() int {
 
 // OrderedRepos returns every repository in s.Repos ordered starred first,
 // preserving each repository's canonical config index and whether it matches
-// view and q.
-func (s SetupState) OrderedRepos(view, q string) []RepoItem {
+// view, account, and q.
+func (s SetupState) OrderedRepos(view, account, q string) []RepoItem {
 	var starred, rest []RepoItem
 	for i, r := range s.Repos {
-		it := RepoItem{RepoState: r, Order: i, Shown: r.Matches(view, q)}
+		it := RepoItem{RepoState: r, Order: i, Shown: r.Matches(view, account, q)}
 		if r.Starred {
 			starred = append(starred, it)
 		} else {
@@ -461,11 +670,11 @@ func (s SetupState) OrderedRepos(view, q string) []RepoItem {
 	return append(starred, rest...)
 }
 
-// ListedRepos are the repos matching view ("setup", "starred", or "all") and
-// q by name or clone URL, starred first.
-func (s SetupState) ListedRepos(view, q string) []RepoState {
+// ListedRepos are the repos matching view ("setup", "starred", or "all"),
+// account, and q, starred first.
+func (s SetupState) ListedRepos(view, account, q string) []RepoState {
 	var out []RepoState
-	for _, it := range s.OrderedRepos(view, q) {
+	for _, it := range s.OrderedRepos(view, account, q) {
 		if it.Shown {
 			out = append(out, it.RepoState)
 		}
@@ -475,7 +684,8 @@ func (s SetupState) ListedRepos(view, q string) []RepoState {
 
 // RepoForm is what the owner enters to update a repository's settings.
 type RepoForm struct {
-	Repo, Base, Model             string
+	Repo, Account, Base, Model    string
+	AccountSet                    bool // true when the form explicitly submitted an account field
 	MaxCheckFixes, MinorThreshold string
 	MaxTokens, MaxDuration        string
 	SpendTokens, SpendReviews     string
@@ -589,35 +799,62 @@ type AgyState struct {
 	Problem  string   // what keeps the file from being read, if anything
 }
 
-// AppForm is what the owner enters for the App config. Form names which of
-// the GitHub panel's forms posted it.
-type AppForm struct {
-	Form, AuthMode, ClientID, Owner, CommitAuthor, MaxRounds, Token string
+// AccountForm is what the owner enters to add or update a GitHub account.
+type AccountForm struct {
+	ID             string
+	AuthMode       string
+	ClientID       string
+	Owner          string
+	CommitAuthor   string
+	API            string
+	Web            string
+	ReviewBotsMode string // inherit, none, or custom
+	ReviewBots     string
+	MaxRounds      string
+	CapLabel       string
+	Token          string // optional initial PAT when adding a token-mode account; never echoed
 }
 
-// The GitHub panel's forms: the mode switch, the token form, and the App's
-// settings.
-const (
-	FormMode  = "mode"
-	FormToken = "token"
-	FormApp   = "app"
-)
+// NonEmpty reports whether f carries any preserved draft field.
+func (f AccountForm) NonEmpty() bool {
+	return f.ID != "" || f.AuthMode != "" || f.ClientID != "" || f.Owner != "" || f.CommitAuthor != "" || f.API != "" || f.Web != "" || f.ReviewBotsMode != "" || f.ReviewBots != "" || f.MaxRounds != "" || f.CapLabel != ""
+}
 
-// applyTo shows in st what f posted, but the token, for setup to show
-// again after a refusal.
-func (f AppForm) applyTo(st *GitHubState) {
-	if f.Form != FormMode && (f.AuthMode == "app" || f.AuthMode == "token") {
-		st.AuthMode = f.AuthMode
+// sanitized returns a copy of f safe to re-render after a refusal: Token is
+// always cleared and any field matching a credential rule is dropped.
+func (f AccountForm) sanitized() AccountForm {
+	out := AccountForm{}
+	keepSafe(&out.ID, f.ID)
+	if f.AuthMode == "app" || f.AuthMode == "token" {
+		out.AuthMode = f.AuthMode
 	}
-	if f.Form == FormApp && len(secretscan.Found(f.ClientID)) == 0 {
-		st.ClientID = f.ClientID
+	keepSafe(&out.ClientID, f.ClientID)
+	keepSafe(&out.Owner, f.Owner)
+	if f.CommitAuthor == "bot" || f.CommitAuthor == "owner" {
+		out.CommitAuthor = f.CommitAuthor
 	}
-	if f.Form != FormMode && len(secretscan.Found(f.Owner)) == 0 {
-		st.Owner = f.Owner
+	keepSafe(&out.API, f.API)
+	keepSafe(&out.Web, f.Web)
+	if f.ReviewBotsMode == "inherit" || f.ReviewBotsMode == "none" || f.ReviewBotsMode == "custom" {
+		out.ReviewBotsMode = f.ReviewBotsMode
 	}
-	if f.Form != FormMode && (f.CommitAuthor == "bot" || f.CommitAuthor == "owner") {
-		st.CommitAuthor = f.CommitAuthor
-	}
+	keepSafe(&out.ReviewBots, f.ReviewBots)
+	keepSafe(&out.MaxRounds, f.MaxRounds)
+	keepSafe(&out.CapLabel, f.CapLabel)
+	return out
+}
+
+// DefaultsForm is what the owner enters for shared github-app.json PR defaults.
+type DefaultsForm struct {
+	ReviewBots string
+	MaxRounds  string
+	CapLabel   string
+}
+
+func (f DefaultsForm) applyTo(st *GitHubDefaultsState) {
+	keepSafe(&st.ReviewBots, f.ReviewBots)
+	keepSafe(&st.MaxRounds, f.MaxRounds)
+	keepSafe(&st.CapLabel, f.CapLabel)
 }
 
 // FileView is a config file as the page edits it.
@@ -628,14 +865,16 @@ type FileView struct {
 	Content    string
 }
 
-// LoginState is a GitHub login in progress, or done.
+// LoginState is a GitHub login in progress, or done, for one account.
 type LoginState struct {
-	Status  string // none, waiting, done or failed
-	Code    string // what the owner enters on GitHub
-	URL     string // where they enter it
-	Expires time.Time
-	Login   string // whose login it became
-	Problem string
+	AccountID string
+	Owner     string
+	Status    string // none, waiting, done or failed
+	Code      string // what the owner enters on GitHub
+	URL       string // where they enter it
+	Expires   time.Time
+	Login     string // whose login it became
+	Problem   string
 }
 
 // JiraForm is what the owner enters for Jira. CloudID is for an API token

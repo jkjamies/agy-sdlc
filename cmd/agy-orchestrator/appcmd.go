@@ -55,14 +55,16 @@ func appCmd(args []string) (int, error) {
 
 // defaultsSettings are the shared GitHub defaults changed in github-app.json.
 type defaultsSettings struct {
-	MaxRounds      *int
-	ClearMaxRounds bool
-	CapLabel       *string
-	ReviewBots     *[]string
+	MaxRounds       *int
+	ClearMaxRounds  bool
+	CapLabel        *string
+	ClearCapLabel   bool
+	ReviewBots      *[]string
+	ClearReviewBots bool
 }
 
 func (s defaultsSettings) empty() bool {
-	return s.MaxRounds == nil && !s.ClearMaxRounds && s.CapLabel == nil && s.ReviewBots == nil
+	return s.MaxRounds == nil && !s.ClearMaxRounds && s.CapLabel == nil && !s.ClearCapLabel && s.ReviewBots == nil && !s.ClearReviewBots
 }
 
 // checkClientID refuses what can't be a client ID.
@@ -96,12 +98,18 @@ func (e *env) setDefaults(s defaultsSettings) (string, error) {
 				return err
 			}
 		}
-		if s.CapLabel != nil {
+		if s.ClearCapLabel {
+			o.Delete("cap_label")
+		} else if s.CapLabel != nil {
 			if err := o.Set("cap_label", *s.CapLabel); err != nil {
 				return err
 			}
 		}
-		if s.ReviewBots != nil {
+		if s.ClearReviewBots {
+			if err := o.Set("review_bots", []string{"coderabbitai[bot]"}); err != nil {
+				return err
+			}
+		} else if s.ReviewBots != nil {
 			if err := o.Set("review_bots", *s.ReviewBots); err != nil {
 				return err
 			}

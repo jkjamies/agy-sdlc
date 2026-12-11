@@ -117,10 +117,13 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 	browser := requireChrome(t)
 	f := newFixture()
 	s := &setupFake{state: SetupState{
-		GitHub: GitHubState{Login: "jkjamies", Owner: "jkjamies", ClientID: "Iv23li", CommitAuthor: "bot"},
-		Jira:   JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW", Discovered: []tickets.JiraProject{{Key: "KW", Name: "Kodality Wasm"}}, Manual: []tickets.JiraProject{{Key: "OPS", Name: "Operations"}}, HasToken: true},
-		Repos:  []RepoState{{Name: "kodalitywasm", Base: "main", Checks: []string{"test: go test ./..."}}},
-		Agy:    AgyState{Settings: "/h/settings.json", Missing: []string{"write_file(/h/work/)"}},
+		Accounts: []GitHubAccountState{
+			{ID: "jkjamies-app", AuthMode: "app", Login: "jkjamies", Owner: "jkjamies", ClientID: "Iv23li", CommitAuthor: "bot", BoundRepos: 1},
+		},
+		Defaults: GitHubDefaultsState{MaxRounds: "5", CapLabel: "needs-human", ReviewBots: "coderabbitai[bot]"},
+		Jira:     JiraState{Site: "https://acme.atlassian.net", Email: "me@acme.com", Projects: "KW", Discovered: []tickets.JiraProject{{Key: "KW", Name: "Kodality Wasm"}}, Manual: []tickets.JiraProject{{Key: "OPS", Name: "Operations"}}, HasToken: true},
+		Repos:    []RepoState{{Name: "kodalitywasm", Account: "jkjamies-app", AccountOwner: "jkjamies", Base: "main", Checks: []string{"test: go test ./..."}}},
+		Agy:      AgyState{Settings: "/h/settings.json", Missing: []string{"write_file(/h/work/)"}},
 		Hydrator: HydratorState{
 			DefaultFileMB: 50, DefaultTotalMB: 200, DefaultFiles: 25,
 			MCP: HydratorMCPState{
@@ -190,9 +193,12 @@ func TestEveryFormOfThePageWorksInABrowser(t *testing.T) {
 		{"setup", "setup/jira", func() bool { return len(s.jira) == 1 && !s.saved[0] }},
 		{"setup", "setup/jira-on", func() bool { return len(s.jiraOn) == 1 && !s.jiraOn[0] }},
 		{"setup", "setup/tickets", func() bool { return len(s.tickets) == 1 }},
-		{"setup", "setup/app", func() bool { return len(s.apps) == 1 }},
+		{"setup", "setup/defaults", func() bool { return len(s.defaults) == 1 }},
+		{"setup", "setup/account-refresh", func() bool { return len(s.accountRefresh) == 1 }},
+		{"setup", "setup/accounts-sync", func() bool { return s.accountsSync == 1 }},
+		{"setup", "setup/account-logout", func() bool { return len(s.accountLogouts) == 1 }},
 		{"setup", "setup/agy", func() bool { return s.agy == 1 }},
-		{"setup", "setup/login", func() bool { return s.started == 1 }},
+		{"setup", "setup/login", func() bool { return len(s.started) == 1 && s.started[0] == "jkjamies-app" }},
 		{"setup", "setup/doctor", func() bool { return s.doctors == 1 }},
 		{"setup", "setup/restart", func() bool { return s.restarts == 1 }},
 		{"setup", "setup/stop", func() bool { return s.stops == 1 }},

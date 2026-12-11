@@ -50,7 +50,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 )
 
-// Page serves the page. Every field but CanContinue, ModelWaiting, ModelInFlight, Progress, PlanProgress, Hydration, TaskPasses, Setup and Now must be set.
+// Page serves the page. Every field but CanContinue, ModelWaiting, ModelInFlight, Progress, PlanProgress, Hydration, Identity, TaskPasses, Setup and Now must be set.
 type Page struct {
 	// Key starts every path: the page is at /<Key>/.
 	Key string
@@ -78,6 +78,9 @@ type Page struct {
 	// Hydration reads a record's cached Layer 1 native and Layer 2b MCP
 	// hydration summary by record ID.
 	Hydration func(recordID string) (HydrationInfo, error)
+	// Identity reads a snapshot of configured accounts and repositories for
+	// resolving each record's @owner and OWNER/REPO badge; nil omits them.
+	Identity func() IdentityMap
 	// Left reads what a task's last run left in the worker's outputs, by
 	// the task's ID.
 	Left func(taskID string) (RunLeft, error)
@@ -164,6 +167,7 @@ var templateFuncs = template.FuncMap{
 	"glyph":      glyph,
 	"mark":       mark,
 	"nav":        func(key, view string, setup bool) navView { return navView{Key: key, View: view, Setup: setup} },
+	"repoFilter": repoFilterURL,
 	"add":        func(a, b int) int { return a + b },
 	"thousands":  thousands,
 	"cacheReads": formatCacheReads,
@@ -417,10 +421,11 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 	}
 	now := p.now()
 	cutoff7d := now.AddDate(0, 0, -7)
+	identities := p.identityMap()
 	var needs, working, open, done []Row
 	doneTotal := 0
 	for _, rec := range recs {
-		row := p.buildRow(rec, snap, qerr)
+		row := p.buildRow(rec, snap, qerr, identities)
 		switch {
 		case rec.State == store.Approval || rec.State == store.Waiting || usage.DroppedFromNeeds(rec):
 			needs = append(needs, row)
@@ -530,7 +535,7 @@ func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool
 		return Row{}, false
 	}
 	snap, qerr := p.Queue()
-	row := p.buildRow(*rec, snap, qerr)
+	row := p.buildRow(*rec, snap, qerr, p.identityMap())
 	if !snap.Paused && qerr == nil && p.Passes != nil && p.Passes().Running && !rec.State.Final() && rec.State != store.Dropped {
 		row.PassLive = true
 	}
@@ -552,7 +557,7 @@ func (p *Page) render(w http.ResponseWriter, code int, name string, data map[str
 	if name == "setup" {
 		// Only a GET asks for a repo search or the full list; every other
 		// render of setup lists the repos set up.
-		for k, v := range map[string]any{"AllRepos": false, "Query": ""} {
+		for k, v := range map[string]any{"AllRepos": false, "AccountFilter": "", "Query": ""} {
 			if _, ok := data[k]; !ok {
 				data[k] = v
 			}

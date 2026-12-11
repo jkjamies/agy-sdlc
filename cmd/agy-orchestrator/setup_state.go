@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
@@ -24,11 +25,12 @@ func (s *setup) State() page.SetupState {
 	st.Notify = s.notifier != nil
 	s.mu.Unlock()
 	st.Restart = s.restart != nil
-	st.GitHub = s.githubState()
 	c, hasJiraToken, err := s.loadConfigState()
 	if err != nil {
 		st.Problem = err.Error()
 	}
+	var owners map[string]string
+	st.Accounts, st.Defaults, st.AccountsProblem, owners = s.accountsState(c.GitHub)
 	if c.Notify != nil {
 		st.Notify = *c.Notify
 	}
@@ -41,45 +43,101 @@ func (s *setup) State() page.SetupState {
 	st.Schedules = scheduleStates(c.Schedules)
 	entries := s.e.localRepos()
 	st.Agy = s.agyState(entries)
-	st.Repos = repoStates(entries, c.GitHub)
+	st.Repos = repoStates(entries, c.GitHub, owners)
 	return st
 }
 
-func (s *setup) githubState() page.GitHubState {
-	var st page.GitHubState
+func (s *setup) accountsState(overrides []githubRepo) ([]page.GitHubAccountState, page.GitHubDefaultsState, string, map[string]string) {
+	defsState := s.defaultsState()
 	reg, err := s.e.registry()
 	if err != nil {
+		return nil, defsState, err.Error(), nil
+	}
+	counts := map[string]int{}
+	for _, g := range overrides {
+		if !g.Ambiguous && g.Account != "" {
+			counts[g.Account]++
+		}
+	}
+	now := time.Now()
+	owners := make(map[string]string, len(reg.Order))
+	accounts := make([]page.GitHubAccountState, 0, len(reg.Order))
+	for _, id := range reg.Order {
+		acct := reg.Accounts[id]
+		ac, rerr := reg.ResolveAccount(id)
+		if rerr != nil {
+			accounts = append(accounts, page.GitHubAccountState{ID: id, AuthMode: acct.AuthMode, Owner: acct.Owner, BoundRepos: counts[id], Problem: rerr.Error()})
+			continue
+		}
+		ac = s.e.applySingleLoginOverride(ac, len(reg.Order))
+		owners[id] = ac.Owner
+		author := acct.CommitAuthor
+		if author == "" {
+			author = ac.CommitAuthor
+		}
+		reviewBotsMode := "inherit"
+		if acct.ReviewBots != nil {
+			if len(acct.ReviewBots) == 0 {
+				reviewBotsMode = "none"
+			} else {
+				reviewBotsMode = "custom"
+			}
+		}
+		_, cacheErr := os.Lstat(app.RepoCachePathFor(ac.LoginPath()))
+		st := page.GitHubAccountState{
+			ID:             id,
+			AuthMode:       ac.AuthMode,
+			Owner:          ac.Owner,
+			ClientID:       ac.ClientID,
+			CommitAuthor:   author,
+			API:            acct.API,
+			Web:            acct.Web,
+			BoundRepos:     counts[id],
+			CapLabel:       acct.CapLabel,
+			ReviewBotsMode: reviewBotsMode,
+			ReviewBots:     strings.Join(acct.ReviewBots, ", "),
+			HasRepoCache:   cacheErr == nil,
+		}
+		if acct.MaxRounds != 0 {
+			st.MaxRounds = strconv.Itoa(acct.MaxRounds)
+		}
+		t, lerr := githubauth.Store{Path: ac.LoginPath()}.Load()
+		switch {
+		case errors.Is(lerr, githubauth.ErrLoginNeeded):
+		case lerr != nil:
+			st.Problem = lerr.Error()
+		case ac.IsTokenAuth() && !githubauth.IsFineGrainedToken(t.Access):
+			st.WrongTokenType = true
+			st.Problem = "The saved login isn't a fine-grained personal access token, which token mode needs: save one below."
+		case !ac.IsTokenAuth() && githubauth.IsFineGrainedToken(t.Access):
+			st.WrongTokenType = true
+			st.Problem = "The saved login is a personal access token, and App mode needs a login through the App: sign in again."
+		default:
+			st.Login, st.Renews, st.Lasts = t.Login, t.AccessExpires, t.RefreshExpires
+			st.NotOwner = !strings.EqualFold(t.Login, ac.Owner)
+			if ac.IsTokenAuth() && !t.AccessExpires.IsZero() && !now.Before(t.AccessExpires) {
+				st.Expired = true
+			} else if !ac.IsTokenAuth() && !t.RefreshExpires.IsZero() && !now.Before(t.RefreshExpires) {
+				st.Expired = true
+			}
+		}
+		accounts = append(accounts, st)
+	}
+	return accounts, defsState, "", owners
+}
+
+func (s *setup) defaultsState() page.GitHubDefaultsState {
+	var st page.GitHubDefaultsState
+	defs, err := app.LoadDefaults(s.e.appPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		st.Problem = err.Error()
 		return st
 	}
-	if len(reg.Order) == 0 {
-		st.Problem = "No GitHub accounts configured yet; run agy-orchestrator init or agy-orchestrator account add."
-		return st
+	if defs.MaxRounds != 0 {
+		st.MaxRounds = strconv.Itoa(defs.MaxRounds)
 	}
-	if len(reg.Order) > 1 {
-		st.Problem = fmt.Sprintf("%d GitHub accounts are configured (%s); manage them with agy-orchestrator account.", len(reg.Order), strings.Join(reg.Order, ", "))
-		return st
-	}
-	ac, err := reg.ResolveAccount(reg.Order[0])
-	if err != nil {
-		st.Problem = err.Error()
-		return st
-	}
-	ac = s.e.applySingleLoginOverride(ac, len(reg.Order))
-	st.AuthMode, st.Owner, st.ClientID, st.CommitAuthor, st.MaxRounds = ac.AuthMode, ac.Owner, ac.ClientID, ac.CommitAuthor, ac.MaxRounds
-	t, err := githubauth.Store{Path: ac.LoginPath()}.Load()
-	switch {
-	case errors.Is(err, githubauth.ErrLoginNeeded):
-	case err != nil:
-		st.Problem = err.Error()
-	case ac.IsTokenAuth() && !githubauth.IsFineGrainedToken(t.Access):
-		st.Problem = "The saved login isn't a fine-grained personal access token, which token mode needs: save one below."
-	case !ac.IsTokenAuth() && githubauth.IsFineGrainedToken(t.Access):
-		st.Problem = "The saved login is a personal access token, and App mode needs a login through the App: log in again."
-	default:
-		st.Login, st.Renews, st.Lasts = t.Login, t.AccessExpires, t.RefreshExpires
-		st.NotOwner = !strings.EqualFold(t.Login, ac.Owner)
-	}
+	st.CapLabel = defs.CapLabel
+	st.ReviewBots = strings.Join(defs.ReviewBots, ", ")
 	return st
 }
 
@@ -172,7 +230,7 @@ func scheduleStates(schedules []orchestrator.Schedule) []page.ScheduleState {
 	return out
 }
 
-func repoStates(entries []repoEntry, overrides []githubRepo) []page.RepoState {
+func repoStates(entries []repoEntry, overrides []githubRepo, owners map[string]string) []page.RepoState {
 	var out []page.RepoState
 	for _, en := range entries {
 		name := en.Name
@@ -180,6 +238,12 @@ func repoStates(entries []repoEntry, overrides []githubRepo) []page.RepoState {
 		r := page.RepoState{Name: name}
 		if i >= 0 {
 			g := overrides[i]
+			r.Account = g.Account
+			r.Ambiguous = g.Ambiguous
+			r.FullName = g.FullName
+			if r.Account != "" && owners != nil {
+				r.AccountOwner = owners[r.Account]
+			}
 			r.Tickets = !g.Off
 			r.Starred = g.Starred
 			r.CustomBase = g.CustomBase
@@ -193,14 +257,33 @@ func repoStates(entries []repoEntry, overrides []githubRepo) []page.RepoState {
 			r.Checks = append(r.Checks, ch.Name+": "+strings.Join(ch.Command, " "))
 		}
 		if en.Err == nil {
+			if r.FullName == "" && cfg.FullName != "" {
+				r.FullName = cfg.FullName
+			}
 			r.Limits = fmt.Sprintf("%d check fixes · minor ≥ %d", cfg.Budget.CheckFixes(), cfg.Budget.Minors())
 		} else {
 			r.Problem = en.Err.Error()
 			if i >= 0 {
-				r.CodeRabbitOff = overrides[i].CodeRabbitOff
-				r.CodeRabbitDeepOff = overrides[i].CodeRabbitDeepOff
-				r.CodeRabbitVerify = overrides[i].CodeRabbitVerify
-				r.Sandboxed = overrides[i].SandboxChecks
+				g := overrides[i]
+				if r.CloneURL == "" {
+					r.CloneURL = g.CloneURL
+				}
+				if r.Base == "" {
+					r.Base = g.BaseBranch
+				}
+				if r.Model == "" {
+					r.Model = g.Model
+				}
+				if len(r.Reviewers) == 0 {
+					r.Reviewers = g.Reviewers
+				}
+				if len(r.IgnoreChecks) == 0 {
+					r.IgnoreChecks = g.IgnoreChecks
+				}
+				r.CodeRabbitOff = g.CodeRabbitOff
+				r.CodeRabbitDeepOff = g.CodeRabbitDeepOff
+				r.CodeRabbitVerify = g.CodeRabbitVerify
+				r.Sandboxed = g.SandboxChecks
 			}
 		}
 		out = append(out, r)

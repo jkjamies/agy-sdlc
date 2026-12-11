@@ -3,6 +3,7 @@ package page
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -29,9 +30,144 @@ type HydrationInfo struct {
 	MCPTools       int
 }
 
+// IdentityMap maps account IDs to GitHub owner handles and repository names to
+// their bound account ID and OWNER/REPO full name.
+type IdentityMap struct {
+	AccountOwners map[string]string
+	RepoAccounts  map[string]string
+	RepoFullNames map[string]string
+}
+
+// Resolve returns the resolved GitHub account ID, @owner login (without @),
+// and OWNER/REPO full name for a record.
+func (m IdentityMap) Resolve(accountID, repo string) (account, owner, fullName string) {
+	account = accountID
+	if account == "" {
+		account = m.RepoAccounts[repo]
+	}
+	if account != "" {
+		owner = m.AccountOwners[account]
+	}
+	fullName = m.RepoFullNames[repo]
+	return account, owner, fullName
+}
+
+// ResolveRecord returns the resolved GitHub account ID, @owner login (without
+// @), and OWNER/REPO full name for rec, preferring the repository identity
+// persisted on rec (Task.RepoConfig or PRURL) over the current alias map.
+func (m IdentityMap) ResolveRecord(rec store.Record) (account, owner, fullName string) {
+	acct := rec.Account
+	if acct == "" {
+		acct = rec.Task.RepoConfig.Account
+	}
+	account, owner, fullName = m.Resolve(acct, rec.Ticket.Repo)
+	if own := recordFullName(rec); own != "" {
+		fullName = own
+	}
+	return account, owner, fullName
+}
+
+func recordFullName(rec store.Record) string {
+	if full := strings.TrimSpace(rec.Task.RepoConfig.FullName); validRepoFullName(full) {
+		return full
+	}
+	if full := fullNameFromPRURL(rec.PRURL); full != "" {
+		return full
+	}
+	if full := fullNameFromCloneURL(rec.Task.RepoConfig.CloneURL); full != "" {
+		return full
+	}
+	return ""
+}
+
+func validRepoFullName(s string) bool {
+	owner, repo, ok := strings.Cut(s, "/")
+	return ok && isRepoSegment(owner) && isRepoSegment(repo)
+}
+
+func isRepoSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !alnum && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func fullNameFromPRURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 4 || parts[2] != "pull" || parts[3] == "" {
+		return ""
+	}
+	for i := range len(parts[3]) {
+		if parts[3][i] < '0' || parts[3][i] > '9' {
+			return ""
+		}
+	}
+	if !isRepoSegment(parts[0]) || !isRepoSegment(parts[1]) {
+		return ""
+	}
+	return parts[0] + "/" + parts[1]
+}
+
+func fullNameFromCloneURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, "../") {
+		return ""
+	}
+	var pathPart string
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			return ""
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "https", "http", "ssh", "git+ssh", "ssh+git":
+			pathPart = u.Path
+		default:
+			return ""
+		}
+	} else {
+		rest := raw
+		if at := strings.IndexByte(raw, '@'); at > 0 && !strings.ContainsAny(raw[:at], "/:") {
+			rest = raw[at+1:]
+		}
+		if strings.HasPrefix(rest, "[") {
+			closeIdx := strings.Index(rest, "]:")
+			if closeIdx <= 1 {
+				return ""
+			}
+			pathPart = rest[closeIdx+2:]
+		} else {
+			colon := strings.IndexByte(rest, ':')
+			if colon <= 0 || strings.Contains(rest[:colon], "/") || strings.HasPrefix(rest[colon:], "::") {
+				return ""
+			}
+			pathPart = rest[colon+1:]
+		}
+	}
+	pathPart = strings.TrimSuffix(strings.Trim(pathPart, "/"), ".git")
+	if validRepoFullName(pathPart) {
+		return pathPart
+	}
+	return ""
+}
+
 // Row is one record as the page lists it.
 type Row struct {
 	store.Record
+	AccountID       string // resolved GitHub account ID
+	AccountOwner    string // resolved GitHub handle (without @)
+	RepoFullName    string // resolved OWNER/REPO when known
 	Running         bool   // its task is with a worker now
 	Done            bool   // its finished task report waits in done/ for the next pass
 	DoneTaskID      string // resolved task ID when Done holds
@@ -245,8 +381,16 @@ func activeTaskID(rec store.Record, snap queue.Snapshot) string {
 	return activeTaskIDWithDone(rec.ID, rec.Task.ID, rec.PR, rec.Ticket.Repo, rec.PRURL, rec.State == store.Fixing, pending, claimed, done)
 }
 
-func (p *Page) buildRow(rec store.Record, snap queue.Snapshot, qerr error) Row {
-	row := Row{Record: rec, Key: p.Key, Now: p.now()}
+func (p *Page) identityMap() IdentityMap {
+	if p.Identity == nil {
+		return IdentityMap{}
+	}
+	return p.Identity()
+}
+
+func (p *Page) buildRow(rec store.Record, snap queue.Snapshot, qerr error, idm IdentityMap) Row {
+	acctID, acctOwner, fullName := idm.ResolveRecord(rec)
+	row := Row{Record: rec, AccountID: acctID, AccountOwner: acctOwner, RepoFullName: fullName, Key: p.Key, Now: p.now()}
 	if rec.State == store.Waiting && rec.PR == 0 && row.HasWorkerRun() && !rec.Pruned {
 		row.Continuable = p.CanContinue == nil || p.CanContinue(rec)
 	}

@@ -42,7 +42,7 @@ func (e *env) file(kind, name string) (configFile, error) {
 		return configFile{Kind: kind, Path: e.appPath, e: e}, nil
 	case "account":
 		if !app.ValidAccountID(name) {
-			return configFile{}, fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", name)
+			return configFile{}, errInvalidAccountID
 		}
 		return configFile{Kind: kind, Name: name, Path: app.AccountPath(e.appPath, name), e: e}, nil
 	case "orchestrator":

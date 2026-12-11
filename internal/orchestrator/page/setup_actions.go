@@ -14,11 +14,145 @@ import (
 
 func (p *Page) setupLoginAction(w http.ResponseWriter, r *http.Request, f url.Values) {
 	p.longer(w)
-	if err := p.Setup.StartLogin(r.Context()); err != nil {
+	acct := strings.TrimSpace(f.Get("account"))
+	if err := p.Setup.StartLogin(r.Context(), acct); err != nil {
 		p.finishSetupAction(w, r, f, "", err)
 		return
 	}
-	http.Redirect(w, r, "/"+p.Key+"/setup/login", http.StatusSeeOther)
+	target := "/" + p.Key + "/setup/login"
+	if acct != "" {
+		target += "?account=" + url.QueryEscape(acct)
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func parseAccountForm(f url.Values) AccountForm {
+	return AccountForm{
+		ID:             strings.TrimSpace(f.Get("id")),
+		AuthMode:       strings.TrimSpace(f.Get("auth_mode")),
+		ClientID:       strings.TrimSpace(f.Get("client_id")),
+		Owner:          strings.TrimSpace(f.Get("owner")),
+		CommitAuthor:   strings.TrimSpace(f.Get("commit_author")),
+		API:            strings.TrimSpace(f.Get("api")),
+		Web:            strings.TrimSpace(f.Get("web")),
+		ReviewBotsMode: strings.TrimSpace(f.Get("review_bots_mode")),
+		ReviewBots:     strings.TrimSpace(f.Get("review_bots")),
+		MaxRounds:      strings.TrimSpace(f.Get("max_rounds")),
+		CapLabel:       strings.TrimSpace(f.Get("cap_label")),
+		Token:          f.Get("token"),
+	}
+}
+
+func (p *Page) setupAccountAddAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.AccountAdd == nil {
+		http.NotFound(w, r)
+		return
+	}
+	p.longer(w)
+	form := parseAccountForm(f)
+	msg, err := p.Setup.AccountAdd(r.Context(), form)
+	if err != nil {
+		st := p.Setup.State()
+		st.AccountDraft = form.sanitized()
+		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "", "")
+		return
+	}
+	p.finishSetupAction(w, r, f, msg, nil)
+}
+
+func (p *Page) setupAccountEditAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.AccountEdit == nil {
+		http.NotFound(w, r)
+		return
+	}
+	p.longer(w)
+	form := parseAccountForm(f)
+	msg, err := p.Setup.AccountEdit(r.Context(), form)
+	if err != nil {
+		st := p.Setup.State()
+		st.EditAccountID = form.ID
+		st.EditAccountDraft = form.sanitized()
+		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "", "")
+		return
+	}
+	p.finishSetupAction(w, r, f, msg, nil)
+}
+
+func formAccountID(f url.Values) string {
+	if id := strings.TrimSpace(f.Get("id")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(f.Get("account"))
+}
+
+func (p *Page) setupAccountTokenAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.AccountToken == nil {
+		http.NotFound(w, r)
+		return
+	}
+	p.longer(w)
+	msg, err := p.Setup.AccountToken(r.Context(), formAccountID(f), f.Get("token"))
+	p.finishSetupAction(w, r, f, msg, err)
+}
+
+func (p *Page) setupAccountLogoutAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.AccountLogout == nil {
+		http.NotFound(w, r)
+		return
+	}
+	msg, err := p.Setup.AccountLogout(formAccountID(f))
+	p.finishSetupAction(w, r, f, msg, err)
+}
+
+func (p *Page) setupAccountRefreshAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.AccountRefresh == nil {
+		http.NotFound(w, r)
+		return
+	}
+	p.longer(w)
+	msg, err := p.Setup.AccountRefresh(r.Context(), formAccountID(f))
+	p.finishSetupAction(w, r, f, msg, err)
+}
+
+func (p *Page) setupAccountsSyncAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.AccountsSyncAll == nil {
+		http.NotFound(w, r)
+		return
+	}
+	p.longer(w)
+	msg, err := p.Setup.AccountsSyncAll(r.Context())
+	p.finishSetupAction(w, r, f, msg, err)
+}
+
+func (p *Page) setupAccountRemoveAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.AccountRemove == nil {
+		http.NotFound(w, r)
+		return
+	}
+	force := f.Get("force") == "1" || f.Get("force") == "on" || f.Get("force") == "true"
+	delSecrets := f.Get("delete_secrets") == "1" || f.Get("delete_secrets") == "on" || f.Get("delete_secrets") == "true"
+	msg, err := p.Setup.AccountRemove(formAccountID(f), force, delSecrets)
+	p.finishSetupAction(w, r, f, msg, err)
+}
+
+func (p *Page) setupDefaultsAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.Defaults == nil {
+		http.NotFound(w, r)
+		return
+	}
+	form := DefaultsForm{
+		ReviewBots: strings.TrimSpace(f.Get("review_bots")),
+		MaxRounds:  strings.TrimSpace(f.Get("max_rounds")),
+		CapLabel:   strings.TrimSpace(f.Get("cap_label")),
+	}
+	msg, err := p.Setup.Defaults(form)
+	if err != nil {
+		st := p.Setup.State()
+		form.applyTo(&st.Defaults)
+		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "", "")
+		return
+	}
+	p.finishSetupAction(w, r, f, msg, nil)
 }
 
 func (p *Page) setupJiraAction(w http.ResponseWriter, r *http.Request, f url.Values) {
@@ -43,7 +177,7 @@ func (p *Page) setupJiraAction(w http.ResponseWriter, r *http.Request, f url.Val
 	if err != nil {
 		msg, code = err.Error(), http.StatusConflict
 	}
-	p.renderSetup(w, code, st, msg, err != nil, "setup", "")
+	p.renderSetup(w, code, st, msg, err != nil, "setup", "", "")
 }
 
 func parseJiraForm(f url.Values) JiraForm {
@@ -111,7 +245,7 @@ func (p *Page) setupTeamsAction(w http.ResponseWriter, r *http.Request, f url.Va
 	save := f.Get("do") == "save"
 	msg, err := p.Setup.Teams(r.Context(), f.Get("webhook_url"), save)
 	if err == nil && !save {
-		p.renderSetup(w, http.StatusOK, p.Setup.State(), msg, false, "setup", "")
+		p.renderSetup(w, http.StatusOK, p.Setup.State(), msg, false, "setup", "", "")
 		return
 	}
 	p.finishSetupAction(w, r, f, msg, err)
@@ -125,6 +259,8 @@ func (p *Page) setupRepoAction(w http.ResponseWriter, r *http.Request, f url.Val
 	p.longer(w)
 	form := RepoForm{
 		Repo:           strings.TrimSpace(f.Get("repo")),
+		Account:        strings.TrimSpace(f.Get("account")),
+		AccountSet:     f.Has("account"),
 		Base:           strings.TrimSpace(f.Get("base")),
 		Model:          strings.TrimSpace(f.Get("model")),
 		MaxCheckFixes:  strings.TrimSpace(f.Get("max_check_fixes")),
@@ -135,6 +271,16 @@ func (p *Page) setupRepoAction(w http.ResponseWriter, r *http.Request, f url.Val
 		SpendReviews:   strings.TrimSpace(f.Get("spend_reviews")),
 	}
 	msg, err := p.Setup.Repo(form)
+	p.finishSetupAction(w, r, f, msg, err)
+}
+
+func (p *Page) setupRepoAccountAction(w http.ResponseWriter, r *http.Request, f url.Values) {
+	if p.Setup.RepoAccount == nil {
+		http.NotFound(w, r)
+		return
+	}
+	p.longer(w)
+	msg, err := p.Setup.RepoAccount(r.Context(), strings.TrimSpace(f.Get("repo")), strings.TrimSpace(f.Get("account")))
 	p.finishSetupAction(w, r, f, msg, err)
 }
 
@@ -159,7 +305,7 @@ func (p *Page) setupAgentModelAction(w http.ResponseWriter, r *http.Request, f u
 		keepSafe(&st.Agent.Plan, form.Plan)
 		keepSafe(&st.Agent.Hydrator, form.Hydrator)
 		keepSafe(&st.Agent.Rules, form.Rules)
-		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "")
+		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "", "")
 		return
 	}
 	p.finishSetupAction(w, r, f, msg, nil)
@@ -180,7 +326,7 @@ func (p *Page) setupHydratorAction(w http.ResponseWriter, r *http.Request, f url
 	if err != nil {
 		st := p.Setup.State()
 		form.applyTo(&st.Hydrator)
-		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "")
+		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "", "")
 		return
 	}
 	p.finishSetupAction(w, r, f, msg, nil)
@@ -235,19 +381,6 @@ func (p *Page) setupScheduleAction(w http.ResponseWriter, r *http.Request, f url
 		}
 		st.ScheduleDraft = form
 		p.render(w, http.StatusConflict, "schedule", map[string]any{"Key": p.Key, "S": st, "Said": err.Error(), "Bad": true})
-		return
-	}
-	p.finishSetupAction(w, r, f, msg, nil)
-}
-
-func (p *Page) setupAppAction(w http.ResponseWriter, r *http.Request, f url.Values) {
-	p.longer(w)
-	form := AppForm{Form: f.Get("form"), AuthMode: f.Get("auth_mode"), ClientID: f.Get("client_id"), Owner: f.Get("owner"), CommitAuthor: f.Get("commit_author"), MaxRounds: f.Get("max_rounds"), Token: f.Get("token")}
-	msg, err := p.Setup.App(r.Context(), form)
-	if err != nil {
-		st := p.Setup.State()
-		form.applyTo(&st.GitHub)
-		p.renderSetup(w, http.StatusConflict, st, err.Error(), true, "setup", "")
 		return
 	}
 	p.finishSetupAction(w, r, f, msg, nil)

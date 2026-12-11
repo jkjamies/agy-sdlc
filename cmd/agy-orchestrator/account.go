@@ -15,9 +15,23 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
+
+var errInvalidAccountID = errors.New("account id must match ^[a-z0-9][a-z0-9-]{0,31}$")
+
+func normalizedAPIOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = githubauth.DefaultAPI
+	}
+	if orig, err := gitx.HTTPSOrigin(raw); err == nil {
+		return orig
+	}
+	return strings.TrimRight(strings.ToLower(raw), "/")
+}
 
 const (
 	accountUsage       = "usage: agy-orchestrator account list | account add [ID] [--mode app|token] [--client-id ID] --owner LOGIN [flags] | account set ID [flags] | account remove ID [--force] [--delete-secrets]"
@@ -212,7 +226,7 @@ func accountAddCmd(args []string) (int, error) {
 	if len(pos) == 1 {
 		id = pos[0]
 		if !app.ValidAccountID(id) {
-			return 1, fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", id)
+			return 1, errInvalidAccountID
 		}
 	} else {
 		id = app.SuggestAccountID(*s.Owner, mode)
@@ -245,7 +259,7 @@ func accountSetCmd(args []string) (int, error) {
 	}
 	id := pos[0]
 	if !app.ValidAccountID(id) {
-		return 1, fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", id)
+		return 1, errInvalidAccountID
 	}
 	s := f.toSettings(fs)
 	if s.empty() {
@@ -282,7 +296,7 @@ func accountRemoveCmd(args []string) (int, error) {
 	}
 	id := pos[0]
 	if !app.ValidAccountID(id) {
-		return 1, fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", id)
+		return 1, errInvalidAccountID
 	}
 	said, err := e.removeAccount(id, *force, *deleteSecrets)
 	if err != nil {
@@ -386,7 +400,7 @@ func applyAccountSettingsToObject(o *object, id string, s accountSettings) error
 
 func (e *env) setAccount(id string, s accountSettings) (string, error) {
 	if !app.ValidAccountID(id) {
-		return "", fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", id)
+		return "", errInvalidAccountID
 	}
 	if err := validateAccountSettings(s); err != nil {
 		return "", err
@@ -421,6 +435,9 @@ func (e *env) setAccount(id string, s accountSettings) (string, error) {
 		}
 	}()
 	err = f.Update(func(o *object, exists bool) error {
+		if exists && s.Create {
+			return fmt.Errorf("account %s already exists; edit it instead", id)
+		}
 		if !exists && !s.Create {
 			return fmt.Errorf("unknown GitHub account %s; run agy-orchestrator account add %s", id, id)
 		}
@@ -450,7 +467,7 @@ func (e *env) setAccount(id string, s accountSettings) (string, error) {
 		if s.Before != nil {
 			return s.Before(resolvedCfg)
 		}
-		if exists && before.AuthMode != after.AuthMode {
+		if exists && (before.AuthMode != after.AuthMode || normalizedAPIOrigin(before.API) != normalizedAPIOrigin(after.API)) {
 			rel, rest, lerr := e.clearAccountLoginOnModeSwitch(after)
 			if lerr != nil {
 				return lerr
@@ -468,7 +485,7 @@ func (e *env) setAccount(id string, s accountSettings) (string, error) {
 		return "", err
 	}
 	said := fmt.Sprintf("Saved GitHub account %s (%s).", id, f.Path)
-	if !s.Create && before.Owner != "" && (!strings.EqualFold(before.Owner, after.Owner) || before.ClientID != after.ClientID || before.AuthMode != after.AuthMode) {
+	if !s.Create && before.Owner != "" && (!strings.EqualFold(before.Owner, after.Owner) || before.ClientID != after.ClientID || before.AuthMode != after.AuthMode || normalizedAPIOrigin(before.API) != normalizedAPIOrigin(after.API)) {
 		said += fmt.Sprintf(" Log in again as %s with agy-orchestrator login --account %s.", after.Owner, id)
 	}
 	return said, nil
