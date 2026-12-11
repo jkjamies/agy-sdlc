@@ -2,8 +2,10 @@ package agy
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -479,4 +481,171 @@ func TestStreamStateOversizedStdoutResetsActivityOnCompletedLines(t *testing.T) 
 	if got := state.collect(); len(got.Stdout) != 0 {
 		t.Fatalf("oversized discarded lines leaked retained stdout: %q", string(got.Stdout))
 	}
+}
+
+func TestParseResumedStaleStructuredOutputOnDenial(t *testing.T) {
+	t.Run("resumed abort with stderr denial and denied_actions clears stale report", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"event":"init","conversation_id":"c-resumed"}`,
+			`{"event":"step_update","step_update":{"step_index":0,"state":"DONE","tool_info":{"name":"edit_file","parameters":{"Path":"site.go"}}}}`,
+			`{"event":"step_update","step_update":{"step_index":1,"state":"ERROR","tool_info":{"name":"run_command","parameters":{"CommandLine":"grep -rn foo ."}}}}`,
+			`{"event":"result","result":{"conversation_id":"c-resumed","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"stale round 1","files_changed":["site.go"],"checks_run":["go test ./..."]},"usage":{"input_tokens":500,"output_tokens":20,"total_tokens":520}}}`,
+		}, "\n") + "\n"
+		stderr := `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`
+		got := Parse(Run{Stdout: []byte(stream), Stderr: stderr})
+		if got.Envelope.HasStructuredOutput() || len(got.Envelope.StructuredOutput) != 0 {
+			t.Fatalf("stale StructuredOutput was not cleared: %s", got.Envelope.StructuredOutput)
+		}
+		if got.Report.Outcome != "" || got.Report.Summary != "" || len(got.Report.FilesChanged) != 0 {
+			t.Fatalf("stale Report was not cleared: %+v", got.Report)
+		}
+		if got.Problem() != "agy returned no structured output" {
+			t.Fatalf("Problem() = %q, want agy returned no structured output", got.Problem())
+		}
+		if !slices.Equal(got.Denied, []string{"command"}) {
+			t.Fatalf("Denied = %q, want [command]", got.Denied)
+		}
+		if !slices.Equal(got.DeniedDetails, []string{"run_command: grep -rn foo ."}) {
+			t.Fatalf("DeniedDetails = %q, want [run_command: grep -rn foo .]", got.DeniedDetails)
+		}
+	})
+
+	t.Run("streamState preserves no-finish and no-output stderr past retention caps", func(t *testing.T) {
+		state := newStreamState(time.Now(), nil, 128)
+		state.stderrLimit = 32
+		state.writeStdout([]byte(`{"event":"init","conversation_id":"c-capped"}` + "\n"))
+		state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":0,"state":"DONE","path":"` + strings.Repeat("dir/", 40) + `big.go"}}` + "\n"))
+		state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","tool_info":{"name":"run_command","parameters":{"CommandLine":"grep -rn bar ."}}}}` + "\n"))
+		state.writeStdout([]byte(`{"event":"result","result":{"conversation_id":"c-capped","status":"SUCCESS","response":"   ","structured_output":{"outcome":"done","summary":"stale"},"usage":{"total_tokens":200}}}` + "\n"))
+		state.writeStderr([]byte(strings.Repeat("noise line before denial\n", 4)))
+		state.writeStderr([]byte("jetski: NO OUTPUT PRODUCED before tool call\n"))
+
+		got := Parse(state.collect())
+		if got.Envelope.HasStructuredOutput() || got.Report.Outcome != "" {
+			t.Fatalf("capped stream retained stale output: %+v", got)
+		}
+		if got.Problem() != "agy returned no structured output" {
+			t.Fatalf("Problem() = %q, want agy returned no structured output", got.Problem())
+		}
+	})
+
+	t.Run("denied_actions alone clears stale report and extracts fallback details", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"event":"init","conversation_id":"c-actions-only"}`,
+			`{"event":"result","result":{"conversation_id":"c-actions-only","status":"SUCCESS","response":" ","denied_actions":[{"permission":"command","tool_name":"run_command","command_line":"grep -rn baz ."}],"structured_output":{"outcome":"done","summary":"stale"},"usage":{"total_tokens":90}}}`,
+		}, "\n") + "\n"
+		got := Parse(Run{Stdout: []byte(stream)})
+		if got.Envelope.HasStructuredOutput() || got.Problem() != "agy returned no structured output" {
+			t.Fatalf("denied_actions-only = %+v, problem=%q", got, got.Problem())
+		}
+		if !slices.Equal(got.Denied, []string{"command"}) {
+			t.Fatalf("Denied = %q, want [command]", got.Denied)
+		}
+		if !slices.Equal(got.DeniedDetails, []string{"run_command: grep -rn baz ."}) {
+			t.Fatalf("DeniedDetails = %q, want [run_command: grep -rn baz .]", got.DeniedDetails)
+		}
+	})
+
+	t.Run("error finish step still clears stale report on denial", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`{"event":"init","conversation_id":"c-err-finish"}`,
+			`{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","tool_name":"finish"}}`,
+			`{"event":"result","result":{"conversation_id":"c-err-finish","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"stale"},"usage":{"total_tokens":90}}}`,
+		}, "\n") + "\n"
+		got := Parse(Run{Stdout: []byte(stream)})
+		if got.Envelope.HasStructuredOutput() || got.Problem() != "agy returned no structured output" {
+			t.Fatalf("error finish step kept stale output: %+v", got)
+		}
+	})
+
+	t.Run("active finish followed by failure clears stale report across Parse and streamState", func(t *testing.T) {
+		for _, failState := range []string{"ERROR", "CANCELED", "CANCELLED", "DENIED"} {
+			stream := strings.Join([]string{
+				`{"event":"init","conversation_id":"c-act-fail"}`,
+				`{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","tool_name":"finish"}}`,
+				`{"event":"step_update","step_update":{"step_index":2,"state":"` + failState + `","tool_name":"finish"}}`,
+				`{"event":"result","result":{"conversation_id":"c-act-fail","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"stale"},"usage":{"total_tokens":90}}}`,
+			}, "\n") + "\n"
+			got := Parse(Run{Stdout: []byte(stream)})
+			if got.Envelope.HasStructuredOutput() || got.Problem() != "agy returned no structured output" {
+				t.Fatalf("ACTIVE -> %s finish step kept stale output: %+v", failState, got)
+			}
+		}
+
+		// Capped streamState where ACTIVE finish fits in retained stdout and ERROR finish arrives past cap.
+		state := newStreamState(time.Now(), nil, 160)
+		state.writeStdout([]byte(`{"event":"init","conversation_id":"c-cap-err-finish"}` + "\n"))
+		state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","tool_name":"finish"}}` + "\n"))
+		state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","path":"` + strings.Repeat("d/", 60) + `a.go"}}` + "\n"))
+		state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","tool_name":"finish"}}` + "\n"))
+		state.writeStdout([]byte(`{"event":"result","result":{"conversation_id":"c-cap-err-finish","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"stale"},"usage":{"total_tokens":90}}}` + "\n"))
+		gotCapped := Parse(state.collect())
+		if gotCapped.Envelope.HasStructuredOutput() || gotCapped.Problem() != "agy returned no structured output" {
+			t.Fatalf("capped ACTIVE -> ERROR finish kept stale output: %+v", gotCapped)
+		}
+
+		// Retried finish ending in DONE after an earlier ERROR keeps structured output.
+		retried := strings.Join([]string{
+			`{"event":"init","conversation_id":"c-retry-finish"}`,
+			`{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","tool_name":"finish"}}`,
+			`{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","tool_name":"finish"}}`,
+			`{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","tool_name":"finish"}}`,
+			`{"event":"step_update","step_update":{"step_index":3,"state":"DONE","tool_name":"finish"}}`,
+			`{"event":"result","result":{"conversation_id":"c-retry-finish","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"retried ok","files_changed":["a.go"],"checks_run":[]},"usage":{"total_tokens":120}}}`,
+		}, "\n") + "\n"
+		gotRetried := Parse(Run{Stdout: []byte(retried)})
+		if gotRetried.Problem() != "" || gotRetried.Report.Summary != "retried ok" {
+			t.Fatalf("retried DONE finish rejected: %+v, problem=%q", gotRetried, gotRetried.Problem())
+		}
+	})
+
+	t.Run("completed turns with response or finish step keep structured output", func(t *testing.T) {
+		withResponse := strings.Join([]string{
+			`{"event":"init","conversation_id":"c-resp"}`,
+			`{"event":"result","result":{"conversation_id":"c-resp","status":"SUCCESS","response":"Fixed all findings.","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"fresh","files_changed":["a.go"],"checks_run":["go test ./..."]},"usage":{"total_tokens":150}}}`,
+		}, "\n") + "\n"
+		gotResp := Parse(Run{Stdout: []byte(withResponse), Stderr: "jetski: no output produced — a tool required the \"command\" permission\n"})
+		if gotResp.Problem() != "" || gotResp.Report.Summary != "fresh" {
+			t.Fatalf("turn with non-empty response rejected: %+v, problem=%q", gotResp, gotResp.Problem())
+		}
+
+		// finish step in direct Parse (via parseStreamLines) keeps structured output even when response is empty.
+		directFinish := strings.Join([]string{
+			`{"event":"init","conversation_id":"c-direct-finish"}`,
+			`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","tool_name":"finish"}}`,
+			`{"event":"result","result":{"conversation_id":"c-direct-finish","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"direct finish","files_changed":["a.go"],"checks_run":[]},"usage":{"total_tokens":180}}}`,
+		}, "\n") + "\n"
+		gotDirectFinish := Parse(Run{Stdout: []byte(directFinish)})
+		if gotDirectFinish.Problem() != "" || gotDirectFinish.Report.Summary != "direct finish" {
+			t.Fatalf("direct Parse with finish step rejected: %+v, problem=%q", gotDirectFinish, gotDirectFinish.Problem())
+		}
+
+		// finish step emitted before stdout cap survives into Parse even when response is empty.
+		state := newStreamState(time.Now(), nil, 128)
+		state.writeStdout([]byte(`{"event":"init","conversation_id":"c-finish"}` + "\n"))
+		state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":0,"state":"DONE","tool_name":"read_file","path":"` + strings.Repeat("d/", 70) + `a.go"}}` + "\n"))
+		state.writeStdout([]byte(`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","tool_name":"finish"}}` + "\n"))
+		state.writeStdout([]byte(`{"event":"result","result":{"conversation_id":"c-finish","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"finished cleanly","files_changed":["a.go"],"checks_run":[]},"usage":{"total_tokens":180}}}` + "\n"))
+		gotFinish := Parse(state.collect())
+		if gotFinish.Problem() != "" || gotFinish.Report.Summary != "finished cleanly" {
+			t.Fatalf("turn with finish step rejected: %+v, problem=%q", gotFinish, gotFinish.Problem())
+		}
+
+		emptyActions := `{"event":"result","conversation_id":"c-empty-actions","status":"SUCCESS","response":"","denied_actions":[null],"structured_output":{"outcome":"done","summary":"clean","files_changed":[],"checks_run":[]},"usage":{"total_tokens":40}}`
+		gotEmpty := Parse(Run{Stdout: []byte(emptyActions)})
+		if gotEmpty.Problem() != "" || gotEmpty.Report.Summary != "clean" || len(gotEmpty.Denied) != 0 {
+			t.Fatalf("empty/null denied_actions affected normal turn: %+v, problem=%q", gotEmpty, gotEmpty.Problem())
+		}
+	})
+
+	t.Run("HasStructuredOutput trims whitespace and rejects null", func(t *testing.T) {
+		for _, raw := range []json.RawMessage{nil, json.RawMessage(""), json.RawMessage("  \t\n "), json.RawMessage("null"), json.RawMessage(" \nnull\t ")} {
+			if (Envelope{StructuredOutput: raw}).HasStructuredOutput() {
+				t.Fatalf("HasStructuredOutput(%q) = true, want false", raw)
+			}
+		}
+		if !(Envelope{StructuredOutput: json.RawMessage(` {"outcome":"done"} `)}).HasStructuredOutput() {
+			t.Fatal("HasStructuredOutput(valid object) = false, want true")
+		}
+	})
 }

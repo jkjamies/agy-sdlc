@@ -699,7 +699,7 @@ func extractStructured(res agy.Run, model, why string, elapsed time.Duration) (s
 		return "", sr, fmt.Errorf("agy exited %d%s%s", res.ExitCode, errorDetailSuffix(res), deniedSuffix(res.Denied))
 	case res.Envelope.Status != "SUCCESS":
 		return "", sr, fmt.Errorf("agy status %q%s%s", res.Envelope.Status, errorDetailSuffix(res), deniedSuffix(res.Denied))
-	case len(res.Envelope.StructuredOutput) == 0 || string(res.Envelope.StructuredOutput) == "null":
+	case !res.Envelope.HasStructuredOutput():
 		return "", sr, fmt.Errorf("agy returned no structured output%s", deniedSuffix(res.Denied))
 	}
 	return string(res.Envelope.StructuredOutput), sr, nil

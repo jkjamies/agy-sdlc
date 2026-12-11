@@ -23,12 +23,14 @@ agy -p <prompt> --output-format stream-json --json-schema <schema> --print-timeo
     [--model <model>] [--settings <json>] [--sandbox] [--conversation <id>]
 ```
 
-The package is decomposed across six cohesive files: `agy.go` (runner,
+The package is decomposed across seven cohesive files: `agy.go` (runner,
 envelopes, `Problem`, startup retry), `stream.go` (`Parse`, `streamState`,
-bounded `lineBuffer`, step usage accumulator, breadcrumbs), `denials.go`
-(`Denials`, `deniedStepTracker`), `model.go` (`Resolve`, `Models`), `schema.go`
-(`ReportSchema`, `ResolveSchema`), and `settings.go` (`ReadOnlySettings*`,
-`HydratorSettings*`, `TreeCommandRules`, `SlotSettings*`).
+bounded `lineBuffer`, step usage accumulator), `stream_steps.go` (step
+breadcrumbs, progress emission, and stream event helpers), `denials.go`
+(`Denials`, `deniedStepTracker`, `finishTracker`, `parseDeniedActions`),
+`model.go` (`Resolve`, `Models`), `schema.go` (`ReportSchema`, `ResolveSchema`),
+and `settings.go` (`ReadOnlySettings*`, `HydratorSettings*`,
+`TreeCommandRules`, `SlotSettings*`).
 
 The model, the sandbox, the inline `--settings` JSON (`Runner.Settings`) and
 the conversation are passed only when they are
@@ -92,7 +94,10 @@ Retained `Run.Stderr` is capped at `1 MiB` (`maxRetainedStderr`), while
 `streamState` frames every stderr chunk incrementally to retain up to `64`
 (`maxStreamDenials`) deduplicated, single-line, `240`-rune-bounded,
 [secretscan](/modules/secretscan.md)-scrubbed permission denials in `Run.Denied`
-even when emitted past the `1 MiB` stderr cap. Live `streamState` also tracks
+and tracks any `"no output produced"` stderr line (`noOutputStderr`) even when
+emitted past the `1 MiB` stderr cap. Live `streamState` also tracks `sawFinish` (whether the final `finish` tool or step event ended without `error`, `canceled`, `cancelled`, or `denied`, surviving the `1 MiB` stdout cap so `Parse` trusts `streamState`'s live state over truncated retained stdout), `actionDenied` from
+terminal `result` `denied_actions` so `DeniedDetails` extraction survives
+`1 MiB` stdout retention even when stderr is empty, and
 `lastStepContextTokens` (`max(InputTokens, 0) + max(CacheReadTokens, 0)` on
 non-`"result"`, non-`text_delta` `step_update` events when positive) into
 `Run.ContextTokens` so the latest single-step active context window survives
@@ -101,10 +106,15 @@ envelope's cumulative usage. `Parse` accepts both `stream-json` NDJSON
 streams (falling back to an earlier `init` or `step_update` `conversation_id`
 when `agy` exits before `result`, preserving `streamState`'s pre-extracted
 `Run.Denied` (even when empty after discarding oversized stderr lines),
-`Run.DeniedDetails`, and positive `Run.ContextTokens` and otherwise extracting
-them from retained `Stderr` and non-`"result"` `step_update` events—leaving `ContextTokens` `0` when no
+`Run.DeniedDetails`, `sawFinish`, `noOutputStderr`, and positive
+`Run.ContextTokens`, and otherwise extracting them from retained `Stderr` and
+non-`"result"` `step_update` events—leaving `ContextTokens` `0` when no
 `step_update` usage was emitted rather than falling back to cumulative
-`Envelope.Usage`) and single-object JSON envelopes.
+`Envelope.Usage`) and single-object JSON envelopes, merges scrubbed
+`Envelope.DeniedActions` (`denied_actions`) entries into `Run.Denied` (with
+fallback `DeniedDetails`), and clears stale `Envelope.StructuredOutput` and
+`Run.Report` whenever a denial or `"no output produced"` signal appears
+alongside an empty trimmed `Envelope.Response` and `!sawFinish`.
 
 `Run`'s promises have tests of their own. The test binary stands in for
 `agy`, records the arguments, environment and directory it was started
@@ -148,7 +158,7 @@ saying it is fetching them, is skipped, and a list of none is an error.
    when present);
 5. there's no `conversation_id`, without which a fix round would start a
    conversation that never saw the brief's rules;
-6. there's no structured output;
+6. there's no structured output (`!Envelope.HasStructuredOutput()`, trimming whitespace and rejecting `null` or cleared stale output);
 7. the report's `outcome` isn't `done` or `blocked`;
 8. there's no `usage` block, without which the task's token budget couldn't
    be kept. It gives `input_tokens`, `output_tokens`, `thinking_tokens`,
@@ -158,28 +168,36 @@ saying it is fetching them, is skipped, and a list of none is an error.
 
 *Why so many checks:* headless `agy` soft-denies a tool it lacks permission
 for. The run exits `0`, stderr says the tool was auto-denied, and a denied
-command can end the turn with no output at all. `Denials` reads raw stderr lines containing `"denied"` (extracting `X` when
+command can end the turn with no output at all—or, on a resumed conversation,
+replay the previous turn's `structured_output` alongside `"status": "SUCCESS"`,
+an empty `"response"`, `"denied_actions"`, and no `finish` step. `Denials` reads raw stderr lines containing `"denied"` (extracting `X` when
 `required the "X" permission` matches, or trimming the line verbatim), while
 `streamState`'s incremental stderr framing (surviving the `1 MiB`
 `maxRetainedStderr` cap) deduplicates, caps at `64`, bounds to `240` runes, and
 scrubs entries via [secretscan](/modules/secretscan.md) into `Run.Denied` so
 the worker can name the cause, and `Parse` preserves pre-extracted stream
-denials rather than overwriting them from capped `Run.Stderr`. When
-`len(Run.Denied) > 0`, `streamState` (surviving the 1 MiB `maxRetainedStdout`
+denials rather than overwriting them from capped `Run.Stderr` while merging
+scrubbed string or object entries from `Envelope.DeniedActions` (`denied_actions`).
+When `len(Run.Denied) > 0`, `streamState` (surviving the 1 MiB `maxRetainedStdout`
 cap) and `Parse`'s fallback also populate `Run.DeniedDetails` with up to 4
 deduplicated, single-line, 240-rune-bounded
 tool/command details (`run_command` `CommandLine`/`command_line`/`Command`/`command`,
 MCP `ServerName`/`ToolName`, or file/query target metadata) from failed or
 uncompleted `step_update` tool steps (preferring steps matching `Run.Denied`,
 then other uncompleted tool steps, and falling back to the last completed step
-matching `Run.Denied`), scanning each raw detail with
+matching `Run.Denied`, or `denied_actions` payload details when no `step_update`
+matched), scanning each raw detail with
 [secretscan](/modules/secretscan.md) (`secretscan.Found`) before truncation and
 replacing matches with `[credential withheld]`. `Run.Denied` itself remains
-clean permission names for backward compatibility.
+clean permission names for backward compatibility. When a denial (`len(Run.Denied) > 0`
+or non-null `Envelope.DeniedActions`) or `"no output produced"` stderr line is
+paired with empty trimmed `Envelope.Response` and a missing or failed final `finish` step,
+`Parse` clears `Envelope.StructuredOutput` and `Run.Report` so `Run.Problem()`
+rejects the aborted turn instead of trusting stale prior-turn output.
 
-Even a trusted report isn't evidence: a resumed conversation has returned its
-previous turn's report unchanged. The worker records the report and reads the
-working tree for itself.
+Even a trusted report isn't evidence: a resumed conversation can return its
+previous turn's report unchanged if the turn completes normally without producing
+a new one. The worker records the report and reads the working tree for itself.
 
 ## Session-scoped `--settings` isolation
 

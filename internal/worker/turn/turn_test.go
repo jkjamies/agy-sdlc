@@ -1681,3 +1681,126 @@ func TestRunnerDefaultSleepAndHelpers(t *testing.T) {
 		t.Fatalf("default sleep(canceled) = %v, want context.Canceled", err)
 	}
 }
+
+func TestRunRoundResumedStaleStructuredOutputDenialRecoveryAndFailure(t *testing.T) {
+	t.Parallel()
+	outDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outDir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	baseTime := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
+
+	// 1. Resumed stream-json abort with stale structured_output triggers denial recovery
+	//    via agy.Parse and applies the recovery turn's fresh findings and threads.
+	abortedStream := strings.Join([]string{
+		`{"event":"init","conversation_id":"conv-stale"}`,
+		`{"event":"step_update","step_update":{"step_index":111,"state":"ERROR","tool_info":{"name":"run_command","parameters":{"CommandLine":"grep -rn foo ."}}}}`,
+		`{"event":"result","result":{"conversation_id":"conv-stale","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"stale round 1","threads":[{"id":"T1","verdict":"invalid","note":"stale"}]},"usage":{"input_tokens":1000,"output_tokens":50,"total_tokens":1050}}}`,
+	}, "\n") + "\n"
+	abortedRun := agy.Parse(agy.Run{
+		Stdout: []byte(abortedStream),
+		Stderr: `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`,
+	})
+	freshRecovery := agy.Run{
+		Stdout: []byte(`{}`),
+		Envelope: agy.Envelope{
+			ConversationID:   "conv-stale",
+			Status:           "SUCCESS",
+			Response:         "recovered",
+			NumTurns:         2,
+			StructuredOutput: json.RawMessage(`{"outcome":"done","summary":"fresh recovery","findings":[{"id":"F1","verdict":"fixed","note":"fixed greeting"}],"threads":[{"id":"T1","verdict":"fixed","note":"fresh answer"}]}`),
+			Usage:            &agy.Usage{InputTokens: 1300, OutputTokens: 100, TotalTokens: 1400},
+		},
+		Report: agy.Report{
+			Outcome:  "done",
+			Summary:  "fresh recovery",
+			Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "fixed greeting"}},
+			Threads:  []agy.ThreadReport{{ID: "T1", Verdict: task.VerdictFixed, Note: "fresh answer"}},
+		},
+	}
+
+	agRec := &fakeAgent{runs: []agy.Run{abortedRun, freshRecovery}}
+	rRec := &Runner{
+		Agent:     agRec,
+		Task:      newTestTask(),
+		Config:    newTestConfig(),
+		Checkout:  "/work/slot-1/t-1",
+		OutDir:    outDir,
+		StartedAt: baseTime,
+		Now:       func() time.Time { return baseTime.Add(time.Second) },
+		Prompts:   func() Prompts { return Prompts{Fence: func(label string) string { return label + "-rnd" }} },
+		Usage:     &UsageTracker{},
+	}
+	conv := "conv-stale"
+	rd := task.Round{N: 2}
+	out := rRec.RunRound(context.Background(), &rd, "fix review findings", &conv)
+	if out.FailReason != "" || agRec.runCalls != 2 {
+		t.Fatalf("resumed stale recovery = %+v, calls=%d", out, agRec.runCalls)
+	}
+	if out.Summary != "fresh recovery" || rd.AgentOutcome != "done" || !out.HasThreads || len(out.Threads) != 1 || out.Threads[0].Note != "fresh answer" {
+		t.Fatalf("recovery outcome retained stale state: out=%+v round=%+v", out, rd)
+	}
+	if len(out.Run.Report.Findings) != 1 || out.Run.Report.Findings[0].Verdict != task.VerdictFixed {
+		t.Fatalf("recovery Findings = %+v, want fixed F1", out.Run.Report.Findings)
+	}
+	if !strings.Contains(agRec.prompts[1], "run_command: grep -rn foo .") {
+		t.Fatalf("recovery prompt missing offending command detail:\n%s", agRec.prompts[1])
+	}
+
+	// 2. Whitespace-padded null StructuredOutput also triggers canRecoverDenial.
+	wsNull := agy.Run{
+		Denied: []string{"command"},
+		Envelope: agy.Envelope{
+			ConversationID:   "conv-ws-null",
+			Status:           "SUCCESS",
+			StructuredOutput: json.RawMessage(" \nnull\t "),
+			Usage:            &agy.Usage{TotalTokens: 40},
+		},
+	}
+	if !rRec.canRecoverDenial(context.Background(), wsNull) {
+		t.Fatal("canRecoverDenial() = false for whitespace-padded null StructuredOutput")
+	}
+
+	// 3. When recovery also aborts with stale output (or recovery is skipped), RunRound fails
+	//    untrusted without copying stale summary, AgentOutcome, or threads.
+	abortedTwice := agy.Parse(agy.Run{Stdout: []byte(abortedStream)})
+	agFail := &fakeAgent{runs: []agy.Run{abortedRun, abortedTwice}}
+	rFail := &Runner{
+		Agent:     agFail,
+		Task:      newTestTask(),
+		Config:    newTestConfig(),
+		Checkout:  "/work/slot-1/t-1",
+		OutDir:    outDir,
+		StartedAt: baseTime,
+		Now:       func() time.Time { return baseTime.Add(time.Second) },
+		Usage:     &UsageTracker{},
+	}
+	convFail := "conv-stale"
+	rdFail := task.Round{N: 3}
+	outFail := rFail.RunRound(context.Background(), &rdFail, "fix review findings", &convFail)
+	if !strings.Contains(outFail.FailReason, "no structured output") || !strings.Contains(outFail.FailReason, "agy denied command") {
+		t.Fatalf("unrecovered abort FailReason = %q", outFail.FailReason)
+	}
+	if outFail.Summary != "" || rdFail.AgentOutcome != "" || outFail.HasThreads || len(outFail.Threads) != 0 {
+		t.Fatalf("unrecovered abort leaked stale report: out=%+v round=%+v", outFail, rdFail)
+	}
+
+	// Skipped recovery (tree tampered) also fails untrusted on the cleared stale-output turn.
+	agSkip := &fakeAgent{runs: []agy.Run{abortedRun}}
+	rSkip := &Runner{
+		Agent:      agSkip,
+		Task:       newTestTask(),
+		Config:     newTestConfig(),
+		Checkout:   "/work/slot-1/t-1",
+		OutDir:     outDir,
+		StartedAt:  baseTime,
+		Now:        func() time.Time { return baseTime.Add(time.Second) },
+		TreeIntact: func(context.Context) bool { return false },
+	}
+	convSkip := "conv-stale"
+	rdSkip := task.Round{N: 4}
+	outSkip := rSkip.RunRound(context.Background(), &rdSkip, "fix review findings", &convSkip)
+	if agSkip.runCalls != 1 || !strings.Contains(outSkip.FailReason, "no structured output") || !strings.Contains(outSkip.FailReason, "agy denied command") {
+		t.Fatalf("skipped recovery = %+v, calls=%d", outSkip, agSkip.runCalls)
+	}
+}

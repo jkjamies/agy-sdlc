@@ -208,7 +208,7 @@ func TestRunRunsInTheCheckout(t *testing.T) {
 
 func TestRunReadsWhatAgySaid(t *testing.T) {
 	r, _ := fake(t,
-		`AGY_FAKE_STDOUT={"conversation_id":"c1","status":"SUCCESS","structured_output":{"outcome":"done","summary":"added lastmod","files_changed":["a"],"checks_run":[]},"usage":{"total_tokens":1234}}`,
+		`AGY_FAKE_STDOUT={"conversation_id":"c1","status":"SUCCESS","response":"added lastmod","structured_output":{"outcome":"done","summary":"added lastmod","files_changed":["a"],"checks_run":[]},"usage":{"total_tokens":1234}}`,
 		"AGY_FAKE_STDERR="+deniedStderr)
 	run, err := r.Run(t.Context(), t.TempDir(), brief, "")
 	if err != nil {
@@ -261,7 +261,7 @@ func TestRunStreamsBreadcrumbsAndBoundsRetainedStdout(t *testing.T) {
 		`{"event":"step_update","step_type":"thinking","summary":"` + longPath + `"}`,
 		`{"event":"step_update","step_type":"text_delta","delta":"CHUNK_SECRET_DELTA"}`,
 		`{"event":"text_delta","text_delta":"MORE_DELTA"}`,
-		`{"event":"result","result":{"conversation_id":"conv-live","status":"SUCCESS","finished_reason":"STOP","structured_output":{"outcome":"done","summary":"streamed ok","files_changed":["internal/agy/agy.go"],"checks_run":["go test ./..."]},"usage":{"input_tokens":200,"output_tokens":80,"total_tokens":280}}}`,
+		`{"event":"result","result":{"conversation_id":"conv-live","status":"SUCCESS","response":"streamed ok","finished_reason":"STOP","structured_output":{"outcome":"done","summary":"streamed ok","files_changed":["internal/agy/agy.go"],"checks_run":["go test ./..."]},"usage":{"input_tokens":200,"output_tokens":80,"total_tokens":280}}}`,
 	}, "\n") + "\n"
 
 	r, _ := fake(t, "AGY_FAKE_STDOUT="+stream, "AGY_FAKE_STDERR="+deniedStderr)

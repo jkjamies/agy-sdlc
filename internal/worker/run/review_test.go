@@ -706,3 +706,76 @@ func TestReviewContextResetIncludesSingleDiffManifestWithoutDuplication(t *testi
 		t.Fatalf("staged DiffDir %q was not cleaned up after context-reset run: %v", filepath.Dir(stagedChunkPath), err)
 	}
 }
+
+func TestResumedReviewFixRoundDeniedToolRecoversAndAppliesFindings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recovers stale structured_output abort and applies fresh findings", func(t *testing.T) {
+		abortedStream := strings.Join([]string{
+			`{"event":"init","conversation_id":"conv-pr123"}`,
+			`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","tool_info":{"name":"edit_file","parameters":{"Path":"site.txt"}}}}`,
+			`{"event":"step_update","step_update":{"step_index":111,"state":"ERROR","tool_info":{"name":"run_command","parameters":{"CommandLine":"grep -rn foo ."}}}}`,
+			`{"event":"result","result":{"conversation_id":"conv-pr123","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"round 1","files_changed":["site.txt"],"checks_run":[]},"usage":{"input_tokens":500,"output_tokens":50,"total_tokens":550}}}`,
+		}, "\n") + "\n"
+		agent := &fakeAgent{t: t, steps: []step{
+			{edit: write("site.txt", "attempt 0\n"), outcome: "done", summary: "round 1", convID: "conv-pr123"},
+			{
+				edit:   write("site.txt", "partial fix\n"),
+				stream: abortedStream,
+				stderr: `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`,
+			},
+			{
+				edit:     write("site.txt", "attempt 1\n"),
+				outcome:  "done",
+				summary:  "fixed after denial recovery",
+				convID:   "conv-pr123",
+				findings: `[{"id":"F1","verdict":"fixed","note":"fixed greeting"}]`,
+			},
+		}}
+		res, p := executeTask(context.Background(), t, newTask(), agent, &fakeReviewer{results: []string{blocking}}, checkScript{})
+		if res.Outcome != task.ReadyForPR || len(res.Rounds) != 2 || len(agent.prompts) != 3 {
+			t.Fatalf("result = %+v, prompts=%d; want ReadyForPR with denial recovery", res, len(agent.prompts))
+		}
+		if res.HasBypassedBlocking() || len(res.BypassedFindings) != 0 || len(res.FixedFindings) != 1 {
+			t.Fatalf("findings = fixed:%v bypassed:%+v; want 1 fixed and 0 bypassed", res.FixedFindings, res.BypassedFindings)
+		}
+		if agent.convs[0] != "" || agent.convs[1] != "conv-pr123" || agent.convs[2] != "conv-pr123" {
+			t.Fatalf("convs = %v, want recovery on conv-pr123", agent.convs)
+		}
+		if !strings.Contains(agent.prompts[2], "<<<DENIALS-") || !strings.Contains(agent.prompts[2], "run_command: grep -rn foo .") {
+			t.Fatalf("denial recovery prompt missing denial detail:\n%s", agent.prompts[2])
+		}
+		if len(res.Rounds[1].DeniedTools) != 1 || res.Rounds[1].DeniedTools[0] != "command" {
+			t.Fatalf("round 2 DeniedTools = %q, want [command]", res.Rounds[1].DeniedTools)
+		}
+		if patch, err := readFile(p.Out, "change.patch"); err != nil || !strings.Contains(string(patch), "+attempt 1") {
+			t.Fatalf("verified patch = %q, %v", patch, err)
+		}
+	})
+
+	t.Run("unrecovered stale abort fails without escalating pending findings", func(t *testing.T) {
+		abortedStream := strings.Join([]string{
+			`{"event":"init","conversation_id":"conv-fail"}`,
+			`{"event":"step_update","step_update":{"step_index":111,"state":"ERROR","tool_info":{"name":"run_command","parameters":{"CommandLine":"grep -rn bar ."}}}}`,
+			`{"event":"result","result":{"conversation_id":"conv-fail","status":"SUCCESS","response":"","denied_actions":["command"],"structured_output":{"outcome":"done","summary":"round 1","files_changed":["site.txt"],"checks_run":[]},"usage":{"input_tokens":500,"output_tokens":50,"total_tokens":550}}}`,
+		}, "\n") + "\n"
+		agent := &fakeAgent{t: t, steps: []step{
+			{edit: write("site.txt", "attempt 0\n"), outcome: "done", summary: "round 1", convID: "conv-fail"},
+			{edit: write("site.txt", "partial fix\n"), stream: abortedStream},
+			{edit: write("site.txt", "partial fix 2\n"), stream: abortedStream},
+		}}
+		res, p := executeTask(context.Background(), t, newTask(), agent, &fakeReviewer{results: []string{blocking}}, checkScript{})
+		if res.Outcome != task.Failed || !strings.Contains(res.Reason, "no structured output") || !strings.Contains(res.Reason, "agy denied command") {
+			t.Fatalf("unrecovered abort result = %+v; want Failed citing no structured output and denied command", res)
+		}
+		if len(res.BypassedFindings) != 0 {
+			t.Fatalf("unrecovered abort bypassed findings = %+v; want none", res.BypassedFindings)
+		}
+		if res.PatchVerified || res.Patch != "change.patch" {
+			t.Fatalf("result patch = %q, verified=%v; want unverified checkpoint", res.Patch, res.PatchVerified)
+		}
+		if patch, err := readFile(p.Out, "change.patch"); err != nil || !strings.Contains(string(patch), "+partial fix 2") {
+			t.Fatalf("preserved patch = %q, %v", patch, err)
+		}
+	})
+}

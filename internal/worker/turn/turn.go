@@ -331,7 +331,7 @@ func (r *Runner) canContinue(ctx context.Context, res agy.Run) bool {
 }
 
 func (r *Runner) canRecoverDenial(ctx context.Context, res agy.Run) bool {
-	noOutput := len(res.Envelope.StructuredOutput) == 0 || string(res.Envelope.StructuredOutput) == "null"
+	noOutput := !res.Envelope.HasStructuredOutput()
 	ok := res.ExitCode == 0 && res.Stalled == 0 && res.TimedOut == 0 && res.Envelope.Status == "SUCCESS"
 	if !ok || !noOutput || len(res.Denied) == 0 || res.Envelope.ConversationID == "" || res.Envelope.Usage == nil {
 		return false
