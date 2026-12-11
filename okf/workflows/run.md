@@ -250,9 +250,12 @@ flowchart TD
    files, `.agents/`, `**/CODEOWNERS` and `.coderabbit.yaml`/`.yml` may be
    edited when requested and hold the pull request as a `needs-human` draft for
    the owner) and the exact single-command lines it may run plus (when
-   sandboxed) standalone repo-relative `ls [-1|-a|-l|-F|-R]`,
+   sandboxed) standalone repo-relative `ls [-1|-a|-l|-F|-R]` (plus
+   `ls [-1|-a|-l|-F|-R]` on listed worker-staged read-only directories whose
+   paths use only ASCII `[A-Za-z0-9_./:@+-]` without `.git` or `.git.*`
+   segments, and clean relative subpaths beneath them),
    `find <dir> [-maxdepth N] [-mindepth N] [-type f|d] [-name <exact>]`,
-   `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...` (with single
+   `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [-A N] [-B N] [-C N] [--] 'pattern' <path>...` (with single
    quotes or safe double quotes without `$`, `` ` ``, `\`, or `!`, using `--`
    before quoted patterns starting with `-`), `mkdir [-p]`,
    `mv [-f]`, and `rm -f|-rf|-fr` without globs, quotes outside `grep` patterns, shell

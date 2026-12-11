@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -313,6 +314,7 @@ const (
 	// '\\' (0x5c), and '`' (0x60) so the shell performs zero expansion or escaping.
 	// Without "--", quoted patterns forbid leading '-' (0x2d) so shell quote
 	// stripping cannot smuggle grep options such as '-f', '-R', or '--file=...'.
+	grepFlags    = `( -([rnliEFwc]+([ABC] ?[0-9]+)?|[ABC] ?[0-9]+))+`
 	grepUnquoted = `[A-Za-z0-9_./:@][A-Za-z0-9_./:@-]*`
 	grepSQChar   = `[\x20-\x26\x28-\x7e]`
 	grepSQFirst  = `[\x20-\x26\x28-\x2c\x2e-\x7e]`
@@ -327,20 +329,21 @@ const (
 // paths inside the active checkout, rejecting leading slashes, "..", ".git"
 // segments, flag-prefixed paths or unguarded patterns, symlink-dereferencing
 // flags (-L, -H, grep -R), globs, quotes outside grep patterns, and shell
-// metacharacters. On grep, -E and -- are permitted alongside single-quoted
-// printable-ASCII patterns (excluding ') and safe double-quoted patterns
-// (excluding ", $, `, \, and !), with leading '-' inside quoted patterns
-// allowed only after --. Requiring -f on rm and at least one path operand on
-// grep prevents interactive or stdin-reading hangs in headless mode. Headless
-// agy runs under --sandbox with ln and git denied and exebox Seatbelt scoping
-// writes to the resolved real checkout path (<workRoot>/slot-<slot>/<task-id>),
-// while internal/run verifies checkouts against escaping symlinks before and
-// after every turn.
+// metacharacters. On grep, -E, numeric context flags (-A, -B, -C with attached
+// or space-separated digits, standalone or trailing a short-flag cluster), and
+// -- are permitted alongside single-quoted printable-ASCII patterns (excluding
+// ') and safe double-quoted patterns (excluding ", $, `, \, and !), with
+// leading '-' inside quoted patterns allowed only after --. Requiring -f on rm
+// and at least one path operand on grep prevents interactive or stdin-reading
+// hangs in headless mode. Headless agy runs under --sandbox with ln and git
+// denied and exebox Seatbelt scoping writes to the resolved real checkout path
+// (<workRoot>/slot-<slot>/<task-id>), while internal/run verifies checkouts
+// against escaping symlinks before and after every turn.
 func TreeCommandRules() []string {
 	return []string{
 		"command(regex:^ls( -[1alFR]+)*( (\\.|" + relPathExpr + "))*$)",
 		"command(regex:^find (\\.|" + relPathExpr + ")( (\\.|" + relPathExpr + "))*( -(maxdepth|mindepth) [0-9]+| -type [fd]| -name " + relPathSeg + ")*$)",
-		"command(regex:^grep( -[rnliEFwc]+)+ " + grepPattern + "( (\\.|" + relPathExpr + "))+$)",
+		"command(regex:^grep" + grepFlags + " " + grepPattern + "( (\\.|" + relPathExpr + "))+$)",
 		"command(regex:^mkdir (-p )?" + relPathExpr + "( " + relPathExpr + ")*$)",
 		"command(regex:^mv (-f )?" + relPathExpr + "( " + relPathExpr + ")+$)",
 		"command(regex:^rm -(f|rf|fr) " + relPathExpr + "( " + relPathExpr + ")*$)",
@@ -356,17 +359,18 @@ func TreeCommandRules() []string {
 // omit trailing slashes so agy's exebox Seatbelt sandbox mounts the active
 // checkout read-write even when workRoot sits under a dot-directory such as
 // ~/.agy-sdlc/work. Any worker-staged readOnlyDirs outside the checkout are
-// granted scoped read_file(<dir>) access and denied write_file(<dir>) while
-// host-wide reads stay closed.
+// granted scoped read_file(<dir>) access, denied write_file(<dir>), and (when
+// shell-safe) granted regex-escaped ls allow rules for each validated directory
+// and clean relative subpaths beneath it while host-wide reads stay closed.
 func SlotSettings(workRoot, stateRoot, taskID string, slot, maxSlots int, readOnlyDirs ...string) (string, error) {
 	return SlotSettingsForMode(true, workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)
 }
 
 // SlotSettingsForMode returns inline --settings JSON for a worker slot's agy
 // turn. When sandbox is false (--sandbox=false, where exebox Seatbelt is not
-// active), TreeCommandRules (ls, find, grep, mkdir, mv, rm) are omitted so
-// shell commands cannot follow relocated symlinks outside the checkout without
-// kernel confinement.
+// active), TreeCommandRules (ls, find, grep, mkdir, mv, rm) and staged-dir ls
+// command rules are omitted so shell commands cannot follow relocated symlinks
+// outside the checkout without kernel confinement.
 func SlotSettingsForMode(sandbox bool, workRoot, stateRoot, taskID string, slot, maxSlots int, readOnlyDirs ...string) (string, error) {
 	work, err := cleanRequiredRoot("work root", workRoot)
 	if err != nil {
@@ -406,12 +410,21 @@ func SlotSettingsForMode(sandbox bool, workRoot, stateRoot, taskID string, slot,
 		sibling := filepath.Join(work, fmt.Sprintf("slot-%d", j))
 		deny = append(deny, "write_file("+sibling+")", "read_file("+sibling+")")
 	}
-	roAllow, roDeny, err := readOnlyDirRules(readOnlyDirs, resolveAlso(state), resolveAlso(work))
+	roDirs, err := validateReadOnlyDirs(readOnlyDirs, resolveAlso(state), resolveAlso(work))
 	if err != nil {
 		return "", err
 	}
-	allow = appendUniqueRules(allow, seenAllow, roAllow...)
-	deny = appendUniqueRules(deny, seenDeny, roDeny...)
+	for _, dir := range roDirs {
+		allow = appendUniqueRules(allow, seenAllow, "read_file("+dir+")")
+		deny = appendUniqueRules(deny, seenDeny, "write_file("+dir+")")
+	}
+	if sandbox {
+		for _, dir := range roDirs {
+			if lsRule := readOnlyDirLSRule(dir); lsRule != "" {
+				allow = appendUniqueRules(allow, seenAllow, lsRule)
+			}
+		}
+	}
 	deny = append(deny, "read_file("+filepath.Join(state, layout.PlansDir)+")", "write_file("+state+")")
 	b, _ := json.Marshal(inlineSettings{
 		Permissions: inlinePermissions{
@@ -451,29 +464,69 @@ func appendUniqueRules(dst []string, seen map[string]bool, rules ...string) []st
 	return dst
 }
 
-func readOnlyDirRules(readOnlyDirs, states, works []string) (allow, deny []string, err error) {
-	seenAllow := map[string]bool{}
-	seenDeny := map[string]bool{}
+func validateReadOnlyDirs(readOnlyDirs, states, works []string) ([]string, error) {
+	var dirs []string
+	seen := make(map[string]bool, 2*len(readOnlyDirs))
 	for _, rawDir := range readOnlyDirs {
 		cleaned := filepath.Clean(rawDir)
 		if rawDir == "" || !filepath.IsAbs(cleaned) {
-			return nil, nil, fmt.Errorf("invalid read-only dir %q", rawDir)
+			return nil, fmt.Errorf("invalid read-only dir %q", rawDir)
 		}
 		for _, dir := range resolveAlso(cleaned) {
 			if dir == "/" || strings.ContainsAny(dir, "()\r\n") {
-				return nil, nil, fmt.Errorf("invalid read-only dir %q", rawDir)
+				return nil, fmt.Errorf("invalid read-only dir %q", rawDir)
 			}
 			if overlapsAny(dir, states) {
-				return nil, nil, fmt.Errorf("read-only dir %q overlaps state root", rawDir)
+				return nil, fmt.Errorf("read-only dir %q overlaps state root", rawDir)
 			}
 			if overlapsAny(dir, works) {
-				return nil, nil, fmt.Errorf("read-only dir %q overlaps work root", rawDir)
+				return nil, fmt.Errorf("read-only dir %q overlaps work root", rawDir)
 			}
-			allow = appendUniqueRules(allow, seenAllow, "read_file("+dir+")")
-			deny = appendUniqueRules(deny, seenDeny, "write_file("+dir+")")
+			dirs = appendUniqueRules(dirs, seen, dir)
 		}
 	}
+	return dirs, nil
+}
+
+func readOnlyDirRules(readOnlyDirs, states, works []string) (allow, deny []string, err error) {
+	dirs, err := validateReadOnlyDirs(readOnlyDirs, states, works)
+	if err != nil {
+		return nil, nil, err
+	}
+	allow = make([]string, 0, len(dirs))
+	deny = make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		allow = append(allow, "read_file("+dir+")")
+		deny = append(deny, "write_file("+dir+")")
+	}
 	return allow, deny, nil
+}
+
+func readOnlyDirLSRule(dir string) string {
+	if !safeReadOnlyLSDir(dir) {
+		return ""
+	}
+	return "command(regex:^ls( -[1alFR]+)*( " + regexp.QuoteMeta(dir) + "(/(" + relPathExpr + ")?)?)+$)"
+}
+
+func safeReadOnlyLSDir(dir string) bool {
+	if !strings.HasPrefix(dir, "/") || dir == "/" {
+		return false
+	}
+	for i := range len(dir) {
+		c := dir[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && !strings.ContainsRune("_./:@+-", rune(c)) {
+			return false
+		}
+	}
+	for seg := range strings.SplitSeq(dir[1:], "/") {
+		lower := strings.ToLower(seg)
+		if seg == "" || seg == "." || seg == ".." || lower == ".git" || strings.HasPrefix(lower, ".git.") {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveAlso(dir string) []string {

@@ -1260,26 +1260,29 @@ func TestWorkerPromptsIncludeReadDisciplineAcrossModes(t *testing.T) {
 	emptyCfg := repoconfig.Config{Name: "demo"}
 
 	modes := []struct {
-		name        string
-		prompts     Prompts
-		cfg         repoconfig.Config
-		wantScope   string
-		wantGrep    string
-		forbidScope string
+		name         string
+		prompts      Prompts
+		cfg          repoconfig.Config
+		wantScope    string
+		wantGrep     string
+		wantStagedLS string
+		forbidScope  string
 	}{
 		{
-			name:      "sandboxed_with_checks",
-			prompts:   Prompts{},
-			cfg:       newTestConfig(),
-			wantScope: "standalone ls",
-			wantGrep:  "grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...",
+			name:         "sandboxed_with_checks",
+			prompts:      Prompts{},
+			cfg:          newTestConfig(),
+			wantScope:    "standalone ls",
+			wantGrep:     "grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [-A N] [-B N] [-C N] [--] 'pattern' <path>...",
+			wantStagedLS: "plus standalone ls [-1|-a|-l|-F|-R] on listed worker-staged read-only directories whose paths use only ASCII [A-Za-z0-9_./:@+-] without .git or .git.* segments",
 		},
 		{
-			name:      "sandboxed_no_checks",
-			prompts:   Prompts{},
-			cfg:       emptyCfg,
-			wantScope: "standalone ls",
-			wantGrep:  "grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [--] 'pattern' <path>...",
+			name:         "sandboxed_no_checks",
+			prompts:      Prompts{},
+			cfg:          emptyCfg,
+			wantScope:    "standalone ls",
+			wantGrep:     "grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [-A N] [-B N] [-C N] [--] 'pattern' <path>...",
+			wantStagedLS: "plus standalone ls [-1|-a|-l|-F|-R] on listed worker-staged read-only directories whose paths use only ASCII [A-Za-z0-9_./:@+-] without .git or .git.* segments",
 		},
 		{
 			name:        "unsandboxed_with_checks",
@@ -1335,6 +1338,9 @@ func TestWorkerPromptsIncludeReadDisciplineAcrossModes(t *testing.T) {
 				}
 				if mode.wantGrep != "" && !strings.Contains(prompt, mode.wantGrep) {
 					t.Errorf("%s prompt missing quoted grep guidance %q:\n%s", kind, mode.wantGrep, prompt)
+				}
+				if mode.wantStagedLS != "" && !strings.Contains(prompt, mode.wantStagedLS) {
+					t.Errorf("%s prompt missing staged-dir ls guidance %q:\n%s", kind, mode.wantStagedLS, prompt)
 				}
 				if mode.forbidScope != "" && (strings.Contains(prompt, mode.forbidScope) || strings.Contains(prompt, "standalone ls")) {
 					t.Errorf("%s prompt unexpectedly contains tree command scope:\n%s", kind, prompt)
