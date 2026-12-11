@@ -171,20 +171,27 @@ type fakeGitHub struct {
 	answerOnly bool
 	// unreviewed publishes a change no CodeRabbit review covers, for this
 	// reason, handing it to the owner.
-	unreviewed     string
-	adoptedPR      resolve.PR
-	adoptErr       error
-	adoptedCalls   []string
-	disconnected   []string
-	observations   []flow.PRReviewObservation
-	observeErr     error
-	pubResult      *flow.Published
-	publishedPRNum int
-	publishedPRURL string
-	publishedPRErr error
+	unreviewed      string
+	adoptedPR       resolve.PR
+	adoptErr        error
+	adoptedCalls    []string
+	disconnected    []string
+	observations    []flow.PRReviewObservation
+	observeErr      error
+	pubResult       *flow.Published
+	publishedPRNum  int
+	publishedPRURL  string
+	publishedPRErr  error
+	publishAccounts []string
+	planAccounts    []string
+	stateAccounts   []string
+	adoptAccounts   []string
+	dropAccounts    []string
+	handOffAccounts []string
 }
 
-func (g *fakeGitHub) Adopt(_ context.Context, repo string, number int, agentOpened bool) (resolve.PR, error) {
+func (g *fakeGitHub) Adopt(_ context.Context, repo, account string, number int, agentOpened bool) (resolve.PR, error) {
+	g.adoptAccounts = append(g.adoptAccounts, account)
 	g.adoptedCalls = append(g.adoptedCalls, fmt.Sprintf("%s#%d:%v", repo, number, agentOpened))
 	if g.adoptErr != nil {
 		return resolve.PR{}, g.adoptErr
@@ -195,19 +202,21 @@ func (g *fakeGitHub) Adopt(_ context.Context, repo string, number int, agentOpen
 	return resolve.PR{Number: number, URL: fmt.Sprintf("https://github.com/o/r/pull/%d", number), Title: "Adopted PR", Body: "Description", HeadRef: "feat/x", BaseRef: "main"}, nil
 }
 
-func (g *fakeGitHub) Disconnect(_ context.Context, repo string, number int) error {
+func (g *fakeGitHub) Disconnect(_ context.Context, repo, account string, number int) error {
+	g.dropAccounts = append(g.dropAccounts, account)
 	g.disconnected = append(g.disconnected, fmt.Sprintf("%s#%d", repo, number))
 	return nil
 }
 
-func (g *fakeGitHub) PublishedPR(_ context.Context, _ task.Task) (int, string, error) {
+func (g *fakeGitHub) PublishedPR(_ context.Context, _ string, _ task.Task) (int, string, error) {
 	if g.publishedPRErr != nil {
 		return 0, "", g.publishedPRErr
 	}
 	return g.publishedPRNum, g.publishedPRURL, nil
 }
 
-func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) error {
+func (g *fakeGitHub) HandOff(_ context.Context, _, account string, _ int, why string) error {
+	g.handOffAccounts = append(g.handOffAccounts, account)
 	if g.handOffErr != nil {
 		return g.handOffErr
 	}
@@ -215,7 +224,8 @@ func (g *fakeGitHub) HandOff(_ context.Context, _ string, _ int, why string) err
 	return nil
 }
 
-func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, error) {
+func (g *fakeGitHub) Publish(_ context.Context, account string, t task.Task) (flow.Published, error) {
+	g.publishAccounts = append(g.publishAccounts, account)
 	if g.publishErr != nil {
 		return g.partial, g.publishErr
 	}
@@ -241,7 +251,8 @@ func (g *fakeGitHub) Publish(_ context.Context, t task.Task) (flow.Published, er
 	}
 	return flow.Published{PR: 7, URL: prURL, Commit: "abc", Draft: g.draft}, nil
 }
-func (g *fakeGitHub) PlanRound(_ context.Context, _ string, _ int, risk string) (flow.Plan, error) {
+func (g *fakeGitHub) PlanRound(_ context.Context, _, account string, _ int, risk string) (flow.Plan, error) {
+	g.planAccounts = append(g.planAccounts, account)
 	g.planRisks = append(g.planRisks, risk)
 	if g.planFails > 0 {
 		g.planFails--
@@ -254,7 +265,7 @@ func (g *fakeGitHub) PlanRound(_ context.Context, _ string, _ int, risk string) 
 	g.plans = g.plans[1:]
 	return p, nil
 }
-func (g *fakeGitHub) ObservePR(context.Context, string, int) (flow.PRReviewObservation, error) {
+func (g *fakeGitHub) ObservePR(context.Context, string, string, int) (flow.PRReviewObservation, error) {
 	if g.observeErr != nil {
 		return flow.PRReviewObservation{}, g.observeErr
 	}
@@ -265,7 +276,8 @@ func (g *fakeGitHub) ObservePR(context.Context, string, int) (flow.PRReviewObser
 	g.observations = g.observations[1:]
 	return obs, nil
 }
-func (g *fakeGitHub) State(context.Context, string, int) (flow.PRState, error) {
+func (g *fakeGitHub) State(_ context.Context, _, account string, _ int) (flow.PRState, error) {
+	g.stateAccounts = append(g.stateAccounts, account)
 	g.stateCalls++
 	if g.stateErr != nil {
 		return "", g.stateErr

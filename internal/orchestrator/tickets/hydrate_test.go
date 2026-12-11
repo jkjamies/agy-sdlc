@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -465,4 +466,101 @@ func TestGitHubExtractSameOrgRefsFiltersOrdinalsAndCode(t *testing.T) {
 func jsonStr(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+type fakeRefAPI func(ctx context.Context, method, path string, in, out any) error
+
+func (f fakeRefAPI) Do(ctx context.Context, method, path string, in, out any) error {
+	return f(ctx, method, path, in, out)
+}
+
+func TestGitHubRefResolverRoutesPerRepoWithoutFallback(t *testing.T) {
+	t.Parallel()
+	var callsA, callsB []string
+	apiA := fakeRefAPI(func(_ context.Context, _, path string, _, out any) error {
+		callsA = append(callsA, path)
+		if path == "/repos/org-a/app/commits/1111111" {
+			return json.Unmarshal([]byte(`{"sha":"1111111","html_url":"https://github.com/org-a/app/commit/1111111","commit":{"message":"Commit A"}}`), out)
+		}
+		return errors.New("unexpected path for apiA: " + path)
+	})
+	apiB := fakeRefAPI(func(_ context.Context, _, path string, _, out any) error {
+		callsB = append(callsB, path)
+		if path == "/repos/org-b/svc/commits/2222222" {
+			return json.Unmarshal([]byte(`{"sha":"2222222","html_url":"https://github.com/org-b/svc/commit/2222222","commit":{"message":"Commit B"}}`), out)
+		}
+		return errors.New("unexpected path for apiB: " + path)
+	})
+	resolver := GitHubRefResolver{
+		APIFor: func(_ context.Context, owner, repo string) (API, error) {
+			switch strings.ToLower(owner + "/" + repo) {
+			case "org-a/app":
+				return apiA, nil
+			case "org-b/svc":
+				return apiB, nil
+			case "org-c/broken":
+				return nil, errors.New("token expired")
+			default:
+				return nil, nil // unbound repo: skip without fallback
+			}
+		},
+	}
+	res, err := resolver.ResolveURLs(t.Context(), []string{
+		"https://github.com/org-a/app/commit/1111111",
+		"https://github.com/org-b/svc/commit/2222222",
+		"https://github.com/org-unbound/repo/commit/3333333",
+		"https://github.com/org-c/broken/commit/4444444",
+	})
+	if err != nil {
+		t.Fatalf("ResolveURLs() = %v", err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("ResolveURLs().Items = %+v; want 2 items (org-a/app and org-b/svc)", res.Items)
+	}
+	if len(callsA) != 1 || len(callsB) != 1 {
+		t.Fatalf("callsA=%v callsB=%v; unbound/broken repos must never fall back to other accounts", callsA, callsB)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "token expired") {
+		t.Fatalf("Warnings = %v; want soft warning for broken account", res.Warnings)
+	}
+}
+
+func TestGitHubRefResolverCountsFailedBlobsAgainstLimitAndSkipsUnbound(t *testing.T) {
+	t.Parallel()
+	var calls []string
+	api := fakeRefAPI(func(_ context.Context, _, path string, _, _ any) error {
+		calls = append(calls, path)
+		return errors.New("404 Not Found")
+	})
+	resolver := GitHubRefResolver{
+		APIFor: func(_ context.Context, owner, repo string) (API, error) {
+			if owner == "org-a" && repo == "app" {
+				return api, nil
+			}
+			return nil, nil // unbound repo: silent skip, must not charge limit
+		},
+	}
+	var urls []string
+	// Three unbound-repo blobs first must not consume any of the 8-blob budget.
+	for i := range 3 {
+		urls = append(urls, fmt.Sprintf("https://github.com/org-unbound/repo/blob/1111111/u%d.go", i))
+	}
+	// Duplicate failing blob URL plus 9 distinct failing blobs must run at most maxGitHubBlobs (8) remote calls.
+	urls = append(urls, "https://github.com/org-a/app/blob/1111111/f0.go")
+	for i := range 9 {
+		urls = append(urls, fmt.Sprintf("https://github.com/org-a/app/blob/1111111/f%d.go", i))
+	}
+	res, err := resolver.ResolveURLs(t.Context(), urls)
+	if err != nil {
+		t.Fatalf("ResolveURLs() = %v", err)
+	}
+	if len(calls) != maxGitHubBlobs {
+		t.Fatalf("remote blob calls = %d (%v); want capped at %d", len(calls), calls, maxGitHubBlobs)
+	}
+	if len(res.ResolvedURLs) != 0 {
+		t.Fatalf("ResolvedURLs = %v; want empty for failed/skipped blobs", res.ResolvedURLs)
+	}
+	if len(res.Warnings) != maxGitHubBlobs {
+		t.Fatalf("Warnings = %d; want %d", len(res.Warnings), maxGitHubBlobs)
+	}
 }

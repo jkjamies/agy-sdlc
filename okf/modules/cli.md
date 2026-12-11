@@ -27,25 +27,28 @@ and `run` and `serve` over [worker](/modules/worker.md).
 
 ## `cmd/agy-orchestrator`
 
-`cmd/agy-orchestrator` is the control-plane binary (31 subcommands; full table
+`cmd/agy-orchestrator` is the control-plane binary (32 subcommands; full table
 in [Running it](/tooling/operations.md)), organized across cohesive files
-including `main.go`, `serve.go`, `start.go`, `config.go`, `configs.go`,
+including `main.go`, `account.go`, `serve.go`, `start.go`, `config.go`, `configs.go`,
 `repo.go`/`repo_infer.go`/`repo_sync.go`, `setup.go`/`setup_jira.go`/`setup_repos.go`/`setup_state.go`,
 `show.go`/`show_format.go`/`show_passes.go`, `records.go`, `usage.go`,
 `hydratorcmd.go`, `teamscmd.go`, `doctor.go`, `cancel.go`, `model.go`,
 `schedule.go`, `page.go`, and `requests.go`:
 - Shared flags: `--orchestrator` (`~/.agy-sdlc/orchestrator.json`), `--app`
-  (`~/.agy-sdlc/github-app.json`), `--github-login`, `--state`
+  (`~/.agy-sdlc/github-app.json`, with per-account files in `accounts/*.json`
+  beside it), `--github-login`, `--state`
   (`~/.agy-sdlc/orchestrator`), `--outputs` (`~/.agy-sdlc/state`), and
   `--queue` (`~/.agy-sdlc/queue`).
 - With `serve --shared-user`, it runs the worker's slot loop in its own process
   and wires headless `planner.Agy` + shared-checkout hydration; `serve` and
   `start` also take `--concurrency` (`1..8`, default `3`) even **without**
   `--shared-user` to bound async `ModelPool` calls.
-- Its `repo` subcommands (`set`, `infer`, `issues`, `coderabbit`,
-  `coderabbit-deep`, `coderabbit-verify`, `sync`), `app set`, `jira`, `teams`,
-  `schedule`, `hydrator`, `model`, `edit`, `agy-rules`, and `notify` manage
-  configuration with full Setup page parity (`cmd/agy-orchestrator/parity_test.go`).
+- Its `account` (`list`, `add`, `set`, `remove`), `repo` (`set`, `infer`,
+  `issues`, `coderabbit`, `coderabbit-deep`, `coderabbit-verify`, `sync`),
+  `app set` (shared defaults in `github-app.json`), `jira`, `teams`,
+  `schedule`, `hydrator`, `model`, `edit` (`app`, `account ID`, `orchestrator`),
+  `agy-rules`, and `notify` commands manage configuration with Setup page parity
+  (`cmd/agy-orchestrator/parity_test.go`).
 - Live CLI actions (`approve`, `retry`, `pause`, `cancel`, `drop`, `adopt`,
   `model pick`) submit requests into `<state>/requests/` when `serve` holds the
   orchestrator lock, so `serve` executes them cleanly between passes and writes
@@ -67,7 +70,8 @@ including `main.go`, `serve.go`, `start.go`, `config.go`, `configs.go`,
 | `--concurrency` | `3` | for `agy-worker serve`: parallel isolated worker slots (`1..8`); `agy-orchestrator serve` and `start` accept it with or without `--shared-user` (bounding async `ModelPool` calls, and with `--shared-user` also worker task slots) |
 | `--idle` | `30s` | for `agy-worker serve`: idle poll interval when no tasks are pending |
 | `--once` | `false` | for `agy-worker serve`: run at most one task and exit |
-| `--orchestrator` | beside `--app` | for `agy-worker resolve`: `orchestrator.json` path for per-repo overrides |
+| `--orchestrator` | beside `--app` | for `agy-worker publish` and `resolve`: `orchestrator.json` path for per-repo account bindings and overrides |
+| `--account` | repo's bound account | for `agy-worker publish` and `resolve`: GitHub account ID (auto-resolved from `repo_config.account`, PR record, or `orchestrator.json` when omitted; fails closed on unbound/ambiguous repos) |
 | `--task` | none | for `run` and `publish`: path to the JSON [task](/modules/task.md) file |
 | `--repo` / `--pr` | none | for `resolve`: target repo (`NAME` or `OWNER/REPO`) and pull request number |
 | `--queue` | `~/.agy-sdlc/queue` | the queue `serve` takes tasks from, when the worker and the orchestrator run as one user |
@@ -80,11 +84,12 @@ including `main.go`, `serve.go`, `start.go`, `config.go`, `configs.go`,
 
 The App config, at `--app`, is described in [app](/modules/app.md).
 
-Before anything else, `run` and `serve` check whether their user can open a
+Before anything else, `run` and `serve` check whether their user can open any
 GitHub credential of the owner's:
 - the login named by `--owner-login`;
-- the login the App config names, where `~` means the home of whoever owns
-  the config, or else the default, `~/.agy-sdlc/secrets/github-user.json`.
+- every account's login file and adjacent `token-repos-<id>.json` cache across
+  `accounts/*.json` beside `--app` (where `~` means the home of whoever owns
+  the config), plus any `github-user*.json` files under `~/.agy-sdlc/secrets/`.
 
 If it can, they refuse to start unless `--shared-user` is set, and with the
 flag they warn each time one starts. With `--connect`, the worker runs as a

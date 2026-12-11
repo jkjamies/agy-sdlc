@@ -124,6 +124,11 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	}
 	defer release()
 
+	recPath := dirs.pr(cfg.Name, number)
+	if err := checkPRAccount(recPath, ac.AccountID); err != nil {
+		return p, err
+	}
+
 	// The agent acts as the owner, through the App, with their login.
 	s := app.NewSession(ac)
 	reader, _, err := s.Client(ctx)
@@ -139,10 +144,15 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 		return p, err
 	}
 	now := time.Now()
-	recPath := dirs.pr(cfg.Name, number)
 	rec, err := headSeen(recPath, pr.HeadSHA, now)
 	if err != nil {
 		return p, err
+	}
+	if rec.Account == "" && ac.AccountID != "" {
+		rec.Account = ac.AccountID
+		if err := writePRRecord(recPath, rec); err != nil {
+			return p, err
+		}
 	}
 	obs, err := observePRReviewTelemetry(recPath, pr, ac.ReviewBots, opts.Seen)
 	if err != nil {
@@ -344,6 +354,11 @@ func Adopt(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs,
 	}
 	defer release()
 
+	recPath := dirs.pr(cfg.Name, number)
+	if err := checkPRAccount(recPath, ac.AccountID); err != nil {
+		return resolve.PR{}, err
+	}
+
 	client, _, err := app.NewSession(ac).Client(ctx)
 	if err != nil {
 		return resolve.PR{}, err
@@ -355,7 +370,6 @@ func Adopt(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs,
 	if err := validateAdoptPR(ac, cfg, number, pr, agentOpened); err != nil {
 		return resolve.PR{}, err
 	}
-	recPath := dirs.pr(cfg.Name, number)
 	rec, err := headSeen(recPath, pr.HeadSHA, time.Now())
 	if err != nil {
 		return resolve.PR{}, err
@@ -369,6 +383,9 @@ func Adopt(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs,
 		if !pr.IsDraft {
 			rec.ReadyHandedOff = true
 		}
+	}
+	if ac.AccountID != "" {
+		rec.Account = ac.AccountID
 	}
 	rec.Adopted, rec.Branch = true, pr.HeadRef
 	if err := writePRRecord(recPath, rec); err != nil {

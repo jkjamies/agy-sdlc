@@ -32,8 +32,12 @@ func TestARepoCacheKeepsOnlyWhatItCanTrust(t *testing.T) {
 	}
 	defCache := (Config{Login: filepath.Join(dir, "secrets", "github-user.json")}).RepoCachePath()
 	altCache := (Config{Login: filepath.Join(dir, "secrets", "second-user.json")}).RepoCachePath()
+	acctCache := (Config{Login: filepath.Join(dir, "secrets", "github-user-alice-token.json")}).RepoCachePath()
 	if defCache == altCache || filepath.Base(defCache) != "token-repos.json" {
 		t.Fatalf("RepoCachePath() = %q vs %q; want distinct cache files for distinct login files", defCache, altCache)
+	}
+	if filepath.Base(acctCache) != "token-repos-alice-token.json" {
+		t.Fatalf("RepoCachePath(per-account) = %q, want basename token-repos-alice-token.json", acctCache)
 	}
 	if err := os.WriteFile(c.Path, []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)

@@ -93,7 +93,7 @@ func (e *env) configSecrets() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(app.SecretPaths(e.appPath, e.login()), c.secretFiles()...), nil
+	return append(app.SecretPaths(e.appPath, e.loginPath), c.secretFiles()...), nil
 }
 
 // secretFiles are the orchestrator's secrets besides the login: the Jira

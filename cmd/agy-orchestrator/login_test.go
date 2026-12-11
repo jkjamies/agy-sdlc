@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,16 +37,39 @@ func loginServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+func writeTestAccount(t *testing.T, appPath, id string, fields map[string]any) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(appPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(appPath); os.IsNotExist(err) {
+		if err := os.WriteFile(appPath, []byte(`{"review_bots":["coderabbitai[bot]"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(app.AccountsDir(appPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]any{"id": id}
+	for k, v := range fields {
+		m[k] = v
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := app.AccountPath(appPath, id)
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func TestLoginKeepsTheLoginWhereOnlyTheOwnerCanReadIt(t *testing.T) {
 	srv := loginServer(t)
 	dir := t.TempDir()
-	// An App config with no private key: logging in needs the client ID alone.
 	appPath := filepath.Join(dir, "github-app.json")
-	cfg := map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL}
-	b, _ := json.Marshal(cfg)
-	if err := os.WriteFile(appPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestAccount(t, appPath, "jkjamies-app", map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL})
 	loginPath := filepath.Join(dir, "secrets", "github-user.json")
 	if code, err := loginCmd([]string{"--app", appPath, "--github-login", loginPath}); code != 0 || err != nil {
 		t.Fatalf("login = %d, %v", code, err)
@@ -70,10 +94,7 @@ func TestEveryCommandUsesTheLoginTheAppConfigNames(t *testing.T) {
 	dir := t.TempDir()
 	loginPath := filepath.Join(dir, "elsewhere", "login.json")
 	appPath := filepath.Join(dir, "github-app.json")
-	b, _ := json.Marshal(map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL, "login": loginPath})
-	if err := os.WriteFile(appPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestAccount(t, appPath, "jkjamies-app", map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL, "login": loginPath})
 	if code, err := loginCmd([]string{"--app", appPath}); code != 0 || err != nil {
 		t.Fatalf("login = %d, %v", code, err)
 	}
@@ -81,14 +102,14 @@ func TestEveryCommandUsesTheLoginTheAppConfigNames(t *testing.T) {
 		t.Fatalf("whoami = %d, %v; it reads the login where login wrote it", code, err)
 	}
 	// The orchestrator acts with the same file, unless --github-login names
-	// another for every command.
+	// another for a single-account setup.
 	e := &env{appPath: appPath}
-	if ac, err := e.appConfig(); err != nil || ac.LoginPath() != loginPath {
-		t.Fatalf("appConfig() = %q, %v", ac.LoginPath(), err)
+	if ac := soleAccount(t, e); ac.LoginPath() != loginPath {
+		t.Fatalf("soleAccount() = %q", ac.LoginPath())
 	}
 	e.loginPath = filepath.Join(dir, "flag.json")
-	if ac, err := e.appConfig(); err != nil || ac.LoginPath() != e.loginPath {
-		t.Fatalf("with --github-login, appConfig() = %q, %v", ac.LoginPath(), err)
+	if ac := soleAccount(t, e); ac.LoginPath() != e.loginPath {
+		t.Fatalf("with --github-login, soleAccount() = %q", ac.LoginPath())
 	}
 	if code, err := logoutCmd([]string{"--app", appPath}); code != 0 || err != nil {
 		t.Fatalf("logout = %d, %v", code, err)
@@ -101,13 +122,20 @@ func TestEveryCommandUsesTheLoginTheAppConfigNames(t *testing.T) {
 func TestLogoutWithABrokenConfigForgetsNothing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	def := filepath.Join(home, ".agy-sdlc", "secrets", "github-user.json")
+	def := filepath.Join(home, ".agy-sdlc", "secrets", "github-user-jkjamies-app.json")
 	if err := (githubauth.Store{Path: def}).Save(githubauth.Tokens{Login: "jkjamies", Access: "ghu_test"}); err != nil {
 		t.Fatal(err)
 	}
-	// It may name a login of its own, so the default isn't the one to forget.
-	appPath := filepath.Join(t.TempDir(), "github-app.json")
-	if err := os.WriteFile(appPath, []byte(`{"login":`), 0o600); err != nil {
+	// A broken account config may name a login of its own, so logout refuses.
+	dir := t.TempDir()
+	appPath := filepath.Join(dir, "github-app.json")
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app.AccountsDir(appPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.AccountPath(appPath, "jkjamies-app"), []byte(`{"login":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code, err := logoutCmd([]string{"--app", appPath}); code != 1 || err == nil {
@@ -169,12 +197,13 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 		t.Fatalf("init --token = %d, %v", code, err)
 	}
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
+	acctPath := app.AccountPath(appPath, "jkjamies-token")
 	var ac map[string]any
-	if b, err := os.ReadFile(appPath); err != nil || json.Unmarshal(b, &ac) != nil {
-		t.Fatalf("read app config: %v", err)
+	if b, err := os.ReadFile(acctPath); err != nil || json.Unmarshal(b, &ac) != nil {
+		t.Fatalf("read account config: %v", err)
 	}
 	ac["api"], ac["web"] = srv.URL, srv.URL
-	if b, err := json.Marshal(ac); err != nil || os.WriteFile(appPath, b, 0o600) != nil {
+	if b, err := json.Marshal(ac); err != nil || os.WriteFile(acctPath, b, 0o600) != nil {
 		t.Fatal(err)
 	}
 
@@ -194,7 +223,11 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 	if said, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_good"}); err != nil || !strings.Contains(said, "Verified") {
 		t.Fatalf("s.App(token) = %q, %v", said, err)
 	}
-	tokCfg, err := app.Load(appPath)
+	reg, err := app.LoadRegistry(appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokCfg, err := reg.ResolveAccount("jkjamies-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,16 +284,15 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 	if code, err := repoCmd([]string{"sync", "extra"}); code != 1 || err == nil {
 		t.Fatalf("repo sync extra = %d, %v; want the usage", code, err)
 	}
-	if code, err := appCmd([]string{"set", "--mode", "token", "--owner", "jkjamies"}); code != 0 || err != nil {
-		t.Fatalf("app set --mode token = %d, %v", code, err)
+	if code, err := accountCmd([]string{"set", "jkjamies-token", "--mode", "token", "--owner", "jkjamies"}); code != 0 || err != nil {
+		t.Fatalf("account set --mode token = %d, %v", code, err)
 	}
 	// Even with another owner in token mode, login --token checks the owner.
-	otherOwner := filepath.Join(home, "other-owner-app.json")
-	if b, err := json.Marshal(map[string]any{"auth_mode": "token", "owner": "someone-else", "api": srv.URL, "web": srv.URL}); err != nil || os.WriteFile(otherOwner, b, 0o600) != nil {
-		t.Fatal(err)
-	}
+	otherDir := t.TempDir()
+	otherApp := filepath.Join(otherDir, "github-app.json")
+	writeTestAccount(t, otherApp, "someone-token", map[string]any{"auth_mode": "token", "owner": "someone-else", "api": srv.URL, "web": srv.URL})
 	fakeStdin(t, "github_pat_good\n")
-	if code, err := loginCmd([]string{"--token", "--app", otherOwner}); code != 1 || err == nil || !strings.Contains(err.Error(), "someone-else") {
+	if code, err := loginCmd([]string{"--token", "--app", otherApp}); code != 1 || err == nil || !strings.Contains(err.Error(), "someone-else") {
 		t.Fatalf("login --token with non-owner token = %d, %v", code, err)
 	}
 
@@ -277,9 +309,13 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormMode, AuthMode: "app", ClientID: "Iv23liSwitched"}); err != nil {
 		t.Fatalf("s.App(switch to app with a client ID) = %v", err)
 	}
-	switched, err := app.Load(appPath)
+	regSwitched, err := app.LoadRegistry(appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switched, err := regSwitched.ResolveAccount("jkjamies-token")
 	if err != nil || switched.IsTokenAuth() || switched.ClientID != "Iv23liSwitched" {
-		t.Fatalf("after the switch, app config = %+v, %v; want app mode with the client ID given", switched, err)
+		t.Fatalf("after the switch, account config = %+v, %v; want app mode with the client ID given", switched, err)
 	}
 	if _, err := os.Stat(tokCfg.LoginPath()); !os.IsNotExist(err) {
 		t.Fatalf("switching mode didn't clear login file: %v", err)
@@ -324,39 +360,39 @@ func TestTokenModeLoginAndSetup(t *testing.T) {
 	}
 
 	// Non-regular login path aborts before replacing or losing anything.
-	nonRegApp := filepath.Join(t.TempDir(), "token-app.json")
-	if b, err := json.Marshal(map[string]any{"auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL}); err != nil || os.WriteFile(nonRegApp, b, 0o600) != nil {
+	nonRegAcct := filepath.Join(t.TempDir(), "jkjamies-token.json")
+	if b, err := json.Marshal(map[string]any{"id": "jkjamies-token", "auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL}); err != nil || os.WriteFile(nonRegAcct, b, 0o600) != nil {
 		t.Fatal(err)
 	}
 	nonReg := filepath.Join(t.TempDir(), "login-dir")
 	if err := os.MkdirAll(nonReg, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveToken(t.Context(), nonRegApp, tokCfg.GitHubApp(), "jkjamies", nonReg, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+	if _, err := saveToken(t.Context(), nonRegAcct, tokCfg.GitHubApp(), "jkjamies", nonReg, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("saveToken on directory = %v; want non-regular refusal before write", err)
 	}
-	// If github-app.json switches to app mode before saveToken saves, it refuses.
-	if err := os.WriteFile(nonRegApp, []byte(`{"auth_mode": "app", "client_id": "Iv23liSwitched", "owner": "jkjamies"}`), 0o600); err != nil {
+	// If the account switches to app mode before saveToken saves, it refuses.
+	if err := os.WriteFile(nonRegAcct, []byte(`{"id": "jkjamies-token", "auth_mode": "app", "client_id": "Iv23liSwitched", "owner": "jkjamies"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	appLoginPath := filepath.Join(t.TempDir(), "login.json")
-	if _, err := saveToken(t.Context(), nonRegApp, tokCfg.GitHubApp(), "jkjamies", appLoginPath, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "switched to app mode") {
+	if _, err := saveToken(t.Context(), nonRegAcct, tokCfg.GitHubApp(), "jkjamies", appLoginPath, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "switched to app mode") {
 		t.Fatalf("saveToken in app mode = %v; want refusal", err)
 	}
 	if _, err := os.Stat(appLoginPath); !os.IsNotExist(err) {
 		t.Fatalf("saveToken in app mode wrote login file: %v", err)
 	}
-	// If github-app.json changes owner before saveToken acquires the lock, it refuses.
-	if err := os.WriteFile(nonRegApp, []byte(`{"auth_mode": "token", "owner": "newowner"}`), 0o600); err != nil {
+	// If the account changes owner before saveToken acquires the lock, it refuses.
+	if err := os.WriteFile(nonRegAcct, []byte(`{"id": "jkjamies-token", "auth_mode": "token", "owner": "newowner"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveToken(t.Context(), nonRegApp, tokCfg.GitHubApp(), "jkjamies", appLoginPath, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "newowner") {
+	if _, err := saveToken(t.Context(), nonRegAcct, tokCfg.GitHubApp(), "jkjamies", appLoginPath, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "newowner") {
 		t.Fatalf("saveToken after owner change = %v; want owner mismatch refusal", err)
 	}
-	if err := os.WriteFile(nonRegApp, []byte(`{"auth_mode": "token"}`), 0o600); err != nil {
+	if err := os.WriteFile(nonRegAcct, []byte(`{"id": "jkjamies-token", "auth_mode": "token"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveToken(t.Context(), nonRegApp, tokCfg.GitHubApp(), "jkjamies", appLoginPath, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "owner is required") {
+	if _, err := saveToken(t.Context(), nonRegAcct, tokCfg.GitHubApp(), "jkjamies", appLoginPath, "github_pat_good"); err == nil || !strings.Contains(err.Error(), "owner is required") {
 		t.Fatalf("saveToken after owner removal = %v; want missing owner refusal", err)
 	}
 	if _, err := os.Stat(appLoginPath); !os.IsNotExist(err) {
@@ -375,18 +411,22 @@ func TestSetupAppRefusesBrokenConfigBeforeSendingOrSavingToken(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
-	loginPath := filepath.Join(home, ".agy-sdlc", "secrets", "github-user.json")
-	if err := os.MkdirAll(filepath.Dir(appPath), 0o700); err != nil {
+	acctPath := app.AccountPath(appPath, "jkjamies-token")
+	loginPath := filepath.Join(home, ".agy-sdlc", "secrets", "github-user-jkjamies-token.json")
+	if err := os.MkdirAll(filepath.Dir(acctPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A config with an insecure URL or an invalid setting must be refused
 	// before sending the token or writing the login file.
 	for name, raw := range map[string]string{
-		"insecure web URL": `{"auth_mode": "token", "owner": "jkjamies", "api": "` + srv.URL + `", "web": "http://evil.example"}`,
-		"invalid rounds":   `{"auth_mode": "token", "owner": "jkjamies", "api": "` + srv.URL + `", "web": "` + srv.URL + `", "max_rounds": 99}`,
+		"insecure web URL": `{"id": "jkjamies-token", "auth_mode": "token", "owner": "jkjamies", "api": "` + srv.URL + `", "web": "http://evil.example"}`,
+		"invalid rounds":   `{"id": "jkjamies-token", "auth_mode": "token", "owner": "jkjamies", "api": "` + srv.URL + `", "web": "` + srv.URL + `", "max_rounds": 99}`,
 		"broken JSON":      `{"auth_mode":`,
 	} {
-		if err := os.WriteFile(appPath, []byte(raw), 0o600); err != nil {
+		if err := os.WriteFile(acctPath, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		_, e := newFlags("setup")
@@ -411,14 +451,18 @@ func TestLoginTokenRefusesBrokenConfigBeforeReadingOrSendingToken(t *testing.T) 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
-	if err := os.MkdirAll(filepath.Dir(appPath), 0o700); err != nil {
+	acctPath := app.AccountPath(appPath, "jkjamies-token")
+	if err := os.MkdirAll(filepath.Dir(acctPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, raw := range map[string]string{
 		"broken JSON":      `{"login":`,
-		"insecure api URL": `{"owner": "jkjamies", "api": "http://evil.invalid"}`,
+		"insecure api URL": `{"id": "jkjamies-token", "owner": "jkjamies", "api": "http://evil.invalid"}`,
 	} {
-		if err := os.WriteFile(appPath, []byte(raw), 0o600); err != nil {
+		if err := os.WriteFile(acctPath, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		fakeStdin(t, "github_pat_good\n")
@@ -455,15 +499,20 @@ func TestAFailedGitHubSaveKeepsThePreviousLogin(t *testing.T) {
 	}
 	dir := filepath.Join(home, ".agy-sdlc")
 	appPath := filepath.Join(dir, "github-app.json")
+	acctPath := app.AccountPath(appPath, "jkjamies-token")
 	var ac map[string]any
-	if b, err := os.ReadFile(appPath); err != nil || json.Unmarshal(b, &ac) != nil {
-		t.Fatalf("read app config: %v", err)
+	if b, err := os.ReadFile(acctPath); err != nil || json.Unmarshal(b, &ac) != nil {
+		t.Fatalf("read account config: %v", err)
 	}
 	ac["api"], ac["web"] = srv.URL, srv.URL
-	if b, err := json.Marshal(ac); err != nil || os.WriteFile(appPath, b, 0o600) != nil {
+	if b, err := json.Marshal(ac); err != nil || os.WriteFile(acctPath, b, 0o600) != nil {
 		t.Fatal(err)
 	}
-	cfg, err := app.Load(appPath)
+	reg, err := app.LoadRegistry(appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := reg.ResolveAccount("jkjamies-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,11 +521,12 @@ func TestAFailedGitHubSaveKeepsThePreviousLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The App config's folder refuses the config's write, after the token is saved.
-	if err := os.Chmod(dir, 0o500); err != nil {
+	// The account config's folder refuses the config's write, after the token is saved.
+	acctsDir := app.AccountsDir(appPath)
+	if err := os.Chmod(acctsDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	t.Cleanup(func() { os.Chmod(acctsDir, 0o700) })
 	_, e := newFlags("setup")
 	s := &setup{e: e, work: filepath.Join(dir, "work")}
 	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: "jkjamies", Token: "github_pat_new"}); err == nil {
@@ -502,19 +552,23 @@ func TestLoginTokenRefusesAnAppModeConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
-	if err := os.MkdirAll(filepath.Dir(appPath), 0o700); err != nil {
+	acctPath := app.AccountPath(appPath, "jkjamies-app")
+	if err := os.MkdirAll(filepath.Dir(acctPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, raw := range map[string]string{
-		"with client_id":    `{"client_id": "Iv23test", "owner": "jkjamies", "api": "https://api.github.invalid"}`,
-		"missing client_id": `{"owner": "jkjamies", "api": "https://api.github.invalid"}`,
+		"with client_id":    `{"id": "jkjamies-app", "client_id": "Iv23test", "owner": "jkjamies", "api": "https://api.github.invalid"}`,
+		"missing client_id": `{"id": "jkjamies-app", "owner": "jkjamies", "api": "https://api.github.invalid"}`,
 	} {
-		if err := os.WriteFile(appPath, []byte(raw), 0o600); err != nil {
+		if err := os.WriteFile(acctPath, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		fakeStdin(t, "github_pat_good\n")
 		code, err := loginCmd([]string{"--token", "--app", appPath})
-		if code != 1 || err == nil || !strings.Contains(err.Error(), "app set --mode token") {
+		if code != 1 || err == nil || !strings.Contains(err.Error(), "account set jkjamies-app --mode token") {
 			t.Fatalf("%s: login --token in app mode = %d, %v; want a refusal that says how to switch", name, code, err)
 		}
 		if left, rerr := io.ReadAll(stdin); rerr != nil || string(left) != "github_pat_good\n" {
@@ -539,15 +593,20 @@ func TestAFailedRepoCacheClearRestoresThePreviousLogin(t *testing.T) {
 		t.Fatalf("init --token = %d, %v", code, err)
 	}
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
+	acctPath := app.AccountPath(appPath, "jkjamies-token")
 	var ac map[string]any
-	if b, err := os.ReadFile(appPath); err != nil || json.Unmarshal(b, &ac) != nil {
-		t.Fatalf("read app config: %v", err)
+	if b, err := os.ReadFile(acctPath); err != nil || json.Unmarshal(b, &ac) != nil {
+		t.Fatalf("read account config: %v", err)
 	}
 	ac["api"], ac["web"] = srv.URL, srv.URL
-	if b, err := json.Marshal(ac); err != nil || os.WriteFile(appPath, b, 0o600) != nil {
+	if b, err := json.Marshal(ac); err != nil || os.WriteFile(acctPath, b, 0o600) != nil {
 		t.Fatal(err)
 	}
-	cfg, err := app.Load(appPath)
+	reg, err := app.LoadRegistry(appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := reg.ResolveAccount("jkjamies-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,12 +639,7 @@ func TestLoginTokenRefusesAConfigWithNoOwner(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
-	if err := os.MkdirAll(filepath.Dir(appPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(appPath, []byte(`{"auth_mode": "token", "api": "https://api.github.invalid"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestAccount(t, appPath, "jkjamies-token", map[string]any{"auth_mode": "token", "api": "https://api.github.invalid"})
 	for _, args := range [][]string{
 		{"--token", "--app", appPath},
 		{"--app", appPath},
@@ -605,19 +659,13 @@ func TestLoginRefusesInvalidOrSecretOwnerWithoutEchoingIt(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
-	if err := os.MkdirAll(filepath.Dir(appPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	for name, secret := range map[string]string{
-		"fine-grained PAT": "github_pat_11ABCDEF0123456789_secretowner",
-		"classic PAT":      "ghp_0123456789abcdefghij0123456789abcdef",
-		"short API key":    "AIza0123456789abcdef0123456789_abcdefgh",
+		"fine-grained PAT": "github_" + "pat_11ABCDEF0123456789_secretowner",
+		"classic PAT":      "ghp_" + "0123456789abcdefghij0123456789abcdef",
+		"short API key":    "AIza" + "0123456789abcdef0123456789_abcdefgh",
 		"invalid login":    "not a valid login",
 	} {
-		raw, err := json.Marshal(map[string]any{"auth_mode": "token", "owner": secret, "api": "https://api.github.invalid"})
-		if err != nil || os.WriteFile(appPath, raw, 0o600) != nil {
-			t.Fatal(err)
-		}
+		writeTestAccount(t, appPath, "jkjamies-token", map[string]any{"auth_mode": "token", "owner": secret, "api": "https://api.github.invalid"})
 		for _, args := range [][]string{
 			{"--token", "--app", appPath},
 			{"--app", appPath},
@@ -632,7 +680,8 @@ func TestLoginRefusesInvalidOrSecretOwnerWithoutEchoingIt(t *testing.T) {
 			}
 		}
 	}
-	if _, err := verifyOwnerToken(t.Context(), githubauth.App{API: "https://api.github.invalid"}, "github_pat_11ABCDEF0123456789_secretowner", "github_pat_good"); err == nil || strings.Contains(err.Error(), "github_pat_11ABCDEF") {
+	patOwner := "github_" + "pat_11ABCDEF0123456789_secretowner"
+	if _, err := verifyOwnerToken(t.Context(), githubauth.App{API: "https://api.github.invalid"}, patOwner, "github_"+"pat_good"); err == nil || strings.Contains(err.Error(), patOwner[:18]) {
 		t.Fatalf("verifyOwnerToken with secret owner = %v; want refusal without echoing owner", err)
 	}
 }
@@ -644,7 +693,12 @@ func TestModeSwitchClearsLoginAndCacheAndRestoresOnFailure(t *testing.T) {
 		t.Fatalf("init = %d, %v", code, err)
 	}
 	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
-	cfg, err := app.Load(appPath)
+	acctPath := app.AccountPath(appPath, "jkjamies-app")
+	reg, err := app.LoadRegistry(appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := reg.ResolveAccount("jkjamies-app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,8 +722,8 @@ func TestModeSwitchClearsLoginAndCacheAndRestoresOnFailure(t *testing.T) {
 	if err := os.Symlink(target, cfg.LoginPath()); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := appCmd([]string{"set", "--mode", "token", "--app", appPath}); code != 1 || err == nil || !strings.Contains(err.Error(), "previous login") {
-		t.Fatalf("app set --mode token with symlink login = %d, %v; want refusal", code, err)
+	if code, err := accountCmd([]string{"set", "jkjamies-app", "--mode", "token", "--app", appPath}); code != 1 || err == nil || !strings.Contains(err.Error(), "previous login") {
+		t.Fatalf("account set --mode token with symlink login = %d, %v; want refusal", code, err)
 	}
 	if err := os.Remove(cfg.LoginPath()); err != nil || os.WriteFile(cfg.LoginPath(), []byte(oldLogin), 0o600) != nil {
 		t.Fatal(err)
@@ -677,25 +731,25 @@ func TestModeSwitchClearsLoginAndCacheAndRestoresOnFailure(t *testing.T) {
 	if err := os.Remove(cfg.RepoCachePath()); err != nil || os.Symlink(target, cfg.RepoCachePath()) != nil {
 		t.Fatal(err)
 	}
-	if code, err := appCmd([]string{"set", "--mode", "token", "--app", appPath}); code != 1 || err == nil || !strings.Contains(err.Error(), "cached repositories") {
-		t.Fatalf("app set --mode token with symlink cache = %d, %v; want refusal", code, err)
+	if code, err := accountCmd([]string{"set", "jkjamies-app", "--mode", "token", "--app", appPath}); code != 1 || err == nil || !strings.Contains(err.Error(), "cached repositories") {
+		t.Fatalf("account set --mode token with symlink cache = %d, %v; want refusal", code, err)
 	}
 	if err := os.Remove(cfg.RepoCachePath()); err != nil || os.WriteFile(cfg.RepoCachePath(), []byte(oldCache), 0o600) != nil {
 		t.Fatal(err)
 	}
 
-	// 2. If writing github-app.json fails during a mode switch, both the login
+	// 2. If writing the account config fails during a mode switch, both the login
 	// and cached repositories are restored under the renewal lock.
 	if os.Geteuid() != 0 {
-		cfgDir := filepath.Dir(appPath)
-		if err := os.Chmod(cfgDir, 0o500); err != nil {
+		acctsDir := app.AccountsDir(appPath)
+		if err := os.Chmod(acctsDir, 0o500); err != nil {
 			t.Fatal(err)
 		}
-		if code, err := appCmd([]string{"set", "--mode", "token", "--app", appPath}); code != 1 || err == nil {
-			os.Chmod(cfgDir, 0o700)
-			t.Fatalf("app set --mode token on read-only dir = %d, %v; want failure", code, err)
+		if code, err := accountCmd([]string{"set", "jkjamies-app", "--mode", "token", "--app", appPath}); code != 1 || err == nil {
+			os.Chmod(acctsDir, 0o700)
+			t.Fatalf("account set --mode token on read-only dir = %d, %v; want failure", code, err)
 		}
-		if err := os.Chmod(cfgDir, 0o700); err != nil {
+		if err := os.Chmod(acctsDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := os.ReadFile(cfg.LoginPath()); err != nil || string(got) != oldLogin {
@@ -707,14 +761,14 @@ func TestModeSwitchClearsLoginAndCacheAndRestoresOnFailure(t *testing.T) {
 	}
 
 	// 3. A committed CLI mode switch clears both files.
-	if code, err := appCmd([]string{"set", "--mode", "token", "--app", appPath}); code != 0 || err != nil {
-		t.Fatalf("app set --mode token = %d, %v", code, err)
+	if code, err := accountCmd([]string{"set", "jkjamies-app", "--mode", "token", "--app", appPath}); code != 0 || err != nil {
+		t.Fatalf("account set --mode token = %d, %v", code, err)
 	}
 	if _, err := os.Stat(cfg.LoginPath()); !os.IsNotExist(err) {
-		t.Fatalf("login still present after app set --mode token: %v", err)
+		t.Fatalf("login still present after account set --mode token: %v", err)
 	}
 	if _, err := os.Stat(cfg.RepoCachePath()); !os.IsNotExist(err) {
-		t.Fatalf("repo cache still present after app set --mode token: %v", err)
+		t.Fatalf("repo cache still present after account set --mode token: %v", err)
 	}
 
 	// 4. A device-flow login finishing after a switch to token mode refuses to overwrite the login.
@@ -722,7 +776,8 @@ func TestModeSwitchClearsLoginAndCacheAndRestoresOnFailure(t *testing.T) {
 	if err := os.WriteFile(cfg.LoginPath(), []byte(patLogin), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = saveDeviceLogin(t.Context(), appPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
+	devEnv := &env{appPath: appPath}
+	err = devEnv.saveDeviceLogin(t.Context(), acctPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
 		Login: "jkjamies", ID: 1, Access: "ghu_device",
 	})
 	if err == nil || !strings.Contains(err.Error(), "switched to token mode") {
@@ -731,11 +786,11 @@ func TestModeSwitchClearsLoginAndCacheAndRestoresOnFailure(t *testing.T) {
 	if got, err := os.ReadFile(cfg.LoginPath()); err != nil || string(got) != patLogin {
 		t.Fatalf("login after refused saveDeviceLogin = %q, %v; want PAT preserved", got, err)
 	}
-	// 5. A device-flow login finishing after the App config's owner changes refuses to overwrite.
-	if err := os.WriteFile(appPath, []byte(`{"auth_mode": "app", "client_id": "Iv23liTest", "owner": "newowner"}`), 0o600); err != nil {
+	// 5. A device-flow login finishing after the account config's owner changes refuses to overwrite.
+	if err := os.WriteFile(acctPath, []byte(`{"id": "jkjamies-app", "auth_mode": "app", "client_id": "Iv23liTest", "owner": "newowner"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = saveDeviceLogin(t.Context(), appPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
+	err = devEnv.saveDeviceLogin(t.Context(), acctPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
 		Login: "jkjamies", ID: 1, Access: "ghu_device",
 	})
 	if err == nil || !strings.Contains(err.Error(), "newowner") {
@@ -744,13 +799,40 @@ func TestModeSwitchClearsLoginAndCacheAndRestoresOnFailure(t *testing.T) {
 	if got, err := os.ReadFile(cfg.LoginPath()); err != nil || string(got) != patLogin {
 		t.Fatalf("login after owner-mismatch saveDeviceLogin = %q, %v; want preserved", got, err)
 	}
-	if err := os.WriteFile(appPath, []byte(`{"auth_mode": "app", "client_id": "Iv23liTest", "owner": "not a login"}`), 0o600); err != nil {
+	if err := os.WriteFile(acctPath, []byte(`{"id": "jkjamies-app", "auth_mode": "app", "client_id": "Iv23liTest", "owner": "not a login"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = saveDeviceLogin(t.Context(), appPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
+	err = devEnv.saveDeviceLogin(t.Context(), acctPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
 		Login: "jkjamies", ID: 1, Access: "ghu_device",
 	})
 	if err == nil || !strings.Contains(err.Error(), "isn't a GitHub login") {
 		t.Fatalf("saveDeviceLogin with invalid owner = %v; want invalid owner refusal", err)
+	}
+	// 6. A device-flow login finishing after the account's login path changed refuses to save to the old path.
+	newLogin := filepath.Join(filepath.Dir(cfg.LoginPath()), "moved-login.json")
+	if err := os.WriteFile(acctPath, []byte(fmt.Sprintf(`{"id": "jkjamies-app", "auth_mode": "app", "client_id": "Iv23liTest", "owner": "jkjamies", "login": %q}`, newLogin)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = devEnv.saveDeviceLogin(t.Context(), acctPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
+		Login: "jkjamies", ID: 1, Access: "ghu_device",
+	})
+	if err == nil || !strings.Contains(err.Error(), "login path changed") {
+		t.Fatalf("saveDeviceLogin after login path change = %v; want path-change refusal", err)
+	}
+	if got, err := os.ReadFile(cfg.LoginPath()); err != nil || string(got) != patLogin {
+		t.Fatalf("login after login-path-change refusal = %q, %v; want preserved", got, err)
+	}
+	// 7. A device-flow login finishing after the account's client_id changed refuses to save.
+	if err := os.WriteFile(acctPath, []byte(`{"id": "jkjamies-app", "auth_mode": "app", "client_id": "Iv23liOther", "owner": "jkjamies"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = devEnv.saveDeviceLogin(t.Context(), acctPath, cfg.GitHubApp(), cfg.LoginPath(), githubauth.Tokens{
+		Login: "jkjamies", ID: 1, Access: "ghu_device",
+	})
+	if err == nil || !strings.Contains(err.Error(), "GitHub App configuration changed") {
+		t.Fatalf("saveDeviceLogin after client_id change = %v; want app-config-change refusal", err)
+	}
+	if got, err := os.ReadFile(cfg.LoginPath()); err != nil || string(got) != patLogin {
+		t.Fatalf("login after client_id-change refusal = %q, %v; want preserved", got, err)
 	}
 }

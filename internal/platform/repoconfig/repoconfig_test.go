@@ -417,3 +417,41 @@ func TestInferToolchainAndDefaults(t *testing.T) {
 		t.Fatalf("Held(./CONTRIBUTING.md) = %v, want [CONTRIBUTING.md]", gotHeldDot)
 	}
 }
+
+func TestAccountAndFullNameValidation(t *testing.T) {
+	base := Config{
+		CloneURL:           "git@github.com:o/r.git",
+		BaseBranch:         "main",
+		Checks:             []Check{{Name: "t", Command: Command{"true"}}},
+		BlockingSeverities: []string{"major"},
+		Account:            "alice-acme-app",
+		FullName:           "o/r",
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("Validate(valid account/full_name) = %v", err)
+	}
+	for _, good := range []string{"a", "0", "alice-token", "a1-b2-c3", strings.Repeat("a", 32)} {
+		if !ValidAccountID(good) {
+			t.Errorf("ValidAccountID(%q) = false, want true", good)
+		}
+	}
+	for _, bad := range []string{"", "-lead", "Alice", "alice_app", "a/b", "../x", strings.Repeat("a", 33)} {
+		if ValidAccountID(bad) {
+			t.Errorf("ValidAccountID(%q) = true, want false", bad)
+		}
+		c := base
+		c.Account = bad
+		if bad != "" {
+			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "account") {
+				t.Errorf("Validate(account=%q) = %v", bad, err)
+			}
+		}
+	}
+	for _, bad := range []string{"noslash", "/r", "o/", "o/r/extra", "o/r with space", "o/.."} {
+		c := base
+		c.FullName = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "full_name") {
+			t.Errorf("Validate(full_name=%q) = %v", bad, err)
+		}
+	}
+}

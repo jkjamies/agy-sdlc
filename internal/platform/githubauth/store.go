@@ -2,6 +2,8 @@ package githubauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
@@ -185,16 +188,31 @@ func (s Source) fresh(t Tokens) bool {
 	return t.AccessExpires.IsZero() || s.App.now().Add(renewBefore).Before(t.AccessExpires)
 }
 
+func (s Source) lockName() string {
+	cleaned := filepath.Clean(s.Store.Path)
+	if cleaned == "" || cleaned == "." {
+		return "github-login"
+	}
+	base := strings.TrimSuffix(filepath.Base(cleaned), ".json")
+	if base == "" || base == "github-user" {
+		return "github-login"
+	}
+	sum := sha256.Sum256([]byte(cleaned))
+	return "github-login-" + hex.EncodeToString(sum[:6])
+}
+
 // lock takes the renewal lock, waiting a while for another process's
-// renewal to finish.
+// renewal to finish. Each distinct login file gets its own lock name so
+// concurrent renewals of separate accounts do not block each other.
 func (s Source) lock(ctx context.Context) (func(), error) {
 	deadline := time.Now().Add(lockWait)
+	name := s.lockName()
 	for {
 		dir := s.LockDir
 		if dir == "" {
 			dir = filepath.Dir(s.Store.Path)
 		}
-		release, err := lock.Acquire(dir, "github-login")
+		release, err := lock.Acquire(dir, name)
 		if !errors.Is(err, lock.ErrBusy) {
 			return release, err
 		}

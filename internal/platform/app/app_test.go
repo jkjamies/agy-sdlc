@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
@@ -52,31 +53,86 @@ func writeConfig(t *testing.T, body string) string {
 	return path
 }
 
+func writeAccountFile(t *testing.T, dir, id, body string) string {
+	t.Helper()
+	acctDir := filepath.Join(dir, "accounts")
+	if err := os.MkdirAll(acctDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(acctDir, id+".json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeSingleAccountConfig(t *testing.T, id, acctBody string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	appPath := filepath.Join(dir, "github-app.json")
+	if err := os.WriteFile(appPath, []byte(`{"review_bots":["coderabbitai[bot]"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acctPath := writeAccountFile(t, dir, id, acctBody)
+	return appPath, acctPath
+}
+
 func TestAppConfig(t *testing.T) {
-	// No key, and no secret of any kind: the login is a file of its own.
-	c, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","review_bots":["coderabbitai[bot]"]}`))
+	appPath, _ := writeSingleAccountConfig(t, "jkjamies-app", `{"id":"jkjamies-app","client_id":"Iv23test","owner":"jkjamies"}`)
+	reg, err := LoadRegistry(appPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.MaxRounds != 5 || c.CapLabel != "needs-human" || c.CommitAuthor != "bot" {
+	c, err := reg.ResolveAccount("jkjamies-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MaxRounds != 5 || c.CapLabel != "needs-human" || c.CommitAuthor != "bot" || c.AccountID != "jkjamies-app" {
 		t.Fatalf("defaults not applied: %+v", c)
 	}
-	if c15, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","max_rounds":15}`)); err != nil || c15.MaxRounds != 15 {
-		t.Fatalf("Load(max_rounds=15) = %+v, %v", c15, err)
+	if c.LoginPath() != ExpandHome(DefaultLoginFor("jkjamies-app")) {
+		t.Fatalf("LoginPath() = %q, want %q", c.LoginPath(), ExpandHome(DefaultLoginFor("jkjamies-app")))
 	}
-	if c.LoginPath() != ExpandHome(DefaultLogin) {
-		t.Fatalf("LoginPath() = %q", c.LoginPath())
+	if (Config{}).LoginPath() != ExpandHome(DefaultLogin) {
+		t.Fatalf("empty Config.LoginPath() = %q", (Config{}).LoginPath())
 	}
-	if c, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies_acme"}`)); err != nil || c.Owner != "jkjamies_acme" {
-		t.Fatalf("Load() = %+v, %v; an enterprise's managed user can be the owner", c, err)
+
+	appPath15, _ := writeSingleAccountConfig(t, "jkjamies-app", `{"id":"jkjamies-app","client_id":"Iv23test","owner":"jkjamies","max_rounds":15}`)
+	reg15, err := LoadRegistry(appPath15)
+	if err != nil {
+		t.Fatal(err)
 	}
-	c, err = Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","login":"~/elsewhere/login.json","commit_author":"owner"}`))
+	if c15, err := reg15.ResolveAccount("jkjamies-app"); err != nil || c15.MaxRounds != 15 {
+		t.Fatalf("ResolveAccount(max_rounds=15) = %+v, %v", c15, err)
+	}
+
+	emuPath, _ := writeSingleAccountConfig(t, "jkjamies-acme-app", `{"id":"jkjamies-acme-app","client_id":"Iv23test","owner":"jkjamies_acme"}`)
+	regEMU, err := LoadRegistry(emuPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ce, err := regEMU.ResolveAccount("jkjamies-acme-app"); err != nil || ce.Owner != "jkjamies_acme" {
+		t.Fatalf("ResolveAccount(EMU) = %+v, %v", ce, err)
+	}
+
+	customPath, _ := writeSingleAccountConfig(t, "custom-app", `{"id":"custom-app","client_id":"Iv23test","owner":"jkjamies","login":"~/elsewhere/login.json","commit_author":"owner"}`)
+	regCustom, err := LoadRegistry(customPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = regCustom.ResolveAccount("custom-app")
 	if err != nil || c.LoginPath() != ExpandHome("~/elsewhere/login.json") || c.CommitAuthor != "owner" || c.AuthMode != AuthApp {
-		t.Fatalf("Load() = %+v, %v", c, err)
+		t.Fatalf("ResolveAccount(custom) = %+v, %v", c, err)
 	}
-	tokCfg, err := Load(writeConfig(t, `{"auth_mode":"token","owner":"jkjamies"}`))
+
+	tokPath, _ := writeSingleAccountConfig(t, "jkjamies-token", `{"id":"jkjamies-token","auth_mode":"token","owner":"jkjamies"}`)
+	regTok, err := LoadRegistry(tokPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokCfg, err := regTok.ResolveAccount("jkjamies-token")
 	if err != nil || tokCfg.AuthMode != AuthToken || !tokCfg.IsTokenAuth() || tokCfg.CommitAuthor != "owner" {
-		t.Fatalf("Load(token) = %+v, %v", tokCfg, err)
+		t.Fatalf("ResolveAccount(token) = %+v, %v", tokCfg, err)
 	}
 	tokSess := NewSession(tokCfg)
 	if got := tokSess.CommitAuthor(); got != "owner" {
@@ -85,8 +141,9 @@ func TestAppConfig(t *testing.T) {
 	if bot, err := tokSess.Bot(t.Context(), githubapp.Client{}); err != nil || bot.Login != "" {
 		t.Fatalf("Bot(token) = %+v, %v", bot, err)
 	}
-	badLogin := filepath.Join(t.TempDir(), "github-user.json")
-	if err := (githubauth.Store{Path: badLogin}).Save(githubauth.Tokens{Login: "jkjamies", ID: 1, Access: "ghp_classic"}); err != nil {
+	badLogin := filepath.Join(t.TempDir(), "github-user-jkjamies-token.json")
+	classicTok := "ghp" + "_classic"
+	if err := (githubauth.Store{Path: badLogin}).Save(githubauth.Tokens{Login: "jkjamies", ID: 1, Access: classicTok}); err != nil {
 		t.Fatal(err)
 	}
 	tokCfg.Login = badLogin
@@ -101,29 +158,33 @@ func TestAppConfig(t *testing.T) {
 
 func TestAppConfigChecksItsSettings(t *testing.T) {
 	for name, body := range map[string]string{
-		"no owner":             `{"client_id":"Iv23test"}`,
-		"no client ID":         `{"owner":"jkjamies"}`,
-		"an unknown author":    `{"client_id":"Iv23test","owner":"jkjamies","commit_author":"agent"}`,
-		"a plain-http API":     `{"client_id":"Iv23test","owner":"jkjamies","api":"http://github.example.com"}`,
-		"a plain-http login":   `{"client_id":"Iv23test","owner":"jkjamies","web":"http://github.example.com"}`,
-		"a name for the owner": `{"client_id":"Iv23test","owner":"Mona Lisa"}`,
-		"an unknown auth mode": `{"auth_mode":"oauth","owner":"jkjamies"}`,
-		"max_rounds too high":  `{"client_id":"Iv23test","owner":"jkjamies","max_rounds":16}`,
-		"max_rounds negative":  `{"client_id":"Iv23test","owner":"jkjamies","max_rounds":-1}`,
+		"no owner":             `{"id":"a","client_id":"Iv23test"}`,
+		"no client ID":         `{"id":"a","owner":"jkjamies"}`,
+		"an unknown author":    `{"id":"a","client_id":"Iv23test","owner":"jkjamies","commit_author":"agent"}`,
+		"a plain-http API":     `{"id":"a","client_id":"Iv23test","owner":"jkjamies","api":"http://github.example.com"}`,
+		"a plain-http login":   `{"id":"a","client_id":"Iv23test","owner":"jkjamies","web":"http://github.example.com"}`,
+		"a name for the owner": `{"id":"a","client_id":"Iv23test","owner":"Mona Lisa"}`,
+		"an unknown auth mode": `{"id":"a","auth_mode":"oauth","owner":"jkjamies"}`,
+		"max_rounds too high":  `{"id":"a","client_id":"Iv23test","owner":"jkjamies","max_rounds":16}`,
+		"max_rounds negative":  `{"id":"a","client_id":"Iv23test","owner":"jkjamies","max_rounds":-1}`,
+		"unknown field":        `{"id":"a","client_id":"Iv23test","owner":"jkjamies","private_key":"x"}`,
 	} {
-		if _, err := Load(writeConfig(t, body)); err == nil {
+		_, acctPath := writeSingleAccountConfig(t, "a", body)
+		if _, err := LoadAccount(acctPath); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	secret := "github_" + "pat_secret12345678901234567890"
 	for _, body := range []string{
-		`{"auth_mode":"github_pat_secret123","owner":"jkjamies"}`,
-		`{"client_id":"github_pat_secret123","owner":"jkjamies"}`,
-		`{"client_id":"Iv23test","owner":"github_pat_secret123"}`,
-		`{"client_id":"Iv23test","owner":"jkjamies","commit_author":"github_pat_secret123"}`,
-		`{"client_id":"Iv23test","owner":"jkjamies","api":"http://github_pat_secret123.example.com"}`,
+		`{"id":"a","auth_mode":"` + secret + `","owner":"jkjamies"}`,
+		`{"id":"a","client_id":"` + secret + `","owner":"jkjamies"}`,
+		`{"id":"a","client_id":"Iv23test","owner":"` + secret + `"}`,
+		`{"id":"a","client_id":"Iv23test","owner":"jkjamies","commit_author":"` + secret + `"}`,
+		`{"id":"a","client_id":"Iv23test","owner":"jkjamies","api":"http://` + secret + `.example.com"}`,
 	} {
-		if _, err := Load(writeConfig(t, body)); err == nil || strings.Contains(err.Error(), "github_pat_secret123") {
-			t.Errorf("Load(%s) = %v; must reject without echoing secret value", body, err)
+		_, acctPath := writeSingleAccountConfig(t, "a", body)
+		if _, err := LoadAccount(acctPath); err == nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("LoadAccount(%s) = %v; must reject without echoing secret value", body, err)
 		}
 	}
 }
@@ -131,7 +192,7 @@ func TestAppConfigChecksItsSettings(t *testing.T) {
 func TestTheGuardFindsTheOwnersCredentials(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	none := filepath.Join(t.TempDir(), "missing.json")
-	login := filepath.Join(t.TempDir(), "github-user.json")
+	login := filepath.Join(t.TempDir(), "github-user-alice-app.json")
 	if err := os.WriteFile(login, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -141,22 +202,24 @@ func TestTheGuardFindsTheOwnersCredentials(t *testing.T) {
 	if _, ok := ReadableSecret(none, filepath.Join(t.TempDir(), "absent.json")); ok {
 		t.Fatal("a login that isn't there was found")
 	}
-	// The App config names the login.
-	if _, ok := ReadableSecret(writeConfig(t, `{"login":"`+login+`"}`)); !ok {
-		t.Error("ReadableSecret() missed the login the App config names")
+	// An account config names a custom login path.
+	appPath, _ := writeSingleAccountConfig(t, "alice-app", `{"id":"alice-app","client_id":"Iv23test","owner":"alice","login":"`+login+`"}`)
+	if got, ok := ReadableSecret(appPath); !ok || got != login {
+		t.Errorf("ReadableSecret() = %q, %v; missed the login the account config names", got, ok)
 	}
-	// A private_key line left in it does nothing: no App key is a
-	// credential of the owner's any more, so nothing looks for one.
-	key := filepath.Join(t.TempDir(), "github-app.pem")
-	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+	// Another account's adjacent token repo cache is also detected.
+	secondDir := t.TempDir()
+	secondLogin := filepath.Join(secondDir, "github-user-bob-token.json")
+	secondCache := RepoCachePathFor(secondLogin)
+	if err := os.WriteFile(secondCache, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	absent := filepath.Join(t.TempDir(), "absent.json")
-	if got, ok := ReadableSecret(writeConfig(t, `{"login":"`+absent+`","private_key":"`+key+`"}`)); ok {
-		t.Errorf("ReadableSecret() = %q; a leftover private_key names nothing to guard", got)
+	appPath2, _ := writeSingleAccountConfig(t, "bob-token", `{"id":"bob-token","auth_mode":"token","owner":"bob","login":"`+secondLogin+`"}`)
+	if got, ok := ReadableSecret(appPath2); !ok || got != secondCache {
+		t.Errorf("ReadableSecret() = %q, %v; missed the account's token repo cache", got, ok)
 	}
-	// And the default login, in this user's home.
-	def := ExpandHome(DefaultLogin)
+	// And a default per-account login under ~/.agy-sdlc/secrets is found.
+	def := ExpandHome(DefaultLoginFor("charlie-app"))
 	if err := os.MkdirAll(filepath.Dir(def), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +227,7 @@ func TestTheGuardFindsTheOwnersCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, ok := ReadableSecret(none); !ok || got != def {
-		t.Fatalf("ReadableSecret() = %q, %v; the default login must be found", got, ok)
+		t.Fatalf("ReadableSecret() = %q, %v; per-account login in default secrets dir must be found", got, ok)
 	}
 }
 
@@ -173,7 +236,7 @@ func TestATildeInTheConfigIsItsOwnersHome(t *testing.T) {
 	// in the user database. The login's path follows the owner.
 	t.Setenv("HOME", t.TempDir())
 	cfg := filepath.Join(t.TempDir(), "github-app.json")
-	if err := os.WriteFile(cfg, []byte(`{"login":"~/.agy-sdlc/secrets/github-user.json"}`), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte(`{"review_bots":["coderabbitai[bot]"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	me, err := user.Current()
@@ -194,29 +257,29 @@ func TestATildeInTheConfigIsItsOwnersHome(t *testing.T) {
 func TestALoginSendsNothingInTheClear(t *testing.T) {
 	dir := t.TempDir()
 	write := func(cfg string) string {
-		p := filepath.Join(dir, "github-app.json")
+		p := filepath.Join(dir, "alice-app.json")
 		if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
 	for _, cfg := range []string{
-		`{"client_id": "Iv23li"}`,
-		`{"client_id": "Iv23li", "web": "https://github.com", "api": "https://api.github.com"}`,
-		`{"client_id": "Iv23li", "web": "http://127.0.0.1:8080", "api": "http://localhost:8080"}`,
+		`{"id": "alice-app", "client_id": "Iv23li"}`,
+		`{"id": "alice-app", "client_id": "Iv23li", "web": "https://github.com", "api": "https://api.github.com"}`,
+		`{"id": "alice-app", "client_id": "Iv23li", "web": "http://127.0.0.1:8080", "api": "http://localhost:8080"}`,
 	} {
-		if _, _, err := LoginApp(write(cfg)); err != nil {
-			t.Errorf("LoginApp(%s) = %v", cfg, err)
+		if _, _, err := LoginAppFor(write(cfg)); err != nil {
+			t.Errorf("LoginAppFor(%s) = %v", cfg, err)
 		}
 	}
 	for _, cfg := range []string{
-		`{"client_id": "Iv23li", "web": "http://github.example.com"}`,
-		`{"client_id": "Iv23li", "api": "http://10.0.0.5"}`,
-		`{"client_id": "Iv23li", "web": "github.com"}`,
-		`{"web": "https://github.com"}`,
+		`{"id": "alice-app", "client_id": "Iv23li", "web": "http://github.example.com"}`,
+		`{"id": "alice-app", "client_id": "Iv23li", "api": "http://10.0.0.5"}`,
+		`{"id": "alice-app", "client_id": "Iv23li", "web": "github.com"}`,
+		`{"id": "alice-app", "web": "https://github.com"}`,
 	} {
-		if _, _, err := LoginApp(write(cfg)); err == nil {
-			t.Errorf("LoginApp(%s) accepted it", cfg)
+		if _, _, err := LoginAppFor(write(cfg)); err == nil {
+			t.Errorf("LoginAppFor(%s) accepted it", cfg)
 		}
 	}
 }
@@ -224,59 +287,65 @@ func TestALoginSendsNothingInTheClear(t *testing.T) {
 func TestTheLoginFileComesFromTheConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
-	path := filepath.Join(dir, "github-app.json")
-	if got, err := LoginFile(path); err != nil || got != ExpandHome(DefaultLogin) {
-		t.Fatalf("LoginFile(missing) = %q, %v; without a config it is the default", got, err)
+	path := filepath.Join(dir, "alice-app.json")
+	if got, err := LoginFileFor(path); err != nil || got != ExpandHome(DefaultLoginFor("alice-app")) {
+		t.Fatalf("LoginFileFor(missing) = %q, %v; without a file it defaults to github-user-<id>.json", got, err)
 	}
-	if err := os.WriteFile(path, []byte(`{"login":"~/logins/me.json"}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"id":"alice-app","login":"~/logins/me.json"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := LoginFile(path); err != nil || got != ExpandHome("~/logins/me.json") {
-		t.Fatalf("LoginFile() = %q, %v", got, err)
+	if got, err := LoginFileFor(path); err != nil || got != ExpandHome("~/logins/me.json") {
+		t.Fatalf("LoginFileFor() = %q, %v", got, err)
 	}
-	if _, file, err := LoginApp(path); !errors.Is(err, ErrNoClientID) || file != ExpandHome("~/logins/me.json") {
-		t.Fatalf("LoginApp() = %q, %v; it still needs the client ID, and names the login file", file, err)
+	if _, file, err := LoginAppFor(path); !errors.Is(err, ErrNoClientID) || file != ExpandHome("~/logins/me.json") {
+		t.Fatalf("LoginAppFor() = %q, %v; it still needs the client ID, and names the login file", file, err)
 	}
-	// A config that may name a file of its own, but can't be read, names
-	// none: falling back on the default would act on another file.
 	if err := os.WriteFile(path, []byte(`{"login":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := LoginFile(path); err == nil {
-		t.Fatalf("LoginFile(unparsable) = %q", got)
+	if got, err := LoginFileFor(path); err == nil {
+		t.Fatalf("LoginFileFor(unparsable) = %q", got)
 	}
-	// A directory can't be read as a file by anyone, root included.
 	unreadable := filepath.Join(dir, "a-directory.json")
 	if err := os.Mkdir(unreadable, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := LoginFile(unreadable); err == nil {
-		t.Fatalf("LoginFile(unreadable) = %q", got)
+	if got, err := LoginFileFor(unreadable); err == nil {
+		t.Fatalf("LoginFileFor(unreadable) = %q", got)
 	}
 }
 
 func TestEveryPlaceTheGuardLooksIsASecretToSandbox(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	login := filepath.Join(t.TempDir(), "github-user.json")
+	loginA := filepath.Join(t.TempDir(), "github-user-alice-app.json")
+	loginB := filepath.Join(t.TempDir(), "github-user-bob-token.json")
 	told := filepath.Join(t.TempDir(), "owners-login.json")
-	got := SecretPaths(writeConfig(t, `{"login":"`+login+`"}`), told, "")
-	// Whether or not they exist yet: a sandbox profile is made before a
-	// login may be.
-	for _, want := range []string{told, login, ExpandHome(DefaultLogin), RepoCachePathFor(told), RepoCachePathFor(login)} {
+	dir := t.TempDir()
+	appPath := filepath.Join(dir, "github-app.json")
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeAccountFile(t, dir, "alice-app", `{"id":"alice-app","client_id":"Iv23test","owner":"alice","login":"`+loginA+`"}`)
+	writeAccountFile(t, dir, "bob-token", `{"id":"bob-token","auth_mode":"token","owner":"bob","login":"`+loginB+`"}`)
+	writeAccountFile(t, dir, "carol-app", `{"id":"carol-app","client_id":"Iv23test","owner":"carol"}`)
+	got := SecretPaths(appPath, told, "")
+	for _, want := range []string{
+		told,
+		loginA,
+		loginB,
+		ExpandHome(DefaultLoginFor("carol-app")),
+		ExpandHome(DefaultLogin),
+		RepoCachePathFor(told),
+		RepoCachePathFor(loginA),
+		RepoCachePathFor(loginB),
+		RepoCachePathFor(ExpandHome(DefaultLoginFor("carol-app"))),
+	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("SecretPaths() = %q; it leaves out %s", got, want)
 		}
 	}
 	if slices.Contains(got, "") {
 		t.Errorf("SecretPaths() = %q; an empty path names nothing", got)
-	}
-}
-
-func TestALeftoverPrivateKeyLineIsIgnored(t *testing.T) {
-	// An App config from before logins named a private key; the line does
-	// nothing now, and the config still loads.
-	if _, err := Load(writeConfig(t, `{"client_id":"Iv23test","owner":"jkjamies","private_key":"~/.agy-sdlc/secrets/github-app.pem"}`)); err != nil {
-		t.Fatalf("Load() = %v", err)
 	}
 }
 
@@ -650,5 +719,234 @@ func TestRepoOverrideApplyToPreservesResetContextTokens(t *testing.T) {
 	bad := RepoOverride{Repo: "demo", Budget: repoconfig.Budget{ResetContextTokens: &tooLow}}
 	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "reset_context_tokens") {
 		t.Fatalf("Validate(10k) = %v; want reset_context_tokens error", err)
+	}
+}
+
+func TestSessionClientAndAPIErrorBranches(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := t.Context()
+
+	// Missing login file fails Client, InstalledRepos, RepoInfo, InspectRepo.
+	missingLogin := filepath.Join(t.TempDir(), "missing.json")
+	missingSess := NewSession(Config{AccountID: "alice-app", ClientID: "Iv23test", Owner: "alice", Login: missingLogin})
+	if _, _, err := missingSess.Client(ctx); err == nil {
+		t.Fatal("Client(missing login) succeeded")
+	}
+	if _, err := missingSess.InstalledRepos(ctx); err == nil {
+		t.Fatal("InstalledRepos(missing login) succeeded")
+	}
+	if _, err := missingSess.RepoInfo(ctx, "o", "r"); err == nil {
+		t.Fatal("RepoInfo(missing login) succeeded")
+	}
+	if _, _, err := missingSess.InspectRepo(ctx, "o", "r", "main"); err == nil {
+		t.Fatal("InspectRepo(missing login) succeeded")
+	}
+
+	// Token mode with non-PAT token and AccountID set includes --account hint.
+	dir := t.TempDir()
+	badTokLogin := filepath.Join(dir, "github-user-bob-tok.json")
+	if err := (githubauth.Store{Path: badTokLogin}).Save(githubauth.Tokens{Login: "bob", ID: 2, Access: "ghu" + "_notpat"}); err != nil {
+		t.Fatal(err)
+	}
+	tokSess := NewSession(Config{AccountID: "bob-tok", AuthMode: AuthToken, Owner: "bob", Login: badTokLogin})
+	if _, _, err := tokSess.Client(ctx); err == nil || !strings.Contains(err.Error(), "--account bob-tok --token") {
+		t.Fatalf("Client(token mode wrong token) = %v; want --account hint", err)
+	}
+
+	// App mode with PAT token and AccountID set includes --account hint.
+	patLogin := filepath.Join(dir, "github-user-alice-app.json")
+	patVal := "github_" + "pat_1234567890abcdef"
+	if err := (githubauth.Store{Path: patLogin}).Save(githubauth.Tokens{Login: "alice", ID: 1, Access: patVal}); err != nil {
+		t.Fatal(err)
+	}
+	appSess := NewSession(Config{AccountID: "alice-app", ClientID: "Iv23test", Owner: "alice", Login: patLogin})
+	if _, _, err := appSess.Client(ctx); err == nil || !strings.Contains(err.Error(), "--account alice-app") {
+		t.Fatalf("Client(app mode with PAT) = %v; want --account hint", err)
+	}
+
+	// Owner mismatch with and without AccountID.
+	wrongOwnerLogin := filepath.Join(dir, "github-user-wrong.json")
+	if err := (githubauth.Store{Path: wrongOwnerLogin}).Save(githubauth.Tokens{Login: "other", ID: 3, Access: "ghu" + "_ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NewSession(Config{AccountID: "alice-app", ClientID: "Iv23test", Owner: "alice", Login: wrongOwnerLogin}).Client(ctx); err == nil || !strings.Contains(err.Error(), "account alice-app") {
+		t.Fatalf("Client(wrong owner with AccountID) = %v", err)
+	}
+	if _, _, err := NewSession(Config{ClientID: "Iv23test", Owner: "alice", Login: wrongOwnerLogin}).Client(ctx); err == nil || !strings.Contains(err.Error(), "owner is alice") {
+		t.Fatalf("Client(wrong owner without AccountID) = %v", err)
+	}
+
+	// API error branches for InstalledRepos (token & app) and InspectRepo package.json failures.
+	var mode atomic.Value
+	mode.Store("user-repos-err")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur, _ := mode.Load().(string)
+		switch {
+		case cur == "user-repos-err" && r.URL.Path == "/user/repos":
+			http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
+		case cur == "installations-err" && r.URL.Path == "/user/installations":
+			http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
+		case cur == "install-repos-err" && r.URL.Path == "/user/installations":
+			w.Write([]byte(`{"installations":[{"id":7}]}`))
+		case cur == "install-repos-err" && r.URL.Path == "/user/installations/7/repositories":
+			http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
+		case r.URL.Path == "/repos/o/r/contents":
+			w.Write([]byte(`[{"name":"package.json"}]`))
+		case r.URL.Path == "/repos/o/r/contents/package.json":
+			switch cur {
+			case "pkg-http-err":
+				http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
+			case "pkg-bad-enc":
+				w.Write([]byte(`{"encoding":"none","content":"{}"}`))
+			case "pkg-bad-b64":
+				w.Write([]byte(`{"encoding":"base64","content":"!!!notbase64!!!"}`))
+			case "pkg-bad-json":
+				w.Write([]byte(`{"encoding":"base64","content":"` + base64.StdEncoding.EncodeToString([]byte(`{`)) + `"}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	okTokLogin := filepath.Join(dir, "ok-tok.json")
+	if err := (githubauth.Store{Path: okTokLogin}).Save(githubauth.Tokens{Login: "bob", ID: 2, Access: patVal}); err != nil {
+		t.Fatal(err)
+	}
+	okAppLogin := filepath.Join(dir, "ok-app.json")
+	if err := (githubauth.Store{Path: okAppLogin}).Save(githubauth.Tokens{Login: "alice", ID: 1, Access: "ghu" + "_ok"}); err != nil {
+		t.Fatal(err)
+	}
+	sTok := NewSession(Config{AccountID: "bob-tok", AuthMode: AuthToken, Owner: "bob", Login: okTokLogin, API: srv.URL})
+	sApp := NewSession(Config{AccountID: "alice-app", ClientID: "Iv23test", Owner: "alice", Login: okAppLogin, API: srv.URL})
+
+	if _, err := sTok.InstalledRepos(ctx); err == nil {
+		t.Error("InstalledRepos(token API error) succeeded")
+	}
+	mode.Store("installations-err")
+	if _, err := sApp.InstalledRepos(ctx); err == nil {
+		t.Error("InstalledRepos(installations error) succeeded")
+	}
+	mode.Store("install-repos-err")
+	if _, err := sApp.InstalledRepos(ctx); err == nil {
+		t.Error("InstalledRepos(installation repos error) succeeded")
+	}
+	for _, m := range []string{"pkg-http-err", "pkg-bad-enc", "pkg-bad-b64", "pkg-bad-json"} {
+		mode.Store(m)
+		if _, _, err := sApp.InspectRepo(ctx, "o", "r", "main"); err == nil {
+			t.Errorf("InspectRepo(%s) succeeded; want error", m)
+		}
+	}
+}
+
+func TestSecretGuardsHelpersAndOverrideEdgeCases(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Direct secretscan checks in checkLabel, checkReviewBot, secureURL, and ownerHome fallback.
+	secret := "xoxb" + "-1234567890abcdef"
+	if err := checkLabel(secret); err == nil {
+		t.Error("checkLabel(secret) succeeded")
+	}
+	if err := checkReviewBot(secret); err == nil {
+		t.Error("checkReviewBot(secret) succeeded")
+	}
+	if err := secureURL("https://example.com/" + secret); err == nil {
+		t.Error("secureURL(secret) succeeded")
+	}
+	if got := ownerHome(filepath.Join(home, "does-not-exist")); got != home {
+		t.Errorf("ownerHome(missing) = %q, want %q", got, home)
+	}
+
+	// SecretPaths ignores dotfiles/non-json/subdirs in accounts/ and non-json files in secrets/.
+	dir := t.TempDir()
+	appPath := filepath.Join(dir, "github-app.json")
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acctDir := AccountsDir(appPath)
+	if err := os.MkdirAll(filepath.Join(acctDir, "subdir.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(acctDir, ".hidden.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(acctDir, "README.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretsDir := filepath.Join(home, ".agy-sdlc", "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "note.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defaultUser := filepath.Join(secretsDir, "github-user.json")
+	if err := os.WriteFile(defaultUser, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths := SecretPaths(appPath)
+	if !slices.Contains(paths, defaultUser) {
+		t.Errorf("SecretPaths() missing %s: %v", defaultUser, paths)
+	}
+
+	// ReadRepoOverrides and RepoOverride.FillShell / ApplyTo / ResolveOverride edge cases.
+	if ovs, err := ReadRepoOverrides(""); err != nil || ovs != nil {
+		t.Fatalf("ReadRepoOverrides(empty) = %v, %v", ovs, err)
+	}
+	if ovs, err := ReadRepoOverrides(filepath.Join(dir, "missing.json")); err != nil || ovs != nil {
+		t.Fatalf("ReadRepoOverrides(missing) = %v, %v", ovs, err)
+	}
+	for name, body := range map[string]string{
+		"trailing json": `{} {}`,
+		"invalid repo":  `{"github":[{"repo":"bad name"}]}`,
+		"duplicate":     `{"github":[{"repo":"dup"},{"repo":"dup"}]}`,
+	} {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadRepoOverrides(p); err == nil {
+			t.Errorf("ReadRepoOverrides(%s) succeeded; want error", name)
+		}
+	}
+
+	var shell RepoOverride
+	shell.FillShell(repoconfig.Config{
+		Account:    "alice-app",
+		CloneURL:   "git@github.com:org/demo.git",
+		BaseBranch: "main",
+	})
+	if shell.Account != "alice-app" || shell.FullName != "org/demo" {
+		t.Fatalf("FillShell(derived FullName) = %+v", shell)
+	}
+	var shell2 RepoOverride
+	shell2.FillShell(repoconfig.Config{FullName: "org/explicit"})
+	if shell2.FullName != "org/explicit" {
+		t.Fatalf("FillShell(explicit FullName) = %+v", shell2)
+	}
+
+	maxFix, minThr := 4, 2
+	maxDur := repoconfig.Duration(30 * time.Minute)
+	agentTO := repoconfig.Duration(10 * time.Minute)
+	fullOv := RepoOverride{
+		Repo:       "demo",
+		Account:    "alice-app",
+		FullName:   "org/demo",
+		CloneURL:   "git@github.com:org/demo.git",
+		BaseBranch: "main",
+		Budget: repoconfig.Budget{
+			MaxCheckFixes:  &maxFix,
+			MinorThreshold: &minThr,
+			MaxDuration:    maxDur,
+			AgentTimeout:   agentTO,
+		},
+		Spend: repoconfig.Spend{MaxReviews: 25},
+	}
+	if cfg, ok, err := ResolveOverride("org/demo", []RepoOverride{fullOv}); err != nil || !ok || cfg.Account != "alice-app" || cfg.FullName != "org/demo" || cfg.Budget.CheckFixes() != 4 || cfg.Budget.Minors() != 2 || cfg.Budget.MaxDuration != maxDur || cfg.Budget.AgentTimeout != agentTO || cfg.Spend.MaxReviews != 25 {
+		t.Fatalf("ResolveOverride(fullOv) = %+v, %v, %v", cfg, ok, err)
+	}
+	if _, ok, err := ResolveOverride("org/other", []RepoOverride{fullOv}); err != nil || ok {
+		t.Fatalf("ResolveOverride(other fullName) = %v, %v; want false, nil", ok, err)
 	}
 }

@@ -39,17 +39,29 @@ func (s Session) Client(ctx context.Context) (githubapp.Client, string, error) {
 		return githubapp.Client{}, "", err
 	}
 	if s.cfg.IsTokenAuth() && !githubauth.IsFineGrainedToken(tok) {
-		return githubapp.Client{}, "", errors.New("token mode requires a fine-grained personal access token (github_pat_...): run agy-orchestrator login --token")
+		hint := "agy-orchestrator login --token"
+		if s.cfg.AccountID != "" {
+			hint = fmt.Sprintf("agy-orchestrator login --account %s --token", s.cfg.AccountID)
+		}
+		return githubapp.Client{}, "", errors.New("token mode requires a fine-grained personal access token (github_pat_...): run " + hint)
 	}
 	if !s.cfg.IsTokenAuth() && githubauth.IsFineGrainedToken(tok) {
-		return githubapp.Client{}, "", errors.New("app mode requires a login through the App, which limits it to the App's permissions, and the saved login is a personal access token: run agy-orchestrator login")
+		hint := "agy-orchestrator login"
+		if s.cfg.AccountID != "" {
+			hint = fmt.Sprintf("agy-orchestrator login --account %s", s.cfg.AccountID)
+		}
+		return githubapp.Client{}, "", errors.New("app mode requires a login through the App, which limits it to the App's permissions, and the saved login is a personal access token: run " + hint)
 	}
 	me, err := s.Me()
 	if err != nil {
 		return githubapp.Client{}, "", err
 	}
 	if !strings.EqualFold(me.Login, s.cfg.Owner) {
-		return githubapp.Client{}, "", fmt.Errorf("the GitHub login is %s's, but the App config's owner is %s: log in as %s",
+		if s.cfg.AccountID != "" {
+			return githubapp.Client{}, "", fmt.Errorf("the GitHub login for account %s is %s's, but the account's owner is %s: log in as %s",
+				s.cfg.AccountID, me.Login, s.cfg.Owner, s.cfg.Owner)
+		}
+		return githubapp.Client{}, "", fmt.Errorf("the GitHub login is %s's, but the account's owner is %s: log in as %s",
 			me.Login, s.cfg.Owner, s.cfg.Owner)
 	}
 	return githubapp.Client{Auth: "Bearer " + tok, API: s.cfg.API}, tok, nil

@@ -1,9 +1,11 @@
 // Command agy-orchestrator decides when work starts and moves it along.
 //
 //	agy-orchestrator init               make this machine's folders and first configs, keeping what is there
+//	agy-orchestrator account list | add | set | remove
+//	                                    list, add, update, or remove GitHub accounts in accounts/<id>.json
 //	agy-orchestrator repo set | infer | issues | coderabbit | coderabbit-deep | coderabbit-verify | sync
 //	                                    change a repo's settings, infer its toolchain, take its GitHub issues, toggle CodeRabbit review, deep review or verify, or sync repos
-//	agy-orchestrator app set            change the App config
+//	agy-orchestrator app set            change shared GitHub defaults in github-app.json
 //	agy-orchestrator jira set | test    test Jira's details, and save them
 //	agy-orchestrator jira on | off      take Jira's tickets, or stop, keeping its settings
 //	agy-orchestrator teams set | test   send a test card to Teams, and save the webhook URL
@@ -44,6 +46,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -73,7 +76,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/resolve"
 )
 
-const usageText = "usage: agy-orchestrator init [--client-id ID --owner LOGIN | --token --owner LOGIN] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit|coderabbit-deep|coderabbit-verify NAME on|off | repo sync [--refresh] | app set [flags] | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|orchestrator | agy-rules [--write] | hydrator status|set|mcp sync|status|set [flags] | notify | doctor | start [serve's flags] | stop | page [--print] | pause [ID] | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--token] | logout | whoami | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
+const usageText = "usage: agy-orchestrator init [--account ID] [--client-id ID --owner LOGIN | --token --owner LOGIN] | account list|add|set|remove [flags] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit|coderabbit-deep|coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh] | app set [--max-rounds N] [--cap-label LABEL] [--review-bot BOT]... | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|account ID|orchestrator | agy-rules [--write] | hydrator status|set|mcp sync|status|set [flags] | notify | doctor | start [serve's flags] | stop | page [--print] | pause [ID] | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--account ID] [--token] | logout [--account ID] | whoami [--account ID] | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
 
 // commands are the orchestrator's commands, by name, which the runbook's
 // Commands table lists, each, and no other.
@@ -81,7 +84,7 @@ func commands() map[string]func([]string) (int, error) {
 	return map[string]func([]string) (int, error){"tick": tickCmd, "serve": serveCmd, "list": listCmd, "retry": retryCmd,
 		"approve": approveCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoamiCmd, "init": initCmd, "doctor": doctorCmd,
 		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
-		"app": appCmd, "edit": editCmd, "jira": jiraCmd, "teams": teamsCmd, "schedule": scheduleCmd, "model": modelCmd, "show": showCmd, "cancel": cancelCmd,
+		"account": accountCmd, "app": appCmd, "edit": editCmd, "jira": jiraCmd, "teams": teamsCmd, "schedule": scheduleCmd, "model": modelCmd, "show": showCmd, "cancel": cancelCmd,
 		"adopt": adoptCmd, "drop": dropCmd, "usage": usageCmd,
 		"agy-rules": agyRulesCmd, "hydrator": hydratorCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
@@ -147,24 +150,49 @@ func newFlags(name string) (*flag.FlagSet, *env) {
 	return fs, e
 }
 
-// loginFile is the owner's login file, for every command: --github-login
-// when given, or else configured, the one the App config names. So the
-// login the orchestrator acts with is the one login saved.
-func (e *env) loginFile(configured string) string {
-	if e.loginPath != "" {
+// loginFile is the owner's login file: --github-login when given and at most
+// one account is configured, or else configured, the account's login file.
+func (e *env) loginFile(configured string, totalAccounts int) string {
+	if e.loginPath != "" && totalAccounts <= 1 {
 		return app.ExpandHome(e.loginPath)
 	}
 	return configured
 }
 
-// appConfig loads the App config, with the login file loginFile names.
-func (e *env) appConfig() (app.Config, error) {
-	ac, err := app.Load(e.appPath)
-	if err != nil {
-		return ac, err
+func (e *env) applySingleLoginOverride(ac app.Config, totalAccounts int) app.Config {
+	if e.loginPath != "" && totalAccounts <= 1 {
+		ac.Login = app.ExpandHome(e.loginPath)
 	}
-	ac.Login = e.loginFile(ac.LoginPath())
-	return ac, nil
+	return ac
+}
+
+// registry loads the GitHub defaults and all accounts beside e.appPath.
+func (e *env) registry() (app.Registry, error) {
+	return app.LoadRegistry(e.appPath)
+}
+
+// resolveTargetAccount resolves an explicit --account flag or auto-selects the
+// sole account file in accounts/. It fails closed when 0 or 2+ accounts exist
+// and accountID is omitted.
+func (e *env) resolveTargetAccount(accountID string) (string, string, error) {
+	if accountID != "" {
+		if !app.ValidAccountID(accountID) {
+			return "", "", fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", accountID)
+		}
+		return accountID, app.AccountPath(e.appPath, accountID), nil
+	}
+	ids, err := listAccountFiles(app.AccountsDir(e.appPath))
+	if err != nil {
+		return "", "", err
+	}
+	switch len(ids) {
+	case 0:
+		return "", "", fmt.Errorf("%w: run agy-orchestrator init or agy-orchestrator account add", app.ErrNoAccounts)
+	case 1:
+		return ids[0], app.AccountPath(e.appPath, ids[0]), nil
+	default:
+		return "", "", fmt.Errorf("%w (%s)", app.ErrAccountRequired, strings.Join(ids, ", "))
+	}
 }
 
 // dirs resolves the two roots, which must be separate: the worker writes
@@ -193,9 +221,12 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ac, err := e.appConfig()
+	reg, err := e.registry()
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(reg.Order) == 0 {
+		return nil, nil, fmt.Errorf("%w: run agy-orchestrator init or agy-orchestrator account add", app.ErrNoAccounts)
 	}
 	dirs, err := e.dirs()
 	if err != nil {
@@ -221,14 +252,14 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		}
 	}
 	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
-	sourcesFn := sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP)
+	sourcesFn := sourcesWithHTTP(e.orchPath, c, reg, e.registry, e.applySingleLoginOverride, e.passRepoResolver, e.jiraHTTP)
 	plansDir := filepath.Join(dirs.Outputs.State, layout.PlansDir)
 	fallbackHyd := newUnifiedHydrator(unifiedHydratorOptions{
 		orchPath:    e.orchPath,
 		baseConfig:  c,
 		ctxStore:    ctxStore,
 		sourcesFn:   sourcesFn,
-		ghClientFn:  e.githubAPIClient,
+		ghAPIFor:    e.githubAPIForRepo,
 		localBlob:   localBlobLookup(e.repoConfigs, dirs.Outputs.State),
 		catalogPath: hydrator.MCPCatalogPath(dirs.Own),
 		plansDir:    plansDir,
@@ -240,7 +271,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	o := &orchestrator.Orchestrator{
 		Table:               store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Queue:               queue.Dir{Root: e.queueDir, Lock: e.queueLock},
-		GitHub:              githubFlows{ac: ac, loadApp: e.appConfig, repos: repos, dirs: dirs},
+		GitHub:              githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs},
 		Sources:             sourcesFn,
 		Repos:               repos,
 		RepoList:            e.repoConfigs,
@@ -276,11 +307,35 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	return o, release, nil
 }
 
-func (e *env) githubAPIClient(ctx context.Context) (tickets.API, error) {
-	ac, err := e.appConfig()
+func (e *env) githubAPIForRepo(ctx context.Context, owner, repo string) (tickets.API, error) {
+	overrides := e.readGitHubRepos()
+	var match *githubRepo
+	for i := range overrides {
+		g := overrides[i]
+		if g.FullName != "" {
+			o, r, ok := strings.Cut(g.FullName, "/")
+			if ok && strings.EqualFold(o, owner) && strings.EqualFold(r, repo) {
+				match = &g
+				break
+			}
+		}
+		if o, r, err := app.GitHubRepo(g.CloneURL); err == nil && strings.EqualFold(o, owner) && strings.EqualFold(r, repo) {
+			match = &g
+			break
+		}
+	}
+	if match == nil || match.Ambiguous || match.Account == "" {
+		return nil, nil
+	}
+	reg, err := e.registry()
 	if err != nil {
 		return nil, err
 	}
+	ac, err := reg.ResolveForRepo(*match)
+	if err != nil {
+		return nil, err
+	}
+	ac = e.applySingleLoginOverride(ac, len(reg.Order))
 	client, _, err := app.NewSession(ac).Client(ctx)
 	if err != nil {
 		return nil, err
@@ -288,88 +343,112 @@ func (e *env) githubAPIClient(ctx context.Context) (tickets.API, error) {
 	return client, nil
 }
 
-// githubFlows is the orchestrator's side of publishing and review rounds.
+// githubFlows is the orchestrator's side of publishing and review rounds,
+// resolving each operation deterministically against the pinned record account
+// or bound repository account and failing closed when unbound or unknown.
 type githubFlows struct {
-	ac      app.Config
-	loadApp func() (app.Config, error)
+	reg     app.Registry
+	loadReg func() (app.Registry, error)
+	loginOf func(app.Config, int) app.Config
 	repos   func(string) (repoconfig.Config, error)
 	dirs    flow.Dirs
 }
 
-func (g githubFlows) currentApp() app.Config {
-	if g.loadApp != nil {
-		if fresh, err := g.loadApp(); err == nil {
-			return fresh
-		}
+func (g githubFlows) currentRegistry() (app.Registry, error) {
+	if g.loadReg != nil {
+		return g.loadReg()
 	}
-	return g.ac
+	return g.reg, nil
 }
 
-func (g githubFlows) Publish(ctx context.Context, t task.Task) (flow.Published, error) {
-	cfg, err := g.repos(t.Repo)
+func (g githubFlows) resolve(repo, pinnedAccount string) (app.Config, repoconfig.Config, error) {
+	cfg, err := g.repos(repo)
+	if err != nil {
+		return app.Config{}, repoconfig.Config{}, err
+	}
+	account := cmp.Or(pinnedAccount, cfg.Account)
+	if account == "" {
+		return app.Config{}, repoconfig.Config{}, fmt.Errorf("%w: repo %s has no bound GitHub account; bind one with agy-orchestrator repo set %s --account ID", app.ErrUnboundAccount, repo, repo)
+	}
+	reg, err := g.currentRegistry()
+	if err != nil {
+		return app.Config{}, repoconfig.Config{}, err
+	}
+	ac, err := reg.ResolveAccount(account)
+	if err != nil {
+		return app.Config{}, repoconfig.Config{}, err
+	}
+	if g.loginOf != nil {
+		ac = g.loginOf(ac, len(reg.Order))
+	}
+	return ac, cfg, nil
+}
+
+func (g githubFlows) Publish(ctx context.Context, account string, t task.Task) (flow.Published, error) {
+	ac, cfg, err := g.resolve(t.Repo, cmp.Or(account, t.RepoConfig.Account))
 	if err != nil {
 		return flow.Published{}, err
 	}
-	return flow.Publish(ctx, g.currentApp(), t, cfg, g.dirs)
+	return flow.Publish(ctx, ac, t, cfg, g.dirs)
 }
 
-func (g githubFlows) PublishedPR(ctx context.Context, t task.Task) (int, string, error) {
+func (g githubFlows) PublishedPR(ctx context.Context, account string, t task.Task) (int, string, error) {
 	if t.Repo == "" {
 		return 0, "", nil
 	}
-	cfg, err := g.repos(t.Repo)
+	ac, cfg, err := g.resolve(t.Repo, cmp.Or(account, t.RepoConfig.Account))
 	if err != nil {
 		return 0, "", err
 	}
-	return flow.PublishedPR(ctx, g.currentApp(), t, cfg, g.dirs)
+	return flow.PublishedPR(ctx, ac, t, cfg, g.dirs)
 }
 
-func (g githubFlows) PlanRound(ctx context.Context, repo string, number int, risk string) (flow.Plan, error) {
-	cfg, err := g.repos(repo)
+func (g githubFlows) PlanRound(ctx context.Context, repo, account string, number int, risk string) (flow.Plan, error) {
+	ac, cfg, err := g.resolve(repo, account)
 	if err != nil {
 		return flow.Plan{}, err
 	}
-	return flow.PlanRoundWith(ctx, g.currentApp(), cfg, g.dirs, number, flow.RoundOptions{Risk: risk})
+	return flow.PlanRoundWith(ctx, ac, cfg, g.dirs, number, flow.RoundOptions{Risk: risk})
 }
 
-func (g githubFlows) ObservePR(ctx context.Context, repo string, number int) (flow.PRReviewObservation, error) {
-	cfg, err := g.repos(repo)
+func (g githubFlows) ObservePR(ctx context.Context, repo, account string, number int) (flow.PRReviewObservation, error) {
+	ac, cfg, err := g.resolve(repo, account)
 	if err != nil {
 		return flow.PRReviewObservation{}, err
 	}
-	return flow.ObservePR(ctx, g.currentApp(), cfg, g.dirs, number)
+	return flow.ObservePR(ctx, ac, cfg, g.dirs, number)
 }
 
-func (g githubFlows) HandOff(ctx context.Context, repo string, number int, why string) error {
-	cfg, err := g.repos(repo)
+func (g githubFlows) HandOff(ctx context.Context, repo, account string, number int, why string) error {
+	ac, cfg, err := g.resolve(repo, account)
 	if err != nil {
 		return err
 	}
-	return flow.HandOff(ctx, g.currentApp(), cfg, g.dirs, number, why)
+	return flow.HandOff(ctx, ac, cfg, g.dirs, number, why)
 }
 
-func (g githubFlows) State(ctx context.Context, repo string, number int) (flow.PRState, error) {
-	cfg, err := g.repos(repo)
+func (g githubFlows) State(ctx context.Context, repo, account string, number int) (flow.PRState, error) {
+	ac, cfg, err := g.resolve(repo, account)
 	if err != nil {
 		return "", err
 	}
-	return flow.State(ctx, g.currentApp(), cfg, number)
+	return flow.State(ctx, ac, cfg, number)
 }
 
-func (g githubFlows) Adopt(ctx context.Context, repo string, number int, agentOpened bool) (resolve.PR, error) {
-	cfg, err := g.repos(repo)
+func (g githubFlows) Adopt(ctx context.Context, repo, account string, number int, agentOpened bool) (resolve.PR, error) {
+	ac, cfg, err := g.resolve(repo, account)
 	if err != nil {
 		return resolve.PR{}, err
 	}
-	return flow.Adopt(ctx, g.currentApp(), cfg, g.dirs, number, agentOpened)
+	return flow.Adopt(ctx, ac, cfg, g.dirs, number, agentOpened)
 }
 
-func (g githubFlows) Disconnect(ctx context.Context, repo string, number int) error {
-	cfg, err := g.repos(repo)
+func (g githubFlows) Disconnect(ctx context.Context, repo, account string, number int) error {
+	ac, cfg, err := g.resolve(repo, account)
 	if err != nil {
 		return err
 	}
-	return flow.Disconnect(ctx, g.currentApp(), cfg, number)
+	return flow.Disconnect(ctx, ac, cfg, number)
 }
 
 func pruneTarget(rec store.Record) flow.PruneTarget {
@@ -396,23 +475,54 @@ func activeRecord(rec store.Record) flow.ActiveRecord {
 	}
 }
 
-// login is the owner's login file, the one this orchestrator acts with.
+// login is the primary login file, used when naming a fallback credential path.
 func (e *env) login() string {
-	if ac, err := e.appConfig(); err == nil {
-		return ac.Login
+	if e.loginPath != "" {
+		return app.ExpandHome(e.loginPath)
 	}
-	return e.loginFile(app.ExpandHome(app.DefaultLogin))
+	if reg, err := e.registry(); err == nil && len(reg.Order) > 0 {
+		return reg.Accounts[reg.Order[0]].LoginPath()
+	}
+	return app.ExpandHome(app.DefaultLogin)
 }
 
-// credential names the GitHub credential of the owner's that the checks
-// can read when this process runs them: the login it acts with, or the one
-// the worker's guard would find.
+// accountLoginPaths returns the login file path for every configured account
+// (plus --github-login when set, or DefaultLogin when none are configured).
+func (e *env) accountLoginPaths() []string {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		p = filepath.Clean(p)
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	if e.loginPath != "" {
+		add(app.ExpandHome(e.loginPath))
+	}
+	if reg, err := e.registry(); err == nil {
+		for _, id := range reg.Order {
+			add(reg.Accounts[id].LoginPath())
+		}
+	}
+	if len(paths) == 0 {
+		add(app.ExpandHome(app.DefaultLogin))
+	}
+	return paths
+}
+
+// credential names a GitHub credential of the owner's that the checks
+// can read when this process runs them: any readable account login or cache,
+// or the primary login path when none exists yet.
 func (e *env) credential() string {
-	login := e.login()
-	if secret, ok := app.ReadableSecret(e.appPath, login); ok {
+	if secret, ok := app.ReadableSecret(e.appPath, e.loginPath); ok {
 		return secret
 	}
-	return login
+	return e.login()
 }
 
 // logLine prints one line to w, timestamped, without control characters: a

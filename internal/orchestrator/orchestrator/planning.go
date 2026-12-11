@@ -176,6 +176,7 @@ func sameRepos(a, b tickets.Ticket) bool {
 }
 
 func clearRepoScopedPlan(rec *store.Record) {
+	rec.Account = ""
 	rec.Discussion = nil
 	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
 	rec.PlanBaseSHA, rec.PlanTargets = "", nil
@@ -753,6 +754,7 @@ func (o *Orchestrator) applyMultiRepo(rec *store.Record, tk tickets.Ticket, now 
 		rec.Move(store.Waiting, tk.Unrouted, now)
 		return true, nil
 	}
+	o.pinAccount(rec)
 	return false, nil
 }
 

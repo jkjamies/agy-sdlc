@@ -175,9 +175,9 @@ func unwrapSource(s tickets.Source) tickets.Source {
 	return s
 }
 
-func findGitHubAPI(sources []tickets.Source) tickets.API {
+func findGitHubAPIFor(sources []tickets.Source, owner, repo string) tickets.API {
 	for _, s := range sources {
-		if gs, ok := unwrapSource(s).(tickets.GitHub); ok && gs.API != nil {
+		if gs, ok := unwrapSource(s).(tickets.GitHub); ok && gs.API != nil && strings.EqualFold(gs.Owner, owner) && strings.EqualFold(gs.Repository, repo) {
 			return gs.API
 		}
 	}
@@ -312,7 +312,7 @@ type unifiedHydratorOptions struct {
 	baseConfig  config
 	ctxStore    hydrator.Store
 	sourcesFn   func(context.Context) ([]tickets.Source, error)
-	ghClientFn  func(context.Context) (tickets.API, error)
+	ghAPIFor    func(ctx context.Context, owner, repo string) (tickets.API, error)
 	localBlob   func(context.Context, string, string, string, string) ([]byte, bool)
 	catalogPath string
 	plansDir    string
@@ -325,10 +325,10 @@ type unifiedHydratorOptions struct {
 }
 
 type unifiedHydrator struct {
-	h          hydrator.Hydrator
-	sourcesFn  func(context.Context) ([]tickets.Source, error)
-	ghClientFn func(context.Context) (tickets.API, error)
-	localBlob  func(context.Context, string, string, string, string) ([]byte, bool)
+	h         hydrator.Hydrator
+	sourcesFn func(context.Context) ([]tickets.Source, error)
+	ghAPIFor  func(ctx context.Context, owner, repo string) (tickets.API, error)
+	localBlob func(context.Context, string, string, string, string) ([]byte, bool)
 }
 
 func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
@@ -378,9 +378,9 @@ func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
 			MCP:         runner,
 			MCPCatalog:  catFn,
 		},
-		sourcesFn:  opts.sourcesFn,
-		ghClientFn: opts.ghClientFn,
-		localBlob:  opts.localBlob,
+		sourcesFn: opts.sourcesFn,
+		ghAPIFor:  opts.ghAPIFor,
+		localBlob: opts.localBlob,
 	}
 }
 
@@ -411,14 +411,30 @@ func (u *unifiedHydrator) hydrate(ctx context.Context, sourceName string, in hyd
 			in.GitHub = unavailableGitHubSource{err: unavail}
 		}
 	}
-	api := findGitHubAPI(sources)
-	if api == nil && u.ghClientFn != nil {
-		if c, cerr := u.ghClientFn(ctx); cerr == nil {
-			api = c
+	if len(sources) > 0 || u.ghAPIFor != nil || blobLookup != nil {
+		type cachedAPI struct {
+			api tickets.API
+			err error
 		}
-	}
-	if api != nil || blobLookup != nil {
-		in.GitHubRefs = githubRefAdapter{resolver: tickets.GitHubRefResolver{API: api, LocalBlob: blobLookup}}
+		cache := map[string]cachedAPI{}
+		apiFor := func(ctx context.Context, owner, repo string) (tickets.API, error) {
+			key := strings.ToLower(owner + "/" + repo)
+			if got, ok := cache[key]; ok {
+				return got.api, got.err
+			}
+			if api := findGitHubAPIFor(sources, owner, repo); api != nil {
+				cache[key] = cachedAPI{api: api}
+				return api, nil
+			}
+			if u.ghAPIFor != nil {
+				api, err := u.ghAPIFor(ctx, owner, repo)
+				cache[key] = cachedAPI{api: api, err: err}
+				return api, err
+			}
+			cache[key] = cachedAPI{}
+			return nil, nil
+		}
+		in.GitHubRefs = githubRefAdapter{resolver: tickets.GitHubRefResolver{APIFor: apiFor, LocalBlob: blobLookup}}
 	}
 	out, tel, err := u.h.HydrateAll(ctx, in)
 	sr, outcome := mcpStageRun(tel)

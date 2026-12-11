@@ -143,7 +143,7 @@ func TestAdoptAndDropWithTheOrchestratorStoppedAndOnThePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ac, err := e.appConfig()
+	reg, err := e.registry()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestAdoptAndDropWithTheOrchestratorStoppedAndOnThePage(t *testing.T) {
 	table := store.Dir{Root: filepath.Join(dirs.Own, "table")}
 	q := queue.Dir{Root: e.queueDir}
 	_, o, _, _ := pageEnv(t)
-	o.Table, o.Queue, o.Repos, o.RepoList, o.GitHub = table, q, repos, e.repoConfigs, githubFlows{ac: ac, repos: repos, dirs: dirs}
+	o.Table, o.Queue, o.Repos, o.RepoList, o.GitHub = table, q, repos, e.repoConfigs, githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs}
 	between := make(chan func() bool, 2)
 	do := act(o, q, between, nil, actionWait)
 	go func() {
@@ -340,14 +340,14 @@ func TestCancelPrePRWithTheOrchestratorStoppedAndOnThePage(t *testing.T) {
 	if err := table.Put(ghRec); err != nil {
 		t.Fatal(err)
 	}
-	ac, err := e.appConfig()
+	reg, err := e.registry()
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, o, _, _ := pageEnv(t)
 	o.Table, o.Queue, o.Repos, o.RepoList = table, q, e.loadRepo, e.repoConfigs
-	o.GitHub = githubFlows{ac: ac, repos: e.loadRepo, dirs: dirs}
-	o.Sources = sourcesWithHTTP(e.orchPath, cfg, ac, e.appConfig, e.passRepoResolver, testJiraHTTP)
+	o.GitHub = githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: e.loadRepo, dirs: dirs}
+	o.Sources = sourcesWithHTTP(e.orchPath, cfg, reg, e.registry, e.applySingleLoginOverride, e.passRepoResolver, testJiraHTTP)
 	o.Label = cfg.Label
 	between := make(chan func() bool, 2)
 	do := act(o, q, between, nil, time.Minute)

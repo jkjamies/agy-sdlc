@@ -3,11 +3,11 @@
 //	agy-worker run --task FILE
 //	    Check out the repo, let agy make the change, and verify it with the
 //	    repo's checks and a CodeRabbit review. Writes a result, a patch and logs.
-//	agy-worker publish --task FILE
+//	agy-worker publish --task FILE [--account ID]
 //	    Publish a verified result in the owner's name, through the GitHub App:
 //	    open the pull request for a new task, or push a resolve task's fixes
 //	    and answer its threads.
-//	agy-worker resolve --repo NAME --pr N [--sync]
+//	agy-worker resolve --repo NAME --pr N [--sync] [--account ID]
 //	    Plan a fix or base-sync round for an agent's pull request, as a task
 //	    file for run and publish, or hand the pull request to a person at the
 //	    round cap.
@@ -52,7 +52,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
-const usage = "usage: agy-worker run --task FILE | publish --task FILE | resolve --repo NAME --pr N [--sync] | serve [--queue DIR] [--concurrency N] | version  [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
+const usage = "usage: agy-worker run --task FILE | publish --task FILE [--account ID] | resolve --repo NAME --pr N [--sync] [--account ID] | serve [--queue DIR] [--concurrency N] | version  [--work DIR] [--state DIR] [--sandbox=true] [--app FILE]"
 
 // commands are the worker's commands, by name, which the runbook's
 // Commands table lists, each, and no other.

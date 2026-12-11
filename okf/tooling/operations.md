@@ -153,10 +153,11 @@ Every file setup writes changes from the CLI or the page, never by hand:
 
 | To change | From the CLI | On the page's Setup |
 |---|---|---|
-| the App's auth mode (`app` or `token`), client ID, owner, commit author or pull-request autonomous round cap (`max_rounds`, `5` by default, `1..15`) | `app set --mode app\|token --client-id ID --owner LOGIN --commit-author bot\|owner --max-rounds N` | GitHub, **Personal access token** switch and **The App's settings** |
-| a repo's base branch, model override, per-run check-fix/CodeRabbit/token/duration limits (`max_check_fixes`, `minor_threshold`, `max_tokens`, `max_duration`), or per-ticket spend ceilings (`spend_tokens`, `spend_reviews`) | `repo set NAME --base main --model M --max-check-fixes 5 --minor-threshold 3 --max-tokens 7500000 --max-duration 3h --spend-tokens 75000000 --spend-reviews 60` | Repos, **Settings** |
+| shared GitHub defaults (`review_bots`, `max_rounds`, `cap_label`) | `app set --max-rounds N --cap-label LABEL --review-bot BOT` | GitHub, **The App's settings** (single-account) |
+| GitHub accounts (add, list, update auth mode / client ID / owner / commit author / per-account overrides, or remove) | `account list`, `account add [ID] --owner LOGIN ...`, `account set ID ...`, `account remove ID [--force] [--delete-secrets]` | GitHub, **Personal access token** switch and **The App's settings** (single-account; use CLI for 2+ accounts) |
+| a repo's bound account, base branch, model override, per-run check-fix/CodeRabbit/token/duration limits (`max_check_fixes`, `minor_threshold`, `max_tokens`, `max_duration`), or per-ticket spend ceilings (`spend_tokens`, `spend_reviews`) | `repo set NAME --account ID --base main --model M --max-check-fixes 5 --minor-threshold 3 --max-tokens 7500000 --max-duration 3h --spend-tokens 75000000 --spend-reviews 60` | Repos, **Settings** |
 | a repo's inferred `setup` and `checks` from its current root files on GitHub | `repo infer NAME` | Repos, **Settings**, **Infer toolchain** |
-| the repositories synced from GitHub, or a personal access token's cached repository list | `repo sync [--refresh]` | GitHub, **Save** (or on `login` and `serve` startup) |
+| the repositories synced from GitHub, or a personal access token's cached repository list | `repo sync [--account ID] [--refresh]` | GitHub, **Save** (or on `login` and `serve` startup) |
 | a repo's clone URL, setup, checks, reviewers or sandbox | `repo set NAME --check "test=npm test"`, or `edit orchestrator` | **The config files** |
 | which of a repo's pull requests' checks a draft doesn't wait for, such as a flaky one | `repo set NAME --ignore-check "e2e"`, or `--no-ignore-checks` | **The config files** |
 | a repo's GitHub issues as tickets | `repo issues NAME on` or `off` | Repos, **Take its GitHub issues** |
@@ -171,7 +172,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | Jira's tickets taken, or not | `jira on` or `off` | Jira, **Stop taking Jira tickets** |
 | Microsoft Teams channel notifications | `teams set\|test\|on\|off` | Teams, **Post to Teams** switch and **Test and save** |
 | how many model calls and worker tasks run in parallel (`1..8`, `3` by default, capped independently) | `edit orchestrator` (`"max_concurrent"`), `--concurrency N` on `start` / `serve` (model pool in all modes, plus worker tasks with `--shared-user`), or `agy-worker serve --concurrency N` | **The config files** (`orchestrator.json`), then **Restart** |
-| anything else in a file | `edit app` or `edit orchestrator` | **The config files** |
+| anything else in a file | `edit app`, `edit account ID`, or `edit orchestrator` | **The config files** |
 | agy's rules, after a check it may run is added | `agy-rules --write` | **agy's rules**, **Add them** |
 
 A source turned off takes no new tickets, and those it took go on to the
@@ -203,10 +204,10 @@ The same steps, with what a managed machine changes, in order:
    [Machine setup](/tooling/machine-setup.md) describes, and installed on
    the target repos alone. Its client ID goes to `init`.
    - Where the organization's push rules accept only commits its people
-     author, `app set --commit-author owner`, or choose it in the page's
-     **The App's settings**.
+     author, `account set ID --commit-author owner`, or choose it in the page's
+     **The App's settings** (when a single account is configured).
    - Where GitHub isn't at `github.com`, set `web` and `api` with
-     `edit app` ([app](/modules/app.md)).
+     `edit account ID` ([app](/modules/app.md)).
 5. **The target repos' settings.** Repositories are discovered from the
    organization's GitHub App installation, and any per-repo switches or
    overrides live in `~/.agy-sdlc/orchestrator.json`, outside any checkout:
@@ -398,9 +399,10 @@ or a task running when you pause finishes. To pause a single active record into
 
 | Path | What | Safe to delete |
 |---|---|---|
-| `~/.agy-sdlc/github-app.json` | the App config: client ID, owner, review bots ([app](/modules/app.md)) | no |
-| `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, per-repo switches and overrides, interval, models, approval ([repoconfig](/modules/repoconfig.md)) | no |
-| `~/.agy-sdlc/secrets/` | your GitHub login (`github-user.json`), Jira token, Teams webhook URL (`teams-webhook`), and any webhook secrets, each mode 600 | no; `logout` forgets the login |
+| `~/.agy-sdlc/github-app.json` | shared GitHub defaults: `review_bots`, `max_rounds`, `cap_label` ([app](/modules/app.md)) | no |
+| `~/.agy-sdlc/accounts/<id>.json` | per-account GitHub configs (`id`, `auth_mode`, `client_id`, `owner`, `commit_author`, `api`, `web`, optional overrides) ([app](/modules/app.md)) | no |
+| `~/.agy-sdlc/orchestrator.json` | the orchestrator config: ticket sources, per-repo account bindings, switches and overrides, interval, models, approval ([repoconfig](/modules/repoconfig.md)) | no |
+| `~/.agy-sdlc/secrets/` | per-account GitHub logins (`github-user-<id>.json`) and token repo caches (`token-repos-<id>.json`), Jira token, Teams webhook URL (`teams-webhook`), and any webhook secrets, each mode 600 | no; `logout` forgets a login |
 | `~/.agy-sdlc/orchestrator/` | the orchestrator's own state: the task table in `table/`, publish records, each pull request's resolver state, cached ticket context in `context/` and discovered MCP catalog `hydrator-mcp.json` (`0600`) ([hydrator](/modules/hydrator.md)), locks, the page's link while it runs, and in `requests/` what the CLI asks of it while it runs, each request gone once answered | no |
 | `~/.agy-sdlc/queue/` | the tasks waiting, claimed and done, and `paused` while the work is paused ([queue](/modules/queue.md)) | no |
 | `~/.agy-sdlc/state/` | the worker's state: each run's outputs in `<task>/out/` (or `out.stage/` while a resumed run is in flight), including live `progress.json` snapshots while executing and final results, patches and logs (`agent-*.steps.log`, `review-*.ndjson`); active planning `<record>.progress.json` and step logs under `plans/`; agy's report schemas; locks | no; publishing reads the outputs, and a pass clears a record's `prune_days`, 14, after it finishes ([orchestrate](/workflows/orchestrate.md)) |
@@ -587,15 +589,16 @@ macOS user.
 
 | Command | What it does |
 |---|---|
-| `init [--client-id ID \| --token] [--owner LOGIN] [--work DIR]` | makes the folders and the first configs, keeping what is there, and prints agy's rules |
-| `repo set NAME [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=BOOL] [--coderabbit=BOOL] [--coderabbit-deep=BOOL] [--coderabbit-verify=BOOL] [--model M] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration D] [--spend-tokens N] [--spend-reviews N]` | changes a repo's settings in `orchestrator.json`; each list given takes the place of the one there |
+| `init [--account ID] [--client-id ID \| --token] [--owner LOGIN] [--work DIR]` | makes the folders, global defaults (`github-app.json`), initial account (`accounts/<id>.json`), and orchestrator config, keeping what is there, and prints agy's rules |
+| `account list\|add\|set\|remove` | lists, adds, updates, or removes GitHub accounts under `accounts/<id>.json` (`remove` refuses bound repos or active records unless `--force`, and keeps login/cache files unless `--delete-secrets`) ([app](/modules/app.md)) |
+| `repo set NAME [--account ID] [--base B] [--clone-url U] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=BOOL] [--coderabbit=BOOL] [--coderabbit-deep=BOOL] [--coderabbit-verify=BOOL] [--model M] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration D] [--spend-tokens N] [--spend-reviews N]` | changes a repo's settings (and binds/clears ambiguous account binding with `--account`) in `orchestrator.json`; each list given takes the place of the one there |
 | `repo infer NAME` | re-inspects a repo's root files on GitHub at its base branch and replaces its `setup` and `checks` in `orchestrator.json`, keeping every other setting ([repoconfig](/modules/repoconfig.md)) |
 | `repo issues NAME on\|off` | takes a repo's GitHub issues as tickets, or stops, keeping it, off, so the issues it took go on |
 | `repo coderabbit NAME on\|off` | turns local CodeRabbit CLI review and Ready-for-Review `@coderabbitai review` comment/wait on, or off (when verified changes open as drafts for you); target repos configure CodeRabbit-side `auto_review` manually (typically with draft auto-reviews off): existing positive review evidence on the head (including from Ready `auto_review` or a repo that left draft auto-reviews on) is recognized so `agy-sdlc` skips a duplicate ask, while manual `@coderabbitai review` comments still review later unreviewed heads regardless of automatic-review settings; holds from the next run ([repoconfig](/modules/repoconfig.md)) |
 | `repo coderabbit-deep NAME on\|off` | turns CodeRabbit CLI `--deep` on (default) or off for a repo's single-pass local CLI review while keeping `--fresh`; refuses changes while CodeRabbit review is off ([repoconfig](/modules/repoconfig.md)) |
 | `repo coderabbit-verify NAME on\|off` | turns PR-comment-only CodeRabbit Verify on or off for a repo: posts `@coderabbitai verify` at most once per medium/high-risk Ready pull request (skipping low-risk and untriaged adopted PRs) without blocking Step 2 reviewer handoff while CodeRabbit-side Verify setup remains manual per project; it holds from the next run ([repoconfig](/modules/repoconfig.md)) |
-| `repo sync [--refresh]` | syncs the repositories GitHub shows into `orchestrator.json`, keeping existing settings, and with `--refresh` drops a personal access token's cached listing first ([repoconfig](/modules/repoconfig.md)) |
-| `app set [--mode app\|token] [--client-id ID] [--owner LOGIN] [--commit-author bot\|owner] [--max-rounds N]` | changes the App config, or writes the first |
+| `repo sync [--account ID] [--refresh]` | syncs repositories across all configured accounts (or one account with `--account`) into `orchestrator.json`, preserving existing bindings, marking newly colliding repos unbound/`off: true`/`ambiguous: true`, and with `--refresh` drops token-mode cached listings first ([repoconfig](/modules/repoconfig.md)) |
+| `app set [--max-rounds N] [--cap-label LABEL] [--review-bot BOT]...` | changes the shared GitHub defaults in `github-app.json` |
 | `jira set\|test [--site URL] [--email E] [--project KEY]... [--cloud-id ID]` | tests Jira's details with Jira, and with `set` saves them; the token comes from a hidden prompt or standard input |
 | `jira on\|off` | takes Jira's tickets, or stops, keeping every setting and the token; the tickets it took go on |
 | `teams set\|test\|on\|off` | tests a Microsoft Teams Workflows webhook URL, and with `set` saves it; the URL comes from a hidden prompt or standard input, and `on` or `off` turns posting on or off while keeping the URL ([notify](/modules/notify.md)) |
@@ -603,11 +606,11 @@ macOS user.
 | `model set [--default M] [--plan M] [--hydrator M] [--rule "KIND RISK repo:NAME = M"]... [--no-rules]` | changes the default, the plan model, the hydrator model, the rules, or any of them, as the page's Agent models form does; a step or task run from then on is chosen so ([orchestrate](/workflows/orchestrate.md)) |
 | `model pick ID M\|auto` | picks a model for one ticket's runs from the next one, or with `auto` lets the rules choose again, as the record's page does: at once with the orchestrator stopped, or as a request it takes up between passes while it runs |
 | `schedule list\|set\|on\|off\|run\|remove` | lists, adds, updates, enables, pauses, runs or removes scheduled prompts in `orchestrator.json`; `schedule run ID` goes as a request while `serve` runs ([orchestrate](/workflows/orchestrate.md)) |
-| `edit app\|orchestrator` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
+| `edit app\|account ID\|orchestrator` | opens a config in `$VISUAL`, `$EDITOR` or `vi`, and saves it once the orchestrator would load it |
 | `agy-rules [--write] [--work DIR] [--agy-settings FILE]` | lists the rules agy needs, and with `--write` adds those its settings lack |
 | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N] [--max-tokens N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | shows or configures ticket context hydrator attachment limits, live MCP turn token ceiling (`max_tokens`), and opt-in exact `server/tool` MCP allowlists in `orchestrator.json`, or syncs/inspects `hydrator-mcp.json` |
 | `notify [on\|off]` | sends a test notification, or with `on` or `off` turns macOS notifications on or off |
-| `login [--token]` / `logout` / `whoami` | logs you in to GitHub through the App or with a personal access token, forgets the login here, or says whose it is |
+| `login [--account ID] [--token]` / `logout [--account ID]` / `whoami [--account ID]` | logs an account in to GitHub through its App or with a personal access token, forgets its login here, or says whose it is (`--account` required when 2+ accounts exist) |
 | `doctor [--work DIR] [--agy-settings FILE]` | checks everything, says how to fix each failure, and exits 1 while any remain |
 | `start [serve's flags]` | runs `serve --page` under launchd and opens the page; on a Mac |
 | `stop` | stops the job, and keeps it from starting at the next login, as the page's **Stop** does |
@@ -629,7 +632,7 @@ macOS user.
 | Command | What it does |
 |---|---|
 | `run --task FILE [--shared-user] [--keep-checkout]` | runs one task: the clone, agy, the checks and the review. Exits `0` when ready, `2` when it needs a person, `3` when unreviewed, `1` on failure |
-| `publish --task FILE` | publishes a verified result in your name: the pull request, or a fix round's push and replies |
-| `resolve --repo NAME --pr N [--sync] [--orchestrator FILE]` | plans a fix round or base sync from a pull request's review, or hands it off at the cap |
+| `publish --task FILE [--account ID] [--orchestrator FILE]` | publishes a verified result in the bound account's name: the pull request, or a fix round's push and replies |
+| `resolve --repo NAME --pr N [--sync] [--account ID] [--orchestrator FILE]` | plans a fix round or base sync from a pull request's review using the repo's bound account, or hands it off at the cap |
 | `serve [--queue DIR \| --connect SOCKET --owner-login FILE] [--shared-user] [--keep-checkout] [--concurrency N] [--idle D] [--once]` | takes tasks from the orchestrator's queue, up to `--concurrency` (3 by default, 1..8) in parallel, until stopped |
 | `version` | says which build this is |

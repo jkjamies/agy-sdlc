@@ -30,17 +30,25 @@ type configFile struct {
 }
 
 // configKinds are what edit takes.
-const configKinds = "app or orchestrator"
+const configKinds = "app, account ID, or orchestrator"
 
 // file is the config file of kind.
 func (e *env) file(kind, name string) (configFile, error) {
-	if name != "" {
-		return configFile{}, fmt.Errorf("%q is none of %s", kind, configKinds)
-	}
 	switch kind {
 	case "app":
+		if name != "" {
+			return configFile{}, fmt.Errorf("%q is none of %s", kind, configKinds)
+		}
 		return configFile{Kind: kind, Path: e.appPath, e: e}, nil
+	case "account":
+		if !app.ValidAccountID(name) {
+			return configFile{}, fmt.Errorf("account id %q must match ^[a-z0-9][a-z0-9-]{0,31}$", name)
+		}
+		return configFile{Kind: kind, Name: name, Path: app.AccountPath(e.appPath, name), e: e}, nil
 	case "orchestrator":
+		if name != "" {
+			return configFile{}, fmt.Errorf("%q is none of %s", kind, configKinds)
+		}
 		return configFile{Kind: kind, Path: e.orchPath, e: e}, nil
 	}
 	return configFile{}, fmt.Errorf("%q is none of %s", kind, configKinds)
@@ -48,21 +56,36 @@ func (e *env) file(kind, name string) (configFile, error) {
 
 // Title names the file for a person.
 func (f configFile) Title() string {
-	if f.Kind == "app" {
-		return "The App config"
+	switch f.Kind {
+	case "app":
+		return "The GitHub defaults"
+	case "account":
+		return "GitHub account " + f.Name
+	default:
+		return "The orchestrator config"
 	}
-	return "The orchestrator config"
 }
 
 // Read is the file as it is.
-func (f configFile) Read() ([]byte, error) { return os.ReadFile(f.Path) }
+func (f configFile) Read() ([]byte, error) {
+	if f.Kind == "account" {
+		if info, err := os.Lstat(f.Path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("account config %s must not be a symlink", f.Path)
+		}
+	}
+	return os.ReadFile(f.Path)
+}
 
 // check refuses b unless what reads the file would take it. Jira's site,
 // email, cloud ID and token file change only with Jira's own setup, which
 // tests the token with them, so the token goes nowhere it wasn't tested.
 func (f configFile) check(b []byte) error {
 	if f.Kind == "app" {
-		_, err := app.Parse(b, f.Path)
+		_, err := app.ParseDefaults(b, f.Path)
+		return err
+	}
+	if f.Kind == "account" {
+		_, err := app.ParseAccount(b, f.Name, f.Path)
 		return err
 	}
 	c, err := parseConfig(b, f.Path)
@@ -142,7 +165,11 @@ func (f configFile) replace(b []byte) error {
 		return err
 	}
 	path := f.Path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+	if f.Kind == "account" {
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("account config %s must not be a symlink", path)
+		}
+	} else if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
 	if !bytes.HasSuffix(b, []byte("\n")) {
@@ -159,7 +186,7 @@ func (f configFile) replace(b []byte) error {
 	return nil
 }
 
-const editUsage = "usage: agy-orchestrator edit app | edit orchestrator"
+const editUsage = "usage: agy-orchestrator edit app | edit account ID | edit orchestrator"
 
 // editCmd opens a config file in the owner's editor, and saves the edit
 // once what reads the file would take it. One it wouldn't is said, and
@@ -171,10 +198,16 @@ func editCmd(args []string) (int, error) {
 		return 1, err
 	}
 	pos = append(pos, fs.Args()...)
-	if len(pos) != 1 {
+	var kind, name string
+	switch {
+	case len(pos) == 1 && (pos[0] == "app" || pos[0] == "orchestrator"):
+		kind = pos[0]
+	case len(pos) == 2 && pos[0] == "account":
+		kind, name = pos[0], pos[1]
+	default:
 		return 1, errors.New(editUsage)
 	}
-	f, err := e.file(pos[0], "")
+	f, err := e.file(kind, name)
 	if err != nil {
 		return 1, err
 	}

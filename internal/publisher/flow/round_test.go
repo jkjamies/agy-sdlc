@@ -2689,7 +2689,7 @@ func TestNormalizeReviewSkippedReasonAndStandaloneRiskFallback(t *testing.T) {
 	f := &fakeGitHub{t: t, pr: readyOnGitHub()}
 	ac, cfg, dirs := appOn(t, f)
 	cfg.CodeRabbitVerify = true
-	if err := setPRRisk(dirs.pr("kw", 7), task.RiskHigh); err != nil {
+	if err := setPRMeta(dirs.pr("kw", 7), task.RiskHigh, ""); err != nil {
 		t.Fatal(err)
 	}
 	p, err := PlanRound(context.Background(), ac, cfg, dirs, 7)
@@ -2732,5 +2732,28 @@ func TestNormalizeReviewSkippedReasonAndStandaloneRiskFallback(t *testing.T) {
 	pHeld, err := PlanRound(context.Background(), acHeld, cfgHeld, dirsHeld, 7)
 	if err != nil || !pHeld.Promoted || !pHeld.Unlabeled {
 		t.Fatalf("PlanRound on held Ready PR after bare owner review = %+v, %v; want Promoted=true Unlabeled=true", pHeld, err)
+	}
+}
+
+func TestPRRecordPinsAccountAndRefusesMismatch(t *testing.T) {
+	f := &fakeGitHub{t: t, pr: readyOnGitHub(reviewedSummary())}
+	ac, cfg, dirs := appOn(t, f)
+	ac.AccountID = "alice-app"
+	cfg.Account = "alice-app"
+	cfg.CodeRabbitOff = true
+	if _, err := PlanRound(context.Background(), ac, cfg, dirs, 7); err != nil {
+		t.Fatalf("PlanRound(alice-app) = %v", err)
+	}
+	if got, err := dirs.PRAccount("kw", 7); err != nil || got != "alice-app" {
+		t.Fatalf("PRAccount() = %q, %v; want alice-app, nil", got, err)
+	}
+	// Attempting to operate on the pinned PR with a different account must fail closed.
+	other := ac
+	other.AccountID = "bob-token"
+	if _, err := PlanRound(context.Background(), other, cfg, dirs, 7); err == nil || !strings.Contains(err.Error(), "pinned to account alice-app") {
+		t.Fatalf("PlanRound(wrong account) = %v; want pinned-account refusal", err)
+	}
+	if _, err := Adopt(context.Background(), other, cfg, dirs, 7, true); err == nil || !strings.Contains(err.Error(), "pinned to account alice-app") {
+		t.Fatalf("Adopt(wrong account) = %v; want pinned-account refusal", err)
 	}
 }

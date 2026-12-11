@@ -45,11 +45,15 @@ func (c Config) RepoCachePath() string {
 }
 
 // RepoCachePathFor returns the repository-cache file path associated with a
-// login file path.
+// login file path. Standard per-account login files github-user-<id>.json map
+// to adjacent token-repos-<id>.json caches.
 func RepoCachePathFor(loginPath string) string {
 	base := strings.TrimSuffix(filepath.Base(loginPath), ".json")
 	if base == "" || base == "github-user" {
 		return filepath.Join(filepath.Dir(loginPath), "token-repos.json")
+	}
+	if id, ok := strings.CutPrefix(base, "github-user-"); ok && ValidAccountID(id) {
+		return filepath.Join(filepath.Dir(loginPath), "token-repos-"+id+".json")
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(loginPath)))
 	return filepath.Join(filepath.Dir(loginPath), "token-repos-"+hex.EncodeToString(sum[:6])+".json")

@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ghname"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
@@ -24,9 +25,10 @@ func initCmd(args []string) (int, error) {
 	home, _ := os.UserHomeDir()
 	fs, e := newFlags("init")
 	work := fs.String("work", filepath.Join(home, layout.HomeDirName, "work"), "the work root agy may write")
-	clientID := fs.String("client-id", "", "for a new App config: the GitHub App's client ID, on its settings page")
-	owner := fs.String("owner", "", "for a new App config: your GitHub login")
-	tokenMode := fs.Bool("token", false, "for a new App config: authenticate with a personal access token instead of a GitHub App")
+	accountID := fs.String("account", "", "account ID for the initial GitHub account; defaults to <owner>-<mode>")
+	clientID := fs.String("client-id", "", "for a new GitHub account: the GitHub App's client ID, on its settings page")
+	owner := fs.String("owner", "", "for a new GitHub account: your GitHub login")
+	tokenMode := fs.Bool("token", false, "for a new GitHub account: authenticate with a personal access token instead of a GitHub App")
 	for _, a := range args {
 		if name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); name == "repo" && strings.HasPrefix(a, "-") {
 			return 1, errors.New("init takes no --repo: take a repository's GitHub issues as tickets with agy-orchestrator repo issues NAME on")
@@ -37,6 +39,9 @@ func initCmd(args []string) (int, error) {
 	}
 	// Every answer is checked before anything is written, so a refusal
 	// leaves nothing half made.
+	if *accountID != "" && !app.ValidAccountID(*accountID) {
+		return 1, fmt.Errorf("--account %q must match ^[a-z0-9][a-z0-9-]{0,31}$", *accountID)
+	}
 	if *owner != "" && (!ghname.IsLogin(*owner) || len(secretscan.Found(*owner)) > 0) {
 		return 1, errors.New("--owner isn't a GitHub login: give the username your GitHub profile shows, without an @, such as octocat, or octocat_acme for an enterprise's managed user")
 	}
@@ -45,15 +50,32 @@ func initCmd(args []string) (int, error) {
 			return 1, fmt.Errorf("--client-id: %w", err)
 		}
 	}
-	newApp := false
+	newDefaults := false
 	switch _, err := os.Stat(e.appPath); {
 	case err == nil:
 	case !errors.Is(err, os.ErrNotExist):
 		return 1, err
-	case *owner == "" || (!*tokenMode && *clientID == ""):
-		return 1, fmt.Errorf("there is no App config at %s: give --client-id, the App's client ID (or --token), and --owner, your GitHub login", e.appPath)
 	default:
-		newApp = true
+		newDefaults = true
+	}
+	existingAccounts, err := listAccountFiles(app.AccountsDir(e.appPath))
+	if err != nil {
+		return 1, err
+	}
+	newAccount := len(existingAccounts) == 0
+	if newAccount && (*owner == "" || (!*tokenMode && *clientID == "")) {
+		return 1, fmt.Errorf("there is no GitHub account under %s: give --client-id, the App's client ID (or --token), and --owner, your GitHub login", app.AccountsDir(e.appPath))
+	}
+	initAccountID := ""
+	if newAccount {
+		mode := app.AuthApp
+		if *tokenMode {
+			mode = app.AuthToken
+		}
+		initAccountID = *accountID
+		if initAccountID == "" {
+			initAccountID = app.SuggestAccountID(*owner, mode)
+		}
 	}
 	settings := doctor.AgySettings(home)
 	w, err := resolved(*work)
@@ -79,22 +101,32 @@ func initCmd(args []string) (int, error) {
 		fmt.Printf("  made private: %s\n", dir)
 	}
 
-	if newApp {
-		cfg := map[string]any{"owner": *owner, "review_bots": []string{"coderabbitai[bot]"}}
-		if *tokenMode {
-			cfg["auth_mode"] = "token"
-		}
-		if *clientID != "" {
-			cfg["client_id"] = *clientID
-		}
+	if newDefaults {
+		cfg := map[string]any{"review_bots": []string{"coderabbitai[bot]"}}
 		if err := writeNew(e.appPath, cfg); err != nil {
 			return 1, err
 		}
-		fmt.Printf("App config: wrote %s.\n", e.appPath)
+		fmt.Printf("GitHub defaults: wrote %s.\n", e.appPath)
 	} else {
-		fmt.Printf("App config: kept %s.\n", e.appPath)
-		if *clientID != "" || *owner != "" {
-			fmt.Println("  --client-id and --owner are for a new one; edit the config to change it.")
+		fmt.Printf("GitHub defaults: kept %s.\n", e.appPath)
+	}
+	if newAccount {
+		acctCfg := map[string]any{"id": initAccountID, "owner": *owner}
+		if *tokenMode {
+			acctCfg["auth_mode"] = app.AuthToken
+		}
+		if *clientID != "" {
+			acctCfg["client_id"] = *clientID
+		}
+		acctPath := app.AccountPath(e.appPath, initAccountID)
+		if err := writeNew(acctPath, acctCfg); err != nil {
+			return 1, err
+		}
+		fmt.Printf("GitHub account: wrote %s.\n", acctPath)
+	} else {
+		fmt.Printf("GitHub accounts: kept %s (%s).\n", app.AccountsDir(e.appPath), strings.Join(existingAccounts, ", "))
+		if *clientID != "" || *owner != "" || *accountID != "" {
+			fmt.Println("  --account, --client-id and --owner are for initial setup; use agy-orchestrator account add or account set.")
 		}
 	}
 

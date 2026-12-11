@@ -70,6 +70,7 @@ func canReopenClosedRecord(existing store.Record, labels []string, repo string) 
 }
 
 func resetRecordForFound(rec *store.Record) {
+	rec.Account = ""
 	rec.Attempts, rec.Failures, rec.Replans, rec.Tokens, rec.Reviews = 0, 0, 0, 0, 0
 	rec.OwnerActivityAt, rec.RetryAfter = time.Time{}, time.Time{}
 	rec.Kind, rec.Risk, rec.Plan = "", "", ""
@@ -85,19 +86,28 @@ func resetRecordForFound(rec *store.Record) {
 // closed records, spawning multi-repo child records, and clearing repickup
 // suppression once a ticket leaves healthy source scans.
 type ticketIntake struct {
-	table Table
-	queue Queue
-	label string
-	now   func() time.Time
+	table      Table
+	queue      Queue
+	label      string
+	now        func() time.Time
+	accountFor func(string) string
 }
 
 func (o *Orchestrator) intakeService() ticketIntake {
 	return ticketIntake{
-		table: o.Table,
-		queue: o.Queue,
-		label: o.Label,
-		now:   o.Now,
+		table:      o.Table,
+		queue:      o.Queue,
+		label:      o.Label,
+		now:        o.Now,
+		accountFor: o.accountForRepo,
 	}
+}
+
+func (ti ticketIntake) resolveAccount(repo string) string {
+	if repo == "" || ti.accountFor == nil {
+		return ""
+	}
+	return ti.accountFor(repo)
 }
 
 func (o *Orchestrator) triggerLabel() string {
@@ -174,7 +184,7 @@ func (ti ticketIntake) intakeTicket(srcName, triggerLabel string, t tickets.Tick
 		primary.Repo = t.Repos[0]
 		primary.Repos = []string{t.Repos[0]}
 	}
-	rec := store.Record{ID: id, Source: srcName, Ticket: primary, Created: now}
+	rec := store.Record{ID: id, Source: srcName, Account: ti.resolveAccount(primary.Repo), Ticket: primary, Created: now}
 	rec.Move(store.Found, fmt.Sprintf("assigned to the owner and labeled %s", ti.label), now)
 	if err := ti.table.Put(rec); err != nil {
 		return err
@@ -216,6 +226,7 @@ func (ti ticketIntake) reopenPrimary(existing store.Record, t tickets.Ticket, tr
 	}
 	existing.Ticket = primary
 	resetRecordForFound(&existing)
+	existing.Account = ti.resolveAccount(primary.Repo)
 	existing.Move(store.Found, fmt.Sprintf("assigned to the owner and labeled %s", triggerLabel), now)
 	if err := ti.table.Put(existing); err != nil {
 		return existing, false, err
@@ -359,10 +370,11 @@ func (ti ticketIntake) spawnRepoRecord(parent store.Record, t tickets.Ticket, re
 		}
 		existing.Ticket = tk
 		resetRecordForFound(&existing)
+		existing.Account = ti.resolveAccount(repo)
 		existing.Move(store.Found, why, now)
 		return ti.table.Put(existing)
 	}
-	child := store.Record{ID: id, Source: parent.Source, Ticket: tk, Created: now}
+	child := store.Record{ID: id, Source: parent.Source, Account: ti.resolveAccount(repo), Ticket: tk, Created: now}
 	child.Move(store.Found, fmt.Sprintf("assigned to the owner and labeled %s (%s)", ti.label, repo), now)
 	return ti.table.Put(child)
 }

@@ -283,7 +283,7 @@ func (o *Orchestrator) finishRecord(ctx context.Context, before store.Record, re
 }
 
 func changed(a, b store.Record) bool {
-	return len(a.History) != len(b.History) || a.Ticket.Repo != b.Ticket.Repo ||
+	return len(a.History) != len(b.History) || a.Account != b.Account || a.Ticket.Repo != b.Ticket.Repo ||
 		a.Ticket.Title != b.Ticket.Title || a.Ticket.Body != b.Ticket.Body || !slices.Equal(a.Ticket.Labels, b.Ticket.Labels) ||
 		!slices.Equal(a.Ticket.Repos, b.Ticket.Repos) || !slices.Equal(a.Ticket.Components, b.Ticket.Components) ||
 		a.Linked != b.Linked || !slices.Equal(a.Notes, b.Notes) || a.HandOff != b.HandOff ||
@@ -382,6 +382,23 @@ func extractHydrateRun(sr *StageRun) (*StageRun, *StageRun, string) {
 		return nil, hRun, hOut
 	}
 	return &cp, hRun, hOut
+}
+
+func (o *Orchestrator) accountForRepo(repo string) string {
+	if repo == "" || o.Repos == nil {
+		return ""
+	}
+	cfg, err := o.Repos(repo)
+	if err != nil {
+		return ""
+	}
+	return cfg.Account
+}
+
+func (o *Orchestrator) pinAccount(rec *store.Record) {
+	if rec.Account == "" && rec.Ticket.Repo != "" {
+		rec.Account = o.accountForRepo(rec.Ticket.Repo)
+	}
 }
 
 func (o *Orchestrator) loadContext(recordID string) *ctxbundle.Bundle {

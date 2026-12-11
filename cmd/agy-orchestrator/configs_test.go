@@ -26,54 +26,62 @@ var fakeToken = "ghp_" + strings.Repeat("A1b2", 9)
 
 func TestAppSetChangesWhatItIsGivenAndKeepsTheRest(t *testing.T) {
 	e, _ := setupEnv(t, "")
-	if code, err := appCmd(append([]string{"set", "--commit-author", "owner", "--max-rounds", "12"}, cliFlags(e)...)); code != 0 || err != nil {
+	if code, err := appCmd(append([]string{"set", "--max-rounds", "12", "--cap-label", "owner-review"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("app set = %d, %v", code, err)
 	}
 	b, _ := os.ReadFile(e.appPath)
-	ac, err := app.Parse(b, e.appPath)
-	if err != nil || ac.CommitAuthor != "owner" || ac.MaxRounds != 12 || ac.ClientID != "Iv1.test" || ac.Owner != "jkjamies" || !strings.HasPrefix(ac.LoginPath(), filepath.Dir(e.orchPath)) {
-		t.Fatalf("after app set, the App config = %+v, %v", ac, err)
+	defs, err := app.ParseDefaults(b, e.appPath)
+	if err != nil || defs.MaxRounds != 12 || defs.CapLabel != "owner-review" || len(defs.ReviewBots) != 1 {
+		t.Fatalf("after app set, defaults = %+v, %v", defs, err)
 	}
-	if !strings.HasPrefix(strings.TrimSpace(string(b)), "{\n  \"client_id\"") {
+	if !strings.HasPrefix(strings.TrimSpace(string(b)), "{\n  \"review_bots\"") {
 		t.Errorf("the keys didn't keep their order:\n%s", b)
 	}
-	// A new owner, or client ID, needs a login of its own.
-	saveLogin(t, e, "jkjamies")
-	owner := "someone"
-	if said, err := e.setApp(appSettings{Owner: &owner}); err != nil || !strings.Contains(said, "Log in again, as someone") {
-		t.Errorf("a new owner = %q, %v", said, err)
-	}
-	b, _ = os.ReadFile(e.appPath)
 	for name, args := range map[string][]string{
 		"no setting":          {"set"},
-		"a name for an owner": {"set", "--owner", "Mona Lisa"},
-		"an @ before a login": {"set", "--owner", "@octocat"},
-		"a bad client ID":     {"set", "--client-id", "Iv23 li"},
-		"an empty client ID":  {"set", "--client-id", ""},
-		"an unknown author":   {"set", "--commit-author", "agent"},
 		"max-rounds zero":     {"set", "--max-rounds", "0"},
 		"max-rounds too high": {"set", "--max-rounds", "16"},
-		"no set":              {"--owner", "octocat"},
-		"an extra word":       {"set", "--owner", "octocat", "extra"},
+		"no set":              {"--max-rounds", "5"},
+		"an extra word":       {"set", "--max-rounds", "5", "extra"},
 	} {
 		if code, err := appCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
 			t.Errorf("app %s = %d, %v; want a refusal", name, code, err)
 		}
 		unchanged(t, e.appPath, b, "app "+name)
 	}
-	// With no App config yet, it takes both a client ID and an owner.
+	// Per-account settings live under account set.
+	saveLogin(t, e, "jkjamies")
+	owner := "someone"
+	if said, err := e.setAccount("jkjamies-app", accountSettings{Owner: &owner}); err != nil || !strings.Contains(said, "Log in again as someone") {
+		t.Errorf("a new owner = %q, %v", said, err)
+	}
+	acctPath := app.AccountPath(e.appPath, "jkjamies-app")
+	ab, _ := os.ReadFile(acctPath)
+	for name, args := range map[string][]string{
+		"no setting":          {"set", "jkjamies-app"},
+		"a name for an owner": {"set", "jkjamies-app", "--owner", "Mona Lisa"},
+		"an @ before a login": {"set", "jkjamies-app", "--owner", "@octocat"},
+		"a bad client ID":     {"set", "jkjamies-app", "--client-id", "Iv23 li"},
+		"an empty client ID":  {"set", "jkjamies-app", "--client-id", ""},
+		"an unknown author":   {"set", "jkjamies-app", "--commit-author", "agent"},
+		"max-rounds zero":     {"set", "jkjamies-app", "--max-rounds", "0"},
+		"max-rounds too high": {"set", "jkjamies-app", "--max-rounds", "16"},
+	} {
+		if code, err := accountCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
+			t.Errorf("account %s = %d, %v; want a refusal", name, code, err)
+		}
+		unchanged(t, acctPath, ab, "account "+name)
+	}
+	// With no defaults file yet, app set creates one with default review_bots.
 	if err := os.Remove(e.appPath); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.setApp(appSettings{Owner: &owner}); err == nil || !strings.Contains(err.Error(), "--client-id") {
-		t.Errorf("an owner alone, with no App config = %v", err)
-	}
-	id := "Iv23liNEW"
-	if _, err := e.setApp(appSettings{ClientID: &id, Owner: &owner}); err != nil {
+	r := 8
+	if _, err := e.setDefaults(defaultsSettings{MaxRounds: &r}); err != nil {
 		t.Fatal(err)
 	}
-	if ac, err := app.Load(e.appPath); err != nil || ac.ClientID != id || len(ac.ReviewBots) != 1 {
-		t.Errorf("the first App config = %+v, %v", ac, err)
+	if d, err := app.LoadDefaults(e.appPath); err != nil || d.MaxRounds != 8 || len(d.ReviewBots) != 1 {
+		t.Errorf("first defaults file = %+v, %v", d, err)
 	}
 }
 
@@ -178,10 +186,18 @@ func TestEditSavesAnEditOnlyOnceItLoads(t *testing.T) {
 		t.Error("a failed editor saved")
 	}
 	unchanged(t, f.Path, now, "a failed editor")
-	for _, args := range [][]string{{}, {"repo"}, {"app", "x"}, {"orchestrator", "x"}, {"files"}, {"repo", "a"}} {
+	for _, args := range [][]string{{}, {"repo"}, {"account"}, {"account", "BAD_ID"}, {"app", "x"}, {"orchestrator", "x"}, {"files"}, {"repo", "a"}} {
 		if code, err := editCmd(append(args, cliFlags(e)...)); code != 1 || err == nil {
 			t.Errorf("edit %q = %d, %v; want a refusal", args, code, err)
 		}
+	}
+	// edit account validates the account JSON against the file ID.
+	af, err := e.file("account", "jkjamies-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := af.Replace([]byte(`{"id":"wrong","client_id":"Iv1.test","owner":"jkjamies"}`)); err == nil {
+		t.Error("edit account accepted mismatched id")
 	}
 }
 

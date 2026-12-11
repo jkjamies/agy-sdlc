@@ -18,10 +18,10 @@ import (
 )
 
 const (
-	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--refresh]"
-	repoSyncUsage             = "usage: agy-orchestrator repo sync [--refresh]"
+	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh]"
+	repoSyncUsage             = "usage: agy-orchestrator repo sync [--account ID] [--refresh]"
 	repoInferUsage            = "usage: agy-orchestrator repo infer NAME"
-	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
+	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--account ID] [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
 	repoIssuesUsage           = "usage: agy-orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage       = "usage: agy-orchestrator repo coderabbit NAME on|off"
 	repoCodeRabbitDeepUsage   = "usage: agy-orchestrator repo coderabbit-deep NAME on|off"
@@ -56,10 +56,11 @@ func repoCmd(args []string) (int, error) {
 }
 
 // repoSyncCmd adds the repositories GitHub shows to the orchestrator config.
-// With --refresh, a token's cached listing is dropped first, to pick up
-// repositories made or granted since.
+// Without --account, it syncs all configured accounts and flags cross-account
+// collisions; with --account ID, it scopes sync and --refresh to that account.
 func repoSyncCmd(args []string) (int, error) {
 	fs, e := newFlags("repo sync")
+	accountFlag := fs.String("account", "", "sync only this GitHub account ID (omit to sync all configured accounts)")
 	refresh := fs.Bool("refresh", false, "list a token's repositories from GitHub again, not from the cache")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
@@ -73,20 +74,46 @@ func repoSyncCmd(args []string) (int, error) {
 		}
 		return 1, err
 	}
-	ac, err := e.appConfig()
+	reg, err := e.registry()
 	if err != nil {
 		return 1, err
 	}
-	if *refresh {
-		if err := app.NewSession(ac).RefreshRepos(); err != nil {
+	if *accountFlag != "" {
+		ac, err := reg.ResolveAccount(*accountFlag)
+		if err != nil {
 			return 1, err
+		}
+		if *refresh {
+			ac = e.applySingleLoginOverride(ac, len(reg.Order))
+			if err := app.NewSession(ac).RefreshRepos(); err != nil {
+				return 1, err
+			}
+		}
+	} else {
+		if len(reg.Order) == 0 {
+			return 1, fmt.Errorf("%w: run agy-orchestrator init or agy-orchestrator account add", app.ErrNoAccounts)
+		}
+		if *refresh {
+			for _, ac := range reg.AllConfigs() {
+				ac = e.applySingleLoginOverride(ac, len(reg.Order))
+				if err := app.NewSession(ac).RefreshRepos(); err != nil {
+					return 1, err
+				}
+			}
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, syncWait)
 	defer cancel()
-	if err := e.syncRepos(ctx); err != nil {
+	rep, err := e.syncReposFor(ctx, *accountFlag)
+	for _, amb := range rep.Ambiguous {
+		fmt.Printf("Warning: %s is visible to multiple accounts and left off; bind with agy-orchestrator repo set %s --account ID\n", printable(amb.Detail), printable(amb.Repo))
+	}
+	if rep.Deferred > 0 {
+		fmt.Printf("Note: deferred %d newly discovered repository binding(s) because not all configured accounts were synced; run agy-orchestrator repo sync to bind them.\n", rep.Deferred)
+	}
+	if err != nil {
 		return 1, err
 	}
 	fmt.Println("Synced the repositories GitHub shows into " + e.orchPath + ".")
@@ -145,6 +172,7 @@ func (w *wordList) Set(v string) error {
 }
 
 type repoSetFlags struct {
+	account          *string
 	base             *string
 	cloneURL         *string
 	setupCommands    commandList
@@ -167,6 +195,7 @@ type repoSetFlags struct {
 
 func bindRepoSetFlags(fs *flag.FlagSet) *repoSetFlags {
 	f := &repoSetFlags{
+		account:          fs.String("account", "", "GitHub account ID to bind this repository to"),
 		base:             fs.String("base", "", "the branch its pull requests go to"),
 		cloneURL:         fs.String("clone-url", "", "where to clone it from, over SSH"),
 		noIgnore:         fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks"),
@@ -195,7 +224,7 @@ func (f *repoSetFlags) validate(fs *flag.FlagSet) (bool, error) {
 	var flagErr error
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
-		case "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-deep", "coderabbit-verify", "model":
+		case "account", "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-deep", "coderabbit-verify", "model":
 			changed++
 			if fl.Name == "coderabbit-deep" {
 				deepSet = true
@@ -216,6 +245,10 @@ func (f *repoSetFlags) validate(fs *flag.FlagSet) (bool, error) {
 
 func (f *repoSetFlags) validateFlagBound(name string) error {
 	switch name {
+	case "account":
+		if !app.ValidAccountID(*f.account) {
+			return fmt.Errorf("--account %q must match ^[a-z0-9][a-z0-9-]{0,31}$", *f.account)
+		}
 	case "max-check-fixes":
 		if *f.maxCheckFixes < repoconfig.MinCheckFixes || *f.maxCheckFixes > repoconfig.MaxCheckFixes {
 			return fmt.Errorf("--max-check-fixes %d isn't between %d and %d", *f.maxCheckFixes, repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes)
@@ -247,6 +280,9 @@ func (f *repoSetFlags) validateFlagBound(name string) error {
 func (f *repoSetFlags) apply(fs *flag.FlagSet, g *githubRepo) {
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
+		case "account":
+			g.Account = *f.account
+			g.Ambiguous = false
 		case "base":
 			g.BaseBranch = *f.base
 			g.CustomBase = true
@@ -315,8 +351,29 @@ func repoSetCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	g, _ := e.findGitHubRepo(repo)
+	g, onDisk := e.findGitHubRepo(repo)
 	f.apply(fs, &g)
+	if flagSet(fs, "account") {
+		reg, rerr := e.registry()
+		if rerr != nil {
+			return 1, rerr
+		}
+		if _, rerr := reg.ResolveAccount(g.Account); rerr != nil {
+			return 1, rerr
+		}
+	} else if g.Ambiguous || (onDisk && g.Account == "") {
+		return 1, fmt.Errorf("repo %s has no bound GitHub account; pass --account ID", repo)
+	} else if !onDisk && g.Account == "" {
+		reg, rerr := e.registry()
+		if rerr != nil {
+			return 1, rerr
+		}
+		id, derr := reg.DefaultAccountID()
+		if derr != nil {
+			return 1, fmt.Errorf("bind repo %s to a GitHub account with --account ID: %w", repo, derr)
+		}
+		g.Account = id
+	}
 	if deepSet && g.CodeRabbitOff {
 		return 1, fmt.Errorf("CodeRabbit review is off for %s: enable it before changing --coderabbit-deep", repo)
 	}
@@ -337,6 +394,10 @@ func repoSetCmd(args []string) (int, error) {
 			cur = list[i]
 		}
 		f.apply(fs, &cur)
+		if cur.Account == "" && g.Account != "" {
+			cur.Account = g.Account
+			cur.Ambiguous = false
+		}
 		if deepSet && cur.CodeRabbitOff {
 			return nil, false, fmt.Errorf("CodeRabbit review is off for %s: enable it before changing --coderabbit-deep", repo)
 		}
@@ -580,10 +641,23 @@ func (e *env) takeIssues(repo string, on bool) (string, error) {
 	if !repoconfig.ValidName(repo) {
 		return "", fmt.Errorf("%q can't name a repo", repo)
 	}
+	ov, onDisk := e.findGitHubRepo(repo)
+	if on && onDisk {
+		reg, err := e.registry()
+		if err != nil {
+			return "", fmt.Errorf("can't use %s: %w", repo, err)
+		}
+		if _, err := reg.ResolveForRepo(ov); err != nil {
+			return "", fmt.Errorf("can't use %s: %w", repo, err)
+		}
+	}
 	cfg, cfgErr := e.loadRepo(repo)
 	if on {
 		if cfgErr != nil {
 			return "", fmt.Errorf("can't use %s: %w", repo, cfgErr)
+		}
+		if cfg.Account == "" {
+			return "", fmt.Errorf("can't use %s: no GitHub account bound; run agy-orchestrator repo set %s --account ID", repo, repo)
 		}
 		if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
 			return "", fmt.Errorf("%s's issues can't be tickets: %w", repo, err)

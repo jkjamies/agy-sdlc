@@ -650,7 +650,7 @@ func TestNothingPairsOneSavesSiteWithTheNextOnesToken(t *testing.T) {
 	if _, err := s.Jira(ctx, page.JiraForm{Site: first.URL, Email: "me@acme.com", Token: "old-token", Projects: "KW"}, true); err != nil {
 		t.Fatal(err)
 	}
-	build := sources(e.orchPath, config{}, app.Config{}, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
+	build := sources(e.orchPath, config{}, app.Registry{}, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
 		return func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil }
 	})
 	// A save of the next site, caught between writing its token and

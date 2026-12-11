@@ -50,22 +50,36 @@ const (
 
 // GitHubRefResolver deterministically resolves explicitly cited non-issue
 // GitHub URLs (pull requests, commits, and blob/<sha> permalinks) in O(1)
-// lookups per URL across any repository readable by API.
+// lookups per URL. When APIFor is set, each repository resolves strictly
+// through its bound account without cross-token fallback.
 type GitHubRefResolver struct {
 	API       API
+	APIFor    func(ctx context.Context, owner, repo string) (API, error)
 	LocalBlob func(ctx context.Context, owner, repo, sha, filePath string) ([]byte, bool)
+}
+
+func (r GitHubRefResolver) hasAPI() bool {
+	return r.APIFor != nil || r.API != nil
+}
+
+func (r GitHubRefResolver) apiFor(ctx context.Context, owner, repo string) (API, error) {
+	if r.APIFor != nil {
+		return r.APIFor(ctx, owner, repo)
+	}
+	return r.API, nil
 }
 
 // ResolveURLs resolves explicitly cited non-issue GitHub URLs (pull requests,
 // commits, and blob/<sha> permalinks) within strict per-kind count and size bounds.
 func (r GitHubRefResolver) ResolveURLs(ctx context.Context, urls []string) (GitHubRefData, error) {
 	var out GitHubRefData
-	if r.API == nil && r.LocalBlob == nil {
+	if !r.hasAPI() && r.LocalBlob == nil {
 		return out, nil
 	}
 	seenPR := map[string]bool{}
 	seenCommit := map[string]bool{}
 	seenBlob := map[string]bool{}
+	attemptedBlob := map[string]bool{}
 	prCount, commitCount, blobCount := 0, 0, 0
 	for _, raw := range urls {
 		if ctx.Err() != nil {
@@ -83,12 +97,20 @@ func (r GitHubRefResolver) ResolveURLs(ctx context.Context, urls []string) (GitH
 				out.ResolvedURLs = append(out.ResolvedURLs, trimmed)
 				continue
 			}
-			if prCount >= maxGitHubLinkedPRs || r.API == nil {
+			if prCount >= maxGitHubLinkedPRs || !r.hasAPI() {
+				continue
+			}
+			api, aerr := r.apiFor(ctx, owner, repo)
+			if aerr != nil {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("github PR %s/%s#%d: %v", owner, repo, num, aerr))
+				continue
+			}
+			if api == nil {
 				continue
 			}
 			seenPR[key] = true
 			prCount++
-			item, err := fetchGitHubPR(ctx, r.API, owner, repo, num)
+			item, err := fetchGitHubPR(ctx, api, owner, repo, num)
 			if err != nil {
 				out.Warnings = append(out.Warnings, fmt.Sprintf("github PR %s/%s#%d: %v", owner, repo, num, err))
 				continue
@@ -110,12 +132,20 @@ func (r GitHubRefResolver) ResolveURLs(ctx context.Context, urls []string) (GitH
 				out.ResolvedURLs = append(out.ResolvedURLs, trimmed)
 				continue
 			}
-			if commitCount >= maxGitHubCommits || r.API == nil {
+			if commitCount >= maxGitHubCommits || !r.hasAPI() {
+				continue
+			}
+			api, aerr := r.apiFor(ctx, owner, repo)
+			if aerr != nil {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("github commit %s/%s@%s: %v", owner, repo, shortCommit(sha), aerr))
+				continue
+			}
+			if api == nil {
 				continue
 			}
 			seenCommit[key] = true
 			commitCount++
-			item, err := fetchGitHubCommit(ctx, r.API, owner, repo, sha, trimmed)
+			item, err := fetchGitHubCommit(ctx, api, owner, repo, sha, trimmed)
 			if err != nil {
 				out.Warnings = append(out.Warnings, fmt.Sprintf("github commit %s/%s@%s: %v", owner, repo, shortCommit(sha), err))
 				continue
@@ -140,16 +170,22 @@ func (r GitHubRefResolver) ResolveURLs(ctx context.Context, urls []string) (GitH
 				out.ResolvedURLs = append(out.ResolvedURLs, trimmed)
 				continue
 			}
-			if blobCount >= maxGitHubBlobs {
+			if attemptedBlob[key] || blobCount >= maxGitHubBlobs {
 				continue
 			}
-			seenBlob[key] = true
-			blobCount++
-			item, err := r.fetchGitHubBlob(ctx, owner, repo, sha, decodedPath, startLine, endLine, trimmed)
+			item, attempted, err := r.fetchGitHubBlob(ctx, owner, repo, sha, decodedPath, startLine, endLine, trimmed)
+			if attempted {
+				attemptedBlob[key] = true
+				blobCount++
+			}
 			if err != nil {
 				out.Warnings = append(out.Warnings, fmt.Sprintf("github blob %s/%s@%s/%s: %v", owner, repo, shortCommit(sha), decodedPath, err))
 				continue
 			}
+			if !attempted {
+				continue
+			}
+			seenBlob[key] = true
 			out.Items = append(out.Items, item)
 			out.ResolvedURLs = append(out.ResolvedURLs, trimmed)
 		}
@@ -335,7 +371,7 @@ func fetchGitHubCommit(ctx context.Context, api API, owner, repo, sha, rawURL st
 	}, nil
 }
 
-func (r GitHubRefResolver) fetchGitHubBlob(ctx context.Context, owner, repo, sha, filePath string, startLine, endLine int, rawURL string) (GitHubRefItem, error) {
+func (r GitHubRefResolver) fetchGitHubBlob(ctx context.Context, owner, repo, sha, filePath string, startLine, endLine int, rawURL string) (GitHubRefItem, bool, error) {
 	var rawBytes []byte
 	if r.LocalBlob != nil {
 		if local, ok := r.LocalBlob(ctx, owner, repo, sha, filePath); ok {
@@ -343,8 +379,15 @@ func (r GitHubRefResolver) fetchGitHubBlob(ctx context.Context, owner, repo, sha
 		}
 	}
 	if rawBytes == nil {
-		if r.API == nil {
-			return GitHubRefItem{}, errors.New("no GitHub API client available")
+		api, err := r.apiFor(ctx, owner, repo)
+		if err != nil {
+			return GitHubRefItem{}, false, err
+		}
+		if api == nil {
+			if r.APIFor != nil {
+				return GitHubRefItem{}, false, nil
+			}
+			return GitHubRefItem{}, false, errors.New("no GitHub API client available")
 		}
 		var content struct {
 			Type     string `json:"type"`
@@ -357,19 +400,19 @@ func (r GitHubRefResolver) fetchGitHubBlob(ctx context.Context, owner, repo, sha
 			segs[i] = url.PathEscape(s)
 		}
 		apiPath := fmt.Sprintf("/repos/%s/%s/contents/%s?ref=%s", owner, repo, strings.Join(segs, "/"), url.QueryEscape(sha))
-		if err := r.API.Do(ctx, http.MethodGet, apiPath, nil, &content); err != nil {
-			return GitHubRefItem{}, err
+		if err := api.Do(ctx, http.MethodGet, apiPath, nil, &content); err != nil {
+			return GitHubRefItem{}, true, err
 		}
 		if content.Type != "file" || !strings.EqualFold(content.Encoding, "base64") {
-			return GitHubRefItem{}, fmt.Errorf("unsupported blob type %q (%s)", content.Type, content.Encoding)
+			return GitHubRefItem{}, true, fmt.Errorf("unsupported blob type %q (%s)", content.Type, content.Encoding)
 		}
 		if content.Size > maxGitHubRawBlob {
-			return GitHubRefItem{}, fmt.Errorf("blob exceeds %d-byte limit", maxGitHubRawBlob)
+			return GitHubRefItem{}, true, fmt.Errorf("blob exceeds %d-byte limit", maxGitHubRawBlob)
 		}
 		cleaned := strings.ReplaceAll(content.Content, "\n", "")
 		decoded, err := base64.StdEncoding.DecodeString(cleaned)
 		if err != nil {
-			return GitHubRefItem{}, err
+			return GitHubRefItem{}, true, err
 		}
 		rawBytes = decoded
 	}
@@ -395,7 +438,7 @@ func (r GitHubRefResolver) fetchGitHubBlob(ctx context.Context, owner, repo, sha
 		Title: title,
 		URL:   rawURL,
 		Body:  snippet,
-	}, nil
+	}, true, nil
 }
 
 func formatBlobWindow(text string, startLine, endLine int) string {

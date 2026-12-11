@@ -202,7 +202,7 @@ func (o *Orchestrator) drainNotes(ctx context.Context, rec *store.Record, source
 }
 
 func (o *Orchestrator) deliverHandOff(ctx context.Context, rec *store.Record) error {
-	err := o.GitHub.HandOff(ctx, rec.Ticket.Repo, rec.PR, rec.HandOff)
+	err := o.GitHub.HandOff(ctx, rec.Ticket.Repo, rec.Account, rec.PR, rec.HandOff)
 	if err == nil {
 		rec.HandOff, rec.PostAttempts = "", 0
 		return nil

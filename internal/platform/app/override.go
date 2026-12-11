@@ -16,6 +16,13 @@ import (
 // RepoOverride holds a repository's settings in the orchestrator config.
 type RepoOverride struct {
 	Repo string `json:"repo"` // a repo name
+	// Account names the bound GitHub account ID in accounts/<id>.json.
+	Account string `json:"account,omitempty"`
+	// FullName is the canonical OWNER/REPO on GitHub.
+	FullName string `json:"full_name,omitempty"`
+	// Ambiguous marks a newly discovered repository visible to two or more
+	// configured GitHub accounts until the owner binds one explicitly.
+	Ambiguous bool `json:"ambiguous,omitempty"`
 	// Off takes no new issues of the repo's, while those already taken go
 	// on to the end.
 	Off                bool                 `json:"off,omitempty"`
@@ -49,10 +56,22 @@ func (g RepoOverride) Complete() bool {
 	return g.CloneURL != "" && g.BaseBranch != ""
 }
 
-// FillShell populates empty clone_url, base_branch, setup, and checks from cfg.
+// FillShell populates empty account, full_name, clone_url, base_branch, setup,
+// and checks from cfg.
 func (g *RepoOverride) FillShell(cfg repoconfig.Config) {
+	if g.Account == "" && cfg.Account != "" {
+		g.Account = cfg.Account
+	}
+	if g.FullName == "" && cfg.FullName != "" {
+		g.FullName = cfg.FullName
+	}
 	if g.CloneURL == "" {
 		g.CloneURL = cfg.CloneURL
+	}
+	if g.FullName == "" && g.CloneURL != "" {
+		if o, r, err := GitHubRepo(g.CloneURL); err == nil {
+			g.FullName = o + "/" + r
+		}
 	}
 	if g.BaseBranch == "" {
 		g.BaseBranch = cfg.BaseBranch
@@ -67,7 +86,7 @@ func (g *RepoOverride) FillShell(cfg repoconfig.Config) {
 
 // HasSettings reports whether g carries any repository setting beyond its name and Off flag.
 func (g RepoOverride) HasSettings() bool {
-	return g.CloneURL != "" || g.BaseBranch != "" || g.IsSetUp() || g.Starred
+	return g.Account != "" || g.CloneURL != "" || g.BaseBranch != "" || g.IsSetUp() || g.Starred
 }
 
 // HasBaseSettings reports whether g carries any setup, checks, or owner
@@ -92,6 +111,15 @@ func (g RepoOverride) Validate() error {
 	if !repoconfig.ValidName(g.Repo) {
 		return fmt.Errorf("github repo %q isn't a valid repo name", g.Repo)
 	}
+	if g.Account != "" && !ValidAccountID(g.Account) {
+		return fmt.Errorf("github repo %s has invalid account id %q", g.Repo, g.Account)
+	}
+	if g.Ambiguous && g.Account != "" {
+		return fmt.Errorf("github repo %s cannot be both ambiguous and bound to account %s", g.Repo, g.Account)
+	}
+	if g.Ambiguous && !g.Off {
+		return fmt.Errorf("github repo %s is ambiguous across multiple accounts and must stay off until bound to an account", g.Repo)
+	}
 	base := repoconfig.Config{
 		Name:       g.Repo,
 		CloneURL:   "git@github.com:owner/" + g.Repo + ".git",
@@ -105,6 +133,12 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 	cfg := base
 	if cfg.Name == "" {
 		cfg.Name = g.Repo
+	}
+	if g.Account != "" {
+		cfg.Account = g.Account
+	}
+	if g.FullName != "" {
+		cfg.FullName = g.FullName
 	}
 	if g.CloneURL != "" {
 		cfg.CloneURL = g.CloneURL
@@ -193,20 +227,22 @@ func ReadRepoOverrides(orchPath string) ([]RepoOverride, error) {
 		return nil, err
 	}
 	var m struct {
-		Label       json.RawMessage `json:"label"`
-		Every       json.RawMessage `json:"every"`
-		MaxAttempts json.RawMessage `json:"max_attempts"`
-		PruneDays   json.RawMessage `json:"prune_days"`
-		GitHub      []RepoOverride  `json:"github"`
-		Jira        json.RawMessage `json:"jira"`
-		Teams       json.RawMessage `json:"teams"`
-		Schedules   json.RawMessage `json:"schedules"`
-		Models      json.RawMessage `json:"models"`
-		AgentModel  json.RawMessage `json:"agent_model"`
-		Approval    json.RawMessage `json:"approval"`
-		Webhooks    json.RawMessage `json:"webhooks"`
-		PickedUp    json.RawMessage `json:"picked_up"`
-		Notify      json.RawMessage `json:"notify"`
+		Label         json.RawMessage `json:"label"`
+		Every         json.RawMessage `json:"every"`
+		MaxAttempts   json.RawMessage `json:"max_attempts"`
+		MaxConcurrent json.RawMessage `json:"max_concurrent"`
+		PruneDays     json.RawMessage `json:"prune_days"`
+		GitHub        []RepoOverride  `json:"github"`
+		Jira          json.RawMessage `json:"jira"`
+		Teams         json.RawMessage `json:"teams"`
+		Schedules     json.RawMessage `json:"schedules"`
+		Models        json.RawMessage `json:"models"`
+		AgentModel    json.RawMessage `json:"agent_model"`
+		Approval      json.RawMessage `json:"approval"`
+		Webhooks      json.RawMessage `json:"webhooks"`
+		PickedUp      json.RawMessage `json:"picked_up"`
+		Notify        json.RawMessage `json:"notify"`
+		Hydrator      json.RawMessage `json:"hydrator"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -237,7 +273,9 @@ func ResolveOverride(nameOrFullName string, overrides []RepoOverride, pending ..
 	byFull := map[string]string{}
 	for _, g := range overrides {
 		byName[g.Repo] = g
-		if o, r, err := GitHubRepo(g.CloneURL); err == nil {
+		if g.FullName != "" {
+			byFull[strings.ToLower(g.FullName)] = g.Repo
+		} else if o, r, err := GitHubRepo(g.CloneURL); err == nil {
 			byFull[strings.ToLower(o+"/"+r)] = g.Repo
 		}
 	}
@@ -295,7 +333,10 @@ func (s Session) ResolveRepoWith(ctx context.Context, nameOrFullName string, ove
 	taken := map[string]bool{}
 	for _, g := range overrides {
 		byName[g.Repo] = g
-		if o, r, err := GitHubRepo(g.CloneURL); err == nil {
+		if g.FullName != "" {
+			byFull[strings.ToLower(g.FullName)] = g.Repo
+			taken[g.Repo] = true
+		} else if o, r, err := GitHubRepo(g.CloneURL); err == nil {
 			byFull[strings.ToLower(o+"/"+r)] = g.Repo
 			taken[g.Repo] = true
 		}
@@ -432,6 +473,8 @@ func (s Session) ResolveInstalled(ctx context.Context, name string, inst Install
 	}
 	cfg := repoconfig.Config{
 		Name:       name,
+		Account:    s.cfg.AccountID,
+		FullName:   inst.FullName,
 		CloneURL:   inst.CloneURL,
 		BaseBranch: inst.DefaultBranch,
 		Setup:      setup,

@@ -57,10 +57,14 @@ var (
 
 // Record is one piece of work.
 type Record struct {
-	ID     string         `json:"id"`
-	State  State          `json:"state"`
-	Source string         `json:"source"` // the ticket source's name
-	Ticket tickets.Ticket `json:"ticket"`
+	ID     string `json:"id"`
+	State  State  `json:"state"`
+	Source string `json:"source"` // the ticket source's name
+	// Account pins the bound GitHub account ID (accounts/<id>.json) that
+	// owns this work so active records and pull requests stay pinned to the
+	// identity that started them.
+	Account string         `json:"account,omitempty"`
+	Ticket  tickets.Ticket `json:"ticket"`
 	// Kind, Risk, Plan, PlanBaseSHA, PlanTargets, Questions and Discussion
 	// come from triage, planning and the ticket discussion loop.
 	Kind        string            `json:"kind,omitempty"`
@@ -879,7 +883,12 @@ func (d Dir) List() ([]Record, error) {
 		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
 			continue
 		}
-		r, ok, err := d.Get(strings.TrimSuffix(name, ".json"))
+		id := strings.TrimSuffix(name, ".json")
+		if name != strings.ToLower(name) {
+			bad = append(bad, fmt.Errorf("record %s: non-canonical filename %q", id, name))
+			continue
+		}
+		r, ok, err := d.Get(id)
 		if err != nil {
 			// One unreadable file doesn't hide every other record.
 			bad = append(bad, err)

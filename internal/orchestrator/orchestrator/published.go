@@ -128,7 +128,7 @@ func (o *Orchestrator) checkFixingPRClosed(ctx context.Context, rec *store.Recor
 		return false, nil
 	}
 	linkErr := o.link(ctx, rec, sources)
-	if state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR); err == nil {
+	if state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.Account, rec.PR); err == nil {
 		o.observePRBeforeClose(ctx, rec, state, now)
 		if closePR(rec, state, now) {
 			rec.Applied = ""
@@ -177,7 +177,7 @@ func (o *Orchestrator) handleLostTask(rec *store.Record, now time.Time) error {
 
 func (o *Orchestrator) stepVerified(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) error {
 	if rec.Task.Kind == task.KindResolve && rec.PR != 0 {
-		state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR)
+		state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.Account, rec.PR)
 		if err != nil {
 			return o.stepFailed(rec, "reading pull request state", publishFailures, err)
 		}
@@ -186,7 +186,7 @@ func (o *Orchestrator) stepVerified(ctx context.Context, rec *store.Record, sour
 			return o.link(ctx, rec, sources)
 		}
 	}
-	p, err := o.GitHub.Publish(ctx, rec.Task)
+	p, err := o.GitHub.Publish(ctx, rec.Account, rec.Task)
 	if errors.Is(err, flow.ErrAlreadyPublished) {
 		err = nil // a pass that published, then stopped before saving the record
 	}
@@ -293,7 +293,7 @@ func (o *Orchestrator) stepDropped(ctx context.Context, rec *store.Record, now t
 	if rec.PR == 0 {
 		return nil
 	}
-	state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR)
+	state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.Account, rec.PR)
 	if err != nil {
 		return nil
 	}
@@ -315,7 +315,7 @@ func (o *Orchestrator) stepPublishedOrWaiting(ctx context.Context, rec *store.Re
 	// Linking is a courtesy: GitHub links the pull request through
 	// "Closes" anyway. It never holds the review loop back.
 	linkErr := o.link(ctx, rec, sources)
-	state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.PR)
+	state, err := o.GitHub.State(ctx, rec.Ticket.Repo, rec.Account, rec.PR)
 	if err != nil {
 		return errors.Join(linkErr, o.readFailed(rec, err))
 	}
@@ -332,7 +332,7 @@ func (o *Orchestrator) stepPublishedOrWaiting(ctx context.Context, rec *store.Re
 		}
 		rec.RetryAfter = time.Time{}
 	}
-	plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.PR, taskRisk(rec.Risk))
+	plan, err := o.GitHub.PlanRound(ctx, rec.Ticket.Repo, rec.Account, rec.PR, taskRisk(rec.Risk))
 	acted := plan.Task != nil || plan.HandedOff || plan.Promoted || plan.MarkedReady || plan.Asked || plan.Unlabeled
 	if err != nil && !acted {
 		return errors.Join(linkErr, o.planRoundFailed(rec, err))
@@ -612,6 +612,9 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 	if err != nil {
 		return err
 	}
+	if rec.Account == "" && cfg.Account != "" {
+		rec.Account = cfg.Account
+	}
 	baseRef := cfg.BaseBranch
 	var schedBranch string
 	if rec.NoPR {
@@ -643,6 +646,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 		Issued:         o.Now(),
 	}
 	full := cfg.WithDefaults()
+	full.Account = cmp.Or(rec.Account, full.Account)
 	if err := full.Validate(); err != nil {
 		return fmt.Errorf("repo config %s: %w", cfg.Name, err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
@@ -570,7 +571,7 @@ type bypassedGH struct {
 	bypassed string
 }
 
-func (b *bypassedGH) Publish(_ context.Context, _ task.Task) (flow.Published, error) {
+func (b *bypassedGH) Publish(_ context.Context, _ string, _ task.Task) (flow.Published, error) {
 	return flow.Published{
 		PR: 7, URL: "https://github.com/o/r/pull/7", Commit: "abc",
 		Draft: true, HandedOff: true, Bypassed: b.bypassed,
@@ -758,4 +759,42 @@ func TestHeldDraftManuallyReadiedTransitionsOutOfWaiting(t *testing.T) {
 			t.Fatalf("after bare unlabel: fixFailures=%d tokens=%d; want 0, 0", got.FixFailures, got.Tokens)
 		}
 	})
+}
+
+func TestRecordPinsAccountAndPassesToGitHubFlows(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	boundAccount := "alice-app"
+	e.o.Repos = func(name string) (repoconfig.Config, error) {
+		return repoconfig.Config{
+			Name:       name,
+			Account:    boundAccount,
+			CloneURL:   "https://github.com/o/r.git",
+			BaseBranch: "main",
+			Budget:     task.Budget{MaxTokens: 750_000},
+			Spend:      e.spend,
+		}, nil
+	}
+	for range 3 {
+		e.tick(t)
+	}
+	rec := e.record(t)
+	if rec.Account != "alice-app" || rec.Task.RepoConfig.Account != "alice-app" {
+		t.Fatalf("queued record account = %q / task = %q; want alice-app", rec.Account, rec.Task.RepoConfig.Account)
+	}
+	// Changing the repo binding later must not unpin an already-started record.
+	boundAccount = "bob-token"
+	e.work(t, task.ReadyForPR, "clean")
+	e.tick(t)
+	e.want(t, store.Published)
+	if len(e.gh.publishAccounts) != 1 || e.gh.publishAccounts[0] != "alice-app" {
+		t.Fatalf("publishAccounts = %v; want [alice-app]", e.gh.publishAccounts)
+	}
+	e.tick(t)
+	if len(e.gh.stateAccounts) == 0 || e.gh.stateAccounts[0] != "alice-app" {
+		t.Fatalf("stateAccounts = %v; want alice-app", e.gh.stateAccounts)
+	}
+	if len(e.gh.planAccounts) == 0 || e.gh.planAccounts[0] != "alice-app" {
+		t.Fatalf("planAccounts = %v; want alice-app", e.gh.planAccounts)
+	}
 }

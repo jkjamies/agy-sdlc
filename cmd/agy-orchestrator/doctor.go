@@ -99,21 +99,34 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			add(doctor.Private(dir))
 		}
 	}
-	ac, appErr := app.Load(e.appPath)
-	if appErr != nil {
-		add(doctor.Result{Name: "App config", Status: doctor.Fail, Detail: appErr.Error(),
+	if _, defErr := app.LoadDefaults(e.appPath); defErr != nil {
+		add(doctor.Result{Name: "GitHub defaults", Status: doctor.Fail, Detail: defErr.Error(),
 			Fix: "agy-orchestrator init --client-id <the App's client ID> --owner <your GitHub login>"})
 	} else {
-		detail := "client " + ac.ClientID + ", owner " + ac.Owner
-		if ac.IsTokenAuth() {
-			detail = "personal access token, owner " + ac.Owner
-		}
-		add(doctor.Result{Name: "App config", Status: doctor.OK, Detail: detail})
-		login := e.loginCheck(ctx, ac)
-		add(login)
-		if login.Status != doctor.Fail {
-			ac.Login = e.loginFile(ac.LoginPath())
-			add(e.permissionsCheck(ctx, ac))
+		add(doctor.Result{Name: "GitHub defaults", Status: doctor.OK, Detail: e.appPath})
+	}
+	reg, regErr := e.registry()
+	switch {
+	case regErr != nil:
+		add(doctor.Result{Name: "GitHub accounts", Status: doctor.Fail, Detail: regErr.Error(),
+			Fix: "fix the files under " + app.AccountsDir(e.appPath) + " or run agy-orchestrator account list"})
+	case len(reg.Order) == 0:
+		add(doctor.Result{Name: "GitHub accounts", Status: doctor.Fail, Detail: "no GitHub accounts configured under " + app.AccountsDir(e.appPath),
+			Fix: "agy-orchestrator init --client-id <the App's client ID> --owner <your GitHub login>, or agy-orchestrator account add"})
+	default:
+		for _, id := range reg.Order {
+			ac, _ := reg.ResolveAccount(id)
+			ac = e.applySingleLoginOverride(ac, len(reg.Order))
+			detail := "client " + ac.ClientID + ", owner " + ac.Owner
+			if ac.IsTokenAuth() {
+				detail = "personal access token, owner " + ac.Owner
+			}
+			add(doctor.Result{Name: "account " + id, Status: doctor.OK, Detail: detail})
+			login := e.loginCheck(ctx, ac, len(reg.Order))
+			add(login)
+			if login.Status != doctor.Fail {
+				add(e.permissionsCheck(ctx, ac, len(reg.Order)))
+			}
 		}
 	}
 	root := filepath.Dir(e.orchPath)
@@ -159,6 +172,34 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for i, name := range repoNames {
+		if ov, hasOv := byName[name]; hasOv {
+			switch {
+			case ov.Ambiguous:
+				checked[i] = repoCheck{results: []doctor.Result{{
+					Name:   "repo " + name,
+					Status: doctor.Warn,
+					Detail: "visible to multiple GitHub accounts; disabled until bound to one account",
+					Fix:    "agy-orchestrator repo set " + name + " --account ID",
+				}}}
+				continue
+			case ov.Account == "":
+				checked[i] = repoCheck{results: []doctor.Result{{
+					Name:   "repo " + name,
+					Status: doctor.Warn,
+					Detail: "not bound to any GitHub account; operations against it fail closed",
+					Fix:    "agy-orchestrator repo set " + name + " --account ID",
+				}}}
+				continue
+			case regErr == nil && reg.Accounts[ov.Account].ID == "":
+				checked[i] = repoCheck{results: []doctor.Result{{
+					Name:   "repo " + name,
+					Status: doctor.Fail,
+					Detail: "bound to unknown GitHub account " + ov.Account,
+					Fix:    "agy-orchestrator repo set " + name + " --account ID",
+				}}}
+				continue
+			}
+		}
 		wg.Add(1)
 		go func(i int, name string) {
 			defer wg.Done()
@@ -171,7 +212,13 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			}
 			var results []doctor.Result
 			skipped := false
-			if appErr != nil || !ac.IsTokenAuth() || activeRepos[name] {
+			tokenAuth := false
+			if ov, hasOv := byName[name]; hasOv && regErr == nil {
+				if rac, rerr := reg.ResolveForRepo(ov); rerr == nil && rac.IsTokenAuth() {
+					tokenAuth = true
+				}
+			}
+			if !tokenAuth || activeRepos[name] {
 				results = e.reachCheck(ctx, name, cfg)
 			} else {
 				skipped = true
@@ -299,8 +346,26 @@ const maxPages = 10
 // job logs: an App made before the resolver read them lacks them, and then a
 // draft goes ready without waiting for its checks or fix rounds see only
 // check summaries.
-func (e *env) permissionsCheck(ctx context.Context, ac app.Config) doctor.Result {
-	const name = "App permissions"
+func accountCheckName(base, accountID string, total int) string {
+	if total > 1 && accountID != "" {
+		return base + " (" + accountID + ")"
+	}
+	return base
+}
+
+func accountLoginHint(accountID string, total int, token bool) string {
+	cmd := "agy-orchestrator login"
+	if total > 1 && accountID != "" {
+		cmd += " --account " + accountID
+	}
+	if token {
+		cmd += " --token"
+	}
+	return cmd
+}
+
+func (e *env) permissionsCheck(ctx context.Context, ac app.Config, total int) doctor.Result {
+	name := accountCheckName("App permissions", ac.AccountID, total)
 	const fix = "in the App's settings, under Permissions, set Actions, Checks and Commit statuses to Read-only, then approve the change on each installation"
 	const actionsFix = "in the App's settings, under Permissions, set Actions to Read-only, then approve the change on each installation"
 	if ac.IsTokenAuth() {
@@ -312,7 +377,7 @@ func (e *env) permissionsCheck(ctx context.Context, ac app.Config) doctor.Result
 	defer cancel()
 	client, _, err := app.NewSession(ac).Client(ask)
 	if err != nil {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login"}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: accountLoginHint(ac.AccountID, total, false)}
 	}
 	var lackingChecks, lackingActions []string
 	n := 0
@@ -364,50 +429,48 @@ func reads(level string) bool { return level == "read" || level == "write" }
 
 // loginCheck checks the owner's login: there, theirs, and taken by GitHub
 // as theirs, renewed first if it is due.
-func (e *env) loginCheck(ctx context.Context, ac app.Config) doctor.Result {
-	const name = "GitHub login"
-	login := e.loginFile(ac.LoginPath())
+func (e *env) loginCheck(ctx context.Context, ac app.Config, total int) doctor.Result {
+	name := accountCheckName("GitHub login", ac.AccountID, total)
+	loginHint := accountLoginHint(ac.AccountID, total, ac.IsTokenAuth())
+	login := ac.LoginPath()
 	store := githubauth.Store{Path: login}
 	t, err := store.Load()
 	if errors.Is(err, githubauth.ErrLoginNeeded) {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "no login at " + login, Fix: "agy-orchestrator login"}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "no login at " + login, Fix: loginHint}
 	} else if err != nil {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login"}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: loginHint}
 	}
 	if !strings.EqualFold(t.Login, ac.Owner) {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "the login is " + t.Login + "'s, and the App config's owner is " + ac.Owner,
-			Fix: "agy-orchestrator login, as " + ac.Owner}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "the login is " + t.Login + "'s, and account " + ac.AccountID + "'s owner is " + ac.Owner,
+			Fix: loginHint + ", as " + ac.Owner}
 	}
 	if ac.IsTokenAuth() && !githubauth.IsFineGrainedToken(t.Access) {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "token mode requires a fine-grained personal access token (github_pat_...)",
-			Fix: "agy-orchestrator login --token"}
+			Fix: accountLoginHint(ac.AccountID, total, true)}
 	}
 	if !ac.IsTokenAuth() && githubauth.IsFineGrainedToken(t.Access) {
 		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "the login is a personal access token, which app mode refuses",
-			Fix: "agy-orchestrator login, or agy-orchestrator app set --mode token"}
+			Fix: accountLoginHint(ac.AccountID, total, false) + ", or agy-orchestrator account set " + ac.AccountID + " --mode token"}
 	}
-	a, _, err := app.LoginApp(e.appPath)
-	if err != nil {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error()}
-	}
+	a := ac.GitHubApp()
 	ask, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
 	who, err := (githubauth.Source{App: a, Store: store}).Who(ask)
 	if err != nil {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login, or check the network"}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: loginHint + ", or check the network"}
 	}
 	if !strings.EqualFold(who, ac.Owner) {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "GitHub takes the login as " + who + "'s, and the App config's owner is " + ac.Owner,
-			Fix: "agy-orchestrator login, as " + ac.Owner}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: "GitHub takes the login as " + who + "'s, and account " + ac.AccountID + "'s owner is " + ac.Owner,
+			Fix: loginHint + ", as " + ac.Owner}
 	}
 	// Who renews a login that is due, and saves it: the one that lasts is
 	// the new one.
 	if t, err = store.Load(); err != nil {
-		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: "agy-orchestrator login"}
+		return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: loginHint}
 	}
 	if !t.RefreshExpires.IsZero() && time.Until(t.RefreshExpires) < 14*24*time.Hour {
 		return doctor.Result{Name: name, Status: doctor.Warn, Detail: who + "'s login ends " + t.RefreshExpires.Local().Format("2006-01-02"),
-			Fix: "agy-orchestrator login, before then"}
+			Fix: loginHint + ", before then"}
 	}
 	return doctor.Result{Name: name, Status: doctor.OK, Detail: who + ", taken by GitHub"}
 }
@@ -597,7 +660,12 @@ func (c config) activeRepoNames() []string {
 func (e *env) folders(work string) []string {
 	var dirs []string
 	seen := map[string]bool{}
-	for _, d := range []string{filepath.Dir(e.orchPath), filepath.Dir(e.appPath), filepath.Dir(e.login()), e.stateRoot, e.outputs, e.queueDir, work} {
+	candidates := []string{filepath.Dir(e.orchPath), filepath.Dir(e.appPath), app.AccountsDir(e.appPath)}
+	for _, p := range e.accountLoginPaths() {
+		candidates = append(candidates, filepath.Dir(p))
+	}
+	candidates = append(candidates, e.stateRoot, e.outputs, e.queueDir, work)
+	for _, d := range candidates {
 		if a, err := filepath.Abs(d); err == nil && !seen[a] {
 			seen[a] = true
 			dirs = append(dirs, a)
@@ -631,7 +699,16 @@ func (e *env) apart(work, settings string) error {
 			}
 		}
 	}
-	for _, f := range []struct{ what, path string }{{"--orchestrator", e.orchPath}, {"--app", e.appPath}, {"the login", e.login()}, {"agy's settings", settings}} {
+	checkFiles := []struct{ what, path string }{
+		{"--orchestrator", e.orchPath},
+		{"--app", e.appPath},
+		{"accounts directory", app.AccountsDir(e.appPath)},
+		{"agy's settings", settings},
+	}
+	for _, p := range e.accountLoginPaths() {
+		checkFiles = append(checkFiles, struct{ what, path string }{"the login", p})
+	}
+	for _, f := range checkFiles {
 		switch in, err := within(f.path, work); {
 		case err != nil:
 			return err

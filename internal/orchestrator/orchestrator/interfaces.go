@@ -30,15 +30,16 @@ type Queue interface {
 	Cancel(id string) (queue.CancelOutcome, error)
 }
 
-// GitHub is what the orchestrator does on GitHub, in the owner's name.
+// GitHub is what the orchestrator does on GitHub, in the owner's name, using
+// the pinned account when set or failing closed on unbound repos.
 type GitHub interface {
-	Publish(ctx context.Context, t task.Task) (flow.Published, error)
-	PlanRound(ctx context.Context, repo string, number int, risk string) (flow.Plan, error)
-	ObservePR(ctx context.Context, repo string, number int) (flow.PRReviewObservation, error)
-	State(ctx context.Context, repo string, number int) (flow.PRState, error)
-	HandOff(ctx context.Context, repo string, number int, why string) error
-	Adopt(ctx context.Context, repo string, number int, agentOpened bool) (resolve.PR, error)
-	Disconnect(ctx context.Context, repo string, number int) error
+	Publish(ctx context.Context, account string, t task.Task) (flow.Published, error)
+	PlanRound(ctx context.Context, repo, account string, number int, risk string) (flow.Plan, error)
+	ObservePR(ctx context.Context, repo, account string, number int) (flow.PRReviewObservation, error)
+	State(ctx context.Context, repo, account string, number int) (flow.PRState, error)
+	HandOff(ctx context.Context, repo, account string, number int, why string) error
+	Adopt(ctx context.Context, repo, account string, number int, agentOpened bool) (resolve.PR, error)
+	Disconnect(ctx context.Context, repo, account string, number int) error
 }
 
 // StageRun is model telemetry from one orchestrator pre-worker stage turn.

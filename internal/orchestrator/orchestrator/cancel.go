@@ -237,6 +237,7 @@ func (o *Orchestrator) resolveAdoptTarget(target string, recs []store.Record) (a
 func buildAdoptedRecord(tgt adoptTarget, pr resolve.PR, now time.Time) store.Record {
 	if tgt.existing != nil {
 		rec := *tgt.existing
+		rec.Account = cmp.Or(rec.Account, tgt.cfg.Account)
 		rec.PRURL = cmp.Or(pr.URL, rec.PRURL)
 		if rec.Ticket.Source == task.SourceGitHubPR {
 			rec.Ticket.Title = cmp.Or(pr.Title, rec.Ticket.Title)
@@ -262,6 +263,7 @@ func buildAdoptedRecord(tgt adoptTarget, pr resolve.PR, now time.Time) store.Rec
 	rec := store.Record{
 		ID:      RecordID(tk),
 		Source:  task.SourceGitHubPR + ":" + tgt.cfg.Name,
+		Account: tgt.cfg.Account,
 		PR:      tgt.number,
 		PRURL:   urlStr,
 		Linked:  true,
@@ -289,13 +291,17 @@ func (o *Orchestrator) Adopt(ctx context.Context, target string) (string, error)
 		return "", err
 	}
 	agentOpened := tgt.existing != nil && tgt.existing.Ticket.Source != task.SourceGitHubPR
-	pr, err := o.GitHub.Adopt(ctx, tgt.cfg.Name, tgt.number, agentOpened)
+	account := tgt.cfg.Account
+	if tgt.existing != nil && tgt.existing.Account != "" {
+		account = tgt.existing.Account
+	}
+	pr, err := o.GitHub.Adopt(ctx, tgt.cfg.Name, account, tgt.number, agentOpened)
 	if err != nil {
 		return "", err
 	}
 	now := o.Now()
 	rec := buildAdoptedRecord(tgt, pr, now)
-	if obs, oerr := o.GitHub.ObservePR(ctx, tgt.cfg.Name, tgt.number); oerr == nil {
+	if obs, oerr := o.GitHub.ObservePR(ctx, tgt.cfg.Name, rec.Account, tgt.number); oerr == nil {
 		applyObservedPRTelemetry(&rec, obs, now)
 	}
 	if err := o.Table.Put(rec); err != nil {
@@ -414,7 +420,7 @@ func (o *Orchestrator) Drop(ctx context.Context, id string) (string, error) {
 }
 
 type publishedPRFinder interface {
-	PublishedPR(ctx context.Context, t task.Task) (int, string, error)
+	PublishedPR(ctx context.Context, account string, t task.Task) (int, string, error)
 }
 
 func (o *Orchestrator) publishedPR(ctx context.Context, rec store.Record) (int, string, error) {
@@ -432,7 +438,7 @@ func (o *Orchestrator) publishedPR(ctx context.Context, rec store.Record) (int, 
 	if t.Repo == "" {
 		t.Repo = rec.Ticket.Repo
 	}
-	return finder.PublishedPR(ctx, t)
+	return finder.PublishedPR(ctx, rec.Account, t)
 }
 
 const (
@@ -455,7 +461,7 @@ func (o *Orchestrator) dropPR(ctx context.Context, rec store.Record) (string, er
 		return "", err
 	}
 	if o.GitHub != nil && rec.Ticket.Repo != "" {
-		_ = o.GitHub.Disconnect(ctx, rec.Ticket.Repo, rec.PR)
+		_ = o.GitHub.Disconnect(ctx, rec.Ticket.Repo, rec.Account, rec.PR)
 	}
 	return fmt.Sprintf("Dropped %s (pull request #%d). It won't be touched again unless you re-adopt it.", rec.ID, rec.PR), nil
 }

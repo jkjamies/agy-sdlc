@@ -155,6 +155,9 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 			return Published{}, err
 		}
 		defer releasePR()
+		if err := checkPRAccount(dirs.pr(cfg.Name, t.PR.Number), ac.AccountID); err != nil {
+			return Published{}, err
+		}
 	}
 	release, err := lock.Acquire(dirs.locks(), "task-"+t.ID)
 	if err != nil {
@@ -452,16 +455,16 @@ func (r *publishRun) publishNewPR(ctx context.Context, res task.Result, holds pu
 			return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
 		}
 	}
-	if r.t.Risk != "" {
+	if r.t.Risk != "" || r.ac.AccountID != "" {
 		releasePR, err := lock.AcquireWait(ctx, r.dirs.locks(), fmt.Sprintf("pr-%s-%d", r.cfg.Name, p.PR))
 		if err != nil {
-			p.Problems = append(p.Problems, "lock pull request for risk: "+err.Error())
+			p.Problems = append(p.Problems, "lock pull request for metadata: "+err.Error())
 			return p, saveProblems(r.marker, p)
 		}
-		err = setPRRisk(r.dirs.pr(r.cfg.Name, p.PR), r.t.Risk)
+		err = setPRMeta(r.dirs.pr(r.cfg.Name, p.PR), r.t.Risk, r.ac.AccountID)
 		releasePR()
 		if err != nil {
-			p.Problems = append(p.Problems, "record ticket risk: "+err.Error())
+			p.Problems = append(p.Problems, "record pull request metadata: "+err.Error())
 			return p, saveProblems(r.marker, p)
 		}
 	}

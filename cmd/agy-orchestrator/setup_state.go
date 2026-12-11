@@ -47,13 +47,27 @@ func (s *setup) State() page.SetupState {
 
 func (s *setup) githubState() page.GitHubState {
 	var st page.GitHubState
-	ac, err := s.e.appConfig()
+	reg, err := s.e.registry()
 	if err != nil {
 		st.Problem = err.Error()
 		return st
 	}
+	if len(reg.Order) == 0 {
+		st.Problem = "No GitHub accounts configured yet; run agy-orchestrator init or agy-orchestrator account add."
+		return st
+	}
+	if len(reg.Order) > 1 {
+		st.Problem = fmt.Sprintf("%d GitHub accounts are configured (%s); manage them with agy-orchestrator account.", len(reg.Order), strings.Join(reg.Order, ", "))
+		return st
+	}
+	ac, err := reg.ResolveAccount(reg.Order[0])
+	if err != nil {
+		st.Problem = err.Error()
+		return st
+	}
+	ac = s.e.applySingleLoginOverride(ac, len(reg.Order))
 	st.AuthMode, st.Owner, st.ClientID, st.CommitAuthor, st.MaxRounds = ac.AuthMode, ac.Owner, ac.ClientID, ac.CommitAuthor, ac.MaxRounds
-	t, err := githubauth.Store{Path: ac.Login}.Load()
+	t, err := githubauth.Store{Path: ac.LoginPath()}.Load()
 	switch {
 	case errors.Is(err, githubauth.ErrLoginNeeded):
 	case err != nil:

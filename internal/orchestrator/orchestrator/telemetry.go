@@ -420,7 +420,7 @@ func (o *Orchestrator) observePRBeforeClose(ctx context.Context, rec *store.Reco
 	if rec.PR == 0 || (state != flow.PRMerged && state != flow.PRClosed) {
 		return
 	}
-	if obs, err := o.GitHub.ObservePR(ctx, rec.Ticket.Repo, rec.PR); err == nil {
+	if obs, err := o.GitHub.ObservePR(ctx, rec.Ticket.Repo, rec.Account, rec.PR); err == nil {
 		applyObservedPRTelemetry(rec, obs, now)
 	}
 }

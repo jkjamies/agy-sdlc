@@ -307,6 +307,7 @@ func (o *Orchestrator) intakeSchedules() error {
 			continue
 		}
 		rec := newScheduleRecord(s, slot, now, "scheduled prompt ("+s.When()+")")
+		rec.Account = o.accountForRepo(s.Repo)
 		if err := o.Table.Put(rec); err != nil {
 			errs = append(errs, err)
 			continue
@@ -355,6 +356,7 @@ func (o *Orchestrator) RunSchedule(ctx context.Context, id string) (store.Record
 	}
 	now := o.Now()
 	rec := newScheduleRecord(*found, slot, now, "started by the owner")
+	rec.Account = o.accountForRepo(found.Repo)
 	if o.Queue != nil && o.Repos != nil {
 		if err := o.start(ctx, &rec, "started by the owner"); err != nil {
 			return store.Record{}, err

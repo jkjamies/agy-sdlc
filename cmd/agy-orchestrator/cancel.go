@@ -90,16 +90,16 @@ func cancelCmd(args []string) (int, error) {
 	if c, err := loadConfig(e.orchPath); err == nil && strings.TrimSpace(c.Label) != "" {
 		o.Label = c.Label
 	}
-	if ac, err := e.appConfig(); err == nil {
-		o.GitHub = githubFlows{ac: ac, repos: repos, dirs: dirs}
+	if reg, err := e.registry(); err == nil {
+		o.GitHub = githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs}
 	}
 	o.Sources = func(ctx context.Context) ([]tickets.Source, error) {
 		c, err := loadConfig(e.orchPath)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", e.orchPath, err)
 		}
-		ac, _ := e.appConfig()
-		return sourcesWithHTTP(e.orchPath, c, ac, e.appConfig, e.passRepoResolver, e.jiraHTTP)(ctx)
+		reg, _ := e.registry()
+		return sourcesWithHTTP(e.orchPath, c, reg, e.registry, e.applySingleLoginOverride, e.passRepoResolver, e.jiraHTTP)(ctx)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), installedWait)
 	defer cancel()
@@ -135,7 +135,7 @@ func adoptCmd(args []string) (int, error) {
 		return 1, err
 	}
 	defer release()
-	ac, err := e.appConfig()
+	reg, err := e.registry()
 	if err != nil {
 		return 1, err
 	}
@@ -143,7 +143,7 @@ func adoptCmd(args []string) (int, error) {
 	o := &orchestrator.Orchestrator{
 		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
 		Queue:    queue.Dir{Root: e.queueDir},
-		GitHub:   githubFlows{ac: ac, repos: repos, dirs: dirs},
+		GitHub:   githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs},
 		Repos:    repos,
 		RepoList: e.repoConfigs,
 		Now:      time.Now,
@@ -194,8 +194,8 @@ func dropCmd(args []string) (int, error) {
 		RepoList: e.repoConfigs,
 		Now:      time.Now,
 	}
-	if ac, err := e.appConfig(); err == nil {
-		o.GitHub = githubFlows{ac: ac, repos: repos, dirs: dirs}
+	if reg, err := e.registry(); err == nil {
+		o.GitHub = githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), installedWait)
 	defer cancel()

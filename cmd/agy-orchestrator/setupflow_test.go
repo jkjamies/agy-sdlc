@@ -48,27 +48,29 @@ func TestSetupFromNothingThroughTheCLIWritesEveryFileServeReads(t *testing.T) {
 	}
 	root := filepath.Join(home, ".agy-sdlc")
 	run(initCmd, "--client-id", "Iv23liTEST", "--owner", "jkjamies")
-	// The fake stands in for github.com, which a real App config leaves out.
+	// The fake stands in for github.com, which a real account config leaves out.
 	appPath := filepath.Join(root, "github-app.json")
+	acctPath := app.AccountPath(appPath, "jkjamies-app")
 	var ac map[string]any
-	if b, err := os.ReadFile(appPath); err != nil || json.Unmarshal(b, &ac) != nil {
-		t.Fatalf("the App config: %v", err)
+	if b, err := os.ReadFile(acctPath); err != nil || json.Unmarshal(b, &ac) != nil {
+		t.Fatalf("the account config: %v", err)
 	}
 	ac["api"], ac["web"] = srv.URL, srv.URL
-	if b, err := json.Marshal(ac); err != nil || os.WriteFile(appPath, b, 0o600) != nil {
+	if b, err := json.Marshal(ac); err != nil || os.WriteFile(acctPath, b, 0o600) != nil {
 		t.Fatal(err)
 	}
 	_, e := newFlags("setup")
 	saveLogin(t, e, "jkjamies") // what agy-orchestrator login saves
 	run(repoCmd, "issues", "kodalitywasm", "on")
 
-	sameJSON(t, appPath, `{"client_id": "Iv23liTEST", "owner": "jkjamies", "review_bots": ["coderabbitai[bot]"], "api": "`+srv.URL+`", "web": "`+srv.URL+`"}`)
+	sameJSON(t, appPath, `{"review_bots": ["coderabbitai[bot]"]}`)
+	sameJSON(t, acctPath, `{"id": "jkjamies-app", "client_id": "Iv23liTEST", "owner": "jkjamies", "api": "`+srv.URL+`", "web": "`+srv.URL+`"}`)
 	sameJSON(t, filepath.Join(root, "orchestrator.json"),
-		`{"github": [{"repo": "kodalitywasm", "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "trunk", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "test", "command": ["npm", "run", "test"]}, {"name": "build", "command": ["npm", "run", "build"]}]}]}`)
+		`{"github": [{"repo": "kodalitywasm", "account": "jkjamies-app", "full_name": "jkjamies/KodalityWasm", "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "trunk", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "test", "command": ["npm", "run", "test"]}, {"name": "build", "command": ["npm", "run", "build"]}]}]}`)
 
 	// serve takes every one, as written, and resolves the repository from the App installation.
-	if _, err := app.Load(appPath); err != nil {
-		t.Errorf("the App config: %v", err)
+	if reg, err := app.LoadRegistry(appPath); err != nil || len(reg.Order) != 1 {
+		t.Errorf("the registry: %+v, %v", reg, err)
 	}
 	if _, err := loadConfig(filepath.Join(root, "orchestrator.json")); err != nil {
 		t.Errorf("the orchestrator config: %v", err)
@@ -79,6 +81,8 @@ func TestSetupFromNothingThroughTheCLIWritesEveryFileServeReads(t *testing.T) {
 	}
 	wantCfg := repoconfig.Config{
 		Name:       "kodalitywasm",
+		Account:    "jkjamies-app",
+		FullName:   "jkjamies/KodalityWasm",
 		CloneURL:   "git@github.com:jkjamies/KodalityWasm.git",
 		BaseBranch: "trunk",
 		Setup:      []repoconfig.Command{{"npm", "ci"}},
@@ -111,7 +115,7 @@ func TestSetupFromNothingThroughTheCLIWritesEveryFileServeReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(files)
-	if want := []string{"github-app.json", "orchestrator.json", "secrets/github-user.json"}; !reflect.DeepEqual(files, want) {
+	if want := []string{"accounts/jkjamies-app.json", "github-app.json", "orchestrator.json", "secrets/github-user-jkjamies-app.json"}; !reflect.DeepEqual(files, want) {
 		t.Errorf("setup made %q; want %q", files, want)
 	}
 }

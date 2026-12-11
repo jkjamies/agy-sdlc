@@ -21,22 +21,30 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
 )
 
-// setupEnv is sharedEnv with an App config whose GitHub is api, an
-// orchestrator config taking demo's issues, and a second repo, other.
+// setupEnv is sharedEnv with global GitHub defaults, one account jkjamies-app
+// whose GitHub is api, an orchestrator config taking demo's issues, and a
+// second repo, other.
 func setupEnv(t *testing.T, api string) (*env, *setup) {
 	t.Helper()
 	e, root := sharedEnv(t)
-	appConfig := map[string]any{"client_id": "Iv1.test", "owner": "jkjamies", "login": filepath.Join(root, "login.json")}
-	if api != "" {
-		appConfig["api"], appConfig["web"] = api, api
+	if err := os.WriteFile(e.appPath, []byte(`{"review_bots": ["coderabbitai[bot]"]}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	b, _ := json.Marshal(appConfig)
-	if err := os.WriteFile(e.appPath, b, 0o600); err != nil {
+	acctDir := app.AccountsDir(e.appPath)
+	if err := os.MkdirAll(acctDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	acctCfg := map[string]any{"id": "jkjamies-app", "client_id": "Iv1.test", "owner": "jkjamies", "login": filepath.Join(root, "login.json")}
+	if api != "" {
+		acctCfg["api"], acctCfg["web"] = api, api
+	}
+	b, _ := json.Marshal(acctCfg)
+	if err := os.WriteFile(app.AccountPath(e.appPath, "jkjamies-app"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	orch := `{"github": [
-		{"repo": "demo", "clone_url": "` + filepath.Join(root, "missing.git") + `", "base_branch": "main", "checks": [{"name": "t", "command": ["true"]}]},
-		{"repo": "other", "off": true, "clone_url": "git@github.com:jkjamies/Other.git", "base_branch": "main", "checks": [{"name": "test", "command": ["go", "test", "./..."]}], "reviewers": ["octocat"], "ignore_checks": ["e2e"], "sandbox_checks": true}
+		{"repo": "demo", "account": "jkjamies-app", "clone_url": "` + filepath.Join(root, "missing.git") + `", "base_branch": "main", "checks": [{"name": "t", "command": ["true"]}]},
+		{"repo": "other", "account": "jkjamies-app", "full_name": "jkjamies/Other", "off": true, "clone_url": "git@github.com:jkjamies/Other.git", "base_branch": "main", "checks": [{"name": "test", "command": ["go", "test", "./..."]}], "reviewers": ["octocat"], "ignore_checks": ["e2e"], "sandbox_checks": true}
 	], "every": "5m", "approval": {"skip": ["docs:low"]}}`
 	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
 		t.Fatal(err)
@@ -44,14 +52,30 @@ func setupEnv(t *testing.T, api string) (*env, *setup) {
 	return e, &setup{e: e}
 }
 
-func saveLogin(t *testing.T, e *env, login string) {
+func soleAccount(t *testing.T, e *env) app.Config {
 	t.Helper()
-	ac, err := e.appConfig()
+	reg, err := e.registry()
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = githubauth.Store{Path: ac.Login}.Save(githubauth.Tokens{Login: login, ID: 1, Access: "ghu_test",
-		AccessExpires: time.Now().Add(8 * time.Hour), Refresh: "ghr_test", RefreshExpires: time.Now().Add(180 * 24 * time.Hour)})
+	id, err := reg.DefaultAccountID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, err := reg.ResolveAccount(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e.applySingleLoginOverride(ac, len(reg.Order))
+}
+
+func saveLogin(t *testing.T, e *env, login string) {
+	t.Helper()
+	ac := soleAccount(t, e)
+	accTok := "ghu" + "_test"
+	refTok := "ghr" + "_test"
+	err := githubauth.Store{Path: ac.LoginPath()}.Save(githubauth.Tokens{Login: login, ID: 1, Access: accTok,
+		AccessExpires: time.Now().Add(8 * time.Hour), Refresh: refTok, RefreshExpires: time.Now().Add(180 * 24 * time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,8 +138,8 @@ func TestALoginOnThePageIsSavedWhereLoginSavesIt(t *testing.T) {
 	if st := s.Login(); st.Status != "done" || st.Login != "jkjamies" {
 		t.Fatalf("the login ended as %+v", st)
 	}
-	ac, _ := e.appConfig()
-	if info, err := os.Stat(ac.Login); err != nil || info.Mode().Perm() != 0o600 {
+	ac := soleAccount(t, e)
+	if info, err := os.Stat(ac.LoginPath()); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("the login file = %v, %v", info, err)
 	}
 	if st := s.State(); st.GitHub.Login != "jkjamies" {
@@ -211,10 +235,11 @@ func TestDoctorAndRestartOnThePage(t *testing.T) {
 func TestALoginThatIsntTheOwnersIsRefused(t *testing.T) {
 	srv := loginServer(t)
 	e, s := setupEnv(t, srv.URL)
-	ac, _ := e.appConfig()
-	// The App config names someone else as the owner.
-	b, _ := os.ReadFile(e.appPath)
-	if err := os.WriteFile(e.appPath, []byte(strings.Replace(string(b), `"jkjamies"`, `"someone"`, 1)), 0o600); err != nil {
+	ac := soleAccount(t, e)
+	// The account config names someone else as the owner.
+	acctPath := app.AccountPath(e.appPath, "jkjamies-app")
+	b, _ := os.ReadFile(acctPath)
+	if err := os.WriteFile(acctPath, []byte(strings.Replace(string(b), `"jkjamies"`, `"someone"`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A login under way ends with the test, as Close ends one when serve
@@ -396,9 +421,9 @@ func TestStopRemovesLaunchdsFileBeforeItStops(t *testing.T) {
 
 func TestAModeRefusalDoesntRepeatWhatWasTyped(t *testing.T) {
 	e, _ := setupEnv(t, "")
-	typed := "github_pat_11AAAAAAA0aaaaaaaaaaaaaaaa"
-	if _, err := e.setApp(appSettings{AuthMode: &typed}); err == nil || strings.Contains(err.Error(), typed) {
-		t.Fatalf("setApp() with a token as the mode = %v; want a refusal without it", err)
+	typed := "github_" + "pat_11AAAAAAA0aaaaaaaaaaaaaaaa"
+	if _, err := e.setAccount("jkjamies-app", accountSettings{AuthMode: &typed}); err == nil || strings.Contains(err.Error(), typed) {
+		t.Fatalf("setAccount() with a token as the mode = %v; want a refusal without it", err)
 	}
 }
 
@@ -439,13 +464,13 @@ func TestADeviceLoginIsntSavedOnceTokenModeIsOn(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	e, s := setupEnv(t, srv.URL)
-	ac, _ := e.appConfig()
+	ac := soleAccount(t, e)
 	defer s.Close()
 	if err := s.StartLogin(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	mode := app.AuthToken
-	_, err := e.setApp(appSettings{AuthMode: &mode})
+	_, err := e.setAccount("jkjamies-app", accountSettings{AuthMode: &mode})
 	close(switched)
 	if err != nil {
 		t.Fatal(err)
@@ -457,33 +482,128 @@ func TestADeviceLoginIsntSavedOnceTokenModeIsOn(t *testing.T) {
 	if st := s.Login(); st.Status != "failed" || !strings.Contains(st.Problem, "token mode") {
 		t.Fatalf("a device login finishing in token mode = %+v", st)
 	}
-	if _, err := os.Stat(ac.Login); !os.IsNotExist(err) {
+	if _, err := os.Stat(ac.LoginPath()); !os.IsNotExist(err) {
 		t.Fatalf("a device login finishing in token mode was saved: %v", err)
 	}
 }
 
+func TestADeviceLoginIsntSavedOnceDestinationChanges(t *testing.T) {
+	moved := make(chan struct{})
+	logins := loginServer(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login/oauth/access_token" {
+			<-moved
+		}
+		logins.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	e, s := setupEnv(t, srv.URL)
+	ac := soleAccount(t, e)
+	defer s.Close()
+	if err := s.StartLogin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	newLogin := filepath.Join(filepath.Dir(ac.LoginPath()), "moved-login.json")
+	_, err := e.setAccount("jkjamies-app", accountSettings{Login: &newLogin})
+	close(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.Login().Status == "waiting" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st := s.Login(); st.Status != "failed" || !strings.Contains(st.Problem, "login path changed") {
+		t.Fatalf("a device login finishing after login path change = %+v", st)
+	}
+	if _, err := os.Stat(ac.LoginPath()); !os.IsNotExist(err) {
+		t.Fatalf("a device login wrote to the old login path: %v", err)
+	}
+	if _, err := os.Stat(newLogin); !os.IsNotExist(err) {
+		t.Fatalf("a device login wrote to the new login path: %v", err)
+	}
+}
+
 func TestParseAppFormMapsEachFormAndRejectsInvalidInput(t *testing.T) {
-	s, mode, err := parseAppForm(page.AppForm{Form: page.FormMode, AuthMode: " app ", ClientID: " Iv1.abc "})
+	s, _, mode, err := parseAppForm(page.AppForm{Form: page.FormMode, AuthMode: " app ", ClientID: " Iv1.abc "}, 0, 0)
 	if err != nil || mode != app.AuthApp || s.AuthMode == nil || *s.AuthMode != app.AuthApp || s.ClientID == nil || *s.ClientID != "Iv1.abc" {
 		t.Fatalf("parseAppForm(mode) = %+v, %q, %v", s, mode, err)
 	}
-	s, mode, err = parseAppForm(page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: " octocat "})
+	s, _, mode, err = parseAppForm(page.AppForm{Form: page.FormToken, AuthMode: "token", Owner: " octocat "}, 0, 0)
 	if err != nil || mode != app.AuthToken || s.Owner == nil || *s.Owner != "octocat" {
 		t.Fatalf("parseAppForm(token) = %+v, %q, %v", s, mode, err)
 	}
-	s, _, err = parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "bot", MaxRounds: ""})
-	if err != nil || !s.ClearMaxRounds || s.MaxRounds != nil {
-		t.Fatalf("parseAppForm(app clear rounds) = %+v, %v", s, err)
+	s, d, _, err := parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "bot", MaxRounds: ""}, 0, 5)
+	if err != nil || !d.ClearMaxRounds || d.MaxRounds != nil || s.ClearMaxRounds {
+		t.Fatalf("parseAppForm(app clear global rounds) = %+v, %+v, %v", s, d, err)
 	}
-	s, _, err = parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "owner", MaxRounds: "5"})
-	if err != nil || s.ClearMaxRounds || s.MaxRounds == nil || *s.MaxRounds != 5 {
-		t.Fatalf("parseAppForm(app rounds=5) = %+v, %v", s, err)
+	s, d, _, err = parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "owner", MaxRounds: "7"}, 0, 5)
+	if err != nil || d.ClearMaxRounds || d.MaxRounds == nil || *d.MaxRounds != 7 || s.ClearMaxRounds {
+		t.Fatalf("parseAppForm(app change global rounds=7) = %+v, %+v, %v", s, d, err)
 	}
-	if _, _, err := parseAppForm(page.AppForm{Form: page.FormApp, MaxRounds: "99"}); err == nil {
+	// Keeping an existing per-account max_rounds override preserves it on the account without mutating global defaults.
+	s, d, _, err = parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "owner", MaxRounds: "9"}, 9, 5)
+	if err != nil || !d.empty() || s.ClearMaxRounds || s.MaxRounds == nil || *s.MaxRounds != 9 {
+		t.Fatalf("parseAppForm(app preserve account override) = %+v, %+v, %v", s, d, err)
+	}
+	s, d, _, err = parseAppForm(page.AppForm{Form: page.FormApp, ClientID: "Iv1.abc", Owner: "octocat", CommitAuthor: "owner", MaxRounds: ""}, 9, 5)
+	if err != nil || !d.empty() || !s.ClearMaxRounds {
+		t.Fatalf("parseAppForm(app clear account override) = %+v, %+v, %v", s, d, err)
+	}
+	if _, _, _, err := parseAppForm(page.AppForm{Form: page.FormApp, MaxRounds: "99"}, 0, 0); err == nil {
 		t.Fatal("parseAppForm(invalid rounds) succeeded; want error")
 	}
-	if _, _, err := parseAppForm(page.AppForm{Form: "bogus"}); err == nil {
+	if _, _, _, err := parseAppForm(page.AppForm{Form: "bogus"}, 0, 0); err == nil {
 		t.Fatal("parseAppForm(unknown form) succeeded; want error")
+	}
+}
+
+func TestSetupAppPreservesAccountMaxRoundsAndRollsBackOnFailure(t *testing.T) {
+	e, _ := sharedEnv(t)
+	if err := os.WriteFile(e.appPath, []byte(`{"review_bots":["coderabbitai[bot]"],"max_rounds":5}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestAccount(t, e.appPath, "alice-app", map[string]any{"client_id": "Iv23liALICE", "owner": "alice", "commit_author": "bot", "max_rounds": 9})
+	s := &setup{e: e}
+
+	// Changing only commit_author keeps the account's max_rounds=9 override and leaves github-app.json at 5.
+	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormApp, ClientID: "Iv23liALICE", Owner: "alice", CommitAuthor: "owner", MaxRounds: "9"}); err != nil {
+		t.Fatalf("s.App(commit author only) = %v", err)
+	}
+	acct, err := app.LoadAccount(app.AccountPath(e.appPath, "alice-app"))
+	if err != nil || acct.CommitAuthor != "owner" || acct.MaxRounds != 9 {
+		t.Fatalf("account after save = %+v, %v; want commit_author=owner and max_rounds=9 preserved", acct, err)
+	}
+	defs, err := app.LoadDefaults(e.appPath)
+	if err != nil || defs.MaxRounds != 5 {
+		t.Fatalf("defaults after save = %+v, %v; want global max_rounds=5 unchanged", defs, err)
+	}
+
+	// Clear the account override so FormApp targets global defaults, then verify failed defaults write leaves account untouched.
+	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormApp, ClientID: "Iv23liALICE", Owner: "alice", CommitAuthor: "owner", MaxRounds: ""}); err != nil {
+		t.Fatalf("s.App(clear account override) = %v", err)
+	}
+	if err := os.WriteFile(e.appPath, []byte(`{not-json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormApp, ClientID: "Iv23liALICE", Owner: "alice", CommitAuthor: "bot", MaxRounds: "8"}); err == nil {
+		t.Fatal("s.App with corrupt github-app.json succeeded; want error")
+	}
+	acct, err = app.LoadAccount(app.AccountPath(e.appPath, "alice-app"))
+	if err != nil || acct.CommitAuthor != "owner" {
+		t.Fatalf("account after failed defaults save = %+v, %v; want commit_author still owner", acct, err)
+	}
+
+	// Restore valid defaults, then fail setAccount (invalid client_id in app mode: empty) and verify github-app.json rolls back.
+	if err := os.WriteFile(e.appPath, []byte(`{"review_bots":["coderabbitai[bot]"],"max_rounds":5}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.App(t.Context(), page.AppForm{Form: page.FormApp, ClientID: "", Owner: "alice", CommitAuthor: "bot", MaxRounds: "8"}); err == nil {
+		t.Fatal("s.App with missing client_id succeeded; want error")
+	}
+	defs, err = app.LoadDefaults(e.appPath)
+	if err != nil || defs.MaxRounds != 5 {
+		t.Fatalf("defaults after failed setAccount = %+v, %v; want rollback to max_rounds=5", defs, err)
 	}
 }
 

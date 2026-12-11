@@ -18,10 +18,10 @@ GitHub App, with GitHub's device flow, or verifies and stores a personal access
 token, and keeps the login fresh:
 
 ```sh
-agy-orchestrator login          # shows a code to approve at github.com/login/device (or prompts for a token in token mode)
-agy-orchestrator login --token  # prompts for a personal access token (or reads from stdin)
-agy-orchestrator whoami         # whose the login is, renewing it first if it's due
-agy-orchestrator logout         # forgets it here; revoking it is done on GitHub
+agy-orchestrator login [--account ID]          # shows a code to approve at github.com/login/device (or prompts for a token in token mode)
+agy-orchestrator login [--account ID] --token  # prompts for a personal access token (or reads from stdin)
+agy-orchestrator whoami [--account ID]         # whose the login is, renewing it first if it's due
+agy-orchestrator logout [--account ID]         # forgets it here; revoking it is done on GitHub
 ```
 
 The token acts as the person who logged in:
@@ -67,10 +67,12 @@ in as themselves.
 
 ## The login file
 
-The login file is `~/.agy-sdlc/secrets/github-user.json`, unless the App
-config's `login` names another ([app](/modules/app.md)). Every orchestrator
-command uses that one file, so the login it acts with is the one `login`
-saved, and `--github-login` names another for all of them. The file holds:
+Each configured account in `~/.agy-sdlc/accounts/<id>.json` defaults to its own
+login file at `~/.agy-sdlc/secrets/github-user-<id>.json`, unless the account
+config's `login` names another ([app](/modules/app.md)). When exactly one
+account is configured, `login`, `whoami`, and `logout` target it automatically
+(and `--github-login` overrides its path); when 2+ accounts exist, `--account
+ID` is required so commands never act on the wrong account. Each file holds:
 - the person's login and account ID;
 - the access token, which in `app` mode lasts 8 hours;
 - in `app` mode, the refresh token, which lasts 6 months and is replaced
@@ -90,9 +92,11 @@ expires. A token-mode login has no expiry and is never renewed; when GitHub
 refuses it, `login --token` saves a new one.
 - **One renewal at a time:**
   - Renewing spends the refresh token, which GitHub then refuses.
-  - So a renewal happens under the `github-login` lock beside the login
-    file, which every process using the login shares, waiting up to 30
-    seconds for another process's.
+  - So a renewal happens under a per-login-file lock beside the login file
+    (`github-login` for `github-user.json`, or `github-login-<12hex>` keyed to
+    the cleaned path for per-account and custom login files), which every
+    process using that account shares, waiting up to 30 seconds for another
+    process's without blocking concurrent renewals of separate accounts.
   - It also works from the login as stored at that moment. A process that
     waited uses the other's renewal, rather than spend the old refresh token
     twice.
@@ -106,8 +110,8 @@ refuses it, `login --token` saves a new one.
   under way can't write it back over the new one, a failed cache clear or
   config save rolls back to the previous login and repository cache under that
   lock, `auth_mode` switches clear the saved login and repository cache under
-  the same lock (and a login finishing after a mode or owner change rechecks
-  `github-app.json` under the lock and refuses to overwrite the new mode's or
+  same lock (and a login finishing after a mode or owner change rechecks
+  `accounts/<id>.json` under the lock and refuses to overwrite the new mode's or
   owner's login), and both `login` and the Setup page sync repositories into
   `orchestrator.json` after saving a token.
 

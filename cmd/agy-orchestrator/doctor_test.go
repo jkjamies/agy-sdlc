@@ -53,26 +53,34 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies_acme"}); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
 	}
-	for _, dir := range []string{root, filepath.Join(root, "secrets"), filepath.Join(root, "orchestrator"), filepath.Join(root, "state"), filepath.Join(root, "queue"), filepath.Join(root, "work")} {
+	for _, dir := range []string{root, filepath.Join(root, "accounts"), filepath.Join(root, "secrets"), filepath.Join(root, "orchestrator"), filepath.Join(root, "state"), filepath.Join(root, "queue"), filepath.Join(root, "work")} {
 		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 			t.Errorf("%s: %v, %v; want a private folder", dir, info, err)
 		}
 	}
-	var ac struct {
-		ClientID   string   `json:"client_id"`
-		Owner      string   `json:"owner"`
+	var defs struct {
 		ReviewBots []string `json:"review_bots"`
 	}
 	b, err := os.ReadFile(filepath.Join(root, "github-app.json"))
-	if err != nil || json.Unmarshal(b, &ac) != nil || ac.ClientID != "Iv23liTEST" || ac.Owner != "jkjamies_acme" || len(ac.ReviewBots) != 1 {
-		t.Fatalf("App config = %s, %v", b, err)
+	if err != nil || json.Unmarshal(b, &defs) != nil || len(defs.ReviewBots) != 1 {
+		t.Fatalf("GitHub defaults = %s, %v", b, err)
+	}
+	var ac struct {
+		ID       string `json:"id"`
+		ClientID string `json:"client_id"`
+		Owner    string `json:"owner"`
+	}
+	acctFile := filepath.Join(root, "accounts", "jkjamies-acme-app.json")
+	ab, err := os.ReadFile(acctFile)
+	if err != nil || json.Unmarshal(ab, &ac) != nil || ac.ID != "jkjamies-acme-app" || ac.ClientID != "Iv23liTEST" || ac.Owner != "jkjamies_acme" {
+		t.Fatalf("Account config = %s, %v", ab, err)
 	}
 	// The orchestrator config is there from the start, with no ticket
 	// sources, so serve and its page can run.
 	if c, err := loadConfig(filepath.Join(root, "orchestrator.json")); err != nil || len(c.GitHub) != 0 || c.Jira != nil {
 		t.Fatalf("orchestrator config = %+v, %v", c, err)
 	}
-	for _, f := range []string{"github-app.json", "orchestrator.json"} {
+	for _, f := range []string{"github-app.json", "accounts/jkjamies-acme-app.json", "orchestrator.json"} {
 		if info, err := os.Stat(filepath.Join(root, f)); err != nil || info.Mode().Perm() != 0o600 {
 			t.Errorf("%s: %v, %v; want it readable by its owner alone", f, info, err)
 		}
@@ -82,7 +90,10 @@ func TestInitMakesTheFoldersAndFirstConfigsAndKeepsWhatIsThere(t *testing.T) {
 		t.Fatalf("initCmd() again = %d, %v", code, err)
 	}
 	if again, _ := os.ReadFile(filepath.Join(root, "github-app.json")); !bytes.Equal(again, b) {
-		t.Fatalf("App config = %s; init must keep the one there", again)
+		t.Fatalf("GitHub defaults = %s; init must keep the one there", again)
+	}
+	if again, _ := os.ReadFile(acctFile); !bytes.Equal(again, ab) {
+		t.Fatalf("Account config = %s; init must keep the one there", again)
 	}
 }
 
@@ -265,7 +276,7 @@ func TestDoctorSaysWhatIsMissingAndHowToFixIt(t *testing.T) {
 	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
 		t.Fatalf("initCmd() = %d, %v", code, err)
 	}
-	orch := `{"github": [{"repo": "demo", "clone_url": "file://` + src + `", "base_branch": "main", "checks": [{"name": "t", "command": ["/bin/true"], "agent_may_run": true}]}]}`
+	orch := `{"github": [{"repo": "demo", "account": "jkjamies-app", "clone_url": "file://` + src + `", "base_branch": "main", "checks": [{"name": "t", "command": ["/bin/true"], "agent_may_run": true}]}]}`
 	if err := os.WriteFile(filepath.Join(home, ".agy-sdlc", "orchestrator.json"), []byte(orch), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +289,7 @@ func TestDoctorSaysWhatIsMissingAndHowToFixIt(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]doctor.Status{
-		"git": doctor.OK, "agy": doctor.Fail, "coderabbit": doctor.Fail, "App config": doctor.OK, "GitHub login": doctor.Fail,
+		"git": doctor.OK, "agy": doctor.Fail, "coderabbit": doctor.Fail, "GitHub defaults": doctor.OK, "account jkjamies-app": doctor.OK, "GitHub login": doctor.Fail,
 		"orchestrator config": doctor.OK, "agy permissions": doctor.Fail, "folder": doctor.OK, "work root": doctor.OK,
 		// Reached, but not on GitHub, where its tickets are.
 		"repo demo": doctor.Fail,
@@ -348,38 +359,32 @@ func TestDoctorTakesTheLoginAsGitHubTakesIt(t *testing.T) {
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	appPath := filepath.Join(dir, "github-app.json")
-	b, _ := json.Marshal(map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL})
-	if err := os.WriteFile(appPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestAccount(t, appPath, "jkjamies-app", map[string]any{"client_id": "Iv23liTest", "owner": "jkjamies", "web": srv.URL, "api": srv.URL})
 	// Due: the token has expired, and the login ends in three days.
-	store := githubauth.Store{Path: filepath.Join(dir, "secrets", "github-user.json")}
+	store := githubauth.Store{Path: filepath.Join(dir, "secrets", "github-user-jkjamies-app.json")}
 	old := githubauth.Tokens{Login: "jkjamies", Access: "ghu_old", AccessExpires: time.Now().Add(-time.Hour), Refresh: "ghr_old", RefreshExpires: time.Now().Add(72 * time.Hour)}
 	if err := store.Save(old); err != nil {
 		t.Fatal(err)
 	}
 	_, e := newFlags("doctor")
 	e.appPath, e.loginPath = appPath, store.Path
-	ac, err := app.Load(appPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ac := soleAccount(t, e)
 	// Asking GitHub renewed it, for six months more.
-	if r := e.loginCheck(t.Context(), ac); r.Status != doctor.OK || r.Detail != "jkjamies, taken by GitHub" {
+	if r := e.loginCheck(t.Context(), ac, 1); r.Status != doctor.OK || r.Detail != "jkjamies, taken by GitHub" {
 		t.Fatalf("loginCheck() = %+v; want the renewed login, not the one it replaced", r)
 	}
-	pat := githubauth.Tokens{Login: "jkjamies", Access: "github_pat_11AAAAAAA0aaaaaaaaaaaaaaaa"}
+	pat := githubauth.Tokens{Login: "jkjamies", Access: "github_" + "pat_11AAAAAAA0aaaaaaaaaaaaaaaa"}
 	if err := store.Save(pat); err != nil {
 		t.Fatal(err)
 	}
-	if r := e.loginCheck(t.Context(), ac); r.Status != doctor.Fail || !strings.Contains(r.Detail, "app mode refuses") || !strings.Contains(r.Fix, "--mode token") {
+	if r := e.loginCheck(t.Context(), ac, 1); r.Status != doctor.Fail || !strings.Contains(r.Detail, "app mode refuses") || !strings.Contains(r.Fix, "--mode token") {
 		t.Fatalf("loginCheck() of a personal access token in app mode = %+v", r)
 	}
 	if err := store.Save(old); err != nil {
 		t.Fatal(err)
 	}
 	who = "someone"
-	if r := e.loginCheck(t.Context(), ac); r.Status != doctor.Fail || !strings.Contains(r.Detail, "someone") || r.Fix == "" {
+	if r := e.loginCheck(t.Context(), ac, 1); r.Status != doctor.Fail || !strings.Contains(r.Detail, "someone") || r.Fix == "" {
 		t.Fatalf("loginCheck() of a login GitHub takes as someone else's = %+v", r)
 	}
 }
@@ -402,7 +407,7 @@ func TestDoctorSaysWhereTheAppCantReadChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, e := newFlags("doctor")
-	ac := app.Config{ClientID: "Iv23liTest", Owner: "jkjamies", Login: store.Path, API: srv.URL, Web: srv.URL}
+	ac := app.Config{AccountID: "jkjamies-app", ClientID: "Iv23liTest", Owner: "jkjamies", Login: store.Path, API: srv.URL, Web: srv.URL}
 	installation := func(account string, perms map[string]any) map[string]any {
 		return map[string]any{"account": map[string]any{"login": account}, "permissions": perms}
 	}
@@ -411,7 +416,7 @@ func TestDoctorSaysWhereTheAppCantReadChecks(t *testing.T) {
 		// An installation made before the App asked for them.
 		installation("acme", map[string]any{"contents": "write", "statuses": "read"}),
 	}
-	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.Warn || !strings.Contains(r.Detail, "on acme,") || strings.Contains(r.Detail, "jkjamies") || r.Fix == "" {
+	if r := e.permissionsCheck(t.Context(), ac, 1); r.Status != doctor.Warn || !strings.Contains(r.Detail, "on acme,") || strings.Contains(r.Detail, "jkjamies") || r.Fix == "" {
 		t.Fatalf("permissionsCheck() = %+v", r)
 	}
 	// Checks and statuses present, but Actions missing warns specifically about job logs.
@@ -419,29 +424,29 @@ func TestDoctorSaysWhereTheAppCantReadChecks(t *testing.T) {
 		installation("jkjamies", map[string]any{"actions": "read", "checks": "read", "statuses": "read", "contents": "write"}),
 		installation("beta", map[string]any{"checks": "read", "statuses": "read", "contents": "write"}),
 	}
-	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.Warn || !strings.Contains(r.Detail, "Actions job logs on beta") || strings.Contains(r.Detail, "jkjamies") || !strings.Contains(r.Fix, "Actions to Read-only") {
+	if r := e.permissionsCheck(t.Context(), ac, 1); r.Status != doctor.Warn || !strings.Contains(r.Detail, "Actions job logs on beta") || strings.Contains(r.Detail, "jkjamies") || !strings.Contains(r.Fix, "Actions to Read-only") {
 		t.Fatalf("permissionsCheck(missing actions) = %+v", r)
 	}
 	installs = installs[:1]
-	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.OK || r.Detail != "actions, checks and commit statuses readable on its installation" {
+	if r := e.permissionsCheck(t.Context(), ac, 1); r.Status != doctor.OK || r.Detail != "actions, checks and commit statuses readable on its installation" {
 		t.Fatalf("permissionsCheck() = %+v", r)
 	}
 	installs = nil
-	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.Warn || r.Fix == "" {
+	if r := e.permissionsCheck(t.Context(), ac, 1); r.Status != doctor.Warn || r.Fix == "" {
 		t.Fatalf("permissionsCheck() with no installation = %+v", r)
 	}
 	status = http.StatusBadGateway
-	if r := e.permissionsCheck(t.Context(), ac); r.Status != doctor.Warn || !strings.Contains(r.Detail, "can't be read") {
+	if r := e.permissionsCheck(t.Context(), ac, 1); r.Status != doctor.Warn || !strings.Contains(r.Detail, "can't be read") {
 		t.Fatalf("permissionsCheck() with GitHub failing = %+v", r)
 	}
 	// In token mode, permissionsCheck warns that permissions are not checked,
 	// and loginCheck refuses a login that is not a fine-grained PAT.
-	tokCfg := app.Config{AuthMode: app.AuthToken, Owner: "jkjamies", Login: store.Path, API: srv.URL, Web: srv.URL}
-	if r := e.permissionsCheck(t.Context(), tokCfg); r.Status != doctor.Warn || !strings.Contains(r.Detail, "not checked") || !strings.Contains(r.Detail, "Check Runs") || !strings.Contains(r.Fix, "Commit statuses read-only") || strings.Contains(r.Fix, "Checks and Commit statuses") {
+	tokCfg := app.Config{AccountID: "jkjamies-token", AuthMode: app.AuthToken, Owner: "jkjamies", Login: store.Path, API: srv.URL, Web: srv.URL}
+	if r := e.permissionsCheck(t.Context(), tokCfg, 1); r.Status != doctor.Warn || !strings.Contains(r.Detail, "not checked") || !strings.Contains(r.Detail, "Check Runs") || !strings.Contains(r.Fix, "Commit statuses read-only") || strings.Contains(r.Fix, "Checks and Commit statuses") {
 		t.Fatalf("permissionsCheck(token) = %+v; want warn noting unread Check Runs and Commit statuses fix", r)
 	}
 	e.appPath, e.loginPath = filepath.Join(t.TempDir(), "github-app.json"), store.Path
-	if r := e.loginCheck(t.Context(), tokCfg); r.Status != doctor.Fail || !strings.Contains(r.Detail, "github_pat_") {
+	if r := e.loginCheck(t.Context(), tokCfg, 1); r.Status != doctor.Fail || !strings.Contains(r.Detail, "github_pat_") {
 		t.Fatalf("loginCheck(token) with ghu_ token = %+v; want fail requiring github_pat_", r)
 	}
 }

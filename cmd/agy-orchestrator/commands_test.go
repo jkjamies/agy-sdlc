@@ -113,6 +113,21 @@ func TestTheRunbookListsEveryCommandAndNoOther(t *testing.T) {
 			t.Errorf("the runbook's Commands table lists repo %s, which isn't a repo subcommand", sub)
 		}
 	}
+
+	acctSubs := documentedSubcommands(t, "**`agy-orchestrator`.**", "account")
+	for sub := range accountCommands() {
+		if !acctSubs[sub] {
+			t.Errorf("account %s is a subcommand the runbook's Commands table doesn't list", sub)
+		}
+		if !strings.Contains(accountUsage, "account "+sub) {
+			t.Errorf("accountUsage doesn't name account %s", sub)
+		}
+	}
+	for sub := range acctSubs {
+		if _, ok := accountCommands()[sub]; !ok {
+			t.Errorf("the runbook's Commands table lists account %s, which isn't an account subcommand", sub)
+		}
+	}
 }
 
 func TestLaunchctlRunsItsArgvAndNoShell(t *testing.T) {

@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
 
@@ -21,13 +23,14 @@ func resolveCmd(args []string) (int, error) {
 	number := fs.Int("pr", 0, "the pull request number")
 	syncBase := fs.Bool("sync", false, "sync a behind or conflicting pull request with its base branch now")
 	orch := fs.String("orchestrator", "", "the orchestrator config with the repo's settings; beside --app by default")
+	accountFlag := fs.String("account", "", "GitHub account ID to use (defaults to the repo's bound account)")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if *repoName == "" || *number < 1 {
 		return 1, errors.New("--repo and --pr are required")
 	}
-	ac, err := app.Load(e.appPath)
+	reg, err := app.LoadRegistry(e.appPath)
 	if err != nil {
 		return 1, err
 	}
@@ -39,14 +42,26 @@ func resolveCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	orchPath := *orch
 	if orchPath == "" {
 		orchPath = filepath.Join(filepath.Dir(e.appPath), "orchestrator.json")
 	}
-	cfg, err := app.NewSession(ac).ResolveRepoFrom(ctx, *repoName, orchPath)
+	overrides, err := app.ReadRepoOverrides(orchPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 1, err
+	}
+	accountID, err := resolveWorkerAccount(reg, overrides, strings.TrimSpace(*accountFlag), "", *repoName, "", dirs, task.Task{Kind: task.KindResolve, PR: &task.PullRequest{Number: *number}})
+	if err != nil {
+		return 1, err
+	}
+	ac, err := reg.ResolveAccount(accountID)
+	if err != nil {
+		return 1, err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := app.NewSession(ac).ResolveRepoWith(ctx, *repoName, overrides)
 	if err != nil {
 		return 1, err
 	}
@@ -72,4 +87,46 @@ func resolveCmd(args []string) (int, error) {
 		fmt.Printf("  agy-worker run --task %s\n  agy-worker publish --task %s\n", p.TaskFile, p.TaskFile)
 	}
 	return 0, nil
+}
+
+func findWorkerOverride(overrides []app.RepoOverride, name, cloneURL string) (app.RepoOverride, bool) {
+	targetOwner, targetRepo := "", ""
+	if o, r, ok := strings.Cut(name, "/"); ok {
+		targetOwner, targetRepo = o, r
+	} else if cloneURL != "" {
+		if o, r, err := app.GitHubRepo(cloneURL); err == nil {
+			targetOwner, targetRepo = o, r
+		}
+	}
+	for _, ov := range overrides {
+		if ov.Repo == name {
+			if targetOwner != "" && targetRepo != "" {
+				if ovOwner, ovRepo, ok := overrideOwnerRepo(ov); ok && (!strings.EqualFold(ovOwner, targetOwner) || !strings.EqualFold(ovRepo, targetRepo)) {
+					continue
+				}
+			}
+			return ov, true
+		}
+	}
+	if targetOwner == "" || targetRepo == "" {
+		return app.RepoOverride{}, false
+	}
+	for _, ov := range overrides {
+		if ovOwner, ovRepo, ok := overrideOwnerRepo(ov); ok && strings.EqualFold(ovOwner, targetOwner) && strings.EqualFold(ovRepo, targetRepo) {
+			return ov, true
+		}
+	}
+	return app.RepoOverride{}, false
+}
+
+func overrideOwnerRepo(ov app.RepoOverride) (string, string, bool) {
+	if ov.FullName != "" {
+		if o, r, ok := strings.Cut(ov.FullName, "/"); ok && o != "" && r != "" {
+			return o, r, true
+		}
+	}
+	if o, r, err := app.GitHubRepo(ov.CloneURL); err == nil {
+		return o, r, true
+	}
+	return "", "", false
 }

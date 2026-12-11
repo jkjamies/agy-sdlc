@@ -239,7 +239,17 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 		return "", errors.New("base branch is required")
 	}
 	model := strings.TrimSpace(f.Model)
-	g, _ := s.e.findGitHubRepo(repo)
+	g, has := s.e.findGitHubRepo(repo)
+	if has && g.Ambiguous {
+		return "", fmt.Errorf("repo %s is visible to multiple GitHub accounts; bind one with agy-orchestrator repo set %s --account ID", repo, repo)
+	}
+	if !has && g.Account == "" {
+		if reg, rerr := s.e.registry(); rerr == nil {
+			if sole, derr := reg.DefaultAccountID(); derr == nil {
+				g.Account = sole
+			}
+		}
+	}
 	g.CustomBase = true
 	g.BaseBranch = base
 	g.Model = model

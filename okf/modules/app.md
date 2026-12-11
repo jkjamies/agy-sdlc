@@ -13,27 +13,44 @@ verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:cursor,
 
 # app
 
-`internal/platform/app` loads the App config and acts as the owner, through the App or
-a personal access token, organized across four files: `app.go` (config parsing
-and credential-path guards), `session.go` (GitHub session, repo discovery, and
-toolchain inspection), `repocache.go` (token-mode repo cache), and `override.go`
-(`RepoOverride` resolution).
+`internal/platform/app` loads the shared GitHub defaults (`~/.agy-sdlc/github-app.json`)
+and per-account configs (`~/.agy-sdlc/accounts/<id>.json`) and acts as each
+account's owner, through a GitHub App or a fine-grained personal access token,
+organized across five files: `app.go` (shared defaults, merged `Config`, and
+credential-path guards), `registry.go` (`Account`, `Registry`, `LoadRegistry`,
+and fail-closed account/repo resolution), `session.go` (GitHub session, repo
+discovery, and toolchain inspection), `repocache.go` (per-account token-mode
+repo cache), and `override.go` (`RepoOverride` resolution).
+
+Global defaults (`~/.agy-sdlc/github-app.json`):
 
 ```json
 {
+  "review_bots": ["coderabbitai[bot]"],
+  "max_rounds": 5,
+  "cap_label": "needs-human"
+}
+```
+
+Per-account config (`~/.agy-sdlc/accounts/<id>.json`, where `<id>` matches
+`^[a-z0-9][a-z0-9-]{0,31}$`, suggested as `<owner>-<mode>` such as
+`alice-acme-app` or `alice-token`):
+
+```json
+{
+  "id": "alice-acme-app",
   "auth_mode": "app",
   "client_id": "Iv23li...",
   "owner": "<login>",
-  "review_bots": ["coderabbitai[bot]"],
-  "max_rounds": 5,
-  "cap_label": "needs-human",
   "commit_author": "bot"
 }
 ```
 
-The config holds no secret. The client ID is public by design, and the
-owner's login or personal access token has a file of its own
-([githubauth](/modules/githubauth.md)).
+The configs hold no secret. The client ID is public by design, and each
+account's login or personal access token has a file of its own
+([githubauth](/modules/githubauth.md)). Individual `accounts/<id>.json` files
+may optionally override `review_bots`, `max_rounds`, or `cap_label` and
+otherwise inherit them from `github-app.json`.
 
 - **`auth_mode`:** how the owner logs in to GitHub:
   - `app`, the default (`AuthApp`): through the GitHub App's device flow;
@@ -52,41 +69,48 @@ owner's login or personal access token has a file of its own
     `Co-authored-by` line in `app` mode (and no bot trailer in `token` mode,
     since no App bot account exists), for repositories whose push rules accept
     only people's addresses.
-- **`login`:** the login file, `~/.agy-sdlc/secrets/github-user.json` by
-  default, and the orchestrator's `--github-login` overrides it for every
-  command. `LoginFile(path)` reads it alone, so `logout` works with a
-  config that is otherwise incomplete. With no config it is the default,
-  but a config that can't be read or parsed is an error: it may name a file
-  of its own, and falling back on the default would forget the wrong one.
+- **`login`:** optional per-account login file override, defaulting to
+  `~/.agy-sdlc/secrets/github-user-<id>.json` (`DefaultLoginFor(id)`).
+  `LoginFileFor(acctPath)` reads it alone from an account config, so `logout`
+  works with a config that is otherwise incomplete. When `--github-login` is
+  passed with a single configured account it overrides that account's login
+  path; with multiple accounts, each account uses its own login file.
 - **`web` and `api`:** where GitHub is, `https://github.com` and
   `https://api.github.com` by default.
-- **`app set`** and the page's **The App's settings** (or **Personal access
-  token** switch) change the auth mode, client ID, owner, commit author and
-  `max_rounds`, and `edit app` anything else ([Running it](/tooling/operations.md)).
-  Switching `auth_mode` clears the saved login and adjacent `RepoCache` file
-  under the `github-login` lock, rolling both back if writing `github-app.json`
-  fails. `Parse` reads a config's JSON as `Load` reads its file, for a change
-  checked before it is written.
-- **`Load(path)`:**
-  - requires `owner` (which must be a login, [ghname](/modules/ghname.md), and
-    pass `secretscan.Found`), and requires `client_id` in `app` mode (rejecting
-    whitespace, quotes, slashes, fine-grained PAT prefixes, and
-    `secretscan.Found` matches so a pasted token cannot be saved as `client_id`;
-    optional in `token` mode);
-  - defaults `auth_mode` to `app`, `max_rounds` (`DefaultMaxRounds`) to 5,
-    `cap_label` to `needs-human`, and `commit_author` to `bot` in `app` mode or
-    `owner` in `token` mode;
-  - keeps `max_rounds` between `MinMaxRounds` (1) and `MaxMaxRounds` (15);
-  - refuses a `web` or `api` that isn't https, so codes and tokens never
+- **`app set`** changes the shared defaults in `github-app.json`
+  (`--max-rounds`, `--cap-label`, `--review-bot`), **`account add|set|remove|list`**
+  manages per-account files under `accounts/<id>.json` (and `edit app` /
+  `edit account ID` edits them directly; [Running it](/tooling/operations.md)).
+  Switching an account's `auth_mode` clears that account's saved login and
+  adjacent `RepoCache` file under its per-file renewal lock, rolling both back
+  if writing `accounts/<id>.json` fails.
+- **`LoadDefaults(appPath)` / `ParseDefaults` and `LoadAccount(acctPath)` / `ParseAccount`:**
+  - disallow unknown fields and reject `secretscan.Found` matches on non-secret
+    fields without echoing the match;
+  - require `id` (`ValidAccountID`, matching `<id>.json`), `owner` (which must
+    be a login, [ghname](/modules/ghname.md)), and `client_id` in `app` mode
+    (rejecting whitespace, quotes, slashes, fine-grained PAT prefixes, and
+    `secretscan.Found` matches);
+  - default `auth_mode` to `app`, `max_rounds` (`DefaultMaxRounds`) to 5,
+    `cap_label` (`DefaultCapLabel`) to `needs-human`, and `commit_author` to
+    `bot` in `app` mode or `owner` in `token` mode;
+  - keep `max_rounds` between `MinMaxRounds` (1) and `MaxMaxRounds` (15);
+  - refuse a `web` or `api` that isn't https, so codes and tokens never
     cross a network in the clear. Plain http is allowed only on the
     loopback, as for tests.
-- **`LoginApp(path)`:** returns `(githubauth.App, loginFile, error)` reading
-  what logging in needs: the client ID (required whenever `auth_mode != "token"`),
-  where GitHub is, and the login file, with
-  the same check on the addresses. So `agy-orchestrator login` works before
-  the rest of the config is set. An `app`-mode config with no client ID
+- **`LoadRegistry(appPath)`:** loads `github-app.json` defaults and every
+  regular `*.json` file under `accounts/` beside `appPath`, rejecting symlinks
+  on `accounts/` or its entries, filename/ID mismatches, duplicate IDs, and
+  invalid account configs. `ResolveAccount(id)` and `ResolveForRepo(ov)` merge
+  defaults + account into a `Config` carrying `AccountID` and fail closed
+  (`ErrUnboundAccount`, `ErrUnknownAccount`, `ErrNoAccounts`,
+  `ErrAccountRequired`) without ever falling back across accounts or tokens.
+- **`LoginAppFor(acctPath)`:** returns `(githubauth.App, loginFile, error)`
+  reading what logging in needs from one account file: the client ID (required
+  whenever `auth_mode != "token"`), where GitHub is, and the login file, with
+  the same check on the addresses. An `app`-mode account with no client ID
   returns `ErrNoClientID` with the rest, so `login --token` still recognizes
-  `app` mode and tells the owner to run `app set --mode token` first.
+  `app` mode and tells the owner to run `account set <id> --mode token` first.
 - **`NewSession(config)` with `Client(ctx)`:** a client that acts as the
   owner, with the login's token, renewed if it's due, and the token itself,
   for git. It refuses a login that isn't the owner's, which would act as
@@ -115,8 +139,9 @@ owner's login or personal access token has a file of its own
   discover the repositories the App is installed on that the owner can reach
   (capped at `maxPages = 10` per installation list / repo list in `app` mode,
   erroring on truncation; in `token` mode, every page of `/user/repos`, cached
-  in `RepoCache` at `Config.RepoCachePath()`, `token-repos.json` beside
-  `github-user.json` or `token-repos-<12hex>.json` for a custom login file,
+  in `RepoCache` at `Config.RepoCachePath()`, `token-repos-<id>.json` beside
+  `github-user-<id>.json` (or `token-repos.json` beside `github-user.json`, or
+  `token-repos-<12hex>.json` for another custom login file),
   keyed by owner, API and a domain-separated SHA-256 digest of the token,
   loaded with `os.Lstat` regular-file and `0o077` permission checks and written
   atomically `0600`; `Session.RefreshRepos` drops it),
@@ -130,21 +155,30 @@ owner's login or personal access token has a file of its own
   ambiguous short names across unarchived installed repos), overlaying the
   owner's per-repo `RepoOverride` settings (`Budget`, including
   `ResetContextTokens`, and `Spend` merged field-by-field so partial overrides
-  preserve unset defaults) from `orchestrator.json` when given.
+  preserve unset defaults) from `orchestrator.json` when given. Each
+  `RepoOverride` also carries `account` (bound account ID), `full_name`
+  (`OWNER/REPO`), and `ambiguous` (`true` with `account: ""` and `off: true`
+  when newly discovered by 2+ accounts, failing closed until bound via
+  `repo set --account`).
 - **`GitHubRepo(cloneURL)`:** reads the owner and name from a github.com
   clone URL in SSH, `ssh://` or HTTPS form.
-- **`ReadableSecret(appPath, also...)`:** returns a GitHub credential of the
-  owner's that this user can open, if any: the login. It looks at:
-  - the paths it is given, such as the owner's login when the worker runs as
+- **`ReadableSecret(appPath, also...)`:** returns any GitHub credential of the
+  owner's that this user can open, if any: any account's login file or adjacent
+  token repo cache. It looks at:
+  - the paths it is given, such as `--owner-login` when the worker runs as
     another user;
-  - the one the App config names, where `~` is the home of whoever owns the
-    config;
-  - the default in this user's home.
+  - every account config under `accounts/*.json` beside `appPath` (both its
+    configured `login` and its default `github-user-<id>.json`), where `~` is
+    the home of whoever owns the config;
+  - any `github-user*.json` files in `~/.agy-sdlc/secrets/` (for both the
+    config owner's home and the current user's home), plus the legacy default
+    path;
+  - every adjacent `RepoCachePathFor` cache for each candidate login path.
 
-  `SecretPaths(appPath, also...)` lists every login path `ReadableSecret`
-  looks at plus each login's adjacent repository cache (`RepoCachePathFor`),
-  whether or not it exists, which is what the Seatbelt sandbox for a repo's
-  checks denies ([seatbelt](/modules/seatbelt.md)).
+  `SecretPaths(appPath, also...)` lists every login path and adjacent
+  repository cache `ReadableSecret` looks at, whether or not it exists, which
+  is what the Seatbelt sandbox for a repo's checks denies
+  ([seatbelt](/modules/seatbelt.md)).
 
   The worker's guard is built on it ([CLI](/modules/cli.md)), and so is the
   warning `agy-orchestrator serve --shared-user` gives, which names what it

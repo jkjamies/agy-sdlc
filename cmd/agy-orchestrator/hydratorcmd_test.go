@@ -861,15 +861,18 @@ func TestHydratorAdaptersSourceResolutionAndBlobEdgeCases(t *testing.T) {
 	if got := findHydrateTicketSource(sources, "unknown", task.SourceGitHub, "other", "other/repo#9"); got != nil {
 		t.Fatalf("findHydrateTicketSource(unmatched) = %T, want nil", got)
 	}
-	if api := findGitHubAPI(sources); api == nil {
-		t.Fatal("findGitHubAPI(offSource tickets.GitHub) = nil, want non-nil API")
+	if api := findGitHubAPIFor(sources, "Acme", "Demo"); api == nil {
+		t.Fatal("findGitHubAPIFor(offSource tickets.GitHub) = nil, want non-nil API")
 	}
-	if api := findGitHubAPI([]tickets.Source{jiraSrc}); api != nil {
-		t.Fatalf("findGitHubAPI(jira only) = %T, want nil", api)
+	if api := findGitHubAPIFor(sources, "Other", "Repo"); api != nil {
+		t.Fatalf("findGitHubAPIFor(other repo) = %T, want nil", api)
+	}
+	if api := findGitHubAPIFor([]tickets.Source{jiraSrc}, "Acme", "Demo"); api != nil {
+		t.Fatalf("findGitHubAPIFor(jira only) = %T, want nil", api)
 	}
 
 	// unifiedHydrator.hydrate exercises concrete tickets.GitHub + checkout blobLookup + empty bundle return,
-	// missing GitHub source fallback, ghClientFn fallback, and AgyMCPRunner.Model default/error paths.
+	// missing GitHub source fallback, ghAPIFor per-repo routing, and AgyMCPRunner.Model default/error paths.
 	dir := t.TempDir()
 	orchPath := filepath.Join(dir, "orchestrator.json")
 	if err := os.WriteFile(orchPath, []byte(`{}`), 0o600); err != nil {
@@ -894,24 +897,32 @@ func TestHydratorAdaptersSourceResolutionAndBlobEdgeCases(t *testing.T) {
 		t.Fatalf("concrete empty github hydrate = (%+v, %+v, %q, %v)", emptyB, sr, outcome, err)
 	}
 
-	var ghClientCalled bool
-	ghClientFn := func(context.Context) (tickets.API, error) {
-		ghClientCalled = true
-		return fakeTicketsAPI{}, nil
+	var ghAPICalled bool
+	ghAPIFor := func(_ context.Context, owner, repo string) (tickets.API, error) {
+		if strings.EqualFold(owner, "Acme") && strings.EqualFold(repo, "Demo") {
+			ghAPICalled = true
+			return fakeTicketsAPI{}, nil
+		}
+		return nil, nil
 	}
 	uhMissingGH := newUnifiedHydrator(unifiedHydratorOptions{
-		orchPath:   orchPath,
-		ctxStore:   st,
-		sourcesFn:  func(context.Context) ([]tickets.Source, error) { return nil, nil },
-		ghClientFn: ghClientFn,
+		orchPath:  orchPath,
+		ctxStore:  st,
+		sourcesFn: func(context.Context) ([]tickets.Source, error) { return nil, nil },
+		ghAPIFor:  ghAPIFor,
 	})
 	missGH, _, _, err := uhMissingGH.fallbackFunc()(ctx, store.Record{
 		ID:     "acme-demo-2",
 		Source: "github:demo",
-		Ticket: tickets.Ticket{Source: task.SourceGitHub, Key: "Acme/Demo#2", Repo: "demo"},
+		Ticket: tickets.Ticket{
+			Source: task.SourceGitHub,
+			Key:    "Acme/Demo#2",
+			Repo:   "demo",
+			Body:   "See https://github.com/Acme/Demo/pull/99 for context.",
+		},
 	}, planner.HydrateScopeTriage)
-	if err != nil || !ghClientCalled || missGH == nil || len(missGH.Warnings) == 0 {
-		t.Fatalf("missing github hydrate = (%+v, %v) ghClientCalled=%v", missGH, err, ghClientCalled)
+	if err != nil || !ghAPICalled || missGH == nil || len(missGH.Warnings) == 0 {
+		t.Fatalf("missing github hydrate = (%+v, %v) ghAPICalled=%v", missGH, err, ghAPICalled)
 	}
 
 	// AgyMCPRunner.Model default and error branches.

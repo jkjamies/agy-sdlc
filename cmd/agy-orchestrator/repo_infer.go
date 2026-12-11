@@ -19,13 +19,25 @@ func (e *env) inferChecks(ctx context.Context, cfg repoconfig.Config, ov githubR
 	if err != nil {
 		return cfg, nil
 	}
-	ac, err := e.appConfig()
-	if err != nil {
-		return repoconfig.Config{}, err
-	}
 	if !hasOverride {
 		ov, hasOverride = e.findGitHubRepo(cfg.Name)
 	}
+	reg, err := e.registry()
+	if err != nil {
+		return repoconfig.Config{}, err
+	}
+	var ac app.Config
+	if hasOverride {
+		ac, err = reg.ResolveForRepo(ov)
+	} else if cfg.Account != "" {
+		ac, err = reg.ResolveAccount(cfg.Account)
+	} else {
+		ac, err = reg.ResolveOrDefault("")
+	}
+	if err != nil {
+		return repoconfig.Config{}, err
+	}
+	ac = e.applySingleLoginOverride(ac, len(reg.Order))
 	inst := app.InstalledRepo{FullName: owner + "/" + repo, CloneURL: cfg.CloneURL, DefaultBranch: cfg.BaseBranch}
 	inferred, err := app.NewSession(ac).ResolveInstalled(ctx, cfg.Name, inst, ov, hasOverride)
 	if errors.Is(err, app.ErrEmptyRepo) {
@@ -109,12 +121,22 @@ func (e *env) inferRepo(ctx context.Context, name string) (string, error) {
 	if !repoconfig.ValidName(name) {
 		return "", fmt.Errorf("%q can't name a repo: give lower case letters, digits and dashes", name)
 	}
-	ac, err := e.appConfig()
+	origOv, hadOrig := e.findGitHubRepo(name)
+	reg, err := e.registry()
 	if err != nil {
 		return "", err
 	}
+	var ac app.Config
+	if hadOrig {
+		ac, err = reg.ResolveForRepo(origOv)
+	} else {
+		ac, err = reg.ResolveOrDefault("")
+	}
+	if err != nil {
+		return "", err
+	}
+	ac = e.applySingleLoginOverride(ac, len(reg.Order))
 	sess := app.NewSession(ac)
-	origOv, hadOrig := e.findGitHubRepo(name)
 	var inferred repoconfig.Config
 	for attempt := range 2 {
 		inferred, err = e.resolveRepoToolchain(ctx, sess, name)

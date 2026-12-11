@@ -23,6 +23,8 @@ import (
 // Config describes one target repo.
 type Config struct {
 	Name       string `json:"name"`
+	Account    string `json:"account,omitempty"`
+	FullName   string `json:"full_name,omitempty"`
 	CloneURL   string `json:"clone_url"`
 	BaseBranch string `json:"base_branch"`
 
@@ -383,10 +385,22 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
 
-var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+var (
+	namePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	accountPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	repoSegPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
+)
 
 // ValidName reports whether name can name a repo config.
 func ValidName(name string) bool { return namePattern.MatchString(name) }
+
+// ValidAccountID reports whether id can name a GitHub account config.
+func ValidAccountID(id string) bool { return accountPattern.MatchString(id) }
+
+func validFullName(s string) bool {
+	owner, repo, ok := strings.Cut(s, "/")
+	return ok && !strings.Contains(repo, "/") && ghname.IsLogin(owner) && repoSegPattern.MatchString(repo) && strings.Trim(repo, ".") != ""
+}
 
 var notName = regexp.MustCompile(`[^a-z0-9]+`)
 
@@ -511,6 +525,12 @@ func Parse(b []byte, name string) (Config, error) {
 // Validate checks the fields the worker depends on.
 func (c Config) Validate() error {
 	var errs []error
+	if c.Account != "" && !ValidAccountID(c.Account) {
+		errs = append(errs, fmt.Errorf("account %q must match %s", c.Account, accountPattern))
+	}
+	if c.FullName != "" && !validFullName(c.FullName) {
+		errs = append(errs, fmt.Errorf("full_name %q must be OWNER/REPO", c.FullName))
+	}
 	if c.CloneURL == "" {
 		errs = append(errs, errors.New("clone_url is required"))
 	} else if CredentialedURL(c.CloneURL) {

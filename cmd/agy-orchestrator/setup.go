@@ -52,11 +52,68 @@ type setup struct {
 // to answer.
 const setupWait = doctorPageWait + 30*time.Second
 
-// App changes the App config, as app set does, and in token mode verifies
-// and saves a personal access token when given.
-func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
-	settings, mode, err := parseAppForm(f)
+// singleAccount returns the sole configured GitHub account for single-account
+// Setup page compatibility, failing closed when zero or multiple accounts exist.
+func (s *setup) singleAccount() (string, app.Config, error) {
+	reg, err := s.e.registry()
 	if err != nil {
+		return "", app.Config{}, err
+	}
+	id, err := reg.DefaultAccountID()
+	if err != nil {
+		if errors.Is(err, app.ErrAccountRequired) {
+			return "", app.Config{}, fmt.Errorf("%w: %d GitHub accounts are configured; use agy-orchestrator account to manage them", app.ErrAccountRequired, len(reg.Order))
+		}
+		return "", app.Config{}, err
+	}
+	ac, err := reg.ResolveAccount(id)
+	if err != nil {
+		return "", app.Config{}, err
+	}
+	return id, s.e.applySingleLoginOverride(ac, len(reg.Order)), nil
+}
+
+// App changes the sole GitHub account config (and global max_rounds default on
+// FormApp), and in token mode verifies and saves a personal access token when
+// given. When 2+ accounts exist, it fails closed in favor of the CLI until
+// multi-account Setup UI lands.
+func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
+	ids, err := listAccountFiles(app.AccountsDir(s.e.appPath))
+	if err != nil {
+		return "", err
+	}
+	if len(ids) > 1 {
+		return "", fmt.Errorf("%w: %d GitHub accounts are configured; use agy-orchestrator account to manage them", app.ErrAccountRequired, len(ids))
+	}
+	var acctMaxRounds int
+	if len(ids) == 1 {
+		if cur, aerr := app.LoadAccount(app.AccountPath(s.e.appPath, ids[0])); aerr == nil {
+			acctMaxRounds = cur.MaxRounds
+		}
+	}
+	defs, _ := app.LoadDefaults(s.e.appPath)
+	settings, defSettings, mode, err := parseAppForm(f, acctMaxRounds, defs.MaxRounds)
+	if err != nil {
+		return "", err
+	}
+	var id string
+	if len(ids) == 1 {
+		id = ids[0]
+	} else {
+		if settings.Owner == nil || strings.TrimSpace(*settings.Owner) == "" {
+			if mode == app.AuthToken {
+				return "", errors.New("set --owner to create a token account, or run agy-orchestrator account add --mode token --owner LOGIN")
+			}
+			return "", errors.New("set --client-id and --owner to create an account, or run agy-orchestrator account add")
+		}
+		effectiveMode := mode
+		if effectiveMode == "" {
+			effectiveMode = app.AuthApp
+		}
+		id = app.SuggestAccountID(*settings.Owner, effectiveMode)
+		settings.Create = true
+	}
+	if err := validateAccountSettings(settings); err != nil {
 		return "", err
 	}
 	token := strings.TrimSpace(f.Token)
@@ -73,6 +130,42 @@ func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
 	if f.Form == page.FormMode || mode == app.AuthToken || token != "" {
 		s.dropLogin()
 	}
+	appTarget := s.e.appPath
+	if resolved, rerr := filepath.EvalSymlinks(appTarget); rerr == nil {
+		appTarget = resolved
+	}
+	var prevApp []byte
+	var prevAppErr error
+	appChanged := false
+	if settings.Create || !defSettings.empty() {
+		prevApp, prevAppErr = snapshotLogin(appTarget)
+		if prevAppErr != nil && !errors.Is(prevAppErr, os.ErrNotExist) {
+			return "", fmt.Errorf("couldn't read the GitHub defaults: %w", prevAppErr)
+		}
+	}
+	restoreApp := func() error {
+		if !appChanged {
+			return nil
+		}
+		edits.Lock()
+		defer edits.Unlock()
+		return restoreLoginBytes(appTarget, prevApp, prevAppErr)
+	}
+	if settings.Create {
+		if err := s.e.ensureDefaultsFile(); err != nil {
+			return "", err
+		}
+		if errors.Is(prevAppErr, os.ErrNotExist) {
+			appChanged = true
+		}
+	}
+	if !defSettings.empty() {
+		if _, derr := s.e.setDefaults(defSettings); derr != nil {
+			_ = restoreApp()
+			return "", derr
+		}
+		appChanged = true
+	}
 	var releaseLogin func()
 	var restoreLogin func() error
 	if token != "" {
@@ -87,12 +180,19 @@ func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
 			releaseLogin()
 		}
 	}()
-	said, err := s.e.setApp(settings)
+	said, err := s.e.setAccount(id, settings)
 	if err != nil {
+		var rollErrs []error
 		if restoreLogin != nil {
 			if rerr := restoreLogin(); rerr != nil {
-				return "", fmt.Errorf("the new token stayed saved though the settings didn't, and the previous login couldn't be put back (%v), so save the token again or run agy-orchestrator login --token: %w", rerr, err)
+				rollErrs = append(rollErrs, fmt.Errorf("the new token stayed saved though the settings didn't, and the previous login couldn't be put back (%v), so save the token again or run agy-orchestrator login --token", rerr))
 			}
+		}
+		if rerr := restoreApp(); rerr != nil {
+			rollErrs = append(rollErrs, fmt.Errorf("couldn't restore the previous GitHub defaults (%v)", rerr))
+		}
+		if len(rollErrs) > 0 {
+			return "", fmt.Errorf("%w: %w", errors.Join(rollErrs...), err)
 		}
 		return "", err
 	}
@@ -103,40 +203,55 @@ func (s *setup) App(ctx context.Context, f page.AppForm) (string, error) {
 	locked = false
 	s.saving.Unlock()
 	if token != "" {
-		return s.syncReposAfterTokenSave(ctx), nil
+		return s.syncReposAfterTokenSave(ctx, id), nil
 	}
 	return said, nil
 }
 
-func parseAppForm(f page.AppForm) (appSettings, string, error) {
+func parseAppForm(f page.AppForm, acctMaxRounds, globalMaxRounds int) (accountSettings, defaultsSettings, string, error) {
 	mode, id, owner, author := strings.TrimSpace(f.AuthMode), strings.TrimSpace(f.ClientID), strings.TrimSpace(f.Owner), strings.TrimSpace(f.CommitAuthor)
-	var settings appSettings
+	var settings accountSettings
+	var defSettings defaultsSettings
 	switch f.Form {
 	case page.FormMode:
-		settings = appSettings{AuthMode: &mode}
+		settings = accountSettings{AuthMode: &mode}
 		if mode == app.AuthApp && id != "" {
 			settings.ClientID = &id
 		}
 	case page.FormToken:
-		settings = appSettings{AuthMode: &mode, Owner: &owner}
+		settings = accountSettings{AuthMode: &mode, Owner: &owner}
 	case page.FormApp:
-		settings = appSettings{ClientID: &id, Owner: &owner, CommitAuthor: &author}
+		settings = accountSettings{ClientID: &id, Owner: &owner, CommitAuthor: &author}
 		if mode != "" {
 			settings.AuthMode = &mode
 		}
 		if rounds := strings.TrimSpace(f.MaxRounds); rounds == "" {
-			settings.ClearMaxRounds = true
+			if acctMaxRounds != 0 {
+				settings.ClearMaxRounds = true
+			} else if globalMaxRounds != 0 {
+				defSettings.ClearMaxRounds = true
+			}
 		} else {
 			n, err := strconv.Atoi(rounds)
 			if err != nil || n < app.MinMaxRounds || n > app.MaxMaxRounds {
-				return appSettings{}, "", fmt.Errorf("autonomous PR fix rounds must be between %d and %d", app.MinMaxRounds, app.MaxMaxRounds)
+				return accountSettings{}, defaultsSettings{}, "", fmt.Errorf("autonomous PR fix rounds must be between %d and %d", app.MinMaxRounds, app.MaxMaxRounds)
 			}
-			settings.MaxRounds = &n
+			if acctMaxRounds != 0 {
+				settings.MaxRounds = &n
+			} else {
+				effectiveGlobal := globalMaxRounds
+				if effectiveGlobal == 0 {
+					effectiveGlobal = app.DefaultMaxRounds
+				}
+				if n != effectiveGlobal {
+					defSettings.MaxRounds = &n
+				}
+			}
 		}
 	default:
-		return appSettings{}, "", fmt.Errorf("unknown GitHub form %q", f.Form)
+		return accountSettings{}, defaultsSettings{}, "", fmt.Errorf("unknown GitHub form %q", f.Form)
 	}
-	return settings, mode, nil
+	return settings, defSettings, mode, nil
 }
 
 func (s *setup) stageTokenLogin(ctx context.Context, ac app.Config, token string) (func(), func() error, error) {
@@ -146,7 +261,8 @@ func (s *setup) stageTokenLogin(ctx context.Context, ac app.Config, token string
 	if err != nil {
 		return nil, nil, err
 	}
-	path := s.e.loginFile(ac.LoginPath())
+	ac = s.e.applySingleLoginOverride(ac, 1)
+	path := ac.LoginPath()
 	cachePath := app.RepoCachePathFor(path)
 	src := githubauth.Source{App: ac.GitHubApp(), Store: githubauth.Store{Path: path}}
 	release, err := src.Lock(ask)
@@ -180,10 +296,10 @@ func (s *setup) stageTokenLogin(ctx context.Context, ac app.Config, token string
 	return release, restore, nil
 }
 
-func (s *setup) syncReposAfterTokenSave(ctx context.Context) string {
+func (s *setup) syncReposAfterTokenSave(ctx context.Context, accountID string) string {
 	syncCtx, cancel := context.WithTimeout(ctx, doctorPageWait)
 	defer cancel()
-	if serr := s.e.syncRepos(syncCtx); serr != nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
+	if _, serr := s.e.syncReposFor(syncCtx, accountID); serr != nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
 		if ctx.Err() == nil {
 			logLine(os.Stderr, "repo sync: %v", serr)
 		}
@@ -282,11 +398,12 @@ func (s *setup) StartLogin(ctx context.Context) error {
 	if s.stopping() {
 		return errStopping
 	}
-	a, configured, err := app.LoginApp(s.e.appPath)
+	id, ac, err := s.singleAccount()
 	if err != nil {
 		return err
 	}
-	ac, err := s.e.appConfig()
+	acctPath := app.AccountPath(s.e.appPath, id)
+	a, configured, err := app.LoginAppFor(acctPath)
 	if err != nil {
 		return err
 	}
@@ -323,7 +440,7 @@ func (s *setup) StartLogin(ctx context.Context) error {
 		stale := s.logins != n
 		s.mu.Unlock()
 		if err == nil && !stale {
-			err = saveDeviceLogin(flow, s.e.appPath, a, s.e.loginFile(configured), t)
+			err = s.e.saveDeviceLogin(flow, acctPath, a, s.e.loginFile(configured, 1), t)
 		}
 		s.saving.Unlock()
 		s.mu.Lock()
@@ -340,20 +457,20 @@ func (s *setup) StartLogin(ctx context.Context) error {
 		s.mu.Unlock()
 		syncCtx, cancel := context.WithTimeout(flow, syncWait)
 		defer cancel()
-		if serr := s.e.syncRepos(syncCtx); serr != nil && flow.Err() == nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
+		if _, serr := s.e.syncReposFor(syncCtx, id); serr != nil && flow.Err() == nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
 			logLine(os.Stderr, "repo sync: %v", serr)
 		}
 	}()
 	return nil
 }
 
-// hasToken reports whether a personal access token is saved as the login.
+// hasToken reports whether a personal access token is saved as the sole account's login.
 func (s *setup) hasToken() bool {
-	ac, err := s.e.appConfig()
+	_, ac, err := s.singleAccount()
 	if err != nil {
 		return false
 	}
-	t, err := githubauth.Store{Path: s.e.loginFile(ac.LoginPath())}.Load()
+	t, err := githubauth.Store{Path: ac.LoginPath()}.Load()
 	return err == nil && githubauth.IsFineGrainedToken(t.Access)
 }
 
@@ -455,7 +572,7 @@ func (s *setup) Restart() (string, error) {
 	if _, err := loadConfig(s.e.orchPath); err != nil {
 		return "", fmt.Errorf("not restarted, since it wouldn't start again: %w", err)
 	}
-	if _, err := s.e.appConfig(); err != nil {
+	if _, err := s.e.registry(); err != nil {
 		return "", fmt.Errorf("not restarted, since it wouldn't start again: %w", err)
 	}
 	s.restart()

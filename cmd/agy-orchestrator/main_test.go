@@ -148,14 +148,18 @@ func TestSecretsMustBePrivate(t *testing.T) {
 func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	token := writeFile(t, "jira-token", "tok", 0o600)
 	body := func(email string) string {
-		return `{"github": [{"repo": "kodalitywasm", "off": true}], "jira": {"base_url": "https://x.atlassian.net", "email": "` + email + `", "token_file": "` + token + `", "projects": ["KW"]}}`
+		return `{"github": [{"repo": "kodalitywasm", "account": "jkjamies-app", "off": true}], "jira": {"base_url": "https://x.atlassian.net", "email": "` + email + `", "token_file": "` + token + `", "projects": ["KW"]}}`
 	}
 	path := writeFile(t, "o.json", body("me@x.com"), 0o600)
 	c, err := loadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := sources(path, c, app.Config{}, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
+	appReg := app.Registry{
+		Accounts: map[string]app.Account{"jkjamies-app": {ID: "jkjamies-app", AuthMode: app.AuthApp, ClientID: "Iv1.test", Owner: "jkjamies"}},
+		Order:    []string{"jkjamies-app"},
+	}
+	build := sources(path, c, appReg, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
 		return func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil }
 	})
 	srcs, err := build(context.Background())
@@ -200,17 +204,21 @@ func TestJiraSourceIsBuiltFromItsTokenFile(t *testing.T) {
 	// generic Components don't match unstarred org repositories.
 	tokReposCfg := `{
 		"github": [
-			{"repo": "web", "clone_url": "git@github.com:org/web.git", "base_branch": "main", "off": true},
-			{"repo": "secret-coworker-repo", "clone_url": "git@github.com:org/secret-coworker-repo.git", "base_branch": "main", "off": true},
-			{"repo": "starred-svc", "clone_url": "git@github.com:jkjamies/starred-svc.git", "base_branch": "main", "off": true, "starred": true},
-			{"repo": "starred-api", "clone_url": "git@github.com:jkjamies/starred-api.git", "base_branch": "main", "off": true, "starred": true}
+			{"repo": "web", "account": "jkjamies-token", "clone_url": "git@github.com:org/web.git", "base_branch": "main", "off": true},
+			{"repo": "secret-coworker-repo", "account": "jkjamies-token", "clone_url": "git@github.com:org/secret-coworker-repo.git", "base_branch": "main", "off": true},
+			{"repo": "starred-svc", "account": "jkjamies-token", "clone_url": "git@github.com:jkjamies/starred-svc.git", "base_branch": "main", "off": true, "starred": true},
+			{"repo": "starred-api", "account": "jkjamies-token", "clone_url": "git@github.com:jkjamies/starred-api.git", "base_branch": "main", "off": true, "starred": true}
 		],
 		"jira": {"base_url": "https://x.atlassian.net", "email": "you@x.com", "token_file": "` + token + `", "projects": ["KW"]}
 	}`
 	if err := os.WriteFile(path, []byte(tokReposCfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tokBuild := sources(path, config{}, app.Config{AuthMode: app.AuthToken, Owner: "jkjamies"}, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
+	tokReg := app.Registry{
+		Accounts: map[string]app.Account{"jkjamies-token": {ID: "jkjamies-token", AuthMode: app.AuthToken, Owner: "jkjamies"}},
+		Order:    []string{"jkjamies-token"},
+	}
+	tokBuild := sources(path, config{}, tokReg, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
 		return func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil }
 	})
 	tokSrcs, err := tokBuild(context.Background())
@@ -666,17 +674,17 @@ func TestTheOrchestratorsOtherSecretsAreKeptFromASandboxedCheck(t *testing.T) {
 
 func TestASandboxedTaskIsKeptFromTheSecretsTheConfigNamesNow(t *testing.T) {
 	t.Setenv("HOME", "/Users/me")
-	appFile := writeFile(t, "app.json", `{"auth_mode":"token","owner":"jkjamies","login":"/Volumes/keys/gh-login.json"}`, 0o600)
+	dir := t.TempDir()
+	appFile := filepath.Join(dir, "github-app.json")
+	writeTestAccount(t, appFile, "jkjamies-token", map[string]any{"auth_mode": "token", "owner": "jkjamies", "login": "/Volumes/keys/gh-login.json"})
 	e := &env{orchPath: writeFile(t, "o.json", `{"github":[{"repo":"x"}]}`, 0o600), appPath: appFile}
 	got, err := e.configSecrets()
 	if err != nil || !slices.Contains(got, "/Volumes/keys/gh-login.json") || !slices.Contains(got, app.RepoCachePathFor("/Volumes/keys/gh-login.json")) {
 		t.Fatalf("configSecrets() = %q, %v; want current login and repo cache paths", got, err)
 	}
-	// Editing github-app.json's login while running is picked up on the next task,
+	// Editing an account's login while running is picked up on the next task,
 	// alongside Jira tokens added since startup.
-	if err := os.WriteFile(appFile, []byte(`{"auth_mode":"token","owner":"jkjamies","login":"/Volumes/keys/rotated.json"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestAccount(t, appFile, "jkjamies-token", map[string]any{"auth_mode": "token", "owner": "jkjamies", "login": "/Volumes/keys/rotated.json"})
 	body := `{"github":[{"repo":"x"}],"jira":{"base_url":"https://x.atlassian.net","email":"me@x.com","token_file":"/Volumes/keys/jira","projects":["KW"]}}`
 	if err := os.WriteFile(e.orchPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -758,7 +766,7 @@ func TestASourceThatIsOffFindsNothingAndServesWhatItTook(t *testing.T) {
 	if c.taking() {
 		t.Error("a config whose only source is off is taking tickets")
 	}
-	srcs, err := sources(path, c, app.Config{}, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
+	srcs, err := sources(path, c, app.Registry{}, nil, func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
 		return func(string) (repoconfig.Config, error) { return repoconfig.Config{}, nil }
 	})(context.Background())
 	if err != nil || len(srcs) != 1 {
@@ -776,13 +784,13 @@ func TestASourceThatIsOffFindsNothingAndServesWhatItTook(t *testing.T) {
 	missing := func(_ context.Context, _ []githubRepo) func(string) (repoconfig.Config, error) {
 		return func(string) (repoconfig.Config, error) { return repoconfig.Config{}, os.ErrNotExist }
 	}
-	if srcs, err := sources(path, c, app.Config{}, nil, missing)(context.Background()); err != nil || len(srcs) != 0 {
+	if srcs, err := sources(path, c, app.Registry{}, nil, missing)(context.Background()); err != nil || len(srcs) != 0 {
 		t.Errorf("an off repo whose config is gone = %v, %v", srcs, err)
 	}
 	if err := os.WriteFile(path, []byte(`{"github": [{"repo": "gone"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sources(path, c, app.Config{}, nil, missing)(context.Background()); err == nil {
+	if _, err := sources(path, c, app.Registry{}, nil, missing)(context.Background()); err == nil {
 		t.Error("an on repo whose config is gone went unsaid")
 	}
 }

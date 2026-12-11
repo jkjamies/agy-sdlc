@@ -23,7 +23,7 @@ func homeFiles(t *testing.T, home string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{".agy-sdlc/github-app.json", ".agy-sdlc/orchestrator.json", "agy-settings.json"} {
+	for _, rel := range []string{".agy-sdlc/github-app.json", ".agy-sdlc/accounts/jkjamies-app.json", ".agy-sdlc/orchestrator.json", "agy-settings.json"} {
 		b, err := os.ReadFile(filepath.Join(home, rel))
 		if err != nil {
 			t.Fatalf("%s: %v", rel, err)
@@ -53,13 +53,13 @@ func jiraSetupHome(t *testing.T, github string) string {
 	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
 		t.Fatalf("init = %d, %v", code, err)
 	}
-	appPath := filepath.Join(home, ".agy-sdlc", "github-app.json")
+	acctPath := filepath.Join(home, ".agy-sdlc", "accounts", "jkjamies-app.json")
 	var ac map[string]any
-	if b, err := os.ReadFile(appPath); err != nil || json.Unmarshal(b, &ac) != nil {
-		t.Fatalf("the App config: %v", err)
+	if b, err := os.ReadFile(acctPath); err != nil || json.Unmarshal(b, &ac) != nil {
+		t.Fatalf("the account config: %v", err)
 	}
 	ac["api"], ac["web"] = github, github
-	if b, err := json.Marshal(ac); err != nil || os.WriteFile(appPath, b, 0o600) != nil {
+	if b, err := json.Marshal(ac); err != nil || os.WriteFile(acctPath, b, 0o600) != nil {
 		t.Fatal(err)
 	}
 	_, e := newFlags("setup")
@@ -96,7 +96,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	stdin = r
 	t.Cleanup(func() { stdin = os.Stdin })
 	run(jiraCmd, "set", "--site", jira.URL, "--email", "me@acme.com", "--project", "KW")
-	run(appCmd, "set", "--commit-author", "owner")
+	run(accountCmd, "set", "jkjamies-app", "--commit-author", "owner")
 	// Its GitHub issues taken and stopped, and Jira stopped: each kept, off.
 	run(repoCmd, "issues", "kodalitywasm", "on")
 	run(repoCmd, "issues", "kodalitywasm", "off")
@@ -121,10 +121,12 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 
 	cli := homeFiles(t, cliHome)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "github-app.json"),
-		`{"client_id": "Iv23liTEST", "owner": "jkjamies", "review_bots": ["coderabbitai[bot]"], "api": "`+github.URL+`", "web": "`+github.URL+`", "commit_author": "owner"}`)
+		`{"review_bots": ["coderabbitai[bot]"]}`)
+	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "accounts", "jkjamies-app.json"),
+		`{"id": "jkjamies-app", "client_id": "Iv23liTEST", "owner": "jkjamies", "api": "`+github.URL+`", "web": "`+github.URL+`", "commit_author": "owner"}`)
 	sameJSON(t, filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json"),
 		`{"jira": {"base_url": "`+jira.URL+`", "email": "me@acme.com", "token_file": "~/.agy-sdlc/secrets/jira-token", "projects": ["KW"], "off": true},
-		  "github": [{"repo": "kodalitywasm", "off": true, "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "coderabbit_deep_off": true, "coderabbit_verify": true, "model": "gemini-4-argon", "custom_base": true}],
+		  "github": [{"repo": "kodalitywasm", "account": "jkjamies-app", "full_name": "jkjamies/KodalityWasm", "off": true, "clone_url": "git@github.com:jkjamies/KodalityWasm.git", "base_branch": "develop", "setup": [["npm", "ci"]], "checks": [{"name": "check", "command": ["npm", "run", "check"]}, {"name": "build", "command": ["npm", "run", "build"]}], "coderabbit_off": true, "coderabbit_deep_off": true, "coderabbit_verify": true, "model": "gemini-4-argon", "custom_base": true}],
 		  "agent_model": {"default": "gemini-3.8-flash-medium", "hydrator": "gemini-4-hydrogen-high", "rules": [{"kind": "feature", "risk": "high", "model": "gemini-4-argon"}, {"kind": "docs", "repo": "kodalitywasm", "model": "gemini-3.8-flash-low"}]}}`)
 	work, err := filepath.EvalSymlinks(filepath.Join(cliHome, ".agy-sdlc", "work"))
 	if err != nil {
@@ -138,7 +140,7 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 		t.Errorf("agy's settings as they were = %s, %v", b, err)
 	}
 	// serve takes every file, as written.
-	if _, err := app.Load(filepath.Join(cliHome, ".agy-sdlc", "github-app.json")); err != nil {
+	if _, err := app.LoadRegistry(filepath.Join(cliHome, ".agy-sdlc", "github-app.json")); err != nil {
 		t.Error(err)
 	}
 	if _, err := loadConfig(filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json")); err != nil {

@@ -350,3 +350,29 @@ func TestVerifyTokenChecksWhoTheTokenBelongsTo(t *testing.T) {
 		}
 	}
 }
+
+func TestDistinctLoginFilesHoldIndependentRenewalLocks(t *testing.T) {
+	dir := t.TempDir()
+	s1 := Source{Store: Store{Path: filepath.Join(dir, "github-user-alice-app.json")}}
+	s2 := Source{Store: Store{Path: filepath.Join(dir, "github-user-bob-token.json")}}
+	def := Source{Store: Store{Path: filepath.Join(dir, "github-user.json")}}
+	if def.lockName() != "github-login" {
+		t.Fatalf("default lockName = %q, want github-login", def.lockName())
+	}
+	if s1.lockName() == s2.lockName() || s1.lockName() == "github-login" {
+		t.Fatalf("per-account lock names collided: %q vs %q", s1.lockName(), s2.lockName())
+	}
+	rel1, err := s1.Lock(t.Context())
+	if err != nil {
+		t.Fatalf("s1.Lock() = %v", err)
+	}
+	defer rel1()
+	// Holding s1's lock must not block acquiring s2's lock in the same directory.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	rel2, err := s2.Lock(ctx)
+	if err != nil {
+		t.Fatalf("s2.Lock() while s1 held = %v", err)
+	}
+	rel2()
+}

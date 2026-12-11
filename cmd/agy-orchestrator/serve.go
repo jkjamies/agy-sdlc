@@ -176,7 +176,7 @@ func serveCmd(args []string) (int, error) {
 			baseConfig:  c,
 			ctxStore:    ctxStore,
 			sourcesFn:   o.Sources,
-			ghClientFn:  e.githubAPIClient,
+			ghAPIFor:    e.githubAPIForRepo,
 			localBlob:   localBlobLookup(e.repoConfigs, dirs.Outputs.State),
 			catalogPath: catPath,
 			plansDir:    plansDir,
@@ -583,7 +583,15 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, fmt.Errorf("%s %s and --work %s must be separate: agy can write the work root", d.flag, d.dir, ly.Work)
 		}
 	}
-	for _, f := range []struct{ flag, path string }{{"--orchestrator", e.orchPath}, {"--app", e.appPath}, {"--github-login", e.login()}} {
+	checkFiles := []struct{ flag, path string }{
+		{"--orchestrator", e.orchPath},
+		{"--app", e.appPath},
+		{"accounts directory", app.AccountsDir(e.appPath)},
+	}
+	for _, p := range e.accountLoginPaths() {
+		checkFiles = append(checkFiles, struct{ flag, path string }{"--github-login", p})
+	}
+	for _, f := range checkFiles {
 		switch in, err := layout.Within(f.path, ly.Work); {
 		case err != nil:
 			return worker.Worker{}, nil, err
@@ -594,7 +602,7 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 	// The config's secret files are asked for as each task starts: the
 	// page saves a Jira token, and the sources are read each pass, without
 	// a restart.
-	w := worker.Worker{Layout: ly, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.login()), MoreSecrets: e.configSecrets,
+	w := worker.Worker{Layout: ly, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.loginPath), MoreSecrets: e.configSecrets,
 		AttachmentFetcher: hydrator.Store{Root: filepath.Join(dirs.Own, "context")}.FetchAttachment,
 		Logf: func(format string, args ...any) {
 			logLine(os.Stderr, "worker: "+format, args...)

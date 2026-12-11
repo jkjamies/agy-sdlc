@@ -385,10 +385,27 @@ findings remain once `max_check_fixes` is exhausted, the run halts as
 
 ### Identities
 
-- **The owner's GitHub login** is how the framework acts on GitHub. It
-  comes from `agy-orchestrator login` or the Setup page
-  ([githubauth](/modules/githubauth.md), [app](/modules/app.md)).
-  - In `app` mode, it is a token that acts as the owner, with the App's
+- **Multi-account GitHub logins and deterministic repo binding:** the
+  orchestrator supports multiple simultaneous GitHub accounts under
+  `~/.agy-sdlc/accounts/<id>.json` (mixing GitHub Apps and fine-grained PATs
+  with distinct handles such as personal + EMU), each keeping its own mode `600`
+  login file (`~/.agy-sdlc/secrets/github-user-<id>.json`) and adjacent
+  `token-repos-<id>.json` cache, all covered by `app.SecretPaths` and Seatbelt
+  deny rules ([githubauth](/modules/githubauth.md), [app](/modules/app.md)).
+  - Every repository (`orchestrator.json` `github[].account`), active record
+    (`store.Record.Account`), and pull request (`prs/<repo>-<N>.json` `account`)
+    deterministically binds to one account so intake, hydration, publishing,
+    review rounds, `/approve`, `/sync`, `AgentMarker`, and unedited top-level
+    owner comments validate against that account's `owner`.
+  - **Fail closed, never fallback:** newly discovered repositories visible to
+    2+ accounts stay unbound (`account: ""`, `off: true`, `ambiguous: true`)
+    until explicitly bound via `repo set --account ID`. Unbound, ambiguous, or
+    unknown-account operations fail closed (and cross-repo URL hydration skips
+    unbound repos) without ever iterating through other accounts' tokens.
+  - **Per-account graceful degradation:** an expired PAT or logged-out App only
+    affects repositories bound to that account while healthy accounts continue
+    polling.
+  - In `app` mode, an account's login acts as its owner, with the App's
     badge. It is limited to the owner's access, the App's permissions and
     the App's repositories, and lasts 8 hours, with a 6-month refresh token
     that is replaced on every use. Logging in takes only the App's client
@@ -402,9 +419,9 @@ findings remain once `max_check_fixes` is exhausted, the run halts as
     and other token prefixes are refused. Unlabelled ticket routing skips
     unstarred, unconfigured synced repositories so public or organization-wide
     repositories outside the owner's active set are not cloned into triage.
-  - The login file is the owner's alone, or it is refused. It prints as
+  - Each login file is the owner's alone, or it is refused. It prints as
     the owner's login, never the tokens.
-  - A login that isn't the configured owner's is refused before any call.
+  - A login that isn't the account's configured owner is refused before any call.
   - It reaches git only through its environment, never in arguments or on
     disk ([publish](/modules/publish.md)).
   - Whoever gets a person to enter their device code gets that person's
@@ -561,7 +578,8 @@ MCP hydration after `Route` confirms a target repository):
   checkout-local `os.OpenRoot` regular-file `O_NONBLOCK` read when `Checkout`
   matches the cited repository and `BaseSHA` (rejecting symlinks, traversal,
   and `.git` segments), falling back to read-only `gitx.Copies.Blob` and the
-  already-authenticated GitHub client, bounded in count and size and scrubbed
+  cited repository's bound account GitHub client (skipping unbound or ambiguous
+  repos without cross-token fallback), bounded in count and size and scrubbed
   through [secretscan](/modules/secretscan.md) before caching.
 - **Read-only SHA-256 staging:** both planner and worker verify every staged
   attachment's SHA-256 digest (failing closed on mismatch) before writing to an

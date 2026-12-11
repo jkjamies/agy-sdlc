@@ -21,6 +21,9 @@ import (
 // reviewer handoff completed, when CodeRabbit was asked, a handoff it started
 // and hasn't finished, and whether it holds a change waiting on owner review.
 type prRecord struct {
+	// Account pins the bound GitHub account ID (accounts/<id>.json) that opened
+	// or adopted this pull request.
+	Account        string    `json:"account,omitempty"`
 	HeadSHA        string    `json:"head_sha"`
 	At             time.Time `json:"at"`
 	SeenDraft      bool      `json:"seen_draft,omitempty"`
@@ -327,20 +330,56 @@ func setVerifyAsked(path string, now time.Time) error {
 	return writePRRecord(path, r)
 }
 
-// setPRRisk persists the ticket's triage risk on the pull request record.
-func setPRRisk(path, risk string) error {
-	if risk == "" {
+// setPRMeta persists the ticket's triage risk and pinned GitHub account ID on
+// the pull request record.
+func setPRMeta(path, risk, account string) error {
+	if risk == "" && account == "" {
 		return nil
 	}
 	r, err := readPRRecord(path)
 	if err != nil {
 		return err
 	}
-	if r.Risk == risk {
+	if r.Account != "" && account != "" && r.Account != account {
+		return fmt.Errorf("pull request record is pinned to account %s, not %s", r.Account, account)
+	}
+	changed := false
+	if risk != "" && r.Risk != risk {
+		r.Risk = risk
+		changed = true
+	}
+	if account != "" && r.Account == "" {
+		r.Account = account
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
-	r.Risk = risk
 	return writePRRecord(path, r)
+}
+
+func checkPRAccount(path, account string) error {
+	if account == "" {
+		return nil
+	}
+	r, err := readPRRecord(path)
+	if err != nil {
+		return err
+	}
+	if r.Account != "" && r.Account != account {
+		return fmt.Errorf("pull request record is pinned to account %s, not %s", r.Account, account)
+	}
+	return nil
+}
+
+// PRAccount returns the GitHub account ID pinned on prs/<repo>-<number>.json,
+// or "" if none is recorded yet.
+func (d Dirs) PRAccount(repo string, number int) (string, error) {
+	if repo == "" || number < 1 {
+		return "", nil
+	}
+	r, err := readPRRecord(d.pr(repo, number))
+	return r.Account, err
 }
 
 // setReadyAt records when Step 1 marked the draft pull request ready for review.

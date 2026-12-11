@@ -485,10 +485,8 @@ func TestSyncEagerlyInfersInAppModeAndDefersInTokenMode(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	e, s := setupEnv(t, srv.URL)
-	if b, err := json.Marshal(map[string]any{"auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL, "login": e.login()}); err != nil || os.WriteFile(e.appPath, b, 0o600) != nil {
-		t.Fatal(err)
-	}
-	if _, err := saveToken(t.Context(), e.appPath, app.Config{API: srv.URL, Web: srv.URL}.GitHubApp(), "jkjamies", e.login(), "github_pat_lazy12345"); err != nil {
+	acctPath := writeTestAccount(t, e.appPath, "jkjamies-app", map[string]any{"auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL, "login": e.login()})
+	if _, err := saveToken(t.Context(), acctPath, app.Config{API: srv.URL, Web: srv.URL}.GitHubApp(), "jkjamies", e.login(), "github_"+"pat_lazy12345"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.syncRepos(context.Background()); err != nil {
@@ -503,11 +501,11 @@ func TestSyncEagerlyInfersInAppModeAndDefersInTokenMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ac, err := e.appConfig()
+	reg, err := e.registry()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = sources(e.orchPath, c, ac, nil, e.passRepoResolver)(context.Background())
+	_, _ = sources(e.orchPath, c, reg, nil, e.passRepoResolver)(context.Background())
 	if _, err := e.repoConfigs(); err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +780,7 @@ func TestInferChecksReturnsConcurrentSavedConfig(t *testing.T) {
 
 	e, _ := setupEnv(t, srv.URL)
 	saveLogin(t, e, "jkjamies")
-	orch := `{"github": [{"repo": "race", "clone_url": "git@github.com:jkjamies/Race.git", "base_branch": "main", "off": true}]}`
+	orch := `{"github": [{"repo": "race", "account": "jkjamies-app", "clone_url": "git@github.com:jkjamies/Race.git", "base_branch": "main", "off": true}]}`
 	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -818,7 +816,7 @@ func TestInferChecksReturnsConcurrentSavedConfig(t *testing.T) {
 	g2 := newGate()
 	curGate = g2
 	gateMu.Unlock()
-	orch2 := `{"github": [{"repo": "race", "clone_url": "git@github.com:jkjamies/Race.git", "base_branch": "main", "off": true}]}`
+	orch2 := `{"github": [{"repo": "race", "account": "jkjamies-app", "clone_url": "git@github.com:jkjamies/Race.git", "base_branch": "main", "off": true}]}`
 	if err := os.WriteFile(e.orchPath, []byte(orch2), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -881,11 +879,12 @@ func TestInferDiscardsStaleCommandsWhenBaseBranchChangesConcurrently(t *testing.
 
 	e, s := setupEnv(t, srv.URL)
 	saveLogin(t, e, "jkjamies")
-	orch := `{"github": [{"repo": "branch", "clone_url": "git@github.com:jkjamies/Branch.git", "base_branch": "main", "off": true}]}`
+	orch := `{"github": [{"repo": "branch", "account": "jkjamies-app", "clone_url": "git@github.com:jkjamies/Branch.git", "base_branch": "main", "off": true}]}`
 	switchToDevelop := func() error {
 		return e.editConfig(func(m map[string]json.RawMessage) error {
 			b, err := json.Marshal([]githubRepo{{
 				Repo:       "branch",
+				Account:    "jkjamies-app",
 				CloneURL:   "git@github.com:jkjamies/Branch.git",
 				BaseBranch: "develop",
 				Off:        true,
@@ -984,6 +983,7 @@ func TestDoctorWarnsAboutSkippedUnconfiguredReposWhenJiraIsActive(t *testing.T) 
 		name := fmt.Sprintf("shell-%d", i)
 		list = append(list, githubRepo{
 			Repo:       name,
+			Account:    "jkjamies-app",
 			CloneURL:   fmt.Sprintf("git@github.com:jkjamies/%s.git", name),
 			BaseBranch: "main",
 			Off:        true,
@@ -992,6 +992,7 @@ func TestDoctorWarnsAboutSkippedUnconfiguredReposWhenJiraIsActive(t *testing.T) 
 	// Configured repos (IsSetUp) are not skipped even when off and unstarred.
 	list = append(list, githubRepo{
 		Repo:       "configured",
+		Account:    "jkjamies-app",
 		CloneURL:   "git@github.com:jkjamies/configured.git",
 		BaseBranch: "main",
 		Off:        true,
@@ -1032,9 +1033,7 @@ func TestDoctorWarnsAboutSkippedUnconfiguredReposWhenJiraIsActive(t *testing.T) 
 
 	// 2. In token mode, unstarred unconfigured shells are skipped with a warning.
 	reached = nil
-	if b, err := json.Marshal(map[string]any{"auth_mode": "token", "owner": "jkjamies", "login": e.login()}); err != nil || os.WriteFile(e.appPath, b, 0o600) != nil {
-		t.Fatal(err)
-	}
+	writeTestAccount(t, e.appPath, "jkjamies-app", map[string]any{"auth_mode": "token", "owner": "jkjamies", "login": e.login()})
 	var warn doctor.Result
 	checkedConfigured := false
 	for _, r := range e.doctor(context.Background(), filepath.Join(t.TempDir(), "work"), filepath.Join(t.TempDir(), "settings.json")) {
@@ -1075,14 +1074,11 @@ func TestRouteRepoConfigsFiltersTokenModeShellsAndSyncSkipsPoisonedBranches(t *t
 	t.Cleanup(srv.Close)
 
 	e, s := setupEnv(t, srv.URL)
-	appCfg := map[string]any{"auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL}
-	if b, err := json.Marshal(appCfg); err != nil || os.WriteFile(e.appPath, b, 0o600) != nil {
-		t.Fatal(err)
-	}
+	acctPath := writeTestAccount(t, e.appPath, "jkjamies-app", map[string]any{"auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL, "login": e.login()})
 	if err := os.WriteFile(e.orchPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveToken(t.Context(), e.appPath, app.Config{API: srv.URL, Web: srv.URL}.GitHubApp(), "jkjamies", e.login(), "github_pat_validtoken12345"); err != nil {
+	if _, err := saveToken(t.Context(), acctPath, app.Config{API: srv.URL, Web: srv.URL}.GitHubApp(), "jkjamies", e.login(), "github_"+"pat_validtoken12345"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.syncRepos(t.Context()); err != nil {
@@ -1105,11 +1101,14 @@ func TestRouteRepoConfigsFiltersTokenModeShellsAndSyncSkipsPoisonedBranches(t *t
 	}
 
 	// Live reload: sources picks up auth_mode changes saved after startup.
-	startupApp := app.Config{AuthMode: app.AuthApp, ClientID: "Iv23liOld", Owner: "jkjamies", API: srv.URL, Web: srv.URL}
+	startupReg := app.Registry{
+		Accounts: map[string]app.Account{"jkjamies-app": {ID: "jkjamies-app", AuthMode: app.AuthApp, ClientID: "Iv23liOld", Owner: "jkjamies", API: srv.URL, Web: srv.URL}},
+		Order:    []string{"jkjamies-app"},
+	}
 	if _, err := e.takeIssues("selected", true); err != nil {
 		t.Fatal(err)
 	}
-	build := sources(e.orchPath, config{}, startupApp, e.appConfig, e.passRepoResolver)
+	build := sources(e.orchPath, config{}, startupReg, e.registry, e.passRepoResolver)
 	if srcs, err := build(t.Context()); err != nil || len(srcs) == 0 {
 		t.Fatalf("sources after switching to token mode on disk = %v, %v; want live reload to succeed", srcs, err)
 	}
@@ -1133,7 +1132,7 @@ func TestRouteRepoConfigsFiltersTokenModeShellsAndSyncSkipsPoisonedBranches(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(e.appPath, []byte(`{"auth_mode":`), 0o600); err != nil {
+	if err := os.WriteFile(e.appPath, []byte(`{"max_rounds":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if badRoute, err := e.routeRepoConfigs(); err == nil {
@@ -1205,20 +1204,17 @@ func TestTokenModeActivationInfersChecksForBareShells(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	e, s := setupEnv(t, srv.URL)
-	appJSON, err := json.Marshal(map[string]any{"auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL})
-	if err != nil || os.WriteFile(e.appPath, appJSON, 0o600) != nil {
-		t.Fatal(err)
-	}
-	if _, err := saveToken(t.Context(), e.appPath, app.Config{API: srv.URL, Web: srv.URL}.GitHubApp(), "jkjamies", e.login(), "github_pat_validtoken12345"); err != nil {
+	acctPath := writeTestAccount(t, e.appPath, "jkjamies-app", map[string]any{"auth_mode": "token", "owner": "jkjamies", "api": srv.URL, "web": srv.URL, "login": e.login()})
+	if _, err := saveToken(t.Context(), acctPath, app.Config{API: srv.URL, Web: srv.URL}.GitHubApp(), "jkjamies", e.login(), "github_"+"pat_validtoken12345"); err != nil {
 		t.Fatal(err)
 	}
 	shells := []githubRepo{
-		{Repo: "one", CloneURL: "git@github.com:jkjamies/One.git", BaseBranch: "main", Off: true},
-		{Repo: "two", CloneURL: "git@github.com:jkjamies/Two.git", BaseBranch: "main", Off: true},
-		{Repo: "three", CloneURL: "git@github.com:jkjamies/Three.git", BaseBranch: "main", Off: true},
-		{Repo: "four", CloneURL: "git@github.com:jkjamies/Four.git", BaseBranch: "main", Off: true},
-		{Repo: "five", CloneURL: "git@github.com:jkjamies/Five.git", BaseBranch: "main", Off: true},
-		{Repo: "six", CloneURL: "git@github.com:jkjamies/Six.git", BaseBranch: "main", Off: true},
+		{Repo: "one", Account: "jkjamies-app", CloneURL: "git@github.com:jkjamies/One.git", BaseBranch: "main", Off: true},
+		{Repo: "two", Account: "jkjamies-app", CloneURL: "git@github.com:jkjamies/Two.git", BaseBranch: "main", Off: true},
+		{Repo: "three", Account: "jkjamies-app", CloneURL: "git@github.com:jkjamies/Three.git", BaseBranch: "main", Off: true},
+		{Repo: "four", Account: "jkjamies-app", CloneURL: "git@github.com:jkjamies/Four.git", BaseBranch: "main", Off: true},
+		{Repo: "five", Account: "jkjamies-app", CloneURL: "git@github.com:jkjamies/Five.git", BaseBranch: "main", Off: true},
+		{Repo: "six", Account: "jkjamies-app", CloneURL: "git@github.com:jkjamies/Six.git", BaseBranch: "main", Off: true},
 	}
 	orchJSON, err := json.Marshal(map[string]any{"github": shells})
 	if err != nil || os.WriteFile(e.orchPath, orchJSON, 0o600) != nil {
@@ -1332,12 +1328,12 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 		}
 	}
 
-	// App CLI and Setup form configure autonomous PR rounds (1..15, default 10).
+	// App CLI and Setup form configure autonomous PR rounds (1..15, default 5).
 	if code, err := appCmd(append([]string{"set", "--max-rounds", "12"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("app set --max-rounds 12 = %d, %v", code, err)
 	}
-	if ac, err := e.appConfig(); err != nil || ac.MaxRounds != 12 {
-		t.Fatalf("appConfig after --max-rounds 12 = %+v, %v", ac, err)
+	if ac := soleAccount(t, e); ac.MaxRounds != 12 {
+		t.Fatalf("soleAccount after --max-rounds 12 = %+v", ac)
 	}
 	if code, err := appCmd(append([]string{"set", "--max-rounds", "16"}, cliFlags(e)...)); code == 0 || err == nil {
 		t.Fatalf("app set --max-rounds 16 = %d, %v; want error", code, err)
@@ -1352,10 +1348,10 @@ func TestRepoSetAndSetupConfigureIterationAndSpendCaps(t *testing.T) {
 		t.Fatalf("s.App(clear MaxRounds) = %v", err)
 	}
 	if b, err := os.ReadFile(e.appPath); err != nil || strings.Contains(string(b), "max_rounds") {
-		t.Fatalf("App config after clearing MaxRounds = %s, %v", b, err)
+		t.Fatalf("GitHub defaults after clearing MaxRounds = %s, %v", b, err)
 	}
-	if ac, err := e.appConfig(); err != nil || ac.MaxRounds != app.DefaultMaxRounds {
-		t.Fatalf("appConfig after clearing MaxRounds = %+v, %v", ac, err)
+	if ac := soleAccount(t, e); ac.MaxRounds != app.DefaultMaxRounds {
+		t.Fatalf("soleAccount after clearing MaxRounds = %+v", ac)
 	}
 	if _, err := s.App(context.Background(), page.AppForm{Form: page.FormApp, ClientID: "Iv1.test", Owner: "jkjamies", CommitAuthor: "bot", MaxRounds: "16"}); err == nil {
 		t.Fatal("s.App(MaxRounds=16) succeeded; want error")
@@ -1374,41 +1370,51 @@ func TestPlanSyncItemsDeduplicatesFiltersAndNamesCollidingRepos(t *testing.T) {
 		{FullName: "org-a/Unique", CloneURL: "git@github.com:org-a/Unique.git", DefaultBranch: "main"},
 	}
 	existing := []githubRepo{
-		{Repo: "done", CloneURL: "git@github.com:org-a/Done.git", BaseBranch: "main"},
+		{Repo: "done", Account: "alice-token", FullName: "org-a/Done", CloneURL: "git@github.com:org-a/Done.git", BaseBranch: "main"},
 	}
-	items := planSyncItems(installed, existing, true)
+	discovered := map[string]*discoveredRepo{}
+	addDiscoveredRepos(discovered, "alice-token", true, installed)
+	items, _ := planMultiSyncItems(discovered, existing, true)
 	var names []string
 	for _, it := range items {
 		names = append(names, it.name)
 	}
 	want := []string{"org-a-service", "unique", "org-b-service"}
 	if !slices.Equal(names, want) {
-		t.Fatalf("planSyncItems(tokenAuth=true) names = %v, want %v", names, want)
+		t.Fatalf("planMultiSyncItems(tokenAuth=true) names = %v, want %v", names, want)
+	}
+	// Incomplete scan defers new single-account bindings while preserving existing ones.
+	partialItems, partialRep := planMultiSyncItems(discovered, existing, false)
+	if len(partialItems) != 0 || partialRep.Deferred != 3 {
+		t.Fatalf("planMultiSyncItems(completeScan=false) = %+v, %+v; want 0 items and 3 deferred", partialItems, partialRep)
 	}
 	// App mode allows empty default branch because ResolveInstalled fetches it.
-	appItems := planSyncItems([]app.InstalledRepo{
+	appDiscovered := map[string]*discoveredRepo{}
+	addDiscoveredRepos(appDiscovered, "alice-app", false, []app.InstalledRepo{
 		{FullName: "org-a/NoBranch", CloneURL: "git@github.com:org-a/NoBranch.git"},
-	}, nil, false)
+	})
+	appItems, _ := planMultiSyncItems(appDiscovered, nil, true)
 	if len(appItems) != 1 || appItems[0].name != "nobranch" {
-		t.Fatalf("planSyncItems(tokenAuth=false) = %+v, want [nobranch]", appItems)
+		t.Fatalf("planMultiSyncItems(tokenAuth=false) = %+v, want [nobranch]", appItems)
 	}
 }
 
 func TestApplySyncedRepoAndFormatInferSummary(t *testing.T) {
-	cfg := repoconfig.Config{CloneURL: "git@github.com:jkjamies/Demo.git", BaseBranch: "main"}
-	list, changed := applySyncedRepo(nil, "demo", cfg)
-	if !changed || len(list) != 1 || !list[0].Off || list[0].BaseBranch != "main" {
+	cfg := repoconfig.Config{Account: "alice-app", FullName: "jkjamies/Demo", CloneURL: "git@github.com:jkjamies/Demo.git", BaseBranch: "main"}
+	it := syncPending{name: "demo", account: "alice-app"}
+	list, changed := applySyncedRepo(nil, it, cfg)
+	if !changed || len(list) != 1 || !list[0].Off || list[0].BaseBranch != "main" || list[0].Account != "alice-app" {
 		t.Fatalf("applySyncedRepo(new) = %+v, %v", list, changed)
 	}
-	// Already-complete entry is left unchanged.
-	list, changed = applySyncedRepo(list, "demo", repoconfig.Config{CloneURL: "git@github.com:jkjamies/Demo.git", BaseBranch: "dev"})
+	// Already-complete bound entry is left unchanged.
+	list, changed = applySyncedRepo(list, it, repoconfig.Config{Account: "alice-app", FullName: "jkjamies/Demo", CloneURL: "git@github.com:jkjamies/Demo.git", BaseBranch: "dev"})
 	if changed || list[0].BaseBranch != "main" {
 		t.Fatalf("applySyncedRepo(complete) = %+v, %v", list, changed)
 	}
 	// Incomplete entry gets its shell filled.
 	partial := []githubRepo{{Repo: "demo", Starred: true}}
-	partial, changed = applySyncedRepo(partial, "demo", cfg)
-	if !changed || !partial[0].Starred || partial[0].CloneURL != cfg.CloneURL {
+	partial, changed = applySyncedRepo(partial, it, cfg)
+	if !changed || !partial[0].Starred || partial[0].CloneURL != cfg.CloneURL || partial[0].Account != "alice-app" {
 		t.Fatalf("applySyncedRepo(partial) = %+v, %v", partial, changed)
 	}
 

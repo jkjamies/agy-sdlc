@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
@@ -140,22 +143,31 @@ func TestResolveSyncFlagPlansBaseSync(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	root := t.TempDir()
-	loginPath := filepath.Join(root, "github-user.json")
+	loginPath := filepath.Join(root, "github-user-jkjamies-app.json")
 	tokens := githubauth.Tokens{Login: "jkjamies", ID: 69278911, Access: "test-token", AccessExpires: time.Now().Add(time.Hour)}
 	if err := (githubauth.Store{Path: loginPath}).Save(tokens); err != nil {
 		t.Fatal(err)
 	}
 	appPath := filepath.Join(root, "github-app.json")
-	appJSON, _ := json.Marshal(map[string]any{
-		"client_id": "Iv1.test", "login": loginPath, "owner": "jkjamies",
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acctsDir := filepath.Join(root, "accounts")
+	if err := os.MkdirAll(acctsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	acctJSON, _ := json.Marshal(map[string]any{
+		"id": "jkjamies-app", "client_id": "Iv1.test", "login": loginPath, "owner": "jkjamies",
 		"api": srv.URL, "web": srv.URL,
 	})
-	if err := os.WriteFile(appPath, appJSON, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(acctsDir, "jkjamies-app.json"), acctJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	orchJSON, _ := json.Marshal(map[string]any{
 		"github": []any{map[string]any{
 			"repo":        "r",
+			"account":     "jkjamies-app",
+			"full_name":   "o/r",
 			"clone_url":   "git@github.com:o/r.git",
 			"base_branch": "main",
 			"checks":      []any{map[string]any{"name": "test", "command": []string{"true"}}},
@@ -231,5 +243,101 @@ func TestResolveSyncFlagPlansBaseSync(t *testing.T) {
 	})
 	if !strings.Contains(outThread, "for 1 threads") {
 		t.Fatalf("resolveCmd(thread) output = %q", outThread)
+	}
+}
+
+func TestWorkerAccountResolutionAndFailClosedUnbound(t *testing.T) {
+	root := t.TempDir()
+	appPath := filepath.Join(root, "github-app.json")
+	if err := os.WriteFile(appPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acctsDir := filepath.Join(root, "accounts")
+	if err := os.MkdirAll(acctsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(acctsDir, "alice-app.json"), []byte(`{"id":"alice-app","client_id":"Iv1.a","owner":"alice"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(acctsDir, "bob-token.json"), []byte(`{"id":"bob-token","auth_mode":"token","owner":"bob"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orchPath := filepath.Join(root, "orchestrator.json")
+	orchJSON := `{"github":[
+		{"repo":"bound-a","account":"alice-app","full_name":"org-a/bound-a","clone_url":"git@github.com:org-a/bound-a.git","base_branch":"main"},
+		{"repo":"unbound-r","off":true,"ambiguous":true,"full_name":"org-x/unbound-r","clone_url":"git@github.com:org-x/unbound-r.git","base_branch":"main"}
+	]}`
+	if err := os.WriteFile(orchPath, []byte(orchJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := app.LoadRegistry(appPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrides, err := app.ReadRepoOverrides(orchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := flow.Dirs{Own: filepath.Join(root, "state")}
+
+	// Explicit --account wins over everything.
+	if got, err := resolveWorkerAccount(reg, overrides, "bob-token", "alice-app", "bound-a", "", dirs, task.Task{}); err != nil || got != "bob-token" {
+		t.Fatalf("resolveWorkerAccount(flag) = %q, %v; want bob-token", got, err)
+	}
+	// Embedded repo_config.account wins when --account is omitted.
+	if got, err := resolveWorkerAccount(reg, overrides, "", "alice-app", "unbound-r", "", dirs, task.Task{}); err != nil || got != "alice-app" {
+		t.Fatalf("resolveWorkerAccount(cfg) = %q, %v; want alice-app", got, err)
+	}
+	// orchestrator.json binding resolves by name or clone URL.
+	if got, err := resolveWorkerAccount(reg, overrides, "", "", "bound-a", "", dirs, task.Task{}); err != nil || got != "alice-app" {
+		t.Fatalf("resolveWorkerAccount(orch name) = %q, %v; want alice-app", got, err)
+	}
+	if got, err := resolveWorkerAccount(reg, overrides, "", "", "alias", "git@github.com:org-a/bound-a.git", dirs, task.Task{}); err != nil || got != "alice-app" {
+		t.Fatalf("resolveWorkerAccount(orch cloneURL) = %q, %v; want alice-app", got, err)
+	}
+	// Ambiguous/unbound repo fails closed.
+	if _, err := resolveWorkerAccount(reg, overrides, "", "", "unbound-r", "", dirs, task.Task{}); err == nil || !strings.Contains(err.Error(), "no bound GitHub account") {
+		t.Fatalf("resolveWorkerAccount(unbound) = %v; want ErrUnboundAccount", err)
+	}
+	// Unknown repo with 2+ accounts and no --account fails closed.
+	if _, err := resolveWorkerAccount(reg, overrides, "", "", "other", "", dirs, task.Task{}); err == nil {
+		t.Fatal("resolveWorkerAccount(unlisted with 2 accounts) succeeded; want error")
+	}
+	// resolveCmd fails closed on ambiguous repo when --account is omitted.
+	if code, err := resolveCmd([]string{"--app", appPath, "--orchestrator", orchPath, "--work", filepath.Join(root, "work"), "--state", filepath.Join(root, "state"), "--repo", "unbound-r", "--pr", "1"}); code != 1 || err == nil || !strings.Contains(err.Error(), "no bound GitHub account") {
+		t.Fatalf("resolveCmd(unbound) = %d, %v; want fail-closed refusal", code, err)
+	}
+	// Do not select a pinned PR account from an unverified repository basename.
+	prsDir := filepath.Join(dirs.Own, "prs")
+	if err := os.MkdirAll(prsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prsDir, "svc-7.json"), []byte(`{"account":"alice-app","head_sha":"abc"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolveTask := task.Task{Kind: task.KindResolve, PR: &task.PullRequest{Number: 7}}
+	if _, err := resolveWorkerAccount(reg, overrides, "", "", "org-b/svc", "", dirs, resolveTask); err == nil {
+		t.Fatal("resolveWorkerAccount(org-b/svc#7) reused prs/svc-7.json basename pin; want error requiring --account")
+	}
+	// Matching override still reads its verified slug's PR record.
+	if err := os.WriteFile(filepath.Join(prsDir, "bound-a-7.json"), []byte(`{"account":"bob-token","head_sha":"abc"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveWorkerAccount(reg, overrides, "", "", "org-a/bound-a", "", dirs, resolveTask); err != nil || got != "bob-token" {
+		t.Fatalf("resolveWorkerAccount(verified override org-a/bound-a#7) = %q, %v; want bob-token", got, err)
+	}
+	// Do not match an override by slug name when cloneURL identifies a different owner/repo.
+	if _, err := resolveWorkerAccount(reg, overrides, "", "", "bound-a", "git@github.com:org-other/bound-a.git", dirs, task.Task{}); err == nil {
+		t.Fatal("resolveWorkerAccount(bound-a with different org cloneURL) matched org-a/bound-a override; want error")
+	}
+	cloneOnly := []app.RepoOverride{
+		{Repo: "clone-only", Account: "alice-app", CloneURL: "git@github.com:org-a/clone-only.git"},
+		{Repo: "local-only", Account: "bob-token"},
+	}
+	if got, err := resolveWorkerAccount(reg, cloneOnly, "", "", "org-a/clone-only", "", dirs, task.Task{}); err != nil || got != "alice-app" {
+		t.Fatalf("resolveWorkerAccount(clone-only by full name) = %q, %v; want alice-app", got, err)
+	}
+	if got, err := resolveWorkerAccount(reg, cloneOnly, "", "", "local-only", "git@github.com:org-b/local-only.git", dirs, task.Task{}); err != nil || got != "bob-token" {
+		t.Fatalf("resolveWorkerAccount(local-only with cloneURL) = %q, %v; want bob-token", got, err)
 	}
 }
