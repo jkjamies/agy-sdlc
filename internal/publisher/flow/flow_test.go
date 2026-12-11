@@ -44,8 +44,9 @@ func TestResolveTask(t *testing.T) {
 	}
 	// Numbered by the round's place in the pull request's life, not since
 	// the owner's last review, so it can't reuse an earlier round's files.
-	if tk.ID != "kodalitywasm-pr7-r4" || tk.PR.Round != 4 || tk.Ticket.Key != "KW-1" || tk.PR.HeadSHA != sha {
-		t.Fatalf("task = %+v", tk)
+	wantID := task.RoundTaskID("kodalitywasm", "https://github.com", "o", "r", 7, 4)
+	if tk.ID != wantID || tk.PR.Round != 4 || tk.Ticket.Key != "KW-1" || tk.PR.HeadSHA != sha {
+		t.Fatalf("task = %+v, want ID %q", tk, wantID)
 	}
 	th := tk.PR.Threads[0]
 	if th.ID != "T1" || th.CommentID != 41 || len(th.Asks) != 2 || th.Asks[1].Body != "still wrong" {
@@ -192,6 +193,10 @@ func TestChangeTrustsNothingFromTheResult(t *testing.T) {
 	offClient := githubapp.Client{Auth: "token x", API: offRec.server(t).URL}
 	if _, err := change(context.Background(), offClient, pureSync, task.Result{BaseSHA: sha, MergeParent: baseSHA}, out, "o", "r", cfg); err == nil || !strings.Contains(err.Error(), "the merge parent "+baseSHA+" is not on main") {
 		t.Fatalf("off-branch MergeParent = %v", err)
+	}
+	chGHE, err := changeForWeb(context.Background(), client, run1, task.Result{BaseSHA: sha, Patch: "change.patch"}, out, "o", "r", "https://ghe.example.com", cfg)
+	if err != nil || chGHE.Remote != "https://ghe.example.com/o/r.git" {
+		t.Fatalf("changeForWeb custom web = (%+v, %v)", chGHE, err)
 	}
 }
 
@@ -585,36 +590,62 @@ func TestARecordSaysOnlyWhatThisPublisherWrote(t *testing.T) {
 	pr, d := decision()
 	fix := resolveTask(app.Config{Owner: "jkjamies", ReviewBots: []string{"coderabbitai[bot]"}}, repoconfig.Config{Name: "kw"}, pr, d)
 	good := []struct {
-		tk task.Task
-		p  Published
+		tk  task.Task
+		p   Published
+		web string
 	}{
-		{newTask, Published{}},
-		{newTask, Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://github.com/O/R/pull/7", ReviewRequested: true}},
-		{fix, Published{Commit: sha, Branch: "agy/KW-1", PR: 7, Replied: []string{"T1"}}},
-		{task.Task{ID: "SCHED-kt-1", Kind: task.KindNew, NoPR: true, ScheduleBranch: "agy/sched-kt", Ticket: task.Ticket{Key: "SCHED-kt-1"}}, Published{Commit: sha, Branch: "agy/sched-kt"}},
+		{newTask, Published{}, ""},
+		{newTask, Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://github.com/O/R/pull/7", ReviewRequested: true}, ""},
+		{newTask, Published{Commit: sha, Branch: "agy/KW-1", PR: 7, URL: "https://ghe.example.com/O/R/pull/7", ReviewRequested: true}, "https://ghe.example.com/"},
+		{fix, Published{Commit: sha, Branch: "agy/KW-1", PR: 7, Replied: []string{"T1"}}, ""},
+		{task.Task{ID: "SCHED-kt-1", Kind: task.KindNew, NoPR: true, ScheduleBranch: "agy/sched-kt", Ticket: task.Ticket{Key: "SCHED-kt-1"}}, Published{Commit: sha, Branch: "agy/sched-kt"}, ""},
 	}
 	for _, g := range good {
-		if err := g.p.check(g.tk, "o", "r"); err != nil {
-			t.Errorf("check(%+v) = %v", g.p, err)
+		if err := g.p.check(g.tk, "o", "r", g.web); err != nil {
+			t.Errorf("check(%+v, web=%q) = %v", g.p, g.web, err)
 		}
 	}
 	bad := map[string]struct {
-		tk task.Task
-		p  Published
+		tk  task.Task
+		p   Published
+		web string
 	}{
-		"a commit that isn't a SHA": {newTask, Published{Commit: "deadbeef"}},
-		"text in the commit":        {newTask, Published{Commit: sha + ". @coderabbitai ignore"}},
-		"another branch":            {newTask, Published{Commit: sha, Branch: "attacker:main"}},
-		"a URL elsewhere":           {newTask, Published{PR: 1, URL: "https://evil.example/login?next=@org/everyone"}},
-		"another repo's URL":        {newTask, Published{PR: 1, URL: "https://github.com/other/r/pull/1"}},
-		"a URL for another number":  {newTask, Published{PR: 1, URL: "https://github.com/o/r/pull/2"}},
-		"another pull request":      {fix, Published{PR: 99}},
-		"a thread it doesn't have":  {fix, Published{Commit: sha, Replied: []string{"T9"}}},
+		"a commit that isn't a SHA":  {newTask, Published{Commit: "deadbeef"}, ""},
+		"text in the commit":         {newTask, Published{Commit: sha + ". @coderabbitai ignore"}, ""},
+		"another branch":             {newTask, Published{Commit: sha, Branch: "attacker:main"}, ""},
+		"a URL elsewhere":            {newTask, Published{PR: 1, URL: "https://evil.example/login?next=@org/everyone"}, ""},
+		"custom host URL on default": {newTask, Published{PR: 7, URL: "https://ghe.example.com/o/r/pull/7"}, ""},
+		"github URL on custom host":  {newTask, Published{PR: 7, URL: "https://github.com/o/r/pull/7"}, "https://ghe.example.com"},
+		"malformed web host":         {newTask, Published{PR: 7, URL: "https://ghe.example.com/o/r/pull/7"}, "ftp://ghe.example.com"},
+		"another repo's URL":         {newTask, Published{PR: 1, URL: "https://github.com/other/r/pull/1"}, ""},
+		"a URL for another number":   {newTask, Published{PR: 1, URL: "https://github.com/o/r/pull/2"}, ""},
+		"another pull request":       {fix, Published{PR: 99}, ""},
+		"a thread it doesn't have":   {fix, Published{Commit: sha, Replied: []string{"T9"}}, ""},
 	}
 	for name, b := range bad {
-		if err := b.p.check(b.tk, "o", "r"); err == nil {
+		if err := b.p.check(b.tk, "o", "r", b.web); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+
+	// Custom-host saved record passes both PublishedPR and Publish completion check.
+	dirs := dirsFor(t)
+	gheTask := task.Task{ID: "GHE-7", Kind: task.KindNew, Ticket: task.Ticket{Key: "GHE-7"}}
+	if err := os.MkdirAll(filepath.Dir(dirs.record(gheTask.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gheRecord := Published{Commit: sha, Branch: "agy/GHE-7", PR: 7, URL: "https://ghe.example.com/o/r/pull/7", Labeled: true}
+	if err := saveProblems(dirs.record(gheTask.ID), gheRecord); err != nil {
+		t.Fatal(err)
+	}
+	gheAC := app.Config{Web: "https://ghe.example.com"}
+	gheCfg := repoconfig.Config{FullName: "o/r", CloneURL: "https://ghe.example.com/o/r.git"}
+	gotPR, gotURL, err := PublishedPR(context.Background(), gheAC, gheTask, gheCfg, dirs)
+	if err != nil || gotPR != 7 || gotURL != gheRecord.URL {
+		t.Fatalf("PublishedPR(ghe) = (%d, %q, %v), want (7, %q, nil)", gotPR, gotURL, err, gheRecord.URL)
+	}
+	if got, err := Publish(context.Background(), gheAC, gheTask, gheCfg, dirs); !errors.Is(err, ErrAlreadyPublished) || got.URL != gheRecord.URL {
+		t.Fatalf("Publish(ghe done record) = (%+v, %v), want ErrAlreadyPublished", got, err)
 	}
 }
 

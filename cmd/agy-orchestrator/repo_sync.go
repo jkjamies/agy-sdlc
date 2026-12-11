@@ -163,9 +163,7 @@ func planMultiSyncItems(discovered map[string]*discoveredRepo, existing []github
 	for _, g := range existing {
 		byName[g.Repo] = g
 		taken[g.Repo] = true
-		if g.FullName != "" {
-			byFull[strings.ToLower(g.FullName)] = g.Repo
-		} else if o, r, err := app.GitHubRepo(g.CloneURL); err == nil {
+		if o, r, err := app.GitHubRepoFor(g.FullName, g.CloneURL, ""); err == nil {
 			byFull[strings.ToLower(o+"/"+r)] = g.Repo
 		}
 	}

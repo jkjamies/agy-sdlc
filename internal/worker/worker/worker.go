@@ -30,7 +30,6 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
-	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
@@ -194,9 +193,11 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	deps.DiffDir = diffDir
 	deps.LogDir = logDir
 	deps.ContextDir = ctxDir
-	// Through a copy of the repo kept between runs, so a run fetches what
-	// changed rather than cloning it all again.
-	deps.Clone = gitx.Copies{Dir: filepath.Join(w.Layout.State, "copies"), Locks: w.locks()}.Clone
+	cleanMirror, err := w.configureMirrorDeps(ctx, q, claim, t, &deps)
+	if err != nil {
+		return task.Result{}, err
+	}
+	defer cleanMirror()
 	if cfg.SandboxChecks {
 		if deps.Sandbox, err = w.sandboxForSlot(slot, slots); err != nil {
 			return task.Result{}, err

@@ -199,7 +199,7 @@ func activeTaskID(rec store.Record, snap queue.Snapshot) string {
 	for i, e := range snap.Done {
 		done[i] = strings.ToLower(e.TaskID)
 	}
-	return activeTaskIDWithDone(rec.ID, rec.Task.ID, rec.PR, rec.Ticket.Repo, rec.State == store.Fixing, pending, claimed, done)
+	return activeTaskIDWithDone(rec.ID, rec.Task.ID, rec.PR, rec.Ticket.Repo, rec.PRURL, rec.State == store.Fixing, pending, claimed, done)
 }
 
 func (p *Page) buildRow(rec store.Record, snap queue.Snapshot, qerr error) Row {

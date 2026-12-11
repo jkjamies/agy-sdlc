@@ -116,11 +116,49 @@ func (r Repo) PrepareSeedMerge(ctx context.Context, url, baseRef, seedCommitSHA,
 	return r.prepareMerge(ctx, url, "", baseRef, seedCommitSHA, baseSHA, baseSHA, diffDir, protectedFn, nil)
 }
 
+// EnsureCommitOffline fetches sufficient history from the local bare mirror
+// at bareDir over file:// (without SSH_AUTH_SOCK) so commitSHA can be
+// inspected and 3-way merged with currentBaseSHA.
+func (r Repo) EnsureCommitOffline(ctx context.Context, bareDir, commitSHA, currentBaseSHA string) error {
+	_, err := r.ensureMergeBaseOffline(ctx, bareDir, commitSHA, currentBaseSHA)
+	return err
+}
+
+// PrepareMergeOffline runs PrepareMerge strictly offline against the local
+// bare mirror at bareDir over file:// without SSH_AUTH_SOCK.
+func (r Repo) PrepareMergeOffline(ctx context.Context, bareDir, headSHA, baseSHA, diffDir string, protectedFn func(string) bool) (MergePrep, error) {
+	return r.prepareMergeOffline(ctx, bareDir, headSHA, baseSHA, headSHA, diffDir, protectedFn, r.HeldFn)
+}
+
+// PrepareMergeOfflineWithHeld is PrepareMergeOffline that also records clean
+// 3-way merge baselines for review-held paths in MergePrep.HeldBlobs.
+func (r Repo) PrepareMergeOfflineWithHeld(ctx context.Context, bareDir, headSHA, baseSHA, diffDir string, protectedFn, heldFn func(string) bool) (MergePrep, error) {
+	return r.prepareMergeOffline(ctx, bareDir, headSHA, baseSHA, headSHA, diffDir, protectedFn, heldFn)
+}
+
+// PrepareSeedMergeOffline runs PrepareSeedMerge strictly offline against the
+// local bare mirror at bareDir over file:// without SSH_AUTH_SOCK.
+func (r Repo) PrepareSeedMergeOffline(ctx context.Context, bareDir, seedCommitSHA, baseSHA, diffDir string, protectedFn func(string) bool) (MergePrep, error) {
+	return r.prepareMergeOffline(ctx, bareDir, seedCommitSHA, baseSHA, baseSHA, diffDir, protectedFn, nil)
+}
+
 func (r Repo) prepareMerge(ctx context.Context, url, headRef, baseRef, headSHA, baseSHA, workTreeSHA, diffDir string, protectedFn, heldFn func(string) bool) (MergePrep, error) {
 	mergeBase, err := r.ensureMergeBase(ctx, url, headRef, baseRef, headSHA, baseSHA)
 	if err != nil {
 		return MergePrep{}, err
 	}
+	return r.prepareMergeFromBase(ctx, mergeBase, headSHA, baseSHA, workTreeSHA, diffDir, protectedFn, heldFn)
+}
+
+func (r Repo) prepareMergeOffline(ctx context.Context, bareDir, headSHA, baseSHA, workTreeSHA, diffDir string, protectedFn, heldFn func(string) bool) (MergePrep, error) {
+	mergeBase, err := r.ensureMergeBaseOffline(ctx, bareDir, headSHA, baseSHA)
+	if err != nil {
+		return MergePrep{}, err
+	}
+	return r.prepareMergeFromBase(ctx, mergeBase, headSHA, baseSHA, workTreeSHA, diffDir, protectedFn, heldFn)
+}
+
+func (r Repo) prepareMergeFromBase(ctx context.Context, mergeBase, headSHA, baseSHA, workTreeSHA, diffDir string, protectedFn, heldFn func(string) bool) (MergePrep, error) {
 	foldCase := workTreeCaseInsensitive(r.WorkTree)
 	escaping, err := r.EscapingSymlinksFold(ctx, foldCase, headSHA, baseSHA)
 	if err != nil {
@@ -365,12 +403,68 @@ func (r Repo) ensureMergeBase(ctx context.Context, url, headRef, baseRef, headSH
 	return "", fmt.Errorf("merge-base %s %s history incomplete after fetch", headSHA, baseSHA)
 }
 
+func (r Repo) ensureMergeBaseOffline(ctx context.Context, bareDir, headSHA, baseSHA string) (string, error) {
+	if mb, ok := r.tryCompleteMergeBase(ctx, headSHA, baseSHA); ok {
+		return mb, nil
+	}
+	if strings.TrimSpace(bareDir) == "" {
+		return "", fmt.Errorf("merge-base %s %s unavailable without local mirror", headSHA, baseSHA)
+	}
+	if !objectName.MatchString(headSHA) || !objectName.MatchString(baseSHA) {
+		return "", fmt.Errorf("invalid commit SHA for offline merge-base")
+	}
+	ok, err := isCopy(bareDir)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("mirror %s is not a valid bare copy", bareDir)
+	}
+	absBare, err := filepath.Abs(bareDir)
+	if err != nil {
+		return "", err
+	}
+	var refspecs []string
+	seen := map[string]bool{}
+	for _, sha := range []string{headSHA, baseSHA} {
+		if seen[sha] {
+			continue
+		}
+		seen[sha] = true
+		ref := pinnedCommitRef(sha)
+		if commitMatchesRefDir(ctx, absBare, ref, sha) {
+			refspecs = append(refspecs, "+"+ref+":"+ref)
+		}
+	}
+	if len(refspecs) == 0 {
+		return "", fmt.Errorf("offline mirror does not hold pinned commits for %s or %s", headSHA, baseSHA)
+	}
+	args := append([]string{"--git-dir=" + r.GitDir}, offlineFetchArgs...)
+	args = append(args, "fetch", "--quiet", "--update-shallow")
+	if shallow, serr := r.isShallow(ctx); serr == nil && shallow {
+		args = append(args, "--unshallow")
+	}
+	args = append(args, "--no-tags", "--no-recurse-submodules", "--upload-pack=git-upload-pack", "--", "file://"+absBare)
+	args = append(args, refspecs...)
+	if _, err := run(ctx, offlineFileEnv(), args...); err != nil {
+		return "", err
+	}
+	if mb, ok := r.tryCompleteMergeBase(ctx, headSHA, baseSHA); ok {
+		return mb, nil
+	}
+	return "", fmt.Errorf("merge-base %s %s history incomplete after offline fetch", headSHA, baseSHA)
+}
+
 func (r Repo) tryCompleteMergeBase(ctx context.Context, headSHA, baseSHA string) (string, bool) {
-	bases := r.allMergeBases(ctx, headSHA, baseSHA)
+	return tryCompleteMergeBaseDir(ctx, r.GitDir, headSHA, baseSHA)
+}
+
+func tryCompleteMergeBaseDir(ctx context.Context, gitDir, headSHA, baseSHA string) (string, bool) {
+	bases := allMergeBasesDir(ctx, gitDir, headSHA, baseSHA)
 	if len(bases) == 0 {
 		return "", false
 	}
-	shallowRaw, err := os.ReadFile(filepath.Join(r.GitDir, "shallow"))
+	shallowRaw, err := os.ReadFile(filepath.Join(gitDir, "shallow"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return bases[0], true
 	}
@@ -387,7 +481,7 @@ func (r Repo) tryCompleteMergeBase(ctx context.Context, headSHA, baseSHA string)
 	if len(bases) > 1 {
 		return "", false
 	}
-	revs, err := r.git(ctx, "rev-list", headSHA, baseSHA, "^"+bases[0])
+	revs, err := run(ctx, copyEnv(), "--git-dir="+gitDir, "rev-list", headSHA, baseSHA, "^"+bases[0])
 	if err != nil {
 		return "", false
 	}
@@ -399,14 +493,11 @@ func (r Repo) tryCompleteMergeBase(ctx context.Context, headSHA, baseSHA string)
 	return bases[0], true
 }
 
-func (r Repo) allMergeBases(ctx context.Context, headSHA, baseSHA string) []string {
-	if _, err := r.git(ctx, "rev-parse", "--verify", "--end-of-options", headSHA+"^{commit}"); err != nil {
+func allMergeBasesDir(ctx context.Context, gitDir, headSHA, baseSHA string) []string {
+	if !commitPresentDir(ctx, gitDir, headSHA) || !commitPresentDir(ctx, gitDir, baseSHA) {
 		return nil
 	}
-	if _, err := r.git(ctx, "rev-parse", "--verify", "--end-of-options", baseSHA+"^{commit}"); err != nil {
-		return nil
-	}
-	out, err := r.git(ctx, "merge-base", "--all", headSHA, baseSHA)
+	out, err := run(ctx, copyEnv(), "--git-dir="+gitDir, "merge-base", "--all", headSHA, baseSHA)
 	if err != nil {
 		return nil
 	}
@@ -419,8 +510,20 @@ func (r Repo) allMergeBases(ctx context.Context, headSHA, baseSHA string) []stri
 	return bases
 }
 
+func commitPresentDir(ctx context.Context, gitDir, sha string) bool {
+	if !objectName.MatchString(sha) {
+		return false
+	}
+	out, err := run(ctx, copyEnv(), "--git-dir="+gitDir, "rev-parse", "--verify", "--end-of-options", sha+"^{commit}")
+	return err == nil && strings.TrimSpace(string(out)) == sha
+}
+
 func (r Repo) isShallow(ctx context.Context) (bool, error) {
-	out, err := r.git(ctx, "rev-parse", "--is-shallow-repository")
+	return isShallowDir(ctx, r.GitDir)
+}
+
+func isShallowDir(ctx context.Context, gitDir string) (bool, error) {
+	out, err := run(ctx, copyEnv(), "--git-dir="+gitDir, "rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return false, err
 	}

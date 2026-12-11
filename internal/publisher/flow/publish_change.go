@@ -9,20 +9,21 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/githubapp"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
-func pushWithGuards(ctx context.Context, client publish.GraphQL, tok string, author, me publish.Account, ch publish.Change, dirs Dirs, repoName string, t task.Task, owner, repo string, unreviewed, bypassed, protectedHeld bool) (publish.Pushed, error) {
+func pushWithGuards(ctx context.Context, client publish.GraphQL, tok string, author, me publish.Account, ch publish.Change, dirs Dirs, web, repoName string, t task.Task, owner, repo string, unreviewed, bypassed, protectedHeld bool) (publish.Pushed, error) {
 	var wasHeld, setHold bool
 	var draftedID string
 	prPath := ""
 	if t.Kind == task.KindResolve {
-		prPath = dirs.pr(repoName, t.PR.Number)
+		prPath = dirs.prPath(repoName, t.PR.Number, web, owner, repo)
 		var err error
-		wasHeld, err = dirs.held(repoName, t.PR.Number)
+		wasHeld, err = heldAt(prPath)
 		if err != nil {
 			return publish.Pushed{}, err
 		}
@@ -98,12 +99,23 @@ func authorship(mode string, bot, owner publish.Account, message string) (publis
 // second parent must match the task's BaseSHA and sit on the base branch, so
 // a doctored result can't bring in commits whose changes weren't checked.
 func change(ctx context.Context, client githubapp.Client, t task.Task, res task.Result, out, owner, repo string, cfg repoconfig.Config) (publish.Change, error) {
+	return changeForWeb(ctx, client, t, res, out, owner, repo, "", cfg)
+}
+
+func changeForWeb(ctx context.Context, client githubapp.Client, t task.Task, res task.Result, out, owner, repo, web string, cfg repoconfig.Config) (publish.Change, error) {
 	patch, err := readPatchFile(out, res)
 	if err != nil {
 		return publish.Change{}, err
 	}
 	protectedFn, heldFn := changePathFilters(cfg, t.NoPR)
-	ch := publish.Change{Owner: owner, Repo: repo, Patch: patch, Protected: protectedFn, Held: heldFn}
+	ch := publish.Change{
+		Owner:     owner,
+		Repo:      repo,
+		Remote:    app.HTTPSCloneURL(web, owner, repo),
+		Patch:     patch,
+		Protected: protectedFn,
+		Held:      heldFn,
+	}
 	if t.Kind == task.KindResolve {
 		return resolveChange(ctx, client, t, res, ch)
 	}

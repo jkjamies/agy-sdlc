@@ -63,7 +63,7 @@ func TestAnUnreviewedChangeOpensAsADraftForItsOwner(t *testing.T) {
 	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(strings.Join(strings.Fields(notes[0]), " "), "stays a draft until they make it ready") || !strings.Contains(strings.Join(strings.Fields(notes[0]), " "), "executable file not found") {
 		t.Fatalf("comments = %q", notes)
 	}
-	if held, err := dirs.held("kw", 7); err != nil || !held {
+	if held, err := dirs.heldFor("kw", 7, "", "o", "r"); err != nil || !held {
 		t.Fatalf("held = %v, %v; the publisher's own record holds the draft for the owner", held, err)
 	}
 	if _, err := again(); !errors.Is(err, ErrAlreadyPublished) {
@@ -167,7 +167,7 @@ func TestAnUnreviewedFixGoesToTheOwnerAndKeepsTheDraft(t *testing.T) {
 	if notes := f.commentBodies(); len(notes) != 1 || !strings.Contains(notes[0], "no CodeRabbit review covers that change") || !strings.Contains(notes[0], "turns the CodeRabbit review off") {
 		t.Fatalf("comments = %q", notes)
 	}
-	if held, err := dirs.held("kw", 7); err != nil || !held {
+	if held, err := dirs.heldFor("kw", 7, "", "o", "r"); err != nil || !held {
 		t.Fatalf("held = %v, %v", held, err)
 	}
 }
@@ -192,7 +192,7 @@ func TestAnUnreviewedFixWithNoPatchIsRefused(t *testing.T) {
 		t.Fatalf("writes = %v; nothing reaches GitHub", w)
 	}
 	// Nor is the pull request held for a change that never went up.
-	if held, err := dirs.held("kw", 7); err != nil || held {
+	if held, err := dirs.heldFor("kw", 7, "", "o", "r"); err != nil || held {
 		t.Fatalf("held = %v, %v; a refused result holds nothing", held, err)
 	}
 }
@@ -322,7 +322,7 @@ func TestHeldPathsOpenAsHeldDraftAndOwnerCommentDrivesFollowUpRound(t *testing.T
 	if body := f.body("POST /repos/o/r/pulls"); !strings.Contains(body, "**Review-held files need manual review.**") || !strings.Contains(body, "AGENTS.md") || strings.Contains(body, "not-held.go") {
 		t.Fatalf("PR body = %s", body)
 	}
-	if held, err := dirs.held("kw", 7); err != nil || !held {
+	if held, err := dirs.heldFor("kw", 7, ac.Web, "o", "r"); err != nil || !held {
 		t.Fatalf("held = %v, %v; want true", held, err)
 	}
 
@@ -385,7 +385,7 @@ func TestHeldPathsOpenAsHeldDraftAndOwnerCommentDrivesFollowUpRound(t *testing.T
 	if !strings.Contains(strings.Join(strings.Fields(notes[0]), " "), "answered every pull request comment, and modified review-held files") {
 		t.Fatalf("fix round handoff = %q", notes)
 	}
-	rec, err := readPRRecord(dirs.pr("kw", 7))
+	rec, err := readPRRecord(dirs.prPath("kw", 7, ac.Web, "o", "r"))
 	if err != nil || rec.OwnerCommentID != 501 || !rec.Unreviewed {
 		t.Fatalf("prRecord after fix round = %+v, %v; want OwnerCommentID=501 and Unreviewed=true", rec, err)
 	}
@@ -407,7 +407,7 @@ func TestHeldPathsOpenAsHeldDraftAndOwnerCommentDrivesFollowUpRound(t *testing.T
 	if _, err := Adopt(context.Background(), ac, cfg, adoptDirs, 7, false); err != nil {
 		t.Fatalf("Adopt() error: %v", err)
 	}
-	adoptedRec, err := readPRRecord(adoptDirs.pr("kw", 7))
+	adoptedRec, err := readPRRecord(adoptDirs.prPath("kw", 7, ac.Web, "o", "r"))
 	if err != nil || !adoptedRec.Adopted || adoptedRec.OwnerCommentID != 501 {
 		t.Fatalf("adopted prRecord = %+v, %v; want Adopted=true and OwnerCommentID=501", adoptedRec, err)
 	}
@@ -643,31 +643,32 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 			"updatedAt":  "2026-10-13T12:12:00Z",
 		},
 	}}
-	if err := writePRRecord(dirs.pr("kw", 7), prRecord{HeadSHA: sha, Adopted: true, OwnerCommentID: 100}); err != nil {
+	kwPRPath := dirs.prPath("kw", 7, ac.Web, "o", "r")
+	if err := writePRRecord(kwPRPath, prRecord{HeadSHA: sha, Adopted: true, OwnerCommentID: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Adopt(context.Background(), ac, cfg, dirs, 7, true); err != nil {
 		t.Fatalf("Adopt(agentOpened=true) = %v", err)
 	}
-	recAfterReconnect, err := readPRRecord(dirs.pr("kw", 7))
+	recAfterReconnect, err := readPRRecord(kwPRPath)
 	if err != nil || recAfterReconnect.OwnerCommentID != 100 {
 		t.Fatalf("OwnerCommentID after agentOpened=true = %d (%v), want 100", recAfterReconnect.OwnerCommentID, err)
 	}
 	if _, err := Adopt(context.Background(), ac, cfg, dirs, 7, false); err != nil {
 		t.Fatalf("Adopt(retry Adopted=true) = %v", err)
 	}
-	recAfterRetry, err := readPRRecord(dirs.pr("kw", 7))
+	recAfterRetry, err := readPRRecord(kwPRPath)
 	if err != nil || recAfterRetry.OwnerCommentID != 100 {
 		t.Fatalf("OwnerCommentID after retry Adopted=true = %d (%v), want 100", recAfterRetry.OwnerCommentID, err)
 	}
 	f.pr["labels"] = map[string]any{"nodes": []any{}}
-	if err := writePRRecord(dirs.pr("kw", 7), prRecord{HeadSHA: sha, Adopted: false, OwnerCommentID: 100}); err != nil {
+	if err := writePRRecord(kwPRPath, prRecord{HeadSHA: sha, Adopted: false, OwnerCommentID: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Adopt(context.Background(), ac, cfg, dirs, 7, false); err != nil {
 		t.Fatalf("Adopt(first-time external) = %v", err)
 	}
-	recAfterExternal, err := readPRRecord(dirs.pr("kw", 7))
+	recAfterExternal, err := readPRRecord(kwPRPath)
 	if err != nil || recAfterExternal.OwnerCommentID <= 100 {
 		t.Fatalf("OwnerCommentID after first-time Adopt = %d (%v), want > 100", recAfterExternal.OwnerCommentID, err)
 	}
@@ -690,24 +691,24 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	}}
 	acCap := ac
 	acCap.MaxRounds = 3
-	if err := writePRRecord(dirs.pr("kw", 7), prRecord{HeadSHA: sha}); err != nil {
+	if err := writePRRecord(kwPRPath, prRecord{HeadSHA: sha}); err != nil {
 		t.Fatal(err)
 	}
 	planCap, err := PlanRound(context.Background(), acCap, cfg, dirs, 7)
 	if err != nil || !planCap.HandedOff || !strings.Contains(planCap.Reason, "#issuecomment-950: please fix this before merging") {
 		t.Fatalf("PlanRound(cap with comment) = %+v, %v", planCap, err)
 	}
-	recCap, err := readPRRecord(dirs.pr("kw", 7))
+	recCap, err := readPRRecord(kwPRPath)
 	if err != nil || recCap.OwnerReviewAt.IsZero() {
 		t.Fatalf("OwnerReviewAt after PlanRound = %v (%v), want non-zero", recCap.OwnerReviewAt, err)
 	}
-	if err := setOwnerReviewAt(dirs.pr("kw", 7), time.Time{}); err != nil {
+	if err := setOwnerReviewAt(kwPRPath, time.Time{}); err != nil {
 		t.Fatalf("setOwnerReviewAt(zero) = %v", err)
 	}
-	if err := setOwnerReviewAt(dirs.pr("kw", 7), recCap.OwnerReviewAt); err != nil {
+	if err := setOwnerReviewAt(kwPRPath, recCap.OwnerReviewAt); err != nil {
 		t.Fatalf("setOwnerReviewAt(same) = %v", err)
 	}
-	if err := setOwnerReviewAt(dirs.pr("kw", 7), issued.Add(-100*365*24*time.Hour)); err != nil {
+	if err := setOwnerReviewAt(kwPRPath, issued.Add(-100*365*24*time.Hour)); err != nil {
 		t.Fatalf("setOwnerReviewAt(older) = %v", err)
 	}
 	if got := capHandoffWhy(resolve.Decision{Cap: true, Reason: "cap"}, "o", "r", 7); got != "cap" {
@@ -1082,7 +1083,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	if err != nil || len(truncBytes) > queue.MaxItem || !truncTask.PR.Comments[0].Truncated {
 		t.Fatalf("truncTask len=%d (err=%v), Truncated=%v", len(truncBytes), err, truncTask.PR.Comments[0].Truncated)
 	}
-	if err := writePRRecord(dirs.pr("kw", 7), prRecord{HeadSHA: sha, OwnerCommentID: 1000}); err != nil {
+	if err := writePRRecord(kwPRPath, prRecord{HeadSHA: sha, OwnerCommentID: 1000}); err != nil {
 		t.Fatal(err)
 	}
 	f.pr = draftOnGitHub()
@@ -1097,7 +1098,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	if err != nil || !pTrunc.HandedOff {
 		t.Fatalf("Publish(truncated comment) = %+v, %v; want HandedOff", pTrunc, err)
 	}
-	recAfterTrunc, err := readPRRecord(dirs.pr("kw", 7))
+	recAfterTrunc, err := readPRRecord(kwPRPath)
 	if err != nil || recAfterTrunc.OwnerCommentID != 1000 {
 		t.Fatalf("OwnerCommentID after truncated comment = %d (%v), want unchanged 1000", recAfterTrunc.OwnerCommentID, err)
 	}
@@ -1122,7 +1123,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	if err != nil || !pTruncNH.HandedOff {
 		t.Fatalf("Publish(truncated NeedsHuman) = %+v, %v", pTruncNH, err)
 	}
-	recAfterNH, err := readPRRecord(dirs.pr("kw", 7))
+	recAfterNH, err := readPRRecord(kwPRPath)
 	if err != nil || recAfterNH.OwnerCommentID != 1000 {
 		t.Fatalf("OwnerCommentID after truncated NeedsHuman = %d (%v), want unchanged 1000", recAfterNH.OwnerCommentID, err)
 	}
@@ -1131,7 +1132,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	// fitPRComments drops 2050 first (SkippedCommentID=2050) so 2051 runs intact, Publish records 2051 in
 	// AnsweredCommentIDs without advancing OwnerCommentID past 2050, and the next PlanRound delivers 2050
 	// without re-planning 2051 (even if reply comments scrolled out).
-	if err := writePRRecord(dirs.pr("kw", 7), prRecord{HeadSHA: sha, OwnerCommentID: 1000}); err != nil {
+	if err := writePRRecord(kwPRPath, prRecord{HeadSHA: sha, OwnerCommentID: 1000}); err != nil {
 		t.Fatal(err)
 	}
 	f.forget = true
@@ -1171,7 +1172,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	if err != nil || !pOOO.CommentsAnswered || !pOOO.Answered {
 		t.Fatalf("Publish(out-of-order 2051) = %+v, %v", pOOO, err)
 	}
-	recOOO, err := readPRRecord(dirs.pr("kw", 7))
+	recOOO, err := readPRRecord(kwPRPath)
 	if err != nil || recOOO.OwnerCommentID != 1000 || len(recOOO.AnsweredCommentIDs) != 1 || recOOO.AnsweredCommentIDs[0] != 2051 {
 		t.Fatalf("prRecord after out-of-order publish = %+v, %v; want OwnerCommentID=1000 and AnsweredCommentIDs=[2051]", recOOO, err)
 	}
@@ -1289,7 +1290,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 		Patch: heldPatch, Message: "fix round\n", Protected: cfgNoDrafts.Protected, Held: cfgNoDrafts.Held,
 	}
 	acct := publish.Account{ID: 1, Login: "jkjamies"}
-	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, "kw", resHeldRound, "o", "r", false, false, true); err == nil || !publish.NoDrafts(err) {
+	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true); err == nil || !publish.NoDrafts(err) {
 		t.Fatalf("pushWithGuards(KindResolve protectedHeld + noDrafts) = %v; want EnsureDraft NoDrafts error before push", err)
 	}
 	if !strings.Contains(strings.Join(fNoDrafts.writes(), "|"), "POST /graphql draft") {
@@ -1315,7 +1316,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	fNoDrafts.pr = map[string]any{"id": "PR_ready7", "isDraft": false, "headRefOid": branchSHA1}
-	_, rejectErr := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, "kw", resHeldRound, "o", "r", false, false, true)
+	_, rejectErr := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true)
 	if !errors.Is(rejectErr, publish.ErrPushRejected) || !strings.Contains(rejectErr.Error(), "converted to draft") {
 		t.Fatalf("pushWithGuards(rejected push) = %v; want ErrPushRejected mentioning draft conversion", rejectErr)
 	}
@@ -1335,7 +1336,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	runGit(workDir, "add", "b.go")
 	runGit(workDir, "commit", "-q", "-m", "someone else pushed")
 	runGit(workDir, "push", "-q", "origin", "HEAD:agy/KW-77")
-	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, "kw", resHeldRound, "o", "r", false, false, true); !errors.Is(err, publish.ErrBranchMoved) {
+	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true); !errors.Is(err, publish.ErrBranchMoved) {
 		t.Fatalf("pushWithGuards(stale KindResolve protectedHeld) = %v; want ErrBranchMoved", err)
 	}
 	recAfterStale, err := readPRRecord(dirsNoDrafts.pr("kw", 7))

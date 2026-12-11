@@ -130,6 +130,7 @@ type ActiveRecord struct {
 	TaskID   string
 	Repo     string
 	PR       int
+	PRURL    string
 }
 
 // ActiveTaskID resolves the worker task ID for an active queued or fixing
@@ -159,7 +160,7 @@ func ActiveTaskID(rec ActiveRecord, snap queue.Snapshot) string {
 			return rec.TaskID
 		}
 		if rec.PR > 0 && repoconfig.ValidName(rec.Repo) {
-			return fmt.Sprintf("%s-pr%d-r1", strings.ToLower(rec.Repo), rec.PR)
+			return task.DefaultRoundTaskID(rec.Repo, rec.PR, rec.PRURL)
 		}
 		return ""
 	default:
@@ -175,11 +176,8 @@ func matchFixingEntry(rec ActiveRecord, entryID string) (string, bool) {
 			return rec.RecordID + lower[len(strings.ToLower(rec.RecordID)):], true
 		}
 	}
-	if rec.PR > 0 && repoconfig.ValidName(rec.Repo) {
-		prefix := fmt.Sprintf("%s-pr%d-r", strings.ToLower(rec.Repo), rec.PR)
-		if strings.HasPrefix(lower, prefix) {
-			return entryID, true
-		}
+	if rec.PR > 0 && repoconfig.ValidName(rec.Repo) && task.MatchesRoundTaskID(lower, rec.Repo, rec.PR, rec.PRURL) {
+		return entryID, true
 	}
 	return "", false
 }

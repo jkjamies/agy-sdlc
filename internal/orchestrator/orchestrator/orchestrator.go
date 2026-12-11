@@ -69,6 +69,11 @@ type Orchestrator struct {
 	// RepoList lists the configured repositories, for matching a pull
 	// request's owner/repo when adopting it.
 	RepoList func() ([]repoconfig.Config, error)
+	// AccountWeb returns the configured GitHub web origin (such as
+	// "https://github.com" or an enterprise host) for account, used when
+	// matching pull request URLs against repositories. Nil infers the origin
+	// from each repository's clone URL (defaulting to https://github.com).
+	AccountWeb func(account string) (string, error)
 	// RouteRepos lists the active candidate repositories for routing tickets
 	// that name no repository. Nil falls back to RepoList.
 	RouteRepos func() ([]repoconfig.Config, error)
@@ -132,6 +137,14 @@ type Orchestrator struct {
 	// BranchExists reports whether branch exists on the remote at cloneURL.
 	// Nil checks with gitx.Reach.
 	BranchExists func(ctx context.Context, cloneURL, branch string) (bool, error)
+	// BranchExistsFor reports whether branch exists on cfg's remote using
+	// account's bound credentials when cfg uses HTTPS. When non-nil, it takes
+	// precedence over BranchExists.
+	BranchExistsFor func(ctx context.Context, account string, cfg repoconfig.Config, branch string) (bool, error)
+	// PrepareMirror pre-fetches and deepens the commits required by t into
+	// the orchestrator's HTTPS bare mirror and pins BaseSHA/MirrorKey on t
+	// before pushing t to the worker queue. Nil skips mirror pre-fetch.
+	PrepareMirror func(ctx context.Context, account string, cfg repoconfig.Config, t *task.Task) error
 	// Pool, when set by serve, runs Route, Triage, and Plan/GrillPlan calls
 	// asynchronously off the pass loop. Nil keeps passes synchronous.
 	Pool *ModelPool

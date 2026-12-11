@@ -82,6 +82,10 @@ type Deps struct {
 	// code diffs when a resumed task's saved patch is rooted at an older base
 	// commit than the current BaseRef tip; nil uses repo.PrepareSeedMerge.
 	PrepareSeedMerge func(ctx context.Context, url, baseRef, seedCommitSHA, baseSHA, diffDir string, protectedFn func(string) bool, repo gitx.Repo) (gitx.MergePrep, error)
+	// EnsureCommit fetches commitSHA and its merge-base with currentBaseSHA
+	// into repo when a resumed checkpoint sits on an older base commit; nil
+	// uses repo.EnsureCommit.
+	EnsureCommit func(ctx context.Context, url, baseRef, commitSHA, currentBaseSHA string, repo gitx.Repo) error
 }
 
 // DefaultDeps wires the real git, process and clock implementations.
@@ -214,6 +218,11 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		OnSymlinksFn:       func(m []gitx.SymlinkMapping) { r.base.SymlinkMappings = m },
 		OnProgressFn:       r.updateProgress,
 	}
+	if d.EnsureCommit != nil {
+		r.ws.FetchSeedFn = func(ctx context.Context, url, baseRef, seedBaseSHA, currentBaseSHA string) error {
+			return d.EnsureCommit(ctx, url, baseRef, seedBaseSHA, currentBaseSHA, repo)
+		}
+	}
 	r.val = &validator.Validator{
 		Task:              t,
 		Config:            cfg,
@@ -329,6 +338,10 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	if r.t.PR != nil && base != r.t.PR.HeadSHA {
 		return r.finish(task.Failed, fmt.Sprintf("%s is at %s, not at %s where its threads were read; read them again",
 			branch, short(base), short(r.t.PR.HeadSHA)))
+	}
+	if r.t.Kind == task.KindNew && r.t.BaseSHA != "" && base != r.t.BaseSHA {
+		return r.finish(task.Failed, fmt.Sprintf("%s is at %s, not at pinned %s",
+			branch, short(base), short(r.t.BaseSHA)))
 	}
 	r.base.CaseInsensitive = validator.CheckoutCaseInsensitive(r.p.Checkout)
 	escaping, err := r.ws.Repo.EscapingSymlinksFold(ctx, r.base.CaseInsensitive, r.res.BaseSHA)

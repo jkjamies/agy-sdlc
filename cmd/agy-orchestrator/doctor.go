@@ -477,31 +477,52 @@ func (e *env) loginCheck(ctx context.Context, ac app.Config, total int) doctor.R
 
 // reachCheck checks that a repo's clone URL names a repo on GitHub, where
 // the orchestrator finds tickets and publishes, and that git reaches it and
-// its base branch as the worker's clone does.
+// its base branch over HTTPS with the bound account token (or SSH when
+// explicitly configured with an SSH clone_url).
 func (e *env) reachCheck(ctx context.Context, repo string, cfg repoconfig.Config) []doctor.Result {
 	name, url := "repo "+repo, gitx.Redacted(cfg.CloneURL)
 	var rs []doctor.Result
-	if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
-		rs = append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: url + " is not a repo on github.com, where tickets are found and published",
-			Fix: "set clone_url to the repo's SSH URL, such as git@github.com:owner/repo.git"})
+	web := ""
+	if ac, err := e.resolveAccountConfig(cfg.Account, cfg); err == nil {
+		web = ac.Web
+	}
+	if _, _, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, web); err != nil {
+		rs = append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: url + " is not a repo on GitHub, where tickets are found and published",
+			Fix: "set clone_url to the repo's HTTPS or SSH URL, such as https://github.com/owner/repo.git"})
 	}
 	ctx, cancel := context.WithTimeout(ctx, doctorWait)
 	defer cancel()
-	reachFn := e.reach
-	if reachFn == nil {
-		reachFn = gitx.Reach
+	if e.reach != nil {
+		err := e.reach(ctx, cfg.CloneURL, cfg.BaseBranch)
+		return append(rs, reachResult(name, url, cfg, err, false))
 	}
-	err := reachFn(ctx, cfg.CloneURL, cfg.BaseBranch)
+	if gitx.IsHTTPSURL(cfg.CloneURL) {
+		auth, _, err := e.httpsAuthFor(ctx, cfg.Account, cfg)
+		if err != nil {
+			return append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(),
+				Fix: "bind a logged-in GitHub account with agy-orchestrator repo set " + repo + " --account ID"})
+		}
+		err = gitx.ReachHTTPS(ctx, cfg.CloneURL, cfg.BaseBranch, auth)
+		return append(rs, reachResult(name, url, cfg, err, true))
+	}
+	err := gitx.Reach(ctx, cfg.CloneURL, cfg.BaseBranch)
+	return append(rs, reachResult(name, url, cfg, err, false))
+}
+
+func reachResult(name, url string, cfg repoconfig.Config, err error, httpsMode bool) doctor.Result {
+	if err == nil {
+		return doctor.Result{Name: name, Status: doctor.OK, Detail: url + " has " + cfg.BaseBranch}
+	}
 	fix := "check that the SSH agent holds a key GitHub takes: ssh -T git@github.com"
 	switch {
-	case err == nil:
-		return append(rs, doctor.Result{Name: name, Status: doctor.OK, Detail: url + " has " + cfg.BaseBranch})
 	case errors.Is(err, gitx.ErrNoBranch):
 		fix = "set base_branch to a branch the repo has"
+	case httpsMode:
+		fix = "check the bound GitHub account login and repository access: agy-orchestrator doctor"
 	case !strings.HasPrefix(cfg.CloneURL, "git@") && !strings.HasPrefix(cfg.CloneURL, "ssh://"):
-		fix = "clone over SSH, as git@github.com:owner/repo.git does: git has no login for other URLs, so only a public repo is read"
+		fix = "set clone_url to an HTTPS URL (https://github.com/owner/repo.git) or an SSH override (git@github.com:owner/repo.git)"
 	}
-	return append(rs, doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: fix})
+	return doctor.Result{Name: name, Status: doctor.Fail, Detail: err.Error(), Fix: fix}
 }
 
 // modelsCheck checks the models as serve takes them, and that Ollama has

@@ -30,7 +30,7 @@ or `internal/orchestrator/store`), organized across cohesive files
 | `ObservePR(ctx, appConfig, repoConfig, dirs, number)` / `ObservePRWith(..., PRReviewSeen)` | fetches a pull request snapshot and extracts any not-yet-counted CodeRabbit PR review heads and bot thread severities into `PRReviewObservation` (updating `counted_heads` / `counted_threads` in `prs/<repo>-<N>.json` and honoring extra `PRReviewSeen` sets from `store.Record`), used on initial PR adoption and best-effort before a pull request closes or merges | [orchestrate](/workflows/orchestrate.md) |
 | `State(ctx, appConfig, repoConfig, number)` | whether a pull request is open, merged or closed | |
 | `HandOff(ctx, appConfig, repoConfig, dirs, number, why)` | labels a pull request for the owner, assigns it to them, takes the draft the agent opened out of draft, unless it is held, and says why | |
-| `Adopt(ctx, appConfig, repoConfig, dirs, number, agentOpened)` | checks an open pull request on GitHub against the adoption gates, records `Adopted` and its head `Branch` (seeding `owner_comment_id` past existing pull request comments and setting `ready_handed_off: true` when `!agentOpened && !rec.Adopted && !pr.IsDraft` so external already-Ready pull requests skip re-pinging reviewers while adopted Draft pull requests run the full Draft → Step 1 → Ready → Step 2 flow and reconnected agent PRs keep their recorded state) in `prs/<repo>-<N>.json`, puts `agent-authored` on it, and posts the takeover comment | [orchestrate](/workflows/orchestrate.md) |
+| `Adopt(ctx, appConfig, repoConfig, dirs, number, agentOpened)` | checks an open pull request on GitHub against the adoption gates, records `Adopted`, `Origin`, `FullName`, and its head `Branch` (seeding `owner_comment_id` past existing pull request comments and setting `ready_handed_off: true` when `!agentOpened && !rec.Adopted && !pr.IsDraft` so external already-Ready pull requests skip re-pinging reviewers while adopted Draft pull requests run the full Draft → Step 1 → Ready → Step 2 flow and reconnected agent PRs keep their recorded state) in its identity-scoped checkpoint `prs/<repo>-<hash>-<N>.json` (preserving matching legacy `prs/<repo>-<N>.json` without sharing across origins), puts `agent-authored` on it, and posts the takeover comment | [orchestrate](/workflows/orchestrate.md) |
 | `PublishedPR(ctx, appConfig, task, repoConfig, dirs)` | checks the locked `published/<id>.json` checkpoint for `task.Issued` (and queries `publish.FindPR` on GitHub when a push commit was recorded with `PR == 0`) so pre-PR callers can detect an already-opened pull request | [orchestrate](/workflows/orchestrate.md) |
 | `Disconnect(ctx, appConfig, repoConfig, number)` | posts the disconnect comment on a pull request when the owner drops it | [orchestrate](/workflows/orchestrate.md) |
 
@@ -113,8 +113,22 @@ or `internal/orchestrator/store`), organized across cohesive files
   by `PruneTarget.TaskID`, `PruneTarget.RunIDs`, and the names its pull request's rounds leave,
   touches only names a task ID or record ID can have (`task.ValidID`), under roots that must be
   absolute, and removes a link rather than follow it.
-- **`Own`**, the publisher's state: its records, planned rounds, locks and
-  scratch clones, and for each pull request (`prs/`) when it first saw the
+- **`Own`**, the publisher's state: its records, planned rounds
+  (`<repo>-<hash>-pr<N>-r<seq>` scoped by canonical web `origin` and
+  `owner/repo` `full_name` via [task](/modules/task.md) so distinct PR
+  identities never share task files, failure attempts, worker outputs, or
+  publish markers while retries within the same PR identity reuse them), locks
+  and scratch clones, and for each pull request (`prs/<repo>-<hash>-<N>.json`,
+  scoped by canonical web `origin` and `owner/repo` `full_name` while
+  preserving matching legacy `prs/<repo>-<N>.json` for `https://github.com`;
+  once a legacy checkpoint records `origin` or `full_name` it is not shared
+  across origins or rebound repositories, though an unmigrated
+  `https://github.com` legacy checkpoint with empty `origin` and `full_name`
+  matches any `https://github.com` repository sharing the same alias and pull
+  request number, so `PlanRound` or `Adopt` after a rebind can reuse it and
+  record the new identity on it; queried via `Dirs.PRAccountFor` /
+  `Dirs.PRAccount` and pruned by `PruneTarget.PRURL`)
+  when it first saw the
   head (`at`), when Step 1 marked it ready (`ready_at`), whether Step 2
   reviewer handoff completed (`ready_handed_off`), when it asked CodeRabbit to
   review (`asked_at`, reset when `head_sha` advances) and verify

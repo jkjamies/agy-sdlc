@@ -120,6 +120,11 @@ func (g RepoOverride) Validate() error {
 	if g.Ambiguous && !g.Off {
 		return fmt.Errorf("github repo %s is ambiguous across multiple accounts and must stay off until bound to an account", g.Repo)
 	}
+	if g.FullName != "" && g.CloneURL != "" {
+		if _, _, err := GitHubRepoFor(g.FullName, g.CloneURL, ""); err != nil {
+			return fmt.Errorf("github repo %s: %w", g.Repo, err)
+		}
+	}
 	base := repoconfig.Config{
 		Name:       g.Repo,
 		CloneURL:   "git@github.com:owner/" + g.Repo + ".git",
@@ -273,9 +278,7 @@ func ResolveOverride(nameOrFullName string, overrides []RepoOverride, pending ..
 	byFull := map[string]string{}
 	for _, g := range overrides {
 		byName[g.Repo] = g
-		if g.FullName != "" {
-			byFull[strings.ToLower(g.FullName)] = g.Repo
-		} else if o, r, err := GitHubRepo(g.CloneURL); err == nil {
+		if o, r, err := GitHubRepoFor(g.FullName, g.CloneURL, ""); err == nil {
 			byFull[strings.ToLower(o+"/"+r)] = g.Repo
 		}
 	}
@@ -283,6 +286,9 @@ func ResolveOverride(nameOrFullName string, overrides []RepoOverride, pending ..
 	if owner, repo, ok := strings.Cut(target, "/"); ok {
 		if repoName := byFull[strings.ToLower(owner+"/"+repo)]; repoName != "" {
 			if g, ok := byName[repoName]; ok && g.Complete() {
+				if err := g.Validate(); err != nil {
+					return repoconfig.Config{}, true, err
+				}
 				cfg := g.ApplyTo(repoconfig.Config{Name: repoName}).WithDefaults()
 				return cfg, true, cfg.Validate()
 			}
@@ -297,8 +303,11 @@ func ResolveOverride(nameOrFullName string, overrides []RepoOverride, pending ..
 	if len(pending) > 0 {
 		ov, hasOv = pending[0], true
 	}
-	sameBase := onDisk && disk.Complete() && ov.BaseBranch == disk.BaseBranch
-	if hasOv && ov.Complete() && (sameBase || len(ov.Setup) > 0 || len(ov.Checks) > 0) {
+	sameShell := onDisk && disk.Complete() && ov.CloneURL == disk.CloneURL && ov.BaseBranch == disk.BaseBranch
+	if hasOv && ov.Complete() && (sameShell || len(ov.Setup) > 0 || len(ov.Checks) > 0) {
+		if err := ov.Validate(); err != nil {
+			return repoconfig.Config{}, true, err
+		}
 		cfg := ov.ApplyTo(repoconfig.Config{Name: target}).WithDefaults()
 		return cfg, true, cfg.Validate()
 	}
@@ -333,10 +342,7 @@ func (s Session) ResolveRepoWith(ctx context.Context, nameOrFullName string, ove
 	taken := map[string]bool{}
 	for _, g := range overrides {
 		byName[g.Repo] = g
-		if g.FullName != "" {
-			byFull[strings.ToLower(g.FullName)] = g.Repo
-			taken[g.Repo] = true
-		} else if o, r, err := GitHubRepo(g.CloneURL); err == nil {
+		if o, r, err := GitHubRepoFor(g.FullName, g.CloneURL, s.cfg.Web); err == nil {
 			byFull[strings.ToLower(o+"/"+r)] = g.Repo
 			taken[g.Repo] = true
 		}
@@ -378,8 +384,12 @@ func (s Session) ResolveRepoWith(ctx context.Context, nameOrFullName string, ove
 			ov, hasOv = pending[0], true
 		}
 		found := false
-		if hasOv && ov.CloneURL != "" {
-			if owner, repo, err := GitHubRepo(ov.CloneURL); err == nil {
+		if hasOv && (ov.FullName != "" || ov.CloneURL != "") {
+			owner, repo, err := GitHubRepoFor(ov.FullName, ov.CloneURL, s.cfg.Web)
+			if err != nil && ov.FullName != "" && ov.CloneURL != "" {
+				return repoconfig.Config{}, err
+			}
+			if err == nil {
 				byFull[strings.ToLower(owner+"/"+repo)] = target
 				taken[target] = true
 				if info, err := s.RepoInfo(ctx, owner, repo); err == nil {

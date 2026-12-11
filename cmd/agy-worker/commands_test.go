@@ -182,18 +182,19 @@ func TestResolveSyncFlagPlansBaseSync(t *testing.T) {
 		"--state", filepath.Join(root, "state"),
 		"--repo", "o/r", "--pr", "7",
 	}
+	taskFile := filepath.Join(root, "state", "tasks", task.RoundTaskID("r", srv.URL, "o", "r", 7, 1)+".json")
 	// Without --sync, an unapproved ready PR behind main plans nothing.
 	if code, err := resolveCmd(baseArgs); code != 0 || err != nil {
 		t.Fatalf("resolveCmd(without --sync) = %d, %v", code, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "state", "tasks", "r-pr7-r1.json")); err == nil {
+	if _, err := os.Stat(taskFile); err == nil {
 		t.Fatal("task file created without --sync on unapproved ready PR")
 	}
 	// With --sync, resolveCmd plans the base-sync task immediately.
 	if code, err := resolveCmd(append(baseArgs, "--sync")); code != 0 || err != nil {
 		t.Fatalf("resolveCmd(--sync) = %d, %v", code, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "state", "tasks", "r-pr7-r1.json")); err != nil {
+	if _, err := os.Stat(taskFile); err != nil {
 		t.Fatalf("expected planned base-sync task file: %v", err)
 	}
 

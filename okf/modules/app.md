@@ -139,19 +139,26 @@ otherwise inherit them from `github-app.json`.
   discover the repositories the App is installed on that the owner can reach
   (capped at `maxPages = 10` per installation list / repo list in `app` mode,
   erroring on truncation; in `token` mode, every page of `/user/repos`, cached
-  in `RepoCache` at `Config.RepoCachePath()`, `token-repos-<id>.json` beside
+  in `RepoCache` (`version: 2`, refreshing earlier cached SSH URLs) at
+  `Config.RepoCachePath()`, `token-repos-<id>.json` beside
   `github-user-<id>.json` (or `token-repos.json` beside `github-user.json`, or
   `token-repos-<12hex>.json` for another custom login file),
-  keyed by owner, API and a domain-separated SHA-256 digest of the token,
+  keyed by version, owner, API and a domain-separated SHA-256 digest of the token,
   loaded with `os.Lstat` regular-file and `0o077` permission checks and written
   atomically `0600`; `Session.RefreshRepos` drops it),
-  read a repository's `ssh_url` and `default_branch`, inspect its root
+  build each discovered repository's credential-free HTTPS `clone_url` (or
+  permitted loopback `http://` when `web` uses loopback HTTP and the API
+  supplies no non-credentialed `https://` `clone_url`, via `HTTPSCloneURL` from
+  the account's `web` origin or the API's non-credentialed HTTPS `clone_url`)
+  alongside `default_branch`, inspect its root
   toolchain files (`package.json` capped at `2 * maxPackage` = `2 MiB` base64,
   lockfiles, `go.mod`, `gradlew`, `Package.swift`, returning `ErrEmptyRepo` on
   empty repos unless override provides `setup`/`checks`) to infer `setup` and
   `checks` ([repoconfig](/modules/repoconfig.md)), and resolve a short config
   name or `OWNER/REPO` into a full `repoconfig.Config` (rejecting unknown
-  fields, trailing JSON, duplicate `github[].repo`, archived repos, and
+  fields, trailing JSON, duplicate `github[].repo`, archived repos,
+  conflicting `full_name` / `clone_url` repositories in `RepoOverride.Validate`,
+  `ResolveOverride`, and `Session.ResolveRepoWith`, and
   ambiguous short names across unarchived installed repos), overlaying the
   owner's per-repo `RepoOverride` settings (`Budget`, including
   `ResetContextTokens`, and `Spend` merged field-by-field so partial overrides
@@ -160,8 +167,20 @@ otherwise inherit them from `github-app.json`.
   (`OWNER/REPO`), and `ambiguous` (`true` with `account: ""` and `off: true`
   when newly discovered by 2+ accounts, failing closed until bound via
   `repo set --account`).
-- **`GitHubRepo(cloneURL)`:** reads the owner and name from a github.com
-  clone URL in SSH, `ssh://` or HTTPS form.
+- **`HTTPSCloneURL(web, owner, repo)`, `GitHubRepo(cloneURL)`, and
+  `GitHubRepoFor(fullName, cloneURL, web)`:** `HTTPSCloneURL` trims `web`
+  (defaulting to `https://github.com` when empty) and appends
+  `/<owner>/<repo>.git`; it does not enforce HTTPS or strip userinfo itself, so
+  its credential-free HTTPS (or permitted loopback `http://`) clone URL
+  guarantee requires a validated, credential-free `web` origin. `GitHubRepo`
+  reads the owner and name from a
+  `github.com` clone URL in SSH, `ssh://`, or HTTPS form. `GitHubRepoFor`
+  resolves owner and repository from `fullName` (`OWNER/REPO`) and/or
+  `cloneURL` against `github.com` or `web`'s host (using canonical origin
+  normalization for HTTPS and permitted loopback HTTP so equivalent default
+  ports `:443`/`:80` match while non-default ports stay distinct, plus
+  `git@`/`ssh://` hostname matching), and fails closed when both `fullName` and
+  a remote `cloneURL` are present and identify different repositories.
 - **`ReadableSecret(appPath, also...)`:** returns any GitHub credential of the
   owner's that this user can open, if any: any account's login file or adjacent
   token repo cache. It looks at:

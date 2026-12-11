@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,26 +23,95 @@ import (
 // only through its environment, never through arguments or a config file, so
 // it does not show in the process list or land on disk.
 type gitRunner struct {
-	dir   string
-	token string
+	dir    string
+	token  string
+	origin string
+}
+
+func remoteOrigin(remote string) (string, error) {
+	if !strings.Contains(remote, "://") || strings.HasPrefix(strings.ToLower(remote), "file://") {
+		return "", nil
+	}
+	u, err := url.Parse(remote)
+	if err != nil {
+		return "", fmt.Errorf("parse remote URL: %w", err)
+	}
+	if u.User != nil {
+		return "", errors.New("remote URL must not embed credentials")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", errors.New("remote URL has no host")
+	}
+	switch scheme {
+	case "https":
+	case "http":
+		if !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+			return "", errors.New("remote URL must use https")
+		}
+	default:
+		return "", fmt.Errorf("remote URL scheme %q is unsupported", scheme)
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, nil
+	}
+	return scheme + "://" + host, nil
 }
 
 func (g gitRunner) run(ctx context.Context, extraEnv []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	full := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
+	full := append([]string{
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.askPass=",
+		"-c", "credential.helper=",
+		"-c", "http.followRedirects=false",
+	}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = g.dir
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
-	env := proc.CleanEnv("GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-		"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+basic)
+	baseEnv := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+	basic := ""
+	if g.token != "" {
+		basic = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
+	}
+	if g.origin != "" {
+		proto := "https"
+		if strings.HasPrefix(g.origin, "http://") {
+			proto = "http"
+		}
+		baseEnv = append(baseEnv,
+			"GIT_ALLOW_PROTOCOL="+proto,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http."+g.origin+"/.extraheader",
+			"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic,
+		)
+	}
+	env := proc.CleanEnv(baseEnv...)
 	cmd.Env = append(env, extraEnv...)
 	proc.Group(cmd, 5*time.Second)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.NewReplacer(g.token, "<token>", basic, "<token>").Replace(stderr.String())
+		msg := stderr.String()
+		var pairs []string
+		if g.token != "" {
+			pairs = append(pairs, g.token, "<token>")
+		}
+		if basic != "" {
+			pairs = append(pairs, basic, "<token>")
+		}
+		if len(pairs) > 0 {
+			msg = strings.NewReplacer(pairs...).Replace(msg)
+		}
 		if said := strings.TrimSpace(msg); said != "" {
 			return nil, fmt.Errorf("git %s: %s: %w", args[0], said, err)
 		}

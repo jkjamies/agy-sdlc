@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -167,15 +168,32 @@ func writeJSON(path string, v any) error {
 }
 
 var (
-	fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	prURL   = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$`)
+	fullSHA   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	prURLPath = regexp.MustCompile(`^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$`)
 )
+
+func prURLMatches(raw, web, owner, repo string, number int) bool {
+	base := strings.TrimRight(strings.TrimSpace(web), "/")
+	if base == "" {
+		base = "https://github.com"
+	}
+	bu, err := url.Parse(base)
+	if err != nil || bu.User != nil || bu.Host == "" || (bu.Scheme != "https" && bu.Scheme != "http") {
+		return false
+	}
+	pu, err := url.Parse(raw)
+	if err != nil || pu.User != nil || pu.RawQuery != "" || pu.Fragment != "" || !strings.EqualFold(pu.Scheme, bu.Scheme) || !strings.EqualFold(pu.Host, bu.Host) {
+		return false
+	}
+	m := prURLPath.FindStringSubmatch(pu.EscapedPath())
+	return m != nil && strings.EqualFold(m[1], owner) && strings.EqualFold(m[2], repo) && m[3] == strconv.Itoa(number)
+}
 
 // check refuses a record that says anything this publisher couldn't have
 // written for t: a commit that isn't a full SHA, a branch other than the
 // task's, another pull request, a URL elsewhere, or a thread the task
 // doesn't have.
-func (p Published) check(t task.Task, owner, repo string) error {
+func (p Published) check(t task.Task, owner, repo, web string) error {
 	if p.Commit != "" && !fullSHA.MatchString(p.Commit) {
 		return fmt.Errorf("the recorded commit %q is not a full SHA", p.Commit)
 	}
@@ -191,11 +209,8 @@ func (p Published) check(t task.Task, owner, repo string) error {
 	if p.PR < 0 || (t.Kind == task.KindResolve && p.PR != 0 && p.PR != t.PR.Number) {
 		return fmt.Errorf("the recorded pull request #%d is not this task's", p.PR)
 	}
-	if p.URL != "" {
-		m := prURL.FindStringSubmatch(p.URL)
-		if m == nil || !strings.EqualFold(m[1], owner) || !strings.EqualFold(m[2], repo) || m[3] != strconv.Itoa(p.PR) {
-			return fmt.Errorf("the recorded URL %q is not pull request #%d in %s/%s", p.URL, p.PR, owner, repo)
-		}
+	if p.URL != "" && !prURLMatches(p.URL, web, owner, repo, p.PR) {
+		return fmt.Errorf("the recorded URL %q is not pull request #%d in %s/%s", p.URL, p.PR, owner, repo)
 	}
 	if len(p.Replied)+len(p.Resolved) > 0 {
 		ids := map[string]bool{}

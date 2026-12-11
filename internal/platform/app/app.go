@@ -363,7 +363,20 @@ func expandFor(p, home string) string {
 	return p
 }
 
-var githubURL = regexp.MustCompile(`^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.git)?/?$`)
+var (
+	githubURL      = regexp.MustCompile(`^(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.git)?/?$`)
+	repoSegPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+)
+
+// HTTPSCloneURL builds a credential-free HTTPS clone URL for owner/repo under
+// web (defaulting to https://github.com when web is empty).
+func HTTPSCloneURL(web, owner, repo string) string {
+	base := strings.TrimRight(strings.TrimSpace(web), "/")
+	if base == "" {
+		base = "https://github.com"
+	}
+	return base + "/" + owner + "/" + repo + ".git"
+}
 
 // GitHubRepo reads the owner and name from a github.com clone URL.
 func GitHubRepo(cloneURL string) (owner, repo string, err error) {
@@ -372,6 +385,162 @@ func GitHubRepo(cloneURL string) (owner, repo string, err error) {
 		return "", "", fmt.Errorf("clone_url %q is not a github.com repo", cloneURL)
 	}
 	return m[1], m[2], nil
+}
+
+// GitHubRepoFor resolves owner and repo from fullName and/or cloneURL against
+// github.com or web's host. When both fullName and a remote cloneURL are
+// present, they must identify the same repository.
+func GitHubRepoFor(fullName, cloneURL, web string) (owner, repo string, err error) {
+	var fnOwner, fnRepo string
+	if fn := strings.TrimSpace(fullName); fn != "" {
+		o, r, ok := strings.Cut(fn, "/")
+		if !ok || strings.Contains(r, "/") || !repoSegPattern.MatchString(o) || !repoSegPattern.MatchString(r) {
+			return "", "", fmt.Errorf("full_name %q is not OWNER/REPO", fullName)
+		}
+		fnOwner, fnRepo = o, r
+	}
+	var urlOwner, urlRepo string
+	var hasURLRepo bool
+	if cloneURL != "" {
+		if o, r, gerr := GitHubRepo(cloneURL); gerr == nil {
+			urlOwner, urlRepo, hasURLRepo = o, r, true
+		} else if o, r, ok := parseHostCloneURL(cloneURL, web); ok {
+			urlOwner, urlRepo, hasURLRepo = o, r, true
+		}
+	}
+	if fnOwner != "" {
+		if !hasURLRepo && cloneURL != "" {
+			urlOwner, urlRepo, hasURLRepo = parseAnyRemoteOwnerRepo(cloneURL)
+		}
+		if hasURLRepo && (!strings.EqualFold(fnOwner, urlOwner) || !strings.EqualFold(fnRepo, urlRepo)) {
+			return "", "", fmt.Errorf("full_name %q does not match clone_url repository %s/%s", fullName, urlOwner, urlRepo)
+		}
+		return fnOwner, fnRepo, nil
+	}
+	if hasURLRepo {
+		return urlOwner, urlRepo, nil
+	}
+	return "", "", fmt.Errorf("clone_url %q is not a supported GitHub repo", cloneURL)
+}
+
+func parseAnyRemoteOwnerRepo(cloneURL string) (string, string, bool) {
+	cloneURL = strings.TrimSpace(cloneURL)
+	if cloneURL == "" {
+		return "", "", false
+	}
+	if rest, ok := strings.CutPrefix(cloneURL, "git@"); ok {
+		_, pathPart, ok := strings.Cut(rest, ":")
+		if !ok {
+			return "", "", false
+		}
+		return splitOwnerRepoPath(pathPart)
+	}
+	cu, err := url.Parse(cloneURL)
+	if err != nil || cu.Hostname() == "" {
+		return "", "", false
+	}
+	switch strings.ToLower(cu.Scheme) {
+	case "https", "http", "ssh":
+		return splitOwnerRepoPath(cu.Path)
+	default:
+		return "", "", false
+	}
+}
+
+func normalizedHTTPOrigin(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool { return r <= 0x20 || r == 0x7f }) {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", false
+	}
+	switch scheme {
+	case "https":
+	case "http":
+		if host != "localhost" {
+			ip := net.ParseIP(host)
+			if ip == nil || !ip.IsLoopback() {
+				return "", false
+			}
+		}
+	default:
+		return "", false
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, true
+	}
+	return scheme + "://" + host, true
+}
+
+func parseHostCloneURL(cloneURL, web string) (string, string, bool) {
+	cloneURL = strings.TrimSpace(cloneURL)
+	if cloneURL == "" {
+		return "", "", false
+	}
+	web = strings.TrimSpace(web)
+	hasWeb := web != ""
+	if !hasWeb {
+		web = "https://github.com"
+	}
+	wu, err := url.Parse(web)
+	if err != nil || wu.Hostname() == "" {
+		return "", "", false
+	}
+	webHostname := strings.ToLower(wu.Hostname())
+	if rest, ok := strings.CutPrefix(cloneURL, "git@"); ok {
+		if !hasWeb {
+			return "", "", false
+		}
+		host, pathPart, ok := strings.Cut(rest, ":")
+		if !ok || !strings.EqualFold(host, webHostname) {
+			return "", "", false
+		}
+		return splitOwnerRepoPath(pathPart)
+	}
+	cu, err := url.Parse(cloneURL)
+	if err != nil {
+		return "", "", false
+	}
+	switch strings.ToLower(cu.Scheme) {
+	case "https", "http":
+		webOrig, ok1 := normalizedHTTPOrigin(web)
+		cloneOrig, ok2 := normalizedHTTPOrigin(cloneURL)
+		if !ok1 || !ok2 || cloneOrig != webOrig {
+			return "", "", false
+		}
+		return splitOwnerRepoPath(cu.Path)
+	case "ssh":
+		if !hasWeb || strings.ToLower(cu.Hostname()) != webHostname {
+			return "", "", false
+		}
+		return splitOwnerRepoPath(cu.Path)
+	default:
+		return "", "", false
+	}
+}
+
+func splitOwnerRepoPath(raw string) (string, string, bool) {
+	p := strings.Trim(raw, "/")
+	p = strings.TrimSuffix(p, ".git")
+	o, r, ok := strings.Cut(p, "/")
+	if !ok || strings.Contains(r, "/") || !repoSegPattern.MatchString(o) || !repoSegPattern.MatchString(r) {
+		return "", "", false
+	}
+	return o, r, true
 }
 
 // ExpandHome is p with a leading ~/ for the home folder, as configs write

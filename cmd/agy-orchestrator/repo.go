@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
 
@@ -277,16 +279,34 @@ func (f *repoSetFlags) validateFlagBound(name string) error {
 	return nil
 }
 
-func (f *repoSetFlags) apply(fs *flag.FlagSet, g *githubRepo) {
+func (f *repoSetFlags) apply(fs *flag.FlagSet, g *githubRepo, prevWeb, web string) {
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
 		case "account":
 			g.Account = *f.account
 			g.Ambiguous = false
+			if !flagSet(fs, "clone-url") && httpsOriginDiffers(g.CloneURL, web) {
+				if g.FullName == "" {
+					if o, r, err := app.GitHubRepoFor("", g.CloneURL, prevWeb); err == nil {
+						g.FullName = o + "/" + r
+					}
+				}
+				g.CloneURL = ""
+				if !g.CustomBase && !flagSet(fs, "base") {
+					g.BaseBranch = ""
+				}
+			}
 		case "base":
 			g.BaseBranch = *f.base
 			g.CustomBase = true
 		case "clone-url":
+			sameURL := g.CloneURL != "" && g.CloneURL == *f.cloneURL
+			if !g.CustomBase && !flagSet(fs, "base") && !sameCloneRepo(g.FullName, g.CloneURL, *f.cloneURL, web) {
+				g.BaseBranch = ""
+			}
+			if !sameURL {
+				g.FullName = ""
+			}
 			g.CloneURL = *f.cloneURL
 		case "setup":
 			g.Setup = f.setupCommands
@@ -328,6 +348,61 @@ func (f *repoSetFlags) apply(fs *flag.FlagSet, g *githubRepo) {
 	})
 }
 
+func httpsOriginDiffers(cloneURL, web string) bool {
+	cloneOrig, err1 := gitx.HTTPSOrigin(cloneURL)
+	if err1 != nil {
+		return false
+	}
+	webOrig, err2 := gitx.HTTPSOrigin(web)
+	if err2 != nil {
+		return false
+	}
+	return cloneOrig != webOrig
+}
+
+func cloneURLHostname(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if rest, ok := strings.CutPrefix(raw, "git@"); ok {
+		host, _, ok := strings.Cut(rest, ":")
+		return strings.ToLower(host), ok && host != ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return "", false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "http", "ssh":
+		return strings.ToLower(u.Hostname()), true
+	default:
+		return "", false
+	}
+}
+
+func sameCloneRepo(oldFullName, oldURL, newURL, web string) bool {
+	if oldURL != "" && oldURL == newURL {
+		return true
+	}
+	if oldOrig, err1 := gitx.HTTPSOrigin(oldURL); err1 == nil {
+		if newOrig, err2 := gitx.HTTPSOrigin(newURL); err2 == nil && oldOrig != newOrig {
+			return false
+		}
+	}
+	if oldHost, ok1 := cloneURLHostname(oldURL); ok1 {
+		if newHost, ok2 := cloneURLHostname(newURL); ok2 && oldHost != newHost {
+			return false
+		}
+	}
+	oldO, oldR, err1 := app.GitHubRepoFor(oldFullName, oldURL, web)
+	newO, newR, err2 := app.GitHubRepoFor("", newURL, web)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return strings.EqualFold(oldO, newO) && strings.EqualFold(oldR, newR)
+}
+
 // repoSetCmd changes a repo's settings in the orchestrator config, keeping
 // the rest. Each list given takes the place of the one there.
 func repoSetCmd(args []string) (int, error) {
@@ -352,13 +427,14 @@ func repoSetCmd(args []string) (int, error) {
 		return 1, err
 	}
 	g, onDisk := e.findGitHubRepo(repo)
-	f.apply(fs, &g)
+	account := g.Account
 	if flagSet(fs, "account") {
+		account = *f.account
 		reg, rerr := e.registry()
 		if rerr != nil {
 			return 1, rerr
 		}
-		if _, rerr := reg.ResolveAccount(g.Account); rerr != nil {
+		if _, rerr := reg.ResolveAccount(account); rerr != nil {
 			return 1, rerr
 		}
 	} else if g.Ambiguous || (onDisk && g.Account == "") {
@@ -373,7 +449,15 @@ func repoSetCmd(args []string) (int, error) {
 			return 1, fmt.Errorf("bind repo %s to a GitHub account with --account ID: %w", repo, derr)
 		}
 		g.Account = id
+		account = id
 	}
+	prevWeb := ""
+	if g.Account != "" {
+		prevWeb, _ = e.accountWeb(g.Account)
+	}
+	web, _ := e.accountWeb(account)
+	originChanged := flagSet(fs, "account") && !flagSet(fs, "clone-url") && httpsOriginDiffers(g.CloneURL, web)
+	f.apply(fs, &g, prevWeb, web)
 	if deepSet && g.CodeRabbitOff {
 		return 1, fmt.Errorf("CodeRabbit review is off for %s: enable it before changing --coderabbit-deep", repo)
 	}
@@ -384,7 +468,22 @@ func repoSetCmd(args []string) (int, error) {
 	defer cancel()
 	cfg, err := e.loadRepoWith(ctx, repo, g, true)
 	if err != nil {
+		if originChanged {
+			return 1, fmt.Errorf("cannot resolve clone URL for %s under account %s; pass --clone-url explicitly: %w", repo, account, err)
+		}
 		return 1, err
+	}
+	if originChanged && (cfg.CloneURL == "" || httpsOriginDiffers(cfg.CloneURL, web)) {
+		return 1, fmt.Errorf("cannot establish a clone URL for %s matching account %s; pass --clone-url explicitly", repo, account)
+	}
+	if cfg.FullName == "" && cfg.CloneURL != "" {
+		web := ""
+		if ac, aerr := e.resolveAccountConfig(g.Account, cfg); aerr == nil {
+			web = ac.Web
+		}
+		if o, r, gerr := app.GitHubRepoFor("", cfg.CloneURL, web); gerr == nil {
+			cfg.FullName = o + "/" + r
+		}
 	}
 	var saved githubRepo
 	err = e.editGitHubRepos(func(list []githubRepo) ([]githubRepo, bool, error) {
@@ -393,7 +492,11 @@ func repoSetCmd(args []string) (int, error) {
 		if i >= 0 {
 			cur = list[i]
 		}
-		f.apply(fs, &cur)
+		curPrevWeb := ""
+		if cur.Account != "" {
+			curPrevWeb, _ = e.accountWeb(cur.Account)
+		}
+		f.apply(fs, &cur, curPrevWeb, web)
 		if cur.Account == "" && g.Account != "" {
 			cur.Account = g.Account
 			cur.Ambiguous = false
@@ -659,7 +762,11 @@ func (e *env) takeIssues(repo string, on bool) (string, error) {
 		if cfg.Account == "" {
 			return "", fmt.Errorf("can't use %s: no GitHub account bound; run agy-orchestrator repo set %s --account ID", repo, repo)
 		}
-		if _, _, err := app.GitHubRepo(cfg.CloneURL); err != nil {
+		web := ""
+		if ac, aerr := e.resolveAccountConfig(cfg.Account, cfg); aerr == nil {
+			web = ac.Web
+		}
+		if _, _, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, web); err != nil {
 			return "", fmt.Errorf("%s's issues can't be tickets: %w", repo, err)
 		}
 	}

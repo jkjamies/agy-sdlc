@@ -21,6 +21,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/doctor"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
+	"github.com/jkjamies/agy-sdlc/internal/platform/githubauth"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
 
@@ -48,6 +49,7 @@ func fakeRepos(t *testing.T, root map[string][]string, packages map[string]strin
 			for _, full := range keys {
 				repos = append(repos, map[string]any{
 					"full_name":      full,
+					"clone_url":      "https://github.com/" + full + ".git",
 					"ssh_url":        "git@github.com:" + full + ".git",
 					"default_branch": "trunk",
 				})
@@ -73,7 +75,7 @@ func fakeRepos(t *testing.T, root map[string][]string, packages map[string]strin
 		}
 		switch {
 		case len(parts) == 2:
-			json.NewEncoder(w).Encode(map[string]any{"full_name": full, "ssh_url": "git@github.com:" + full + ".git", "default_branch": "trunk"})
+			json.NewEncoder(w).Encode(map[string]any{"full_name": full, "clone_url": "https://github.com/" + full + ".git", "ssh_url": "git@github.com:" + full + ".git", "default_branch": "trunk"})
 		case r.URL.Query().Get("ref") != "trunk":
 			http.Error(w, "the default branch, please", http.StatusBadRequest)
 		case parts[2] == "contents" && names == nil:
@@ -120,7 +122,7 @@ func TestReposAreDiscoveredFromTheAppInstallationAndConfigurable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.CloneURL != "git@github.com:jkjamies/New.Thing.git" || cfg.BaseBranch != "trunk" {
+	if cfg.CloneURL != "https://github.com/jkjamies/New.Thing.git" || cfg.BaseBranch != "trunk" {
 		t.Errorf("where it is = %s at %s", cfg.CloneURL, cfg.BaseBranch)
 	}
 	if want := []repoconfig.Command{{"pnpm", "install", "--frozen-lockfile"}}; !reflect.DeepEqual(cfg.Setup, want) {
@@ -461,10 +463,10 @@ func TestSyncEagerlyInfersInAppModeAndDefersInTokenMode(t *testing.T) {
 			return
 		case "/user/repos":
 			json.NewEncoder(w).Encode([]map[string]any{
-				{"full_name": "jkjamies/Lazy", "ssh_url": "git@github.com:jkjamies/Lazy.git", "default_branch": "trunk"},
-				{"full_name": "jkjamies/StarredGo", "ssh_url": "git@github.com:jkjamies/StarredGo.git", "default_branch": "trunk"},
-				{"full_name": "jkjamies/SavedDocs", "ssh_url": "git@github.com:jkjamies/SavedDocs.git", "default_branch": "trunk"},
-				{"full_name": "jkjamies/Untouched", "ssh_url": "git@github.com:jkjamies/Untouched.git", "default_branch": "trunk"},
+				{"full_name": "jkjamies/Lazy", "clone_url": "https://github.com/jkjamies/Lazy.git", "ssh_url": "git@github.com:jkjamies/Lazy.git", "default_branch": "trunk"},
+				{"full_name": "jkjamies/StarredGo", "clone_url": "https://github.com/jkjamies/StarredGo.git", "ssh_url": "git@github.com:jkjamies/StarredGo.git", "default_branch": "trunk"},
+				{"full_name": "jkjamies/SavedDocs", "clone_url": "https://github.com/jkjamies/SavedDocs.git", "ssh_url": "git@github.com:jkjamies/SavedDocs.git", "default_branch": "trunk"},
+				{"full_name": "jkjamies/Untouched", "clone_url": "https://github.com/jkjamies/Untouched.git", "ssh_url": "git@github.com:jkjamies/Untouched.git", "default_branch": "trunk"},
 			})
 			return
 		}
@@ -528,7 +530,7 @@ func TestSyncEagerlyInfersInAppModeAndDefersInTokenMode(t *testing.T) {
 		t.Fatalf("a pass, doctor, or agyRules asked GitHub about repositories %d times; want none until one is needed", n)
 	}
 	g, ok := e.findGitHubRepo("lazy")
-	if !ok || g.CloneURL != "git@github.com:jkjamies/Lazy.git" || g.BaseBranch != "trunk" || len(g.Checks) > 0 || !g.Off {
+	if !ok || g.CloneURL != "https://github.com/jkjamies/Lazy.git" || g.BaseBranch != "trunk" || len(g.Checks) > 0 || !g.Off {
 		t.Fatalf("lazy after sync = %+v, %v; want the listing's shell, off, with no checks yet", g, ok)
 	}
 	cfg, err := e.loadRepo("lazy")
@@ -597,6 +599,7 @@ func TestRepoInferReassessesToolchainAndKeepsOtherSettings(t *testing.T) {
 			for _, full := range keys {
 				repos = append(repos, map[string]any{
 					"full_name":      full,
+					"clone_url":      "https://github.com/" + full + ".git",
 					"ssh_url":        "git@github.com:" + full + ".git",
 					"default_branch": "main",
 				})
@@ -626,7 +629,7 @@ func TestRepoInferReassessesToolchainAndKeepsOtherSettings(t *testing.T) {
 		}
 		switch {
 		case len(parts) == 2:
-			json.NewEncoder(w).Encode(map[string]any{"full_name": full, "ssh_url": "git@github.com:" + full + ".git", "default_branch": "main"})
+			json.NewEncoder(w).Encode(map[string]any{"full_name": full, "clone_url": "https://github.com/" + full + ".git", "ssh_url": "git@github.com:" + full + ".git", "default_branch": "main"})
 		case full == "jkjamies/MissingRef" && r.URL.Query().Get("ref") == "no-such-branch":
 			http.Error(w, `{"message": "No commit found for the ref no-such-branch"}`, http.StatusNotFound)
 		case r.URL.Query().Get("ref") != wantRef:
@@ -686,7 +689,7 @@ func TestRepoInferReassessesToolchainAndKeepsOtherSettings(t *testing.T) {
 	if code, err := repoCmd(append([]string{"infer", "fresh"}, cliFlags(e)...)); code != 0 || err != nil {
 		t.Fatalf("repo infer fresh = %d, %v", code, err)
 	}
-	if gf, ok := e.findGitHubRepo("fresh"); !ok || !gf.Off || gf.CloneURL != "git@github.com:jkjamies/Fresh.git" || len(gf.Checks) != 2 {
+	if gf, ok := e.findGitHubRepo("fresh"); !ok || !gf.Off || gf.CloneURL != "https://github.com/jkjamies/Fresh.git" || len(gf.Checks) != 2 {
 		t.Fatalf("fresh after infer = %+v, %v", gf, ok)
 	}
 	if code, err := repoCmd(append([]string{"set", "feature", "--clone-url", "git@github.com:jkjamies/Feature.git", "--base", "develop", "--check", "old=true"}, cliFlags(e)...)); code != 0 || err != nil {
@@ -1426,5 +1429,290 @@ func TestApplySyncedRepoAndFormatInferSummary(t *testing.T) {
 	}
 	if got := formatInferSummary("demo", repoconfig.Config{}); got != "Inferred demo's toolchain: no checks found at its root." {
 		t.Errorf("formatInferSummary(empty) = %q", got)
+	}
+}
+
+func TestRepoSetCloneURLReplacesStaleFullNameAndIdentity(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jkjamies/OldRepo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name":      "jkjamies/OldRepo",
+				"clone_url":      "https://github.com/jkjamies/OldRepo.git",
+				"ssh_url":        "git@github.com:jkjamies/OldRepo.git",
+				"default_branch": "main",
+			})
+		case "/repos/jkjamies/NewRepo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name":      "jkjamies/NewRepo",
+				"clone_url":      "https://github.com/jkjamies/NewRepo.git",
+				"ssh_url":        "git@github.com:jkjamies/NewRepo.git",
+				"default_branch": "trunk",
+			})
+		case "/repos/jkjamies/NewRepo/contents":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "go.mod", "type": "file"}})
+		case "/repos/jkjamies/OldRepo/contents":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "Makefile", "type": "file"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	e, _ := setupEnv(t, srv.URL)
+	saveLogin(t, e, "jkjamies")
+	orch := `{"github":[{"repo":"demo","account":"jkjamies-app","full_name":"jkjamies/OldRepo","off":true,"clone_url":"https://github.com/jkjamies/OldRepo.git","base_branch":"main"}]}`
+	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, err := repoCmd(append([]string{"set", "demo", "--clone-url", "https://github.com/jkjamies/NewRepo.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set demo --clone-url NewRepo = %d, %v", code, err)
+	}
+	got, ok := e.findGitHubRepo("demo")
+	if !ok {
+		t.Fatal("demo missing from orchestrator.json")
+	}
+	if got.FullName != "jkjamies/NewRepo" || got.CloneURL != "https://github.com/jkjamies/NewRepo.git" || got.BaseBranch != "trunk" {
+		t.Fatalf("demo after --clone-url = %+v, want full_name=jkjamies/NewRepo clone_url=NewRepo base_branch=trunk", got)
+	}
+	if len(got.Checks) != 2 || got.Checks[1].Command[1] != "test" {
+		t.Fatalf("demo checks after --clone-url = %+v, want inferred Go checks from NewRepo", got.Checks)
+	}
+
+	// Switching transport protocol on the same repository preserves its identity and base branch.
+	if code, err := repoCmd(append([]string{"set", "demo", "--clone-url", "git@github.com:jkjamies/NewRepo.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set demo --clone-url SSH = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("demo")
+	if got.FullName != "jkjamies/NewRepo" || got.CloneURL != "git@github.com:jkjamies/NewRepo.git" || got.BaseBranch != "trunk" {
+		t.Fatalf("demo after SSH switch = %+v", got)
+	}
+}
+
+func TestRepoSetCloneURLEnterprisePreservesBaseOnTransportChange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/svc":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name":      "acme/svc",
+				"clone_url":      "https://ghe.example.com/acme/svc.git",
+				"ssh_url":        "git@ghe.example.com:acme/svc.git",
+				"default_branch": "main",
+			})
+		case "/repos/acme/other":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name":      "acme/other",
+				"clone_url":      "https://ghe.example.com/acme/other.git",
+				"ssh_url":        "git@ghe.example.com:acme/other.git",
+				"default_branch": "trunk",
+			})
+		case "/repos/acme/svc/contents", "/repos/acme/other/contents":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "go.mod", "type": "file"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	e, _ := setupEnv(t, srv.URL)
+	loginPath := soleAccount(t, e).LoginPath()
+	acctBytes, err := json.Marshal(map[string]any{
+		"id":        "jkjamies-app",
+		"client_id": "Iv1.test",
+		"owner":     "jkjamies",
+		"login":     loginPath,
+		"api":       srv.URL,
+		"web":       "https://ghe.example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.AccountPath(e.appPath, "jkjamies-app"), acctBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saveLogin(t, e, "jkjamies")
+
+	orch := `{"github":[{"repo":"demo","account":"jkjamies-app","full_name":"acme/svc","off":true,"clone_url":"https://ghe.example.com/acme/svc.git","base_branch":"release"}]}`
+	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching from enterprise HTTPS to enterprise SSH on the same repo preserves the non-custom base branch.
+	if code, err := repoCmd(append([]string{"set", "demo", "--clone-url", "git@ghe.example.com:acme/svc.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set demo --clone-url enterprise SSH = %d, %v", code, err)
+	}
+	got, ok := e.findGitHubRepo("demo")
+	if !ok {
+		t.Fatal("demo missing from orchestrator.json")
+	}
+	if got.FullName != "acme/svc" || got.CloneURL != "git@ghe.example.com:acme/svc.git" || got.BaseBranch != "release" {
+		t.Fatalf("demo after enterprise SSH switch = %+v, want full_name=acme/svc clone_url=git@ghe.example.com:acme/svc.git base_branch=release", got)
+	}
+
+	// Switching back from enterprise SSH to HTTPS preserves the base branch as well.
+	if code, err := repoCmd(append([]string{"set", "demo", "--clone-url", "https://ghe.example.com/acme/svc.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set demo --clone-url enterprise HTTPS = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("demo")
+	if got.FullName != "acme/svc" || got.CloneURL != "https://ghe.example.com/acme/svc.git" || got.BaseBranch != "release" {
+		t.Fatalf("demo after enterprise HTTPS switch = %+v, want base_branch=release", got)
+	}
+
+	// Changing only the default HTTPS port (:443) preserves the non-custom base branch.
+	if code, err := repoCmd(append([]string{"set", "demo", "--clone-url", "https://ghe.example.com:443/acme/svc.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set demo --clone-url enterprise HTTPS:443 = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("demo")
+	if got.FullName != "acme/svc" || got.CloneURL != "https://ghe.example.com:443/acme/svc.git" || got.BaseBranch != "release" {
+		t.Fatalf("demo after default-port HTTPS switch = %+v, want base_branch=release", got)
+	}
+
+	// Changing to a different repository on the same enterprise host clears the non-custom base branch.
+	if code, err := repoCmd(append([]string{"set", "demo", "--clone-url", "https://ghe.example.com/acme/other.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set demo --clone-url enterprise other = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("demo")
+	if got.FullName != "acme/other" || got.CloneURL != "https://ghe.example.com/acme/other.git" || got.BaseBranch != "trunk" {
+		t.Fatalf("demo after enterprise repo change = %+v, want full_name=acme/other base_branch=trunk", got)
+	}
+
+	// Cross-host and nondefault-port switches with the same OWNER/REPO are not the same repository.
+	if sameCloneRepo("acme/svc", "https://github.com/acme/svc.git", "https://ghe.example.com/acme/svc.git", "https://ghe.example.com") {
+		t.Fatal("sameCloneRepo treated github.com and ghe.example.com HTTPS URLs as the same repository")
+	}
+	if sameCloneRepo("acme/svc", "git@github.com:acme/svc.git", "https://ghe.example.com/acme/svc.git", "https://ghe.example.com") {
+		t.Fatal("sameCloneRepo treated github.com SSH and ghe.example.com HTTPS URLs as the same repository")
+	}
+	if sameCloneRepo("acme/svc", "https://ghe.example.com/acme/svc.git", "https://ghe.example.com:8443/acme/svc.git", "https://ghe.example.com") {
+		t.Fatal("sameCloneRepo treated nondefault port :8443 as the same repository")
+	}
+}
+
+func TestRepoSetResolvesCloneURLAcrossOrigins(t *testing.T) {
+	gheSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/svc":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"full_name":      "acme/svc",
+				"clone_url":      "https://ghe.example.com/acme/svc.git",
+				"default_branch": "develop",
+			})
+		case "/repos/acme/svc/contents":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "go.mod", "type": "file"}})
+		case "/user/installations":
+			_ = json.NewEncoder(w).Encode(map[string]any{"installations": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gheSrv.Close()
+
+	e, _ := setupEnv(t, gheSrv.URL)
+	loginDir := filepath.Dir(soleAccount(t, e).LoginPath())
+	writeAcct := func(id, owner, api, web string) {
+		t.Helper()
+		lp := filepath.Join(loginDir, "github-user-"+id+".json")
+		acctBytes, err := json.Marshal(map[string]any{
+			"id":        id,
+			"client_id": "Iv1.test",
+			"owner":     owner,
+			"login":     lp,
+			"api":       api,
+			"web":       web,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(app.AccountPath(e.appPath, id), acctBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tok := githubauth.Tokens{
+			Login:          owner,
+			ID:             1,
+			Access:         "tok",
+			AccessExpires:  time.Now().Add(8 * time.Hour),
+			Refresh:        "ref",
+			RefreshExpires: time.Now().Add(180 * 24 * time.Hour),
+		}
+		if err := (githubauth.Store{Path: lp}).Save(tok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAcct("personal", "jkjamies", gheSrv.URL, "")
+	writeAcct("work-ghe", "jkjamies", gheSrv.URL, "https://ghe.example.com")
+	writeAcct("work-ghe-2", "jkjamies", gheSrv.URL, "https://ghe.example.com")
+
+	// 1. Ambiguous shell with github.com clone_url bound to work-ghe resolves the enterprise clone_url and branch.
+	orch := `{"github":[{"repo":"svc","full_name":"acme/svc","ambiguous":true,"off":true,"clone_url":"https://github.com/acme/svc.git","base_branch":"main"}]}`
+	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := repoCmd(append([]string{"set", "svc", "--account", "work-ghe"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set svc --account work-ghe = %d, %v", code, err)
+	}
+	got, ok := e.findGitHubRepo("svc")
+	if !ok || got.Account != "work-ghe" || got.Ambiguous || got.CloneURL != "https://ghe.example.com/acme/svc.git" || got.BaseBranch != "develop" {
+		t.Fatalf("svc after cross-origin bind = %+v (ok=%v), want work-ghe https://ghe.example.com/acme/svc.git develop", got, ok)
+	}
+
+	// 2. Switching to another account on the same enterprise origin preserves existing clone_url and custom base.
+	orch = `{"github":[{"repo":"svc","account":"work-ghe","full_name":"acme/svc","off":true,"clone_url":"https://ghe.example.com:443/acme/svc.git","base_branch":"release"}]}`
+	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := repoCmd(append([]string{"set", "svc", "--account", "work-ghe-2"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set svc --account work-ghe-2 (same origin) = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("svc")
+	if got.Account != "work-ghe-2" || got.CloneURL != "https://ghe.example.com:443/acme/svc.git" || got.BaseBranch != "release" {
+		t.Fatalf("svc after same-origin account switch = %+v, want preserved clone_url and base_branch", got)
+	}
+
+	// 3. Explicit SSH clone_url override is preserved when switching accounts.
+	orch = `{"github":[{"repo":"svc","account":"personal","full_name":"acme/svc","off":true,"clone_url":"git@ghe.example.com:acme/svc.git","base_branch":"release"}]}`
+	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := repoCmd(append([]string{"set", "svc", "--account", "work-ghe"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set svc --account work-ghe (SSH override) = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("svc")
+	if got.Account != "work-ghe" || got.CloneURL != "git@ghe.example.com:acme/svc.git" || got.BaseBranch != "release" {
+		t.Fatalf("svc after SSH account switch = %+v, want preserved SSH clone_url", got)
+	}
+
+	// 4. When the selected account cannot resolve the repository, require an explicit --clone-url before saving.
+	orch = `{"github":[{"repo":"missing","full_name":"acme/missing","ambiguous":true,"off":true,"clone_url":"https://github.com/acme/missing.git","base_branch":"main"}]}`
+	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := repoCmd(append([]string{"set", "missing", "--account", "work-ghe"}, cliFlags(e)...)); code == 0 || err == nil || !strings.Contains(err.Error(), "--clone-url") {
+		t.Fatalf("repo set missing --account work-ghe = %d, %v; want error requiring --clone-url", code, err)
+	}
+	got, _ = e.findGitHubRepo("missing")
+	if got.Account != "" || !got.Ambiguous || got.CloneURL != "https://github.com/acme/missing.git" {
+		t.Fatalf("missing modified after failed cross-origin bind: %+v", got)
+	}
+
+	// 5. Reapplying the same SSH-alias --clone-url preserves FullName instead of clearing it,
+	//    while changing --clone-url to another repository clears stale FullName and non-custom BaseBranch.
+	orch = `{"github":[{"repo":"alias","account":"work-ghe","full_name":"acme/other","off":true,"clone_url":"git@work-alias:acme/other.git","base_branch":"release"}]}`
+	if err := os.WriteFile(e.orchPath, []byte(orch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := repoCmd(append([]string{"set", "alias", "--clone-url", "git@work-alias:acme/other.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set alias --clone-url unchanged SSH alias = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("alias")
+	if got.FullName != "acme/other" || got.CloneURL != "git@work-alias:acme/other.git" || got.BaseBranch != "release" {
+		t.Fatalf("alias after unchanged SSH-alias --clone-url = %+v, want full_name=acme/other clone_url=git@work-alias:acme/other.git base_branch=release", got)
+	}
+	if code, err := repoCmd(append([]string{"set", "alias", "--clone-url", "https://ghe.example.com/acme/svc.git"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set alias --clone-url acme/svc = %d, %v", code, err)
+	}
+	got, _ = e.findGitHubRepo("alias")
+	if got.FullName != "acme/svc" || got.CloneURL != "https://ghe.example.com/acme/svc.git" || got.BaseBranch != "develop" {
+		t.Fatalf("alias after repo change = %+v, want full_name=acme/svc clone_url=https://ghe.example.com/acme/svc.git base_branch=develop", got)
 	}
 }

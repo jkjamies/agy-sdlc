@@ -19,8 +19,8 @@ verified:
 agy-worker resolve --repo NAME --pr N [--sync] [--orchestrator FILE]
                    [--app FILE] [--state DIR] [--outputs DIR] [--work DIR]
                    [--owner-login LOGIN]
-agy-worker run --task <state>/tasks/<repo>-pr<N>-r<seq>.json       # as the worker's user
-agy-worker publish --task <state>/tasks/<repo>-pr<N>-r<seq>.json   # as the publisher's
+agy-worker run --task <state>/tasks/<repo>-<hash>-pr<N>-r<seq>.json       # as the worker's user
+agy-worker publish --task <state>/tasks/<repo>-<hash>-pr<N>-r<seq>.json   # as the publisher's
 ```
 
 (`--repo` accepts either the configured repo name or `OWNER/REPO`. Exit codes:
@@ -57,7 +57,10 @@ the two commands after it.
    there and didn't finish is finished first.
 3. **Decides,** as below.
 4. **Plans the round, if there is one:**
-   - **The task:** a resolve task with ID `<repo>-pr<N>-r<seq>`, where `seq`
+   - **The task:** a resolve task with ID `<repo>-<hash>-pr<N>-r<seq>`
+     (scoped by canonical web origin and `owner/repo` via
+     `task.RoundTaskID` so rebound aliases and distinct origins never share task
+     files, failure attempts, worker outputs, or publish markers), where `seq`
      numbers the round monotonically over the pull request's whole life (persisted
      in `prs/<repo>-<N>.json` as `round_seq` alongside `Agy-Round:` and
      `Agy-Sync:` commit trailers so earlier trailered commits scrolling out of

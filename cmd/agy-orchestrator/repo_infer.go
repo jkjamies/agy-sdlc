@@ -15,10 +15,6 @@ import (
 // from its root files on GitHub, and saves them in its entry, so the next
 // load asks GitHub nothing. An empty repository keeps what it has.
 func (e *env) inferChecks(ctx context.Context, cfg repoconfig.Config, ov githubRepo, hasOverride bool) (repoconfig.Config, error) {
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
-	if err != nil {
-		return cfg, nil
-	}
 	if !hasOverride {
 		ov, hasOverride = e.findGitHubRepo(cfg.Name)
 	}
@@ -38,6 +34,10 @@ func (e *env) inferChecks(ctx context.Context, cfg repoconfig.Config, ov githubR
 		return repoconfig.Config{}, err
 	}
 	ac = e.applySingleLoginOverride(ac, len(reg.Order))
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
+	if err != nil {
+		return cfg, nil
+	}
 	inst := app.InstalledRepo{FullName: owner + "/" + repo, CloneURL: cfg.CloneURL, DefaultBranch: cfg.BaseBranch}
 	inferred, err := app.NewSession(ac).ResolveInstalled(ctx, cfg.Name, inst, ov, hasOverride)
 	if errors.Is(err, app.ErrEmptyRepo) {
@@ -89,7 +89,7 @@ func (e *env) reconcileInferredChecks(ctx context.Context, ac app.Config, name s
 			return e.loadRepoWith(ctx, name, latest, true)
 		}
 		if shellChanged && hasLatest && latest.Complete() {
-			if nextOwner, nextRepo, rerr := app.GitHubRepo(latest.CloneURL); rerr == nil {
+			if nextOwner, nextRepo, rerr := app.GitHubRepoFor(latest.FullName, latest.CloneURL, ac.Web); rerr == nil {
 				nextInst := app.InstalledRepo{FullName: nextOwner + "/" + nextRepo, CloneURL: latest.CloneURL, DefaultBranch: latest.BaseBranch}
 				fresh, ierr := app.NewSession(ac).ResolveInstalled(ctx, name, nextInst, latest, true)
 				if errors.Is(ierr, app.ErrEmptyRepo) {
@@ -139,7 +139,7 @@ func (e *env) inferRepo(ctx context.Context, name string) (string, error) {
 	sess := app.NewSession(ac)
 	var inferred repoconfig.Config
 	for attempt := range 2 {
-		inferred, err = e.resolveRepoToolchain(ctx, sess, name)
+		inferred, err = e.resolveRepoToolchain(ctx, sess, ac.Web, name)
 		if err != nil {
 			return "", err
 		}
@@ -157,14 +157,14 @@ func (e *env) inferRepo(ctx context.Context, name string) (string, error) {
 	return formatInferSummary(name, inferred), nil
 }
 
-func (e *env) resolveRepoToolchain(ctx context.Context, sess app.Session, name string) (repoconfig.Config, error) {
+func (e *env) resolveRepoToolchain(ctx context.Context, sess app.Session, web, name string) (repoconfig.Config, error) {
 	ov, hasOv := e.findGitHubRepo(name)
 	clean := ov
 	clean.Setup, clean.Checks = nil, nil
 	var inferred repoconfig.Config
 	var err error
 	if hasOv && ov.Complete() {
-		owner, ghRepo, rerr := app.GitHubRepo(ov.CloneURL)
+		owner, ghRepo, rerr := app.GitHubRepoFor(ov.FullName, ov.CloneURL, web)
 		if rerr != nil {
 			return repoconfig.Config{}, fmt.Errorf("can't infer %s's toolchain: %w", name, rerr)
 		}

@@ -54,17 +54,29 @@ func roleOf(c resolve.Comment, owner string, bots, mates []string) string {
 	return task.RoleOther
 }
 
+func resolveRoundIdentity(ac app.Config, cfg repoconfig.Config, pr resolve.PR) (origin, owner, repo string) {
+	if o, r, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web); err == nil {
+		return normalizeWebOrigin(ac.Web), o, r
+	}
+	if orig, o, r, ok := parsePRURLIdentity(pr.URL); ok {
+		return orig, o, r
+	}
+	return "", "", ""
+}
+
 // resolveTask turns a decision into a task for the worker. The task is
-// numbered by the round's place in the pull request's life, so a later round
-// never reuses an earlier round's directories. Threads get short IDs the
-// agent can answer by.
+// scoped by the pull request's origin/repository identity and numbered by the
+// round's place in the pull request's life, so distinct PR identities and later
+// rounds never reuse another round's task files, attempts, or outputs. Threads
+// get short IDs the agent can answer by.
 func resolveTask(ac app.Config, cfg repoconfig.Config, pr resolve.PR, d resolve.Decision) task.Task {
 	title := pr.Title
 	if title == "" && pr.Body == "" {
 		title = fmt.Sprintf("PR #%d", pr.Number)
 	}
+	origin, owner, repo := resolveRoundIdentity(ac, cfg, pr)
 	t := task.Task{
-		ID:      fmt.Sprintf("%s-pr%d-r%d", cfg.Name, pr.Number, d.Seq),
+		ID:      task.RoundTaskID(cfg.Name, origin, owner, repo, pr.Number, d.Seq),
 		Kind:    task.KindResolve,
 		Repo:    cfg.Name,
 		BaseRef: pr.BaseRef,
@@ -277,10 +289,50 @@ func standaloneCommentOversized(t task.Task, c task.PRComment) bool {
 	return err == nil && sz > queue.MaxItem
 }
 
+// FitResolveTask re-fits a resolve task's PR comments, body, and check detail
+// text to queue.MaxItem after dispatch-time fields (such as mirror metadata)
+// are populated, reporting whether the final queue item fits within MaxItem.
+func FitResolveTask(t *task.Task) bool {
+	if fitsQueueItem(*t) {
+		return true
+	}
+	if t.PR == nil {
+		return false
+	}
+	checkTexts := make([]string, len(t.PR.Checks))
+	hasCheckText := false
+	for i := range t.PR.Checks {
+		if t.PR.Checks[i].Text != "" {
+			checkTexts[i] = t.PR.Checks[i].Text
+			t.PR.Checks[i].Text = ""
+			hasCheckText = true
+		}
+	}
+	fitPRComments(t)
+	if !fitsQueueItem(*t) {
+		_ = trimTicketBody(t, maxContextBody)
+	}
+	if !fitsQueueItem(*t) {
+		_ = trimTicketBody(t, maxCheckSummary)
+	}
+	if hasCheckText {
+		fitCheckTextStrings(t, checkTexts)
+	}
+	return fitsQueueItem(*t)
+}
+
 func fitCheckText(t *task.Task, checks []resolve.Check) {
-	var order []int
+	texts := make([]string, len(checks))
 	for i, c := range checks {
-		if c.Text != "" {
+		texts[i] = c.Text
+	}
+	fitCheckTextStrings(t, texts)
+}
+
+func fitCheckTextStrings(t *task.Task, texts []string) {
+	var order []int
+	for i, txt := range texts {
+		if txt != "" {
 			order = append(order, i)
 		}
 	}
@@ -293,7 +345,7 @@ func fitCheckText(t *task.Task, checks []resolve.Check) {
 	}
 	avail := queue.MaxItem - baseSize
 	slices.SortFunc(order, func(a, b int) int {
-		return len(checks[a].Text) - len(checks[b].Text)
+		return len(texts[a]) - len(texts[b])
 	})
 	const fieldOverhead = len(",\n          \"text\": ")
 	for pos, idx := range order {
@@ -302,7 +354,7 @@ func fitCheckText(t *task.Task, checks []resolve.Check) {
 		if share <= 0 {
 			break
 		}
-		txt := fitJSONStringTail(checks[idx].Text, share, maxCheckText)
+		txt := fitJSONStringTail(texts[idx], share, maxCheckText)
 		if txt == "" {
 			continue
 		}

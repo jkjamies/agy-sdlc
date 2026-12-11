@@ -147,18 +147,21 @@ func Push(ctx context.Context, token string, author, committer Account, ch Chang
 	if err := validateChange(ch); err != nil {
 		return Pushed{}, err
 	}
-	g := gitRunner{dir: dir, token: token}
 	remote := ch.Remote
 	if remote == "" {
 		remote = fmt.Sprintf("https://github.com/%s/%s.git", ch.Owner, ch.Repo)
 	}
+	origin, err := remoteOrigin(remote)
+	if err != nil {
+		return Pushed{}, err
+	}
+	g := gitRunner{dir: dir, token: token, origin: origin}
 	names := []string{
 		"GIT_AUTHOR_NAME=" + author.Login, "GIT_AUTHOR_EMAIL=" + author.Email(),
 		"GIT_COMMITTER_NAME=" + committer.Login, "GIT_COMMITTER_EMAIL=" + committer.Email(),
 	}
 	var files, held []string
 	var cleanMerge bool
-	var err error
 	if ch.MergeParent != "" {
 		files, held, cleanMerge, err = g.buildMergeCommit(ctx, remote, names, ch)
 	} else {

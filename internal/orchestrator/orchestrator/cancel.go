@@ -17,6 +17,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/app"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ghname"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -117,45 +118,174 @@ func validOwnerRepo(owner, repo string) bool {
 	return ghname.IsLogin(owner) && prRefRepo.MatchString(repo) && strings.Trim(repo, ".") != ""
 }
 
-func parsePRRef(s string) (owner, repo string, number int, ok bool) {
+func parsePRRef(s string) (origin, owner, repo string, number int, ok bool) {
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") {
+		orig, err := gitx.HTTPSOrigin(s)
+		if err != nil {
+			return "", "", "", 0, false
+		}
 		u, err := url.Parse(s)
-		if err != nil || !strings.EqualFold(u.Host, "github.com") || u.RawQuery != "" || u.Fragment != "" {
-			return "", "", 0, false
+		if err != nil || u.RawQuery != "" || u.Fragment != "" {
+			return "", "", "", 0, false
 		}
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		if len(parts) != 4 || parts[2] != "pull" {
-			return "", "", 0, false
+			return "", "", "", 0, false
 		}
 		n, err := strconv.Atoi(parts[3])
 		if err != nil || n < 1 || !validOwnerRepo(parts[0], parts[1]) {
-			return "", "", 0, false
+			return "", "", "", 0, false
 		}
-		return parts[0], parts[1], n, true
+		return orig, parts[0], parts[1], n, true
 	}
 	full, numStr, hasHash := strings.Cut(s, "#")
 	owner, repo, hasSlash := strings.Cut(full, "/")
 	if !hasHash || !hasSlash || strings.Contains(repo, "/") {
-		return "", "", 0, false
+		return "", "", "", 0, false
 	}
 	n, err := strconv.Atoi(numStr)
 	if err != nil || n < 1 || !validOwnerRepo(owner, repo) {
-		return "", "", 0, false
+		return "", "", "", 0, false
 	}
-	return owner, repo, n, true
+	return "", owner, repo, n, true
 }
 
-func (o *Orchestrator) matchRepo(owner, repo string) (repoconfig.Config, string, string, error) {
+func cloneURLWebOrigin(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if orig, err := gitx.HTTPSOrigin(raw); err == nil {
+		return orig, true
+	}
+	if rest, ok := strings.CutPrefix(raw, "git@"); ok {
+		host, _, ok := strings.Cut(rest, ":")
+		if !ok || host == "" {
+			return "", false
+		}
+		orig, err := gitx.HTTPSOrigin("https://" + host)
+		return orig, err == nil
+	}
+	if u, err := url.Parse(raw); err == nil && strings.EqualFold(u.Scheme, "ssh") && u.Hostname() != "" {
+		orig, err := gitx.HTTPSOrigin("https://" + u.Hostname())
+		return orig, err == nil
+	}
+	return "", false
+}
+
+func (o *Orchestrator) accountOrigin(account string) (string, bool) {
+	if o.AccountWeb == nil || strings.TrimSpace(account) == "" {
+		return "", false
+	}
+	web, err := o.AccountWeb(account)
+	if err != nil {
+		return "", false
+	}
+	web = strings.TrimSpace(web)
+	if web == "" {
+		return "https://github.com", true
+	}
+	orig, err := gitx.HTTPSOrigin(web)
+	if err != nil {
+		return "", false
+	}
+	return orig, true
+}
+
+func (o *Orchestrator) accountWebOrigin(cfg repoconfig.Config) (string, bool) {
+	if o.AccountWeb != nil {
+		return o.accountOrigin(cfg.Account)
+	}
+	if cfg.CloneURL == "" {
+		return "https://github.com", true
+	}
+	return cloneURLWebOrigin(cfg.CloneURL)
+}
+
+func (o *Orchestrator) recordOrigin(r store.Record) (string, bool) {
+	var urlOrigin string
+	if strings.TrimSpace(r.PRURL) != "" {
+		orig, err := gitx.HTTPSOrigin(r.PRURL)
+		if err != nil {
+			return "", false
+		}
+		urlOrigin = orig
+	}
+	if strings.TrimSpace(r.Account) != "" && o.AccountWeb != nil {
+		acctOrigin, ok := o.accountOrigin(r.Account)
+		if urlOrigin != "" {
+			if ok && acctOrigin != urlOrigin {
+				return "", false
+			}
+			return urlOrigin, true
+		}
+		return acctOrigin, ok
+	}
+	if urlOrigin != "" {
+		return urlOrigin, true
+	}
+	return "", false
+}
+
+func (o *Orchestrator) recordMatchesOrigin(r store.Record, wantOrigin string) bool {
+	if wantOrigin == "" {
+		return true
+	}
+	recOrigin, ok := o.recordOrigin(r)
+	return ok && recOrigin == wantOrigin
+}
+
+func recordMatchesStoredPR(r store.Record, wantOrigin, owner, repo string, number int) (matched, hasStoredURL bool) {
+	if strings.TrimSpace(r.PRURL) == "" {
+		return false, false
+	}
+	ro, rowner, rrepo, rnum, ok := parsePRRef(r.PRURL)
+	if !ok || rnum != number {
+		return false, true
+	}
+	if wantOrigin != "" && ro != wantOrigin {
+		return false, true
+	}
+	if owner != "" && repo != "" && (!strings.EqualFold(rowner, owner) || !strings.EqualFold(rrepo, repo)) {
+		return false, true
+	}
+	return true, true
+}
+
+func recordKeyConflictsRepo(r store.Record, owner, repo string) bool {
+	if owner == "" || repo == "" {
+		return false
+	}
+	if _, kowner, krepo, _, ok := parsePRRef(r.Ticket.Key); ok {
+		return !strings.EqualFold(kowner, owner) || !strings.EqualFold(krepo, repo)
+	}
+	return false
+}
+
+func (o *Orchestrator) matchRepoConfig(cfg repoconfig.Config, wantOrigin, owner, repo string) (ghOwner, ghRepo, webOrigin string, ok bool) {
+	web, hasWeb := o.accountWebOrigin(cfg)
+	if wantOrigin != "" {
+		if !hasWeb || web != wantOrigin {
+			return "", "", "", false
+		}
+	}
+	ghO, ghR, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, web)
+	if err != nil || !strings.EqualFold(ghO, owner) || !strings.EqualFold(ghR, repo) {
+		return "", "", "", false
+	}
+	return ghO, ghR, web, true
+}
+
+func (o *Orchestrator) matchRepo(wantOrigin, owner, repo string) (repoconfig.Config, string, string, string, error) {
 	if o.RepoList != nil {
 		list, err := o.RepoList()
 		if err != nil {
-			return repoconfig.Config{}, "", "", err
+			return repoconfig.Config{}, "", "", "", err
 		}
 		for _, cfg := range list {
-			ghOwner, ghRepo, err := app.GitHubRepo(cfg.CloneURL)
-			if err == nil && strings.EqualFold(ghOwner, owner) && strings.EqualFold(ghRepo, repo) {
-				return cfg, ghOwner, ghRepo, nil
+			if ghOwner, ghRepo, web, ok := o.matchRepoConfig(cfg, wantOrigin, owner, repo); ok {
+				return cfg, ghOwner, ghRepo, web, nil
 			}
 		}
 	}
@@ -165,31 +295,41 @@ func (o *Orchestrator) matchRepo(owner, repo string) (repoconfig.Config, string,
 			if err != nil {
 				continue
 			}
-			ghOwner, ghRepo, err := app.GitHubRepo(cfg.CloneURL)
-			if err == nil && strings.EqualFold(ghOwner, owner) && strings.EqualFold(ghRepo, repo) {
-				return cfg, ghOwner, ghRepo, nil
+			if ghOwner, ghRepo, web, ok := o.matchRepoConfig(cfg, wantOrigin, owner, repo); ok {
+				return cfg, ghOwner, ghRepo, web, nil
 			}
 		}
 	}
-	return repoconfig.Config{}, "", "", fmt.Errorf("no repo for %s/%s; install the App on it first", owner, repo)
+	if wantOrigin != "" {
+		return repoconfig.Config{}, "", "", "", fmt.Errorf("no repo for %s/%s/%s; install the App on it first", wantOrigin, owner, repo)
+	}
+	return repoconfig.Config{}, "", "", "", fmt.Errorf("no repo for %s/%s; install the App on it first", owner, repo)
 }
 
 type adoptTarget struct {
 	cfg      repoconfig.Config
 	owner    string
 	repo     string
+	web      string
 	number   int
+	id       string
 	existing *store.Record
 }
 
 func (o *Orchestrator) resolveAdoptTarget(target string, recs []store.Record) (adoptTarget, error) {
-	var tgt adoptTarget
-	if prOwner, prRepo, prNum, ok := parsePRRef(target); ok {
-		cfg, owner, repo, err := o.matchRepo(prOwner, prRepo)
+	var (
+		tgt          adoptTarget
+		wantOrigin   string
+		strictOrigin bool
+	)
+	if prOrigin, prOwner, prRepo, prNum, ok := parsePRRef(target); ok {
+		cfg, owner, repo, web, err := o.matchRepo(prOrigin, prOwner, prRepo)
 		if err != nil {
 			return adoptTarget{}, err
 		}
-		tgt = adoptTarget{cfg: cfg, owner: owner, repo: repo, number: prNum}
+		tgt = adoptTarget{cfg: cfg, owner: owner, repo: repo, web: web, number: prNum}
+		wantOrigin = cmp.Or(prOrigin, web)
+		strictOrigin = prOrigin != ""
 	} else if store.ValidID(target) {
 		rec, found, err := o.Table.Get(target)
 		if err != nil {
@@ -208,14 +348,34 @@ func (o *Orchestrator) resolveAdoptTarget(target string, recs []store.Record) (a
 			return adoptTarget{}, fmt.Errorf("%s has no pull request to adopt", rec.ID)
 		}
 		cfg := repoconfig.Config{Name: rec.Ticket.Repo}
+		hasRepoCfg := false
 		if o.Repos != nil {
 			cfg, err = o.Repos(rec.Ticket.Repo)
 			if err != nil {
 				return adoptTarget{}, err
 			}
+			hasRepoCfg = true
 		}
-		owner, repo, _ := app.GitHubRepo(cfg.CloneURL)
-		tgt = adoptTarget{cfg: cfg, owner: owner, repo: repo, number: rec.PR, existing: &rec}
+		cfgWeb, hasCfgWeb := o.accountWebOrigin(cfg)
+		web := cfgWeb
+		if recOrigin, ok := o.recordOrigin(rec); ok {
+			if hasRepoCfg && hasCfgWeb && cfgWeb != recOrigin {
+				return adoptTarget{}, fmt.Errorf("%s tracks pull request #%d on %s, not %s (%s)", rec.ID, rec.PR, recOrigin, rec.Ticket.Repo, cfgWeb)
+			}
+			web = recOrigin
+		}
+		owner, repo, _ := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, web)
+		if hasRepoCfg {
+			if matched, hasURL := recordMatchesStoredPR(rec, web, owner, repo, rec.PR); hasURL {
+				if !matched {
+					return adoptTarget{}, fmt.Errorf("%s tracks a different pull request than %s", rec.ID, rec.Ticket.Repo)
+				}
+			} else if recordKeyConflictsRepo(rec, owner, repo) {
+				return adoptTarget{}, fmt.Errorf("%s tracks a different repository than %s", rec.ID, rec.Ticket.Repo)
+			}
+		}
+		tgt = adoptTarget{cfg: cfg, owner: owner, repo: repo, web: web, number: rec.PR, existing: &rec}
+		wantOrigin = web
 	} else {
 		return adoptTarget{}, fmt.Errorf("%q isn't a pull request: give OWNER/REPO#N or https://github.com/OWNER/REPO/pull/N", target)
 	}
@@ -224,12 +384,32 @@ func (o *Orchestrator) resolveAdoptTarget(target string, recs []store.Record) (a
 		if r.Ticket.Repo != tgt.cfg.Name || r.PR != tgt.number {
 			continue
 		}
+		if matched, hasURL := recordMatchesStoredPR(*r, wantOrigin, tgt.owner, tgt.repo, tgt.number); hasURL {
+			if !matched {
+				continue
+			}
+		} else if recordKeyConflictsRepo(*r, tgt.owner, tgt.repo) {
+			continue
+		}
+		hasPinned := strings.TrimSpace(r.PRURL) != "" || strings.TrimSpace(r.Account) != ""
+		if wantOrigin != "" && (strictOrigin || hasPinned) && !o.recordMatchesOrigin(*r, wantOrigin) {
+			continue
+		}
 		if r.State != store.Dropped && !r.State.Final() {
 			return adoptTarget{}, fmt.Errorf("pull request %s/%s#%d is already tracked by %s (%s)", tgt.owner, tgt.repo, tgt.number, r.ID, r.State)
 		}
 		if r.State == store.Dropped && tgt.existing == nil {
 			tgt.existing = r
 		}
+	}
+	if tgt.existing == nil {
+		key := fmt.Sprintf("%s/%s#%d", tgt.owner, tgt.repo, tgt.number)
+		id := RecordID(tickets.Ticket{Key: key})
+		if slices.ContainsFunc(recs, func(r store.Record) bool { return r.ID == id }) {
+			webOrigin := cmp.Or(tgt.web, "https://github.com")
+			id = RecordID(tickets.Ticket{Key: webOrigin + "/" + key})
+		}
+		tgt.id = id
 	}
 	return tgt, nil
 }
@@ -251,7 +431,8 @@ func buildAdoptedRecord(tgt adoptTarget, pr resolve.PR, now time.Time) store.Rec
 		return rec
 	}
 	key := fmt.Sprintf("%s/%s#%d", tgt.owner, tgt.repo, tgt.number)
-	urlStr := cmp.Or(pr.URL, fmt.Sprintf("https://github.com/%s/%s/pull/%d", tgt.owner, tgt.repo, tgt.number))
+	webOrigin := cmp.Or(tgt.web, "https://github.com")
+	urlStr := cmp.Or(pr.URL, fmt.Sprintf("%s/%s/%s/pull/%d", webOrigin, tgt.owner, tgt.repo, tgt.number))
 	tk := tickets.Ticket{
 		Source:  task.SourceGitHubPR,
 		Key:     key,
@@ -261,7 +442,7 @@ func buildAdoptedRecord(tgt adoptTarget, pr resolve.PR, now time.Time) store.Rec
 		Updated: now,
 	}
 	rec := store.Record{
-		ID:      RecordID(tk),
+		ID:      cmp.Or(tgt.id, RecordID(tk)),
 		Source:  task.SourceGitHubPR + ":" + tgt.cfg.Name,
 		Account: tgt.cfg.Account,
 		PR:      tgt.number,
@@ -331,15 +512,44 @@ func (o *Orchestrator) findRecord(id string) (store.Record, bool, error) {
 	if err != nil && len(recs) == 0 {
 		return store.Record{}, false, err
 	}
-	owner, repo, number, isRef := parsePRRef(id)
+	origin, owner, repo, number, isRef := parsePRRef(id)
 	var cfg repoconfig.Config
 	if isRef {
 		id = fmt.Sprintf("%s/%s#%d", owner, repo, number)
-		cfg, _, _, _ = o.matchRepo(owner, repo)
+		cfg, _, _, _, _ = o.matchRepo(origin, owner, repo)
 	}
 	for _, r := range recs {
-		if strings.EqualFold(r.Ticket.Key, id) || (isRef && cfg.Name != "" && r.Ticket.Repo == cfg.Name && r.PR == number) {
+		if isRef && origin != "" {
+			if !o.recordMatchesOrigin(r, origin) {
+				continue
+			}
+			if matched, hasURL := recordMatchesStoredPR(r, origin, owner, repo, number); hasURL {
+				if matched {
+					return r, true, nil
+				}
+				continue
+			}
+			if r.PR != number {
+				continue
+			}
+			if (cfg.Name != "" && r.Ticket.Repo == cfg.Name && !recordKeyConflictsRepo(r, owner, repo)) || strings.EqualFold(r.Ticket.Key, id) {
+				return r, true, nil
+			}
+			continue
+		}
+		if strings.EqualFold(r.Ticket.Key, id) {
 			return r, true, nil
+		}
+		if isRef && cfg.Name != "" && r.Ticket.Repo == cfg.Name && r.PR == number {
+			if matched, hasURL := recordMatchesStoredPR(r, "", owner, repo, number); hasURL {
+				if matched {
+					return r, true, nil
+				}
+				continue
+			}
+			if !recordKeyConflictsRepo(r, owner, repo) {
+				return r, true, nil
+			}
 		}
 	}
 	return store.Record{}, false, err

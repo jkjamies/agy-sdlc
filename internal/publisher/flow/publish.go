@@ -140,6 +140,10 @@ type newPRText struct {
 	findings  []coderabbit.Finding
 }
 
+func (r *publishRun) prPath(number int) string {
+	return r.dirs.prPath(r.cfg.Name, number, r.ac.Web, r.owner, r.repo)
+}
+
 // Publish puts a task's result on GitHub in the owner's name. A verified
 // change is pushed and then opened as a pull request, or for a resolve task,
 // answered thread by thread. A resolve task that needs a person hands its
@@ -149,13 +153,17 @@ type newPRText struct {
 // sit on the base branch, and the patch and every text are checked again.
 func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Config, dirs Dirs) (Published, error) {
 	cfg = cfg.WithDefaults()
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
+	if err != nil {
+		return Published{}, err
+	}
 	if t.Kind == task.KindResolve && t.PR != nil && t.PR.Number > 0 {
 		releasePR, err := lock.AcquireWait(ctx, dirs.locks(), fmt.Sprintf("pr-%s-%d", cfg.Name, t.PR.Number))
 		if err != nil {
 			return Published{}, err
 		}
 		defer releasePR()
-		if err := checkPRAccount(dirs.pr(cfg.Name, t.PR.Number), ac.AccountID); err != nil {
+		if err := checkPRAccount(dirs.prPath(cfg.Name, t.PR.Number, ac.Web, owner, repo), ac.AccountID); err != nil {
 			return Published{}, err
 		}
 	}
@@ -164,13 +172,9 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 		return Published{}, err
 	}
 	defer release()
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
-	if err != nil {
-		return Published{}, err
-	}
 	out := dirs.out(t.ID)
 	marker := dirs.record(t.ID)
-	p, err := loadPublishRecord(marker, t, owner, repo)
+	p, err := loadPublishRecord(marker, t, owner, repo, ac.Web)
 	if err != nil {
 		return p, err
 	}
@@ -223,7 +227,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	return r.publishResolve(ctx, res, holds, p)
 }
 
-func loadPublishRecord(marker string, t task.Task, owner, repo string) (Published, error) {
+func loadPublishRecord(marker string, t task.Task, owner, repo, web string) (Published, error) {
 	if err := os.MkdirAll(filepath.Dir(marker), layout.DirMode); err != nil {
 		return Published{}, err
 	}
@@ -244,7 +248,7 @@ func loadPublishRecord(marker string, t task.Task, owner, repo string) (Publishe
 	// The record is the publisher's own, but it decides what is pushed,
 	// opened and replied, so it must still say only what this publisher
 	// could have written for this task.
-	if err := p.check(t, owner, repo); err != nil {
+	if err := p.check(t, owner, repo, web); err != nil {
 		return Published{}, fmt.Errorf("%s: %w", marker, err)
 	}
 	if len(p.Problems) == 0 && p.done(t) {
@@ -270,9 +274,9 @@ func ensureResolvePROpen(ctx context.Context, client githubapp.Client, owner, re
 
 func (r *publishRun) publishNeedsHuman(ctx context.Context, res task.Result, p Published) (Published, error) {
 	p.PR = r.t.PR.Number
-	prPath := r.dirs.pr(r.cfg.Name, p.PR)
+	prPath := r.prPath(p.PR)
 	if !p.HandedOff {
-		held, err := r.dirs.held(r.cfg.Name, p.PR)
+		held, err := heldAt(prPath)
 		if err != nil {
 			return p, err
 		}
@@ -393,7 +397,7 @@ func prepareNewPRText(ac app.Config, cfg repoconfig.Config, t task.Task, res tas
 }
 
 func (r *publishRun) pushChange(ctx context.Context, res *task.Result, holds *publishHolds, txt *newPRText, p *Published) error {
-	ch, err := change(ctx, r.client, r.t, *res, r.out, r.owner, r.repo, r.cfg)
+	ch, err := changeForWeb(ctx, r.client, r.t, *res, r.out, r.owner, r.repo, r.ac.Web, r.cfg)
 	if err != nil {
 		return err
 	}
@@ -410,7 +414,7 @@ func (r *publishRun) pushChange(ctx context.Context, res *task.Result, holds *pu
 	}
 	var author publish.Account
 	author, ch.Message = authorship(r.sess.CommitAuthor(), bot, me, ch.Message)
-	pushed, err := pushWithGuards(ctx, r.client, r.tok, author, me, ch, r.dirs, r.cfg.Name, r.t, r.owner, r.repo, holds.unreviewed, holds.bypassed, holds.protectedHeld)
+	pushed, err := pushWithGuards(ctx, r.client, r.tok, author, me, ch, r.dirs, r.ac.Web, r.cfg.Name, r.t, r.owner, r.repo, holds.unreviewed, holds.bypassed, holds.protectedHeld)
 	if err != nil {
 		return err
 	}
@@ -455,13 +459,15 @@ func (r *publishRun) publishNewPR(ctx context.Context, res task.Result, holds pu
 			return p, fmt.Errorf("opened %s, but recording it failed: %w", p.URL, err)
 		}
 	}
-	if r.t.Risk != "" || r.ac.AccountID != "" {
+	origin := normalizeWebOrigin(r.ac.Web)
+	fullName := prFullName(r.owner, r.repo)
+	if r.t.Risk != "" || r.ac.AccountID != "" || origin != "" || fullName != "" {
 		releasePR, err := lock.AcquireWait(ctx, r.dirs.locks(), fmt.Sprintf("pr-%s-%d", r.cfg.Name, p.PR))
 		if err != nil {
 			p.Problems = append(p.Problems, "lock pull request for metadata: "+err.Error())
 			return p, saveProblems(r.marker, p)
 		}
-		err = setPRMeta(r.dirs.pr(r.cfg.Name, p.PR), r.t.Risk, r.ac.AccountID)
+		err = setPRMetaFor(r.prPath(p.PR), r.t.Risk, r.ac.AccountID, origin, fullName)
 		releasePR()
 		if err != nil {
 			p.Problems = append(p.Problems, "record pull request metadata: "+err.Error())
@@ -508,7 +514,7 @@ func (r *publishRun) escalateNewPRHold(ctx context.Context, res task.Result, hol
 	// to the owner, and asks no one else. The hold is recorded first, in the
 	// publisher's own state: it keeps the draft from going ready, which only
 	// the owner does now.
-	if err := setUnreviewed(r.dirs.pr(r.cfg.Name, p.PR)); err != nil {
+	if err := setUnreviewed(r.prPath(p.PR)); err != nil {
 		return err
 	}
 	var handoff string
@@ -548,7 +554,7 @@ func (r *publishRun) escalateNewPRHold(ctx context.Context, res task.Result, hol
 
 func (r *publishRun) publishResolve(ctx context.Context, res task.Result, holds publishHolds, p Published) (Published, error) {
 	p.PR = r.t.PR.Number
-	prPath := r.dirs.pr(r.cfg.Name, p.PR)
+	prPath := r.prPath(p.PR)
 	if (holds.unreviewed || holds.bypassed || holds.protectedHeld) && !holds.answerOnly {
 		if err := setUnreviewed(prPath); err != nil {
 			return p, err
@@ -565,7 +571,7 @@ func (r *publishRun) publishResolve(ctx context.Context, res task.Result, holds 
 			return p, saveProblems(r.marker, p)
 		}
 	}
-	held, err := r.dirs.held(r.cfg.Name, p.PR)
+	held, err := heldAt(prPath)
 	if err != nil {
 		return p, err
 	}
@@ -606,7 +612,7 @@ func PublishedPR(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig
 		return 0, "", err
 	}
 	defer release()
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
 	if err != nil {
 		return 0, "", err
 	}
@@ -618,7 +624,7 @@ func PublishedPR(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig
 	if !p.Issued.Equal(t.Issued) {
 		return 0, "", nil
 	}
-	if err := p.check(t, owner, repo); err != nil {
+	if err := p.check(t, owner, repo, ac.Web); err != nil {
 		return 0, "", fmt.Errorf("%s: %w", marker, err)
 	}
 	if p.PR > 0 {
@@ -674,7 +680,7 @@ const (
 
 // State reads whether a pull request is open, merged or closed.
 func State(ctx context.Context, ac app.Config, cfg repoconfig.Config, number int) (PRState, error) {
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
 	if err != nil {
 		return "", err
 	}
@@ -707,11 +713,11 @@ func prState(ctx context.Context, client publish.API, owner, repo string, number
 // keep failing. A draft that holds a change no CodeRabbit review covers
 // stays one.
 func HandOff(ctx context.Context, ac app.Config, cfg repoconfig.Config, dirs Dirs, number int, why string) error {
-	owner, repo, err := app.GitHubRepo(cfg.CloneURL)
+	owner, repo, err := app.GitHubRepoFor(cfg.FullName, cfg.CloneURL, ac.Web)
 	if err != nil {
 		return err
 	}
-	held, err := dirs.held(cfg.Name, number)
+	held, err := dirs.heldFor(cfg.Name, number, ac.Web, owner, repo)
 	if err != nil {
 		return err
 	}

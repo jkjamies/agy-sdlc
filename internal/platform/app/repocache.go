@@ -21,7 +21,10 @@ type RepoCache struct {
 	Path string
 }
 
+const repoCacheVersion = 2
+
 type cachedRepos struct {
+	Version  int             `json:"version,omitempty"`
 	Owner    string          `json:"owner"`
 	API      string          `json:"api"`
 	TokenKey string          `json:"token_key,omitempty"`
@@ -75,7 +78,7 @@ func (r RepoCache) Load(owner, api, token string) ([]InstalledRepo, bool) {
 		return nil, false
 	}
 	var c cachedRepos
-	if json.Unmarshal(b, &c) != nil || !strings.EqualFold(c.Owner, owner) || c.API != api || c.TokenKey != want {
+	if json.Unmarshal(b, &c) != nil || c.Version != repoCacheVersion || !strings.EqualFold(c.Owner, owner) || c.API != api || c.TokenKey != want {
 		return nil, false
 	}
 	return c.Repos, true
@@ -84,7 +87,7 @@ func (r RepoCache) Load(owner, api, token string) ([]InstalledRepo, bool) {
 // Save replaces the cache with repos, listed for the owner and token on the
 // API given.
 func (r RepoCache) Save(owner, api, token string, repos []InstalledRepo) error {
-	b, err := json.Marshal(cachedRepos{Owner: owner, API: api, TokenKey: tokenDigest(token), Fetched: time.Now().UTC(), Repos: repos})
+	b, err := json.Marshal(cachedRepos{Version: repoCacheVersion, Owner: owner, API: api, TokenKey: tokenDigest(token), Fetched: time.Now().UTC(), Repos: repos})
 	if err != nil {
 		return err
 	}
