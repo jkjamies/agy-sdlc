@@ -25,12 +25,12 @@ agy -p <prompt> --output-format stream-json --json-schema <schema> --print-timeo
 
 The package is decomposed across seven cohesive files: `agy.go` (runner,
 envelopes, `Problem`, startup retry), `stream.go` (`Parse`, `streamState`,
-bounded `lineBuffer`, step usage accumulator), `stream_steps.go` (step
-breadcrumbs, progress emission, and stream event helpers), `denials.go`
-(`Denials`, `deniedStepTracker`, `finishTracker`, `parseDeniedActions`),
-`model.go` (`Resolve`, `Models`), `schema.go` (`ReportSchema`, `ResolveSchema`),
-and `settings.go` (`ReadOnlySettings*`, `HydratorSettings*`,
-`TreeCommandRules`, `SlotSettings*`).
+bounded `lineBuffer`, step usage accumulator), `breadcrumbs.go` (step
+breadcrumb formatting, target relativization, progress emission, scrubbing),
+`denials.go` (`Denials`, `deniedStepTracker`, `finishTracker`,
+`parseDeniedActions`), `model.go` (`Resolve`, `Models`), `schema.go`
+(`ReportSchema`, `ResolveSchema`), and `settings.go` (`ReadOnlySettings*`,
+`HydratorSettings*`, `TreeCommandRules`, `SlotSettings*`).
 
 The model, the sandbox, the inline `--settings` JSON (`Runner.Settings`) and
 the conversation are passed only when they are

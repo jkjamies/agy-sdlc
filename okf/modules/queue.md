@@ -15,7 +15,7 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 
 `internal/platform/queue` carries tasks from the [orchestrator](/workflows/orchestrate.md)
 to the worker, and outcomes back (split across `queue.go`, `pause.go`,
-`remote.go`, and `remote_client.go`). The local queue is a directory with four active subdirectories
+`remote.go`, and `server.go`). The local queue is a directory with four active subdirectories
 (plus `rejected/` for invalid items and a `paused` marker file):
 
 | Directory | Holds | Who writes it |
