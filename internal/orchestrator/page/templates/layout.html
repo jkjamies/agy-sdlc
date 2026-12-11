@@ -59,9 +59,7 @@
 
 {{define "addressing"}}<section class="panel" id="live-addressing" aria-label="Addressing in this round">
 <h2>Addressing in this round</h2>
-<div class="tablebox"><table>
-<thead><tr><th scope="col">Kind / Severity</th><th scope="col">Where</th><th scope="col">Item</th></tr></thead>
-<tbody>
-{{range .}}<tr><td class="addr-kind"><span class="state{{if eq .Kind "blocking"}} fail{{else if eq .Kind "check"}} fail{{else if eq .Kind "minor"}} warn{{end}}">{{short 48 .Kind}}</span>{{with .Severity}} <span class="muted">{{short 48 .}}</span>{{end}}</td><td class="mono">{{if .Where}}{{short 160 .Where}}{{else}}—{{end}}</td><td>{{if .Detail}}<details class="addr-detail" data-disclosure="{{.DisclosureKey}}"><summary>{{if .Summary}}{{plain .Summary}}{{else}}Details{{end}}</summary><pre>{{plain .Detail}}</pre></details>{{else if .Summary}}{{plain .Summary}}{{else}}—{{end}}</td></tr>
-{{end}}</tbody></table></div>
+<ul class="addr-list">
+{{range .}}<li class="addr-item"><div class="addr-head"><span class="state{{if eq .Kind "blocking"}} fail{{else if eq .Kind "check"}} fail{{else if eq .Kind "minor"}} warn{{end}}">{{short 48 .Kind}}</span>{{with .Severity}}<span class="muted addr-sev">{{short 48 .}}</span>{{end}}{{with .Where}}<span class="mono addr-where">{{short 160 .}}</span>{{end}}</div><div class="addr-body">{{if .Detail}}<details class="addr-detail" data-disclosure="{{.DisclosureKey}}"><summary>{{if .Summary}}{{plain .Summary}}{{else}}Details{{end}}</summary><pre>{{plain .Detail}}</pre></details>{{else if .Summary}}{{plain .Summary}}{{else}}—{{end}}</div></li>
+{{end}}</ul>
 </section>{{end}}

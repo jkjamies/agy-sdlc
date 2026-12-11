@@ -62,8 +62,8 @@ func TestLiveProgressPalettesAndGentleRefreshInABrowser(t *testing.T) {
 			const pill = getComputedStyle(document.querySelector('.live-pill, .state.running')).color;
 			const meter = document.querySelector('progress.meter').getBoundingClientRect();
 			const tbl = document.querySelector('section[aria-label="Live rounds"] table').getBoundingClientRect();
-			const addrTbl = document.querySelector('#live-addressing table').getBoundingClientRect();
-			return {theme, bg, pill, meterW: meter.width, meterH: meter.height, tblW: tbl.width, addrW: addrTbl.width};
+			const addrList = document.querySelector('#live-addressing .addr-list').getBoundingClientRect();
+			return {theme, bg, pill, meterW: meter.width, meterH: meter.height, tblW: tbl.width, addrW: addrList.width};
 		};
 		const res = {dark: checkPalette('dark'), light: checkPalette('light'), live: document.getElementById('content')?.dataset.live};
 		const out = document.createElement('pre');

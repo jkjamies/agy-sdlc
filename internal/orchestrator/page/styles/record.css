@@ -5,9 +5,12 @@
 .split>div{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;min-width:0}
 .split .panel+.panel{margin-top:0}
 #plan{scroll-margin-top:4.5rem}
-#live-addressing .addr-kind{white-space:nowrap}
-#live-addressing td.mono{min-width:9rem;overflow-wrap:break-word;word-break:normal}
-#live-addressing td:last-child{overflow-wrap:break-word}
+#live-addressing .addr-list{display:flex;flex-direction:column;gap:.55rem;margin:.65rem 0 0;padding:0;list-style:none}
+#live-addressing .addr-item{display:flex;flex-direction:column;gap:.35rem;min-width:0;padding:.65rem .85rem;border:1px solid var(--line);border-radius:var(--r-sm);background:color-mix(in srgb,var(--raised) 35%,var(--surface))}
+#live-addressing .addr-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:.35rem .6rem;min-width:0}
+#live-addressing .addr-sev{font-size:12.5px}
+#live-addressing .addr-where{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#live-addressing .addr-body{min-width:0;overflow-wrap:anywhere}
 details.addr-detail>summary{display:block;position:relative;padding-left:1rem;cursor:pointer;list-style:none;overflow-wrap:anywhere}
 details.addr-detail>summary::-webkit-details-marker{display:none}
 details.addr-detail>summary::before{content:"";position:absolute;left:.1rem;top:.42rem;width:6px;height:6px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s}

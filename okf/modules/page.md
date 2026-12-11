@@ -301,13 +301,17 @@ alongside `page.ts`/`page.js`.
   Runs and Usage, isolating active-round rows to `RoundUsage` in Round 2+)
   combining completed rounds and the active round, **Current round checks**,
   **Streamed CodeRabbit findings** seen so far (`#live-review`), **Addressing in
-  this round** (`#live-addressing`, rendered right above `Active log` whenever
-  `Live.Addressing` is non-empty with `Kind / Severity`, `Where` styled with
-  `min-width: 9rem` and `overflow-wrap: break-word` so short handles do not
-  break mid-word while long paths wrap cleanly, and `Item` escaped via
-  `{{short}}`/`{{plain}}` with `.state fail`/`.warn` badges driven by exact
-  literal kinds—rendering plain text for short single-line items and an
-  expandable `<details class="addr-detail" data-disclosure="addr-<hex>">`
+  this round** (`#live-addressing`, rendered right above `Active log` on `/left`
+  as well as below the record details panel on `/record/<ID>` whenever
+  `Live.Addressing` is non-empty, using a stacked `<ul class="addr-list">` /
+  `<li class="addr-item">` layout: a `.addr-head` flex-wrap metadata row with
+  `.state fail`/`.warn` kind pill driven by exact literal kinds, optional muted
+  `.addr-sev` severity, and optional monospace `.addr-where` styled with
+  `min-width: 0; max-width: 100%; overflow-wrap: anywhere` so short handles stay
+  on one line while long Go paths wrap cleanly without horizontal overflow in
+  `.split` or `/left`, followed by a full-width `.addr-body` escaped via
+  `{{short}}`/`{{plain}}`—rendering plain text for short single-line items and
+  an expandable `<details class="addr-detail" data-disclosure="addr-<hex>">`
   with scrollable `<pre>` body persisted across live refreshes whenever `Detail`
   is present—without disturbing `#live-review`), and the scrubbed tail of the
   active step/check/review log. While only a planning pass

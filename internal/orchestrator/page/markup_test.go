@@ -348,7 +348,7 @@ func TestEveryPageCanBeUsedWithoutAMouse(t *testing.T) {
 		`.panel>p+.repos`, `button.switch.on .track,.switch-control input:checked~.track{background:var(--brand)`,
 		`.split>div{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;min-width:0}`,
 		`.runs td.model{min-width:14rem;overflow-wrap:break-word}`, `td.num{white-space:nowrap}`,
-		`.title .record-link`, `#plan{scroll-margin-top:4.5rem}`, `#live-addressing .addr-kind`,
+		`.title .record-link`, `#plan{scroll-margin-top:4.5rem}`, `#live-addressing .addr-list`, `#live-addressing .addr-item`, `#live-addressing .addr-head`, `#live-addressing .addr-where`, `#live-addressing .addr-body`,
 		`.wf-panel`, `.wf-arc.wf-c-active`, `@keyframes wf-dash`,
 		`.wf-module`, `.wf-mod-triage`, `.wf-mod-worker`, `.wf-mod-validator`, `.wf-mod-publisher`,
 		`.wf-hydrator`, `.wf-hyd-active`, `.wf-hyd-warn`, `.wf-conn`, `.wf-hyd-cards`, `.wf-hydrator .wf-stage{grid-row:auto`,
