@@ -693,3 +693,73 @@ func (s *streamState) collectWithSteps() (Run, bool) {
 	s.emitProgress(pending)
 	return run, sawStep
 }
+
+func isTextDelta(ev streamEvent) bool {
+	isDeltaOnly := len(ev.Delta) > 0 && ev.ToolName == "" && len(ev.ToolCalls) == 0
+	return ev.Event != "result" && (ev.Event == "text_delta" || ev.StepType == "text_delta" || len(ev.TextDelta) > 0 || isDeltaOnly)
+}
+
+func unmarshalResult(raw []byte, ev streamEvent) (Envelope, string) {
+	reason := ev.FinishedReason
+	payload := raw
+	if len(ev.Result) > 0 && string(bytes.TrimSpace(ev.Result)) != "null" {
+		payload = ev.Result
+		if reason == "" {
+			var inner struct {
+				FinishedReason string `json:"finished_reason"`
+			}
+			_ = json.Unmarshal(ev.Result, &inner)
+			reason = inner.FinishedReason
+		}
+	}
+	var env Envelope
+	_ = json.Unmarshal(payload, &env)
+	if env.ConversationID == "" {
+		env.ConversationID = ev.ConversationID
+	}
+	return env, reason
+}
+
+func unwrapStreamEvent(ev streamEvent) streamEvent {
+	if su := ev.StepUpdate; su != nil {
+		ev.ConversationID = firstNonEmpty(ev.ConversationID, su.ConversationID)
+		if ev.StepIndex == nil {
+			ev.StepIndex = su.StepIndex
+		}
+		ev.StepType = firstNonEmpty(ev.StepType, su.StepType)
+		ev.ToolName = firstNonEmpty(ev.ToolName, su.ToolName)
+		ev.Status = firstNonEmpty(ev.Status, su.Status)
+		ev.State = firstNonEmpty(ev.State, su.State)
+		if ev.DurationMillis == 0 {
+			ev.DurationMillis = su.DurationMillis
+		}
+		if ev.DurationSeconds == 0 {
+			ev.DurationSeconds = su.DurationSeconds
+		}
+		if len(ev.Delta) == 0 {
+			ev.Delta = su.Delta
+		}
+		if len(ev.TextDelta) == 0 {
+			ev.TextDelta = su.TextDelta
+		}
+		ev.Path = firstNonEmpty(ev.Path, su.Path)
+		ev.FilePath = firstNonEmpty(ev.FilePath, su.FilePath)
+		ev.Summary = firstNonEmpty(ev.Summary, su.Summary)
+		if len(ev.ToolArgs) == 0 {
+			ev.ToolArgs = su.ToolArgs
+		}
+		if ev.ToolInfo == nil {
+			ev.ToolInfo = su.ToolInfo
+		}
+		if len(ev.ToolCalls) == 0 {
+			ev.ToolCalls = su.ToolCalls
+		}
+		if ev.Usage == nil {
+			ev.Usage = su.Usage
+		}
+	}
+	if ev.ToolName == "" && ev.ToolInfo != nil {
+		ev.ToolName = ev.ToolInfo.Name
+	}
+	return ev
+}
