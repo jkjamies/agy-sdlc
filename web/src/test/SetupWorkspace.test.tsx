@@ -1,0 +1,410 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ApiClient } from "../api/client";
+import type { ApiSetupResponse } from "../api/types";
+import { SetupWorkspace } from "../views/SetupWorkspace";
+
+function makeSetupResponse(): ApiSetupResponse {
+  return {
+    accounts: [
+      {
+        id: "work",
+        authMode: "app",
+        modeLabel: "GitHub App",
+        owner: "octo-work",
+        clientId: "Iv1.abc",
+        commitAuthor: "Work Bot <work@example.com>",
+        api: "https://api.github.com",
+        web: "https://github.com",
+        reviewBotsMode: "inherit",
+        reviewBots: "",
+        maxRounds: "",
+        capLabel: "",
+        login: "octo-work",
+        health: "ok",
+        statusLabel: "Signed in",
+        statusClass: "ok",
+        notOwner: false,
+        expired: false,
+        wrongTokenType: false,
+        hasRepoCache: true,
+        renews: "",
+        lasts: "",
+        boundRepos: 1,
+        problem: "",
+      },
+      {
+        id: "personal",
+        authMode: "token",
+        modeLabel: "Fine-grained PAT",
+        owner: "octo-me",
+        clientId: "",
+        commitAuthor: "",
+        api: "https://api.github.com",
+        web: "https://github.com",
+        reviewBotsMode: "none",
+        reviewBots: "",
+        maxRounds: "",
+        capLabel: "",
+        login: "octo-me",
+        health: "ok",
+        statusLabel: "Token ok",
+        statusClass: "ok",
+        notOwner: false,
+        expired: false,
+        wrongTokenType: false,
+        hasRepoCache: true,
+        renews: "",
+        lasts: "",
+        boundRepos: 0,
+        problem: "",
+      },
+    ],
+    accountsProblem: "",
+    defaults: {
+      reviewBots: "coderabbitai[bot]",
+      maxRounds: "4",
+      capLabel: "needs-human",
+      defaultMaxRounds: 4,
+      defaultCapLabel: "needs-human",
+      problem: "",
+    },
+    jira: {
+      site: "https://acme.atlassian.net",
+      email: "dev@acme.com",
+      cloudId: "11111111-1111-1111-1111-111111111111",
+      projects: "ENG",
+      addProjects: "",
+      projectOptions: [
+        { key: "ENG", name: "Engineering", selected: true, manual: false },
+        { key: "OPS", name: "Operations", selected: true, manual: true },
+      ],
+      hasSelected: true,
+      active: true,
+      preview: false,
+      previewId: "",
+      hasToken: true,
+      off: false,
+    },
+    teams: { hasWebhook: true, off: false },
+    repos: [
+      {
+        order: 1,
+        name: "api",
+        cloneUrl: "https://github.com/octo-work/api.git",
+        base: "main",
+        account: "work",
+        accountOwner: "octo-work",
+        fullName: "octo-work/api",
+        ambiguous: false,
+        needsAccount: false,
+        setUp: true,
+        otherSetUp: false,
+        baseSetUp: true,
+        model: "gemini-2.5-pro",
+        limits: "",
+        maxCheckFixes: "3",
+        minorThreshold: "3",
+        maxTokens: "200000",
+        maxDuration: "20m",
+        spendTokens: "",
+        spendReviews: "",
+        checks: ["go test ./..."],
+        reviewers: [],
+        ignoreChecks: [],
+        tickets: true,
+        sandboxed: true,
+        codeRabbitOff: false,
+        codeRabbitDeepOff: false,
+        codeRabbitVerify: true,
+        customBase: false,
+        configured: true,
+        starred: true,
+        problem: "",
+        sourcesLabel: "Issues",
+        sourcesClass: "ok",
+        intakeSummary: "GitHub Issues",
+        codeRabbitLabel: "CLI + Verify",
+        codeRabbitClass: "ok",
+      },
+      {
+        order: 2,
+        name: "shared-sdk",
+        cloneUrl: "",
+        base: "main",
+        account: "",
+        accountOwner: "",
+        fullName: "acme-org/shared-sdk",
+        ambiguous: true,
+        needsAccount: true,
+        setUp: true,
+        otherSetUp: false,
+        baseSetUp: false,
+        model: "",
+        limits: "",
+        maxCheckFixes: "",
+        minorThreshold: "",
+        maxTokens: "",
+        maxDuration: "",
+        spendTokens: "",
+        spendReviews: "",
+        checks: [],
+        reviewers: [],
+        ignoreChecks: [],
+        tickets: false,
+        sandboxed: false,
+        codeRabbitOff: false,
+        codeRabbitDeepOff: false,
+        codeRabbitVerify: false,
+        customBase: false,
+        configured: true,
+        starred: false,
+        problem: "",
+        sourcesLabel: "",
+        sourcesClass: "",
+        intakeSummary: "",
+        codeRabbitLabel: "",
+        codeRabbitClass: "",
+      },
+    ],
+    repoCounts: { total: 2, setUp: 2, starred: 1, needsAccount: 1 },
+    agent: {
+      default: "gemini-2.5-pro",
+      plan: "gemini-2.5-pro",
+      hydrator: "gemini-2.5-flash",
+      builtin: "gemini-2.5-pro",
+      builtinPlan: "gemini-2.5-pro",
+      builtinHydrator: "gemini-2.5-flash",
+      rules: "risk=high -> gemini-2.5-pro",
+    },
+    hydrator: {
+      maxFileMb: "5",
+      maxTotalMb: "20",
+      maxFiles: "40",
+      maxTokens: "80000",
+      defaultFileMb: 5,
+      defaultTotalMb: 20,
+      defaultFiles: 40,
+      defaultTokens: 80000,
+      mcp: {
+        synced: true,
+        syncedAt: "2026-12-10T10:00:00Z",
+        enabledCount: 1,
+        totalTools: 2,
+        standaloneCount: 1,
+        pluginCount: 0,
+        staleCacheDirs: 0,
+        warnings: [],
+        problem: "",
+        servers: [
+          {
+            name: "docs",
+            source: "standalone",
+            plugin: "",
+            transport: "stdio",
+            status: "ok",
+            badge: "standalone",
+            cached: true,
+            needsAttention: false,
+            attentionLabel: "",
+            enabledCount: 1,
+            totalCount: 2,
+            readTools: [
+              {
+                id: "1",
+                spec: "docs:read",
+                server: "docs",
+                name: "read",
+                description: "Read docs",
+                readOnlyHint: true,
+                enabled: true,
+              },
+            ],
+            writeTools: [
+              {
+                id: "2",
+                spec: "docs:write",
+                server: "docs",
+                name: "write",
+                description: "Write docs",
+                readOnlyHint: false,
+                enabled: false,
+              },
+            ],
+            writeEnabledCount: 0,
+          },
+        ],
+        unlistedEnabled: [],
+      },
+    },
+    schedules: [
+      {
+        id: "weekly-deps",
+        repo: "api",
+        title: "Weekly deps",
+        prompt: "Update Go dependencies",
+        cadence: "weekly",
+        day: "monday",
+        at: "09:00",
+        when: "Mon 09:00",
+        pr: true,
+        branch: "main",
+        off: false,
+      },
+    ],
+    agy: {
+      settings: "~/.gemini/settings.json",
+      missing: ["allow:go test"],
+      problem: "",
+    },
+    problem: "",
+    notify: true,
+    restart: true,
+    now: "2026-12-10T10:05:00Z",
+  };
+}
+
+describe("SetupWorkspace", () => {
+  const base = { key: "k", spaPrefix: "/k", apiPrefix: "/k/api", legacyPrefix: "/k" };
+
+  it("renders Repositories with categorized account filter, ambiguous quick-bind, and 3-tab drawer", async () => {
+    const client = new ApiClient("/k/api");
+    vi.spyOn(client, "getSetup").mockResolvedValue(makeSetupResponse());
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved." });
+
+    render(
+      <SetupWorkspace
+        base={base}
+        client={client}
+        section="repos"
+        rev={0}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+        onBumpRev={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-repos-section")).toBeInTheDocument();
+    });
+
+    // Categorized dropdown filters down to Needs account (_needs-account)
+    fireEvent.change(screen.getByLabelText("Filter by GitHub account"), {
+      target: { value: "_needs-account" },
+    });
+    expect(screen.getByText("acme-org/shared-sdk")).toBeInTheDocument();
+    expect(screen.queryByText("octo-work/api")).not.toBeInTheDocument();
+
+    // 1-click inline bind calls POST /setup/repo/account
+    fireEvent.change(screen.getByLabelText("Bind shared-sdk to account"), {
+      target: { value: "work" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Bind" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("repo/account", {
+        repo: "shared-sdk",
+        account: "work",
+      });
+    });
+
+    // Open 3-tab Settings drawer and trigger Infer toolchain
+    fireEvent.click(screen.getByRole("button", { name: /Settings/i }));
+    expect(screen.getByTestId("repo-settings-drawer")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Infer toolchain" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("infer", { repo: "shared-sdk" });
+    });
+  });
+
+  it("renders GitHub & Auth, Jira, Models, Hydrator, Schedules, Notifications, and System sections", async () => {
+    const client = new ApiClient("/k/api");
+    vi.spyOn(client, "getSetup").mockResolvedValue(makeSetupResponse());
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({
+      ok: true,
+      message: "OK",
+      checks: [{ status: "ok", name: "git", detail: "git ok", fix: "" }],
+    });
+
+    const { rerender } = render(
+      <SetupWorkspace
+        base={base}
+        client={client}
+        section="github"
+        rev={0}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+        onBumpRev={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-github-section")).toBeInTheDocument();
+    });
+    expect(screen.getByText("@octo-work")).toBeInTheDocument();
+    expect(screen.getByText("@octo-me")).toBeInTheDocument();
+    expect(screen.getByTestId("global-defaults-card")).toBeInTheDocument();
+
+    for (const [sec, testId] of [
+      ["jira", "setup-jira-section"],
+      ["models", "setup-models-section"],
+      ["hydrator", "setup-hydrator-section"],
+      ["schedules", "setup-schedules-section"],
+      ["notifications", "setup-notifications-section"],
+      ["system", "setup-system-section"],
+    ] as const) {
+      rerender(
+        <SetupWorkspace
+          base={base}
+          client={client}
+          section={sec}
+          rev={0}
+          onNavigate={vi.fn()}
+          onToast={vi.fn()}
+          onBumpRev={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+    }
+
+    // Inline doctor runner executes POST /setup/doctor and displays checks
+    fireEvent.click(screen.getByRole("button", { name: "Run doctor" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("doctor", {});
+      expect(screen.getByText("git ok")).toBeInTheDocument();
+    });
+  });
+
+  it("keeps Stop available when restart is false and offers Retry when Setup load fails", async () => {
+    const client = new ApiClient("/k/api");
+    const noRestart = makeSetupResponse();
+    noRestart.restart = false;
+    const getSpy = vi
+      .spyOn(client, "getSetup")
+      .mockRejectedValueOnce(new Error("timed out"))
+      .mockResolvedValueOnce(noRestart);
+
+    render(
+      <SetupWorkspace
+        base={base}
+        client={client}
+        section="system"
+        rev={0}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+        onBumpRev={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to load setup: timed out/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-system-section")).toBeInTheDocument();
+    });
+    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restart" })).not.toBeInTheDocument();
+  });
+});

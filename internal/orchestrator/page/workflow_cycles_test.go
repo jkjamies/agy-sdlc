@@ -696,55 +696,32 @@ func TestWorkflowScheduleAndAdoptedPRAndHTTPSanitization(t *testing.T) {
 			},
 		}, true, nil
 	}
-	w := f.get(t, fmt.Sprintf("/%s/record/KW-88/left", testKey))
+	w := f.get(t, fmt.Sprintf("/%s/api/records/KW-88", testKey))
 	if w.Code != http.StatusOK {
-		t.Fatalf("GET /left = %d", w.Code)
+		t.Fatalf("GET /api/records/KW-88 = %d", w.Code)
 	}
 	body := w.Body.String()
 	for _, want := range []string{
-		`class="panel wf-panel"`,
-		`class="wf-hydrator`, `hydrator`,
+		`"hydrator"`,
 		`on found · edit · replan`,
-		`wf-hyd-native`, `wf-hyd-mcp`,
-		`wf-conn-call`, `wf-conn-return`,
-		`class="wf-module wf-mod-triage"`, `planner`,
-		`class="wf-module wf-mod-worker"`, `worker`,
-		`class="wf-module wf-mod-validator wf-mod-active"`, `validator`,
-		`class="wf-module wf-mod-publisher"`, `publisher`,
-		`class="wf-legend"`, `Go (0 tok)`, `AI CLI`, `Human`,
-		`wf-kind-go`, `wf-kind-llm`, `wf-kind-cli`, `wf-kind-human`,
-		`title="`,
-		`aria-current="step"`,
-		`wf-pill-replan`, `replan ×1`,
-		`wf-pill-check-fix`, `check-fix 1/5`,
-		`wf-pill-review-fix`, `review-fix 1/1`,
-		`wf-pill-pr-fix`, `PR fix 0`,
-		`, opens on GitHub"`,
+		`"id":"triage"`, `"label":"planner"`,
+		`"id":"worker"`,
+		`"id":"validator"`, `"state":"active"`,
+		`"id":"publisher"`,
+		`Go (0 tok)`, `AI CLI`, `Human`,
+		`"id":"replan"`, `×1`,
+		`"id":"check-fix"`, `1/5`,
+		`"id":"review-fix"`, `1/1`,
+		`"id":"pr-fix"`,
+		`"external":true`,
 		`#live-progress`,
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("/left workflow HTML lacks %q", want)
+			t.Errorf("/api/records/KW-88 lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"agy-worker sandbox", "wf-sandbox", "wf-mod-hydrator"} {
-		if strings.Contains(body, bad) {
-			t.Errorf("/left workflow HTML still contains legacy %q", bad)
-		}
-	}
-	if i := strings.Index(body, `target="_blank"`); i < 0 {
-		t.Errorf("/left workflow HTML lacks external link")
-	} else if end := strings.Index(body[i:], ">"); end < 0 || !strings.Contains(body[i:i+end], `, opens on GitHub"`) {
-		t.Errorf("/left workflow HTML external link aria-label lacks external notice")
-	}
-	if i := strings.Index(body, `href="#live-progress"`); i >= 0 {
-		if end := strings.Index(body[i:], "</a>"); end > 0 && strings.Contains(body[i:i+end], "opens on GitHub") {
-			t.Errorf("/left workflow HTML unexpectedly added external notice to internal link: %s", body[i:i+end])
-		}
-	}
-	for _, bad := range []string{"<script>cover", "\u202e"} {
-		if strings.Contains(body, bad) {
-			t.Errorf("/left workflow HTML leaked %q", bad)
-		}
+	if strings.Contains(body, "\u202e") {
+		t.Errorf("/api/records/KW-88 leaked bidi override")
 	}
 }
 

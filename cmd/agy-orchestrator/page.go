@@ -418,6 +418,9 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		Identity: e.pageIdentityMap,
 	}
 	p.Act = actWithNotify(o, q, between, stopping, actionWait, p.NotifyBoard)
+	if setup != nil && setup.OnReady != nil {
+		setup.OnReady(p.NotifySetup)
+	}
 	if o.Pool != nil {
 		p.ModelWaiting = o.Pool.Waiting
 		p.ModelInFlight = o.Pool.InFlight

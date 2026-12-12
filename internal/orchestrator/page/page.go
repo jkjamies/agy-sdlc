@@ -14,33 +14,23 @@
 //   - it answers to its own address alone, so a site whose name a rebinding
 //     DNS points at 127.0.0.1 gets nothing, cookies or not, since there are
 //     none;
-//   - an action is a POST from the page itself, by its Origin and
-//     Sec-Fetch-Site where the browser sends them;
-//   - every response forbids frames and other origins' scripts and styles, and
-//     sends a referrer to the page's own origin alone, so the key never
-//     leaves in a Referer header. No referrer at all would cost the
-//     actions: under it a browser sends a form's POST with Origin: null,
-//     even to the page itself. The header alone sets it: a browser takes a
-//     <meta name="referrer"> in the page's HTML in the header's place.
+//   - an action is a JSON POST from the page itself, by its Origin,
+//     Sec-Fetch-Site where the browser sends it, and Content-Type;
+//   - every response forbids frames and other origins' scripts and styles
+//     under a strict CSP with zero inline scripts or styles, and sends a
+//     referrer to the page's own origin alone, so the key never leaves in a
+//     Referer header.
 //
-// Everything a ticket, a model or the agent wrote is data: html/template
-// escapes it, format characters that could reorder it on screen are
-// dropped, and only https links are made links.
+// Everything a ticket, a model or the agent wrote is data: control and
+// format characters that could reorder it on screen are dropped via plain(),
+// only https links with no credentials pass httpsURL(), and the embedded SPA
+// renders every untrusted field as text with zero dangerouslySetInnerHTML.
 package page
 
 import (
-	"cmp"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"embed"
-	"encoding/base64"
-	"fmt"
-	"html/template"
-	"io/fs"
 	"net/http"
-	"net/url"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -143,103 +133,16 @@ type Action struct {
 // Kinds are the actions there are.
 var Kinds = []string{ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionAdopt, ActionDrop, ActionPause, ActionResume}
 
-//go:embed templates/*.html
-var templatesFS embed.FS
-
-//go:embed styles/*.css
-var stylesFS embed.FS
-
-//go:embed page.js
-var pageJS string
-
-var styleFiles = []string{
-	"styles/base.css",
-	"styles/board.css",
-	"styles/record.css",
-	"styles/left.css",
-	"styles/workflow.css",
-	"styles/setup.css",
-	"styles/hydrator_mcp.css",
-}
-
-var templateFuncs = template.FuncMap{
-	"plain":      plain,
-	"short":      short,
-	"https":      httpsURL,
-	"when":       func(t time.Time) string { return t.Local().Format("Jan 2 15:04") },
-	"ago":        Ago,
-	"dur":        dur,
-	"style":      func() template.CSS { return template.CSS(pageCSS) },
-	"script":     func() template.JS { return template.JS(pageJS) },
-	"icon":       icon,
-	"glyph":      glyph,
-	"mark":       mark,
-	"nav":        func(key, view string, setup bool) navView { return navView{Key: key, View: view, Setup: setup} },
-	"repoFilter": repoFilterURL,
-	"add":        func(a, b int) int { return a + b },
-	"thousands":  thousands,
-	"cacheReads": formatCacheReads,
-	"diff":       diff,
-	"seconds":    func(s float64) string { return dur(time.Duration(s * float64(time.Second))) },
-}
-
-func loadPageCSS(fsys fs.FS, files []string) (string, error) {
-	var b strings.Builder
-	needNL := false
-	for _, name := range files {
-		raw, err := fs.ReadFile(fsys, name)
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", name, err)
-		}
-		if len(raw) == 0 {
-			continue
-		}
-		if needNL {
-			b.WriteByte('\n')
-		}
-		b.Write(raw)
-		needNL = raw[len(raw)-1] != '\n'
-	}
-	return b.String(), nil
-}
-
-func parseTemplates(fsys fs.FS, cssErr error) (*template.Template, error) {
-	if cssErr != nil {
-		return nil, cssErr
-	}
-	return template.New("page").Funcs(templateFuncs).ParseFS(fsys, "templates/*.html")
-}
-
-var (
-	pageCSS, pageCSSErr = loadPageCSS(stylesFS, styleFiles)
-	// tmpl parses every embedded view and partial template once at startup.
-	tmpl = template.Must(parseTemplates(templatesFS, pageCSSErr))
-	// styleHash and scriptHash let the page's own style and script in, and
-	// no other.
-	styleHash  = cspHash(pageCSS)
-	scriptHash = cspHash(pageJS)
-)
-
-func cspHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-}
-
 func setSecurityHeaders(w http.ResponseWriter) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src "+styleHash+"; script-src "+scriptHash+"; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", spaCSP)
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
 }
 
-func writePostOnly(w http.ResponseWriter) {
-	w.Header().Set("Allow", http.MethodPost)
-	http.Error(w, "an action is a POST from the page", http.StatusMethodNotAllowed)
-}
-
-// ServeHTTP answers a request: the guards first, then the route.
+// ServeHTTP answers a request: the guards first, then the API or embedded SPA route.
 func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
 	if r.Host != p.Addr {
@@ -259,49 +162,7 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.apiRoute(w, r, rest) {
 		return
 	}
-	if p.spaV2Route(w, r, rest) {
-		return
-	}
-	if p.setupRoute(w, r, rest) {
-		return
-	}
-	isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
-	switch {
-	case rest == "" && isRead:
-		p.status(w, r)
-	case rest == "archive" && isRead:
-		p.archive(w, r)
-	case rest == "usage" && isRead:
-		p.usage(w, r)
-	case strings.HasPrefix(rest, "record/"):
-		p.serveRecordRoute(w, r, rest)
-	case slices.Contains(Kinds, rest):
-		if r.Method != http.MethodPost {
-			writePostOnly(w)
-			return
-		}
-		p.act(w, r, rest)
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-func (p *Page) serveRecordRoute(w http.ResponseWriter, r *http.Request, rest string) {
-	isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
-	switch id, sub, hasSub := strings.Cut(strings.TrimPrefix(rest, "record/"), "/"); {
-	case !hasSub && isRead:
-		p.record(w, r, id)
-	case sub == "left" && isRead:
-		p.left(w, r, id)
-	case sub == ActionContinue:
-		if r.Method != http.MethodPost {
-			writePostOnly(w)
-			return
-		}
-		p.recordContinue(w, r, id)
-	default:
-		http.NotFound(w, r)
-	}
+	p.spaRoute(w, r, rest)
 }
 
 // unlock checks the key at the start of path, and returns what follows it.
@@ -313,36 +174,11 @@ func (p *Page) unlock(path string) (string, bool) {
 	return rest, true
 }
 
-// fromPage reports whether a POST came from the page itself, by what the
-// browser says of it: its Origin, and Sec-Fetch-Site, where it sends them.
-func (p *Page) fromPage(r *http.Request) bool {
-	if o := r.Header.Get("Origin"); o != "" && o != "http://"+p.Addr {
-		return false
-	}
-	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" {
-		return false
-	}
-	return true
-}
-
-// maxForm bounds an action's form: an ID, and nothing more.
+// maxForm bounds an action's request body: an ID, and nothing more.
 const (
 	maxForm       = 4 << 10
 	maxAdoptIDLen = 256
 )
-
-func (p *Page) parseActionForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
-	if !p.fromPage(r) {
-		http.Error(w, "an action must come from the page itself", http.StatusForbidden)
-		return false
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "the action's form can't be read", http.StatusBadRequest)
-		return false
-	}
-	return true
-}
 
 func needsRecordID(kind string) bool {
 	switch kind {
@@ -351,73 +187,6 @@ func needsRecordID(kind string) bool {
 	default:
 		return false
 	}
-}
-
-func (p *Page) act(w http.ResponseWriter, r *http.Request, kind string) {
-	if !p.parseActionForm(w, r, maxForm) {
-		return
-	}
-	a := Action{Kind: kind, ID: r.PostForm.Get("id"), Asked: r.PostForm.Get("asked"), Model: strings.TrimSpace(r.PostForm.Get("model"))}
-	if kind == ActionAdopt {
-		a.ID = strings.TrimSpace(a.ID)
-	}
-	if needsRecordID(kind) && !store.ValidID(a.ID) {
-		http.Error(w, "no such record", http.StatusBadRequest)
-		return
-	}
-	if kind == ActionAdopt && (a.ID == "" || len(a.ID) > maxAdoptIDLen) {
-		http.Error(w, "no such pull request or record", http.StatusBadRequest)
-		return
-	}
-	said, err := p.Act(r.Context(), a)
-	if err != nil {
-		p.render(w, http.StatusConflict, "result", map[string]any{"Key": p.Key, "Said": err.Error(), "OK": false, "Back": ""})
-		return
-	}
-	p.done(w, r, "", said)
-}
-
-func (p *Page) recordContinue(w http.ResponseWriter, r *http.Request, id string) {
-	if !p.parseActionForm(w, r, maxForm) {
-		return
-	}
-	formID := r.PostForm.Get("id")
-	if !store.ValidID(id) || (formID != "" && !strings.EqualFold(formID, id)) {
-		http.Error(w, "no such record", http.StatusBadRequest)
-		return
-	}
-	said, err := p.Act(r.Context(), Action{Kind: ActionContinue, ID: id})
-	if err != nil {
-		p.render(w, http.StatusConflict, "result", map[string]any{"Key": p.Key, "Said": err.Error(), "OK": false, "Back": "record/" + id})
-		return
-	}
-	p.done(w, r, "record/"+id, said)
-}
-
-// maxSaid bounds what an action's answer carries to the page it leads back
-// to.
-const maxSaid = 500
-
-// done leads back to the page at back, with what was said, so reloading it
-// shows the page rather than doing the action again.
-func (p *Page) done(w http.ResponseWriter, r *http.Request, back, said string) {
-	if len(said) > maxSaid {
-		said = strings.ToValidUTF8(said[:maxSaid], "") + "…"
-	}
-	sep := "?"
-	if strings.Contains(back, "?") {
-		sep = "&"
-	}
-	http.Redirect(w, r, "/"+p.Key+"/"+back+sep+"said="+url.QueryEscape(said), http.StatusSeeOther)
-}
-
-// said is what an action that led here said, if one did.
-func said(r *http.Request) string {
-	s := r.URL.Query().Get("said")
-	if len(s) > maxSaid+len("…") {
-		return ""
-	}
-	return s
 }
 
 // maxDone is how many finished records the main status board lists inline.
@@ -508,14 +277,6 @@ func (p *Page) collectBoard() boardData {
 	}
 }
 
-func (p *Page) status(w http.ResponseWriter, r *http.Request) {
-	b := p.collectBoard()
-	p.render(w, http.StatusOK, "status", map[string]any{
-		"Key": p.Key, "Now": b.Now, "Passes": b.Passes, "Queue": b.Queue, "Problems": b.Problems, "Setup": p.Setup != nil, "Said": said(r),
-		"Untaken": b.Untaken, "Needs": b.Needs, "Working": b.Working, "Open": b.Open, "Done": b.Done, "DoneRecentTotal": b.DoneRecentTotal, "DoneTotal": b.DoneTotal, "LiveRefresh": b.LiveRefresh,
-	})
-}
-
 func openPRRank(r Row) int {
 	if r.State == store.Dropped {
 		return 6
@@ -539,24 +300,6 @@ func openPRRank(r Row) int {
 	default:
 		return 4
 	}
-}
-
-func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
-	row, ok := p.row(w, r, id)
-	if !ok {
-		return
-	}
-	var addressing []addressingRow
-	if row.LiveRun != nil {
-		overlayLiveRun(&row, *row.LiveRun)
-		addressing = buildAddressingRows(cmp.Or(row.LiveRun.TaskID, row.ID), row.LiveRun.Addressing)
-	}
-	history := slices.Clone(row.History)
-	slices.Reverse(history) // the newest first
-	liveRefresh := row.live()
-	p.render(w, http.StatusOK, "record", map[string]any{
-		"Key": p.Key, "Now": p.now(), "Row": row, "History": history, "Addressing": addressing, "Said": said(r), "Setup": p.Setup != nil, "LiveRefresh": liveRefresh,
-	})
 }
 
 // lookupRow finds record id with its live queue/progress state, returning an
@@ -584,52 +327,6 @@ func (p *Page) lookupRow(id string) (Row, int, string) {
 		row.PassLive = true
 	}
 	return row, http.StatusOK, ""
-}
-
-// row finds record id, with where its task stands, or answers that there
-// is none.
-func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool) {
-	row, code, msg := p.lookupRow(id)
-	if code == http.StatusNotFound {
-		http.NotFound(w, r)
-		return Row{}, false
-	}
-	if code != http.StatusOK {
-		http.Error(w, msg, code)
-		return Row{}, false
-	}
-	return row, true
-}
-
-// usage shows what the work used: the last 7 and 30 days and all time, by
-// model, by repo and by stage.
-func (p *Page) usage(w http.ResponseWriter, r *http.Request) {
-	recs, err := p.Records()
-	problem := ""
-	if err != nil {
-		problem = "Some records can't be read, so these sums leave them out: " + err.Error()
-	}
-	p.render(w, http.StatusOK, "usage", map[string]any{"Key": p.Key, "Now": p.now(), "Setup": p.Setup != nil, "S": usage.Of(recs, p.now()), "Problem": problem})
-}
-
-func (p *Page) render(w http.ResponseWriter, code int, name string, data map[string]any) {
-	if name == "setup" {
-		// Only a GET asks for a repo search or the full list; every other
-		// render of setup lists the repos set up.
-		for k, v := range map[string]any{"AllRepos": false, "AccountFilter": "", "Query": ""} {
-			if _, ok := data[k]; !ok {
-				data[k] = v
-			}
-		}
-	}
-	var b strings.Builder
-	if err := tmpl.ExecuteTemplate(&b, name, data); err != nil {
-		http.Error(w, "the page can't be shown: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(code)
-	_, _ = w.Write([]byte(b.String()))
 }
 
 func (p *Page) now() time.Time {

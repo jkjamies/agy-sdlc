@@ -91,7 +91,7 @@ func TestShowAndThePageShowWhatARunLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, body := get(t, link+"record/KW-3/left", ""); code != http.StatusOK || !strings.Contains(body, "the checks failed") || !strings.Contains(body, "x.go:3") {
+	if code, body := get(t, link+"api/records/KW-3", ""); code != http.StatusOK || !strings.Contains(body, "the checks failed") || !strings.Contains(body, "x.go:3") {
 		t.Fatalf("GET what KW-3 left = %d:\n%s", code, body)
 	}
 }
@@ -244,8 +244,8 @@ func TestShowPrintsAgentStepsAndWithholdsSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, body := get(t, link+"record/KW-8/left", ""); code != http.StatusOK || strings.Contains(body, leak) || !strings.Contains(body, "withheld: it looked like it held a credential") {
-		t.Fatalf("GET KW-8/left = %d:\n%s", code, body)
+	if code, body := get(t, link+"api/records/KW-8", ""); code != http.StatusOK || strings.Contains(body, leak) || !strings.Contains(body, "withheld: it looked like it held a credential") {
+		t.Fatalf("GET api/records/KW-8 redaction check failed: status=%d leaked=%v withheldNotice=%v", code, strings.Contains(body, leak), strings.Contains(body, "withheld: it looked like it held a credential"))
 	}
 }
 
@@ -438,11 +438,11 @@ func TestListAndShowLiveProgressAndMultiRoundHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, body := get(t, link+"record/KW-11/left", ""); code != http.StatusOK || !strings.Contains(body, "out.stage (Continue)") || !strings.Contains(body, "nil check") {
-		t.Fatalf("GET KW-11/left = %d:\n%s", code, body)
+	if code, body := get(t, link+"api/records/KW-11", ""); code != http.StatusOK || !strings.Contains(body, "out.stage (Continue)") || !strings.Contains(body, "nil check") {
+		t.Fatalf("GET api/records/KW-11 = %d:\n%s", code, body)
 	}
-	if code, body := get(t, link+"record/KW-12/left", ""); code != http.StatusOK || !strings.Contains(body, "Planning progress") {
-		t.Fatalf("GET KW-12/left = %d:\n%s", code, body)
+	if code, body := get(t, link+"api/records/KW-12", ""); code != http.StatusOK || !strings.Contains(body, `"livePlan"`) {
+		t.Fatalf("GET api/records/KW-12 = %d:\n%s", code, body)
 	}
 }
 

@@ -331,16 +331,19 @@ work, so it is guarded like a credential ([page](/modules/page.md)):
   while `serve` was down;
 - it answers to its own address alone, so DNS rebinding gets nothing, and
   it sets no cookies, which another port of this machine would be sent;
-- an action is a POST whose `Origin` and `Sec-Fetch-Site`, where the browser
-  sends them, say it came from the page;
-- every answer forbids frames and other origins, lets in only the page's own
-  stylesheet and script by their SHA-256 hashes, sends a referrer
-  to its own origin alone, so the key never reaches another in a `Referer`,
-  and is never cached;
+- an action is a `Content-Type: application/json` POST to `/<key>/api/*` whose
+  `Origin` and `Sec-Fetch-Site`, where the browser sends them, say it came from
+  the page, bounded by `http.MaxBytesReader`;
+- every answer forbids frames and other origins (`default-src 'none';
+  script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+  with zero `unsafe-inline`, zero `unsafe-eval`, zero inline `style={{}}`, and
+  zero `dangerouslySetInnerHTML`), sends a referrer to its own origin alone so
+  the key never reaches another in a `Referer`, and is never cached;
 - its link never goes on a command line, where `ps` would show it to every
   user: `osascript` reads it on standard input;
-- what a ticket, a model or the agent wrote is escaped, with characters
-  that could reorder it on screen dropped, and only `https` links are made.
+- what a ticket, a model or the agent wrote is scrubbed through `plain()` (with
+  characters that could reorder it on screen dropped) and rendered as text, and
+  only credential-free `https` links are made.
 
 Its setup can log in to GitHub, save Jira's token and change every config
 the orchestrator reads, the repo configs' setup and check commands among

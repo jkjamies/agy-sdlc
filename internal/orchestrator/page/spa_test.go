@@ -10,55 +10,84 @@ import (
 	"testing"
 )
 
-func TestSPAV2PreviewRoutingSecurityAndCSP(t *testing.T) {
+func TestSPARootRoutingRedirectsAssetsAndCSP(t *testing.T) {
 	t.Parallel()
 	f := newFixture()
+	f.withSetup(&setupFake{}, true)
 
-	// Bare /<key>/v2 redirects to /<key>/v2/.
-	wRedir := f.get(t, "/"+testKey+"/v2")
-	if wRedir.Code != http.StatusFound || wRedir.Header().Get("Location") != "/"+testKey+"/v2/" {
-		t.Fatalf("GET /v2 = %d Location=%q; want 302 /%s/v2/", wRedir.Code, wRedir.Header().Get("Location"), testKey)
+	// Legacy /<key>/v2 and /<key>/v2/* bookmarks redirect cleanly to /<key>/*, preserving query parameters.
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"/" + testKey + "/v2", "/" + testKey + "/"},
+		{"/" + testKey + "/v2?q=test", "/" + testKey + "/?q=test"},
+		{"/" + testKey + "/v2/", "/" + testKey + "/"},
+		{"/" + testKey + "/v2/record/KW-1", "/" + testKey + "/record/KW-1"},
+		{"/" + testKey + "/v2/setup/edit?kind=account&name=work", "/" + testKey + "/setup/edit?kind=account&name=work"},
+	} {
+		w := f.get(t, tc.in)
+		if w.Code != http.StatusFound || w.Header().Get("Location") != tc.want {
+			t.Errorf("GET %s = %d Location=%q; want 302 %q", tc.in, w.Code, w.Header().Get("Location"), tc.want)
+		}
 	}
 
-	// POST rejected with 405.
-	for _, path := range []string{"/" + testKey + "/v2", "/" + testKey + "/v2/", "/" + testKey + "/v2/assets/x.js"} {
-		req := httptest.NewRequest(http.MethodPost, "http://"+testAddr+path, nil)
+	// Non-GET/HEAD methods rejected with 405.
+	for _, p := range []string{"/" + testKey + "/", "/" + testKey + "/archive", "/" + testKey + "/assets/x.js"} {
+		req := httptest.NewRequest(http.MethodPost, "http://"+testAddr+p, nil)
 		rec := httptest.NewRecorder()
 		f.page.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
-			t.Errorf("POST %s = %d; want 405", path, rec.Code)
+			t.Errorf("POST %s = %d; want 405", p, rec.Code)
 		}
 	}
 
-	// Host and key guards enforced.
-	reqBadHost := httptest.NewRequest(http.MethodGet, "http://evil.example:8249/"+testKey+"/v2/", nil)
-	wBadHost := httptest.NewRecorder()
-	f.page.ServeHTTP(wBadHost, reqBadHost)
-	if wBadHost.Code != http.StatusForbidden {
-		t.Errorf("GET /v2/ wrong Host = %d; want 403", wBadHost.Code)
-	}
-	if wBadKey := f.get(t, "/wrong/v2/"); wBadKey.Code != http.StatusNotFound {
-		t.Errorf("GET /v2/ wrong key = %d; want 404", wBadKey.Code)
-	}
-
-	// SPA entry and deep routes serve index.html with strict CSP and rewritten asset prefix.
-	for _, path := range []string{"/" + testKey + "/v2/", "/" + testKey + "/v2/archive", "/" + testKey + "/v2/usage", "/" + testKey + "/v2/record/KW-1"} {
-		w := f.get(t, path)
+	// SPA entry and all client-side routes serve index.html with strict CSP and key-scoped asset prefix.
+	for _, p := range []string{
+		"/" + testKey + "/",
+		"/" + testKey + "/archive",
+		"/" + testKey + "/usage",
+		"/" + testKey + "/record/KW-1",
+		"/" + testKey + "/record/KW-1/left",
+		"/" + testKey + "/setup",
+		"/" + testKey + "/setup/repos",
+		"/" + testKey + "/setup/github",
+	} {
+		w := f.get(t, p)
 		if w.Code != http.StatusOK {
-			t.Fatalf("GET %s = %d", path, w.Code)
+			t.Fatalf("GET %s = %d", p, w.Code)
 		}
 		csp := w.Header().Get("Content-Security-Policy")
 		if csp != spaCSP {
-			t.Errorf("%s CSP = %q; want %q", path, csp, spaCSP)
+			t.Errorf("%s CSP = %q; want %q", p, csp, spaCSP)
 		}
-		for _, bad := range []string{"unsafe-inline", "unsafe-eval"} {
-			if strings.Contains(csp, bad) {
-				t.Errorf("%s CSP contains %q: %s", path, bad, csp)
-			}
+		if body := w.Body.String(); !strings.Contains(body, `"/`+testKey+`/assets/`) {
+			t.Errorf("%s did not rewrite asset prefix:\n%s", p, body)
 		}
-		if body := w.Body.String(); !strings.Contains(body, `"/`+testKey+`/v2/assets/`) {
-			t.Errorf("%s did not rewrite asset prefix:\n%s", path, body)
+		reqHead := httptest.NewRequest(http.MethodHead, "http://"+testAddr+p, nil)
+		wHead := httptest.NewRecorder()
+		f.page.ServeHTTP(wHead, reqHead)
+		if wHead.Code != http.StatusOK || wHead.Body.Len() != 0 {
+			t.Errorf("HEAD %s = %d len=%d", p, wHead.Code, wHead.Body.Len())
 		}
+	}
+
+	// Unknown paths and invalid record subroutes return 404.
+	for _, bad := range []string{
+		"/" + testKey + "/nonexistent",
+		"/" + testKey + "/record/",
+		"/" + testKey + "/record/bad!id",
+		"/" + testKey + "/record/KW-1/other",
+		"/" + testKey + "/setup/a/b",
+	} {
+		if w := f.get(t, bad); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d; want 404", bad, w.Code)
+		}
+	}
+
+	// Setup routes return 404 when Setup is nil.
+	fNoSetup := newFixture()
+	if w := fNoSetup.get(t, "/"+testKey+"/setup"); w.Code != http.StatusNotFound {
+		t.Errorf("GET /setup with nil Setup = %d; want 404", w.Code)
 	}
 
 	// Embedded assets serve with strict CSP and matching Content-Type.
@@ -68,7 +97,7 @@ func TestSPAV2PreviewRoutingSecurityAndCSP(t *testing.T) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		w := f.get(t, "/"+testKey+"/v2/assets/"+name)
+		w := f.get(t, "/"+testKey+"/assets/"+name)
 		if w.Code != http.StatusOK || w.Body.Len() == 0 {
 			t.Fatalf("GET asset %s = %d len=%d", name, w.Code, w.Body.Len())
 		}
@@ -81,17 +110,23 @@ func TestSPAV2PreviewRoutingSecurityAndCSP(t *testing.T) {
 		if strings.HasSuffix(name, ".css") && !strings.Contains(w.Header().Get("Content-Type"), "text/css") {
 			t.Errorf("CSS asset %s Content-Type = %q", name, w.Header().Get("Content-Type"))
 		}
+		reqHead := httptest.NewRequest(http.MethodHead, "http://"+testAddr+"/"+testKey+"/assets/"+name, nil)
+		wHead := httptest.NewRecorder()
+		f.page.ServeHTTP(wHead, reqHead)
+		if wHead.Code != http.StatusOK || wHead.Body.Len() != 0 {
+			t.Errorf("HEAD asset %s = %d len=%d", name, wHead.Code, wHead.Body.Len())
+		}
 	}
 
 	// Missing and traversal asset paths return 404.
-	for _, bad := range []string{"", "missing.js", "../index.html", "sub/a.js", `a\b.js`} {
-		if w := f.get(t, "/"+testKey+"/v2/assets/"+bad); w.Code != http.StatusNotFound {
+	for _, bad := range []string{"", ".", "missing.js", "../index.html", "sub/a.js", `a\b.js`} {
+		if w := f.get(t, "/"+testKey+"/assets/"+bad); w.Code != http.StatusNotFound {
 			t.Errorf("GET bad asset %q = %d; want 404", bad, w.Code)
 		}
 	}
 }
 
-func TestWebSourceForbidsDangerouslySetInnerHTML(t *testing.T) {
+func TestWebSourceForbidsDangerouslySetInnerHTMLAndInlineStyle(t *testing.T) {
 	t.Parallel()
 	srcRoot := filepath.Join("..", "..", "..", "web", "src")
 	err := filepath.WalkDir(srcRoot, func(p string, d fs.DirEntry, err error) error {
@@ -105,8 +140,12 @@ func TestWebSourceForbidsDangerouslySetInnerHTML(t *testing.T) {
 		if rerr != nil {
 			return rerr
 		}
-		if strings.Contains(string(raw), "dangerouslySetInnerHTML") {
+		src := string(raw)
+		if strings.Contains(src, "dangerouslySetInnerHTML") {
 			t.Errorf("%s uses forbidden dangerouslySetInnerHTML", p)
+		}
+		if !strings.Contains(p, filepath.Join("src", "test")) && strings.Contains(src, "style={{") {
+			t.Errorf("%s uses inline style={{}} which violates strict style-src 'self' CSP", p)
 		}
 		return nil
 	})

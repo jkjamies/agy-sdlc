@@ -99,6 +99,54 @@ describe("ArchiveView and UsageView", () => {
     expect(onAction).toHaveBeenCalledWith("retry", archiveResp.rows[0]);
   });
 
+  it("initializes ArchiveView filters and page from URL query parameters and syncs changes", async () => {
+    const prevPath = window.location.pathname + window.location.search + window.location.hash;
+    window.history.replaceState(null, "", "/k1/archive?window=all&state=declined&q=parser&page=2");
+    try {
+      const getArchive = vi.fn().mockResolvedValue({
+        doneTotal: 3,
+        count7d: 1,
+        count30d: 2,
+        countAll: 3,
+        window: "all",
+        state: "declined",
+        query: "parser",
+        rows: [],
+        matchingTotal: 0,
+        page: 2,
+        totalPages: 2,
+        pageSize: 50,
+        problems: [],
+        now: "2026-10-15T09:00:00Z",
+      } as ApiArchiveResponse);
+      const client = { getArchive } as unknown as ApiClient;
+
+      render(
+        <ArchiveView
+          base={parseBaseFromPath("/k1/archive")}
+          client={client}
+          rev={0}
+          busyKey={null}
+          onNavigate={vi.fn()}
+          onAction={vi.fn()}
+        />,
+      );
+
+      await waitFor(() =>
+        expect(getArchive).toHaveBeenCalledWith(
+          { window: "all", state: "declined", q: "parser", page: 2 },
+          expect.any(AbortSignal),
+        ),
+      );
+      expect(window.location.search).toBe("?window=all&state=declined&q=parser&page=2");
+
+      fireEvent.click(screen.getByRole("button", { name: /^7d/i }));
+      await waitFor(() => expect(window.location.search).toBe("?window=7d&state=declined&q=parser"));
+    } finally {
+      window.history.replaceState(null, "", prevPath);
+    }
+  });
+
   it("loads UsageView and switches timeframes and breakdown tabs", async () => {
     const usageResp: ApiUsageResponse = {
       windows: [

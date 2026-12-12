@@ -9,7 +9,7 @@ import { buildHref, parseBaseFromPath, parseRoute, type AppRoute } from "./route
 import { applyTheme, initTheme, type ThemeMode } from "./theme";
 import { ArchiveView } from "./views/ArchiveView";
 import { RecordWorkspace } from "./views/RecordWorkspace";
-import { SetupPlaceholder } from "./views/SetupPlaceholder";
+import { SetupWorkspace } from "./views/SetupWorkspace";
 import { UsageView } from "./views/UsageView";
 import { WorkBoard } from "./views/WorkBoard";
 
@@ -25,6 +25,7 @@ export function App() {
   const [boardLoading, setBoardLoading] = useState(true);
   const [boardError, setBoardError] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
+  const [setupRev, setSetupRev] = useState(0);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [adoptOpen, setAdoptOpen] = useState(false);
@@ -92,7 +93,10 @@ export function App() {
   }, [loadBoard, rev]);
 
   const handleTick = useCallback((eventName: string, _payload: SSEEventPayload) => {
-    if (eventName === "board" || eventName === "setup" || eventName === "heartbeat" || eventName.startsWith("record:")) {
+    if (eventName === "setup") {
+      setSetupRev((r) => r + 1);
+      setRev((r) => r + 1);
+    } else if (eventName === "board" || eventName === "heartbeat" || eventName.startsWith("record:")) {
       setRev((r) => r + 1);
     }
   }, []);
@@ -166,6 +170,15 @@ export function App() {
     [busyKey, client, pushToast],
   );
 
+  const handleBumpRev = useCallback(() => {
+    setRev((r) => r + 1);
+  }, []);
+
+  const handleBumpSetupRev = useCallback(() => {
+    setSetupRev((r) => r + 1);
+    setRev((r) => r + 1);
+  }, []);
+
   const handleAdopt = useCallback(
     async (ref: string): Promise<boolean> => {
       try {
@@ -232,10 +245,18 @@ export function App() {
             onNavigate={navigate}
             onAction={handleRowAction}
             onToast={pushToast}
-            onBumpRev={() => setRev((r) => r + 1)}
+            onBumpRev={handleBumpRev}
           />
         ) : (
-          <SetupPlaceholder base={base} />
+          <SetupWorkspace
+            base={base}
+            client={client}
+            section={route.section}
+            rev={setupRev}
+            onNavigate={navigate}
+            onToast={pushToast}
+            onBumpRev={handleBumpSetupRev}
+          />
         )}
       </AppShell>
 

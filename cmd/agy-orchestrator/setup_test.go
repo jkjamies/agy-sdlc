@@ -303,11 +303,13 @@ func servePage(t *testing.T, e *env) (string, <-chan int) {
 // waits for serve to end.
 func postPage(t *testing.T, link, action string, done <-chan int) int {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, link+action, nil)
+	req, err := http.NewRequest(http.MethodPost, link+"api/"+action, strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", strings.TrimSuffix(link, link[strings.Index(link[len("http://"):], "/")+len("http://"):]))
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	resp, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
 	if err != nil {
 		t.Fatal(err)

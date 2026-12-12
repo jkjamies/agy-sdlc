@@ -591,3 +591,67 @@ summary:focus-visible {
   color: var(--st-fail);
   background: color-mix(in srgb, var(--st-fail) 12%, transparent);
 }
+
+/* Setup Workspace, Slide-Over Drawer & Switches */
+.drawer-content {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(94vw, 560px);
+  background: var(--surface);
+  color: var(--fg);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-float);
+  z-index: 51;
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog-wide {
+  width: min(94vw, 760px);
+}
+
+.switch-root {
+  width: 2.25rem;
+  height: 1.25rem;
+  border-radius: 9999px;
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.switch-root[data-state="checked"] {
+  background: var(--st-done);
+  border-color: var(--st-done);
+}
+
+.switch-root:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.switch-root:focus-visible {
+  outline: 2px solid var(--brand-ink);
+  outline-offset: 2px;
+}
+
+.switch-thumb {
+  display: block;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 9999px;
+  background: #ffffff;
+  transform: translateX(0);
+  transition: transform 140ms ease;
+}
+
+.switch-root[data-state="checked"] .switch-thumb {
+  transform: translateX(1rem);
+}

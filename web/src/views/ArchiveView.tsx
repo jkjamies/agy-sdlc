@@ -14,6 +14,25 @@ interface ArchiveViewProps {
   onAction: (kind: ActionKind, row: ApiRow) => void;
 }
 
+function readArchiveSearch(): {
+  win: string;
+  stateFilter: string;
+  query: string;
+  pageNum: number;
+} {
+  const sp = new URLSearchParams(window.location.search);
+  const rawWin = (sp.get("window") ?? "").trim();
+  const rawState = (sp.get("state") ?? "").trim() || "all";
+  const rawQuery = sp.get("q") ?? "";
+  const parsedPage = Number.parseInt(sp.get("page") ?? "1", 10);
+  return {
+    win: rawWin,
+    stateFilter: rawState,
+    query: rawQuery,
+    pageNum: Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+  };
+}
+
 export function ArchiveView({
   base,
   client,
@@ -22,11 +41,15 @@ export function ArchiveView({
   onNavigate,
   onAction,
 }: ArchiveViewProps) {
-  const [win, setWin] = useState<string>("");
-  const [stateFilter, setStateFilter] = useState<string>("all");
-  const [queryInput, setQueryInput] = useState<string>("");
-  const [debouncedQuery, setDebouncedQuery] = useState<string>("");
-  const [pageNum, setPageNum] = useState<number>(1);
+  const initialRef = useRef<ReturnType<typeof readArchiveSearch> | null>(null);
+  if (initialRef.current === null) {
+    initialRef.current = readArchiveSearch();
+  }
+  const [win, setWin] = useState<string>(initialRef.current.win);
+  const [stateFilter, setStateFilter] = useState<string>(initialRef.current.stateFilter);
+  const [queryInput, setQueryInput] = useState<string>(initialRef.current.query);
+  const [debouncedQuery, setDebouncedQuery] = useState<string>(initialRef.current.query.trim());
+  const [pageNum, setPageNum] = useState<number>(initialRef.current.pageNum);
   const [data, setData] = useState<ApiArchiveResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [fetching, setFetching] = useState<boolean>(false);
@@ -48,12 +71,39 @@ export function ArchiveView({
   }, []);
 
   useEffect(() => {
+    const trimmed = queryInput.trim();
+    if (trimmed === debouncedQuery) return;
     const id = window.setTimeout(() => {
-      setDebouncedQuery(queryInput.trim());
+      setDebouncedQuery(trimmed);
       setPageNum(1);
     }, 180);
     return () => window.clearTimeout(id);
-  }, [queryInput]);
+  }, [queryInput, debouncedQuery]);
+
+  useEffect(() => {
+    const sp = new URLSearchParams();
+    if (win) sp.set("window", win);
+    if (stateFilter && stateFilter !== "all") sp.set("state", stateFilter);
+    if (debouncedQuery) sp.set("q", debouncedQuery);
+    if (pageNum > 1) sp.set("page", String(pageNum));
+    const nextSearch = sp.toString() ? `?${sp.toString()}` : "";
+    if (window.location.search !== nextSearch) {
+      window.history.replaceState(null, "", `${window.location.pathname}${nextSearch}${window.location.hash}`);
+    }
+  }, [win, stateFilter, debouncedQuery, pageNum]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const next = readArchiveSearch();
+      setWin(next.win);
+      setStateFilter(next.stateFilter);
+      setQueryInput(next.query);
+      setDebouncedQuery(next.query.trim());
+      setPageNum(next.pageNum);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const filterKey = `${win}|${stateFilter}|${debouncedQuery}|${pageNum}`;
 
