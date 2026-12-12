@@ -135,6 +135,7 @@ type Validator struct {
 	bypassedOrder       []string
 	findingSeverities   map[string]string
 	postFixChecksPassed bool
+	unreviewedReason    string
 }
 
 // CheckFixes returns the count of consecutive pre-review check/conflict/
@@ -560,10 +561,17 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		v.lastVerifiedPatch, v.lastVerifiedFiles = patch, files
 	}
 
+	reviewOut := v.verifyReviewStep(ctx, round, patch, files, treeSHA)
+	if reviewOut.Kind != KindPass {
+		return reviewOut
+	}
 	if uiOut := v.runUIVerifyGate(ctx, round, patch, files); uiOut != nil {
 		return *uiOut
 	}
+	return reviewOut
+}
 
+func (v *Validator) verifyReviewStep(ctx context.Context, round *task.Round, patch []byte, files []string, treeSHA string) Outcome {
 	if v.Config.CodeRabbitOff {
 		round.Verdict = "passed its checks, with CodeRabbit off"
 		return unreviewed("every check passed; the repo config turns the CodeRabbit review off", patch, files)
