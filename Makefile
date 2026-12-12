@@ -2,7 +2,7 @@ MODULE    := github.com/jkjamies/agy-sdlc
 DIFF_BASE ?= main
 CI_JOBS   ?= 4
 
-.PHONY: help build build-darwin-arm64 build-darwin-amd64 build-linux-amd64 fmt fmt-check tidy tidy-check vet vet-darwin vet-linux arch test cover cover-update race docs-check docs-check-diff ci
+.PHONY: help build build-darwin-arm64 build-darwin-amd64 build-linux-amd64 fmt fmt-check tidy tidy-check vet vet-darwin vet-linux arch test cover cover-update race docs-check docs-check-diff ui ui-test ci
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -84,6 +84,12 @@ docs-check: ## Verify the okf/ knowledge bundle conforms (E1-E8)
 docs-check-diff: ## Verify the okf/ knowledge bundle conforms with diff freshness against DIFF_BASE
 	go -C scripts/okf test ./...
 	go -C scripts/okf run . --diff-base $(DIFF_BASE)
+
+ui: ## Build embedded SPA into internal/orchestrator/page/dist
+	cd web && npm ci && npm run build
+
+ui-test: ## Type-check and run Vitest unit tests for the embedded SPA
+	cd web && npx tsc --noEmit && npm test
 
 ci: ## Full local CI gate (read-only: never modifies the tree)
 	@$(MAKE) --no-print-directory -j$(CI_JOBS) fmt-check tidy-check vet-darwin vet-linux build-darwin-arm64 build-darwin-amd64 build-linux-amd64 docs-check

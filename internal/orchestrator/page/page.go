@@ -259,6 +259,9 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.apiRoute(w, r, rest) {
 		return
 	}
+	if p.spaV2Route(w, r, rest) {
+		return
+	}
 	if p.setupRoute(w, r, rest) {
 		return
 	}

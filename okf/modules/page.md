@@ -36,8 +36,9 @@ render run outputs, live progress, round histories, and patch diffs,
 `addressing.go` builds `#live-addressing` row views with deterministic hashed
 disclosure keys, and
 `workflow.go`/`workflow_stages.go`/`workflow_hydrator.go`/`workflow_worker.go`/`workflow_cycles.go`
-build the workflow diagram, and `api.go`/`api_board.go`/`api_record.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
-expose the loopback JSON and Server-Sent Events (SSE) API under `/<key>/api/*`. HTML templates live in `templates/*.html` (`layout.html`,
+build the workflow diagram, `api.go`/`api_board.go`/`api_record.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
+expose the loopback JSON and Server-Sent Events (SSE) API under `/<key>/api/*`,
+and `spa.go` embeds the TypeScript SPA built from `web/` into `dist/` (`//go:embed all:dist`, mounted at `/<key>/v2/`). HTML templates live in `templates/*.html` (`layout.html`,
 `board.html`, `record.html`, `left.html`, `workflow.html`, `usage.html`,
 `setup.html`, `hydrator_mcp.html`, `setup_subpages.html`) and are parsed from
 `//go:embed templates/*.html` via `template.ParseFS`; stylesheets live in
@@ -672,6 +673,22 @@ API under `/<key>/api/*` behind the same `Host == Addr`, constant-time
   frame, coalesced revision notifications after API mutations (`board`, `setup`,
   `record:<id>`), and periodic revision ticks (`1.5s` while live work is active,
   `10s` when idle).
+
+- **Embedded TypeScript SPA (`/<key>/v2/`, `web/` -> `dist/`):** `spa.go`
+  embeds `dist/` (`//go:embed all:dist`, built via `make ui` and verified with
+  `make ui-test`, committed so Go-only builds need no Node toolchain) behind
+  `Host == Addr`, constant-time `/<key>/`, and a strict Content Security Policy
+  (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self';
+  img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors
+  'none'; base-uri 'none'` — zero `unsafe-inline`, zero `unsafe-eval`, zero
+  external hosts, zero `dangerouslySetInnerHTML`). Asset requests under
+  `/<key>/v2/assets/*` reject traversal and missing files with `404`; navigation
+  routes rewrite `./assets/` to `/<key>/v2/assets/` so deep routes work under
+  `base-uri 'none'`. The SPA renders the responsive `240px` sidebar shell (with
+  heartbeat card, pause/resume toggle, live `Needs you` badge, Adopt PR modal,
+  `Auto / Light / Dark` theme switcher, SSE connection indicator, and
+  bottom-right toast stack), Work board, Archive, and Usage views backed by
+  `/<key>/api/*` and `/<key>/api/events`.
 
 ## What a ticket says stays text
 

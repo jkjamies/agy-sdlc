@@ -3,6 +3,8 @@
 /agy-orchestrator
 /agy-worker
 *.test
+*.tsbuildinfo
+web/node_modules/
 
 # Coverage profiles
 /cover.out
