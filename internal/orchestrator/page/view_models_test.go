@@ -452,28 +452,17 @@ func TestSetupStateAndJiraProjectionHelpers(t *testing.T) {
 	st := SetupState{
 		Accounts: []GitHubAccountState{
 			{ID: "a1", AuthMode: "app", Owner: "alice", Login: "alice"},
-			{ID: "a2", AuthMode: "pat", Owner: "bob", Login: "bob", Expired: true},
+			{ID: "a2", AuthMode: "token", Owner: "bob", Login: "bob", Expired: true},
 			{ID: "a3", AuthMode: "app", Owner: "carol", Login: "other", NotOwner: true},
-			{ID: "a4", AuthMode: "pat", Owner: "dan", WrongTokenType: true},
+			{ID: "a4", AuthMode: "token", Owner: "dan", WrongTokenType: true},
 			{ID: "a5", AuthMode: "app", Owner: "eve", Problem: "bad json"},
 			{ID: "a6", AuthMode: "app", Owner: "frank"},
 		},
-		EditAccountID:    "a1",
-		EditAccountDraft: AccountForm{ID: "a1", Owner: "draft-alice"},
 		Repos: []RepoState{
 			{Name: "r1", FullName: "alice/r1", Account: "a1", AccountOwner: "alice", Tickets: true, Configured: true, Starred: true},
 			{Name: "r2", FullName: "bob/r2", Account: "a2", AccountOwner: "bob", CodeRabbitOff: true, Base: "dev", CustomBase: true},
 			{Name: "r3", FullName: "org/r3", Ambiguous: true, CodeRabbitDeepOff: true, CodeRabbitVerify: true},
 		},
-	}
-	if !st.HasAccount("a1") || st.HasAccount("missing") {
-		t.Error("HasAccount mismatch")
-	}
-	if d := st.EditDraftFor(st.Accounts[0]); d.Owner != "draft-alice" || !d.NonEmpty() {
-		t.Errorf("EditDraftFor(matching) = %+v", d)
-	}
-	if d := st.EditDraftFor(st.Accounts[1]); d.Owner != "bob" {
-		t.Errorf("EditDraftFor(default) = %+v", d)
 	}
 	for _, a := range st.Accounts {
 		_ = a.ModeLabel()
@@ -496,10 +485,9 @@ func TestSetupStateAndJiraProjectionHelpers(t *testing.T) {
 		_ = r.Matches("starred", "", "r1")
 		_ = r.Matches("all", AccountFilterNeeds, "r3")
 	}
-	_ = st.HiddenRepos()
-	_ = st.AccountRepos("a1")
-	_ = st.TotalReposFor("a1")
-	_ = st.NeedsAccountRepos()
+	if st.SetUpRepos() != 3 || st.StarredRepos() != 1 || st.NeedsAccountRepos() != 1 {
+		t.Errorf("counts = setup:%d starred:%d needs:%d", st.SetUpRepos(), st.StarredRepos(), st.NeedsAccountRepos())
+	}
 	_ = st.ListedRepos("all", "", "")
 
 	// Jira ProjectOptions, removeProjectKey, projectJiraSetupState.
@@ -615,7 +603,6 @@ func TestEdgeBranchCoverage(t *testing.T) {
 	_ = (GitHubAccountState{AuthMode: "app", Login: "me", Renews: now.Add(-time.Minute)}).StatusClass()
 	_ = (RepoState{CodeRabbitOff: false, CodeRabbitDeepOff: true, CodeRabbitVerify: false}).CodeRabbitLabel()
 	_ = (RepoState{CodeRabbitOff: false, CodeRabbitDeepOff: true, CodeRabbitVerify: true}).CodeRabbitLabel()
-	_ = (SetupState{EditAccountID: "a1", EditAccountDraft: AccountForm{}}).EditDraftFor(GitHubAccountState{ID: "a1", Owner: "x"})
 
 	sf := &setupFake{err: errors.New("conflict boom")}
 	f.withSetup(sf, false)

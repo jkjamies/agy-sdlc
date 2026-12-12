@@ -30,6 +30,8 @@ One read-only command at the repository root runs the full local gate:
 | `make build` | `go build ./...` in parallel for `darwin/arm64` (`build-darwin-arm64`), `darwin/amd64` (`build-darwin-amd64`), and `linux/amd64` (`build-linux-amd64`) |
 | `make docs-check` | `go -C scripts/okf test ./...` and `go -C scripts/okf run .` ([OKF conformance](/tooling/okf-conformance.md)) |
 | `make docs-check-diff` | `go -C scripts/okf test ./...` and `go -C scripts/okf run . --diff-base main` |
+| `make ui` | Builds the embedded TypeScript SPA (`cd web && npm ci && npm run build`) into `internal/orchestrator/page/dist/` |
+| `make ui-test` | Runs TypeScript type-checking (`npx tsc --noEmit`) and Vitest suites (`npm test`) under `web/` |
 
 ## Hosted CI (`.github/workflows/pr.yml` and `.github/workflows/main.yml`)
 
@@ -55,21 +57,23 @@ test` must run outside the terminal sandbox (`BypassSandbox: true`).
 
 ## The page in a browser
 
-The headless Chrome browser suite (`internal/orchestrator/page/browser*_test.go`,
-including `TestEveryFormOfThePageWorksInABrowser`, board, setup, and workflow
-tests; Chrome discovery also honors `AGY_CHROME`) serves the [page](/modules/page.md)
-on a loopback port and has headless Chrome submit each of its forms from
-the page itself, its HTML and headers as they are, but the script policy,
-with one line added that submits the form as a click does. Each must be
-done, and posted with the page's own `Origin`. The runner has Chrome, and
-`AGY_BROWSER_TESTS=1` makes a missing one a failure there; elsewhere it
-skips the test, and `AGY_BROWSER_TESTS=0` skips it anywhere.
+The headless Chrome browser suite (`internal/orchestrator/page/browser_test.go`,
+covering the Work board with its Pause action, Record workspace with dynamic
+SVG workflow diagram and tabs, and Setup workspace; Chrome discovery also honors
+`AGY_CHROME`) keeps browser tests sequential and guards `dumpDOMBudget` with a
+2-slot package-level semaphore and a 2-minute per-invocation timeout derived
+from `t.Context()` so parallel full-suite execution does not starve headless
+Chrome. It serves the embedded TypeScript SPA ([page](/modules/page.md)) on a
+loopback port with its strict CSP and security headers intact, exercising live
+JSON `fetch` reads and `Origin`-checked `POST /<key>/api/*` mutations directly
+from the browser. The runner has Chrome, and `AGY_BROWSER_TESTS=1` makes a
+missing one a failure there; elsewhere it skips the test, and
+`AGY_BROWSER_TESTS=0` skips it anywhere.
 
-*Why:* what a browser sends with a form is what the page's guards judge,
-and tests that build the request themselves can't say what that is. Twice
-they didn't: under `no-referrer`, from the header and then from a `<meta>`
-in the HTML, Chrome posted every form with `Origin: null`, and the page
-refused each, while every test passed.
+*Why:* what a browser sends on a `fetch` POST and enforces under CSP is what the
+page's guards judge, and synthetic Go `httptest` requests alone cannot catch
+browser-side quirks (such as `no-referrer` causing `Origin: null`, or CSP
+blocking an unexpected inline style or asset path).
 
 ## The coverage gate
 

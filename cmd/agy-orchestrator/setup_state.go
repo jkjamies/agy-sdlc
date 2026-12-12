@@ -39,7 +39,6 @@ func (s *setup) State() page.SetupState {
 	st.Hydrator = hydratorPageState(c.hydratorConfig(), mcpCat, mcpSynced, mcpErr)
 	st.Jira = s.jiraState(c.Jira, hasJiraToken)
 	st.Teams = teamsState(c.Teams)
-	st.ScheduleDraft = page.ScheduleForm{Cadence: orchestrator.CadenceDaily, At: orchestrator.DefaultScheduleAt, PR: true}
 	st.Schedules = scheduleStates(c.Schedules)
 	entries := s.e.localRepos()
 	st.Agy = s.agyState(entries)

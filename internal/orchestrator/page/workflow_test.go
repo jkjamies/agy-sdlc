@@ -80,8 +80,8 @@ func TestWorkflowDeclarativeTopologyAndLinks(t *testing.T) {
 	if len(wf.Stages) != 10 {
 		t.Fatalf("got %d stages, want 10", len(wf.Stages))
 	}
-	if len(wf.TopCycles) != 1 || len(wf.BottomCycles) != 3 || len(wf.Cycles) != 4 {
-		t.Fatalf("cycles = top:%d bottom:%d total:%d", len(wf.TopCycles), len(wf.BottomCycles), len(wf.Cycles))
+	if len(wf.Cycles) != 4 {
+		t.Fatalf("cycles = %d, want 4", len(wf.Cycles))
 	}
 	if got := stageByID(t, wf, "plan").Href; got != "/"+testKey+"/record/KW-1#plan" {
 		t.Errorf("plan href = %q", got)

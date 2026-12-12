@@ -572,7 +572,7 @@ describe("RecordWorkspace", () => {
 
     render(
       <RecordWorkspace
-        base={{ key: "k", spaPrefix: "/k/v2", apiPrefix: "/k/api", legacyPrefix: "/k" }}
+        base={{ key: "k", spaPrefix: "/k", apiPrefix: "/k/api" }}
         client={client}
         id="KW-42"
         initialTab="workflow"
@@ -656,7 +656,7 @@ describe("RecordWorkspace", () => {
 
     render(
       <RecordWorkspace
-        base={{ key: "k", spaPrefix: "/k/v2", apiPrefix: "/k/api", legacyPrefix: "/k" }}
+        base={{ key: "k", spaPrefix: "/k", apiPrefix: "/k/api" }}
         client={client}
         id="KW-42"
         initialTab="overview"
