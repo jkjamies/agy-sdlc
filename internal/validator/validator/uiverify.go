@@ -147,6 +147,7 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 			}
 		}
 		v.verifyFixes++
+		v.checkFixes = 0
 		var stagedShots []string
 		if v.StageVerifyFeedback != nil {
 			stagedShots = v.StageVerifyFeedback(res)

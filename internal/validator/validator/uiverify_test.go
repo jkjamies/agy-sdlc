@@ -297,3 +297,77 @@ func TestUIVerifyPostGuardsAndSecretScrubbing(t *testing.T) {
 		t.Fatalf("post-verify symlink out = %+v, want KindNeedsHuman symlinks", out)
 	}
 }
+
+func TestUIVerifyRunsAfterCodeRabbitReviewAndPreservesUnreviewed(t *testing.T) {
+	// Case 1: CodeRabbit finds a blocking issue on Round 1 -> UI verify does NOT run yet;
+	// after the review fix lands on Round 2, UI verify runs once on settled code.
+	ui := &fakeUIVerifier{
+		resps: []UIVerifyResponse{{
+			Result:  uiverify.Result{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, Phase: uiverify.PhaseVerify, Status: uiverify.StatusPassed, Summary: "UI passed"},
+			Elapsed: time.Second,
+		}},
+	}
+	v, co := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, AppID: "com.example.app", Mode: uiverify.ModeGate,
+	}, ui, false)
+	v.Config.CodeRabbitOff = false
+	v.Task.Risk = task.RiskMedium
+	v.Reviewer = &fakeReviewer{results: []coderabbit.Result{{
+		Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+		Findings: []coderabbit.Finding{{Severity: "major", FileName: "app.txt", StartLine: 1, Title: "Fix edge case"}},
+	}}}
+
+	out1 := v.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if out1.Kind != KindRetry || !strings.Contains(out1.Feedback, "Fix edge case") {
+		t.Fatalf("round 1 review retry out = %+v", out1)
+	}
+	if len(ui.calls) != 0 {
+		t.Fatalf("expected 0 UI verify calls before review findings are fixed, got %d", len(ui.calls))
+	}
+
+	if err := os.WriteFile(filepath.Join(co, "app.txt"), []byte("updated-after-review\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out2 := v.VerifyRound(t.Context(), &task.Round{N: 2}, RoundInput{
+		Report: agy.Report{
+			Outcome: "done",
+			Threads: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "Fixed edge case"}},
+		},
+	})
+	if out2.Kind != KindPass || out2.TaskOutcome != task.ReadyForPR {
+		t.Fatalf("round 2 after review+UI pass out = %+v, want ReadyForPR", out2)
+	}
+	if len(ui.calls) != 1 {
+		t.Fatalf("expected exactly 1 UI verify call on settled post-review code, got %d", len(ui.calls))
+	}
+
+	// Case 2: CodeRabbit errors (unreviewed) on Round 1 and UI verify triggers a fix round ->
+	// after UI verify passes on Round 2, the task must stay Unreviewed (never upgraded to ReadyForPR).
+	ui2 := &fakeUIVerifier{
+		resps: []UIVerifyResponse{
+			{Result: uiverify.Result{Status: uiverify.StatusFailed, Summary: "Broken label", Criteria: []uiverify.CriterionVerdict{{ID: "V1", Status: uiverify.StatusFailed, Observed: "Wrong label"}}}},
+			{Result: uiverify.Result{Status: uiverify.StatusPassed, Summary: "Fixed label"}},
+		},
+	}
+	v2, co2 := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, AppID: "com.example.app", Mode: uiverify.ModeGate,
+	}, ui2, false)
+	v2.Config.CodeRabbitOff = false
+	v2.Task.Risk = task.RiskMedium
+	v2.Reviewer = &fakeReviewer{errs: []error{errors.New("cli crashed")}}
+
+	uOut1 := v2.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if uOut1.Kind != KindRetry || !strings.Contains(uOut1.Feedback, "UI-VERIFY-FAILURES") {
+		t.Fatalf("unreviewed round 1 UI retry out = %+v", uOut1)
+	}
+	if err := os.WriteFile(filepath.Join(co2, "app.txt"), []byte("updated-after-ui-fix\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uOut2 := v2.VerifyRound(t.Context(), &task.Round{N: 2}, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if uOut2.Kind != KindPass || uOut2.TaskOutcome != task.Unreviewed {
+		t.Fatalf("unreviewed round 2 after UI fix out = %+v, want Unreviewed (not ReadyForPR)", uOut2)
+	}
+	if len(ui2.calls) != 2 {
+		t.Fatalf("expected 2 UI verify calls across fix round, got %d", len(ui2.calls))
+	}
+}

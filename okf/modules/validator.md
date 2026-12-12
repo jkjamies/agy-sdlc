@@ -46,21 +46,7 @@ validator verification through typed values.
    edits while recording tracked held edits in `ProtectedFiles`), disallowed
    symlinks, and added credentials (`secretscan.Baseline`). Failures return
    `KindRetry` with fenced feedback up to `Budget.CheckFixes()`.
-4. **Blind UI verification gate (`uiverify.go`).** When `UIVerifier` is wired,
-   `Config.UIVerify.Enabled()`, and `Task.VerificationPlan != nil`, runs the
-   post-edit blind UI verification flow ([verifier](/modules/verifier.md)) right
-   after repository checks pass and before CodeRabbit CLI review, updating
-   `StageVerify` progress, passing `KindResolve` review deltas from `PR.Threads`
-   and `PR.Comments`, and re-checking `HEAD`, protected paths, and symlinks
-   after the run. Under `mode: "gate"` (default), `failed` triggers at most
-   `max_verify_fixes` (`1` default) coding fix rounds with fenced
-   `UI-VERIFY-FAILURES` feedback, `FixItems`, and `0400` staged failure
-   screenshots (`StageVerifyFeedback`) before holding the draft (`KindNeedsHuman`),
-   `passed_with_deviation` proceeds unless `strict_deviations` is set, and
-   `unverifiable` or harness errors hold immediately; under `mode: "advisory"`,
-   results and telemetry (`VerifySeconds()`, `VerifyUsage()`,
-   `LastUIVerification()`) are recorded without blocking.
-5. **Risk-tiered single-pass CodeRabbit CLI review and triage.** Preserves
+4. **Risk-tiered single-pass CodeRabbit CLI review and triage.** Preserves
    hold precedence first: returns `task.Unreviewed` when `CodeRabbitOff` is set
    or `.coderabbit.yaml`/`.yml` was modified (`AlwaysHeld`), and `KindNeedsHuman`
    on `NoPR` review-held edits. A clean conflict-free base merge where both the
@@ -91,7 +77,9 @@ validator verification through typed values.
    computes `Accepted` directly from `fixed` verdicts once post-fix checks pass,
    and once post-fix checks and guards pass (`reviewsUsed >= 1`) `runReviewGate`
    settles directly via `finishVerified` (`verdict: "fixed after review"`)
-   without a second local CLI pass. When blocking findings are present,
+   without a second local CLI pass—preserving `v.unreviewedReason` so an
+   unreviewed CodeRabbit error/incomplete result is never promoted to
+   `task.ReadyForPR` on a subsequent UI fix round. When blocking findings are present,
    `runReviewGate` passes **only** `activeBlocking` to `Feedback`,
    `recordActionableFindings`, `pendingFindings`, and `buildFixItems` without
    piggybacking unrelated `minor` findings, and sends `activeMinors` only when
@@ -130,3 +118,19 @@ validator verification through typed values.
    `Summary`, enforcing `task.MaxProgressDetailRunes` per item and
    `task.MaxProgressDetailTotalRunes` across all items) populated on CodeRabbit
    review-fix retries.
+5. **Blind UI verification gate (`uiverify.go`).** When step 4 returns a
+   publishable `KindPass` (`ReadyForPR` or `Unreviewed`), `UIVerifier` is wired,
+   `Config.UIVerify.Enabled()`, and `Task.VerificationPlan != nil`, runs the
+   post-edit blind UI verification flow ([verifier](/modules/verifier.md)) on
+   the reviewed, settled code (avoiding duplicate simulator builds when
+   CodeRabbit flags code issues first), updating `StageVerify` progress, passing
+   `KindResolve` review deltas from `PR.Threads` and `PR.Comments`, and
+   re-checking `HEAD`, protected paths, and symlinks after the run. Under
+   `mode: "gate"` (default), `failed` resets `checkFixes` and triggers at most
+   `max_verify_fixes` (`1` default) coding fix rounds with fenced
+   `UI-VERIFY-FAILURES` feedback, `FixItems`, and `0400` staged failure
+   screenshots (`StageVerifyFeedback`) before holding the draft (`KindNeedsHuman`),
+   `passed_with_deviation` proceeds unless `strict_deviations` is set, and
+   `unverifiable` or harness errors hold immediately; under `mode: "advisory"`,
+   results and telemetry (`VerifySeconds()`, `VerifyUsage()`,
+   `LastUIVerification()`) are recorded without blocking.
