@@ -750,6 +750,11 @@ func (o *Orchestrator) dispatch(ctx context.Context, rec *store.Record, to store
 		}
 		rec.Task.RepoConfig = full
 		rec.Task.Budget.Model, rec.ModelWhy = m.choose(*rec, cfg)
+		if full.UIVerify != nil && full.UIVerify.Enabled() {
+			rec.Task.VerifyModel, _ = m.ChooseVerify(full)
+		} else {
+			rec.Task.VerifyModel = ""
+		}
 		rec.Task.Issued = o.Now()
 		rec.Task.BaseSHA = ""
 		rec.Task.MirrorKey = ""

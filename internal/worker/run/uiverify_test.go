@@ -1,0 +1,244 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
+	"github.com/jkjamies/agy-sdlc/internal/validator/validator"
+	"github.com/jkjamies/agy-sdlc/internal/verifier/driver"
+	"github.com/jkjamies/agy-sdlc/internal/verifier/verifier"
+)
+
+type stubUIVerifier struct {
+	calls int
+	resps []validator.UIVerifyResponse
+}
+
+func (s *stubUIVerifier) VerifyUI(_ context.Context, _ validator.UIVerifyRequest) (validator.UIVerifyResponse, error) {
+	i := s.calls
+	s.calls++
+	if i < len(s.resps) {
+		return s.resps[i], nil
+	}
+	return validator.UIVerifyResponse{}, nil
+}
+
+func TestExecuteRunsUIVerifierFixRoundAndRecordsTelemetry(t *testing.T) {
+	t.Parallel()
+	verifyStageDir, err := MakeVerifyDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(verifyStageDir)
+
+	tk := newTask()
+	tk.VerifyModel = "gemini-4-hydrogen-high"
+	tk.VerificationPlan = &uiverify.Plan{
+		Summary: "Verify login",
+		Scenarios: []uiverify.Scenario{{
+			ID:       "V1",
+			Title:    "Sign in",
+			Kind:     uiverify.ScenarioHappyPath,
+			Steps:    []string{"Tap Sign In"},
+			Expected: []string{"Home screen appears"},
+		}},
+	}
+
+	agent := &fakeAgent{
+		t: t,
+		steps: []step{
+			{edit: write("site.txt", "round 1\n"), outcome: "done"},
+			{edit: write("site.txt", "round 2\n"), outcome: "done"},
+		},
+	}
+	ui := &stubUIVerifier{
+		resps: []validator.UIVerifyResponse{
+			{
+				Result: uiverify.Result{
+					Provider: uiverify.ProviderMaestro,
+					Platform: uiverify.PlatformIOS,
+					Phase:    uiverify.PhaseVerify,
+					Status:   uiverify.StatusFailed,
+					Summary:  "Button unresponsive",
+					Criteria: []uiverify.CriterionVerdict{{ID: "V1", Status: uiverify.StatusFailed, Observed: "Nothing happened"}},
+				},
+				Usage:   task.Usage{Input: 250, Output: 50},
+				Elapsed: 3 * time.Second,
+			},
+			{
+				Result: uiverify.Result{
+					Provider: uiverify.ProviderMaestro,
+					Platform: uiverify.PlatformIOS,
+					Phase:    uiverify.PhaseVerify,
+					Status:   uiverify.StatusPassed,
+					Summary:  "Home screen appeared",
+					Criteria: []uiverify.CriterionVerdict{{ID: "V1", Status: uiverify.StatusPassed, Observed: "Home visible"}},
+				},
+				Usage:   task.Usage{Input: 200, Output: 40},
+				Elapsed: 2 * time.Second,
+			},
+		},
+	}
+
+	cfg := config()
+	cfg.CodeRabbitOff = true
+	cfg.UIVerify = &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro,
+		Platform: uiverify.PlatformIOS,
+		AppID:    "com.example.app",
+		Mode:     uiverify.ModeGate,
+	}
+
+	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+	d := newDeps(t, agent, &fakeReviewer{}, checkScript{})
+	d.UIVerifier = ui
+	d.VerifyStageDir = verifyStageDir
+	res, err := Execute(t.Context(), tk, cfg, ly, d)
+	if err != nil {
+		t.Fatalf("Execute = %v", err)
+	}
+	if res.Outcome != task.Unreviewed {
+		t.Fatalf("outcome = %q (%s), want unreviewed", res.Outcome, res.Reason)
+	}
+	if ui.calls != 2 || len(agent.prompts) != 2 {
+		t.Fatalf("ui.calls=%d agent turns=%d, want 2 and 2", ui.calls, len(agent.prompts))
+	}
+	if res.UIVerification == nil || res.UIVerification.Status != uiverify.StatusPassed {
+		t.Fatalf("UIVerification = %+v, want passed", res.UIVerification)
+	}
+	if res.VerifySeconds < 4.9 || res.VerifyUsage.Input != 450 || res.VerifyUsage.Output != 90 {
+		t.Fatalf("verify telemetry: sec=%v usage=%+v", res.VerifySeconds, res.VerifyUsage)
+	}
+}
+
+func TestRunnerUIVerifierVerifyUIAndSessionReuse(t *testing.T) {
+	t.Parallel()
+	outDir := t.TempDir()
+	recOff := false
+	openCalls := 0
+	verifyCalls := 0
+	var gotRecordVideo bool
+	var gotModel string
+
+	fakeSess := &driver.Session{}
+	u := &runnerUIVerifier{
+		t: task.Task{
+			ID:          "UI-2",
+			VerifyModel: "gemini-4-hydrogen-high",
+			Ticket:      task.Ticket{Key: "UI-2", Title: "Login", Body: "Fix button"},
+		},
+		cfg: repoconfig.Config{
+			UIVerify: &repoconfig.UIVerifyConfig{
+				Provider:    uiverify.ProviderMaestro,
+				Platform:    uiverify.PlatformIOS,
+				AppID:       "com.example.app",
+				MCPServer:   "maestro-alt",
+				RecordVideo: &recOff,
+			},
+		},
+		global: uiverify.GlobalConfig{
+			MCPServer:    "maestro",
+			AllowedTools: []string{"tap"},
+		},
+		outDir: outDir,
+		openSessionFn: func(_ context.Context, _ driver.SessionConfig) (*driver.Session, error) {
+			openCalls++
+			return fakeSess, nil
+		},
+		verifyFn: func(_ context.Context, req verifier.Request) (verifier.Response, error) {
+			verifyCalls++
+			gotRecordVideo = req.RecordVideo
+			gotModel = req.Model
+			return verifier.Response{
+				Result:  uiverify.Result{Status: uiverify.StatusPassed},
+				Usage:   agy.Usage{InputTokens: 120, OutputTokens: 30, ThinkingTokens: 10, CacheReadTokens: 40},
+				Elapsed: 2 * time.Second,
+			}, nil
+		},
+	}
+
+	if got := u.verifyDir(); got != filepath.Join(outDir, "verify") {
+		t.Fatalf("verifyDir = %q", got)
+	}
+	if tools := u.effectiveTools(u.cfg.UIVerify); len(tools) != 1 || tools[0] != "maestro-alt/tap" {
+		t.Fatalf("effectiveTools = %v", tools)
+	}
+	resp, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 1})
+	if err != nil {
+		t.Fatalf("VerifyUI #1 = %v", err)
+	}
+	if resp.Result.Status != uiverify.StatusPassed || resp.Usage.Input != 120 || gotRecordVideo || gotModel != "gemini-4-hydrogen-high" {
+		t.Fatalf("unexpected VerifyUI #1: resp=%+v rec=%v model=%q", resp, gotRecordVideo, gotModel)
+	}
+	// Second call reuses the already-open session.
+	if _, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 2}); err != nil {
+		t.Fatalf("VerifyUI #2 = %v", err)
+	}
+	if openCalls != 1 || verifyCalls != 2 {
+		t.Fatalf("openCalls=%d verifyCalls=%d, want 1 and 2", openCalls, verifyCalls)
+	}
+	// Verify error propagation.
+	u.verifyFn = func(_ context.Context, _ verifier.Request) (verifier.Response, error) {
+		return verifier.Response{}, errors.New("verify boom")
+	}
+	if _, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 3}); err == nil {
+		t.Fatal("expected verify error")
+	}
+	// Close with active session clears it cleanly.
+	u.Close(t.Context())
+	u.Close(t.Context())
+
+	// Session open error propagates.
+	u.openSessionFn = func(_ context.Context, _ driver.SessionConfig) (*driver.Session, error) {
+		return nil, errors.New("open boom")
+	}
+	if _, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 1}); err == nil {
+		t.Fatal("expected openSession error")
+	}
+
+	// Disabled UIVerify returns zero without opening a session.
+	u.cfg.UIVerify = nil
+	if r, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 1}); err != nil || r.Result.Status != "" {
+		t.Fatalf("disabled VerifyUI = %+v, %v", r, err)
+	}
+}
+
+func TestNewRunnerWiresDefaultRunnerUIVerifierAndStageFeedback(t *testing.T) {
+	t.Parallel()
+	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+	tk := newTask()
+	tk.VerificationPlan = &uiverify.Plan{
+		Summary: "Verify UI",
+		Scenarios: []uiverify.Scenario{{
+			ID: "V1", Title: "Open", Kind: uiverify.ScenarioHappyPath,
+			Steps: []string{"Launch"}, Expected: []string{"Visible"},
+		}},
+	}
+	cfg := config()
+	cfg.UIVerify = &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro,
+		Platform: uiverify.PlatformIOS,
+		AppID:    "com.example.app",
+	}
+	d := newDeps(t, &fakeAgent{t: t}, &fakeReviewer{}, checkScript{})
+	d.VerifierConfig = &uiverify.GlobalConfig{MCPServer: "maestro"}
+	d.VerifyStageDir = t.TempDir()
+
+	r := newRunner(tk, cfg, ly.For(tk.ID), d)
+	if r.uiCloser == nil || r.val.UIVerifier == nil {
+		t.Fatalf("expected default runnerUIVerifier and uiCloser to be wired")
+	}
+	r.uiCloser(t.Context())
+	if staged := r.val.StageVerifyFeedback(uiverify.Result{}); len(staged) != 0 {
+		t.Fatalf("expected empty staged screenshots, got %v", staged)
+	}
+}

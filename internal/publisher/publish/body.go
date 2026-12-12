@@ -10,6 +10,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // Banner opens every pull request the agent writes, so nobody mistakes its
@@ -120,6 +121,7 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 
 	b.WriteString("\n### How the worker verified it\n\n")
 	writeVerificationChecks(&b, res.Rounds)
+	writeUIVerificationSection(&b, res.UIVerification)
 
 	blocks := func(severity string) bool {
 		for _, s := range blocking {
@@ -167,6 +169,42 @@ func writeVerificationChecks(b *strings.Builder, rounds []task.Round) {
 		b.WriteString("\n")
 		break
 	}
+}
+
+func writeUIVerificationSection(b *strings.Builder, ui *uiverify.Result) {
+	if ui == nil {
+		return
+	}
+	b.WriteString("#### Automated agent UI verification\n\n")
+	fmt.Fprintf(b, "Automated agent UI check (%s on %s) — status: **%s** (not a human approval or sign-off).\n\n",
+		cell(ui.Provider), cell(ui.Platform), cell(ui.Status))
+	if sum := strings.TrimSpace(ui.Summary); sum != "" {
+		b.WriteString(codeBlock(clipQuote(scrub(sum))))
+		b.WriteString("\n")
+	}
+	if len(ui.Criteria) > 0 {
+		b.WriteString("| Scenario | Status | Observed |\n| --- | --- | --- |\n")
+		for _, c := range ui.Criteria {
+			obs := defuse(oneLine(scrub(c.Observed)))
+			if len(obs) > 220 {
+				obs = obs[:217] + "..."
+			}
+			fmt.Fprintf(b, "| %s | %s | %s |\n", cell(c.ID), cell(c.Status), cell(obs))
+		}
+		b.WriteString("\n")
+	}
+	var deviations []string
+	for _, c := range ui.Criteria {
+		if c.Status == uiverify.StatusPassedWithDeviation && strings.TrimSpace(c.Deviation) != "" {
+			deviations = append(deviations, fmt.Sprintf("- %s: %s", c.ID, scrub(c.Deviation)))
+		}
+	}
+	if len(deviations) > 0 {
+		b.WriteString("**Deviations from upfront plan:**\n\n")
+		b.WriteString(codeBlock(clipQuote(strings.Join(deviations, "\n"))))
+		b.WriteString("\n")
+	}
+	b.WriteString("_Screenshots and screen recordings are kept on the local dashboard only and are never uploaded to GitHub or committed to the repository._\n\n")
 }
 
 func classifyFindings(res task.Result, nonBlocking []coderabbit.Finding, blocks func(string) bool, bypassed bool) classifiedFindings {

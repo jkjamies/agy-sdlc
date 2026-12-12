@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // Outcome is the worker's verdict on a task.
@@ -70,9 +72,16 @@ type Result struct {
 	// the local CodeRabbit CLI review without holding the pull request as
 	// unreviewed (ReviewSkippedLowRisk or ReviewSkippedResolve).
 	ReviewSkippedReason string `json:"review_skipped_reason,omitempty"`
-	TotalTokens         int64  `json:"total_tokens"`
-	Patch               string `json:"patch,omitempty"`          // file name inside the output directory
-	PatchVerified       bool   `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
+	// UIVerification holds the final validated blind UI verification verdict
+	// and artifact manifest when ui_verify ran on this task.
+	UIVerification *uiverify.Result `json:"ui_verification,omitempty"`
+	// VerifySeconds is the total wall-clock seconds spent in UI verification.
+	VerifySeconds float64 `json:"verify_seconds,omitempty"`
+	// VerifyUsage is the token usage spent by blind UI verification turns.
+	VerifyUsage   Usage  `json:"verify_usage,omitzero"`
+	TotalTokens   int64  `json:"total_tokens"`
+	Patch         string `json:"patch,omitempty"`          // file name inside the output directory
+	PatchVerified bool   `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
 	// BypassedFindings lists CodeRabbit CLI findings marked needs_person for
 	// manual owner review on the draft pull request.
 	BypassedFindings []BypassedFinding `json:"bypassed_findings,omitempty"`
@@ -109,7 +118,8 @@ type Result struct {
 	KeptCheckpoint bool `json:"-"`
 }
 
-// Usage returns the sum of clamped non-negative token usage across r.Rounds.
+// Usage returns the sum of clamped non-negative token usage across r.Rounds
+// plus any UI verification turns.
 func (r Result) Usage() Usage {
 	var total Usage
 	for _, rd := range r.Rounds {
@@ -119,7 +129,21 @@ func (r Result) Usage() Usage {
 		total.Thinking += u.Thinking
 		total.CacheRead += u.CacheRead
 	}
+	vu := r.VerifyUsage.Clamp()
+	total.Input += vu.Input
+	total.Output += vu.Output
+	total.Thinking += vu.Thinking
+	total.CacheRead += vu.CacheRead
 	return total
+}
+
+// HasUIVerificationHold reports whether UI verification ended in a failed or
+// unverifiable state that should hold the change for human review.
+func (r Result) HasUIVerificationHold() bool {
+	if r.UIVerification == nil {
+		return false
+	}
+	return r.UIVerification.Status == uiverify.StatusFailed || r.UIVerification.Status == uiverify.StatusUnverifiable
 }
 
 // HasBypassedBlocking reports whether r bypassed at least one blocking
@@ -255,18 +279,20 @@ func (o ThreadOutcome) Answer() string {
 
 // Round is one agent run and the verification that followed it.
 type Round struct {
-	N              int           `json:"n"`
-	ConversationID string        `json:"conversation_id,omitempty"`
-	ContextReset   bool          `json:"context_reset,omitempty"`
-	AgentStatus    string        `json:"agent_status"`
-	AgentOutcome   string        `json:"agent_outcome,omitempty"`
-	AgentLog       string        `json:"agent_log,omitempty"`
-	DeniedTools    []string      `json:"denied_tools,omitempty"`
-	FilesChanged   []string      `json:"files_changed,omitempty"`
-	Checks         []CheckResult `json:"checks,omitempty"`
-	Review         *Review       `json:"review,omitempty"`
-	Verdict        string        `json:"verdict"`
-	AgentSeconds   float64       `json:"agent_seconds"`
+	N              int              `json:"n"`
+	ConversationID string           `json:"conversation_id,omitempty"`
+	ContextReset   bool             `json:"context_reset,omitempty"`
+	AgentStatus    string           `json:"agent_status"`
+	AgentOutcome   string           `json:"agent_outcome,omitempty"`
+	AgentLog       string           `json:"agent_log,omitempty"`
+	DeniedTools    []string         `json:"denied_tools,omitempty"`
+	FilesChanged   []string         `json:"files_changed,omitempty"`
+	Checks         []CheckResult    `json:"checks,omitempty"`
+	UIVerification *uiverify.Result `json:"ui_verification,omitempty"`
+	VerifySeconds  float64          `json:"verify_seconds,omitempty"`
+	Review         *Review          `json:"review,omitempty"`
+	Verdict        string           `json:"verdict"`
+	AgentSeconds   float64          `json:"agent_seconds"`
 	// Tokens is the round's input and output, which the budget counts;
 	// Usage breaks it down.
 	Tokens        int64 `json:"tokens"`

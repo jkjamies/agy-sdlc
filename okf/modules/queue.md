@@ -131,16 +131,17 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
   - It must name the claimed task, with an outcome the orchestrator knows.
     The task is the one the claim's own name says, and the claim must be
     live.
-  - It brings at most four files, `result.json`, the patch it names, the
-    latest review log (from the newest round with a non-empty review log,
-    matching publishing after an unchanged-tree settlement turn), and the end
-    of the last round's failing check's log (or, on a non-publishable run
-    where no check failed, the end of that round's
-    `logs/agent-<N>.steps.log`), for the [page](/modules/page.md)
-    and `show`. They are capped at `1 MiB`, `16 MiB`, `8 MiB`, and `64 KiB`
-    respectively (and `POST /v1/finish` rejects unknown JSON fields). A check or
-    step log goes only under a name a report may carry. Names are plain and
-    lowercase, so two can't be one file on macOS.
+  - It brings at most four core files (`result.json`, the patch it names, the
+    latest review log from the newest round with a non-empty review log, and
+    the end of the last round's failing check's log—or on a non-publishable run
+    where no check failed, the end of that round's `logs/agent-<N>.steps.log`)
+    plus up to ten optional `verify/*` UI verification files (`verification.json`,
+    screenshots, and flows, each capped at `4 MiB`, for at most `14` files total,
+    keeping larger MP4 recordings local) for the [page](/modules/page.md)
+    and `show`. The four core files are capped at `1 MiB`, `16 MiB`, `8 MiB`,
+    and `64 KiB` respectively (and `POST /v1/finish` rejects unknown JSON fields).
+    A check, step, or verify file goes only under a name a report may carry.
+    Names are plain and lowercase, so two can't be one file on macOS.
   - A non-publishable report with no files on a resumed claim (`Task.Resume`)
     may set `keep_outputs` (`Done.KeepOutputs`) when the worker ended without
     writing a replacement checkpoint, and every completed report with spent
@@ -182,7 +183,7 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
   deleting the temporary file.
   Once `Queue.Finish` accepts a non-`keep_outputs` report with a non-empty
   `result.json`, the server atomically archives that `result.json` (the last
-  entry, matching `keep`) and any `logs/*` files under
+  entry, matching `keep`) and any `logs/*` and `verify/*` files under
   `<outputs>/<task>/attempts/<seq>/` (mode 600) and prunes older pass archives
   beyond `10` (`maxArchivedPasses`). It never reads a path the worker's user
   controls.

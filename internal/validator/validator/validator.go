@@ -21,6 +21,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // Reviewer reviews the working tree against opts. opts.BaseSHA sets the base
@@ -88,6 +89,7 @@ type Validator struct {
 	StartedAt         time.Time
 	Baseline          *Baseline
 	Reviewer          Reviewer
+	UIVerifier        UIVerifier
 	HasMergePrep      bool
 	MergePrep         gitx.MergePrep
 	MergeHeadSHA      string
@@ -99,21 +101,26 @@ type Validator struct {
 	SeedPatch         []byte
 	SeedPatchVerified bool
 
-	OnSeedInvalidated func()
-	Exec              func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
-	StageLocalLog     func(logName string) (tail, stagedPath string)
-	StageReviewDiff   func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
-	OpenLog           func(name string) (*os.File, error)
-	Now               func() time.Time
-	Sleep             func(ctx context.Context, d time.Duration) error
-	Fence             func(label string) string
-	OnProgress        func(force bool, fn func(*task.Progress))
-	OnReviewEvent     func(ev coderabbit.Event)
+	OnSeedInvalidated   func()
+	Exec                func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
+	StageLocalLog       func(logName string) (tail, stagedPath string)
+	StageReviewDiff     func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
+	StageVerifyFeedback func(res uiverify.Result) []string
+	OpenLog             func(name string) (*os.File, error)
+	Now                 func() time.Time
+	Sleep               func(ctx context.Context, d time.Duration) error
+	Fence               func(label string) string
+	OnProgress          func(force bool, fn func(*task.Progress))
+	OnReviewEvent       func(ev coderabbit.Event)
 
 	checkFixes          int
+	verifyFixes         int
 	reviewsUsed         int
 	checkSeconds        float64
+	verifySeconds       float64
 	reviewSeconds       float64
+	verifyUsage         task.Usage
+	lastUIVerify        *uiverify.Result
 	verifiedPatch       []byte
 	verifiedFiles       []string
 	reviewedPatch       []byte
@@ -140,6 +147,15 @@ func (v *Validator) ReviewsUsed() int { return v.reviewsUsed }
 // CheckSeconds returns the cumulative seconds spent running repository setup
 // and check commands so far.
 func (v *Validator) CheckSeconds() float64 { return v.checkSeconds }
+
+// VerifySeconds returns the cumulative seconds spent running UI verification.
+func (v *Validator) VerifySeconds() float64 { return v.verifySeconds }
+
+// VerifyUsage returns the cumulative token usage spent by UI verification turns.
+func (v *Validator) VerifyUsage() task.Usage { return v.verifyUsage }
+
+// LastUIVerification returns the most recent validated UI verification result.
+func (v *Validator) LastUIVerification() *uiverify.Result { return v.lastUIVerify }
 
 // ReviewSeconds returns the cumulative seconds spent running CodeRabbit CLI
 // reviews so far.
@@ -542,6 +558,10 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 	}
 	if len(patch) > 0 {
 		v.lastVerifiedPatch, v.lastVerifiedFiles = patch, files
+	}
+
+	if uiOut := v.runUIVerifyGate(ctx, round, patch, files); uiOut != nil {
+		return *uiOut
 	}
 
 	if v.Config.CodeRabbitOff {

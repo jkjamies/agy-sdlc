@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -24,6 +25,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // shortDir is a temporary directory with a short path: a Unix socket's path
@@ -244,7 +246,7 @@ func TestTheServerTakesOnlyWellFormedReports(t *testing.T) {
 		"a hidden name":      {claim, finishRequest{Done: ok, Files: []File{{Name: ".git", Data: []byte("x")}}}},
 		"a name in capitals": {claim, finishRequest{Done: ok, Files: []File{{Name: "RESULT.JSON", Data: make([]byte, maxResultFile+1)}}}},
 		"a big result":       {claim, finishRequest{Done: ok, Files: []File{{Name: "result.json", Data: make([]byte, maxResultFile+1)}}}},
-		"too many files":     {claim, finishRequest{Done: ok, Files: slices.Repeat([]File{result}, maxFiles+1)}},
+		"too many files":     {claim, finishRequest{Done: ok, Files: slices.Repeat([]File{result}, maxReportFiles+1)}},
 		"a big check's log":  {claim, finishRequest{Done: ok, Files: []File{result, {Name: "logs/round-1-test.log", Data: make([]byte, maxTailFile+1)}}}},
 		"a big step log":     {claim, finishRequest{Done: ok, Files: []File{result, {Name: "logs/agent-1.steps.log", Data: make([]byte, maxTailFile+1)}}}},
 	} {
@@ -1135,5 +1137,62 @@ func TestRemoteAttachmentFetch(t *testing.T) {
 	}
 	if err := rem.FetchAttachment(noCtxClaim, attName, filepath.Join(t.TempDir(), "nc.png"), 1024); !Refused(err) {
 		t.Fatalf("FetchAttachment(no context) = %v, want Refused", err)
+	}
+}
+
+func TestFinishShipsAndArchivesVerifyArtifacts(t *testing.T) {
+	q, outs, sock := serve(t)
+	if err := q.Push(task.Task{ID: "UI-SHIP", Kind: task.KindNew, Repo: "r", BaseRef: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	rem := Remote{Socket: sock}
+	it, claim, ok, err := rem.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim: ok=%v err=%v", ok, err)
+	}
+	out := t.TempDir()
+	verifyDir := filepath.Join(out, "verify")
+	if err := os.MkdirAll(verifyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verifyDir, "verification.json"), []byte(`{"status":"passed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verifyDir, "after.png"), []byte("\x89PNG\r\n\x1a\npng"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verifyDir, "login.yaml"), []byte("appId: com.example\n---\n- launchApp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shots := []uiverify.ScreenshotMeta{{Path: "after.png"}, {Path: "../escape.png"}, {Path: "BAD!NAME.png"}}
+	for i := range 12 {
+		name := fmt.Sprintf("shot-%02d.png", i)
+		if err := os.WriteFile(filepath.Join(verifyDir, name), []byte("\x89PNG\r\n\x1a\npng"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shots = append(shots, uiverify.ScreenshotMeta{Path: name})
+	}
+	res := task.Result{
+		TaskID:  it.Task.ID,
+		Outcome: task.ReadyForPR,
+		UIVerification: &uiverify.Result{
+			Status: uiverify.StatusPassed,
+			Artifacts: uiverify.ArtifactManifest{
+				Screenshots: shots,
+				Flows:       []string{"login.yaml"},
+			},
+		},
+	}
+	raw, _ := json.Marshal(res)
+	if err := os.WriteFile(filepath.Join(out, layout.ResultFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rem.Finish(claim, Done{TaskID: it.Task.ID, Outcome: task.ReadyForPR, Reason: "ok"}, out); err != nil {
+		t.Fatalf("Finish = %v", err)
+	}
+	for _, rel := range []string{"out/verify/verification.json", "out/verify/after.png", "attempts/0001/verify/after.png"} {
+		if _, err := os.Stat(filepath.Join(outs, strings.ToLower(it.Task.ID), filepath.FromSlash(rel))); err != nil {
+			t.Errorf("expected shipped file %s: %v", rel, err)
+		}
 	}
 }

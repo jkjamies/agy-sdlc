@@ -341,6 +341,7 @@ const (
 	StageTriage  = "triage"
 	StagePlan    = "plan"
 	StageRun     = "run"
+	StageVerify  = "verify"
 	StageFix     = "fix"
 )
 
@@ -361,16 +362,17 @@ type Run struct {
 	// ReviewFixed records that this run looped from a local CLI review into a
 	// post-review fix round, independent of PR-thread dispositions.
 	ReviewFixed bool `json:"review_fixed,omitempty"`
-	// Stage is StageHydrate, StageRoute, StageTriage, StagePlan, StageRun (default when empty), or StageFix.
+	// Stage is StageHydrate, StageRoute, StageTriage, StagePlan, StageRun (default when empty), StageVerify, or StageFix.
 	Stage string `json:"stage,omitempty"`
 	// Mode records the worker pass mode ("implementing", "continue", or "fix round K").
 	Mode string `json:"mode,omitempty"`
 	// Why says why the run got its model, as the orchestrator chose it.
 	Why string `json:"why,omitempty"`
-	// AgentSeconds, CheckSeconds and ReviewSeconds are how long its agent,
-	// checks and CodeRabbit reviews ran.
+	// AgentSeconds, CheckSeconds, VerifySeconds and ReviewSeconds are how long
+	// its agent, checks, UI verification and CodeRabbit reviews ran.
 	AgentSeconds  float64 `json:"agent_seconds,omitempty"`
 	CheckSeconds  float64 `json:"check_seconds,omitempty"`
+	VerifySeconds float64 `json:"verify_seconds,omitempty"`
 	ReviewSeconds float64 `json:"review_seconds,omitempty"`
 }
 
@@ -398,6 +400,7 @@ type Total struct {
 	ReviewStats   task.ReviewStats `json:"review_stats,omitzero"`
 	AgentSeconds  float64          `json:"agent_seconds"`
 	CheckSeconds  float64          `json:"check_seconds"`
+	VerifySeconds float64          `json:"verify_seconds,omitempty"`
 	ReviewSeconds float64          `json:"review_seconds"`
 }
 
@@ -412,6 +415,7 @@ func (t *Total) Add(run Run) {
 	t.ReviewStats.Add(run.ReviewStats)
 	t.AgentSeconds += run.AgentSeconds
 	t.CheckSeconds += run.CheckSeconds
+	t.VerifySeconds += run.VerifySeconds
 	t.ReviewSeconds += run.ReviewSeconds
 }
 
@@ -424,6 +428,7 @@ func (t *Total) addDelta(d Total) {
 	t.ReviewStats.Add(d.ReviewStats)
 	t.AgentSeconds += d.AgentSeconds
 	t.CheckSeconds += d.CheckSeconds
+	t.VerifySeconds += d.VerifySeconds
 	t.ReviewSeconds += d.ReviewSeconds
 }
 
@@ -437,6 +442,7 @@ func (t *Total) sub(run Run) {
 	t.ReviewStats = subReviewStats(t.ReviewStats, run.ReviewStats)
 	t.AgentSeconds = max(t.AgentSeconds-run.AgentSeconds, 0)
 	t.CheckSeconds = max(t.CheckSeconds-run.CheckSeconds, 0)
+	t.VerifySeconds = max(t.VerifySeconds-run.VerifySeconds, 0)
 	t.ReviewSeconds = max(t.ReviewSeconds-run.ReviewSeconds, 0)
 }
 
@@ -490,6 +496,7 @@ func (r *Record) UpsertRun(run Run) {
 	rs, deltaRS := mergeReviewStats(prev.ReviewStats, run.ReviewStats)
 	agentSec := max(prev.AgentSeconds, run.AgentSeconds)
 	checkSec := max(prev.CheckSeconds, run.CheckSeconds)
+	verifySec := max(prev.VerifySeconds, run.VerifySeconds)
 	reviewSec := max(prev.ReviewSeconds, run.ReviewSeconds)
 
 	merged := prev
@@ -499,6 +506,7 @@ func (r *Record) UpsertRun(run Run) {
 	merged.ReviewFixed = prev.ReviewFixed || run.ReviewFixed
 	merged.AgentSeconds = agentSec
 	merged.CheckSeconds = checkSec
+	merged.VerifySeconds = verifySec
 	merged.ReviewSeconds = reviewSec
 	merged.InProgress = run.InProgress
 	if run.Outcome != "" {
@@ -549,6 +557,7 @@ func (r *Record) UpsertRun(run Run) {
 		ReviewStats:   deltaRS,
 		AgentSeconds:  agentSec - prev.AgentSeconds,
 		CheckSeconds:  checkSec - prev.CheckSeconds,
+		VerifySeconds: verifySec - prev.VerifySeconds,
 		ReviewSeconds: reviewSec - prev.ReviewSeconds,
 	}
 	r.Total.addDelta(delta)
@@ -668,6 +677,7 @@ func clampRun(run Run) Run {
 	run.ReviewStats = clampReviewStats(run.ReviewStats)
 	run.AgentSeconds = clampSeconds(run.AgentSeconds)
 	run.CheckSeconds = clampSeconds(run.CheckSeconds)
+	run.VerifySeconds = clampSeconds(run.VerifySeconds)
 	run.ReviewSeconds = clampSeconds(run.ReviewSeconds)
 	return run
 }

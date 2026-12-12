@@ -28,6 +28,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
@@ -608,8 +609,13 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 	// The config's secret files are asked for as each task starts: the
 	// page saves a Jira token, and the sources are read each pass, without
 	// a restart.
+	var verifierCfg *uiverify.GlobalConfig
+	if c, cerr := loadConfig(e.orchPath); cerr == nil {
+		verifierCfg = c.Verifier
+	}
 	w := worker.Worker{Layout: ly, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.loginPath), MoreSecrets: e.configSecrets,
 		AttachmentFetcher: hydrator.Store{Root: filepath.Join(dirs.Own, "context")}.FetchAttachment,
+		Verifier:          verifierCfg,
 		Logf: func(format string, args ...any) {
 			logLine(os.Stderr, "worker: "+format, args...)
 		}}

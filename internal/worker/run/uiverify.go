@@ -1,0 +1,163 @@
+package run
+
+import (
+	"cmp"
+	"context"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
+	"github.com/jkjamies/agy-sdlc/internal/validator/validator"
+	"github.com/jkjamies/agy-sdlc/internal/verifier/driver"
+	"github.com/jkjamies/agy-sdlc/internal/verifier/verifier"
+	"github.com/jkjamies/agy-sdlc/internal/worker/workspace"
+)
+
+// MakeVerifyDir creates a task-scoped read-only staging directory under /tmp
+// for UI verification failure screenshots handed to coding fix turns.
+func MakeVerifyDir() (string, error) {
+	return workspace.MakeVerifyDir()
+}
+
+// runnerUIVerifier adapts internal/verifier/verifier onto validator.UIVerifier,
+// keeping a single driver.Session open across Verify #1 -> Fix Round -> Verify #2
+// and closing it (shutting down the simulator/emulator only if booted by the
+// harness) when the task run finishes.
+type runnerUIVerifier struct {
+	t        task.Task
+	cfg      repoconfig.Config
+	global   uiverify.GlobalConfig
+	checkout string
+	outDir   string
+	lockDir  string
+	sandbox  bool
+	fence    func(label string) string
+
+	openSessionFn func(context.Context, driver.SessionConfig) (*driver.Session, error)
+	verifyFn      func(context.Context, verifier.Request) (verifier.Response, error)
+
+	mu   sync.Mutex
+	sess *driver.Session
+}
+
+func (u *runnerUIVerifier) verifyDir() string {
+	return filepath.Join(u.outDir, "verify")
+}
+
+func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyRequest) (validator.UIVerifyResponse, error) {
+	uv := u.cfg.UIVerify
+	if uv == nil || !uv.Enabled() {
+		return validator.UIVerifyResponse{}, nil
+	}
+	sess, err := u.ensureSession(ctx, uv)
+	if err != nil {
+		return validator.UIVerifyResponse{}, err
+	}
+
+	model := cmp.Or(u.t.VerifyModel, uv.Model, task.DefaultVerifyModel)
+	recordVideo := u.global.EffectiveRecordVideo()
+	if uv.RecordVideo != nil {
+		recordVideo = *uv.RecordVideo
+	}
+	allowedTools := u.effectiveTools(uv)
+	_, _, _, defTimeout := u.global.Limits.EffectiveLimits()
+	timeout := uv.EffectiveTimeout(defTimeout)
+
+	vdir := u.verifyDir()
+	_ = os.MkdirAll(vdir, layout.DirMode)
+
+	verifyFn := u.verifyFn
+	if verifyFn == nil {
+		v := verifier.Verifier{Fence: u.fence}
+		verifyFn = v.Verify
+	}
+	resp, err := verifyFn(ctx, verifier.Request{
+		TaskID:           u.t.ID,
+		TicketKey:        u.t.Ticket.Key,
+		TicketTitle:      u.t.Ticket.Title,
+		TicketSummary:    u.t.Ticket.Body,
+		Plan:             req.Plan,
+		ReviewDeltas:     req.ReviewDeltas,
+		CheckoutDir:      u.checkout,
+		VerifyDir:        vdir,
+		Provider:         uv.Provider,
+		Platform:         uv.Platform,
+		Device:           uv.Device,
+		Model:            model,
+		Attempt:          req.Attempt,
+		Timeout:          timeout,
+		AllowRunScript:   uv.AllowRunScript,
+		StrictDeviations: uv.StrictDeviations,
+		RecordVideo:      recordVideo,
+		AllowedTools:     allowedTools,
+		Limits:           u.global.Limits,
+		Session:          sess,
+		Target: driver.TargetConfig{
+			AppID:      uv.AppID,
+			Build:      uv.Build,
+			Install:    uv.Install,
+			Start:      uv.Start,
+			ReadyCheck: uv.ReadyCheck,
+			Teardown:   uv.Teardown,
+			Env:        u.cfg.Env,
+			Timeout:    timeout,
+		},
+	})
+	if err != nil {
+		return validator.UIVerifyResponse{}, err
+	}
+	return validator.UIVerifyResponse{
+		Result: resp.Result,
+		Usage: task.Usage{
+			Input:     resp.Usage.InputTokens,
+			Output:    resp.Usage.OutputTokens,
+			Thinking:  resp.Usage.ThinkingTokens,
+			CacheRead: resp.Usage.CacheReadTokens,
+		},
+		Elapsed: resp.Elapsed,
+	}, nil
+}
+
+func (u *runnerUIVerifier) ensureSession(ctx context.Context, uv *repoconfig.UIVerifyConfig) (*driver.Session, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.sess != nil {
+		return u.sess, nil
+	}
+	openFn := u.openSessionFn
+	if openFn == nil {
+		openFn = driver.OpenSession
+	}
+	sess, err := openFn(ctx, driver.SessionConfig{
+		Provider: uv.Provider,
+		Platform: uv.Platform,
+		Device:   uv.Device,
+		LockDir:  u.lockDir,
+		Sandbox:  u.sandbox,
+		Limits:   u.global.Limits,
+		CloseDir: u.verifyDir(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	u.sess = sess
+	return sess, nil
+}
+
+func (u *runnerUIVerifier) Close(ctx context.Context) {
+	u.mu.Lock()
+	sess := u.sess
+	u.sess = nil
+	u.mu.Unlock()
+	if sess != nil {
+		_ = sess.Close(ctx)
+	}
+}
+
+func (u *runnerUIVerifier) effectiveTools(uv *repoconfig.UIVerifyConfig) []string {
+	return u.global.EffectiveTools(uv.MCPServer)
+}

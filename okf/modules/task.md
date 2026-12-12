@@ -196,6 +196,7 @@ has no ID, a duplicate ID across `threads`/`checks`/`comments`, a non-positive
 | `model` | the model the rounds ran on, as agy resolved the name it was given: its `id`, `label` and `effort`; left out when agy didn't say |
 | `rounds` | per round: the conversation ID, `context_reset` (whether the round started in a fresh conversation after crossing `reset_context_tokens`), the agent's status and outcome, `agent_log` (`logs/agent-<N>.steps.log`), denied tools, changed files, each check with its log, the review summary, the verdict, seconds, `context_tokens` (latest single-step active context window `input_tokens + cache_read_tokens` from `step_update`), and `tokens`: the budget's count, input plus output, and its `usage`, by kind, as agy reported it |
 | `reviews_used`, `review_skipped_reason`, `total_tokens` | what the task cost, plus optional `review_skipped_reason` (`"low_risk"` or `"resolve"`) when a `ready_for_pr` run intentionally skipped the local CodeRabbit CLI review without holding as `unreviewed` |
+| `ui_verification`, `verify_seconds`, `verify_usage` | final validated `*uiverify.Result` (`HasUIVerificationHold()`), wall-clock seconds, and token usage from blind UI verification turns (`Result.Usage()` sums `Rounds` plus `VerifyUsage`); `Task.VerifyModel` carries the chosen verifier model validated by `ValidModel` |
 | `review_stats` | integer-only `ReviewStats` (`cli_reviews`, `pr_reviews`, `critical`, `major`, `minor`, `nitpick`, `accepted`, `rejected`, `escalated`) recorded for the single local CLI review pass in [run](/workflows/run.md) using normalized severities (`NormalizeSeverity`), computing `accepted` from `fixed` verdicts once post-fix checks pass without untrusted finding text |
 | `threads` | for a resolve task, each thread's `id`, `comment_id`, `verdict` (`fixed`, `invalid` or `needs_person`, the last for one that is empty or none of these) and the agent's `note`: what it changed, why the thread is mistaken, or what a person must decide |
 | `failed_checks` | for a resolve task, the agent's answer to each failing check, by its `id`, with its `verdict` and `note`, as for a thread: `invalid` for a failure that isn't the change's doing |
@@ -212,7 +213,8 @@ ended without replacing the prior checkpoint in `out/`, so
 [worker](/modules/worker.md) reports `Done.KeepOutputs` instead of shipping or
 re-counting the preserved `result.json` ([run package](/modules/run.md)).
 `Result.Usage()` sums clamped non-negative `Usage` (`input_tokens`,
-`output_tokens`, `thinking_tokens`, `cache_read_tokens`) across `Result.Rounds`.
+`output_tokens`, `thinking_tokens`, `cache_read_tokens`) across `Result.Rounds`
+plus `Result.VerifyUsage`.
 `IsPreCheckInfraFailure(reason, res, haveRes)` classifies whether a failed pass
 ended from a pre-check runner, setup, or agent-process failure (missing result,
 zero rounds without a `"saved patch"` reason, or a final round with no
@@ -229,7 +231,7 @@ Live progress types, stage constants, and clipping helpers live in
   while [run](/modules/run.md) executes (`task_id`, `repo`, `issued`, `resume`,
   `mode` from
   `Task.PassMode()`, resolved `model`, `stage` across `cloning`, `setup`,
-  `agent`, `checks`, `review`; `round`, `max_rounds`, `agent_reason`,
+  `agent`, `checks`, `verifying` (`StageVerify`), `review`; `round`, `max_rounds`, `agent_reason`,
   `conversation_id`, current step `step_index`/`step_state`/`step_tool`/`step_target`/`step_breadcrumb`,
   active log relative path `active_log`, active check progress
   `check_index`/`check_total`/`current_check`/`round_checks`, CodeRabbit
@@ -251,8 +253,8 @@ Live progress types, stage constants, and clipping helpers live in
   `reviews_used`, cumulative `review_stats`, `check_fixes`/`max_check_fixes`,
   `total_tokens`/`max_tokens`, cumulative `usage`, current-round
   `round_tokens`/`round_usage`, optional single-step `last_step_usage`, and cumulative `agent_seconds`, `check_seconds`,
-  and `review_seconds`). Flushed atomically at the end of every agent turn, check
-  phase, and CodeRabbit review pass, and removed once `result.json` is written.
+  `verify_seconds`, and `review_seconds`). Flushed atomically at the end of every agent turn, check
+  phase, UI verification pass, and CodeRabbit review pass, and removed once `result.json` is written.
 - **`PlanProgress`:** the atomic live snapshot written under
   `<state>/plans/<record-id>.progress.json` while [planner](/modules/planner.md)
   runs `routing`, `hydrating` (`StageHydrating`), `triaging`, or `planning`,
