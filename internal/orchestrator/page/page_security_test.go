@@ -44,6 +44,7 @@ func TestSecurityHeadersAndGuards(t *testing.T) {
 			"default-src 'none'",
 			"script-src 'self'",
 			"style-src 'self'",
+			"media-src 'self'",
 			"frame-ancestors 'none'",
 			"base-uri 'none'",
 		} {

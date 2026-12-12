@@ -172,6 +172,7 @@ export interface ApiUsageLine {
   reviewStats: ApiReviewStats;
   agentSeconds: number;
   checkSeconds: number;
+  verifySeconds?: number;
   reviewSeconds: number;
 }
 
@@ -287,6 +288,7 @@ export interface ApiRun {
   reviewStats: ApiReviewStats;
   agentSeconds: number;
   checkSeconds: number;
+  verifySeconds?: number;
   reviewSeconds: number;
 }
 
@@ -297,6 +299,7 @@ export interface ApiTotal {
   reviewStats: ApiReviewStats;
   agentSeconds: number;
   checkSeconds: number;
+  verifySeconds?: number;
   reviewSeconds: number;
 }
 
@@ -603,6 +606,64 @@ export interface ApiPastPass {
   missing: string[];
 }
 
+export interface ApiVerificationScenario {
+  id: string;
+  title: string;
+  kind: string;
+  preconditions: string[];
+  steps: string[];
+  expected: string[];
+}
+
+export interface ApiVerificationPlan {
+  summary: string;
+  scenarios: ApiVerificationScenario[];
+  notes: string[];
+}
+
+export interface ApiVerificationCriterion {
+  id: string;
+  status: string;
+  observed: string;
+  deviation: string;
+  evidenceFiles: string[];
+  executedFlow: string;
+}
+
+export interface ApiVerificationScreenshot {
+  path: string;
+  url: string;
+  label: string;
+  capturedBy: string;
+  bytes: number;
+}
+
+export interface ApiVerificationFlow {
+  path: string;
+  url: string;
+}
+
+export interface ApiVerificationResult {
+  provider: string;
+  platform: string;
+  phase: string;
+  status: string;
+  summary: string;
+  modelId: string;
+  elapsedSeconds: number;
+  warnings: string[];
+  criteria: ApiVerificationCriterion[];
+  videoUrl: string;
+  videoBytes: number;
+  screenshots: ApiVerificationScreenshot[];
+  flows: ApiVerificationFlow[];
+}
+
+export interface ApiVerificationView {
+  plan?: ApiVerificationPlan;
+  result?: ApiVerificationResult;
+}
+
 export interface ApiRecordResponse {
   row: ApiRecordRow;
   history: ApiEvent[];
@@ -617,6 +678,7 @@ export interface ApiRecordResponse {
   checkHistory?: ApiCheckHistory;
   reviewHistory?: ApiReviewHistory;
   patchStats?: ApiPatchStats;
+  verification?: ApiVerificationView;
   problem: string;
   progressProblem: string;
   liveRefresh: boolean;
@@ -743,16 +805,58 @@ export interface ApiRepoState {
   intakeSummary: string;
   codeRabbitLabel: string;
   codeRabbitClass: string;
+  uiVerify?: ApiRepoUIVerify;
+}
+
+export interface ApiRepoUIVerify {
+  enabled: boolean;
+  provider: string;
+  platform: string;
+  mode: string;
+  appId: string;
+  url: string;
+  device: string;
+  mcpServer: string;
+  build: string;
+  install: string;
+  start: string;
+  readyCheck: string;
+  teardown: string;
+  recordVideo: string;
+  strictDeviations: boolean;
+  maxVerifyFixes: string;
+  timeout: string;
+  model: string;
 }
 
 export interface ApiAgentModelState {
   default: string;
   plan: string;
   hydrator: string;
+  verify?: string;
   builtin: string;
   builtinPlan: string;
   builtinHydrator: string;
+  builtinVerify?: string;
   rules: string;
+}
+
+export interface ApiVerifierState {
+  mcpServer: string;
+  defaultMcpServer: string;
+  allowedTools: string;
+  defaultTools: string[];
+  usingDefaultTools: boolean;
+  recordVideo: boolean;
+  defaultMode: string;
+  maxVideoMb: string;
+  maxScreenshotMb: string;
+  maxScreenshots: string;
+  defaultTimeout: string;
+  defaultMaxVideoMb: number;
+  defaultMaxShotMb: number;
+  defaultMaxShots: number;
+  defaultTimeoutLabel: string;
 }
 
 export interface ApiHydratorMCPTool {
@@ -838,6 +942,7 @@ export interface ApiSetupResponse {
   repoCounts: ApiRepoCounts;
   agent: ApiAgentModelState;
   hydrator: ApiHydratorState;
+  verifier?: ApiVerifierState;
   schedules: ApiScheduleState[];
   agy: ApiAgyState;
   problem: string;

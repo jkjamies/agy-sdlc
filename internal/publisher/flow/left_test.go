@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // writeOut writes files, by their names under out.
@@ -654,5 +655,37 @@ func TestLatestAttemptResultMatchesIssuedAndConfinesSymlinks(t *testing.T) {
 	}
 	if _, _, err := d.LatestAttemptResult("KW-SYM-INROOT-ATT", t2); err == nil {
 		t.Fatal("LatestAttemptResult followed in-root symlinked attempts directory")
+	}
+}
+
+func TestVerifyDirAndLeftUIVerification(t *testing.T) {
+	t.Parallel()
+	d := dirsFor(t)
+	if got := d.VerifyDir("../bad"); got != "" {
+		t.Fatalf("VerifyDir(unsafe) = %q; want empty", got)
+	}
+	wantDir := filepath.Join(d.out("KW-30"), "verify")
+	if got := d.VerifyDir("KW-30"); got != wantDir {
+		t.Fatalf("VerifyDir(KW-30) = %q; want %q", got, wantDir)
+	}
+
+	out := d.out("KW-30")
+	writeResult(t, out, task.Result{
+		TaskID:        "KW-30",
+		Outcome:       task.ReadyForPR,
+		VerifySeconds: 14.2,
+		UIVerification: &uiverify.Result{
+			Provider: "maestro",
+			Platform: "ios",
+			Status:   uiverify.StatusPassed,
+			Summary:  "Passed cleanly",
+		},
+	})
+	l, err := d.Left("KW-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.VerifySeconds != 14.2 || l.UIVerification == nil || l.UIVerification.Status != uiverify.StatusPassed {
+		t.Fatalf("Left UI verification = %+v (seconds=%v)", l.UIVerification, l.VerifySeconds)
 	}
 }

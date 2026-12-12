@@ -1,0 +1,267 @@
+import { useEffect, useState } from "react";
+import { ApiClient, ApiError } from "../../api/client";
+import type { ApiRepoState, ApiRepoUIVerify } from "../../api/types";
+import { SetupSwitch } from "./SetupSwitch";
+
+interface RepoUIVerifyTabProps {
+  client: ApiClient;
+  repo: ApiRepoState;
+  onToast: (tone: "ok" | "error", message: string) => void;
+  onRefresh: () => void;
+}
+
+function emptyVerify(uv?: ApiRepoUIVerify): ApiRepoUIVerify {
+  return {
+    enabled: uv?.enabled ?? false,
+    provider: uv?.provider ?? "",
+    platform: uv?.platform ?? "",
+    mode: uv?.mode ?? "",
+    appId: uv?.appId ?? "",
+    url: uv?.url ?? "",
+    device: uv?.device ?? "",
+    mcpServer: uv?.mcpServer ?? "",
+    build: uv?.build ?? "",
+    install: uv?.install ?? "",
+    start: uv?.start ?? "",
+    readyCheck: uv?.readyCheck ?? "",
+    teardown: uv?.teardown ?? "",
+    recordVideo: uv?.recordVideo || "inherit",
+    strictDeviations: uv?.strictDeviations ?? false,
+    maxVerifyFixes: uv?.maxVerifyFixes ?? "",
+    timeout: uv?.timeout ?? "",
+    model: uv?.model ?? "",
+  };
+}
+
+export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVerifyTabProps) {
+  const [form, setForm] = useState<ApiRepoUIVerify>(() => emptyVerify(repo.uiVerify));
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setForm(emptyVerify(repo.uiVerify));
+  }, [repo.name, repo.uiVerify]);
+
+  const submit = async (off: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await client.postSetup("repo/verify", {
+        repo: repo.name,
+        off,
+        provider: form.provider,
+        platform: form.platform,
+        mode: form.mode,
+        appId: form.appId,
+        url: form.url,
+        device: form.device,
+        mcpServer: form.mcpServer,
+        build: form.build,
+        install: form.install,
+        start: form.start,
+        readyCheck: form.readyCheck,
+        teardown: form.teardown,
+        recordVideo: form.recordVideo,
+        strictDeviations: form.strictDeviations,
+        maxVerifyFixes: form.maxVerifyFixes,
+        timeout: form.timeout,
+        model: form.model,
+      });
+      onToast("ok", res.message || `Updated UI verification for ${repo.name}.`);
+      onRefresh();
+    } catch (err) {
+      onToast("error", err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 text-xs" data-testid="drawer-uiverify-tab">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Provider</span>
+          <select
+            disabled={busy}
+            className="field-input w-full text-xs"
+            value={form.provider}
+            onChange={(e) => setForm((f) => ({ ...f, provider: e.target.value }))}
+          >
+            <option value="">Off</option>
+            <option value="maestro">maestro</option>
+            <option value="playwright">playwright</option>
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Platform</span>
+          <select
+            disabled={busy}
+            className="field-input w-full text-xs"
+            value={form.platform}
+            onChange={(e) => setForm((f) => ({ ...f, platform: e.target.value }))}
+          >
+            <option value="">Select…</option>
+            <option value="ios">ios</option>
+            <option value="android">android</option>
+            <option value="web">web</option>
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Mode</span>
+          <select
+            disabled={busy}
+            className="field-input w-full text-xs"
+            value={form.mode}
+            onChange={(e) => setForm((f) => ({ ...f, mode: e.target.value }))}
+          >
+            <option value="">Inherit global</option>
+            <option value="gate">gate</option>
+            <option value="advisory">advisory</option>
+            <option value="off">off</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">App ID (iOS / Android)</span>
+          <input
+            type="text"
+            disabled={busy}
+            placeholder="com.example.app"
+            className="field-input w-full font-mono text-xs"
+            value={form.appId}
+            onChange={(e) => setForm((f) => ({ ...f, appId: e.target.value }))}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Target URL (web)</span>
+          <input
+            type="text"
+            disabled={busy}
+            placeholder="http://127.0.0.1:3000"
+            className="field-input w-full font-mono text-xs"
+            value={form.url}
+            onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Device name / UDID</span>
+          <input
+            type="text"
+            disabled={busy}
+            placeholder="Auto-detect booted device"
+            className="field-input w-full font-mono text-xs"
+            value={form.device}
+            onChange={(e) => setForm((f) => ({ ...f, device: e.target.value }))}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">MCP server override</span>
+          <input
+            type="text"
+            disabled={busy}
+            placeholder="Inherit global"
+            className="field-input w-full font-mono text-xs"
+            value={form.mcpServer}
+            onChange={(e) => setForm((f) => ({ ...f, mcpServer: e.target.value }))}
+          />
+        </label>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Max verify fixes (def 1)</span>
+          <input
+            type="text"
+            disabled={busy}
+            placeholder="1"
+            className="field-input w-full font-mono text-xs"
+            value={form.maxVerifyFixes}
+            onChange={(e) => setForm((f) => ({ ...f, maxVerifyFixes: e.target.value }))}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Timeout (e.g. 15m)</span>
+          <input
+            type="text"
+            disabled={busy}
+            placeholder="Inherit global"
+            className="field-input w-full font-mono text-xs"
+            value={form.timeout}
+            onChange={(e) => setForm((f) => ({ ...f, timeout: e.target.value }))}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="font-semibold text-[var(--muted)]">Record video</span>
+          <select
+            disabled={busy}
+            className="field-input w-full text-xs"
+            value={form.recordVideo}
+            onChange={(e) => setForm((f) => ({ ...f, recordVideo: e.target.value }))}
+          >
+            <option value="inherit">Inherit global</option>
+            <option value="true">Always record</option>
+            <option value="false">Disable recording</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="surface-card p-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-semibold">Strict deviations</div>
+          <p className="text-[11px] text-[var(--muted)] mt-0.5">
+            Hold PR as draft whenever any scenario passes with a deviation from the upfront plan.
+          </p>
+        </div>
+        <SetupSwitch
+          checked={form.strictDeviations}
+          disabled={busy}
+          label="Strict deviations"
+          onCheckedChange={(on) => setForm((f) => ({ ...f, strictDeviations: on }))}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-2.5">
+        {(
+          [
+            ["build", "Build commands (one argv command per line)"],
+            ["install", "Install commands"],
+            ["start", "Start commands"],
+            ["readyCheck", "Ready-check commands"],
+            ["teardown", "Teardown commands"],
+          ] as Array<[keyof ApiRepoUIVerify, string]>
+        ).map(([field, label]) => (
+          <label key={field} className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">{label}</span>
+            <textarea
+              rows={2}
+              disabled={busy}
+              className="field-input w-full font-mono text-xs"
+              value={String(form[field] ?? "")}
+              onChange={(e) => setForm((f) => ({ ...f, [field]: e.target.value }))}
+            />
+          </label>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--line)]">
+        <button
+          type="button"
+          className="btn btn-sm btn-danger"
+          disabled={busy}
+          onClick={() => void submit(true)}
+        >
+          Disable UI Verify
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={busy}
+          onClick={() => void submit(false)}
+        >
+          Save UI Verify
+        </button>
+      </div>
+    </div>
+  );
+}

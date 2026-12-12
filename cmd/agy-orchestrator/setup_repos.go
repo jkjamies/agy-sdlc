@@ -494,7 +494,7 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 // rules together, as the form holds them, as model set does.
 func (s *setup) AgentModel(f page.AgentModelForm) (string, error) {
 	rules := strings.Split(f.Rules, "\n")
-	return s.e.setAgentModel(agentModelChange{Default: &f.Default, Plan: &f.Plan, Hydrator: &f.Hydrator, Rules: &rules})
+	return s.e.setAgentModel(agentModelChange{Default: &f.Default, Plan: &f.Plan, Hydrator: &f.Hydrator, Verify: &f.Verify, Rules: &rules})
 }
 
 // AgyModels lists the models agy can run, as model list does.

@@ -14,7 +14,7 @@ import (
 //go:embed all:dist
 var spaDistFS embed.FS
 
-const spaCSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+const spaCSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 // spaRoute serves the embedded TypeScript SPA at /<key>/, /<key>/assets/*,
 // and valid client-side navigation routes behind ServeHTTP's Host and

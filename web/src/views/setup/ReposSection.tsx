@@ -4,6 +4,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { RefreshCw, Search, Settings2, Star, X } from "lucide-react";
 import { ApiClient, ApiError } from "../../api/client";
 import type { ApiGitHubAccount, ApiRepoState, ApiSetupResponse } from "../../api/types";
+import { RepoUIVerifyTab } from "./RepoUIVerifyTab";
 import { SetupSwitch } from "./SetupSwitch";
 
 const NEEDS_ACCOUNT_FILTER = "_needs-account";
@@ -63,7 +64,9 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
   const [bindSelections, setBindSelections] = useState<Record<string, string>>({});
 
   const [drawerRepoName, setDrawerRepoName] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<"general" | "coderabbit" | "limits">("general");
+  const [drawerTab, setDrawerTab] = useState<"general" | "coderabbit" | "limits" | "uiverify">(
+    "general",
+  );
   const [draft, setDraft] = useState<RepoDraft | null>(null);
   const drawerSessionRef = useRef(0);
   const [toggleOverrides, setToggleOverrides] = useState<
@@ -475,10 +478,10 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                   <Tabs.Root
                     value={drawerTab}
                     onValueChange={(v) =>
-                      setDrawerTab(v as "general" | "coderabbit" | "limits")
+                      setDrawerTab(v as "general" | "coderabbit" | "limits" | "uiverify")
                     }
                   >
-                    <Tabs.List className="flex items-center gap-1.5 border-b border-[var(--line)] pb-2.5 mb-4">
+                    <Tabs.List className="flex flex-wrap items-center gap-1.5 border-b border-[var(--line)] pb-2.5 mb-4">
                       <Tabs.Trigger
                         value="general"
                         className={drawerTab === "general" ? "btn btn-sm btn-primary" : "btn btn-sm"}
@@ -498,6 +501,17 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                         className={drawerTab === "limits" ? "btn btn-sm btn-primary" : "btn btn-sm"}
                       >
                         Limits &amp; Spend
+                      </Tabs.Trigger>
+                      <Tabs.Trigger
+                        value="uiverify"
+                        className={
+                          drawerTab === "uiverify" ? "btn btn-sm btn-primary" : "btn btn-sm"
+                        }
+                      >
+                        UI Verify
+                        {drawerRepo.uiVerify?.enabled ? (
+                          <span className="pill pill-done ml-1">on</span>
+                        ) : null}
                       </Tabs.Trigger>
                     </Tabs.List>
 
@@ -691,6 +705,15 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                           </div>
                         ))}
                       </div>
+                    </Tabs.Content>
+
+                    <Tabs.Content value="uiverify" className="space-y-3">
+                      <RepoUIVerifyTab
+                        client={client}
+                        repo={drawerRepo}
+                        onToast={onToast}
+                        onRefresh={onRefresh}
+                      />
                     </Tabs.Content>
                   </Tabs.Root>
                 </div>

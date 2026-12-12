@@ -36,8 +36,8 @@ build run outputs, live progress, round histories, and patch diffs,
 `addressing.go` builds stacked addressing row views with deterministic hashed
 disclosure keys,
 `workflow.go`/`workflow_stages.go`/`workflow_hydrator.go`/`workflow_worker.go`/`workflow_cycles.go`
-derive the semantic workflow graph, `api.go`/`api_board.go`/`api_record.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
-expose the loopback JSON and Server-Sent Events (SSE) API under `/<key>/api/*`,
+derive the semantic workflow graph, `api.go`/`api_board.go`/`api_record.go`/`api_verify.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
+expose the loopback JSON, confined verification-media, and Server-Sent Events (SSE) API under `/<key>/api/*`,
 and `spa.go` embeds the TypeScript SPA built from `web/` into `dist/`
 (`//go:embed all:dist`, served at `/<key>/` and `/<key>/assets/*`, redirecting
 legacy `/<key>/v2*` paths to `/<key>/*`). Legacy server-rendered Go HTML
@@ -145,12 +145,21 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   banner.
 - **A record's unified workspace (`/<key>/record/<ID>` and `/<key>/record/<ID>/left`):**
   merges the record overview, plan/discussion, runs/review telemetry, history
-  timeline, dynamic workflow diagram, live progress, checks/review rounds, patch
-  diff, and multi-pass archive into a single 5-tab Radix workspace
-  (`Workflow & Live`, `Overview & Plan`, `Checks & Review`, `Patch Diff`,
-  `Passes`) backed by `GET /<key>/api/records/<ID>`. Deep links to
-  `/<key>/record/<ID>#plan` open `Overview & Plan`, and `/<key>/record/<ID>/left`
-  opens `Workflow & Live`. The sticky workspace header displays its ticket and
+  timeline, dynamic workflow diagram, live progress, checks/review rounds, UI
+  verification artifacts, patch diff, and multi-pass archive into a single
+  Radix workspace (`Workflow & Live`, `Overview & Plan`, `Checks & Review`,
+  optional `Verification`, `Patch Diff`, `Passes`) backed by
+  `GET /<key>/api/records/<ID>`. Deep links to `/<key>/record/<ID>#plan` open
+  `Overview & Plan`, `/<key>/record/<ID>#verification` opens `Verification`,
+  and `/<key>/record/<ID>/left` opens `Workflow & Live`. When a record carries
+  an upfront `VerificationPlan` or post-edit `UIVerification` result (read from
+  `RunLeft` or confined `os.OpenRoot` fallback to `verify/verification.json` on
+  unpruned records), the **Verification** tab (`RecordVerificationTab.tsx`)
+  displays an explicit automated non-sign-off banner, provider/platform/model/
+  duration metadata, deviations callout, harness warnings, per-criterion
+  verdicts, an inline `<video controls preload="metadata">` player, screenshot
+  gallery with Radix Dialog lightbox, Maestro flow links, and the upfront plan
+  scenarios, all scrubbed via `plain()` and `secretscan`. The sticky workspace header displays its ticket and
   pull request links, identity badge (`OWNER/REPO` and `@owner`), live status
   pill (or `retrying in <d>`), contextual actions, and an inline model override
   control (**Use it from the next run** / **Let rules choose** via
@@ -285,11 +294,13 @@ without reloading or losing scroll position.
 
 *Why strict asset-only CSP and zero inline code:* `spa.go` serves `dist/` under
 `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self';
-img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors
-'none'; base-uri 'none'` with zero `unsafe-inline` and zero `unsafe-eval`. Tests
-(`spa_test.go`, `page_security_test.go`, `browser_test.go`) verify strict CSP
-headers, zero `dangerouslySetInnerHTML`, zero inline `style={{}}` attributes in
-`web/src/`, and real headless Chrome execution with zero CSP violations.
+img-src 'self' data:; media-src 'self'; font-src 'self'; form-action 'self';
+frame-ancestors 'none'; base-uri 'none'` with zero `unsafe-inline` and zero
+`unsafe-eval` (`media-src 'self'` permits local `<video controls>` playback from
+the confined `/verify-media/` endpoint). Tests (`spa_test.go`,
+`page_security_test.go`, `browser_test.go`) verify strict CSP headers, zero
+`dangerouslySetInnerHTML`, zero inline `style={{}}` attributes in `web/src/`,
+and real headless Chrome execution with zero CSP violations.
 
 ## What the owner can do on it
 
@@ -330,20 +341,22 @@ the page never says nothing was done of one that ran.
 ## Setup
 
 The tabbed Setup workspace (`/<key>/setup/<section>` — `repos`, `github`, `jira`,
-`models`, `hydrator`, `schedules`, `notifications`, `system`) does what the setup
-CLI commands do through the same code, backed by `GET /<key>/api/setup` and
-`POST /<key>/api/setup/*` JSON endpoints, so a machine sets up from either one,
-`init` and `start` aside: the configs, the login and the token files in
-`~/.agy-sdlc`, and `agy`'s rules ([Running it](/tooling/operations.md)). It keeps
-nothing of its own but a GitHub login under way.
+`models`, `hydrator`, `verifier`, `schedules`, `notifications`, `system`) does
+what the setup CLI commands do through the same code, backed by
+`GET /<key>/api/setup` and `POST /<key>/api/setup/*` JSON endpoints, so a
+machine sets up from either one, `init` and `start` aside: the configs, the
+login and the token files in `~/.agy-sdlc`, and `agy`'s rules
+([Running it](/tooling/operations.md)). It keeps nothing of its own but a GitHub
+login under way.
 
 | Section | What it shows | What it does |
 |---|---|---|
-| Repositories (`repos`) | each repository from `orchestrator.json` and configured GitHub accounts, filtered by `Set up` / `Starred` / `All`, a categorized Account / Owner dropdown (`All accounts`, each configured account, and `Needs account` (`_needs-account`)), and live substring search; each card displays `OWNER/REPO`, bound account pill (or inline 1-click **Bind** selector for ambiguous/unbound repos), inline **Star**, **Issues**, and **CodeRabbit** switches, and a **Settings** trigger opening a 3-tab slide-over drawer (`General`, `Checks & Review`, `Budgets & Caps`) | **Star** (`api/setup/star`, inferring checks on GitHub for unconfigured repos), **Bind** (`api/setup/repo/account`), **Issues** (`api/setup/tickets`), **CodeRabbit** / **Deep** / **Verify** (`api/setup/coderabbit`, `api/setup/coderabbit-deep`, `api/setup/coderabbit-verify`), **Save settings** (`api/setup/repo`), and **Infer toolchain** (`api/setup/infer`) matching `repo star`/`set`/`issues`/`coderabbit`/`infer` ([repoconfig](/modules/repoconfig.md)) |
+| Repositories (`repos`) | each repository from `orchestrator.json` and configured GitHub accounts, filtered by `Set up` / `Starred` / `All`, a categorized Account / Owner dropdown (`All accounts`, each configured account, and `Needs account` (`_needs-account`)), and live substring search; each card displays `OWNER/REPO`, bound account pill (or inline 1-click **Bind** selector for ambiguous/unbound repos), inline **Star**, **Issues**, and **CodeRabbit** switches, and a **Settings** trigger opening a 4-tab slide-over drawer (`General`, `Checks & Review`, `Budgets & Caps`, `UI Verify`) | **Star** (`api/setup/star`, inferring checks on GitHub for unconfigured repos), **Bind** (`api/setup/repo/account`), **Issues** (`api/setup/tickets`), **CodeRabbit** / **Deep** / **Verify** (`api/setup/coderabbit`, `api/setup/coderabbit-deep`, `api/setup/coderabbit-verify`), **Save settings** (`api/setup/repo`), **Save / Disable UI Verify** (`api/setup/repo/verify`), and **Infer toolchain** (`api/setup/infer`) matching `repo star`/`set`/`issues`/`coderabbit`/`verify`/`infer` ([repoconfig](/modules/repoconfig.md)) |
 | GitHub & Auth (`github`) | every configured account under `~/.agy-sdlc/accounts/*.json` (`id`, `@owner`, `App` vs `PAT`, `authMode` `"app"` or `"token"`, bound repo count, live login health pill, token renewal/expiry timestamps) plus the **Global PR defaults** card (`github-app.json`) | **Sign in** launches an abortable single-flight Device Flow polling modal (`POST api/setup/account/login` + `GET api/setup/login?account=<id>`, `app` mode) or **Update PAT** modal (`api/setup/account/token`, `token` mode) without echoing tokens; **Refresh repos** (`api/setup/account/refresh`) and **Sync all repos** (`api/setup/accounts/sync-all`); **Add account** (`api/setup/account/add`), **Edit** (`api/setup/account/edit`), **Log out** (`api/setup/account/logout`), **Safe Remove** (`api/setup/account/remove` with opt-in `force` / `deleteSecrets`), and **Save defaults** (`api/setup/defaults`) |
 | Jira (`jira`) | Jira enable switch, site URL, email, optional cloud ID, token-saved pill (never echoing tokens), discovered and manual project switches (with Remove on manual projects), and Add project key(s) input | **Enable Jira** (`api/setup/jira-on`) toggles intake without losing credentials; **Test** / **Test and save** (`api/setup/jira`) verifies credentials and projects against Jira (bound to a per-form `previewId`), writes the token (`0600`) and project cache atomically, and rolls back on save failure ([tickets](/modules/tickets.md)) |
-| Agent Models (`models`) | default, plan, and hydrator models (with built-in defaults), routing rules editor, and **Browse agy models** searchable modal (`GET api/setup/models`) | **Save models** (`api/setup/agent-model`) updates model defaults and routing rules matching `model set` |
+| Agent Models (`models`) | default, plan, hydrator, and UI verifier (`agent_model.verify`) models (with built-in defaults), routing rules editor, and **Browse agy models** searchable modal (`GET api/setup/models`) | **Save models** (`api/setup/agent-model`) updates model defaults and routing rules matching `model set` |
 | Hydrator (`hydrator`) | attachment/file/token limit inputs (`max_file_mb`, `max_total_mb`, `max_files`, `max_tokens`) and expandable per-server MCP tool allowlists (separating read tools from write/unverified tools defaulting OFF) | **Save limits** (`api/setup/hydrator`), **Sync MCP tools** (`api/setup/hydrator/mcp/sync`), and **Save allowlist** (`api/setup/hydrator/mcp`) matching `hydrator set` and `hydrator mcp` ([hydrator](/modules/hydrator.md)) |
+| UI Verifier (`verifier`) | global UI verifier and Maestro MCP driver settings (`mcpServer`, `defaultMode`, `recordVideo`, `allowedTools` with **Reset to defaults**, `maxVideoMb`, `maxScreenshotMb`, `maxScreenshots`, `defaultTimeout`) | **Save verifier settings** (`api/setup/verifier`) updates top-level `verifier` in `orchestrator.json` matching `verifier set` ([uiverify](/modules/uiverify.md), [verifier](/modules/verifier.md)) |
 | Schedules (`schedules`) | configured scheduled prompts (`id`, `repo`, `cadence`, `when`, `PR` vs branch badge, prompt preview) with **On / Off** switch, **Run now**, **Edit** (read-only ID on existing schedules), **Remove**, and slide-over Add/Edit drawer | `api/setup/schedule`, `api/setup/schedule-on`, `api/setup/schedule-run`, and `api/setup/schedule-remove` matching `schedule set`/`on`/`off`/`run`/`remove` ([orchestrate](/workflows/orchestrate.md)) |
 | Notifications (`notifications`) | macOS notifications toggle + Test button, and Microsoft Teams toggle + webhook input (`Saved` pill, never echoed) + Test / Test and save | `api/setup/notify-on`, `api/setup/notify`, `api/setup/teams-on`, and `api/setup/teams` (`0600` webhook file, [notify](/modules/notify.md)) |
 | System (`system`) | `agy` permission rules status + **Add them**, inline **Doctor** runner, raw JSON config editor modal (`orchestrator.json`, `github-app.json`, `account/<id>.json`), and **Restart** / **Stop** lifecycle controls | `api/setup/agy`, `api/setup/doctor`, `GET api/setup/file` + `POST api/setup/edit` (schema-validated and secret-scanned with CRLF→LF normalization), `api/setup/restart` (exit 75 under launchd), and `api/setup/stop` ([launchd](/modules/launchd.md)) |
@@ -405,8 +418,9 @@ nothing of its own but a GitHub login under way.
   one a record can have.
 - **Every answer** forbids frames, plugins, inline scripts/styles and other
   origins (`Content-Security-Policy: default-src 'none'; script-src 'self';
-  style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self';
-  form-action 'self'; frame-ancestors 'none'; base-uri 'none'`), sends a
+  style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self';
+  font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri
+  'none'`), sends a
   referrer to its own origin alone (`Referrer-Policy: same-origin`), so the key
   never leaves in a `Referer`, and is never cached (`Cache-Control: no-store`).
   No referrer at all would refuse every action: under `no-referrer` a browser
@@ -418,10 +432,10 @@ nothing of its own but a GitHub login under way.
 
 ## JSON and SSE API (`/<key>/api/*`)
 
-`Page` serves the loopback JSON and SSE API under `/<key>/api/*` behind the same
-`Host == Addr`, constant-time `/<key>/` prefix, `Cache-Control: no-store`,
-`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and
-`Referrer-Policy: same-origin` guards:
+`Page` serves the loopback JSON, confined verification-media, and SSE API under
+`/<key>/api/*` behind the same `Host == Addr`, constant-time `/<key>/` prefix,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, and `Referrer-Policy: same-origin` guards:
 
 - **Read endpoints (`GET` / `HEAD`):** `/<key>/api/board` (Work board snapshot
   from `Page.collectBoard()` / `Page.apiBoard()`, including `PRReview` display
@@ -430,23 +444,34 @@ nothing of its own but a GitHub login under way.
   `/record/{id}/left` with live run overlay, reversed history, stacked
   `addressing`, declarative semantic `workflow` graph with rolled-up module
   states `fail > need > active > done > todo`, `live`, `livePlan`, `left` with
-  classified `patchLines`, `multiPass`, `pastPasses`, `checkHistory`,
-  `reviewHistory`, and `patchStats`), `/<key>/api/archive` (windowed, filtered,
-  paginated finished records at `50`/page), `/<key>/api/usage` (`usage.Summary`
-  DTOs), `/<key>/api/setup` (sanitized `SetupState` without tokens or webhook
-  URLs), `/<key>/api/setup/login?account={id}`, `/<key>/api/setup/models`, and
+  classified `patchLines`, `verification` with scrubbed upfront plan and
+  verified artifact URLs, `multiPass`, `pastPasses`, `checkHistory`,
+  `reviewHistory`, and `patchStats`), `/<key>/api/records/{id}/verify-media/{relPath}`
+  (confined via `os.OpenRoot` on `Page.VerifyDir`, validating
+  `uiverify.ValidArtifactRelPath`, regular-file `Lstat` + `os.SameFile`,
+  `.png`/`.jpg`/`.mp4`/`.yaml` extensions, magic bytes, and size caps,
+  responding with `Content-Security-Policy: default-src 'none'`,
+  `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and
+  native HTTP `Range` streaming via `http.ServeContent`), `/<key>/api/archive`
+  (windowed, filtered, paginated finished records at `50`/page),
+  `/<key>/api/usage` (`usage.Summary` DTOs including `verifySeconds`),
+  `/<key>/api/setup` (sanitized `SetupState` without tokens or webhook URLs,
+  including global `verifier` and per-repo `uiVerify`),
+  `/<key>/api/setup/login?account={id}`, `/<key>/api/setup/models`, and
   `/<key>/api/setup/file?kind=&name=`.
 - **Write endpoints (`POST`):** `/<key>/api/actions/{kind}` for all 11 board
   actions (`Kinds`), and `/<key>/api/setup/{action}` covering every multi-account,
-  repository, Jira, Teams, model, hydrator/MCP, schedule, config-file,
+  repository (including `repo/verify`), Jira, Teams, model (including `verify`),
+  hydrator/MCP, global UI `verifier`, schedule, config-file,
   `agy-rules`, notification, `doctor`, and `restart`/`stop` action. Every
   `POST /<key>/api/*` requires exact `Origin == "http://"+Addr`,
   `Sec-Fetch-Site: same-origin` when sent by the browser, and
   `Content-Type: application/json`, enforces `http.MaxBytesReader` caps
   (`4 KiB` board actions, `16 KiB` setup forms, `256 KiB` `edit`/`schedule`/
-  `hydrator/mcp` payloads), rejects malformed or trailing JSON, scrubs untrusted
-  strings via `plain()` and external URLs via `httpsURL()`, and never echoes
-  submitted secrets (tokens, webhook URLs, or non-UUID `cloudId` inputs).
+  `hydrator/mcp`/`verifier`/`repo/verify` payloads), rejects malformed or
+  trailing JSON, scrubs untrusted strings via `plain()` and external URLs via
+  `httpsURL()`, and never echoes submitted secrets (tokens, webhook URLs, or
+  non-UUID `cloudId` inputs).
 - **SSE stream (`GET` / `HEAD` `/<key>/api/events`, optional `?record=<id>`):**
   clears the per-request write deadline via `http.NewResponseController` (applying
   a finite per-frame write deadline while flushing so stalled readers cannot pin
@@ -462,22 +487,25 @@ nothing of its own but a GitHub login under way.
   `make ui-test`, committed so Go-only builds need no Node toolchain) behind
   `Host == Addr`, constant-time `/<key>/`, and a strict Content Security Policy
   (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self';
-  img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors
-  'none'; base-uri 'none'` — zero `unsafe-inline`, zero `unsafe-eval`, zero
-  external hosts, zero `dangerouslySetInnerHTML`, zero inline `style={{}}`).
+  img-src 'self' data:; media-src 'self'; font-src 'self'; form-action 'self';
+  frame-ancestors 'none'; base-uri 'none'` — zero `unsafe-inline`, zero
+  `unsafe-eval`, zero external hosts, zero `dangerouslySetInnerHTML`, zero
+  inline `style={{}}`).
   Asset requests under `/<key>/assets/*` reject traversal and missing files with
   `404`; valid navigation routes (`""`, `archive`, `usage`, `record/:id`,
   `record/:id/left`, `setup`, `setup/:section`) rewrite `./assets/` to
   `/<key>/assets/` so deep routes work under `base-uri 'none'`, legacy `/<key>/v2*`
   redirects to `/<key>/*`, and unknown paths return `404`. The SPA renders the
-  responsive `240px` sidebar shell, Work board, Archive, Usage, unified 5-tab
-  Record workspace with dynamic N-stage SVG workflow diagram and stacked
-  `#live-addressing` items, and the 8-section tabbed multi-account Setup
-  workspace (Repositories with categorized Account/Owner filter, ambiguous
-  quick-bind, and 3-tab slide-over Settings drawer; GitHub & Auth with Device
-  Flow polling modal, PAT updates, and Global PR defaults; Jira; Agent Models;
-  Hydrator & MCP; Scheduled Prompts; Notifications & Teams; and System & Doctor
-  with raw JSON editor and lifecycle controls) backed by `/<key>/api/*` and
+  responsive `240px` sidebar shell, Work board, Archive, Usage, unified
+  Record workspace (with optional **Verification** tab at `#verification`,
+  dynamic N-stage SVG workflow diagram, and stacked `#live-addressing` items),
+  and the 9-section tabbed multi-account Setup workspace (Repositories with
+  categorized Account/Owner filter, ambiguous quick-bind, and 4-tab slide-over
+  Settings drawer including **UI Verify**; GitHub & Auth with Device Flow
+  polling modal, PAT updates, and Global PR defaults; Jira; Agent Models
+  including **UI Verifier**; Hydrator & MCP; UI Verifier & Maestro MCP;
+  Scheduled Prompts; Notifications & Teams; and System & Doctor with raw JSON
+  editor and lifecycle controls) backed by `/<key>/api/*` and
   `/<key>/api/events`.
 
 ## What a ticket says stays text

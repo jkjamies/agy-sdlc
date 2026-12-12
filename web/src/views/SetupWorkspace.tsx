@@ -6,6 +6,7 @@ import {
   Cpu,
   FolderGit2,
   KeyRound,
+  Smartphone,
   Stethoscope,
   Ticket,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { NotificationsSection } from "./setup/NotificationsSection";
 import { ReposSection } from "./setup/ReposSection";
 import { SchedulesSection } from "./setup/SchedulesSection";
 import { SystemSection } from "./setup/SystemSection";
+import { VerifierSection } from "./setup/VerifierSection";
 
 export type SetupSectionId =
   | "repos"
@@ -27,6 +29,7 @@ export type SetupSectionId =
   | "jira"
   | "models"
   | "hydrator"
+  | "verifier"
   | "schedules"
   | "notifications"
   | "system";
@@ -37,6 +40,7 @@ const SECTIONS: Array<{ id: SetupSectionId; label: string; icon: typeof FolderGi
   { id: "jira", label: "Jira", icon: Ticket },
   { id: "models", label: "Agent Models", icon: Bot },
   { id: "hydrator", label: "Hydrator & MCP", icon: Cpu },
+  { id: "verifier", label: "UI Verifier", icon: Smartphone },
   { id: "schedules", label: "Scheduled Prompts", icon: CalendarClock },
   { id: "notifications", label: "Notifications & Teams", icon: Bell },
   { id: "system", label: "System & Doctor", icon: Stethoscope },
@@ -263,6 +267,13 @@ export function SetupWorkspace({
             <HydratorSection
               client={client}
               hydrator={setup.hydrator}
+              onToast={onToast}
+              onRefresh={handleRefresh}
+            />
+          ) : activeSection === "verifier" && setup.verifier ? (
+            <VerifierSection
+              client={client}
+              verifier={setup.verifier}
               onToast={onToast}
               onRefresh={handleRefresh}
             />

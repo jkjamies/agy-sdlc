@@ -77,6 +77,9 @@ type Page struct {
 	Left func(taskID string) (RunLeft, error)
 	// TaskPasses reads archived completed worker passes for a task ID.
 	TaskPasses func(taskID string) ([]PassLeft, error)
+	// VerifyDir returns the local directory holding UI verification artifacts
+	// for a task ID; nil disables verification media serving.
+	VerifyDir func(taskID string) string
 	// Setup is the setup page's; nil leaves the page out.
 	Setup *Setup
 	Now   func() time.Time

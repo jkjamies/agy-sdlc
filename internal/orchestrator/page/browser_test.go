@@ -19,6 +19,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/proc"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 func chrome() string {
@@ -313,6 +314,88 @@ func TestSPASetupMultiAccountInChrome(t *testing.T) {
 	for _, want := range []string{`data-testid="setup-github-section"`, "work-app", "@octo-work", "personal-pat", "@octo-me", "Global PR defaults"} {
 		if !strings.Contains(ghDOM, want) {
 			t.Errorf("Setup /setup/github DOM missing %q", want)
+		}
+	}
+}
+
+func TestSPAVerificationTabAndSetupVerifierInChrome(t *testing.T) {
+	browser := requireChrome(t)
+	f := newFixture()
+	rec := store.Record{
+		ID: "KW-90", State: store.Published, PR: 90, PRURL: "https://github.com/octo/mobile/pull/90",
+		Plan:    "1. Add login screen",
+		Ticket:  tickets.Ticket{Source: "github", Key: "#90", Title: "Add login screen", Repo: "mobile"},
+		Task:    task.Task{ID: "kw-90", Repo: "mobile"},
+		Runs:    []store.Run{{TaskID: "kw-90", Mode: "implement", Stage: "worker", Outcome: "done", VerifySeconds: 12.4}},
+		Created: now.Add(-time.Hour), Updated: now.Add(-5 * time.Minute),
+		VerificationPlan: &uiverify.Plan{
+			Summary: "Verify login happy path",
+			Scenarios: []uiverify.Scenario{
+				{ID: "login-1", Title: "Sign in", Kind: "happy_path", Steps: []string{"Enter email"}, Expected: []string{"Home visible"}},
+			},
+		},
+	}
+	f.recs = []store.Record{rec}
+	f.page.Left = func(string) (RunLeft, error) {
+		return RunLeft{
+			TaskID:  "kw-90",
+			Outcome: "ready_for_pr",
+			UIVerification: &uiverify.Result{
+				Provider:       "maestro",
+				Platform:       "ios",
+				Status:         uiverify.StatusPassed,
+				Summary:        "Verified login on iOS simulator.",
+				ElapsedSeconds: 12.4,
+				Criteria: []uiverify.CriterionVerdict{
+					{ID: "login-1", Status: uiverify.StatusPassed, Observed: "Home screen loaded", Deviation: "Used demo account"},
+				},
+				Artifacts: uiverify.ArtifactManifest{
+					Video: "recording.mp4",
+					Screenshots: []uiverify.ScreenshotMeta{
+						{Path: "screenshots/01-home.png", Label: "Home after sign in", CapturedBy: "verifier"},
+					},
+				},
+			},
+		}, nil
+	}
+	f.withSetup(&setupFake{state: SetupState{
+		Verifier: VerifierState{
+			MCPServer:           "maestro",
+			DefaultMCPServer:    "maestro",
+			DefaultTools:        []string{"list_devices", "inspect_screen", "take_screenshot", "run"},
+			UsingDefaultTools:   true,
+			RecordVideo:         true,
+			DefaultMode:         "gate",
+			DefaultMaxVideoMB:   64,
+			DefaultMaxShotMB:    10,
+			DefaultMaxShots:     32,
+			DefaultTimeoutLabel: "15m0s",
+		},
+	}}, true)
+
+	base := startSPAServer(t, f, nil)
+
+	verifyDOM := dumpDOM(t, browser, base+"record/KW-90#verification")
+	for _, want := range []string{
+		`data-testid="record-verification-tab"`,
+		"Automated agent UI verification",
+		"Verified login on iOS simulator.",
+		"Used demo account",
+		"Verify login happy path",
+	} {
+		if !strings.Contains(verifyDOM, want) {
+			t.Errorf("Record Verification tab DOM missing %q", want)
+		}
+	}
+
+	setupDOM := dumpDOM(t, browser, base+"setup/verifier")
+	for _, want := range []string{
+		`data-testid="setup-verifier-section"`,
+		"UI Verifier",
+		"Maestro MCP",
+	} {
+		if !strings.Contains(setupDOM, want) {
+			t.Errorf("Setup /setup/verifier DOM missing %q", want)
 		}
 	}
 }

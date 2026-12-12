@@ -20,6 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // Left is what a task's last run left for a person to read, from the
@@ -50,6 +51,11 @@ type Left struct {
 	Rounds []RoundSummary
 	// Usage sums clamped non-negative token usage across the run's rounds.
 	Usage task.Usage
+	// UIVerification holds the final validated blind UI verification verdict
+	// and artifact manifest when ui_verify ran on this task.
+	UIVerification *uiverify.Result
+	// VerifySeconds is the total wall-clock seconds spent in UI verification.
+	VerifySeconds float64
 }
 
 // LeftCheck is one check run during a round.
@@ -87,6 +93,15 @@ const leftWithheld = "(withheld: it looked like it held a credential)"
 type PassLeft struct {
 	Seq  int
 	Left Left
+}
+
+// VerifyDir returns the local directory holding UI verification artifacts for
+// task id, or empty when id is invalid.
+func (d Dirs) VerifyDir(id string) string {
+	if !task.ValidID(id) {
+		return ""
+	}
+	return filepath.Join(d.out(id), "verify")
 }
 
 // Left reads what task id's last run left in the worker's outputs. Only a
@@ -279,7 +294,8 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 	}
 	l := Left{TaskID: id, Mode: leftText(res.Mode, maxLeftModeRunes), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), maxLeftModeRunes), Reason: leftText(res.Reason, maxLeftText),
 		ReviewSkippedReason: leftText(res.ReviewSkippedReason, maxLeftModeRunes),
-		Summary:             leftText(res.AgentSummary, maxLeftText), Usage: res.Usage()}
+		Summary:             leftText(res.AgentSummary, maxLeftText), Usage: res.Usage(),
+		UIVerification: res.UIVerification, VerifySeconds: res.VerifySeconds}
 	if len(res.Rounds) > 0 {
 		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
 		for i, rd := range res.Rounds {

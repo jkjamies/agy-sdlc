@@ -9,6 +9,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // RunLeft is what a task's last run left for the owner to read, from the
@@ -27,6 +28,8 @@ type RunLeft struct {
 	Summary             string
 	Rounds              []RoundSummary
 	Usage               task.Usage
+	UIVerification      *uiverify.Result
+	VerifySeconds       float64
 	Steps               string // the end of the last round's agent step log, when no check failed
 	StepsAt             string // where the agent's step log is
 	Patch               string

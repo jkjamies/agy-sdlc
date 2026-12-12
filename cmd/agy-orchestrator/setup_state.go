@@ -37,6 +37,7 @@ func (s *setup) State() page.SetupState {
 	st.Agent = agentModelState(c.AgentModel)
 	mcpCat, mcpSynced, mcpErr := s.e.loadHydratorMCPCatalog()
 	st.Hydrator = hydratorPageState(c.hydratorConfig(), mcpCat, mcpSynced, mcpErr)
+	st.Verifier = verifierPageState(c.verifierConfig())
 	st.Jira = s.jiraState(c.Jira, hasJiraToken)
 	st.Teams = teamsState(c.Teams)
 	st.Schedules = scheduleStates(c.Schedules)
@@ -159,6 +160,7 @@ func agentModelState(m *orchestrator.AgentModel) page.AgentModelState {
 		Builtin:         task.DefaultModel,
 		BuiltinPlan:     task.DefaultPlanModel,
 		BuiltinHydrator: task.DefaultHydratorModel,
+		BuiltinVerify:   task.DefaultVerifyModel,
 	}
 	if m == nil {
 		return st
@@ -167,7 +169,7 @@ func agentModelState(m *orchestrator.AgentModel) page.AgentModelState {
 	for _, r := range m.Rules {
 		lines = append(lines, r.String())
 	}
-	st.Default, st.Plan, st.Hydrator, st.Rules = m.Default, m.Plan, m.Hydrator, strings.Join(lines, "\n")
+	st.Default, st.Plan, st.Hydrator, st.Verify, st.Rules = m.Default, m.Plan, m.Hydrator, m.Verify, strings.Join(lines, "\n")
 	return st
 }
 
@@ -248,6 +250,7 @@ func repoStates(entries []repoEntry, overrides []githubRepo, owners map[string]s
 			r.CustomBase = g.CustomBase
 			r.Configured = g.HasBaseSettings()
 			fillRepoOverrideState(&r, g)
+			fillRepoUIVerifyState(&r, g)
 		}
 		cfg := en.Cfg
 		r.CloneURL, r.Base, r.Model, r.Reviewers, r.Sandboxed, r.CodeRabbitOff, r.CodeRabbitDeepOff, r.CodeRabbitVerify = cfg.CloneURL, cfg.BaseBranch, cfg.Model, cfg.Reviewers, cfg.SandboxChecks, cfg.CodeRabbitOff, cfg.CodeRabbitDeepOff, cfg.CodeRabbitVerify

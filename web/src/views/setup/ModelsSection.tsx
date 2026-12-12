@@ -15,6 +15,7 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
   const [defaultModel, setDefaultModel] = useState(agent.default);
   const [planModel, setPlanModel] = useState(agent.plan);
   const [hydratorModel, setHydratorModel] = useState(agent.hydrator);
+  const [verifyModel, setVerifyModel] = useState(agent.verify ?? "");
   const [rules, setRules] = useState(agent.rules);
   const dirtyRef = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -29,8 +30,9 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
     setDefaultModel(agent.default);
     setPlanModel(agent.plan);
     setHydratorModel(agent.hydrator);
+    setVerifyModel(agent.verify ?? "");
     setRules(agent.rules);
-  }, [agent.default, agent.plan, agent.hydrator, agent.rules]);
+  }, [agent.default, agent.plan, agent.hydrator, agent.verify, agent.rules]);
 
   const filteredModels = useMemo(() => {
     const q = modelsFilter.trim().toLowerCase();
@@ -63,6 +65,7 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
         default: defaultModel,
         plan: planModel,
         hydrator: hydratorModel,
+        verify: verifyModel,
         rules,
       });
       onToast("ok", res.message || "Saved model routing.");
@@ -81,7 +84,8 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
         <div>
           <h2 className="text-base font-bold">Agent models</h2>
           <p className="text-xs text-[var(--muted)] mt-0.5">
-            Default implementation, planning, and hydrator models plus per-task routing rules.
+            Default implementation, planning, hydrator, and UI verifier models plus per-task routing
+            rules.
           </p>
         </div>
         <button type="button" className="btn btn-sm" disabled={busy} onClick={openModelsBrowser}>
@@ -90,7 +94,7 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
       </div>
 
       <form onSubmit={handleSave} className="space-y-4 text-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <label className="space-y-1">
             <span className="font-semibold text-[var(--muted)]">
               Default (built-in: {agent.builtin || "auto"})
@@ -133,6 +137,21 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
               onChange={(e) => {
                 dirtyRef.current = true;
                 setHydratorModel(e.target.value);
+              }}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">
+              UI Verifier (built-in: {agent.builtinVerify || "auto"})
+            </span>
+            <input
+              type="text"
+              disabled={busy}
+              className="field-input w-full font-mono text-xs"
+              value={verifyModel}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setVerifyModel(e.target.value);
               }}
             />
           </label>
