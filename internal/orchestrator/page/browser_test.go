@@ -184,7 +184,7 @@ window.addEventListener("load", () => {
   const step = () => {
     const pauseBtn = Array.from(document.querySelectorAll("button")).find(b => /Pause/i.test(b.textContent || ""));
     const lightBtn = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === "Light");
-    if (!pauseBtn || !lightBtn) { setTimeout(step, 50); return; }
+    if (!pauseBtn || pauseBtn.disabled || !lightBtn) { setTimeout(step, 50); return; }
     lightBtn.click();
     pauseBtn.click();
   };
