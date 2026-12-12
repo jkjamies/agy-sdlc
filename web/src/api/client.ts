@@ -2,6 +2,8 @@ import type {
   ActionKind,
   ApiArchiveResponse,
   ApiBoardResponse,
+  ApiModelsResponse,
+  ApiRecordResponse,
   ApiResult,
   ApiUsageResponse,
 } from "./types";
@@ -73,6 +75,14 @@ export class ApiClient {
 
   async getUsage(signal?: AbortSignal): Promise<ApiUsageResponse> {
     return this.request<ApiUsageResponse>("/usage", { signal });
+  }
+
+  async getRecord(id: string, signal?: AbortSignal): Promise<ApiRecordResponse> {
+    return this.request<ApiRecordResponse>(`/records/${encodeURIComponent(id)}`, { signal });
+  }
+
+  async getModels(signal?: AbortSignal): Promise<ApiModelsResponse> {
+    return this.request<ApiModelsResponse>("/setup/models", { signal });
   }
 
   async postAction(

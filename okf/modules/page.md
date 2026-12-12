@@ -687,8 +687,15 @@ API under `/<key>/api/*` behind the same `Host == Addr`, constant-time
   `base-uri 'none'`. The SPA renders the responsive `240px` sidebar shell (with
   heartbeat card, pause/resume toggle, live `Needs you` badge, Adopt PR modal,
   `Auto / Light / Dark` theme switcher, SSE connection indicator, and
-  bottom-right toast stack), Work board, Archive, and Usage views backed by
-  `/<key>/api/*` and `/<key>/api/events`.
+  bottom-right toast stack), Work board, Archive, Usage, and the unified Record
+  workspace (merging `/record/:id` and `/record/:id/left` into 5 instant
+  client-side tabs—**Workflow & Live**, **Overview & Plan**, **Checks & Review**,
+  **Patch Diff**, and **Passes**—with a dynamic N-stage SVG workflow diagram
+  computing orthogonal status vs. executor micro-tags, rolled-up dotted
+  Go-package outlines, docked `hydrator` call/return arrows, and arrival-fanned
+  feedback arcs; smart auto-follow live log tails; stacked `#live-addressing`
+  items; inline model override via `/<key>/api/setup/models`; and
+  `color-mix()` unified diffs) backed by `/<key>/api/*` and `/<key>/api/events`.
 
 ## What a ticket says stays text
 

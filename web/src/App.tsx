@@ -8,7 +8,7 @@ import { ToastStack, type ToastItem } from "./components/ToastStack";
 import { buildHref, parseBaseFromPath, parseRoute, type AppRoute } from "./router";
 import { applyTheme, initTheme, type ThemeMode } from "./theme";
 import { ArchiveView } from "./views/ArchiveView";
-import { RecordPlaceholder } from "./views/RecordPlaceholder";
+import { RecordWorkspace } from "./views/RecordWorkspace";
 import { SetupPlaceholder } from "./views/SetupPlaceholder";
 import { UsageView } from "./views/UsageView";
 import { WorkBoard } from "./views/WorkBoard";
@@ -221,7 +221,19 @@ export function App() {
         ) : route.view === "usage" ? (
           <UsageView client={client} rev={rev} />
         ) : route.view === "record" ? (
-          <RecordPlaceholder base={base} id={route.id} onNavigate={navigate} />
+          <RecordWorkspace
+            key={route.id}
+            base={base}
+            client={client}
+            id={route.id}
+            initialTab={route.tab}
+            rev={rev}
+            busyKey={busyKey}
+            onNavigate={navigate}
+            onAction={handleRowAction}
+            onToast={pushToast}
+            onBumpRev={() => setRev((r) => r + 1)}
+          />
         ) : (
           <SetupPlaceholder base={base} />
         )}
