@@ -270,3 +270,367 @@ export interface SSEEventPayload {
   recordId?: string;
   now: string;
 }
+
+export interface ApiRun {
+  taskId: string;
+  stage: string;
+  mode: string;
+  finishedAt: string;
+  inProgress: boolean;
+  outcome: string;
+  modelId: string;
+  modelLabel: string;
+  modelEffort: string;
+  why: string;
+  rounds: number;
+  usage: ApiUsage;
+  reviewStats: ApiReviewStats;
+  agentSeconds: number;
+  checkSeconds: number;
+  reviewSeconds: number;
+}
+
+export interface ApiTotal {
+  runs: number;
+  rounds: number;
+  usage: ApiUsage;
+  reviewStats: ApiReviewStats;
+  agentSeconds: number;
+  checkSeconds: number;
+  reviewSeconds: number;
+}
+
+export interface ApiRecordRow extends ApiRow {
+  plan: string;
+  questions: string[];
+  discussion: string[];
+  runs: ApiRun[];
+  total: ApiTotal;
+}
+
+export interface ApiEvent {
+  at: string;
+  ago: string;
+  from: string;
+  to: string;
+  why: string;
+}
+
+export interface ApiAddressingItem {
+  kind: string;
+  severity: string;
+  where: string;
+  summary: string;
+  detail: string;
+  disclosureKey: string;
+}
+
+export type WorkflowStageKind = "llm" | "go" | "cli" | "human";
+export type WorkflowStageState = "done" | "active" | "need" | "skipped" | "todo";
+export type WorkflowCycleState = "unused" | "active" | "warn" | "used";
+
+export interface ApiWorkflowStage {
+  id: string;
+  label: string;
+  group: string;
+  moduleId: string;
+  moduleLabel: string;
+  kind: WorkflowStageKind;
+  kindLabel: string;
+  state: WorkflowStageState;
+  stateLabel: string;
+  tone: string;
+  icon: string;
+  caption: string;
+  href: string;
+  external: boolean;
+  ariaLabel: string;
+}
+
+export interface ApiWorkflowModule {
+  id: string;
+  label: string;
+  state: "fail" | "need" | "active" | "done" | "todo" | string;
+  stageIds: string[];
+}
+
+export interface ApiWorkflowConnector {
+  id: string;
+  label: string;
+  state: "unused" | "active" | "done" | "warn" | string;
+}
+
+export interface ApiWorkflowHydrator {
+  label: string;
+  triggers: string;
+  state: string;
+  dockModuleId: string;
+  native: ApiWorkflowStage;
+  mcp: ApiWorkflowStage;
+  connectors: ApiWorkflowConnector[];
+  ariaLabel: string;
+}
+
+export interface ApiWorkflowLegendItem {
+  kind: WorkflowStageKind;
+  label: string;
+  count: number;
+}
+
+export interface ApiWorkflowCycle {
+  id: string;
+  label: string;
+  from: string;
+  to: string;
+  track: "top" | "bottom" | string;
+  depth: number;
+  state: WorkflowCycleState;
+  count: number;
+  cap: number;
+  badge: string;
+  ariaLabel: string;
+}
+
+export interface ApiWorkflow {
+  stages: ApiWorkflowStage[];
+  modules: ApiWorkflowModule[];
+  hydrator: ApiWorkflowHydrator;
+  legend: ApiWorkflowLegendItem[];
+  cycles: ApiWorkflowCycle[];
+  summary: string;
+}
+
+export interface ApiActiveBanner {
+  title: string;
+  mode: string;
+  stage: string;
+  step: string;
+  elapsed: string;
+  roundTokens: string;
+}
+
+export interface ApiGauge {
+  label: string;
+  text: string;
+  sub: string;
+  level: string;
+  value: number;
+  cap: number;
+  hasCap: boolean;
+}
+
+export interface ApiRoundRow {
+  n: number;
+  status: string;
+  checks: string;
+  review: string;
+  input: string;
+  output: string;
+  cacheReads: string;
+  took: string;
+  verdict: string;
+  active: boolean;
+}
+
+export interface ApiLeftCheck {
+  name: string;
+  ok: boolean;
+  took: string;
+  tookMs: number;
+}
+
+export interface ApiFindingRow {
+  severityClass: string;
+  severityLabel: string;
+  where: string;
+  title: string;
+}
+
+export interface ApiLiveView {
+  taskId: string;
+  stage: string;
+  mode: string;
+  round: number;
+  maxRounds: number;
+  elapsed: string;
+  sourceLabel: string;
+  hasStep: boolean;
+  stepNum: number;
+  stepTool: string;
+  stepTarget: string;
+  stepBreadcrumb: string;
+  agentReason: string;
+  lastStep: string;
+  queueNote: string;
+  rateLimitWait: string;
+  currentCheck: string;
+  checkIndex: number;
+  checkTotal: number;
+  reviewAttempt: number;
+  activeLog: string;
+  activeLogAt: string;
+  activeTail: string;
+  activeTailCut: boolean;
+  usage: ApiUsage;
+  roundUsage: ApiUsage;
+  gauges: ApiGauge[];
+  roundRows: ApiRoundRow[];
+  roundChecks: ApiLeftCheck[];
+  reviewFindings: ApiFindingRow[];
+  addressingRows: ApiAddressingItem[];
+}
+
+export interface ApiPlanView {
+  recordId: string;
+  stage: string;
+  elapsed: string;
+  hasStep: boolean;
+  stepNum: number;
+  stepTool: string;
+  stepBreadcrumb: string;
+  steps: string;
+  stepsAt: string;
+}
+
+export interface ApiCheckRound {
+  n: number;
+  disclosureKey: string;
+  statusClass: string;
+  statusLabel: string;
+  summary: string;
+  checks: ApiLeftCheck[];
+  failed: string;
+  tail: string;
+  tailAt: string;
+  logPrefix: string;
+}
+
+export interface ApiCheckHistory {
+  countLabel: string;
+  earlier: ApiCheckRound[];
+  latest: ApiCheckRound;
+}
+
+export interface ApiReviewRound {
+  n: number;
+  disclosureKey: string;
+  statusClass: string;
+  statusLabel: string;
+  summary: string;
+  incomplete: string;
+  findings: ApiFindingRow[];
+}
+
+export interface ApiReviewHistory {
+  countLabel: string;
+  earlier: ApiReviewRound[];
+  latest: ApiReviewRound;
+}
+
+export interface ApiDiffLine {
+  kind: string;
+  text: string;
+}
+
+export interface ApiPatchStats {
+  files: number;
+  added: number;
+  deleted: number;
+  hasStats: boolean;
+  disclosureKey: string;
+}
+
+export interface ApiRunLeft {
+  taskId: string;
+  mode: string;
+  startedAt: string;
+  finishedAt: string;
+  outcome: string;
+  reason: string;
+  reviewSkippedReason: string;
+  summary: string;
+  tokens: string;
+  roundsMeta: string;
+  rounds: ApiRoundRow[];
+  steps: string;
+  stepsAt: string;
+  patch: string;
+  patchLines: ApiDiffLine[];
+  patchCut: boolean;
+  patchAt: string;
+  missing: string[];
+  fromArchive: boolean;
+}
+
+export interface ApiPassSummaryItem {
+  label: string;
+  mode: string;
+  taskId: string;
+  outcome: string;
+  rounds: string;
+  took: string;
+  tokens: string;
+  active: boolean;
+}
+
+export interface ApiMultiPass {
+  totalPasses: number;
+  stagePasses: number;
+  workerPasses: number;
+  totalRounds: number;
+  totalDuration: string;
+  totalTokens: string;
+  items: ApiPassSummaryItem[];
+}
+
+export interface ApiPastPass {
+  number: number;
+  title: string;
+  disclosureKey: string;
+  taskId: string;
+  mode: string;
+  outcome: string;
+  reason: string;
+  summary: string;
+  finishedAt: string;
+  took: string;
+  tokens: string;
+  rounds: ApiRoundRow[];
+  checkHistory?: ApiCheckHistory;
+  steps: string;
+  stepsAt: string;
+  reviewHistory?: ApiReviewHistory;
+  missing: string[];
+}
+
+export interface ApiRecordResponse {
+  row: ApiRecordRow;
+  history: ApiEvent[];
+  addressing: ApiAddressingItem[];
+  workflow: ApiWorkflow;
+  activeBanner?: ApiActiveBanner;
+  live?: ApiLiveView;
+  livePlan?: ApiPlanView;
+  left?: ApiRunLeft;
+  multiPass?: ApiMultiPass;
+  pastPasses: ApiPastPass[];
+  checkHistory?: ApiCheckHistory;
+  reviewHistory?: ApiReviewHistory;
+  patchStats?: ApiPatchStats;
+  problem: string;
+  progressProblem: string;
+  liveRefresh: boolean;
+  hasSetup: boolean;
+  now: string;
+}
+
+export interface ApiAgyModel {
+  id: string;
+  label: string;
+}
+
+export interface ApiModelsResponse {
+  ok: boolean;
+  models: ApiAgyModel[];
+  error?: string;
+}

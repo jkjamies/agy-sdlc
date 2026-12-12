@@ -395,9 +395,199 @@ summary:focus-visible {
   }
 }
 
+/* Dynamic Workflow Diagram (Orthogonal Status vs. Executor tokens) */
+.wf-wrap {
+  overflow-x: auto;
+}
+
+.wf-board {
+  min-width: 820px;
+}
+
+.wf-card {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: 0.6rem;
+  padding: 0.45rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  text-align: left;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.wf-card-done {
+  border-color: color-mix(in srgb, var(--st-done) 62%, var(--line));
+  background: color-mix(in srgb, var(--st-done) 8%, var(--surface));
+}
+
+.wf-card-active {
+  border-color: var(--st-active);
+  background: color-mix(in srgb, var(--st-active) 12%, var(--surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-active) 24%, transparent);
+}
+
+.wf-card-need {
+  border-color: color-mix(in srgb, var(--st-need) 72%, var(--line));
+  background: color-mix(in srgb, var(--st-need) 10%, var(--surface));
+}
+
+.wf-card-fail {
+  border-color: color-mix(in srgb, var(--st-fail) 75%, var(--line));
+  background: color-mix(in srgb, var(--st-fail) 11%, var(--surface));
+}
+
+.wf-card-skipped {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  background: var(--raised);
+  opacity: 0.85;
+}
+
+.wf-card-todo {
+  border-color: var(--line);
+  background: var(--raised);
+}
+
+.wf-exec-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1.1;
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.3rem;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.wf-exec-llm {
+  color: var(--ex-llm);
+  background: color-mix(in srgb, var(--ex-llm) 15%, transparent);
+}
+
+.wf-exec-cli {
+  color: var(--ex-cli);
+  background: color-mix(in srgb, var(--ex-cli) 15%, transparent);
+}
+
+.wf-exec-human {
+  color: var(--ex-human);
+  background: color-mix(in srgb, var(--ex-human) 15%, transparent);
+}
+
+.wf-exec-go {
+  color: var(--ex-go);
+  background: color-mix(in srgb, var(--ex-go) 14%, transparent);
+}
+
+.wf-mod-done { stroke: var(--st-done); }
+.wf-mod-active { stroke: var(--st-active); }
+.wf-mod-need { stroke: var(--st-need); }
+.wf-mod-fail { stroke: var(--st-fail); }
+.wf-mod-todo { stroke: var(--line-strong); }
+
+.wf-arc-unused { stroke: var(--line-strong); fill: none; stroke-dasharray: 4 4; opacity: 0.55; }
+.wf-arc-used { stroke: var(--st-done); fill: none; }
+.wf-arc-active { stroke: var(--st-active); fill: none; stroke-dasharray: 6 4; }
+.wf-arc-warn { stroke: var(--st-fail); fill: none; }
+
+.wf-arc-animated {
+  animation: wf-dash 1.2s linear infinite;
+}
+
+@keyframes wf-dash {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pulse-live,
-  .spin-icon {
+  .spin-icon,
+  .wf-arc-animated {
     animation: none;
   }
+}
+
+.wf-arrow-unused { fill: var(--line-strong); opacity: 0.65; }
+.wf-arrow-used { fill: var(--st-done); }
+.wf-arrow-active { fill: var(--st-active); }
+.wf-arrow-warn { fill: var(--st-fail); }
+
+/* Stacked Addressing List */
+.addr-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.addr-item {
+  border: 1px solid var(--line);
+  background: var(--raised);
+  border-radius: 0.55rem;
+  padding: 0.65rem 0.75rem;
+  min-width: 0;
+}
+
+.addr-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.addr-where {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Unified Patch Diff */
+.diff-pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  margin: 0;
+  overflow-x: auto;
+}
+
+.diff-line {
+  display: block;
+  padding: 0 0.75rem;
+  white-space: pre;
+}
+
+.diff-file {
+  font-weight: 700;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 6%, var(--raised));
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+
+.diff-hunk {
+  color: var(--st-active);
+  background: color-mix(in srgb, var(--st-active) 10%, transparent);
+}
+
+.diff-add {
+  color: var(--st-done);
+  background: color-mix(in srgb, var(--st-done) 12%, transparent);
+}
+
+.diff-del {
+  color: var(--st-fail);
+  background: color-mix(in srgb, var(--st-fail) 12%, transparent);
 }
