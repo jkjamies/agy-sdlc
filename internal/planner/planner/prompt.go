@@ -70,6 +70,13 @@ func fencedMessage(in Input, step, id string) string {
 			priorTargets := strings.ReplaceAll(formatted, ptgFence, "")
 			fmt.Fprintf(&b, strings.TrimSpace(priorTargetsSectionTemplate)+"\n", ptgFence, ptgFence, ptgFence, priorTargets, ptgFence)
 		}
+		if in.PriorVerificationPlan != nil {
+			if formatted := in.PriorVerificationPlan.FormatText(); formatted != "" {
+				pvFence := "PRIOR-VERIFICATION-" + fenceID()
+				priorVerify := strings.ReplaceAll(formatted, pvFence, "")
+				fmt.Fprintf(&b, strings.TrimSpace(priorVerificationSectionTemplate)+"\n", pvFence, pvFence, pvFence, priorVerify, pvFence)
+			}
+		}
 		if in.PriorTicket != "" {
 			priorSnap := clip(in.PriorTicket, maxTicket)
 			curSnap := TicketSnapshot(in.Title, in.Body)

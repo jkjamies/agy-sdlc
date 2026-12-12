@@ -880,20 +880,20 @@ func TestOrchestratorUnifiedHydrationSyncAndAsync(t *testing.T) {
 						t.Errorf("async=%v combined HydrateScope=%q Context=%+v", async, in.HydrateScope, in.Context)
 					}
 					return CombinedTriagePlan{
-						Triage: Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"},
-						Plan:   "1. Fix bug",
-					}, &StageRun{
-						Model:      task.Model{ID: task.DefaultPlanModel},
-						Rounds:     1,
-						FinishedAt: now,
-						HydrateRun: &StageRun{
-							Model:      task.Model{ID: task.DefaultHydratorModel},
+							Triage: Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"},
+							Plan:   "1. Fix bug",
+						}, &StageRun{
+							Model:      task.Model{ID: task.DefaultPlanModel},
 							Rounds:     1,
-							Usage:      task.Usage{Input: 25, Output: 8},
 							FinishedAt: now,
-						},
-						HydrateOutcome: "hydrated",
-					}, nil
+							HydrateRun: &StageRun{
+								Model:      task.Model{ID: task.DefaultHydratorModel},
+								Rounds:     1,
+								Usage:      task.Usage{Input: 25, Output: 8},
+								FinishedAt: now,
+							},
+							HydrateOutcome: "hydrated",
+						}, nil
 				},
 			}
 			eComb.o.Triager = chComb

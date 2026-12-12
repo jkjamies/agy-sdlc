@@ -106,6 +106,11 @@ type Config struct {
 	// ~/.ssh or the keychain, fails under it. Where there is no Seatbelt, a
 	// run of a repo that sets it fails rather than run them bare.
 	SandboxChecks bool `json:"sandbox_checks,omitempty"`
+
+	// UIVerify configures optional LLM-driven post-edit UI verification for
+	// this repository (for example Maestro on iOS/Android). Target repos never
+	// change: build/install/device settings live here in orchestrator.json.
+	UIVerify *UIVerifyConfig `json:"ui_verify,omitempty"`
 }
 
 // DefaultInstructionFiles are the repository instruction files checked by default.
@@ -573,6 +578,9 @@ func (c Config) Validate() error {
 	if c.Spend.Tokens() < c.Budget.Tokens() {
 		errs = append(errs, fmt.Errorf("spend (%d tokens) must allow at least one run's budget (%d tokens)",
 			c.Spend.Tokens(), c.Budget.Tokens()))
+	}
+	if err := c.UIVerify.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("ui_verify: %w", err))
 	}
 	return errors.Join(errs...)
 }

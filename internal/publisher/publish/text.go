@@ -8,6 +8,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // Tag opens every comment the agent posts on a pull request, so people
@@ -482,6 +483,34 @@ func QuestionsPlanNote(lead string, questions []string, plan string) (note strin
 		b.WriteString("\nDraft plan:\n\n")
 		b.WriteString(codeBlock(plan))
 	}
+	return b.String(), true
+}
+
+// QuestionsPlanNoteWithVerification extends QuestionsPlanNote with an optional
+// upfront UI verification plan rendered as a code block after the plan. When
+// vp is nil it behaves identically to QuestionsPlanNote. If vp fails
+// validation, exceeds MaxPlan bytes when formatted, or matches a credential
+// rule, ok is false so the caller drops the unshowable plan rather than asking
+// for approval of part of it.
+func QuestionsPlanNoteWithVerification(lead string, questions []string, plan string, vp *uiverify.Plan) (note string, ok bool) {
+	base, ok := QuestionsPlanNote(lead, questions, plan)
+	if !ok || vp == nil {
+		return base, ok
+	}
+	if err := vp.Validate(); err != nil {
+		return "", false
+	}
+	formatted := vp.FormatText()
+	if formatted == "" {
+		return base, true
+	}
+	if len(formatted) > MaxPlan || len(secretscan.Found(formatted)) > 0 {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(base)
+	b.WriteString("\nProposed verification plan:\n\n")
+	b.WriteString(codeBlock(formatted))
 	return b.String(), true
 }
 

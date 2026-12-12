@@ -76,7 +76,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/resolve"
 )
 
-const usageText = "usage: agy-orchestrator init [--account ID] [--client-id ID --owner LOGIN | --token --owner LOGIN] | account list|add|set|remove [flags] | repo set NAME [flags] | repo infer NAME | repo issues|coderabbit|coderabbit-deep|coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh] | app set [--max-rounds N] [--cap-label LABEL] [--review-bot BOT]... | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|account ID|orchestrator | agy-rules [--write] | hydrator status|set|mcp sync|status|set [flags] | notify | doctor | start [serve's flags] | stop | page [--print] | pause [ID] | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--account ID] [--token] | logout [--account ID] | whoami [--account ID] | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
+const usageText = "usage: agy-orchestrator init [--account ID] [--client-id ID --owner LOGIN | --token --owner LOGIN] | account list|add|set|remove [flags] | repo set NAME [flags] | repo verify NAME [flags] | repo infer NAME | repo issues|coderabbit|coderabbit-deep|coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh] | app set [--max-rounds N] [--cap-label LABEL] [--review-bot BOT]... | jira set|test [flags] | jira on|off | teams set|test | teams on|off | schedule list|set|on|off|run|remove | edit app|account ID|orchestrator | agy-rules [--write] | hydrator status|set|mcp sync|status|set [flags] | verifier status|set [flags] | notify | doctor | start [serve's flags] | stop | page [--print] | pause [ID] | resume | tick | serve [--every 2m] [--shared-user] [--page ADDR] | list [--all] | show ID | usage | adopt OWNER/REPO#N|URL|ID | drop ID | cancel ID | retry --id ID [--continue | --reset] | approve --id ID | model list|set|pick | login [--account ID] [--token] | logout [--account ID] | whoami [--account ID] | version  [--orchestrator FILE] [--app FILE] [--github-login FILE] [--state DIR] [--queue DIR] [--outputs DIR]"
 
 // commands are the orchestrator's commands, by name, which the runbook's
 // Commands table lists, each, and no other.
@@ -86,7 +86,7 @@ func commands() map[string]func([]string) (int, error) {
 		"start": startCmd, "stop": stopCmd, "page": pageCmd, "pause": pauseCmd, "resume": resumeCmd, "repo": repoCmd,
 		"account": accountCmd, "app": appCmd, "edit": editCmd, "jira": jiraCmd, "teams": teamsCmd, "schedule": scheduleCmd, "model": modelCmd, "show": showCmd, "cancel": cancelCmd,
 		"adopt": adoptCmd, "drop": dropCmd, "usage": usageCmd,
-		"agy-rules": agyRulesCmd, "hydrator": hydratorCmd, "notify": notifyCmd,
+		"agy-rules": agyRulesCmd, "hydrator": hydratorCmd, "verifier": verifierCmd, "notify": notifyCmd,
 		"version": versionCmd, "--version": versionCmd}
 }
 

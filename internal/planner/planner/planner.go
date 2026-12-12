@@ -24,6 +24,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
 	"google.golang.org/adk/v2/model"
@@ -86,23 +87,25 @@ type Triage struct {
 }
 
 // PlanResult is the structured output of a planning turn, pairing the prose
-// plan and open questions with the inspected checkout commit and verified
-// symbol-anchored target hints.
+// plan and open questions with the inspected checkout commit, verified
+// symbol-anchored target hints, and optional upfront UI verification plan.
 type PlanResult struct {
-	Plan        string
-	Questions   []string
-	PlanBaseSHA string
-	Targets     []task.PlanTarget
+	Plan             string
+	Questions        []string
+	PlanBaseSHA      string
+	Targets          []task.PlanTarget
+	VerificationPlan *uiverify.Plan
 }
 
 // CombinedTriagePlan is the single-pass output of combined triage and planning
 // in one repository checkout.
 type CombinedTriagePlan struct {
-	Triage      Triage
-	Plan        string
-	Questions   []string
-	PlanBaseSHA string
-	Targets     []task.PlanTarget
+	Triage           Triage
+	Plan             string
+	Questions        []string
+	PlanBaseSHA      string
+	Targets          []task.PlanTarget
+	VerificationPlan *uiverify.Plan
 }
 
 type rawPlanTarget struct {
@@ -115,28 +118,29 @@ type rawPlanTarget struct {
 // Input holds the ticket and prior-planning context a planner stage needs,
 // decoupled from the orchestrator's record store.
 type Input struct {
-	ID                string
-	Source            string
-	SourceName        string
-	Key               string
-	URL               string
-	Title             string
-	Body              string
-	Repo              string
-	Components        []string
-	Labels            []string
-	Kind              string
-	Risk              string
-	Model             string
-	PriorPlan         string
-	PriorTicket       string
-	PriorTargets      []task.PlanTarget
-	Discussion        []string
-	Context           *ctxbundle.Bundle
-	ContextDir        string
-	HydrateScope      HydrateScope
-	repoFiles         []string
-	repoFilesMaxBytes int
+	ID                    string
+	Source                string
+	SourceName            string
+	Key                   string
+	URL                   string
+	Title                 string
+	Body                  string
+	Repo                  string
+	Components            []string
+	Labels                []string
+	Kind                  string
+	Risk                  string
+	Model                 string
+	PriorPlan             string
+	PriorTicket           string
+	PriorTargets          []task.PlanTarget
+	PriorVerificationPlan *uiverify.Plan
+	Discussion            []string
+	Context               *ctxbundle.Bundle
+	ContextDir            string
+	HydrateScope          HydrateScope
+	repoFiles             []string
+	repoFilesMaxBytes     int
 }
 
 // TicketSnapshot returns a bounded title-and-body snapshot for incremental

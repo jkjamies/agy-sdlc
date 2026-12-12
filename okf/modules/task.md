@@ -67,8 +67,9 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`budget.model`:** the model agy runs the task on, as the orchestrator
   chose it ([orchestrate](/workflows/orchestrate.md)); empty leaves it to the
   repo config, then `DefaultModel`, `gemini-4-hydrogen-high` (while
-  `DefaultPlanModel`, `gemini-4-neon-high`, and `DefaultHydratorModel`,
-  `gemini-4-hydrogen-high`, serve as built-in planning and hydrator defaults).
+  `DefaultPlanModel`, `gemini-4-neon-high`, `DefaultHydratorModel`,
+  `gemini-4-hydrogen-high`, and `DefaultVerifyModel`, `gemini-4-hydrogen-high`,
+  serve as built-in planning, hydrator, and UI verifier defaults).
   A model's name is letters, digits, `.`, `_` and `-`, starting with a letter
   or a digit, so agy can't read it as a flag: `ValidModel` says whether one is.
 - **`budget.max_check_fixes`:** consecutive check-repair turns allowed in each
@@ -103,6 +104,10 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`plan`:** optional, at most 8,000 bytes. The orchestrator's planning
   model wrote it from the ticket, so it is untrusted like the ticket, and the
   brief fences it as a suggestion.
+- **`verification_plan`:** optional `*uiverify.Plan` ([uiverify](/modules/uiverify.md))
+  holding the upfront behavioral verification baseline frozen at plan approval
+  and propagated across new runs, resumes, and PR fix rounds; validated by
+  `Task.Validate` when present.
 - **`plan_base_sha` and `plan_targets`:** optional planner handoff fields
   (`PlanBaseSHA`, a 40-character hexadecimal commit SHA when set, and
   `PlanTargets`, up to `MaxPlanTargets = 25` `PlanTarget` entries each carrying

@@ -13,6 +13,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 const (
@@ -49,27 +50,28 @@ type ticketSnapshot struct {
 }
 
 type modelResult struct {
-	gen            uint64
-	id             string
-	kind           store.State
-	snap           ticketSnapshot
-	disc           []string
-	recKind        string
-	recRisk        string
-	hydrateRun     *StageRun
-	hydrateOutcome string
-	routed         []string
-	routeRun       *StageRun
-	triagedRepo    string
-	combined       bool
-	triage         Triage
-	triageRun      *StageRun
-	plan           string
-	quest          []string
-	planBaseSHA    string
-	planTargets    []task.PlanTarget
-	planRun        *StageRun
-	err            error
+	gen              uint64
+	id               string
+	kind             store.State
+	snap             ticketSnapshot
+	disc             []string
+	recKind          string
+	recRisk          string
+	hydrateRun       *StageRun
+	hydrateOutcome   string
+	routed           []string
+	routeRun         *StageRun
+	triagedRepo      string
+	combined         bool
+	triage           Triage
+	triageRun        *StageRun
+	plan             string
+	quest            []string
+	planBaseSHA      string
+	planTargets      []task.PlanTarget
+	verificationPlan *uiverify.Plan
+	planRun          *StageRun
+	err              error
 }
 
 type hydrateFunc func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error)
@@ -376,6 +378,7 @@ func executeFoundTriage(ctx context.Context, req foundJobReq, in planner.Input, 
 		res.quest = slices.Clone(comb.Questions)
 		res.planBaseSHA = comb.PlanBaseSHA
 		res.planTargets = task.ClonePlanTargets(comb.Targets)
+		res.verificationPlan = comb.VerificationPlan.Clone()
 		return
 	}
 	tr, rawRun, err := callTriageInput(ctx, req.triager, in)
@@ -420,6 +423,7 @@ func executePlanJob(ctx context.Context, gen uint64, req planJobReq) modelResult
 	res.plan, res.quest = pr.Plan, slices.Clone(pr.Questions)
 	res.planBaseSHA = pr.PlanBaseSHA
 	res.planTargets = task.ClonePlanTargets(pr.Targets)
+	res.verificationPlan = pr.VerificationPlan.Clone()
 	return res
 }
 
@@ -485,6 +489,8 @@ func cloneRecord(rec store.Record) store.Record {
 	cp.Ticket.Labels = slices.Clone(rec.Ticket.Labels)
 	cp.PlanTargets = task.ClonePlanTargets(rec.PlanTargets)
 	cp.PriorTargets = task.ClonePlanTargets(rec.PriorTargets)
+	cp.VerificationPlan = rec.VerificationPlan.Clone()
+	cp.PriorVerificationPlan = rec.PriorVerificationPlan.Clone()
 	cp.Questions = slices.Clone(rec.Questions)
 	cp.Discussion = slices.Clone(rec.Discussion)
 	cp.Notes = slices.Clone(rec.Notes)

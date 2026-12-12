@@ -31,6 +31,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/worker/worker"
 )
 
@@ -68,6 +69,8 @@ type config struct {
 	Notify *bool `json:"notify,omitempty"`
 	// Hydrator configures ticket context hydrator attachment limits.
 	Hydrator *ctxbundle.Config `json:"hydrator,omitempty"`
+	// Verifier configures shared UI verification MCP driver settings and limits.
+	Verifier *uiverify.GlobalConfig `json:"verifier,omitempty"`
 }
 
 func (c config) hydratorConfig() ctxbundle.Config {
@@ -75,6 +78,13 @@ func (c config) hydratorConfig() ctxbundle.Config {
 		return ctxbundle.Config{}
 	}
 	return *c.Hydrator
+}
+
+func (c config) verifierConfig() uiverify.GlobalConfig {
+	if c.Verifier == nil {
+		return uiverify.GlobalConfig{}
+	}
+	return *c.Verifier
 }
 
 // notifier is how the owner is told, or nil when they aren't. With
@@ -296,6 +306,11 @@ func parseConfig(b []byte, path string) (config, error) {
 	if c.Hydrator != nil {
 		if err := c.Hydrator.Validate(); err != nil {
 			return config{}, err
+		}
+	}
+	if c.Verifier != nil {
+		if err := c.Verifier.Validate(); err != nil {
+			return config{}, fmt.Errorf("verifier: %w", err)
 		}
 	}
 	return c, nil
