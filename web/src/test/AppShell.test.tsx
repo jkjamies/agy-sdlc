@@ -95,22 +95,19 @@ describe("router and theme", () => {
     delete document.documentElement.dataset.theme;
   });
 
-  it("parses v2 and root paths cleanly", () => {
-    const v2Base = parseBaseFromPath("/abc123/v2/archive");
-    expect(v2Base).toEqual({
+  it("parses root SPA paths cleanly", () => {
+    const base = parseBaseFromPath("/abc123/archive");
+    expect(base).toEqual({
       key: "abc123",
-      spaPrefix: "/abc123/v2",
+      spaPrefix: "/abc123",
       apiPrefix: "/abc123/api",
-      legacyPrefix: "/abc123",
     });
-    expect(parseRoute("/abc123/v2/archive", "", v2Base)).toEqual({ view: "archive" });
-    expect(parseRoute("/abc123/v2/record/KW-9/left", "", v2Base)).toEqual({ view: "record", id: "KW-9", tab: "workflow" });
-    expect(parseRoute("/abc123/v2/record/KW-9", "#plan", v2Base)).toEqual({ view: "record", id: "KW-9", tab: "overview" });
-    expect(buildHref(v2Base, { view: "usage" })).toBe("/abc123/v2/usage");
-
-    const rootBase = parseBaseFromPath("/abc123/usage");
-    expect(rootBase.spaPrefix).toBe("/abc123");
-    expect(parseRoute("/abc123/usage", "", rootBase)).toEqual({ view: "usage" });
+    expect(parseRoute("/abc123/archive", "", base)).toEqual({ view: "archive" });
+    expect(parseRoute("/abc123/record/KW-9/left", "", base)).toEqual({ view: "record", id: "KW-9", tab: "workflow" });
+    expect(parseRoute("/abc123/record/KW-9", "#plan", base)).toEqual({ view: "record", id: "KW-9", tab: "overview" });
+    expect(buildHref(base, { view: "usage" })).toBe("/abc123/usage");
+    expect(parseRoute("/abc123/usage", "", base)).toEqual({ view: "usage" });
+    expect(parseRoute("/abc123/setup/github", "", base)).toEqual({ view: "setup", section: "github" });
   });
 
   it("switches Auto, Light, and Dark themes and persists to localStorage", () => {
@@ -132,7 +129,7 @@ describe("AppShell and AdoptModal", () => {
     const onThemeChange = vi.fn();
     const onTogglePause = vi.fn();
     const onOpenAdopt = vi.fn();
-    const base = parseBaseFromPath("/k1/v2/");
+    const base = parseBaseFromPath("/k1/");
 
     render(
       <AppShell

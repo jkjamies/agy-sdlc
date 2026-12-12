@@ -119,62 +119,19 @@ type Setup struct {
 
 // SetupState is how setup stands.
 type SetupState struct {
-	Accounts         []GitHubAccountState
-	AccountsProblem  string // what keeps the accounts from being read, if anything
-	Defaults         GitHubDefaultsState
-	AccountDraft     AccountForm // preserved add-account fields on refusal, never Token
-	EditAccountID    string      // account ID whose edit drawer stays open on refusal
-	EditAccountDraft AccountForm // preserved edit-account fields on refusal, never Token
-	Jira             JiraState
-	Teams            TeamsState
-	Repos            []RepoState
-	Agent            AgentModelState
-	Hydrator         HydratorState
-	Schedules        []ScheduleState
-	ScheduleDraft    ScheduleForm
-	Agy              AgyState
-	Problem          string // what keeps the configs from being read, if anything
-	Notify           bool   // notifications are on
-	Restart          bool   // the page can restart the orchestrator
-}
-
-// HasAccount reports whether id matches a configured GitHub account in s.
-func (s SetupState) HasAccount(id string) bool {
-	for _, a := range s.Accounts {
-		if a.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
-// EditDraftFor returns the preserved edit draft when account id just failed
-// validation, or a form populated from a's saved settings.
-func (s SetupState) EditDraftFor(a GitHubAccountState) AccountForm {
-	if s.EditAccountID == a.ID && a.ID != "" {
-		return s.EditAccountDraft
-	}
-	mode := a.ReviewBotsMode
-	if mode == "" {
-		if a.ReviewBots != "" {
-			mode = "custom"
-		} else {
-			mode = "inherit"
-		}
-	}
-	return AccountForm{
-		ID:             a.ID,
-		AuthMode:       a.AuthMode,
-		ClientID:       a.ClientID,
-		Owner:          a.Owner,
-		CommitAuthor:   a.CommitAuthor,
-		API:            a.API,
-		Web:            a.Web,
-		ReviewBotsMode: mode,
-		ReviewBots:     a.ReviewBots,
-		MaxRounds:      a.MaxRounds,
-		CapLabel:       a.CapLabel,
-	}
+	Accounts        []GitHubAccountState
+	AccountsProblem string // what keeps the accounts from being read, if anything
+	Defaults        GitHubDefaultsState
+	Jira            JiraState
+	Teams           TeamsState
+	Repos           []RepoState
+	Agent           AgentModelState
+	Hydrator        HydratorState
+	Schedules       []ScheduleState
+	Agy             AgyState
+	Problem         string // what keeps the configs from being read, if anything
+	Notify          bool   // notifications are on
+	Restart         bool   // the page can restart the orchestrator
 }
 
 // ScheduleState is one scheduled prompt in the orchestrator config.
@@ -586,23 +543,11 @@ type RepoItem struct {
 	Shown bool
 }
 
-// HiddenRepos counts the repositories that aren't set up.
-func (s SetupState) HiddenRepos() int {
-	return len(s.Repos) - s.SetUpRepos()
-}
-
 // SetUpRepos counts the repositories that are set up.
 func (s SetupState) SetUpRepos() int {
-	return s.SetUpReposFor("")
-}
-
-// SetUpReposFor counts the repositories matching account that are set up
-// (or all unbound repos when account is AccountFilterNeeds).
-func (s SetupState) SetUpReposFor(account string) int {
 	n := 0
-	needsFilter := strings.TrimSpace(account) == AccountFilterNeeds
 	for _, r := range s.Repos {
-		if r.MatchesAccount(account) && (r.SetUp() || needsFilter) {
+		if r.SetUp() {
 			n++
 		}
 	}
@@ -611,36 +556,9 @@ func (s SetupState) SetUpReposFor(account string) int {
 
 // StarredRepos counts the repositories the owner has starred.
 func (s SetupState) StarredRepos() int {
-	return s.StarredReposFor("")
-}
-
-// StarredReposFor counts the starred repositories matching account.
-func (s SetupState) StarredReposFor(account string) int {
 	n := 0
 	for _, r := range s.Repos {
-		if r.MatchesAccount(account) && r.Starred {
-			n++
-		}
-	}
-	return n
-}
-
-// AccountRepos counts the repositories bound to accountID.
-func (s SetupState) AccountRepos(accountID string) int {
-	n := 0
-	for _, r := range s.Repos {
-		if r.Account == accountID {
-			n++
-		}
-	}
-	return n
-}
-
-// TotalReposFor counts the repositories matching account.
-func (s SetupState) TotalReposFor(account string) int {
-	n := 0
-	for _, r := range s.Repos {
-		if r.MatchesAccount(account) {
+		if r.Starred {
 			n++
 		}
 	}
@@ -726,7 +644,7 @@ type HydratorState struct {
 	MCP            HydratorMCPState
 }
 
-// HydratorMCPState holds discovered MCP servers, tools, and enabled counts for /setup/hydrator/mcp.
+// HydratorMCPState holds discovered MCP servers, tools, and enabled counts for Setup's Hydrator section.
 type HydratorMCPState struct {
 	Synced          bool
 	SyncedAt        time.Time
@@ -741,12 +659,12 @@ type HydratorMCPState struct {
 	UnlistedEnabled []HydratorMCPTool
 }
 
-// HydratorMCPForm is what the owner submits on /setup/hydrator/mcp.
+// HydratorMCPForm is what the owner submits to POST /<key>/api/setup/hydrator/mcp.
 type HydratorMCPForm struct {
 	Tools []string
 }
 
-// HydratorMCPServer describes one discovered standalone or plugin-bundled MCP server on /setup/hydrator/mcp.
+// HydratorMCPServer describes one discovered standalone or plugin-bundled MCP server in Setup's Hydrator section.
 type HydratorMCPServer struct {
 	Name              string
 	Source            string
@@ -764,7 +682,7 @@ type HydratorMCPServer struct {
 	WriteEnabledCount int
 }
 
-// HydratorMCPTool describes one toggleable exact server/tool switch on /setup/hydrator/mcp.
+// HydratorMCPTool describes one toggleable exact server/tool switch in Setup's Hydrator section.
 type HydratorMCPTool struct {
 	ID           string
 	Spec         string
@@ -810,11 +728,6 @@ type AccountForm struct {
 	MaxRounds      string
 	CapLabel       string
 	Token          string // optional initial PAT when adding a token-mode account; never echoed
-}
-
-// NonEmpty reports whether f carries any preserved draft field.
-func (f AccountForm) NonEmpty() bool {
-	return f.ID != "" || f.AuthMode != "" || f.ClientID != "" || f.Owner != "" || f.CommitAuthor != "" || f.API != "" || f.Web != "" || f.ReviewBotsMode != "" || f.ReviewBots != "" || f.MaxRounds != "" || f.CapLabel != ""
 }
 
 // DefaultsForm is what the owner enters for shared github-app.json PR defaults.

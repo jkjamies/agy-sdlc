@@ -1,8 +1,7 @@
 export interface ParsedBase {
   key: string;
-  spaPrefix: string; // e.g. "/<key>/v2" or "/<key>"
+  spaPrefix: string; // e.g. "/<key>"
   apiPrefix: string; // always "/<key>/api"
-  legacyPrefix: string; // always "/<key>"
 }
 
 export type AppRoute =
@@ -16,11 +15,9 @@ export function parseBaseFromPath(pathname: string): ParsedBase {
   const trimmed = pathname.replace(/^\/+/, "");
   const parts = trimmed.split("/");
   const key = parts[0] || "";
-  const isV2 = parts[1] === "v2";
-  const legacyPrefix = key ? `/${key}` : "";
-  const spaPrefix = key ? (isV2 ? `/${key}/v2` : `/${key}`) : "";
+  const spaPrefix = key ? `/${key}` : "";
   const apiPrefix = key ? `/${key}/api` : "/api";
-  return { key, spaPrefix, apiPrefix, legacyPrefix };
+  return { key, spaPrefix, apiPrefix };
 }
 
 export function parseRoute(pathname: string, hash: string, base: ParsedBase): AppRoute {

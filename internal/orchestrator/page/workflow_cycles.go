@@ -67,8 +67,6 @@ func deriveReplanCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle {
 		Count:     n,
 		Badge:     badge,
 		AriaLabel: fmt.Sprintf("Approval to Plan cycle: %s (%s)", badge, state),
-		Path:      spec.path,
-		ArrowPath: spec.arrowPath,
 	}
 }
 
@@ -129,8 +127,6 @@ func deriveCheckFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle 
 		Cap:       capVal,
 		Badge:     badge,
 		AriaLabel: fmt.Sprintf("Checks to Agent cycle: %s (%s)", badge, state),
-		Path:      spec.path,
-		ArrowPath: spec.arrowPath,
 	}
 }
 
@@ -177,8 +173,6 @@ func deriveReviewFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle
 		Cap:       capVal,
 		Badge:     badge,
 		AriaLabel: fmt.Sprintf("Review to Agent cycle: %s (%s)", badge, state),
-		Path:      spec.path,
-		ArrowPath: spec.arrowPath,
 	}
 }
 
@@ -217,8 +211,6 @@ func derivePRFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle {
 		Count:     rNum,
 		Badge:     badge,
 		AriaLabel: fmt.Sprintf("Open PR to Agent cycle: %s (%s)", badge, state),
-		Path:      spec.path,
-		ArrowPath: spec.arrowPath,
 	}
 }
 

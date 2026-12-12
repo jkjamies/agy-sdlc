@@ -82,7 +82,7 @@ describe("ArchiveView and UsageView", () => {
 
     render(
       <ArchiveView
-        base={parseBaseFromPath("/k1/v2/archive")}
+        base={parseBaseFromPath("/k1/archive")}
         client={client}
         rev={0}
         busyKey={null}

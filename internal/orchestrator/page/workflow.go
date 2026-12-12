@@ -96,18 +96,14 @@ type WorkflowCycle struct {
 	Cap       int
 	Badge     string
 	AriaLabel string
-	Path      string
-	ArrowPath string
 }
 
 // WorkflowConnector is one planar vertical arrow between planner and the
 // off-flow hydrator utility pod.
 type WorkflowConnector struct {
-	ID        string // "call" or "return"
-	Label     string
-	State     string // "unused", "active", "done", or "warn"
-	Path      string
-	ArrowPath string
+	ID    string // "call" or "return"
+	Label string
+	State string // "unused", "active", "done", or "warn"
 }
 
 // WorkflowHydrator describes the off-flow Layer 1 Native and Layer 2b MCP
@@ -125,14 +121,12 @@ type WorkflowHydrator struct {
 // WorkflowView holds the derived stage nodes, subsystem outlines, off-flow
 // hydrator pod, executor legend, and nested feedback cycles for /left.
 type WorkflowView struct {
-	Stages       []WorkflowStage
-	Modules      []WorkflowModule
-	Hydrator     WorkflowHydrator
-	Legend       []WorkflowLegendItem
-	TopCycles    []WorkflowCycle
-	BottomCycles []WorkflowCycle
-	Cycles       []WorkflowCycle
-	Summary      string
+	Stages   []WorkflowStage
+	Modules  []WorkflowModule
+	Hydrator WorkflowHydrator
+	Legend   []WorkflowLegendItem
+	Cycles   []WorkflowCycle
+	Summary  string
 }
 
 type workflowStageSpec struct {
@@ -148,14 +142,12 @@ type workflowModuleSpec struct {
 }
 
 type workflowCycleSpec struct {
-	id        string
-	label     string
-	from      string
-	to        string
-	track     string
-	depth     int
-	path      string
-	arrowPath string
+	id    string
+	label string
+	from  string
+	to    string
+	track string
+	depth int
 }
 
 var workflowModuleSpecs = []workflowModuleSpec{
@@ -178,48 +170,40 @@ var workflowStageSpecs = []workflowStageSpec{
 	{id: "merged", label: "Merged", group: "pr"},
 }
 
-// Arc geometry aligns with the 10-column CSS grid centered at x = 50 + col*100.
-// Top SVG viewBox is 0 0 1000 56; bottom SVG viewBox is 0 0 1000 140.
+// workflowCycleSpecs defines the semantic topology (source, target, track, and
+// nesting depth) of each feedback loop; the SPA computes SVG geometry dynamically.
 var workflowCycleSpecs = []workflowCycleSpec{
 	{
-		id:        "replan",
-		label:     "replan",
-		from:      "approval",
-		to:        "plan",
-		track:     "top",
-		depth:     0,
-		path:      "M 450 56 L 450 32 Q 450 20 438 20 L 362 20 Q 350 20 350 32 L 350 48",
-		arrowPath: "M 345 46 L 350 55 L 355 46 Z",
+		id:    "replan",
+		label: "replan",
+		from:  "approval",
+		to:    "plan",
+		track: "top",
+		depth: 0,
 	},
 	{
-		id:        "check-fix",
-		label:     "check-fix",
-		from:      "checks",
-		to:        "agent",
-		track:     "bottom",
-		depth:     0,
-		path:      "M 665 0 L 665 16 Q 665 28 653 28 L 578 28 Q 566 28 566 16 L 566 8",
-		arrowPath: "M 561 10 L 566 1 L 571 10 Z",
+		id:    "check-fix",
+		label: "check-fix",
+		from:  "checks",
+		to:    "agent",
+		track: "bottom",
+		depth: 0,
 	},
 	{
-		id:        "review-fix",
-		label:     "review-fix",
-		from:      "review",
-		to:        "agent",
-		track:     "bottom",
-		depth:     1,
-		path:      "M 750 0 L 750 56 Q 750 68 738 68 L 554 68 Q 542 68 542 56 L 542 8",
-		arrowPath: "M 537 10 L 542 1 L 547 10 Z",
+		id:    "review-fix",
+		label: "review-fix",
+		from:  "review",
+		to:    "agent",
+		track: "bottom",
+		depth: 1,
 	},
 	{
-		id:        "pr-fix",
-		label:     "PR fix",
-		from:      "open_pr",
-		to:        "agent",
-		track:     "bottom",
-		depth:     2,
-		path:      "M 850 0 L 850 96 Q 850 108 838 108 L 530 108 Q 518 108 518 96 L 518 8",
-		arrowPath: "M 513 10 L 518 1 L 523 10 Z",
+		id:    "pr-fix",
+		label: "PR fix",
+		from:  "open_pr",
+		to:    "agent",
+		track: "bottom",
+		depth: 2,
 	},
 }
 
@@ -253,23 +237,13 @@ func BuildWorkflow(row Row, left *RunLeft) WorkflowView {
 	}
 	hyd := deriveWorkflowHydrator(ctx)
 	cycles := deriveWorkflowCycles(ctx)
-	var topCycles, bottomCycles []WorkflowCycle
-	for _, c := range cycles {
-		if c.Track == "top" {
-			topCycles = append(topCycles, c)
-		} else {
-			bottomCycles = append(bottomCycles, c)
-		}
-	}
 	return WorkflowView{
-		Stages:       stages,
-		Modules:      deriveWorkflowModules(stages),
-		Hydrator:     hyd,
-		Legend:       deriveWorkflowLegend(stages, hyd),
-		TopCycles:    topCycles,
-		BottomCycles: bottomCycles,
-		Cycles:       cycles,
-		Summary:      workflowSummary(stages, hyd, cycles),
+		Stages:   stages,
+		Modules:  deriveWorkflowModules(stages),
+		Hydrator: hyd,
+		Legend:   deriveWorkflowLegend(stages, hyd),
+		Cycles:   cycles,
+		Summary:  workflowSummary(stages, hyd, cycles),
 	}
 }
 

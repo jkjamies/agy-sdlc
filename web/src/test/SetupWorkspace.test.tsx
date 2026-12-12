@@ -265,7 +265,7 @@ function makeSetupResponse(): ApiSetupResponse {
 }
 
 describe("SetupWorkspace", () => {
-  const base = { key: "k", spaPrefix: "/k", apiPrefix: "/k/api", legacyPrefix: "/k" };
+  const base = { key: "k", spaPrefix: "/k", apiPrefix: "/k/api" };
 
   it("renders Repositories with categorized account filter, ambiguous quick-bind, and 3-tab drawer", async () => {
     const client = new ApiClient("/k/api");

@@ -155,18 +155,14 @@ func deriveHydratorConnectors(native, mcp WorkflowStage) []WorkflowConnector {
 	}
 	return []WorkflowConnector{
 		{
-			ID:        "call",
-			Label:     "planner calls hydrator",
-			State:     callState,
-			Path:      "M 175 0 L 175 20",
-			ArrowPath: "M 170 18 L 175 27 L 180 18 Z",
+			ID:    "call",
+			Label: "planner calls hydrator",
+			State: callState,
 		},
 		{
-			ID:        "return",
-			Label:     "hydrator returns to planner",
-			State:     returnState,
-			Path:      "M 325 28 L 325 8",
-			ArrowPath: "M 320 10 L 325 1 L 330 10 Z",
+			ID:    "return",
+			Label: "hydrator returns to planner",
+			State: returnState,
 		},
 	}
 }

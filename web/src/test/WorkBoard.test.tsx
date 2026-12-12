@@ -63,7 +63,7 @@ describe("WorkBoard", () => {
     const onNavigate = vi.fn();
     const onAction = vi.fn();
     const onResume = vi.fn();
-    const base = parseBaseFromPath("/k1/v2/");
+    const base = parseBaseFromPath("/k1/");
 
     const board: ApiBoardResponse = {
       passes: {

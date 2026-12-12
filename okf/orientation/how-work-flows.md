@@ -50,7 +50,7 @@ flowchart TB
         POOL["Async ModelPool (1..8)<br/>Route → Unified Hydrate (L1 Native + L2 MCP)<br/>→ Triage / GrillPlan / Discussion"]
         STORE[("Task Table & Context Cache<br/>~/.agy-sdlc/orchestrator/<br/>store + prs/ + context/")]
         PUB["Publisher & Resolver<br/>re-verify patch, 2-parent merge,<br/>Draft→Ready→Step 2 handoff"]
-        PAGE["Loopback Web UI (page)<br/>32B ephemeral URL key, CSP SHA-256"]
+        PAGE["Loopback Web UI (page)<br/>32B ephemeral URL key, strict CSP"]
         NOTIF["Notifications<br/>macOS + Teams Adaptive Cards"]
     end
 
