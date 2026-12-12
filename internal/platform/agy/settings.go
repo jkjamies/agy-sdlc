@@ -2,7 +2,6 @@ package agy
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,6 +101,34 @@ func HydratorSettings(allowedMCPTools []string) (string, error) {
 	return HydratorSettingsWithScope(allowedMCPTools, HydratorReadScope{})
 }
 
+// VerifySettings returns inline --settings JSON for a headless blind UI
+// verification turn. It sets toolPermission to request-review, allows only the
+// exact mcp(<server>/<tool>) calls listed in allowedMCPTools, and denies all
+// local file, command, and URL built-ins without adding mcp(*) to deny (because
+// Deny takes precedence over Allow). Completely separate from HydratorSettings
+// and coding SlotSettings.
+func VerifySettings(allowedMCPTools []string) (string, error) {
+	allow, _, err := parseExactMCPAllow("verifier", allowedMCPTools)
+	if err != nil {
+		return "", err
+	}
+	b, _ := json.Marshal(inlineSettings{
+		ToolPermission: "request-review",
+		Permissions: inlinePermissions{
+			Allow: allow,
+			Deny: []string{
+				"write_file(*)",
+				"command(*)",
+				"read_file(*)",
+				"read_url(*)",
+				"execute_url(*)",
+				"download_url(*)",
+			},
+		},
+	})
+	return string(b), nil
+}
+
 // HydratorSettingsWithScope returns inline --settings JSON for a headless
 // context hydrator turn. When Checkout or ReadOnlyDirs is non-empty, it grants
 // scoped read_file access to the read-only checkout and validated staged
@@ -110,7 +137,7 @@ func HydratorSettings(allowedMCPTools []string) (string, error) {
 // siblings denied (never denying stateRoot or stateRoot/plans wholesale when
 // Checkout lives inside stateRoot/plans/... because Deny > Allow).
 func HydratorSettingsWithScope(allowedMCPTools []string, scope HydratorReadScope) (string, error) {
-	allow, seenAllow, err := parseHydratorMCPAllow(allowedMCPTools)
+	allow, seenAllow, err := parseExactMCPAllow("hydrator", allowedMCPTools)
 	if err != nil {
 		return "", err
 	}
@@ -173,16 +200,16 @@ func HydratorSettingsWithScope(allowedMCPTools []string, scope HydratorReadScope
 	return string(b), nil
 }
 
-func parseHydratorMCPAllow(allowedMCPTools []string) ([]string, map[string]bool, error) {
+func parseExactMCPAllow(role string, allowedMCPTools []string) ([]string, map[string]bool, error) {
 	if len(allowedMCPTools) == 0 {
-		return nil, nil, errors.New("hydrator settings require at least one allowed MCP tool")
+		return nil, nil, fmt.Errorf("%s settings require at least one allowed MCP tool", role)
 	}
 	seenAllow := make(map[string]bool, len(allowedMCPTools))
 	allow := make([]string, 0, len(allowedMCPTools)+4)
 	for i, raw := range allowedMCPTools {
 		srv, tl, ok := ctxbundle.ParseMCPTool(raw)
 		if !ok {
-			return nil, nil, fmt.Errorf("invalid hydrator MCP tool at index %d (want exact server/tool)", i)
+			return nil, nil, fmt.Errorf("invalid %s MCP tool at index %d (want exact server/tool)", role, i)
 		}
 		allow = appendUniqueRules(allow, seenAllow, "mcp("+srv+"/"+tl+")")
 	}

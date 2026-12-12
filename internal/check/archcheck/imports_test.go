@@ -252,8 +252,8 @@ func TestNothingImportsACommand(t *testing.T) {
 				if p.Name == "main" {
 					t.Errorf("%s: %s is package main; internal packages are libraries", goos, p.ImportPath)
 				}
-				if !hasAnyPrefix(rel, "internal/platform/", "internal/hydrator/", "internal/planner/", "internal/worker/", "internal/validator/", "internal/publisher/", "internal/orchestrator/", "internal/check/") {
-					t.Errorf("%s: %s is outside internal/platform/, internal/hydrator/, internal/planner/, internal/worker/, internal/validator/, internal/publisher/, internal/orchestrator/ and internal/check/", goos, p.ImportPath)
+				if !hasAnyPrefix(rel, "internal/platform/", "internal/hydrator/", "internal/verifier/", "internal/planner/", "internal/worker/", "internal/validator/", "internal/publisher/", "internal/orchestrator/", "internal/check/") {
+					t.Errorf("%s: %s is outside internal/platform/, internal/hydrator/, internal/verifier/, internal/planner/, internal/worker/, internal/validator/, internal/publisher/, internal/orchestrator/ and internal/check/", goos, p.ImportPath)
 				}
 			case rel == "scripts", strings.HasPrefix(rel, "scripts/"):
 				if p.Name == "main" {

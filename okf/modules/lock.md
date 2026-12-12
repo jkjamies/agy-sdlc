@@ -32,6 +32,7 @@ The locks live in `<state>/locks/`:
 | `pr-<repo>-<n>` | `resolve` | one resolver run per pull request |
 | `agent-1` .. `agent-<N>` | `worker.Execute`, for the whole task loop (`AcquireSlot`, up to `MaxConcurrency = 8`) | bounds parallel worker tasks on the machine and gives each run its own isolated `<work>/slot-<slot>/` checkout tree, schema file and session-scoped `--settings` rules ([worker](/modules/worker.md), [agy](/modules/agy.md)) |
 | `copy-<name>` | `Copies.Clone` (`AcquireWait`), while it updates the bare copy of its repo and clones from it | serializes concurrent worker slots and read-only triage/planning passes cloning the same repo without failing with `ErrBusy` ([gitx](/modules/gitx.md)) |
+| `verify-device-<hash>` | [verifier](/modules/verifier.md) (`AcquireDevice`, `DeviceLockName(platform, device)`) | serializes concurrent UI verification sessions targeting the same simulator or emulator device |
 | `worker` | `agy-worker serve`, or `agy-orchestrator serve --shared-user` | one worker pool per machine, so the queue's claimed tasks are its own to put back after a crash ([worker](/modules/worker.md)) |
 | `orchestrator` | `agy-orchestrator` | one writer of the task table |
 

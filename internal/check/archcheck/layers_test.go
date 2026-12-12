@@ -46,8 +46,13 @@ var never = []struct {
 		why:   "the planner runs read-only ticket routing, triage and planning and never holds GitHub credentials or links the orchestrator, hydrator, publisher, worker or validator",
 	},
 	{
+		pkgs:  []string{"internal/verifier/driver", "internal/verifier/verifier"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/planner/models", "internal/worker/run", "internal/worker/worker", "internal/validator/validator", "internal/orchestrator/orchestrator", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/notify", "internal/orchestrator/page"},
+		why:   "the UI verifier runs blind against a built app and upfront plan and holds no GitHub credentials or direct links to other modules",
+	},
+	{
 		pkgs:  []string{"internal/orchestrator/page"},
-		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/planner/models", "internal/platform/gitx", "internal/platform/agy", "internal/worker/run", "internal/platform/proc", "os/exec"},
+		links: []string{"internal/platform/githubapp", "internal/platform/githubauth", "internal/platform/app", "internal/hydrator/hydrator", "internal/verifier/driver", "internal/verifier/verifier", "internal/publisher/publish", "internal/publisher/resolve", "internal/publisher/flow", "internal/planner/planner", "internal/planner/models", "internal/platform/gitx", "internal/platform/agy", "internal/worker/run", "internal/platform/proc", "os/exec"},
 		why:   "the page acts only through the functions serve gives it: it reaches no GitHub, runs no git, agent or program, of itself",
 	},
 	{
@@ -78,6 +83,9 @@ func TestLayerBoundaries(t *testing.T) {
 					if strings.HasPrefix(imp, module+"/internal/validator/") {
 						t.Errorf("%s: %s imports %s directly; only internal/worker/run may import internal/validator/", goos, rel, strings.TrimPrefix(imp, module+"/"))
 					}
+					if strings.HasPrefix(imp, module+"/internal/verifier/") {
+						t.Errorf("%s: %s imports %s directly; only internal/worker/run may import internal/verifier/", goos, rel, strings.TrimPrefix(imp, module+"/"))
+					}
 				}
 			}
 			for dep, trail := range walkDeps(graph, p) {
@@ -101,6 +109,13 @@ func TestLayerBoundaries(t *testing.T) {
 					if githubPlatformPackages[dep] {
 						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
+				case strings.HasPrefix(rel, "internal/verifier/"):
+					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/verifier/", module+"/internal/platform/") {
+						t.Errorf("%s: %s may only link stdlib, internal/verifier/, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
+					}
+					if githubPlatformPackages[dep] {
+						t.Errorf("%s: %s must not link GitHub adapter %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
+					}
 				case strings.HasPrefix(rel, "internal/planner/"):
 					if !std[dep] && inModule(dep) && !hasAnyPrefix(depRel, "internal/planner/", "internal/platform/") {
 						t.Errorf("%s: %s may only link internal/planner/ and internal/platform/ within module, links %s through %s", goos, rel, depRel, strings.Join(trail, " → "))
@@ -117,7 +132,8 @@ func TestLayerBoundaries(t *testing.T) {
 					}
 				case strings.HasPrefix(rel, "internal/worker/"):
 					allowValidator := strings.HasPrefix(dep, module+"/internal/validator/") && (rel == "internal/worker/run" || (rel == "internal/worker/worker" && slices.Contains(trail, module+"/internal/worker/run")))
-					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/worker/", module+"/internal/platform/") && !allowValidator {
+					allowVerifier := strings.HasPrefix(dep, module+"/internal/verifier/") && (rel == "internal/worker/run" || (rel == "internal/worker/worker" && slices.Contains(trail, module+"/internal/worker/run")))
+					if !std[dep] && !hasAnyPrefix(dep, module+"/internal/worker/", module+"/internal/platform/") && !allowValidator && !allowVerifier {
 						t.Errorf("%s: %s may only link stdlib, internal/worker/, and internal/platform/, links %s through %s", goos, rel, dep, strings.Join(trail, " → "))
 					}
 					if githubPlatformPackages[dep] {
@@ -131,7 +147,7 @@ func TestLayerBoundaries(t *testing.T) {
 					if !std[dep] && inModule(dep) && !hasAnyPrefix(depRel, "internal/orchestrator/", "internal/platform/", "internal/hydrator/", "internal/planner/", "internal/publisher/") {
 						t.Errorf("%s: %s may only link internal/orchestrator/, internal/platform/, internal/hydrator/, internal/planner/, and internal/publisher/ within module, links %s through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
-					if rel == "internal/orchestrator/page" && (githubPlatformPackages[dep] || hasAnyPrefix(depRel, "internal/hydrator/", "internal/publisher/", "internal/planner/")) {
+					if rel == "internal/orchestrator/page" && (githubPlatformPackages[dep] || hasAnyPrefix(depRel, "internal/hydrator/", "internal/verifier/", "internal/publisher/", "internal/planner/")) {
 						t.Errorf("%s: %s must not link %s, through %s", goos, rel, depRel, strings.Join(trail, " → "))
 					}
 				}
