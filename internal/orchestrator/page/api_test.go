@@ -1205,4 +1205,20 @@ func TestAPIBoardLivenessCacheAndNotifyBoard(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("Records calls after NotifyBoard = %d; want 2", calls)
 	}
+
+	// NotifySetup delivers a setup SSE event to subscribers without altering board records.
+	id, sub, _, ok := f.page.broker().subscribe("")
+	if !ok {
+		t.Fatal("expected SSE subscription")
+	}
+	defer f.page.broker().unsubscribe(id)
+	f.page.NotifySetup()
+	select {
+	case ev := <-sub.ch:
+		if ev.Kind != "setup" {
+			t.Fatalf("event kind = %q; want setup", ev.Kind)
+		}
+	default:
+		t.Fatal("expected setup event after NotifySetup")
+	}
 }

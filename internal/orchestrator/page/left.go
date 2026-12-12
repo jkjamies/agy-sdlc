@@ -2,7 +2,6 @@ package page
 
 import (
 	"fmt"
-	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -166,119 +165,6 @@ type passSummaryItem struct {
 	Took    string
 	Tokens  string
 	Active  bool
-}
-
-// left shows what a record's last counted run left, and any live worker or
-// planning progress in flight, read as the page is asked for it.
-func (p *Page) left(w http.ResponseWriter, r *http.Request, id string) {
-	row, ok := p.row(w, r, id)
-	if !ok {
-		return
-	}
-	if p.Hydration != nil {
-		if info, err := p.Hydration(row.ID); err == nil {
-			row.Hydration = info
-		}
-	}
-	nowTime := p.now()
-	data := map[string]any{"Key": p.Key, "Now": nowTime, "Row": row, "Setup": p.Setup != nil}
-	recent := currentAttemptHistory(row.History)
-	attemptRuns, hasReset := currentAttemptRuns(row.Runs, recent)
-	var resetAt time.Time
-	if hasReset && len(recent) > 0 {
-		resetAt = recent[0].At
-	}
-	if row.Pruned {
-		if mp := buildMultiPassView(nowTime, row, attemptRuns, mergeWorkerPasses(attemptRuns, nil), nil); mp.TotalPasses > 0 {
-			data["MultiPass"] = &mp
-		}
-		data["Problem"] = "Its files were cleared some days after it finished, as every finished record's are. The record stays, with its history and its runs' figures."
-		data["Workflow"] = BuildWorkflow(row, nil)
-		p.render(w, http.StatusOK, "left", data)
-		return
-	}
-	archived := p.loadAttemptPasses(row, attemptRuns, hasReset, resetAt)
-	activeLive := reconcileLiveRun(row.LiveRun, archived)
-	if row.LiveRun != nil && activeLive == nil {
-		row.LiveRun = nil
-	}
-	mergedWorkers := mergeWorkerPassesWithLive(attemptRuns, archived, activeLive)
-	pastPasses := buildPastPassViews(nowTime, archived, mergedWorkers)
-	if len(pastPasses) > 0 {
-		data["PastPasses"] = pastPasses
-	}
-	mp := buildMultiPassView(nowTime, row, attemptRuns, mergedWorkers, activeLive)
-	if mp.TotalPasses > 0 {
-		data["MultiPass"] = &mp
-	}
-	hasLive := false
-	if activeLive != nil {
-		lv := buildLiveView(nowTime, *activeLive, row.Running, row.Waiting)
-		data["Live"] = &lv
-		passNum := len(mergedWorkers) + 1
-		ab := buildActiveRunBanner(nowTime, row, *activeLive, passNum)
-		data["ActiveBanner"] = &ab
-		hasLive = true
-	} else if row.LivePlan != nil {
-		pv := buildPlanView(nowTime, *row.LivePlan)
-		data["LivePlan"] = &pv
-		ab := buildActivePlanBanner(nowTime, *row.LivePlan)
-		data["ActiveBanner"] = &ab
-		hasLive = true
-	}
-	if row.ProgressProblem != "" {
-		data["ProgressProblem"] = row.ProgressProblem
-	}
-	run, hasRun := row.LastWorkerRun()
-	if row.Done && row.DoneTaskID != "" {
-		if p.Left != nil {
-			if l, err := p.Left(row.DoneTaskID); err == nil {
-				if l.TaskID == "" {
-					l.TaskID = row.DoneTaskID
-				}
-				if doneLeftMatchesAttempt(row, l) {
-					fillLeftData(data, nowTime, row.ID, l)
-					data["Workflow"] = BuildWorkflow(row, &l)
-					data["LiveRefresh"] = hasLive || row.live()
-					p.render(w, http.StatusOK, "left", data)
-					return
-				}
-			}
-		}
-		if !hasRun || strings.EqualFold(run.TaskID, row.DoneTaskID) {
-			data["Workflow"] = BuildWorkflow(row, nil)
-			data["LiveRefresh"] = hasLive || row.live()
-			p.render(w, http.StatusOK, "left", data)
-			return
-		}
-	}
-	if !hasRun {
-		if !hasLive && row.ProgressProblem == "" {
-			data["Problem"] = "It has no finished run to show yet."
-		}
-		data["Workflow"] = BuildWorkflow(row, nil)
-		data["LiveRefresh"] = hasLive || row.live()
-		p.render(w, http.StatusOK, "left", data)
-		return
-	}
-	data["Run"] = run
-	if p.Left == nil {
-		data["Workflow"] = BuildWorkflow(row, nil)
-	} else if l, err := p.Left(run.TaskID); err != nil {
-		if arch, ok := matchingArchivedLeft(run, archived); ok {
-			data["LeftFromArchive"] = true
-			fillLeftData(data, nowTime, row.ID, arch)
-			data["Workflow"] = BuildWorkflow(row, &arch)
-		} else {
-			data["Problem"] = "What its last run left can't be read: " + err.Error()
-			data["Workflow"] = BuildWorkflow(row, nil)
-		}
-	} else {
-		fillLeftData(data, nowTime, row.ID, l)
-		data["Workflow"] = BuildWorkflow(row, &l)
-	}
-	data["LiveRefresh"] = hasLive || row.live()
-	p.render(w, http.StatusOK, "left", data)
 }
 
 func matchingArchivedLeft(run store.Run, archived []PassLeft) (RunLeft, bool) {
@@ -690,29 +576,6 @@ func formatOptDur(d time.Duration) string {
 		return "—"
 	}
 	return briefDur(d)
-}
-
-func fillLeftData(data map[string]any, nowTime time.Time, recordID string, l RunLeft) {
-	data["Left"] = &l
-	if tok := formatLeftTokens(l); tok != "" {
-		data["FinishedTokens"] = tok
-	}
-	if len(l.Rounds) > 0 {
-		data["FinishedRounds"] = buildRoundRows(nowTime, l.Rounds, nil)
-		data["FinishedRoundsMeta"] = formatRoundsMeta(l)
-	}
-	if ch := buildCheckHistory(l.Rounds, disclosurePrefixLeft, logPrefixCurrent); ch != nil {
-		data["CheckHistory"] = ch
-	}
-	if rh := buildReviewHistory(l.Rounds, disclosurePrefixLeft); rh != nil {
-		data["ReviewHistory"] = rh
-	}
-	if l.Patch != "" {
-		data["PatchDisclosureKey"] = patchDisclosureKey(recordID)
-		if stats := summarizePatch(l.Patch); stats.HasStats {
-			data["PatchStats"] = stats
-		}
-	}
 }
 
 func roundFailedCheck(rs RoundSummary) string {

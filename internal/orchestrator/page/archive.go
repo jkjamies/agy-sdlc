@@ -2,7 +2,6 @@ package page
 
 import (
 	"fmt"
-	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -33,46 +32,6 @@ type archiveView struct {
 	MatchingTotal int
 	Page          int
 	TotalPages    int
-	PrevHref      string
-	NextHref      string
-	Win7dHref     string
-	Win30dHref    string
-	WinAllHref    string
-	ClearHref     string
-}
-
-func (p *Page) archive(w http.ResponseWriter, r *http.Request) {
-	recs, err := p.Records()
-	var problems []string
-	if err != nil {
-		problems = append(problems, "Some records can't be read: "+err.Error())
-	}
-	now := p.now()
-	v := buildArchiveView(p.Key, now, recs, r.URL.Query(), p.identityMap())
-	p.render(w, http.StatusOK, "archive", map[string]any{
-		"Key":           p.Key,
-		"Now":           now,
-		"Setup":         p.Setup != nil,
-		"Said":          said(r),
-		"Problems":      problems,
-		"DoneTotal":     v.DoneTotal,
-		"Count7d":       v.Count7d,
-		"Count30d":      v.Count30d,
-		"CountAll":      v.DoneTotal,
-		"Window":        v.Window,
-		"State":         v.State,
-		"Query":         v.Query,
-		"Rows":          v.Rows,
-		"MatchingTotal": v.MatchingTotal,
-		"Page":          v.Page,
-		"TotalPages":    v.TotalPages,
-		"PrevHref":      v.PrevHref,
-		"NextHref":      v.NextHref,
-		"Win7dHref":     v.Win7dHref,
-		"Win30dHref":    v.Win30dHref,
-		"WinAllHref":    v.WinAllHref,
-		"ClearHref":     v.ClearHref,
-	})
 }
 
 func parseArchiveParams(q url.Values, count30d, doneTotal int) archiveParams {
@@ -150,14 +109,6 @@ func buildArchiveView(key string, now time.Time, recs []store.Record, q url.Valu
 	start := (pageNum - 1) * archivePageSize
 	end := min(start+archivePageSize, matchingTotal)
 
-	prevHref := ""
-	if pageNum > 1 {
-		prevHref = archivePath(key, params.window, params.state, params.rawQuery, pageNum-1)
-	}
-	nextHref := ""
-	if pageNum < totalPages {
-		nextHref = archivePath(key, params.window, params.state, params.rawQuery, pageNum+1)
-	}
 	return archiveView{
 		DoneTotal:     doneTotal,
 		Count7d:       count7d,
@@ -169,12 +120,6 @@ func buildArchiveView(key string, now time.Time, recs []store.Record, q url.Valu
 		MatchingTotal: matchingTotal,
 		Page:          pageNum,
 		TotalPages:    totalPages,
-		PrevHref:      prevHref,
-		NextHref:      nextHref,
-		Win7dHref:     archivePath(key, "7d", params.state, params.rawQuery, 1),
-		Win30dHref:    archivePath(key, "30d", params.state, params.rawQuery, 1),
-		WinAllHref:    archivePath(key, "all", params.state, params.rawQuery, 1),
-		ClearHref:     archivePath(key, params.window, "all", "", 1),
 	}
 }
 
@@ -188,25 +133,4 @@ func archiveMatchesQuery(rec store.Record, needle string) bool {
 		}
 	}
 	return rec.PR > 0 && strings.Contains(fmt.Sprintf("#%d", rec.PR), needle)
-}
-
-func archivePath(key, win, state, q string, pageNum int) string {
-	v := url.Values{}
-	if win != "" {
-		v.Set("window", win)
-	}
-	if state != "" && state != "all" {
-		v.Set("state", state)
-	}
-	if q != "" {
-		v.Set("q", q)
-	}
-	if pageNum > 1 {
-		v.Set("page", strconv.Itoa(pageNum))
-	}
-	base := "/" + key + "/archive"
-	if enc := v.Encode(); enc != "" {
-		return base + "?" + enc
-	}
-	return base
 }

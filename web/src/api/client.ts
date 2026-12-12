@@ -2,19 +2,24 @@ import type {
   ActionKind,
   ApiArchiveResponse,
   ApiBoardResponse,
+  ApiFileResponse,
+  ApiLoginState,
   ApiModelsResponse,
   ApiRecordResponse,
   ApiResult,
+  ApiSetupResponse,
   ApiUsageResponse,
 } from "./types";
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly payload?: unknown;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, payload?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.payload = payload;
   }
 }
 
@@ -54,7 +59,7 @@ export class ApiClient {
         parsed && typeof parsed === "object" && "error" in parsed && typeof (parsed as { error: unknown }).error === "string"
           ? (parsed as { error: string }).error
           : `HTTP ${res.status}`;
-      throw new ApiError(res.status, msg);
+      throw new ApiError(res.status, msg, parsed);
     }
     return parsed as T;
   }
@@ -83,6 +88,29 @@ export class ApiClient {
 
   async getModels(signal?: AbortSignal): Promise<ApiModelsResponse> {
     return this.request<ApiModelsResponse>("/setup/models", { signal });
+  }
+
+  async getSetup(signal?: AbortSignal): Promise<ApiSetupResponse> {
+    return this.request<ApiSetupResponse>("/setup", { signal });
+  }
+
+  async getSetupLogin(account: string, signal?: AbortSignal): Promise<ApiLoginState> {
+    const qs = account ? `?account=${encodeURIComponent(account)}` : "";
+    return this.request<ApiLoginState>(`/setup/login${qs}`, { signal });
+  }
+
+  async getSetupFile(kind: string, name = "", signal?: AbortSignal): Promise<ApiFileResponse> {
+    const qs = new URLSearchParams({ kind });
+    if (name) qs.set("name", name);
+    return this.request<ApiFileResponse>(`/setup/file?${qs.toString()}`, { signal });
+  }
+
+  async postSetup<T = ApiResult>(action: string, body: unknown = {}): Promise<T> {
+    return this.request<T>(`/setup/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
   }
 
   async postAction(

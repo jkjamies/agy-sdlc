@@ -634,3 +634,260 @@ export interface ApiModelsResponse {
   models: ApiAgyModel[];
   error?: string;
 }
+
+export interface ApiGitHubAccount {
+  id: string;
+  authMode: string;
+  modeLabel: string;
+  owner: string;
+  clientId: string;
+  commitAuthor: string;
+  api: string;
+  web: string;
+  reviewBotsMode: string;
+  reviewBots: string;
+  maxRounds: string;
+  capLabel: string;
+  login: string;
+  health: string;
+  statusLabel: string;
+  statusClass: string;
+  notOwner: boolean;
+  expired: boolean;
+  wrongTokenType: boolean;
+  hasRepoCache: boolean;
+  renews: string;
+  lasts: string;
+  boundRepos: number;
+  problem: string;
+}
+
+export interface ApiGitHubDefaults {
+  reviewBots: string;
+  maxRounds: string;
+  capLabel: string;
+  defaultMaxRounds: number;
+  defaultCapLabel: string;
+  problem: string;
+}
+
+export interface ApiJiraProjectOption {
+  key: string;
+  name: string;
+  selected: boolean;
+  manual: boolean;
+}
+
+export interface ApiJiraState {
+  site: string;
+  email: string;
+  cloudId: string;
+  projects: string;
+  addProjects: string;
+  projectOptions: ApiJiraProjectOption[];
+  hasSelected: boolean;
+  active: boolean;
+  preview: boolean;
+  previewId: string;
+  hasToken: boolean;
+  off: boolean;
+}
+
+export interface ApiTeamsState {
+  hasWebhook: boolean;
+  off: boolean;
+}
+
+export interface ApiRepoCounts {
+  total: number;
+  setUp: number;
+  starred: number;
+  needsAccount: number;
+}
+
+export interface ApiRepoState {
+  order: number;
+  name: string;
+  cloneUrl: string;
+  base: string;
+  account: string;
+  accountOwner: string;
+  fullName: string;
+  ambiguous: boolean;
+  needsAccount: boolean;
+  setUp: boolean;
+  otherSetUp: boolean;
+  baseSetUp: boolean;
+  model: string;
+  limits: string;
+  maxCheckFixes: string;
+  minorThreshold: string;
+  maxTokens: string;
+  maxDuration: string;
+  spendTokens: string;
+  spendReviews: string;
+  checks: string[];
+  reviewers: string[];
+  ignoreChecks: string[];
+  tickets: boolean;
+  sandboxed: boolean;
+  codeRabbitOff: boolean;
+  codeRabbitDeepOff: boolean;
+  codeRabbitVerify: boolean;
+  customBase: boolean;
+  configured: boolean;
+  starred: boolean;
+  problem: string;
+  sourcesLabel: string;
+  sourcesClass: string;
+  intakeSummary: string;
+  codeRabbitLabel: string;
+  codeRabbitClass: string;
+}
+
+export interface ApiAgentModelState {
+  default: string;
+  plan: string;
+  hydrator: string;
+  builtin: string;
+  builtinPlan: string;
+  builtinHydrator: string;
+  rules: string;
+}
+
+export interface ApiHydratorMCPTool {
+  id: string;
+  spec: string;
+  server: string;
+  name: string;
+  description: string;
+  readOnlyHint: boolean;
+  enabled: boolean;
+}
+
+export interface ApiHydratorMCPServer {
+  name: string;
+  source: string;
+  plugin: string;
+  transport: string;
+  status: string;
+  badge: string;
+  cached: boolean;
+  needsAttention: boolean;
+  attentionLabel: string;
+  enabledCount: number;
+  totalCount: number;
+  readTools: ApiHydratorMCPTool[];
+  writeTools: ApiHydratorMCPTool[];
+  writeEnabledCount: number;
+}
+
+export interface ApiHydratorMCPState {
+  synced: boolean;
+  syncedAt: string;
+  enabledCount: number;
+  totalTools: number;
+  standaloneCount: number;
+  pluginCount: number;
+  staleCacheDirs: number;
+  warnings: string[];
+  problem: string;
+  servers: ApiHydratorMCPServer[];
+  unlistedEnabled: ApiHydratorMCPTool[];
+}
+
+export interface ApiHydratorState {
+  maxFileMb: string;
+  maxTotalMb: string;
+  maxFiles: string;
+  maxTokens: string;
+  defaultFileMb: number;
+  defaultTotalMb: number;
+  defaultFiles: number;
+  defaultTokens: number;
+  mcp: ApiHydratorMCPState;
+}
+
+export interface ApiScheduleState {
+  id: string;
+  repo: string;
+  title: string;
+  prompt: string;
+  cadence: string;
+  day: string;
+  at: string;
+  when: string;
+  pr: boolean;
+  branch: string;
+  off: boolean;
+}
+
+export interface ApiAgyState {
+  settings: string;
+  missing: string[];
+  problem: string;
+}
+
+export interface ApiSetupResponse {
+  accounts: ApiGitHubAccount[];
+  accountsProblem: string;
+  defaults: ApiGitHubDefaults;
+  jira: ApiJiraState;
+  teams: ApiTeamsState;
+  repos: ApiRepoState[];
+  repoCounts: ApiRepoCounts;
+  agent: ApiAgentModelState;
+  hydrator: ApiHydratorState;
+  schedules: ApiScheduleState[];
+  agy: ApiAgyState;
+  problem: string;
+  notify: boolean;
+  restart: boolean;
+  now: string;
+}
+
+export interface ApiLoginState {
+  accountId: string;
+  owner: string;
+  status: string;
+  code: string;
+  url: string;
+  expires: string;
+  login: string;
+  problem: string;
+}
+
+export interface ApiFileView {
+  kind: string;
+  name: string;
+  title: string;
+  path: string;
+  content: string;
+}
+
+export interface ApiFileResponse {
+  ok: boolean;
+  file: ApiFileView;
+  error?: string;
+}
+
+export interface ApiDoctorCheck {
+  status: string;
+  name: string;
+  detail: string;
+  fix: string;
+}
+
+export interface ApiDoctorResponse {
+  ok: boolean;
+  checks: ApiDoctorCheck[];
+  error?: string;
+}
+
+export interface ApiJiraActionResponse extends ApiResult {
+  jira?: ApiJiraState;
+}
+
+export interface ApiAccountLoginResponse extends ApiResult {
+  login?: ApiLoginState;
+}

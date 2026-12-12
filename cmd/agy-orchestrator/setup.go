@@ -38,11 +38,12 @@ type setup struct {
 	// saving is held across each write of a login file from the page, and
 	// before mu, so a rollback or a stale device login can't overwrite a newer
 	// save.
-	saving    sync.Mutex
-	mu        sync.Mutex
-	logins    map[string]*accountLogin
-	lastLogin string
-	closed    bool // serve has stopped, so no login starts
+	saving      sync.Mutex
+	mu          sync.Mutex
+	logins      map[string]*accountLogin
+	lastLogin   string
+	notifySetup func()
+	closed      bool // serve has stopped, so no login starts
 }
 
 // setupWait bounds the slowest setup action, every doctor check, with room
@@ -108,11 +109,27 @@ func (s *setup) page() *page.Setup {
 		ScheduleSet: s.ScheduleSet, ScheduleOn: s.ScheduleOn, ScheduleRemove: s.ScheduleRemove, ScheduleRun: s.ScheduleRun,
 		File: s.File, SaveFile: s.SaveFile, AgyRules: s.AgyRules,
 		Notify: s.Notify, NotifyOn: s.NotifyOn, Doctor: s.Doctor, Stop: s.Stop, Wait: setupWait,
+		OnReady: s.setNotifySetup,
 	}
 	if s.restart != nil {
 		p.Restart = s.Restart
 	}
 	return p
+}
+
+func (s *setup) setNotifySetup(fn func()) {
+	s.mu.Lock()
+	s.notifySetup = fn
+	s.mu.Unlock()
+}
+
+func (s *setup) pushSetupUpdate() {
+	s.mu.Lock()
+	fn := s.notifySetup
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // loginWait bounds asking GitHub for a login code.

@@ -24,28 +24,24 @@ keeps no state of its own: it reads the [task table](/modules/store.md), the
 [queue](/modules/queue.md) and, for what a run left, the worker's outputs,
 and hands each action to `serve`.
 
-Its files are organized by view and concern without changing package boundaries
-or HTTP output: `page.go` handles routing, security guards, and core views,
-`archive.go` handles the finished-record archive view and filtering/pagination
-helpers, `row.go` builds `Row` view models and live progress overlays,
-`format.go` holds template and formatting helpers, `setup.go`,
-`setup_actions.go`, and `setup_state.go` separate setup routing, single-action
-POST handlers, and state/form projections,
+Its files are organized by view and concern without changing package boundaries:
+`page.go` handles routing, security guards, board collection, and record lookup,
+`archive.go` handles finished-record filtering and pagination helpers, `row.go`
+builds `Row` view models, identity resolution, and live progress overlays,
+`format.go` holds formatting and sanitization helpers, `setup.go` and
+`setup_state.go` hold setup request bounds, Jira preview projection, and
+sanitized setup state types,
 `left.go`/`left_format.go`/`left_live.go`/`left_history.go`/`left_diff.go`
-render run outputs, live progress, round histories, and patch diffs,
-`addressing.go` builds `#live-addressing` row views with deterministic hashed
-disclosure keys, and
+build run outputs, live progress, round histories, and patch diffs,
+`addressing.go` builds stacked addressing row views with deterministic hashed
+disclosure keys,
 `workflow.go`/`workflow_stages.go`/`workflow_hydrator.go`/`workflow_worker.go`/`workflow_cycles.go`
-build the workflow diagram, `api.go`/`api_board.go`/`api_record.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
+derive the semantic workflow graph, `api.go`/`api_board.go`/`api_record.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
 expose the loopback JSON and Server-Sent Events (SSE) API under `/<key>/api/*`,
-and `spa.go` embeds the TypeScript SPA built from `web/` into `dist/` (`//go:embed all:dist`, mounted at `/<key>/v2/`). HTML templates live in `templates/*.html` (`layout.html`,
-`board.html`, `record.html`, `left.html`, `workflow.html`, `usage.html`,
-`setup.html`, `hydrator_mcp.html`, `setup_subpages.html`) and are parsed from
-`//go:embed templates/*.html` via `template.ParseFS`; stylesheets live in
-`styles/*.css` (`base.css`, `board.css`, `record.css`, `left.css`,
-`workflow.css`, `setup.css`, `hydrator_mcp.css`) and are concatenated in that
-fixed order at startup via `loadPageCSS` into a single inlined `pageCSS` string
-alongside `page.ts`/`page.js`.
+and `spa.go` embeds the TypeScript SPA built from `web/` into `dist/`
+(`//go:embed all:dist`, served at `/<key>/` and `/<key>/assets/*`, redirecting
+legacy `/<key>/v2*` paths to `/<key>/*`). Legacy server-rendered Go HTML
+templates, CSS files, and `page.ts`/`page.js` have been retired.
 
 ## What it shows
 
@@ -674,33 +670,35 @@ API under `/<key>/api/*` behind the same `Host == Addr`, constant-time
   `record:<id>`), and periodic revision ticks (`1.5s` while live work is active,
   `10s` when idle).
 
-- **Embedded TypeScript SPA (`/<key>/v2/`, `web/` -> `dist/`):** `spa.go`
+- **Embedded TypeScript SPA (`/<key>/`, `web/` -> `dist/`):** `spa.go`
   embeds `dist/` (`//go:embed all:dist`, built via `make ui` and verified with
   `make ui-test`, committed so Go-only builds need no Node toolchain) behind
   `Host == Addr`, constant-time `/<key>/`, and a strict Content Security Policy
   (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self';
   img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors
   'none'; base-uri 'none'` — zero `unsafe-inline`, zero `unsafe-eval`, zero
-  external hosts, zero `dangerouslySetInnerHTML`). Asset requests under
-  `/<key>/v2/assets/*` reject traversal and missing files with `404`; navigation
-  routes rewrite `./assets/` to `/<key>/v2/assets/` so deep routes work under
-  `base-uri 'none'`. The SPA renders the responsive `240px` sidebar shell (with
-  heartbeat card, pause/resume toggle, live `Needs you` badge, Adopt PR modal,
-  `Auto / Light / Dark` theme switcher, SSE connection indicator, and
-  bottom-right toast stack), Work board, Archive, Usage, and the unified Record
-  workspace (merging `/record/:id` and `/record/:id/left` into 5 instant
-  client-side tabs—**Workflow & Live**, **Overview & Plan**, **Checks & Review**,
-  **Patch Diff**, and **Passes**—with a dynamic N-stage SVG workflow diagram
-  computing orthogonal status vs. executor micro-tags, rolled-up dotted
-  Go-package outlines, docked `hydrator` call/return arrows, and arrival-fanned
-  feedback arcs; smart auto-follow live log tails; stacked `#live-addressing`
-  items; inline model override via `/<key>/api/setup/models`; and
-  `color-mix()` unified diffs) backed by `/<key>/api/*` and `/<key>/api/events`.
+  external hosts, zero `dangerouslySetInnerHTML`, zero inline `style={{}}`).
+  Asset requests under `/<key>/assets/*` reject traversal and missing files with
+  `404`; valid navigation routes (`""`, `archive`, `usage`, `record/:id`,
+  `record/:id/left`, `setup`, `setup/:section`) rewrite `./assets/` to
+  `/<key>/assets/` so deep routes work under `base-uri 'none'`, legacy `/<key>/v2*`
+  redirects to `/<key>/*`, and unknown paths return `404`. The SPA renders the
+  responsive `240px` sidebar shell, Work board, Archive, Usage, unified 5-tab
+  Record workspace with dynamic N-stage SVG workflow diagram and stacked
+  `#live-addressing` items, and the 8-section tabbed multi-account Setup
+  workspace (Repositories with categorized Account/Owner filter, ambiguous
+  quick-bind, and 3-tab slide-over Settings drawer; GitHub & Auth with Device
+  Flow polling modal, PAT updates, and Global PR defaults; Jira; Agent Models;
+  Hydrator & MCP; Scheduled Prompts; Notifications & Teams; and System & Doctor
+  with raw JSON editor and lifecycle controls) backed by `/<key>/api/*` and
+  `/<key>/api/events`.
 
 ## What a ticket says stays text
 
 Titles, reasons, plans, what a run left and errors can say anything a
-ticket, a model or the agent wrote. `html/template` escapes all of it; format characters that
-could reorder it on screen, such as a right-to-left override, are dropped
-with control characters; and only an `https` URL with no credentials in it
-becomes a link, opened with no referrer. Tests plant each.
+ticket, a model or the agent wrote. Every API string passes `plain()` to strip
+control characters and Unicode format characters (such as right-to-left
+overrides), external URLs pass `httpsURL()` (accepting only credential-free
+`https` links opened with `rel="noopener noreferrer"`), and the React SPA
+renders all untrusted fields as text nodes with zero `dangerouslySetInnerHTML`.
+Security and headless Chrome E2E tests verify each guard.

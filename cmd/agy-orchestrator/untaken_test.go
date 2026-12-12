@@ -214,13 +214,13 @@ func TestServeWithoutSharedUserSaysOnItsPageThatNothingTakesItsTasks(t *testing.
 	link, done := servePage(t, e)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
 	eventually(t, "the page saying nothing takes the task", func() bool {
-		resp, err := client.Get(link)
+		resp, err := client.Get(link + "api/board")
 		if err != nil {
 			return false
 		}
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
-		return strings.Contains(string(b), "Nothing is taking tasks") && strings.Contains(string(b), "agy-orchestrator "+againCmd(runtime.GOOS)+" --shared-user")
+		return strings.Contains(string(b), "runs no task without --shared-user") && strings.Contains(string(b), "agy-orchestrator "+againCmd(runtime.GOOS)+" --shared-user")
 	})
 	if code := postPage(t, link, "setup/stop", done); code != 0 {
 		t.Fatalf("serve ended with %d", code)

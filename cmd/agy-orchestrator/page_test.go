@@ -314,9 +314,9 @@ func TestThePageRendersContinueOnlyWhenResumablePatchExists(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outDir, "result.json"), []byte(`{"task_id":"KW-2","repo":"demo","ticket":{"source":"jira","key":"KW-2","title":"Fix bug","body":"Details."},"outcome":"needs_human"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []string{link, link + "record/KW-2"} {
+	for _, u := range []string{link + "api/board", link + "api/records/KW-2"} {
 		code, body := get(t, u, "")
-		if code != http.StatusOK || strings.Contains(body, "/record/KW-2/continue") || !strings.Contains(body, "/retry") {
+		if code != http.StatusOK || strings.Contains(body, `"continue":true`) || !strings.Contains(body, `"retry":true`) {
 			t.Fatalf("GET %s without saved patch = %d:\n%s", u, code, body)
 		}
 	}
@@ -328,9 +328,9 @@ func TestThePageRendersContinueOnlyWhenResumablePatchExists(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outDir, "change.patch"), []byte("diff --git a/a.go b/a.go\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []string{link, link + "record/KW-2"} {
+	for _, u := range []string{link + "api/board", link + "api/records/KW-2"} {
 		code, body := get(t, u, "")
-		if code != http.StatusOK || !strings.Contains(body, "/record/KW-2/continue") {
+		if code != http.StatusOK || !strings.Contains(body, `"continue":true`) {
 			t.Fatalf("GET %s with saved patch = %d:\n%s", u, code, body)
 		}
 	}
@@ -340,9 +340,9 @@ func TestThePageRendersContinueOnlyWhenResumablePatchExists(t *testing.T) {
 	if err := table.Put(rec); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []string{link, link + "record/KW-2"} {
+	for _, u := range []string{link + "api/board", link + "api/records/KW-2"} {
 		code, body := get(t, u, "")
-		if code != http.StatusOK || strings.Contains(body, "/record/KW-2/continue") {
+		if code != http.StatusOK || strings.Contains(body, `"continue":true`) {
 			t.Fatalf("GET %s with stale scope = %d:\n%s", u, code, body)
 		}
 	}
@@ -387,9 +387,9 @@ func TestStartPageWiresModelPoolWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, body := get(t, link, "")
-	if code != http.StatusOK || !strings.Contains(body, `<span class="glyph found spinning"`) || !strings.Contains(body, `<span class="state found">found</span>`) || strings.Contains(body, ">triaging<") || strings.Contains(body, "waiting for model") {
-		t.Fatalf("free pool page = %d:\n%s", code, body)
+	code, body := get(t, link+"api/board", "")
+	if code != http.StatusOK || !strings.Contains(body, `"spinning":true`) || !strings.Contains(body, `"displayState":"found"`) || strings.Contains(body, `"triaging"`) || strings.Contains(body, `"modelWaiting":true`) {
+		t.Fatalf("free pool api/board = %d:\n%s", code, body)
 	}
 
 	triager := &blockingTriager{
@@ -402,36 +402,13 @@ func TestStartPageWiresModelPoolWaiting(t *testing.T) {
 	}
 	<-triager.started
 
-	rowOf := func(body, id string) string {
-		t.Helper()
-		idx := strings.Index(body, "/record/"+id+`"`)
-		if idx < 0 {
-			t.Fatalf("%s link missing:\n%s", id, body)
-		}
-		start := strings.LastIndex(body[:idx], `<li class="row">`)
-		end := strings.Index(body[idx:], "</li>")
-		if start < 0 || end < 0 {
-			t.Fatalf("%s row bounds missing:\n%s", id, body)
-		}
-		return body[start : idx+end]
+	code, recBody := get(t, link+"api/records/KW-3", "")
+	if code != http.StatusOK || !strings.Contains(recBody, `"modelWaiting":true`) || !strings.Contains(recBody, `"spinning":false`) || !strings.Contains(recBody, `"liveRefresh":true`) {
+		t.Fatalf("full pool api/records/KW-3 = %d:\n%s", code, recBody)
 	}
-
-	code, body = get(t, link, "")
-	if code != http.StatusOK {
-		t.Fatalf("full pool GET / = %d:\n%s", code, body)
-	}
-	waitingRow := rowOf(body, "KW-3")
-	if !strings.Contains(waitingRow, "waiting for model") || strings.Contains(waitingRow, "spinning") {
-		t.Fatalf("full pool KW-3 row = %q", waitingRow)
-	}
-	busyRow := rowOf(body, "KW-4")
-	if !strings.Contains(busyRow, "in progress") || !strings.Contains(busyRow, `<span class="glyph running spinning"`) || !strings.Contains(busyRow, `<span class="state running">triaging</span>`) {
-		t.Fatalf("full pool KW-4 row = %q", busyRow)
-	}
-
-	code, recBody := get(t, link+"record/KW-3", "")
-	if code != http.StatusOK || !strings.Contains(recBody, `<main id="content" class="wrap" data-live="1" data-idle-refresh="1">`) || !strings.Contains(recBody, "waiting for model") {
-		t.Fatalf("full pool record/KW-3 = %d:\n%s", code, recBody)
+	code, busyBody := get(t, link+"api/records/KW-4", "")
+	if code != http.StatusOK || !strings.Contains(busyBody, `"displayState":"triaging"`) || !strings.Contains(busyBody, `"spinning":true`) || !strings.Contains(busyBody, `"modelActive":true`) {
+		t.Fatalf("full pool api/records/KW-4 = %d:\n%s", code, busyBody)
 	}
 }
 
@@ -495,8 +472,11 @@ func TestThePageOpensWithItsKeyAlone(t *testing.T) {
 	if !safeLink.MatchString(link) {
 		t.Fatalf("the link %q isn't one openPage takes", link)
 	}
-	if code, body := get(t, link, ""); code != http.StatusOK || !strings.Contains(body, "KW-1") {
+	if code, body := get(t, link, ""); code != http.StatusOK || !strings.Contains(body, `id="root"`) {
 		t.Fatalf("GET the page = %d:\n%s", code, body)
+	}
+	if code, body := get(t, link+"api/board", ""); code != http.StatusOK || !strings.Contains(body, "KW-1") {
+		t.Fatalf("GET api/board = %d:\n%s", code, body)
 	}
 	base := strings.TrimSuffix(link, "/")
 	base = base[:strings.LastIndex(base, "/")]
@@ -1016,24 +996,24 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := http.Get(link + "record/KW-1/left")
+	resp, err := http.Get(link + "api/records/KW-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rawBody, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /record/KW-1/left = %d, %v", resp.StatusCode, err)
+		t.Fatalf("GET /api/records/KW-1 = %d, %v", resp.StatusCode, err)
 	}
 	bodyStr := string(rawBody)
 	for _, want := range []string{
-		`class="wf-hydrator wf-hyd-warn"`,
+		`"state":"warn"`,
 		`1 item · 1 file`,
 		`1/2 · warn`,
 		`warning`,
 	} {
 		if !strings.Contains(bodyStr, want) {
-			t.Errorf("/record/KW-1/left missing %q", want)
+			t.Errorf("/api/records/KW-1 missing %q:\n%s", want, bodyStr)
 		}
 	}
 
@@ -1054,32 +1034,32 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	respTicket, err := http.Get(link + "record/KW-TICKET/left")
+	respTicket, err := http.Get(link + "api/records/KW-TICKET")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rawTicket, err := io.ReadAll(respTicket.Body)
 	_ = respTicket.Body.Close()
 	if err != nil || respTicket.StatusCode != http.StatusOK {
-		t.Fatalf("GET /record/KW-TICKET/left = %d, %v", respTicket.StatusCode, err)
+		t.Fatalf("GET /api/records/KW-TICKET = %d, %v", respTicket.StatusCode, err)
 	}
 	if strings.Contains(string(rawTicket), "no links") || !strings.Contains(string(rawTicket), "pending") {
-		t.Errorf("/record/KW-TICKET/left rendered wrong ticket-mode MCP state:\n%s", rawTicket)
+		t.Errorf("/api/records/KW-TICKET rendered wrong ticket-mode MCP state:\n%s", rawTicket)
 	}
 
 	// Nil Hydrate (and no CheckoutHydrator) reports disabled on records without a cached bundle.
 	o.Hydrate = nil
-	respDis, err := http.Get(link + "record/KW-DISABLED/left")
+	respDis, err := http.Get(link + "api/records/KW-DISABLED")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rawDis, err := io.ReadAll(respDis.Body)
 	_ = respDis.Body.Close()
 	if err != nil || respDis.StatusCode != http.StatusOK {
-		t.Fatalf("GET /record/KW-DISABLED/left = %d, %v", respDis.StatusCode, err)
+		t.Fatalf("GET /api/records/KW-DISABLED = %d, %v", respDis.StatusCode, err)
 	}
 	if !strings.Contains(string(rawDis), `disabled`) {
-		t.Errorf("/record/KW-DISABLED/left missing disabled state when o.Hydrate is nil")
+		t.Errorf("/api/records/KW-DISABLED missing disabled state when o.Hydrate is nil")
 	}
 
 	// CheckoutHydrator on Triager keeps hydration enabled even when o.Hydrate is nil.

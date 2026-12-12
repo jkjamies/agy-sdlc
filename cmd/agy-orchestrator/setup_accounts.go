@@ -133,6 +133,8 @@ func (s *setup) StartLogin(ctx context.Context, accountID string) error {
 		defer cancel()
 		if _, serr := s.e.syncReposFor(syncCtx, id); serr != nil && flow.Err() == nil && !errors.Is(serr, githubauth.ErrLoginNeeded) {
 			logLine(os.Stderr, "repo sync: %v", serr)
+		} else if serr == nil && flow.Err() == nil {
+			s.pushSetupUpdate()
 		}
 	}()
 	return nil

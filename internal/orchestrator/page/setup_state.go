@@ -111,6 +111,10 @@ type Setup struct {
 	// Stop stops serve, and under launchd keeps it from starting again, as
 	// stop does.
 	Stop func() (string, error)
+	// OnReady, when non-nil, receives the page's NotifySetup callback so
+	// asynchronous setup changes (such as post-login repository sync) can
+	// wake active Setup SSE subscribers when they finish.
+	OnReady func(notifySetup func())
 }
 
 // SetupState is how setup stands.
@@ -779,13 +783,6 @@ type HydratorForm struct {
 	MaxTokens  string
 }
 
-func (f HydratorForm) applyTo(st *HydratorState) {
-	st.MaxFileMB = f.MaxFileMB
-	st.MaxTotalMB = f.MaxTotalMB
-	st.MaxFiles = f.MaxFiles
-	st.MaxTokens = f.MaxTokens
-}
-
 // AgyModel is a model agy can run: its ID, which a rule or a pick names,
 // and its label.
 type AgyModel struct {
@@ -820,41 +817,11 @@ func (f AccountForm) NonEmpty() bool {
 	return f.ID != "" || f.AuthMode != "" || f.ClientID != "" || f.Owner != "" || f.CommitAuthor != "" || f.API != "" || f.Web != "" || f.ReviewBotsMode != "" || f.ReviewBots != "" || f.MaxRounds != "" || f.CapLabel != ""
 }
 
-// sanitized returns a copy of f safe to re-render after a refusal: Token is
-// always cleared and any field matching a credential rule is dropped.
-func (f AccountForm) sanitized() AccountForm {
-	out := AccountForm{}
-	keepSafe(&out.ID, f.ID)
-	if f.AuthMode == "app" || f.AuthMode == "token" {
-		out.AuthMode = f.AuthMode
-	}
-	keepSafe(&out.ClientID, f.ClientID)
-	keepSafe(&out.Owner, f.Owner)
-	if f.CommitAuthor == "bot" || f.CommitAuthor == "owner" {
-		out.CommitAuthor = f.CommitAuthor
-	}
-	keepSafe(&out.API, f.API)
-	keepSafe(&out.Web, f.Web)
-	if f.ReviewBotsMode == "inherit" || f.ReviewBotsMode == "none" || f.ReviewBotsMode == "custom" {
-		out.ReviewBotsMode = f.ReviewBotsMode
-	}
-	keepSafe(&out.ReviewBots, f.ReviewBots)
-	keepSafe(&out.MaxRounds, f.MaxRounds)
-	keepSafe(&out.CapLabel, f.CapLabel)
-	return out
-}
-
 // DefaultsForm is what the owner enters for shared github-app.json PR defaults.
 type DefaultsForm struct {
 	ReviewBots string
 	MaxRounds  string
 	CapLabel   string
-}
-
-func (f DefaultsForm) applyTo(st *GitHubDefaultsState) {
-	keepSafe(&st.ReviewBots, f.ReviewBots)
-	keepSafe(&st.MaxRounds, f.MaxRounds)
-	keepSafe(&st.CapLabel, f.CapLabel)
 }
 
 // FileView is a config file as the page edits it.

@@ -144,6 +144,12 @@ func (p *Page) NotifyBoard(recordID string) {
 	p.notifyMutation("board", recordID)
 }
 
+// NotifySetup wakes active SSE subscribers watching Setup after an
+// asynchronous setup change (such as post-login repository sync) completes.
+func (p *Page) NotifySetup() {
+	p.notifyMutation("setup", "")
+}
+
 func (p *Page) notifyMutation(kind, recordID string) {
 	b := p.broker()
 	b.notify(kind, recordID)
