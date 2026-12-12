@@ -36,7 +36,8 @@ render run outputs, live progress, round histories, and patch diffs,
 `addressing.go` builds `#live-addressing` row views with deterministic hashed
 disclosure keys, and
 `workflow.go`/`workflow_stages.go`/`workflow_hydrator.go`/`workflow_worker.go`/`workflow_cycles.go`
-build the workflow diagram. HTML templates live in `templates/*.html` (`layout.html`,
+build the workflow diagram, and `api.go`/`api_board.go`/`api_record.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
+expose the loopback JSON and Server-Sent Events (SSE) API under `/<key>/api/*`. HTML templates live in `templates/*.html` (`layout.html`,
 `board.html`, `record.html`, `left.html`, `workflow.html`, `usage.html`,
 `setup.html`, `hydrator_mcp.html`, `setup_subpages.html`) and are parsed from
 `//go:embed templates/*.html` via `template.ParseFS`; stylesheets live in
@@ -630,6 +631,47 @@ own but a GitHub login under way.
 - **The link never goes on a command line,** where every user's `ps` would
   show it: `agy-orchestrator page` and `start` hand it to `osascript` on its
   standard input ([launchd](/modules/launchd.md)).
+
+## JSON and SSE API (`/<key>/api/*`)
+
+Alongside the server-rendered HTML views, `Page` serves a loopback JSON and SSE
+API under `/<key>/api/*` behind the same `Host == Addr`, constant-time
+`/<key>/` prefix, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, and `Referrer-Policy: same-origin` guards:
+
+- **Read endpoints (`GET` / `HEAD`):** `/<key>/api/board` (Work board snapshot
+  matching `Page.status`, including `PRReview` display states, actionability
+  ordering, and `@owner`/`OWNER/REPO` identity metadata),
+  `/<key>/api/records/{id}` (unified record payload merging `/record/{id}` and
+  `/record/{id}/left` with live run overlay, reversed history, stacked
+  `addressing`, declarative semantic `workflow` graph with rolled-up module
+  states `fail > need > active > done > todo`, `live`, `livePlan`, `left` with
+  classified `patchLines`, `multiPass`, `pastPasses`, `checkHistory`,
+  `reviewHistory`, and `patchStats`), `/<key>/api/archive` (windowed, filtered,
+  paginated finished records at `50`/page), `/<key>/api/usage` (`usage.Summary`
+  DTOs), `/<key>/api/setup` (sanitized `SetupState` without tokens or webhook
+  URLs), `/<key>/api/setup/login?account={id}`, `/<key>/api/setup/models`, and
+  `/<key>/api/setup/file?kind=&name=`.
+- **Write endpoints (`POST`):** `/<key>/api/actions/{kind}` for all 11 board
+  actions (`Kinds`), and `/<key>/api/setup/{action}` covering every multi-account,
+  repository, Jira, Teams, model, hydrator/MCP, schedule, config-file,
+  `agy-rules`, notification, `doctor`, and `restart`/`stop` action. Every
+  `POST /<key>/api/*` requires exact `Origin == "http://"+Addr`,
+  `Sec-Fetch-Site: same-origin` when sent by the browser, and
+  `Content-Type: application/json`, enforces `http.MaxBytesReader` caps
+  (`4 KiB` board actions, `16 KiB` setup forms, `256 KiB` `edit`/`schedule`/
+  `hydrator/mcp` payloads), rejects malformed or trailing JSON, scrubs untrusted
+  strings via `plain()` and external URLs via `httpsURL()`, and never echoes
+  submitted secrets (tokens, webhook URLs, or non-UUID `cloudId` inputs).
+- **SSE stream (`GET` / `HEAD` `/<key>/api/events`, optional `?record=<id>`):**
+  clears the per-request write deadline via `http.NewResponseController` (applying
+  a finite per-frame write deadline while flushing so stalled readers cannot pin
+  subscriber slots), bounds concurrent subscribers (`32`) in a mutex-protected
+  broker closed by `Page.Close()` on shutdown; `HEAD` returns after writing
+  headers without emitting frames, while `GET` emits an immediate `heartbeat`
+  frame, coalesced revision notifications after API mutations (`board`, `setup`,
+  `record:<id>`), and periodic revision ticks (`1.5s` while live work is active,
+  `10s` when idle).
 
 ## What a ticket says stays text
 
