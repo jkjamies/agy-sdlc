@@ -86,8 +86,7 @@ func TestOnlyThePagesOwnLinkOpensIt(t *testing.T) {
 		t.Errorf("GET from another Host = %d; want 403", w.Code)
 	}
 	// A page without a key opens nothing.
-	empty := *f.page
-	empty.Key = ""
+	empty := Page{Addr: f.page.Addr, Records: f.page.Records, Queue: f.page.Queue, Passes: f.page.Passes, Act: f.page.Act}
 	w = httptest.NewRecorder()
 	empty.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://"+testAddr+"//", nil))
 	if w.Code != http.StatusNotFound {

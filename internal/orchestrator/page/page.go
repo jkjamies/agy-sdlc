@@ -43,6 +43,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
@@ -89,6 +90,13 @@ type Page struct {
 	// Setup is the setup page's; nil leaves the page out.
 	Setup *Setup
 	Now   func() time.Time
+	// SSELiveInterval and SSEIdleInterval override the SSE tick cadence;
+	// zero values use the defaults (1.5s live, 10s idle).
+	SSELiveInterval time.Duration
+	SSEIdleInterval time.Duration
+
+	eventsOnce sync.Once
+	events     *sseBroker
 }
 
 // Passes is how the orchestrator's passes stand.
@@ -246,6 +254,9 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			msg = "This page opens with its link, which agy-orchestrator page opens."
 		}
 		http.Error(w, msg, http.StatusNotFound)
+		return
+	}
+	if p.apiRoute(w, r, rest) {
 		return
 	}
 	if p.setupRoute(w, r, rest) {
@@ -409,7 +420,22 @@ func said(r *http.Request) string {
 // maxDone is how many finished records the main status board lists inline.
 const maxDone = 20
 
-func (p *Page) status(w http.ResponseWriter, r *http.Request) {
+type boardData struct {
+	Now             time.Time
+	Passes          Passes
+	Queue           queue.Snapshot
+	Problems        []string
+	Untaken         string
+	Needs           []Row
+	Working         []Row
+	Open            []Row
+	Done            []Row
+	DoneRecentTotal int
+	DoneTotal       int
+	LiveRefresh     bool
+}
+
+func (p *Page) collectBoard() boardData {
 	recs, err := p.Records()
 	var problems []string
 	if err != nil {
@@ -463,9 +489,27 @@ func (p *Page) status(w http.ResponseWriter, r *http.Request) {
 		untaken = passes.Untaken
 	}
 	liveRefresh := passes.Running || len(snap.Pending) > 0 || len(snap.Claimed) > 0 || (!snap.Paused && len(snap.Done) > 0) || hasLiveRow(working) || hasLiveRow(open) || hasLiveRow(needs)
+	return boardData{
+		Now:             now,
+		Passes:          passes,
+		Queue:           snap,
+		Problems:        problems,
+		Untaken:         untaken,
+		Needs:           needs,
+		Working:         working,
+		Open:            open,
+		Done:            done,
+		DoneRecentTotal: doneRecentTotal,
+		DoneTotal:       doneTotal,
+		LiveRefresh:     liveRefresh,
+	}
+}
+
+func (p *Page) status(w http.ResponseWriter, r *http.Request) {
+	b := p.collectBoard()
 	p.render(w, http.StatusOK, "status", map[string]any{
-		"Key": p.Key, "Now": now, "Passes": passes, "Queue": snap, "Problems": problems, "Setup": p.Setup != nil, "Said": said(r),
-		"Untaken": untaken, "Needs": needs, "Working": working, "Open": open, "Done": done, "DoneRecentTotal": doneRecentTotal, "DoneTotal": doneTotal, "LiveRefresh": liveRefresh,
+		"Key": p.Key, "Now": b.Now, "Passes": b.Passes, "Queue": b.Queue, "Problems": b.Problems, "Setup": p.Setup != nil, "Said": said(r),
+		"Untaken": b.Untaken, "Needs": b.Needs, "Working": b.Working, "Open": b.Open, "Done": b.Done, "DoneRecentTotal": b.DoneRecentTotal, "DoneTotal": b.DoneTotal, "LiveRefresh": b.LiveRefresh,
 	})
 }
 
@@ -512,12 +556,11 @@ func (p *Page) record(w http.ResponseWriter, r *http.Request, id string) {
 	})
 }
 
-// row finds record id, with where its task stands, or answers that there
-// is none.
-func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool) {
+// lookupRow finds record id with its live queue/progress state, returning an
+// HTTP status code and error message when missing or unreadable.
+func (p *Page) lookupRow(id string) (Row, int, string) {
 	if !store.ValidID(id) {
-		http.NotFound(w, r)
-		return Row{}, false
+		return Row{}, http.StatusNotFound, "record not found"
 	}
 	recs, err := p.Records()
 	var rec *store.Record
@@ -528,16 +571,29 @@ func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool
 	}
 	if rec == nil {
 		if err != nil {
-			http.Error(w, "the records can't be read", http.StatusInternalServerError)
-			return Row{}, false
+			return Row{}, http.StatusInternalServerError, "the records can't be read"
 		}
-		http.NotFound(w, r)
-		return Row{}, false
+		return Row{}, http.StatusNotFound, "record not found"
 	}
 	snap, qerr := p.Queue()
 	row := p.buildRow(*rec, snap, qerr, p.identityMap())
 	if !snap.Paused && qerr == nil && p.Passes != nil && p.Passes().Running && !rec.State.Final() && rec.State != store.Dropped {
 		row.PassLive = true
+	}
+	return row, http.StatusOK, ""
+}
+
+// row finds record id, with where its task stands, or answers that there
+// is none.
+func (p *Page) row(w http.ResponseWriter, r *http.Request, id string) (Row, bool) {
+	row, code, msg := p.lookupRow(id)
+	if code == http.StatusNotFound {
+		http.NotFound(w, r)
+		return Row{}, false
+	}
+	if code != http.StatusOK {
+		http.Error(w, msg, code)
+		return Row{}, false
 	}
 	return row, true
 }

@@ -165,6 +165,10 @@ var errStopping = errors.New("the orchestrator is stopping, so nothing was done;
 // closed, as serve stops, the passes take nothing more, and neither does
 // act.
 func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, stopping <-chan struct{}, wait time.Duration) func(ctx context.Context, a page.Action) (string, error) {
+	return actWithNotify(o, q, between, stopping, wait, nil)
+}
+
+func actWithNotify(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, stopping <-chan struct{}, wait time.Duration, onDone func(recordID string)) func(ctx context.Context, a page.Action) (string, error) {
 	return func(ctx context.Context, a page.Action) (string, error) {
 		select {
 		case <-stopping:
@@ -256,6 +260,8 @@ func act(o *orchestrator.Orchestrator, q queue.Dir, between chan<- func() bool, 
 			}
 			if r.err != nil {
 				logLine(os.Stderr, "the page's %s of %s: %v", a.Kind, a.ID, r.err)
+			} else if onDone != nil {
+				onDone(a.ID)
 			}
 			done <- r
 			return r.err == nil
@@ -329,7 +335,6 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		Records:     table.List,
 		Queue:       q.Snapshot,
 		Passes:      status.get,
-		Act:         act(o, q, between, stopping, actionWait),
 		CanContinue: o.CanContinue,
 		Progress: func(taskID string) (page.RunProgress, bool, error) {
 			pr, found, perr := dirs.Progress(taskID)
@@ -412,6 +417,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		Setup:    setup,
 		Identity: e.pageIdentityMap,
 	}
+	p.Act = actWithNotify(o, q, between, stopping, actionWait, p.NotifyBoard)
 	if o.Pool != nil {
 		p.ModelWaiting = o.Pool.Waiting
 		p.ModelInFlight = o.Pool.InFlight
@@ -435,6 +441,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 		}
 	}()
 	return func() {
+		p.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		if srv.Shutdown(ctx) != nil {
