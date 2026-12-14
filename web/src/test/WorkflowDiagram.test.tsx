@@ -600,12 +600,50 @@ describe("WorkflowDiagram component", () => {
     expect(layout.verifier!.x).toBeGreaterThan(layout.hydrator.x + layout.hydrator.width);
     expect(layout.topCycles).toHaveLength(4);
     expect(layout.bottomCycles).toHaveLength(0);
-    // Pods sit at y=60 so repro horizontal bus (y=14/28) clears hydrator labels at y=48
-    expect(layout.hydrator.y).toBe(60);
-    expect(layout.verifier!.y).toBe(60);
+    // Option B: pods sit at y=56, verifier shifts left for short connectors, and Repro call/return have zero crossovers.
+    expect(layout.hydrator.y).toBe(56);
+    expect(layout.verifier!.y).toBe(56);
+    expect(layout.verifier!.x).toBeLessThan(430);
+
+    const parsePts = (d: string): Array<[number, number]> => {
+      const tokens = d.match(/[MLQ]|-?\d+(?:\.\d+)?/g) ?? [];
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i < tokens.length; ) {
+        const cmd = tokens[i++];
+        if (cmd === "M" || cmd === "L") {
+          pts.push([Number(tokens[i++]), Number(tokens[i++])]);
+        } else if (cmd === "Q") {
+          i += 2;
+          pts.push([Number(tokens[i++]), Number(tokens[i++])]);
+        }
+      }
+      return pts;
+    };
+    const orient = (a: [number, number], b: [number, number], c: [number, number]) =>
+      (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const segsCross = (
+      a1: [number, number],
+      a2: [number, number],
+      b1: [number, number],
+      b2: [number, number],
+    ) => {
+      const o1 = orient(a1, a2, b1);
+      const o2 = orient(a1, a2, b2);
+      const o3 = orient(b1, b2, a1);
+      const o4 = orient(b1, b2, a2);
+      return o1 * o2 < 0 && o3 * o4 < 0;
+    };
+    const callPts = parsePts(layout.verifier!.reproCallPath);
+    const retPts = parsePts(layout.verifier!.reproReturnPath);
+    for (let i = 1; i < callPts.length; i++) {
+      for (let j = 1; j < retPts.length; j++) {
+        expect(segsCross(callPts[i - 1], callPts[i], retPts[j - 1], retPts[j])).toBe(false);
+      }
+    }
 
     const onSelectTab = vi.fn();
-    render(<WorkflowDiagram workflow={wf} onSelectTab={onSelectTab} />);
+    const { container } = render(<WorkflowDiagram workflow={wf} onSelectTab={onSelectTab} />);
+    expect(container.querySelectorAll('[data-testid="hydrator-connectors"] text')).toHaveLength(0);
     const pod = screen.getByTestId("verifier-pod");
     expect(pod).toHaveAttribute("data-verifier-state", "active");
     expect(screen.getByTestId("verifier-repro-card")).toHaveAttribute("data-stage-state", "done");

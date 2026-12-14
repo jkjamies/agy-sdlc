@@ -184,25 +184,25 @@ function computeHydratorLayout(
 ): HydratorLayout {
   const dockId = wf.hydrator.dockModuleId || "triage";
   const dockMod = modules.find((m) => m.id === dockId);
-  const defaultWidth = Math.min(viewBoxWidth - 16, Math.max(240, colWidth * 2.76));
+  const defaultWidth = Math.min(viewBoxWidth - 16, Math.max(240, colWidth * 2.56));
   const width = dockMod
-    ? round1(Math.min(viewBoxWidth - 16, Math.max(240, dockMod.width - 16)))
+    ? round1(Math.min(viewBoxWidth - 16, Math.max(240, dockMod.width - 36)))
     : round1(defaultWidth);
-  const shiftLeft = dockMod ? round1(Math.min(Math.max(0, dockMod.x - 16), colWidth * 0.88)) : 0;
+  const shiftLeft = dockMod ? round1(Math.min(Math.max(0, dockMod.x - 8), colWidth * 0.96)) : 0;
   const x = dockMod
-    ? round1(Math.max(12, Math.min(dockMod.x - shiftLeft, viewBoxWidth - width - 8)))
-    : round1(Math.min(16, Math.max(8, viewBoxWidth - width - 8)));
-  const y = 60;
+    ? round1(Math.max(8, Math.min(dockMod.x - shiftLeft, viewBoxWidth - width - 8)))
+    : round1(Math.min(8, Math.max(8, viewBoxWidth - width - 8)));
+  const y = 56;
   const height = 84;
 
   // Keep call & return vertical connectors inside the overlap between hydrator and its dock module (planner).
-  const overlapLeft = dockMod ? Math.max(x + 16, dockMod.x + 10) : x + 16;
+  const overlapLeft = dockMod ? Math.max(x + 16, dockMod.x + 12) : x + 16;
   const overlapRight = dockMod
-    ? Math.min(x + width - 16, dockMod.x + dockMod.width - 10)
+    ? Math.min(x + width - 16, dockMod.x + dockMod.width - 12)
     : x + width - 16;
   const centerX = overlapRight > overlapLeft ? (overlapLeft + overlapRight) / 2 : x + width / 2;
   const span = Math.max(44, overlapRight - overlapLeft);
-  const sep = Math.min(48, Math.max(22, span * 0.28));
+  const sep = Math.min(40, Math.max(22, span * 0.3));
   const callX = round1(centerX - sep);
   const returnX = round1(centerX + sep);
 
@@ -428,46 +428,48 @@ function computeVerifierLayout(
   if (!wf.verifier) return undefined;
   const dockId = wf.verifier.dockModuleId || "validator";
   const dockMod = modules.find((m) => m.id === dockId);
-  const desiredWidth = Math.min(viewBoxWidth - 16, Math.max(240, colWidth * 2.68));
+  const desiredWidth = Math.min(viewBoxWidth - 16, Math.max(240, colWidth * 2.64));
   const minX = round1(hydrator.x + hydrator.width + 24);
   const rawX = dockMod
-    ? round1(dockMod.x - colWidth * 0.8)
+    ? round1(dockMod.x - colWidth * 1.98)
     : round1(viewBoxWidth - desiredWidth - 8);
   const x = round1(Math.max(minX, Math.min(rawX, viewBoxWidth - desiredWidth - 8)));
   const width = round1(Math.min(desiredWidth, Math.max(160, viewBoxWidth - x - 8)));
-  const y = 60;
+  const y = 56;
   const height = 84;
 
-  // Repro connects under Plan (with generous room right of hydrator's return arrow and above labels at y=48) across bus y=14/28 into Repro card.
+  // Repro connects under Plan across two strictly planar horizontal buses (Call on lower-left y=26, Return on upper-right y=13 -> zero crossovers).
   const triageIdx = indexById.get("triage");
   const planIdx = indexById.get("plan");
   const reproSourceX =
     planIdx !== undefined
-      ? round1(slots[planIdx].x - colWidth * 0.12)
+      ? round1(slots[planIdx].x - colWidth * 0.13)
       : triageIdx !== undefined
         ? round1(slots[triageIdx].x + colWidth * 0.35)
         : round1(hydrator.x + hydrator.width + 24);
-  const reproCallStartX = round1(Math.max(hydrator.returnX + 36, reproSourceX - 14));
-  const reproRetEndX = round1(reproCallStartX + 28);
-  const reproTargetX = round1(x + width * 0.26);
-  const reproCallTargetX = round1(reproTargetX - 14);
-  const reproRetStartX = round1(reproTargetX + 14);
-  const callBusY = 14;
-  const retBusY = 28;
+  const reproCallStartX = round1(Math.max(hydrator.returnX + 36, reproSourceX - 13));
+  const reproRetEndX = round1(reproCallStartX + 26);
+  const reproTargetX = round1(x + width * 0.254);
+  const reproCallTargetX = round1(reproTargetX - 13);
+  const reproRetStartX = round1(reproTargetX + 13);
+  const callBusY = reproCallStartX <= reproCallTargetX ? 26 : 13;
+  const retBusY = reproCallStartX <= reproCallTargetX ? 13 : 26;
 
   const reproCallPath = buildSteppedConnector(reproCallStartX, 0, reproCallTargetX, y - 6, callBusY);
   const reproCallArrow = `M ${round1(reproCallTargetX - 4.5)} ${y - 8} L ${reproCallTargetX} ${y - 1} L ${round1(reproCallTargetX + 4.5)} ${y - 8} Z`;
   const reproReturnPath = buildSteppedConnector(reproRetStartX, y, reproRetEndX, 7, retBusY);
   const reproReturnArrow = `M ${round1(reproRetEndX - 4.5)} 9 L ${reproRetEndX} 2 L ${round1(reproRetEndX + 4.5)} 9 Z`;
 
-  // Verify connects vertically beneath Review / Validator into Verify sub-card.
-  const reviewIdx = indexById.get("review");
+  // Verify connects straight vertically inside the overlap between validator and the Verify sub-card.
+  const verifyLeft = dockMod ? Math.max(x + width * 0.54, dockMod.x + 10) : x + width * 0.58;
+  const verifyRight = dockMod
+    ? Math.min(x + width - 16, dockMod.x + dockMod.width - 10)
+    : x + width - 16;
   const verifyAnchorX =
-    reviewIdx !== undefined
-      ? round1(Math.max(x + width * 0.58, Math.min(x + width - 28, slots[reviewIdx].x)))
-      : round1(x + width * 0.74);
-  const verifyCallX = round1(verifyAnchorX - 14);
-  const verifyReturnX = round1(verifyAnchorX + 14);
+    verifyRight > verifyLeft ? round1((verifyLeft + verifyRight) / 2) : round1(x + width * 0.74);
+  const verifyHalfGap = round1(Math.min(13, Math.max(8, (verifyRight - verifyLeft) * 0.32)));
+  const verifyCallX = round1(verifyAnchorX - verifyHalfGap);
+  const verifyReturnX = round1(verifyAnchorX + verifyHalfGap);
 
   const rolled = rollupStatus([wf.verifier.repro, wf.verifier.verify]);
   const state = normalizeRolledStatus(wf.verifier.state, rolled);

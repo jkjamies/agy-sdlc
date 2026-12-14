@@ -412,43 +412,30 @@ export function WorkflowDiagram({ workflow, onSelectTab }: WorkflowDiagramProps)
           >
             {/* Hydrator vertical call & return connectors */}
             <g data-testid="hydrator-connectors">
-              <path
-                d={hyd.callPath}
-                stroke={callVis.stroke}
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                fill="none"
-                className={callVis.animated ? "wf-arc-animated" : undefined}
-              />
-              <path d={hyd.callArrow} fill={callVis.fill} />
-              <text
-                x={hyd.callX - 8}
-                y={hyd.y - 12}
-                textAnchor="end"
-                fontSize={9.5}
-                fill="var(--muted)"
-              >
-                {callConn?.label || "hydrate"}
-              </text>
-
-              <path
-                d={hyd.returnPath}
-                stroke={retVis.stroke}
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                fill="none"
-                className={retVis.animated ? "wf-arc-animated" : undefined}
-              />
-              <path d={hyd.returnArrow} fill={retVis.fill} />
-              <text
-                x={hyd.returnX + 8}
-                y={hyd.y - 12}
-                textAnchor="start"
-                fontSize={9.5}
-                fill="var(--muted)"
-              >
-                {retConn?.label || "context"}
-              </text>
+              <g>
+                <title>{callConn?.label || "hydrate"}</title>
+                <path
+                  d={hyd.callPath}
+                  stroke={callVis.stroke}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  fill="none"
+                  className={callVis.animated ? "wf-arc-animated" : undefined}
+                />
+                <path d={hyd.callArrow} fill={callVis.fill} />
+              </g>
+              <g>
+                <title>{retConn?.label || "context"}</title>
+                <path
+                  d={hyd.returnPath}
+                  stroke={retVis.stroke}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  fill="none"
+                  className={retVis.animated ? "wf-arc-animated" : undefined}
+                />
+                <path d={hyd.returnArrow} fill={retVis.fill} />
+              </g>
             </g>
 
             {/* Off-flow Hydrator pod docked under planner */}
